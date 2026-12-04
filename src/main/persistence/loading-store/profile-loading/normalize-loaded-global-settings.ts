@@ -10,6 +10,7 @@ import { normalizeOpenInApplications } from '../../../../shared/editor/launch/op
 import { normalizeTerminalShortcutPolicy } from '../../../../shared/keybindings/effective'
 import { normalizeAppIconId } from '../../../../shared/app-lifecycle/identity/app-icon'
 import { normalizeTerminalCustomThemes } from '../../../../shared/terminal-themes/terminal-custom-themes'
+import { normalizeCustomLspServers } from '../../../../shared/lsp/server-descriptors/custom-lsp-servers'
 import { normalizePluginOwnedSettings } from '../../../../shared/plugins/capabilities/plugin-owned-settings'
 import {
   hasLegacyMatchTerminalSidebar,
@@ -161,6 +162,7 @@ export function normalizeLoadedGlobalSettings(
       parsed.settings?.floatingTerminalNewTabMenuLayout
     ),
     terminalCustomThemes: normalizeTerminalCustomThemes(parsed.settings?.terminalCustomThemes),
+    customLspServers: normalizeCustomLspServers(parsed.settings?.customLspServers),
     ...pluginOwnedSettings,
     ...syncLegacyMatchTerminalSidebar(
       matchTerminalSidebarInputs,

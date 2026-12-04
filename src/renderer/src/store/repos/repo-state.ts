@@ -57,6 +57,7 @@ export type RepoUpdate = Partial<
     | 'upstream'
     | 'hookSettings'
     | 'editorFormatter'
+    | 'customLspServers'
     | 'worktreeBaseRef'
     | 'worktreeBasePath'
     | 'kind'

@@ -1,13 +1,5 @@
 import { GENERAL_SETTING_ANCHORS } from '../general/general-setting-anchors'
-import { useState } from 'react'
 import type React from 'react'
-import {
-  DEFAULT_EDITOR_AUTO_SAVE_DELAY_MS,
-  MAX_EDITOR_AUTO_SAVE_DELAY_MS,
-  MIN_EDITOR_AUTO_SAVE_DELAY_MS
-} from '../../../../../shared/editor/saving/editor-auto-save-delay'
-import { clampNumber } from '@/lib/terminal/appearance/terminal-theme'
-import { Input } from '../../ui/input'
 import { Label } from '../../ui/label'
 import { SearchableSetting } from '../section-layout/SearchableSetting'
 import { CollapseUnchangedRegionsSetting } from './CollapseUnchangedRegionsSetting'
@@ -23,11 +15,8 @@ import { EditorFormatOnSaveSetting } from './EditorFormatOnSaveSetting'
 import { EditorInsertFinalNewlineSetting } from './EditorInsertFinalNewlineSetting'
 import { EditorEndOfLineSetting } from './EditorEndOfLineSetting'
 import { EditorTypographySettings } from './EditorTypographySettings'
-import {
-  createAutoSaveDelayDraftState,
-  resolveAutoSaveDelayDraftState,
-  updateAutoSaveDelayDraftState
-} from './auto-save-delay-draft'
+import { EditorAutoSaveDelaySetting } from './EditorAutoSaveDelaySetting'
+import { CustomLspServersSettings } from './CustomLspServersSettings'
 import { SettingsGroup } from '../section-layout/SettingsGroup'
 import type { GlobalSettings } from '../../../../../shared/settings/global-settings-types'
 
@@ -45,49 +34,6 @@ export function GeneralEditorSettingsSection({
   onRequestFontSuggestions
 }: GeneralEditorSettingsSectionProps): React.JSX.Element {
   const t = useTranslate()
-  const [autoSaveDelayDraftState, setAutoSaveDelayDraftState] = useState(() =>
-    createAutoSaveDelayDraftState(settings.editorAutoSaveDelayMs)
-  )
-
-  const resolvedAutoSaveDelayDraftState = resolveAutoSaveDelayDraftState(
-    autoSaveDelayDraftState,
-    settings.editorAutoSaveDelayMs
-  )
-  if (resolvedAutoSaveDelayDraftState !== autoSaveDelayDraftState) {
-    // Reconcile external settings before paint so drafts cannot lag persisted values.
-    setAutoSaveDelayDraftState(resolvedAutoSaveDelayDraftState)
-  }
-  const autoSaveDelayDraft = resolvedAutoSaveDelayDraftState.draft
-
-  const updateAutoSaveDelayDraft = (draft: string): void => {
-    setAutoSaveDelayDraftState((current) =>
-      updateAutoSaveDelayDraftState(current, settings.editorAutoSaveDelayMs, draft)
-    )
-  }
-
-  const commitAutoSaveDelay = (): void => {
-    const trimmed = autoSaveDelayDraft.trim()
-    if (trimmed === '') {
-      setAutoSaveDelayDraftState(createAutoSaveDelayDraftState(settings.editorAutoSaveDelayMs))
-      return
-    }
-
-    const value = Number(trimmed)
-    if (!Number.isFinite(value)) {
-      setAutoSaveDelayDraftState(createAutoSaveDelayDraftState(settings.editorAutoSaveDelayMs))
-      return
-    }
-
-    const next = clampNumber(
-      Math.round(value),
-      MIN_EDITOR_AUTO_SAVE_DELAY_MS,
-      MAX_EDITOR_AUTO_SAVE_DELAY_MS
-    )
-    updateSettings({ editorAutoSaveDelayMs: next })
-    setAutoSaveDelayDraftState((current) =>
-      updateAutoSaveDelayDraftState(current, settings.editorAutoSaveDelayMs, String(next))
-    )
-  }
 
   return (
     <div
@@ -99,60 +45,7 @@ export function GeneralEditorSettingsSection({
         <EditorFormatOnSaveSetting settings={settings} updateSettings={updateSettings} />
         <EditorInsertFinalNewlineSetting settings={settings} updateSettings={updateSettings} />
         <EditorEndOfLineSetting settings={settings} updateSettings={updateSettings} />
-        <SearchableSetting
-          id={GENERAL_SETTING_ANCHORS.autoSaveDelay}
-          title={t(
-            'auto.components.settings.GeneralEditorSettingsSection.89ba15b474',
-            'Auto save delay'
-          )}
-          description={t(
-            'auto.components.settings.GeneralEditorSettingsSection.1bec6d8318',
-            'How long Orca waits after your last edit before saving automatically.'
-          )}
-          keywords={['autosave', 'delay', 'milliseconds']}
-          className="flex items-center justify-between gap-4 py-3"
-        >
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <Label>
-              {t(
-                'auto.components.settings.GeneralEditorSettingsSection.89ba15b474',
-                'Auto save delay'
-              )}
-            </Label>
-            <p className="text-xs text-muted-foreground">
-              {t(
-                'auto.components.settings.GeneralEditorSettingsSection.8112cd6dcf',
-                'How long Orca waits after your last edit before saving automatically. First launch defaults to'
-              )}{' '}
-              {DEFAULT_EDITOR_AUTO_SAVE_DELAY_MS}{' '}
-              {t('auto.components.settings.GeneralEditorSettingsSection.fc5c5306ff', 'ms.')}
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Input
-              type="number"
-              aria-label={t(
-                'auto.components.settings.GeneralEditorSettingsSection.89ba15b474',
-                'Auto save delay'
-              )}
-              min={MIN_EDITOR_AUTO_SAVE_DELAY_MS}
-              max={MAX_EDITOR_AUTO_SAVE_DELAY_MS}
-              step={250}
-              value={autoSaveDelayDraft}
-              onChange={(e) => updateAutoSaveDelayDraft(e.target.value)}
-              onBlur={commitAutoSaveDelay}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  commitAutoSaveDelay()
-                }
-              }}
-              className="number-input-clean w-28 text-right tabular-nums"
-            />
-            <span className="text-xs text-muted-foreground">
-              {t('auto.components.settings.GeneralEditorSettingsSection.a5db1d3975', 'ms')}
-            </span>
-          </div>
-        </SearchableSetting>
+        <EditorAutoSaveDelaySetting settings={settings} updateSettings={updateSettings} />
       </SettingsGroup>
       <SettingsGroup title={t('settings.general.editorGroups.editor', 'Editor')}>
         <EditorFontFamilySetting
@@ -204,6 +97,11 @@ export function GeneralEditorSettingsSection({
           />
         </SearchableSetting>
       </SettingsGroup>
+      <CustomLspServersSettings
+        id={GENERAL_SETTING_ANCHORS.customLspServers}
+        servers={settings.customLspServers}
+        onChange={(customLspServers) => updateSettings({ customLspServers })}
+      />
       <SettingsGroup title={t('settings.general.editorGroups.diffs', 'Diffs')}>
         <SearchableSetting
           id={GENERAL_SETTING_ANCHORS.diffView}

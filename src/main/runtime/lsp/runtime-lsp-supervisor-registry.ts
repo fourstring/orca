@@ -12,6 +12,10 @@ export type RuntimeLspSupervisorOwner = Pick<OrcaRuntimeService, 'resolveRuntime
 }
 
 const supervisorsByRuntime = new WeakMap<RuntimeLspSupervisorOwner, LspSessionSupervisor>()
+const supervisorInitializers = new WeakMap<
+  RuntimeLspSupervisorOwner,
+  (supervisor: LspSessionSupervisor) => void
+>()
 const watchedFilesBridgesByRuntime = new WeakMap<RuntimeLspSupervisorOwner, LspWatchedFilesBridge>()
 const disposedRuntimes = new WeakSet<RuntimeLspSupervisorOwner>()
 const disposingPromises = new WeakMap<RuntimeLspSupervisorOwner, Promise<void>>()
@@ -57,6 +61,17 @@ export function setRuntimeLspSupervisor(
   return supervisor
 }
 
+export function setRuntimeLspSupervisorInitializer(
+  runtime: RuntimeLspSupervisorOwner,
+  initializer: (supervisor: LspSessionSupervisor) => void
+): void {
+  supervisorInitializers.set(runtime, initializer)
+  const existing = supervisorsByRuntime.get(runtime)
+  if (existing) {
+    initializer(existing)
+  }
+}
+
 export function getRuntimeLspSupervisor(
   runtime: RuntimeLspSupervisorOwner,
   options?: LspSessionSupervisorOptions
@@ -70,6 +85,7 @@ export function getRuntimeLspSupervisor(
   }
   const created = new LspSessionSupervisor(options)
   supervisorsByRuntime.set(runtime, created)
+  supervisorInitializers.get(runtime)?.(created)
   attachWatchedFilesBridge(runtime, created)
   if (hasAppEnvironment()) {
     getAppEnvironment().onWillQuit(() => {

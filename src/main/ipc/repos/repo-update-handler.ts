@@ -24,6 +24,7 @@ import {
 import { prepareLocalWorktreeRootForRepo } from '../../workspaces/creation/worktree-root-preparation'
 import { commitProvenRepoKindChange } from '../../workspaces/catalog/folder-repo-git-conversion'
 import { normalizeDictationTerms } from '../../../shared/speech/dictation/dictation-dictionary'
+import { CustomLspServersSchema } from '../../../shared/lsp/server-descriptors/custom-lsp-servers'
 import { invalidateAuthorizedRootsCache } from '../worktrees/removal/registered-worktree-roots-cache'
 import { notifyReposChanged } from './repos-changed-notification'
 import {
@@ -52,6 +53,7 @@ export function registerRepoUpdateHandler(
             | 'upstream'
             | 'hookSettings'
             | 'editorFormatter'
+            | 'customLspServers'
             | 'worktreeBaseRef'
             | 'worktreeBasePath'
             | 'kind'
@@ -131,6 +133,14 @@ export function registerRepoUpdateHandler(
           updates.dictationTerms = terms
         } else {
           delete updates.dictationTerms
+        }
+      }
+      if ('customLspServers' in updates && updates.customLspServers !== undefined) {
+        const parsed = CustomLspServersSchema.safeParse(updates.customLspServers)
+        if (parsed.success) {
+          updates.customLspServers = parsed.data
+        } else {
+          delete updates.customLspServers
         }
       }
       if ('worktreeBasePath' in updates && updates.worktreeBasePath !== undefined) {

@@ -17,6 +17,7 @@ import {
 import { requireLocalRuntimeFileRoute } from '../../../files/file-target'
 import { isPathInsideWorkspaceRoot } from '../../../lsp/descriptor-registry/lsp-project-root-resolver'
 import { getRuntimeLspSupervisor } from '../../../lsp/runtime-lsp-supervisor-registry'
+import { syncWorkspaceCustomLspForRoot } from '../../../lsp/descriptor-registry/runtime-custom-lsp-sync'
 import { LspDocumentSyncQueue } from '../../../lsp/session-pool/lsp-session-document-tracker'
 import { FORBIDDEN_CLIENT_LSP_METHODS } from '../../../lsp/session-pool/lsp-session-pool-types'
 import type { OrcaRuntimeService } from '../../../orca-runtime'
@@ -30,6 +31,7 @@ const rpcDocumentSyncQueue = new LspDocumentSyncQueue()
 type ResolvedLspWorkspaceScope = {
   executionHostId: ExecutionHostId
   workspaceRoot?: string
+  repoId?: string
 }
 
 function assertAllowedRpcLspMethod(method: string): void {
@@ -50,7 +52,8 @@ async function resolveLspWorkspaceScope(
     requireLocalRuntimeFileRoute(target)
     return {
       executionHostId: target.executionHostId,
-      workspaceRoot: target.worktree.path
+      workspaceRoot: target.worktree.path,
+      repoId: target.worktree.repoId
     }
   }
 
@@ -71,7 +74,8 @@ async function resolveLspWorkspaceScope(
     requireLocalRuntimeFileRoute(target)
     return {
       executionHostId: target.executionHostId,
-      workspaceRoot: target.worktree.path
+      workspaceRoot: target.worktree.path,
+      repoId: target.worktree.repoId
     }
   }
 
@@ -91,6 +95,7 @@ export const LSP_METHODS = [
     params: LspEnsureSessionParamsSchema,
     handler: async (params, { runtime, signal }) => {
       const scope = await resolveLspWorkspaceScope(runtime, params, { requireWorkspace: true })
+      await syncWorkspaceCustomLspForRoot(runtime, scope.workspaceRoot, scope.repoId)
       return getRuntimeLspSupervisor(runtime).ensureSession({
         ...params,
         executionHostId: scope.executionHostId,
@@ -107,6 +112,7 @@ export const LSP_METHODS = [
       const scopeKey = `${params.worktree ?? params.folderPath ?? ''}\0${params.documentUri}`
       return rpcDocumentSyncQueue.enqueue(scopeKey, async () => {
         const scope = await resolveLspWorkspaceScope(runtime, params, { requireWorkspace: true })
+        await syncWorkspaceCustomLspForRoot(runtime, scope.workspaceRoot, scope.repoId)
         return getRuntimeLspSupervisor(runtime).syncDocument({
           ...params,
           executionHostId: scope.executionHostId,
@@ -123,6 +129,7 @@ export const LSP_METHODS = [
     handler: async (params, { runtime, signal }) => {
       assertAllowedRpcLspMethod(params.method)
       const scope = await resolveLspWorkspaceScope(runtime, params, { requireWorkspace: true })
+      await syncWorkspaceCustomLspForRoot(runtime, scope.workspaceRoot, scope.repoId)
       return getRuntimeLspSupervisor(runtime).request({
         ...params,
         executionHostId: scope.executionHostId,
@@ -138,6 +145,7 @@ export const LSP_METHODS = [
     handler: async (params, { runtime, signal }) => {
       assertAllowedRpcLspMethod(params.method)
       const scope = await resolveLspWorkspaceScope(runtime, params, { requireWorkspace: true })
+      await syncWorkspaceCustomLspForRoot(runtime, scope.workspaceRoot, scope.repoId)
       return getRuntimeLspSupervisor(runtime).notify({
         ...params,
         executionHostId: scope.executionHostId,

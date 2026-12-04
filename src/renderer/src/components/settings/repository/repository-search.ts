@@ -17,6 +17,7 @@ import {
   getRepositoryGitWorktreeSearchMetadata
 } from './worktrees/repository-git-worktree-search-entries'
 import { getRepositoryFormatterSearchEntry } from './RepositoryFormatterSection'
+import { getCustomLspServersSearchEntry } from '../editor/CustomLspServersSettings'
 import { getRepositoryAgentTrustSearchEntry } from './RepositoryAgentTrustSection'
 import { getRepositoryBrowserProfileSearchEntry } from './RepositoryBrowserProfileSection'
 import { getRepositoryWorkspaceCleanupSearchEntry } from './workspace-cleanup/repository-workspace-cleanup-search'
@@ -229,37 +230,29 @@ export function getRepositoryPaneSearchEntries(
   t: Translate = translate
 ): SettingsSearchEntry[] {
   const parts = getRepositorySearchParts(repo, options, t)
-  const entries = [
+  const entries: SettingsSearchEntry[] = [
     getRepositoryFormatterSearchEntry(t),
+    getCustomLspServersSearchEntry(t),
     parts.agentTrust,
     parts.browserProfile,
     parts.jira,
     parts.displayName,
-    parts.icon
+    parts.icon,
+    ...(parts.github ? [parts.github] : []),
+    ...(parts.fork ? [parts.fork] : []),
+    ...(parts.projectRuntime ? [parts.projectRuntime] : [])
   ]
-  if (parts.github) {
-    entries.push(parts.github)
-  }
-  if (parts.fork) {
-    entries.push(parts.fork)
-  }
-  if (parts.projectRuntime) {
-    entries.push(parts.projectRuntime)
-  }
   if (!isFolderRepo(repo)) {
     entries.push(...getRepositoryGitWorktreeSearchEntries(repo, t))
     entries.push(getRepositoryWorkspaceCleanupSearchEntry(repo, t))
   }
-  entries.push(parts.sidebarVisibility, parts.removeProject)
-  if (parts.sourceControlAi) {
-    entries.push(...parts.sourceControlAi)
-  }
-  if (parts.mcp) {
-    entries.push(...parts.mcp)
-  }
-  if (parts.hooks) {
-    entries.push(...parts.hooks)
-  }
+  entries.push(
+    parts.sidebarVisibility,
+    parts.removeProject,
+    ...(parts.sourceControlAi ?? []),
+    ...(parts.mcp ?? []),
+    ...(parts.hooks ?? [])
+  )
   return entries
 }
 
@@ -270,25 +263,17 @@ export function getRepositoryPaneSearchMetadata(
 ) {
   const parts = getRepositorySearchParts(repo, options, t)
   const worktrees = isFolderRepo(repo) ? undefined : getRepositoryGitWorktreeSearchMetadata(repo, t)
-  const identity = [
+  const identity: SettingsSearchEntry[] = [
     parts.agentTrust,
     parts.browserProfile,
     parts.jira,
     parts.displayName,
-    parts.icon
+    parts.icon,
+    ...(parts.github ? [parts.github] : []),
+    ...(parts.fork ? [parts.fork] : []),
+    ...(parts.projectRuntime ? [parts.projectRuntime] : []),
+    ...(worktrees ? worktrees.identity : [])
   ]
-  if (parts.github) {
-    identity.push(parts.github)
-  }
-  if (parts.fork) {
-    identity.push(parts.fork)
-  }
-  if (parts.projectRuntime) {
-    identity.push(parts.projectRuntime)
-  }
-  if (worktrees) {
-    identity.push(...worktrees.identity)
-  }
   return {
     identity,
     removeProject: parts.removeProject,

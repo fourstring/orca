@@ -34,6 +34,20 @@ function getEmptySessions(): readonly LspSessionStatusSnapshot[] {
   return EMPTY_SESSIONS
 }
 
+async function runWithPendingKey(
+  key: string,
+  beginPendingKey: (key: string) => void,
+  endPendingKey: (key: string) => void,
+  task: () => Promise<void>
+): Promise<void> {
+  beginPendingKey(key)
+  try {
+    await task()
+  } finally {
+    endPendingKey(key)
+  }
+}
+
 function StatusTriggerIcon({
   state,
   hasRestrictedWorkspace
@@ -176,20 +190,19 @@ export function EditorLspStatusIndicator({
         return
       }
       setRestartError(null)
-      beginPendingKey(session.sessionKey)
-      try {
-        await runtimeClient.restartSession(target.route, {
-          ...buildRestartSessionScope(target.worktreeId, session.projectRoot),
-          sessionKey: session.sessionKey,
-          serverId: session.serverId
-        })
-      } catch (error) {
-        if (mountedRef.current) {
-          setRestartError(error instanceof Error ? error.message : restartFailureFallback)
+      await runWithPendingKey(session.sessionKey, beginPendingKey, endPendingKey, async () => {
+        try {
+          await runtimeClient.restartSession(target.route, {
+            ...buildRestartSessionScope(target.worktreeId, session.projectRoot),
+            sessionKey: session.sessionKey,
+            serverId: session.serverId
+          })
+        } catch (error) {
+          if (mountedRef.current) {
+            setRestartError(error instanceof Error ? error.message : restartFailureFallback)
+          }
         }
-      } finally {
-        endPendingKey(session.sessionKey)
-      }
+      })
     },
     [beginPendingKey, endPendingKey, restartFailureFallback, restartingKeys, runtimeClient, target]
   )
@@ -199,8 +212,7 @@ export function EditorLspStatusIndicator({
       return
     }
     setRestartError(null)
-    beginPendingKey(BULK_PENDING_KEY)
-    try {
+    await runWithPendingKey(BULK_PENDING_KEY, beginPendingKey, endPendingKey, async () => {
       const results = await Promise.allSettled(
         sessions.map((session) =>
           runtimeClient.restartSession(target.route, {
@@ -218,9 +230,7 @@ export function EditorLspStatusIndicator({
           rejected.reason instanceof Error ? rejected.reason.message : restartFailureFallback
         )
       }
-    } finally {
-      endPendingKey(BULK_PENDING_KEY)
-    }
+    })
   }, [
     beginPendingKey,
     endPendingKey,

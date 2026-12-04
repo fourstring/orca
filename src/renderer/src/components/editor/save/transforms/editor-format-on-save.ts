@@ -11,10 +11,12 @@ import type { RuntimeFileOperationArgs } from '@/runtime/files/runtime-file-clie
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import { editorBufferIdOfView } from '@/store/slices/editor/buffers/editor-buffer-views'
 import type { EditorFormatResult } from '../../../../../../shared/editor/formatting/editor-formatter'
+import { parseWorkspaceKey } from '../../../../../../shared/workspace/identity/workspace-scope'
 import type { AppStoreApi } from '../queue/editor-save-queue-contract'
 import type { EditorSaveTrigger } from '../queue/editor-save-disk-precondition'
 import { hasEditorBytesDraft } from '../bytes/editor-bytes-documents'
 import { adoptEditorSaveText } from './editor-save-text-transform'
+import { formatEditorTextWithLspFallback } from './editor-lsp-format-on-save'
 
 export function editorFormatOnSave(
   store: AppStoreApi,
@@ -38,44 +40,57 @@ export function editorFormatOnSave(
     return null
   }
   const recordId = editorBufferIdOfView(store.getState(), file.id)
+  const isFolderWorkspace = parseWorkspaceKey(worktreeId)?.type === 'folder'
   return (async () => {
-    let result: EditorFormatResult
-    try {
-      if (context.target.kind === 'environment') {
-        assertRemoteWriteFitsOneRequest(text)
-      }
-      result = await callRuntimeRpc<EditorFormatResult>(
-        context.target,
-        'files.formatText',
-        withSshMutationExpectation(context, {
-          worktree: toRuntimeWorktreeSelector(worktreeId),
-          relativePath,
-          content: text
-        }),
-        {
-          timeoutMs: 15_000,
-          expectedEnvironmentPairingRevision: context.expectedEnvironmentPairingRevision,
-          beforeSend: assertCurrent
+    if (!isFolderWorkspace) {
+      let result: EditorFormatResult
+      try {
+        if (context.target.kind === 'environment') {
+          assertRemoteWriteFitsOneRequest(text)
         }
-      )
-    } catch (error) {
-      assertCurrent()
-      toast.error(
-        translate(
-          'components.editor.formatOnSave.failed',
-          'Could not format {{file}}. Saving without formatting: {{reason}}',
+        result = await callRuntimeRpc<EditorFormatResult>(
+          context.target,
+          'files.formatText',
+          withSshMutationExpectation(context, {
+            worktree: toRuntimeWorktreeSelector(worktreeId),
+            relativePath,
+            content: text
+          }),
           {
-            file: file.relativePath,
-            reason: error instanceof Error ? error.message : String(error)
+            timeoutMs: 15_000,
+            expectedEnvironmentPairingRevision: context.expectedEnvironmentPairingRevision,
+            beforeSend: assertCurrent
           }
-        ),
-        { id: `format-on-save:${file.id}` }
-      )
-      return text
+        )
+      } catch (error) {
+        assertCurrent()
+        toast.error(
+          translate(
+            'components.editor.formatOnSave.failed',
+            'Could not format {{file}}. Saving without formatting: {{reason}}',
+            {
+              file: file.relativePath,
+              reason: error instanceof Error ? error.message : String(error)
+            }
+          ),
+          { id: `format-on-save:${file.id}` }
+        )
+        return text
+      }
+      assertCurrent()
+      if (result.kind === 'formatted') {
+        return adoptEditorSaveText(store, recordId, text, result.text, assertCurrent)
+      }
     }
-    assertCurrent()
-    return result.kind === 'formatted'
-      ? adoptEditorSaveText(store, recordId, text, result.text, assertCurrent)
-      : text
+
+    return formatEditorTextWithLspFallback({
+      store,
+      file,
+      recordId,
+      context,
+      worktreeId,
+      text,
+      assertCurrent
+    })
   })()
 }

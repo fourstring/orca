@@ -7,6 +7,7 @@ import { runWorktreeChangeInvalidators } from '../../../ipc/worktrees/listing/wo
 import type { WorktreeSortOrderUpdate } from '../../../../shared/worktree/metadata/sort-order-update'
 import type { WorkspaceMetadataSet } from '../../../../shared/worktree/metadata/workspace-metadata-set'
 import { NativeChatLaunchDraftOwner } from '../../agent-session/launch/native-chat-launch-draft-owner'
+import { notifyRuntimeCustomLspReposChanged } from '../../lsp/descriptor-registry/runtime-custom-lsp-sync'
 
 export abstract class RuntimeWorkspaceChangeEvents extends NativeChatLaunchDraftOwner {
   protected abstract pruneUnregisteredWorktreeScans(): void
@@ -62,6 +63,7 @@ export abstract class RuntimeWorkspaceChangeEvents extends NativeChatLaunchDraft
     scheduleCurrentWorktreeBaseDirectoryWatcherSync()
     // Automation owners are projected from projects, so open lists must re-read them (STA-12812).
     this.notifyAutomationsChanged({ reason: 'definition' })
+    notifyRuntimeCustomLspReposChanged(this)
   }
 
   // Automation/IPC writes need a public stream entry; older clients drop this unknown event without negotiation.

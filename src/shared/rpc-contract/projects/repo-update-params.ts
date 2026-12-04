@@ -11,6 +11,7 @@ import {
 } from '../../worktree/visibility/visibility-sources'
 import { OptionalFiniteNumber, OptionalString } from '../rpc-param-primitives'
 import { editorFormatterSchema } from '../../editor/formatting/editor-formatter'
+import { CustomLspServersSchema } from '../../lsp/server-descriptors/custom-lsp-servers'
 import { normalizeDictationTerms } from '../../speech/dictation/dictation-dictionary'
 import { RepoWorkspaceCleanupPolicyParam } from '../workspace-cleanup/workspace-cleanup-policy-params'
 
@@ -64,6 +65,7 @@ export function createRepoUpdateSchema<T extends Readonly<Record<string, z.ZodTy
       // Changes only this hook setting on the row as saved now; older hosts strip it and change nothing.
       setupAgentStartupPolicy: z.enum(['start-immediately', 'wait-for-setup']).optional(),
       editorFormatter: editorFormatterSchema.optional(),
+      customLspServers: CustomLspServersSchema.optional(),
       worktreeBaseRef: OptionalString,
       worktreeBasePath: OptionalString,
       kind: z.enum(['git', 'folder']).optional(),

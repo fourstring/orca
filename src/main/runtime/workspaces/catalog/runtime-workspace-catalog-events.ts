@@ -6,6 +6,7 @@ import { normalizeRuntimePathForComparison } from '../../../../shared/file-acces
 import { composeWorktreeId } from '../../../../shared/worktree/id'
 import type { PullRequestChange } from '../../../github/pull-requests/refresh/pull-request-changed-events'
 import { OrcaRuntimeWithGetStatus } from '../../hosts/runtime-status'
+import { notifyRuntimeCustomLspReposChanged } from '../../lsp/descriptor-registry/runtime-custom-lsp-sync'
 
 export abstract class RuntimeWorkspaceCatalogEvents extends OrcaRuntimeWithGetStatus {
   abstract invalidateResolvedWorktreeCache(): void
@@ -85,6 +86,7 @@ export abstract class RuntimeWorkspaceCatalogEvents extends OrcaRuntimeWithGetSt
 
   // Host repo IPC bypasses runtime methods; invalidate paired clients without duplicating local repos:changed (#11994).
   notifyReposChangedForRemoteClients(): void {
+    notifyRuntimeCustomLspReposChanged(this)
     this.emitClientEvent({ type: 'reposChanged' })
   }
 

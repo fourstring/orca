@@ -13,6 +13,7 @@ import { sanitizeAgentLaunchProfileUpdates } from '../../../shared/agent-launch/
 import { normalizeTerminalQuickCommands } from '../../../shared/terminal/quick-commands/terminal-quick-commands'
 import { assertTerminalQuickCommandsStorable } from '../../../shared/terminal/quick-commands/terminal-quick-command-prompt-limit'
 import { normalizeTerminalCustomThemes } from '../../../shared/terminal-themes/terminal-custom-themes'
+import { normalizeCustomLspServers } from '../../../shared/lsp/server-descriptors/custom-lsp-servers'
 import { normalizePluginOwnedSettings } from '../../../shared/plugins/capabilities/plugin-owned-settings'
 import { legacyMatchTerminalSidebarWrite } from '../../../shared/plugins/appearance/plugin-theme-settings'
 import { normalizeTerminalDefaultShell } from '../../../shared/shell/launch/terminal-default-shell'
@@ -167,6 +168,9 @@ export function updateSettings(
     sanitizedUpdates.terminalCustomThemes = normalizeTerminalCustomThemes(
       updates.terminalCustomThemes
     )
+  }
+  if ('customLspServers' in updates) {
+    sanitizedUpdates.customLspServers = normalizeCustomLspServers(updates.customLspServers)
   }
   Object.assign(sanitizedUpdates, normalizePluginOwnedSettings(updates))
   Object.assign(
