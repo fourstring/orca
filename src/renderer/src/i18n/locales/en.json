@@ -15305,7 +15305,8 @@
           "accessFailed": "Couldn’t read its access",
           "retry": "Retry",
           "noAccessReach": "Nothing outside its own files",
-          "customEditor": "Editor"
+          "customEditor": "Editor",
+          "lspServer": "Language server"
         },
         "PluginManagerRows": {
           "requiredByTeam": "Required by your team",
@@ -15386,7 +15387,8 @@
           "becomesDefaultEditor": "Becomes the default editor for {{value0}}",
           "needApproval": "Need your approval",
           "readyToUpdate": "Ready to update",
-          "movedRepository": "Comes from a different repository"
+          "movedRepository": "Comes from a different repository",
+          "newLspServers": "Language servers"
         },
         "PluginAuthor": {
           "publisher": "Publisher",

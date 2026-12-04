@@ -6,29 +6,19 @@ import type {
   LspCommandCandidate,
   LspServerDescriptor
 } from '../../../../shared/lsp/server-descriptors/lsp-server-descriptor'
+import {
+  isCandidateAllowedInUntrustedWorkspace,
+  sanitizeUntrustedCommandArgs
+} from '../security/lsp-command-trust-boundary'
 
 const WINDOWS_EXECUTABLE_EXTENSIONS = ['.exe', '.cmd', '.bat', '.com'] as const
 const POSIX_FALLBACK_BIN_DIRS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']
 
-function isRelativeWorkspaceCommand(command: string): boolean {
-  if (
-    command.startsWith('./') ||
-    command.startsWith('../') ||
-    command.startsWith('.\\') ||
-    command.startsWith('..\\')
-  ) {
-    return true
-  }
-  return (
-    (command.includes('/') || command.includes('\\')) &&
-    !path.posix.isAbsolute(command) &&
-    !path.win32.isAbsolute(command)
-  )
-}
-
 export function filterCandidatesForWorkspaceTrust(
   descriptor: LspServerDescriptor,
-  trustedWorkspace: boolean
+  trustedWorkspace: boolean,
+  projectRoot?: string | null,
+  workspaceBoundary?: string | null
 ): LspCommandCandidate[] {
   if (trustedWorkspace) {
     return [...descriptor.commandCandidates]
@@ -39,11 +29,8 @@ export function filterCandidatesForWorkspaceTrust(
   ) {
     return []
   }
-  return descriptor.commandCandidates.filter(
-    (candidate) =>
-      !candidate.requiresWorkspaceTrust &&
-      candidate.source !== 'workspace' &&
-      !isRelativeWorkspaceCommand(candidate.command)
+  return descriptor.commandCandidates.filter((candidate) =>
+    isCandidateAllowedInUntrustedWorkspace(candidate, projectRoot, workspaceBoundary)
   )
 }
 
@@ -54,23 +41,12 @@ export function sanitizeCandidateArgs(
     trustedWorkspace: boolean
     disallowedArgs?: readonly string[]
     extraArgs?: readonly string[]
+    projectRoot?: string | null
+    workspaceBoundary?: string | null
   }
 ): string[] {
   const rawArgs = [...(candidate.args ?? []), ...(options.extraArgs ?? [])]
-  if (options.trustedWorkspace) {
-    return rawArgs
-  }
-  const blocked = new Set([
-    ...(descriptor.workspaceTrust?.disallowedUntrustedArgs ?? []),
-    ...(options.disallowedArgs ?? [])
-  ])
-  if (blocked.size === 0) {
-    return rawArgs
-  }
-  return rawArgs.filter((arg) => {
-    const flagName = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg
-    return !blocked.has(arg) && !blocked.has(flagName)
-  })
+  return sanitizeUntrustedCommandArgs(rawArgs, descriptor, options)
 }
 
 async function isRunnableFile(filePath: string, platform: NodeJS.Platform): Promise<boolean> {

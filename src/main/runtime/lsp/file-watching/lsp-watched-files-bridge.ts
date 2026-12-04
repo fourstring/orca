@@ -2,6 +2,7 @@ import type {
   LspServerPushEvent,
   LspSessionStatusSnapshot
 } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import type { LspWorkspaceBurstDetector } from '../backpressure/lsp-workspace-burst-detector'
 import { isPathInsideWorkspaceRoot } from '../descriptor-registry/lsp-project-root-resolver'
 import {
   normalizeLspExecutionHostKey,
@@ -15,6 +16,7 @@ import {
 } from './lsp-host-watcher-source'
 import {
   LspWatchedFileCoalescer,
+  mapRawHostWatchEvents,
   type CoalescedWatchedFileChange
 } from './lsp-watched-file-coalescer'
 import {
@@ -22,7 +24,6 @@ import {
   collectWatchRootsForSpecs,
   extractWatchedFileSpecsFromDynamicCapabilities,
   isIgnoredLspWatchedPath,
-  LSP_FILE_CHANGE_TYPE,
   matchesAnyWatchedFileSpec,
   type LspWatchedFileSpec
 } from './lsp-watched-file-matcher'
@@ -32,6 +33,10 @@ export type LspWatchedFilesBridgeOptions = {
   readonly watcherSource?: LspHostWatcherSource
   readonly executionHostId?: string
   readonly coalesceWindowMs?: number
+  readonly maxBatchSize?: number
+  readonly maxPendingPaths?: number
+  readonly burstDetector?: LspWorkspaceBurstDetector
+  readonly now?: () => number
   readonly onDeliveryError?: (error: unknown) => void
 }
 
@@ -57,32 +62,6 @@ function hasAbsoluteGlobSpec(specs: readonly LspWatchedFileSpec[]): boolean {
   })
 }
 
-function mapRawHostWatchEvents(
-  events: readonly LspRawHostWatchEvent[]
-): CoalescedWatchedFileChange[] {
-  const mapped: CoalescedWatchedFileChange[] = []
-  for (const event of events) {
-    if (event.kind === 'overflow') {
-      continue
-    }
-    if (event.kind === 'create') {
-      mapped.push({ filePath: event.absolutePath, type: LSP_FILE_CHANGE_TYPE.Created })
-    } else if (event.kind === 'update') {
-      mapped.push({ filePath: event.absolutePath, type: LSP_FILE_CHANGE_TYPE.Changed })
-    } else if (event.kind === 'delete') {
-      mapped.push({ filePath: event.absolutePath, type: LSP_FILE_CHANGE_TYPE.Deleted })
-    } else if (event.kind === 'rename') {
-      if (event.oldAbsolutePath && event.oldAbsolutePath !== event.absolutePath) {
-        mapped.push({ filePath: event.oldAbsolutePath, type: LSP_FILE_CHANGE_TYPE.Deleted })
-        mapped.push({ filePath: event.absolutePath, type: LSP_FILE_CHANGE_TYPE.Created })
-      } else {
-        mapped.push({ filePath: event.absolutePath, type: LSP_FILE_CHANGE_TYPE.Changed })
-      }
-    }
-  }
-  return mapped
-}
-
 export class LspWatchedFilesBridge {
   private readonly executionHostId: string
   private readonly coalescer: LspWatchedFileCoalescer
@@ -102,6 +81,10 @@ export class LspWatchedFilesBridge {
     this.onDeliveryError = options.onDeliveryError
     this.coalescer = new LspWatchedFileCoalescer({
       windowMs: options.coalesceWindowMs,
+      maxBatchSize: options.maxBatchSize,
+      maxPendingPaths: options.maxPendingPaths,
+      burstDetector: options.burstDetector,
+      now: options.now,
       onFlush: (changes) => this.handleFlushedChanges(changes)
     })
     this.leasePool = new LspWatchedRootLeasePool(watcherSource, (events) =>
@@ -129,11 +112,8 @@ export class LspWatchedFilesBridge {
     void this.supervisor
       .statusList({ executionHostId: this.executionHostId })
       .then(({ sessions }) => {
-        if (this.disposed) {
-          return
-        }
-        for (const session of sessions) {
-          this.syncSessionSnapshot(session)
+        if (!this.disposed) {
+          sessions.forEach((session) => this.syncSessionSnapshot(session))
         }
       })
       .catch(() => undefined)

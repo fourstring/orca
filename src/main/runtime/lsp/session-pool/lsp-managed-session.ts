@@ -1,9 +1,5 @@
 import type { LspServerDescriptor } from '../../../../shared/lsp/server-descriptors/lsp-server-descriptor'
-import type {
-  LspSessionLifecycleState,
-  LspSessionStatusSnapshot,
-  LspSyncDocumentParams
-} from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import type * as Rpc from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import type { ContentLengthJsonRpcChannel } from '../jsonrpc-framing/content-length-jsonrpc-channel'
 import { createAbortError } from '../jsonrpc-framing/jsonrpc-channel-protocol'
 import type { SpawnedLspServerProcess } from '../process-launch/lsp-host-process-spawner'
@@ -11,18 +7,8 @@ import { hostPathToFileUri } from '../process-launch/wsl-lsp-uri-translator'
 import { LspSessionDocumentTracker } from './lsp-session-document-tracker'
 import { LspSessionCapabilityState } from './lsp-session-dynamic-capabilities'
 import { awaitWithAbort, type LspManagedSessionConfig } from './lsp-session-pool-types'
-import {
-  launchAndInitializeLspConnection,
-  sendTranslatedChannelNotification,
-  sendTranslatedChannelRequest
-} from './lsp-session-process-connection'
-import {
-  buildLspSessionStatusSnapshot,
-  formatUnexpectedLspExitDetail,
-  gracefullyShutdownLspProcess,
-  LspSessionCrashPolicy,
-  LspSessionOneShotTimers
-} from './lsp-session-process-shutdown'
+import * as Conn from './lsp-session-process-connection'
+import * as Shutdown from './lsp-session-process-shutdown'
 
 export type { LspManagedSessionConfig }
 
@@ -30,17 +16,17 @@ export class LspManagedSession {
   readonly sessionKey: string
   readonly executionHostId: string
   readonly projectRoot: string
+  readonly workspaceBoundary?: string
+  readonly untrustedSubpaths: Set<string>
   readonly projectRootUri: string
   readonly descriptor: LspServerDescriptor
   readonly trustedWorkspace: boolean
 
-  private readonly config: LspManagedSessionConfig
-  private readonly timers = new LspSessionOneShotTimers()
+  private readonly timers = new Shutdown.LspSessionOneShotTimers()
   private readonly documents = new LspSessionDocumentTracker()
   private readonly caps: LspSessionCapabilityState
-  private readonly crashes: LspSessionCrashPolicy
-
-  private state: LspSessionLifecycleState = 'starting'
+  private readonly crashes: Shutdown.LspSessionCrashPolicy
+  private state: Rpc.LspSessionLifecycleState = 'starting'
   private errorMessage: string | null = null
   private proc: SpawnedLspServerProcess | null = null
   private channel: ContentLengthJsonRpcChannel | null = null
@@ -51,20 +37,21 @@ export class LspManagedSession {
   private generation = 0
   private lastActivityAt: number
 
-  constructor(config: LspManagedSessionConfig) {
-    this.config = config
+  constructor(private readonly config: LspManagedSessionConfig) {
     this.sessionKey = config.sessionKey
     this.executionHostId = config.executionHostId
     this.projectRoot = config.projectRoot
+    this.workspaceBoundary = config.workspaceBoundary
+    this.untrustedSubpaths = new Set(config.untrustedSubpaths)
     this.projectRootUri = hostPathToFileUri(config.projectRoot)
     this.descriptor = config.descriptor
     this.trustedWorkspace = config.trustedWorkspace
     this.lastActivityAt = config.now()
     this.caps = new LspSessionCapabilityState(config.descriptor.watchedFileGlobs)
-    this.crashes = LspSessionCrashPolicy.fromConfig(config)
+    this.crashes = Shutdown.LspSessionCrashPolicy.fromConfig(config)
   }
 
-  get lifecycleState(): LspSessionLifecycleState {
+  get lifecycleState(): Rpc.LspSessionLifecycleState {
     return this.state
   }
   get lastActiveTimestamp(): number {
@@ -79,9 +66,21 @@ export class LspManagedSession {
   get currentWatchedSpecs() {
     return this.caps.watchedSpecs
   }
+  hasOpenDocument(documentUri: string, includeShadow: boolean = true): boolean {
+    return this.documents.hasOpenDocument(documentUri, includeShadow)
+  }
+  exportOpenDocuments(): Rpc.LspSyncDocumentParams[] {
+    return this.documents.exportOpenDocuments()
+  }
+  seedOpenDocuments(items: readonly Rpc.LspSyncDocumentParams[]): void {
+    if (items.length > 0) {
+      this.timers.clearIdle()
+      this.documents.seedOpenDocuments(items)
+    }
+  }
 
-  snapshot(): LspSessionStatusSnapshot {
-    return buildLspSessionStatusSnapshot({
+  snapshot(): Rpc.LspSessionStatusSnapshot {
+    return Shutdown.buildLspSessionStatusSnapshot({
       sessionKey: this.sessionKey,
       descriptor: this.descriptor,
       state: this.state,
@@ -112,7 +111,7 @@ export class LspManagedSession {
     return awaitWithAbort(this.readyPromise, signal)
   }
 
-  syncDocument(sync: LspSyncDocumentParams, signal?: AbortSignal): Promise<void> {
+  syncDocument(sync: Rpc.LspSyncDocumentParams, signal?: AbortSignal): Promise<void> {
     this.lastActivityAt = this.config.now()
     return this.documents.syncAndDispatch({
       sync,
@@ -120,8 +119,9 @@ export class LspManagedSession {
       ensureReady: (sig) => this.ensureReady(sig),
       currentGeneration: () => this.generation,
       isLive: () => Boolean(this.channel && (this.state === 'ready' || this.state === 'indexing')),
-      send: (m, p) => sendTranslatedChannelNotification(this.channel, this.proc, m, p),
+      send: (m, p) => Conn.sendTranslatedChannelNotification(this.channel, this.proc, m, p),
       onActiveChange: () => this.timers.clearIdle(),
+      onDocumentClosed: (uri) => this.config.onDocumentClosed?.(this.sessionKey, uri),
       onAllClosed: () => {
         if (!this.stopping && !this.disposed) {
           this.armIdleTimer()
@@ -137,7 +137,7 @@ export class LspManagedSession {
   ): Promise<unknown> {
     this.lastActivityAt = this.config.now()
     await this.ensureReady(options?.signal)
-    return sendTranslatedChannelRequest({
+    return Conn.sendTranslatedChannelRequest({
       channel: this.channel,
       proc: this.proc,
       sessionKey: this.sessionKey,
@@ -151,13 +151,14 @@ export class LspManagedSession {
   async sendNotification(method: string, lspParams: unknown, signal?: AbortSignal): Promise<void> {
     this.lastActivityAt = this.config.now()
     await this.ensureReady(signal)
-    sendTranslatedChannelNotification(this.channel, this.proc, method, lspParams)
+    Conn.sendTranslatedChannelNotification(this.channel, this.proc, method, lspParams)
   }
 
-  async restartManual(signal?: AbortSignal): Promise<LspSessionStatusSnapshot> {
+  async restartManual(signal?: AbortSignal): Promise<Rpc.LspSessionStatusSnapshot> {
     if (this.disposed) {
       throw new Error(`LSP session "${this.sessionKey}" is disposed`)
     }
+    this.config.onSessionStopping?.(this)
     this.timers.clearAll(new Error('LSP session restarting'))
     this.crashes.reset()
     this.errorMessage = null
@@ -173,28 +174,26 @@ export class LspManagedSession {
   }
 
   async stop(): Promise<void> {
-    if (this.disposed) {
-      return
+    if (!this.disposed) {
+      this.disposed = true
+      this.config.onSessionStopping?.(this)
+      this.timers.clearAll(new Error('LSP session stopped'))
+      await this.shutdownCurrentProcess()
+      this.setState('stopped', null)
     }
-    this.disposed = true
-    this.timers.clearAll(new Error('LSP session stopped'))
-    await this.shutdownCurrentProcess()
-    this.setState('stopped', null)
   }
 
   private async startProcessCycle(): Promise<void> {
     const gen = ++this.generation
     this.stopping = false
     this.caps.resetForCycle()
-    const cycleAbort = new AbortController()
-    this.cycleAbort = cycleAbort
+    this.cycleAbort = new AbortController()
     this.setState('starting', null)
-
     try {
-      const connected = await launchAndInitializeLspConnection({
+      const connected = await Conn.launchAndInitializeLspConnection({
         config: this.config,
         projectRootUri: this.projectRootUri,
-        signal: cycleAbort.signal,
+        signal: this.cycleAbort.signal,
         activeProgressTokens: this.caps.activeProgressTokens,
         registeredCapabilitiesById: this.caps.registeredCapabilitiesById,
         isCancelled: () => gen !== this.generation || this.disposed || this.stopping,
@@ -215,7 +214,7 @@ export class LspManagedSession {
       this.caps.activeToolchainPath = connected.proc.resolvedCommand
       this.setState(this.caps.activeProgressTokens.size > 0 ? 'indexing' : 'ready', null)
       this.documents.replayAllOpen(gen, (m, p) =>
-        sendTranslatedChannelNotification(this.channel, this.proc, m, p)
+        Conn.sendTranslatedChannelNotification(this.channel, this.proc, m, p)
       )
       if (this.documents.totalCount === 0) {
         this.armIdleTimer()
@@ -227,7 +226,6 @@ export class LspManagedSession {
       await this.recoverFromFailure(error)
     }
   }
-
   private recoverFromFailure(error: unknown): Promise<void> {
     return this.crashes.handleCycleFailure(error, {
       timers: this.timers,
@@ -249,31 +247,31 @@ export class LspManagedSession {
       this.emitStatus()
     }
   }
-
   private onConnectionExited(
     gen: number,
     exit: { code: number | null; signal: NodeJS.Signals | null; stderrTail: string }
   ): void {
-    if (gen !== this.generation || this.stopping || this.disposed) {
-      return
+    if (gen === this.generation && !this.stopping && !this.disposed) {
+      this.config.onSessionCrashed?.(this.sessionKey)
+      this.channel?.dispose(new Error('LSP server process exited unexpectedly'))
+      this.channel = null
+      this.proc = null
+      const recovery = this.recoverFromFailure(
+        new Error(Shutdown.formatUnexpectedLspExitDetail(exit))
+      )
+      recovery.then(undefined, () => {})
+      this.readyPromise = recovery
     }
-    this.channel?.dispose(new Error('LSP server process exited unexpectedly'))
-    this.channel = null
-    this.proc = null
-    const recovery = this.recoverFromFailure(new Error(formatUnexpectedLspExitDetail(exit)))
-    recovery.then(undefined, () => {})
-    this.readyPromise = recovery
   }
 
   private async shutdownCurrentProcess(): Promise<void> {
     this.stopping = true
     this.cycleAbort?.abort()
     this.cycleAbort = null
-    const channel = this.channel
-    const proc = this.proc
+    const { channel, proc } = this
     this.channel = null
     this.proc = null
-    await gracefullyShutdownLspProcess({
+    await Shutdown.gracefullyShutdownLspProcess({
       channel,
       proc,
       shutdownTimeoutMs: this.config.shutdownTimeoutMs,
@@ -289,7 +287,7 @@ export class LspManagedSession {
     })
   }
 
-  private setState(next: LspSessionLifecycleState, errorMessage: string | null): void {
+  private setState(next: Rpc.LspSessionLifecycleState, errorMessage: string | null): void {
     this.state = next
     this.errorMessage = errorMessage
     this.emitStatus()

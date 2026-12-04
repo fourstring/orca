@@ -113,6 +113,8 @@ export type LspManagedSessionConfig = {
   sessionKey: string
   executionHostId: string
   projectRoot: string
+  workspaceBoundary?: string
+  untrustedSubpaths?: Iterable<string>
   descriptor: LspServerDescriptor
   trustedWorkspace: boolean
   disallowedArgs?: readonly string[]
@@ -128,6 +130,9 @@ export type LspManagedSessionConfig = {
   now: () => number
   onEmitEvent: (event: LspServerPushEvent) => void
   onIdleExpired: (session: LspManagedSession) => void
+  onDocumentClosed?: (sessionKey: string, documentUri: string) => void
+  onSessionStopping?: (session: LspManagedSession) => void
+  onSessionCrashed?: (sessionKey: string) => void
   onWatchedFilesGlobsChanged: (
     globs: readonly string[],
     watchers: readonly LspWatchedFileSpec[]
@@ -148,8 +153,15 @@ export type LspSessionPoolHooks = {
   getConfigurationProvider: () => LspWorkspaceConfigurationProvider | null
   getApplyWorkspaceEditHandler: () => LspApplyWorkspaceEditHandler | null
   getDiagnosticBackpressureTransform: () => LspDiagnosticBackpressureTransform | null
-  onBroadcastEvent: (session: LspManagedSession, event: LspServerPushEvent) => void
+  onBroadcastEvent: (
+    session: LspManagedSession,
+    event: LspServerPushEvent,
+    options?: { skipRetention?: boolean }
+  ) => void
   onWatchedFilesRegistration: (event: LspWatchedFilesRegistrationEvent) => void
+  onDocumentClosed?: (sessionKey: string, documentUri: string) => void
+  onSessionStopping?: (session: LspManagedSession) => void
+  onSessionCrashed?: (sessionKey: string) => void
 }
 
 export type LspSessionPoolSettings = {

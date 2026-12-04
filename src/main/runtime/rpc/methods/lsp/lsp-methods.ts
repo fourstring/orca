@@ -15,7 +15,10 @@ import {
 } from '../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import { requireLocalRuntimeFileRoute } from '../../../files/file-target'
 import { isPathInsideWorkspaceRoot } from '../../../lsp/descriptor-registry/lsp-project-root-resolver'
-import { getRuntimeLspSupervisor } from '../../../lsp/runtime-lsp-supervisor-registry'
+import {
+  getRuntimeLspSupervisor,
+  peekRuntimeLspWorkspaceTrustPolicy
+} from '../../../lsp/runtime-lsp-supervisor-registry'
 import { LspDocumentSyncQueue } from '../../../lsp/session-pool/lsp-session-document-tracker'
 import { FORBIDDEN_CLIENT_LSP_METHODS } from '../../../lsp/session-pool/lsp-session-pool-types'
 import type { OrcaRuntimeService } from '../../../orca-runtime'
@@ -46,6 +49,13 @@ async function resolveLspWorkspaceScope(
   if (scope.worktree) {
     const target = await runtime.resolveRuntimeFileTarget(scope.worktree)
     requireLocalRuntimeFileRoute(target)
+    if (target.worktree.repoId) {
+      peekRuntimeLspWorkspaceTrustPolicy(runtime)?.recordKnownWorktree({
+        executionHostId: target.executionHostId,
+        repoId: target.worktree.repoId,
+        path: target.worktree.path
+      })
+    }
     return {
       executionHostId: target.executionHostId,
       workspaceRoot: target.worktree.path
@@ -227,19 +237,15 @@ export const LSP_METHODS = [
           unsubscribe()
           return
         }
-        void supervisor
-          .statusList({
-            executionHostId: scope.executionHostId,
-            workspaceBoundary: scope.workspaceRoot
-          })
-          .then(({ sessions }) => {
-            if (!stream.isClosed()) {
-              for (const session of sessions) {
-                emit({ type: 'sessionStatus', session })
-              }
-            }
-          })
-          .catch(() => undefined)
+        for (const snapshotEvent of supervisor.getReconnectSnapshotEvents({
+          executionHostId: scope.executionHostId,
+          ...(scope.workspaceRoot ? { workspaceRoot: scope.workspaceRoot } : {})
+        })) {
+          if (stream.isClosed()) {
+            break
+          }
+          emit(snapshotEvent)
+        }
       })
     }
   })

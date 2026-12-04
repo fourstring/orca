@@ -1,50 +1,58 @@
-import type { Readable, Writable } from 'node:stream'
 import { runProcess, spawnProcess } from '@orca/process-host'
 import type { PipedProcessSpawner } from '@orca/process-host/process-spec'
-import { forceTerminateProcessTree } from '@orca/process-host/process-tree-termination'
 import { windowsSystem32Binary } from '@orca/process-host/windows-system-binary'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
-import type {
-  LspCommandCandidate,
-  LspServerDescriptor
-} from '../../../../shared/lsp/server-descriptors/lsp-server-descriptor'
+import type { LspServerDescriptor } from '../../../../shared/lsp/server-descriptors/lsp-server-descriptor'
 import { assertRuntimeReadWslDistroRunning } from '../../integrations/git/runtime-wsl-background-read-gate'
+import {
+  isResolvedBinaryInsideUntrustedWorkspace,
+  sanitizeUntrustedCandidateEnv
+} from '../security/lsp-command-trust-boundary'
 import {
   filterCandidatesForWorkspaceTrust,
   resolveNativeCandidateBinary,
   sanitizeCandidateArgs
 } from './lsp-command-candidate-resolver'
+import {
+  wrapSpawnedLspChild,
+  type SpawnedLspProcessExit,
+  type SpawnedLspServerProcess
+} from './lsp-spawned-process-handle'
 import { buildWslLspLaunchExecArgs, probeWslLspCommandCandidates } from './wsl-lsp-command-probe'
-import { resolveWslLspBoundary, type WslLspUriTranslator } from './wsl-lsp-uri-translator'
+import { parseWslUncLocation, resolveWslLspBoundary } from './wsl-lsp-uri-translator'
 
-export { filterCandidatesForWorkspaceTrust, resolveNativeCandidateBinary, sanitizeCandidateArgs }
-
-const MAX_STDERR_TAIL_BYTES = 8_192
-
-export type SpawnedLspProcessExit = {
-  code: number | null
-  signal: NodeJS.Signals | null
-  stderrTail: string
-  spawnError?: Error
+export {
+  filterCandidatesForWorkspaceTrust,
+  resolveNativeCandidateBinary,
+  sanitizeCandidateArgs,
+  type SpawnedLspProcessExit,
+  type SpawnedLspServerProcess
 }
 
-export type SpawnedLspServerProcess = {
-  readonly pid: number | undefined
-  readonly stdin: Writable
-  readonly stdout: Readable
-  readonly stderr: Readable | null
-  readonly resolvedCommand: string
-  readonly resolvedArgs: readonly string[]
-  readonly candidate: LspCommandCandidate
-  readonly wslDistro: string | null
-  readonly uriTranslator: WslLspUriTranslator | null
-  readonly exited: Promise<SpawnedLspProcessExit>
-  kill(): Promise<void>
+function sanitizeOptionalWslEnv(
+  env: Readonly<Record<string, string>> | undefined,
+  trusted: boolean,
+  root: string,
+  boundary: string | null
+): Record<string, string> | undefined {
+  if (!env || trusted) {
+    return env ? { ...env } : undefined
+  }
+  const out: Record<string, string> = {}
+  for (const [key, val] of Object.entries(
+    sanitizeUntrustedCandidateEnv(env, root, boundary, 'linux')
+  )) {
+    if (typeof val === 'string') {
+      out[key] = val
+    }
+  }
+  return out
 }
 
 export type LspSpawnRequest = {
   executionHostId: string
   projectRoot: string
+  workspaceBoundary?: string | null
   descriptor: LspServerDescriptor
   trustedWorkspace: boolean
   disallowedArgs?: readonly string[]
@@ -63,6 +71,7 @@ export type LspHostProcessSpawnerOptions = {
   spawnProcessImpl?: PipedProcessSpawner
   runProcessImpl?: typeof runProcess
   assertWslDistroRunning?: typeof assertRuntimeReadWslDistroRunning
+  realpathImpl?: (targetPath: string) => Promise<string>
 }
 
 export class LspHostProcessSpawner implements LspProcessSpawner {
@@ -71,6 +80,7 @@ export class LspHostProcessSpawner implements LspProcessSpawner {
   private readonly spawnProcessImpl: PipedProcessSpawner
   private readonly runProcessImpl: typeof runProcess
   private readonly assertWslDistroRunning: typeof assertRuntimeReadWslDistroRunning
+  private readonly realpathImpl?: (targetPath: string) => Promise<string>
 
   constructor(options: LspHostProcessSpawnerOptions = {}) {
     this.hostPlatform = options.hostPlatform ?? process.platform
@@ -79,12 +89,15 @@ export class LspHostProcessSpawner implements LspProcessSpawner {
     this.runProcessImpl = options.runProcessImpl ?? runProcess
     this.assertWslDistroRunning =
       options.assertWslDistroRunning ?? assertRuntimeReadWslDistroRunning
+    this.realpathImpl = options.realpathImpl
   }
 
   async spawnServerProcess(request: LspSpawnRequest): Promise<SpawnedLspServerProcess> {
     const candidates = filterCandidatesForWorkspaceTrust(
       request.descriptor,
-      request.trustedWorkspace
+      request.trustedWorkspace,
+      request.projectRoot,
+      request.workspaceBoundary
     )
     if (candidates.length === 0) {
       throw new Error(
@@ -103,9 +116,14 @@ export class LspHostProcessSpawner implements LspProcessSpawner {
         { worktree: { path: request.projectRoot }, executionHostId: LOCAL_EXECUTION_HOST_ID },
         wslBoundary.distro
       )
+      const linuxWorkspaceBoundary = request.workspaceBoundary
+        ? (parseWslUncLocation(request.workspaceBoundary)?.linuxPath ?? null)
+        : null
       const probed = await probeWslLspCommandCandidates({
         distro: wslBoundary.distro,
         linuxProjectRoot: wslBoundary.linuxProjectRoot,
+        linuxWorkspaceBoundary,
+        trustedWorkspace: request.trustedWorkspace,
         candidates,
         runProcessImpl: this.runProcessImpl,
         hostEnv: this.hostEnv,
@@ -117,15 +135,33 @@ export class LspHostProcessSpawner implements LspProcessSpawner {
           `LSP server "${request.descriptor.displayName}" not found in WSL "${wslBoundary.distro}" (tried: ${tried})`
         )
       }
+      const sanitizedGuestPath = request.trustedWorkspace
+        ? probed.guestPathEnv
+        : (sanitizeUntrustedCandidateEnv(
+            { PATH: probed.guestPathEnv },
+            wslBoundary.linuxProjectRoot,
+            linuxWorkspaceBoundary,
+            'linux'
+          ).PATH ?? '')
       const resolvedArgs = sanitizeCandidateArgs(probed.candidate, request.descriptor, request)
       const wslExecArgs = buildWslLspLaunchExecArgs({
         distro: wslBoundary.distro,
         linuxProjectRoot: wslBoundary.linuxProjectRoot,
         resolvedBinary: probed.resolvedBinary,
         candidateArgs: resolvedArgs,
-        candidateEnv: probed.candidate.env,
-        extraEnv: request.extraEnv,
-        guestPathEnv: probed.guestPathEnv
+        candidateEnv: sanitizeOptionalWslEnv(
+          probed.candidate.env,
+          request.trustedWorkspace,
+          wslBoundary.linuxProjectRoot,
+          linuxWorkspaceBoundary
+        ),
+        extraEnv: sanitizeOptionalWslEnv(
+          request.extraEnv,
+          request.trustedWorkspace,
+          wslBoundary.linuxProjectRoot,
+          linuxWorkspaceBoundary
+        ),
+        guestPathEnv: sanitizedGuestPath
       })
       const child = this.spawnProcessImpl({
         program: windowsSystem32Binary('wsl.exe', this.hostEnv),
@@ -133,7 +169,7 @@ export class LspHostProcessSpawner implements LspProcessSpawner {
         env: this.hostEnv,
         stdio: ['pipe', 'pipe', 'pipe']
       })
-      return wrapSpawnedChild({
+      return wrapSpawnedLspChild({
         child,
         resolvedCommand: probed.resolvedBinary,
         resolvedArgs,
@@ -144,11 +180,15 @@ export class LspHostProcessSpawner implements LspProcessSpawner {
     }
 
     for (const candidate of candidates) {
-      const mergedEnv: NodeJS.ProcessEnv = {
-        ...this.hostEnv,
-        ...candidate.env,
-        ...request.extraEnv
-      }
+      const rawEnv: NodeJS.ProcessEnv = { ...this.hostEnv, ...candidate.env, ...request.extraEnv }
+      const mergedEnv = request.trustedWorkspace
+        ? rawEnv
+        : sanitizeUntrustedCandidateEnv(
+            rawEnv,
+            request.projectRoot,
+            request.workspaceBoundary,
+            this.hostPlatform
+          )
       const resolvedBinary = await resolveNativeCandidateBinary(
         candidate.command,
         request.projectRoot,
@@ -156,6 +196,17 @@ export class LspHostProcessSpawner implements LspProcessSpawner {
         this.hostPlatform
       )
       if (!resolvedBinary) {
+        continue
+      }
+      if (
+        !request.trustedWorkspace &&
+        (await isResolvedBinaryInsideUntrustedWorkspace({
+          resolvedBinary,
+          projectRoot: request.projectRoot,
+          workspaceBoundary: request.workspaceBoundary,
+          realpathFn: this.realpathImpl
+        }))
+      ) {
         continue
       }
       const resolvedArgs = sanitizeCandidateArgs(candidate, request.descriptor, request)
@@ -167,7 +218,7 @@ export class LspHostProcessSpawner implements LspProcessSpawner {
         stdio: ['pipe', 'pipe', 'pipe'],
         detached: this.hostPlatform !== 'win32'
       })
-      return wrapSpawnedChild({
+      return wrapSpawnedLspChild({
         child,
         resolvedCommand: resolvedBinary,
         resolvedArgs,
@@ -181,66 +232,5 @@ export class LspHostProcessSpawner implements LspProcessSpawner {
     throw new Error(
       `LSP server "${request.descriptor.displayName}" executable not found (tried: ${tried})`
     )
-  }
-}
-
-function wrapSpawnedChild(params: {
-  child: ReturnType<PipedProcessSpawner>
-  resolvedCommand: string
-  resolvedArgs: readonly string[]
-  candidate: LspCommandCandidate
-  wslDistro: string | null
-  uriTranslator: WslLspUriTranslator | null
-}): SpawnedLspServerProcess {
-  const { child } = params
-  const { stdin, stdout, stderr } = child
-  if (!stdin || !stdout) {
-    throw new Error('Spawned LSP process is missing piped stdin/stdout streams')
-  }
-  stdin.on('error', () => {})
-  stdout.on('error', () => {})
-  stderr?.on('error', () => {})
-
-  let stderrTail = ''
-  stderr?.on('data', (chunk: Buffer | string) => {
-    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
-    stderrTail = (stderrTail + text).slice(-MAX_STDERR_TAIL_BYTES)
-  })
-
-  const exited = new Promise<SpawnedLspProcessExit>((resolve) => {
-    let settled = false
-    const finish = (outcome: SpawnedLspProcessExit): void => {
-      if (!settled) {
-        settled = true
-        resolve(outcome)
-      }
-    }
-    child.once('error', (error) =>
-      finish({ code: null, signal: null, stderrTail, spawnError: error })
-    )
-    child.once('close', (code, signal) => finish({ code, signal, stderrTail }))
-  })
-
-  return {
-    get pid() {
-      return child.pid
-    },
-    stdin,
-    stdout,
-    stderr: stderr ?? null,
-    resolvedCommand: params.resolvedCommand,
-    resolvedArgs: params.resolvedArgs,
-    candidate: params.candidate,
-    wslDistro: params.wslDistro,
-    uriTranslator: params.uriTranslator,
-    exited,
-    kill: async () => {
-      await forceTerminateProcessTree(child).catch(() => false)
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        /* already exited */
-      }
-    }
   }
 }

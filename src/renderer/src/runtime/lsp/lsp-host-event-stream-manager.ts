@@ -34,6 +34,7 @@ export type LspHostEventStreamManagerConfig = {
   initialReconnectDelayMs?: number
   maxReconnectDelayMs?: number
   onPushEvent: (route: HostRoute, hostKey: string, event: LspServerPushEvent) => void
+  onStreamReconnecting?: (hostKey: string) => void
   onReconnected: (route: HostRoute, hostKey: string, fence: HostIdentityFence) => Promise<void>
   onHostFenceInvalidated: (hostKey: string) => void
 }
@@ -128,16 +129,15 @@ export class LspHostEventStreamManager {
   }
 
   dispose(): void {
-    if (this.disposed) {
-      return
+    if (!this.disposed) {
+      this.disposed = true
+      this.stopRetirementListener()
+      this.stopRevisionListener()
+      for (const slot of Array.from(this.slots.values())) {
+        this.closeSlot(slot, false)
+      }
+      this.slots.clear()
     }
-    this.disposed = true
-    this.stopRetirementListener()
-    this.stopRevisionListener()
-    for (const slot of Array.from(this.slots.values())) {
-      this.closeSlot(slot, false)
-    }
-    this.slots.clear()
   }
 
   private openSlot(slot: HostStreamSlot, isReconnect: boolean): Promise<void> {
@@ -145,6 +145,9 @@ export class LspHostEventStreamManager {
     const gen = ++slot.generation
     const fence = captureHostIdentityFence(slot.route)
     slot.activeFence = fence
+    if (isReconnect || slot.hasConnectedBefore) {
+      this.config.onStreamReconnecting?.(slot.hostKey)
+    }
     const promise = this.subscribeRpc(
       slot.route.target,
       'lsp.events',
@@ -280,15 +283,14 @@ export class LspHostEventStreamManager {
   }
 
   private closeSlot(slot: HostStreamSlot, fenceInvalidated: boolean): void {
-    if (slot.closed) {
-      return
-    }
-    slot.closed = true
-    this.clearReconnectTimer(slot)
-    this.releaseHandle(slot)
-    this.slots.delete(slot.hostKey)
-    if (fenceInvalidated) {
-      this.config.onHostFenceInvalidated(slot.hostKey)
+    if (!slot.closed) {
+      slot.closed = true
+      this.clearReconnectTimer(slot)
+      this.releaseHandle(slot)
+      this.slots.delete(slot.hostKey)
+      if (fenceInvalidated) {
+        this.config.onHostFenceInvalidated(slot.hostKey)
+      }
     }
   }
 }
