@@ -4,8 +4,14 @@ import type {
   LspDiagnosticSeverity,
   LspDiagnosticTag
 } from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import { isShadowSiblingUri } from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
 import type { LspModelContext } from './lsp-model-context-store'
-import { lspRangeToMonaco, lspUriToMonacoUri } from './lsp-monaco-protocol-codec'
+import {
+  isPlainRecord,
+  isValidLspRange,
+  lspRangeToMonaco,
+  lspUriToMonacoUri
+} from './lsp-monaco-protocol-codec'
 
 export const LSP_MARKER_OWNER_PREFIX = 'lsp:'
 
@@ -63,19 +69,25 @@ export function convertLspDiagnosticToMarker(
       ? { value: codeStr, target: lspUriToMonacoUri(monaco, diagnostic.codeDescription.href) }
       : codeStr
   const tags = lspTagsToMonacoMarkerTags(diagnostic.tags)
-  const relatedInformation = diagnostic.relatedInformation?.length
-    ? diagnostic.relatedInformation.map((info) => {
-        const relatedRange = lspRangeToMonaco(info.location.range)
-        return {
-          resource: resolveOpenModelUri(info.location.uri, context),
-          message: info.message,
-          startLineNumber: relatedRange.startLineNumber,
-          startColumn: relatedRange.startColumn,
-          endLineNumber: relatedRange.endLineNumber,
-          endColumn: relatedRange.endColumn
-        }
-      })
-    : undefined
+  const rawRelated = diagnostic.relatedInformation
+  let relatedInformation: Monaco.editor.IRelatedInformation[] | undefined
+  if (rawRelated && rawRelated.length > 0) {
+    const nonShadowRelated = rawRelated.filter((info) => !isShadowSiblingUri(info.location.uri))
+    if (nonShadowRelated.length === 0) {
+      return null
+    }
+    relatedInformation = nonShadowRelated.map((info) => {
+      const relatedRange = lspRangeToMonaco(info.location.range)
+      return {
+        resource: resolveOpenModelUri(info.location.uri, context),
+        message: info.message,
+        startLineNumber: relatedRange.startLineNumber,
+        startColumn: relatedRange.startColumn,
+        endLineNumber: relatedRange.endLineNumber,
+        endColumn: relatedRange.endColumn
+      }
+    })
+  }
 
   return {
     severity: lspSeverityToMonacoMarkerSeverity(diagnostic.severity),
@@ -109,4 +121,29 @@ export function markerMatchesDiagnostic(
     marker.endLineNumber === range.endLineNumber &&
     marker.endColumn === range.endColumn
   )
+}
+
+export function extractValidPulledDiagnostics(items: readonly unknown[]): LspDiagnostic[] {
+  return items.filter(
+    (entry): entry is LspDiagnostic =>
+      isPlainRecord(entry) && typeof entry.message === 'string' && isValidLspRange(entry.range)
+  )
+}
+
+export function correlateMarkersWithRawDiagnostics(
+  perServer: ReadonlyMap<string, readonly LspDiagnostic[]>,
+  context: LspModelContext,
+  markers: readonly Monaco.editor.IMarkerData[]
+): LspDiagnostic[] {
+  const matched: LspDiagnostic[] = []
+  for (const marker of markers) {
+    for (const diagnostics of perServer.values()) {
+      const hit = diagnostics.find((diag) => markerMatchesDiagnostic(marker, diag, context))
+      if (hit) {
+        matched.push(hit)
+        break
+      }
+    }
+  }
+  return matched
 }

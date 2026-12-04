@@ -1,14 +1,26 @@
 import { DiffTooLargeNotice } from '../large-files/DiffTooLargeNotice'
-import { Suspense, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import {
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject
+} from 'react'
 import type { editor } from 'monaco-editor'
 import { lazyWithRetry as lazy } from '@/app-shell/startup/lazy-with-retry'
 import { AlertCircle, RefreshCw } from 'lucide-react'
 import { DiffEditor, type DiffOnMount } from '@monaco-editor/react'
 import { cn } from '@/lib/class-names'
 import { Button } from '@/components/ui/button'
+import type { WorkspaceResource } from '@/lib/workspace/ownership/workspace-copy-owner'
+import type { DiffViewerModelPaths } from '../monaco-view/diff-monaco-model-disposal'
 import { combinedDiffSectionScrollbarOptions } from '../monaco-view/diff-editor-scrollbar-options'
 import { isCombinedDiffSizeUnknown } from '../../combined-diff/load-sections/combined-diff-on-demand-load'
 import type { DiffSection } from './diff-section-types'
+import type { LspNotifySaveOptions } from '@/lib/editor/lsp/document-sync/lsp-document-sync-arbiter'
+import { useDiffSectionLspProjection } from './use-diff-section-lsp-projection'
 import { useTranslate } from '@/i18n/use-translate'
 import { LargeDiffFallback } from '../large-files/LargeDiffFallback'
 import { LargeDiffLoadPrompt } from '../large-files/LargeDiffLoadPrompt'
@@ -42,7 +54,13 @@ type DiffSectionBodyProps = {
   sideBySide: boolean
   isDark: boolean
   language: string
-  modelPathBase: string
+  modelPaths: DiffViewerModelPaths
+  filePath?: string
+  originalFilePath?: string
+  worktreeId?: string
+  workspaceRootPath?: string
+  noteSource?: WorkspaceResource
+  isSurfaceVisible?: boolean
   isEditable: boolean
   typography: EditorTypography
   diffWordWrap?: boolean
@@ -50,6 +68,9 @@ type DiffSectionBodyProps = {
   onRetrySection: (index: number) => void
   onLoadDeferredSection: (index: number) => void
   onSaveLimitedDiff: () => void
+  notifyLspSaveRef?: MutableRefObject<
+    ((text?: string, options?: LspNotifySaveOptions) => void) | null
+  >
   onMount: DiffOnMount
 }
 
@@ -62,7 +83,13 @@ export function DiffSectionBody({
   sideBySide,
   isDark,
   language: coreLanguage,
-  modelPathBase,
+  modelPaths,
+  filePath,
+  originalFilePath,
+  worktreeId,
+  workspaceRootPath,
+  noteSource,
+  isSurfaceVisible = true,
   isEditable,
   typography,
   diffWordWrap,
@@ -70,16 +97,46 @@ export function DiffSectionBody({
   onRetrySection,
   onLoadDeferredSection,
   onSaveLimitedDiff,
+  notifyLspSaveRef,
   onMount
 }: DiffSectionBodyProps): React.JSX.Element {
   const t = useTranslate()
   const language = usePluginSyntaxLanguage(section.path, coreLanguage)
   const monacoTheme = useMonacoTheme(isDark)
   const renderLimit = section.largeDiffRenderLimit?.limited ? section.largeDiffRenderLimit : null
+  const containerRef = useRef<HTMLDivElement | null>(null)
   const diffEditorRef = useRef<editor.IStandaloneDiffEditor | null>(null)
+  const [mountedDiffEditor, setMountedDiffEditor] = useState<editor.IStandaloneDiffEditor | null>(
+    null
+  )
   const wordWrapOptionsSubRef = useRef<{ dispose: () => void } | null>(null)
   const wordWrapMountFrameRef = useRef(0)
   const diffWordWrapRef = useRef(diffWordWrap)
+  const { notifySave: notifyLspSave } = useDiffSectionLspProjection({
+    containerRef,
+    mountedDiffEditor,
+    filePath: filePath ?? section.path,
+    originalFilePath,
+    coreLanguage,
+    isEditable,
+    worktreeId,
+    workspaceRootPath,
+    noteSource,
+    originalModelPath: modelPaths.originalModelPath,
+    modifiedModelPath: modelPaths.modifiedModelPath,
+    isSurfaceVisible
+  })
+  useLayoutEffect(() => {
+    if (!notifyLspSaveRef) {
+      return
+    }
+    notifyLspSaveRef.current = notifyLspSave
+    return () => {
+      if (notifyLspSaveRef.current === notifyLspSave) {
+        notifyLspSaveRef.current = null
+      }
+    }
+  }, [notifyLspSave, notifyLspSaveRef])
   // Why: @monaco-editor/react calls updateOptions whenever this object's identity changes.
   const editorOptions = useMemo<editor.IDiffEditorConstructionOptions>(
     () => ({
@@ -114,6 +171,7 @@ export function DiffSectionBody({
   }, [language])
   const handleEditorMount: DiffOnMount = (diffEditor, monaco) => {
     diffEditorRef.current = diffEditor
+    setMountedDiffEditor(diffEditor)
     applyModelLanguage([diffEditor.getModel()?.original, diffEditor.getModel()?.modified], language)
     const cleanupHorizontalWheelScroll = installDiffEditorHorizontalWheelScroll(diffEditor)
     const cleanupCursorReveal = installCombinedDiffCursorReveal(diffEditor)
@@ -127,6 +185,7 @@ export function DiffSectionBody({
       wordWrapOptionsSubRef.current?.dispose()
       wordWrapOptionsSubRef.current = null
       diffEditorRef.current = null
+      setMountedDiffEditor(null)
     })
     // Monaco applies its inline wrap override after mount when width is known.
     wordWrapMountFrameRef.current = requestAnimationFrame(() => {
@@ -161,6 +220,7 @@ export function DiffSectionBody({
 
   return (
     <div
+      ref={containerRef}
       className={cn('relative', useIntrinsicImageHeight && 'overflow-visible')}
       style={sectionBodyHeight === undefined ? undefined : { height: sectionBodyHeight }}
     >
@@ -257,8 +317,8 @@ export function DiffSectionBody({
           theme={monacoTheme}
           onMount={handleEditorMount}
           // The React wrapper may dispose models before widgets; retain them through teardown and dispose unattached models next tick.
-          originalModelPath={`${modelPathBase}:original`}
-          modifiedModelPath={`${modelPathBase}:modified`}
+          originalModelPath={modelPaths.originalModelPath}
+          modifiedModelPath={modelPaths.modifiedModelPath}
           keepCurrentOriginalModel
           keepCurrentModifiedModel
           options={editorOptions}

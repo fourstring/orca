@@ -1,4 +1,5 @@
 import type * as Monaco from 'monaco-editor'
+import { isShadowSiblingUri } from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
 import {
   dispatchLspDocumentRequest,
   mapLspRangeToModel,
@@ -26,6 +27,24 @@ function mapRangeForTargetUri(
   return lspRangeToMonaco(range)
 }
 
+function resolveSafeNavigationUri(
+  deps: LspAdapterRuntimeDeps,
+  context: LspModelContext,
+  targetLspUri: string
+): Monaco.Uri | null {
+  if (isShadowSiblingUri(targetLspUri)) {
+    if (
+      !context.isShadowDocument ||
+      normalizeLspUriForMatch(targetLspUri) !== normalizeLspUriForMatch(context.documentUri)
+    ) {
+      return null
+    }
+    const remapped = context.resolveTargetUri?.(targetLspUri) ?? null
+    return remapped && !isShadowSiblingUri(remapped.toString()) ? remapped : null
+  }
+  return resolveNavigationTargetUri(deps, context, targetLspUri)
+}
+
 function convertLocationOrLink(
   deps: LspAdapterRuntimeDeps,
   context: LspModelContext,
@@ -35,9 +54,9 @@ function convertLocationOrLink(
     return null
   }
   if (typeof entry.targetUri === 'string' && isValidLspRange(entry.targetRange)) {
-    const uri = resolveNavigationTargetUri(deps, context, entry.targetUri)
-    const range = mapRangeForTargetUri(context, entry.targetUri, entry.targetRange)
-    if (!range) {
+    const uri = resolveSafeNavigationUri(deps, context, entry.targetUri)
+    const range = uri ? mapRangeForTargetUri(context, entry.targetUri, entry.targetRange) : null
+    if (!uri || !range) {
       return null
     }
     const targetSelectionRange = isValidLspRange(entry.targetSelectionRange)
@@ -54,12 +73,9 @@ function convertLocationOrLink(
     }
   }
   if (typeof entry.uri === 'string' && isValidLspRange(entry.range)) {
-    const uri = resolveNavigationTargetUri(deps, context, entry.uri)
-    const range = mapRangeForTargetUri(context, entry.uri, entry.range)
-    if (!range) {
-      return null
-    }
-    return { uri, range }
+    const uri = resolveSafeNavigationUri(deps, context, entry.uri)
+    const range = uri ? mapRangeForTargetUri(context, entry.uri, entry.range) : null
+    return uri && range ? { uri, range } : null
   }
   return null
 }
@@ -86,13 +102,7 @@ function dedupeLocationLinks(
   const seen = new Set<string>()
   const unique: Monaco.languages.LocationLink[] = []
   for (const link of links) {
-    const key = [
-      link.uri.toString(),
-      link.range.startLineNumber,
-      link.range.startColumn,
-      link.range.endLineNumber,
-      link.range.endColumn
-    ].join(':')
+    const key = `${link.uri.toString()}:${link.range.startLineNumber}:${link.range.startColumn}:${link.range.endLineNumber}:${link.range.endColumn}`
     if (!seen.has(key)) {
       seen.add(key)
       unique.push(link)
@@ -109,11 +119,8 @@ async function provideNavigationLinks(
   token: Monaco.CancellationToken
 ): Promise<Monaco.languages.LocationLink[] | null> {
   const modelContext = deps.resolveModelContext(model)
-  if (!modelContext) {
-    return null
-  }
-  const lspPosition = mapModelPositionToLsp(modelContext, position)
-  if (!lspPosition) {
+  const lspPosition = modelContext ? mapModelPositionToLsp(modelContext, position) : null
+  if (!modelContext || !lspPosition) {
     return null
   }
   const responses = await dispatchLspDocumentRequest(
@@ -137,11 +144,8 @@ export function createLspHoverProvider(
   return {
     provideHover: async (model, position, token) => {
       const modelContext = deps.resolveModelContext(model)
-      if (!modelContext) {
-        return null
-      }
-      const lspPosition = mapModelPositionToLsp(modelContext, position)
-      if (!lspPosition) {
+      const lspPosition = modelContext ? mapModelPositionToLsp(modelContext, position) : null
+      if (!modelContext || !lspPosition) {
         return null
       }
       const responses = await dispatchLspDocumentRequest(
@@ -154,23 +158,18 @@ export function createLspHoverProvider(
       const contents: Monaco.IMarkdownString[] = []
       let range: Monaco.IRange | undefined
       for (const response of responses) {
-        const result = response.result
-        if (!isPlainRecord(result)) {
+        if (!isPlainRecord(response.result)) {
           continue
         }
-        const converted = lspHoverContentsToMonaco(result.contents)
-        if (converted.length === 0) {
-          continue
-        }
-        contents.push(...converted)
-        if (!range && isValidLspRange(result.range)) {
-          range = mapLspRangeToModel(modelContext, result.range) ?? undefined
+        const converted = lspHoverContentsToMonaco(response.result.contents)
+        if (converted.length > 0) {
+          contents.push(...converted)
+          if (!range && isValidLspRange(response.result.range)) {
+            range = mapLspRangeToModel(modelContext, response.result.range) ?? undefined
+          }
         }
       }
-      if (contents.length === 0) {
-        return null
-      }
-      return { contents, ...(range ? { range } : {}) }
+      return contents.length > 0 ? { contents, ...(range ? { range } : {}) } : null
     }
   }
 }
@@ -217,11 +216,8 @@ export function createLspReferenceProvider(
   return {
     provideReferences: async (model, position, context, token) => {
       const modelContext = deps.resolveModelContext(model)
-      if (!modelContext) {
-        return null
-      }
-      const lspPosition = mapModelPositionToLsp(modelContext, position)
-      if (!lspPosition) {
+      const lspPosition = modelContext ? mapModelPositionToLsp(modelContext, position) : null
+      if (!modelContext || !lspPosition) {
         return null
       }
       const responses = await dispatchLspDocumentRequest(
@@ -237,7 +233,16 @@ export function createLspReferenceProvider(
       )
       const collected: Monaco.languages.LocationLink[] = []
       for (const response of responses) {
-        collected.push(...collectLocationsFromResult(deps, modelContext, response.result))
+        const rawList = Array.isArray(response.result)
+          ? response.result
+          : response.result
+            ? [response.result]
+            : []
+        const filtered = rawList.filter((item) => {
+          const uri = isPlainRecord(item) ? (item.targetUri ?? item.uri) : undefined
+          return typeof uri !== 'string' || !isShadowSiblingUri(uri)
+        })
+        collected.push(...collectLocationsFromResult(deps, modelContext, filtered))
       }
       const unique = dedupeLocationLinks(collected)
       return unique.length > 0 ? unique.map(({ uri, range }) => ({ uri, range })) : null
@@ -251,11 +256,8 @@ export function createLspDocumentHighlightProvider(
   return {
     provideDocumentHighlights: async (model, position, token) => {
       const modelContext = deps.resolveModelContext(model)
-      if (!modelContext) {
-        return null
-      }
-      const lspPosition = mapModelPositionToLsp(modelContext, position)
-      if (!lspPosition) {
+      const lspPosition = modelContext ? mapModelPositionToLsp(modelContext, position) : null
+      if (!modelContext || !lspPosition) {
         return null
       }
       const responses = await dispatchLspDocumentRequest(
@@ -271,18 +273,17 @@ export function createLspDocumentHighlightProvider(
           continue
         }
         for (const item of response.result) {
-          if (!isPlainRecord(item) || !isValidLspRange(item.range)) {
-            continue
+          const range =
+            isPlainRecord(item) && isValidLspRange(item.range)
+              ? mapLspRangeToModel(modelContext, item.range)
+              : null
+          if (range) {
+            const kind =
+              typeof item.kind === 'number' && item.kind >= 1 && item.kind <= 3
+                ? ((item.kind - 1) as Monaco.languages.DocumentHighlightKind)
+                : (0 as Monaco.languages.DocumentHighlightKind)
+            highlights.push({ range, kind })
           }
-          const range = mapLspRangeToModel(modelContext, item.range)
-          if (!range) {
-            continue
-          }
-          const kind =
-            typeof item.kind === 'number' && item.kind >= 1 && item.kind <= 3
-              ? ((item.kind - 1) as Monaco.languages.DocumentHighlightKind)
-              : (0 as Monaco.languages.DocumentHighlightKind)
-          highlights.push({ range, kind })
         }
       }
       return highlights.length > 0 ? highlights : null

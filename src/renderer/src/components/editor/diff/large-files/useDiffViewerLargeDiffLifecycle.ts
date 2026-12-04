@@ -16,6 +16,8 @@ type DiffViewerLargeDiffLifecycleInput = {
   modelOwnerKey?: string
   originalModelKey?: string
   modifiedModelKey?: string
+  filePath?: string
+  originalFilePath?: string
   diffEditorRef: RefObject<editor.IStandaloneDiffEditor | null>
   onEnterFallback: () => void
 }
@@ -26,6 +28,8 @@ export function useDiffViewerLargeDiffLifecycle({
   modelOwnerKey,
   originalModelKey,
   modifiedModelKey,
+  filePath,
+  originalFilePath,
   diffEditorRef,
   onEnterFallback
 }: DiffViewerLargeDiffLifecycleInput): {
@@ -42,9 +46,19 @@ export function useDiffViewerLargeDiffLifecycle({
         modelOwnerKey,
         originalModelKey,
         modifiedModelKey,
-        generationSuffix: largeDiffModelGenerationSuffix
+        generationSuffix: largeDiffModelGenerationSuffix,
+        filePath,
+        originalFilePath
       }),
-    [modelKey, modelOwnerKey, originalModelKey, modifiedModelKey, largeDiffModelGenerationSuffix]
+    [
+      modelKey,
+      modelOwnerKey,
+      originalModelKey,
+      modifiedModelKey,
+      largeDiffModelGenerationSuffix,
+      filePath,
+      originalFilePath
+    ]
   )
   const currentDiffModelPathsRef = useRef(currentDiffModelPaths)
   currentDiffModelPathsRef.current = currentDiffModelPaths

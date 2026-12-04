@@ -1,5 +1,6 @@
 import type * as Monaco from 'monaco-editor'
 import type { LspTextDocumentContentChangeEvent } from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import { getLspDocumentSyncArbiter } from '../document-sync/lsp-document-sync-arbiter'
 import type { LspModelContext } from './lsp-model-context-store'
 import { monacoRangeToLsp } from './lsp-monaco-protocol-codec'
 import {
@@ -35,6 +36,12 @@ export function attachMonacoModelToLsp(params: {
 }): LspModelDocumentAttachment {
   const { model } = params
   const registry = params.registry ?? getMonacoLspCapabilityRegistry()
+  if (!params.context.isShadowDocument) {
+    return getLspDocumentSyncArbiter(registry).attachModeAModel({
+      model,
+      context: params.context
+    })
+  }
   const client = registry.client
   const modelUri = model.uri.toString()
 

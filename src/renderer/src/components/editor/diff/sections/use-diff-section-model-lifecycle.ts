@@ -1,23 +1,24 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { monaco } from '@/lib/editor/monaco/monaco-setup'
-import { disposeUnattachedMonacoModelPaths } from '../monaco-view/diff-monaco-model-disposal'
+import {
+  disposeUnattachedMonacoModelPaths,
+  type DiffViewerModelPaths
+} from '../monaco-view/diff-monaco-model-disposal'
 
 // Dispose virtualized rows’ models on unmount/collapse so remounts cannot leak detached models.
 export function useDiffSectionModelLifecycle(params: {
-  modelPathBase: string
+  modelPaths: DiffViewerModelPaths
   collapsed: boolean
 }): {
   disposeDiffModels: () => void
   setSectionRootNode: (node: HTMLDivElement | null) => void
 } {
+  const { originalModelPath, modifiedModelPath } = params.modelPaths
   const disposeDiffModels = useCallback(() => {
     window.setTimeout(() => {
-      disposeUnattachedMonacoModelPaths(monaco, [
-        `${params.modelPathBase}:original`,
-        `${params.modelPathBase}:modified`
-      ])
+      disposeUnattachedMonacoModelPaths(monaco, [originalModelPath, modifiedModelPath])
     }, 0)
-  }, [params.modelPathBase])
+  }, [originalModelPath, modifiedModelPath])
   const disposeDiffModelsRef = useRef(disposeDiffModels)
   // Keep callback-ref dispose path on the latest disposer without render-time mutation.
   useEffect(() => {

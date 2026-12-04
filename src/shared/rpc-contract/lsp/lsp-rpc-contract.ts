@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { LspDiffSnapshotStrategy } from '../../lsp/server-descriptors/lsp-server-descriptor'
 import { lazyZodSchema } from '../../schema/lazy-zod-schema'
 import {
   LspAnnotatedTextEditSchema,
@@ -109,6 +110,7 @@ export type LspSessionStatusSnapshot = {
   state: LspSessionLifecycleState
   projectRoot: string
   executionHostId: string
+  diffSnapshotStrategy?: LspDiffSnapshotStrategy
   capabilities?: Record<string, unknown>
   dynamicCapabilities?: Record<string, unknown>
   activeToolchainLabel?: string

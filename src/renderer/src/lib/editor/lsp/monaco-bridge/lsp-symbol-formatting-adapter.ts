@@ -110,7 +110,7 @@ export function createLspRenameProvider(
   const provider: Monaco.languages.RenameProvider = {
     provideRenameEdits: async (model, position, newName, token) => {
       const modelContext = deps.resolveModelContext(model)
-      if (!modelContext) {
+      if (!modelContext || modelContext.isShadowDocument) {
         return null
       }
       const lspPosition = mapModelPositionToLsp(modelContext, position)
@@ -143,7 +143,7 @@ export function createLspRenameProvider(
   if (options.prepareProvider) {
     provider.resolveRenameLocation = async (model, position, token) => {
       const modelContext = deps.resolveModelContext(model)
-      if (!modelContext) {
+      if (!modelContext || modelContext.isShadowDocument) {
         return null
       }
       const lspPosition = mapModelPositionToLsp(modelContext, position)

@@ -1,4 +1,9 @@
 import type { editor } from 'monaco-editor'
+import {
+  encodeDiffViewerModelPathPrefix,
+  encodeManagedDiffModelUri,
+  findOwnedDiffUriPrefix
+} from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
 
 type DiffViewerModelPathInput = {
   modelKey: string
@@ -6,6 +11,16 @@ type DiffViewerModelPathInput = {
   originalModelKey?: string
   modifiedModelKey?: string
   generationSuffix: string
+  filePath?: string
+  originalFilePath?: string
+}
+
+type DiffSectionModelPathInput = {
+  worktreeKey: string
+  sectionKey: string
+  contentGeneration: number
+  filePath?: string
+  originalFilePath?: string
 }
 
 type DiffViewerModelPathPrefixes = {
@@ -27,21 +42,16 @@ export type MonacoModelRegistry = {
   }
 }
 
-function encodeDiffViewerModelKey(modelKey: string): string {
-  return encodeURIComponent(modelKey).replace(/~/g, '~7E').replace(/%/g, '~')
-}
-
 export function getDiffViewerMonacoModelPathPrefixes(
   modelKey: string
 ): DiffViewerModelPathPrefixes {
-  const encodedOwnerKey = encodeDiffViewerModelKey(modelKey)
   return {
-    originalModelPathPrefix: `diff:original:${encodedOwnerKey}`,
-    modifiedModelPathPrefix: `diff:modified:${encodedOwnerKey}`
+    originalModelPathPrefix: encodeDiffViewerModelPathPrefix('original', modelKey),
+    modifiedModelPathPrefix: encodeDiffViewerModelPathPrefix('modified', modelKey)
   }
 }
 
-type DiffViewerModelPaths = { originalModelPath: string; modifiedModelPath: string }
+export type DiffViewerModelPaths = { originalModelPath: string; modifiedModelPath: string }
 
 // Views unmount while keeping their models, so a remount must know which pair it supersedes.
 const lastDiffViewerModelPathsByOwner = new Map<string, Map<string, DiffViewerModelPaths>>()
@@ -79,15 +89,51 @@ export function getDiffViewerMonacoModelPaths({
   modelOwnerKey = modelKey,
   originalModelKey,
   modifiedModelKey,
-  generationSuffix
+  generationSuffix,
+  filePath,
+  originalFilePath
 }: DiffViewerModelPathInput): DiffViewerModelPaths {
-  const prefixes = getDiffViewerMonacoModelPathPrefixes(modelOwnerKey)
-  const resolvedOriginalModelKey = encodeDiffViewerModelKey(originalModelKey ?? modelKey)
-  const resolvedModifiedModelKey = encodeDiffViewerModelKey(modifiedModelKey ?? modelKey)
-
   return {
-    originalModelPath: `${prefixes.originalModelPathPrefix}:${resolvedOriginalModelKey}${generationSuffix}`,
-    modifiedModelPath: `${prefixes.modifiedModelPathPrefix}:${resolvedModifiedModelKey}${generationSuffix}`
+    originalModelPath: encodeManagedDiffModelUri({
+      side: 'original',
+      ownerKey: modelOwnerKey,
+      slotKey: originalModelKey ?? modelKey,
+      generationSuffix,
+      filePath: originalFilePath ?? filePath
+    }),
+    modifiedModelPath: encodeManagedDiffModelUri({
+      side: 'modified',
+      ownerKey: modelOwnerKey,
+      slotKey: modifiedModelKey ?? modelKey,
+      generationSuffix,
+      filePath
+    })
+  }
+}
+
+export function getDiffSectionMonacoModelPaths({
+  worktreeKey,
+  sectionKey,
+  contentGeneration,
+  filePath,
+  originalFilePath
+}: DiffSectionModelPathInput): DiffViewerModelPaths {
+  const generationSuffix = String(contentGeneration)
+  return {
+    originalModelPath: encodeManagedDiffModelUri({
+      side: 'section-original',
+      ownerKey: worktreeKey,
+      slotKey: sectionKey,
+      generationSuffix,
+      filePath: originalFilePath ?? filePath
+    }),
+    modifiedModelPath: encodeManagedDiffModelUri({
+      side: 'section-modified',
+      ownerKey: worktreeKey,
+      slotKey: sectionKey,
+      generationSuffix,
+      filePath
+    })
   }
 }
 
@@ -134,8 +180,8 @@ export function disposeUnattachedMonacoModelsByPathPrefixes(
   for (const model of monacoRegistry.editor.getModels()) {
     // Uri.parse can expose decoded or encoded tab IDs; match both renderings.
     const prefix =
-      findOwnedPathPrefix(model.uri.toString(true), ownedPrefixes, bounds) ??
-      findOwnedPathPrefix(model.uri.toString(), ownedPrefixes, bounds)
+      findOwnedDiffUriPrefix(model.uri.toString(true), ownedPrefixes, bounds) ??
+      findOwnedDiffUriPrefix(model.uri.toString(), ownedPrefixes, bounds)
     if (prefix !== undefined && isStillOwned(prefix)) {
       if (model.isAttachedToEditor()) {
         onAttachedModel?.(model, prefix)
@@ -144,32 +190,6 @@ export function disposeUnattachedMonacoModelsByPathPrefixes(
       }
     }
   }
-}
-
-/** Probe URI colon boundaries for exact/prefix ownership, making work depend on segments rather than owned-prefix count. */
-function findOwnedPathPrefix(
-  uriString: string,
-  ownedPrefixes: ReadonlySet<string>,
-  bounds: { shortestPrefixLength: number; longestPrefixLength: number }
-): string | undefined {
-  if (ownedPrefixes.has(uriString)) {
-    return uriString
-  }
-
-  for (
-    let boundary = uriString.indexOf(':');
-    boundary !== -1 && boundary <= bounds.longestPrefixLength;
-    boundary = uriString.indexOf(':', boundary + 1)
-  ) {
-    if (
-      boundary >= bounds.shortestPrefixLength &&
-      ownedPrefixes.has(uriString.slice(0, boundary))
-    ) {
-      return uriString.slice(0, boundary)
-    }
-  }
-
-  return undefined
 }
 
 function disposeUnattachedMonacoModel(model: DisposableMonacoModel | null): void {

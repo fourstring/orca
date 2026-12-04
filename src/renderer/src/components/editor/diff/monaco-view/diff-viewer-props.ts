@@ -11,13 +11,17 @@ export type DiffViewerProps = {
   modifiedContent: string
   language: string
   filePath: string
+  originalFilePath?: string
   relativePath: string
   sideBySide: boolean
   editable?: boolean
   // Hosted review dialogs may have no workspace for local comments.
   worktreeId?: string
+  workspaceRootPath?: string
   /** The diff's tab; its review notes belong to the copy it names. */
   noteSource?: WorkspaceResource
+  /** Optional LSP-only workspace scope for compare modals that must not enable review-comment actions. */
+  lspScope?: { worktreeId?: string; noteSource?: WorkspaceResource }
   onAddLineComment?: (args: {
     lineNumber: number
     startLine?: number
@@ -27,7 +31,7 @@ export type DiffViewerProps = {
   addLineCommentLabel?: string
   addLineCommentPlaceholder?: string
   onContentChange?: (content: string) => void
-  onSave?: (content: string) => void
+  onSave?: (content: string) => Promise<boolean> | void
   largeDiffRenderLimit?: LargeDiffRenderLimit
   // Render-limited IPC bodies are blank placeholders, never saveable drafts.
   largeDiffSaveContentAvailable?: boolean

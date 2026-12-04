@@ -7,6 +7,7 @@ import type {
 } from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import type { HostRoute } from '../../../../runtime/rpc/targets/runtime-client-target'
 import { hostRouteKey } from '../../../../runtime/lsp/lsp-runtime-client'
+import { isManagedDiffModelUri } from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
 import { normalizeLspUriForMatch } from './lsp-monaco-protocol-codec'
 
 export type LspModelContext = {
@@ -16,8 +17,18 @@ export type LspModelContext = {
   filePath: string
   languageId: string
   monacoLanguageId?: string
+  modelUri?: string
   documentUri: string
   isShadowDocument?: boolean
+  /** Shared version lookup for H2 Mode A multi-view document sync arbitration. */
+  getSyncedVersion?: () => number
+  /** Verifies that an attached Mode A model's text matches the server-synced document text. */
+  isModelContentSynced?: () => boolean
+  /** Pre-request lifecycle hook for H2 Mode B on-demand shadow sibling sync & TTL gating. */
+  beforeDispatchRequest?: (
+    method: string,
+    token: Monaco.CancellationToken
+  ) => Promise<boolean> | boolean
   /** Optional coordinate projections for H2 Mode B hunk-mapped diff models. */
   mapPositionToLsp?: (position: Monaco.IPosition) => LspPosition | null
   mapRangeToLsp?: (range: Monaco.IRange) => LspRange | null
@@ -151,6 +162,7 @@ export class LspModelContextRegistry {
   private readonly listeners = new Set<() => void>()
 
   registerModelContext(modelUri: string, context: LspModelContext): () => void {
+    context.modelUri ??= modelUri
     this.contextsByModelUri.set(modelUri, context)
     this.emitChanged()
     return () => {
@@ -187,16 +199,22 @@ export class LspModelContextRegistry {
   findEntriesByDocumentUri(documentUri: string, route?: HostRoute): LspModelContextEntry[] {
     const normalizedTarget = normalizeLspUriForMatch(documentUri)
     const expectedHost = route ? hostRouteKey(route) : null
-    const matched: LspModelContextEntry[] = []
+    const primary: LspModelContextEntry[] = []
+    const secondaryDiff: LspModelContextEntry[] = []
     for (const [modelUri, context] of this.contextsByModelUri) {
       if (expectedHost && hostRouteKey(context.route) !== expectedHost) {
         continue
       }
       if (normalizeLspUriForMatch(context.documentUri) === normalizedTarget) {
-        matched.push({ modelUri, context })
+        const entry = { modelUri, context }
+        if (isManagedDiffModelUri(modelUri) || context.isShadowDocument) {
+          secondaryDiff.push(entry)
+        } else {
+          primary.push(entry)
+        }
       }
     }
-    return matched
+    return [...primary, ...secondaryDiff]
   }
 
   getAllEntries(): LspModelContextEntry[] {

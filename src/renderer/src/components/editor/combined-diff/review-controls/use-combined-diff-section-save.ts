@@ -39,16 +39,16 @@ export function useCombinedDiffSectionSave({
       sectionKey: string,
       mode: 'overwrite' | 'convert' | undefined,
       operation: NonNullable<DiffSection['operation']>
-    ): Promise<'not-utf8' | undefined> => {
+    ): Promise<'saved' | 'not-utf8' | 'skipped'> => {
       // Why by key: rows can be rebuilt while a save waits; a gone section is not saved.
       const index = sectionsRef.current.findIndex((s) => s.key === sectionKey)
       const section = sectionsRef.current[index]
       if (!section || section.operation !== operation) {
-        return undefined
+        return 'skipped'
       }
       const modifiedEditor = modifiedEditorsRef.current.get(index)
       if (!modifiedEditor && !section.dirty) {
-        return undefined
+        return 'skipped'
       }
 
       const content = modifiedEditor?.getValue() ?? section.modifiedContent
@@ -74,7 +74,7 @@ export function useCombinedDiffSectionSave({
         )
       if (loaded === undefined && mode !== 'overwrite') {
         markConflict()
-        return undefined
+        return 'skipped'
       }
       try {
         operation.assertCurrent()
@@ -106,12 +106,12 @@ export function useCombinedDiffSectionSave({
             return 'not-utf8'
           }
           markConflict()
-          return undefined
+          return 'skipped'
         }
         try {
           operation.assertCurrent()
         } catch {
-          return undefined
+          return 'skipped'
         }
         // Why: the section list can be rebuilt while the write is pending, so re-resolve
         // by key — the captured index may now point at a different file.
@@ -119,7 +119,7 @@ export function useCombinedDiffSectionSave({
           (s) => s.key === sectionKey && s.operation === operation
         )
         if (savedIndex === -1) {
-          return undefined
+          return 'skipped'
         }
         writtenBySectionRef.current.set(sectionKey, { operation, content })
         setSectionHeights((prev) => removeDiffSectionMeasuredHeight(prev, savedIndex))
@@ -159,35 +159,41 @@ export function useCombinedDiffSectionSave({
             }
           })
         )
+        return 'saved'
       } catch (err) {
         console.error('Save failed:', err)
       }
-      return undefined
+      return 'skipped'
     },
     [file.filePath, sectionsRef, setSectionHeights, setSections]
   )
 
   const confirm = useContext(ConfirmationDialogContext)
   // Build each precondition after that section’s prior save settles.
-  const sectionSaveChainsRef = useRef(new Map<string, Promise<void>>())
+  const sectionSaveChainsRef = useRef(new Map<string, Promise<boolean>>())
   const handleSectionSave = useCallback(
-    (index: number, mode?: 'overwrite'): Promise<void> => {
+    (index: number, mode?: 'overwrite'): Promise<boolean> => {
       const section = sectionsRef.current[index]
       const key = section?.key
       const operation = section?.operation
       if (key === undefined || !operation) {
-        return Promise.resolve()
+        return Promise.resolve(false)
       }
       const chains = sectionSaveChainsRef.current
-      const next = (chains.get(key) ?? Promise.resolve()).then(async () => {
+      const next = (chains.get(key) ?? Promise.resolve(false)).then(async () => {
         // Why: conversion can't be undone, so ask like the editor does; no dialog host means refuse.
+        const firstAttempt = await runSectionSave(key, mode, operation)
+        if (firstAttempt === 'saved') {
+          return true
+        }
         if (
-          (await runSectionSave(key, mode, operation)) === 'not-utf8' &&
+          firstAttempt === 'not-utf8' &&
           confirm &&
           (await confirmEditorUtf8Conversion(confirm, section.path))
         ) {
-          await runSectionSave(key, 'convert', operation)
+          return (await runSectionSave(key, 'convert', operation)) === 'saved'
         }
+        return false
       })
       const tracked = next.finally(() => {
         if (chains.get(key) === tracked) {

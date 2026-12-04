@@ -1,5 +1,4 @@
 import { NO_RESOURCE_EVIDENCE } from '@/lib/workspace/ownership/workspace-copy-owner'
-import { useDiffCommentView } from '../../../diff-comments/use-diff-comment-owner'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { DiffEditor, type DiffOnMount } from '@monaco-editor/react'
 import type { IDisposable, editor } from 'monaco-editor'
@@ -11,12 +10,8 @@ import {
 import { monacoTypographyOptions } from '@/lib/editor/appearance/editor-typography'
 import { useEditorTypography } from '@/lib/editor/appearance/use-editor-typography'
 import { useContextualCopySetup } from '../../contextual-copy/useContextualCopySetup'
-import { useDiffCommentDecorator } from '../../../diff-comments/useDiffCommentDecorator'
-import { toast } from 'sonner'
-import { translate } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { applyDiffEditorLineNumberOptions } from './diff-editor-line-number-options'
-import { isDiffComment } from '@/lib/source-control/review/comments/diff-comment-compat'
 import {
   installEditorSaveShortcut,
   installMonacoEditorFindShortcut
@@ -48,6 +43,8 @@ import { useMonacoTheme } from '@/lib/editor/appearance/use-monaco-theme'
 import { cn } from '@/lib/class-names'
 import { wholeFileDiffTintClass } from './whole-file-diff-tint'
 import { syncKeptDiffModelsOnMount } from './diff-kept-model-content-sync'
+import { useDiffViewerComments } from './use-diff-viewer-comments'
+import { useDiffViewerLspProjection } from './use-diff-viewer-lsp-projection'
 
 export default function DiffViewer({
   modelKey,
@@ -58,11 +55,14 @@ export default function DiffViewer({
   modifiedContent,
   language: coreLanguage,
   filePath,
+  originalFilePath,
   relativePath,
   sideBySide,
   editable,
   worktreeId,
+  workspaceRootPath,
   noteSource = NO_RESOURCE_EVIDENCE,
+  lspScope,
   onAddLineComment,
   commentableLineNumbers,
   addLineCommentLabel,
@@ -78,28 +78,19 @@ export default function DiffViewer({
   const diffCollapseUnchangedRegions = useAppStore((s) => s.settings?.diffCollapseUnchangedRegions)
   const monacoTheme = useMonacoTheme()
   const diffTypography = useEditorTypography('diff')
-  // One read: the stable notes array and the copy it belongs to; filter below so unrelated writes don't invalidate.
-  const { owner: commentOwner, comments: allDiffComments } = useDiffCommentView(
-    worktreeId,
-    noteSource
-  )
-  const addDiffComment = useAppStore((s) => s.addDiffComment)
-  const deleteDiffComment = useAppStore((s) => s.deleteDiffComment)
   const language = usePluginSyntaxLanguage(filePath, coreLanguage)
-  const updateDiffComment = useAppStore((s) => s.updateDiffComment)
-  const scrollToDiffCommentId = useAppStore((s) => s.scrollToDiffCommentId)
-  const setScrollToDiffCommentId = useAppStore((s) => s.setScrollToDiffCommentId)
-  const diffComments = useMemo(
-    () => (allDiffComments ?? []).filter((c) => c.filePath === relativePath && isDiffComment(c)),
-    [allDiffComments, relativePath]
-  )
 
   const diffEditorRef = useRef<editor.IStandaloneDiffEditor | null>(null)
+  const [mountedDiffEditor, setMountedDiffEditor] = useState<editor.IStandaloneDiffEditor | null>(
+    null
+  )
   const { registerDiffEditor, unregisterDiffEditor } = useDiffEditorRegistration()
   const lineNumberOptionsSubRef = useRef<{ dispose: () => void } | null>(null)
   const wordWrapOptionsSubRef = useRef<{ dispose: () => void } | null>(null)
+  const viewStateRestoreRef = useRef<IDisposable | null>(null)
   const wordWrapMountFrameRef = useRef(0)
   const diffWordWrapRef = useRef(diffWordWrap)
+  // Snapshot on layout cleanup before unmount, avoiding scroll-time writes.
   useLayoutEffect(() => {
     diffWordWrapRef.current = diffWordWrap
   }, [diffWordWrap])
@@ -113,94 +104,92 @@ export default function DiffViewer({
     () => largeDiffRenderLimit ?? getLargeDiffRenderLimit({ originalContent, modifiedContent }),
     [largeDiffRenderLimit, originalContent, modifiedContent]
   )
-  const hasLineCommentAction = Boolean(worktreeId || onAddLineComment)
 
-  // Forward only owned notes so viewers cannot race to acknowledge another surface’s request.
-  const pendingScrollForThisViewer = useMemo(() => {
-    if (!worktreeId || !scrollToDiffCommentId) {
-      return null
+  const handleEnterLargeDiffFallback = useCallback(() => {
+    lineNumberOptionsSubRef.current?.dispose()
+    lineNumberOptionsSubRef.current = null
+    cancelAnimationFrame(wordWrapMountFrameRef.current)
+    wordWrapOptionsSubRef.current?.dispose()
+    wordWrapOptionsSubRef.current = null
+    viewStateRestoreRef.current = null
+    const fallenBackEditor = diffEditorRef.current
+    diffEditorRef.current = null
+    if (fallenBackEditor) {
+      unregisterDiffEditor(fallenBackEditor)
     }
-    return diffComments.some((c) => c.id === scrollToDiffCommentId) ? scrollToDiffCommentId : null
-  }, [scrollToDiffCommentId, diffComments, worktreeId])
+    setMountedDiffEditor(null)
+    setModifiedEditor(null)
+  }, [unregisterDiffEditor])
+
+  const currentDiffModelPaths = useDiffViewerLargeDiffLifecycle({
+    limited: renderLimit.limited,
+    modelKey,
+    modelOwnerKey,
+    originalModelKey,
+    modifiedModelKey,
+    filePath,
+    originalFilePath,
+    diffEditorRef,
+    onEnterFallback: handleEnterLargeDiffFallback
+  })
+
+  const { notifySave: notifyLspSave } = useDiffViewerLspProjection({
+    mountedDiffEditor,
+    filePath,
+    originalFilePath,
+    coreLanguage,
+    editable,
+    worktreeId: lspScope?.worktreeId ?? worktreeId,
+    workspaceRootPath,
+    noteSource: lspScope?.noteSource ?? noteSource,
+    originalModelPath: currentDiffModelPaths.originalModelPath,
+    modifiedModelPath: currentDiffModelPaths.modifiedModelPath
+  })
 
   // A draft keeps its captured owner across a same-tab rename but saves under the file's current path.
   const propsRef = useRef({ relativePath, language, onSave, originalContent, modifiedContent })
+  const onSaveRef = useRef(onSave)
+  const onContentChangeRef = useRef(onContentChange)
+  // Snapshot on layout cleanup before unmount, avoiding scroll-time writes.
   useLayoutEffect(() => {
-    propsRef.current = { relativePath, language, onSave, originalContent, modifiedContent }
-  }, [relativePath, language, onSave, originalContent, modifiedContent])
-  const handleCreateComment = useCallback(
-    async ({
-      lineNumber,
-      startLine,
-      body
-    }: {
-      lineNumber: number
-      startLine?: number
-      body: string
-    }): Promise<boolean> => {
-      if (onAddLineComment) {
-        return onAddLineComment({
-          lineNumber,
-          startLine,
-          body
-        })
-      }
-      if (!worktreeId) {
-        return false
-      }
-      const result = await (commentOwner
-        ? addDiffComment(commentOwner, {
-            worktreeId,
-            filePath: propsRef.current.relativePath,
-            source: 'diff',
-            startLine,
-            lineNumber,
-            body,
-            side: 'modified'
-          })
-        : null)
-      if (!result) {
-        toast.error(
-          translate('auto.components.editor.diffCommentSaveFailed', 'Failed to save comment')
-        )
-      }
-      return Boolean(result)
-    },
-    [commentOwner, addDiffComment, onAddLineComment, worktreeId]
-  )
-
-  // Only local diffs can edit notes; gate the decorator on a valid comment target.
-  useDiffCommentDecorator({
-    captureCreateComment: !onAddLineComment,
-    commentOwner,
-    editor: hasLineCommentAction ? modifiedEditor : null,
-    monacoModelIdentity: modifiedModelKey ?? modelKey,
-    filePath: relativePath,
-    worktreeId: worktreeId ?? '',
-    comments: worktreeId ? diffComments : [],
-    commentableLineNumbers,
-    addButtonLabel: addLineCommentLabel,
-    addNoteShortcutEnabled: hasLineCommentAction,
-    onCreateComment: handleCreateComment,
-    draftPlaceholder: addLineCommentPlaceholder,
-    draftSubmitLabel: addLineCommentLabel,
-    // Notes of an unknown copy can't be added to; hosted review comments have no local copy.
-    canOpenDraft: !renderLimit.limited && (commentOwner !== null || Boolean(onAddLineComment)),
-    onDeleteComment: (id) => {
-      if (worktreeId) {
-        void (commentOwner && deleteDiffComment(commentOwner, id))
-      }
-    },
-    onUpdateComment: worktreeId
-      ? (id, body) =>
-          commentOwner ? updateDiffComment(commentOwner, id, body) : Promise.resolve(false)
-      : undefined,
-    pendingScrollCommentId: pendingScrollForThisViewer,
-    onPendingScrollConsumed: () => setScrollToDiffCommentId(null)
+    const wrappedSave = onSave
+      ? (savedContent: string) => {
+          const outcome = onSave(savedContent)
+          if (outcome && typeof outcome === 'object' && 'then' in outcome) {
+            void outcome.then((saved) => {
+              if (saved !== false) {
+                notifyLspSave(savedContent, { isAsyncSnapshot: true })
+              }
+            })
+          } else {
+            notifyLspSave(savedContent)
+          }
+        }
+      : undefined
+    propsRef.current = {
+      relativePath,
+      language,
+      onSave: wrappedSave,
+      originalContent,
+      modifiedContent
+    }
+    onSaveRef.current = wrappedSave
+    onContentChangeRef.current = onContentChange
   })
 
-  // Note navigation scrolls after the cached restore; end the settle window so it can't pull the view back.
-  const viewStateRestoreRef = useRef<IDisposable | null>(null)
+  const { pendingScrollForThisViewer } = useDiffViewerComments({
+    worktreeId,
+    noteSource,
+    relativePath,
+    modifiedEditor,
+    monacoModelIdentity: currentDiffModelPaths.modifiedModelPath,
+    limited: renderLimit.limited,
+    onAddLineComment,
+    commentableLineNumbers,
+    addLineCommentLabel,
+    addLineCommentPlaceholder
+  })
+
   useEffect(() => {
     if (pendingScrollForThisViewer) {
       viewStateRestoreRef.current?.dispose()
@@ -214,41 +203,7 @@ export default function DiffViewer({
     pendingScrollCommentId: pendingScrollForThisViewer
   })
 
-  const handleEnterLargeDiffFallback = useCallback(() => {
-    // Fallback disposes Monaco; clear refs before decorators or save handlers can use them.
-    lineNumberOptionsSubRef.current?.dispose()
-    lineNumberOptionsSubRef.current = null
-    cancelAnimationFrame(wordWrapMountFrameRef.current)
-    wordWrapOptionsSubRef.current?.dispose()
-    wordWrapOptionsSubRef.current = null
-    viewStateRestoreRef.current = null
-    // Capture the exact instance before clearing; unregister ignores stale identities.
-    const fallenBackEditor = diffEditorRef.current
-    diffEditorRef.current = null
-    if (fallenBackEditor) {
-      unregisterDiffEditor(fallenBackEditor)
-    }
-    setModifiedEditor(null)
-  }, [unregisterDiffEditor])
-
-  const onSaveRef = useRef(onSave)
-  const onContentChangeRef = useRef(onContentChange)
-  useLayoutEffect(() => {
-    onSaveRef.current = onSave
-    onContentChangeRef.current = onContentChange
-  })
-
   const { setupCopy, toastNode } = useContextualCopySetup()
-
-  const currentDiffModelPaths = useDiffViewerLargeDiffLifecycle({
-    limited: renderLimit.limited,
-    modelKey,
-    modelOwnerKey,
-    originalModelKey,
-    modifiedModelKey,
-    diffEditorRef,
-    onEnterFallback: handleEnterLargeDiffFallback
-  })
 
   const handleMount: DiffOnMount = useCallback(
     (diffEditor, monaco) => {
@@ -282,6 +237,7 @@ export default function DiffViewer({
         viewStateRestoreRef.current = null
         unregisterDiffEditor(diffEditor)
         diffEditorRef.current = null
+        setMountedDiffEditor(null)
         setModifiedEditor(null)
       })
       diffEditor.onDidDispose(preserveDiffViewStateAcrossModelSwaps(diffEditor).dispose)
@@ -290,6 +246,7 @@ export default function DiffViewer({
 
       setupCopy(originalEditor, monaco, filePath, propsRef)
       setupCopy(modifiedEditor, monaco, filePath, propsRef)
+      setMountedDiffEditor(diffEditor)
       setModifiedEditor(modifiedEditor)
 
       // Restore cursor and selection across both panes alongside scroll.

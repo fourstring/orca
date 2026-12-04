@@ -1,4 +1,5 @@
 import type * as Monaco from 'monaco-editor'
+import { isShadowSiblingUri } from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
 import type {
   LspTextEdit,
   LspWorkspaceEdit
@@ -16,6 +17,40 @@ import {
   normalizeLspUriForMatch
 } from './lsp-monaco-protocol-codec'
 
+export function stripShadowUrisFromWorkspaceEdit(edit: LspWorkspaceEdit): LspWorkspaceEdit | null {
+  let nextChanges: Record<string, LspTextEdit[]> | undefined
+  if (edit.changes) {
+    for (const [uri, edits] of Object.entries(edit.changes)) {
+      if (!isShadowSiblingUri(uri)) {
+        nextChanges ??= {}
+        nextChanges[uri] = edits
+      }
+    }
+  }
+  let nextDocumentChanges: LspWorkspaceEdit['documentChanges'] | undefined
+  if (edit.documentChanges) {
+    const filtered = edit.documentChanges.filter((change) => {
+      if ('kind' in change) {
+        if (change.kind === 'rename') {
+          return !isShadowSiblingUri(change.oldUri) && !isShadowSiblingUri(change.newUri)
+        }
+        return !isShadowSiblingUri(change.uri)
+      }
+      return !isShadowSiblingUri(change.textDocument.uri)
+    })
+    if (filtered.length > 0) {
+      nextDocumentChanges = filtered
+    }
+  }
+  if (!nextChanges && !nextDocumentChanges) {
+    return null
+  }
+  return {
+    ...(nextChanges ? { changes: nextChanges } : {}),
+    ...(nextDocumentChanges ? { documentChanges: nextDocumentChanges } : {})
+  }
+}
+
 export function parseLspWorkspaceEdit(value: unknown): LspWorkspaceEdit | null {
   if (!isPlainRecord(value)) {
     return null
@@ -25,7 +60,7 @@ export function parseLspWorkspaceEdit(value: unknown): LspWorkspaceEdit | null {
   if (!hasChanges && !hasDocumentChanges) {
     return null
   }
-  return value as LspWorkspaceEdit
+  return stripShadowUrisFromWorkspaceEdit(value as LspWorkspaceEdit)
 }
 
 export function isComplexWorkspaceEdit(
@@ -35,10 +70,7 @@ export function isComplexWorkspaceEdit(
   const currentKey = normalizeLspUriForMatch(currentDocumentUri)
   if (edit.documentChanges) {
     for (const change of edit.documentChanges) {
-      if ('kind' in change) {
-        return true
-      }
-      if (normalizeLspUriForMatch(change.textDocument.uri) !== currentKey) {
+      if ('kind' in change || normalizeLspUriForMatch(change.textDocument.uri) !== currentKey) {
         return true
       }
     }
@@ -59,6 +91,9 @@ function toMonacoTextEdits(
   targetLspUri: string,
   edits: readonly LspTextEdit[]
 ): Monaco.languages.IWorkspaceTextEdit[] {
+  if (isShadowSiblingUri(targetLspUri)) {
+    return []
+  }
   const sameDoc =
     normalizeLspUriForMatch(targetLspUri) === normalizeLspUriForMatch(context.documentUri)
   const resource = resolveNavigationTargetUri(deps, context, targetLspUri)
@@ -68,14 +103,13 @@ function toMonacoTextEdits(
       continue
     }
     const range = sameDoc ? mapLspRangeToModel(context, edit.range) : lspRangeToMonaco(edit.range)
-    if (!range) {
-      continue
+    if (range) {
+      result.push({
+        resource,
+        versionId: undefined,
+        textEdit: { range, text: edit.newText }
+      })
     }
-    result.push({
-      resource,
-      versionId: undefined,
-      textEdit: { range, text: edit.newText }
-    })
   }
   return result
 }
@@ -83,9 +117,13 @@ function toMonacoTextEdits(
 export function convertLspWorkspaceEditToMonaco(
   deps: LspAdapterRuntimeDeps,
   context: LspModelContext,
-  edit: LspWorkspaceEdit,
+  rawEdit: LspWorkspaceEdit,
   options: { singleModelOnly?: boolean } = {}
 ): Monaco.languages.WorkspaceEdit {
+  const edit = stripShadowUrisFromWorkspaceEdit(rawEdit)
+  if (!edit) {
+    return { edits: [] }
+  }
   const monacoEdits: (Monaco.languages.IWorkspaceTextEdit | Monaco.languages.IWorkspaceFileEdit)[] =
     []
   const currentKey = normalizeLspUriForMatch(context.documentUri)
@@ -145,9 +183,13 @@ export function buildMonacoWorkspaceEditOrCustom(
   deps: LspAdapterRuntimeDeps,
   model: Monaco.editor.ITextModel,
   context: LspModelContext,
-  edit: LspWorkspaceEdit,
+  rawEdit: LspWorkspaceEdit,
   label?: string
 ): Monaco.languages.WorkspaceEdit {
+  const edit = stripShadowUrisFromWorkspaceEdit(rawEdit)
+  if (!edit) {
+    return { edits: [] }
+  }
   const applier = deps.getWorkspaceEditApplier()
   if (applier && isComplexWorkspaceEdit(edit, context.documentUri)) {
     const customEdit: Monaco.languages.ICustomEdit = {
