@@ -1,0 +1,314 @@
+import type * as Monaco from 'monaco-editor'
+import { vi } from 'vitest'
+import type {
+  LspRequestParams,
+  LspRequestResult,
+  LspServerPushEvent,
+  LspSessionStatusSnapshot,
+  LspSyncDocumentParams
+} from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import {
+  LOCAL_LSP_HOST_ROUTE,
+  type LspEventListener,
+  type LspRequestCallOptions,
+  type LspRuntimeClient
+} from '../../../../runtime/lsp/lsp-runtime-client'
+import type { HostRoute } from '../../../../runtime/rpc/targets/runtime-client-target'
+import type { MonacoLspBridgeApi } from './monaco-lsp-capability-registry'
+
+type FakeUri = { toString: () => string; fsPath: string; scheme: string; path: string }
+
+export function makeTestLspSession(
+  serverId: string,
+  languageIds: string[],
+  capabilities?: Record<string, unknown>,
+  state: LspSessionStatusSnapshot['state'] = 'ready'
+): LspSessionStatusSnapshot {
+  return {
+    sessionKey: `local|/repo|${serverId}`,
+    serverId,
+    displayName: serverId,
+    languageIds,
+    state,
+    projectRoot: '/repo',
+    executionHostId: 'local',
+    trustedWorkspace: true,
+    ...(capabilities ? { capabilities } : {})
+  }
+}
+
+export function makeFakeMonacoUri(raw: string): Monaco.Uri {
+  const uri: FakeUri = {
+    scheme: raw.startsWith('vscode-remote:') ? 'vscode-remote' : 'file',
+    path: raw,
+    fsPath: raw,
+    toString: () => raw
+  }
+  return uri as unknown as Monaco.Uri
+}
+
+export function createFakeCancellationToken() {
+  let cancelled = false
+  const listeners = new Set<() => void>()
+  const token: Monaco.CancellationToken = {
+    get isCancellationRequested() {
+      return cancelled
+    },
+    onCancellationRequested: (listener) => {
+      const fn = (): void => void listener(undefined)
+      listeners.add(fn)
+      return { dispose: () => void listeners.delete(fn) }
+    }
+  }
+  return {
+    token,
+    cancel: () => {
+      cancelled = true
+      Array.from(listeners).forEach((fn) => fn())
+    }
+  }
+}
+
+export function createFakeMonacoModel(
+  uriStr: string,
+  languageId: string,
+  text: string,
+  versionId = 1
+) {
+  let currentVersion = versionId
+  let currentText = text
+  let currentLang = languageId
+  let disposed = false
+  const contentListeners = new Set<(event: Monaco.editor.IModelContentChangedEvent) => void>()
+  const languageListeners = new Set<(event: Monaco.editor.IModelLanguageChangedEvent) => void>()
+  const disposeListeners = new Set<() => void>()
+  const model = {
+    uri: makeFakeMonacoUri(uriStr),
+    getLanguageId: () => currentLang,
+    getVersionId: () => currentVersion,
+    getValue: () => currentText,
+    getValueLength: () => currentText.length,
+    getLineCount: () => currentText.split('\n').length,
+    getLineLength: (lineNumber: number) => (currentText.split('\n')[lineNumber - 1] ?? '').length,
+    getValueInRange: (range: Monaco.IRange) =>
+      (currentText.split('\n')[range.startLineNumber - 1] ?? '').slice(
+        range.startColumn - 1,
+        range.endColumn - 1
+      ),
+    getWordUntilPosition: (pos: Monaco.IPosition) => ({
+      word: 'foo',
+      startColumn: Math.max(1, pos.column - 3),
+      endColumn: pos.column
+    }),
+    getWordAtPosition: (pos: Monaco.IPosition) => ({
+      word: 'greet',
+      startColumn: Math.max(1, pos.column),
+      endColumn: pos.column + 5
+    }),
+    isDisposed: () => disposed,
+    onDidChangeContent: (cb: (event: Monaco.editor.IModelContentChangedEvent) => void) => (
+      contentListeners.add(cb),
+      { dispose: () => void contentListeners.delete(cb) }
+    ),
+    onDidChangeLanguage: (cb: (event: Monaco.editor.IModelLanguageChangedEvent) => void) => (
+      languageListeners.add(cb),
+      { dispose: () => void languageListeners.delete(cb) }
+    ),
+    onWillDispose: (cb: () => void) => (
+      disposeListeners.add(cb),
+      { dispose: () => void disposeListeners.delete(cb) }
+    ),
+    emitEdit: (nextText: string, range: Monaco.IRange, inserted: string, rangeLength = 0) => {
+      currentVersion += 1
+      currentText = nextText
+      const event = {
+        changes: [{ range, rangeLength, rangeOffset: 0, text: inserted }],
+        eol: '\n',
+        versionId: currentVersion
+      } as Monaco.editor.IModelContentChangedEvent
+      contentListeners.forEach((cb) => cb(event))
+    },
+    dispose: () => {
+      disposed = true
+      disposeListeners.forEach((cb) => cb())
+    }
+  }
+  return model as unknown as Monaco.editor.ITextModel & {
+    emitEdit: (
+      nextText: string,
+      range: Monaco.IRange,
+      inserted: string,
+      rangeLength?: number
+    ) => void
+  }
+}
+
+export function createFakeMonacoHarness() {
+  const models = new Map<string, Monaco.editor.ITextModel>()
+  const markers = new Map<string, Map<string, Monaco.editor.IMarkerData[]>>()
+  const providers = new Map<string, { language: string; provider: unknown; disposed: boolean }[]>()
+
+  const register =
+    (kind: string) => (language: string | Monaco.languages.LanguageSelector, provider: unknown) => {
+      const entry = {
+        language: typeof language === 'string' ? language : String(language),
+        provider,
+        disposed: false
+      }
+      const list = providers.get(kind) ?? []
+      list.push(entry)
+      providers.set(kind, list)
+      return { dispose: () => void (entry.disposed = true) }
+    }
+
+  const monaco = {
+    Uri: {
+      parse: (value: string) => makeFakeMonacoUri(value),
+      file: (value: string) => makeFakeMonacoUri(`file://${value}`)
+    },
+    MarkerSeverity: { Hint: 1, Info: 2, Warning: 4, Error: 8 },
+    MarkerTag: { Unnecessary: 1, Deprecated: 2 },
+    editor: {
+      getModel: (uri: Monaco.Uri) => models.get(uri.toString()) ?? null,
+      getModels: () => [...models.values()],
+      setModelLanguage: () => {},
+      setModelMarkers: (
+        m: Monaco.editor.ITextModel,
+        owner: string,
+        next: Monaco.editor.IMarkerData[]
+      ) => {
+        const uri = m.uri.toString()
+        const perOwner = markers.get(uri) ?? new Map<string, Monaco.editor.IMarkerData[]>()
+        markers.set(uri, perOwner)
+        perOwner.set(owner, [...next])
+      }
+    },
+    languages: {
+      setLanguageConfiguration: () => ({ dispose: () => {} }),
+      registerCompletionItemProvider: register('completion'),
+      registerSignatureHelpProvider: register('signatureHelp'),
+      registerHoverProvider: register('hover'),
+      registerDefinitionProvider: register('definition'),
+      registerDeclarationProvider: register('declaration'),
+      registerTypeDefinitionProvider: register('typeDefinition'),
+      registerImplementationProvider: register('implementation'),
+      registerReferenceProvider: register('references'),
+      registerDocumentHighlightProvider: register('documentHighlight'),
+      registerCodeActionProvider: register('codeAction'),
+      registerDocumentSymbolProvider: register('documentSymbol'),
+      registerRenameProvider: register('rename'),
+      registerDocumentFormattingEditProvider: register('formatting'),
+      registerDocumentRangeFormattingEditProvider: register('rangeFormatting'),
+      registerInlayHintsProvider: register('inlayHint'),
+      registerDocumentSemanticTokensProvider: register('semanticTokensFull'),
+      registerDocumentRangeSemanticTokensProvider: register('semanticTokensRange')
+    }
+  } as unknown as MonacoLspBridgeApi
+
+  const getActiveProvider = <T>(kind: string, language: string): T | null => {
+    const list = providers.get(kind) ?? []
+    const active = list.filter((item) => !item.disposed && item.language === language)
+    return (active.at(-1)?.provider as T) ?? null
+  }
+
+  return { monaco, models, markers, providers, getActiveProvider }
+}
+
+export function createFakeLspClient(
+  onRequest?: (
+    params: LspRequestParams,
+    options?: LspRequestCallOptions
+  ) => Promise<LspRequestResult> | LspRequestResult
+) {
+  let sessions: LspSessionStatusSnapshot[] = []
+  const sessionListeners = new Set<() => void>()
+  const eventListeners = new Set<LspEventListener>()
+  const syncedCalls: LspSyncDocumentParams[] = []
+  const requestCalls: { params: LspRequestParams; options?: LspRequestCallOptions }[] = []
+
+  const emitPush = (event: LspServerPushEvent, route: HostRoute = LOCAL_LSP_HOST_ROUTE): void => {
+    if (event.type === 'sessionStatus') {
+      sessions = [
+        ...sessions.filter((s) => s.sessionKey !== event.session.sessionKey),
+        event.session
+      ]
+      sessionListeners.forEach((fn) => fn())
+    }
+    if (event.type === 'capabilitiesChanged') {
+      sessions = sessions.map((s) =>
+        s.sessionKey === event.sessionKey
+          ? { ...s, dynamicCapabilities: event.dynamicCapabilities }
+          : s
+      )
+      sessionListeners.forEach((fn) => fn())
+    }
+    eventListeners.forEach((fn) => fn(event, route))
+  }
+
+  const subscribeTyped = <TType extends LspServerPushEvent['type']>(
+    type: TType,
+    listener: LspEventListener<Extract<LspServerPushEvent, { type: TType }>>
+  ) => {
+    const wrapped: LspEventListener = (event, route) => {
+      if (event.type === type) {
+        listener(event as Extract<LspServerPushEvent, { type: TType }>, route)
+      }
+    }
+    eventListeners.add(wrapped)
+    return () => void eventListeners.delete(wrapped)
+  }
+
+  const client: LspRuntimeClient = {
+    ensureSession: vi.fn(async () => ({ sessions })),
+    syncDocument: vi.fn(async (_route, params) => {
+      syncedCalls.push(params)
+      return { syncedSessions: sessions.map((s) => s.sessionKey) }
+    }),
+    request: vi.fn(async (_route, params, options) => {
+      requestCalls.push({ params, options })
+      return onRequest ? await onRequest(params, options) : { responses: [] }
+    }),
+    notify: vi.fn(async () => ({ deliveredSessions: [] })),
+    applyWorkspaceEdit: vi.fn(async () => ({
+      applied: true,
+      modifiedDiskPaths: [],
+      createdPaths: [],
+      deletedPaths: [],
+      renamedPaths: []
+    })),
+    restartSession: vi.fn(async () => ({ restartedSessions: [] })),
+    statusList: vi.fn(async () => ({ sessions })),
+    trackOpenDocument: vi.fn(),
+    untrackOpenDocument: vi.fn(),
+    getTrackedOpenDocuments: vi.fn(() => []),
+    ensureEventStream: vi.fn(async () => undefined),
+    disconnectEventStream: vi.fn(),
+    subscribeEvents: (listener) => {
+      eventListeners.add(listener)
+      return () => void eventListeners.delete(listener)
+    },
+    onDiagnostics: (l) => subscribeTyped('diagnostics', l),
+    onSessionStatus: (l) => subscribeTyped('sessionStatus', l),
+    onProgress: (l) => subscribeTyped('progress', l),
+    onCapabilitiesChanged: (l) => subscribeTyped('capabilitiesChanged', l),
+    onRefresh: (l) => subscribeTyped('refresh', l),
+    onLogMessage: (l) => subscribeTyped('logMessage', l),
+    getSessionsForScope: () => sessions,
+    subscribeSessions: (listener) => {
+      sessionListeners.add(listener)
+      return () => void sessionListeners.delete(listener)
+    },
+    dispose: vi.fn()
+  }
+
+  return {
+    client,
+    syncedCalls,
+    requestCalls,
+    emitPush,
+    setSessions: (next: LspSessionStatusSnapshot[]) => {
+      sessions = next
+      sessionListeners.forEach((fn) => fn())
+    }
+  }
+}

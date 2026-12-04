@@ -10,6 +10,10 @@ import {
   type PluginGrammarWorker
 } from './plugin-grammar-worker-client'
 import { PLUGIN_SYNTAX_TOKEN_TYPES, encodePluginSyntaxTokens } from './plugin-syntax-token-legend'
+import {
+  isLspSemanticTokensActiveForModel,
+  onLspSemanticTokensActiveChanged
+} from '../editor/lsp/monaco-bridge/lsp-model-context-store'
 
 export type PluginSyntaxEngine = {
   /** Moves models still in this slot's language back to plain text, so a later reuse of the
@@ -65,11 +69,39 @@ export function createPluginSyntaxEngine(options: {
     return client
   }
 
+  const semanticChangeListeners = new Set<() => void>()
+  const unsubscribeLspSemantic = onLspSemanticTokensActiveChanged((modelUri) => {
+    const model = monaco.editor
+      .getModels()
+      .find((candidate) => candidate.uri.toString() === modelUri)
+    if (model && !model.isDisposed() && model.getLanguageId() === languageId) {
+      for (const listener of Array.from(semanticChangeListeners)) {
+        listener()
+      }
+    }
+  })
+
   disposables.push(
+    { dispose: unsubscribeLspSemantic },
     monaco.languages.registerDocumentSemanticTokensProvider(languageId, {
+      onDidChange: (listener) => {
+        const fn = (): void => {
+          listener()
+        }
+        semanticChangeListeners.add(fn)
+        return {
+          dispose: () => {
+            semanticChangeListeners.delete(fn)
+          }
+        }
+      },
       getLegend: () => ({ tokenTypes: [...PLUGIN_SYNTAX_TOKEN_TYPES], tokenModifiers: [] }),
       releaseDocumentSemanticTokens: () => {},
       provideDocumentSemanticTokens: async (model, _lastResultId, token) => {
+        // Yield cleanly when an LSP server provides semantic tokens for this model to avoid flicker.
+        if (isLspSemanticTokensActiveForModel(model.uri.toString())) {
+          return null
+        }
         // Why length first: reading a huge model's text just to reject it is the cost to avoid.
         if (
           failed ||

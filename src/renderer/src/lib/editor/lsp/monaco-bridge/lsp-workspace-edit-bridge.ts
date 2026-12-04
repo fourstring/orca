@@ -1,0 +1,166 @@
+import type * as Monaco from 'monaco-editor'
+import type {
+  LspTextEdit,
+  LspWorkspaceEdit
+} from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import {
+  mapLspRangeToModel,
+  resolveNavigationTargetUri,
+  type LspAdapterRuntimeDeps
+} from './lsp-adapter-request-dispatch'
+import type { LspModelContext } from './lsp-model-context-store'
+import {
+  isPlainRecord,
+  isValidLspRange,
+  lspRangeToMonaco,
+  normalizeLspUriForMatch
+} from './lsp-monaco-protocol-codec'
+
+export function parseLspWorkspaceEdit(value: unknown): LspWorkspaceEdit | null {
+  if (!isPlainRecord(value)) {
+    return null
+  }
+  const hasChanges = isPlainRecord(value.changes)
+  const hasDocumentChanges = Array.isArray(value.documentChanges)
+  if (!hasChanges && !hasDocumentChanges) {
+    return null
+  }
+  return value as LspWorkspaceEdit
+}
+
+export function isComplexWorkspaceEdit(
+  edit: LspWorkspaceEdit,
+  currentDocumentUri: string
+): boolean {
+  const currentKey = normalizeLspUriForMatch(currentDocumentUri)
+  if (edit.documentChanges) {
+    for (const change of edit.documentChanges) {
+      if ('kind' in change) {
+        return true
+      }
+      if (normalizeLspUriForMatch(change.textDocument.uri) !== currentKey) {
+        return true
+      }
+    }
+  }
+  if (edit.changes) {
+    for (const uri of Object.keys(edit.changes)) {
+      if (normalizeLspUriForMatch(uri) !== currentKey) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function toMonacoTextEdits(
+  deps: LspAdapterRuntimeDeps,
+  context: LspModelContext,
+  targetLspUri: string,
+  edits: readonly LspTextEdit[]
+): Monaco.languages.IWorkspaceTextEdit[] {
+  const sameDoc =
+    normalizeLspUriForMatch(targetLspUri) === normalizeLspUriForMatch(context.documentUri)
+  const resource = resolveNavigationTargetUri(deps, context, targetLspUri)
+  const result: Monaco.languages.IWorkspaceTextEdit[] = []
+  for (const edit of edits) {
+    if (!isValidLspRange(edit.range) || typeof edit.newText !== 'string') {
+      continue
+    }
+    const range = sameDoc ? mapLspRangeToModel(context, edit.range) : lspRangeToMonaco(edit.range)
+    if (!range) {
+      continue
+    }
+    result.push({
+      resource,
+      versionId: undefined,
+      textEdit: { range, text: edit.newText }
+    })
+  }
+  return result
+}
+
+export function convertLspWorkspaceEditToMonaco(
+  deps: LspAdapterRuntimeDeps,
+  context: LspModelContext,
+  edit: LspWorkspaceEdit,
+  options: { singleModelOnly?: boolean } = {}
+): Monaco.languages.WorkspaceEdit {
+  const monacoEdits: (Monaco.languages.IWorkspaceTextEdit | Monaco.languages.IWorkspaceFileEdit)[] =
+    []
+  const currentKey = normalizeLspUriForMatch(context.documentUri)
+
+  if (edit.documentChanges) {
+    for (const change of edit.documentChanges) {
+      if ('kind' in change) {
+        if (options.singleModelOnly) {
+          continue
+        }
+        if (change.kind === 'create') {
+          monacoEdits.push({
+            newResource: resolveNavigationTargetUri(deps, context, change.uri),
+            options: change.options
+          })
+        } else if (change.kind === 'rename') {
+          monacoEdits.push({
+            oldResource: resolveNavigationTargetUri(deps, context, change.oldUri),
+            newResource: resolveNavigationTargetUri(deps, context, change.newUri),
+            options: change.options
+          })
+        } else if (change.kind === 'delete') {
+          monacoEdits.push({
+            oldResource: resolveNavigationTargetUri(deps, context, change.uri),
+            options: change.options
+          })
+        }
+        continue
+      }
+      if (
+        options.singleModelOnly &&
+        normalizeLspUriForMatch(change.textDocument.uri) !== currentKey
+      ) {
+        continue
+      }
+      monacoEdits.push(...toMonacoTextEdits(deps, context, change.textDocument.uri, change.edits))
+    }
+    return { edits: monacoEdits }
+  }
+
+  if (edit.changes) {
+    for (const [uri, textEdits] of Object.entries(edit.changes)) {
+      if (options.singleModelOnly && normalizeLspUriForMatch(uri) !== currentKey) {
+        continue
+      }
+      monacoEdits.push(...toMonacoTextEdits(deps, context, uri, textEdits))
+    }
+  }
+  return { edits: monacoEdits }
+}
+
+/**
+ * Delegates complex/cross-file edits to the registered workspace-edit applier (H3),
+ * falling back to single-model Monaco edits when no bulk applier is installed.
+ */
+export function buildMonacoWorkspaceEditOrCustom(
+  deps: LspAdapterRuntimeDeps,
+  model: Monaco.editor.ITextModel,
+  context: LspModelContext,
+  edit: LspWorkspaceEdit,
+  label?: string
+): Monaco.languages.WorkspaceEdit {
+  const applier = deps.getWorkspaceEditApplier()
+  if (applier && isComplexWorkspaceEdit(edit, context.documentUri)) {
+    const customEdit: Monaco.languages.ICustomEdit = {
+      resource: model.uri,
+      ...(label ? { metadata: { label, needsConfirmation: false } } : {}),
+      redo: async () => {
+        await applier({ context, model, edit, label })
+      },
+      undo: () => {}
+    }
+    return { edits: [customEdit] }
+  }
+  return convertLspWorkspaceEditToMonaco(deps, context, edit, {
+    singleModelOnly: !applier
+  })
+}
