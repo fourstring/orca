@@ -173,6 +173,7 @@ export const LSP_METHODS = [
       return getRuntimeLspSupervisor(runtime).applyWorkspaceEdit({
         ...params,
         ...(scope.workspaceRoot ? { worktree: scope.workspaceRoot } : {}),
+        workspaceBoundary: scope.workspaceRoot ?? undefined,
         executionHostId: scope.executionHostId
       })
     }

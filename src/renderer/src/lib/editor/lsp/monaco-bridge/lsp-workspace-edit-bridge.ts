@@ -1,6 +1,7 @@
 import type * as Monaco from 'monaco-editor'
 import { isShadowSiblingUri } from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
 import type {
+  LspChangeAnnotation,
   LspTextEdit,
   LspWorkspaceEdit
 } from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
@@ -16,6 +17,10 @@ import {
   lspRangeToMonaco,
   normalizeLspUriForMatch
 } from './lsp-monaco-protocol-codec'
+import {
+  installMonacoCustomBulkEditInterceptor,
+  type OrcaCustomWorkspaceEdit
+} from '../workbench/monaco-custom-bulk-edit-interceptor'
 
 export function stripShadowUrisFromWorkspaceEdit(edit: LspWorkspaceEdit): LspWorkspaceEdit | null {
   let nextChanges: Record<string, LspTextEdit[]> | undefined
@@ -68,12 +73,17 @@ export function isComplexWorkspaceEdit(
   currentDocumentUri: string
 ): boolean {
   const currentKey = normalizeLspUriForMatch(currentDocumentUri)
-  if (edit.documentChanges) {
+  if (edit.documentChanges !== undefined) {
     for (const change of edit.documentChanges) {
-      if ('kind' in change || normalizeLspUriForMatch(change.textDocument.uri) !== currentKey) {
+      if (
+        'kind' in change ||
+        change.textDocument.version !== null ||
+        normalizeLspUriForMatch(change.textDocument.uri) !== currentKey
+      ) {
         return true
       }
     }
+    return false
   }
   if (edit.changes) {
     for (const uri of Object.keys(edit.changes)) {
@@ -128,7 +138,7 @@ export function convertLspWorkspaceEditToMonaco(
     []
   const currentKey = normalizeLspUriForMatch(context.documentUri)
 
-  if (edit.documentChanges) {
+  if (edit.documentChanges !== undefined) {
     for (const change of edit.documentChanges) {
       if ('kind' in change) {
         if (options.singleModelOnly) {
@@ -175,6 +185,18 @@ export function convertLspWorkspaceEditToMonaco(
   return { edits: monacoEdits }
 }
 
+function findFirstConfirmationAnnotation(edit: LspWorkspaceEdit): LspChangeAnnotation | null {
+  if (!edit.changeAnnotations) {
+    return null
+  }
+  for (const annotation of Object.values(edit.changeAnnotations)) {
+    if (annotation.needsConfirmation === true) {
+      return annotation
+    }
+  }
+  return null
+}
+
 /**
  * Delegates complex/cross-file edits to the registered workspace-edit applier (H3),
  * falling back to single-model Monaco edits when no bulk applier is installed.
@@ -191,18 +213,39 @@ export function buildMonacoWorkspaceEditOrCustom(
     return { edits: [] }
   }
   const applier = deps.getWorkspaceEditApplier()
-  if (applier && isComplexWorkspaceEdit(edit, context.documentUri)) {
-    const customEdit: Monaco.languages.ICustomEdit = {
+  if (applier) {
+    installMonacoCustomBulkEditInterceptor(deps.monaco)
+    const confirmAnnotation = findFirstConfirmationAnnotation(edit)
+    const effectiveLabel = confirmAnnotation?.label ?? label
+    const runApply = async () => {
+      const isApplied = await applier({ context, model, edit, label: effectiveLabel })
+      return {
+        isApplied,
+        ariaSummary: isApplied ? (effectiveLabel ?? 'Applied workspace edit') : ''
+      }
+    }
+    const customEdit: OrcaCustomWorkspaceEdit = {
       resource: model.uri,
-      ...(label ? { metadata: { label, needsConfirmation: false } } : {}),
+      ...(effectiveLabel
+        ? {
+            metadata: {
+              label: effectiveLabel,
+              ...(confirmAnnotation?.description
+                ? { description: confirmAnnotation.description }
+                : {}),
+              needsConfirmation: Boolean(confirmAnnotation)
+            }
+          }
+        : {}),
+      orcaApply: runApply,
       redo: async () => {
-        await applier({ context, model, edit, label })
+        await runApply()
       },
       undo: () => {}
     }
     return { edits: [customEdit] }
   }
   return convertLspWorkspaceEditToMonaco(deps, context, edit, {
-    singleModelOnly: !applier
+    singleModelOnly: true
   })
 }

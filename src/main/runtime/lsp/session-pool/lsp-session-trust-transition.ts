@@ -235,6 +235,7 @@ async function performSerializedTrustTransition(params: {
     descriptor: effectiveDescriptor,
     trust,
     settings,
+    allSessions: () => sessions.values(),
     onIdleExpired: (idle) => {
       if (sessions.get(effectiveSessionKey) === idle) {
         sessions.delete(effectiveSessionKey)

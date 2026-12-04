@@ -193,21 +193,9 @@ export async function buildAndStartPooledSession(params: {
   assertNotDisposed: () => void
   isDisposed: () => boolean
 }): Promise<LspManagedSession> {
-  const {
-    sessionKey,
-    executionHostId,
-    projectRoot,
-    descriptor,
-    context,
-    sessions,
-    inflightCreations,
-    inflightTransitions,
-    settings,
-    assertNotDisposed,
-    isDisposed
-  } = params
-
-  assertNotDisposed()
+  const { sessionKey, executionHostId, projectRoot, descriptor, context, sessions, settings } =
+    params
+  params.assertNotDisposed()
   const safeguarded = await resolveCreationTrustSafeguard({
     sessionKey,
     executionHostId,
@@ -218,13 +206,13 @@ export async function buildAndStartPooledSession(params: {
     descriptor,
     settings
   })
-  assertNotDisposed()
+  params.assertNotDisposed()
   const { effectiveSessionKey, effectiveRoot, effectiveDescriptor, trust, untrustedSubpaths } =
     safeguarded
-  const activeTransition = inflightTransitions.get(effectiveSessionKey)
+  const activeTransition = params.inflightTransitions.get(effectiveSessionKey)
   if (activeTransition) {
     const transitioned = await activeTransition
-    assertNotDisposed()
+    params.assertNotDisposed()
     if (transitioned && transitioned.lifecycleState !== 'stopped') {
       return transitioned
     }
@@ -235,7 +223,7 @@ export async function buildAndStartPooledSession(params: {
       await existingEffective.ensureReady()
       return existingEffective
     }
-    const inflightEffective = inflightCreations.get(effectiveSessionKey)
+    const inflightEffective = params.inflightCreations.get(effectiveSessionKey)
     if (inflightEffective) {
       return inflightEffective
     }
@@ -248,7 +236,7 @@ export async function buildAndStartPooledSession(params: {
     )) {
       sessions.delete(victim.sessionKey)
       await victim.stop()
-      assertNotDisposed()
+      params.assertNotDisposed()
     }
   }
   const session = createPoolManagedSession({
@@ -262,6 +250,7 @@ export async function buildAndStartPooledSession(params: {
     descriptor: effectiveDescriptor,
     trust,
     settings,
+    allSessions: () => sessions.values(),
     onIdleExpired: (idle) => {
       if (sessions.get(effectiveSessionKey) === idle) {
         sessions.delete(effectiveSessionKey)
@@ -269,7 +258,7 @@ export async function buildAndStartPooledSession(params: {
       void idle.stop()
     }
   })
-  if (isDisposed()) {
+  if (params.isDisposed()) {
     await session.stop()
     throw new Error('LSP session pool is disposed')
   }
@@ -282,7 +271,7 @@ export async function buildAndStartPooledSession(params: {
   sessions.set(effectiveSessionKey, session)
   try {
     await session.ensureReady()
-    if (isDisposed()) {
+    if (params.isDisposed()) {
       sessions.delete(effectiveSessionKey)
       await session.stop()
       throw new Error('LSP session pool is disposed')
@@ -291,7 +280,7 @@ export async function buildAndStartPooledSession(params: {
   } catch (error) {
     if (
       sessions.get(effectiveSessionKey) === session &&
-      (isDisposed() || session.lifecycleState === 'stopped')
+      (params.isDisposed() || session.lifecycleState === 'stopped')
     ) {
       sessions.delete(effectiveSessionKey)
     }

@@ -147,6 +147,7 @@ export type LspManagedSessionConfig = {
   getConfigurationProvider: () => LspWorkspaceConfigurationProvider | null
   getApplyWorkspaceEditHandler: () => LspApplyWorkspaceEditHandler | null
   getDiagnosticBackpressureTransform: () => LspDiagnosticBackpressureTransform | null
+  getOpenDocuments?: () => readonly { documentUri: string; filePath: string }[]
 }
 
 export type LspEventSubscriber = {

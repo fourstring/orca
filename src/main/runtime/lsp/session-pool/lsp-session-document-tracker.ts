@@ -46,13 +46,7 @@ export class LspSessionDocumentTracker {
   }
 
   get realDocumentCount(): number {
-    let count = 0
-    for (const doc of this.documents.values()) {
-      if (!doc.isShadowDocument) {
-        count += 1
-      }
-    }
-    return count
+    return this.getOpenDocuments().length
   }
 
   isShadow(documentUri: string): boolean {
@@ -61,10 +55,11 @@ export class LspSessionDocumentTracker {
 
   hasOpenDocument(documentUri: string, includeShadow: boolean = true): boolean {
     const doc = this.documents.get(documentUri)
-    if (!doc) {
-      return false
-    }
-    return includeShadow || !doc.isShadowDocument
+    return doc ? includeShadow || !doc.isShadowDocument : false
+  }
+
+  getOpenDocuments(): TrackedOpenDocument[] {
+    return [...this.documents.values()].filter((doc) => !doc.isShadowDocument)
   }
 
   exportOpenDocuments(): LspSyncDocumentParams[] {

@@ -152,8 +152,8 @@ export class LspSessionPool {
     if (options.signal?.aborted) {
       throw createAbortError(options.signal.reason)
     }
-    if (options.createIfMissing) {
-      this.assertNotDisposed()
+    if (this.disposed) {
+      return this.failOrEmptyOnDisposed(options.createIfMissing)
     }
     return collectResolvedDescriptorSessions(descriptors, attempts)
   }
@@ -241,9 +241,9 @@ export class LspSessionPool {
         options.signal
       )
     } catch (error) {
-      const failedSession = this.sessions.get(sessionKey)
-      if (options.waitForExistingReady === false && failedSession && !this.disposed) {
-        return failedSession
+      const failed = this.sessions.get(sessionKey)
+      if (options.waitForExistingReady === false && failed && !this.disposed) {
+        return failed
       }
       throw error
     }

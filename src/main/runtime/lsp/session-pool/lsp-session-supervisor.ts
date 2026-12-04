@@ -108,6 +108,9 @@ export class LspSessionSupervisor {
   setApplyWorkspaceEditHandler(handler: LspApplyWorkspaceEditHandler | null): void {
     this.applyWorkspaceEditHandler = handler
   }
+  getApplyWorkspaceEditHandler(): LspApplyWorkspaceEditHandler | null {
+    return this.applyWorkspaceEditHandler
+  }
   setDiagnosticBackpressureTransform(transform: LspDiagnosticBackpressureTransform | null): void {
     this.diagnosticBackpressureTransform = transform
     if (!transform) {
@@ -234,13 +237,14 @@ export class LspSessionSupervisor {
   }
 
   async applyWorkspaceEdit(
-    params: Rpc.LspApplyWorkspaceEditParams & { executionHostId?: string }
+    params: Rpc.LspApplyWorkspaceEditParams & LspHostScopedCall
   ): Promise<Rpc.LspApplyWorkspaceEditResult> {
     if (!this.applyWorkspaceEditHandler) {
       throw new Error('LSP workspace edit applier is not configured on this runtime')
     }
     return this.applyWorkspaceEditHandler({
       ...params,
+      workspaceBoundary: params.workspaceBoundary ?? params.worktree ?? params.folderPath,
       executionHostId: normalizeLspExecutionHostKey(params.executionHostId)
     })
   }
@@ -256,7 +260,7 @@ export class LspSessionSupervisor {
   }
 
   async statusList(
-    p: Rpc.LspStatusListParams & { executionHostId?: string; workspaceBoundary?: string }
+    p: Rpc.LspStatusListParams & LspHostScopedCall
   ): Promise<Rpc.LspStatusListResult> {
     return {
       sessions: this.pool.listMatchingSnapshots({ ...toScopeFilter(p), filePath: p.filePath })

@@ -61,6 +61,23 @@ export function evaluateWorkspaceTrustForDocument(params: {
   return awaitWithAbort(result, params.signal).then((verdict) => verdict.trusted)
 }
 
+export function collectOpenDocumentsForHost(
+  sessions: Iterable<LspManagedSession>,
+  executionHostId: string
+): { documentUri: string; filePath: string }[] {
+  const hostKey = normalizeLspExecutionHostKey(executionHostId)
+  const collected: { documentUri: string; filePath: string }[] = []
+  for (const session of sessions) {
+    if (
+      session.lifecycleState !== 'stopped' &&
+      normalizeLspExecutionHostKey(session.executionHostId) === hostKey
+    ) {
+      collected.push(...session.getOpenDocuments())
+    }
+  }
+  return collected
+}
+
 export function createPoolManagedSession(params: {
   sessionKey: string
   executionHostId: string
@@ -70,6 +87,7 @@ export function createPoolManagedSession(params: {
   descriptor: LspServerDescriptor
   trust: LspWorkspaceTrustEvaluation
   settings: LspSessionPoolSettings
+  allSessions: () => Iterable<LspManagedSession>
   onIdleExpired: (session: LspManagedSession) => void
 }): LspManagedSession {
   const {
@@ -120,7 +138,8 @@ export function createPoolManagedSession(params: {
       }),
     getConfigurationProvider: settings.hooks.getConfigurationProvider,
     getApplyWorkspaceEditHandler: settings.hooks.getApplyWorkspaceEditHandler,
-    getDiagnosticBackpressureTransform: settings.hooks.getDiagnosticBackpressureTransform
+    getDiagnosticBackpressureTransform: settings.hooks.getDiagnosticBackpressureTransform,
+    getOpenDocuments: () => collectOpenDocumentsForHost(params.allSessions(), executionHostId)
   })
   return session
 }

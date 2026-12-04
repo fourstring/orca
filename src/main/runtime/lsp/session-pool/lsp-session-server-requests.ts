@@ -1,12 +1,23 @@
 import path from 'node:path'
 import type { LspServerDescriptor } from '../../../../shared/lsp/server-descriptors/lsp-server-descriptor'
-import { LspWorkspaceEditSchema } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import {
+  LspWorkspaceEditSchema,
+  type LspWorkspaceEdit
+} from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import {
+  comparablePathKey,
+  isWindowsStylePath,
+  normalizeHostFilesystemPath
+} from '../descriptor-registry/lsp-project-root-resolver'
+import type { LspWatchedFileSpec } from '../file-watching/lsp-watched-file-matcher'
 import {
   JsonRpcRemoteError,
   METHOD_NOT_FOUND_CODE
 } from '../jsonrpc-framing/jsonrpc-channel-protocol'
 import { isPlainObjectRecord } from '../process-launch/lsp-file-uri-codec'
-import type { LspWatchedFileSpec } from '../file-watching/lsp-watched-file-matcher'
+import { fileUriToHostPath } from '../process-launch/wsl-lsp-uri-translator'
+import { isInsideOrEqualKey } from '../workspace-edits/workspace-edit-path-guard'
+import { collectOrderedOperations } from '../workspace-edits/workspace-edit-precondition-check'
 import {
   applySessionToolchainToConfig,
   type ResolvedLspSessionToolchain
@@ -43,6 +54,7 @@ export type ServerMessageSessionContext = ServerNotificationContext & {
   readonly trustedWorkspace: boolean
   readonly activeToolchain?: ResolvedLspSessionToolchain | null
   readonly registeredCapabilitiesById: Map<string, DynamicCapabilityRegistration>
+  getOpenDocuments?(): readonly { documentUri: string; filePath: string }[]
   getConfigurationProvider(): LspWorkspaceConfigurationProvider | null
   getApplyWorkspaceEditHandler(): LspApplyWorkspaceEditHandler | null
   onCapabilitiesUpdated(
@@ -50,6 +62,66 @@ export type ServerMessageSessionContext = ServerNotificationContext & {
     watchedGlobs: string[],
     watchedSpecs: LspWatchedFileSpec[]
   ): void
+}
+
+function toCanonicalTargetKey(uriOrPath: string, rootPath: string): string {
+  const decoded = fileUriToHostPath(uriOrPath)
+  const pathApi =
+    isWindowsStylePath(rootPath) || isWindowsStylePath(decoded) ? path.win32 : path.posix
+  const resolved = pathApi.isAbsolute(decoded)
+    ? pathApi.normalize(decoded)
+    : pathApi.resolve(rootPath, decoded)
+  return comparablePathKey(normalizeHostFilesystemPath(resolved))
+}
+
+function doesServerEditTouchOpenBuffers(
+  edit: LspWorkspaceEdit,
+  openDocs: readonly { documentUri: string; filePath: string }[],
+  rootPath: string
+): boolean {
+  if (openDocs.length === 0) {
+    return false
+  }
+  const openKeys = new Set<string>()
+  for (const doc of openDocs) {
+    if (doc.filePath) {
+      openKeys.add(toCanonicalTargetKey(doc.filePath, rootPath))
+    }
+    if (doc.documentUri) {
+      openKeys.add(toCanonicalTargetKey(doc.documentUri, rootPath))
+    }
+  }
+  if (openKeys.size === 0) {
+    return false
+  }
+
+  for (const op of collectOrderedOperations(edit)) {
+    if ('kind' in op) {
+      if (op.kind === 'create') {
+        if (openKeys.has(toCanonicalTargetKey(op.uri, rootPath))) {
+          return true
+        }
+      } else if (op.kind === 'rename') {
+        const oldKey = toCanonicalTargetKey(op.oldUri, rootPath)
+        const newKey = toCanonicalTargetKey(op.newUri, rootPath)
+        if (
+          [...openKeys].some((k) => isInsideOrEqualKey(k, oldKey) || isInsideOrEqualKey(k, newKey))
+        ) {
+          return true
+        }
+      } else {
+        const delKey = toCanonicalTargetKey(op.uri, rootPath)
+        if ([...openKeys].some((k) => isInsideOrEqualKey(k, delKey))) {
+          return true
+        }
+      }
+      continue
+    }
+    if (op.edits.length > 0 && openKeys.has(toCanonicalTargetKey(op.textDocument.uri, rootPath))) {
+      return true
+    }
+  }
+  return false
 }
 
 function parseConfigurationItems(params: unknown): LspConfigurationQueryItem[] {
@@ -96,7 +168,6 @@ export async function handleIncomingServerRequest(
   if (method === 'window/showDocument') {
     return { success: false }
   }
-
   if (method === 'window/showMessageRequest') {
     return null
   }
@@ -197,9 +268,15 @@ export async function handleIncomingServerRequest(
     if (!editHandler || !parsedEdit?.success) {
       return { applied: false, failureReason: 'Workspace edit handler is not configured' }
     }
+    const effectiveBoundary = ctx.workspaceBoundary ?? ctx.projectRoot
+    const openDocs = ctx.getOpenDocuments?.() ?? []
+    if (doesServerEditTouchOpenBuffers(parsedEdit.data, openDocs, effectiveBoundary)) {
+      return { applied: false, failureReason: 'Target document is open in editor buffer' }
+    }
     const outcome = await editHandler({
       executionHostId: ctx.executionHostId,
-      worktree: ctx.projectRoot,
+      worktree: effectiveBoundary,
+      workspaceBoundary: effectiveBoundary,
       edit: parsedEdit.data
     })
     return {

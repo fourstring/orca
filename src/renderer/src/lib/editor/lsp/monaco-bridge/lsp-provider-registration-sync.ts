@@ -131,7 +131,10 @@ export function syncLanguageCapabilityProviders(params: {
     lang.registerDocumentSymbolProvider(languageId, createLspDocumentSymbolProvider(deps))
   )
   sync(`${languageId}:rename`, profile.rename.enabled ? JSON.stringify(profile.rename) : null, () =>
-    lang.registerRenameProvider(languageId, createLspRenameProvider(deps, profile.rename))
+    lang.registerRenameProvider(
+      { language: languageId, exclusive: true },
+      createLspRenameProvider(deps, profile.rename)
+    )
   )
   sync(`${languageId}:formatting`, profile.documentFormatting ? '1' : null, () =>
     lang.registerDocumentFormattingEditProvider(

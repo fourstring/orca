@@ -170,7 +170,10 @@ export function matchesWatchedFileSpec(
   projectRoot: string,
   spec: LspWatchedFileSpec
 ): boolean {
-  if ((spec.kind & fileChangeTypeToWatchKindBit(change.type)) === 0) {
+  if (
+    isIgnoredLspWatchedPath(change.filePath) ||
+    (spec.kind & fileChangeTypeToWatchKindBit(change.type)) === 0
+  ) {
     return false
   }
   const normalizedPattern = spec.pattern.replace(/\\/g, '/')

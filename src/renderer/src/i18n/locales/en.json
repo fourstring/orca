@@ -866,6 +866,11 @@
       "triggerError": "{{servers}} · Error",
       "tooltipHeading": "{{servers}} · {{state}}",
       "ariaLabel": "Language server: {{servers}}, {{state}}"
+    },
+    "lspWorkspaceEdit": {
+      "confirmNamedTitle": "Apply \"{{label}}\"?",
+      "confirmTitle": "Apply workspace refactoring?",
+      "confirmApply": "Apply"
     }
   },
   "githubChecks": {
