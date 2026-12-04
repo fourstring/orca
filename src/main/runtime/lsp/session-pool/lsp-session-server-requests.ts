@@ -6,6 +6,7 @@ import {
   METHOD_NOT_FOUND_CODE
 } from '../jsonrpc-framing/jsonrpc-channel-protocol'
 import { isPlainObjectRecord } from '../process-launch/lsp-file-uri-codec'
+import type { LspWatchedFileSpec } from '../file-watching/lsp-watched-file-matcher'
 import { lookupConfigurationSection } from './lsp-client-capabilities'
 import {
   buildDynamicCapabilitiesSnapshot,
@@ -34,7 +35,11 @@ export type ServerMessageSessionContext = ServerNotificationContext & {
   readonly registeredCapabilitiesById: Map<string, DynamicCapabilityRegistration>
   getConfigurationProvider(): LspWorkspaceConfigurationProvider | null
   getApplyWorkspaceEditHandler(): LspApplyWorkspaceEditHandler | null
-  onCapabilitiesUpdated(dynamicCapabilities: Record<string, unknown>, watchedGlobs: string[]): void
+  onCapabilitiesUpdated(
+    dynamicCapabilities: Record<string, unknown>,
+    watchedGlobs: string[],
+    watchedSpecs: LspWatchedFileSpec[]
+  ): void
 }
 
 function parseConfigurationItems(params: unknown): LspConfigurationQueryItem[] {
@@ -102,11 +107,11 @@ export async function handleIncomingServerRequest(
           })
         }
       }
-      const { dynamicCapabilities, watchedGlobs } = buildDynamicCapabilitiesSnapshot(
+      const { dynamicCapabilities, watchedGlobs, watchedSpecs } = buildDynamicCapabilitiesSnapshot(
         ctx.registeredCapabilitiesById,
         ctx.descriptor.watchedFileGlobs
       )
-      ctx.onCapabilitiesUpdated(dynamicCapabilities, watchedGlobs)
+      ctx.onCapabilitiesUpdated(dynamicCapabilities, watchedGlobs, watchedSpecs)
     }
     return null
   }
@@ -124,11 +129,11 @@ export async function handleIncomingServerRequest(
         ctx.registeredCapabilitiesById.delete(item.id)
       }
     }
-    const { dynamicCapabilities, watchedGlobs } = buildDynamicCapabilitiesSnapshot(
+    const { dynamicCapabilities, watchedGlobs, watchedSpecs } = buildDynamicCapabilitiesSnapshot(
       ctx.registeredCapabilitiesById,
       ctx.descriptor.watchedFileGlobs
     )
-    ctx.onCapabilitiesUpdated(dynamicCapabilities, watchedGlobs)
+    ctx.onCapabilitiesUpdated(dynamicCapabilities, watchedGlobs, watchedSpecs)
     return null
   }
 

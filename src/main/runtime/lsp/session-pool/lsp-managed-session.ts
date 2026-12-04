@@ -76,6 +76,9 @@ export class LspManagedSession {
   get currentWatchedGlobs(): readonly string[] {
     return this.caps.watchedGlobs
   }
+  get currentWatchedSpecs() {
+    return this.caps.watchedSpecs
+  }
 
   snapshot(): LspSessionStatusSnapshot {
     return buildLspSessionStatusSnapshot({
@@ -196,8 +199,8 @@ export class LspManagedSession {
         registeredCapabilitiesById: this.caps.registeredCapabilitiesById,
         isCancelled: () => gen !== this.generation || this.disposed || this.stopping,
         isDocumentShadow: (uri) => this.documents.isShadow(uri),
-        onCapabilitiesUpdated: (dyn, globs) => {
-          this.caps.applyDynamicUpdate(dyn, globs, this.sessionKey, this.descriptor.id, this.config)
+        onCapabilitiesUpdated: (dyn, globs, specs) => {
+          this.caps.applyDynamicUpdate(dyn, globs, specs, this.config)
           this.emitStatus()
         },
         onProgressUpdated: () => this.reconcileProgressState(),

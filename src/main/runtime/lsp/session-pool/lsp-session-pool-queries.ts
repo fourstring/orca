@@ -4,14 +4,13 @@ import type {
   LspRequestResponseItem,
   LspSessionStatusSnapshot
 } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
-import { watchedGlobMatchesRelativePath } from '../descriptor-registry/lsp-descriptor-matching'
+import { matchesAnyWatchedFileSpec } from '../file-watching/lsp-watched-file-matcher'
 import {
-  isPathInsideWorkspaceRoot,
   isWindowsStylePath,
   normalizeHostFilesystemPath
 } from '../descriptor-registry/lsp-project-root-resolver'
 import { createAbortError, toJsonRpcErrorObject } from '../jsonrpc-framing/jsonrpc-channel-protocol'
-import { hostPathToFileUri, parseWslUncLocation } from '../process-launch/wsl-lsp-uri-translator'
+import { hostPathToFileUri } from '../process-launch/wsl-lsp-uri-translator'
 import type { LspExternalDefinitionAllowanceStore } from './lsp-external-definition-allowance-store'
 import { LspManagedSession } from './lsp-managed-session'
 import {
@@ -23,21 +22,6 @@ import {
   type LspWorkspaceTrustEvaluation,
   type LspWorkspaceTrustEvaluator
 } from './lsp-session-pool-types'
-
-function relativePosixToRoot(filePath: string, projectRoot: string): string {
-  const wslFile = parseWslUncLocation(filePath)
-  const wslRoot = parseWslUncLocation(projectRoot)
-  const normFile = wslFile
-    ? wslFile.linuxPath
-    : normalizeHostFilesystemPath(filePath).replace(/\\/g, '/')
-  const normRoot = (
-    wslRoot ? wslRoot.linuxPath : normalizeHostFilesystemPath(projectRoot).replace(/\\/g, '/')
-  ).replace(/\/+$/, '')
-  if (normFile.length <= normRoot.length) {
-    return ''
-  }
-  return normFile.slice(normRoot.length).replace(/^\/+/, '')
-}
 
 export async function evaluateWorkspaceTrustForDocument(params: {
   evaluator: LspWorkspaceTrustEvaluator | null
@@ -92,13 +76,14 @@ export function createPoolManagedSession(params: {
     now: settings.now,
     onEmitEvent: (event) => settings.hooks.onBroadcastEvent(session, event),
     onIdleExpired: params.onIdleExpired,
-    onWatchedFilesGlobsChanged: (globs) =>
+    onWatchedFilesGlobsChanged: (globs, watchers) =>
       settings.hooks.onWatchedFilesRegistration({
         sessionKey,
         serverId: descriptor.id,
         executionHostId,
         projectRoot,
-        globs
+        globs,
+        watchers
       }),
     getConfigurationProvider: settings.hooks.getConfigurationProvider,
     getApplyWorkspaceEditHandler: settings.hooks.getApplyWorkspaceEditHandler,
@@ -231,17 +216,10 @@ export async function deliverWatchedFileChangesToPool(
     ) {
       continue
     }
-    const globs = session.currentWatchedGlobs
-    const relevant = changes.filter((change) => {
-      if (!isPathInsideWorkspaceRoot(change.filePath, session.projectRoot)) {
-        return false
-      }
-      if (globs.length === 0) {
-        return true
-      }
-      const relPath = relativePosixToRoot(change.filePath, session.projectRoot)
-      return globs.some((glob) => watchedGlobMatchesRelativePath(glob, relPath))
-    })
+    const specs = session.currentWatchedSpecs
+    const relevant = changes.filter((change) =>
+      matchesAnyWatchedFileSpec(change, session.projectRoot, specs)
+    )
     if (relevant.length === 0) {
       continue
     }

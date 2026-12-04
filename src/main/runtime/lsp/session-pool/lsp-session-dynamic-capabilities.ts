@@ -7,6 +7,12 @@ import type {
   LspSessionLifecycleState,
   LspWorkDoneProgressPayload
 } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import {
+  buildStaticWatchedFileSpecs,
+  deduplicateWatchedFileSpecs,
+  parseWatchedFileSpecsFromRegisterOptions,
+  type LspWatchedFileSpec
+} from '../file-watching/lsp-watched-file-matcher'
 import { isPlainObjectRecord } from '../process-launch/lsp-file-uri-codec'
 import {
   fileUriToHostPath,
@@ -63,12 +69,14 @@ export class LspSessionCapabilityState {
   capabilities: Record<string, unknown> | undefined
   dynamicCapabilities: Record<string, unknown> = {}
   watchedGlobs: string[]
+  watchedSpecs: LspWatchedFileSpec[]
   activeToolchainPath: string | undefined
   readonly activeProgressTokens = new Map<string | number, LspWorkDoneProgressPayload>()
   readonly registeredCapabilitiesById = new Map<string, DynamicCapabilityRegistration>()
 
   constructor(private readonly staticWatchedGlobs: readonly string[] | undefined) {
     this.watchedGlobs = [...(staticWatchedGlobs ?? [])]
+    this.watchedSpecs = buildStaticWatchedFileSpecs(staticWatchedGlobs)
   }
 
   resetForCycle(): void {
@@ -76,6 +84,7 @@ export class LspSessionCapabilityState {
     this.registeredCapabilitiesById.clear()
     this.dynamicCapabilities = {}
     this.watchedGlobs = [...(this.staticWatchedGlobs ?? [])]
+    this.watchedSpecs = buildStaticWatchedFileSpecs(this.staticWatchedGlobs)
   }
 
   reconcileProgressLifecycle(current: LspSessionLifecycleState): LspSessionLifecycleState | null {
@@ -91,20 +100,25 @@ export class LspSessionCapabilityState {
   applyDynamicUpdate(
     dynamicCapabilities: Record<string, unknown>,
     watchedGlobs: string[],
-    sessionKey: string,
-    serverId: string,
-    callbacks: {
-      onWatchedFilesGlobsChanged: (globs: readonly string[]) => void
+    watchedSpecs: LspWatchedFileSpec[],
+    config: {
+      sessionKey: string
+      descriptor: { id: string }
+      onWatchedFilesGlobsChanged: (
+        globs: readonly string[],
+        watchers: readonly LspWatchedFileSpec[]
+      ) => void
       onEmitEvent: (event: LspServerPushEvent) => void
     }
   ): void {
     this.dynamicCapabilities = dynamicCapabilities
     this.watchedGlobs = watchedGlobs
-    callbacks.onWatchedFilesGlobsChanged(watchedGlobs)
-    callbacks.onEmitEvent({
+    this.watchedSpecs = watchedSpecs
+    config.onWatchedFilesGlobsChanged(watchedGlobs, watchedSpecs)
+    config.onEmitEvent({
       type: 'capabilitiesChanged',
-      sessionKey,
-      serverId,
+      sessionKey: config.sessionKey,
+      serverId: config.descriptor.id,
       dynamicCapabilities
     })
   }
@@ -113,36 +127,33 @@ export class LspSessionCapabilityState {
 export function buildDynamicCapabilitiesSnapshot(
   registrations: ReadonlyMap<string, DynamicCapabilityRegistration>,
   staticWatchedGlobs: readonly string[] | undefined
-): { dynamicCapabilities: Record<string, unknown>; watchedGlobs: string[] } {
+): {
+  dynamicCapabilities: Record<string, unknown>
+  watchedGlobs: string[]
+  watchedSpecs: LspWatchedFileSpec[]
+} {
   const byMethod: Record<string, unknown[]> = {}
   const watchedGlobs = new Set<string>(staticWatchedGlobs ?? [])
+  const rawSpecs: LspWatchedFileSpec[] = [...buildStaticWatchedFileSpecs(staticWatchedGlobs)]
 
   for (const reg of registrations.values()) {
     const bucket = (byMethod[reg.method] ??= [])
     bucket.push(reg.registerOptions ?? true)
 
-    if (
-      reg.method === 'workspace/didChangeWatchedFiles' &&
-      isPlainObjectRecord(reg.registerOptions)
-    ) {
-      const watchers = reg.registerOptions.watchers
-      if (Array.isArray(watchers)) {
-        for (const watcher of watchers) {
-          if (!isPlainObjectRecord(watcher)) {
-            continue
-          }
-          const globPattern = watcher.globPattern
-          if (typeof globPattern === 'string' && globPattern.trim()) {
-            watchedGlobs.add(globPattern.trim())
-          } else if (isPlainObjectRecord(globPattern) && typeof globPattern.pattern === 'string') {
-            watchedGlobs.add(globPattern.pattern)
-          }
-        }
+    if (reg.method === 'workspace/didChangeWatchedFiles') {
+      const parsedSpecs = parseWatchedFileSpecsFromRegisterOptions(reg.registerOptions)
+      for (const spec of parsedSpecs) {
+        watchedGlobs.add(spec.pattern)
+        rawSpecs.push(spec)
       }
     }
   }
 
-  return { dynamicCapabilities: byMethod, watchedGlobs: [...watchedGlobs] }
+  return {
+    dynamicCapabilities: byMethod,
+    watchedGlobs: [...watchedGlobs],
+    watchedSpecs: deduplicateWatchedFileSpecs(rawSpecs)
+  }
 }
 
 export function handleIncomingServerNotification(
