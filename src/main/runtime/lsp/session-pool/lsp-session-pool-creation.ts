@@ -44,6 +44,7 @@ export function buildSupervisorPoolSettings(params: {
     spawner: params.spawner,
     probeFs: options.probeFs,
     tsdkProbeFs: options.tsdkProbeFs,
+    pythonProbeDeps: options.pythonProbeDeps,
     maxConcurrentHeavyweightSessions: options.maxConcurrentHeavyweightSessions ?? 4,
     idleShutdownMs: options.idleShutdownMs ?? 180_000,
     initializeTimeoutMs: options.initializeTimeoutMs ?? 30_000,
