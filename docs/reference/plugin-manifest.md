@@ -47,6 +47,7 @@ Add `"$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schem
 | `contributes.settings` | [SettingContribution](#settingcontribution)[] | no | 1.4.246 | Settings Orca shows under the plugin in Settings; code reads them with `settings.get` (`settings:own`). At most 64. |
 | `contributes.statusBarItems` | [StatusBarItemContribution](#statusbaritemcontribution)[] | no | 1.4.248 | Items in the status bar; pressing one runs its `command`, and a worker changes them with `statusBar.update`. With `main`, the worker runs for as long as the plugin is enabled. At most 8. |
 | `contributes.mcpServers` | [McpServerContribution](#mcpservercontribution)[] | no | 1.4.276 | MCP servers Orca offers to the agents it launches on this host, listed under From plugins in Settings → MCP servers. At most 16. |
+| `contributes.lspServers` | [LspServerContribution](#lspservercontribution)[] | no | 1.4.277 | Language servers Orca launches on this host for matching files. At most 16. |
 | `contributes.agentHarnesses` | any[] | no | 1.4.245 | Reserved for coding-agent harness definitions; must be empty until their format is defined. |
 | `contributes.skills` | any[] | no | 1.4.245 | Reserved for agent skills; must be empty until their format is defined. |
 | `contributes.taskSources` | any[] | no | 1.4.245 | Reserved for task sources; must be empty until their format is defined. |
@@ -242,6 +243,28 @@ An MCP server Orca offers to the agents it launches, beside the user’s own.
 | `command` | string | no | 1.4.276 | Executable that starts a local (stdio) server. Example: `"npx"` |
 | `args` | string[] | no | 1.4.276 | Arguments for `command`. Example: `["-y","@acme/mcp-server"]` |
 | `env` | object | no | 1.4.276 | Environment variables for `command`; nothing secret. |
+
+## LspServerContribution
+
+A language server Orca launches on the host for matching files. Requires the `declarative` execution profile or higher.
+
+| Field | Type | Required | Since | Description |
+| --- | --- | --- | --- | --- |
+| `id` | string | yes | 1.4.277 | Language server id, unique in this plugin, kebab-case. The reserved names `constructor` and `prototype` are refused. Example: `"gleam-lsp"` |
+| `displayName` | string | no | 1.4.277 | Label shown in diagnostics and LSP status. Example: `"Gleam LSP"` |
+| `languageIds` | string[] | yes | 1.4.277 | Language ids this server handles. Example: `["gleam"]` |
+| `fileExtensions` | string[] | no | 1.4.277 | Optional file extensions with leading dot for language-agnostic routing. Example: `[".gleam"]` |
+| `command` | string | yes | 1.4.277 | Executable on PATH or relative path inside the plugin directory; shell metacharacters and `..` traversal are refused. Example: `"gleam"` |
+| `args` | string[] | no | 1.4.277 | Arguments passed to `command`. Example: `["lsp"]` |
+| `env` | object | no | 1.4.277 | Environment variables for `command`; nothing secret. |
+| `rootMarkers` | string[] | no | 1.4.277 | Files or directories that identify a project root. Defaults to `[]`. Example: `["gleam.toml",".git"]` |
+| `singleFileSupport` | boolean | no | 1.4.277 | Whether the server can start without matching a root marker. Defaults to `true`. |
+| `diffSnapshotStrategy` | `"shadow-sibling"` \| `"hunk-mapped"` \| `"disabled"` | no | 1.4.277 | How diff snapshots are sent to the server. Defaults to `shadow-sibling`. Example: `"shadow-sibling"` |
+| `companionRole` | `"primary"` \| `"companion"` | no | 1.4.277 | Whether this server is the `primary` language server or a `companion` (e.g. linter/formatter). Example: `"primary"` |
+| `heavyweight` | boolean | no | 1.4.277 | Whether the server counts toward the heavyweight session pool limit. |
+| `initializationOptions` | object | no | 1.4.277 | JSON object sent as LSP `initializationOptions`. |
+| `defaultSettings` | object | no | 1.4.277 | Default LSP `workspace/configuration` settings object. |
+| `watchedFileGlobs` | string[] | no | 1.4.277 | Relative glob patterns whose file changes trigger LSP notifications. |
 
 ## Capability
 

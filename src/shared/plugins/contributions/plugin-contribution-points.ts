@@ -51,6 +51,17 @@ import {
   pluginMcpServerContributionSchema
 } from './plugin-mcp-server-contribution'
 import {
+  PLUGIN_LSP_SERVER_LIMIT,
+  PLUGIN_LSP_SERVERS_SINCE,
+  pluginLspServerContributionSchema
+} from './plugin-lsp-server-contribution'
+import {
+  PLUGIN_PLANNED_CONTRIBUTION_POINTS,
+  PLUGIN_RESERVED_CONTRIBUTION_POINTS,
+  pluginReservedContributesFields,
+  type PluginReservedContributionPoint
+} from './plugin-reserved-contribution-points'
+import {
   PLUGIN_STATUS_BAR_ITEM_LIMIT,
   PLUGIN_STATUS_BAR_SINCE,
   pluginStatusBarItemContributionSchema
@@ -78,52 +89,17 @@ export const PLUGIN_CONTRIBUTION_POINTS = [
   'newFiles',
   'settings',
   'statusBarItems',
-  'mcpServers'
+  'mcpServers',
+  'lspServers'
 ] as const
 
 export type PluginContributionPoint = (typeof PLUGIN_CONTRIBUTION_POINTS)[number]
 
-/** `contributes` keys held for planned points, so each can ship later as an additive minor
- *  instead of a new manifest format. Each must stay empty until its format is defined.
- *  `skills` keeps the meaning agent-plugin formats such as Claude Code's give it; `agents` is left
- *  unclaimed because those formats use it for subagent files. */
-export const PLUGIN_RESERVED_CONTRIBUTION_POINTS = {
-  agentHarnesses: 'coding-agent harness definitions',
-  skills: 'agent skills',
-  taskSources: 'task sources',
-  connections: 'account connections',
-  sidebarCards: 'sidebar cards'
-} as const
-
-export type PluginReservedContributionPoint = keyof typeof PLUGIN_RESERVED_CONTRIBUTION_POINTS
-
-/** The intended shape of each reserved point. */
-export const PLUGIN_PLANNED_CONTRIBUTION_POINTS: Readonly<
-  Record<PluginReservedContributionPoint, string>
-> = {
-  taskSources:
-    'Issue and task providers such as Asana, Linear or Jira, declared as data that a worker fills with tasks.',
-  connections:
-    'Account providers with a host-run sign-in, so a plugin never handles credentials itself.',
-  agentHarnesses:
-    'New coding-agent harnesses described as data: how to launch them and read their status.',
-  sidebarCards: 'Declarative left-sidebar cards with fixed layouts whose values a worker updates.',
-  skills: 'Agent skills shipped as files that Orca installs for the agents it launches.'
-}
-
-function reservedList(purpose: string) {
-  // Why a refine, not max(0): the issue then carries the reason; maxItems still reaches editors.
-  return z
-    .array(z.unknown())
-    .refine((list) => list.length === 0, `is reserved for ${purpose} and must be empty for now`)
-    .optional()
-    .meta({
-      ...pluginFieldDoc(
-        `Reserved for ${purpose}; must be empty until their format is defined.`,
-        PLUGIN_MANIFEST_V2_SINCE
-      ),
-      maxItems: 0
-    })
+export {
+  PLUGIN_PLANNED_CONTRIBUTION_POINTS,
+  PLUGIN_RESERVED_CONTRIBUTION_POINTS,
+  pluginReservedContributesFields,
+  type PluginReservedContributionPoint
 }
 
 function contributionList<Item extends z.ZodType>(
@@ -244,16 +220,14 @@ export const pluginContributesFields = {
     PLUGIN_MCP_SERVER_LIMIT,
     'MCP servers Orca offers to the agents it launches on this host, listed under From plugins in Settings → MCP servers.',
     PLUGIN_MCP_SERVERS_SINCE
+  ),
+  lspServers: contributionList(
+    pluginLspServerContributionSchema,
+    PLUGIN_LSP_SERVER_LIMIT,
+    'Language servers Orca launches on this host for matching files.',
+    PLUGIN_LSP_SERVERS_SINCE
   )
 } satisfies Record<PluginContributionPoint, z.ZodType>
-
-export const pluginReservedContributesFields = {
-  agentHarnesses: reservedList(PLUGIN_RESERVED_CONTRIBUTION_POINTS.agentHarnesses),
-  skills: reservedList(PLUGIN_RESERVED_CONTRIBUTION_POINTS.skills),
-  taskSources: reservedList(PLUGIN_RESERVED_CONTRIBUTION_POINTS.taskSources),
-  connections: reservedList(PLUGIN_RESERVED_CONTRIBUTION_POINTS.connections),
-  sidebarCards: reservedList(PLUGIN_RESERVED_CONTRIBUTION_POINTS.sidebarCards)
-} satisfies Record<PluginReservedContributionPoint, z.ZodType>
 
 type ContributionPointPolicy = {
   /** Least execution profile allowed to carry a non-empty list of this point. */
@@ -295,5 +269,7 @@ export const PLUGIN_CONTRIBUTION_POINT_POLICY: Record<
   // Why declarative: a static item only names its own command; updating it needs a worker.
   statusBarItems: { execution: 'declarative', catalogType: null, bindsContent: false },
   // Why bound: a command server runs on the host for every agent session, so approval names it.
-  mcpServers: { execution: 'declarative', catalogType: 'instructions', bindsContent: true }
+  mcpServers: { execution: 'declarative', catalogType: 'instructions', bindsContent: true },
+  // Why bound and declarative: an LSP server runs a host process for matching files, so approval names it.
+  lspServers: { execution: 'declarative', catalogType: null, bindsContent: true }
 }

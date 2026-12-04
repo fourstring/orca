@@ -6,6 +6,7 @@ import type {
 import {
   descriptorMatchesDocument,
   descriptorSourcePriority,
+  groupPluginDescriptorsByPluginId,
   lockDownWorkspaceScopedDescriptor,
   normalizeCustomLspServerConfig,
   type NormalizeCustomLspConfigOptions
@@ -42,7 +43,7 @@ export class LspDescriptorRegistry {
   private readonly builtinDescriptors = new Map<string, LspServerDescriptor>()
   private customDescriptors = new Map<string, LspServerDescriptor>()
   private readonly workspaceCustomDescriptors = new Map<string, WorkspaceScopedCustomEntry>()
-  private readonly pluginDescriptorsByPluginId = new Map<string, LspServerDescriptor[]>()
+  private pluginDescriptorsByPluginId = new Map<string, LspServerDescriptor[]>()
   private readonly contributors = new Map<string, LspDescriptorContributor>()
   private readonly changeListeners = new Set<() => void>()
 
@@ -56,16 +57,7 @@ export class LspDescriptorRegistry {
   }
 
   registerBuiltinDescriptor(descriptor: LspServerDescriptor): () => void {
-    this.builtinDescriptors.set(descriptor.id, {
-      ...descriptor,
-      source: descriptor.source ?? 'builtin'
-    })
-    this.emitChanged()
-    return () => {
-      if (this.builtinDescriptors.delete(descriptor.id)) {
-        this.emitChanged()
-      }
-    }
+    return this.registerBuiltinDescriptors([descriptor])
   }
 
   registerBuiltinDescriptors(descriptors: readonly LspServerDescriptor[]): () => void {
@@ -101,14 +93,11 @@ export class LspDescriptorRegistry {
   }
 
   setCustomServerConfigs(configs: readonly CustomLspServerConfig[]): void {
-    const normalized: LspServerDescriptor[] = []
-    for (const config of configs) {
-      const descriptor = normalizeCustomLspServerConfig(config)
-      if (descriptor) {
-        normalized.push(descriptor)
-      }
-    }
-    this.setCustomDescriptors(normalized)
+    this.setCustomDescriptors(
+      configs
+        .map((config) => normalizeCustomLspServerConfig(config))
+        .filter((descriptor): descriptor is LspServerDescriptor => descriptor !== null)
+    )
   }
 
   setWorkspaceCustomDescriptors(
@@ -138,14 +127,12 @@ export class LspDescriptorRegistry {
     workspaceRoot: string,
     configs: readonly CustomLspServerConfig[]
   ): () => void {
-    const normalized: LspServerDescriptor[] = []
-    for (const config of configs) {
-      const descriptor = normalizeCustomLspServerConfig(config, { workspaceScoped: true })
-      if (descriptor) {
-        normalized.push(descriptor)
-      }
-    }
-    return this.setWorkspaceCustomDescriptors(workspaceRoot, normalized)
+    return this.setWorkspaceCustomDescriptors(
+      workspaceRoot,
+      configs
+        .map((config) => normalizeCustomLspServerConfig(config, { workspaceScoped: true }))
+        .filter((descriptor): descriptor is LspServerDescriptor => descriptor !== null)
+    )
   }
 
   registerPluginDescriptors(
@@ -164,6 +151,15 @@ export class LspDescriptorRegistry {
     if (this.pluginDescriptorsByPluginId.delete(pluginId)) {
       this.emitChanged()
     }
+  }
+
+  setPluginDescriptors(
+    descriptorsOrMap:
+      | ReadonlyMap<string, readonly LspServerDescriptor[]>
+      | readonly LspServerDescriptor[]
+  ): void {
+    this.pluginDescriptorsByPluginId = groupPluginDescriptorsByPluginId(descriptorsOrMap)
+    this.emitChanged()
   }
 
   registerDescriptorContributor(id: string, contributor: LspDescriptorContributor): () => void {

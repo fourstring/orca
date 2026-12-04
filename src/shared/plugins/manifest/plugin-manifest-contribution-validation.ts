@@ -35,6 +35,7 @@ type ContributionValidationManifest = {
     settings: { key: string }[]
     statusBarItems: { id: string; command?: string }[]
     mcpServers: { name: string }[]
+    lspServers: IdentifiedContribution[]
   }
   capabilities: { kind: string }[]
 }
@@ -72,7 +73,8 @@ export function validatePluginManifestContributions(
     'iconThemes',
     'syntaxes',
     'customEditors',
-    'newFiles'
+    'newFiles',
+    'lspServers'
   ] as const) {
     rejectDuplicateValues(
       manifest.contributes[path],

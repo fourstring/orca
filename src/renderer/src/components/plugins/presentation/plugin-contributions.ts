@@ -7,6 +7,7 @@ import {
 } from '../../../../../shared/plugins/contributions/plugin-contribution-points'
 import type { PluginManifest } from '../../../../../shared/plugins/manifest/plugin-manifest'
 import { pluginMcpServerListing } from '../../../../../shared/plugins/contributions/plugin-mcp-server-contribution'
+import { pluginLspServerListing } from '../../../../../shared/plugins/contributions/plugin-lsp-server-contribution'
 import { translate } from '@/i18n/i18n'
 import type { Translate } from '@/i18n/use-translate'
 import { languageDisplayName } from '@/i18n/ui-intl-formatters'
@@ -14,8 +15,12 @@ import { customEditorTakeover } from './plugin-custom-editor-takeover'
 import { fileList } from './plugin-contribution-file-list'
 import {
   fontContributionRows,
+  lspServerContributionRows,
   mcpServerContributionRows,
+  newFileContributionRows,
+  panelContributionRows,
   statusBarContributionRows,
+  syntaxContributionRows,
   vmRecipeContributionRows,
   statusBarItemTitles,
   withMode
@@ -66,6 +71,8 @@ export type PluginContributionSource = {
   statusBarItems: readonly string[]
   /** Each server's name with its URL or the command line that starts it. */
   mcpServers: readonly { name: string; detail: string }[]
+  /** Each language server's name with its languages and command. */
+  lspServers: readonly { name: string; detail: string }[]
 }
 
 export const EMPTY_CONTRIBUTION_SOURCE: PluginContributionSource = {
@@ -80,7 +87,8 @@ export const EMPTY_CONTRIBUTION_SOURCE: PluginContributionSource = {
   vmRecipes: [],
   newFiles: [],
   statusBarItems: [],
-  mcpServers: []
+  mcpServers: [],
+  lspServers: []
 }
 
 /** "recipes/ubuntu-dev.json" → "Ubuntu dev"; manifests name these files by path only. */
@@ -116,7 +124,8 @@ export function manifestContributionSource(manifest: PluginManifest): PluginCont
     vmRecipes: contributes.vmRecipes.map((recipe) => nameFromContributionPath(recipe.path)),
     newFiles: contributes.newFiles,
     statusBarItems: statusBarItemTitles(contributes.statusBarItems),
-    mcpServers: contributes.mcpServers.map(pluginMcpServerListing)
+    mcpServers: contributes.mcpServers.map(pluginMcpServerListing),
+    lspServers: contributes.lspServers.map(pluginLspServerListing)
   }
 }
 
@@ -159,7 +168,8 @@ export function summaryContributionSource(
     statusBarItems: of('statusBarItems').map((item) => item.name),
     // Why no detail: install checks a summary's names, not its details, so a catalog's address or
     // command line could differ from what runs.
-    mcpServers: of('mcpServers').map((item) => ({ name: item.name, detail: '' }))
+    mcpServers: of('mcpServers').map((item) => ({ name: item.name, detail: '' })),
+    lspServers: of('lspServers').map((item) => ({ name: item.name, detail: '' }))
   }
 }
 
@@ -237,27 +247,7 @@ export function describePluginContributions(
     })
   }
   rows.push(...fontContributionRows(source.fonts, t))
-  for (const syntax of source.syntaxes) {
-    const files = fileList(syntax.extensions, syntax.filenames)
-    const label = t(
-      'auto.components.settings.PluginDetailSections.typeSyntax',
-      'Syntax highlighting'
-    )
-    rows.push({
-      key: `syntaxes:${syntax.id}`,
-      kind: 'syntaxes',
-      title: syntax.label,
-      detail: syntax.failed
-        ? t(
-            'auto.components.settings.PluginSettingsRow.syntaxFailed',
-            'Highlighting stopped: this grammar failed.'
-          )
-        : files
-          ? `${label} · ${files}`
-          : label,
-      tone: syntax.failed ? 'destructive' : 'default'
-    })
-  }
+  rows.push(...syntaxContributionRows(source.syntaxes, t))
   for (const language of source.languagePacks) {
     rows.push({
       key: `languagePacks:${language.locale}`,
@@ -266,15 +256,7 @@ export function describePluginContributions(
       ...languageDetail(language.coverage, t)
     })
   }
-  for (const [index, title] of source.panels.entries()) {
-    rows.push({
-      key: `panels:${index}`,
-      kind: 'panels',
-      title,
-      detail: t('auto.components.settings.PluginDetailSections.panel', 'Sidebar panel'),
-      tone: 'default'
-    })
-  }
+  rows.push(...panelContributionRows(source.panels, t))
   for (const [index, editor] of source.customEditors.entries()) {
     const label = t('auto.components.settings.PluginDetailSections.customEditor', 'Editor')
     const files = fileList(editor.extensions, editor.filenames)
@@ -287,22 +269,10 @@ export function describePluginContributions(
       tone: takeover ? 'warning' : 'default'
     })
   }
-  for (const [index, newFile] of source.newFiles.entries()) {
-    // Why no name: the row title is the menu item itself, so title and detail read as one line.
-    const label = t(
-      'auto.components.settings.pluginContributions.newFileMenu',
-      'Adds to the + menu'
-    )
-    rows.push({
-      key: `newFiles:${index}`,
-      kind: 'newFiles',
-      title: newFile.title,
-      detail: newFile.extension ? `${label} · ${newFile.extension}` : label,
-      tone: 'default'
-    })
-  }
+  rows.push(...newFileContributionRows(source.newFiles, t))
   rows.push(...statusBarContributionRows(source.statusBarItems, t))
   rows.push(...mcpServerContributionRows(source.mcpServers, t))
+  rows.push(...lspServerContributionRows(source.lspServers, t))
   rows.push(...vmRecipeContributionRows(source.vmRecipes, t))
   return rows
 }

@@ -355,6 +355,16 @@
             "$ref": "#/$defs/McpServerContribution"
           }
         },
+        "lspServers": {
+          "default": [],
+          "description": "Language servers Orca launches on this host for matching files. At most 16.",
+          "x-orca-since": "1.4.277",
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LspServerContribution"
+          }
+        },
         "agentHarnesses": {
           "description": "Reserved for coding-agent harness definitions; must be empty until their format is defined.",
           "x-orca-since": "1.4.245",
@@ -1667,6 +1677,191 @@
       ],
       "additionalProperties": false,
       "description": "An MCP server Orca offers to the agents it launches, beside the user’s own."
+    },
+    "LspServerContribution": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "description": "Language server id, unique in this plugin, kebab-case. The reserved names `constructor` and `prototype` are refused.",
+          "x-orca-since": "1.4.277",
+          "examples": [
+            "gleam-lsp"
+          ]
+        },
+        "displayName": {
+          "description": "Label shown in diagnostics and LSP status.",
+          "x-orca-since": "1.4.277",
+          "examples": [
+            "Gleam LSP"
+          ],
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "languageIds": {
+          "minItems": 1,
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "description": "Language ids this server handles.",
+          "x-orca-since": "1.4.277",
+          "examples": [
+            [
+              "gleam"
+            ]
+          ]
+        },
+        "fileExtensions": {
+          "description": "Optional file extensions with leading dot for language-agnostic routing.",
+          "x-orca-since": "1.4.277",
+          "examples": [
+            [
+              ".gleam"
+            ]
+          ],
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^\\.[A-Za-z0-9_+-]+(?:\\.[A-Za-z0-9_+-]+)*$"
+          }
+        },
+        "command": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Executable on PATH or relative path inside the plugin directory; shell metacharacters and `..` traversal are refused.",
+          "x-orca-since": "1.4.277",
+          "examples": [
+            "gleam"
+          ]
+        },
+        "args": {
+          "description": "Arguments passed to `command`.",
+          "x-orca-since": "1.4.277",
+          "examples": [
+            [
+              "lsp"
+            ]
+          ],
+          "maxItems": 64,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        },
+        "env": {
+          "description": "Environment variables for `command`; nothing secret.",
+          "x-orca-since": "1.4.277",
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        },
+        "rootMarkers": {
+          "description": "Files or directories that identify a project root. Defaults to `[]`.",
+          "x-orca-since": "1.4.277",
+          "examples": [
+            [
+              "gleam.toml",
+              ".git"
+            ]
+          ],
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "singleFileSupport": {
+          "description": "Whether the server can start without matching a root marker. Defaults to `true`.",
+          "x-orca-since": "1.4.277",
+          "type": "boolean"
+        },
+        "diffSnapshotStrategy": {
+          "description": "How diff snapshots are sent to the server. Defaults to `shadow-sibling`.",
+          "x-orca-since": "1.4.277",
+          "examples": [
+            "shadow-sibling"
+          ],
+          "type": "string",
+          "enum": [
+            "shadow-sibling",
+            "hunk-mapped",
+            "disabled"
+          ]
+        },
+        "companionRole": {
+          "description": "Whether this server is the `primary` language server or a `companion` (e.g. linter/formatter).",
+          "x-orca-since": "1.4.277",
+          "examples": [
+            "primary"
+          ],
+          "type": "string",
+          "enum": [
+            "primary",
+            "companion"
+          ]
+        },
+        "heavyweight": {
+          "description": "Whether the server counts toward the heavyweight session pool limit.",
+          "x-orca-since": "1.4.277",
+          "type": "boolean"
+        },
+        "initializationOptions": {
+          "description": "JSON object sent as LSP `initializationOptions`.",
+          "x-orca-since": "1.4.277",
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "additionalProperties": {}
+        },
+        "defaultSettings": {
+          "description": "Default LSP `workspace/configuration` settings object.",
+          "x-orca-since": "1.4.277",
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "additionalProperties": {}
+        },
+        "watchedFileGlobs": {
+          "description": "Relative glob patterns whose file changes trigger LSP notifications.",
+          "x-orca-since": "1.4.277",
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        }
+      },
+      "required": [
+        "id",
+        "languageIds",
+        "command"
+      ],
+      "additionalProperties": false,
+      "description": "A language server Orca launches on the host for matching files. Requires the `declarative` execution profile or higher."
     },
     "Capability": {
       "type": "object",

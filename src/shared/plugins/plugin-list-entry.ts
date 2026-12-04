@@ -120,6 +120,8 @@ export type PluginHostListEntry = {
   hasWorker: boolean
   /** The MCP servers its manifest adds, each with its URL or command line. Absent on older hosts. */
   mcpServers?: { name: string; detail: string }[]
+  /** The language servers its manifest adds, each with its languages and command. Absent on older hosts. */
+  lspServers?: { name: string; detail: string }[]
   vmRecipes?: {
     id: string
     name: string

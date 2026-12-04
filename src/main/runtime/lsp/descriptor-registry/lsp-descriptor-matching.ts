@@ -5,6 +5,32 @@ import type {
   LspServerDescriptor
 } from '../../../../shared/lsp/server-descriptors/lsp-server-descriptor'
 
+export function groupPluginDescriptorsByPluginId(
+  descriptorsOrMap:
+    | ReadonlyMap<string, readonly LspServerDescriptor[]>
+    | readonly LspServerDescriptor[]
+): Map<string, LspServerDescriptor[]> {
+  const grouped = new Map<string, LspServerDescriptor[]>()
+  if (descriptorsOrMap instanceof Map) {
+    for (const [pluginId, descriptors] of descriptorsOrMap) {
+      if (descriptors.length > 0) {
+        grouped.set(
+          pluginId,
+          descriptors.map((descriptor) => ({ ...descriptor, source: 'plugin', pluginId }))
+        )
+      }
+    }
+    return grouped
+  }
+  for (const descriptor of descriptorsOrMap as readonly LspServerDescriptor[]) {
+    const pluginId = descriptor.pluginId ?? 'plugin'
+    const list = grouped.get(pluginId) ?? []
+    list.push({ ...descriptor, source: 'plugin', pluginId })
+    grouped.set(pluginId, list)
+  }
+  return grouped
+}
+
 export type NormalizeCustomLspConfigOptions = {
   workspaceScoped?: boolean
 }

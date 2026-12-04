@@ -15,6 +15,7 @@ import { markCommandReplacementOwners } from '../commands/plugin-command-replace
 import type { PluginService } from '../plugin-service'
 import { listPluginVmRecipeCommands } from '../../../shared/plugins/artifacts/plugin-vm-recipe-artifact'
 import { pluginMcpServerListing } from '../../../shared/plugins/contributions/plugin-mcp-server-contribution'
+import { pluginLspServerListing } from '../../../shared/plugins/contributions/plugin-lsp-server-contribution'
 import {
   isOfficialMarketplaceGitSource,
   isOfficialOrganizationGitSource,
@@ -187,6 +188,7 @@ export async function buildPluginList(
         (lockEntry?.source.kind === 'marketplace' &&
           isOfficialMarketplaceGitSource(lockEntry.source.marketplace.url) &&
           isOfficialOrganizationGitSource(lockEntry.source.plugin.url))
+      const c = plugin.manifest.contributes
       return {
         pluginKey: plugin.pluginKey,
         consentFingerprint: plugin.consentFingerprint,
@@ -217,13 +219,13 @@ export async function buildPluginList(
           kind: capability.kind,
           description: PLUGIN_CAPABILITY_DESCRIPTIONS[capability.kind]
         })),
-        panels: plugin.manifest.contributes.panels.map((panel) => ({
+        panels: c.panels.map((panel) => ({
           id: panel.id,
           title: panel.title,
           ...projectPluginPanelIcon(panel.icon),
           tabKey: pluginPanelTabKey(plugin.pluginKey, panel.id)
         })),
-        customEditors: plugin.manifest.contributes.customEditors.map((editor, index) => ({
+        customEditors: c.customEditors.map((editor, index) => ({
           id: editor.id,
           title: editor.title,
           extensions: editor.extensions,
@@ -233,13 +235,13 @@ export async function buildPluginList(
           frame: customEditorFrame(editor),
           ...contributionIcon(`editor-${index}`, editor.icon)
         })),
-        newFiles: plugin.manifest.contributes.newFiles.map((newFile, index) => ({
+        newFiles: c.newFiles.map((newFile, index) => ({
           id: newFile.id,
           title: newFile.title,
           extension: newFile.extension,
           ...contributionIcon(`new-file-${index}`, newFile.icon)
         })),
-        fonts: plugin.manifest.contributes.fonts.map((font, familyIndex) => ({
+        fonts: c.fonts.map((font, familyIndex) => ({
           family: font.family,
           faces: font.faces.map((face, faceIndex) => ({
             // Why the change count for dev folders: their URL is otherwise fixed, so an edited
@@ -261,10 +263,11 @@ export async function buildPluginList(
           keybindings: command.keybindings,
           ...(command.replaces ? { replaces: command.replaces } : {})
         })),
-        statusBarItems: plugin.manifest.contributes.statusBarItems,
-        hooks: plugin.manifest.contributes.hooks.map((hook) => hook.event),
+        statusBarItems: c.statusBarItems,
+        hooks: c.hooks.map((hook) => hook.event),
         hasWorker: Boolean(plugin.manifest.main),
-        mcpServers: plugin.manifest.contributes.mcpServers.map(pluginMcpServerListing),
+        mcpServers: c.mcpServers.map(pluginMcpServerListing),
+        lspServers: c.lspServers.map(pluginLspServerListing),
         vmRecipes: service.contentPacks.vmRecipes.preview(plugin.pluginKey).map(({ recipe }) => ({
           id: recipe.id,
           name: recipe.name,
