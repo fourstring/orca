@@ -1,0 +1,322 @@
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore
+} from 'react'
+import { AlertCircle, AlertTriangle, ShieldAlert } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { useTranslate } from '@/i18n/use-translate'
+import { cn } from '@/lib/class-names'
+import { getLspRuntimeClient, type LspRuntimeClient } from '@/runtime/lsp/lsp-runtime-client'
+import { useAppStore } from '@/store/index'
+import type { LspSessionStatusSnapshot } from '../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import { STATUS_BAR_CONTEXT_MENU_EXEMPT_PROPS } from '../../status-bar/composition/status-bar-context-menu-policy'
+import { EditorLspStatusPopoverContent } from './EditorLspStatusPopoverContent'
+import {
+  buildLspTargetFromPrimitives,
+  buildRestartSessionScope,
+  filterLspSessionsForTarget,
+  selectActiveLspEditorTarget
+} from './lsp-active-editor-target'
+import { getAggregateLspSummary, type LspEffectiveLifecycleState } from './lsp-status-presentation'
+
+const EMPTY_SESSIONS: readonly LspSessionStatusSnapshot[] = []
+const BULK_PENDING_KEY = '__bulk__'
+const PENDING_FEEDBACK_DELAY_MS = 200
+
+function getEmptySessions(): readonly LspSessionStatusSnapshot[] {
+  return EMPTY_SESSIONS
+}
+
+function StatusTriggerIcon({
+  state,
+  hasRestrictedWorkspace
+}: {
+  state: LspEffectiveLifecycleState
+  hasRestrictedWorkspace: boolean
+}): React.JSX.Element {
+  switch (state) {
+    case 'starting':
+    case 'indexing':
+      return <LoadingSpinner className="size-3 shrink-0" />
+    case 'error':
+      return <AlertCircle className="size-3 shrink-0 text-destructive" aria-hidden="true" />
+    case 'degraded':
+      return (
+        <AlertTriangle className="size-3 shrink-0 text-status-warning-text" aria-hidden="true" />
+      )
+    case 'ready':
+      if (hasRestrictedWorkspace) {
+        return (
+          <ShieldAlert className="size-3 shrink-0 text-status-warning-text" aria-hidden="true" />
+        )
+      }
+      return (
+        <span className="size-1.5 shrink-0 rounded-full bg-status-success" aria-hidden="true" />
+      )
+  }
+}
+
+export type LspStatusClient = Pick<
+  LspRuntimeClient,
+  'getSessionsForScope' | 'subscribeSessions' | 'restartSession'
+>
+
+export function EditorLspStatusIndicator({
+  client
+}: {
+  client?: LspStatusClient
+} = {}): React.JSX.Element | null {
+  const t = useTranslate()
+  const runtimeClient = client ?? getLspRuntimeClient()
+  const targetPrimitives = useAppStore(useShallow(selectActiveLspEditorTarget))
+  const target = useMemo(
+    () => (targetPrimitives ? buildLspTargetFromPrimitives(targetPrimitives) : null),
+    [targetPrimitives]
+  )
+
+  const getSessionsSnapshot = useCallback(
+    () => (target ? runtimeClient.getSessionsForScope(target.scope) : EMPTY_SESSIONS),
+    [runtimeClient, target]
+  )
+  const rawSessions = useSyncExternalStore(
+    runtimeClient.subscribeSessions,
+    getSessionsSnapshot,
+    getEmptySessions
+  )
+  const sessions = useMemo(
+    () => filterLspSessionsForTarget(rawSessions, target),
+    [rawSessions, target]
+  )
+
+  const [popoverOpen, setPopoverOpen] = useState(false)
+  const [restartingKeys, setRestartingKeys] = useState<ReadonlySet<string>>(() => new Set())
+  const [visiblePendingKeys, setVisiblePendingKeys] = useState<ReadonlySet<string>>(() => new Set())
+  const [restartError, setRestartError] = useState<string | null>(null)
+  const mountedRef = useRef(true)
+  const pendingTimersRef = useRef<Map<string, number>>(new Map())
+
+  useEffect(() => {
+    mountedRef.current = true
+    const timers = pendingTimersRef.current
+    return () => {
+      mountedRef.current = false
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer)
+      }
+      timers.clear()
+    }
+  }, [])
+
+  const beginPendingKey = useCallback((key: string) => {
+    setRestartingKeys((prev) => {
+      const next = new Set(prev)
+      next.add(key)
+      return next
+    })
+    const existingTimer = pendingTimersRef.current.get(key)
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer)
+    }
+    const timer = window.setTimeout(() => {
+      pendingTimersRef.current.delete(key)
+      if (!mountedRef.current) {
+        return
+      }
+      setVisiblePendingKeys((prev) => {
+        const next = new Set(prev)
+        next.add(key)
+        return next
+      })
+    }, PENDING_FEEDBACK_DELAY_MS)
+    pendingTimersRef.current.set(key, timer)
+  }, [])
+
+  const endPendingKey = useCallback((key: string) => {
+    const timer = pendingTimersRef.current.get(key)
+    if (timer !== undefined) {
+      window.clearTimeout(timer)
+      pendingTimersRef.current.delete(key)
+    }
+    if (!mountedRef.current) {
+      return
+    }
+    setRestartingKeys((prev) => {
+      if (!prev.has(key)) {
+        return prev
+      }
+      const next = new Set(prev)
+      next.delete(key)
+      return next
+    })
+    setVisiblePendingKeys((prev) => {
+      if (!prev.has(key)) {
+        return prev
+      }
+      const next = new Set(prev)
+      next.delete(key)
+      return next
+    })
+  }, [])
+
+  const restartFailureFallback = t(
+    'editor.lspStatus.restartFailed',
+    'Failed to restart language server'
+  )
+
+  const handleRestartSession = useCallback(
+    async (session: LspSessionStatusSnapshot) => {
+      if (!target || restartingKeys.has(session.sessionKey)) {
+        return
+      }
+      setRestartError(null)
+      beginPendingKey(session.sessionKey)
+      try {
+        await runtimeClient.restartSession(target.route, {
+          ...buildRestartSessionScope(target.worktreeId, session.projectRoot),
+          sessionKey: session.sessionKey,
+          serverId: session.serverId
+        })
+      } catch (error) {
+        if (mountedRef.current) {
+          setRestartError(error instanceof Error ? error.message : restartFailureFallback)
+        }
+      } finally {
+        endPendingKey(session.sessionKey)
+      }
+    },
+    [beginPendingKey, endPendingKey, restartFailureFallback, restartingKeys, runtimeClient, target]
+  )
+
+  const handleRestartAll = useCallback(async () => {
+    if (!target || sessions.length === 0 || restartingKeys.has(BULK_PENDING_KEY)) {
+      return
+    }
+    setRestartError(null)
+    beginPendingKey(BULK_PENDING_KEY)
+    try {
+      const results = await Promise.allSettled(
+        sessions.map((session) =>
+          runtimeClient.restartSession(target.route, {
+            ...buildRestartSessionScope(target.worktreeId, session.projectRoot),
+            sessionKey: session.sessionKey,
+            serverId: session.serverId
+          })
+        )
+      )
+      const rejected = results.find(
+        (result): result is PromiseRejectedResult => result.status === 'rejected'
+      )
+      if (rejected && mountedRef.current) {
+        setRestartError(
+          rejected.reason instanceof Error ? rejected.reason.message : restartFailureFallback
+        )
+      }
+    } finally {
+      endPendingKey(BULK_PENDING_KEY)
+    }
+  }, [
+    beginPendingKey,
+    endPendingKey,
+    restartFailureFallback,
+    restartingKeys,
+    runtimeClient,
+    sessions,
+    target
+  ])
+
+  const handleOpenChange = useCallback((nextOpen: boolean) => {
+    setPopoverOpen(nextOpen)
+    if (!nextOpen) {
+      setRestartError(null)
+    }
+  }, [])
+
+  if (!target || sessions.length === 0) {
+    return null
+  }
+
+  const summary = getAggregateLspSummary(sessions, t)
+  const isBulkRestartDisabled =
+    restartingKeys.has(BULK_PENDING_KEY) ||
+    sessions.some((session) => restartingKeys.has(session.sessionKey))
+  const isBulkRestartPendingVisible =
+    visiblePendingKeys.has(BULK_PENDING_KEY) ||
+    sessions.some((session) => visiblePendingKeys.has(session.sessionKey))
+
+  return (
+    <Popover open={popoverOpen} onOpenChange={handleOpenChange}>
+      <Tooltip open={popoverOpen ? false : undefined}>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              data-lsp-status-trigger=""
+              data-lsp-state={summary.overallState}
+              {...STATUS_BAR_CONTEXT_MENU_EXEMPT_PROPS}
+              className={cn(
+                'inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                summary.overallState === 'error' && 'text-destructive hover:text-destructive',
+                summary.overallState === 'degraded' &&
+                  'text-status-warning-text hover:text-status-warning-text'
+              )}
+              aria-label={summary.ariaLabel}
+            >
+              <StatusTriggerIcon
+                state={summary.overallState}
+                hasRestrictedWorkspace={summary.hasRestrictedWorkspace}
+              />
+              <span
+                className={cn(
+                  'max-w-64 truncate text-2xs font-medium',
+                  summary.progressPercentage !== null && 'tabular-nums'
+                )}
+              >
+                {summary.triggerText}
+              </span>
+              {summary.overallState === 'ready' && summary.hasRestrictedWorkspace ? (
+                <span className="shrink-0 text-2xs font-medium text-status-warning-text">
+                  {t('editor.lspStatus.restrictedSuffix', '· Restricted')}
+                </span>
+              ) : null}
+            </button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="top" sideOffset={6} className="max-w-80">
+          <div className="flex flex-col gap-0.5">
+            <span className="font-medium">{summary.tooltipHeading}</span>
+            {summary.tooltipDetail ? (
+              <span className="text-muted-foreground">{summary.tooltipDetail}</span>
+            ) : null}
+          </div>
+        </TooltipContent>
+      </Tooltip>
+
+      <PopoverContent
+        side="top"
+        align="end"
+        sideOffset={8}
+        {...STATUS_BAR_CONTEXT_MENU_EXEMPT_PROPS}
+        className="w-[23rem] max-w-[calc(100vw-2rem)]"
+        onOpenAutoFocus={(event) => event.preventDefault()}
+      >
+        <EditorLspStatusPopoverContent
+          sessions={sessions}
+          restartingKeys={restartingKeys}
+          visiblePendingKeys={visiblePendingKeys}
+          isBulkRestartDisabled={isBulkRestartDisabled}
+          isBulkRestartPendingVisible={isBulkRestartPendingVisible}
+          restartError={restartError}
+          onRestartSession={(session) => void handleRestartSession(session)}
+          onRestartAll={() => void handleRestartAll()}
+        />
+      </PopoverContent>
+    </Popover>
+  )
+}
