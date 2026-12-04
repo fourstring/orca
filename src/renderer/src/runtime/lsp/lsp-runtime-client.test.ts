@@ -33,21 +33,17 @@ const REMOTE_ROUTE: HostRoute = {
 function createTokenSource() {
   let cancelled = false
   const listeners = new Set<() => void>()
-  const token: LspCancellationToken = {
-    get isCancellationRequested() {
-      return cancelled
-    },
-    onCancellationRequested(listener: () => void) {
-      listeners.add(listener)
-      return { dispose: () => void listeners.delete(listener) }
-    }
-  }
   return {
-    token,
-    cancel: () => {
-      cancelled = true
-      Array.from(listeners).forEach((listener) => listener())
-    },
+    token: {
+      get isCancellationRequested() {
+        return cancelled
+      },
+      onCancellationRequested: (cb: () => void) => (
+        listeners.add(cb),
+        { dispose: () => void listeners.delete(cb) }
+      )
+    } satisfies LspCancellationToken,
+    cancel: () => ((cancelled = true), Array.from(listeners).forEach((cb) => cb())),
     listenerCount: () => listeners.size
   }
 }
@@ -281,13 +277,18 @@ describe('LspRuntimeClient', () => {
       text: 'gone'
     })
     await activeClient.syncDocument(REMOTE_ROUTE, { ...docClosed, syncKind: 'close' })
+    streamCallbacks[0].onResponse(
+      okEnvelope({ type: 'sessionStatus', session: makeSession('runtime:env-1|/old|vtsls') })
+    )
     liveShadowText = 'const shadow = 99'
     syncCalls.length = 0
     advanceRuntimeEnvironmentConnectionGeneration('env-1')
     streamCallbacks[0].onClose?.()
     await vi.advanceTimersByTimeAsync(60)
     expect(streamCallbacks).toHaveLength(2)
+    streamCallbacks[1].onResponse(okEnvelope({ type: 'sessionStatus', session: makeSession() }))
     await vi.waitFor(() => expect(syncCalls).toHaveLength(2))
+    expect(activeClient.getSessionsForScope({ route: REMOTE_ROUTE })).toEqual([makeSession()])
     expect(syncCalls).toEqual([
       { ...docA, syncKind: 'open', version: 2, text: 'const a = 2' },
       { ...docB, syncKind: 'open', version: 1, text: 'const shadow = 99', isShadowDocument: true }

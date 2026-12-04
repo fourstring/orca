@@ -12,6 +12,7 @@ import {
   probeWorkspaceTypeScriptTsdk
 } from '../toolchain-discovery/typescript-tsdk-probe'
 import { buildLspInitializeParams } from './lsp-client-capabilities'
+import { sanitizeUntrustedLspInitializationOptions } from '../security/lsp-untrusted-payload-sanitizer'
 import {
   handleIncomingServerNotification,
   type DynamicCapabilityRegistration
@@ -88,7 +89,14 @@ export async function launchAndInitializeLspConnection(
   params: LspSessionConnectionParams
 ): Promise<EstablishedLspSessionConnection | null> {
   const { config } = params
-  if (filterCandidatesForWorkspaceTrust(config.descriptor, config.trustedWorkspace).length === 0) {
+  if (
+    filterCandidatesForWorkspaceTrust(
+      config.descriptor,
+      config.trustedWorkspace,
+      config.projectRoot,
+      config.workspaceBoundary
+    ).length === 0
+  ) {
     throw new LspSpawnFailureError(
       `No eligible command candidates for LSP server "${config.descriptor.displayName}" (trusted=${String(config.trustedWorkspace)})`
     )
@@ -108,6 +116,7 @@ export async function launchAndInitializeLspConnection(
       config.spawner.spawnServerProcess({
         executionHostId: config.executionHostId,
         projectRoot: config.projectRoot,
+        workspaceBoundary: config.workspaceBoundary,
         descriptor: config.descriptor,
         trustedWorkspace: config.trustedWorkspace,
         disallowedArgs: config.disallowedArgs,
@@ -148,6 +157,7 @@ export async function launchAndInitializeLspConnection(
     serverId: config.descriptor.id,
     executionHostId: config.executionHostId,
     projectRoot: config.projectRoot,
+    workspaceBoundary: config.workspaceBoundary,
     projectRootUri: params.projectRootUri,
     descriptor: config.descriptor,
     trustedWorkspace: config.trustedWorkspace,
@@ -192,10 +202,12 @@ export async function launchAndInitializeLspConnection(
     }
   })
 
-  const baseInitOptions = config.trustedWorkspace
-    ? config.descriptor.initializationOptions
-    : (config.descriptor.workspaceTrust?.untrustedInitializationOptions ??
-      config.descriptor.initializationOptions)
+  const baseInitOptions = sanitizeUntrustedLspInitializationOptions({
+    descriptor: config.descriptor,
+    trustedWorkspace: config.trustedWorkspace,
+    projectRoot: config.projectRoot,
+    workspaceBoundary: config.workspaceBoundary
+  })
   const initOptions =
     config.trustedWorkspace && activeTsdkPath
       ? applyVtslsTsdkToConfig(baseInitOptions, activeTsdkPath)

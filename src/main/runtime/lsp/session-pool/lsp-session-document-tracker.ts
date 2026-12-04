@@ -59,6 +59,32 @@ export class LspSessionDocumentTracker {
     return Boolean(this.documents.get(documentUri)?.isShadowDocument)
   }
 
+  hasOpenDocument(documentUri: string, includeShadow: boolean = true): boolean {
+    const doc = this.documents.get(documentUri)
+    if (!doc) {
+      return false
+    }
+    return includeShadow || !doc.isShadowDocument
+  }
+
+  exportOpenDocuments(): LspSyncDocumentParams[] {
+    return [...this.documents.values()].map((doc) => ({
+      filePath: doc.filePath,
+      languageId: doc.languageId,
+      documentUri: doc.documentUri,
+      syncKind: 'open',
+      version: doc.version,
+      text: doc.text,
+      ...(doc.isShadowDocument ? { isShadowDocument: true } : {})
+    }))
+  }
+
+  seedOpenDocuments(items: readonly LspSyncDocumentParams[]): void {
+    for (const item of items) {
+      this.recordOpen(item)
+    }
+  }
+
   recordOpen(params: LspSyncDocumentParams): {
     doc: TrackedOpenDocument
     seq: number
@@ -161,6 +187,7 @@ export class LspSessionDocumentTracker {
     send: (method: string, lspParams: unknown) => void
     onActiveChange: () => void
     onAllClosed: () => void
+    onDocumentClosed?: (documentUri: string) => void
   }): Promise<void> {
     const { sync } = params
     if (sync.syncKind === 'open') {
@@ -251,6 +278,7 @@ export class LspSessionDocumentTracker {
     }
     if (sync.syncKind === 'close') {
       const removed = this.recordClose(sync.documentUri)
+      params.onDocumentClosed?.(sync.documentUri)
       if (removed && params.isLive()) {
         params.send('textDocument/didClose', { textDocument: { uri: sync.documentUri } })
       }

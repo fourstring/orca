@@ -111,7 +111,11 @@ export class LspSessionStateStore {
       this.sessionsByHost.set(hostKey, hostMap)
     }
     for (const session of sessions) {
-      hostMap.set(session.sessionKey, session)
+      if (session.state === 'stopped') {
+        hostMap.delete(session.sessionKey)
+      } else {
+        hostMap.set(session.sessionKey, session)
+      }
     }
     this.notifyChanged()
   }

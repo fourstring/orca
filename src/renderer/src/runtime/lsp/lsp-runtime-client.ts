@@ -114,6 +114,9 @@ export function createLspRuntimeClient(options: LspRuntimeClientOptions = {}): L
     hostKey: string,
     fence: HostIdentityFence
   ): Promise<void> => {
+    if (!isHostIdentityFenceCurrent(fence)) {
+      return
+    }
     const entries = openDocuments.getForHost(hostKey)
     for (const entry of entries) {
       if (!isHostIdentityFenceCurrent(fence)) {
@@ -136,6 +139,9 @@ export function createLspRuntimeClient(options: LspRuntimeClientOptions = {}): L
     initialReconnectDelayMs: options.initialReconnectDelayMs,
     maxReconnectDelayMs: options.maxReconnectDelayMs,
     onPushEvent: emitPushEvent,
+    onStreamReconnecting: (hostKey) => {
+      sessionStore.clearHost(hostKey)
+    },
     onReconnected: replayOpenDocuments,
     onHostFenceInvalidated: (hostKey) => {
       sessionStore.clearHost(hostKey)

@@ -32,10 +32,45 @@ function buildEnvExportLines(env: Readonly<Record<string, string>> | undefined):
 
 function buildWslMultiCandidateProbeScript(
   linuxProjectRoot: string,
-  candidates: readonly LspCommandCandidate[]
+  candidates: readonly LspCommandCandidate[],
+  options: { trustedWorkspace?: boolean; linuxWorkspaceBoundary?: string | null }
 ): string {
+  const untrustedGuard = options.trustedWorkspace === false
   const blocks: string[] = [
     `cd ${quotePosixShell(linuxProjectRoot)} 2>/dev/null || true`,
+    ...(untrustedGuard
+      ? [
+          `_orca_ws_root=${quotePosixShell(linuxProjectRoot.replace(/\/+$/, '') || '/')}`,
+          '_orca_real_ws_root=$(readlink -f "$_orca_ws_root" 2>/dev/null || printf \'%s\' "$_orca_ws_root")',
+          `_orca_ws_bound=${quotePosixShell((options.linuxWorkspaceBoundary ?? linuxProjectRoot).replace(/\/+$/, '') || '/')}`,
+          '_orca_real_ws_bound=$(readlink -f "$_orca_ws_bound" 2>/dev/null || printf \'%s\' "$_orca_ws_bound")',
+          '_orca_filter_untrusted_path() {',
+          '  _orca_clean_path=""',
+          '  _orca_old_ifs="$IFS"',
+          '  IFS=":"',
+          '  set -f',
+          '  for _orca_p in ${PATH-}; do',
+          '    [ -z "$_orca_p" ] && continue',
+          '    case "$_orca_p" in /*) ;; *) continue ;; esac',
+          '    case "$_orca_p" in */.|*/..|*/./*|*/../*) continue ;; esac',
+          '    _orca_real_p=$(readlink -f "$_orca_p" 2>/dev/null || printf \'%s\' "$_orca_p")',
+          '    _orca_skip_p=0',
+          '    for _orca_chk_root in "$_orca_ws_root" "$_orca_real_ws_root" "$_orca_ws_bound" "$_orca_real_ws_bound"; do',
+          '      if [ -n "$_orca_chk_root" ] && [ "$_orca_chk_root" != "/" ]; then',
+          '        case "$_orca_p" in "$_orca_chk_root"|"$_orca_chk_root"/*) _orca_skip_p=1 ;; esac',
+          '        case "$_orca_real_p" in "$_orca_chk_root"|"$_orca_chk_root"/*) _orca_skip_p=1 ;; esac',
+          '      fi',
+          '    done',
+          '    if [ "$_orca_skip_p" = "0" ]; then',
+          '      _orca_clean_path="${_orca_clean_path:+$_orca_clean_path:}$_orca_p"',
+          '    fi',
+          '  done',
+          '  set +f',
+          '  IFS="$_orca_old_ifs"',
+          '  export PATH="$_orca_clean_path"',
+          '}'
+        ]
+      : []),
     'for _orca_extra_dir in "$HOME/.local/bin" "$HOME/.cargo/bin"; do',
     '  if [ -d "$_orca_extra_dir" ]; then',
     '    case ":${PATH-}:" in',
@@ -43,7 +78,8 @@ function buildWslMultiCandidateProbeScript(
     '      *) export PATH="${PATH:+$PATH:}$_orca_extra_dir" ;;',
     '    esac',
     '  fi',
-    'done'
+    'done',
+    ...(untrustedGuard ? ['_orca_filter_untrusted_path'] : [])
   ]
 
   candidates.forEach((candidate, index) => {
@@ -52,10 +88,25 @@ function buildWslMultiCandidateProbeScript(
       { kind: 'literal', value: candidate.command },
       { skipWindowsMountDirs: true }
     )
+    const containmentLines = untrustedGuard
+      ? [
+          '  if [ -n "$resolved" ]; then',
+          '    _orca_real_bin=$(readlink -f "$resolved" 2>/dev/null || printf \'%s\' "$resolved")',
+          '    for _orca_chk_root in "$_orca_ws_root" "$_orca_real_ws_root" "$_orca_ws_bound" "$_orca_real_ws_bound"; do',
+          '      if [ "$_orca_chk_root" != "/" ]; then',
+          '        case "$resolved" in "$_orca_chk_root"|"$_orca_chk_root"/*) resolved="" ;; esac',
+          '        case "$_orca_real_bin" in "$_orca_chk_root"|"$_orca_chk_root"/*) resolved="" ;; esac',
+          '      fi',
+          '    done',
+          '  fi'
+        ]
+      : []
     blocks.push(
       '_orca_probe_hit=$(',
       ...envLines.map((line) => `  ${line}`),
+      ...(untrustedGuard && envLines.length > 0 ? ['  _orca_filter_untrusted_path'] : []),
       ...lookup.split('\n').map((line) => `  ${line}`),
+      ...containmentLines,
       '  if [ -n "$resolved" ]; then',
       `    printf '%s\\n%s\\n%s\\n' '${index}' "$resolved" "\${PATH-}"`,
       '  fi',
@@ -74,6 +125,8 @@ function buildWslMultiCandidateProbeScript(
 export async function probeWslLspCommandCandidates(params: {
   distro: string
   linuxProjectRoot: string
+  linuxWorkspaceBoundary?: string | null
+  trustedWorkspace?: boolean
   candidates: readonly LspCommandCandidate[]
   runProcessImpl: typeof runProcessFn
   hostEnv?: NodeJS.ProcessEnv
@@ -83,7 +136,14 @@ export async function probeWslLspCommandCandidates(params: {
   if (params.candidates.length === 0) {
     return null
   }
-  const probeScript = buildWslMultiCandidateProbeScript(params.linuxProjectRoot, params.candidates)
+  const probeScript = buildWslMultiCandidateProbeScript(
+    params.linuxProjectRoot,
+    params.candidates,
+    {
+      trustedWorkspace: params.trustedWorkspace,
+      linuxWorkspaceBoundary: params.linuxWorkspaceBoundary
+    }
+  )
   const captured = buildWslCapturedLoginShellCommand(probeScript)
   const args = buildWslExecArgs(params.distro, ['/bin/sh', '-c', captured.command])
   const result = await params.runProcessImpl({

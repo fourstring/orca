@@ -86,6 +86,8 @@ export class LspSessionCapabilityState {
   }
 
   resetForCycle(): void {
+    this.capabilities = undefined
+    this.activeToolchainPath = undefined
     this.activeProgressTokens.clear()
     this.registeredCapabilitiesById.clear()
     this.dynamicCapabilities = {}
@@ -189,7 +191,11 @@ export function handleIncomingServerNotification(
             : {}),
         ...(typeof value.message === 'string' ? { message: value.message } : {}),
         ...(typeof value.percentage === 'number' ? { percentage: value.percentage } : {}),
-        ...(typeof value.cancellable === 'boolean' ? { cancellable: value.cancellable } : {})
+        ...(typeof value.cancellable === 'boolean'
+          ? { cancellable: value.cancellable }
+          : prev?.cancellable !== undefined
+            ? { cancellable: prev.cancellable }
+            : {})
       }
       if (kind === 'end') {
         ctx.activeProgressTokens.delete(token)

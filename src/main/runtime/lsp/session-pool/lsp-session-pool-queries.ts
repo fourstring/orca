@@ -4,6 +4,7 @@ import type {
   LspRequestResponseItem,
   LspSessionStatusSnapshot
 } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import { mergeWatchedFileChangeType } from '../file-watching/lsp-watched-file-coalescer'
 import { matchesAnyWatchedFileSpec } from '../file-watching/lsp-watched-file-matcher'
 import {
   isWindowsStylePath,
@@ -23,35 +24,49 @@ import {
   type LspWorkspaceTrustEvaluator
 } from './lsp-session-pool-types'
 
-export async function evaluateWorkspaceTrustForDocument(params: {
+export function isPromiseLike<T>(value: Promise<T> | T): value is Promise<T> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'then' in value &&
+    typeof value.then === 'function'
+  )
+}
+
+export function evaluateWorkspaceTrustForDocument(params: {
   evaluator: LspWorkspaceTrustEvaluator | null
   executionHostId: string
   workspaceRoot: string | null
   filePath: string
   signal?: AbortSignal
-}): Promise<boolean | undefined> {
+}): Promise<boolean> | boolean {
+  if (params.signal?.aborted) {
+    return Promise.reject(createAbortError(params.signal.reason))
+  }
   if (!params.evaluator) {
-    return undefined
+    return false
   }
   const normalizedFile = normalizeHostFilesystemPath(params.filePath)
   const pathApi = isWindowsStylePath(normalizedFile) ? path.win32 : path.posix
   const probeRoot = params.workspaceRoot
     ? normalizeHostFilesystemPath(params.workspaceRoot)
     : pathApi.dirname(normalizedFile)
-  const verdict = await awaitWithAbort(
-    Promise.resolve(
-      params.evaluator({ executionHostId: params.executionHostId, projectRoot: probeRoot })
-    ),
-    params.signal
-  )
-  return verdict.trusted
+  const result = params.evaluator({
+    executionHostId: params.executionHostId,
+    projectRoot: probeRoot
+  })
+  if (!isPromiseLike(result)) {
+    return result.trusted
+  }
+  return awaitWithAbort(result, params.signal).then((verdict) => verdict.trusted)
 }
 
 export function createPoolManagedSession(params: {
   sessionKey: string
   executionHostId: string
   projectRoot: string
-  workspaceBoundary?: string | null
+  workspaceBoundary?: string
+  untrustedSubpaths?: Iterable<string>
   descriptor: LspServerDescriptor
   trust: LspWorkspaceTrustEvaluation
   settings: LspSessionPoolSettings
@@ -62,6 +77,7 @@ export function createPoolManagedSession(params: {
     executionHostId,
     projectRoot,
     workspaceBoundary,
+    untrustedSubpaths,
     descriptor,
     trust,
     settings
@@ -71,6 +87,7 @@ export function createPoolManagedSession(params: {
     executionHostId,
     projectRoot,
     workspaceBoundary,
+    untrustedSubpaths,
     descriptor,
     trustedWorkspace: trust.trusted,
     disallowedArgs: trust.disallowedArgs,
@@ -88,6 +105,9 @@ export function createPoolManagedSession(params: {
     now: settings.now,
     onEmitEvent: (event) => settings.hooks.onBroadcastEvent(session, event),
     onIdleExpired: params.onIdleExpired,
+    onDocumentClosed: settings.hooks.onDocumentClosed,
+    onSessionStopping: settings.hooks.onSessionStopping,
+    onSessionCrashed: settings.hooks.onSessionCrashed,
     onWatchedFilesGlobsChanged: (globs, watchers) =>
       settings.hooks.onWatchedFilesRegistration({
         sessionKey,
@@ -134,34 +154,11 @@ export function listMatchingPoolSnapshots(
   }
 ): LspSessionStatusSnapshot[] {
   return [...sessions]
-    .filter((session) => matchesSessionScopeFilter(session, filter))
+    .filter(
+      (session) =>
+        session.lifecycleState !== 'stopped' && matchesSessionScopeFilter(session, filter)
+    )
     .map((session) => session.snapshot())
-}
-
-export async function restartMatchingPoolSessions(
-  sessions: Iterable<LspManagedSession>,
-  filter: {
-    executionHostId?: string | null
-    workspaceRoot?: string | null
-    sessionKey?: string
-    serverId?: string
-  },
-  signal?: AbortSignal
-): Promise<LspSessionStatusSnapshot[]> {
-  const matching = [...sessions].filter((session) => matchesSessionScopeFilter(session, filter))
-  const outcomes = await Promise.allSettled(
-    matching.map((session) => session.restartManual(signal))
-  )
-  if (signal?.aborted) {
-    throw createAbortError(signal.reason)
-  }
-  const snapshots: LspSessionStatusSnapshot[] = []
-  for (const outcome of outcomes) {
-    if (outcome.status === 'fulfilled') {
-      snapshots.push(outcome.value)
-    }
-  }
-  return snapshots
 }
 
 export async function fanOutPoolRequests(params: {
@@ -229,18 +226,30 @@ export async function deliverWatchedFileChangesToPool(
       continue
     }
     const specs = session.currentWatchedSpecs
-    const relevant = changes.filter((change) =>
-      matchesAnyWatchedFileSpec(change, session.projectRoot, specs)
-    )
-    if (relevant.length === 0) {
+    const byUri = new Map<string, 1 | 2 | 3>()
+    for (const change of changes) {
+      if (!matchesAnyWatchedFileSpec(change, session.projectRoot, specs)) {
+        continue
+      }
+      const uri = hostPathToFileUri(change.filePath)
+      const prev = byUri.get(uri)
+      if (!prev) {
+        byUri.set(uri, change.type)
+        continue
+      }
+      const merged = mergeWatchedFileChangeType(prev, change.type)
+      if (merged === null) {
+        byUri.delete(uri)
+      } else {
+        byUri.set(uri, merged)
+      }
+    }
+    if (byUri.size === 0) {
       continue
     }
     await session
       .sendNotification('workspace/didChangeWatchedFiles', {
-        changes: relevant.map((item) => ({
-          uri: hostPathToFileUri(item.filePath),
-          type: item.type
-        }))
+        changes: [...byUri.entries()].map(([uri, type]) => ({ uri, type }))
       })
       .catch(() => undefined)
     delivered += 1

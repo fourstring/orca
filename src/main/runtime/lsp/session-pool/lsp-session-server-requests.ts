@@ -10,6 +10,10 @@ import type { LspWatchedFileSpec } from '../file-watching/lsp-watched-file-match
 import { applyVtslsTsdkToConfig } from '../toolchain-discovery/typescript-tsdk-probe'
 import { lookupConfigurationSection } from './lsp-client-capabilities'
 import {
+  sanitizeUntrustedConfigurationResponse,
+  sanitizeUntrustedLspSettings
+} from '../security/lsp-untrusted-payload-sanitizer'
+import {
   buildDynamicCapabilitiesSnapshot,
   type DynamicCapabilityRegistration,
   type LspApplyWorkspaceEditHandler,
@@ -30,6 +34,7 @@ const REFRESH_TARGETS_BY_METHOD: Readonly<
 export type ServerMessageSessionContext = ServerNotificationContext & {
   readonly executionHostId: string
   readonly projectRoot: string
+  readonly workspaceBoundary?: string
   readonly projectRootUri: string
   readonly descriptor: LspServerDescriptor
   readonly trustedWorkspace: boolean
@@ -143,7 +148,7 @@ export async function handleIncomingServerRequest(
     const rawItems = parseConfigurationItems(params)
     const customProvider = ctx.getConfigurationProvider()
     if (customProvider) {
-      return customProvider({
+      const rawResponses = await customProvider({
         executionHostId: ctx.executionHostId,
         projectRoot: ctx.projectRoot,
         serverId: ctx.serverId,
@@ -151,14 +156,25 @@ export async function handleIncomingServerRequest(
         trustedWorkspace: ctx.trustedWorkspace,
         items: rawItems
       })
+      return sanitizeUntrustedConfigurationResponse({
+        descriptor: ctx.descriptor,
+        trustedWorkspace: ctx.trustedWorkspace,
+        projectRoot: ctx.projectRoot,
+        workspaceBoundary: ctx.workspaceBoundary,
+        items: rawItems,
+        responses: rawResponses
+      })
     }
-    const baseSettings = ctx.trustedWorkspace
-      ? ctx.descriptor.defaultSettings
-      : (ctx.descriptor.workspaceTrust?.untrustedSettings ?? ctx.descriptor.defaultSettings)
+    const sanitizedSettings = sanitizeUntrustedLspSettings({
+      descriptor: ctx.descriptor,
+      trustedWorkspace: ctx.trustedWorkspace,
+      projectRoot: ctx.projectRoot,
+      workspaceBoundary: ctx.workspaceBoundary
+    })
     const effectiveSettings =
       ctx.trustedWorkspace && ctx.activeTsdkPath && ctx.serverId === 'vtsls'
-        ? applyVtslsTsdkToConfig(baseSettings, ctx.activeTsdkPath)
-        : baseSettings
+        ? applyVtslsTsdkToConfig(sanitizedSettings, ctx.activeTsdkPath)
+        : sanitizedSettings
     return rawItems.map((item) => lookupConfigurationSection(effectiveSettings, item.section))
   }
 
