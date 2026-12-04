@@ -39,6 +39,7 @@ import { useMonacoTheme } from '@/lib/editor/appearance/use-monaco-theme'
 import { useEditorModelRekeyCarry } from '../model-lifetime/identity/editor-model-rekey-carry'
 import { useUnownedEditorModelDisposal } from '../model-lifetime/retention/use-unowned-editor-model-disposal'
 import { useNewModelLineEnding } from '../model-lifetime/buffer-text/editor-new-model-line-ending'
+import { useMonacoLspAttachment } from './use-monaco-lsp-attachment'
 
 type MonacoEditorProps = {
   fileId: string
@@ -146,10 +147,27 @@ export default function MonacoEditor({
     autoHeight && isMonacoAutoHeightCapped(renderedEditorHeight, autoHeightLineHeight)
   // The React wrapper skips first post-remount value sync; reconcile retained models from live contentRef, never the possibly stale lastSyncedContentRef.
   const contentRef = useRef(content)
+  const { notifySave: notifyLspSave } = useMonacoLspAttachment({
+    mountedEditor,
+    fileId,
+    filePath,
+    coreLanguage,
+    worktreeId,
+    passiveMirror,
+    liveTail
+  })
   // Refresh before this component's later layout effects and paint so sync bridges and event handlers read current props.
   useLayoutEffect(() => {
     languageRef.current = language
-    propsRef.current = { relativePath, language, onSave, onContentChange }
+    propsRef.current = {
+      relativePath,
+      language,
+      onSave: (savedContent) => {
+        onSave(savedContent)
+        notifyLspSave(savedContent)
+      },
+      onContentChange
+    }
     readOnlyRef.current = readOnly
     contentSyncModeRef.current = contentSyncMode
     contentRef.current = content
