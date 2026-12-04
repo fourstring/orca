@@ -45,6 +45,8 @@ export function buildSupervisorPoolSettings(params: {
     probeFs: options.probeFs,
     tsdkProbeFs: options.tsdkProbeFs,
     pythonProbeDeps: options.pythonProbeDeps,
+    clangdProbeFs: options.clangdProbeFs,
+    rustToolchainProbe: options.rustToolchainProbe,
     maxConcurrentHeavyweightSessions: options.maxConcurrentHeavyweightSessions ?? 4,
     idleShutdownMs: options.idleShutdownMs ?? 180_000,
     initializeTimeoutMs: options.initializeTimeoutMs ?? 30_000,

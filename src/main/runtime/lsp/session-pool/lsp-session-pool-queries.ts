@@ -113,6 +113,8 @@ export function createPoolManagedSession(params: {
     probeFs: settings.probeFs,
     tsdkProbeFs: settings.tsdkProbeFs,
     pythonProbeDeps: settings.pythonProbeDeps,
+    clangdProbeFs: settings.clangdProbeFs,
+    rustToolchainProbe: settings.rustToolchainProbe,
     idleShutdownMs: settings.idleShutdownMs,
     initializeTimeoutMs: settings.initializeTimeoutMs,
     defaultRequestTimeoutMs: settings.defaultRequestTimeoutMs,

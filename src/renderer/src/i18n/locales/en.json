@@ -871,6 +871,9 @@
       "confirmNamedTitle": "Apply \"{{label}}\"?",
       "confirmTitle": "Apply workspace refactoring?",
       "confirmApply": "Apply"
+    },
+    "lsp": {
+      "switchHeaderSource": "Switch Header / Source"
     }
   },
   "githubChecks": {

@@ -21,7 +21,7 @@ import { collectOrderedOperations } from '../workspace-edits/workspace-edit-prec
 import {
   applySessionToolchainToConfig,
   type ResolvedLspSessionToolchain
-} from './lsp-session-toolchain-probes'
+} from '../toolchain-discovery/lsp-session-toolchain-probes'
 import { lookupConfigurationSection } from './lsp-client-capabilities'
 import {
   sanitizeUntrustedConfigurationResponse,

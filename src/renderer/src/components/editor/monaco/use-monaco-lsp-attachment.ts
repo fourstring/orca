@@ -5,6 +5,11 @@ import {
   getLspDocumentSyncArbiter,
   type LspArbitratedDocumentAttachment
 } from '@/lib/editor/lsp/document-sync/lsp-document-sync-arbiter'
+import {
+  installClangdSwitchSourceHeaderAction,
+  isClangdHeaderSwitchLanguage
+} from '@/lib/editor/lsp/workbench/clangd-switch-source-header'
+import { monaco } from '@/lib/editor/monaco/monaco-setup'
 
 export function useMonacoLspAttachment(params: {
   mountedEditor: editor.IStandaloneCodeEditor | null
@@ -38,11 +43,15 @@ export function useMonacoLspAttachment(params: {
       return
     }
     const attachment = getLspDocumentSyncArbiter().attachModeAModel({ model, context })
+    const switchHeaderAction = isClangdHeaderSwitchLanguage(context.languageId)
+      ? installClangdSwitchSourceHeaderAction(mountedEditor, monaco)
+      : null
     attachmentRef.current = attachment
     return () => {
       if (attachmentRef.current === attachment) {
         attachmentRef.current = null
       }
+      switchHeaderAction?.dispose()
       attachment.dispose()
     }
   }, [mountedEditor, fileId, filePath, coreLanguage, worktreeId, passiveMirror, liveTail])

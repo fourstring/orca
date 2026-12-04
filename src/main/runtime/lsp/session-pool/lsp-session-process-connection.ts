@@ -10,8 +10,9 @@ import type {
 import {
   applySessionToolchainToConfig,
   bindSessionToolchainForProcess,
-  probeSessionToolchain
-} from './lsp-session-toolchain-probes'
+  formatToolchainLaunchFailure,
+  prepareLspToolchainLaunch
+} from '../toolchain-discovery/lsp-session-toolchain-probes'
 import { buildLspInitializeParams } from './lsp-client-capabilities'
 import { sanitizeUntrustedLspInitializationOptions } from '../security/lsp-untrusted-payload-sanitizer'
 import {
@@ -45,7 +46,7 @@ export type EstablishedLspSessionConnection = {
   channel: ContentLengthJsonRpcChannel
   capabilities: Record<string, unknown>
   activeToolchainLabel?: string
-  activeToolchainPath?: string
+  activeToolchainPath: string
 }
 
 export async function sendTranslatedChannelRequest(params: {
@@ -104,23 +105,43 @@ export async function launchAndInitializeLspConnection(
       `No eligible command candidates for LSP server "${config.descriptor.displayName}" (trusted=${String(config.trustedWorkspace)})`
     )
   }
+  const toolchain = await prepareLspToolchainLaunch({
+    descriptor: config.descriptor,
+    executionHostId: config.executionHostId,
+    projectRoot: config.projectRoot,
+    workspaceBoundary: config.workspaceBoundary,
+    trustedWorkspace: config.trustedWorkspace,
+    signal: params.signal,
+    probeFs: config.probeFs,
+    tsdkProbeFs: config.tsdkProbeFs,
+    pythonProbeDeps: config.pythonProbeDeps,
+    clangdProbeFs: config.clangdProbeFs,
+    rustToolchainProbe: config.rustToolchainProbe
+  })
+  if (params.isCancelled()) {
+    return null
+  }
   let proc: SpawnedLspServerProcess
-  let probedToolchain: Awaited<ReturnType<typeof probeSessionToolchain>>
   try {
-    ;[proc, probedToolchain] = await Promise.all([
-      config.spawner.spawnServerProcess({
-        executionHostId: config.executionHostId,
-        projectRoot: config.projectRoot,
-        workspaceBoundary: config.workspaceBoundary,
-        descriptor: config.descriptor,
-        trustedWorkspace: config.trustedWorkspace,
-        disallowedArgs: config.disallowedArgs,
-        signal: params.signal
-      }),
-      probeSessionToolchain(config, params.signal)
-    ])
+    proc = await config.spawner.spawnServerProcess({
+      executionHostId: config.executionHostId,
+      projectRoot: config.projectRoot,
+      workspaceBoundary: config.workspaceBoundary,
+      descriptor: toolchain.descriptor,
+      trustedWorkspace: config.trustedWorkspace,
+      disallowedArgs: config.disallowedArgs,
+      extraArgs: toolchain.extraArgs,
+      extraEnv: toolchain.extraEnv,
+      signal: params.signal
+    })
   } catch (error) {
-    throw new LspSpawnFailureError(error instanceof Error ? error.message : String(error), error)
+    const rawDetail = error instanceof Error ? error.message : String(error)
+    const detail = formatToolchainLaunchFailure(
+      config.descriptor.id,
+      rawDetail,
+      toolchain.missingBinaryGuidance
+    )
+    throw new LspSpawnFailureError(detail, error)
   }
 
   if (params.isCancelled()) {
@@ -134,7 +155,7 @@ export async function launchAndInitializeLspConnection(
   })
 
   const translator = proc.uriTranslator
-  const activeToolchain = bindSessionToolchainForProcess(probedToolchain, translator)
+  const activeToolchain = bindSessionToolchainForProcess(toolchain.sessionToolchain, translator)
   const msgCtx = {
     sessionKey: config.sessionKey,
     serverId: config.descriptor.id,
@@ -173,6 +194,14 @@ export async function launchAndInitializeLspConnection(
   let initExit: SpawnedLspProcessExit | null = null
   const toInitExitError = (exit: SpawnedLspProcessExit): Error => {
     const detail = exit.stderrTail.trim()
+    const formatted = formatToolchainLaunchFailure(
+      config.descriptor.id,
+      detail,
+      toolchain.missingBinaryGuidance
+    )
+    if (formatted !== detail) {
+      return new LspSpawnFailureError(formatted)
+    }
     return new Error(
       `LSP server exited during initialize (code=${String(exit.code)}, signal=${String(exit.signal)})${detail ? `: ${detail}` : ''}`
     )
@@ -225,11 +254,9 @@ export async function launchAndInitializeLspConnection(
       proc,
       channel,
       capabilities: initResult?.capabilities ?? {},
-      ...(activeToolchain
-        ? {
-            activeToolchainLabel: activeToolchain.activeToolchainLabel,
-            activeToolchainPath: activeToolchain.hostPath
-          }
+      activeToolchainPath: toolchain.activeToolchainPath ?? proc.resolvedCommand,
+      ...(toolchain.activeToolchainLabel
+        ? { activeToolchainLabel: toolchain.activeToolchainLabel }
         : {})
     }
   } catch (error) {

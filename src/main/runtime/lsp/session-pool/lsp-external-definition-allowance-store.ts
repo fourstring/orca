@@ -14,7 +14,8 @@ const NAVIGATION_METHODS = new Set([
   'textDocument/definition',
   'textDocument/declaration',
   'textDocument/typeDefinition',
-  'textDocument/implementation'
+  'textDocument/implementation',
+  'textDocument/switchSourceHeader'
 ])
 
 const DEFAULT_ALLOWANCE_TTL_MS = 5 * 60_000
@@ -25,6 +26,9 @@ export function isExternalDefinitionRequestMethod(method: string): boolean {
 }
 
 export function extractTargetUrisFromNavigationResult(result: unknown): string[] {
+  if (typeof result === 'string') {
+    return FILE_OR_REMOTE_URI_SCHEME.test(result) ? [result] : []
+  }
   if (!result || typeof result !== 'object') {
     return []
   }
