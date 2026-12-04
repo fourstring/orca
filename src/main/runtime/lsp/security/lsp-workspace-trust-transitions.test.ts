@@ -115,6 +115,7 @@ describe('LspWorkspaceTrust transitions, spawner PATH/cwd hardening & invalidati
   })
 
   it('serializes concurrent trust transitions with zero leaked servers (B2), preserves disallowedArgs (m3), and ignores unrelated UI writes (M4)', async () => {
+    vi.useFakeTimers()
     let repoTrust: Repo['agentWorkspaceTrust'] = 'agent-asks'
     const trustedHooks = {}
     let uiListener: ((ui: { trustedOrcaHooks?: typeof trustedHooks }) => void) | undefined
@@ -131,7 +132,9 @@ describe('LspWorkspaceTrust transitions, spawner PATH/cwd hardening & invalidati
       requireStore: () => store
     }
     const harness = createInMemoryLspHarness({
-      beforeSpawn: () => new Promise((resolve) => setTimeout(resolve, 5))
+      beforeSpawn: async () => {
+        await Promise.resolve()
+      }
     })
     const supervisor = getRuntimeLspSupervisor(runtime, {
       registry: new LspDescriptorRegistry([UNTRUSTED_TEST_DESCRIPTORS.clangd]),
@@ -159,7 +162,7 @@ describe('LspWorkspaceTrust transitions, spawner PATH/cwd hardening & invalidati
       stateListener?.()
       stateListener?.(['repos'])
     }
-    await new Promise((resolve) => setTimeout(resolve, 35))
+    await vi.advanceTimersByTimeAsync(35)
     expect(policy.cachedEntryCount).toBeGreaterThan(0)
     expect(harness.instances).toHaveLength(1)
 

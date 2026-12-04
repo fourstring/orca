@@ -1,4 +1,3 @@
-import { getDefaultSettings } from '../../../../../shared/orca-profiles/constants'
 import type {
   LspDiagnostic,
   LspRequestParams,
@@ -144,7 +143,6 @@ const RUST_INLAY_HINTS = [
 ]
 
 export const makeCppRustFixtureStore = (file: OpenFile) => ({
-  settings: getDefaultSettings('/home/fixture'),
   repos: [fixtureRepo],
   worktreesByRepo: { [fixtureRepo.id]: [fixtureWorktree] },
   activeWorktreeId: fixtureWorktree.id,
