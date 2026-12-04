@@ -1,0 +1,280 @@
+import type * as Monaco from 'monaco-editor'
+import { URI } from 'monaco-editor/esm/vs/base/common/uri.js'
+import { Position } from 'monaco-editor/esm/vs/editor/common/core/position.js'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  disposeUnattachedMonacoModelsByPathPrefixes,
+  getDiffSectionMonacoModelPaths,
+  getDiffViewerMonacoModelPathPrefixes,
+  getDiffViewerMonacoModelPaths,
+  type DisposableMonacoModel,
+  type MonacoModelRegistry
+} from '../../../../components/editor/diff/monaco-view/diff-monaco-model-disposal'
+import { LOCAL_LSP_HOST_ROUTE } from '../../../../runtime/lsp/lsp-runtime-client'
+import {
+  createFakeCancellationToken,
+  createFakeLspClient,
+  createFakeMonacoHarness,
+  createFakeMonacoModel,
+  makeTestLspSession
+} from '../monaco-bridge/monaco-lsp-bridge-test-harness'
+import { MonacoLspCapabilityRegistry } from '../monaco-bridge/monaco-lsp-capability-registry'
+import { LspDocumentSyncArbiter } from './lsp-document-sync-arbiter'
+
+const tsCtx = (filePath: string) => ({
+  route: LOCAL_LSP_HOST_ROUTE,
+  worktree: 'id:wt-1',
+  filePath,
+  languageId: 'typescript',
+  documentUri: `file://${filePath}`
+})
+
+const mr = (sl: number, sc: number, el: number, ec: number) => ({
+  startLineNumber: sl,
+  startColumn: sc,
+  endLineNumber: el,
+  endColumn: ec
+})
+
+const lr = (sl: number, sc: number, el: number, ec: number) => ({
+  start: { line: sl, character: sc },
+  end: { line: el, character: ec }
+})
+
+const pushTsDiag = (
+  fake: ReturnType<typeof createFakeLspClient>,
+  filePath: string,
+  version: number,
+  message: string
+) =>
+  fake.emitPush({
+    type: 'diagnostics',
+    sessionKey: 'local|/repo|vtsls',
+    serverId: 'vtsls',
+    filePath,
+    documentUri: `file://${filePath}`,
+    version,
+    diagnostics: [{ range: lr(0, 0, 0, 5), severity: 1, message }]
+  })
+
+describe('LspDocumentSyncArbiter (Mode A)', () => {
+  it('arbitrates multiple live views under one monotonic version and closes only on last detach', () => {
+    const harness = createFakeMonacoHarness()
+    const fake = createFakeLspClient()
+    fake.setSessions([makeTestLspSession('vtsls', ['typescript'], { hoverProvider: true })])
+    const registry = new MonacoLspCapabilityRegistry({
+      monaco: harness.monaco,
+      client: fake.client
+    })
+    const arbiter = new LspDocumentSyncArbiter(registry)
+
+    const editorModel = createFakeMonacoModel(
+      'vscode-remote://a1b2c3d4e5f60718/repo/src/calc.ts',
+      'typescript',
+      'export const total = 1;\n',
+      5
+    )
+    const diffModifiedModel = createFakeMonacoModel(
+      'diff://modified:tab-1:slot-1:~-:local/repo/src/calc.ts',
+      'typescript',
+      'export const total = 1;\n',
+      1
+    )
+    harness.models.set(editorModel.uri.toString(), editorModel)
+    harness.models.set(diffModifiedModel.uri.toString(), diffModifiedModel)
+
+    const context = tsCtx('/repo/src/calc.ts')
+
+    const editorAttach = arbiter.attachModeAModel({ model: editorModel, context })
+    expect(fake.syncedCalls).toEqual([
+      {
+        worktree: 'id:wt-1',
+        filePath: '/repo/src/calc.ts',
+        languageId: 'typescript',
+        documentUri: 'file:///repo/src/calc.ts',
+        syncKind: 'open',
+        version: 5,
+        text: 'export const total = 1;\n'
+      }
+    ])
+
+    pushTsDiag(fake, '/repo/src/calc.ts', 5, 'Initial error')
+
+    // Attaching a second live view (Diff modified) reuses open session without duplicate didOpen
+    // and immediately hydrates cached push diagnostics despite model.getVersionId() === 1.
+    const diffAttach = arbiter.attachModeAModel({ model: diffModifiedModel, context })
+    expect(fake.syncedCalls).toHaveLength(1)
+    expect(arbiter.getActiveViewCount(LOCAL_LSP_HOST_ROUTE, 'file:///repo/src/calc.ts')).toBe(2)
+    expect(
+      harness.markers.get(diffModifiedModel.uri.toString())?.get('lsp:vtsls')?.[0]?.message
+    ).toBe('Initial error')
+
+    // Incremental UTF-16 edit on Diff modified increments shared version 5 -> 6 atomically.
+    diffModifiedModel.emitEdit('export const total = 42;\n', mr(1, 22, 1, 23), '42', 1)
+    // Mirroring the exact buffer text into editorModel emits no duplicate didChange.
+    editorModel.emitEdit('export const total = 42;\n', mr(1, 22, 1, 23), '42', 1)
+    expect(fake.syncedCalls).toHaveLength(2)
+    expect(fake.syncedCalls[1]).toMatchObject({
+      syncKind: 'change',
+      version: 6,
+      contentChanges: [{ range: lr(0, 21, 0, 22), rangeLength: 1, text: '42' }]
+    })
+
+    // Subsequent edit from editorModel advances shared version 6 -> 7 monotonically.
+    editorModel.emitEdit('export const total = 420;\n', mr(1, 24, 1, 24), '0', 0)
+    diffModifiedModel.emitEdit('export const total = 420;\n', mr(1, 24, 1, 24), '0', 0)
+    expect(fake.syncedCalls).toHaveLength(3)
+    expect(fake.syncedCalls[2]?.version).toBe(7)
+    expect(fake.syncedCalls[2]?.syncKind).toBe('change')
+
+    // Diagnostics pushed at shared version 7 apply to BOTH views despite differing model versions.
+    pushTsDiag(fake, '/repo/src/calc.ts', 7, 'Updated warning')
+    expect(harness.markers.get(editorModel.uri.toString())?.get('lsp:vtsls')?.[0]?.message).toBe(
+      'Updated warning'
+    )
+    expect(
+      harness.markers.get(diffModifiedModel.uri.toString())?.get('lsp:vtsls')?.[0]?.message
+    ).toBe('Updated warning')
+
+    // Closing Diff view leaves editor view active: NO didClose sent yet!
+    diffAttach.dispose()
+    expect(fake.syncedCalls.some((call) => call.syncKind === 'close')).toBe(false)
+    expect(arbiter.getActiveViewCount(LOCAL_LSP_HOST_ROUTE, 'file:///repo/src/calc.ts')).toBe(1)
+
+    // Closing the last Mode A view sends didClose once.
+    editorAttach.dispose()
+    expect(fake.syncedCalls.at(-1)).toEqual({
+      worktree: 'id:wt-1',
+      filePath: '/repo/src/calc.ts',
+      languageId: 'typescript',
+      documentUri: 'file:///repo/src/calc.ts',
+      syncKind: 'close',
+      version: 7
+    })
+
+    // Reopening the same path starts above the closed high-water version (8 > 7).
+    const reopenModel = createFakeMonacoModel(
+      'vscode-remote://a1b2c3d4e5f60718/repo/src/calc.ts',
+      'typescript',
+      'export const total = 420;\n',
+      1
+    )
+    const reopenAttach = arbiter.attachModeAModel({ model: reopenModel, context })
+    expect(fake.syncedCalls.at(-1)?.syncKind).toBe('open')
+    expect(fake.syncedCalls.at(-1)?.version).toBe(8)
+    reopenAttach.dispose()
+    registry.dispose()
+  })
+
+  it('preserves real Monaco URI.parse paths and prefix-based unattached Diff model disposal', () => {
+    const ownerTabA = 'tab-owner:Alpha/1'
+    const ownerTabB = 'tab-owner:Alpha/10'
+    const pathsA = getDiffViewerMonacoModelPaths({
+      modelKey: 'wt-1:src/views/Panel.tsx',
+      modelOwnerKey: ownerTabA,
+      originalModelKey: 'wt-1:src/views/Panel.tsx:original:sig',
+      modifiedModelKey: 'wt-1:src/views/Panel.tsx:modified:sig:0',
+      generationSuffix: ':large-diff-generation:1',
+      filePath: '/workspace/app/src/views/Panel.tsx'
+    })
+    const pathsB = getDiffViewerMonacoModelPaths({
+      modelKey: 'wt-1:src/other.rs',
+      modelOwnerKey: ownerTabB,
+      generationSuffix: '',
+      filePath: '/workspace/app/src/other.rs'
+    })
+    const sectionPaths = getDiffSectionMonacoModelPaths({
+      worktreeKey: 'wt-1',
+      sectionKey: 'unstaged:src/main.py',
+      contentGeneration: 3,
+      filePath: '/workspace/app/src/main.py'
+    })
+
+    const parsedOrigA = URI.parse(pathsA.originalModelPath)
+    const parsedSectionMod = URI.parse(sectionPaths.modifiedModelPath)
+    expect(parsedOrigA.path).toBe('/workspace/app/src/views/Panel.tsx')
+    expect(URI.joinPath(parsedOrigA, '../Button.tsx').path).toBe(
+      '/workspace/app/src/views/Button.tsx'
+    )
+    expect(parsedSectionMod.path).toBe('/workspace/app/src/main.py')
+
+    const makeDisposable = (raw: string, attached: boolean) => {
+      let disposed = false
+      const parsed = URI.parse(raw)
+      const model: DisposableMonacoModel & { readonly disposed: boolean } = {
+        uri: { toString: (skipEncoding?: boolean) => parsed.toString(skipEncoding) },
+        isAttachedToEditor: () => attached,
+        dispose: () => {
+          disposed = true
+        },
+        get disposed() {
+          return disposed
+        }
+      }
+      return model
+    }
+
+    const origA = makeDisposable(pathsA.originalModelPath, false)
+    const modA = makeDisposable(pathsA.modifiedModelPath, true)
+    const origB = makeDisposable(pathsB.originalModelPath, false)
+    const registry: MonacoModelRegistry = {
+      Uri: { parse: (v) => URI.parse(v) },
+      editor: { getModel: () => null, getModels: () => [origA, modA, origB] }
+    }
+    const attachedSeen: string[] = []
+    const prefixesA = getDiffViewerMonacoModelPathPrefixes(ownerTabA)
+    disposeUnattachedMonacoModelsByPathPrefixes(
+      registry,
+      [prefixesA.originalModelPathPrefix, prefixesA.modifiedModelPathPrefix],
+      (_m, prefix) => attachedSeen.push(prefix)
+    )
+
+    expect(origA.disposed).toBe(true)
+    expect(modA.disposed).toBe(false)
+    expect(attachedSeen).toEqual([prefixesA.modifiedModelPathPrefix])
+    expect(origB.disposed).toBe(false)
+  })
+
+  it('remains synced across transient didOpen rejection and preserves newer edits across async snapshot saves', async () => {
+    const harness = createFakeMonacoHarness()
+    const fake = createFakeLspClient(async () => ({
+      responses: [
+        { serverId: 'vtsls', sessionKey: 'local|/repo|vtsls', result: { contents: 'ok-hover' } }
+      ]
+    }))
+    vi.spyOn(fake.client, 'syncDocument').mockRejectedValueOnce(new Error('transient disconnect'))
+    fake.setSessions([makeTestLspSession('vtsls', ['typescript'], { hoverProvider: true })])
+    const registry = new MonacoLspCapabilityRegistry({
+      monaco: harness.monaco,
+      client: fake.client
+    })
+    const arbiter = new LspDocumentSyncArbiter(registry)
+    const model = createFakeMonacoModel('file:///repo/src/ro.ts', 'typescript', 'const v = 1;\n', 1)
+    harness.models.set(model.uri.toString(), model)
+    const attach = arbiter.attachModeAModel({ model, context: tsCtx('/repo/src/ro.ts') })
+    await Promise.resolve()
+
+    expect(arbiter.isModelSynced(LOCAL_LSP_HOST_ROUTE, 'file:///repo/src/ro.ts', model)).toBe(true)
+    const hover = harness.getActiveProvider<Monaco.languages.HoverProvider>('hover', 'typescript')!
+    expect(
+      (await hover.provideHover(model, new Position(1, 7), createFakeCancellationToken().token))
+        ?.contents[0]?.value
+    ).toBe('ok-hover')
+    pushTsDiag(fake, '/repo/src/ro.ts', 1, 'recovered-diag')
+    expect(harness.markers.get(model.uri.toString())?.get('lsp:vtsls')?.[0]?.message).toBe(
+      'recovered-diag'
+    )
+
+    model.emitEdit('const v = 2;\n', mr(1, 11, 1, 12), '2', 1)
+    attach.notifySave('const v = 1;\n', { isAsyncSnapshot: true })
+    expect(arbiter.isModelSynced(LOCAL_LSP_HOST_ROUTE, 'file:///repo/src/ro.ts', model)).toBe(true)
+    expect(fake.syncedCalls.at(-1)).toMatchObject({
+      syncKind: 'save',
+      version: 2,
+      text: 'const v = 1;\n'
+    })
+
+    attach.dispose()
+    registry.dispose()
+  })
+})

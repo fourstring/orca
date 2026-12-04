@@ -1,23 +1,25 @@
 import type * as Monaco from 'monaco-editor'
 import type { LspDiagnostic } from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
-import type {
-  LspDiagnosticsPushEvent,
-  LspRuntimeClient,
-  LspSessionStatusPushEvent
+import {
+  hostRouteKey,
+  type LspDiagnosticsPushEvent,
+  type LspRuntimeClient,
+  type LspSessionStatusPushEvent
 } from '../../../../runtime/lsp/lsp-runtime-client'
 import type { HostRoute } from '../../../../runtime/rpc/targets/runtime-client-target'
 import type { LspModelContext, LspModelContextRegistry } from './lsp-model-context-store'
 import {
   isIgnorableLspError,
   isPlainRecord,
-  isValidLspRange,
   normalizeLspUriForMatch
 } from './lsp-monaco-protocol-codec'
 import {
   convertLspDiagnosticToMarker,
-  lspMarkerOwnerForServer,
-  markerMatchesDiagnostic
+  correlateMarkersWithRawDiagnostics,
+  extractValidPulledDiagnostics,
+  lspMarkerOwnerForServer
 } from './lsp-diagnostic-marker-conversion'
+import { LspPushDiagnosticsCache } from './lsp-push-diagnostics-cache'
 
 export {
   convertLspDiagnosticToMarker,
@@ -29,6 +31,7 @@ export {
 
 export class LspDiagnosticsMarkerSync {
   private readonly rawDiagnosticsByModel = new Map<string, Map<string, LspDiagnostic[]>>()
+  private readonly pushCache = new LspPushDiagnosticsCache()
   private readonly pullResultIdByModelServer = new Map<string, string>()
   private readonly unsubscribers: (() => void)[] = []
 
@@ -48,24 +51,67 @@ export class LspDiagnosticsMarkerSync {
     )
   }
 
+  private docKey(route: HostRoute, documentUri: string): string {
+    return `${hostRouteKey(route)}\0${normalizeLspUriForMatch(documentUri)}`
+  }
+
   handleDiagnosticsEvent(event: LspDiagnosticsPushEvent, route: HostRoute): void {
     if (event.isShadowDocument) {
       return
     }
-    const entries = this.options.modelContexts.findEntriesByDocumentUri(event.documentUri, route)
-    for (const { modelUri, context } of entries) {
-      if (context.isShadowDocument) {
-        continue
-      }
+    const liveEntries = this.options.modelContexts
+      .findEntriesByDocumentUri(event.documentUri, route)
+      .filter((entry) => !entry.context.isShadowDocument)
+    if (liveEntries.length === 0) {
+      return
+    }
+    this.pushCache.record(
+      this.docKey(route, event.documentUri),
+      event.serverId,
+      event.version,
+      event.diagnostics
+    )
+    for (const { modelUri, context } of liveEntries) {
       const model = this.findModel(modelUri)
       if (!model) {
         continue
       }
-      if (event.version !== undefined && event.version !== model.getVersionId()) {
+      if (context.isModelContentSynced && !context.isModelContentSynced()) {
+        this.clearModelMarkers(modelUri)
         continue
       }
-      this.applyDiagnosticsToModel(model, context, event.serverId, event.diagnostics)
+      const expectedVersion = context.getSyncedVersion?.() ?? model.getVersionId()
+      if (event.version === undefined || event.version === expectedVersion) {
+        this.applyDiagnosticsToModel(model, context, event.serverId, event.diagnostics)
+      }
     }
+  }
+
+  hydrateModelFromCachedPushDiagnostics(
+    model: Monaco.editor.ITextModel,
+    context: LspModelContext
+  ): void {
+    if (model.isDisposed() || context.isShadowDocument) {
+      return
+    }
+    if (context.isModelContentSynced && !context.isModelContentSynced()) {
+      this.clearModelMarkers(model.uri.toString())
+      return
+    }
+    const perServerPush = this.pushCache.get(this.docKey(context.route, context.documentUri))
+    if (!perServerPush) {
+      return
+    }
+    const expectedVersion = context.getSyncedVersion?.() ?? model.getVersionId()
+    for (const [serverId, entry] of perServerPush) {
+      if (entry.version === undefined || entry.version === expectedVersion) {
+        this.applyDiagnosticsToModel(model, context, serverId, entry.diagnostics)
+      }
+    }
+  }
+
+  clearCachedPushDiagnostics(route: HostRoute, documentUri: string): void {
+    this.pushCache.deleteDocument(this.docKey(route, documentUri))
   }
 
   applyDiagnosticsToModel(
@@ -78,11 +124,8 @@ export class LspDiagnosticsMarkerSync {
       return
     }
     const modelUri = model.uri.toString()
-    let perServer = this.rawDiagnosticsByModel.get(modelUri)
-    if (!perServer) {
-      perServer = new Map()
-      this.rawDiagnosticsByModel.set(modelUri, perServer)
-    }
+    const perServer = this.rawDiagnosticsByModel.get(modelUri) ?? new Map<string, LspDiagnostic[]>()
+    this.rawDiagnosticsByModel.set(modelUri, perServer)
     perServer.set(serverId, [...diagnostics])
 
     const markers: Monaco.editor.IMarkerData[] = []
@@ -109,7 +152,12 @@ export class LspDiagnosticsMarkerSync {
       return
     }
     const modelUri = model.uri.toString()
+    if (context.isModelContentSynced && !context.isModelContentSynced()) {
+      this.clearModelMarkers(modelUri)
+      return
+    }
     const versionBefore = model.getVersionId()
+    const syncedVersionBefore = context.getSyncedVersion?.() ?? versionBefore
     const prevIdKey = `${modelUri}\0*`
     const previousResultId = this.pullResultIdByModelServer.get(prevIdKey)
     try {
@@ -130,7 +178,12 @@ export class LspDiagnosticsMarkerSync {
         },
         options?.token ? { token: options.token } : undefined
       )
-      if (model.isDisposed() || model.getVersionId() !== versionBefore) {
+      if (
+        model.isDisposed() ||
+        model.getVersionId() !== versionBefore ||
+        (context.getSyncedVersion?.() ?? versionBefore) !== syncedVersionBefore ||
+        (context.isModelContentSynced && !context.isModelContentSynced())
+      ) {
         return
       }
       for (const item of response.responses) {
@@ -146,13 +199,12 @@ export class LspDiagnosticsMarkerSync {
           this.pullResultIdByModelServer.set(prevIdKey, item.result.resultId)
         }
         if (item.result.kind === 'full' && Array.isArray(item.result.items)) {
-          const valid = item.result.items.filter(
-            (entry): entry is LspDiagnostic =>
-              isPlainRecord(entry) &&
-              typeof entry.message === 'string' &&
-              isValidLspRange(entry.range)
+          this.applyDiagnosticsToModel(
+            model,
+            context,
+            item.serverId,
+            extractValidPulledDiagnostics(item.result.items)
           )
-          this.applyDiagnosticsToModel(model, context, item.serverId, valid)
         }
       }
     } catch {
@@ -166,20 +218,9 @@ export class LspDiagnosticsMarkerSync {
     markers: readonly Monaco.editor.IMarkerData[]
   ): LspDiagnostic[] {
     const perServer = this.rawDiagnosticsByModel.get(model.uri.toString())
-    if (!perServer || markers.length === 0) {
-      return []
-    }
-    const matched: LspDiagnostic[] = []
-    for (const marker of markers) {
-      for (const diagnostics of perServer.values()) {
-        const hit = diagnostics.find((diag) => markerMatchesDiagnostic(marker, diag, context))
-        if (hit) {
-          matched.push(hit)
-          break
-        }
-      }
-    }
-    return matched
+    return perServer && markers.length > 0
+      ? correlateMarkersWithRawDiagnostics(perServer, context, markers)
+      : []
   }
 
   clearModelMarkers(modelUri: string): void {
@@ -191,16 +232,16 @@ export class LspDiagnosticsMarkerSync {
       }
     }
     const model = this.findModel(modelUri)
-    if (!model || !perServer) {
-      return
-    }
-    for (const serverId of perServer.keys()) {
-      this.options.monaco.editor.setModelMarkers(model, lspMarkerOwnerForServer(serverId), [])
+    if (model && perServer) {
+      for (const serverId of perServer.keys()) {
+        this.options.monaco.editor.setModelMarkers(model, lspMarkerOwnerForServer(serverId), [])
+      }
     }
   }
 
   clearServerMarkers(serverId: string): void {
     const owner = lspMarkerOwnerForServer(serverId)
+    this.pushCache.deleteServerAll(serverId)
     for (const [modelUri, perServer] of this.rawDiagnosticsByModel) {
       if (!perServer.delete(serverId)) {
         continue
@@ -224,6 +265,7 @@ export class LspDiagnosticsMarkerSync {
     for (const modelUri of Array.from(this.rawDiagnosticsByModel.keys())) {
       this.clearModelMarkers(modelUri)
     }
+    this.pushCache.clear()
   }
 
   private handleSessionStatusEvent(event: LspSessionStatusPushEvent): void {
@@ -237,6 +279,10 @@ export class LspDiagnosticsMarkerSync {
       const normalizedFile = normalizeLspUriForMatch(context.filePath)
       if (normalizedFile === normalizedRoot || normalizedFile.startsWith(prefix)) {
         this.rawDiagnosticsByModel.get(modelUri)?.delete(event.session.serverId)
+        this.pushCache.deleteServerFromDocument(
+          this.docKey(context.route, context.documentUri),
+          event.session.serverId
+        )
         this.pullResultIdByModelServer.delete(`${modelUri}\0${event.session.serverId}`)
         const model = this.findModel(modelUri)
         if (model) {

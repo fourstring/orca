@@ -1,0 +1,269 @@
+import type * as Monaco from 'monaco-editor'
+import {
+  computeShadowRevisionHash,
+  encodeShadowSiblingUri,
+  normalizeLspUriForMatch
+} from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
+import type { LspModelContext } from '../monaco-bridge/lsp-model-context-store'
+import {
+  getMonacoLspCapabilityRegistry,
+  type MonacoLspCapabilityRegistry
+} from '../monaco-bridge/monaco-lsp-capability-registry'
+import type { DiffHunkPositionMapper } from './diff-hunk-position-mapper'
+import {
+  buildSnapshotSessionScope,
+  isInteractiveShadowMethodAllowed,
+  selectActiveDiffSnapshotStrategy
+} from './diff-snapshot-strategy-selector'
+
+export const SHADOW_DOCUMENT_IDLE_TTL_MS = 30_000
+
+export type DiffSnapshotShadowDocumentAttachment = {
+  readonly isShadowOpen: () => boolean
+  ensureWorkspaceSession: () => void
+  dispose: () => void
+}
+
+export type AttachDiffSnapshotModelParams = {
+  model: Monaco.editor.ITextModel
+  baseContext: LspModelContext
+  liveWorkspaceContext?: LspModelContext | null
+  isLiveTargetSynced?: () => boolean
+  snapshotIdentity: string
+  hunkMapper?: DiffHunkPositionMapper | null
+  isModelFocused?: () => boolean
+  ensureSessionOnMount?: boolean
+  idleTtlMs?: number
+  registry?: MonacoLspCapabilityRegistry
+}
+
+export function attachDiffSnapshotModelToLsp(
+  params: AttachDiffSnapshotModelParams
+): DiffSnapshotShadowDocumentAttachment {
+  const { model, baseContext } = params
+  const registry = params.registry ?? getMonacoLspCapabilityRegistry()
+  const client = registry.client
+  const idleTtlMs = params.idleTtlMs ?? SHADOW_DOCUMENT_IDLE_TTL_MS
+  const modelUri = model.uri.toString()
+  const shadow = encodeShadowSiblingUri({
+    filePath: baseContext.filePath,
+    revisionKey: computeShadowRevisionHash(baseContext.filePath, params.snapshotIdentity)
+  })
+  const sessionContext = params.liveWorkspaceContext ?? baseContext
+  const sessionScope = buildSnapshotSessionScope(sessionContext)
+  const shadowScope = {
+    ...buildSnapshotSessionScope(baseContext),
+    filePath: shadow.shadowFilePath,
+    isShadowDocument: true as const
+  }
+
+  let disposed = false
+  let sessionEnsured = false
+  let shadowOpen = false
+  let shadowVersion = 0
+  let lastOpenedText = ''
+  let openInFlight: Promise<void> | null = null
+  let idleTimer: ReturnType<typeof setTimeout> | null = null
+  let currentMonacoLanguageId = model.getLanguageId()
+
+  const clearIdleTimer = (): void => {
+    if (idleTimer !== null) {
+      clearTimeout(idleTimer)
+      idleTimer = null
+    }
+  }
+
+  const closeShadowDocument = (): void => {
+    clearIdleTimer()
+    if (!shadowOpen && !openInFlight) {
+      return
+    }
+    shadowOpen = false
+    openInFlight = null
+    void client
+      .syncDocument(baseContext.route, {
+        ...shadowScope,
+        documentUri: shadow.shadowUri,
+        syncKind: 'close',
+        version: shadowVersion
+      })
+      .catch(() => undefined)
+  }
+
+  const armIdleTimer = (): void => {
+    clearIdleTimer()
+    if (!disposed) {
+      idleTimer = setTimeout(() => {
+        idleTimer = null
+        closeShadowDocument()
+      }, idleTtlMs)
+    }
+  }
+
+  const ensureWorkspaceSession = (): void => {
+    if (!disposed && !sessionEnsured) {
+      sessionEnsured = true
+      void client.ensureEventStream(sessionContext.route).catch(() => undefined)
+      void client
+        .ensureSession(sessionContext.route, sessionScope)
+        .then(() => {
+          if (!disposed && !model.isDisposed()) {
+            registry.reconcileCapabilities()
+          }
+        })
+        .catch(() => undefined)
+    }
+  }
+
+  if (params.ensureSessionOnMount !== false) {
+    ensureWorkspaceSession()
+  }
+
+  const readShadowText = (): string => (model.isDisposed() ? lastOpenedText : model.getValue())
+
+  const ensureShadowOpened = async (): Promise<boolean> => {
+    if (disposed || model.isDisposed()) {
+      return false
+    }
+    armIdleTimer()
+    const currentText = model.getValue()
+    if (shadowOpen) {
+      if (openInFlight) {
+        await openInFlight
+      }
+      if (disposed || !shadowOpen) {
+        return false
+      }
+      if (currentText !== lastOpenedText) {
+        shadowVersion += 1
+        lastOpenedText = currentText
+        await client
+          .syncDocument(
+            baseContext.route,
+            {
+              ...shadowScope,
+              documentUri: shadow.shadowUri,
+              syncKind: 'change',
+              version: shadowVersion,
+              contentChanges: [{ text: currentText }]
+            },
+            { getText: readShadowText }
+          )
+          .catch(() => undefined)
+      }
+      armIdleTimer()
+      return !disposed && shadowOpen
+    }
+
+    shadowOpen = true
+    shadowVersion += 1
+    lastOpenedText = currentText
+    const task = client
+      .syncDocument(
+        baseContext.route,
+        {
+          ...shadowScope,
+          documentUri: shadow.shadowUri,
+          syncKind: 'open',
+          version: shadowVersion,
+          text: currentText
+        },
+        { getText: readShadowText }
+      )
+      .then(() => undefined)
+      .catch(() => undefined)
+    openInFlight = task
+    await task
+    if (openInFlight === task) {
+      openInFlight = null
+    }
+    if (disposed || !shadowOpen) {
+      return false
+    }
+    armIdleTimer()
+    return true
+  }
+
+  const denyPlaceholder: LspModelContext = {
+    ...baseContext,
+    modelUri,
+    filePath: shadow.shadowFilePath,
+    documentUri: shadow.shadowUri,
+    monacoLanguageId: currentMonacoLanguageId,
+    isShadowDocument: true,
+    beforeDispatchRequest: () => false
+  }
+  const unregisterBaseContext = registry.registerModelContext(modelUri, denyPlaceholder)
+
+  const unregisterResolver = registry.registerModelContextResolver((candidate) => {
+    if (disposed || candidate.uri.toString() !== modelUri) {
+      return null
+    }
+    const strategy = selectActiveDiffSnapshotStrategy(
+      registry,
+      sessionContext,
+      Boolean(params.hunkMapper)
+    )
+    if (strategy === 'disabled') {
+      return { ...denyPlaceholder, monacoLanguageId: currentMonacoLanguageId }
+    }
+    const sameTarget = (lspUri: string, expected: string): Monaco.Uri | null =>
+      normalizeLspUriForMatch(lspUri) === normalizeLspUriForMatch(expected) ? model.uri : null
+    const focused = (): boolean => params.isModelFocused?.() === true
+    if (strategy === 'hunk-mapped' && params.hunkMapper) {
+      const mapper = params.hunkMapper
+      const liveTarget = params.liveWorkspaceContext ?? baseContext
+      const isTargetSynced = (): boolean =>
+        params.isLiveTargetSynced ? params.isLiveTargetSynced() : true
+      return {
+        ...liveTarget,
+        modelUri,
+        monacoLanguageId: currentMonacoLanguageId,
+        isShadowDocument: true,
+        mapPositionToLsp: (pos) => (isTargetSynced() ? mapper.mapPositionToLsp(pos) : null),
+        mapRangeToLsp: (range) => (isTargetSynced() ? mapper.mapRangeToLsp(range) : null),
+        mapRangeFromLsp: (range) => (isTargetSynced() ? mapper.mapRangeFromLsp(range) : null),
+        resolveTargetUri: (lspUri) => sameTarget(lspUri, liveTarget.documentUri),
+        beforeDispatchRequest: (method) =>
+          isTargetSynced() && isInteractiveShadowMethodAllowed(method, focused(), false)
+      }
+    }
+    return {
+      ...baseContext,
+      modelUri,
+      filePath: shadow.shadowFilePath,
+      documentUri: shadow.shadowUri,
+      monacoLanguageId: currentMonacoLanguageId,
+      isShadowDocument: true,
+      resolveTargetUri: (lspUri) => sameTarget(lspUri, shadow.shadowUri),
+      beforeDispatchRequest: async (method, token) =>
+        isInteractiveShadowMethodAllowed(method, focused(), shadowOpen) &&
+        !token.isCancellationRequested
+          ? ensureShadowOpened()
+          : false
+    }
+  })
+
+  const languageSub = model.onDidChangeLanguage((event) => {
+    if (!disposed) {
+      currentMonacoLanguageId = event.newLanguage
+      denyPlaceholder.monacoLanguageId = event.newLanguage
+      registry.reconcileCapabilities()
+    }
+  })
+
+  const dispose = (): void => {
+    if (!disposed) {
+      disposed = true
+      languageSub.dispose()
+      willDisposeSub.dispose()
+      closeShadowDocument()
+      unregisterResolver()
+      unregisterBaseContext()
+    }
+  }
+
+  const willDisposeSub = model.onWillDispose(dispose)
+
+  return { isShadowOpen: () => shadowOpen, ensureWorkspaceSession, dispose }
+}

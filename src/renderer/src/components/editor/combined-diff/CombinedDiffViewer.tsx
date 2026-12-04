@@ -366,6 +366,7 @@ export default function CombinedDiffViewer({
           isBranchMode={entrySet.isBranchMode}
           isCommitMode={entrySet.isCommitMode}
           isDark={isDark}
+          isSurfaceVisible={isVisible}
           loadSection={loadSection}
           loadDeferredSection={loadDeferredSection}
           markDirectScrollInput={markDirectScrollInput}

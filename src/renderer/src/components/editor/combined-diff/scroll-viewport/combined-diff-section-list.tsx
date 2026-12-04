@@ -25,6 +25,7 @@ export function CombinedDiffSectionList({
   isBranchMode,
   isCommitMode,
   isDark,
+  isSurfaceVisible = true,
   loadSection,
   loadDeferredSection,
   markDirectScrollInput,
@@ -54,6 +55,7 @@ export function CombinedDiffSectionList({
   isBranchMode: boolean
   isCommitMode: boolean
   isDark: boolean
+  isSurfaceVisible?: boolean
   loadSection: (index: number) => void
   loadDeferredSection: (index: number) => void
   markDirectScrollInput: () => void
@@ -118,6 +120,8 @@ export function CombinedDiffSectionList({
                   isDark={isDark}
                   sectionHeight={sectionHeights[virtualItem.index]}
                   worktreeId={file.worktreeId}
+                  workspaceRootPath={file.filePath}
+                  isSurfaceVisible={isSurfaceVisible}
                   noteSource={file}
                   loadSection={loadSection}
                   loadDeferredSection={loadDeferredSection}

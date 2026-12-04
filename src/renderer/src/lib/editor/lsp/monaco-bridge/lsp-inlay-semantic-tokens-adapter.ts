@@ -1,4 +1,5 @@
 import type * as Monaco from 'monaco-editor'
+import { isShadowSiblingUri } from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
 import {
   dispatchLspDocumentRequest,
   mapLspRangeToModel,
@@ -55,7 +56,8 @@ function convertInlayHintLabelPart(
   if (
     isPlainRecord(raw.location) &&
     typeof raw.location.uri === 'string' &&
-    isValidLspRange(raw.location.range)
+    isValidLspRange(raw.location.range) &&
+    !isShadowSiblingUri(raw.location.uri)
   ) {
     location = {
       uri: resolveNavigationTargetUri(deps, context, raw.location.uri),

@@ -10,14 +10,14 @@ import type {
   LspModelContext,
   LspWorkspaceEditApplier
 } from './lsp-model-context-store'
+import { isManagedDiffModelUri } from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
 import {
   isAbortOrCancelError,
   isIgnorableLspError,
   lspRangeToMonaco,
   lspUriToMonacoUri,
   monacoPositionToLsp,
-  monacoRangeToLsp,
-  normalizeLspUriForMatch
+  monacoRangeToLsp
 } from './lsp-monaco-protocol-codec'
 
 export type LspAdapterRuntimeDeps = {
@@ -71,11 +71,8 @@ export function defaultResolveOpenModelUri(
   context: LspModelContext
 ): Monaco.Uri {
   const openModelUri = findModelUri(lspUri, context.route)
-  if (openModelUri) {
+  if (openModelUri && (!isManagedDiffModelUri(openModelUri) || openModelUri === context.modelUri)) {
     return monaco.Uri.parse(openModelUri)
-  }
-  if (normalizeLspUriForMatch(lspUri) === normalizeLspUriForMatch(context.documentUri)) {
-    return lspUriToMonacoUri(monaco, lspUri)
   }
   return lspUriToMonacoUri(monaco, lspUri)
 }
@@ -92,6 +89,12 @@ export async function dispatchLspDocumentRequest(
     return []
   }
   try {
+    if (context.beforeDispatchRequest) {
+      const allowed = await context.beforeDispatchRequest(method, token)
+      if (!allowed || token.isCancellationRequested) {
+        return []
+      }
+    }
     const response = await deps.client.request(
       context.route,
       {

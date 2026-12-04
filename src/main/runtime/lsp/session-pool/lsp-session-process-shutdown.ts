@@ -237,6 +237,7 @@ export function buildLspSessionStatusSnapshot(params: {
     state: params.state,
     projectRoot: params.projectRoot,
     executionHostId: params.executionHostId,
+    diffSnapshotStrategy: params.descriptor.diffSnapshotStrategy,
     ...(capabilities ? { capabilities } : {}),
     ...(Object.keys(dynamicCapabilities).length > 0 ? { dynamicCapabilities } : {}),
     ...(activeToolchainLabel ? { activeToolchainLabel } : {}),
