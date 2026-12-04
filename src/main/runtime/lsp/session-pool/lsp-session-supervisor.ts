@@ -79,6 +79,7 @@ export class LspSessionSupervisor {
       registry: this.registry,
       spawner: options.spawner ?? new LspHostProcessSpawner(),
       probeFs: options.probeFs,
+      tsdkProbeFs: options.tsdkProbeFs,
       maxConcurrentHeavyweightSessions: options.maxConcurrentHeavyweightSessions ?? 4,
       idleShutdownMs: options.idleShutdownMs ?? 180_000,
       initializeTimeoutMs: options.initializeTimeoutMs ?? 30_000,

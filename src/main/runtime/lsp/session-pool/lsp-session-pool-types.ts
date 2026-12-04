@@ -13,6 +13,7 @@ import {
 import { createAbortError } from '../jsonrpc-framing/jsonrpc-channel-protocol'
 import type { LspWatchedFileSpec } from '../file-watching/lsp-watched-file-matcher'
 import type { LspProcessSpawner } from '../process-launch/lsp-host-process-spawner'
+import type { TypeScriptTsdkProbeFs } from '../toolchain-discovery/typescript-tsdk-probe'
 import type { LspManagedSession } from './lsp-managed-session'
 import type {
   LspApplyWorkspaceEditHandler,
@@ -96,6 +97,7 @@ export type LspSessionSupervisorOptions = {
   registry?: LspDescriptorRegistry
   spawner?: LspProcessSpawner
   probeFs?: LspProjectRootProbeFs
+  tsdkProbeFs?: TypeScriptTsdkProbeFs
   maxConcurrentHeavyweightSessions?: number
   idleShutdownMs?: number
   initializeTimeoutMs?: number
@@ -113,10 +115,13 @@ export type LspManagedSessionConfig = {
   sessionKey: string
   executionHostId: string
   projectRoot: string
+  workspaceBoundary?: string | null
   descriptor: LspServerDescriptor
   trustedWorkspace: boolean
   disallowedArgs?: readonly string[]
   spawner: LspProcessSpawner
+  probeFs?: LspProjectRootProbeFs
+  tsdkProbeFs?: TypeScriptTsdkProbeFs
   idleShutdownMs: number
   initializeTimeoutMs: number
   defaultRequestTimeoutMs: number
@@ -156,6 +161,7 @@ export type LspSessionPoolSettings = {
   registry: LspDescriptorRegistry
   spawner: LspProcessSpawner
   probeFs?: LspProjectRootProbeFs
+  tsdkProbeFs?: TypeScriptTsdkProbeFs
   maxConcurrentHeavyweightSessions: number
   idleShutdownMs: number
   initializeTimeoutMs: number

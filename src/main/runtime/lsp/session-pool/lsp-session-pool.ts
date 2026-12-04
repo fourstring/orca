@@ -23,6 +23,14 @@ import {
 
 export type { LspSessionPoolHooks, LspSessionPoolSettings }
 
+type PoolSessionTarget = {
+  sessionKey: string
+  executionHostId: string
+  projectRoot: string
+  descriptor: LspServerDescriptor
+  workspaceBoundary: string | null
+}
+
 export class LspSessionPool {
   private readonly sessions = new Map<string, LspManagedSession>()
   private readonly inflightCreations = new Map<string, Promise<LspManagedSession>>()
@@ -184,7 +192,13 @@ export class LspSessionPool {
     }
     try {
       return await awaitWithAbort(
-        this.createPooledSession(sessionKey, hostId, normalizedRoot, descriptor),
+        this.createPooledSession({
+          sessionKey,
+          executionHostId: hostId,
+          projectRoot: normalizedRoot,
+          descriptor,
+          workspaceBoundary: workspaceRoot
+        }),
         options.signal
       )
     } catch (error) {
@@ -196,21 +210,16 @@ export class LspSessionPool {
     }
   }
 
-  private createPooledSession(
-    sessionKey: string,
-    executionHostId: string,
-    projectRoot: string,
-    descriptor: LspServerDescriptor
-  ): Promise<LspManagedSession> {
-    const inflight = this.inflightCreations.get(sessionKey)
+  private createPooledSession(params: PoolSessionTarget): Promise<LspManagedSession> {
+    const inflight = this.inflightCreations.get(params.sessionKey)
     if (inflight) {
       return inflight
     }
-    const creation = this.buildAndStartSession(sessionKey, executionHostId, projectRoot, descriptor)
-    this.inflightCreations.set(sessionKey, creation)
+    const creation = this.buildAndStartSession(params)
+    this.inflightCreations.set(params.sessionKey, creation)
     const clear = (): void => {
-      if (this.inflightCreations.get(sessionKey) === creation) {
-        this.inflightCreations.delete(sessionKey)
+      if (this.inflightCreations.get(params.sessionKey) === creation) {
+        this.inflightCreations.delete(params.sessionKey)
       }
     }
     creation.then(clear, clear)
@@ -223,12 +232,8 @@ export class LspSessionPool {
     }
   }
 
-  private async buildAndStartSession(
-    sessionKey: string,
-    executionHostId: string,
-    projectRoot: string,
-    descriptor: LspServerDescriptor
-  ): Promise<LspManagedSession> {
+  private async buildAndStartSession(params: PoolSessionTarget): Promise<LspManagedSession> {
+    const { sessionKey, executionHostId, projectRoot, descriptor, workspaceBoundary } = params
     this.assertNotDisposed()
     if (descriptor.heavyweight) {
       for (const victim of selectHeavyweightEvictionVictims(
@@ -258,6 +263,7 @@ export class LspSessionPool {
       sessionKey,
       executionHostId,
       projectRoot,
+      workspaceBoundary,
       descriptor: effectiveDescriptor,
       trust,
       settings: this.settings,

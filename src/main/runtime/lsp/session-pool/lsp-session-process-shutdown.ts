@@ -227,7 +227,8 @@ export function buildLspSessionStatusSnapshot(params: {
   for (const progress of params.caps.activeProgressTokens.values()) {
     latestProgress = progress
   }
-  const { capabilities, dynamicCapabilities, activeToolchainPath } = params.caps
+  const { capabilities, dynamicCapabilities, activeToolchainLabel, activeToolchainPath } =
+    params.caps
   return {
     sessionKey: params.sessionKey,
     serverId: params.descriptor.id,
@@ -238,6 +239,7 @@ export function buildLspSessionStatusSnapshot(params: {
     executionHostId: params.executionHostId,
     ...(capabilities ? { capabilities } : {}),
     ...(Object.keys(dynamicCapabilities).length > 0 ? { dynamicCapabilities } : {}),
+    ...(activeToolchainLabel ? { activeToolchainLabel } : {}),
     ...(activeToolchainPath ? { activeToolchainPath } : {}),
     progress: latestProgress,
     errorMessage: params.errorMessage,

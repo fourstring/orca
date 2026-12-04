@@ -31,7 +31,11 @@ import { installMonacoDiffViewportTokenization } from './monaco-diff-viewport-to
 import { installMonacoPeekReferencesPreviewOptions } from './monaco-peek-preview-options'
 import { installMonacoContextMenuPaste } from '@/components/editor/monaco/install-monaco-context-menu-paste'
 import { runMonacoSetupSteps } from './monaco-setup-steps'
-import { installMonacoTsWorkerIdleStop } from './monaco-ts-worker-idle-stop'
+import {
+  installMonacoTsWorkerIdleStop,
+  installMonacoTsWorkerProviderGate,
+  installMonacoTsWorkerYield
+} from './monaco-ts-worker-idle-stop'
 import { onPluginFontLoadsChanged } from '@/store/plugins/appearance/plugin-fonts'
 import { setDefaultMonacoLspBridgeApi } from '../lsp/monaco-bridge/monaco-lsp-capability-registry'
 import { installOrcaCodeEditorOpener } from '../lsp/workbench/orca-code-editor-opener'
@@ -71,6 +75,15 @@ const diagnosticsOptions = {
 }
 monacoTS.typescriptDefaults.setDiagnosticsOptions(diagnosticsOptions)
 monacoTS.javascriptDefaults.setDiagnosticsOptions(diagnosticsOptions)
+// Built-in diagnostics are disabled above; disable DiagnosticsAdapter so modeConfiguration changes never respawn tsWorker.
+monacoTS.typescriptDefaults.setModeConfiguration({
+  ...monacoTS.typescriptDefaults.modeConfiguration,
+  diagnostics: false
+})
+monacoTS.javascriptDefaults.setModeConfiguration({
+  ...monacoTS.javascriptDefaults.modeConfiguration,
+  diagnostics: false
+})
 
 // TSX/JSX share TypeScript/JavaScript defaults; preserve JSX parsing without emission to avoid TS17004 on tags.
 monacoTS.typescriptDefaults.setCompilerOptions({
@@ -106,7 +119,9 @@ runMonacoSetupSteps([
   ['peek references preview options', installMonacoPeekReferencesPreviewOptions],
   // Sandboxed navigator.clipboard blocks Monaco Paste; use trusted IPC as native Cmd+V does.
   ['context-menu paste', () => installMonacoContextMenuPaste(monaco)],
+  ['TS worker provider gate', () => installMonacoTsWorkerProviderGate(monaco)],
   ['TS worker idle stop', () => installMonacoTsWorkerIdleStop(monaco)],
+  ['TS worker LSP yield', () => installMonacoTsWorkerYield(monaco)],
   // Monaco caches glyph widths, so a plugin font that loads after first paint must re-measure.
   ['plugin font remeasure', () => onPluginFontLoadsChanged(() => monaco.editor.remeasureFonts())],
   ['LSP bridge Monaco API', () => setDefaultMonacoLspBridgeApi(monaco)],

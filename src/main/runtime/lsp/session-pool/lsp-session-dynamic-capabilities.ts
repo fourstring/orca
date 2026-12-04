@@ -70,6 +70,7 @@ export class LspSessionCapabilityState {
   dynamicCapabilities: Record<string, unknown> = {}
   watchedGlobs: string[]
   watchedSpecs: LspWatchedFileSpec[]
+  activeToolchainLabel: string | undefined
   activeToolchainPath: string | undefined
   readonly activeProgressTokens = new Map<string | number, LspWorkDoneProgressPayload>()
   readonly registeredCapabilitiesById = new Map<string, DynamicCapabilityRegistration>()
@@ -79,10 +80,16 @@ export class LspSessionCapabilityState {
     this.watchedSpecs = buildStaticWatchedFileSpecs(staticWatchedGlobs)
   }
 
+  setActiveToolchain(path: string | undefined, label?: string): void {
+    this.activeToolchainPath = path
+    this.activeToolchainLabel = label
+  }
+
   resetForCycle(): void {
     this.activeProgressTokens.clear()
     this.registeredCapabilitiesById.clear()
     this.dynamicCapabilities = {}
+    this.activeToolchainLabel = undefined
     this.watchedGlobs = [...(this.staticWatchedGlobs ?? [])]
     this.watchedSpecs = buildStaticWatchedFileSpecs(this.staticWatchedGlobs)
   }

@@ -7,6 +7,10 @@ import type {
   SpawnedLspProcessExit,
   SpawnedLspServerProcess
 } from '../process-launch/lsp-host-process-spawner'
+import {
+  applyVtslsTsdkToConfig,
+  probeWorkspaceTypeScriptTsdk
+} from '../toolchain-discovery/typescript-tsdk-probe'
 import { buildLspInitializeParams } from './lsp-client-capabilities'
 import {
   handleIncomingServerNotification,
@@ -37,6 +41,7 @@ export type EstablishedLspSessionConnection = {
   proc: SpawnedLspServerProcess
   channel: ContentLengthJsonRpcChannel
   capabilities: Record<string, unknown>
+  activeToolchainLabel?: string
 }
 
 export async function sendTranslatedChannelRequest(params: {
@@ -89,15 +94,34 @@ export async function launchAndInitializeLspConnection(
     )
   }
   let proc: SpawnedLspServerProcess
+  let tsdkProbe: Awaited<ReturnType<typeof probeWorkspaceTypeScriptTsdk>>
+  const effectiveTsdkProbeFs =
+    config.tsdkProbeFs ??
+    (config.probeFs
+      ? {
+          isFile: (filePath: string) => config.probeFs!.exists(filePath),
+          readFile: () => Promise.reject(new Error('package.json read unavailable on probeFs'))
+        }
+      : undefined)
   try {
-    proc = await config.spawner.spawnServerProcess({
-      executionHostId: config.executionHostId,
-      projectRoot: config.projectRoot,
-      descriptor: config.descriptor,
-      trustedWorkspace: config.trustedWorkspace,
-      disallowedArgs: config.disallowedArgs,
-      signal: params.signal
-    })
+    ;[proc, tsdkProbe] = await Promise.all([
+      config.spawner.spawnServerProcess({
+        executionHostId: config.executionHostId,
+        projectRoot: config.projectRoot,
+        descriptor: config.descriptor,
+        trustedWorkspace: config.trustedWorkspace,
+        disallowedArgs: config.disallowedArgs,
+        signal: params.signal
+      }),
+      config.descriptor.id === 'vtsls' && config.trustedWorkspace
+        ? probeWorkspaceTypeScriptTsdk({
+            projectRoot: config.projectRoot,
+            workspaceBoundary: config.workspaceBoundary,
+            trustedWorkspace: config.trustedWorkspace,
+            probeFs: effectiveTsdkProbeFs
+          })
+        : Promise.resolve(null)
+    ])
   } catch (error) {
     throw new LspSpawnFailureError(error instanceof Error ? error.message : String(error), error)
   }
@@ -113,6 +137,12 @@ export async function launchAndInitializeLspConnection(
   })
 
   const translator = proc.uriTranslator
+  const activeTsdkPath =
+    config.trustedWorkspace && tsdkProbe
+      ? translator
+        ? translator.hostPathToGuestPath(tsdkProbe.tsdkPath)
+        : tsdkProbe.tsdkPath
+      : undefined
   const msgCtx = {
     sessionKey: config.sessionKey,
     serverId: config.descriptor.id,
@@ -121,6 +151,7 @@ export async function launchAndInitializeLspConnection(
     projectRootUri: params.projectRootUri,
     descriptor: config.descriptor,
     trustedWorkspace: config.trustedWorkspace,
+    activeTsdkPath,
     activeProgressTokens: params.activeProgressTokens,
     registeredCapabilitiesById: params.registeredCapabilitiesById,
     isDocumentShadow: params.isDocumentShadow,
@@ -161,10 +192,14 @@ export async function launchAndInitializeLspConnection(
     }
   })
 
-  const initOptions = config.trustedWorkspace
+  const baseInitOptions = config.trustedWorkspace
     ? config.descriptor.initializationOptions
     : (config.descriptor.workspaceTrust?.untrustedInitializationOptions ??
       config.descriptor.initializationOptions)
+  const initOptions =
+    config.trustedWorkspace && activeTsdkPath
+      ? applyVtslsTsdkToConfig(baseInitOptions, activeTsdkPath)
+      : baseInitOptions
   const hostInitParams = buildLspInitializeParams({
     projectRoot: config.projectRoot,
     projectRootUri: params.projectRootUri,
@@ -191,7 +226,8 @@ export async function launchAndInitializeLspConnection(
     return {
       proc,
       channel,
-      capabilities: initResult?.capabilities ?? {}
+      capabilities: initResult?.capabilities ?? {},
+      ...(tsdkProbe ? { activeToolchainLabel: tsdkProbe.activeToolchainLabel } : {})
     }
   } catch (error) {
     const killedForTimeoutOrCancel =

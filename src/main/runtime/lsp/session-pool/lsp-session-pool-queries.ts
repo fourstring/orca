@@ -51,20 +51,32 @@ export function createPoolManagedSession(params: {
   sessionKey: string
   executionHostId: string
   projectRoot: string
+  workspaceBoundary?: string | null
   descriptor: LspServerDescriptor
   trust: LspWorkspaceTrustEvaluation
   settings: LspSessionPoolSettings
   onIdleExpired: (session: LspManagedSession) => void
 }): LspManagedSession {
-  const { sessionKey, executionHostId, projectRoot, descriptor, trust, settings } = params
+  const {
+    sessionKey,
+    executionHostId,
+    projectRoot,
+    workspaceBoundary,
+    descriptor,
+    trust,
+    settings
+  } = params
   const session: LspManagedSession = new LspManagedSession({
     sessionKey,
     executionHostId,
     projectRoot,
+    workspaceBoundary,
     descriptor,
     trustedWorkspace: trust.trusted,
     disallowedArgs: trust.disallowedArgs,
     spawner: settings.spawner,
+    probeFs: settings.probeFs,
+    tsdkProbeFs: settings.tsdkProbeFs,
     idleShutdownMs: settings.idleShutdownMs,
     initializeTimeoutMs: settings.initializeTimeoutMs,
     defaultRequestTimeoutMs: settings.defaultRequestTimeoutMs,

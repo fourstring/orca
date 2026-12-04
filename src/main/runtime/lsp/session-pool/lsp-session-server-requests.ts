@@ -7,6 +7,7 @@ import {
 } from '../jsonrpc-framing/jsonrpc-channel-protocol'
 import { isPlainObjectRecord } from '../process-launch/lsp-file-uri-codec'
 import type { LspWatchedFileSpec } from '../file-watching/lsp-watched-file-matcher'
+import { applyVtslsTsdkToConfig } from '../toolchain-discovery/typescript-tsdk-probe'
 import { lookupConfigurationSection } from './lsp-client-capabilities'
 import {
   buildDynamicCapabilitiesSnapshot,
@@ -32,6 +33,7 @@ export type ServerMessageSessionContext = ServerNotificationContext & {
   readonly projectRootUri: string
   readonly descriptor: LspServerDescriptor
   readonly trustedWorkspace: boolean
+  readonly activeTsdkPath?: string
   readonly registeredCapabilitiesById: Map<string, DynamicCapabilityRegistration>
   getConfigurationProvider(): LspWorkspaceConfigurationProvider | null
   getApplyWorkspaceEditHandler(): LspApplyWorkspaceEditHandler | null
@@ -150,9 +152,13 @@ export async function handleIncomingServerRequest(
         items: rawItems
       })
     }
-    const effectiveSettings = ctx.trustedWorkspace
+    const baseSettings = ctx.trustedWorkspace
       ? ctx.descriptor.defaultSettings
       : (ctx.descriptor.workspaceTrust?.untrustedSettings ?? ctx.descriptor.defaultSettings)
+    const effectiveSettings =
+      ctx.trustedWorkspace && ctx.activeTsdkPath && ctx.serverId === 'vtsls'
+        ? applyVtslsTsdkToConfig(baseSettings, ctx.activeTsdkPath)
+        : baseSettings
     return rawItems.map((item) => lookupConfigurationSection(effectiveSettings, item.section))
   }
 

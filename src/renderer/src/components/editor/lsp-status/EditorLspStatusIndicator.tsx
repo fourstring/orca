@@ -34,6 +34,24 @@ function getEmptySessions(): readonly LspSessionStatusSnapshot[] {
   return EMPTY_SESSIONS
 }
 
+async function runRestartWithPending(params: {
+  run: () => Promise<void>
+  restartFailureFallback: string
+  isMounted: () => boolean
+  onError: (message: string) => void
+  onFinally: () => void
+}): Promise<void> {
+  try {
+    await params.run()
+  } catch (error) {
+    if (params.isMounted()) {
+      params.onError(error instanceof Error ? error.message : params.restartFailureFallback)
+    }
+  } finally {
+    params.onFinally()
+  }
+}
+
 function StatusTriggerIcon({
   state,
   hasRestrictedWorkspace
@@ -177,19 +195,19 @@ export function EditorLspStatusIndicator({
       }
       setRestartError(null)
       beginPendingKey(session.sessionKey)
-      try {
-        await runtimeClient.restartSession(target.route, {
-          ...buildRestartSessionScope(target.worktreeId, session.projectRoot),
-          sessionKey: session.sessionKey,
-          serverId: session.serverId
-        })
-      } catch (error) {
-        if (mountedRef.current) {
-          setRestartError(error instanceof Error ? error.message : restartFailureFallback)
-        }
-      } finally {
-        endPendingKey(session.sessionKey)
-      }
+      await runRestartWithPending({
+        run: async () => {
+          await runtimeClient.restartSession(target.route, {
+            ...buildRestartSessionScope(target.worktreeId, session.projectRoot),
+            sessionKey: session.sessionKey,
+            serverId: session.serverId
+          })
+        },
+        restartFailureFallback,
+        isMounted: () => mountedRef.current,
+        onError: setRestartError,
+        onFinally: () => endPendingKey(session.sessionKey)
+      })
     },
     [beginPendingKey, endPendingKey, restartFailureFallback, restartingKeys, runtimeClient, target]
   )
@@ -200,27 +218,29 @@ export function EditorLspStatusIndicator({
     }
     setRestartError(null)
     beginPendingKey(BULK_PENDING_KEY)
-    try {
-      const results = await Promise.allSettled(
-        sessions.map((session) =>
-          runtimeClient.restartSession(target.route, {
-            ...buildRestartSessionScope(target.worktreeId, session.projectRoot),
-            sessionKey: session.sessionKey,
-            serverId: session.serverId
-          })
+    await runRestartWithPending({
+      run: async () => {
+        const results = await Promise.allSettled(
+          sessions.map((session) =>
+            runtimeClient.restartSession(target.route, {
+              ...buildRestartSessionScope(target.worktreeId, session.projectRoot),
+              sessionKey: session.sessionKey,
+              serverId: session.serverId
+            })
+          )
         )
-      )
-      const rejected = results.find(
-        (result): result is PromiseRejectedResult => result.status === 'rejected'
-      )
-      if (rejected && mountedRef.current) {
-        setRestartError(
-          rejected.reason instanceof Error ? rejected.reason.message : restartFailureFallback
+        const rejected = results.find(
+          (result): result is PromiseRejectedResult => result.status === 'rejected'
         )
-      }
-    } finally {
-      endPendingKey(BULK_PENDING_KEY)
-    }
+        if (rejected) {
+          throw rejected.reason
+        }
+      },
+      restartFailureFallback,
+      isMounted: () => mountedRef.current,
+      onError: setRestartError,
+      onFinally: () => endPendingKey(BULK_PENDING_KEY)
+    })
   }, [
     beginPendingKey,
     endPendingKey,
