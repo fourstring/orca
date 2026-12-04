@@ -8,6 +8,7 @@ import {
   LspEnsureSessionParamsSchema,
   LspEventsSubscribeParamsSchema,
   LspNotifyParamsSchema,
+  LspReadExternalDefinitionParamsSchema,
   LspRequestParamsSchema,
   LspRestartSessionParamsSchema,
   LspStatusListParamsSchema,
@@ -20,6 +21,7 @@ import { LspDocumentSyncQueue } from '../../../lsp/session-pool/lsp-session-docu
 import { FORBIDDEN_CLIENT_LSP_METHODS } from '../../../lsp/session-pool/lsp-session-pool-types'
 import type { OrcaRuntimeService } from '../../../orca-runtime'
 import { defineMethod, defineStreamingMethod, InvalidArgumentError } from '../../core'
+import { readAllowedExternalDefinitionFile } from './lsp-external-definition-read'
 import { bindStructuredAgentSessionStream } from '../structured-sessions/subscriptions/structured-agent-session-status-stream'
 
 let lspEventsSubscriptionSeq = 0
@@ -181,6 +183,21 @@ export const LSP_METHODS = [
         ...params,
         executionHostId: scope.executionHostId,
         workspaceBoundary: scope.workspaceRoot
+      })
+    }
+  }),
+  defineMethod({
+    name: 'lsp.readExternalDefinition',
+    permission: 'workspace',
+    params: LspReadExternalDefinitionParamsSchema,
+    handler: async (params, { runtime }) => {
+      const scope = await resolveLspWorkspaceScope(runtime, params, { requireWorkspace: false })
+      const supervisor = getRuntimeLspSupervisor(runtime)
+      return readAllowedExternalDefinitionFile({
+        filePath: params.filePath,
+        allowanceToken: params.allowanceToken,
+        executionHostId: scope.executionHostId,
+        verifyAllowance: (args) => supervisor.verifyExternalDefinitionAllowance(args)
       })
     }
   }),

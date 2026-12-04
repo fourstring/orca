@@ -29,7 +29,10 @@ type AbsoluteTabPlacementArgs = {
   state: AppState
   /** The workspace the load is for; a conflict review loads a nested workspace's tab. */
   worktreeId: string | null | undefined
-  tab: Pick<OpenFile, 'worktreeId' | 'filePath' | 'terminalArtifactGrantId'>
+  tab: Pick<
+    OpenFile,
+    'worktreeId' | 'filePath' | 'terminalArtifactGrantId' | 'lspExternalDefinitionToken'
+  >
   executionHostId: ExecutionHostId
   readTarget: RuntimeClientTarget
   runtimeEnvironmentId: string | undefined
@@ -45,6 +48,10 @@ export async function placeAbsoluteTab(
   args: AbsoluteTabPlacementArgs
 ): Promise<AbsoluteTabPlacement> {
   const { state, worktreeId, tab, executionHostId, readTarget, runtimeEnvironmentId } = args
+  // External LSP definition tabs read directly through their host-minted read-only allowance.
+  if (tab.lspExternalDefinitionToken) {
+    return { kind: 'read' }
+  }
   // Floating files stay in their panel even when a project also contains the path.
   const route = isFloatingWorkspaceId(worktreeId)
     ? null

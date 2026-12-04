@@ -234,6 +234,12 @@ function createFixtureLspClient(): LspRuntimeClient {
     }),
     restartSession: async () => ({ restartedSessions: sessions }),
     statusList: async () => ({ sessions }),
+    readExternalDefinition: async (_route, params) => ({
+      filePath: params.filePath,
+      content: '',
+      isBinary: false,
+      readOnly: true as const
+    }),
     trackOpenDocument: () => {},
     untrackOpenDocument: () => {},
     getTrackedOpenDocuments: () => [],

@@ -34,6 +34,12 @@ import { runMonacoSetupSteps } from './monaco-setup-steps'
 import { installMonacoTsWorkerIdleStop } from './monaco-ts-worker-idle-stop'
 import { onPluginFontLoadsChanged } from '@/store/plugins/appearance/plugin-fonts'
 import { setDefaultMonacoLspBridgeApi } from '../lsp/monaco-bridge/monaco-lsp-capability-registry'
+import { installOrcaCodeEditorOpener } from '../lsp/workbench/orca-code-editor-opener'
+import {
+  installOrcaPeekModelReferenceService,
+  setDefaultStandaloneTextModelServiceResolver
+} from '../lsp/workbench/orca-peek-model-reference-service'
+import { resolveStandaloneTextModelService } from '../lsp/workbench/orca-peek-standalone-service-lookup'
 
 globalThis.MonacoEnvironment = {
   getWorker(_workerId, label) {
@@ -103,7 +109,15 @@ runMonacoSetupSteps([
   ['TS worker idle stop', () => installMonacoTsWorkerIdleStop(monaco)],
   // Monaco caches glyph widths, so a plugin font that loads after first paint must re-measure.
   ['plugin font remeasure', () => onPluginFontLoadsChanged(() => monaco.editor.remeasureFonts())],
-  ['LSP bridge Monaco API', () => setDefaultMonacoLspBridgeApi(monaco)]
+  ['LSP bridge Monaco API', () => setDefaultMonacoLspBridgeApi(monaco)],
+  ['LSP cross-file editor opener', () => installOrcaCodeEditorOpener(monaco)],
+  [
+    'LSP Peek model reference service',
+    () => {
+      setDefaultStandaloneTextModelServiceResolver(resolveStandaloneTextModelService)
+      installOrcaPeekModelReferenceService(monaco)
+    }
+  ]
 ])
 
 loader.config({ monaco })

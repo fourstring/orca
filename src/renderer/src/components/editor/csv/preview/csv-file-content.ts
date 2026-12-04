@@ -49,7 +49,12 @@ export async function readEditorCsvFileContent(
   allowPagedPreview = true
 ): Promise<FileContent> {
   // Why: a granted file opens whole, since older hosts cannot stat it for a paged preview.
-  if (allowPagedPreview && !args.terminalArtifactGrantId && /\.(csv|tsv)$/i.test(args.filePath)) {
+  if (
+    allowPagedPreview &&
+    !args.terminalArtifactGrantId &&
+    !args.lspExternalDefinitionToken &&
+    /\.(csv|tsv)$/i.test(args.filePath)
+  ) {
     const snapshot = await statRuntimeReadTarget(args)
     if (!snapshot.isDirectory && snapshot.size >= CSV_PAGED_PREVIEW_BYTES) {
       return { content: '', isBinary: false, csvPreview: { readArgs: args, snapshot } }

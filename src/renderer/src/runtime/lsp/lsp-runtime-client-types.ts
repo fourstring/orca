@@ -5,6 +5,8 @@ import type {
   LspEnsureSessionResult,
   LspNotifyParams,
   LspNotifyResult,
+  LspReadExternalDefinitionParams,
+  LspReadExternalDefinitionResult,
   LspRequestParams,
   LspRequestResult,
   LspRestartSessionParams,
@@ -77,6 +79,11 @@ export type LspRuntimeClient = {
     options?: LspRequestCallOptions
   ) => Promise<LspRestartSessionResult>
   statusList: (route: HostRoute, params?: LspStatusListParams) => Promise<LspStatusListResult>
+  readExternalDefinition: (
+    route: HostRoute,
+    params: LspReadExternalDefinitionParams,
+    options?: LspRequestCallOptions
+  ) => Promise<LspReadExternalDefinitionResult>
   trackOpenDocument: (route: HostRoute, entry: LspOpenDocumentRegistration) => void
   untrackOpenDocument: (route: HostRoute, documentUri: string) => void
   getTrackedOpenDocuments: (route: HostRoute) => readonly LspOpenDocumentRegistration[]

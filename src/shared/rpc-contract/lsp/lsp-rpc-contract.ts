@@ -228,6 +228,20 @@ export const LspStatusListParamsSchema = lazyZodSchema(() =>
 export type LspStatusListParams = z.infer<typeof LspStatusListParamsSchema>
 export type LspStatusListResult = { sessions: LspSessionStatusSnapshot[] }
 
+export const LspReadExternalDefinitionParamsSchema = lazyZodSchema(() =>
+  LspWorkspaceScopeSchema.extend({
+    filePath: z.string().min(1),
+    allowanceToken: z.string().min(1)
+  })
+)
+export type LspReadExternalDefinitionParams = z.infer<typeof LspReadExternalDefinitionParamsSchema>
+export type LspReadExternalDefinitionResult = {
+  filePath: string
+  content: string
+  isBinary: boolean
+  readOnly: true
+}
+
 export const LspEventsSubscribeParamsSchema = LspWorkspaceScopeSchema
 export type LspEventsSubscribeParams = z.infer<typeof LspEventsSubscribeParamsSchema>
 

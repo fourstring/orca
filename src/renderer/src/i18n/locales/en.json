@@ -18639,7 +18639,9 @@
           "f0fd4174b5": "Open file tab to use rich markdown editing",
           "a10d9b8337": "Open file",
           "2076ecfc9c": "Previous change",
-          "631dab0df3": "Next change"
+          "631dab0df3": "Next change",
+          "readOnlyExternalLibraryTooltip": "External library file opened read-only via language server",
+          "readOnlyBadge": "Read-only"
         },
         "EditorPanelActionsMenu": {
           "fileActions": "File actions"

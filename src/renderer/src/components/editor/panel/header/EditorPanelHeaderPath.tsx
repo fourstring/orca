@@ -1,6 +1,6 @@
 import { ImeInput } from '@/lib/text-input/ime/ime-text-field'
 import { useEffect, useRef, useState } from 'react'
-import { Eye, Pencil } from 'lucide-react'
+import { Eye, Lock, Pencil } from 'lucide-react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -119,6 +119,18 @@ export function EditorPanelHeaderPath({
           </button>
         )}
         {/* Unmount opacity-hidden toast while renaming or it reserves ~100px for an impossible message. */}
+        {!isRenaming && activeFile.readOnly === true && activeFile.lspExternalDefinitionToken && (
+          <span
+            className="inline-flex shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground"
+            title={t(
+              'auto.components.editor.EditorPanelHeader.readOnlyExternalLibraryTooltip',
+              'External library file opened read-only via language server'
+            )}
+          >
+            <Lock className="size-3" aria-hidden="true" />
+            {t('auto.components.editor.EditorPanelHeader.readOnlyBadge', 'Read-only')}
+          </span>
+        )}
         {!isRenaming && (
           <span
             className={`editor-header-copy-toast${copiedPathVisible ? ' is-visible' : ''}`}

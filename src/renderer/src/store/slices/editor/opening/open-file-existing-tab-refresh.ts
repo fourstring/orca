@@ -20,6 +20,8 @@ export function refreshExistingOpenFile(args: {
     : (existing.operationProvenance ?? operationProvenance)
   // Why: a re-click mints a fresh grant; the old one may have expired.
   const nextGrantId = file.terminalArtifactGrantId ?? existing.terminalArtifactGrantId
+  const nextLspExternalToken =
+    file.lspExternalDefinitionToken ?? existing.lspExternalDefinitionToken
   const fileContentReloadNonce = shouldRequestExistingFileContentReload(
     existing,
     file.mode,
@@ -46,6 +48,7 @@ export function refreshExistingOpenFile(args: {
     existing.runtimeEnvironmentId !== runtimeEnvironmentId ||
     existing.externalSshTargetId !== nextExternalSshTargetId ||
     existing.terminalArtifactGrantId !== nextGrantId ||
+    existing.lspExternalDefinitionToken !== nextLspExternalToken ||
     refreshExternalSshProvenance ||
     existing.operationProvenance !== nextOperationProvenance ||
     existing.fileContentReloadNonce !== fileContentReloadNonce ||
@@ -62,6 +65,7 @@ export function refreshExistingOpenFile(args: {
     runtimeEnvironmentId,
     externalSshTargetId: nextExternalSshTargetId,
     terminalArtifactGrantId: nextGrantId,
+    lspExternalDefinitionToken: nextLspExternalToken,
     operationProvenance: nextOperationProvenance,
     mode: file.mode,
     diffSource: file.diffSource,

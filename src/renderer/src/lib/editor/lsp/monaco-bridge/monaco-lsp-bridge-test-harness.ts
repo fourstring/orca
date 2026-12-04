@@ -278,15 +278,18 @@ export function createFakeLspClient(
     })),
     restartSession: vi.fn(async () => ({ restartedSessions: [] })),
     statusList: vi.fn(async () => ({ sessions })),
+    readExternalDefinition: vi.fn(async (_route, p) => ({
+      filePath: p.filePath,
+      content: '',
+      isBinary: false,
+      readOnly: true as const
+    })),
     trackOpenDocument: vi.fn(),
     untrackOpenDocument: vi.fn(),
     getTrackedOpenDocuments: vi.fn(() => []),
     ensureEventStream: vi.fn(async () => undefined),
     disconnectEventStream: vi.fn(),
-    subscribeEvents: (listener) => {
-      eventListeners.add(listener)
-      return () => void eventListeners.delete(listener)
-    },
+    subscribeEvents: (l) => (eventListeners.add(l), () => void eventListeners.delete(l)),
     onDiagnostics: (l) => subscribeTyped('diagnostics', l),
     onSessionStatus: (l) => subscribeTyped('sessionStatus', l),
     onProgress: (l) => subscribeTyped('progress', l),
@@ -294,10 +297,7 @@ export function createFakeLspClient(
     onRefresh: (l) => subscribeTyped('refresh', l),
     onLogMessage: (l) => subscribeTyped('logMessage', l),
     getSessionsForScope: () => sessions,
-    subscribeSessions: (listener) => {
-      sessionListeners.add(listener)
-      return () => void sessionListeners.delete(listener)
-    },
+    subscribeSessions: (l) => (sessionListeners.add(l), () => void sessionListeners.delete(l)),
     dispose: vi.fn()
   }
 

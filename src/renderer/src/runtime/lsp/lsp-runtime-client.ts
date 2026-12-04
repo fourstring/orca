@@ -3,6 +3,7 @@ import type {
   LspApplyWorkspaceEditResult,
   LspEnsureSessionResult,
   LspNotifyResult,
+  LspReadExternalDefinitionResult,
   LspRequestResult,
   LspRestartSessionResult,
   LspServerPushEvent,
@@ -211,6 +212,13 @@ export function createLspRuntimeClient(options: LspRuntimeClientOptions = {}): L
       sessionStore.upsertSessions(hostRouteKey(route), result.sessions)
       return result
     },
+    readExternalDefinition: (route, params, callOptions) =>
+      call<LspReadExternalDefinitionResult>(
+        route,
+        'lsp.readExternalDefinition',
+        params,
+        callOptions
+      ),
     trackOpenDocument: (route, entry) => openDocuments.trackOpen(route, entry),
     untrackOpenDocument: (route, documentUri) => {
       openDocuments.untrack(route, documentUri)

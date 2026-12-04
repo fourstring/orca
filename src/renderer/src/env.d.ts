@@ -80,6 +80,10 @@ declare module 'monaco-editor/esm/vs/editor/common/core/range.js' {
   export { Range } from 'monaco-editor'
 }
 
+declare module 'monaco-editor/esm/vs/editor/common/services/resolverService.js' {
+  export const ITextModelService: unknown
+}
+
 declare module 'monaco-editor/esm/vs/base/common/async.js' {
   export class Delayer<T = unknown> {
     constructor(defaultDelay: number)

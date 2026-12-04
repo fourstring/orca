@@ -220,6 +220,7 @@ export function useEditorPanelFileContentLoader({
           includeLocalLogMetadata: isLiveTailLogTab,
           access,
           terminalArtifactGrantId: readGrantId,
+          lspExternalDefinitionToken: restoredOpenFile?.lspExternalDefinitionToken,
           expectedEnvironmentPairingRevision: readGrantPairing,
           pageOversizedBinary: true,
           ...(options?.wakeWslDistro ? { wakeWslDistro: true } : {})
