@@ -195,8 +195,13 @@ export function prevalidateOpenBufferEditBatch(
     const authoritative = target.models.filter((item) => item.isVersionAuthoritative)
     const toCheck = authoritative.length > 0 ? authoritative : target.models
     for (const entry of toCheck) {
-      if (entry.model.getVersionId() !== expectedVersion) {
-        return `Workspace edit aborted: "${target.filePath}" changed since the edit was computed (expected v${expectedVersion}, current v${entry.model.getVersionId()}).`
+      if (entry.modelContext?.isModelContentSynced && !entry.modelContext.isModelContentSynced()) {
+        return `Workspace edit aborted: "${target.filePath}" has unsynced local edits.`
+      }
+      // Compare against the LSP-synced document version (not Monaco's internal versionId, which diverges after tab re-attach).
+      const currentVersion = entry.modelContext?.getSyncedVersion?.() ?? entry.model.getVersionId()
+      if (currentVersion !== expectedVersion) {
+        return `Workspace edit aborted: "${target.filePath}" changed since the edit was computed (expected v${expectedVersion}, current v${currentVersion}).`
       }
     }
   }

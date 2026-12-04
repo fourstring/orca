@@ -296,4 +296,47 @@ describe('OrcaWorkspaceBulkEditService Round 2 invariants', () => {
     expect(toasts.some((msg) => msg.includes('/repo/src/b.ts'))).toBe(true)
     registry.dispose()
   })
+
+  it('validates VersionedTextDocumentIdentifier against LSP synced version when Monaco versionId differs after tab re-attach', async () => {
+    const fake = createFakeLspClient()
+    const registry = new MonacoLspCapabilityRegistry({ monaco, client: fake.client })
+    const modelA = trackModel(
+      'fn main() { compute_total(); }\n',
+      'rust',
+      'file:///repo/src/main.rs'
+    )
+    expect(modelA.getVersionId()).toBe(1)
+    const ctxA = {
+      route: LOCAL_LSP_HOST_ROUTE,
+      worktree: '/repo',
+      filePath: '/repo/src/main.rs',
+      languageId: 'rust',
+      documentUri: 'file:///repo/src/main.rs',
+      getSyncedVersion: () => 2,
+      isModelContentSynced: () => true
+    }
+    registry.registerModelContext(modelA.uri.toString(), ctxA)
+    const toasts: string[] = []
+    const service = new OrcaWorkspaceBulkEditService({
+      registry,
+      onConflictToast: (msg) => toasts.push(msg)
+    })
+
+    const applied = await service.applyWorkspaceEdit({
+      context: ctxA,
+      model: modelA,
+      edit: {
+        documentChanges: [
+          {
+            textDocument: { uri: 'file:///repo/src/main.rs', version: 2 },
+            edits: [{ range: r(0, 12, 0, 25), newText: 'calculate_sum' }]
+          }
+        ]
+      }
+    })
+    expect(applied).toBe(true)
+    expect(toasts).toEqual([])
+    expect(modelA.getValue()).toBe('fn main() { calculate_sum(); }\n')
+    registry.dispose()
+  })
 })

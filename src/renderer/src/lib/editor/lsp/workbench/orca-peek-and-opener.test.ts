@@ -335,6 +335,84 @@ describe('OrcaCodeEditorOpener & external allowance gating', () => {
     })
   })
 
+  it('reuses existing Windows forward-slash open tab paths and matches workspaceRoot separators on navigation', () => {
+    const winRoot = 'C:/Users/dev/repo'
+    const winMain = 'C:/Users/dev/repo/src/main.rs'
+    const winHelper = 'C:/Users/dev/repo/src/helper.rs'
+    const openFile = vi.fn((file: { filePath: string }) => file.filePath)
+    const setPendingEditorReveal = vi.fn()
+    const state = stubAs<AppState>({
+      activeWorktreeId: 'wt-win',
+      openFiles: [
+        {
+          id: winMain,
+          filePath: winMain,
+          relativePath: 'src/main.rs',
+          worktreeId: 'wt-win',
+          language: 'rust',
+          mode: 'edit',
+          isDirty: false
+        }
+      ],
+      worktreesByRepo: {
+        'repo-win': [{ id: 'wt-win', path: winRoot }]
+      },
+      openFile,
+      setPendingEditorReveal
+    })
+    const helperContext: LspModelContext = {
+      route: LOCAL_LSP_HOST_ROUTE,
+      worktree: winRoot,
+      filePath: winHelper,
+      languageId: 'rust',
+      documentUri: 'file:///c:/Users/dev/repo/src/helper.rs'
+    }
+    const source = createSourceEditor('file:///c:/Users/dev/repo/src/helper.rs')
+    const opener = createOrcaCodeEditorOpener({
+      getState: () => state,
+      resolveModelContext: () => helperContext,
+      getAllowanceCache: () => new LspExternalDefinitionAllowanceCache()
+    })
+
+    expect(
+      opener.openCodeEditor(
+        source.editor,
+        makeFakeMonacoUri('file:///c%3A/Users/dev/repo/src/main.rs'),
+        {
+          lineNumber: 4,
+          column: 10
+        }
+      )
+    ).toBe(true)
+    expect(openFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: winMain,
+        relativePath: 'src/main.rs',
+        worktreeId: 'wt-win'
+      }),
+      expect.objectContaining({ focusEditor: true })
+    )
+
+    expect(
+      opener.openCodeEditor(
+        source.editor,
+        makeFakeMonacoUri('file:///c%3A/Users/dev/repo/src/other.rs'),
+        {
+          lineNumber: 1,
+          column: 1
+        }
+      )
+    ).toBe(true)
+    expect(openFile).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        filePath: 'C:/Users/dev/repo/src/other.rs',
+        relativePath: 'src/other.rs',
+        worktreeId: 'wt-win'
+      }),
+      expect.objectContaining({ focusEditor: true })
+    )
+  })
+
   it('denies outside-workspace targets without a valid allowance and opens read-only when allowed', () => {
     let now = 1_000
     const allowanceCache = new LspExternalDefinitionAllowanceCache(() => now)

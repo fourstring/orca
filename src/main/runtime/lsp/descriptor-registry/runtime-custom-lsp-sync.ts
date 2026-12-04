@@ -1,6 +1,5 @@
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { shouldPreTrustAgentWorkspace } from '../../../../shared/agent-launch/permissions/agent-workspace-trust-decision'
 import {
   getRepoExecutionHostId,
   LOCAL_EXECUTION_HOST_ID
@@ -123,20 +122,6 @@ export function installRuntimeCustomLspSync(
   let lastGlobalSnapshot: string | null = null
   let syncQueue: Promise<void> = Promise.resolve()
 
-  const attachTrustEvaluator = (supervisor: LspSessionSupervisor): void => {
-    supervisor.setWorkspaceTrustEvaluator(({ projectRoot }) => {
-      const settings = store.getSettings?.()
-      const repos = store.getRepos?.() ?? []
-      const repo = findRepoForProjectRoot(repos, projectRoot, rootToRepoId)
-      return {
-        trusted: shouldPreTrustAgentWorkspace(
-          settings?.agentWorkspaceTrustEnabled,
-          repo?.agentWorkspaceTrust
-        )
-      }
-    })
-  }
-
   const syncGlobalDescriptors = (supervisorOverride?: LspSessionSupervisor): void => {
     const configs = normalizeCustomLspServers(store.getSettings?.().customLspServers)
     const snapshot = JSON.stringify(configs)
@@ -233,7 +218,6 @@ export function installRuntimeCustomLspSync(
   }
 
   setRuntimeLspSupervisorInitializer(runtime, (supervisor) => {
-    attachTrustEvaluator(supervisor)
     syncGlobalDescriptors(supervisor)
   })
 

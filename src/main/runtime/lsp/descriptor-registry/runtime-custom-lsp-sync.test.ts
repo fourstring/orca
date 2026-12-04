@@ -105,6 +105,22 @@ describe('runtime custom LSP descriptor synchronization & trust', () => {
     const settingsListeners = new Set<
       (updates: Partial<GlobalSettings>, nextSettings: GlobalSettings) => void
     >()
+    const store = {
+      getSettings: () => settings,
+      getRepos: () => repos,
+      getFolderWorkspaces: () => [],
+      onSettingsChanged: (
+        listener: (updates: Partial<GlobalSettings>, nextSettings: GlobalSettings) => void
+      ) => {
+        settingsListeners.add(listener)
+        return () => settingsListeners.delete(listener)
+      }
+    }
+    runtime = {
+      resolveRuntimeFileTarget: () => Promise.reject(new Error('unused')),
+      getRuntimeId: () => 'test-runtime',
+      requireStore: () => store
+    }
     const harness = createInMemoryLspHarness()
     const supervisor = new LspSessionSupervisor({
       spawner: harness.spawner,
@@ -112,19 +128,7 @@ describe('runtime custom LSP descriptor synchronization & trust', () => {
     })
     setRuntimeLspSupervisor(runtime, supervisor)
 
-    const stop = installRuntimeCustomLspSync(
-      runtime,
-      {
-        getSettings: () => settings,
-        getRepos: () => repos,
-        getFolderWorkspaces: () => [],
-        onSettingsChanged: (listener) => {
-          settingsListeners.add(listener)
-          return () => settingsListeners.delete(listener)
-        }
-      },
-      { fileFs }
-    )
+    const stop = installRuntimeCustomLspSync(runtime, store, { fileFs })
 
     await syncWorkspaceCustomLspForRoot(runtime)
 

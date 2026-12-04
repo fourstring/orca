@@ -54,6 +54,8 @@ async function resolveLspWorkspaceScope(
     const target = await runtime.resolveRuntimeFileTarget(scope.worktree)
     requireLocalRuntimeFileRoute(target)
     if (target.worktree.repoId) {
+      // Ensure the supervisor and trust policy exist before recording so the first RPC never drops worktree ownership.
+      getRuntimeLspSupervisor(runtime)
       peekRuntimeLspWorkspaceTrustPolicy(runtime)?.recordKnownWorktree({
         executionHostId: target.executionHostId,
         repoId: target.worktree.repoId,

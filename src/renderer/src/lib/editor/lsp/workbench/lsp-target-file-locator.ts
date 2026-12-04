@@ -9,6 +9,7 @@ import type { LspExternalDefinitionAllowance } from '../../../../../../shared/rp
 import type { HostRoute } from '../../../../runtime/rpc/targets/runtime-client-target'
 import { LOCAL_LSP_HOST_ROUTE } from '../../../../runtime/lsp/lsp-runtime-client'
 import type { AppState } from '../../../../store/types'
+import { joinPath } from '../../../path'
 import { resolveWorkspaceDirectory } from '../../../workspace/paths/workspace-directory'
 import type {
   LspExternalDefinitionAllowanceCache,
@@ -178,6 +179,23 @@ function resolveWorkspaceScopeFromState(params: {
   return { worktreeId, workspaceRoot, runtimeEnvironmentId, route, executionHostId }
 }
 
+function findMatchingOpenEditTab(params: {
+  state: AppState
+  worktreeId: string
+  runtimeEnvironmentId: string | null
+  filePath: string
+}): { filePath: string; relativePath: string } | null {
+  const targetNorm = normalizeLspUriForMatch(params.filePath)
+  const existing = params.state.openFiles?.find(
+    (entry) =>
+      entry.mode === 'edit' &&
+      entry.worktreeId === params.worktreeId &&
+      (entry.runtimeEnvironmentId ?? null) === params.runtimeEnvironmentId &&
+      normalizeLspUriForMatch(entry.filePath) === targetNorm
+  )
+  return existing ? { filePath: existing.filePath, relativePath: existing.relativePath } : null
+}
+
 export function resolveLspNavigationTarget(params: {
   resource: Monaco.Uri
   sourceModel: Pick<Monaco.editor.ITextModel, 'uri'> | null
@@ -199,13 +217,20 @@ export function resolveLspNavigationTarget(params: {
     return { kind: 'denied', filePath, reason: 'no-workspace' }
   }
 
+  const existingTab = findMatchingOpenEditTab({
+    state,
+    worktreeId: scope.worktreeId,
+    runtimeEnvironmentId: scope.runtimeEnvironmentId,
+    filePath
+  })
+
   if (scope.workspaceRoot) {
     const relativePath = relativePathInsideRoot(scope.workspaceRoot, filePath)
     if (relativePath !== null && relativePath.length > 0) {
       return {
         kind: 'in-workspace',
-        filePath,
-        relativePath,
+        filePath: existingTab?.filePath ?? joinPath(scope.workspaceRoot, relativePath),
+        relativePath: existingTab?.relativePath ?? relativePath,
         worktreeId: scope.worktreeId,
         workspaceRoot: scope.workspaceRoot,
         runtimeEnvironmentId: scope.runtimeEnvironmentId,
@@ -221,7 +246,7 @@ export function resolveLspNavigationTarget(params: {
   }
   return {
     kind: 'external-definition',
-    filePath,
+    filePath: existingTab?.filePath ?? filePath,
     worktreeId: scope.worktreeId,
     runtimeEnvironmentId: scope.runtimeEnvironmentId,
     route: scope.route,
