@@ -44,6 +44,7 @@ import {
   type RuntimeHostDisplayLabelOverrides
 } from './runtime-client-settings-shape'
 import { normalizeNewTabMenuLayout } from '../../../../shared/new-tab-menu/new-tab-menu-layout'
+import { normalizeCustomLspServers } from '../../../../shared/lsp/server-descriptors/custom-lsp-servers'
 import { hostNativeChatDefaults } from '../../../../shared/native-chat/settings/native-chat-providers'
 import { projectSourceControlLaunchRecipes } from './runtime-client-source-control-ai-projection'
 import { projectHostOwnedSettings } from '../../../../shared/settings/host-owned-settings'
@@ -127,6 +128,7 @@ export class RuntimeClientSettingsController {
       floatingTerminalNewTabMenuLayout: normalizeNewTabMenuLayout(
         settings.floatingTerminalNewTabMenuLayout
       ),
+      customLspServers: normalizeCustomLspServers(settings.customLspServers),
       ...(this.sharingServices?.artifacts() === false
         ? {}
         : {

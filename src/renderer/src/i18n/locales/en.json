@@ -2658,6 +2658,34 @@
         "message": "Delete Orca account {{email}}?",
         "detail": "This permanently deletes your Orca cloud account and signs you out on every device. You can’t undo this."
       }
+    },
+    "customLspServers": {
+      "title": "Custom language servers",
+      "description": "Configure custom stdio LSP servers such as gopls, zls, or lua-language-server.",
+      "keywordLsp": "lsp",
+      "keywordLanguageServer": "language server",
+      "keywordGopls": "gopls",
+      "keywordZls": "zls",
+      "keywordLua": "lua",
+      "errorIdRequired": "Enter a server ID.",
+      "errorDuplicateId": "A server with this ID already exists.",
+      "errorLanguageRequired": "Enter at least one language ID.",
+      "errorCommandRequired": "Enter a server command.",
+      "errorInvalid": "Invalid language server configuration.",
+      "addButton": "Add server",
+      "empty": "No custom language servers configured.",
+      "toggleAria": "Toggle {{server}}",
+      "removeAria": "Remove {{server}}",
+      "serverIdLabel": "Server ID",
+      "serverIdPlaceholder": "gopls",
+      "languagesLabel": "Languages",
+      "languagesPlaceholder": "go, gomod",
+      "commandLabel": "Command",
+      "commandPlaceholder": "gopls",
+      "argsLabel": "Arguments (optional)",
+      "argsPlaceholder": "serve",
+      "cancelButton": "Cancel",
+      "submitButton": "Add server"
     }
   },
   "menu": {
