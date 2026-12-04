@@ -835,6 +835,37 @@
         "refreshFile": "refresh file",
         "revertFile": "revert file"
       }
+    },
+    "lspStatus": {
+      "restartFailed": "Failed to restart language server",
+      "restrictedSuffix": "· Restricted",
+      "popoverTitlePlural": "Language Servers",
+      "popoverTitle": "Language Server",
+      "activeCount": "{{count}} active",
+      "restartServerAria": "Restart {{server}}",
+      "restartingShort": "Restarting…",
+      "restartShort": "Restart",
+      "restarting": "Restarting…",
+      "restartAllServers": "Restart All Language Servers",
+      "restartServer": "Restart Language Server",
+      "state": {
+        "starting": "Starting",
+        "indexing": "Indexing",
+        "ready": "Ready",
+        "degraded": "Degraded",
+        "error": "Error"
+      },
+      "trust": {
+        "trusted": "Trusted",
+        "restricted": "Restricted static mode",
+        "restrictedHint": "Restricted static mode — workspace is untrusted"
+      },
+      "triggerStarting": "Starting {{servers}}…",
+      "triggerIndexing": "Indexing {{servers}}…",
+      "triggerDegraded": "{{servers}} · Degraded",
+      "triggerError": "{{servers}} · Error",
+      "tooltipHeading": "{{servers}} · {{state}}",
+      "ariaLabel": "Language server: {{servers}}, {{state}}"
     }
   },
   "githubChecks": {
@@ -15305,7 +15336,8 @@
           "accessFailed": "Couldn’t read its access",
           "retry": "Retry",
           "noAccessReach": "Nothing outside its own files",
-          "customEditor": "Editor"
+          "customEditor": "Editor",
+          "lspServer": "Language server"
         },
         "PluginManagerRows": {
           "requiredByTeam": "Required by your team",
@@ -15386,7 +15418,8 @@
           "becomesDefaultEditor": "Becomes the default editor for {{value0}}",
           "needApproval": "Need your approval",
           "readyToUpdate": "Ready to update",
-          "movedRepository": "Comes from a different repository"
+          "movedRepository": "Comes from a different repository",
+          "newLspServers": "Language servers"
         },
         "PluginAuthor": {
           "publisher": "Publisher",
