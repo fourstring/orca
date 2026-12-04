@@ -30,7 +30,7 @@ export function isIgnoredLspWatchedPath(filePath: string): boolean {
   const segments = filePath.replace(/\\/g, '/').split('/')
   for (let index = 0; index < segments.length; index += 1) {
     const segment = segments[index]
-    if (segment.startsWith('.__orca_lsp_rev_')) {
+    if (segment.startsWith('.__orca_lsp_rev_') || segment.startsWith('.orca-lsp-tx-')) {
       return true
     }
     if (segment === '.git') {

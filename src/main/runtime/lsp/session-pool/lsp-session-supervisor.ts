@@ -106,6 +106,9 @@ export class LspSessionSupervisor {
   setApplyWorkspaceEditHandler(handler: LspApplyWorkspaceEditHandler | null): void {
     this.applyWorkspaceEditHandler = handler
   }
+  getApplyWorkspaceEditHandler(): LspApplyWorkspaceEditHandler | null {
+    return this.applyWorkspaceEditHandler
+  }
   setDiagnosticBackpressureTransform(transform: LspDiagnosticBackpressureTransform | null): void {
     this.diagnosticBackpressureTransform = transform
   }
@@ -218,13 +221,14 @@ export class LspSessionSupervisor {
   }
 
   async applyWorkspaceEdit(
-    params: LspApplyWorkspaceEditParams & { executionHostId?: string }
+    params: LspApplyWorkspaceEditParams & { executionHostId?: string; workspaceBoundary?: string }
   ): Promise<LspApplyWorkspaceEditResult> {
     if (!this.applyWorkspaceEditHandler) {
       throw new Error('LSP workspace edit applier is not configured on this runtime')
     }
     return this.applyWorkspaceEditHandler({
       ...params,
+      workspaceBoundary: params.workspaceBoundary ?? params.worktree ?? params.folderPath,
       executionHostId: normalizeLspExecutionHostKey(params.executionHostId)
     })
   }

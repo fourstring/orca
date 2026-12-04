@@ -6,6 +6,7 @@ import {
   LspSessionSupervisor,
   type LspSessionSupervisorOptions
 } from './session-pool/lsp-session-supervisor'
+import { AtomicWorkspaceEditApplier } from './workspace-edits/atomic-workspace-edit-applier'
 
 export type RuntimeLspSupervisorOwner = Pick<OrcaRuntimeService, 'resolveRuntimeFileTarget'> & {
   getRuntimeId?: () => string
@@ -15,6 +16,13 @@ const supervisorsByRuntime = new WeakMap<RuntimeLspSupervisorOwner, LspSessionSu
 const watchedFilesBridgesByRuntime = new WeakMap<RuntimeLspSupervisorOwner, LspWatchedFilesBridge>()
 const disposedRuntimes = new WeakSet<RuntimeLspSupervisorOwner>()
 const disposingPromises = new WeakMap<RuntimeLspSupervisorOwner, Promise<void>>()
+const defaultWorkspaceEditApplier = new AtomicWorkspaceEditApplier()
+
+function ensureWorkspaceEditApplierInstalled(supervisor: LspSessionSupervisor): void {
+  if (!supervisor.getApplyWorkspaceEditHandler()) {
+    supervisor.setApplyWorkspaceEditHandler(defaultWorkspaceEditApplier.asHandler())
+  }
+}
 
 export function peekRuntimeLspSupervisor(
   runtime: RuntimeLspSupervisorOwner
@@ -52,6 +60,7 @@ export function setRuntimeLspSupervisor(
   if (disposedRuntimes.has(runtime)) {
     throw new Error('LSP runtime supervisor is disposed for this runtime')
   }
+  ensureWorkspaceEditApplierInstalled(supervisor)
   supervisorsByRuntime.set(runtime, supervisor)
   attachWatchedFilesBridge(runtime, supervisor)
   return supervisor
@@ -69,6 +78,7 @@ export function getRuntimeLspSupervisor(
     return existing
   }
   const created = new LspSessionSupervisor(options)
+  ensureWorkspaceEditApplierInstalled(created)
   supervisorsByRuntime.set(runtime, created)
   attachWatchedFilesBridge(runtime, created)
   if (hasAppEnvironment()) {

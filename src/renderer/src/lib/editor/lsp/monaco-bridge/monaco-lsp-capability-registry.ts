@@ -26,6 +26,8 @@ import {
   syncLanguageCapabilityProviders,
   type ProviderRegistrationSlot
 } from './lsp-provider-registration-sync'
+import { installMonacoCustomBulkEditInterceptor } from '../workbench/monaco-custom-bulk-edit-interceptor'
+import { createOrcaWorkspaceBulkEditApplier } from '../workbench/orca-workspace-bulk-edit-service'
 
 export type MonacoLspBridgeApi = Pick<
   typeof Monaco,
@@ -39,34 +41,18 @@ export type MonacoLspCapabilityRegistryOptions = {
   workspaceEditApplier?: LspWorkspaceEditApplier | null
 }
 
-type VoidRefreshEmitter = {
-  event: Monaco.IEvent<void>
-  fire: () => void
-  clear: () => void
-}
+type VoidRefreshEmitter = { event: Monaco.IEvent<void>; fire: () => void; clear: () => void }
 
 function createVoidRefreshEmitter(): VoidRefreshEmitter {
   const listeners = new Set<() => void>()
   return {
     event: (listener) => {
-      const fn = (): void => {
-        listener()
-      }
+      const fn = (): void => void listener()
       listeners.add(fn)
-      return {
-        dispose: () => {
-          listeners.delete(fn)
-        }
-      }
+      return { dispose: () => void listeners.delete(fn) }
     },
-    fire: () => {
-      for (const listener of Array.from(listeners)) {
-        listener()
-      }
-    },
-    clear: () => {
-      listeners.clear()
-    }
+    fire: () => Array.from(listeners).forEach((fn) => fn()),
+    clear: () => listeners.clear()
   }
 }
 
@@ -74,6 +60,7 @@ let defaultMonacoApi: MonacoLspBridgeApi | null = null
 
 export function setDefaultMonacoLspBridgeApi(monacoApi: MonacoLspBridgeApi): void {
   defaultMonacoApi = monacoApi
+  installMonacoCustomBulkEditInterceptor(monacoApi)
 }
 
 export class MonacoLspCapabilityRegistry {
@@ -100,25 +87,20 @@ export class MonacoLspCapabilityRegistry {
       )
     }
     this.monaco = resolvedMonaco
+    installMonacoCustomBulkEditInterceptor(this.monaco)
     this.client = options.client ?? getLspRuntimeClient()
     this.allowanceCache = options.allowanceCache ?? getLspExternalDefinitionAllowanceCache()
-    this.workspaceEditApplier = options.workspaceEditApplier ?? null
+    this.workspaceEditApplier =
+      options.workspaceEditApplier !== undefined
+        ? options.workspaceEditApplier
+        : createOrcaWorkspaceBulkEditApplier({ registry: this })
     this.onCodeLensRefresh = this.codeLensRefresh.event
-
-    const resolveOpenModelUri = (documentUri: string, context: LspModelContext): Monaco.Uri =>
-      defaultResolveOpenModelUri(
-        this.monaco,
-        (uri, route) =>
-          this.modelContexts.findEntriesByDocumentUri(uri, route)[0]?.modelUri ?? null,
-        documentUri,
-        context
-      )
 
     this.diagnosticsSync = new LspDiagnosticsMarkerSync({
       monaco: this.monaco,
       client: this.client,
       modelContexts: this.modelContexts,
-      resolveOpenModelUri
+      resolveOpenModelUri: this.resolveOpenModelUri
     })
 
     this.unsubscribers.push(
@@ -251,20 +233,24 @@ export class MonacoLspCapabilityRegistry {
     this.modelContexts.clear()
   }
 
+  private readonly resolveOpenModelUri = (
+    documentUri: string,
+    context: LspModelContext
+  ): Monaco.Uri =>
+    defaultResolveOpenModelUri(
+      this.monaco,
+      (uri, route) => this.modelContexts.findEntriesByDocumentUri(uri, route)[0]?.modelUri ?? null,
+      documentUri,
+      context
+    )
+
   private createAdapterDeps(): LspAdapterRuntimeDeps {
     return {
       monaco: this.monaco,
       client: this.client,
       allowanceCache: this.allowanceCache,
       resolveModelContext: (model) => this.resolveModelLspContext(model),
-      resolveOpenModelUri: (documentUri, context) =>
-        defaultResolveOpenModelUri(
-          this.monaco,
-          (uri, route) =>
-            this.modelContexts.findEntriesByDocumentUri(uri, route)[0]?.modelUri ?? null,
-          documentUri,
-          context
-        ),
+      resolveOpenModelUri: this.resolveOpenModelUri,
       getWorkspaceEditApplier: () => this.workspaceEditApplier
     }
   }
@@ -275,17 +261,11 @@ export class MonacoLspCapabilityRegistry {
     }
     if (event.target === 'semanticTokens') {
       this.semanticTokensRefresh.fire()
-      return
-    }
-    if (event.target === 'inlayHint') {
+    } else if (event.target === 'inlayHint') {
       this.inlayHintRefresh.fire()
-      return
-    }
-    if (event.target === 'codeLens') {
+    } else if (event.target === 'codeLens') {
       this.codeLensRefresh.fire()
-      return
-    }
-    if (event.target === 'diagnostic') {
+    } else if (event.target === 'diagnostic') {
       for (const { modelUri } of this.modelContexts.getAllEntries()) {
         const model = this.monaco.editor.getModel(this.monaco.Uri.parse(modelUri))
         if (model && !model.isDisposed()) {

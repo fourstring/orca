@@ -80,9 +80,7 @@ export class LspSessionPool {
       throw createAbortError(options.signal.reason)
     }
     if (this.disposed) {
-      if (options.createIfMissing) {
-        throw new Error('LSP session pool is disposed')
-      }
+      this.assertNotDisposedWhen(options.createIfMissing)
       return []
     }
     const hostId = normalizeLspExecutionHostKey(params.executionHostId)
@@ -95,9 +93,7 @@ export class LspSessionPool {
       signal: options.signal
     })
     if (this.disposed) {
-      if (options.createIfMissing) {
-        throw new Error('LSP session pool is disposed')
-      }
+      this.assertNotDisposedWhen(options.createIfMissing)
       return []
     }
 
@@ -113,22 +109,14 @@ export class LspSessionPool {
     }
 
     const attempts = await Promise.allSettled(
-      descriptors.map((descriptor) =>
-        this.resolveSingleDescriptorSession(
-          params.filePath,
-          workspaceRoot,
-          hostId,
-          descriptor,
-          options
-        )
+      descriptors.map((d) =>
+        this.resolveSingleDescriptorSession(params.filePath, workspaceRoot, hostId, d, options)
       )
     )
     if (options.signal?.aborted) {
       throw createAbortError(options.signal.reason)
     }
-    if (options.createIfMissing) {
-      this.assertNotDisposed()
-    }
+    this.assertNotDisposedWhen(options.createIfMissing)
     return collectResolvedDescriptorSessions(descriptors, attempts)
   }
 
@@ -140,9 +128,9 @@ export class LspSessionPool {
     this.inflightCreations.clear()
     await Promise.allSettled([
       ...active.map((session) => session.stop()),
-      ...inflight.map((creation) =>
-        creation.then(
-          (session) => session.stop(),
+      ...inflight.map((c) =>
+        c.then(
+          (s) => s.stop(),
           () => undefined
         )
       )
@@ -182,15 +170,16 @@ export class LspSessionPool {
     if (!options.createIfMissing) {
       return null
     }
+    const boundary = workspaceRoot ? normalizeHostFilesystemPath(workspaceRoot) : normalizedRoot
     try {
       return await awaitWithAbort(
-        this.createPooledSession(sessionKey, hostId, normalizedRoot, descriptor),
+        this.createPooledSession(sessionKey, hostId, normalizedRoot, boundary, descriptor),
         options.signal
       )
     } catch (error) {
-      const failedSession = this.sessions.get(sessionKey)
-      if (options.waitForExistingReady === false && failedSession && !this.disposed) {
-        return failedSession
+      const failed = this.sessions.get(sessionKey)
+      if (options.waitForExistingReady === false && failed && !this.disposed) {
+        return failed
       }
       throw error
     }
@@ -198,15 +187,22 @@ export class LspSessionPool {
 
   private createPooledSession(
     sessionKey: string,
-    executionHostId: string,
+    hostId: string,
     projectRoot: string,
+    boundary: string,
     descriptor: LspServerDescriptor
   ): Promise<LspManagedSession> {
     const inflight = this.inflightCreations.get(sessionKey)
     if (inflight) {
       return inflight
     }
-    const creation = this.buildAndStartSession(sessionKey, executionHostId, projectRoot, descriptor)
+    const creation = this.buildAndStartSession(
+      sessionKey,
+      hostId,
+      projectRoot,
+      boundary,
+      descriptor
+    )
     this.inflightCreations.set(sessionKey, creation)
     const clear = (): void => {
       if (this.inflightCreations.get(sessionKey) === creation) {
@@ -217,16 +213,20 @@ export class LspSessionPool {
     return creation
   }
 
-  private assertNotDisposed(): void {
-    if (this.disposed) {
+  private assertNotDisposedWhen(condition: boolean): void {
+    if (condition && this.disposed) {
       throw new Error('LSP session pool is disposed')
     }
+  }
+  private assertNotDisposed(): void {
+    this.assertNotDisposedWhen(true)
   }
 
   private async buildAndStartSession(
     sessionKey: string,
     executionHostId: string,
     projectRoot: string,
+    workspaceBoundary: string,
     descriptor: LspServerDescriptor
   ): Promise<LspManagedSession> {
     this.assertNotDisposed()
@@ -258,9 +258,11 @@ export class LspSessionPool {
       sessionKey,
       executionHostId,
       projectRoot,
+      workspaceBoundary,
       descriptor: effectiveDescriptor,
       trust,
       settings: this.settings,
+      allSessions: () => this.sessions.values(),
       onIdleExpired: (idleSession) => {
         if (this.sessions.get(sessionKey) === idleSession) {
           this.sessions.delete(sessionKey)

@@ -59,6 +59,16 @@ export class LspSessionDocumentTracker {
     return Boolean(this.documents.get(documentUri)?.isShadowDocument)
   }
 
+  getOpenDocuments(): TrackedOpenDocument[] {
+    const result: TrackedOpenDocument[] = []
+    for (const doc of this.documents.values()) {
+      if (!doc.isShadowDocument) {
+        result.push(doc)
+      }
+    }
+    return result
+  }
+
   recordOpen(params: LspSyncDocumentParams): {
     doc: TrackedOpenDocument
     seq: number

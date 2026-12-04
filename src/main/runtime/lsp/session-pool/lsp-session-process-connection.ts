@@ -24,6 +24,7 @@ export type LspSessionConnectionParams = {
   registeredCapabilitiesById: Map<string, DynamicCapabilityRegistration>
   isCancelled: () => boolean
   isDocumentShadow: (documentUri: string) => boolean
+  getOpenDocuments?: () => readonly { documentUri: string; filePath: string }[]
   onCapabilitiesUpdated: (
     dynamicCapabilities: Record<string, unknown>,
     watchedGlobs: string[],
@@ -118,12 +119,14 @@ export async function launchAndInitializeLspConnection(
     serverId: config.descriptor.id,
     executionHostId: config.executionHostId,
     projectRoot: config.projectRoot,
+    workspaceBoundary: config.workspaceBoundary ?? config.projectRoot,
     projectRootUri: params.projectRootUri,
     descriptor: config.descriptor,
     trustedWorkspace: config.trustedWorkspace,
     activeProgressTokens: params.activeProgressTokens,
     registeredCapabilitiesById: params.registeredCapabilitiesById,
     isDocumentShadow: params.isDocumentShadow,
+    getOpenDocuments: config.getOpenDocuments ?? params.getOpenDocuments,
     getConfigurationProvider: config.getConfigurationProvider,
     getApplyWorkspaceEditHandler: config.getApplyWorkspaceEditHandler,
     getDiagnosticBackpressureTransform: config.getDiagnosticBackpressureTransform,

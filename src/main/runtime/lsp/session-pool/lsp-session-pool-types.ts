@@ -113,6 +113,7 @@ export type LspManagedSessionConfig = {
   sessionKey: string
   executionHostId: string
   projectRoot: string
+  workspaceBoundary?: string
   descriptor: LspServerDescriptor
   trustedWorkspace: boolean
   disallowedArgs?: readonly string[]
@@ -135,6 +136,7 @@ export type LspManagedSessionConfig = {
   getConfigurationProvider: () => LspWorkspaceConfigurationProvider | null
   getApplyWorkspaceEditHandler: () => LspApplyWorkspaceEditHandler | null
   getDiagnosticBackpressureTransform: () => LspDiagnosticBackpressureTransform | null
+  getOpenDocuments?: () => readonly { documentUri: string; filePath: string }[]
 }
 
 export type LspEventSubscriber = {

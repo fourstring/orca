@@ -79,6 +79,9 @@ export class LspManagedSession {
   get currentWatchedSpecs() {
     return this.caps.watchedSpecs
   }
+  getOpenDocuments(): readonly { documentUri: string; filePath: string }[] {
+    return this.documents.getOpenDocuments()
+  }
 
   snapshot(): LspSessionStatusSnapshot {
     return buildLspSessionStatusSnapshot({
@@ -111,7 +114,6 @@ export class LspManagedSession {
     }
     return awaitWithAbort(this.readyPromise, signal)
   }
-
   syncDocument(sync: LspSyncDocumentParams, signal?: AbortSignal): Promise<void> {
     this.lastActivityAt = this.config.now()
     return this.documents.syncAndDispatch({
@@ -154,17 +156,18 @@ export class LspManagedSession {
     sendTranslatedChannelNotification(this.channel, this.proc, method, lspParams)
   }
 
-  async restartManual(signal?: AbortSignal): Promise<LspSessionStatusSnapshot> {
+  private assertNotDisposed(): void {
     if (this.disposed) {
       throw new Error(`LSP session "${this.sessionKey}" is disposed`)
     }
+  }
+  async restartManual(signal?: AbortSignal): Promise<LspSessionStatusSnapshot> {
+    this.assertNotDisposed()
     this.timers.clearAll(new Error('LSP session restarting'))
     this.crashes.reset()
     this.errorMessage = null
     await this.shutdownCurrentProcess()
-    if (this.disposed) {
-      throw new Error(`LSP session "${this.sessionKey}" is disposed`)
-    }
+    this.assertNotDisposed()
     this.stopping = false
     this.state = 'starting'
     this.readyPromise = null
@@ -181,7 +184,6 @@ export class LspManagedSession {
     await this.shutdownCurrentProcess()
     this.setState('stopped', null)
   }
-
   private async startProcessCycle(): Promise<void> {
     const gen = ++this.generation
     this.stopping = false
@@ -199,6 +201,7 @@ export class LspManagedSession {
         registeredCapabilitiesById: this.caps.registeredCapabilitiesById,
         isCancelled: () => gen !== this.generation || this.disposed || this.stopping,
         isDocumentShadow: (uri) => this.documents.isShadow(uri),
+        getOpenDocuments: this.config.getOpenDocuments ?? (() => this.documents.getOpenDocuments()),
         onCapabilitiesUpdated: (dyn, globs, specs) => {
           this.caps.applyDynamicUpdate(dyn, globs, specs, this.config)
           this.emitStatus()
@@ -249,7 +252,6 @@ export class LspManagedSession {
       this.emitStatus()
     }
   }
-
   private onConnectionExited(
     gen: number,
     exit: { code: number | null; signal: NodeJS.Signals | null; stderrTail: string }
@@ -280,7 +282,6 @@ export class LspManagedSession {
       killFallbackMs: this.config.killFallbackMs
     })
   }
-
   private armIdleTimer(): void {
     this.timers.armIdle(this.config.idleShutdownMs, () => {
       if (!this.disposed && !this.stopping && this.documents.totalCount === 0) {
@@ -288,7 +289,6 @@ export class LspManagedSession {
       }
     })
   }
-
   private setState(next: LspSessionLifecycleState, errorMessage: string | null): void {
     this.state = next
     this.errorMessage = errorMessage

@@ -40,7 +40,10 @@ export type LspWorkspaceConfigurationProvider = (params: {
 }) => Promise<unknown[]> | unknown[]
 
 export type LspApplyWorkspaceEditHandler = (
-  params: LspApplyWorkspaceEditParams & { executionHostId: string }
+  params: LspApplyWorkspaceEditParams & {
+    executionHostId: string
+    workspaceBoundary?: string
+  }
 ) => Promise<LspApplyWorkspaceEditResult>
 
 export type LspDiagnosticBackpressureTransform = (

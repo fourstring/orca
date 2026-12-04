@@ -56,17 +56,11 @@ export function createFakeCancellationToken() {
     },
     onCancellationRequested: (listener) => {
       const fn = (): void => void listener(undefined)
-      listeners.add(fn)
-      return { dispose: () => void listeners.delete(fn) }
+      return (listeners.add(fn), { dispose: () => void listeners.delete(fn) })
     }
   }
-  return {
-    token,
-    cancel: () => {
-      cancelled = true
-      Array.from(listeners).forEach((fn) => fn())
-    }
-  }
+  const cancel = (): void => ((cancelled = true), Array.from(listeners).forEach((fn) => fn()))
+  return { token, cancel }
 }
 
 export function createFakeMonacoModel(
@@ -149,12 +143,9 @@ export function createFakeMonacoHarness() {
   const providers = new Map<string, { language: string; provider: unknown; disposed: boolean }[]>()
 
   const register =
-    (kind: string) => (language: string | Monaco.languages.LanguageSelector, provider: unknown) => {
-      const entry = {
-        language: typeof language === 'string' ? language : String(language),
-        provider,
-        disposed: false
-      }
+    (kind: string) => (sel: string | Monaco.languages.LanguageSelector, provider: unknown) => {
+      const lang = typeof sel === 'object' && sel !== null && 'language' in sel ? sel.language : sel
+      const entry = { language: String(lang), provider, disposed: false }
       const list = providers.get(kind) ?? []
       list.push(entry)
       providers.set(kind, list)
@@ -233,12 +224,10 @@ export function createFakeLspClient(
         event.session
       ]
       sessionListeners.forEach((fn) => fn())
-    }
-    if (event.type === 'capabilitiesChanged') {
+    } else if (event.type === 'capabilitiesChanged') {
+      const dyn = event.dynamicCapabilities
       sessions = sessions.map((s) =>
-        s.sessionKey === event.sessionKey
-          ? { ...s, dynamicCapabilities: event.dynamicCapabilities }
-          : s
+        s.sessionKey === event.sessionKey ? { ...s, dynamicCapabilities: dyn } : s
       )
       sessionListeners.forEach((fn) => fn())
     }
@@ -283,10 +272,7 @@ export function createFakeLspClient(
     getTrackedOpenDocuments: vi.fn(() => []),
     ensureEventStream: vi.fn(async () => undefined),
     disconnectEventStream: vi.fn(),
-    subscribeEvents: (listener) => {
-      eventListeners.add(listener)
-      return () => void eventListeners.delete(listener)
-    },
+    subscribeEvents: (l) => (eventListeners.add(l), () => void eventListeners.delete(l)),
     onDiagnostics: (l) => subscribeTyped('diagnostics', l),
     onSessionStatus: (l) => subscribeTyped('sessionStatus', l),
     onProgress: (l) => subscribeTyped('progress', l),
@@ -294,21 +280,13 @@ export function createFakeLspClient(
     onRefresh: (l) => subscribeTyped('refresh', l),
     onLogMessage: (l) => subscribeTyped('logMessage', l),
     getSessionsForScope: () => sessions,
-    subscribeSessions: (listener) => {
-      sessionListeners.add(listener)
-      return () => void sessionListeners.delete(listener)
-    },
+    subscribeSessions: (l) => (sessionListeners.add(l), () => void sessionListeners.delete(l)),
     dispose: vi.fn()
   }
 
-  return {
-    client,
-    syncedCalls,
-    requestCalls,
-    emitPush,
-    setSessions: (next: LspSessionStatusSnapshot[]) => {
-      sessions = next
-      sessionListeners.forEach((fn) => fn())
-    }
+  const setSessions = (next: LspSessionStatusSnapshot[]): void => {
+    sessions = next
+    sessionListeners.forEach((fn) => fn())
   }
+  return { client, syncedCalls, requestCalls, emitPush, setSessions }
 }

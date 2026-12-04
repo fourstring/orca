@@ -3,6 +3,7 @@ import { lazyWithRetry } from '@/app-shell/startup/lazy-with-retry'
 import { useLatchedOpen } from '@/app-shell/root-surfaces/use-latched-open'
 import {
   ConfirmationDialogContext,
+  registerMountedConfirmationDialog,
   type ConfirmationDialogContextValue
 } from '@/components/dismiss/confirmation/confirmation-dialog-context'
 import { useAppStore } from '@/store/index'
@@ -61,6 +62,8 @@ export function ConfirmationDialogProvider({
       setQueue((currentQueue) => [...currentQueue, request])
     })
   }, [])
+
+  useEffect(() => registerMountedConfirmationDialog(confirm), [confirm])
 
   const settleRequest = useCallback(
     (
