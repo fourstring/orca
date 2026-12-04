@@ -31,11 +31,7 @@ export type ContentLengthJsonRpcRequestOptions = {
 
 export type JsonRpcNotificationListener = (method: string, params: unknown) => void
 
-export type JsonRpcRequestHandler = (
-  method: string,
-  params: unknown,
-  id: JsonRpcId
-) => Promise<unknown> | unknown
+export type JsonRpcRequestHandler = (method: string, params: unknown, id: JsonRpcId) => unknown
 
 export type JsonRpcCloseListener = (error?: Error) => void
 

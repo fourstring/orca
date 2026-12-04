@@ -2,7 +2,6 @@ import { getDefaultSettings } from '../../../../../shared/orca-profiles/constant
 import type {
   LspRequestParams,
   LspRequestResult,
-  LspServerPushEvent,
   LspSessionStatusSnapshot
 } from '../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
@@ -102,18 +101,10 @@ function createCrossFileLspClient(): LspRuntimeClient {
   const eventListeners = new Set<LspEventListener>()
   const sessionListeners = new Set<() => void>()
 
-  const subscribeTyped = <TType extends LspServerPushEvent['type']>(
-    type: TType,
-    listener: LspEventListener<Extract<LspServerPushEvent, { type: TType }>>
-  ) => {
-    const wrapped: LspEventListener = (event, route) => {
-      if (event.type === type) {
-        listener(event as Extract<LspServerPushEvent, { type: TType }>, route)
-      }
-    }
-    eventListeners.add(wrapped)
+  const subscribeEvents = (listener: LspEventListener): (() => void) => {
+    eventListeners.add(listener)
     return () => {
-      eventListeners.delete(wrapped)
+      eventListeners.delete(listener)
     }
   }
 
@@ -190,18 +181,14 @@ function createCrossFileLspClient(): LspRuntimeClient {
     getTrackedOpenDocuments: () => [],
     ensureEventStream: async () => undefined,
     disconnectEventStream: () => {},
-    subscribeEvents: (listener) => {
-      eventListeners.add(listener)
-      return () => {
-        eventListeners.delete(listener)
-      }
-    },
-    onDiagnostics: (listener) => subscribeTyped('diagnostics', listener),
-    onSessionStatus: (listener) => subscribeTyped('sessionStatus', listener),
-    onProgress: (listener) => subscribeTyped('progress', listener),
-    onCapabilitiesChanged: (listener) => subscribeTyped('capabilitiesChanged', listener),
-    onRefresh: (listener) => subscribeTyped('refresh', listener),
-    onLogMessage: (listener) => subscribeTyped('logMessage', listener),
+    subscribeEvents,
+    onDiagnostics: (l) => subscribeEvents((ev, r) => ev.type === 'diagnostics' && l(ev, r)),
+    onSessionStatus: (l) => subscribeEvents((ev, r) => ev.type === 'sessionStatus' && l(ev, r)),
+    onProgress: (l) => subscribeEvents((ev, r) => ev.type === 'progress' && l(ev, r)),
+    onCapabilitiesChanged: (l) =>
+      subscribeEvents((ev, r) => ev.type === 'capabilitiesChanged' && l(ev, r)),
+    onRefresh: (l) => subscribeEvents((ev, r) => ev.type === 'refresh' && l(ev, r)),
+    onLogMessage: (l) => subscribeEvents((ev, r) => ev.type === 'logMessage' && l(ev, r)),
     getSessionsForScope: () => sessions,
     subscribeSessions: (listener) => {
       sessionListeners.add(listener)

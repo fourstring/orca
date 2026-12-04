@@ -164,17 +164,6 @@ export function createLspRuntimeClient(options: LspRuntimeClientOptions = {}): L
     }
   }
 
-  const subscribeTyped = <TType extends LspServerPushEvent['type']>(
-    type: TType,
-    listener: LspEventListener<Extract<LspServerPushEvent, { type: TType }>>,
-    subscribeOptions?: LspEventSubscribeOptions
-  ): (() => void) =>
-    subscribeEvents((event, route) => {
-      if (event.type === type) {
-        listener(event as Extract<LspServerPushEvent, { type: TType }>, route)
-      }
-    }, subscribeOptions)
-
   return {
     async ensureSession(route, params, callOptions) {
       const result = await call<LspEnsureSessionResult>(
@@ -233,13 +222,42 @@ export function createLspRuntimeClient(options: LspRuntimeClientOptions = {}): L
     ensureEventStream: (route) => streamManager.ensureStream(route),
     disconnectEventStream: (route) => streamManager.disconnectStream(route),
     subscribeEvents,
-    onDiagnostics: (listener, opts) => subscribeTyped('diagnostics', listener, opts),
-    onSessionStatus: (listener, opts) => subscribeTyped('sessionStatus', listener, opts),
-    onProgress: (listener, opts) => subscribeTyped('progress', listener, opts),
+    onDiagnostics: (listener, opts) =>
+      subscribeEvents((ev, route) => {
+        if (ev.type === 'diagnostics') {
+          listener(ev, route)
+        }
+      }, opts),
+    onSessionStatus: (listener, opts) =>
+      subscribeEvents((ev, route) => {
+        if (ev.type === 'sessionStatus') {
+          listener(ev, route)
+        }
+      }, opts),
+    onProgress: (listener, opts) =>
+      subscribeEvents((ev, route) => {
+        if (ev.type === 'progress') {
+          listener(ev, route)
+        }
+      }, opts),
     onCapabilitiesChanged: (listener, opts) =>
-      subscribeTyped('capabilitiesChanged', listener, opts),
-    onRefresh: (listener, opts) => subscribeTyped('refresh', listener, opts),
-    onLogMessage: (listener, opts) => subscribeTyped('logMessage', listener, opts),
+      subscribeEvents((ev, route) => {
+        if (ev.type === 'capabilitiesChanged') {
+          listener(ev, route)
+        }
+      }, opts),
+    onRefresh: (listener, opts) =>
+      subscribeEvents((ev, route) => {
+        if (ev.type === 'refresh') {
+          listener(ev, route)
+        }
+      }, opts),
+    onLogMessage: (listener, opts) =>
+      subscribeEvents((ev, route) => {
+        if (ev.type === 'logMessage') {
+          listener(ev, route)
+        }
+      }, opts),
     getSessionsForScope: (scope) => sessionStore.getSessionsForScope(scope),
     subscribeSessions: (listener) => sessionStore.subscribeSessions(listener),
     dispose: () => {

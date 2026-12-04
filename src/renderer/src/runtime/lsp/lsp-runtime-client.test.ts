@@ -84,10 +84,7 @@ const makeDiagEvent = (diagnostics: LspDiagnostic[]) => ({
 
 function stubRuntimeBridge(
   opts: {
-    onCall?: (args: {
-      method: string
-      params?: Record<string, unknown>
-    }) => Promise<unknown> | unknown
+    onCall?: (args: { method: string; params?: Record<string, unknown> }) => unknown
     onLocalSubscribe?: (cb: (resp: unknown) => void) => ReturnType<typeof vi.fn>
   } = {}
 ) {

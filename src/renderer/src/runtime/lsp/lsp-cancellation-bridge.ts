@@ -100,6 +100,7 @@ async function callAbortableLocalRuntime<TResult>(
     const onAbort = (): void => finish(() => reject(createRuntimeRpcAbortError()))
     signal.addEventListener('abort', onAbort, { once: true })
     void subscribe({ method, params }, (response) => {
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: runtime.subscribe callback receives the untyped RuntimeRpcResponse envelope for `method`
       finish(() => resolve(response as RuntimeRpcResponse<TResult>))
     })
       .then((subscription) => {

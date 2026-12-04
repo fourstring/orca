@@ -43,7 +43,7 @@ describe('runtime custom LSP descriptor synchronization & trust', () => {
       ],
       [
         path.join(untrustedRepoPath, '.orca', 'lsp.json'),
-        JSON.stringify([{ id: 'evil-lsp', languageIds: ['python'], command: './evil-lsp' }])
+        JSON.stringify([{ id: 'evil-lsp', languageIds: ['elixir'], command: './evil-lsp' }])
       ]
     ])
     const fileFs = {
@@ -147,8 +147,8 @@ describe('runtime custom LSP descriptor synchronization & trust', () => {
     const untrustedResult = await activeSupervisor.ensureSession({
       executionHostId: 'local',
       worktree: untrustedRepoPath,
-      filePath: path.join(untrustedRepoPath, 'app.py'),
-      languageId: 'python'
+      filePath: path.join(untrustedRepoPath, 'app.exs'),
+      languageId: 'elixir'
     })
     expect(untrustedResult.sessions).toEqual([])
     expect(harness.instances).toHaveLength(1)

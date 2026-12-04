@@ -55,9 +55,7 @@ type HostStreamSlot = {
 
 function isLspServerPushEvent(value: unknown): value is LspServerPushEvent {
   return (
-    typeof value === 'object' &&
-    value !== null &&
-    typeof (value as { type?: unknown }).type === 'string'
+    typeof value === 'object' && value !== null && 'type' in value && typeof value.type === 'string'
   )
 }
 

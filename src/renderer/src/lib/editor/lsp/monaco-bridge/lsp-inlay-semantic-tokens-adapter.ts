@@ -25,6 +25,14 @@ export {
   type LspProviderRefreshEvent
 } from './lsp-semantic-tokens-adapter'
 
+function toMonacoInlayHintKind(rawKind: unknown): Monaco.languages.InlayHintKind | undefined {
+  if (rawKind === 1 || rawKind === 2) {
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: LSP InlayHintKind 1 (Type) and 2 (Parameter) match Monaco InlayHintKind enum values
+    return rawKind as Monaco.languages.InlayHintKind
+  }
+  return undefined
+}
+
 type InlayHintResolutionPayload = {
   serverId: string
   context: LspModelContext
@@ -113,8 +121,7 @@ function convertInlayHint(
         .map(lspTextEditToMonaco)
         .filter((edit): edit is Monaco.languages.TextEdit => edit !== null)
     : undefined
-  const kind =
-    raw.kind === 1 || raw.kind === 2 ? (raw.kind as Monaco.languages.InlayHintKind) : undefined
+  const kind = toMonacoInlayHintKind(raw.kind)
 
   return {
     position,

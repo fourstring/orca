@@ -26,6 +26,16 @@ export function encodeContentLengthFrame(message: JsonRpcMessage): Buffer {
   return Buffer.concat([header, payload])
 }
 
+function isJsonRpcMessageObject(value: unknown): value is JsonRpcMessage {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    'jsonrpc' in value &&
+    value.jsonrpc === '2.0'
+  )
+}
+
 /**
  * Stateful `Content-Length` JSON-RPC 2.0 frame decoder.
  * Accumulates raw UTF-8 byte slices before decoding so multi-byte codepoints split across chunks stay intact.
@@ -179,14 +189,12 @@ export class ContentLengthStreamDecoder {
       this.onError?.(new Error('Invalid JSON-RPC payload: expected JSON object'))
       return null
     }
-
-    const record = parsed as Record<string, unknown>
-    if (record.jsonrpc !== '2.0') {
-      this.onError?.(new Error(`Invalid JSON-RPC version: ${String(record.jsonrpc)}`))
+    if (!isJsonRpcMessageObject(parsed)) {
+      const version = 'jsonrpc' in parsed ? parsed.jsonrpc : undefined
+      this.onError?.(new Error(`Invalid JSON-RPC version: ${String(version)}`))
       return null
     }
-
-    return parsed as JsonRpcMessage
+    return parsed
   }
 
   private failFraming(error: Error): void {

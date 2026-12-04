@@ -23,6 +23,8 @@ import {
   createFakeLspClient,
   createFakeMonacoHarness,
   createFakeMonacoModel,
+  makeFakePosition,
+  makeFakeRange,
   makeTestLspSession
 } from './monaco-lsp-bridge-test-harness'
 
@@ -192,8 +194,9 @@ describe('Monaco-LSP capability bridge', () => {
         }
       }
       if (params.method === 'textDocument/codeAction') {
-        const reqParams = params.lspParams as { context: { diagnostics: { data?: unknown }[] } }
-        expect(reqParams.context.diagnostics[0]?.data).toEqual({ ruffFixId: 'F401' })
+        expect(params.lspParams).toMatchObject({
+          context: { diagnostics: [{ data: { ruffFixId: 'F401' } }] }
+        })
         return {
           responses: [
             {
@@ -340,7 +343,8 @@ describe('Monaco-LSP capability bridge', () => {
       .getActiveProvider<Monaco.languages.CompletionItemProvider>('completion', 'python')!
       .provideCompletionItems(
         model,
-        { lineNumber: 1, column: 4 } as Monaco.Position,
+        makeFakePosition(1, 4),
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal CompletionContext for unit test
         { triggerKind: 0 } as Monaco.languages.CompletionContext,
         token
       )
@@ -353,14 +357,15 @@ describe('Monaco-LSP capability bridge', () => {
       .getActiveProvider<Monaco.languages.CodeActionProvider>('codeAction', 'python')!
       .provideCodeActions(
         model,
-        { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 10 } as Monaco.Range,
+        makeFakeRange(1, 1, 1, 10),
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: 1 is Monaco CodeActionTriggerType.Invoke
         { markers: ruffMarkers, trigger: 1 as Monaco.languages.CodeActionTriggerType },
         token
       )
-    const customEdit = actionList?.actions[0]?.edit?.edits[0] as
-      | Monaco.languages.ICustomEdit
-      | undefined
-    await customEdit?.redo()
+    const firstEdit = actionList?.actions[0]?.edit?.edits[0]
+    if (firstEdit && 'redo' in firstEdit) {
+      await firstEdit.redo()
+    }
     expect(capturedEditCalls).toEqual([
       {
         label: 'Remove unused import across modules',
@@ -486,14 +491,14 @@ describe('Monaco-LSP capability bridge', () => {
     ])
 
     const tokenSource = createFakeCancellationToken()
-    const defLinks = (await harness
+    const rawDefLinks = await harness
       .getActiveProvider<Monaco.languages.DefinitionProvider>('definition', 'orca-plugin-syntax-0')!
-      .provideDefinition(
-        model,
-        { lineNumber: 1, column: 7 } as Monaco.Position,
-        tokenSource.token
-      )) as Monaco.languages.LocationLink[]
-    expect(defLinks[0]?.targetSelectionRange).toEqual({
+      .provideDefinition(model, makeFakePosition(1, 7), tokenSource.token)
+    const defLinks = Array.isArray(rawDefLinks) ? rawDefLinks : []
+    const firstDef = defLinks[0]
+    expect(
+      firstDef && 'targetSelectionRange' in firstDef ? firstDef.targetSelectionRange : undefined
+    ).toEqual({
       startLineNumber: 3,
       startColumn: 8,
       endLineNumber: 3,
@@ -506,12 +511,9 @@ describe('Monaco-LSP capability bridge', () => {
 
     const inlayResult = await harness
       .getActiveProvider<Monaco.languages.InlayHintsProvider>('inlayHint', 'orca-plugin-syntax-0')!
-      .provideInlayHints(
-        model,
-        { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 16 } as Monaco.Range,
-        tokenSource.token
-      )
-    const parts = inlayResult?.hints[0]?.label as Monaco.languages.InlayHintLabelPart[]
+      .provideInlayHints(model, makeFakeRange(1, 1, 1, 16), tokenSource.token)
+    const rawLabel = inlayResult?.hints[0]?.label
+    const parts = Array.isArray(rawLabel) ? rawLabel : []
     expect(parts[0]?.label).toBe(': User')
     expect(parts[0]?.location?.uri.toString()).toBe('file:///repo/types.ts')
 
@@ -521,11 +523,12 @@ describe('Monaco-LSP capability bridge', () => {
         'orca-plugin-syntax-0'
       )!
       .provideDocumentSemanticTokens(model, null, tokenSource.token)
-    expect((tokens as Monaco.languages.SemanticTokens).data).toEqual(
+    expect(tokens && 'data' in tokens ? tokens.data : undefined).toEqual(
       new Uint32Array([0, 6, 5, 0, 0])
     )
     expect(isLspSemanticTokensActiveForModel(model.uri.toString())).toBe(true)
 
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: first registered semanticTokensFull entry in this test is pluginEngine's provider
     const pluginProvider = (harness.providers.get('semanticTokensFull') ?? [])[0]
       ?.provider as Monaco.languages.DocumentSemanticTokensProvider
     expect(
@@ -656,21 +659,24 @@ describe('Monaco-LSP capability bridge', () => {
     const token = createFakeCancellationToken().token
     const sig = await harness
       .getActiveProvider<Monaco.languages.SignatureHelpProvider>('signatureHelp', 'rust')!
-      .provideSignatureHelp(model, { lineNumber: 1, column: 8 } as Monaco.Position, token, {
-        triggerKind: 2,
-        triggerCharacter: '(',
-        isRetrigger: false
-      } as Monaco.languages.SignatureHelpContext)
+      .provideSignatureHelp(
+        model,
+        makeFakePosition(1, 8),
+        token,
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal SignatureHelpContext for unit test
+        {
+          triggerKind: 2,
+          triggerCharacter: '(',
+          isRetrigger: false
+        } as Monaco.languages.SignatureHelpContext
+      )
     expect(sig?.value.activeParameter).toBe(1)
     expect(sig?.value.signatures[0]?.parameters[1]?.label).toEqual([15, 21])
-    const firstParams = fake.requestCalls[0]?.params.lspParams as
-      | { position?: { line?: number } }
-      | undefined
-    expect(firstParams?.position?.line).toBe(10)
+    expect(fake.requestCalls[0]?.params.lspParams).toMatchObject({ position: { line: 10 } })
 
     const hover = await harness
       .getActiveProvider<Monaco.languages.HoverProvider>('hover', 'rust')!
-      .provideHover(model, { lineNumber: 1, column: 4 } as Monaco.Position, token)
+      .provideHover(model, makeFakePosition(1, 4), token)
     expect(hover?.contents[0]?.value).toContain('fn add')
 
     const symbols = await harness
@@ -683,23 +689,11 @@ describe('Monaco-LSP capability bridge', () => {
       'rust'
     )!
     expect(
-      (
-        await renameProvider.resolveRenameLocation!(
-          model,
-          { lineNumber: 1, column: 4 } as Monaco.Position,
-          token
-        )
-      )?.text
+      (await renameProvider.resolveRenameLocation!(model, makeFakePosition(1, 4), token))?.text
     ).toBe('add')
     expect(
-      (
-        await renameProvider.provideRenameEdits(
-          model,
-          { lineNumber: 1, column: 4 } as Monaco.Position,
-          'sum_i32',
-          token
-        )
-      )?.edits
+      (await renameProvider.provideRenameEdits(model, makeFakePosition(1, 4), 'sum_i32', token))
+        ?.edits
     ).toHaveLength(1)
 
     const fmtEdits = await harness
@@ -707,26 +701,29 @@ describe('Monaco-LSP capability bridge', () => {
       .provideDocumentFormattingEdits(model, { tabSize: 4, insertSpaces: true }, token)
     expect(fmtEdits?.[0]?.text).toBe('fn')
 
-    const delta = (await harness
+    const delta = await harness
       .getActiveProvider<Monaco.languages.DocumentSemanticTokensProvider>(
         'semanticTokensFull',
         'rust'
       )!
-      .provideDocumentSemanticTokens(model, 'sem-1', token)) as Monaco.languages.SemanticTokensEdits
-    expect(delta.resultId).toBe('sem-2')
-    expect(delta.edits[0]?.data).toEqual(new Uint32Array([0, 3, 3, 0, 0]))
+      .provideDocumentSemanticTokens(model, 'sem-1', token)
+    expect(delta?.resultId).toBe('sem-2')
+    expect(delta && 'edits' in delta ? delta.edits[0]?.data : undefined).toEqual(
+      new Uint32Array([0, 3, 3, 0, 0])
+    )
 
     const inlayProvider = harness.getActiveProvider<Monaco.languages.InlayHintsProvider>(
       'inlayHint',
       'rust'
     )!
-    const hints = await inlayProvider.provideInlayHints(
-      model,
-      { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 20 } as Monaco.Range,
-      token
-    )
+    const hints = await inlayProvider.provideInlayHints(model, makeFakeRange(1, 1, 1, 20), token)
     const resolvedHint = await inlayProvider.resolveInlayHint!(hints!.hints[0], token)
-    expect((resolvedHint?.tooltip as Monaco.IMarkdownString)?.value).toContain('i32')
+    const resolvedTooltip = resolvedHint?.tooltip
+    expect(
+      typeof resolvedTooltip === 'object' && resolvedTooltip !== null
+        ? resolvedTooltip.value
+        : resolvedTooltip
+    ).toContain('i32')
 
     unregisterResolver()
     registry.dispose()

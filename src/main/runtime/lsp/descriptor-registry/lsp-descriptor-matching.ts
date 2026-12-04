@@ -5,13 +5,19 @@ import type {
   LspServerDescriptor
 } from '../../../../shared/lsp/server-descriptors/lsp-server-descriptor'
 
+function isDescriptorMap(
+  value: ReadonlyMap<string, readonly LspServerDescriptor[]> | readonly LspServerDescriptor[]
+): value is ReadonlyMap<string, readonly LspServerDescriptor[]> {
+  return value instanceof Map
+}
+
 export function groupPluginDescriptorsByPluginId(
   descriptorsOrMap:
     | ReadonlyMap<string, readonly LspServerDescriptor[]>
     | readonly LspServerDescriptor[]
 ): Map<string, LspServerDescriptor[]> {
   const grouped = new Map<string, LspServerDescriptor[]>()
-  if (descriptorsOrMap instanceof Map) {
+  if (isDescriptorMap(descriptorsOrMap)) {
     for (const [pluginId, descriptors] of descriptorsOrMap) {
       if (descriptors.length > 0) {
         grouped.set(
@@ -22,7 +28,7 @@ export function groupPluginDescriptorsByPluginId(
     }
     return grouped
   }
-  for (const descriptor of descriptorsOrMap as readonly LspServerDescriptor[]) {
+  for (const descriptor of descriptorsOrMap) {
     const pluginId = descriptor.pluginId ?? 'plugin'
     const list = grouped.get(pluginId) ?? []
     list.push({ ...descriptor, source: 'plugin', pluginId })

@@ -14,15 +14,17 @@ import {
 } from './lsp-workspace-edit-bridge'
 
 function lspSymbolKindToMonaco(kind: unknown): Monaco.languages.SymbolKind {
-  return typeof kind === 'number' && kind >= 1 && kind <= 26
-    ? ((kind - 1) as Monaco.languages.SymbolKind)
-    : (12 as Monaco.languages.SymbolKind)
+  const numeric = typeof kind === 'number' && kind >= 1 && kind <= 26 ? kind - 1 : 12
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: LSP SymbolKind 1..26 minus 1 (and fallback 12 Variable) map 1:1 to Monaco SymbolKind
+  return numeric as Monaco.languages.SymbolKind
 }
 
 function lspSymbolTagsToMonaco(tags: unknown, deprecated: unknown): Monaco.languages.SymbolTag[] {
-  return deprecated === true || (Array.isArray(tags) && tags.includes(1))
-    ? [1 as Monaco.languages.SymbolTag]
-    : []
+  if (deprecated === true || (Array.isArray(tags) && tags.includes(1))) {
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: 1 is Monaco SymbolTag.Deprecated
+    return [1 as Monaco.languages.SymbolTag]
+  }
+  return []
 }
 
 function convertDocumentSymbol(

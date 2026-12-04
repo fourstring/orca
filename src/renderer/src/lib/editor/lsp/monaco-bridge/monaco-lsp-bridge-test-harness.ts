@@ -44,7 +44,23 @@ export function makeFakeMonacoUri(raw: string): Monaco.Uri {
     fsPath: raw,
     toString: () => raw
   }
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: lightweight URI test double implements the subset of Monaco.Uri consumed by LSP bridge unit tests
   return uri as unknown as Monaco.Uri
+}
+
+export function makeFakePosition(lineNumber: number, column: number): Monaco.Position {
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: lightweight Position test double for headless Node unit tests
+  return { lineNumber, column } as Monaco.Position
+}
+
+export function makeFakeRange(
+  startLineNumber: number,
+  startColumn: number,
+  endLineNumber: number,
+  endColumn: number
+): Monaco.Range {
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: lightweight Range test double for headless Node unit tests
+  return { startLineNumber, startColumn, endLineNumber, endColumn } as Monaco.Range
 }
 
 export function createFakeCancellationToken() {
@@ -115,6 +131,7 @@ export function createFakeMonacoModel(
     emitEdit: (nextText: string, range: Monaco.IRange, inserted: string, rangeLength = 0) => {
       currentVersion += 1
       currentText = nextText
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: partial content-changed event stub for unit tests
       const event = {
         changes: [{ range, rangeLength, rangeOffset: 0, text: inserted }],
         eol: '\n',
@@ -127,6 +144,7 @@ export function createFakeMonacoModel(
       disposeListeners.forEach((cb) => cb())
     }
   }
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: lightweight ITextModel test double implements the surface used by LSP adapters
   return model as unknown as Monaco.editor.ITextModel & {
     emitEdit: (
       nextText: string,
@@ -194,15 +212,18 @@ export function createFakeMonacoHarness() {
       registerDocumentSemanticTokensProvider: register('semanticTokensFull'),
       registerDocumentRangeSemanticTokensProvider: register('semanticTokensRange')
     }
-  } as unknown as MonacoLspBridgeApi
+  }
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: fake Monaco API surface for Node unit tests without loading full Monaco DOM runtime
+  const typedMonaco = monaco as unknown as MonacoLspBridgeApi
 
   const getActiveProvider = <T>(kind: string, language: string): T | null => {
     const list = providers.get(kind) ?? []
     const active = list.filter((item) => !item.disposed && item.language === language)
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: provider kind key matches the generic provider interface registered under `kind`
     return (active.at(-1)?.provider as T) ?? null
   }
 
-  return { monaco, models, markers, providers, getActiveProvider }
+  return { monaco: typedMonaco, models, markers, providers, getActiveProvider }
 }
 
 export function createFakeLspClient(
@@ -234,18 +255,10 @@ export function createFakeLspClient(
     eventListeners.forEach((fn) => fn(event, route))
   }
 
-  const subscribeTyped = <TType extends LspServerPushEvent['type']>(
-    type: TType,
-    listener: LspEventListener<Extract<LspServerPushEvent, { type: TType }>>
-  ) => {
-    const wrapped: LspEventListener = (event, route) => {
-      if (event.type === type) {
-        listener(event as Extract<LspServerPushEvent, { type: TType }>, route)
-      }
-    }
-    eventListeners.add(wrapped)
-    return () => void eventListeners.delete(wrapped)
-  }
+  const addListener = (l: LspEventListener): (() => void) => (
+    eventListeners.add(l),
+    () => void eventListeners.delete(l)
+  )
 
   const client: LspRuntimeClient = {
     ensureSession: vi.fn(async () => ({ sessions })),
@@ -278,13 +291,14 @@ export function createFakeLspClient(
     getTrackedOpenDocuments: vi.fn(() => []),
     ensureEventStream: vi.fn(async () => undefined),
     disconnectEventStream: vi.fn(),
-    subscribeEvents: (l) => (eventListeners.add(l), () => void eventListeners.delete(l)),
-    onDiagnostics: (l) => subscribeTyped('diagnostics', l),
-    onSessionStatus: (l) => subscribeTyped('sessionStatus', l),
-    onProgress: (l) => subscribeTyped('progress', l),
-    onCapabilitiesChanged: (l) => subscribeTyped('capabilitiesChanged', l),
-    onRefresh: (l) => subscribeTyped('refresh', l),
-    onLogMessage: (l) => subscribeTyped('logMessage', l),
+    subscribeEvents: addListener,
+    onDiagnostics: (l) => addListener((ev, r) => ev.type === 'diagnostics' && l(ev, r)),
+    onSessionStatus: (l) => addListener((ev, r) => ev.type === 'sessionStatus' && l(ev, r)),
+    onProgress: (l) => addListener((ev, r) => ev.type === 'progress' && l(ev, r)),
+    onCapabilitiesChanged: (l) =>
+      addListener((ev, r) => ev.type === 'capabilitiesChanged' && l(ev, r)),
+    onRefresh: (l) => addListener((ev, r) => ev.type === 'refresh' && l(ev, r)),
+    onLogMessage: (l) => addListener((ev, r) => ev.type === 'logMessage' && l(ev, r)),
     getSessionsForScope: () => sessions,
     subscribeSessions: (l) => (sessionListeners.add(l), () => void sessionListeners.delete(l)),
     dispose: vi.fn()

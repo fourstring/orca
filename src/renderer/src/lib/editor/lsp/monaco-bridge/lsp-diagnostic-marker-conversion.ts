@@ -19,20 +19,24 @@ export function lspMarkerOwnerForServer(serverId: string): string {
   return `${LSP_MARKER_OWNER_PREFIX}${serverId}`
 }
 
+function toMonacoMarkerSeverity(numeric: 1 | 2 | 4 | 8): Monaco.MarkerSeverity {
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: 1 (Hint), 2 (Info), 4 (Warning), and 8 (Error) are exact Monaco MarkerSeverity enum values
+  return numeric as Monaco.MarkerSeverity
+}
+
 export function lspSeverityToMonacoMarkerSeverity(
   severity: LspDiagnosticSeverity | undefined
 ): Monaco.MarkerSeverity {
   switch (severity) {
     case 1:
-      return 8 as Monaco.MarkerSeverity
+    case undefined:
+      return toMonacoMarkerSeverity(8)
     case 2:
-      return 4 as Monaco.MarkerSeverity
+      return toMonacoMarkerSeverity(4)
     case 3:
-      return 2 as Monaco.MarkerSeverity
+      return toMonacoMarkerSeverity(2)
     case 4:
-      return 1 as Monaco.MarkerSeverity
-    default:
-      return 8 as Monaco.MarkerSeverity
+      return toMonacoMarkerSeverity(1)
   }
 }
 
@@ -45,6 +49,7 @@ export function lspTagsToMonacoMarkerTags(
   const mapped: Monaco.MarkerTag[] = []
   for (const tag of tags) {
     if (tag === 1 || tag === 2) {
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: 1 (Unnecessary) and 2 (Deprecated) are exact Monaco MarkerTag enum values
       mapped.push(tag as Monaco.MarkerTag)
     }
   }

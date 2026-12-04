@@ -139,6 +139,7 @@ export class ContentLengthJsonRpcChannel {
       signal?.addEventListener('abort', onAbort, { once: true })
 
       this.pendingRequests.set(id, {
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: JSON-RPC response payload is untyped wire JSON resolved to caller generic TResult
         resolve: resolve as (result: unknown) => void,
         reject,
         cleanup
@@ -238,7 +239,9 @@ export class ContentLengthJsonRpcChannel {
       }
       return
     }
-    this.handleIncomingResponse(message as JsonRpcResponseMessage)
+    if ('id' in message) {
+      this.handleIncomingResponse(message)
+    }
   }
 
   private handleIncomingResponse(response: JsonRpcResponseMessage): void {

@@ -52,7 +52,8 @@ export function stripShadowUrisFromWorkspaceEdit(edit: LspWorkspaceEdit): LspWor
   }
   return {
     ...(nextChanges ? { changes: nextChanges } : {}),
-    ...(nextDocumentChanges ? { documentChanges: nextDocumentChanges } : {})
+    ...(nextDocumentChanges ? { documentChanges: nextDocumentChanges } : {}),
+    ...(edit.changeAnnotations ? { changeAnnotations: edit.changeAnnotations } : {})
   }
 }
 
@@ -65,6 +66,7 @@ export function parseLspWorkspaceEdit(value: unknown): LspWorkspaceEdit | null {
   if (!hasChanges && !hasDocumentChanges) {
     return null
   }
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: verified plain object with changes record or documentChanges array; per-edit entries are validated downstream
   return stripShadowUrisFromWorkspaceEdit(value as LspWorkspaceEdit)
 }
 

@@ -10,15 +10,17 @@ function convertParameterInfo(raw: unknown): Monaco.languages.ParameterInformati
   if (!isPlainRecord(raw)) {
     return null
   }
-  const label =
-    typeof raw.label === 'string'
-      ? raw.label
-      : Array.isArray(raw.label) &&
-          raw.label.length === 2 &&
-          typeof raw.label[0] === 'number' &&
-          typeof raw.label[1] === 'number'
-        ? ([raw.label[0], raw.label[1]] as [number, number])
-        : null
+  let label: string | [number, number] | null = null
+  if (typeof raw.label === 'string') {
+    label = raw.label
+  } else if (
+    Array.isArray(raw.label) &&
+    raw.label.length === 2 &&
+    typeof raw.label[0] === 'number' &&
+    typeof raw.label[1] === 'number'
+  ) {
+    label = [raw.label[0], raw.label[1]]
+  }
   if (label === null) {
     return null
   }

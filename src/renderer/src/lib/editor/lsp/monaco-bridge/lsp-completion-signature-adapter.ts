@@ -49,10 +49,12 @@ const COMPLETION_KIND_MAP: Record<number, number> = {
 }
 
 export function lspCompletionKindToMonaco(kind: unknown): Monaco.languages.CompletionItemKind {
-  if (typeof kind === 'number' && Object.hasOwn(COMPLETION_KIND_MAP, kind)) {
-    return COMPLETION_KIND_MAP[kind] as Monaco.languages.CompletionItemKind
-  }
-  return 18 as Monaco.languages.CompletionItemKind
+  const numeric =
+    typeof kind === 'number' && Object.hasOwn(COMPLETION_KIND_MAP, kind)
+      ? COMPLETION_KIND_MAP[kind]
+      : 18
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: COMPLETION_KIND_MAP values and fallback 18 (Text) are valid Monaco CompletionItemKind enum members
+  return numeric as Monaco.languages.CompletionItemKind
 }
 
 function convertCompletionRange(
@@ -134,12 +136,17 @@ function convertCompletionItem(
   const additionalTextEdits = convertAdditionalEdits(raw.additionalTextEdits, context)
   const deprecated = raw.deprecated === true || (Array.isArray(raw.tags) && raw.tags.includes(1))
 
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: 4 is Monaco CompletionItemInsertTextRule.InsertAsSnippet
+  const snippetRule = 4 as Monaco.languages.CompletionItemInsertTextRule
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: 1 is Monaco CompletionItemTag.Deprecated
+  const deprecatedTag = 1 as Monaco.languages.CompletionItemTag
+
   return {
     label,
     kind: lspCompletionKindToMonaco(raw.kind),
     insertText,
     range,
-    ...(isSnippet ? { insertTextRules: 4 as Monaco.languages.CompletionItemInsertTextRule } : {}),
+    ...(isSnippet ? { insertTextRules: snippetRule } : {}),
     ...(typeof raw.detail === 'string' ? { detail: raw.detail } : {}),
     ...(documentation ? { documentation } : {}),
     ...(typeof raw.sortText === 'string' ? { sortText: raw.sortText } : {}),
@@ -153,7 +160,7 @@ function convertCompletionItem(
         }
       : {}),
     ...(additionalTextEdits ? { additionalTextEdits } : {}),
-    ...(deprecated ? { tags: [1 as Monaco.languages.CompletionItemTag] } : {})
+    ...(deprecated ? { tags: [deprecatedTag] } : {})
   }
 }
 

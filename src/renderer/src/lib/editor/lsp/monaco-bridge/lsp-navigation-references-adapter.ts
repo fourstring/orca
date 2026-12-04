@@ -278,10 +278,10 @@ export function createLspDocumentHighlightProvider(
               ? mapLspRangeToModel(modelContext, item.range)
               : null
           if (range) {
-            const kind =
-              typeof item.kind === 'number' && item.kind >= 1 && item.kind <= 3
-                ? ((item.kind - 1) as Monaco.languages.DocumentHighlightKind)
-                : (0 as Monaco.languages.DocumentHighlightKind)
+            const numeric =
+              typeof item.kind === 'number' && item.kind >= 1 && item.kind <= 3 ? item.kind - 1 : 0
+            // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: 0 (Text), 1 (Read), and 2 (Write) are exact Monaco DocumentHighlightKind enum values
+            const kind = numeric as Monaco.languages.DocumentHighlightKind
             highlights.push({ range, kind })
           }
         }
