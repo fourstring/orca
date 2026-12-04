@@ -44,6 +44,8 @@ export function buildSupervisorPoolSettings(params: {
     spawner: params.spawner,
     probeFs: options.probeFs,
     tsdkProbeFs: options.tsdkProbeFs,
+    clangdProbeFs: options.clangdProbeFs,
+    rustToolchainProbe: options.rustToolchainProbe,
     maxConcurrentHeavyweightSessions: options.maxConcurrentHeavyweightSessions ?? 4,
     idleShutdownMs: options.idleShutdownMs ?? 180_000,
     initializeTimeoutMs: options.initializeTimeoutMs ?? 30_000,
@@ -192,19 +194,9 @@ export async function buildAndStartPooledSession(params: {
   assertNotDisposed: () => void
   isDisposed: () => boolean
 }): Promise<LspManagedSession> {
-  const {
-    sessionKey,
-    executionHostId,
-    projectRoot,
-    descriptor,
-    context,
-    sessions,
-    inflightCreations,
-    inflightTransitions,
-    settings,
-    assertNotDisposed,
-    isDisposed
-  } = params
+  const { sessionKey, executionHostId, projectRoot, descriptor, context } = params
+  const { sessions, inflightCreations, inflightTransitions, settings } = params
+  const { assertNotDisposed, isDisposed } = params
 
   assertNotDisposed()
   const safeguarded = await resolveCreationTrustSafeguard({

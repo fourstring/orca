@@ -13,6 +13,8 @@ import {
 import { createAbortError } from '../jsonrpc-framing/jsonrpc-channel-protocol'
 import type { LspWatchedFileSpec } from '../file-watching/lsp-watched-file-matcher'
 import type { LspProcessSpawner } from '../process-launch/lsp-host-process-spawner'
+import type { ClangdCompileCommandsProbeFs } from '../toolchain-discovery/clangd-compile-commands-locator'
+import type { RustToolchainProbeFn } from '../toolchain-discovery/lsp-session-toolchain-probes'
 import type { TypeScriptTsdkProbeFs } from '../toolchain-discovery/typescript-tsdk-probe'
 import type { LspManagedSession } from './lsp-managed-session'
 import type {
@@ -98,6 +100,8 @@ export type LspSessionSupervisorOptions = {
   spawner?: LspProcessSpawner
   probeFs?: LspProjectRootProbeFs
   tsdkProbeFs?: TypeScriptTsdkProbeFs
+  clangdProbeFs?: ClangdCompileCommandsProbeFs
+  rustToolchainProbe?: RustToolchainProbeFn
   maxConcurrentHeavyweightSessions?: number
   idleShutdownMs?: number
   initializeTimeoutMs?: number
@@ -123,6 +127,8 @@ export type LspManagedSessionConfig = {
   spawner: LspProcessSpawner
   probeFs?: LspProjectRootProbeFs
   tsdkProbeFs?: TypeScriptTsdkProbeFs
+  clangdProbeFs?: ClangdCompileCommandsProbeFs
+  rustToolchainProbe?: RustToolchainProbeFn
   idleShutdownMs: number
   initializeTimeoutMs: number
   defaultRequestTimeoutMs: number
@@ -173,6 +179,8 @@ export type LspSessionPoolSettings = {
   spawner: LspProcessSpawner
   probeFs?: LspProjectRootProbeFs
   tsdkProbeFs?: TypeScriptTsdkProbeFs
+  clangdProbeFs?: ClangdCompileCommandsProbeFs
+  rustToolchainProbe?: RustToolchainProbeFn
   maxConcurrentHeavyweightSessions: number
   idleShutdownMs: number
   initializeTimeoutMs: number

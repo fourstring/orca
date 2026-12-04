@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { VTSLS_SERVER_DESCRIPTOR } from '../../../../shared/lsp/server-descriptors/builtin/vtsls-server-descriptor'
+import { BUILTIN_LSP_SERVER_DESCRIPTORS } from '../../../../shared/lsp/server-descriptors/builtin/builtin-lsp-server-descriptors'
 import type {
   CustomLspServerConfig,
   LspServerDescriptor
@@ -40,7 +40,8 @@ type WorkspaceScopedCustomEntry = {
   descriptors: LspServerDescriptor[]
 }
 
-const DEFAULT_BUILTIN_LSP_DESCRIPTORS: readonly LspServerDescriptor[] = [VTSLS_SERVER_DESCRIPTOR]
+const DEFAULT_BUILTIN_LSP_DESCRIPTORS: readonly LspServerDescriptor[] =
+  BUILTIN_LSP_SERVER_DESCRIPTORS
 
 export class LspDescriptorRegistry {
   private readonly builtinDescriptors = new Map<string, LspServerDescriptor>()

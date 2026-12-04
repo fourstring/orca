@@ -866,6 +866,9 @@
       "triggerError": "{{servers}} · Error",
       "tooltipHeading": "{{servers}} · {{state}}",
       "ariaLabel": "Language server: {{servers}}, {{state}}"
+    },
+    "lsp": {
+      "switchHeaderSource": "Switch Header / Source"
     }
   },
   "githubChecks": {

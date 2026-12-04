@@ -15,10 +15,15 @@ import { toRuntimeWorktreeSelector } from '@/runtime/rpc/targets/runtime-worktre
 import { resolveEditorModelOwner } from '../model-lifetime/identity/editor-model-owner'
 import type { LspModelContext } from '@/lib/editor/lsp/monaco-bridge/lsp-model-context-store'
 import { filePathToLspUri } from '@/lib/editor/lsp/monaco-bridge/lsp-monaco-protocol-codec'
+import { monaco } from '@/lib/editor/monaco/monaco-setup'
 import {
   attachMonacoModelToLsp,
   type LspModelDocumentAttachment
 } from '@/lib/editor/lsp/monaco-bridge/lsp-model-document-sync'
+import {
+  installClangdSwitchSourceHeaderAction,
+  isClangdHeaderSwitchLanguage
+} from '@/lib/editor/lsp/workbench/clangd-switch-source-header'
 
 function resolveEditorLspModelContext(params: {
   fileId: string
@@ -115,11 +120,15 @@ export function useMonacoLspAttachment(params: {
       return
     }
     const attachment = attachMonacoModelToLsp({ model, context })
+    const switchHeaderAction = isClangdHeaderSwitchLanguage(context.languageId)
+      ? installClangdSwitchSourceHeaderAction(mountedEditor, monaco)
+      : null
     attachmentRef.current = attachment
     return () => {
       if (attachmentRef.current === attachment) {
         attachmentRef.current = null
       }
+      switchHeaderAction?.dispose()
       attachment.dispose()
     }
   }, [mountedEditor, fileId, filePath, coreLanguage, worktreeId, passiveMirror, liveTail])

@@ -8,9 +8,10 @@ import type {
   SpawnedLspServerProcess
 } from '../process-launch/lsp-host-process-spawner'
 import {
-  applyVtslsTsdkToConfig,
-  probeWorkspaceTypeScriptTsdk
-} from '../toolchain-discovery/typescript-tsdk-probe'
+  formatToolchainLaunchFailure,
+  prepareLspToolchainLaunch
+} from '../toolchain-discovery/lsp-session-toolchain-probes'
+import { applyVtslsTsdkToConfig } from '../toolchain-discovery/typescript-tsdk-probe'
 import { buildLspInitializeParams } from './lsp-client-capabilities'
 import { sanitizeUntrustedLspInitializationOptions } from '../security/lsp-untrusted-payload-sanitizer'
 import {
@@ -43,6 +44,7 @@ export type EstablishedLspSessionConnection = {
   channel: ContentLengthJsonRpcChannel
   capabilities: Record<string, unknown>
   activeToolchainLabel?: string
+  activeToolchainPath: string
 }
 
 export async function sendTranslatedChannelRequest(params: {
@@ -101,38 +103,42 @@ export async function launchAndInitializeLspConnection(
       `No eligible command candidates for LSP server "${config.descriptor.displayName}" (trusted=${String(config.trustedWorkspace)})`
     )
   }
+  const toolchain = await prepareLspToolchainLaunch({
+    descriptor: config.descriptor,
+    executionHostId: config.executionHostId,
+    projectRoot: config.projectRoot,
+    workspaceBoundary: config.workspaceBoundary,
+    trustedWorkspace: config.trustedWorkspace,
+    signal: params.signal,
+    probeFs: config.probeFs,
+    tsdkProbeFs: config.tsdkProbeFs,
+    clangdProbeFs: config.clangdProbeFs,
+    rustToolchainProbe: config.rustToolchainProbe
+  })
+  if (params.isCancelled()) {
+    return null
+  }
   let proc: SpawnedLspServerProcess
-  let tsdkProbe: Awaited<ReturnType<typeof probeWorkspaceTypeScriptTsdk>>
-  const effectiveTsdkProbeFs =
-    config.tsdkProbeFs ??
-    (config.probeFs
-      ? {
-          isFile: (filePath: string) => config.probeFs!.exists(filePath),
-          readFile: () => Promise.reject(new Error('package.json read unavailable on probeFs'))
-        }
-      : undefined)
   try {
-    ;[proc, tsdkProbe] = await Promise.all([
-      config.spawner.spawnServerProcess({
-        executionHostId: config.executionHostId,
-        projectRoot: config.projectRoot,
-        workspaceBoundary: config.workspaceBoundary,
-        descriptor: config.descriptor,
-        trustedWorkspace: config.trustedWorkspace,
-        disallowedArgs: config.disallowedArgs,
-        signal: params.signal
-      }),
-      config.descriptor.id === 'vtsls' && config.trustedWorkspace
-        ? probeWorkspaceTypeScriptTsdk({
-            projectRoot: config.projectRoot,
-            workspaceBoundary: config.workspaceBoundary,
-            trustedWorkspace: config.trustedWorkspace,
-            probeFs: effectiveTsdkProbeFs
-          })
-        : Promise.resolve(null)
-    ])
+    proc = await config.spawner.spawnServerProcess({
+      executionHostId: config.executionHostId,
+      projectRoot: config.projectRoot,
+      workspaceBoundary: config.workspaceBoundary,
+      descriptor: toolchain.descriptor,
+      trustedWorkspace: config.trustedWorkspace,
+      disallowedArgs: config.disallowedArgs,
+      extraArgs: toolchain.extraArgs,
+      extraEnv: toolchain.extraEnv,
+      signal: params.signal
+    })
   } catch (error) {
-    throw new LspSpawnFailureError(error instanceof Error ? error.message : String(error), error)
+    const rawDetail = error instanceof Error ? error.message : String(error)
+    const detail = formatToolchainLaunchFailure(
+      config.descriptor.id,
+      rawDetail,
+      toolchain.missingBinaryGuidance
+    )
+    throw new LspSpawnFailureError(detail, error)
   }
 
   if (params.isCancelled()) {
@@ -147,10 +153,10 @@ export async function launchAndInitializeLspConnection(
 
   const translator = proc.uriTranslator
   const activeTsdkPath =
-    config.trustedWorkspace && tsdkProbe
+    config.trustedWorkspace && toolchain.vtslsTsdkPath
       ? translator
-        ? translator.hostPathToGuestPath(tsdkProbe.tsdkPath)
-        : tsdkProbe.tsdkPath
+        ? translator.hostPathToGuestPath(toolchain.vtslsTsdkPath)
+        : toolchain.vtslsTsdkPath
       : undefined
   const msgCtx = {
     sessionKey: config.sessionKey,
@@ -189,6 +195,14 @@ export async function launchAndInitializeLspConnection(
   let initExit: SpawnedLspProcessExit | null = null
   const toInitExitError = (exit: SpawnedLspProcessExit): Error => {
     const detail = exit.stderrTail.trim()
+    const formatted = formatToolchainLaunchFailure(
+      config.descriptor.id,
+      detail,
+      toolchain.missingBinaryGuidance
+    )
+    if (formatted !== detail) {
+      return new LspSpawnFailureError(formatted)
+    }
     return new Error(
       `LSP server exited during initialize (code=${String(exit.code)}, signal=${String(exit.signal)})${detail ? `: ${detail}` : ''}`
     )
@@ -239,7 +253,10 @@ export async function launchAndInitializeLspConnection(
       proc,
       channel,
       capabilities: initResult?.capabilities ?? {},
-      ...(tsdkProbe ? { activeToolchainLabel: tsdkProbe.activeToolchainLabel } : {})
+      activeToolchainPath: toolchain.activeToolchainPath ?? proc.resolvedCommand,
+      ...(toolchain.activeToolchainLabel
+        ? { activeToolchainLabel: toolchain.activeToolchainLabel }
+        : {})
     }
   } catch (error) {
     const killedForTimeoutOrCancel =

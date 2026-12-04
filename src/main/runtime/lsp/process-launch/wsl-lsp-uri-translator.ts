@@ -154,6 +154,9 @@ function rewriteUnknownPayload(
   mapPath: (filePath: string) => string,
   depth: number
 ): unknown {
+  if (depth === 0 && typeof value === 'string' && FILE_OR_REMOTE_URI_SCHEME.test(value)) {
+    return mapUri(value)
+  }
   if (depth > 32 || value === null || value === undefined || typeof value !== 'object') {
     return value
   }
