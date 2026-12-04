@@ -211,7 +211,8 @@ export class LspManagedSession {
       this.proc = connected.proc
       this.channel = connected.channel
       this.caps.capabilities = connected.capabilities
-      this.caps.setActiveToolchain(connected.proc.resolvedCommand, connected.activeToolchainLabel)
+      const toolchainPath = connected.activeToolchainPath ?? connected.proc.resolvedCommand
+      this.caps.setActiveToolchain(toolchainPath, connected.activeToolchainLabel)
       this.setState(this.caps.activeProgressTokens.size > 0 ? 'indexing' : 'ready', null)
       this.documents.replayAllOpen(gen, (m, p) =>
         Conn.sendTranslatedChannelNotification(this.channel, this.proc, m, p)

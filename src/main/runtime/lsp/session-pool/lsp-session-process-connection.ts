@@ -8,9 +8,10 @@ import type {
   SpawnedLspServerProcess
 } from '../process-launch/lsp-host-process-spawner'
 import {
-  applyVtslsTsdkToConfig,
-  probeWorkspaceTypeScriptTsdk
-} from '../toolchain-discovery/typescript-tsdk-probe'
+  applySessionToolchainToConfig,
+  bindSessionToolchainForProcess,
+  probeSessionToolchain
+} from './lsp-session-toolchain-probes'
 import { buildLspInitializeParams } from './lsp-client-capabilities'
 import { sanitizeUntrustedLspInitializationOptions } from '../security/lsp-untrusted-payload-sanitizer'
 import {
@@ -43,6 +44,7 @@ export type EstablishedLspSessionConnection = {
   channel: ContentLengthJsonRpcChannel
   capabilities: Record<string, unknown>
   activeToolchainLabel?: string
+  activeToolchainPath?: string
 }
 
 export async function sendTranslatedChannelRequest(params: {
@@ -102,17 +104,9 @@ export async function launchAndInitializeLspConnection(
     )
   }
   let proc: SpawnedLspServerProcess
-  let tsdkProbe: Awaited<ReturnType<typeof probeWorkspaceTypeScriptTsdk>>
-  const effectiveTsdkProbeFs =
-    config.tsdkProbeFs ??
-    (config.probeFs
-      ? {
-          isFile: (filePath: string) => config.probeFs!.exists(filePath),
-          readFile: () => Promise.reject(new Error('package.json read unavailable on probeFs'))
-        }
-      : undefined)
+  let probedToolchain: Awaited<ReturnType<typeof probeSessionToolchain>>
   try {
-    ;[proc, tsdkProbe] = await Promise.all([
+    ;[proc, probedToolchain] = await Promise.all([
       config.spawner.spawnServerProcess({
         executionHostId: config.executionHostId,
         projectRoot: config.projectRoot,
@@ -122,14 +116,7 @@ export async function launchAndInitializeLspConnection(
         disallowedArgs: config.disallowedArgs,
         signal: params.signal
       }),
-      config.descriptor.id === 'vtsls' && config.trustedWorkspace
-        ? probeWorkspaceTypeScriptTsdk({
-            projectRoot: config.projectRoot,
-            workspaceBoundary: config.workspaceBoundary,
-            trustedWorkspace: config.trustedWorkspace,
-            probeFs: effectiveTsdkProbeFs
-          })
-        : Promise.resolve(null)
+      probeSessionToolchain(config, params.signal)
     ])
   } catch (error) {
     throw new LspSpawnFailureError(error instanceof Error ? error.message : String(error), error)
@@ -146,12 +133,7 @@ export async function launchAndInitializeLspConnection(
   })
 
   const translator = proc.uriTranslator
-  const activeTsdkPath =
-    config.trustedWorkspace && tsdkProbe
-      ? translator
-        ? translator.hostPathToGuestPath(tsdkProbe.tsdkPath)
-        : tsdkProbe.tsdkPath
-      : undefined
+  const activeToolchain = bindSessionToolchainForProcess(probedToolchain, translator)
   const msgCtx = {
     sessionKey: config.sessionKey,
     serverId: config.descriptor.id,
@@ -161,7 +143,7 @@ export async function launchAndInitializeLspConnection(
     projectRootUri: params.projectRootUri,
     descriptor: config.descriptor,
     trustedWorkspace: config.trustedWorkspace,
-    activeTsdkPath,
+    activeToolchain,
     activeProgressTokens: params.activeProgressTokens,
     registeredCapabilitiesById: params.registeredCapabilitiesById,
     isDocumentShadow: params.isDocumentShadow,
@@ -208,10 +190,12 @@ export async function launchAndInitializeLspConnection(
     projectRoot: config.projectRoot,
     workspaceBoundary: config.workspaceBoundary
   })
-  const initOptions =
-    config.trustedWorkspace && activeTsdkPath
-      ? applyVtslsTsdkToConfig(baseInitOptions, activeTsdkPath)
-      : baseInitOptions
+  const initOptions = applySessionToolchainToConfig({
+    base: baseInitOptions,
+    descriptor: config.descriptor,
+    trustedWorkspace: config.trustedWorkspace,
+    toolchain: activeToolchain
+  })
   const hostInitParams = buildLspInitializeParams({
     projectRoot: config.projectRoot,
     projectRootUri: params.projectRootUri,
@@ -239,7 +223,12 @@ export async function launchAndInitializeLspConnection(
       proc,
       channel,
       capabilities: initResult?.capabilities ?? {},
-      ...(tsdkProbe ? { activeToolchainLabel: tsdkProbe.activeToolchainLabel } : {})
+      ...(activeToolchain
+        ? {
+            activeToolchainLabel: activeToolchain.activeToolchainLabel,
+            activeToolchainPath: activeToolchain.hostPath
+          }
+        : {})
     }
   } catch (error) {
     const killedForTimeoutOrCancel =

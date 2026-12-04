@@ -7,7 +7,10 @@ import {
 } from '../jsonrpc-framing/jsonrpc-channel-protocol'
 import { isPlainObjectRecord } from '../process-launch/lsp-file-uri-codec'
 import type { LspWatchedFileSpec } from '../file-watching/lsp-watched-file-matcher'
-import { applyVtslsTsdkToConfig } from '../toolchain-discovery/typescript-tsdk-probe'
+import {
+  applySessionToolchainToConfig,
+  type ResolvedLspSessionToolchain
+} from './lsp-session-toolchain-probes'
 import { lookupConfigurationSection } from './lsp-client-capabilities'
 import {
   sanitizeUntrustedConfigurationResponse,
@@ -38,7 +41,7 @@ export type ServerMessageSessionContext = ServerNotificationContext & {
   readonly projectRootUri: string
   readonly descriptor: LspServerDescriptor
   readonly trustedWorkspace: boolean
-  readonly activeTsdkPath?: string
+  readonly activeToolchain?: ResolvedLspSessionToolchain | null
   readonly registeredCapabilitiesById: Map<string, DynamicCapabilityRegistration>
   getConfigurationProvider(): LspWorkspaceConfigurationProvider | null
   getApplyWorkspaceEditHandler(): LspApplyWorkspaceEditHandler | null
@@ -171,10 +174,12 @@ export async function handleIncomingServerRequest(
       projectRoot: ctx.projectRoot,
       workspaceBoundary: ctx.workspaceBoundary
     })
-    const effectiveSettings =
-      ctx.trustedWorkspace && ctx.activeTsdkPath && ctx.serverId === 'vtsls'
-        ? applyVtslsTsdkToConfig(sanitizedSettings, ctx.activeTsdkPath)
-        : sanitizedSettings
+    const effectiveSettings = applySessionToolchainToConfig({
+      base: sanitizedSettings,
+      descriptor: ctx.descriptor,
+      trustedWorkspace: ctx.trustedWorkspace,
+      toolchain: ctx.activeToolchain
+    })
     return rawItems.map((item) => lookupConfigurationSection(effectiveSettings, item.section))
   }
 

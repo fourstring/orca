@@ -94,6 +94,7 @@ export function createPoolManagedSession(params: {
     spawner: settings.spawner,
     probeFs: settings.probeFs,
     tsdkProbeFs: settings.tsdkProbeFs,
+    pythonProbeDeps: settings.pythonProbeDeps,
     idleShutdownMs: settings.idleShutdownMs,
     initializeTimeoutMs: settings.initializeTimeoutMs,
     defaultRequestTimeoutMs: settings.defaultRequestTimeoutMs,

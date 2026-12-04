@@ -13,6 +13,7 @@ import {
 import { createAbortError } from '../jsonrpc-framing/jsonrpc-channel-protocol'
 import type { LspWatchedFileSpec } from '../file-watching/lsp-watched-file-matcher'
 import type { LspProcessSpawner } from '../process-launch/lsp-host-process-spawner'
+import type { PythonInterpreterProbeDeps } from '../toolchain-discovery/python-interpreter-probe'
 import type { TypeScriptTsdkProbeFs } from '../toolchain-discovery/typescript-tsdk-probe'
 import type { LspManagedSession } from './lsp-managed-session'
 import type {
@@ -98,6 +99,7 @@ export type LspSessionSupervisorOptions = {
   spawner?: LspProcessSpawner
   probeFs?: LspProjectRootProbeFs
   tsdkProbeFs?: TypeScriptTsdkProbeFs
+  pythonProbeDeps?: PythonInterpreterProbeDeps
   maxConcurrentHeavyweightSessions?: number
   idleShutdownMs?: number
   initializeTimeoutMs?: number
@@ -123,6 +125,7 @@ export type LspManagedSessionConfig = {
   spawner: LspProcessSpawner
   probeFs?: LspProjectRootProbeFs
   tsdkProbeFs?: TypeScriptTsdkProbeFs
+  pythonProbeDeps?: PythonInterpreterProbeDeps
   idleShutdownMs: number
   initializeTimeoutMs: number
   defaultRequestTimeoutMs: number
@@ -173,6 +176,7 @@ export type LspSessionPoolSettings = {
   spawner: LspProcessSpawner
   probeFs?: LspProjectRootProbeFs
   tsdkProbeFs?: TypeScriptTsdkProbeFs
+  pythonProbeDeps?: PythonInterpreterProbeDeps
   maxConcurrentHeavyweightSessions: number
   idleShutdownMs: number
   initializeTimeoutMs: number
