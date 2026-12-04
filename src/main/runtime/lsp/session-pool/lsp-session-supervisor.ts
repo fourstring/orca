@@ -50,6 +50,12 @@ export {
   type LspWorkspaceTrustEvaluator
 }
 
+type LspHostScopedCall = {
+  executionHostId?: string
+  workspaceBoundary?: string
+  signal?: AbortSignal
+}
+
 export class LspSessionSupervisor {
   readonly registry: LspDescriptorRegistry
   private readonly pool: LspSessionPool
@@ -106,20 +112,20 @@ export class LspSessionSupervisor {
   setWorkspaceConfigurationProvider(provider: LspWorkspaceConfigurationProvider | null): void {
     this.workspaceConfigurationProvider = provider
   }
-
   onWatchedFilesRegistrationChanged(
     listener: (event: LspWatchedFilesRegistrationEvent) => void
   ): () => void {
     return this.broadcaster.onWatchedFilesRegistrationChanged(listener)
   }
-
+  onDispose(listener: () => Promise<void> | void): () => void {
+    return this.broadcaster.onDispose(listener)
+  }
   subscribeEvents(
     listener: (event: LspServerPushEvent) => void,
     filter?: { executionHostId?: string; workspaceRoot?: string }
   ): () => void {
     return this.broadcaster.subscribeEvents(listener, filter)
   }
-
   verifyExternalDefinitionAllowance(params: {
     token: string
     executionHostId: string
@@ -133,11 +139,7 @@ export class LspSessionSupervisor {
   }
 
   async ensureSession(
-    params: LspEnsureSessionParams & {
-      executionHostId?: string
-      workspaceBoundary?: string
-      signal?: AbortSignal
-    }
+    params: LspEnsureSessionParams & LspHostScopedCall
   ): Promise<LspEnsureSessionResult> {
     const resolved = await this.pool.resolveSessions(params, {
       createIfMissing: true,
@@ -146,13 +148,7 @@ export class LspSessionSupervisor {
     return { sessions: resolved.map((session) => session.snapshot()) }
   }
 
-  syncDocument(
-    params: LspSyncDocumentParams & {
-      executionHostId?: string
-      workspaceBoundary?: string
-      signal?: AbortSignal
-    }
-  ): Promise<LspSyncDocumentResult> {
+  syncDocument(params: LspSyncDocumentParams & LspHostScopedCall): Promise<LspSyncDocumentResult> {
     const queueKey = `${normalizeLspExecutionHostKey(params.executionHostId)}\0${params.documentUri}`
     return this.syncQueue.enqueue(queueKey, async () => {
       const createIfMissing = params.syncKind === 'open' || params.syncKind === 'change'
@@ -177,13 +173,7 @@ export class LspSessionSupervisor {
     })
   }
 
-  async request(
-    params: LspRequestParams & {
-      executionHostId?: string
-      workspaceBoundary?: string
-      signal?: AbortSignal
-    }
-  ): Promise<LspRequestResult> {
+  async request(params: LspRequestParams & LspHostScopedCall): Promise<LspRequestResult> {
     assertAllowedClientLspMethod(params.method)
     const sessions = await this.pool.resolveSessions(params, {
       createIfMissing: true,
@@ -203,13 +193,7 @@ export class LspSessionSupervisor {
     return { responses }
   }
 
-  async notify(
-    params: LspNotifyParams & {
-      executionHostId?: string
-      workspaceBoundary?: string
-      signal?: AbortSignal
-    }
-  ): Promise<LspNotifyResult> {
+  async notify(params: LspNotifyParams & LspHostScopedCall): Promise<LspNotifyResult> {
     assertAllowedClientLspMethod(params.method)
     const sessions = await this.pool.resolveSessions(params, {
       createIfMissing: true,
@@ -246,11 +230,7 @@ export class LspSessionSupervisor {
   }
 
   async restartSession(
-    params: LspRestartSessionParams & {
-      executionHostId?: string
-      workspaceBoundary?: string
-      signal?: AbortSignal
-    }
+    params: LspRestartSessionParams & LspHostScopedCall
   ): Promise<LspRestartSessionResult> {
     const restartedSessions = await this.pool.restartMatching(
       {
@@ -280,15 +260,21 @@ export class LspSessionSupervisor {
     }
   }
 
-  notifyWatchedFilesChanged(params: {
+  deliverWatchedFileChanges(params: {
     executionHostId: string
     changes: readonly LspWatchedFileChange[]
   }): Promise<number> {
     return this.pool.deliverWatchedFileChanges(params.executionHostId, params.changes)
   }
-
+  notifyWatchedFilesChanged(params: {
+    executionHostId: string
+    changes: readonly LspWatchedFileChange[]
+  }): Promise<number> {
+    return this.deliverWatchedFileChanges(params)
+  }
   async dispose(): Promise<void> {
     this.allowances.clear()
+    await this.broadcaster.runDisposeHooks()
     await this.pool.dispose()
     this.broadcaster.clear()
   }

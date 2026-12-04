@@ -11,6 +11,7 @@ import {
   type LspProjectRootProbeFs
 } from '../descriptor-registry/lsp-descriptor-registry'
 import { createAbortError } from '../jsonrpc-framing/jsonrpc-channel-protocol'
+import type { LspWatchedFileSpec } from '../file-watching/lsp-watched-file-matcher'
 import type { LspProcessSpawner } from '../process-launch/lsp-host-process-spawner'
 import type { LspManagedSession } from './lsp-managed-session'
 import type {
@@ -88,6 +89,7 @@ export type LspWatchedFilesRegistrationEvent = {
   executionHostId: string
   projectRoot: string
   globs: readonly string[]
+  watchers: readonly LspWatchedFileSpec[]
 }
 
 export type LspSessionSupervisorOptions = {
@@ -126,7 +128,10 @@ export type LspManagedSessionConfig = {
   now: () => number
   onEmitEvent: (event: LspServerPushEvent) => void
   onIdleExpired: (session: LspManagedSession) => void
-  onWatchedFilesGlobsChanged: (globs: readonly string[]) => void
+  onWatchedFilesGlobsChanged: (
+    globs: readonly string[],
+    watchers: readonly LspWatchedFileSpec[]
+  ) => void
   getConfigurationProvider: () => LspWorkspaceConfigurationProvider | null
   getApplyWorkspaceEditHandler: () => LspApplyWorkspaceEditHandler | null
   getDiagnosticBackpressureTransform: () => LspDiagnosticBackpressureTransform | null

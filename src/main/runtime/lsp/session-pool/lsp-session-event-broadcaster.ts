@@ -13,6 +13,7 @@ export class LspSessionEventBroadcaster {
   private readonly watchedFilesListeners = new Set<
     (event: LspWatchedFilesRegistrationEvent) => void
   >()
+  private readonly disposeListeners = new Set<() => Promise<void> | void>()
 
   subscribeEvents(
     listener: (event: LspServerPushEvent) => void,
@@ -42,6 +43,23 @@ export class LspSessionEventBroadcaster {
     }
   }
 
+  onDispose(listener: () => Promise<void> | void): () => void {
+    this.disposeListeners.add(listener)
+    return () => {
+      this.disposeListeners.delete(listener)
+    }
+  }
+
+  async runDisposeHooks(): Promise<void> {
+    const hooks = [...this.disposeListeners]
+    this.disposeListeners.clear()
+    await Promise.allSettled(
+      hooks.map(async (hook) => {
+        await hook()
+      })
+    )
+  }
+
   broadcastEvent(sourceSession: LspManagedSession, event: LspServerPushEvent): void {
     for (const sub of this.subscribers) {
       if (matchesSessionScopeFilter(sourceSession, sub)) {
@@ -67,5 +85,6 @@ export class LspSessionEventBroadcaster {
   clear(): void {
     this.subscribers.clear()
     this.watchedFilesListeners.clear()
+    this.disposeListeners.clear()
   }
 }

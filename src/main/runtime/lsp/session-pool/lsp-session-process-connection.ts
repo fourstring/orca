@@ -1,5 +1,6 @@
 import type { LspWorkDoneProgressPayload } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import { ContentLengthJsonRpcChannel } from '../jsonrpc-framing/content-length-jsonrpc-channel'
+import type { LspWatchedFileSpec } from '../file-watching/lsp-watched-file-matcher'
 import { JsonRpcRemoteError } from '../jsonrpc-framing/jsonrpc-channel-protocol'
 import { filterCandidatesForWorkspaceTrust } from '../process-launch/lsp-command-candidate-resolver'
 import type {
@@ -25,7 +26,8 @@ export type LspSessionConnectionParams = {
   isDocumentShadow: (documentUri: string) => boolean
   onCapabilitiesUpdated: (
     dynamicCapabilities: Record<string, unknown>,
-    watchedGlobs: string[]
+    watchedGlobs: string[],
+    watchedSpecs: LspWatchedFileSpec[]
   ) => void
   onProgressUpdated: () => void
   onProcessExited: (exit: SpawnedLspProcessExit) => void
