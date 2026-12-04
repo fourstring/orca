@@ -160,6 +160,9 @@ export const DEFAULT_LAZY_RPC_METHOD_GROUPS: readonly LazyRpcMethodGroup[] = [
   prefixRpcMethodGroup(['files.'], async () => (await import('./files/files')).FILE_METHODS, {
     streamingNames: ['files.watch']
   }),
+  prefixRpcMethodGroup(['lsp.'], async () => (await import('./lsp/lsp-methods')).LSP_METHODS, {
+    streamingNames: ['lsp.events']
+  }),
   prefixRpcMethodGroup(
     ['git.'],
     async () => (await import('./source-control/git/git')).GIT_METHODS

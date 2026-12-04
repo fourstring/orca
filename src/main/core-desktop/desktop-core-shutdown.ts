@@ -21,6 +21,7 @@ import { worktreeRemovalLifetime } from '../workspaces/removal/worktree-removal-
 import { ConnectorTurnEvents } from '../connector-cloud/connector-turn-events'
 import { getCanonicalUserDataPath } from '../persistence/loading-store/user-data-path'
 import { getWorkspaceCleanupRunner } from '../workspaces/cleanup/workspace-cleanup-runner-registry'
+import { disposeRuntimeLspSupervisor } from '../runtime/lsp/runtime-lsp-supervisor-registry'
 import { shutdownWatchersOnce } from '../startup/quit/filesystem-watcher-quit-shutdown'
 
 // Config deletion is best effort, not durable state.
@@ -173,6 +174,7 @@ export function beginDesktopCoreShutdown(
     runtime?.bots.slackIcons.shownRecords.finalSave() ?? Promise.resolve()
   const browserJoins = native.retireBrowsers()
   const emulatorShutdown = runtime?.getEmulatorBridge()?.destroyAllSessions() ?? Promise.resolve()
+  const lspShutdown = runtime ? disposeRuntimeLspSupervisor(runtime) : Promise.resolve()
   const finalStore = profile.store
   const beginSshShutdownAndFinalSave = (removalStopped: boolean) => {
     // Mark SSH leases detached synchronously immediately before final flush; no await may separate mutation from save.
@@ -250,6 +252,7 @@ export function beginDesktopCoreShutdown(
     { name: 'runtime-rpc', promise: rpcStopAndClear },
     { name: 'watchers', promise: watcherShutdown },
     { name: 'emulator', promise: emulatorShutdown },
+    { name: 'lsp-sessions', promise: lspShutdown },
     ...browserClientHostJoins,
     { name: 'ssh', promise: sshShutdown },
     { name: 'plugin-hosts', promise: pluginHostShutdown },

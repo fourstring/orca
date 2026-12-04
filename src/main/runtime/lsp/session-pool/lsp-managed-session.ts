@@ -1,0 +1,297 @@
+import type { LspServerDescriptor } from '../../../../shared/lsp/server-descriptors/lsp-server-descriptor'
+import type {
+  LspSessionLifecycleState,
+  LspSessionStatusSnapshot,
+  LspSyncDocumentParams
+} from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import type { ContentLengthJsonRpcChannel } from '../jsonrpc-framing/content-length-jsonrpc-channel'
+import { createAbortError } from '../jsonrpc-framing/jsonrpc-channel-protocol'
+import type { SpawnedLspServerProcess } from '../process-launch/lsp-host-process-spawner'
+import { hostPathToFileUri } from '../process-launch/wsl-lsp-uri-translator'
+import { LspSessionDocumentTracker } from './lsp-session-document-tracker'
+import { LspSessionCapabilityState } from './lsp-session-dynamic-capabilities'
+import { awaitWithAbort, type LspManagedSessionConfig } from './lsp-session-pool-types'
+import {
+  launchAndInitializeLspConnection,
+  sendTranslatedChannelNotification,
+  sendTranslatedChannelRequest
+} from './lsp-session-process-connection'
+import {
+  buildLspSessionStatusSnapshot,
+  formatUnexpectedLspExitDetail,
+  gracefullyShutdownLspProcess,
+  LspSessionCrashPolicy,
+  LspSessionOneShotTimers
+} from './lsp-session-process-shutdown'
+
+export type { LspManagedSessionConfig }
+
+export class LspManagedSession {
+  readonly sessionKey: string
+  readonly executionHostId: string
+  readonly projectRoot: string
+  readonly projectRootUri: string
+  readonly descriptor: LspServerDescriptor
+  readonly trustedWorkspace: boolean
+
+  private readonly config: LspManagedSessionConfig
+  private readonly timers = new LspSessionOneShotTimers()
+  private readonly documents = new LspSessionDocumentTracker()
+  private readonly caps: LspSessionCapabilityState
+  private readonly crashes: LspSessionCrashPolicy
+
+  private state: LspSessionLifecycleState = 'starting'
+  private errorMessage: string | null = null
+  private proc: SpawnedLspServerProcess | null = null
+  private channel: ContentLengthJsonRpcChannel | null = null
+  private cycleAbort: AbortController | null = null
+  private readyPromise: Promise<void> | null = null
+  private stopping = false
+  private disposed = false
+  private generation = 0
+  private lastActivityAt: number
+
+  constructor(config: LspManagedSessionConfig) {
+    this.config = config
+    this.sessionKey = config.sessionKey
+    this.executionHostId = config.executionHostId
+    this.projectRoot = config.projectRoot
+    this.projectRootUri = hostPathToFileUri(config.projectRoot)
+    this.descriptor = config.descriptor
+    this.trustedWorkspace = config.trustedWorkspace
+    this.lastActivityAt = config.now()
+    this.caps = new LspSessionCapabilityState(config.descriptor.watchedFileGlobs)
+    this.crashes = LspSessionCrashPolicy.fromConfig(config)
+  }
+
+  get lifecycleState(): LspSessionLifecycleState {
+    return this.state
+  }
+  get lastActiveTimestamp(): number {
+    return this.lastActivityAt
+  }
+  get realOpenDocumentCount(): number {
+    return this.documents.realDocumentCount
+  }
+  get currentWatchedGlobs(): readonly string[] {
+    return this.caps.watchedGlobs
+  }
+
+  snapshot(): LspSessionStatusSnapshot {
+    return buildLspSessionStatusSnapshot({
+      sessionKey: this.sessionKey,
+      descriptor: this.descriptor,
+      state: this.state,
+      projectRoot: this.projectRoot,
+      executionHostId: this.executionHostId,
+      caps: this.caps,
+      errorMessage: this.errorMessage,
+      restartCount: this.crashes.restartCount,
+      trustedWorkspace: this.trustedWorkspace
+    })
+  }
+
+  ensureReady(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      return Promise.reject(createAbortError(signal.reason))
+    }
+    if (this.disposed) {
+      return Promise.reject(new Error(`LSP session "${this.sessionKey}" is disposed`))
+    }
+    if (this.state === 'error') {
+      return Promise.reject(new Error(this.errorMessage ?? 'LSP session is in error state'))
+    }
+    if (!this.readyPromise) {
+      const cycle = this.startProcessCycle()
+      cycle.then(undefined, () => {})
+      this.readyPromise = cycle
+    }
+    return awaitWithAbort(this.readyPromise, signal)
+  }
+
+  syncDocument(sync: LspSyncDocumentParams, signal?: AbortSignal): Promise<void> {
+    this.lastActivityAt = this.config.now()
+    return this.documents.syncAndDispatch({
+      sync,
+      signal,
+      ensureReady: (sig) => this.ensureReady(sig),
+      currentGeneration: () => this.generation,
+      isLive: () => Boolean(this.channel && (this.state === 'ready' || this.state === 'indexing')),
+      send: (m, p) => sendTranslatedChannelNotification(this.channel, this.proc, m, p),
+      onActiveChange: () => this.timers.clearIdle(),
+      onAllClosed: () => {
+        if (!this.stopping && !this.disposed) {
+          this.armIdleTimer()
+        }
+      }
+    })
+  }
+
+  async sendRequest(
+    method: string,
+    lspParams: unknown,
+    options?: { signal?: AbortSignal; timeoutMs?: number }
+  ): Promise<unknown> {
+    this.lastActivityAt = this.config.now()
+    await this.ensureReady(options?.signal)
+    return sendTranslatedChannelRequest({
+      channel: this.channel,
+      proc: this.proc,
+      sessionKey: this.sessionKey,
+      method,
+      lspParams,
+      signal: options?.signal,
+      timeoutMs: options?.timeoutMs ?? this.config.defaultRequestTimeoutMs
+    })
+  }
+
+  async sendNotification(method: string, lspParams: unknown, signal?: AbortSignal): Promise<void> {
+    this.lastActivityAt = this.config.now()
+    await this.ensureReady(signal)
+    sendTranslatedChannelNotification(this.channel, this.proc, method, lspParams)
+  }
+
+  async restartManual(signal?: AbortSignal): Promise<LspSessionStatusSnapshot> {
+    if (this.disposed) {
+      throw new Error(`LSP session "${this.sessionKey}" is disposed`)
+    }
+    this.timers.clearAll(new Error('LSP session restarting'))
+    this.crashes.reset()
+    this.errorMessage = null
+    await this.shutdownCurrentProcess()
+    if (this.disposed) {
+      throw new Error(`LSP session "${this.sessionKey}" is disposed`)
+    }
+    this.stopping = false
+    this.state = 'starting'
+    this.readyPromise = null
+    await this.ensureReady(signal)
+    return this.snapshot()
+  }
+
+  async stop(): Promise<void> {
+    if (this.disposed) {
+      return
+    }
+    this.disposed = true
+    this.timers.clearAll(new Error('LSP session stopped'))
+    await this.shutdownCurrentProcess()
+    this.setState('stopped', null)
+  }
+
+  private async startProcessCycle(): Promise<void> {
+    const gen = ++this.generation
+    this.stopping = false
+    this.caps.resetForCycle()
+    const cycleAbort = new AbortController()
+    this.cycleAbort = cycleAbort
+    this.setState('starting', null)
+
+    try {
+      const connected = await launchAndInitializeLspConnection({
+        config: this.config,
+        projectRootUri: this.projectRootUri,
+        signal: cycleAbort.signal,
+        activeProgressTokens: this.caps.activeProgressTokens,
+        registeredCapabilitiesById: this.caps.registeredCapabilitiesById,
+        isCancelled: () => gen !== this.generation || this.disposed || this.stopping,
+        isDocumentShadow: (uri) => this.documents.isShadow(uri),
+        onCapabilitiesUpdated: (dyn, globs) => {
+          this.caps.applyDynamicUpdate(dyn, globs, this.sessionKey, this.descriptor.id, this.config)
+          this.emitStatus()
+        },
+        onProgressUpdated: () => this.reconcileProgressState(),
+        onProcessExited: (exit) => this.onConnectionExited(gen, exit)
+      })
+      if (!connected) {
+        throw new Error(`LSP session "${this.sessionKey}" stopped during startup`)
+      }
+      this.proc = connected.proc
+      this.channel = connected.channel
+      this.caps.capabilities = connected.capabilities
+      this.caps.activeToolchainPath = connected.proc.resolvedCommand
+      this.setState(this.caps.activeProgressTokens.size > 0 ? 'indexing' : 'ready', null)
+      this.documents.replayAllOpen(gen, (m, p) =>
+        sendTranslatedChannelNotification(this.channel, this.proc, m, p)
+      )
+      if (this.documents.totalCount === 0) {
+        this.armIdleTimer()
+      }
+    } catch (error) {
+      if (gen !== this.generation || this.stopping || this.disposed) {
+        throw error
+      }
+      await this.recoverFromFailure(error)
+    }
+  }
+
+  private recoverFromFailure(error: unknown): Promise<void> {
+    return this.crashes.handleCycleFailure(error, {
+      timers: this.timers,
+      isStopped: () => this.disposed || this.stopping,
+      onDegraded: (detail) => this.setState('degraded', detail),
+      onExhausted: (detail) => {
+        this.readyPromise = null
+        this.setState('error', detail)
+      },
+      retryStart: () => this.startProcessCycle()
+    })
+  }
+
+  private reconcileProgressState(): void {
+    const next = this.caps.reconcileProgressLifecycle(this.state)
+    if (next) {
+      this.setState(next, null)
+    } else {
+      this.emitStatus()
+    }
+  }
+
+  private onConnectionExited(
+    gen: number,
+    exit: { code: number | null; signal: NodeJS.Signals | null; stderrTail: string }
+  ): void {
+    if (gen !== this.generation || this.stopping || this.disposed) {
+      return
+    }
+    this.channel?.dispose(new Error('LSP server process exited unexpectedly'))
+    this.channel = null
+    this.proc = null
+    const recovery = this.recoverFromFailure(new Error(formatUnexpectedLspExitDetail(exit)))
+    recovery.then(undefined, () => {})
+    this.readyPromise = recovery
+  }
+
+  private async shutdownCurrentProcess(): Promise<void> {
+    this.stopping = true
+    this.cycleAbort?.abort()
+    this.cycleAbort = null
+    const channel = this.channel
+    const proc = this.proc
+    this.channel = null
+    this.proc = null
+    await gracefullyShutdownLspProcess({
+      channel,
+      proc,
+      shutdownTimeoutMs: this.config.shutdownTimeoutMs,
+      killFallbackMs: this.config.killFallbackMs
+    })
+  }
+
+  private armIdleTimer(): void {
+    this.timers.armIdle(this.config.idleShutdownMs, () => {
+      if (!this.disposed && !this.stopping && this.documents.totalCount === 0) {
+        this.config.onIdleExpired(this)
+      }
+    })
+  }
+
+  private setState(next: LspSessionLifecycleState, errorMessage: string | null): void {
+    this.state = next
+    this.errorMessage = errorMessage
+    this.emitStatus()
+  }
+  private emitStatus(): void {
+    this.config.onEmitEvent({ type: 'sessionStatus', session: this.snapshot() })
+  }
+}

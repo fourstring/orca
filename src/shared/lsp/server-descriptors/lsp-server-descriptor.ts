@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../../schema/lazy-zod-schema'
 
 export type LspDiffSnapshotStrategy = 'shadow-sibling' | 'hunk-mapped' | 'disabled'
 
-export type LspServerSource = 'builtin' | 'custom' | 'plugin'
+export type LspServerSource = 'builtin' | 'custom' | 'plugin' | 'workspace'
 
 export type LspCompanionRole = 'primary' | 'companion'
 
@@ -53,7 +53,9 @@ export const LspDiffSnapshotStrategySchema = lazyZodSchema(() =>
   z.enum(['shadow-sibling', 'hunk-mapped', 'disabled'])
 )
 
-export const LspServerSourceSchema = lazyZodSchema(() => z.enum(['builtin', 'custom', 'plugin']))
+export const LspServerSourceSchema = lazyZodSchema(() =>
+  z.enum(['builtin', 'custom', 'plugin', 'workspace'])
+)
 
 export const LspCompanionRoleSchema = lazyZodSchema(() => z.enum(['primary', 'companion']))
 
