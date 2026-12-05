@@ -74,7 +74,8 @@ function read(
           scope,
           operation.itemId,
           operation.inheritedAnchor,
-          operation.compareSubmissions
+          operation.compareSubmissions,
+          operation.includeAntigravityContext === true
         )
       }
     case 'saved-content':

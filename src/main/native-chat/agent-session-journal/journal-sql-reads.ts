@@ -55,8 +55,16 @@ export function journalSqlReads(
   return withJournalSqlFindReads(readers, sessionId, {
     mailObservation: async (attempt) =>
       (await read({ kind: 'mail-observation', attempt })).observation,
-    forkBoundary: async (itemId, inheritedAnchor, compareSubmissions) =>
-      (await read({ kind: 'fork-boundary', itemId, inheritedAnchor, compareSubmissions })).boundary,
+    forkBoundary: async (itemId, inheritedAnchor, compareSubmissions, includeAntigravityContext) =>
+      (
+        await read({
+          kind: 'fork-boundary',
+          itemId,
+          inheritedAnchor,
+          compareSubmissions,
+          ...(includeAntigravityContext ? { includeAntigravityContext: true } : {})
+        })
+      ).boundary,
     savedContent: async () => (await read({ kind: 'saved-content' })).content,
     conversationOutline: async (budgetBytes) =>
       (await read({ kind: 'conversation-outline', budgetBytes })).outline,

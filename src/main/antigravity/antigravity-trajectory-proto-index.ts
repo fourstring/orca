@@ -22,6 +22,10 @@ export class AntigravitySchemaUnsupportedError extends Error {
   override readonly name = 'AntigravitySchemaUnsupportedError'
 }
 
+export class AntigravityForkBoundaryError extends Error {
+  override readonly name = 'AntigravityForkBoundaryError'
+}
+
 export type IndexedBlobRow = {
   idx: number
   data: Uint8Array
@@ -110,7 +114,7 @@ export function findGenMetadataCutoff(
     }
     if (parsed.stepIndices.length > 0) {
       if (parsed.maxStepIdx > maxSourceStepIdx) {
-        throw new AntigravitySchemaUnsupportedError(
+        throw new AntigravityForkBoundaryError(
           `Antigravity gen_metadata row ${row.idx} references step ${parsed.maxStepIdx} beyond source max ${maxSourceStepIdx}.`
         )
       }
@@ -177,7 +181,7 @@ export function findExecutorMetadataCutoff(
       )
     }
     if (parsed.lastStepIdx > maxSourceStepIdx) {
-      throw new AntigravitySchemaUnsupportedError(
+      throw new AntigravityForkBoundaryError(
         `Antigravity executor_metadata row ${row.idx} references step ${parsed.lastStepIdx} beyond source max ${maxSourceStepIdx}.`
       )
     }

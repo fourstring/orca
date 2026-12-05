@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import SyncDatabase from '../sqlite/sync-database'
+import { forkAntigravityAtCheckpoint } from './antigravity-checkpoint-fork-client'
+import { AntigravityForkBoundaryError } from './antigravity-checkpoint-fork-contract'
 import { executeAntigravityCheckpointFork } from './antigravity-checkpoint-fork-store'
 
 const tempDirs: string[] = []
@@ -463,22 +465,170 @@ describe('executeAntigravityCheckpointFork', () => {
     ])
   })
 
-  it('rejects non-monotonic or malformed gen_metadata rows inside the copied prefix with zero residue', async () => {
+  it('rejects non-monotonic prefix rows with boundary_invalid, unknown non-empty tables & malformed metadata with schema_unsupported, and skips partial trailing JSONL lines', async () => {
     const fixture = await seedFixtureStore()
+    // Append a partial/corrupted trailing line before step 4 (must be skipped, not copied).
+    const transcriptFile = join(
+      fixture.appDataDir,
+      'brain',
+      fixture.srcId,
+      '.system_generated',
+      'logs',
+      'transcript.jsonl'
+    )
+    const origTranscript = await readFile(transcriptFile, 'utf8')
+    await writeFile(transcriptFile, `${origTranscript}{"step_index":3,"partial":true`, 'utf8')
+
+    // Valid fork with partial trailing line skips the broken line cleanly.
+    const cleanId = randomUUID()
+    const cleanRes = await executeAntigravityCheckpointFork({
+      appDataDir: fixture.appDataDir,
+      sourceSessionId: fixture.srcId,
+      newSessionId: cleanId,
+      cutStepIdx: 3
+    })
+    expect(cleanRes.ok).toBe(true)
+    const forkedLines = (
+      await readFile(
+        join(fixture.appDataDir, 'brain', cleanId, '.system_generated', 'logs', 'transcript.jsonl'),
+        'utf8'
+      )
+    )
+      .trim()
+      .split('\n')
+    expect(forkedLines.every((line) => JSON.parse(line))).toBe(true)
+    expect(forkedLines).toHaveLength(4)
+
+    // Non-monotonic gen_metadata row inside prefix rejects with boundary_invalid (not schema_unsupported).
     const db = new SyncDatabase(fixture.dbPath)
-    // Corrupt row idx 0 (inside prefix <= maxGenIdx=1) so its maxStepIdx exceeds cutStepIdx=3.
     db.prepare('UPDATE gen_metadata SET data = ? WHERE idx = 0').run(makeGenBlob([1, 7], 'turn-1'))
     db.close()
-
-    const res = await executeAntigravityCheckpointFork({
+    const nonMonotonic = await executeAntigravityCheckpointFork({
       appDataDir: fixture.appDataDir,
       sourceSessionId: fixture.srcId,
       newSessionId: randomUUID(),
       cutStepIdx: 3
     })
-    expect(res).toMatchObject({ ok: false, code: 'schema_unsupported' })
-    const convFiles = await readdir(join(fixture.appDataDir, 'conversations'))
-    expect(convFiles.every((f) => f.startsWith(`${fixture.srcId}.db`))).toBe(true)
+    expect(nonMonotonic).toMatchObject({ ok: false, code: 'boundary_invalid' })
+
+    // Malformed trajectory_metadata_blob fails closed with schema_unsupported.
+    const fixture2 = await seedFixtureStore()
+    const db2 = new SyncDatabase(fixture2.dbPath)
+    db2
+      .prepare("UPDATE trajectory_metadata_blob SET data = ? WHERE id = 'main'")
+      .run(Uint8Array.from([0xff, 0xff, 0xff]))
+    db2.close()
+    expect(
+      await executeAntigravityCheckpointFork({
+        appDataDir: fixture2.appDataDir,
+        sourceSessionId: fixture2.srcId,
+        newSessionId: randomUUID(),
+        cutStepIdx: 3
+      })
+    ).toMatchObject({ ok: false, code: 'schema_unsupported' })
+
+    // Unknown non-empty future table fails closed with schema_unsupported.
+    const fixture3 = await seedFixtureStore()
+    const db3 = new SyncDatabase(fixture3.dbPath)
+    db3.exec(
+      'CREATE TABLE future_state (id integer PRIMARY KEY); INSERT INTO future_state VALUES (1);'
+    )
+    db3.close()
+    expect(
+      await executeAntigravityCheckpointFork({
+        appDataDir: fixture3.appDataDir,
+        sourceSessionId: fixture3.srcId,
+        newSessionId: randomUUID(),
+        cutStepIdx: 3
+      })
+    ).toMatchObject({ ok: false, code: 'schema_unsupported' })
+  })
+
+  it('refuses session ID collisions without deleting existing conversations and sweeps temp/orphan files after worker_unavailable', async () => {
+    const fixture = await seedFixtureStore()
+
+    // Collision with sourceSessionId must fail immediately and leave source intact.
+    await expect(
+      forkAntigravityAtCheckpoint({
+        appDataDir: fixture.appDataDir,
+        sourceSessionId: fixture.srcId,
+        newSessionId: fixture.srcId,
+        cutStepIdx: 3
+      })
+    ).rejects.toThrow(AntigravityForkBoundaryError)
+    expect((await stat(fixture.dbPath)).isFile()).toBe(true)
+
+    // Collision with another pre-existing target conversation must return target_exists and preserve it.
+    const existingId = '99999999-9999-4999-8999-999999999999'
+    const existingDb = join(fixture.appDataDir, 'conversations', `${existingId}.db`)
+    await writeFile(existingDb, 'do-not-delete')
+    const collided = await executeAntigravityCheckpointFork({
+      appDataDir: fixture.appDataDir,
+      sourceSessionId: fixture.srcId,
+      newSessionId: existingId,
+      cutStepIdx: 3
+    })
+    expect(collided).toMatchObject({ ok: false, code: 'target_exists' })
+    await expect(
+      forkAntigravityAtCheckpoint(
+        {
+          appDataDir: fixture.appDataDir,
+          sourceSessionId: fixture.srcId,
+          newSessionId: existingId,
+          cutStepIdx: 3
+        },
+        {
+          runWorker: async () => collided,
+          waitForWorkerRetired: async () => {}
+        }
+      )
+    ).rejects.toThrow(AntigravityForkBoundaryError)
+    expect(await readFile(existingDb, 'utf8')).toBe('do-not-delete')
+
+    // On worker_unavailable (timeout/crash), wait for worker retirement then sweep both temp and final files.
+    const orphanId = randomUUID()
+    const tempDb = join(fixture.appDataDir, 'conversations', `.orca-fork-${orphanId}-deadbeef.db`)
+    const tempBrain = join(fixture.appDataDir, 'brain', `.orca-fork-${orphanId}-deadbeef`)
+    const tempAnn = join(fixture.appDataDir, 'annotations', `.orca-fork-${orphanId}-deadbeef.pbtxt`)
+    const committedBrain = join(fixture.appDataDir, 'brain', orphanId)
+    await writeFile(tempDb, 'partial-db')
+    await mkdir(tempBrain, { recursive: true })
+    await writeFile(join(tempBrain, 'plan.md'), 'partial-brain')
+    await writeFile(tempAnn, 'partial-ann')
+    await mkdir(committedBrain, { recursive: true })
+
+    let retiredBeforeCleanup = false
+    await expect(
+      forkAntigravityAtCheckpoint(
+        {
+          appDataDir: fixture.appDataDir,
+          sourceSessionId: fixture.srcId,
+          newSessionId: orphanId,
+          cutStepIdx: 3
+        },
+        {
+          runWorker: async () => ({
+            ok: false,
+            code: 'worker_unavailable',
+            message: 'Foreign SQLite reader antigravityCheckpointFork timed out'
+          }),
+          waitForWorkerRetired: async () => {
+            // Confirm orphan temp files are still present until retired() resolves.
+            const files = await readdir(join(fixture.appDataDir, 'conversations'))
+            retiredBeforeCleanup = files.includes(`.orca-fork-${orphanId}-deadbeef.db`)
+          }
+        }
+      )
+    ).rejects.toThrow(/timed out/)
+
+    expect(retiredBeforeCleanup).toBe(true)
+    expect(await readdir(join(fixture.appDataDir, 'conversations'))).toEqual([
+      `${fixture.srcId}.db`,
+      `${existingId}.db`
+    ])
     expect(await readdir(join(fixture.appDataDir, 'brain'))).toEqual([fixture.srcId])
+    expect(await readdir(join(fixture.appDataDir, 'annotations'))).toEqual([
+      `${fixture.srcId}.pbtxt`
+    ])
   })
 })

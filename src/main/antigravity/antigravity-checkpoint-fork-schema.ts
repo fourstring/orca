@@ -18,6 +18,11 @@ const REQUIRED_SCHEMA: Readonly<Record<string, readonly string[]>> = {
   executor_metadata: ['idx', 'data'],
   trajectory_metadata_blob: ['id', 'data']
 }
+const KNOWN_TABLES = new Set([
+  ...Object.keys(REQUIRED_SCHEMA),
+  'parent_references',
+  'battle_mode_infos'
+])
 
 export function quoteSqliteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`
@@ -86,6 +91,17 @@ export function validateAntigravitySchemaAndReadDdl(srcDb: SyncDatabase): Antigr
   }
   if (tableNames.has('battle_mode_infos')) {
     columnsByTable.set('battle_mode_infos', readTableColumns(srcDb, 'battle_mode_infos'))
+  }
+  for (const table of tableNames) {
+    if (KNOWN_TABLES.has(table)) {
+      continue
+    }
+    const nonEmpty = srcDb.prepare(`SELECT 1 FROM ${quoteSqliteIdent(table)} LIMIT 1`).get()
+    if (nonEmpty !== undefined) {
+      throw new AntigravitySchemaUnsupportedError(
+        `Antigravity conversation database contains unsupported non-empty table: ${table}`
+      )
+    }
   }
   const indexDdls = srcDb
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")

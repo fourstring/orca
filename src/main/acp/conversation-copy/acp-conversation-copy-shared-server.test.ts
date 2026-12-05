@@ -28,7 +28,8 @@ vi.mock('../../antigravity/antigravity-checkpoint-fork-worker-spawn', async () =
   return {
     runAntigravityCheckpointForkViaWorker: (
       request: Parameters<typeof client.runAntigravityCheckpointFork>[0]
-    ) => client.runAntigravityCheckpointFork(request)
+    ) => client.runAntigravityCheckpointFork(request),
+    waitForAntigravityForkWorkerRetired: () => client.antigravityCheckpointForkRetired()
   }
 })
 
@@ -137,7 +138,10 @@ async function seedAntigravityStore(
       1,
       Uint8Array.from([(3 << 3) | 0, 3, ...encodeBytesField(9, Buffer.from('turn-2'))])
     )
-    db.prepare('INSERT INTO trajectory_metadata_blob VALUES (?, ?)').run('main', Buffer.from('m'))
+    db.prepare('INSERT INTO trajectory_metadata_blob VALUES (?, ?)').run(
+      'main',
+      Uint8Array.from(encodeBytesField(6, Buffer.from(sessionId)))
+    )
   } finally {
     db.close()
   }

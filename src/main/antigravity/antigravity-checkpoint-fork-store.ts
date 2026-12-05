@@ -33,6 +33,18 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+async function pathExists(filePath: string): Promise<boolean> {
+  try {
+    await stat(filePath)
+    return true
+  } catch (error) {
+    if (isMissingFsError(error)) {
+      return false
+    }
+    throw error
+  }
+}
+
 export async function executeAntigravityCheckpointFork(
   request: AntigravityCheckpointForkRequest
 ): Promise<AntigravityCheckpointForkResult> {
@@ -41,6 +53,13 @@ export async function executeAntigravityCheckpointFork(
       ok: false,
       code: 'boundary_invalid',
       message: `Invalid Antigravity cutoff step index: ${request.cutStepIdx}`
+    }
+  }
+  if (request.newSessionId === request.sourceSessionId) {
+    return {
+      ok: false,
+      code: 'target_exists',
+      message: 'Target Antigravity session ID must differ from source session ID.'
     }
   }
   let sourcePaths
@@ -55,6 +74,27 @@ export async function executeAntigravityCheckpointFork(
     return {
       ok: false,
       code: error instanceof AntigravityUnsafeStorePathError ? 'unsafe_path' : 'io_error',
+      message: error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  try {
+    const existingTargets = await Promise.all([
+      pathExists(targetPaths.dbPath),
+      pathExists(targetPaths.brainConversationDir),
+      pathExists(targetPaths.annotationPath)
+    ])
+    if (existingTargets.some(Boolean)) {
+      return {
+        ok: false,
+        code: 'target_exists',
+        message: `Refusing to overwrite existing Antigravity conversation: ${request.newSessionId}`
+      }
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      code: 'io_error',
       message: error instanceof Error ? error.message : String(error)
     }
   }

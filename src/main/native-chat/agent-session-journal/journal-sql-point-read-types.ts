@@ -63,6 +63,7 @@ export type JournalSqlPointRead = {
         itemId: string
         inheritedAnchor?: string
         compareSubmissions: boolean
+        includeAntigravityContext?: boolean
       }
     | { kind: 'saved-content' }
     | { kind: 'conversation-outline'; budgetBytes: number }

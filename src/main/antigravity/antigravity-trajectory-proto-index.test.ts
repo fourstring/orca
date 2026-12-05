@@ -7,6 +7,7 @@ import {
   resolveAntigravityConversationStorePaths
 } from './antigravity-conversation-store-paths'
 import {
+  AntigravityForkBoundaryError,
   AntigravitySchemaUnsupportedError,
   findExecutorMetadataCutoff,
   findGenMetadataCutoff,
@@ -115,6 +116,10 @@ describe('antigravity-conversation-store-paths', () => {
 
     expect(isWindowsWslUncPath('\\\\wsl.localhost\\Ubuntu\\home\\u\\.gemini', 'win32')).toBe(true)
     expect(isWindowsWslUncPath('\\\\wsl$\\Ubuntu\\home\\u\\.gemini', 'win32')).toBe(true)
+    expect(
+      isWindowsWslUncPath('\\\\?\\UNC\\wsl.localhost\\Ubuntu\\home\\u\\.gemini', 'win32')
+    ).toBe(true)
+    expect(isWindowsWslUncPath('\\\\?\\UNC\\wsl$\\Ubuntu\\home\\u\\.gemini', 'win32')).toBe(true)
     expect(isWindowsWslUncPath('//wsl.localhost/Ubuntu/home/u/.gemini', 'win32')).toBe(true)
     expect(isWindowsWslUncPath('\\\\wsl.localhost\\Ubuntu\\home\\u', 'linux')).toBe(false)
 
@@ -189,6 +194,9 @@ describe('antigravity-trajectory-proto-index', () => {
     ])
     expect(rewriteTrajectoryMetadataCascadeId(blob, src, dst)).toEqual(expected)
     expect(rewriteTrajectoryMetadataCascadeId(blob, 'other-id', dst)).toEqual(blob)
+    expect(
+      rewriteTrajectoryMetadataCascadeId(Uint8Array.from([0xff, 0xff, 0xff]), src, dst)
+    ).toBeNull()
   })
 
   it('binary-searches gen_metadata and executor_metadata cutoffs over sparse idx keys and empty gen rows', () => {
@@ -220,7 +228,7 @@ describe('antigravity-trajectory-proto-index', () => {
     expect(trimmedExec).toEqual({ maxExecIdx: 5 })
   })
 
-  it('throws AntigravitySchemaUnsupportedError when protobuf fields are missing, malformed, or out of range', () => {
+  it('classifies malformed/missing protobuf fields as schema errors and out-of-range steps as boundary errors', () => {
     const noStepGen: IndexedBlobRow[] = [{ idx: 0, data: makeGenBlob([], 't1') }]
     expect(() => findGenMetadataCutoff(arrayReader(noStepGen), 5, 10)).toThrow(
       AntigravitySchemaUnsupportedError
@@ -228,7 +236,7 @@ describe('antigravity-trajectory-proto-index', () => {
 
     const oobGen: IndexedBlobRow[] = [{ idx: 0, data: makeGenBlob([1, 99], 't1') }]
     expect(() => findGenMetadataCutoff(arrayReader(oobGen), 5, 10)).toThrow(
-      AntigravitySchemaUnsupportedError
+      AntigravityForkBoundaryError
     )
 
     const missingExec: IndexedBlobRow[] = [{ idx: 0, data: makeExecBlob(null, 't1') }]
@@ -238,7 +246,7 @@ describe('antigravity-trajectory-proto-index', () => {
 
     const oobExec: IndexedBlobRow[] = [{ idx: 0, data: makeExecBlob(42, 't1') }]
     expect(() => findExecutorMetadataCutoff(arrayReader(oobExec), 5, 10)).toThrow(
-      AntigravitySchemaUnsupportedError
+      AntigravityForkBoundaryError
     )
   })
 })

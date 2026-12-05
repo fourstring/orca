@@ -48,22 +48,27 @@ async function copyTree(
   }
 }
 
-function parseStepIndexFromLine(line: string): number | null {
+function parseStepIndexFromLine(
+  line: string
+): { valid: true; stepIndex: number | null } | { valid: false } {
   try {
     const parsed: unknown = JSON.parse(line)
-    if (typeof parsed !== 'object' || parsed === null || !('step_index' in parsed)) {
-      return null
+    if (typeof parsed !== 'object' || parsed === null) {
+      return { valid: false }
+    }
+    if (!('step_index' in parsed)) {
+      return { valid: true, stepIndex: null }
     }
     const raw = parsed.step_index
     if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0) {
-      return raw
+      return { valid: true, stepIndex: raw }
     }
     if (typeof raw === 'string' && DIGIT_NAME.test(raw)) {
-      return Number(raw)
+      return { valid: true, stepIndex: Number(raw) }
     }
-    return null
+    return { valid: true, stepIndex: null }
   } catch {
-    return null
+    return { valid: false }
   }
 }
 
@@ -114,8 +119,11 @@ async function truncateTranscriptJsonl(
       if (trimmed.length === 0) {
         continue
       }
-      const stepIdx = parseStepIndexFromLine(trimmed)
-      if (stepIdx !== null && stepIdx > cutStepIdx) {
+      const parsed = parseStepIndexFromLine(trimmed)
+      if (!parsed.valid) {
+        continue
+      }
+      if (parsed.stepIndex !== null && parsed.stepIndex > cutStepIdx) {
         break
       }
       if (!output.write(`${line}\n`)) {
@@ -127,6 +135,9 @@ async function truncateTranscriptJsonl(
     }
     output.end()
     await waitForStreamClose(output)
+    if (writeError) {
+      throw writeError
+    }
     return true
   } catch (error) {
     failed = true
@@ -245,14 +256,31 @@ export async function stageAntigravityBrainAndAnnotations(input: {
   return { hasBrain, hasAnnotation }
 }
 
-const CLEANUP_RM_OPTIONS = { force: true, maxRetries: 3, retryDelay: 50 } as const
+const CLEANUP_RM_OPTIONS = { force: true, maxRetries: 5, retryDelay: 80 } as const
 
-/** Remove all files belonging to a forked Antigravity conversation ID (safe on missing files). */
+async function sweepForkTempEntries(dirPath: string, tempPrefix: string): Promise<void> {
+  let names: string[]
+  try {
+    names = await readdir(dirPath)
+  } catch {
+    return
+  }
+  await Promise.all(
+    names
+      .filter((name) => name.startsWith(tempPrefix))
+      .map((name) =>
+        rm(join(dirPath, name), { ...CLEANUP_RM_OPTIONS, recursive: true }).catch(() => undefined)
+      )
+  )
+}
+
+/** Remove final and staged `.orca-fork-<sessionId>-*` files for a forked conversation ID. */
 export async function cleanupAntigravityForkFiles(
   appDataDir: string,
   sessionId: string
 ): Promise<void> {
   const paths = resolveAntigravityConversationStorePaths(appDataDir, sessionId)
+  const tempPrefix = `.orca-fork-${sessionId}-`
   await Promise.all([
     rm(paths.dbPath, CLEANUP_RM_OPTIONS).catch(() => undefined),
     rm(`${paths.dbPath}-wal`, CLEANUP_RM_OPTIONS).catch(() => undefined),
@@ -260,6 +288,9 @@ export async function cleanupAntigravityForkFiles(
     rm(paths.annotationPath, CLEANUP_RM_OPTIONS).catch(() => undefined),
     rm(paths.brainConversationDir, { ...CLEANUP_RM_OPTIONS, recursive: true }).catch(
       () => undefined
-    )
+    ),
+    sweepForkTempEntries(paths.conversationsDir, tempPrefix),
+    sweepForkTempEntries(paths.annotationsDir, tempPrefix),
+    sweepForkTempEntries(paths.brainDir, tempPrefix)
   ])
 }

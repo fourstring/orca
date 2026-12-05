@@ -1,10 +1,13 @@
 import { AntigravityUnsafeStorePathError } from './antigravity-conversation-store-paths'
-import { AntigravitySchemaUnsupportedError } from './antigravity-trajectory-proto-index'
+import {
+  AntigravityForkBoundaryError,
+  AntigravitySchemaUnsupportedError
+} from './antigravity-trajectory-proto-index'
 
-export { AntigravitySchemaUnsupportedError, AntigravityUnsafeStorePathError }
-
-export class AntigravityForkBoundaryError extends Error {
-  override readonly name = 'AntigravityForkBoundaryError'
+export {
+  AntigravityForkBoundaryError,
+  AntigravitySchemaUnsupportedError,
+  AntigravityUnsafeStorePathError
 }
 
 export class AntigravityForkBusyError extends Error {
@@ -21,6 +24,7 @@ export type AntigravityCheckpointForkRequest = {
 export type AntigravityCheckpointForkErrorCode =
   | 'schema_unsupported'
   | 'boundary_invalid'
+  | 'target_exists'
   | 'sqlite_busy'
   | 'source_missing'
   | 'unsafe_path'
@@ -49,6 +53,7 @@ export type AntigravityCheckpointForkResult =
 const ERROR_CODES: ReadonlySet<string> = new Set<AntigravityCheckpointForkErrorCode>([
   'schema_unsupported',
   'boundary_invalid',
+  'target_exists',
   'sqlite_busy',
   'source_missing',
   'unsafe_path',
@@ -115,6 +120,7 @@ export function toAntigravityCheckpointForkError(failure: AntigravityCheckpointF
     case 'schema_unsupported':
       return new AntigravitySchemaUnsupportedError(failure.message)
     case 'boundary_invalid':
+    case 'target_exists':
       return new AntigravityForkBoundaryError(failure.message)
     case 'sqlite_busy':
       return new AntigravityForkBusyError(failure.message)

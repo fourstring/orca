@@ -3,7 +3,10 @@
 import { randomUUID } from 'node:crypto'
 import SyncDatabase from '../sqlite/sync-database'
 import type { SqliteBindings, SqliteRow } from '../sqlite/sqlite-statement'
-import { AntigravitySchemaUnsupportedError } from './antigravity-checkpoint-fork-contract'
+import {
+  AntigravityForkBoundaryError,
+  AntigravitySchemaUnsupportedError
+} from './antigravity-checkpoint-fork-contract'
 import {
   quoteSqliteIdent,
   sqliteRowBytes,
@@ -86,6 +89,21 @@ export type ClonedAntigravityDbCounts = {
   copiedExecutorMetadata: number
 }
 
+function endReadTransaction(db: SyncDatabase): void {
+  if (!db.isTransaction) {
+    return
+  }
+  try {
+    db.exec('COMMIT')
+  } catch {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      // Best-effort read transaction teardown before closing handle.
+    }
+  }
+}
+
 function openValidatedSource(sourceDbPath: string) {
   let srcDb: SyncDatabase | null = null
   try {
@@ -94,9 +112,14 @@ function openValidatedSource(sourceDbPath: string) {
       fileMustExist: true,
       timeout: READONLY_BUSY_TIMEOUT_MS
     })
+    // Pin a single WAL read snapshot across schema, boundary, cutoff search, and table copies.
+    srcDb.exec('BEGIN')
     return { srcDb, schema: validateAntigravitySchemaAndReadDdl(srcDb) }
   } catch (error) {
-    srcDb?.close()
+    if (srcDb) {
+      endReadTransaction(srcDb)
+      srcDb.close()
+    }
     const message = error instanceof Error ? error.message : String(error)
     if (/file is not a database|SQLITE_NOTADB|malformed|encrypted/i.test(message)) {
       throw new AntigravitySchemaUnsupportedError(
@@ -137,9 +160,14 @@ function copyFilteredRows(
             throw new AntigravitySchemaUnsupportedError('Unreadable gen_metadata blob.')
           }
           const parsed = parseGenMetadataRecord(blob)
-          if (parsed.malformed || parsed.maxStepIdx > input.cutStepIdx) {
+          if (parsed.malformed) {
             throw new AntigravitySchemaUnsupportedError(
-              `Antigravity gen_metadata row ${String(row.idx)} is malformed or exceeds cutoff ${input.cutStepIdx}.`
+              `Antigravity gen_metadata row ${String(row.idx)} has unsupported protobuf encoding.`
+            )
+          }
+          if (parsed.maxStepIdx > input.cutStepIdx) {
+            throw new AntigravityForkBoundaryError(
+              `Antigravity gen_metadata row ${String(row.idx)} exceeds cutoff ${input.cutStepIdx}.`
             )
           }
           if (parsed.turnId) {
@@ -159,14 +187,14 @@ function copyFilteredRows(
       ? copy('executor_metadata', ' WHERE idx <= ? ORDER BY idx', [maxExecIdx], (row) => {
           const blob = sqliteRowBytes(row.data)
           const parsed = blob ? parseExecutorMetadataRecord(blob) : null
-          if (
-            !parsed ||
-            parsed.malformed ||
-            parsed.lastStepIdx === null ||
-            parsed.lastStepIdx > input.cutStepIdx
-          ) {
+          if (!parsed || parsed.malformed || parsed.lastStepIdx === null) {
             throw new AntigravitySchemaUnsupportedError(
-              `Antigravity executor_metadata row ${String(row.idx)} is malformed or exceeds cutoff ${input.cutStepIdx}.`
+              `Antigravity executor_metadata row ${String(row.idx)} has unsupported protobuf encoding.`
+            )
+          }
+          if (parsed.lastStepIdx > input.cutStepIdx) {
+            throw new AntigravityForkBoundaryError(
+              `Antigravity executor_metadata row ${String(row.idx)} exceeds cutoff ${input.cutStepIdx}.`
             )
           }
           return row
@@ -174,12 +202,20 @@ function copyFilteredRows(
       : 0
   copy('trajectory_metadata_blob', '', [], (row) => {
     const blob = row.id === 'main' ? sqliteRowBytes(row.data) : null
-    return blob
-      ? {
-          ...row,
-          data: rewriteTrajectoryMetadataCascadeId(blob, input.sourceSessionId, input.newSessionId)
-        }
-      : row
+    if (!blob) {
+      return row
+    }
+    const rewritten = rewriteTrajectoryMetadataCascadeId(
+      blob,
+      input.sourceSessionId,
+      input.newSessionId
+    )
+    if (rewritten === null) {
+      throw new AntigravitySchemaUnsupportedError(
+        'Antigravity trajectory_metadata_blob has unsupported protobuf encoding.'
+      )
+    }
+    return { ...row, data: rewritten }
   })
   if (cols.has('battle_mode_infos')) {
     copy('battle_mode_infos')
@@ -241,6 +277,7 @@ export function cloneTruncatedAntigravityDatabase(input: {
     try {
       dstDb?.close()
     } finally {
+      endReadTransaction(srcDb)
       srcDb.close()
     }
   }

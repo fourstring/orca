@@ -72,6 +72,20 @@ export async function admitStructuredAgentSessionFork(
   }
 }
 
+function hasUnconfirmedContextTransition(
+  record: ReturnType<StructuredAgentSessionForkHost['deps']['store']['requireWritableRecord']>,
+  pendingClear: boolean
+): boolean {
+  return (
+    pendingClear ||
+    record.rewind?.phase === 'prepared' ||
+    record.rewind?.phase === 'provider-succeeded' ||
+    (record.conversationCommand?.command === 'clear' &&
+      (record.conversationCommand.phase === 'prepared' ||
+        record.conversationCommand.state === 'unknown'))
+  )
+}
+
 async function resolveForkSource(
   input: StructuredAgentSessionForkInput<StructuredAgentSessionForkHost>
 ) {
@@ -141,15 +155,7 @@ async function resolveForkSource(
     ) {
       fail(`${name} could not open the source chat in this workspace. Open it again and try again.`)
     }
-    if (
-      !head ||
-      pendingClear ||
-      (record.conversationCommand?.command === 'clear' &&
-        (record.conversationCommand.phase === 'prepared' ||
-          record.conversationCommand.state === 'unknown')) ||
-      record.rewind?.phase === 'prepared' ||
-      record.rewind?.phase === 'provider-succeeded'
-    ) {
+    if (!head || hasUnconfirmedContextTransition(record, pendingClear)) {
       fail(
         `${name} has no confirmed saved context to copy. Finish the rewind or send a message, then try again.`,
         pendingClear || !head ? 'conversationCleared' : 'rewindUnconfirmed'
@@ -158,27 +164,30 @@ async function resolveForkSource(
     const sourceHead = head ?? fail(`${name} has no saved context. Send a message, then try again.`)
     const anchor = record.forkedFrom?.childBoundary
     const compareSubmissions = capability === 'tip' || input.agent === 'antigravity'
-    const { snapshot, submissionsToken: dispatch } = await host.forkBoundary(
+    const read = await host.forkBoundary(
       record.sessionId,
       input.throughItemId,
       anchor?.kind === 'item' ? anchor.itemId : undefined,
-      compareSubmissions
+      compareSubmissions,
+      input.agent === 'antigravity'
     )
-    const boundary = structuredAgentSessionForkBoundary(
-      snapshot,
-      record,
-      input.throughItemId,
-      capability
-    )
+    const boundaryFor = (cap: 'checkpoint' | 'tip') =>
+      structuredAgentSessionForkBoundary(
+        read.snapshot,
+        record,
+        input.throughItemId,
+        cap,
+        read.antigravityContext
+      )
     const selected =
-      boundary ??
+      boundaryFor(capability) ??
       fail(
         `${name} could not find this response in the current chat. Open the chat again and try again.`
       )
     if (
       record.forkedFrom &&
       isInheritedAgentSessionItem(
-        snapshot.items,
+        read.snapshot.items,
         record.forkedFrom.childBoundary,
         input.throughItemId
       )
@@ -221,10 +230,7 @@ async function resolveForkSource(
     const usesTipCopy = capability === 'tip' || (input.agent === 'antigravity' && selected.latest)
     const effectiveCapability: 'checkpoint' | 'tip' = usesTipCopy ? 'tip' : capability
     const effectiveSelected =
-      effectiveCapability === capability
-        ? selected
-        : (structuredAgentSessionForkBoundary(snapshot, record, input.throughItemId, 'tip') ??
-          selected)
+      effectiveCapability === capability ? selected : (boundaryFor('tip') ?? selected)
     if (usesTipCopy && effectiveSelected.latest && !effectiveSelected.checkpoint.settled) {
       effectiveSelected.checkpoint.settled = await importedAgentSessionForkTipSettled({
         record,
@@ -254,14 +260,10 @@ async function resolveForkSource(
         compareSubmissions
       )
       const currentSnapshot = currentRead.snapshot
-      const context = activeProviderContext(current)
-      const transitionPending =
-        context.pendingClear ||
-        current.rewind?.phase === 'prepared' ||
-        current.rewind?.phase === 'provider-succeeded' ||
-        (current.conversationCommand?.command === 'clear' &&
-          (current.conversationCommand.phase === 'prepared' ||
-            current.conversationCommand.state === 'unknown'))
+      const transitionPending = hasUnconfirmedContextTransition(
+        current,
+        activeProviderContext(current).pendingClear
+      )
       const currentBoundary = transitionPending
         ? null
         : structuredAgentSessionForkBoundary(
@@ -275,7 +277,7 @@ async function resolveForkSource(
         currentBoundary?.retained !== effectiveSelected.retained ||
         (usesTipCopy &&
           (host.deps.store.admittedSendCount(record.sessionId) !== admissions ||
-            currentRead.submissionsToken !== dispatch ||
+            currentRead.submissionsToken !== read.submissionsToken ||
             !currentBoundary.latest))
       ) {
         fail(`${name} could not finish the copy because the source context changed. Try again.`)
@@ -291,7 +293,7 @@ async function resolveForkSource(
         capability: effectiveCapability,
         retained: effectiveSelected.retained,
         location: record.location,
-        submissionsToken: dispatch
+        submissionsToken: read.submissionsToken
       },
       metadata,
       transcriptImport: metadata.transcriptImport,

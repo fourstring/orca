@@ -10,6 +10,7 @@ import type {
 } from '../../../../shared/agent-session/journal/agent-session-journal-types'
 import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import { normalizeAntigravityFingerprintText } from '../../../antigravity/antigravity-fork-step-resolver'
+import type { JournalAntigravityForkContext } from '../../agent-session-journal/journal-domain-antigravity-fork-context'
 import type { StructuredAgentSessionAdapter } from '../providers/structured-agent-session-adapter'
 
 type Checkpoint = NonNullable<
@@ -123,12 +124,35 @@ function extractAntigravityTurnFingerprint(
   return { rootUserTurnOrdinal, subTurnOrdinal: 0, userPrefix, assistantPrefix }
 }
 
+function fingerprintFromAntigravityContext(
+  ctx: JournalAntigravityForkContext
+): Checkpoint['antigravityTurnFingerprint'] {
+  if (!ctx.fingerprintValid) {
+    return undefined
+  }
+  const assistantPrefix = normalizeAntigravityFingerprintText(ctx.turnEndText)
+  if (!assistantPrefix) {
+    return undefined
+  }
+  const userPrefix = normalizeAntigravityFingerprintText(ctx.openerUserText)
+  if (ctx.rootUserTurnOrdinal >= 1 && !userPrefix) {
+    return undefined
+  }
+  return {
+    rootUserTurnOrdinal: ctx.rootUserTurnOrdinal,
+    subTurnOrdinal: ctx.subTurnOrdinal,
+    userPrefix,
+    assistantPrefix
+  }
+}
+
 /** Fork admission follows the retained containing root, independently of rewind eligibility. */
 export function structuredAgentSessionForkBoundary(
   snapshot: AgentJournalSnapshot,
   record: AgentSessionRecord,
   throughItemId: string,
-  capability: 'checkpoint' | 'tip' = 'checkpoint'
+  capability: 'checkpoint' | 'tip' = 'checkpoint',
+  antigravityContext?: JournalAntigravityForkContext | null
 ): { checkpoint: Checkpoint; latest: boolean; nextItemId: string | null; retained: string } | null {
   const { items } = agentSessionCurrentContextRows(snapshot.items, snapshot.submissions)
   const index = items.findIndex((item) => item.itemId === throughItemId)
@@ -171,13 +195,23 @@ export function structuredAgentSessionForkBoundary(
   )
   const antigravityStepIndex =
     record.provider === 'antigravity' ? turn?.providerTurnCheckpoint?.stepIndex : undefined
+  const resolvedTurnEndId = antigravityContext?.turnEndItemId ?? turnEndAssistant.itemId
   const antigravityTurnEndItemId =
-    record.provider === 'antigravity' && turnEndAssistant.itemId !== selected.itemId
-      ? keys.providerKey(turnEndAssistant.itemId)
+    record.provider === 'antigravity' && resolvedTurnEndId !== selected.itemId
+      ? keys.providerKey(resolvedTurnEndId)
       : undefined
   const antigravityTurnFingerprint =
     record.provider === 'antigravity'
-      ? extractAntigravityTurnFingerprint(items, index, turnEndAssistant, root, turn, keys.omitted)
+      ? antigravityContext
+        ? fingerprintFromAntigravityContext(antigravityContext)
+        : extractAntigravityTurnFingerprint(
+            items,
+            index,
+            turnEndAssistant,
+            root,
+            turn,
+            keys.omitted
+          )
       : undefined
   const checkpoint: Checkpoint = {
     selectedItemId: keys.providerKey(selected.itemId),

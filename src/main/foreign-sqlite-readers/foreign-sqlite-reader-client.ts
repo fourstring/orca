@@ -43,7 +43,7 @@ const READ_TIMEOUT_MS: Record<ForeignSqliteReaderKind, number> = {
   openCodePromptFailure: 2_000,
   // Same WAL-rebuild margin as Cursor; the usage poll waits on this read.
   openCodeGoCredential: 10_000,
-  antigravityCheckpointFork: 30_000
+  antigravityCheckpointFork: 45_000
 }
 // Keep workers alive across nearby reads without pinning an idle isolate permanently.
 const DEFAULT_IDLE_TEARDOWN_MS: Record<ForeignSqliteReaderKind, number> = {
@@ -116,6 +116,10 @@ export class ForeignSqliteReaderLane<T> {
     })
     this.inFlight.set(key, read)
     return read
+  }
+
+  retired(): Promise<void> {
+    return this.queue.retired()
   }
 
   dispose(): void {
@@ -246,6 +250,10 @@ export class ForeignSqliteReaderClient {
       kind: 'antigravityCheckpointFork',
       ...request
     }))
+  }
+
+  antigravityCheckpointForkRetired(): Promise<void> {
+    return this.antigravityCheckpointFork.retired()
   }
 
   readOpenCodeGoCredential(dbPath: string): Promise<OpenCodeGoStoredCredentialRead> {

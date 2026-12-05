@@ -30,10 +30,17 @@ const SCHEMA_UNSUPPORTED_MESSAGE =
 
 export async function authenticateAcpCopyConnection(
   connection: AcpStructuredConnection,
-  launch: AcpStructuredLaunch
+  launch: AcpStructuredLaunch,
+  requiredCapability?: 'fork' | 'resume'
 ) {
   const initialized = await connection.initialize()
   observeAcpForkSupport(launch.spec.agent, initialized)
+  if (
+    requiredCapability &&
+    initialized.agentCapabilities?.sessionCapabilities?.[requiredCapability] == null
+  ) {
+    throw new AcpRpcError(-32601, `session/${requiredCapability} is not advertised`)
+  }
   const auth = acpSessionAuthOptions(
     launch.spec,
     initialized,
@@ -66,12 +73,9 @@ export async function copyAntigravityAtCheckpoint(input: {
   if (isAcpCheckpointForkUnsupported('antigravity')) {
     throw new AgentConversationCopyError(SCHEMA_UNSUPPORTED_MESSAGE)
   }
-  // Authenticate and verify session/resume before cloning so version tracking is populated
+  // Verify session/resume and authenticate before cloning so version tracking is populated
   // and auth/capability failures do zero filesystem work.
-  const initialized = await authenticateAcpCopyConnection(input.connection, input.launch)
-  if (initialized.agentCapabilities?.sessionCapabilities?.resume == null) {
-    throw new AcpRpcError(-32601, 'session/resume is not advertised')
-  }
+  await authenticateAcpCopyConnection(input.connection, input.launch, 'resume')
   input.signal.throwIfAborted()
 
   const appDataDir = resolveAntigravityAppDataDirForLaunch(input.launch)

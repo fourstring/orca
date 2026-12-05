@@ -237,10 +237,7 @@ async function forkAdvertised(
   sessionId: string,
   cwd: string
 ): Promise<string> {
-  const initialized = await authenticateAcpCopyConnection(connection, launch)
-  if (initialized.agentCapabilities?.sessionCapabilities?.fork == null) {
-    throw new AcpRpcError(-32601, 'session/fork is not advertised')
-  }
+  await authenticateAcpCopyConnection(connection, launch, 'fork')
   return connection.forkSession(sessionId, cwd)
 }
 

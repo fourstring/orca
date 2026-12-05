@@ -38,7 +38,8 @@ export type JournalSqlReads = AgentSessionJournalReads & {
   forkBoundary(
     itemId: string,
     inheritedAnchor: string | undefined,
-    compareSubmissions: boolean
+    compareSubmissions: boolean,
+    includeAntigravityContext?: boolean
   ): Promise<JournalForkBoundary>
   savedContent(): Promise<JournalSavedContent>
   conversationOutline(budgetBytes: number): Promise<AgentSessionConversationOutline>

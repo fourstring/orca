@@ -10,6 +10,7 @@ import {
 } from '../../shared/agent-session/lifecycle/agent-session-record'
 import { structuredAgentSessionForkBoundary } from '../native-chat/agent-session-wire/acquisition/structured-agent-session-fork-boundary'
 import { createAntigravityTurnCheckpointRecorder } from '../acp/session/acp-antigravity-turn-checkpoint'
+import { decideTurnCheckpoint } from '../native-chat/agent-session-timeline/provider-timeline-turn-decisions'
 import { ANTIGRAVITY_LAUNCH_SPEC } from './antigravity-acp-launch-spec'
 import {
   createAntigravityTurnCheckpointTracker,
@@ -503,5 +504,67 @@ describe('antigravity-fork-step-resolver', () => {
         join: { thread: fixture.sessionId, turn: 'wakeup-1' }
       }
     ])
+  })
+
+  it('Tier 2 drains >2 MiB transcript appends to EOF and drops unknown named turn checkpoints instead of targeting newest', async () => {
+    const fixture = await makeTranscriptFixture([
+      {
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>\nhi\n</USER_REQUEST>'
+      }
+    ])
+    const tracker = createAntigravityTurnCheckpointTracker(fixture.brainDir, fixture.sessionId)!
+    await tracker.seed()
+
+    // Append >2.2 MiB of tool output before the final settled response at step 9.
+    const bigChunk = 'x'.repeat(600_000)
+    await appendFile(
+      fixture.filePath,
+      `${[1, 2, 3, 4]
+        .map((step) =>
+          JSON.stringify({ step_index: step, source: 'SYSTEM', type: 'GENERIC', content: bigChunk })
+        )
+        .concat(
+          JSON.stringify({
+            step_index: 9,
+            source: 'MODEL',
+            type: 'PLANNER_RESPONSE',
+            status: 'DONE',
+            content: 'done after large output'
+          })
+        )
+        .join('\n')}\n`,
+      'utf8'
+    )
+    expect(await tracker.readSettledStepIndex()).toBe(9)
+
+    // Unnamed turn checkpoints must be dropped instead of targeting `{ newest: true }` or `state.latest`.
+    const dropped = decideTurnCheckpoint(
+      {
+        context: {
+          rows: {
+            turn: () => ({
+              key: { source: 'provider', value: 'other-turn' },
+              turnId: 'other-turn',
+              identity: {
+                provider: 'legacy',
+                agent: 'antigravity',
+                sessionId: 's1',
+                recordId: 't-other'
+              },
+              itemId: 'legacy:antigravity:s1:t-other'
+            })
+          }
+        }
+      },
+      {
+        type: 'turn.checkpoint',
+        checkpoint: { stepIndex: 9 },
+        join: { thread: 's1' }
+      }
+    )
+    expect(dropped.writes).toEqual([])
   })
 })

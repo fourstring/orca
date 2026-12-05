@@ -84,12 +84,14 @@ export class StructuredAgentSessionBackgroundTaskChannel {
     sessionId: string,
     itemId: string,
     inheritedAnchor: string | undefined,
-    compareSubmissions: boolean
+    compareSubmissions: boolean,
+    includeAntigravityContext?: boolean
   ) =>
     (await this.conversation(sessionId)).journal.reads.forkBoundary(
       itemId,
       inheritedAnchor,
-      compareSubmissions
+      compareSubmissions,
+      includeAntigravityContext
     )
 
   savedContent = async (sessionId: string) =>

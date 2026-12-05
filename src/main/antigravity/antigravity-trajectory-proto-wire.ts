@@ -173,12 +173,12 @@ export function plannerResponsePayloadHasToolCalls(stepPayload: Uint8Array): boo
   return !outerOk || innerMalformed ? null : hasToolCalls
 }
 
-/** Rewrite top-level field 6 (`cascade_id`) in `trajectory_metadata_blob` when matching `sourceSessionId`. */
+/** Rewrite top-level field 6 (`cascade_id`) in `trajectory_metadata_blob` when matching `sourceSessionId`; null if malformed. */
 export function rewriteTrajectoryMetadataCascadeId(
   data: Uint8Array,
   sourceSessionId: string,
   newSessionId: string
-): Uint8Array<ArrayBuffer> {
+): Uint8Array<ArrayBuffer> | null {
   const chunks: Uint8Array[] = []
   let changed = false
   const newBytes = utf8Encoder.encode(newSessionId)
@@ -191,7 +191,10 @@ export function rewriteTrajectoryMetadataCascadeId(
       chunks.push(data.subarray(start, end))
     }
   })
-  if (!ok || !changed) {
+  if (!ok) {
+    return null
+  }
+  if (!changed) {
     return new Uint8Array(data)
   }
   const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0)

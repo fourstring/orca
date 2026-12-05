@@ -4,7 +4,8 @@ import {
   resolveAntigravityAppDataDir
 } from './antigravity-brain-paths'
 
-const WINDOWS_WSL_UNC_PREFIX = /^(?:\\\\|\/\/)(?:wsl\.localhost|wsl\$)(?:\\|\/|$)/i
+const WINDOWS_WSL_UNC_PREFIX =
+  /^(?:(?:\\\\|\/\/)\?(?:\\|\/)UNC(?:\\|\/)|\\\\|\/\/)(?:wsl\.localhost|wsl\$)(?:\\|\/|$)/i
 
 export class AntigravityUnsafeStorePathError extends Error {
   override readonly name = 'AntigravityUnsafeStorePathError'

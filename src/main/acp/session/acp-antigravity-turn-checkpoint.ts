@@ -64,7 +64,7 @@ export function createAntigravityTurnCheckpointRecorder(input: {
       }
     },
     onAgentTurnEnded: (turn, cancelled) => {
-      if (!cancelled) {
+      if (!cancelled && turn) {
         recordTurnCheckpoint(turn)
       }
     }

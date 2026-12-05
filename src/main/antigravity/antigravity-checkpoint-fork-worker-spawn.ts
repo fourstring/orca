@@ -37,3 +37,11 @@ export async function runAntigravityCheckpointForkViaWorker(
   const client = await getAntigravityForkWorkerClient()
   return client.runAntigravityCheckpointFork(request)
 }
+
+export async function waitForAntigravityForkWorkerRetired(): Promise<void> {
+  if (!sharedClient) {
+    return
+  }
+  const client = await sharedClient.catch(() => null)
+  await client?.antigravityCheckpointForkRetired().catch(() => undefined)
+}

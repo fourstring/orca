@@ -23,6 +23,7 @@ const STEP_RECORD_ID = /^step:(\d+)$/
 const UNENCODED_LEGACY_STEP_KEY = /^legacy:antigravity:[^:]+:step:(\d+)$/
 const FINGERPRINT_PREFIX_CHARS = 120
 const MIN_FUZZY_PREFIX_CHARS = 24
+const MAX_CHECKPOINT_TAIL_CHUNKS = 64
 
 export type AntigravityTurnFingerprint = {
   /** 1-based ordinal among root user turns in current context (0 if unprompted before first user turn). */
@@ -141,13 +142,19 @@ export function createAntigravityTurnCheckpointTracker(
   return {
     seed: () => seedFileTailAtEnd(transcriptPath, tail),
     readSettledStepIndex: async () => {
-      const lines = await readAppendedLines(transcriptPath, tail)
       let latest: number | null = null
-      for (const line of lines) {
-        const record = parseJsonObject(line)
-        const settled = record ? settledPlannerResponseFromRecord(record) : null
-        if (settled && settled.stepIndex > lastRecordedStepIndex) {
-          latest = settled.stepIndex
+      for (let chunk = 0; chunk < MAX_CHECKPOINT_TAIL_CHUNKS; chunk += 1) {
+        const prevOffset = tail.offset
+        const lines = await readAppendedLines(transcriptPath, tail)
+        for (const line of lines) {
+          const record = parseJsonObject(line)
+          const settled = record ? settledPlannerResponseFromRecord(record) : null
+          if (settled && settled.stepIndex > lastRecordedStepIndex) {
+            latest = settled.stepIndex
+          }
+        }
+        if (tail.offset >= tail.size || tail.offset === prevOffset) {
+          break
         }
       }
       if (latest !== null) {
@@ -163,7 +170,7 @@ async function pickAlignmentTranscriptPath(
   sourceSessionId: string
 ): Promise<string | null> {
   const paths = resolveAntigravityConversationStorePaths(appDataDir, sourceSessionId)
-  for (const candidate of [paths.transcriptFullPath, paths.transcriptPath]) {
+  for (const candidate of [paths.transcriptPath, paths.transcriptFullPath]) {
     try {
       const st = await stat(candidate)
       if (st.isFile()) {
