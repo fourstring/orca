@@ -6,7 +6,12 @@ import { createNewestItemWindow } from './journal-newest-item-window'
 import { replacementItem } from './journal-replacement-items'
 
 export type RecordIdImportResult =
-  | { ok: true; items: JournalReplacementItem[]; sourceEmpty: boolean }
+  | {
+      ok: true
+      items: JournalReplacementItem[]
+      sourceEmpty: boolean
+      forkTipItemIds?: string[]
+    }
   | { ok: false; error: string; cause?: unknown }
 
 /** A transcript's newest words, for an agent whose records carry stable ids: those ids are the
@@ -20,6 +25,7 @@ export async function prepareRecordIdTranscriptImport(input: {
     fallbackId: string
   ) => { recordId: string; message: NativeChatMessage } | null
   observe?: (line: string) => boolean
+  forkTip?: { observe: (line: string) => void; settledItems: () => string[] }
   validate?: () => Promise<void>
   signal?: AbortSignal
   limits: JournalPayloadLimits
@@ -34,6 +40,7 @@ export async function prepareRecordIdTranscriptImport(input: {
       (line, fallbackId) => {
         input.signal?.throwIfAborted()
         observed ||= input.observe?.(line) ?? true
+        input.forkTip?.observe(line)
         const record = input.decode(line, fallbackId)
         if (record) {
           decoded++
@@ -54,7 +61,12 @@ export async function prepareRecordIdTranscriptImport(input: {
       }
     )
     await input.validate?.()
-    return { ok: true, items: retained.items(), sourceEmpty: consumedBytes === 0 || decoded === 0 }
+    return {
+      ok: true,
+      items: retained.items(),
+      sourceEmpty: consumedBytes === 0 || decoded === 0,
+      ...(input.forkTip ? { forkTipItemIds: input.forkTip.settledItems() } : {})
+    }
   } catch (error) {
     return {
       ok: false,

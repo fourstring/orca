@@ -103,6 +103,18 @@ function preparationFailureFor(closedBeforeSpawn: () => void) {
   }
 }
 
+export function sharedAcpLaunchAccountKey(
+  launch: Pick<AcpStructuredLaunch, 'spec' | 'antigravityChatAuth' | 'preparedAccount'>
+): string | undefined {
+  const { launchAccount: account } = launch.spec
+  const prepared = launch.preparedAccount
+  const foreign = prepared !== undefined && 'foreign' in prepared
+  const login = prepared && !('foreign' in prepared) ? prepared : undefined
+  return account?.usedBy?.(launch) === false || foreign
+    ? undefined
+    : (login?.key ?? account?.current() ?? undefined)
+}
+
 /** Right before the spawn, with nothing awaited after it: a login prepared for a selection that
  *  was replaced meanwhile is prepared once more, so the chat starts on the new one. */
 export async function currentAcpLaunchAccount<

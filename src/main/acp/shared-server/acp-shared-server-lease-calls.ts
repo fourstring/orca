@@ -98,7 +98,8 @@ export function invokeOrderedLeaseCall<T>(input: {
   let untrack: (() => void) | undefined
   let settled = false
   let wireSent = false
-  const create = input.method === 'session/new' ? input.beginCreate() : null
+  const create =
+    input.method === 'session/new' || input.method === 'session/fork' ? input.beginCreate() : null
   const onId = (id: number): void => {
     wireSent = true
     untrack = input.pending.trackId(id, create?.onLateReply)
@@ -116,9 +117,12 @@ export function invokeOrderedLeaseCall<T>(input: {
       if (create) {
         const sid = extractSessionIdFromResult(value)
         if (!sid) {
-          // Empty sessionId on session/new is unrecoverable; keep create unresolved and retire root.
+          // Empty sessionId on session create/fork is unrecoverable; retire root.
           input.host.retireForOrphan()
-          const invalid = new AcpInvalidResponseError('Invalid ACP response: session/new', value)
+          const invalid = new AcpInvalidResponseError(
+            `Invalid ACP response: ${input.method}`,
+            value
+          )
           input.events.deliverSettlement(
             () => {
               input.options?.rejected?.(invalid)

@@ -14,15 +14,16 @@ import type { AiVaultConversationCopy } from '../../../shared/ai-vault/resume/ai
 import { resolveSessionFilePath } from '../../native-chat/session-file-resolver'
 import { resolveOmpSessionsDir } from '../../ai-vault/scanners/omp/omp-session-root'
 import { AcpRpcError } from '../transport/acp-errors'
-import { acpReleaseWithChild } from '../launch/acp-structured-launch-preparation'
+import { acpSessionAuthOptions } from '../protocol/acp-session-setup'
 import { acpAgentName } from '../session/acp-structured-agent-definitions'
-import { acpClientInfo } from '../launch/acp-client-info'
 import type { AcpStructuredConnection } from '../process/acp-structured-connection'
 import type { AcpStructuredSessionAdapterDeps } from '../session/acp-structured-session-adapter-deps'
 import { checkAcpLaunchVersion } from '../launch/acp-launch-version'
 import { AgentCliInstallationError } from '../../native-chat/agent-launch/agent-cli-installation-error'
 import { acpProcessCwd } from '../launch/acp-launch-invocation'
 import type { AcpStructuredLaunch } from '../launch/acp-structured-launch-resolution'
+import type { AcpSharedServerPool } from '../shared-server/acp-shared-server-pool'
+import { openAcpCopyConnection } from './acp-conversation-copy-connection'
 
 class AcpCopyAccountMismatchError extends Error {
   constructor() {
@@ -44,6 +45,7 @@ export async function copyAcpConversation(
   options: {
     timeoutMs?: number
     signal?: AbortSignal
+    sharedServers?: AcpSharedServerPool
     track: (connection: AcpStructuredConnection) => void
   }
 ): Promise<AiVaultConversationCopy & { coverage?: NativeCopyCoverage }> {
@@ -78,25 +80,22 @@ export async function copyAcpConversation(
       deps.spec.assertCopyLaunchArgs?.([], launch.prefixArgs)
       // The read skips the version check while the source chat's agent is kept, which can change
       // under it; the copy runs its own agent, so it always checks.
-      await assertCopyCliVersion(deps.spec, launch, signal)
+      const checkedVersion = await assertCopyCliVersion(deps.spec, launch, signal)
       signal.throwIfAborted()
       await assertCopyAccountSelected(deps, input.accountHome, launch.env, signal)
       signal.throwIfAborted()
       const processCwd = await waitForPromiseWithSignal(acpProcessCwd(launch), signal)
       signal.throwIfAborted()
-      connection = acpReleaseWithChild(deps.connect, launch.release)(
-        {
-          command: launch.command,
-          args: launch.args,
-          cwd: processCwd,
-          env: launch.env,
-          envToDelete: launch.envToDelete
-        },
-        { clientInfo: acpClientInfo(launch.spec) }
-      )
+      connection = await openAcpCopyConnection(deps, launch, {
+        sessionId: input.identity.sessionId,
+        processCwd,
+        version: checkedVersion ?? launch.version,
+        signal,
+        sharedServers: options.sharedServers
+      })
       options.track(connection)
       const sessionId = await waitForPromiseWithSignal(
-        forkAdvertised(connection, input.providerSessionId, launch.cwd, deps.spec.agent),
+        forkAdvertised(connection, launch, input.providerSessionId, launch.cwd),
         signal
       )
       await assertCopyAccountSelected(deps, input.accountHome, launch.env, signal)
@@ -187,15 +186,31 @@ export async function copyAcpConversation(
 
 async function forkAdvertised(
   connection: AcpStructuredConnection,
+  launch: AcpStructuredLaunch,
   sessionId: string,
-  cwd: string,
-  agent: string
+  cwd: string
 ): Promise<string> {
   const initialized = await connection.initialize()
-  observeAcpForkSupport(agent, initialized)
+  observeAcpForkSupport(launch.spec.agent, initialized)
   const { agentCapabilities } = initialized
   if (agentCapabilities?.sessionCapabilities?.fork == null) {
     throw new AcpRpcError(-32601, 'session/fork is not advertised')
+  }
+  const auth = acpSessionAuthOptions(
+    launch.spec,
+    initialized,
+    launch.env,
+    launch.antigravityChatAuth
+  )
+  if (auth.authenticateBeforeSession && auth.authMethodId) {
+    const advertised = initialized.authMethods?.some((method) => method.id === auth.authMethodId)
+    if (!advertised) {
+      if (initialized.authMethods && auth.authMethodUnavailableMessage) {
+        throw new AcpRpcError(-32602, auth.authMethodUnavailableMessage)
+      }
+    } else {
+      await connection.authenticate(auth.authMethodId)
+    }
   }
   return connection.forkSession(sessionId, cwd)
 }
@@ -221,11 +236,12 @@ async function assertCopyCliVersion(
   spec: AcpStructuredSessionAdapterDeps['spec'],
   launch: Pick<AcpStructuredLaunch, 'command' | 'prefixArgs' | 'cwd' | 'env'>,
   signal: AbortSignal
-): Promise<void> {
+): Promise<string | undefined> {
   const { command, prefixArgs, cwd, env } = launch
   const checking = checkAcpLaunchVersion(spec, { command, prefixArgs, cwd, env }, false)
   const version = await waitForPromiseWithSignal(checking, signal)
   if (version.status === 'tooOld') {
     throw AgentCliInstallationError.tooOld(spec.agent, version)
   }
+  return version.version ?? undefined
 }

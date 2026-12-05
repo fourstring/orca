@@ -190,7 +190,7 @@ function createTestAdapter(input: {
       prefixArgs: [],
       args: ['acp'],
       cwd: input.home,
-      env: { HOME: input.home },
+      env: { HOME: input.home, USERPROFILE: input.home },
       envToDelete: [],
       fullAccess: false,
       resume: resumeId
@@ -314,7 +314,12 @@ describe('STA-22445: unproven session/close retires shared ACP root and frees re
         accountKey: '',
         loginRevision: () => spec.launchAccount.directLoginRevision(),
         sharedToolProvider: 'antigravity',
-        launch: { command: 'agy', args: ['acp'], cwd: home, env: { HOME: home } },
+        launch: {
+          command: 'agy',
+          args: ['acp'],
+          cwd: home,
+          env: { HOME: home, USERPROFILE: home }
+        },
         options: {}
       })
     const sibling = await openDirect()

@@ -1,6 +1,7 @@
 import { antigravityConversationIdFromTranscriptPath } from '../../../ai-vault/scanners/antigravity/session-scanner-antigravity-paths'
 import { decodeAntigravityTranscriptLine } from '../../transcript-decoding/transcript-line-decoders-antigravity'
 import type { JournalPayloadLimits } from '../item-lifecycle/journal-payload-bounds'
+import { createImportedForkTip, observeAntigravityForkTip } from './imported-fork-tip'
 import {
   prepareRecordIdTranscriptImport,
   type RecordIdImportResult
@@ -24,11 +25,16 @@ export async function prepareAntigravityImport(
       error: 'The saved conversation does not match the requested provider identity.'
     }
   }
+  const forkTip = createImportedForkTip()
   return prepareRecordIdTranscriptImport({
     agent: 'antigravity',
     sessionId,
     filePath: options.filePath,
     decode: decodeAntigravityTranscriptLine,
+    forkTip: {
+      observe: (line) => observeAntigravityForkTip(forkTip, line, sessionId),
+      settledItems: () => forkTip.settledItems()
+    },
     signal: options.signal,
     limits,
     retainedBytes

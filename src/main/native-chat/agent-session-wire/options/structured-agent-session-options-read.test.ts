@@ -10,6 +10,7 @@ import {
 } from '../../../../shared/agent-session/options/structured-agent-session-options'
 import { structuredAgentSessionOptionSnapshot } from '../../../../shared/agent-session/options/view/structured-agent-session-option-snapshot'
 import { structuredAgentSessionMessageSelection } from '../../../../shared/agent-session/options/view/structured-agent-session-option-view'
+import { nativeChatForkSupport } from '../../../../shared/native-chat/transcript/turns/native-chat-fork-offer'
 import { optionRefreshHost } from '../host/testing/structured-agent-session-option-refresh.test-fixture'
 
 // `agy models` 1.5.15 lists each level as its own id.
@@ -128,4 +129,26 @@ it('narrows live steering from declared capability and never widens it', async (
   expect((await omp.read()).steering).toBe('inject')
   omp.live = { models: [], current: {}, steering: 'queue' }
   expect((await omp.read()).steering).toBe('queue')
+})
+
+it('exposes Antigravity tip fork support only when ACP advertises fork capability', async () => {
+  const definition = acpStructuredAgentDefinition(ANTIGRAVITY_LAUNCH_SPEC)
+  expect(definition.capabilities.fork).toBe('tip')
+
+  const host = antigravityHost({})
+  host.live = { models: [], current: {}, forkSupport: 'supported' }
+  const supported = await host.read()
+  expect(supported.forkSupport).toBe('supported')
+  expect(nativeChatForkSupport('supported', definition, supported.forkSupport)).toEqual({
+    kind: 'known',
+    fork: 'tip',
+    inheritedOriginal: false
+  })
+
+  host.live = { models: [], current: {}, forkSupport: 'unsupported' }
+  const unsupported = await host.read()
+  expect(unsupported.forkSupport).toBe('unsupported')
+  expect(nativeChatForkSupport('supported', definition, unsupported.forkSupport)).toEqual({
+    kind: 'none'
+  })
 })

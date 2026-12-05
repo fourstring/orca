@@ -58,9 +58,9 @@ export class AcpStructuredSessionAdapter implements SessionAdapter {
   constructor(private readonly deps: AcpStructuredSessionAdapterDeps) {
     this.atRestCommands = deps.atRestCommands
     this.children = new AcpStructuredChildren(deps)
-    this.copies = new AcpConversationCopies(deps)
-    this.textTasks = new AcpTextTasks(deps)
     this.sharedServers = sharedPool.resolveAcpSharedServerPool(deps)
+    this.copies = new AcpConversationCopies(deps, this.sharedServers)
+    this.textTasks = new AcpTextTasks(deps)
   }
 
   generateText: NonNullable<SessionAdapter['generateText']> = (input) =>

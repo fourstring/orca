@@ -8,7 +8,8 @@ import { withAcpSpawnWindow } from '../../launch/acp-launch-gate'
 import {
   acpLaunchConnect,
   connectAcpWithSpawnAdmission,
-  currentAcpLaunchAccount
+  currentAcpLaunchAccount,
+  sharedAcpLaunchAccountKey
 } from '../../launch/acp-structured-launch-preparation'
 import { acpProcessCwd } from '../../launch/acp-launch-invocation'
 import {
@@ -33,16 +34,6 @@ type SpawnSlot = {
   reattaching: boolean
   history: AcpLoadHistory | null
   disposeChildObserver?: () => void
-}
-
-function sharedLaunchAccountKey(launch: AcpStructuredLaunch): string | undefined {
-  const { launchAccount: account } = launch.spec
-  const prepared = launch.preparedAccount
-  const foreign = prepared !== undefined && 'foreign' in prepared
-  const login = prepared && !('foreign' in prepared) ? prepared : undefined
-  return account?.usedBy?.(launch) === false || foreign
-    ? undefined
-    : (login?.key ?? account?.current() ?? undefined)
 }
 
 /** Acquires the account's startup window, spawns (or reattaches) the ACP connection, and hands
@@ -175,7 +166,7 @@ export async function spawnAcpStructuredConnection(input: {
             const spawning = await currentAcpLaunchAccount(launch, closedBeforeSpawn)
             let opened: AcpStructuredConnection
             if (input.sharedServers && !relayed) {
-              const accountKey = sharedLaunchAccountKey(spawning)
+              const accountKey = sharedAcpLaunchAccountKey(spawning)
               const readDirectLoginRevision =
                 accountKey === '' ? spawning.spec.launchAccount?.directLoginRevision : undefined
               const authSignature = spawning.antigravityChatAuth

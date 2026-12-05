@@ -5,6 +5,7 @@ import { acpSpawnWindowKey } from '../launch/acp-launch-gate'
 import { copyAcpConversation } from './acp-conversation-copy'
 import type { AcpStructuredConnection } from '../process/acp-structured-connection'
 import type { AcpStructuredSessionAdapterDeps } from '../session/acp-structured-session-adapter-deps'
+import type { AcpSharedServerPool } from '../shared-server/acp-shared-server-pool'
 
 /** Copy children never gate the original chat's start. */
 export class AcpConversationCopies {
@@ -12,7 +13,10 @@ export class AcpConversationCopies {
   private readonly shutdown = new AbortController()
   private readonly pending = new Set<Promise<unknown>>()
 
-  constructor(private readonly deps: AcpStructuredSessionAdapterDeps) {}
+  constructor(
+    private readonly deps: AcpStructuredSessionAdapterDeps,
+    private readonly sharedServers?: AcpSharedServerPool
+  ) {}
 
   copy: NonNullable<StructuredAgentSessionAdapter['copyConversation']> = async (input) => {
     const gate = this.deps.spec.launchGate?.enter(this.shutdown.signal)
@@ -31,6 +35,7 @@ export class AcpConversationCopies {
       )
       const copy = copyAcpConversation(this.deps, input, {
         signal,
+        ...(this.sharedServers ? { sharedServers: this.sharedServers } : {}),
         track: (connection) => {
           tracked = connection
           connection.onExit(release)
