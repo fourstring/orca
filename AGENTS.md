@@ -8,6 +8,7 @@
 
 # Repo Rules
 
+- **Custom main branch**: `fourstring/custom` is the main branch for this custom modified version of Orca. Branch new custom features/fixes from `fourstring/custom`, merge completed work back into `fourstring/custom`, keep it always releasable, and use `--base=fourstring/custom` (or `ORCA_CODE_QUALITY_BASE=fourstring/custom`) when running `pnpm check:changed` on stacked branches.
 - Ensure main is always releasable
 - Never break the CI. If it's broken, merge fixes.
 - **Tests are the exception.** Prove a change by running it (app via CDP screenshot, CLI, script), not by committing a test. Commit one only for logic where a silent regression is costly: parsers/codecs/round-trips, security boundaries (escaping, path traversal, auth, crypto), persistence/migrations/data loss, concurrency or state-machine invariants, cross-platform paths. It must call real code with minimal mocks, hardcode its expectations, and fail if the fix is reverted; prefer one invariant over many examples. Never test UI behavior ("button does X"), wiring/IPC glue, mock calls, copy, constants, or timing. Critical user flows belong in the golden E2E journeys (`tests/e2e/golden-journeys`), not unit tests. Delete low-value tests you touch instead of updating them. Perf contracts: `*.performance.test.*` only ([rules](./docs/agents-md-refs/test-antipatterns.md#perf-contracts)); more in [anti-patterns](./docs/agents-md-refs/test-antipatterns.md).
