@@ -19,7 +19,8 @@ import {
 } from './rust-sysroot-probe'
 import {
   applyVtslsTsdkToConfig,
-  probeWorkspaceTypeScriptTsdk,
+  buildTypeScriptNativeLspCandidates,
+  probeWorkspaceTypeScriptToolchain,
   type TypeScriptTsdkProbeFs
 } from './typescript-tsdk-probe'
 
@@ -133,23 +134,41 @@ export async function prepareLspToolchainLaunch(params: {
             readFile: () => Promise.reject(new Error('package.json read unavailable on probeFs'))
           }
         : undefined)
-    const tsdkProbe = await probeWorkspaceTypeScriptTsdk({
+    const tsProbe = await probeWorkspaceTypeScriptToolchain({
       projectRoot: params.projectRoot,
       workspaceBoundary: params.workspaceBoundary,
       trustedWorkspace: params.trustedWorkspace,
       probeFs: effectiveTsdkProbeFs
     })
-    if (!tsdkProbe) {
+    if (!tsProbe) {
       return { descriptor }
+    }
+    if (tsProbe.kind === 'ts-native-lsp') {
+      if ((descriptor.source ?? 'builtin') !== 'builtin') {
+        return { descriptor }
+      }
+      const nativeCandidates = buildTypeScriptNativeLspCandidates({
+        projectRoot: params.projectRoot,
+        tscEntryPath: tsProbe.tscEntryPath,
+        binTscPath: tsProbe.binTscPath
+      })
+      return {
+        descriptor: {
+          ...descriptor,
+          commandCandidates: [...nativeCandidates, ...descriptor.commandCandidates]
+        },
+        activeToolchainLabel: tsProbe.activeToolchainLabel,
+        activeToolchainPath: tsProbe.tscEntryPath
+      }
     }
     return {
       descriptor,
-      activeToolchainLabel: tsdkProbe.activeToolchainLabel,
-      activeToolchainPath: tsdkProbe.tsdkPath,
+      activeToolchainLabel: tsProbe.activeToolchainLabel,
+      activeToolchainPath: tsProbe.tsdkPath,
       sessionToolchain: {
         kind: 'vtsls-tsdk',
-        hostPath: tsdkProbe.tsdkPath,
-        activeToolchainLabel: tsdkProbe.activeToolchainLabel
+        hostPath: tsProbe.tsdkPath,
+        activeToolchainLabel: tsProbe.activeToolchainLabel
       }
     }
   }

@@ -57,7 +57,43 @@ export type ServerNotificationContext = {
   isDocumentShadow(documentUri: string): boolean
   getDiagnosticBackpressureTransform(): LspDiagnosticBackpressureTransform | null
   onProgressUpdated(): void
+  onServerFailureMessage?(severity: 'error' | 'degraded', message: string): void
   emitPushEvent(event: LspServerPushEvent): void
+}
+
+const FATAL_SERVER_CRASH_PATTERN =
+  /language service\b.*\bcrashed\b.*will not be restarted|will not be restarted/i
+const REPEATED_SERVER_CRASH_PATTERN = /language service\b.*\bcrashed\s+\d+\s+times/i
+
+export function classifyServerFailureMessage(
+  level: number,
+  message: string
+): 'error' | 'degraded' | null {
+  if (level === 1 && FATAL_SERVER_CRASH_PATTERN.test(message)) {
+    return 'error'
+  }
+  if ((level === 1 || level === 2) && REPEATED_SERVER_CRASH_PATTERN.test(message)) {
+    return 'degraded'
+  }
+  return null
+}
+
+export function reportServerShowMessage(ctx: ServerNotificationContext, params: unknown): void {
+  if (!isPlainObjectRecord(params) || typeof params.message !== 'string') {
+    return
+  }
+  const level = typeof params.type === 'number' ? params.type : 4
+  ctx.emitPushEvent({
+    type: 'logMessage',
+    sessionKey: ctx.sessionKey,
+    serverId: ctx.serverId,
+    level,
+    message: params.message
+  })
+  const severity = classifyServerFailureMessage(level, params.message)
+  if (severity) {
+    ctx.onServerFailureMessage?.(severity, params.message)
+  }
 }
 
 function isDiagnosticEntry(value: unknown): value is LspDiagnostic {
@@ -241,10 +277,12 @@ export function handleIncomingServerNotification(
     return
   }
 
-  if (
-    (method === 'window/logMessage' || method === 'window/showMessage') &&
-    isPlainObjectRecord(params)
-  ) {
+  if (method === 'window/showMessage') {
+    reportServerShowMessage(ctx, params)
+    return
+  }
+
+  if (method === 'window/logMessage' && isPlainObjectRecord(params)) {
     if (typeof params.message === 'string') {
       ctx.emitPushEvent({
         type: 'logMessage',

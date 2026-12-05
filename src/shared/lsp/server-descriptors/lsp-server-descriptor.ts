@@ -113,7 +113,7 @@ export const CustomLspServerConfigSchema = lazyZodSchema(() =>
       id: z.string().min(1),
       displayName: z.string().min(1).optional(),
       enabled: z.boolean().optional(),
-      languageIds: z.array(z.string().min(1)).min(1),
+      languageIds: z.array(z.string().min(1)).min(1).optional(),
       fileExtensions: z.array(z.string().min(1)).optional(),
       rootMarkers: z.array(z.string().min(1)).optional(),
       singleFileSupport: z.boolean().optional(),
@@ -135,10 +135,12 @@ export const CustomLspServerConfigSchema = lazyZodSchema(() =>
     .refine(
       (config) =>
         config.enabled === false ||
-        Boolean(config.command?.trim()) ||
-        (config.commandCandidates !== undefined && config.commandCandidates.length > 0),
+        (Boolean(config.languageIds?.length) &&
+          (Boolean(config.command?.trim()) ||
+            (config.commandCandidates !== undefined && config.commandCandidates.length > 0))),
       {
-        message: 'LSP server configuration requires command or commandCandidates unless disabled'
+        message:
+          'LSP server configuration requires languageIds and command or commandCandidates unless disabled'
       }
     )
 )

@@ -2,7 +2,7 @@ import type { LspServerDescriptor } from '../../../../shared/lsp/server-descript
 import type * as Rpc from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import type { ContentLengthJsonRpcChannel } from '../jsonrpc-framing/content-length-jsonrpc-channel'
 import { createAbortError } from '../jsonrpc-framing/jsonrpc-channel-protocol'
-import type { SpawnedLspServerProcess } from '../process-launch/lsp-host-process-spawner'
+import type * as Spawner from '../process-launch/lsp-host-process-spawner'
 import { hostPathToFileUri } from '../process-launch/wsl-lsp-uri-translator'
 import { LspSessionDocumentTracker } from './lsp-session-document-tracker'
 import { LspSessionCapabilityState } from './lsp-session-dynamic-capabilities'
@@ -28,7 +28,7 @@ export class LspManagedSession {
   private readonly crashes: Shutdown.LspSessionCrashPolicy
   private state: Rpc.LspSessionLifecycleState = 'starting'
   private errorMessage: string | null = null
-  private proc: SpawnedLspServerProcess | null = null
+  private proc: Spawner.SpawnedLspServerProcess | null = null
   private channel: ContentLengthJsonRpcChannel | null = null
   private cycleAbort: AbortController | null = null
   private readyPromise: Promise<void> | null = null
@@ -175,7 +175,6 @@ export class LspManagedSession {
     await this.ensureReady(signal)
     return this.snapshot()
   }
-
   async stop(): Promise<void> {
     if (!this.disposed) {
       this.disposed = true
@@ -205,7 +204,20 @@ export class LspManagedSession {
           this.caps.applyDynamicUpdate(dyn, globs, specs, this.config)
           this.emitStatus()
         },
-        onProgressUpdated: () => this.reconcileProgressState(),
+        onProgressUpdated: () => {
+          const next = this.caps.reconcileProgressLifecycle(this.state)
+          if (next) {
+            this.setState(next, null)
+          } else {
+            this.emitStatus()
+          }
+        },
+        onServerFailureMessage: (severity, msg) => {
+          if (gen === this.generation && !this.stopping && !this.disposed) {
+            this.caps.activeProgressTokens.clear()
+            this.setState(severity, msg)
+          }
+        },
         onProcessExited: (exit) => this.onConnectionExited(gen, exit)
       })
       if (!connected) {
@@ -242,29 +254,19 @@ export class LspManagedSession {
     })
   }
 
-  private reconcileProgressState(): void {
-    const next = this.caps.reconcileProgressLifecycle(this.state)
-    if (next) {
-      this.setState(next, null)
-    } else {
-      this.emitStatus()
+  private onConnectionExited(gen: number, exit: Spawner.SpawnedLspProcessExit): void {
+    if (gen !== this.generation || this.stopping || this.disposed) {
+      return
     }
-  }
-  private onConnectionExited(
-    gen: number,
-    exit: { code: number | null; signal: NodeJS.Signals | null; stderrTail: string }
-  ): void {
-    if (gen === this.generation && !this.stopping && !this.disposed) {
-      this.config.onSessionCrashed?.(this.sessionKey)
-      this.channel?.dispose(new Error('LSP server process exited unexpectedly'))
-      this.channel = null
-      this.proc = null
-      const recovery = this.recoverFromFailure(
-        new Error(Shutdown.formatUnexpectedLspExitDetail(exit))
-      )
-      recovery.then(undefined, () => {})
-      this.readyPromise = recovery
-    }
+    this.config.onSessionCrashed?.(this.sessionKey)
+    this.channel?.dispose(new Error('LSP server process exited unexpectedly'))
+    this.channel = null
+    this.proc = null
+    const recovery = this.recoverFromFailure(
+      new Error(Shutdown.formatUnexpectedLspExitDetail(exit))
+    )
+    recovery.then(undefined, () => {})
+    this.readyPromise = recovery
   }
 
   private async shutdownCurrentProcess(): Promise<void> {

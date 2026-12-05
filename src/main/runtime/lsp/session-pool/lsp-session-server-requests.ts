@@ -29,6 +29,7 @@ import {
 } from '../security/lsp-untrusted-payload-sanitizer'
 import {
   buildDynamicCapabilitiesSnapshot,
+  reportServerShowMessage,
   type DynamicCapabilityRegistration,
   type LspApplyWorkspaceEditHandler,
   type LspConfigurationQueryItem,
@@ -169,6 +170,7 @@ export async function handleIncomingServerRequest(
     return { success: false }
   }
   if (method === 'window/showMessageRequest') {
+    reportServerShowMessage(ctx, params)
     return null
   }
 

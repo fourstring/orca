@@ -180,6 +180,30 @@ describe('LspSessionSupervisor protocol bridging & workspace discovery', () => {
       })
     ).toBe(false)
 
+    // Normal window/showMessage errors keep the session healthy, while fatal crash notices clear stuck progress and mark error.
+    server.serverChannel.sendNotification('window/showMessage', {
+      type: 1,
+      message: 'Find file references failed.'
+    })
+    expect((await supervisor.statusList({ executionHostId: 'local' })).sessions[0].state).toBe(
+      'ready'
+    )
+
+    await server.serverChannel.sendRequest('window/workDoneProgress/create', { token: 'idx-crash' })
+    server.serverChannel.sendNotification('$/progress', {
+      token: 'idx-crash',
+      value: { kind: 'begin', title: 'Initializing', message: "Initializing 'tsconfig.node.json'" }
+    })
+    await server.serverChannel.sendRequest('window/showMessageRequest', {
+      type: 1,
+      message:
+        'The JS/TS language service immediately crashed 5 times. The service will not be restarted.'
+    })
+    const crashedSnap = (await supervisor.statusList({ executionHostId: 'local' })).sessions[0]
+    expect(crashedSnap.state).toBe('error')
+    expect(crashedSnap.progress).toBeNull()
+    expect(crashedSnap.errorMessage).toContain('crashed 5 times')
+
     await supervisor.dispose()
   })
 

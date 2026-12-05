@@ -60,7 +60,7 @@ export function normalizeCustomLspServerConfig(
   config: CustomLspServerConfig,
   options: NormalizeCustomLspConfigOptions = {}
 ): LspServerDescriptor | null {
-  if (config.enabled === false) {
+  if (config.enabled === false || !config.languageIds || config.languageIds.length === 0) {
     return null
   }
   const isWorkspaceScoped = Boolean(options.workspaceScoped) || config.source === 'workspace'
@@ -118,6 +118,26 @@ export function normalizeCustomLspServerConfig(
     ...(config.pluginId ? { pluginId: config.pluginId } : {})
   }
   return isWorkspaceScoped ? lockDownWorkspaceScopedDescriptor(normalized) : normalized
+}
+
+export function partitionCustomLspServerConfigs(
+  configs: readonly CustomLspServerConfig[],
+  options: NormalizeCustomLspConfigOptions = {}
+): { descriptors: LspServerDescriptor[]; disabledIds: Set<string> } {
+  const descriptors: LspServerDescriptor[] = []
+  const disabledIds = new Set<string>()
+  for (const config of configs) {
+    if (config.enabled === false) {
+      disabledIds.add(config.id)
+      continue
+    }
+    const descriptor = normalizeCustomLspServerConfig(config, options)
+    if (descriptor) {
+      disabledIds.delete(descriptor.id)
+      descriptors.push(descriptor)
+    }
+  }
+  return { descriptors, disabledIds }
 }
 
 export function descriptorSourcePriority(source: LspServerDescriptor['source']): number {
@@ -200,4 +220,28 @@ export function watchedGlobMatchesRelativePath(glob: string, relativePosixPath: 
     }
   }
   return new RegExp(`^${pattern}$`).test(relativePosixPath)
+}
+
+export function setCustomDescriptorsMap(
+  descriptors: readonly LspServerDescriptor[]
+): Map<string, LspServerDescriptor> {
+  return new Map(
+    descriptors.map((descriptor) => [
+      descriptor.id,
+      { ...descriptor, source: descriptor.source ?? 'custom' }
+    ])
+  )
+}
+
+export function sortResolvedDescriptors(
+  descriptors: readonly LspServerDescriptor[]
+): LspServerDescriptor[] {
+  return [...descriptors].sort((left, right) => {
+    const leftCompanion = left.companionRole === 'companion' ? 1 : 0
+    const rightCompanion = right.companionRole === 'companion' ? 1 : 0
+    if (leftCompanion !== rightCompanion) {
+      return leftCompanion - rightCompanion
+    }
+    return left.id.localeCompare(right.id)
+  })
 }

@@ -181,6 +181,36 @@ describe('runtime custom LSP descriptor synchronization & trust', () => {
     await syncWorkspaceCustomLspForRoot(runtime)
     expect(activeSupervisor.registry.getDescriptor('lua-ls', repoPath)).toBeUndefined()
 
+    // Declarative `{ id, enabled: false }` disables a builtin server per-workspace only when trusted, or globally.
+    lspFiles.set(
+      path.join(repoPath, '.orca', 'lsp.json'),
+      JSON.stringify({ lspServers: [{ id: 'vtsls', enabled: false }] })
+    )
+    lspFiles.set(
+      path.join(untrustedRepoPath, '.orca', 'lsp.json'),
+      JSON.stringify({ lspServers: [{ id: 'vtsls', enabled: false }] })
+    )
+    await syncWorkspaceCustomLspForRoot(runtime, repoPath, 'repo-1')
+    await syncWorkspaceCustomLspForRoot(runtime, untrustedRepoPath, 'repo-2')
+    expect(
+      activeSupervisor.registry.getDescriptor('vtsls', repoPath, { trustedWorkspace: true })
+    ).toBeUndefined()
+    expect(
+      activeSupervisor.registry.getDescriptor('vtsls', untrustedRepoPath, {
+        trustedWorkspace: false
+      })?.id
+    ).toBe('vtsls')
+
+    settings = {
+      ...settings,
+      customLspServers: [{ id: 'vtsls', enabled: false }]
+    }
+    for (const listener of settingsListeners) {
+      listener({ customLspServers: settings.customLspServers }, settings)
+    }
+    await syncWorkspaceCustomLspForRoot(runtime)
+    expect(activeSupervisor.registry.getDescriptor('vtsls')).toBeUndefined()
+
     stop()
   })
 })

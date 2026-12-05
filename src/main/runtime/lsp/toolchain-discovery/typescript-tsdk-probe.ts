@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
+import type { LspCommandCandidate } from '../../../../shared/lsp/server-descriptors/lsp-server-descriptor'
 import {
   comparablePathKey,
   isWindowsStylePath,
@@ -17,6 +18,18 @@ export type TypeScriptTsdkProbeResult = {
   version: string | null
   activeToolchainLabel: string
 }
+
+export type TypeScriptNativeLspProbeResult = {
+  kind: 'ts-native-lsp'
+  tscEntryPath: string
+  binTscPath: string
+  version: string
+  activeToolchainLabel: string
+}
+
+export type TypeScriptToolchainProbeResult =
+  | (TypeScriptTsdkProbeResult & { kind: 'vtsls-tsdk' })
+  | TypeScriptNativeLspProbeResult
 
 const defaultTsdkProbeFs: TypeScriptTsdkProbeFs = {
   async isFile(filePath: string): Promise<boolean> {
@@ -71,12 +84,61 @@ function collectProbeCandidateRoots(
   return roots
 }
 
-export async function probeWorkspaceTypeScriptTsdk(params: {
+function parseTypeScriptMajorVersion(version: string | null): number | null {
+  if (!version) {
+    return null
+  }
+  const match = /^(\d+)\./.exec(version.trim())
+  if (!match) {
+    return null
+  }
+  const major = Number.parseInt(match[1], 10)
+  return Number.isInteger(major) ? major : null
+}
+
+function toLaunchRelativePath(
+  projectRoot: string,
+  targetPath: string,
+  pathApi: typeof path.posix | typeof path.win32
+): string {
+  const rel = pathApi.relative(projectRoot, targetPath)
+  if (!rel || pathApi.isAbsolute(rel)) {
+    return targetPath
+  }
+  return rel.replace(/\\/g, '/')
+}
+
+export function buildTypeScriptNativeLspCandidates(params: {
+  projectRoot: string
+  tscEntryPath: string
+  binTscPath: string
+}): LspCommandCandidate[] {
+  const normalizedRoot = normalizeHostFilesystemPath(params.projectRoot)
+  const pathApi = isWindowsStylePath(normalizedRoot) ? path.win32 : path.posix
+  const tscEntryArg = toLaunchRelativePath(normalizedRoot, params.tscEntryPath, pathApi)
+  const binTscCommand = toLaunchRelativePath(normalizedRoot, params.binTscPath, pathApi)
+  return [
+    {
+      command: 'node',
+      args: [tscEntryArg, '--lsp', '--stdio'],
+      source: 'workspace',
+      requiresWorkspaceTrust: true
+    },
+    {
+      command: binTscCommand,
+      args: ['--lsp', '--stdio'],
+      source: 'workspace',
+      requiresWorkspaceTrust: true
+    }
+  ]
+}
+
+export async function probeWorkspaceTypeScriptToolchain(params: {
   projectRoot: string
   workspaceBoundary?: string | null
   trustedWorkspace: boolean
   probeFs?: TypeScriptTsdkProbeFs
-}): Promise<TypeScriptTsdkProbeResult | null> {
+}): Promise<TypeScriptToolchainProbeResult | null> {
   // Never probe or load workspace node_modules/typescript in untrusted workspaces.
   if (!params.trustedWorkspace) {
     return null
@@ -88,22 +150,54 @@ export async function probeWorkspaceTypeScriptTsdk(params: {
       const pathApi = isWindowsStylePath(root) ? path.win32 : path.posix
       const tsPackageDir = pathApi.join(root, 'node_modules', 'typescript')
       const libDir = pathApi.join(tsPackageDir, 'lib')
-      const [hasTsServer, hasTypeScript] = await Promise.all([
+      const tscEntryPath = pathApi.join(libDir, 'tsc.js')
+      const [hasTsServer, hasTypeScript, hasTscJs] = await Promise.all([
         probeFs.isFile(pathApi.join(libDir, 'tsserver.js')),
-        probeFs.isFile(pathApi.join(libDir, 'typescript.js'))
+        probeFs.isFile(pathApi.join(libDir, 'typescript.js')),
+        probeFs.isFile(tscEntryPath)
       ])
-      return hasTsServer || hasTypeScript ? { pathApi, tsPackageDir, libDir } : null
+      if (!hasTsServer && !hasTypeScript && !hasTscJs) {
+        return null
+      }
+      const version = await readTypeScriptPackageVersion(tsPackageDir, pathApi, probeFs)
+      if (hasTsServer || hasTypeScript) {
+        return {
+          kind: 'vtsls-tsdk' as const,
+          tsdkPath: libDir,
+          version,
+          activeToolchainLabel: version ? `TypeScript ${version}` : `TypeScript ${libDir}`
+        }
+      }
+      const major = parseTypeScriptMajorVersion(version)
+      if (major !== null && major >= 7 && version) {
+        return {
+          kind: 'ts-native-lsp' as const,
+          tscEntryPath,
+          binTscPath: pathApi.join(root, 'node_modules', '.bin', 'tsc'),
+          version,
+          activeToolchainLabel: `TypeScript ${version} (native)`
+        }
+      }
+      return null
     })
   )
-  const matched = checks.find((entry) => entry !== null)
-  if (!matched) {
+  return checks.find((entry) => entry !== null) ?? null
+}
+
+export async function probeWorkspaceTypeScriptTsdk(params: {
+  projectRoot: string
+  workspaceBoundary?: string | null
+  trustedWorkspace: boolean
+  probeFs?: TypeScriptTsdkProbeFs
+}): Promise<TypeScriptTsdkProbeResult | null> {
+  const probed = await probeWorkspaceTypeScriptToolchain(params)
+  if (!probed || probed.kind !== 'vtsls-tsdk') {
     return null
   }
-  const version = await readTypeScriptPackageVersion(matched.tsPackageDir, matched.pathApi, probeFs)
   return {
-    tsdkPath: matched.libDir,
-    version,
-    activeToolchainLabel: version ? `TypeScript ${version}` : `TypeScript ${matched.libDir}`
+    tsdkPath: probed.tsdkPath,
+    version: probed.version,
+    activeToolchainLabel: probed.activeToolchainLabel
   }
 }
 

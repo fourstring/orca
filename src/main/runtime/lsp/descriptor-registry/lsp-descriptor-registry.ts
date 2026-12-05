@@ -10,6 +10,9 @@ import {
   groupPluginDescriptorsByPluginId,
   lockDownWorkspaceScopedDescriptor,
   normalizeCustomLspServerConfig,
+  partitionCustomLspServerConfigs,
+  setCustomDescriptorsMap,
+  sortResolvedDescriptors,
   type NormalizeCustomLspConfigOptions
 } from './lsp-descriptor-matching'
 import {
@@ -38,11 +41,13 @@ export type LspDescriptorContributor = (context?: {
 type WorkspaceScopedCustomEntry = {
   workspaceRoot: string
   descriptors: LspServerDescriptor[]
+  disabledIds: Set<string>
 }
 
 export class LspDescriptorRegistry {
   private readonly builtinDescriptors = new Map<string, LspServerDescriptor>()
   private customDescriptors = new Map<string, LspServerDescriptor>()
+  private customDisabledIds = new Set<string>()
   private readonly workspaceCustomDescriptors = new Map<string, WorkspaceScopedCustomEntry>()
   private pluginDescriptorsByPluginId = new Map<string, LspServerDescriptor[]>()
   private readonly contributors = new Map<string, LspDescriptorContributor>()
@@ -84,56 +89,52 @@ export class LspDescriptorRegistry {
     }
   }
 
-  setCustomDescriptors(descriptors: readonly LspServerDescriptor[]): void {
-    const next = new Map<string, LspServerDescriptor>()
-    for (const descriptor of descriptors) {
-      next.set(descriptor.id, { ...descriptor, source: descriptor.source ?? 'custom' })
-    }
-    this.customDescriptors = next
+  setCustomDescriptors(
+    descriptors: readonly LspServerDescriptor[],
+    disabledIds: ReadonlySet<string> = new Set()
+  ): void {
+    this.customDescriptors = setCustomDescriptorsMap(descriptors)
+    this.customDisabledIds = new Set(disabledIds)
     this.emitChanged()
   }
 
   setCustomServerConfigs(configs: readonly CustomLspServerConfig[]): void {
-    this.setCustomDescriptors(
-      configs
-        .map((config) => normalizeCustomLspServerConfig(config))
-        .filter((descriptor): descriptor is LspServerDescriptor => descriptor !== null)
-    )
+    const { descriptors, disabledIds } = partitionCustomLspServerConfigs(configs)
+    this.setCustomDescriptors(descriptors, disabledIds)
   }
 
   setWorkspaceCustomDescriptors(
     workspaceRoot: string,
-    descriptors: readonly LspServerDescriptor[]
+    descriptors: readonly LspServerDescriptor[],
+    disabledIds: ReadonlySet<string> = new Set()
   ): () => void {
     const key = comparablePathKey(workspaceRoot)
-    if (descriptors.length === 0) {
+    const remove = (): void => {
       if (this.workspaceCustomDescriptors.delete(key)) {
         this.emitChanged()
       }
+    }
+    if (descriptors.length === 0 && disabledIds.size === 0) {
+      remove()
       return () => {}
     }
     this.workspaceCustomDescriptors.set(key, {
       workspaceRoot: normalizeHostFilesystemPath(workspaceRoot),
-      descriptors: descriptors.map((descriptor) => lockDownWorkspaceScopedDescriptor(descriptor))
+      descriptors: descriptors.map((descriptor) => lockDownWorkspaceScopedDescriptor(descriptor)),
+      disabledIds: new Set(disabledIds)
     })
     this.emitChanged()
-    return () => {
-      if (this.workspaceCustomDescriptors.delete(key)) {
-        this.emitChanged()
-      }
-    }
+    return remove
   }
 
   setWorkspaceCustomServerConfigs(
     workspaceRoot: string,
     configs: readonly CustomLspServerConfig[]
   ): () => void {
-    return this.setWorkspaceCustomDescriptors(
-      workspaceRoot,
-      configs
-        .map((config) => normalizeCustomLspServerConfig(config, { workspaceScoped: true }))
-        .filter((descriptor): descriptor is LspServerDescriptor => descriptor !== null)
-    )
+    const { descriptors, disabledIds } = partitionCustomLspServerConfigs(configs, {
+      workspaceScoped: true
+    })
+    return this.setWorkspaceCustomDescriptors(workspaceRoot, descriptors, disabledIds)
   }
 
   registerPluginDescriptors(
@@ -217,6 +218,9 @@ export class LspDescriptorRegistry {
     for (const descriptor of this.customDescriptors.values()) {
       consider(descriptor)
     }
+    for (const disabledId of this.customDisabledIds) {
+      merged.delete(disabledId)
+    }
     const targetPath = scope?.filePath ?? scope?.workspaceRoot ?? null
     if (allowWorkspaceScoped && targetPath) {
       for (const entry of this.workspaceCustomDescriptors.values()) {
@@ -227,6 +231,9 @@ export class LspDescriptorRegistry {
         ) {
           for (const descriptor of entry.descriptors) {
             consider(descriptor, true)
+          }
+          for (const disabledId of entry.disabledIds) {
+            merged.delete(disabledId)
           }
         }
       }
@@ -258,25 +265,18 @@ export class LspDescriptorRegistry {
       .extname(params.filePath.replace(/\\/g, '/'))
       .toLowerCase()
 
-    return this.listDescriptors({
-      workspaceRoot: params.workspaceRoot,
-      filePath: params.filePath,
-      trustedWorkspace: params.trustedWorkspace
-    })
-      .filter((descriptor) => {
+    return sortResolvedDescriptors(
+      this.listDescriptors({
+        workspaceRoot: params.workspaceRoot,
+        filePath: params.filePath,
+        trustedWorkspace: params.trustedWorkspace
+      }).filter((descriptor) => {
         if (params.serverId && descriptor.id !== params.serverId) {
           return false
         }
         return descriptorMatchesDocument(descriptor, normalizedLanguageId, normalizedExtension)
       })
-      .sort((left, right) => {
-        const leftCompanion = left.companionRole === 'companion' ? 1 : 0
-        const rightCompanion = right.companionRole === 'companion' ? 1 : 0
-        if (leftCompanion !== rightCompanion) {
-          return leftCompanion - rightCompanion
-        }
-        return left.id.localeCompare(right.id)
-      })
+    )
   }
 
   resolveProjectRoot(params: {

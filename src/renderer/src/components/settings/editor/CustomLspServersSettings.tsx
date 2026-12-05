@@ -225,7 +225,7 @@ export function CustomLspServersSettings({
                   {server.displayName && server.displayName !== server.id ? (
                     <span className="font-mono text-xs text-muted-foreground">{server.id}</span>
                   ) : null}
-                  {server.languageIds.map((lang) => (
+                  {(server.languageIds ?? []).map((lang) => (
                     <Badge key={lang} variant="outline">
                       {lang}
                     </Badge>

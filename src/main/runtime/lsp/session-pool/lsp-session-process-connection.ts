@@ -38,6 +38,7 @@ export type LspSessionConnectionParams = {
     watchedSpecs: LspWatchedFileSpec[]
   ) => void
   onProgressUpdated: () => void
+  onServerFailureMessage?: (severity: 'error' | 'degraded', message: string) => void
   onProcessExited: (exit: SpawnedLspProcessExit) => void
 }
 
@@ -175,6 +176,7 @@ export async function launchAndInitializeLspConnection(
     getDiagnosticBackpressureTransform: config.getDiagnosticBackpressureTransform,
     onCapabilitiesUpdated: params.onCapabilitiesUpdated,
     onProgressUpdated: params.onProgressUpdated,
+    onServerFailureMessage: params.onServerFailureMessage,
     emitPushEvent: config.onEmitEvent
   }
 

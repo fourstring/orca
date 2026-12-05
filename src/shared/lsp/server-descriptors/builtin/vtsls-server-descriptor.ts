@@ -9,13 +9,18 @@ const SHARED_INLAY_HINTS = {
   enumMemberValues: { enabled: true }
 } as const
 
+const DEFAULT_MAX_TS_SERVER_MEMORY_MB = 8192
+
 const SHARED_TS_JS_LANGUAGE_SETTINGS = {
   suggest: { autoImports: true },
   preferences: {
     includePackageJsonAutoImports: 'auto',
     preferTypeOnlyAutoImports: true
   },
-  inlayHints: SHARED_INLAY_HINTS
+  inlayHints: SHARED_INLAY_HINTS,
+  tsserver: {
+    maxTsServerMemory: DEFAULT_MAX_TS_SERVER_MEMORY_MB
+  }
 } as const
 
 const UNTRUSTED_VTSLS_SECTION = {
@@ -35,6 +40,7 @@ const UNTRUSTED_TS_LANGUAGE_SETTINGS = {
   ...SHARED_TS_JS_LANGUAGE_SETTINGS,
   tsdk: null,
   tsserver: {
+    maxTsServerMemory: DEFAULT_MAX_TS_SERVER_MEMORY_MB,
     pluginPaths: [],
     globalPlugins: []
   },
@@ -99,7 +105,11 @@ export const VTSLS_SERVER_DESCRIPTOR: LspServerDescriptor = {
       typescript: UNTRUSTED_TS_LANGUAGE_SETTINGS,
       javascript: {
         ...SHARED_TS_JS_LANGUAGE_SETTINGS,
-        tsserver: { pluginPaths: [], globalPlugins: [] },
+        tsserver: {
+          maxTsServerMemory: DEFAULT_MAX_TS_SERVER_MEMORY_MB,
+          pluginPaths: [],
+          globalPlugins: []
+        },
         disableAutomaticTypeAcquisition: true
       }
     }

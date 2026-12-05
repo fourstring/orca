@@ -8,7 +8,10 @@ import { filterCandidatesForWorkspaceTrust } from '../process-launch/lsp-command
 import { isPlainObjectRecord } from '../process-launch/lsp-file-uri-codec'
 import { LspSessionSupervisor } from '../session-pool/lsp-session-supervisor'
 import { createInMemoryLspHarness } from '../session-pool/lsp-session-test-harness'
-import { probeWorkspaceTypeScriptTsdk } from './typescript-tsdk-probe'
+import {
+  probeWorkspaceTypeScriptToolchain,
+  probeWorkspaceTypeScriptTsdk
+} from './typescript-tsdk-probe'
 
 const tempRoots: string[] = []
 
@@ -29,6 +32,16 @@ async function createFakeTypeScriptInstall(baseDir: string, version: string): Pr
   await writeFile(path.join(libDir, 'tsserver.js'), '// stub\n', 'utf8')
   await writeFile(path.join(tsDir, 'package.json'), JSON.stringify({ version }), 'utf8')
   return libDir
+}
+
+async function createFakeTypeScript7Install(baseDir: string, version: string): Promise<string> {
+  const tsDir = path.join(baseDir, 'node_modules', 'typescript')
+  const libDir = path.join(tsDir, 'lib')
+  await mkdir(libDir, { recursive: true })
+  const tscPath = path.join(libDir, 'tsc.js')
+  await writeFile(tscPath, '// ts7 stub\n', 'utf8')
+  await writeFile(path.join(tsDir, 'package.json'), JSON.stringify({ version }), 'utf8')
+  return tscPath
 }
 
 describe('TypeScript tsdk probe & builtin vtsls session startup', () => {
@@ -170,6 +183,87 @@ describe('TypeScript tsdk probe & builtin vtsls session startup', () => {
       }
     )
     expect(untrustedConfig).toEqual([false, null, null, []])
+
+    await supervisor.dispose()
+  })
+
+  it('switches trusted TypeScript 7+ workspaces to native tsc --lsp --stdio while keeping untrusted workspaces on vtsls', async () => {
+    const repoRoot = await createTempDir('orca-ts7-repo-')
+    const appRoot = path.join(repoRoot, 'packages', 'web')
+    await mkdir(path.join(appRoot, 'src'), { recursive: true })
+    await writeFile(path.join(appRoot, 'tsconfig.json'), '{}', 'utf8')
+    const tscPath = await createFakeTypeScript7Install(repoRoot, '7.0.2')
+
+    // Untrusted workspaces never probe or run workspace TypeScript 7 binaries.
+    await expect(
+      probeWorkspaceTypeScriptToolchain({
+        projectRoot: appRoot,
+        workspaceBoundary: repoRoot,
+        trustedWorkspace: false
+      })
+    ).resolves.toBeNull()
+
+    const probed = await probeWorkspaceTypeScriptToolchain({
+      projectRoot: appRoot,
+      workspaceBoundary: repoRoot,
+      trustedWorkspace: true
+    })
+    expect(probed).toEqual({
+      kind: 'ts-native-lsp',
+      tscEntryPath: tscPath,
+      binTscPath: path.join(repoRoot, 'node_modules', '.bin', 'tsc'),
+      version: '7.0.2',
+      activeToolchainLabel: 'TypeScript 7.0.2 (native)'
+    })
+
+    const harness = createInMemoryLspHarness()
+    let isTrusted = true
+    const supervisor = new LspSessionSupervisor({ spawner: harness.spawner })
+    supervisor.setWorkspaceTrustEvaluator(() => ({ trusted: isTrusted }))
+
+    const ensuredTrusted = await supervisor.ensureSession({
+      executionHostId: 'local',
+      worktree: repoRoot,
+      filePath: path.join(appRoot, 'src', 'index.ts'),
+      languageId: 'typescript'
+    })
+    expect(ensuredTrusted.sessions).toHaveLength(1)
+    expect(ensuredTrusted.sessions[0].activeToolchainLabel).toBe('TypeScript 7.0.2 (native)')
+    expect(harness.instances[0].request.descriptor.commandCandidates[0]).toEqual({
+      command: 'node',
+      args: ['../../node_modules/typescript/lib/tsc.js', '--lsp', '--stdio'],
+      source: 'workspace',
+      requiresWorkspaceTrust: true
+    })
+    expect(harness.instances[0].request.descriptor.commandCandidates[1]).toEqual({
+      command: '../../node_modules/.bin/tsc',
+      args: ['--lsp', '--stdio'],
+      source: 'workspace',
+      requiresWorkspaceTrust: true
+    })
+
+    // Untrusted TS 7 workspace stays on vtsls with elevated maxTsServerMemory.
+    const untrustedRepo = await createTempDir('orca-ts7-untrusted-')
+    await mkdir(path.join(untrustedRepo, 'src'), { recursive: true })
+    await writeFile(path.join(untrustedRepo, 'tsconfig.json'), '{}', 'utf8')
+    await createFakeTypeScript7Install(untrustedRepo, '7.0.2')
+    isTrusted = false
+
+    const ensuredUntrusted = await supervisor.ensureSession({
+      executionHostId: 'local',
+      worktree: untrustedRepo,
+      filePath: path.join(untrustedRepo, 'src', 'app.ts'),
+      languageId: 'typescript'
+    })
+    expect(ensuredUntrusted.sessions).toHaveLength(1)
+    expect(ensuredUntrusted.sessions[0].activeToolchainLabel).toBeUndefined()
+    expect(harness.instances[1].request.descriptor.commandCandidates[0]?.command).not.toBe('node')
+
+    const untrustedMem = await harness.instances[1].serverChannel.sendRequest(
+      'workspace/configuration',
+      { items: [{ section: 'typescript.tsserver.maxTsServerMemory' }] }
+    )
+    expect(untrustedMem).toEqual([8192])
 
     await supervisor.dispose()
   })
