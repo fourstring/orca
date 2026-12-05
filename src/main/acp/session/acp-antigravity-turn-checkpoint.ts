@@ -1,4 +1,4 @@
-// Records Antigravity's settled PLANNER_RESPONSE step_index on each finished live ACP turn.
+// Records Antigravity's settled PLANNER_RESPONSE step_index on both prompted and reactive-wakeup turns.
 
 import { resolveAntigravityBrainDir } from '../../antigravity/antigravity-brain-paths'
 import { createAntigravityTurnCheckpointTracker } from '../../antigravity/antigravity-fork-step-resolver'
@@ -6,25 +6,31 @@ import type { AcpStructuredLane } from '../journal/acp-structured-lane'
 import type { AcpStructuredLaunch } from '../launch/acp-structured-launch-resolution'
 import type { AcpStructuredTurnsDeps } from '../turns/acp-turn-dispatch-contract'
 
-export function createAntigravityTurnSettledRecorder(input: {
+export type AntigravityTurnCheckpointRecorder = {
+  ready: Promise<void>
+  onTurnSettled: NonNullable<AcpStructuredTurnsDeps['onTurnSettled']>
+  onAgentTurnEnded: (turn?: string, cancelled?: boolean) => void
+}
+
+export function createAntigravityTurnCheckpointRecorder(input: {
   launch: Pick<AcpStructuredLaunch, 'spec' | 'args' | 'env'>
   providerSessionId: string
-  lane: AcpStructuredLane
+  getLane: () => Pick<AcpStructuredLane, 'apply'> | null
   isDisposed: () => boolean
-}): AcpStructuredTurnsDeps['onTurnSettled'] {
+}): AntigravityTurnCheckpointRecorder | null {
   if (input.launch.spec.agent !== 'antigravity') {
-    return undefined
+    return null
   }
   const brainDir = resolveAntigravityBrainDir(input.launch)
   const tracker = createAntigravityTurnCheckpointTracker(brainDir, input.providerSessionId)
   if (!tracker) {
-    return undefined
+    return null
   }
   const seeded = tracker.seed().catch(() => undefined)
   let tailChain: Promise<void> = seeded
 
-  return ({ turn, stopReason, cancelled }) => {
-    if (cancelled || stopReason !== 'end_turn' || input.isDisposed()) {
+  const recordTurnCheckpoint = (turn?: string): void => {
+    if (input.isDisposed()) {
       return
     }
     tailChain = tailChain
@@ -32,17 +38,35 @@ export function createAntigravityTurnSettledRecorder(input: {
         if (input.isDisposed()) {
           return
         }
+        const lane = input.getLane()
+        if (!lane) {
+          return
+        }
         const stepIndex = await tracker.readSettledStepIndex()
         if (stepIndex !== null && !input.isDisposed()) {
-          input.lane.apply([
+          lane.apply([
             {
               type: 'turn.checkpoint',
               checkpoint: { stepIndex },
-              join: { thread: input.providerSessionId, turn }
+              join: { thread: input.providerSessionId, ...(turn ? { turn } : {}) }
             }
           ])
         }
       })
       .catch(() => undefined)
+  }
+
+  return {
+    ready: seeded,
+    onTurnSettled: ({ turn, stopReason, cancelled }) => {
+      if (!cancelled && stopReason === 'end_turn') {
+        recordTurnCheckpoint(turn)
+      }
+    },
+    onAgentTurnEnded: (turn, cancelled) => {
+      if (!cancelled) {
+        recordTurnCheckpoint(turn)
+      }
+    }
   }
 }

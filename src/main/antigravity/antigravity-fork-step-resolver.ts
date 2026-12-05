@@ -1,5 +1,5 @@
 // 3-tier Antigravity checkpoint step_index resolver: imported step key, live turn checkpoint,
-// and strict dual-verified transcript alignment for unrecorded legacy live sessions.
+// and strict dual-verified transcript alignment (with reactive-wakeup SYSTEM_MESSAGE boundaries).
 
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
@@ -25,8 +25,10 @@ const FINGERPRINT_PREFIX_CHARS = 120
 const MIN_FUZZY_PREFIX_CHARS = 24
 
 export type AntigravityTurnFingerprint = {
-  /** 1-based ordinal among root user turns in the current context. */
+  /** 1-based ordinal among root user turns in current context (0 if unprompted before first user turn). */
   rootUserTurnOrdinal: number
+  /** 0 for a user-opened turn; 1, 2, ... for post-settlement SYSTEM_MESSAGE reactive wakeups. */
+  subTurnOrdinal?: number
   userPrefix: string
   assistantPrefix: string
 }
@@ -74,46 +76,32 @@ export function parseAntigravityImportedStepIndex(selectedItemId: string): numbe
 }
 
 function parseStepIndexValue(raw: unknown): number | null {
-  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0) {
-    return raw
-  }
-  if (typeof raw === 'string' && /^\d+$/.test(raw)) {
-    const parsed = Number(raw)
-    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null
-  }
-  return null
+  const value =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && /^\d+$/.test(raw)
+        ? Number(raw)
+        : Number.NaN
+  return Number.isSafeInteger(value) && value >= 0 ? value : null
 }
 
-function parseSettledPlannerResponseLine(
-  line: string
+function settledPlannerResponseFromRecord(
+  record: Record<string, unknown>
 ): { stepIndex: number; content: string } | null {
-  const record = parseJsonObject(line)
-  if (!record) {
-    return null
-  }
   if (
     extractString(record.source) !== 'MODEL' ||
     extractString(record.type) !== 'PLANNER_RESPONSE' ||
-    extractString(record.status) !== 'DONE'
+    extractString(record.status) !== 'DONE' ||
+    (Array.isArray(record.tool_calls) && record.tool_calls.length > 0)
   ) {
     return null
   }
-  if (Array.isArray(record.tool_calls) && record.tool_calls.length > 0) {
-    return null
-  }
   const content = typeof record.content === 'string' ? record.content : ''
-  if (content.trim().length === 0) {
-    return null
-  }
-  const stepIndex = parseStepIndexValue(record.step_index)
+  const stepIndex = content.trim().length > 0 ? parseStepIndexValue(record.step_index) : null
   return stepIndex === null ? null : { stepIndex, content }
 }
 
-function parseRootUserInputLine(line: string): string | null {
-  const record = parseJsonObject(line)
-  if (!record) {
-    return null
-  }
+function rootUserInputFromRecord(record: Record<string, unknown>): string | null {
   const source = extractString(record.source)
   const type = extractString(record.type)
   if (
@@ -122,8 +110,15 @@ function parseRootUserInputLine(line: string): string | null {
   ) {
     return null
   }
-  const content = typeof record.content === 'string' ? record.content : ''
-  return extractAntigravityUserRequest(content) ?? null
+  return (
+    extractAntigravityUserRequest(typeof record.content === 'string' ? record.content : '') ?? null
+  )
+}
+
+function isSystemMessageRecord(record: Record<string, unknown>): boolean {
+  return (
+    extractString(record.source) === 'SYSTEM' && extractString(record.type) === 'SYSTEM_MESSAGE'
+  )
 }
 
 export type AntigravityTurnCheckpointTracker = {
@@ -131,7 +126,7 @@ export type AntigravityTurnCheckpointTracker = {
   readSettledStepIndex: () => Promise<number | null>
 }
 
-/** Tier 2: incrementally tail `transcript.jsonl` on ACP turn completion to capture settled `step_index`. */
+/** Tier 2: incrementally tail `transcript.jsonl` on turn completion to capture settled `step_index`. */
 export function createAntigravityTurnCheckpointTracker(
   brainDir: string,
   providerSessionId: string
@@ -149,7 +144,8 @@ export function createAntigravityTurnCheckpointTracker(
       const lines = await readAppendedLines(transcriptPath, tail)
       let latest: number | null = null
       for (const line of lines) {
-        const settled = parseSettledPlannerResponseLine(line)
+        const record = parseJsonObject(line)
+        const settled = record ? settledPlannerResponseFromRecord(record) : null
         if (settled && settled.stepIndex > lastRecordedStepIndex) {
           latest = settled.stepIndex
         }
@@ -182,20 +178,21 @@ async function pickAlignmentTranscriptPath(
   return null
 }
 
-/** Tier 3: dual-verified fallback alignment against root `USER_INPUT` turns in `transcript*.jsonl`. */
+/** Tier 3: dual-verified fallback alignment against root `USER_INPUT` and post-settlement `SYSTEM_MESSAGE` turns. */
 export async function alignAntigravityStepFromTranscript(
   appDataDir: string,
   sourceSessionId: string,
   fingerprint: AntigravityTurnFingerprint
 ): Promise<AntigravityStepResolution> {
+  const targetSubTurn = fingerprint.subTurnOrdinal ?? 0
   if (
     !Number.isSafeInteger(fingerprint.rootUserTurnOrdinal) ||
-    fingerprint.rootUserTurnOrdinal < 1
+    fingerprint.rootUserTurnOrdinal < 0 ||
+    !Number.isSafeInteger(targetSubTurn) ||
+    targetSubTurn < 0 ||
+    (fingerprint.rootUserTurnOrdinal === 0 && targetSubTurn === 0)
   ) {
-    return {
-      ok: false,
-      reason: 'Invalid Antigravity root user turn ordinal for checkpoint alignment.'
-    }
+    return { ok: false, reason: 'Invalid Antigravity turn ordinal for checkpoint alignment.' }
   }
   const transcriptPath = await pickAlignmentTranscriptPath(appDataDir, sourceSessionId)
   if (!transcriptPath) {
@@ -205,35 +202,50 @@ export async function alignAntigravityStepFromTranscript(
     }
   }
 
-  let turnOrdinal = 0
+  let userTurnOrdinal = 0
+  let currentSubTurn = 0
+  let seenSettledInSegment = false
   let matchedUserText: string | null = null
-  let lastSettledReply: { stepIndex: number; content: string } | null = null
+  let matchedReply: { stepIndex: number; content: string } | null = null
+  const onTarget = () =>
+    userTurnOrdinal === fingerprint.rootUserTurnOrdinal && currentSubTurn === targetSubTurn
 
   const input = createReadStream(transcriptPath, { encoding: 'utf8' })
   const rl = createInterface({ input, crlfDelay: Infinity })
   try {
     for await (const line of rl) {
-      const trimmed = line.trim()
-      if (trimmed.length === 0) {
+      const record = parseJsonObject(line.trim())
+      if (!record) {
         continue
       }
-      const userRequest = parseRootUserInputLine(trimmed)
+      const userRequest = rootUserInputFromRecord(record)
       if (userRequest !== null) {
-        turnOrdinal += 1
-        if (turnOrdinal === fingerprint.rootUserTurnOrdinal) {
-          matchedUserText = userRequest
-          lastSettledReply = null
-        } else if (turnOrdinal > fingerprint.rootUserTurnOrdinal) {
-          rl.close()
-          input.destroy()
+        if (userTurnOrdinal >= fingerprint.rootUserTurnOrdinal) {
           break
+        }
+        userTurnOrdinal += 1
+        currentSubTurn = 0
+        seenSettledInSegment = false
+        if (userTurnOrdinal === fingerprint.rootUserTurnOrdinal) {
+          matchedUserText = userRequest
         }
         continue
       }
-      if (turnOrdinal === fingerprint.rootUserTurnOrdinal) {
-        const settled = parseSettledPlannerResponseLine(trimmed)
-        if (settled) {
-          lastSettledReply = settled
+      if (isSystemMessageRecord(record)) {
+        if (seenSettledInSegment || (userTurnOrdinal === 0 && currentSubTurn === 0)) {
+          if (onTarget()) {
+            break
+          }
+          currentSubTurn += 1
+          seenSettledInSegment = false
+        }
+        continue
+      }
+      const settled = settledPlannerResponseFromRecord(record)
+      if (settled) {
+        seenSettledInSegment = true
+        if (onTarget()) {
+          matchedReply = settled
         }
       }
     }
@@ -242,35 +254,39 @@ export async function alignAntigravityStepFromTranscript(
     input.destroy()
   }
 
-  if (matchedUserText === null || lastSettledReply === null) {
+  if (matchedReply === null) {
     return {
       ok: false,
-      reason: `Could not locate a completed Antigravity turn #${fingerprint.rootUserTurnOrdinal} in transcript.`
+      reason: `Could not locate completed Antigravity turn #${fingerprint.rootUserTurnOrdinal}.${targetSubTurn} in transcript.`
     }
   }
-  if (!fingerprintPrefixesMatch(fingerprint.userPrefix, matchedUserText)) {
+  if (
+    fingerprint.rootUserTurnOrdinal >= 1 &&
+    (matchedUserText === null || !fingerprintPrefixesMatch(fingerprint.userPrefix, matchedUserText))
+  ) {
     return {
       ok: false,
       reason: `Antigravity turn #${fingerprint.rootUserTurnOrdinal} user prompt prefix mismatch.`
     }
   }
-  if (!fingerprintPrefixesMatch(fingerprint.assistantPrefix, lastSettledReply.content)) {
+  if (!fingerprintPrefixesMatch(fingerprint.assistantPrefix, matchedReply.content)) {
     return {
       ok: false,
-      reason: `Antigravity turn #${fingerprint.rootUserTurnOrdinal} assistant reply prefix mismatch.`
+      reason: `Antigravity turn #${fingerprint.rootUserTurnOrdinal}.${targetSubTurn} assistant reply prefix mismatch.`
     }
   }
-  return { ok: true, stepIndex: lastSettledReply.stepIndex, source: 'transcript-alignment' }
+  return { ok: true, stepIndex: matchedReply.stepIndex, source: 'transcript-alignment' }
 }
 
 export async function resolveAntigravityForkStepIndex(input: {
   appDataDir: string
   sourceSessionId: string
   selectedItemId: string
+  turnEndItemId?: string
   antigravityStepIndex?: number
   antigravityTurnFingerprint?: AntigravityTurnFingerprint
 }): Promise<AntigravityStepResolution> {
-  const imported = parseAntigravityImportedStepIndex(input.selectedItemId)
+  const imported = parseAntigravityImportedStepIndex(input.turnEndItemId ?? input.selectedItemId)
   if (imported !== null) {
     return { ok: true, stepIndex: imported, source: 'imported-item' }
   }

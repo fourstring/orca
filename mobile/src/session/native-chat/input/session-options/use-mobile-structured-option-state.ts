@@ -154,6 +154,7 @@ export function useMobileStructuredOptionState(args: {
               commands: support.result.conversationCommands ?? [],
               compactInstructions: support.result.compactInstructions === true,
               forkSupport: support.result.forkSupport,
+              forkScope: support.result.forkScope,
               contextUsage: support.result.contextUsage,
               accountUsage: support.result.accountUsage === true,
               steering: support.result.steering

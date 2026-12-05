@@ -67,6 +67,18 @@ function parseStepIndexFromLine(line: string): number | null {
   }
 }
 
+async function waitForStreamClose(stream: {
+  closed?: boolean
+  once: (event: 'close', listener: () => void) => unknown
+}): Promise<void> {
+  if (stream.closed) {
+    return
+  }
+  await new Promise<void>((resolve) => {
+    stream.once('close', () => resolve())
+  })
+}
+
 /** Stream-copy JSONL lines with `step_index <= cutStepIdx`, stopping early once `> cutStepIdx`. */
 async function truncateTranscriptJsonl(
   srcPath: string,
@@ -92,6 +104,7 @@ async function truncateTranscriptJsonl(
   output.once('error', (error) => {
     writeError = error
   })
+  let failed = false
   try {
     for await (const line of rl) {
       if (writeError) {
@@ -103,27 +116,33 @@ async function truncateTranscriptJsonl(
       }
       const stepIdx = parseStepIndexFromLine(trimmed)
       if (stepIdx !== null && stepIdx > cutStepIdx) {
-        rl.close()
-        input.destroy()
         break
       }
       if (!output.write(`${line}\n`)) {
         await once(output, 'drain')
       }
     }
+    if (writeError) {
+      throw writeError
+    }
+    output.end()
+    await waitForStreamClose(output)
+    return true
   } catch (error) {
-    rl.close()
-    input.destroy()
+    failed = true
     output.destroy()
     throw error
+  } finally {
+    rl.close()
+    if (!input.closed) {
+      input.destroy()
+    }
+    if (failed && !output.closed) {
+      output.destroy()
+    }
+    // Wait for OS file descriptors to close before Windows directory rename or rollback unlink.
+    await Promise.all([waitForStreamClose(input), waitForStreamClose(output)])
   }
-  if (writeError) {
-    output.destroy()
-    throw writeError
-  }
-  output.end()
-  await once(output, 'finish')
-  return true
 }
 
 async function stageSystemGeneratedDir(
@@ -226,6 +245,8 @@ export async function stageAntigravityBrainAndAnnotations(input: {
   return { hasBrain, hasAnnotation }
 }
 
+const CLEANUP_RM_OPTIONS = { force: true, maxRetries: 3, retryDelay: 50 } as const
+
 /** Remove all files belonging to a forked Antigravity conversation ID (safe on missing files). */
 export async function cleanupAntigravityForkFiles(
   appDataDir: string,
@@ -233,10 +254,12 @@ export async function cleanupAntigravityForkFiles(
 ): Promise<void> {
   const paths = resolveAntigravityConversationStorePaths(appDataDir, sessionId)
   await Promise.all([
-    rm(paths.dbPath, { force: true }).catch(() => undefined),
-    rm(`${paths.dbPath}-wal`, { force: true }).catch(() => undefined),
-    rm(`${paths.dbPath}-shm`, { force: true }).catch(() => undefined),
-    rm(paths.annotationPath, { force: true }).catch(() => undefined),
-    rm(paths.brainConversationDir, { recursive: true, force: true }).catch(() => undefined)
+    rm(paths.dbPath, CLEANUP_RM_OPTIONS).catch(() => undefined),
+    rm(`${paths.dbPath}-wal`, CLEANUP_RM_OPTIONS).catch(() => undefined),
+    rm(`${paths.dbPath}-shm`, CLEANUP_RM_OPTIONS).catch(() => undefined),
+    rm(paths.annotationPath, CLEANUP_RM_OPTIONS).catch(() => undefined),
+    rm(paths.brainConversationDir, { ...CLEANUP_RM_OPTIONS, recursive: true }).catch(
+      () => undefined
+    )
   ])
 }

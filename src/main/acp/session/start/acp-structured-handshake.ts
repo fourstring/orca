@@ -23,7 +23,6 @@ import { acpStartWarningRows } from './acp-start-warning-rows'
 import { catchUpAcpHistory } from '../../history/acp-history-catch-up'
 import type { AcpLoadHistoryFrame } from '../../history/acp-history-replay'
 import { acpAgentName } from '../acp-structured-agent-definitions'
-import { createAntigravityTurnSettledRecorder } from '../acp-antigravity-turn-checkpoint'
 import { probeAcpChildStops } from '../../turns/acp-structured-child-stop'
 import type { AcpStructuredConnection } from '../../process/acp-structured-connection'
 import type { AcpStructuredLane } from '../../journal/acp-structured-lane'
@@ -64,6 +63,7 @@ type AcpHandshakeInput = {
     setReadingPaused?: (paused: boolean) => void
   }
   onSettled: AcpStructuredTurnsDeps['settle']
+  onTurnSettled?: AcpStructuredTurnsDeps['onTurnSettled']
   onSessionLost: AcpStructuredTurnsDeps['sessionLost']
   poisoned?: { has: (id: string) => boolean; clear: (id: string) => void }
   onCancelTimeout?: AcpStructuredTurnsDeps['onCancelTimeout']
@@ -290,12 +290,7 @@ export async function initializeAcpStructuredSession(
     cancelGraceMs: deps.stopGraceMs,
     onCancelTimeout: input.onCancelTimeout,
     modelRefusal: (error) => acpNoModelSelected(spec.dialect, options, error),
-    onTurnSettled: createAntigravityTurnSettledRecorder({
-      launch,
-      providerSessionId: started.sessionId,
-      lane: liveLane,
-      isDisposed: () => child.ended || child.journalClosed !== null
-    })
+    onTurnSettled: input.onTurnSettled
   })
   if (deferredPermission !== undefined) {
     deferAcpPermissionMode(child, deferredPermission, acpDeferredPermissionHooks(child, deps))

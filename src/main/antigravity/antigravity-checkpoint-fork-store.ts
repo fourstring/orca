@@ -95,6 +95,7 @@ export async function executeAntigravityCheckpointFork(
         counts = cloneTruncatedAntigravityDatabase({
           sourceDbPath: sourcePaths.dbPath,
           tempDbPath,
+          sourceSessionId: request.sourceSessionId,
           newSessionId: request.newSessionId,
           cutStepIdx: request.cutStepIdx
         })

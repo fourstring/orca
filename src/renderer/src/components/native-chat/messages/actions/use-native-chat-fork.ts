@@ -83,6 +83,7 @@ export function useNativeChatFork(input: {
   contextFloor: AgentJournalCursor | undefined
   /** The chat's options read on its installed agent; the host's own discovery owns it. */
   sessionForkSupport: AgentSessionOptionsResult['forkSupport']
+  sessionForkScope?: AgentSessionOptionsResult['forkScope']
 }): NativeChatPaneFork | undefined {
   const host = useStructuredAgentSessionHostCapabilityState(
     input.target,
@@ -98,7 +99,8 @@ export function useNativeChatFork(input: {
     host,
     registered,
     input.sessionForkSupport,
-    inheritedOriginalHost
+    inheritedOriginalHost,
+    input.sessionForkScope
   )
   const latest = useRef({ ...input, support })
   useLayoutEffect(() => {
@@ -249,6 +251,7 @@ export function useNativeChatPaneFork(
     epoch: string | null
     contextFloor: AgentJournalCursor | undefined
     forkSupport: AgentSessionOptionsResult['forkSupport']
+    forkScope?: AgentSessionOptionsResult['forkScope']
   },
   worktreeId: string | null
 ): NativeChatPaneForks {
@@ -263,7 +266,8 @@ export function useNativeChatPaneFork(
     latestTurn: chat.latestTurn,
     epoch: chat.epoch,
     contextFloor: chat.contextFloor,
-    sessionForkSupport: chat.forkSupport
+    sessionForkSupport: chat.forkSupport,
+    sessionForkScope: chat.forkScope
   })
   const sideChat = useNativeChatSideChat(fork)
   return useMemo(() => ({ fork, sideChat }), [fork, sideChat])

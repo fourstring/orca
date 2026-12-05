@@ -13,8 +13,10 @@ export type StructuredAgentSessionConversationCopyInput = {
     rootMessage?: { sessionId: string; uuid: string }
     turnId?: string
     antigravityStepIndex?: number
+    antigravityTurnEndItemId?: string
     antigravityTurnFingerprint?: {
       rootUserTurnOrdinal: number
+      subTurnOrdinal?: number
       userPrefix: string
       assistantPrefix: string
     }

@@ -5,7 +5,8 @@ import { readAgentJournalTurn } from '../../../../shared/agent-session/lifecycle
 import { isRootAgentJournalItem } from '../../../../shared/agent-session/journal/agent-session-journal-producer'
 import type {
   AgentJournalRenderItem,
-  AgentJournalSnapshot
+  AgentJournalSnapshot,
+  AgentJournalTurnLifecycle
 } from '../../../../shared/agent-session/journal/agent-session-journal-types'
 import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import { normalizeAntigravityFingerprintText } from '../../../antigravity/antigravity-fork-step-resolver'
@@ -25,6 +26,14 @@ function isRootOpeningUserMessage(item: AgentJournalRenderItem): boolean {
   )
 }
 
+function isSelfKeyedUnpromptedRootTurn(item: AgentJournalRenderItem): boolean {
+  if (!isRootAgentJournalItem(item)) {
+    return false
+  }
+  const turn = readAgentJournalTurn(item.body)
+  return turn !== null && turn.userItemId === item.itemId
+}
+
 function extractMessageText(item: AgentJournalRenderItem): string {
   if (item.body.kind !== 'message') {
     return ''
@@ -32,39 +41,86 @@ function extractMessageText(item: AgentJournalRenderItem): string {
   return item.body.blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
 }
 
+function findTurnEndAssistant(
+  items: readonly AgentJournalRenderItem[],
+  startIndex: number,
+  endIndex: number,
+  fallback: AgentJournalRenderItem
+): AgentJournalRenderItem {
+  for (let i = endIndex - 1; i >= startIndex; i -= 1) {
+    const item = items[i]!
+    if (
+      isRootAgentJournalItem(item) &&
+      item.body.kind === 'message' &&
+      item.body.role === 'assistant'
+    ) {
+      return item
+    }
+  }
+  return fallback
+}
+
 function extractAntigravityTurnFingerprint(
   items: readonly AgentJournalRenderItem[],
   selectedIndex: number,
-  selected: AgentJournalRenderItem,
-  openerItemId: string | undefined,
+  turnEndAssistant: AgentJournalRenderItem,
+  root: AgentJournalRenderItem | undefined,
+  turn: AgentJournalTurnLifecycle | null,
   omittedKeys: ReadonlySet<string>
 ): Checkpoint['antigravityTurnFingerprint'] {
+  const assistantPrefix = normalizeAntigravityFingerprintText(extractMessageText(turnEndAssistant))
+  if (!assistantPrefix) {
+    return undefined
+  }
+  const openerItemId = turn?.userItemId
+  const isUnpromptedTurn = Boolean(root && openerItemId === root.itemId)
+
   let rootUserTurnOrdinal = 0
-  let matchedUser: AgentJournalRenderItem | null = null
+  let subTurnOrdinal = 0
+  let lastUser: AgentJournalRenderItem | null = null
   for (let i = 0; i <= selectedIndex; i += 1) {
     const item = items[i]!
-    if (!isRootOpeningUserMessage(item) || omittedKeys.has(item.itemId)) {
-      continue
-    }
-    rootUserTurnOrdinal += 1
-    if (openerItemId !== undefined) {
-      if (item.itemId === openerItemId) {
-        matchedUser = item
+    if (isRootOpeningUserMessage(item) && !omittedKeys.has(item.itemId)) {
+      rootUserTurnOrdinal += 1
+      subTurnOrdinal = 0
+      lastUser = item
+      if (!isUnpromptedTurn && openerItemId !== undefined && item.itemId === openerItemId) {
         break
       }
-    } else {
-      matchedUser = item
+      continue
+    }
+    if (isSelfKeyedUnpromptedRootTurn(item)) {
+      subTurnOrdinal += 1
+      if (isUnpromptedTurn && item.itemId === root!.itemId) {
+        break
+      }
     }
   }
-  if (!matchedUser || rootUserTurnOrdinal < 1) {
+
+  if (isUnpromptedTurn) {
+    if (subTurnOrdinal < 1) {
+      return undefined
+    }
+    const userPrefix = lastUser
+      ? normalizeAntigravityFingerprintText(extractMessageText(lastUser))
+      : ''
+    if (rootUserTurnOrdinal >= 1 && !userPrefix) {
+      return undefined
+    }
+    return { rootUserTurnOrdinal, subTurnOrdinal, userPrefix, assistantPrefix }
+  }
+
+  if (!lastUser || rootUserTurnOrdinal < 1) {
     return undefined
   }
-  const userPrefix = normalizeAntigravityFingerprintText(extractMessageText(matchedUser))
-  const assistantPrefix = normalizeAntigravityFingerprintText(extractMessageText(selected))
-  if (!userPrefix || !assistantPrefix) {
+  if (openerItemId !== undefined && lastUser.itemId !== openerItemId) {
     return undefined
   }
-  return { rootUserTurnOrdinal, userPrefix, assistantPrefix }
+  const userPrefix = normalizeAntigravityFingerprintText(extractMessageText(lastUser))
+  if (!userPrefix) {
+    return undefined
+  }
+  return { rootUserTurnOrdinal, subTurnOrdinal: 0, userPrefix, assistantPrefix }
 }
 
 /** Fork admission follows the retained containing root, independently of rewind eligibility. */
@@ -101,6 +157,8 @@ export function structuredAgentSessionForkBoundary(
           !item.body.blocks.some((block) => block.type === 'tool-result'))
     )
   })
+  const nextIndex = next ? items.indexOf(next) : items.length
+  const turnEndAssistant = findTurnEndAssistant(items, index, nextIndex, selected)
   const nextTurn = next && readAgentJournalTurn(next.body)
   const nextIdentity = next && keys.nativeIdentity(nextTurn?.userItemId ?? next.itemId)
   const identity = keys.nativeIdentity(selected.itemId)
@@ -113,9 +171,13 @@ export function structuredAgentSessionForkBoundary(
   )
   const antigravityStepIndex =
     record.provider === 'antigravity' ? turn?.providerTurnCheckpoint?.stepIndex : undefined
+  const antigravityTurnEndItemId =
+    record.provider === 'antigravity' && turnEndAssistant.itemId !== selected.itemId
+      ? keys.providerKey(turnEndAssistant.itemId)
+      : undefined
   const antigravityTurnFingerprint =
     record.provider === 'antigravity'
-      ? extractAntigravityTurnFingerprint(items, index, selected, turn?.userItemId, keys.omitted)
+      ? extractAntigravityTurnFingerprint(items, index, turnEndAssistant, root, turn, keys.omitted)
       : undefined
   const checkpoint: Checkpoint = {
     selectedItemId: keys.providerKey(selected.itemId),
@@ -133,6 +195,7 @@ export function structuredAgentSessionForkBoundary(
       ? { beforeMessage: { sessionId: nextIdentity.sessionId, uuid: nextIdentity.uuid } }
       : {}),
     ...(antigravityStepIndex !== undefined ? { antigravityStepIndex } : {}),
+    ...(antigravityTurnEndItemId ? { antigravityTurnEndItemId } : {}),
     ...(antigravityTurnFingerprint ? { antigravityTurnFingerprint } : {})
   }
   return {

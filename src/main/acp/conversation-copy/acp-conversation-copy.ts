@@ -24,6 +24,7 @@ import { AgentCliInstallationError } from '../../native-chat/agent-launch/agent-
 import { acpProcessCwd } from '../launch/acp-launch-invocation'
 import type { AcpStructuredLaunch } from '../launch/acp-structured-launch-resolution'
 import type { AcpSharedServerPool } from '../shared-server/acp-shared-server-pool'
+import { cleanupAntigravityForkFiles } from '../../antigravity/antigravity-checkpoint-fork-client'
 import {
   authenticateAcpCopyConnection,
   copyAntigravityAtCheckpoint
@@ -61,6 +62,10 @@ export async function copyAcpConversation(
   let result: AiVaultConversationCopy
   let launchEnv: Record<string, string>
   let release: (() => Promise<void>) | undefined
+  const antigravityRollback: {
+    pending: { appDataDir: string; sessionId: string } | null
+    teardownStarted: boolean
+  } = { pending: null, teardownStarted: false }
   try {
     try {
       signal.throwIfAborted()
@@ -99,15 +104,33 @@ export async function copyAcpConversation(
         sharedServers: options.sharedServers
       })
       options.track(connection)
-      const sessionId = await waitForPromiseWithSignal(
+      const isAntigravityCheckpoint =
         deps.spec.agent === 'antigravity' && input.checkpoint?.latest === false
+      if (
+        deps.spec.agent === 'antigravity' &&
+        !isAntigravityCheckpoint &&
+        input.checkpoint?.settled === false
+      ) {
+        throw new AgentConversationCopyError(
+          'Antigravity can only fork a finished response. Wait for it to finish, then try again.'
+        )
+      }
+      const sessionId = await waitForPromiseWithSignal(
+        isAntigravityCheckpoint && input.checkpoint
           ? copyAntigravityAtCheckpoint({
               deps,
               connection,
               launch,
               providerSessionId: input.providerSessionId,
               checkpoint: input.checkpoint,
-              signal
+              signal,
+              onForkCreated: (created) => {
+                if (antigravityRollback.teardownStarted) {
+                  return false
+                }
+                antigravityRollback.pending = created
+                return true
+              }
             })
           : forkAdvertised(connection, launch, input.providerSessionId, launch.cwd),
         signal
@@ -138,6 +161,7 @@ export async function copyAcpConversation(
         sessionId,
         ...(filePath ? { filePath } : {})
       }
+      antigravityRollback.pending = null
     } catch (error) {
       if (
         error instanceof AcpCopyAccountMismatchError ||
@@ -188,6 +212,7 @@ export async function copyAcpConversation(
     }
     return result
   } finally {
+    antigravityRollback.teardownStarted = true
     if (!connection) {
       await release?.().catch(() => undefined)
     } else if (!(await connection.close().catch(() => false))) {
@@ -195,6 +220,13 @@ export async function copyAcpConversation(
         scope: 'acp-conversation-copy',
         sessionId: input.identity.sessionId
       })
+    }
+    // Clean up failed/aborted Antigravity fork files only after connection.close() releases agy's DB handle.
+    if (antigravityRollback.pending) {
+      await cleanupAntigravityForkFiles(
+        antigravityRollback.pending.appDataDir,
+        antigravityRollback.pending.sessionId
+      ).catch(() => undefined)
     }
   }
 }

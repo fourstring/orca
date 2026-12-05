@@ -118,6 +118,7 @@ export function useStructuredAgentSessionOptionState(args: {
               reason: 'unsupported' as const
             },
             forkSupport: acceptedSupport.result.forkSupport,
+            forkScope: acceptedSupport.result.forkScope,
             fence: acceptedSupport.fence
           }
         : null,

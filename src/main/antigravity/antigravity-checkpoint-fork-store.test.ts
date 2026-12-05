@@ -229,7 +229,7 @@ async function seedFixtureStore(options?: { keepWalWriterOpen?: boolean }) {
   db.prepare('INSERT INTO parent_references VALUES (?, ?)').run(0, Buffer.from('parent-ref'))
   db.prepare('INSERT INTO trajectory_metadata_blob VALUES (?, ?)').run(
     'main',
-    Buffer.from('meta-blob')
+    Uint8Array.from([...encodeStringField(1, 'ws'), ...encodeStringField(6, srcId)])
   )
   db.prepare('INSERT INTO battle_mode_infos VALUES (?, ?)').run(0, Buffer.from('battle'))
 
@@ -287,9 +287,12 @@ describe('executeAntigravityCheckpointFork', () => {
         expect(forkedDb.prepare('SELECT COUNT(*) AS c FROM parent_references').get()?.c).toBe(0)
         expect(forkedDb.prepare('SELECT COUNT(*) AS c FROM gen_metadata').get()?.c).toBe(2)
         expect(forkedDb.prepare('SELECT COUNT(*) AS c FROM executor_metadata').get()?.c).toBe(1)
-        expect(
-          forkedDb.prepare('SELECT COUNT(*) AS c FROM trajectory_metadata_blob').get()?.c
-        ).toBe(1)
+        const metaBlobRow = forkedDb
+          .prepare('SELECT data FROM trajectory_metadata_blob WHERE id = ?')
+          .get('main')
+        expect(metaBlobRow?.data).toEqual(
+          Uint8Array.from([...encodeStringField(1, 'ws'), ...encodeStringField(6, newId)])
+        )
         expect(forkedDb.prepare('SELECT COUNT(*) AS c FROM battle_mode_infos').get()?.c).toBe(1)
       } finally {
         forkedDb.close()
@@ -458,5 +461,24 @@ describe('executeAntigravityCheckpointFork', () => {
       `${badSchemaId}.db`,
       `${encryptedId}.db`
     ])
+  })
+
+  it('rejects non-monotonic or malformed gen_metadata rows inside the copied prefix with zero residue', async () => {
+    const fixture = await seedFixtureStore()
+    const db = new SyncDatabase(fixture.dbPath)
+    // Corrupt row idx 0 (inside prefix <= maxGenIdx=1) so its maxStepIdx exceeds cutStepIdx=3.
+    db.prepare('UPDATE gen_metadata SET data = ? WHERE idx = 0').run(makeGenBlob([1, 7], 'turn-1'))
+    db.close()
+
+    const res = await executeAntigravityCheckpointFork({
+      appDataDir: fixture.appDataDir,
+      sourceSessionId: fixture.srcId,
+      newSessionId: randomUUID(),
+      cutStepIdx: 3
+    })
+    expect(res).toMatchObject({ ok: false, code: 'schema_unsupported' })
+    const convFiles = await readdir(join(fixture.appDataDir, 'conversations'))
+    expect(convFiles.every((f) => f.startsWith(`${fixture.srcId}.db`))).toBe(true)
+    expect(await readdir(join(fixture.appDataDir, 'brain'))).toEqual([fixture.srcId])
   })
 })

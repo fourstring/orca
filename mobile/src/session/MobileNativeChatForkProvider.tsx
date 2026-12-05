@@ -41,6 +41,7 @@ export function MobileNativeChatForkProvider({
     turnJournal: chat.nativeChatTurnJournal,
     agentWorking: chat.nativeChatTurnActive,
     sessionForkSupport: chat.nativeChatForkSupport,
+    sessionForkScope: chat.nativeChatForkScope,
     createFork
   })
   // A fork and its source share a workspace and host.

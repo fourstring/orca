@@ -462,7 +462,7 @@ describe('copyAcpConversation with shared ACP server pool', () => {
     await activeLease.close()
   })
 
-  it('rolls back forked files if session/resume cold-load validation fails', async () => {
+  it('closes resumed session before rolling back forked files when session/resume is aborted mid-flight', async () => {
     const dataDirectory = await mkdtemp(join(tmpdir(), 'orca-agy-copy-rollback-'))
     dirs.push(dataDirectory)
     const sourceSessionId = '22222222-2222-4222-8222-222222222222'
@@ -475,6 +475,9 @@ describe('copyAcpConversation with shared ACP server pool', () => {
       launchAccount: undefined,
       launchGate: undefined
     }
+    const events: string[] = []
+    let forkedFilePresentDuringClose = false
+    const abortController = new AbortController()
     const pool = new AcpSharedServerPool({
       idleStopMs: 60_000,
       spawnProcess: () => {
@@ -485,9 +488,20 @@ describe('copyAcpConversation with shared ACP server pool', () => {
             agentCapabilities: { sessionCapabilities: { fork: {}, resume: {}, close: {} } }
           })
         )
-        scripted.agent.on('session/resume', (req) =>
-          scripted.agent.fail(req, -32000, 'corrupted session')
-        )
+        scripted.agent.on('session/resume', () => {
+          events.push('resume')
+          // Abort while agy has the forked session open; lease teardown must close it before unlink.
+          abortController.abort(new Error('user cancelled fork'))
+        })
+        scripted.agent.on('session/close', (req) => {
+          events.push('close')
+          void readdir(join(appDataDir, 'conversations')).then((files) => {
+            forkedFilePresentDuringClose = files.some(
+              (f) => f.endsWith('.db') && f !== `${sourceSessionId}.db`
+            )
+            scripted.agent.reply(req, {})
+          })
+        })
         return scripted.process
       }
     })
@@ -530,10 +544,12 @@ describe('copyAcpConversation with shared ACP server pool', () => {
             latest: false
           }
         },
-        { sharedServers: pool, track: () => {} }
+        { sharedServers: pool, signal: abortController.signal, track: () => {} }
       )
-    ).rejects.toThrow(/could not copy this chat/)
+    ).rejects.toThrow()
 
+    expect(events).toEqual(['resume', 'close'])
+    expect(forkedFilePresentDuringClose).toBe(true)
     expect(await readdir(join(appDataDir, 'conversations'))).toEqual([`${sourceSessionId}.db`])
     expect(await readdir(join(appDataDir, 'brain'))).toEqual([sourceSessionId])
     expect(await readdir(join(appDataDir, 'annotations'))).toEqual([`${sourceSessionId}.pbtxt`])
@@ -644,5 +660,36 @@ describe('copyAcpConversation with shared ACP server pool', () => {
       { sharedServers: pool, track: () => {} }
     )
     expect(tipFork.sessionId).toBe('tip-fork-ok')
+
+    // Unsettled tip fork must be refused before invoking session/fork.
+    await expect(
+      copyAcpConversation(
+        {
+          spec,
+          dataDirectory,
+          readLaunch: async () => baseLaunch,
+          connect: () => {
+            throw new Error('must reuse shared server')
+          }
+        },
+        {
+          identity: {
+            sessionId: 'chat-schema',
+            workspaceId: 'w1',
+            hostId: 'local',
+            agent: 'antigravity',
+            providerHandle: null
+          },
+          providerSessionId: sourceSessionId,
+          accountHome: { variable: 'GEMINI_HOME', path: join(dataDirectory, '.gemini') },
+          checkpoint: {
+            selectedItemId: `legacy:antigravity:${sourceSessionId}:step:3`,
+            settled: false,
+            latest: true
+          }
+        },
+        { sharedServers: pool, track: () => {} }
+      )
+    ).rejects.toThrow(AgentConversationCopyError)
   })
 })

@@ -1,4 +1,4 @@
-import { readAcpForkSupport } from '../../../acp/capabilities/acp-fork-support'
+import { resolveAcpForkOptions } from '../../../acp/capabilities/acp-fork-support'
 import { ACP_HANDLE_TRANSPORT } from '../../../acp/session/acp-structured-agent-definitions'
 import { supportsSessionAccountUsage } from '../../../../shared/agent-session/lifecycle/accounts/agent-session-account-usage'
 import { structuredAgentSessionCatalogScopeOwned } from './structured-agent-session-catalog-reads'
@@ -247,14 +247,12 @@ export async function readStructuredAgentSessionOptions(
   return {
     ...options,
     ...recovery,
-    forkSupport:
-      capabilities?.fork === 'tip' ||
-      (capabilities?.fork === 'checkpoint' &&
-        agents.definition(agent)?.handleTransport === ACP_HANDLE_TRANSPORT)
-        ? (live?.forkSupport ?? readAcpForkSupport(agent))
-        : capabilities?.fork === 'checkpoint'
-          ? 'supported'
-          : 'unsupported',
+    ...resolveAcpForkOptions(
+      agent,
+      capabilities?.fork,
+      agents.definition(agent)?.handleTransport === ACP_HANDLE_TRANSPORT,
+      live?.forkSupport
+    ),
     ...(supportsSessionAccountUsage(record) ? { accountUsage: true as const } : {}),
     ...(live?.effortFixed
       ? {

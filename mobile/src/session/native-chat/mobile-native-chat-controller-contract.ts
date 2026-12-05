@@ -145,6 +145,7 @@ export type MobileNativeChatController = {
   nativeChatSteerInterrupts: boolean
   /** The structured chat's options read on whether its agent forks; absent until it answers. */
   nativeChatForkSupport?: AgentSessionOptionsResult['forkSupport']
+  nativeChatForkScope?: AgentSessionOptionsResult['forkScope']
   nativeChatUsageLimit: MobileNativeChatUsageLimit | null
   /** Rows whose failure no later successful turn resolved. */
   nativeChatUnresolvedFailureRows: ReadonlySet<string>

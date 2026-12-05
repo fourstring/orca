@@ -35,6 +35,8 @@ export type AgentSessionOptionsResult = {
   rewind?: AgentSessionRewindSupport
   /** Whether this chat's agent copies its conversation natively; absent means unknown, never unsupported. */
   forkSupport?: 'unknown' | 'supported' | 'unsupported'
+  /** Runtime narrowing of a checkpoint-capable agent to tip-only forks (e.g. schema mismatch). */
+  forkScope?: 'tip'
   conversationCommands?: readonly AgentSessionConversationCommand[]
   /** `/compact` takes instructions here; an older host omits this and refuses the field. */
   compactInstructions?: boolean

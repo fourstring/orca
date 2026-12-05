@@ -1,156 +1,58 @@
-// Worker-only SQLite schema validation, cutoff boundary checks, and streaming truncation clone.
+// Worker-only streaming SQLite truncation clone for Antigravity checkpoint forks.
 
 import { randomUUID } from 'node:crypto'
 import SyncDatabase from '../sqlite/sync-database'
 import type { SqliteBindings, SqliteRow } from '../sqlite/sqlite-statement'
+import { AntigravitySchemaUnsupportedError } from './antigravity-checkpoint-fork-contract'
 import {
-  AntigravityForkBoundaryError,
-  AntigravitySchemaUnsupportedError
-} from './antigravity-checkpoint-fork-contract'
+  quoteSqliteIdent,
+  sqliteRowBytes,
+  sqliteRowNumber,
+  validateAntigravityCutoffBoundary,
+  validateAntigravitySchemaAndReadDdl
+} from './antigravity-checkpoint-fork-schema'
 import {
   findExecutorMetadataCutoff,
   findGenMetadataCutoff,
+  parseExecutorMetadataRecord,
   parseGenMetadataRecord,
-  plannerResponsePayloadHasToolCalls,
-  type IndexedBlobRow
+  rewriteTrajectoryMetadataCascadeId,
+  type IndexedBlobRow,
+  type IndexedBlobTableReader
 } from './antigravity-trajectory-proto-index'
 
-const PLANNER_RESPONSE_STEP_TYPE = 15
-const GENERIC_TOOL_RESULT_STEP_TYPE = 132
-const DONE_STEP_STATUS = 3
+// 4 attempts * 30ms busy handler + [40, 100, 200]ms backoff = 460ms (< 500ms budget).
+const READONLY_BUSY_TIMEOUT_MS = 30
 
-const REQUIRED_SCHEMA: Readonly<Record<string, readonly string[]>> = {
-  trajectory_meta: ['trajectory_id', 'cascade_id', 'trajectory_type', 'source'],
-  steps: ['idx', 'step_type', 'status', 'step_payload'],
-  gen_metadata: ['idx', 'data'],
-  executor_metadata: ['idx', 'data'],
-  trajectory_metadata_blob: ['id', 'data']
-}
-
-function quoteIdent(name: string): string {
-  return `"${name.replace(/"/g, '""')}"`
-}
-
-function toNumber(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value
-  }
-  return typeof value === 'bigint' ? Number(value) : null
-}
-
-function toUint8Array(value: unknown): Uint8Array | null {
-  if (value instanceof Uint8Array) {
-    return value
-  }
-  return ArrayBuffer.isView(value)
-    ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
-    : null
-}
-
-function readTableColumns(db: SyncDatabase, table: string): string[] {
-  const raw = db.pragma(`table_info(${quoteIdent(table)})`)
-  if (!Array.isArray(raw)) {
-    return []
-  }
-  return raw.flatMap((row) =>
-    typeof row === 'object' && row !== null && 'name' in row && typeof row.name === 'string'
-      ? [row.name]
-      : []
-  )
-}
-
-function validateSchemaAndReadDdl(srcDb: SyncDatabase): {
-  tableDdls: string[]
-  indexDdls: string[]
-  columnsByTable: Map<string, string[]>
-} {
-  const tableNames = new Set<string>()
-  const tableDdls: string[] = []
-  for (const row of srcDb
-    .prepare(
-      "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
-    )
-    .all()) {
-    if (typeof row.name === 'string' && typeof row.sql === 'string') {
-      tableNames.add(row.name)
-      tableDdls.push(row.sql)
+function createIndexedBlobReader(db: SyncDatabase, table: string): IndexedBlobTableReader {
+  const q = quoteSqliteIdent(table)
+  const decode = (row: SqliteRow | undefined): IndexedBlobRow | null => {
+    if (!row) {
+      return null
     }
-  }
-  const columnsByTable = new Map<string, string[]>()
-  for (const [table, requiredCols] of Object.entries(REQUIRED_SCHEMA)) {
-    if (!tableNames.has(table)) {
-      throw new AntigravitySchemaUnsupportedError(`Missing required Antigravity table: ${table}`)
+    const idx = sqliteRowNumber(row.idx)
+    const data = sqliteRowBytes(row.data)
+    if (idx === null || !data) {
+      throw new AntigravitySchemaUnsupportedError(`Antigravity ${table} row is unreadable.`)
     }
-    const cols = readTableColumns(srcDb, table)
-    const missing = requiredCols.find((col) => !cols.includes(col))
-    if (missing) {
-      throw new AntigravitySchemaUnsupportedError(
-        `Missing required column ${table}.${missing} in Antigravity conversation database.`
+    return { idx, data }
+  }
+  return {
+    bounds: () => {
+      const row = db.prepare(`SELECT MIN(idx) AS minIdx, MAX(idx) AS maxIdx FROM ${q}`).get()
+      const minIdx = sqliteRowNumber(row?.minIdx)
+      const maxIdx = sqliteRowNumber(row?.maxIdx)
+      return minIdx === null || maxIdx === null ? null : { minIdx, maxIdx }
+    },
+    atOrAfter: (idx) =>
+      decode(
+        db.prepare(`SELECT idx, data FROM ${q} WHERE idx >= ? ORDER BY idx ASC LIMIT 1`).get(idx)
+      ),
+    atOrBefore: (idx) =>
+      decode(
+        db.prepare(`SELECT idx, data FROM ${q} WHERE idx <= ? ORDER BY idx DESC LIMIT 1`).get(idx)
       )
-    }
-    columnsByTable.set(table, cols)
   }
-  if (tableNames.has('battle_mode_infos')) {
-    columnsByTable.set('battle_mode_infos', readTableColumns(srcDb, 'battle_mode_infos'))
-  }
-  const indexDdls = srcDb
-    .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")
-    .all()
-    .flatMap((row) => (typeof row.sql === 'string' ? [row.sql] : []))
-  return { tableDdls, indexDdls, columnsByTable }
-}
-
-function validateCutoffBoundary(srcDb: SyncDatabase, cutStepIdx: number): number {
-  const cutRow = srcDb
-    .prepare('SELECT idx, step_type, status, step_payload FROM steps WHERE idx = ?')
-    .get(cutStepIdx)
-  if (!cutRow) {
-    throw new AntigravityForkBoundaryError(`Cutoff step ${cutStepIdx} does not exist.`)
-  }
-  const stepType = toNumber(cutRow.step_type)
-  const status = toNumber(cutRow.status)
-  if (stepType !== PLANNER_RESPONSE_STEP_TYPE || status !== DONE_STEP_STATUS) {
-    throw new AntigravityForkBoundaryError(
-      `Cutoff step ${cutStepIdx} is not a finished PLANNER_RESPONSE (step_type=${String(stepType)}, status=${String(status)}).`
-    )
-  }
-  const payload = toUint8Array(cutRow.step_payload)
-  if (payload && payload.length > 0) {
-    const hasToolCalls = plannerResponsePayloadHasToolCalls(payload)
-    if (hasToolCalls === null) {
-      throw new AntigravitySchemaUnsupportedError(
-        `Step ${cutStepIdx} has unsupported protobuf encoding.`
-      )
-    }
-    if (hasToolCalls) {
-      throw new AntigravityForkBoundaryError(`Cutoff step ${cutStepIdx} has unclosed tool_calls.`)
-    }
-  }
-  const nextRow = srcDb.prepare('SELECT step_type FROM steps WHERE idx = ?').get(cutStepIdx + 1)
-  if (nextRow && toNumber(nextRow.step_type) === GENERIC_TOOL_RESULT_STEP_TYPE) {
-    throw new AntigravityForkBoundaryError(
-      `Cutoff step ${cutStepIdx} is followed by a tool-result step.`
-    )
-  }
-  const maxIdx = toNumber(srcDb.prepare('SELECT MAX(idx) AS maxIdx FROM steps').get()?.maxIdx)
-  if (maxIdx === null || maxIdx < cutStepIdx) {
-    throw new AntigravityForkBoundaryError(`Invalid step bounds for cutoff ${cutStepIdx}.`)
-  }
-  return maxIdx
-}
-
-function readIndexedBlobRow(db: SyncDatabase, table: string, pos: number): IndexedBlobRow {
-  const row = db
-    .prepare(`SELECT idx, data FROM ${quoteIdent(table)} ORDER BY idx LIMIT 1 OFFSET ?`)
-    .get(pos)
-  const idx = toNumber(row?.idx)
-  const data = toUint8Array(row?.data)
-  if (idx === null || !data) {
-    throw new AntigravitySchemaUnsupportedError(
-      `Antigravity ${table} row at offset ${pos} is unreadable.`
-    )
-  }
-  return { idx, data }
 }
 
 function streamCopyTable(
@@ -162,10 +64,12 @@ function streamCopyTable(
   bindings: SqliteBindings = [],
   transform?: (row: SqliteRow) => SqliteRow
 ): number {
-  const quotedCols = columns.map(quoteIdent).join(', ')
-  const selectStmt = srcDb.prepare(`SELECT ${quotedCols} FROM ${quoteIdent(table)}${whereSql}`)
+  const quotedCols = columns.map(quoteSqliteIdent).join(', ')
+  const selectStmt = srcDb.prepare(
+    `SELECT ${quotedCols} FROM ${quoteSqliteIdent(table)}${whereSql}`
+  )
   const insertStmt = dstDb.prepare(
-    `INSERT INTO ${quoteIdent(table)} (${quotedCols}) VALUES (${columns.map(() => '?').join(', ')})`
+    `INSERT INTO ${quoteSqliteIdent(table)} (${quotedCols}) VALUES (${columns.map(() => '?').join(', ')})`
   )
   let count = 0
   for (const rawRow of selectStmt.iterate(...bindings)) {
@@ -185,8 +89,12 @@ export type ClonedAntigravityDbCounts = {
 function openValidatedSource(sourceDbPath: string) {
   let srcDb: SyncDatabase | null = null
   try {
-    srcDb = new SyncDatabase(sourceDbPath, { readonly: true, fileMustExist: true, timeout: 100 })
-    return { srcDb, schema: validateSchemaAndReadDdl(srcDb) }
+    srcDb = new SyncDatabase(sourceDbPath, {
+      readonly: true,
+      fileMustExist: true,
+      timeout: READONLY_BUSY_TIMEOUT_MS
+    })
+    return { srcDb, schema: validateAntigravitySchemaAndReadDdl(srcDb) }
   } catch (error) {
     srcDb?.close()
     const message = error instanceof Error ? error.message : String(error)
@@ -203,7 +111,13 @@ function copyFilteredRows(
   srcDb: SyncDatabase,
   dstDb: SyncDatabase,
   cols: ReadonlyMap<string, string[]>,
-  input: { newSessionId: string; cutStepIdx: number; maxGenIdx: number; maxSourceStepIdx: number }
+  input: {
+    sourceSessionId: string
+    newSessionId: string
+    cutStepIdx: number
+    maxGenIdx: number
+    maxSourceStepIdx: number
+  }
 ): ClonedAntigravityDbCounts {
   const retainedTurnIds = new Set<string>()
   const copy = (t: string, where = '', b: SqliteBindings = [], fn?: (r: SqliteRow) => SqliteRow) =>
@@ -218,26 +132,55 @@ function copyFilteredRows(
   const copiedGenMetadata =
     input.maxGenIdx >= 0
       ? copy('gen_metadata', ' WHERE idx <= ? ORDER BY idx', [input.maxGenIdx], (row) => {
-          const blob = toUint8Array(row.data)
-          const turnId = blob ? parseGenMetadataRecord(blob).turnId : null
-          if (turnId) {
-            retainedTurnIds.add(turnId)
+          const blob = sqliteRowBytes(row.data)
+          if (!blob) {
+            throw new AntigravitySchemaUnsupportedError('Unreadable gen_metadata blob.')
+          }
+          const parsed = parseGenMetadataRecord(blob)
+          if (parsed.malformed || parsed.maxStepIdx > input.cutStepIdx) {
+            throw new AntigravitySchemaUnsupportedError(
+              `Antigravity gen_metadata row ${String(row.idx)} is malformed or exceeds cutoff ${input.cutStepIdx}.`
+            )
+          }
+          if (parsed.turnId) {
+            retainedTurnIds.add(parsed.turnId)
           }
           return row
         })
       : 0
-  const execCount =
-    toNumber(srcDb.prepare('SELECT COUNT(*) AS c FROM executor_metadata').get()?.c) ?? 0
   const { maxExecIdx } = findExecutorMetadataCutoff(
-    execCount,
-    (pos) => readIndexedBlobRow(srcDb, 'executor_metadata', pos),
+    createIndexedBlobReader(srcDb, 'executor_metadata'),
     input.cutStepIdx,
     input.maxSourceStepIdx,
     retainedTurnIds
   )
   const copiedExecutorMetadata =
-    maxExecIdx >= 0 ? copy('executor_metadata', ' WHERE idx <= ? ORDER BY idx', [maxExecIdx]) : 0
-  copy('trajectory_metadata_blob')
+    maxExecIdx >= 0
+      ? copy('executor_metadata', ' WHERE idx <= ? ORDER BY idx', [maxExecIdx], (row) => {
+          const blob = sqliteRowBytes(row.data)
+          const parsed = blob ? parseExecutorMetadataRecord(blob) : null
+          if (
+            !parsed ||
+            parsed.malformed ||
+            parsed.lastStepIdx === null ||
+            parsed.lastStepIdx > input.cutStepIdx
+          ) {
+            throw new AntigravitySchemaUnsupportedError(
+              `Antigravity executor_metadata row ${String(row.idx)} is malformed or exceeds cutoff ${input.cutStepIdx}.`
+            )
+          }
+          return row
+        })
+      : 0
+  copy('trajectory_metadata_blob', '', [], (row) => {
+    const blob = row.id === 'main' ? sqliteRowBytes(row.data) : null
+    return blob
+      ? {
+          ...row,
+          data: rewriteTrajectoryMetadataCascadeId(blob, input.sourceSessionId, input.newSessionId)
+        }
+      : row
+  })
   if (cols.has('battle_mode_infos')) {
     copy('battle_mode_infos')
   }
@@ -247,24 +190,23 @@ function copyFilteredRows(
 export function cloneTruncatedAntigravityDatabase(input: {
   sourceDbPath: string
   tempDbPath: string
+  sourceSessionId: string
   newSessionId: string
   cutStepIdx: number
 }): ClonedAntigravityDbCounts {
   const { srcDb, schema } = openValidatedSource(input.sourceDbPath)
   let dstDb: SyncDatabase | null = null
   try {
-    const maxSourceStepIdx = validateCutoffBoundary(srcDb, input.cutStepIdx)
-    const genCount = toNumber(srcDb.prepare('SELECT COUNT(*) AS c FROM gen_metadata').get()?.c) ?? 0
+    const maxSourceStepIdx = validateAntigravityCutoffBoundary(srcDb, input.cutStepIdx)
     const { maxGenIdx } = findGenMetadataCutoff(
-      genCount,
-      (pos) => readIndexedBlobRow(srcDb, 'gen_metadata', pos),
+      createIndexedBlobReader(srcDb, 'gen_metadata'),
       input.cutStepIdx,
       maxSourceStepIdx
     )
     dstDb = new SyncDatabase(input.tempDbPath)
     dstDb.exec('PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;')
     for (const pragmaName of ['user_version', 'application_id'] as const) {
-      const value = toNumber(srcDb.pragma(pragmaName, { simple: true }))
+      const value = sqliteRowNumber(srcDb.pragma(pragmaName, { simple: true }))
       if (value !== null && value !== 0) {
         dstDb.exec(`PRAGMA ${pragmaName} = ${Math.trunc(value)};`)
       }

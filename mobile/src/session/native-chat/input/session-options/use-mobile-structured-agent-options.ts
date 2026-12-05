@@ -272,6 +272,8 @@ export function useMobileStructuredAgentOptions(args: {
     /** The options read's word on whether the installed agent forks; absent until it answers. */
     forkSupport:
       conversationSupport?.sessionId === sessionId ? conversationSupport.forkSupport : undefined,
+    forkScope:
+      conversationSupport?.sessionId === sessionId ? conversationSupport.forkScope : undefined,
     contextUsageSupport:
       conversationSupport?.sessionId === sessionId ? conversationSupport.contextUsage : undefined,
     /** The options read says `/usage` can show this chat's account. */

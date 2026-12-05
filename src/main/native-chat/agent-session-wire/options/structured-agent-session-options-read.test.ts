@@ -1,4 +1,10 @@
 import { expect, it } from 'vitest'
+import {
+  noteAcpForkVersion,
+  observeAcpCheckpointForkUnsupported,
+  observeAcpForkSupport,
+  resetAcpCheckpointForkUnsupportedForTest
+} from '../../../acp/capabilities/acp-fork-support'
 import { ANTIGRAVITY_LAUNCH_SPEC } from '../../../antigravity/antigravity-acp-launch-spec'
 import { OMP_ACP_DIALECT } from '../../../acp/acp-dialects/omp-dialect'
 import { acpStructuredAgentDefinition } from '../../../acp/session/acp-structured-agent-definitions'
@@ -151,4 +157,57 @@ it('exposes Antigravity checkpoint fork support only when ACP advertises fork ca
   expect(nativeChatForkSupport('supported', definition, unsupported.forkSupport)).toEqual({
     kind: 'none'
   })
+})
+
+it('propagates Antigravity runtime downgrade to forkScope=tip across initialize and resets on upgrade', async () => {
+  const definition = acpStructuredAgentDefinition(ANTIGRAVITY_LAUNCH_SPEC)
+  const host = antigravityHost({})
+  host.live = { models: [], current: {}, forkSupport: 'supported' }
+  resetAcpCheckpointForkUnsupportedForTest('antigravity')
+  try {
+    // Latch before version is known; subsequent initialize with version must preserve the latch.
+    observeAcpCheckpointForkUnsupported('antigravity')
+    observeAcpForkSupport('antigravity', {
+      protocolVersion: 1,
+      agentInfo: { name: 'antigravity', version: '1.5.24' },
+      agentCapabilities: { sessionCapabilities: { fork: {} } }
+    })
+
+    const downgraded = await host.read()
+    expect(downgraded.forkSupport).toBe('supported')
+    expect(downgraded.forkScope).toBe('tip')
+    expect(
+      nativeChatForkSupport(
+        'supported',
+        definition,
+        downgraded.forkSupport,
+        'unknown',
+        downgraded.forkScope
+      )
+    ).toEqual({
+      kind: 'known',
+      fork: 'tip',
+      inheritedOriginal: false
+    })
+
+    // Upgrading agy clears the schema-unsupported latch and restores checkpoint fork scope.
+    noteAcpForkVersion('antigravity', '1.6.0')
+    const upgraded = await host.read()
+    expect(upgraded.forkScope).toBeUndefined()
+    expect(
+      nativeChatForkSupport(
+        'supported',
+        definition,
+        upgraded.forkSupport,
+        'unknown',
+        upgraded.forkScope
+      )
+    ).toEqual({
+      kind: 'known',
+      fork: 'checkpoint',
+      inheritedOriginal: false
+    })
+  } finally {
+    resetAcpCheckpointForkUnsupportedForTest('antigravity')
+  }
 })

@@ -16,6 +16,7 @@ import type { AcpStructuredConnection } from '../process/acp-structured-connecti
 import { keptAcpStartTime } from '../process/acp-kept-agent'
 import { carryOnKeptAcpAgent } from './start/acp-kept-turn'
 import { acpAgentName } from './acp-structured-agent-definitions'
+import { createAntigravityTurnCheckpointRecorder } from './acp-antigravity-turn-checkpoint'
 import { AcpStructuredLane } from '../journal/acp-structured-lane'
 import { acpLaneChildWorkDelivery } from '../journal/acp-lane-child-work-delivery'
 import { NO_ACP_CHILD_STOPS } from '../turns/acp-structured-child-stop'
@@ -146,16 +147,31 @@ export async function acquireAcpStructuredSession(input: {
   )
   // Begin the attach window before replaying queued frames.
   // A kept agent replays no history: what it sends is live, even before its chat finished opening.
+  let activeTurnSettled: AcpStructuredTurnsDeps['onTurnSettled']
   const makeLane = (providerSessionId: string, reopening = false): AcpStructuredLane => {
     const attaching = reopening && !connection.kept
-    const lane = new AcpStructuredLane({
+    let lane: AcpStructuredLane | null = null
+    const antigravityRecorder = createAntigravityTurnCheckpointRecorder({
+      launch,
+      providerSessionId,
+      getLane: () => lane,
+      isDisposed: () =>
+        session?.ended === true ||
+        (session !== null && session.journalClosed !== null) ||
+        (lane !== null && slot.lane !== lane)
+    })
+    activeTurnSettled = antigravityRecorder?.onTurnSettled
+    lane = new AcpStructuredLane({
       sink,
       sessionId,
       agent: spec.agent,
       agentName,
       generation,
       ...(relayed ? { requestGeneration: `relay:${relayed.child.relayId}` } : {}),
-      onAgentTurnEnded: relayed?.turns.agentTurnEnded,
+      onAgentTurnEnded: (turn, cancelled) => {
+        relayed?.turns.agentTurnEnded?.()
+        antigravityRecorder?.onAgentTurnEnded(turn, cancelled)
+      },
       providerSessionId,
       dialect: spec.dialect,
       now,
@@ -232,6 +248,7 @@ export async function acquireAcpStructuredSession(input: {
           setReadingPaused: (paused) => slot.setReadingPaused(paused)
         },
         onSettled: input.onSettled,
+        onTurnSettled: (settled) => activeTurnSettled?.(settled),
         onSessionLost: (error) => input.onConnectionLost(child, error),
         poisoned: input.poisoned,
         onCancelTimeout: (reason) => input.recycleAfterCancelTimeout(sessionId, reason)

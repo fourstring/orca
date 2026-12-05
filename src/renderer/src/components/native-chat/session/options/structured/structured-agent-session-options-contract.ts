@@ -40,6 +40,7 @@ export type StructuredSessionConversationSupport = {
   rewind: AgentSessionRewindSupport
   /** Whether the installed agent copies its conversation natively; absent means unknown. */
   forkSupport?: AgentSessionOptionsResult['forkSupport']
+  forkScope?: AgentSessionOptionsResult['forkScope']
   /** The fence the read answered for; rewind support is only that runtime's. */
   fence: number | null
 }

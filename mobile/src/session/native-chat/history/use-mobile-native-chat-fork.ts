@@ -62,6 +62,7 @@ export function useMobileNativeChatFork(input: {
   agentWorking: boolean
   /** The chat's options read on its installed agent; the host's own discovery owns it. */
   sessionForkSupport: AgentSessionOptionsResult['forkSupport']
+  sessionForkScope?: AgentSessionOptionsResult['forkScope']
   createFork: (agent: TuiAgent, forkFrom: StructuredAgentSessionForkSource) => Promise<void>
 }): MobileNativeChatFork {
   const host: StructuredAgentSessionHostCapabilityState = !input.hostCapabilities
@@ -77,8 +78,15 @@ export function useMobileNativeChatFork(input: {
         : 'unsupported'
   const registered = useMobileRegisteredAgent(input.client, host === 'supported', input.agent)
   const support = useMemo(
-    () => nativeChatForkSupport(host, registered, input.sessionForkSupport, inheritedOriginal),
-    [host, registered, input.sessionForkSupport, inheritedOriginal]
+    () =>
+      nativeChatForkSupport(
+        host,
+        registered,
+        input.sessionForkSupport,
+        inheritedOriginal,
+        input.sessionForkScope
+      ),
+    [host, registered, input.sessionForkSupport, inheritedOriginal, input.sessionForkScope]
   )
   const { messages, turnJournal, agentWorking, sessionId, agent, createFork } = input
   const turns = useMemo(() => {

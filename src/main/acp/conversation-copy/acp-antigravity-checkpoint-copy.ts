@@ -60,15 +60,26 @@ export async function copyAntigravityAtCheckpoint(input: {
   providerSessionId: string
   checkpoint: NonNullable<StructuredAgentSessionConversationCopyInput['checkpoint']>
   signal: AbortSignal
+  /** Returns false if the caller's teardown already ran; in that case clean up immediately. */
+  onForkCreated: (created: { appDataDir: string; sessionId: string }) => boolean
 }): Promise<string> {
   if (isAcpCheckpointForkUnsupported('antigravity')) {
     throw new AgentConversationCopyError(SCHEMA_UNSUPPORTED_MESSAGE)
   }
+  // Authenticate and verify session/resume before cloning so version tracking is populated
+  // and auth/capability failures do zero filesystem work.
+  const initialized = await authenticateAcpCopyConnection(input.connection, input.launch)
+  if (initialized.agentCapabilities?.sessionCapabilities?.resume == null) {
+    throw new AcpRpcError(-32601, 'session/resume is not advertised')
+  }
+  input.signal.throwIfAborted()
+
   const appDataDir = resolveAntigravityAppDataDirForLaunch(input.launch)
   const resolved = await resolveAntigravityForkStepIndex({
     appDataDir,
     sourceSessionId: input.providerSessionId,
     selectedItemId: input.checkpoint.selectedItemId,
+    turnEndItemId: input.checkpoint.antigravityTurnEndItemId,
     antigravityStepIndex: input.checkpoint.antigravityStepIndex,
     antigravityTurnFingerprint: input.checkpoint.antigravityTurnFingerprint
   })
@@ -110,17 +121,12 @@ export async function copyAntigravityAtCheckpoint(input: {
     throw error
   }
 
-  try {
-    input.signal.throwIfAborted()
-    const initialized = await authenticateAcpCopyConnection(input.connection, input.launch)
-    if (initialized.agentCapabilities?.sessionCapabilities?.resume == null) {
-      throw new AcpRpcError(-32601, 'session/resume is not advertised')
-    }
-    input.signal.throwIfAborted()
-    await input.connection.resumeSession(newSessionId, input.launch.cwd)
-    return newSessionId
-  } catch (error) {
+  if (!input.onForkCreated({ appDataDir, sessionId: newSessionId })) {
+    // Caller already exited on abort while the worker was running; clean up immediately.
     await cleanupAntigravityForkFiles(appDataDir, newSessionId).catch(() => undefined)
-    throw error
+    input.signal.throwIfAborted()
   }
+  input.signal.throwIfAborted()
+  await input.connection.resumeSession(newSessionId, input.launch.cwd)
+  return newSessionId
 }

@@ -23,15 +23,30 @@ import {
   AgentConversationCopyStartError,
   agentConversationCopyRefusal
 } from '../../conversation-adoption/agent-conversation-copy-error'
+import { isAcpCheckpointForkUnsupported } from '../../../acp/capabilities/acp-fork-support'
 import { acpAgentName } from '../../../acp/session/acp-structured-agent-definitions'
 import { structuredAgentRuntimeMetadata } from '../../../runtime/agent-session/installation/structured-agent-runtime-metadata'
+import type { AgentSessionCapabilities } from '../../../../shared/agent-session/capabilities/agent-session-capabilities'
 import type { StructuredAgentSessionHost } from '../host/structured-agent-session-host'
 import type { AgentSessionAttachParams } from './structured-agent-session-attach'
 import { importedAgentSessionForkTipSettled } from './imported-agent-session-fork-tip'
 import { structuredAgentSessionForkBoundary } from './structured-agent-session-fork-boundary'
 
-export type StructuredAgentSessionForkInput = {
-  host: StructuredAgentSessionHost
+export type StructuredAgentSessionForkHost = Pick<StructuredAgentSessionHost, 'forkBoundary'> & {
+  deps: Pick<StructuredAgentSessionHost['deps'], 'resolveWorkspacePath' | 'resolveLaunchEnv'> & {
+    store: Pick<
+      StructuredAgentSessionHost['deps']['store'],
+      'selectWritableRecord' | 'requireWritableRecord' | 'getRecord' | 'admittedSendCount'
+    >
+    agents: {
+      capabilities: (agent: string) => Pick<AgentSessionCapabilities, 'fork'> | null | undefined
+    }
+    adapter: Pick<StructuredAgentSessionHost['deps']['adapter'], 'copyConversation'>
+  }
+}
+
+export type StructuredAgentSessionForkInput<H = StructuredAgentSessionHost> = {
+  host: H
   sessionId: string
   throughItemId: string
   agent: StructuredAgentId
@@ -40,7 +55,9 @@ export type StructuredAgentSessionForkInput = {
 }
 
 /** This catch ends before native copying begins; only authored admission failures prove no copy. */
-export async function admitStructuredAgentSessionFork(input: StructuredAgentSessionForkInput) {
+export async function admitStructuredAgentSessionFork(
+  input: StructuredAgentSessionForkInput<StructuredAgentSessionForkHost>
+) {
   try {
     return await resolveForkSource(input)
   } catch (error) {
@@ -55,7 +72,9 @@ export async function admitStructuredAgentSessionFork(input: StructuredAgentSess
   }
 }
 
-async function resolveForkSource(input: StructuredAgentSessionForkInput) {
+async function resolveForkSource(
+  input: StructuredAgentSessionForkInput<StructuredAgentSessionForkHost>
+) {
   const { host } = input
   let original = false
   for (;;) {
@@ -71,7 +90,11 @@ async function resolveForkSource(input: StructuredAgentSessionForkInput) {
     }
     const record = host.deps.store.requireWritableRecord(input.sessionId)
     const metadata = structuredAgentRuntimeMetadata(input.agent)
-    const capability = host.deps.agents.capabilities(input.agent)?.fork
+    const declaredCapability = host.deps.agents.capabilities(input.agent)?.fork
+    const capability =
+      declaredCapability === 'checkpoint' && isAcpCheckpointForkUnsupported(input.agent)
+        ? 'tip'
+        : declaredCapability
     const { head, pendingClear } = activeProviderContext(record)
     const fail = (
       message: string | AgentSessionRefusalError,
@@ -134,11 +157,12 @@ async function resolveForkSource(input: StructuredAgentSessionForkInput) {
     }
     const sourceHead = head ?? fail(`${name} has no saved context. Send a message, then try again.`)
     const anchor = record.forkedFrom?.childBoundary
+    const compareSubmissions = capability === 'tip' || input.agent === 'antigravity'
     const { snapshot, submissionsToken: dispatch } = await host.forkBoundary(
       record.sessionId,
       input.throughItemId,
       anchor?.kind === 'item' ? anchor.itemId : undefined,
-      capability === 'tip'
+      compareSubmissions
     )
     const boundary = structuredAgentSessionForkBoundary(
       snapshot,
@@ -185,33 +209,35 @@ async function resolveForkSource(input: StructuredAgentSessionForkInput) {
       }
     }
     const admissions = host.deps.store.admittedSendCount(record.sessionId)
-    const cwd =
-      record.launchDirectory ??
-      (await host.deps.resolveWorkspacePath?.(record.location.workspaceId))
-    if (!cwd) {
-      fail(
-        `${name} could not open the source workspace. Open it again and try again.`,
-        'launchFolderMissing'
-      )
-    }
     const workspaceCwd =
-      cwd ??
+      record.launchDirectory ??
+      (await host.deps.resolveWorkspacePath?.(record.location.workspaceId)) ??
       fail(
         `${name} could not open the source workspace. Open it again and try again.`,
         'launchFolderMissing'
       )
     const launchEnv = { ...process.env, ...(await host.deps.resolveLaunchEnv?.(input.agent)) }
     const providerSessionId = metadata.sessionHistory.rowSessionId(sourceHead)
-    if (capability === 'tip' && selected.latest && !selected.checkpoint.settled) {
-      selected.checkpoint.settled = await importedAgentSessionForkTipSettled({
+    const usesTipCopy = capability === 'tip' || (input.agent === 'antigravity' && selected.latest)
+    const effectiveCapability: 'checkpoint' | 'tip' = usesTipCopy ? 'tip' : capability
+    const effectiveSelected =
+      effectiveCapability === capability
+        ? selected
+        : (structuredAgentSessionForkBoundary(snapshot, record, input.throughItemId, 'tip') ??
+          selected)
+    if (usesTipCopy && effectiveSelected.latest && !effectiveSelected.checkpoint.settled) {
+      effectiveSelected.checkpoint.settled = await importedAgentSessionForkTipSettled({
         record,
         providerSessionId,
-        selectedItemId: selected.checkpoint.selectedItemId,
+        selectedItemId: effectiveSelected.checkpoint.selectedItemId,
         workspaceCwd,
         launchEnv
       })
     }
-    if (capability === 'tip' && (!selected.latest || !selected.checkpoint.settled)) {
+    if (
+      (capability === 'tip' && !effectiveSelected.latest) ||
+      (usesTipCopy && !effectiveSelected.checkpoint.settled)
+    ) {
       fail(
         `${name} can only fork its latest finished response. Wait for it to finish, then try again.`,
         'turnActive'
@@ -225,7 +251,7 @@ async function resolveForkSource(input: StructuredAgentSessionForkInput) {
         record.sessionId,
         throughItemId,
         currentAnchor?.kind === 'item' ? currentAnchor.itemId : undefined,
-        capability === 'tip'
+        compareSubmissions
       )
       const currentSnapshot = currentRead.snapshot
       const context = activeProviderContext(current)
@@ -238,11 +264,16 @@ async function resolveForkSource(input: StructuredAgentSessionForkInput) {
             current.conversationCommand.state === 'unknown'))
       const currentBoundary = transitionPending
         ? null
-        : structuredAgentSessionForkBoundary(currentSnapshot, current, throughItemId, capability)
+        : structuredAgentSessionForkBoundary(
+            currentSnapshot,
+            current,
+            throughItemId,
+            effectiveCapability
+          )
       if (
         !agentSessionExecutionLocationsEqual(current.location, record.location) ||
-        currentBoundary?.retained !== selected.retained ||
-        (capability === 'tip' &&
+        currentBoundary?.retained !== effectiveSelected.retained ||
+        (usesTipCopy &&
           (host.deps.store.admittedSendCount(record.sessionId) !== admissions ||
             currentRead.submissionsToken !== dispatch ||
             !currentBoundary.latest))
@@ -257,14 +288,14 @@ async function resolveForkSource(input: StructuredAgentSessionForkInput) {
       proof: {
         sessionId: record.sessionId,
         throughItemId,
-        capability,
-        retained: selected.retained,
+        capability: effectiveCapability,
+        retained: effectiveSelected.retained,
         location: record.location,
         submissionsToken: dispatch
       },
       metadata,
       transcriptImport: metadata.transcriptImport,
-      selected,
+      selected: effectiveSelected,
       sourceHead,
       providerSessionId,
       requireCurrent,

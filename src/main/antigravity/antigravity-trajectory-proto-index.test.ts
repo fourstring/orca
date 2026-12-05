@@ -13,8 +13,27 @@ import {
   parseExecutorMetadataRecord,
   parseGenMetadataRecord,
   plannerResponsePayloadHasToolCalls,
-  type IndexedBlobRow
+  rewriteTrajectoryMetadataCascadeId,
+  type IndexedBlobRow,
+  type IndexedBlobTableReader
 } from './antigravity-trajectory-proto-index'
+
+function arrayReader(rows: readonly IndexedBlobRow[]): IndexedBlobTableReader {
+  const sorted = [...rows].sort((a, b) => a.idx - b.idx)
+  return {
+    bounds: () =>
+      sorted.length === 0 ? null : { minIdx: sorted[0]!.idx, maxIdx: sorted.at(-1)!.idx },
+    atOrAfter: (idx) => sorted.find((r) => r.idx >= idx) ?? null,
+    atOrBefore: (idx) => {
+      for (let i = sorted.length - 1; i >= 0; i -= 1) {
+        if (sorted[i]!.idx <= idx) {
+          return sorted[i]!
+        }
+      }
+      return null
+    }
+  }
+}
 
 function encodeVarint(value: number): number[] {
   const bytes: number[] = []
@@ -129,7 +148,7 @@ describe('antigravity-trajectory-proto-index', () => {
     })
   })
 
-  it('detects tool_calls in PLANNER_RESPONSE step_payload field 20 -> field 7', () => {
+  it('detects tool_calls across repeated PLANNER_RESPONSE field 20 chunks', () => {
     const withTools = Uint8Array.from([
       ...encodeVarintField(1, 15),
       ...encodeVarintField(4, 3),
@@ -138,70 +157,87 @@ describe('antigravity-trajectory-proto-index', () => {
         ...encodeBytesField(7, encodeStringField(2, 'run_command'))
       ])
     ])
+    const splitChunks = Uint8Array.from([
+      ...encodeVarintField(1, 15),
+      ...encodeVarintField(4, 3),
+      ...encodeBytesField(20, encodeBytesField(7, encodeStringField(2, 'read_file'))),
+      ...encodeBytesField(20, encodeStringField(1, 'trailing prose chunk'))
+    ])
     const finalReply = Uint8Array.from([
       ...encodeVarintField(1, 15),
       ...encodeVarintField(4, 3),
       ...encodeBytesField(20, encodeStringField(1, 'Final answer text'))
     ])
     expect(plannerResponsePayloadHasToolCalls(withTools)).toBe(true)
+    expect(plannerResponsePayloadHasToolCalls(splitChunks)).toBe(true)
     expect(plannerResponsePayloadHasToolCalls(finalReply)).toBe(false)
     expect(plannerResponsePayloadHasToolCalls(Uint8Array.from([0xff, 0xff, 0xff]))).toBeNull()
   })
 
-  it('binary-searches gen_metadata and executor_metadata cutoffs, handling occasional empty gen rows', () => {
+  it('rewrites trajectory_metadata_blob field 6 cascade_id only when matching sourceSessionId', () => {
+    const src = '11111111-1111-4111-8111-111111111111'
+    const dst = '22222222-2222-4222-8222-222222222222'
+    const blob = Uint8Array.from([
+      ...encodeStringField(1, 'workspace-uri'),
+      ...encodeStringField(6, src),
+      ...encodeVarintField(9, 42)
+    ])
+    const expected = Uint8Array.from([
+      ...encodeStringField(1, 'workspace-uri'),
+      ...encodeStringField(6, dst),
+      ...encodeVarintField(9, 42)
+    ])
+    expect(rewriteTrajectoryMetadataCascadeId(blob, src, dst)).toEqual(expected)
+    expect(rewriteTrajectoryMetadataCascadeId(blob, 'other-id', dst)).toEqual(blob)
+  })
+
+  it('binary-searches gen_metadata and executor_metadata cutoffs over sparse idx keys and empty gen rows', () => {
     const genRows: IndexedBlobRow[] = [
-      { idx: 0, data: makeGenBlob([1, 2, 3], 't1') },
-      { idx: 1, data: makeGenBlob([], 't1-empty') },
-      { idx: 2, data: makeGenBlob([4, 5, 6], 't1') },
-      { idx: 3, data: makeGenBlob([7, 8], 't2') },
-      { idx: 4, data: makeGenBlob([9, 10, 11], 't3') }
+      { idx: 10, data: makeGenBlob([1, 2, 3], 't1') },
+      { idx: 20, data: makeGenBlob([], 't1-empty') },
+      { idx: 30, data: makeGenBlob([4, 5, 6], 't1') },
+      { idx: 45, data: makeGenBlob([7, 8], 't2') },
+      { idx: 90, data: makeGenBlob([9, 10, 11], 't3') }
     ]
-    const genCutoff = findGenMetadataCutoff(genRows.length, (i) => genRows[i]!, 8, 11)
-    expect(genCutoff).toEqual({ maxGenIdx: 3, keptPos: 3 })
+    const genCutoff = findGenMetadataCutoff(arrayReader(genRows), 8, 11)
+    expect(genCutoff).toEqual({ maxGenIdx: 45 })
 
     const execRows: IndexedBlobRow[] = [
-      { idx: 0, data: makeExecBlob(6, 't1') },
-      { idx: 1, data: makeExecBlob(8, 't2') },
-      { idx: 2, data: makeExecBlob(11, 't3') }
+      { idx: 5, data: makeExecBlob(6, 't1') },
+      { idx: 15, data: makeExecBlob(8, 't2') },
+      { idx: 40, data: makeExecBlob(11, 't3') }
     ]
     const execCutoff = findExecutorMetadataCutoff(
-      execRows.length,
-      (i) => execRows[i]!,
+      arrayReader(execRows),
       8,
       11,
       new Set(['t1', 't2'])
     )
-    expect(execCutoff).toEqual({ maxExecIdx: 1, keptPos: 1 })
+    expect(execCutoff).toEqual({ maxExecIdx: 15 })
 
     // If executor turn_id is not in retained gen turn_ids, step back cleanly.
-    const trimmedExec = findExecutorMetadataCutoff(
-      execRows.length,
-      (i) => execRows[i]!,
-      8,
-      11,
-      new Set(['t1'])
-    )
-    expect(trimmedExec).toEqual({ maxExecIdx: 0, keptPos: 0 })
+    const trimmedExec = findExecutorMetadataCutoff(arrayReader(execRows), 8, 11, new Set(['t1']))
+    expect(trimmedExec).toEqual({ maxExecIdx: 5 })
   })
 
   it('throws AntigravitySchemaUnsupportedError when protobuf fields are missing, malformed, or out of range', () => {
     const noStepGen: IndexedBlobRow[] = [{ idx: 0, data: makeGenBlob([], 't1') }]
-    expect(() => findGenMetadataCutoff(1, (i) => noStepGen[i]!, 5, 10)).toThrow(
+    expect(() => findGenMetadataCutoff(arrayReader(noStepGen), 5, 10)).toThrow(
       AntigravitySchemaUnsupportedError
     )
 
     const oobGen: IndexedBlobRow[] = [{ idx: 0, data: makeGenBlob([1, 99], 't1') }]
-    expect(() => findGenMetadataCutoff(1, (i) => oobGen[i]!, 5, 10)).toThrow(
+    expect(() => findGenMetadataCutoff(arrayReader(oobGen), 5, 10)).toThrow(
       AntigravitySchemaUnsupportedError
     )
 
     const missingExec: IndexedBlobRow[] = [{ idx: 0, data: makeExecBlob(null, 't1') }]
-    expect(() => findExecutorMetadataCutoff(1, (i) => missingExec[i]!, 5, 10)).toThrow(
+    expect(() => findExecutorMetadataCutoff(arrayReader(missingExec), 5, 10)).toThrow(
       AntigravitySchemaUnsupportedError
     )
 
     const oobExec: IndexedBlobRow[] = [{ idx: 0, data: makeExecBlob(42, 't1') }]
-    expect(() => findExecutorMetadataCutoff(1, (i) => oobExec[i]!, 5, 10)).toThrow(
+    expect(() => findExecutorMetadataCutoff(arrayReader(oobExec), 5, 10)).toThrow(
       AntigravitySchemaUnsupportedError
     )
   })

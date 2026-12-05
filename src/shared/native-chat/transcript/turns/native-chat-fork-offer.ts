@@ -27,9 +27,11 @@ export function nativeChatForkSupport(
   host: StructuredAgentSessionHostCapabilityState,
   agent: { capabilities: Pick<AgentSessionCapabilities, 'fork'> } | undefined,
   session: AgentSessionOptionsResult['forkSupport'],
-  inheritedOriginal: StructuredAgentSessionHostCapabilityState = 'unknown'
+  inheritedOriginal: StructuredAgentSessionHostCapabilityState = 'unknown',
+  sessionForkScope?: AgentSessionOptionsResult['forkScope']
 ): NativeChatForkSupport {
-  const fork = agent?.capabilities.fork
+  const declaredFork = agent?.capabilities.fork
+  const fork = declaredFork === 'checkpoint' && sessionForkScope === 'tip' ? 'tip' : declaredFork
   if (
     host === 'unsupported' ||
     (agent && fork !== 'checkpoint' && fork !== 'tip') ||

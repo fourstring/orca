@@ -250,6 +250,7 @@ export function useMobileNativeChatController(args: {
     appendComposerTextRef.current = appendComposerText
   }, [appendComposerText, recordNativeChatSessionOptionCommand])
 
+  const structured = activeChatStructured ? structuredNativeChat : null
   return {
     reportQueuedEditError: onSendError,
     chatComposerScopeKey: mobileNativeChatScopeKey(hostId, worktreeId, activeSessionTabId),
@@ -265,43 +266,36 @@ export function useMobileNativeChatController(args: {
     setChatComposerText,
     getChatComposerEditGeneration,
     chatPending: placedChatPending,
-    chatImagePreviewsByMessageId: activeChatStructured
-      ? structuredNativeChat.imagePreviewsByMessageId
-      : chatImagePreviewsByMessageId,
+    chatImagePreviewsByMessageId:
+      structured?.imagePreviewsByMessageId ?? chatImagePreviewsByMessageId,
     nativeChatSession,
     nativeChatStructured: activeChatStructured,
-    nativeChatVisualSource: activeChatStructured ? structuredNativeChat.visualSource : null,
+    nativeChatVisualSource: structured?.visualSource ?? null,
     nativeChatItemSource:
-      activeChatStructured && agentSessionHostSupport?.itemDetail === true
-        ? structuredNativeChat.visualSource
-        : null,
+      structured && agentSessionHostSupport?.itemDetail === true ? structured.visualSource : null,
     nativeChatShowsCiResultLines: showsCiResultLines,
-    nativeChatTurnActive: activeChatStructured
-      ? structuredNativeChat.isWorking
-      : terminalTurn.turnActive,
+    nativeChatTurnActive: structured ? structured.isWorking : terminalTurn.turnActive,
     nativeChatAwaitingInput: activeChatStructured ? null : terminalTurn.awaitingInput,
-    nativeChatTurnIndicator: activeChatStructured ? structuredNativeChat.turnIndicator : null,
+    nativeChatTurnIndicator: structured?.turnIndicator ?? null,
     nativeChatWorkingStartedAt: activeTurn.workingStartedAt,
     nativeChatSettledTurns: activeTurn.settledTurns,
-    nativeChatTurnJournal: activeChatStructured ? structuredNativeChat.turnJournal : null,
-    nativeChatReceipts: activeChatStructured ? structuredNativeChat.receipts : null,
+    nativeChatTurnJournal: structured?.turnJournal ?? null,
+    nativeChatReceipts: structured?.receipts ?? null,
     nativeChatActionablePromptIds: structuredNativeChat.actionablePromptIds,
     nativeChatCommandRefusalCauses: structuredNativeChat.commandRefusalCauses,
-    nativeChatCanStop: activeChatStructured ? structuredNativeChat.canStop : terminalTurn.isWorking,
-    nativeChatSendFollowUp: activeChatStructured ? structuredNativeChat.sendFollowUp : null,
+    nativeChatCanStop: structured ? structured.canStop : terminalTurn.isWorking,
+    nativeChatSendFollowUp: structured?.sendFollowUp ?? null,
     nativeChatStreamingText: terminalTurn.streamingText,
     ...prompts,
-    handleNativeChatStop: activeChatStructured ? structuredNativeChat.cancel : terminalTurn.stop,
+    handleNativeChatStop: structured ? structured.cancel : terminalTurn.stop,
     nativeChatQueued: structuredNativeChat.queued,
-    nativeChatBackgroundTasks: activeChatStructured ? structuredNativeChat.backgroundTasks : null,
-    nativeChatContextUsage: activeChatStructured ? structuredNativeChat.contextUsage : null,
-    nativeChatInterruptedContinue: activeChatStructured
-      ? structuredNativeChat.interruptedContinue
-      : null,
-    nativeChatThreadGoal: activeChatStructured ? structuredNativeChat.threadGoal : null,
-    nativeChatMcpPanel: activeChatStructured ? structuredNativeChat.mcpPanel : null,
-    nativeChatAccountUsage: activeChatStructured ? structuredNativeChat.accountUsage : null,
-    nativeChatRewind: activeChatStructured ? structuredNativeChat.rewind : undefined,
+    nativeChatBackgroundTasks: structured?.backgroundTasks ?? null,
+    nativeChatContextUsage: structured?.contextUsage ?? null,
+    nativeChatInterruptedContinue: structured?.interruptedContinue ?? null,
+    nativeChatThreadGoal: structured?.threadGoal ?? null,
+    nativeChatMcpPanel: structured?.mcpPanel ?? null,
+    nativeChatAccountUsage: structured?.accountUsage ?? null,
+    nativeChatRewind: structured?.rewind,
     ...workspaceCatalog,
     handleNativeChatSend: activeChatStructured ? structuredSend.send : handleNativeChatSend,
     handleNativeChatSendWithOutcome: activeChatStructured
@@ -310,11 +304,12 @@ export function useMobileNativeChatController(args: {
     readSeededLaunchDraft,
     nativeChatSessionOptions,
     ...nativeChatLane.controllerFields,
-    nativeChatAcceptsImages: !activeChatStructured || structuredNativeChat.acceptsImages,
+    nativeChatAcceptsImages: !structured || structured.acceptsImages,
     // Unknown (an older host, or not yet read) keeps Steer.
-    nativeChatSteerInterrupts: activeChatStructured && structuredNativeChat.steering === 'queue',
-    nativeChatForkSupport: activeChatStructured ? structuredNativeChat.forkSupport : undefined,
-    nativeChatUsageLimit: activeChatStructured ? structuredNativeChat.usageLimit : null,
+    nativeChatSteerInterrupts: structured?.steering === 'queue',
+    nativeChatForkSupport: structured?.forkSupport,
+    nativeChatForkScope: structured?.forkScope,
+    nativeChatUsageLimit: structured?.usageLimit ?? null,
     nativeChatUnresolvedFailureRows: structuredNativeChat.unresolvedFailureRows
   }
 }

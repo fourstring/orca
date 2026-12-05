@@ -16,7 +16,16 @@ type AcpAgentTurnLane = {
   readonly translator: AcpTimelineTranslator
   apply(events: readonly ProviderTimelineEvent[]): void
   /** An agent turn ended: nothing more of it streams. */
-  agentTurnEnded?(): void
+  agentTurnEnded?(turn?: string, cancelled?: boolean): void
+}
+
+function endedTurnId(events: readonly ProviderTimelineEvent[]): string | undefined {
+  for (const event of events) {
+    if (event.type === 'turn.end' && event.turn !== undefined) {
+      return event.turn
+    }
+  }
+  return undefined
 }
 
 /** Unprompted agent work has no end of its own; quiet, Stop or the next send ends it. */
@@ -43,7 +52,7 @@ export class AcpAgentTurnQuiet {
         const events = this.lane.translator.endAgentTurn(at)
         this.lane.apply(events)
         if (events.length > 0) {
-          this.lane.agentTurnEnded?.()
+          this.lane.agentTurnEnded?.(endedTurnId(events), false)
         }
       },
       calls.running ? CALL_QUIET_MS : QUIET_MS
@@ -71,7 +80,7 @@ export class AcpAgentTurnQuiet {
     const events = this.lane.translator.endAgentTurn(this.now(), stopReason)
     if (events.length > 0) {
       this.lane.apply(events)
-      this.lane.agentTurnEnded?.()
+      this.lane.agentTurnEnded?.(endedTurnId(events), stopReason === 'cancelled')
     }
     return events.length > 0
   }
