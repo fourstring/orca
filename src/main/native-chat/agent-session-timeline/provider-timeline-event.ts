@@ -110,6 +110,8 @@ export type ProviderTimelineEvent =
   | { type: 'request.subject'; request: string; subject: AgentJournalApprovalSubject }
   /** Use the named turn, otherwise open turn, otherwise last turn. */
   | ({ type: 'context.usage'; usage: AgentSessionContextUsage } & Joined)
+  /** Record provider-native turn checkpoint metadata on the named, open, or last turn. */
+  | ({ type: 'turn.checkpoint'; checkpoint: { stepIndex: number } } & Joined)
   | { type: 'activity'; text: string | null }
   /** Unmodeled traffic uses the bounded fallback row. */
   | ({ type: 'provider.frame'; frameKind: string; payload: unknown } & Joined)

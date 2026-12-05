@@ -159,24 +159,30 @@ async function resolveForkSource(input: StructuredAgentSessionForkInput) {
         input.throughItemId
       )
     ) {
-      const ancestor = host.deps.store.getRecord(record.forkedFrom.sessionId)
-      const originalHead = ancestor && activeProviderContext(ancestor).head
-      const key = parseAgentJournalItemKey(input.throughItemId)
-      input = {
-        ...input,
-        sessionId: record.forkedFrom.sessionId,
-        throughItemId:
-          key?.provider === 'codex' && key.threadId === sourceHead.handle.nativeId && originalHead
-            ? agentJournalItemKey({
-                provider: 'codex',
-                threadId: originalHead.handle.nativeId,
-                turnId: key.turnId,
-                ordinal: key.ordinal
-              })
-            : input.throughItemId
+      const ancestorExists =
+        host.deps.store.selectWritableRecord(record.forkedFrom.sessionId).kind !== 'missing'
+      // A forked Antigravity session holds its own independent DB (0..M), so if the ancestor was
+      // deleted, fall through and fork directly from this child session.
+      if (ancestorExists || input.agent !== 'antigravity' || capability !== 'checkpoint') {
+        const ancestor = host.deps.store.getRecord(record.forkedFrom.sessionId)
+        const originalHead = ancestor && activeProviderContext(ancestor).head
+        const key = parseAgentJournalItemKey(input.throughItemId)
+        input = {
+          ...input,
+          sessionId: record.forkedFrom.sessionId,
+          throughItemId:
+            key?.provider === 'codex' && key.threadId === sourceHead.handle.nativeId && originalHead
+              ? agentJournalItemKey({
+                  provider: 'codex',
+                  threadId: originalHead.handle.nativeId,
+                  turnId: key.turnId,
+                  ordinal: key.ordinal
+                })
+              : input.throughItemId
+        }
+        original = true
+        continue
       }
-      original = true
-      continue
     }
     const admissions = host.deps.store.admittedSendCount(record.sessionId)
     const cwd =

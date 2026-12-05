@@ -1,3 +1,4 @@
+import { executeAntigravityCheckpointFork } from '../antigravity/antigravity-checkpoint-fork-store'
 import type {
   ForeignSqliteReaderRequest,
   ForeignSqliteReaderResponse
@@ -10,7 +11,7 @@ import { readOpenCodeGoStoredCredential } from './readers/opencode-go-credential
 /** Structured-clone requests may carry unknown kinds despite the static type. */
 export function handleForeignSqliteReaderRequest(
   request: ForeignSqliteReaderRequest
-): ForeignSqliteReaderResponse {
+): ForeignSqliteReaderResponse | Promise<ForeignSqliteReaderResponse> {
   // Destructuring here preserves request narrowing through kind and exhaustiveness at never.
   const { id, kind } = request
   try {
@@ -23,6 +24,15 @@ export function handleForeignSqliteReaderRequest(
         return { id, ok: true, value: readOpenCodePromptFailure(request) }
       case 'openCodeGoCredential':
         return { id, ok: true, value: readOpenCodeGoStoredCredential(request.dbPath) }
+      case 'antigravityCheckpointFork':
+        return executeAntigravityCheckpointFork(request).then(
+          (value): ForeignSqliteReaderResponse => ({ id, ok: true, value }),
+          (err: unknown): ForeignSqliteReaderResponse => ({
+            id,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err)
+          })
+        )
     }
     return unknownKind(id, kind)
   } catch (err) {

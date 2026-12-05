@@ -35,6 +35,8 @@ export type AgentJournalTurnRowWrite = {
   contextUsage?: AgentSessionContextUsage
   /** Supply a window only when no journal row holds one. */
   windowIfNoneHeld?: AgentSessionContextWindow
+  /** Record provider-native turn checkpoint metadata (e.g. Antigravity settled step index). */
+  providerTurnCheckpoint?: { stepIndex: number }
   /** Never overwrite ended turns. */
   onlyWhileRunning?: true
 }
@@ -84,13 +86,17 @@ function reviseTurnBody(
   current: AgentJournalTurnItem | null,
   write: AgentJournalTurnRowWrite
 ): AgentJournalTurnItem | null {
-  const { lifecycle, contextUsage } = write
+  const { lifecycle, contextUsage, providerTurnCheckpoint } = write
   const base =
     lifecycle && current ? { ...withoutLifecycle(current), ...lifecycle } : (lifecycle ?? current)
-  if (!base || !contextUsage) {
-    return base
+  if (!base) {
+    return null
   }
-  return { ...base, contextUsage: { ...current?.contextUsage, ...contextUsage } }
+  return {
+    ...base,
+    ...(contextUsage ? { contextUsage: { ...current?.contextUsage, ...contextUsage } } : {}),
+    ...(providerTurnCheckpoint ? { providerTurnCheckpoint } : {})
+  }
 }
 
 function withoutLifecycle(turn: AgentJournalTurnItem) {
@@ -172,7 +178,8 @@ export function resolveAgentJournalTurnRowWrite(
   if (
     !write.lifecycle &&
     row &&
-    sameAgentSessionContextUsageFacts(row.body.contextUsage, body.contextUsage)
+    sameAgentSessionContextUsageFacts(row.body.contextUsage, body.contextUsage) &&
+    row.body.providerTurnCheckpoint?.stepIndex === body.providerTurnCheckpoint?.stepIndex
   ) {
     return null
   }

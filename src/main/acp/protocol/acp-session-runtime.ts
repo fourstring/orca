@@ -151,6 +151,11 @@ export class AcpSessionRuntime {
     return (await this.call('session/fork', params, ForkSessionResponseSchema)).sessionId
   }
 
+  /** Cold-load an existing session without binding it as this runtime's active chat session. */
+  async resumeSession(sessionId: string, cwd: string): Promise<void> {
+    await this.call('session/resume', { sessionId, cwd, mcpServers: [] }, z.unknown())
+  }
+
   /** Requires advertised session deletion support. */
   deleteSession = (sessionId: string) => this.call('session/delete', { sessionId }, z.unknown())
 

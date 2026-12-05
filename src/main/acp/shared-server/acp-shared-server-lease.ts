@@ -99,8 +99,8 @@ export class AcpSharedServerLease implements AcpStructuredConnection {
 
   requestSessionFreeExtension: Conn['requestSessionFreeExtension'] = (m, p, t = null) =>
     leaseRpc.sendLeaseSessionFreeExtension(this.initialize, this.rawRequest, m, p, t)
-  forkSession: Conn['forkSession'] = (sessionId, cwd) =>
-    leaseRpc.sendLeaseFork(this.invoke, sessionId, cwd)
+  forkSession: Conn['forkSession'] = (id, cwd) => leaseRpc.sendLeaseFork(this.invoke, id, cwd)
+  resumeSession: Conn['resumeSession'] = (id, cwd) => leaseRpc.sendLeaseResume(this.invoke, id, cwd)
   listSessions: Conn['listSessions'] = (params) => this.invoke('session/list', params, z.unknown())
   closeSession: Conn['closeSession'] = (sessionId, timeoutMs = 10_000) =>
     this.rawRequest('session/close', { sessionId }, timeoutMs)
@@ -286,7 +286,7 @@ export class AcpSharedServerLease implements AcpStructuredConnection {
       onOverflow: this.handleServerLost,
       onAuthAnswered: this.options.onAuthAnswered,
       beginCreate: this.beginCreate,
-      onCreatedSessionId: (id) => this.sessions.add(id),
+      sessions: this.sessions,
       closeOrphanSession: (id) => void this.sessions.closeOne(this.host, id, this.closeTimeoutMs),
       method,
       params,

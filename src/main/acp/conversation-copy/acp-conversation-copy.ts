@@ -1,8 +1,10 @@
-import { agentConversationCopyRefusal } from '../../native-chat/conversation-adoption/agent-conversation-copy-error'
+import {
+  AgentConversationCopyError,
+  agentConversationCopyRefusal
+} from '../../native-chat/conversation-adoption/agent-conversation-copy-error'
 import type { StructuredAgentSessionConversationCopyInput } from '../../native-chat/agent-session-wire/providers/structured-agent-session-conversation-copy-input'
 import { readOpenCodeForkCoverageViaWorker } from '../../ai-vault/scanners/opencode/reader-transport/session-scanner-opencode-sqlite-worker-spawn'
 import type { NativeCopyCoverage } from '../../native-chat/agent-session-journal/context-epochs/journal-history-origin'
-import { observeAcpForkSupport } from '../capabilities/acp-fork-support'
 import { normalizeAgentProviderSession } from '../../../shared/agent-session/lifecycle/agent-session-resume'
 import { OpenCodeCopyServerRouteError } from '../../../shared/agent-launch/startup/opencode-launch-command'
 import {
@@ -14,7 +16,6 @@ import type { AiVaultConversationCopy } from '../../../shared/ai-vault/resume/ai
 import { resolveSessionFilePath } from '../../native-chat/session-file-resolver'
 import { resolveOmpSessionsDir } from '../../ai-vault/scanners/omp/omp-session-root'
 import { AcpRpcError } from '../transport/acp-errors'
-import { acpSessionAuthOptions } from '../protocol/acp-session-setup'
 import { acpAgentName } from '../session/acp-structured-agent-definitions'
 import type { AcpStructuredConnection } from '../process/acp-structured-connection'
 import type { AcpStructuredSessionAdapterDeps } from '../session/acp-structured-session-adapter-deps'
@@ -23,6 +24,10 @@ import { AgentCliInstallationError } from '../../native-chat/agent-launch/agent-
 import { acpProcessCwd } from '../launch/acp-launch-invocation'
 import type { AcpStructuredLaunch } from '../launch/acp-structured-launch-resolution'
 import type { AcpSharedServerPool } from '../shared-server/acp-shared-server-pool'
+import {
+  authenticateAcpCopyConnection,
+  copyAntigravityAtCheckpoint
+} from './acp-antigravity-checkpoint-copy'
 import { openAcpCopyConnection } from './acp-conversation-copy-connection'
 
 class AcpCopyAccountMismatchError extends Error {
@@ -95,7 +100,16 @@ export async function copyAcpConversation(
       })
       options.track(connection)
       const sessionId = await waitForPromiseWithSignal(
-        forkAdvertised(connection, launch, input.providerSessionId, launch.cwd),
+        deps.spec.agent === 'antigravity' && input.checkpoint?.latest === false
+          ? copyAntigravityAtCheckpoint({
+              deps,
+              connection,
+              launch,
+              providerSessionId: input.providerSessionId,
+              checkpoint: input.checkpoint,
+              signal
+            })
+          : forkAdvertised(connection, launch, input.providerSessionId, launch.cwd),
         signal
       )
       await assertCopyAccountSelected(deps, input.accountHome, launch.env, signal)
@@ -127,6 +141,7 @@ export async function copyAcpConversation(
     } catch (error) {
       if (
         error instanceof AcpCopyAccountMismatchError ||
+        error instanceof AgentConversationCopyError ||
         error instanceof OpenCodeCopyServerRouteError ||
         error instanceof AgentCliInstallationError
       ) {
@@ -190,27 +205,9 @@ async function forkAdvertised(
   sessionId: string,
   cwd: string
 ): Promise<string> {
-  const initialized = await connection.initialize()
-  observeAcpForkSupport(launch.spec.agent, initialized)
-  const { agentCapabilities } = initialized
-  if (agentCapabilities?.sessionCapabilities?.fork == null) {
+  const initialized = await authenticateAcpCopyConnection(connection, launch)
+  if (initialized.agentCapabilities?.sessionCapabilities?.fork == null) {
     throw new AcpRpcError(-32601, 'session/fork is not advertised')
-  }
-  const auth = acpSessionAuthOptions(
-    launch.spec,
-    initialized,
-    launch.env,
-    launch.antigravityChatAuth
-  )
-  if (auth.authenticateBeforeSession && auth.authMethodId) {
-    const advertised = initialized.authMethods?.some((method) => method.id === auth.authMethodId)
-    if (!advertised) {
-      if (initialized.authMethods && auth.authMethodUnavailableMessage) {
-        throw new AcpRpcError(-32602, auth.authMethodUnavailableMessage)
-      }
-    } else {
-      await connection.authenticate(auth.authMethodId)
-    }
   }
   return connection.forkSession(sessionId, cwd)
 }

@@ -1,5 +1,6 @@
 // Keep this Electron-free so both worker and main-process clients can import it.
 
+import type { AntigravityCheckpointForkRequest } from '../antigravity/antigravity-checkpoint-fork-contract'
 import type { OpenCodeSessionCursor } from './opencode-binder-sessions-result'
 import type { OpenCodePromptFailureQuery } from './opencode-prompt-failure-result'
 
@@ -27,11 +28,17 @@ type OpenCodeGoCredentialRequest = {
   dbPath: string
 }
 
+type AntigravityCheckpointForkWorkerRequest = AntigravityCheckpointForkRequest & {
+  id: number
+  kind: 'antigravityCheckpointFork'
+}
+
 export type ForeignSqliteReaderRequest =
   | CursorProfileRequest
   | OpenCodeBinderSessionsRequest
   | OpenCodePromptFailureRequest
   | OpenCodeGoCredentialRequest
+  | AntigravityCheckpointForkWorkerRequest
 
 export type ForeignSqliteReaderKind = ForeignSqliteReaderRequest['kind']
 

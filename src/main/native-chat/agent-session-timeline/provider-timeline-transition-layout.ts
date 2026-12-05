@@ -26,7 +26,7 @@ export function planProviderTimelineBarrier(
   decision: ProviderTimelineDecision
 ): void {
   const { streams, state } = input
-  if (event.type === 'context.usage') {
+  if (event.type === 'context.usage' || event.type === 'turn.checkpoint') {
     return
   }
   // Full snapshots supersede deltas for the same row; do not flush stale text.

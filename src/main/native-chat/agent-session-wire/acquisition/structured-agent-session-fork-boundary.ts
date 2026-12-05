@@ -3,13 +3,69 @@ import { agentSessionCurrentContextRows } from '../../../../shared/agent-session
 import { savedRewindKeys } from '../../../../shared/agent-session/lifecycle/rewind/agent-session-rewind'
 import { readAgentJournalTurn } from '../../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
 import { isRootAgentJournalItem } from '../../../../shared/agent-session/journal/agent-session-journal-producer'
-import type { AgentJournalSnapshot } from '../../../../shared/agent-session/journal/agent-session-journal-types'
+import type {
+  AgentJournalRenderItem,
+  AgentJournalSnapshot
+} from '../../../../shared/agent-session/journal/agent-session-journal-types'
 import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
+import { normalizeAntigravityFingerprintText } from '../../../antigravity/antigravity-fork-step-resolver'
 import type { StructuredAgentSessionAdapter } from '../providers/structured-agent-session-adapter'
 
 type Checkpoint = NonNullable<
   Parameters<NonNullable<StructuredAgentSessionAdapter['copyConversation']>>[0]['checkpoint']
 >
+
+function isRootOpeningUserMessage(item: AgentJournalRenderItem): boolean {
+  return (
+    isRootAgentJournalItem(item) &&
+    item.body.kind === 'message' &&
+    item.body.role === 'user' &&
+    item.turnScope?.kind !== 'turn' &&
+    !item.body.blocks.some((block) => block.type === 'tool-result')
+  )
+}
+
+function extractMessageText(item: AgentJournalRenderItem): string {
+  if (item.body.kind !== 'message') {
+    return ''
+  }
+  return item.body.blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
+}
+
+function extractAntigravityTurnFingerprint(
+  items: readonly AgentJournalRenderItem[],
+  selectedIndex: number,
+  selected: AgentJournalRenderItem,
+  openerItemId: string | undefined,
+  omittedKeys: ReadonlySet<string>
+): Checkpoint['antigravityTurnFingerprint'] {
+  let rootUserTurnOrdinal = 0
+  let matchedUser: AgentJournalRenderItem | null = null
+  for (let i = 0; i <= selectedIndex; i += 1) {
+    const item = items[i]!
+    if (!isRootOpeningUserMessage(item) || omittedKeys.has(item.itemId)) {
+      continue
+    }
+    rootUserTurnOrdinal += 1
+    if (openerItemId !== undefined) {
+      if (item.itemId === openerItemId) {
+        matchedUser = item
+        break
+      }
+    } else {
+      matchedUser = item
+    }
+  }
+  if (!matchedUser || rootUserTurnOrdinal < 1) {
+    return undefined
+  }
+  const userPrefix = normalizeAntigravityFingerprintText(extractMessageText(matchedUser))
+  const assistantPrefix = normalizeAntigravityFingerprintText(extractMessageText(selected))
+  if (!userPrefix || !assistantPrefix) {
+    return undefined
+  }
+  return { rootUserTurnOrdinal, userPrefix, assistantPrefix }
+}
 
 /** Fork admission follows the retained containing root, independently of rewind eligibility. */
 export function structuredAgentSessionForkBoundary(
@@ -55,9 +111,16 @@ export function structuredAgentSessionForkBoundary(
     (turn && (turn.state === 'completed' || turn.state === 'interrupted')) ||
     record.lease.deathEvidence
   )
+  const antigravityStepIndex =
+    record.provider === 'antigravity' ? turn?.providerTurnCheckpoint?.stepIndex : undefined
+  const antigravityTurnFingerprint =
+    record.provider === 'antigravity'
+      ? extractAntigravityTurnFingerprint(items, index, selected, turn?.userItemId, keys.omitted)
+      : undefined
   const checkpoint: Checkpoint = {
     selectedItemId: keys.providerKey(selected.itemId),
     settled,
+    latest: !next,
     ...(turn ? { turnId: turn.providerTurnId ?? turn.turnId } : {}),
     ...(identity?.provider === 'codex' ? { turnId: identity.turnId } : {}),
     ...(opener?.provider === 'claude'
@@ -68,7 +131,9 @@ export function structuredAgentSessionForkBoundary(
       : {}),
     ...(nextIdentity?.provider === 'claude'
       ? { beforeMessage: { sessionId: nextIdentity.sessionId, uuid: nextIdentity.uuid } }
-      : {})
+      : {}),
+    ...(antigravityStepIndex !== undefined ? { antigravityStepIndex } : {}),
+    ...(antigravityTurnFingerprint ? { antigravityTurnFingerprint } : {})
   }
   return {
     checkpoint,

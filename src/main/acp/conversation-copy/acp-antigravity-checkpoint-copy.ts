@@ -1,0 +1,126 @@
+// Mid-conversation checkpoint fork for Antigravity: offline WAL truncation + warm shared-server cold-load check.
+
+import {
+  cleanupAntigravityForkFiles,
+  forkAntigravityAtCheckpoint
+} from '../../antigravity/antigravity-checkpoint-fork-client'
+import {
+  AntigravityForkBoundaryError,
+  AntigravityForkBusyError,
+  AntigravitySchemaUnsupportedError,
+  AntigravityUnsafeStorePathError
+} from '../../antigravity/antigravity-checkpoint-fork-contract'
+import { resolveAntigravityAppDataDirForLaunch } from '../../antigravity/antigravity-conversation-store-paths'
+import { resolveAntigravityForkStepIndex } from '../../antigravity/antigravity-fork-step-resolver'
+import { AgentConversationCopyError } from '../../native-chat/conversation-adoption/agent-conversation-copy-error'
+import type { StructuredAgentSessionConversationCopyInput } from '../../native-chat/agent-session-wire/providers/structured-agent-session-conversation-copy-input'
+import {
+  isAcpCheckpointForkUnsupported,
+  observeAcpCheckpointForkUnsupported,
+  observeAcpForkSupport
+} from '../capabilities/acp-fork-support'
+import type { AcpStructuredLaunch } from '../launch/acp-structured-launch-resolution'
+import type { AcpStructuredConnection } from '../process/acp-structured-connection'
+import { acpSessionAuthOptions } from '../protocol/acp-session-setup'
+import type { AcpStructuredSessionAdapterDeps } from '../session/acp-structured-session-adapter-deps'
+import { AcpRpcError } from '../transport/acp-errors'
+
+const SCHEMA_UNSUPPORTED_MESSAGE =
+  "Antigravity's conversation database format is not supported for mid-conversation forks in this version. You can still fork from the latest response."
+
+export async function authenticateAcpCopyConnection(
+  connection: AcpStructuredConnection,
+  launch: AcpStructuredLaunch
+) {
+  const initialized = await connection.initialize()
+  observeAcpForkSupport(launch.spec.agent, initialized)
+  const auth = acpSessionAuthOptions(
+    launch.spec,
+    initialized,
+    launch.env,
+    launch.antigravityChatAuth
+  )
+  if (auth.authenticateBeforeSession && auth.authMethodId) {
+    const advertised = initialized.authMethods?.some((method) => method.id === auth.authMethodId)
+    if (!advertised) {
+      if (initialized.authMethods && auth.authMethodUnavailableMessage) {
+        throw new AcpRpcError(-32602, auth.authMethodUnavailableMessage)
+      }
+    } else {
+      await connection.authenticate(auth.authMethodId)
+    }
+  }
+  return initialized
+}
+
+export async function copyAntigravityAtCheckpoint(input: {
+  deps: Pick<AcpStructuredSessionAdapterDeps, 'logger'>
+  connection: AcpStructuredConnection
+  launch: AcpStructuredLaunch
+  providerSessionId: string
+  checkpoint: NonNullable<StructuredAgentSessionConversationCopyInput['checkpoint']>
+  signal: AbortSignal
+}): Promise<string> {
+  if (isAcpCheckpointForkUnsupported('antigravity')) {
+    throw new AgentConversationCopyError(SCHEMA_UNSUPPORTED_MESSAGE)
+  }
+  const appDataDir = resolveAntigravityAppDataDirForLaunch(input.launch)
+  const resolved = await resolveAntigravityForkStepIndex({
+    appDataDir,
+    sourceSessionId: input.providerSessionId,
+    selectedItemId: input.checkpoint.selectedItemId,
+    antigravityStepIndex: input.checkpoint.antigravityStepIndex,
+    antigravityTurnFingerprint: input.checkpoint.antigravityTurnFingerprint
+  })
+  if (!resolved.ok) {
+    throw new AgentConversationCopyError(
+      `Antigravity could not locate this message for forking: ${resolved.reason}`
+    )
+  }
+
+  let newSessionId: string
+  try {
+    const forked = await forkAntigravityAtCheckpoint({
+      appDataDir,
+      sourceSessionId: input.providerSessionId,
+      cutStepIdx: resolved.stepIndex
+    })
+    newSessionId = forked.newSessionId
+  } catch (error) {
+    if (error instanceof AntigravitySchemaUnsupportedError) {
+      observeAcpCheckpointForkUnsupported('antigravity')
+      input.deps.logger?.warn(
+        'Antigravity conversation schema unsupported for checkpoint fork; downgrading to tip-only forks',
+        {
+          scope: 'acp-conversation-copy',
+          providerSessionId: input.providerSessionId,
+          cutStepIdx: resolved.stepIndex,
+          error
+        }
+      )
+      throw new AgentConversationCopyError(SCHEMA_UNSUPPORTED_MESSAGE, { cause: error })
+    }
+    if (
+      error instanceof AntigravityForkBoundaryError ||
+      error instanceof AntigravityForkBusyError ||
+      error instanceof AntigravityUnsafeStorePathError
+    ) {
+      throw new AgentConversationCopyError(error.message, { cause: error })
+    }
+    throw error
+  }
+
+  try {
+    input.signal.throwIfAborted()
+    const initialized = await authenticateAcpCopyConnection(input.connection, input.launch)
+    if (initialized.agentCapabilities?.sessionCapabilities?.resume == null) {
+      throw new AcpRpcError(-32601, 'session/resume is not advertised')
+    }
+    input.signal.throwIfAborted()
+    await input.connection.resumeSession(newSessionId, input.launch.cwd)
+    return newSessionId
+  } catch (error) {
+    await cleanupAntigravityForkFiles(appDataDir, newSessionId).catch(() => undefined)
+    throw error
+  }
+}

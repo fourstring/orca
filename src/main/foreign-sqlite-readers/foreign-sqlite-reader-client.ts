@@ -22,6 +22,12 @@ import {
   type OpenCodeGoStoredCredentialRead
 } from './opencode-go-credential-result'
 import {
+  antigravityCheckpointForkWorkerUnavailable,
+  parseAntigravityCheckpointForkResult,
+  type AntigravityCheckpointForkRequest,
+  type AntigravityCheckpointForkResult
+} from '../antigravity/antigravity-checkpoint-fork-contract'
+import {
   openCodePromptFailureUnavailable,
   parseOpenCodePromptFailureResult,
   type OpenCodePromptFailureQuery,
@@ -36,7 +42,8 @@ const READ_TIMEOUT_MS: Record<ForeignSqliteReaderKind, number> = {
   openCodeBinderSessions: 60_000,
   openCodePromptFailure: 2_000,
   // Same WAL-rebuild margin as Cursor; the usage poll waits on this read.
-  openCodeGoCredential: 10_000
+  openCodeGoCredential: 10_000,
+  antigravityCheckpointFork: 30_000
 }
 // Keep workers alive across nearby reads without pinning an idle isolate permanently.
 const DEFAULT_IDLE_TEARDOWN_MS: Record<ForeignSqliteReaderKind, number> = {
@@ -44,7 +51,8 @@ const DEFAULT_IDLE_TEARDOWN_MS: Record<ForeignSqliteReaderKind, number> = {
   // Unchanged binder polls skip the worker via file stats, so 30s covers active bursts.
   openCodeBinderSessions: 30_000,
   openCodePromptFailure: 30_000,
-  openCodeGoCredential: 30_000
+  openCodeGoCredential: 30_000,
+  antigravityCheckpointFork: 30_000
 }
 const MAX_CONSECUTIVE_DEATHS = 2
 const MAX_QUEUED_READS = 8
@@ -149,6 +157,7 @@ export class ForeignSqliteReaderClient {
   private readonly openCodeBinderSessions: ForeignSqliteReaderLane<BinderSessionRow[]>
   private readonly openCodePromptFailure: ForeignSqliteReaderLane<OpenCodePromptFailureResult>
   private readonly openCodeGoCredential: ForeignSqliteReaderLane<OpenCodeGoStoredCredentialRead>
+  private readonly antigravityCheckpointFork: ForeignSqliteReaderLane<AntigravityCheckpointForkResult>
 
   constructor(options: {
     workerFactory: WorkerThreadFactory
@@ -187,6 +196,12 @@ export class ForeignSqliteReaderClient {
       openCodeGoStoredCredentialUnreadable,
       settings('openCodeGoCredential')
     )
+    this.antigravityCheckpointFork = new ForeignSqliteReaderLane(
+      'antigravityCheckpointFork',
+      parseAntigravityCheckpointForkResult,
+      antigravityCheckpointForkWorkerUnavailable,
+      settings('antigravityCheckpointFork')
+    )
   }
 
   readCursorProfile(dbPath: string): Promise<CursorDesktopProfileReadResult> {
@@ -220,6 +235,17 @@ export class ForeignSqliteReaderClient {
     this.openCodeBinderSessions.dispose()
     this.openCodePromptFailure.dispose()
     this.openCodeGoCredential.dispose()
+    this.antigravityCheckpointFork.dispose()
+  }
+
+  runAntigravityCheckpointFork(
+    request: AntigravityCheckpointForkRequest
+  ): Promise<AntigravityCheckpointForkResult> {
+    return this.antigravityCheckpointFork.read(request.newSessionId, (id) => ({
+      id,
+      kind: 'antigravityCheckpointFork',
+      ...request
+    }))
   }
 
   readOpenCodeGoCredential(dbPath: string): Promise<OpenCodeGoStoredCredentialRead> {

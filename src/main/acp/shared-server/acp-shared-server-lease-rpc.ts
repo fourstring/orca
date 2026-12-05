@@ -40,6 +40,14 @@ export async function sendLeaseFork(
   ).sessionId
 }
 
+export async function sendLeaseResume(
+  invoke: LeaseInvoker,
+  sessionId: string,
+  cwd: string
+): Promise<void> {
+  await invoke('session/resume', { sessionId, cwd, mcpServers: [] }, z.unknown())
+}
+
 export async function sendLeaseSessionFreeExtension(
   initialize: () => Promise<unknown>,
   requestRaw: (method: string, params: unknown, timeoutMs: number | null) => Promise<unknown>,

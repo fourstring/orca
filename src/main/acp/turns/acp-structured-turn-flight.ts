@@ -200,6 +200,11 @@ export class AcpTurnFlight {
         : this.ctx.steerCancel.cause(entry.send, stopped)
     const { clientMessageId } = entry.send
     lane.apply(lane.translator.promptResult(clientMessageId, result, now(), cancel))
+    this.ctx.deps.onTurnSettled?.({
+      turn: acpPromptTurnId(clientMessageId),
+      stopReason: result.stopReason,
+      cancelled: cancel !== undefined
+    })
     this.ctx.sink.accept(clientMessageId)
     // Only an answered prompt proves its turn ended; a failed one may leave the agent's turn running.
     this.ctx.deps.withdrawPromptRequests(clientMessageId)

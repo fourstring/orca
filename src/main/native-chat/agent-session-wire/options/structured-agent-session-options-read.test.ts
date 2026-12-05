@@ -131,9 +131,9 @@ it('narrows live steering from declared capability and never widens it', async (
   expect((await omp.read()).steering).toBe('queue')
 })
 
-it('exposes Antigravity tip fork support only when ACP advertises fork capability', async () => {
+it('exposes Antigravity checkpoint fork support only when ACP advertises fork capability', async () => {
   const definition = acpStructuredAgentDefinition(ANTIGRAVITY_LAUNCH_SPEC)
-  expect(definition.capabilities.fork).toBe('tip')
+  expect(definition.capabilities.fork).toBe('checkpoint')
 
   const host = antigravityHost({})
   host.live = { models: [], current: {}, forkSupport: 'supported' }
@@ -141,7 +141,7 @@ it('exposes Antigravity tip fork support only when ACP advertises fork capabilit
   expect(supported.forkSupport).toBe('supported')
   expect(nativeChatForkSupport('supported', definition, supported.forkSupport)).toEqual({
     kind: 'known',
-    fork: 'tip',
+    fork: 'checkpoint',
     inheritedOriginal: false
   })
 

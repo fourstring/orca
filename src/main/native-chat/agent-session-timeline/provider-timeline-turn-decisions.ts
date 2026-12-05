@@ -248,3 +248,22 @@ export function decideContextUsage(
   }
   return { writes: [usage] }
 }
+
+export function decideTurnCheckpoint(
+  input: ProviderTimelineDecisionInput,
+  event: Extract<ProviderTimelineDecidedEvent, { type: 'turn.checkpoint' }>
+): ProviderTimelineDecision {
+  const { state } = input
+  const named = event.join?.turn
+  const turn: ProviderTimelineTurnRef | null =
+    named === undefined ? (state.open ?? state.latest) : input.context.rows.turn(providerKey(named))
+  const target = turn ? { identity: turn.identity } : ({ newest: true } as const)
+  const write = { providerTurnCheckpoint: event.checkpoint }
+  const checkpointWrite: ProviderTimelineItemWrite = {
+    reservedBytes: agentJournalTurnRowReservedBytes(target, write),
+    lifecycle: true,
+    options: { turnScope: AGENT_JOURNAL_THREAD_SCOPE },
+    resolution: { kind: 'turn-row', target, write }
+  }
+  return { writes: [checkpointWrite] }
+}

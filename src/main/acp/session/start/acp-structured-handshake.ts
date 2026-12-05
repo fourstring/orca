@@ -23,6 +23,7 @@ import { acpStartWarningRows } from './acp-start-warning-rows'
 import { catchUpAcpHistory } from '../../history/acp-history-catch-up'
 import type { AcpLoadHistoryFrame } from '../../history/acp-history-replay'
 import { acpAgentName } from '../acp-structured-agent-definitions'
+import { createAntigravityTurnSettledRecorder } from '../acp-antigravity-turn-checkpoint'
 import { probeAcpChildStops } from '../../turns/acp-structured-child-stop'
 import type { AcpStructuredConnection } from '../../process/acp-structured-connection'
 import type { AcpStructuredLane } from '../../journal/acp-structured-lane'
@@ -288,7 +289,13 @@ export async function initializeAcpStructuredSession(
       !child.resumed && spec.dialect.sessionLossNeedsResume?.(error) === true,
     cancelGraceMs: deps.stopGraceMs,
     onCancelTimeout: input.onCancelTimeout,
-    modelRefusal: (error) => acpNoModelSelected(spec.dialect, options, error)
+    modelRefusal: (error) => acpNoModelSelected(spec.dialect, options, error),
+    onTurnSettled: createAntigravityTurnSettledRecorder({
+      launch,
+      providerSessionId: started.sessionId,
+      lane: liveLane,
+      isDisposed: () => child.ended || child.journalClosed !== null
+    })
   })
   if (deferredPermission !== undefined) {
     deferAcpPermissionMode(child, deferredPermission, acpDeferredPermissionHooks(child, deps))

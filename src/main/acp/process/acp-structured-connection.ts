@@ -8,6 +8,7 @@ export type AcpStructuredConnection = Pick<
   | 'authenticate'
   | 'requestSessionFreeExtension'
   | 'forkSession'
+  | 'resumeSession'
   | 'listSessions'
   | 'start'
   | 'prompt'

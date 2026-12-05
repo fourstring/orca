@@ -37,23 +37,29 @@ function readGoFlag(args: readonly string[], names: readonly string[]): string |
   return undefined
 }
 
-/** Resolve the `brain/` folder that a launched `agy acp` process writes conversations to. */
-export function resolveAntigravityBrainDir(
-  launch: { args: readonly string[]; env: Readonly<Record<string, string>> },
+/** Resolve the `<appDataDir>` folder that a launched `agy acp` process stores state under. */
+export function resolveAntigravityAppDataDir(
+  launch: { args?: readonly string[]; env?: Readonly<Record<string, string>> },
   fallbackHome: string = homedir()
 ): string {
+  const args = launch.args ?? []
+  const env = launch.env ?? {}
   const geminiDir =
-    readGoFlag(launch.args, ['--gemini-dir', '--gemini_dir', '-gemini-dir', '-gemini_dir']) ??
-    launch.env.GEMINI_HOME ??
-    join(launch.env.HOME ?? launch.env.USERPROFILE ?? fallbackHome, '.gemini')
+    readGoFlag(args, ['--gemini-dir', '--gemini_dir', '-gemini-dir', '-gemini_dir']) ??
+    env.GEMINI_HOME ??
+    join(env.HOME ?? env.USERPROFILE ?? fallbackHome, '.gemini')
   const appDataDir =
-    readGoFlag(launch.args, [
-      '--app-data-dir',
-      '--app_data_dir',
-      '-app-data-dir',
-      '-app_data_dir'
-    ]) ?? AGY_DEFAULT_APP_DATA_DIR
-  return isAbsolute(appDataDir) ? join(appDataDir, 'brain') : join(geminiDir, appDataDir, 'brain')
+    readGoFlag(args, ['--app-data-dir', '--app_data_dir', '-app-data-dir', '-app_data_dir']) ??
+    AGY_DEFAULT_APP_DATA_DIR
+  return isAbsolute(appDataDir) ? appDataDir : join(geminiDir, appDataDir)
+}
+
+/** Resolve the `brain/` folder that a launched `agy acp` process writes conversations to. */
+export function resolveAntigravityBrainDir(
+  launch: { args?: readonly string[]; env?: Readonly<Record<string, string>> },
+  fallbackHome: string = homedir()
+): string {
+  return join(resolveAntigravityAppDataDir(launch, fallbackHome), 'brain')
 }
 
 export function emptyFileTail(): FileTail {
