@@ -176,4 +176,17 @@ describe('lsp-document-uri-codec', () => {
     expect(findOwnedDiffUriPrefix(modWslUri, ownedSet, bounds)).toBe(prefixModA)
     expect(findOwnedDiffUriPrefix(otherOwnerUri, ownedSet, bounds)).toBeUndefined()
   })
+
+  it('folds macOS NFD and NFC URIs to the same comparison key while keeping POSIX case sensitivity', () => {
+    const nfcPath = '/Users/dev/repo/src/caf\u00e9.rs'
+    const nfdPath = '/Users/dev/repo/src/cafe\u0301.rs'
+    expect(nfcPath).not.toBe(nfdPath)
+    expect(normalizeLspUriForMatch(filePathToLspUri(nfdPath))).toBe(
+      normalizeLspUriForMatch(filePathToLspUri(nfcPath))
+    )
+    expect(normalizeLspUriForMatch(nfdPath)).toBe(normalizeLspUriForMatch(nfcPath))
+    expect(normalizeLspUriForMatch('/srv/repo/src/Foo.rs')).not.toBe(
+      normalizeLspUriForMatch('/srv/repo/src/foo.rs')
+    )
+  })
 })

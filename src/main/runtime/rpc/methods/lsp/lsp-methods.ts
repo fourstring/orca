@@ -45,6 +45,22 @@ function assertAllowedRpcLspMethod(method: string): void {
   }
 }
 
+function recordResolvedWorktreeTrust(
+  runtime: OrcaRuntimeService,
+  target: { executionHostId: ExecutionHostId; worktree: { repoId?: string; path: string } }
+): void {
+  if (!target.worktree.repoId) {
+    return
+  }
+  // Ensure the supervisor and trust policy exist before recording so the first RPC never drops worktree ownership.
+  getRuntimeLspSupervisor(runtime)
+  peekRuntimeLspWorkspaceTrustPolicy(runtime)?.recordKnownWorktree({
+    executionHostId: target.executionHostId,
+    repoId: target.worktree.repoId,
+    path: target.worktree.path
+  })
+}
+
 async function resolveLspWorkspaceScope(
   runtime: OrcaRuntimeService,
   scope: { worktree?: string; folderPath?: string },
@@ -53,15 +69,7 @@ async function resolveLspWorkspaceScope(
   if (scope.worktree) {
     const target = await runtime.resolveRuntimeFileTarget(scope.worktree)
     requireLocalRuntimeFileRoute(target)
-    if (target.worktree.repoId) {
-      // Ensure the supervisor and trust policy exist before recording so the first RPC never drops worktree ownership.
-      getRuntimeLspSupervisor(runtime)
-      peekRuntimeLspWorkspaceTrustPolicy(runtime)?.recordKnownWorktree({
-        executionHostId: target.executionHostId,
-        repoId: target.worktree.repoId,
-        path: target.worktree.path
-      })
-    }
+    recordResolvedWorktreeTrust(runtime, target)
     return {
       executionHostId: target.executionHostId,
       workspaceRoot: target.worktree.path,
@@ -84,6 +92,7 @@ async function resolveLspWorkspaceScope(
     }
     const target = await runtime.resolveRuntimeFileTarget(scope.folderPath)
     requireLocalRuntimeFileRoute(target)
+    recordResolvedWorktreeTrust(runtime, target)
     return {
       executionHostId: target.executionHostId,
       workspaceRoot: target.worktree.path,

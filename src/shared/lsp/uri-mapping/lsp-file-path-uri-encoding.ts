@@ -224,7 +224,8 @@ export function lspUriToFilePath(uriOrPath: string): string {
 }
 
 export function normalizeLspUriForMatch(uri: string): string {
-  const filePath = lspUriToFilePath(uri)
+  // Comparison key only: NFC aligns macOS NFD picker paths with LSP NFC URIs (#10832).
+  const filePath = lspUriToFilePath(uri).normalize('NFC')
   const wsl = parseWslUncPath(filePath)
   if (wsl) {
     const tail = /^\/mnt\/[a-zA-Z](?:\/|$)/.test(wsl.linuxPath)

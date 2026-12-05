@@ -413,6 +413,83 @@ describe('OrcaCodeEditorOpener & external allowance gating', () => {
     )
   })
 
+  it('reuses existing macOS NFD open tabs when LSP returns NFC URIs without merging distinct Linux case paths', () => {
+    const posixRoot = '/Users/dev/repo'
+    const nfdOpenPath = '/Users/dev/repo/src/cafe\u0301.rs'
+    const nfcTargetUri = 'file:///Users/dev/repo/src/caf%C3%A9.rs'
+    const openFile = vi.fn((file: { filePath: string }) => file.filePath)
+    const setPendingEditorReveal = vi.fn()
+    const state = stubAs<AppState>({
+      activeWorktreeId: 'wt-posix',
+      openFiles: [
+        {
+          id: nfdOpenPath,
+          filePath: nfdOpenPath,
+          relativePath: 'src/cafe\u0301.rs',
+          worktreeId: 'wt-posix',
+          language: 'rust',
+          mode: 'edit',
+          isDirty: false
+        },
+        {
+          id: '/Users/dev/repo/src/Foo.rs',
+          filePath: '/Users/dev/repo/src/Foo.rs',
+          relativePath: 'src/Foo.rs',
+          worktreeId: 'wt-posix',
+          language: 'rust',
+          mode: 'edit',
+          isDirty: false
+        }
+      ],
+      worktreesByRepo: {
+        'repo-posix': [{ id: 'wt-posix', path: posixRoot }]
+      },
+      openFile,
+      setPendingEditorReveal
+    })
+    const sourceContextPosix: LspModelContext = {
+      route: LOCAL_LSP_HOST_ROUTE,
+      worktree: posixRoot,
+      filePath: '/Users/dev/repo/src/main.rs',
+      languageId: 'rust',
+      documentUri: 'file:///Users/dev/repo/src/main.rs'
+    }
+    const source = createSourceEditor('file:///Users/dev/repo/src/main.rs')
+    const opener = createOrcaCodeEditorOpener({
+      getState: () => state,
+      resolveModelContext: () => sourceContextPosix,
+      getAllowanceCache: () => new LspExternalDefinitionAllowanceCache()
+    })
+
+    expect(
+      opener.openCodeEditor(source.editor, makeFakeMonacoUri(nfcTargetUri), {
+        lineNumber: 2,
+        column: 1
+      })
+    ).toBe(true)
+    expect(openFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: nfdOpenPath,
+        relativePath: 'src/cafe\u0301.rs'
+      }),
+      expect.objectContaining({ focusEditor: true })
+    )
+
+    expect(
+      opener.openCodeEditor(source.editor, makeFakeMonacoUri('file:///Users/dev/repo/src/foo.rs'), {
+        lineNumber: 1,
+        column: 1
+      })
+    ).toBe(true)
+    expect(openFile).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        filePath: '/Users/dev/repo/src/foo.rs',
+        relativePath: 'src/foo.rs'
+      }),
+      expect.objectContaining({ focusEditor: true })
+    )
+  })
+
   it('denies outside-workspace targets without a valid allowance and opens read-only when allowed', () => {
     let now = 1_000
     const allowanceCache = new LspExternalDefinitionAllowanceCache(() => now)
