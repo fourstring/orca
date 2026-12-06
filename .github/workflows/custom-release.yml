@@ -1,0 +1,371 @@
+name: Custom Release (Windows & Linux x64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release SemVer without leading v (leave blank to use package.json version)'
+        required: false
+        default: ''
+        type: string
+      prerelease:
+        description: 'Mark GitHub Release as prerelease (auto-enabled when version has a -suffix)'
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - 'v*'
+      - 'custom-v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: custom-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      prerelease: ${{ steps.resolve.outputs.prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: package.json
+          sparse-checkout-cone-mode: false
+
+      - name: Resolve release version and tag
+        id: resolve
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          raw="$INPUT_VERSION"
+          if [ -z "$raw" ] && [ "$REF_TYPE" = "tag" ]; then
+            raw="${REF_NAME#custom-}"
+          fi
+          if [ -z "$raw" ]; then
+            raw="$(node -p "require('./package.json').version")"
+          fi
+          version="${raw#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid SemVer version: $version"
+            exit 1
+          fi
+          tag="v${version}"
+          prerelease="false"
+          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$version" == *-* ]]; then
+            prerelease="true"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "Resolved release: tag=$tag version=$version prerelease=$prerelease"
+
+  build-windows-x64:
+    needs: resolve-version
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Enable fast Windows git checkout
+        shell: bash
+        run: |
+          git config --global checkout.workers 0
+          echo 'TrackFileAccess=false' >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Ensure Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null 2>&1; then
+            rustup toolchain install stable --profile minimal
+            rustup default stable
+          fi
+          cargo --version
+
+      - name: Setup pnpm
+        uses: pnpm/setup@v2
+        with:
+          install: false
+
+      - name: Setup Node.js
+        id: setup-node
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          check-latest: true
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            mobile/pnpm-lock.yaml
+
+      - name: Resolve electron-builder cache key
+        id: eb-versions
+        shell: bash
+        run: |
+          node -p "const d = require('./package.json').devDependencies; 'versions=electron' + d.electron + '-builder' + d['electron-builder']" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Electron & electron-builder downloads
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: custom-eb-win-x64-${{ steps.eb-versions.outputs.versions }}
+          restore-keys: |
+            custom-eb-win-x64-
+
+      - name: Install root dependencies
+        uses: nick-fields/retry@v4
+        with:
+          timeout_minutes: 15
+          max_attempts: 3
+          retry_wait_seconds: 30
+          command: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Build internal packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -d node_modules/bun ]; then
+            pnpm rebuild bun
+          fi
+          pnpm run --if-present build:packages
+
+      - name: Prepare Windows Electron native runtime
+        uses: ./.github/actions/prepare-native-runtime
+        with:
+          native-runtime: electron
+          node-version: ${{ steps.setup-node.outputs.node-version }}
+
+      - name: Install mobile dependencies
+        uses: ./.github/actions/install-mobile-dependencies
+
+      - name: Build release assets
+        shell: bash
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: pnpm run build:release
+
+      - name: Package Windows x64 installer and unpacked app
+        shell: pwsh
+        env:
+          ORCA_CUSTOM_RELEASE: '1'
+          ORCA_RELEASE_OWNER: ${{ github.repository_owner }}
+          ORCA_RELEASE_REPO: ${{ github.event.repository.name }}
+          ORCA_LOCAL_BUILD_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node config/scripts/native-build/node-addons/ensure-native-runtime.mjs --runtime=electron
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm exec electron-builder --config config/electron-builder.config.cjs --win --x64 --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Create Windows x64 portable ZIP and verify outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f dist/orca-windows-setup.exe
+          test -f dist/orca-windows-setup.exe.blockmap
+          test -f dist/latest.yml
+          test -f dist/win-unpacked/Orca.exe
+          7z a -tzip -mx=5 dist/orca-windows-x64-portable.zip ./dist/win-unpacked/*
+          test -f dist/orca-windows-x64-portable.zip
+          ls -lh dist/orca-windows-setup.exe dist/orca-windows-setup.exe.blockmap dist/latest.yml dist/orca-windows-x64-portable.zip
+
+      - name: Upload Windows x64 artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-release
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist/orca-windows-setup.exe
+            dist/orca-windows-setup.exe.blockmap
+            dist/latest.yml
+            dist/orca-windows-x64-portable.zip
+
+  build-linux-x64:
+    needs: resolve-version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Linux runtime/build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y python3-gi gir1.2-atspi-2.0 at-spi2-core xclip xdotool
+
+      - name: Ensure Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null 2>&1; then
+            rustup toolchain install stable --profile minimal
+            rustup default stable
+          fi
+          cargo --version
+
+      - name: Setup pnpm
+        uses: pnpm/setup@v2
+        with:
+          install: false
+
+      - name: Setup Node.js
+        id: setup-node
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          check-latest: true
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            mobile/pnpm-lock.yaml
+
+      - name: Use external node-gyp on Linux
+        shell: bash
+        run: |
+          npm install -g node-gyp@11.5.0
+          echo "npm_config_node_gyp=$(npm root -g)/node-gyp/bin/node-gyp.js" >> "$GITHUB_ENV"
+
+      - name: Resolve electron-builder cache key
+        id: eb-versions
+        shell: bash
+        run: |
+          node -p "const d = require('./package.json').devDependencies; 'versions=electron' + d.electron + '-builder' + d['electron-builder']" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Electron & electron-builder downloads
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: custom-eb-linux-x64-${{ steps.eb-versions.outputs.versions }}
+          restore-keys: |
+            custom-eb-linux-x64-
+
+      - name: Install root dependencies
+        uses: nick-fields/retry@v4
+        with:
+          timeout_minutes: 20
+          max_attempts: 3
+          retry_wait_seconds: 30
+          command: pnpm install --frozen-lockfile
+
+      - name: Install mobile dependencies
+        uses: ./.github/actions/install-mobile-dependencies
+
+      - name: Prepare Linux desktop native helpers
+        uses: ./.github/actions/prepare-wayland-clipboard
+        with:
+          save-cache: 'false'
+
+      - name: Build release assets
+        shell: bash
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: pnpm run build:release
+
+      - name: Package Linux x64 AppImage
+        shell: bash
+        env:
+          ORCA_CUSTOM_RELEASE: '1'
+          ORCA_RELEASE_OWNER: ${{ github.repository_owner }}
+          ORCA_RELEASE_REPO: ${{ github.event.repository.name }}
+          ORCA_LOCAL_BUILD_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          node config/scripts/native-build/node-addons/ensure-native-runtime.mjs --runtime=electron
+          pnpm exec electron-builder --config config/electron-builder.config.cjs --linux AppImage --x64 --publish never
+          test -f dist/orca-linux.AppImage
+          test -f dist/latest-linux.yml
+          ls -lh dist/orca-linux.AppImage dist/latest-linux.yml
+
+      - name: Upload Linux x64 artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-x64-release
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist/orca-linux.AppImage*
+            dist/latest-linux.yml
+
+  publish-release:
+    needs:
+      - resolve-version
+      - build-windows-x64
+      - build-linux-x64
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          sha256sum orca-windows-setup.exe orca-windows-x64-portable.zip orca-linux.AppImage > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve-version.outputs.tag }}
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+          PRERELEASE: ${{ needs.resolve-version.outputs.prerelease }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          notes_file="$(mktemp)"
+          printf '%s\n' \
+            "Custom Orca release **${TAG}** (x86_64) built from commit \`${TARGET_SHA:0:8}\`." \
+            "" \
+            "### Assets" \
+            "- **Windows Installer (x64)**: \`orca-windows-setup.exe\` (auto-updates from \`${REPO}\`)" \
+            "- **Windows Portable (x64)**: \`orca-windows-x64-portable.zip\`" \
+            "- **Linux AppImage (x64)**: \`orca-linux.AppImage\` (auto-updates from \`${REPO}\`)" \
+            "- **Checksums**: \`SHA256SUMS.txt\`" \
+            > "$notes_file"
+
+          prerelease_args=()
+          if [ "$PRERELEASE" = "true" ]; then
+            prerelease_args+=(--prerelease)
+          fi
+
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
+            gh release edit "$TAG" --repo "$REPO" --title "Orca Custom ${TAG}" --notes-file "$notes_file"
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "$REPO" \
+              --target "$TARGET_SHA" \
+              --title "Orca Custom ${TAG}" \
+              --notes-file "$notes_file" \
+              "${prerelease_args[@]}"
+          fi

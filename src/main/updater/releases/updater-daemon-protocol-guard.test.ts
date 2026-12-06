@@ -8,9 +8,11 @@ const { netFetchMock, netRequestMock } = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({ net: { fetch: netFetchMock, request: netRequestMock } }))
 
+import { MAIN_RELEASE_REPO } from '../../../shared/updater/release-channel'
+
 const ORIGINAL_PLATFORM = process.platform
 const ORIGINAL_ARCH = process.arch
-const RELEASES = 'https://github.com/stablyai/orca/releases'
+const RELEASES = `https://github.com/${MAIN_RELEASE_REPO}/releases`
 const HOURLY = '1.4.281-hourly.202611281800'
 
 const LEGS = [
