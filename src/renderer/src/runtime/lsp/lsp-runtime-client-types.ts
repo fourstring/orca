@@ -116,5 +116,6 @@ export type LspRuntimeClient = {
   ) => () => void
   getSessionsForScope: (scope?: LspSessionScopeFilter) => readonly LspSessionStatusSnapshot[]
   subscribeSessions: (listener: () => void) => () => void
+  onHostReconnected?: (listener: (route: HostRoute) => void) => () => void
   dispose: () => void
 }

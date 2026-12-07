@@ -1,25 +1,35 @@
-import { openFileById } from '@/components/editor/blame/git-blame-target'
-import { captureEditorFileOperationProvenance } from '@/lib/editor/file-operations/editor-file-operation-provenance'
-import type { LspSessionScopeFilter } from '@/runtime/lsp/lsp-runtime-client'
-import { hostRouteForAuthority, type HostRoute } from '@/runtime/rpc/targets/runtime-client-target'
-import type { OpenFile } from '@/store/slices/editor/types/open-file'
-import type { AppState } from '@/store/types'
-import { detectLanguage } from '../../../../../shared/editor-language/editor-language-detect'
 import {
-  LOCAL_EXECUTION_HOST_ID,
-  parseExecutionHostId,
-  toRuntimeExecutionHostId,
-  toSshExecutionHostId
-} from '../../../../../shared/execution-host/execution-host'
+  isAbsoluteLspHostPath,
+  normalizeEffectiveLspLanguageId,
+  resolveLspHostRouteForResource
+} from '@/lib/editor/lsp/document-sync/lsp-resource-route-resolution'
+import { joinPath } from '@/lib/path'
+import { resolveWorkspaceDirectory } from '@/lib/workspace/paths/workspace-directory'
+import type { LspSessionScopeFilter } from '@/runtime/lsp/lsp-runtime-client'
+import { isLspPathInsideOrEqual } from '@/runtime/lsp/lsp-session-state-store'
+import type { HostRoute } from '@/runtime/rpc/targets/runtime-client-target'
+import { toRuntimeWorktreeSelector } from '@/runtime/rpc/targets/runtime-worktree-selector'
+import type { AppState } from '@/store/types'
+import {
+  selectDetectedWorktreesByRepo,
+  selectFolderWorkspaces,
+  selectWorktreesByRepo
+} from '@/store/workspaces/catalog/workspace-record-fields'
+import { detectLanguage } from '../../../../../shared/editor-language/editor-language-detect'
 import type { HostAuthority } from '../../../../../shared/execution-host/host-authority'
 import type {
   LspRestartSessionParams,
   LspSessionStatusSnapshot
 } from '../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
-import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../../shared/workspace/identity/floating-workspace-id'
 import { parseWorkspaceKey } from '../../../../../shared/workspace/identity/workspace-scope'
+import {
+  collectFloatingWorkspaceMemoInputs,
+  hasLspFileExtension,
+  isFloatingWorkspaceEditorFocused,
+  isNonSourceRichPreviewActive,
+  resolveActiveStatusEditorFile
+} from './lsp-editor-surface-eligibility'
 
-const ACTIVE_EDITOR_TAB_TYPES = new Set<string>(['editor', 'diff', 'combined-diff'])
 const COMBINED_DIFF_SOURCES = new Set<string>([
   'combined-all',
   'combined-uncommitted',
@@ -27,15 +37,20 @@ const COMBINED_DIFF_SOURCES = new Set<string>([
   'combined-commit'
 ])
 
-const WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:(?:[/\\]|$)/
-const WSL_UNC_PREFIX = /^(?:\\\\|\/\/)(?:wsl\.localhost|wsl\$)[/\\]([^/\\]+)(.*)$/i
+export type ActiveLspEditorTargetState = Pick<
+  AppState,
+  'activeTabType' | 'activeFileId' | 'openFiles'
+> &
+  Partial<AppState>
 
 export type ActiveLspEditorTargetPrimitives = {
   worktreeId: string
   filePath: string
+  workspaceRootFilter: string | null
   languageId: string | undefined
+  needsOpenDocLanguageLookup: boolean
   isCombinedDiff: boolean
-  executionHostId: string
+  isExternalDefinition: boolean
   routeTargetKind: 'local' | 'environment'
   routeEnvironmentId: string | null
   routeAt: HostAuthority['at']
@@ -44,166 +59,162 @@ export type ActiveLspEditorTargetPrimitives = {
 export type ActiveLspEditorTarget = {
   worktreeId: string
   filePath: string
+  workspaceRootFilter: string | null
   languageId: string | undefined
+  needsOpenDocLanguageLookup: boolean
   isCombinedDiff: boolean
   route: HostRoute
   scope: LspSessionScopeFilter
 }
 
-function normalizeComparablePath(targetPath: string): string {
-  const wsl = WSL_UNC_PREFIX.exec(targetPath)
-  if (wsl) {
-    const distro = wsl[1].toLowerCase()
-    const rawTail = (wsl[2] || '/').replace(/\\/g, '/').replace(/\/+$/, '')
-    const tail = /^\/mnt\/[a-zA-Z](?:\/|$)/.test(rawTail) ? rawTail.toLowerCase() : rawTail
-    return `//wsl/${distro}${tail === '/' ? '' : tail}`
-  }
-  const slashed = targetPath.replace(/\\/g, '/')
-  if (WINDOWS_DRIVE_PREFIX.test(slashed) || slashed.startsWith('//')) {
-    const trimmed = slashed.length > 3 ? slashed.replace(/\/+$/, '') : slashed
-    return trimmed.toLowerCase()
-  }
-  return slashed.length > 1 ? slashed.replace(/\/+$/, '') : slashed
-}
-
-function isPathInsideOrEqual(candidatePath: string, rootPath: string): boolean {
-  const candidate = normalizeComparablePath(candidatePath)
-  const root = normalizeComparablePath(rootPath)
-  if (candidate === root) {
-    return true
-  }
-  const prefix = root.endsWith('/') ? root : `${root}/`
-  return candidate.startsWith(prefix)
-}
-
-function resolveRouteAt(executionHostId: string): HostAuthority['at'] {
-  const parsed = parseExecutionHostId(executionHostId)
-  return parsed?.kind === 'ssh' ? parsed.id : LOCAL_EXECUTION_HOST_ID
-}
-
-function resolveRoutePrimitives(
-  state: AppState,
-  file: OpenFile
-): Pick<
-  ActiveLspEditorTargetPrimitives,
-  'executionHostId' | 'routeTargetKind' | 'routeEnvironmentId' | 'routeAt'
-> {
-  const existing = file.operationProvenance?.generation
-  if (existing) {
-    if (existing.authority) {
-      const route = hostRouteForAuthority(existing.authority)
-      return {
-        executionHostId: existing.route.executionHostId ?? LOCAL_EXECUTION_HOST_ID,
-        routeTargetKind: route.target.kind,
-        routeEnvironmentId: route.target.kind === 'environment' ? route.target.environmentId : null,
-        routeAt: route.at
-      }
-    }
-    const envId = existing.route.runtimeEnvironmentId?.trim() || null
-    const executionHostId = existing.route.executionHostId ?? LOCAL_EXECUTION_HOST_ID
-    return {
-      executionHostId,
-      routeTargetKind: envId ? 'environment' : 'local',
-      routeEnvironmentId: envId,
-      routeAt: resolveRouteAt(executionHostId)
-    }
-  }
-
-  try {
-    const provenance = captureEditorFileOperationProvenance(
-      state,
-      file.worktreeId,
-      file.runtimeEnvironmentId,
-      file.runtimeEnvironmentId !== undefined,
-      file.externalSshTargetId ? toSshExecutionHostId(file.externalSshTargetId) : undefined
-    )
-    const authority = provenance.generation.authority
-    if (authority) {
-      const route = hostRouteForAuthority(authority)
-      return {
-        executionHostId: provenance.generation.route.executionHostId ?? LOCAL_EXECUTION_HOST_ID,
-        routeTargetKind: route.target.kind,
-        routeEnvironmentId: route.target.kind === 'environment' ? route.target.environmentId : null,
-        routeAt: route.at
-      }
-    }
-    const envId = provenance.generation.route.runtimeEnvironmentId?.trim() || null
-    const executionHostId = provenance.generation.route.executionHostId ?? LOCAL_EXECUTION_HOST_ID
-    return {
-      executionHostId,
-      routeTargetKind: envId ? 'environment' : 'local',
-      routeEnvironmentId: envId,
-      routeAt: resolveRouteAt(executionHostId)
-    }
-  } catch {
-    const envId = file.runtimeEnvironmentId?.trim() || null
-    if (envId) {
-      return {
-        executionHostId: toRuntimeExecutionHostId(envId),
-        routeTargetKind: 'environment',
-        routeEnvironmentId: envId,
-        routeAt: 'local'
-      }
-    }
-    const sshId = file.externalSshTargetId?.trim()
-    if (sshId) {
-      const sshHostId = toSshExecutionHostId(sshId)
-      return {
-        executionHostId: sshHostId,
-        routeTargetKind: 'local',
-        routeEnvironmentId: null,
-        routeAt: sshHostId
-      }
-    }
-    return {
-      executionHostId: LOCAL_EXECUTION_HOST_ID,
-      routeTargetKind: 'local',
-      routeEnvironmentId: null,
-      routeAt: 'local'
-    }
-  }
-}
-
-export function selectActiveLspEditorTarget(
-  state: AppState
+function computeActiveLspEditorTarget(
+  state: ActiveLspEditorTargetState,
+  floatingFocused: boolean
 ): ActiveLspEditorTargetPrimitives | null {
-  if (!ACTIVE_EDITOR_TAB_TYPES.has(state.activeTabType) || !state.activeFileId) {
+  const activeSelection = resolveActiveStatusEditorFile(state, floatingFocused)
+  if (!activeSelection) {
     return null
   }
-  const activeFile = openFileById(state.openFiles, state.activeFileId)
-  if (
-    !activeFile ||
-    !activeFile.filePath ||
-    (activeFile.mode !== 'edit' && activeFile.mode !== 'diff')
-  ) {
+  const { tabType, file: activeFile } = activeSelection
+  const resolvedRoute = resolveLspHostRouteForResource({ state, openFile: activeFile })
+  if (!resolvedRoute) {
     return null
   }
-  const activeTabType: string = state.activeTabType
+
   const isCombinedDiff =
-    activeTabType === 'combined-diff' ||
+    tabType === 'combined-diff' ||
     (activeFile.mode === 'diff' && COMBINED_DIFF_SOURCES.has(activeFile.diffSource ?? ''))
   let languageId: string | undefined
+  let needsOpenDocLanguageLookup = false
   if (!isCombinedDiff) {
     const explicitLang = activeFile.language?.trim()
     const pathToDetect =
       activeFile.mode === 'diff'
         ? activeFile.relativePath || activeFile.filePath
         : activeFile.filePath
-    languageId =
-      explicitLang && explicitLang !== 'plaintext' ? explicitLang : detectLanguage(pathToDetect)
+    const draftContent =
+      activeFile.mode === 'edit' &&
+      (!explicitLang || explicitLang === 'plaintext') &&
+      !hasLspFileExtension(pathToDetect)
+        ? state.editorDrafts?.[activeFile.id]
+        : undefined
+    const rawDetected =
+      explicitLang && explicitLang !== 'plaintext'
+        ? explicitLang
+        : detectLanguage(pathToDetect, draftContent)
+    if (isNonSourceRichPreviewActive(state, activeFile, rawDetected)) {
+      return null
+    }
+    const effective = normalizeEffectiveLspLanguageId(pathToDetect, rawDetected)
+    if (effective) {
+      languageId = effective
+    } else if (activeFile.mode === 'edit' && !hasLspFileExtension(pathToDetect)) {
+      needsOpenDocLanguageLookup = true
+    } else {
+      languageId = 'plaintext'
+    }
   }
-  const routePrimitives = resolveRoutePrimitives(state, activeFile)
+
+  const workspaceDir = activeFile.worktreeId
+    ? resolveWorkspaceDirectory(
+        {
+          projectGroups: state.projectGroups ?? [],
+          repos: state.repos ?? [],
+          worktreesByRepo: selectWorktreesByRepo(state) ?? {},
+          detectedWorktreesByRepo: selectDetectedWorktreesByRepo(state),
+          folderWorkspaces: selectFolderWorkspaces(state) ?? [],
+          floatingWorkspacePath: state.floatingWorkspacePath ?? null
+        },
+        activeFile.worktreeId,
+        resolvedRoute.clientHostId
+      )
+    : null
+  const resolvedFilePath =
+    !isAbsoluteLspHostPath(activeFile.filePath) && workspaceDir
+      ? joinPath(workspaceDir, activeFile.filePath)
+      : activeFile.filePath
+  const isExternalDefinition =
+    !isCombinedDiff &&
+    (Boolean(activeFile.lspExternalDefinitionToken) ||
+      Boolean(workspaceDir && !isLspPathInsideOrEqual(resolvedFilePath, workspaceDir)))
+  const workspaceRootFilter = isCombinedDiff
+    ? resolvedFilePath
+    : isExternalDefinition
+      ? workspaceDir
+      : null
+
   return {
     worktreeId: activeFile.worktreeId,
-    filePath: activeFile.filePath,
+    filePath: resolvedFilePath,
+    workspaceRootFilter,
     languageId,
+    needsOpenDocLanguageLookup,
     isCombinedDiff,
-    ...routePrimitives
+    isExternalDefinition,
+    routeTargetKind: resolvedRoute.routeTargetKind,
+    routeEnvironmentId: resolvedRoute.routeEnvironmentId,
+    routeAt: resolvedRoute.routeAt
   }
 }
 
+let lastMemoInputs: readonly unknown[] | null = null
+let lastMemoResult: ActiveLspEditorTargetPrimitives | null = null
+
+export function selectActiveLspEditorTarget(
+  state: ActiveLspEditorTargetState,
+  floatingTerminalOpen = false,
+  forceFloatingFocus = false
+): ActiveLspEditorTargetPrimitives | null {
+  const floatingFocused =
+    (floatingTerminalOpen && forceFloatingFocus) ||
+    isFloatingWorkspaceEditorFocused(state, floatingTerminalOpen)
+  const leafFile = resolveActiveStatusEditorFile(state, floatingFocused)?.file
+  const extensionlessDraft =
+    leafFile &&
+    leafFile.mode === 'edit' &&
+    (!leafFile.language || leafFile.language === 'plaintext') &&
+    !hasLspFileExtension(leafFile.filePath)
+      ? state.editorDrafts?.[leafFile.id]
+      : undefined
+  const nextInputs: readonly unknown[] = [
+    floatingFocused,
+    state.activeTabType,
+    state.activeFileId,
+    state.openFiles,
+    state.activeWorktreeId,
+    state.activeWorkspaceExecutionHostId,
+    state.repos,
+    selectWorktreesByRepo(state),
+    selectDetectedWorktreesByRepo(state),
+    selectFolderWorkspaces(state),
+    state.projectGroups,
+    state.floatingWorkspacePath,
+    state.runtimeEnvironments,
+    state.restoredRuntimeHostIdByWorkspaceSessionKey,
+    state.runtimeEnvironmentCatalogHydrated,
+    state.removedRuntimeEnvironmentIds,
+    ...collectFloatingWorkspaceMemoInputs(state, floatingFocused),
+    leafFile ? state.markdownViewMode?.[leafFile.id] : undefined,
+    state.settings?.markdownDefaultViewMode,
+    leafFile ? state.editorViewMode?.[leafFile.id] : undefined,
+    extensionlessDraft
+  ]
+  if (
+    lastMemoInputs &&
+    lastMemoInputs.length === nextInputs.length &&
+    nextInputs.every((value, idx) => Object.is(value, lastMemoInputs![idx]))
+  ) {
+    return lastMemoResult
+  }
+  const result = computeActiveLspEditorTarget(state, floatingFocused)
+  lastMemoInputs = nextInputs
+  lastMemoResult = result
+  return result
+}
+
 export function buildLspTargetFromPrimitives(
-  primitives: ActiveLspEditorTargetPrimitives
+  primitives: ActiveLspEditorTargetPrimitives,
+  openDocLanguageId?: string
 ): ActiveLspEditorTarget {
   const route: HostRoute =
     primitives.routeTargetKind === 'environment' && primitives.routeEnvironmentId
@@ -215,18 +226,25 @@ export function buildLspTargetFromPrimitives(
           target: { kind: 'local' },
           at: primitives.routeAt
         }
+  const effectiveLanguageId =
+    primitives.languageId ??
+    (primitives.needsOpenDocLanguageLookup ? (openDocLanguageId ?? 'plaintext') : undefined)
+  const skipProjectRootContainment =
+    primitives.isExternalDefinition || primitives.workspaceRootFilter !== null
   const scope: LspSessionScopeFilter = primitives.isCombinedDiff
-    ? { route, executionHostId: primitives.executionHostId }
+    ? { route }
     : {
         route,
-        executionHostId: primitives.executionHostId,
         filePath: primitives.filePath,
-        ...(primitives.languageId ? { languageId: primitives.languageId } : {})
+        ...(skipProjectRootContainment ? { skipProjectRootContainment: true } : {}),
+        ...(effectiveLanguageId ? { languageId: effectiveLanguageId } : {})
       }
   return {
     worktreeId: primitives.worktreeId,
     filePath: primitives.filePath,
-    languageId: primitives.languageId,
+    workspaceRootFilter: primitives.workspaceRootFilter,
+    languageId: effectiveLanguageId,
+    needsOpenDocLanguageLookup: primitives.needsOpenDocLanguageLookup,
     isCombinedDiff: primitives.isCombinedDiff,
     route,
     scope
@@ -240,16 +258,17 @@ export function filterLspSessionsForTarget(
   if (!target) {
     return []
   }
+  const rootFilter = target.workspaceRootFilter
   return sessions.filter((session) => {
     if (session.state === 'stopped') {
       return false
     }
-    if (!target.isCombinedDiff) {
+    if (!rootFilter) {
       return true
     }
     return (
-      isPathInsideOrEqual(session.projectRoot, target.filePath) ||
-      isPathInsideOrEqual(target.filePath, session.projectRoot)
+      isLspPathInsideOrEqual(session.projectRoot, rootFilter) ||
+      isLspPathInsideOrEqual(rootFilter, session.projectRoot)
     )
   })
 }
@@ -259,8 +278,8 @@ export function buildRestartSessionScope(
   projectRoot: string
 ): Pick<LspRestartSessionParams, 'worktree' | 'folderPath'> {
   const scope = parseWorkspaceKey(worktreeId)
-  if (scope?.type !== 'folder' && worktreeId !== FLOATING_TERMINAL_WORKTREE_ID) {
-    return { worktree: worktreeId }
+  if (scope?.type !== 'folder' && !worktreeId.startsWith('github-pr:')) {
+    return { worktree: toRuntimeWorktreeSelector(worktreeId) }
   }
   return { folderPath: projectRoot }
 }

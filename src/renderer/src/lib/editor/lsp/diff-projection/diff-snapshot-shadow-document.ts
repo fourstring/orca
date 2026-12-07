@@ -1,4 +1,5 @@
 import type * as Monaco from 'monaco-editor'
+import { hostRouteKey } from '../../../../runtime/lsp/lsp-runtime-client'
 import {
   computeShadowRevisionHash,
   encodeShadowSiblingUri,
@@ -118,6 +119,20 @@ export function attachDiffSnapshotModelToLsp(
   if (params.ensureSessionOnMount !== false) {
     ensureWorkspaceSession()
   }
+  const unsubscribeReconnect = client.onHostReconnected?.((reconnectedRoute) => {
+    if (!disposed && hostRouteKey(reconnectedRoute) === hostRouteKey(sessionContext.route)) {
+      if (shadowOpen || openInFlight) {
+        closeShadowDocument()
+      } else {
+        clearIdleTimer()
+      }
+      const shouldReEnsure = sessionEnsured || params.ensureSessionOnMount !== false
+      sessionEnsured = false
+      if (shouldReEnsure) {
+        ensureWorkspaceSession()
+      }
+    }
+  })
 
   const readShadowText = (): string => (model.isDisposed() ? lastOpenedText : model.getValue())
 
@@ -255,6 +270,7 @@ export function attachDiffSnapshotModelToLsp(
   const dispose = (): void => {
     if (!disposed) {
       disposed = true
+      unsubscribeReconnect?.()
       languageSub.dispose()
       willDisposeSub.dispose()
       closeShadowDocument()

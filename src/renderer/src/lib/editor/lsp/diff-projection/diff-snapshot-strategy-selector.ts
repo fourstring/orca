@@ -1,4 +1,5 @@
 import type { LspDiffSnapshotStrategy } from '../../../../../../shared/lsp/server-descriptors/lsp-server-descriptor'
+import { sessionMatchesLspDocument } from '../../../../runtime/lsp/lsp-session-state-store'
 import { isSessionActiveForCapabilities } from '../monaco-bridge/lsp-capability-matcher'
 import type { LspModelContext } from '../monaco-bridge/lsp-model-context-store'
 import type { MonacoLspCapabilityRegistry } from '../monaco-bridge/monaco-lsp-capability-registry'
@@ -33,11 +34,15 @@ export function selectActiveDiffSnapshotStrategy(
   hasHunkMapper: boolean
 ): LspDiffSnapshotStrategy {
   const sessions = registry.client
-    .getSessionsForScope({ route: baseContext.route, languageId: baseContext.languageId })
+    .getSessionsForScope({
+      route: baseContext.route,
+      filePath: baseContext.filePath,
+      languageId: baseContext.languageId
+    })
     .filter(
       (session) =>
         isSessionActiveForCapabilities(session) &&
-        session.languageIds.includes(baseContext.languageId)
+        sessionMatchesLspDocument(session, baseContext.languageId, baseContext.filePath)
     )
   if (sessions.length === 0) {
     return 'shadow-sibling'

@@ -4,6 +4,7 @@ import {
   type LspRefreshPushEvent,
   type LspRuntimeClient
 } from '../../../../runtime/lsp/lsp-runtime-client'
+import { sessionMatchesLspDocument } from '../../../../runtime/lsp/lsp-session-state-store'
 import {
   defaultResolveOpenModelUri,
   type LspAdapterRuntimeDeps
@@ -147,9 +148,10 @@ export class MonacoLspCapabilityRegistry {
     }
     const sessions = this.client.getSessionsForScope({
       route: context.route,
+      filePath: context.filePath,
       languageId: context.languageId
     })
-    const profile = buildLanguageCapabilityProfile(sessions, context.languageId)
+    const profile = buildLanguageCapabilityProfile(sessions, context.languageId, context.filePath)
     if (!profile.diagnosticPull.enabled) {
       return
     }
@@ -164,21 +166,34 @@ export class MonacoLspCapabilityRegistry {
       return
     }
     const sessions = this.client.getSessionsForScope()
-    const activeLspLanguages = new Set<string>()
+    const allEntries = this.modelContexts.getAllEntries()
+    const activeLspLanguages = new Map<string, Set<string>>()
+    const ensureLanguage = (lang: string): Set<string> => {
+      const paths = activeLspLanguages.get(lang) ?? new Set<string>()
+      activeLspLanguages.set(lang, paths)
+      return paths
+    }
     for (const session of sessions) {
       if (!isSessionActiveForCapabilities(session)) {
         continue
       }
       for (const languageId of session.languageIds) {
-        activeLspLanguages.add(languageId)
+        if (languageId.trim() !== '*') {
+          ensureLanguage(languageId)
+        }
+      }
+      for (const entry of allEntries) {
+        if (sessionMatchesLspDocument(session, entry.context.languageId, entry.context.filePath)) {
+          ensureLanguage(entry.context.languageId).add(entry.context.filePath)
+        }
       }
     }
 
     const desiredKeys = new Set<string>()
     const deps = this.createAdapterDeps()
 
-    for (const lspLanguageId of activeLspLanguages) {
-      const profile = buildLanguageCapabilityProfile(sessions, lspLanguageId)
+    for (const [lspLanguageId, filePaths] of activeLspLanguages) {
+      const profile = buildLanguageCapabilityProfile(sessions, lspLanguageId, filePaths)
       const targetLanguages = this.modelContexts.getMonacoLanguageIdsForLspLanguage(lspLanguageId)
       for (const monacoLanguageId of targetLanguages) {
         syncLanguageCapabilityProviders({
@@ -194,7 +209,7 @@ export class MonacoLspCapabilityRegistry {
         })
       }
       if (!profile.semanticTokens.full && !profile.semanticTokens.range) {
-        for (const entry of this.modelContexts.getAllEntries()) {
+        for (const entry of allEntries) {
           if (entry.context.languageId === lspLanguageId) {
             setLspSemanticTokensActiveForModel(entry.modelUri, false)
           }

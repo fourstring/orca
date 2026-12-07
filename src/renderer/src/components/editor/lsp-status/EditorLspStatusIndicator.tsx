@@ -13,8 +13,12 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
+import { keepFocusPressProps } from '@/lib/overlay-interaction/focus-keeping-press'
+import { recomputeOn } from '@/lib/recompute-on'
 import { getLspRuntimeClient, type LspRuntimeClient } from '@/runtime/lsp/lsp-runtime-client'
+import { isLspPathInsideOrEqual } from '@/runtime/lsp/lsp-session-state-store'
 import { useAppStore } from '@/store/index'
+import type { AppState } from '@/store/types'
 import type { LspSessionStatusSnapshot } from '../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import { STATUS_BAR_CONTEXT_MENU_EXEMPT_PROPS } from '../../status-bar/composition/status-bar-context-menu-policy'
 import { EditorLspStatusPopoverContent } from './EditorLspStatusPopoverContent'
@@ -22,8 +26,10 @@ import {
   buildLspTargetFromPrimitives,
   buildRestartSessionScope,
   filterLspSessionsForTarget,
-  selectActiveLspEditorTarget
+  selectActiveLspEditorTarget,
+  type ActiveLspEditorTarget
 } from './lsp-active-editor-target'
+import { isFloatingWorkspaceEditorFocused } from './lsp-editor-surface-eligibility'
 import { getAggregateLspSummary, type LspEffectiveLifecycleState } from './lsp-status-presentation'
 
 const EMPTY_SESSIONS: readonly LspSessionStatusSnapshot[] = []
@@ -84,35 +90,92 @@ function StatusTriggerIcon({
 export type LspStatusClient = Pick<
   LspRuntimeClient,
   'getSessionsForScope' | 'subscribeSessions' | 'restartSession'
->
+> &
+  Partial<Pick<LspRuntimeClient, 'getTrackedOpenDocuments'>>
 
 export function EditorLspStatusIndicator({
-  client
+  client,
+  floatingTerminalOpen = false
 }: {
   client?: LspStatusClient
+  floatingTerminalOpen?: boolean
 } = {}): React.JSX.Element | null {
-  const t = useTranslate()
   const runtimeClient = client ?? getLspRuntimeClient()
-  const targetPrimitives = useAppStore(useShallow(selectActiveLspEditorTarget))
-  const target = useMemo(
-    () => (targetPrimitives ? buildLspTargetFromPrimitives(targetPrimitives) : null),
-    [targetPrimitives]
+  const [pinnedFloatingFocus, setPinnedFloatingFocus] = useState(false)
+  const forceFloatingFocus = floatingTerminalOpen && pinnedFloatingFocus
+  const selectTarget = useCallback(
+    (state: AppState) =>
+      selectActiveLspEditorTarget(state, floatingTerminalOpen, forceFloatingFocus),
+    [floatingTerminalOpen, forceFloatingFocus]
   )
-
-  const getSessionsSnapshot = useCallback(
-    () => (target ? runtimeClient.getSessionsForScope(target.scope) : EMPTY_SESSIONS),
-    [runtimeClient, target]
-  )
+  const targetPrimitives = useAppStore(useShallow(selectTarget))
+  const resolveCurrentTarget = useCallback(() => {
+    if (!targetPrimitives) {
+      return null
+    }
+    let openDocLanguageId: string | undefined
+    if (targetPrimitives.needsOpenDocLanguageLookup && runtimeClient.getTrackedOpenDocuments) {
+      const prelim = buildLspTargetFromPrimitives(targetPrimitives)
+      const tracked = runtimeClient
+        .getTrackedOpenDocuments(prelim.route)
+        .find(
+          (doc) =>
+            !doc.isShadowDocument &&
+            isLspPathInsideOrEqual(doc.filePath, prelim.filePath) &&
+            isLspPathInsideOrEqual(prelim.filePath, doc.filePath)
+        )
+      openDocLanguageId = tracked?.languageId
+    }
+    return buildLspTargetFromPrimitives(targetPrimitives, openDocLanguageId)
+  }, [runtimeClient, targetPrimitives])
+  const getSessionsSnapshot = useCallback(() => {
+    const currentTarget = resolveCurrentTarget()
+    return currentTarget ? runtimeClient.getSessionsForScope(currentTarget.scope) : EMPTY_SESSIONS
+  }, [resolveCurrentTarget, runtimeClient])
   const rawSessions = useSyncExternalStore(
     runtimeClient.subscribeSessions,
     getSessionsSnapshot,
     getEmptySessions
+  )
+  const target = useMemo(
+    () => recomputeOn([rawSessions], resolveCurrentTarget),
+    [resolveCurrentTarget, rawSessions]
   )
   const sessions = useMemo(
     () => filterLspSessionsForTarget(rawSessions, target),
     [rawSessions, target]
   )
 
+  if (!target || sessions.length === 0) {
+    return null
+  }
+
+  return (
+    <VisibleLspStatusPopover
+      key={target.worktreeId}
+      target={target}
+      sessions={sessions}
+      runtimeClient={runtimeClient}
+      floatingTerminalOpen={floatingTerminalOpen}
+      onPinnedFloatingFocusChange={setPinnedFloatingFocus}
+    />
+  )
+}
+
+function VisibleLspStatusPopover({
+  target,
+  sessions,
+  runtimeClient,
+  floatingTerminalOpen,
+  onPinnedFloatingFocusChange
+}: {
+  target: ActiveLspEditorTarget
+  sessions: readonly LspSessionStatusSnapshot[]
+  runtimeClient: LspStatusClient
+  floatingTerminalOpen: boolean
+  onPinnedFloatingFocusChange: (pinned: boolean) => void
+}): React.JSX.Element {
+  const t = useTranslate()
   const [popoverOpen, setPopoverOpen] = useState(false)
   const [restartingKeys, setRestartingKeys] = useState<ReadonlySet<string>>(() => new Set())
   const [visiblePendingKeys, setVisiblePendingKeys] = useState<ReadonlySet<string>>(() => new Set())
@@ -129,8 +192,9 @@ export function EditorLspStatusIndicator({
         window.clearTimeout(timer)
       }
       timers.clear()
+      onPinnedFloatingFocusChange(false)
     }
-  }, [])
+  }, [onPinnedFloatingFocusChange])
 
   const beginPendingKey = useCallback((key: string) => {
     setRestartingKeys((prev) => {
@@ -190,7 +254,7 @@ export function EditorLspStatusIndicator({
 
   const handleRestartSession = useCallback(
     async (session: LspSessionStatusSnapshot) => {
-      if (!target || restartingKeys.has(session.sessionKey)) {
+      if (restartingKeys.has(session.sessionKey)) {
         return
       }
       setRestartError(null)
@@ -213,7 +277,7 @@ export function EditorLspStatusIndicator({
   )
 
   const handleRestartAll = useCallback(async () => {
-    if (!target || sessions.length === 0 || restartingKeys.has(BULK_PENDING_KEY)) {
+    if (sessions.length === 0 || restartingKeys.has(BULK_PENDING_KEY)) {
       return
     }
     setRestartError(null)
@@ -251,16 +315,20 @@ export function EditorLspStatusIndicator({
     target
   ])
 
-  const handleOpenChange = useCallback((nextOpen: boolean) => {
-    setPopoverOpen(nextOpen)
-    if (!nextOpen) {
-      setRestartError(null)
-    }
-  }, [])
-
-  if (!target || sessions.length === 0) {
-    return null
-  }
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      setPopoverOpen(nextOpen)
+      onPinnedFloatingFocusChange(
+        nextOpen &&
+          floatingTerminalOpen &&
+          isFloatingWorkspaceEditorFocused(useAppStore.getState(), floatingTerminalOpen)
+      )
+      if (!nextOpen) {
+        setRestartError(null)
+      }
+    },
+    [floatingTerminalOpen, onPinnedFloatingFocusChange]
+  )
 
   const summary = getAggregateLspSummary(sessions, t)
   const isBulkRestartDisabled =
@@ -279,6 +347,7 @@ export function EditorLspStatusIndicator({
               type="button"
               data-lsp-status-trigger=""
               data-lsp-state={summary.overallState}
+              {...keepFocusPressProps}
               {...STATUS_BAR_CONTEXT_MENU_EXEMPT_PROPS}
               className={cn(
                 'inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
@@ -322,6 +391,7 @@ export function EditorLspStatusIndicator({
         side="top"
         align="end"
         sideOffset={8}
+        data-keeps-focus=""
         {...STATUS_BAR_CONTEXT_MENU_EXEMPT_PROPS}
         className="w-[23rem] max-w-[calc(100vw-2rem)]"
         onOpenAutoFocus={(event) => event.preventDefault()}

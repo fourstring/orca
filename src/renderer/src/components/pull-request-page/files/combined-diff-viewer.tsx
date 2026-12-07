@@ -61,17 +61,26 @@ export function PRFilesCombinedDiffViewer({
 }: PRFilesCombinedDiffViewerProps): React.JSX.Element {
   const t = useTranslate()
   const isDark = useDocumentDarkTheme()
+  const openSectionTitle = t(
+    'auto.components.PullRequestPage.openFileOnGitHub',
+    'Open file on GitHub'
+  )
+  const addLineCommentLabel = t('auto.components.GitHubItemDialog.bf43425540', 'Comment')
+  const addLineCommentPlaceholder = t(
+    'auto.components.GitHubItemDialog.86d84a17ca',
+    'Add a review comment'
+  )
   const diffEntrySignature = useMemo(
     () =>
       JSON.stringify(
-        files.map((file) => ({
-          path: file.path,
-          oldPath: file.oldPath ?? null,
-          status: file.status,
-          additions: file.additions,
-          deletions: file.deletions,
-          isBinary: file.isBinary
-        }))
+        files.map((f) => [
+          f.path,
+          f.oldPath ?? null,
+          f.status,
+          f.additions,
+          f.deletions,
+          f.isBinary
+        ])
       ),
     [files]
   )
@@ -96,24 +105,23 @@ export function PRFilesCombinedDiffViewer({
   const sourceScope = sourceContext?.hostId ?? LOCAL_EXECUTION_HOST_ID
   const entrySignature = useMemo(
     () =>
-      JSON.stringify({
+      JSON.stringify([
         repoId,
         prNumber,
-        prRepo: prRepo ? githubRepoIdentityKey(prRepo) : null,
+        prRepo ? githubRepoIdentityKey(prRepo) : null,
         sourceScope,
-        headSha: headSha ?? null,
-        baseSha: baseSha ?? null,
-        files: diffEntrySignature
-      }),
+        headSha ?? null,
+        baseSha ?? null,
+        diffEntrySignature
+      ]),
     [baseSha, diffEntrySignature, headSha, prNumber, prRepo, repoId, sourceScope]
   )
-  const viewStateKey = useMemo(
-    () =>
-      [repoId || repoPath, prNumber, prRepo ? githubRepoIdentityKey(prRepo) : '', sourceScope].join(
-        '\0'
-      ),
-    [prNumber, prRepo, repoId, repoPath, sourceScope]
-  )
+  const viewStateKey = [
+    repoId || repoPath,
+    prNumber,
+    prRepo ? githubRepoIdentityKey(prRepo) : '',
+    sourceScope
+  ].join('\0')
   const [sections, setSections] = useState<DiffSection[]>([])
   const [sideBySide, setSideBySide] = useState(false)
   const [fileTreeCollapsed, setFileTreeCollapsed] = useState(false)
@@ -376,15 +384,13 @@ export function PRFilesCombinedDiffViewer({
                     isDark={isDark}
                     sectionHeight={sectionHeights[virtualItem.index]}
                     worktreeId={`github-pr:${repoId}:${prNumber}`}
+                    workspaceRootPath={repoPath}
                     inlineComments={inlineReviewComments}
                     loadSection={loadSection}
                     retrySection={retrySection}
                     toggleSection={toggleSection}
                     openSection={openFileOnGitHub}
-                    openSectionTitle={t(
-                      'auto.components.PullRequestPage.openFileOnGitHub',
-                      'Open file on GitHub'
-                    )}
+                    openSectionTitle={openSectionTitle}
                     renderHeaderTrailingContent={renderViewedCheckbox}
                     imageUploadAddress={() =>
                       githubCommentImageUploadAddress({
@@ -396,14 +402,8 @@ export function PRFilesCombinedDiffViewer({
                       })
                     }
                     onAddLineComment={handleAddLineComment}
-                    addLineCommentLabel={t(
-                      'auto.components.GitHubItemDialog.bf43425540',
-                      'Comment'
-                    )}
-                    addLineCommentPlaceholder={t(
-                      'auto.components.GitHubItemDialog.86d84a17ca',
-                      'Add a review comment'
-                    )}
+                    addLineCommentLabel={addLineCommentLabel}
+                    addLineCommentPlaceholder={addLineCommentPlaceholder}
                     getCommentableLineNumbers={getCommentableLineNumbers}
                     setSectionHeights={setSectionHeights}
                     setSections={setSections}

@@ -1,4 +1,8 @@
 import type * as Monaco from 'monaco-editor'
+import {
+  sessionMatchesLspFileExtension,
+  sessionMatchesLspLanguageId
+} from '@/runtime/lsp/lsp-session-state-store'
 import type { LspSessionStatusSnapshot } from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import { isPlainRecord } from './lsp-monaco-protocol-codec'
 
@@ -44,18 +48,24 @@ export function isSessionActiveForCapabilities(session: LspSessionStatusSnapshot
   return session.state !== 'stopped' && session.state !== 'error'
 }
 
-function matchesDocumentSelector(selector: unknown, languageId: string): boolean {
+function matchesDocumentSelector(
+  selector: unknown,
+  allowedLanguageIds: readonly string[]
+): boolean {
   if (!Array.isArray(selector) || selector.length === 0) {
     return true
   }
   return selector.some((entry) => {
     if (typeof entry === 'string') {
-      return entry === languageId
+      return entry.trim() === '*' || sessionMatchesLspLanguageId(allowedLanguageIds, entry)
     }
     if (!isPlainRecord(entry)) {
       return false
     }
-    return typeof entry.language === 'string' ? entry.language === languageId : true
+    return typeof entry.language === 'string'
+      ? entry.language.trim() === '*' ||
+          sessionMatchesLspLanguageId(allowedLanguageIds, entry.language)
+      : true
   })
 }
 
@@ -63,7 +73,7 @@ function collectCapabilitySpecs(
   session: LspSessionStatusSnapshot,
   staticKey: string,
   dynamicMethods: readonly string[],
-  languageId: string
+  allowedLanguageIds: readonly string[]
 ): unknown[] {
   const specs: unknown[] = []
   const staticCap = session.capabilities?.[staticKey]
@@ -81,7 +91,10 @@ function collectCapabilitySpecs(
       if (item === false || item === null || item === undefined) {
         continue
       }
-      if (isPlainRecord(item) && !matchesDocumentSelector(item.documentSelector, languageId)) {
+      if (
+        isPlainRecord(item) &&
+        !matchesDocumentSelector(item.documentSelector, allowedLanguageIds)
+      ) {
         continue
       }
       specs.push(item)
@@ -118,8 +131,15 @@ function extractSemanticLegend(
 
 export function buildLanguageCapabilityProfile(
   sessions: readonly LspSessionStatusSnapshot[],
-  languageId: string
+  languageId: string,
+  filePathOrPaths?: string | Iterable<string>
 ): LspLanguageCapabilityProfile {
+  const filePaths: readonly string[] =
+    typeof filePathOrPaths === 'string'
+      ? [filePathOrPaths]
+      : filePathOrPaths
+        ? [...filePathOrPaths]
+        : []
   const completionTriggers = new Set<string>()
   const sigTriggers = new Set<string>()
   const sigRetriggers = new Set<string>()
@@ -153,82 +173,63 @@ export function buildLanguageCapabilityProfile(
   let diagnosticIdentifier: string | undefined
 
   for (const session of sessions) {
-    if (!isSessionActiveForCapabilities(session) || !session.languageIds.includes(languageId)) {
+    if (!isSessionActiveForCapabilities(session)) {
       continue
     }
+    const matchedByLang = sessionMatchesLspLanguageId(session.languageIds, languageId)
+    const matchedByExt = filePaths.some((fp) =>
+      sessionMatchesLspFileExtension(session.fileExtensions, fp)
+    )
+    if (!matchedByLang && !matchedByExt) {
+      continue
+    }
+    const selectorLanguages = matchedByExt ? [languageId, ...session.languageIds] : [languageId]
+    const specsOf = (staticKey: string, dynamicMethods: readonly string[]) =>
+      collectCapabilitySpecs(session, staticKey, dynamicMethods, selectorLanguages)
+
     for (const [flagKey, staticKey, dynamicMethod] of SIMPLE_CAPABILITIES) {
-      if (collectCapabilitySpecs(session, staticKey, [dynamicMethod], languageId).length > 0) {
+      if (specsOf(staticKey, [dynamicMethod]).length > 0) {
         flags[flagKey] = true
       }
     }
-    for (const spec of collectCapabilitySpecs(
-      session,
-      'completionProvider',
-      ['textDocument/completion'],
-      languageId
-    )) {
+    for (const spec of specsOf('completionProvider', ['textDocument/completion'])) {
       completionEnabled = true
       if (isPlainRecord(spec)) {
         addStrings(completionTriggers, spec.triggerCharacters)
         completionResolve ||= spec.resolveProvider === true
       }
     }
-    for (const spec of collectCapabilitySpecs(
-      session,
-      'signatureHelpProvider',
-      ['textDocument/signatureHelp'],
-      languageId
-    )) {
+    for (const spec of specsOf('signatureHelpProvider', ['textDocument/signatureHelp'])) {
       sigEnabled = true
       if (isPlainRecord(spec)) {
         addStrings(sigTriggers, spec.triggerCharacters)
         addStrings(sigRetriggers, spec.retriggerCharacters)
       }
     }
-    for (const spec of collectCapabilitySpecs(
-      session,
-      'codeActionProvider',
-      ['textDocument/codeAction'],
-      languageId
-    )) {
+    for (const spec of specsOf('codeActionProvider', ['textDocument/codeAction'])) {
       codeActionEnabled = true
       if (isPlainRecord(spec)) {
         addStrings(codeActionKinds, spec.codeActionKinds)
         codeActionResolve ||= spec.resolveProvider === true
       }
     }
-    for (const spec of collectCapabilitySpecs(
-      session,
-      'renameProvider',
-      ['textDocument/rename'],
-      languageId
-    )) {
+    for (const spec of specsOf('renameProvider', ['textDocument/rename'])) {
       renameEnabled = true
       if (isPlainRecord(spec) && spec.prepareProvider === true) {
         renamePrepare = true
       }
     }
-    for (const spec of collectCapabilitySpecs(
-      session,
-      'inlayHintProvider',
-      ['textDocument/inlayHint'],
-      languageId
-    )) {
+    for (const spec of specsOf('inlayHintProvider', ['textDocument/inlayHint'])) {
       inlayEnabled = true
       if (isPlainRecord(spec) && spec.resolveProvider === true) {
         inlayResolve = true
       }
     }
-    for (const spec of collectCapabilitySpecs(
-      session,
-      'semanticTokensProvider',
-      [
-        'textDocument/semanticTokens',
-        'textDocument/semanticTokens/full',
-        'textDocument/semanticTokens/range'
-      ],
-      languageId
-    )) {
+    for (const spec of specsOf('semanticTokensProvider', [
+      'textDocument/semanticTokens',
+      'textDocument/semanticTokens/full',
+      'textDocument/semanticTokens/range'
+    ])) {
       if (!isPlainRecord(spec)) {
         continue
       }
@@ -243,12 +244,7 @@ export function buildLanguageCapabilityProfile(
         semanticRange = true
       }
     }
-    for (const spec of collectCapabilitySpecs(
-      session,
-      'diagnosticProvider',
-      ['textDocument/diagnostic'],
-      languageId
-    )) {
+    for (const spec of specsOf('diagnosticProvider', ['textDocument/diagnostic'])) {
       diagnosticPullEnabled = true
       if (isPlainRecord(spec) && typeof spec.identifier === 'string') {
         diagnosticIdentifier ??= spec.identifier

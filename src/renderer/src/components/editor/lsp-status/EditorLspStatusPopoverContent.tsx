@@ -7,6 +7,7 @@ import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Progress } from '@/components/ui/progress'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
+import { keepFocusPressProps } from '@/lib/overlay-interaction/focus-keeping-press'
 import type { LspSessionStatusSnapshot } from '../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import {
   formatLifecycleLabel,
@@ -164,6 +165,7 @@ export function EditorLspStatusPopoverContent({
                     size="xs"
                     disabled={isRowDisabled}
                     data-lsp-restart-session={session.sessionKey}
+                    {...keepFocusPressProps}
                     className="w-24 shrink-0 justify-center"
                     onClick={() => onRestartSession(session)}
                     aria-label={t('editor.lspStatus.restartServerAria', 'Restart {{server}}', {
@@ -263,6 +265,7 @@ export function EditorLspStatusPopoverContent({
           size="xs"
           disabled={isBulkRestartDisabled}
           data-lsp-restart-all=""
+          {...keepFocusPressProps}
           className="w-full justify-center"
           onClick={onRestartAll}
         >

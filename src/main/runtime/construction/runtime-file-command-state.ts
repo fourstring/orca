@@ -42,7 +42,7 @@ export abstract class OrcaRuntimeWithFileCommands extends OrcaRuntimeWithPreserv
     executionHostId: ExecutionHostId
   }>
   protected abstract floatingWorkspaceToResolvedWorktree(path: string): ResolvedWorktree
-  protected abstract resolveKnownWorkspaceFileTarget(
+  abstract resolveKnownWorkspaceFileTarget(
     absolutePath: string,
     executionHostId: ExecutionHostId
   ): Promise<{

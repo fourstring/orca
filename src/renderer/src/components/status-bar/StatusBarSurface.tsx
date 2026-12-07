@@ -112,7 +112,7 @@ export function StatusBarSurface({
             </>
           ) : null}
           {showGitBlame ? <GitBlameStatusSegment /> : null}
-          <EditorLspStatusIndicator />
+          <EditorLspStatusIndicator floatingTerminalOpen={floatingTerminalOpen} />
           <React.Suspense fallback={null}>
             {petEnabled ? <PetStatusSegment /> : null}
             {showResourceUsage ? <ResourceUsageStatusSegment /> : null}

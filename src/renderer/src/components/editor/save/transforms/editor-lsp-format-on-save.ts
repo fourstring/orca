@@ -1,4 +1,5 @@
 import { editorModelRegistry } from '@/lib/editor/monaco/editor-model-registry'
+import { normalizeEffectiveLspLanguageId } from '@/lib/editor/lsp/document-sync/lsp-resource-route-resolution'
 import { buildLanguageCapabilityProfile } from '@/lib/editor/lsp/monaco-bridge/lsp-capability-matcher'
 import {
   filePathToLspUri,
@@ -34,13 +35,12 @@ function resolveLspFormatRoute(context: RuntimeFileOperationArgs): HostRoute | n
   return LOCAL_LSP_HOST_ROUTE
 }
 
-function resolveFormattingLanguageId(file: OpenFile): string | null {
+function resolveFormattingLanguageId(file: OpenFile, text: string): string | null {
   const explicit = file.language?.trim()
+  const pathToDetect = file.relativePath || file.filePath
   const detected =
-    explicit && explicit !== 'plaintext'
-      ? explicit
-      : detectLanguage(file.relativePath || file.filePath)
-  return detected && detected !== 'plaintext' ? detected : null
+    explicit && explicit !== 'plaintext' ? explicit : detectLanguage(pathToDetect, text)
+  return normalizeEffectiveLspLanguageId(pathToDetect, detected)
 }
 
 function resolveFormattingOptions(
@@ -91,7 +91,7 @@ export async function formatEditorTextWithLspFallback(params: {
 }): Promise<string> {
   const { store, file, recordId, context, worktreeId, text, assertCurrent } = params
   const route = resolveLspFormatRoute(context)
-  const languageId = resolveFormattingLanguageId(file)
+  const languageId = resolveFormattingLanguageId(file, text)
   if (!route || !languageId) {
     return text
   }
@@ -102,7 +102,7 @@ export async function formatEditorTextWithLspFallback(params: {
     filePath: file.filePath,
     languageId
   })
-  const profile = buildLanguageCapabilityProfile(sessions, languageId)
+  const profile = buildLanguageCapabilityProfile(sessions, languageId, file.filePath)
   if (!profile.documentFormatting) {
     return text
   }

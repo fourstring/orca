@@ -8,6 +8,13 @@ import { createCompatibleRuntimeStatusResponseIfNeeded } from '../rpc/testing/ru
 import { replaceRuntimeEnvironmentRevisions } from '../rpc/environment-revisions/runtime-environment-revision'
 import type { HostRoute } from '../rpc/targets/runtime-client-target'
 import {
+  buildLspTargetFromPrimitives,
+  buildRestartSessionScope,
+  filterLspSessionsForTarget,
+  selectActiveLspEditorTarget
+} from '../../components/editor/lsp-status/lsp-active-editor-target'
+import { buildLanguageCapabilityProfile } from '../../lib/editor/lsp/monaco-bridge/lsp-capability-matcher'
+import {
   advanceRuntimeEnvironmentConnectionGeneration,
   clearRuntimeEnvironmentConnectionGenerations
 } from '../../store/slices/runtime-status/runtime-status-connection-generation'
@@ -48,21 +55,21 @@ function createTokenSource() {
   }
 }
 
-const okEnvelope = <T>(result: T): unknown => ({
+const okEnvelope = <T>(result: T) => ({
   id: 'rpc-1',
-  ok: true,
+  ok: true as const,
   result,
   _meta: { runtimeId: 'rt-1' }
 })
 
-const makeSession = (sessionKey = 'runtime:env-1|/repo|vtsls'): LspSessionStatusSnapshot => ({
+const makeSession = (sessionKey = 'local|/repo|vtsls'): LspSessionStatusSnapshot => ({
   sessionKey,
   serverId: 'vtsls',
   displayName: 'TypeScript',
   languageIds: ['typescript'],
   state: 'ready',
   projectRoot: '/repo',
-  executionHostId: 'runtime:env-1',
+  executionHostId: 'local',
   trustedWorkspace: true
 })
 
@@ -75,7 +82,7 @@ const makeDocScope = (filePath: string, documentUri = `file://${filePath}`) => (
 
 const makeDiagEvent = (diagnostics: LspDiagnostic[]) => ({
   type: 'diagnostics' as const,
-  sessionKey: 'runtime:env-1|/repo|vtsls',
+  sessionKey: 'local|/repo|vtsls',
   serverId: 'vtsls',
   filePath: '/repo/a.ts',
   documentUri: 'file:///repo/a.ts',
@@ -292,5 +299,139 @@ describe('LspRuntimeClient', () => {
     ])
     streamCallbacks[1].onResponse(okEnvelope(makeDiagEvent([])))
     expect(diagnosticsUris).toEqual(['file:///repo/a.ts'])
+  })
+
+  it('matches remote orcad local-coordinate sessions without leaking them into local host scope', async () => {
+    const localSession = makeSession('local|/local-repo|vtsls')
+    const remoteSession = makeSession('local|/repo|vtsls')
+    const { streamCallbacks } = stubRuntimeBridge()
+    activeClient = createLspRuntimeClient()
+    await activeClient.ensureEventStream(REMOTE_ROUTE)
+    streamCallbacks[0].onResponse(okEnvelope({ type: 'sessionStatus', session: remoteSession }))
+    vi.mocked(window.api.runtime.call).mockResolvedValueOnce(
+      okEnvelope({ sessions: [localSession] })
+    )
+    await activeClient.statusList(LOCAL_LSP_HOST_ROUTE)
+
+    const primitives = selectActiveLspEditorTarget(
+      {
+        activeTabType: 'editor',
+        activeFileId: 'wt-remote::a.ts',
+        openFiles: [
+          {
+            id: 'wt-remote::a.ts',
+            filePath: '/repo/a.ts',
+            relativePath: 'a.ts',
+            worktreeId: 'repo-1::/repo',
+            runtimeEnvironmentId: 'env-1',
+            language: 'typescript',
+            isDirty: false,
+            mode: 'edit'
+          }
+        ]
+      },
+      true
+    )
+    const target = primitives ? buildLspTargetFromPrimitives(primitives) : null
+    expect(target?.route).toEqual(REMOTE_ROUTE)
+    expect(
+      filterLspSessionsForTarget(activeClient.getSessionsForScope(target?.scope), target)
+    ).toEqual([remoteSession])
+    expect(activeClient.getSessionsForScope({ executionHostId: 'runtime:env-1' })).toEqual([
+      remoteSession
+    ])
+    expect(activeClient.getSessionsForScope({ executionHostId: 'local' })).toEqual([localSession])
+    expect(
+      activeClient.getSessionsForScope({ route: REMOTE_ROUTE, languageId: 'TypeScript' })
+    ).toEqual([remoteSession])
+    const taploSession = {
+      ...makeSession('local|/repo|taplo'),
+      serverId: 'taplo',
+      languageIds: ['toml'],
+      fileExtensions: ['.toml']
+    }
+    streamCallbacks[0].onResponse(okEnvelope({ type: 'sessionStatus', session: taploSession }))
+    expect(
+      activeClient.getSessionsForScope({
+        route: REMOTE_ROUTE,
+        filePath: '/repo/Cargo.toml',
+        languageId: 'ini'
+      })
+    ).toEqual([taploSession])
+
+    const extPrimitives = selectActiveLspEditorTarget({
+      activeTabType: 'editor',
+      activeFileId: 'ext::lib.d.ts',
+      openFiles: [
+        {
+          id: 'ext::lib.d.ts',
+          filePath: '/usr/lib/node_modules/typescript/lib/lib.d.ts',
+          relativePath: '/usr/lib/node_modules/typescript/lib/lib.d.ts',
+          worktreeId: 'repo-1::/repo',
+          runtimeEnvironmentId: 'env-1',
+          language: 'typescript',
+          isDirty: false,
+          mode: 'edit',
+          readOnly: true,
+          lspExternalDefinitionToken: 'allow-1'
+        }
+      ]
+    })
+    const extTarget = extPrimitives ? buildLspTargetFromPrimitives(extPrimitives) : null
+    expect(
+      filterLspSessionsForTarget(activeClient.getSessionsForScope(extTarget?.scope), extTarget)
+    ).toEqual([remoteSession])
+
+    const extTomlPrimitives = selectActiveLspEditorTarget({
+      activeTabType: 'editor',
+      activeFileId: 'ext::Cargo.toml',
+      openFiles: [
+        {
+          id: 'ext::Cargo.toml',
+          filePath: '/home/dev/.cargo/registry/src/pkg/Cargo.toml',
+          relativePath: '/home/dev/.cargo/registry/src/pkg/Cargo.toml',
+          worktreeId: 'repo-1::/repo',
+          runtimeEnvironmentId: 'env-1',
+          language: 'ini',
+          isDirty: false,
+          mode: 'edit',
+          readOnly: true,
+          lspExternalDefinitionToken: 'allow-2'
+        }
+      ]
+    })
+    const extTomlTarget = extTomlPrimitives ? buildLspTargetFromPrimitives(extTomlPrimitives) : null
+    expect(
+      filterLspSessionsForTarget(
+        activeClient.getSessionsForScope(extTomlTarget?.scope),
+        extTomlTarget
+      )
+    ).toEqual([taploSession])
+
+    const multiExtProfile = buildLanguageCapabilityProfile(
+      [
+        { ...taploSession, capabilities: { hoverProvider: true } },
+        {
+          ...makeSession('local|/repo|nginx-ls'),
+          serverId: 'nginx-ls',
+          languageIds: ['nginx'],
+          fileExtensions: ['.conf'],
+          capabilities: { definitionProvider: true }
+        }
+      ],
+      'ini',
+      new Set(['/repo/Cargo.toml', '/repo/nginx.conf'])
+    )
+    expect(multiExtProfile.hover).toBe(true)
+    expect(multiExtProfile.definition).toBe(true)
+    expect(buildRestartSessionScope('repo-1::/repo', '/repo')).toEqual({
+      worktree: 'id:repo-1::/repo'
+    })
+    expect(buildRestartSessionScope('__orca_floating_terminal__', '/home/dev')).toEqual({
+      worktree: 'id:__orca_floating_terminal__'
+    })
+    expect(buildRestartSessionScope('github-pr:repo-1:42', '/repo/packages/web')).toEqual({
+      folderPath: '/repo/packages/web'
+    })
   })
 })

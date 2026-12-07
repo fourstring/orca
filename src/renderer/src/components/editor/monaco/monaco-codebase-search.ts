@@ -92,9 +92,10 @@ export function hasActiveLspReferenceProvider(
   }
   const sessions = registry.client.getSessionsForScope({
     route: context.route,
+    filePath: context.filePath,
     languageId: context.languageId
   })
-  return buildLanguageCapabilityProfile(sessions, context.languageId).references
+  return buildLanguageCapabilityProfile(sessions, context.languageId, context.filePath).references
 }
 
 async function hasNonEmptyLspReferencesAtPosition(

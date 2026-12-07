@@ -234,6 +234,9 @@ export function buildLspSessionStatusSnapshot(params: {
     serverId: params.descriptor.id,
     displayName: params.descriptor.displayName,
     languageIds: [...params.descriptor.languageIds],
+    ...(params.descriptor.fileExtensions && params.descriptor.fileExtensions.length > 0
+      ? { fileExtensions: [...params.descriptor.fileExtensions] }
+      : {}),
     state: params.state,
     projectRoot: params.projectRoot,
     executionHostId: params.executionHostId,

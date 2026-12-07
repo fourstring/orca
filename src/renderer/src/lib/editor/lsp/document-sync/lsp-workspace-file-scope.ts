@@ -1,24 +1,19 @@
 import { useMemo } from 'react'
 import { useAppStore } from '@/store/index'
 import { selectWorktreesByRepo } from '@/store/workspaces/catalog/workspace-record-fields'
-import {
-  getRepoExecutionHostId,
-  LOCAL_EXECUTION_HOST_ID,
-  parseExecutionHostId,
-  toRuntimeExecutionHostId,
-  type ExecutionHostId
-} from '../../../../../../shared/execution-host/execution-host'
-import { isWindowsAbsolutePathLike } from '../../../../../../shared/file-access/cross-platform-path'
 import { filePathToLspUri } from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
 import { parseWorkspaceKey } from '../../../../../../shared/workspace/identity/workspace-scope'
-import { resolveEditorModelOwner } from '@/components/editor/model-lifetime/identity/editor-model-owner'
 import { joinPath } from '@/lib/path'
 import { resolveWorkspaceDirectory } from '@/lib/workspace/paths/workspace-directory'
-import { LOCAL_LSP_HOST_ROUTE } from '@/runtime/lsp/lsp-runtime-client'
-import type { HostRoute } from '@/runtime/rpc/targets/runtime-client-target'
 import { toRuntimeWorktreeSelector } from '@/runtime/rpc/targets/runtime-worktree-selector'
 import type { WorkspaceResource } from '@/lib/workspace/ownership/workspace-copy-owner'
 import type { LspModelContext } from '../monaco-bridge/lsp-model-context-store'
+import {
+  isAbsoluteLspHostPath,
+  normalizeEffectiveLspLanguageId,
+  resolveGitHubPrLspRoute,
+  resolveLspHostRouteForResource
+} from './lsp-resource-route-resolution'
 
 export type LspResourceOwnerHint = {
   worktreeId?: string
@@ -103,14 +98,6 @@ export type LspWorkspaceFileScopeInput = {
   resourceOwner?: LspResourceOwnerHint | null
 }
 
-function isAbsoluteHostPath(pathValue: string): boolean {
-  return (
-    pathValue.startsWith('/') ||
-    isWindowsAbsolutePathLike(pathValue) ||
-    /^(file|vscode-remote):/i.test(pathValue)
-  )
-}
-
 function resolveGitHubPrWorkspaceScope(
   state: ReturnType<typeof useAppStore.getState>,
   prWorktreeKey: string,
@@ -121,39 +108,22 @@ function resolveGitHubPrWorkspaceScope(
   if (!workspaceRootPath) {
     return null
   }
-  const suffix = prWorktreeKey.slice('github-pr:'.length)
-  const colonIdx = suffix.lastIndexOf(':')
-  const prRepoId = colonIdx > 0 ? suffix.slice(0, colonIdx) : ''
-  const byId = (state.repos ?? []).filter((repo) =>
-    prRepoId ? repo.id === prRepoId : repo.path === workspaceRootPath
-  )
-  const matchedRepos =
-    byId.length > 1 ? byId.filter((repo) => repo.path === workspaceRootPath) : byId
-  if (matchedRepos.length !== 1) {
+  const prRoute = resolveGitHubPrLspRoute(state, prWorktreeKey, workspaceRootPath)
+  if (!prRoute) {
     return null
   }
-  const repo = matchedRepos[0]
-  const parsedHost = parseExecutionHostId(getRepoExecutionHostId(repo))
-  if (parsedHost?.kind === 'ssh') {
-    return null
-  }
-  const route: HostRoute =
-    parsedHost?.kind === 'runtime'
-      ? {
-          target: { kind: 'environment', environmentId: parsedHost.environmentId },
-          at: LOCAL_EXECUTION_HOST_ID
-        }
-      : LOCAL_LSP_HOST_ROUTE
   const resolvedPath = resolveAbsolute(workspaceRootPath)
   if (!resolvedPath) {
     return null
   }
-  const repoWorktrees = selectWorktreesByRepo(state)[repo.id] ?? []
+  const repoWorktrees = selectWorktreesByRepo(state)?.[prRoute.repoId] ?? []
   const matchedWorktree =
     repoWorktrees.find((wt) => wt.path === workspaceRootPath) ??
-    (workspaceRootPath === repo.path ? repoWorktrees.find((wt) => wt.isMainWorktree) : undefined)
+    (workspaceRootPath === prRoute.repoPath
+      ? repoWorktrees.find((wt) => wt.isMainWorktree)
+      : undefined)
   return {
-    route,
+    route: prRoute.resolved.route,
     ...(matchedWorktree
       ? { worktree: toRuntimeWorktreeSelector(matchedWorktree.id) }
       : { folderPath: workspaceRootPath }),
@@ -166,8 +136,11 @@ function resolveGitHubPrWorkspaceScope(
 export function resolveLspWorkspaceFileScope(
   params: LspWorkspaceFileScopeInput
 ): LspModelContext | null {
-  const { filePath, languageId, worktreeId, workspaceRootPath, fileId, requireEditMode } = params
-  if (!filePath || !languageId || languageId === 'plaintext') {
+  const { filePath, worktreeId, workspaceRootPath, fileId, requireEditMode } = params
+  const effectiveLanguageId = filePath
+    ? normalizeEffectiveLspLanguageId(filePath, params.languageId)
+    : null
+  if (!filePath || !effectiveLanguageId) {
     return null
   }
   const state = useAppStore.getState()
@@ -177,7 +150,7 @@ export function resolveLspWorkspaceFileScope(
   }
 
   const resolveAbsolute = (rootFallback: string | null | undefined): string | null => {
-    if (isAbsoluteHostPath(filePath)) {
+    if (isAbsoluteLspHostPath(filePath)) {
       return filePath
     }
     return rootFallback ? joinPath(rootFallback, filePath) : null
@@ -190,43 +163,37 @@ export function resolveLspWorkspaceFileScope(
       effectiveWorktreeId,
       workspaceRootPath,
       resolveAbsolute,
-      languageId
+      effectiveLanguageId
     )
   }
 
-  let owner: { environmentId: string | null; hostId: string | null } | null = null
-  if (openFile) {
-    owner = resolveEditorModelOwner(openFile, state)
-  } else if (params.resourceOwner?.capturedHostId !== undefined) {
-    owner = {
-      environmentId: params.resourceOwner.capturedEnvironmentId ?? null,
-      hostId: params.resourceOwner.capturedHostId ?? null
-    }
-  } else if (effectiveWorktreeId) {
-    owner = resolveEditorModelOwner(
-      {
-        worktreeId: effectiveWorktreeId,
-        runtimeEnvironmentId: params.resourceOwner?.runtimeEnvironmentId ?? undefined,
-        externalSshTargetId: params.resourceOwner?.externalSshTargetId ?? undefined
-      },
-      state
-    )
+  const explicitOwner =
+    !openFile && params.resourceOwner?.capturedHostId !== undefined
+      ? {
+          environmentId: params.resourceOwner.capturedEnvironmentId ?? null,
+          hostId: params.resourceOwner.capturedHostId ?? null
+        }
+      : null
+  const ownerInputFile =
+    openFile ??
+    (effectiveWorktreeId && !explicitOwner
+      ? {
+          worktreeId: effectiveWorktreeId,
+          runtimeEnvironmentId: params.resourceOwner?.runtimeEnvironmentId ?? undefined,
+          externalSshTargetId: params.resourceOwner?.externalSshTargetId ?? undefined
+        }
+      : undefined)
+  const resolvedRoute = resolveLspHostRouteForResource({
+    state,
+    worktreeId: effectiveWorktreeId,
+    workspaceRootPath,
+    openFile: ownerInputFile,
+    explicitOwner
+  })
+  if (!resolvedRoute) {
+    return null
   }
-
-  let route: HostRoute = LOCAL_LSP_HOST_ROUTE
-  let executionHostId: ExecutionHostId = LOCAL_EXECUTION_HOST_ID
-  if (owner) {
-    const parsedHost = parseExecutionHostId(owner.hostId)
-    if (!owner.environmentId && parsedHost?.kind === 'ssh') {
-      return null
-    }
-    if (owner.environmentId) {
-      const at = parsedHost?.kind === 'ssh' ? parsedHost.id : LOCAL_EXECUTION_HOST_ID
-      route = { target: { kind: 'environment', environmentId: owner.environmentId }, at }
-      executionHostId =
-        parsedHost?.kind === 'ssh' ? parsedHost.id : toRuntimeExecutionHostId(owner.environmentId)
-    }
-  }
+  const { route, clientHostId } = resolvedRoute
 
   if (!effectiveWorktreeId) {
     if (!workspaceRootPath) {
@@ -238,7 +205,7 @@ export function resolveLspWorkspaceFileScope(
           route,
           folderPath: workspaceRootPath,
           filePath: resolvedPath,
-          languageId,
+          languageId: effectiveLanguageId,
           documentUri: filePathToLspUri(resolvedPath)
         }
       : null
@@ -247,28 +214,28 @@ export function resolveLspWorkspaceFileScope(
   const workspaceScope = parseWorkspaceKey(effectiveWorktreeId)
   if (workspaceScope?.type === 'folder') {
     const folderPath =
-      resolveWorkspaceDirectory(state, effectiveWorktreeId, executionHostId) ?? workspaceRootPath
+      resolveWorkspaceDirectory(state, effectiveWorktreeId, clientHostId) ?? workspaceRootPath
     const resolvedPath = resolveAbsolute(folderPath)
     return folderPath && resolvedPath
       ? {
           route,
           folderPath,
           filePath: resolvedPath,
-          languageId,
+          languageId: effectiveLanguageId,
           documentUri: filePathToLspUri(resolvedPath)
         }
       : null
   }
 
   const worktreeDir =
-    workspaceRootPath ?? resolveWorkspaceDirectory(state, effectiveWorktreeId, executionHostId)
+    workspaceRootPath ?? resolveWorkspaceDirectory(state, effectiveWorktreeId, clientHostId)
   const resolvedPath = resolveAbsolute(worktreeDir)
   return resolvedPath
     ? {
         route,
         worktree: toRuntimeWorktreeSelector(effectiveWorktreeId),
         filePath: resolvedPath,
-        languageId,
+        languageId: effectiveLanguageId,
         documentUri: filePathToLspUri(resolvedPath)
       }
     : null

@@ -2,6 +2,7 @@ import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import type { AppState } from '@/store/types'
 import { hostRouteKey, LOCAL_LSP_HOST_ROUTE } from '@/runtime/lsp/lsp-runtime-client'
 import { LspSessionStateStore } from '@/runtime/lsp/lsp-session-state-store'
+import type { HostRoute } from '@/runtime/rpc/targets/runtime-client-target'
 import type {
   LspRestartSessionParams,
   LspSessionStatusSnapshot
@@ -21,17 +22,18 @@ function makeActiveEditorStore(file: OpenFile): Partial<AppState> {
 
 function makeSeededLspClient(
   sessions: readonly LspSessionStatusSnapshot[],
-  onRestart?: (params: LspRestartSessionParams) => Promise<LspSessionStatusSnapshot[]>
+  onRestart?: (params: LspRestartSessionParams) => Promise<LspSessionStatusSnapshot[]>,
+  route: HostRoute = LOCAL_LSP_HOST_ROUTE
 ): LspStatusClient {
   const store = new LspSessionStateStore()
-  const hostKey = hostRouteKey(LOCAL_LSP_HOST_ROUTE)
+  const hostKey = hostRouteKey(route)
   store.upsertSessions(hostKey, sessions)
   return {
     getSessionsForScope: (scope) => store.getSessionsForScope(scope),
     subscribeSessions: (listener) => store.subscribeSessions(listener),
-    restartSession: async (_route, params) => {
+    restartSession: async (restartRoute, params) => {
       const restartedSessions = onRestart ? await onRestart(params) : []
-      store.upsertSessions(hostKey, restartedSessions)
+      store.upsertSessions(hostRouteKey(restartRoute), restartedSessions)
       return { restartedSessions }
     }
   }
@@ -293,4 +295,70 @@ export const restrictedModePopoverOpen = defineFixture({
     await waitForSelector('[data-lsp-restart-all]')
   },
   render: () => <StatusBarPreviewShell client={restrictedClient} />
+})
+
+const REMOTE_ORCAD_ROUTE: HostRoute = {
+  target: { kind: 'environment', environmentId: 'remote-linux' },
+  at: LOCAL_EXECUTION_HOST_ID
+}
+
+const REMOTE_PYTHON_FILE: OpenFile = {
+  id: 'repo-remote::/home/dev/service::app/server.py::owner::remote-linux',
+  filePath: '/home/dev/service/app/server.py',
+  relativePath: 'app/server.py',
+  worktreeId: 'repo-remote::/home/dev/service',
+  runtimeEnvironmentId: 'remote-linux',
+  operationProvenance: {
+    ownershipProjection: 'explicit',
+    generation: {
+      route: {
+        executionHostId: 'runtime:remote-linux',
+        runtimeEnvironmentId: 'remote-linux'
+      },
+      authority: {
+        endpoint: { kind: 'environment', environmentId: 'remote-linux' },
+        at: LOCAL_EXECUTION_HOST_ID
+      },
+      runtimeConnectionGeneration: 0,
+      runtimePairingRevision: 1,
+      runtimeSshGeneration: null,
+      nestedSshGeneration: null,
+      directSshGeneration: null
+    }
+  },
+  language: 'python',
+  isDirty: false,
+  mode: 'edit'
+}
+
+let remoteHostClient: LspStatusClient
+export const remoteHostReadyPopoverOpen = defineFixture({
+  width: 420,
+  store: makeActiveEditorStore(REMOTE_PYTHON_FILE),
+  setup: () => {
+    remoteHostClient = makeSeededLspClient(
+      [
+        {
+          sessionKey: 'local|/home/dev/service|basedpyright',
+          serverId: 'basedpyright',
+          displayName: 'BasedPyright',
+          languageIds: ['python'],
+          state: 'ready',
+          projectRoot: '/home/dev/service',
+          executionHostId: LOCAL_EXECUTION_HOST_ID,
+          activeToolchainLabel: 'Python (.venv)',
+          activeToolchainPath: '/home/dev/service/.venv/bin/python',
+          trustedWorkspace: true
+        }
+      ],
+      undefined,
+      REMOTE_ORCAD_ROUTE
+    )
+  },
+  interact: async () => {
+    const trigger = await waitForSelector<HTMLButtonElement>('[data-lsp-status-trigger]')
+    trigger.click()
+    await waitForSelector('[data-lsp-restart-all]')
+  },
+  render: () => <StatusBarPreviewShell client={remoteHostClient} />
 })

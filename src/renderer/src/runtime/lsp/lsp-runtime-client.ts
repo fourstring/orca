@@ -91,6 +91,7 @@ export function createLspRuntimeClient(options: LspRuntimeClientOptions = {}): L
   const openDocuments = new LspOpenDocumentRegistry()
   const sessionStore = new LspSessionStateStore()
   const eventListeners = new Set<RegisteredEventListener>()
+  const reconnectedListeners = new Set<(route: HostRoute) => void>()
 
   const call = <TResult>(
     route: HostRoute,
@@ -132,6 +133,12 @@ export function createLspRuntimeClient(options: LspRuntimeClientOptions = {}): L
         options.onResyncError?.(route, entry.documentUri, error)
       }
     }
+    for (const listener of Array.from(reconnectedListeners)) {
+      if (!isHostIdentityFenceCurrent(fence)) {
+        return
+      }
+      listener(route)
+    }
   }
 
   const streamManager = new LspHostEventStreamManager({
@@ -166,23 +173,46 @@ export function createLspRuntimeClient(options: LspRuntimeClientOptions = {}): L
 
   return {
     async ensureSession(route, params, callOptions) {
-      const result = await call<LspEnsureSessionResult>(
-        route,
-        'lsp.ensureSession',
-        params,
-        callOptions
-      )
-      sessionStore.upsertSessions(hostRouteKey(route), result.sessions)
-      return result
+      try {
+        const result = await call<LspEnsureSessionResult>(
+          route,
+          'lsp.ensureSession',
+          params,
+          callOptions
+        )
+        sessionStore.upsertSessions(hostRouteKey(route), result.sessions)
+        return result
+      } catch (error) {
+        if (
+          !(error instanceof HostRouteUnverifiableError) &&
+          !callOptions?.signal?.aborted &&
+          !callOptions?.token?.isCancellationRequested
+        ) {
+          void call<LspStatusListResult>(route, 'lsp.statusList', {
+            ...(params.worktree ? { worktree: params.worktree } : {}),
+            ...(params.folderPath ? { folderPath: params.folderPath } : {}),
+            filePath: params.filePath
+          })
+            .then((snapshot) => {
+              sessionStore.upsertSessions(hostRouteKey(route), snapshot.sessions)
+            })
+            .catch(() => undefined)
+        }
+        throw error
+      }
     },
     async syncDocument(route, params, syncOptions) {
       const fence = captureHostIdentityFence(route)
       openDocuments.recordSync(route, params, syncOptions)
+      if (params.syncKind === 'open' || params.syncKind === 'close') {
+        sessionStore.notifyExternalScopeChanged()
+      }
       try {
         return await call<LspSyncDocumentResult>(route, 'lsp.syncDocument', params)
       } catch (error) {
         if (params.syncKind === 'open' && !isHostIdentityContinued(fence)) {
           openDocuments.untrack(route, params.documentUri)
+          sessionStore.notifyExternalScopeChanged()
         }
         throw error
       }
@@ -214,55 +244,40 @@ export function createLspRuntimeClient(options: LspRuntimeClientOptions = {}): L
         params,
         callOptions
       ),
-    trackOpenDocument: (route, entry) => openDocuments.trackOpen(route, entry),
+    trackOpenDocument: (route, entry) => {
+      openDocuments.trackOpen(route, entry)
+      sessionStore.notifyExternalScopeChanged()
+    },
     untrackOpenDocument: (route, documentUri) => {
       openDocuments.untrack(route, documentUri)
+      sessionStore.notifyExternalScopeChanged()
     },
     getTrackedOpenDocuments: (route) => openDocuments.getForHost(hostRouteKey(route)),
     ensureEventStream: (route) => streamManager.ensureStream(route),
     disconnectEventStream: (route) => streamManager.disconnectStream(route),
     subscribeEvents,
-    onDiagnostics: (listener, opts) =>
-      subscribeEvents((ev, route) => {
-        if (ev.type === 'diagnostics') {
-          listener(ev, route)
-        }
-      }, opts),
-    onSessionStatus: (listener, opts) =>
-      subscribeEvents((ev, route) => {
-        if (ev.type === 'sessionStatus') {
-          listener(ev, route)
-        }
-      }, opts),
-    onProgress: (listener, opts) =>
-      subscribeEvents((ev, route) => {
-        if (ev.type === 'progress') {
-          listener(ev, route)
-        }
-      }, opts),
-    onCapabilitiesChanged: (listener, opts) =>
-      subscribeEvents((ev, route) => {
-        if (ev.type === 'capabilitiesChanged') {
-          listener(ev, route)
-        }
-      }, opts),
-    onRefresh: (listener, opts) =>
-      subscribeEvents((ev, route) => {
-        if (ev.type === 'refresh') {
-          listener(ev, route)
-        }
-      }, opts),
-    onLogMessage: (listener, opts) =>
-      subscribeEvents((ev, route) => {
-        if (ev.type === 'logMessage') {
-          listener(ev, route)
-        }
-      }, opts),
+    onDiagnostics: (cb, opts) =>
+      subscribeEvents((e, r) => e.type === 'diagnostics' && cb(e, r), opts),
+    onSessionStatus: (cb, opts) =>
+      subscribeEvents((e, r) => e.type === 'sessionStatus' && cb(e, r), opts),
+    onProgress: (cb, opts) => subscribeEvents((e, r) => e.type === 'progress' && cb(e, r), opts),
+    onCapabilitiesChanged: (cb, opts) =>
+      subscribeEvents((e, r) => e.type === 'capabilitiesChanged' && cb(e, r), opts),
+    onRefresh: (cb, opts) => subscribeEvents((e, r) => e.type === 'refresh' && cb(e, r), opts),
+    onLogMessage: (cb, opts) =>
+      subscribeEvents((e, r) => e.type === 'logMessage' && cb(e, r), opts),
     getSessionsForScope: (scope) => sessionStore.getSessionsForScope(scope),
     subscribeSessions: (listener) => sessionStore.subscribeSessions(listener),
+    onHostReconnected: (listener) => {
+      reconnectedListeners.add(listener)
+      return () => {
+        reconnectedListeners.delete(listener)
+      }
+    },
     dispose: () => {
       streamManager.dispose()
       eventListeners.clear()
+      reconnectedListeners.clear()
       openDocuments.clear()
       sessionStore.clear()
     }

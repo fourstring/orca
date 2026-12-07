@@ -159,12 +159,19 @@ export function descriptorMatchesDocument(
   normalizedLanguageId: string,
   normalizedExtension: string
 ): boolean {
+  const explicitExtensionMatch =
+    Boolean(normalizedExtension) &&
+    Boolean(descriptor.fileExtensions && descriptor.fileExtensions.length > 0) &&
+    descriptor.fileExtensions!.some((ext) => {
+      const clean = ext.startsWith('.') ? ext.toLowerCase() : `.${ext.toLowerCase()}`
+      return clean === normalizedExtension
+    })
   const languageMatch = descriptor.languageIds.some((id) => {
     const lower = id.toLowerCase()
     return lower === normalizedLanguageId || lower === '*'
   })
   if (!languageMatch) {
-    return false
+    return explicitExtensionMatch
   }
   if (
     !descriptor.fileExtensions ||
@@ -178,10 +185,7 @@ export function descriptorMatchesDocument(
   ) {
     return true
   }
-  return descriptor.fileExtensions.some((ext) => {
-    const clean = ext.startsWith('.') ? ext.toLowerCase() : `.${ext.toLowerCase()}`
-    return clean === normalizedExtension
-  })
+  return explicitExtensionMatch
 }
 
 export function watchedGlobMatchesRelativePath(glob: string, relativePosixPath: string): boolean {

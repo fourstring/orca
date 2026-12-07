@@ -1,9 +1,4 @@
 import {
-  getRepoExecutionHostId,
-  LOCAL_EXECUTION_HOST_ID,
-  type ExecutionHostId
-} from '../../../../../shared/execution-host/execution-host'
-import {
   LspApplyWorkspaceEditParamsSchema,
   LspEnsureSessionParamsSchema,
   LspEventsSubscribeParamsSchema,
@@ -14,28 +9,17 @@ import {
   LspStatusListParamsSchema,
   LspSyncDocumentParamsSchema
 } from '../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
-import { requireLocalRuntimeFileRoute } from '../../../files/file-target'
-import { isPathInsideWorkspaceRoot } from '../../../lsp/descriptor-registry/lsp-project-root-resolver'
-import {
-  getRuntimeLspSupervisor,
-  peekRuntimeLspWorkspaceTrustPolicy
-} from '../../../lsp/runtime-lsp-supervisor-registry'
+import { getRuntimeLspSupervisor } from '../../../lsp/runtime-lsp-supervisor-registry'
 import { syncWorkspaceCustomLspForRoot } from '../../../lsp/descriptor-registry/runtime-custom-lsp-sync'
 import { LspDocumentSyncQueue } from '../../../lsp/session-pool/lsp-session-document-tracker'
 import { FORBIDDEN_CLIENT_LSP_METHODS } from '../../../lsp/session-pool/lsp-session-pool-types'
-import type { OrcaRuntimeService } from '../../../orca-runtime'
 import { defineMethod, defineStreamingMethod, InvalidArgumentError } from '../../core'
-import { readAllowedExternalDefinitionFile } from './lsp-external-definition-read'
 import { bindStructuredAgentSessionStream } from '../structured-sessions/subscriptions/structured-agent-session-status-stream'
+import { readAllowedExternalDefinitionFile } from './lsp-external-definition-read'
+import { resolveLspWorkspaceScope } from './lsp-workspace-scope-resolution'
 
 let lspEventsSubscriptionSeq = 0
 const rpcDocumentSyncQueue = new LspDocumentSyncQueue()
-
-type ResolvedLspWorkspaceScope = {
-  executionHostId: ExecutionHostId
-  workspaceRoot?: string
-  repoId?: string
-}
 
 function assertAllowedRpcLspMethod(method: string): void {
   if (FORBIDDEN_CLIENT_LSP_METHODS.has(method.trim())) {
@@ -43,70 +27,6 @@ function assertAllowedRpcLspMethod(method: string): void {
       `LSP method "${method}" cannot be called directly; use lifecycle RPCs or lsp.syncDocument`
     )
   }
-}
-
-function recordResolvedWorktreeTrust(
-  runtime: OrcaRuntimeService,
-  target: { executionHostId: ExecutionHostId; worktree: { repoId?: string; path: string } }
-): void {
-  if (!target.worktree.repoId) {
-    return
-  }
-  // Ensure the supervisor and trust policy exist before recording so the first RPC never drops worktree ownership.
-  getRuntimeLspSupervisor(runtime)
-  peekRuntimeLspWorkspaceTrustPolicy(runtime)?.recordKnownWorktree({
-    executionHostId: target.executionHostId,
-    repoId: target.worktree.repoId,
-    path: target.worktree.path
-  })
-}
-
-async function resolveLspWorkspaceScope(
-  runtime: OrcaRuntimeService,
-  scope: { worktree?: string; folderPath?: string },
-  options: { requireWorkspace: boolean }
-): Promise<ResolvedLspWorkspaceScope> {
-  if (scope.worktree) {
-    const target = await runtime.resolveRuntimeFileTarget(scope.worktree)
-    requireLocalRuntimeFileRoute(target)
-    recordResolvedWorktreeTrust(runtime, target)
-    return {
-      executionHostId: target.executionHostId,
-      workspaceRoot: target.worktree.path,
-      repoId: target.worktree.repoId
-    }
-  }
-
-  if (scope.folderPath) {
-    const folders = runtime.requireStore().getFolderWorkspaces?.() ?? []
-    const matchedFolder = folders.find((folder) =>
-      isPathInsideWorkspaceRoot(scope.folderPath!, folder.folderPath)
-    )
-    if (matchedFolder) {
-      const executionHostId = getRepoExecutionHostId(matchedFolder)
-      requireLocalRuntimeFileRoute({ executionHostId })
-      return {
-        executionHostId,
-        workspaceRoot: matchedFolder.folderPath
-      }
-    }
-    const target = await runtime.resolveRuntimeFileTarget(scope.folderPath)
-    requireLocalRuntimeFileRoute(target)
-    recordResolvedWorktreeTrust(runtime, target)
-    return {
-      executionHostId: target.executionHostId,
-      workspaceRoot: target.worktree.path,
-      repoId: target.worktree.repoId
-    }
-  }
-
-  if (options.requireWorkspace) {
-    throw new InvalidArgumentError(
-      'LSP workspace operation requires either worktree or folderPath scope'
-    )
-  }
-
-  return { executionHostId: LOCAL_EXECUTION_HOST_ID }
 }
 
 export const LSP_METHODS = [

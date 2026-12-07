@@ -2,8 +2,24 @@ import type {
   LspServerPushEvent,
   LspSessionStatusSnapshot
 } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
-import type { HostRoute } from '../rpc/targets/runtime-client-target'
 import { hostRouteKey } from './lsp-open-document-registry'
+import {
+  buildLspScopeCacheKey,
+  isLspPathInsideOrEqual,
+  matchesLspSessionScope,
+  sessionMatchesLspDocument,
+  sessionMatchesLspFileExtension,
+  sessionMatchesLspLanguageId,
+  type LspSessionScopeFilter
+} from './lsp-session-scope-matcher'
+
+export {
+  isLspPathInsideOrEqual,
+  sessionMatchesLspDocument,
+  sessionMatchesLspFileExtension,
+  sessionMatchesLspLanguageId,
+  type LspSessionScopeFilter
+}
 
 export type LspDiagnosticsPushEvent = Extract<LspServerPushEvent, { type: 'diagnostics' }>
 export type LspSessionStatusPushEvent = Extract<LspServerPushEvent, { type: 'sessionStatus' }>
@@ -14,86 +30,6 @@ export type LspCapabilitiesChangedPushEvent = Extract<
 >
 export type LspRefreshPushEvent = Extract<LspServerPushEvent, { type: 'refresh' }>
 export type LspLogMessagePushEvent = Extract<LspServerPushEvent, { type: 'logMessage' }>
-
-export type LspSessionScopeFilter = {
-  route?: HostRoute
-  executionHostId?: string
-  projectRoot?: string
-  filePath?: string
-  languageId?: string
-  serverId?: string
-}
-
-const WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:(?:[/\\]|$)/
-const WSL_UNC_PREFIX = /^(?:\\\\|\/\/)(?:wsl\.localhost|wsl\$)[/\\]([^/\\]+)(.*)$/i
-
-function normalizeComparablePath(targetPath: string): string {
-  const wsl = WSL_UNC_PREFIX.exec(targetPath)
-  if (wsl) {
-    const distro = wsl[1].toLowerCase()
-    const rawTail = (wsl[2] || '/').replace(/\\/g, '/').replace(/\/+$/, '')
-    const tail = /^\/mnt\/[a-zA-Z](?:\/|$)/.test(rawTail) ? rawTail.toLowerCase() : rawTail
-    return `//wsl/${distro}${tail === '/' ? '' : tail}`
-  }
-  const slashed = targetPath.replace(/\\/g, '/')
-  if (WINDOWS_DRIVE_PREFIX.test(slashed) || slashed.startsWith('//')) {
-    const trimmed = slashed.length > 3 ? slashed.replace(/\/+$/, '') : slashed
-    return trimmed.toLowerCase()
-  }
-  return slashed.length > 1 ? slashed.replace(/\/+$/, '') : slashed
-}
-
-function isFileInsideRoot(filePath: string, projectRoot: string): boolean {
-  const fileKey = normalizeComparablePath(filePath)
-  const rootKey = normalizeComparablePath(projectRoot)
-  if (fileKey === rootKey) {
-    return true
-  }
-  const prefix = rootKey.endsWith('/') ? rootKey : `${rootKey}/`
-  return fileKey.startsWith(prefix)
-}
-
-function buildScopeCacheKey(scope?: LspSessionScopeFilter): string {
-  if (!scope) {
-    return '*'
-  }
-  return JSON.stringify([
-    scope.route ? hostRouteKey(scope.route) : '',
-    scope.executionHostId ?? '',
-    scope.projectRoot ? normalizeComparablePath(scope.projectRoot) : '',
-    scope.filePath ? normalizeComparablePath(scope.filePath) : '',
-    scope.languageId ?? '',
-    scope.serverId ?? ''
-  ])
-}
-
-function matchesScope(
-  session: LspSessionStatusSnapshot,
-  scope: LspSessionScopeFilter | undefined
-): boolean {
-  if (!scope) {
-    return true
-  }
-  if (scope.executionHostId && session.executionHostId !== scope.executionHostId) {
-    return false
-  }
-  if (scope.serverId && session.serverId !== scope.serverId) {
-    return false
-  }
-  if (scope.languageId && !session.languageIds.includes(scope.languageId)) {
-    return false
-  }
-  if (
-    scope.projectRoot &&
-    normalizeComparablePath(session.projectRoot) !== normalizeComparablePath(scope.projectRoot)
-  ) {
-    return false
-  }
-  if (scope.filePath && !isFileInsideRoot(scope.filePath, session.projectRoot)) {
-    return false
-  }
-  return true
-}
 
 export class LspSessionStateStore {
   private readonly sessionsByHost = new Map<string, Map<string, LspSessionStatusSnapshot>>()
@@ -169,26 +105,33 @@ export class LspSessionStateStore {
     }
   }
 
+  notifyExternalScopeChanged(): void {
+    for (const listener of Array.from(this.listeners)) {
+      listener()
+    }
+  }
+
   getSessionsForScope(scope?: LspSessionScopeFilter): readonly LspSessionStatusSnapshot[] {
-    const cacheKey = buildScopeCacheKey(scope)
+    const cacheKey = buildLspScopeCacheKey(scope)
     const cached = this.scopeSnapshotCache.get(cacheKey)
     if (cached) {
       return cached
     }
     const matched: LspSessionStatusSnapshot[] = []
     if (scope?.route) {
-      const hostMap = this.sessionsByHost.get(hostRouteKey(scope.route))
+      const targetHostKey = hostRouteKey(scope.route)
+      const hostMap = this.sessionsByHost.get(targetHostKey)
       if (hostMap) {
         for (const session of hostMap.values()) {
-          if (matchesScope(session, scope)) {
+          if (matchesLspSessionScope(targetHostKey, session, scope)) {
             matched.push(session)
           }
         }
       }
     } else {
-      for (const hostMap of this.sessionsByHost.values()) {
+      for (const [entryHostKey, hostMap] of this.sessionsByHost.entries()) {
         for (const session of hostMap.values()) {
-          if (matchesScope(session, scope)) {
+          if (matchesLspSessionScope(entryHostKey, session, scope)) {
             matched.push(session)
           }
         }

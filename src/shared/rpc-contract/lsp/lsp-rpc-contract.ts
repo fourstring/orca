@@ -107,6 +107,7 @@ export type LspSessionStatusSnapshot = {
   serverId: string
   displayName: string
   languageIds: string[]
+  fileExtensions?: string[]
   state: LspSessionLifecycleState
   projectRoot: string
   executionHostId: string
