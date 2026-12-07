@@ -1,4 +1,8 @@
-import { compareAppVersions, isValidAppVersion } from '../app-lifecycle/identity/app-version'
+import {
+  compareAppVersions,
+  isPrereleaseAppVersion,
+  isValidAppVersion
+} from '../app-lifecycle/identity/app-version'
 
 export type ReleaseChannel = 'stable' | 'rc' | 'hourly' | 'adhoc'
 
@@ -155,7 +159,7 @@ export function getVersionChannel(version: string): ReleaseChannel | null {
   }
   // Why the dev channels are tested first: they are prereleases too, so this
   // catch-all would otherwise file every one of them under rc.
-  return normalized.includes('-') ? 'rc' : 'stable'
+  return isPrereleaseAppVersion(normalized) ? 'rc' : 'stable'
 }
 
 /** Dev tags need their publishing repo or links 404. Missing versions use the releases list; latest can fail during GitHub API degradation. */

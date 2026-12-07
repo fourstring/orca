@@ -1,5 +1,5 @@
 import type { ReleaseBuild } from '../../../shared/updater/release-channel'
-import { compareVersions } from './updater-fallback'
+import { compareVersions, isOfferableUpdate } from './updater-fallback'
 import { listMainRepoReleaseBuildsUntil } from './updater-release-builds'
 import { updateDelayDaysToMs } from '../../../shared/updater/update-delay'
 import type { DelayedUpdate } from '../../../shared/updater/update-status-types'
@@ -51,7 +51,7 @@ export function applyReleaseDelay(
   const cutoff = now - minReleaseAgeMs
   const isOldEnough = (entry: DatedReleaseTag): boolean => isReleaseOldEnough(entry, cutoff)
   const held = candidates.find(
-    (entry) => compareVersions(entry.version, currentVersion) > 0 && !isOldEnough(entry)
+    (entry) => isOfferableUpdate(entry.version, currentVersion) && !isOldEnough(entry)
   )
   return {
     eligible: candidates.filter(isOldEnough),

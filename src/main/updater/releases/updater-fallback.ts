@@ -1,24 +1,19 @@
-import { parse } from 'semver'
 import type { UpdateStatus } from '../../../shared/updater/update-status-types'
 import {
   compareAppVersions,
+  compareCompositeAppVersions,
+  getIncomparableVersionDetails,
+  isOfferableAppUpdate,
   isPrereleaseAppVersion,
   isValidAppVersion
 } from '../../../shared/app-lifecycle/identity/app-version'
 
-function parseComparableSemver(value: string) {
-  const parsed = parse(value.trim().replace(/^V/, 'v'))
-  // Keep numeric identifiers outside the safe integer range exact.
-  return parsed?.prerelease.some((id) => typeof id === 'string' && /^\d+$/.test(id)) ? null : parsed
-}
-
 export function compareVersions(left: string, right: string): number {
-  const leftSemver = parseComparableSemver(left)
-  const rightSemver = parseComparableSemver(right)
-  return leftSemver && rightSemver
-    ? leftSemver.compare(rightSemver)
-    : compareAppVersions(left, right)
+  return compareAppVersions(left, right)
 }
+export const compareCompositeVersions = compareCompositeAppVersions
+export const getIncomparableVersionWarning = getIncomparableVersionDetails
+export const isOfferableUpdate = isOfferableAppUpdate
 export const isPrereleaseVersion = isPrereleaseAppVersion
 export const isValidVersion = isValidAppVersion
 
@@ -55,6 +50,9 @@ export function statusesEqual(left: UpdateStatus, right: UpdateStatus): boolean 
         left.version === right.version &&
         left.activeNudgeId === right.activeNudgeId &&
         left.releaseUrl === right.releaseUrl &&
+        left.externallyManaged === right.externallyManaged &&
+        left.incomparableVersion?.currentVersion === right.incomparableVersion?.currentVersion &&
+        left.incomparableVersion?.targetVersion === right.incomparableVersion?.targetVersion &&
         // Changelog objects are recreated per check; dedupe by presence rather than reference.
         Boolean(left.changelog) === Boolean(right.changelog)
       )

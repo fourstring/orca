@@ -1560,6 +1560,8 @@
       "status": {
         "browserBlockGuidance": "结束浏览器进程（PID {{pids}}）后重试。其服务器会继续运行。",
         "browserBlockGuidanceMany": "结束浏览器进程（PID {{pids}}）后重试。这些服务器会继续运行。",
+        "incomparableAvailable": "{{version}} 需确认",
+        "incomparableNarrow": "{{version}} 确认",
         "blocked": "已阻止",
         "heldNarrow": "{{version}} {{date}}起",
         "notes": "说明",
@@ -26236,7 +26238,13 @@
       "deadline": "请在 {{deadline}} 前重启，Orca 会在重启前保存你的会话",
       "download": "打开下载页面"
     },
-    "remoteUpdateBusy": "此服务器已在更新中。请在更新完成后重新检查"
+    "remoteUpdateBusy": "此服务器已在更新中。请在更新完成后重新检查",
+    "incomparable": {
+      "upstreamNewerProjectLower": "上游基础版本较新（{{targetUpstream}} vs {{currentUpstream}}），但本项目功能版本较低（{{targetProject}} vs {{currentProject}}）。已跳过自动更新，请确认是否更新。",
+      "projectNewerUpstreamLower": "本项目功能版本较新（{{targetProject}} vs {{currentProject}}），但上游基础版本较低（{{targetUpstream}} vs {{currentUpstream}}）。已跳过自动更新，请确认是否更新。",
+      "updateAnyway": "仍要更新",
+      "title": "版本差异确认"
+    }
   },
   "onboarding": {
     "language": {

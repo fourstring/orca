@@ -1,4 +1,7 @@
-import { compareAppVersions, isValidAppVersion } from '../../app-lifecycle/identity/app-version'
+import {
+  compareCompositeAppVersions,
+  isValidAppVersion
+} from '../../app-lifecycle/identity/app-version'
 
 /** This app's version when the server runs a newer one; updating the server can't close that gap. */
 export function getRemoteServerNewerThanClientVersion(entry: {
@@ -10,7 +13,7 @@ export function getRemoteServerNewerThanClientVersion(entry: {
     clientVersion &&
     isValidAppVersion(currentVersion) &&
     isValidAppVersion(clientVersion) &&
-    compareAppVersions(currentVersion, clientVersion) > 0
+    compareCompositeAppVersions(currentVersion, clientVersion) === 'newer'
     ? clientVersion
     : null
 }

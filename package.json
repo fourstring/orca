@@ -1,6 +1,6 @@
 {
   "name": "orca",
-  "version": "1.4.214",
+  "version": "1.4.214-custom.0.1.0",
   "description": "Next-gen IDE for parallel agentic development",
   "homepage": "https://github.com/stablyai/orca",
   "author": "stablyai",
@@ -11,6 +11,7 @@
   "main": "./out/main/index.js",
   "scripts": {
     "check:dependencies": "pnpm run build:packages && node config/scripts/dependency-security/audit-tools/check-dependency-security.mjs",
+    "version:custom": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON config/scripts/release/versioning/custom-composite-version.mjs",
     "install:release": "pnpm install --frozen-lockfile --cpu=current,x64,arm64",
     "audit:perf": "oxlint --config config/oxlint-performance-audit.json --format json src",
     "eval:bot-automations": "node config/scripts/workspace-package-build/build-workspace-packages.mjs && vitest run --config config/vitest.bot-automation-eval.config.ts",

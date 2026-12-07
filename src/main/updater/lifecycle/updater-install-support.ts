@@ -16,7 +16,7 @@ import type {
   LinuxPackageInstallRecovery,
   UpdateStatus
 } from '../../../shared/updater/update-status-types'
-import { compareVersions } from '../releases/updater-fallback'
+import { isOfferableUpdate } from '../releases/updater-fallback'
 import {
   AUTO_UPDATE_RETRY_INTERVAL_MS,
   PRE_QUIT_CLEANUP_TIMEOUT_MS,
@@ -44,13 +44,21 @@ export abstract class UpdaterInstallSupport extends UpdaterCheckState {
     }
   }
 
+  protected pinReleaseFeedUrl(url: string, primaryTag?: string | null): void {
+    const autoUpdater = this.getAutoUpdater()
+    autoUpdater.allowDowngrade = Boolean(
+      primaryTag && isOfferableUpdate(primaryTag, app.getVersion())
+    )
+    autoUpdater.setFeedURL(getGenericUpdateFeedOptions(url))
+  }
+
   protected pinTeamApprovedReleaseFeed(
     url: string,
     policy: TeamUpdatePolicy | undefined,
     tags: readonly string[]
   ): void {
     this.teamUpdateApproval = { policy, tags }
-    this.getAutoUpdater().setFeedURL(getGenericUpdateFeedOptions(url))
+    this.pinReleaseFeedUrl(url, tags[0])
   }
 
   protected allowsCurrentTeamUpdate(version: string): boolean {
@@ -100,7 +108,7 @@ export abstract class UpdaterInstallSupport extends UpdaterCheckState {
       // Local and pinned builds may intentionally downgrade.
       (this.activeUpdateSource !== 'release' ||
         this.isPinnedBuildActive ||
-        compareVersions(this.availableVersion, app.getVersion()) > 0)
+        isOfferableUpdate(this.availableVersion, app.getVersion()))
     )
   }
 
@@ -224,10 +232,8 @@ export abstract class UpdaterInstallSupport extends UpdaterCheckState {
   }
 
   protected clearMacDeferredStagingTimer(): void {
-    if (this.macDeferredStagingTimer) {
-      clearTimeout(this.macDeferredStagingTimer)
-      this.macDeferredStagingTimer = null
-    }
+    clearTimeout(this.macDeferredStagingTimer ?? undefined)
+    this.macDeferredStagingTimer = null
   }
 
   /** macOS quitting re-stages a Squirrel-rejected update; elsewhere restart is not known to help. */

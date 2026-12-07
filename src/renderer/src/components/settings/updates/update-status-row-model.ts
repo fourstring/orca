@@ -10,6 +10,7 @@ export type UpdateStatusLine =
   | { kind: 'held-ready'; version: string }
   | { kind: 'unsupported-system' }
   | { kind: 'available'; version: string }
+  | { kind: 'incomparable-available'; version: string }
   | { kind: 'downloading'; version: string; percent: number }
   | { kind: 'ready'; version: string }
   | { kind: 'installing'; version: string }
@@ -21,6 +22,7 @@ export type UpdateStatusActionKind =
   | 'check'
   | 'skip-delay'
   | 'download'
+  | 'download-anyway'
   | 'progress'
   | 'restart'
   | 'retry-install'
@@ -36,6 +38,7 @@ export type UpdateStatusDetails =
   | 'install-block'
   | 'unsupported-system'
   | 'externally-managed'
+  | 'incomparable-version'
   | null
 
 export type UpdateStatusRowModel = {
@@ -73,6 +76,7 @@ function notesFor(status: UpdateStatus, version: string): string | null {
 const SECONDARY_CHECK_PRIMARIES = new Set<UpdateStatusActionKind>([
   'skip-delay',
   'download',
+  'download-anyway',
   'restart',
   'retry-install',
   'quit'
@@ -163,10 +167,22 @@ function getPrimaryModel(
     }
     case 'available':
       return {
-        line: { kind: 'available', version: status.version },
+        line: status.incomparableVersion
+          ? { kind: 'incomparable-available', version: status.version }
+          : { kind: 'available', version: status.version },
         // A package manager owns this install, so the only useful action is another check.
-        action: act(status.externallyManaged ? 'check' : 'download'),
-        details: status.externallyManaged ? 'externally-managed' : null,
+        action: act(
+          status.externallyManaged
+            ? 'check'
+            : status.incomparableVersion
+              ? 'download-anyway'
+              : 'download'
+        ),
+        details: status.externallyManaged
+          ? 'externally-managed'
+          : status.incomparableVersion
+            ? 'incomparable-version'
+            : null,
         notesVersion: notesFor(status, status.version)
       }
     case 'downloading':

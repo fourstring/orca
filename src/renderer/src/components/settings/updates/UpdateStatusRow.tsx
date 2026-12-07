@@ -67,6 +67,15 @@ function lineCopy(line: UpdateStatusLine, t: Translate, intlLocale: string): Lin
           version: line.version
         })
       }
+    case 'incomparable-available':
+      return {
+        full: t('settings.about.status.incomparableAvailable', '{{version}} needs review', {
+          version: line.version
+        }),
+        narrow: t('settings.about.status.incomparableNarrow', '{{version}} review', {
+          version: line.version
+        })
+      }
     case 'unsupported-system':
       return { full: t('settings.about.status.latestForMac', 'Latest for this Mac') }
     case 'downloading':
@@ -365,9 +374,17 @@ function UpdateStatusAction({
       )
     }
     case 'download':
+    case 'download-anyway':
       return (
-        <Button type="button" size="sm" onClick={onDownload}>
-          {t('settings.about.action.update', 'Update')}
+        <Button
+          type="button"
+          variant={kind === 'download-anyway' ? 'outline' : 'default'}
+          size="sm"
+          onClick={onDownload}
+        >
+          {kind === 'download-anyway'
+            ? t('updates.incomparable.updateAnyway', 'Update anyway')
+            : t('settings.about.action.update', 'Update')}
         </Button>
       )
     case 'restart':

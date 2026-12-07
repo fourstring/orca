@@ -174,6 +174,7 @@ export function UpdateCardStateContent({
       onUpdate={onUpdate}
       onClose={onDismiss}
       externallyManaged={status.externallyManaged}
+      incomparableVersion={status.incomparableVersion}
     />
   ) : (
     <UpdateAvailableSimpleContent
@@ -182,6 +183,7 @@ export function UpdateCardStateContent({
       onUpdate={onUpdate}
       onClose={onDismiss}
       externallyManaged={status.externallyManaged}
+      incomparableVersion={status.incomparableVersion}
     />
   )
 }

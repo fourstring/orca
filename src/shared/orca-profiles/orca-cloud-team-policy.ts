@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../schema/lazy-zod-schema'
 import { validRange } from 'semver'
 import { pluginMarketplaceGitSourceSchema } from '../plugins/catalog/plugin-marketplace'
 import { isQualifiedPluginKey } from '../plugins/manifest/plugin-manifest'
-import { compareAppVersions, isValidAppVersion } from '../app-lifecycle/identity/app-version'
+import { hasReachedAppVersion, isValidAppVersion } from '../app-lifecycle/identity/app-version'
 import type { OrcaCloudCapabilities } from './orca-cloud-capabilities'
 import type { OrcaProfileAuthStatus } from './orca-profiles'
 
@@ -86,9 +86,10 @@ export function teamDisablesUpdatesFor(
   }
   return !(
     policy.minimumVersion !== undefined &&
+    isValidAppVersion(policy.minimumVersion) &&
     currentVersion !== null &&
     isValidAppVersion(currentVersion) &&
-    compareAppVersions(currentVersion, policy.minimumVersion) < 0
+    !hasReachedAppVersion(currentVersion, policy.minimumVersion)
   )
 }
 

@@ -1,9 +1,14 @@
-import type { ChangelogData } from '../../../../../shared/updater/update-status-types'
+import { AlertTriangle } from 'lucide-react'
+import type {
+  ChangelogData,
+  IncomparableVersionWarning
+} from '../../../../../shared/updater/update-status-types'
 import { Button } from '../../ui/button'
 import { NoticeCloseButton } from '../../ui/notice-close-button'
 import { useAppStore } from '../../../store/index'
 import { useTranslate } from '@/i18n/use-translate'
 import { openAppHttpLink } from '@/lib/browser/navigation/app-http-link-open'
+import { describeIncomparableVersionWarning } from './incomparable-version-copy'
 
 function isAnimatedGif(url: string | undefined): boolean {
   return typeof url === 'string' && url.toLowerCase().endsWith('.gif')
@@ -22,6 +27,23 @@ function ExternallyManagedNote(): React.JSX.Element {
   )
 }
 
+function IncomparableVersionCallout({
+  warning
+}: {
+  warning: IncomparableVersionWarning
+}): React.JSX.Element {
+  const t = useTranslate()
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-2 rounded-md border border-status-warning-border bg-status-warning-background px-2.5 py-2 text-xs leading-relaxed text-status-warning-text"
+    >
+      <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+      <span>{describeIncomparableVersionWarning(warning, t)}</span>
+    </div>
+  )
+}
+
 export function UpdateAvailableRichContent({
   release,
   releasesBehind,
@@ -32,7 +54,8 @@ export function UpdateAvailableRichContent({
   onMediaLoad,
   onUpdate,
   onClose,
-  externallyManaged = false
+  externallyManaged = false,
+  incomparableVersion
 }: {
   release: NonNullable<ChangelogData['release']>
   releasesBehind: number | null
@@ -44,6 +67,7 @@ export function UpdateAvailableRichContent({
   onUpdate: () => void
   onClose: () => void
   externallyManaged?: boolean
+  incomparableVersion?: IncomparableVersionWarning
 }): React.JSX.Element {
   const t = useTranslate()
   const showMedia =
@@ -94,6 +118,7 @@ export function UpdateAvailableRichContent({
           </>
         )}
       </p>
+      {incomparableVersion ? <IncomparableVersionCallout warning={incomparableVersion} /> : null}
       <button
         type="button"
         className="text-xs text-muted-foreground underline hover:text-foreground self-start"
@@ -104,8 +129,15 @@ export function UpdateAvailableRichContent({
       {externallyManaged ? (
         <ExternallyManagedNote />
       ) : (
-        <Button variant="default" size="sm" onClick={onUpdate} className="w-full cursor-pointer">
-          {t('auto.components.UpdateCard.ec8fe71cfc', 'Update')}
+        <Button
+          variant={incomparableVersion ? 'outline' : 'default'}
+          size="sm"
+          onClick={onUpdate}
+          className="w-full cursor-pointer"
+        >
+          {incomparableVersion
+            ? t('updates.incomparable.updateAnyway', 'Update anyway')
+            : t('auto.components.UpdateCard.ec8fe71cfc', 'Update')}
         </Button>
       )}
     </div>
@@ -117,13 +149,15 @@ export function UpdateAvailableSimpleContent({
   releaseUrl,
   onUpdate,
   onClose,
-  externallyManaged = false
+  externallyManaged = false,
+  incomparableVersion
 }: {
   version: string
   releaseUrl?: string
   onUpdate: () => void
   onClose: () => void
   externallyManaged?: boolean
+  incomparableVersion?: IncomparableVersionWarning
 }): React.JSX.Element {
   const t = useTranslate()
   // The one-time tip carries the continuity note until seen; don't repeat it here.
@@ -135,16 +169,20 @@ export function UpdateAvailableSimpleContent({
         onClick={onClose}
       />
       <h3 className="text-sm font-semibold">
-        {t('auto.components.UpdateCard.9abc59f814', 'Update Available')}
+        {incomparableVersion
+          ? t('updates.incomparable.title', 'Review Version Difference')
+          : t('auto.components.UpdateCard.9abc59f814', 'Update Available')}
       </h3>
       <p className="text-sm text-muted-foreground">
         {t('auto.components.UpdateCard.05ad78a6d1', 'Orca v{{value0}} is ready.', {
           value0: version
         })}
       </p>
+      {incomparableVersion ? <IncomparableVersionCallout warning={incomparableVersion} /> : null}
       {externallyManaged ? (
         <ExternallyManagedNote />
       ) : (
+        !incomparableVersion &&
         reassuranceSeen && (
           <p className="text-xs leading-relaxed text-muted-foreground">
             {t(
@@ -165,12 +203,14 @@ export function UpdateAvailableSimpleContent({
       )}
       {!externallyManaged && (
         <Button
-          variant="default"
+          variant={incomparableVersion ? 'outline' : 'default'}
           size="sm"
           onClick={onUpdate}
           className="mt-0.5 w-full cursor-pointer"
         >
-          {t('auto.components.UpdateCard.ec8fe71cfc', 'Update')}
+          {incomparableVersion
+            ? t('updates.incomparable.updateAnyway', 'Update anyway')
+            : t('auto.components.UpdateCard.ec8fe71cfc', 'Update')}
         </Button>
       )}
     </div>

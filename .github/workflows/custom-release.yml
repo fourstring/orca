@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release SemVer without leading v (leave blank to use package.json version)'
+        description: 'Release version without leading v, e.g. 1.4.214-custom.0.1.0 (leave blank to use package.json version)'
         required: false
         default: ''
         type: string
@@ -57,13 +57,35 @@ jobs:
             raw="$(node -p "require('./package.json').version")"
           fi
           version="${raw#v}"
-          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          num='(0|[1-9][0-9]*)'
+          semver_core="${num}\.${num}\.${num}"
+          ident='[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*'
+          composite_stable_re="^${semver_core}-custom\.${semver_core}$"
+          composite_pre_re="^${semver_core}-custom\.${semver_core}-${ident}$"
+          plain_stable_re="^${semver_core}$"
+          plain_pre_re="^${semver_core}-${ident}$"
+
+          if [[ "$version" == *-custom.* ]]; then
+            if [[ "$version" =~ $composite_stable_re ]]; then
+              is_pre_version="false"
+            elif [[ "$version" =~ $composite_pre_re ]]; then
+              is_pre_version="true"
+            else
+              echo "::error::Invalid composite version (expected <upstream>-custom.<projectSemver>): $version"
+              exit 1
+            fi
+          elif [[ "$version" =~ $plain_stable_re ]]; then
+            is_pre_version="false"
+          elif [[ "$version" =~ $plain_pre_re ]]; then
+            is_pre_version="true"
+          else
             echo "::error::Invalid SemVer version: $version"
             exit 1
           fi
+
           tag="v${version}"
           prerelease="false"
-          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$version" == *-* ]]; then
+          if [ "$INPUT_PRERELEASE" = "true" ] || [ "$is_pre_version" = "true" ]; then
             prerelease="true"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"

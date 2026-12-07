@@ -12,7 +12,7 @@ import type { RuntimeStatus } from '../../../shared/remote-runtime/session-graph
 import { getActiveTeamCapabilities } from '../../orca-profiles/cloud-auth/active-team-capabilities'
 import type { UpdateCheckVariant } from '../lifecycle/updater-types'
 import { getEmergencyUpdateFloor } from './updater-emergency-policy'
-import { compareVersions, isValidVersion } from './updater-fallback'
+import { isOfferableUpdate, isValidVersion } from './updater-fallback'
 import { fetchLatestStableReleaseTag } from './updater-latest-stable-release'
 import { fetchNewerReleaseTagsWithReadiness } from './updater-prerelease-feed'
 import { toDelayedUpdate } from './updater-release-delay'
@@ -281,7 +281,7 @@ export async function resolveRemoteServerReleaseTarget(
     skipDaemonProtocolHold: true,
     signal: deps.signal
   })
-  if (stableTag && compareVersions(normalizeTagToVersion(stableTag), currentVersion) > 0) {
+  if (stableTag && isOfferableUpdate(normalizeTagToVersion(stableTag), currentVersion)) {
     if (result.releaseDelay && !result.releaseDelay.isTagOldEnough(stableTag)) {
       return { kind: 'not-available', delayedUpdate }
     }

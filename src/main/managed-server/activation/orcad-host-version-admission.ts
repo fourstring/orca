@@ -1,5 +1,5 @@
 /** Reject activation over state a newer host build may already have migrated. */
-import { compareAppVersions } from '../../../shared/app-lifecycle/identity/app-version'
+import { compareCompositeAppVersions } from '../../../shared/app-lifecycle/identity/app-version'
 import type { OrcadActivationRecord } from './orcad-activation-record'
 
 export type OrcadHostVersionRefusal = 'host-newer'
@@ -17,5 +17,6 @@ export function refuseOrcadHostDowngrade(
   if (!record.activeAppVersion) {
     return null
   }
-  return compareAppVersions(record.activeAppVersion, appVersion) > 0 ? 'host-newer' : null
+  const relation = compareCompositeAppVersions(record.activeAppVersion, appVersion)
+  return relation === 'newer' || relation === 'incomparable' ? 'host-newer' : null
 }

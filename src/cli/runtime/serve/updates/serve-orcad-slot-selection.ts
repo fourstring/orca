@@ -2,7 +2,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
-  compareAppVersions,
+  compareCompositeAppVersions,
   isValidAppVersion
 } from '../../../../shared/app-lifecycle/identity/app-version'
 import { ORCAD_SERVER_ENTRY_FILENAME } from '../../../../shared/remote-runtime/orcad-distribution/orcad-artifacts'
@@ -258,7 +258,7 @@ export async function selectSupervisedOrcadBoot(
     activeApp &&
     isValidAppVersion(activeApp) &&
     isValidAppVersion(base.appVersion) &&
-    compareAppVersions(activeApp, base.appVersion) < 0
+    compareCompositeAppVersions(base.appVersion, activeApp) === 'newer'
   ) {
     options.log?.(
       `[serve] Base tarball ${base.appVersion} is newer than active slot ${activeApp}; booting the base tarball.`

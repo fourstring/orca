@@ -4,7 +4,7 @@ import {
   registerMacUpdaterEvents,
   resetMacInstallState
 } from './mac-install/updater-mac-install'
-import { compareVersions } from './releases/updater-fallback'
+import { getIncomparableVersionWarning, isOfferableUpdate } from './releases/updater-fallback'
 import { updateInfoDaemonProtocolError } from './releases/updater-daemon-protocol-hold'
 import { fetchChangelog } from './releases/updater-changelog'
 import { getUnsupportedSystemUpdate } from './releases/updater-system-requirement'
@@ -118,7 +118,7 @@ export function registerAutoUpdaterHandlers({
     if (
       !isLocalBuildCheck() &&
       !isPinnedBuildCheck() &&
-      (compareVersions(info.version, app.getVersion()) <= 0 || daemonProtocolError)
+      (!isOfferableUpdate(info.version, app.getVersion()) || daemonProtocolError)
     ) {
       clearAvailableUpdateContext()
       if (missingManifestFallback || publishingWindowLastGoodCheck) {
@@ -173,13 +173,18 @@ export function registerAutoUpdaterHandlers({
           }
         }
 
+        const incomparableVersion =
+          isLocalBuildCheck() || isPinnedBuildCheck()
+            ? undefined
+            : getIncomparableVersionWarning(info.version, app.getVersion())
         publishUpdateOffer(
           getRetainedLinuxPackageManualInstallStatus() ?? {
             state: 'available',
             version: info.version,
             changelog,
             // Tell clients this host cannot self-update before offering a download.
-            ...(isExternallyManagedLinuxInstall() ? { externallyManaged: true } : {})
+            ...(isExternallyManagedLinuxInstall() ? { externallyManaged: true } : {}),
+            ...(incomparableVersion ? { incomparableVersion } : {})
           },
           {
             eligible:
@@ -261,7 +266,7 @@ export function registerAutoUpdaterHandlers({
     if (
       !isLocalBuildCheck() &&
       !isPinnedBuildCheck() &&
-      compareVersions(info.version, app.getVersion()) <= 0
+      !isOfferableUpdate(info.version, app.getVersion())
     ) {
       clearAvailableUpdateContext()
       linuxPackageRecovery.clearTrackedLinuxPackageArtifact()

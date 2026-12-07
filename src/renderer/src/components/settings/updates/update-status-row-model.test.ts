@@ -63,6 +63,21 @@ describe('getUpdateStatusRowModel', () => {
     expect(
       row({ state: 'available', version: '9.9.9', changelog: null, externallyManaged: true })
     ).toEqual(['available', 'check', false, 'externally-managed'])
+    expect(
+      row({
+        state: 'available',
+        version: '1.4.220-custom.0.1.0',
+        changelog: null,
+        incomparableVersion: {
+          currentVersion: '1.4.214-custom.0.2.0',
+          currentUpstreamVersion: '1.4.214',
+          currentProjectVersion: '0.2.0',
+          targetVersion: '1.4.220-custom.0.1.0',
+          targetUpstreamVersion: '1.4.220',
+          targetProjectVersion: '0.1.0'
+        }
+      })
+    ).toEqual(['incomparable-available', 'download-anyway', false, 'incomparable-version'])
     expect(row({ state: 'downloading', version: '9.9.9', percent: 42 })).toEqual([
       'downloading',
       'progress',

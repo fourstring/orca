@@ -2586,7 +2586,9 @@
         "copyFailed": "Could not copy details.",
         "downloadingPercent": "Downloading {{percent}}",
         "browserBlockGuidance": "End the browser process (PID {{pids}}), then retry. Its server keeps running.",
-        "browserBlockGuidanceMany": "End the browser processes (PIDs {{pids}}), then retry. Their servers keep running."
+        "browserBlockGuidanceMany": "End the browser processes (PIDs {{pids}}), then retry. Their servers keep running.",
+        "incomparableAvailable": "{{version}} needs review",
+        "incomparableNarrow": "{{version}} review"
       }
     },
     "integrations": {
@@ -27172,7 +27174,13 @@
       "deadline": "Restart by {{deadline}}. Orca saves your sessions before restarting.",
       "download": "Open downloads"
     },
-    "remoteUpdateBusy": "This server is already updating. Check again once it finishes."
+    "remoteUpdateBusy": "This server is already updating. Check again once it finishes.",
+    "incomparable": {
+      "upstreamNewerProjectLower": "Upstream base is newer ({{targetUpstream}} vs {{currentUpstream}}), while custom project version is lower ({{targetProject}} vs {{currentProject}}). Automatic update was skipped so you can decide.",
+      "projectNewerUpstreamLower": "Custom project version is newer ({{targetProject}} vs {{currentProject}}), while upstream base is lower ({{targetUpstream}} vs {{currentUpstream}}). Automatic update was skipped so you can decide.",
+      "updateAnyway": "Update anyway",
+      "title": "Review Version Difference"
+    }
   },
   "jira": {
     "connect": {

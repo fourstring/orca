@@ -1,122 +1,87 @@
-type ParsedVersion = {
-  core: [string, string, string]
-  prerelease: string[]
-}
+import {
+  compareCompositeAppVersions,
+  comparePlainSemver,
+  CUSTOM_ORCA_VERSION_SEPARATOR,
+  formatCompositeOrcaVersion,
+  getIncomparableVersionDetails,
+  isOfferableAppUpdate,
+  parseCompositeOrcaVersion,
+  parsePlainSemver,
+  type CompositeVersionComparison,
+  type IncomparableVersionDetails,
+  type ParsedCompositeOrcaVersion
+} from './orca-composite-version'
 
-function parseVersion(value: string): ParsedVersion | null {
-  const normalized = value.trim().replace(/^v/i, '')
-  const match = normalized.match(
-    /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-.]+))?(?:\+([0-9A-Za-z-.]+))?$/
-  )
-  if (!match) {
-    return null
-  }
-
-  return {
-    core: [match[1], match[2], match[3]],
-    prerelease: match[4]?.split('.') ?? []
-  }
+export {
+  compareCompositeAppVersions,
+  CUSTOM_ORCA_VERSION_SEPARATOR,
+  formatCompositeOrcaVersion,
+  getIncomparableVersionDetails,
+  isOfferableAppUpdate,
+  parseCompositeOrcaVersion,
+  type CompositeVersionComparison,
+  type IncomparableVersionDetails,
+  type ParsedCompositeOrcaVersion
 }
 
 export function isValidAppVersion(value: string): boolean {
-  return parseVersion(value) !== null
+  return parseCompositeOrcaVersion(value) !== null
 }
 
 /** Extracts the first valid semver (with prerelease/build) from CLI `--version` output. */
 export function parseCliVersion(output: string | null | undefined): string | null {
   // A sentence may end on the version ("GitHub Copilot CLI 1.0.109."); a fourth part may not.
   const version = output?.match(
-    /(?<![\w.-])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?![\w+-]|\.\w)/
+    /(?<![\w.-])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?![\w+-]|\.\w)/
   )?.[1]
   return version && isValidAppVersion(version) ? version : null
 }
 
+function getEffectiveReleaseSemver(value: string): ReturnType<typeof parsePlainSemver> {
+  const composite = parseCompositeOrcaVersion(value)
+  if (!composite) {
+    return null
+  }
+  return parsePlainSemver(
+    composite.hasExplicitProjectVersion ? composite.projectVersion : composite.upstreamVersion
+  )
+}
+
 export function isPrereleaseAppVersion(value: string): boolean {
-  const parsed = parseVersion(value)
+  const parsed = getEffectiveReleaseSemver(value)
   return parsed !== null && parsed.prerelease.length > 0
 }
 
 export function isPerfPrereleaseAppVersion(value: string): boolean {
-  const parsed = parseVersion(value)
+  const parsed = getEffectiveReleaseSemver(value)
   return parsed?.prerelease.some((identifier) => identifier.toLowerCase() === 'perf') ?? false
 }
 
-function compareIdentifiers(left: string, right: string): number {
-  const leftNumeric = /^\d+$/.test(left)
-  const rightNumeric = /^\d+$/.test(right)
-
-  if (leftNumeric && rightNumeric) {
-    const leftDigits = left.replace(/^0+(?=\d)/, '')
-    const rightDigits = right.replace(/^0+(?=\d)/, '')
-    return leftDigits.length - rightDigits.length || compareAscii(leftDigits, rightDigits)
-  }
-  if (leftNumeric) {
-    return -1
-  }
-  if (rightNumeric) {
-    return 1
-  }
-  return compareAscii(left, right)
-}
-
-function compareAscii(left: string, right: string): number {
-  return left === right ? 0 : left < right ? -1 : 1
-}
-
-/** Returns negative if left < right, 0 if equal, positive if left > right. */
+/**
+ * Total weak order on `(upstreamVersion, projectVersion)` for sorting release lists and 1D callers.
+ * For 2D update eligibility with incomparable detection, use `compareCompositeAppVersions`.
+ */
 export function compareAppVersions(left: string, right: string): number {
-  const leftVersion = parseVersion(left)
-  const rightVersion = parseVersion(right)
-  if (!leftVersion || !rightVersion) {
+  const leftComposite = parseCompositeOrcaVersion(left)
+  const rightComposite = parseCompositeOrcaVersion(right)
+  if (!leftComposite || !rightComposite) {
     return 0
   }
-
-  for (let index = 0; index < leftVersion.core.length; index += 1) {
-    const leftPart = leftVersion.core[index]
-    const rightPart = rightVersion.core[index]
-    const comparison = compareIdentifiers(leftPart, rightPart)
-    if (comparison !== 0) {
-      return comparison
-    }
+  const upstreamComparison = comparePlainSemver(
+    leftComposite.upstreamVersion,
+    rightComposite.upstreamVersion
+  )
+  if (upstreamComparison !== 0) {
+    return upstreamComparison
   }
-
-  const leftPrerelease = leftVersion.prerelease
-  const rightPrerelease = rightVersion.prerelease
-  if (leftPrerelease.length === 0 && rightPrerelease.length === 0) {
-    return 0
-  }
-  if (leftPrerelease.length === 0) {
-    return 1
-  }
-  if (rightPrerelease.length === 0) {
-    return -1
-  }
-
-  for (let index = 0; index < Math.max(leftPrerelease.length, rightPrerelease.length); index += 1) {
-    const leftPart = leftPrerelease[index]
-    const rightPart = rightPrerelease[index]
-    if (leftPart === undefined) {
-      return -1
-    }
-    if (rightPart === undefined) {
-      return 1
-    }
-
-    const comparison = compareIdentifiers(leftPart, rightPart)
-    if (comparison !== 0) {
-      return comparison
-    }
-  }
-
-  return 0
+  return comparePlainSemver(leftComposite.projectVersion, rightComposite.projectVersion)
 }
 
-/** True when `current` is at or past `target`. Unparseable or absent versions never qualify. */
+/** True when `current` is at or past `target` in both upstream and project SemVer dimensions. */
 export function hasReachedAppVersion(current: string, target: string | null): boolean {
-  return (
-    target !== null &&
-    isValidAppVersion(current) &&
-    isValidAppVersion(target) &&
-    compareAppVersions(current, target) >= 0
-  )
+  if (target === null) {
+    return false
+  }
+  const relation = compareCompositeAppVersions(current, target)
+  return relation === 'equal' || relation === 'newer'
 }
