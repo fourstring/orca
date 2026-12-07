@@ -37,6 +37,11 @@ import type { WorkspaceStatusDefinition } from '../worktree/types'
 import type { PersistedAutomationHostFilter } from '../automations/ownership/automation-host-filter'
 import type { PendingRuntimeRepoRemoval } from '../remote-runtime/host-catalog/pending-runtime-repo-removal'
 import type { BotSidebarView } from '../bots/bot-sidebar-view'
+import type {
+  AuxiliaryWindowChromeState,
+  DetachedSurfaceSpec,
+  WindowSlotKey
+} from '../multi-window/window-descriptor-types'
 
 export type PersistedUIState = {
   gitGraphFiltersByWorktree?: Record<string, GitHistoryRefs>
@@ -326,4 +331,6 @@ export type PersistedUIState = {
   contextualToursSeenIds?: ContextualTourId[]
   /** Whether this profile may receive automatic contextual tours; missing = renderer hasn't classified the profile yet. */
   contextualToursAutoEligible?: boolean
+  detachedWindows?: Partial<Record<WindowSlotKey, DetachedSurfaceSpec>>
+  auxiliaryWindows?: Partial<Record<WindowSlotKey, AuxiliaryWindowChromeState>>
 }

@@ -26,6 +26,9 @@ type MainOwnedUIState =
   // The moved-to-WSL list exists only on the desktop that moved the projects.
   | 'wslMovedSectionCollapsed'
   | 'hiddenWslMovedProjectKeys'
+  // Multi-window topology and auxiliary window local chrome/bounds stay desktop-local.
+  | 'detachedWindows'
+  | 'auxiliaryWindows'
 const _uiUpdateParity: AssertNoMissingKeys<
   Omit<PersistedUIState, MainOwnedUIState>,
   z.infer<UiUpdateFieldsSchema>

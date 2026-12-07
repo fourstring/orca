@@ -78,7 +78,17 @@ export const UI_STATE_DISPOSITIONS = {
   hiddenWslMovedProjectKeys: notApplicableDisposition(
     38,
     'Names already-moved projects by the ids a move keeps; pruned once a project is no longer moved.'
-  )
+  ),
+  detachedWindows: {
+    disposition: 'rewrite-desktop',
+    item: 38,
+    note: 'Desktop-owned window topology/binding; moved worktreeId and executionHostId rewrite in place on desktop.'
+  },
+  auxiliaryWindows: {
+    disposition: 'rewrite-desktop',
+    item: 38,
+    note: 'Desktop-owned window topology/binding; moved worktreeId and executionHostId rewrite in place on desktop.'
+  }
 } as const satisfies Partial<Record<keyof PersistedUIState, WslMoveFieldDisposition>>
 
 export const UI_STATE_GLOBAL_FIELDS = [
