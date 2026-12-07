@@ -6,7 +6,11 @@ import {
   SESSION_FIELDS_PRUNED_BY_OWNER_KEY,
   sessionFieldsRemovedWithWorkspace
 } from './profile-project-session-field-disposition'
-import { removeWorkspaceSessionOwners } from '../../persistence/restoring-sessions/session-owner-removal'
+import {
+  collectAuxiliaryEditorDeckWorkspaceKeys,
+  pruneAuxiliaryEditorDecksForOwners,
+  removeWorkspaceSessionOwners
+} from '../../persistence/restoring-sessions/session-owner-removal'
 import {
   isRepoWorktreeId,
   ownerKeyBelongsToRepo,
@@ -166,11 +170,23 @@ export function removeRepoFromWorkspaceSession(
       }
     }
   }
+  for (const ownerKey of collectAuxiliaryEditorDeckWorkspaceKeys(base.auxiliaryEditorDecksBySlot)) {
+    if (ownerKeyBelongsToRepo(ownerKey, repoId)) {
+      ownerKeys.add(ownerKey)
+    }
+  }
   const next =
     ownerKeys.size > 0 ? removeWorkspaceSessionOwners(base, ownerKeys)! : structuredClone(base)
   for (const field of SESSION_FIELDS_PRUNED_BY_OWNER_KEY) {
     const record = next[field] as Record<string, unknown> | undefined
     ;(next as Record<string, unknown>)[field] = removeRepoWorktreeRecord(record, repoId)
+  }
+  if (next.auxiliaryEditorDecksBySlot !== undefined) {
+    next.auxiliaryEditorDecksBySlot = pruneAuxiliaryEditorDecksForOwners(
+      next.auxiliaryEditorDecksBySlot,
+      (ownerKey) => ownerKeyBelongsToRepo(ownerKey, repoId),
+      { matchAllHosts: true }
+    )
   }
   if (next.terminalSurfaceTombstonesByPaneKey) {
     next.terminalSurfaceTombstonesByPaneKey = Object.fromEntries(

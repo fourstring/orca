@@ -8,7 +8,12 @@ import {
 } from '../../../shared/workspace/identity/workspace-scope'
 import type { PersistedState } from '../../../shared/orca-profiles/persisted-state-types'
 import type { WorkspaceSessionState } from '../../../shared/workspace-session/workspace-session-state-types'
+import { pruneAuxiliaryEditorDecksForHost } from '../loading-store/workspace-sessions/auxiliary-editor-deck-operations'
+import { ownerKeyBelongsToRepo } from '../../orca-profiles/project-transfer/profile-project-worktree-identity'
+import { isWslMoveWorkspaceSessionFrozen } from '../moving-wsl-projects/quiescence/wsl-move-scope-guard'
 import {
+  collectAuxiliaryEditorDeckWorkspaceKeys,
+  pruneAuxiliaryEditorDecksForOwners,
   removeWorkspaceSessionOwners,
   withoutWslMoveFrozenOwners
 } from '../restoring-sessions/session-owner-removal'
@@ -81,12 +86,30 @@ export function pruneWorktreeStateForRepo(
         (record) => record.worktreeId
       )
     )
+    collectPrefixedKeys(
+      collectAuxiliaryEditorDeckWorkspaceKeys(session?.auxiliaryEditorDecksBySlot)
+    )
   }
   collectPrefixedKeys(Object.keys(state.worktreeMeta))
   collectScannedRecordOwners(state.workspaceSession)
   for (const session of Object.values(state.workspaceSessionsByHostId ?? {})) {
     collectScannedRecordOwners(session)
   }
+  // Compute host-scoped auxiliary deck pruning before worktreeMeta and aliases are deleted.
+  const prunedLocalDecks =
+    hostId === null
+      ? pruneAuxiliaryEditorDecksForOwners(
+          state.workspaceSession.auxiliaryEditorDecksBySlot,
+          (ownerKey) =>
+            ownerKeyBelongsToRepo(ownerKey, id) && !isWslMoveWorkspaceSessionFrozen(ownerKey),
+          { matchAllHosts: true }
+        )
+      : pruneAuxiliaryEditorDecksForHost(
+          state.workspaceSession.auxiliaryEditorDecksBySlot,
+          state,
+          hostId,
+          { repoId: id }
+        )
 
   for (const key of Object.keys(state.worktreeMeta)) {
     if (belongsToHost(key)) {
@@ -104,11 +127,20 @@ export function pruneWorktreeStateForRepo(
   // Host-scoped removal preserves sibling sessions; only full removal may clear all partitions.
   const pruneLegacyLocalSession = hostId === null || hostId === LOCAL_EXECUTION_HOST_ID
   const pruneAllHostPartitions = hostId === null
-  if (pruneLegacyLocalSession) {
-    state.workspaceSession = removeWorkspaceSessionOwners(
-      state.workspaceSession,
-      withoutWslMoveFrozenOwners(ownerKeysToPrune)
-    )!
+  const nextLocalSession = pruneLegacyLocalSession
+    ? removeWorkspaceSessionOwners(
+        state.workspaceSession,
+        withoutWslMoveFrozenOwners(ownerKeysToPrune)
+      )!
+    : state.workspaceSession
+  if (
+    pruneLegacyLocalSession ||
+    prunedLocalDecks !== state.workspaceSession.auxiliaryEditorDecksBySlot
+  ) {
+    state.workspaceSession =
+      nextLocalSession.auxiliaryEditorDecksBySlot !== prunedLocalDecks
+        ? { ...nextLocalSession, auxiliaryEditorDecksBySlot: prunedLocalDecks }
+        : nextLocalSession
   }
   if (state.workspaceSessionsByHostId) {
     for (const [partitionHostId, session] of Object.entries(state.workspaceSessionsByHostId)) {

@@ -14,7 +14,8 @@ import type {
 } from '../../shared/workspace-session/workspace-session-state-types'
 import {
   isLayoutSessionField,
-  withoutLayoutSessionFields
+  withoutLayoutSessionFields,
+  withoutWindowAuxiliaryDecks
 } from '../../shared/workspace-layout/persistence/workspace-layout-beside'
 import { loadWorkspaceLayoutWithoutReport } from '../../shared/workspace-layout/persistence/workspace-layout-load'
 import { nameBasedLoadContext } from '../../shared/workspace-layout/persistence/workspace-layout-minted-ids'
@@ -139,13 +140,18 @@ export function windowViewSaveForMain(
   record: WindowViewRecord | undefined,
   reconnectFacts?: ReconnectFactsFor
 ): WorkspaceSessionState {
+  const sanitizedSave = withoutWindowAuxiliaryDecks(save)
   const partition = normalizeExecutionHostId(hostId) ?? LOCAL_EXECUTION_HOST_ID
   if (parseExecutionHostId(partition)?.kind === 'runtime') {
-    return save
+    return sanitizedSave
   }
-  const own = withoutLayoutSessionFields(save)
+  const own = withoutLayoutSessionFields(sanitizedSave)
   const written = record ? storedWithViewRecord(partition, stored, own, record).session : stored
-  const result = withMainLayoutFields(own, written, Object.keys(written))
+  const merged = withMainLayoutFields(own, written, Object.keys(written))
+  const result =
+    partition === LOCAL_EXECUTION_HOST_ID && stored.auxiliaryEditorDecksBySlot !== undefined
+      ? { ...merged, auxiliaryEditorDecksBySlot: stored.auxiliaryEditorDecksBySlot }
+      : merged
   // Recompute reconnect evidence in main rather than trusting renderer snapshots.
   return reconnectFacts
     ? withReconnectFacts(result, reconnectFacts(result, partition), RECONNECT_FACT_FIELDS)
@@ -195,11 +201,12 @@ export function windowViewPatchForMain(
   /** Saved fields and keys whose sent facts main did not keep: the window sends them again. */
   unkept?: Record<string, string[]>
 } {
+  const sanitizedPatch = withoutWindowAuxiliaryDecks(patch)
   const partition = normalizeExecutionHostId(hostId) ?? LOCAL_EXECUTION_HOST_ID
   if (parseExecutionHostId(partition)?.kind === 'runtime') {
-    return { patch, touched: null }
+    return { patch: sanitizedPatch, touched: null }
   }
-  const own = withoutLayoutSessionFields(patch)
+  const own = withoutLayoutSessionFields(sanitizedPatch)
   const touched: TouchedSessionRecords = new Map()
   const written = record?.workspaces.length
     ? storedWithViewRecord(partition, stored, own, record, touched)

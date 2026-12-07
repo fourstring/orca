@@ -20,9 +20,86 @@ import {
   isWslMoveWorkspaceHostOwned,
   isWslMoveWorkspaceSessionFrozen
 } from '../quiescence/wsl-move-scope-guard'
+import type { AuxiliaryEditorDeckRecord } from '../../../../shared/multi-window/auxiliary-editor-deck-types'
+import {
+  filterAuxiliaryEditorDeckWorkspaces,
+  isAuxiliaryEditorDeckRecordEmpty,
+  type AuxiliaryEditorDecksBySlot
+} from '../../loading-store/workspace-sessions/auxiliary-editor-deck-operations'
+import {
+  collectAuxiliaryEditorDeckWorkspaceKeys,
+  matchesAuxiliaryDeckWorkspaceOwner
+} from '../../restoring-sessions/session-owner-removal'
 import { hostOwnedChatTabRows } from '../desktop-state/wsl-move-host-owned-chat-tabs'
 
 const CHAT_TAB_FIELDS = ['unifiedTabs', 'tabGroups', 'tabGroupLayouts'] as const
+
+function keepFrozenAuxiliaryEditorDecks(
+  nextDecks: AuxiliaryEditorDecksBySlot | undefined,
+  priorDecks: AuxiliaryEditorDecksBySlot | undefined,
+  isFrozen: (workspaceId: string) => boolean
+): AuxiliaryEditorDecksBySlot | undefined {
+  if (nextDecks === undefined && priorDecks === undefined) {
+    return undefined
+  }
+  // An omitted field (undefined) falls back to priorDecks; an explicit clear passes {}.
+  const unfrozenSource = nextDecks ?? priorDecks
+  const mergedDecks: AuxiliaryEditorDecksBySlot = {}
+  for (const slotKey of new Set([
+    ...Object.keys(unfrozenSource ?? {}),
+    ...Object.keys(priorDecks ?? {})
+  ])) {
+    const unfrozen = unfrozenSource?.[slotKey]
+      ? filterAuxiliaryEditorDeckWorkspaces(
+          unfrozenSource[slotKey],
+          (key) => !matchesAuxiliaryDeckWorkspaceOwner(key, isFrozen)
+        )
+      : null
+    const frozen = priorDecks?.[slotKey]
+      ? filterAuxiliaryEditorDeckWorkspaces(priorDecks[slotKey], (key) =>
+          matchesAuxiliaryDeckWorkspaceOwner(key, isFrozen)
+        )
+      : null
+    if (!unfrozen && !frozen) {
+      continue
+    }
+    const activeTabs = {
+      ...unfrozen?.deckActiveTabByWorkspace,
+      ...frozen?.deckActiveTabByWorkspace
+    }
+    const merged: AuxiliaryEditorDeckRecord = {
+      deckOpenFilesByWorkspace: {
+        ...unfrozen?.deckOpenFilesByWorkspace,
+        ...frozen?.deckOpenFilesByWorkspace
+      },
+      deckActiveFileByWorkspace: {
+        ...unfrozen?.deckActiveFileByWorkspace,
+        ...frozen?.deckActiveFileByWorkspace
+      },
+      deckTabsByWorkspace: {
+        ...unfrozen?.deckTabsByWorkspace,
+        ...frozen?.deckTabsByWorkspace
+      },
+      deckGroupsByWorkspace: {
+        ...unfrozen?.deckGroupsByWorkspace,
+        ...frozen?.deckGroupsByWorkspace
+      },
+      deckLayoutsByWorkspace: {
+        ...unfrozen?.deckLayoutsByWorkspace,
+        ...frozen?.deckLayoutsByWorkspace
+      },
+      deckActiveGroupByWorkspace: {
+        ...unfrozen?.deckActiveGroupByWorkspace,
+        ...frozen?.deckActiveGroupByWorkspace
+      },
+      ...(Object.keys(activeTabs).length > 0 ? { deckActiveTabByWorkspace: activeTabs } : {})
+    }
+    if (!isAuxiliaryEditorDeckRecordEmpty(merged)) {
+      mergedDecks[slotKey] = merged
+    }
+  }
+  return mergedDecks
+}
 
 export function keepWslMoveFrozenSessions(
   next: WorkspaceSessionState,
@@ -32,12 +109,20 @@ export function keepWslMoveFrozenSessions(
   acceptsChatTabs: (workspaceId: string) => boolean = () => false
 ): WorkspaceSessionState {
   const frozen = new Set<string>()
-  for (const workspaceId of workspaceIdsNamedByPartition(next)) {
+  for (const workspaceId of [
+    ...workspaceIdsNamedByPartition(next),
+    ...collectAuxiliaryEditorDeckWorkspaceKeys(next.auxiliaryEditorDecksBySlot)
+  ]) {
     if (isFrozen(workspaceId)) {
       frozen.add(workspaceId)
     }
   }
-  for (const workspaceId of prior ? workspaceIdsNamedByPartition(prior) : []) {
+  for (const workspaceId of prior
+    ? [
+        ...workspaceIdsNamedByPartition(prior),
+        ...collectAuxiliaryEditorDeckWorkspaceKeys(prior.auxiliaryEditorDecksBySlot)
+      ]
+    : []) {
     if (isFrozen(workspaceId)) {
       frozen.add(workspaceId)
     }
@@ -48,6 +133,15 @@ export function keepWslMoveFrozenSessions(
   const merged = withoutWorkspaces(next, frozen)
   if (prior) {
     keepPriorRows(merged, prior, frozen)
+  }
+  // Auxiliary decks have disposition 'rewrite-desktop': freeze only mid-move, never after host cutover.
+  const frozenDecks = keepFrozenAuxiliaryEditorDecks(
+    next.auxiliaryEditorDecksBySlot,
+    prior?.auxiliaryEditorDecksBySlot,
+    (workspaceId) => frozen.has(workspaceId) && !acceptsChatTabs(workspaceId)
+  )
+  if (frozenDecks !== undefined) {
+    merged.auxiliaryEditorDecksBySlot = frozenDecks
   }
   for (const workspaceId of frozen) {
     const chatRows = acceptsChatTabs(workspaceId)

@@ -20,6 +20,8 @@ export type WslMoveRewriteScope = {
   /** The host's path for an absolute UNC path of the moved distro; anything else unchanged. */
   path: (value: string) => string
   destinationHostId: WslMoveDesktopRewriteContext['destinationHostId']
+  /** Distro name from the move manifest, used by undo to restore UNC paths when no frozen row names them. */
+  distro?: string
 }
 
 export function wslMoveRewriteScope(context: WslMoveDesktopRewriteContext): WslMoveRewriteScope {
@@ -38,6 +40,7 @@ export function wslMoveRewriteScope(context: WslMoveDesktopRewriteContext): WslM
     repoInScope: (repoId) => repoIds.has(repoId),
     worktreeId: (worktreeId) => rewriteOrcadMigrationWorktreeId(worktreeId, context.rewritePath),
     path: (value) => context.rewritePath.path(value, 'absolute'),
-    destinationHostId: context.destinationHostId
+    destinationHostId: context.destinationHostId,
+    distro: source.distro
   }
 }

@@ -143,6 +143,7 @@ export const ORCAD_MIGRATION_PATH_FIELDS: readonly {
     at: 'dormantState.workspaceSession.closedTerminalTabTombstonesByTabId{}.worktreeId',
     kind: 'worktree-id'
   },
+  ...auxiliaryEditorDeckFields('dormantState.workspaceSession.auxiliaryEditorDecksBySlot{}'),
 
   { at: 'dormantState.automations[].workspaceId', kind: 'owner-key' },
   { at: 'dormantState.automations[].runContext.path', kind: 'absolute' },
@@ -207,4 +208,30 @@ function docLocationFields(at: string): { at: string; kind: OrcadMigrationPathFi
 
 function conversionOriginFields(at: string): { at: string; kind: OrcadMigrationPathFieldKind }[] {
   return [...docLocationFields(`${at}.docLocation`), { at: `${at}.url`, kind: 'url' }]
+}
+
+function auxiliaryEditorDeckFields(
+  at: string
+): { at: string; kind: OrcadMigrationPathFieldKind }[] {
+  return [
+    { at: `${at}.deckOpenFilesByWorkspace{key}`, kind: 'owner-key' },
+    { at: `${at}.deckOpenFilesByWorkspace{}[].filePath`, kind: 'absolute' },
+    { at: `${at}.deckOpenFilesByWorkspace{}[].relativePath`, kind: 'relative' },
+    { at: `${at}.deckOpenFilesByWorkspace{}[].worktreeId`, kind: 'worktree-id' },
+    { at: `${at}.deckActiveFileByWorkspace{key}`, kind: 'owner-key' },
+    { at: `${at}.deckActiveFileByWorkspace{}`, kind: 'editor-file-id' },
+    { at: `${at}.deckTabsByWorkspace{key}`, kind: 'owner-key' },
+    { at: `${at}.deckTabsByWorkspace{}[].id`, kind: 'editor-file-id' },
+    { at: `${at}.deckTabsByWorkspace{}[].entityId`, kind: 'editor-file-id' },
+    { at: `${at}.deckTabsByWorkspace{}[].worktreeId`, kind: 'worktree-id' },
+    { at: `${at}.deckGroupsByWorkspace{key}`, kind: 'owner-key' },
+    { at: `${at}.deckGroupsByWorkspace{}[].worktreeId`, kind: 'worktree-id' },
+    { at: `${at}.deckGroupsByWorkspace{}[].activeTabId`, kind: 'editor-file-id' },
+    { at: `${at}.deckGroupsByWorkspace{}[].tabOrder[]`, kind: 'editor-file-id' },
+    { at: `${at}.deckGroupsByWorkspace{}[].recentTabIds[]`, kind: 'editor-file-id' },
+    { at: `${at}.deckLayoutsByWorkspace{key}`, kind: 'owner-key' },
+    { at: `${at}.deckActiveGroupByWorkspace{key}`, kind: 'owner-key' },
+    { at: `${at}.deckActiveTabByWorkspace{key}`, kind: 'owner-key' },
+    { at: `${at}.deckActiveTabByWorkspace{}`, kind: 'editor-file-id' }
+  ]
 }

@@ -6,8 +6,6 @@ import * as runtimeStatus from '@/store/slices/runtime-status/views/runtime-stat
 import * as wsFields from '@/store/workspaces/catalog/workspace-record-fields'
 import * as activityProj from '@/components/activity/threads/activity-thread-projection'
 import * as activityFeed from '@/components/activity/threads/activity-thread-change-feed'
-import { teammateViewOperationRoute } from '@/lib/workspace/ownership/fixed-workspace-operation-route'
-import * as ownWs from '@/lib/workspace/ownership/own-workspace-entries'
 import { selectSendApprovalGuardEnvironmentIds } from '@/runtime/hosts/capabilities/send-approval-guard-hosts'
 import * as chatNameObs from '@/runtime/native-chat/naming/structured-chat-name-observation'
 import { chatPaneKey } from '../../../shared/agent-session/view/structured-agent-session-projection'
@@ -21,8 +19,6 @@ import { buildWorkspaceAgentTargets } from './workspace-agent-target-projection'
 export { buildWorkspaceAgentTargets } from './workspace-agent-target-projection'
 
 const PUBLISH_COALESCE_MS = 250
-const WT_KEYS = ['tabsByWorktree', 'unifiedTabsByWorktree'] as const
-const TAB_KEYS = ['ptyIdsByTabId', 'terminalLayoutsByTabId', 'runtimePaneTitlesByTabId'] as const
 
 type KeyedRecord = Readonly<Record<string, unknown>>
 type PublishedWorktreeEntry = {
@@ -32,7 +28,7 @@ type PublishedWorktreeEntry = {
 }
 
 const isTeammateWorkspace = (worktreeId: string): boolean =>
-  teammateViewOperationRoute(worktreeId) !== null
+  worktreeId.startsWith('person:') || worktreeId.startsWith('teammate-view:')
 
 export function startWindowAgentInventoryPublisher(
   options: { client?: WindowBusClient; coalesceMs?: number } = {}
@@ -176,19 +172,14 @@ export function startWindowAgentInventoryPublisher(
       const now = Date.now()
       const batch = needsFullResync
         ? new Set([
-            ...ownWs.ownWorkspaceKeys(state.tabsByWorktree),
-            ...ownWs.ownWorkspaceKeys(state.unifiedTabsByWorktree)
+            ...Object.keys(state.tabsByWorktree).filter((id) => !isTeammateWorkspace(id)),
+            ...Object.keys(state.unifiedTabsByWorktree).filter((id) => !isTeammateWorkspace(id))
           ])
         : new Set(dirtyIds)
       if (needsFullResync) {
-        const viewedIds = new Set([
-          ...ownWs.viewedWorkspaceEntries(state.tabsByWorktree).map(([id]) => id),
-          ...ownWs.viewedWorkspaceEntries(state.unifiedTabsByWorktree).map(([id]) => id)
-        ])
         Array.from(tabKeysByWorkspace.keys()).forEach(
-          (id) => !batch.has(id) && !viewedIds.has(id) && dropWorkspaceTabKeys(id)
+          (id) => !batch.has(id) && dropWorkspaceTabKeys(id)
         )
-        viewedIds.forEach((id) => syncWorkspaceTabKeys(state, id, 'replace'))
         Array.from(byWorktree.keys()).forEach((id) => !batch.has(id) && dropPublishedWorktree(id))
       }
       needsFullResync = false
@@ -279,8 +270,11 @@ export function startWindowAgentInventoryPublisher(
     }),
     chatNameObs.subscribeStructuredChatTabNames(() => markMatching((e) => e.hasChat)),
     runtimeStatus.subscribeAppStoreWithStatuses((next, prev, statuses, prevStatuses) => {
-      WT_KEYS.forEach((k) => diffWorktreeRecord(next, next[k], prev[k]))
-      TAB_KEYS.forEach((k) => diffTabRecord(next[k], prev[k]))
+      diffWorktreeRecord(next, next.tabsByWorktree, prev.tabsByWorktree)
+      diffWorktreeRecord(next, next.unifiedTabsByWorktree, prev.unifiedTabsByWorktree)
+      diffTabRecord(next.ptyIdsByTabId, prev.ptyIdsByTabId)
+      diffTabRecord(next.terminalLayoutsByTabId, prev.terminalLayoutsByTabId)
+      diffTabRecord(next.runtimePaneTitlesByTabId, prev.runtimePaneTitlesByTabId)
       if (next.agentStatusByPaneKey !== prev.agentStatusByPaneKey) {
         watchStatuses(next.agentStatusByPaneKey)
         scheduleFlush()

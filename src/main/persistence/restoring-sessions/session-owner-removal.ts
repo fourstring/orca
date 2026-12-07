@@ -11,6 +11,17 @@ import {
   deleteOwnerKeyedSessionFields,
   type RemovedOwnerFileIds
 } from './session-owner-fields'
+import {
+  collectAuxiliaryEditorDeckWorkspaceKeys,
+  matchesAuxiliaryDeckWorkspaceOwner,
+  pruneAuxiliaryEditorDecksForOwners
+} from '../loading-store/workspace-sessions/auxiliary-editor-deck-pruning'
+
+export {
+  collectAuxiliaryEditorDeckWorkspaceKeys,
+  matchesAuxiliaryDeckWorkspaceOwner,
+  pruneAuxiliaryEditorDecksForOwners
+}
 import { sessionFieldsRemovedWithWorkspace } from '../../orca-profiles/project-transfer/profile-project-session-field-disposition'
 import { markdownFileIdCandidates } from '../../orca-profiles/project-transfer/profile-session-markdown-transfer'
 import { ORCA_LAYOUT_OWNER_IS_MAIN } from '../../../shared/workspace-layout/layout-owner-switch'
@@ -83,6 +94,22 @@ export function deleteScannedSessionFieldsForOwners(
   next.activeWorktreeIdsOnShutdown = next.activeWorktreeIdsOnShutdown?.filter(
     (worktreeId) => !isRemovedOwner(worktreeId)
   )
+  if (next.auxiliaryEditorDecksBySlot !== undefined) {
+    next.auxiliaryEditorDecksBySlot = pruneAuxiliaryEditorDecksForOwners(
+      next.auxiliaryEditorDecksBySlot,
+      isRemovedOwner
+    )
+  }
+}
+
+function withoutNonLocalPartitionAuxiliaryDecks(
+  session: WorkspaceSessionState
+): WorkspaceSessionState {
+  if (!Object.hasOwn(session, 'auxiliaryEditorDecksBySlot')) {
+    return session
+  }
+  const { auxiliaryEditorDecksBySlot: _dropped, ...rest } = session
+  return rest
 }
 
 /** Delete every partition copy or load may resurrect the workspace; folder host ownership can be inferred. */
@@ -94,7 +121,18 @@ export function removeWorkspaceSessionOwnerEverywhere(
   if (isWslMoveWorkspaceSessionFrozen(ownerKey)) {
     return
   }
-  state.workspaceSession = removeWorkspaceSessionOwner(state.workspaceSession, ownerKey, options)!
+  const removedLocal = removeWorkspaceSessionOwner(state.workspaceSession, ownerKey, options)!
+  state.workspaceSession =
+    removedLocal.auxiliaryEditorDecksBySlot !== undefined
+      ? {
+          ...removedLocal,
+          auxiliaryEditorDecksBySlot: pruneAuxiliaryEditorDecksForOwners(
+            removedLocal.auxiliaryEditorDecksBySlot,
+            (w) => w === ownerKey,
+            { matchAllHosts: true }
+          )
+        }
+      : removedLocal
   const partitions = state.workspaceSessionsByHostId
   if (!partitions) {
     return
@@ -102,7 +140,9 @@ export function removeWorkspaceSessionOwnerEverywhere(
   const next: Record<string, WorkspaceSessionState> = {}
   for (const [hostId, partition] of Object.entries(partitions)) {
     if (partition) {
-      next[hostId] = removeWorkspaceSessionOwner(partition, ownerKey, options)!
+      next[hostId] = withoutNonLocalPartitionAuxiliaryDecks(
+        removeWorkspaceSessionOwner(partition, ownerKey, options)!
+      )
     }
   }
   state.workspaceSessionsByHostId = next
@@ -163,7 +203,18 @@ export function removeWorkspaceSessionOwnersEverywhere(
   if (ownerKeys.size === 0) {
     return
   }
-  state.workspaceSession = removeWorkspaceSessionOwners(state.workspaceSession, ownerKeys)!
+  const removedLocal = removeWorkspaceSessionOwners(state.workspaceSession, ownerKeys)!
+  state.workspaceSession =
+    removedLocal.auxiliaryEditorDecksBySlot !== undefined
+      ? {
+          ...removedLocal,
+          auxiliaryEditorDecksBySlot: pruneAuxiliaryEditorDecksForOwners(
+            removedLocal.auxiliaryEditorDecksBySlot,
+            (w) => ownerKeys.has(w),
+            { matchAllHosts: true }
+          )
+        }
+      : removedLocal
   const partitions = state.workspaceSessionsByHostId
   if (!partitions) {
     return
@@ -171,7 +222,9 @@ export function removeWorkspaceSessionOwnersEverywhere(
   const next: Record<string, WorkspaceSessionState> = {}
   for (const [hostId, partition] of Object.entries(partitions)) {
     if (partition) {
-      next[hostId] = removeWorkspaceSessionOwners(partition, ownerKeys)!
+      next[hostId] = withoutNonLocalPartitionAuxiliaryDecks(
+        removeWorkspaceSessionOwners(partition, ownerKeys)!
+      )
     }
   }
   state.workspaceSessionsByHostId = next

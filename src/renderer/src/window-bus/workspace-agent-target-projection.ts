@@ -14,7 +14,6 @@ import {
   resolveWorktreeBranchLabel,
   resolveWorktreeDisplayName
 } from '@/lib/workspace/display/worktree-default-display-name'
-import { teammateViewOperationRoute } from '@/lib/workspace/ownership/fixed-workspace-operation-route'
 import { selectSendApprovalGuardEnvironmentIds } from '@/runtime/hosts/capabilities/send-approval-guard-hosts'
 import type { StructuredChatTabNames } from '@/runtime/native-chat/naming/structured-chat-tab-name'
 import { formatAgentTypeLabel } from '../../../shared/agent-status/presentation/agent-type-label'
@@ -89,7 +88,7 @@ export function buildWorkspaceAgentTargets(
     readRuntimeStatuses()
   )
 ): GlobalAgentTargetRecord[] {
-  if (teammateViewOperationRoute(worktreeId) !== null) {
+  if (worktreeId.startsWith('person:') || worktreeId.startsWith('teammate-view:')) {
     return []
   }
   const paneTitles = readLiveRuntimePaneTitlesRecord(state.runtimePaneTitlesByTabId, useAppStore)

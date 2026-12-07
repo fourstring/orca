@@ -41,13 +41,42 @@ import {
   type WorkspaceSessionEntriesPatch,
   type WorkspaceSessionEntriesPatchResult
 } from '../../shared/workspace-session/workspace-session-entries-patch'
+import { withoutWindowAuxiliaryDecks } from '../../shared/workspace-layout/persistence/workspace-layout-beside'
 import { requirePrimaryOwnerSender } from '../window/registry/window-sender-trust-registry'
+import { registerMultiWindowSessionHandlers } from './multi-window-session'
 
-export function registerSessionHandlers(store: Store, runtime: OrcaRuntimeService): void {
+function withoutWindowAuxiliaryDeckEntries(
+  patch: WorkspaceSessionEntriesPatch
+): WorkspaceSessionEntriesPatch {
+  const hasField =
+    typeof patch?.fields === 'object' &&
+    patch.fields !== null &&
+    Object.hasOwn(patch.fields, 'auxiliaryEditorDecksBySlot')
+  const hasEntry =
+    typeof patch?.entries === 'object' &&
+    patch.entries !== null &&
+    Object.hasOwn(patch.entries, 'auxiliaryEditorDecksBySlot')
+  if (!hasField && !hasEntry) {
+    return patch
+  }
+  const { auxiliaryEditorDecksBySlot: _droppedField, ...fields } = patch.fields ?? {}
+  const { auxiliaryEditorDecksBySlot: _droppedEntry, ...entries } = patch.entries ?? {}
+  return { fields, entries }
+}
+
+export function registerSessionHandlers(
+  store: Store,
+  runtime: Pick<
+    OrcaRuntimeService,
+    'shutdownReconnectFactsFor' | 'closeTerminalSurfaceFromRenderer'
+  >
+): void {
   // Why: renderer saves would change a fenced host's frozen source partition, or write back what a
   // WSL move rewrote under this window before main reloads it.
   const isFenced = (hostId?: string | null): boolean =>
     isFrozenOrcadSourceSessionPartition(store, hostId) || isWslMoveWindowWriteHeld()
+
+  registerMultiWindowSessionHandlers(store, isFenced)
 
   // Optional hostId preserves local-partition behavior for older renderers.
   ipcMain.handle('session:get', (_event, hostId?: string | null) => {
@@ -110,7 +139,12 @@ export function registerSessionHandlers(store: Store, runtime: OrcaRuntimeServic
         return { status: 'skipped' }
       }
       const stored = store.getWorkspaceSession(hostId)
-      const save = windowSaveKeepingRelayOwnership(stored, args, 'set', options)
+      const save = windowSaveKeepingRelayOwnership(
+        stored,
+        withoutWindowAuxiliaryDecks(args),
+        'set',
+        options
+      )
       const next = ORCA_LAYOUT_OWNER_IS_MAIN
         ? sessionForMain(save, hostId, parseWindowViewRecord(options?.view))
         : windowSaveKeepingMainSleepRecords(stored, save, 'set')
@@ -182,7 +216,13 @@ export function registerSessionHandlers(store: Store, runtime: OrcaRuntimeServic
     'session:patch',
     (event, args: WorkspaceSessionPatch, hostId?: string | null, view?: unknown) => {
       requirePrimaryOwnerSender(event, 'session:patch')
-      patchWindowSession(() => args, hostId, undefined, null, parseWindowViewRecord(view))
+      patchWindowSession(
+        () => withoutWindowAuxiliaryDecks(args),
+        hostId,
+        undefined,
+        null,
+        parseWindowViewRecord(view)
+      )
     }
   )
 
@@ -197,10 +237,11 @@ export function registerSessionHandlers(store: Store, runtime: OrcaRuntimeServic
       view?: unknown
     ): WorkspaceSessionEntriesPatchResult => {
       requirePrimaryOwnerSender(event, 'session:patch-entries')
+      const sanitizedArgs = withoutWindowAuxiliaryDeckEntries(args)
       const { unkept, ...result } = patchWindowSession(
-        (stored) => applyWorkspaceSessionEntriesPatch(stored, args),
+        (stored) => applyWorkspaceSessionEntriesPatch(stored, sanitizedArgs),
         hostId,
-        args,
+        sanitizedArgs,
         parseCarriedDesktopRelays(relays, hostId),
         parseWindowViewRecord(view)
       )
@@ -208,7 +249,7 @@ export function registerSessionHandlers(store: Store, runtime: OrcaRuntimeServic
         return result
       }
       // Normalization, fences and main's sleep records can store something else, saved or not.
-      const differ = storedDifferently(store.getWorkspaceSession(hostId), args)
+      const differ = storedDifferently(store.getWorkspaceSession(hostId), sanitizedArgs)
       // View facts main did not keep go again too: their layout fields never reach the comparison above.
       const normalizedEntries: Record<string, string[]> = { ...differ.entries }
       for (const [field, keys] of Object.entries(unkept ?? {})) {

@@ -15,6 +15,7 @@ import {
   parseWindowViewRecord,
   type WindowViewRecord
 } from '../../shared/workspace-layout/persistence/window-view-record'
+import { withoutWindowAuxiliaryDecks } from '../../shared/workspace-layout/persistence/workspace-layout-beside'
 import { ORCA_LAYOUT_OWNER_IS_MAIN } from '../../shared/workspace-layout/layout-owner-switch'
 import { formatShutdownCheckpointFailureReason } from '../../shared/app-lifecycle/shutdown/renderer-shutdown-events'
 import type { DesktopRelayWrite } from '../../shared/workspace-session/desktop-relay-write'
@@ -36,7 +37,11 @@ function sessionsWithDesktopRelays(
 ): { state: WorkspaceSessionState; hostId?: ExecutionHostId; view?: unknown }[] {
   if (!capture.desktopRelays) {
     return capture.sessions.map(({ state, hostId, view }) => ({
-      state: windowSaveKeepingRelayOwnership(store.getWorkspaceSession(hostId), state, 'set'),
+      state: windowSaveKeepingRelayOwnership(
+        store.getWorkspaceSession(hostId),
+        withoutWindowAuxiliaryDecks(state),
+        'set'
+      ),
       hostId,
       view
     }))
@@ -46,9 +51,14 @@ function sessionsWithDesktopRelays(
     hostId,
     view,
     resolved: normalizeExecutionHostId(hostId) ?? LOCAL_EXECUTION_HOST_ID,
-    state: windowSaveKeepingRelayOwnership(store.getWorkspaceSession(hostId), state, 'set', {
-      relays: 'separate'
-    })
+    state: windowSaveKeepingRelayOwnership(
+      store.getWorkspaceSession(hostId),
+      withoutWindowAuxiliaryDecks(state),
+      'set',
+      {
+        relays: 'separate'
+      }
+    )
   }))
   // No legacy adoption here: the snapshot may move rows the stored partitions still place elsewhere.
   const withRelays: { state: WorkspaceSessionState; hostId?: ExecutionHostId; view?: unknown }[] =

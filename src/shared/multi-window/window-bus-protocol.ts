@@ -98,6 +98,8 @@ export const MULTI_WINDOW_IPC_CHANNELS = {
   BUS_MESSAGE: 'windows:bus-message'
 } as const
 
+export type AuxiliaryDeckPatchResult = { status: 'applied' | 'skipped' }
+
 export type OrcaWindowsBridgeApi = {
   readonly bootstrap: WindowBootstrapSnapshot
   readonly canDetachWindows: boolean
@@ -113,7 +115,7 @@ export type OrcaWindowsBridgeApi = {
   ) => Promise<void>
   patchWorktreeKeyedPrefs: (patch: WorktreeKeyedUIPreferencePatch) => Promise<void>
   getAuxiliaryDecks: (slotKey: WindowSlotKey) => Promise<unknown>
-  patchAuxiliaryDeck: (slotKey: WindowSlotKey, deck: unknown) => Promise<void>
+  patchAuxiliaryDeck: (slotKey: WindowSlotKey, deck: unknown) => Promise<AuxiliaryDeckPatchResult>
   stageAuxiliaryBeforeUnloadSync: (slotKey: WindowSlotKey, deck: unknown) => boolean
   requestAuxiliaryContentWidth: (minWidth: number) => Promise<void>
   issueDragToken: () => Promise<WorkspaceDragTokenRecord | null>

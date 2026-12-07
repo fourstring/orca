@@ -26,9 +26,10 @@ import {
   removeWorkspaceSessionOwner,
   workspaceSessionPartitionIdsForHost
 } from '../../restoring-sessions/session-owner-removal'
+import { removePersistedWorkspaceSessionHost } from './auxiliary-editor-deck-operations'
 
 import type { StoreRuntimeState } from '../store-runtime-state'
-import { forgetHeldLayouts, forgetHeldWorktrees } from './held-layouts'
+import { forgetHeldWorktrees } from './held-layouts'
 import { WORKSPACE_SESSION_DOMAINS } from '../../workspace-session-domains'
 import {
   pruneMissingLocalWorktreeSessionsForRepo as pruneMissingLocalWorktreeSessions,
@@ -115,20 +116,8 @@ export class SessionHostPartitionOperations {
   }
 
   removeWorkspaceSessionHost(hostId: ExecutionHostId): void {
-    const runtime = this[sessionHostPartitionOperationsContext].runtime
-    const partitions = runtime.state.workspaceSessionsByHostId
-    if (hostId === LOCAL_EXECUTION_HOST_ID || partitions?.[hostId] === undefined) {
-      return
-    }
-    const { [hostId]: _removed, ...remaining } = partitions
-    runtime.state.workspaceSessionsByHostId = remaining
-    forgetHeldLayouts(runtime, (heldHostId) => heldHostId === hostId)
-    invalidateLocalWorktreeMetadataPruneInputs('session-host-removed')
-    scheduleSave(
-      this[sessionHostPartitionOperationsContext].scheduling,
-      ['workspaceSessionsByHostId'],
-      hostId
-    )
+    const { runtime, scheduling } = this[sessionHostPartitionOperationsContext]
+    removePersistedWorkspaceSessionHost(runtime, scheduling, hostId)
   }
 
   readTerminalScrollbackSnapshotAsync(ref: string): Promise<string | null> {

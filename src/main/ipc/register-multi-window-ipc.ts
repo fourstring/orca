@@ -6,6 +6,7 @@ import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import { ORCA_MULTI_WINDOW_ENABLED } from '../../shared/multi-window/multi-window-switch'
 import {
   MULTI_WINDOW_IPC_CHANNELS,
+  type AuxiliaryDeckPatchResult,
   type WindowBusEnvelope,
   type WorkspaceDragTokenRecord,
   type WorktreeKeyedUIPreferencePatch
@@ -60,7 +61,7 @@ export type MultiWindowIpcHandlerSlots = {
     event: IpcMainInvokeEvent,
     slotKey: WindowSlotKey,
     deck: unknown
-  ) => Promise<void> | void
+  ) => Promise<AuxiliaryDeckPatchResult> | AuxiliaryDeckPatchResult
   stageAuxiliaryBeforeUnloadSync: (
     event: IpcMainEvent,
     slotKey: WindowSlotKey,
@@ -234,9 +235,11 @@ export function registerMultiWindowIpc(context: MultiWindowIpcContext): void {
 
   ipcMain.handle(
     MULTI_WINDOW_IPC_CHANNELS.PATCH_AUXILIARY_DECK,
-    async (event, slotKey: WindowSlotKey, deck: unknown) => {
+    async (event, slotKey: WindowSlotKey, deck: unknown): Promise<AuxiliaryDeckPatchResult> => {
       requireAuxiliarySlotSender(event, slotKey, MULTI_WINDOW_IPC_CHANNELS.PATCH_AUXILIARY_DECK)
-      await handlerSlots.patchAuxiliaryDeck?.(event, slotKey, deck)
+      return ORCA_MULTI_WINDOW_ENABLED && handlerSlots.patchAuxiliaryDeck
+        ? handlerSlots.patchAuxiliaryDeck(event, slotKey, deck)
+        : { status: 'skipped' }
     }
   )
 

@@ -2,6 +2,7 @@
 import { getAutomationRunRepoId } from '../../../../shared/automations/history/automation-run-identity'
 import {
   getRepoExecutionHostId,
+  parseExecutionHostId,
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
 import type { PersistedState } from '../../../../shared/orca-profiles/persisted-state-types'
@@ -25,6 +26,7 @@ import {
 } from './wsl-move-canonical-form'
 import type { WslMappedDrive } from '../../../../shared/wsl-move/wsl-mapped-drive-paths'
 import { WSL_MOVE_DROPPED_PTY_BINDING_KEYS } from '../../../../shared/wsl-move/wsl-move-dispositions'
+import { projectScopedAuxiliaryEditorDecks } from '../terminal-state/wsl-move-auxiliary-deck-rewrite'
 import {
   fieldOf,
   pickKeys,
@@ -112,12 +114,11 @@ const HOST_BINDINGS = {
 
 const DROPPED_KEYS: ReadonlySet<string> = new Set(WSL_MOVE_DROPPED_PTY_BINDING_KEYS)
 
-export function projectWslMoveState(
-  input: WslMoveProjectionInput,
-  scope: WslMoveProjectionScope
-): unknown {
-  const aliases = new Set(scope.hostAliases)
-  const ownerInScope: WslMoveOwnerInScope = (owner) => {
+function buildWslMoveOwnerInScope(
+  scope: WslMoveProjectionScope,
+  aliases: ReadonlySet<string>
+): WslMoveOwnerInScope {
+  return (owner) => {
     if (!owner) {
       return false
     }
@@ -134,6 +135,26 @@ export function projectWslMoveState(
     const id = normalizeWorkspaceSessionKeyToWorkspaceId(owner)
     return scope.folderWorkspaceIds.has(id) || scope.repoIds.has(getRepoIdFromWorktreeId(id))
   }
+}
+
+export function projectWslMoveState(
+  input: WslMoveProjectionInput,
+  scope: WslMoveProjectionScope
+): unknown {
+  const aliases = new Set(scope.hostAliases)
+  for (const alias of scope.hostAliases) {
+    const parsed = parseExecutionHostId(alias)
+    if (parsed?.kind === 'runtime') {
+      aliases.add(parsed.environmentId)
+    }
+  }
+  const ownerInScope = buildWslMoveOwnerInScope(scope, aliases)
+  const projectedDecks = projectScopedAuxiliaryEditorDecks(
+    input.session.auxiliaryEditorDecksBySlot,
+    scope,
+    aliases,
+    ownerInScope
+  )
   const { state } = input
   const repos = state.repos.filter(
     (repo) => scope.repoIds.has(repo.id) && aliases.has(getRepoExecutionHostId(repo))
@@ -196,7 +217,10 @@ export function projectWslMoveState(
     automationRuns: byId(
       state.automationRuns.filter((run) => automationIds.has(run.automationId)).map(withoutSetupId)
     ),
-    session: projectWslMoveSession(withoutOwnerFileBindings(input.session, aliases), ownerInScope),
+    session: {
+      ...projectWslMoveSession(withoutOwnerFileBindings(input.session, aliases), ownerInScope),
+      ...(projectedDecks ? { auxiliaryEditorDecksBySlot: projectedDecks } : {})
+    },
     ui: projectWslMoveUi(
       input.ui ?? {},
       input.session,
@@ -209,7 +233,7 @@ export function projectWslMoveState(
   }
   const canonical = canonicalizeWslMoveValue(
     projection,
-    createWslMoveStringNormalizer(scope),
+    createWslMoveStringNormalizer({ ...scope, hostAliases: [...aliases] }),
     DROPPED_KEYS
   )
   dropSelfPriorIds(canonical)

@@ -144,7 +144,7 @@ export function createWebWindowsApi(options?: CreateWebWindowsApiOptions): OrcaW
       return run
     },
     getAuxiliaryDecks: () => Promise.resolve(null),
-    patchAuxiliaryDeck: () => Promise.resolve(),
+    patchAuxiliaryDeck: () => Promise.resolve({ status: 'skipped' as const }),
     stageAuxiliaryBeforeUnloadSync: () => false,
     requestAuxiliaryContentWidth: () => Promise.resolve(),
     issueDragToken: () => Promise.resolve(null),

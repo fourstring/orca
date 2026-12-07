@@ -56,8 +56,9 @@ export function setLocalWorkspaceSession(
     pruned ||= kept !== next
     return kept
   }
+  // Quit staging bypasses caller guards; preserve runtime fields before WSL freeze merges decks.
+  session = preserveRuntimeAuthoredWorkspaceSessionFields(session, prior)
   session = keepWslMoveFrozenSessionsForStore(session, prior)
-  // Quit staging bypasses caller guards; preserve runtime fields at the shared write boundary.
   session = dropClosedTerminalTabs(
     preserveRuntimeAuthoredWorkspaceSessionFields(session, prior),
     undefined,

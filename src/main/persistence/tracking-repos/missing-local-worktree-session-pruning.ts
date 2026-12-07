@@ -21,6 +21,7 @@ const OWNER_KEYED_FIELDS = [
 ] as const
 const OWNER_ROW_FIELDS = sessionFieldsRemovedWithWorkspace('ownerRow')
 import {
+  collectAuxiliaryEditorDeckWorkspaceKeys,
   removeWorkspaceSessionOwners,
   sessionRowWorktreeId,
   withoutWslMoveFrozenOwners
@@ -73,6 +74,11 @@ export function selectLocalWorktreeSessionOwnersForRepo(
     }
   }
   session.activeWorktreeIdsOnShutdown?.forEach(add)
+  for (const key of collectAuxiliaryEditorDeckWorkspaceKeys(session.auxiliaryEditorDecksBySlot)) {
+    if (!isWorktreeHostIdentity(key)) {
+      add(key)
+    }
+  }
   return [...owners]
 }
 
@@ -83,19 +89,30 @@ function draftedCandidateKeys(
   platform: NodeJS.Platform
 ): Set<string> {
   const drafted = new Set<string>()
+  const markIfCandidate = (ownerKey: string | null | undefined): void => {
+    const worktreeId = getPersistedWorktreeOwnerId(ownerKey)
+    const key = worktreeId ? worktreeRetentionIdComparisonKey(worktreeId, platform) : null
+    if (key && candidateKeys.has(key)) {
+      drafted.add(key)
+    }
+  }
   for (const session of [
     state.workspaceSession,
     ...Object.values(state.workspaceSessionsByHostId ?? {})
   ]) {
     for (const [ownerKey, files] of Object.entries(session?.openFilesByWorktree ?? {})) {
-      const worktreeId = getPersistedWorktreeOwnerId(ownerKey)
-      const key = worktreeId ? worktreeRetentionIdComparisonKey(worktreeId, platform) : null
-      if (
-        key &&
-        candidateKeys.has(key) &&
-        files.some((file) => file.dirtyDraftContent !== undefined)
-      ) {
-        drafted.add(key)
+      if (files.some((file) => file.dirtyDraftContent !== undefined)) {
+        markIfCandidate(ownerKey)
+      }
+    }
+  }
+  for (const deck of Object.values(state.workspaceSession.auxiliaryEditorDecksBySlot ?? {})) {
+    for (const [ownerKey, files] of Object.entries(deck.deckOpenFilesByWorkspace)) {
+      for (const file of files) {
+        if (file.dirtyDraftContent !== undefined) {
+          markIfCandidate(ownerKey)
+          markIfCandidate(file.worktreeId)
+        }
       }
     }
   }

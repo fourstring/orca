@@ -4,7 +4,10 @@
  * shows the moved tabs before the host publishes. Native chats stay on this computer (owner
  * decision, option C), and terminals restart on the host, so neither is seeded.
  */
-import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
+import {
+  LOCAL_EXECUTION_HOST_ID,
+  parseExecutionHostId
+} from '../../../../shared/execution-host/execution-host'
 import type { Tab } from '../../../../shared/workspace-layout/tab-groups/tab-types'
 import { filterWorkspaceSessionTabs } from '../../../../shared/workspace-session/workspace-session-tab-filter'
 import { WORKSPACE_SESSION_FIELD_OWNERSHIP } from '../../../../shared/workspace-session/workspace-session-host-field-ownership'
@@ -25,28 +28,46 @@ import {
   worktreeWorkspaceKey
 } from '../../../../shared/workspace/identity/workspace-scope'
 import type { WslMoveRewriteScope } from '../desktop-state/wsl-move-rewrite-scope'
+import {
+  reverseAuxiliaryDecksForRelease,
+  rewriteAuxiliaryEditorDecksForWslMove,
+  type AuxiliaryDeckWslPathRewriteScope,
+  type WslMoveUndoDeckSession
+} from './wsl-move-auxiliary-deck-rewrite'
+
+export { rewriteAuxiliaryEditorDecksForWslMove, type AuxiliaryDeckWslPathRewriteScope }
 
 type SessionGlobals = Pick<
   WorkspaceSessionState,
   'activeWorktreeId' | 'activeWorkspaceKey' | 'activeWorkspaceExecutionHostId'
->
+> &
+  Pick<Partial<WorkspaceSessionState>, 'auxiliaryEditorDecksBySlot'>
 
-/** The local partition's focus on the host when it points into the move; null when it does not. */
+/** The local partition's focus and desktop auxiliary decks on the host when they point into the move; null when they do not. */
 export function wslMoveSessionGlobalsPatch(
   session: SessionGlobals,
   scope: WslMoveRewriteScope
 ): WorkspaceSessionPatch | null {
+  const parsedDest = parseExecutionHostId(scope.destinationHostId)
+  const rewrittenDecks = rewriteAuxiliaryEditorDecksForWslMove(session.auxiliaryEditorDecksBySlot, {
+    inScope: scope.inScope,
+    worktreeId: scope.worktreeId,
+    path: scope.path,
+    relativePath: (rel) => rel.replace(/\\/g, '/'),
+    destinationHostId: scope.destinationHostId,
+    runtimeEnvironmentId: parsedDest?.kind === 'runtime' ? parsedDest.environmentId : undefined
+  })
   const host = session.activeWorkspaceExecutionHostId
   // Focus already on a host (the WSL one included) names that host's ids, not the moved local ones.
   if (host && host !== LOCAL_EXECUTION_HOST_ID) {
-    return null
+    return rewrittenDecks ? { auxiliaryEditorDecksBySlot: rewrittenDecks } : null
   }
   const worktreeId = session.activeWorktreeId
   const key = session.activeWorkspaceKey
   const movedWorktree = worktreeId ? scope.inScope(worktreeId) : false
   const movedKey = key ? scope.inScope(key) : false
   if (!movedWorktree && !movedKey) {
-    return null
+    return rewrittenDecks ? { auxiliaryEditorDecksBySlot: rewrittenDecks } : null
   }
   const parsedKey = key && movedKey ? parseWorkspaceKey(key) : null
   return {
@@ -56,7 +77,8 @@ export function wslMoveSessionGlobalsPatch(
       ? {
           activeWorkspaceKey: worktreeWorkspaceKey(scope.worktreeId(parsedKey.worktreeId))
         }
-      : {})
+      : {}),
+    ...(rewrittenDecks ? { auxiliaryEditorDecksBySlot: rewrittenDecks } : {})
   }
 }
 
@@ -65,21 +87,25 @@ export function wslMoveSessionGlobalsPatch(
  * reloaded window does not open (and so restart) the host's panes; null when focus is elsewhere.
  */
 export function wslMoveReleasedSessionFocusPatch(
-  session: SessionGlobals & Pick<WorkspaceSessionState, 'tabsByWorktree'>,
+  session: SessionGlobals & WslMoveUndoDeckSession,
   scope: WslMoveRewriteScope
 ): WorkspaceSessionPatch | null {
+  const releasedDecks = reverseAuxiliaryDecksForRelease(session, scope)
   if (session.activeWorkspaceExecutionHostId !== scope.destinationHostId) {
-    return null
+    return releasedDecks ? { auxiliaryEditorDecksBySlot: releasedDecks } : null
   }
   const hostWorktreeId = session.activeWorktreeId
   const key = session.activeWorkspaceKey
   const releasedWorktree = hostWorktreeId ? scope.inScope(hostWorktreeId) : false
   if (!releasedWorktree && !(key && scope.inScope(key))) {
-    return null
+    return releasedDecks ? { auxiliaryEditorDecksBySlot: releasedDecks } : null
   }
   if (!releasedWorktree) {
     // A folder workspace keeps its id on the host; only the host changes back.
-    return { activeWorkspaceExecutionHostId: LOCAL_EXECUTION_HOST_ID }
+    return {
+      activeWorkspaceExecutionHostId: LOCAL_EXECUTION_HOST_ID,
+      ...(releasedDecks ? { auxiliaryEditorDecksBySlot: releasedDecks } : {})
+    }
   }
   const localWorktreeId =
     Object.keys(session.tabsByWorktree).find(
@@ -88,7 +114,8 @@ export function wslMoveReleasedSessionFocusPatch(
   return {
     activeWorkspaceExecutionHostId: LOCAL_EXECUTION_HOST_ID,
     activeWorktreeId: localWorktreeId,
-    activeWorkspaceKey: localWorktreeId ? worktreeWorkspaceKey(localWorktreeId) : null
+    activeWorkspaceKey: localWorktreeId ? worktreeWorkspaceKey(localWorktreeId) : null,
+    ...(releasedDecks ? { auxiliaryEditorDecksBySlot: releasedDecks } : {})
   }
 }
 

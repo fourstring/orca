@@ -1,10 +1,15 @@
 import type { PersistedState } from '../../../shared/orca-profiles/persisted-state-types'
 import {
   getExecutionHostIdFromWorktreeHostIdentity,
-  getWorktreeIdFromHostIdentity
+  getWorktreeIdFromHostIdentity,
+  isWorktreeHostIdentity
 } from '../../../shared/worktree/host-qualified-identity'
-import { parseExecutionHostId } from '../../../shared/execution-host/execution-host'
+import {
+  LOCAL_EXECUTION_HOST_ID,
+  parseExecutionHostId
+} from '../../../shared/execution-host/execution-host'
 import { addWorkspaceSessionWorktreeOwners } from '../restoring-sessions/session-worktree-ownership'
+import { collectAuxiliaryEditorDeckWorkspaceKeys } from '../restoring-sessions/session-owner-removal'
 import { splitWorktreeId } from '../../../shared/worktree/id'
 import type { WorkspaceSessionState } from '../../../shared/workspace-session/workspace-session-state-types'
 import { SESSION_FIELDS_PRUNED_BY_OWNER_KEY } from '../../orca-profiles/project-transfer/profile-project-session-field-disposition'
@@ -46,6 +51,30 @@ export function collectDeregisteredRepoIds(state: PersistedState): Set<string> {
   for (const alias of Object.keys(state.worktreeIdentityAliases ?? {})) {
     if (isPairedHost(getExecutionHostIdFromWorktreeHostIdentity(alias))) {
       retainOwner(getWorktreeIdFromHostIdentity(alias))
+    }
+  }
+  for (const deck of Object.values(state.workspaceSession.auxiliaryEditorDecksBySlot ?? {})) {
+    for (const key of collectAuxiliaryEditorDeckWorkspaceKeys({ slot: deck })) {
+      if (
+        isWorktreeHostIdentity(key) &&
+        isPairedHost(getExecutionHostIdFromWorktreeHostIdentity(key))
+      ) {
+        retainOwner(getWorktreeIdFromHostIdentity(key))
+      }
+    }
+    for (const files of Object.values(deck.deckOpenFilesByWorkspace)) {
+      for (const file of files) {
+        if (file.runtimeEnvironmentId && file.runtimeEnvironmentId !== LOCAL_EXECUTION_HOST_ID) {
+          retainOwner(file.worktreeId)
+        }
+      }
+    }
+    for (const tabs of Object.values(deck.deckTabsByWorkspace)) {
+      for (const tab of tabs) {
+        if (isPairedHost(tab.executionHostId)) {
+          retainOwner(tab.worktreeId)
+        }
+      }
     }
   }
   // Staged imports own recovery rows before repo registration.
@@ -152,6 +181,11 @@ export function collectDeregisteredRepoIds(state: PersistedState): Set<string> {
     }
     for (const record of Object.values(session.closedTerminalTabTombstonesByTabId ?? {})) {
       addWorktreeId(record.worktreeId)
+    }
+    for (const ownerKey of collectAuxiliaryEditorDeckWorkspaceKeys(
+      session.auxiliaryEditorDecksBySlot
+    )) {
+      addOwnerKey(ownerKey)
     }
   }
   return orphanRepoIds

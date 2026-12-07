@@ -1,4 +1,5 @@
 import {
+  folderWorkspaceKey,
   type WorkspaceKey,
   worktreeWorkspaceKey
 } from '../../../shared/workspace/identity/workspace-scope'
@@ -10,8 +11,41 @@ import {
   workspaceSessionPartitionIdsForHost
 } from '../../../shared/workspace-session/workspace-session-partition-owner'
 import { migrateWorkspaceSessionWorktreeIdentity } from './worktree-identity-session-migration'
+import {
+  mapAuxiliaryEditorDecks,
+  remapAuxiliaryDeckEditorFileId,
+  type AuxiliaryEditorDecksBySlot
+} from '../../../shared/workspace-layout/persistence/workspace-layout-beside'
 import { replaceWorkspaceSessionPartitions } from '../restoring-sessions/workspace-session-partition-replacement'
 import type { WorkspaceSessionState } from '../../../shared/workspace-session/workspace-session-state-types'
+
+export function migrateAuxiliaryEditorDecksWorktreeIdentity(
+  decks: AuxiliaryEditorDecksBySlot | undefined,
+  oldWorktreeId: string,
+  newWorktreeId: string,
+  options?: { mergeDestination?: boolean }
+): AuxiliaryEditorDecksBySlot | null {
+  if (!decks || oldWorktreeId === newWorktreeId) {
+    return null
+  }
+  const toKey = (id: string): WorkspaceKey =>
+    id.startsWith('folder:')
+      ? folderWorkspaceKey(id.slice('folder:'.length))
+      : worktreeWorkspaceKey(id)
+  const oldKey = toKey(oldWorktreeId)
+  const newKey = toKey(newWorktreeId)
+  const mapWorktreeId = (id: string) => (id === oldWorktreeId ? newWorktreeId : id)
+  return mapAuxiliaryEditorDecks(decks, {
+    inScope: (owner) => owner === oldWorktreeId || owner === oldKey,
+    mapOwnerKey: (owner) =>
+      owner === oldKey ? newKey : owner === oldWorktreeId ? newWorktreeId : owner,
+    mapWorktreeId,
+    mapEditorId: (id) => remapAuxiliaryDeckEditorFileId(id, mapWorktreeId, (p) => p),
+    mapFile: (file) =>
+      file.worktreeId === oldWorktreeId ? { ...file, worktreeId: newWorktreeId } : file,
+    mergeDestination: options?.mergeDestination === true
+  })
+}
 
 /** True when migrateWorktreeIdentity(state, oldWorktreeId, newWorktreeId) would overwrite state keyed by newWorktreeId (metadata aside). */
 export function hasWorktreeIdentityMigrationCollision(
@@ -23,7 +57,12 @@ export function hasWorktreeIdentityMigrationCollision(
   // The reverse move edits a session only when the session already references the destination.
   const sessionCollides = (session: WorkspaceSessionState | undefined): boolean =>
     !!session &&
-    migrateWorkspaceSessionWorktreeIdentity(session, newWorktreeId, oldWorktreeId) !== null
+    (migrateWorkspaceSessionWorktreeIdentity(session, newWorktreeId, oldWorktreeId) !== null ||
+      migrateAuxiliaryEditorDecksWorktreeIdentity(
+        session.auxiliaryEditorDecksBySlot,
+        newWorktreeId,
+        oldWorktreeId
+      ) !== null)
   // Children keep the parent's instance id, which the move would replace with the old id's.
   return (
     newWorktreeId in state.worktreeLineageById ||
@@ -157,9 +196,17 @@ export function migrateWorktreeIdentity(
   }
 
   // Publish replacements: rollback of an in-flight session write keeps the previous objects.
-  const localSession =
-    state.workspaceSession &&
-    migrateWorkspaceSessionWorktreeIdentity(state.workspaceSession, oldWorktreeId, newWorktreeId)
+  const migrateSession = (session: WorkspaceSessionState): WorkspaceSessionState | null => {
+    const migrated = migrateWorkspaceSessionWorktreeIdentity(session, oldWorktreeId, newWorktreeId)
+    const base = migrated ?? session
+    const decks = migrateAuxiliaryEditorDecksWorktreeIdentity(
+      base.auxiliaryEditorDecksBySlot,
+      oldWorktreeId,
+      newWorktreeId
+    )
+    return decks ? { ...base, auxiliaryEditorDecksBySlot: decks } : migrated
+  }
+  const localSession = state.workspaceSession && migrateSession(state.workspaceSession)
   if (localSession) {
     state.workspaceSession = localSession
     changed = true

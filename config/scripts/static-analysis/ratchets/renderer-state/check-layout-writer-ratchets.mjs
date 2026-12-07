@@ -81,6 +81,7 @@ export const RATCHETS = [
     writerNames: new Set([
       'setWorkspaceSession',
       'patchWorkspaceSession',
+      'patchAuxiliaryEditorDeck',
       'stageWorkspaceSessionBeforeUnload',
       'setWorkspaceSessionForWorktree',
       'setForWorktree',

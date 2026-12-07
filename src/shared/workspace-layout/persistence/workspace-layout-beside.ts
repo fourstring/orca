@@ -7,6 +7,7 @@ import type { TabGroup } from '../tab-groups/tab-types'
 import type { TerminalLayoutSnapshot, TerminalTab } from '../terminal-tab-types'
 import type {
   PersistedOpenFile,
+  WorkspaceSessionPatch,
   WorkspaceSessionState
 } from '../../workspace-session/workspace-session-state-types'
 
@@ -161,3 +162,24 @@ export function withoutLayoutSessionFields<T extends object>(save: T): T {
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the save minus some of its own fields.
   return Object.fromEntries(kept) as T
 }
+
+/** Strip auxiliaryEditorDecksBySlot from primary-window payloads so full saves never overwrite auxiliary decks. */
+export function withoutWindowAuxiliaryDecks(save: WorkspaceSessionState): WorkspaceSessionState
+export function withoutWindowAuxiliaryDecks(save: WorkspaceSessionPatch): WorkspaceSessionPatch
+export function withoutWindowAuxiliaryDecks(
+  save: WorkspaceSessionState | WorkspaceSessionPatch
+): WorkspaceSessionState | WorkspaceSessionPatch {
+  if (!Object.hasOwn(save, 'auxiliaryEditorDecksBySlot')) {
+    return save
+  }
+  const { auxiliaryEditorDecksBySlot: _dropped, ...rest } = save
+  return rest
+}
+
+export {
+  mapAuxiliaryEditorDecks,
+  remapAuxiliaryDeckEditorFileId,
+  transformAuxiliaryEditorDeck,
+  type AuxiliaryEditorDeckMapper,
+  type AuxiliaryEditorDecksBySlot
+} from '../../multi-window/auxiliary-editor-deck-persistence'
