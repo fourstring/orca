@@ -468,6 +468,9 @@ importers:
       ajv:
         specifier: 8.20.0
         version: 8.20.0
+      birpc:
+        specifier: ^4.2.0
+        version: 4.2.0
       bun:
         specifier: 1.4.4
         version: 1.4.4
@@ -4837,6 +4840,9 @@ packages:
     peerDependenciesMeta:
       '@types/react':
         optional: true
+
+  birpc@4.2.0:
+    resolution: {integrity: sha512-KxgKcZPfrtzJDDALHPguGpGJUrzdgpymyiQQgzFjWreHMOpWrnFNVREr5J48x2DBh8ZVioscrV1SBkDipGiX+Q==}
 
   bluebird@3.7.2:
     resolution: {integrity: sha512-XpNj6GDQzdfW+r2Wnn7xiSAd7TM3jzkxGXBGTtWKuSXv1xUV+azxAm8jdWZN06QTQk+2N2XB9jRDkvbmQmcRtg==}
@@ -11561,6 +11567,8 @@ snapshots:
       react: 19.2.9
     optionalDependencies:
       '@types/react': 19.2.18
+
+  birpc@4.2.0: {}
 
   bluebird@3.7.2: {}
 

@@ -318,6 +318,7 @@
     "@xterm/xterm": "6.1.0-beta.340",
     "agent-browser": "~0.43.0",
     "ajv": "8.20.0",
+    "birpc": "^4.2.0",
     "bun": "1.4.4",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

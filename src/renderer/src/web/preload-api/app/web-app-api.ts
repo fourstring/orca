@@ -3,6 +3,7 @@ import { sanitizeWebRuntimeWorkspaceSession } from '../workspaces/web-workspace-
 import { sessionStorageKeyForHost } from '../workspaces/web-workspace-session-api'
 import { mergeWebUIState, readLocalWebUIState } from '../preferences/web-ui-state'
 import { UI_STORAGE_KEY, writeJson } from '../web-storage'
+import { createWebWindowsApi } from '../web-windows-api'
 
 export function createWebAppApi(): Partial<PreloadApi> {
   return {
@@ -64,6 +65,7 @@ export function createWebAppApi(): Partial<PreloadApi> {
         Promise.reject(
           new Error('Terminal render evidence is unavailable in the browser fallback.')
         )
-    }
+    },
+    windows: createWebWindowsApi()
   }
 }
