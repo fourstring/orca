@@ -19,7 +19,7 @@ on:
       - 'custom-v*'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: custom-release-${{ github.ref }}
@@ -71,8 +71,32 @@ jobs:
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "Resolved release: tag=$tag version=$version prerelease=$prerelease"
 
-  build-windows-x64:
+  orcad-template:
     needs: resolve-version
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/qualified-orcad-template.yml
+    with:
+      ref: ${{ github.sha }}
+
+  orca-server-artifact:
+    needs:
+      - resolve-version
+      - orcad-template
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/orca-server-artifact.yml
+    with:
+      ref: ${{ github.sha }}
+      template_artifact: orcad-template
+      app_version: ${{ needs.resolve-version.outputs.version }}
+
+  build-windows-x64:
+    needs:
+      - resolve-version
+      - orcad-template
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
@@ -159,10 +183,17 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=4096
         run: pnpm run build:release
 
+      - name: Download the orcad deployment template
+        uses: actions/download-artifact@v8
+        with:
+          name: orcad-template
+          path: out/orcad-template
+
       - name: Package Windows x64 installer and unpacked app
         shell: pwsh
         env:
           ORCA_CUSTOM_RELEASE: '1'
+          ORCA_REQUIRE_ORCAD_TEMPLATE: '1'
           ORCA_RELEASE_OWNER: ${{ github.repository_owner }}
           ORCA_RELEASE_REPO: ${{ github.event.repository.name }}
           ORCA_LOCAL_BUILD_VERSION: ${{ needs.resolve-version.outputs.version }}
@@ -181,6 +212,8 @@ jobs:
           test -f dist/orca-windows-setup.exe.blockmap
           test -f dist/latest.yml
           test -f dist/win-unpacked/Orca.exe
+          test -f dist/win-unpacked/resources/orcad-template/orcad-template.json
+          test -f dist/win-unpacked/resources/bin/orca-sidecar.exe
           7z a -tzip -mx=5 dist/orca-windows-x64-portable.zip ./dist/win-unpacked/*
           test -f dist/orca-windows-x64-portable.zip
           ls -lh dist/orca-windows-setup.exe dist/orca-windows-setup.exe.blockmap dist/latest.yml dist/orca-windows-x64-portable.zip
@@ -198,7 +231,9 @@ jobs:
             dist/orca-windows-x64-portable.zip
 
   build-linux-x64:
-    needs: resolve-version
+    needs:
+      - resolve-version
+      - orcad-template
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -282,10 +317,17 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=4096
         run: pnpm run build:release
 
+      - name: Download the orcad deployment template
+        uses: actions/download-artifact@v8
+        with:
+          name: orcad-template
+          path: out/orcad-template
+
       - name: Package Linux x64 AppImage
         shell: bash
         env:
           ORCA_CUSTOM_RELEASE: '1'
+          ORCA_REQUIRE_ORCAD_TEMPLATE: '1'
           ORCA_RELEASE_OWNER: ${{ github.repository_owner }}
           ORCA_RELEASE_REPO: ${{ github.event.repository.name }}
           ORCA_LOCAL_BUILD_VERSION: ${{ needs.resolve-version.outputs.version }}
@@ -295,6 +337,8 @@ jobs:
           pnpm exec electron-builder --config config/electron-builder.config.cjs --linux AppImage --x64 --publish never
           test -f dist/orca-linux.AppImage
           test -f dist/latest-linux.yml
+          test -f dist/linux-unpacked/resources/orcad-template/orcad-template.json
+          test -f dist/linux-unpacked/resources/bin/orca-sidecar
           ls -lh dist/orca-linux.AppImage dist/latest-linux.yml
 
       - name: Upload Linux x64 artifacts
@@ -312,24 +356,54 @@ jobs:
       - resolve-version
       - build-windows-x64
       - build-linux-x64
+      - orca-server-artifact
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download release artifacts
+      - name: Download Windows x64 release artifacts
         uses: actions/download-artifact@v8
         with:
+          name: windows-x64-release
           path: release-assets
+
+      - name: Download Linux x64 release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: linux-x64-release
+          path: release-assets
+
+      - name: Download Linux standalone server artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: orca-server-linux-*
+          path: orca-server-assets
           merge-multiple: true
 
       - name: Generate SHA256SUMS
         shell: bash
-        working-directory: release-assets
         run: |
           set -euo pipefail
-          sha256sum orca-windows-setup.exe orca-windows-x64-portable.zip orca-linux.AppImage > SHA256SUMS.txt
+          (
+            cd orca-server-assets
+            cat orca-server-linux-x64.tar.gz.sha256 orca-server-linux-arm64.tar.gz.sha256 > orca-server-sha256sums.txt
+            sha256sum -c orca-server-sha256sums.txt
+          )
+          cp \
+            orca-server-assets/orca-server-linux-x64.tar.gz \
+            orca-server-assets/orca-server-linux-arm64.tar.gz \
+            orca-server-assets/orca-server-sha256sums.txt \
+            release-assets/
+          cd release-assets
+          sha256sum \
+            orca-windows-setup.exe \
+            orca-windows-x64-portable.zip \
+            orca-linux.AppImage \
+            orca-server-linux-x64.tar.gz \
+            orca-server-linux-arm64.tar.gz > SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
+          cat orca-server-sha256sums.txt
 
       - name: Publish GitHub Release
         shell: bash
@@ -350,7 +424,8 @@ jobs:
             "- **Windows Installer (x64)**: \`orca-windows-setup.exe\` (auto-updates from \`${REPO}\`)" \
             "- **Windows Portable (x64)**: \`orca-windows-x64-portable.zip\`" \
             "- **Linux AppImage (x64)**: \`orca-linux.AppImage\` (auto-updates from \`${REPO}\`)" \
-            "- **Checksums**: \`SHA256SUMS.txt\`" \
+            "- **Linux Server (x64 / arm64)**: \`orca-server-linux-x64.tar.gz\`, \`orca-server-linux-arm64.tar.gz\`" \
+            "- **Checksums**: \`SHA256SUMS.txt\`, \`orca-server-sha256sums.txt\`" \
             > "$notes_file"
 
           prerelease_args=()

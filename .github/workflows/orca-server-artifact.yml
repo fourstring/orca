@@ -36,6 +36,10 @@ on:
         description: Build standalone Bun zero-Node server tarball when building a host slot
         type: boolean
         default: false
+      app_version:
+        description: Override tarball VERSION / top-level directory SemVer (blank uses package.json)
+        type: string
+        default: ''
     outputs:
       packed:
         description: "'true' when both tarballs were packed and passed the smoke"
@@ -115,10 +119,16 @@ jobs:
         run: pnpm build:orcad-template --targets "$TARGET"
       - name: Pack the tarball
         if: steps.supported.outputs.supported == 'true'
+        env:
+          APP_VERSION: ${{ inputs.app_version }}
         run: |
           pnpm build:packages
           EXPECTED_RUNTIME="${{ inputs.standalone_bun && 'standalone-bun' || 'node' }}"
-          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" node config/scripts/orcad-distribution/server-artifact/pack-orcad-server-artifact.mjs --template out/orcad-template --target "$TARGET" --expected-runtime "$EXPECTED_RUNTIME" --out-dir out/orca-server
+          app_version_args=()
+          if [ -n "$APP_VERSION" ]; then
+            app_version_args=(--app-version "$APP_VERSION")
+          fi
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" node config/scripts/orcad-distribution/server-artifact/pack-orcad-server-artifact.mjs --template out/orcad-template --target "$TARGET" --expected-runtime "$EXPECTED_RUNTIME" "${app_version_args[@]}" --out-dir out/orca-server
           {
             echo "### orca-server-linux-${{ matrix.arch }}"
             echo '```'

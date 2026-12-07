@@ -65,8 +65,9 @@ concurrency:
 jobs:
   changes:
     if: >-
-      github.event_name == 'push' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.draft != true)
+      !inputs.build_template &&
+      (github.event_name == 'push' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.draft != true))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

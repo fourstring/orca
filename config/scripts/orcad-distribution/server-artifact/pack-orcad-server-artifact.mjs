@@ -252,13 +252,15 @@ export async function packOrcaServerArtifact({
   templateDir,
   target,
   outDir,
-  expectedRuntime = null
+  expectedRuntime = null,
+  appVersion = null
 }) {
   // A dark build's template must never ship as a server either.
   assertNotDarkBuild([templateDir])
   const name = orcaServerArtifactName(target)
-  const { version: appVersion } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-  const topDir = `orca-server-${appVersion}-${name.slice('orca-server-'.length)}`
+  const resolvedAppVersion =
+    appVersion || JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
+  const topDir = `orca-server-${resolvedAppVersion}-${name.slice('orca-server-'.length)}`
   const stagingRoot = join(outDir, '.staging')
   const staging = join(stagingRoot, topDir)
   rmSync(stagingRoot, { recursive: true, force: true })
@@ -296,7 +298,7 @@ export async function packOrcaServerArtifact({
   const runtimeLine = standalone ? 'runtime standalone-bun' : `node ${NODE_RUNTIME_PIN.version}`
   writeFileSync(
     join(staging, 'VERSION'),
-    `orca ${appVersion}\norcad ${orcadVersion}\n${runtimeLine}\ntarget ${target}\n`
+    `orca ${resolvedAppVersion}\norcad ${orcadVersion}\n${runtimeLine}\ntarget ${target}\n`
   )
   copyFileSync(join(root, 'LICENSE'), join(staging, 'LICENSE'))
   if (!standalone) {
@@ -340,11 +342,13 @@ if (isDirectInvocation(import.meta.url, process.argv[1])) {
   if (expectedRuntime && expectedRuntime !== 'standalone-bun' && expectedRuntime !== 'node') {
     throw new Error(`--expected-runtime must be "standalone-bun" or "node", got ${expectedRuntime}`)
   }
+  const appVersion = argument(process.argv, '--app-version')
   const result = await packOrcaServerArtifact({
     templateDir: resolve(templateDir),
     target,
     outDir: resolve(argument(process.argv, '--out-dir') ?? join(root, 'out', 'orca-server')),
-    expectedRuntime
+    expectedRuntime,
+    appVersion
   })
   process.stdout.write(`${JSON.stringify(result)}\n`)
 }
