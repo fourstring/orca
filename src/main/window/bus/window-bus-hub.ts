@@ -7,6 +7,7 @@ import {
 } from '../../../shared/multi-window/window-bus-protocol'
 import type { OrcaWindowId } from '../../../shared/multi-window/window-descriptor-types'
 import { windowRegistry } from '../registry/managed-window-registry'
+import { installDefaultMainBusServices } from './main-agent-directory-registry'
 import * as wire from './window-bus-wire'
 
 export { WINDOW_TOPOLOGY_CHANGED_TOPIC } from './window-bus-wire'
@@ -290,7 +291,8 @@ export function installDefaultWindowBusHub(
 ): () => void {
   uninstallDefaultBusPost?.()
   const hub = getDefaultWindowBusHub()
-  const uninstall = bindBusPost((ev, env) => hub.handleIncomingEnvelope(ev.sender, env))
+  const stopBus = bindBusPost((ev, env) => hub.handleIncomingEnvelope(ev.sender, env))
+  const uninstall = installDefaultMainBusServices(hub, stopBus)
   uninstallDefaultBusPost = uninstall
   return () => {
     uninstallDefaultBusPost = uninstallDefaultBusPost === uninstall ? null : uninstallDefaultBusPost

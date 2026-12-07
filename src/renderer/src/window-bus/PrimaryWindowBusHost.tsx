@@ -1,4 +1,6 @@
 import { useEffect } from 'react'
+import { subscribeGlobalAgentDirectoryUpdates } from './global-agent-directory-store'
+import { startWindowAgentInventoryPublisher } from './window-agent-inventory-publisher'
 import { registerWindowRpcHandlers, type WindowBusRpcHandlerMap } from './window-bus-client'
 import { subscribeWindowTopologyUpdates } from './window-topology-store'
 
@@ -71,6 +73,8 @@ export function registerPrimaryWindowBusEffect(effect: PrimaryWindowBusEffect): 
   }
 }
 
+registerPrimaryWindowBusEffect(startWindowAgentInventoryPublisher)
+
 export function PrimaryWindowBusHost(): null {
   useEffect(() => {
     const isPrimaryWindow =
@@ -79,6 +83,7 @@ export function PrimaryWindowBusHost(): null {
       return undefined
     }
     const stopTopology = subscribeWindowTopologyUpdates()
+    const stopDirectory = subscribeGlobalAgentDirectoryUpdates()
     activePrimaryHostCount += 1
     if (activePrimaryHostCount === 1) {
       for (const entry of handlerRegistrations) {
@@ -89,6 +94,7 @@ export function PrimaryWindowBusHost(): null {
       }
     }
     return () => {
+      stopDirectory()
       stopTopology()
       activePrimaryHostCount = Math.max(0, activePrimaryHostCount - 1)
       if (activePrimaryHostCount === 0) {
