@@ -41,6 +41,7 @@ import {
   type WorkspaceSessionEntriesPatch,
   type WorkspaceSessionEntriesPatchResult
 } from '../../shared/workspace-session/workspace-session-entries-patch'
+import { requirePrimaryOwnerSender } from '../window/registry/window-sender-trust-registry'
 
 export function registerSessionHandlers(store: Store, runtime: OrcaRuntimeService): void {
   // Why: renderer saves would change a fenced host's frozen source partition, or write back what a
@@ -99,11 +100,12 @@ export function registerSessionHandlers(store: Store, runtime: OrcaRuntimeServic
   ipcMain.handle(
     'session:set',
     (
-      _event,
+      event,
       args: WorkspaceSessionState,
       hostId?: string | null,
       options?: WindowSessionSetOptions
     ): WorkspaceSessionSetResult => {
+      requirePrimaryOwnerSender(event, 'session:set')
       if (isFenced(hostId)) {
         return { status: 'skipped' }
       }
@@ -178,7 +180,8 @@ export function registerSessionHandlers(store: Store, runtime: OrcaRuntimeServic
   // `view`: the window's view record of the workspaces main owns (main-owned layouts).
   ipcMain.handle(
     'session:patch',
-    (_event, args: WorkspaceSessionPatch, hostId?: string | null, view?: unknown) => {
+    (event, args: WorkspaceSessionPatch, hostId?: string | null, view?: unknown) => {
+      requirePrimaryOwnerSender(event, 'session:patch')
       patchWindowSession(() => args, hostId, undefined, null, parseWindowViewRecord(view))
     }
   )
@@ -187,12 +190,13 @@ export function registerSessionHandlers(store: Store, runtime: OrcaRuntimeServic
   ipcMain.handle(
     'session:patch-entries',
     (
-      _event,
+      event,
       args: WorkspaceSessionEntriesPatch,
       hostId?: string | null,
       relays?: unknown,
       view?: unknown
     ): WorkspaceSessionEntriesPatchResult => {
+      requirePrimaryOwnerSender(event, 'session:patch-entries')
       const { unkept, ...result } = patchWindowSession(
         (stored) => applyWorkspaceSessionEntriesPatch(stored, args),
         hostId,

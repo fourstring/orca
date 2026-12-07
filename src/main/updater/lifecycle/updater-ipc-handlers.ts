@@ -5,7 +5,7 @@ import type {
   UpdateCheckOptions
 } from '../../../shared/updater/update-status-types'
 import { RELEASE_CHANNELS, type ReleaseChannel } from '../../../shared/updater/release-channel'
-import { isTrustedUIRenderer } from '../../ipc/ui'
+import { requirePrimaryOwnerSender } from '../../window/registry/window-sender-trust-registry'
 import { updaterErrorMessage } from './updater-coded-error'
 import { updaterCodedMessage } from '../../../shared/updater/updater-failure-copy'
 import { getLoadedUpdateStatus, loadUpdaterService } from '../updater-service-slot'
@@ -45,16 +45,16 @@ export function registerUpdaterHandlers(): void {
     (await loadUpdaterService()).dismissAvailableUpdate()
   )
   ipcMain.handle('updater:snoozeRequiredUpdate', async (event) => {
-    assertTrustedUpdaterRecoverySender(event)
+    assertTrustedUpdaterRecoverySender(event, 'updater:snoozeRequiredUpdate')
     return (await loadUpdaterService()).snoozeRequiredUpdate()
   })
   // Package paths/native reveal belong only to the current trusted main renderer; refuse guests, popouts and stale/utility windows.
   ipcMain.handle('updater:getLinuxPackageInstallInstructions', async (event) => {
-    assertTrustedUpdaterRecoverySender(event)
+    assertTrustedUpdaterRecoverySender(event, 'updater:getLinuxPackageInstallInstructions')
     return (await loadUpdaterService()).getLinuxPackageInstallInstructions()
   })
   ipcMain.handle('updater:showLinuxPackage', async (event) => {
-    assertTrustedUpdaterRecoverySender(event)
+    assertTrustedUpdaterRecoverySender(event, 'updater:showLinuxPackage')
     return (await loadUpdaterService()).showLinuxPackage()
   })
   ipcMain.handle(
@@ -83,8 +83,6 @@ export function registerUpdaterHandlers(): void {
   )
 }
 
-function assertTrustedUpdaterRecoverySender(event: IpcMainInvokeEvent): void {
-  if (!isTrustedUIRenderer(event.sender)) {
-    throw new Error('Unauthorized updater package recovery sender')
-  }
+function assertTrustedUpdaterRecoverySender(event: IpcMainInvokeEvent, channel: string): void {
+  requirePrimaryOwnerSender(event, channel)
 }

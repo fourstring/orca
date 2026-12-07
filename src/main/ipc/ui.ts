@@ -3,13 +3,13 @@ import type { Store } from '../persistence/loading-store/store'
 import type { PersistedUIState } from '../../shared/orca-profiles/persisted-ui-state-types'
 import { isFeatureInteractionId } from '../../shared/feature-education/interactions/feature-interactions'
 import { isWslMoveWindowWriteHeld } from '../persistence/moving-wsl-projects/quiescence/wsl-move-window-write-hold'
-import {
-  isTrustedMainRendererSender,
-  type MainRendererSender
-} from './renderer-requests/main-renderer-sender-trust'
+import type { MainRendererSender } from './renderer-requests/main-renderer-sender-trust'
 import { registerLazyIpcHandleGroup } from './lazy-ipc-handle-group'
 import { activityMarkRegistryFor } from '../runtime/client/activity-marks/activity-mark-registry'
 import type { ActivityMarkPatch } from '../../shared/agent-status/activity-marks/activity-mark-patch'
+import { windowRegistry } from '../window/registry/managed-window-registry'
+import { getRendererChannelRoutingMode } from '../window/registry/renderer-channel-routing-policy'
+import { windowSenderTrustRegistry } from '../window/registry/window-sender-trust-registry'
 
 const UI_JIRA_FILTER_IPC_CHANNELS = [
   'ui:getJiraQuickFilters',
@@ -35,6 +35,15 @@ export function sendToTrustedUIRenderer(
   payload: unknown,
   excludedWebContentsId?: number
 ): void {
+  if (
+    getRendererChannelRoutingMode(channel) === 'workbench-fanout' &&
+    windowRegistry.listWorkbenchWebContents().length > 0
+  ) {
+    windowRegistry.broadcastToWorkbenchWindows(channel, payload, {
+      excludeWebContentsId: excludedWebContentsId
+    })
+    return
+  }
   const renderer = getTrustedUIRendererWebContents(excludedWebContentsId)
   renderer?.send(channel, payload)
 }
@@ -42,6 +51,10 @@ export function sendToTrustedUIRenderer(
 export function getTrustedUIRendererWebContents(
   excludedWebContentsId?: number
 ): WebContents | null {
+  const primary = windowRegistry.getPrimaryWebContents()
+  if (primary) {
+    return primary.id === excludedWebContentsId ? null : primary
+  }
   // Target only trusted app UI; retained browser/utility windows cannot consume these events.
   const rendererId = trustedUIRendererWebContentsId
   if (rendererId == null || rendererId === excludedWebContentsId) {
@@ -55,6 +68,10 @@ export function getTrustedUIRendererWebContents(
 }
 
 export function getTrustedUIRendererWindow(): BrowserWindow | null {
+  const primaryWindow = windowRegistry.getPrimaryWindow()
+  if (primaryWindow) {
+    return primaryWindow
+  }
   const renderer = getTrustedUIRendererWebContents()
   return renderer ? BrowserWindow.fromWebContents(renderer) : null
 }
@@ -114,6 +131,7 @@ export function registerUIHandlers(
   ipcMain.on('ui:performNativeSelectionAction', (event, action: unknown) => {
     if (
       !isTrustedUIRenderer(event.sender) &&
+      !windowSenderTrustRegistry.hasSenderCapability(event.sender, 'dashboard-popout') &&
       options.isDashboardPopoutRenderer?.(event.sender) !== true
     ) {
       return
@@ -128,5 +146,16 @@ export function registerUIHandlers(
 }
 
 export function isTrustedUIRenderer(sender: MainRendererSender): boolean {
-  return isTrustedMainRendererSender(sender, trustedUIRendererWebContentsId)
+  return windowSenderTrustRegistry.hasSenderCapability(sender, 'workbench-ui')
+}
+
+export function isTrustedPrimaryUIRenderer(sender: MainRendererSender): boolean {
+  return windowSenderTrustRegistry.hasSenderCapability(sender, 'primary-owner')
+}
+
+export function isTrustedUIRendererMainFrame(event: {
+  sender: MainRendererSender & { mainFrame: unknown }
+  senderFrame: unknown
+}): boolean {
+  return windowSenderTrustRegistry.hasWindowSenderCapability(event, 'primary-owner')
 }

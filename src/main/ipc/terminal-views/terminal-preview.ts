@@ -5,8 +5,7 @@ import type {
   TerminalPreviewSnapshot
 } from '../../../shared/terminal/replay/terminal-preview'
 import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
-import { isDashboardPopoutRenderer } from '../../window/dashboard-popout-window'
-import { isTrustedUIRenderer } from '../ui'
+import { windowSenderTrustRegistry } from '../../window/registry/window-sender-trust-registry'
 import { abortWhenRendererGone } from '../renderer-requests/renderer-lifetime-abort'
 import {
   TERMINAL_PREVIEW_OUTPUT_BATCH_MAX_BYTES,
@@ -19,9 +18,15 @@ function isValidPtyId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= PREVIEW_ID_MAX_LENGTH
 }
 
-// Both popout and main-renderer overlay host previews; trusted UI already has ordinary PTY access.
-function isTerminalPreviewRenderer(sender: WebContents): boolean {
-  return isDashboardPopoutRenderer(sender) || isTrustedUIRenderer(sender)
+// Both popout and primary main-renderer overlay host previews; auxiliary windows must not gain PTY input/fit.
+function isTerminalPreviewRenderer(event: {
+  readonly sender: WebContents
+  readonly senderFrame?: unknown
+}): boolean {
+  return (
+    windowSenderTrustRegistry.hasWindowSenderCapability(event, 'dashboard-popout') ||
+    windowSenderTrustRegistry.hasWindowSenderCapability(event, 'primary-owner')
+  )
 }
 /** Pop-out terminal transport with an atomic snapshot/live boundary. */
 export function registerTerminalPreviewHandlers(
@@ -97,7 +102,7 @@ export function registerTerminalPreviewHandlers(
       event,
       args: { ptyId?: unknown; opts?: { scrollbackRows?: unknown } }
     ): Promise<TerminalPreviewConnectResult> => {
-      if (!isTerminalPreviewRenderer(event.sender) || !isValidPtyId(args?.ptyId)) {
+      if (!isTerminalPreviewRenderer(event) || !isValidPtyId(args?.ptyId)) {
         return { snapshot: null, replay: [] }
       }
       const ptyId = args.ptyId
@@ -171,7 +176,7 @@ export function registerTerminalPreviewHandlers(
     'terminalPreview:input',
     (event, args: { ptyId?: unknown; data?: unknown }): Promise<boolean> => {
       if (
-        !isTerminalPreviewRenderer(event.sender) ||
+        !isTerminalPreviewRenderer(event) ||
         !isValidPtyId(args?.ptyId) ||
         typeof args.data !== 'string'
       ) {
@@ -183,7 +188,7 @@ export function registerTerminalPreviewHandlers(
 
   ipc.handle('terminalPreview:ack', (event, args: { ptyId?: unknown; bytes?: unknown }): void => {
     if (
-      !isTerminalPreviewRenderer(event.sender) ||
+      !isTerminalPreviewRenderer(event) ||
       !isValidPtyId(args?.ptyId) ||
       typeof args.bytes !== 'number' ||
       !Number.isFinite(args.bytes) ||
@@ -203,7 +208,7 @@ export function registerTerminalPreviewHandlers(
       args: { ptyId?: unknown; cols?: unknown; rows?: unknown }
     ): Promise<{ cols: number; rows: number } | null> => {
       if (
-        !isTerminalPreviewRenderer(event.sender) ||
+        !isTerminalPreviewRenderer(event) ||
         !isValidPtyId(args?.ptyId) ||
         typeof args.cols !== 'number' ||
         typeof args.rows !== 'number' ||
@@ -249,7 +254,7 @@ export function registerTerminalPreviewHandlers(
   )
 
   ipc.handle('terminalPreview:unsubscribe', (event, args: { ptyId?: unknown }): void => {
-    if (!isTerminalPreviewRenderer(event.sender) || !isValidPtyId(args?.ptyId)) {
+    if (!isTerminalPreviewRenderer(event) || !isValidPtyId(args?.ptyId)) {
       return
     }
     subscriptionsByContents.get(event.sender.id)?.get(args.ptyId)?.dispose()

@@ -13,6 +13,7 @@ import {
   settleRendererPreparationBeforeClose,
   setWindowCloseInFlight
 } from '../renderer-relays/native-unload-coordinator'
+import { authorizePrimaryOwnerSender } from '../registry/window-sender-trust-registry'
 
 export function installMainWindowCloseLifecycle(args: {
   focus: MainWindowFocusLifecycle
@@ -202,6 +203,7 @@ export function installMainWindowCloseLifecycle(args: {
   // Renderer prompts never reach will-prevent-unload. IPC is ordered, so a cancel before the newest ack is stale.
   const onCloseCancelled = (event: Electron.IpcMainEvent): void => {
     if (
+      !authorizePrimaryOwnerSender(event, closeCancelledChannel).ok ||
       event.sender.id !== rendererWebContentsId ||
       lastAcknowledgedRequestId !== closeRequestSequence
     ) {
@@ -213,7 +215,13 @@ export function installMainWindowCloseLifecycle(args: {
     }
   }
 
-  const onConfirmClose = (): void => {
+  const onConfirmClose = (event: Electron.IpcMainEvent): void => {
+    if (
+      !authorizePrimaryOwnerSender(event, confirmCloseChannel).ok ||
+      event.sender.id !== rendererWebContentsId
+    ) {
+      return
+    }
     setWindowCloseInFlight(rendererWebContents, null)
     clearQuitRendererAckTimer()
     windowCloseConfirmed = true

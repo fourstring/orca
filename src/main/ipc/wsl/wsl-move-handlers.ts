@@ -53,12 +53,19 @@ export const WSL_MOVE_HANDLER_CHANNELS = [
   'wslMove:useProjectHereAgain'
 ] as const
 
-type RendererEvent = { sender?: Pick<WebContents, 'id' | 'session'> }
+export type WslMoveRendererEvent = {
+  readonly sender?: Pick<WebContents, 'id' | 'session'> & {
+    readonly mainFrame?: unknown
+    isDestroyed?: () => boolean
+    getType?: () => string
+  }
+  readonly senderFrame?: unknown
+}
 
 export function registerWslMoveHandlers(
   getUserDataPath: () => string,
   /** The renderer stores live in the main window's storage; another window's copy is not them. */
-  isMainWindowRenderer: (senderId: number) => boolean,
+  assertMainWindowRenderer: (event: WslMoveRendererEvent, channel: string) => void,
   /** Built per call, only once the gate is open. */
   driverDeps?: () => WslMoveDriverDeps,
   /** Undo's reach into the host; absent, there is no host to stop. */
@@ -74,7 +81,12 @@ export function registerWslMoveHandlers(
   )
   ipcMain.handle(
     'wslMove:recordStoreRewritten',
-    (event: RendererEvent, request: unknown): WslMoveRecordStoreRewrittenResult => {
+    (event: WslMoveRendererEvent, request: unknown): WslMoveRecordStoreRewrittenResult => {
+      assertMainWindowRenderer(event, 'wslMove:recordStoreRewritten')
+      const sender = event.sender
+      if (!sender) {
+        return { recorded: false, reason: 'not-main-window' }
+      }
       // Renderer input: anything but two strings is an unknown store.
       if (
         typeof request !== 'object' ||
@@ -86,10 +98,6 @@ export function registerWslMoveHandlers(
       ) {
         return { recorded: false, reason: 'unknown-store' }
       }
-      const sender = event.sender
-      if (!sender || !isMainWindowRenderer(sender.id)) {
-        return { recorded: false, reason: 'not-main-window' }
-      }
       return recordWslMoveRendererStoreRewritten(
         getUserDataPath(),
         { migrationId: request.migrationId, storeId: request.storeId },
@@ -97,52 +105,44 @@ export function registerWslMoveHandlers(
       )
     }
   )
-  registerWslMoveDriverHandlers(getUserDataPath, isMainWindowRenderer, driverDeps, readSettings)
-  registerWslMoveUseHereHandler(getUserDataPath, isMainWindowRenderer, undoPorts)
+  registerWslMoveDriverHandlers(getUserDataPath, assertMainWindowRenderer, driverDeps, readSettings)
+  registerWslMoveUseHereHandler(getUserDataPath, assertMainWindowRenderer, undoPorts)
 }
 
 function registerWslMoveDriverHandlers(
   getUserDataPath: () => string,
-  isMainWindowRenderer: (senderId: number) => boolean,
+  assertMainWindowRenderer: (event: WslMoveRendererEvent, channel: string) => void,
   driverDeps: (() => WslMoveDriverDeps) | undefined,
   readSettings: () => WslHostsSetting
 ): void {
   // Gate first: with it closed, no dependency is built and nothing is read. A new move also needs
   // no block learned this run; cancelling a running one never does.
-  const refuseUnlessOpen = (
-    event: RendererEvent,
-    gate: () => boolean = wslHostsAcceptNewWork
-  ): WslMoveRefusal | null => {
-    if (!gate() || !driverDeps) {
-      return { outcome: 'refused', code: 'wsl_move_unavailable' }
-    }
-    const sender = event.sender
-    return sender && isMainWindowRenderer(sender.id)
-      ? null
-      : { outcome: 'refused', code: 'wsl_move_unavailable', detail: 'not-main-window' }
-  }
+  const refuseUnlessOpen = (gate: () => boolean = wslHostsAcceptNewWork): WslMoveRefusal | null =>
+    gate() && driverDeps ? null : { outcome: 'refused', code: 'wsl_move_unavailable' }
   // A new move is new work: with the setting off it is refused, as serve-only refuses it.
-  const refuseNewMove = (event: RendererEvent): WslMoveRefusal | null =>
-    refuseUnlessOpen(event) ??
+  const refuseNewMove = (): WslMoveRefusal | null =>
+    refuseUnlessOpen() ??
     (wslHostsOptedIn(readSettings())
       ? null
       : { outcome: 'refused', code: 'wsl_move_unavailable', detail: 'wsl-hosts-off' })
   ipcMain.handle(
     'wslMove:preview',
-    async (event: RendererEvent, request: unknown): Promise<WslMovePreview> => {
+    async (event: WslMoveRendererEvent, request: unknown): Promise<WslMovePreview> => {
+      assertMainWindowRenderer(event, 'wslMove:preview')
       const parsed = parseWslMoveRequest(request)
       return (
-        refuseNewMove(event) ??
+        refuseNewMove() ??
         (parsed && driverDeps ? previewWslMove(driverDeps(), parsed) : invalidRequest())
       )
     }
   )
   ipcMain.handle(
     'wslMove:start',
-    async (event: RendererEvent, request: unknown): Promise<WslMoveResult> => {
+    async (event: WslMoveRendererEvent, request: unknown): Promise<WslMoveResult> => {
+      assertMainWindowRenderer(event, 'wslMove:start')
       const parsed = parseWslMoveRequest(request)
       return (
-        refuseNewMove(event) ??
+        refuseNewMove() ??
         (parsed && driverDeps
           ? runTrackedWslMove(driverDeps(), (deps) => moveProjectsToWslHost(deps, parsed))
           : invalidRequest())
@@ -154,13 +154,14 @@ function registerWslMoveDriverHandlers(
   )
   // The quit prompt's question; a quit now loses the run, which the next launch undoes.
   ipcMain.handle('wslMove:isRunning', (): boolean => wslHostsGateOpen() && isAnyWslMoveRunning())
-  ipcMain.handle(
-    'wslMove:cancel',
-    (event: RendererEvent, distro: unknown): boolean =>
-      refuseUnlessOpen(event, wslHostsGateOpen) === null &&
+  ipcMain.handle('wslMove:cancel', (event: WslMoveRendererEvent, distro: unknown): boolean => {
+    assertMainWindowRenderer(event, 'wslMove:cancel')
+    return (
+      refuseUnlessOpen(wslHostsGateOpen) === null &&
       typeof distro === 'string' &&
       cancelWslMove(distro)
-  )
+    )
+  })
 }
 
 function invalidRequest(): WslMoveRefusal {
@@ -169,19 +170,16 @@ function invalidRequest(): WslMoveRefusal {
 
 function registerWslMoveUseHereHandler(
   getUserDataPath: () => string,
-  isMainWindowRenderer: (senderId: number) => boolean,
+  assertMainWindowRenderer: (event: WslMoveRendererEvent, channel: string) => void,
   createUndoPorts: () => WslMoveUndoPorts
 ): void {
   ipcMain.handle(
     'wslMove:useProjectHereAgain',
-    async (event: { sender?: WebContents }, request: unknown): Promise<WslMoveUseLocallyResult> => {
+    async (event: WslMoveRendererEvent, request: unknown): Promise<WslMoveUseLocallyResult> => {
+      assertMainWindowRenderer(event, 'wslMove:useProjectHereAgain')
       // Gate first: with it closed, nothing is read. Serve-only keeps the way back.
       if (!wslHostsServing()) {
         return { released: false, reason: 'gated-off' }
-      }
-      const sender = event.sender
-      if (!sender || !isMainWindowRenderer(sender.id)) {
-        return { released: false, reason: 'failed', detail: 'not-main-window' }
       }
       if (
         typeof request !== 'object' ||

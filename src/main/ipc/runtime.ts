@@ -23,6 +23,10 @@ import { publishMobileProjectSections } from '../runtime/sidebar-inputs/catalog/
 import { ensureBundledMobileWebBundleCheckedAsync } from '../runtime/rpc/methods/mobile-delivery/bundled-mobile-web-bundle'
 import { warmGitBashAvailabilityWithin } from '../pty/shell-startup/git-bash'
 import { MACHINE_NAME_PUBLISH_WAIT_MS } from '../runtime/hosts/platform-probe/runtime-machine-name'
+import {
+  authorizePrimaryOwnerSender,
+  requirePrimaryOwnerSender
+} from '../window/registry/window-sender-trust-registry'
 
 function boundTerminalFitRestore(pending: Promise<boolean>): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -64,13 +68,11 @@ export function registerRuntimeHandlers(runtime: OrcaRuntimeService): void {
   ipcMain.handle(
     'runtime:syncWindowGraph',
     async (event, graph: RuntimeRendererSyncWindowGraph): Promise<RuntimeSyncWindowGraphResult> => {
+      // Queued calls from a disposed frame or auxiliary window must not claim the authoritative graph.
+      requirePrimaryOwnerSender(event, 'runtime:syncWindowGraph')
       const window = BrowserWindow.fromWebContents(event.sender)
       if (!window) {
         throw new Error('Runtime graph sync must originate from a BrowserWindow')
-      }
-      if (event.senderFrame !== event.sender.mainFrame) {
-        // Queued calls from a disposed frame must not settle the replacement document's generation.
-        throw new Error('Runtime graph sync must originate from the current main frame')
       }
       if (typeof graph.rendererGeneration !== 'string' || graph.rendererGeneration.length === 0) {
         throw new Error('Runtime graph sync requires a renderer generation')
@@ -94,8 +96,12 @@ export function registerRuntimeHandlers(runtime: OrcaRuntimeService): void {
 
   ipcMain.removeHandler('runtime:syncAgentStatus')
   ipcMain.handle('runtime:syncAgentStatus', (event, batch: RendererStatusPublication) => {
+    // Return superseded so auxiliary RendererStatusSender deactivates instead of retry-looping.
+    if (!authorizePrimaryOwnerSender(event, 'runtime:syncAgentStatus').ok) {
+      return { accepted: false, reason: 'superseded' }
+    }
     const window = BrowserWindow.fromWebContents(event.sender)
-    if (!window || event.senderFrame !== event.sender.mainFrame) {
+    if (!window) {
       return { accepted: false, reason: 'superseded' }
     }
     return runtime.syncRendererAgentStatus(window.id, batch)

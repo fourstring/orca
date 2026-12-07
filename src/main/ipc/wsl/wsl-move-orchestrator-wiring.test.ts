@@ -59,6 +59,10 @@ vi.mock('../../persistence/moving-wsl-projects/wsl-move-orchestrator', () => ({
 
 async function load() {
   const instance = await import('../../wsl/host-lifecycle/wsl-host-service-instance')
+  const { registerTestPrimaryWindow } =
+    await import('../../window/registry/testing/test-managed-window')
+  const { WindowTrustRejectionError } =
+    await import('../../window/registry/window-sender-trust-registry')
   const wiring = await import('./wsl-move-orchestrator-wiring')
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: construction reads only getSettings.
   const store = { getSettings: () => ({ experimentalWslHosts: true }) } as never
@@ -73,7 +77,7 @@ async function load() {
       onStatusesChanged: () => () => {}
     } as never)
   const list = () => state.handlers.get('wslMoveOrchestrator:list')?.()
-  return { register, installService, list }
+  return { register, installService, list, registerTestPrimaryWindow, WindowTrustRejectionError }
 }
 
 describe('registerWslMoveOrchestrator', () => {
@@ -109,16 +113,38 @@ describe('registerWslMoveOrchestrator', () => {
   })
 
   it('replays a project-opened that arrived before the host service', async () => {
-    const { register, installService } = await load()
-    register()
-    const opened = state.handlers.get('wslMoveOrchestrator:projectOpened')
-    opened?.({ sender: MAIN_WINDOW }, 'Ubuntu')
-    opened?.({ sender: { id: 99 } }, 'Debian')
-    expect(state.triggers).toEqual([])
+    const { register, installService, registerTestPrimaryWindow, WindowTrustRejectionError } =
+      await load()
+    const primary = registerTestPrimaryWindow({ webContentsId: MAIN_WINDOW.id })
+    try {
+      register()
+      const opened = state.handlers.get('wslMoveOrchestrator:projectOpened')
+      opened?.(primary.event, 'Ubuntu')
+      const untrustedFrame = { frameToken: 'untrusted-frame' }
+      expect(() =>
+        opened?.(
+          {
+            sender: {
+              id: 99,
+              mainFrame: untrustedFrame,
+              isDestroyed: () => false,
+              getType: () => 'window'
+            },
+            senderFrame: untrustedFrame
+          },
+          'Debian'
+        )
+      ).toThrowError(
+        new WindowTrustRejectionError('wslMoveOrchestrator:projectOpened', 'PRIMARY_OWNER_REQUIRED')
+      )
+      expect(state.triggers).toEqual([])
 
-    installService()
+      installService()
 
-    expect(state.triggers).toEqual([['Ubuntu', 'project-opened']])
+      expect(state.triggers).toEqual([['Ubuntu', 'project-opened']])
+    } finally {
+      primary.unregister()
+    }
   })
 
   it('publishes the adopted sidecar records on construction', async () => {

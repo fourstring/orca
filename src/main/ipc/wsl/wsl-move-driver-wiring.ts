@@ -50,6 +50,7 @@ import {
 import { buildWslMoveShellHistoryBlobs } from '../../persistence/moving-wsl-projects/terminal-state/wsl-move-shell-history-blobs'
 import { inspectPtyProviderProcessForRenderer } from '../../providers/pty/process-inspection'
 import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
+import { requirePrimaryOwnerSender } from '../../window/registry/window-sender-trust-registry'
 import { getTrustedUIRendererWebContents, getTrustedUIRendererWindow } from '../ui'
 import { registerWslMoveHandlers } from './wsl-move-handlers'
 import { wslMoveMappedDrivePorts } from './wsl-move-mapped-drive-ports'
@@ -80,7 +81,7 @@ export function registerWslMoveWiring(store: Store, runtime: OrcaRuntimeService)
   setWslMoveReloadLanding(() => leaveSettingsForWslMoveReload(store))
   registerWslMoveHandlers(
     () => app.getPath('userData'),
-    (senderId) => getTrustedUIRendererWebContents()?.id === senderId,
+    (event, channel) => requirePrimaryOwnerSender(event, channel),
     () => createWslMoveDriverDeps(store, runtime, 'user'),
     () => createWslMoveUndoPorts(store, app.getPath('userData')),
     () => store.getSettings()

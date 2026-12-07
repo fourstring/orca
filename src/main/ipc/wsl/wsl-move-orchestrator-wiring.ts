@@ -3,7 +3,7 @@
  * closed, or until a WSL host service exists, nothing is constructed and the IPC answers empty.
  * Automatic starts also stop when ORCA_WSL_MOVE_AUTO=0; explicit user actions still run.
  */
-import { app, ipcMain, type WebContents } from 'electron'
+import { app, ipcMain } from 'electron'
 import {
   WSL_MOVE_CUTOVER_PHASES,
   wslMoveJournalKey
@@ -45,7 +45,11 @@ import { wslHostAddRefusal } from '../../wsl/host-lifecycle/wsl-host-add-admissi
 import { runAsWslUserAct } from '../../wsl/filesystem/wsl-unc-access-gate'
 import { getWslHostService } from '../../wsl/host-lifecycle/wsl-host-service-instance'
 import { onWslHostUserAction } from '../../wsl/host-lifecycle/wsl-host-user-actions'
-import { getTrustedUIRendererWebContents, getTrustedUIRendererWindow } from '../ui'
+import {
+  requirePrimaryOwnerSender,
+  type WindowTrustEventLike
+} from '../../window/registry/window-sender-trust-registry'
+import { getTrustedUIRendererWindow } from '../ui'
 import { onWslMoveReleasedByUser, releaseWslMoveChainHere } from './wsl-move-release-here'
 import { createWslMoveUndoPorts } from './wsl-move-undo-wiring'
 import { isDistroInUse } from '../../persistence/moving-wsl-projects/quiescence/wsl-move-distro-in-use'
@@ -198,8 +202,6 @@ export function registerWslMoveOrchestrator(
   for (const channel of WSL_MOVE_ORCHESTRATOR_HANDLER_CHANNELS) {
     ipcMain.removeHandler(channel)
   }
-  const isMainWindow = (sender: WebContents | undefined): boolean =>
-    !!sender && getTrustedUIRendererWebContents()?.id === sender.id
   // Not setting-gated: a move already in flight when the setting turns off stays visible.
   // Null before construction: the first publish is then the window's snapshot, not a change.
   ipcMain.handle('wslMoveOrchestrator:list', (): WslMoveOrchestratorRecord[] | null =>
@@ -208,25 +210,24 @@ export function registerWslMoveOrchestrator(
   // T2: the window opened a bridge project of this distro; the orchestrator checks it is running.
   ipcMain.handle(
     'wslMoveOrchestrator:projectOpened',
-    (event: { sender?: WebContents }, distro: unknown): void => {
+    (event: WindowTrustEventLike, distro: unknown): void => {
+      requirePrimaryOwnerSender(event, 'wslMoveOrchestrator:projectOpened')
       // Before construction it is held and replayed: the window sends it once per distro change.
-      if (
-        wslHostsOptedIn(store.getSettings()) &&
-        isMainWindow(event.sender) &&
-        typeof distro === 'string'
-      ) {
+      if (wslHostsOptedIn(store.getSettings()) && typeof distro === 'string') {
         noteWslMoveProjectOpened(distro)
       }
     }
   )
   ipcMain.handle(
     'wslMoveOrchestrator:userAction',
-    async (event: { sender?: WebContents }, request: unknown) => {
+    async (event: WindowTrustEventLike, request: unknown) => {
+      requirePrimaryOwnerSender(event, 'wslMoveOrchestrator:userAction')
+      if (!wslHostsGateOpen()) {
+        return null
+      }
       const orchestrator = currentWslMoveOrchestrator()
       if (
         !orchestrator ||
-        !wslHostsGateOpen() ||
-        !isMainWindow(event.sender) ||
         typeof request !== 'object' ||
         request === null ||
         !('distro' in request) ||
@@ -249,9 +250,9 @@ export function registerWslMoveOrchestrator(
   )
   ipcMain.handle(
     'wslMoveOrchestrator:answerSleptPanes',
-    (event: { sender?: WebContents }, request: unknown): void => {
+    (event: WindowTrustEventLike, request: unknown): void => {
+      requirePrimaryOwnerSender(event, 'wslMoveOrchestrator:answerSleptPanes')
       if (
-        !isMainWindow(event.sender) ||
         typeof request !== 'object' ||
         request === null ||
         !('requestId' in request) ||

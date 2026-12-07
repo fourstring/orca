@@ -16,6 +16,7 @@ import { rememberWindowMaterial } from './presentation/window-material-suppressi
 import { markSystemSessionEnding } from '../crash-reporting/process-exits/expected-teardown-state'
 import { recordDurableCrashBreadcrumb } from '../crash-reporting/breadcrumbs/durable-crash-breadcrumb'
 import { clearTrustedUIRendererWebContentsId, setTrustedUIRendererWebContentsId } from '../ipc/ui'
+import { windowRegistry } from './registry/managed-window-registry'
 import { flushUnsavedCloudSessions } from '../orca-profiles/cloud-session/profile-cloud-session-owner'
 import { isSignInRequiredByManagedPolicy } from '../orca-profiles/managed-policy/managed-policy-state'
 import type { NativeSettingsProjection } from '../core-desktop/native-settings-projection'
@@ -180,6 +181,13 @@ export function createMainWindow(
   mainWindow.webContents.setMaxListeners(WEB_CONTENTS_MAX_LISTENERS_PER_EVENT)
   const rendererWebContentsId = mainWindow.webContents.id
   installWindowsPathRegistryChangeListener(mainWindow)
+  const unregisterManagedWindow = windowRegistry.registerWindow({
+    windowId: 'win_primary',
+    role: 'primary',
+    slotKey: 'primary',
+    surfaceKind: null,
+    window: mainWindow
+  })
   // Native paste fallback is privileged; trust only the top-level renderer.
   setTrustedUIRendererWebContentsId(rendererWebContentsId)
 
@@ -260,6 +268,7 @@ export function createMainWindow(
     focus.dispose()
     browserManager.setDictationShortcutForwardingPredicate(null)
     powerMonitor.removeListener('resume', onSystemResume)
+    unregisterManagedWindow()
     clearTrustedUIRendererWebContentsId(rendererWebContentsId)
     state.dispose()
   })

@@ -1,11 +1,7 @@
-import { isTrustedMainRendererSender } from '../renderer-requests/main-renderer-sender-trust'
+import { windowSenderTrustRegistry } from '../../window/registry/window-sender-trust-registry'
 
-let trustedBrowserRendererWebContentsId: number | null = null
-
-export function setTrustedBrowserRendererWebContentsId(webContentsId: number | null): void {
-  trustedBrowserRendererWebContentsId = webContentsId
-}
+export function setTrustedBrowserRendererWebContentsId(_webContentsId: number | null): void {}
 
 export function isTrustedBrowserRenderer(sender: Electron.WebContents): boolean {
-  return isTrustedMainRendererSender(sender, trustedBrowserRendererWebContentsId)
+  return windowSenderTrustRegistry.hasSenderCapability(sender, 'browser-host')
 }

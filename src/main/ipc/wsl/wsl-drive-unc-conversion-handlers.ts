@@ -25,7 +25,7 @@ import {
 } from '../../wsl/filesystem/wsl-drive-unc-conversion-startup'
 import { wslHostsGateOpen, wslHostsOptedIn } from '../../wsl/host-lifecycle/wsl-host-gate'
 import { createWslMoveDriverDeps } from './wsl-move-driver-wiring'
-import { getTrustedUIRendererWebContents } from '../ui'
+import { requirePrimaryOwnerSender } from '../../window/registry/window-sender-trust-registry'
 import {
   listPendingWslDriveUncRendererRewrites,
   recordWslDriveUncRendererStoreRewritten
@@ -53,6 +53,7 @@ export function registerWslDriveUncConversionHandlers(
   ipcMain.handle(
     'wslDriveUnc:convert',
     async (event: IpcMainInvokeEvent, args: unknown): Promise<WslDriveUncConversionResult> => {
+      requirePrimaryOwnerSender(event, 'wslDriveUnc:convert')
       // Opt-in, so the setting off or a block learned this run stops a conversion before it starts.
       if (!isAvailable() || !wslHostsOptedIn(store.getSettings())) {
         throw new Error('wsl_drive_unc_unavailable')
@@ -104,12 +105,9 @@ export function registerWslDriveUncConversionHandlers(
   ipcMain.handle(
     'wslDriveUnc:recordStoreRewritten',
     (event: IpcMainInvokeEvent, args: unknown): WslMoveRecordStoreRewrittenResult => {
+      requirePrimaryOwnerSender(event, 'wslDriveUnc:recordStoreRewritten')
       if (!wslHostsGateOpen()) {
         return { recorded: false, reason: 'gated-off' }
-      }
-      // The stores live in the main window's storage; another window's copy is not them.
-      if (getTrustedUIRendererWebContents()?.id !== event.sender.id) {
-        return { recorded: false, reason: 'not-main-window' }
       }
       const record = typeof args === 'object' && args !== null ? args : {}
       const migrationId = 'migrationId' in record ? record.migrationId : undefined

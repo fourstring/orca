@@ -12,6 +12,7 @@ import {
   structuredAgentSessionsHeld
 } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import { subscribeAgentSessionUploadRemoval } from '../native-chat/agent-session-attachments/agent-session-attachment-store-registry'
+import { requirePrimaryOwnerSender } from '../window/registry/window-sender-trust-registry'
 
 export function registerMainProcessIpcHandlers(): void {
   ipcMain.handle('app:awaitFirstWindowStartupServices', async () => {
@@ -24,7 +25,8 @@ export function registerMainProcessIpcHandlers(): void {
   ipcMain.handle('app:awaitGitEnvironmentStartupBarrier', async () => {
     await Promise.all([state.shellPathReady, state.managedWslCliStartupBarrierReady])
   })
-  ipcMain.handle('app:prepareTerminalStartupRestoration', async () => {
+  ipcMain.handle('app:prepareTerminalStartupRestoration', async (event) => {
+    requirePrimaryOwnerSender(event, 'app:prepareTerminalStartupRestoration')
     await Promise.all([
       state.firstWindowStartupServicesReady,
       state.managedWslCliStartupBarrierReady
@@ -46,7 +48,8 @@ export function registerMainProcessIpcHandlers(): void {
       window.webContents.send('app:agentSessionUploadRemoved', uploadDir)
     }
   })
-  ipcMain.handle('app:recoverLegacyWorkerTerminalsForRendererStartup', async (_event, options) => {
+  ipcMain.handle('app:recoverLegacyWorkerTerminalsForRendererStartup', async (event, options) => {
+    requirePrimaryOwnerSender(event, 'app:recoverLegacyWorkerTerminalsForRendererStartup')
     const { recoverLegacyWorkerTerminalsForRendererStartup } =
       await import('./pty-startup/legacy-worker-renderer-recovery')
     return recoverLegacyWorkerTerminalsForRendererStartup({

@@ -3,7 +3,8 @@ import type { WebContents } from 'electron'
 
 vi.mock('electron', () => ({ BrowserWindow: {}, ipcMain: {}, webContents: {} }))
 
-const { setTrustedUIRendererWebContentsId } = await import('../ui')
+const { registerTestPrimaryWindow } =
+  await import('../../window/registry/testing/test-managed-window')
 const { handleAppQuitRequest } = await import('./app-quit-request')
 
 function quitRequest({
@@ -23,14 +24,18 @@ function quitRequest({
 }
 
 it('quits only for the trusted app window main frame', () => {
-  setTrustedUIRendererWebContentsId(7)
-  const quit = vi.fn()
+  const { unregister } = registerTestPrimaryWindow({ webContentsId: 7 })
+  try {
+    const quit = vi.fn()
 
-  handleAppQuitRequest(quitRequest({ id: 8 }), quit)
-  handleAppQuitRequest(quitRequest({ type: 'webview' }), quit)
-  handleAppQuitRequest(quitRequest({ fromSubframe: true }), quit)
-  expect(quit).not.toHaveBeenCalled()
+    handleAppQuitRequest(quitRequest({ id: 8 }), quit)
+    handleAppQuitRequest(quitRequest({ type: 'webview' }), quit)
+    handleAppQuitRequest(quitRequest({ fromSubframe: true }), quit)
+    expect(quit).not.toHaveBeenCalled()
 
-  handleAppQuitRequest(quitRequest(), quit)
-  expect(quit).toHaveBeenCalledTimes(1)
+    handleAppQuitRequest(quitRequest(), quit)
+    expect(quit).toHaveBeenCalledTimes(1)
+  } finally {
+    unregister()
+  }
 })

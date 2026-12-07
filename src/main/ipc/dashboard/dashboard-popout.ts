@@ -13,7 +13,11 @@ import {
 } from '../../window/dashboard-popout-window'
 import { safelyRevealWindow } from '../../window/activation/focus-existing-window'
 import { isBackgroundLaunch } from '../../window/activation/foreground-activation-policy'
-import { getTrustedUIRendererWindow, isTrustedUIRenderer, sendToTrustedUIRenderer } from '../ui'
+import {
+  getTrustedUIRendererWindow,
+  isTrustedPrimaryUIRenderer,
+  sendToTrustedUIRenderer
+} from '../ui'
 import {
   admitDashboardSnapshot,
   isDashboardPaneKey,
@@ -58,7 +62,7 @@ export function registerDashboardPopoutHandlers(
   })
 
   ipc.handle('dashboardPopout:open', (event): void => {
-    if (!isTrustedUIRenderer(event.sender) || !isDashboardEnabled(store)) {
+    if (!isTrustedPrimaryUIRenderer(event.sender) || !isDashboardEnabled(store)) {
       return
     }
     createOrFocusDashboardPopout(nativeSettings, {
@@ -67,7 +71,7 @@ export function registerDashboardPopoutHandlers(
   })
 
   ipc.handle('dashboard:publishSnapshot', (event, snapshot: unknown): void => {
-    if (!isTrustedUIRenderer(event.sender) || !isDashboardEnabled(store)) {
+    if (!isTrustedPrimaryUIRenderer(event.sender) || !isDashboardEnabled(store)) {
       return
     }
     const admitted = admitDashboardSnapshot(snapshot)
@@ -99,7 +103,7 @@ export function registerDashboardPopoutHandlers(
   })
 
   ipc.handle('dashboard:getPopoutOpen', (event): boolean =>
-    isTrustedUIRenderer(event.sender) && isDashboardEnabled(store)
+    isTrustedPrimaryUIRenderer(event.sender) && isDashboardEnabled(store)
       ? getDashboardPopoutWindow() !== null
       : false
   )

@@ -14,6 +14,7 @@ import type { KeybindingOverrides } from '../../shared/keybindings/types'
 import { installCompanionWindowZoom, zoomCompanionWindow } from './companion-window-zoom'
 import { sharedPreloadWindowArguments } from './shared-preload-window-arguments'
 import { isMacAppPasteInput } from './editing/mac-app-paste-input'
+import { windowSenderTrustRegistry } from './registry/window-sender-trust-registry'
 
 const MIN_WIDTH = 480
 const MIN_HEIGHT = 360
@@ -143,6 +144,10 @@ export function createOrFocusDashboardPopout(
   )
   window.webContents.session.setPermissionCheckHandler(() => false)
   dashboardPopoutWindow = window
+  const revokeDashboardPopoutTrust = windowSenderTrustRegistry.grantCompanionCapabilities(
+    window.webContents.id,
+    ['dashboard-popout']
+  )
   broadcastPopoutOpenChanged(true)
 
   // Apply persisted app zoom or the popout always opens at 100%.
@@ -230,6 +235,7 @@ export function createOrFocusDashboardPopout(
     mainI18n.off('languageChanged', updateTitle)
     app.removeListener('before-quit', freezeBounds)
     unsubscribeUIChanged?.()
+    revokeDashboardPopoutTrust()
     if (dashboardPopoutWindow === window) {
       dashboardPopoutWindow = null
     }

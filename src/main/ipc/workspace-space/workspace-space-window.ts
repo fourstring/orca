@@ -1,6 +1,6 @@
 import { BrowserWindow, ipcMain } from 'electron'
 import type { IpcHandleRegistrar } from '../lazy-ipc-handle-group'
-import { getTrustedUIRendererWebContents, isTrustedUIRenderer } from '../ui'
+import { getTrustedUIRendererWebContents, isTrustedPrimaryUIRenderer } from '../ui'
 import {
   createOrFocusWorkspaceSpaceWindow,
   getWorkspaceSpaceWindow,
@@ -35,12 +35,12 @@ export function registerWorkspaceSpaceWindowHandlers(
   }
 
   ipc.handle('workspaceSpace:openWindow', (event): void => {
-    if (isTrustedUIRenderer(event.sender)) {
+    if (isTrustedPrimaryUIRenderer(event.sender)) {
       createOrFocusWorkspaceSpaceWindow(nativeSettings, () => keybindings?.getOverrides())
     }
   })
   ipc.handle('workspaceSpace:publishWindowState', (event, state: unknown): void => {
-    if (isTrustedUIRenderer(event.sender)) {
+    if (isTrustedPrimaryUIRenderer(event.sender)) {
       getWorkspaceSpaceWindow()?.webContents.send('workspaceSpace:windowState', state)
     }
   })
