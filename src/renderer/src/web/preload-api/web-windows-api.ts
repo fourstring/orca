@@ -143,7 +143,7 @@ export function createWebWindowsApi(options?: CreateWebWindowsApiOptions): OrcaW
       patchQueue = run.catch(() => undefined)
       return run
     },
-    getAuxiliaryDecks: () => Promise.resolve(null),
+    getAuxiliaryDecks: () => Promise.resolve({ status: 'ok' as const, deck: null }),
     patchAuxiliaryDeck: () => Promise.resolve({ status: 'skipped' as const }),
     stageAuxiliaryBeforeUnloadSync: () => false,
     requestAuxiliaryContentWidth: () => Promise.resolve(),

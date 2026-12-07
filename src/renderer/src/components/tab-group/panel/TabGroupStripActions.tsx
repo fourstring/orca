@@ -5,6 +5,7 @@ import { getRepoIdFromWorktreeId } from '../../../../../shared/worktree/id'
 import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../../shared/workspace/identity/floating-workspace-id'
 import { cn } from '@/lib/class-names'
 import { TabBarQuickCommandsButton } from '../../tab-bar/quick-commands/TabBarQuickCommandsButton'
+import { useIsEditorOnlyTabGroupHost } from '../tab-group-editor-only-context'
 import { TabGroupPaneActionsMenu } from './TabGroupPaneActionsMenu'
 
 const QUICK_COMMANDS_SLOT_CLASS =
@@ -30,10 +31,13 @@ export function TabGroupStripActions({
 }: TabGroupStripActionsProps): React.JSX.Element {
   const quickCommandsSlotRef = useRef<HTMLDivElement>(null)
   const [paneActionsOpen, setPaneActionsOpen] = useState(false)
+  const isEditorOnly = useIsEditorOnlyTabGroupHost()
   const repoCandidate =
     worktreeId === FLOATING_TERMINAL_WORKTREE_ID ? null : getRepoIdFromWorktreeId(worktreeId)
   const hasQuickCommandsTarget = useAppStore((state) =>
-    repoCandidate ? getIndexedReposById(state.repos, repoCandidate).length > 0 : false
+    !isEditorOnly && repoCandidate
+      ? getIndexedReposById(state.repos, repoCandidate).length > 0
+      : false
   )
 
   return (
@@ -45,16 +49,18 @@ export function TabGroupStripActions({
       style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
     >
       {/* Why: drop an action whole once it cannot fit beside the tab floor. */}
-      <div ref={quickCommandsSlotRef} className={QUICK_COMMANDS_SLOT_CLASS}>
-        <TabBarQuickCommandsButton
-          worktreeId={worktreeId}
-          groupId={groupId}
-          isFocused={isFocused}
-          overflowMenuOpen={paneActionsOpen}
-          onOverflowMenuOpenChange={setPaneActionsOpen}
-          singleSlotOverflow={!hasSplitGroups}
-        />
-      </div>
+      {isEditorOnly ? null : (
+        <div ref={quickCommandsSlotRef} className={QUICK_COMMANDS_SLOT_CLASS}>
+          <TabBarQuickCommandsButton
+            worktreeId={worktreeId}
+            groupId={groupId}
+            isFocused={isFocused}
+            overflowMenuOpen={paneActionsOpen}
+            onOverflowMenuOpenChange={setPaneActionsOpen}
+            singleSlotOverflow={!hasSplitGroups}
+          />
+        </div>
+      )}
       {hasSplitGroups || hasQuickCommandsTarget ? (
         <div className="contents @max-[114px]/tab-strip:hidden group-has-[[data-pinned-home-with-strip]]/tab-strip-row:@max-[154px]/tab-strip:hidden">
           <div className={hasSplitGroups ? 'contents' : PANE_ACTIONS_SINGLE_SLOT_CLASS}>

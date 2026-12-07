@@ -33,6 +33,7 @@ import {
 import { LandingAgentResults, LandingDefaultAgentItem } from './split-pane-landing-agents'
 import { LandingFileResults } from './split-pane-landing-files'
 import { LandingItemShortcut, landingQueryMatches } from './split-pane-landing-item'
+import { useIsEditorOnlyTabGroupHost } from '../tab-group-editor-only-context'
 
 /** Fills an empty split pane so the user picks what opens there; each action creates into this group. */
 export function SplitPaneLanding({
@@ -110,15 +111,18 @@ export function SplitPaneLanding({
     )
   }
 
+  const isEditorOnly = useIsEditorOnlyTabGroupHost()
   const actions: LandingAction[] = [
-    {
-      id: 'terminal',
-      icon: TerminalSquare,
-      label: t('components.tabGroup.splitPaneLanding.terminal', 'Terminal'),
-      shortcut: terminalShortcut,
-      onSelect: openTerminal
-    },
-    browserEnabled
+    !isEditorOnly
+      ? {
+          id: 'terminal',
+          icon: TerminalSquare,
+          label: t('components.tabGroup.splitPaneLanding.terminal', 'Terminal'),
+          shortcut: terminalShortcut,
+          onSelect: openTerminal
+        }
+      : null,
+    !isEditorOnly && browserEnabled
       ? {
           id: 'browser',
           icon: Globe,
@@ -134,7 +138,7 @@ export function SplitPaneLanding({
       shortcut: markdownShortcut,
       onSelect: openMarkdown
     },
-    emulatorEnabled
+    !isEditorOnly && emulatorEnabled
       ? {
           id: 'emulator',
           icon: Smartphone,
@@ -147,10 +151,9 @@ export function SplitPaneLanding({
     (action): action is LandingAction => action !== null && landingQueryMatches(action.label, query)
   )
   const searching = query.trim() !== ''
-  const searchLabel = t(
-    'components.tabGroup.splitPaneLanding.searchAgentsAndFiles',
-    'Search agents and files'
-  )
+  const searchLabel = isEditorOnly
+    ? t('components.tabGroup.splitPaneLanding.searchFiles', 'Search files')
+    : t('components.tabGroup.splitPaneLanding.searchAgentsAndFiles', 'Search agents and files')
   const closePaneLabel = t('components.tabGroup.splitPaneLanding.closePane', 'Close pane')
 
   const changeSelected = (next: string): void => {
@@ -187,7 +190,12 @@ export function SplitPaneLanding({
   }
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key === 'ArrowRight' && query === '' && selected === 'default-agent') {
+    if (
+      !isEditorOnly &&
+      event.key === 'ArrowRight' &&
+      query === '' &&
+      selected === 'default-agent'
+    ) {
       event.preventDefault()
       setAgentPickerOpen(true)
     } else if (event.key === 'Escape' && query !== '') {
@@ -252,7 +260,7 @@ export function SplitPaneLanding({
                 <CommandEmpty>
                   {t('components.tabGroup.splitPaneLanding.noMatches', 'No matches')}
                 </CommandEmpty>
-                {searching ? (
+                {searching && !isEditorOnly ? (
                   <LandingAgentResults
                     worktreeId={worktreeId}
                     groupId={groupId}
@@ -260,13 +268,13 @@ export function SplitPaneLanding({
                     onResultsChange={highlightFirstRow}
                   />
                 ) : null}
-                {!searching || actions.length > 0 ? (
+                {(!searching && !isEditorOnly) || actions.length > 0 ? (
                   <CommandGroup
                     heading={
                       searching ? t('components.tabGroup.splitPaneLanding.new', 'New') : undefined
                     }
                   >
-                    {searching ? null : (
+                    {searching || isEditorOnly ? null : (
                       <LandingDefaultAgentItem
                         worktreeId={worktreeId}
                         groupId={groupId}

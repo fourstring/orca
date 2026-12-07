@@ -102,6 +102,20 @@ export const AGENT_SELECTION_RPC_NAMESPACE = 'agentSelection'
 export const AGENT_SELECTION_DELIVER_METHOD = 'deliverToTarget'
 export const AGENT_SELECTION_LAUNCH_METHOD = 'launchNewAgent'
 
+export type AuxiliaryDeckGetResult =
+  | { status: 'ok'; deck: unknown }
+  | { status: 'fenced' | 'unavailable' }
+
+export function isAuxiliaryDeckGetResult(value: unknown): value is AuxiliaryDeckGetResult {
+  if (typeof value !== 'object' || value === null || !('status' in value)) {
+    return false
+  }
+  if (value.status === 'fenced' || value.status === 'unavailable') {
+    return true
+  }
+  return value.status === 'ok' && 'deck' in value
+}
+
 export type AuxiliaryDeckPatchResult = { status: 'applied' | 'skipped' }
 
 export type OrcaWindowsBridgeApi = {

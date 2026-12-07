@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import type React from 'react'
 import { GitBranch, Link2, PictureInPicture2, Pin } from 'lucide-react'
 import { hasCustomTitleBar, isMac, shortcutPlatform } from '@/app-shell/chrome/app-window-chrome'
+import { SidebarToggleIcon } from '@/components/icons/SidebarToggleIcon'
 import { WorktreeHostContextBadge } from '@/components/sidebar/workspace-card/host/WorktreeHostContextBadge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -18,8 +19,11 @@ export type AuxiliaryTitlebarStripProps = {
   branchName?: string | null
   environmentLabel?: string | null
   binding: AuxiliaryWorkspaceBinding
+  bindingReady?: boolean
   onTogglePin: () => void
   onRequestRedock: () => void
+  sidebarOpen?: boolean
+  onToggleSidebar?: () => void
   platform?: AuxiliaryTitlebarPlatform
   isFullScreen?: boolean
   trailingControls?: React.ReactNode
@@ -85,8 +89,11 @@ export function AuxiliaryTitlebarStrip({
   branchName = null,
   environmentLabel = null,
   binding,
+  bindingReady = true,
   onTogglePin,
   onRequestRedock,
+  sidebarOpen,
+  onToggleSidebar,
   platform,
   isFullScreen = false,
   trailingControls,
@@ -105,6 +112,7 @@ export function AuxiliaryTitlebarStrip({
 
   const chromeAllowance =
     (isDarwin && !isFullScreen ? MAC_TRAFFIC_LIGHT_WIDTH_PX : 0) +
+    (onToggleSidebar ? 32 : 0) +
     (trailingControls || reservesCustomWindowControlsSpacer ? CUSTOM_WINDOW_CONTROLS_WIDTH_PX : 0)
   const contentBudget = stripWidth === null ? null : Math.max(0, stripWidth - chromeAllowance)
 
@@ -135,6 +143,9 @@ export function AuxiliaryTitlebarStrip({
         'Following primary window. Click to pin to current workspace.'
       )
   const redockLabel = t('multiWindow.titlebar.dockBackToMainWindow', 'Dock back to main window')
+  const sidebarToggleLabel = sidebarOpen
+    ? t('multiWindow.titlebar.hideSidebar', 'Hide sidebar')
+    : t('multiWindow.titlebar.showSidebar', 'Show sidebar')
 
   const bindingButton = (
     <Button
@@ -194,8 +205,8 @@ export function AuxiliaryTitlebarStrip({
                 ) : null}
                 <span
                   className={cn(
-                    'shrink truncate text-xs font-medium text-foreground',
-                    showEnvironmentBadge ? 'min-w-[3.5rem]' : 'min-w-0'
+                    'max-w-[148px] shrink truncate text-xs font-medium text-foreground',
+                    showBranchBadge || showEnvironmentBadge ? 'min-w-[3.25rem]' : 'min-w-0'
                   )}
                   title={trimmedWorkspaceName}
                 >
@@ -207,7 +218,7 @@ export function AuxiliaryTitlebarStrip({
             {showBranchBadge && trimmedBranchName ? (
               <Badge
                 variant="compactSubtle"
-                className="min-w-[3.5rem] max-w-[160px] shrink"
+                className="min-w-0 max-w-[160px] shrink"
                 title={trimmedBranchName}
               >
                 <GitBranch className="size-3 shrink-0" aria-hidden />
@@ -227,7 +238,7 @@ export function AuxiliaryTitlebarStrip({
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
-        {compactBindingPill ? (
+        {!bindingReady ? null : compactBindingPill ? (
           <Tooltip>
             <TooltipTrigger asChild>{bindingButton}</TooltipTrigger>
             <TooltipContent side="bottom" sideOffset={6}>
@@ -237,6 +248,27 @@ export function AuxiliaryTitlebarStrip({
         ) : (
           bindingButton
         )}
+
+        {onToggleSidebar ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost-muted"
+                size="icon-toolbar"
+                aria-pressed={sidebarOpen}
+                aria-label={sidebarToggleLabel}
+                data-testid="auxiliary-sidebar-toggle-button"
+                onClick={onToggleSidebar}
+              >
+                <SidebarToggleIcon side="right" size={14} />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" sideOffset={6}>
+              {sidebarToggleLabel}
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
 
         <Tooltip>
           <TooltipTrigger asChild>

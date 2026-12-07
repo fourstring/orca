@@ -25278,7 +25278,8 @@
         "noMatches": "No matches",
         "searchAgentsAndFiles": "Search agents and files",
         "searchShort": "Search",
-        "terminal": "Terminal"
+        "terminal": "Terminal",
+        "searchFiles": "Search files"
       }
     },
     "toastFallbacks": {
@@ -32584,7 +32585,12 @@
       "followPrimary": "Follow primary",
       "unpinAriaLabel": "Pinned to current workspace. Click to follow primary window.",
       "pinAriaLabel": "Following primary window. Click to pin to current workspace.",
-      "dockBackToMainWindow": "Dock back to main window"
+      "dockBackToMainWindow": "Dock back to main window",
+      "hideSidebar": "Hide sidebar",
+      "showSidebar": "Show sidebar"
+    },
+    "recovery": {
+      "sidebarHiddenDescription": "Sidebar is hidden and no files are open in this window."
     }
   }
 }

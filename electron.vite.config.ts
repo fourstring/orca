@@ -25,6 +25,7 @@ import { createMinifyLocaleJsonPlugin } from './config/build-plugins/minify-loca
 import { createPdfjsViewerAssetsPlugin } from './config/build-plugins/pdfjs-viewer-assets'
 import { createProcessHostDevRebuildPlugin } from './config/build-plugins/process-host-dev-rebuild'
 import { createViteCacheRetentionPlugin } from './config/build-plugins/vite-cache-retention'
+import { createAuxiliaryEntryIsolationGuardPlugin } from './config/build-plugins/auxiliary-entry-isolation-guard'
 import { MAIN_BUILD_ENTRY_POINTS } from './config/build-plugins/main-build-entry-points'
 import { createPlainNodeEntryGuardPlugin } from './config/build-plugins/plain-node-entry-guard'
 import { createDevServeConfig } from './config/build-plugins/dev-serve-config'
@@ -274,7 +275,8 @@ export const electronViteConfig: UserConfig = {
       createKatexWoff2OnlyPlugin(),
       createMinifyLocaleJsonPlugin(),
       createPdfjsViewerAssetsPlugin(),
-      createViteCacheRetentionPlugin()
+      createViteCacheRetentionPlugin(),
+      createAuxiliaryEntryIsolationGuardPlugin()
     ],
     worker: {
       format: 'es',
@@ -297,6 +299,7 @@ export const electronViteConfig: UserConfig = {
         output: { charset: 'ascii' },
         input: {
           index: resolve('src/renderer/index.html'),
+          auxiliary: resolve('src/renderer/auxiliary.html'),
           popout: resolve('src/renderer/popout.html'),
           space: resolve('src/renderer/space.html'),
           web: resolve('src/renderer/web-index.html')

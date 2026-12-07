@@ -24,10 +24,18 @@ import {
 } from '../../../../shared/orca-profiles/constants'
 import { ownedEditorFileId } from '../../../../shared/workspace-session/workspace-session-pane-ownership'
 import { hostWorktreeTarget } from '../../../../shared/worktree/host-qualified-identity'
+import { MULTI_WINDOW_IPC_CHANNELS } from '../../../../shared/multi-window/window-bus-protocol'
 import { createRendererShutdownCheckpointService } from '../../../core-desktop/renderer-shutdown-checkpoint-service'
+import { registerMultiWindowSessionHandlers } from '../../../ipc/multi-window-session'
+import { registerMultiWindowIpc } from '../../../ipc/register-multi-window-ipc'
 import { registerSessionHandlers } from '../../../ipc/session'
 import type { OrcaRuntimeService } from '../../../runtime/orca-runtime'
-import { registerTestPrimaryWindow } from '../../../window/registry/testing/test-managed-window'
+import { windowRegistry } from '../../../window/registry/managed-window-registry'
+import {
+  createTestManagedWindow,
+  registerTestPrimaryWindow
+} from '../../../window/registry/testing/test-managed-window'
+import { parseHydratableAuxiliaryDeckResponse } from '../../../../shared/multi-window/auxiliary-deck-hydration-resolution'
 import { rewriteWslDriveUncState } from '../../../wsl/filesystem/wsl-drive-unc-state-rewrite'
 import { wslMoveCutoverFixture } from '../../__fixtures__/wsl-mover/wsl-move-cutover-fixture'
 import { seedWslMoveCutover } from '../../__fixtures__/wsl-mover/wsl-move-journal-seeding'
@@ -323,5 +331,76 @@ describe('auxiliaryEditorDecksBySlot persistence and migrations', () => {
         }
       ]
     })
+  })
+
+  it('distinguishes unavailable, fenced, empty, corrupt, and valid getAuxiliaryDecks responses to prevent deck erasure', async () => {
+    const store = createStore()
+    registerWorkspaceRepos(store, 'repo-1::/repo')
+    const auxWin = createTestManagedWindow({
+      browserWindowId: 9,
+      webContentsId: 99,
+      frameToken: 'frame-aux-test'
+    })
+    const unregisterAux = windowRegistry.registerWindow({
+      windowId: 'win_aux_1',
+      role: 'auxiliary-workbench',
+      slotKey: 'right-sidebar',
+      surfaceKind: 'right-sidebar',
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: TestManagedWindow satisfies ManagedBrowserWindowLike members used by windowRegistry.
+      window: auxWin as never
+    })
+    const auxEvent = { sender: auxWin.webContents, senderFrame: auxWin.webContents.mainFrame }
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: registerMultiWindowIpc only records context without invoking runtime methods during GET_AUXILIARY_DECKS.
+    registerMultiWindowIpc({ store, runtime: runtimeStub as unknown as OrcaRuntimeService })
+    try {
+      const getDecks = handlers.get(MULTI_WINDOW_IPC_CHANNELS.GET_AUXILIARY_DECKS)!
+      let fenced = true
+      const disposeSession = registerMultiWindowSessionHandlers(store, () => fenced)
+      try {
+        fenced = false
+        const emptyReply = await getDecks(auxEvent, 'right-sidebar')
+        expect(emptyReply).toEqual({ status: 'ok', deck: null })
+        expect(parseHydratableAuxiliaryDeckResponse(emptyReply)).toEqual({
+          status: 'empty'
+        })
+
+        const savedDeck = makeDeck('repo-1::/repo', '/repo/main.ts', 'tab-1', 'dirty draft\n')
+        expect(patchAuxiliaryEditorDeck(store, 'right-sidebar', savedDeck)).toBe(true)
+
+        fenced = true
+        const fencedReply = await getDecks(auxEvent, 'right-sidebar')
+        expect(fencedReply).toEqual({ status: 'fenced' })
+        expect(parseHydratableAuxiliaryDeckResponse(fencedReply)).toEqual({ status: 'locked' })
+
+        fenced = false
+        const okReply = await getDecks(auxEvent, 'right-sidebar')
+        expect(parseHydratableAuxiliaryDeckResponse(okReply)).toMatchObject({
+          status: 'hydrated',
+          deck: {
+            deckOpenFilesByWorkspace: {
+              'repo-1::/repo': [expect.objectContaining({ dirtyDraftContent: 'dirty draft\n' })]
+            }
+          }
+        })
+
+        expect(parseHydratableAuxiliaryDeckResponse({ status: 'ok', deck: 'corrupt' })).toEqual({
+          status: 'locked'
+        })
+        expect(
+          parseHydratableAuxiliaryDeckResponse({
+            status: 'ok',
+            deck: { deckOpenFilesByWorkspace: { 'repo-1::/repo': [{ unexpectedFutureShape: 1 }] } }
+          })
+        ).toEqual({ status: 'locked' })
+      } finally {
+        disposeSession()
+      }
+
+      const unavailableReply = await getDecks(auxEvent, 'right-sidebar')
+      expect(unavailableReply).toEqual({ status: 'unavailable' })
+      expect(parseHydratableAuxiliaryDeckResponse(unavailableReply)).toEqual({ status: 'locked' })
+    } finally {
+      unregisterAux()
+    }
   })
 })

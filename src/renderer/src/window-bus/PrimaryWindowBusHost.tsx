@@ -3,6 +3,7 @@ import { subscribeGlobalAgentDirectoryUpdates } from './global-agent-directory-s
 import { startWindowAgentInventoryPublisher } from './window-agent-inventory-publisher'
 import { registerWindowRpcHandlers, type WindowBusRpcHandlerMap } from './window-bus-client'
 import { subscribeWindowTopologyUpdates } from './window-topology-store'
+import { startPrimaryWorkspaceContextPublisher } from './workspace-context-sync'
 
 export type PrimaryWindowBusEffect = () => () => void
 
@@ -74,6 +75,7 @@ export function registerPrimaryWindowBusEffect(effect: PrimaryWindowBusEffect): 
 }
 
 registerPrimaryWindowBusEffect(startWindowAgentInventoryPublisher)
+registerPrimaryWindowBusEffect(startPrimaryWorkspaceContextPublisher)
 
 export function PrimaryWindowBusHost(): null {
   useEffect(() => {

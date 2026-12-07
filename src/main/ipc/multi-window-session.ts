@@ -1,6 +1,9 @@
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron'
 import { LOCAL_EXECUTION_HOST_ID } from '../../shared/execution-host/execution-host'
-import { MULTI_WINDOW_IPC_CHANNELS } from '../../shared/multi-window/window-bus-protocol'
+import {
+  MULTI_WINDOW_IPC_CHANNELS,
+  type AuxiliaryDeckGetResult
+} from '../../shared/multi-window/window-bus-protocol'
 import type { WindowSlotKey } from '../../shared/multi-window/window-descriptor-types'
 import {
   getAuxiliaryEditorDeck,
@@ -25,9 +28,14 @@ export function registerMultiWindowSessionHandlers(
       isFrozenOrcadSourceSessionPartition(store, hostId) || isWslMoveWindowWriteHeld())
 
   return setMultiWindowIpcHandlers({
-    getAuxiliaryDecks: (event: IpcMainInvokeEvent, slotKey: WindowSlotKey) => {
+    getAuxiliaryDecks: (
+      event: IpcMainInvokeEvent,
+      slotKey: WindowSlotKey
+    ): AuxiliaryDeckGetResult => {
       requireAuxiliarySlotSender(event, slotKey, MULTI_WINDOW_IPC_CHANNELS.GET_AUXILIARY_DECKS)
-      return checkFenced(LOCAL_EXECUTION_HOST_ID) ? null : getAuxiliaryEditorDeck(store, slotKey)
+      return checkFenced(LOCAL_EXECUTION_HOST_ID)
+        ? { status: 'fenced' }
+        : { status: 'ok', deck: getAuxiliaryEditorDeck(store, slotKey) }
     },
     patchAuxiliaryDeck: (event: IpcMainInvokeEvent, slotKey: WindowSlotKey, deck: unknown) => {
       requireAuxiliarySlotSender(event, slotKey, MULTI_WINDOW_IPC_CHANNELS.PATCH_AUXILIARY_DECK)

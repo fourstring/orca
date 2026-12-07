@@ -3,6 +3,7 @@ import type { Plugin, Rollup } from 'vite'
 import { CLI_MAIN_ENTRY_NAMES } from './cli-main-entry-names'
 import { MAIN_BUILD_ENTRY_POINTS } from './main-build-entry-points'
 import { GUARDED_ENTRY_NAMES } from './plain-node-entry-guard'
+import { collectReachableModules, type ModuleInfoLookup } from './reachable-module-closure'
 
 export const UNPACKED_CHUNK_PREFIX = 'node-'
 export const PACKED_LAZY_CHUNK_PREFIX = 'main-lazy-'
@@ -137,34 +138,6 @@ function classifyMainLazyChunk(id: string): string {
     }
   }
   return `${PACKED_LAZY_CHUNK_PREFIX}misc`
-}
-
-type ModuleInfoLookup = (id: string) => Rollup.ModuleInfo | null
-
-function collectReachableModules(
-  startIds: Iterable<string>,
-  getModuleInfo: ModuleInfoLookup,
-  includeDynamic: boolean
-): Set<string> {
-  const visited = new Set<string>()
-  const stack = [...startIds]
-  while (stack.length > 0) {
-    const id = stack.pop()!
-    const info = visited.has(id) ? null : getModuleInfo(id)
-    if (!info) {
-      continue
-    }
-    visited.add(id)
-    const deps = includeDynamic
-      ? [...info.importedIds, ...info.dynamicallyImportedIds]
-      : info.importedIds
-    for (const dep of deps) {
-      if (!visited.has(dep)) {
-        stack.push(dep)
-      }
-    }
-  }
-  return visited
 }
 
 export type MainChunkGrouping = {

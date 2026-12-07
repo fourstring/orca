@@ -1,4 +1,5 @@
 import {
+  app,
   BrowserWindow,
   type IpcMainInvokeEvent,
   type UtilityProcess,
@@ -20,6 +21,58 @@ import type {
   BackendDocumentRole
 } from '../../shared/backend/backend-service-contract'
 
+const TRUSTED_DESKTOP_RENDERER_HTML_FILES = [
+  'index.html',
+  'auxiliary.html',
+  'space.html',
+  'popout.html'
+] as const
+
+export function classifyBackendDocumentUrl(
+  url: string,
+  options?: {
+    devRendererUrl?: string
+    isPackaged?: boolean
+    resolvePackagedHtmlUrl?: (name: (typeof TRUSTED_DESKTOP_RENDERER_HTML_FILES)[number]) => string
+  }
+): BackendDocumentRole | null {
+  const isPackaged = options?.isPackaged ?? Boolean(app?.isPackaged)
+  const devRendererUrl =
+    options?.devRendererUrl ?? (!isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined)
+  const resolvePackagedHtmlUrl =
+    options?.resolvePackagedHtmlUrl ?? ((name) => pathToFileURL(desktopRendererHtmlPath(name)).href)
+  const roots = devRendererUrl
+    ? [devRendererUrl]
+    : TRUSTED_DESKTOP_RENDERER_HTML_FILES.map((name) => resolvePackagedHtmlUrl(name))
+  if (!roots.some((root) => isRendererDocumentNavigation(root, url))) {
+    return null
+  }
+  const parsedUrl = new URL(url)
+  const page = parsedUrl.pathname.split('/').at(-1)
+  if (page === 'auxiliary.html') {
+    return 'auxiliary'
+  }
+  if (page === 'space.html') {
+    return 'space'
+  }
+  if (page === 'popout.html') {
+    return 'popout'
+  }
+  if (page === '' || page === 'index.html') {
+    return 'main'
+  }
+  if (devRendererUrl) {
+    try {
+      if (parsedUrl.pathname === new URL(devRendererUrl).pathname) {
+        return 'main'
+      }
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
 /** The trusted renderer page this document is, or null when it may not hold a backend port. */
 export function backendDocumentRole(contents: WebContents): BackendDocumentRole | null {
   if (
@@ -29,17 +82,7 @@ export function backendDocumentRole(contents: WebContents): BackendDocumentRole 
   ) {
     return null
   }
-  const url = contents.getURL()
-  const roots = process.env.ELECTRON_RENDERER_URL
-    ? [process.env.ELECTRON_RENDERER_URL]
-    : ['index.html', 'space.html', 'popout.html'].map(
-        (name) => pathToFileURL(desktopRendererHtmlPath(name)).href
-      )
-  if (!roots.some((root) => isRendererDocumentNavigation(root, url))) {
-    return null
-  }
-  const page = new URL(url).pathname.split('/').at(-1)
-  return page === 'space.html' ? 'space' : page === 'popout.html' ? 'popout' : 'main'
+  return classifyBackendDocumentUrl(contents.getURL())
 }
 
 export function createBackendDesktopCapabilities(

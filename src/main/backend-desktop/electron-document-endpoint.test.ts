@@ -100,3 +100,35 @@ it('delivers nothing to a page that replaced the requesting one', () => {
 
   expect(delivered).toEqual([['channel', 1]])
 })
+
+it('classifies auxiliary.html across dev and packaged URLs while ignoring ELECTRON_RENDERER_URL when packaged', async () => {
+  const { classifyBackendDocumentUrl } = await import('./backend-desktop-capabilities')
+  vi.stubEnv('ELECTRON_RENDERER_URL', 'http://127.0.0.1:5173')
+  try {
+    const resolvePackagedHtmlUrl = (name: string): string =>
+      `file:///Applications/Orca.app/Contents/Resources/app.asar/out/renderer/${name}`
+
+    expect(
+      classifyBackendDocumentUrl('http://127.0.0.1:5173/auxiliary.html?slot=right-sidebar', {
+        isPackaged: false,
+        resolvePackagedHtmlUrl
+      })
+    ).toBe('auxiliary')
+
+    expect(
+      classifyBackendDocumentUrl(
+        'file:///Applications/Orca.app/Contents/Resources/app.asar/out/renderer/auxiliary.html?slot=right-sidebar',
+        { isPackaged: true, resolvePackagedHtmlUrl }
+      )
+    ).toBe('auxiliary')
+
+    expect(
+      classifyBackendDocumentUrl('http://127.0.0.1:5173/auxiliary.html', {
+        isPackaged: true,
+        resolvePackagedHtmlUrl
+      })
+    ).toBeNull()
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})

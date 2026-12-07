@@ -220,36 +220,38 @@ export function renderTabBarSurface(
           </TooltipContent>
         </Tooltip>
       ) : null}
-      <DropdownMenu
-        open={newTabMenuOpen}
-        onOpenChange={setNewTabMenuOpen}
-        // Why: modal would disable body pointer events, making the Mobile Emulator "Hide" re-enable toast unclickable.
-        modal={false}
-      >
-        <DropdownMenuTrigger asChild>
-          {/* Why: "+" hides whole rather than clip, so Tab never lands on it (rendered-tab-strip.ts). */}
-          <button
-            className={`ml-2 my-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent/50 hover:text-foreground ${newTabButtonHideClassName(
-              strip
-            )}`}
-            style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-            title={t('auto.components.tab.bar.TabBar.b1a132357f', 'New tab')}
-            aria-label={t('auto.components.tab.bar.TabBar.b1a132357f', 'New tab')}
-            data-contextual-tour-target="tab-create-menu"
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
-        </DropdownMenuTrigger>
-        <TabBarNewTabMenuContentHost
-          props={props}
-          runtime={runtime}
-          createMenu={createMenu}
-          activeUnifiedTabId={itemProjection.activeUnifiedTabId}
-          activeClientHostedBrowserRowId={activeClientHostedBrowserRowId}
-          bot={bot}
-          botGroup={botGroup}
-        />
-      </DropdownMenu>
+      {props.editorOnly ? null : (
+        <DropdownMenu
+          open={newTabMenuOpen}
+          onOpenChange={setNewTabMenuOpen}
+          // Why: modal would disable body pointer events, making the Mobile Emulator "Hide" re-enable toast unclickable.
+          modal={false}
+        >
+          <DropdownMenuTrigger asChild>
+            {/* Why: "+" hides whole rather than clip, so Tab never lands on it (rendered-tab-strip.ts). */}
+            <button
+              className={`ml-2 my-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent/50 hover:text-foreground ${newTabButtonHideClassName(
+                strip
+              )}`}
+              style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+              title={t('auto.components.tab.bar.TabBar.b1a132357f', 'New tab')}
+              aria-label={t('auto.components.tab.bar.TabBar.b1a132357f', 'New tab')}
+              data-contextual-tour-target="tab-create-menu"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </DropdownMenuTrigger>
+          <TabBarNewTabMenuContentHost
+            props={props}
+            runtime={runtime}
+            createMenu={createMenu}
+            activeUnifiedTabId={itemProjection.activeUnifiedTabId}
+            activeClientHostedBrowserRowId={activeClientHostedBrowserRowId}
+            bot={bot}
+            botGroup={botGroup}
+          />
+        </DropdownMenu>
+      )}
     </div>
   )
 }

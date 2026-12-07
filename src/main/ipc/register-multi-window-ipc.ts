@@ -6,6 +6,7 @@ import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import { ORCA_MULTI_WINDOW_ENABLED } from '../../shared/multi-window/multi-window-switch'
 import {
   MULTI_WINDOW_IPC_CHANNELS,
+  type AuxiliaryDeckGetResult,
   type AuxiliaryDeckPatchResult,
   type WindowBusEnvelope,
   type WorkspaceDragTokenRecord,
@@ -56,7 +57,10 @@ export type MultiWindowIpcHandlerSlots = {
     event: IpcMainInvokeEvent,
     patch: WorktreeKeyedUIPreferencePatch
   ) => Promise<void> | void
-  getAuxiliaryDecks: (event: IpcMainInvokeEvent, slotKey: WindowSlotKey) => unknown
+  getAuxiliaryDecks: (
+    event: IpcMainInvokeEvent,
+    slotKey: WindowSlotKey
+  ) => AuxiliaryDeckGetResult | Promise<AuxiliaryDeckGetResult>
   patchAuxiliaryDeck: (
     event: IpcMainInvokeEvent,
     slotKey: WindowSlotKey,
@@ -227,9 +231,11 @@ export function registerMultiWindowIpc(context: MultiWindowIpcContext): void {
 
   ipcMain.handle(
     MULTI_WINDOW_IPC_CHANNELS.GET_AUXILIARY_DECKS,
-    async (event, slotKey: WindowSlotKey) => {
+    async (event, slotKey: WindowSlotKey): Promise<AuxiliaryDeckGetResult> => {
       requireAuxiliarySlotSender(event, slotKey, MULTI_WINDOW_IPC_CHANNELS.GET_AUXILIARY_DECKS)
-      return handlerSlots.getAuxiliaryDecks ? handlerSlots.getAuxiliaryDecks(event, slotKey) : null
+      return handlerSlots.getAuxiliaryDecks
+        ? handlerSlots.getAuxiliaryDecks(event, slotKey)
+        : { status: 'unavailable' }
     }
   )
 

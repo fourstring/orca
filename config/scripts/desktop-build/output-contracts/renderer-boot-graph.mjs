@@ -4,9 +4,10 @@ import process from 'node:process'
 
 export const RENDERER_BUILD_DIR = path.join('out', 'renderer')
 
-// Entry/modulepreload closure is fetched/evaluated before first paint and costs every launch regardless of feature use.
-export function readRendererBootGraph(rendererDir) {
-  const html = fs.readFileSync(path.join(rendererDir, 'index.html'), 'utf8')
+const BOOT_GRAPH_HTML_ENTRIES = ['index.html', 'auxiliary.html']
+
+function readSingleHtmlBootGraph(rendererDir, htmlName) {
+  const html = fs.readFileSync(path.join(rendererDir, htmlName), 'utf8')
   const entries = [...html.matchAll(/<script[^>]+type="module"[^>]+src="([^"]+)"/g)].map(
     (match) => match[1]
   )
@@ -20,6 +21,26 @@ export function readRendererBootGraph(rendererDir) {
   })
   return {
     chunks: chunks.sort((left, right) => right.bytes - left.bytes),
+    totalBytes: chunks.reduce((total, chunk) => total + chunk.bytes, 0)
+  }
+}
+
+// Entry/modulepreload closure is fetched/evaluated before first paint and costs every launch regardless of feature use.
+export function readRendererBootGraph(rendererDir, htmlName) {
+  if (typeof htmlName === 'string') {
+    return readSingleHtmlBootGraph(rendererDir, htmlName)
+  }
+  const chunksByFile = new Map()
+  for (const entry of BOOT_GRAPH_HTML_ENTRIES) {
+    for (const chunk of readSingleHtmlBootGraph(rendererDir, entry).chunks) {
+      if (!chunksByFile.has(chunk.file)) {
+        chunksByFile.set(chunk.file, chunk)
+      }
+    }
+  }
+  const chunks = [...chunksByFile.values()].sort((left, right) => right.bytes - left.bytes)
+  return {
+    chunks,
     totalBytes: chunks.reduce((total, chunk) => total + chunk.bytes, 0)
   }
 }
@@ -96,13 +117,16 @@ function inspectBootChunks(chunks, payloads) {
 
 export function verifyRendererBootGraph(root = process.cwd()) {
   const rendererDir = path.join(root, RENDERER_BUILD_DIR)
-  const { chunks, totalBytes } = readRendererBootGraph(rendererDir)
+  for (const htmlName of BOOT_GRAPH_HTML_ENTRIES) {
+    const single = readRendererBootGraph(rendererDir, htmlName)
+    console.log(
+      `Renderer boot graph (${htmlName}): ${single.chunks.length} chunks, ${(single.totalBytes / 1024).toFixed(1)} KB minified.`
+    )
+  }
+  const { chunks } = readRendererBootGraph(rendererDir)
   const { violations, twoByteChunks, nodeOnlyChunks } = inspectBootChunks(
     chunks,
     bootGraphForbiddenPayloads(root)
-  )
-  console.log(
-    `Renderer boot graph: ${chunks.length} chunks, ${(totalBytes / 1024).toFixed(1)} KB minified.`
   )
   if (twoByteChunks.length > 0) {
     console.error('Boot chunks contain chars above U+00FF that output.charset cannot escape:')

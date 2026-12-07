@@ -7,6 +7,7 @@ export const CROSS_VERSION_WIRE_DIR = 'tests/e2e/cross-version-wire/'
 export const UNIT_INCLUDE = [
   'src/**/*.test.ts',
   'src/**/*.test.tsx',
+  'config/build-plugins/**/*.test.ts',
   'config/scripts/**/*.test.ts',
   'config/scripts/**/*.test.mjs',
   'tests/tools/**/*.test.mjs',

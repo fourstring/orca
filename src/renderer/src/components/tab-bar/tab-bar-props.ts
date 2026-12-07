@@ -31,6 +31,8 @@ export type TabBarProps = {
   onNewSimulatorTab?: () => void
   onOpenEntry?: (args: TabCreateEntryArgs) => Promise<void>
   terminalOnly?: boolean
+  /** Suppresses non-editor creation controls in auxiliary editor-only windows. */
+  editorOnly?: boolean
   showAgentLaunchItems?: boolean
   onNewFileTab?: () => void
   onOpenFileTab?: () => void

@@ -2,44 +2,54 @@ import type { TabGroupLayoutNode } from '../../../../shared/workspace-layout/tab
 import { TabGroupSplitNodeTree } from './TabGroupSplitNodeTree'
 import { WorkspaceTabDragLayer } from './WorkspaceTabDragLayer'
 import { BotHomeChat } from '../bots/BotHomeChat'
+import {
+  TabGroupEditorOnlyContext,
+  useIsEditorOnlyTabGroupHost
+} from './tab-group-editor-only-context'
 
 /** Compose main-window chrome around the shared drag scope/tree; other hosts supply their own chrome. */
 export default function TabGroupSplitLayout({
   layout,
   worktreeId,
   focusedGroupId,
-  isWorktreeActive
+  isWorktreeActive,
+  editorOnly
 }: {
   layout: TabGroupLayoutNode
   worktreeId: string
   focusedGroupId?: string
   isWorktreeActive: boolean
+  editorOnly?: boolean
 }): React.JSX.Element {
+  const inheritedEditorOnly = useIsEditorOnlyTabGroupHost()
+  const isEditorOnly = Boolean(editorOnly) || inheritedEditorOnly
   return (
-    <WorkspaceTabDragLayer worktreeId={worktreeId} enabled={isWorktreeActive}>
-      {({ isTabDragActive, hoveredTabInsertion, setDragRootNode }) => (
-        /* Keep the 4px drag strip outside resize panes to align the 36px header; the wrapper owns the single sidebar seam. */
-        <div
-          ref={setDragRootNode}
-          className="workspace-sidebar-seam flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden border-l border-worktree-sidebar-border"
-        >
+    <TabGroupEditorOnlyContext.Provider value={isEditorOnly}>
+      <WorkspaceTabDragLayer worktreeId={worktreeId} enabled={isWorktreeActive}>
+        {({ isTabDragActive, hoveredTabInsertion, setDragRootNode }) => (
+          /* Keep the 4px drag strip outside resize panes to align the 36px header; the wrapper owns the single sidebar seam. */
           <div
-            className="workspace-tab-drag-strip h-[4px] shrink-0 bg-tab-bar"
-            data-terminal-focus-release-surface="true"
-          />
-          <div className="flex flex-1 min-w-0 min-h-0 overflow-hidden">
-            <TabGroupSplitNodeTree
-              layout={layout}
-              worktreeId={worktreeId}
-              focusedGroupId={focusedGroupId}
-              isWorktreeActive={isWorktreeActive}
-              isTabDragActive={isTabDragActive}
-              hoveredTabInsertion={hoveredTabInsertion}
+            ref={setDragRootNode}
+            className="workspace-sidebar-seam flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden border-l border-worktree-sidebar-border"
+          >
+            <div
+              className="workspace-tab-drag-strip h-[4px] shrink-0 bg-tab-bar"
+              data-terminal-focus-release-surface="true"
             />
+            <div className="flex flex-1 min-w-0 min-h-0 overflow-hidden">
+              <TabGroupSplitNodeTree
+                layout={layout}
+                worktreeId={worktreeId}
+                focusedGroupId={focusedGroupId}
+                isWorktreeActive={isWorktreeActive}
+                isTabDragActive={isTabDragActive}
+                hoveredTabInsertion={hoveredTabInsertion}
+              />
+            </div>
+            {!isEditorOnly && isWorktreeActive ? <BotHomeChat workspaceId={worktreeId} /> : null}
           </div>
-          {isWorktreeActive ? <BotHomeChat workspaceId={worktreeId} /> : null}
-        </div>
-      )}
-    </WorkspaceTabDragLayer>
+        )}
+      </WorkspaceTabDragLayer>
+    </TabGroupEditorOnlyContext.Provider>
   )
 }
