@@ -12,7 +12,9 @@ import { chatPaneKey } from '../../../shared/agent-session/view/structured-agent
 import { isStructuredTab } from '../../../shared/agent-session/view/structured-agent-session-tab'
 import type { GlobalAgentTargetRecord } from '../../../shared/multi-window/global-agent-directory-types'
 import { parsePaneKey } from '../../../shared/workspace-layout/stable-pane-id'
+import { registerCrossWindowAgentSelectionDeliveryHandler } from './deliver-cross-window-agent-selection'
 import * as dirStore from './global-agent-directory-store'
+import { registerCrossWindowAgentSelectionLaunchHandler } from './launch-cross-window-agent-with-selection'
 import { getDefaultWindowBusClient, type WindowBusClient } from './window-bus-client'
 import { buildWorkspaceAgentTargets } from './workspace-agent-target-projection'
 
@@ -255,6 +257,8 @@ export function startWindowAgentInventoryPublisher(
 
   const titleStore = liveTabTitleStoreFor(useAppStore)
   const stops = [
+    registerCrossWindowAgentSelectionDeliveryHandler(options.client),
+    registerCrossWindowAgentSelectionLaunchHandler(options.client),
     activityFeed.subscribeActivityThreadChanges('all', markPanes),
     activityProj.subscribeActivityThreads(
       'all',
