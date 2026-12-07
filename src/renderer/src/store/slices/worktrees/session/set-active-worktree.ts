@@ -32,6 +32,7 @@ export function createSetActiveWorktree(
   get: WorktreeSliceGet
 ): WorktreeSlice['setActiveWorktree'] {
   return (worktreeId, executionHostId, options) => {
+    const isAuxiliaryView = options?.auxiliaryViewOnly === true
     const stateTransition = options?.stateTransition?.(get())
     const createdTabIds = new Set(options?.createdTabIds)
     // A tab its caller just created is not asleep: its first bind is new work, not a wake.
@@ -42,11 +43,11 @@ export function createSetActiveWorktree(
       }
       return false
     }
-    if (!worktreeId) {
+    if (!worktreeId && !isAuxiliaryView) {
       cancelActiveWorktreeRemoval()
     }
     const workspaceScope = worktreeId ? parseWorkspaceKey(worktreeId) : null
-    if (worktreeId && shouldDeferActivationTerminalPrep()) {
+    if (worktreeId && !isAuxiliaryView && shouldDeferActivationTerminalPrep()) {
       markInputQuietSchedulerInput()
     }
 
@@ -97,7 +98,7 @@ export function createSetActiveWorktree(
       )
 
       // Defer prep until input quiet. First activation tags even rehydrated PTYs to suppress click activity; bump generation only for dead tabs or remount kills live shells.
-      const tabs = s.tabsByWorktree[worktreeId ?? ''] ?? []
+      const tabs = isAuxiliaryView ? [] : (s.tabsByWorktree[worktreeId ?? ''] ?? [])
       const wakeable = tabs.filter(isWakeable)
       const allDead =
         worktreeId != null &&
@@ -116,7 +117,7 @@ export function createSetActiveWorktree(
       const nextActiveRepoId =
         workspaceScope?.type === 'folder'
           ? null
-          : stateTransition
+          : stateTransition || isAuxiliaryView
             ? (worktree?.repoId ?? s.activeRepoId)
             : s.activeRepoId
       const tabsByWorktreeUpdate =
@@ -170,7 +171,9 @@ export function createSetActiveWorktree(
     })
 
     // Activation explicitly wakes (null only clears selection for sleep); clear intent after remount-generation update so waiting panes connect once.
-    clearWorktreeSleepIntent(worktreeId)
+    if (!isAuxiliaryView) {
+      clearWorktreeSleepIntent(worktreeId)
+    }
 
     if (worktreeId && shouldPrepareTerminalTabs) {
       const prepareTerminalTabs = (): void => {

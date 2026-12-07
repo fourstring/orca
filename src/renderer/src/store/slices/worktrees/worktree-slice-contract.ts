@@ -73,6 +73,14 @@ import type {
 
 import type { RendererRemoveWorktreeResult } from './teardown/renderer-remove-worktree-result'
 
+export type SetActiveWorktreeOptions = {
+  stateTransition?: ActiveWorktreeStateTransition
+  /** Tabs the caller just created there: their first spawn is new work, not a wake. */
+  createdTabIds?: readonly string[]
+  /** View-only switch in an auxiliary window: never wakes terminals, clears sleep intent, or cancels removal. */
+  auxiliaryViewOnly?: boolean
+}
+
 export type WorktreeSlice = {
   worktreesByRepo: Record<string, Worktree[]>
   detectedWorktreesByRepo: Record<string, DetectedWorktreeListResult>
@@ -273,11 +281,7 @@ export type WorktreeSlice = {
   setActiveWorktree: (
     worktreeId: string | null,
     executionHostId?: ExecutionHostId,
-    options?: {
-      stateTransition?: ActiveWorktreeStateTransition
-      /** Tabs the caller just created there: their first spawn is new work, not a wake. */
-      createdTabIds?: readonly string[]
-    }
+    options?: SetActiveWorktreeOptions
   ) => boolean
   /** Recovery remount detaches live PTY then reattaches/replays in fresh xterm. Update generation and row-owned admission ledger atomically; omitted request means external lifecycle remount without admission/ledger. */
   remountTerminalTabForRecovery: (
