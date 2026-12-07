@@ -1,5 +1,7 @@
+import { WORKTREE_KEYED_UI_PREFERENCE_FIELDS } from '../../../../shared/multi-window/persisted-ui-field-scope'
 import type { PersistedState } from '../../../../shared/orca-profiles/persisted-state-types'
 import { getRepoIdFromWorktreeId } from '../../../../shared/worktree/id'
+import { applyWorktreeKeyedUIPatch } from '../../applying-settings/worktree-keyed-ui-patch'
 
 export function pruneDeregisteredRepoUiResidue(
   ui: PersistedState['ui'],
@@ -14,16 +16,22 @@ export function pruneDeregisteredRepoUiResidue(
     ui.lastActiveWorktreeId = null
   }
   ui.filterRepoIds = ui.filterRepoIds?.filter((repoId) => !orphanRepoIds.has(repoId)) ?? []
-  for (const record of [
-    ui.explorerDisplayRootByWorktree,
-    ui.showDotfilesByWorktree,
-    ui.gitGraphFiltersByWorktree,
-    ui.notificationsMutedByWorktree
-  ]) {
-    for (const worktreeId of Object.keys(record ?? {})) {
-      if (isOrphanWorktree(worktreeId)) {
-        delete record?.[worktreeId]
-      }
+  let nextUi = ui
+  for (const field of WORKTREE_KEYED_UI_PREFERENCE_FIELDS) {
+    const record = nextUi[field]
+    if (!record) {
+      continue
     }
+    const removedWorktreeIds = Object.keys(record).filter(isOrphanWorktree)
+    if (removedWorktreeIds.length === 0) {
+      continue
+    }
+    nextUi = applyWorktreeKeyedUIPatch(nextUi, { field, delete: removedWorktreeIds })
+  }
+  if (nextUi !== ui) {
+    ui.explorerDisplayRootByWorktree = nextUi.explorerDisplayRootByWorktree
+    ui.showDotfilesByWorktree = nextUi.showDotfilesByWorktree
+    ui.gitGraphFiltersByWorktree = nextUi.gitGraphFiltersByWorktree
+    ui.notificationsMutedByWorktree = nextUi.notificationsMutedByWorktree
   }
 }

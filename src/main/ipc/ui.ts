@@ -1,4 +1,10 @@
-import { BrowserWindow, ipcMain, webContents, type WebContents } from 'electron'
+import {
+  BrowserWindow,
+  ipcMain,
+  webContents,
+  type IpcMainInvokeEvent,
+  type WebContents
+} from 'electron'
 import type { Store } from '../persistence/loading-store/store'
 import type { PersistedUIState } from '../../shared/orca-profiles/persisted-ui-state-types'
 import { isFeatureInteractionId } from '../../shared/feature-education/interactions/feature-interactions'
@@ -7,9 +13,28 @@ import type { MainRendererSender } from './renderer-requests/main-renderer-sende
 import { registerLazyIpcHandleGroup } from './lazy-ipc-handle-group'
 import { activityMarkRegistryFor } from '../runtime/client/activity-marks/activity-mark-registry'
 import type { ActivityMarkPatch } from '../../shared/agent-status/activity-marks/activity-mark-patch'
+import {
+  PRIMARY_LEFT_SIDEBAR_ONLY_FIELDS,
+  WINDOW_LOCAL_CHROME_FIELDS
+} from '../../shared/multi-window/persisted-ui-field-scope'
+import {
+  normalizeAuxiliaryWindowChromeState,
+  normalizeAuxiliaryWindowsMap
+} from '../../shared/multi-window/auxiliary-window-ui-normalization'
+import {
+  isWindowSlotKey,
+  type AuxiliaryWindowChromeState,
+  type WindowSlotKey
+} from '../../shared/multi-window/window-descriptor-types'
+import type { WorktreeKeyedUIPreferencePatch } from '../../shared/multi-window/window-bus-protocol'
+import {
+  patchStoreWorktreeKeyedUIPreference,
+  resolveBatchedUIUpdateWithWorktreeKeyedPatches
+} from '../persistence/applying-settings/worktree-keyed-ui-patch'
 import { windowRegistry } from '../window/registry/managed-window-registry'
 import { getRendererChannelRoutingMode } from '../window/registry/renderer-channel-routing-policy'
 import { windowSenderTrustRegistry } from '../window/registry/window-sender-trust-registry'
+import { setMultiWindowIpcHandlers } from './register-multi-window-ipc'
 
 const UI_JIRA_FILTER_IPC_CHANNELS = [
   'ui:getJiraQuickFilters',
@@ -17,6 +42,28 @@ const UI_JIRA_FILTER_IPC_CHANNELS = [
   'ui:getJiraSavedFilters',
   'ui:mutateJiraSavedFilters'
 ] as const
+
+const PRIMARY_ONLY_UI_SET_KEYS = [
+  ...PRIMARY_LEFT_SIDEBAR_ONLY_FIELDS,
+  ...WINDOW_LOCAL_CHROME_FIELDS,
+  'hideSleepingWorkspaces',
+  'activeView',
+  'lastActiveRepoId',
+  'lastActiveWorktreeId',
+  'windowBounds',
+  'windowMaximized',
+  'windowFullScreen',
+  'detachedWindows',
+  'auxiliaryWindows'
+] as const satisfies readonly (keyof PersistedUIState)[]
+
+function omitPrimaryOnlyUISetFields(args: Partial<PersistedUIState>): Partial<PersistedUIState> {
+  const filtered: Partial<PersistedUIState> = { ...args }
+  for (const key of PRIMARY_ONLY_UI_SET_KEYS) {
+    delete filtered[key]
+  }
+  return filtered
+}
 
 let trustedUIRendererWebContentsId: number | null = null
 
@@ -82,6 +129,55 @@ export function registerUIHandlers(
 ): void {
   store.onUIChanged((ui) => sendToTrustedUIRenderer('ui:stateChanged', ui))
 
+  setMultiWindowIpcHandlers({
+    getAuxiliaryUI: (_event: IpcMainInvokeEvent, slotKey: WindowSlotKey) => {
+      if (!isWindowSlotKey(slotKey) || slotKey === 'primary') {
+        return null
+      }
+      const existing = store.getUI().auxiliaryWindows?.[slotKey]
+      return existing ? normalizeAuxiliaryWindowChromeState(existing) : null
+    },
+    patchAuxiliaryUI: (
+      event: IpcMainInvokeEvent,
+      slotKey: WindowSlotKey,
+      patch: Partial<AuxiliaryWindowChromeState>
+    ) => {
+      if (isWslMoveWindowWriteHeld()) {
+        return
+      }
+      if (
+        !isWindowSlotKey(slotKey) ||
+        slotKey === 'primary' ||
+        windowRegistry.slotOf(event.sender) !== slotKey
+      ) {
+        throw new Error('AUXILIARY_SLOT_OWNERSHIP_REQUIRED')
+      }
+      const sanitizedPatch = normalizeAuxiliaryWindowChromeState(patch)
+      if (Object.keys(sanitizedPatch).length === 0) {
+        return
+      }
+      const currentAuxiliaryWindows = normalizeAuxiliaryWindowsMap(store.getUI().auxiliaryWindows)
+      const nextSlotState = normalizeAuxiliaryWindowChromeState({
+        ...currentAuxiliaryWindows[slotKey],
+        ...sanitizedPatch
+      })
+      store.updateUI({
+        auxiliaryWindows: {
+          ...currentAuxiliaryWindows,
+          [slotKey]: nextSlotState
+        }
+      })
+    },
+    patchWorktreeKeyedPrefs: (
+      _event: IpcMainInvokeEvent,
+      patch: WorktreeKeyedUIPreferencePatch
+    ) => {
+      if (!isWslMoveWindowWriteHeld()) {
+        patchStoreWorktreeKeyedUIPreference(store, patch)
+      }
+    }
+  })
+
   registerLazyIpcHandleGroup(UI_JIRA_FILTER_IPC_CHANNELS, async (ipc) => {
     const { registerUiJiraFilterHandlers } = await import('./ui-jira-filters-ipc')
     registerUiJiraFilterHandlers(store, ipc)
@@ -90,10 +186,28 @@ export function registerUIHandlers(
     return store.getUI()
   })
 
-  ipcMain.handle('ui:set', (_event, args: Partial<PersistedUIState>) => {
+  ipcMain.handle('ui:set', (event, args: Partial<PersistedUIState>) => {
     // A window a WSL move rewrote under is stale until main reloads it.
-    if (!isWslMoveWindowWriteHeld()) {
-      store.updateUI(args)
+    if (isWslMoveWindowWriteHeld() || !args || typeof args !== 'object') {
+      return
+    }
+    const isPrimaryOwner = windowSenderTrustRegistry.hasWindowSenderCapability(
+      event,
+      'primary-owner'
+    )
+    if (!isPrimaryOwner) {
+      const isTrustedNonPrimary =
+        windowSenderTrustRegistry.hasWindowSenderCapability(event, 'workbench-ui') ||
+        windowSenderTrustRegistry.hasSenderCapability(event.sender, 'dashboard-popout') ||
+        options.isDashboardPopoutRenderer?.(event.sender) === true
+      if (!isTrustedNonPrimary) {
+        return
+      }
+    }
+    const scopedUpdates = isPrimaryOwner ? args : omitPrimaryOnlyUISetFields(args)
+    const batched = resolveBatchedUIUpdateWithWorktreeKeyedPatches(store.getUI(), scopedUpdates)
+    if (Object.keys(batched).length > 0) {
+      store.updateUI(batched)
     }
   })
 

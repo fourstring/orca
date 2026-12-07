@@ -37,6 +37,20 @@ import {
   assertTerminalQuickCommandMutationReadableForClient,
   projectTerminalQuickCommandsForClient
 } from '../terminal/terminal-quick-command-client-capabilities'
+import {
+  patchStoreWorktreeKeyedUIPreference,
+  resolveBatchedUIUpdateWithWorktreeKeyedPatches,
+  type WorktreeKeyedUIPreferenceStoreLike
+} from '../../../../persistence/applying-settings/worktree-keyed-ui-patch'
+
+function runtimeUIStore(context: Pick<RpcContext, 'runtime'>): WorktreeKeyedUIPreferenceStoreLike {
+  return {
+    getUI: () => context.runtime.getUIState(),
+    updateUI: (updates) => {
+      context.runtime.updateUIState(updates)
+    }
+  }
+}
 
 function uiForCaller(
   state: PersistedUIState,
@@ -217,7 +231,15 @@ export const CLIENT_UI_METHODS = [
         ...(isWorkspaceHostScope(workspaceHostScope) ? { workspaceHostScope } : {}),
         ...ownPhoneFilter
       } as Partial<PersistedUIState>
-      return { ui: uiForCaller(context.runtime.updateUIState(updates), context) }
+      const batched = resolveBatchedUIUpdateWithWorktreeKeyedPatches(
+        context.runtime.getUIState(),
+        updates
+      )
+      const nextUI =
+        Object.keys(batched).length > 0
+          ? context.runtime.updateUIState(batched)
+          : context.runtime.getUIState()
+      return { ui: uiForCaller(nextUI, context) }
     }
   }),
   defineMethod({
@@ -225,18 +247,11 @@ export const CLIENT_UI_METHODS = [
     permission: 'workspace',
     params: UiSetWorkspaceNotificationMuted,
     handler: ({ worktreeId, muted }, context) => {
-      const next = { ...context.runtime.getUIState().notificationsMutedByWorktree }
-      if (muted) {
-        next[worktreeId] = true
-      } else {
-        delete next[worktreeId]
-      }
-      return {
-        ui: uiForCaller(
-          context.runtime.updateUIState({ notificationsMutedByWorktree: next }),
-          context
-        )
-      }
+      const nextUI = patchStoreWorktreeKeyedUIPreference(runtimeUIStore(context), {
+        field: 'notificationsMutedByWorktree',
+        ...(muted ? { set: { [worktreeId]: true } } : { delete: [worktreeId] })
+      })
+      return { ui: uiForCaller(nextUI, context) }
     }
   }),
   defineMethod({

@@ -16,7 +16,7 @@ const WEB_PRIMARY_BOOTSTRAP: WindowBootstrapSnapshot = Object.freeze({
   surfaceKind: null
 })
 
-type WebUiPreferenceAdapter = Pick<PreloadApi['ui'], 'get' | 'set'>
+type WebUiPreferenceAdapter = Pick<PreloadApi['ui'], 'get' | 'set' | 'setWithAck'>
 
 export type CreateWebWindowsApiOptions = {
   getUiApi?: () => WebUiPreferenceAdapter | undefined
@@ -136,7 +136,9 @@ export function createWebWindowsApi(options?: CreateWebWindowsApiOptions): OrcaW
           return
         }
         const currentUI = await uiApi.get()
-        await uiApi.set(buildWorktreeKeyedUIUpdate(currentUI, patch))
+        const update = buildWorktreeKeyedUIUpdate(currentUI, patch)
+        const write = uiApi.setWithAck ?? uiApi.set
+        await write.call(uiApi, update)
       })
       patchQueue = run.catch(() => undefined)
       return run

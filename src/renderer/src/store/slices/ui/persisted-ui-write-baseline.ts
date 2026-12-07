@@ -1,6 +1,12 @@
 import type { PersistedUIState } from '../../../../../shared/orca-profiles/persisted-ui-state-types'
 import type { ActivityBarPosition } from '../../../../../shared/ui-chrome/ui-chrome-types'
 import { persistedUIValuesEqual } from '../../../../../shared/collections/persisted-ui-equality'
+import { WORKTREE_KEYED_UI_PREFERENCE_FIELDS } from '../../../../../shared/multi-window/persisted-ui-field-scope'
+import {
+  computeWorktreeKeyedUIPreferencePatch,
+  isWorktreeKeyedUIPreferenceField
+} from '../../../../../shared/multi-window/worktree-keyed-ui-preference-diff'
+import type { WorktreeKeyedUIPreferencePatch } from '../../../../../shared/multi-window/window-bus-protocol'
 
 /** Capture hydrated baseline and persist only locally changed fields: shared desktop/web/mobile UI snapshots otherwise overwrite peers’ disjoint updates (STA-5781). */
 export type PersistedUIWriteBaseline = {
@@ -154,13 +160,35 @@ export function diffPersistedUIWriteFields(
   return changed as Partial<PersistedUIWriteBaseline>
 }
 
-/** Build wire patch key-by-key for excess-property checks; spreads could send renamed store fields and make strict paired UiUpdate reject all fields. */
+export { computeWorktreeKeyedUIPreferencePatch, isWorktreeKeyedUIPreferenceField }
+
+export function diffWorktreeKeyedUIPreferencePatches(
+  changed: Partial<PersistedUIWriteBaseline>,
+  baseline: PersistedUIWriteBaseline
+): WorktreeKeyedUIPreferencePatch[] {
+  const patches: WorktreeKeyedUIPreferencePatch[] = []
+  for (const field of WORKTREE_KEYED_UI_PREFERENCE_FIELDS) {
+    if (Object.hasOwn(changed, field)) {
+      const patch = computeWorktreeKeyedUIPreferencePatch(field, baseline[field], changed[field])
+      if (patch) {
+        patches.push(patch)
+      }
+    }
+  }
+  return patches
+}
+
+/** Build wire patch key-by-key for excess-property checks; desktop worktree-keyed maps leave via patchWorktreeKeyedPrefs instead of ui.set. */
 export function persistedUIWriteFieldsToWireUpdate(
-  fields: Partial<PersistedUIWriteBaseline>
+  fields: Partial<PersistedUIWriteBaseline>,
+  options: { includeWorktreeKeyed?: boolean } = {}
 ): Partial<PersistedUIState> {
   const update: Partial<PersistedUIState> = {}
   for (const field of PERSISTED_UI_WRITE_BASELINE_FIELDS) {
-    if (!(field in fields)) {
+    if (
+      !(field in fields) ||
+      (!options.includeWorktreeKeyed && isWorktreeKeyedUIPreferenceField(field))
+    ) {
       continue
     }
     if (field === 'showSleepingWorkspaces') {

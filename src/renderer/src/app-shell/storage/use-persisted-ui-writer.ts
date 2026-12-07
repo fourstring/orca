@@ -15,10 +15,12 @@ import {
 import {
   capturePersistedUIWriteBaseline,
   diffPersistedUIWriteFields,
+  diffWorktreeKeyedUIPreferencePatches,
   PERSISTED_UI_WRITE_BASELINE_FIELDS,
   persistedUIWriteFieldsToWireUpdate,
   type PersistedUIWriteBaseline
 } from '../../store/slices/ui/persisted-ui-write-baseline'
+import { noteWorktreeKeyedPatchInFlight } from '../../store/slices/ui/worktree-keyed-ui-write-rebase'
 
 /** Protect in-flight fields from hydration reverting local flip-backs. Fold acknowledged patches only into the same baseline generation, then debounce a fresh diff for edits made during flight.
  * Rejected writes remain dirty until a new edit; never auto-retry a terminal failure. setWithAck exposes failures swallowed by web’s plain set. */
@@ -115,28 +117,66 @@ function createPersistedUIWriteController(): PersistedUIWriteController {
       return
     }
     const sentAtGeneration = state.persistedUIWriteBaselineGeneration
+    const web = isWebClientLocation()
     state.notePersistedUIWriteStarted(fields)
     let request: Promise<void>
+    let releaseWorktreeKeys: (() => void) | null = null
     try {
-      const updates = persistedUIWriteFieldsToWireUpdate(changed)
-      if (baseline && marks) {
-        const ui: Window['api']['ui'] & {
-          setPersistedUIWithAck?: WebUiApi['setPersistedUIWithAck']
-        } = window.api.ui
-        const setPersistedUIWithAck = ui.setPersistedUIWithAck
-        if (typeof setPersistedUIWithAck !== 'function') {
-          throw new TypeError('Web UI persistence is unavailable')
+      const updates = persistedUIWriteFieldsToWireUpdate(changed, { includeWorktreeKeyed: web })
+      const worktreePatches = baseline
+        ? diffWorktreeKeyedUIPreferencePatches(changed, baseline)
+        : []
+      if (worktreePatches.length > 0) {
+        releaseWorktreeKeys = noteWorktreeKeyedPatchInFlight(worktreePatches)
+      }
+      if (web) {
+        if (baseline && marks) {
+          if (Object.keys(updates).length > 0) {
+            const ui: Window['api']['ui'] & {
+              setPersistedUIWithAck?: WebUiApi['setPersistedUIWithAck']
+            } = window.api.ui
+            const setPersistedUIWithAck = ui.setPersistedUIWithAck
+            if (typeof setPersistedUIWithAck !== 'function') {
+              throw new TypeError('Web UI persistence is unavailable')
+            }
+            const persisted = setPersistedUIWithAck.call(ui, updates, marks, baseline)
+            request = persisted.request
+            useAppStore.setState({
+              ...persisted.marks,
+              persistedUIWriteBaseline: { ...baseline, ...persisted.marks }
+            })
+          } else {
+            const persisted = writeWebChatReadMarkEdits(marks, baseline)
+            useAppStore.setState({
+              ...persisted,
+              persistedUIWriteBaseline: { ...baseline, ...persisted }
+            })
+            request = Promise.resolve()
+          }
+        } else {
+          request =
+            Object.keys(updates).length > 0
+              ? sendDesktopPersistedUIUpdates(updates, baseline)
+              : Promise.resolve()
         }
-        const persisted = setPersistedUIWithAck.call(ui, updates, marks, baseline)
-        request = persisted.request
-        useAppStore.setState({
-          ...persisted.marks,
-          persistedUIWriteBaseline: { ...baseline, ...persisted.marks }
-        })
       } else {
-        request = sendDesktopPersistedUIUpdates(updates, baseline)
+        const writes: Promise<void>[] = []
+        if (Object.keys(updates).length > 0) {
+          writes.push(sendDesktopPersistedUIUpdates(updates, baseline))
+        }
+        if (worktreePatches.length > 0) {
+          const patchWorktreeKeyedPrefs = window.api.windows?.patchWorktreeKeyedPrefs
+          if (typeof patchWorktreeKeyedPrefs !== 'function') {
+            throw new TypeError('Worktree-keyed UI persistence is unavailable')
+          }
+          for (const patch of worktreePatches) {
+            writes.push(patchWorktreeKeyedPrefs.call(window.api.windows, patch))
+          }
+        }
+        request = writes.length > 0 ? Promise.all(writes).then(() => undefined) : Promise.resolve()
       }
     } catch {
+      releaseWorktreeKeys?.()
       // Settle even synchronous failure so fields cannot stay pinned against hydration forever.
       useAppStore.getState().notePersistedUIWriteSettled(fields, null)
       return
@@ -144,6 +184,7 @@ function createPersistedUIWriteController(): PersistedUIWriteController {
     // Use two-argument then so an ack-handler throw cannot trigger double settlement in the rejection branch.
     request.then(
       () => {
+        releaseWorktreeKeys?.()
         const latest = useAppStore.getState()
         if (latest.persistedUIWriteBaselineGeneration === sentAtGeneration) {
           adoptChatReadMarkAliases(changed)
@@ -152,6 +193,7 @@ function createPersistedUIWriteController(): PersistedUIWriteController {
         scheduleTrailing()
       },
       () => {
+        releaseWorktreeKeys?.()
         useAppStore.getState().notePersistedUIWriteSettled(fields, null)
         // Flush newer pending edits, not the rejected patch itself; terminal failures must not loop.
         const state = useAppStore.getState()

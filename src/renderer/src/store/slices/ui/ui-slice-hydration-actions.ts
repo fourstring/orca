@@ -65,6 +65,7 @@ import { hydrateWorkspaceFilters } from './ui-slice-hydration-workspace-filters'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { hydrateChatReadMarks } from './hydrate-chat-read-marks'
 import { rebaseWebReadMarks, rebaseWindowActivityMarks } from './activity-mark-write-rebase'
+import { rebaseWindowWorktreeKeyedPrefs } from './worktree-keyed-ui-write-rebase'
 
 const MAX_LEFT_SIDEBAR_WIDTH = 500
 const MAX_RIGHT_SIDEBAR_WIDTH = 4000
@@ -267,6 +268,13 @@ export function createUiHydrationActions(set: UISliceSet, _get: UISliceGet): Par
             s.acknowledgedAgentsByPaneKey,
             previousBaseline.acknowledgedAgentsByPaneKey,
             nextWriteBaseline.acknowledgedAgentsByPaneKey
+          )
+        }
+        if (previousBaseline) {
+          // Rebase worktree-keyed maps per key so concurrent windows' keys are never deleted on debounce/in-flight flush.
+          Object.assign(
+            hydrated,
+            rebaseWindowWorktreeKeyedPrefs(s, previousBaseline, nextWriteBaseline)
           )
         }
         // Identical hydration preserves root identity; advance only baseline keys on baseline movement so acks cannot erase remote edits or spur redundant resends.
