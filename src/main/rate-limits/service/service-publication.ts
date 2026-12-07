@@ -1,5 +1,9 @@
 import type { RateLimitState } from '../../../shared/agent-usage/rate-limits/rate-limit-types'
 import type { AccountUsageUpdate } from '../../../shared/agent-usage/rate-limits/rate-limit-usage-updates'
+import {
+  broadcastWorkbenchDataFanout,
+  hasLiveWorkbenchWindowTarget
+} from '../../window/renderer-relays/workbench-data-fanout'
 import { AccountUsagePublication } from './account-usage-publication'
 import { RateLimitServiceState } from './service-state'
 
@@ -48,7 +52,10 @@ export abstract class RateLimitServicePublication extends RateLimitServiceState 
       }
       return
     }
-    if (this.publicationStopped || (!this.mainWindow && !this.usagePublication.hasListeners)) {
+    if (
+      this.publicationStopped ||
+      (!this.mainWindow && !hasLiveWorkbenchWindowTarget() && !this.usagePublication.hasListeners)
+    ) {
       return
     }
     this.discardStaleUsage()
@@ -105,7 +112,7 @@ export abstract class RateLimitServicePublication extends RateLimitServiceState 
           continue
         }
         this.publicationPending = false
-        if (!this.stateListeners.size && (!this.mainWindow || this.mainWindow.isDestroyed())) {
+        if (!this.stateListeners.size && !hasLiveWorkbenchWindowTarget(this.mainWindow)) {
           continue
         }
         const claudeGeneration = this.claudeFetchGeneration
@@ -143,9 +150,9 @@ export abstract class RateLimitServicePublication extends RateLimitServiceState 
             // One failing listener must not interrupt delivery.
           }
         }
-        if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-          this.mainWindow.webContents.send('rateLimits:update', state.rateLimits)
-        }
+        broadcastWorkbenchDataFanout('rateLimits:update', [state.rateLimits], {
+          fallbackWindow: this.mainWindow
+        })
       }
     } finally {
       this.publicationInFlight = null

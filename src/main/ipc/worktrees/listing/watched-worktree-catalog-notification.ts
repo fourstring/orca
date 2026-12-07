@@ -1,5 +1,6 @@
 import type { BrowserWindow } from 'electron'
 import type { OrcaRuntimeService } from '../../../runtime/orca-runtime'
+import { broadcastWorkbenchDataFanout } from '../../../window/renderer-relays/workbench-data-fanout'
 import { notifyWorktreesChanged } from '../worktree-remote'
 import { runWorktreeChangeInvalidators } from './worktree-change-invalidators'
 
@@ -31,9 +32,7 @@ export function notifyWatchedWorktreeCatalogSettled(
   mainWindow: BrowserWindow,
   repoId: string
 ): void {
-  if (!mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('worktrees:changed', { repoId })
-  }
+  broadcastWorkbenchDataFanout('worktrees:changed', [{ repoId }], { fallbackWindow: mainWindow })
   notifyWatchedWorktreeHeadsPatched(repoId)
 }
 

@@ -4,6 +4,11 @@ import {
   setAccountUsageUpdate,
   type AccountUsageUpdate
 } from '../../../shared/agent-usage/rate-limits/rate-limit-usage-updates'
+import {
+  broadcastWorkbenchDataFanout,
+  hasLiveWorkbenchWindowTarget,
+  hasShowingWorkbenchWindowTarget
+} from '../../window/renderer-relays/workbench-data-fanout'
 
 type Listener = (
   updates: AccountUsageUpdate[],
@@ -78,7 +83,7 @@ export class AccountUsagePublication {
         // One failing listener must not interrupt delivery.
       }
     }
-    if (window && !window.isDestroyed()) {
+    if (hasLiveWorkbenchWindowTarget(window)) {
       for (const update of updates) {
         setAccountUsageUpdate(this.desktop, update)
       }
@@ -87,16 +92,10 @@ export class AccountUsagePublication {
   }
 
   flushDesktop(window: BrowserWindow | null): void {
-    if (
-      this.desktop.size &&
-      window &&
-      !window.isDestroyed() &&
-      window.isVisible() &&
-      !window.isMinimized()
-    ) {
+    if (this.desktop.size && hasShowingWorkbenchWindowTarget(window)) {
       const updates = [...this.desktop.values()]
       this.clearDesktop()
-      window.webContents.send('rateLimits:usageUpdate', updates)
+      broadcastWorkbenchDataFanout('rateLimits:usageUpdate', [updates], { fallbackWindow: window })
     }
   }
 }

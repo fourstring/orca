@@ -1,25 +1,52 @@
 import { powerMonitor, type BrowserWindow } from 'electron'
 import type { SshDesktopHost } from '../../ssh/application/ssh-desktop-host'
+import { windowRegistry } from '../../window/registry/managed-window-registry'
+import {
+  broadcastWorkbenchDataFanout,
+  hasLiveWorkbenchWindowTarget,
+  isLiveWorkbenchWindowCandidate
+} from '../../window/renderer-relays/workbench-data-fanout'
 import { notifyReposChanged } from '../repos/repos-changed-notification'
+
+const SSH_WORKBENCH_FANOUT_CHANNELS: ReadonlySet<string> = new Set([
+  'ssh:state-changed',
+  'ssh:port-forwards-changed',
+  'ssh:detected-ports-changed',
+  'ssh:target-removed'
+])
 
 export function createElectronSshDesktopHost(
   getMainWindow: () => BrowserWindow | null
 ): SshDesktopHost {
-  const liveWindow = (): BrowserWindow | null => {
-    const win = getMainWindow()
-    return win && !win.isDestroyed() && !win.webContents.isDestroyed() ? win : null
+  const livePrimaryWindow = (): BrowserWindow | null => {
+    const primary = windowRegistry.getPrimaryWindow()
+    if (isLiveWorkbenchWindowCandidate(primary)) {
+      return primary
+    }
+    const bound = getMainWindow()
+    return isLiveWorkbenchWindowCandidate(bound) ? bound : null
   }
   return {
     publish(channel, payload) {
-      const win = liveWindow()
+      if (SSH_WORKBENCH_FANOUT_CHANNELS.has(channel)) {
+        return broadcastWorkbenchDataFanout(channel, [payload], {
+          fallbackWindow: getMainWindow()
+        })
+      }
+      // Credential prompts and legacy PTY bridge relays fail closed to primary-window unicast.
+      const win = livePrimaryWindow()
       if (!win) {
         return false
       }
-      win.webContents.send(channel, payload)
-      return true
+      try {
+        win.webContents.send(channel, payload)
+        return true
+      } catch {
+        return false
+      }
     },
-    hasDocument: () => liveWindow() !== null,
-    reposChanged: () => notifyReposChanged(getMainWindow()),
+    hasDocument: () => hasLiveWorkbenchWindowTarget(getMainWindow()),
+    reposChanged: () => notifyReposChanged(livePrimaryWindow()),
     onHostResume(listener) {
       powerMonitor.on('resume', listener)
       // macOS/Windows lock without sleep can still drop VPN routes.

@@ -6,6 +6,7 @@ import type { AutomaticUpdateMode } from '../../../shared/updater/automatic-upda
 import { isTeamUpdatesDisabled, requiredMinimumVersion } from '../releases/updater-release-policy'
 import { UpdaterState as BaseUpdaterState } from './updater-state'
 import { isMacInstallerReady } from '../mac-install/updater-mac-install'
+import { broadcastWorkbenchDataFanout } from '../../window/renderer-relays/workbench-data-fanout'
 
 export abstract class UpdaterStatus extends BaseUpdaterState {
   protected isTeamUpdatesDisabled(): boolean {
@@ -235,7 +236,7 @@ export abstract class UpdaterStatus extends BaseUpdaterState {
       // Deliver forced status before a queued check starts the next cycle.
       if (options?.force) {
         this.currentStatus = decoratedStatus
-        this.sendToMainWindow('updater:status', decoratedStatus)
+        this.broadcastUpdaterStatus(decoratedStatus)
       }
       this.launchPendingUserInitiatedCheckAfterInFlight(pendingUserInitiatedCheckOptions)
       return
@@ -244,7 +245,13 @@ export abstract class UpdaterStatus extends BaseUpdaterState {
       return
     }
     this.currentStatus = decoratedStatus
-    this.sendToMainWindow('updater:status', decoratedStatus)
+    this.broadcastUpdaterStatus(decoratedStatus)
+  }
+
+  protected broadcastUpdaterStatus(status: UpdateStatus): void {
+    broadcastWorkbenchDataFanout('updater:status', [status], {
+      fallbackWindow: this.getMainWindow()
+    })
   }
 
   protected abstract finishActiveUpdateCheckAttempt(): void

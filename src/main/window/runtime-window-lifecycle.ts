@@ -6,8 +6,6 @@ import { randomUUID } from 'node:crypto'
 
 import { ipcMain, type BrowserWindow } from 'electron'
 
-import type { CreateWorktreeResult } from '../../shared/worktree/create-types'
-import type { WorktreeStartupLaunch } from '../../shared/worktree/creation/launch-types'
 import type { RuntimeMobileSessionTabMove } from '../../shared/remote-runtime/session-graph/runtime-session-contracts'
 import type { TerminalTabCreateReply } from '../../shared/workspace-layout/terminal-surfaces/terminal-reveal-identity'
 import { runWorktreeChangeInvalidators } from '../ipc/worktrees/listing/worktree-change-invalidators'
@@ -16,6 +14,9 @@ import { requestAgentPaneActivityFromRenderer } from './renderer-relays/agent-pa
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import { registerRendererDocumentNavigation } from './security/renderer-document-navigation'
 import { createRuntimeRendererNotificationSender } from './renderer-relays/runtime-renderer-notification-sender'
+import { createPrimaryBackedWorkbenchFanoutSender } from './renderer-relays/workbench-data-fanout'
+import { isRuntimeNotifierWorkbenchFanout } from './renderer-relays/runtime-notifier-delivery-scope'
+import type { RuntimeNotifier } from '../runtime/client/events/runtime-notifier-contract'
 import { requestSessionTabCloseFromRenderer } from './renderer-relays/session-tab-close-request-relay'
 import { requestTerminalPaneMoveFromRenderer } from './renderer-relays/terminal-pane-move-request-relay'
 import { revealTerminalPaneInWindow } from './renderer-relays/terminal-pane-reveal-relay'
@@ -41,35 +42,36 @@ export function registerRuntimeWindowLifecycle(
     onFailure: (reason) => runtime.markGraphReloadFailed(mainWindow.id, reason)
   })
   const send = rendererNotifications.send
+  const fanout = createPrimaryBackedWorkbenchFanoutSender(send, () => mainWebContents.id)
+  const notify = (method: keyof RuntimeNotifier, channel: string, ...values: unknown[]): boolean =>
+    isRuntimeNotifierWorkbenchFanout(method) ? fanout(channel, ...values) : send(channel, ...values)
   runtime.setNotifier({
     worktreesChanged: (repoId, renamed, options) => {
       // Invalidate scan TTLs before notifying renderer or its immediate read can return stale mutation results.
       if (options?.invalidateGitScans !== false) {
         runWorktreeChangeInvalidators(repoId)
       }
-      send('worktrees:changed', renamed ? { repoId, renamed } : { repoId })
+      notify('worktreesChanged', 'worktrees:changed', renamed ? { repoId, renamed } : { repoId })
     },
     // Why: interim transport for the workspaceMetadata set record; the record shape, not this channel, is the contract.
-    workspaceMetadataSet: (set) => send('worktrees:metadataSet', set),
-    worktreeBaseStatus: (event) => send('worktree:baseStatus', event),
-    worktreeRemoteBranchConflict: (event) => send('worktree:remoteBranchConflict', event),
-    reposChanged: () => send('repos:changed'),
-    browserProfilesChanged: () => send('browser:session:profilesChanged'),
-    automationsChanged: (payload) => send('automations:changed', payload),
-    botsChanged: (scope) => send('bots:changed', scope),
+    workspaceMetadataSet: (set) => notify('workspaceMetadataSet', 'worktrees:metadataSet', set),
+    worktreeBaseStatus: (event) => notify('worktreeBaseStatus', 'worktree:baseStatus', event),
+    worktreeRemoteBranchConflict: (event) =>
+      notify('worktreeRemoteBranchConflict', 'worktree:remoteBranchConflict', event),
+    reposChanged: () => notify('reposChanged', 'repos:changed'),
+    browserProfilesChanged: () =>
+      notify('browserProfilesChanged', 'browser:session:profilesChanged'),
+    automationsChanged: (payload) => notify('automationsChanged', 'automations:changed', payload),
+    botsChanged: (scope) => notify('botsChanged', 'bots:changed', scope),
     orchestrationSessionWorkersChanged: (sessionId) =>
-      send('runtime:orchestrationSessionWorkersChanged', { sessionId }),
-    peerMailReturned: () => send('runtime:peerMailReturned'),
-    mcpServersChanged: () => send('runtime:mcpServersChanged'),
-    workspaceCleanupRunFinished: (run) => send('workspaceCleanup:runFinished', run),
-    activateWorktree: (
-      repoId,
-      worktreeId,
-      setup?: CreateWorktreeResult['setup'],
-      startup?: WorktreeStartupLaunch,
-      defaultTabs?: CreateWorktreeResult['defaultTabs'],
-      providesInitialSurface?: boolean
-    ) =>
+      notify('orchestrationSessionWorkersChanged', 'runtime:orchestrationSessionWorkersChanged', {
+        sessionId
+      }),
+    peerMailReturned: () => notify('peerMailReturned', 'runtime:peerMailReturned'),
+    mcpServersChanged: () => notify('mcpServersChanged', 'runtime:mcpServersChanged'),
+    workspaceCleanupRunFinished: (run) =>
+      notify('workspaceCleanupRunFinished', 'workspaceCleanup:runFinished', run),
+    activateWorktree: (repoId, worktreeId, setup, startup, defaultTabs, providesInitialSurface) =>
       send('ui:activateWorktree', {
         repoId,
         worktreeId,
@@ -114,22 +116,18 @@ export function registerRuntimeWindowLifecycle(
             reject(new Error(reply.error))
             return
           }
+          const id = reply.identity
           if (
             expectedIdentity &&
-            (!reply.identity ||
-              reply.identity.worktreeId !== expectedIdentity.worktreeId ||
-              reply.identity.tabId !== expectedIdentity.tabId ||
-              reply.identity.leafId !== expectedIdentity.leafId ||
-              reply.identity.ptyId !== expectedIdentity.ptyId)
+            (id?.worktreeId !== expectedIdentity.worktreeId ||
+              id.tabId !== expectedIdentity.tabId ||
+              id.leafId !== expectedIdentity.leafId ||
+              id.ptyId !== expectedIdentity.ptyId)
           ) {
             reject(new Error('terminal_reveal_identity_mismatch'))
             return
           }
-          resolve({
-            tabId: reply.tabId!,
-            title: reply.title,
-            ...(reply.identity ? { identity: reply.identity } : {})
-          })
+          resolve({ tabId: reply.tabId!, title: reply.title, ...(id ? { identity: id } : {}) })
         }
         ipcMain.on('terminal:tabCreateReply', handler)
         const sent = send('ui:createTerminal', {
@@ -215,9 +213,9 @@ export function registerRuntimeWindowLifecycle(
       filePath,
       relativePath,
       staged,
-      runtimeEnvironmentId?,
-      navigation?,
-      oldPath?
+      runtimeEnvironmentId,
+      navigation,
+      oldPath
     ) =>
       send('ui:openDiffFromMobile', {
         worktreeId,
@@ -248,12 +246,13 @@ export function registerRuntimeWindowLifecycle(
       send('runtime:browserRemoteViewersChanged', { browserPageId, hasRemoteViewers }),
     clientHostedBrowserRowsChanged: (event) =>
       send('runtime:clientHostedBrowserRowsChanged', event),
-    accountSelectedElsewhere: (agent, change) => send(`${agent}Accounts:selectedElsewhere`, change)
+    accountSelectedElsewhere: (agent, change) =>
+      notify('accountSelectedElsewhere', `${agent}Accounts:selectedElsewhere`, change)
   })
   const detachClientNotices = runtime.onClientEvent(
     (event) => {
       if (event.type === 'linearLinkedIssueUpdated') {
-        send('linear:linkedIssueUpdated', event)
+        fanout('linear:linkedIssueUpdated', event)
       } else if (ORCA_SIDEBAR_INPUTS_IS_MAIN && event.type === 'sidebarInputsChanged') {
         send('runtime:sidebarInputsChanged', event)
       }

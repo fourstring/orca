@@ -4,6 +4,10 @@ import { canCheckoutExistingLocalBranch } from '../../runtime/workspaces/creatio
 
 import { worktreeCreateGit } from '../../git/worktrees/creation/worktree-create-git-executor'
 import { getStoredRepoExecutionHostId } from '../../workspaces/execution-host/repo-execution-host'
+import {
+  broadcastWorkbenchDataFanout,
+  hasLiveWorkbenchWindowTarget
+} from '../../window/renderer-relays/workbench-data-fanout'
 import type { BrowserWindow } from 'electron'
 import { existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -955,9 +959,7 @@ export async function configureCreatedWorktreePushTarget(
 export function notifyWorktreesChanged(mainWindow: BrowserWindow, repoId: string): void {
   // Invalidate before notifying so observer list requests see the changed catalog.
   runWorktreeChangeInvalidators(repoId)
-  if (!mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('worktrees:changed', { repoId })
-  }
+  broadcastWorkbenchDataFanout('worktrees:changed', [{ repoId }], { fallbackWindow: mainWindow })
 }
 
 export function notifyWorktreeGitStatusMetadataChanged(
@@ -966,11 +968,13 @@ export function notifyWorktreeGitStatusMetadataChanged(
   worktreePaths: readonly string[] | null = null
 ): void {
   // Index churn refreshes Source Control only; it must not mutate structural caches or runtime/mobile graphs.
-  if (!mainWindow.isDestroyed()) {
+  if (hasLiveWorkbenchWindowTarget(mainWindow)) {
     const payload: GitStatusMetadataChangedEvent = worktreePaths
       ? { repoId, worktreePaths: [...worktreePaths] }
       : { repoId }
-    mainWindow.webContents.send('worktrees:gitStatusMetadataChanged', payload)
+    broadcastWorkbenchDataFanout('worktrees:gitStatusMetadataChanged', [payload], {
+      fallbackWindow: mainWindow
+    })
   }
 }
 
@@ -980,9 +984,9 @@ export function notifyWorktreeHeadIdentitiesChanged(
   identities: WorktreeHeadIdentity[]
 ): void {
   // Background workspaces lack active status refresh; publish head moves through targeted events.
-  if (!mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('worktrees:headIdentitiesChanged', { repoId, identities })
-  }
+  broadcastWorkbenchDataFanout('worktrees:headIdentitiesChanged', [{ repoId, identities }], {
+    fallbackWindow: mainWindow
+  })
 }
 
 // Report fetching/creating separately; checkout carries Git progress and null marks completion.

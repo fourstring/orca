@@ -1,15 +1,9 @@
 import { BrowserWindow } from 'electron'
 import { RUNTIME_ENVIRONMENT_CATALOG_CHANGED_CHANNEL } from '../../../../shared/remote-runtime/host-catalog/runtime-environment-catalog-channel'
+import { broadcastWorkbenchDataFanout } from '../../../window/renderer-relays/workbench-data-fanout'
 
 export function publishRuntimeEnvironmentCatalogChanged(): void {
-  for (const window of BrowserWindow.getAllWindows()) {
-    if (window.isDestroyed()) {
-      continue
-    }
-    try {
-      window.webContents.send(RUNTIME_ENVIRONMENT_CATALOG_CHANGED_CHANNEL)
-    } catch {
-      // A renderer can disappear between isDestroyed() and send().
-    }
-  }
+  const fallbackWindows =
+    typeof BrowserWindow?.getAllWindows === 'function' ? BrowserWindow.getAllWindows() : undefined
+  broadcastWorkbenchDataFanout(RUNTIME_ENVIRONMENT_CATALOG_CHANGED_CHANNEL, [], { fallbackWindows })
 }

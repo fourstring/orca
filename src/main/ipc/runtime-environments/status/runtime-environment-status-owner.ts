@@ -1,4 +1,6 @@
 import { getRuntimeDesktopSurface } from '../../../runtime/construction/runtime-desktop-surface'
+import { windowRegistry } from '../../../window/registry/managed-window-registry'
+import { broadcastWorkbenchDataFanout } from '../../../window/renderer-relays/workbench-data-fanout'
 import { sendRemoteRuntimeRequestOnSocket } from '../../../../shared/remote-runtime/requests/remote-runtime-request-socket'
 import '../../../../shared/remote-runtime/protocol/protocol-version'
 import { REMOTE_RUNTIME_SHARED_CONTROL_CAPABILITY } from '../../../../shared/remote-runtime/protocol/host-runtime-capabilities'
@@ -184,7 +186,11 @@ export function createRuntimeEnvironmentStatusOwner(
       return capable && active
     },
     publish: (snapshot) => {
-      getRuntimeDesktopSurface().sendToRenderers?.(RUNTIME_HOST_STATUS_CHANNEL, snapshot)
+      if (windowRegistry.listWorkbenchWebContents().length > 0) {
+        broadcastWorkbenchDataFanout(RUNTIME_HOST_STATUS_CHANNEL, [snapshot])
+      } else {
+        getRuntimeDesktopSurface().sendToRenderers?.(RUNTIME_HOST_STATUS_CHANNEL, snapshot)
+      }
       for (const listener of statusListeners) {
         listener(snapshot)
       }

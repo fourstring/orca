@@ -39,6 +39,7 @@ import {
   runtimeEnvironmentManualDisconnectReason
 } from '../connectivity/runtime-environment-manual-disconnect'
 import { onRuntimeEnvironmentTransportGenerationRetired } from '../connections/runtime-environment-transport-generation'
+import { broadcastWorkbenchDataFanout } from '../../../window/renderer-relays/workbench-data-fanout'
 
 const Port = lazyZodSchema(() => z.number().int().min(1).max(65_535))
 const EnvironmentId = lazyZodSchema(() => z.string().trim().min(1).max(256))
@@ -154,14 +155,9 @@ function publishPortForwardsChanged(environmentId: string): void {
     forwards: listPairedPortForwards(environmentId),
     ...(restoredPairedPortForwardMovesPending() ? { movesPending: true as const } : {})
   }
-  for (const window of BrowserWindow.getAllWindows()) {
-    if (window.isDestroyed()) {
-      continue
-    }
-    try {
-      window.webContents.send(RUNTIME_ENVIRONMENT_PORT_FORWARDS_CHANGED_CHANNEL, payload)
-    } catch {
-      // A renderer can disappear between isDestroyed() and send().
-    }
-  }
+  const fallbackWindows =
+    typeof BrowserWindow?.getAllWindows === 'function' ? BrowserWindow.getAllWindows() : undefined
+  broadcastWorkbenchDataFanout(RUNTIME_ENVIRONMENT_PORT_FORWARDS_CHANGED_CHANNEL, [payload], {
+    fallbackWindows
+  })
 }

@@ -3,6 +3,7 @@ import { publishedOrcaSessionId } from '../../agent-hooks/identity/pane-agent-id
 import { agentHookServer } from '../../agent-hooks/server/agent-hook-server'
 import { setMigrationUnsupportedPtyListener } from '../../agent-hooks/observations/migration-unsupported-pty-state'
 import { getDashboardPopoutWindow } from '../../window/dashboard-popout-window'
+import { windowRegistry } from '../../window/registry/managed-window-registry'
 import { stopSyntheticTitleSpinnerTimer } from './synthetic-title-runtime'
 import { mainProcessState as state } from '../main-process-state'
 import { pickHostTurnEnd } from '../../../shared/agent-status/contracts/agent-status-types'
@@ -13,6 +14,43 @@ export type MainWindowAgentStatusOptions = {
   onRecordAgentState: (agentType: string, status: string) => void
 }
 
+function hasAnyLiveAgentStatusWindow(): boolean {
+  return (
+    windowRegistry.listWorkbenchWindows().length > 0 ||
+    Boolean(state.mainWindow && !state.mainWindow.isDestroyed())
+  )
+}
+
+function sendAgentStatus(
+  channel: string,
+  payload: unknown,
+  options?: { popout?: true; primaryOnly?: true }
+): void {
+  const seenWindowIds = new Set<number>()
+  const seenContentsIds = new Set<number>()
+  const candidates = options?.primaryOnly
+    ? [windowRegistry.getPrimaryWindow(), state.mainWindow]
+    : [
+        ...windowRegistry.listWorkbenchWindows(),
+        state.mainWindow,
+        options?.popout ? getDashboardPopoutWindow() : null
+      ]
+  for (const window of candidates) {
+    if (!window || window.isDestroyed() || window.webContents.isDestroyed()) {
+      continue
+    }
+    const contentsId = window.webContents.id
+    if (seenWindowIds.has(window.id) || seenContentsIds.has(contentsId)) {
+      continue
+    }
+    seenWindowIds.add(window.id)
+    seenContentsIds.add(contentsId)
+    window.webContents.send(channel, payload)
+    if (options?.primaryOnly) {
+      break
+    }
+  }
+}
 export function installMainWindowAgentStatusListeners(options: MainWindowAgentStatusOptions): void {
   agentHookServer.setListener((row) => {
     const {
@@ -43,7 +81,7 @@ export function installMainWindowAgentStatusListeners(options: MainWindowAgentSt
       identityOnly,
       agentPresence
     } = row
-    if (state.mainWindow?.isDestroyed()) {
+    if (!hasAnyLiveAgentStatusWindow()) {
       return
     }
     // Renderer still owns structured rows; forwarding would give each pane key two writers until that bridge retires.
@@ -62,22 +100,26 @@ export function installMainWindowAgentStatusListeners(options: MainWindowAgentSt
         return
       }
       // Idle Pi session_start only refreshes resume identity; skip titles, telemetry and status UI.
-      state.mainWindow?.webContents.send('agentStatus:set', {
-        ...payload,
-        paneKey,
-        ...(launchToken ? { launchToken } : {}),
-        ...(launchConfig !== undefined ? { launchConfig } : {}),
-        tabId,
-        worktreeId,
-        connectionId,
-        receivedAt,
-        ...(evidenceObservedAt !== undefined ? { evidenceObservedAt } : {}),
-        stateStartedAt,
-        ...(providerSession ? { providerSession } : {}),
-        ...(observation ? { observation } : {}),
-        ...shared,
-        providerSessionOnly: true
-      })
+      sendAgentStatus(
+        'agentStatus:set',
+        {
+          ...payload,
+          paneKey,
+          ...(launchToken ? { launchToken } : {}),
+          ...(launchConfig !== undefined ? { launchConfig } : {}),
+          tabId,
+          worktreeId,
+          connectionId,
+          receivedAt,
+          ...(evidenceObservedAt !== undefined ? { evidenceObservedAt } : {}),
+          stateStartedAt,
+          ...(providerSession ? { providerSession } : {}),
+          ...(observation ? { observation } : {}),
+          ...shared,
+          providerSessionOnly: true
+        },
+        { primaryOnly: true }
+      )
       return
     }
     const runtime = state.core.runtime
@@ -116,28 +158,26 @@ export function installMainWindowAgentStatusListeners(options: MainWindowAgentSt
       // Mark reconnect replays so cached completions do not notify again.
       ...(isReplay === true ? { isReplay: true } : {})
     }
-    state.mainWindow?.webContents.send('agentStatus:set', statusEvent)
-    getDashboardPopoutWindow()?.webContents.send('agentStatus:set', statusEvent)
+    sendAgentStatus('agentStatus:set', statusEvent, { popout: true })
     // A facet-only republish (progress tick) or a settled id is not a state the agent entered.
     if (programStatusOnly !== true && identityOnly !== true) {
       options.onRecordAgentState(payload.agentType ?? 'unknown', payload.state)
     }
   })
   agentHookServer.setPaneStatusClearListener((clear) => {
-    if (state.mainWindow?.isDestroyed()) {
+    if (!hasAnyLiveAgentStatusWindow()) {
       return
     }
-    state.mainWindow?.webContents.send('agentStatus:clear', clear)
-    getDashboardPopoutWindow()?.webContents.send('agentStatus:clear', clear)
+    sendAgentStatus('agentStatus:clear', clear, { popout: true })
   })
   setMigrationUnsupportedPtyListener((event) => {
-    if (state.mainWindow?.isDestroyed()) {
+    if (!hasAnyLiveAgentStatusWindow()) {
       return
     }
     if (event.type === 'set') {
-      state.mainWindow?.webContents.send('agentStatus:migrationUnsupported', event.entry)
+      sendAgentStatus('agentStatus:migrationUnsupported', event.entry)
     } else {
-      state.mainWindow?.webContents.send('agentStatus:migrationUnsupportedClear', {
+      sendAgentStatus('agentStatus:migrationUnsupportedClear', {
         ptyId: event.ptyId
       })
     }

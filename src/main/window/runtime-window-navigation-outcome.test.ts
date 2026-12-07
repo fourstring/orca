@@ -9,6 +9,8 @@ import { RpcDispatcher } from '../runtime/rpc/dispatcher'
 import { TERMINAL_LIFECYCLE_METHODS } from '../runtime/rpc/methods/terminal/terminal-lifecycle-methods'
 import { WORKTREE_METHODS } from '../runtime/rpc/methods/workspaces/worktree'
 import { registerRuntimeWindowLifecycle } from './runtime-window-lifecycle'
+import { windowRegistry } from './registry/managed-window-registry'
+import { createTestManagedWindow } from './registry/testing/test-managed-window'
 
 vi.mock('electron', async () => {
   const { EventEmitter: Emitter } = await import('node:events')
@@ -20,6 +22,7 @@ const WORKTREE_ID = 'repo::/scan'
 const WINDOW_ID = 7
 const LEAF = { tabId: 'tab', worktreeId: WORKTREE_ID, leafId: 'leaf' }
 const openWindows: EventEmitter[] = []
+const unregisters: (() => void)[] = []
 
 function navigationRuntime(): OrcaRuntimeService {
   const runtime = new OrcaRuntimeService(
@@ -91,6 +94,9 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  for (const unregister of unregisters.splice(0)) {
+    unregister()
+  }
   // Closing releases the listeners the lifecycle registered for each window.
   for (const window of openWindows.splice(0)) {
     window.emit('closed')
@@ -125,4 +131,99 @@ it('does not report a terminal focused when the window refused the send', async 
 
   window.gone = true
   expect(await focus(runtime)).toMatchObject({ focus: { handle: 'term_scan', navigated: false } })
+})
+
+it('fans out catalog/metadata data to auxiliary workbench windows while keeping primary commands on primary only', async () => {
+  const runtime = navigationRuntime()
+  const primarySent: [string, unknown[]][] = []
+  const auxSent: [string, unknown[]][] = []
+  const companionSent: [string, unknown[]][] = []
+
+  const primary = createTestManagedWindow({
+    browserWindowId: WINDOW_ID,
+    webContentsId: 70,
+    frameToken: 'frame-primary'
+  })
+  primary.webContents.send = function (channel: string, ...args: unknown[]): void {
+    primarySent.push([channel, args])
+  }
+  const auxiliary = createTestManagedWindow({
+    browserWindowId: 8,
+    webContentsId: 80,
+    frameToken: 'frame-aux'
+  })
+  auxiliary.webContents.send = function (channel: string, ...args: unknown[]): void {
+    auxSent.push([channel, args])
+  }
+  const companion = createTestManagedWindow({
+    browserWindowId: 9,
+    webContentsId: 90,
+    frameToken: 'frame-companion'
+  })
+  companion.webContents.send = function (channel: string, ...args: unknown[]): void {
+    companionSent.push([channel, args])
+  }
+
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: TestManagedWindow implements ManagedBrowserWindowLike.
+  const primaryWindow = primary as never
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: TestManagedWindow implements ManagedBrowserWindowLike.
+  const auxiliaryWindow = auxiliary as never
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: TestManagedWindow implements ManagedBrowserWindowLike.
+  const companionWindow = companion as never
+
+  unregisters.push(
+    windowRegistry.registerWindow({
+      windowId: 'win_primary',
+      role: 'primary',
+      slotKey: 'primary',
+      surfaceKind: null,
+      window: primaryWindow
+    }),
+    windowRegistry.registerWindow({
+      windowId: 'win_aux',
+      role: 'auxiliary-workbench',
+      slotKey: 'right-sidebar',
+      surfaceKind: 'right-sidebar',
+      window: auxiliaryWindow
+    }),
+    windowRegistry.registerWindow({
+      windowId: 'win_companion',
+      role: 'companion',
+      slotKey: 'primary',
+      surfaceKind: null,
+      window: companionWindow
+    })
+  )
+
+  registerRuntimeWindowLifecycle(primaryWindow, runtime)
+  runtime.markGraphReady(WINDOW_ID)
+
+  const metadataSet = {
+    kind: 'set' as const,
+    domain: 'workspaceMetadata' as const,
+    hostId: 'local' as const,
+    epoch: 'ep-1',
+    seq: 1,
+    id: `local::${WORKTREE_ID}`,
+    repoId: REPO.id,
+    worktreeId: WORKTREE_ID,
+    row: { linkedItems: [], linkedIssue: null }
+  }
+  runtime.publishWorkspaceMetadataSet(metadataSet)
+  runtime.notifyWorktreesChanged(REPO.id, { invalidateGitScans: false })
+  await activate(runtime)
+  await focus(runtime)
+
+  expect(runtime.getAuthoritativeWindowId()).toBe(WINDOW_ID)
+  expect(primarySent.map(([channel]) => channel)).toEqual([
+    'worktrees:metadataSet',
+    'worktrees:changed',
+    'ui:activateWorktree',
+    'ui:focusTerminal'
+  ])
+  expect(auxSent).toEqual([
+    ['worktrees:metadataSet', [metadataSet]],
+    ['worktrees:changed', [{ repoId: REPO.id }]]
+  ])
+  expect(companionSent).toEqual([])
 })
