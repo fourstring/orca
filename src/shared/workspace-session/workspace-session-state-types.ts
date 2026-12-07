@@ -20,6 +20,7 @@ import type { PairedTerminalTabCloseIntent } from '../workspace-layout/terminal-
 import type { PersistedClientHostedBrowserPage } from './client-hosted-browser-page-record'
 import type { ClosedTerminalTabTombstonesByTabId } from '../workspace-layout/terminal-surfaces/closed-terminal-tab-tombstones'
 import type { ClosedTerminalPanesByPaneKey } from '../workspace-layout/terminal-surfaces/closed-terminal-panes'
+import type { AuxiliaryEditorDeckRecord } from '../multi-window/auxiliary-editor-deck-types'
 
 /** Persist edit-mode files only; reconstruct transient diffs/conflicts from git state. */
 export type PersistedOpenFile = {
@@ -132,6 +133,8 @@ export type WorkspaceSessionState = {
   /** Layout-owner builds: panes main's layout dropped while their terminals may run on. See
    *  shared/closed-terminal-panes.ts. */
   closedTerminalPanesByPaneKey?: ClosedTerminalPanesByPaneKey
+  /** Per-slot auxiliary window editor decks (open edit-mode files, drafts, tabs, groups, layouts). */
+  auxiliaryEditorDecksBySlot?: Record<string, AuxiliaryEditorDeckRecord>
 }
 
 export type WorkspaceSessionPatch = Partial<WorkspaceSessionState>

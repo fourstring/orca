@@ -239,6 +239,11 @@ export const WORKSPACE_SESSION_FIELD_DISPOSITION = {
     onRepoRemoval: 'notRepoScoped',
     onTransfer: 'notTransferred',
     onWorkspaceRemoval: 'ownerRow'
+  },
+  auxiliaryEditorDecksBySlot: {
+    onRepoRemoval: 'prunedByBespokeRule',
+    onTransfer: 'notTransferred',
+    onWorkspaceRemoval: 'bespoke'
   }
 } as const satisfies Record<keyof WorkspaceSessionState, SessionFieldDisposition>
 

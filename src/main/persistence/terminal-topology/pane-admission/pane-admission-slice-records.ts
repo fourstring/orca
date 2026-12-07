@@ -57,7 +57,8 @@ export const SLICE_FIELD_SCOPES = {
   terminalTopologyRevisionByRepoId: { partition: 'keyed by repo, carried as stored' },
   terminalSurfaceTombstonesByPaneKey: { partition: 'a session holding any is never sliced' },
   closedTerminalTabTombstonesByTabId: 'closed-tab',
-  closedTerminalPanesByPaneKey: 'pane'
+  closedTerminalPanesByPaneKey: 'pane',
+  auxiliaryEditorDecksBySlot: CARRIED
 } as const satisfies Record<keyof WorkspaceSessionState, SliceFieldScope>
 
 type Json = Record<string, unknown>

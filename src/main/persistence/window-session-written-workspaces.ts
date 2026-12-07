@@ -61,7 +61,8 @@ const KEYED_BY = {
   terminalTopologyRevisionByRepoId: 'none',
   terminalSurfaceTombstonesByPaneKey: 'whole',
   closedTerminalTabTombstonesByTabId: 'closed-tab',
-  closedTerminalPanesByPaneKey: 'none'
+  closedTerminalPanesByPaneKey: 'none',
+  auxiliaryEditorDecksBySlot: 'none'
 } as const satisfies Record<keyof WorkspaceSessionState, KeyedBy>
 
 const KEYED_BY_FIELD: Readonly<Record<string, KeyedBy>> = KEYED_BY

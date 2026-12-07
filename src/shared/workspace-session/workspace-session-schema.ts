@@ -19,6 +19,7 @@ import {
 import { workspaceSessionCloseIntentFieldSchemas } from './workspace-session-close-intent-schema'
 import { persistedClientHostedBrowserPageSchema } from './client-hosted-browser-page-record'
 import { persistedOpenFileSchema } from './workspace-session-editor-schema'
+import { auxiliaryEditorDecksBySlotSchema } from '../multi-window/auxiliary-editor-deck-types'
 import { sleepingAgentSessionsByPaneKeySchema } from './workspace-session-sleeping-agents'
 import { workspaceVisibleTabTypeSchema } from './workspace-session-tab-type-schema'
 import {
@@ -177,6 +178,10 @@ export const workspaceSessionStateSchema: z.ZodType<WorkspaceSessionState> = laz
     closedTerminalPanesByPaneKey: salvagedOptional(
       'closedTerminalPanesByPaneKey',
       salvagingRecord(z.string().min(1), closedTerminalPaneSchema)
+    ),
+    auxiliaryEditorDecksBySlot: salvagedOptional(
+      'auxiliaryEditorDecksBySlot',
+      auxiliaryEditorDecksBySlotSchema
     )
   })
 )
