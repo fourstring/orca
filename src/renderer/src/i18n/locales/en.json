@@ -874,6 +874,27 @@
     },
     "lsp": {
       "switchHeaderSource": "Switch Header / Source"
+    },
+    "agentSelection": {
+      "waitingForInput": "Waiting for input",
+      "agentExited": "Agent exited",
+      "kindChat": "Chat",
+      "kindTerminal": "Terminal",
+      "currentWorkspace": "Current workspace",
+      "otherWorkspaces": "Other workspaces",
+      "deliveryMode": "Delivery mode",
+      "sendToAgent": "Send to agent",
+      "searchPlaceholder": "Filter agents…",
+      "searchLabel": "Filter agents",
+      "clearFilter": "Clear filter",
+      "targetListLabel": "Running agents",
+      "emptyTitle": "No running agents",
+      "noMatches": "No matching agents",
+      "emptyHint": "Launch a new agent in this workspace.",
+      "clearSearchHint": "Try another name or branch.",
+      "newAgentSection": "New agent in this workspace",
+      "startAndSend": "Start agent and send selection",
+      "startAndAddToChat": "Start agent with draft"
     }
   },
   "githubChecks": {
@@ -27802,7 +27823,9 @@
       "botItemBack": "Back to items",
       "botItemPrevious": "Previous item",
       "botItemNext": "Next item",
-      "pageSearch": "Search this page"
+      "pageSearch": "Search this page",
+      "editorAddSelectionToAgent": "Add selection to agent chat",
+      "editorSendSelectionToAgent": "Send selection to agent"
     },
     "group": {
       "global": "Global",
@@ -32553,6 +32576,15 @@
   "workspaceCleanup": {
     "removal": {
       "replacementCheckoutKept": "A new checkout now uses this folder, so it was kept"
+    }
+  },
+  "multiWindow": {
+    "titlebar": {
+      "pinned": "Pinned",
+      "followPrimary": "Follow primary",
+      "unpinAriaLabel": "Pinned to current workspace. Click to follow primary window.",
+      "pinAriaLabel": "Following primary window. Click to pin to current workspace.",
+      "dockBackToMainWindow": "Dock back to main window"
     }
   }
 }
