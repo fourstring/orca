@@ -60,8 +60,9 @@ import type { WslMoveHostConnectMode } from './wsl-move-host-connect'
 import { connectWslMoveHost } from './wsl-move-host-wiring'
 import {
   leaveSettingsForWslMoveReload,
-  wslMoveReloadableWindow
+  wslMoveReloadableWorkbenchWindows
 } from './wsl-move-reloadable-window'
+import { broadcastWorkbenchDataFanout } from '../../window/renderer-relays/workbench-data-fanout'
 import {
   setWslMoveReloadLanding,
   setWslMoveReloadableWindow
@@ -74,10 +75,9 @@ import { ptyPaneKey } from '../pty/pane/key-state'
 import { tryGetProviderForPty } from '../pty/provider/registry'
 /** The move's IPC handlers; its driver reads every move dependency from this module. */
 export function registerWslMoveWiring(store: Store, runtime: OrcaRuntimeService): void {
-  setWslMoveReloadableWindow(() => {
-    const contents = getTrustedUIRendererWebContents()
-    return contents && wslMoveReloadableWindow(contents)
-  })
+  setWslMoveReloadableWindow(() =>
+    wslMoveReloadableWorkbenchWindows(getTrustedUIRendererWebContents())
+  )
   setWslMoveReloadLanding(() => leaveSettingsForWslMoveReload(store))
   registerWslMoveHandlers(
     () => app.getPath('userData'),
@@ -237,10 +237,9 @@ export function createWslMoveDriverDeps(
       scheduleWslMoveRewriteRetry(userDataPath)
     },
     progress: (event: WslMoveProgressEvent) => {
-      const window = getTrustedUIRendererWindow()
-      if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
-        window.webContents.send(WSL_MOVE_PROGRESS_CHANNEL, event)
-      }
+      broadcastWorkbenchDataFanout(WSL_MOVE_PROGRESS_CHANNEL, [event], {
+        fallbackWindow: getTrustedUIRendererWindow()
+      })
     },
     newMigrationId: () => randomUUID(),
     now: () => new Date()

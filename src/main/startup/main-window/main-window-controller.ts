@@ -52,6 +52,7 @@ import {
 } from '../../window/activation/foreground-activation-policy'
 import type { MainWindowOpenOptions } from '../../window/main-window/main-window-contracts'
 import { argvRequestsBackgroundOpen } from '../../../shared/app-lifecycle/launch/background-open-argv'
+import { attachPrimaryWindowDetachedSurfaceLifecycle } from '../../window/registry/detached-surface-lifecycle'
 
 const TRAY_CREATE_FALLBACK_MS = 12_000
 const AGENT_STATE_CRASH_BREADCRUMB_MIN_INTERVAL_MS = 30_000
@@ -266,5 +267,6 @@ export async function openMainWindow(options: MainWindowOpenOptions = {}): Promi
   logStartupMilestone('load-start')
   loadMainWindow(window, options.loadObserver)
   hostInitialization.resolve()
+  attachPrimaryWindowDetachedSurfaceLifecycle(window, state.nativeSettings, () => state.isQuitting)
   return window
 }

@@ -50,6 +50,7 @@ import {
   type WindowTrustEventLike
 } from '../../window/registry/window-sender-trust-registry'
 import { getTrustedUIRendererWindow } from '../ui'
+import { broadcastWorkbenchDataFanout } from '../../window/renderer-relays/workbench-data-fanout'
 import { onWslMoveReleasedByUser, releaseWslMoveChainHere } from './wsl-move-release-here'
 import { createWslMoveUndoPorts } from './wsl-move-undo-wiring'
 import { isDistroInUse } from '../../persistence/moving-wsl-projects/quiescence/wsl-move-distro-in-use'
@@ -126,10 +127,9 @@ function prepareHost(
 }
 
 function publish(records: WslMoveOrchestratorRecord[]): void {
-  const window = getTrustedUIRendererWindow()
-  if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
-    window.webContents.send(WSL_MOVE_ORCHESTRATOR_STATUS_CHANNEL, records)
-  }
+  broadcastWorkbenchDataFanout(WSL_MOVE_ORCHESTRATOR_STATUS_CHANNEL, [records], {
+    fallbackWindow: getTrustedUIRendererWindow()
+  })
 }
 
 function createOrchestrator(

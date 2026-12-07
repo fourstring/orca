@@ -1,0 +1,208 @@
+import { randomUUID } from 'node:crypto'
+import type { BrowserWindow } from 'electron'
+import { ORCA_MULTI_WINDOW_ENABLED } from '../../../shared/multi-window/multi-window-switch'
+import * as windowTypes from '../../../shared/multi-window/window-descriptor-types'
+import type { NativeSettingsProjection } from '../../core-desktop/native-settings-projection'
+import { setMultiWindowIpcHandlers } from '../../ipc/register-multi-window-ipc'
+import * as activation from '../activation/foreground-activation-policy'
+import { getAppIconPath } from '../desktop-integration/app-icon'
+import {
+  isCoherentDetachedSurfaceSlot,
+  normalizeDetachedSurfaceSpec
+} from './auxiliary-surface-slot-validation'
+import { installAuxiliaryRenderProcessGoneRecovery } from './auxiliary-window-crash-recovery'
+import * as factory from './managed-window-factory'
+import { windowRegistry } from './managed-window-registry'
+
+export {
+  installAuxiliaryRenderProcessGoneRecovery,
+  isCoherentDetachedSurfaceSlot,
+  normalizeDetachedSurfaceSpec
+}
+
+export type DetachSurfaceResult = {
+  ok: boolean
+  windowId?: windowTypes.OrcaWindowId
+  reason?: string
+}
+
+let activeNativeSettings: NativeSettingsProjection | null = null
+let activeIsAppQuitting: () => boolean = () => false
+let unregisterDetachIpcHandler: (() => void) | null = null
+const inFlightDetachBySlot = new Map<windowTypes.WindowSlotKey, Promise<DetachSurfaceResult>>()
+
+function hasLivePrimaryWindow(): boolean {
+  const primary = windowRegistry.getPrimaryWindow()
+  return primary !== null && !primary.isDestroyed()
+}
+
+function spawnDetachedSurfaceWindow(
+  spec: windowTypes.DetachedSurfaceSpec,
+  nativeSettings: NativeSettingsProjection | null,
+  revealMode: factory.AuxiliaryWindowRevealMode,
+  isAppQuitting: () => boolean
+): factory.CreatedAuxiliaryWorkbenchWindow {
+  const created = factory.createAuxiliaryWorkbenchWindow({
+    windowId: `win_${randomUUID().slice(0, 12)}`,
+    slotKey: spec.slotKey,
+    surfaceKind: spec.surfaceKind,
+    nativeSettings,
+    icon: getAppIconPath(nativeSettings?.getSettings().appIcon),
+    preferredBounds: spec.preferredBounds,
+    revealMode
+  })
+  installAuxiliaryRenderProcessGoneRecovery(created.window, spec.slotKey, {
+    isAppQuitting,
+    closeState: created.closeState
+  })
+  return created
+}
+
+export async function detachSurface(
+  rawSpec: windowTypes.DetachedSurfaceSpec,
+  options?: { nativeSettings?: NativeSettingsProjection | null; isAppQuitting?: () => boolean }
+): Promise<DetachSurfaceResult> {
+  if (!ORCA_MULTI_WINDOW_ENABLED) {
+    return { ok: false, reason: 'multi_window_disabled' }
+  }
+  const spec = normalizeDetachedSurfaceSpec(rawSpec)
+  if (!spec) {
+    return { ok: false, reason: 'invalid_spec' }
+  }
+  if (!hasLivePrimaryWindow()) {
+    return { ok: false, reason: 'primary_window_unavailable' }
+  }
+
+  const existingWindow = windowRegistry.getWindowBySlot(spec.slotKey)
+  const existingRecord = existingWindow
+    ? windowRegistry.getRecordByBrowserWindowId(existingWindow.id)
+    : null
+  if (existingWindow && existingRecord && !existingWindow.isDestroyed()) {
+    if (!activation.isWindowlessLaunch()) {
+      if (existingWindow.isMinimized() && !activation.isBackgroundLaunch()) {
+        existingWindow.restore()
+      }
+      activation.showWindowWithoutStealingFocus(existingWindow)
+    }
+    return { ok: true, windowId: existingRecord.windowId }
+  }
+
+  const inFlight = inFlightDetachBySlot.get(spec.slotKey)
+  if (inFlight) {
+    return inFlight
+  }
+
+  const nativeSettings = options?.nativeSettings ?? activeNativeSettings
+  const isAppQuitting = options?.isAppQuitting ?? activeIsAppQuitting
+  if (isAppQuitting()) {
+    return { ok: false, reason: 'app_quitting' }
+  }
+
+  const detachPromise = (async (): Promise<DetachSurfaceResult> => {
+    if (nativeSettings) {
+      const currentDetached = nativeSettings.getUI().detachedWindows ?? {}
+      await nativeSettings.requestCoreWrite({
+        kind: 'ui',
+        updates: { detachedWindows: { ...currentDetached, [spec.slotKey]: spec } }
+      })
+    }
+    if (isAppQuitting()) {
+      return { ok: false, reason: 'app_quitting' }
+    }
+    if (!hasLivePrimaryWindow()) {
+      return { ok: false, reason: 'primary_window_unavailable' }
+    }
+    const created = spawnDetachedSurfaceWindow(spec, nativeSettings, 'focus-safe', isAppQuitting)
+    return { ok: true, windowId: created.windowId }
+  })()
+
+  inFlightDetachBySlot.set(spec.slotKey, detachPromise)
+  try {
+    return await detachPromise
+  } finally {
+    if (inFlightDetachBySlot.get(spec.slotKey) === detachPromise) {
+      inFlightDetachBySlot.delete(spec.slotKey)
+    }
+  }
+}
+
+export function restorePersistedDetachedSurfaces(
+  primaryWindow: BrowserWindow,
+  nativeSettings: NativeSettingsProjection | null,
+  isAppQuitting: () => boolean = activeIsAppQuitting
+): factory.CreatedAuxiliaryWorkbenchWindow[] {
+  if (!ORCA_MULTI_WINDOW_ENABLED || primaryWindow.isDestroyed() || isAppQuitting()) {
+    return []
+  }
+  const persisted = nativeSettings?.getUI().detachedWindows
+  if (!persisted || typeof persisted !== 'object' || Array.isArray(persisted)) {
+    return []
+  }
+  const restored: factory.CreatedAuxiliaryWorkbenchWindow[] = []
+  for (const [slotKey, rawSpec] of Object.entries(persisted)) {
+    if (
+      !windowTypes.isWindowSlotKey(slotKey) ||
+      slotKey === 'primary' ||
+      !rawSpec ||
+      typeof rawSpec !== 'object' ||
+      Array.isArray(rawSpec)
+    ) {
+      continue
+    }
+    const spec = normalizeDetachedSurfaceSpec({ ...rawSpec, slotKey })
+    if (
+      !spec ||
+      windowRegistry.getWindowBySlot(spec.slotKey) ||
+      inFlightDetachBySlot.has(slotKey)
+    ) {
+      continue
+    }
+    restored.push(spawnDetachedSurfaceWindow(spec, nativeSettings, 'inactive', isAppQuitting))
+  }
+  return restored
+}
+
+/** Binds multi-window detach IPC and schedules cold-start / recreated primary-window restore. */
+export function attachPrimaryWindowDetachedSurfaceLifecycle(
+  primaryWindow: BrowserWindow,
+  nativeSettings: NativeSettingsProjection | null,
+  isAppQuitting: () => boolean = () => false
+): void {
+  if (!ORCA_MULTI_WINDOW_ENABLED) {
+    return
+  }
+  activeNativeSettings = nativeSettings
+  activeIsAppQuitting = isAppQuitting
+  unregisterDetachIpcHandler ??= setMultiWindowIpcHandlers({
+    detachSurface: (_event, spec) => detachSurface(spec)
+  })
+
+  const contents = primaryWindow.webContents
+  let settled = false
+  const cleanup = (): void => {
+    if (!primaryWindow.isDestroyed()) {
+      primaryWindow.removeListener('ready-to-show', restoreOnce)
+      primaryWindow.removeListener('closed', cleanup)
+    }
+    if (!contents.isDestroyed()) {
+      contents.removeListener('did-finish-load', restoreOnce)
+    }
+  }
+  const restoreOnce = (): void => {
+    if (settled) {
+      return
+    }
+    settled = true
+    cleanup()
+    restorePersistedDetachedSurfaces(primaryWindow, nativeSettings, isAppQuitting)
+  }
+
+  primaryWindow.once('closed', cleanup)
+  primaryWindow.once('ready-to-show', restoreOnce)
+  if (activation.isWindowlessLaunch()) {
+    // Headless/background runs may not emit ready-to-show; restore once primary finishes loading.
+    contents.once('did-finish-load', restoreOnce)
+  } else if (primaryWindow.isVisible()) {
+    setImmediate(restoreOnce)
+  }
+}
