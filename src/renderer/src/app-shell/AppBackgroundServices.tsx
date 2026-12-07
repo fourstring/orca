@@ -14,6 +14,7 @@ import { StructuredAgentSessionStatusBridge } from '../components/native-chat/se
 import { NativeChatVisualGuestThemePublisher } from '../components/native-chat/media/visuals/NativeChatVisualGuestThemePublisher'
 import { usePairedMobileDevices } from '../components/mobile/paired-mobile-devices'
 import { useBotSlackIcons } from '../components/bots/use-bot-slack-icons'
+import { PrimaryWindowBusHost } from '../window-bus/PrimaryWindowBusHost'
 
 const DashboardPopoutBridge = lazy(
   () => import('../components/dashboard/popout-bridge/DashboardPopoutBridge')
@@ -37,6 +38,7 @@ export function AppBackgroundServices(): React.JSX.Element {
   return (
     <>
       <NativeChatVisualGuestThemePublisher />
+      <PrimaryWindowBusHost />
       <WorkspacePortScanner enabled={workspaceSessionReady} />
       <ActiveWorkspaceSyncGate />
       {/* Keep permission notices available across app surfaces. */}

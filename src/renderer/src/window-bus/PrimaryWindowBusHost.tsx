@@ -1,0 +1,101 @@
+import { useEffect } from 'react'
+import { registerWindowRpcHandlers, type WindowBusRpcHandlerMap } from './window-bus-client'
+import { subscribeWindowTopologyUpdates } from './window-topology-store'
+
+export type PrimaryWindowBusEffect = () => () => void
+
+type HandlerRegistration = {
+  readonly namespace: string
+  readonly handlers: WindowBusRpcHandlerMap
+  cleanup: (() => void) | null
+}
+
+type EffectRegistration = {
+  readonly effect: PrimaryWindowBusEffect
+  cleanup: (() => void) | null
+}
+
+const handlerRegistrations = new Set<HandlerRegistration>()
+const effectRegistrations = new Set<EffectRegistration>()
+let activePrimaryHostCount = 0
+
+function activateHandler(entry: HandlerRegistration): void {
+  if (entry.cleanup === null) {
+    entry.cleanup = registerWindowRpcHandlers(entry.namespace, entry.handlers)
+  }
+}
+
+function activateEffect(entry: EffectRegistration): void {
+  if (entry.cleanup === null) {
+    entry.cleanup = entry.effect()
+  }
+}
+
+function deactivateAll(): void {
+  for (const entry of handlerRegistrations) {
+    entry.cleanup?.()
+    entry.cleanup = null
+  }
+  for (const entry of effectRegistrations) {
+    entry.cleanup?.()
+    entry.cleanup = null
+  }
+}
+
+export function registerPrimaryWindowBusHandlers(
+  namespace: string,
+  handlers: WindowBusRpcHandlerMap
+): () => void {
+  const entry: HandlerRegistration = { namespace, handlers, cleanup: null }
+  handlerRegistrations.add(entry)
+  if (activePrimaryHostCount > 0) {
+    activateHandler(entry)
+  }
+  return () => {
+    entry.cleanup?.()
+    entry.cleanup = null
+    handlerRegistrations.delete(entry)
+  }
+}
+
+export function registerPrimaryWindowBusEffect(effect: PrimaryWindowBusEffect): () => void {
+  const entry: EffectRegistration = { effect, cleanup: null }
+  effectRegistrations.add(entry)
+  if (activePrimaryHostCount > 0) {
+    activateEffect(entry)
+  }
+  return () => {
+    entry.cleanup?.()
+    entry.cleanup = null
+    effectRegistrations.delete(entry)
+  }
+}
+
+export function PrimaryWindowBusHost(): null {
+  useEffect(() => {
+    const isPrimaryWindow =
+      typeof window !== 'undefined' && window.api?.windows?.bootstrap?.role === 'primary'
+    if (!isPrimaryWindow) {
+      return undefined
+    }
+    const stopTopology = subscribeWindowTopologyUpdates()
+    activePrimaryHostCount += 1
+    if (activePrimaryHostCount === 1) {
+      for (const entry of handlerRegistrations) {
+        activateHandler(entry)
+      }
+      for (const entry of effectRegistrations) {
+        activateEffect(entry)
+      }
+    }
+    return () => {
+      stopTopology()
+      activePrimaryHostCount = Math.max(0, activePrimaryHostCount - 1)
+      if (activePrimaryHostCount === 0) {
+        deactivateAll()
+      }
+    }
+  }, [])
+
+  return null
+}

@@ -23,6 +23,7 @@ import {
   requirePrimaryOwnerSender,
   requireWorkbenchSender
 } from '../window/registry/window-sender-trust-registry'
+import { installDefaultWindowBusHub } from '../window/bus/window-bus-hub'
 
 export type MultiWindowIpcContext = {
   readonly store: Store
@@ -151,6 +152,7 @@ const INBOUND_SEND_CHANNELS = [
 
 export function registerMultiWindowIpc(context: MultiWindowIpcContext): void {
   activeContext = context
+  installDefaultWindowBusHub((busPost) => setMultiWindowIpcHandlers({ busPost }))
   for (const channel of INBOUND_INVOKE_CHANNELS) {
     ipcMain.removeHandler(channel)
   }
