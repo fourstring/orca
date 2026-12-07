@@ -12,70 +12,51 @@ import * as wire from './window-bus-wire'
 export { WINDOW_TOPOLOGY_CHANGED_TOPIC } from './window-bus-wire'
 export type * from './window-bus-wire'
 
-type PendingWindowRpc = {
-  readonly callerCallId: string
-  readonly callerId: OrcaWindowId
-  readonly callerFrame: string | null
-  readonly targetId: OrcaWindowId
-  readonly targetFrame: string | null
-}
-
 export function createWindowBusHub(deps: wire.WindowBusHubDeps) {
   const { registry, deliverToWindow } = deps
   const nextId = deps.createMessageId ?? (() => randomUUID())
-  const pendingCalls = new Map<string, PendingWindowRpc>()
-  const mainHandlers = new Map<string, wire.MainWindowBusRpcHandler>()
+  const pendingCalls = new Map<string, wire.PendingWindowRpc>()
+  const mainHandlers = new Map<string, wire.RegisteredMainWindowBusRpcHandler>()
   const mainEvents = new Map<string, Set<wire.MainWindowBusEventListener>>()
   const knownWindows = new Set<OrcaWindowId>()
   let wireCallCounter = 0
 
   const getTopologySnapshot = () => wire.buildWindowTopologySnapshot(registry)
-  const sendMain = (windowId: OrcaWindowId, payload: wire.WindowBusWirePayload): void =>
+  const sendMain = (id: OrcaWindowId, p: wire.WindowBusWirePayload): void =>
     deliverToWindow(
-      windowId,
-      wire.createMainWindowBusEnvelope(nextId(), { kind: 'unicast', windowId }, payload)
+      id,
+      wire.createMainWindowBusEnvelope(nextId(), { kind: 'unicast', windowId: id }, p)
     )
-  const sendErr = (
-    id: OrcaWindowId,
-    callId: string,
-    errorCode: WindowBusErrorCode,
-    errorMessage: string
-  ): void => sendMain(id, { kind: 'rpc-response', callId, ok: false, errorCode, errorMessage })
+  const sendErr = (id: OrcaWindowId, callId: string, errorCode: WindowBusErrorCode, msg: string) =>
+    sendMain(id, { kind: 'rpc-response', callId, ok: false, errorCode, errorMessage: msg })
 
   const routeEvent = (
     env: WindowBusEnvelope,
     topic: string,
     payload: unknown,
-    senderId: OrcaWindowId | null
+    senderId: OrcaWindowId | null,
+    senderFrameToken: string | null
   ): void => {
-    switch (env.target.kind) {
-      case 'unicast':
-      case 'surface-owner': {
-        const targetRecord = wire.resolveWindowBusTargetRecord(registry, env.target)
-        if (targetRecord) {
-          deliverToWindow(targetRecord.windowId, env)
-        }
-        return
+    if (env.target.kind === 'unicast' || env.target.kind === 'surface-owner') {
+      const targetRecord = wire.resolveWindowBusTargetRecord(registry, env.target)
+      if (targetRecord) {
+        deliverToWindow(targetRecord.windowId, env)
       }
-      case 'broadcast': {
-        for (const record of wire.listWorkbenchHubRecords(registry)) {
-          if (!env.target.excludeSelf || record.windowId !== senderId) {
-            deliverToWindow(record.windowId, env)
-          }
-        }
-        return
-      }
-      case 'main': {
-        const meta = { senderWindowId: env.senderWindowId, senderSlotKey: env.senderSlotKey }
-        for (const listener of Array.from(mainEvents.get(topic) ?? [])) {
-          try {
-            listener(payload, meta)
-          } catch {
-            // Isolate main event listener exceptions so sibling listeners still receive updates.
-          }
-        }
-      }
+      return
     }
+    if (env.target.kind === 'broadcast') {
+      for (const rec of wire.listWorkbenchHubRecords(registry)) {
+        if (!env.target.excludeSelf || rec.windowId !== senderId) {
+          deliverToWindow(rec.windowId, env)
+        }
+      }
+      return
+    }
+    wire.dispatchMainBusEvent(mainEvents, topic, payload, {
+      senderWindowId: env.senderWindowId,
+      senderSlotKey: env.senderSlotKey,
+      senderFrameToken
+    })
   }
 
   const emitFromMain = (target: WindowBusTarget, topic: string, payload: unknown): void =>
@@ -83,17 +64,21 @@ export function createWindowBusHub(deps: wire.WindowBusHubDeps) {
       wire.createMainWindowBusEnvelope(nextId(), target, { kind: 'event', topic, payload }),
       topic,
       payload,
+      null,
       null
     )
 
   const broadcastTopologyChanged = (): void =>
     emitFromMain({ kind: 'broadcast' }, wire.WINDOW_TOPOLOGY_CHANGED_TOPIC, getTopologySnapshot())
 
+  const isCallerLive = (id: OrcaWindowId, frame: string | null): boolean =>
+    registry.getRecordByWindowId(id)?.mainFrameToken === frame
+
   const rejectPending = (windowId: OrcaWindowId, code: WindowBusErrorCode, msg: string): void => {
     for (const [wireCallId, p] of Array.from(pendingCalls.entries())) {
       if (p.targetId === windowId) {
         pendingCalls.delete(wireCallId)
-        if (registry.getRecordByWindowId(p.callerId)?.mainFrameToken === p.callerFrame) {
+        if (isCallerLive(p.callerId, p.callerFrame)) {
           sendErr(p.callerId, p.callerCallId, code, msg)
         }
       } else if (p.callerId === windowId) {
@@ -103,7 +88,7 @@ export function createWindowBusHub(deps: wire.WindowBusHubDeps) {
   }
 
   const runMainRpc = async (
-    sender: wire.WindowBusHubRecord,
+    s: wire.WindowBusHubRecord,
     callId: string,
     ns: string,
     method: string,
@@ -111,29 +96,28 @@ export function createWindowBusHub(deps: wire.WindowBusHubDeps) {
   ): Promise<void> => {
     const handler = mainHandlers.get(`${ns}\0${method}`)
     if (!handler) {
-      sendErr(sender.windowId, callId, 'HANDLER_ERROR', `No main handler for ${ns}.${method}`)
+      sendErr(s.windowId, callId, 'HANDLER_ERROR', `No main handler for ${ns}.${method}`)
       return
     }
-    const reply = (payload: wire.WindowBusWirePayload): void => {
-      if (registry.getRecordByWindowId(sender.windowId)?.mainFrameToken === sender.mainFrameToken) {
-        sendMain(sender.windowId, payload)
-      }
+    const ctx = {
+      senderWindowId: s.windowId,
+      senderSlotKey: s.slotKey,
+      senderFrameToken: s.mainFrameToken
     }
-    try {
-      reply({
-        kind: 'rpc-response',
-        callId,
-        ok: true,
-        result: await wire.invokeMainWindowBusHandler(handler, args)
-      })
-    } catch (error) {
-      reply({
-        kind: 'rpc-response',
-        callId,
-        ok: false,
-        errorCode: wire.readWindowBusErrorCode(error),
-        errorMessage: wire.readWindowBusErrorMessage(error)
-      })
+    const response: wire.WindowBusWirePayload = await Promise.resolve()
+      .then(() => wire.invokeMainWindowBusHandler(handler, args, ctx))
+      .then(
+        (result): wire.WindowBusWirePayload => ({ kind: 'rpc-response', callId, ok: true, result }),
+        (error): wire.WindowBusWirePayload => ({
+          kind: 'rpc-response',
+          callId,
+          ok: false,
+          errorCode: wire.readWindowBusErrorCode(error),
+          errorMessage: wire.readWindowBusErrorMessage(error)
+        })
+      )
+    if (isCallerLive(s.windowId, s.mainFrameToken)) {
+      sendMain(s.windowId, response)
     }
   }
 
@@ -164,83 +148,98 @@ export function createWindowBusHub(deps: wire.WindowBusHubDeps) {
       target: destTarget,
       serializedPayload: body
     })
+    const liveFrame = sender.mainFrame?.frameToken
     if (payload.kind === 'event') {
-      routeEvent(stamp(target, serializedPayload), payload.topic, payload.payload, rec.windowId)
+      if (target.kind === 'main' && liveFrame !== undefined && liveFrame !== rec.mainFrameToken) {
+        return
+      }
+      routeEvent(
+        stamp(target, serializedPayload),
+        payload.topic,
+        payload.payload,
+        rec.windowId,
+        rec.mainFrameToken
+      )
       return
     }
     if (payload.kind === 'rpc-response') {
       const p = pendingCalls.get(payload.callId)
-      const frame = sender.mainFrame?.frameToken
       if (
         !p ||
         p.targetId !== rec.windowId ||
         p.targetFrame !== rec.mainFrameToken ||
-        (frame !== undefined && frame !== p.targetFrame)
+        (liveFrame !== undefined && liveFrame !== p.targetFrame)
       ) {
         return
       }
       pendingCalls.delete(payload.callId)
-      if (registry.getRecordByWindowId(p.callerId)?.mainFrameToken === p.callerFrame) {
-        const body = wire.encodeWindowBusWirePayload({ ...payload, callId: p.callerCallId })
-        deliverToWindow(p.callerId, stamp({ kind: 'unicast', windowId: p.callerId }, body))
+      if (isCallerLive(p.callerId, p.callerFrame)) {
+        deliverToWindow(
+          p.callerId,
+          stamp(
+            { kind: 'unicast', windowId: p.callerId },
+            wire.encodeWindowBusWirePayload({ ...payload, callId: p.callerCallId })
+          )
+        )
       }
       return
     }
-    switch (target.kind) {
-      case 'main':
-        void runMainRpc(rec, payload.callId, payload.namespace, payload.method, payload.args)
+    if (target.kind === 'main') {
+      if (liveFrame !== undefined && liveFrame !== rec.mainFrameToken) {
+        sendErr(rec.windowId, payload.callId, 'TARGET_FRAME_ROTATED', 'Caller frame rotated')
         return
-      case 'broadcast':
-        sendErr(
-          rec.windowId,
-          payload.callId,
-          'INVALID_ENVELOPE',
-          'RPC requests cannot target broadcast'
-        )
-        return
-      case 'unicast':
-      case 'surface-owner': {
-        const targetRec = wire.resolveWindowBusTargetRecord(registry, target)
-        if (!targetRec) {
-          const code =
-            target.kind === 'surface-owner' ? 'SURFACE_NOT_DETACHED' : 'TARGET_WINDOW_CLOSED'
-          sendErr(rec.windowId, payload.callId, code, 'Window bus target unavailable')
-          return
-        }
-        const wireCallId = `hub_call_${++wireCallCounter}_${nextId()}`
-        pendingCalls.set(wireCallId, {
-          callerCallId: payload.callId,
-          callerId: rec.windowId,
-          callerFrame: rec.mainFrameToken,
-          targetId: targetRec.windowId,
-          targetFrame: targetRec.mainFrameToken
-        })
-        const body = wire.encodeWindowBusWirePayload({ ...payload, callId: wireCallId })
-        deliverToWindow(targetRec.windowId, stamp(target, body))
       }
+      void runMainRpc(rec, payload.callId, payload.namespace, payload.method, payload.args)
+      return
     }
+    if (target.kind === 'broadcast') {
+      sendErr(
+        rec.windowId,
+        payload.callId,
+        'INVALID_ENVELOPE',
+        'RPC requests cannot target broadcast'
+      )
+      return
+    }
+    const targetRec = wire.resolveWindowBusTargetRecord(registry, target)
+    if (!targetRec) {
+      const code = target.kind === 'surface-owner' ? 'SURFACE_NOT_DETACHED' : 'TARGET_WINDOW_CLOSED'
+      sendErr(rec.windowId, payload.callId, code, 'Window bus target unavailable')
+      return
+    }
+    const wireCallId = `hub_call_${++wireCallCounter}_${nextId()}`
+    pendingCalls.set(wireCallId, {
+      callerCallId: payload.callId,
+      callerId: rec.windowId,
+      callerFrame: rec.mainFrameToken,
+      targetId: targetRec.windowId,
+      targetFrame: targetRec.mainFrameToken
+    })
+    deliverToWindow(
+      targetRec.windowId,
+      stamp(target, wire.encodeWindowBusWirePayload({ ...payload, callId: wireCallId }))
+    )
   }
 
-  const registerMainHandler = (ns: string, handlers: wire.MainWindowBusRpcHandlerMap) =>
-    wire.registerMainBusHandlersInMap(mainHandlers, ns, handlers)
-  const subscribeMainEvent = (topic: string, listener: wire.MainWindowBusEventListener) =>
-    wire.subscribeMainBusEventInMap(mainEvents, topic, listener)
-
+  const registerMainHandler = (ns: string, h: wire.MainWindowBusRpcHandlerMap) =>
+    wire.registerMainBusHandlersInMap(mainHandlers, ns, h)
+  const registerAuthenticatedMainHandler = (
+    ns: string,
+    h: wire.MainWindowBusAuthenticatedRpcHandlerMap
+  ) => wire.registerAuthenticatedMainBusHandlersInMap(mainHandlers, ns, h)
+  const subscribeMainEvent = (topic: string, fn: wire.MainWindowBusEventListener) =>
+    wire.subscribeMainBusEventInMap(mainEvents, topic, fn)
   const unsubs = [
     registerMainHandler('windowTopology', { getSnapshot: getTopologySnapshot }),
-    registry.onWindowGone((info) => {
-      knownWindows.delete(info.windowId)
-      rejectPending(info.windowId, 'TARGET_WINDOW_CLOSED', `Target window ${info.windowId} closed`)
-      if (wire.isWorkbenchRole(info.role)) {
+    registry.onWindowGone((i) => {
+      knownWindows.delete(i.windowId)
+      rejectPending(i.windowId, 'TARGET_WINDOW_CLOSED', `Target window ${i.windowId} closed`)
+      if (wire.isWorkbenchRole(i.role)) {
         broadcastTopologyChanged()
       }
     }),
-    registry.onFrameTokenRotated((info) => {
-      rejectPending(
-        info.windowId,
-        'TARGET_FRAME_ROTATED',
-        `Target window ${info.windowId} rotated frame`
-      )
+    registry.onFrameTokenRotated((i) => {
+      rejectPending(i.windowId, 'TARGET_FRAME_ROTATED', `Target window ${i.windowId} rotated frame`)
       broadcastTopologyChanged()
     }),
     registry.onWindowRegistered?.((rec) => {
@@ -250,23 +249,22 @@ export function createWindowBusHub(deps: wire.WindowBusHubDeps) {
       }
     })
   ]
-
+  const dispose = (): void => {
+    unsubs.forEach((u) => u?.())
+    pendingCalls.clear()
+    mainHandlers.clear()
+    mainEvents.clear()
+    knownWindows.clear()
+  }
   return {
     handleIncomingEnvelope,
     registerMainHandler,
+    registerAuthenticatedMainHandler,
     subscribeMainEvent,
     emitFromMain,
     getTopologySnapshot,
     broadcastTopologyChanged,
-    dispose: () => {
-      for (const unsub of unsubs) {
-        unsub?.()
-      }
-      pendingCalls.clear()
-      mainHandlers.clear()
-      mainEvents.clear()
-      knownWindows.clear()
-    }
+    dispose
   }
 }
 
@@ -274,8 +272,8 @@ export type WindowBusHub = ReturnType<typeof createWindowBusHub>
 let defaultHub: WindowBusHub | null = null
 let uninstallDefaultBusPost: (() => void) | null = null
 
-export function getDefaultWindowBusHub(): WindowBusHub {
-  return (defaultHub ??= createWindowBusHub({
+export const getDefaultWindowBusHub = (): WindowBusHub =>
+  (defaultHub ??= createWindowBusHub({
     registry: windowRegistry,
     deliverToWindow: (windowId, envelope) => {
       const rec = windowRegistry.getRecordByWindowId(windowId)
@@ -284,7 +282,6 @@ export function getDefaultWindowBusHub(): WindowBusHub {
       }
     }
   }))
-}
 
 export function installDefaultWindowBusHub(
   bindBusPost: (
@@ -296,15 +293,17 @@ export function installDefaultWindowBusHub(
   const uninstall = bindBusPost((ev, env) => hub.handleIncomingEnvelope(ev.sender, env))
   uninstallDefaultBusPost = uninstall
   return () => {
-    if (uninstallDefaultBusPost === uninstall) {
-      uninstallDefaultBusPost = null
-    }
+    uninstallDefaultBusPost = uninstallDefaultBusPost === uninstall ? null : uninstallDefaultBusPost
     uninstall()
   }
 }
 
 export const registerMainWindowBusHandler = (ns: string, h: wire.MainWindowBusRpcHandlerMap) =>
   getDefaultWindowBusHub().registerMainHandler(ns, h)
+export const registerMainWindowBusAuthenticatedHandler = (
+  ns: string,
+  h: wire.MainWindowBusAuthenticatedRpcHandlerMap
+) => getDefaultWindowBusHub().registerAuthenticatedMainHandler(ns, h)
 export const subscribeMainWindowBusEvent = (topic: string, fn: wire.MainWindowBusEventListener) =>
   getDefaultWindowBusHub().subscribeMainEvent(topic, fn)
 export const emitMainWindowBusEvent = (target: WindowBusTarget, topic: string, payload: unknown) =>

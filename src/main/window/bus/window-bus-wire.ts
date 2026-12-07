@@ -58,17 +58,37 @@ export type WindowBusHubRegistry = {
   onFrameTokenRotated: (listener: (info: FrameTokenRotatedEvent) => void) => () => void
   onWindowRegistered?: (listener: (record: WindowBusHubRecord) => void) => () => void
 }
+export type PendingWindowRpc = {
+  readonly callerCallId: string
+  readonly callerId: OrcaWindowId
+  readonly callerFrame: string | null
+  readonly targetId: OrcaWindowId
+  readonly targetFrame: string | null
+}
 export type WindowBusHubDeps = {
   registry: WindowBusHubRegistry
   deliverToWindow: (windowId: OrcaWindowId, envelope: WindowBusEnvelope) => void
   createMessageId?: () => string
 }
-export type MainWindowBusRpcHandler = (...args: never[]) => unknown
-export type MainWindowBusRpcHandlerMap = Record<string, MainWindowBusRpcHandler>
-export type MainWindowBusEventMeta = {
+export type WindowBusMainCallContext = {
   readonly senderWindowId: OrcaWindowId
   readonly senderSlotKey: WindowSlotKey
+  readonly senderFrameToken: string | null
 }
+export type MainWindowBusRpcHandler = (...args: never[]) => unknown
+export type MainWindowBusRpcHandlerMap = Record<string, MainWindowBusRpcHandler>
+export type MainWindowBusAuthenticatedRpcHandler = (
+  context: WindowBusMainCallContext,
+  ...args: never[]
+) => unknown
+export type MainWindowBusAuthenticatedRpcHandlerMap = Record<
+  string,
+  MainWindowBusAuthenticatedRpcHandler
+>
+export type RegisteredMainWindowBusRpcHandler =
+  | { readonly authenticated: false; readonly fn: MainWindowBusRpcHandler }
+  | { readonly authenticated: true; readonly fn: MainWindowBusAuthenticatedRpcHandler }
+export type MainWindowBusEventMeta = WindowBusMainCallContext
 export type MainWindowBusEventListener = (payload: unknown, meta: MainWindowBusEventMeta) => void
 
 export type WindowBusWirePayload =
@@ -83,77 +103,61 @@ export type WindowBusWirePayload =
     }
   | { kind: 'event'; topic: string; payload: unknown }
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
+export const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null
+export const isWorkbenchRole = (r: WindowRole): boolean =>
+  r === 'primary' || r === 'auxiliary-workbench'
+export const isWindowBusErrorCode = (v: unknown): v is WindowBusErrorCode =>
+  typeof v === 'string' && VALID_ERROR_CODES.has(v)
+export const readWindowBusErrorCode = (e: unknown): WindowBusErrorCode =>
+  isRecord(e) && isWindowBusErrorCode(e.code) ? e.code : 'HANDLER_ERROR'
+export const readWindowBusErrorMessage = (e: unknown): string =>
+  e instanceof Error && e.message.length > 0
+    ? e.message
+    : typeof e === 'string' && e.length > 0
+      ? e
+      : 'Window bus handler failed'
 
-export function isWorkbenchRole(role: WindowRole): boolean {
-  return role === 'primary' || role === 'auxiliary-workbench'
-}
-
-export function isWindowBusErrorCode(value: unknown): value is WindowBusErrorCode {
-  return typeof value === 'string' && VALID_ERROR_CODES.has(value)
-}
-
-export function readWindowBusErrorCode(error: unknown): WindowBusErrorCode {
-  return isRecord(error) && isWindowBusErrorCode(error.code) ? error.code : 'HANDLER_ERROR'
-}
-
-export function readWindowBusErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.length > 0) {
-    return error.message
-  }
-  return typeof error === 'string' && error.length > 0 ? error : 'Window bus handler failed'
-}
-
-export function parseWindowBusTarget(value: unknown): WindowBusTarget | null {
-  if (!isRecord(value) || typeof value.kind !== 'string') {
+export function parseWindowBusTarget(v: unknown): WindowBusTarget | null {
+  if (!isRecord(v) || typeof v.kind !== 'string') {
     return null
   }
-  switch (value.kind) {
-    case 'main':
-      return { kind: 'main' }
-    case 'broadcast':
-      if (value.excludeSelf !== undefined && typeof value.excludeSelf !== 'boolean') {
-        return null
-      }
-      return value.excludeSelf === undefined
-        ? { kind: 'broadcast' }
-        : { kind: 'broadcast', excludeSelf: value.excludeSelf }
-    case 'unicast':
-      return isOrcaWindowId(value.windowId) ? { kind: 'unicast', windowId: value.windowId } : null
-    case 'surface-owner':
-      return isDetachedSurfaceKind(value.surfaceKind)
-        ? { kind: 'surface-owner', surfaceKind: value.surfaceKind }
-        : null
-    default:
-      return null
+  if (v.kind === 'main') {
+    return { kind: 'main' }
   }
+  if (v.kind === 'broadcast') {
+    if (v.excludeSelf !== undefined && typeof v.excludeSelf !== 'boolean') {
+      return null
+    }
+    return v.excludeSelf === undefined
+      ? { kind: 'broadcast' }
+      : { kind: 'broadcast', excludeSelf: v.excludeSelf }
+  }
+  if (v.kind === 'unicast') {
+    return isOrcaWindowId(v.windowId) ? { kind: 'unicast', windowId: v.windowId } : null
+  }
+  return v.kind === 'surface-owner' && isDetachedSurfaceKind(v.surfaceKind)
+    ? { kind: 'surface-owner', surfaceKind: v.surfaceKind }
+    : null
 }
 
-function isWindowBusWirePayload(value: unknown): value is WindowBusWirePayload {
-  if (!isRecord(value)) {
+function isWindowBusWirePayload(v: unknown): v is WindowBusWirePayload {
+  if (!isRecord(v)) {
     return false
   }
-  if (value.kind === 'event') {
-    return typeof value.topic === 'string'
+  if (v.kind === 'event') {
+    return typeof v.topic === 'string'
   }
-  if (typeof value.callId !== 'string' || value.callId.length === 0) {
+  if (typeof v.callId !== 'string' || v.callId.length === 0) {
     return false
   }
-  if (value.kind === 'rpc-request') {
-    return (
-      typeof value.namespace === 'string' &&
-      typeof value.method === 'string' &&
-      Array.isArray(value.args)
-    )
+  if (v.kind === 'rpc-request') {
+    return typeof v.namespace === 'string' && typeof v.method === 'string' && Array.isArray(v.args)
   }
   return (
-    value.kind === 'rpc-response' &&
-    (value.ok === true ||
-      (value.ok === false &&
-        isWindowBusErrorCode(value.errorCode) &&
-        typeof value.errorMessage === 'string'))
+    v.kind === 'rpc-response' &&
+    (v.ok === true ||
+      (v.ok === false && isWindowBusErrorCode(v.errorCode) && typeof v.errorMessage === 'string'))
   )
 }
 
@@ -166,15 +170,7 @@ export function parseWindowBusWirePayload(serialized: string): WindowBusWirePayl
   }
 }
 
-export function parseIncomingWindowBusEnvelope(
-  raw: unknown,
-  fallbackMessageId: () => string
-): {
-  messageId: string
-  serializedPayload: string
-  payload: WindowBusWirePayload
-  target: WindowBusTarget | null
-} | null {
+export function parseIncomingWindowBusEnvelope(raw: unknown, fallbackMessageId: () => string) {
   if (
     !isRecord(raw) ||
     typeof raw.serializedPayload !== 'string' ||
@@ -183,41 +179,36 @@ export function parseIncomingWindowBusEnvelope(
     return null
   }
   const payload = parseWindowBusWirePayload(raw.serializedPayload)
-  if (!payload) {
-    return null
-  }
-  return {
-    messageId: raw.messageId || fallbackMessageId(),
-    serializedPayload: raw.serializedPayload,
-    payload,
-    target: parseWindowBusTarget(raw.target)
-  }
+  return payload
+    ? {
+        messageId: raw.messageId || fallbackMessageId(),
+        serializedPayload: raw.serializedPayload,
+        payload,
+        target: parseWindowBusTarget(raw.target)
+      }
+    : null
 }
 
-export function encodeWindowBusWirePayload(payload: WindowBusWirePayload): string {
-  return devalueStringify(payload)
-}
-
-export function createMainWindowBusEnvelope(
+export const encodeWindowBusWirePayload = (p: WindowBusWirePayload): string => devalueStringify(p)
+export const createMainWindowBusEnvelope = (
   messageId: string,
   target: WindowBusTarget,
-  wire: WindowBusWirePayload
-): WindowBusEnvelope {
-  return {
-    messageId,
-    senderWindowId: MAIN_BUS_WINDOW_ID,
-    senderSlotKey: MAIN_BUS_SLOT_KEY,
-    target,
-    serializedPayload: devalueStringify(wire)
-  }
-}
+  w: WindowBusWirePayload
+): WindowBusEnvelope => ({
+  messageId,
+  senderWindowId: MAIN_BUS_WINDOW_ID,
+  senderSlotKey: MAIN_BUS_SLOT_KEY,
+  target,
+  serializedPayload: devalueStringify(w)
+})
 
 export function invokeMainWindowBusHandler(
-  handler: MainWindowBusRpcHandler,
-  args: unknown[]
+  h: RegisteredMainWindowBusRpcHandler,
+  args: unknown[],
+  ctx: WindowBusMainCallContext
 ): unknown {
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: Wire arguments match the registered main-process RPC handler contract.
-  return handler(...(args as never[]))
+  return h.authenticated ? h.fn(ctx, ...(args as never[])) : h.fn(...(args as never[]))
 }
 
 export function listWorkbenchHubRecords(registry: WindowBusHubRegistry): WindowBusHubRecord[] {
@@ -237,26 +228,22 @@ export function listWorkbenchHubRecords(registry: WindowBusHubRegistry): WindowB
   return records
 }
 
-export function buildWindowTopologySnapshot(
-  registry: WindowBusHubRegistry
-): WindowTopologySnapshot {
-  return {
-    windows: listWorkbenchHubRecords(registry).map(({ windowId, role, slotKey, surfaceKind }) => ({
-      windowId,
-      role,
-      slotKey,
-      surfaceKind
-    }))
-  }
-}
+export const buildWindowTopologySnapshot = (r: WindowBusHubRegistry): WindowTopologySnapshot => ({
+  windows: listWorkbenchHubRecords(r).map(({ windowId, role, slotKey, surfaceKind }) => ({
+    windowId,
+    role,
+    slotKey,
+    surfaceKind
+  }))
+})
 
 export function resolveWindowBusTargetRecord(
   registry: WindowBusHubRegistry,
   target: Extract<WindowBusTarget, { kind: 'unicast' | 'surface-owner' }>
 ): WindowBusHubRecord | null {
   if (target.kind === 'unicast') {
-    const record = registry.getRecordByWindowId(target.windowId)
-    return record && isWorkbenchRole(record.role) ? record : null
+    const rec = registry.getRecordByWindowId(target.windowId)
+    return rec && isWorkbenchRole(rec.role) ? rec : null
   }
   if (registry.getSurfaceOwnerRecord) {
     return registry.getSurfaceOwnerRecord(target.surfaceKind)
@@ -267,22 +254,45 @@ export function resolveWindowBusTargetRecord(
     : null
 }
 
-export function registerMainBusHandlersInMap(
-  map: Map<string, MainWindowBusRpcHandler>,
-  namespace: string,
-  handlers: MainWindowBusRpcHandlerMap
+function bindMainBusEntries(
+  map: Map<string, RegisteredMainWindowBusRpcHandler>,
+  entries: readonly (readonly [string, RegisteredMainWindowBusRpcHandler])[]
 ): () => void {
-  const entries = Object.entries(handlers).map(
-    ([method, fn]) => [`${namespace}\0${method}`, fn] as const
+  entries.forEach(([k, e]) => map.set(k, e))
+  return () => entries.forEach(([k, e]) => map.get(k) === e && map.delete(k))
+}
+
+export const registerMainBusHandlersInMap = (
+  map: Map<string, RegisteredMainWindowBusRpcHandler>,
+  ns: string,
+  h: MainWindowBusRpcHandlerMap
+): (() => void) =>
+  bindMainBusEntries(
+    map,
+    Object.entries(h).map(([m, fn]) => [`${ns}\0${m}`, { authenticated: false, fn }])
   )
-  for (const [key, fn] of entries) {
-    map.set(key, fn)
-  }
-  return () => {
-    for (const [key, fn] of entries) {
-      if (map.get(key) === fn) {
-        map.delete(key)
-      }
+
+export const registerAuthenticatedMainBusHandlersInMap = (
+  map: Map<string, RegisteredMainWindowBusRpcHandler>,
+  ns: string,
+  h: MainWindowBusAuthenticatedRpcHandlerMap
+): (() => void) =>
+  bindMainBusEntries(
+    map,
+    Object.entries(h).map(([m, fn]) => [`${ns}\0${m}`, { authenticated: true, fn }])
+  )
+
+export function dispatchMainBusEvent(
+  map: Map<string, Set<MainWindowBusEventListener>>,
+  topic: string,
+  payload: unknown,
+  meta: MainWindowBusEventMeta
+): void {
+  for (const listener of Array.from(map.get(topic) ?? [])) {
+    try {
+      listener(payload, meta)
+    } catch {
+      // Isolate main event listener exceptions so sibling listeners still receive updates.
     }
   }
 }
