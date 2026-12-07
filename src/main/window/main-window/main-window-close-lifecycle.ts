@@ -1,4 +1,4 @@
-import { ipcMain, Menu, Notification, type BrowserWindow } from 'electron'
+import { ipcMain, Notification, type BrowserWindow } from 'electron'
 import { QUIT_RENDERER_ACK_TIMEOUT_MS } from '../../../shared/app-lifecycle/shutdown/quit-teardown-deadline'
 import { translateMain } from '../../i18n/main-i18n'
 import type { NativeSettingsProjection } from '../../core-desktop/native-settings-projection'
@@ -6,13 +6,13 @@ import { resolveWindowCloseAction } from './window-close-decision'
 import type { CreateMainWindowOptions } from './main-window-contracts'
 import type { MainWindowFocusLifecycle } from './main-window-focus-lifecycle'
 import type { MainWindowStateLifecycle } from './main-window-state-lifecycle'
-import { syncTrafficLightPosition } from './main-window-visual-lifecycle'
 import { consumeUserQuitWindowClose } from './user-quit-window-close'
 import {
   getWindowCloseInFlight,
   settleRendererPreparationBeforeClose,
   setWindowCloseInFlight
 } from '../renderer-relays/native-unload-coordinator'
+import { bindPrimaryWindowChromeCloseRequest } from '../registry/register-routed-window-chrome-ipc'
 import { authorizePrimaryOwnerSender } from '../registry/window-sender-trust-registry'
 
 export function installMainWindowCloseLifecycle(args: {
@@ -229,32 +229,7 @@ export function installMainWindowCloseLifecycle(args: {
       mainWindow.close()
     }
   }
-  const trafficLightChannel = 'ui:sync-traffic-lights'
-  const onSyncTrafficLights = (_event: Electron.IpcMainEvent, zoomFactor: number): void => {
-    syncTrafficLightPosition(mainWindow, zoomFactor)
-  }
-  ipcMain.on(trafficLightChannel, onSyncTrafficLights)
-
-  // Custom Windows/Linux controls replace hidden native titlebar buttons.
-  const minimizeChannel = 'window:minimize'
-  const onMinimize = (): void => {
-    if (!mainWindow.isDestroyed()) {
-      mainWindow.minimize()
-    }
-  }
-  const maximizeChannel = 'window:maximize'
-  const onMaximize = (): void => {
-    if (mainWindow.isDestroyed()) {
-      return
-    }
-    if (mainWindow.isMaximized()) {
-      mainWindow.unmaximize()
-    } else {
-      mainWindow.maximize()
-    }
-  }
   // Windows close from IPC can misfire; send the renderer close request directly.
-  const requestCloseChannel = 'window:request-close'
   const onRequestClose = (): void => {
     if (mainWindow.isDestroyed()) {
       return
@@ -268,21 +243,7 @@ export function installMainWindowCloseLifecycle(args: {
       mainWindow.webContents.send('window:close-requested', { isQuitting: false, requestId })
     })
   }
-  // Custom titlebar menu replaces Alt reveal of the hidden Windows/Linux menu.
-  const popupMenuChannel = 'menu:popup'
-  const onPopupMenu = (): void => {
-    Menu.getApplicationMenu()?.popup({ window: mainWindow })
-  }
-  // Controls mount after the first maximize event; expose current state for their initial icon.
-  const isMaximizedChannel = 'window:isMaximized'
-  const onIsMaximized = (): boolean => {
-    return !mainWindow.isDestroyed() && mainWindow.isMaximized()
-  }
-  ipcMain.on(minimizeChannel, onMinimize)
-  ipcMain.on(maximizeChannel, onMaximize)
-  ipcMain.on(requestCloseChannel, onRequestClose)
-  ipcMain.on(popupMenuChannel, onPopupMenu)
-  ipcMain.handle(isMaximizedChannel, onIsMaximized)
+  const unbindChromeCloseRequest = bindPrimaryWindowChromeCloseRequest(mainWindow, onRequestClose)
 
   ipcMain.on(confirmCloseChannel, onConfirmClose)
   ipcMain.on(closeRequestReceivedChannel, onCloseRequestReceived)
@@ -290,12 +251,7 @@ export function installMainWindowCloseLifecycle(args: {
 
   const dispose = (): void => {
     clearQuitRendererAckTimer()
-    ipcMain.removeListener(trafficLightChannel, onSyncTrafficLights)
-    ipcMain.removeListener(minimizeChannel, onMinimize)
-    ipcMain.removeListener(maximizeChannel, onMaximize)
-    ipcMain.removeListener(requestCloseChannel, onRequestClose)
-    ipcMain.removeListener(popupMenuChannel, onPopupMenu)
-    ipcMain.removeHandler(isMaximizedChannel)
+    unbindChromeCloseRequest()
     ipcMain.removeListener(confirmCloseChannel, onConfirmClose)
     ipcMain.removeListener(closeRequestReceivedChannel, onCloseRequestReceived)
     ipcMain.removeListener(closeCancelledChannel, onCloseCancelled)

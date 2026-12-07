@@ -1,88 +1,158 @@
-import { app, ipcMain, type BrowserWindow } from 'electron'
+import { app, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import type {
   PrepareDroppedPathsRequest,
   PreparedDroppedPaths
 } from '../../../shared/file-import/native-file-drop-preparation'
-import type { DroppedPathPreparationDeps } from './dropped-path-preparation'
+import { windowRegistry } from '../registry/managed-window-registry'
+import {
+  isLiveTopLevelWindowSender,
+  readSenderMainFrame,
+  requireWorkbenchSender
+} from '../registry/window-sender-trust-registry'
+import type {
+  createDroppedPathPreparationQueue,
+  DroppedPathPreparationDeps,
+  windowDragTempCopyLane
+} from './dropped-path-preparation'
+import type { getDragTempCopyRoot } from './dragged-temp-file-copy'
+import type { getDarwinUserTempDir } from './darwin-user-temp-dir'
+import type { abortWhenRendererGone } from '../../ipc/renderer-requests/renderer-lifetime-abort'
 
-type DroppedPathPreparer = (
-  request: PrepareDroppedPathsRequest
-) => PreparedDroppedPaths | Promise<PreparedDroppedPaths>
+const PREPARE_DROPPED_PATHS_CHANNEL = 'fs:prepareDroppedPaths'
 
-export function registerDroppedPathPreparation(
-  mainWindow: BrowserWindow,
-  localChatAttachmentStore?: DroppedPathPreparationDeps['localChatAttachmentStore']
-): void {
-  const prepareChannel = 'fs:prepareDroppedPaths'
-  const mainWebContents = mainWindow.webContents
-  const isWindowGone = (): boolean => mainWindow.isDestroyed() || mainWebContents.isDestroyed()
-  ipcMain.removeHandler(prepareChannel)
-  let preparePromise: Promise<DroppedPathPreparer> | null = null
-  const getPreparer = (): Promise<DroppedPathPreparer> => {
-    if (!preparePromise) {
-      preparePromise = Promise.all([
-        import('./dropped-path-preparation'),
-        import('./dragged-temp-file-copy'),
-        import('./darwin-user-temp-dir'),
-        import('../../ipc/renderer-requests/renderer-lifetime-abort')
-      ]).then(
+type LoadedPreparationModules = {
+  createDroppedPathPreparationQueue: typeof createDroppedPathPreparationQueue
+  windowDragTempCopyLane: typeof windowDragTempCopyLane
+  getDragTempCopyRoot: typeof getDragTempCopyRoot
+  getDarwinUserTempDir: typeof getDarwinUserTempDir
+  abortWhenRendererGone: typeof abortWhenRendererGone
+}
+
+type PrimaryDroppedPathBinding = {
+  readonly window: BrowserWindow
+  readonly webContents: BrowserWindow['webContents']
+}
+
+let activePrimaryBinding: PrimaryDroppedPathBinding | null = null
+let activeLocalChatAttachmentStore:
+  | DroppedPathPreparationDeps['localChatAttachmentStore']
+  | undefined
+let loadedModulesPromise: Promise<LoadedPreparationModules> | null = null
+
+function loadPreparationModules(): Promise<LoadedPreparationModules> {
+  if (!loadedModulesPromise) {
+    loadedModulesPromise = Promise.all([
+      import('./dropped-path-preparation'),
+      import('./dragged-temp-file-copy'),
+      import('./darwin-user-temp-dir'),
+      import('../../ipc/renderer-requests/renderer-lifetime-abort')
+    ])
+      .then(
         ([
           { createDroppedPathPreparationQueue, windowDragTempCopyLane },
           { getDragTempCopyRoot },
           { getDarwinUserTempDir },
           { abortWhenRendererGone }
-        ]) =>
-          createDroppedPathPreparationQueue(
-            {
-              platform: process.platform,
-              localChatAttachmentStore,
-              getCopyEnvironment: async () => ({
-                platform: process.platform,
-                sourceTempRoot: await getDarwinUserTempDir(),
-                copyRoot: getDragTempCopyRoot(app.getPath('temp'))
-              }),
-              watchRenderer: () => abortWhenRendererGone(mainWebContents)
-            },
-            windowDragTempCopyLane
-          )
+        ]) => ({
+          createDroppedPathPreparationQueue,
+          windowDragTempCopyLane,
+          getDragTempCopyRoot,
+          getDarwinUserTempDir,
+          abortWhenRendererGone
+        })
       )
-    }
-    return preparePromise
+      .catch((error: unknown) => {
+        loadedModulesPromise = null
+        throw error
+      })
   }
-  const prepareHandler = async (
-    event: Electron.IpcMainInvokeEvent,
-    args: unknown
-  ): Promise<PreparedDroppedPaths> => {
-    if (isWindowGone() || event.sender !== mainWebContents) {
-      throw new Error('Dropped paths must come from the owning window')
-    }
-    if (!isPrepareDroppedPathsRequest(args)) {
-      throw new Error('Invalid dropped paths request')
-    }
-    const { createRejectedNativeFileDropPayload, validateNativeFileDropPaths } =
-      await import('../../../shared/file-import/native-file-drop')
-    const validation = validateNativeFileDropPaths(args.paths)
-    if (validation.status === 'rejected') {
-      return {
-        paths: [],
-        failures: [createRejectedNativeFileDropPayload(validation)]
-      }
-    }
-    const prepare = await getPreparer()
-    return prepare(args)
-  }
-  ipcMain.handle(prepareChannel, prepareHandler)
-  activePrepareHandler = prepareHandler
-  mainWindow.on('closed', () => {
-    // Late old-window close must not remove the replacement handler.
-    if (activePrepareHandler === prepareHandler) {
-      ipcMain.removeHandler(prepareChannel)
-      activePrepareHandler = undefined
-    }
-  })
+  return loadedModulesPromise
 }
 
-let activePrepareHandler: unknown
+function authorizeDroppedPathSender(event: IpcMainInvokeEvent): void {
+  if (windowRegistry.fromSender(event.sender)) {
+    requireWorkbenchSender(event, PREPARE_DROPPED_PATHS_CHANNEL)
+    return
+  }
+  const mainFrame = activePrimaryBinding
+    ? readSenderMainFrame(activePrimaryBinding.webContents)
+    : null
+  if (
+    activePrimaryBinding &&
+    !activePrimaryBinding.window.isDestroyed() &&
+    event.sender === activePrimaryBinding.webContents &&
+    isLiveTopLevelWindowSender(event.sender) &&
+    event.senderFrame != null &&
+    mainFrame != null &&
+    event.senderFrame === mainFrame
+  ) {
+    return
+  }
+  requireWorkbenchSender(event, PREPARE_DROPPED_PATHS_CHANNEL)
+}
+
+async function handlePrepareDroppedPaths(
+  event: IpcMainInvokeEvent,
+  args: unknown
+): Promise<PreparedDroppedPaths> {
+  authorizeDroppedPathSender(event)
+  if (!isPrepareDroppedPathsRequest(args)) {
+    throw new Error('Invalid dropped paths request')
+  }
+  const { createRejectedNativeFileDropPayload, validateNativeFileDropPaths } =
+    await import('../../../shared/file-import/native-file-drop')
+  const validation = validateNativeFileDropPaths(args.paths)
+  if (validation.status === 'rejected') {
+    return {
+      paths: [],
+      failures: [createRejectedNativeFileDropPayload(validation)]
+    }
+  }
+  const {
+    createDroppedPathPreparationQueue,
+    windowDragTempCopyLane,
+    getDragTempCopyRoot,
+    getDarwinUserTempDir,
+    abortWhenRendererGone
+  } = await loadPreparationModules()
+  const sender = event.sender
+  if (sender.isDestroyed()) {
+    throw new Error('Dropped paths must come from a live workbench window')
+  }
+  const prepare = createDroppedPathPreparationQueue(
+    {
+      platform: process.platform,
+      localChatAttachmentStore: activeLocalChatAttachmentStore,
+      getCopyEnvironment: async () => ({
+        platform: process.platform,
+        sourceTempRoot: await getDarwinUserTempDir(),
+        copyRoot: getDragTempCopyRoot(app.getPath('temp'))
+      }),
+      watchRenderer: () => abortWhenRendererGone(sender)
+    },
+    windowDragTempCopyLane
+  )
+  return prepare(args)
+}
+
+export function registerDroppedPathPreparation(
+  mainWindow: BrowserWindow,
+  localChatAttachmentStore?: DroppedPathPreparationDeps['localChatAttachmentStore']
+): void {
+  const binding: PrimaryDroppedPathBinding = {
+    window: mainWindow,
+    webContents: mainWindow.webContents
+  }
+  activePrimaryBinding = binding
+  activeLocalChatAttachmentStore = localChatAttachmentStore
+  mainWindow.on('closed', () => {
+    if (activePrimaryBinding === binding) {
+      activePrimaryBinding = null
+    }
+  })
+  ipcMain.removeHandler(PREPARE_DROPPED_PATHS_CHANNEL)
+  ipcMain.handle(PREPARE_DROPPED_PATHS_CHANNEL, handlePrepareDroppedPaths)
+}
 
 function isPrepareDroppedPathsRequest(value: unknown): value is PrepareDroppedPathsRequest {
   return (

@@ -1,4 +1,4 @@
-import { BrowserWindow } from 'electron'
+import type { BrowserWindow } from 'electron'
 import { windowRegistry } from './managed-window-registry'
 
 export type ManagedWindowFocusSnapshot = {
@@ -11,10 +11,6 @@ export type ForegroundWindowCandidate = {
   isFocused: () => boolean
   isVisible?: () => boolean
   isMinimized?: () => boolean
-}
-
-function getElectronWindows(): BrowserWindow[] {
-  return typeof BrowserWindow?.getAllWindows === 'function' ? BrowserWindow.getAllWindows() : []
 }
 
 export function hasAnyFocusedManagedWindow(
@@ -32,15 +28,6 @@ export function isAnyManagedWindowForeground(
   if (windowRegistry.listWorkbenchWindows().length > 0) {
     return false
   }
-  const windows = getElectronWindows()
-  if (windows.length > 0) {
-    return hasAnyFocusedManagedWindow(
-      windows.map((window) => ({
-        isDestroyed: window.isDestroyed(),
-        isFocused: window.isFocused()
-      }))
-    )
-  }
   return Boolean(
     fallbackWindow &&
     !fallbackWindow.isDestroyed() &&
@@ -51,9 +38,5 @@ export function isAnyManagedWindowForeground(
 }
 
 export function resolvePrimaryNotificationTargetWindow(): BrowserWindow | null {
-  return (
-    windowRegistry.getPrimaryWindow() ??
-    getElectronWindows().find((window) => !window.isDestroyed()) ??
-    null
-  )
+  return windowRegistry.getPrimaryWindow()
 }

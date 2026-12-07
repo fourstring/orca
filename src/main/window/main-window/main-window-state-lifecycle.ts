@@ -7,6 +7,7 @@ import {
   showWindowWithoutStealingFocus
 } from '../activation/foreground-activation-policy'
 import { MIN_HEIGHT, MIN_WIDTH, syncTrafficLightPosition } from './main-window-visual-lifecycle'
+import { installWindowMaximizeRelay } from '../registry/register-routed-window-chrome-ipc'
 
 export type MainWindowStateLifecycle = {
   clearInitialRevealFallbackTimer: () => void
@@ -167,18 +168,20 @@ export function installMainWindowStateLifecycle(args: {
   }
   app.on('before-quit', freezeBoundsOnQuit)
 
+  const maximizeRelay = installWindowMaximizeRelay(mainWindow, {
+    shouldRelay: () => !windowClosing
+  })
+
   mainWindow.on('maximize', () => {
     if (windowClosing) {
       return
     }
     void nativeSettings?.requestCoreWrite({ kind: 'ui', updates: { windowMaximized: true } })
-    mainWindow.webContents.send('window:maximize-changed', true)
   })
   mainWindow.on('unmaximize', () => {
     if (windowClosing) {
       return
     }
-    mainWindow.webContents.send('window:maximize-changed', false)
     // macOS emits unmaximize when a launch-maximized window enters fullscreen; keep the pre-fullscreen state.
     if (mainWindow.isFullScreen()) {
       return
@@ -217,7 +220,10 @@ export function installMainWindowStateLifecycle(args: {
   }
   return {
     clearInitialRevealFallbackTimer,
-    dispose: () => app.removeListener('before-quit', freezeBoundsOnQuit),
+    dispose: () => {
+      maximizeRelay.dispose()
+      app.removeListener('before-quit', freezeBoundsOnQuit)
+    },
     freezeBoundsOnQuit,
     isWindowClosing: () => windowClosing,
     resumeBoundsPersistence
