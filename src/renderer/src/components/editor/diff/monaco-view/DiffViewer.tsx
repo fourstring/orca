@@ -45,6 +45,7 @@ import { wholeFileDiffTintClass } from './whole-file-diff-tint'
 import { syncKeptDiffModelsOnMount } from './diff-kept-model-content-sync'
 import { useDiffViewerComments } from './use-diff-viewer-comments'
 import { useDiffViewerLspProjection } from './use-diff-viewer-lsp-projection'
+import { useDiffViewerSelection } from '../../agent-selection/install-editor-selection-agent-actions'
 
 export default function DiffViewer({
   modelKey,
@@ -57,6 +58,7 @@ export default function DiffViewer({
   filePath,
   originalFilePath,
   relativePath,
+  originalRelativePath,
   sideBySide,
   editable,
   worktreeId,
@@ -204,6 +206,8 @@ export default function DiffViewer({
   })
 
   const { setupCopy, toastNode } = useContextualCopySetup()
+  const sel = { relativePath, originalRelativePath, language, worktreeId }
+  useDiffViewerSelection(diffEditorRef, modifiedEditor, sel)
 
   const handleMount: DiffOnMount = useCallback(
     (diffEditor, monaco) => {

@@ -13,6 +13,7 @@ export type DiffViewerProps = {
   filePath: string
   originalFilePath?: string
   relativePath: string
+  originalRelativePath?: string
   sideBySide: boolean
   editable?: boolean
   // Hosted review dialogs may have no workspace for local comments.

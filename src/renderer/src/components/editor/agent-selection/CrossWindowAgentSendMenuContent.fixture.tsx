@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { defineFixture } from '../../../component-fixtures/component-fixture'
+import { i18n } from '@/i18n/i18n'
 import { MENU_SURFACE_CLASS } from '@/components/ui/menu-surface'
 import { cn } from '@/lib/class-names'
+import { getDefaultSettings } from '../../../../../shared/orca-profiles/constants'
 import { CrossWindowAgentSendMenuContent } from './CrossWindowAgentSendMenuContent'
 import type {
   CrossWindowSelectionDeliveryMode,
@@ -174,16 +176,25 @@ function MenuFrame({
 }
 
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 120))
+const ENGLISH_STORE = { settings: { ...getDefaultSettings('/tmp'), uiLanguage: 'en' as const } }
+const ensureEnglish = (): void => {
+  void i18n.changeLanguage('en')
+}
 
 export const compactFewTargets = defineFixture({
   width: 372,
+  store: ENGLISH_STORE,
+  setup: ensureEnglish,
   render: () => <MenuFrame targets={COMPACT_TARGETS} initialMode="add-to-chat" />
 })
 
 export const manyWorkspacesSearchFiltered = defineFixture({
   width: 372,
+  store: ENGLISH_STORE,
+  setup: ensureEnglish,
   render: () => <MenuFrame targets={MANY_WORKSPACE_TARGETS} initialMode="add-to-chat" />,
   interact: async (frame: HTMLElement) => {
+    await i18n.changeLanguage('en')
     const input = frame.querySelector<HTMLInputElement>('input')
     if (input) {
       input.focus()
@@ -199,5 +210,7 @@ export const manyWorkspacesSearchFiltered = defineFixture({
 
 export const sendModeEmpty = defineFixture({
   width: 372,
+  store: ENGLISH_STORE,
+  setup: ensureEnglish,
   render: () => <MenuFrame targets={[]} initialMode="send" />
 })

@@ -15,6 +15,7 @@ import type {
   GlobalAgentTargetRecord
 } from '../../../../../shared/multi-window/global-agent-directory-types'
 
+const ROOT_CLASS = 'flex w-full min-w-[288px] flex-col text-popover-foreground outline-hidden'
 const ROW_BASE =
   'flex w-full min-w-0 rounded-[7px] px-2 py-1.5 text-left outline-hidden select-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset'
 const ROW_ACTIVE = 'bg-black/8 text-foreground dark:bg-white/14'
@@ -34,29 +35,26 @@ export type CrossWindowAgentSendMenuContentProps = {
 
 type TargetEntry = { target: GlobalAgentTargetRecord; blockedReason: string | null }
 
-function getBlockedReason(target: GlobalAgentTargetRecord, t: Translate): string | null {
-  if (target.inputBlockedReason?.trim()) {
-    return agentSendDisabledReasonLabel(target.inputBlockedReason, t)
-  }
-  if (target.activityState === 'blocked') {
-    return agentSendDisabledReasonLabel('Agent needs permission', t)
-  }
-  if (target.activityState === 'waiting') {
-    return t('editor.agentSelection.waitingForInput', 'Waiting for input')
-  }
-  return target.activityState === 'exited'
-    ? t('editor.agentSelection.agentExited', 'Agent exited')
-    : null
-}
+const getBlockedReason = (target: GlobalAgentTargetRecord, t: Translate): string | null =>
+  target.inputBlockedReason?.trim()
+    ? agentSendDisabledReasonLabel(target.inputBlockedReason, t)
+    : target.activityState === 'blocked'
+      ? agentSendDisabledReasonLabel('Agent needs permission', t)
+      : target.activityState === 'waiting'
+        ? t('editor.agentSelection.waitingForInput', 'Waiting for input')
+        : target.activityState === 'exited'
+          ? t('editor.agentSelection.agentExited', 'Agent exited')
+          : null
 
-function matchesQuery(target: GlobalAgentTargetRecord, q: string): boolean {
-  if (!q) {
-    return true
-  }
-  const haystack =
-    `${target.displayTitle} ${target.workspaceLabel} ${target.branchName ?? ''} ${target.agentId} ${formatAgentTypeLabel(target.agentId)}`.toLowerCase()
-  return q.split(/\s+/).every((token) => haystack.includes(token))
-}
+const matchesQuery = (target: GlobalAgentTargetRecord, q: string): boolean =>
+  !q ||
+  q
+    .split(/\s+/)
+    .every((token) =>
+      `${target.displayTitle} ${target.workspaceLabel} ${target.branchName ?? ''} ${target.agentId} ${formatAgentTypeLabel(target.agentId)}`
+        .toLowerCase()
+        .includes(token)
+    )
 
 function AgentTargetRow(props: {
   entry: TargetEntry
@@ -212,7 +210,7 @@ export function CrossWindowAgentSendMenuContent({
       event.key === 'Enter' &&
       effectiveActiveKey &&
       !disabled &&
-      (event.target as HTMLElement)?.tagName === 'INPUT'
+      !(event.target instanceof HTMLButtonElement)
     ) {
       event.preventDefault()
       event.stopPropagation()
@@ -250,9 +248,10 @@ export function CrossWindowAgentSendMenuContent({
   return (
     <div
       ref={rootRef}
+      tabIndex={-1}
       data-slot="cross-window-agent-send-menu-content"
       onKeyDown={handleKeyDown}
-      className={cn('flex w-full min-w-[288px] flex-col text-popover-foreground', className)}
+      className={cn(ROOT_CLASS, className)}
     >
       <ToggleGroup
         type="single"

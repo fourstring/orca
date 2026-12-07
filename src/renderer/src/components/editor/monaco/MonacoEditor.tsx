@@ -40,6 +40,7 @@ import { useEditorModelRekeyCarry } from '../model-lifetime/identity/editor-mode
 import { useUnownedEditorModelDisposal } from '../model-lifetime/retention/use-unowned-editor-model-disposal'
 import { useNewModelLineEnding } from '../model-lifetime/buffer-text/editor-new-model-line-ending'
 import { useMonacoLspAttachment } from './use-monaco-lsp-attachment'
+import { useMonacoEditorSelectionAgentActions } from '../agent-selection/install-editor-selection-agent-actions'
 
 type MonacoEditorProps = {
   fileId: string
@@ -233,6 +234,12 @@ export default function MonacoEditor({
     fileId,
     passiveMirror,
     inlineEnabled: settings?.editorInlineBlame === true
+  })
+  useMonacoEditorSelectionAgentActions({
+    editor: mountedEditor,
+    relativePath,
+    language,
+    worktreeId
   })
 
   const decorations = useMonacoEditorDecorations({

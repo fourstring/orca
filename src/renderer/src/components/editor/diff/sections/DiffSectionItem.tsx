@@ -25,6 +25,7 @@ import type { DiffSectionItemProps } from './diff-section-item-props'
 import { useDiffSectionModelLifecycle } from './use-diff-section-model-lifecycle'
 import { hasLayoutBox } from '@/lib/list-interaction/virtualized-hidden-row-measurement'
 import { DiffSectionSaveConflictBar } from './DiffSectionSaveConflictBar'
+import { useCombinedDiffSectionSelection } from './use-combined-diff-section-selection'
 
 export function DiffSectionItem({
   section,
@@ -214,6 +215,7 @@ export function DiffSectionItem({
     isLargeDiffLimited,
     setSectionHeights
   })
+  useCombinedDiffSectionSelection(diffEditorRef, modifiedEditor, section, language, worktreeId)
 
   const handleMount: DiffOnMount = (editor, _monaco) => {
     diffEditorRef.current = editor

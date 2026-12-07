@@ -98,6 +98,10 @@ export const MULTI_WINDOW_IPC_CHANNELS = {
   BUS_MESSAGE: 'windows:bus-message'
 } as const
 
+export const AGENT_SELECTION_RPC_NAMESPACE = 'agentSelection'
+export const AGENT_SELECTION_DELIVER_METHOD = 'deliverToTarget'
+export const AGENT_SELECTION_LAUNCH_METHOD = 'launchNewAgent'
+
 export type AuxiliaryDeckPatchResult = { status: 'applied' | 'skipped' }
 
 export type OrcaWindowsBridgeApi = {

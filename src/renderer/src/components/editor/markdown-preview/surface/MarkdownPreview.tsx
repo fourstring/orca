@@ -14,10 +14,7 @@ import { useMarkdownPreviewDocument } from '../document-worker/use-markdown-prev
 import { useMarkdownPreviewDocumentSearch } from '../search/use-markdown-preview-document-search'
 import type { VirtualMarkdownPreviewNavigation } from '../viewport/use-markdown-preview-navigation'
 import { useMarkdownPreviewViewport } from '../viewport/use-markdown-preview-viewport'
-import { readMarkdownPreviewChatSelection } from '../review/markdown-preview-chat-selection'
-import { SelectionAddToChatPopover } from '../../../native-chat/selection-quotes/SelectionAddToChatPopover'
-import { openAddToChatMenuAt } from '../../../native-chat/selection-quotes/add-to-chat-point-menu'
-import { formatNativeChatQuote } from '../../../../../../shared/native-chat/input/quotes/native-chat-quote-selection'
+import { useMarkdownPreviewSelectionAgentActions } from '../../agent-selection/install-editor-selection-agent-actions'
 
 const EMPTY_MARKDOWN_DOCUMENTS: MarkdownDocument[] = []
 
@@ -93,6 +90,12 @@ export default function MarkdownPreview({
   // The open file's own workspace and path, so folder workspaces get the action too.
   const chatWorktreeId = sourceWorktreeId
   const chatRelativePath = sourceRelativePath
+  useMarkdownPreviewSelectionAgentActions({
+    rootRef: foundation.rootRef,
+    content: displayedContent,
+    relativePath: chatRelativePath,
+    worktreeId: chatWorktreeId
+  })
 
   return (
     <MarkdownPreviewAnnotationContext value={annotationRenderers}>
@@ -112,25 +115,6 @@ export default function MarkdownPreview({
           onCloseTableOfContents={onCloseTableOfContents}
         />
       </MarkdownPreviewImageContext>
-      <SelectionAddToChatPopover
-        rootRef={foundation.rootRef}
-        enabled={chatWorktreeId !== null && chatRelativePath !== null}
-        readQuotable={(root) =>
-          chatRelativePath === null
-            ? null
-            : readMarkdownPreviewChatSelection(root, displayedContent, chatRelativePath)
-        }
-        onAdd={(text, button) =>
-          chatWorktreeId &&
-          openAddToChatMenuAt({
-            worktreeId: chatWorktreeId,
-            quote: formatNativeChatQuote(text),
-            launchSource: 'native_chat',
-            x: button.left,
-            y: button.bottom
-          })
-        }
-      />
     </MarkdownPreviewAnnotationContext>
   )
 }

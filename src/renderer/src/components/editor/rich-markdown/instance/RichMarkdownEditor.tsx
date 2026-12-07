@@ -32,6 +32,7 @@ import {
   getSelectedHtmlSuperscriptLinkStatus
 } from '../links/rich-markdown-selected-link-actions'
 import type { RichMarkdownEditorProps } from './rich-markdown-editor-props'
+import { useRichMarkdownAgentSelection } from '../../agent-selection/install-editor-selection-agent-actions'
 import { useTranslate } from '@/i18n/use-translate'
 
 export default function RichMarkdownEditor({
@@ -250,6 +251,8 @@ export default function RichMarkdownEditor({
   useEditorScrollRestore(scrollContainerRef, scrollCacheKey, editor)
 
   useModifierHeldClass(rootRef, isMac)
+  const selOpts = { filePath, worktreeId, markdownAnnotationFilePath, review }
+  useRichMarkdownAgentSelection(editor, rootElement, selOpts)
 
   useRichMarkdownReviewEditorEffects({
     canAnnotateRichMarkdown: review.canAnnotateRichMarkdown,
