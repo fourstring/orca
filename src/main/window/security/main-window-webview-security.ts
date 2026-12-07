@@ -1,11 +1,10 @@
 import {
   admitBrowserPageAttach,
   isBrowserPageAttachMarker,
-  associateBrowserPageAttach,
   closeBrowserMemoryRenderer,
   startBrowserPageAttach
 } from '../../browser/guest-lifecycle/browser-page-memory'
-import { app, session, type BrowserWindow } from 'electron'
+import { session, type BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import { resolveMainBundleDir } from '../../worker-threads/worker-thread-entry-path'
 import { ORCA_BROWSER_GUEST_WEB_PREFERENCES } from '../../../shared/browser/guest-lifecycle/browser-guest-web-preferences'
@@ -51,16 +50,18 @@ import { installNativeChatVisualGuestTheme } from '../../host/native-chat-visual
 import {
   admitPluginFrameAttach,
   attachPluginFrameGuest,
-  isPluginFramePartition,
-  PLUGIN_FRAME_GUEST_RENDERER_ARGUMENTS
+  isPluginFramePartition
 } from '../../plugins/panels/guest-isolation/plugin-frame-guest-registry'
 import {
   admitBrowserExtensionSidePanelAttach,
   isBrowserExtensionSidePanelAttachMarker,
   startBrowserExtensionSidePanelGuest
 } from '../../browser/extensions/side-panel/browser-extension-side-panel-attach'
-import { associateBrowserExtensionSidePanelGuest } from '../../browser/extensions/side-panel/browser-extension-side-panel-guests'
-import { WEB_CONTENTS_MAX_LISTENERS_PER_EVENT } from '../web-contents-listener-budget'
+import {
+  hardenPluginFrameGuestPreferences,
+  installProcessWebviewSecurityGuard,
+  resolvePluginFrameGuestPreload
+} from './auxiliary-window-webview-security'
 
 /** orca-preview is outside normal browser URL admission; require the doc partition and a main-minted user-preview grant. */
 function isAdmissibleDocPreviewAttach(partition: string, src: string): boolean {
@@ -105,18 +106,9 @@ export function installMainWindowWebviewSecurity(mainWindow: BrowserWindow): voi
     }
   })
   // These WebContents own every preview and its failure sink; destruction leaves no readers.
+  installProcessWebviewSecurityGuard(mainWindow.webContents)
   const mainWebContentsId = mainWindow.webContents.id
-  const associateCreatedGuest = (_event: Electron.Event, guest: Electron.WebContents): void => {
-    // Each browser subsystem watches a page's lifetime, so a restore alone passes Node's default 10.
-    if (guest.getType() === 'webview') {
-      guest.setMaxListeners(WEB_CONTENTS_MAX_LISTENERS_PER_EVENT)
-    }
-    associateBrowserPageAttach(guest)
-    associateBrowserExtensionSidePanelGuest(guest)
-  }
-  app.on('web-contents-created', associateCreatedGuest)
   mainWindow.webContents.on('destroyed', () => {
-    app.off('web-contents-created', associateCreatedGuest)
     closeBrowserMemoryRenderer(mainWebContentsId)
     setDocPreviewFailureSink(null)
     revokeAllDocPreviewGrants()
@@ -128,7 +120,7 @@ export function installMainWindowWebviewSecurity(mainWindow: BrowserWindow): voi
   const browserGuestPreload = join(mainBundleDir, 'browser-guest-preload.js')
   // Only previews get this pinned editor-link preload; never accept renderer preload values or expose it to browsing guests.
   const docPreviewLinkPreload = join(mainBundleDir, 'doc-preview-link-preload.js')
-  const pluginFrameGuestPreload = join(mainBundleDir, 'plugin-frame-guest-preload.js')
+  const pluginFrameGuestPreload = resolvePluginFrameGuestPreload()
   mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
     const src = typeof params.src === 'string' ? params.src : ''
     let attachArgument: string | null = null
@@ -200,7 +192,7 @@ export function installMainWindowWebviewSecurity(mainWindow: BrowserWindow): voi
     // Install main-world close policy before inline scripts can call window.close.
     webPreferences.preload = isDocPreviewAttach ? docPreviewLinkPreload : browserGuestPreload
     // Clear legacy preloadURL as well as preload so guests cannot inherit the main bridge.
-    delete (webPreferences as Record<string, unknown>).preloadURL
+    Reflect.deleteProperty(webPreferences, 'preloadURL')
     // Electron 43 omits inherited arguments; clear defensively so future inheritance cannot leak browser-host identity.
     delete webPreferences.additionalArguments
     if (attachArgument || isSidePanelAttach) {
@@ -279,44 +271,4 @@ export function installMainWindowWebviewSecurity(mainWindow: BrowserWindow): voi
       startBrowserPageAttach(guest)
     }
   })
-}
-
-// Derived by Electron from the embedder (zoom follows the host window); everything else is pinned.
-const PLUGIN_FRAME_GUEST_INHERITED_PREFERENCES: ReadonlySet<string> = new Set(['zoomFactor'])
-
-/** Renderer markup is a request: main drops every preference it did not pin, then pins its set. */
-function hardenPluginFrameGuestPreferences(
-  webPreferences: Electron.WebPreferences,
-  preload: string,
-  partition: string
-): void {
-  // Allowlist, not denylist: a preference Electron adds later cannot reach a plugin guest unreviewed.
-  for (const key of Object.keys(webPreferences)) {
-    if (!PLUGIN_FRAME_GUEST_INHERITED_PREFERENCES.has(key)) {
-      Reflect.deleteProperty(webPreferences, key)
-    }
-  }
-  // Why not a typed field: Electron derives it from `allowpopups` before this event.
-  Object.assign(webPreferences, { disablePopups: true })
-  Object.assign(webPreferences, ORCA_BROWSER_GUEST_WEB_PREFERENCES, {
-    partition,
-    preload,
-    additionalArguments: [...PLUGIN_FRAME_GUEST_RENDERER_ARGUMENTS],
-    sandbox: true,
-    contextIsolation: true,
-    nodeIntegration: false,
-    nodeIntegrationInSubFrames: false,
-    nodeIntegrationInWorker: false,
-    webSecurity: true,
-    allowRunningInsecureContent: false,
-    webviewTag: false,
-    javascript: true,
-    plugins: false,
-    navigateOnDragDrop: false,
-    spellcheck: false,
-    // Plugins have Orca's own UI for prompts; alert/confirm would block the guest silently.
-    disableDialogs: true,
-    enableBlinkFeatures: '',
-    disableBlinkFeatures: ''
-  } satisfies Electron.WebPreferences)
 }
