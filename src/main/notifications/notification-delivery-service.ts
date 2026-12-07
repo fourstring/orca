@@ -15,6 +15,7 @@ import { reserveNotificationCooldown } from '../../shared/notifications/notifica
 import { toHostSessionPaneKey } from '../../shared/workspace-layout/terminal-surface-id'
 import { isNotificationSourceEnabled } from '../../shared/notifications/notification-source-gate'
 import { notificationDeliveryId } from '../../shared/notifications/notification-delivery-id'
+import { isAnyManagedWindowForeground } from '../window/registry/app-foreground-activity'
 
 type NativeNotificationReservation = {
   isCurrent: () => boolean
@@ -186,8 +187,7 @@ export function createNotificationDeliveryService(
       if (
         settings.suppressWhenFocused &&
         request.isActiveWorktree &&
-        browserWindow &&
-        browserWindow.isFocused()
+        (isAnyManagedWindowForeground() || Boolean(browserWindow?.isFocused()))
       ) {
         return { delivered: false, reason: 'suppressed-focus' }
       }

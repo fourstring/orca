@@ -18,6 +18,7 @@ import { deferAfterStarNagWebHandoff } from './web-handoff'
 import { runStarNagDirectStarAttempt } from './direct-star-attempt'
 import { handleStarNagOnboardingCompleted } from './onboarding-completed'
 import { ensureStarNagBaseline, shouldShowStarNagThresholdPrompt } from './threshold-trigger'
+import { resolvePrimaryNotificationTargetWindow } from '../window/registry/app-foreground-activity'
 
 const STAR_NAG_COOLDOWN_DAYS = 3
 const STAR_NAG_COOLDOWN_MS = STAR_NAG_COOLDOWN_DAYS * 24 * 60 * 60 * 1000
@@ -160,16 +161,15 @@ export class StarNagService {
     mode: StarNagPromptMode,
     surface: StarNagSurface = 'card'
   ): boolean {
-    const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
+    const win = resolvePrimaryNotificationTargetWindow()
     if (!win) {
       this.promptVisible = false
       this.promptSession = null
       return false
     }
-    const context = createStarNagPromptContext(this.store, this.stats, source, mode)
     win.webContents.send('star-nag:show', { mode, surface })
     this.promptVisible = true
-    this.promptSession = context
+    this.promptSession = createStarNagPromptContext(this.store, this.stats, source, mode)
     this.trackOutcome('shown')
     logStarNagConsoleEvent(this.store, this.stats, 'star_nag_shown', source)
     return true

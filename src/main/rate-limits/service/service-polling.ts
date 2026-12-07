@@ -1,5 +1,6 @@
 import { RateLimitServiceFetchQueue } from './service-fetch-queue'
 import { providerDisabledUsageSnapshot } from './disabled-usage-snapshot'
+import { isAnyManagedWindowForeground } from '../../window/registry/app-foreground-activity'
 import {
   ACTIVE_FAILURE_REFETCH_MS,
   DEFERRED_STARTUP_ACTIVE_REFRESH_MS,
@@ -55,18 +56,8 @@ export abstract class RateLimitServicePolling extends RateLimitServiceFetchQueue
   }
 
   protected shouldBackgroundPoll(): boolean {
-    // Poll only while someone watches: a paired client's stream, or the focused desktop window.
-    if (this.usageViewers > 0) {
-      return true
-    }
-    if (!this.mainWindow || this.mainWindow.isDestroyed()) {
-      return false
-    }
-    // UI-only polling pauses while inactive to save CLI/API budget; activation refreshes it.
-    if (!this.mainWindow.isVisible() || this.mainWindow.isMinimized()) {
-      return false
-    }
-    return this.mainWindow.isFocused()
+    // Poll only while someone watches: a paired client's stream, or a focused desktop window.
+    return this.usageViewers > 0 || isAnyManagedWindowForeground(this.mainWindow)
   }
 
   protected getActiveProviderState(): ActiveProviderState[] {
