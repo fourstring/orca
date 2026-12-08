@@ -134,6 +134,7 @@ export type OrcaWindowsBridgeApi = {
   patchWorktreeKeyedPrefs: (patch: WorktreeKeyedUIPreferencePatch) => Promise<void>
   getAuxiliaryDecks: (slotKey: WindowSlotKey) => Promise<unknown>
   patchAuxiliaryDeck: (slotKey: WindowSlotKey, deck: unknown) => Promise<AuxiliaryDeckPatchResult>
+  /** Queues beforeunload deck state over Electron's FIFO IPC pipe ahead of confirmAuxiliaryClose (true once queued). */
   stageAuxiliaryBeforeUnloadSync: (slotKey: WindowSlotKey, deck: unknown) => boolean
   requestAuxiliaryContentWidth: (minWidth: number) => Promise<void>
   issueDragToken: () => Promise<WorkspaceDragTokenRecord | null>

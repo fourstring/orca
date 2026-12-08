@@ -24,7 +24,7 @@ import { fitAppIconToPlatformShape } from './platform-app-icon-shape'
 const isMac = process.platform === 'darwin'
 
 // The -mac variants sit in Apple's 824/1024 icon tile; Windows and Linux keep their larger tiles (#5357).
-const APP_ICON_PATHS = {
+export const APP_ICON_PATHS = {
   classic: app.isPackaged ? classicIcon : isMac ? classicDevMacIcon : classicDevIcon,
   watercolor: isMac ? watercolorMacIcon : watercolorIcon,
   blue: blueIcon

@@ -33,11 +33,6 @@ on:
         required: false
         type: string
         default: ''
-      multi_window:
-        description: Set to main to build with ORCA_MULTI_WINDOW=main
-        required: false
-        type: string
-        default: ''
       playwright_config:
         description: Playwright config for test_files; empty uses tests/playwright.config.ts
         required: false
@@ -85,11 +80,6 @@ on:
         default: ''
       layout_owner:
         description: Set to main to build with ORCA_LAYOUT_OWNER=main and record save-divergence reports
-        required: false
-        type: string
-        default: ''
-      multi_window:
-        description: Set to main to build with ORCA_MULTI_WINDOW=main
         required: false
         type: string
         default: ''
@@ -165,7 +155,6 @@ jobs:
           VITE_EXPOSE_STORE: 'true'
           ORCA_CI_MAIN_SOURCEMAPS: '0'
           LAYOUT_OWNER: ${{ inputs.layout_owner }}
-          ORCA_MULTI_WINDOW: ${{ inputs.multi_window }}
         run: |
           # Only a build made with ORCA_LAYOUT_OWNER=main can take the new path; each launch still picks its own.
           if [ -n "$LAYOUT_OWNER" ]; then
@@ -196,7 +185,6 @@ jobs:
         env:
           ORCA_E2E_BUILD: '1'
           LAYOUT_OWNER: ${{ inputs.layout_owner }}
-          ORCA_MULTI_WINDOW: ${{ inputs.multi_window }}
         run: |
           if [ -n "$LAYOUT_OWNER" ]; then
             export ORCA_LAYOUT_OWNER=main
@@ -213,12 +201,6 @@ jobs:
         run: |
           test -f out/main/ORCA_LAYOUT_OWNER_MAIN
           if [ "${{ inputs.build_orcad }}" = 'true' ]; then test -f out/orcad/ORCA_LAYOUT_OWNER_MAIN; fi
-
-      - name: Check multi-window build marker
-        if: inputs.multi_window == 'main'
-        run: |
-          test -f out/main/ORCA_MULTI_WINDOW_MAIN
-          if [ "${{ inputs.build_orcad }}" = 'true' ]; then test -f out/orcad/ORCA_MULTI_WINDOW_MAIN; fi
 
       - name: Check shared native runtime action
         id: native-runtime-action

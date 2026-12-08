@@ -155,12 +155,14 @@ function SelectionTargetMenuPopover({
 }): React.JSX.Element {
   const storeTargets = useGlobalAgentDirectoryStore(selectRunningAgentTargets)
   const submittedRef = useRef(false)
+  const escapedRef = useRef(false)
   const menuContentRef = useRef<HTMLDivElement>(null)
   const armedRef = useRef(false)
   const targets = targetsOverride ?? storeTargets
 
   useEffect(() => {
     submittedRef.current = false
+    escapedRef.current = false
     armedRef.current = false
     const frame = window.requestAnimationFrame(() => {
       armedRef.current = true
@@ -187,7 +189,7 @@ function SelectionTargetMenuPopover({
   )
 
   const restoreFocusIfCancelled = (): void => {
-    if (menu.cancelled && menu.returnFocus?.isConnected) {
+    if ((escapedRef.current || menu.cancelled) && menu.returnFocus?.isConnected) {
       menu.returnFocus.focus()
     }
   }
@@ -278,7 +280,7 @@ function SelectionTargetMenuPopover({
           preventAgentSendTargetOutsideDismiss(event)
         }}
         onEscapeKeyDown={(event) => {
-          menu.cancelled = true
+          escapedRef.current = true
           if (menu.portalContainer) {
             event.stopPropagation()
           }

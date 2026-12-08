@@ -7,35 +7,47 @@ import {
   type Page,
   type TestInfo
 } from '@stablyai/playwright-test'
-import { execSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { runProcess } from '@orca/process-host'
 import type { ProcessResult } from '@orca/process-host/process-spec'
+import type { WindowSlotKey } from '../../../../src/shared/multi-window/window-descriptor-types'
 import '../../browser/guest-lifecycle/browser-sidecar-launch'
 import { getE2ECompletedOnboardingProfile } from './e2e-completed-onboarding-profile'
-import { getOrcaElectronLaunchArgs } from './electron-launch-args'
-import { retryTransientMainEvaluate } from './electron-main-evaluate-retry'
-import { cleanupE2EDaemons, closeElectronAppForE2E } from './electron-process-shutdown'
 import {
   assertElectronResolvedIsolatedHome,
   createElectronHomeIsolation,
   type ElectronHomeIsolation
 } from './electron-home-isolation'
+import { getOrcaElectronLaunchArgs } from './electron-launch-args'
+import { retryTransientMainEvaluate } from './electron-main-evaluate-retry'
+import { cleanupE2EDaemons, closeElectronAppForE2E } from './electron-process-shutdown'
+import {
+  getPrimaryPage,
+  installMultiWindowErrorTrap,
+  stopHiddenFrameCapturesForApp,
+  waitForAuxiliaryPage,
+  type MultiWindowErrorTrap
+} from './orca-multi-window'
 import type { LaunchOptions } from './orca-restart-launch-options'
 
-type LaunchedOrca = {
-  app: ElectronApplication
-  page: Page
-}
+const MULTI_WINDOW_GRACEFUL_CLOSE_BUDGET_MS = 10_000
+
+type LaunchedOrca = { app: ElectronApplication; page: Page }
 
 type RestartSession = {
   userDataDir: string
   seedCodexResumeRollout: (sessionId: string, cwd: string) => string
   launch: (options?: LaunchOptions) => Promise<LaunchedOrca>
   launchUntilExit: (executablePath: string) => Promise<ProcessResult>
+  getPrimaryPage: (app: ElectronApplication, timeoutMs?: number) => Promise<Page>
+  waitForAuxiliaryPage: (
+    app: ElectronApplication,
+    options: { slot: WindowSlotKey; timeoutMs?: number }
+  ) => Promise<Page>
+  assertClean: (app: ElectronApplication) => void
   /** Gracefully close a launch, letting beforeunload flush session state. */
   close: (app: ElectronApplication) => Promise<void>
   /** Close the final launch and remove the shared userDataDir after the test is done. */
@@ -87,7 +99,7 @@ function shouldLaunchHeadful(testInfo: TestInfo): boolean {
 function createRestartLaunchIsolation(
   userDataDir: string,
   headful: boolean,
-  extraEnv: Record<string, string>
+  extraEnv: NodeJS.ProcessEnv
 ): ElectronHomeIsolation {
   const { ELECTRON_RUN_AS_NODE: _unused, ...cleanEnv } = process.env
   void _unused
@@ -106,12 +118,14 @@ function createRestartLaunchIsolation(
 // Keep launch policy aligned with the ordinary app fixture to avoid false persistence differences.
 export function createRestartSession(
   testInfo: TestInfo,
-  extraEnv: Record<string, string> = {}
+  extraEnv: NodeJS.ProcessEnv = {},
+  sessionOptions: { strictMultiWindow?: boolean } = {}
 ): RestartSession {
   const mainPath = path.join(process.cwd(), 'out', 'main', 'index.js')
   const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'orca-e2e-restart-'))
   const headful = shouldLaunchHeadful(testInfo)
   const homeIsolation = createRestartLaunchIsolation(userDataDir, headful, extraEnv)
+  const trapsByApp = new WeakMap<ElectronApplication, MultiWindowErrorTrap>()
   let runtimeWsPort: number | null = null
 
   // Seed completed onboarding on both launches so first-run overlays cannot obscure persistence failures.
@@ -133,11 +147,7 @@ export function createRestartSession(
     const transcriptPath = path.join(sessionsDir, `rollout-2026-07-28T00-00-00-${sessionId}.jsonl`)
     writeFileSync(
       transcriptPath,
-      `${JSON.stringify({
-        timestamp: '2026-07-28T00:00:00.000Z',
-        type: 'session_meta',
-        payload: { id: sessionId, cwd }
-      })}\n`
+      `${JSON.stringify({ timestamp: '2026-07-28T00:00:00.000Z', type: 'session_meta', payload: { id: sessionId, cwd } })}\n`
     )
     return transcriptPath
   }
@@ -152,6 +162,10 @@ export function createRestartSession(
         ORCA_E2E_RUNTIME_WS_PORT: String(runtimeWsPort)
       }
     })
+    const trap = sessionOptions.strictMultiWindow ? installMultiWindowErrorTrap(app) : undefined
+    if (trap) {
+      trapsByApp.set(app, trap)
+    }
     // Attach before firstWindow or daemon-guard/plugin startup logs may already be gone.
     if (options?.onStderr) {
       const onStderr = options.onStderr
@@ -167,18 +181,46 @@ export function createRestartSession(
       )
       assertElectronResolvedIsolatedHome(resolvedHome, homeIsolation)
       await options?.beforeFirstWindow?.(app)
+      if (sessionOptions.strictMultiWindow) {
+        return { app, page: await getPrimaryPage(app, { trap }) }
+      }
       const page = await app.firstWindow({ timeout: 120_000 })
       await page.waitForLoadState('domcontentloaded')
       await page.waitForFunction(() => Boolean(window.__store), null, { timeout: 30_000 })
       return { app, page }
     } catch (error) {
+      await stopHiddenFrameCapturesForApp(app)
+      trap?.dispose()
       await closeElectronAppForE2E(app)
       throw error
     }
   }
 
   const close = async (app: ElectronApplication): Promise<void> => {
-    await closeElectronAppForE2E(app)
+    const trap = trapsByApp.get(app)
+    const proc = app.process()
+    const closeStartedAt = performance.now()
+    let gracefulExitMs: number | null =
+      proc.exitCode !== null || proc.signalCode !== null ? 0 : null
+    const onProcExit = (): void => {
+      gracefulExitMs ??= performance.now() - closeStartedAt
+    }
+    proc.once('exit', onProcExit)
+    await stopHiddenFrameCapturesForApp(app)
+    try {
+      await closeElectronAppForE2E(app)
+    } finally {
+      proc.off('exit', onProcExit)
+      trap?.dispose()
+    }
+    trap?.assertClean()
+    if (sessionOptions.strictMultiWindow) {
+      expect(
+        gracefulExitMs ?? MULTI_WINDOW_GRACEFUL_CLOSE_BUDGET_MS,
+        `Multi-window graceful close exceeded ${MULTI_WINDOW_GRACEFUL_CLOSE_BUDGET_MS}ms budget`
+      ).toBeLessThan(MULTI_WINDOW_GRACEFUL_CLOSE_BUDGET_MS)
+      expect(proc.exitCode).toBe(0)
+    }
   }
 
   // Startup refusals exit before a renderer exists; capture their output from process creation.
@@ -200,137 +242,48 @@ export function createRestartSession(
   }
 
   const dispose = async (app?: ElectronApplication): Promise<void> => {
-    await (app
-      ? closeElectronAppForE2E(app, { cleanupDaemonsForUserDataDir: userDataDir })
-      : cleanupE2EDaemons(userDataDir))
+    const trap = app ? trapsByApp.get(app) : undefined
+    if (app) {
+      await stopHiddenFrameCapturesForApp(app)
+    }
+    try {
+      await (app
+        ? closeElectronAppForE2E(app, { cleanupDaemonsForUserDataDir: userDataDir })
+        : cleanupE2EDaemons(userDataDir))
+    } finally {
+      trap?.dispose()
+    }
     if (process.env.ORCA_E2E_PRESERVE_RESTART_PROFILE === '1') {
       console.log(`[e2e] Preserved restart profile at ${userDataDir}`)
+      trap?.assertClean()
       return
     }
     if (existsSync(userDataDir)) {
       await removeProfileDir(userDataDir)
     }
+    trap?.assertClean()
   }
 
-  return { userDataDir, seedCodexResumeRollout, launch, launchUntilExit, close, dispose }
-}
-
-// Match ordinary repo setup so restart tests persist a realistic active terminal.
-export async function attachRepoAndOpenTerminal(page: Page, repoPath: string): Promise<string> {
-  if (!isValidGitRepo(repoPath)) {
-    throw new Error(`attachRepoAndOpenTerminal: ${repoPath} is not a git repo`)
-  }
-
-  const repoId = await page.evaluate(async (repoPath) => {
-    const result = await window.api.repos.add({ path: repoPath })
-    if ('error' in result) {
-      throw new Error(result.error)
-    }
-    return result.repo.id
-  }, repoPath)
-
-  await expect
-    .poll(
-      () =>
-        readRestartRendererState(() =>
-          page.evaluate(async (repoId) => {
-            const store = window.__store
-            if (!store) {
-              return false
-            }
-            // Poll through the concurrent repos.add refresh that can supersede this fetch generation.
-            await store.getState().fetchRepos({ runtimeEnvironmentId: null, throwOnError: true })
-            const repo = store.getState().repos.find((candidate) => candidate.id === repoId)
-            if (!repo) {
-              return false
-            }
-            // Show the seeded Git worktree external to Orca’s managed workspace root.
-            await store.getState().updateRepo(repo.id, { externalWorktreeVisibility: 'show' })
-            return true
-          }, repoId)
-        ),
-      {
-        timeout: 30_000,
-        message: `attachRepoAndOpenTerminal: expected e2e repo to be loaded: ${repoPath}`
-      }
-    )
-    .toBe(true)
-
-  await page.waitForFunction(
-    () => window.__store?.getState().workspaceSessionReady === true,
-    null,
-    { timeout: 30_000 }
-  )
-
-  // Poll until async worktree hydration reaches Zustand; page.evaluate settlement alone does not guarantee it.
-  await expect
-    .poll(
-      async () =>
-        readRestartRendererState(() =>
-          page.evaluate(async (repoId) => {
-            const store = window.__store
-            if (!store) {
-              return false
-            }
-            await store.getState().fetchWorktrees(repoId)
-            return (store.getState().worktreesByRepo[repoId]?.length ?? 0) > 0
-          }, repoId)
-        ),
-      {
-        timeout: 15_000,
-        message: 'attachRepoAndOpenTerminal: seeded worktree never surfaced in the store'
-      }
-    )
-    .toBe(true)
-
-  const worktreeId = await page.evaluate((repoId: string) => {
-    const store = window.__store
-    if (!store) {
-      return null
-    }
-    const state = store.getState()
-    // Use repo identity across Windows path casing/separator normalization.
-    const repoWorktrees = state.worktreesByRepo[repoId] ?? []
-    const primary = repoWorktrees.find((worktree) => worktree.isMainWorktree) ?? repoWorktrees[0]
-    if (!primary) {
-      return null
-    }
-    state.setActiveWorktree(primary.id)
-    return primary.id
-  }, repoId)
-
-  if (!worktreeId) {
-    throw new Error('attachRepoAndOpenTerminal: test repo did not surface in the store')
-  }
-
-  return worktreeId
-}
-
-export async function readRestartRendererState<T>(read: () => Promise<T>): Promise<T | null> {
-  try {
-    return await read()
-  } catch (error) {
-    // Retry hydration’s document replacement without swallowing unrelated errors.
-    if (error instanceof Error && error.message.includes('Execution context was destroyed')) {
-      return null
-    }
-    throw error
+  return {
+    userDataDir,
+    seedCodexResumeRollout,
+    launch,
+    launchUntilExit,
+    getPrimaryPage: (app, timeoutMs) =>
+      getPrimaryPage(app, { timeoutMs, trap: trapsByApp.get(app) }),
+    waitForAuxiliaryPage: (app, options) =>
+      waitForAuxiliaryPage(app, { ...options, trap: trapsByApp.get(app) }),
+    assertClean: (app) => trapsByApp.get(app)?.assertClean(),
+    close,
+    dispose
   }
 }
 
-function isValidGitRepo(repoPath: string): boolean {
-  if (!repoPath || !existsSync(repoPath)) {
-    return false
-  }
-  try {
-    return (
-      execSync('git rev-parse --is-inside-work-tree', {
-        cwd: repoPath,
-        stdio: 'pipe',
-        encoding: 'utf8'
-      }).trim() === 'true'
-    )
-  } catch {
-    return false
-  }
+export function createMultiWindowRestartSession(
+  testInfo: TestInfo,
+  extraEnv: NodeJS.ProcessEnv = {}
+): RestartSession {
+  return createRestartSession(testInfo, extraEnv, { strictMultiWindow: true })
 }
+
+export { attachRepoAndOpenTerminal, readRestartRendererState } from './orca-restart-repo-attachment'

@@ -281,7 +281,7 @@ describe('Right sidebar dock mode and single-seam cross-window routing', () => {
 
   it('ignores persisted detachedWindows when multi-window detaching is disabled (canDetachWindows === false)', () => {
     const hadWindow = 'window' in globalThis
-    const previousWindow = Reflect.get(globalThis, 'window')
+    const previousWindow = globalThis.window
     Object.defineProperty(globalThis, 'window', {
       configurable: true,
       writable: true,

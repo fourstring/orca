@@ -29,15 +29,12 @@ export const multiWindowApi = {
   patchAuxiliaryDeck: (slotKey, deck) =>
     ipcRenderer.invoke(MULTI_WINDOW_IPC_CHANNELS.PATCH_AUXILIARY_DECK, slotKey, deck),
   stageAuxiliaryBeforeUnloadSync: (slotKey, deck) => {
-    const result: unknown = ipcRenderer.sendSync(
-      MULTI_WINDOW_IPC_CHANNELS.STAGE_AUXILIARY_BEFORE_UNLOAD_SYNC,
-      slotKey,
-      deck
-    )
-    return (
-      result === true ||
-      (typeof result === 'object' && result !== null && 'ok' in result && result.ok === true)
-    )
+    if (!ORCA_MULTI_WINDOW_ENABLED || bootstrap.role !== 'auxiliary-workbench') {
+      return false
+    }
+    // Queues ahead of confirmAuxiliaryClose/close on Electron's FIFO IPC pipe without blocking main via sendSync.
+    ipcRenderer.send(MULTI_WINDOW_IPC_CHANNELS.STAGE_AUXILIARY_BEFORE_UNLOAD_SYNC, slotKey, deck)
+    return true
   },
   requestAuxiliaryContentWidth: (minWidth) =>
     ipcRenderer.invoke(MULTI_WINDOW_IPC_CHANNELS.REQUEST_AUXILIARY_CONTENT_WIDTH, minWidth),

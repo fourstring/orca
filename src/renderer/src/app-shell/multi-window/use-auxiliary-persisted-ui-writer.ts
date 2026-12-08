@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { persistedUIValuesEqual } from '../../../../shared/collections/persisted-ui-equality'
 import { normalizeAuxiliaryWindowChromeState } from '../../../../shared/multi-window/auxiliary-window-ui-normalization'
@@ -113,7 +113,8 @@ function reconcileIncomingAuxiliaryUI(ui: PersistedUIState, slotKey: WindowSlotK
   }
 }
 
-function createAuxiliaryWriteController(slotKey: WindowSlotKey, bindingRefs: BindingRefs) {
+function createAuxiliaryWriteController(slotKey: WindowSlotKey) {
+  const bindingRefs: BindingRefs = { latest: undefined, baseline: undefined }
   let disposed = false
   let trailingTimer: number | null = null
   let bindingInFlight = 0
@@ -224,7 +225,19 @@ function createAuxiliaryWriteController(slotKey: WindowSlotKey, bindingRefs: Bin
       disposed = false
     },
     flush,
+    hasPendingWritePlan: () => buildWritePlan(bindingRefs) !== null,
     isBindingInFlight: () => bindingInFlight > 0,
+    seedBaselineBinding: (binding: AuxiliaryWorkspaceBinding | undefined) => {
+      if (binding && bindingRefs.baseline === undefined) {
+        bindingRefs.baseline = binding
+      }
+    },
+    setBaselineBinding: (binding: AuxiliaryWorkspaceBinding) => {
+      bindingRefs.baseline = binding
+    },
+    setLatestBinding: (binding: AuxiliaryWorkspaceBinding | undefined) => {
+      bindingRefs.latest = binding
+    },
     dispose: () => {
       disposed = true
       if (trailingTimer !== null) {
@@ -245,12 +258,7 @@ export function useAuxiliaryPersistedUIWriter(
     'primary'
   const workspaceBinding = opts?.workspaceBinding
 
-  const bindingRefs = useRef<BindingRefs>({ latest: workspaceBinding, baseline: undefined })
-  bindingRefs.current.latest = workspaceBinding
-  const controller = useMemo(
-    () => createAuxiliaryWriteController(slotKey, bindingRefs.current),
-    [slotKey]
-  )
+  const controller = useMemo(() => createAuxiliaryWriteController(slotKey), [slotKey])
 
   const persistedUIReady = useAppStore((s) => s.persistedUIReady)
   const watched = useAppStore(
@@ -279,7 +287,7 @@ export function useAuxiliaryPersistedUIWriter(
         ? window.api.ui.onStateChanged((ui) => {
             const { reconciledUI, slotBinding } = reconcileIncomingAuxiliaryUI(ui, slotKey)
             if (slotBinding && !controller.isBindingInFlight()) {
-              bindingRefs.current.baseline = slotBinding
+              controller.setBaselineBinding(slotBinding)
             }
             useAppStore.getState().hydratePersistedUI(reconciledUI, 'sync')
           })
@@ -291,13 +299,12 @@ export function useAuxiliaryPersistedUIWriter(
   }, [controller, slotKey])
 
   useEffect(() => {
+    controller.setLatestBinding(workspaceBinding)
     if (!persistedUIReady || slotKey === 'primary') {
       return
     }
-    if (workspaceBinding && bindingRefs.current.baseline === undefined) {
-      bindingRefs.current.baseline = workspaceBinding
-    }
-    if (!buildWritePlan(bindingRefs.current)) {
+    controller.seedBaselineBinding(workspaceBinding)
+    if (!controller.hasPendingWritePlan()) {
       return
     }
     const timer = window.setTimeout(() => controller.flush(), 150)

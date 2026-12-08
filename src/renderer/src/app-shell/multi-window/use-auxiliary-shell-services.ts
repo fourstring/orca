@@ -37,15 +37,47 @@ import type { AppState } from '@/store/types'
 import { subscribeGlobalAgentDirectoryUpdates } from '@/window-bus/global-agent-directory-store'
 import { emitWindowEvent } from '@/window-bus/window-bus-client'
 import { startAuxiliaryWorkspaceContextSync } from '@/window-bus/workspace-context-sync'
+import {
+  getRepoExecutionHostId,
+  parseExecutionHostId
+} from '../../../../shared/execution-host/execution-host'
 import { keybindingMatchesAction } from '../../../../shared/keybindings/matching'
 import { buildComparableEditorFileKey } from '../../../../shared/multi-window/comparable-editor-file-key'
 import type * as winTypes from '../../../../shared/multi-window/window-descriptor-types'
+import { isRuntimeHostContactRevoked } from '../../../../shared/remote-runtime/host-status/runtime-host-status'
 import { installAuxiliaryDeckPersistence } from './auxiliary-deck-persistence-gate'
 import { useAuxiliaryContentWidthExpansion } from './use-auxiliary-content-width-expansion'
 import { useAuxiliaryPersistedUIWriter } from './use-auxiliary-persisted-ui-writer'
 
-const isRuntimeEnvActive = (): boolean =>
-  Boolean(useAppStore.getState().settings?.activeRuntimeEnvironmentId?.trim())
+function isAuxiliaryRuntimeEnvActive(): boolean {
+  const state = useAppStore.getState()
+  if (parseExecutionHostId(state.activeWorkspaceExecutionHostId)?.kind === 'runtime') {
+    return true
+  }
+  if (
+    state.repos.some(
+      (repo) => parseExecutionHostId(getRepoExecutionHostId(repo))?.kind === 'runtime'
+    )
+  ) {
+    return true
+  }
+  for (const [envId, entry] of state.runtimeStatusByEnvironmentId) {
+    if (
+      !state.removedRuntimeEnvironmentIds.has(envId) &&
+      !isRuntimeHostContactRevoked(entry) &&
+      (entry.snapshot?.transport === 'ready' ||
+        entry.snapshot?.transport === 'connecting' ||
+        entry.status !== null)
+    ) {
+      return true
+    }
+  }
+  return state.runtimeEnvironments.some(
+    (env) =>
+      !state.removedRuntimeEnvironmentIds.has(env.id) &&
+      !isRuntimeHostContactRevoked(state.runtimeStatusByEnvironmentId.get(env.id))
+  )
+}
 
 function installAuxiliaryDirtyBufferLeases(): () => void {
   let held = new Map<string, string>()
@@ -94,7 +126,7 @@ function installAuxiliaryIpcAndShortcuts(
   surfaceKind: winTypes.DetachedSurfaceKind | null
 ): () => void {
   const unsubs: (() => void)[] = []
-  const worktreeRuntime = createWorktreeEventRuntime(unsubs, isRuntimeEnvActive)
+  const worktreeRuntime = createWorktreeEventRuntime(unsubs, isAuxiliaryRuntimeEnvActive)
   const agentStatusBridge = registerAgentStatusIpcBridge(unsubs)
   // Why: omit registerRuntimeClientIpcBridge (advertises browser-page hosting, terminal PTY batches, and Pin-overriding activation).
   const statusApi = window.api.runtimeEnvironments
@@ -138,7 +170,7 @@ function installAuxiliaryIpcAndShortcuts(
     registerZoomIpcBridge
   ].forEach((reg) => reg(unsubs))
   const refreshQueue = worktreeRuntime.worktreeChangeRefreshQueue
-  registerProjectCatalogIpcBridge(unsubs, refreshQueue, isRuntimeEnvActive, () => {})
+  registerProjectCatalogIpcBridge(unsubs, refreshQueue, isAuxiliaryRuntimeEnvActive, () => {})
   if (surfaceKind === 'right-sidebar') {
     registerPluginViewIpcBridge(unsubs)
   }

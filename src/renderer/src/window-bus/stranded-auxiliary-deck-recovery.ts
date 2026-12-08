@@ -8,7 +8,6 @@ import {
   auxiliaryEditorDeckRecordSchema,
   type AuxiliaryEditorDeckRecord
 } from '../../../shared/multi-window/auxiliary-editor-deck-types'
-import { ORCA_MULTI_WINDOW_DISABLED_AT_BUILD } from '../../../shared/multi-window/multi-window-switch'
 import {
   isWindowSlotKey,
   type WindowSlotKey
@@ -38,11 +37,7 @@ export function createPrimaryDetachedSurfaceRedockSync(deps: {
   adoptStrandedDeck: (deck: AuxiliaryEditorDeckRecord) => Promise<void>
   flushDurableCheckpoint: () => Promise<boolean>
 }): () => void {
-  if (
-    ORCA_MULTI_WINDOW_DISABLED_AT_BUILD ||
-    typeof window === 'undefined' ||
-    window.api?.windows?.canDetachWindows !== true
-  ) {
+  if (typeof window === 'undefined' || window.api?.windows?.canDetachWindows !== true) {
     return () => {}
   }
   let active = true

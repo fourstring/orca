@@ -17,13 +17,19 @@ const INCOMPLETE_ESCAPE_TAIL_RE = /^(?:\[[0-9;?]*|O)?$/
 const ESCAPE_TAIL_RE = /^(?:\[[0-9;?]*[ -/]*[@-~]|O[@-~])/
 
 let composer = ''
-let lastSubmission = ''
+const submissions = []
 let pendingInput = ''
+let inBracketedPaste = false
 let exiting = false
 
 function render() {
   const lines = composer.split('\n')
   const renderedComposer = lines.map((line, index) => `${index === 0 ? '> ' : '  '}${line}`)
+  const renderedSubmissions = submissions.flatMap((entry) =>
+    entry
+      .split('\n')
+      .map((line, index) => (index === 0 ? `[GOLDEN_STUB_AGENT_SUBMITTED] ${line}` : line))
+  )
   process.stdout.write(
     `${keyboardProtocolMode ? `\x1b]0;\u280b ${keyboardProtocolAgent} is thinking\x07\x1b[>1u` : '\x1b]0;Golden Stub Agent\x07'}${[
       '\x1b[H\x1b[2JGolden Stub Agent',
@@ -32,7 +38,7 @@ function render() {
       ...renderedComposer,
       '',
       'Shift+Enter inserts a newline. Type exit then Enter to quit.',
-      ...(lastSubmission ? [`[GOLDEN_STUB_AGENT_SUBMITTED] ${lastSubmission}`] : [])
+      ...renderedSubmissions
     ].join('\r\n')}`
   )
 }
@@ -46,7 +52,9 @@ function exitCleanly() {
     process.stdin.setRawMode(false)
   }
   const idleTitle = keyboardProtocolMode ? `\x1b]0;${keyboardProtocolAgent}\x07` : ''
-  process.stdout.write(`${idleTitle}\x1b[?1049l[${EXIT_MARKER}]\r\n`, () => process.exit(0))
+  process.stdout.write(`${idleTitle}\x1b[?2004l\x1b[?1049l[${EXIT_MARKER}]\r\n`, () =>
+    process.exit(0)
+  )
 }
 
 function submit() {
@@ -54,13 +62,46 @@ function submit() {
     exitCleanly()
     return
   }
-  lastSubmission = composer
+  submissions.push(composer)
+  if (submissions.length > 8) {
+    submissions.shift()
+  }
   composer = ''
   render()
 }
 
 function consumeInput() {
   while (pendingInput.length > 0 && !exiting) {
+    if (pendingInput.startsWith('\x1b[200~')) {
+      pendingInput = pendingInput.slice(6)
+      inBracketedPaste = true
+      continue
+    }
+    if (pendingInput.startsWith('\x1b[201~')) {
+      pendingInput = pendingInput.slice(6)
+      inBracketedPaste = false
+      render()
+      continue
+    }
+    if (inBracketedPaste) {
+      if (pendingInput.startsWith(ESC) && '\x1b[201~'.startsWith(pendingInput)) {
+        return
+      }
+      if (pendingInput.startsWith('\r\n')) {
+        pendingInput = pendingInput.slice(2)
+        composer += '\n'
+        continue
+      }
+      const pastedChar = pendingInput[0]
+      pendingInput = pendingInput.slice(1)
+      if (pastedChar === '\r' || pastedChar === '\n') {
+        composer += '\n'
+      } else if (pastedChar >= ' ' || pastedChar === '\t') {
+        composer += pastedChar
+      }
+      continue
+    }
+
     const enter = ['\x1b[13u', '\x1b[13;1u'].find((sequence) => pendingInput.startsWith(sequence))
     if (enter) {
       pendingInput = pendingInput.slice(enter.length)
@@ -129,5 +170,5 @@ if (process.stdout.isTTY) {
   })
 }
 
-process.stdout.write('\x1b[?1049h')
+process.stdout.write('\x1b[?1049h\x1b[?2004h')
 render()

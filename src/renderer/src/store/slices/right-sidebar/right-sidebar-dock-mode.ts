@@ -1,4 +1,3 @@
-import { ORCA_MULTI_WINDOW_DISABLED_AT_BUILD } from '../../../../../shared/multi-window/multi-window-switch'
 import {
   isWindowRole,
   type OrcaWindowId,
@@ -41,7 +40,7 @@ export function canDetachRightSidebarInCurrentWindow(): boolean {
 }
 
 export function isPrimaryRightSidebarDetachEnabled(): boolean {
-  if (!isPrimaryWorkbenchWindow() || ORCA_MULTI_WINDOW_DISABLED_AT_BUILD) {
+  if (!isPrimaryWorkbenchWindow()) {
     return false
   }
   const windowsApi = typeof window !== 'undefined' ? window.api?.windows : undefined

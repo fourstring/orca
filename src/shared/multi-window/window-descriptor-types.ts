@@ -12,16 +12,18 @@ export function isOrcaWindowId(value: unknown): value is OrcaWindowId {
 
 export const WINDOW_ROLES = ['primary', 'auxiliary-workbench', 'companion'] as const
 export type WindowRole = (typeof WINDOW_ROLES)[number]
+const WINDOW_ROLE_SET: ReadonlySet<string> = new Set<string>(WINDOW_ROLES)
 
 export function isWindowRole(value: unknown): value is WindowRole {
-  return typeof value === 'string' && (WINDOW_ROLES as readonly string[]).includes(value)
+  return typeof value === 'string' && WINDOW_ROLE_SET.has(value)
 }
 
 export const DETACHED_SURFACE_KINDS = ['right-sidebar', 'tab-group', 'plugin-panel'] as const
 export type DetachedSurfaceKind = (typeof DETACHED_SURFACE_KINDS)[number]
+const DETACHED_SURFACE_KIND_SET: ReadonlySet<string> = new Set<string>(DETACHED_SURFACE_KINDS)
 
 export function isDetachedSurfaceKind(value: unknown): value is DetachedSurfaceKind {
-  return typeof value === 'string' && (DETACHED_SURFACE_KINDS as readonly string[]).includes(value)
+  return typeof value === 'string' && DETACHED_SURFACE_KIND_SET.has(value)
 }
 
 export type WindowSlotKey =

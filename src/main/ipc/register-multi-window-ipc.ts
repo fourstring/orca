@@ -257,10 +257,9 @@ export function registerMultiWindowIpc(context: MultiWindowIpcContext): void {
         slotKey,
         MULTI_WINDOW_IPC_CHANNELS.STAGE_AUXILIARY_BEFORE_UNLOAD_SYNC
       ).ok
-      event.returnValue =
-        authorized && ORCA_MULTI_WINDOW_ENABLED && handlerSlots.stageAuxiliaryBeforeUnloadSync
-          ? handlerSlots.stageAuxiliaryBeforeUnloadSync(event, slotKey, deck)
-          : false
+      if (authorized && ORCA_MULTI_WINDOW_ENABLED && handlerSlots.stageAuxiliaryBeforeUnloadSync) {
+        handlerSlots.stageAuxiliaryBeforeUnloadSync(event, slotKey, deck)
+      }
     }
   )
 

@@ -1058,6 +1058,14 @@ jobs:
         if: runner.os == 'macOS'
         run: env SKIP_BUILD=1 ORCA_E2E_FORWARD_APP_LOGS=1 pnpm run --if-present test:e2e:source-control-golden
 
+      - name: Run multi-window golden on Linux
+        if: runner.os == 'Linux'
+        run: xvfb-run --auto-servernum -s "-screen 0 1440x900x24" env SKIP_BUILD=1 ORCA_E2E_FORWARD_APP_LOGS=1 pnpm run --if-present test:e2e:multi-window-golden
+
+      - name: Run multi-window golden on macOS
+        if: runner.os == 'macOS'
+        run: env SKIP_BUILD=1 ORCA_E2E_FORWARD_APP_LOGS=1 pnpm run --if-present test:e2e:multi-window-golden
+
       - name: Upload Playwright traces
         if: failure()
         uses: actions/upload-artifact@v7

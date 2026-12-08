@@ -128,6 +128,16 @@ export type AuxiliaryPersistedUIDiffPartition = {
   auxiliaryLocalPatch: Partial<AuxiliaryWindowChromeState>
 }
 
+function isPersistedUIBaselineField(key: string): key is PersistedUIBaselineField {
+  return Object.hasOwn(PERSISTED_UI_FIELD_SCOPE, key)
+}
+
+function isWorktreeKeyedUIPreferenceField(
+  field: PersistedUIBaselineField
+): field is WorktreeKeyedUIPreferenceField {
+  return WORKTREE_KEYED_FIELD_SET.has(field)
+}
+
 export function partitionAuxiliaryPersistedUIDiff(
   diff: Partial<Record<PersistedUIBaselineField, unknown>>
 ): AuxiliaryPersistedUIDiffPartition {
@@ -136,26 +146,25 @@ export function partitionAuxiliaryPersistedUIDiff(
   const auxiliaryLocalPatch: Partial<AuxiliaryWindowChromeState> = {}
 
   for (const [key, value] of Object.entries(diff)) {
-    if (value === undefined || !Object.hasOwn(PERSISTED_UI_FIELD_SCOPE, key)) {
+    if (value === undefined || !isPersistedUIBaselineField(key)) {
       continue
     }
-    const field = key as PersistedUIBaselineField
-    const scope = PERSISTED_UI_FIELD_SCOPE[field]
+    const scope = PERSISTED_UI_FIELD_SCOPE[key]
     if (scope === 'primary-left-sidebar-only') {
       continue
     }
     if (scope === 'window-local-chrome') {
-      ;(auxiliaryLocalPatch as Record<string, unknown>)[field] = value
+      Object.assign(auxiliaryLocalPatch, { [key]: value })
       continue
     }
-    if (WORKTREE_KEYED_FIELD_SET.has(field)) {
-      worktreeKeyedFieldsChanged.push(field as WorktreeKeyedUIPreferenceField)
+    if (isWorktreeKeyedUIPreferenceField(key)) {
+      worktreeKeyedFieldsChanged.push(key)
       continue
     }
-    if (ACTIVITY_MARK_FIELD_SET.has(field)) {
+    if (ACTIVITY_MARK_FIELD_SET.has(key)) {
       continue
     }
-    ;(uiSetPatch as Record<string, unknown>)[field] = value
+    Object.assign(uiSetPatch, { [key]: value })
   }
 
   return { uiSetPatch, worktreeKeyedFieldsChanged, auxiliaryLocalPatch }

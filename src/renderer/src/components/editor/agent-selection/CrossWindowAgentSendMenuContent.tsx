@@ -115,9 +115,11 @@ function AgentTargetRow(props: {
           >
             <span className="min-w-0 truncate">{target.workspaceLabel}</span>
             {target.branchName ? (
-              <Badge variant="referenceLabel" className="max-w-[128px] shrink-0 gap-0.5 font-mono">
-                <GitBranch className="size-2.5 shrink-0" aria-hidden />
-                <span className="truncate">{target.branchName}</span>
+              <Badge variant="referenceLabel" className="max-w-[128px] shrink-0">
+                <span className="inline-flex min-w-0 items-center gap-0.5 font-mono">
+                  <GitBranch className="size-2.5 shrink-0" aria-hidden />
+                  <span className="truncate">{target.branchName}</span>
+                </span>
               </Badge>
             ) : null}
           </div>
@@ -256,6 +258,7 @@ export function CrossWindowAgentSendMenuContent({
       <ToggleGroup
         type="single"
         variant="segmented-card"
+        size="xs"
         value={deliveryMode}
         onValueChange={(next) =>
           (next === 'add-to-chat' || next === 'send') && onDeliveryModeChange?.(next)
@@ -263,19 +266,11 @@ export function CrossWindowAgentSendMenuContent({
         aria-label={t('editor.agentSelection.deliveryMode', 'Delivery mode')}
         className="mb-1.5"
       >
-        <ToggleGroupItem
-          value="add-to-chat"
-          disabled={disabled}
-          className="gap-1.5 px-2 text-xs font-medium"
-        >
+        <ToggleGroupItem value="add-to-chat" disabled={disabled}>
           <MessageSquarePlus className="size-3.5 shrink-0" aria-hidden />
           {t('components.native-chat.addSelectionToChat', 'Add to chat')}
         </ToggleGroupItem>
-        <ToggleGroupItem
-          value="send"
-          disabled={disabled}
-          className="gap-1.5 px-2 text-xs font-medium"
-        >
+        <ToggleGroupItem value="send" disabled={disabled}>
           <Send className="size-3.5 shrink-0" aria-hidden />
           {t('editor.agentSelection.sendToAgent', 'Send to agent')}
         </ToggleGroupItem>

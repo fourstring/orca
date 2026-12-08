@@ -22,13 +22,13 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+function isStaticRightSidebarTab(value: string): value is StaticRightSidebarTab {
+  return STATIC_RIGHT_SIDEBAR_TABS.some((candidate) => candidate === value)
+}
+
 function normalizeRightSidebarTab(tab: unknown): RightSidebarTab {
-  if (
-    typeof tab === 'string' &&
-    ((STATIC_RIGHT_SIDEBAR_TABS as readonly string[]).includes(tab as StaticRightSidebarTab) ||
-      isPluginPanelTabKey(tab))
-  ) {
-    return tab as RightSidebarTab
+  if (typeof tab === 'string' && (isStaticRightSidebarTab(tab) || isPluginPanelTabKey(tab))) {
+    return tab
   }
   return 'explorer'
 }

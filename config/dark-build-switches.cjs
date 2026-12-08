@@ -7,9 +7,7 @@ const DARK_BUILD_SWITCHES = [
   // src/shared/workspace-layout/layout-owner-switch.ts: makes the startup setting able to pick the new layout path
   { variable: 'ORCA_LAYOUT_OWNER', off: 'window' },
   // src/shared/sidebar-list/feed/sidebar-inputs-switch.ts
-  { variable: 'ORCA_SIDEBAR_INPUTS', off: 'window' },
-  // src/shared/multi-window/multi-window-switch.ts
-  { variable: 'ORCA_MULTI_WINDOW', off: 'off' }
+  { variable: 'ORCA_SIDEBAR_INPUTS', off: 'window' }
 ]
 
 function markerFileName(darkSwitch) {

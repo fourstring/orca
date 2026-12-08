@@ -20,7 +20,79 @@ import {
   type CapturedEditorSelection
 } from './editor-surface-selection-readers'
 
-let nextMarkdownOwnerSequence = 1
+let nextMarkdownOwnerSequence = 0
+
+function createDomSelectionOfferController(args: {
+  surface: 'markdown-preview' | 'rich-markdown'
+  root: HTMLElement
+  readCurrent: (point: { x: number; y: number } | null) => CapturedEditorSelection | null
+  getWorktreeId: () => string | null
+}) {
+  nextMarkdownOwnerSequence += 1
+  const ownerId = `${args.surface}:${nextMarkdownOwnerSequence}`
+  let selectionChanged = false
+  let pointerDownInRoot = false
+  let timer: number | null = null
+
+  const dismiss = (): void => {
+    if (timer !== null) {
+      window.clearTimeout(timer)
+      timer = null
+    }
+    clearFloatingSelectionOffer(ownerId)
+  }
+
+  const offer = (point: { x: number; y: number } | null, delay = 0): void => {
+    if (!selectionChanged || pointerDownInRoot) {
+      return
+    }
+    selectionChanged = false
+    if (timer !== null) {
+      window.clearTimeout(timer)
+    }
+    timer = window.setTimeout(() => {
+      timer = null
+      const captured = args.readCurrent(point)
+      if (!captured) {
+        clearFloatingSelectionOffer(ownerId)
+        return
+      }
+      setFloatingSelectionOffer({
+        ownerId,
+        rect: captured.rect,
+        preferredSide: captured.preferredSide,
+        contextElement: args.root,
+        portalContainer: resolveEnclosingDialogContainer(args.root),
+        selection: captured.payload,
+        sourceWorktreeId: args.getWorktreeId()
+      })
+    }, delay)
+  }
+
+  return {
+    ownerId,
+    dismiss,
+    offer,
+    markSelectionChanged: (changed: boolean) => {
+      selectionChanged = changed
+    },
+    onPointerDown: () => {
+      pointerDownInRoot = true
+      dismiss()
+    },
+    onWindowMouseUp: (event: MouseEvent) => {
+      const wasInRoot = pointerDownInRoot
+      pointerDownInRoot = false
+      if (wasInRoot && event.button === 0) {
+        offer(
+          { x: event.clientX, y: event.clientY },
+          event.detail === 2 ? DOUBLE_CLICK_SETTLE_MS : 0
+        )
+      }
+    },
+    onKeyUp: () => offer(null)
+  }
+}
 
 export function useMarkdownPreviewSelectionAgentActions(options: {
   rootRef: RefObject<HTMLElement | null>
@@ -40,19 +112,6 @@ export function useMarkdownPreviewSelectionAgentActions(options: {
     if (!enabled || !root) {
       return undefined
     }
-    const ownerId = `markdown-preview:${nextMarkdownOwnerSequence++}`
-    let selectionChanged = false
-    let pointerDownInRoot = false
-    let timer: number | null = null
-
-    const dismiss = (): void => {
-      if (timer !== null) {
-        window.clearTimeout(timer)
-        timer = null
-      }
-      clearFloatingSelectionOffer(ownerId)
-    }
-
     const readCurrent = (
       point?: { x: number; y: number } | null
     ): CapturedEditorSelection | null => {
@@ -67,61 +126,25 @@ export function useMarkdownPreviewSelectionAgentActions(options: {
           })
         : null
     }
-
-    const offer = (point: { x: number; y: number } | null, delay = 0): void => {
-      if (!selectionChanged || pointerDownInRoot) {
-        return
-      }
-      selectionChanged = false
-      if (timer !== null) {
-        window.clearTimeout(timer)
-      }
-      timer = window.setTimeout(() => {
-        timer = null
-        const captured = readCurrent(point)
-        if (!captured) {
-          clearFloatingSelectionOffer(ownerId)
-          return
-        }
-        setFloatingSelectionOffer({
-          ownerId,
-          rect: captured.rect,
-          preferredSide: captured.preferredSide,
-          contextElement: root,
-          portalContainer: resolveEnclosingDialogContainer(root),
-          selection: captured.payload,
-          sourceWorktreeId: latestRef.current.worktreeId
-        })
-      }, delay)
-    }
+    const ctl = createDomSelectionOfferController({
+      surface: 'markdown-preview',
+      root,
+      readCurrent,
+      getWorktreeId: () => latestRef.current.worktreeId
+    })
 
     const onSelectionChange = (event: Event): void => {
       if (isSelectionChangeFromCopyClamp(document, event)) {
-        selectionChanged = false
+        ctl.markSelectionChanged(false)
         return
       }
       if (!readCurrent(null)) {
-        selectionChanged = false
-        clearFloatingSelectionOffer(ownerId)
+        ctl.markSelectionChanged(false)
+        clearFloatingSelectionOffer(ctl.ownerId)
         return
       }
-      selectionChanged = true
+      ctl.markSelectionChanged(true)
     }
-    const onPointerDown = (): void => {
-      pointerDownInRoot = true
-      dismiss()
-    }
-    const onWindowMouseUp = (event: MouseEvent): void => {
-      const wasInRoot = pointerDownInRoot
-      pointerDownInRoot = false
-      if (wasInRoot && event.button === 0) {
-        offer(
-          { x: event.clientX, y: event.clientY },
-          event.detail === 2 ? DOUBLE_CLICK_SETTLE_MS : 0
-        )
-      }
-    }
-    const onKeyUp = (): void => offer(null)
     const onKeyDown = (event: KeyboardEvent): void => {
       const targetInside = event.target instanceof Node && root.contains(event.target)
       const focusInside = document.activeElement !== null && root.contains(document.activeElement)
@@ -133,7 +156,7 @@ export function useMarkdownPreviewSelectionAgentActions(options: {
       if (!mode || !captured) {
         return
       }
-      dismiss()
+      ctl.dismiss()
       openMenuForCapturedSelection(
         captured,
         mode,
@@ -145,23 +168,23 @@ export function useMarkdownPreviewSelectionAgentActions(options: {
     }
 
     document.addEventListener('selectionchange', onSelectionChange)
-    root.addEventListener('pointerdown', onPointerDown, true)
-    root.addEventListener('keyup', onKeyUp, true)
+    root.addEventListener('pointerdown', ctl.onPointerDown, true)
+    root.addEventListener('keyup', ctl.onKeyUp, true)
     root.addEventListener('keydown', onKeyDown, true)
-    root.addEventListener('scroll', dismiss, true)
-    window.addEventListener('mouseup', onWindowMouseUp)
-    window.addEventListener('blur', dismiss)
-    const removeAncestorScrollListener = installAncestorScrollDismissListener(root, dismiss)
-    const removeResizeListener = addViewportSizeChangeListener(dismiss)
+    root.addEventListener('scroll', ctl.dismiss, true)
+    window.addEventListener('mouseup', ctl.onWindowMouseUp)
+    window.addEventListener('blur', ctl.dismiss)
+    const removeAncestorScrollListener = installAncestorScrollDismissListener(root, ctl.dismiss)
+    const removeResizeListener = addViewportSizeChangeListener(ctl.dismiss)
     return () => {
-      dismiss()
+      ctl.dismiss()
       document.removeEventListener('selectionchange', onSelectionChange)
-      root.removeEventListener('pointerdown', onPointerDown, true)
-      root.removeEventListener('keyup', onKeyUp, true)
+      root.removeEventListener('pointerdown', ctl.onPointerDown, true)
+      root.removeEventListener('keyup', ctl.onKeyUp, true)
       root.removeEventListener('keydown', onKeyDown, true)
-      root.removeEventListener('scroll', dismiss, true)
-      window.removeEventListener('mouseup', onWindowMouseUp)
-      window.removeEventListener('blur', dismiss)
+      root.removeEventListener('scroll', ctl.dismiss, true)
+      window.removeEventListener('mouseup', ctl.onWindowMouseUp)
+      window.removeEventListener('blur', ctl.dismiss)
       removeAncestorScrollListener()
       removeResizeListener()
     }
@@ -189,19 +212,6 @@ export function useRichMarkdownAgentSelection(
     if (!editor || !rootElement) {
       return undefined
     }
-    const ownerId = `rich-markdown:${nextMarkdownOwnerSequence++}`
-    let selectionChanged = false
-    let pointerDownInRoot = false
-    let timer: number | null = null
-
-    const dismiss = (): void => {
-      if (timer !== null) {
-        window.clearTimeout(timer)
-        timer = null
-      }
-      clearFloatingSelectionOffer(ownerId)
-    }
-
     const readCurrent = (
       point?: { x: number; y: number } | null
     ): CapturedEditorSelection | null => {
@@ -221,64 +231,28 @@ export function useRichMarkdownAgentSelection(
         pointerPoint: point
       })
     }
-
-    const offer = (point: { x: number; y: number } | null, delay = 0): void => {
-      if (!selectionChanged || pointerDownInRoot) {
-        return
-      }
-      selectionChanged = false
-      if (timer !== null) {
-        window.clearTimeout(timer)
-      }
-      timer = window.setTimeout(() => {
-        timer = null
-        const captured = readCurrent(point)
-        if (!captured) {
-          clearFloatingSelectionOffer(ownerId)
-          return
-        }
-        setFloatingSelectionOffer({
-          ownerId,
-          rect: captured.rect,
-          preferredSide: captured.preferredSide,
-          contextElement: rootElement,
-          portalContainer: resolveEnclosingDialogContainer(rootElement),
-          selection: captured.payload,
-          sourceWorktreeId: latestRef.current.worktreeId
-        })
-      }, delay)
-    }
+    const ctl = createDomSelectionOfferController({
+      surface: 'rich-markdown',
+      root: rootElement,
+      readCurrent,
+      getWorktreeId: () => latestRef.current.worktreeId
+    })
 
     const onSelectionUpdate = (): void => {
       if (editor.state.selection.empty) {
-        selectionChanged = false
-        dismiss()
+        ctl.markSelectionChanged(false)
+        ctl.dismiss()
         return
       }
-      selectionChanged = true
+      ctl.markSelectionChanged(true)
     }
-    const onPointerDown = (): void => {
-      pointerDownInRoot = true
-      dismiss()
-    }
-    const onWindowMouseUp = (event: MouseEvent): void => {
-      const wasInRoot = pointerDownInRoot
-      pointerDownInRoot = false
-      if (wasInRoot && event.button === 0) {
-        offer(
-          { x: event.clientX, y: event.clientY },
-          event.detail === 2 ? DOUBLE_CLICK_SETTLE_MS : 0
-        )
-      }
-    }
-    const onKeyUp = (): void => offer(null)
     const onKeyDown = (event: KeyboardEvent): void => {
       const mode = matchSelectionAgentShortcut(event)
       const captured = mode && !event.repeat ? readCurrent(null) : null
       if (!mode || !captured) {
         return
       }
-      dismiss()
+      ctl.dismiss()
       openMenuForCapturedSelection(
         captured,
         mode,
@@ -290,25 +264,28 @@ export function useRichMarkdownAgentSelection(
     }
 
     editor.on('selectionUpdate', onSelectionUpdate)
-    editor.on('blur', dismiss)
-    rootElement.addEventListener('pointerdown', onPointerDown, true)
-    rootElement.addEventListener('keyup', onKeyUp, true)
+    editor.on('blur', ctl.dismiss)
+    rootElement.addEventListener('pointerdown', ctl.onPointerDown, true)
+    rootElement.addEventListener('keyup', ctl.onKeyUp, true)
     rootElement.addEventListener('keydown', onKeyDown, true)
-    rootElement.addEventListener('scroll', dismiss, true)
-    window.addEventListener('mouseup', onWindowMouseUp)
-    window.addEventListener('blur', dismiss)
-    const removeAncestorScrollListener = installAncestorScrollDismissListener(rootElement, dismiss)
-    const removeResizeListener = addViewportSizeChangeListener(dismiss)
+    rootElement.addEventListener('scroll', ctl.dismiss, true)
+    window.addEventListener('mouseup', ctl.onWindowMouseUp)
+    window.addEventListener('blur', ctl.dismiss)
+    const removeAncestorScrollListener = installAncestorScrollDismissListener(
+      rootElement,
+      ctl.dismiss
+    )
+    const removeResizeListener = addViewportSizeChangeListener(ctl.dismiss)
     return () => {
-      dismiss()
+      ctl.dismiss()
       editor.off('selectionUpdate', onSelectionUpdate)
-      editor.off('blur', dismiss)
-      rootElement.removeEventListener('pointerdown', onPointerDown, true)
-      rootElement.removeEventListener('keyup', onKeyUp, true)
+      editor.off('blur', ctl.dismiss)
+      rootElement.removeEventListener('pointerdown', ctl.onPointerDown, true)
+      rootElement.removeEventListener('keyup', ctl.onKeyUp, true)
       rootElement.removeEventListener('keydown', onKeyDown, true)
-      rootElement.removeEventListener('scroll', dismiss, true)
-      window.removeEventListener('mouseup', onWindowMouseUp)
-      window.removeEventListener('blur', dismiss)
+      rootElement.removeEventListener('scroll', ctl.dismiss, true)
+      window.removeEventListener('mouseup', ctl.onWindowMouseUp)
+      window.removeEventListener('blur', ctl.dismiss)
       removeAncestorScrollListener()
       removeResizeListener()
     }

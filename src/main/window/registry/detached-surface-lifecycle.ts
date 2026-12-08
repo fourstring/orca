@@ -5,7 +5,7 @@ import * as windowTypes from '../../../shared/multi-window/window-descriptor-typ
 import type { NativeSettingsProjection } from '../../core-desktop/native-settings-projection'
 import { setMultiWindowIpcHandlers } from '../../ipc/register-multi-window-ipc'
 import * as activation from '../activation/foreground-activation-policy'
-import { getAppIconPath } from '../desktop-integration/app-icon'
+import { resolveAppIconPathAsync } from '../desktop-integration/resolve-app-icon-path-async'
 import {
   auxiliaryCloseCoordinator,
   configureAuxiliaryCloseCoordinatorRuntime
@@ -50,6 +50,7 @@ function hasLivePrimaryWindow(): boolean {
 function spawnDetachedSurfaceWindow(
   spec: windowTypes.DetachedSurfaceSpec,
   nativeSettings: NativeSettingsProjection | null,
+  iconPath: string,
   revealMode: factory.AuxiliaryWindowRevealMode,
   isAppQuitting: () => boolean
 ): factory.CreatedAuxiliaryWorkbenchWindow {
@@ -58,7 +59,7 @@ function spawnDetachedSurfaceWindow(
     slotKey: spec.slotKey,
     surfaceKind: spec.surfaceKind,
     nativeSettings,
-    icon: getAppIconPath(nativeSettings?.getSettings().appIcon),
+    icon: iconPath,
     preferredBounds: spec.preferredBounds,
     revealMode
   })
@@ -118,13 +119,20 @@ export async function detachSurface(
         updates: { detachedWindows: { ...currentDetached, [spec.slotKey]: spec } }
       })
     }
+    const iconPath = await resolveAppIconPathAsync(nativeSettings?.getSettings().appIcon)
     if (isAppQuitting()) {
       return { ok: false, reason: 'app_quitting' }
     }
     if (!hasLivePrimaryWindow()) {
       return { ok: false, reason: 'primary_window_unavailable' }
     }
-    const created = spawnDetachedSurfaceWindow(spec, nativeSettings, 'focus-safe', isAppQuitting)
+    const created = spawnDetachedSurfaceWindow(
+      spec,
+      nativeSettings,
+      iconPath,
+      'focus-safe',
+      isAppQuitting
+    )
     return { ok: true, windowId: created.windowId }
   })()
 
@@ -138,15 +146,24 @@ export async function detachSurface(
   }
 }
 
-export function restorePersistedDetachedSurfaces(
+export async function restorePersistedDetachedSurfaces(
   primaryWindow: BrowserWindow,
   nativeSettings: NativeSettingsProjection | null,
   isAppQuitting: () => boolean = activeIsAppQuitting
-): factory.CreatedAuxiliaryWorkbenchWindow[] {
+): Promise<factory.CreatedAuxiliaryWorkbenchWindow[]> {
+  if (
+    !ORCA_MULTI_WINDOW_ENABLED ||
+    !nativeSettings ||
+    primaryWindow.isDestroyed() ||
+    isAppQuitting()
+  ) {
+    return []
+  }
+  const iconPath = await resolveAppIconPathAsync(nativeSettings.getSettings().appIcon)
   if (!ORCA_MULTI_WINDOW_ENABLED || primaryWindow.isDestroyed() || isAppQuitting()) {
     return []
   }
-  const persisted = nativeSettings?.getUI().detachedWindows
+  const persisted = nativeSettings.getUI().detachedWindows
   if (!persisted || typeof persisted !== 'object' || Array.isArray(persisted)) {
     return []
   }
@@ -169,7 +186,9 @@ export function restorePersistedDetachedSurfaces(
     ) {
       continue
     }
-    restored.push(spawnDetachedSurfaceWindow(spec, nativeSettings, 'inactive', isAppQuitting))
+    restored.push(
+      spawnDetachedSurfaceWindow(spec, nativeSettings, iconPath, 'inactive', isAppQuitting)
+    )
   }
   return restored
 }
@@ -225,7 +244,9 @@ export function attachPrimaryWindowDetachedSurfaceLifecycle(
     }
     settled = true
     cleanup()
-    restorePersistedDetachedSurfaces(primaryWindow, nativeSettings, isAppQuitting)
+    void restorePersistedDetachedSurfaces(primaryWindow, nativeSettings, isAppQuitting).catch(
+      (err) => console.error('[multi-window] Failed to restore detached surfaces:', err)
+    )
   }
 
   primaryWindow.once('closed', cleanup)

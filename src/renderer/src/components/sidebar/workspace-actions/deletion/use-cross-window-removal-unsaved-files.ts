@@ -10,7 +10,6 @@ import type { AppState } from '@/store/types'
 import { callWindowRpc, subscribeWindowEvent } from '@/window-bus/window-bus-client'
 import { parseExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
 import { buildComparableEditorFileKey } from '../../../../../../shared/multi-window/comparable-editor-file-key'
-import { ORCA_MULTI_WINDOW_DISABLED_AT_BUILD } from '../../../../../../shared/multi-window/multi-window-switch'
 import {
   isOrcaWindowId,
   isWindowSlotKey,
@@ -85,11 +84,7 @@ function updateCachedLeases(next: readonly CrossWindowDirtyLeaseSummary[]): void
 }
 
 function isCrossWindowDirtyLeaseQueryEnabled(): boolean {
-  return (
-    !ORCA_MULTI_WINDOW_DISABLED_AT_BUILD &&
-    typeof window !== 'undefined' &&
-    window.api?.windows?.canDetachWindows === true
-  )
+  return typeof window !== 'undefined' && window.api?.windows?.canDetachWindows === true
 }
 
 function readCurrentWindowId(): OrcaWindowId {
@@ -193,6 +188,7 @@ export function mergeCrossWindowRemovalUnsavedFiles(
 }
 
 const noopSubscribe = (): (() => void) => () => {}
+const readStoreSnapshot = () => useAppStore.getState()
 
 export function useCrossWindowRemovalUnsavedFiles(
   targets: readonly WorktreePurgeTarget[],
@@ -221,6 +217,6 @@ export function useCrossWindowRemovalUnsavedFiles(
     if (!activeQuery || leases.length === 0) {
       return localFiles
     }
-    return mergeCrossWindowRemovalUnsavedFiles(useAppStore.getState(), localFiles, leases, targets)
+    return mergeCrossWindowRemovalUnsavedFiles(readStoreSnapshot(), localFiles, leases, targets)
   }, [activeQuery, leases, localFiles, targets])
 }

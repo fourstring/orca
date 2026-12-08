@@ -36,6 +36,8 @@ export {
 } from './install-markdown-selection-agent-actions'
 
 let nextMonacoOwnerSequence = 1
+// Monaco reveals the end of a keyboard selection on the next frame; re-anchor instead of dismissing.
+const SELECTION_REVEAL_SCROLL_GRACE_MS = 150
 
 export function installMonacoEditorSelectionAgentActions(options: {
   editor: monacoEditor.IStandaloneCodeEditor
@@ -47,6 +49,7 @@ export function installMonacoEditorSelectionAgentActions(options: {
   let timer: number | null = null
   let selectionChanged = false
   let pointerDownInEditor = false
+  let lastSelectionChangeAt = 0
 
   const clearTimer = (): void => {
     if (timer !== null) {
@@ -141,12 +144,25 @@ export function installMonacoEditorSelectionAgentActions(options: {
     }
     if (event.selection.isEmpty()) {
       selectionChanged = false
+      lastSelectionChangeAt = 0
       dismissOffer()
       return
     }
     selectionChanged = true
+    lastSelectionChangeAt = performance.now()
   })
-  const scrollSub = editorInstance.onDidScrollChange(dismissOffer)
+  const scrollSub = editorInstance.onDidScrollChange(() => {
+    if (
+      !pointerDownInEditor &&
+      lastSelectionChangeAt > 0 &&
+      performance.now() - lastSelectionChangeAt <= SELECTION_REVEAL_SCROLL_GRACE_MS
+    ) {
+      selectionChanged = true
+      offerIfSettled(0)
+      return
+    }
+    dismissOffer()
+  })
   const blurSub = editorInstance.onDidBlurEditorText(dismissOffer)
 
   const onKeyDown = (event: KeyboardEvent): void => {
