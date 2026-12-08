@@ -383,6 +383,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository for changelog generation
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
       - name: Download Windows x64 release artifacts
         uses: actions/download-artifact@v8
         with:
@@ -439,16 +446,13 @@ jobs:
         run: |
           set -euo pipefail
           notes_file="$(mktemp)"
-          printf '%s\n' \
-            "Custom Orca release **${TAG}** (x86_64) built from commit \`${TARGET_SHA:0:8}\`." \
-            "" \
-            "### Assets" \
-            "- **Windows Installer (x64)**: \`orca-windows-setup.exe\` (auto-updates from \`${REPO}\`)" \
-            "- **Windows Portable (x64)**: \`orca-windows-x64-portable.zip\`" \
-            "- **Linux AppImage (x64)**: \`orca-linux.AppImage\` (auto-updates from \`${REPO}\`)" \
-            "- **Linux Server (x64 / arm64)**: \`orca-server-linux-x64.tar.gz\`, \`orca-server-linux-arm64.tar.gz\`" \
-            "- **Checksums**: \`SHA256SUMS.txt\`, \`orca-server-sha256sums.txt\`" \
-            > "$notes_file"
+          node config/scripts/release/publication/build-custom-release-notes.mjs \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --repo "$REPO" \
+            --target-sha "$TARGET_SHA" \
+            --output "$notes_file"
+          cat "$notes_file"
 
           prerelease_args=()
           if [ "$PRERELEASE" = "true" ]; then

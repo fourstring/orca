@@ -72,6 +72,7 @@ export function UpdateAvailableRichContent({
   const t = useTranslate()
   const showMedia =
     release.mediaUrl && !mediaFailed && !(prefersReducedMotion && isAnimatedGif(release.mediaUrl))
+  const isMultilineDescription = release.description.includes('\n')
   return (
     <div className="flex flex-col gap-3 p-4">
       <NoticeCloseButton
@@ -99,33 +100,60 @@ export function UpdateAvailableRichContent({
           />
         </div>
       )}
-      <p className="text-sm text-muted-foreground">
-        {release.description}
-        {releasesBehind !== null && releasesBehind > 1 && (
-          <>
-            {' '}
-            <button
-              type="button"
-              className="text-xs text-muted-foreground/70 underline hover:text-foreground inline"
-              onClick={(event) => openAppHttpLink(release.releaseNotesUrl, { event })}
-            >
-              {t(
-                'auto.components.UpdateCard.moreSinceLastUpdate',
-                '+{{count}} more since your last update',
-                { count: releasesBehind - 1 }
-              )}
-            </button>
-          </>
-        )}
-      </p>
-      {incomparableVersion ? <IncomparableVersionCallout warning={incomparableVersion} /> : null}
-      <button
-        type="button"
-        className="text-xs text-muted-foreground underline hover:text-foreground self-start"
-        onClick={(event) => openAppHttpLink(release.releaseNotesUrl, { event })}
+      <div
+        className={
+          isMultilineDescription ? 'max-h-56 overflow-y-auto scrollbar-sleek pr-1' : undefined
+        }
       >
-        {t('auto.components.UpdateCard.aad383aecc', 'Release notes')}
-      </button>
+        <p
+          className={
+            isMultilineDescription
+              ? 'text-xs leading-relaxed text-muted-foreground whitespace-pre-line'
+              : 'text-sm text-muted-foreground'
+          }
+        >
+          {release.description}
+          {!isMultilineDescription && releasesBehind !== null && releasesBehind > 1 && (
+            <>
+              {' '}
+              <button
+                type="button"
+                className="text-xs text-muted-foreground/70 underline hover:text-foreground inline cursor-pointer"
+                onClick={(event) => openAppHttpLink(release.releaseNotesUrl, { event })}
+              >
+                {t(
+                  'auto.components.UpdateCard.moreSinceLastUpdate',
+                  '+{{count}} more since your last update',
+                  { count: releasesBehind - 1 }
+                )}
+              </button>
+            </>
+          )}
+        </p>
+      </div>
+      {incomparableVersion ? <IncomparableVersionCallout warning={incomparableVersion} /> : null}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <button
+          type="button"
+          className="text-xs text-muted-foreground underline hover:text-foreground self-start cursor-pointer"
+          onClick={(event) => openAppHttpLink(release.releaseNotesUrl, { event })}
+        >
+          {t('auto.components.UpdateCard.aad383aecc', 'Release notes')}
+        </button>
+        {isMultilineDescription && releasesBehind !== null && releasesBehind > 1 && (
+          <button
+            type="button"
+            className="text-xs text-muted-foreground/70 underline hover:text-foreground cursor-pointer"
+            onClick={(event) => openAppHttpLink(release.releaseNotesUrl, { event })}
+          >
+            {t(
+              'auto.components.UpdateCard.moreSinceLastUpdate',
+              '+{{count}} more since your last update',
+              { count: releasesBehind - 1 }
+            )}
+          </button>
+        )}
+      </div>
       {externallyManaged ? (
         <ExternallyManagedNote />
       ) : (

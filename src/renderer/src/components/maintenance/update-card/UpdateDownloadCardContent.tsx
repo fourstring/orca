@@ -43,6 +43,7 @@ export function UpdateDownloadingContent({
     : getReleaseNotesUrlForVersion(version, releaseMirrorUrl)
   const showMedia =
     release?.mediaUrl && !mediaFailed && !(prefersReducedMotion && isAnimatedGif(release.mediaUrl))
+  const isMultilineDescription = Boolean(release?.description.includes('\n'))
   return (
     <div className="flex flex-col gap-3 p-4">
       <div className="flex items-start justify-between gap-2">
@@ -83,13 +84,25 @@ export function UpdateDownloadingContent({
           />
         </div>
       )}
-      <p className="text-sm text-muted-foreground">
-        {release
-          ? release.description
-          : t('auto.components.UpdateCard.93794ea932', 'Orca v{{value0}} is downloading.', {
-              value0: version
-            })}
-      </p>
+      <div
+        className={
+          isMultilineDescription ? 'max-h-56 overflow-y-auto scrollbar-sleek pr-1' : undefined
+        }
+      >
+        <p
+          className={
+            isMultilineDescription
+              ? 'text-xs leading-relaxed text-muted-foreground whitespace-pre-line'
+              : 'text-sm text-muted-foreground'
+          }
+        >
+          {release
+            ? release.description
+            : t('auto.components.UpdateCard.93794ea932', 'Orca v{{value0}} is downloading.', {
+                value0: version
+              })}
+        </p>
+      </div>
       {showReleaseNotes && releaseNotesUrl && (
         <button
           type="button"
