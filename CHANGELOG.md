@@ -2,6 +2,14 @@
 
 All notable changes to this custom build of Orca (`fourstring/orca`) are documented in this file.
 
+## [1.4.214-custom.0.4.1] - 2026-12-08
+
+### Bug Fixes
+
+- **multi-window**: Scale freshly detached right-sidebar windows to a compact width based on the primary window's display work area and fit the sidebar edge-to-edge without black margins on initial detach.
+- **multi-window**: Keep the detached right sidebar anchored on the right edge when no files are open—both after manually widening the window and after closing opened editor tabs—by restoring `data-right-sidebar-open`, removing solo non-sidebar clamping, and right-aligning the solo sidebar slot.
+- **multi-window**: Preserve the bound workspace in auxiliary windows when closing the last open editor file (`closeFile`, `closeUnifiedTab`, `closeAllFiles`, and empty-workspace reaction) so File Explorer and the titlebar no longer drop to "Select a workspace to browse files".
+
 ## [1.4.214-custom.0.4.0] - 2026-12-08
 
 ### Features
