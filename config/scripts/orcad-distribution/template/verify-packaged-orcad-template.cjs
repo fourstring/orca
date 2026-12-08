@@ -181,8 +181,28 @@ function verifyTarget(resourcesDir, templateDir, target, value, schemaVersion, s
   requireExactNames(listFiles(targetDir), inventory, `${target} file inventory`)
 }
 
+function defaultExpectedTargets(env = process.env) {
+  const raw = env.ORCA_ORCAD_TEMPLATE_TARGETS?.trim()
+  if (!raw) {
+    return ORCAD_TEMPLATE_TARGETS
+  }
+  const targets = [
+    ...new Set(
+      raw
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean)
+    )
+  ]
+  const unknown = targets.filter((t) => !ORCAD_TEMPLATE_TARGETS.includes(t))
+  if (targets.length === 0 || unknown.length > 0) {
+    throw new Error(`[verify-packaged-orcad-template] invalid ORCA_ORCAD_TEMPLATE_TARGETS: ${raw}`)
+  }
+  return targets
+}
+
 /** `targets` narrows the inventory for a CI-only partial template; packaging checks them all. */
-function verifyPackagedOrcadTemplate(resourcesDir, targets = ORCAD_TEMPLATE_TARGETS) {
+function verifyPackagedOrcadTemplate(resourcesDir, targets = defaultExpectedTargets()) {
   const templateDir = join(resourcesDir, 'orcad-template')
   const manifest = requireRecord(readManifest(templateDir), 'manifest')
   if (![TEMPLATE_SCHEMA_VERSION, 4, 5, 6].includes(manifest.schemaVersion)) {
