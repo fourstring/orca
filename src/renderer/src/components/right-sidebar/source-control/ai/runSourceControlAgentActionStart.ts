@@ -1,20 +1,14 @@
 import { repoMatchesHostIdentity } from '@/store/repos/repo-host-identity'
 import { getRepoExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
 import { useAppStore } from '@/store'
-import {
-  canLaunchSourceControlSectionAgentInPlace,
-  showSourceControlAgentStartedIn
-} from './section-agent-placement'
+import { showSourceControlAgentStartedIn } from './section-agent-placement'
+import { launchSourceControlWorktreeAgent } from './launch-source-control-worktree-agent'
 import type { DirectWorkItemLaunchResult } from '@/lib/workspace/creation/work-item/direct-work-item-setup'
 import {
   sourceControlActionRecipeEntry,
   type SelectedSourceControlActionRecipe
 } from '../../../../../../shared/source-control/ai/recipes/source-control-action-selection'
 import type { AgentLaunchPreferences } from '@/runtime/agent-launch-settings/host-agent-launch-preferences-resource'
-import { focusTerminalTabSurface } from '@/components/terminal-pane/input/focus/focus-terminal-tab-surface'
-import { launchAgentInNewTabWithOutcome } from '@/lib/agent-session/launch/new-tab/launch-agent-in-new-tab'
-
-import { createNonSecureContextUuid } from '../../../../../../shared/identifiers/non-secure-context-uuid'
 import type { RuntimeGitContext } from '@/runtime/source-control/git/runtime-git-client-context'
 import type { Repo } from '../../../../../../shared/repository/repo-types'
 import type { TuiAgent } from '../../../../../../shared/agent-launch/catalog/tui-agent'
@@ -156,12 +150,6 @@ export async function runSourceControlAgentActionStart({
     launchRecipe = sourceControlActionRecipeEntry(recipeToSave)
   }
   const store = useAppStore.getState()
-  const inPlace =
-    placementWorkspaceId &&
-    worktreeId &&
-    canLaunchSourceControlSectionAgentInPlace(store, worktreeId, placementWorkspaceId)
-      ? placementWorkspaceId
-      : undefined
   const projection = projectSelectedSourceControlActionLaunch(
     launchRecipe,
     selectedAgent,
@@ -211,6 +199,7 @@ export async function runSourceControlAgentActionStart({
     launchAcceptedNotified = true
     onLaunchAccepted?.()
   }
+  let backgroundWorkspaceId: string | undefined
   if (onStart) {
     const result = await onStart({
       signal,
@@ -234,20 +223,13 @@ export async function runSourceControlAgentActionStart({
       notifyLaunchAccepted()
     }
   } else if (worktreeId) {
-    const result = launchAgentInNewTabWithOutcome({
-      requestId: createNonSecureContextUuid(),
-      ...(placementWorkspaceId && !inPlace ? { activate: false } : {}),
+    const worktreeLaunch = await launchSourceControlWorktreeAgent({
+      store,
       agent: selectedAgent,
-      worktreeId: inPlace ?? worktreeId,
-      ...(inPlace && inPlace !== worktreeId ? { trustWorktreeId: worktreeId } : {}),
-      groupId:
-        placementWorkspaceId && !inPlace
-          ? (store.activeGroupIdByWorktree[worktreeId] ?? worktreeId)
-          : ((inPlace ? store.activeGroupIdByWorktree[inPlace] : undefined) ??
-            groupId ??
-            placementWorkspaceId ??
-            worktreeId),
-      ...((!placementWorkspaceId || inPlace) && initialCwd ? { initialCwd } : {}),
+      worktreeId,
+      groupId,
+      placementWorkspaceId,
+      initialCwd,
       prompt: trimmedCommandInput,
       agentArgs: launchAgentArgs,
       ...launchOptions,
@@ -256,29 +238,12 @@ export async function runSourceControlAgentActionStart({
       selectedExecutionHostId,
       promptDelivery,
       launchPlatform,
-      launchSource
+      launchSource,
+      notifyLaunchAccepted
     })
-    if (!result || 'refused' in result) {
-      return false
-    }
-    launched = true
-    if (result.surface.kind === 'local-terminal' && (!placementWorkspaceId || inPlace)) {
-      focusTerminalTabSurface(result.surface.tabId)
-    }
-    // Park launch state before slow submit-after-ready completes; host writes still wait for delivery.
-    if (launched) {
-      notifyLaunchAccepted()
-    }
-    if (result?.promptDeliveryResult) {
-      try {
-        const deliveryResult = await result.promptDeliveryResult
-        launched = deliveryResult.delivered
-        launchFailureNotified = deliveryResult.failureNotified
-      } catch (error) {
-        console.error('promptDeliveryResult rejected', error)
-        launched = false
-      }
-    }
+    launched = worktreeLaunch.launched
+    launchFailureNotified = worktreeLaunch.launchFailureNotified
+    backgroundWorkspaceId = worktreeLaunch.backgroundWorkspaceId
   }
   if (!launched) {
     if (launchAcceptedNotified) {
@@ -295,8 +260,6 @@ export async function runSourceControlAgentActionStart({
     return false
   }
 
-  const backgroundWorkspaceId =
-    placementWorkspaceId && !inPlace && worktreeId ? worktreeId : undefined
   if (backgroundWorkspaceId) {
     showSourceControlAgentStartedIn(backgroundWorkspaceId, selectedExecutionHostId)
   }

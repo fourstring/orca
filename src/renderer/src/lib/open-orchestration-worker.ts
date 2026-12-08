@@ -21,6 +21,8 @@ import {
   type OrchestrationWorkerTranscriptResult
 } from '../../../shared/orchestration/workers/orchestration-worker-transcript'
 import { revealTerminalPane } from './workspace/activation/reveal-terminal-pane'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import { delegateRevealOrchestrationWorkerInPrimary } from '@/window-bus/right-sidebar-delegation-client'
 import {
   activateAndRevealWorkspaceWithOutcome,
   activateAndRevealWorktree
@@ -35,6 +37,15 @@ export function revealWorkerPane(
   paneKey: string | null,
   hostId?: `runtime:${string}`
 ): void {
+  if (isAuxiliaryWorkbenchWindow()) {
+    void delegateRevealOrchestrationWorkerInPrimary({
+      kind: 'pane',
+      workspaceId,
+      paneKey,
+      hostId
+    }).catch(() => undefined)
+    return
+  }
   const pane = paneKey ? parsePaneKey(paneKey) : null
   if (pane) {
     revealTerminalPane({
@@ -81,6 +92,14 @@ function revealWorkspaceOfGoneTerminal(worker: OpenableWorker, target: RuntimeCl
  *  a terminal that is gone for good (its workspace removed, say) shows the conversation's log instead,
  *  and with no log to show, the worker's workspace. */
 export function openOrchestrationWorker(worker: OpenableWorker, target: RuntimeClientTarget): void {
+  if (isAuxiliaryWorkbenchWindow()) {
+    void delegateRevealOrchestrationWorkerInPrimary({
+      kind: 'worker',
+      worker,
+      target
+    }).catch(() => undefined)
+    return
+  }
   if (worker.chatSessionId && worker.worktreeId) {
     void activateAiVaultStructuredSession(
       { structuredSession: { workspaceId: worker.worktreeId, sessionId: worker.chatSessionId } },

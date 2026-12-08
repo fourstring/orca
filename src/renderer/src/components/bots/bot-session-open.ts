@@ -11,11 +11,22 @@ import {
   type ChatOpenIntent
 } from '@/lib/agent-session/open/chat-open-intent'
 import { runtimeTargetEnvironmentId } from '@/runtime/rpc/targets/runtime-client-target'
-import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
+import {
+  LOCAL_EXECUTION_HOST_ID,
+  parseExecutionHostId
+} from '../../../../shared/execution-host/execution-host'
 import { selectFocusedChatTab } from '@/lib/focused-chat-workers'
+import { openBotHomeTab } from '@/lib/bot-catalog'
+import { revealWorkerPane } from '@/lib/open-orchestration-worker'
 import { useAppStore } from '@/store'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import { delegateRevealBotChatInPrimary } from '@/window-bus/right-sidebar-delegation-client'
 import { requestNativeChatComposerFocus } from '@/components/native-chat/composer/focus/native-chat-composer-focus-intent'
+import { openAgentSessionHistoryModal } from '@/components/right-sidebar/ai-vault/panel/agent-session-history-modal'
+import { openBotAutomation } from './bot-automation-open'
+import { structuredAgentSessionTabId } from '../../../../shared/agent-session/view/structured-agent-session-projection'
 import type { Bot } from '../../../../shared/bot-types'
+import type { BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import { isBotGroupMemberSession } from '../../../../shared/bots/bot-group'
 import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 
@@ -85,6 +96,11 @@ export async function openBotChatTab(
   sessionId: string,
   intent: ChatOpenIntent = clickBotOpen()
 ): Promise<boolean> {
+  if (isAuxiliaryWorkbenchWindow()) {
+    intent.stop()
+    const res = await delegateRevealBotChatInPrimary({ kind: 'tab', bot, sessionId })
+    return res.opened === true
+  }
   const retry = (): Promise<boolean> => openBotChatTab(bot, sessionId)
   if (isBotGroupMemberSession(sessionId)) {
     const moved = intent.moved()
@@ -161,6 +177,14 @@ function shownChatTab(bot: BotHome, sessionId: string): { id: string } | null {
 /** Opens one of the bot's chats as a focused tab; a thread's or a run's gets its tab here. The chat
  *  already on screen goes to its newest output, its composer focused with the usual glow. */
 export function openBotSession(bot: BotHome & BotRef, sessionId: string): void {
+  if (isAuxiliaryWorkbenchWindow()) {
+    void delegateRevealBotChatInPrimary({
+      kind: 'session',
+      bot,
+      sessionId
+    }).catch(() => undefined)
+    return
+  }
   const shown = shownChatTab(bot, sessionId)
   if (shown) {
     cancelPendingBotThreadOpen()
@@ -169,7 +193,42 @@ export function openBotSession(bot: BotHome & BotRef, sessionId: string): void {
     requestNativeChatComposerFocus(shown.id, { revealDraft: true })
     return
   }
-  void openBotChatTab(bot, sessionId).then((opened) =>
-    opened ? markSeen(bot, [sessionId]) : undefined
-  )
+  void openBotChatTab(bot, sessionId)
+    .then((opened) => (opened ? markSeen(bot, [sessionId]) : undefined))
+    .catch(() => undefined)
+}
+
+/** Opens a chat row from the Chats panel inside the bot's Home workspace. */
+export function openWorkspaceChatRow(bot: Bot, chat: BotChatTreeChat): void {
+  if (isAuxiliaryWorkbenchWindow()) {
+    void delegateRevealBotChatInPrimary({
+      kind: 'chat-row',
+      bot,
+      chat
+    }).catch(() => undefined)
+    return
+  }
+  const { run } = chat
+  if (run) {
+    // A terminal run has no chat: its terminal is what opens, else its run record.
+    const host = parseExecutionHostId(bot.hostId)
+    if (run.worktreeId && run.paneKey) {
+      revealWorkerPane(run.worktreeId, run.paneKey, host?.kind === 'runtime' ? host.id : undefined)
+    } else {
+      openBotAutomation(bot.hostId, run.automationId, run.runId)
+    }
+    return
+  }
+  if (chat.closed) {
+    openAgentSessionHistoryModal({
+      workspace: { worktreeId: folderWorkspaceKey(bot.folderWorkspaceId) },
+      chatTabId: structuredAgentSessionTabId(chat.chatId),
+      initialQuery: '',
+      alongside: true
+    })
+  } else if (chat.origin === 'home') {
+    void openBotHomeTab(bot)
+  } else {
+    openBotSession(bot, chat.chatId)
+  }
 }

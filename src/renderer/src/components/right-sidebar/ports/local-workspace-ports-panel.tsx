@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { RefreshCw, Server } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAppStore } from '@/store/index'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import { delegateOpenWorkspacePortInPrimaryBrowser } from '@/window-bus/right-sidebar-delegation-client'
 import { useActiveWorktree } from '@/store/workspaces/selection/use-selected-worktree'
 import { cn } from '@/lib/class-names'
 import type { RuntimeClientTarget } from '../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
@@ -214,19 +216,29 @@ export function LocalWorkspacePortsPanel({
 
   const handleOpenPortInBrowser = useCallback(
     async (port: WorkspacePort, event?: React.MouseEvent<HTMLButtonElement>) => {
-      const result = await openWorkspacePortInBrowser({
-        port,
-        activeWorktreeId: activeWorktree?.id,
-        runtimeTarget,
-        createBrowserTab,
-        setRemoteBrowserPageHandle,
-        openInOrcaBrowser: resolvePortOpenInOrcaBrowser({
-          settings,
-          event,
-          isMac: navigator.userAgent.includes('Mac')
-        }),
-        localhostLabelRoute: resolveLocalhostLabelRouteForPort(useAppStore.getState(), port)
+      const openInOrcaBrowser = resolvePortOpenInOrcaBrowser({
+        settings,
+        event,
+        isMac: navigator.userAgent.includes('Mac')
       })
+      const localhostLabelRoute = resolveLocalhostLabelRouteForPort(useAppStore.getState(), port)
+      const result =
+        openInOrcaBrowser && isAuxiliaryWorkbenchWindow()
+          ? await delegateOpenWorkspacePortInPrimaryBrowser({
+              port,
+              activeWorktreeId: activeWorktree?.id,
+              runtimeTarget,
+              localhostLabelRoute
+            })
+          : await openWorkspacePortInBrowser({
+              port,
+              activeWorktreeId: activeWorktree?.id,
+              runtimeTarget,
+              createBrowserTab,
+              setRemoteBrowserPageHandle,
+              openInOrcaBrowser,
+              localhostLabelRoute
+            })
       if (!result.ok) {
         toast.error(
           translate(

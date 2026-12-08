@@ -5,6 +5,8 @@ import { launchAgentInNewTabWithOutcome } from '@/lib/agent-session/launch/new-t
 
 import { createNonSecureContextUuid } from '../../../../../../shared/identifiers/non-secure-context-uuid'
 import { useAppStore } from '@/store/index'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import { delegateLaunchAgentSessionContinuationInPrimary } from '@/window-bus/right-sidebar-delegation-client'
 import {
   acquireAgentLaunchChoices,
   AgentLaunchChoiceCancelled
@@ -110,6 +112,24 @@ export async function launchAgentSessionContinuation({
   chatSessionOptions,
   agentArgs
 }: LaunchAgentSessionContinuationArgs): Promise<boolean> {
+  if (isAuxiliaryWorkbenchWindow()) {
+    if (signal?.aborted) {
+      return false
+    }
+    const delegated = await delegateLaunchAgentSessionContinuationInPrimary({
+      agent,
+      prompt,
+      worktreeId,
+      ...(groupId !== undefined ? { groupId } : {}),
+      ...(initialCwd !== undefined ? { initialCwd } : {}),
+      ...(launchChoice ? { launchChoice } : {}),
+      launchSource,
+      ...(sessionOptions ? { sessionOptions } : {}),
+      ...(chatSessionOptions !== undefined ? { chatSessionOptions } : {}),
+      ...(agentArgs !== undefined ? { agentArgs } : {})
+    })
+    return delegated.started
+  }
   const label = getAgentLabel(agent)
   // Blind PTY writes do not prove prompt delivery; claiming success can hide a lost handoff (#22479).
   let deliveryUnconfirmed = false

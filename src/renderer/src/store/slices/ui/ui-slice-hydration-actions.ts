@@ -1,6 +1,10 @@
 import { normalizeStatusBarUsageFormat } from '../../../../../shared/status-bar/status-bar-usage-format'
 import type { UISlice, UISliceGet, UISliceSet } from './ui-slice-contract'
 import type { AppState } from '../../types'
+import {
+  buildHydratedRightSidebarDockPatch,
+  resolveHydratedRightSidebarDockState
+} from '../right-sidebar/right-sidebar-dock-mode'
 import { normalizeRightSidebarRoute } from '../right-sidebar/right-sidebar-route'
 import {
   applyManualRepoOrder,
@@ -97,6 +101,7 @@ export function createUiHydrationActions(set: UISliceSet, _get: UISliceGet): Par
         const sortBy = ui.sortBy
         const statusBarItemsWithGrok = hydrateStatusBarItems(ui)
         const web = isWebClientLocation()
+        const dockHydration = resolveHydratedRightSidebarDockState(ui, s)
         const hydrated = {
           // Why: persisted widths may be stale/corrupt/hand-edited; clamp during hydration so invalid values can't break layout.
           sidebarWidth: sanitizePersistedSidebarWidth(
@@ -120,7 +125,7 @@ export function createUiHydrationActions(set: UISliceSet, _get: UISliceGet): Par
             s.combinedDiffFileTreeWidth
           ),
           sidebarOpen: typeof ui.sidebarOpen === 'boolean' ? ui.sidebarOpen : true,
-          rightSidebarOpen: typeof ui.rightSidebarOpen === 'boolean' ? ui.rightSidebarOpen : true,
+          ...buildHydratedRightSidebarDockPatch(dockHydration, ui, s, source),
           ...normalizeRightSidebarRoute(ui.rightSidebarTab),
           ...sanitizeActivityBarArrangement(ui, s),
           groupBy: (ui.groupBy as UISlice['groupBy'] | 'parent') === 'parent' ? 'repo' : ui.groupBy,
@@ -259,6 +264,9 @@ export function createUiHydrationActions(set: UISliceSet, _get: UISliceGet): Par
           if (s.persistedUIWriteInFlightCounts[field]) {
             Object.assign(hydrated, { [field]: s[field] })
           }
+        }
+        if (dockHydration.forceClosed) {
+          hydrated.rightSidebarOpen = false
         }
         if (!web && previousBaseline) {
           // Per key, not whole: a kept local record would resend what the host evicted and drop other devices' marks.

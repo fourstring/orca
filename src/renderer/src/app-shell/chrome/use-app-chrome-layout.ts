@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { isPrimaryRightSidebarDetached } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
 import { getExplorerTreeView } from '@/store/slices/right-sidebar/right-sidebar-route'
 import { useShallow } from 'zustand/react/shallow'
 import { SYNC_FIT_PANES_EVENT } from '@/constants/terminal'
@@ -30,6 +31,7 @@ export function useAppChromeLayout() {
   const listHiddenByRailPage = useAppStore(selectRailPageHidesWorkspaceList)
   const sidebarOpen = savedSidebarOpen && !listHiddenByRailPage
   const rightSidebarOpen = useAppStore((s) => s.rightSidebarOpen)
+  const rightSidebarDetached = useAppStore(isPrimaryRightSidebarDetached)
   const rightSidebarTab = useAppStore((s) => s.rightSidebarTab)
   const rightSidebarExplorerView = useAppStore(getExplorerTreeView)
   const isFullScreen = useAppStore((s) => s.isFullScreen)
@@ -133,6 +135,7 @@ export function useAppChromeLayout() {
     isFullScreen,
     leftSidebarStyle,
     leftTitlebarChromeLayout,
+    rightSidebarDetached,
     rightSidebarExplorerView,
     rightSidebarOpen,
     rightSidebarTab,

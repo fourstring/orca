@@ -14,6 +14,8 @@ import type {
 import { translate } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { openWorkspaceBrowserTab } from '@/lib/browser/workspace/workspace-browser-tab-open'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import { delegateOpenWorkspaceUrlInPrimaryBrowser } from '@/window-bus/right-sidebar-delegation-client'
 import { SshForwardedPortRow } from './ssh-forwarded-port-row'
 import { SshUnrestoredPortRow } from './ssh-unrestored-port-row'
 import { SshDetectedPortRow } from './ssh-detected-port-row'
@@ -109,6 +111,16 @@ export function SshPortsPanel({
             'auto.components.right.sidebar.PortsPanel.409afcc145',
             'No workspace selected for the browser.'
           )
+        )
+        return
+      }
+      if (isAuxiliaryWorkbenchWindow()) {
+        void delegateOpenWorkspaceUrlInPrimaryBrowser({ workspaceId: activeWorktreeId, url }).then(
+          (res) => {
+            if (!res.ok) {
+              toast.error(res.message)
+            }
+          }
         )
         return
       }

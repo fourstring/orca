@@ -19,13 +19,7 @@ import { isFloatingWorkspaceId } from '../../../../../shared/workspace/identity/
 import { reselectWorkspaceKeepingHost } from '../../workspace/ownership/active-workspace-host'
 import { captureBrowserLinkReveal } from './browser-link-reveal'
 import type { BrowserLinkSelectionSubscriber } from './browser-link-reveal'
-import {
-  isHttpLinkBackgroundOpen,
-  openLocalHttpLinkTab,
-  prepareRemoteHttpLinkTab,
-  resolveHttpLinkBrowserPlacement,
-  showWorkspaceTabs
-} from './http-link-browser-placement'
+import { isHttpLinkBackgroundOpen, openLocalHttpLinkTab } from './http-link-browser-placement'
 import type { HttpLinkBrowserTabState } from './http-link-browser-placement'
 import { resolveModifierRouting } from './http-link-modifier-routing'
 import type { WorkspacePortScanResult } from '../../../../../shared/workspace/ports/workspace-ports'
@@ -33,18 +27,12 @@ import type { AppState } from '@/store/types'
 import type { GlobalSettings } from '../../../../../shared/settings/global-settings-types'
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 import type { OpenHttpLinkOptions, WorkspaceHttpLinkBrowserOpener } from './http-link-destinations'
-
-function settleHttpLinkBrowserOpen(
-  opening: Promise<string | null | void>,
-  reveal: { dispose: () => void },
-  background: boolean,
-  onComplete?: OpenHttpLinkOptions['onBrowserOpenComplete']
-): void {
-  void opening
-    .then((pageId) => onComplete?.({ pageId: pageId ?? null, background }))
-    .catch(showBrowserOpenFailure)
-    .finally(reveal.dispose)
-}
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import {
+  delegateHttpLinkBrowserOpenToPrimary,
+  openRemoteHttpLinkInOrcaBrowser,
+  settleHttpLinkBrowserOpen
+} from './http-link-browser-completion'
 
 export type HttpLinkSourceOwner =
   | { kind: 'local' }
@@ -212,43 +200,17 @@ function executeHttpLink(
       effectiveSourceOwner?.kind === 'ssh' ||
       (!effectiveSourceOwner && remoteRuntimeActive))
   ) {
-    if (workspaceHttpLinkBrowserOpener && state) {
-      const foreground = opts.linkContext?.foreground === true
-      const fields = foreground
-        ? resolveHttpLinkBrowserPlacement(state, worktreeId)
-        : prepareRemoteHttpLinkTab(state, worktreeId)
-      if (foreground) {
-        showWorkspaceTabs(state, worktreeId)
-      }
-      const reveal = captureBrowserLinkReveal(
-        () => storeAccessor?.() ?? state,
-        storeSubscriber,
-        opts.linkContext?.canReveal
-      )
-      const opening = workspaceHttpLinkBrowserOpener({
-        workspaceId: worktreeId,
-        url,
-        intent: { kind: 'url' },
-        ...fields,
-        linkContext: { linkIntent: null, ...opts.linkContext, canReveal: reveal.canReveal },
-        ...(opts.allowClientBrowserFallback ? { allowClientBrowserFallback: true } : {}),
-        // Why: only links that already open in Orca may use a "This device" SSH host's desktop tab.
-        ...(openLinksInApp ? { allowSshDeviceBrowser: true } : {}),
-        ...(effectiveSourceOwner?.kind === 'runtime'
-          ? { expectedRuntimeEnvironmentId: effectiveSourceOwner.runtimeEnvironmentId }
-          : effectiveSourceOwner?.kind === 'ssh'
-            ? { expectedSshConnectionId: effectiveSourceOwner.connectionId }
-            : {})
-      })
-      settleHttpLinkBrowserOpen(
-        opening,
-        reveal,
-        !foreground && isHttpLinkBackgroundOpen(state),
-        opts.onBrowserOpenComplete
-      )
-      return 'orca-browser'
-    }
-    return 'none'
+    return openRemoteHttpLinkInOrcaBrowser({
+      url,
+      worktreeId,
+      opts,
+      openLinksInApp,
+      effectiveSourceOwner,
+      state,
+      getState: () => storeAccessor?.(),
+      storeSubscriber,
+      opener: workspaceHttpLinkBrowserOpener
+    })
   }
 
   if (wantsOrca && sourceIsLocal && worktreeId && state) {
@@ -257,6 +219,15 @@ function executeHttpLink(
     const openLocal = (chosenUrl: string): void => {
       if (opts.linkContext?.isCurrentRequest?.() === false) {
         reveal.dispose()
+        return
+      }
+      if (isAuxiliaryWorkbenchWindow()) {
+        delegateHttpLinkBrowserOpenToPrimary(
+          worktreeId,
+          chosenUrl,
+          reveal,
+          opts.onBrowserOpenComplete
+        )
         return
       }
       if (workspaceHttpLinkBrowserOpener) {

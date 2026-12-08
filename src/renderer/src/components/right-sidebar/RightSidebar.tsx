@@ -1,18 +1,19 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { DetachRightSidebarButton } from './DetachRightSidebarButton'
 import { SidebarToggleIcon } from '@/components/icons/SidebarToggleIcon'
 import { useAppStore } from '@/store/index'
+import {
+  isAuxiliaryWorkbenchWindow,
+  isPrimaryRightSidebarDetached
+} from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
 import { useShallow } from 'zustand/react/shallow'
 import { cn } from '@/lib/class-names'
 import { useSidebarResize } from '@/hooks/useSidebarResize'
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from '@/components/ui/tooltip'
-import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { DndContext, PointerSensor, useSensor, useSensors, closestCenter } from '@dnd-kit/core'
-import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { getTopActivityBarLayout } from './activity-bar/activity-bar-overflow'
 import { measureTabTitle } from './right-sidebar-tab-title-width'
 import { keepPaneFocusPressProps } from '@/lib/overlay-interaction/focus-keeping-press'
-import { TopActivityOverflowMenu } from './activity-bar/activity-bar-buttons'
-import { SortableActivityButton } from './activity-bar/sortable-activity-button'
 import {
   activityOrderForPage,
   arrangeActivityItems,
@@ -39,12 +40,12 @@ import {
   shouldRenderDesktopWindowChrome
 } from '@/app-shell/chrome/desktop-window-chrome'
 import { getRendererAppPlatform } from '@/app-shell/platform/renderer-app-platform'
-import { ActivityBarPositionMenuHost } from './activity-bar/lazy-activity-bar-position-menu'
-import { useActivityBarContextPlugin } from './activity-bar/use-activity-bar-context-plugin'
+import { RightSidebarSideActivityBar } from './activity-bar/right-sidebar-side-activity-bar'
 import { RightSidebarTopActivityBar } from './activity-bar/right-sidebar-top-activity-bar'
 import { cancelActivityBarFocusHandoff } from './activity-bar/activity-bar-focus-handoff'
 import { activityBarDragAnnouncements } from './activity-bar/activity-bar-drag-announcements'
 import {
+  RIGHT_SIDEBAR_HEADER_NO_DRAG_CLASS_NAME,
   RIGHT_SIDEBAR_TOP_ACTIVITY_STRIP_PADDING,
   RIGHT_SIDEBAR_WINDOWS_TOP_ACTIVITY_STRIP_PADDING
 } from './layout/right-sidebar-titlebar-drag-regions'
@@ -57,8 +58,6 @@ import { selectWorktreeCreationSurfaceShown } from '@/lib/workspace/creation/wor
 
 function RightSidebarInner(): React.JSX.Element {
   const t = useTranslate()
-  const contextPlugin = useActivityBarContextPlugin()
-  const [sideContextMenuOpen, setSideContextMenuOpen] = useState(false)
   useUiLanguageRevision()
   useBotPanelMemory()
   const hasDesktopWindowChrome = shouldRenderDesktopWindowChrome({
@@ -247,37 +246,38 @@ function RightSidebarInner(): React.JSX.Element {
     [visibleItems, topActivityStripWidth, effectiveTab, hasDesktopWindowChrome, hiddenActiveItem]
   )
 
-  const sideActivityBarIcons = visibleItems.map((item) => (
-    <SortableActivityButton
-      key={item.id}
-      item={item}
-      layout="side"
-      active={effectiveTab === item.id}
-      onClick={(fromKeyboard) => selectActivityTab(item.id, fromKeyboard)}
-      statusIndicator={item.id === 'checks' ? checksStatus : null}
-    />
-  ))
-
-  const closeButton = rightSidebarOpen ? (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          className="sidebar-toggle mr-1"
-          onClick={toggleRightSidebar}
-          {...keepPaneFocusPressProps}
-          aria-label={t('auto.components.right.sidebar.index.e8e2e4ce74', 'Toggle right sidebar')}
-        >
-          <SidebarToggleIcon side="right" size={16} />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="bottom" sideOffset={6}>
-        {t('auto.components.right.sidebar.index.9fffaf17c1', 'Toggle right sidebar ({{value0}})', {
-          value0: rightSidebarShortcut
-        })}
-      </TooltipContent>
-    </Tooltip>
-  ) : null
+  const isAuxiliaryWindow = isAuxiliaryWorkbenchWindow()
+  const closeButton =
+    rightSidebarOpen && !isAuxiliaryWindow ? (
+      <div className={cn('flex items-center gap-0.5', RIGHT_SIDEBAR_HEADER_NO_DRAG_CLASS_NAME)}>
+        <DetachRightSidebarButton />
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              className="sidebar-toggle mr-1"
+              onClick={toggleRightSidebar}
+              {...keepPaneFocusPressProps}
+              aria-label={t(
+                'auto.components.right.sidebar.index.e8e2e4ce74',
+                'Toggle right sidebar'
+              )}
+            >
+              <SidebarToggleIcon side="right" size={16} />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" sideOffset={6}>
+            {t(
+              'auto.components.right.sidebar.index.9fffaf17c1',
+              'Toggle right sidebar ({{value0}})',
+              {
+                value0: rightSidebarShortcut
+              }
+            )}
+          </TooltipContent>
+        </Tooltip>
+      </div>
+    ) : null
 
   return (
     <DndContext
@@ -368,50 +368,30 @@ function RightSidebarInner(): React.JSX.Element {
         ) : null}
 
         {activityBarPosition === 'side' && (
-          <ContextMenu onOpenChange={setSideContextMenuOpen}>
-            <ContextMenuTrigger
-              asChild
-              onContextMenu={contextPlugin.onContextMenu}
-              onPointerDown={contextPlugin.onPointerDown}
-            >
-              <div className="flex flex-col items-center w-10 min-w-[40px] bg-sidebar border-l border-border side-activity-bar-windows-inset">
-                <TooltipProvider>
-                  <SortableContext
-                    items={visibleItems.map((item) => item.id)}
-                    strategy={verticalListSortingStrategy}
-                  >
-                    {sideActivityBarIcons}
-                  </SortableContext>
-                  {hiddenActiveItem && (
-                    <TopActivityOverflowMenu
-                      items={[hiddenActiveItem]}
-                      activeTab={effectiveTab}
-                      onSelect={selectActivityTab}
-                      checksStatus={checksStatus}
-                      arrangementItems={orderedItems}
-                      activityBarPosition={activityBarPosition}
-                      onChangeActivityBarPosition={setActivityBarPosition}
-                      isBotPage={isBotPage}
-                    />
-                  )}
-                </TooltipProvider>
-              </div>
-            </ContextMenuTrigger>
-            <ActivityBarPositionMenuHost
-              open={sideContextMenuOpen}
-              currentPosition={activityBarPosition}
-              onChangePosition={setActivityBarPosition}
-              pluginKey={contextPlugin.pluginKey}
-              itemId={contextPlugin.itemId}
-              items={orderedItems}
-              isBotPage={isBotPage}
-            />
-          </ContextMenu>
+          <RightSidebarSideActivityBar
+            visibleItems={visibleItems}
+            orderedItems={orderedItems}
+            hiddenActiveItem={hiddenActiveItem}
+            effectiveTab={effectiveTab}
+            onSelectTab={selectActivityTab}
+            checksStatus={checksStatus}
+            activityBarPosition={activityBarPosition}
+            onChangeActivityBarPosition={setActivityBarPosition}
+            isBotPage={isBotPage}
+          />
         )}
       </div>
     </DndContext>
   )
 }
 
-const RightSidebar = React.memo(RightSidebarInner)
+function RightSidebarMountGate(): React.JSX.Element | null {
+  const detachedInPrimary = useAppStore(isPrimaryRightSidebarDetached)
+  if (detachedInPrimary) {
+    return null
+  }
+  return <RightSidebarInner />
+}
+
+const RightSidebar = React.memo(RightSidebarMountGate)
 export default RightSidebar

@@ -2,6 +2,8 @@ import {
   activateAndRevealFolderWorkspace,
   activateAndRevealWorktree
 } from '@/lib/workspace/activation/worktree-activation'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import { delegateActivateWorkspaceInPrimary } from '@/window-bus/right-sidebar-delegation-client'
 import { parseWorkspaceKey } from '../../../../../shared/workspace/identity/workspace-scope'
 import { toast } from 'sonner'
 import { translate } from '@/i18n/i18n'
@@ -26,6 +28,14 @@ export async function activateWorktreeFromSidebar(
   executionHostId?: ExecutionHostId,
   options?: { revealInSidebar?: boolean }
 ): Promise<void> {
+  if (isAuxiliaryWorkbenchWindow()) {
+    await delegateActivateWorkspaceInPrimary({
+      worktreeId,
+      executionHostId,
+      revealInSidebar: options?.revealInSidebar
+    })
+    return
+  }
   const workspaceScope = parseWorkspaceKey(worktreeId)
   if (workspaceScope?.type === 'folder') {
     activateAndRevealFolderWorkspace(workspaceScope.folderWorkspaceId, {

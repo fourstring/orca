@@ -1,6 +1,8 @@
 import type { EditorGet, EditorSet } from '../types/editor-set-get'
 import { isPathInsideOrEqual } from '../../../../../../shared/file-access/cross-platform-path'
 import type { TreeNode } from '@/components/right-sidebar/file-explorer/tree/file-explorer-types'
+import { isPrimaryRightSidebarDetached } from '../../right-sidebar/right-sidebar-dock-mode'
+import { forwardRightSidebarRouteIntent } from '../../right-sidebar/right-sidebar-route-intent'
 
 export type PendingExplorerReveal = {
   worktreeId: string
@@ -27,7 +29,7 @@ export type ExplorerDirState = {
   clearPendingExplorerReveal: (expected?: PendingExplorerReveal) => void
 }
 
-export function createExplorerDirState(set: EditorSet, _get: EditorGet): ExplorerDirState {
+export function createExplorerDirState(set: EditorSet, get: EditorGet): ExplorerDirState {
   return {
     expandedDirs: {},
     collapseAllDirs: (worktreeId) =>
@@ -69,7 +71,20 @@ export function createExplorerDirState(set: EditorSet, _get: EditorGet): Explore
         return { expandedDirs: { ...s.expandedDirs, [worktreeId]: next } }
       }),
     pendingExplorerReveal: null,
-    revealInExplorer: (worktreeId, filePath, inlineAction) =>
+    revealInExplorer: (worktreeId, filePath, inlineAction) => {
+      const current = get()
+      if (isPrimaryRightSidebarDetached(current)) {
+        if (current.rightSidebarOpen) {
+          set({ rightSidebarOpen: false, rightSidebarEffectiveTab: null })
+        }
+        // inlineAction callbacks are panel-local functions and are omitted across WindowBus.
+        forwardRightSidebarRouteIntent({
+          kind: 'reveal-file',
+          filePath,
+          ...(worktreeId ? { worktreeId } : {})
+        })
+        return
+      }
       set((s) => ({
         rightSidebarOpen: true,
         rightSidebarTab: 'explorer',
@@ -85,7 +100,8 @@ export function createExplorerDirState(set: EditorSet, _get: EditorGet): Explore
           requestId: Date.now(),
           ...(inlineAction ? { inlineAction } : {})
         }
-      })),
+      }))
+    },
     clearPendingExplorerReveal: (expected) =>
       set((state) =>
         expected && state.pendingExplorerReveal !== expected

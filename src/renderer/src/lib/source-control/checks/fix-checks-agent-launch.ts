@@ -29,6 +29,8 @@ import { resolveRepoWorktreeLaunchPlatform } from '@/runtime/hosts/platform/exec
 import { reportAgentWorkspaceActivation } from '@/lib/workspace/activation/worktree-activation-outcome'
 import { activateAndRevealWorktreeWithOutcome } from '@/lib/workspace/activation/worktree-activation'
 import { useAppStore } from '@/store/index'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import { delegateStartFixChecksAgentInPrimary } from '@/window-bus/right-sidebar-delegation-client'
 import { readRuntimeStatuses } from '@/store/slices/runtime-status/views/runtime-status-owner'
 import { resolveSourceControlActionRecipe } from '../../../../../shared/source-control/ai/source-control-ai-operation-policy'
 import {
@@ -134,6 +136,17 @@ async function pickExistingWorktreeAgent(
 }
 
 export function startFixChecksAgent(args: StartFixChecksAgentArgs): Promise<boolean> {
+  if (isAuxiliaryWorkbenchWindow()) {
+    return delegateStartFixChecksAgentInPrimary({
+      repoId: args.repoId,
+      basePrompt: args.basePrompt,
+      ...(args.item ? { item: args.item } : {}),
+      ...(args.worktreeId !== undefined ? { worktreeId: args.worktreeId } : {}),
+      ...(args.groupId !== undefined ? { groupId: args.groupId } : {}),
+      launchSource: args.launchSource,
+      ...(args.telemetrySource ? { telemetrySource: args.telemetrySource } : {})
+    }).then((res) => res.started)
+  }
   return launchFixChecksAgent(args).catch((error) => {
     if (
       error instanceof AgentLaunchChoiceCancelled ||

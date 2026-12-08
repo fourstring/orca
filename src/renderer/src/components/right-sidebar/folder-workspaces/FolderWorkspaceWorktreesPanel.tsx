@@ -1,10 +1,21 @@
-import { useAppStoreWithHostStatuses } from '@/store/slices/runtime-status/views/use-runtime-status-view'
+import { Pin } from 'lucide-react'
 import { AttachedWorktreeCards } from '@/components/sidebar/AttachedWorktreeCards'
-import { useAppStore } from '@/store'
+import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useTranslate } from '@/i18n/use-translate'
-import { getAttachedWorktreesForFolderWorkspace } from './folder-workspace-attached-worktrees'
-import { selectFolderWorkspaces } from '@/store/workspaces/catalog/workspace-record-fields'
+import { useAppStore } from '@/store'
+import {
+  isAuxiliaryWorkbenchWindow,
+  readCurrentWindowSlotKey
+} from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import { useAppStoreWithHostStatuses } from '@/store/slices/runtime-status/views/use-runtime-status-view'
 import { selectSidebarChildrenByParentIdentity } from '@/store/slices/worktrees/metadata/cross-store-lineage-parents'
+import { selectFolderWorkspaces } from '@/store/workspaces/catalog/workspace-record-fields'
+import {
+  pinAuxiliaryWorkspaceToWorktree,
+  useAuxiliaryWorkspaceContextStore
+} from '@/window-bus/workspace-context-sync'
+import { getAttachedWorktreesForFolderWorkspace } from './folder-workspace-attached-worktrees'
 import { FolderWorkspaceEmptyState } from './folder-workspace-empty-state'
 
 export default function FolderWorkspaceWorktreesPanel(): React.JSX.Element {
@@ -16,6 +27,10 @@ export default function FolderWorkspaceWorktreesPanel(): React.JSX.Element {
   const childrenByParentIdentity = useAppStoreWithHostStatuses(
     selectSidebarChildrenByParentIdentity
   )
+  const pinnedWorktreeId = useAuxiliaryWorkspaceContextStore((s) =>
+    s.context.binding.mode === 'pin' ? s.context.binding.worktreeId : null
+  )
+  const isAuxiliary = isAuxiliaryWorkbenchWindow()
 
   const { folderWorkspace, childWorktrees, lineageChildrenByParentIdentity } =
     getAttachedWorktreesForFolderWorkspace({
@@ -36,6 +51,8 @@ export default function FolderWorkspaceWorktreesPanel(): React.JSX.Element {
       </div>
     )
   }
+
+  const pinLabel = t('multiWindow.workspaces.pinInThisWindow', 'Pin in this window')
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
@@ -65,11 +82,53 @@ export default function FolderWorkspaceWorktreesPanel(): React.JSX.Element {
       ) : (
         <div className="scrollbar-sleek min-h-0 flex-1 overflow-y-auto py-2 pl-1 pr-2">
           <div className="space-y-1">
-            <AttachedWorktreeCards
-              roots={childWorktrees}
-              lineageChildrenByParentIdentity={lineageChildrenByParentIdentity}
-              affiliateListMode
-            />
+            {isAuxiliary ? (
+              childWorktrees.map((wt) => (
+                <div key={wt.id} className="group/aux-wt relative">
+                  <AttachedWorktreeCards
+                    roots={[wt]}
+                    lineageChildrenByParentIdentity={lineageChildrenByParentIdentity}
+                    affiliateListMode
+                  />
+                  <div
+                    data-pinned={pinnedWorktreeId === wt.id ? 'true' : undefined}
+                    className="absolute top-1.5 right-1.5 opacity-0 group-hover/aux-wt:opacity-100 focus-within:opacity-100 data-[pinned=true]:opacity-100"
+                  >
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          type="button"
+                          variant={pinnedWorktreeId === wt.id ? 'secondary' : 'ghost-muted'}
+                          size="icon-xs"
+                          aria-label={pinLabel}
+                          aria-pressed={pinnedWorktreeId === wt.id}
+                          data-testid={`pin-attached-worktree-${wt.id}`}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            pinAuxiliaryWorkspaceToWorktree(
+                              readCurrentWindowSlotKey(),
+                              wt.id,
+                              wt.hostId ?? executionHostId
+                            )
+                          }}
+                        >
+                          <Pin className="size-3" aria-hidden />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent side="top" sideOffset={4}>
+                        {pinLabel}
+                      </TooltipContent>
+                    </Tooltip>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <AttachedWorktreeCards
+                roots={childWorktrees}
+                lineageChildrenByParentIdentity={lineageChildrenByParentIdentity}
+                affiliateListMode
+              />
+            )}
           </div>
         </div>
       )}

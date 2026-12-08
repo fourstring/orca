@@ -24,6 +24,8 @@ import {
   ContextMenuShortcut
 } from '@/components/ui/context-menu'
 import { useAppStore } from '@/store/index'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import { delegateOpenFileInPrimaryBrowser } from '@/window-bus/right-sidebar-delegation-client'
 import { useShortcutLabel } from '@/lib/keyboard/useShortcutLabel'
 import { detectLanguage } from '../../../../../../shared/editor-language/editor-language-detect'
 import { openFileInBrowserTab } from '@/lib/browser/documents/file-preview'
@@ -122,6 +124,17 @@ export function FileExplorerRowContextMenu({
   const writesBlocked = node.outsideProject === true
   const handleOpenInOrcaBrowser = useCallback(() => {
     if (!activeWorktreeId) {
+      return
+    }
+    if (isAuxiliaryWorkbenchWindow()) {
+      void delegateOpenFileInPrimaryBrowser({
+        filePath: node.path,
+        worktreeId: activeWorktreeId
+      }).then((res) => {
+        if (!res.ok) {
+          toast.error(res.message)
+        }
+      })
       return
     }
     const result = openFileInBrowserTab({ filePath: node.path, worktreeId: activeWorktreeId })

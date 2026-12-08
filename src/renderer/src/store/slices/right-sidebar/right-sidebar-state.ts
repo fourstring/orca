@@ -1,16 +1,34 @@
 import type { EditorGet, EditorSet } from '../editor/types/editor-set-get'
 import type {
+  OrcaWindowId,
+  RightSidebarDockMode,
+  WindowSlotKey
+} from '../../../../../shared/multi-window/window-descriptor-types'
+import type { PersistedUIState } from '../../../../../shared/orca-profiles/persisted-ui-state-types'
+import type {
   ActiveRightSidebarTab,
   ActivityBarPosition,
   RightSidebarExplorerView
 } from '../../../../../shared/ui-chrome/ui-chrome-types'
-import { defaultFileSearchState } from '../editor/search/file-search-state'
-
-// Why: never reset or reused, so a scan admitted before any seed can always tell it is stale,
-// even after the seed is consumed or the workspace's search state is purged and recreated.
-let lastFileSearchRevision = 0
+import {
+  DOCKED_RIGHT_SIDEBAR_MODE,
+  PENDING_DETACHED_RIGHT_SIDEBAR_WINDOW_ID,
+  isPrimaryRightSidebarDetachEnabled,
+  isPrimaryRightSidebarDetached,
+  isPrimaryWorkbenchWindow,
+  resolveHydratedRightSidebarDockState,
+  sameRightSidebarDockMode
+} from './right-sidebar-dock-mode'
+import { useWindowTopologyStore } from '@/window-bus/window-topology-store'
+import { forwardRightSidebarRouteIntent } from './right-sidebar-route-intent'
+import {
+  buildShowRightSidebarFilesPatch,
+  buildShowRightSidebarSearchPatch
+} from './right-sidebar-search-state-transitions'
 
 export type RightSidebarState = {
+  rightSidebarDockMode: RightSidebarDockMode
+  rightSidebarStaleDetachedDismissed: boolean
   rightSidebarOpen: boolean
   rightSidebarWidth: number
   rightSidebarTab: ActiveRightSidebarTab
@@ -32,10 +50,17 @@ export type RightSidebarState = {
   setActivityBarBotOrder: (order: string[]) => void
   setActivityBarHidden: (hidden: string[]) => void
   activityBarPosition: ActivityBarPosition
+  markRightSidebarDetached: (target: { windowId: OrcaWindowId; slotKey: WindowSlotKey }) => void
+  markRightSidebarDocked: (options?: { open?: boolean }) => void
+  reconcileRightSidebarDockModeWithPersistedUI: (
+    ui: Pick<PersistedUIState, 'detachedWindows'>
+  ) => void
+  reconcileRightSidebarDockModeWithTopology: () => void
   toggleRightSidebar: () => void
   setRightSidebarOpen: (open: boolean) => void
   setRightSidebarWidth: (width: number) => void
   setRightSidebarTab: (tab: ActiveRightSidebarTab, options?: { focusVaultSearch?: boolean }) => void
+  setRightSidebarExplorerView: (view: RightSidebarExplorerView) => void
   showRightSidebarFiles: () => void
   showRightSidebarSearch: (payload?: {
     query?: string | null
@@ -47,8 +72,21 @@ export type RightSidebarState = {
   setActivityBarPosition: (position: ActivityBarPosition) => void
 }
 
-export function createRightSidebarState(set: EditorSet, _get: EditorGet): RightSidebarState {
+export function createRightSidebarState(set: EditorSet, get: EditorGet): RightSidebarState {
+  const ensurePrimaryClosedWhenDetached = (): boolean => {
+    const current = get()
+    if (!isPrimaryRightSidebarDetached(current)) {
+      return false
+    }
+    if (current.rightSidebarOpen) {
+      set({ rightSidebarOpen: false, rightSidebarEffectiveTab: null })
+    }
+    return true
+  }
+
   return {
+    rightSidebarDockMode: DOCKED_RIGHT_SIDEBAR_MODE,
+    rightSidebarStaleDetachedDismissed: false,
     rightSidebarOpen: false,
     rightSidebarWidth: 280,
     rightSidebarTab: 'explorer',
@@ -66,123 +104,180 @@ export function createRightSidebarState(set: EditorSet, _get: EditorGet): RightS
     setActivityBarOrder: (activityBarOrder) => set({ activityBarOrder }),
     setActivityBarBotOrder: (activityBarBotOrder) => set({ activityBarBotOrder }),
     setActivityBarHidden: (activityBarHidden) => set({ activityBarHidden }),
-    toggleRightSidebar: () => set((s) => ({ rightSidebarOpen: !s.rightSidebarOpen })),
-    setRightSidebarOpen: (open) => set({ rightSidebarOpen: open }),
+    markRightSidebarDetached: ({ windowId, slotKey }) => {
+      if (!isPrimaryRightSidebarDetachEnabled()) {
+        return
+      }
+      set((s) => {
+        const nextMode: RightSidebarDockMode = { kind: 'detached', windowId, slotKey }
+        if (
+          sameRightSidebarDockMode(s.rightSidebarDockMode, nextMode) &&
+          !s.rightSidebarStaleDetachedDismissed &&
+          !s.rightSidebarOpen &&
+          s.rightSidebarEffectiveTab === null &&
+          !s.aiVaultSearchFocusRequested &&
+          !s.rightSidebarRouteFocusesVaultSearch
+        ) {
+          return s
+        }
+        return {
+          rightSidebarDockMode: nextMode,
+          rightSidebarStaleDetachedDismissed: false,
+          rightSidebarOpen: false,
+          rightSidebarEffectiveTab: null,
+          aiVaultSearchFocusRequested: false,
+          rightSidebarRouteFocusesVaultSearch: false
+        }
+      })
+    },
+    markRightSidebarDocked: (options) => {
+      if (!isPrimaryWorkbenchWindow()) {
+        return
+      }
+      set((s) => {
+        const wasDetached = s.rightSidebarDockMode.kind === 'detached'
+        const nextOpen =
+          options?.open !== undefined ? options.open : wasDetached ? true : s.rightSidebarOpen
+        const nextDismissed = wasDetached ? true : s.rightSidebarStaleDetachedDismissed
+        if (
+          !wasDetached &&
+          s.rightSidebarOpen === nextOpen &&
+          s.rightSidebarStaleDetachedDismissed === nextDismissed
+        ) {
+          return s
+        }
+        return {
+          rightSidebarDockMode: DOCKED_RIGHT_SIDEBAR_MODE,
+          rightSidebarStaleDetachedDismissed: nextDismissed,
+          rightSidebarOpen: nextOpen
+        }
+      })
+    },
+    reconcileRightSidebarDockModeWithPersistedUI: (ui) => {
+      if (!isPrimaryWorkbenchWindow()) {
+        return
+      }
+      set((s) => {
+        const resolved = resolveHydratedRightSidebarDockState(ui, s)
+        const nextMode = resolved.rightSidebarDockMode ?? DOCKED_RIGHT_SIDEBAR_MODE
+        const nextDismissed =
+          resolved.rightSidebarStaleDetachedDismissed ?? s.rightSidebarStaleDetachedDismissed
+        const nextOpen = resolved.forceClosed ? false : s.rightSidebarOpen
+        const nextEffectiveTab = resolved.forceClosed ? null : s.rightSidebarEffectiveTab
+        if (
+          sameRightSidebarDockMode(s.rightSidebarDockMode, nextMode) &&
+          s.rightSidebarStaleDetachedDismissed === nextDismissed &&
+          s.rightSidebarOpen === nextOpen &&
+          s.rightSidebarEffectiveTab === nextEffectiveTab
+        ) {
+          return s
+        }
+        return {
+          rightSidebarDockMode: nextMode,
+          rightSidebarStaleDetachedDismissed: nextDismissed,
+          rightSidebarOpen: nextOpen,
+          rightSidebarEffectiveTab: nextEffectiveTab
+        }
+      })
+    },
+    reconcileRightSidebarDockModeWithTopology: () => {
+      if (!isPrimaryWorkbenchWindow()) {
+        return
+      }
+      const topology = useWindowTopologyStore.getState()
+      const entry = isPrimaryRightSidebarDetachEnabled()
+        ? topology.detachedWindowBySurfaceKind['right-sidebar']
+        : undefined
+      if (entry) {
+        get().markRightSidebarDetached({ windowId: entry.windowId, slotKey: entry.slotKey })
+        return
+      }
+      const currentMode = get().rightSidebarDockMode
+      if (
+        currentMode.kind === 'detached' &&
+        (currentMode.windowId !== PENDING_DETACHED_RIGHT_SIDEBAR_WINDOW_ID ||
+          topology.coldStartRestoreSettled)
+      ) {
+        get().markRightSidebarDocked({ open: false })
+      }
+    },
+    toggleRightSidebar: () => {
+      if (ensurePrimaryClosedWhenDetached()) {
+        forwardRightSidebarRouteIntent({ kind: 'open' })
+        return
+      }
+      set((s) => ({ rightSidebarOpen: !s.rightSidebarOpen }))
+    },
+    setRightSidebarOpen: (open) => {
+      if (ensurePrimaryClosedWhenDetached()) {
+        if (open) {
+          forwardRightSidebarRouteIntent({ kind: 'open' })
+        }
+        return
+      }
+      set({ rightSidebarOpen: open })
+    },
     setRightSidebarWidth: (width) => set({ rightSidebarWidth: width }),
-    setRightSidebarTab: (tab, options) =>
+    setRightSidebarTab: (tab, options) => {
+      if (ensurePrimaryClosedWhenDetached()) {
+        if (tab === 'vault' && options?.focusVaultSearch === true) {
+          forwardRightSidebarRouteIntent({ kind: 'focus-ai-vault-search' })
+        } else {
+          forwardRightSidebarRouteIntent({ kind: 'set-tab', tab })
+        }
+        return
+      }
       set((s) => ({
         rightSidebarTab: tab,
         rightSidebarRouteRequestId: s.rightSidebarRouteRequestId + 1,
         rightSidebarRouteFocusesVaultSearch: tab === 'vault' && options?.focusVaultSearch === true,
         ...(tab === 'explorer' ? { rightSidebarExplorerView: 'files' as const } : {})
-      })),
-    showRightSidebarFiles: () =>
-      set((s) => {
-        const id = s.activeWorktreeId
-        const search = id ? s.fileSearchStateByWorktree[id] : undefined
-        const revision = ++lastFileSearchRevision
-        return {
-          rightSidebarOpen: true,
-          rightSidebarTab: 'explorer',
-          rightSidebarExplorerView: 'files',
-          rightSidebarRouteRequestId: s.rightSidebarRouteRequestId + 1,
-          ...(id && {
-            rightSidebarExplorerViewByWorktree: {
-              ...s.rightSidebarExplorerViewByWorktree,
-              [id]: 'files'
-            }
-          }),
-          ...(id &&
-            search && {
-              fileSearchStateByWorktree: {
-                ...s.fileSearchStateByWorktree,
-                [id]: {
-                  ...search,
-                  active: false,
-                  query: '',
-                  results: null,
-                  resultOwner: null,
-                  error: null,
-                  loading: false,
-                  collapsedFiles: new Set<string>(),
-                  seedRequestId: undefined,
-                  seedKind: undefined,
-                  focusRequestId: undefined,
-                  searchRevision: revision,
-                  clearDraftRequestId: revision
-                }
-              }
-            })
-        }
-      }),
-    showRightSidebarSearch: (payload) =>
-      set((s) => {
-        const next = {
-          rightSidebarOpen: true,
-          rightSidebarTab: 'explorer' as const,
-          rightSidebarExplorerView: 'files' as const,
-          rightSidebarRouteRequestId: s.rightSidebarRouteRequestId + 1,
-          ...(s.activeWorktreeId
-            ? {
-                rightSidebarExplorerViewByWorktree: {
-                  ...s.rightSidebarExplorerViewByWorktree,
-                  [s.activeWorktreeId]: 'files' as const
-                }
-              }
-            : {})
-        }
-        if (!s.activeWorktreeId) {
-          return next
-        }
-
-        const query = payload?.query?.trim() ? payload.query : null
-        const includePattern = payload?.includePattern?.trim() ? payload.includePattern : null
-        const current = s.fileSearchStateByWorktree[s.activeWorktreeId] || defaultFileSearchState()
-        // Why: any folder glob seeds; the live draft, not the committed store query, decides the rerun.
-        const shouldSeed = Boolean(query || includePattern)
-        const shouldFocus = !shouldSeed
-        const nextSearchState = {
-          ...current,
-          ...(query ? { query } : {}),
-          ...(includePattern ? { includePattern } : {}),
-          ...(shouldSeed
-            ? {
-                results: null,
-                resultOwner: null,
-                error: null,
-                loading: false,
-                searchRevision: ++lastFileSearchRevision,
-                collapsedFiles: new Set<string>(),
-                seedRequestId: (current.seedRequestId ?? 0) + 1,
-                // A filters-only seed must not demote a still-pending query seed.
-                seedKind:
-                  query || (current.seedRequestId !== undefined && current.seedKind === 'query')
-                    ? ('query' as const)
-                    : ('filters' as const),
-                // Why: a query covers the tree from this commit, so the hidden tree never loads first;
-                // a filters seed leaves `active` to the field, which owns whether a query is shown.
-                ...(query ? { active: true } : {})
-              }
-            : {}),
-          ...(shouldFocus ? { focusRequestId: (current.focusRequestId ?? 0) + 1 } : {})
-        }
-
-        return {
-          ...next,
-          fileSearchStateByWorktree: {
-            ...s.fileSearchStateByWorktree,
-            [s.activeWorktreeId]: nextSearchState
-          }
-        }
-      }),
+      }))
+    },
+    setRightSidebarExplorerView: (view) => {
+      if (ensurePrimaryClosedWhenDetached()) {
+        forwardRightSidebarRouteIntent({ kind: 'set-explorer-view', view })
+        return
+      }
+      if (view === 'search') {
+        get().showRightSidebarSearch()
+        return
+      }
+      get().showRightSidebarFiles()
+    },
+    showRightSidebarFiles: () => {
+      if (ensurePrimaryClosedWhenDetached()) {
+        forwardRightSidebarRouteIntent({ kind: 'set-explorer-view', view: 'files' })
+        return
+      }
+      set(buildShowRightSidebarFilesPatch)
+    },
+    showRightSidebarSearch: (payload) => {
+      if (ensurePrimaryClosedWhenDetached()) {
+        const query = payload?.query?.trim() ? payload.query : undefined
+        const includePattern = payload?.includePattern?.trim() ? payload.includePattern : undefined
+        forwardRightSidebarRouteIntent({
+          kind: 'focus-search',
+          ...(query !== undefined ? { query } : {}),
+          ...(includePattern !== undefined ? { includePattern } : {})
+        })
+        return
+      }
+      set((s) => buildShowRightSidebarSearchPatch(s, payload))
+    },
     // Settings sends the user here; the panel owns scope, so this asks rather than writes.
-    showAiVaultSearch: () =>
+    showAiVaultSearch: () => {
+      if (ensurePrimaryClosedWhenDetached()) {
+        forwardRightSidebarRouteIntent({ kind: 'focus-ai-vault-search' })
+        return
+      }
       set((s) => ({
         rightSidebarOpen: true,
         rightSidebarTab: 'vault' as const,
         rightSidebarRouteRequestId: s.rightSidebarRouteRequestId + 1,
         aiVaultSearchFocusRequested: true
-      })),
+      }))
+    },
     clearAiVaultSearchFocusRequest: () => set({ aiVaultSearchFocusRequested: false }),
     setRightSidebarEffectiveTab: (tab) =>
       set((s) => (s.rightSidebarEffectiveTab === tab ? {} : { rightSidebarEffectiveTab: tab })),

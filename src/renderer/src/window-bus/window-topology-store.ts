@@ -25,10 +25,14 @@ export type WindowTopologySnapshot = {
 }
 
 export type WindowTopologyState = {
+  hasSnapshot: boolean
+  coldStartRestoreSettled: boolean
   windowsById: Partial<Record<OrcaWindowId, WindowTopologyEntry>>
   detachedWindowBySurfaceKind: Partial<Record<DetachedSurfaceKind, WindowTopologyEntry>>
   isSurfaceDetached: (surfaceKind: DetachedSurfaceKind) => boolean
   applyTopologySnapshot: (snapshot: WindowTopologySnapshot) => void
+  markTopologySnapshotFailed: () => void
+  markColdStartRestoreSettled: () => void
   resetTopology: () => void
 }
 
@@ -74,25 +78,40 @@ function indexTopologySnapshot(snapshot: WindowTopologySnapshot): {
 }
 
 export const useWindowTopologyStore = create<WindowTopologyState>((set, get) => ({
+  hasSnapshot: false,
+  coldStartRestoreSettled: false,
   windowsById: {},
   detachedWindowBySurfaceKind: {},
   isSurfaceDetached: (surfaceKind) => get().detachedWindowBySurfaceKind[surfaceKind] !== undefined,
   applyTopologySnapshot: (snapshot) => {
-    set(indexTopologySnapshot(snapshot))
+    const indexed = indexTopologySnapshot(snapshot)
+    set((prev) => ({
+      ...indexed,
+      hasSnapshot: true,
+      coldStartRestoreSettled:
+        prev.coldStartRestoreSettled ||
+        indexed.detachedWindowBySurfaceKind['right-sidebar'] !== undefined
+    }))
+  },
+  markTopologySnapshotFailed: () => {
+    set({ hasSnapshot: true })
+  },
+  markColdStartRestoreSettled: () => {
+    set({ coldStartRestoreSettled: true })
   },
   resetTopology: () => {
-    set({ windowsById: {}, detachedWindowBySurfaceKind: {} })
+    set({
+      hasSnapshot: false,
+      coldStartRestoreSettled: false,
+      windowsById: {},
+      detachedWindowBySurfaceKind: {}
+    })
   }
 }))
 
 export function subscribeWindowTopologyUpdates(client?: WindowBusClient): () => void {
   let active = true
   let receivedLiveUpdate = false
-  const applyIfValid = (payload: unknown): void => {
-    if (active && isWindowTopologySnapshot(payload)) {
-      useWindowTopologyStore.getState().applyTopologySnapshot(payload)
-    }
-  }
   const onLiveUpdate = (payload: unknown): void => {
     if (active && isWindowTopologySnapshot(payload)) {
       receivedLiveUpdate = true
@@ -110,11 +129,19 @@ export function subscribeWindowTopologyUpdates(client?: WindowBusClient): () => 
   void snapshotPromise
     .then((snapshot) => {
       // Do not overwrite fresher topology broadcasts that arrived while initial fetch was in flight.
-      if (!receivedLiveUpdate) {
-        applyIfValid(snapshot)
+      if (!receivedLiveUpdate && active) {
+        if (isWindowTopologySnapshot(snapshot)) {
+          useWindowTopologyStore.getState().applyTopologySnapshot(snapshot)
+        } else {
+          useWindowTopologyStore.getState().markTopologySnapshotFailed()
+        }
       }
     })
-    .catch(() => undefined)
+    .catch(() => {
+      if (!receivedLiveUpdate && active) {
+        useWindowTopologyStore.getState().markTopologySnapshotFailed()
+      }
+    })
 
   return () => {
     active = false

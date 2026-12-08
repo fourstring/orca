@@ -17,6 +17,8 @@ import {
 } from '@/lib/agent-session/resume/history/ai-vault-session-fork-startup'
 import { launchAiVaultSessionAndReveal } from '@/lib/agent-session/resume/history/launch-ai-vault-session-and-reveal'
 import { useAppStore } from '@/store/index'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import { delegateVaultResumeSessionInPrimary } from '@/window-bus/right-sidebar-delegation-client'
 import {
   dropDeletedRemoteResumeCwd,
   prepareAiVaultSessionForFork,
@@ -141,6 +143,14 @@ export function useAiVaultSessionLaunchActions({
 
   const handleResume = useCallback(
     (session: AiVaultSession, targetWorktreeId?: string): void => {
+      if (isAuxiliaryWorkbenchWindow()) {
+        void delegateVaultResumeSessionInPrimary({
+          session,
+          targetWorktreeId,
+          mode: 'resume'
+        }).catch(() => undefined)
+        return
+      }
       if (session.structuredSession) {
         void activateAiVaultStructuredSession(session)
         return
@@ -161,6 +171,14 @@ export function useAiVaultSessionLaunchActions({
   // Native chat keeps the conversation it owns; the terminal gets a copy (see the fork builder).
   const handleResumeInNewCli = useCallback(
     (session: AiVaultSession, targetWorktreeId: string): void => {
+      if (isAuxiliaryWorkbenchWindow()) {
+        void delegateVaultResumeSessionInPrimary({
+          session,
+          targetWorktreeId,
+          mode: 'new-cli'
+        }).catch(() => undefined)
+        return
+      }
       const prepareStartup = async (worktreeId: string): Promise<AiVaultResumeStartup> => {
         const owner = captureAiVaultCliForkOwner(session.executionHostId)
         const state = useAppStore.getState()
@@ -196,6 +214,14 @@ export function useAiVaultSessionLaunchActions({
 
   const handleResumeInNewChat = useCallback(
     (session: AiVaultSession, targetWorktreeId?: string): void => {
+      if (isAuxiliaryWorkbenchWindow()) {
+        void delegateVaultResumeSessionInPrimary({
+          session,
+          targetWorktreeId,
+          mode: 'new-chat'
+        }).catch(() => undefined)
+        return
+      }
       if (!adoptsCliConversations(session.agent)) {
         return
       }

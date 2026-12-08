@@ -317,8 +317,8 @@ export function AppWorkspaceShell(props: {
             </div>
           </div>
         </div>
-        {/* Retain the shell for stable layout while heavy panels disconnect; tasks can unmount it. */}
-        {layout.showRightSidebarControls ? (
+        {/* Retain the shell for stable layout while heavy panels disconnect; tasks and detached mode unmount it. */}
+        {layout.showRightSidebarControls && !layout.rightSidebarDetached ? (
           <RecoverableRenderErrorBoundary
             boundaryId="right-sidebar"
             surface="right-sidebar"

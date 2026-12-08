@@ -1,4 +1,7 @@
+import { toast } from 'sonner'
 import { requestBrowserFocus } from '@/components/browser-pane/host-guest/input/browser-focus'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import { delegateOpenWorkspaceUrlInPrimaryBrowser } from '@/window-bus/right-sidebar-delegation-client'
 import { findVisibleBrowserLinkTarget } from './visible-browser-link-target'
 import { isFloatingWorkspaceId } from '../../../../../shared/workspace/identity/floating-workspace-worktree'
 import { resolveLinkOpenSidePlacement } from '../../links/placement/adjacent-link-open-group'
@@ -63,6 +66,14 @@ export function openLocalHttpLinkTab(
   placement = resolveHttpLinkBrowserPlacement(state, worktreeId),
   activate = !isHttpLinkBackgroundOpen(state)
 ): void {
+  if (isAuxiliaryWorkbenchWindow()) {
+    void delegateOpenWorkspaceUrlInPrimaryBrowser({ workspaceId: worktreeId, url }).then((res) => {
+      if (!res.ok) {
+        toast.error(res.message)
+      }
+    })
+    return
+  }
   const tab = state.createBrowserTab(worktreeId, url, { activate, ...placement })
   if (!activate) {
     return

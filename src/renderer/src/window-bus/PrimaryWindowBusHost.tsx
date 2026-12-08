@@ -3,6 +3,11 @@ import { subscribeGlobalAgentDirectoryUpdates } from './global-agent-directory-s
 import { startWindowAgentInventoryPublisher } from './window-agent-inventory-publisher'
 import { registerWindowRpcHandlers, type WindowBusRpcHandlerMap } from './window-bus-client'
 import { subscribeWindowTopologyUpdates } from './window-topology-store'
+import {
+  RIGHT_SIDEBAR_PRIMARY_DELEGATION_HANDLERS,
+  startPrimaryRightSidebarDockModeSync
+} from './right-sidebar-cross-window-delegation'
+import { RIGHT_SIDEBAR_DELEGATION_NAMESPACE } from './right-sidebar-delegation-types'
 import { startPrimaryWorkspaceContextPublisher } from './workspace-context-sync'
 
 export type PrimaryWindowBusEffect = () => () => void
@@ -76,6 +81,11 @@ export function registerPrimaryWindowBusEffect(effect: PrimaryWindowBusEffect): 
 
 registerPrimaryWindowBusEffect(startWindowAgentInventoryPublisher)
 registerPrimaryWindowBusEffect(startPrimaryWorkspaceContextPublisher)
+registerPrimaryWindowBusEffect(startPrimaryRightSidebarDockModeSync)
+registerPrimaryWindowBusHandlers(
+  RIGHT_SIDEBAR_DELEGATION_NAMESPACE,
+  RIGHT_SIDEBAR_PRIMARY_DELEGATION_HANDLERS
+)
 
 export function PrimaryWindowBusHost(): null {
   useEffect(() => {

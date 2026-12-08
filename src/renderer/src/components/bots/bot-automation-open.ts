@@ -1,4 +1,6 @@
 import { useAppStore } from '@/store'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import { delegateOpenBotAutomationInPrimary } from '@/window-bus/right-sidebar-delegation-client'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { AutomationListBotFilter } from '@/store/slices/ui/automations-page-location'
 
@@ -8,6 +10,12 @@ export function openBotAutomation(
   automationId: string,
   runId: string | null
 ): void {
+  if (isAuxiliaryWorkbenchWindow()) {
+    void delegateOpenBotAutomationInPrimary({ kind: 'run', hostId, automationId, runId }).catch(
+      () => undefined
+    )
+    return
+  }
   const state = useAppStore.getState()
   state.setPendingAutomationRunNavigation({ automationId, runId, hostId })
   state.openAutomationsPage()
@@ -18,6 +26,10 @@ export function openBotAutomation(
  * leaving before the page applies it, or opening the page any other way, drops it.
  */
 export function openBotAutomations(bot: AutomationListBotFilter): void {
+  if (isAuxiliaryWorkbenchWindow()) {
+    void delegateOpenBotAutomationInPrimary({ kind: 'list', bot }).catch(() => undefined)
+    return
+  }
   const state = useAppStore.getState()
   // The latest destination wins over a deep link still waiting for its host.
   state.setPendingAutomationRunNavigation(null)

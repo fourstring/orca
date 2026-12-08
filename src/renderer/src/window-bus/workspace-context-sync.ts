@@ -168,6 +168,17 @@ const dispatchBinding = (
   )
 }
 
+export function pinAuxiliaryWorkspaceToWorktree(
+  slotKey: winTypes.WindowSlotKey,
+  worktreeId: string,
+  executionHostId: string | null
+): void {
+  if (!useAuxiliaryWorkspaceContextStore.getState().seededFromStartup) {
+    return
+  }
+  dispatchBinding(slotKey, { type: 'pin-worktree', worktreeId, executionHostId })
+}
+
 export function toggleAuxiliaryWorkspacePin(slotKey: winTypes.WindowSlotKey): void {
   const { context, primaryReadyWorktreeId, primaryReadyExecutionHostId, seededFromStartup } =
     useAuxiliaryWorkspaceContextStore.getState()

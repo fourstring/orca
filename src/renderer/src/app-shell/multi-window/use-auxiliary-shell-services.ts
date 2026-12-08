@@ -30,6 +30,7 @@ import { useHostModelCatalogSnapshotsSync } from '@/runtime/native-chat/model-ca
 import { useUnsavedEditorHostReport } from '@/runtime/workspace-cleanup/unsaved-editor-host-report'
 import { useRemoteHostPRAutoRefreshCadence } from '@/store/github/refresh/use-remote-host-pr-auto-refresh-cadence'
 import { useAppStore } from '@/store/index'
+import { subscribeAuxiliaryRightSidebarRouteIntents } from '@/store/slices/right-sidebar/right-sidebar-route-intent'
 import { useVisibleHostedReviewRefresh } from '@/store/slices/hosted-review/refresh/use-visible-hosted-review-refresh'
 import { useVisibleReviewRefreshReporting } from '@/store/slices/hosted-review/refresh/use-visible-review-refresh-reporting'
 import type { AppState } from '@/store/types'
@@ -248,7 +249,10 @@ export function useAuxiliaryShellServices(
       subscribeGlobalAgentDirectoryUpdates(),
       installAuxiliaryDeckPersistence(slotKey),
       installAuxiliaryDirtyBufferLeases(),
-      installAuxiliaryIpcAndShortcuts(surfaceKind)
+      installAuxiliaryIpcAndShortcuts(surfaceKind),
+      ...(surfaceKind === 'right-sidebar'
+        ? [subscribeAuxiliaryRightSidebarRouteIntents({ getTarget: () => useAppStore.getState() })]
+        : [])
     ]
     return () => cleanups.forEach((stop) => stop())
   }, [enabled, slotKey, surfaceKind])

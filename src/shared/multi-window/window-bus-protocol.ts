@@ -71,7 +71,7 @@ export type RightSidebarRouteIntent =
   | { kind: 'set-tab'; tab: RightSidebarTab }
   | { kind: 'set-explorer-view'; view: RightSidebarExplorerView }
   | { kind: 'reveal-file'; filePath: string; worktreeId?: string | null }
-  | { kind: 'focus-search'; query?: string }
+  | { kind: 'focus-search'; query?: string; includePattern?: string }
   | { kind: 'focus-ai-vault-search'; query?: string }
 
 export type WorkspaceContextChangedPayload = {

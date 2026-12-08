@@ -3,7 +3,6 @@ import { useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import StatusIndicator from '@/components/sidebar/workspace-card/surface/StatusIndicator'
 import { useTranslate } from '@/i18n/use-translate'
-import { openBotHomeTab } from '@/lib/bot-catalog'
 import { uiDateTimeFormat } from '@/i18n/ui-intl-formatters'
 import { formatShortTimeAgo } from '../../../../shared/time-format/short-time-ago'
 import { cn } from '@/lib/class-names'
@@ -27,41 +26,14 @@ import {
 } from '../../../../shared/bots/bot-chat-tree-view'
 import { shownRowCount } from '../../../../shared/list-overflow'
 import { CONNECTOR_SOURCE_NAMES } from '../../../../shared/connectors/external-conversation-link'
-import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
-import { structuredAgentSessionTabId } from '../../../../shared/agent-session/view/structured-agent-session-projection'
-import { openAgentSessionHistoryModal } from '../right-sidebar/ai-vault/panel/agent-session-history-modal'
 import { BotChatStatusSlot, useBotChatLabel } from './BotChatOriginIcon'
 import { BotChatPaging, FOLD_TOGGLE_CLASS, MENU_TAKES_PLACE } from './BotChatRowControls'
-import { openBotAutomation } from './bot-automation-open'
-import { revealWorkerPane } from '@/lib/open-orchestration-worker'
-import { parseExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { BotChatTreeWorkerRow } from './BotChatTreeWorkerRow'
 import { BotChatContextMenu, BotChatMoreButton, botChatHasMenu } from './BotChatRowMenu'
-import { openBotSession } from './bot-session-open'
+import { openWorkspaceChatRow } from './bot-session-open'
 
 function openChat(bot: Bot, chat: BotChatTreeChat): void {
-  const { run } = chat
-  if (run) {
-    // A terminal run has no chat: its terminal is what opens, else its run record.
-    const host = parseExecutionHostId(bot.hostId)
-    if (run.worktreeId && run.paneKey) {
-      revealWorkerPane(run.worktreeId, run.paneKey, host?.kind === 'runtime' ? host.id : undefined)
-    } else {
-      openBotAutomation(bot.hostId, run.automationId, run.runId)
-    }
-  } else if (chat.closed) {
-    // A closed chat reads in Session History.
-    openAgentSessionHistoryModal({
-      workspace: { worktreeId: folderWorkspaceKey(bot.folderWorkspaceId) },
-      chatTabId: structuredAgentSessionTabId(chat.chatId),
-      initialQuery: '',
-      alongside: true
-    })
-  } else if (chat.origin === 'home') {
-    void openBotHomeTab(bot)
-  } else {
-    openBotSession(bot, chat.chatId)
-  }
+  openWorkspaceChatRow(bot, chat)
 }
 
 /** A chat row's second line, as the Chats tab shows it (the `@` list's chat rows too). With

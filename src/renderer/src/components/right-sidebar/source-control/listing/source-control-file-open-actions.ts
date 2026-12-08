@@ -2,6 +2,8 @@ import { toast } from 'sonner'
 import { openFileInBrowserTab } from '@/lib/browser/documents/file-preview'
 import { runtimeEnvironmentIdOrLocalUnlessTwin } from '@/lib/workspace/ownership/worktree-runtime-owner'
 import { useAppStore } from '@/store'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import { delegateOpenFileInPrimaryBrowser } from '@/window-bus/right-sidebar-delegation-client'
 import type { ExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
 import {
   sourceControlScopeRuntimeEnvironmentId,
@@ -36,6 +38,19 @@ export function sourceControlFileOpenActions({
 } {
   return {
     openInOrcaBrowser: (worktreeId, filePath) => {
+      if (isAuxiliaryWorkbenchWindow()) {
+        void delegateOpenFileInPrimaryBrowser({
+          filePath,
+          worktreeId,
+          ...(placementWorkspaceId ? { placementWorkspaceId } : {}),
+          ...(executionHostId ? { fileExecutionHostId: executionHostId } : {})
+        }).then((res) => {
+          if (!res.ok) {
+            toast.error(res.message)
+          }
+        })
+        return
+      }
       const plan = openFileInBrowserTab({
         filePath,
         worktreeId,

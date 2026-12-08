@@ -28,6 +28,8 @@ import {
 } from '../listing/split-open'
 import type { GitHistoryCommitAction } from './git-history-commit-context-menu'
 import { openWorkspaceBrowserTab } from '@/lib/browser/workspace/workspace-browser-tab-open'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import { delegateOpenWorkspaceUrlInPrimaryBrowser } from '@/window-bus/right-sidebar-delegation-client'
 
 const EMPTY_BRANCH_CHANGE_ENTRIES: GitBranchChangeEntry[] = []
 
@@ -252,11 +254,21 @@ export function useGitHistoryCommitActions({
               )
               return
             }
+            if (isAuxiliaryWorkbenchWindow()) {
+              return delegateOpenWorkspaceUrlInPrimaryBrowser({
+                workspaceId: activeWorktreeId,
+                url
+              }).then((res) => {
+                if (!res.ok) {
+                  throw new Error(res.message)
+                }
+              })
+            }
             return openWorkspaceBrowserTab({
               workspaceId: activeWorktreeId,
               url,
               intent: { kind: 'url' }
-            })
+            }).then(() => undefined)
           })
           .catch(() => {
             toast.error(
@@ -288,7 +300,7 @@ export function useGitHistoryCommitActions({
       if (!activeWorktreeId) {
         return
       }
-      void explainCommitWithDefaultAgent(activeWorktreeId, item)
+      void explainCommitWithDefaultAgent(activeWorktreeId, item).catch(() => undefined)
     },
     [activeRepoTarget, activeWorktreeId, copyCommitText, scope, worktreePath, ownerConnectionId]
   )

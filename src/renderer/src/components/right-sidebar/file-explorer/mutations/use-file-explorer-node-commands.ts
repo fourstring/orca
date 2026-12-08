@@ -2,6 +2,11 @@ import type React from 'react'
 import type { RefObject } from 'react'
 import { useCallback, useMemo } from 'react'
 import { useAppStore } from '@/store/index'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import {
+  delegateOpenAddProjectFromFolderInPrimary,
+  delegateOpenTerminalAtPathInPrimary
+} from '@/window-bus/right-sidebar-delegation-client'
 import { createNewTerminalTab } from '@/components/terminal/tab-lifecycle/terminal-tab-create'
 import type { Repo } from '../../../../../../shared/repository/repo-types'
 import {
@@ -155,16 +160,25 @@ export function useFileExplorerNodeCommands({
       if (!activeRepo || !canShowAddAsProjectAction(node, activeRepo)) {
         return
       }
-      openModal(
-        'confirm-add-project-from-folder',
-        buildAddProjectFromFolderModalData(node, activeRepo)
-      )
+      const modalData = buildAddProjectFromFolderModalData(node, activeRepo)
+      if (isAuxiliaryWorkbenchWindow()) {
+        void delegateOpenAddProjectFromFolderInPrimary({ modalData }).catch(() => undefined)
+        return
+      }
+      openModal('confirm-add-project-from-folder', modalData)
     },
     [activeRepo, openModal]
   )
   const handleOpenInTerminal = useCallback(
     (node: TreeNode) => {
       if (!activeWorktreeId || !node.isDirectory) {
+        return
+      }
+      if (isAuxiliaryWorkbenchWindow()) {
+        void delegateOpenTerminalAtPathInPrimary({
+          worktreeId: activeWorktreeId,
+          startupCwd: node.path
+        }).catch(() => undefined)
         return
       }
       createNewTerminalTab(activeWorktreeId, undefined, { startupCwd: node.path })

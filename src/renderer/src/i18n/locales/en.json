@@ -32591,6 +32591,21 @@
     },
     "recovery": {
       "sidebarHiddenDescription": "Sidebar is hidden and no files are open in this window."
+    },
+    "rightSidebar": {
+      "detachToWindow": "Detach sidebar to window",
+      "detachFailed": "Could not detach the sidebar into a new window."
+    },
+    "workspaces": {
+      "pinInThisWindow": "Pin in this window"
+    },
+    "delegation": {
+      "primaryUnavailable": "Could not reach the main Orca window.",
+      "primaryTimedOut": "The main Orca window took too long to respond. Please try again.",
+      "actionFailed": "Could not complete this action in the main Orca window.",
+      "invalidRequest": "Could not complete this cross-window request.",
+      "workspaceUnavailable": "Target workspace is no longer available in the main Orca window.",
+      "terminalOpenFailed": "Could not open a terminal for this folder."
     }
   }
 }

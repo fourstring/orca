@@ -5,6 +5,15 @@ import { activateTabAndFocusPane } from '@/lib/workspace/tabs/activate-tab-and-f
 import { activateAndRevealWorkspace } from '@/lib/workspace/activation/worktree-activation'
 import { findFolderWorkspaceOwner } from '@/lib/workspace/ownership/folder-workspace-runtime-owner'
 import { useAppStore } from '@/store/index'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
+import {
+  selectRunningAgentTargets,
+  useGlobalAgentDirectoryStore
+} from '@/window-bus/global-agent-directory-store'
+import {
+  delegateActivateWorkspaceInPrimary,
+  delegateVaultJumpToOriginalPane
+} from '@/window-bus/right-sidebar-delegation-client'
 import {
   selectWorktreesByRepo,
   selectDetectedWorktreesByRepo,
@@ -18,8 +27,13 @@ import { isBotGroupMemberSession } from '../../../../../../shared/bots/bot-group
 import { findStructuredAgentSessionTab } from '@/lib/agent-session/structured-agent-session-tab-activation'
 import { flashChatPaneRim } from '@/components/terminal-pane/input/focus/focused-pane-rim-flash'
 import { translate } from '@/i18n/i18n'
+import { makePaneKey, parsePaneKey } from '../../../../../../shared/workspace-layout/stable-pane-id'
 import { parseWorkspaceKey } from '../../../../../../shared/workspace/identity/workspace-scope'
-import { findOriginalAiVaultSessionPane } from './ai-vault-original-pane'
+import {
+  findOriginalAiVaultSessionPane,
+  promptsMatchSession,
+  type AiVaultOriginalPaneTarget
+} from './ai-vault-original-pane'
 import {
   createLazyAiVaultOriginalPaneIndex,
   findAiVaultSessionLiveStateInIndex,
@@ -61,19 +75,33 @@ export function useAiVaultOriginalPaneActions(): {
     }))
   )
 
+  const globalAgentTargets = useGlobalAgentDirectoryStore(selectRunningAgentTargets)
+
   const isStructuredSessionOpen = useCallback(
     (session: AiVaultSession): boolean => {
       const structured = session.structuredSession
-      return structured
-        ? Boolean(
-            findStructuredAgentSessionTab(originalPaneLookupState.unifiedTabsByWorktree, {
-              workspaceId: structured.workspaceId,
-              sessionId: structured.sessionId
-            })
-          )
-        : false
+      if (!structured) {
+        return false
+      }
+      if (
+        findStructuredAgentSessionTab(originalPaneLookupState.unifiedTabsByWorktree, {
+          workspaceId: structured.workspaceId,
+          sessionId: structured.sessionId
+        })
+      ) {
+        return true
+      }
+      if (!isAuxiliaryWorkbenchWindow()) {
+        return false
+      }
+      return globalAgentTargets.some(
+        (target) =>
+          target.kind === 'structured-chat' &&
+          target.sessionId === structured.sessionId &&
+          target.worktreeId === structured.workspaceId
+      )
     },
-    [originalPaneLookupState.unifiedTabsByWorktree]
+    [globalAgentTargets, originalPaneLookupState.unifiedTabsByWorktree]
   )
   // Build on first lookup because loading, filtered, or collapsed views may render no rows.
   const getOriginalPaneIndex = useMemo(
@@ -82,9 +110,57 @@ export function useAiVaultOriginalPaneActions(): {
   )
 
   const getOriginalPaneTarget = useCallback(
-    (session: AiVaultSession) =>
-      findOriginalAiVaultSessionPaneInIndex(getOriginalPaneIndex(), session),
-    [getOriginalPaneIndex]
+    (session: AiVaultSession): AiVaultOriginalPaneTarget | null => {
+      const localTarget = findOriginalAiVaultSessionPaneInIndex(getOriginalPaneIndex(), session)
+      if (localTarget || !isAuxiliaryWorkbenchWindow()) {
+        return localTarget
+      }
+      const directMatch = globalAgentTargets.find(
+        (target) =>
+          target.kind === 'tui-terminal' &&
+          target.paneId !== null &&
+          target.agentId === session.agent &&
+          target.sessionId === session.sessionId
+      )
+      if (directMatch && directMatch.paneId !== null) {
+        return {
+          paneKey: makePaneKey(directMatch.tabId, directMatch.paneId),
+          worktreeId: directMatch.worktreeId,
+          tabId: directMatch.tabId,
+          leafId: directMatch.paneId
+        }
+      }
+      for (const entry of Array.from(originalPaneLookupState.agentStatusByPaneKey.values())) {
+        if (entry.agentType !== session.agent) {
+          continue
+        }
+        const matched =
+          entry.providerSession?.id === session.sessionId ||
+          (entry.providerSession === undefined && promptsMatchSession(session, entry))
+        if (!matched) {
+          continue
+        }
+        const parsedEntryPane = parsePaneKey(entry.paneKey)
+        const livePane = globalAgentTargets.find(
+          (target) =>
+            target.kind === 'tui-terminal' &&
+            target.paneId !== null &&
+            target.tabId === entry.tabId &&
+            (parsedEntryPane === null || target.paneId === parsedEntryPane.leafId)
+        )
+        const leafId = parsedEntryPane?.leafId ?? livePane?.paneId ?? null
+        if (livePane && leafId !== null) {
+          return {
+            paneKey: makePaneKey(livePane.tabId, leafId),
+            worktreeId: livePane.worktreeId,
+            tabId: livePane.tabId,
+            leafId
+          }
+        }
+      }
+      return null
+    },
+    [getOriginalPaneIndex, globalAgentTargets, originalPaneLookupState.agentStatusByPaneKey]
   )
 
   const getSessionLiveState = useCallback(
@@ -95,6 +171,18 @@ export function useAiVaultOriginalPaneActions(): {
 
   const jumpToOriginalPane = useCallback(
     async function jumpToOriginalPane(session: AiVaultSession): Promise<boolean> {
+      if (isAuxiliaryWorkbenchWindow()) {
+        const delegated = await delegateVaultJumpToOriginalPane(session)
+        if (delegated.missingPane) {
+          toast.error(
+            translate(
+              'auto.components.right.sidebar.AiVaultPanel.originalPaneUnavailable',
+              'Original pane is no longer available.'
+            )
+          )
+        }
+        return delegated.opened
+      }
       if (
         session.structuredSession &&
         isBotGroupMemberSession(session.structuredSession.sessionId)
@@ -138,6 +226,10 @@ export function useAiVaultOriginalPaneActions(): {
   )
 
   const jumpToWorktree = useCallback((worktreeId: string): void => {
+    if (isAuxiliaryWorkbenchWindow()) {
+      void delegateActivateWorkspaceInPrimary({ worktreeId }).catch(() => undefined)
+      return
+    }
     revealSessionWorkspace(worktreeId)
   }, [])
 

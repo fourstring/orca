@@ -7,8 +7,19 @@ import { activateAndRevealWorkspace } from '@/lib/workspace/activation/worktree-
 import { beginLinkOpenRequest } from '@/lib/links/link-open-request'
 import { readHostBots } from '@/lib/bot-catalog-snapshot'
 import { useAppStore } from '@/store'
+import {
+  isAuxiliaryWorkbenchWindow,
+  readCurrentWindowSlotKey
+} from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
 import { selectFolderWorkspaces } from '@/store/workspaces/catalog/workspace-record-fields'
-import { getRepoExecutionHostId } from '../../../../../shared/execution-host/execution-host'
+import {
+  pinAuxiliaryWorkspaceToWorktree,
+  useAuxiliaryWorkspaceContextStore
+} from '@/window-bus/workspace-context-sync'
+import {
+  getRepoExecutionHostId,
+  parseExecutionHostId
+} from '../../../../../shared/execution-host/execution-host'
 import {
   getRuntimeTargetHostId,
   runtimeTargetEnvironmentId
@@ -111,7 +122,23 @@ export async function openBotItemFile(path: string, context: BotItemFileContext)
     return
   }
   const runtimeEnvironmentId = runtimeTargetEnvironmentId(runtimeContext.target)
-  activateAndRevealWorkspace(worktreeId, { providesInitialSurface: true })
+  if (isAuxiliaryWorkbenchWindow()) {
+    if (useAppStore.getState().activeWorktreeId !== worktreeId) {
+      const executionHostId = getRuntimeTargetHostId(runtimeContext.target)
+      const auxContext = useAuxiliaryWorkspaceContextStore.getState()
+      if (auxContext.seededFromStartup && auxContext.context.binding.mode === 'pin') {
+        pinAuxiliaryWorkspaceToWorktree(readCurrentWindowSlotKey(), worktreeId, executionHostId)
+      } else {
+        useAppStore
+          .getState()
+          .setActiveWorktree(worktreeId, parseExecutionHostId(executionHostId)?.id, {
+            auxiliaryViewOnly: true
+          })
+      }
+    }
+  } else {
+    activateAndRevealWorkspace(worktreeId, { providesInitialSurface: true })
+  }
   openLinkedFileInEditor(
     {
       filePath,
