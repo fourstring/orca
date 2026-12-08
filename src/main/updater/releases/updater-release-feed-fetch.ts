@@ -1,20 +1,24 @@
 import { net } from 'electron'
 import { MAIN_RELEASE_REPO, normalizeTagToVersion } from '../../../shared/updater/release-channel'
+import {
+  getGithubReleaseAtomFeedUrl,
+  getGithubReleasesBaseUrl
+} from '../../../shared/updater/release-mirror'
+import { configuredGithubReleaseMirror } from './release-mirror-setting'
 import { compareVersions, isValidVersion } from './updater-fallback'
 import { raceWithAbort, type DatedReleaseTag } from './updater-release-delay'
 import { FETCH_TIMEOUT_MS } from './updater-release-readiness'
 
-const ATOM_FEED_URL = `https://github.com/${MAIN_RELEASE_REPO}/releases.atom`
 // Atom includes stable and prerelease tags without channel filtering.
 const ENTRY_RE = /<entry>([\s\S]*?)<\/entry>/g
-const TAG_HREF_PREFIX = `href="https://github.com/${MAIN_RELEASE_REPO}/releases/tag/`
+const DEFAULT_TAG_HREF_PREFIX = `href="https://github.com/${MAIN_RELEASE_REPO}/releases/tag/`
 const ENTRY_UPDATED_RE = /<updated>([^<]+)<\/updated>/
 // Why: the feed is ~3 MB uncompressed and GitHub can take seconds to render it, so a total 5 s
 // deadline failed slow links mid-body (#55015). Only a body stall fails fast; retries and the
 // slow first byte all share the cap, which bounds the update check.
 const FEED_TOTAL_TIMEOUT_MS = 15_000
 const FEED_MAX_ATTEMPTS = 3
-let inFlightFeedFetch: Promise<DatedReleaseTag[] | null> | null = null
+const inFlightFeedFetchByUrl = new Map<string, Promise<DatedReleaseTag[] | null>>()
 
 export async function fetchReleaseFeedTags(
   signal?: AbortSignal
@@ -22,25 +26,30 @@ export async function fetchReleaseFeedTags(
   if (signal?.aborted) {
     return null
   }
-  const existing = inFlightFeedFetch
+  const mirror = configuredGithubReleaseMirror()
+  const atomFeedUrl = getGithubReleaseAtomFeedUrl(MAIN_RELEASE_REPO, mirror)
+  const existing = inFlightFeedFetchByUrl.get(atomFeedUrl)
   if (existing) {
     return raceWithAbort(existing, signal)
   }
-  const load = loadReleaseFeedTags()
-  inFlightFeedFetch = load
+  const load = loadReleaseFeedTags(atomFeedUrl, mirror)
+  inFlightFeedFetchByUrl.set(atomFeedUrl, load)
   void load.finally(() => {
-    if (inFlightFeedFetch === load) {
-      inFlightFeedFetch = null
+    if (inFlightFeedFetchByUrl.get(atomFeedUrl) === load) {
+      inFlightFeedFetchByUrl.delete(atomFeedUrl)
     }
   })
   return raceWithAbort(load, signal)
 }
 
-async function loadReleaseFeedTags(): Promise<DatedReleaseTag[] | null> {
+async function loadReleaseFeedTags(
+  atomFeedUrl: string,
+  mirror: string | null
+): Promise<DatedReleaseTag[] | null> {
   const deadline = AbortSignal.timeout(FEED_TOTAL_TIMEOUT_MS)
   for (let attempt = 1; ; attempt++) {
     try {
-      return await fetchReleaseFeedOnce(deadline)
+      return await fetchReleaseFeedOnce(atomFeedUrl, mirror, deadline)
     } catch {
       // Stalls, resets, TLS errors and 5xx retry below while the shared deadline allows.
     }
@@ -52,7 +61,11 @@ async function loadReleaseFeedTags(): Promise<DatedReleaseTag[] | null> {
   }
 }
 
-async function fetchReleaseFeedOnce(deadline: AbortSignal): Promise<DatedReleaseTag[] | null> {
+async function fetchReleaseFeedOnce(
+  atomFeedUrl: string,
+  mirror: string | null,
+  deadline: AbortSignal
+): Promise<DatedReleaseTag[] | null> {
   const stalled = new AbortController()
   let stallTimer: ReturnType<typeof setTimeout> | undefined
   const armStallTimer = (): void => {
@@ -61,7 +74,7 @@ async function fetchReleaseFeedOnce(deadline: AbortSignal): Promise<DatedRelease
   }
   try {
     // Headers wait on the total deadline only; the stall timer starts with the body.
-    const res = await net.fetch(ATOM_FEED_URL, {
+    const res = await net.fetch(atomFeedUrl, {
       signal: AbortSignal.any([stalled.signal, deadline])
     })
     if (!res.ok || !res.body) {
@@ -82,19 +95,33 @@ async function fetchReleaseFeedOnce(deadline: AbortSignal): Promise<DatedRelease
       }
       chunks.push(value)
     }
-    return parseReleaseFeed(Buffer.concat(chunks).toString('utf8'))
+    return parseReleaseFeed(Buffer.concat(chunks).toString('utf8'), mirror)
   } finally {
     clearTimeout(stallTimer)
   }
 }
 
-function parseReleaseFeed(body: string): DatedReleaseTag[] {
+function extractAtomEntryTag(entryXml: string, tagHrefPrefixes: readonly string[]): string | null {
+  for (const prefix of tagHrefPrefixes) {
+    const start = entryXml.indexOf(prefix)
+    if (start === -1) {
+      continue
+    }
+    const end = entryXml.indexOf('"', start + prefix.length)
+    if (end !== -1) {
+      return entryXml.slice(start + prefix.length, end) || null
+    }
+  }
+  return null
+}
+
+function parseReleaseFeed(body: string, mirror: string | null): DatedReleaseTag[] {
+  const tagHrefPrefixes = mirror
+    ? [`href="${getGithubReleasesBaseUrl(MAIN_RELEASE_REPO, mirror)}/tag/`, DEFAULT_TAG_HREF_PREFIX]
+    : [DEFAULT_TAG_HREF_PREFIX]
   const tags: DatedReleaseTag[] = []
   for (const entry of body.matchAll(ENTRY_RE)) {
-    const start = entry[1].indexOf(TAG_HREF_PREFIX)
-    const end = start === -1 ? -1 : entry[1].indexOf('"', start + TAG_HREF_PREFIX.length)
-    const tag =
-      start === -1 || end === -1 ? undefined : entry[1].slice(start + TAG_HREF_PREFIX.length, end)
+    const tag = extractAtomEntryTag(entry[1], tagHrefPrefixes)
     if (!tag) {
       continue
     }

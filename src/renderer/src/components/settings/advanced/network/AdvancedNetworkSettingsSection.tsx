@@ -16,6 +16,7 @@ import { Input } from '../../../ui/input'
 import { Label } from '../../../ui/label'
 import { Textarea } from '../../../ui/textarea'
 import { getAdvancedNetworkSearchEntries } from './advanced-network-search'
+import { GithubReleaseMirrorSettingField } from './GithubReleaseMirrorSettingField'
 import { NodeDistMirrorSettingField } from './NodeDistMirrorSettingField'
 import { SearchableSetting } from '../../section-layout/SearchableSetting'
 import { useSettingsTargetReveal } from '../../section-layout/settings-target-highlight'
@@ -36,7 +37,8 @@ export function hasConfiguredNetworkProxy(settings: GlobalSettings): boolean {
   return Boolean(
     settings.httpProxyUrl?.trim() ||
     settings.httpProxyBypassRules?.trim() ||
-    settings.nodeDistMirrorUrl?.trim()
+    settings.nodeDistMirrorUrl?.trim() ||
+    settings.githubReleaseMirrorUrl?.trim()
   )
 }
 
@@ -364,6 +366,11 @@ export function AdvancedNetworkSettingsSection({
                 onCommit={(nodeDistMirrorUrl) => updateSettings({ nodeDistMirrorUrl })}
               />
             </div>
+
+            <GithubReleaseMirrorSettingField
+              value={settings.githubReleaseMirrorUrl}
+              onCommit={(githubReleaseMirrorUrl) => updateSettings({ githubReleaseMirrorUrl })}
+            />
           </div>
         </CollapsibleContent>
       </Collapsible>

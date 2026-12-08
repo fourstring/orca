@@ -44,6 +44,7 @@ export function GeneralUpdateSettingsSection({
   const [appVersion, setAppVersion] = useState<string | null>(null)
   const installTarget = useAppStore((s) => s.retainedUpdateTarget)
   const appIcon = useAppStore((s) => s.settings?.appIcon)
+  const releaseMirrorUrl = useAppStore((s) => s.settings?.githubReleaseMirrorUrl)
   const automaticUpdateMode = useAppStore((s) => resolveAutomaticUpdateMode(s.settings))
   const teamPolicy = useAppStore(
     (s) => getOrcaCloudTeamCapabilities(s.orcaProfileAuthStatus)?.teamPolicy
@@ -152,6 +153,7 @@ export function GeneralUpdateSettingsSection({
           status={updateStatus}
           appVersion={appVersion}
           iconUrl={getBuiltInAppIconUrl(appIcon)}
+          releaseMirrorUrl={releaseMirrorUrl}
           onDownload={handleDownload}
           onRestart={handleRestartToUpdate}
         />

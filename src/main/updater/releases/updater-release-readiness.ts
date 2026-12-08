@@ -5,19 +5,26 @@ import {
   MAIN_RELEASE_REPO,
   WINDOWS_ARM64_UPDATE_CHANNEL
 } from '../../../shared/updater/release-channel'
+import {
+  getGithubReleaseDownloadUrl,
+  getGithubReleasesBaseUrl
+} from '../../../shared/updater/release-mirror'
 import type { RemoteServerUpdateInstallMode } from '../../../shared/remote-runtime/host-catalog/remote-server-update'
 import { readManifestDaemonProtocolVersion } from '../../../shared/updater/daemon-protocol-downgrade'
 import { isWindowsArm64 } from '../../windows-arm64'
+import { configuredGithubReleaseMirror } from './release-mirror-setting'
 import { raceWithAbort } from './updater-release-delay'
 
 const inFlightAssetHeads = new Map<string, Promise<ReleaseReadiness>>()
 
-const RELEASES_DOWNLOAD_BASE = `https://github.com/${MAIN_RELEASE_REPO}/releases/download`
-const RELEASES_DOWNLOAD_PREFIX = `${RELEASES_DOWNLOAD_BASE.toLowerCase()}/`
 export const FETCH_TIMEOUT_MS = 5000
 
+function getReleasesDownloadPrefix(): string {
+  return `${getGithubReleasesBaseUrl(MAIN_RELEASE_REPO, configuredGithubReleaseMirror()).toLowerCase()}/download/`
+}
+
 export function getReleaseDownloadUrl(tag: string): string {
-  return `${RELEASES_DOWNLOAD_BASE}/${encodeURIComponent(tag)}`
+  return getGithubReleaseDownloadUrl(MAIN_RELEASE_REPO, tag, configuredGithubReleaseMirror())
 }
 
 function getPlatformManifestName(): string {
@@ -135,19 +142,19 @@ async function getReleaseAssetReadiness(
   if (signal?.aborted) {
     return 'unavailable'
   }
-  const key = `${tag}\0${assetName}\0${forceManualRedirect ? 1 : 0}`
+  const isRelativeAsset = !/^https?:\/\//i.test(assetName)
+  const assetUrl = isRelativeAsset
+    ? getReleaseAssetUrl(tag, assetName.split('/').findLast(Boolean) ?? assetName)
+    : assetName
+  const key = `${assetUrl}\0${forceManualRedirect ? 1 : 0}`
   const existing = inFlightAssetHeads.get(key)
   if (existing) {
     return (await raceWithAbort(existing, signal)) ?? 'unavailable'
   }
-  const isRelativeAsset = !/^https?:\/\//i.test(assetName)
   const isGitHubReleaseAsset =
     forceManualRedirect ||
     (process.platform === 'win32' &&
-      (isRelativeAsset || assetName.toLowerCase().startsWith(RELEASES_DOWNLOAD_PREFIX)))
-  const assetUrl = isRelativeAsset
-    ? getReleaseAssetUrl(tag, assetName.split('/').findLast(Boolean) ?? assetName)
-    : assetName
+      (isRelativeAsset || assetName.toLowerCase().startsWith(getReleasesDownloadPrefix())))
   const load = (async (): Promise<ReleaseReadiness> => {
     // Why: net.fetch HEAD leaves its response without an error listener, so a proxy 407 would crash main.
     const response = await requestReleaseHead(assetUrl, isGitHubReleaseAsset ? 'manual' : 'follow')

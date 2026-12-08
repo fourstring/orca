@@ -9,11 +9,16 @@ import {
   type ReleaseBuild,
   type ReleaseChannel
 } from '../../../shared/updater/release-channel'
+import {
+  getGithubReleaseDownloadUrl,
+  getGithubReleaseTagUrl
+} from '../../../shared/updater/release-mirror'
 import { parseRetryAfterHeaderMs } from '../../../shared/network/retry-after-header'
 import {
   getGhRateLimitBlockedUntilMs,
   recordGhPrimaryRateLimit
 } from '../../git/command-runner/hosted-cli/gh-rate-limit-breaker'
+import { configuredGithubReleaseMirror } from './release-mirror-setting'
 import { isValidVersion } from './updater-fallback'
 import { rejectReleaseApiToken, resolveReleaseApiToken } from './updater-release-api-token'
 import { UpdaterCodedError } from '../lifecycle/updater-coded-error'
@@ -108,7 +113,7 @@ function releaseListError(
 }
 
 export function getReleaseDownloadUrlForRepo(repo: string, tag: string): string {
-  return `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}`
+  return getGithubReleaseDownloadUrl(repo, tag, configuredGithubReleaseMirror())
 }
 
 type GitHubReleaseEntry = {
@@ -163,9 +168,9 @@ function parseReleaseEntry(
     name: name && name !== tag ? name : null,
     publishedAt: typeof entry.published_at === 'string' ? entry.published_at : null,
     releaseUrl:
-      typeof entry.html_url === 'string'
+      typeof entry.html_url === 'string' && !configuredGithubReleaseMirror()
         ? entry.html_url
-        : `https://github.com/${repo}/releases/tag/${encodeURIComponent(tag)}`,
+        : getGithubReleaseTagUrl(repo, tag, configuredGithubReleaseMirror()),
     installerUrl: installerAsset
       ? `${getReleaseDownloadUrlForRepo(repo, tag)}/${encodeURIComponent(installerAsset)}`
       : null

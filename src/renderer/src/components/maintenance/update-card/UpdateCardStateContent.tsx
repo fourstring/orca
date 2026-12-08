@@ -23,6 +23,7 @@ export function UpdateCardStateContent({
   linuxPackageRecovery,
   isLocalBuild,
   hasStartedDownload,
+  releaseMirrorUrl,
   prefersReducedMotion,
   mediaFailed,
   mediaLoaded,
@@ -42,6 +43,7 @@ export function UpdateCardStateContent({
   } | null
   isLocalBuild: boolean
   hasStartedDownload: boolean
+  releaseMirrorUrl?: string
   prefersReducedMotion: boolean
   mediaFailed: boolean
   mediaLoaded: boolean
@@ -87,7 +89,7 @@ export function UpdateCardStateContent({
         releaseUrl={
           isLocalBuild
             ? undefined
-            : getReleaseNotesUrlForVersion(linuxPackageRecovery.recovery.version)
+            : getReleaseNotesUrlForVersion(linuxPackageRecovery.recovery.version, releaseMirrorUrl)
         }
         onClose={onCollapse}
       />
@@ -153,6 +155,7 @@ export function UpdateCardStateContent({
         onMediaLoad={onMediaLoad}
         onCollapse={onCollapse}
         showReleaseNotes={!isLocalBuild}
+        releaseMirrorUrl={releaseMirrorUrl}
       />
     )
   }
@@ -161,7 +164,7 @@ export function UpdateCardStateContent({
   }
   const releaseUrl = isLocalBuild
     ? undefined
-    : (status.releaseUrl ?? getReleaseNotesUrlForVersion(status.version))
+    : (status.releaseUrl ?? getReleaseNotesUrlForVersion(status.version, releaseMirrorUrl))
   return changelog?.release ? (
     <UpdateAvailableRichContent
       release={changelog.release}

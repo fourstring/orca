@@ -29,6 +29,7 @@ export function UpdateCard(): React.JSX.Element | null {
   const [mediaFailed, setMediaFailed] = useState(false)
   const [mediaLoaded, setMediaLoaded] = useState(false)
   const installTarget = useAppStore((state) => state.retainedUpdateTarget)
+  const releaseMirrorUrl = useAppStore((state) => state.settings?.githubReleaseMirrorUrl)
   const [installFailure, setInstallFailure] = useState<{
     target: RetainedUpdateTarget
     message: string
@@ -248,6 +249,7 @@ export function UpdateCard(): React.JSX.Element | null {
       linuxPackageRecovery={linuxPackageRecovery}
       isLocalBuild={isLocalBuild}
       hasStartedDownload={hasStartedDownload.current}
+      releaseMirrorUrl={releaseMirrorUrl}
       prefersReducedMotion={prefersReducedMotion}
       mediaFailed={mediaFailed}
       mediaLoaded={mediaLoaded}

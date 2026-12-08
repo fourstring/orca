@@ -1,5 +1,10 @@
 import { PROTOCOL_VERSION } from '../../daemon/protocol/daemon-protocol-version'
 import { MAIN_RELEASE_REPO, normalizeTagToVersion } from '../../../shared/updater/release-channel'
+import {
+  extractReleaseTagFromRedirectLocation,
+  getGithubReleaseLatestUrl
+} from '../../../shared/updater/release-mirror'
+import { configuredGithubReleaseMirror } from './release-mirror-setting'
 import { isPrereleaseVersion, isValidVersion } from './updater-fallback'
 import {
   getPlatformManifestStatus,
@@ -9,47 +14,43 @@ import {
 import { raceWithAbort } from './updater-release-delay'
 import { isHeldForDaemonProtocol } from './updater-daemon-protocol-hold'
 
-const LATEST_RELEASE_URL = `https://github.com/${MAIN_RELEASE_REPO}/releases/latest`
-const RELEASE_TAG_PATH_PREFIX = `/${MAIN_RELEASE_REPO}/releases/tag/`
-let inFlightLatestReleaseTag: Promise<string | null> | null = null
+const inFlightLatestReleaseTagByUrl = new Map<string, Promise<string | null>>()
 
 async function resolveLatestStableTagName(signal?: AbortSignal): Promise<string | null> {
   if (signal?.aborted) {
     return null
   }
-  const existing = inFlightLatestReleaseTag
+  const mirror = configuredGithubReleaseMirror()
+  const latestReleaseUrl = getGithubReleaseLatestUrl(MAIN_RELEASE_REPO, mirror)
+  const existing = inFlightLatestReleaseTagByUrl.get(latestReleaseUrl)
   if (existing) {
     return raceWithAbort(existing, signal)
   }
   const load = (async (): Promise<string | null> => {
     try {
       // Resolve only the release-page redirect; installer redirects continue on to signed storage URLs.
-      const response = await requestReleaseHead(LATEST_RELEASE_URL, 'manual')
+      const response = await requestReleaseHead(latestReleaseUrl, 'manual')
       if (!response?.redirectUrl || response.statusCode < 300 || response.statusCode >= 400) {
         return null
       }
-      const target = new URL(response.redirectUrl, LATEST_RELEASE_URL)
-      if (
-        target.origin !== 'https://github.com' ||
-        !target.pathname.startsWith(RELEASE_TAG_PATH_PREFIX)
-      ) {
+      const tag = extractReleaseTagFromRedirectLocation(
+        response.redirectUrl,
+        MAIN_RELEASE_REPO,
+        mirror
+      )
+      if (!tag) {
         return null
       }
-      const rawTag = target.pathname.slice(RELEASE_TAG_PATH_PREFIX.length)
-      if (!rawTag || rawTag.includes('/')) {
-        return null
-      }
-      const tag = decodeURIComponent(rawTag)
       const version = normalizeTagToVersion(tag)
       return !isValidVersion(version) || isPrereleaseVersion(version) ? null : tag
     } catch {
       return null
     }
   })()
-  inFlightLatestReleaseTag = load
+  inFlightLatestReleaseTagByUrl.set(latestReleaseUrl, load)
   void load.finally(() => {
-    if (inFlightLatestReleaseTag === load) {
-      inFlightLatestReleaseTag = null
+    if (inFlightLatestReleaseTagByUrl.get(latestReleaseUrl) === load) {
+      inFlightLatestReleaseTagByUrl.delete(latestReleaseUrl)
     }
   })
   return raceWithAbort(load, signal)

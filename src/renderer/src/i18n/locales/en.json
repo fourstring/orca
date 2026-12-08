@@ -10164,6 +10164,9 @@
           "nodeDistMirrorLabel": "Node.js Download Mirror",
           "nodeDistMirrorPlaceholder": "https://mirror.example.com/nodejs/dist",
           "nodeDistMirrorDescription": "Optional. A copy of nodejs.org/dist that Orca uses first when it installs Node on SSH and WSL servers. Each file is still checked against the release Orca expects.",
+          "githubReleaseMirrorLabel": "Update Release Mirror",
+          "githubReleaseMirrorPlaceholder": "https://mirror.example.com/github",
+          "githubReleaseMirrorDescription": "Optional. Base prefix for a GitHub mirror serving <prefix>/<owner>/<repo>/releases/{latest,tag,download}. Leave empty to use github.com directly or ORCA_GITHUB_RELEASE_MIRROR.",
           "configureProxy": "Configure proxy",
           "f8ec545b7c": "HTTP proxy",
           "abbc3efa4a": "Proxy bypass rules"
@@ -12437,6 +12440,8 @@
             "c56cb6f1c2": "network",
             "nodeDistMirror": "mirror",
             "nodeDistNodejs": "nodejs",
+            "githubReleaseMirror": "github",
+            "githubReleaseUpdate": "update",
             "3566fce83f": "localhost",
             "91a46caafc": "no_proxy",
             "3a73054565": "bypass",

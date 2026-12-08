@@ -31,12 +31,13 @@ import {
   resolveOrcadReleaseBaseUrl,
   resolveOrcadReleaseTarget
 } from './orcad-release-source'
+import { MAIN_RELEASE_REPO } from '../../../shared/updater/release-channel'
 import { streamAndHashDownload } from './orcad-release-stream'
 
 const digest = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824'
 const asset = 'orca-server-linux-x64.tar.gz'
 const manifest = 'orca-server-sha256sums.txt'
-const publishedReleaseUrl = 'https://github.com/stablyai/orca/releases'
+const publishedReleaseUrl = `https://github.com/${MAIN_RELEASE_REPO}/releases`
 const servers: Server[] = []
 const tempDirs: string[] = []
 
@@ -768,5 +769,51 @@ describe('orcad release stream', () => {
         path
       )
     ).rejects.toThrow(/exceeds maximum size/)
+  })
+
+  it('resolves and downloads from a prefixed ORCA_GITHUB_RELEASE_MIRROR and refuses off-origin redirects', async () => {
+    const mirror = 'https://mirror.corp.internal:8443/gh-prefix'
+    vi.stubEnv('ORCA_GITHUB_RELEASE_MIRROR', mirror)
+    const checksumUrl = `${mirror}/fourstring/orca/releases/download/v1.4.214-custom.0.2.0/orca-server-sha256sums.txt`
+    const resolution = await resolveOrcadReleaseTarget({
+      arch: 'x64',
+      fetcher: async (input) => {
+        const url = String(input)
+        if (url === `${mirror}/fourstring/orca/releases/latest`) {
+          // Even an unrewritten upstream Location resolves back to the mirror download base.
+          return new Response(null, {
+            status: 302,
+            headers: {
+              location: 'https://github.com/fourstring/orca/releases/tag/v1.4.214-custom.0.2.0'
+            }
+          })
+        }
+        if (url === checksumUrl) {
+          return new Response(`${digest}  ${asset}\n`, { status: 200 })
+        }
+        return new Response(null, { status: 404 })
+      }
+    })
+    expect(resolution).toEqual({
+      available: true,
+      release: {
+        tag: 'v1.4.214-custom.0.2.0',
+        version: '1.4.214-custom.0.2.0',
+        assetName: asset,
+        tarballUrl: `${mirror}/fourstring/orca/releases/download/v1.4.214-custom.0.2.0/${asset}`,
+        expectedSha256: digest
+      }
+    })
+
+    await expect(
+      fetchWithVerifiedRedirects(checksumUrl, {
+        mirrorOrigin: 'https://mirror.corp.internal:8443',
+        fetcher: async () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: 'http://mirror.corp.internal:8443/downgrade' }
+          })
+      })
+    ).rejects.toThrow(/configured GitHub release mirror origin/)
   })
 })

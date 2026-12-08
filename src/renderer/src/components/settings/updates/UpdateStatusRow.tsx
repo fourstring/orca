@@ -28,6 +28,7 @@ type UpdateStatusRowProps = {
   status: UpdateStatus
   appVersion: string | null
   iconUrl: string
+  releaseMirrorUrl?: string
   onDownload: () => void
   onRestart: () => void
 }
@@ -115,9 +116,9 @@ function lineCopy(line: UpdateStatusLine, t: Translate, intlLocale: string): Lin
   }
 }
 
-function releaseNotesUrl(status: UpdateStatus, version: string): string {
+function releaseNotesUrl(status: UpdateStatus, version: string, releaseMirrorUrl?: string): string {
   const url = 'releaseUrl' in status ? status.releaseUrl : undefined
-  return url ?? getReleaseNotesUrlForVersion(version)
+  return url ?? getReleaseNotesUrlForVersion(version, releaseMirrorUrl)
 }
 
 /** Dev builds carry a long build suffix; the semver must stay whole, so only the suffix truncates. */
@@ -136,6 +137,7 @@ export function UpdateStatusRow({
   status,
   appVersion,
   iconUrl,
+  releaseMirrorUrl,
   onDownload,
   onRestart
 }: UpdateStatusRowProps): React.JSX.Element {
@@ -209,7 +211,7 @@ export function UpdateStatusRow({
                       ·
                     </span>
                     <a
-                      href={releaseNotesUrl(status, model.notesVersion)}
+                      href={releaseNotesUrl(status, model.notesVersion, releaseMirrorUrl)}
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={openAppHttpLinkFromAnchor}

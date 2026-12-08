@@ -12,6 +12,7 @@ import type { RuntimeStatus } from '../../../shared/remote-runtime/session-graph
 import { getActiveTeamCapabilities } from '../../orca-profiles/cloud-auth/active-team-capabilities'
 import type { UpdateCheckVariant } from '../lifecycle/updater-types'
 import { getEmergencyUpdateFloor } from './updater-emergency-policy'
+import { shouldSkipAtomForMirror } from './release-mirror-setting'
 import { isOfferableUpdate, isValidVersion } from './updater-fallback'
 import { fetchLatestStableReleaseTag } from './updater-latest-stable-release'
 import { fetchNewerReleaseTagsWithReadiness } from './updater-prerelease-feed'
@@ -230,59 +231,70 @@ export async function resolveRemoteServerReleaseTarget(
   const probeReadiness = deps.probeTagReadiness ?? probeRemoteServerTagReadiness
   const probeManifestStatus = (tag: string, signal?: AbortSignal) =>
     probeReadiness(tag, target, signal)
-  const fetchTags = deps.fetchReleaseTags ?? fetchNewerReleaseTagsWithReadiness
-  const result = await fetchTags(currentVersion, 1, {
-    includePrerelease: selection.includePrerelease,
-    ...(selection.isPerfCheck ? { releaseFilter: 'perf' as const } : {}),
-    ...(selection.minimumVersion ? { minimumVersion: selection.minimumVersion } : {}),
-    ...(selection.delayDays > 0
-      ? { minReleaseAgeMs: updateDelayDaysToMs(selection.delayDays), now }
-      : {}),
-    probeManifestStatus,
-    ...(target.hostPlatform ? { platform: target.hostPlatform } : {}),
-    ...(isLinuxHeadlessServerTarget(target) ? { requiredAsset: ORCA_SERVER_SHA256SUMS_ASSET } : {}),
-    skipDaemonProtocolHold: true,
-    signal: deps.signal
-  })
-  const delayedUpdate = toDelayedUpdate(result.releaseDelay?.heldRelease, selection.delayDays)
-  if (selection.delayDays > 0 && !result.releaseDelay) {
-    return { kind: 'unavailable' }
+  const skipAtomForMirror = !deps.fetchReleaseTags && shouldSkipAtomForMirror(selection)
+  let delayedUpdate: DelayedUpdate | null = null
+  let releaseDelay: Awaited<ReturnType<typeof fetchNewerReleaseTagsWithReadiness>>['releaseDelay']
+  if (!skipAtomForMirror) {
+    const fetchTags = deps.fetchReleaseTags ?? fetchNewerReleaseTagsWithReadiness
+    const result = await fetchTags(currentVersion, 1, {
+      includePrerelease: selection.includePrerelease,
+      ...(selection.isPerfCheck ? { releaseFilter: 'perf' as const } : {}),
+      ...(selection.minimumVersion ? { minimumVersion: selection.minimumVersion } : {}),
+      ...(selection.delayDays > 0
+        ? { minReleaseAgeMs: updateDelayDaysToMs(selection.delayDays), now }
+        : {}),
+      probeManifestStatus,
+      ...(target.hostPlatform ? { platform: target.hostPlatform } : {}),
+      ...(isLinuxHeadlessServerTarget(target)
+        ? { requiredAsset: ORCA_SERVER_SHA256SUMS_ASSET }
+        : {}),
+      skipDaemonProtocolHold: true,
+      signal: deps.signal
+    })
+    releaseDelay = result.releaseDelay
+    delayedUpdate = toDelayedUpdate(releaseDelay?.heldRelease, selection.delayDays)
+    if (selection.delayDays > 0 && !releaseDelay) {
+      return { kind: 'unavailable' }
+    }
+    if (result.tags[0]) {
+      return { kind: 'target', targetTag: result.tags[0], delayedUpdate }
+    }
+    if (result.state === 'not-ready') {
+      return result.lastGoodTag
+        ? { kind: 'target', targetTag: result.lastGoodTag, delayedUpdate }
+        : { kind: 'not-ready' }
+    }
+    if (
+      result.state === 'unavailable' &&
+      result.unavailableReason === 'manifest' &&
+      !selection.includePrerelease
+    ) {
+      return { kind: 'unavailable' }
+    }
+    if (selection.isPerfCheck || selection.minimumVersion) {
+      return result.state === 'no-newer'
+        ? { kind: 'not-available', delayedUpdate }
+        : { kind: 'unavailable' }
+    }
+    if (
+      releaseDelay?.heldRelease ||
+      (result.state === 'no-newer' && (selection.includePrerelease || result.hadChannelCandidates))
+    ) {
+      return { kind: 'not-available', delayedUpdate }
+    }
   }
-  if (result.tags[0]) {
-    return { kind: 'target', targetTag: result.tags[0], delayedUpdate }
-  }
-  if (result.state === 'not-ready') {
-    return result.lastGoodTag
-      ? { kind: 'target', targetTag: result.lastGoodTag, delayedUpdate }
-      : { kind: 'not-ready' }
-  }
-  if (
-    result.state === 'unavailable' &&
-    result.unavailableReason === 'manifest' &&
-    !selection.includePrerelease
-  ) {
-    return { kind: 'unavailable' }
-  }
-  if (selection.isPerfCheck || selection.minimumVersion) {
-    return result.state === 'no-newer'
-      ? { kind: 'not-available', delayedUpdate }
-      : { kind: 'unavailable' }
-  }
-  if (
-    result.releaseDelay?.heldRelease ||
-    (result.state === 'no-newer' && (selection.includePrerelease || result.hadChannelCandidates))
-  ) {
-    return { kind: 'not-available', delayedUpdate }
-  }
-  // Atom feed timeout/outage with zero delay still falls back to /releases/latest for stable releases.
+  // Atom feed timeout/outage (or mirror direct mode) with zero delay resolves via /releases/latest for stable releases.
   const fetchLatest = deps.fetchLatestStableTag ?? fetchLatestStableReleaseTag
   const { tag: stableTag } = await fetchLatest(currentVersion, 0, {
     probeTagReadiness: probeManifestStatus,
     skipDaemonProtocolHold: true,
     signal: deps.signal
   })
-  if (stableTag && isOfferableUpdate(normalizeTagToVersion(stableTag), currentVersion)) {
-    if (result.releaseDelay && !result.releaseDelay.isTagOldEnough(stableTag)) {
+  if (stableTag) {
+    if (!isOfferableUpdate(normalizeTagToVersion(stableTag), currentVersion)) {
+      return { kind: 'not-available', delayedUpdate }
+    }
+    if (releaseDelay && !releaseDelay.isTagOldEnough(stableTag)) {
       return { kind: 'not-available', delayedUpdate }
     }
     return { kind: 'target', targetTag: stableTag, delayedUpdate }

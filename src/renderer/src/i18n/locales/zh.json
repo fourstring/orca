@@ -8836,6 +8836,9 @@
           "nodeDistMirrorPlaceholder": "https://mirror.example.com/nodejs/dist",
           "nodeDistMirrorDescription": "可选，nodejs.org/dist 的镜像副本，Orca 在 SSH 和 WSL 服务器上安装 Node 时会优先使用，每个文件仍会按 Orca 预期的发行版本进行校验",
           "nodeDistMirrorLabel": "Node.js 下载镜像",
+          "githubReleaseMirrorLabel": "更新发布镜像",
+          "githubReleaseMirrorPlaceholder": "https://mirror.example.com/github",
+          "githubReleaseMirrorDescription": "可选，GitHub 镜像前缀地址，需提供 <prefix>/<owner>/<repo>/releases/{latest,tag,download} 路径；留空则直连 github.com 或使用环境变量 ORCA_GITHUB_RELEASE_MIRROR",
           "f8ec545b7c": "HTTP 代理",
           "abbc3efa4a": "代理绕过规则"
         },
@@ -11110,6 +11113,8 @@
             "omp": "OMP",
             "nodeDistMirror": "镜像",
             "nodeDistNodejs": "nodejs",
+            "githubReleaseMirror": "github",
+            "githubReleaseUpdate": "更新",
             "d9168badd2": "自动保存延迟",
             "34cda90656": "提示缓存定时器",
             "b8e1e1ac68": "默认差异文件树",

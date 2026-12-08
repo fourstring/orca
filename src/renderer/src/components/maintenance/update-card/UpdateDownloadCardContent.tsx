@@ -21,7 +21,8 @@ export function UpdateDownloadingContent({
   onMediaError,
   onMediaLoad,
   onCollapse,
-  showReleaseNotes
+  showReleaseNotes,
+  releaseMirrorUrl
 }: {
   version: string
   percent: number
@@ -33,10 +34,13 @@ export function UpdateDownloadingContent({
   onMediaLoad: () => void
   onCollapse: () => void
   showReleaseNotes: boolean
+  releaseMirrorUrl?: string
 }): React.JSX.Element {
   const t = useTranslate()
   const release = changelog?.release
-  const releaseNotesUrl = release ? release.releaseNotesUrl : getReleaseNotesUrlForVersion(version)
+  const releaseNotesUrl = release
+    ? release.releaseNotesUrl
+    : getReleaseNotesUrlForVersion(version, releaseMirrorUrl)
   const showMedia =
     release?.mediaUrl && !mediaFailed && !(prefersReducedMotion && isAnimatedGif(release.mediaUrl))
   return (

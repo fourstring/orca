@@ -407,4 +407,25 @@ describe('resolveHostPinnedRemoteTarget', () => {
     expect(result).toEqual({ kind: 'not-available', delayedUpdate: null })
     expect(probeManifest).not.toHaveBeenCalled()
   })
+
+  it('skips Atom and returns not-available when mirror latest matches currentVersion', async () => {
+    vi.stubEnv('ORCA_GITHUB_RELEASE_MIRROR', 'https://mirror.corp.internal/gh')
+    try {
+      const fetchLatestStableTag = vi.fn(async () => ({ tag: 'v1.4.214-custom.0.2.0' }))
+      const result = await resolveRemoteServerReleaseTarget(
+        {
+          currentVersion: '1.4.214-custom.0.2.0',
+          hostPlatform: 'linux',
+          installMode: 'supervised-headless-serve'
+        },
+        {},
+        { emergencyFloor: null, memberChannel: null, getUpdateDelayDays: () => 0 },
+        { fetchLatestStableTag }
+      )
+      expect(fetchLatestStableTag).toHaveBeenCalledTimes(1)
+      expect(result).toEqual({ kind: 'not-available', delayedUpdate: null })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
 })

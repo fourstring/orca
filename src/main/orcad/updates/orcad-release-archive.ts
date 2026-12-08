@@ -77,7 +77,7 @@ export async function downloadAndExtractOrcadRelease(options: {
   inactivityTimeoutMs?: number
   fetcher?: typeof fetch
 }): Promise<ExtractedOrcadRelease> {
-  const { fixtureOrigin } = resolveOrcadReleaseBaseUrl(options.baseUrlOverride)
+  const { fixtureOrigin, mirrorOrigin } = resolveOrcadReleaseBaseUrl(options.baseUrlOverride)
   const { release, signal } = options
   signal?.throwIfAborted()
   const remoteRoot = join(options.userDataPath, ORCAD_REMOTE_DIRNAME)
@@ -93,6 +93,7 @@ export async function downloadAndExtractOrcadRelease(options: {
   try {
     const { response } = await fetchWithVerifiedRedirects(release.tarballUrl, {
       fixtureOrigin,
+      mirrorOrigin,
       signal: combinedSignal,
       headersTimeoutOnly: true,
       fetcher: options.fetcher

@@ -1,5 +1,6 @@
 import { net } from 'electron'
 import type { ChangelogData } from '../../../shared/updater/update-status-types'
+import { configuredGithubReleaseMirror } from './release-mirror-setting'
 import { compareVersions } from './updater-fallback'
 
 type ChangelogEntry = {
@@ -29,6 +30,10 @@ export async function fetchChangelog(
   incomingVersion: string,
   localVersion: string
 ): Promise<ChangelogData | null> {
+  // Corporate mirrors typically run without public orca.dev access; avoid a 5 s firewall blackhole stall.
+  if (configuredGithubReleaseMirror()) {
+    return null
+  }
   const res = await net.fetch('https://orca.dev/whats-new/changelog.json', {
     signal: AbortSignal.timeout(5000)
   })

@@ -9,6 +9,8 @@ export type UpdateGlobalSettings = {
   automaticUpdates?: boolean
   /** Whether Orca checks for updates to installed agent CLIs; absent/true enables checks. */
   checkAgentCliUpdates?: boolean
+  /** Optional GitHub mirror prefix (`PREFIX/<owner>/<repo>/releases/{latest,tag,download}`) for Orca updates. */
+  githubReleaseMirrorUrl?: string
 }
 
 function isAutomaticUpdateMode(value: unknown): value is AutomaticUpdateMode {

@@ -1,4 +1,5 @@
 import { net } from 'electron'
+import { configuredGithubReleaseMirror } from '../releases/release-mirror-setting'
 import { compareVersions, isValidVersion } from '../releases/updater-fallback'
 import { recordRolloutPayload } from '../rollout/rollout-flags'
 
@@ -9,6 +10,9 @@ export type NudgeConfig = {
 }
 
 export async function fetchNudge(): Promise<NudgeConfig | null> {
+  if (configuredGithubReleaseMirror()) {
+    return null
+  }
   try {
     const res = await net.fetch('https://orca.dev/whats-new/nudge.json', {
       signal: AbortSignal.timeout(5000)

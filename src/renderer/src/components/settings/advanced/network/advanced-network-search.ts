@@ -25,7 +25,15 @@ export const getAdvancedNetworkSearchEntries = createLocalizedCatalog((): Settin
       ...translateSearchKeyword('auto.components.settings.general.search.3566fce83f', 'localhost'),
       ...translateSearchKeyword('auto.components.settings.general.search.c56cb6f1c2', 'network'),
       ...translateSearchKeyword('auto.components.settings.general.search.nodeDistMirror', 'mirror'),
-      ...translateSearchKeyword('auto.components.settings.general.search.nodeDistNodejs', 'nodejs')
+      ...translateSearchKeyword('auto.components.settings.general.search.nodeDistNodejs', 'nodejs'),
+      ...translateSearchKeyword(
+        'auto.components.settings.general.search.githubReleaseMirror',
+        'github'
+      ),
+      ...translateSearchKeyword(
+        'auto.components.settings.general.search.githubReleaseUpdate',
+        'update'
+      )
     ]
   }
 ])

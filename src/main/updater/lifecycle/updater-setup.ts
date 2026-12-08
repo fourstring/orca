@@ -5,6 +5,8 @@ import {
   type ReleaseBuild,
   type ReleaseChannel
 } from '../../../shared/updater/release-channel'
+import { getGithubReleaseLatestDownloadUrl } from '../../../shared/updater/release-mirror'
+import { configuredGithubReleaseMirror } from '../releases/release-mirror-setting'
 import type { AutomaticUpdateMode } from '../../../shared/updater/automatic-update-mode'
 import type { ReleaseBuildListOptions } from '../releases/updater-release-build-cache'
 import {
@@ -231,7 +233,7 @@ export class UpdaterSetup extends UpdaterDownloadInstall {
     if (this.activeUpdateSource === 'release') {
       autoUpdater.setFeedURL(
         getGenericUpdateFeedOptions(
-          `https://github.com/${MAIN_RELEASE_REPO}/releases/latest/download`
+          getGithubReleaseLatestDownloadUrl(MAIN_RELEASE_REPO, configuredGithubReleaseMirror())
         )
       )
     }

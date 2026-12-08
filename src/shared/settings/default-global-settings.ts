@@ -149,6 +149,7 @@ export function buildDefaultSettings(args: {
     httpProxyUrl: '',
     httpProxyBypassRules: '',
     nodeDistMirrorUrl: '',
+    githubReleaseMirrorUrl: '',
     electronHttp1CompatibilityMode: false,
     openLinksInApp: false,
     localhostWorktreeLabelsEnabled: false,

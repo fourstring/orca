@@ -5,6 +5,7 @@ import {
   resetMacInstallState
 } from './mac-install/updater-mac-install'
 import { getIncomparableVersionWarning, isOfferableUpdate } from './releases/updater-fallback'
+import { getMirrorReleaseNotesUrl } from './releases/release-mirror-setting'
 import { updateInfoDaemonProtocolError } from './releases/updater-daemon-protocol-hold'
 import { fetchChangelog } from './releases/updater-changelog'
 import { getUnsupportedSystemUpdate } from './releases/updater-system-requirement'
@@ -145,25 +146,23 @@ export function registerAutoUpdaterHandlers({
     markUpdateAvailableEventPending(attemptId)
     void (async () => {
       try {
-        const changelog =
-          isLocalBuildCheck() || isPinnedBuildCheck()
-            ? null
-            : await fetchChangelog(info.version, app.getVersion()).catch(() => null)
-
-        if (!isActiveUpdateCheckAttempt(attemptId)) {
+        const customBuild = isLocalBuildCheck() || isPinnedBuildCheck()
+        const changelog = customBuild
+          ? null
+          : await fetchChangelog(info.version, app.getVersion()).catch(() => null)
+        if (
+          !isActiveUpdateCheckAttempt(attemptId) ||
+          (getCurrentStatus().state !== 'checking' && getCurrentStatus().state !== 'idle')
+        ) {
           return
         }
-        if (getCurrentStatus().state !== 'checking' && getCurrentStatus().state !== 'idle') {
-          return
-        }
-
         // A concurrent error during the fetch must not leave stale available state.
         setAvailableVersion(info.version)
-        setAvailableReleaseUrl(null)
+        const mirrorReleaseUrl = getMirrorReleaseNotesUrl(info.version, customBuild)
+        setAvailableReleaseUrl(mirrorReleaseUrl)
         // Dev jumps must not suppress real background checks by persisting lastUpdateCheckAt.
-        if (!isLocalBuildCheck() && !isPinnedBuildCheck()) {
+        if (!customBuild) {
           if (missingManifestFallback || publishingWindowLastGoodCheck) {
-            // Keep probing until the newest release finishes publishing.
             scheduleAutomaticUpdateCheck(AUTO_UPDATE_RETRY_INTERVAL_MS)
           } else {
             recordCompletedUpdateCheck()
@@ -172,26 +171,20 @@ export function registerAutoUpdaterHandlers({
             }
           }
         }
-
-        const incomparableVersion =
-          isLocalBuildCheck() || isPinnedBuildCheck()
-            ? undefined
-            : getIncomparableVersionWarning(info.version, app.getVersion())
+        const incomparableVersion = customBuild
+          ? undefined
+          : getIncomparableVersionWarning(info.version, app.getVersion())
         publishUpdateOffer(
           getRetainedLinuxPackageManualInstallStatus() ?? {
             state: 'available',
             version: info.version,
             changelog,
-            // Tell clients this host cannot self-update before offering a download.
+            ...(mirrorReleaseUrl ? { releaseUrl: mirrorReleaseUrl } : {}),
             ...(isExternallyManagedLinuxInstall() ? { externallyManaged: true } : {}),
             ...(incomparableVersion ? { incomparableVersion } : {})
           },
           {
-            eligible:
-              !isLocalBuildCheck() &&
-              !isPinnedBuildCheck() &&
-              !missingManifestFallback &&
-              !publishingWindowLastGoodCheck,
+            eligible: !customBuild && !missingManifestFallback && !publishingWindowLastGoodCheck,
             backgroundCheck: !wasUserInitiated && !getUserInitiatedCheck()
           }
         )

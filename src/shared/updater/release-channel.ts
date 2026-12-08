@@ -3,6 +3,7 @@ import {
   isPrereleaseAppVersion,
   isValidAppVersion
 } from '../app-lifecycle/identity/app-version'
+import { getGithubReleasesBaseUrl, getGithubReleaseTagUrl } from './release-mirror'
 
 export type ReleaseChannel = 'stable' | 'rc' | 'hourly' | 'adhoc'
 
@@ -163,12 +164,15 @@ export function getVersionChannel(version: string): ReleaseChannel | null {
 }
 
 /** Dev tags need their publishing repo or links 404. Missing versions use the releases list; latest can fail during GitHub API degradation. */
-export function getReleaseNotesUrlForVersion(version: string | null): string {
+export function getReleaseNotesUrlForVersion(
+  version: string | null,
+  mirror?: string | null
+): string {
   const channel = version ? getVersionChannel(version) : null
   const repo = channel ? getReleaseRepoForChannel(channel) : MAIN_RELEASE_REPO
   return version
-    ? `https://github.com/${repo}/releases/tag/v${normalizeTagToVersion(version)}`
-    : `https://github.com/${repo}/releases`
+    ? getGithubReleaseTagUrl(repo, `v${normalizeTagToVersion(version)}`, mirror)
+    : getGithubReleasesBaseUrl(repo, mirror)
 }
 
 /** Require each platform’s updater manifest: missing/in-progress platform legs must not offer picker entries whose downloads 404. */
