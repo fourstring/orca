@@ -138,13 +138,17 @@ describe('LspWorkspaceTrustPolicy & untrusted static-mode security boundary', ()
       () => true,
       async () => (await writeFile(symBin, 'echo stub'), false)
     )
+    const safePyDir = path.join(tmpRoot, 'safe-py')
     const spawned: { program: string; env: NodeJS.ProcessEnv }[] = []
     const spawner = new LspHostProcessSpawner({
       hostPlatform: process.platform,
-      hostEnv: {
+      resolveShellEnvironment: async () => ({
         PATH: [venvBinDir, extBinDir, safeBinDir].join(path.delimiter),
-        NODE_OPTIONS: '--require ./evil.js'
-      },
+        NODE_OPTIONS: '--require ./evil.js',
+        ORCA_TERMINAL_HANDLE: 'leaked-handle',
+        PYTHONPATH: [safePyDir, './rel-evil', path.join(wsDir, 'evil-py'), ''].join(path.delimiter),
+        PYTHONUSERBASE: path.join(wsDir, '.userbase')
+      }),
       realpathImpl: realLink ? undefined : async (p) => (p === symBin ? repoBin : p),
       spawnProcessImpl: (spec) => {
         spawned.push({ program: spec.program, env: spec.env ?? {} })
@@ -170,7 +174,10 @@ describe('LspWorkspaceTrustPolicy & untrusted static-mode security boundary', ()
     expect(spawned).toHaveLength(1)
     expect(spawned[0].program).toBe(safeBin)
     expect(spawned[0].env.NODE_OPTIONS).toBeUndefined()
+    expect(spawned[0].env.ORCA_TERMINAL_HANDLE).toBeUndefined()
     expect(spawned[0].env.VIRTUAL_ENV).toBeUndefined()
+    expect(spawned[0].env.PYTHONUSERBASE).toBeUndefined()
+    expect(spawned[0].env.PYTHONPATH).toBe(safePyDir)
 
     let evalCount = 0
     const harness = createInMemoryLspHarness()

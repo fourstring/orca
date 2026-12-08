@@ -13,7 +13,6 @@ const TWO_TOKEN_BLOCKED_FLAGS = new Set(['--query-driver', '-query-driver'])
 
 const UNTRUSTED_STRIPPED_ENV_KEYS = new Set([
   'node_options',
-  'pythonpath',
   'pythonstartup',
   'ld_preload',
   'ld_library_path',
@@ -29,7 +28,7 @@ const UNTRUSTED_STRIPPED_ENV_KEYS = new Set([
   'nodefaultcurrentdirectoryinexepath'
 ])
 
-const WORKSPACE_SENSITIVE_PATH_ENV_KEYS = new Set(['virtual_env', 'conda_prefix'])
+const WORKSPACE_SENSITIVE_PATH_ENV_KEYS = new Set(['virtual_env', 'conda_prefix', 'pythonuserbase'])
 
 export function isRelativeCommandOrPath(value: string): boolean {
   const trimmed = value.trim()
@@ -219,6 +218,25 @@ export function sanitizeUntrustedCommandArgs(
   return sanitized
 }
 
+function normalizeSafeExternalHostPath(
+  rawEntry: string,
+  projectRoot: string,
+  workspaceBoundary: string | null | undefined,
+  platform: NodeJS.Platform,
+  pathApi: typeof path.posix | typeof path.win32
+): string | null {
+  const entry = rawEntry.trim().replace(/^"(.*)"$/, '$1')
+  if (
+    !entry ||
+    !pathApi.isAbsolute(entry) ||
+    (platform === 'win32' && entry.startsWith('\\') && !entry.startsWith('\\\\')) ||
+    isPathOrRelativeInsideWorkspace(entry, projectRoot, workspaceBoundary)
+  ) {
+    return null
+  }
+  return entry
+}
+
 export function sanitizeUntrustedCandidateEnv(
   env: Readonly<Record<string, string | undefined>>,
   projectRoot: string,
@@ -237,24 +255,28 @@ export function sanitizeUntrustedCandidateEnv(
       continue
     }
     if (WORKSPACE_SENSITIVE_PATH_ENV_KEYS.has(lowerKey)) {
-      if (isPathOrRelativeInsideWorkspace(value, projectRoot, workspaceBoundary)) {
-        continue
+      const safePath = normalizeSafeExternalHostPath(
+        value,
+        projectRoot,
+        workspaceBoundary,
+        platform,
+        pathApi
+      )
+      if (safePath) {
+        sanitized[key] = safePath
       }
-      sanitized[key] = value
       continue
     }
-    if (lowerKey === 'path') {
+    if (lowerKey === 'path' || lowerKey === 'pythonpath') {
       const safeEntries = value
         .split(delimiter)
-        .map((entry) => entry.trim().replace(/^"(.*)"$/, '$1'))
-        .filter(
-          (entry) =>
-            Boolean(entry) &&
-            pathApi.isAbsolute(entry) &&
-            (platform !== 'win32' || !entry.startsWith('\\') || entry.startsWith('\\\\')) &&
-            !isPathOrRelativeInsideWorkspace(entry, projectRoot, workspaceBoundary)
+        .map((entry) =>
+          normalizeSafeExternalHostPath(entry, projectRoot, workspaceBoundary, platform, pathApi)
         )
-      sanitized[key] = safeEntries.join(delimiter)
+        .filter((entry): entry is string => entry !== null)
+      if (lowerKey === 'path' || safeEntries.length > 0) {
+        sanitized[key] = safeEntries.join(delimiter)
+      }
       continue
     }
     sanitized[key] = value

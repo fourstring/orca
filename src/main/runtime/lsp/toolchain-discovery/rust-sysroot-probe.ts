@@ -5,6 +5,7 @@ import { runProcess } from '@orca/process-host'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
 import { normalizeHostFilesystemPath } from '../descriptor-registry/lsp-project-root-resolver'
 import { resolveNativeCandidateBinary } from '../process-launch/lsp-command-candidate-resolver'
+import { resolveLspHostEnvironment } from '../process-launch/lsp-host-shell-environment'
 import { resolveWslLspBoundary } from '../process-launch/wsl-lsp-uri-translator'
 import {
   isPathOrRelativeInsideWorkspace,
@@ -39,6 +40,7 @@ export type ProbeRustToolchainParams = {
   trustedWorkspace: boolean
   hostPlatform?: NodeJS.Platform
   hostEnv?: NodeJS.ProcessEnv
+  resolveShellEnvironment?: () => Promise<NodeJS.ProcessEnv>
   timeoutMs?: number
   signal?: AbortSignal
   runProcessImpl?: typeof runProcess
@@ -151,8 +153,13 @@ export async function probeRustToolchain(
   const probeFs = params.probeFs ?? defaultRustProbeFs
   const timeoutMs = params.timeoutMs ?? DEFAULT_RUST_PROBE_TIMEOUT_MS
   const pathApi = platform === 'win32' ? path.win32 : path.posix
+  const baseHostEnv = await resolveLspHostEnvironment({
+    hostEnv: params.hostEnv,
+    hostPlatform: platform,
+    resolveShellEnvironment: params.resolveShellEnvironment
+  })
   const probeEnv = buildProbeEnv(
-    params.hostEnv ?? process.env,
+    baseHostEnv,
     normalizedRoot,
     params.workspaceBoundary,
     params.trustedWorkspace,

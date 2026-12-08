@@ -3,6 +3,7 @@ import type { PipedProcessSpawner } from '@orca/process-host/process-spec'
 import { windowsSystem32Binary } from '@orca/process-host/windows-system-binary'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
 import type { LspServerDescriptor } from '../../../../shared/lsp/server-descriptors/lsp-server-descriptor'
+import { overlayEnvironmentVariables } from '../../../../shared/shell/launch/environment-overlay'
 import { assertRuntimeReadWslDistroRunning } from '../../integrations/git/runtime-wsl-background-read-gate'
 import {
   isResolvedBinaryInsideUntrustedWorkspace,
@@ -13,6 +14,7 @@ import {
   resolveNativeCandidateBinary,
   sanitizeCandidateArgs
 } from './lsp-command-candidate-resolver'
+import { notifyLspHostBinaryMiss, resolveLspHostEnvironment } from './lsp-host-shell-environment'
 import {
   wrapSpawnedLspChild,
   type SpawnedLspProcessExit,
@@ -68,6 +70,7 @@ export type LspProcessSpawner = {
 export type LspHostProcessSpawnerOptions = {
   hostPlatform?: NodeJS.Platform
   hostEnv?: NodeJS.ProcessEnv
+  resolveShellEnvironment?: () => Promise<NodeJS.ProcessEnv>
   spawnProcessImpl?: PipedProcessSpawner
   runProcessImpl?: typeof runProcess
   assertWslDistroRunning?: typeof assertRuntimeReadWslDistroRunning
@@ -76,7 +79,8 @@ export type LspHostProcessSpawnerOptions = {
 
 export class LspHostProcessSpawner implements LspProcessSpawner {
   private readonly hostPlatform: NodeJS.Platform
-  private readonly hostEnv: NodeJS.ProcessEnv
+  private readonly explicitHostEnv?: NodeJS.ProcessEnv
+  private readonly resolveShellEnvironment?: () => Promise<NodeJS.ProcessEnv>
   private readonly spawnProcessImpl: PipedProcessSpawner
   private readonly runProcessImpl: typeof runProcess
   private readonly assertWslDistroRunning: typeof assertRuntimeReadWslDistroRunning
@@ -84,7 +88,8 @@ export class LspHostProcessSpawner implements LspProcessSpawner {
 
   constructor(options: LspHostProcessSpawnerOptions = {}) {
     this.hostPlatform = options.hostPlatform ?? process.platform
-    this.hostEnv = options.hostEnv ?? process.env
+    this.explicitHostEnv = options.hostEnv
+    this.resolveShellEnvironment = options.resolveShellEnvironment
     this.spawnProcessImpl = options.spawnProcessImpl ?? spawnProcess
     this.runProcessImpl = options.runProcessImpl ?? runProcess
     this.assertWslDistroRunning =
@@ -112,6 +117,7 @@ export class LspHostProcessSpawner implements LspProcessSpawner {
     })
 
     if (wslBoundary) {
+      const winHostEnv = this.explicitHostEnv ?? process.env
       await this.assertWslDistroRunning(
         { worktree: { path: request.projectRoot }, executionHostId: LOCAL_EXECUTION_HOST_ID },
         wslBoundary.distro
@@ -126,7 +132,7 @@ export class LspHostProcessSpawner implements LspProcessSpawner {
         trustedWorkspace: request.trustedWorkspace,
         candidates,
         runProcessImpl: this.runProcessImpl,
-        hostEnv: this.hostEnv,
+        hostEnv: winHostEnv,
         signal: request.signal
       })
       if (!probed) {
@@ -164,9 +170,9 @@ export class LspHostProcessSpawner implements LspProcessSpawner {
         guestPathEnv: sanitizedGuestPath
       })
       const child = this.spawnProcessImpl({
-        program: windowsSystem32Binary('wsl.exe', this.hostEnv),
+        program: windowsSystem32Binary('wsl.exe', winHostEnv),
         args: wslExecArgs,
-        env: this.hostEnv,
+        env: winHostEnv,
         stdio: ['pipe', 'pipe', 'pipe']
       })
       return wrapSpawnedLspChild({
@@ -179,8 +185,23 @@ export class LspHostProcessSpawner implements LspProcessSpawner {
       })
     }
 
+    const startedAt = Date.now()
+    const baseHostEnv = await resolveLspHostEnvironment({
+      hostEnv: this.explicitHostEnv,
+      hostPlatform: this.hostPlatform,
+      resolveShellEnvironment: this.resolveShellEnvironment
+    })
+
     for (const candidate of candidates) {
-      const rawEnv: NodeJS.ProcessEnv = { ...this.hostEnv, ...candidate.env, ...request.extraEnv }
+      const rawEnv = overlayEnvironmentVariables<string | undefined>(
+        overlayEnvironmentVariables<string | undefined>(
+          baseHostEnv,
+          candidate.env,
+          this.hostPlatform
+        ),
+        request.extraEnv,
+        this.hostPlatform
+      )
       const mergedEnv = request.trustedWorkspace
         ? rawEnv
         : sanitizeUntrustedCandidateEnv(
@@ -228,6 +249,10 @@ export class LspHostProcessSpawner implements LspProcessSpawner {
       })
     }
 
+    notifyLspHostBinaryMiss(startedAt, {
+      hostEnv: this.explicitHostEnv,
+      resolveShellEnvironment: this.resolveShellEnvironment
+    })
     const tried = candidates.map((c) => c.command).join(', ')
     throw new Error(
       `LSP server "${request.descriptor.displayName}" executable not found (tried: ${tried})`

@@ -7,6 +7,7 @@ import {
   isWindowsStylePath,
   normalizeHostFilesystemPath
 } from '../descriptor-registry/lsp-project-root-resolver'
+import { resolveLspHostEnvironment } from '../process-launch/lsp-host-shell-environment'
 import { parseWslUncLocation } from '../process-launch/wsl-lsp-uri-translator'
 import {
   applyPythonInterpreterToConfig,
@@ -42,6 +43,7 @@ export type PythonInterpreterProbeDeps = {
   probeFs?: PythonInterpreterProbeFs
   runProcessImpl?: typeof runProcess
   env?: NodeJS.ProcessEnv
+  resolveShellEnvironment?: () => Promise<NodeJS.ProcessEnv>
   platform?: NodeJS.Platform
   homeDir?: string
   poetryTimeoutMs?: number
@@ -162,7 +164,6 @@ export async function probePythonInterpreter(
   } & PythonInterpreterProbeDeps
 ): Promise<PythonInterpreterProbeResult | null> {
   const platform = params.platform ?? process.platform
-  const env = params.env ?? process.env
   const probeFs = params.probeFs ?? createDefaultProbeFs(platform === 'win32')
   const roots = collectProbeRoots(params.projectRoot, params.workspaceBoundary)
   const isWslRoot = parseWslUncLocation(params.projectRoot) !== null
@@ -182,6 +183,12 @@ export async function probePythonInterpreter(
   if (isWslRoot && platform === 'win32') {
     return null
   }
+
+  const env = await resolveLspHostEnvironment({
+    hostEnv: params.env,
+    hostPlatform: platform,
+    resolveShellEnvironment: params.resolveShellEnvironment
+  })
 
   // 3a. Active VIRTUAL_ENV (uv / virtualenv / poetry shell).
   const virtualEnv = getEnvValueCaseInsensitive(env, 'VIRTUAL_ENV')
