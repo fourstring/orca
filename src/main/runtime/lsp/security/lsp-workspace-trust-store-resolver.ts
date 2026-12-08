@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { shouldPreTrustAgentWorkspace } from '../../../../shared/agent-launch/permissions/agent-workspace-trust-decision'
 import { isTooBroadToPreTrust } from '../../../../shared/agent-launch/permissions/workspace-pretrust-scope'
 import {
   canonicalExecutionHostId,
@@ -8,12 +9,8 @@ import {
 } from '../../../../shared/execution-host/execution-host'
 import type { FolderWorkspace } from '../../../../shared/folder-workspaces/folder-workspace-types'
 import type { ProjectGroup } from '../../../../shared/project/groups/project-group-types'
-import { isFolderRepo } from '../../../../shared/repository/repo-kind'
 import type { Repo } from '../../../../shared/repository/repo-types'
-import {
-  canUseRepoWideTrust,
-  isOrcaHookRepoTrusted
-} from '../../../../shared/workspace-setup/hooks/orca-hook-trust-entries'
+import { canUseRepoWideTrust } from '../../../../shared/workspace-setup/hooks/orca-hook-trust-entries'
 import { projectGroupHookTrustKey } from '../../../../shared/workspace-setup/hooks/workspace-hook-owner'
 import type { PersistedTrustedOrcaHooks } from '../../../../shared/workspace-setup/orca-yaml-hook-types'
 import { splitWorktreeIdForFilesystem } from '../../../../shared/worktree/id'
@@ -64,20 +61,8 @@ export const UNTRUSTED_LSP_VERDICT: LspWorkspaceTrustEvaluation = Object.freeze(
   disallowedArgs: UNTRUSTED_DISALLOWED_LSP_ARGS
 })
 
-function isRepoTrustedInOrca(
-  repo: Repo,
-  allRepos: readonly Repo[],
-  trustedHooks: PersistedTrustedOrcaHooks
-): boolean {
-  if (repo.agentWorkspaceTrust === 'agent-asks') {
-    return false
-  }
-  if (repo.agentWorkspaceTrust === 'pre-trust') {
-    return true
-  }
-  return isOrcaHookRepoTrusted(trustedHooks, allRepos, repo.id, {
-    sharedFolderArchive: isFolderRepo(repo)
-  })
+function isRepoTrustedInOrca(repo: Repo, agentWorkspaceTrustEnabled: boolean | undefined): boolean {
+  return shouldPreTrustAgentWorkspace(agentWorkspaceTrustEnabled, repo.agentWorkspaceTrust)
 }
 
 function resolveRepoWorktreeContainerPaths(
@@ -133,7 +118,7 @@ export function evaluateOrcaStoreWorkspaceTrust(params: {
   }
 
   for (const repo of hostRepos) {
-    const trusted = isRepoTrustedInOrca(repo, allRepos, trustedHooks)
+    const trusted = isRepoTrustedInOrca(repo, settings.agentWorkspaceTrustEnabled)
     recordMatch(repo.path, trusted)
     for (const container of resolveRepoWorktreeContainerPaths(repo, settings)) {
       recordMatch(container, trusted)
@@ -148,14 +133,17 @@ export function evaluateOrcaStoreWorkspaceTrust(params: {
     const parsed = splitWorktreeIdForFilesystem(worktreeId)
     const repo = parsed ? repoById.get(parsed.repoId) : undefined
     if (parsed && repo) {
-      recordMatch(parsed.worktreePath, isRepoTrustedInOrca(repo, allRepos, trustedHooks))
+      recordMatch(
+        parsed.worktreePath,
+        isRepoTrustedInOrca(repo, settings.agentWorkspaceTrustEnabled)
+      )
     }
   }
   for (const wt of extraWorktrees ?? []) {
     const wtHost = wt.hostId ? normalizeLspExecutionHostKey(wt.hostId) : rawHostKey
     const repo = wtHost === rawHostKey ? repoById.get(wt.repoId) : undefined
     if (repo) {
-      recordMatch(wt.path, isRepoTrustedInOrca(repo, allRepos, trustedHooks))
+      recordMatch(wt.path, isRepoTrustedInOrca(repo, settings.agentWorkspaceTrustEnabled))
     }
   }
 
@@ -179,10 +167,10 @@ export function evaluateOrcaStoreWorkspaceTrust(params: {
       executionHostId: folder.executionHostId ?? group?.executionHostId
     })
     if (folderHost === rawHostKey) {
-      const groupTrusted = group
-        ? canUseRepoWideTrust(trustedHooks, [], projectGroupHookTrustKey(group))
-        : false
-      recordMatch(folder.folderPath, groupTrusted)
+      recordMatch(
+        folder.folderPath,
+        shouldPreTrustAgentWorkspace(settings.agentWorkspaceTrustEnabled, undefined)
+      )
     }
   }
 

@@ -63,12 +63,15 @@ describe('LspWorkspaceTrustPolicy & untrusted static-mode security boundary', ()
     expect(policy.evaluate({ executionHostId: 'local', projectRoot: wtPath })).toEqual({
       trusted: true
     })
+    expect(
+      policy.evaluate({ executionHostId: 'local', projectRoot: '/projects/undecided' })
+    ).toEqual({ trusted: true })
     expect(policy.evaluate({ executionHostId: 'local', projectRoot: '/projects/group/a' })).toEqual(
       { trusted: true }
     )
     for (const untrustedRoot of [
       '/projects/group/untrusted-sub',
-      '/projects/undecided',
+      '/projects/unregistered',
       '/Users/alice'
     ]) {
       expect(
@@ -104,6 +107,11 @@ describe('LspWorkspaceTrustPolicy & untrusted static-mode security boundary', ()
     globalEnabled = false
     fakeNow += 10_001
     expect(policy.evaluate({ executionHostId: 'local', projectRoot: wtPath })).toMatchObject({
+      trusted: false
+    })
+    expect(
+      policy.evaluate({ executionHostId: 'local', projectRoot: '/projects/undecided' })
+    ).toMatchObject({
       trusted: false
     })
     await supervisor.dispose()
