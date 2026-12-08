@@ -1,5 +1,10 @@
 export type WindowCloseAction = 'allow-confirmed' | 'bypass-gone' | 'request-confirmation'
 
+export type PrimaryToAuxiliaryCloseSignal =
+  | 'primary-close-confirmed'
+  | 'primary-bypass-gone'
+  | 'primary-close-requested'
+
 export type WindowCloseState = {
   /** The renderer already replied to window:close-requested and called close(). */
   windowCloseConfirmed: boolean
@@ -18,4 +23,13 @@ export function resolveWindowCloseAction(state: WindowCloseState): WindowCloseAc
     return 'bypass-gone'
   }
   return 'request-confirmation'
+}
+
+export function resolvePrimaryToAuxiliaryCloseSignal(
+  action: WindowCloseAction
+): PrimaryToAuxiliaryCloseSignal {
+  if (action === 'allow-confirmed') {
+    return 'primary-close-confirmed'
+  }
+  return action === 'bypass-gone' ? 'primary-bypass-gone' : 'primary-close-requested'
 }

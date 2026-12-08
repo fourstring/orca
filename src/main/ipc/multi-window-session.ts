@@ -4,7 +4,10 @@ import {
   MULTI_WINDOW_IPC_CHANNELS,
   type AuxiliaryDeckGetResult
 } from '../../shared/multi-window/window-bus-protocol'
-import type { WindowSlotKey } from '../../shared/multi-window/window-descriptor-types'
+import {
+  isWindowSlotKey,
+  type WindowSlotKey
+} from '../../shared/multi-window/window-descriptor-types'
 import {
   getAuxiliaryEditorDeck,
   patchAuxiliaryEditorDeck
@@ -12,6 +15,10 @@ import {
 import type { Store } from '../persistence/loading-store/store'
 import { isFrozenOrcadSourceSessionPartition } from '../persistence/migrating-orcad-catalog/source/catalog/orcad-source-visibility'
 import { isWslMoveWindowWriteHeld } from '../persistence/moving-wsl-projects/quiescence/wsl-move-window-write-hold'
+import {
+  isAuxiliarySlotDeckWriteBlocked,
+  setAuxiliaryDeckPersistencePort
+} from '../window/registry/auxiliary-close-coordinator'
 import {
   assertAuxiliarySlotSender,
   requireAuxiliarySlotSender
@@ -27,25 +34,52 @@ export function registerMultiWindowSessionHandlers(
     ((hostId?: string | null): boolean =>
       isFrozenOrcadSourceSessionPartition(store, hostId) || isWslMoveWindowWriteHeld())
 
-  return setMultiWindowIpcHandlers({
+  const readAuxiliaryDeck = (slotKey: WindowSlotKey): AuxiliaryDeckGetResult =>
+    checkFenced(LOCAL_EXECUTION_HOST_ID)
+      ? { status: 'fenced' }
+      : { status: 'ok', deck: getAuxiliaryEditorDeck(store, slotKey) }
+
+  const writeAuxiliaryDeck = (slotKey: WindowSlotKey, deck: unknown): boolean =>
+    !checkFenced(LOCAL_EXECUTION_HOST_ID) && patchAuxiliaryEditorDeck(store, slotKey, deck)
+
+  const flushDeckIfPossible = async (): Promise<void> => {
+    if (typeof store.flushPendingOrThrowAsync === 'function') {
+      await store.flushPendingOrThrowAsync({ drainToStableGeneration: false }).catch((error) => {
+        console.error('[multi-window-session] Failed to flush auxiliary deck:', error)
+      })
+    }
+  }
+
+  const unregisterDeckPort = setAuxiliaryDeckPersistencePort({
+    listAuxiliaryDeckSlots: () =>
+      Object.keys(
+        store.getWorkspaceSession(LOCAL_EXECUTION_HOST_ID).auxiliaryEditorDecksBySlot ?? {}
+      ).filter((key): key is WindowSlotKey => isWindowSlotKey(key) && key !== 'primary'),
+    readAuxiliaryDeck,
+    clearAuxiliaryDeck: async (slotKey: WindowSlotKey): Promise<boolean> => {
+      const cleared = writeAuxiliaryDeck(slotKey, {})
+      if (cleared) {
+        await flushDeckIfPossible()
+      }
+      return cleared
+    }
+  })
+
+  const unregisterIpc = setMultiWindowIpcHandlers({
     getAuxiliaryDecks: (
       event: IpcMainInvokeEvent,
       slotKey: WindowSlotKey
     ): AuxiliaryDeckGetResult => {
       requireAuxiliarySlotSender(event, slotKey, MULTI_WINDOW_IPC_CHANNELS.GET_AUXILIARY_DECKS)
-      return checkFenced(LOCAL_EXECUTION_HOST_ID)
-        ? { status: 'fenced' }
-        : { status: 'ok', deck: getAuxiliaryEditorDeck(store, slotKey) }
+      return readAuxiliaryDeck(slotKey)
     },
     patchAuxiliaryDeck: (event: IpcMainInvokeEvent, slotKey: WindowSlotKey, deck: unknown) => {
       requireAuxiliarySlotSender(event, slotKey, MULTI_WINDOW_IPC_CHANNELS.PATCH_AUXILIARY_DECK)
-      if (checkFenced(LOCAL_EXECUTION_HOST_ID)) {
+      if (isAuxiliarySlotDeckWriteBlocked(slotKey)) {
         return { status: 'skipped' as const }
       }
       return {
-        status: patchAuxiliaryEditorDeck(store, slotKey, deck)
-          ? ('applied' as const)
-          : ('skipped' as const)
+        status: writeAuxiliaryDeck(slotKey, deck) ? ('applied' as const) : ('skipped' as const)
       }
     },
     stageAuxiliaryBeforeUnloadSync: (
@@ -59,17 +93,21 @@ export function registerMultiWindowSessionHandlers(
           slotKey,
           MULTI_WINDOW_IPC_CHANNELS.STAGE_AUXILIARY_BEFORE_UNLOAD_SYNC
         ).ok ||
+        isAuxiliarySlotDeckWriteBlocked(slotKey) ||
         checkFenced(LOCAL_EXECUTION_HOST_ID)
       ) {
         return false
       }
       const staged = patchAuxiliaryEditorDeck(store, slotKey, deck)
-      if (staged && typeof store.flushPendingOrThrowAsync === 'function') {
-        void store.flushPendingOrThrowAsync({ drainToStableGeneration: false }).catch((error) => {
-          console.error('[multi-window-session] Failed to flush staged auxiliary deck:', error)
-        })
+      if (staged) {
+        void flushDeckIfPossible()
       }
       return staged
     }
   })
+
+  return () => {
+    unregisterIpc()
+    unregisterDeckPort()
+  }
 }

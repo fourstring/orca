@@ -4,6 +4,7 @@ import type { BrowserWindow } from 'electron'
 export type UserQuitClosingWindow = Pick<BrowserWindow, 'isDestroyed'>
 
 const pendingUserQuitCloses = new WeakSet<UserQuitClosingWindow>()
+const inFlightUserQuitCloses = new WeakSet<UserQuitClosingWindow>()
 
 export function markUserQuitWindowClose(window: UserQuitClosingWindow): void {
   pendingUserQuitCloses.add(window)
@@ -11,5 +12,14 @@ export function markUserQuitWindowClose(window: UserQuitClosingWindow): void {
 
 /** One close attempt consumes the mark, so a later plain close keeps its own semantics. */
 export function consumeUserQuitWindowClose(window: UserQuitClosingWindow): boolean {
-  return pendingUserQuitCloses.delete(window)
+  const consumed = pendingUserQuitCloses.delete(window)
+  if (consumed) {
+    inFlightUserQuitCloses.add(window)
+  }
+  return consumed
+}
+
+export function settleUserQuitWindowClose(window: UserQuitClosingWindow): boolean {
+  pendingUserQuitCloses.delete(window)
+  return inFlightUserQuitCloses.delete(window)
 }

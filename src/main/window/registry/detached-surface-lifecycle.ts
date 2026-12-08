@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { BrowserWindow } from 'electron'
+import { app, type BrowserWindow, type Event } from 'electron'
 import { ORCA_MULTI_WINDOW_ENABLED } from '../../../shared/multi-window/multi-window-switch'
 import * as windowTypes from '../../../shared/multi-window/window-descriptor-types'
 import type { NativeSettingsProjection } from '../../core-desktop/native-settings-projection'
@@ -7,12 +7,17 @@ import { setMultiWindowIpcHandlers } from '../../ipc/register-multi-window-ipc'
 import * as activation from '../activation/foreground-activation-policy'
 import { getAppIconPath } from '../desktop-integration/app-icon'
 import {
+  auxiliaryCloseCoordinator,
+  configureAuxiliaryCloseCoordinatorRuntime
+} from './auxiliary-close-coordinator'
+import {
   isCoherentDetachedSurfaceSlot,
   normalizeDetachedSurfaceSpec
 } from './auxiliary-surface-slot-validation'
 import { installAuxiliaryRenderProcessGoneRecovery } from './auxiliary-window-crash-recovery'
 import * as factory from './managed-window-factory'
 import { windowRegistry } from './managed-window-registry'
+import { setAuxiliaryRequestCloseHandler } from './register-routed-window-chrome-ipc'
 
 export {
   installAuxiliaryRenderProcessGoneRecovery,
@@ -28,8 +33,14 @@ export type DetachSurfaceResult = {
 
 let activeNativeSettings: NativeSettingsProjection | null = null
 let activeIsAppQuitting: () => boolean = () => false
-let unregisterDetachIpcHandler: (() => void) | null = null
+let unregisterMultiWindowHandlers: (() => void) | null = null
+let unregisterAuxiliaryCloseRequest: (() => void) | null = null
+let beforeQuitHookInstalled = false
 const inFlightDetachBySlot = new Map<windowTypes.WindowSlotKey, Promise<DetachSurfaceResult>>()
+
+export function notifyAuxiliaryQuitAborted(): void {
+  auxiliaryCloseCoordinator.dispatch({ type: 'quit-aborted' })
+}
 
 function hasLivePrimaryWindow(): boolean {
   const primary = windowRegistry.getPrimaryWindow()
@@ -55,6 +66,7 @@ function spawnDetachedSurfaceWindow(
     isAppQuitting,
     closeState: created.closeState
   })
+  auxiliaryCloseCoordinator.trackAuxiliaryWindow(created)
   return created
 }
 
@@ -173,9 +185,28 @@ export function attachPrimaryWindowDetachedSurfaceLifecycle(
   }
   activeNativeSettings = nativeSettings
   activeIsAppQuitting = isAppQuitting
-  unregisterDetachIpcHandler ??= setMultiWindowIpcHandlers({
-    detachSurface: (_event, spec) => detachSurface(spec)
+  configureAuxiliaryCloseCoordinatorRuntime({
+    getNativeSettings: () => activeNativeSettings,
+    isAppQuitting: () => activeIsAppQuitting(),
+    isWindowlessLaunch: () => activation.isWindowlessLaunch()
   })
+  unregisterAuxiliaryCloseRequest ??= setAuxiliaryRequestCloseHandler((record) =>
+    auxiliaryCloseCoordinator.requestAuxiliaryWindowClose(record.slotKey)
+  )
+  unregisterMultiWindowHandlers ??= setMultiWindowIpcHandlers({
+    detachSurface: (_event, spec) => detachSurface(spec),
+    requestRedock: (_event, slotKey) => auxiliaryCloseCoordinator.requestRedock(slotKey),
+    confirmAuxiliaryClose: (_event, slotKey) =>
+      auxiliaryCloseCoordinator.confirmAuxiliaryStage(slotKey)
+  })
+  if (!beforeQuitHookInstalled) {
+    beforeQuitHookInstalled = true
+    app.on('before-quit', (event: Event) => {
+      if (!event.defaultPrevented) {
+        auxiliaryCloseCoordinator.dispatch({ type: 'global-quit-started' })
+      }
+    })
+  }
 
   const contents = primaryWindow.webContents
   let settled = false

@@ -4,6 +4,11 @@ import { startWindowAgentInventoryPublisher } from './window-agent-inventory-pub
 import { registerWindowRpcHandlers, type WindowBusRpcHandlerMap } from './window-bus-client'
 import { subscribeWindowTopologyUpdates } from './window-topology-store'
 import {
+  PRIMARY_WORKBENCH_ADOPT_HANDLERS,
+  PRIMARY_WORKBENCH_ADOPT_NAMESPACE,
+  startPrimaryDetachedSurfaceRedockSync
+} from './adopt-detached-editor-tabs'
+import {
   RIGHT_SIDEBAR_PRIMARY_DELEGATION_HANDLERS,
   startPrimaryRightSidebarDockModeSync
 } from './right-sidebar-cross-window-delegation'
@@ -82,9 +87,14 @@ export function registerPrimaryWindowBusEffect(effect: PrimaryWindowBusEffect): 
 registerPrimaryWindowBusEffect(startWindowAgentInventoryPublisher)
 registerPrimaryWindowBusEffect(startPrimaryWorkspaceContextPublisher)
 registerPrimaryWindowBusEffect(startPrimaryRightSidebarDockModeSync)
+registerPrimaryWindowBusEffect(startPrimaryDetachedSurfaceRedockSync)
 registerPrimaryWindowBusHandlers(
   RIGHT_SIDEBAR_DELEGATION_NAMESPACE,
   RIGHT_SIDEBAR_PRIMARY_DELEGATION_HANDLERS
+)
+registerPrimaryWindowBusHandlers(
+  PRIMARY_WORKBENCH_ADOPT_NAMESPACE,
+  PRIMARY_WORKBENCH_ADOPT_HANDLERS
 )
 
 export function PrimaryWindowBusHost(): null {

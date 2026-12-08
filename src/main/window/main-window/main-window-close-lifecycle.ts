@@ -2,16 +2,20 @@ import { ipcMain, Notification, type BrowserWindow } from 'electron'
 import { QUIT_RENDERER_ACK_TIMEOUT_MS } from '../../../shared/app-lifecycle/shutdown/quit-teardown-deadline'
 import { translateMain } from '../../i18n/main-i18n'
 import type { NativeSettingsProjection } from '../../core-desktop/native-settings-projection'
-import { resolveWindowCloseAction } from './window-close-decision'
+import {
+  resolvePrimaryToAuxiliaryCloseSignal,
+  resolveWindowCloseAction
+} from './window-close-decision'
 import type { CreateMainWindowOptions } from './main-window-contracts'
 import type { MainWindowFocusLifecycle } from './main-window-focus-lifecycle'
 import type { MainWindowStateLifecycle } from './main-window-state-lifecycle'
-import { consumeUserQuitWindowClose } from './user-quit-window-close'
+import { consumeUserQuitWindowClose, settleUserQuitWindowClose } from './user-quit-window-close'
 import {
   getWindowCloseInFlight,
   settleRendererPreparationBeforeClose,
   setWindowCloseInFlight
 } from '../renderer-relays/native-unload-coordinator'
+import { auxiliaryCloseCoordinator } from '../registry/auxiliary-close-coordinator'
 import { bindPrimaryWindowChromeCloseRequest } from '../registry/register-routed-window-chrome-ipc'
 import { authorizePrimaryOwnerSender } from '../registry/window-sender-trust-registry'
 
@@ -24,6 +28,7 @@ export function installMainWindowCloseLifecycle(args: {
   nativeSettings: NativeSettingsProjection | null
 }): { dispose: () => void } {
   const { focus, mainWindow, opts, rendererWebContentsId, state, nativeSettings } = args
+  auxiliaryCloseCoordinator.dispatch({ type: 'primary-window-attached' })
   // Renderer confirms save/process guards through window:confirm-close.
   let windowCloseConfirmed = false
   const confirmCloseChannel = 'window:confirm-close'
@@ -53,6 +58,7 @@ export function installMainWindowCloseLifecycle(args: {
         return
       }
       console.warn('[window] Renderer did not acknowledge quit; destroying unresponsive window')
+      auxiliaryCloseCoordinator.dispatch({ type: 'primary-bypass-gone' })
       state.freezeBoundsOnQuit()
       mainWindow.destroy()
     }, QUIT_RENDERER_ACK_TIMEOUT_MS)
@@ -114,6 +120,7 @@ export function installMainWindowCloseLifecycle(args: {
       return false
     }
     mainWindow.hide()
+    auxiliaryCloseCoordinator.dispatch({ type: 'primary-hidden-to-tray' })
     // Persist the one-time tray notice so later minimize actions stay quiet.
     if (nativeSettings.getUI().trayMinimizeNoticeShown !== true) {
       try {
@@ -154,12 +161,19 @@ export function installMainWindowCloseLifecycle(args: {
       if (closeAction === 'allow-confirmed') {
         windowCloseConfirmed = false
       }
+      auxiliaryCloseCoordinator.dispatch({
+        type: resolvePrimaryToAuxiliaryCloseSignal(closeAction)
+      })
       // Freeze remembered bounds before teardown resize/move/unmaximize events can overwrite them.
       state.freezeBoundsOnQuit()
       return
     }
     e.preventDefault()
     const isQuitting = opts?.getIsQuitting?.() ?? false
+    auxiliaryCloseCoordinator.dispatch({
+      type: 'primary-close-requested',
+      isQuitting: isQuitting || userQuitClose
+    })
     sendCloseRequestAfterPreparation(() => {
       const requestId = trackCloseRequest(isQuitting || userQuitClose)
       // User Quit on serve closes windows without quitting the host; still bound frozen-renderer acknowledgement.
@@ -186,14 +200,17 @@ export function installMainWindowCloseLifecycle(args: {
     }
     clearQuitRendererAckTimer()
     console.warn('[window] Renderer exited during a close request; destroying window')
+    auxiliaryCloseCoordinator.dispatch({ type: 'primary-bypass-gone' })
     state.freezeBoundsOnQuit()
     mainWindow.destroy()
   })
   // A veto cancels quit; resume bounds persistence for subsequent user resizing.
   const abortQuit = (): void => {
+    settleUserQuitWindowClose(mainWindow)
     setWindowCloseInFlight(rendererWebContents, null)
     state.resumeBoundsPersistence()
     clearQuitRendererAckTimer()
+    auxiliaryCloseCoordinator.dispatch({ type: 'quit-aborted' })
     opts?.onQuitAborted?.()
   }
   mainWindow.webContents.on('will-prevent-unload', () => {
@@ -212,7 +229,13 @@ export function installMainWindowCloseLifecycle(args: {
     setWindowCloseInFlight(rendererWebContents, null)
     if (opts?.getIsQuitting?.() === true) {
       abortQuit()
+      return
     }
+    if (settleUserQuitWindowClose(mainWindow)) {
+      state.resumeBoundsPersistence()
+      clearQuitRendererAckTimer()
+    }
+    auxiliaryCloseCoordinator.dispatch({ type: 'primary-close-cancelled' })
   }
 
   const onConfirmClose = (event: Electron.IpcMainEvent): void => {
@@ -222,9 +245,11 @@ export function installMainWindowCloseLifecycle(args: {
     ) {
       return
     }
+    settleUserQuitWindowClose(mainWindow)
     setWindowCloseInFlight(rendererWebContents, null)
     clearQuitRendererAckTimer()
     windowCloseConfirmed = true
+    auxiliaryCloseCoordinator.dispatch({ type: 'primary-close-confirmed' })
     if (!mainWindow.isDestroyed()) {
       mainWindow.close()
     }
@@ -238,11 +263,23 @@ export function installMainWindowCloseLifecycle(args: {
     if (hideToTrayIfEnabled()) {
       return
     }
+    auxiliaryCloseCoordinator.dispatch({ type: 'primary-close-requested', isQuitting: false })
     sendCloseRequestAfterPreparation(() => {
       const requestId = trackCloseRequest(false)
       mainWindow.webContents.send('window:close-requested', { isQuitting: false, requestId })
     })
   }
+  const onPrimaryWake = (): void => {
+    auxiliaryCloseCoordinator.dispatch({ type: 'primary-revealed-from-tray' })
+  }
+  const onPrimaryClosed = (): void => {
+    if (auxiliaryCloseCoordinator.getState().primaryClosePhase !== 'confirmed') {
+      auxiliaryCloseCoordinator.dispatch({ type: 'primary-bypass-gone' })
+    }
+  }
+  mainWindow.on('show', onPrimaryWake)
+  mainWindow.on('restore', onPrimaryWake)
+  mainWindow.on('closed', onPrimaryClosed)
   const unbindChromeCloseRequest = bindPrimaryWindowChromeCloseRequest(mainWindow, onRequestClose)
 
   ipcMain.on(confirmCloseChannel, onConfirmClose)
@@ -252,6 +289,11 @@ export function installMainWindowCloseLifecycle(args: {
   const dispose = (): void => {
     clearQuitRendererAckTimer()
     unbindChromeCloseRequest()
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.removeListener('show', onPrimaryWake)
+      mainWindow.removeListener('restore', onPrimaryWake)
+      mainWindow.removeListener('closed', onPrimaryClosed)
+    }
     ipcMain.removeListener(confirmCloseChannel, onConfirmClose)
     ipcMain.removeListener(closeRequestReceivedChannel, onCloseRequestReceived)
     ipcMain.removeListener(closeCancelledChannel, onCloseCancelled)

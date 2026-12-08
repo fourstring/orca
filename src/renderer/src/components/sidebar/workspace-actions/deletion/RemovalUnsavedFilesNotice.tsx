@@ -1,7 +1,7 @@
 import type { JSX } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import type { WorktreePurgeTarget } from '@/store/slices/worktrees/teardown/worktree-purge-target'
-import { useRemovalUnsavedFiles } from './use-removal-unsaved-files'
+import { useCrossWindowRemovalUnsavedFiles } from './use-cross-window-removal-unsaved-files'
 import { discardedUnsavedFilesLabel, moreUnsavedFilesLabel } from './removal-unsaved-files'
 import { useTranslate } from '@/i18n/use-translate'
 import { visibleWithOverflow } from '../../../../../../shared/list-overflow'
@@ -17,7 +17,7 @@ export function RemovalUnsavedFilesNotice({
   enabled: boolean
 }): JSX.Element | null {
   const t = useTranslate()
-  const files = useRemovalUnsavedFiles(targets, enabled)
+  const files = useCrossWindowRemovalUnsavedFiles(targets, enabled)
 
   if (files.length === 0) {
     return null

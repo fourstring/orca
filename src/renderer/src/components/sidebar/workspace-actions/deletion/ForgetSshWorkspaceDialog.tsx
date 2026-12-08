@@ -16,7 +16,7 @@ import { useTranslate } from '@/i18n/use-translate'
 import { toSshExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
 import type { WorktreeRemovalTarget } from '../../../../../../shared/worktree/removal/removal'
 import type { SshWorkspaceForgetResolution } from './ssh-workspace-forget-resolution'
-import { useRemovalUnsavedFiles } from './use-removal-unsaved-files'
+import { useCrossWindowRemovalUnsavedFiles } from './use-cross-window-removal-unsaved-files'
 import { unsavedFilesLine } from './removal-unsaved-files'
 import type { SshConnectionStatus } from '../../../../../../shared/remote-runtime/ssh/ssh-types'
 import { confirmUnsavedDiscard } from '@/store/slices/worktrees/teardown/removed-workspace-unsaved-files'
@@ -75,7 +75,7 @@ export function ForgetSshWorkspaceDialog(): React.JSX.Element | null {
         : [],
     [modalData]
   )
-  const unsavedFiles = useRemovalUnsavedFiles(unsavedTargets, unsavedTargets.length > 0)
+  const unsavedFiles = useCrossWindowRemovalUnsavedFiles(unsavedTargets, unsavedTargets.length > 0)
 
   if (!isForgetModalData(modalData)) {
     return null

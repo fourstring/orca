@@ -13,7 +13,7 @@ import { DeleteWorktreeDialogFooter } from './DeleteWorktreeDialogFooter'
 import { DeleteWorktreeDialogHeading } from './DeleteWorktreeDialogDescription'
 import { DeleteWorktreeTargetPreview } from './DeleteWorktreeTargetPreview'
 import { DeleteWorktreeChangesSummary } from './DeleteWorktreeChangesSummary'
-import { useRemovalUnsavedFiles } from './use-removal-unsaved-files'
+import { useCrossWindowRemovalUnsavedFiles } from './use-cross-window-removal-unsaved-files'
 import { persistDeleteWorktreeConfirmSkipPreference } from './delete-worktree-preference-toast'
 import {
   countFolderWorkspaceDeletes,
@@ -177,7 +177,7 @@ const DeleteWorktreeDialog = React.memo(function DeleteWorktreeDialog() {
     () => deleteTargets.map(({ id, hostId }) => ({ id, hostId })),
     [deleteTargets]
   )
-  const unsavedFiles = useRemovalUnsavedFiles(unsavedTargets, isOpen)
+  const unsavedFiles = useCrossWindowRemovalUnsavedFiles(unsavedTargets, isOpen)
   const canForceDelete = !isBatchDelete && (deleteState?.canForceDelete ?? false)
   const dialogError = resolveWorktreeDeleteDialogError({
     isMainWorktree,

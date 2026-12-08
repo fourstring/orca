@@ -94,10 +94,14 @@ export const useWindowTopologyStore = create<WindowTopologyState>((set, get) => 
     }))
   },
   markTopologySnapshotFailed: () => {
-    set({ hasSnapshot: true })
+    if (!get().hasSnapshot) {
+      set({ hasSnapshot: true })
+    }
   },
   markColdStartRestoreSettled: () => {
-    set({ coldStartRestoreSettled: true })
+    if (!get().coldStartRestoreSettled) {
+      set({ coldStartRestoreSettled: true })
+    }
   },
   resetTopology: () => {
     set({
