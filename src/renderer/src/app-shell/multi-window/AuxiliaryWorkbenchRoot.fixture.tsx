@@ -159,7 +159,10 @@ function AuxiliaryWindowShell({ children }: { children: React.ReactNode }): Reac
 
 export const narrowDetachedSidebarFollow = defineFixture({
   width: 480,
-  store: baseStore,
+  store: {
+    ...baseStore,
+    rightSidebarWidth: 480
+  },
   setup: () => {
     installFixtureFilesystemStubs()
   },
@@ -169,6 +172,36 @@ export const narrowDetachedSidebarFollow = defineFixture({
         slotKey="right-sidebar"
         surfaceKind="right-sidebar"
         bindingOverride={{ mode: 'follow' }}
+        platform="win32"
+        trailingControls={<MockDesktopWindowControls />}
+        skipRuntimeServices
+      />
+    </AuxiliaryWindowShell>
+  ),
+  interact: async (frame) => {
+    await waitForSelector(frame, '[data-right-sidebar-panel] [role="treeitem"]')
+  }
+})
+
+export const widenedDetachedSidebarAfterFileClose = defineFixture({
+  width: 1120,
+  store: {
+    ...baseStore,
+    rightSidebarWidth: 360
+  },
+  setup: () => {
+    installFixtureFilesystemStubs()
+  },
+  render: () => (
+    <AuxiliaryWindowShell>
+      <AuxiliaryWorkbenchRoot
+        slotKey="right-sidebar"
+        surfaceKind="right-sidebar"
+        bindingOverride={{
+          mode: 'pin',
+          worktreeId: WT,
+          executionHostId: null
+        }}
         platform="win32"
         trailingControls={<MockDesktopWindowControls />}
         skipRuntimeServices

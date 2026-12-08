@@ -5,11 +5,67 @@ export const AUXILIARY_WINDOW_MIN_WIDTH = 220
 export const AUXILIARY_WINDOW_MIN_HEIGHT = 360
 export const DEFAULT_AUXILIARY_WINDOW_WIDTH = 480
 export const DEFAULT_AUXILIARY_WINDOW_HEIGHT = 800
+export const COMPACT_RIGHT_SIDEBAR_WINDOW_WIDTH_RATIO = 0.24
+export const COMPACT_RIGHT_SIDEBAR_WINDOW_MIN_WIDTH = 340
+export const COMPACT_RIGHT_SIDEBAR_WINDOW_MAX_WIDTH = 520
 export const FALLBACK_AUXILIARY_WORK_AREA: WindowBoundsRect = {
   x: 0,
   y: 0,
   width: 1200,
   height: 800
+}
+
+export function computeCompactRightSidebarWindowWidth(displayWorkAreaWidth: number): number {
+  if (!Number.isFinite(displayWorkAreaWidth) || displayWorkAreaWidth <= 0) {
+    return DEFAULT_AUXILIARY_WINDOW_WIDTH
+  }
+  const maxAllowed = Math.max(1, Math.floor(displayWorkAreaWidth))
+  const proportional = Math.round(displayWorkAreaWidth * COMPACT_RIGHT_SIDEBAR_WINDOW_WIDTH_RATIO)
+  const preferred = clampCoordinate(
+    proportional,
+    COMPACT_RIGHT_SIDEBAR_WINDOW_MIN_WIDTH,
+    COMPACT_RIGHT_SIDEBAR_WINDOW_MAX_WIDTH
+  )
+  return clampCoordinate(preferred, Math.min(AUXILIARY_WINDOW_MIN_WIDTH, maxAllowed), maxAllowed)
+}
+
+export function computeFreshRightSidebarDetachBounds(args: {
+  primaryWindowBounds: WindowBoundsRect | null
+  primaryDisplayWorkArea: WindowBoundsRect
+  wayland: boolean
+  minWidth?: number
+  minHeight?: number
+}): ResolvedAuxiliaryWindowBounds {
+  const minW = args.minWidth ?? AUXILIARY_WINDOW_MIN_WIDTH
+  const minH = args.minHeight ?? AUXILIARY_WINDOW_MIN_HEIGHT
+  const workArea = args.primaryDisplayWorkArea
+  const width = computeCompactRightSidebarWindowWidth(workArea.width)
+  const requestedHeight =
+    args.primaryWindowBounds &&
+    Number.isFinite(args.primaryWindowBounds.height) &&
+    args.primaryWindowBounds.height >= minH
+      ? args.primaryWindowBounds.height
+      : DEFAULT_AUXILIARY_WINDOW_HEIGHT
+  const clampedSize = clampAuxiliaryBoundsIntoWorkArea(
+    { x: workArea.x, y: workArea.y, width, height: requestedHeight },
+    workArea,
+    minW,
+    minH
+  )
+  if (args.wayland) {
+    return { width: clampedSize.width, height: clampedSize.height, maximized: false }
+  }
+  const rawX = args.primaryWindowBounds
+    ? args.primaryWindowBounds.x + args.primaryWindowBounds.width - clampedSize.width
+    : workArea.x + workArea.width - clampedSize.width
+  const rawY = args.primaryWindowBounds ? args.primaryWindowBounds.y : workArea.y
+  const placed = clampAuxiliaryBoundsIntoWorkArea(
+    { x: rawX, y: rawY, width: clampedSize.width, height: clampedSize.height },
+    workArea,
+    minW,
+    minH
+  )
+  return { ...placed, maximized: false }
 }
 
 export type ResolvedAuxiliaryWindowBounds = {

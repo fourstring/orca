@@ -1,5 +1,6 @@
 import type { AppState } from '../../types'
 import { workspaceEditorFiles } from '../editor/tabs/workspace-editor-files'
+import { isAuxiliaryWorkbenchWindow } from '../right-sidebar/right-sidebar-dock-mode'
 import { hasSplitLandingGroup } from './split-landing-groups'
 
 // Last user-close lands on welcome; failed-create cleanup preserves selection.
@@ -23,6 +24,9 @@ export function landsOnEmptiedWorktree(
   worktreeId: string,
   remainingTabs: number
 ): boolean {
+  if (isAuxiliaryWorkbenchWindow()) {
+    return false
+  }
   return (
     current.activeWorktreeId === worktreeId &&
     remainingTabs === 0 &&

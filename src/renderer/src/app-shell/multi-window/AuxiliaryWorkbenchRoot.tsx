@@ -343,8 +343,7 @@ export function AuxiliaryWorkbenchRoot({
                         rightSidebarOpen &&
                           '[&_[data-right-sidebar-open]]:border-t [&_[data-right-sidebar-open]]:border-sidebar-border',
                         hideDesktopTopTitlebarSpacer && '[&_.right-sidebar-header-drag]:hidden',
-                        isSidebarSolo &&
-                          'min-w-0 flex-1 [&_[data-right-sidebar-open]]:!mr-0 [&_[data-right-sidebar-open]]:!w-full [&_[data-right-sidebar-open]>:first-child]:!border-l-0 [&_[data-right-sidebar-open]>.panel-drag-handle]:hidden'
+                        isSidebarSolo && 'min-w-0 flex-1 justify-end'
                       )}
                     >
                       <RecoverableRenderErrorBoundary
@@ -361,7 +360,7 @@ export function AuxiliaryWorkbenchRoot({
                           'Retry the sidebar or switch tabs to reload this surface.'
                         )}
                       >
-                        <RightSidebar />
+                        <RightSidebar minNonSidebarArea={isSidebarSolo ? 0 : undefined} />
                       </RecoverableRenderErrorBoundary>
                     </div>
                   ) : null}

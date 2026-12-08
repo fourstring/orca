@@ -40,11 +40,16 @@ import {
 } from '../../../../shared/workspace/identity/workspace-scope'
 import { getRepoIdFromWorktreeId } from '../../../../shared/worktree/id'
 import {
+  RIGHT_SIDEBAR_MIN_WIDTH,
+  RIGHT_SIDEBAR_SIDE_ACTIVITY_BAR_WIDTH
+} from '@/components/right-sidebar/layout/right-sidebar-width'
+import {
   lockAuxiliaryDeckPersistence,
   parseHydratableAuxiliaryDeckResponse,
   parsedAuxiliaryDeckHasItems,
   unlockAuxiliaryDeckPersistence
 } from './auxiliary-deck-persistence-gate'
+import { AUXILIARY_NARROW_SIDEBAR_MAX_WIDTH } from './use-auxiliary-content-width-expansion'
 
 function collectDeckWorkspaceKeys(deck: AuxiliaryEditorDeckRecord): WorkspaceKey[] {
   const rawIds = new Set([
@@ -144,6 +149,26 @@ export function useAuxiliaryStartupHydration(
           deckResolution.status !== 'locked' &&
           slotUI.rightSidebarOpen === false &&
           initialRightSidebarOpen
+        const initialActivityBarPosition =
+          slotUI.activityBarPosition ?? persistedUI.activityBarPosition
+        const initialActivityBarSideWidth =
+          initialActivityBarPosition === 'side' ? RIGHT_SIDEBAR_SIDE_ACTIVITY_BAR_WIDTH : 0
+        const viewportWidth =
+          typeof window !== 'undefined' && Number.isFinite(window.innerWidth)
+            ? window.innerWidth
+            : 0
+        const seededCompactSidebarWidth =
+          slotKey !== 'primary' &&
+          surfaceKind === 'right-sidebar' &&
+          !hasRestoredDeckContent &&
+          slotUI.rightSidebarWidth === undefined &&
+          viewportWidth > 0 &&
+          viewportWidth < AUXILIARY_NARROW_SIDEBAR_MAX_WIDTH
+            ? Math.max(
+                RIGHT_SIDEBAR_MIN_WIDTH,
+                Math.round(viewportWidth) - initialActivityBarSideWidth
+              )
+            : undefined
         const mergedStartupUI: PersistedUIState = {
           ...persistedUI,
           activeView: 'terminal',
@@ -151,27 +176,35 @@ export function useAuxiliaryStartupHydration(
           rightSidebarTab: slotUI.rightSidebarTab ?? persistedUI.rightSidebarTab,
           rightSidebarExplorerView:
             slotUI.rightSidebarExplorerView ?? persistedUI.rightSidebarExplorerView,
-          rightSidebarWidth: slotUI.rightSidebarWidth ?? persistedUI.rightSidebarWidth,
-          activityBarPosition: slotUI.activityBarPosition ?? persistedUI.activityBarPosition
+          rightSidebarWidth:
+            seededCompactSidebarWidth ?? slotUI.rightSidebarWidth ?? persistedUI.rightSidebarWidth,
+          activityBarPosition: initialActivityBarPosition
         }
         uiHydrated = hydratePersistedUIAfterStartupRead({
           persistedUI: mergedStartupUI,
           cancelled,
           hydratePersistedUI: actions.hydratePersistedUI
         })
-        if (uiHydrated && recoveredClosedSidebar) {
-          useAppStore.setState((s) =>
-            s.persistedUIWriteBaseline
-              ? {
-                  persistedUIWriteBaseline: {
-                    ...s.persistedUIWriteBaseline,
-                    rightSidebarOpen: false
+        if (uiHydrated && (recoveredClosedSidebar || seededCompactSidebarWidth !== undefined)) {
+          if (recoveredClosedSidebar) {
+            useAppStore.setState((s) =>
+              s.persistedUIWriteBaseline
+                ? {
+                    persistedUIWriteBaseline: {
+                      ...s.persistedUIWriteBaseline,
+                      rightSidebarOpen: false
+                    }
                   }
-                }
-              : s
-          )
+                : s
+            )
+          }
           void Promise.resolve(
-            window.api.windows.patchAuxiliaryUI(slotKey, { rightSidebarOpen: true })
+            window.api.windows.patchAuxiliaryUI(slotKey, {
+              ...(recoveredClosedSidebar ? { rightSidebarOpen: true } : {}),
+              ...(seededCompactSidebarWidth !== undefined
+                ? { rightSidebarWidth: seededCompactSidebarWidth }
+                : {})
+            })
           ).catch(() => {})
         }
 

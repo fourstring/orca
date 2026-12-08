@@ -23,9 +23,11 @@ import {
 import { getActiveChecksStatus } from './checks-panel/status/active-checks-status'
 import { useShortcutLabel } from '@/lib/keyboard/useShortcutLabel'
 import {
+  RIGHT_SIDEBAR_MIN_NON_SIDEBAR_AREA,
   RIGHT_SIDEBAR_MIN_WIDTH,
   clampRightSidebarPanelWidth,
   computeMaxRightSidebarPanelWidth,
+  doesRightSidebarFillWindowWidth,
   RIGHT_SIDEBAR_SIDE_ACTIVITY_BAR_WIDTH as ACTIVITY_BAR_SIDE_WIDTH
 } from './layout/right-sidebar-width'
 import { useTranslate } from '@/i18n/use-translate'
@@ -56,7 +58,18 @@ import { useBotPanelMemory } from '../bots/use-bot-panel-memory'
 import { usePluginViewCaptureStore } from '@/store/plugins/capture/plugin-view-capture'
 import { selectWorktreeCreationSurfaceShown } from '@/lib/workspace/creation/worktree-creation-surface'
 
-function RightSidebarInner(): React.JSX.Element {
+const applyFullSidebarWidth = (container: HTMLDivElement): void => {
+  container.style.width = '100%'
+}
+
+export type RightSidebarProps = {
+  /** Minimum horizontal space reserved for sibling workbench panes; 0 when solo in an auxiliary window. */
+  minNonSidebarArea?: number
+}
+
+function RightSidebarInner({
+  minNonSidebarArea = RIGHT_SIDEBAR_MIN_NON_SIDEBAR_AREA
+}: RightSidebarProps): React.JSX.Element {
   const t = useTranslate()
   useUiLanguageRevision()
   useBotPanelMemory()
@@ -168,12 +181,24 @@ function RightSidebarInner(): React.JSX.Element {
 
   const activityBarSideWidth = activityBarPosition === 'side' ? ACTIVITY_BAR_SIDE_WIDTH : 0
   const windowWidth = useWindowWidth()
-  const maxWidth = computeMaxRightSidebarPanelWidth(windowWidth, activityBarSideWidth)
+  const maxWidth = computeMaxRightSidebarPanelWidth(
+    windowWidth,
+    activityBarSideWidth,
+    minNonSidebarArea
+  )
   const renderedRightSidebarWidth = clampRightSidebarPanelWidth(
     rightSidebarWidth,
     windowWidth,
-    activityBarSideWidth
+    activityBarSideWidth,
+    minNonSidebarArea
   )
+  const fillsWindowWidth = doesRightSidebarFillWindowWidth({
+    rightSidebarOpen,
+    minNonSidebarArea,
+    windowWidth,
+    renderedWidth: renderedRightSidebarWidth,
+    renderedExtraWidth: activityBarSideWidth
+  })
   const { containerRef, isResizing, onResizeStart } = useSidebarResize<HTMLDivElement>({
     isOpen: rightSidebarOpen,
     width: renderedRightSidebarWidth,
@@ -181,13 +206,14 @@ function RightSidebarInner(): React.JSX.Element {
     maxWidth,
     deltaSign: -1,
     renderedExtraWidth: activityBarSideWidth,
-    setWidth: setRightSidebarWidth
+    setWidth: setRightSidebarWidth,
+    applyRenderedSize: fillsWindowWidth ? applyFullSidebarWidth : undefined
   })
   const topActivityStripRef = useMeasuredWidth(setTopActivityStripWidth)
   const resizeHandleRef = useRef<HTMLDivElement | null>(null)
   // The grab continues 4 px past the handle into the panel; the workspace's scrollbars sit right at the seam.
   const seamBand = useRightSidebarSeamBand({
-    enabled: rightSidebarOpen,
+    enabled: rightSidebarOpen && !fillsWindowWidth,
     containerRef,
     handleRef: resizeHandleRef,
     startResize: onResizeStart
@@ -311,8 +337,9 @@ function RightSidebarInner(): React.JSX.Element {
     >
       <div
         ref={containerRef}
+        data-right-sidebar-open={rightSidebarOpen ? '' : undefined}
         className={cn(
-          'relative flex-shrink-0 flex flex-row',
+          'relative max-w-full flex-shrink-0 flex flex-row',
           // Allow the open resize handle to overflow; at width zero, clip mounted content and icons.
           rightSidebarOpen ? 'overflow-visible' : 'overflow-hidden'
         )}
@@ -321,7 +348,8 @@ function RightSidebarInner(): React.JSX.Element {
           className="flex flex-col flex-1 min-w-0 bg-sidebar overflow-hidden"
           {...seamBand}
           style={{
-            borderLeft: rightSidebarOpen ? '1px solid var(--sidebar-border)' : 'none'
+            borderLeft:
+              rightSidebarOpen && !fillsWindowWidth ? '1px solid var(--sidebar-border)' : 'none'
           }}
         >
           {activityBarPosition === 'top' ? (
@@ -354,7 +382,7 @@ function RightSidebarInner(): React.JSX.Element {
           {panelContent}
         </div>
 
-        {rightSidebarOpen ? (
+        {rightSidebarOpen && !fillsWindowWidth ? (
           <div
             ref={resizeHandleRef}
             className={cn(
@@ -385,12 +413,12 @@ function RightSidebarInner(): React.JSX.Element {
   )
 }
 
-function RightSidebarMountGate(): React.JSX.Element | null {
+function RightSidebarMountGate(props: RightSidebarProps): React.JSX.Element | null {
   const detachedInPrimary = useAppStore(isPrimaryRightSidebarDetached)
   if (detachedInPrimary) {
     return null
   }
-  return <RightSidebarInner />
+  return <RightSidebarInner {...props} />
 }
 
 const RightSidebar = React.memo(RightSidebarMountGate)

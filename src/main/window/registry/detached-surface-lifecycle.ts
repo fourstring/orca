@@ -14,7 +14,9 @@ import {
   isCoherentDetachedSurfaceSlot,
   normalizeDetachedSurfaceSpec
 } from './auxiliary-surface-slot-validation'
+import type { ResolvedAuxiliaryWindowBounds } from './auxiliary-window-bounds-geometry'
 import { installAuxiliaryRenderProcessGoneRecovery } from './auxiliary-window-crash-recovery'
+import { resolveFreshRightSidebarWindowBounds } from './auxiliary-fresh-detach-bounds'
 import * as factory from './managed-window-factory'
 import { windowRegistry } from './managed-window-registry'
 import { setAuxiliaryRequestCloseHandler } from './register-routed-window-chrome-ipc'
@@ -52,7 +54,8 @@ function spawnDetachedSurfaceWindow(
   nativeSettings: NativeSettingsProjection | null,
   iconPath: string,
   revealMode: factory.AuxiliaryWindowRevealMode,
-  isAppQuitting: () => boolean
+  isAppQuitting: () => boolean,
+  initialBoundsOverride?: ResolvedAuxiliaryWindowBounds
 ): factory.CreatedAuxiliaryWorkbenchWindow {
   const created = factory.createAuxiliaryWorkbenchWindow({
     windowId: `win_${randomUUID().slice(0, 12)}`,
@@ -61,6 +64,7 @@ function spawnDetachedSurfaceWindow(
     nativeSettings,
     icon: iconPath,
     preferredBounds: spec.preferredBounds,
+    initialBoundsOverride,
     revealMode
   })
   installAuxiliaryRenderProcessGoneRecovery(created.window, spec.slotKey, {
@@ -112,11 +116,40 @@ export async function detachSurface(
   }
 
   const detachPromise = (async (): Promise<DetachSurfaceResult> => {
+    const freshCompactBounds =
+      spec.surfaceKind === 'right-sidebar' && !spec.preferredBounds
+        ? resolveFreshRightSidebarWindowBounds({
+            primaryWindow: windowRegistry.getPrimaryWindow()
+          })
+        : null
     if (nativeSettings) {
-      const currentDetached = nativeSettings.getUI().detachedWindows ?? {}
+      const ui = nativeSettings.getUI()
+      const currentDetached = ui.detachedWindows ?? {}
+      const currentAux = ui.auxiliaryWindows ?? {}
+      const { rightSidebarWidth: _staleSidebarWidth, ...restSlotUI } =
+        currentAux[spec.slotKey] ?? {}
       await nativeSettings.requestCoreWrite({
         kind: 'ui',
-        updates: { detachedWindows: { ...currentDetached, [spec.slotKey]: spec } }
+        updates: {
+          detachedWindows: { ...currentDetached, [spec.slotKey]: spec },
+          ...(freshCompactBounds
+            ? {
+                auxiliaryWindows: {
+                  ...currentAux,
+                  [spec.slotKey]: {
+                    ...restSlotUI,
+                    windowBounds: {
+                      x: freshCompactBounds.x ?? 0,
+                      y: freshCompactBounds.y ?? 0,
+                      width: freshCompactBounds.width,
+                      height: freshCompactBounds.height
+                    },
+                    windowMaximized: false
+                  }
+                }
+              }
+            : {})
+        }
       })
     }
     const iconPath = await resolveAppIconPathAsync(nativeSettings?.getSettings().appIcon)
@@ -131,7 +164,8 @@ export async function detachSurface(
       nativeSettings,
       iconPath,
       'focus-safe',
-      isAppQuitting
+      isAppQuitting,
+      freshCompactBounds ?? undefined
     )
     return { ok: true, windowId: created.windowId }
   })()

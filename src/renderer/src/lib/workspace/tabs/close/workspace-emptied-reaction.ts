@@ -3,6 +3,7 @@ import { useAppStore } from '../../../../store/index'
 import { armFloatingPanelReclaimIntent } from '@/components/floating-terminal/focus/floating-workspace-focus-reclaim'
 import { isFloatingWorkspacePanelFocused } from '@/components/floating-terminal/workspace/floating-workspace-terminal-actions'
 import { selectFloatingVisibleTabCount } from '@/store/workspaces/floating/floating-workspace-panel-selector'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
 import { hasSplitLandingGroup } from '@/store/slices/tabs/split-landing-groups'
 
 /** Capture panel ownership before prompts/removal blur it; run the captured reaction only after the close lands. */
@@ -24,6 +25,10 @@ export function captureWorkspaceEmptiedReaction(
 }
 
 function leaveWorktreeIfEmpty(worktreeId: string): void {
+  // Auxiliary windows bind workspace context via Follow/Pin rather than landing on welcome.
+  if (isAuxiliaryWorkbenchWindow()) {
+    return
+  }
   const state = useAppStore.getState()
   if (state.activeWorktreeId !== worktreeId) {
     return

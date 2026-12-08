@@ -96,6 +96,48 @@ test('@golden detaches Right Sidebar, expands on diff open, follows/pins workspa
   await expect(auxPage.getByTestId('auxiliary-surface-slot')).toBeVisible({ timeout: 15_000 })
   await expect(auxPage.locator('[data-orca-explorer-shell]')).toBeVisible({ timeout: 15_000 })
 
+  const auxWindowHandle = await electronApp.browserWindow(auxPage)
+  const auxBrowserWindowId = await auxWindowHandle.evaluate((bw) => bw.id)
+  const initialBoundsMetrics = await electronApp.evaluate(({ BrowserWindow, screen }, winId) => {
+    const win = BrowserWindow.fromId(winId)
+    if (!win || win.isDestroyed()) {
+      return null
+    }
+    const bounds = win.getBounds()
+    const contentBounds = win.getContentBounds()
+    const workArea = screen.getDisplayMatching(bounds).workArea
+    const expected = Math.min(
+      Math.floor(workArea.width),
+      Math.max(340, Math.min(520, Math.round(workArea.width * 0.24)))
+    )
+    return {
+      boundsWidth: bounds.width,
+      contentWidth: contentBounds.width,
+      expected
+    }
+  }, auxBrowserWindowId)
+  expect(initialBoundsMetrics).not.toBeNull()
+  // Allow Win32 DWM hidden-titlebar frame/DPI tolerance while asserting display-scaled compact width.
+  expect(
+    Math.abs(initialBoundsMetrics!.contentWidth - initialBoundsMetrics!.expected)
+  ).toBeLessThanOrEqual(16)
+  expect(initialBoundsMetrics!.boundsWidth).toBeLessThan(840)
+
+  await expect
+    .poll(
+      async () =>
+        auxPage.evaluate(() => {
+          const sidebar = document.querySelector<HTMLElement>('[data-right-sidebar-open]')
+          if (!sidebar) {
+            return null
+          }
+          const rect = sidebar.getBoundingClientRect()
+          return rect.left <= 2 && Math.abs(rect.right - window.innerWidth) <= 2
+        }),
+      { timeout: 10_000, message: 'Compact detached sidebar did not fill viewport without gap' }
+    )
+    .toBe(true)
+
   const primaryShotPath = screenshotOutputPath(testInfo, 'spec-a-primary-detached.png')
   const auxShotPath = screenshotOutputPath(testInfo, 'spec-a-auxiliary-sidebar.png')
   const [primaryShot, auxShot] = await Promise.all([
@@ -106,19 +148,31 @@ test('@golden detaches Right Sidebar, expands on diff open, follows/pins workspa
   expect(auxShot.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))).toBe(true)
   expect(auxShot.byteLength).toBeGreaterThan(2_048)
 
-  // Start from a narrow 600px auxiliary window before opening a file and diff (closing M9).
+  // Start from a manually widened 600px solo auxiliary window; sidebar must remain right-aligned.
   // Allow +/-2 DIP tolerance for Win32 fractional display scaling round-trips on setBounds.
-  const auxWindowHandle = await electronApp.browserWindow(auxPage)
-  const auxBrowserWindowId = await auxWindowHandle.evaluate((bw) => {
+  await auxWindowHandle.evaluate((bw) => {
     const current = bw.getBounds()
     bw.setBounds({ ...current, width: 600 })
-    return bw.id
   })
   await expect
     .poll(async () =>
       Math.abs((await auxWindowHandle.evaluate((bw) => bw.getBounds().width)) - 600)
     )
     .toBeLessThanOrEqual(2)
+  await expect
+    .poll(
+      async () =>
+        auxPage.evaluate(() => {
+          const sidebar = document.querySelector<HTMLElement>('[data-right-sidebar-open]')
+          if (!sidebar) {
+            return false
+          }
+          const rect = sidebar.getBoundingClientRect()
+          return rect.left > 10 && Math.abs(rect.right - window.innerWidth) <= 2
+        }),
+      { timeout: 10_000, message: 'Manually widened solo sidebar did not stay right-aligned' }
+    )
+    .toBe(true)
 
   const auxExplorer = auxPage.locator('[data-orca-explorer-shell]')
   const readmeRow = auxExplorer.locator('[data-file-explorer-row]').filter({
@@ -127,19 +181,6 @@ test('@golden detaches Right Sidebar, expands on diff open, follows/pins workspa
   await expect(readmeRow).toBeVisible({ timeout: 15_000 })
   await readmeRow.click()
   await expect(auxPage.getByTestId('auxiliary-editor-deck')).toBeVisible({ timeout: 20_000 })
-
-  await auxPage.getByRole('button', { name: /Source Control/ }).click()
-  const ws1DiffEntry = auxPage
-    .locator('[data-testid="source-control-entry"]')
-    .filter({ hasText: path.basename(GOLDEN_CHANGED_PATH) })
-  await expect(ws1DiffEntry).toBeVisible({ timeout: 15_000 })
-  await ws1DiffEntry.click()
-  await expect(auxPage.locator('.monaco-diff-editor')).toBeVisible({ timeout: 20_000 })
-  await expect(
-    auxPage
-      .locator('.modified-in-monaco-diff-editor .view-line')
-      .filter({ hasText: GOLDEN_ADDED_LINE })
-  ).toBeVisible()
 
   await expect
     .poll(
@@ -158,6 +199,52 @@ test('@golden detaches Right Sidebar, expands on diff open, follows/pins workspa
       { timeout: 15_000, message: 'Auxiliary window did not expand to min(1240, workArea.width)' }
     )
     .toBe(true)
+
+  // Closing the sole open file must preserve the bound workspace and keep the sidebar right-aligned.
+  await auxPage
+    .locator('[data-testid="auxiliary-editor-deck"]')
+    .getByRole('button', { name: /^Close / })
+    .first()
+    .click()
+  await expect(auxPage.getByTestId('auxiliary-editor-deck')).toHaveCount(0, { timeout: 10_000 })
+  await expect(auxExplorer).toBeVisible({ timeout: 10_000 })
+  await expect(readmeRow).toBeVisible({ timeout: 10_000 })
+  await expect(auxPage.locator('[data-slot="auxiliary-titlebar-strip"]')).toContainText(
+    ws1.branchName
+  )
+  await expect
+    .poll(
+      async () =>
+        auxPage.evaluate(() => {
+          const sidebar = document.querySelector<HTMLElement>('[data-right-sidebar-open]')
+          if (!sidebar) {
+            return false
+          }
+          const rect = sidebar.getBoundingClientRect()
+          return rect.left > 100 && Math.abs(rect.right - window.innerWidth) <= 2
+        }),
+      {
+        timeout: 10_000,
+        message: 'Sidebar did not stay right-aligned after closing last editor tab'
+      }
+    )
+    .toBe(true)
+  await auxPage.screenshot({
+    path: screenshotOutputPath(testInfo, 'spec-a-auxiliary-after-close-file.png')
+  })
+
+  await auxPage.getByRole('button', { name: /Source Control/ }).click()
+  const ws1DiffEntry = auxPage
+    .locator('[data-testid="source-control-entry"]')
+    .filter({ hasText: path.basename(GOLDEN_CHANGED_PATH) })
+  await expect(ws1DiffEntry).toBeVisible({ timeout: 15_000 })
+  await ws1DiffEntry.click()
+  await expect(auxPage.locator('.monaco-diff-editor')).toBeVisible({ timeout: 20_000 })
+  await expect(
+    auxPage
+      .locator('.modified-in-monaco-diff-editor .view-line')
+      .filter({ hasText: GOLDEN_ADDED_LINE })
+  ).toBeVisible()
 
   // Default Follow mode -> switch workspace in primary -> auxiliary follows in real time (closing H4).
   const bindingPill = auxPage.getByTestId('auxiliary-workspace-binding-pill')

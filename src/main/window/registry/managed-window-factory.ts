@@ -54,6 +54,7 @@ export type AuxiliaryWindowAdditionalArgumentsInput = AuxiliaryWindowIdentity & 
 export type CreateAuxiliaryWorkbenchWindowOptions = AuxiliaryWindowIdentity & {
   nativeSettings: NativeSettingsProjection | null
   preferredBounds?: Partial<windowTypes.WindowBoundsRect>
+  initialBoundsOverride?: boundsTracker.ResolvedAuxiliaryWindowBounds
   title?: string
   icon?: string
   minWidth?: number
@@ -118,13 +119,15 @@ export function createAuxiliaryWorkbenchWindow(
     { platform: process.platform, osRelease: release() },
     nativeTheme.prefersReducedTransparency
   )
-  const { x, y, width, height, maximized } = boundsTracker.resolveAuxiliaryWindowBounds({
-    slotKey,
-    nativeSettings,
-    preferredBounds,
-    minWidth,
-    minHeight
-  })
+  const { x, y, width, height, maximized } =
+    options.initialBoundsOverride ??
+    boundsTracker.resolveAuxiliaryWindowBounds({
+      slotKey,
+      nativeSettings,
+      preferredBounds,
+      minWidth,
+      minHeight
+    })
   const pumpHiddenFrames = hiddenFramePump.shouldPumpHiddenWindowFrames(
     process.env,
     process.platform

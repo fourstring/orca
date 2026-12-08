@@ -78,6 +78,7 @@ vi.mock('electron', () => ({
   }
 }))
 
+import { resolveFreshRightSidebarWindowBounds } from './auxiliary-fresh-detach-bounds'
 import {
   requestAuxiliaryContentWidth,
   resolveAuxiliaryWindowBounds,
@@ -298,5 +299,70 @@ describe('WindowBoundsTracker cross-platform geometry invariants', () => {
         process.env.WAYLAND_DISPLAY = previousWayland
       }
     }
+  })
+
+  it('scales fresh right-sidebar detach bounds to the primary window display and handles iconic/Wayland fallbacks', () => {
+    const primaryOn1280 = createFakeBoundsWindow({ x: 40, y: 20, width: 1100, height: 680 })
+    expect(
+      resolveFreshRightSidebarWindowBounds({ primaryWindow: primaryOn1280.browserWindow, env: {} })
+    ).toEqual({
+      x: 800,
+      y: 20,
+      width: 340,
+      height: 680,
+      maximized: false
+    })
+
+    // Primary window on secondary 2560x1440 monitor gets clamped max compact width (520) on that monitor.
+    const primaryOn2560 = createFakeBoundsWindow({ x: 1400, y: 60, width: 1600, height: 1000 })
+    expect(
+      resolveFreshRightSidebarWindowBounds({ primaryWindow: primaryOn2560.browserWindow, env: {} })
+    ).toEqual({
+      x: 2480,
+      y: 60,
+      width: 520,
+      height: 1000,
+      maximized: false
+    })
+
+    // 1920px display yields proportional 24% width (461).
+    electronState.setDisplays([{ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }])
+    const primaryOn1920 = createFakeBoundsWindow({ x: 0, y: 0, width: 1920, height: 1040 })
+    expect(
+      resolveFreshRightSidebarWindowBounds({ primaryWindow: primaryOn1920.browserWindow, env: {} })
+    ).toEqual({
+      x: 1459,
+      y: 0,
+      width: 461,
+      height: 1040,
+      maximized: false
+    })
+
+    // Win32 minimized iconic primary window falls back to display work area without negative coordinates.
+    primaryOn1920.minimized = true
+    primaryOn1920.bounds = { x: -32000, y: -32000, width: 160, height: 28 }
+    expect(
+      resolveFreshRightSidebarWindowBounds({ primaryWindow: primaryOn1920.browserWindow, env: {} })
+    ).toEqual({
+      x: 1459,
+      y: 0,
+      width: 461,
+      height: 800,
+      maximized: false
+    })
+
+    // Wayland omits global x/y coordinates while keeping display-scaled compact size.
+    primaryOn1920.minimized = false
+    primaryOn1920.bounds = { x: 0, y: 0, width: 1920, height: 960 }
+    expect(
+      resolveFreshRightSidebarWindowBounds({
+        primaryWindow: primaryOn1920.browserWindow,
+        env: { WAYLAND_DISPLAY: 'wayland-0' }
+      })
+    ).toEqual({
+      width: 461,
+      height: 960,
+      maximized: false
+    })
   })
 })
