@@ -2,6 +2,19 @@
 
 All notable changes to this custom build of Orca (`fourstring/orca`) are documented in this file.
 
+## [1.4.214-custom.0.4.0] - 2026-12-08
+
+### Features
+
+- **multi-window**: Detach and re-dock the right sidebar (Editor, File Explorer, Source Control, Checks, and Plugin views) into standalone auxiliary windows with tab drag-out detachment, window-picker routing (`Move to New Window` / `Move to Existing Window`), and automatic re-docking.
+- **multi-window**: Add independent per-window `Follow Primary` and `Pin Workspace` workspace binding modes across local, WSL, and remote SSH hosts, narrow detached-sidebar layout adaptation, and cold-restart window topology persistence.
+- **multi-window**: Bridge cross-window actions including `Add Selection to Chat` into the primary agent composer, active-window file and diff opener routing, and cross-window dirty-buffer coordination during worktree deletion and re-docking.
+
+### Improvements
+
+- **lsp**: Coordinate multi-window LSP document lifecycles via per-renderer client leases across local sessions, remote `orcad` relays, and workspace trust transitions, and guard `WorkspaceEdit` refactoring against unsaved edits in other windows.
+- **i18n**: Add full Simplified Chinese (`zh-CN`) localization coverage for all multi-window and detached sidebar controls, dialogs, and status badges.
+
 ## [1.4.214-custom.0.3.0] - 2026-12-08
 
 ### Features
