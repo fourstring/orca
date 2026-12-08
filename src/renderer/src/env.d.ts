@@ -84,6 +84,42 @@ declare module 'monaco-editor/esm/vs/editor/common/services/resolverService.js' 
   export const ITextModelService: unknown
 }
 
+declare module 'monaco-editor/esm/vs/editor/standalone/common/standaloneTheme.js' {
+  export const IStandaloneThemeService: unknown
+}
+
+declare module 'monaco-editor/esm/vs/platform/configuration/common/configuration.js' {
+  export const IConfigurationService: unknown
+}
+
+declare module 'monaco-editor/esm/vs/editor/common/encodedTokenAttributes.js' {
+  export const TokenMetadata: {
+    getForeground(metadata: number): number
+    getFontStyle(metadata: number): number
+  }
+}
+
+declare module 'monaco-editor/esm/vs/editor/common/languages/supports/tokenization.js' {
+  type TokenThemeTrieElement = {
+    readonly _mainRule: { readonly metadata: number }
+    readonly _children: ReadonlyMap<string, TokenThemeTrieElement>
+  }
+  export class TokenTheme {
+    static createFromRawTokenTheme(
+      source: readonly {
+        token: string
+        foreground?: string
+        background?: string
+        fontStyle?: string
+      }[],
+      customTokenColors?: readonly string[]
+    ): TokenTheme
+    readonly _root: TokenThemeTrieElement
+    getColorMap(): readonly unknown[]
+    _match(token: string): { readonly metadata: number }
+  }
+}
+
 declare module 'monaco-editor/esm/vs/base/common/async.js' {
   export class Delayer<T = unknown> {
     constructor(defaultDelay: number)

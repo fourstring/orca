@@ -138,6 +138,12 @@ export class MonacoLspCapabilityRegistry {
     return this.workspaceEditApplier
   }
 
+  refreshSemanticTokens(): void {
+    if (!this.disposed) {
+      this.semanticTokensRefresh.fire()
+    }
+  }
+
   async pullDiagnosticsForModel(
     model: Monaco.editor.ITextModel,
     token?: Monaco.CancellationToken

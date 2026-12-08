@@ -1,6 +1,7 @@
 import type * as Monaco from 'monaco-editor'
 import type { IToken } from 'shiki/textmate'
 import type { BundledLanguageInfo } from 'shiki/types'
+import { defineBuiltInMonacoThemes } from '../editor/appearance/built-in-monaco-semantic-themes'
 import {
   MARKDOWN_THEMABLE_SCOPES,
   MARKDOWN_TOKEN_PREFIX
@@ -71,14 +72,8 @@ export async function createMarkdownTokensProvider(
   // Why: frontmatter embeds YAML at the document start, with no fence label to trigger a lazy load.
   await editorCore.core.loadLanguage(...markdownGrammars, ...yamlGrammars)
 
-  // Why: Orca's editors all use the built-in theme names; redefining them keeps every setTheme caller unchanged.
-  monaco.editor.defineTheme('vs-dark', {
-    base: 'vs-dark',
-    inherit: true,
-    rules: darkRules,
-    colors: {}
-  })
-  monaco.editor.defineTheme('vs', { base: 'vs', inherit: true, rules: lightRules, colors: {} })
+  // Why: Orca's editors all use the built-in theme names; merge markdown rules atop semantic rules so neither clobbers the other.
+  defineBuiltInMonacoThemes(monaco, { dark: darkRules, light: lightRules })
   const mapScopes = createScopeMapper(
     new Set([
       ...[...darkRules, ...lightRules].map((rule) =>

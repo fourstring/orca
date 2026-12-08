@@ -126,6 +126,11 @@ export class LspDocumentSyncArbiter {
           },
           { getText: readSyncedText }
         )
+        .then(() => {
+          if (!disposed && !model.isDisposed()) {
+            this.registry.refreshSemanticTokens()
+          }
+        })
         .catch(() => undefined)
     } else {
       const currentText = model.getValue()

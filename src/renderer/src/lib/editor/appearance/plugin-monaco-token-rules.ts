@@ -1,4 +1,5 @@
 import type * as Monaco from 'monaco-editor'
+import { BUILT_IN_SPECIFIC_TOKENS, MONACO_TOKEN_SCOPES } from './monaco-token-scope-map'
 
 /** A VS Code theme's `tokenColors` entry, as plugin themes and Orca's bundled themes write it. */
 type TokenColorRule = {
@@ -21,85 +22,6 @@ const MARKDOWN_NESTED_SCOPES: Record<string, readonly string[]> = {
 
 /** Scopes the markdown tokenizer emits for themes even where the built-in colors leave them plain. */
 export const MARKDOWN_THEMABLE_SCOPES = Object.keys(MARKDOWN_NESTED_SCOPES)
-
-// Monaco's languages and the plugin-syntax legend emit Monaco token names, not TextMate scopes, so
-// each name reads the scope a VS Code theme would color it by. Longest Monaco prefix wins; a name
-// whose scope the theme leaves unset falls back to its parent's (`keyword.md` → `keyword`).
-const MONACO_TOKEN_SCOPES: Record<string, string> = {
-  comment: 'comment',
-  string: 'string',
-  'string.escape': 'constant.character.escape',
-  'string.key': 'support.type.property-name',
-  'string.link': 'markup.underline.link',
-  'string.raw': 'markup.inline.raw',
-  'keyword.heading': 'markup.heading',
-  regexp: 'string.regexp',
-  number: 'constant.numeric',
-  constant: 'constant',
-  keyword: 'keyword',
-  'keyword.flow': 'keyword.control',
-  'keyword.json': 'constant.language',
-  operator: 'keyword.operator',
-  delimiter: 'punctuation',
-  'delimiter.html': 'punctuation.definition.tag',
-  'delimiter.xml': 'punctuation.definition.tag',
-  type: 'entity.name.type',
-  identifier: 'variable',
-  variable: 'variable',
-  'variable.parameter': 'variable.parameter',
-  'variable.predefined': 'support.variable',
-  predefined: 'support.function',
-  function: 'entity.name.function',
-  tag: 'entity.name.tag',
-  metatag: 'entity.name.tag',
-  'tag.class': 'entity.other.attribute-name',
-  'tag.id': 'entity.other.attribute-name',
-  'attribute.name': 'entity.other.attribute-name',
-  'attribute.value': 'string',
-  'attribute.value.number': 'constant.numeric',
-  'attribute.value.hex': 'constant.numeric',
-  'attribute.value.unit': 'keyword.other.unit',
-  key: 'support.type.property-name',
-  annotation: 'meta.decorator',
-  invalid: 'invalid',
-  emphasis: 'markup.italic',
-  strong: 'markup.bold',
-  // Monaco's Markdown: headings and list markers are `keyword`, code is `string`/`variable`.
-  'keyword.md': 'markup.heading',
-  'string.md': 'markup.inline.raw',
-  'variable.md': 'markup.inline.raw',
-  'comment.md': 'markup.quote'
-}
-
-// Why the built-ins' language-specific names too: with `inherit`, a more specific base rule
-// (`string.key.json`) would otherwise keep its built-in color under the theme's.
-const BUILT_IN_SPECIFIC_TOKENS = [
-  'string.key.json',
-  'string.value.json',
-  'keyword.json',
-  'keyword.flow.scss',
-  'delimiter.html',
-  'delimiter.xml',
-  'string.html',
-  'string.sql',
-  'string.yaml',
-  'operator.sql',
-  'operator.swift',
-  'operator.scss',
-  'predefined.sql',
-  'metatag.html',
-  'metatag.xml',
-  'metatag.php',
-  'metatag.content.html',
-  'tag.class.pug',
-  'tag.id.pug',
-  'attribute.value.html',
-  'attribute.value.xml',
-  'attribute.value.number.css',
-  'attribute.value.unit.css',
-  'attribute.value.hex.css',
-  'number.hex'
-]
 
 type Resolved = { foreground?: string; fontStyle?: string }
 
@@ -135,11 +57,19 @@ function resolveScope(rules: readonly TokenColorRule[], scope: string): Resolved
 
 function scopeChain(token: string): string[] {
   const chain: string[] = []
+  const seen = new Set<string>()
   const parts = token.split('.')
   for (let length = parts.length; length > 0; length -= 1) {
-    const scope = MONACO_TOKEN_SCOPES[parts.slice(0, length).join('.')]
-    if (scope) {
-      chain.push(scope)
+    const mapped = MONACO_TOKEN_SCOPES[parts.slice(0, length).join('.')]
+    if (!mapped) {
+      continue
+    }
+    const scopes = typeof mapped === 'string' ? [mapped] : mapped
+    for (const scope of scopes) {
+      if (!seen.has(scope)) {
+        seen.add(scope)
+        chain.push(scope)
+      }
     }
   }
   return chain
@@ -243,6 +173,8 @@ export function pluginMonacoTokenRules(
   return [
     ...scopeRules,
     ...markdownTokenRules(tokenColors, color, scopeRules),
-    ...monacoTokens.flatMap((token) => rule(token, scopeChain(token), tokenColors, color))
+    ...monacoTokens.flatMap((token) => rule(token, scopeChain(token), tokenColors, color)),
+    { token: '*.deprecated', fontStyle: 'strikethrough' },
+    { token: '*.documentation', fontStyle: 'italic' }
   ]
 }

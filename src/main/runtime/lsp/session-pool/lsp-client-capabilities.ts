@@ -156,7 +156,9 @@ export function buildLspClientCapabilities(): Record<string, unknown> {
       didChangeWatchedFiles: { dynamicRegistration: true, relativePatternSupport: true },
       symbol: { dynamicRegistration: true },
       configuration: true,
-      workspaceFolders: true
+      workspaceFolders: true,
+      semanticTokens: { refreshSupport: true },
+      inlayHint: { refreshSupport: true }
     },
     window: {
       workDoneProgress: true

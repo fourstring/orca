@@ -22,6 +22,7 @@ import { IPYNB_MARKDOWN_CELL_COMPONENTS, IpynbCellAttachments } from './IpynbMar
 import { useMonacoColorizedLines } from '../../monaco/MonacoCodeExcerpt'
 import { useDocumentDarkTheme } from '@/hooks/theme/use-document-dark-theme'
 import { useMonacoTheme } from '@/lib/editor/appearance/use-monaco-theme'
+import { PLUGIN_SYNTAX_EDITOR_OPTIONS } from '@/lib/monaco-languages/plugin-syntax-editor-options'
 
 const NO_MARKDOWN_COMPONENTS: Components = {}
 // Share preview/editor box metrics to avoid shifts on activation.
@@ -235,6 +236,7 @@ function IpynbSourceEditor({
     )
     const editorInstance = monaco.editor.create(container, {
       dropIntoEditor: { enabled: false },
+      ...PLUGIN_SYNTAX_EDITOR_OPTIONS,
       model,
       automaticLayout: true,
       // Match preview geometry; the decorations lane supplies the inset without a gutter.
