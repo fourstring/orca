@@ -88,9 +88,6 @@ export function buildWorkspaceAgentTargets(
     readRuntimeStatuses()
   )
 ): GlobalAgentTargetRecord[] {
-  if (worktreeId.startsWith('person:') || worktreeId.startsWith('teammate-view:')) {
-    return []
-  }
   const paneTitles = readLiveRuntimePaneTitlesRecord(state.runtimePaneTitlesByTabId, useAppStore)
   const rawTabs = state.tabsByWorktree[worktreeId]
   const tabTitleOf = (id: string, title: string) => readLiveTerminalTabTitle(id, title, useAppStore)

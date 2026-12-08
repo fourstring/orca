@@ -151,11 +151,20 @@ export const LspSyncDocumentParamsSchema = lazyZodSchema(() =>
     version: z.number().int().nonnegative().optional(),
     text: z.string().optional(),
     contentChanges: z.array(LspTextDocumentContentChangeEventSchema).optional(),
-    isShadowDocument: z.boolean().optional()
+    isShadowDocument: z.boolean().optional(),
+    clientInstanceId: z.string().min(1).max(128).optional()
   })
 )
 export type LspSyncDocumentParams = z.infer<typeof LspSyncDocumentParamsSchema>
 export type LspSyncDocumentResult = { syncedSessions: string[] }
+
+export const LspReleaseClientLeasesParamsSchema = lazyZodSchema(() =>
+  z.object({
+    clientInstanceId: z.string().min(1).max(128)
+  })
+)
+export type LspReleaseClientLeasesParams = z.infer<typeof LspReleaseClientLeasesParamsSchema>
+export type LspReleaseClientLeasesResult = { released: true }
 
 export const LspRequestParamsSchema = lazyZodSchema(() =>
   LspDocumentScopeSchema.extend({

@@ -69,6 +69,9 @@ export class LspManagedSession {
   hasOpenDocument(documentUri: string, includeShadow: boolean = true): boolean {
     return this.documents.hasOpenDocument(documentUri, includeShadow)
   }
+  listDocumentLeaseTargetsForClient(clientIdOrPrefix: string) {
+    return this.documents.listDocumentLeaseTargetsForClient(clientIdOrPrefix)
+  }
   getOpenDocuments(): readonly { documentUri: string; filePath: string }[] {
     return this.documents.getOpenDocuments()
   }
@@ -113,23 +116,29 @@ export class LspManagedSession {
     }
     return awaitWithAbort(this.readyPromise, signal)
   }
-  syncDocument(sync: Rpc.LspSyncDocumentParams, signal?: AbortSignal): Promise<void> {
+  private closeDispatchHooks() {
+    return {
+      isLive: () => Boolean(this.channel && (this.state === 'ready' || this.state === 'indexing')),
+      send: (m: string, p: unknown) =>
+        Conn.sendTranslatedChannelNotification(this.channel, this.proc, m, p),
+      onDocumentClosed: (uri: string) => this.config.onDocumentClosed?.(this.sessionKey, uri),
+      onAllClosed: () => !this.stopping && !this.disposed && this.armIdleTimer()
+    }
+  }
+  syncDocument(sync: Rpc.LspSyncDocumentParams, signal?: AbortSignal, clientId?: string) {
     this.lastActivityAt = this.config.now()
     return this.documents.syncAndDispatch({
       sync,
+      clientId,
       signal,
       ensureReady: (sig) => this.ensureReady(sig),
       currentGeneration: () => this.generation,
-      isLive: () => Boolean(this.channel && (this.state === 'ready' || this.state === 'indexing')),
-      send: (m, p) => Conn.sendTranslatedChannelNotification(this.channel, this.proc, m, p),
       onActiveChange: () => this.timers.clearIdle(),
-      onDocumentClosed: (uri) => this.config.onDocumentClosed?.(this.sessionKey, uri),
-      onAllClosed: () => {
-        if (!this.stopping && !this.disposed) {
-          this.armIdleTimer()
-        }
-      }
+      ...this.closeDispatchHooks()
     })
+  }
+  releaseClientDocumentLease(documentUri: string, clientId: string): void {
+    this.documents.dispatchClose(documentUri, clientId, this.closeDispatchHooks())
   }
 
   async sendRequest(

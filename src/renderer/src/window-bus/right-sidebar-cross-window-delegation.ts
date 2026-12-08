@@ -30,6 +30,10 @@ import {
   executePrimaryVaultJumpToOriginalPane,
   executePrimaryVaultResumeSession
 } from './right-sidebar-vault-primary-handlers'
+import {
+  executePrimaryBatchDeleteWorktrees,
+  executePrimaryDeleteWorktree
+} from './right-sidebar-worktree-delete-primary-handlers'
 import type { WindowBusRpcHandlerMap } from './window-bus-client'
 import { useWindowTopologyStore, type WindowTopologyState } from './window-topology-store'
 
@@ -283,5 +287,7 @@ export const RIGHT_SIDEBAR_PRIMARY_DELEGATION_HANDLERS: WindowBusRpcHandlerMap =
   launchSourceControlAgent: (raw: unknown) => executePrimaryLaunchSourceControlAgent(raw),
   revealBotChat: (raw: unknown) => executePrimaryRevealBotChat(raw),
   revealOrchestrationWorker: (raw: unknown) => executePrimaryRevealOrchestrationWorker(raw),
-  openBotAutomation: (raw: unknown) => executePrimaryOpenBotAutomation(raw)
+  openBotAutomation: (raw: unknown) => executePrimaryOpenBotAutomation(raw),
+  deleteWorktree: (raw: unknown) => executePrimaryDeleteWorktree(raw),
+  batchDeleteWorktrees: (raw: unknown) => executePrimaryBatchDeleteWorktrees(raw)
 }

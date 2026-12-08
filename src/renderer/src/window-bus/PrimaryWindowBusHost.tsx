@@ -13,6 +13,7 @@ import {
   startPrimaryRightSidebarDockModeSync
 } from './right-sidebar-cross-window-delegation'
 import { RIGHT_SIDEBAR_DELEGATION_NAMESPACE } from './right-sidebar-delegation-types'
+import { startWorkbenchDirtyBufferLeasePublisher } from './workbench-dirty-buffer-lease-publisher'
 import { startPrimaryWorkspaceContextPublisher } from './workspace-context-sync'
 
 export type PrimaryWindowBusEffect = () => () => void
@@ -85,6 +86,7 @@ export function registerPrimaryWindowBusEffect(effect: PrimaryWindowBusEffect): 
 }
 
 registerPrimaryWindowBusEffect(startWindowAgentInventoryPublisher)
+registerPrimaryWindowBusEffect(startWorkbenchDirtyBufferLeasePublisher)
 registerPrimaryWindowBusEffect(startPrimaryWorkspaceContextPublisher)
 registerPrimaryWindowBusEffect(startPrimaryRightSidebarDockModeSync)
 registerPrimaryWindowBusEffect(startPrimaryDetachedSurfaceRedockSync)

@@ -36,6 +36,7 @@ import {
   type ConnectivityHandlerOptions
 } from './runtime-environment-remove-handler'
 import { callRuntimeEnvironment } from '../requests/runtime-environment-transport-routing'
+import { stampRemoteLspSyncSenderLease } from './runtime-environment-lsp-sender-leases'
 import { rendererOrchestrationEnvelope } from '../connections/runtime-environment-shared-control-envelope'
 import { getRuntimeEnvironmentStatus } from '../status/runtime-environment-status-probe'
 import { noteRuntimeEnvironmentConnectRequested } from '../pairing/runtime-environment-pairing-refusal-registry'
@@ -173,7 +174,7 @@ function registerPassiveCallHandler(
   ipcMain.handle(
     'runtimeEnvironments:call',
     async (
-      _event,
+      event,
       args: {
         selector: string
         method: string
@@ -205,7 +206,13 @@ function registerPassiveCallHandler(
       if (isHostSpawnFencedForWslMoveUndo(environment.id, args.method)) {
         return wslMoveUndoSpawnFencedResponse(environment, args.method)
       }
-      let callParams = slackSetup?.data ?? args.params
+      let callParams = stampRemoteLspSyncSenderLease(
+        event.sender,
+        environment.id,
+        args.method,
+        slackSetup?.data ?? args.params,
+        getUserDataPath
+      )
       let expectedPairingRevision = args.expectedEnvironmentPairingRevision
       let expectedRuntimeId = args.expectedEnvironmentRuntimeId
       if (

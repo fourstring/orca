@@ -1,3 +1,5 @@
+import { toast } from 'sonner'
+import { translate } from '@/i18n/i18n'
 import {
   SESSION_RELEVANT_FIELDS,
   shouldPersistWorkspaceSession
@@ -9,10 +11,7 @@ import { afterPendingEntityTabs } from '@/runtime/workspace-layout/intents/layou
 import { useAppStore } from '@/store/index'
 import { buildOwnedEditorFileId } from '@/store/slices/editor/file-ids/editor-file-ids'
 import type { EditorTabSelection } from '@/store/slices/editor/types/open-file'
-import {
-  isAuxiliaryEditorDeckRecordEmpty,
-  withoutTeammateAuxiliaryDeck
-} from '../../../shared/multi-window/auxiliary-editor-deck-persistence'
+import { isAuxiliaryEditorDeckRecordEmpty } from '../../../shared/multi-window/auxiliary-editor-deck-persistence'
 import {
   auxiliaryEditorDeckRecordSchema,
   type AuxiliaryEditorDeckRecord
@@ -29,7 +28,7 @@ import {
 import type { PersistedOpenFile } from '../../../shared/workspace-session/workspace-session-state-types'
 import { isKnownPrimaryWorkspace } from './right-sidebar-delegation-payload-parsers'
 import { createPrimaryDetachedSurfaceRedockSync } from './stranded-auxiliary-deck-recovery'
-import { callWindowRpc, isWindowBusError, type WindowBusRpcHandlerMap } from './window-bus-client'
+import { callWindowRpc, type WindowBusRpcHandlerMap } from './window-bus-client'
 
 export const PRIMARY_WORKBENCH_ADOPT_NAMESPACE = 'workbench'
 
@@ -53,14 +52,18 @@ function awaitEntityTabsSettled(worktreeId: string, fileId: string): Promise<voi
   return new Promise((resolve) => afterPendingEntityTabs(worktreeId, fileId, resolve))
 }
 
-function appendStrandedDrafts(worktreeId: string, drafts: readonly PersistedOpenFile[]): void {
+function appendStrandedDrafts(
+  worktreeId: string,
+  drafts: readonly PersistedOpenFile[],
+  options?: { overwriteExisting?: boolean }
+): void {
   if (drafts.length === 0) {
     return
   }
   useAppStore.setState((s) => {
     const byPath = new Map((s.strandedEditorDrafts[worktreeId] ?? []).map((f) => [f.filePath, f]))
     for (const draft of drafts) {
-      if (!byPath.has(draft.filePath)) {
+      if (options?.overwriteExisting || !byPath.has(draft.filePath)) {
         byPath.set(draft.filePath, draft)
       }
     }
@@ -118,13 +121,17 @@ export async function adoptAuxiliaryDeckIntoPrimaryStore(
         activeMatches.length > 0 ? matchesActive(pf) : index === ordered.length - 1
       const selection: EditorTabSelection =
         shouldSelect && beforeState.activeWorktreeId === worktreeId ? 'focus' : 'background'
-      const hadExistingDirty = beforeState.openFiles.some(
+      const existingDirtyFile = beforeState.openFiles.find(
         (existing) =>
           existing.worktreeId === worktreeId &&
           existing.filePath === pf.filePath &&
           existing.isDirty &&
           beforeState.editorDrafts[existing.id] !== undefined
       )
+      const existingDirtyDraft = existingDirtyFile
+        ? beforeState.editorDrafts[existingDirtyFile.id]
+        : undefined
+      const hadExistingDirty = existingDirtyDraft !== undefined
       const isReadOnly = pf.readOnly === true
       const hasDirtyDraft = !isReadOnly && dirtyDraftContent !== undefined
       const fileId = beforeState.openFile(
@@ -137,17 +144,27 @@ export async function adoptAuxiliaryDeckIntoPrimaryStore(
         { preview: isPreview === true && !hasDirtyDraft, selection }
       )
       await awaitEntityTabsSettled(worktreeId, fileId)
-      if (
-        hasDirtyDraft &&
-        dirtyDraftContent !== undefined &&
-        (mode === 'redock' || !hadExistingDirty)
-      ) {
-        const store = useAppStore.getState()
-        if (pf.lastKnownDiskSignature) {
-          store.setLastKnownDiskSignature(fileId, pf.lastKnownDiskSignature)
+      if (hasDirtyDraft && dirtyDraftContent !== undefined) {
+        if (!hadExistingDirty) {
+          const store = useAppStore.getState()
+          if (pf.lastKnownDiskSignature) {
+            store.setLastKnownDiskSignature(fileId, pf.lastKnownDiskSignature)
+          }
+          store.setEditorDraft(fileId, dirtyDraftContent)
+          store.markFileDirty(fileId, true)
+        } else if (existingDirtyDraft !== dirtyDraftContent) {
+          appendStrandedDrafts(worktreeId, [{ ...pf, worktreeId }], { overwriteExisting: true })
+          if (mode === 'redock') {
+            const label = pf.relativePath || pf.filePath
+            toast.warning(
+              translate(
+                'multiWindow.recovery.conflictingDraftPreserved',
+                'Kept unsaved main-window changes for "{{file}}" and saved the detached window draft for recovery.',
+                { file: label }
+              )
+            )
+          }
         }
-        store.setEditorDraft(fileId, dirtyDraftContent)
-        store.markFileDirty(fileId, true)
       }
     }
   }
@@ -165,8 +182,7 @@ export async function flushDurablePrimarySessionCheckpoint(): Promise<boolean> {
       sessionApi,
       patch,
       freshState,
-      windowAcknowledgedSessionEntries,
-      SESSION_RELEVANT_FIELDS
+      windowAcknowledgedSessionEntries
     ).written
   }
   if (typeof sessionApi.flush === 'function') {
@@ -208,9 +224,7 @@ export async function handleAdoptDetachedEditorTabs(
       'auxiliaryClose',
       'canAcceptRedockAdoption',
       [{ slotKey: raw.slotKey }]
-    ).catch((err) =>
-      isWindowBusError(err) && err.code === 'HANDLER_ERROR' ? { allowed: true } : { allowed: false }
-    )
+    ).catch(() => ({ allowed: false }))
     if (admission?.allowed !== true) {
       return { durable: false }
     }
@@ -228,8 +242,7 @@ export async function handleAdoptDetachedEditorTabs(
       if (!parsed.success) {
         return { durable: false }
       }
-      const candidate = withoutTeammateAuxiliaryDeck(parsed.data)
-      sanitizedDeck = isAuxiliaryEditorDeckRecordEmpty(candidate) ? null : candidate
+      sanitizedDeck = isAuxiliaryEditorDeckRecordEmpty(parsed.data) ? null : parsed.data
     }
   }
   try {

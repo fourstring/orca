@@ -83,13 +83,30 @@ function updateCachedLeases(next: readonly CrossWindowDirtyLeaseSummary[]): void
   leaseSubscribers.forEach((notify) => notify())
 }
 
-function isCrossWindowDirtyLeaseQueryEnabled(): boolean {
+export function isCrossWindowDirtyLeaseQueryEnabled(): boolean {
   return typeof window !== 'undefined' && window.api?.windows?.canDetachWindows === true
 }
 
 function readCurrentWindowId(): OrcaWindowId {
   const id = typeof window !== 'undefined' ? window.api?.windows?.bootstrap?.windowId : undefined
   return isOrcaWindowId(id) ? id : 'win_primary'
+}
+
+export async function queryCrossWindowRemovalUnsavedFiles(
+  state: AppState,
+  targets: readonly WorktreePurgeTarget[]
+): Promise<OpenFile[]> {
+  if (!isCrossWindowDirtyLeaseQueryEnabled() || targets.length === 0) {
+    return []
+  }
+  try {
+    const raw = await callWindowRpc({ kind: 'main' }, DIRTY_LEASE_RPC_NAMESPACE, 'list')
+    const parsed = parseDirtyLeaseList(raw)
+    updateCachedLeases(parsed)
+    return mergeCrossWindowRemovalUnsavedFiles(state, [], parsed, targets)
+  } catch {
+    return mergeCrossWindowRemovalUnsavedFiles(state, [], cachedLeases, targets)
+  }
 }
 
 function refreshDirtyLeasesFromMain(): void {

@@ -1,9 +1,6 @@
 import { shouldPersistWorkspaceSession } from '@/lib/workspace/persistence/workspace-session'
 import { useAppStore } from '@/store/index'
-import {
-  isAuxiliaryEditorDeckRecordEmpty,
-  withoutTeammateAuxiliaryDeck
-} from '../../../shared/multi-window/auxiliary-editor-deck-persistence'
+import { isAuxiliaryEditorDeckRecordEmpty } from '../../../shared/multi-window/auxiliary-editor-deck-persistence'
 import {
   auxiliaryEditorDeckRecordSchema,
   type AuxiliaryEditorDeckRecord
@@ -95,9 +92,8 @@ export function createPrimaryDetachedSurfaceRedockSync(deps: {
         if (!parsed.success) {
           continue
         }
-        const sanitized = withoutTeammateAuxiliaryDeck(parsed.data)
-        if (!isAuxiliaryEditorDeckRecordEmpty(sanitized)) {
-          await deps.adoptStrandedDeck(sanitized)
+        if (!isAuxiliaryEditorDeckRecordEmpty(parsed.data)) {
+          await deps.adoptStrandedDeck(parsed.data)
           adoptedAny = true
         }
         clearedSlots.push(item.slotKey)

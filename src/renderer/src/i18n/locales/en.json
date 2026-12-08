@@ -32590,7 +32590,8 @@
       "showSidebar": "Show sidebar"
     },
     "recovery": {
-      "sidebarHiddenDescription": "Sidebar is hidden and no files are open in this window."
+      "sidebarHiddenDescription": "Sidebar is hidden and no files are open in this window.",
+      "conflictingDraftPreserved": "Kept unsaved main-window changes for \"{{file}}\" and saved the detached window draft for recovery."
     },
     "rightSidebar": {
       "detachToWindow": "Detach sidebar to window",

@@ -234,15 +234,15 @@ export function AuxiliaryWorkbenchRoot({
           <ConfirmationDialogProvider>
             <AddToChatPointMenuHost />
             <LinkRoutingPreferenceDialogProvider>
-              <div
-                className="app-shell-frame flex min-h-0 flex-1 flex-col overflow-hidden"
-                data-shell-card=""
-              >
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 <AuxiliaryTitlebarStrip
-                  className="-mr-(--shell-card-inset) !w-auto"
                   surfaceTitle={surfaceTitle}
                   workspaceName={activeWorkspace?.displayName ?? null}
-                  branchName={activeWorkspace?.branch || null}
+                  branchName={
+                    activeWorkspace?.branch
+                      ? activeWorkspace.branch.replace(/^refs\/heads\//, '')
+                      : null
+                  }
                   environmentLabel={environmentLabel}
                   binding={binding}
                   bindingReady={bindingReady}
@@ -344,7 +344,7 @@ export function AuxiliaryWorkbenchRoot({
                           '[&_[data-right-sidebar-open]]:border-t [&_[data-right-sidebar-open]]:border-sidebar-border',
                         hideDesktopTopTitlebarSpacer && '[&_.right-sidebar-header-drag]:hidden',
                         isSidebarSolo &&
-                          '-mr-(--shell-card-inset) min-w-0 flex-1 [&_[data-right-sidebar-open]]:!mr-0 [&_[data-right-sidebar-open]]:!w-full [&_[data-right-sidebar-open]>:first-child]:!border-l-0 [&_[data-right-sidebar-open]>.panel-drag-handle]:hidden'
+                          'min-w-0 flex-1 [&_[data-right-sidebar-open]]:!mr-0 [&_[data-right-sidebar-open]]:!w-full [&_[data-right-sidebar-open]>:first-child]:!border-l-0 [&_[data-right-sidebar-open]>.panel-drag-handle]:hidden'
                       )}
                     >
                       <RecoverableRenderErrorBoundary

@@ -289,7 +289,7 @@ export function CrossWindowAgentSendMenuContent({
             ref={searchInputRef}
             density="compact"
             inset="leadingIcon"
-            adornment={query ? 'clearButton' : 'none'}
+            adornment={query ? 'trailing' : 'none'}
             focusFeedback="border"
             value={query}
             disabled={disabled}

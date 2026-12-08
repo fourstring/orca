@@ -1,3 +1,4 @@
+import { toast } from 'sonner'
 import { selectWorktreesByRepo } from '@/store/workspaces/catalog/workspace-record-fields'
 import { useAppStore } from '@/store/index'
 import { getIndexedAllWorktrees } from '@/store/slices/worktrees/listing/worktree-catalog-index'
@@ -24,9 +25,49 @@ import {
 import { runWorktreeDeletesInParallel } from './worktree-delete-execution'
 import { runWorktreeDeleteWithToast } from './run-worktree-delete-with-toast'
 import { collectRemovalUnsavedFiles } from '@/components/editor/save/flush/removal-unsaved-editor-files'
+import {
+  isCrossWindowDirtyLeaseQueryEnabled,
+  queryCrossWindowRemovalUnsavedFiles
+} from './use-cross-window-removal-unsaved-files'
+import {
+  localizePrimaryDelegationError,
+  resolvePrimaryWindowBusTarget
+} from '@/window-bus/right-sidebar-delegation-client'
+import { RIGHT_SIDEBAR_DELEGATION_NAMESPACE } from '@/window-bus/right-sidebar-delegation-types'
+import { callWindowRpc } from '@/window-bus/window-bus-client'
+
+function isAuxiliaryWorkbenchWindow(): boolean {
+  return (
+    typeof window !== 'undefined' && window.api?.windows?.bootstrap?.role === 'auxiliary-workbench'
+  )
+}
 
 /** Standard Git-worktree deletion funnel; stale record/instance guards precede confirmation preferences. */
 export function runWorktreeDelete(worktreeId: string, options: WorktreeDeleteOptions = {}): void {
+  if (isAuxiliaryWorkbenchWindow()) {
+    void callWindowRpc(
+      resolvePrimaryWindowBusTarget(),
+      RIGHT_SIDEBAR_DELEGATION_NAMESPACE,
+      'deleteWorktree',
+      [
+        {
+          worktreeId,
+          ...(options.expectedHostId !== undefined
+            ? { expectedHostId: options.expectedHostId }
+            : {}),
+          ...(Object.hasOwn(options, 'expectedInstanceId')
+            ? {
+                hasExpectedInstanceId: true,
+                expectedInstanceId: options.expectedInstanceId
+              }
+            : {})
+        }
+      ]
+    ).catch((err) => {
+      toast.error(localizePrimaryDelegationError(err))
+    })
+    return
+  }
   const state = useAppStore.getState()
   // Qualify row actions by host; an unqualified id shared by two hosts resolves to nothing, never the first copy.
   const target = getWorktreeOnHostFromState(state, worktreeId, options.expectedHostId) ?? null
@@ -95,33 +136,67 @@ export function runWorktreeDelete(worktreeId: string, options: WorktreeDeleteOpt
   )
   const hasLineageChildren = deleteLineage.descendants.length > 0
   // Skip-confirm preferences never authorize discarding unsaved editor text.
+  const openDeleteModal = (): void => {
+    useAppStore.getState().openModal('delete-worktree', {
+      worktreeId,
+      worktreeDeleteIdentities: toWorktreeDeleteIdentities([target]),
+      ...(hasLineageChildren
+        ? {
+            lineageDeleteIdentities: toWorktreeDeleteIdentities(deleteLineage.deleteAllTargets),
+            lineagePreserveIdentities: toWorktreeDeleteIdentities([
+              target,
+              ...deleteLineage.descendants
+            ])
+          }
+        : {}),
+      ...(hasLineageChildren ? { allowSkipConfirm: false } : {})
+    })
+  }
   const skipConfirm =
     (state.settings?.skipDeleteWorktreeConfirm ?? false) &&
     collectRemovalUnsavedFiles(useAppStore.getState, [target]).length === 0
   if (skipConfirm && !hasLineageChildren) {
-    void runWorktreeDeleteWithToast(toWorktreeRemovalTarget(target), target.displayName)
+    if (!isCrossWindowDirtyLeaseQueryEnabled()) {
+      void runWorktreeDeleteWithToast(toWorktreeRemovalTarget(target), target.displayName)
+      return
+    }
+    void queryCrossWindowRemovalUnsavedFiles(useAppStore.getState(), [target]).then(
+      (remoteUnsaved) => {
+        if (remoteUnsaved.length > 0) {
+          openDeleteModal()
+        } else {
+          void runWorktreeDeleteWithToast(toWorktreeRemovalTarget(target), target.displayName)
+        }
+      }
+    )
     return
   }
-  state.openModal('delete-worktree', {
-    worktreeId,
-    worktreeDeleteIdentities: toWorktreeDeleteIdentities([target]),
-    ...(hasLineageChildren
-      ? {
-          lineageDeleteIdentities: toWorktreeDeleteIdentities(deleteLineage.deleteAllTargets),
-          lineagePreserveIdentities: toWorktreeDeleteIdentities([
-            target,
-            ...deleteLineage.descendants
-          ])
-        }
-      : {}),
-    ...(hasLineageChildren ? { allowSkipConfirm: false } : {})
-  })
+  openDeleteModal()
 }
 
 export function runWorktreeBatchDelete(
   requestedWorktrees: readonly string[] | readonly WorktreeDeleteIdentity[],
   options: WorktreeBatchDeleteOptions = {}
 ): boolean {
+  if (isAuxiliaryWorkbenchWindow()) {
+    void callWindowRpc(
+      resolvePrimaryWindowBusTarget(),
+      RIGHT_SIDEBAR_DELEGATION_NAMESPACE,
+      'batchDeleteWorktrees',
+      [
+        {
+          requestedWorktrees,
+          ...(options.forceConfirm !== undefined ? { forceConfirm: options.forceConfirm } : {}),
+          ...(options.forceOnConfirm !== undefined
+            ? { forceOnConfirm: options.forceOnConfirm }
+            : {})
+        }
+      ]
+    ).catch((err) => {
+      toast.error(localizePrimaryDelegationError(err))
+    })
+    return true
+  }
   const state = useAppStore.getState()
   const targets = resolveWorktreeBatchDeleteTargets(requestedWorktrees, (worktreeId, hostId) =>
     getWorktreeOnHostFromState(state, worktreeId, hostId)
@@ -154,25 +229,8 @@ export function runWorktreeBatchDelete(
         )
       : null
   const singleTargetHasLineageChildren = (singleTargetLineage?.descendants.length ?? 0) > 0
-  const skipConfirm =
-    !options.forceConfirm &&
-    targets.length === 1 &&
-    !singleTargetHasLineageChildren &&
-    (state.settings?.skipDeleteWorktreeConfirm ?? false) &&
-    collectRemovalUnsavedFiles(useAppStore.getState, targets).length === 0
-  if (skipConfirm) {
-    void runWorktreeDeletesInParallel(targets, {
-      onForceDeleted: (deletedTarget) => options.onDeleted?.([deletedTarget])
-    }).then((deletedTargets) => {
-      if (deletedTargets.length > 0) {
-        options.onDeleted?.(deletedTargets)
-      }
-    })
-    return true
-  }
-
-  if (targets.length === 1) {
-    state.openModal('delete-worktree', {
+  const openSingleDeleteModal = (): void => {
+    useAppStore.getState().openModal('delete-worktree', {
       worktreeId: targets[0].id,
       worktreeDeleteIdentities: toWorktreeDeleteIdentities(targets),
       ...(singleTargetHasLineageChildren && singleTargetLineage
@@ -192,6 +250,41 @@ export function runWorktreeBatchDelete(
       ...(options.onDeleted ? { onDeleted: options.onDeleted } : {}),
       ...(options.forceOnConfirm === false ? { forceOnConfirm: false } : {})
     })
+  }
+  const runParallelSkipDelete = (): void => {
+    void runWorktreeDeletesInParallel(targets, {
+      onForceDeleted: (deletedTarget) => options.onDeleted?.([deletedTarget])
+    }).then((deletedTargets) => {
+      if (deletedTargets.length > 0) {
+        options.onDeleted?.(deletedTargets)
+      }
+    })
+  }
+  const skipConfirm =
+    !options.forceConfirm &&
+    targets.length === 1 &&
+    !singleTargetHasLineageChildren &&
+    (state.settings?.skipDeleteWorktreeConfirm ?? false) &&
+    collectRemovalUnsavedFiles(useAppStore.getState, targets).length === 0
+  if (skipConfirm) {
+    if (!isCrossWindowDirtyLeaseQueryEnabled()) {
+      runParallelSkipDelete()
+      return true
+    }
+    void queryCrossWindowRemovalUnsavedFiles(useAppStore.getState(), targets).then(
+      (remoteUnsaved) => {
+        if (remoteUnsaved.length > 0) {
+          openSingleDeleteModal()
+        } else {
+          runParallelSkipDelete()
+        }
+      }
+    )
+    return true
+  }
+
+  if (targets.length === 1) {
+    openSingleDeleteModal()
     return true
   }
 

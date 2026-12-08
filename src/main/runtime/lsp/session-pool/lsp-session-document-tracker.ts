@@ -2,7 +2,22 @@ import type {
   LspSyncDocumentParams,
   LspTextDocumentContentChangeEvent
 } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
-import { applyTextDocumentContentChanges } from './lsp-client-capabilities'
+import {
+  applyChangeWithClientLease,
+  applyCloseWithClientLease,
+  applyOpenWithClientLease,
+  applySaveWithClientLease,
+  DEFAULT_LSP_CLIENT_ID,
+  type CloseLeaseMutationResult,
+  type LspClientDocumentLease,
+  type SeededLspOpenDocument
+} from './lsp-document-client-leases'
+import {
+  collectMatchingClientLeaseTargets,
+  dispatchTrackedDocumentClose,
+  dispatchTrackedDocumentSync,
+  type LspDocumentCloseDispatchHooks
+} from './lsp-document-sync-dispatch'
 
 export class LspDocumentSyncQueue {
   private readonly tails = new Map<string, Promise<void>>()
@@ -35,11 +50,15 @@ export type TrackedOpenDocument = {
   mutationSeq: number
   lastSentGeneration: number
   replayCoveredSeq: number
+  activeClientId: string
+  clientLeases: Map<string, LspClientDocumentLease>
 }
 
 export class LspSessionDocumentTracker {
   private readonly documents = new Map<string, TrackedOpenDocument>()
   private nextMutationSeq = 0
+
+  private allocateSeq = (): number => ++this.nextMutationSeq
 
   get totalCount(): number {
     return this.documents.size
@@ -58,11 +77,17 @@ export class LspSessionDocumentTracker {
     return doc ? includeShadow || !doc.isShadowDocument : false
   }
 
+  listDocumentLeaseTargetsForClient(
+    clientIdOrPrefix: string
+  ): { documentUri: string; matchingClientIds: string[] }[] {
+    return collectMatchingClientLeaseTargets(this.documents, clientIdOrPrefix)
+  }
+
   getOpenDocuments(): TrackedOpenDocument[] {
     return [...this.documents.values()].filter((doc) => !doc.isShadowDocument)
   }
 
-  exportOpenDocuments(): LspSyncDocumentParams[] {
+  exportOpenDocuments(): SeededLspOpenDocument[] {
     return [...this.documents.values()].map((doc) => ({
       filePath: doc.filePath,
       languageId: doc.languageId,
@@ -70,41 +95,63 @@ export class LspSessionDocumentTracker {
       syncKind: 'open',
       version: doc.version,
       text: doc.text,
-      ...(doc.isShadowDocument ? { isShadowDocument: true } : {})
+      ...(doc.isShadowDocument ? { isShadowDocument: true } : {}),
+      activeClientId: doc.activeClientId,
+      clientLeases: [...doc.clientLeases.entries()].map(([id, lease]) => [id, { ...lease }])
     }))
   }
 
-  seedOpenDocuments(items: readonly LspSyncDocumentParams[]): void {
+  seedOpenDocuments(items: readonly SeededLspOpenDocument[]): void {
     for (const item of items) {
-      this.recordOpen(item)
+      if (item.clientLeases && item.clientLeases.length > 0) {
+        const seq = this.allocateSeq()
+        const clientLeases = new Map<string, LspClientDocumentLease>(
+          item.clientLeases.map(([id, lease]) => [id, { ...lease }])
+        )
+        const activeClientId =
+          item.activeClientId && clientLeases.has(item.activeClientId)
+            ? item.activeClientId
+            : item.clientLeases[0][0]
+        this.documents.set(item.documentUri, {
+          documentUri: item.documentUri,
+          filePath: item.filePath,
+          languageId: item.languageId,
+          version: item.version ?? 1,
+          text: item.text ?? '',
+          isShadowDocument: Boolean(item.isShadowDocument),
+          mutationSeq: seq,
+          lastSentGeneration: 0,
+          replayCoveredSeq: 0,
+          activeClientId,
+          clientLeases
+        })
+      } else {
+        const { doc } = this.recordOpen(item, DEFAULT_LSP_CLIENT_ID)
+        const seeded = doc.clientLeases.get(DEFAULT_LSP_CLIENT_ID)
+        if (seeded) {
+          seeded.seededPlaceholder = true
+        }
+      }
     }
   }
 
-  recordOpen(params: LspSyncDocumentParams): {
+  recordOpen(
+    params: LspSyncDocumentParams,
+    clientId?: string
+  ): {
     doc: TrackedOpenDocument
     seq: number
     needsVersionReset: boolean
+    serverAction: 'version-reset' | 'full-change' | 'none'
   } {
-    const seq = ++this.nextMutationSeq
-    const previous = this.documents.get(params.documentUri)
-    const targetVersion = params.version ?? (previous ? previous.version + 1 : 1)
-    const needsVersionReset = previous !== undefined && targetVersion <= previous.version
-    const doc: TrackedOpenDocument = {
-      documentUri: params.documentUri,
-      filePath: params.filePath,
-      languageId: params.languageId,
-      version: targetVersion,
-      text: params.text ?? '',
-      isShadowDocument: Boolean(params.isShadowDocument),
-      mutationSeq: seq,
-      lastSentGeneration: previous?.lastSentGeneration ?? 0,
-      replayCoveredSeq: previous?.replayCoveredSeq ?? 0
-    }
-    this.documents.set(params.documentUri, doc)
-    return { doc, seq, needsVersionReset }
+    const res = applyOpenWithClientLease(this.documents, params, clientId, this.allocateSeq())
+    return { ...res, needsVersionReset: res.serverAction === 'version-reset' }
   }
 
-  recordChange(params: LspSyncDocumentParams):
+  recordChange(
+    params: LspSyncDocumentParams,
+    clientId?: string
+  ):
     | { duplicate: true }
     | {
         duplicate: false
@@ -113,49 +160,18 @@ export class LspSessionDocumentTracker {
         version: number
         contentChanges: LspTextDocumentContentChangeEvent[]
       } {
-    const existing = this.documents.get(params.documentUri)
-    if (existing && params.version !== undefined && params.version <= existing.version) {
-      // Keep client version strictly authoritative; drop duplicate/retried changes without bumping version.
-      return { duplicate: true }
-    }
-
-    const seq = ++this.nextMutationSeq
-    const rawChanges =
-      params.contentChanges ?? (params.text !== undefined ? [{ text: params.text }] : [])
-
-    if (!existing) {
-      return {
-        duplicate: false,
-        doc: undefined,
-        seq,
-        version: params.version ?? 1,
-        contentChanges: rawChanges
-      }
-    }
-
-    const nextVersion = params.version ?? existing.version + 1
-    existing.version = nextVersion
-    existing.text = applyTextDocumentContentChanges(existing.text, rawChanges)
-    existing.mutationSeq = seq
-    return {
-      duplicate: false,
-      doc: existing,
-      seq,
-      version: nextVersion,
-      contentChanges: rawChanges
-    }
+    return applyChangeWithClientLease(this.documents, params, clientId, this.allocateSeq)
   }
 
-  recordSave(params: LspSyncDocumentParams): void {
-    const existing = this.documents.get(params.documentUri)
-    if (existing && params.text !== undefined) {
-      existing.text = params.text
-      existing.mutationSeq = ++this.nextMutationSeq
-    }
+  recordSave(
+    params: LspSyncDocumentParams,
+    clientId?: string
+  ): { bumpedFullSync?: { version: number; text: string } } {
+    return applySaveWithClientLease(this.documents, params, clientId, this.allocateSeq)
   }
 
-  recordClose(documentUri: string): boolean {
-    return this.documents.delete(documentUri)
+  recordClose(documentUri: string, clientId?: string): CloseLeaseMutationResult {
+    return applyCloseWithClientLease(this.documents, documentUri, clientId, this.allocateSeq)
   }
 
   replayAllOpen(generation: number, send: (method: string, lspParams: unknown) => void): void {
@@ -173,113 +189,24 @@ export class LspSessionDocumentTracker {
     }
   }
 
-  async syncAndDispatch(params: {
-    sync: LspSyncDocumentParams
-    signal?: AbortSignal
-    ensureReady: (signal?: AbortSignal) => Promise<void>
-    currentGeneration: () => number
-    isLive: () => boolean
-    send: (method: string, lspParams: unknown) => void
-    onActiveChange: () => void
-    onAllClosed: () => void
-    onDocumentClosed?: (documentUri: string) => void
-  }): Promise<void> {
-    const { sync } = params
-    if (sync.syncKind === 'open') {
-      params.onActiveChange()
-      const { doc, seq, needsVersionReset } = this.recordOpen(sync)
-      await params.ensureReady(params.signal)
-      const currentDoc = this.documents.get(sync.documentUri)
-      const gen = params.currentGeneration()
-      if (
-        !currentDoc ||
-        (currentDoc.lastSentGeneration === gen && currentDoc.replayCoveredSeq >= seq)
-      ) {
-        return
-      }
-      if (currentDoc.lastSentGeneration === gen) {
-        if (needsVersionReset) {
-          params.send('textDocument/didClose', { textDocument: { uri: currentDoc.documentUri } })
-          params.send('textDocument/didOpen', {
-            textDocument: {
-              uri: currentDoc.documentUri,
-              languageId: currentDoc.languageId,
-              version: currentDoc.version,
-              text: currentDoc.text
-            }
-          })
-        } else {
-          params.send('textDocument/didChange', {
-            textDocument: { uri: currentDoc.documentUri, version: currentDoc.version },
-            contentChanges: [{ text: currentDoc.text }]
-          })
-        }
-      } else {
-        params.send('textDocument/didOpen', {
-          textDocument: {
-            uri: doc.documentUri,
-            languageId: currentDoc.languageId,
-            version: currentDoc.version,
-            text: currentDoc.text
-          }
-        })
-      }
-      currentDoc.lastSentGeneration = gen
-      return
+  syncAndDispatch(
+    params: LspDocumentCloseDispatchHooks & {
+      sync: LspSyncDocumentParams
+      clientId?: string
+      signal?: AbortSignal
+      ensureReady: (signal?: AbortSignal) => Promise<void>
+      currentGeneration: () => number
+      onActiveChange: () => void
     }
-    if (sync.syncKind === 'change') {
-      params.onActiveChange()
-      const recorded = this.recordChange(sync)
-      await params.ensureReady(params.signal)
-      if (recorded.duplicate) {
-        return
-      }
-      const { doc, seq, version, contentChanges } = recorded
-      const gen = params.currentGeneration()
-      if (doc && doc.lastSentGeneration === gen && doc.replayCoveredSeq >= seq) {
-        return
-      }
-      if (doc && doc.lastSentGeneration !== gen) {
-        params.send('textDocument/didOpen', {
-          textDocument: {
-            uri: doc.documentUri,
-            languageId: doc.languageId,
-            version: doc.version,
-            text: doc.text
-          }
-        })
-        doc.lastSentGeneration = gen
-        doc.replayCoveredSeq = doc.mutationSeq
-        return
-      }
-      params.send('textDocument/didChange', {
-        textDocument: { uri: sync.documentUri, version },
-        contentChanges
-      })
-      if (doc) {
-        doc.lastSentGeneration = gen
-      }
-      return
-    }
-    if (sync.syncKind === 'save') {
-      this.recordSave(sync)
-      if (params.isLive()) {
-        params.send('textDocument/didSave', {
-          textDocument: { uri: sync.documentUri },
-          ...(sync.text !== undefined ? { text: sync.text } : {})
-        })
-      }
-      return
-    }
-    if (sync.syncKind === 'close') {
-      const removed = this.recordClose(sync.documentUri)
-      params.onDocumentClosed?.(sync.documentUri)
-      if (removed && params.isLive()) {
-        params.send('textDocument/didClose', { textDocument: { uri: sync.documentUri } })
-      }
-      if (this.documents.size === 0) {
-        params.onAllClosed()
-      }
-    }
+  ): Promise<void> {
+    return dispatchTrackedDocumentSync(this, this.documents, params)
+  }
+
+  dispatchClose(
+    documentUri: string,
+    clientId: string | undefined,
+    hooks: LspDocumentCloseDispatchHooks
+  ): void {
+    dispatchTrackedDocumentClose(this, this.documents, documentUri, clientId, hooks)
   }
 }

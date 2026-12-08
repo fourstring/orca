@@ -19,12 +19,6 @@ export {
   type AuxiliaryEditorDeckFilter,
   type AuxiliaryEditorDecksBySlot
 } from './auxiliary-editor-deck-filter'
-export {
-  isTeammateAuxiliaryEditorId,
-  isTeammateAuxiliaryWorkspaceKey,
-  withoutTeammateAuxiliaryDeck,
-  withoutTeammateAuxiliaryDecks
-} from './auxiliary-editor-deck-teammate-sanitization'
 
 export type AuxiliaryEditorDeckMapper = {
   inScope: (owner: string) => boolean

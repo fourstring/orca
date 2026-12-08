@@ -104,7 +104,8 @@ export function createSetActiveWorktree(
         worktreeId != null &&
         wakeable.length > 0 &&
         wakeable.every((tab) => !tabHasLivePty(s.ptyIdsByTabId, tab.id))
-      const isFirstActivation = worktreeId != null && !s.everActivatedWorktreeIds.has(worktreeId)
+      const isFirstActivation =
+        !isAuxiliaryView && worktreeId != null && !s.everActivatedWorktreeIds.has(worktreeId)
       const shouldTagTabs = worktreeId != null && wakeable.length > 0 && isFirstActivation
       // Why: bump generation in the same set() as activation so a dead-transport pane can't go visible-but-dead before remount.
       shouldPrepareTerminalTabs = Boolean(

@@ -286,7 +286,7 @@ describe('evaluateAgentSelectionDeliveryTarget', () => {
 })
 
 describe('resolveLaunchableWorkspaceTarget', () => {
-  it('rejects missing, retired, teammate, and mismatched-host workspaces while resolving worktrees and folders', () => {
+  it('rejects missing, retired, and mismatched-host workspaces while resolving worktrees and folders', () => {
     const retired = createWorktreeRow({ id: 'wt-removing', removing: true, removalRecorded: true })
     const live = createWorktreeRow({ id: 'wt-alpha', hostId: 'local' })
     const folder = createFolderWorkspaceRow({ id: 'fw-docs', executionHostId: 'ssh:box-1' })
@@ -294,7 +294,7 @@ describe('resolveLaunchableWorkspaceTarget', () => {
 
     expect(resolveLaunchableWorkspaceTarget(state, 'wt-missing')).toBeNull()
     expect(resolveLaunchableWorkspaceTarget(state, 'wt-removing')).toBeNull()
-    expect(resolveLaunchableWorkspaceTarget(state, 'person:fw-docs:bot-1:acct-1')).toBeNull()
+    expect(resolveLaunchableWorkspaceTarget(state, 'github-pr:org/repo#42')).toBeNull()
     expect(resolveLaunchableWorkspaceTarget(state, 'folder:fw-missing')).toBeNull()
     expect(resolveLaunchableWorkspaceTarget(state, 'folder:fw-docs', 'local')).toBeNull()
     expect(resolveLaunchableWorkspaceTarget(state, 'wt-alpha', 'ssh:box-1')).toBeNull()

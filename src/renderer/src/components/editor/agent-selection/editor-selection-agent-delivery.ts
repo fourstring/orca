@@ -4,7 +4,6 @@ import { useAppStore } from '@/store/index'
 import type { AppState } from '@/store/types'
 import { getIndexedRepoMap } from '@/store/repos/repository-catalog-index'
 import { getAgentCatalog } from '@/lib/agent-catalog/agent-catalog'
-import { teammateViewOperationRoute } from '@/lib/workspace/ownership/fixed-workspace-operation-route'
 import * as folderOwner from '@/lib/workspace/ownership/folder-workspace-runtime-owner'
 import * as busClient from '@/window-bus/window-bus-client'
 import { useWindowTopologyStore } from '@/window-bus/window-topology-store'
@@ -82,11 +81,7 @@ export function resolveLaunchableWorkspaceTarget(
   worktreeId: string | null | undefined,
   requestedExecutionHostId?: string | null
 ): LaunchableWorkspaceTarget | null {
-  if (
-    !worktreeId ||
-    worktreeId.startsWith('github-pr:') ||
-    teammateViewOperationRoute(worktreeId) !== null
-  ) {
+  if (!worktreeId || worktreeId.startsWith('github-pr:')) {
     return null
   }
   const rawHost = requestedExecutionHostId?.trim() || null

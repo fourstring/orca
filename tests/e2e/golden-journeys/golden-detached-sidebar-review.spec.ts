@@ -245,22 +245,16 @@ test('@golden detaches Right Sidebar, expands on diff open, follows/pins workspa
 
   const blockedAttachPromise = electronApp.evaluate(({ BrowserWindow }, winId) => {
     return new Promise<{
-      timedOut: boolean
       defaultPrevented: boolean
       partition: string | null
-    }>((resolve) => {
+    }>((resolve, reject) => {
       const win = BrowserWindow.fromId(winId)
       if (!win || win.isDestroyed()) {
-        resolve({ timedOut: true, defaultPrevented: false, partition: null })
+        reject(new Error('Auxiliary BrowserWindow destroyed before rogue webview test'))
         return
       }
-      const timer = setTimeout(() => {
-        resolve({ timedOut: true, defaultPrevented: false, partition: null })
-      }, 5_000)
       win.webContents.once('will-attach-webview', (event, _webPreferences, params) => {
-        clearTimeout(timer)
         resolve({
-          timedOut: false,
           defaultPrevented: event.defaultPrevented,
           partition: typeof params.partition === 'string' ? params.partition : null
         })
@@ -278,7 +272,6 @@ test('@golden detaches Right Sidebar, expands on diff open, follows/pins workspa
   await expect(auxPage.getByTestId('rogue-browser-partition-webview')).toBeAttached()
   const blockedAttach = await blockedAttachPromise
   expect(blockedAttach).toEqual({
-    timedOut: false,
     defaultPrevented: true,
     partition: 'persist:orca-browser-default'
   })

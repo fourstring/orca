@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LspSyncDocumentParams } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import { LspDescriptorRegistry } from '../descriptor-registry/lsp-descriptor-registry'
 import { isPlainObjectRecord } from '../process-launch/lsp-file-uri-codec'
+import { LspSessionDocumentTracker } from './lsp-session-document-tracker'
 import { LspSessionSupervisor } from './lsp-session-supervisor'
 import { createInMemoryLspHarness, TS_DESCRIPTOR } from './lsp-session-test-harness'
 
@@ -190,5 +191,302 @@ describe('LspSessionSupervisor FIFO sync ordering & authoritative client version
     ])
 
     await supervisor.dispose()
+  })
+
+  it('isolates concurrent multi-window client leases so auxiliary open/close/disconnect never clobbers or closes primary dirty buffers', async () => {
+    vi.useFakeTimers()
+    const harness = createInMemoryLspHarness()
+    const supervisor = new LspSessionSupervisor({
+      registry: new LspDescriptorRegistry([TS_DESCRIPTOR]),
+      spawner: harness.spawner,
+      probeFs: { exists: async () => false, readDirNames: async () => [] },
+      restartBaseDelayMs: 50
+    })
+
+    const docUri = 'file:///workspace/mw/src/shared.ts'
+    const baseScope = {
+      executionHostId: 'local',
+      worktree: '/workspace/mw',
+      filePath: '/workspace/mw/src/shared.ts',
+      documentUri: docUri,
+      languageId: 'typescript'
+    }
+
+    // 1. Primary window opens v1 ("const x = 1;") and makes an unsaved v2 edit ("const x = 10;").
+    await supervisor.syncDocument({
+      ...baseScope,
+      clientId: 'desktop-renderer:1:1',
+      syncKind: 'open',
+      version: 1,
+      text: 'const x = 1;'
+    })
+    await supervisor.syncDocument({
+      ...baseScope,
+      clientId: 'desktop-renderer:1:1',
+      syncKind: 'change',
+      version: 2,
+      contentChanges: [
+        { range: { start: { line: 0, character: 11 }, end: { line: 0, character: 11 } }, text: '0' }
+      ]
+    })
+
+    const server = harness.instances[0]
+    const countBeforeAux = server.receivedNotifications.length
+
+    // 2. Auxiliary window opens the same URI with disk text at local v1 — must NOT clobber primary's dirty v2 buffer.
+    await supervisor.syncDocument({
+      ...baseScope,
+      clientId: 'desktop-renderer:2:1',
+      syncKind: 'open',
+      version: 1,
+      text: 'const x = 1;'
+    })
+    expect(server.receivedNotifications.length).toBe(countBeforeAux)
+
+    // 3. Auxiliary closes tab (or re-docks) — must NOT emit didClose while primary still holds a lease.
+    await supervisor.syncDocument({
+      ...baseScope,
+      clientId: 'desktop-renderer:2:1',
+      syncKind: 'close'
+    })
+    expect(server.receivedNotifications.some((n) => n.method === 'textDocument/didClose')).toBe(
+      false
+    )
+
+    // 4. Primary types incremental v3 delta ("const x = 100;") — applies cleanly against "const x = 10;".
+    await supervisor.syncDocument({
+      ...baseScope,
+      clientId: 'desktop-renderer:1:1',
+      syncKind: 'change',
+      version: 3,
+      contentChanges: [
+        { range: { start: { line: 0, character: 12 }, end: { line: 0, character: 12 } }, text: '0' }
+      ]
+    })
+
+    // 5. Auxiliary re-opens, types its own v2 edit ("const x = 9;"), then disconnects abruptly without explicit close.
+    await supervisor.syncDocument({
+      ...baseScope,
+      clientId: 'desktop-renderer:2:2',
+      syncKind: 'open',
+      version: 1,
+      text: 'const x = 1;'
+    })
+    await supervisor.syncDocument({
+      ...baseScope,
+      clientId: 'desktop-renderer:2:2',
+      syncKind: 'change',
+      version: 2,
+      contentChanges: [
+        { range: { start: { line: 0, character: 10 }, end: { line: 0, character: 11 } }, text: '9' }
+      ]
+    })
+    // Writer switch emitted a full-text didChange with monotonic version 4 ("const x = 9;").
+    const lastBeforeDisconnect = server.receivedNotifications.at(-1)
+    expect(lastBeforeDisconnect).toEqual({
+      method: 'textDocument/didChange',
+      params: {
+        textDocument: { uri: docUri, version: 4 },
+        contentChanges: [{ text: 'const x = 9;' }]
+      }
+    })
+
+    // Sudden disconnect of auxiliary window restores primary's dirty buffer ("const x = 100;") at version 5 without closing.
+    await supervisor.releaseClientLeases('desktop-renderer:2:2')
+    expect(server.receivedNotifications.at(-1)).toEqual({
+      method: 'textDocument/didChange',
+      params: {
+        textDocument: { uri: docUri, version: 5 },
+        contentChanges: [{ text: 'const x = 100;' }]
+      }
+    })
+    expect(server.receivedNotifications.some((n) => n.method === 'textDocument/didClose')).toBe(
+      false
+    )
+
+    // 6. Primary finally closes -> last lease removed -> didClose is sent.
+    await supervisor.syncDocument({
+      ...baseScope,
+      clientId: 'desktop-renderer:1:1',
+      syncKind: 'close'
+    })
+    expect(server.receivedNotifications.at(-1)).toEqual({
+      method: 'textDocument/didClose',
+      params: { textDocument: { uri: docUri } }
+    })
+
+    // 7. Remote orcad shared connection ('ws-conn-1\0desktop-sender:*'): per-window sub-leases stay isolated, and dropping 'ws-conn-1' releases all sub-leases.
+    const remoteUri = 'file:///workspace/mw/src/remote.ts'
+    const remoteScope = {
+      ...baseScope,
+      filePath: '/workspace/mw/src/remote.ts',
+      documentUri: remoteUri
+    }
+    await supervisor.syncDocument({
+      ...remoteScope,
+      clientId: 'ws-conn-1\0desktop-sender:1:1',
+      syncKind: 'open',
+      version: 1,
+      text: 'let remoteVal = 1;'
+    })
+    await supervisor.syncDocument({
+      ...remoteScope,
+      clientId: 'ws-conn-1\0desktop-sender:1:1',
+      syncKind: 'change',
+      version: 2,
+      contentChanges: [{ text: 'let remoteVal = 42;' }]
+    })
+    const beforeRemoteAuxOpen = server.receivedNotifications.length
+    await supervisor.syncDocument({
+      ...remoteScope,
+      clientId: 'ws-conn-1\0desktop-sender:2:1',
+      syncKind: 'open',
+      version: 1,
+      text: 'let remoteVal = 1;'
+    })
+    expect(server.receivedNotifications.length).toBe(beforeRemoteAuxOpen)
+
+    // Releasing only auxiliary sub-lease keeps primary open; dropping base 'ws-conn-1' closes remaining sub-leases.
+    await supervisor.releaseClientLeases('ws-conn-1\0desktop-sender:2:1')
+    expect(
+      server.receivedNotifications.some(
+        (n) =>
+          n.method === 'textDocument/didClose' &&
+          isPlainObjectRecord(n.params) &&
+          isPlainObjectRecord(n.params.textDocument) &&
+          n.params.textDocument.uri === remoteUri
+      )
+    ).toBe(false)
+
+    await supervisor.releaseClientLeases('ws-conn-1')
+    expect(server.receivedNotifications.at(-1)).toEqual({
+      method: 'textDocument/didClose',
+      params: { textDocument: { uri: remoteUri } }
+    })
+
+    await supervisor.dispose()
+  })
+
+  it('preserves real client leases across export/seed trust transitions, adopts unowned placeholder seeds, and never lets one connection evict another connection sharing the same clientInstanceId suffix', async () => {
+    const uri = 'file:///workspace/trust/src/app.ts'
+    const base = {
+      filePath: '/workspace/trust/src/app.ts',
+      languageId: 'typescript',
+      documentUri: uri
+    }
+
+    // 1. Export + seed across trust transition preserves exact client lease so subsequent edit + close emits didClose and empties tracker.
+    const beforeTransition = new LspSessionDocumentTracker()
+    const sent: { method: string; params: unknown }[] = []
+    let allClosedCount = 0
+    const dispatch = (
+      tracker: LspSessionDocumentTracker,
+      sync: LspSyncDocumentParams,
+      clientId?: string
+    ) =>
+      tracker.syncAndDispatch({
+        sync,
+        clientId,
+        ensureReady: async () => undefined,
+        currentGeneration: () => 1,
+        isLive: () => true,
+        send: (method, params) => sent.push({ method, params }),
+        onActiveChange: () => undefined,
+        onAllClosed: () => {
+          allClosedCount += 1
+        }
+      })
+
+    await dispatch(
+      beforeTransition,
+      { ...base, syncKind: 'open', version: 1, text: 'v1' },
+      'desktop-renderer:1:1'
+    )
+    const exported = beforeTransition.exportOpenDocuments()
+
+    const afterTransition = new LspSessionDocumentTracker()
+    afterTransition.seedOpenDocuments(exported)
+    afterTransition.replayAllOpen(1, (method, params) => sent.push({ method, params }))
+
+    await dispatch(
+      afterTransition,
+      { ...base, syncKind: 'change', version: 2, contentChanges: [{ text: 'v2-edited' }] },
+      'desktop-renderer:1:1'
+    )
+    await dispatch(afterTransition, { ...base, syncKind: 'close' }, 'desktop-renderer:1:1')
+
+    expect(afterTransition.totalCount).toBe(0)
+    expect(allClosedCount).toBe(1)
+    expect(sent.at(-1)).toEqual({
+      method: 'textDocument/didClose',
+      params: { textDocument: { uri } }
+    })
+
+    // 2. Plain seed without clientLeases marks a placeholder that the first real client adopts and cleanly closes.
+    const rawSeeded = new LspSessionDocumentTracker()
+    rawSeeded.seedOpenDocuments([{ ...base, syncKind: 'open', version: 1, text: 'v1' }])
+    rawSeeded.replayAllOpen(1, () => undefined)
+    await dispatch(
+      rawSeeded,
+      { ...base, syncKind: 'change', version: 2, contentChanges: [{ text: 'v2' }] },
+      'desktop-renderer:9:1'
+    )
+    await dispatch(rawSeeded, { ...base, syncKind: 'close' }, 'desktop-renderer:9:1')
+    expect(rawSeeded.totalCount).toBe(0)
+
+    // 3. Cross-connection isolation: two distinct connections with identical instance suffix ('connA\0desktop-sender:1:1' and 'connB\0desktop-sender:1:1') must BOTH keep their leases without evicting or clobbering A's dirty buffer.
+    const multiConnTracker = new LspSessionDocumentTracker()
+    sent.length = 0
+    await dispatch(
+      multiConnTracker,
+      { ...base, syncKind: 'open', version: 1, text: 'abc' },
+      'connA\0desktop-sender:1:1'
+    )
+    await dispatch(
+      multiConnTracker,
+      {
+        ...base,
+        syncKind: 'change',
+        version: 2,
+        contentChanges: [
+          { range: { start: { line: 0, character: 3 }, end: { line: 0, character: 3 } }, text: 'X' }
+        ]
+      },
+      'connA\0desktop-sender:1:1'
+    )
+    const sentBeforeConnB = sent.length
+    await dispatch(
+      multiConnTracker,
+      { ...base, syncKind: 'open', version: 1, text: 'abc' },
+      'connB\0desktop-sender:1:1'
+    )
+    // connB's open must NOT evict connA or clobber 'abcX' on the language server.
+    expect(sent.length).toBe(sentBeforeConnB)
+
+    // connA inserts 'Y' at column 4 -> applies cleanly against 'abcX' -> 'abcXY' at version 3.
+    await dispatch(
+      multiConnTracker,
+      {
+        ...base,
+        syncKind: 'change',
+        version: 3,
+        contentChanges: [
+          { range: { start: { line: 0, character: 4 }, end: { line: 0, character: 4 } }, text: 'Y' }
+        ]
+      },
+      'connA\0desktop-sender:1:1'
+    )
+    expect(multiConnTracker.exportOpenDocuments()[0]?.text).toBe('abcXY')
+    expect(multiConnTracker.exportOpenDocuments()[0]?.version).toBe(3)
+
+    // Closing connB leaves connA open; closing connA finally emits didClose.
+    await dispatch(multiConnTracker, { ...base, syncKind: 'close' }, 'connB\0desktop-sender:1:1')
+    expect(multiConnTracker.totalCount).toBe(1)
+    await dispatch(multiConnTracker, { ...base, syncKind: 'close' }, 'connA\0desktop-sender:1:1')
+    expect(multiConnTracker.totalCount).toBe(0)
+    expect(sent.at(-1)).toEqual({
+      method: 'textDocument/didClose',
+      params: { textDocument: { uri } }
+    })
   })
 })

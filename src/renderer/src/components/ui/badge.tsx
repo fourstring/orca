@@ -48,7 +48,9 @@ const badgeVariants = cva(
           'h-5 max-w-full border-chat-user-border px-2 text-2xs font-normal text-chat-foreground-faint focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [button&]:cursor-pointer [button&]:hover:bg-accent',
         /** Someone whose words a chat message carries as context only, such as a person without access. */
         chatContextSender:
-          'h-5 max-w-full border-dashed border-chat-user-border px-2 text-2xs font-normal text-chat-foreground-faint'
+          'h-5 max-w-full border-dashed border-chat-user-border px-2 text-2xs font-normal text-chat-foreground-faint',
+        /** Quiet workspace branch metadata chip in auxiliary titlebar chrome. */
+        titlebarMeta: 'border-border/70 text-2xs font-normal text-muted-foreground'
       }
     },
     defaultVariants: {

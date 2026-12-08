@@ -23551,7 +23551,8 @@
         "noMatches": "没有匹配项",
         "searchAgentsAndFiles": "搜索智能体和文件",
         "searchShort": "搜索",
-        "terminal": "终端"
+        "terminal": "终端",
+        "searchFiles": "搜索文件"
       }
     },
     "contextualTours": {
@@ -24438,6 +24439,27 @@
     }
   },
   "editor": {
+    "agentSelection": {
+      "waitingForInput": "等待输入",
+      "agentExited": "智能体已退出",
+      "kindChat": "聊天",
+      "kindTerminal": "终端",
+      "currentWorkspace": "当前工作区",
+      "otherWorkspaces": "其他工作区",
+      "deliveryMode": "发送方式",
+      "sendToAgent": "发送给智能体",
+      "searchPlaceholder": "筛选智能体…",
+      "searchLabel": "筛选智能体",
+      "clearFilter": "清除筛选",
+      "targetListLabel": "运行中的智能体",
+      "emptyTitle": "暂无运行中的智能体",
+      "noMatches": "没有匹配的智能体",
+      "emptyHint": "在此工作区中启动一个新智能体。",
+      "clearSearchHint": "请尝试其他名称或分支。",
+      "newAgentSection": "在此工作区新建智能体",
+      "startAndSend": "启动智能体并发送选区",
+      "startAndAddToChat": "启动智能体并填入草稿"
+    },
     "richMarkdown": {
       "tooLarge": "文件大小超过富文本编辑的 {{limit}} 上限，已改用源码模式显示",
       "openAnyway": "仍然打开"
@@ -26562,7 +26584,9 @@
       "5468defe61": "折叠/展开所有项目",
       "botItemPrevious": "上一个事项",
       "botItemNext": "下一个事项",
-      "pageSearch": "在此页面中搜索"
+      "pageSearch": "在此页面中搜索",
+      "editorAddSelectionToAgent": "将选区添加到智能体聊天",
+      "editorSendSelectionToAgent": "将选区发送给智能体"
     },
     "group": {
       "global": "全局",
@@ -31359,5 +31383,35 @@
     "itemNeedsYou": "需要你",
     "accessContextExpires": "访问请求 · {{source}} · {{left}} 后过期",
     "toDo": "待办"
+  },
+  "multiWindow": {
+    "titlebar": {
+      "pinned": "已固定",
+      "followPrimary": "跟随主窗口",
+      "unpinAriaLabel": "已固定到当前工作区。点击改为跟随主窗口。",
+      "pinAriaLabel": "正在跟随主窗口。点击固定到当前工作区。",
+      "dockBackToMainWindow": "停靠回主窗口",
+      "hideSidebar": "隐藏侧边栏",
+      "showSidebar": "显示侧边栏"
+    },
+    "recovery": {
+      "sidebarHiddenDescription": "侧边栏已隐藏，且此窗口中没有打开的文件。",
+      "conflictingDraftPreserved": "已保留主窗口中“{{file}}”的未保存更改，并将独立窗口中的草稿另存以供恢复。"
+    },
+    "rightSidebar": {
+      "detachToWindow": "将侧边栏分离为独立窗口",
+      "detachFailed": "无法将侧边栏分离到新窗口。"
+    },
+    "workspaces": {
+      "pinInThisWindow": "在此窗口中固定"
+    },
+    "delegation": {
+      "primaryUnavailable": "无法连接到 Orca 主窗口。",
+      "primaryTimedOut": "Orca 主窗口响应超时，请重试。",
+      "actionFailed": "无法在 Orca 主窗口中完成此操作。",
+      "invalidRequest": "无法完成此跨窗口请求。",
+      "workspaceUnavailable": "目标工作区在 Orca 主窗口中已不可用。",
+      "terminalOpenFailed": "无法为此文件夹打开终端。"
+    }
   }
 }

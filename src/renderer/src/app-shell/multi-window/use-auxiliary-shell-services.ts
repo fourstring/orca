@@ -21,9 +21,7 @@ import { registerProjectCatalogIpcBridge } from '@/hooks/ipc-events/workspace-ca
 import { createWorktreeEventRuntime } from '@/hooks/ipc-events/workspace-catalog/worktree-event-runtime'
 import { useLargeTextControlPaste } from '@/hooks/text-input/paste/useLargeTextControlPaste'
 import { useEditorExternalWatch } from '@/hooks/useEditorExternalWatch'
-import { getRuntimeTargetForFileOwner } from '@/lib/files/access/file-owner-runtime-target'
 import { addAppKeyListener, removeAppKeyListener } from '@/lib/keyboard/app-keyboard-router'
-import { getOpenFileExecutionHostId } from '@/lib/workspace/ownership/unified-tab-host-ownership'
 import { dispatchWorkspaceTabCommand } from '@/lib/workspace/tabs/workspace-tab-commands'
 import { useHostStructuredAgentsSync } from '@/runtime/native-chat/agent-catalogs/host-structured-agents-sync'
 import { useHostModelCatalogSnapshotsSync } from '@/runtime/native-chat/model-catalogs/host-model-catalog-snapshots-sync'
@@ -33,16 +31,14 @@ import { useAppStore } from '@/store/index'
 import { subscribeAuxiliaryRightSidebarRouteIntents } from '@/store/slices/right-sidebar/right-sidebar-route-intent'
 import { useVisibleHostedReviewRefresh } from '@/store/slices/hosted-review/refresh/use-visible-hosted-review-refresh'
 import { useVisibleReviewRefreshReporting } from '@/store/slices/hosted-review/refresh/use-visible-review-refresh-reporting'
-import type { AppState } from '@/store/types'
 import { subscribeGlobalAgentDirectoryUpdates } from '@/window-bus/global-agent-directory-store'
-import { emitWindowEvent } from '@/window-bus/window-bus-client'
+import { startWorkbenchDirtyBufferLeasePublisher } from '@/window-bus/workbench-dirty-buffer-lease-publisher'
 import { startAuxiliaryWorkspaceContextSync } from '@/window-bus/workspace-context-sync'
 import {
   getRepoExecutionHostId,
   parseExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
 import { keybindingMatchesAction } from '../../../../shared/keybindings/matching'
-import { buildComparableEditorFileKey } from '../../../../shared/multi-window/comparable-editor-file-key'
 import type * as winTypes from '../../../../shared/multi-window/window-descriptor-types'
 import { isRuntimeHostContactRevoked } from '../../../../shared/remote-runtime/host-status/runtime-host-status'
 import { installAuxiliaryDeckPersistence } from './auxiliary-deck-persistence-gate'
@@ -77,49 +73,6 @@ function isAuxiliaryRuntimeEnvActive(): boolean {
       !state.removedRuntimeEnvironmentIds.has(env.id) &&
       !isRuntimeHostContactRevoked(state.runtimeStatusByEnvironmentId.get(env.id))
   )
-}
-
-function installAuxiliaryDirtyBufferLeases(): () => void {
-  let held = new Map<string, string>()
-  const release = (comparableKey: string): void =>
-    emitWindowEvent({ kind: 'main' }, 'dirtyBufferLease.release', { comparableKey })
-  const syncLeases = (state: AppState): void => {
-    const next = new Map<string, string>()
-    for (const f of state.openFiles) {
-      if ((!f.isDirty && state.editorDrafts[f.id] === undefined) || !f.worktreeId) {
-        continue
-      }
-      const target = getRuntimeTargetForFileOwner(state, f.worktreeId, f.runtimeEnvironmentId)
-      const scope = {
-        environmentId: target?.kind === 'environment' ? target.environmentId : null,
-        hostId: getOpenFileExecutionHostId(f),
-        filePath: f.filePath,
-        platform: shortcutPlatform
-      }
-      const key = buildComparableEditorFileKey(scope)
-      const sig = `${f.worktreeId}\0${f.id}\0${f.filePath}\0${f.relativePath}`
-      next.set(key, sig)
-      if (held.get(key) !== sig) {
-        emitWindowEvent({ kind: 'main' }, 'dirtyBufferLease.acquire', {
-          ...scope,
-          worktreeId: f.worktreeId,
-          fileId: f.id,
-          relativePath: f.relativePath
-        })
-      }
-    }
-    held.forEach((_sig, key) => !next.has(key) && release(key))
-    held = next
-  }
-  syncLeases(useAppStore.getState())
-  const stop = useAppStore.subscribe(
-    (s, p) => (s.openFiles !== p.openFiles || s.editorDrafts !== p.editorDrafts) && syncLeases(s)
-  )
-  return () => {
-    stop()
-    held.forEach((_sig, key) => release(key))
-    held.clear()
-  }
 }
 
 function installAuxiliaryIpcAndShortcuts(
@@ -280,7 +233,7 @@ export function useAuxiliaryShellServices(
       startAuxiliaryWorkspaceContextSync(slotKey),
       subscribeGlobalAgentDirectoryUpdates(),
       installAuxiliaryDeckPersistence(slotKey),
-      installAuxiliaryDirtyBufferLeases(),
+      startWorkbenchDirtyBufferLeasePublisher(),
       installAuxiliaryIpcAndShortcuts(surfaceKind),
       ...(surfaceKind === 'right-sidebar'
         ? [subscribeAuxiliaryRightSidebarRouteIntents({ getTarget: () => useAppStore.getState() })]

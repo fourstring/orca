@@ -9,7 +9,6 @@ import {
   AUXILIARY_EDITOR_DECK_KEYS,
   filterAuxiliaryEditorDeck,
   isAuxiliaryEditorDeckRecordEmpty,
-  withoutTeammateAuxiliaryDeck,
   type AuxiliaryEditorDecksBySlot
 } from '../../../../shared/multi-window/auxiliary-editor-deck-persistence'
 import type { PersistedState } from '../../../../shared/orca-profiles/persisted-state-types'
@@ -92,8 +91,7 @@ export function pruneAuxiliaryEditorDecksForOwners(
   let changed = false
   const nextDecks = Object.fromEntries(
     Object.entries(decks).flatMap(([slotKey, deck]) => {
-      const sanitized = withoutTeammateAuxiliaryDeck(deck)
-      const filtered = filterAuxiliaryEditorDeck(sanitized, {
+      const filtered = filterAuxiliaryEditorDeck(deck, {
         keepKey: (key) => !matchesOwner(key),
         keepTab: (tab) => !isRemovedEditorId(tab.id) && !isRemovedEditorId(tab.entityId),
         dropId: (id) => isRemovedEditorId(id)
@@ -258,8 +256,7 @@ export function pruneAuxiliaryEditorDecksForHost(
   let changed = false
   const nextDecks = Object.fromEntries(
     Object.entries(decks).flatMap(([slotKey, deck]) => {
-      const sanitized = withoutTeammateAuxiliaryDeck(deck)
-      const filtered = filterAuxiliaryEditorDeck(sanitized, {
+      const filtered = filterAuxiliaryEditorDeck(deck, {
         keepKey: (key) => !shouldDropWorkspaceKey(key),
         keepFile: (file, workspaceKey) => {
           if (!inRepo(file.worktreeId) || isFrozenLocal(file.worktreeId)) {

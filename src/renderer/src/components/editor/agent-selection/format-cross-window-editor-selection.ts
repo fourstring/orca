@@ -1,6 +1,20 @@
 import { fencedCode } from '../contextual-copy/selection-copy'
 import type { FormattedEditorSelectionPayload } from '../../../../../shared/multi-window/global-agent-directory-types'
-import { stripHiddenPromptCharacters } from '../../../../../shared/text/prompt-hidden-characters'
+
+// Strip invisible prompt-injection characters (control chars, bidi overrides, Unicode tags, BOM/zero-width)
+// while preserving visible text, tabs, newlines, and valid emoji ZWJ sequences.
+/* oxlint-disable no-control-regex, no-misleading-character-class -- intentional security stripping of invisible/control code points */
+const ALWAYS_STRIPPED_PROMPT_CHARS =
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u034F\u061C\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF\uFFF0-\uFFFB\u{E0000}-\u{E01EF}]/gu
+/* oxlint-enable no-control-regex, no-misleading-character-class */
+
+function sanitizeCrossWindowSelectionText(raw: string): string {
+  return raw
+    .replace(/\r\n?|[\u2028\u2029]/g, '\n')
+    .replace(ALWAYS_STRIPPED_PROMPT_CHARS, '')
+    .replace(/(?<!\p{Extended_Pictographic})\u200D|\u200D(?!\p{Extended_Pictographic})/gu, '')
+    .replace(/\u200C/g, '')
+}
 
 export const MAX_CROSS_WINDOW_SELECTION_BYTES = 256 * 1024
 
@@ -65,7 +79,7 @@ function formatSelectionHeader(args: {
 export function formatCrossWindowEditorSelection(
   args: FormatCrossWindowEditorSelectionArgs
 ): FormattedEditorSelectionPayload {
-  const { text: sanitizedText } = stripHiddenPromptCharacters(args.selectedText)
+  const sanitizedText = sanitizeCrossWindowSelectionText(args.selectedText)
   const { body, byteLength, truncated } = truncateUtf8Body(
     sanitizedText,
     args.maxBytes ?? MAX_CROSS_WINDOW_SELECTION_BYTES

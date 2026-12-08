@@ -29,9 +29,6 @@ type PublishedWorktreeEntry = {
   targets: GlobalAgentTargetRecord[]
 }
 
-const isTeammateWorkspace = (worktreeId: string): boolean =>
-  worktreeId.startsWith('person:') || worktreeId.startsWith('teammate-view:')
-
 export function startWindowAgentInventoryPublisher(
   options: { client?: WindowBusClient; coalesceMs?: number } = {}
 ): () => void {
@@ -72,8 +69,8 @@ export function startWindowAgentInventoryPublisher(
     tabKeysByWorkspace.delete(id)
   }
 
-  // Eagerly add new tab/chat-pane -> workspace keys on WT_KEYS deltas (own and viewed teammate workspaces)
-  // while pruning stale own keys in flush() so same-tick TAB_KEYS/title deltas resolve in O(1).
+  // Eagerly add new tab/chat-pane -> workspace keys on WT_KEYS deltas
+  // while pruning stale keys in flush() so same-tick TAB_KEYS/title deltas resolve in O(1).
   const syncWorkspaceTabKeys = (state: AppState, id: string, mode: 'eager' | 'replace'): void => {
     const keys: string[] = []
     for (const tab of state.tabsByWorktree[id] ?? []) {
@@ -95,9 +92,6 @@ export function startWindowAgentInventoryPublisher(
       return
     }
     if (keys.length === 0) {
-      if (isTeammateWorkspace(id)) {
-        dropWorkspaceTabKeys(id)
-      }
       return
     }
     const merged = new Set(tabKeysByWorkspace.get(id) ?? [])
@@ -120,10 +114,8 @@ export function startWindowAgentInventoryPublisher(
     for (const key of keys) {
       const id = resolve ? resolve(key) : key
       if (id) {
-        if (!isTeammateWorkspace(id)) {
-          dirtyIds.add(id)
-          changed = true
-        }
+        dirtyIds.add(id)
+        changed = true
       } else if (resolve) {
         needsFullResync = true
         changed = true
@@ -174,8 +166,8 @@ export function startWindowAgentInventoryPublisher(
       const now = Date.now()
       const batch = needsFullResync
         ? new Set([
-            ...Object.keys(state.tabsByWorktree).filter((id) => !isTeammateWorkspace(id)),
-            ...Object.keys(state.unifiedTabsByWorktree).filter((id) => !isTeammateWorkspace(id))
+            ...Object.keys(state.tabsByWorktree),
+            ...Object.keys(state.unifiedTabsByWorktree)
           ])
         : new Set(dirtyIds)
       if (needsFullResync) {
@@ -189,8 +181,8 @@ export function startWindowAgentInventoryPublisher(
       for (const id of batch) {
         dropPublishedWorktree(id)
         syncWorkspaceTabKeys(state, id, 'replace')
-        const termTabs = isTeammateWorkspace(id) ? [] : (state.tabsByWorktree[id] ?? [])
-        const unifiedTabs = isTeammateWorkspace(id) ? [] : (state.unifiedTabsByWorktree[id] ?? [])
+        const termTabs = state.tabsByWorktree[id] ?? []
+        const unifiedTabs = state.unifiedTabsByWorktree[id] ?? []
         if (termTabs.length === 0 && unifiedTabs.length === 0) {
           continue
         }

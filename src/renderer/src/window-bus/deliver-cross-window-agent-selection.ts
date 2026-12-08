@@ -5,7 +5,6 @@ import { sendMessageToAgent } from '@/lib/agent-session/messaging/agent-message-
 import type { AgentMessageTarget } from '@/lib/agent-session/messaging/agent-message-target'
 import { terminalPaneSendRefusal } from '@/lib/agent-session/messaging/running-agent-targets'
 import * as noteResult from '@/lib/agent-session/messaging/terminal/active-agent-note-send-result'
-import { ownWorkspaceKeys } from '@/lib/workspace/ownership/own-workspace-entries'
 import { getStructuredChatTabNames } from '@/runtime/native-chat/naming/structured-chat-name-observation'
 import { useAppStore } from '@/store/index'
 import type { AppState } from '@/store/types'
@@ -159,14 +158,14 @@ function resolveWorktreeIdForTarget(
   const term = parsePaneKey(paneKey)
   if (term) {
     return (
-      ownWorkspaceKeys(state.tabsByWorktree).find((id) =>
+      Object.keys(state.tabsByWorktree).find((id) =>
         state.tabsByWorktree[id]?.some((t) => t.id === term.tabId)
       ) ?? null
     )
   }
   const sid = chatPaneKeySessionId(paneKey)
   return sid
-    ? (ownWorkspaceKeys(state.unifiedTabsByWorktree).find((id) =>
+    ? (Object.keys(state.unifiedTabsByWorktree).find((id) =>
         state.unifiedTabsByWorktree[id]?.some((t) => isStructuredTab(t) && t.entityId === sid)
       ) ?? null)
     : null

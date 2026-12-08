@@ -217,7 +217,7 @@ export function AuxiliaryTitlebarStrip({
 
             {showBranchBadge && trimmedBranchName ? (
               <Badge
-                variant="compactSubtle"
+                variant="titlebarMeta"
                 className="min-w-0 max-w-[160px] shrink"
                 title={trimmedBranchName}
               >

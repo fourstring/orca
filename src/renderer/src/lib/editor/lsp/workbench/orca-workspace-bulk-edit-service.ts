@@ -22,6 +22,7 @@ import {
 } from '../monaco-bridge/lsp-monaco-protocol-codec'
 import type { MonacoLspCapabilityRegistry } from '../monaco-bridge/monaco-lsp-capability-registry'
 import { confirmWorkspaceEditWithDialog } from './WorkspaceEditConfirmationDialog'
+import { findCrossWindowDirtyWorkspaceEditConflict } from './workspace-edit-cross-window-dirty-guard'
 import {
   applyEditBatchToOpenBufferTarget,
   doesOpenFileMatchRoute,
@@ -114,6 +115,15 @@ export class OrcaWorkspaceBulkEditService {
     const ordered = collectOrderedWorkspaceChanges(edit)
     if (ordered.length === 0) {
       return true
+    }
+
+    const crossWindowDirtyConflict = await findCrossWindowDirtyWorkspaceEditConflict(
+      context,
+      ordered
+    )
+    if (crossWindowDirtyConflict) {
+      this.notifyConflict(crossWindowDirtyConflict)
+      return false
     }
 
     const targetsByInitialKey = new Map<string, ResolvedOpenBufferTarget>()

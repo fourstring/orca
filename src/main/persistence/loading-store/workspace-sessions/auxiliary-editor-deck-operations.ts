@@ -4,12 +4,8 @@ import {
   filterAuxiliaryEditorDeck,
   filterAuxiliaryEditorDeckWorkspaces,
   isAuxiliaryEditorDeckRecordEmpty,
-  isTeammateAuxiliaryEditorId,
-  isTeammateAuxiliaryWorkspaceKey,
   mapAuxiliaryEditorDecks,
   remapAuxiliaryDeckEditorFileId,
-  withoutTeammateAuxiliaryDeck,
-  withoutTeammateAuxiliaryDecks,
   type AuxiliaryEditorDeckMapper,
   type AuxiliaryEditorDecksBySlot
 } from '../../../../shared/multi-window/auxiliary-editor-deck-persistence'
@@ -38,12 +34,8 @@ export {
   filterAuxiliaryEditorDeck,
   filterAuxiliaryEditorDeckWorkspaces,
   isAuxiliaryEditorDeckRecordEmpty,
-  isTeammateAuxiliaryEditorId,
-  isTeammateAuxiliaryWorkspaceKey,
   mapAuxiliaryEditorDecks,
   remapAuxiliaryDeckEditorFileId,
-  withoutTeammateAuxiliaryDeck,
-  withoutTeammateAuxiliaryDecks,
   type AuxiliaryEditorDeckMapper,
   type AuxiliaryEditorDecksBySlot
 }
@@ -66,8 +58,7 @@ export function getAuxiliaryEditorDeck(
     isWindowSlotKey(slotKey) && slotKey !== 'primary'
       ? store.getWorkspaceSession(LOCAL_EXECUTION_HOST_ID).auxiliaryEditorDecksBySlot?.[slotKey]
       : undefined
-  const sanitized = raw ? withoutTeammateAuxiliaryDeck(raw) : null
-  return sanitized && !isAuxiliaryEditorDeckRecordEmpty(sanitized) ? sanitized : null
+  return raw && !isAuxiliaryEditorDeckRecordEmpty(raw) ? raw : null
 }
 
 export function patchAuxiliaryEditorDeck(
@@ -91,8 +82,7 @@ export function patchAuxiliaryEditorDeck(
       if (!parsed.success) {
         return false
       }
-      const sanitized = withoutTeammateAuxiliaryDeck(parsed.data)
-      resolved = isAuxiliaryEditorDeckRecordEmpty(sanitized) ? null : sanitized
+      resolved = isAuxiliaryEditorDeckRecordEmpty(parsed.data) ? null : parsed.data
     }
   }
   const existing = store.getWorkspaceSession(LOCAL_EXECUTION_HOST_ID).auxiliaryEditorDecksBySlot

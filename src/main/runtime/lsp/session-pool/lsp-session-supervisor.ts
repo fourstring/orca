@@ -4,6 +4,7 @@ import { LspDescriptorRegistry } from '../descriptor-registry/lsp-descriptor-reg
 import { createAbortError } from '../jsonrpc-framing/jsonrpc-channel-protocol'
 import { LspHostProcessSpawner } from '../process-launch/lsp-host-process-spawner'
 import { LspExternalDefinitionAllowanceStore } from './lsp-external-definition-allowance-store'
+import { releaseClientLeasesAcrossPool } from './lsp-document-sync-dispatch'
 import type { LspManagedSession } from './lsp-managed-session'
 import { LspDocumentSyncQueue } from './lsp-session-document-tracker'
 import type * as DynCaps from './lsp-session-dynamic-capabilities'
@@ -39,6 +40,7 @@ type LspAllowanceVerifyParams = { token: string; executionHostId: string; filePa
 type LspHostScopedCall = {
   executionHostId?: string
   workspaceBoundary?: string
+  clientId?: string
   signal?: AbortSignal
 }
 
@@ -183,7 +185,7 @@ export class LspSessionSupervisor {
         signal: params.signal
       })
       const settled = await Promise.allSettled(
-        sessions.map((session) => session.syncDocument(params, params.signal))
+        sessions.map((session) => session.syncDocument(params, params.signal, params.clientId))
       )
       if (params.signal?.aborted) {
         throw createAbortError(params.signal.reason)
@@ -194,6 +196,10 @@ export class LspSessionSupervisor {
           .map((s) => s.sessionKey)
       }
     })
+  }
+
+  releaseClientLeases(clientId: string): Promise<void> {
+    return releaseClientLeasesAcrossPool(this.pool, this.syncQueue, clientId)
   }
 
   async request(params: Rpc.LspRequestParams & LspHostScopedCall): Promise<Rpc.LspRequestResult> {

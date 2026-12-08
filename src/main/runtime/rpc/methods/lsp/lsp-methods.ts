@@ -4,6 +4,7 @@ import {
   LspEventsSubscribeParamsSchema,
   LspNotifyParamsSchema,
   LspReadExternalDefinitionParamsSchema,
+  LspReleaseClientLeasesParamsSchema,
   LspRequestParamsSchema,
   LspRestartSessionParamsSchema,
   LspStatusListParamsSchema,
@@ -13,13 +14,45 @@ import { getRuntimeLspSupervisor } from '../../../lsp/runtime-lsp-supervisor-reg
 import { syncWorkspaceCustomLspForRoot } from '../../../lsp/descriptor-registry/runtime-custom-lsp-sync'
 import { LspDocumentSyncQueue } from '../../../lsp/session-pool/lsp-session-document-tracker'
 import { FORBIDDEN_CLIENT_LSP_METHODS } from '../../../lsp/session-pool/lsp-session-pool-types'
-import { defineMethod, defineStreamingMethod, InvalidArgumentError } from '../../core'
+import {
+  defineMethod,
+  defineStreamingMethod,
+  InvalidArgumentError,
+  type RpcContext
+} from '../../core'
 import { bindStructuredAgentSessionStream } from '../structured-sessions/subscriptions/structured-agent-session-status-stream'
 import { readAllowedExternalDefinitionFile } from './lsp-external-definition-read'
 import { resolveLspWorkspaceScope } from './lsp-workspace-scope-resolution'
 
 let lspEventsSubscriptionSeq = 0
 const rpcDocumentSyncQueue = new LspDocumentSyncQueue()
+const registeredClientLeaseCleanups = new WeakMap<object, Set<string>>()
+
+function ensureClientLeaseCleanupRegistered(ctx: RpcContext): void {
+  const connectionId = ctx.connectionId?.trim()
+  if (!connectionId) {
+    return
+  }
+  let tracked = registeredClientLeaseCleanups.get(ctx.runtime)
+  if (!tracked) {
+    tracked = new Set<string>()
+    registeredClientLeaseCleanups.set(ctx.runtime, tracked)
+  }
+  if (tracked.has(connectionId)) {
+    return
+  }
+  tracked.add(connectionId)
+  const cleanupId = `lsp.client-leases:${connectionId}`
+  const onDisconnect = (): void => {
+    tracked?.delete(connectionId)
+    void getRuntimeLspSupervisor(ctx.runtime).releaseClientLeases(connectionId)
+  }
+  if (typeof ctx.runtime.registerOwnedSubscriptionCleanup === 'function') {
+    ctx.runtime.registerOwnedSubscriptionCleanup(cleanupId, onDisconnect, connectionId)
+  } else if (typeof ctx.runtime.registerSubscriptionCleanup === 'function') {
+    ctx.runtime.registerSubscriptionCleanup(cleanupId, onDisconnect, connectionId)
+  }
+}
 
 function assertAllowedRpcLspMethod(method: string): void {
   if (FORBIDDEN_CLIENT_LSP_METHODS.has(method.trim())) {
@@ -49,18 +82,39 @@ export const LSP_METHODS = [
     name: 'lsp.syncDocument',
     permission: 'workspace',
     params: LspSyncDocumentParamsSchema,
-    handler: (params, { runtime, signal }) => {
+    handler: (params, ctx) => {
+      const { runtime, signal } = ctx
+      if (params.syncKind === 'open' || params.syncKind === 'change') {
+        ensureClientLeaseCleanupRegistered(ctx)
+      }
+      const baseConnectionId = ctx.connectionId ?? 'inproc'
+      const clientId = params.clientInstanceId
+        ? `${baseConnectionId}\0${params.clientInstanceId}`
+        : baseConnectionId
       const scopeKey = `${params.worktree ?? params.folderPath ?? ''}\0${params.documentUri}`
       return rpcDocumentSyncQueue.enqueue(scopeKey, async () => {
         const scope = await resolveLspWorkspaceScope(runtime, params, { requireWorkspace: true })
         await syncWorkspaceCustomLspForRoot(runtime, scope.workspaceRoot, scope.repoId)
         return getRuntimeLspSupervisor(runtime).syncDocument({
           ...params,
+          clientId,
           executionHostId: scope.executionHostId,
           workspaceBoundary: scope.workspaceRoot,
           signal
         })
       })
+    }
+  }),
+  defineMethod({
+    name: 'lsp.releaseClientLeases',
+    permission: 'workspace',
+    params: LspReleaseClientLeasesParamsSchema,
+    handler: async (params, ctx) => {
+      const baseConnectionId = ctx.connectionId ?? 'inproc'
+      await getRuntimeLspSupervisor(ctx.runtime).releaseClientLeases(
+        `${baseConnectionId}\0${params.clientInstanceId}`
+      )
+      return { released: true as const }
     }
   }),
   defineMethod({
