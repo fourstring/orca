@@ -2,6 +2,13 @@
 
 All notable changes to this custom build of Orca (`fourstring/orca`) are documented in this file.
 
+## [1.4.214-custom.0.4.2] - 2026-12-09
+
+### Bug Fixes
+
+- **lsp**: Push an initial `workspace/didChangeConfiguration` notification with trust-sanitized, toolchain-resolved settings immediately after `initialized`, fixing hangs on hover and semantic highlighting with `basedpyright <= 1.38.1`, `pyright`, and other servers that gate workspace initialization on initial configuration sync.
+- **lsp**: Filter multi-server `fanOutPoolRequests` against each session's static and dynamic server capabilities so unsupported methods (such as `textDocument/semanticTokens/full` or `textDocument/definition`) are no longer sent to companion servers like `ruff`.
+
 ## [1.4.214-custom.0.4.1] - 2026-12-08
 
 ### Bug Fixes
