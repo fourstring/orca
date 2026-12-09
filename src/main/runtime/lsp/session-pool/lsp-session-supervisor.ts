@@ -213,6 +213,8 @@ export class LspSessionSupervisor {
       sessions,
       method: params.method,
       lspParams: params.lspParams,
+      languageId: params.languageId,
+      explicitServerId: Boolean(params.serverId),
       executionHostId: normalizeLspExecutionHostKey(params.executionHostId),
       workspaceBoundary: params.workspaceBoundary ?? params.worktree ?? params.folderPath,
       signal: params.signal,

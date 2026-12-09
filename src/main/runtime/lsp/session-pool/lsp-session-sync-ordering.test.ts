@@ -141,8 +141,9 @@ describe('LspSessionSupervisor FIFO sync ordering & authoritative client version
 
     // Verify reconnect open(v1) sent didClose + didOpen(v1) rather than inflating version.
     const fMethods = harness.instances[0].receivedNotifications.map((n) => n.method)
-    expect(fMethods.slice(0, 6)).toEqual([
+    expect(fMethods.slice(0, 7)).toEqual([
       'initialized',
+      'workspace/didChangeConfiguration',
       'textDocument/didOpen',
       'textDocument/didClose',
       'textDocument/didOpen',

@@ -24,7 +24,7 @@ export class LspManagedSession {
 
   private readonly timers = new Shutdown.LspSessionOneShotTimers()
   private readonly documents = new LspSessionDocumentTracker()
-  private readonly caps: LspSessionCapabilityState
+  readonly caps: LspSessionCapabilityState
   private readonly crashes: Shutdown.LspSessionCrashPolicy
   private state: Rpc.LspSessionLifecycleState = 'starting'
   private errorMessage: string | null = null

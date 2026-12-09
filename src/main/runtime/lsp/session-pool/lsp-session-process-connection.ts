@@ -21,7 +21,10 @@ import {
 } from './lsp-session-dynamic-capabilities'
 import type { LspManagedSessionConfig } from './lsp-session-pool-types'
 import { LspSpawnFailureError } from './lsp-session-process-shutdown'
-import { handleIncomingServerRequest } from './lsp-session-server-requests'
+import {
+  buildEffectiveLspWorkspaceSettings,
+  handleIncomingServerRequest
+} from './lsp-session-server-requests'
 
 export type LspSessionConnectionParams = {
   config: LspManagedSessionConfig
@@ -251,6 +254,17 @@ export async function launchAndInitializeLspConnection(
       return null
     }
     channel.sendNotification('initialized', {})
+    // Push initial settings after `initialized` so servers like basedpyright <= 1.38.1 / pyright unlock workspace init.
+    const initialSettings = buildEffectiveLspWorkspaceSettings({
+      descriptor: config.descriptor,
+      trustedWorkspace: config.trustedWorkspace,
+      projectRoot: config.projectRoot,
+      workspaceBoundary: config.workspaceBoundary,
+      toolchain: activeToolchain
+    })
+    sendTranslatedChannelNotification(channel, proc, 'workspace/didChangeConfiguration', {
+      settings: initialSettings ?? {}
+    })
     liveAfterInit = true
     return {
       proc,

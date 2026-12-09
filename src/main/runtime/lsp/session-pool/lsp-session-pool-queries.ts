@@ -14,6 +14,7 @@ import { createAbortError, toJsonRpcErrorObject } from '../jsonrpc-framing/jsonr
 import { hostPathToFileUri } from '../process-launch/wsl-lsp-uri-translator'
 import type { LspExternalDefinitionAllowanceStore } from './lsp-external-definition-allowance-store'
 import { LspManagedSession } from './lsp-managed-session'
+import { sessionSupportsLspRequestMethod } from './lsp-method-capability-match'
 import {
   awaitWithAbort,
   matchesSessionScopeFilter,
@@ -187,14 +188,24 @@ export async function fanOutPoolRequests(params: {
   sessions: readonly LspManagedSession[]
   method: string
   lspParams: unknown
+  languageId?: string
+  explicitServerId?: boolean
   executionHostId: string
   workspaceBoundary?: string
   signal?: AbortSignal
   timeoutMs?: number
   allowances: LspExternalDefinitionAllowanceStore
 }): Promise<LspRequestResponseItem[]> {
+  const targetSessions = params.explicitServerId
+    ? params.sessions
+    : params.sessions.filter((session) =>
+        sessionSupportsLspRequestMethod(session.caps, params.method, params.languageId)
+      )
+  if (targetSessions.length === 0) {
+    return []
+  }
   const settled = await Promise.allSettled(
-    params.sessions.map((session) =>
+    targetSessions.map((session) =>
       session.sendRequest(params.method, params.lspParams, {
         signal: params.signal,
         timeoutMs: params.timeoutMs
@@ -205,7 +216,7 @@ export async function fanOutPoolRequests(params: {
     throw createAbortError(params.signal.reason)
   }
   return settled.map((outcome, idx) => {
-    const session = params.sessions[idx]
+    const session = targetSessions[idx]
     if (outcome.status === 'rejected') {
       return {
         serverId: session.descriptor.id,

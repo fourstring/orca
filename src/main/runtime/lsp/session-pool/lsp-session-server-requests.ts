@@ -140,6 +140,27 @@ function parseConfigurationItems(params: unknown): LspConfigurationQueryItem[] {
   })
 }
 
+export function buildEffectiveLspWorkspaceSettings(params: {
+  descriptor: LspServerDescriptor
+  trustedWorkspace: boolean
+  projectRoot: string
+  workspaceBoundary?: string
+  toolchain: ResolvedLspSessionToolchain | null | undefined
+}): Readonly<Record<string, unknown>> | undefined {
+  const sanitizedSettings = sanitizeUntrustedLspSettings({
+    descriptor: params.descriptor,
+    trustedWorkspace: params.trustedWorkspace,
+    projectRoot: params.projectRoot,
+    workspaceBoundary: params.workspaceBoundary
+  })
+  return applySessionToolchainToConfig({
+    base: sanitizedSettings,
+    descriptor: params.descriptor,
+    trustedWorkspace: params.trustedWorkspace,
+    toolchain: params.toolchain
+  })
+}
+
 export async function handleIncomingServerRequest(
   ctx: ServerMessageSessionContext,
   method: string,
@@ -241,16 +262,11 @@ export async function handleIncomingServerRequest(
         responses: rawResponses
       })
     }
-    const sanitizedSettings = sanitizeUntrustedLspSettings({
+    const effectiveSettings = buildEffectiveLspWorkspaceSettings({
       descriptor: ctx.descriptor,
       trustedWorkspace: ctx.trustedWorkspace,
       projectRoot: ctx.projectRoot,
-      workspaceBoundary: ctx.workspaceBoundary
-    })
-    const effectiveSettings = applySessionToolchainToConfig({
-      base: sanitizedSettings,
-      descriptor: ctx.descriptor,
-      trustedWorkspace: ctx.trustedWorkspace,
+      workspaceBoundary: ctx.workspaceBoundary,
       toolchain: ctx.activeToolchain
     })
     return rawItems.map((item) => lookupConfigurationSection(effectiveSettings, item.section))
