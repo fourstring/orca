@@ -46,7 +46,7 @@ export type PreparedStructuredAgentSessionCreate = {
   attachParams: AgentSessionAttachParams
   hostLaunchDirectory?: string
   catalogModels?: StructuredAgentSessionCreateOptions['catalogModels']
-  /** Null when the caller supplied its own location; only a resolved worktree publishes a tab. */
+  /** Null when the caller supplied its own location or for tabless purposes (e.g. `'inline-chat'`); only a resolved worktree publishes a tab. */
   tab: { workspaceId: string; agent: StructuredAgentId } | null
   /** Absent for older clients and provider-dependent in-process callers. */
   atRest?: StructuredAgentSessionCreateOptions
@@ -84,8 +84,11 @@ export async function prepareStructuredAgentSessionCreateForWorktree(
     atRest?: boolean
   }
 ): Promise<PreparedStructuredAgentSessionCreate> {
-  const fork = args.forkFrom
-  if (fork && (args.resumeFrom || args.options || args.optionsMode || args.atRest !== true)) {
+  if (
+    (args.forkFrom &&
+      (args.resumeFrom || args.options || args.optionsMode || args.atRest !== true)) ||
+    (args.purpose === 'inline-chat' && (args.atRest !== true || args.tabId !== undefined))
+  ) {
     throw agentSessionRefusalError('agent_session_operation_invalid', {
       reason: 'requestMalformed'
     })
@@ -113,7 +116,11 @@ export async function prepareStructuredAgentSessionCreateForWorktree(
   const attachFingerprint = computeAgentSessionPayloadFingerprint({
     method: 'agentSession.attach',
     sessionId: args.envelope.sessionId,
-    fields: attachFingerprintFields({ ...resolved, envelope: args.envelope })
+    fields: attachFingerprintFields({
+      ...resolved,
+      ...(args.purpose ? { purpose: args.purpose } : {}),
+      envelope: args.envelope
+    })
   })
   host ??= await args.ensureHost()
   const priorOperation =
@@ -122,6 +129,7 @@ export async function prepareStructuredAgentSessionCreateForWorktree(
       : host.deps.store.getOperationRow(args.caller.callerKey, args.envelope.clientOperationId)
   // A capability update cannot change the contract of an already-recorded create.
   const legacyReplay =
+    args.purpose === undefined &&
     args.firstMessage === undefined &&
     args.options === undefined &&
     priorOperation?.fingerprint === attachFingerprint
@@ -156,7 +164,7 @@ export async function prepareStructuredAgentSessionCreateForWorktree(
     attachParams: {
       ...resolvedAttach,
       ...(picked ? { options: picked } : {}),
-      ...(args.tabId ? { surfaceTabId: args.tabId } : {}),
+      ...(args.tabId && args.purpose !== 'inline-chat' ? { surfaceTabId: args.tabId } : {}),
       ...(args.purpose ? { purpose: args.purpose } : {}),
       provider: resolved.provider,
       agent: resolved.agent,
@@ -193,11 +201,23 @@ export async function commitStructuredAgentSessionCreate(args: {
 }): Promise<AgentSessionMutationResult<AgentSessionAttachResult>> {
   const { prepared } = args
   const tab = prepared.tab
-  const tabPlace = {
-    ...(args.capture ? { capture: args.capture } : {}),
-    ...(args.placedByWindow ? { placedByWindow: true } : {}),
-    ...(args.tabPlacement ? { placement: args.tabPlacement } : {})
-  }
+  const closedBeforeCreate = (sessionId: string) =>
+    ORCA_LAYOUT_OWNER_IS_MAIN && structuredAgentSessionClosedBeforeCreate(sessionId)
+  const publishSurfaceTab = (
+    sessionId: string,
+    target: NonNullable<PreparedStructuredAgentSessionCreate['tab']>,
+    tabId?: string
+  ) =>
+    args.runtime.publishStructuredAgentSessionTab({
+      workspaceId: target.workspaceId,
+      sessionId,
+      agent: target.agent,
+      activate: args.activate,
+      ...(args.capture ? { capture: args.capture } : {}),
+      ...(args.placedByWindow ? { placedByWindow: true } : {}),
+      ...(args.tabPlacement ? { placement: args.tabPlacement } : {}),
+      ...(tabId ? { tabId } : {})
+    })
   if (prepared.atRest) {
     return prepared.host.create(args.caller, prepared.attachParams, {
       ...prepared.atRest,
@@ -213,22 +233,9 @@ export async function commitStructuredAgentSessionCreate(args: {
               const tableId =
                 prepared.attachParams.surfaceTabId ?? structuredAgentSessionTabId(sessionId)
               args.capture?.({ tableId, presentation: { raw: null, saved: [] } })
-              if (
-                ORCA_LAYOUT_OWNER_IS_MAIN &&
-                structuredAgentSessionClosedBeforeCreate(sessionId)
-              ) {
-                return Promise.resolve()
-              }
-              return args.runtime.publishStructuredAgentSessionTab({
-                workspaceId: tab.workspaceId,
-                sessionId,
-                agent: tab.agent,
-                activate: args.activate,
-                ...tabPlace,
-                ...(prepared.attachParams.surfaceTabId
-                  ? { tabId: prepared.attachParams.surfaceTabId }
-                  : {})
-              })
+              return closedBeforeCreate(sessionId)
+                ? Promise.resolve()
+                : publishSurfaceTab(sessionId, tab, prepared.attachParams.surfaceTabId)
             }
           }
         : {})
@@ -247,21 +254,11 @@ export async function commitStructuredAgentSessionCreate(args: {
     structuredAgentSessionTabId(result.value.sessionId)
   args.capture?.({ tableId: surfaceTabId, presentation: { raw: null, saved: [] } })
   // A chat closed while it was being made gets no tab to show before main closes it.
-  if (
-    ORCA_LAYOUT_OWNER_IS_MAIN &&
-    structuredAgentSessionClosedBeforeCreate(result.value.sessionId)
-  ) {
+  if (closedBeforeCreate(result.value.sessionId)) {
     return result
   }
   try {
-    await args.runtime.publishStructuredAgentSessionTab({
-      workspaceId: prepared.tab.workspaceId,
-      sessionId: result.value.sessionId,
-      agent: prepared.tab.agent,
-      activate: args.activate,
-      ...tabPlace,
-      ...(surfaceTabId ? { tabId: surfaceTabId } : {})
-    })
+    await publishSurfaceTab(result.value.sessionId, prepared.tab, surfaceTabId)
   } catch (error) {
     prepared.host.deps.logger.warn('publishing the tab of a created chat failed', {
       scope: 'create-tab-publication',
