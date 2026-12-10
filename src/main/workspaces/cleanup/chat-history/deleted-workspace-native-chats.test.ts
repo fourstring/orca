@@ -12,19 +12,28 @@ import {
 } from './deleted-workspace-native-chats'
 
 const recordsById = vi.hoisted(() => new Map<string, AgentSessionRecord>())
+const forgottenIds = vi.hoisted(() => [] as string[])
+const removedStatuses = vi.hoisted(() => [] as { sessionId: string; agent: string }[])
 const host = vi.hoisted(() => ({
   deps: {
     store: {
       readOnly: false,
-      listRecords: vi.fn(() => [...recordsById.values()]),
-      getRecord: vi.fn((sessionId: string) => recordsById.get(sessionId) ?? null),
-      forgetIdleChat: vi.fn(async () => true)
+      listRecords: () => [...recordsById.values()],
+      getRecord: (sessionId: string) => recordsById.get(sessionId) ?? null,
+      forgetIdleChat: async (forget: { sessionId: string }) => {
+        forgottenIds.push(forget.sessionId)
+        return true
+      }
     }
   },
   serialize: (_sessionId: string, work: () => Promise<boolean>) => work(),
   hasSession: () => false,
   isSessionTabVisible: () => false,
-  mutations: { removeStatus: vi.fn() }
+  mutations: {
+    removeStatus: (entries: { sessionId: string; agent: string }[]) => {
+      removedStatuses.push(...entries)
+    }
+  }
 }))
 vi.mock('../../../native-chat/agent-session-wire/host/structured-agent-session-registry', () => ({
   getStructuredAgentSessionHost: () => host
@@ -32,10 +41,8 @@ vi.mock('../../../native-chat/agent-session-wire/host/structured-agent-session-r
 
 beforeEach(() => {
   recordsById.clear()
-  host.deps.store.listRecords.mockClear()
-  host.deps.store.getRecord.mockClear()
-  host.deps.store.forgetIdleChat.mockClear()
-  host.mutations.removeStatus.mockClear()
+  forgottenIds.length = 0
+  removedStatuses.length = 0
 })
 
 function releasedWorktreeRecord(
@@ -78,7 +85,7 @@ it('drops a swept chat from the status readers, so its usage-limit stop goes too
   const result = await forgetHostNativeChats([chat], async () => true)
 
   expect(result.deleted).toBe(1)
-  expect(host.mutations.removeStatus).toHaveBeenCalledWith([{ sessionId: 'swept', agent: 'codex' }])
+  expect(removedStatuses).toEqual([{ sessionId: 'swept', agent: 'codex' }])
 })
 
 it('preserves purpose=inline-chat records while forgetting ordinary native chats of a deleted worktree', async () => {
@@ -98,18 +105,12 @@ it('preserves purpose=inline-chat records while forgetting ordinary native chats
   const result = await forgetHostNativeChats([ordinary, inlineChat], async () => true)
 
   expect(result.deleted).toBe(1)
-  expect(host.deps.store.forgetIdleChat).toHaveBeenCalledTimes(1)
-  expect(host.deps.store.forgetIdleChat).toHaveBeenCalledWith(
-    expect.objectContaining({ sessionId: 'ordinary-chat-1' }),
-    expect.any(Function)
-  )
-  expect(host.mutations.removeStatus).toHaveBeenCalledWith([
-    { sessionId: 'ordinary-chat-1', agent: 'codex' }
-  ])
+  expect(forgottenIds).toEqual(['ordinary-chat-1'])
+  expect(removedStatuses).toEqual([{ sessionId: 'ordinary-chat-1', agent: 'codex' }])
 
   // Even a stale snapshot without purpose is still protected by the live store record inside the lane.
   const { purpose: _omitted, ...staleInlineSnapshot } = inlineChat
   const staleResult = await forgetHostNativeChats([staleInlineSnapshot], async () => true)
   expect(staleResult.deleted).toBe(0)
-  expect(host.deps.store.forgetIdleChat).toHaveBeenCalledTimes(1)
+  expect(forgottenIds).toEqual(['ordinary-chat-1'])
 })

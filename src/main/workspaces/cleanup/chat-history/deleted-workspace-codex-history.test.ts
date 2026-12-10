@@ -770,7 +770,7 @@ it('keeps inline-chat Codex rollouts and Claude JSONLs on worktree deletion with
   root = mkdtempSync(join(tmpdir(), 'orca-inline-chat-cleanup-'))
   const userData = join(root, 'user-data')
   const gone = join(root, 'workspaces', 'app', 'gone')
-  const codexHome = join(root, 'codex')
+  const codexHome = join(root, 'work#1', 'codex')
   vi.stubEnv('ORCA_USER_DATA_PATH', userData)
   for (const dir of [
     join(root, 'workspaces', 'app', 'live'),
@@ -808,7 +808,7 @@ it('keeps inline-chat Codex rollouts and Claude JSONLs on worktree deletion with
 
   const codexBody = rollout(gone, [gone], { historyMode: 'legacy', large: false })
   const claudeBody = `${JSON.stringify({ type: 'user', cwd: gone, message: { role: 'user', content: 'hi' } })}\n`
-  const claudeDir = join(root, 'claude', 'projects', '-gone')
+  const claudeDir = join(root, 'claude', 'projects', '-work-c#app')
   const files = {
     inlineCodex: write(join(codexHome, ...DATED, NAMED(801)), codexBody),
     ordinaryCodex: write(join(codexHome, ...DATED, NAMED(802)), codexBody),

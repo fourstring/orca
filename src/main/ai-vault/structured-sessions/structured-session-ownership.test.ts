@@ -15,7 +15,10 @@ import {
   searchHit,
   searchResults
 } from '../../../shared/ai-vault/search/ai-vault-search-test-fixture'
-import { invalidateInlineChatProviderHandleIndex } from '../../inline-chat/inline-chat-provider-handle-index'
+import {
+  invalidateInlineChatProviderHandleIndex,
+  isInlineChatTranscriptProtected
+} from '../../inline-chat/inline-chat-provider-handle-index'
 import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../native-chat/agent-session-journal/database/journal-domain-schema-001'
 import { journalDomainDatabasePath } from '../../native-chat/agent-session-journal/database/journal-host-database'
 import { setStructuredAgentSessionHost } from '../../native-chat/agent-session-wire/host/structured-agent-session-registry'
@@ -25,6 +28,7 @@ import type { AgentSessionStoreState } from '../../runtime/agent-session/records
 import SyncDatabase from '../../sqlite/sync-database'
 import { readOrcaJournalDiscoveryRows } from '../scanners/orca-journal/session-scanner-orca-journal-sqlite-dispatch'
 import { parseOrcaJournalSqliteSession } from '../scanners/orca-journal/session-scanner-orca-journal-sqlite-read'
+import { cursorChatAcpSessions } from './cursor-chat-acp-sessions'
 import { historyRowOwnershipLookup } from './history-row-ownership-lookup'
 import {
   assertLegacyAiVaultResumeCommandAllowed,
@@ -222,6 +226,9 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
   )
   const ordinaryRecord = persistedRecord('ordinary-codex-a', 'codex', [ordinaryCodex])
   writeDomainRecords(domainDbPath, [initialInlineCodex, initialInlineClaude, ordinaryRecord])
+  const pinnedTime = new Date('2026-08-11T00:00:00.000Z')
+  utimesSync(domainDbPath, pinnedTime, pinnedTime)
+  const pinnedStat = statSync(domainDbPath, { bigint: true })
 
   const codexRow = (sessionId: string) =>
     historySession({
@@ -286,8 +293,7 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
     expect(firstSearch.hits.map((hit) => hit.sessionId)).toEqual([inlineCodexB, ordinaryCodex])
   }
 
-  // Replace handle in-place with identical mtime/size to prove store-commit invalidation drives refresh.
-  const beforeStat = statSync(domainDbPath)
+  // Update handle chain in-place and restore the exact whole-second timestamp so file stamp is unchanged.
   const updatedInlineCodex = persistedRecord(
     'inline-codex-a',
     'codex',
@@ -303,7 +309,28 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
   } finally {
     db.close()
   }
-  utimesSync(domainDbPath, beforeStat.atime, beforeStat.mtime)
+  utimesSync(domainDbPath, pinnedTime, pinnedTime)
+  const updatedStat = statSync(domainDbPath, { bigint: true })
+  expect(updatedStat.size).toBe(pinnedStat.size)
+  expect(updatedStat.mtimeNs).toBe(pinnedStat.mtimeNs)
+
+  // Before store-commit invalidation, the cached index still serves the pre-update snapshot.
+  const staleBeforeInvalidation = projectStructuredAiVaultSessions(
+    {
+      ...listResult(),
+      sessions: [
+        codexRow(inlineCodexA),
+        codexRow(inlineCodexB),
+        claudeRow(inlineClaudeA),
+        codexRow(ordinaryCodex)
+      ]
+    },
+    OPENS_EVERY_STRUCTURED_CHAT
+  )
+  expect(staleBeforeInvalidation.sessions.map((session) => session.sessionId)).toEqual([
+    inlineCodexB,
+    ordinaryCodex
+  ])
 
   // Store commit notification invalidates the cached index immediately for the next list & search.
   const recordsChanged = new AgentSessionRecordsChanged()
@@ -472,4 +499,96 @@ it('excludes purpose=inline-chat rows from Orca journal SQL discovery and parsin
       platform: process.platform
     })
   ).not.toBeNull()
+})
+
+it('skips purpose=inline-chat sessions in cursorChatAcpSessions and protects transcripts under # ancestor directories', () => {
+  const inlineCursorId = '11111111-1111-4111-8111-111111111111'
+  const ordinaryCursorId = '22222222-2222-4222-8222-222222222222'
+  const makeCursorRecord = (
+    sessionId: string,
+    nativeId: string,
+    purpose?: 'inline-chat'
+  ): AgentSessionRecord => {
+    const lease = agentSessionLeaseFixture({ sessionId })
+    const base = agentSessionRecordFixture(lease)
+    return {
+      ...base,
+      sessionId,
+      provider: 'cursor',
+      ...(purpose ? { purpose } : {}),
+      providerHandleChain: [
+        {
+          ...base.providerHandleChain[0]!,
+          linkId: `link-${sessionId}`,
+          handle: { transport: 'acp', agent: 'cursor', nativeId }
+        }
+      ],
+      lease
+    }
+  }
+  installChats([
+    makeCursorRecord('cursor-inline', inlineCursorId, 'inline-chat'),
+    makeCursorRecord('cursor-ordinary', ordinaryCursorId)
+  ])
+  expect(cursorChatAcpSessions()).toEqual({
+    folders: [
+      expect.objectContaining({
+        sessionIds: [ordinaryCursorId]
+      })
+    ],
+    wslSessionIds: []
+  })
+
+  const domainDbPath = journalDomainDatabasePath(getProfileUserDataPath())
+  const inlineCodexId = '019fd532-7c11-7a90-b6de-4e1a2c3d5fa1'
+  const inlineClaudeId = '019fd532-7c11-7a90-b6de-4e1a2c3d5fa2'
+  const inlineOpenCodeId = 'ses_inline_opencode_1'
+  const openCodeBase = agentSessionRecordFixture(
+    agentSessionLeaseFixture({ sessionId: 'inline-opencode-1' })
+  )
+  writeDomainRecords(domainDbPath, [
+    persistedRecord('inline-hash-codex', 'codex', [inlineCodexId], 'inline-chat'),
+    persistedRecord('inline-hash-claude', 'claude', [inlineClaudeId], 'inline-chat'),
+    {
+      ...openCodeBase,
+      sessionId: 'inline-opencode-1',
+      provider: 'opencode',
+      purpose: 'inline-chat',
+      providerHandleChain: [
+        {
+          ...openCodeBase.providerHandleChain[0]!,
+          linkId: 'link-opencode-1',
+          handle: { transport: 'acp', agent: 'opencode', nativeId: inlineOpenCodeId }
+        }
+      ]
+    }
+  ])
+
+  expect(
+    isInlineChatTranscriptProtected(
+      {
+        agent: 'codex',
+        filePath: `C:\\Users\\dev#1\\.codex\\sessions\\2026\\11\\01\\rollout-2026-11-01T10-00-00-${inlineCodexId}.jsonl`
+      },
+      domainDbPath
+    )
+  ).toBe(true)
+  expect(
+    isInlineChatTranscriptProtected(
+      {
+        agent: 'claude',
+        filePath: `/home/dev#1/.claude/projects/-work-c#app/${inlineClaudeId}.jsonl`
+      },
+      domainDbPath
+    )
+  ).toBe(true)
+  expect(
+    isInlineChatTranscriptProtected(
+      {
+        agent: 'opencode',
+        filePath: `/home/dev#1/.local/share/opencode/opencode.db#${inlineOpenCodeId}`
+      },
+      domainDbPath
+    )
+  ).toBe(true)
 })
