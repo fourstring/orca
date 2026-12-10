@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
+import { hardenSqliteDatabaseFiles } from '../sqlite/harden-database-files'
 import type SyncDatabase from '../sqlite/sync-database'
 import {
   migrateSqliteSchema,
+  sqliteSchemaAccess,
   type SqliteMigration,
   type SqliteSchemaAccess
 } from '../sqlite/sqlite-schema-write-floor'
@@ -127,6 +129,32 @@ export function migrateInlineChatDatabase(db: SyncDatabase): SqliteSchemaAccess 
   return migrateSqliteSchema(db, INLINE_CHAT_MIGRATIONS)
 }
 
+/** Probes write-floor before any write pragma so newer read-only databases are never modified on open. */
+export function bootstrapInlineChatDatabase(
+  db: SyncDatabase,
+  dbPath: string,
+  now: () => number
+): { schemaAccess: SqliteSchemaAccess; dbCreatedAt: number | null } {
+  db.pragma('busy_timeout = 5000')
+  db.pragma('foreign_keys = ON')
+  const probedAccess = sqliteSchemaAccess(db, INLINE_CHAT_MIGRATIONS.length)
+  if (probedAccess === 'read-only') {
+    db.pragma('query_only = ON')
+    return { schemaAccess: 'read-only', dbCreatedAt: readDbCreatedAt(db) }
+  }
+  db.pragma('journal_mode = WAL')
+  const schemaAccess = migrateInlineChatDatabase(db)
+  if (schemaAccess === 'read-only') {
+    db.pragma('query_only = ON')
+    return { schemaAccess: 'read-only', dbCreatedAt: readDbCreatedAt(db) }
+  }
+  const dbCreatedAt = ensureInlineChatDbCreatedAt(db, now(), schemaAccess)
+  if (dbPath !== ':memory:') {
+    hardenSqliteDatabaseFiles(dbPath)
+  }
+  return { schemaAccess, dbCreatedAt }
+}
+
 export function readDbCreatedAt(db: SyncDatabase): number | null {
   const hasMeta = db
     .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'")
@@ -156,15 +184,15 @@ export function ensureInlineChatDbCreatedAt(
   db: SyncDatabase,
   nowMs: number,
   access: SqliteSchemaAccess
-): number {
+): number | null {
   const existing = readDbCreatedAt(db)
   if (existing !== null) {
     return existing
   }
-  const watermark = Math.trunc(nowMs)
   if (access === 'read-only') {
-    return 0
+    return null
   }
+  const watermark = Math.trunc(nowMs)
   db.exec('BEGIN IMMEDIATE')
   try {
     db.prepare("INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('db_created_at', ?)").run(
@@ -200,6 +228,11 @@ function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex')
 }
 
+/** Unique non-colliding dedup_key assigned to orphaned uncommitted anchors so active creates never attach onto them. */
+export function computeOrphanedAnchorDedupKey(anchorId: string): string {
+  return sha256Hex(JSON.stringify(['orphaned', anchorId]))
+}
+
 export function computeInlineChatDedupKey(input: InlineChatDedupKeyInput): string {
   const commitOrBase =
     input.anchorKind === 'commit'
@@ -209,16 +242,23 @@ export function computeInlineChatDedupKey(input: InlineChatDedupKeyInput): strin
         : null
   const visibleTextHash =
     input.selectedVisibleText === null ? null : sha256Hex(input.selectedVisibleText)
+  const rangeKey = `${input.startLine}:${input.startCol}-${input.endLine}:${input.endCol}`
   // JSON array serialization prevents delimiter collisions when paths or keys contain '|'.
-  const payload = JSON.stringify([
+  // Commit anchors stay exact 8-tuple (Spec §3.3); uncommitted/folder anchors include content/source discriminators.
+  const fields: (string | number | null)[] = [
     input.repoCommonDirKey,
     input.anchorKind,
     commitOrBase,
     input.ownerWorktreeKey,
     input.anchorFilePath,
-    `${input.startLine}:${input.startCol}-${input.endLine}:${input.endCol}`,
+    rangeKey,
     visibleTextHash,
     input.visibleTextOccurrence
-  ])
-  return sha256Hex(payload)
+  ]
+  if (input.anchorKind === 'uncommitted') {
+    fields.push(input.uncommittedSource ?? null, input.selectedLinesSha256 ?? '')
+  } else if (input.anchorKind === 'folder') {
+    fields.push(input.selectedLinesSha256 ?? '')
+  }
+  return sha256Hex(JSON.stringify(fields))
 }

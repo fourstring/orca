@@ -29,10 +29,23 @@ export function countAnchorsForRepoQuery(
   remoteKeys: readonly string[]
 ): number {
   const normalized = normalizeRemoteKeys(remoteKeys)
-  const scope = buildSymmetricalRepoWhereClause('a', repoCommonDirKey, normalized)
-  const row = db
-    .prepare(`SELECT COUNT(*) AS count FROM inline_chat_anchors a WHERE ${scope.clause}`)
-    .get(...scope.bindings)
+  const row =
+    normalized.length === 0
+      ? db
+          .prepare(
+            'SELECT COUNT(*) AS count FROM inline_chat_anchors WHERE repo_common_dir_key = ?'
+          )
+          .get(repoCommonDirKey)
+      : db
+          .prepare(
+            `SELECT COUNT(*) AS count FROM (
+               SELECT id FROM inline_chat_anchors WHERE repo_common_dir_key = ?
+               UNION
+               SELECT r.anchor_id FROM inline_chat_anchor_remotes r
+               WHERE r.remote_key IN (SELECT value FROM json_each(?))
+             )`
+          )
+          .get(repoCommonDirKey, JSON.stringify(normalized))
   const value = row?.count
   return typeof value === 'number' ? value : typeof value === 'bigint' ? Number(value) : 0
 }

@@ -101,13 +101,15 @@ export function reanchorAnchorInTx(
     originCommitSha,
     baseCommitSha,
     ownerWorktreeKey,
+    uncommittedSource,
     anchorFilePath,
     startLine: input.startLine,
     startCol: input.startCol,
     endLine: input.endLine,
     endCol: input.endCol,
     selectedVisibleText,
-    visibleTextOccurrence
+    visibleTextOccurrence,
+    selectedLinesSha256: input.selectedLinesSha256
   })
   const mergedRemotes = isFolder
     ? []
@@ -121,6 +123,7 @@ export function reanchorAnchorInTx(
       originCommitSha,
       baseCommitSha,
       ownerWorktreeKey,
+      uncommittedSource,
       anchorFilePath,
       startLine: input.startLine,
       startCol: input.startCol,
@@ -128,6 +131,7 @@ export function reanchorAnchorInTx(
       endCol: input.endCol,
       selectedVisibleText,
       visibleTextOccurrence,
+      selectedLinesSha256: input.selectedLinesSha256,
       excludeAnchorId: source.id
     }) ?? findAnchorByDedupKey(db, newDedupKey, source.id)
 

@@ -9,7 +9,10 @@ import {
   selectRemotesForAnchor
 } from './inline-chat-database-queries'
 import { mergeAnchorIntoTargetInTx } from './inline-chat-database-reanchor'
-import { computeInlineChatDedupKey } from './inline-chat-database-schema'
+import {
+  computeInlineChatDedupKey,
+  computeOrphanedAnchorDedupKey
+} from './inline-chat-database-schema'
 import type {
   AdvanceUncommittedAnchorBaseInput,
   AnchorMutationResult,
@@ -33,6 +36,7 @@ export function promoteUncommittedAnchorInTx(
     input.visibleTextOccurrence !== undefined
       ? input.visibleTextOccurrence
       : source.visibleTextOccurrence
+  const selectedLinesSha256 = input.selectedLinesSha256 ?? source.selectedLinesSha256
   const newDedupKey = computeInlineChatDedupKey({
     repoCommonDirKey: source.repoCommonDirKey,
     anchorKind: 'commit',
@@ -60,6 +64,7 @@ export function promoteUncommittedAnchorInTx(
       originCommitSha: input.originCommitSha,
       baseCommitSha: null,
       ownerWorktreeKey: null,
+      uncommittedSource: null,
       anchorFilePath,
       startLine: input.startLine,
       startCol: input.startCol,
@@ -67,6 +72,7 @@ export function promoteUncommittedAnchorInTx(
       endCol: input.endCol,
       selectedVisibleText,
       visibleTextOccurrence,
+      selectedLinesSha256,
       excludeAnchorId: source.id
     }) ?? findAnchorByDedupKey(db, newDedupKey, source.id)
 
@@ -157,19 +163,22 @@ export function advanceUncommittedAnchorBaseInTx(
     input.visibleTextOccurrence !== undefined
       ? input.visibleTextOccurrence
       : source.visibleTextOccurrence
+  const selectedLinesSha256 = input.selectedLinesSha256 ?? source.selectedLinesSha256
   const newDedupKey = computeInlineChatDedupKey({
     repoCommonDirKey: source.repoCommonDirKey,
     anchorKind: 'uncommitted',
     originCommitSha: null,
     baseCommitSha: input.newBaseCommitSha,
     ownerWorktreeKey: source.ownerWorktreeKey,
+    uncommittedSource: source.uncommittedSource,
     anchorFilePath,
     startLine,
     startCol,
     endLine,
     endCol,
     selectedVisibleText,
-    visibleTextOccurrence
+    visibleTextOccurrence,
+    selectedLinesSha256
   })
   const mergedRemotes = normalizeRemoteKeys([
     ...selectRemotesForAnchor(db, source.id),
@@ -184,6 +193,7 @@ export function advanceUncommittedAnchorBaseInTx(
       originCommitSha: null,
       baseCommitSha: input.newBaseCommitSha,
       ownerWorktreeKey: source.ownerWorktreeKey,
+      uncommittedSource: source.uncommittedSource,
       anchorFilePath,
       startLine,
       startCol,
@@ -191,6 +201,7 @@ export function advanceUncommittedAnchorBaseInTx(
       endCol,
       selectedVisibleText,
       visibleTextOccurrence,
+      selectedLinesSha256,
       excludeAnchorId: source.id
     }) ?? findAnchorByDedupKey(db, newDedupKey, source.id)
 
@@ -257,9 +268,11 @@ export function markUncommittedAnchorOrphanedInTx(
   const result = db
     .prepare(
       `UPDATE inline_chat_anchors
-       SET uncommitted_state = 'orphaned', updated_at = ?
+       SET uncommitted_state = 'orphaned',
+           dedup_key = ?,
+           updated_at = ?
        WHERE id = ? AND anchor_kind = 'uncommitted' AND uncommitted_state = 'active'`
     )
-    .run(updatedAt, anchorId)
+    .run(computeOrphanedAnchorDedupKey(anchorId), updatedAt, anchorId)
   return Number(result.changes) > 0
 }

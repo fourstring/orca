@@ -30,6 +30,8 @@ export type InlineChatDedupKeyInput = {
   endCol: number
   selectedVisibleText: string | null
   visibleTextOccurrence: number | null
+  uncommittedSource?: InlineChatUncommittedSource | null
+  selectedLinesSha256?: string
 }
 
 export type InlineChatAnchorRecord = {
@@ -248,10 +250,8 @@ export type TrunkTrackingEvictionPredicates = {
   headAncestorShas: ReadonlySet<string>
   /** Tracking commit SHAs confirmed to still be reachable from some local/remote branch ref. */
   branchReachableShas: ReadonlySet<string>
-  /** Existing tracking branch_refs inspected before the tx; rows absent here were added concurrently and MUST NOT be evicted (TOCTOU fail-safe). */
-  evaluatedBranchRefs: ReadonlySet<string>
-  /** Optional branch_ref -> tracking_commit_sha snapshot inspected before the tx; rows whose SHA changed concurrently are not evicted. */
-  evaluatedTrackingShas?: ReadonlyMap<string, string>
+  /** branch_ref -> tracking_commit_sha snapshot inspected before BEGIN IMMEDIATE; rows absent here or whose SHA changed concurrently MUST NOT be evicted (TOCTOU fail-safe). */
+  evaluatedTrackingShas: ReadonlyMap<string, string>
 }
 
 export type UpsertTrunkTrackingResult = {

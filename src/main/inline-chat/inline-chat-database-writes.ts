@@ -11,7 +11,10 @@ import {
   selectRemotesForAnchor,
   selectThreadById
 } from './inline-chat-database-queries'
-import { computeInlineChatDedupKey } from './inline-chat-database-schema'
+import {
+  computeInlineChatDedupKey,
+  computeOrphanedAnchorDedupKey
+} from './inline-chat-database-schema'
 import type {
   CreateAnchorAndThreadResult,
   CreateInlineChatAnchorInput,
@@ -27,6 +30,18 @@ function insertThreadRow(
   nowMs: number
 ): InlineChatThreadRecord {
   const threadId = input.id ?? randomUUID()
+  const parentThreadId = input.parentThreadId ?? null
+  if (parentThreadId !== null) {
+    if (parentThreadId === threadId) {
+      throw new Error(`Inline chat thread ${threadId} cannot reference itself as parentThreadId`)
+    }
+    const parentThread = selectThreadById(db, parentThreadId)
+    if (!parentThread || parentThread.anchorId !== anchorId) {
+      throw new Error(
+        `Parent thread ${parentThreadId} does not belong to inline chat anchor ${anchorId}`
+      )
+    }
+  }
   const createdAt = input.createdAt ?? nowMs
   const updatedAt = input.updatedAt ?? createdAt
   db.prepare(
@@ -40,7 +55,7 @@ function insertThreadRow(
     threadId,
     anchorId,
     input.sessionId,
-    input.parentThreadId ?? null,
+    parentThreadId,
     input.forkSourceItemId ?? null,
     input.forkKind,
     input.originWorkspaceId,
@@ -79,38 +94,47 @@ export function createAnchorAndThreadInTx(
   const uncommittedSource = isUncommitted ? (anchorInput.uncommittedSource ?? 'working-tree') : null
   const selectedVisibleText = anchorInput.selectedVisibleText ?? null
   const visibleTextOccurrence = anchorInput.visibleTextOccurrence ?? null
+  const candidateId = anchorInput.id ?? randomUUID()
+  const isInsertedOrphaned = isUncommitted && uncommittedState === 'orphaned'
 
-  const dedupKey = computeInlineChatDedupKey({
-    repoCommonDirKey: anchorInput.repoCommonDirKey,
-    anchorKind: anchorInput.anchorKind,
-    originCommitSha,
-    baseCommitSha,
-    ownerWorktreeKey,
-    anchorFilePath,
-    startLine: anchorInput.startLine,
-    startCol: anchorInput.startCol,
-    endLine: anchorInput.endLine,
-    endCol: anchorInput.endCol,
-    selectedVisibleText,
-    visibleTextOccurrence
-  })
+  const dedupKey = isInsertedOrphaned
+    ? computeOrphanedAnchorDedupKey(candidateId)
+    : computeInlineChatDedupKey({
+        repoCommonDirKey: anchorInput.repoCommonDirKey,
+        anchorKind: anchorInput.anchorKind,
+        originCommitSha,
+        baseCommitSha,
+        ownerWorktreeKey,
+        uncommittedSource,
+        anchorFilePath,
+        startLine: anchorInput.startLine,
+        startCol: anchorInput.startCol,
+        endLine: anchorInput.endLine,
+        endCol: anchorInput.endCol,
+        selectedVisibleText,
+        visibleTextOccurrence,
+        selectedLinesSha256: anchorInput.selectedLinesSha256
+      })
 
-  const existing =
-    findMatchingAnchorAcrossClones(db, {
-      repoCommonDirKey: anchorInput.repoCommonDirKey,
-      remoteKeys: effectiveRemotes,
-      anchorKind: anchorInput.anchorKind,
-      originCommitSha,
-      baseCommitSha,
-      ownerWorktreeKey,
-      anchorFilePath,
-      startLine: anchorInput.startLine,
-      startCol: anchorInput.startCol,
-      endLine: anchorInput.endLine,
-      endCol: anchorInput.endCol,
-      selectedVisibleText,
-      visibleTextOccurrence
-    }) ?? findAnchorByDedupKey(db, dedupKey)
+  const existing = isInsertedOrphaned
+    ? null
+    : (findMatchingAnchorAcrossClones(db, {
+        repoCommonDirKey: anchorInput.repoCommonDirKey,
+        remoteKeys: effectiveRemotes,
+        anchorKind: anchorInput.anchorKind,
+        originCommitSha,
+        baseCommitSha,
+        ownerWorktreeKey,
+        uncommittedSource,
+        anchorFilePath,
+        startLine: anchorInput.startLine,
+        startCol: anchorInput.startCol,
+        endLine: anchorInput.endLine,
+        endCol: anchorInput.endCol,
+        selectedVisibleText,
+        visibleTextOccurrence,
+        selectedLinesSha256: anchorInput.selectedLinesSha256
+      }) ?? findAnchorByDedupKey(db, dedupKey))
 
   let anchorId: string
   let reusedAnchor: boolean
@@ -121,7 +145,6 @@ export function createAnchorAndThreadInTx(
       insertAnchorRemotes(db, anchorId, effectiveRemotes)
     }
   } else {
-    const candidateId = anchorInput.id ?? randomUUID()
     const createdAt = anchorInput.createdAt ?? nowMs
     const updatedAt = anchorInput.updatedAt ?? createdAt
     const insertResult = db

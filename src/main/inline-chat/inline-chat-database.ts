@@ -1,6 +1,5 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { hardenSqliteDatabaseFiles } from '../sqlite/harden-database-files'
 import type { SqliteSchemaAccess } from '../sqlite/sqlite-schema-write-floor'
 import SyncDatabase, { isSqliteAvailable } from '../sqlite/sync-database'
 import {
@@ -9,7 +8,7 @@ import {
   deleteThreadInTx,
   renameThreadInTx,
   updateThreadDeliveredInstructionsInTx
-} from './inline-chat-database-deletes'
+} from './inline-chat-database-mutations'
 import {
   advanceUncommittedAnchorBaseInTx,
   markUncommittedAnchorOrphanedInTx,
@@ -35,12 +34,12 @@ import {
 } from './inline-chat-database-repo-queries'
 import { parseInlineChatReanchorHistory } from './inline-chat-database-rows'
 import {
+  bootstrapInlineChatDatabase,
   checkInlineChatDatabaseIntegrity,
   computeInlineChatDedupKey,
-  ensureInlineChatDbCreatedAt,
+  computeOrphanedAnchorDedupKey,
   INLINE_CHAT_MIGRATIONS,
-  MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE,
-  migrateInlineChatDatabase
+  MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE
 } from './inline-chat-database-schema'
 import { touchTrunkTrackingInTx, upsertTrunkTrackingInTx } from './inline-chat-database-tracking'
 import { InlineChatDatabaseReadOnlyError } from './inline-chat-database-types'
@@ -53,6 +52,7 @@ import {
 
 export {
   computeInlineChatDedupKey,
+  computeOrphanedAnchorDedupKey,
   INLINE_CHAT_MIGRATIONS,
   InlineChatDatabaseReadOnlyError,
   isSqliteAvailable,
@@ -69,7 +69,7 @@ export class InlineChatDatabase {
     private readonly db: SyncDatabase,
     readonly dbPath: string,
     readonly schemaAccess: SqliteSchemaAccess,
-    private readonly dbCreatedAt: number,
+    private readonly dbCreatedAt: number | null,
     private readonly now: () => number
   ) {
     this.readOnly = schemaAccess === 'read-only'
@@ -85,15 +85,7 @@ export class InlineChatDatabase {
     }
     const db = new SyncDatabase(dbPath)
     try {
-      // Set busy_timeout before WAL/migration so concurrent startup waits instead of failing fast.
-      db.pragma('busy_timeout = 5000')
-      db.pragma('journal_mode = WAL')
-      db.pragma('foreign_keys = ON')
-      const schemaAccess = migrateInlineChatDatabase(db)
-      const dbCreatedAt = ensureInlineChatDbCreatedAt(db, now(), schemaAccess)
-      if (dbPath !== ':memory:') {
-        hardenSqliteDatabaseFiles(dbPath)
-      }
+      const { schemaAccess, dbCreatedAt } = bootstrapInlineChatDatabase(db, dbPath, now)
       return new InlineChatDatabase(db, dbPath, schemaAccess, dbCreatedAt, now)
     } catch (error) {
       db.close()
@@ -113,7 +105,7 @@ export class InlineChatDatabase {
     this.db.close()
   }
 
-  getDbCreatedAt(): number {
+  getDbCreatedAt(): number | null {
     this.assertOpen()
     return this.dbCreatedAt
   }
@@ -143,11 +135,12 @@ export class InlineChatDatabase {
     }
     this.transaction(() => backfillAnchorRemotesInTx(this.db, missingAnchorIds, normalizedRemotes))
     const backfilled = new Set(missingAnchorIds)
-    return items.map((item) =>
-      backfilled.has(item.anchor.id)
-        ? { ...item, remoteKeys: normalizeRemoteKeys([...item.remoteKeys, ...normalizedRemotes]) }
-        : item
-    )
+    for (const item of items) {
+      if (backfilled.has(item.anchor.id)) {
+        item.remoteKeys = normalizeRemoteKeys([...item.remoteKeys, ...normalizedRemotes])
+      }
+    }
+    return items
   }
 
   backfillAnchorRemotes(anchorIds: readonly string[], remoteKeys: readonly string[]): number {

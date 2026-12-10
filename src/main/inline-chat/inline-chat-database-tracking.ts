@@ -24,7 +24,7 @@ export function upsertTrunkTrackingInTx(
   nowMs: number
 ): UpsertTrunkTrackingResult {
   const anchorExists = db
-    .prepare('SELECT 1 FROM inline_chat_anchors WHERE id = ?')
+    .prepare("SELECT 1 FROM inline_chat_anchors WHERE id = ? AND anchor_kind = 'commit'")
     .get(input.anchorId)
   if (!anchorExists) {
     return { upserted: false, tracking: null, evictedBranchRefs: [] }
@@ -64,13 +64,7 @@ export function upsertTrunkTrackingInTx(
       if (row.branchRef === input.branchRef) {
         return false
       }
-      if (!predicates.evaluatedBranchRefs.has(row.branchRef)) {
-        return false
-      }
-      if (
-        predicates.evaluatedTrackingShas !== undefined &&
-        predicates.evaluatedTrackingShas.get(row.branchRef) !== row.trackingCommitSha
-      ) {
+      if (predicates.evaluatedTrackingShas.get(row.branchRef) !== row.trackingCommitSha) {
         return false
       }
       if (predicates.headAncestorShas.has(row.trackingCommitSha)) {

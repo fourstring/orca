@@ -1,4 +1,7 @@
-import type { InlineChatAnchorKind } from '../../shared/inline-chat/inline-chat-types'
+import type {
+  InlineChatAnchorKind,
+  InlineChatUncommittedSource
+} from '../../shared/inline-chat/inline-chat-types'
 import type SyncDatabase from '../sqlite/sync-database'
 import type { SqliteBindings } from '../sqlite/sqlite-statement'
 import { decodeAnchorRow, decodeThreadRow, decodeTrackingRow } from './inline-chat-database-rows'
@@ -20,6 +23,7 @@ export type CrossCloneAnchorLookupCriteria = {
   originCommitSha: string | null
   baseCommitSha: string | null
   ownerWorktreeKey: string | null
+  uncommittedSource: InlineChatUncommittedSource | null
   anchorFilePath: string
   startLine: number
   startCol: number
@@ -27,6 +31,7 @@ export type CrossCloneAnchorLookupCriteria = {
   endCol: number
   selectedVisibleText: string | null
   visibleTextOccurrence: number | null
+  selectedLinesSha256: string
   excludeAnchorId?: string
 }
 
@@ -52,12 +57,15 @@ export function buildSymmetricalRepoWhereClause(
   if (remoteKeys.length === 0) {
     return { clause: `${alias}.repo_common_dir_key = ?`, bindings: [repoCommonDirKey] }
   }
+  // UNION + json_each uses idx_inline_anchors_common_dir and idx_inline_anchor_remotes_key without IN-arity limits.
   return {
-    clause: `(${alias}.repo_common_dir_key = ? OR EXISTS (
-      SELECT 1 FROM inline_chat_anchor_remotes r
-      WHERE r.anchor_id = ${alias}.id AND r.remote_key IN (${placeholders(remoteKeys.length)})
-    ))`,
-    bindings: [repoCommonDirKey, ...remoteKeys]
+    clause: `${alias}.id IN (
+      SELECT id FROM inline_chat_anchors WHERE repo_common_dir_key = ?
+      UNION
+      SELECT r.anchor_id FROM inline_chat_anchor_remotes r
+      WHERE r.remote_key IN (SELECT value FROM json_each(?))
+    )`,
+    bindings: [repoCommonDirKey, JSON.stringify(remoteKeys)]
   }
 }
 
@@ -123,11 +131,22 @@ export function findMatchingAnchorAcrossClones(
     conditions.push('a.origin_commit_sha IS ?')
     bindings.push(criteria.originCommitSha)
   } else if (criteria.anchorKind === 'uncommitted') {
-    conditions.push('a.base_commit_sha IS ?', 'a.owner_worktree_key IS ?')
-    bindings.push(criteria.baseCommitSha, criteria.ownerWorktreeKey)
+    conditions.push(
+      "a.uncommitted_state = 'active'",
+      'a.uncommitted_source IS ?',
+      'a.base_commit_sha IS ?',
+      'a.owner_worktree_key IS ?',
+      'a.selected_lines_sha256 = ?'
+    )
+    bindings.push(
+      criteria.uncommittedSource,
+      criteria.baseCommitSha,
+      criteria.ownerWorktreeKey,
+      criteria.selectedLinesSha256
+    )
   } else {
-    conditions.push('a.owner_worktree_key IS ?')
-    bindings.push(criteria.ownerWorktreeKey)
+    conditions.push('a.owner_worktree_key IS ?', 'a.selected_lines_sha256 = ?')
+    bindings.push(criteria.ownerWorktreeKey, criteria.selectedLinesSha256)
   }
 
   conditions.push(
