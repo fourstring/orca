@@ -70,11 +70,11 @@ function ensureSchema(db) {
 // Open, commit in a short write transaction, and immediately close so Windows never holds DB locks across processes.
 async function withOpenCodeDb(dbPath, fn) {
   if (!dbPath) {
-    return
+    return null
   }
   const DatabaseSync = await loadDatabaseSync()
   if (!DatabaseSync) {
-    return
+    return null
   }
   mkdirSync(dirname(dbPath), { recursive: true })
   const db = new DatabaseSync(dbPath)
@@ -82,8 +82,9 @@ async function withOpenCodeDb(dbPath, fn) {
     ensureSchema(db)
     db.exec('BEGIN IMMEDIATE')
     try {
-      fn(db)
+      const result = fn(db)
       db.exec('COMMIT')
+      return result
     } catch (error) {
       try {
         db.exec('ROLLBACK')
@@ -99,6 +100,94 @@ async function withOpenCodeDb(dbPath, fn) {
       // Ignore close errors during teardown.
     }
   }
+}
+
+function parseJsonSafe(raw) {
+  if (typeof raw !== 'string') {
+    return null
+  }
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return null
+  }
+}
+
+function extractMessageTextFromRowData(type, data) {
+  const parsed = parseJsonSafe(data)
+  if (!parsed || typeof parsed !== 'object') {
+    return ''
+  }
+  if (type === 'user' && typeof parsed.text === 'string') {
+    return parsed.text
+  }
+  if (Array.isArray(parsed.content)) {
+    return parsed.content
+      .map((part) => (part && typeof part.text === 'string' ? part.text : ''))
+      .join('')
+  }
+  return typeof parsed.text === 'string' ? parsed.text : ''
+}
+
+export async function readOpenCode2SessionHistory(dbPath, sessionId) {
+  if (!dbPath || !sessionId) {
+    return null
+  }
+  return withOpenCodeDb(dbPath, (db) => {
+    const meta = db
+      .prepare(
+        'SELECT id, parent_id, directory, title, version, time_created, time_updated, fork_session_id FROM session_v2 WHERE id = ?'
+      )
+      .get(sessionId)
+    if (!meta) {
+      return null
+    }
+    const rows = db
+      .prepare(
+        'SELECT id, type, seq, time_created, time_updated, data FROM session_message WHERE session_id = ? ORDER BY seq ASC'
+      )
+      .all(sessionId)
+    const history = []
+    let current = null
+    for (const row of rows) {
+      if (row.type === 'user') {
+        if (current) {
+          history.push(current)
+        }
+        current = {
+          turn: history.length + 1,
+          userMessageId: row.id,
+          assistantMessageId: null,
+          idleMessageId: null,
+          userText: extractMessageTextFromRowData('user', row.data),
+          assistantText: undefined,
+          outcome: 'succeeded',
+          timestamp: Number(row.time_created) || Date.now()
+        }
+      } else if (row.type === 'assistant' && current) {
+        current.assistantMessageId = row.id
+        current.assistantText = extractMessageTextFromRowData('assistant', row.data)
+      } else if (row.type === 'idle' && current) {
+        current.idleMessageId = row.id
+        const parsed = parseJsonSafe(row.data)
+        if (typeof parsed?.outcome === 'string') {
+          current.outcome = parsed.outcome
+        }
+      }
+    }
+    if (current) {
+      history.push(current)
+    }
+    return {
+      cwd: typeof meta.directory === 'string' ? meta.directory : undefined,
+      parentSessionId: typeof meta.parent_id === 'string' ? meta.parent_id : null,
+      forkedFromSessionId: typeof meta.fork_session_id === 'string' ? meta.fork_session_id : null,
+      title: typeof meta.title === 'string' ? meta.title : undefined,
+      createdAt: Number(meta.time_created) || Date.now(),
+      updatedAt: Number(meta.time_updated) || Date.now(),
+      history
+    }
+  })
 }
 
 export async function syncOpenCode2SessionCreated(dbPath, session) {
@@ -211,7 +300,7 @@ export async function syncOpenCode2TurnAppended(dbPath, session, turn) {
  * every copied row has `id = msg_<forkPrefix>_<seq>` matching the source session's `(seq, type)` up to `fork_boundary`.
  */
 export async function syncOpenCode2SessionForked(dbPath, sourceSession, forkedSession, forkPrefix) {
-  await withOpenCodeDb(dbPath, (db) => {
+  return withOpenCodeDb(dbPath, (db) => {
     const now = forkedSession.createdAt
     const sourceRows = db
       .prepare(

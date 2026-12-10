@@ -26,18 +26,23 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
 import {
+  readOpenCode2SessionHistory,
   resolveStubOpenCodeDbPath,
   syncOpenCode2SessionCreated,
   syncOpenCode2SessionDeleted,
   syncOpenCode2SessionForked
 } from './acp-stub-opencode-sqlite.mjs'
 import { createStubSessionStore } from './acp-stub-session-store.mjs'
-import { createStubTurnExecutor } from './acp-stub-turn-executor.mjs'
+import { createStubTurnExecutor, MAX_TIMEOUT_MS } from './acp-stub-turn-executor.mjs'
 
 const VERSION = process.env.ORCA_ACP_STUB_VERSION?.trim() || '2.1.0'
-const DEFAULT_BLOCK_MS = Math.max(
-  1,
-  Number.parseInt(process.env.ORCA_ACP_STUB_DEFAULT_BLOCK_MS ?? '120000', 10) || 120_000
+const parsedDefaultBlockMs = Number.parseInt(
+  process.env.ORCA_ACP_STUB_DEFAULT_BLOCK_MS ?? '120000',
+  10
+)
+const DEFAULT_BLOCK_MS = Math.min(
+  MAX_TIMEOUT_MS,
+  Math.max(1, Number.isFinite(parsedDefaultBlockMs) ? parsedDefaultBlockMs : 120_000)
 )
 
 const argv = process.argv.slice(2)
@@ -172,7 +177,32 @@ async function handleSessionNew(frame) {
   sendResult(frame.id, store.buildSessionPayload(session, true))
 }
 
-function handleSessionLoadOrResume(frame, replayHistory) {
+async function hydrateSessionFromOpenCodeDbIfEmpty(session) {
+  if (!opencodeDbPath || session.history.length > 0) {
+    return
+  }
+  const fromDb = await readOpenCode2SessionHistory(opencodeDbPath, session.sessionId).catch(
+    () => null
+  )
+  if (!fromDb) {
+    return
+  }
+  if (fromDb.cwd) {
+    session.cwd = fromDb.cwd
+  }
+  if (fromDb.parentSessionId && !session.parentSessionId) {
+    session.parentSessionId = fromDb.parentSessionId
+  }
+  if (fromDb.forkedFromSessionId && !session.forkedFromSessionId) {
+    session.forkedFromSessionId = fromDb.forkedFromSessionId
+  }
+  if (fromDb.history.length > 0) {
+    session.history = fromDb.history
+    session.turnCount = fromDb.history.length
+  }
+}
+
+async function handleSessionLoadOrResume(frame, replayHistory) {
   const params = frame.params ?? {}
   const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
   if (!sessionId) {
@@ -183,6 +213,7 @@ function handleSessionLoadOrResume(frame, replayHistory) {
     sessionId,
     typeof params.cwd === 'string' ? params.cwd : undefined
   )
+  await hydrateSessionFromOpenCodeDbIfEmpty(session)
   if (typeof params.cwd === 'string' && params.cwd) {
     session.cwd = params.cwd
   }
@@ -222,6 +253,7 @@ async function handleSessionFork(frame) {
     sourceSessionId,
     typeof params.cwd === 'string' ? params.cwd : undefined
   )
+  await hydrateSessionFromOpenCodeDbIfEmpty(sourceSession)
   const forkedSessionId = store.mintSessionId('ses_fork')
   const forkPrefix = `msg_fork${store.shortToken()}`
   let seq = 0
@@ -252,14 +284,18 @@ async function handleSessionFork(frame) {
   })
   store.sessions.set(forkedSessionId, forkedSession)
   store.persistSession(forkedSessionId)
-  await syncOpenCode2SessionForked(opencodeDbPath, sourceSession, forkedSession, forkPrefix).catch(
-    () => undefined
-  )
+  const sqliteFork = await syncOpenCode2SessionForked(
+    opencodeDbPath,
+    sourceSession,
+    forkedSession,
+    forkPrefix
+  ).catch(() => null)
+  const copiedTurns = Math.max(clonedHistory.length, sqliteFork?.copiedUserMessageIds.length ?? 0)
   store.appendLedger({
     event: 'session_fork',
     sourceSessionId,
     forkedSessionId,
-    copiedTurns: clonedHistory.length,
+    copiedTurns,
     cwd: forkedSession.cwd
   })
   sendResult(frame.id, store.buildSessionPayload(forkedSession, true))
@@ -268,6 +304,10 @@ async function handleSessionFork(frame) {
 function handleSetConfigOption(frame) {
   const params = frame.params ?? {}
   const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+  if (!sessionId) {
+    sendError(frame.id, -32602, `${frame.method} requires sessionId`)
+    return
+  }
   const session = store.ensureSession(sessionId)
   const configId = typeof params.configId === 'string' ? params.configId : ''
   if (configId === 'model' && typeof params.value === 'string') {
@@ -284,6 +324,10 @@ function handleSetConfigOption(frame) {
 function handleSetModel(frame) {
   const params = frame.params ?? {}
   const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+  if (!sessionId) {
+    sendError(frame.id, -32602, `${frame.method} requires sessionId`)
+    return
+  }
   const session = store.ensureSession(sessionId)
   if (typeof params.modelId === 'string' && params.modelId) {
     session.modelId = params.modelId
@@ -295,6 +339,10 @@ function handleSetModel(frame) {
 function handleSetMode(frame) {
   const params = frame.params ?? {}
   const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+  if (!sessionId) {
+    sendError(frame.id, -32602, `${frame.method} requires sessionId`)
+    return
+  }
   const session = store.ensureSession(sessionId)
   if (typeof params.modeId === 'string' && params.modeId) {
     session.modeId = params.modeId
@@ -306,9 +354,12 @@ function handleSetMode(frame) {
 async function handleSessionDelete(frame) {
   const params = frame.params ?? {}
   const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+  if (!sessionId) {
+    sendError(frame.id, -32602, `${frame.method} requires sessionId`)
+    return
+  }
+  store.markSessionDeleted(sessionId)
   activeTurns.get(sessionId)?.cancel('deleted')
-  store.sessions.delete(sessionId)
-  store.persistSession(sessionId, true)
   await syncOpenCode2SessionDeleted(opencodeDbPath, sessionId).catch(() => undefined)
   store.appendLedger({ event: 'session_delete', sessionId })
   sendResult(frame.id, {})
@@ -384,10 +435,10 @@ async function dispatchFrame(frame) {
       await handleSessionNew(frame)
       break
     case 'session/load':
-      handleSessionLoadOrResume(frame, true)
+      await handleSessionLoadOrResume(frame, true)
       break
     case 'session/resume':
-      handleSessionLoadOrResume(frame, false)
+      await handleSessionLoadOrResume(frame, false)
       break
     case 'session/fork':
       await handleSessionFork(frame)

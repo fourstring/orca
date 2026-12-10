@@ -1,5 +1,17 @@
 import process from 'node:process'
-import { syncOpenCode2TurnAppended } from './acp-stub-opencode-sqlite.mjs'
+import {
+  syncOpenCode2SessionDeleted,
+  syncOpenCode2TurnAppended
+} from './acp-stub-opencode-sqlite.mjs'
+
+export const MAX_TIMEOUT_MS = 2_147_483_647
+
+function clampTimeoutMs(value, fallback) {
+  if (!Number.isFinite(value) || value < 1) {
+    return Math.min(MAX_TIMEOUT_MS, Math.max(1, fallback))
+  }
+  return Math.min(MAX_TIMEOUT_MS, Math.floor(value))
+}
 
 function extractPromptText(blocks) {
   if (!Array.isArray(blocks)) {
@@ -22,6 +34,47 @@ function extractPromptText(blocks) {
     .join('\n')
 }
 
+function summarizePromptBlocksForLedger(blocks) {
+  if (!Array.isArray(blocks)) {
+    return []
+  }
+  return blocks.map((block) => {
+    if (!block || typeof block !== 'object') {
+      return { type: 'unknown' }
+    }
+    if (block.type === 'text') {
+      return { type: 'text', text: typeof block.text === 'string' ? block.text : '' }
+    }
+    if (block.type === 'image' || block.type === 'audio') {
+      return {
+        type: block.type,
+        mimeType: typeof block.mimeType === 'string' ? block.mimeType : null,
+        dataLength: typeof block.data === 'string' ? block.data.length : 0,
+        ...(typeof block.uri === 'string' ? { uri: block.uri } : {})
+      }
+    }
+    if (block.type === 'resource') {
+      const res = block.resource && typeof block.resource === 'object' ? block.resource : {}
+      return {
+        type: 'resource',
+        uri: typeof res.uri === 'string' ? res.uri : null,
+        mimeType: typeof res.mimeType === 'string' ? res.mimeType : null,
+        ...(typeof res.text === 'string' ? { textLength: res.text.length } : {}),
+        ...(typeof res.blob === 'string' ? { blobLength: res.blob.length } : {})
+      }
+    }
+    if (block.type === 'resource_link') {
+      return {
+        type: 'resource_link',
+        uri: typeof block.uri === 'string' ? block.uri : null,
+        name: typeof block.name === 'string' ? block.name : null,
+        mimeType: typeof block.mimeType === 'string' ? block.mimeType : null
+      }
+    }
+    return { type: typeof block.type === 'string' ? block.type : 'unknown' }
+  })
+}
+
 function inspectInlineChatPrompt(text) {
   const contextMatch = /<inline_chat_context>([\s\S]*?)<\/inline_chat_context>/.exec(text)
   const selectionMatch = /<inline_chat_selection>([\s\S]*?)<\/inline_chat_selection>/.exec(text)
@@ -31,6 +84,7 @@ function inspectInlineChatPrompt(text) {
   const rangeMatch = /^(?:Range|Original range):\s*(.+)$/m.exec(contextBody)
   const rawSelection = selectionMatch ? selectionMatch[1].trim() : ''
   const selectionUnfenced = rawSelection
+    .replace(/\n?\[\.\.\.selection truncated at [^\]]+\]\s*$/, '')
     .replace(/^`{3,}[^\n]*\n?/, '')
     .replace(/\n?`{3,}\s*$/, '')
     .trim()
@@ -65,7 +119,7 @@ function detectTrigger(text, defaultBlockMs) {
     const parsedMs = blockMatch[1] ? Number.parseInt(blockMatch[1], 10) : defaultBlockMs
     return {
       kind: 'block',
-      durationMs: Number.isFinite(parsedMs) && parsedMs > 0 ? parsedMs : defaultBlockMs
+      durationMs: clampTimeoutMs(parsedMs, defaultBlockMs)
     }
   }
   return { kind: 'default' }
@@ -109,11 +163,31 @@ export function createStubTurnExecutor({
   trackTimer,
   clearTrackedTimer
 }) {
+  function settleDeletedTurn(requestId, userText) {
+    const inputTokens = Math.max(1, Math.ceil(userText.length / 4))
+    sendResult(requestId, {
+      stopReason: 'cancelled',
+      usage: { inputTokens, outputTokens: 0, totalTokens: inputTokens },
+      _meta: {}
+    })
+  }
+
   async function finalizeTurn(session, turnRecord, stopReason, requestId) {
+    if (store.isSessionDeleted(session.sessionId)) {
+      settleDeletedTurn(requestId, turnRecord.userText)
+      return
+    }
     session.history.push(turnRecord)
     session.updatedAt = turnRecord.timestamp
     store.persistSession(session.sessionId)
     await syncOpenCode2TurnAppended(opencodeDbPath, session, turnRecord).catch(() => undefined)
+    // Re-check after async SQLite write in case `session/delete` landed concurrently.
+    if (store.isSessionDeleted(session.sessionId)) {
+      store.persistSession(session.sessionId, true)
+      await syncOpenCode2SessionDeleted(opencodeDbPath, session.sessionId).catch(() => undefined)
+      settleDeletedTurn(requestId, turnRecord.userText)
+      return
+    }
     const inputTokens = Math.max(1, Math.ceil(turnRecord.userText.length / 4))
     const outputTokens = Math.max(1, Math.ceil((turnRecord.assistantText?.length ?? 0) / 4))
     sendSessionUpdate(session.sessionId, {
@@ -174,7 +248,8 @@ export function createStubTurnExecutor({
     const cancelledPromise = new Promise((resolve) => {
       cancelTurn = (reason) => resolve({ cancelled: true, reason })
     })
-    activeTurns.set(session.sessionId, { cancel: cancelTurn })
+    const turnHandle = { cancel: cancelTurn }
+    activeTurns.set(session.sessionId, turnHandle)
 
     const permissionCall = sendClientRequest('session/request_permission', {
       sessionId: session.sessionId,
@@ -199,8 +274,26 @@ export function createStubTurnExecutor({
     )
 
     const outcome = await Promise.race([permissionPromise, cancelledPromise])
-    activeTurns.delete(session.sessionId)
+    if (activeTurns.get(session.sessionId) === turnHandle) {
+      activeTurns.delete(session.sessionId)
+    }
     pendingClientRequests.delete(permissionCall.id)
+
+    if (
+      (outcome.cancelled && outcome.reason === 'deleted') ||
+      store.isSessionDeleted(session.sessionId)
+    ) {
+      store.appendLedger({
+        event: 'permission_resolved',
+        sessionId: session.sessionId,
+        turn,
+        toolCallId,
+        decision: 'cancelled',
+        optionId: null
+      })
+      settleDeletedTurn(requestId, promptText)
+      return
+    }
 
     const selectedOutcome = !outcome.cancelled ? outcome.response?.outcome : null
     const optionId =
@@ -341,12 +434,28 @@ export function createStubTurnExecutor({
         }
         settled = true
         clearTrackedTimer(timer)
-        activeTurns.delete(session.sessionId)
+        if (activeTurns.get(session.sessionId) === turnHandle) {
+          activeTurns.delete(session.sessionId)
+        }
         resolve(reason)
       }
+      const turnHandle = {
+        cancel: (reason) => finish(reason === 'deleted' ? 'deleted' : 'cancelled')
+      }
       const timer = trackTimer(() => finish('timeout'), durationMs)
-      activeTurns.set(session.sessionId, { cancel: () => finish('cancelled') })
+      activeTurns.set(session.sessionId, turnHandle)
     })
+
+    if (finishReason === 'deleted' || store.isSessionDeleted(session.sessionId)) {
+      store.appendLedger({
+        event: 'block_ended',
+        sessionId: session.sessionId,
+        turn,
+        reason: 'deleted'
+      })
+      settleDeletedTurn(requestId, promptText)
+      return
+    }
 
     const wasCancelled = finishReason === 'cancelled'
     const closingChunk = wasCancelled ? '[STUB_BLOCK_CANCELLED]' : '[STUB_BLOCK_COMPLETED]'
@@ -435,10 +544,14 @@ export function createStubTurnExecutor({
       sendError(frame.id, -32602, 'session/prompt requires sessionId')
       return
     }
+    activeTurns.get(sessionId)?.cancel('superseded')
     const session = store.ensureSession(sessionId)
     const promptText = extractPromptText(params.prompt)
     const { strippedUserText, ...inspection } = inspectInlineChatPrompt(promptText)
-    const trigger = detectTrigger(strippedUserText || promptText, defaultBlockMs)
+    const hasInlineWrapper =
+      inspection.hasInlineChatContext || inspection.hasReferencedPriorConversation
+    const triggerSource = hasInlineWrapper ? strippedUserText : promptText
+    const trigger = detectTrigger(triggerSource, defaultBlockMs)
 
     session.turnCount += 1
     const turn = session.turnCount
@@ -454,7 +567,7 @@ export function createStubTurnExecutor({
       turn,
       trigger: trigger.kind,
       text: promptText,
-      blocks: Array.isArray(params.prompt) ? params.prompt : [],
+      blocks: summarizePromptBlocksForLedger(params.prompt),
       ...inspection
     })
 

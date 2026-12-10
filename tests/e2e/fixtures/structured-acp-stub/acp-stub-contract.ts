@@ -75,9 +75,7 @@ export function resolveAcpStubBinPath(repoRoot: string = process.cwd()): string 
   return path.join(repoRoot, 'tests', 'e2e', 'fixtures', 'structured-acp-stub', 'acp-stub-bin.mjs')
 }
 
-function quoteCommandToken(token: string, platform: NodeJS.Platform): string {
-  // Match `structuredAgentCommandPlan`: Windows paths parse with literal backslashes, POSIX uses backslash escapes.
-  const isWindowsStyle = platform === 'win32' || /^(?:[A-Za-z]:[\\/]|\\\\)/.test(token)
+function quoteCommandToken(token: string, isWindowsStyle: boolean): string {
   if (isWindowsStyle) {
     if (token.includes('"')) {
       throw new Error(`Windows command override token cannot contain double quotes: ${token}`)
@@ -100,9 +98,19 @@ export function formatAcpStubCommandOverride(
   if (!nodePath.trim()) {
     throw new Error('nodePath must be a non-empty executable path')
   }
-  return `${quoteCommandToken(nodePath, platform)} ${quoteCommandToken(binPath, platform)}`
+  if (!binPath.trim()) {
+    throw new Error('binPath must be a non-empty script path')
+  }
+  // Match `structuredAgentCommandPlan`: whole-command backslash mode is determined once from platform or leading Windows path.
+  const isWindowsStyle = platform === 'win32' || /^(?:[A-Za-z]:[\\/]|\\\\)/.test(nodePath)
+  return `${quoteCommandToken(nodePath, isWindowsStyle)} ${quoteCommandToken(binPath, isWindowsStyle)}`
 }
 
+/**
+ * Build isolated `opencode2` settings for E2E profiles.
+ * Set `opencodeDbPath` when testing native `session/fork` (required by `readOpenCode2ForkCoverage`),
+ * and set `stateFile` for cross-process `session/fork` / `session/load` state & replay persistence.
+ */
 export function buildOpenCode2StubSettings(
   options: {
     logFile?: string
