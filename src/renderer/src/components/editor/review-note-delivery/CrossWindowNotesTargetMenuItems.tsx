@@ -175,17 +175,17 @@ export function CrossWindowNotesTargetMenuItems({
 
   useEffect(() => subscribeGlobalAgentDirectoryUpdates(), [])
 
-  const { currentTargets, otherTargets } = useMemo(() => {
+  const { currentWorkspaceAgents, otherWorkspaceAgents } = useMemo(() => {
     const current: GlobalAgentTargetRecord[] = []
     const other: GlobalAgentTargetRecord[] = []
-    for (const target of targets) {
-      if (target.worktreeId === worktreeId) {
-        current.push(target)
+    for (const agent of targets) {
+      if (agent.worktreeId === worktreeId) {
+        current.push(agent)
       } else {
-        other.push(target)
+        other.push(agent)
       }
     }
-    return { currentTargets: current, otherTargets: other }
+    return { currentWorkspaceAgents: current, otherWorkspaceAgents: other }
   }, [targets, worktreeId])
 
   const handleSelectTarget = (target: GlobalAgentTargetRecord): void => {
@@ -249,10 +249,10 @@ export function CrossWindowNotesTargetMenuItems({
 
   return (
     <>
-      {currentTargets.map((target) => (
+      {currentWorkspaceAgents.map((agent) => (
         <CrossWindowAgentTargetMenuItem
-          key={target.targetKey}
-          target={target}
+          key={agent.targetKey}
+          target={agent}
           showWorkspace={false}
           now={now}
           hasPrompt={hasPrompt}
@@ -261,16 +261,16 @@ export function CrossWindowNotesTargetMenuItems({
           onSelect={handleSelectTarget}
         />
       ))}
-      {otherTargets.length > 0 ? (
+      {otherWorkspaceAgents.length > 0 ? (
         <>
-          {currentTargets.length > 0 ? <DropdownMenuSeparator /> : null}
+          {currentWorkspaceAgents.length > 0 ? <DropdownMenuSeparator /> : null}
           <DropdownMenuLabel>
             {t('editor.agentSelection.otherWorkspaces', 'Other workspaces')}
           </DropdownMenuLabel>
-          {otherTargets.map((target) => (
+          {otherWorkspaceAgents.map((agent) => (
             <CrossWindowAgentTargetMenuItem
-              key={target.targetKey}
-              target={target}
+              key={agent.targetKey}
+              target={agent}
               showWorkspace
               now={now}
               hasPrompt={hasPrompt}

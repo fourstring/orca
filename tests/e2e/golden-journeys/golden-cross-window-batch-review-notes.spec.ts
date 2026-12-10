@@ -107,6 +107,7 @@ test('@golden creates inline diff line comments in detached auxiliary window, sy
   testRepoPath,
   registerPostElectronShutdownCleanup
 }, testInfo) => {
+  // Multi-window detach, two seeded worktrees, Monaco diff/code comments, and launching stub agents exceed the default timeout.
   test.setTimeout(180_000)
 
   const fgWorktree = createGoldenWorktree(testRepoPath, 'mw-notes-fg')

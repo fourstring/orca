@@ -58,8 +58,12 @@ describe('idle emulator checkpoint suspension', () => {
       expect(diag.emulatorState).toBe('suspended')
       expect(diag.suspendedBytes).toBeGreaterThan(0)
 
+      // Non-localhost OSC 7 authorities become UNC paths on Windows and POSIX paths elsewhere.
+      const expectedCwd =
+        process.platform === 'win32' ? '\\\\host\\workspace\\repo' : '/workspace/repo'
       // Zero-wake reads: cwd, size, partial tail, full/bounded snapshot, visible projection, same-size resize.
-      expect(suspending.getCwd()).toBe('/workspace/repo')
+      expect(suspending.getCwd()).toBe(expectedCwd)
+      expect(suspending.getCwd()).toBe(live.getCwd())
       expect(suspending.getAppliedSize()).toEqual({ cols: 80, rows: 24 })
       expect(suspending.getPartialEscapeTailAnsi()).toBe('')
       expect(suspending.getSnapshot()).toEqual(live.getSnapshot())

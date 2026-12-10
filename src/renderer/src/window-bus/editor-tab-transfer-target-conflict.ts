@@ -37,7 +37,12 @@ export function findMatchingTargetEditableFiles(
   fileExecutionHostId: ExecutionHostId | undefined
 ): OpenFile[] {
   const provenance = captureTransferredFileProvenance(state, file, fileExecutionHostId)
-  const resolvedRuntimeEnvId = resolveTransferredRuntimeEnvironmentId(state, file, provenance)
+  const resolvedRuntimeEnvId = resolveTransferredRuntimeEnvironmentId(
+    state,
+    file,
+    provenance,
+    fileExecutionHostId
+  )
   const probe: OpenFile = {
     ...file,
     id: '__transfer_probe__',

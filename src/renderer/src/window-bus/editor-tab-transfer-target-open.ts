@@ -1,6 +1,7 @@
 import { captureEditorFileOperationProvenance } from '@/lib/editor/file-operations/editor-file-operation-provenance'
 import { isClientLocalReadOnlyTab } from '@/lib/files/access/local-file-access'
 import { findFolderWorkspaceOwner } from '@/lib/workspace/ownership/folder-workspace-runtime-owner'
+import { runtimeEnvironmentIdForWorkspaceOwner } from '@/lib/workspace/ownership/resolve-owner'
 import { useAppStore } from '@/store/index'
 import {
   buildDiffEditorFileId,
@@ -20,6 +21,7 @@ import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import type { AppState } from '@/store/types'
 import { selectFolderWorkspaces } from '@/store/workspaces/catalog/workspace-record-fields'
 import {
+  parseExecutionHostId,
   toSshExecutionHostId,
   type ExecutionHostId
 } from '../../../shared/execution-host/execution-host'
@@ -60,17 +62,27 @@ export function captureTransferredFileProvenance(
 export function resolveTransferredRuntimeEnvironmentId(
   state: AppState,
   file: TransferableOpenFile,
-  provenance: OpenFile['operationProvenance']
+  provenance: OpenFile['operationProvenance'],
+  fileExecutionHostId?: ExecutionHostId
 ): string | null | undefined {
   if (provenance) {
     return provenance.generation.route.runtimeEnvironmentId
   }
-  if (file.runtimeEnvironmentId === null) {
+  if (file.runtimeEnvironmentId !== undefined) {
+    return file.runtimeEnvironmentId
+  }
+  if (isClientLocalReadOnlyTab(file)) {
     return null
   }
-  return (
-    file.runtimeEnvironmentId ?? state.settings?.activeRuntimeEnvironmentId?.trim() ?? undefined
-  )
+  const parsedHost = fileExecutionHostId ? parseExecutionHostId(fileExecutionHostId) : null
+  if (parsedHost?.kind === 'runtime') {
+    return parsedHost.id
+  }
+  const owner = runtimeEnvironmentIdForWorkspaceOwner(state, {
+    workspaceId: file.worktreeId,
+    hostId: fileExecutionHostId
+  })
+  return owner.kind === 'resolved' ? owner.environmentId : undefined
 }
 
 function resolveWorktreeRootPathForDiff(
@@ -150,7 +162,12 @@ export function openTransferredFileInTargetStore(args: {
   }
 
   if (file.mode === 'markdown-preview') {
-    const resolvedRuntimeEnvId = resolveTransferredRuntimeEnvironmentId(state, file, provenance)
+    const resolvedRuntimeEnvId = resolveTransferredRuntimeEnvironmentId(
+      state,
+      file,
+      provenance,
+      fileExecutionHostId
+    )
     const sourceFileId = resolveTargetMarkdownSourceFileId(state, file, resolvedRuntimeEnvId)
     const opened = state.openMarkdownPreview(
       {
