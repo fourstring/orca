@@ -18,6 +18,7 @@ import {
   defaultInlineChatAnchorResolution,
   evaluateInlineChatInstructionsDelivery,
   isSameInlineChatNonHandleContext,
+  isUnreplacedSingleRootChain,
   parseInlineChatDeliveredInstructionsContext,
   parseInlineChatSeedContext,
   serializeInlineChatDeliveredInstructionsContext,
@@ -36,6 +37,7 @@ export {
   extractActiveChainHeadHandleRootId,
   formatInlineChatRewindFingerprint,
   isSameInlineChatNonHandleContext,
+  isUnreplacedSingleRootChain,
   parseInlineChatDeliveredInstructionsContext,
   parseInlineChatSeedContext,
   serializeInlineChatDeliveredInstructionsContext
@@ -140,12 +142,9 @@ export function createInlineChatTurnContext(
     if (!db || !db.isOpen()) {
       return null
     }
-    const thread = db.getThreadBySessionId(sessionId)
-    if (!thread) {
-      return null
-    }
-    const anchor = db.getAnchorById(thread.anchorId)
-    if (!anchor) {
+    let thread = db.getThreadBySessionId(sessionId)
+    let anchor = thread ? db.getAnchorById(thread.anchorId) : null
+    if (!thread || !anchor) {
       return null
     }
     let resolvedState: InlineChatTurnContextAnchorState | null | undefined
@@ -164,20 +163,31 @@ export function createInlineChatTurnContext(
           error
         })
       }
+      if (!db.isOpen()) {
+        return null
+      }
+      thread = db.getThreadBySessionId(sessionId)
+      anchor = thread ? db.getAnchorById(thread.anchorId) : null
+      if (!thread || !anchor) {
+        return null
+      }
     }
-    const record = deps.getRecord(sessionId) ?? initialRecord
+    const record = deps.resolveAnchorState ? deps.getRecord(sessionId) : initialRecord
+    if (!record || record.purpose !== 'inline-chat') {
+      return null
+    }
     const resolution = resolvedState?.resolution ?? defaultInlineChatAnchorResolution(anchor)
     const targetKey = computeInlineChatAnchorInstructionsKey(anchor, thread, resolution.kind)
     const currentContext = buildInlineChatDeliveredInstructionsContext(record)
-    const persistedContext = parseInlineChatDeliveredInstructionsContext(
-      thread.deliveredInstructionsContext
-    )
     const delivery = evaluateInlineChatInstructionsDelivery({
       targetKey,
       currentContext,
       persistedKey: thread.deliveredInstructionsKey,
-      persistedContext,
-      hostHeldKey: held
+      persistedContext: parseInlineChatDeliveredInstructionsContext(
+        thread.deliveredInstructionsContext
+      ),
+      hostHeldKey: held,
+      canBackfillHandleRoot: isUnreplacedSingleRootChain(record.providerHandleChain)
     })
     if (delivery.decision === 'skip') {
       return null
@@ -186,7 +196,6 @@ export function createInlineChatTurnContext(
       persistDeliveredInstructions(db, sessionId, thread.id, targetKey, delivery.nextContext)
       return null
     }
-    const seedContext = parseInlineChatSeedContext(thread.seedContextJson)
     const text = buildInlineChatTurnPrompt({
       anchorFilePath: anchor.anchorFilePath,
       anchorKind: anchor.anchorKind,
@@ -207,36 +216,41 @@ export function createInlineChatTurnContext(
       viewTarget: resolvedState?.viewTarget ?? null,
       isDiffOriginalSide: resolvedState?.isDiffOriginalSide,
       isFromHistoricalCommit: resolvedState?.isFromHistoricalCommit,
-      seedContext
+      seedContext: parseInlineChatSeedContext(thread.seedContextJson)
     })
     const plannedFence = record.lease.runtimeFence
     const plannedContext = currentContext
+    const threadId = thread.id
     return {
       text,
       instructionsKey: targetKey,
       given: (receipt) => {
         const activeDb = deps.getDatabase()
-        if (!activeDb) {
+        const recordAtGiven = activeDb ? deps.getRecord(sessionId) : null
+        if (!activeDb || !recordAtGiven) {
           return
         }
-        const recordAtGiven = deps.getRecord(sessionId)
-        const contextAtGiven = recordAtGiven
-          ? buildInlineChatDeliveredInstructionsContext(recordAtGiven)
-          : plannedContext
+        const contextAtGiven = buildInlineChatDeliveredInstructionsContext(recordAtGiven)
+        // Always re-verify owner lease and context: stale record.instructionsKey can yield instructionsRecorded=true after fence/handle changes.
+        if (
+          recordAtGiven.lease.claimStatus !== 'live' ||
+          recordAtGiven.lease.runtimeFence !== plannedFence ||
+          !isSameInlineChatNonHandleContext(plannedContext, contextAtGiven)
+        ) {
+          return
+        }
+        const sameHandleConfirmed =
+          receipt.instructionsRecorded &&
+          contextAtGiven.handleRootId === plannedContext.handleRootId
         // P1-beta: handle minted during turn 1 changes agentSessionInstructionsContext before receipt write.
         const forgedFirstChainSameTurn =
-          !receipt.instructionsRecorded &&
-          recordAtGiven !== null &&
-          recordAtGiven !== undefined &&
-          recordAtGiven.lease.claimStatus === 'live' &&
-          recordAtGiven.lease.runtimeFence === plannedFence &&
           plannedContext.handleRootId === null &&
           contextAtGiven.handleRootId !== null &&
-          isSameInlineChatNonHandleContext(plannedContext, contextAtGiven)
-        if (!receipt.instructionsRecorded && !forgedFirstChainSameTurn) {
+          isUnreplacedSingleRootChain(recordAtGiven.providerHandleChain)
+        if (!sameHandleConfirmed && !forgedFirstChainSameTurn) {
           return
         }
-        persistDeliveredInstructions(activeDb, sessionId, thread.id, targetKey, contextAtGiven)
+        persistDeliveredInstructions(activeDb, sessionId, threadId, targetKey, contextAtGiven)
       }
     }
   }
@@ -246,16 +260,11 @@ export function createInlineChatTurnContext(
     launchUpdate: (sessionId, message, held) => planTurn(sessionId, message, held),
     // Inline chat never renders instructions at launch; returning a key would pre-populate held === key and skip turn-1 delivery.
     launchedInstructions: () => null,
-    mentions: async () => null,
-    handedOver: (sessionId, message) => {
-      deps.onHandedOver?.(sessionId, message)
-    },
-    turnEnded: (sessionId, turnId, readItems, writeNote, ended) => {
-      deps.onTurnEnded?.(sessionId, turnId, readItems, writeNote, ended)
-    },
-    turnReplied: (sessionId, turnId) => {
-      deps.onTurnReplied?.(sessionId, turnId)
-    }
+    mentions: () => Promise.resolve(null),
+    handedOver: (sessionId, message) => deps.onHandedOver?.(sessionId, message),
+    turnEnded: (sessionId, turnId, readItems, writeNote, ended) =>
+      deps.onTurnEnded?.(sessionId, turnId, readItems, writeNote, ended),
+    turnReplied: (sessionId, turnId) => deps.onTurnReplied?.(sessionId, turnId)
   }
 }
 

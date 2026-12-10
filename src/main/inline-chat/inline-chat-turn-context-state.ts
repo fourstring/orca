@@ -52,6 +52,8 @@ export type InlineChatInstructionsDeliveryInput = {
   persistedKey: string | null
   persistedContext: InlineChatDeliveredInstructionsContext | null
   hostHeldKey?: string | null
+  /** True only when the chain is a single unreplaced root, guarding P1-beta null -> X backfill. */
+  canBackfillHandleRoot?: boolean
 }
 
 export type InlineChatInstructionsDeliveryDecision =
@@ -59,25 +61,52 @@ export type InlineChatInstructionsDeliveryDecision =
   | { decision: 'backfill-handle-root'; nextContext: InlineChatDeliveredInstructionsContext }
   | { decision: 'skip' }
 
-function sha256Hex(value: string): string {
-  return createHash('sha256').update(value).digest('hex')
+const sha256Hex = (value: string): string => createHash('sha256').update(value).digest('hex')
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function parseJsonRecord(raw: string | null): Record<string, unknown> | null {
+  if (!raw) {
+    return null
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return isPlainRecord(parsed) ? parsed : null
+  } catch {
+    return null
+  }
 }
 
 export function extractActiveChainHeadHandleRootId(
   providerHandleChain: AgentSessionProviderHandleChain | null | undefined
 ): string | null {
-  if (!providerHandleChain || providerHandleChain.length === 0) {
-    return null
-  }
-  const head = agentSessionProviderHandleChainHead(providerHandleChain)
+  const head = providerHandleChain?.length
+    ? agentSessionProviderHandleChainHead(providerHandleChain)
+    : null
   return head?.handle ? agentSessionProviderHandleRoot(head.handle) : null
 }
 
-export function formatInlineChatRewindFingerprint(
-  rewind: AgentSessionRecord['rewind']
-): string | null {
-  return rewind ? `${rewind.operationId}:${rewind.phase}` : null
+/** True iff every link shares the active head root and no link marks replacement, supersession, or fork. */
+export function isUnreplacedSingleRootChain(
+  providerHandleChain: AgentSessionProviderHandleChain | null | undefined
+): boolean {
+  const headRoot = extractActiveChainHeadHandleRootId(providerHandleChain)
+  return (
+    headRoot !== null &&
+    providerHandleChain!.every(
+      (link) =>
+        link.replaces === undefined &&
+        link.supersedesKey === undefined &&
+        link.forkedFromKey === undefined &&
+        agentSessionProviderHandleRoot(link.handle) === headRoot
+    )
+  )
 }
+
+export const formatInlineChatRewindFingerprint = (
+  rewind: AgentSessionRecord['rewind']
+): string | null => (rewind ? `${rewind.operationId}:${rewind.phase}` : null)
 
 export function buildInlineChatDeliveredInstructionsContext(
   record: Pick<
@@ -96,31 +125,18 @@ export function buildInlineChatDeliveredInstructionsContext(
 export function serializeInlineChatDeliveredInstructionsContext(
   context: InlineChatDeliveredInstructionsContext
 ): string {
-  return JSON.stringify({
-    provider: context.provider,
-    providerContextBoundary: context.providerContextBoundary,
-    rewind: context.rewind,
-    handleRootId: context.handleRootId
-  })
+  const { provider, providerContextBoundary, rewind, handleRootId } = context
+  return JSON.stringify({ provider, providerContextBoundary, rewind, handleRootId })
 }
 
 export function parseInlineChatDeliveredInstructionsContext(
   raw: string | null
 ): InlineChatDeliveredInstructionsContext | null {
-  if (!raw) {
+  const parsed = parseJsonRecord(raw)
+  if (!parsed) {
     return null
   }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return null
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return null
-  }
-  const candidate = parsed as Record<string, unknown>
-  const { provider, providerContextBoundary, rewind, handleRootId } = candidate
+  const { provider, providerContextBoundary, rewind, handleRootId } = parsed
   const validBoundary =
     providerContextBoundary === null || typeof providerContextBoundary === 'string'
   const validRewind =
@@ -137,17 +153,11 @@ export function parseInlineChatDeliveredInstructionsContext(
   ) {
     return null
   }
-  return {
-    provider,
-    providerContextBoundary,
-    rewind,
-    handleRootId
-  }
+  return { provider, providerContextBoundary, rewind, handleRootId }
 }
 
-export function computeInlineChatSeedContextHash(seedContextJson: string | null): string {
-  return seedContextJson ? sha256Hex(seedContextJson) : ''
-}
+export const computeInlineChatSeedContextHash = (seedContextJson: string | null): string =>
+  seedContextJson ? sha256Hex(seedContextJson) : ''
 
 export function computeInlineChatInstructionsKey(input: InlineChatInstructionsKeyInput): string {
   return sha256Hex(
@@ -230,59 +240,44 @@ export function evaluateInlineChatInstructionsDelivery(
   if (persistedContext.rewind !== currentContext.rewind) {
     return { decision: 'send', reason: 'rewind-changed' }
   }
-  if (
-    persistedContext.handleRootId !== null &&
-    currentContext.handleRootId !== null &&
-    persistedContext.handleRootId !== currentContext.handleRootId
-  ) {
+  const { handleRootId: persistedRoot } = persistedContext
+  const { handleRootId: currentRoot } = currentContext
+  if (persistedRoot !== null && currentRoot !== null && persistedRoot !== currentRoot) {
     return { decision: 'send', reason: 'handle-root-changed' }
   }
-  if (persistedContext.handleRootId !== null && currentContext.handleRootId === null) {
+  if (persistedRoot !== null && currentRoot === null) {
     return { decision: 'send', reason: 'handle-chain-lost' }
   }
   if (hostHeldKey !== undefined && hostHeldKey !== null && hostHeldKey !== targetKey) {
     return { decision: 'send', reason: 'host-held-key-mismatch' }
   }
-  // P1-beta: handleRootId null -> X on the same session reflects the first chain link forged during turn 1.
-  if (persistedContext.handleRootId === null && currentContext.handleRootId !== null) {
-    return {
-      decision: 'backfill-handle-root',
-      nextContext: {
-        ...persistedContext,
-        handleRootId: currentContext.handleRootId
-      }
-    }
+  // P1-beta: handleRootId null -> X skips resend only for a single unreplaced root forged on turn 1.
+  if (persistedRoot === null && currentRoot !== null) {
+    return input.canBackfillHandleRoot === true
+      ? {
+          decision: 'backfill-handle-root',
+          nextContext: { ...persistedContext, handleRootId: currentRoot }
+        }
+      : { decision: 'send', reason: 'handle-root-changed' }
   }
   return { decision: 'skip' }
 }
 
 function isReferencedTurn(value: unknown): value is InlineChatReferencedTurn {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false
-  }
-  const candidate = value as Record<string, unknown>
   return (
-    (candidate.role === 'user' || candidate.role === 'assistant') &&
-    typeof candidate.text === 'string'
+    isPlainRecord(value) &&
+    (value.role === 'user' || value.role === 'assistant') &&
+    typeof value.text === 'string'
   )
 }
 
 export function parseInlineChatSeedContext(raw: string | null): InlineChatSeedContext | null {
-  if (!raw) {
+  const parsed = parseJsonRecord(raw)
+  if (!parsed) {
     return null
   }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return null
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return null
-  }
-  const candidate = parsed as Record<string, unknown>
   const { sourceWorkspaceId, sourceWorktreeIdentityKey, sourceThreadId, throughItemId, turns } =
-    candidate
+    parsed
   if (
     typeof sourceWorkspaceId !== 'string' ||
     typeof sourceWorktreeIdentityKey !== 'string' ||

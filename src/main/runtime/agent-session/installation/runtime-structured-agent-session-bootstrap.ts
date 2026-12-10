@@ -163,9 +163,9 @@ export async function ensureRuntimeStructuredAgentSessionHost(
     )
     const botDeps = context.botStructuredSessionHostDeps(() => context.requireStore())
     const readSessionRecord = (sessionId: string) =>
-      getStructuredAgentSessionHost()?.deps.store.getRecord(sessionId) ??
-      peekOpenedAgentSessionRecordStore()?.getRecord(sessionId) ??
-      null
+      (
+        getStructuredAgentSessionHost()?.deps.store ?? peekOpenedAgentSessionRecordStore()
+      )?.getRecord(sessionId) ?? null
     const routedTurnContext = routeStructuredAgentSessionTurnContext({
       getRecord: readSessionRecord,
       inlineChat: () => context.getInlineChatTurnContext?.() ?? null,
