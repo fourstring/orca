@@ -70,8 +70,8 @@ function botSessionStandIn(
   const homes = new Set<string>(bots.map((bot) => folderWorkspaceKey(bot.folderWorkspaceId)))
   const groupHomes = groupHomesBySession(groups)
   const opened = new Map<string, Set<string>>()
-  return ({ sessionId, workspaceId, agent }) => {
-    if (!homes.has(workspaceId) || !isStructuredAgentId(agent)) {
+  return ({ sessionId, workspaceId, agent, purpose }) => {
+    if (purpose === 'inline-chat' || !homes.has(workspaceId) || !isStructuredAgentId(agent)) {
       return null
     }
     let tabbed = opened.get(workspaceId)

@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useAppStore } from '@/store'
 import { getStructuredAgentSessionTurnCompletionFeed } from '@/runtime/native-chat/status/structured-agent-session-turn-completion-feed'
+import { getStructuredAgentSessionStatusFeed } from '@/runtime/native-chat/status/structured-agent-session-status-feed'
 import {
   isRemoteRuntimePtyId,
   parseRemoteRuntimePtyId
@@ -62,12 +63,17 @@ export function useGitStatusTurnCompletion(
         return
       }
       const feed = target ? getStructuredAgentSessionTurnCompletionFeed(target) : null
+      const statusFeed = target ? getStructuredAgentSessionStatusFeed(target) : null
       const stopFeed = feed?.subscribe((edge) => {
         if (edge.type !== 'completion' || !isWindowVisible()) {
           return
         }
         const { scope, sessionId } = edge.completion
-        if (scope.executionHostId !== expectedHost) {
+        // TurnCompletion omits `purpose`; reverse-look up the status snapshot to skip inline-chat.
+        if (
+          scope.executionHostId !== expectedHost ||
+          statusFeed?.getSnapshot().get(sessionId)?.purpose === 'inline-chat'
+        ) {
           return
         }
         const tabs = useAppStore.getState().unifiedTabsByWorktree[worktreeId] ?? []

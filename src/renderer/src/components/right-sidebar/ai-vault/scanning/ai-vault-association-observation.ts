@@ -41,12 +41,22 @@ export function useAiVaultAssociationObservation(scope: ExecutionHostScope | nul
       subscribe: (listener: () => void) => {
         const stops = feeds.map(({ host, feed }) => {
           let revision = feed.getAssociationRevision()
-          const stop = feed.subscribe(() => {
+          const stop = feed.subscribe((change) => {
             const next = feed.getAssociationRevision()
             if (revision === next) {
               return
             }
             revision = next
+            // Status feed only (TurnCompletion never reaches here); skip inline-chat-only ticks.
+            if (
+              change !== null &&
+              change.size > 0 &&
+              Array.from(change).every(
+                (sessionId) => feed.getSnapshot().get(sessionId)?.purpose === 'inline-chat'
+              )
+            ) {
+              return
+            }
             invalidateAiVaultSessionResults(host)
             listener()
           })

@@ -27,6 +27,8 @@ import {
 } from '../../../../../../shared/agent-session/view/structured-agent-session-status-started-at'
 import { agentMainAgentVerdict } from '../../../../../../shared/agent-status/lifecycle/agent-main-agent-verdict'
 import type { AgentStatusBatchTransaction } from '@/store/slices/agent-status/contracts/agent-status-contract'
+import type { StructuredChatCompanionWrite } from '@/store/slices/agent-status/structured-sessions/structured-chat-companion-writes'
+import type { ProjectionInput } from './structured-agent-session-status-membership'
 import type { StructuredTab } from './structured-agent-session-tabs'
 import { chatPaneKey } from '../../../../../../shared/agent-session/view/structured-agent-session-projection'
 import type { AgentStatusEntry } from '../../../../../../shared/agent-status/contracts/agent-status-types'
@@ -215,4 +217,35 @@ export function projectStatus(
       ...(summary.hostExecutionOwned ? { structuredHostOwned: true as const } : {})
     }
   })
+}
+
+export function appendStructuredChatCompanionWrites(
+  input: ProjectionInput,
+  writes: StructuredChatCompanionWrite[]
+): void {
+  const { member, tab, sleptAt, directory } = input
+  const latestSummary = member.group?.feed.getSnapshot().get(tab.entityId)
+  if (latestSummary?.purpose === 'inline-chat') {
+    writes.push(
+      { kind: 'slept-at', paneKey: member.paneKey, sleptAt: undefined },
+      { kind: 'clear-launch-directory', tabId: tab.id, sessionId: tab.entityId }
+    )
+    return
+  }
+  if ((member.group ? member.group.feed.getSessionSleepState(tab.entityId) : null) === sleptAt) {
+    writes.push({ kind: 'slept-at', paneKey: member.paneKey, sleptAt })
+  }
+  if (latestSummary?.launchDirectory !== directory) {
+    return
+  }
+  writes.push(
+    directory
+      ? {
+          kind: 'launch-directory',
+          tabId: tab.id,
+          sessionId: tab.entityId,
+          launchDirectory: directory
+        }
+      : { kind: 'clear-launch-directory', tabId: tab.id, sessionId: tab.entityId }
+  )
 }
