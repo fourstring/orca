@@ -27,11 +27,11 @@ export type InlineChatOrphanSweepHost = {
       record: Pick<AgentSessionRecord, 'sessionId' | 'location' | 'conversationCommand'>
     ) => boolean
   }
-  hasSession?: (sessionId: string) => boolean
   agentRunning?: (sessionId: string) => boolean
   reads?: {
     agentRunning?: (sessionId: string) => boolean
     agentStarting?: (sessionId: string) => boolean
+    startWindingDown?: (sessionId: string) => boolean
   }
   getSessionSubscriberCount?: (sessionId: string) => number
 }
@@ -50,6 +50,7 @@ export type SweepOrphanedInlineChatSessionsDeps = {
   inlineChatDb: InlineChatMaintenanceDb
   deleteSession: (sessionId: string) => Promise<OrcaChatDeleteResult>
   getHost?: () => InlineChatOrphanSweepHost | null
+  isDisposed?: () => boolean
   isSessionActive?: (sessionId: string, record: AgentSessionRecord) => boolean
   minAgeMs?: number
   now?: () => number
@@ -67,7 +68,11 @@ function isInlineChatSessionActive(
   record: AgentSessionRecord,
   isSessionActive?: (sessionId: string, record: AgentSessionRecord) => boolean
 ): boolean {
-  if (record.lease.claimStatus !== 'released' || record.lease.unreconciled) {
+  if (
+    record.lease.claimStatus !== 'released' ||
+    record.lease.unreconciled ||
+    record.lease.handoffStage !== null
+  ) {
     return true
   }
   if (host.deps.hasOpenDispatch?.(record) === true) {
@@ -76,7 +81,8 @@ function isInlineChatSessionActive(
   if (
     host.agentRunning?.(record.sessionId) === true ||
     host.reads?.agentRunning?.(record.sessionId) === true ||
-    host.reads?.agentStarting?.(record.sessionId) === true
+    host.reads?.agentStarting?.(record.sessionId) === true ||
+    host.reads?.startWindingDown?.(record.sessionId) === true
   ) {
     return true
   }
@@ -121,6 +127,9 @@ function runSequentially<T>(items: readonly T[], task: (item: T) => Promise<void
 export async function sweepOrphanedInlineChatSessions(
   deps: SweepOrphanedInlineChatSessionsDeps
 ): Promise<SweepOrphanedInlineChatSessionsResult> {
+  if (deps.isDisposed?.()) {
+    return { sweptSessionIds: [], skippedReason: 'disposed', inspectedCount: 0 }
+  }
   const { inlineChatDb } = deps
   if (!inlineChatDb.isOpen()) {
     return { sweptSessionIds: [], skippedReason: 'inline-db-closed', inspectedCount: 0 }
@@ -135,7 +144,8 @@ export async function sweepOrphanedInlineChatSessions(
   if (dbCreatedAt === null || !Number.isFinite(dbCreatedAt) || dbCreatedAt <= 0) {
     return { sweptSessionIds: [], skippedReason: 'missing-db-created-at', inspectedCount: 0 }
   }
-  const host = (deps.getHost ?? getStructuredAgentSessionHost)()
+  const getHost = deps.getHost ?? getStructuredAgentSessionHost
+  const host = getHost()
   if (!host) {
     return { sweptSessionIds: [], skippedReason: 'host-uninstalled', inspectedCount: 0 }
   }
@@ -175,9 +185,22 @@ export async function sweepOrphanedInlineChatSessions(
   )
 
   const sweptSessionIds: string[] = []
+  let aborted = false
   await runSequentially(candidates, async (candidate) => {
-    // Re-verify live state and DB membership right before deleting to eliminate TOCTOU races.
-    if (!inlineChatDb.isOpen() || inlineChatDb.readOnly || host.deps.store.readOnly) {
+    // Re-verify disposal, host identity, DB state, and live record right before deleting to eliminate TOCTOU races.
+    if (aborted || deps.isDisposed?.()) {
+      aborted = true
+      return
+    }
+    const activeHost = getHost()
+    if (
+      !activeHost ||
+      activeHost !== host ||
+      activeHost.deps.store.readOnly ||
+      !inlineChatDb.isOpen() ||
+      inlineChatDb.readOnly
+    ) {
+      aborted = true
       return
     }
     try {
@@ -191,12 +214,12 @@ export async function sweepOrphanedInlineChatSessions(
       )
       return
     }
-    const freshRecord = host.deps.store.getRecord(candidate.sessionId)
+    const freshRecord = activeHost.deps.store.getRecord(candidate.sessionId)
     if (
       !freshRecord ||
       !isEligibleOrphanRecord({
         record: freshRecord,
-        host,
+        host: activeHost,
         dbCreatedAt,
         nowMs: now(),
         minAgeMs,

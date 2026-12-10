@@ -3,18 +3,21 @@ import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/ag
 import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 import { getStructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import {
+  createInlineChatApprovalWatchdog,
+  InlineChatApprovalWatchdog
+} from './inline-chat-approval-watchdog'
+import {
   buildInlineChatWatchdogCancelEnvelope,
   buildInlineChatWatchdogCancelOperationId,
-  createInlineChatApprovalWatchdog,
   DEFAULT_INLINE_CHAT_APPROVAL_TIMEOUT_MS,
   INLINE_CHAT_APPROVAL_WATCHDOG_CALLER,
-  InlineChatApprovalWatchdog,
+  isTerminalWatchdogCancelRefusal,
   type InlineChatApprovalWatchdogDeps,
   type InlineChatApprovalWatchdogHost,
   type InlineChatPendingApprovalPrompt,
   type InlineChatWatchdogClock,
   type InlineChatWatchdogTimerHandle
-} from './inline-chat-approval-watchdog'
+} from './inline-chat-approval-watchdog-envelope'
 import {
   FORGOTTEN_CHAT_META_PREFIX,
   readForgottenChatTombstones,
@@ -42,6 +45,7 @@ export {
   FORGOTTEN_CHAT_META_PREFIX,
   INLINE_CHAT_APPROVAL_WATCHDOG_CALLER,
   InlineChatApprovalWatchdog,
+  isTerminalWatchdogCancelRefusal,
   readForgottenChatTombstones,
   reconcileMissingInlineChatThreads,
   sweepOrphanedInlineChatSessions
@@ -115,6 +119,7 @@ export class InlineChatLifecycleMaintenance {
       inlineChatDb: this.deps.inlineChatDb,
       deleteSession: this.deps.deleteSession,
       getHost: this.deps.getHost,
+      isDisposed: () => this.disposed,
       isSessionActive: this.deps.isSessionActive,
       minAgeMs: this.deps.orphanMinAgeMs,
       now: this.deps.now ?? this.deps.clock?.now,

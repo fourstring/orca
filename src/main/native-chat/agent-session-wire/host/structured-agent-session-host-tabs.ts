@@ -29,12 +29,11 @@ export async function setStructuredAgentSessionTabVisibility(
   tabId?: string,
   options?: AgentSessionTabVisibilityOptions
 ): Promise<void> {
-  // Never publish a visible tab for an inline-chat session; keep it held in background instead.
-  const inlineChatForcedBackground =
-    visible && host.deps.store.getConversation?.(sessionId)?.purpose === 'inline-chat'
-  const effectiveVisible = inlineChatForcedBackground ? false : visible
-  const effectiveTabId = inlineChatForcedBackground ? undefined : tabId
-  const effectiveOptions = inlineChatForcedBackground ? { ...options, background: true } : options
+  // Inline-chat sessions stay tabless in background regardless of requested visibility.
+  const isInlineChat = host.deps.store.getConversation?.(sessionId)?.purpose === 'inline-chat'
+  const effectiveVisible = isInlineChat ? false : visible
+  const effectiveTabId = isInlineChat ? undefined : tabId
+  const effectiveOptions = isInlineChat ? { ...options, background: true } : options
   await (effectiveOptions
     ? host.deps.store.setSessionTabVisibility(
         sessionId,
@@ -117,6 +116,9 @@ export function createStructuredAgentSessionTabSurface(
       const visibleIds = sessionIds.filter(
         (sessionId) => host.deps.store.getConversation(sessionId)?.purpose !== 'inline-chat'
       )
+      if (visibleIds.length === 0) {
+        return
+      }
       const result = await host.deps.store.showSessionTabs(visibleIds)
       visibleIds.forEach(delivery.publishStatus)
       return result
@@ -137,15 +139,14 @@ export function createStructuredAgentSessionTabSurface(
         background?: boolean
       }
     ): Promise<void> => {
-      const inlineChatForcedBackground =
-        visible && host.deps.store.getConversation(sessionId)?.purpose === 'inline-chat'
-      const effectiveVisible = inlineChatForcedBackground ? false : visible
+      const isInlineChat = host.deps.store.getConversation(sessionId)?.purpose === 'inline-chat'
+      const effectiveVisible = isInlineChat ? false : visible
       let actualId: string | null = null
       await setStructuredAgentSessionTabVisibility(
         host,
         sessionId,
         effectiveVisible,
-        inlineChatForcedBackground ? undefined : tabId,
+        isInlineChat ? undefined : tabId,
         {
           check: options?.check,
           writerFence: options?.writerFence,
@@ -153,7 +154,7 @@ export function createStructuredAgentSessionTabSurface(
             actualId = id
             options?.capture?.(id)
           },
-          background: inlineChatForcedBackground ? true : options?.background
+          background: isInlineChat ? true : options?.background
         }
       )
       if (!effectiveVisible) {

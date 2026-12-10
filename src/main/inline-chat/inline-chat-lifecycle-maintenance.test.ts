@@ -1,5 +1,3 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
@@ -7,31 +5,15 @@ import type {
   AgentSessionMutationEnvelope,
   AgentSessionMutationResult
 } from '../../shared/agent-session/agent-session-wire'
-import { agentJournalItemKey } from '../../shared/agent-session/journal/agent-session-journal-item-key'
 import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
-import { parseAgentSessionOperationTimestamp } from '../../shared/agent-session/lifecycle/operations/agent-session-host-authority'
-import { CLAUDE_STRUCTURED_AGENT } from '../claude/structured/claude-structured-agent-definition'
-import { JOURNAL_DOMAIN_SCHEMA_VERSION } from '../native-chat/agent-session-journal/database/journal-domain-migrations'
 import { journalDomainDatabasePath } from '../native-chat/agent-session-journal/database/journal-host-database'
-import { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
-import { createStructuredAgentSessionLogger } from '../native-chat/agent-session-wire/host/structured-agent-session-logger'
 import { setStructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import {
   HOST_TEST_NOW,
   HOST_TEST_SESSION
 } from '../native-chat/agent-session-wire/host/testing/structured-agent-session-host-test-data.test-fixture'
-import {
-  APPROVAL,
-  leaveUnfinishedWork
-} from '../native-chat/agent-session-wire/host/testing/structured-agent-session-leftover-settlement.test-fixture'
-import {
-  createQueuedMessageTestRig,
-  type QueuedMessageTestRig
-} from '../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig.test-fixture'
+import { createQueuedMessageTestRig } from '../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig.test-fixture'
 import { eventually } from '../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig-provider.test-fixture'
-import type { StructuredAgentSessionAdapter } from '../native-chat/agent-session-wire/providers/structured-agent-session-adapter'
-import { StructuredAgentRegistry } from '../native-chat/agent-session-wire/providers/structured-agent-registry'
-import { agentSessionRecordFixture } from '../native-chat/testing/agent-session-record-test-fixture'
 import { deleteOrcaChat } from '../native-chat/chat-deletion/orca-chat-delete'
 import {
   captureStructuredSessionSurface,
@@ -41,41 +23,35 @@ import {
   seedTestAgentSessionRecordStore,
   withTestAgentSessionDatabase
 } from '../runtime/agent-session/records/agent-session-record-store-persistence.test-fixture'
-import { AgentSessionRecordStore } from '../runtime/agent-session/records/agent-session-record-store'
 import {
   closeTestAgentSessionDatabase,
-  openTestAgentSessionDatabase,
   openTestAgentSessionRecordStore
 } from '../runtime/agent-session/records/agent-session-record-store-test-harness'
-import type { OrcaRuntimeService } from '../runtime/orca-runtime'
-import { migrateSqliteSchema, type SqliteMigration } from '../sqlite/sqlite-schema-write-floor'
 import SyncDatabase from '../sqlite/sync-database'
 import {
-  INLINE_CHAT_MIGRATIONS,
-  InlineChatDatabase,
-  type CreateInlineChatAnchorInput
-} from './inline-chat-database'
-import {
   buildInlineChatWatchdogCancelEnvelope,
-  createInlineChatApprovalWatchdog,
   createInlineChatLifecycleMaintenance,
   DEFAULT_INLINE_CHAT_APPROVAL_TIMEOUT_MS,
   FORGOTTEN_CHAT_META_PREFIX,
   INLINE_CHAT_APPROVAL_WATCHDOG_CALLER,
   reconcileMissingInlineChatThreads,
   sweepOrphanedInlineChatSessions,
-  type InlineChatApprovalWatchdogHost,
-  type InlineChatPendingApprovalPrompt,
-  type InlineChatWatchdogClock,
-  type InlineChatWatchdogTimerHandle
+  type InlineChatApprovalWatchdogHost
 } from './inline-chat-lifecycle-maintenance'
+import {
+  createRealHostAndRuntime,
+  DB_CREATED_AT,
+  makeInlineRecord,
+  makeTempDir,
+  openReadOnlyInlineChatDb,
+  openRealReadOnlyAgentSessionRecordStore,
+  openTrackedInlineDb,
+  QUIET_LOGGER,
+  seedRootThread,
+  type CleanupRegistry
+} from './inline-chat-lifecycle-maintenance.test-fixture'
 
-const DB_CREATED_AT = 1_800_000_000_000
-const COMMIT_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-const LINES_SHA = '1111111111111111111111111111111111111111111111111111111111111111'
-const QUIET_LOGGER = { warn: () => {} }
-
-const cleanupCallbacks: (() => Promise<void> | void)[] = []
+const cleanupCallbacks: CleanupRegistry = []
 
 afterEach(async () => {
   vi.useRealTimers()
@@ -86,204 +62,11 @@ afterEach(async () => {
     .reduce<Promise<void>>((chain, fn) => chain.then(() => fn()), Promise.resolve())
 })
 
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  cleanupCallbacks.push(() => {
-    rmSync(dir, { recursive: true, force: true })
-  })
-  return dir
-}
-
-function makeAnchorInput(
-  line: number,
-  overrides: Partial<CreateInlineChatAnchorInput> = {}
-): CreateInlineChatAnchorInput {
-  return {
-    repoCommonDirKey: '/repos/demo/.git',
-    remoteKeys: ['git-remote:github.com/org/demo'],
-    anchorKind: 'commit',
-    originCommitSha: COMMIT_A,
-    originCommitSubject: 'feat: baseline',
-    originCommitTimestamp: 1_700_000_000,
-    anchorFilePath: 'src/app.ts',
-    startLine: line,
-    startCol: 1,
-    endLine: line,
-    endCol: 16,
-    selectedRawText: `const line${line} = ${line}`,
-    selectedLinesSha256: LINES_SHA,
-    contextBefore: '',
-    contextAfter: '',
-    ...overrides
-  }
-}
-
-function seedRootThread(db: InlineChatDatabase, line: number, sessionId: string) {
-  return db.createAnchorAndThread(makeAnchorInput(line), {
-    sessionId,
-    forkKind: 'root',
-    originWorkspaceId: 'ws-1',
-    originWorktreeIdentityKey: 'wt2:local:ws-1'
-  })
-}
-
-function openTrackedInlineDb(dbPath: string, nowMs = DB_CREATED_AT): InlineChatDatabase {
-  const db = InlineChatDatabase.open(dbPath, { now: () => nowMs })
-  cleanupCallbacks.push(() => db.close())
-  return db
-}
-
-function makeInlineRecord(
-  sessionId: string,
-  overrides: Partial<AgentSessionRecord> = {}
-): AgentSessionRecord {
-  const base = agentSessionRecordFixture({
-    sessionId,
-    provider: 'claude',
-    accountHome: { variable: 'CLAUDE_CONFIG_DIR', path: '/tmp/claude-home' },
-    location: {
-      executionHostId: 'local',
-      wslDistro: null,
-      workspaceId: 'ws-1',
-      workspaceKind: 'git-worktree'
-    },
-    createdAt: DB_CREATED_AT + 10_000,
-    updatedAt: DB_CREATED_AT + 10_000
-  })
-  return {
-    ...base,
-    purpose: 'inline-chat',
-    ...overrides
-  }
-}
-
-function openReadOnlyInlineChatDb(dbPath: string, nowMs: number): InlineChatDatabase {
-  const initial = InlineChatDatabase.open(dbPath, { now: () => nowMs })
-  initial.close()
-  const raw = new SyncDatabase(dbPath)
-  const futureMigration: SqliteMigration = {
-    raisesWriteFloor: true,
-    sql: 'ALTER TABLE inline_chat_threads ADD COLUMN future_col TEXT NOT NULL DEFAULT ""'
-  }
-  migrateSqliteSchema(raw, [...INLINE_CHAT_MIGRATIONS, futureMigration])
-  raw.close()
-  const readOnlyDb = InlineChatDatabase.open(dbPath, { now: () => nowMs })
-  cleanupCallbacks.push(() => readOnlyDb.close())
-  return readOnlyDb
-}
-
-function createFakeClock(startMs: number): {
-  clock: InlineChatWatchdogClock
-  advanceBy: (deltaMs: number) => void
-  pendingTimerCount: () => number
-} {
-  let currentMs = startMs
-  let nextId = 1
-  const timers = new Map<number, { dueMs: number; callback: () => void }>()
-  return {
-    clock: {
-      now: () => currentMs,
-      setTimeout: (callback, delayMs) => {
-        const id = nextId++
-        timers.set(id, { dueMs: currentMs + Math.max(0, delayMs), callback })
-        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: fake clock maps opaque timer handles strictly through its paired clearTimeout.
-        return id as unknown as InlineChatWatchdogTimerHandle
-      },
-      clearTimeout: (handle) => {
-        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: reverses the numeric handle minted by this fake clock's setTimeout.
-        timers.delete(handle as unknown as number)
-      }
-    },
-    advanceBy: (deltaMs) => {
-      currentMs += deltaMs
-      let fired = true
-      while (fired) {
-        fired = false
-        let nextDueId: number | null = null
-        let nextDueTime = Number.POSITIVE_INFINITY
-        for (const [id, entry] of timers) {
-          if (entry.dueMs <= currentMs && entry.dueMs < nextDueTime) {
-            nextDueId = id
-            nextDueTime = entry.dueMs
-          }
-        }
-        if (nextDueId !== null) {
-          const entry = timers.get(nextDueId)
-          timers.delete(nextDueId)
-          if (entry) {
-            fired = true
-            entry.callback()
-          }
-        }
-      }
-    },
-    pendingTimerCount: () => timers.size
-  }
-}
-
-async function openRealReadOnlyAgentSessionRecordStore(
-  stateDirectory: string
-): Promise<AgentSessionRecordStore> {
-  await withTestAgentSessionDatabase(stateDirectory, (db) =>
-    db.pragma(`user_version = ${JOURNAL_DOMAIN_SCHEMA_VERSION + 1}`)
-  )
-  const journalDatabase = await openTestAgentSessionDatabase(stateDirectory)
-  cleanupCallbacks.push(() => closeTestAgentSessionDatabase(stateDirectory))
-  return AgentSessionRecordStore.open({
-    journalDatabase,
-    records: await journalDatabase.loadRecords(),
-    hostId: 'local',
-    legacySessionTabIds: [],
-    deletedChats: []
-  })
-}
-
-async function createRealHostAndRuntime(root: string, nowMs: number) {
-  const store = await openTestAgentSessionRecordStore(root)
-  const journalDatabase = await openTestAgentSessionDatabase(root)
-  cleanupCallbacks.push(() => closeTestAgentSessionDatabase(root))
-  const unused = (): never => {
-    throw new Error('unused adapter method in lifecycle maintenance test')
-  }
-  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: tests exercise real store/deleteOrcaChat/subscribe without spawning external agent CLIs.
-  const adapter = {
-    supportsCreate: () => true,
-    compact: unused,
-    changeThreadGoal: unused,
-    rewind: unused,
-    recoverRewind: unused,
-    copyConversation: unused
-  } as unknown as StructuredAgentSessionAdapter
-  const host = new StructuredAgentSessionHost({
-    agents: new StructuredAgentRegistry([{ definition: CLAUDE_STRUCTURED_AGENT, adapter }]),
-    logger: createStructuredAgentSessionLogger(),
-    store,
-    adapter,
-    journalDatabase,
-    claimKeyId: 'lifecycle-test-key',
-    mintSpawnToken: () => 'spawn-unused',
-    now: () => nowMs
-  })
-  setStructuredAgentSessionHost(host)
-  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: deleteOrcaChat only reads these runtime members.
-  const runtime = {
-    ensureStructuredAgentSessionHost: () => Promise.resolve(),
-    captureStructuredAgentSessionPresentation: () => null,
-    bots: { list: () => [] }
-  } as unknown as OrcaRuntimeService
-
-  cleanupCallbacks.push(async () => {
-    setStructuredAgentSessionHost(null)
-    await host.flushAllStreamedEvents()
-  })
-  return { host, store, runtime }
-}
-
 describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
-  it('protects pre-watermark, fresh, live-lease, subscribed, regular, and linked records while sweeping genuine orphans', async () => {
-    const root = makeTempDir('orca-ic-sweep-')
+  it('protects pre-watermark, fresh, live/handoff/winding-down, subscribed, regular, and linked records while sweeping genuine orphans', async () => {
+    const root = makeTempDir(cleanupCallbacks, 'orca-ic-sweep-')
     const nowMs = DB_CREATED_AT + 120_000
-    const inlineChatDb = openTrackedInlineDb(join(root, 'inline-chats.db'))
+    const inlineChatDb = openTrackedInlineDb(cleanupCallbacks, join(root, 'inline-chats.db'))
     expect(seedRootThread(inlineChatDb, 10, 'inline-linked-01').thread.sessionId).toBe(
       'inline-linked-01'
     )
@@ -310,6 +93,12 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
         }
       }
     }
+    const handoffBase = makeInlineRecord('inline-handoff-01')
+    const handoffLease: AgentSessionRecord = {
+      ...handoffBase,
+      lease: { ...handoffBase.lease, handoffStage: 'recovering' }
+    }
+    const windingDownOrphan = makeInlineRecord('inline-winding-01')
     const regularBase = makeInlineRecord('regular-chat-01', { purpose: undefined })
     const linkedRecord = makeInlineRecord('inline-linked-01')
     const subscribedOrphan = makeInlineRecord('inline-subbed-01')
@@ -318,6 +107,8 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
       preWatermark,
       exactBoundaryFresh,
       liveLease,
+      handoffLease,
+      windingDownOrphan,
       linkedRecord,
       subscribedOrphan,
       genuineOrphan
@@ -328,7 +119,7 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
       backgroundSessionIds: inlineRecords.map((record) => record.sessionId)
     })
 
-    const { host, store, runtime } = await createRealHostAndRuntime(root, nowMs)
+    const { host, store, runtime } = await createRealHostAndRuntime(cleanupCallbacks, root, nowMs)
     await host.subscribe({
       id: 'active-viewer',
       sessionId: subscribedOrphan.sessionId,
@@ -336,20 +127,34 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
     })
     expect(host.getSessionSubscriberCount(subscribedOrphan.sessionId)).toBe(1)
 
+    const hostWithWindingDown = {
+      deps: host.deps,
+      agentRunning: host.agentRunning,
+      reads: {
+        agentRunning: host.reads.agentRunning,
+        agentStarting: host.reads.agentStarting,
+        startWindingDown: (id: string) =>
+          id === windingDownOrphan.sessionId || host.reads.startWindingDown(id)
+      },
+      getSessionSubscriberCount: host.getSessionSubscriberCount
+    }
+
     const result = await sweepOrphanedInlineChatSessions({
       inlineChatDb,
       deleteSession: (sessionId) => deleteOrcaChat(runtime, sessionId),
-      getHost: () => host,
+      getHost: () => hostWithWindingDown,
       now: () => nowMs,
       logger: QUIET_LOGGER
     })
 
-    expect(result).toEqual({ sweptSessionIds: ['inline-orphan-01'], inspectedCount: 6 })
+    expect(result).toEqual({ sweptSessionIds: ['inline-orphan-01'], inspectedCount: 8 })
     expect(store.getRecord('inline-orphan-01')).toBeNull()
     for (const id of [
       'inline-pre-wm-01',
       'inline-fresh-01',
       'inline-live-01',
+      'inline-handoff-01',
+      'inline-winding-01',
       'regular-chat-01',
       'inline-linked-01',
       'inline-subbed-01'
@@ -359,15 +164,106 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
     expect(inlineChatDb.getThreadBySessionId('inline-linked-01')).not.toBeNull()
   })
 
+  it('aborts mid-sweep on concurrent thread insertion, disposal, or host teardown', async () => {
+    const root = makeTempDir(cleanupCallbacks, 'orca-ic-sweep-toctou-')
+    const nowMs = DB_CREATED_AT + 120_000
+    const inlineChatDb = openTrackedInlineDb(cleanupCallbacks, join(root, 'inline-chats.db'))
+    const orphans = ['inline-toctou-01', 'inline-toctou-02', 'inline-toctou-03'].map((id) =>
+      makeInlineRecord(id)
+    )
+    await seedTestAgentSessionRecordStore(root, {
+      records: orphans,
+      backgroundSessionIds: orphans.map((record) => record.sessionId)
+    })
+    const { host, store, runtime } = await createRealHostAndRuntime(cleanupCallbacks, root, nowMs)
+    const toctouResult = await sweepOrphanedInlineChatSessions({
+      inlineChatDb,
+      getHost: () => host,
+      now: () => nowMs,
+      logger: QUIET_LOGGER,
+      deleteSession: async (sessionId) => {
+        const res = await deleteOrcaChat(runtime, sessionId)
+        if (sessionId === 'inline-toctou-01') {
+          seedRootThread(inlineChatDb, 50, 'inline-toctou-02')
+        }
+        return res
+      }
+    })
+    expect(toctouResult).toEqual({
+      sweptSessionIds: ['inline-toctou-01', 'inline-toctou-03'],
+      inspectedCount: 3
+    })
+    expect(store.getRecord('inline-toctou-01')).toBeNull()
+    expect(store.getRecord('inline-toctou-02')).not.toBeNull()
+    expect(store.getRecord('inline-toctou-03')).toBeNull()
+
+    // Mid-sweep disposal aborts remaining candidates.
+    const dispRoot = makeTempDir(cleanupCallbacks, 'orca-ic-sweep-dispose-')
+    const dispDb = openTrackedInlineDb(cleanupCallbacks, join(dispRoot, 'inline-chats.db'))
+    const dispPair = [makeInlineRecord('inline-disp-01'), makeInlineRecord('inline-disp-02')]
+    await seedTestAgentSessionRecordStore(dispRoot, {
+      records: dispPair,
+      backgroundSessionIds: dispPair.map((record) => record.sessionId)
+    })
+    const disp = await createRealHostAndRuntime(cleanupCallbacks, dispRoot, nowMs)
+    const maintenance = createInlineChatLifecycleMaintenance({
+      inlineChatDb: dispDb,
+      getHost: () => disp.host,
+      now: () => nowMs,
+      logger: QUIET_LOGGER,
+      deleteSession: async (sessionId) => {
+        const res = await deleteOrcaChat(disp.runtime, sessionId)
+        if (sessionId === 'inline-disp-01') {
+          maintenance.dispose()
+        }
+        return res
+      }
+    })
+    cleanupCallbacks.push(() => maintenance.dispose())
+    expect(await maintenance.sweepOrphans()).toEqual({
+      sweptSessionIds: ['inline-disp-01'],
+      inspectedCount: 2
+    })
+    expect(disp.store.getRecord('inline-disp-01')).toBeNull()
+    expect(disp.store.getRecord('inline-disp-02')).not.toBeNull()
+
+    // Mid-sweep host teardown aborts remaining candidates.
+    const teardownRoot = makeTempDir(cleanupCallbacks, 'orca-ic-sweep-teardown-')
+    const teardownDb = openTrackedInlineDb(cleanupCallbacks, join(teardownRoot, 'inline-chats.db'))
+    const pair = [makeInlineRecord('inline-td-01'), makeInlineRecord('inline-td-02')]
+    await seedTestAgentSessionRecordStore(teardownRoot, {
+      records: pair,
+      backgroundSessionIds: pair.map((record) => record.sessionId)
+    })
+    const td = await createRealHostAndRuntime(cleanupCallbacks, teardownRoot, nowMs)
+    let activeTdHost: typeof td.host | null = td.host
+    const tdResult = await sweepOrphanedInlineChatSessions({
+      inlineChatDb: teardownDb,
+      getHost: () => activeTdHost,
+      now: () => nowMs,
+      logger: QUIET_LOGGER,
+      deleteSession: async (sessionId) => {
+        const res = await deleteOrcaChat(td.runtime, sessionId)
+        if (sessionId === 'inline-td-01') {
+          activeTdHost = null
+        }
+        return res
+      }
+    })
+    expect(tdResult).toEqual({ sweptSessionIds: ['inline-td-01'], inspectedCount: 2 })
+    expect(td.store.getRecord('inline-td-01')).toBeNull()
+    expect(td.store.getRecord('inline-td-02')).not.toBeNull()
+  })
+
   it('fails closed when inline-chats.db is readOnly, closed, missing db_created_at, corrupt, or store is readOnly/uninstalled', async () => {
-    const root = makeTempDir('orca-ic-sweep-guards-')
+    const root = makeTempDir(cleanupCallbacks, 'orca-ic-sweep-guards-')
     const nowMs = DB_CREATED_AT + 120_000
     const orphan = makeInlineRecord('inline-orphan-guard-01')
     await seedTestAgentSessionRecordStore(root, {
       records: [orphan],
       backgroundSessionIds: [orphan.sessionId]
     })
-    const { host, store, runtime } = await createRealHostAndRuntime(root, nowMs)
+    const { host, store, runtime } = await createRealHostAndRuntime(cleanupCallbacks, root, nowMs)
     const deleteSession = (sessionId: string) => deleteOrcaChat(runtime, sessionId)
     const runSweep = (
       inlineChatDb: Parameters<typeof sweepOrphanedInlineChatSessions>[0]['inlineChatDb'],
@@ -381,14 +277,18 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
         logger: QUIET_LOGGER
       })
 
-    const readOnlyDb = openReadOnlyInlineChatDb(join(root, 'readonly.db'), DB_CREATED_AT)
+    const readOnlyDb = openReadOnlyInlineChatDb(
+      cleanupCallbacks,
+      join(root, 'readonly.db'),
+      DB_CREATED_AT
+    )
     expect(await runSweep(readOnlyDb)).toEqual({
       sweptSessionIds: [],
       skippedReason: 'inline-db-read-only',
       inspectedCount: 0
     })
 
-    const writableDb = openTrackedInlineDb(join(root, 'writable.db'))
+    const writableDb = openTrackedInlineDb(cleanupCallbacks, join(root, 'writable.db'))
     const noWatermarkDb = {
       isOpen: () => writableDb.isOpen(),
       readOnly: writableDb.readOnly,
@@ -410,7 +310,7 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
     })
 
     const damagedPath = join(root, 'damaged.db')
-    const damagedDb = openTrackedInlineDb(damagedPath)
+    const damagedDb = openTrackedInlineDb(cleanupCallbacks, damagedPath)
     const sabotage = new SyncDatabase(damagedPath)
     sabotage.exec('DROP TABLE inline_chat_threads')
     sabotage.close()
@@ -428,10 +328,10 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
     })
     expect(store.getRecord(orphan.sessionId)).not.toBeNull()
 
-    const newerRoot = makeTempDir('orca-ic-sweep-ro-store-')
-    const newerInlineDb = openTrackedInlineDb(join(newerRoot, 'inline.db'))
+    const newerRoot = makeTempDir(cleanupCallbacks, 'orca-ic-sweep-ro-store-')
+    const newerInlineDb = openTrackedInlineDb(cleanupCallbacks, join(newerRoot, 'inline.db'))
     await seedTestAgentSessionRecordStore(newerRoot, { records: [orphan] })
-    const roStore = await openRealReadOnlyAgentSessionRecordStore(newerRoot)
+    const roStore = await openRealReadOnlyAgentSessionRecordStore(cleanupCallbacks, newerRoot)
     expect(roStore.readOnly).toBe(true)
     expect(await runSweep(newerInlineDb, () => ({ deps: { store: roStore } }))).toEqual({
       sweptSessionIds: [],
@@ -442,19 +342,23 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
 })
 
 describe('reconcileMissingInlineChatThreads (confirmed-missing read-time reconciliation)', () => {
-  it('prunes via explicit journal.forgotten-chat tombstone even when host is uninstalled and keeps non-tombstoned threads intact', async () => {
-    const root = makeTempDir('orca-ic-reconcile-tombstone-')
-    const inlineChatDb = openTrackedInlineDb(join(root, 'inline-chats.db'))
-    const tombstoned = seedRootThread(inlineChatDb, 12, 'inline-tombstoned-01')
-    const surviving = seedRootThread(inlineChatDb, 24, 'inline-uninstalled-keep-01')
+  it('prunes via explicit journal.forgotten-chat tombstones across >200 chunks and fails closed without meta table', async () => {
+    const root = makeTempDir(cleanupCallbacks, 'orca-ic-reconcile-tombstone-')
+    const inlineChatDb = openTrackedInlineDb(cleanupCallbacks, join(root, 'inline-chats.db'))
+    const first = seedRootThread(inlineChatDb, 1, 'inline-chunk-000')
+    const middle = seedRootThread(inlineChatDb, 2, 'inline-chunk-100')
+    const tail = seedRootThread(inlineChatDb, 3, 'inline-chunk-204')
 
     await withTestAgentSessionDatabase(root, (db) => {
-      db.prepare('INSERT INTO agent_session_store_meta (key, value) VALUES (?, ?)').run(
-        `${FORGOTTEN_CHAT_META_PREFIX}inline-tombstoned-01`,
-        '1'
-      )
+      const insert = db.prepare('INSERT INTO agent_session_store_meta (key, value) VALUES (?, ?)')
+      insert.run(`${FORGOTTEN_CHAT_META_PREFIX}inline-chunk-000`, '1')
+      insert.run(`${FORGOTTEN_CHAT_META_PREFIX}inline-chunk-204`, '1')
     })
 
+    const sessionIds = Array.from(
+      { length: 205 },
+      (_, index) => `inline-chunk-${String(index).padStart(3, '0')}`
+    )
     const result = reconcileMissingInlineChatThreads(
       {
         inlineChatDb,
@@ -462,22 +366,41 @@ describe('reconcileMissingInlineChatThreads (confirmed-missing read-time reconci
         domainDbPath: journalDomainDatabasePath(root),
         logger: QUIET_LOGGER
       },
-      ['inline-tombstoned-01', 'inline-uninstalled-keep-01']
+      sessionIds
     )
 
     expect(result).toEqual({
-      prunedSessionIds: ['inline-tombstoned-01'],
-      deletedAnchorIds: [tombstoned.anchor.id]
+      prunedSessionIds: ['inline-chunk-000', 'inline-chunk-204'],
+      deletedAnchorIds: [first.anchor.id, tail.anchor.id]
     })
-    expect(inlineChatDb.getThreadBySessionId('inline-tombstoned-01')).toBeNull()
-    expect(inlineChatDb.getAnchorById(tombstoned.anchor.id)).toBeNull()
-    expect(inlineChatDb.getThreadBySessionId('inline-uninstalled-keep-01')).not.toBeNull()
-    expect(inlineChatDb.getAnchorById(surviving.anchor.id)).not.toBeNull()
+    expect(inlineChatDb.getThreadBySessionId('inline-chunk-000')).toBeNull()
+    expect(inlineChatDb.getAnchorById(first.anchor.id)).toBeNull()
+    expect(inlineChatDb.getThreadBySessionId('inline-chunk-204')).toBeNull()
+    expect(inlineChatDb.getAnchorById(tail.anchor.id)).toBeNull()
+    expect(inlineChatDb.getThreadBySessionId('inline-chunk-100')).not.toBeNull()
+    expect(inlineChatDb.getAnchorById(middle.anchor.id)).not.toBeNull()
+
+    const noMetaDbPath = join(root, 'no-meta-domain.db')
+    const noMetaRaw = new SyncDatabase(noMetaDbPath)
+    noMetaRaw.exec('CREATE TABLE unrelated_table (id TEXT PRIMARY KEY)')
+    noMetaRaw.close()
+    expect(
+      reconcileMissingInlineChatThreads(
+        {
+          inlineChatDb,
+          getHost: () => null,
+          domainDbPath: noMetaDbPath,
+          logger: QUIET_LOGGER
+        },
+        ['inline-chunk-100']
+      )
+    ).toEqual({ prunedSessionIds: [], deletedAnchorIds: [] })
+    expect(inlineChatDb.getThreadBySessionId('inline-chunk-100')).not.toBeNull()
   })
 
   it('never deletes on readOnly store or unreadable rows, and prunes confirmed missing threads on writable store', async () => {
-    const root = makeTempDir('orca-ic-reconcile-store-')
-    const inlineChatDb = openTrackedInlineDb(join(root, 'inline-chats.db'))
+    const root = makeTempDir(cleanupCallbacks, 'orca-ic-reconcile-store-')
+    const inlineChatDb = openTrackedInlineDb(cleanupCallbacks, join(root, 'inline-chats.db'))
     const liveEntry = seedRootThread(inlineChatDb, 1, 'inline-live-keep-01')
     const unreadableEntry = seedRootThread(inlineChatDb, 2, 'inline-corrupt-keep-01')
     const missingEntry = seedRootThread(inlineChatDb, 3, 'inline-missing-prune-01')
@@ -499,11 +422,11 @@ describe('reconcileMissingInlineChatThreads (confirmed-missing read-time reconci
     expect(writableStore.selectWritableRecord('inline-corrupt-keep-01').kind).toBe('unreadable')
     expect(writableStore.selectWritableRecord('inline-missing-prune-01').kind).toBe('missing')
 
-    const readOnlyRoot = makeTempDir('orca-ic-reconcile-ro-')
+    const readOnlyRoot = makeTempDir(cleanupCallbacks, 'orca-ic-reconcile-ro-')
     await seedTestAgentSessionRecordStore(readOnlyRoot, {
       records: [makeInlineRecord('inline-live-keep-01')]
     })
-    const roStore = await openRealReadOnlyAgentSessionRecordStore(readOnlyRoot)
+    const roStore = await openRealReadOnlyAgentSessionRecordStore(cleanupCallbacks, readOnlyRoot)
     expect(roStore.readOnly).toBe(true)
 
     expect(
@@ -540,7 +463,11 @@ describe('reconcileMissingInlineChatThreads (confirmed-missing read-time reconci
     expect(inlineChatDb.getThreadBySessionId('inline-corrupt-keep-01')).not.toBeNull()
     expect(inlineChatDb.getAnchorById(unreadableEntry.anchor.id)).not.toBeNull()
 
-    const roInlineDb = openReadOnlyInlineChatDb(join(root, 'inline-ro.db'), DB_CREATED_AT)
+    const roInlineDb = openReadOnlyInlineChatDb(
+      cleanupCallbacks,
+      join(root, 'inline-ro.db'),
+      DB_CREATED_AT
+    )
     expect(
       reconcileMissingInlineChatThreads(
         {
@@ -555,140 +482,7 @@ describe('reconcileMissingInlineChatThreads (confirmed-missing read-time reconci
   })
 })
 
-describe('InlineChatApprovalWatchdog (15-minute unviewed pending-approval timeout)', () => {
-  async function createPendingApprovalRig(): Promise<{
-    rig: QueuedMessageTestRig
-    approvalItemId: string
-  }> {
-    const rig = await createQueuedMessageTestRig({
-      attach: { purpose: 'inline-chat' }
-    })
-    cleanupCallbacks.push(() => rig.dispose())
-    await eventually(() =>
-      expect(rig.host.collaboratorsForTests().sessions.get(HOST_TEST_SESSION)?.child?.phase).toBe(
-        'ready'
-      )
-    )
-    rig.adapter.routePromptCancel = () => ({ kind: 'dismiss' })
-    await leaveUnfinishedWork(rig, { prompt: true })
-    const approvalItemId = agentJournalItemKey(APPROVAL)
-    const item = await rig.host.approvalPrompt(HOST_TEST_SESSION, approvalItemId)
-    expect(item?.body.kind).toBe('approval')
-    if (item?.body.kind === 'approval') {
-      expect(item.body.resolution.state).toBe('pending')
-    }
-    return { rig, approvalItemId }
-  }
-
-  it('cancels a real pending approval prompt at 15m00s (not 14m59s) with a deterministic idempotent envelope', async () => {
-    const { rig, approvalItemId } = await createPendingApprovalRig()
-    const fake = createFakeClock(HOST_TEST_NOW)
-    const cancelled: { sessionId: string; prompt: InlineChatPendingApprovalPrompt }[] = []
-
-    const watchdog = createInlineChatApprovalWatchdog({
-      getHost: () => rig.host,
-      clock: fake.clock,
-      onWatchdogCancelled: (sessionId, prompt) => {
-        cancelled.push({ sessionId, prompt })
-      },
-      logger: QUIET_LOGGER
-    })
-    cleanupCallbacks.push(() => watchdog.dispose())
-
-    const prompt = { turnId: 'unfinished', itemId: approvalItemId, expectedRevision: 1 }
-    watchdog.onPendingApproval(HOST_TEST_SESSION, prompt)
-    expect(watchdog.isTimerArmed(HOST_TEST_SESSION)).toBe(true)
-
-    fake.advanceBy(DEFAULT_INLINE_CHAT_APPROVAL_TIMEOUT_MS - 1_000)
-    await watchdog.whenIdle()
-    expect(cancelled).toEqual([])
-    const beforeExpiry = await rig.host.approvalPrompt(HOST_TEST_SESSION, approvalItemId)
-    expect(beforeExpiry?.body.kind === 'approval' && beforeExpiry.body.resolution.state).toBe(
-      'pending'
-    )
-
-    fake.advanceBy(1_000)
-    await watchdog.whenIdle()
-    const afterExpiry = await rig.host.approvalPrompt(HOST_TEST_SESSION, approvalItemId)
-    expect(afterExpiry?.body.kind).toBe('approval')
-    if (afterExpiry?.body.kind === 'approval') {
-      expect(afterExpiry.body.resolution.state).toBe('cancelled')
-      expect(afterExpiry.body.resolution.resolvedBy).toBe(
-        INLINE_CHAT_APPROVAL_WATCHDOG_CALLER.callerKey
-      )
-    }
-    expect(cancelled).toEqual([{ sessionId: HOST_TEST_SESSION, prompt }])
-
-    const expectedEnvelope = buildInlineChatWatchdogCancelEnvelope({
-      sessionId: HOST_TEST_SESSION,
-      prompt,
-      timestampMs: HOST_TEST_NOW,
-      expectedRuntimeFence: rig.store.getRecord(HOST_TEST_SESSION)?.lease.runtimeFence ?? null
-    })
-    expect(parseAgentSessionOperationTimestamp(expectedEnvelope.clientOperationId)).toBe(
-      HOST_TEST_NOW
-    )
-    const replay = await rig.host.cancel(INLINE_CHAT_APPROVAL_WATCHDOG_CALLER, {
-      envelope: expectedEnvelope,
-      turnId: prompt.turnId,
-      prompt: { itemId: prompt.itemId, expectedRevision: prompt.expectedRevision }
-    })
-    expect(replay.ok).toBe(true)
-    if (replay.ok) {
-      expect(replay.replayed).toBe(true)
-    }
-  })
-
-  it('resets the 15-minute clock on re-subscribe at minute 14 and fires 15 minutes after unsubscribe', async () => {
-    const { rig, approvalItemId } = await createPendingApprovalRig()
-    const fake = createFakeClock(HOST_TEST_NOW)
-    const watchdog = createInlineChatApprovalWatchdog({
-      getHost: () => rig.host,
-      clock: fake.clock,
-      logger: QUIET_LOGGER
-    })
-    cleanupCallbacks.push(() => watchdog.dispose())
-
-    const prompt = { turnId: 'unfinished', itemId: approvalItemId, expectedRevision: 1 }
-    watchdog.onPendingApproval(HOST_TEST_SESSION, prompt)
-
-    fake.advanceBy(14 * 60 * 1_000)
-    await rig.host.subscribe({
-      id: 'inline-window-1',
-      sessionId: HOST_TEST_SESSION,
-      emit: () => {}
-    })
-    expect(rig.host.getSessionSubscriberCount(HOST_TEST_SESSION)).toBe(1)
-    watchdog.onSubscriberCountChanged(HOST_TEST_SESSION, 1)
-    expect(watchdog.isTimerArmed(HOST_TEST_SESSION)).toBe(false)
-
-    fake.advanceBy(2 * 60 * 1_000)
-    await watchdog.whenIdle()
-    const whileSubscribed = await rig.host.approvalPrompt(HOST_TEST_SESSION, approvalItemId)
-    expect(whileSubscribed?.body.kind === 'approval' && whileSubscribed.body.resolution.state).toBe(
-      'pending'
-    )
-
-    rig.host.unsubscribe(HOST_TEST_SESSION, 'inline-window-1')
-    expect(rig.host.getSessionSubscriberCount(HOST_TEST_SESSION)).toBe(0)
-    watchdog.onSubscriberCountChanged(HOST_TEST_SESSION, 0)
-    expect(watchdog.isTimerArmed(HOST_TEST_SESSION)).toBe(true)
-
-    fake.advanceBy(DEFAULT_INLINE_CHAT_APPROVAL_TIMEOUT_MS - 1_000)
-    await watchdog.whenIdle()
-    const atFresh14m59s = await rig.host.approvalPrompt(HOST_TEST_SESSION, approvalItemId)
-    expect(atFresh14m59s?.body.kind === 'approval' && atFresh14m59s.body.resolution.state).toBe(
-      'pending'
-    )
-
-    fake.advanceBy(1_000)
-    await watchdog.whenIdle()
-    const atFresh15m00s = await rig.host.approvalPrompt(HOST_TEST_SESSION, approvalItemId)
-    expect(atFresh15m00s?.body.kind === 'approval' && atFresh15m00s.body.resolution.state).toBe(
-      'cancelled'
-    )
-  })
-
+describe('InlineChatLifecycleMaintenance facade (global fake timers and dispose)', () => {
   it('cancels timers cleanly on approval clearance, default global fake timers, and maintenance dispose', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(HOST_TEST_NOW)
@@ -718,12 +512,12 @@ describe('InlineChatApprovalWatchdog (15-minute unviewed pending-approval timeou
       }
     }
 
-    const root = makeTempDir('orca-ic-maintenance-facade-')
-    const inlineChatDb = InlineChatDatabase.open(join(root, 'inline-chats.db'), {
-      now: () => HOST_TEST_NOW
-    })
-    cleanupCallbacks.push(() => inlineChatDb.close())
-
+    const root = makeTempDir(cleanupCallbacks, 'orca-ic-maintenance-facade-')
+    const inlineChatDb = openTrackedInlineDb(
+      cleanupCallbacks,
+      join(root, 'inline-chats.db'),
+      HOST_TEST_NOW
+    )
     const maintenance = createInlineChatLifecycleMaintenance({
       inlineChatDb,
       deleteSession: () => Promise.resolve({ outcome: 'refused', reason: 'not-found' }),
@@ -802,7 +596,7 @@ describe('InlineChatApprovalWatchdog (15-minute unviewed pending-approval timeou
 })
 
 describe('inline-chat tab visibility defense-in-depth hardening', () => {
-  it('refuses visible=true at host tab choke point and retires a stray tab while keeping background membership', async () => {
+  it('keeps inline-chat in background on both visible=true and direct visible=false, ignores showSessionTabs, and retires stray store tabs', async () => {
     const rig = await createQueuedMessageTestRig({
       attach: { purpose: 'inline-chat' }
     })
@@ -817,6 +611,12 @@ describe('inline-chat tab visibility defense-in-depth hardening', () => {
     await rig.host.setSessionTabVisibility(HOST_TEST_SESSION, true, 'stray-attempt-tab')
     expect(rig.host.getSessionTabId(HOST_TEST_SESSION)).toBeNull()
     expect(rig.host.isSessionTabVisible(HOST_TEST_SESSION)).toBe(false)
+    expect(rig.store.isSessionInBackground(HOST_TEST_SESSION)).toBe(true)
+    expect(rig.store.isSessionExplicitlyClosed(HOST_TEST_SESSION)).toBe(false)
+
+    // Direct hide without background: true must still preserve inline-chat background membership.
+    await rig.host.setSessionTabVisibility(HOST_TEST_SESSION, false)
+    expect(rig.host.getSessionTabId(HOST_TEST_SESSION)).toBeNull()
     expect(rig.store.isSessionInBackground(HOST_TEST_SESSION)).toBe(true)
     expect(rig.store.isSessionExplicitlyClosed(HOST_TEST_SESSION)).toBe(false)
 

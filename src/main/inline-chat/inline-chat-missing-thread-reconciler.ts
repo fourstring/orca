@@ -30,7 +30,7 @@ export type ReconcileMissingInlineChatThreadsResult = {
   deletedAnchorIds: string[]
 }
 
-/** Reads explicit `journal.forgotten-chat:<sessionId>` tombstones from `agent-session-domain.db` without requiring an installed host. */
+/** Reads Spec §5.1.3 explicit `journal.forgotten-chat:<sessionId>` tombstones without requiring an installed host. */
 export function readForgottenChatTombstones(
   domainDbPath: string | null,
   sessionIds: readonly string[],
@@ -76,7 +76,14 @@ export function readForgottenChatTombstones(
     logger.warn('[inline-chat] Failed to read forgotten-chat tombstones; failing closed:', error)
     return new Set<string>()
   } finally {
-    db?.close()
+    try {
+      db?.close()
+    } catch (closeError) {
+      logger.warn(
+        '[inline-chat] Failed to close agent-session-domain.db after tombstone read:',
+        closeError
+      )
+    }
   }
   return tombstones
 }

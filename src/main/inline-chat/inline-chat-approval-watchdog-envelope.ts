@@ -4,6 +4,7 @@ import type {
   AgentSessionMutationEnvelope,
   AgentSessionMutationResult
 } from '../../shared/agent-session/agent-session-wire'
+import type { AgentSessionWireRefusal } from '../../shared/agent-session/failures/agent-session-wire-refusals'
 import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
 import { computeAgentSessionPayloadFingerprint } from '../../shared/agent-session/lifecycle/operations/agent-session-mutation-envelope'
 import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
@@ -15,6 +16,25 @@ export const INLINE_CHAT_APPROVAL_WATCHDOG_CALLER: StructuredAgentSessionCaller 
 }
 
 const MAX_OPERATION_TIMESTAMP_MS = 9_999_999_999_999
+
+const TERMINAL_CANCEL_REFUSAL_CODES = new Set<AgentSessionWireRefusal['code']>([
+  'agent_session_already_resolved',
+  'agent_session_item_revision_stale',
+  'agent_session_identity_required'
+])
+
+const TERMINAL_CANCEL_REFUSAL_REASONS = new Set<string>([
+  'promptAlreadyResolved',
+  'promptMoved',
+  'promptGone',
+  'promptOwnerEnded',
+  'recordMissing',
+  'sessionNotAttached',
+  'conversationCleared',
+  'savedConversationMissing',
+  'requestMalformed',
+  'operationIdInvalid'
+])
 
 export type InlineChatPendingApprovalPrompt = {
   turnId?: string
@@ -58,6 +78,17 @@ export type InlineChatApprovalWatchdogDeps = {
     result: Extract<AgentSessionMutationResult<AgentSessionCancelResult>, { ok: true }>
   ) => void
   logger?: Pick<Console, 'warn'>
+}
+
+/** True when a cancel refusal proves the tracked prompt or session cannot be cancelled on retry. */
+export function isTerminalWatchdogCancelRefusal(refusal: AgentSessionWireRefusal): boolean {
+  if (TERMINAL_CANCEL_REFUSAL_CODES.has(refusal.code)) {
+    return true
+  }
+  const details = refusal.details
+  const reason =
+    details && 'reason' in details && typeof details.reason === 'string' ? details.reason : null
+  return reason !== null && TERMINAL_CANCEL_REFUSAL_REASONS.has(reason)
 }
 
 /** Deterministic operation id matching `parseAgentSessionOperationTimestamp` (`^\d{13}-[0-9a-f]{32}$`). */
@@ -109,4 +140,72 @@ export function buildInlineChatWatchdogCancelEnvelope(params: {
       fields
     })
   }
+}
+
+function defaultWatchdogSetTimeout(
+  callback: () => void,
+  delayMs: number
+): InlineChatWatchdogTimerHandle {
+  const handle = globalThis.setTimeout(callback, delayMs)
+  if (
+    typeof handle === 'object' &&
+    handle !== null &&
+    'unref' in handle &&
+    typeof handle.unref === 'function'
+  ) {
+    handle.unref()
+  }
+  return handle
+}
+
+export function createInlineChatWatchdogClock(
+  overrides?: Partial<InlineChatWatchdogClock>
+): InlineChatWatchdogClock {
+  return {
+    now: overrides?.now ?? (() => Date.now()),
+    setTimeout: overrides?.setTimeout ?? defaultWatchdogSetTimeout,
+    clearTimeout: overrides?.clearTimeout ?? ((handle) => globalThis.clearTimeout(handle))
+  }
+}
+
+export function normalizeInlineChatPendingPrompt(
+  prompt: InlineChatPendingApprovalPrompt
+): InlineChatPendingApprovalPrompt {
+  return {
+    ...(prompt.turnId !== undefined ? { turnId: prompt.turnId } : {}),
+    itemId: prompt.itemId,
+    expectedRevision: prompt.expectedRevision
+  }
+}
+
+export function inlineChatPromptIdentityKey(prompt: InlineChatPendingApprovalPrompt): string {
+  return JSON.stringify([prompt.turnId ?? null, prompt.itemId, prompt.expectedRevision])
+}
+
+/** Fail closed when neither explicit predicate nor store metadata proves `purpose === 'inline-chat'`. */
+export function isWatchdogInlineChatSession(
+  deps: Pick<InlineChatApprovalWatchdogDeps, 'isInlineChatSession'>,
+  host: InlineChatApprovalWatchdogHost,
+  sessionId: string
+): boolean {
+  if (deps.isInlineChatSession) {
+    return deps.isInlineChatSession(sessionId)
+  }
+  const store = host.deps?.store
+  if (!store?.getConversation && !store?.getRecord) {
+    return false
+  }
+  const record = store.getConversation?.(sessionId) ?? store.getRecord?.(sessionId) ?? null
+  return record?.purpose === 'inline-chat'
+}
+
+export function resolveWatchdogExpectedFence(
+  deps: Pick<InlineChatApprovalWatchdogDeps, 'getExpectedRuntimeFence'>,
+  host: InlineChatApprovalWatchdogHost,
+  sessionId: string
+): number | null {
+  if (deps.getExpectedRuntimeFence) {
+    return deps.getExpectedRuntimeFence(sessionId)
+  }
+  return host.deps?.store?.getRecord?.(sessionId)?.lease.runtimeFence ?? null
 }
