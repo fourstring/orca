@@ -1,27 +1,10 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { LOCAL_EXECUTION_HOST_ID } from '../../shared/execution-host/execution-host'
-import { localBotHomeFilesystem } from '../bots/bot-home'
-import { createBotMemoryRecord } from '../bots/bot-memory-record'
-import { botStructuredSessionWiring } from '../bots/bot-structured-session-wiring'
-import { NO_BOT_CHAT_JOURNAL } from '../bots/bot-turn-rows'
 import type { AgentJournalSubmission } from '../../shared/agent-session/journal/agent-session-journal-types'
 import { AGENT_JOURNAL_THREAD_SCOPE } from '../../shared/agent-session/journal/agent-session-journal-types'
 import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
 import type { AgentSessionProviderHandleLink } from '../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
 import { agentSessionInstructionsContext } from '../runtime/agent-session/records/agent-session-instructions-receipt'
-import {
-  closeTestAgentSessionDatabase,
-  openTestAgentSessionDatabase
-} from '../runtime/agent-session/records/agent-session-record-store-test-harness'
-import { AgentSessionJournal } from '../native-chat/agent-session-journal/journal-store'
 import { structuredAgentSessionRideAlong } from '../native-chat/agent-session-wire/structured-agent-session-ride-along'
-import type {
-  StructuredAgentSessionTurnContext,
-  TurnEndedVerdict
-} from '../native-chat/agent-session-wire/structured-agent-session-turn-context'
 import { InlineChatDatabase } from './inline-chat-database'
 import {
   buildInlineChatDeliveredInstructionsContext,
@@ -48,9 +31,15 @@ import {
   emptyReadItems,
   imageUserMessage,
   LINES_SHA,
+  makeBotStubTurnContext,
+  makeBotWiringHostHarness,
+  makeBusyDbView,
+  makeReadOnlyDbView,
   makeReanchorInput,
   makeRecord,
+  openTempSessionJournal,
   readPersistedContext,
+  SAMPLE_SEED_CONTEXT_JSON,
   textUserMessage
 } from './inline-chat-turn-context.test-fixture'
 
@@ -216,14 +205,48 @@ describe('inline-chat-turn-context state machine', () => {
       [
         { persistedContext: claudeCtx(null), hostHeldKey: null, canBackfillHandleRoot: false },
         'handle-root-changed'
+      ],
+      [
+        {
+          persistedContext: claudeCtx(null, { deliveredFence: 1 }),
+          hostHeldKey: null,
+          canBackfillHandleRoot: true,
+          currentHeadMintedAtFence: 2
+        },
+        'handle-root-changed'
+      ],
+      [
+        {
+          persistedContext: claudeCtx(null, { deliveredFence: 1 }),
+          currentContext: claudeCtx(null, { deliveredFence: 2 }),
+          hostHeldKey: null,
+          currentLeaseFence: 2
+        },
+        'process-fence-changed'
       ]
     ]
     for (const [overrides, reason] of sendCases) {
       expect(decide(overrides)).toEqual({ decision: 'send', reason })
     }
     expect(
-      decide({ persistedContext: claudeCtx(null), hostHeldKey: null, canBackfillHandleRoot: true })
-    ).toEqual({ decision: 'backfill-handle-root', nextContext: base })
+      decide({
+        persistedContext: claudeCtx(null, { deliveredFence: 1 }),
+        hostHeldKey: null,
+        canBackfillHandleRoot: true,
+        currentHeadMintedAtFence: 1
+      })
+    ).toEqual({
+      decision: 'backfill-handle-root',
+      nextContext: claudeCtx('claude:"root-x"', { deliveredFence: 1 })
+    })
+    expect(
+      decide({
+        persistedContext: claudeCtx(null, { deliveredFence: 1 }),
+        currentContext: claudeCtx(null, { deliveredFence: 1 }),
+        hostHeldKey: null,
+        currentLeaseFence: 1
+      })
+    ).toEqual({ decision: 'skip' })
     // native-fork: inherits keyA + forked head root Z while host record instructionsKey is still null -> skip.
     expect(
       decide({
@@ -249,17 +272,7 @@ describe('inline-chat-turn-context state machine', () => {
 describe('createInlineChatTurnContext and routeStructuredAgentSessionTurnContext', () => {
   it('delivers prompt on plan and launchUpdate, persists receipt, lazily backfills null->X, resends on X->Y, and skips on native-fork', async () => {
     const db = openMemoryDb()
-    const seedJson = JSON.stringify({
-      sourceWorkspaceId: 'ws-origin',
-      sourceWorktreeIdentityKey: 'wt2:origin',
-      sourceThreadId: 'thread-origin',
-      throughItemId: 'item-2',
-      turns: [
-        { role: 'user', text: 'What does total compute?' },
-        { role: 'assistant', text: 'It returns items.length.' }
-      ]
-    })
-    const created = createRootThread(db, 'sess_inline_0001', {}, seedJson)
+    const created = createRootThread(db, 'sess_inline_0001', {}, SAMPLE_SEED_CONTEXT_JSON)
     const records = new Map<string, AgentSessionRecord>([
       ['sess_inline_0001', makeRecord({ sessionId: 'sess_inline_0001', providerHandleChain: [] })]
     ])
@@ -285,33 +298,40 @@ describe('createInlineChatTurnContext and routeStructuredAgentSessionTurnContext
     expect(launchPlan!.text).toContain('const total = items.length')
     expect(launchPlan!.text).toContain('<referenced_prior_conversation read_only="true">')
 
-    // Receipt written before chain link forged -> persisted handleRootId is null.
+    // Receipt written before chain link forged -> persisted handleRootId is null with deliveredFence 1.
     launchPlan!.given({ instructionsRecorded: true })
     expect(db.getThreadBySessionId('sess_inline_0001')!.deliveredInstructionsKey).toBe(
       launchPlan!.instructionsKey
     )
-    expect(readPersistedContext(db, 'sess_inline_0001')).toEqual(claudeCtx(null))
+    expect(readPersistedContext(db, 'sess_inline_0001')).toEqual(
+      claudeCtx(null, { deliveredFence: 1 })
+    )
 
-    // Provider mints [firstLink(root-x)] after Turn 1 -> Turn 2 lazily backfills handleRootId without resending.
+    // Provider mints [firstLink(root-x)] at same fence 1 -> Turn 2 lazily backfills handleRootId without resending.
     records.set(
       'sess_inline_0001',
       makeRecord({
         sessionId: 'sess_inline_0001',
-        providerHandleChain: [claudeLink('link-x', 'root-x')]
+        providerHandleChain: [claudeLink('link-x', 'root-x', 'created', 1)]
       })
     )
     expect(
       await turnContext.plan('sess_inline_0001', textUserMessage('Follow up'), null)
     ).toBeNull()
-    expect(readPersistedContext(db, 'sess_inline_0001')).toEqual(claudeCtx('claude:"root-x"'))
+    expect(readPersistedContext(db, 'sess_inline_0001')).toEqual(
+      claudeCtx('claude:"root-x"', { deliveredFence: 1 })
+    )
 
     // Resume fails and starts brand-new underlying session Y -> Turn 3 forces resend and updates handleRootId to Y.
     records.set(
       'sess_inline_0001',
-      makeRecord({
-        sessionId: 'sess_inline_0001',
-        providerHandleChain: [claudeLink('link-y', 'root-y', 'created', 2)]
-      })
+      makeRecord(
+        {
+          sessionId: 'sess_inline_0001',
+          providerHandleChain: [claudeLink('link-y', 'root-y', 'created', 2)]
+        },
+        2
+      )
     )
     const turn3Plan = await turnContext.plan(
       'sess_inline_0001',
@@ -320,7 +340,9 @@ describe('createInlineChatTurnContext and routeStructuredAgentSessionTurnContext
     )
     expect(turn3Plan?.instructionsKey).toBe(launchPlan!.instructionsKey)
     turn3Plan!.given({ instructionsRecorded: true })
-    expect(readPersistedContext(db, 'sess_inline_0001')).toEqual(claudeCtx('claude:"root-y"'))
+    expect(readPersistedContext(db, 'sess_inline_0001')).toEqual(
+      claudeCtx('claude:"root-y"', { deliveredFence: 2 })
+    )
 
     // native-fork child inherits deliveredInstructionsKey + forked head root Z -> Turn 1 skips resend.
     const forkedRecord = makeRecord({
@@ -349,118 +371,106 @@ describe('createInlineChatTurnContext and routeStructuredAgentSessionTurnContext
 
   it('persists handleRootId on same-turn P1-beta chain forge when instructionsRecorded is false, but refuses stale-fence writes', async () => {
     const db = openMemoryDb()
-    createRootThread(db, 'sess_midturn_001')
-    const records = new Map<string, AgentSessionRecord>([
-      ['sess_midturn_001', makeRecord({ sessionId: 'sess_midturn_001', providerHandleChain: [] })]
-    ])
+    const sid = 'sess_midturn_001'
+    createRootThread(db, sid)
+    let record = makeRecord({ sessionId: sid, providerHandleChain: [] })
+    const setChain = (providerHandleChain: AgentSessionProviderHandleLink[], fence = 1) => {
+      record = makeRecord({ sessionId: sid, providerHandleChain }, fence)
+    }
     const turnContext = createInlineChatTurnContext({
-      getRecord: (id) => records.get(id) ?? null,
+      getRecord: (id) => (id === sid ? record : null),
       getDatabase: () => db
     })
 
     // Stale-fence failure with instructionsRecorded=false must NOT persist.
-    const planAttempt1 = await turnContext.plan(
-      'sess_midturn_001',
-      textUserMessage('First try'),
-      null
-    )
+    const planAttempt1 = await turnContext.plan(sid, textUserMessage('First try'), null)
     expect(planAttempt1).not.toBeNull()
-    records.set(
-      'sess_midturn_001',
-      makeRecord(
-        {
-          sessionId: 'sess_midturn_001',
-          providerHandleChain: [claudeLink('link-stale', 'root-stale', 'created', 2)]
-        },
-        2
-      )
-    )
+    setChain([claudeLink('link-stale', 'root-stale', 'created', 2)], 2)
     planAttempt1!.given({ instructionsRecorded: false })
-    expect(db.getThreadBySessionId('sess_midturn_001')!.deliveredInstructionsKey).toBeNull()
+    expect(db.getThreadBySessionId(sid)!.deliveredInstructionsKey).toBeNull()
 
     // Reset to empty chain at fence 3; chain forges during Turn 1 at the same live fence 3.
-    const fence3Base = makeRecord({ sessionId: 'sess_midturn_001', providerHandleChain: [] }, 3)
-    records.set('sess_midturn_001', fence3Base)
-    const planAttempt2 = await turnContext.plan(
-      'sess_midturn_001',
-      textUserMessage('Second try'),
-      null
-    )
+    setChain([], 3)
+    const planAttempt2 = await turnContext.plan(sid, textUserMessage('Second try'), null)
     expect(planAttempt2).not.toBeNull()
-    records.set('sess_midturn_001', {
-      ...fence3Base,
-      providerHandleChain: [claudeLink('link-mid', 'root-mid', 'created', 3)]
-    })
+    setChain([claudeLink('link-mid', 'root-mid', 'created', 3)], 3)
     planAttempt2!.given({ instructionsRecorded: false })
 
-    expect(db.getThreadBySessionId('sess_midturn_001')!.deliveredInstructionsKey).toBe(
+    expect(db.getThreadBySessionId(sid)!.deliveredInstructionsKey).toBe(
       planAttempt2!.instructionsKey
     )
-    expect(readPersistedContext(db, 'sess_midturn_001')).toEqual(claudeCtx('claude:"root-mid"'))
+    expect(readPersistedContext(db, sid)).toEqual(
+      claudeCtx('claude:"root-mid"', { deliveredFence: 3 })
+    )
     // Turn 2 skips resend even though host record instructionsKey stayed null.
-    expect(await turnContext.plan('sess_midturn_001', textUserMessage('Turn 2'), null)).toBeNull()
+    expect(await turnContext.plan(sid, textUserMessage('Turn 2'), null)).toBeNull()
 
     // P1: given({ instructionsRecorded: true }) must still refuse persistence on fence bump or handle transition Y -> Z.
-    const sessionY = makeRecord(
-      {
-        sessionId: 'sess_midturn_001',
-        providerHandleChain: [claudeLink('link-y', 'root-y', 'created', 4)]
-      },
-      4
-    )
-    records.set('sess_midturn_001', sessionY)
-    const planY = await turnContext.plan('sess_midturn_001', textUserMessage('Try on Y'), null)
+    const linkY = claudeLink('link-y', 'root-y', 'created', 4)
+    setChain([linkY], 4)
+    const planY = await turnContext.plan(sid, textUserMessage('Try on Y'), null)
     expect(planY).not.toBeNull()
-    records.set(
-      'sess_midturn_001',
-      makeRecord(
-        { sessionId: 'sess_midturn_001', providerHandleChain: sessionY.providerHandleChain },
-        5
-      )
+    setChain([linkY], 5)
+    planY!.given({ instructionsRecorded: true })
+    expect(readPersistedContext(db, sid)).toEqual(
+      claudeCtx('claude:"root-mid"', { deliveredFence: 3 })
     )
+    setChain([claudeLink('link-z', 'root-z', 'created', 4)], 4)
     planY!.given({ instructionsRecorded: true })
-    expect(readPersistedContext(db, 'sess_midturn_001')).toEqual(claudeCtx('claude:"root-mid"'))
-    records.set('sess_midturn_001', {
-      ...sessionY,
-      providerHandleChain: [claudeLink('link-z', 'root-z', 'created', 4)]
-    })
-    planY!.given({ instructionsRecorded: true })
-    expect(readPersistedContext(db, 'sess_midturn_001')).toEqual(claudeCtx('claude:"root-mid"'))
+    expect(readPersistedContext(db, sid)).toEqual(
+      claudeCtx('claude:"root-mid"', { deliveredFence: 3 })
+    )
 
-    // P1: persisted handleRootId === null must force resend when chain has replaces or supersedesKey.
-    const thread = db.getThreadBySessionId('sess_midturn_001')!
+    // P1/P2-2: persisted handleRootId === null must force resend on replaces, supersedesKey, or fence mismatch.
+    const thread = db.getThreadBySessionId(sid)!
     db.updateThreadDeliveredInstructions(
       thread.id,
       planY!.instructionsKey!,
-      serializeInlineChatDeliveredInstructionsContext(claudeCtx(null))
+      serializeInlineChatDeliveredInstructionsContext(claudeCtx(null, { deliveredFence: 4 }))
     )
-    const replacedChain: AgentSessionProviderHandleLink[] = [
-      claudeLink('link-x1', 'root-x1', 'created', 4),
-      {
-        ...claudeLink('link-y2', 'root-y2', 'created', 4),
-        replaces: {
-          reason: 'restore-failed-catch-up',
-          key: 'claude:["root-x1",null]',
-          replacedAt: 4
-        }
+    const checkResend = async (
+      label: string,
+      chain: AgentSessionProviderHandleLink[],
+      fence: number
+    ) => {
+      setChain(chain, fence)
+      expect(await turnContext.plan(sid, textUserMessage(label), null)).not.toBeNull()
+    }
+    const replacedLink = {
+      ...claudeLink('link-y2', 'root-y2', 'created', 4),
+      replaces: {
+        reason: 'restore-failed-catch-up' as const,
+        key: 'claude:["root-x1",null]',
+        replacedAt: 4
       }
-    ]
-    records.set('sess_midturn_001', { ...sessionY, providerHandleChain: replacedChain })
-    expect(
-      await turnContext.plan('sess_midturn_001', textUserMessage('After replaces'), null)
-    ).not.toBeNull()
-    records.set('sess_midturn_001', {
-      ...sessionY,
-      providerHandleChain: [
+    }
+    await checkResend(
+      'After replaces',
+      [claudeLink('link-x1', 'root-x1', 'created', 4), replacedLink],
+      4
+    )
+    await checkResend(
+      'After supersedes',
+      [
         {
           ...claudeLink('link-y3', 'root-y3', 'created', 4),
           supersedesKey: 'claude:["root-x1",null]'
         }
-      ]
-    })
-    expect(
-      await turnContext.plan('sess_midturn_001', textUserMessage('After supersedes'), null)
-    ).not.toBeNull()
+      ],
+      4
+    )
+    await checkResend('Null after restart', [], 5)
+    await checkResend(
+      'Minted at fence 5',
+      [claudeLink('link-later', 'root-later', 'created', 5)],
+      5
+    )
+    // Same deliveredFence 4 with single unreplaced root minted at fence 4 backfills cleanly.
+    setChain([claudeLink('link-same', 'root-same', 'created', 4)], 4)
+    expect(await turnContext.plan(sid, textUserMessage('Minted at fence 4'), null)).toBeNull()
+    expect(readPersistedContext(db, sid)).toEqual(
+      claudeCtx('claude:"root-same"', { deliveredFence: 4 })
+    )
   })
 
   it('routes all 7 TurnContext callbacks synchronously by record.purpose without leaking inline-chat into bot state', async () => {
@@ -496,29 +506,7 @@ describe('createInlineChatTurnContext and routeStructuredAgentSessionTurnContext
       onTurnReplied: (sessionId, turnId) => inlineEvents.push(`turnReplied:${sessionId}:${turnId}`)
     })
 
-    const botEvents: string[] = []
-    const botContext: StructuredAgentSessionTurnContext = {
-      plan: (sessionId, _message, held, clientMessageId) =>
-        Promise.resolve({
-          text: `bot-plan:${sessionId}:${held ?? 'none'}:${clientMessageId ?? 'none'}`,
-          instructionsKey: 'bot-key-1',
-          given: ({ instructionsRecorded }) =>
-            botEvents.push(`plan-given:${sessionId}:${instructionsRecorded}`)
-        }),
-      launchUpdate: (sessionId, _message, held) =>
-        Promise.resolve({
-          text: `bot-launch:${sessionId}:${held ?? 'none'}`,
-          instructionsKey: 'bot-key-1',
-          given: ({ instructionsRecorded }) =>
-            botEvents.push(`launch-given:${sessionId}:${instructionsRecorded}`)
-        }),
-      launchedInstructions: (sessionId) => ({ key: `bot-launched:${sessionId}`, rebuilt: true }),
-      mentions: (sessionId) => Promise.resolve(`bot-mentions:${sessionId}`),
-      handedOver: (sessionId) => void botEvents.push(`handedOver:${sessionId}`),
-      turnEnded: (sessionId, turnId, _readItems, _writeNote, ended?: TurnEndedVerdict) =>
-        void botEvents.push(`turnEnded:${sessionId}:${turnId}:${ended?.outcome ?? 'none'}`),
-      turnReplied: (sessionId, turnId) => void botEvents.push(`turnReplied:${sessionId}:${turnId}`)
-    }
+    const { botEvents, botContext } = makeBotStubTurnContext()
 
     const router = routeStructuredAgentSessionTurnContext({
       getRecord: (id) => records.get(id) ?? null,
@@ -614,18 +602,7 @@ describe('createInlineChatTurnContext and routeStructuredAgentSessionTurnContext
         getDatabase: () => db
       })
     })
-    const stateDirectory = await mkdtemp(join(tmpdir(), 'orca-inline-turn-context-'))
-    const journalDb = await openTestAgentSessionDatabase(stateDirectory)
-    const journal = await AgentSessionJournal.open({
-      database: journalDb,
-      identity: {
-        sessionId: 'sess_ride_along',
-        workspaceId: record.location.workspaceId,
-        hostId: LOCAL_EXECUTION_HOST_ID,
-        agent: 'claude',
-        providerHandle: linkRa.handle
-      }
-    })
+    const { journal, close: closeJournal } = await openTempSessionJournal(record, linkRa.handle)
     try {
       const submission1: AgentJournalSubmission = {
         clientMessageId: 'cm-img-1',
@@ -683,29 +660,64 @@ describe('createInlineChatTurnContext and routeStructuredAgentSessionTurnContext
       await ride2.claim(1, AGENT_JOURNAL_THREAD_SCOPE)
       expect(ride2.outgoing(textBody)).toEqual(textBody)
     } finally {
-      await journal.close()
-      await closeTestAgentSessionDatabase(stateDirectory)
-      await rm(stateDirectory, { recursive: true, force: true })
+      await closeJournal()
     }
   })
 
-  it('re-reads thread/anchor after async resolveAnchorState, tolerates malformed seed_context_json and read-only DB, and preserves botStructuredSessionWiring readOnlySession', async () => {
+  it('retries resolveAnchorState on concurrent reanchor, degrades on DB read errors, forwards message/clientMessageId, and preserves botStructuredSessionWiring readOnlySession', async () => {
     const db = openMemoryDb()
     const created = createRootThread(db, 'sess_live_state', {}, '{malformed-seed-json')
     expect(parseInlineChatSeedContext('{malformed-seed-json')).toBeNull()
     let record = makeRecord({ sessionId: 'sess_live_state', providerHandleChain: [] })
-    let resolveMode: 'diff-left' | 'reanchor-during-await' | 'delete-during-await' = 'diff-left'
+    let resolveMode:
+      | 'diff-left'
+      | 'reanchor-once-during-await'
+      | 'churn-every-await'
+      | 'delete-during-await' = 'diff-left'
+    const seenResolveCalls: string[] = []
+    let churnCounter = 0
     const turnContext = createInlineChatTurnContext({
       getRecord: (id) => (id === record.sessionId ? record : null),
       getDatabase: () => db,
-      resolveAnchorState: async ({ anchor }) => {
+      resolveAnchorState: async ({ anchor, message, clientMessageId }) => {
         await Promise.resolve()
-        if (resolveMode === 'reanchor-during-await') {
+        const firstText = message.blocks[0]?.type === 'text' ? message.blocks[0].text : ''
+        seenResolveCalls.push(`${anchor.anchorFilePath}:${clientMessageId ?? 'none'}:${firstText}`)
+        if (resolveMode === 'reanchor-once-during-await') {
+          if (anchor.anchorFilePath === 'src/app.ts') {
+            db.reanchorAnchor(
+              makeReanchorInput(anchor.id, 'src/renamed.ts', 'const refreshed = true')
+            )
+            // Stale pre-rename status must NOT be paired with src/renamed.ts.
+            return {
+              resolution: { kind: 'unanchored', reason: 'modified-in-commit' },
+              isDiffOriginalSide: true,
+              currentHeadSha: COMMIT_B
+            }
+          }
+          return {
+            resolution: {
+              kind: 'anchored',
+              currentStartLine: 15,
+              currentStartCol: 1,
+              currentEndLine: 17,
+              currentEndCol: 18
+            },
+            currentHeadSha: COMMIT_B
+          }
+        }
+        if (resolveMode === 'churn-every-await') {
+          churnCounter += 1
           db.reanchorAnchor(
-            makeReanchorInput(anchor.id, 'src/renamed.ts', 'const refreshed = true')
+            makeReanchorInput(
+              anchor.id,
+              `src/churn-${churnCounter}.ts`,
+              `const churn = ${churnCounter}`
+            )
           )
           return {
             resolution: { kind: 'unanchored', reason: 'modified-in-commit' },
+            isDiffOriginalSide: true,
             currentHeadSha: COMMIT_B
           }
         }
@@ -727,48 +739,74 @@ describe('createInlineChatTurnContext and routeStructuredAgentSessionTurnContext
       }
     })
 
-    // Malformed seed_context_json degrades cleanly without breaking turn planning.
+    // Malformed seed_context_json degrades cleanly and message/clientMessageId forward into resolveAnchorState.
     const turn1 = await turnContext.plan(
       'sess_live_state',
       textUserMessage('Check diff left'),
-      null
+      null,
+      'cm-live-1'
     )
     expect(turn1).not.toBeNull()
     expect(turn1!.text).toContain('Diff-Left snapshot')
     expect(turn1!.text).toContain('L14:1-L16:18 (originally L10:1-L12:18)')
     expect(turn1!.text).not.toContain('<referenced_prior_conversation')
+    expect(seenResolveCalls).toEqual(['src/app.ts:cm-live-1:Check diff left'])
     turn1!.given({ instructionsRecorded: true })
 
-    // Read-only DB handles backfill-handle-root without throwing or mutating SQLite.
+    // Read-only DB handles backfill-handle-root without throwing; throwing DB reads degrade to null with warning.
     record = { ...record, providerHandleChain: [claudeLink('link-ro', 'root-ro')] }
     const readOnlyTurnContext = createInlineChatTurnContext({
       getRecord: (id) => (id === record.sessionId ? record : null),
-      getDatabase: () => ({
-        isOpen: () => db.isOpen(),
-        readOnly: true,
-        getThreadBySessionId: (id: string) => db.getThreadBySessionId(id),
-        getAnchorById: (id: string) => db.getAnchorById(id),
-        updateThreadDeliveredInstructions: () => {
-          throw new Error('read-only db must not be written')
-        }
-      })
+      getDatabase: () => makeReadOnlyDbView(db)
     })
     expect(
       await readOnlyTurnContext.plan('sess_live_state', textUserMessage('Backfill on RO'), null)
     ).toBeNull()
 
-    // P2: re-reads fresh anchor after await resolveAnchorState so concurrent reanchor updates key & prompt.
-    resolveMode = 'reanchor-during-await'
+    const busyWarnings: string[] = []
+    const busyTurnContext = createInlineChatTurnContext({
+      getRecord: (id) => (id === record.sessionId ? record : null),
+      getDatabase: () => makeBusyDbView(),
+      logger: { warn: (msg) => void busyWarnings.push(msg) }
+    })
+    expect(
+      await busyTurnContext.plan('sess_live_state', textUserMessage('Transient busy'), null)
+    ).toBeNull()
+    expect(busyWarnings).toHaveLength(1)
+
+    // P2-1: concurrent reanchor during await retries resolveAnchorState once against src/renamed.ts (no stale unanchored status).
+    seenResolveCalls.length = 0
+    resolveMode = 'reanchor-once-during-await'
     const turn2 = await turnContext.plan(
       'sess_live_state',
-      textUserMessage('Did the anchor drift?'),
-      turn1!.instructionsKey
+      textUserMessage('Did anchor rename?'),
+      turn1!.instructionsKey,
+      'cm-live-2'
     )
     expect(turn2).not.toBeNull()
     expect(turn2!.instructionsKey).not.toBe(turn1!.instructionsKey)
+    expect(seenResolveCalls).toEqual([
+      'src/app.ts:cm-live-2:Did anchor rename?',
+      'src/renamed.ts:cm-live-2:Did anchor rename?'
+    ])
     expect(turn2!.text).toContain('File: src/renamed.ts')
     expect(turn2!.text).toContain('const refreshed = true')
-    expect(turn2!.text).toContain('Unanchored snapshot (modified-in-commit)')
+    expect(turn2!.text).toContain('Status: anchored')
+    expect(turn2!.text).not.toContain('Unanchored snapshot (modified-in-commit)')
+    expect(turn2!.text).not.toContain('Diff-Left snapshot')
+
+    // Continuous churn across retry drops stale view fields and falls back to defaultInlineChatAnchorResolution.
+    resolveMode = 'churn-every-await'
+    const turn3 = await turnContext.plan(
+      'sess_live_state',
+      textUserMessage('Churning'),
+      turn2!.instructionsKey
+    )
+    expect(turn3).not.toBeNull()
+    expect(turn3!.text).toContain('File: src/churn-2.ts')
+    expect(turn3!.text).toContain('Status: anchored')
+    expect(turn3!.text).not.toContain('Diff-Left snapshot')
+    expect(turn3!.text).not.toContain('Unanchored snapshot')
 
     // Concurrent deletion during await resolveAnchorState returns null safely.
     resolveMode = 'delete-during-await'
@@ -776,38 +814,12 @@ describe('createInlineChatTurnContext and routeStructuredAgentSessionTurnContext
     expect(db.getAnchorById(created.anchor.id)).toBeNull()
 
     // Real botStructuredSessionWiring spread + router preserves readOnlySession and handles throwing inlineChat getter safely.
-    const botReplied: string[] = []
-    const botEnded: string[] = []
-    const botHandedOver: string[] = []
-    const botDeps = botStructuredSessionWiring({
-      store: () => ({ getBots: () => [], getRepos: () => [] }),
-      bots: {
-        endFirstRun: () => Promise.resolve(),
-        memory: createBotMemoryRecord(localBotHomeFilesystem)
-      },
-      chats: NO_BOT_CHAT_JOURNAL,
-      work: {
-        turnNote: () => Promise.resolve(null),
-        handedOver: (sessionId) => botHandedOver.push(sessionId),
-        turnEnded: (sessionId) => botEnded.push(sessionId)
-      },
-      lookAround: {
-        botOfLook: (sessionId) => (sessionId === 'sess_look_bot' ? 'bot-1' : null),
-        botOfTidyUp: () => null,
-        lookTurnIsQuiet: () => false
-      },
-      turnReplied: (sessionId, turnId) => botReplied.push(`${sessionId}:${turnId}`)
-    })
-    const hostDeps = {
-      ...botDeps,
-      turnContext: routeStructuredAgentSessionTurnContext({
-        getRecord: (id) => (id === record.sessionId ? record : null),
-        inlineChat: () => {
-          throw new Error('sqlite unavailable')
-        },
-        fallback: botDeps.turnContext
-      })
-    }
+    const { hostDeps, botHandedOver, botEnded, botReplied } = makeBotWiringHostHarness(
+      (id) => (id === record.sessionId ? record : null),
+      () => {
+        throw new Error('sqlite unavailable')
+      }
+    )
 
     expect(hostDeps.readOnlySession('sess_look_bot')).toBe('look-around')
     expect(hostDeps.readOnlySession('sess_live_state')).toBeNull()

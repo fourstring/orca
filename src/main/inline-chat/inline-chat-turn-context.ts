@@ -1,10 +1,5 @@
 import type { AgentJournalMessageItem } from '../../shared/agent-session/journal/agent-session-journal-types'
 import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
-import { buildInlineChatTurnPrompt } from '../../shared/inline-chat/inline-chat-turn-prompt'
-import type {
-  InlineChatViewTarget,
-  ResolvedInlineAnchorStatus
-} from '../../shared/inline-chat/inline-chat-types'
 import type { StructuredAgentSessionLogger } from '../native-chat/agent-session-wire/host/structured-agent-session-logger'
 import type {
   StructuredAgentSessionTurnContext,
@@ -13,51 +8,60 @@ import type {
 import type { InlineChatDatabase } from './inline-chat-database'
 import type { InlineChatAnchorRecord, InlineChatThreadRecord } from './inline-chat-database-types'
 import {
-  buildInlineChatDeliveredInstructionsContext,
+  buildInlineChatAnchorTurnPrompt,
   computeInlineChatAnchorInstructionsKey,
   defaultInlineChatAnchorResolution,
+  isSameInlineChatAnchorSnapshot,
+  type InlineChatTurnContextAnchorState
+} from './inline-chat-turn-context-key'
+import {
+  routeStructuredAgentSessionTurnContext,
+  type RouteStructuredAgentSessionTurnContextDeps
+} from './inline-chat-turn-context-router'
+import {
+  buildInlineChatDeliveredInstructionsContext,
   evaluateInlineChatInstructionsDelivery,
+  extractActiveChainHeadMintedAtFence,
   isSameInlineChatNonHandleContext,
   isUnreplacedSingleRootChain,
   parseInlineChatDeliveredInstructionsContext,
-  parseInlineChatSeedContext,
   serializeInlineChatDeliveredInstructionsContext,
   type InlineChatDeliveredInstructionsContext
 } from './inline-chat-turn-context-state'
 
 export {
-  buildInlineChatDeliveredInstructionsContext,
   computeInlineChatAnchorInstructionsKey,
   computeInlineChatInstructionsKey,
   computeInlineChatSeedContextHash,
   DEFAULT_INLINE_CHAT_INITIAL_TITLE_MAX_CHARS,
   defaultInlineChatAnchorResolution,
   deriveInlineChatInitialTitle,
+  isSameInlineChatAnchorSnapshot,
+  parseInlineChatSeedContext
+} from './inline-chat-turn-context-key'
+export type {
+  InlineChatInstructionsKeyInput,
+  InlineChatTurnContextAnchorState
+} from './inline-chat-turn-context-key'
+export {
+  buildInlineChatDeliveredInstructionsContext,
   evaluateInlineChatInstructionsDelivery,
   extractActiveChainHeadHandleRootId,
+  extractActiveChainHeadMintedAtFence,
   formatInlineChatRewindFingerprint,
   isSameInlineChatNonHandleContext,
   isUnreplacedSingleRootChain,
   parseInlineChatDeliveredInstructionsContext,
-  parseInlineChatSeedContext,
   serializeInlineChatDeliveredInstructionsContext
 } from './inline-chat-turn-context-state'
 export type {
   InlineChatDeliveredInstructionsContext,
   InlineChatInstructionsDeliveryDecision,
   InlineChatInstructionsDeliveryInput,
-  InlineChatInstructionsKeyInput,
   InlineChatInstructionsSendReason
 } from './inline-chat-turn-context-state'
-
-export type InlineChatTurnContextAnchorState = {
-  resolution: ResolvedInlineAnchorStatus
-  languageId?: string | null
-  currentHeadSha?: string | null
-  viewTarget?: InlineChatViewTarget | null
-  isDiffOriginalSide?: boolean
-  isFromHistoricalCommit?: boolean
-}
+export { routeStructuredAgentSessionTurnContext }
+export type { RouteStructuredAgentSessionTurnContextDeps }
 
 export type InlineChatTurnContextDatabase = Pick<
   InlineChatDatabase,
@@ -76,6 +80,8 @@ export type InlineChatTurnContextDeps = {
     record: AgentSessionRecord
     thread: InlineChatThreadRecord
     anchor: InlineChatAnchorRecord
+    message: AgentJournalMessageItem
+    clientMessageId?: string
   }) =>
     | Promise<InlineChatTurnContextAnchorState | null | undefined>
     | InlineChatTurnContextAnchorState
@@ -88,19 +94,31 @@ export type InlineChatTurnContextDeps = {
   now?: () => number
 }
 
-export type RouteStructuredAgentSessionTurnContextDeps = {
-  getRecord: (sessionId: string) => AgentSessionRecord | null | undefined
-  inlineChat:
-    | StructuredAgentSessionTurnContext
-    | (() => StructuredAgentSessionTurnContext | null | undefined)
-  fallback?: StructuredAgentSessionTurnContext
-  logger?: Pick<StructuredAgentSessionLogger, 'warn'>
-}
-
 export function createInlineChatTurnContext(
   deps: InlineChatTurnContextDeps
 ): StructuredAgentSessionTurnContext {
   const now = deps.now ?? Date.now
+
+  const readThreadAndAnchor = (
+    db: InlineChatTurnContextDatabase,
+    sessionId: string
+  ): { thread: InlineChatThreadRecord; anchor: InlineChatAnchorRecord } | null => {
+    if (!db.isOpen()) {
+      return null
+    }
+    try {
+      const thread = db.getThreadBySessionId(sessionId)
+      const anchor = thread ? db.getAnchorById(thread.anchorId) : null
+      return thread && anchor ? { thread, anchor } : null
+    } catch (error) {
+      deps.logger?.warn('reading inline-chat thread/anchor for turn context failed', {
+        scope: 'inline-chat-turn-context',
+        sessionId,
+        error
+      })
+      return null
+    }
+  }
 
   const persistDeliveredInstructions = (
     db: InlineChatTurnContextDatabase,
@@ -131,50 +149,66 @@ export function createInlineChatTurnContext(
 
   const planTurn = async (
     sessionId: string,
-    _message: AgentJournalMessageItem,
-    held?: string | null
+    message: AgentJournalMessageItem,
+    held?: string | null,
+    clientMessageId?: string
   ): Promise<StructuredAgentSessionTurnContextPlan | null> => {
     const initialRecord = deps.getRecord(sessionId)
     if (!initialRecord || initialRecord.purpose !== 'inline-chat') {
       return null
     }
     const db = deps.getDatabase()
-    if (!db || !db.isOpen()) {
+    const loaded = db ? readThreadAndAnchor(db, sessionId) : null
+    if (!db || !loaded) {
       return null
     }
-    let thread = db.getThreadBySessionId(sessionId)
-    let anchor = thread ? db.getAnchorById(thread.anchorId) : null
-    if (!thread || !anchor) {
-      return null
-    }
+    let record: AgentSessionRecord = initialRecord
+    let { thread, anchor } = loaded
     let resolvedState: InlineChatTurnContextAnchorState | null | undefined
     if (deps.resolveAnchorState) {
-      try {
-        resolvedState = await deps.resolveAnchorState({
-          sessionId,
-          record: initialRecord,
-          thread,
-          anchor
-        })
-      } catch (error) {
-        deps.logger?.warn('resolving inline-chat anchor state for turn context failed', {
-          scope: 'inline-chat-turn-context',
-          sessionId,
-          error
-        })
+      const resolveOnce = async () => {
+        const currentAnchor = anchor
+        let state: InlineChatTurnContextAnchorState | null | undefined
+        try {
+          state = await deps.resolveAnchorState?.({
+            sessionId,
+            record,
+            thread,
+            anchor: currentAnchor,
+            message,
+            clientMessageId
+          })
+        } catch (error) {
+          deps.logger?.warn('resolving inline-chat anchor state for turn context failed', {
+            scope: 'inline-chat-turn-context',
+            sessionId,
+            error
+          })
+        }
+        const reloaded = readThreadAndAnchor(db, sessionId)
+        const nextRecord = reloaded ? deps.getRecord(sessionId) : null
+        if (!reloaded || !nextRecord || nextRecord.purpose !== 'inline-chat') {
+          return null
+        }
+        record = nextRecord
+        thread = reloaded.thread
+        anchor = reloaded.anchor
+        return { state, unchanged: isSameInlineChatAnchorSnapshot(currentAnchor, reloaded.anchor) }
       }
-      if (!db.isOpen()) {
+      const first = await resolveOnce()
+      if (!first) {
         return null
       }
-      thread = db.getThreadBySessionId(sessionId)
-      anchor = thread ? db.getAnchorById(thread.anchorId) : null
-      if (!thread || !anchor) {
-        return null
+      if (first.unchanged) {
+        resolvedState = first.state
+      } else {
+        // Anchor changed during await: retry once against the fresh anchor, else drop stale view fields.
+        const retry = await resolveOnce()
+        if (!retry) {
+          return null
+        }
+        resolvedState = retry.unchanged ? retry.state : null
       }
-    }
-    const record = deps.resolveAnchorState ? deps.getRecord(sessionId) : initialRecord
-    if (!record || record.purpose !== 'inline-chat') {
-      return null
     }
     const resolution = resolvedState?.resolution ?? defaultInlineChatAnchorResolution(anchor)
     const targetKey = computeInlineChatAnchorInstructionsKey(anchor, thread, resolution.kind)
@@ -187,7 +221,9 @@ export function createInlineChatTurnContext(
         thread.deliveredInstructionsContext
       ),
       hostHeldKey: held,
-      canBackfillHandleRoot: isUnreplacedSingleRootChain(record.providerHandleChain)
+      canBackfillHandleRoot: isUnreplacedSingleRootChain(record.providerHandleChain),
+      currentHeadMintedAtFence: extractActiveChainHeadMintedAtFence(record.providerHandleChain),
+      currentLeaseFence: record.lease.runtimeFence
     })
     if (delivery.decision === 'skip') {
       return null
@@ -196,28 +232,7 @@ export function createInlineChatTurnContext(
       persistDeliveredInstructions(db, sessionId, thread.id, targetKey, delivery.nextContext)
       return null
     }
-    const text = buildInlineChatTurnPrompt({
-      anchorFilePath: anchor.anchorFilePath,
-      anchorKind: anchor.anchorKind,
-      uncommittedSource: anchor.uncommittedSource,
-      originalRange: {
-        startLine: anchor.startLine,
-        startCol: anchor.startCol,
-        endLine: anchor.endLine,
-        endCol: anchor.endCol
-      },
-      resolution,
-      selectedRawText: anchor.selectedRawText,
-      languageId: resolvedState?.languageId ?? null,
-      originCommitSha: anchor.originCommitSha,
-      originCommitSubject: anchor.originCommitSubject,
-      baseCommitSha: anchor.baseCommitSha,
-      currentHeadSha: resolvedState?.currentHeadSha ?? null,
-      viewTarget: resolvedState?.viewTarget ?? null,
-      isDiffOriginalSide: resolvedState?.isDiffOriginalSide,
-      isFromHistoricalCommit: resolvedState?.isFromHistoricalCommit,
-      seedContext: parseInlineChatSeedContext(thread.seedContextJson)
-    })
+    const text = buildInlineChatAnchorTurnPrompt(anchor, thread, resolution, resolvedState)
     const plannedFence = record.lease.runtimeFence
     const plannedContext = currentContext
     const threadId = thread.id
@@ -246,7 +261,8 @@ export function createInlineChatTurnContext(
         const forgedFirstChainSameTurn =
           plannedContext.handleRootId === null &&
           contextAtGiven.handleRootId !== null &&
-          isUnreplacedSingleRootChain(recordAtGiven.providerHandleChain)
+          isUnreplacedSingleRootChain(recordAtGiven.providerHandleChain) &&
+          extractActiveChainHeadMintedAtFence(recordAtGiven.providerHandleChain) === plannedFence
         if (!sameHandleConfirmed && !forgedFirstChainSameTurn) {
           return
         }
@@ -256,7 +272,8 @@ export function createInlineChatTurnContext(
   }
 
   return {
-    plan: (sessionId, message, held) => planTurn(sessionId, message, held),
+    plan: (sessionId, message, held, clientMessageId) =>
+      planTurn(sessionId, message, held, clientMessageId),
     launchUpdate: (sessionId, message, held) => planTurn(sessionId, message, held),
     // Inline chat never renders instructions at launch; returning a key would pre-populate held === key and skip turn-1 delivery.
     launchedInstructions: () => null,
@@ -265,51 +282,5 @@ export function createInlineChatTurnContext(
     turnEnded: (sessionId, turnId, readItems, writeNote, ended) =>
       deps.onTurnEnded?.(sessionId, turnId, readItems, writeNote, ended),
     turnReplied: (sessionId, turnId) => deps.onTurnReplied?.(sessionId, turnId)
-  }
-}
-
-export function routeStructuredAgentSessionTurnContext(
-  deps: RouteStructuredAgentSessionTurnContextDeps
-): StructuredAgentSessionTurnContext {
-  const isInlineChat = (sessionId: string): boolean =>
-    deps.getRecord(sessionId)?.purpose === 'inline-chat'
-
-  const resolveInlineChat = (sessionId: string): StructuredAgentSessionTurnContext | null => {
-    if (typeof deps.inlineChat !== 'function') {
-      return deps.inlineChat
-    }
-    try {
-      return deps.inlineChat() ?? null
-    } catch (error) {
-      deps.logger?.warn('resolving inline-chat turn context failed', {
-        scope: 'inline-chat-turn-context',
-        sessionId,
-        error
-      })
-      return null
-    }
-  }
-
-  const target = (sessionId: string): StructuredAgentSessionTurnContext | null =>
-    isInlineChat(sessionId) ? resolveInlineChat(sessionId) : (deps.fallback ?? null)
-
-  return {
-    plan: async (sessionId, message, held, clientMessageId) =>
-      (await target(sessionId)?.plan(sessionId, message, held, clientMessageId)) ?? null,
-    launchUpdate: async (sessionId, message, held) =>
-      (await target(sessionId)?.launchUpdate?.(sessionId, message, held)) ?? null,
-    launchedInstructions: (sessionId) =>
-      isInlineChat(sessionId) ? null : (deps.fallback?.launchedInstructions?.(sessionId) ?? null),
-    mentions: async (sessionId, message) =>
-      (await target(sessionId)?.mentions?.(sessionId, message)) ?? null,
-    handedOver: (sessionId, message) => {
-      target(sessionId)?.handedOver?.(sessionId, message)
-    },
-    turnEnded: (sessionId, turnId, readItems, writeNote, ended) => {
-      target(sessionId)?.turnEnded?.(sessionId, turnId, readItems, writeNote, ended)
-    },
-    turnReplied: (sessionId, turnId) => {
-      target(sessionId)?.turnReplied?.(sessionId, turnId)
-    }
   }
 }

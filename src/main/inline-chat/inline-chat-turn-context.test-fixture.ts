@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { AgentJournalMessageItem } from '../../shared/agent-session/journal/agent-session-journal-types'
 import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
 import {
@@ -5,11 +8,27 @@ import {
   agentSessionRecordFixture
 } from '../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
 import type { AgentSessionProviderHandleLink } from '../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
-import type { TurnEndedRows } from '../native-chat/agent-session-wire/structured-agent-session-turn-context'
+import { LOCAL_EXECUTION_HOST_ID } from '../../shared/execution-host/execution-host'
+import { localBotHomeFilesystem } from '../bots/bot-home'
+import { createBotMemoryRecord } from '../bots/bot-memory-record'
+import { botStructuredSessionWiring } from '../bots/bot-structured-session-wiring'
+import { NO_BOT_CHAT_JOURNAL } from '../bots/bot-turn-rows'
+import { AgentSessionJournal } from '../native-chat/agent-session-journal/journal-store'
+import type {
+  StructuredAgentSessionTurnContext,
+  TurnEndedRows,
+  TurnEndedVerdict
+} from '../native-chat/agent-session-wire/structured-agent-session-turn-context'
+import {
+  closeTestAgentSessionDatabase,
+  openTestAgentSessionDatabase
+} from '../runtime/agent-session/records/agent-session-record-store-test-harness'
 import type { CreateInlineChatAnchorInput, InlineChatDatabase } from './inline-chat-database'
 import {
   parseInlineChatDeliveredInstructionsContext,
-  type InlineChatDeliveredInstructionsContext
+  routeStructuredAgentSessionTurnContext,
+  type InlineChatDeliveredInstructionsContext,
+  type InlineChatTurnContextDatabase
 } from './inline-chat-turn-context'
 
 export const COMMIT_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
@@ -144,4 +163,132 @@ export function imageUserMessage(caption: string): AgentJournalMessageItem {
       { type: 'text', text: caption }
     ]
   }
+}
+
+export const SAMPLE_SEED_CONTEXT_JSON = JSON.stringify({
+  sourceWorkspaceId: 'ws-origin',
+  sourceWorktreeIdentityKey: 'wt2:origin',
+  sourceThreadId: 'thread-origin',
+  throughItemId: 'item-2',
+  turns: [
+    { role: 'user', text: 'What does total compute?' },
+    { role: 'assistant', text: 'It returns items.length.' }
+  ]
+})
+
+export function makeBotStubTurnContext(): {
+  botEvents: string[]
+  botContext: StructuredAgentSessionTurnContext
+} {
+  const botEvents: string[] = []
+  const botContext: StructuredAgentSessionTurnContext = {
+    plan: (sessionId, _message, held, clientMessageId) =>
+      Promise.resolve({
+        text: `bot-plan:${sessionId}:${held ?? 'none'}:${clientMessageId ?? 'none'}`,
+        instructionsKey: 'bot-key-1',
+        given: ({ instructionsRecorded }) =>
+          botEvents.push(`plan-given:${sessionId}:${instructionsRecorded}`)
+      }),
+    launchUpdate: (sessionId, _message, held) =>
+      Promise.resolve({
+        text: `bot-launch:${sessionId}:${held ?? 'none'}`,
+        instructionsKey: 'bot-key-1',
+        given: ({ instructionsRecorded }) =>
+          botEvents.push(`launch-given:${sessionId}:${instructionsRecorded}`)
+      }),
+    launchedInstructions: (sessionId) => ({ key: `bot-launched:${sessionId}`, rebuilt: true }),
+    mentions: (sessionId) => Promise.resolve(`bot-mentions:${sessionId}`),
+    handedOver: (sessionId) => void botEvents.push(`handedOver:${sessionId}`),
+    turnEnded: (sessionId, turnId, _readItems, _writeNote, ended?: TurnEndedVerdict) =>
+      void botEvents.push(`turnEnded:${sessionId}:${turnId}:${ended?.outcome ?? 'none'}`),
+    turnReplied: (sessionId, turnId) => void botEvents.push(`turnReplied:${sessionId}:${turnId}`)
+  }
+  return { botEvents, botContext }
+}
+
+export function makeReadOnlyDbView(db: InlineChatDatabase): InlineChatTurnContextDatabase {
+  return {
+    isOpen: () => db.isOpen(),
+    readOnly: true,
+    getThreadBySessionId: (id) => db.getThreadBySessionId(id),
+    getAnchorById: (id) => db.getAnchorById(id),
+    updateThreadDeliveredInstructions: () => {
+      throw new Error('read-only db must not be written')
+    }
+  }
+}
+
+export function makeBusyDbView(): InlineChatTurnContextDatabase {
+  return {
+    isOpen: () => true,
+    readOnly: false,
+    getThreadBySessionId: () => {
+      throw new Error('SQLITE_BUSY')
+    },
+    getAnchorById: () => null,
+    updateThreadDeliveredInstructions: () => false
+  }
+}
+
+export async function openTempSessionJournal(
+  record: AgentSessionRecord,
+  providerHandle: AgentSessionProviderHandleLink['handle']
+) {
+  const stateDirectory = await mkdtemp(join(tmpdir(), 'orca-inline-turn-context-'))
+  const journalDb = await openTestAgentSessionDatabase(stateDirectory)
+  const journal = await AgentSessionJournal.open({
+    database: journalDb,
+    identity: {
+      sessionId: record.sessionId,
+      workspaceId: record.location.workspaceId,
+      hostId: LOCAL_EXECUTION_HOST_ID,
+      agent: 'claude',
+      providerHandle
+    }
+  })
+  return {
+    journal,
+    close: async () => {
+      await journal.close()
+      await closeTestAgentSessionDatabase(stateDirectory)
+      await rm(stateDirectory, { recursive: true, force: true })
+    }
+  }
+}
+
+export function makeBotWiringHostHarness(
+  getRecord: (sessionId: string) => AgentSessionRecord | null,
+  inlineChat: () => StructuredAgentSessionTurnContext | null
+) {
+  const botReplied: string[] = []
+  const botEnded: string[] = []
+  const botHandedOver: string[] = []
+  const botDeps = botStructuredSessionWiring({
+    store: () => ({ getBots: () => [], getRepos: () => [] }),
+    bots: {
+      endFirstRun: () => Promise.resolve(),
+      memory: createBotMemoryRecord(localBotHomeFilesystem)
+    },
+    chats: NO_BOT_CHAT_JOURNAL,
+    work: {
+      turnNote: () => Promise.resolve(null),
+      handedOver: (sessionId) => botHandedOver.push(sessionId),
+      turnEnded: (sessionId) => botEnded.push(sessionId)
+    },
+    lookAround: {
+      botOfLook: (sessionId) => (sessionId === 'sess_look_bot' ? 'bot-1' : null),
+      botOfTidyUp: () => null,
+      lookTurnIsQuiet: () => false
+    },
+    turnReplied: (sessionId, turnId) => botReplied.push(`${sessionId}:${turnId}`)
+  })
+  const hostDeps = {
+    ...botDeps,
+    turnContext: routeStructuredAgentSessionTurnContext({
+      getRecord,
+      inlineChat,
+      fallback: botDeps.turnContext
+    })
+  }
+  return { hostDeps, botHandedOver, botEnded, botReplied }
 }
