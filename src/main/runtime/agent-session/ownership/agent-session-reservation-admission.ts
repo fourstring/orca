@@ -21,9 +21,11 @@ import {
   agentSessionExecutionLocationsEqual,
   isAgentSessionLaunchEnv,
   isAgentSessionOptions,
+  isAgentSessionPurpose,
   type AgentSessionExecutionLocation,
   type AgentSessionLaunchArgs,
   type AgentSessionLaunchEnv,
+  type AgentSessionPurpose,
   type AgentSessionRecord
 } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import { isAgentSessionLaunchArgs } from '../../../../shared/agent-session/lifecycle/records/agent-session-launch-args'
@@ -67,6 +69,8 @@ export type AgentSessionReserveRequest = {
   models?: AgentSessionAdmissionModels
   /** Reserved tab ids are checked before spawn and claimed only when the tab publishes. */
   surfaceTabId?: string
+  /** Host-only session purpose persisted on founding; absent means an ordinary chat. */
+  purpose?: AgentSessionPurpose
   /** Seed an adopted handle to resume its conversation; absent means a fresh provider conversation. */
   adoptedHandleLink?: AgentSessionProviderHandleLink
   /** An adopting create's title, or the name its caller gave it (source `user`), saved with the record. */
@@ -154,6 +158,9 @@ export function validateAgentSessionReservationInput(request: AgentSessionReserv
   }
   if (request.options && !isAgentSessionOptions(request.options)) {
     throw new Error('agent_session_options_invalid')
+  }
+  if (request.purpose !== undefined && !isAgentSessionPurpose(request.purpose)) {
+    throw new Error('agent_session_purpose_invalid')
   }
 }
 

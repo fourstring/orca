@@ -16,11 +16,13 @@ import {
   type AgentSessionWireProviderHandle
 } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
 import type { AgentSessionAccountHome } from '../../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
-import type {
-  AgentSessionExecutionLocation,
-  AgentSessionLaunchArgs,
-  AgentSessionLaunchEnv,
-  AgentSessionRecord
+import {
+  isAgentSessionPurpose,
+  type AgentSessionExecutionLocation,
+  type AgentSessionLaunchArgs,
+  type AgentSessionLaunchEnv,
+  type AgentSessionPurpose,
+  type AgentSessionRecord
 } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import {
   AgentSessionRefusalError,
@@ -63,6 +65,8 @@ export type AgentSessionAttachParams = {
   options?: Readonly<Record<string, string>>
   /** Exclude tab placement from conversation identity/fingerprints. */
   surfaceTabId?: string
+  /** Host-only session purpose (e.g. inline-chat); remote schemas reject it. */
+  purpose?: AgentSessionPurpose
   launchArgs?: string[]
   /** Omit only for create intent; fingerprint the client wire form before adapter proof. */
   providerHandle?: AgentSessionWireProviderHandle
@@ -113,6 +117,16 @@ export function admitAttachOrRefuse(
         'agent_session_operation_invalid',
         { reason: 'requestMalformed' },
         `A ${params.provider} session cannot be started as ${params.agent}.`
+      )
+    }
+  }
+  if (params.purpose !== undefined && !isAgentSessionPurpose(params.purpose)) {
+    return {
+      ok: false,
+      refusal: refuse(
+        'agent_session_operation_invalid',
+        { reason: 'requestMalformed' },
+        'The session purpose is invalid.'
       )
     }
   }
@@ -212,6 +226,7 @@ export function reserveRequestFor(input: {
     location: params.location,
     provider: params.provider,
     accountHome: params.accountHome,
+    ...(params.purpose ? { purpose: params.purpose } : {}),
     ...(params.options ? { options: params.options, models: input.models } : {}),
     ...(params.envelope.expectedRuntimeFence === null && params.surfaceTabId
       ? { surfaceTabId: params.surfaceTabId }

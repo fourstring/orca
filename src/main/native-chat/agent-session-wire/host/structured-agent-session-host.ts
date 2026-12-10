@@ -328,6 +328,7 @@ export class StructuredAgentSessionHost {
 
   publishChildWorkEvidence = this.clientDelivery.publishChildWork
   unsubscribe = (id: string, key: string): void => this.clientDelivery.subscribers.close(id, key)
+  getSessionSubscriberCount = (id: string) => this.clientDelivery.subscribers.subscriberCount(id)
 
   subscribeStatus = this.clientDelivery.subscribeStatus
   publishConversationName = this.clientDelivery.publishConversationName
