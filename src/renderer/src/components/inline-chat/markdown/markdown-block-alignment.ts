@@ -3,7 +3,6 @@ import {
   readGitHubCalloutKind,
   type GitHubCalloutKind
 } from '../../../../../shared/github/markdown/github-callouts'
-import { extractHtmlBlockVisibleText } from './markdown-html-block-text'
 import {
   normalizeProseMirrorBlockKind,
   readProseMirrorTopLevelBlockDescriptors,
@@ -186,11 +185,7 @@ export function alignMarkdownBlocksWithProseMirror(
       continue
     }
     const kind = normalizeProseMirrorBlockKind(block.kind)
-    const rawVisible =
-      kind === 'html' && block.visibleText.includes('<')
-        ? extractHtmlBlockVisibleText(block.visibleText)
-        : block.visibleText
-    const normalizedText = normalizeMarkdownVisibleText(rawVisible)
+    const normalizedText = normalizeMarkdownVisibleText(block.visibleText)
     // Skip unflagged empty paragraphs (e.g. implicit trailing `<p>`); keep atom-only paragraphs (`isEmpty: false`).
     if (block.isEmpty !== false && kind === 'paragraph' && normalizedText.length === 0) {
       continue

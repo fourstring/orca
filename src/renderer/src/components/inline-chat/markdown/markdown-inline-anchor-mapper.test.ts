@@ -23,6 +23,27 @@ function lineRange(
   return { startLine, startCol, endLine, endCol }
 }
 
+function alignWithRealRichEditor(markdown: string) {
+  const codec = createRichMarkdownEditorCodec()
+  const editor = new Editor({
+    element: null,
+    extensions: createRichMarkdownExtensions({ codec }),
+    content: encodeRawMarkdownHtmlForRichEditor(markdown, codec),
+    contentType: 'markdown'
+  })
+  try {
+    const sourceBlocks = extractMarkdownSourceBlocks(markdown)
+    const pmBlocks = readProseMirrorTopLevelBlockDescriptors(editor)
+    return {
+      sourceBlocks,
+      pmBlocks,
+      alignment: alignMarkdownBlocksWithProseMirror(sourceBlocks, pmBlocks)
+    }
+  } finally {
+    editor.destroy()
+  }
+}
+
 function assertRoundTrip(
   source: string,
   range: InlineChatLineRange,
@@ -502,63 +523,31 @@ describe('markdown-inline-anchor-mapper', () => {
     it('aligns real Orca Rich Markdown Editor nodes (blockMath, inlineMath, image, rawMarkdownHtmlBlock, <details>) 1:1', () => {
       const source = [
         '# Rich Alignment',
-        '',
-        '$$',
-        'E = mc^2',
-        '$$',
-        '',
+        '$$\nE = mc^2\n$$',
         'Energy $a + b$ and ![diagram](img.png) in prose.',
-        '',
         '![standalone](solo.png)',
-        '',
         '<div class="custom-box">Raw HTML line</div>',
-        '',
         '<details><p>Non-editable raw HTML block</p></details>',
-        '',
-        '<details class="orca-details" open>',
-        '<summary>Toggle &amp; Title</summary>',
-        '',
-        'Toggle **body** text.',
-        '',
-        '- Toggle item',
-        '',
-        '</details>',
-        '',
-        '> [!NOTE]',
-        '> Callout body.'
-      ].join('\n')
+        '<details class="orca-details" open>\n<summary>Toggle &amp; Title</summary>\n\nToggle **body** text.\n\n- Toggle item\n\n</details>',
+        '> [!NOTE]\n> Callout body.'
+      ].join('\n\n')
 
-      const codec = createRichMarkdownEditorCodec()
-      const editor = new Editor({
-        element: null,
-        extensions: createRichMarkdownExtensions({ codec }),
-        content: encodeRawMarkdownHtmlForRichEditor(source, codec),
-        contentType: 'markdown'
-      })
-      try {
-        const sourceBlocks = extractMarkdownSourceBlocks(source)
-        const pmBlocks = readProseMirrorTopLevelBlockDescriptors(editor)
-        const alignment = alignMarkdownBlocksWithProseMirror(sourceBlocks, pmBlocks)
-
-        expect(sourceBlocks.map((block) => block.kind)).toEqual([
-          'heading',
-          'math',
-          'paragraph',
-          'paragraph',
-          'html',
-          'html',
-          'html',
-          'blockquote'
-        ])
-        expect(pmBlocks[5].kind).toBe('rawMarkdownHtmlBlock')
-        expect(pmBlocks[6].kind).toBe('details')
-        // Every real source block aligns monotonically 1:1 to its ProseMirror node (synthetic trailing <p> excluded).
-        expect(alignment.sourceToPm).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
-        if (pmBlocks.length > sourceBlocks.length) {
-          expect(alignment.pmToSource.at(-1)).toBeNull()
-        }
-      } finally {
-        editor.destroy()
+      const { sourceBlocks, pmBlocks, alignment } = alignWithRealRichEditor(source)
+      expect(sourceBlocks.map((block) => block.kind)).toEqual([
+        'heading',
+        'math',
+        'paragraph',
+        'paragraph',
+        'html',
+        'html',
+        'html',
+        'blockquote'
+      ])
+      expect(pmBlocks[5].kind).toBe('rawMarkdownHtmlBlock')
+      expect(pmBlocks[6].kind).toBe('details')
+      expect(alignment.sourceToPm).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+      if (pmBlocks.length > sourceBlocks.length) {
+        expect(alignment.pmToSource.at(-1)).toBeNull()
       }
     })
 
@@ -604,26 +593,11 @@ describe('markdown-inline-anchor-mapper', () => {
 
     it('maps code lines starting with >, list-nested fences, lone interior CR, body [!KIND], ReDoS inputs, callout-body syntax-only, and ParsedMarkdownSourceDocument reuse', () => {
       const codeAndLists = [
-        '```sh',
-        '> redirected output',
-        'echo ok',
-        '```',
-        '',
-        '- ```ts',
-        '  const inList = 1',
-        '  ```',
-        '',
-        '- Outer',
-        '  - Inner',
-        '',
-        '    ```js',
-        '    const nested = 2',
-        '    ```',
-        '',
-        '> ```txt',
-        '> > quoted gt',
-        '> ```'
-      ].join('\n')
+        '```sh\n> redirected output\necho ok\n```',
+        '- ```ts\n  const inList = 1\n  ```',
+        '- Outer\n  - Inner\n\n    ```js\n    const nested = 2\n    ```',
+        '> ```txt\n> > quoted gt\n> ```'
+      ].join('\n\n')
 
       assertRoundTrip(codeAndLists, lineRange(2, 1, 2, 20), '> redirected output', 0, [1, 4])
       assertRoundTrip(codeAndLists, lineRange(7, 3, 7, 19), 'const inList = 1', 0, [6, 15])
@@ -672,6 +646,78 @@ describe('markdown-inline-anchor-mapper', () => {
       expect(projectSourceRangeToMarkdownAnchor(parsedA, lineRange(3, 3, 3, 31))).toEqual(
         projectSourceRangeToMarkdownAnchor(calloutBody, lineRange(3, 3, 3, 31))
       )
+    })
+
+    it('aligns real TipTap HTML/<details> containing decoded < and > and skips multi-line HTML comments before standalone images', () => {
+      const encodedHtmlSource =
+        '<div class="box">Render &lt;span&gt;text&lt;/span&gt; here</div>\n\n' +
+        '<details class="orca-details" open>\n<summary>Check a &lt; b &gt; c</summary>\n\n' +
+        'Body paragraph here.\n\n</details>'
+      const commentBeforeImage =
+        '<!--\nMulti-line\nHTML comment\n-->\n\n![standalone](solo.png)\n\nAfter image.'
+
+      expect(alignWithRealRichEditor(encodedHtmlSource).alignment.sourceToPm).toEqual([0, 1])
+
+      const { alignment: commentAlignment } = alignWithRealRichEditor(commentBeforeImage)
+      expect(commentAlignment.sourceToPm).toEqual([1, 2])
+      expect(commentAlignment.pmToSource.slice(0, 3)).toEqual([null, 0, 1])
+    })
+
+    it('handles tab-indented triple backticks, lone interior CR in code, consecutive multi-unit named entities, blank-line-leading callouts, and fallback nits', () => {
+      // CommonMark §4.5: tab-indented triple backticks are an indented code block, not a fence.
+      const tabIndentedCode = ['\t```ts', '\tconst x = 1', '\t```'].join('\n')
+      assertRoundTrip(tabIndentedCode, lineRange(1, 2, 1, 7), '```ts', 0, [1, 3])
+      assertRoundTrip(tabIndentedCode, lineRange(2, 2, 2, 13), 'const x = 1', 0, [1, 3])
+
+      // Lone interior CR inside fenced code keeps exact per-line spans instead of whole-block atoms.
+      const loneCrCode = '```txt\nfoo\rbar\nbaz\n```'
+      assertRoundTrip(loneCrCode, lineRange(2, 5, 2, 8), 'bar', 0, [1, 4])
+      assertRoundTrip(loneCrCode, lineRange(3, 1, 3, 4), 'baz', 0, [1, 4])
+
+      // Consecutive multi-code-unit named entities (&fjlig; -> "fj", &Aopf; -> surrogate pair "𝔸") never split code points.
+      const consecutiveEntities = 'Start &fjlig;&amp; mid &Aopf;&amp; end'
+      const entityBlocks = extractMarkdownSourceBlocks(consecutiveEntities)
+      expect(entityBlocks[0].visibleText).toBe('Start fj& mid 𝔸& end')
+      assertRoundTrip(consecutiveEntities, lineRange(1, 7, 1, 14), 'fj', 0, [1, 1])
+      assertRoundTrip(consecutiveEntities, lineRange(1, 14, 1, 19), '&', 0, [1, 1])
+      assertRoundTrip(consecutiveEntities, lineRange(1, 24, 1, 30), '𝔸', 0, [1, 1])
+      assertRoundTrip(consecutiveEntities, lineRange(1, 30, 1, 35), '&', 1, [1, 1])
+
+      // Leading blank quote line before [!NOTE] still strips header and classifies header-line selections as callout-header.
+      const blankLeadCallout = ['>', '> [!NOTE]', '> NOTE'].join('\n')
+      expect(extractMarkdownSourceBlocks(blankLeadCallout)[0].visibleText).toBe('NOTE')
+      assertRoundTrip(blankLeadCallout, lineRange(3, 3, 3, 7), 'NOTE', 0, [1, 3])
+      expect(
+        projectSourceRangeToMarkdownAnchor(blankLeadCallout, lineRange(2, 1, 2, 10))
+      ).toMatchObject({
+        requiresBlockBorderFallback: true,
+        fallbackReason: 'callout-header'
+      })
+
+      // Selection starting on preceding blank line and ending on callout header still classifies as callout-header.
+      const precededCallout = ['', '> [!NOTE]', '> Body text.'].join('\n')
+      expect(
+        projectSourceRangeToMarkdownAnchor(precededCallout, lineRange(1, 1, 2, 10))
+      ).toMatchObject({
+        requiresBlockBorderFallback: true,
+        fallbackReason: 'callout-header'
+      })
+
+      // Out-of-bounds blockIndex obeys allowDocumentFallback consistently with missing line scopes.
+      expect(
+        resolveMarkdownVisibleSelectionToSourceRange(precededCallout, {
+          selectedVisibleText: 'Body text.',
+          blockIndex: 99
+        })
+      ).toBeNull()
+      const oobFallback = resolveMarkdownVisibleSelectionToSourceRange(precededCallout, {
+        selectedVisibleText: 'Body text.',
+        blockIndex: 99,
+        allowDocumentFallback: true
+      })
+      expect(oobFallback).not.toBeNull()
+      expect(oobFallback!.matchedExactScope).toBe(false)
+      expect(oobFallback!.range).toEqual(lineRange(3, 3, 3, 13))
     })
   })
 

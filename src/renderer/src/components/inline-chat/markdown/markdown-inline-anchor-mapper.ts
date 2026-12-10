@@ -141,7 +141,11 @@ export function projectSourceRangeToMarkdownAnchor(
     lastContentSourceEnd === null
   ) {
     const isCalloutHeader = intersecting.some(
-      (block) => block.calloutKind !== undefined && normalizedRange.startLine === block.startLine
+      (block) =>
+        block.calloutKind !== undefined &&
+        ((normalizedRange.startLine <= block.startLine &&
+          normalizedRange.endLine >= block.startLine) ||
+          (block.segments.length > 0 && selEndOffset <= block.segments[0].sourceStart))
     )
     return {
       mdBlockStartLine,
@@ -197,18 +201,21 @@ export function resolveMarkdownVisibleSelectionToSourceRange(
   if (typeof input.blockIndex === 'number') {
     const targetBlock = doc.blocks[input.blockIndex]
     if (!targetBlock) {
-      return null
-    }
-    const scoped = resolveNeedleInBlockStream(
-      doc,
-      [targetBlock],
-      combineBlockStreams([targetBlock]),
-      normalizedNeedle,
-      targetOccurrence,
-      true
-    )
-    if (scoped || !input.allowDocumentFallback) {
-      return scoped
+      if (!input.allowDocumentFallback) {
+        return null
+      }
+    } else {
+      const scoped = resolveNeedleInBlockStream(
+        doc,
+        [targetBlock],
+        combineBlockStreams([targetBlock]),
+        normalizedNeedle,
+        targetOccurrence,
+        true
+      )
+      if (scoped || !input.allowDocumentFallback) {
+        return scoped
+      }
     }
   } else if (
     typeof input.mdBlockStartLine === 'number' ||

@@ -1,3 +1,5 @@
+import remarkParse from 'remark-parse'
+import { unified } from 'unified'
 import { parseMarkdownDocLink } from '../../editor/markdown/documents/markdown-doc-links'
 import type {
   MarkdownSourceLineIndex,
@@ -16,7 +18,9 @@ export type SpanBuilderContext = {
 
 const ASCII_PUNCTUATION_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/
 const HTML_ENTITY_RE = /^&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([a-zA-Z][a-zA-Z0-9]{1,31}));/
-const MAX_NAMED_ENTITY_DECODED_UNITS = 4
+const MAX_NAMED_ENTITY_CACHE_SIZE = 256
+const htmlEntityDecoderProcessor = unified().use(remarkParse).freeze()
+const decodedNamedEntityCache = new Map<string, string | null>()
 
 type MatchedPiece = {
   readonly text: string
@@ -65,6 +69,26 @@ export function appendSpecialInlineMarker(
   })
 }
 
+function decodeNamedHtmlEntity(rawEntity: string): string | null {
+  const cached = decodedNamedEntityCache.get(rawEntity)
+  if (cached !== undefined) {
+    return cached
+  }
+  // Wrap with literal `x` so decoded characters like `#`, `>`, or `*` never trigger Markdown block syntax.
+  const tree = htmlEntityDecoderProcessor.parse(`x${rawEntity}x`)
+  const paragraph = tree.children[0]
+  const textNode = paragraph?.type === 'paragraph' ? paragraph.children[0] : undefined
+  const inner =
+    textNode?.type === 'text' && textNode.value.startsWith('x') && textNode.value.endsWith('x')
+      ? textNode.value.slice(1, -1)
+      : null
+  const decoded = inner !== null && inner !== rawEntity ? inner : null
+  if (decodedNamedEntityCache.size < MAX_NAMED_ENTITY_CACHE_SIZE) {
+    decodedNamedEntityCache.set(rawEntity, decoded)
+  }
+  return decoded
+}
+
 function matchHtmlEntityAt(
   source: string,
   si: number,
@@ -87,38 +111,9 @@ function matchHtmlEntityAt(
     }
     return null
   }
-  if (
-    value.charAt(vi) === '&' &&
-    source.slice(si, si + entityLen) === value.slice(vi, vi + entityLen)
-  ) {
-    return null
-  }
-  const nextSourcePos = si + entityLen
-  const maxDecoded = Math.min(MAX_NAMED_ENTITY_DECODED_UNITS, value.length - vi)
-  for (let decodedLen = 1; decodedLen <= maxDecoded; decodedLen += 1) {
-    const nextValuePos = vi + decodedLen
-    if (nextValuePos === value.length) {
-      return { entityLen, decodedLen }
-    }
-    if (nextSourcePos >= limitOffset) {
-      continue
-    }
-    const nextSourceChar = source.charAt(nextSourcePos)
-    if (nextSourceChar === '\\' || nextSourceChar === '&') {
-      return { entityLen, decodedLen }
-    }
-    if (source.charCodeAt(nextSourcePos) !== value.charCodeAt(nextValuePos)) {
-      continue
-    }
-    if (
-      nextValuePos + 1 >= value.length ||
-      nextSourcePos + 1 >= limitOffset ||
-      source.charCodeAt(nextSourcePos + 1) === value.charCodeAt(nextValuePos + 1) ||
-      source.charAt(nextSourcePos + 1) === '\\' ||
-      source.charAt(nextSourcePos + 1) === '&'
-    ) {
-      return { entityLen, decodedLen }
-    }
+  const decoded = decodeNamedHtmlEntity(match[0])
+  if (decoded !== null && value.startsWith(decoded, vi)) {
+    return { entityLen, decodedLen: decoded.length }
   }
   return null
 }

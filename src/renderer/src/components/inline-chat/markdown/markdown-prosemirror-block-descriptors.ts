@@ -71,7 +71,13 @@ export function normalizeProseMirrorBlockKind(rawKind: string): NormalizedAlignm
 function hasNonTextInlineAtom(node: ProseMirrorNode): boolean {
   let found = false
   node.descendants((descendant) => {
-    if (descendant.isLeaf && !descendant.isText && descendant.type.name !== 'hardBreak') {
+    // Exclude rawMarkdownHtmlInline so multi-line HTML comments do not masquerade as standalone image/math atoms.
+    if (
+      descendant.isLeaf &&
+      !descendant.isText &&
+      descendant.type.name !== 'hardBreak' &&
+      descendant.type.name !== 'rawMarkdownHtmlInline'
+    ) {
       found = true
       return false
     }

@@ -52,7 +52,6 @@ function decodeBasicHtmlEntities(value: string): string {
 export function extractHtmlBlockVisibleText(rawHtml: string): string {
   const parts: string[] = []
   let pos = 0
-  let noMoreCloseTag = false
 
   while (pos < rawHtml.length) {
     const ltIdx = rawHtml.indexOf('<', pos)
@@ -72,13 +71,8 @@ export function extractHtmlBlockVisibleText(rawHtml: string): string {
       pos = closeComment + 3
       continue
     }
-    if (noMoreCloseTag) {
-      parts.push(rawHtml.slice(ltIdx))
-      break
-    }
     const gtIdx = rawHtml.indexOf('>', ltIdx + 1)
     if (gtIdx === -1) {
-      noMoreCloseTag = true
       parts.push(rawHtml.slice(ltIdx))
       break
     }

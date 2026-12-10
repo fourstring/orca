@@ -1,5 +1,66 @@
 import type { GitHubCalloutKind } from '../../../../../shared/github/markdown/github-callouts'
+import type { MarkdownSourceLineIndex } from './markdown-source-coordinates'
 import { appendVisibleSegment, type SpanBuilderContext } from './markdown-source-text-matcher'
+
+const EMPTY_QUOTE_LINE_RE = /^[ \t>]*$/
+const ATX_HEADING_PREFIX_RE = /^#{1,6}(?:[ \t]+|$)/
+const HTML_BR_TAG_RE = /^<br\s*\/?>$/i
+
+export function appendInlineHtmlBreak(
+  ctx: SpanBuilderContext,
+  rawHtml: string,
+  offsets: { start: number; end: number } | null
+): void {
+  if (HTML_BR_TAG_RE.test(rawHtml.trim())) {
+    appendVisibleSegment(
+      ctx,
+      '\n',
+      offsets?.start ?? ctx.cursor,
+      offsets?.end ?? ctx.cursor,
+      'break'
+    )
+  }
+  if (offsets) {
+    ctx.cursor = Math.max(ctx.cursor, offsets.end)
+  }
+}
+
+export function delimiterLengthForNode(nodeType: string, source: string, pos: number): number {
+  if (nodeType === 'emphasis') {
+    return 1
+  }
+  return nodeType === 'strong' || source.startsWith('~~', pos) ? 2 : 1
+}
+
+export function skipAtxHeadingPrefix(
+  source: string,
+  startPos: number,
+  limitOffset: number
+): number {
+  const prefix = ATX_HEADING_PREFIX_RE.exec(source.slice(startPos, limitOffset))
+  return prefix ? startPos + prefix[0].length : startPos
+}
+
+export function skipTableCellPrefix(source: string, startPos: number, limitOffset: number): number {
+  let pos = startPos
+  while (pos < limitOffset && /[| \t]/.test(source.charAt(pos))) {
+    pos += 1
+  }
+  return pos
+}
+
+export function hasOnlyEmptyQuoteLinesBefore(
+  lineIndex: MarkdownSourceLineIndex,
+  fromLine: number,
+  beforeLine: number
+): boolean {
+  for (let lineNo = fromLine; lineNo < beforeLine; lineNo += 1) {
+    if (!EMPTY_QUOTE_LINE_RE.test(lineIndex.lines[lineNo - 1] ?? '')) {
+      return false
+    }
+  }
+  return true
+}
 
 export function skipLineContinuationPrefix(
   source: string,

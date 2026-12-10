@@ -5,7 +5,7 @@ import {
   type SpanBuilderContext
 } from './markdown-source-text-matcher'
 
-const FENCED_CODE_START_RE = /^[ \t]{0,3}(?:`{3,}|~{3,})/
+const FENCED_CODE_START_RE = /^ {0,3}(?:`{3,}|~{3,})/
 
 export function appendMatchedInlineCode(
   ctx: SpanBuilderContext,
@@ -76,10 +76,11 @@ export function appendMatchedCodeLines(
       continue
     }
     if (lineNo >= 1 && lineNo <= endLine && lineNo <= ctx.lineIndex.lines.length) {
-      const rawLine = ctx.lineIndex.lines[lineNo - 1]
+      const rawLineLen = ctx.lineIndex.lines[lineNo - 1].length
       const lineBase = ctx.lineIndex.lineStartOffsets[lineNo - 1]
-      const quotePrefixLen = skipBlockquotePrefixes(rawLine, blockquoteDepth)
-      const colIdx = rawLine.indexOf(codeLine, quotePrefixLen)
+      const parsedLine = ctx.source.slice(lineBase, lineBase + rawLineLen)
+      const quotePrefixLen = skipBlockquotePrefixes(parsedLine, blockquoteDepth)
+      const colIdx = parsedLine.indexOf(codeLine, quotePrefixLen)
       if (colIdx !== -1) {
         appendVisibleSegment(
           ctx,

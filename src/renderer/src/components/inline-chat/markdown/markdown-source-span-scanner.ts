@@ -11,7 +11,15 @@ import {
   type MarkdownSpecialInlineKind,
   type MarkdownVisibleSegment
 } from './markdown-source-coordinates'
-import { appendMatchedBreak, skipCalloutHeaderPrefix } from './markdown-source-line-prefixes'
+import {
+  appendInlineHtmlBreak,
+  appendMatchedBreak,
+  delimiterLengthForNode,
+  hasOnlyEmptyQuoteLinesBefore,
+  skipAtxHeadingPrefix,
+  skipCalloutHeaderPrefix,
+  skipTableCellPrefix
+} from './markdown-source-line-prefixes'
 import {
   appendMatchedDocLink,
   appendMatchedTextNode,
@@ -45,9 +53,6 @@ type TraversalContext = SpanBuilderContext & {
 }
 type OffsetSpan = { start: number; end: number }
 
-const ATX_HEADING_PREFIX_RE = /^#{1,6}(?:[ \t]+|$)/
-const HTML_BR_TAG_RE = /^<br\s*\/?>$/i
-
 export function getAstNodeOffsets(
   node: MarkdownAstNode,
   lineIndex: MarkdownSourceLineIndex
@@ -56,9 +61,8 @@ export function getAstNodeOffsets(
     return null
   }
   const { start: s, end: e } = node.position
-  const start =
-    typeof s.offset === 'number' ? s.offset : lineColToOffset(lineIndex, s.line, s.column)
-  const end = typeof e.offset === 'number' ? e.offset : lineColToOffset(lineIndex, e.line, e.column)
+  const start = s.offset ?? lineColToOffset(lineIndex, s.line, s.column)
+  const end = e.offset ?? lineColToOffset(lineIndex, e.line, e.column)
   return { start, end: Math.max(start, end) }
 }
 
@@ -82,13 +86,6 @@ function extractPlainNodeText(node: MarkdownAstNode): string {
     return node.value ?? ''
   }
   return node.children ? node.children.map(extractPlainNodeText).join('') : ''
-}
-
-function delimiterLengthForNode(nodeType: string, source: string, pos: number): number {
-  if (nodeType === 'emphasis') {
-    return 1
-  }
-  return nodeType === 'strong' || source.startsWith('~~', pos) ? 2 : 1
 }
 
 function collectChildrenWithBlockBreaks(
@@ -187,16 +184,7 @@ function collectNodeSegments(
       advanceCursor(ctx, offsets)
       return
     case 'html':
-      if (HTML_BR_TAG_RE.test((node.value ?? '').trim())) {
-        appendVisibleSegment(
-          ctx,
-          '\n',
-          offsets?.start ?? ctx.cursor,
-          offsets?.end ?? ctx.cursor,
-          'break'
-        )
-      }
-      advanceCursor(ctx, offsets)
+      appendInlineHtmlBreak(ctx, node.value ?? '', offsets)
       return
     case 'link':
     case 'linkReference':
@@ -216,18 +204,17 @@ function collectNodeSegments(
       collectInlineChildren(ctx, node.children, limit)
       return
     }
-    case 'heading': {
+    case 'heading':
       if (offsets) {
-        ctx.cursor = Math.max(ctx.cursor, offsets.start)
-        const prefix = ATX_HEADING_PREFIX_RE.exec(ctx.source.slice(ctx.cursor, offsets.end))
-        if (prefix) {
-          ctx.cursor += prefix[0].length
-        }
+        ctx.cursor = skipAtxHeadingPrefix(
+          ctx.source,
+          Math.max(ctx.cursor, offsets.start),
+          offsets.end
+        )
       }
       collectInlineChildren(ctx, node.children, limit)
       advanceCursor(ctx, offsets)
       return
-    }
     case 'paragraph': {
       if (offsets) {
         ctx.cursor = Math.max(ctx.cursor, offsets.start)
@@ -247,7 +234,12 @@ function collectNodeSegments(
       const onOpeningLine =
         firstChild?.type === 'paragraph' &&
         typeof node.position?.start.line === 'number' &&
-        firstChild.position?.start.line === node.position.start.line
+        typeof firstChild.position?.start.line === 'number' &&
+        hasOnlyEmptyQuoteLinesBefore(
+          ctx.lineIndex,
+          node.position.start.line,
+          firstChild.position.start.line
+        )
       ctx.pendingCalloutKind = calloutKind && onOpeningLine ? calloutKind : null
       ctx.blockquoteDepth += 1
       collectChildrenWithBlockBreaks(ctx, node.children ?? [], limit)
@@ -259,14 +251,17 @@ function collectNodeSegments(
     case 'code':
     case 'math':
       if (offsets) {
-        const sLine = offsetToLineCol(ctx.lineIndex, offsets.start).line
-        const eLine = offsetToLineCol(ctx.lineIndex, Math.max(offsets.start, offsets.end - 1)).line
+        const startLine = offsetToLineCol(ctx.lineIndex, offsets.start).line
+        const endLine = offsetToLineCol(
+          ctx.lineIndex,
+          Math.max(offsets.start, offsets.end - 1)
+        ).line
         appendMatchedCodeLines(
           ctx,
           node.type,
           node.value ?? '',
-          sLine,
-          eLine,
+          startLine,
+          endLine,
           offsets,
           ctx.blockquoteDepth
         )
@@ -274,10 +269,11 @@ function collectNodeSegments(
       return
     case 'tableCell':
       if (offsets) {
-        ctx.cursor = Math.max(ctx.cursor, offsets.start)
-        while (ctx.cursor < offsets.end && /[| \t]/.test(ctx.source.charAt(ctx.cursor))) {
-          ctx.cursor += 1
-        }
+        ctx.cursor = skipTableCellPrefix(
+          ctx.source,
+          Math.max(ctx.cursor, offsets.start),
+          offsets.end
+        )
       }
       collectInlineChildren(ctx, node.children, limit)
       advanceCursor(ctx, offsets)
