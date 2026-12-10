@@ -71,8 +71,8 @@ export function conversationRecordReader(store: {
     ...(store.isSessionInBackground
       ? {
           isSessionInBackground: (sessionId: string) =>
-            store.getConversation(sessionId)?.purpose !== 'inline-chat' &&
-            store.isSessionInBackground!(sessionId)
+            store.isSessionInBackground!(sessionId) &&
+            store.getConversation(sessionId)?.purpose !== 'inline-chat'
         }
       : {}),
     ...(store.listVisibleSessionIds ? { listVisibleSessionIds: store.listVisibleSessionIds } : {}),

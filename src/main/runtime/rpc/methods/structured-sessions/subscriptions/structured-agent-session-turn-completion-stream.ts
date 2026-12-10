@@ -54,6 +54,7 @@ export const STRUCTURED_AGENT_SESSION_TURN_COMPLETION_METHODS = [
       if (stream.isClosed()) {
         return
       }
+      const isMobile = ctx.clientKind === 'mobile'
       dispose = host.subscribeTurnCompletions({
         id: subscriptionId,
         // A client that cannot read an agent's rows is not told that agent's edges either.
@@ -66,7 +67,8 @@ export const STRUCTURED_AGENT_SESSION_TURN_COMPLETION_METHODS = [
                 : undefined
           if (
             sessionId === undefined ||
-            clientReadsStructuredSessionAgent(ctx, host.sessionAgent(sessionId) ?? '')
+            (!(isMobile && host.deps.store.getConversation(sessionId)?.purpose === 'inline-chat') &&
+              clientReadsStructuredSessionAgent(ctx, host.sessionAgent(sessionId) ?? ''))
           ) {
             emit(event)
           }

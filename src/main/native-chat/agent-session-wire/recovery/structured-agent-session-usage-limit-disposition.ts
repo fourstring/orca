@@ -40,8 +40,8 @@ export const openUsageLimitChats = (store: OpenChats): string[] => [
 ]
 
 export const isUsageLimitChatOpen = (store: OpenChats, id: string): boolean =>
-  !isInlineChatSession(store, id) &&
-  (store.isSessionTabVisible(id) || store.isSessionInBackground(id))
+  (store.isSessionTabVisible(id) || store.isSessionInBackground(id)) &&
+  !isInlineChatSession(store, id)
 
 /** Everything but a reset to wait for: Orca would continue this cut once it has one. */
 export function usageLimitCutContinuable(

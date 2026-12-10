@@ -325,8 +325,7 @@ export class StructuredAgentSessionStatusFeed {
     publisher?: StructuredAgentSessionStatusPublisher
   ): void {
     // Suppress live and startup saved-status publications for inline-chat from reaching host/sidebar/wake-lock sinks.
-    const purpose = summary.purpose ?? this.deps.getConversation(summary.sessionId)?.purpose
-    if (purpose === 'inline-chat') {
+    if (summary.purpose === 'inline-chat') {
       return
     }
     try {

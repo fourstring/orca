@@ -95,16 +95,20 @@ export function sessionTabPlaceCheck(
 ): (id: string) => SessionTabPlace {
   const retired = store.isSessionTabRetired
   const visible = retired ? undefined : store.getVisibleSessionTabIndex?.()
+  const legacyAllTabbed = !retired && !visible?.present
   const tabbed = retired
     ? (id: string) => !retired(id)
     : visible?.present
       ? (id: string) => visible.sessionIds.includes(id)
       : () => true
   return (id) => {
-    if (store.getRecord(id)?.purpose === 'inline-chat') {
-      return 'closed'
+    if (tabbed(id)) {
+      return legacyAllTabbed && store.getRecord(id)?.purpose === 'inline-chat' ? 'closed' : 'tab'
     }
-    return tabbed(id) ? 'tab' : store.isSessionInBackground?.(id) === true ? 'background' : 'closed'
+    return store.isSessionInBackground?.(id) === true &&
+      store.getRecord(id)?.purpose !== 'inline-chat'
+      ? 'background'
+      : 'closed'
   }
 }
 

@@ -154,6 +154,11 @@ export function unclosedStructuredSessions(
   ]
 }
 
+const isInlineChatSession = (
+  host: ReturnType<typeof getStructuredAgentSessionHost>,
+  sessionId: string
+): boolean => host?.deps?.store?.getConversation?.(sessionId)?.purpose === 'inline-chat'
+
 /** Close the supplied set on ordinary and forced removal; deadline leaves unattempted sessions unverifiable without re-enumerating. */
 export async function closeStructuredSessionsForWorktree(
   progress: StructuredSweepProgress,
@@ -172,7 +177,11 @@ export async function closeStructuredSessionsForWorktree(
       return
     }
     const host = getStructuredAgentSessionHost()
-    const surface = host ? captureStructuredSessionSurface(host, session.sessionId, runtime) : null
+    // Stop live inline-chat children without retiring tab visibility so surviving records keep background membership.
+    const surface =
+      host && !isInlineChatSession(host, session.sessionId)
+        ? captureStructuredSessionSurface(host, session.sessionId, runtime)
+        : null
     const outcome = await closeStructuredAgentSessionChild(session.sessionId, {
       ...(runtime ? { runtime } : {}),
       surface
@@ -205,7 +214,7 @@ export async function retireStructuredSessionTabsForWorktree(
 ): Promise<void> {
   for (const session of sessions) {
     const host = getStructuredAgentSessionHost()
-    if (host) {
+    if (host && !isInlineChatSession(host, session.sessionId)) {
       await retireCapturedStructuredSessionSurface(
         host,
         session.sessionId,

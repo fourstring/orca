@@ -24,6 +24,7 @@ import { makeTestBot } from './bot.test-fixture'
 import { searchBotChats } from './bot-chat-search-host'
 import { readBotChatTree, readBotChatTreeParts, type BotChatTreeHost } from './bot-chat-tree-host'
 import { createBotChatTreeIndex } from './bot-chat-tree-index'
+import { botOfSession } from './bot-session-tabs'
 
 const CHAT = testOrcaSessionId('parent-chat')
 const KEPT = testOrcaSessionId('kept-worker')
@@ -303,4 +304,78 @@ it('matches deduplicated home worker chats by chat title, preview, and transcrip
   // A worker chat that stays shown in the tree matches once as a chat row, not twice as a worker row.
   const shownWorkerHit = await searchWith('Parent worker chat', [parentWorker])
   expect(shownWorkerHit.matches).toEqual([{ chatId: parentWorker, workerKeys: null }])
+})
+
+it('excludes inline-chat records in a bot home from botOfSession, rebuild, and incremental tree updates', () => {
+  dir = mkdtempSync(join(tmpdir(), 'orca-bot-chat-tree-inline-'))
+  const orchestration = new OrchestrationDb(join(dir, 'orchestration.db'))
+  db = orchestration
+  const bot = makeTestBot()
+  const home = folderWorkspaceKey(bot.folderWorkspaceId)
+  const existingInline = testOrcaSessionId('existing-inline')
+  const addedInline = testOrcaSessionId('added-inline')
+  const makeHomeView = (
+    sessionId: typeof CHAT,
+    purpose?: 'inline-chat'
+  ): AgentSessionConversationView => {
+    const base = agentSessionRecordFixture(agentSessionLeaseFixture({ sessionId }))
+    return agentSessionConversationView({
+      ...base,
+      ...(purpose ? { purpose } : {}),
+      location: { ...base.location, workspaceId: home }
+    })
+  }
+  const records = new Map<string, AgentSessionConversationView>([
+    [CHAT, makeHomeView(CHAT)],
+    [existingInline, makeHomeView(existingInline, 'inline-chat')]
+  ])
+  const sessionLookup = {
+    deps: { store: { getConversation: (id: string) => records.get(id) ?? null } }
+  }
+  expect(botOfSession({ list: () => [bot] }, CHAT, sessionLookup)?.id).toBe(bot.id)
+  expect(botOfSession({ list: () => [bot] }, existingInline, sessionLookup)).toBeNull()
+
+  let committed: (ids: readonly string[], tabsChanged: boolean) => void = () => {}
+  const changed = vi.fn()
+  const index = createBotChatTreeIndex({
+    bots: () => [bot],
+    records: () => ({
+      getRecord: (id) => records.get(id) ?? null,
+      listRecords: () => [...records.values()],
+      conversationCount: () => records.size,
+      onRecordsChanged: (listener) => {
+        committed = listener
+        return () => {}
+      }
+    }),
+    db: () => orchestration,
+    backgroundRuns: { botOfLook: () => null, botOfTidyUp: () => null },
+    inputs: () => ({ bot, workspaceId: home, links: [], automationById: new Map(), runs: [] }),
+    changed
+  })
+
+  const initial = index.base(bot)
+  expect([...initial.chats.keys()]).toEqual([CHAT])
+  expect(initial.sessionByPaneKey.has(chatPaneKey(existingInline))).toBe(false)
+  expect(index.botOfSession(CHAT)).toBe(bot.id)
+  expect(index.botOfSession(existingInline)).toBeNull()
+  expect(index.verify(bot.id).drift).toBe(false)
+
+  // Adding, updating, and deleting an inline-chat in the bot home emits no spurious notice or drift.
+  records.set(addedInline, makeHomeView(addedInline, 'inline-chat'))
+  committed([addedInline], false)
+  expect(changed).not.toHaveBeenCalled()
+  expect(index.botOfSession(addedInline)).toBeNull()
+  expect(index.base(bot).chats.has(addedInline)).toBe(false)
+  expect(index.base(bot).sessionByPaneKey.has(chatPaneKey(addedInline))).toBe(false)
+
+  records.set(addedInline, { ...makeHomeView(addedInline, 'inline-chat'), updatedAt: 999 })
+  committed([addedInline], false)
+  expect(changed).not.toHaveBeenCalled()
+
+  records.delete(addedInline)
+  committed([addedInline], false)
+  expect(changed).not.toHaveBeenCalled()
+  expect(index.verify(bot.id).drift).toBe(false)
+  index.dispose()
 })

@@ -12,14 +12,17 @@ type SessionLookup = {
   deps?: { store: Pick<StructuredAgentSessionHost['deps']['store'], 'getConversation'> }
 }
 
-/** The bot whose home a session lives in; null for any other session. */
+/** The bot whose home a session lives in; null for inline-chat or any other session. */
 export function botOfSession(
   bots: Pick<BotController, 'list'>,
   sessionId: string,
   host: SessionLookup | null = getStructuredAgentSessionHost()
 ): Bot | null {
-  const workspaceId = host?.deps?.store.getConversation(sessionId)?.location.workspaceId
-  return botOfHomeWorkspace(bots.list(), workspaceId)
+  const conversation = host?.deps?.store.getConversation(sessionId)
+  if (!conversation || conversation.purpose === 'inline-chat') {
+    return null
+  }
+  return botOfHomeWorkspace(bots.list(), conversation.location.workspaceId)
 }
 
 /** Whether a session lives in a bot's home, where a closed tab leaves it running in the bot's Activity. */
