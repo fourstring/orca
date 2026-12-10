@@ -5,7 +5,6 @@ import type {
 import type { AgentSessionStatusSummary } from '../../../../shared/agent-session/agent-session-wire'
 import type { AgentChildWorkEvidence } from '../../../../shared/agent-status/child-work/agent-status-child-work-evidence'
 import type { AgentChildWorkRecord } from '../../../../shared/agent-status/child-work/agent-status-child-work'
-import type { AgentChildWorkReconcileOutcome } from '../../../../shared/agent-status/child-work/agent-status-child-work-evidence-admission'
 import type { AgentChildWorkView } from '../../../../shared/agent-status/child-work/agent-status-child-work-view'
 import {
   parseAgentStatusSubject,
@@ -21,49 +20,20 @@ import type {
   StatusFeedSession,
   StructuredAgentSessionStatusFeedDeps
 } from './structured-agent-session-status-feed-deps'
+import type { StructuredChildWorkAuthority } from '../command-details/structured-command-detail-slots'
 import type {
-  StructuredChildWorkAuthority,
-  StructuredCommandDetailSlot
-} from '../command-details/structured-command-detail-slots'
+  CapturedChildWorkStops,
+  StructuredAgentSessionStatusPublisher,
+  StructuredAgentSessionStatusSink,
+  StructuredCommandDetailRecord
+} from './structured-agent-session-status-sink-types'
 
-export type StructuredCommandDetailRecord = {
-  record: AgentChildWorkRecord
-  slot: StructuredCommandDetailSlot | undefined
-}
-
-export type StructuredAgentSessionStatusPublisher = {
-  publish: (
-    summary: AgentSessionStatusSummary,
-    subject: AgentStatusStructuredSessionSubject
-  ) => void
-  forget: (subject: AgentStatusStructuredSessionSubject) => void
-}
-
-export type StructuredAgentSessionStatusSink = StructuredAgentSessionStatusPublisher & {
-  withSavedStatusGroup?: (visit: (sink: StructuredAgentSessionStatusPublisher) => void) => void
-  /** Address evidence by the parent row’s landed subject. */
-  /** `authority`: only a current bound Codex producer at the conversation's owner fence. */
-  publishChildWork?: (
-    subject: AgentStatusStructuredSessionSubject,
-    evidence: AgentChildWorkEvidence[],
-    provider: AgentSessionRecord['provider'],
-    authority?: StructuredChildWorkAuthority
-  ) => AgentChildWorkReconcileOutcome | null | void
-  readChildWork?: (subject: AgentStatusStructuredSessionSubject) => AgentChildWorkView[]
-  /** Includes host-only facts omitted from views. */
-  readChildWorkRecords?: (subject: AgentStatusStructuredSessionSubject) => AgentChildWorkRecord[]
-  readChildWorkHandles?: (subject: AgentStatusStructuredSessionSubject) => ReadonlySet<string>
-  /** One child of this exact parent by its indexed ID, with its private exact command if any. */
-  readCommandDetail?: (
-    subject: AgentStatusStructuredSessionSubject,
-    childWorkId: string
-  ) => StructuredCommandDetailRecord | null
-}
-
-export type CapturedChildWorkStops = {
-  current: (handleId: string) => boolean
-  acknowledge: (evidence: readonly AgentChildWorkEvidence[]) => void
-}
+export type {
+  CapturedChildWorkStops,
+  StructuredAgentSessionStatusPublisher,
+  StructuredAgentSessionStatusSink,
+  StructuredCommandDetailRecord
+} from './structured-agent-session-status-sink-types'
 
 /** Retain addresses through record removal for final callbacks. */
 export class StructuredAgentSessionStatusOwnership {
@@ -101,7 +71,11 @@ export class StructuredAgentSessionStatusOwnership {
     location?: AgentSessionExecutionLocation,
     sink: StructuredAgentSessionStatusPublisher | undefined = this.sink()
   ): void {
-    if (!sink || (!location && !this.subjects.has(summary.sessionId))) {
+    if (
+      summary.purpose === 'inline-chat' ||
+      !sink ||
+      (!location && !this.subjects.has(summary.sessionId))
+    ) {
       return
     }
     const subject = location
@@ -147,14 +121,19 @@ export class StructuredAgentSessionStatusOwnership {
     sessionId: string,
     location: AgentSessionExecutionLocation,
     provider: AgentSessionRecord['provider'],
-    now: number
+    now: number,
+    purpose?: AgentSessionRecord['purpose']
   ): void {
+    if (purpose === 'inline-chat') {
+      return
+    }
     if (!this.matchesLocation(sessionId, location)) {
       this.publish(
         {
           sessionId,
           workspaceId: location.workspaceId,
           agent: provider,
+          ...(purpose ? { purpose } : {}),
           status: null,
           latestPrompt: '',
           runtimePermission: null,
@@ -179,17 +158,26 @@ export class StructuredAgentSessionStatusOwnership {
     this.observeChildWork(sessionId, evidence)
     const apply = (boundFence?: number) => {
       if (deps.sessions.get(sessionId) === session && !deps.rowRetired?.(sessionId)) {
-        try {
-          this.establish(sessionId, session.params.location, session.params.provider, deps.now())
-        } catch (error) {
-          deps.logger.warn('status sink publish failed', {
-            scope: 'status-sink-publish',
-            sessionId,
-            error
-          })
+        const conversation = deps.getConversation(sessionId)
+        if (conversation?.purpose !== 'inline-chat') {
+          try {
+            this.establish(
+              sessionId,
+              session.params.location,
+              session.params.provider,
+              deps.now(),
+              conversation?.purpose
+            )
+          } catch (error) {
+            deps.logger.warn('status sink publish failed', {
+              scope: 'status-sink-publish',
+              sessionId,
+              error
+            })
+          }
         }
         // Never stamp a fence on an unfenced, synthetic, replaced or late producer callback.
-        const ownerFence = deps.getConversation(sessionId)?.currentFence
+        const ownerFence = conversation?.currentFence
         const authority =
           boundFence !== undefined &&
           boundFence > 0 &&

@@ -69,3 +69,27 @@ it.each([true, false])(
     expect(isUsageLimitChatOpen(store, LOOK)).toBe(false)
   }
 )
+
+it('never closes or schedules usage-limit continuation for a purpose inline-chat background session', async () => {
+  rig = await createQueuedMessageTestRig({
+    attach: { purpose: 'inline-chat' },
+    usageLimitAutoContinue: {
+      isEnabled: () => true,
+      isWorkspaceAsleep: () => false,
+      subscribe: () => () => {}
+    }
+  })
+  const { host, store } = rig
+  await eventually(() =>
+    expect(host.collaboratorsForTests().sessions.get(LOOK)?.child?.phase).toBe('ready')
+  )
+  await store.backfillBackgroundSessions(() => false)
+
+  expect(store.isSessionInBackground(LOOK)).toBe(true)
+  expect(isUsageLimitChatOpen(store, LOOK)).toBe(false)
+
+  await closeSupersededLook(host, LOOK)
+
+  expect(store.isSessionInBackground(LOOK)).toBe(true)
+  expect(store.isSessionExplicitlyClosed(LOOK)).toBe(false)
+})

@@ -60,6 +60,7 @@ export const STRUCTURED_AGENT_SESSION_STATUS_METHODS = [
       if (stream.isClosed()) {
         return
       }
+      const isMobile = ctx.clientKind === 'mobile'
       dispose = host.subscribeStatus({
         id: subscriptionId,
         readsAgent: (agent) => clientReadsStructuredSessionAgent(ctx, agent),
@@ -71,7 +72,11 @@ export const STRUCTURED_AGENT_SESSION_STATUS_METHODS = [
                 ? {
                     conversationNames: event.conversationNames.filter((note) => {
                       const record = host.deps.store.getConversation(note.sessionId)
-                      return record && clientReadsStructuredSessionAgent(ctx, record.provider)
+                      return (
+                        record &&
+                        !(isMobile && record.purpose === 'inline-chat') &&
+                        clientReadsStructuredSessionAgent(ctx, record.provider)
+                      )
                     })
                   }
                 : {}),
@@ -79,17 +84,24 @@ export const STRUCTURED_AGENT_SESSION_STATUS_METHODS = [
                 ? {
                     namingActiveSessionIds: event.namingActiveSessionIds.filter((sessionId) => {
                       const record = host.deps.store.getConversation(sessionId)
-                      return record && clientReadsStructuredSessionAgent(ctx, record.provider)
+                      return (
+                        record &&
+                        !(isMobile && record.purpose === 'inline-chat') &&
+                        clientReadsStructuredSessionAgent(ctx, record.provider)
+                      )
                     })
                   }
                 : {}),
-              sessions: event.sessions.filter((session) =>
-                clientReadsStructuredSessionAgent(ctx, session.agent)
+              sessions: event.sessions.filter(
+                (session) =>
+                  !(isMobile && session.purpose === 'inline-chat') &&
+                  clientReadsStructuredSessionAgent(ctx, session.agent)
               )
             })
           } else if (
             event.type !== 'status' ||
-            clientReadsStructuredSessionAgent(ctx, event.session.agent)
+            (!(isMobile && event.session.purpose === 'inline-chat') &&
+              clientReadsStructuredSessionAgent(ctx, event.session.agent))
           ) {
             emit(event)
           }

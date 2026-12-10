@@ -94,7 +94,9 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
   ): void => {
     const record = recordStore.getRecord(sessionId)
     const workspaceId =
-      record && record.location.executionHostId === LOCAL_EXECUTION_HOST_ID
+      record &&
+      record.purpose !== 'inline-chat' &&
+      record.location.executionHostId === LOCAL_EXECUTION_HOST_ID
         ? record.location.workspaceId
         : null
     bySession.set(sessionId, workspaceId)
@@ -176,6 +178,7 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
       const record = recordStore.getRecord(sessionId)
       if (
         record &&
+        record.purpose !== 'inline-chat' &&
         record.location.executionHostId === LOCAL_EXECUTION_HOST_ID &&
         record.location.workspaceId === worktreeId
       ) {
@@ -196,7 +199,10 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
           if (recordStore.isSessionUnreadable?.(conversation.sessionId)) {
             return 'unverified'
           }
-          if (isUsageLimitChatOpen(recordStore, conversation.sessionId)) {
+          if (
+            conversation.purpose !== 'inline-chat' &&
+            isUsageLimitChatOpen(recordStore, conversation.sessionId)
+          ) {
             target.add(conversation.sessionId)
           }
         }

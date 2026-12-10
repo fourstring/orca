@@ -154,7 +154,9 @@ export function createStructuredAgentSessionRestartResume(
     const markers = (await readActionMarkers(sessionIds)).filter(
       (marker) => !isSessionClosed(marker.sessionId)
     )
-    await revealMarkers(markers)
+    await revealMarkers(
+      markers.filter((marker) => deps.store.getRecord(marker.sessionId)?.purpose !== 'inline-chat')
+    )
     const requested = new Set(sessionIds ?? markers.map((marker) => marker.sessionId))
     const derived = await derive(markers, 'may-be-held')
     retireSuperseded(derived.superseded)

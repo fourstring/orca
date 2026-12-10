@@ -14,8 +14,10 @@ export async function readAgentSessionWorkspaceAttention(
 ): Promise<(StructuredAttentionRead & { scope: AgentSessionExecutionLocation })[]> {
   const reads = await Promise.all(
     conversations
-      .filter((conversation) =>
-        agentSessionExecutionLocationsEqual(conversation.location, location)
+      .filter(
+        (conversation) =>
+          conversation.purpose !== 'inline-chat' &&
+          agentSessionExecutionLocationsEqual(conversation.location, location)
       )
       .map(async ({ sessionId, location: scope }) => {
         try {

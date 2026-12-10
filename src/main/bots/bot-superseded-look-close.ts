@@ -8,9 +8,15 @@ export async function closeSupersededLook(
   sessionId: string
 ): Promise<void> {
   const { store } = host.deps
-  const agent = store.getConversation(sessionId)?.provider
+  const conversation = store.getConversation(sessionId)
+  const agent = conversation?.provider
   // One someone continued and is still running ends on its own; the next look closes it.
-  if (!agent || !store.isSessionInBackground(sessionId) || !chatIsIdle(host, sessionId)) {
+  if (
+    !agent ||
+    conversation.purpose === 'inline-chat' ||
+    !store.isSessionInBackground(sessionId) ||
+    !chatIsIdle(host, sessionId)
+  ) {
     return
   }
   await host.setSessionTabVisibility(sessionId, false)

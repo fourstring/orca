@@ -81,7 +81,7 @@ export function createStructuredAgentSessionTabSurface(
     listSessionTabs: (): StructuredAgentSessionTab[] =>
       host.deps.store.listVisibleSessionIds().flatMap((sessionId) => {
         const record = host.deps.store.getConversation(sessionId)
-        return record
+        return record && record.purpose !== 'inline-chat'
           ? [{ sessionId, workspaceId: record.location.workspaceId, agent: record.provider }]
           : []
       }),
