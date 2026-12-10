@@ -316,7 +316,7 @@ export class AgentSessionStoreTransactions {
       if (heldBefore !== heldNow) {
         this.heldChangeListeners.forEach((listener) => listener())
       }
-      this.recordsChanged.notify(writes)
+      this.recordsChanged.notify(writes, published, draft, this.journalDatabase.stateDirectory)
     }
   }
 }

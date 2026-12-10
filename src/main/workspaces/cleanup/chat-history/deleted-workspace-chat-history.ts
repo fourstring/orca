@@ -37,6 +37,7 @@ import {
   createCodexWriterLockSession,
   prepareCodexRolloutWriterLocks
 } from '../../../codex/history/cleanup/codex-rollout-writer-lock'
+import { isInlineChatTranscriptProtected } from '../../../inline-chat/inline-chat-provider-handle-index'
 import {
   buildChatHistorySweepSummary,
   logChatHistorySweepSummary,
@@ -60,6 +61,7 @@ export type ChatHistorySweepDeps = {
   store: RuntimeStore
   now: number
   signal?: AbortSignal
+  domainDbPath?: string
   listSessions: (scopePaths: string[], signal?: AbortSignal) => Promise<AiVaultSession[]>
   deleteSessions: (
     targets: ChatHistoryTarget[],
@@ -164,6 +166,9 @@ export async function sweepDeletedWorkspaceChatHistory(
       deps.deleteSessions(
         targets,
         async (target) => {
+          if (isInlineChatTranscriptProtected(target, deps.domainDbPath)) {
+            return false
+          }
           if (target.agent === 'codex') {
             const verdict = await checkCodexRolloutStillIdleInGoneFolder(
               target.filePath,

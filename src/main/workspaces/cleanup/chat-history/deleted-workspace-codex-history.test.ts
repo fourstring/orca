@@ -18,7 +18,20 @@ import { dirname, join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AiVaultSession } from '../../../../shared/ai-vault/contracts/ai-vault-types'
+import {
+  claudeProviderHandle,
+  codexProviderHandle
+} from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
+import { encodeAgentSessionRecord } from '../../../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
+import {
+  agentSessionLeaseFixture,
+  agentSessionRecordFixture
+} from '../../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
+import { invalidateInlineChatProviderHandleIndex } from '../../../inline-chat/inline-chat-provider-handle-index'
+import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../../native-chat/agent-session-journal/database/journal-domain-schema-001'
+import { setStructuredAgentSessionHost } from '../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import type { RuntimeStore } from '../../../runtime/construction/runtime-store-contract'
+import SyncDatabase from '../../../sqlite/sync-database'
 import {
   createCodexRolloutDeleteKeptCounts,
   deleteCodexRolloutsPermanently,
@@ -52,6 +65,8 @@ afterEach(() => {
   for (const child of children.splice(0)) {
     child.kill()
   }
+  setStructuredAgentSessionHost(null)
+  invalidateInlineChatProviderHandleIndex()
   vi.unstubAllEnvs()
   if (root) {
     rmSync(root, { recursive: true, force: true })
@@ -748,6 +763,103 @@ describe('archive and compression races', () => {
     expect(result.deleted).toBe(1)
     expect(result.failed).toBe(0)
   })
+})
+
+it('keeps inline-chat Codex rollouts and Claude JSONLs on worktree deletion without an installed host', async () => {
+  setStructuredAgentSessionHost(null)
+  root = mkdtempSync(join(tmpdir(), 'orca-inline-chat-cleanup-'))
+  const userData = join(root, 'user-data')
+  const gone = join(root, 'workspaces', 'app', 'gone')
+  const codexHome = join(root, 'codex')
+  vi.stubEnv('ORCA_USER_DATA_PATH', userData)
+  for (const dir of [
+    join(root, 'workspaces', 'app', 'live'),
+    join(codexHome, 'thread-writer-locks'),
+    userData
+  ]) {
+    mkdirSync(dir, { recursive: true })
+  }
+
+  const domainDbPath = join(userData, 'agent-session-domain.db')
+  const db = new SyncDatabase(domainDbPath)
+  try {
+    db.exec(JOURNAL_DOMAIN_SCHEMA_001)
+    const insert = db.prepare(
+      'INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)'
+    )
+    for (const [id, provider, handle, purpose] of [
+      ['ic-codex', 'codex', codexProviderHandle(uuid(801)), 'inline-chat'],
+      ['ord-codex', 'codex', codexProviderHandle(uuid(802)), undefined],
+      ['ic-claude', 'claude', claudeProviderHandle(uuid(803), null), 'inline-chat']
+    ] as const) {
+      const base = agentSessionRecordFixture(agentSessionLeaseFixture({ sessionId: id }))
+      const rec = {
+        ...base,
+        sessionId: id,
+        provider,
+        ...(purpose ? { purpose } : {}),
+        providerHandleChain: [{ ...base.providerHandleChain[0]!, linkId: `l-${id}`, handle }]
+      }
+      insert.run(id, JSON.stringify(encodeAgentSessionRecord(rec)))
+    }
+  } finally {
+    db.close()
+  }
+
+  const codexBody = rollout(gone, [gone], { historyMode: 'legacy', large: false })
+  const claudeBody = `${JSON.stringify({ type: 'user', cwd: gone, message: { role: 'user', content: 'hi' } })}\n`
+  const claudeDir = join(root, 'claude', 'projects', '-gone')
+  const files = {
+    inlineCodex: write(join(codexHome, ...DATED, NAMED(801)), codexBody),
+    ordinaryCodex: write(join(codexHome, ...DATED, NAMED(802)), codexBody),
+    inlineClaude: write(join(claudeDir, `${uuid(803)}.jsonl`), claudeBody),
+    ordinaryClaude: write(join(claudeDir, `${uuid(804)}.jsonl`), claudeBody)
+  }
+  const listed = [
+    ['codex', uuid(801), files.inlineCodex],
+    ['codex', uuid(802), files.ordinaryCodex],
+    ['claude', uuid(803), files.inlineClaude],
+    ['claude', uuid(804), files.ordinaryClaude]
+  ].map(
+    ([agent, sessionId, filePath]) =>
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: test fixture
+      ({
+        executionHostId: 'local',
+        agent,
+        sessionId,
+        cwd: gone,
+        filePath,
+        modifiedAt: WRITTEN.toISOString()
+      }) as AiVaultSession
+  )
+
+  const result = await sweepDeletedWorkspaceChatHistory({
+    store: makeStore(root),
+    now: NOW,
+    domainDbPath,
+    listSessions: async () => listed,
+    isEnabled: () => true,
+    deleteSessions: async (targets, shouldDelete, stillGone) => {
+      const codex = await deleteCodexRolloutsPermanently(
+        targets.filter((t) => t.agent === 'codex'),
+        shouldDelete,
+        async () => ({ homes: [codexHome], protectedRoots: [] }),
+        undefined,
+        stillGone
+      )
+      let claudeDeleted = 0
+      for (const t of targets.filter((t) => t.agent === 'claude')) {
+        if (await shouldDelete(t)) {
+          unlinkSync(t.filePath)
+          claudeDeleted += 1
+        }
+      }
+      return { ...codex, deleted: codex.deleted + claudeDeleted }
+    }
+  })
+
+  expect(Object.values(files).filter(exists)).toEqual([files.inlineCodex, files.inlineClaude])
+  expect(result.transcripts.deleted).toBe(2)
 })
 
 function exists(path: string): boolean {

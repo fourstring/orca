@@ -5,7 +5,11 @@ import {
 } from '../../native-chat/conversation-adoption/structured-agent-cli-conversations'
 import type { StructuredAgentRuntimeMetadata } from '../../runtime/agent-session/installation/structured-agent-runtime-registration-types'
 import { commandName, commandProgramIndex, shellCommands } from './shell-command-words'
-import type { StructuredAgentId } from '../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
+import type {
+  AgentSessionProviderHandleLink,
+  StructuredAgentId
+} from '../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
+import type { AgentSessionPurpose } from '../../../shared/agent-session/lifecycle/agent-session-record'
 import { parseWslUncPath } from '../../../shared/file-access/wsl-paths'
 import type { AgentSessionConversationView } from '../../../shared/agent-session/lifecycle/leases/agent-session-conversation-view'
 import { isCursorAcpSessionStorePath } from '../../../shared/ai-vault/session-display/cursor-acp-session-path'
@@ -29,13 +33,13 @@ import {
   type StructuredProviderSessionOwnership
 } from '../../native-chat/agent-session-wire/host/structured-provider-session-ownership'
 
+export type HistoryRowOwnership = StructuredProviderSessionOwnership & {
+  purpose?: AgentSessionPurpose
+}
+
 // Each row asks the store's ownership index, so a projection never walks every saved chat.
 export function historyRowOwnershipLookup():
-  | ((row: {
-      agent: string
-      sessionId: string
-      filePath?: string
-    }) => StructuredProviderSessionOwnership | null)
+  | ((row: { agent: string; sessionId: string; filePath?: string }) => HistoryRowOwnership | null)
   | null {
   const host = getStructuredAgentSessionHost()
   if (!host) {
@@ -43,11 +47,14 @@ export function historyRowOwnershipLookup():
   }
   const { store } = host.deps
   // A long chain's links can fill a page, so each chat is projected once per projection.
-  const projected = new Map<string, Map<string, StructuredProviderSessionOwnership[]>>()
+  const projected = new Map<string, Map<string, HistoryRowOwnership[]>>()
   const ownedBy = (view: AgentSessionConversationView) => {
     let byKey = projected.get(view.sessionId)
     if (!byKey) {
-      byKey = Map.groupBy(listStructuredProviderSessionOwnership([view]), ownershipKey)
+      const entries: HistoryRowOwnership[] = listStructuredProviderSessionOwnership([view]).map(
+        (entry) => (view.purpose ? { ...entry, purpose: view.purpose } : entry)
+      )
+      byKey = Map.groupBy(entries, providerHistoryOwnershipKey)
       projected.set(view.sessionId, byKey)
     }
     return byKey
@@ -63,7 +70,7 @@ export function historyRowOwnershipLookup():
     // Per provider the first head link, else the first link, in listing order.
     const owners = historyRowOwners(row.agent)
     const found = owners.flatMap((owner) => {
-      const key = ownershipKey({ provider: owner, providerSessionId: row.sessionId })
+      const key = providerHistoryOwnershipKey({ provider: owner, providerSessionId: row.sessionId })
       const owned = store
         .conversationsKeyedBy(ownershipKeys, key)
         .flatMap((view) => ownedBy(view).get(key) ?? [])
@@ -126,7 +133,7 @@ function chatRowPriority(
 function journalConversationOwnership(
   view: AgentSessionConversationView,
   rowSessionId: string
-): StructuredProviderSessionOwnership {
+): HistoryRowOwnership {
   const head = view.providerHandleChain.at(-1)
   const history = structuredAgentRuntimeMetadata(view.provider)?.sessionHistory
   const headKey = head ? recordConversationKey(view, head) : null
@@ -139,6 +146,7 @@ function journalConversationOwnership(
     providerSessionId,
     conversationName: view.conversationName,
     ownerObservation: view.ownerObservation,
+    ...(view.purpose ? { purpose: view.purpose } : {}),
     role: 'head',
     key: headKey ?? {
       family: conversationFamily(view.provider),
@@ -163,18 +171,26 @@ export function historyRowOfDeletedChat():
     )
 }
 
-const ownershipKey = (ownership: { provider: string; providerSessionId: string }): string =>
-  `${ownership.provider}\0${ownership.providerSessionId}`
+export function providerHistoryOwnershipKey(ownership: {
+  provider: string
+  providerSessionId: string
+}): string {
+  return `${ownership.provider}\0${ownership.providerSessionId}`
+}
+
+export function providerHandleChainRowSessionIds(
+  provider: string,
+  providerHandleChain: readonly AgentSessionProviderHandleLink[]
+): string[] {
+  const history = structuredAgentRuntimeMetadata(provider)?.sessionHistory
+  return history ? providerHandleChain.map((link) => history.rowSessionId(link)) : []
+}
 
 // Every link of a chat whose agent lists history, as `listStructuredProviderSessionOwnership` keys it.
-const ownershipKeys: AgentSessionConversationKeys = ({ provider, providerHandleChain }) => {
-  const history = structuredAgentRuntimeMetadata(provider)?.sessionHistory
-  return history
-    ? providerHandleChain.map((link) =>
-        ownershipKey({ provider, providerSessionId: history.rowSessionId(link) })
-      )
-    : []
-}
+const ownershipKeys: AgentSessionConversationKeys = ({ provider, providerHandleChain }) =>
+  providerHandleChainRowSessionIds(provider, providerHandleChain).map((providerSessionId) =>
+    providerHistoryOwnershipKey({ provider, providerSessionId })
+  )
 
 /** One history row agent can correspond to several chat providers. */
 const HISTORY_ROW_OWNERS = new Map<string, StructuredAgentId[]>()

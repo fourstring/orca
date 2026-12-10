@@ -144,7 +144,12 @@ function readOrcaJournalSessionSync(args: {
         return null
       }
       const provider = parsedRecord ? extractString(parsedRecord.provider) : null
-      if (!parsedRecord || !provider || !isAiVaultAgent(provider)) {
+      if (
+        !parsedRecord ||
+        parsedRecord.purpose === 'inline-chat' ||
+        !provider ||
+        !isAiVaultAgent(provider)
+      ) {
         return null
       }
       const countRow = asRecord(
