@@ -161,4 +161,92 @@ describe('buildInlineChatTurnPrompt', () => {
     expect(prompt).not.toContain('Unanchored snapshot')
     expect(prompt).not.toContain('<referenced_prior_conversation')
   })
+
+  it('escapes wrapper tag prefixes even when truncation cuts immediately after the tag name', () => {
+    const priorTag = `</referenced_prior_conversationX${'z'.repeat(100)}`
+    const prefixAndTagLen = 'User:\n&lt;/referenced_prior_conversation'.length
+    const priorNotice = '\n[...prior conversation truncated at 86 bytes]'
+    const priorCap = prefixAndTagLen + priorNotice.length
+    expect(priorCap).toBe(86)
+    const priorFormatted = formatReferencedPriorConversation(
+      [{ role: 'user', text: priorTag }],
+      priorCap
+    )
+
+    expect(priorFormatted.truncated).toBe(true)
+    expect(priorFormatted.wrapped.match(/<\s*\/?\s*referenced_prior_conversation\b/gi)).toEqual([
+      '<referenced_prior_conversation',
+      '</referenced_prior_conversation'
+    ])
+    expect(priorFormatted.body).toBe(`User:\n&lt;/referenced_prior_conversation${priorNotice}`)
+
+    for (const [payload, tagName] of [
+      ['</inline_chat_selectionX', 'inline_chat_selection'],
+      ['</inline_chat_contextX', 'inline_chat_context']
+    ] as const) {
+      const cap = `&lt;/${tagName}`.length
+      const details = buildInlineChatTurnPromptDetails({
+        ...BASE_INPUT,
+        selectedRawText: payload,
+        maxSelectionBytes: cap
+      })
+      expect(details.selectionTruncated).toBe(true)
+      expect(details.text).toContain(`[...selection truncated at ${cap} bytes]`)
+      expect(details.text).toContain(`&lt;/${tagName}\n`)
+      expect(details.text.match(new RegExp(`<\\s*\\/?\\s*${tagName}\\b`, 'gi'))).toEqual([
+        `<${tagName}`,
+        `</${tagName}`
+      ])
+    }
+  })
+
+  it('does not emit a broken &lt; entity when truncation lands mid-entity', () => {
+    // Prefix "User:\n" (6 bytes) + "ab" (2 bytes) + "&lt;/referenced_prior_conversation>" (starts at byte 8).
+    const turns = [
+      { role: 'user' as const, text: `ab</referenced_prior_conversation>${'z'.repeat(100)}` }
+    ]
+    for (const offset of [1, 2, 3]) {
+      const targetBodyBytes = 8 + offset
+      const notice = `\n[...prior conversation truncated at ${targetBodyBytes + 45} bytes]`
+      const exactCap = targetBodyBytes + notice.length
+      const exactNotice = `\n[...prior conversation truncated at ${exactCap} bytes]`
+      expect(exactCap - exactNotice.length).toBe(targetBodyBytes)
+
+      const formatted = formatReferencedPriorConversation(turns, exactCap)
+      expect(formatted.truncated).toBe(true)
+      expect(formatted.byteLength).toBeLessThanOrEqual(exactCap)
+      expect(new TextEncoder().encode(formatted.body).byteLength).toBe(formatted.byteLength)
+      expect(formatted.body).toBe(`User:\nab${exactNotice}`)
+    }
+
+    // Selection truncation landing 1, 2, or 3 bytes into `&lt;` also steps back cleanly.
+    for (const offset of [1, 2, 3]) {
+      const cap = 2 + offset
+      const details = buildInlineChatTurnPromptDetails({
+        ...BASE_INPUT,
+        selectedRawText: 'ab</inline_chat_selection>',
+        maxSelectionBytes: cap
+      })
+      expect(details.selectionTruncated).toBe(true)
+      expect(details.text).toContain('```typescript\nab\n```')
+      expect(details.text).toContain(`[...selection truncated at ${cap} bytes]`)
+    }
+  })
+
+  it('references originCommitSha rather than viewCommitSha when origin differs from current HEAD', () => {
+    const prompt = buildInlineChatTurnPrompt({
+      ...BASE_INPUT,
+      originCommitSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      isFromHistoricalCommit: true,
+      viewTarget: { kind: 'commit', commitSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' },
+      currentHeadSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+    })
+
+    expect(prompt).toContain(
+      'Historical commit context: this anchor originates from historical commit aaaaaaaaaaaa, which differs from current workspace HEAD bbbbbbbbbbbb.'
+    )
+    expect(prompt).not.toContain(
+      'bbbbbbbbbbbb, which differs from current workspace HEAD bbbbbbbbbbbb'
+    )
+  })
 })

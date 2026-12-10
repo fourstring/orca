@@ -6,7 +6,7 @@ import {
   validateInlineChatRelativePath
 } from '../../inline-chat/inline-chat-path-validation'
 import { lazyZodSchema } from '../../schema/lazy-zod-schema'
-import { isUtf8ByteLengthWithinLimit } from '../../text/utf8-byte-limits'
+import { isUtf8ByteLengthWithinLimit, measureUtf8ByteLength } from '../../text/utf8-byte-limits'
 import { StructuredAgent } from '../structured-agent-session/structured-agent-session-core-params'
 import { Identifier } from '../structured-agent-session/structured-agent-session-identifiers'
 import {
@@ -16,6 +16,7 @@ import {
 
 export const MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES = 1024 * 1024
 export const MAX_INLINE_CHAT_DIRTY_HUNKS = 50_000
+export const MAX_INLINE_CHAT_SELECTED_LINES = 50_000
 export const MAX_INLINE_CHAT_CONTEXT_BYTES = 64 * 1024
 export const MAX_INLINE_CHAT_TITLE_LENGTH = 200
 
@@ -24,6 +25,24 @@ const WORKTREE_SELECTOR_MAX_LENGTH = 4096
 function utf8BoundedString(maxBytes: number, message: string, minLength = 0) {
   const base = minLength > 0 ? z.string().min(minLength) : z.string()
   return base.refine((value) => isUtf8ByteLengthWithinLimit(value, maxBytes), message)
+}
+
+function areSelectedLinesWithinUtf8Limit(lines: readonly string[], maxBytes: number): boolean {
+  let totalBytes = 0
+  for (let index = 0; index < lines.length; index += 1) {
+    if (index > 0) {
+      totalBytes += 1
+      if (totalBytes > maxBytes) {
+        return false
+      }
+    }
+    const measured = measureUtf8ByteLength(lines[index], { stopAfterBytes: maxBytes - totalBytes })
+    if (measured.exceededLimit) {
+      return false
+    }
+    totalBytes += measured.byteLength
+  }
+  return true
 }
 
 const InlineChatEntityId = lazyZodSchema(() => Identifier('Invalid inline chat identifier'))
@@ -80,8 +99,8 @@ export const InlineChatLineRangeSchema = lazyZodSchema(() =>
     .refine(
       (range) =>
         range.endLine > range.startLine ||
-        (range.endLine === range.startLine && range.endCol > range.startCol),
-      'Selection range must be non-empty with end after start'
+        (range.endLine === range.startLine && range.endCol >= range.startCol),
+      'Selection end must not precede start'
     )
 )
 
@@ -109,9 +128,9 @@ export const InlineChatDirtyBufferPayloadSchema = lazyZodSchema(() =>
       selectedLines: z
         .array(z.string())
         .min(1)
+        .max(MAX_INLINE_CHAT_SELECTED_LINES)
         .refine(
-          (lines) =>
-            isUtf8ByteLengthWithinLimit(lines.join('\n'), MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES),
+          (lines) => areSelectedLinesWithinUtf8Limit(lines, MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES),
           'Selected lines exceed 1 MiB limit'
         ),
       contextBefore: utf8BoundedString(
@@ -147,6 +166,34 @@ function buildAnchorSelectionFields() {
   }
 }
 
+function buildSharedCreateThreadFields() {
+  return {
+    worktree: InlineChatWorktreeSelector,
+    agent: StructuredAgent,
+    permissionMode: InlineChatPermissionChoiceSchema.optional(),
+    options: AgentSessionOptions.optional(),
+    selection: AgentSessionSelectionSchema.optional(),
+    title: InlineChatThreadTitleSchema.optional(),
+    firstMessage: z
+      .strictObject({
+        clientMessageId: Identifier('Invalid client message id'),
+        body: SendBody,
+        selection: AgentSessionSelectionSchema.optional()
+      })
+      .optional(),
+    clientOperationId: Identifier('Invalid client operation id').optional()
+  }
+}
+
+function validateOptionsOrSelection(
+  params: { options?: unknown; selection?: unknown },
+  ctx: z.RefinementCtx
+): void {
+  if (params.options !== undefined && params.selection !== undefined) {
+    ctx.addIssue({ code: 'custom', message: 'Choose options or selection' })
+  }
+}
+
 function validateAnchorSelectionInvariants(
   params: {
     range: { startLine: number; endLine: number }
@@ -167,15 +214,15 @@ function validateAnchorSelectionInvariants(
       message: 'Markdown block end line must be greater than or equal to start line'
     })
   }
-  if (params.dirtyBuffer?.kind === 'hunks') {
-    const expectedLineCount = params.range.endLine - params.range.startLine + 1
-    if (params.dirtyBuffer.selectedLines.length !== expectedLineCount) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['dirtyBuffer', 'selectedLines'],
-        message: 'selectedLines length must match the inclusive line count of range'
-      })
-    }
+  if (
+    params.dirtyBuffer?.kind === 'hunks' &&
+    params.dirtyBuffer.selectedLines.length !== params.range.endLine - params.range.startLine + 1
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['dirtyBuffer', 'selectedLines'],
+      message: 'selectedLines length must match the inclusive line count of range'
+    })
   }
 }
 
@@ -191,34 +238,31 @@ export const InlineChatResolveForFileParams = lazyZodSchema(() =>
   })
 )
 
-export const InlineChatCreateParams = lazyZodSchema(() =>
+export const InlineChatCreateNewAnchorParams = lazyZodSchema(() =>
   z
     .strictObject({
-      worktree: InlineChatWorktreeSelector,
+      ...buildSharedCreateThreadFields(),
       ...buildAnchorSelectionFields(),
-      anchorId: InlineChatEntityId.optional(),
       languageId: z.string().max(128).nullable().optional(),
-      isDiffOriginalSide: z.boolean().optional(),
-      agent: StructuredAgent,
-      permissionMode: InlineChatPermissionChoiceSchema.optional(),
-      options: AgentSessionOptions.optional(),
-      selection: AgentSessionSelectionSchema.optional(),
-      title: InlineChatThreadTitleSchema.optional(),
-      firstMessage: z
-        .strictObject({
-          clientMessageId: Identifier('Invalid client message id'),
-          body: SendBody,
-          selection: AgentSessionSelectionSchema.optional()
-        })
-        .optional(),
-      clientOperationId: Identifier('Invalid client operation id').optional()
+      isDiffOriginalSide: z.boolean().optional()
     })
     .superRefine((params, ctx) => {
       validateAnchorSelectionInvariants(params, ctx)
-      if (params.options !== undefined && params.selection !== undefined) {
-        ctx.addIssue({ code: 'custom', message: 'Choose options or selection' })
-      }
+      validateOptionsOrSelection(params, ctx)
     })
+)
+
+export const InlineChatCreateOnAnchorParams = lazyZodSchema(() =>
+  z
+    .strictObject({
+      ...buildSharedCreateThreadFields(),
+      anchorId: InlineChatEntityId
+    })
+    .superRefine(validateOptionsOrSelection)
+)
+
+export const InlineChatCreateParams = lazyZodSchema(() =>
+  z.union([InlineChatCreateNewAnchorParams, InlineChatCreateOnAnchorParams])
 )
 
 export const InlineChatForkParams = lazyZodSchema(() =>
@@ -244,10 +288,7 @@ export const InlineChatBranchInWorkspaceParams = lazyZodSchema(() =>
       title: InlineChatThreadTitleSchema.optional(),
       clientOperationId: Identifier('Invalid client operation id').optional()
     })
-    .refine(
-      (params) => params.options === undefined || params.selection === undefined,
-      'Choose options or selection'
-    )
+    .superRefine(validateOptionsOrSelection)
 )
 
 export const InlineChatReanchorParams = lazyZodSchema(() =>
