@@ -1,36 +1,22 @@
-import { diffArrays } from 'diff'
+import {
+  backOffCompactBoundaries,
+  countTargetLinesInFullFile,
+  extractAllSharedCoreSide,
+  xdlCleanupCoreSide
+} from './git-hunk-xdl-cleanup'
 import type { InlineChatLineDiffHunk } from './inline-chat-types'
 
 /**
- * Cap shared-line edit distance below Git xdiff's XDL_MAX_COST_MIN (256 half-distance)
- * cutoff so JS never anchors lines that Git's non-minimal Myers fallback might drop.
+ * Cap core edit distance safely below Git xdiff's XDL_MAX_COST_MIN (256 half-distance)
+ * heuristic cutoff so JS never anchors lines that Git's non-minimal Myers fallback might drop.
  */
-const MAX_EXACT_SHARED_EDIT_DISTANCE = 250
+const MAX_EXACT_CORE_EDIT_DISTANCE = 250
 
-/** Matches Git xdiff's minimum provisional-discard frequency floor (xdl_cleanup_records). */
-const HIGH_FREQUENCY_LINE_THRESHOLD = 5
+/** Matches `blame-line-mapping.ts` so pathological diffs never stall the renderer UI thread. */
+const DEFAULT_DIFF_TIMEOUT_MS = 50
 
-function countLineOccurrences(lines: readonly string[]): Map<string, number> {
-  const counts = new Map<string, number>()
-  for (const line of lines) {
-    counts.set(line, (counts.get(line) ?? 0) + 1)
-  }
-  return counts
-}
-
-function extractMatchingLines(
-  lines: readonly string[],
-  shouldKeep: (line: string, index: number) => boolean
-): { subset: string[]; indices: number[] } {
-  const subset: string[] = []
-  const indices: number[] = []
-  for (let i = 0; i < lines.length; i += 1) {
-    if (shouldKeep(lines[i], i)) {
-      subset.push(lines[i])
-      indices.push(i)
-    }
-  }
-  return { subset, indices }
+export type ConservativeLineDiffOptions = {
+  timeoutMs?: number
 }
 
 function backtrackExtremeShortestPath(
@@ -69,22 +55,35 @@ function backtrackExtremeShortestPath(
 }
 
 /**
- * Exact O(M + N + D^2) intersection of all shortest edit scripts via upper/lower envelope
- * backtracking over Myers frontiers (every mandatory match lies in both P_max and P_min).
+ * Single-pass O(M + N + D^2) Myers sandwich: discovers the minimal edit distance while recording
+ * frontiers and intersects the unique upper (P_max) and lower (P_min) shortest paths.
  */
 function computeMandatoryMatchesByMyersSandwich(
   oldLines: readonly string[],
   newLines: readonly string[],
-  exactD: number
-): Int32Array {
+  maxEditDistance: number,
+  deadlineMs: number
+): Int32Array | null {
   const oldLen = oldLines.length
   const newLen = newLines.length
   let x0 = 0
   while (x0 < oldLen && x0 < newLen && oldLines[x0] === newLines[x0]) {
     x0 += 1
   }
+  if (x0 === oldLen && x0 === newLen) {
+    const identity = new Int32Array(oldLen)
+    for (let i = 0; i < oldLen; i += 1) {
+      identity[i] = i
+    }
+    return identity
+  }
   const trace: Int32Array[] = [Int32Array.of(x0)]
-  outer: for (let d = 1; d <= exactD; d += 1) {
+  const maxD = Math.min(maxEditDistance, oldLen + newLen)
+  let finalD = -1
+  outer: for (let d = 1; d <= maxD; d += 1) {
+    if (Date.now() > deadlineMs) {
+      return null
+    }
     const prev = trace[d - 1]
     const next = new Int32Array(d + 1).fill(-1)
     trace.push(next)
@@ -105,12 +104,16 @@ function computeMandatoryMatchesByMyersSandwich(
       }
       next[idx] = x
       if (x === oldLen && y === newLen) {
+        finalD = d
         break outer
       }
     }
   }
-  const pMax = backtrackExtremeShortestPath(oldLines, newLines, trace, exactD, true)
-  const pMin = backtrackExtremeShortestPath(oldLines, newLines, trace, exactD, false)
+  if (finalD < 0) {
+    return null
+  }
+  const pMax = backtrackExtremeShortestPath(oldLines, newLines, trace, finalD, true)
+  const pMin = backtrackExtremeShortestPath(oldLines, newLines, trace, finalD, false)
   for (let i = 0; i < oldLen; i += 1) {
     if (pMax[i] !== pMin[i]) {
       pMax[i] = -1
@@ -119,111 +122,32 @@ function computeMandatoryMatchesByMyersSandwich(
   return pMax
 }
 
-function solveMandatorySubset(
-  oldLines: readonly string[],
-  newLines: readonly string[],
-  keepOld: (line: string, index: number) => boolean,
-  keepNew: (line: string, index: number) => boolean
+function solveMappedCoreSubset(
+  oldLen: number,
+  oldSub: { subset: string[]; indices: number[] },
+  newSub: { subset: string[]; indices: number[] },
+  deadlineMs: number
 ): Int32Array | null {
-  const oldSub = extractMatchingLines(oldLines, keepOld)
-  const newSub = extractMatchingLines(newLines, keepNew)
-  const fullMatches = new Int32Array(oldLines.length).fill(-1)
+  const mapped = new Int32Array(oldLen).fill(-1)
   if (oldSub.subset.length === 0 || newSub.subset.length === 0) {
-    return fullMatches
+    return mapped
   }
-  const changes = diffArrays(oldSub.subset, newSub.subset, {
-    maxEditLength: MAX_EXACT_SHARED_EDIT_DISTANCE
-  })
-  if (!changes) {
+  const subMatches = computeMandatoryMatchesByMyersSandwich(
+    oldSub.subset,
+    newSub.subset,
+    MAX_EXACT_CORE_EDIT_DISTANCE,
+    deadlineMs
+  )
+  if (!subMatches) {
     return null
   }
-  let editDistance = 0
-  for (const change of changes) {
-    if (change.added || change.removed) {
-      editDistance += change.count
-    }
-  }
-  const subMatches =
-    editDistance === 0
-      ? null
-      : computeMandatoryMatchesByMyersSandwich(oldSub.subset, newSub.subset, editDistance)
   for (let si = 0; si < oldSub.subset.length; si += 1) {
-    const sj = subMatches ? subMatches[si] : si
+    const sj = subMatches[si]
     if (sj !== -1) {
-      fullMatches[oldSub.indices[si]] = newSub.indices[sj]
+      mapped[oldSub.indices[si]] = newSub.indices[sj]
     }
   }
-  return fullMatches
-}
-
-function markPotentiallyDiscardedLines(
-  lines: readonly string[],
-  otherCounts: ReadonlyMap<string, number>
-): { keep: Uint8Array; hasDiscardedProvisional: boolean } {
-  const keep = new Uint8Array(lines.length)
-  let hasDiscardedProvisional = false
-  for (let i = 0; i < lines.length;) {
-    const count = otherCounts.get(lines[i]) ?? 0
-    if (count > 0 && count <= HIGH_FREQUENCY_LINE_THRESHOLD) {
-      keep[i] = 1
-      i += 1
-      continue
-    }
-    let j = i
-    let hasZero = false
-    let hasProvisional = false
-    while (j < lines.length) {
-      const nextCount = otherCounts.get(lines[j]) ?? 0
-      if (nextCount > 0 && nextCount <= HIGH_FREQUENCY_LINE_THRESHOLD) {
-        break
-      }
-      hasZero = hasZero || nextCount === 0
-      hasProvisional = hasProvisional || nextCount > HIGH_FREQUENCY_LINE_THRESHOLD
-      j += 1
-    }
-    if (!hasZero) {
-      keep.fill(1, i, j)
-    } else if (hasProvisional) {
-      hasDiscardedProvisional = true
-    }
-    i = j
-  }
-  return { keep, hasDiscardedProvisional }
-}
-
-function compactExpandMatches(
-  oldLines: readonly string[],
-  newLines: readonly string[],
-  cleanedMatches: Int32Array
-): Int32Array {
-  const expanded = new Int32Array(cleanedMatches)
-  const expandGap = (prevOld: number, prevNew: number, nextOld: number, nextNew: number): void => {
-    let i1 = prevOld + 1
-    let j1 = prevNew + 1
-    let i2 = nextOld - 1
-    let j2 = nextNew - 1
-    while (i1 <= i2 && j1 <= j2 && oldLines[i1] === newLines[j1]) {
-      expanded[i1] = j1
-      i1 += 1
-      j1 += 1
-    }
-    while (i2 >= i1 && j2 >= j1 && oldLines[i2] === newLines[j2]) {
-      expanded[i2] = j2
-      i2 -= 1
-      j2 -= 1
-    }
-  }
-  let prevOld = -1
-  let prevNew = -1
-  for (let i = 0; i < oldLines.length; i += 1) {
-    if (cleanedMatches[i] !== -1) {
-      expandGap(prevOld, prevNew, i, cleanedMatches[i])
-      prevOld = i
-      prevNew = cleanedMatches[i]
-    }
-  }
-  expandGap(prevOld, prevNew, oldLines.length, newLines.length)
-  return expanded
+  return mapped
 }
 
 function buildHunksFromMandatoryMatches(
@@ -260,7 +184,8 @@ function buildHunksFromMandatoryMatches(
 
 export function computeConservativeLineDiffHunksFromLines(
   oldLines: readonly string[],
-  newLines: readonly string[]
+  newLines: readonly string[],
+  options?: ConservativeLineDiffOptions
 ): InlineChatLineDiffHunk[] {
   const oldLen = oldLines.length
   const newLen = newLines.length
@@ -270,38 +195,77 @@ export function computeConservativeLineDiffHunksFromLines(
   if (newLen === 0) {
     return [{ oldStart: 1, oldCount: oldLen, newStart: 0, newCount: 0 }]
   }
-  const wholeFile = (): InlineChatLineDiffHunk[] => [
-    { oldStart: 1, oldCount: oldLen, newStart: 1, newCount: newLen }
-  ]
-  const oldCounts = countLineOccurrences(oldLines)
-  const newCounts = countLineOccurrences(newLines)
-  const mandatory = solveMandatorySubset(
-    oldLines,
-    newLines,
-    (line) => newCounts.has(line),
-    (line) => oldCounts.has(line)
-  )
-  if (!mandatory) {
-    return wholeFile()
+
+  // Exact `xdl_trim_ends` order: common prefix first, then non-overlapping common suffix.
+  let prefix = 0
+  while (prefix < oldLen && prefix < newLen && oldLines[prefix] === newLines[prefix]) {
+    prefix += 1
   }
-  const cleanOld = markPotentiallyDiscardedLines(oldLines, newCounts)
-  const cleanNew = markPotentiallyDiscardedLines(newLines, oldCounts)
-  if (cleanOld.hasDiscardedProvisional || cleanNew.hasDiscardedProvisional) {
-    const cleaned = solveMandatorySubset(
-      oldLines,
-      newLines,
-      (_line, index) => cleanOld.keep[index] === 1,
-      (_line, index) => cleanNew.keep[index] === 1
-    )
-    if (!cleaned) {
-      return wholeFile()
+  let suffix = 0
+  while (
+    prefix + suffix < oldLen &&
+    prefix + suffix < newLen &&
+    oldLines[oldLen - 1 - suffix] === newLines[newLen - 1 - suffix]
+  ) {
+    suffix += 1
+  }
+  if (prefix + suffix === oldLen && prefix + suffix === newLen) {
+    return []
+  }
+
+  const mandatory = new Int32Array(oldLen).fill(-1)
+  const keptOld = new Uint8Array(oldLen)
+  const keptNew = new Uint8Array(newLen)
+  for (let i = 0; i < prefix; i += 1) {
+    mandatory[i] = i
+    keptOld[i] = 1
+    keptNew[i] = 1
+  }
+  for (let s = 0; s < suffix; s += 1) {
+    mandatory[oldLen - 1 - s] = newLen - 1 - s
+    keptOld[oldLen - 1 - s] = 1
+    keptNew[newLen - 1 - s] = 1
+  }
+
+  const dend1 = oldLen - 1 - suffix
+  const dend2 = newLen - 1 - suffix
+  if (prefix <= dend1 && prefix <= dend2) {
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_DIFF_TIMEOUT_MS
+    const deadlineMs = timeoutMs <= 0 ? 0 : Date.now() + timeoutMs
+    const newCountsForOldCore = countTargetLinesInFullFile(newLines, oldLines, prefix, dend1)
+    const oldCountsForNewCore = countTargetLinesInFullFile(oldLines, newLines, prefix, dend2)
+    const cleanOld = xdlCleanupCoreSide(oldLines, prefix, dend1, newCountsForOldCore)
+    const cleanNew = xdlCleanupCoreSide(newLines, prefix, dend2, oldCountsForNewCore)
+    for (const idx of cleanOld.indices) {
+      keptOld[idx] = 1
     }
-    const expanded = compactExpandMatches(oldLines, newLines, cleaned)
-    for (let i = 0; i < oldLen; i += 1) {
-      if (mandatory[i] !== expanded[i]) {
-        mandatory[i] = -1
+    for (const idx of cleanNew.indices) {
+      keptNew[idx] = 1
+    }
+    const cleanedCore = solveMappedCoreSubset(oldLen, cleanOld, cleanNew, deadlineMs)
+    if (cleanedCore) {
+      if (cleanOld.hasDiscardedProvisional || cleanNew.hasDiscardedProvisional) {
+        const sharedCore = solveMappedCoreSubset(
+          oldLen,
+          extractAllSharedCoreSide(oldLines, prefix, dend1, newCountsForOldCore),
+          extractAllSharedCoreSide(newLines, prefix, dend2, oldCountsForNewCore),
+          deadlineMs
+        )
+        if (sharedCore) {
+          for (let i = prefix; i <= dend1; i += 1) {
+            if (cleanedCore[i] !== -1 && cleanedCore[i] === sharedCore[i]) {
+              mandatory[i] = cleanedCore[i]
+            }
+          }
+        }
+      } else {
+        for (let i = prefix; i <= dend1; i += 1) {
+          mandatory[i] = cleanedCore[i]
+        }
       }
     }
   }
+
+  backOffCompactBoundaries(oldLines, newLines, mandatory, keptOld, keptNew)
   return buildHunksFromMandatoryMatches(oldLen, newLen, mandatory)
 }

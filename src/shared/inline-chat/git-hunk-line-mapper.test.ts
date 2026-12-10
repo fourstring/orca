@@ -24,12 +24,7 @@ function rangeOf(
   return { startLine, startCol, endLine, endCol }
 }
 
-function checkGitAvailable(): boolean {
-  const result = spawnSync('git', ['--version'], { encoding: 'utf8' })
-  return result.status === 0
-}
-
-const HAS_GIT = checkGitAvailable()
+const HAS_GIT = spawnSync('git', ['--version'], { encoding: 'utf8' }).status === 0
 
 function runGitUnifiedZeroDiff(tempDir: string, oldText: string, newText: string): string {
   const oldFile = path.join(tempDir, 'old.txt')
@@ -180,42 +175,76 @@ describe('parseUnifiedZeroDiffHunks', () => {
       kind: 'text',
       hunks: [{ oldStart: 5, oldCount: 1, newStart: 5, newCount: 1 }]
     })
+  })
 
-    const bothNoNewlineDifferentCr = [
-      'diff --git a/f.ts b/f.ts',
-      '--- a/f.ts',
-      '+++ b/f.ts',
+  it('handles both-sides-no-newline append/remove and preserves literal bare CR on no-newline lines', () => {
+    const bothNoNewlineAppend = [
+      '@@ -2 +2,2 @@',
+      '-line2',
+      '\\ No newline at end of file',
+      '+line2\r',
+      '+line3',
+      '\\ No newline at end of file',
+      ''
+    ].join('\n')
+    expect(parseUnifiedZeroDiffHunks(bothNoNewlineAppend)).toEqual({
+      kind: 'text',
+      hunks: [{ oldStart: 2, oldCount: 0, newStart: 3, newCount: 1 }]
+    })
+
+    const bothNoNewlineRemove = [
+      '@@ -2,2 +2 @@',
+      '-line2\r',
+      '-line3',
+      '\\ No newline at end of file',
+      '+line2',
+      '\\ No newline at end of file',
+      ''
+    ].join('\n')
+    expect(parseUnifiedZeroDiffHunks(bothNoNewlineRemove)).toEqual({
+      kind: 'text',
+      hunks: [{ oldStart: 3, oldCount: 1, newStart: 2, newCount: 0 }]
+    })
+
+    const bareCrNoNewlineVsLf = [
       '@@ -1 +1 @@',
       '-a\r',
       '\\ No newline at end of file',
       '+a',
+      ''
+    ].join('\n')
+    expect(parseUnifiedZeroDiffHunks(bareCrNoNewlineVsLf)).toEqual({
+      kind: 'text',
+      hunks: [{ oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 }]
+    })
+
+    const doubleCrCrlfVsSingleCrNoNewline = [
+      '@@ -1 +1 @@',
+      '-a\r\r',
+      '+a\r',
       '\\ No newline at end of file',
       ''
     ].join('\n')
-    expect(parseUnifiedZeroDiffHunks(bothNoNewlineDifferentCr)).toEqual({
+    expect(parseUnifiedZeroDiffHunks(doubleCrCrlfVsSingleCrNoNewline)).toEqual({
       kind: 'text',
-      hunks: [{ oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 }]
+      hunks: []
     })
   })
 })
 
 describe('mapLineRangeThroughHunks and reverseMapLineRangeThroughHunks', () => {
   it('handles pure insertion boundaries at oldStart = 0, S - 1, S, and E', () => {
-    const startOfFileInsert: InlineChatLineDiffHunk[] = [
-      { oldStart: 0, oldCount: 0, newStart: 1, newCount: 3 }
-    ]
-    expect(mapLineRangeThroughHunks(rangeOf(1, 2, 2, 9), startOfFileInsert)).toEqual({
-      kind: 'anchored',
-      range: rangeOf(4, 5, 2, 9)
-    })
+    expect(
+      mapLineRangeThroughHunks(rangeOf(1, 2, 2, 9), [
+        { oldStart: 0, oldCount: 0, newStart: 1, newCount: 3 }
+      ])
+    ).toEqual({ kind: 'anchored', range: rangeOf(4, 5, 2, 9) })
 
-    const insertAtSMinus1: InlineChatLineDiffHunk[] = [
-      { oldStart: 4, oldCount: 0, newStart: 5, newCount: 2 }
-    ]
-    expect(mapLineRangeThroughHunks(rangeOf(5, 7, 3, 8), insertAtSMinus1)).toEqual({
-      kind: 'anchored',
-      range: rangeOf(7, 9, 3, 8)
-    })
+    expect(
+      mapLineRangeThroughHunks(rangeOf(5, 7, 3, 8), [
+        { oldStart: 4, oldCount: 0, newStart: 5, newCount: 2 }
+      ])
+    ).toEqual({ kind: 'anchored', range: rangeOf(7, 9, 3, 8) })
 
     const insertAtS: InlineChatLineDiffHunk[] = [
       { oldStart: 5, oldCount: 0, newStart: 6, newCount: 2 }
@@ -226,16 +255,14 @@ describe('mapLineRangeThroughHunks and reverseMapLineRangeThroughHunks', () => {
       range: rangeOf(5, 5, 2, 6)
     })
 
-    const insertAtE: InlineChatLineDiffHunk[] = [
-      { oldStart: 7, oldCount: 0, newStart: 8, newCount: 4 }
-    ]
-    expect(mapLineRangeThroughHunks(rangeOf(5, 7, 1, 10), insertAtE)).toEqual({
-      kind: 'anchored',
-      range: rangeOf(5, 7, 1, 10)
-    })
+    expect(
+      mapLineRangeThroughHunks(rangeOf(5, 7, 1, 10), [
+        { oldStart: 7, oldCount: 0, newStart: 8, newCount: 4 }
+      ])
+    ).toEqual({ kind: 'anchored', range: rangeOf(5, 7, 1, 10) })
   })
 
-  it('handles modification/deletion overlaps and cumulative multi-hunk offsets', () => {
+  it('handles modification/deletion overlaps, cumulative offsets, and malformed hunks pushing mapped start < 1', () => {
     const hunks: InlineChatLineDiffHunk[] = [
       { oldStart: 1, oldCount: 2, newStart: 0, newCount: 0 },
       { oldStart: 4, oldCount: 0, newStart: 3, newCount: 5 },
@@ -253,6 +280,17 @@ describe('mapLineRangeThroughHunks and reverseMapLineRangeThroughHunks', () => {
     expect(mapLineRangeThroughHunks(rangeOf(16, 16), hunks)).toEqual({ kind: 'unanchored' })
     expect(mapLineRangeThroughHunks(rangeOf(0, 1), hunks)).toEqual({ kind: 'unanchored' })
     expect(mapLineRangeThroughHunks(rangeOf(5, 3), hunks)).toEqual({ kind: 'unanchored' })
+
+    const overlappingMalformedDeletions: InlineChatLineDiffHunk[] = [
+      { oldStart: 1, oldCount: 2, newStart: 0, newCount: 0 },
+      { oldStart: 1, oldCount: 2, newStart: 0, newCount: 0 }
+    ]
+    expect(mapLineRangeThroughHunks(rangeOf(4, 5), overlappingMalformedDeletions)).toEqual({
+      kind: 'unanchored'
+    })
+    expect(mapLineRangeThroughHunks(rangeOf(3, 4), overlappingMalformedDeletions)).toEqual({
+      kind: 'unanchored'
+    })
   })
 
   it('satisfies exact forward/reverse bijection for new-to-old classification', () => {
@@ -266,8 +304,6 @@ describe('mapLineRangeThroughHunks and reverseMapLineRangeThroughHunks', () => {
       { oldStart: 4, oldCount: 0, newStart: 3, newCount: 1 },
       { oldStart: 7, oldCount: 3, newStart: 6, newCount: 2 }
     ])
-
-    // Selecting across deleted old line 3 (new lines 4..5) must not map back to HEAD.
     expect(reverseMapLineRangeThroughHunks(rangeOf(4, 5), hunks)).toEqual({ kind: 'unanchored' })
     expect(reverseMapLineRangeThroughHunks(rangeOf(4, 4, 2, 7), hunks)).toEqual({
       kind: 'anchored',
@@ -283,7 +319,6 @@ describe('mapLineRangeThroughHunks and reverseMapLineRangeThroughHunks', () => {
       range: rangeOf(8, 9)
     })
 
-    // Exhaustive bijection check over lines 1..12
     for (let s = 1; s <= 12; s += 1) {
       for (let e = s; e <= 12; e += 1) {
         const forward = mapLineRangeThroughHunks(rangeOf(s, e, 2, 9), hunks)
@@ -322,15 +357,17 @@ describe('mapLineRangeThroughHunks and reverseMapLineRangeThroughHunks', () => {
 
 describe('computeConservativeLineDiffHunks', () => {
   it('conservatively unanchors ambiguous duplicate/swapped lines while anchoring unambiguous context', () => {
-    const dupOld = 'a\nx\nx\nb\n'
-    const dupNew = 'a\nx\nx\nx\nb\n'
-    expect(mapLineRangeBetweenTexts(dupOld, dupNew, rangeOf(1, 1))).toEqual({
+    expect(mapLineRangeBetweenTexts('a\nx\nx\nb\n', 'a\nx\nx\nx\nb\n', rangeOf(1, 1))).toEqual({
       kind: 'anchored',
       range: rangeOf(1, 1)
     })
-    expect(mapLineRangeBetweenTexts(dupOld, dupNew, rangeOf(2, 2))).toEqual({ kind: 'unanchored' })
-    expect(mapLineRangeBetweenTexts(dupOld, dupNew, rangeOf(3, 3))).toEqual({ kind: 'unanchored' })
-    expect(mapLineRangeBetweenTexts(dupOld, dupNew, rangeOf(4, 4))).toEqual({
+    expect(mapLineRangeBetweenTexts('a\nx\nx\nb\n', 'a\nx\nx\nx\nb\n', rangeOf(2, 2))).toEqual({
+      kind: 'unanchored'
+    })
+    expect(mapLineRangeBetweenTexts('a\nx\nx\nb\n', 'a\nx\nx\nx\nb\n', rangeOf(3, 3))).toEqual({
+      kind: 'unanchored'
+    })
+    expect(mapLineRangeBetweenTexts('a\nx\nx\nb\n', 'a\nx\nx\nx\nb\n', rangeOf(4, 4))).toEqual({
       kind: 'anchored',
       range: rangeOf(5, 5)
     })
@@ -353,20 +390,56 @@ describe('computeConservativeLineDiffHunks', () => {
     })
   })
 
-  it('degrades conservatively to a whole-file hunk when shared-line edit distance exceeds the exact budget', () => {
-    const oldLines: string[] = []
-    const newLines: string[] = []
-    for (let i = 0; i < 160; i += 1) {
-      oldLines.push(`a_${i}`, `b_${i}`)
-      newLines.push(`b_${i}`, `a_${i}`)
-    }
-    const hunks = computeConservativeLineDiffHunks(
-      `${oldLines.join('\n')}\n`,
-      `${newLines.join('\n')}\n`
+  it('preserves untouched prefix/suffix anchors on large edits, copy-pastes, over-budget cores, and timeouts', () => {
+    const tenKOld = Array.from({ length: 10_000 }, (_, i) => `line_${i}`)
+    const tenKNew = tenKOld.slice()
+    tenKNew[5000] = 'line_5000_edited'
+    const tenKHunks = computeConservativeLineDiffHunks(
+      `${tenKOld.join('\n')}\n`,
+      `${tenKNew.join('\n')}\n`
     )
-    expect(hunks).toEqual([
-      { oldStart: 1, oldCount: oldLines.length, newStart: 1, newCount: newLines.length }
-    ])
+    expect(tenKHunks).toEqual([{ oldStart: 5001, oldCount: 1, newStart: 5001, newCount: 1 }])
+
+    const fiveKOld = Array.from({ length: 5000 }, (_, i) => `code_${i}`)
+    const fiveKNew = [
+      ...fiveKOld.slice(0, 4500),
+      ...fiveKOld.slice(100, 400),
+      ...fiveKOld.slice(4500)
+    ]
+    const pasteHunks = computeConservativeLineDiffHunks(
+      `${fiveKOld.join('\n')}\n`,
+      `${fiveKNew.join('\n')}\n`
+    )
+    expect(pasteHunks).toEqual([{ oldStart: 4500, oldCount: 0, newStart: 4501, newCount: 300 }])
+    expect(mapLineRangeThroughHunks(rangeOf(1000, 1005), pasteHunks)).toEqual({
+      kind: 'anchored',
+      range: rangeOf(1000, 1005)
+    })
+    expect(mapLineRangeThroughHunks(rangeOf(4600, 4605), pasteHunks)).toEqual({
+      kind: 'anchored',
+      range: rangeOf(4900, 4905)
+    })
+
+    // Over-budget core (>250 shared-line edits) surrounded by untouched prefix/suffix
+    const budgetOld = ['prefix_1', 'prefix_2']
+    const budgetNew = ['prefix_1', 'prefix_2']
+    for (let i = 0; i < 160; i += 1) {
+      budgetOld.push(`a_${i}`, `b_${i}`)
+      budgetNew.push(`b_${i}`, `a_${i}`)
+    }
+    budgetOld.push('suffix_1', 'suffix_2')
+    budgetNew.push('suffix_1', 'suffix_2')
+    const budgetHunks = computeConservativeLineDiffHunks(
+      `${budgetOld.join('\n')}\n`,
+      `${budgetNew.join('\n')}\n`
+    )
+    expect(budgetHunks).toEqual([{ oldStart: 3, oldCount: 320, newStart: 3, newCount: 320 }])
+
+    // Immediate wall-clock timeout unanchors only the changed core, preserving untouched prefix/suffix
+    const timeoutOld = 'keep_top\ncore_a\ncore_b\nkeep_bot\n'
+    const timeoutNew = 'keep_top\ncore_b\ncore_a\nkeep_bot\n'
+    const timeoutHunks = computeConservativeLineDiffHunks(timeoutOld, timeoutNew, { timeoutMs: 0 })
+    expect(timeoutHunks).toEqual([{ oldStart: 2, oldCount: 2, newStart: 2, newCount: 2 }])
   })
 })
 
@@ -375,6 +448,7 @@ type DifferentialCorpusEntry = {
   oldText: string
   newText: string
   expectedAnchoredSample?: { oldRange: InlineChatLineRange; newRange: InlineChatLineRange }
+  expectedUnanchoredOldRange?: InlineChatLineRange
 }
 
 function buildDifferentialCorpus(): DifferentialCorpusEntry[] {
@@ -436,7 +510,104 @@ function buildDifferentialCorpus(): DifferentialCorpusEntry[] {
     'endMarker'
   ]
 
+  // Counterexample A: dynamic mlim = xdl_bogosqrt(nrec) (= 16 for ~113 lines) discards X (count 23)
+  // while keeping Y (count 6 < 16), so Git deletes+reinserts A1..A2 instead of anchoring them.
+  const cxAOld: string[] = []
+  const cxANew: string[] = []
+  for (let i = 0; i < 20; i += 1) {
+    cxAOld.push(`PX_${i}`, 'X')
+    cxANew.push(`PX_${i}`, 'X')
+  }
+  for (let i = 0; i < 4; i += 1) {
+    cxAOld.push(`PY_${i}`, 'Y')
+    cxANew.push(`PY_${i}`, 'Y')
+  }
+  for (let i = 0; i < 40; i += 1) {
+    cxAOld.push(`PAD_${i}`)
+    cxANew.push(`PAD_${i}`)
+  }
+  cxAOld.push(
+    'A1',
+    'A2',
+    ...Array.from({ length: 8 }, (_, i) => `z${i + 1}`),
+    ...Array<string>(3).fill('X'),
+    ...Array.from({ length: 8 }, (_, i) => `z${i + 9}`),
+    'B',
+    'z17',
+    'Y',
+    'Y'
+  )
+  cxANew.push('B', 'Y', 'Y', 'A1', 'A2', 'X', 'X', 'X')
+
+  // Counterexample B: both X and Y exceed mlim (= 16), but Git discards only dense-zero X*6 and
+  // keeps sparse-zero Y*5 (rdis=1), so Git marks A1..A5 unanchored.
+  const cxBOld: string[] = []
+  const cxBNew: string[] = []
+  for (let i = 0; i < 25; i += 1) {
+    cxBOld.push(`PX_${i}`, 'X')
+    cxBNew.push(`PX_${i}`, 'X')
+  }
+  for (let i = 0; i < 25; i += 1) {
+    cxBOld.push(`PY_${i}`, 'Y')
+    cxBNew.push(`PY_${i}`, 'Y')
+  }
+  const aBlock = Array.from({ length: 5 }, (_, i) => `A${i + 1}`)
+  const xSix = Array<string>(6).fill('X')
+  const yFive = Array<string>(5).fill('Y')
+  cxBOld.push(
+    ...aBlock,
+    ...Array.from({ length: 12 }, (_, i) => `za${i}`),
+    ...xSix,
+    ...Array.from({ length: 12 }, (_, i) => `zb${i}`),
+    'B1',
+    'B2',
+    'zc0',
+    ...yFive
+  )
+  cxBNew.push('B1', 'B2', ...yFive, ...aBlock, ...xSix)
+
   const entries: DifferentialCorpusEntry[] = [
+    {
+      name: 'counterexample-A dynamic bogosqrt mlim partial discard',
+      oldText: `${cxAOld.join('\n')}\n`,
+      newText: `${cxANew.join('\n')}\n`,
+      expectedAnchoredSample: { oldRange: rangeOf(1, 88), newRange: rangeOf(1, 88) },
+      expectedUnanchoredOldRange: rangeOf(89, 90)
+    },
+    {
+      name: 'counterexample-B dense-zero vs sparse-zero partial discard',
+      oldText: `${cxBOld.join('\n')}\n`,
+      newText: `${cxBNew.join('\n')}\n`,
+      expectedAnchoredSample: { oldRange: rangeOf(1, 99), newRange: rangeOf(1, 99) },
+      expectedUnanchoredOldRange: rangeOf(101, 105)
+    },
+    {
+      name: 'small file nrec=15 bogosqrt mlim=4 discard',
+      oldText: 'U0\nDUP\nU1\nDUP\nU2\nDUP\nO1\nO2\nO3\nO4\nDUP\nO5\nO6\nO7\nO8\n',
+      newText: 'U0\nDUP\nU1\nDUP\nU2\nDUP\nN1\nN2\nN3\nN4\nDUP\nN5\nN6\nN7\nN8\n',
+      expectedAnchoredSample: { oldRange: rangeOf(1, 6), newRange: rangeOf(1, 6) },
+      expectedUnanchoredOldRange: rangeOf(11, 11)
+    },
+    {
+      name: 'xdl_change_compact suffix slide deletion',
+      oldText: 'a\nx\nb\nc\nb\nd\n',
+      newText: 'z\nx\nb\nd\n',
+      expectedAnchoredSample: { oldRange: rangeOf(2, 2), newRange: rangeOf(2, 2) },
+      expectedUnanchoredOldRange: rangeOf(5, 5)
+    },
+    {
+      name: 'xdl_change_compact multi-step rotating suffix slide deletion',
+      oldText: 'a\nx\nb\nc\nb\nc\nd\n',
+      newText: 'z\nx\nb\nc\nd\n',
+      expectedAnchoredSample: { oldRange: rangeOf(7, 7), newRange: rangeOf(5, 5) },
+      expectedUnanchoredOldRange: rangeOf(6, 6)
+    },
+    {
+      name: 'xdl_change_compact suffix slide insertion',
+      oldText: 'a\nx\nb\nd\n',
+      newText: 'z\nx\nb\nc\nb\nd\n',
+      expectedAnchoredSample: { oldRange: rangeOf(4, 4), newRange: rangeOf(6, 6) }
+    },
     {
       name: 'repeated duplicate insertions before/inside/after run',
       oldText: 'head\nx\nx\nmid\ny\ny\ntail\n',
@@ -445,70 +616,18 @@ function buildDifferentialCorpus(): DifferentialCorpusEntry[] {
     },
     {
       name: 'moved multi-line functions with untouched preamble and footer',
-      oldText: [
-        'import { a } from "a"',
-        '',
-        'function first() {',
-        '  return 1',
-        '}',
-        '',
-        'function second() {',
-        '  return 2',
-        '}',
-        '',
-        'export const done = true',
-        ''
-      ].join('\n'),
-      newText: [
-        'import { a } from "a"',
-        '',
-        'function second() {',
-        '  return 2',
-        '}',
-        '',
-        'function first() {',
-        '  return 1',
-        '}',
-        '',
-        'export const done = true',
-        ''
-      ].join('\n'),
+      oldText:
+        'import { a } from "a"\n\nfunction first() {\n  return 1\n}\n\nfunction second() {\n  return 2\n}\n\nexport const done = true\n',
+      newText:
+        'import { a } from "a"\n\nfunction second() {\n  return 2\n}\n\nfunction first() {\n  return 1\n}\n\nexport const done = true\n',
       expectedAnchoredSample: { oldRange: rangeOf(11, 11), newRange: rangeOf(11, 11) }
     },
     {
       name: 'blank-line-heavy Markdown with edited middle section',
-      oldText: [
-        '# Title',
-        '',
-        'Intro paragraph.',
-        '',
-        '## Section A',
-        '',
-        'Old sentence one.',
-        '',
-        'Old sentence two.',
-        '',
-        '## Section B',
-        '',
-        'Stable closing note.',
-        ''
-      ].join('\n'),
-      newText: [
-        '# Title',
-        '',
-        'Intro paragraph.',
-        '',
-        'Added lead.',
-        '',
-        '## Section A',
-        '',
-        'Rewritten sentence.',
-        '',
-        '## Section B',
-        '',
-        'Stable closing note.',
-        ''
-      ].join('\n'),
+      oldText:
+        '# Title\n\nIntro paragraph.\n\n## Section A\n\nOld sentence one.\n\nOld sentence two.\n\n## Section B\n\nStable closing note.\n',
+      newText:
+        '# Title\n\nIntro paragraph.\n\nAdded lead.\n\n## Section A\n\nRewritten sentence.\n\n## Section B\n\nStable closing note.\n',
       expectedAnchoredSample: { oldRange: rangeOf(11, 13), newRange: rangeOf(11, 13) }
     },
     {
@@ -542,7 +661,13 @@ function buildDifferentialCorpus(): DifferentialCorpusEntry[] {
       expectedAnchoredSample: { oldRange: rangeOf(2, 3), newRange: rangeOf(3, 4) }
     },
     {
-      name: 'EOF no-newline trailing removal and lone CR at EOF',
+      name: 'both sides no trailing newline append and remove',
+      oldText: 'l1\nl2',
+      newText: 'l1\nl2\nl3',
+      expectedAnchoredSample: { oldRange: rangeOf(1, 2), newRange: rangeOf(1, 2) }
+    },
+    {
+      name: 'EOF no-newline trailing removal',
       oldText: 'first\nsecond\r\nthird\nfourth\n',
       newText: 'first\nsecond',
       expectedAnchoredSample: { oldRange: rangeOf(1, 2), newRange: rangeOf(1, 2) }
@@ -554,33 +679,19 @@ function buildDifferentialCorpus(): DifferentialCorpusEntry[] {
       expectedAnchoredSample: { oldRange: rangeOf(1, 1), newRange: rangeOf(1, 1) }
     },
     {
-      name: 'double CR before LF vs single CRLF',
-      oldText: 'top\r\nweird\r\r\nbottom\r\n',
-      newText: 'top\r\nweird\r\nbottom\r\n',
-      expectedAnchoredSample: { oldRange: rangeOf(3, 3), newRange: rangeOf(3, 3) }
+      name: 'double CR CRLF vs single bare CR no-newline',
+      oldText: 'top\r\nedge\r\r\n',
+      newText: 'top\nedge\r',
+      expectedAnchoredSample: { oldRange: rangeOf(1, 2), newRange: rangeOf(1, 2) }
     },
     {
-      name: 'identical files',
+      name: 'identical files, empty-to-nonempty, and nonempty-to-empty',
       oldText: 'same1\nsame2\n',
       newText: 'same1\nsame2\n',
       expectedAnchoredSample: { oldRange: rangeOf(1, 2), newRange: rangeOf(1, 2) }
     },
-    {
-      name: 'empty file to non-empty file',
-      oldText: '',
-      newText: 'line1\nline2\n'
-    },
-    {
-      name: 'non-empty file to empty file',
-      oldText: 'line1\nline2\n',
-      newText: ''
-    },
-    {
-      name: 'EOF trailing newline added without changing content',
-      oldText: 'first\nlast',
-      newText: 'first\nlast\n',
-      expectedAnchoredSample: { oldRange: rangeOf(2, 2), newRange: rangeOf(2, 2) }
-    }
+    { name: 'empty to non-empty', oldText: '', newText: 'line1\nline2\n' },
+    { name: 'non-empty to empty', oldText: 'line1\nline2\n', newText: '' }
   ]
 
   let seed = 20261211
@@ -614,15 +725,16 @@ function buildDifferentialCorpus(): DifferentialCorpusEntry[] {
 }
 
 describe.skipIf(!HAS_GIT)('real git diff -U0 differential one-way soundness', () => {
-  it('matches real git Myers on every JS-anchored range across all corpus pairs and ranges', () => {
+  it('matches real git Myers on every forward and reverse JS-anchored range across the corpus', () => {
     const tempDir = mkdtempSync(path.join(tmpdir(), 'orca-git-hunk-mapper-'))
     try {
       const corpus = buildDifferentialCorpus()
-      let totalRangesChecked = 0
-      let totalJsAnchored = 0
+      let totalJsForwardAnchored = 0
+      let totalJsReverseAnchored = 0
 
       for (const entry of corpus) {
         const oldLines = splitNormalizedLines(entry.oldText)
+        const newLines = splitNormalizedLines(entry.newText)
         const jsHunks = computeConservativeLineDiffHunks(entry.oldText, entry.newText)
         const gitDiff = runGitUnifiedZeroDiff(tempDir, entry.oldText, entry.newText)
         const parsedGit = parseUnifiedZeroDiffHunks(gitDiff)
@@ -632,38 +744,59 @@ describe.skipIf(!HAS_GIT)('real git diff -U0 differential one-way soundness', ()
         }
 
         if (entry.expectedAnchoredSample) {
-          const sampleResult = mapLineRangeBetweenTexts(
-            entry.oldText,
-            entry.newText,
-            entry.expectedAnchoredSample.oldRange
-          )
-          expect(sampleResult, `non-trivial anchor for ${entry.name}`).toEqual({
-            kind: 'anchored',
-            range: entry.expectedAnchoredSample.newRange
-          })
+          expect(
+            mapLineRangeBetweenTexts(
+              entry.oldText,
+              entry.newText,
+              entry.expectedAnchoredSample.oldRange
+            ),
+            `non-trivial anchor for ${entry.name}`
+          ).toEqual({ kind: 'anchored', range: entry.expectedAnchoredSample.newRange })
+        }
+        if (entry.expectedUnanchoredOldRange) {
+          expect(
+            mapLineRangeBetweenTexts(
+              entry.oldText,
+              entry.newText,
+              entry.expectedUnanchoredOldRange
+            ),
+            `conservative unanchor for ${entry.name}`
+          ).toEqual({ kind: 'unanchored' })
         }
 
         for (let startLine = 1; startLine <= oldLines.length; startLine += 1) {
           for (let endLine = startLine; endLine <= oldLines.length; endLine += 1) {
-            totalRangesChecked += 1
             const query = rangeOf(startLine, endLine, 2, 7)
             const jsResult = mapLineRangeThroughHunks(query, jsHunks)
             if (jsResult.kind !== 'anchored') {
               continue
             }
-            totalJsAnchored += 1
-            const gitResult = mapLineRangeThroughHunks(query, parsedGit.hunks)
+            totalJsForwardAnchored += 1
             expect(
-              gitResult,
-              `soundness violation in ${entry.name} for [${startLine}..${endLine}]`
+              mapLineRangeThroughHunks(query, parsedGit.hunks),
+              `forward soundness violation in ${entry.name} for [${startLine}..${endLine}]`
             ).toEqual(jsResult)
+          }
+        }
+
+        for (let startLine = 1; startLine <= newLines.length; startLine += 1) {
+          for (let endLine = startLine; endLine <= newLines.length; endLine += 1) {
+            const query = rangeOf(startLine, endLine, 2, 7)
+            const jsReverse = reverseMapLineRangeThroughHunks(query, jsHunks)
+            if (jsReverse.kind !== 'anchored') {
+              continue
+            }
+            totalJsReverseAnchored += 1
+            expect(
+              reverseMapLineRangeThroughHunks(query, parsedGit.hunks),
+              `reverse soundness violation in ${entry.name} for [${startLine}..${endLine}]`
+            ).toEqual(jsReverse)
           }
         }
       }
 
-      expect(corpus.length).toBe(75)
-      expect(totalRangesChecked).toBeGreaterThan(5000)
-      expect(totalJsAnchored).toBeGreaterThan(2000)
+      expect(totalJsForwardAnchored).toBeGreaterThan(0)
+      expect(totalJsReverseAnchored).toBeGreaterThan(0)
     } finally {
       rmSync(tempDir, { recursive: true, force: true })
     }

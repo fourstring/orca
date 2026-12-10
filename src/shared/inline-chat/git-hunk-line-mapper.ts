@@ -1,4 +1,7 @@
-import { computeConservativeLineDiffHunksFromLines } from './git-hunk-line-mapper-diff'
+import {
+  computeConservativeLineDiffHunksFromLines,
+  type ConservativeLineDiffOptions
+} from './git-hunk-line-mapper-diff'
 import type { InlineChatLineDiffHunk, InlineChatLineRange } from './inline-chat-types'
 
 const UNIFIED_ZERO_HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
@@ -60,36 +63,35 @@ function splitGitComparableLines(text: string): string[] {
 
 function finalizeParsedHunk(pending: PendingRawHunk): InlineChatLineDiffHunk | null {
   const { oldStart, oldCount, newStart, newCount, removedLines, addedLines } = pending
-  if (pending.oldNoNewline !== pending.newNoNewline) {
-    if (
-      oldCount === 1 &&
-      newCount === 1 &&
-      removedLines.length === 1 &&
-      addedLines.length === 1 &&
-      stripOneTrailingCr(removedLines[0]) === stripOneTrailingCr(addedLines[0])
-    ) {
-      return null
-    }
-    if (
-      pending.oldNoNewline &&
-      oldCount === 1 &&
-      newCount > 1 &&
-      removedLines.length === 1 &&
-      addedLines.length === newCount &&
-      stripOneTrailingCr(removedLines[0]) === stripOneTrailingCr(addedLines[0])
-    ) {
-      return { oldStart, oldCount: 0, newStart: newStart + 1, newCount: newCount - 1 }
-    }
-    if (
-      pending.newNoNewline &&
-      newCount === 1 &&
-      oldCount > 1 &&
-      addedLines.length === 1 &&
-      removedLines.length === oldCount &&
-      stripOneTrailingCr(removedLines[0]) === stripOneTrailingCr(addedLines[0])
-    ) {
-      return { oldStart: oldStart + 1, oldCount: oldCount - 1, newStart, newCount: 0 }
-    }
+  if (removedLines.length !== oldCount || addedLines.length !== newCount) {
+    return { oldStart, oldCount, newStart, newCount }
+  }
+  const firstRemoved =
+    oldCount === 0
+      ? ''
+      : oldCount === 1 && pending.oldNoNewline
+        ? removedLines[0]
+        : stripOneTrailingCr(removedLines[0])
+  const firstAdded =
+    newCount === 0
+      ? ''
+      : newCount === 1 && pending.newNoNewline
+        ? addedLines[0]
+        : stripOneTrailingCr(addedLines[0])
+
+  if (
+    pending.oldNoNewline !== pending.newNoNewline &&
+    oldCount === 1 &&
+    newCount === 1 &&
+    firstRemoved === firstAdded
+  ) {
+    return null
+  }
+  if (pending.oldNoNewline && oldCount === 1 && newCount > 1 && firstRemoved === firstAdded) {
+    return { oldStart, oldCount: 0, newStart: newStart + 1, newCount: newCount - 1 }
+  }
+  if (pending.newNoNewline && newCount === 1 && oldCount > 1 && firstRemoved === firstAdded) {
+    return { oldStart: oldStart + 1, oldCount: oldCount - 1, newStart, newCount: 0 }
   }
   return { oldStart, oldCount, newStart, newCount }
 }
@@ -209,10 +211,14 @@ export function mapLineRangeThroughHunks(
       return { kind: 'unanchored' }
     }
   }
+  const mappedStartLine = startLine + offset
+  if (mappedStartLine < 1) {
+    return { kind: 'unanchored' }
+  }
   return {
     kind: 'anchored',
     range: {
-      startLine: startLine + offset,
+      startLine: mappedStartLine,
       startCol,
       endLine: endLine + offset,
       endCol
@@ -238,25 +244,28 @@ export function reverseMapLineRangeThroughHunks(
   return mapLineRangeThroughHunks(range, invertLineDiffHunks(hunks))
 }
 
-export { computeConservativeLineDiffHunksFromLines }
+export { computeConservativeLineDiffHunksFromLines, type ConservativeLineDiffOptions }
 
 export function computeConservativeLineDiffHunks(
   oldText: string,
-  newText: string
+  newText: string,
+  options?: ConservativeLineDiffOptions
 ): InlineChatLineDiffHunk[] {
   if (oldText === newText) {
     return []
   }
   return computeConservativeLineDiffHunksFromLines(
     splitGitComparableLines(oldText),
-    splitGitComparableLines(newText)
+    splitGitComparableLines(newText),
+    options
   )
 }
 
 export function mapLineRangeBetweenTexts(
   oldText: string,
   newText: string,
-  range: InlineChatLineRange
+  range: InlineChatLineRange,
+  options?: ConservativeLineDiffOptions
 ): LineRangeMappingResult {
   const oldLines = splitGitComparableLines(oldText)
   if (range.endLine > oldLines.length) {
@@ -267,7 +276,8 @@ export function mapLineRangeBetweenTexts(
   }
   const hunks = computeConservativeLineDiffHunksFromLines(
     oldLines,
-    splitGitComparableLines(newText)
+    splitGitComparableLines(newText),
+    options
   )
   return mapLineRangeThroughHunks(range, hunks)
 }
@@ -275,7 +285,8 @@ export function mapLineRangeBetweenTexts(
 export function reverseMapLineRangeBetweenTexts(
   oldText: string,
   newText: string,
-  newRange: InlineChatLineRange
+  newRange: InlineChatLineRange,
+  options?: ConservativeLineDiffOptions
 ): LineRangeMappingResult {
   const newLines = splitGitComparableLines(newText)
   if (newRange.endLine > newLines.length) {
@@ -286,7 +297,8 @@ export function reverseMapLineRangeBetweenTexts(
   }
   const hunks = computeConservativeLineDiffHunksFromLines(
     splitGitComparableLines(oldText),
-    newLines
+    newLines,
+    options
   )
   return reverseMapLineRangeThroughHunks(newRange, hunks)
 }
