@@ -1,15 +1,14 @@
 import { normalizeInlineChatRelativePath } from '../../shared/inline-chat/inline-chat-path-validation'
-import type {
-  ResolveInlineChatsForFileResult,
-  ResolvedInlineAnchor
-} from '../../shared/inline-chat/inline-chat-types'
+import type { ResolveInlineChatsForFileResult } from '../../shared/inline-chat/inline-chat-types'
 import {
   resolveGitCurrentBranchRef,
   resolveGitHeadSha,
+  resolveRepoRelativeAnchorPath,
   type InlineChatGitCommandOptions
 } from './inline-chat-anchor-git-commands'
 import {
   buildEmptyAnchorResolutionResult,
+  partitionResolvedCommitAnchors,
   resolveRepoRelativeOldPath,
   resolveTargetCommitSha,
   type ResolveInlineChatAnchorsInput
@@ -42,8 +41,11 @@ export {
   readCommitMetadata,
   readDiskFileText,
   readGitBlobText,
+  registerInlineChatAnchorCacheInvalidationListener,
   resolveGitCurrentBranchRef,
-  resolveGitHeadSha
+  resolveGitHeadSha,
+  resolveHostDiskFilePath,
+  resolveRepoRelativeAnchorPath
 } from './inline-chat-anchor-git-commands'
 export { classifyInlineChatAnchorForCreate } from './inline-chat-anchor-creation'
 export {
@@ -74,9 +76,11 @@ export type {
   DiffGitBlobsOptions,
   GitBatchCheckEntry,
   GitBatchObjectType,
+  InlineChatAnchorCacheInvalidationListener,
   InlineChatCommitMetadata,
   InlineChatGitBufferExec,
-  InlineChatGitCommandOptions
+  InlineChatGitCommandOptions,
+  ReadDiskFileTextOptions
 } from './inline-chat-anchor-git-commands'
 export type {
   InlineChatSelectedLinesFingerprint,
@@ -112,7 +116,16 @@ export async function resolveInlineChatAnchorsForFile(
     return buildEmptyAnchorResolutionResult(identitySummary)
   }
 
-  const anchorFilePath = repoIdentity.anchorFilePath ?? normalizedInputPath
+  // Recompute from workspaceRoot + filePath whenever a pre-resolved repoIdentity is supplied (may belong to a sibling file).
+  const anchorFilePath =
+    input.repoIdentity !== undefined || repoIdentity.anchorFilePath === null
+      ? resolveRepoRelativeAnchorPath(
+          input.workspaceRoot,
+          normalizedInputPath,
+          repoIdentity.repoRoot,
+          platform
+        )
+      : repoIdentity.anchorFilePath
   const currentWorktreeKey = input.currentWorktreeKey ?? null
 
   if (repoIdentity.kind === 'folder' || input.viewTarget.kind === 'folder') {
@@ -125,6 +138,10 @@ export async function resolveInlineChatAnchorsForFile(
       anchorFilePath,
       items,
       currentWorktreeIdentityKey: currentWorktreeKey,
+      ...(repoIdentity.kind === 'git' && repoIdentity.wslDistro
+        ? { wslDistro: repoIdentity.wslDistro }
+        : {}),
+      platform,
       projectThread: input.projectThread
     })
     return {
@@ -159,7 +176,9 @@ export async function resolveInlineChatAnchorsForFile(
     )
 
     if (input.hooks?.promoteUncommitted && currentWorktreeKey && !input.db.readOnly) {
-      const activeUncommitted = input.db.listActiveUncommittedAnchorsForWorktree(currentWorktreeKey)
+      const activeUncommitted = input.db
+        .listActiveUncommittedAnchorsForWorktree(currentWorktreeKey)
+        .filter((anchor) => anchor.repoCommonDirKey === repoIdentity.repoCommonDirKey)
       if (activeUncommitted.length > 0) {
         const workspaceHeadSha =
           input.viewTarget.kind === 'commit'
@@ -183,8 +202,9 @@ export async function resolveInlineChatAnchorsForFile(
     const rawCommitItems = items.filter((item) => item.anchor.anchorKind === 'commit')
     const isWorkspaceHeadTarget = input.viewTarget.kind !== 'commit'
     const needsBranchRef =
-      rawCommitItems.some((item) => item.tracking.length > 0) ||
-      (isWorkspaceHeadTarget && Boolean(input.hooks?.keepAliveOnTrunk) && !input.db.readOnly)
+      rawCommitItems.length > 0 &&
+      (rawCommitItems.some((item) => item.tracking.length > 0) ||
+        (isWorkspaceHeadTarget && Boolean(input.hooks?.keepAliveOnTrunk) && !input.db.readOnly))
     const currentBranchRef = needsBranchRef
       ? await resolveGitCurrentBranchRef(repoIdentity.repoRoot, gitOptions)
       : null
@@ -254,22 +274,10 @@ export async function resolveInlineChatAnchorsForFile(
       })
     }
 
-    const anchored: ResolvedInlineAnchor[] = []
-    const unanchored: ResolvedInlineAnchor[] = []
-    let hasHiddenNonAncestorUnanchored = false
-    const includeNonAncestor = input.includeNonAncestorUnanchored === true
-
-    for (const entry of commitOutcome.entries) {
-      if (entry.resolved.resolution.kind === 'anchored') {
-        anchored.push(entry.resolved)
-        continue
-      }
-      if (entry.resolved.isAncestorCommit || entry.isSameStoreCommitMissing || includeNonAncestor) {
-        unanchored.push(entry.resolved)
-      } else {
-        hasHiddenNonAncestorUnanchored = true
-      }
-    }
+    const { anchored, unanchored, hasHiddenNonAncestorUnanchored } = partitionResolvedCommitAnchors(
+      commitOutcome.entries,
+      input.includeNonAncestorUnanchored === true
+    )
 
     if (input.viewTarget.kind === 'index' || input.viewTarget.kind === 'working-tree') {
       const uncommittedOutcome = await resolveUncommittedAnchorsForView({

@@ -28,11 +28,16 @@ export {
   readDiskFileText,
   resolveGitCurrentBranchRef,
   resolveGitHeadSha,
+  resolveHostDiskFilePath,
+  resolveRepoRelativeAnchorPath,
   type InlineChatGitBufferExec,
-  type InlineChatGitCommandOptions
+  type InlineChatGitCommandOptions,
+  type ReadDiskFileTextOptions
 } from './inline-chat-anchor-git-exec'
 export {
   invalidateInlineChatAnchorResolverCaches,
+  registerInlineChatAnchorCacheInvalidationListener,
+  type InlineChatAnchorCacheInvalidationListener,
   type InlineChatCommitMetadata
 } from './inline-chat-anchor-cache'
 
@@ -211,9 +216,17 @@ export async function diffGitBlobsUnifiedZero(
     }
   }
   const exec = options.gitExec ?? gitExecFileAsync
+  // Passing pure blob OIDs avoids `..` range parsing errors on filenames like `foo..bar`.
+  const useBlobOids =
+    options.leftBlobOid !== undefined &&
+    options.rightBlobOid !== undefined &&
+    isValidGitCommitSha(options.leftBlobOid) &&
+    isValidGitCommitSha(options.rightBlobOid)
+  const leftArg = useBlobOids && options.leftBlobOid ? options.leftBlobOid : refSpec
+  const rightArg = useBlobOids && options.rightBlobOid ? options.rightBlobOid : targetSpec
   try {
     const { stdout } = await exec(
-      [...GIT_UNIFIED_ZERO_DIFF_ARGS, refSpec, targetSpec],
+      ['-c', 'diff.interHunkContext=0', ...GIT_UNIFIED_ZERO_DIFF_ARGS, leftArg, rightArg],
       buildInlineChatGitExecOptions(repoRoot, options, { maxBuffer: MAX_GIT_SHOW_BYTES })
     )
     const parsed = parseUnifiedZeroDiffHunks(stdout)
@@ -249,7 +262,7 @@ export async function readCommitMetadata(
   const exec = options.gitExec ?? gitExecFileAsync
   try {
     const { stdout } = await exec(
-      ['show', '-s', '--format=%ct%n%s', `${sha}^{commit}`],
+      ['show', '-s', '--no-show-signature', '--format=%ct%n%s', `${sha}^{commit}`],
       buildInlineChatGitExecOptions(repoRoot, options)
     )
     const trimmed = stdout.endsWith('\n') ? stdout.slice(0, -1) : stdout

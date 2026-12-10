@@ -48,11 +48,18 @@ export function hasLossyReplacementChar(text: string): boolean {
   return text.includes(REPLACEMENT_CHAR)
 }
 
+export function hasNulChar(text: string): boolean {
+  return text.includes('\0')
+}
+
 /**
  * Decode raw bytes strictly as UTF-8 while preserving BOM (required by git-hunk-line-mapper).
- * Invalid UTF-8 sequences or literal U+FFFD replacement characters return `lossy-or-binary`.
+ * NUL-bearing or invalid UTF-8 buffers return `invalidUtf8: true`; literal U+FFFD returns `invalidUtf8: false`.
  */
 export function decodeLosslessUtf8Buffer(buffer: Buffer): InlineChatTextReadResult {
+  if (buffer.includes(0)) {
+    return { kind: 'lossy-or-binary', fallbackText: '', invalidUtf8: true }
+  }
   try {
     const text = FATAL_UTF8_DECODER.decode(buffer)
     if (hasLossyReplacementChar(text)) {
@@ -60,7 +67,7 @@ export function decodeLosslessUtf8Buffer(buffer: Buffer): InlineChatTextReadResu
     }
     return { kind: 'text', text }
   } catch {
-    return { kind: 'lossy-or-binary', fallbackText: buffer.toString('utf8'), invalidUtf8: true }
+    return { kind: 'lossy-or-binary', fallbackText: '', invalidUtf8: true }
   }
 }
 
@@ -262,16 +269,13 @@ export function relocateAnchorByHashAndContext(
     return null
   }
 
-  // Unique hash fallback only when unmoved, originally contextless, or one full context side stayed intact.
+  // Unique hash fallback only when unmoved or truly contextless (line 1 with empty context).
   if (hashMatches.length === 1) {
     const startLine = hashMatches[0]
-    const ctx = readWindowContext(lines, startLine, startLine + span - 1)
     const stayedInPlace = startLine === anchor.startLine
-    const originallyContextless = expectedBefore.length === 0 && expectedAfter.length === 0
-    const oneSideIntact =
-      (expectedBefore.length > 0 && ctx.before === expectedBefore) ||
-      (expectedAfter.length > 0 && ctx.after === expectedAfter)
-    if (stayedInPlace || originallyContextless || oneSideIntact) {
+    const originallyContextless =
+      anchor.startLine === 1 && expectedBefore.length === 0 && expectedAfter.length === 0
+    if (stayedInPlace || originallyContextless) {
       return toRange(startLine)
     }
   }

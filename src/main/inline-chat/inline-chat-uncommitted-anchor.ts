@@ -62,7 +62,9 @@ export async function resolveUncommittedAnchorsForView(params: {
             buildGitIndexBlobSpec(params.anchorFilePath),
             params.gitOptions
           )
-        : await readDiskFileText(params.repoRoot, params.anchorFilePath))
+        : await readDiskFileText(params.repoRoot, params.anchorFilePath, {
+            wslDistro: params.gitOptions.wslDistro
+          }))
     sourceLines = extractLinesForFingerprintMatch(liveSource)
   }
 

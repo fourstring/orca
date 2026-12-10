@@ -20,6 +20,7 @@ import {
   computeFingerprintFromSelectedLines,
   computeSelectedLinesFingerprint,
   hasLossyReplacementChar,
+  hasNulChar,
   normalizedLinesMatch,
   splitAndFingerprintText,
   validateInlineChatLineRange,
@@ -33,6 +34,7 @@ import {
   readDiskFileText,
   readGitBlobText,
   resolveGitHeadSha,
+  resolveRepoRelativeAnchorPath,
   type InlineChatGitCommandOptions
 } from './inline-chat-anchor-git-commands'
 import type { InlineChatGitRepoIdentity } from './inline-chat-repo-identity'
@@ -53,7 +55,12 @@ async function classifyFolderAnchor(
       input.dirtyBuffer.contextAfter
     )
   } else {
-    const disk = await readDiskFileText(input.repoIdentity.repoRoot, anchorFilePath)
+    const disk = await readDiskFileText(input.repoIdentity.repoRoot, anchorFilePath, {
+      ...(input.repoIdentity.kind === 'git' && input.repoIdentity.wslDistro
+        ? { wslDistro: input.repoIdentity.wslDistro }
+        : {}),
+      ...(input.platform ? { platform: input.platform } : {})
+    })
     const { text } = extractReadableText(disk, `Folder file ${anchorFilePath}`)
     fingerprint = splitAndFingerprintText(text, input.range).fingerprint
   }
@@ -137,13 +144,15 @@ async function classifyLiveSourceAnchor(
                 }
               : { kind: 'text', text: input.dirtyBuffer.content }
           )
-        : readDiskFileText(repoIdentity.repoRoot, anchorFilePath)
+        : readDiskFileText(repoIdentity.repoRoot, anchorFilePath, {
+            ...(repoIdentity.wslDistro ? { wslDistro: repoIdentity.wslDistro } : {}),
+            ...(input.platform ? { platform: input.platform } : {})
+          })
 
   const [headBlob, currentSource] = await Promise.all([headPromise, currentPromise])
   const currentReadable = extractReadableText(
     currentSource,
-    source === 'index' ? `Index blob :0:${anchorFilePath}` : `Working-tree file ${anchorFilePath}`,
-    { allowLossyFallback: true }
+    source === 'index' ? `Index blob :0:${anchorFilePath}` : `Working-tree file ${anchorFilePath}`
   )
   const { fingerprint: currentFp } = splitAndFingerprintText(currentReadable.text, input.range)
 
@@ -179,13 +188,32 @@ export async function classifyInlineChatAnchorForCreate(
   input: ClassifyInlineChatAnchorInput,
   options: InlineChatGitCommandOptions = {}
 ): Promise<ClassifiedInlineChatAnchor> {
-  const anchorFilePath = normalizeInlineChatRelativePath(input.filePath)
+  const anchorFilePath = input.workspaceRoot
+    ? resolveRepoRelativeAnchorPath(
+        input.workspaceRoot,
+        input.filePath,
+        input.repoIdentity.repoRoot,
+        input.platform ?? process.platform
+      )
+    : normalizeInlineChatRelativePath(input.filePath)
   validateInlineChatLineRange(input.range)
-  if (
-    input.dirtyBuffer?.kind === 'hunks' &&
-    input.dirtyBuffer.selectedLines.length !== input.range.endLine - input.range.startLine + 1
-  ) {
-    throw new Error('dirtyBuffer.selectedLines length must match inclusive selection line count')
+  if (input.dirtyBuffer?.kind === 'full' && hasNulChar(input.dirtyBuffer.content)) {
+    throw new Error(`Dirty buffer for ${anchorFilePath} is binary (contains NUL bytes)`)
+  }
+  if (input.dirtyBuffer?.kind === 'hunks') {
+    if (
+      input.dirtyBuffer.selectedLines.length !==
+      input.range.endLine - input.range.startLine + 1
+    ) {
+      throw new Error('dirtyBuffer.selectedLines length must match inclusive selection line count')
+    }
+    if (
+      input.dirtyBuffer.selectedLines.some(hasNulChar) ||
+      hasNulChar(input.dirtyBuffer.contextBefore) ||
+      hasNulChar(input.dirtyBuffer.contextAfter)
+    ) {
+      throw new Error(`Dirty buffer for ${anchorFilePath} is binary (contains NUL bytes)`)
+    }
   }
 
   if (input.repoIdentity.kind === 'folder' || input.viewTarget.kind === 'folder') {

@@ -34,6 +34,8 @@ import type {
 export type ClassifyInlineChatAnchorInput = {
   repoIdentity: InlineChatGitRepoIdentity | InlineChatFolderRepoIdentity
   filePath: string
+  workspaceRoot?: string
+  platform?: NodeJS.Platform
   viewTarget: InlineChatViewTarget
   range: InlineChatLineRange
   selectedRawText: string
@@ -139,14 +141,13 @@ export function buildUncommittedClassification(
 
 export function extractReadableText(
   result: InlineChatTextReadResult,
-  description: string,
-  options: { allowLossyFallback?: boolean } = {}
+  description: string
 ): { text: string; lossless: boolean } {
   if (result.kind === 'missing') {
     throw new Error(`${description} not found`)
   }
   if (result.kind === 'lossy-or-binary') {
-    if (result.invalidUtf8 && (!options.allowLossyFallback || result.fallbackText.length === 0)) {
+    if (result.invalidUtf8) {
       throw new Error(`${description} is binary or not valid UTF-8`)
     }
     return { text: result.fallbackText, lossless: false }
@@ -196,8 +197,14 @@ export async function classifyWorkingTreeWithHunks(
   }
   const [headBlob, diskResult] = await Promise.all([
     readGitBlobText(repoIdentity.repoRoot, buildGitBlobSpec(headSha, anchorFilePath), gitOptions),
-    readDiskFileText(repoIdentity.repoRoot, anchorFilePath)
+    readDiskFileText(repoIdentity.repoRoot, anchorFilePath, {
+      ...(repoIdentity.wslDistro ? { wslDistro: repoIdentity.wslDistro } : {}),
+      ...(input.platform ? { platform: input.platform } : {})
+    })
   ])
+  if (diskResult.kind === 'lossy-or-binary' && diskResult.invalidUtf8) {
+    throw new Error(`Working-tree file ${anchorFilePath} is binary or not valid UTF-8`)
+  }
   if (headBlob.kind !== 'text' || diskResult.kind !== 'text') {
     return buildUncommittedClassification(
       input,

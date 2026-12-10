@@ -155,6 +155,8 @@ export async function resolveFolderAnchorsForFile(params: {
   anchorFilePath: string
   items: readonly InlineChatAnchorWithDetails[]
   currentWorktreeIdentityKey: string | null
+  wslDistro?: string
+  platform?: NodeJS.Platform
   projectThread?: ResolveInlineChatThreadProjector
 }): Promise<{ anchored: ResolvedInlineAnchor[]; unanchored: ResolvedInlineAnchor[] }> {
   const matching = params.items.filter(
@@ -165,7 +167,10 @@ export async function resolveFolderAnchorsForFile(params: {
     return { anchored: [], unanchored: [] }
   }
 
-  const diskResult = await readDiskFileText(params.repoRoot, params.anchorFilePath)
+  const diskResult = await readDiskFileText(params.repoRoot, params.anchorFilePath, {
+    ...(params.wslDistro ? { wslDistro: params.wslDistro } : {}),
+    ...(params.platform ? { platform: params.platform } : {})
+  })
   const diskLines = extractLinesForFingerprintMatch(diskResult)
   const anchored: ResolvedInlineAnchor[] = []
   const unanchored: ResolvedInlineAnchor[] = []

@@ -94,14 +94,19 @@ export class InlineChatAnchorResolverCacheStore {
 
   registerRepoScopePath(repoScopeKey: string, repoRoot: string, gitCommonDir?: string): void {
     let paths = this.scopeKeyToPaths.get(repoScopeKey)
+    if (paths && paths.has(repoRoot) && (!gitCommonDir || paths.has(gitCommonDir))) {
+      return
+    }
     if (!paths) {
       paths = new Set<string>()
       this.scopeKeyToPaths.set(repoScopeKey, paths)
     }
-    for (const candidate of buildPathCandidates(repoRoot)) {
-      paths.add(candidate)
+    if (!paths.has(repoRoot)) {
+      for (const candidate of buildPathCandidates(repoRoot)) {
+        paths.add(candidate)
+      }
     }
-    if (gitCommonDir) {
+    if (gitCommonDir && !paths.has(gitCommonDir)) {
       for (const candidate of buildPathCandidates(gitCommonDir)) {
         paths.add(candidate)
       }
@@ -153,10 +158,28 @@ export class InlineChatAnchorResolverCacheStore {
   }
 }
 
+export type InlineChatAnchorCacheInvalidationListener = (
+  worktreePaths?: readonly string[] | null
+) => void
+
 export const defaultAnchorResolverCacheStore = new InlineChatAnchorResolverCacheStore()
+
+const cacheInvalidationListeners = new Set<InlineChatAnchorCacheInvalidationListener>()
+
+export function registerInlineChatAnchorCacheInvalidationListener(
+  listener: InlineChatAnchorCacheInvalidationListener
+): () => void {
+  cacheInvalidationListeners.add(listener)
+  return () => {
+    cacheInvalidationListeners.delete(listener)
+  }
+}
 
 export function invalidateInlineChatAnchorResolverCaches(
   worktreePaths?: readonly string[] | null
 ): void {
   defaultAnchorResolverCacheStore.invalidate(worktreePaths)
+  for (const listener of cacheInvalidationListeners) {
+    listener(worktreePaths)
+  }
 }

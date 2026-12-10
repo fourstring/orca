@@ -5,7 +5,8 @@ import {
 import type {
   InlineChatRepoIdentitySummary,
   InlineChatViewTarget,
-  ResolveInlineChatsForFileResult
+  ResolveInlineChatsForFileResult,
+  ResolvedInlineAnchor
 } from '../../shared/inline-chat/inline-chat-types'
 import {
   resolveGitHeadSha,
@@ -16,7 +17,8 @@ import type { InlineChatAnchorRecord } from './inline-chat-database-types'
 import type { ResolveInlineChatThreadProjector } from './inline-chat-folder-anchor'
 import type {
   InlineChatCommitAnchorWithCandidates,
-  InlineChatKeepAliveCandidate
+  InlineChatKeepAliveCandidate,
+  ResolvedCommitAnchorEntry
 } from './inline-chat-git-commit-candidates'
 import { computeAnchorFilePath, resolveProbeTarget } from './inline-chat-probe-target'
 import type {
@@ -139,4 +141,29 @@ export async function resolveTargetCommitSha(
     return viewTarget.headSha
   }
   return resolveGitHeadSha(repoRoot, gitOptions)
+}
+
+export function partitionResolvedCommitAnchors(
+  entries: readonly ResolvedCommitAnchorEntry[],
+  includeNonAncestor: boolean
+): {
+  anchored: ResolvedInlineAnchor[]
+  unanchored: ResolvedInlineAnchor[]
+  hasHiddenNonAncestorUnanchored: boolean
+} {
+  const anchored: ResolvedInlineAnchor[] = []
+  const unanchored: ResolvedInlineAnchor[] = []
+  let hasHiddenNonAncestorUnanchored = false
+  for (const entry of entries) {
+    if (entry.resolved.resolution.kind === 'anchored') {
+      anchored.push(entry.resolved)
+      continue
+    }
+    if (entry.resolved.isAncestorCommit || entry.isSameStoreCommitMissing || includeNonAncestor) {
+      unanchored.push(entry.resolved)
+    } else {
+      hasHiddenNonAncestorUnanchored = true
+    }
+  }
+  return { anchored, unanchored, hasHiddenNonAncestorUnanchored }
 }

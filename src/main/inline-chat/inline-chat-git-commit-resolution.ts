@@ -54,7 +54,15 @@ async function loadLiveProjection(params: {
 }): Promise<LiveProjectionResult> {
   if (params.viewKind === 'index') {
     const indexBlob = getExistingBlob(params.batchMap, buildGitIndexBlobSpec(params.anchorFilePath))
-    if (indexBlob && indexBlob.oid === params.targetBlobOid) {
+    if (!indexBlob) {
+      return {
+        liveSource: { kind: 'missing' },
+        identityMatch: false,
+        headLineCount: 0,
+        hunks: null
+      }
+    }
+    if (indexBlob.oid === params.targetBlobOid) {
       return { liveSource: null, identityMatch: true, headLineCount: 0, hunks: [] }
     }
   }
@@ -70,7 +78,9 @@ async function loadLiveProjection(params: {
           buildGitIndexBlobSpec(params.anchorFilePath),
           params.gitOptions
         )
-      : readDiskFileText(params.repoRoot, params.anchorFilePath)
+      : readDiskFileText(params.repoRoot, params.anchorFilePath, {
+          wslDistro: params.gitOptions.wslDistro
+        })
   ])
   if (headBlob.kind !== 'text' || liveSource.kind !== 'text') {
     return { liveSource, identityMatch: false, headLineCount: 0, hunks: null }
@@ -207,19 +217,8 @@ export async function resolveGitCommitAnchors(params: {
     }
   }
 
-  const keepAliveCandidates: InlineChatKeepAliveCandidate[] = []
   const commitLevelResults = pendingEvaluations.map((evaluation) => {
     const { commitRange, status } = resolveCommitLevelRange(evaluation, diffResults)
-    if (commitRange && evaluation.selectedRef) {
-      keepAliveCandidates.push({
-        anchor: evaluation.entry.item.anchor,
-        existingTracking: evaluation.entry.item.tracking,
-        resolvedFilePath: params.lookupPath,
-        resolvedStartLine: commitRange.startLine,
-        resolvedEndLine: commitRange.endLine,
-        selectedReference: evaluation.selectedRef
-      })
-    }
     return { evaluation, commitRange, status }
   })
 
@@ -242,6 +241,7 @@ export async function resolveGitCommitAnchors(params: {
     })
   }
 
+  const keepAliveCandidates: InlineChatKeepAliveCandidate[] = []
   const entries: ResolvedCommitAnchorEntry[] = []
   for (const item of commitLevelResults) {
     const { anchor, threads: rawThreads } = item.evaluation.entry.item
@@ -252,6 +252,16 @@ export async function resolveGitCommitAnchors(params: {
     )
     if (!threads) {
       continue
+    }
+    if (item.commitRange && item.evaluation.selectedRef) {
+      keepAliveCandidates.push({
+        anchor,
+        existingTracking: item.evaluation.entry.item.tracking,
+        resolvedFilePath: params.lookupPath,
+        resolvedStartLine: item.commitRange.startLine,
+        resolvedEndLine: item.commitRange.endLine,
+        selectedReference: item.evaluation.selectedRef
+      })
     }
     const finalStatus = finalizeCommitAnchorStatus(
       item.commitRange,
