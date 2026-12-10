@@ -19,7 +19,11 @@ export type ResolveInlineChatTrunkRefOptions = LocalGitExecOptions & {
 
 const REMOTE_HEAD_REFS = ['refs/remotes/origin/HEAD', 'refs/remotes/upstream/HEAD'] as const
 const LOCAL_DEFAULT_REFS = ['refs/heads/main', 'refs/heads/master'] as const
-const ASCII_ALPHANUM_END_RE = /[A-Za-z0-9]$/
+
+export const DEFAULT_TRUNK_CANDIDATE_REFS: readonly string[] = [
+  ...REMOTE_HEAD_REFS,
+  ...LOCAL_DEFAULT_REFS
+]
 
 type ForEachRefEntry = {
   symref: string
@@ -46,7 +50,9 @@ export function isValidInlineChatTrunkBranchRef(ref: string): boolean {
   return false
 }
 
-function buildConfiguredBaseRefCandidates(worktreeBaseRef: string | null | undefined): string[] {
+export function buildConfiguredBaseRefCandidates(
+  worktreeBaseRef: string | null | undefined
+): string[] {
   const trimmed = worktreeBaseRef?.trim()
   if (!trimmed) {
     return []
@@ -66,7 +72,8 @@ function buildConfiguredBaseRefCandidates(worktreeBaseRef: string | null | undef
 
 function toForEachRefPattern(ref: string): string {
   // Character class forces exact matching instead of matching child refs like main/topic.
-  return ASCII_ALPHANUM_END_RE.test(ref) ? `${ref.slice(0, -1)}[${ref.slice(-1)}]` : ref
+  const lastChar = ref.at(-1)
+  return lastChar && lastChar !== ']' && lastChar !== '!' ? `${ref.slice(0, -1)}[${lastChar}]` : ref
 }
 
 function parseForEachRefOutput(stdout: string): Map<string, ForEachRefEntry> {
@@ -115,11 +122,7 @@ export async function resolveTrunkRef(
   options: ResolveInlineChatTrunkRefOptions = {}
 ): Promise<string | null> {
   const configuredCandidates = buildConfiguredBaseRefCandidates(options.worktreeBaseRef)
-  const uniqueRefs = new Set<string>([
-    ...configuredCandidates,
-    ...REMOTE_HEAD_REFS,
-    ...LOCAL_DEFAULT_REFS
-  ])
+  const uniqueRefs = new Set<string>([...configuredCandidates, ...DEFAULT_TRUNK_CANDIDATE_REFS])
   const patterns = [...uniqueRefs].map(toForEachRefPattern)
   const exec = options.gitExec ?? gitExecFileAsync
   const { stdout } = await exec(

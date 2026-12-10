@@ -7,7 +7,8 @@ export type InlineChatUnavailableGitReason = 'wsl-skipped' | 'git-timeout' | 'gi
 
 const CORRUPT_GIT_DIR_RE = /fatal:\s*not a git repository:\s*\S/i
 const GENUINE_NOT_GIT_REPO_RE = /fatal:\s*not a git repository(?:\s*\(or any\b|\s*$|\r?\n)/im
-const MISSING_DIR_TEXT_RE = /no such file or directory|cannot chdir to/i
+const MISSING_DIR_TEXT_RE =
+  /no such file or directory|not a directory|cannot chdir to|cannot change to|can't cd to/i
 
 export function isWslSkippedError(error: unknown): boolean {
   return (
@@ -26,12 +27,19 @@ export function isGitTimeoutError(error: unknown, signal?: AbortSignal): boolean
   if (!error || typeof error !== 'object') {
     return false
   }
-  const candidate = error as { code?: unknown; killed?: unknown; timedOut?: unknown }
-  return (
-    candidate.code === 'ETIMEDOUT' ||
-    candidate.timedOut === true ||
-    (candidate.killed === true && !signal?.aborted)
-  )
+  const candidate = error as {
+    code?: unknown
+    killed?: unknown
+    timedOut?: unknown
+    signal?: unknown
+  }
+  if (candidate.code === 'ETIMEDOUT' || candidate.timedOut === true) {
+    return true
+  }
+  if (candidate.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || candidate.signal === 'SIGKILL') {
+    return false
+  }
+  return candidate.killed === true && !signal?.aborted
 }
 
 export function isAbortError(error: unknown, signal?: AbortSignal): boolean {

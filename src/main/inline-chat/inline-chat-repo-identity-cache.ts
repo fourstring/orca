@@ -8,23 +8,30 @@ import { isWslUncPath } from '../../shared/file-access/wsl-paths'
 import {
   computeAnchorFilePath,
   hasLocalDotGitMarker,
+  isLocalSymlinkBoundary,
   listAncestorDirsUpTo,
   type ResolvedProbeTarget
 } from './inline-chat-probe-target'
 import { normalizeInlineChatIdentityPath } from './inline-chat-repo-identity-paths'
+import { DEFAULT_TRUNK_CANDIDATE_REFS } from './inline-chat-trunk-ref'
+
+export type GitMetadataFileStamp = {
+  path: string
+  mtimeMs: number | null
+  size: number | null
+}
 
 export type CachedInlineChatGitIdentity = {
   kind: 'git'
   repoCommonDirKey: string
   repoRoot: string
-  execRepoRoot: string
+  normalizedRepoRoot: string
   gitCommonDir: string
   remoteKeys: string[]
   trunkRef: string | null
   wslDistro?: string
-  configPath: string | null
-  configMtimeMs: number | null
-  configSize: number | null
+  watchedStamps: GitMetadataFileStamp[]
+  hadDotGitMarker: boolean
   scopeRoot: string
 }
 
@@ -32,6 +39,7 @@ export type CachedInlineChatFolderIdentity = {
   kind: 'folder'
   repoCommonDirKey: string
   repoRoot: string
+  normalizedRepoRoot: string
   scopeRoot: string
 }
 
@@ -50,42 +58,54 @@ export type InlineChatRepoCacheQuery = {
 
 const CACHE_MAX_ENTRIES = 512
 
-function readGitConfigStamp(configPath: string | null): {
-  mtimeMs: number | null
-  size: number | null
-} {
-  if (!configPath || isWslUncPath(configPath)) {
-    return { mtimeMs: null, size: null }
-  }
+function readFileStamp(filePath: string): { mtimeMs: number | null; size: number | null } {
   try {
-    const stats = statSync(configPath, { throwIfNoEntry: false })
+    const stats = statSync(filePath, { throwIfNoEntry: false })
     return stats ? { mtimeMs: stats.mtimeMs, size: stats.size } : { mtimeMs: null, size: null }
   } catch {
     return { mtimeMs: null, size: null }
   }
 }
 
-export function buildGitConfigFilePath(hostCommonDir: string): string | null {
-  if (isWslUncPath(hostCommonDir)) {
-    return null
-  }
+function joinCommonDirPath(hostCommonDir: string, relativePosixPath: string): string {
+  const segments = relativePosixPath.split('/').filter(Boolean)
   return isWindowsAbsolutePathLike(hostCommonDir)
-    ? win32.join(hostCommonDir, 'config')
-    : posix.join(hostCommonDir, 'config')
+    ? win32.join(hostCommonDir, ...segments)
+    : posix.join(hostCommonDir, ...segments)
 }
 
-export function snapshotGitConfigStamp(hostCommonDir: string): {
-  configPath: string | null
-  configMtimeMs: number | null
-  configSize: number | null
-} {
-  const configPath = buildGitConfigFilePath(hostCommonDir)
-  const stamp = readGitConfigStamp(configPath)
-  return {
-    configPath,
-    configMtimeMs: stamp.mtimeMs,
-    configSize: stamp.size
+/** Snapshot `.git/config`, `packed-refs`, and trunk ref candidate stamps for zero-subprocess freshness checks. */
+export function snapshotGitMetadataStamps(
+  hostCommonDir: string,
+  configuredBaseRefs: readonly string[],
+  resolvedTrunkRef: string | null
+): GitMetadataFileStamp[] {
+  if (isWslUncPath(hostCommonDir)) {
+    return []
   }
+  try {
+    if (!statSync(hostCommonDir, { throwIfNoEntry: false })?.isDirectory()) {
+      return []
+    }
+  } catch {
+    return []
+  }
+  const relativePaths = new Set<string>([
+    'config',
+    'packed-refs',
+    ...DEFAULT_TRUNK_CANDIDATE_REFS,
+    ...configuredBaseRefs
+  ])
+  if (resolvedTrunkRef) {
+    relativePaths.add(resolvedTrunkRef)
+  }
+  const stamps: GitMetadataFileStamp[] = []
+  for (const relPath of relativePaths) {
+    const fullPath = joinCommonDirPath(hostCommonDir, relPath)
+    const stamp = readFileStamp(fullPath)
+    stamps.push({ path: fullPath, mtimeMs: stamp.mtimeMs, size: stamp.size })
+  }
+  return stamps
 }
 
 function buildCacheKey(
@@ -103,11 +123,10 @@ function isEntryFresh(entry: CachedInlineChatIdentityEntry): boolean {
   if (entry.kind === 'folder') {
     return !hasLocalDotGitMarker(entry.scopeRoot)
   }
-  if (!entry.configPath) {
-    return true
-  }
-  const stamp = readGitConfigStamp(entry.configPath)
-  return stamp.mtimeMs === entry.configMtimeMs && stamp.size === entry.configSize
+  return entry.watchedStamps.every((expected) => {
+    const current = readFileStamp(expected.path)
+    return current.mtimeMs === expected.mtimeMs && current.size === expected.size
+  })
 }
 
 function pathsOverlap(left: string, right: string): boolean {
@@ -157,7 +176,7 @@ export function materializeCachedIdentity(
     gitCommonDir: cached.gitCommonDir,
     remoteKeys: cached.remoteKeys,
     trunkRef: cached.trunkRef,
-    anchorFilePath: computeAnchorFilePath(probeTarget, cached.execRepoRoot, { platform }),
+    anchorFilePath: computeAnchorFilePath(probeTarget, cached.repoRoot, { platform }),
     ...(cached.wslDistro ? { wslDistro: cached.wslDistro } : {})
   }
 }
@@ -193,8 +212,11 @@ export function createInlineChatRepoIdentityCache(defaultPlatform?: NodeJS.Platf
       }
       return null
     }
-    for (const dir of listAncestorDirsUpTo(query.probeDir, query.workspaceRoot)) {
+    const ancestorDirs = listAncestorDirsUpTo(query.probeDir, query.workspaceRoot)
+    for (let index = 0; index < ancestorDirs.length; index += 1) {
+      const dir = ancestorDirs[index]
       const hasMarker = hasLocalDotGitMarker(dir)
+      const isInnerSymlink = index < ancestorDirs.length - 1 && isLocalSymlinkBoundary(dir)
       const key = buildCacheKey(
         query.runtimeKey,
         query.workspaceKind,
@@ -214,11 +236,21 @@ export function createInlineChatRepoIdentityCache(defaultPlatform?: NodeJS.Platf
         return null
       }
       if (hit) {
+        if (hit.kind === 'git' && hit.hadDotGitMarker) {
+          entries.delete(key)
+          if (isInnerSymlink) {
+            return null
+          }
+          continue
+        }
         if (isEntryFresh(hit)) {
           remember(key, hit)
           return hit
         }
         entries.delete(key)
+      }
+      if (isInnerSymlink) {
+        return null
       }
     }
     return null
@@ -253,14 +285,26 @@ export function createInlineChatRepoIdentityCache(defaultPlatform?: NodeJS.Platf
         candidates.push(normalized)
       }
     }
+    const affectedCommonDirs = new Set<string>()
     for (const [key, entry] of entries) {
       const entryPaths =
         entry.kind === 'git'
-          ? [entry.scopeRoot, entry.repoRoot, entry.execRepoRoot, entry.gitCommonDir]
-          : [entry.scopeRoot, entry.repoRoot]
+          ? [entry.scopeRoot, entry.repoRoot, entry.normalizedRepoRoot, entry.gitCommonDir]
+          : [entry.scopeRoot, entry.repoRoot, entry.normalizedRepoRoot]
       if (
         candidates.some((target) => entryPaths.some((entryPath) => pathsOverlap(entryPath, target)))
       ) {
+        entries.delete(key)
+        if (entry.kind === 'git') {
+          affectedCommonDirs.add(entry.gitCommonDir)
+        }
+      }
+    }
+    if (affectedCommonDirs.size === 0) {
+      return
+    }
+    for (const [key, entry] of entries) {
+      if (entry.kind === 'git' && affectedCommonDirs.has(entry.gitCommonDir)) {
         entries.delete(key)
       }
     }

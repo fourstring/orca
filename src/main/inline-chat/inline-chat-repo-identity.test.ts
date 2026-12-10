@@ -3,9 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
+import { resolveRealPathSync } from '../../shared/file-access/real-path-sync'
+import { uncRouteKey } from '../../shared/file-access/wsl-paths'
 import { GitCommandTimeoutError } from '../../shared/git/commands/git-command-timeout'
-import { WslGitSkippedError } from '../git/command-runner/host-routing/local-git-runtime-route'
 import { gitExecFileAsync } from '../git/command-runner/git-exec-file'
+import { WslGitSkippedError } from '../git/command-runner/host-routing/local-git-runtime-route'
 import {
   createInlineChatRepoIdentityResolver,
   extractInlineChatRemoteKeys,
@@ -29,7 +31,6 @@ const GIT_AVAILABLE = (() => {
 })()
 
 const describeWithGit = GIT_AVAILABLE ? describe : describe.skip
-
 const tempRoots: string[] = []
 
 function makeTempDir(prefix: string): string {
@@ -101,31 +102,34 @@ afterAll(() => {
 })
 
 describe('parseGitRevParsePaths (Git 2.25-2.30 relative --git-common-dir fallback)', () => {
-  it('resolves relative .git, parent ../.git, submodule modules, and worktree paths against cwd', () => {
-    expect(parseGitRevParsePaths('/repo\n.git\n', '/repo')).toEqual({
+  it('resolves 3-line (--show-prefix) and 2-line relative common-dir paths including symlinked subdirs', () => {
+    expect(parseGitRevParsePaths('/repo\n.git\n\n', '/repo')).toEqual({
       toplevel: '/repo',
       commonDir: '/repo/.git'
     })
 
-    expect(parseGitRevParsePaths('/repo\n../../.git\n', '/repo/src/nested')).toEqual({
-      toplevel: '/repo',
-      commonDir: '/repo/.git'
-    })
+    // Symlinked subdir: logical cwd has depth 1, real --show-prefix has depth 2.
+    expect(parseGitRevParsePaths('/repo\n../../.git\ndeep/nested/\n', '/repo/link-nested')).toEqual(
+      {
+        toplevel: '/repo',
+        commonDir: '/repo/.git'
+      }
+    )
 
-    expect(parseGitRevParsePaths('/super/sub\n../.git/modules/sub\n', '/super/sub')).toEqual({
+    expect(parseGitRevParsePaths('/super/sub\n../.git/modules/sub\n\n', '/super/sub')).toEqual({
       toplevel: '/super/sub',
       commonDir: '/super/.git/modules/sub'
     })
 
     expect(
-      parseGitRevParsePaths('C:/work/wt-a\r\n../../main/.git\r\n', 'C:\\work\\wt-a\\src')
+      parseGitRevParsePaths('C:/work/wt-a\r\n../../main/.git\r\nsrc/\r\n', 'C:\\work\\wt-a\\src')
     ).toEqual({
       toplevel: 'C:/work/wt-a',
       commonDir: 'C:/work/main/.git'
     })
   })
 
-  it('resolves relative --git-common-dir in WSL UNC and WSL-routed Windows drive execution spaces', () => {
+  it('resolves WSL UNC and WSL drive paths containing a segment matching the Windows drive letter', () => {
     expect(
       parseGitRevParsePaths(
         '/home/alice/repo\n../.git\n',
@@ -136,11 +140,25 @@ describe('parseGitRevParsePaths (Git 2.25-2.30 relative --git-common-dir fallbac
       commonDir: '/home/alice/repo/.git'
     })
 
+    // Regression: C:\Users\Alice\c\repo\src must not double-match the inner `c` directory.
     expect(
-      parseGitRevParsePaths('/mnt/c/Users/Alice/Repo\n../.git\n', 'C:\\Users\\Alice\\Repo\\src')
+      parseGitRevParsePaths(
+        '/mnt/c/Users/Alice/c/repo\n../.git\n',
+        'C:\\Users\\Alice\\c\\repo\\src'
+      )
     ).toEqual({
-      toplevel: '/mnt/c/Users/Alice/Repo',
-      commonDir: '/mnt/c/Users/Alice/Repo/.git'
+      toplevel: '/mnt/c/Users/Alice/c/repo',
+      commonDir: '/mnt/c/Users/Alice/c/repo/.git'
+    })
+
+    expect(
+      parseGitRevParsePaths(
+        '/drives/c/Users/Alice/c/repo\n../.git\n',
+        'C:\\Users\\Alice\\c\\repo\\src'
+      )
+    ).toEqual({
+      toplevel: '/drives/c/Users/Alice/c/repo',
+      commonDir: '/drives/c/Users/Alice/c/repo/.git'
     })
   })
 
@@ -152,26 +170,45 @@ describe('parseGitRevParsePaths (Git 2.25-2.30 relative --git-common-dir fallbac
 })
 
 describe('normalizeInlineChatRemoteKey & extractInlineChatRemoteKeys', () => {
-  it('normalizes HTTPS, HTTP, SSH, SCP, port, trailing slash, case-insensitive host, and .git identically', () => {
+  it('normalizes HTTPS, HTTP, SSH, SCP, IPv6, credentials, ports, trailing slash, and .git identically', () => {
     const expected = 'git-remote:github.com/org/repo'
     expect(normalizeInlineChatRemoteKey('https://github.com/org/repo.git')).toBe(expected)
+    expect(normalizeInlineChatRemoteKey('https://user:secret_token@github.com/org/repo.git')).toBe(
+      expected
+    )
     expect(normalizeInlineChatRemoteKey('https://GITHUB.COM/org/repo.git/')).toBe(expected)
     expect(normalizeInlineChatRemoteKey('http://GitHub.com/org/repo/')).toBe(expected)
     expect(normalizeInlineChatRemoteKey('git@github.com:org/repo.git')).toBe(expected)
+    expect(normalizeInlineChatRemoteKey('user:secret_token@github.com:org/repo.git')).toBe(expected)
     expect(normalizeInlineChatRemoteKey('git@GITHUB.COM:org/repo.GIT')).toBe(expected)
     expect(normalizeInlineChatRemoteKey('ssh://git@github.com/org/repo.git')).toBe(expected)
     expect(normalizeInlineChatRemoteKey('ssh://git@github.com:22/org/repo.git')).toBe(expected)
     expect(normalizeInlineChatRemoteKey('ssh://git@github.com:2222/org/repo/')).toBe(expected)
     expect(normalizeInlineChatRemoteKey('git://github.com/org/repo.git')).toBe(expected)
+
+    const ipv6Expected = 'git-remote:[2001:db8::1]/org/repo'
+    expect(normalizeInlineChatRemoteKey('git@[2001:db8::1]:org/repo.git')).toBe(ipv6Expected)
+    expect(normalizeInlineChatRemoteKey('git@[2001:0DB8::1]:org/repo.git')).toBe(ipv6Expected)
+    expect(normalizeInlineChatRemoteKey('[2001:db8::1]:org/repo.git')).toBe(ipv6Expected)
+    expect(normalizeInlineChatRemoteKey('ssh://git@[2001:db8::1]:2222/org/repo.git')).toBe(
+      ipv6Expected
+    )
   })
 
-  it('rejects local filesystem paths and file:// URLs', () => {
+  it('rejects local paths, single-colon schemes, and residual @ in host or path', () => {
     expect(normalizeInlineChatRemoteKey('/tmp/bare.git')).toBeNull()
+    expect(normalizeInlineChatRemoteKey('/tmp/dir:1/bare.git')).toBeNull()
+    expect(normalizeInlineChatRemoteKey('./dir:1/bare.git')).toBeNull()
+    expect(normalizeInlineChatRemoteKey('foo/bar:baz.git')).toBeNull()
     expect(normalizeInlineChatRemoteKey('../sibling.git')).toBeNull()
     expect(normalizeInlineChatRemoteKey('C:\\repos\\bare.git')).toBeNull()
+    expect(normalizeInlineChatRemoteKey('C:relative/bare.git')).toBeNull()
+    expect(normalizeInlineChatRemoteKey('file:/tmp/bare.git')).toBeNull()
     expect(normalizeInlineChatRemoteKey('file:///tmp/bare.git')).toBeNull()
     expect(normalizeInlineChatRemoteKey('file://localhost/tmp/bare.git')).toBeNull()
     expect(normalizeInlineChatRemoteKey('https://github.com/.git')).toBeNull()
+    expect(normalizeInlineChatRemoteKey('git@github.com:org/bad@repo.git')).toBeNull()
+    expect(normalizeInlineChatRemoteKey('https://github.com/org/bad@repo.git')).toBeNull()
   })
 
   it('extracts only fetch remotes, handles partial-clone filters, deduplicates, and sorts', () => {
@@ -180,7 +217,7 @@ describe('normalizeInlineChatRemoteKey & extractInlineChatRemoteKeys', () => {
       'origin\tgit@github.com:me/project-push-only.git (push)',
       'upstream\thttps://GITHUB.COM/org/project.git (fetch)',
       'mirror\tssh://git@github.com:22/org/project.git (fetch)',
-      'local\t/tmp/local-bare.git (fetch)'
+      'local\t./dir:1/local-bare.git (fetch)'
     ].join('\n')
 
     expect(extractInlineChatRemoteKeys(stdout)).toEqual([
@@ -190,8 +227,8 @@ describe('normalizeInlineChatRemoteKey & extractInlineChatRemoteKeys', () => {
   })
 })
 
-describe('normalizeInlineChatIdentityPath platform case & WSL normalization', () => {
-  it('folds case on Windows and macOS (with NFC), preserves case on Linux and WSL ext4', () => {
+describe('normalizeInlineChatIdentityPath platform, Unicode, and WSL edge cases', () => {
+  it('folds case on Windows and macOS (with NFC), preserves Linux/WSL ext4, and collapses WSL dots', () => {
     expect(
       normalizeInlineChatIdentityPath('C:\\Users\\Alice\\Repo\\.git\\', {
         platform: 'win32',
@@ -199,11 +236,12 @@ describe('normalizeInlineChatIdentityPath platform case & WSL normalization', ()
       })
     ).toBe('c:/users/alice/repo/.git')
 
-    const nfdMac = '/Users/Alice/Cafe\u0301/Repo/.git/'
-    const nfcMac = '/users/alice/caf\u00e9/repo/.git'
     expect(
-      normalizeInlineChatIdentityPath(nfdMac, { platform: 'darwin', resolveRealPath: false })
-    ).toBe(nfcMac)
+      normalizeInlineChatIdentityPath('/Users/Alice/Cafe\u0301/Repo/.git/', {
+        platform: 'darwin',
+        resolveRealPath: false
+      })
+    ).toBe('/users/alice/caf\u00e9/repo/.git')
 
     expect(
       normalizeInlineChatIdentityPath('/home/Alice/Repo/.git/', {
@@ -213,14 +251,7 @@ describe('normalizeInlineChatIdentityPath platform case & WSL normalization', ()
     ).toBe('/home/Alice/Repo/.git')
 
     expect(
-      normalizeInlineChatIdentityPath('\\\\wsl$\\Ubuntu\\home\\Alice\\Repo', {
-        platform: 'win32',
-        resolveRealPath: false
-      })
-    ).toBe('//wsl.localhost/ubuntu/home/Alice/Repo')
-
-    expect(
-      normalizeInlineChatIdentityPath('\\\\wsl.localhost\\UBUNTU\\home\\Alice\\Repo\\', {
+      normalizeInlineChatIdentityPath('\\\\wsl$\\Ubuntu\\home\\Alice\\tmp\\..\\Repo//', {
         platform: 'win32',
         resolveRealPath: false
       })
@@ -233,52 +264,74 @@ describe('normalizeInlineChatIdentityPath platform case & WSL normalization', ()
       })
     ).toBe('//wsl.localhost/ubuntu/mnt/c/users/alice/repo')
   })
+
+  it('slices anchorFilePath by segment count when Unicode case folding changes UTF-16 length', async () => {
+    const gitExec: InlineChatGitExec = (args) => {
+      if (args[0] === 'rev-parse') {
+        return Promise.resolve({ stdout: '/Users/\u0130stanbul/Repo\n.git\n\n', stderr: '' })
+      }
+      return Promise.resolve({ stdout: '', stderr: '' })
+    }
+
+    const identity = await resolveInlineChatRepoIdentity(
+      '/users/i\u0307stanbul/repo',
+      '/Users/\u0130stanbul/Repo/src/app.ts',
+      { platform: 'darwin', gitExec }
+    )
+    expect(identity.kind).toBe('git')
+    if (identity.kind === 'git') {
+      expect(identity.anchorFilePath).toBe('src/app.ts')
+    }
+  })
 })
 
-describe('transient failure safety & Git < 2.31 end-to-end resolution', () => {
-  it('returns unavailable without local:: fallback and never caches transient failures', async () => {
+describe('transient failure safety, WSL routing/caching, and in-flight coalescing', () => {
+  it('returns unavailable without local:: fallback, separates maxBuffer/SIGKILL, and never caches failures', async () => {
     const dir = makeTempDir('ic-t1-5-transient-')
     let attempt = 0
-    const gitExec: InlineChatGitExec = async (args) => {
+    const gitExec: InlineChatGitExec = (args) => {
       if (args[0] === 'rev-parse') {
         attempt += 1
         if (attempt === 1) {
-          throw new WslGitSkippedError('Ubuntu', 'distro-stopped')
+          return Promise.reject(new WslGitSkippedError('Ubuntu', 'distro-stopped'))
         }
         if (attempt === 2) {
-          throw new GitCommandTimeoutError(5000)
+          return Promise.reject(new GitCommandTimeoutError(5000))
         }
         if (attempt === 3) {
-          throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })
+          return Promise.reject(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }))
         }
         if (attempt === 4) {
-          throw Object.assign(new Error('fatal: detected dubious ownership in repository'), {
-            stderr: 'fatal: detected dubious ownership in repository'
-          })
+          return Promise.reject(
+            Object.assign(new Error('maxBuffer'), {
+              code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+              killed: true
+            })
+          )
         }
-        return { stdout: `${dir.replace(/\\/g, '/')}\n.git\n`, stderr: '' }
+        if (attempt === 5) {
+          return Promise.reject(
+            Object.assign(new Error('killed'), { killed: true, signal: 'SIGKILL' })
+          )
+        }
+        return Promise.resolve({ stdout: `${dir.replace(/\\/g, '/')}\n.git\n\n`, stderr: '' })
       }
       if (args[0] === 'remote') {
-        return { stdout: 'origin\thttps://github.com/org/demo.git (fetch)\n', stderr: '' }
+        return Promise.resolve({
+          stdout: 'origin\thttps://github.com/org/demo.git (fetch)\n',
+          stderr: ''
+        })
       }
-      return { stdout: 'refs/heads/main\0\0commit\n', stderr: '' }
+      return Promise.resolve({ stdout: 'refs/heads/main\0\0commit\n', stderr: '' })
     }
 
     const resolver = createInlineChatRepoIdentityResolver({ gitExec })
+    expect(await resolver.resolve(dir)).toEqual({ kind: 'unavailable', reason: 'wsl-skipped' })
+    expect(await resolver.resolve(dir)).toEqual({ kind: 'unavailable', reason: 'git-timeout' })
+    expect(await resolver.resolve(dir)).toEqual({ kind: 'unavailable', reason: 'git-timeout' })
+    expect(await resolver.resolve(dir)).toEqual({ kind: 'unavailable', reason: 'git-error' })
+    expect(await resolver.resolve(dir)).toEqual({ kind: 'unavailable', reason: 'git-error' })
 
-    const wslSkipped = await resolver.resolve(dir)
-    expect(wslSkipped).toEqual({ kind: 'unavailable', reason: 'wsl-skipped' })
-
-    const timedOut1 = await resolver.resolve(dir)
-    expect(timedOut1).toEqual({ kind: 'unavailable', reason: 'git-timeout' })
-
-    const timedOut2 = await resolver.resolve(dir)
-    expect(timedOut2).toEqual({ kind: 'unavailable', reason: 'git-timeout' })
-
-    const gitError = await resolver.resolve(dir)
-    expect(gitError).toEqual({ kind: 'unavailable', reason: 'git-error' })
-
-    // Next attempt succeeds (proves none of the transient failures were cached) and never uses local::.
     const recovered = await resolver.resolve(dir)
     expect(recovered.kind).toBe('git')
     if (recovered.kind === 'git') {
@@ -287,76 +340,182 @@ describe('transient failure safety & Git < 2.31 end-to-end resolution', () => {
       expect(recovered.remoteKeys).toEqual(['git-remote:github.com/org/demo'])
       expect(recovered.trunkRef).toBe('refs/heads/main')
     }
-    expect(attempt).toBe(5)
+    expect(attempt).toBe(6)
   })
 
-  it('returns git-error (not folder or local::) when workspaceKind=git gets not-a-git-repository', async () => {
+  it('returns git-error when workspaceKind=git gets not-a-git-repo and rethrows caller AbortError', async () => {
     const dir = makeTempDir('ic-t1-5-expected-git-')
-    const gitExec: InlineChatGitExec = async () => {
-      throw Object.assign(
-        new Error('fatal: not a git repository (or any of the parent directories): .git'),
-        { stderr: 'fatal: not a git repository (or any of the parent directories): .git\n' }
+    const notRepoExec: InlineChatGitExec = () =>
+      Promise.reject(
+        Object.assign(
+          new Error('fatal: not a git repository (or any of the parent directories): .git'),
+          { stderr: 'fatal: not a git repository (or any of the parent directories): .git\n' }
+        )
       )
-    }
+    expect(
+      await resolveInlineChatRepoIdentity(dir, undefined, {
+        workspaceKind: 'git',
+        gitExec: notRepoExec
+      })
+    ).toEqual({ kind: 'unavailable', reason: 'git-error' })
 
-    const result = await resolveInlineChatRepoIdentity(dir, undefined, {
-      workspaceKind: 'git',
-      gitExec
-    })
-    expect(result).toEqual({ kind: 'unavailable', reason: 'git-error' })
-  })
-
-  it('rethrows caller AbortError without treating it as unavailable', async () => {
-    const dir = makeTempDir('ic-t1-5-abort-')
     const controller = new AbortController()
     controller.abort()
-    const gitExec: InlineChatGitExec = async () => {
+    const abortExec: InlineChatGitExec = () => {
       const error = new Error('The operation was aborted')
       error.name = 'AbortError'
-      throw error
+      return Promise.reject(error)
     }
-
     await expect(
-      resolveInlineChatRepoIdentity(dir, undefined, { signal: controller.signal, gitExec })
+      resolveInlineChatRepoIdentity(dir, undefined, {
+        signal: controller.signal,
+        gitExec: abortExec
+      })
     ).rejects.toMatchObject({ name: 'AbortError' })
   })
 
-  it('returns unavailable and skips caching when git remote -v fails after rev-parse succeeds', async () => {
-    const dir = makeTempDir('ic-t1-5-remote-fail-')
-    let remoteCalls = 0
-    const gitExec: InlineChatGitExec = async (args) => {
+  it('normalizes WSL distro precedence/case, handles custom automount and uppercase /mnt/C, and keeps native UNC repoRoot', async () => {
+    const observedDistros: (string | undefined)[] = []
+    const gitExec: InlineChatGitExec = (args, opts) => {
+      observedDistros.push(opts.wslDistro)
       if (args[0] === 'rev-parse') {
-        return { stdout: `${dir.replace(/\\/g, '/')}\n.git\n`, stderr: '' }
+        return Promise.resolve({
+          stdout: '/drives/c/Users/Alice/Super/sub\n../../.git/modules/sub\nsrc/\n',
+          stderr: ''
+        })
       }
       if (args[0] === 'remote') {
-        remoteCalls += 1
-        if (remoteCalls === 1) {
-          throw new GitCommandTimeoutError(5000)
-        }
-        return { stdout: 'origin\thttps://github.com/org/recovered.git (fetch)\n', stderr: '' }
+        return Promise.resolve({
+          stdout: 'origin\tgit@github.com:org/sub.git (fetch)\n',
+          stderr: ''
+        })
       }
-      return { stdout: 'refs/heads/main\0\0commit\n', stderr: '' }
+      return Promise.resolve({
+        stdout: 'refs/remotes/origin/HEAD\0refs/remotes/origin/main\0commit\n',
+        stderr: ''
+      })
+    }
+
+    const driveIdentity = await resolveInlineChatRepoIdentity(
+      'C:\\Users\\Alice\\Super',
+      'sub/src/index.ts',
+      { wslDistro: 'Ubuntu', gitExec }
+    )
+    expect(driveIdentity).toEqual({
+      kind: 'git',
+      repoCommonDirKey: 'wsl:ubuntu::/drives/c/users/alice/super/.git/modules/sub',
+      repoRoot: 'C:\\Users\\Alice\\Super\\sub',
+      gitCommonDir: '/drives/c/users/alice/super/.git/modules/sub',
+      remoteKeys: ['git-remote:github.com/org/sub'],
+      trunkRef: 'refs/remotes/origin/main',
+      anchorFilePath: 'src/index.ts',
+      wslDistro: 'Ubuntu'
+    })
+    expect(observedDistros).toEqual(['Ubuntu', 'Ubuntu', 'Ubuntu'])
+
+    // UNC distro takes precedence over explicit wslDistro and preserves \\wsl.localhost\... for uncRouteKey.
+    const uncObservedDistros: (string | undefined)[] = []
+    const uncExec: InlineChatGitExec = (args, opts) => {
+      uncObservedDistros.push(opts.wslDistro)
+      if (args[0] === 'rev-parse') {
+        return Promise.resolve({ stdout: '/mnt/c/Users/Alice/Repo\n../.git\nsrc/\n', stderr: '' })
+      }
+      return Promise.resolve({ stdout: '', stderr: '' })
+    }
+    const uncIdentity = await resolveInlineChatRepoIdentity(
+      '\\\\wsl.localhost\\Debian\\mnt\\C\\Users\\Alice\\Repo',
+      'src/app.ts',
+      { wslDistro: 'WrongDistro', gitExec: uncExec }
+    )
+    expect(uncIdentity.kind).toBe('git')
+    if (uncIdentity.kind === 'git') {
+      expect(uncIdentity.repoCommonDirKey).toBe('wsl:debian::/mnt/c/users/alice/repo/.git')
+      expect(uncIdentity.repoRoot).toBe('\\\\wsl.localhost\\Debian\\mnt\\c\\Users\\Alice\\Repo')
+      expect(uncRouteKey(uncIdentity.repoRoot)).toBe('wsl:debian')
+      expect(uncIdentity.anchorFilePath).toBe('src/app.ts')
+      expect(uncIdentity.wslDistro).toBe('Debian')
+    }
+    expect(uncObservedDistros).toEqual(['Debian', 'Debian', 'Debian'])
+  })
+
+  it('walks up WSL UNC dash missing-dir errors and caches folder results under pre-walk-up subdir', async () => {
+    let calls = 0
+    const gitExec: InlineChatGitExec = (_args, opts) => {
+      calls += 1
+      if (opts.cwd.endsWith('\\deleted')) {
+        return Promise.reject(
+          Object.assign(new Error("can't cd to /home/alice/notes/deleted"), {
+            stderr: "/bin/sh: 1: cd: can't cd to /home/alice/notes/deleted\n"
+          })
+        )
+      }
+      return Promise.reject(
+        Object.assign(
+          new Error('fatal: not a git repository (or any of the parent directories): .git'),
+          { stderr: 'fatal: not a git repository (or any of the parent directories): .git\n' }
+        )
+      )
     }
 
     const resolver = createInlineChatRepoIdentityResolver({ gitExec })
-    expect(await resolver.resolve(dir)).toEqual({ kind: 'unavailable', reason: 'git-timeout' })
+    const ws = '\\\\wsl.localhost\\Ubuntu\\home\\alice\\notes'
+    const first = await resolver.resolve(ws, 'deleted/a.md')
+    expect(first).toEqual({
+      kind: 'folder',
+      repoCommonDirKey: 'folder://wsl.localhost/ubuntu/home/alice/notes',
+      repoRoot: '\\\\wsl.localhost\\Ubuntu\\home\\alice\\notes',
+      remoteKeys: [],
+      trunkRef: null,
+      anchorFilePath: 'deleted/a.md'
+    })
+    expect(calls).toBe(2)
 
-    const second = await resolver.resolve(dir)
-    expect(second.kind).toBe('git')
-    if (second.kind === 'git') {
-      expect(second.remoteKeys).toEqual(['git-remote:github.com/org/recovered'])
+    // Second file in the same deleted subdir hits the cached pre-walk-up entry with 0 extra Git calls.
+    const second = await resolver.resolve(ws, 'deleted/b.md')
+    expect(second.kind).toBe('folder')
+    if (second.kind === 'folder') {
+      expect(second.anchorFilePath).toBe('deleted/b.md')
     }
-    expect(remoteCalls).toBe(2)
+    expect(calls).toBe(2)
+  })
+
+  it('coalesces concurrent cold-cache probes for files in the same directory', async () => {
+    const dir = makeTempDir('ic-t1-5-coalesce-')
+    let revParseCalls = 0
+    const gitExec: InlineChatGitExec = (args) => {
+      if (args[0] === 'rev-parse') {
+        revParseCalls += 1
+        return new Promise((resolve) => {
+          setTimeout(
+            () => resolve({ stdout: `${dir.replace(/\\/g, '/')}\n.git\n\n`, stderr: '' }),
+            25
+          )
+        })
+      }
+      return Promise.resolve({ stdout: '', stderr: '' })
+    }
+
+    const resolver = createInlineChatRepoIdentityResolver({ gitExec })
+    const [first, second] = await Promise.all([
+      resolver.resolve(dir, 'src/a.ts'),
+      resolver.resolve(dir, 'src/b.ts')
+    ])
+
+    expect(revParseCalls).toBe(1)
+    expect(first.kind).toBe('git')
+    expect(second.kind).toBe('git')
+    if (first.kind === 'git' && second.kind === 'git') {
+      expect(first.anchorFilePath).toBe('src/a.ts')
+      expect(second.anchorFilePath).toBe('src/b.ts')
+    }
   })
 
   it('rejects targetFilePath traversal outside workspaceRoot while accepting in-workspace absolute paths', async () => {
     const dir = makeTempDir('ic-t1-5-boundary-')
-    const gitExec: InlineChatGitExec = async (args) => {
-      if (args[0] === 'rev-parse') {
-        return { stdout: `${dir.replace(/\\/g, '/')}\n.git\n`, stderr: '' }
-      }
-      return { stdout: '', stderr: '' }
-    }
+    const gitExec: InlineChatGitExec = (args) =>
+      args[0] === 'rev-parse'
+        ? Promise.resolve({ stdout: `${dir.replace(/\\/g, '/')}\n.git\n\n`, stderr: '' })
+        : Promise.resolve({ stdout: '', stderr: '' })
 
     await expect(resolveInlineChatRepoIdentity(dir, '../escape.ts', { gitExec })).rejects.toThrow()
     await expect(
@@ -373,40 +532,12 @@ describe('transient failure safety & Git < 2.31 end-to-end resolution', () => {
       expect(insideAbs.anchorFilePath).toBe('src/-special:name.ts')
     }
   })
-
-  it('resolves Git < 2.31 relative --git-common-dir and WSL-routed Windows drive paths end-to-end', async () => {
-    const gitExec: InlineChatGitExec = async (args) => {
-      if (args[0] === 'rev-parse') {
-        return { stdout: '/mnt/c/Users/Alice/Super/sub\n../../.git/modules/sub\n', stderr: '' }
-      }
-      if (args[0] === 'remote') {
-        return { stdout: 'origin\tgit@github.com:org/sub.git (fetch)\n', stderr: '' }
-      }
-      return { stdout: 'refs/remotes/origin/HEAD\0refs/remotes/origin/main\0commit\n', stderr: '' }
-    }
-
-    const identity = await resolveInlineChatRepoIdentity(
-      'C:\\Users\\Alice\\Super',
-      'sub/src/index.ts',
-      { wslDistro: 'Ubuntu', gitExec }
-    )
-    expect(identity).toEqual({
-      kind: 'git',
-      repoCommonDirKey: 'wsl:Ubuntu::/mnt/c/users/alice/super/.git/modules/sub',
-      repoRoot: 'c:/users/alice/super/sub',
-      gitCommonDir: '/mnt/c/users/alice/super/.git/modules/sub',
-      remoteKeys: ['git-remote:github.com/org/sub'],
-      trunkRef: 'refs/remotes/origin/main',
-      anchorFilePath: 'src/index.ts',
-      wslDistro: 'Ubuntu'
-    })
-  })
 })
 
 describeWithGit(
-  'real Git repositories, submodules, worktrees, folders, trunk ref, and caching',
+  'real Git repositories, submodules, worktrees, symlinks, folders, trunk ref, and caching',
   () => {
-    it('assigns files inside a Git submodule to the submodule common-dir and submodule-relative path', async () => {
+    it('assigns submodule files to submodule common-dir and evicts stale cache when submodule .git is removed', async () => {
       const root = makeTempDir('ic-t1-5-submodule-')
       const subOriginDir = join(root, 'sub-origin')
       const superDir = join(root, 'super')
@@ -440,10 +571,49 @@ describeWithGit(
         expect(subIdentity.repoCommonDirKey).not.toBe(superIdentity.repoCommonDirKey)
         expect(subIdentity.repoCommonDirKey).toContain('/.git/modules/libs/sub')
         expect(deletedInSub.repoCommonDirKey).toBe(subIdentity.repoCommonDirKey)
+
+        // Removing libs/sub/.git must evict the stale submodule cache and fall back to superproject.
+        rmSync(join(superDir, 'libs', 'sub', '.git'), { force: true })
+        const afterRemoval = await resolveInlineChatRepoIdentity(superDir, 'libs/sub/src/module.ts')
+        expect(afterRemoval.kind).toBe('git')
+        if (afterRemoval.kind === 'git') {
+          expect(afterRemoval.repoCommonDirKey).toBe(superIdentity.repoCommonDirKey)
+          expect(afterRemoval.anchorFilePath).toBe('libs/sub/src/module.ts')
+        }
       }
     })
 
-    it('shares the exact same repoCommonDirKey and normalized remoteKeys across linked worktrees', async () => {
+    it('prevents a symlinked external repo inside workspaceRoot from poisoning the workspace cache', async () => {
+      const root = makeTempDir('ic-t1-5-ext-link-')
+      const wsDir = join(root, 'workspace-repo')
+      const externalDir = join(root, 'external-repo')
+
+      initRepoWithCommit(wsDir, { files: { 'src/local.ts': 'export const local = 1\n' } })
+      initRepoWithCommit(externalDir, { files: { 'pkg/ext.ts': 'export const ext = 2\n' } })
+
+      const linkPath = join(wsDir, 'ext-link')
+      if (!createDirectoryLink(externalDir, linkPath)) {
+        return
+      }
+
+      const extIdentity = await resolveInlineChatRepoIdentity(wsDir, 'ext-link/pkg/ext.ts')
+      const localIdentity = await resolveInlineChatRepoIdentity(wsDir, 'src/local.ts')
+
+      expect(extIdentity.kind).toBe('git')
+      expect(localIdentity.kind).toBe('git')
+      if (extIdentity.kind === 'git' && localIdentity.kind === 'git') {
+        expect(extIdentity.repoCommonDirKey).toBe(
+          `git:${normalizeInlineChatIdentityPath(join(externalDir, '.git'))}`
+        )
+        expect(extIdentity.anchorFilePath).toBe('pkg/ext.ts')
+        expect(localIdentity.repoCommonDirKey).toBe(
+          `git:${normalizeInlineChatIdentityPath(join(wsDir, '.git'))}`
+        )
+        expect(localIdentity.anchorFilePath).toBe('src/local.ts')
+      }
+    })
+
+    it('shares repoCommonDirKey/remoteKeys across linked worktrees and invalidates sibling worktrees together', async () => {
       const root = makeTempDir('ic-t1-5-worktree-')
       const mainDir = join(root, 'main-repo')
       const linkedDir = join(root, 'linked-wt')
@@ -454,8 +624,16 @@ describeWithGit(
       runGit(['remote', 'add', 'dup-ssh', 'ssh://git@github.com:22/Org/Demo.git'], mainDir)
       runGit(['worktree', 'add', '-b', 'feat-wt', linkedDir], mainDir)
 
-      const mainIdentity = await resolveInlineChatRepoIdentity(mainDir, 'src/file.ts')
-      const linkedIdentity = await resolveInlineChatRepoIdentity(linkedDir, 'src/file.ts')
+      let gitCalls = 0
+      const resolver = createInlineChatRepoIdentityResolver({
+        gitExec: (args, opts) => {
+          gitCalls += 1
+          return gitExecFileAsync(args, opts)
+        }
+      })
+
+      const mainIdentity = await resolver.resolve(mainDir, 'src/file.ts')
+      const linkedIdentity = await resolver.resolve(linkedDir, 'src/file.ts')
 
       expect(mainIdentity.kind).toBe('git')
       expect(linkedIdentity.kind).toBe('git')
@@ -473,14 +651,22 @@ describeWithGit(
           remoteKeys: mainIdentity.remoteKeys
         })
       }
+
+      // Invalidating linkedDir must also evict sibling mainDir sharing the same gitCommonDir.
+      const callsBeforeInvalidate = gitCalls
+      resolver.invalidate(linkedDir)
+      await resolver.resolve(mainDir, 'src/file.ts')
+      expect(gitCalls).toBeGreaterThan(callsBeforeInvalidate)
     })
 
-    it('normalizes symlinked and mixed-case paths to the exact same repoCommonDirKey', async () => {
+    it('normalizes symlinked, symlinked-subdir, and mixed-case paths to the exact same repoCommonDirKey', async () => {
       const root = makeTempDir('ic-t1-5-case-link-')
       const realDir = join(root, 'MyMixedCaseRepo')
       const linkDir = join(root, 'RepoSymlink')
 
-      initRepoWithCommit(realDir, { files: { 'src/index.ts': 'export {}\n' } })
+      initRepoWithCommit(realDir, {
+        files: { 'src/index.ts': 'export {}\n', 'deep/nested/file.ts': 'export const d = 1\n' }
+      })
 
       const canonicalIdentity = await resolveInlineChatRepoIdentity(realDir, 'src/index.ts')
       expect(canonicalIdentity.kind).toBe('git')
@@ -502,6 +688,15 @@ describeWithGit(
           expect(linkedIdentity.anchorFilePath).toBe('src/index.ts')
         }
       }
+
+      const subLink = join(realDir, 'link-nested')
+      if (createDirectoryLink(join(realDir, 'deep', 'nested'), subLink)) {
+        const subLinkIdentity = await resolveInlineChatRepoIdentity(realDir, 'link-nested/file.ts')
+        expect(subLinkIdentity.kind).toBe('git')
+        if (canonicalIdentity.kind === 'git' && subLinkIdentity.kind === 'git') {
+          expect(subLinkIdentity.repoCommonDirKey).toBe(canonicalIdentity.repoCommonDirKey)
+        }
+      }
     })
 
     it('resolves non-Git folder workspaces, nested Git repos inside folders, and corrupt .git safely', async () => {
@@ -515,11 +710,12 @@ describeWithGit(
       const folderIdentity = await resolveInlineChatRepoIdentity(folderDir, 'docs/notes.md', {
         workspaceKind: 'folder'
       })
-      const expectedRoot = normalizeInlineChatIdentityPath(folderDir)
+      const expectedNormalized = normalizeInlineChatIdentityPath(folderDir)
+      const expectedHostRoot = resolveRealPathSync(folderDir) ?? folderDir
       expect(folderIdentity).toEqual({
         kind: 'folder',
-        repoCommonDirKey: `folder:${expectedRoot}`,
-        repoRoot: expectedRoot,
+        repoCommonDirKey: `folder:${expectedNormalized}`,
+        repoRoot: expectedHostRoot,
         remoteKeys: [],
         trunkRef: null,
         anchorFilePath: 'docs/notes.md'
@@ -540,45 +736,40 @@ describeWithGit(
 
       const corruptDir = makeTempDir('ic-t1-5-corrupt-')
       writeFileSync(join(corruptDir, '.git'), 'gitdir: ./missing-git-dir\n', 'utf8')
-      const corruptIdentity = await resolveInlineChatRepoIdentity(corruptDir)
-      expect(corruptIdentity).toEqual({ kind: 'unavailable', reason: 'git-error' })
+      expect(await resolveInlineChatRepoIdentity(corruptDir)).toEqual({
+        kind: 'unavailable',
+        reason: 'git-error'
+      })
 
       const corruptFolderGitDir = makeTempDir('ic-t1-5-corrupt-dir-')
       mkdirSync(join(corruptFolderGitDir, '.git'), { recursive: true })
       mkdirSync(join(corruptFolderGitDir, 'src'), { recursive: true })
-      const corruptDirIdentity = await resolveInlineChatRepoIdentity(
-        corruptFolderGitDir,
-        'src/file.ts'
-      )
-      expect(corruptDirIdentity).toEqual({ kind: 'unavailable', reason: 'git-error' })
+      expect(await resolveInlineChatRepoIdentity(corruptFolderGitDir, 'src/file.ts')).toEqual({
+        kind: 'unavailable',
+        reason: 'git-error'
+      })
     })
 
-    it('resolves trunk ref in strict priority order: worktreeBaseRef -> origin/HEAD -> upstream/HEAD -> main -> master -> null', async () => {
+    it('resolves trunk ref priority: worktreeBaseRef -> origin/HEAD -> upstream/HEAD -> main -> master -> null', async () => {
       const repoDir = makeTempDir('ic-t1-5-trunk-')
       const headSha = initRepoWithCommit(repoDir, { branch: 'custom-only' })
 
-      // 6. Neither configured ref, remote HEAD, main, nor master exists -> null
       expect(await resolveTrunkRef(repoDir)).toBeNull()
 
-      // 5. Local refs/heads/master
       runGit(['update-ref', 'refs/heads/master', headSha], repoDir)
       expect(await resolveTrunkRef(repoDir)).toBe('refs/heads/master')
 
-      // 4. Local refs/heads/main beats master
       runGit(['update-ref', 'refs/heads/main', headSha], repoDir)
       expect(await resolveTrunkRef(repoDir)).toBe('refs/heads/main')
 
-      // 3. refs/remotes/upstream/HEAD beats local main/master
       runGit(['update-ref', 'refs/remotes/upstream/trunk', headSha], repoDir)
       runGit(['symbolic-ref', 'refs/remotes/upstream/HEAD', 'refs/remotes/upstream/trunk'], repoDir)
       expect(await resolveTrunkRef(repoDir)).toBe('refs/remotes/upstream/trunk')
 
-      // 2. refs/remotes/origin/HEAD beats upstream/HEAD
       runGit(['update-ref', 'refs/remotes/origin/develop', headSha], repoDir)
       runGit(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop'], repoDir)
       expect(await resolveTrunkRef(repoDir)).toBe('refs/remotes/origin/develop')
 
-      // 1. Configured worktreeBaseRef (short local, short remote, and full refs/*) beats origin/HEAD
       runGit(['update-ref', 'refs/heads/release-base', headSha], repoDir)
       runGit(['update-ref', 'refs/remotes/origin/release-v2', headSha], repoDir)
       expect(await resolveTrunkRef(repoDir, { worktreeBaseRef: 'release-base' })).toBe(
@@ -591,7 +782,6 @@ describeWithGit(
         'refs/heads/custom-only'
       )
 
-      // Missing or non-branch (tag) worktreeBaseRef falls through to origin/HEAD
       runGit(['tag', 'v1.0.0', headSha], repoDir)
       expect(await resolveTrunkRef(repoDir, { worktreeBaseRef: 'nonexistent-branch' })).toBe(
         'refs/remotes/origin/develop'
@@ -601,46 +791,58 @@ describeWithGit(
       )
     })
 
-    it('caches per workspace, refreshes automatically when .git/config changes, and supports targeted invalidation', async () => {
+    it('caches per workspace and refreshes automatically when .git/config or unborn trunk refs change', async () => {
       const repoDir = makeTempDir('ic-t1-5-cache-')
-      initRepoWithCommit(repoDir, {
-        files: { 'src/a.ts': 'export const a = 1\n', 'lib/b.ts': 'export const b = 2\n' }
-      })
+      runGit(['init'], repoDir)
+      runGit(['symbolic-ref', 'HEAD', 'refs/heads/main'], repoDir)
+      mkdirSync(join(repoDir, 'src'), { recursive: true })
+      mkdirSync(join(repoDir, 'lib'), { recursive: true })
+      writeFileSync(join(repoDir, 'src', 'a.ts'), 'export const a = 1\n', 'utf8')
+      writeFileSync(join(repoDir, 'lib', 'b.ts'), 'export const b = 2\n', 'utf8')
 
       let gitCalls = 0
-      const countingGitExec: InlineChatGitExec = (args, options) => {
-        gitCalls += 1
-        return gitExecFileAsync(args, options)
+      const resolver = createInlineChatRepoIdentityResolver({
+        gitExec: (args, opts) => {
+          gitCalls += 1
+          return gitExecFileAsync(args, opts)
+        }
+      })
+
+      // Unborn repo resolves with trunkRef === null.
+      const unborn = await resolver.resolve(repoDir, 'src/a.ts')
+      expect(unborn.kind).toBe('git')
+      if (unborn.kind === 'git') {
+        expect(unborn.trunkRef).toBeNull()
       }
-      const resolver = createInlineChatRepoIdentityResolver({ gitExec: countingGitExec })
-
-      const first = await resolver.resolve(repoDir, 'src/a.ts')
-      expect(first.kind).toBe('git')
       const callsAfterFirst = gitCalls
-      expect(callsAfterFirst).toBeGreaterThan(0)
 
-      // Opening another file in another directory hits the cached workspace repo with zero extra Git calls.
-      const second = await resolver.resolve(repoDir, 'lib/b.ts')
-      expect(second.kind).toBe('git')
-      if (second.kind === 'git') {
-        expect(second.anchorFilePath).toBe('lib/b.ts')
-        expect(second.remoteKeys).toEqual([])
+      // Opening another file in another directory hits cache with 0 extra Git calls.
+      const cachedHit = await resolver.resolve(repoDir, 'lib/b.ts')
+      expect(cachedHit.kind).toBe('git')
+      if (cachedHit.kind === 'git') {
+        expect(cachedHit.anchorFilePath).toBe('lib/b.ts')
       }
       expect(gitCalls).toBe(callsAfterFirst)
 
-      // Adding a remote modifies .git/config -> cache refreshes automatically without manual invalidation.
-      runGit(['remote', 'add', 'origin', 'https://github.com/org/cached-refresh.git'], repoDir)
-      const third = await resolver.resolve(repoDir, 'src/a.ts')
-      expect(third.kind).toBe('git')
-      if (third.kind === 'git') {
-        expect(third.remoteKeys).toEqual(['git-remote:github.com/org/cached-refresh'])
+      // First commit creates refs/heads/main -> cache refreshes trunkRef automatically.
+      runGit(['add', '.'], repoDir)
+      runGit(['commit', '-m', 'first commit'], repoDir)
+      const afterCommit = await resolver.resolve(repoDir, 'src/a.ts')
+      expect(afterCommit.kind).toBe('git')
+      if (afterCommit.kind === 'git') {
+        expect(afterCommit.trunkRef).toBe('refs/heads/main')
       }
       expect(gitCalls).toBeGreaterThan(callsAfterFirst)
 
-      const callsBeforeInvalidate = gitCalls
-      resolver.invalidate(repoDir)
-      await resolver.resolve(repoDir, 'src/a.ts')
-      expect(gitCalls).toBeGreaterThan(callsBeforeInvalidate)
+      // Adding a remote modifies .git/config -> cache refreshes remoteKeys automatically.
+      const callsBeforeRemote = gitCalls
+      runGit(['remote', 'add', 'origin', 'https://github.com/org/cached-refresh.git'], repoDir)
+      const afterRemote = await resolver.resolve(repoDir, 'src/a.ts')
+      expect(afterRemote.kind).toBe('git')
+      if (afterRemote.kind === 'git') {
+        expect(afterRemote.remoteKeys).toEqual(['git-remote:github.com/org/cached-refresh'])
+      }
+      expect(gitCalls).toBeGreaterThan(callsBeforeRemote)
     })
   }
 )

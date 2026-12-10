@@ -2,10 +2,14 @@ import { lstatSync, statSync } from 'node:fs'
 import { posix, win32 } from 'node:path'
 import { relativePathInsideRoot } from '../../shared/file-access/cross-platform-path'
 import { resolveRealPathSync } from '../../shared/file-access/real-path-sync'
-import { isWslUncPath } from '../../shared/file-access/wsl-paths'
+import {
+  foldWslUncPathCaseInsensitiveParts,
+  isWslUncPath
+} from '../../shared/file-access/wsl-paths'
 import { normalizeInlineChatRelativePath } from '../../shared/inline-chat/inline-chat-path-validation'
 import { looksLikePosixAbsolutePath } from '../git/worktrees/catalog/worktree-path-comparison'
 import {
+  canUseHostRealPath,
   isAbsoluteAnyFlavor,
   isWindowsFlavor,
   stripTrailingSlash,
@@ -29,20 +33,10 @@ function containsControlChar(value: string): boolean {
 }
 
 function splitParentAndBase(pathValue: string): { parent: string; base: string } | null {
-  if (isWindowsFlavor(pathValue)) {
-    const normalized = win32.normalize(pathValue)
-    const parent = win32.dirname(normalized)
-    if (parent === normalized) {
-      return null
-    }
-    return { parent, base: win32.basename(normalized) }
-  }
-  const normalized = posix.normalize(pathValue)
-  const parent = posix.dirname(normalized)
-  if (parent === normalized) {
-    return null
-  }
-  return { parent, base: posix.basename(normalized) }
+  const pathApi = isWindowsFlavor(pathValue) ? win32 : posix
+  const normalized = pathApi.normalize(pathValue)
+  const parent = pathApi.dirname(normalized)
+  return parent === normalized ? null : { parent, base: pathApi.basename(normalized) }
 }
 
 function joinWithPathFlavor(baseDir: string, posixRelative: string): string {
@@ -50,9 +44,7 @@ function joinWithPathFlavor(baseDir: string, posixRelative: string): string {
   if (segments.length === 0) {
     return baseDir
   }
-  return isWindowsFlavor(baseDir)
-    ? win32.join(baseDir, ...segments)
-    : posix.join(baseDir, ...segments)
+  return (isWindowsFlavor(baseDir) ? win32 : posix).join(baseDir, ...segments)
 }
 
 function isExistingDirectory(dirPath: string): boolean {
@@ -68,15 +60,41 @@ export function hasLocalDotGitMarker(dirPath: string): boolean {
     return false
   }
   try {
-    const markerPath = isWindowsFlavor(dirPath)
-      ? win32.join(dirPath, '.git')
-      : posix.join(dirPath, '.git')
+    const markerPath = (isWindowsFlavor(dirPath) ? win32 : posix).join(dirPath, '.git')
     return lstatSync(markerPath, { throwIfNoEntry: false }) !== undefined
   } catch {
     return false
   }
 }
 
+export function isLocalSymlinkBoundary(dirPath: string): boolean {
+  if (isWslUncPath(dirPath)) {
+    return false
+  }
+  try {
+    return lstatSync(dirPath, { throwIfNoEntry: false })?.isSymbolicLink() === true
+  } catch {
+    return false
+  }
+}
+
+function sliceTailPastSegments(
+  rootSegments: readonly string[],
+  candidateCompareSegments: readonly string[],
+  candidateOriginalSegments: readonly string[]
+): string | null {
+  if (candidateCompareSegments.length < rootSegments.length) {
+    return null
+  }
+  for (let index = 0; index < rootSegments.length; index += 1) {
+    if (candidateCompareSegments[index] !== rootSegments[index]) {
+      return null
+    }
+  }
+  return candidateOriginalSegments.slice(rootSegments.length).join('/')
+}
+
+/** Compare by path segments so Unicode case-folding length changes (e.g. U+0130 -> i+U+0307) never corrupt tails. */
 function relativeInsideCaseInsensitivePosixRoot(
   rootPath: string,
   candidatePath: string
@@ -84,21 +102,43 @@ function relativeInsideCaseInsensitivePosixRoot(
   if (!looksLikePosixAbsolutePath(rootPath) || !looksLikePosixAbsolutePath(candidatePath)) {
     return null
   }
-  const normalizedRoot = stripTrailingSlash(posix.normalize(rootPath)).normalize('NFC')
-  const normalizedCandidate = stripTrailingSlash(posix.normalize(candidatePath)).normalize('NFC')
-  const rootLower = normalizedRoot.toLowerCase()
-  const candidateLower = normalizedCandidate.toLowerCase()
-  if (candidateLower === rootLower) {
-    return ''
-  }
-  const prefix = rootLower === '/' ? '/' : `${rootLower}/`
-  if (!candidateLower.startsWith(prefix)) {
-    return null
-  }
-  return normalizedCandidate.slice(prefix.length)
+  const rootSegments = stripTrailingSlash(posix.normalize(rootPath))
+    .normalize('NFC')
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => segment.toLowerCase())
+  const originalSegments = stripTrailingSlash(posix.normalize(candidatePath))
+    .normalize('NFC')
+    .split('/')
+    .filter(Boolean)
+  const compareSegments = originalSegments.map((segment) => segment.toLowerCase())
+  return sliceTailPastSegments(rootSegments, compareSegments, originalSegments)
 }
 
-function resolveExistingParentWithTail(targetPath: string): string | null {
+/** Compare WSL UNC paths folding share/distro/drvfs segments while preserving original tail casing. */
+function relativeInsideWslUncRoot(rootPath: string, candidatePath: string): string | null {
+  const foldedRoot = foldWslUncPathCaseInsensitiveParts(win32.normalize(rootPath))
+  const foldedCandidate = foldWslUncPathCaseInsensitiveParts(win32.normalize(candidatePath))
+  if (!foldedRoot || !foldedCandidate) {
+    return null
+  }
+  const rootSegments = foldedRoot.split('/').filter(Boolean)
+  const compareSegments = foldedCandidate.split('/').filter(Boolean)
+  const originalSegments = win32
+    .normalize(candidatePath)
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(Boolean)
+  return sliceTailPastSegments(rootSegments, compareSegments, originalSegments)
+}
+
+function resolveExistingParentWithTail(
+  targetPath: string,
+  platform: NodeJS.Platform
+): string | null {
+  if (!canUseHostRealPath(targetPath, platform)) {
+    return null
+  }
   const initialSplit = splitParentAndBase(targetPath)
   if (!initialSplit) {
     return resolveRealPathSync(targetPath)
@@ -128,15 +168,18 @@ function relativeInsideWorkspace(
   if (direct !== null) {
     return direct
   }
-  if (!isWslUncPath(workspaceRoot) && !isWslUncPath(targetPath)) {
+  if (canUseHostRealPath(workspaceRoot, platform)) {
     const realRoot = resolveRealPathSync(workspaceRoot)
-    const realTarget = resolveExistingParentWithTail(targetPath)
+    const realTarget = resolveExistingParentWithTail(targetPath, platform)
     if (realRoot && realTarget) {
       const fromReal = relativePathInsideRoot(realRoot, realTarget)
       if (fromReal !== null) {
         return fromReal
       }
     }
+  }
+  if (isWslUncPath(workspaceRoot) && isWslUncPath(targetPath)) {
+    return relativeInsideWslUncRoot(workspaceRoot, targetPath)
   }
   return platform === 'darwin'
     ? relativeInsideCaseInsensitivePosixRoot(workspaceRoot, targetPath)
@@ -175,7 +218,7 @@ export function resolveProbeTarget(
   const dirSegments = segments.slice(0, -1)
   const tailSegments = [segments.at(-1)!]
 
-  if (!isWslUncPath(workspaceRoot) && isExistingDirectory(workspaceRoot)) {
+  if (canUseHostRealPath(workspaceRoot, platform) && isExistingDirectory(workspaceRoot)) {
     while (dirSegments.length > 0) {
       const candidateDir = joinWithPathFlavor(workspaceRoot, dirSegments.join('/'))
       if (isExistingDirectory(candidateDir)) {
@@ -233,19 +276,22 @@ export function computeAnchorFilePath(
     return null
   }
   const platform = options.platform ?? process.platform
-  const canRealPath =
-    options.resolveRealPath !== false && !isWslUncPath(target.probeDir) && !isWslUncPath(rootPath)
-  const canonicalProbeDir = canRealPath
+  const canRealProbe =
+    options.resolveRealPath !== false && canUseHostRealPath(target.probeDir, platform)
+  const canRealRoot = options.resolveRealPath !== false && canUseHostRealPath(rootPath, platform)
+  const canonicalProbeDir = canRealProbe
     ? (resolveRealPathSync(target.probeDir) ?? target.probeDir)
     : target.probeDir
-  const canonicalRoot = canRealPath ? (resolveRealPathSync(rootPath) ?? rootPath) : rootPath
+  const canonicalRoot = canRealRoot ? (resolveRealPathSync(rootPath) ?? rootPath) : rootPath
   const canonicalFilePath = joinWithPathFlavor(canonicalProbeDir, target.tailFromProbe)
 
   const relative =
     relativePathInsideRoot(canonicalRoot, canonicalFilePath) ??
-    (platform === 'darwin'
-      ? relativeInsideCaseInsensitivePosixRoot(canonicalRoot, canonicalFilePath)
-      : null)
+    (isWslUncPath(canonicalRoot) && isWslUncPath(canonicalFilePath)
+      ? relativeInsideWslUncRoot(canonicalRoot, canonicalFilePath)
+      : platform === 'darwin'
+        ? relativeInsideCaseInsensitivePosixRoot(canonicalRoot, canonicalFilePath)
+        : null)
   if (!relative) {
     return null
   }
