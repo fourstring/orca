@@ -207,10 +207,12 @@ export async function retireCapturedStructuredSessionSurface(
   runtime?: StructuredSessionSurfaceRuntime,
   background = false
 ): Promise<{ committed: boolean; error?: unknown }> {
-  // Inline-chat sessions hold no tab; leave their background membership intact across child closes.
-  if (host.deps?.store?.getConversation?.(sessionId)?.purpose === 'inline-chat') {
+  const isInlineChat = host.deps?.store?.getConversation?.(sessionId)?.purpose === 'inline-chat'
+  // Inline-chat sessions hold no tab; keep background membership intact unless a stray tab must be retired.
+  if (isInlineChat && host.getSessionTabId(sessionId) === null) {
     return { committed: false }
   }
+  const holdBackground = background || isInlineChat
   const current = (hidden = false) =>
     structuredSessionSurfaceIsCurrent(host, sessionId, surface, runtime, hidden)
   if (!current()) {
@@ -222,7 +224,7 @@ export async function retireCapturedStructuredSessionSurface(
   try {
     await host.setSessionTabVisibility(sessionId, false, undefined, {
       deferHiddenNotice: true,
-      ...(background ? { background } : {}),
+      ...(holdBackground ? { background: true } : {}),
       check: () => {
         if (!current()) {
           throw obsolete
