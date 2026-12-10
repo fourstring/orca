@@ -1,5 +1,5 @@
+import { backOffCompactBoundaries } from './git-hunk-compact-backoff'
 import {
-  backOffCompactBoundaries,
   countTargetLinesInFullFile,
   extractAllSharedCoreSide,
   xdlCleanupCoreSide
@@ -227,11 +227,11 @@ export function computeConservativeLineDiffHunksFromLines(
     keptNew[newLen - 1 - s] = 1
   }
 
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_DIFF_TIMEOUT_MS
+  const deadlineMs = timeoutMs <= 0 ? 0 : Date.now() + timeoutMs
   const dend1 = oldLen - 1 - suffix
   const dend2 = newLen - 1 - suffix
   if (prefix <= dend1 && prefix <= dend2) {
-    const timeoutMs = options?.timeoutMs ?? DEFAULT_DIFF_TIMEOUT_MS
-    const deadlineMs = timeoutMs <= 0 ? 0 : Date.now() + timeoutMs
     const newCountsForOldCore = countTargetLinesInFullFile(newLines, oldLines, prefix, dend1)
     const oldCountsForNewCore = countTargetLinesInFullFile(oldLines, newLines, prefix, dend2)
     const cleanOld = xdlCleanupCoreSide(oldLines, prefix, dend1, newCountsForOldCore)
@@ -244,6 +244,8 @@ export function computeConservativeLineDiffHunksFromLines(
     }
     const cleanedCore = solveMappedCoreSubset(oldLen, cleanOld, cleanNew, deadlineMs)
     if (cleanedCore) {
+      // Intersect with all-shared Myers when provisional lines were discarded so anchors remain
+      // sound even if Git keeps those lines (e.g. under `--minimal` or boundary tie shifts).
       if (cleanOld.hasDiscardedProvisional || cleanNew.hasDiscardedProvisional) {
         const sharedCore = solveMappedCoreSubset(
           oldLen,
@@ -266,6 +268,6 @@ export function computeConservativeLineDiffHunksFromLines(
     }
   }
 
-  backOffCompactBoundaries(oldLines, newLines, mandatory, keptOld, keptNew)
+  backOffCompactBoundaries(oldLines, newLines, mandatory, keptOld, keptNew, deadlineMs)
   return buildHunksFromMandatoryMatches(oldLen, newLen, mandatory)
 }

@@ -7,6 +7,26 @@ import type { InlineChatLineDiffHunk, InlineChatLineRange } from './inline-chat-
 const UNIFIED_ZERO_HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
 const BINARY_FILES_DIFFER_RE = /^Binary files .+ differ$/
 
+/**
+ * Canonical `git` arguments for `-U0` text diffs required to preserve one-way soundness with
+ * `computeConservativeLineDiffHunks` (notably `--diff-algorithm=myers`, `--no-indent-heuristic`,
+ * and `--ignore-cr-at-eol`). Append `<revA>:<pathA> <revB>:<pathB>` or `--no-index -- <old> <new>`.
+ */
+export const GIT_UNIFIED_ZERO_DIFF_ARGS = [
+  '-c',
+  'core.quotePath=false',
+  'diff',
+  '-U0',
+  '--text',
+  '--no-renames',
+  '--no-ext-diff',
+  '--no-textconv',
+  '--no-color',
+  '--diff-algorithm=myers',
+  '--no-indent-heuristic',
+  '--ignore-cr-at-eol'
+] as const
+
 export type LineRangeMappingResult =
   | { kind: 'anchored'; range: InlineChatLineRange }
   | { kind: 'unanchored' }
@@ -34,8 +54,10 @@ function stripOneTrailingCr(line: string): string {
 }
 
 /**
- * Split text into normalized LF lines aligned with `splitBlameLines`: strip one trailing EOF `\n`
- * (and a single `\r` per line), without splitting lone interior `\r` characters.
+ * Split text into 1-based Git-aligned normalized LF lines: strip a single trailing EOF `\n`
+ * (so `""` -> `[]` and `"a\n"` -> `["a"]`), then split on `\n` and strip one trailing `\r` per
+ * line without splitting lone interior `\r`. Unlike `splitBlameLines` (which keeps a trailing
+ * `""` after EOF `\n` for Monaco's line model), this matches Git's exact line count.
  */
 export function splitNormalizedLines(text: string): string[] {
   if (text.length === 0) {
@@ -246,6 +268,14 @@ export function reverseMapLineRangeThroughHunks(
 
 export { computeConservativeLineDiffHunksFromLines, type ConservativeLineDiffOptions }
 
+/**
+ * Compute conservative `-U0` line hunks between decoded text strings.
+ *
+ * Decoding contract: JS compares decoded UTF-16 strings whereas `git diff` compares raw bytes.
+ * Callers (`T1.6a`, `T3.2`) must decode both sides identically and losslessly (e.g. UTF-8 with
+ * BOM preserved, no line-ending rewriting); if either input contains `U+FFFD` replacement
+ * characters from lossy decoding, treat affected anchors conservatively as unanchored.
+ */
 export function computeConservativeLineDiffHunks(
   oldText: string,
   newText: string,

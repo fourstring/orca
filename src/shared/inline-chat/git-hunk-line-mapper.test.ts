@@ -5,6 +5,7 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   computeConservativeLineDiffHunks,
+  GIT_UNIFIED_ZERO_DIFF_ARGS,
   invertLineDiffHunks,
   mapLineRangeBetweenTexts,
   mapLineRangeThroughHunks,
@@ -35,19 +36,9 @@ function runGitUnifiedZeroDiff(tempDir: string, oldText: string, newText: string
     'git',
     [
       '-c',
-      'core.quotePath=false',
-      '-c',
       'core.autocrlf=false',
-      'diff',
-      '-U0',
+      ...GIT_UNIFIED_ZERO_DIFF_ARGS,
       '--no-index',
-      '--text',
-      '--no-ext-diff',
-      '--no-textconv',
-      '--no-color',
-      '--diff-algorithm=myers',
-      '--no-indent-heuristic',
-      '--ignore-cr-at-eol',
       '--',
       oldFile,
       newFile
@@ -440,6 +431,17 @@ describe('computeConservativeLineDiffHunks', () => {
     const timeoutNew = 'keep_top\ncore_b\ncore_a\nkeep_bot\n'
     const timeoutHunks = computeConservativeLineDiffHunks(timeoutOld, timeoutNew, { timeoutMs: 0 })
     expect(timeoutHunks).toEqual([{ oldStart: 2, oldCount: 2, newStart: 2, newCount: 2 }])
+
+    // 20k blank-line run must back off linearly while preserving flanking unique anchors
+    const blank20kOld = `top\n${'\n'.repeat(20_000)}bot\n`
+    const blank20kNew = `top\n${'\n'.repeat(20_001)}bot\n`
+    expect(computeConservativeLineDiffHunks(blank20kOld, blank20kNew, { timeoutMs: 50 })).toEqual([
+      { oldStart: 2, oldCount: 20_000, newStart: 2, newCount: 20_001 }
+    ])
+    // Expired deadline during huge back-off falls back conservatively to unanchoring the whole file
+    expect(computeConservativeLineDiffHunks(blank20kOld, blank20kNew, { timeoutMs: 0 })).toEqual([
+      { oldStart: 1, oldCount: 20_002, newStart: 1, newCount: 20_003 }
+    ])
   })
 })
 
