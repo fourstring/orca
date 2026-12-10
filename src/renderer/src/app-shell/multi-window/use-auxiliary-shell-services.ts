@@ -32,6 +32,7 @@ import { subscribeAuxiliaryRightSidebarRouteIntents } from '@/store/slices/right
 import { useVisibleHostedReviewRefresh } from '@/store/slices/hosted-review/refresh/use-visible-hosted-review-refresh'
 import { useVisibleReviewRefreshReporting } from '@/store/slices/hosted-review/refresh/use-visible-review-refresh-reporting'
 import { subscribeGlobalAgentDirectoryUpdates } from '@/window-bus/global-agent-directory-store'
+import { startCrossWindowDiffCommentsSync } from '@/window-bus/diff-comments-cross-window-sync'
 import {
   EDITOR_TAB_TRANSFER_HANDLERS,
   EDITOR_TAB_TRANSFER_RPC_NAMESPACE
@@ -181,6 +182,9 @@ function installAuxiliaryIpcAndShortcuts(
         return
       }
     }
+    if (hit('sourceControl.sendReviewNotes') && s.openDiffNotesSendMenuForActiveWorktree()) {
+      e.preventDefault()
+    }
   }
   addAppKeyListener('keydown', onKeyDown)
   return () => {
@@ -237,6 +241,7 @@ export function useAuxiliaryShellServices(
     const cleanups = [
       startAuxiliaryWorkspaceContextSync(slotKey),
       subscribeGlobalAgentDirectoryUpdates(),
+      startCrossWindowDiffCommentsSync(),
       installAuxiliaryDeckPersistence(slotKey),
       startWorkbenchDirtyBufferLeasePublisher(),
       registerWindowRpcHandlers(EDITOR_TAB_TRANSFER_RPC_NAMESPACE, EDITOR_TAB_TRANSFER_HANDLERS),

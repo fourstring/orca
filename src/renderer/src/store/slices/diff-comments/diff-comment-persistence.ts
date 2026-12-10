@@ -7,6 +7,8 @@ import { findCopyRows } from './worktree-diff-comments-selector'
 import { diffCommentOwnerKey, findOwnedFolder, type DiffCommentOwner } from './diff-comment-owner'
 import type { getExecutionHostIdForFolderWorkspace } from '@/lib/workspace/ownership/folder-workspace-runtime-owner'
 import { writeDiffCommentsToHost } from './diff-comment-host-write'
+import { broadcastDiffCommentsSynced } from './diff-comment-cross-window-broadcast'
+import { structuralValuesEqual } from '../../../../../shared/collections/structural-value-equality'
 import { parseWorkspaceKey } from '../../../../../shared/workspace/identity/workspace-scope'
 import { replaceRecordEntries } from '@/store/record-transitions/keyed-record-transitions'
 import { latestReconciled, recordReconciledSwap } from './diff-comment-reconciled-arrays'
@@ -16,40 +18,9 @@ import {
   resolveDiffCommentsBaseAfterFailure
 } from './diff-comment-failure-owners'
 
-export function normalizeDiffComment(comment: DiffComment): DiffComment {
-  const rawSource = (comment as { source?: unknown }).source
-  const source = rawSource === 'markdown' || rawSource === 'diff' ? rawSource : undefined
-  const rawStartLine = (comment as { startLine?: unknown }).startLine
-  const startLine =
-    Number.isInteger(rawStartLine) &&
-    typeof rawStartLine === 'number' &&
-    rawStartLine >= 1 &&
-    rawStartLine <= comment.lineNumber
-      ? rawStartLine
-      : undefined
-  const rawSelectedText = (comment as { selectedText?: unknown }).selectedText
-  const selectedText =
-    typeof rawSelectedText === 'string' && rawSelectedText.trim().length > 0
-      ? rawSelectedText.trim()
-      : undefined
-  const rawSentAt = (comment as { sentAt?: unknown }).sentAt
-  const sentAt =
-    typeof rawSentAt === 'number' && Number.isFinite(rawSentAt) && rawSentAt > 0
-      ? rawSentAt
-      : undefined
+import { normalizeDiffComment } from './diff-comment-normalization'
 
-  return {
-    ...comment,
-    ...(source !== undefined ? { source } : {}),
-    ...(source === undefined ? { source: undefined } : {}),
-    ...(selectedText !== undefined ? { selectedText } : {}),
-    ...(selectedText === undefined ? { selectedText: undefined } : {}),
-    ...(startLine !== undefined ? { startLine } : {}),
-    ...(startLine === undefined ? { startLine: undefined } : {}),
-    ...(sentAt !== undefined ? { sentAt } : {}),
-    ...(sentAt === undefined ? { sentAt: undefined } : {})
-  }
-}
+export { normalizeDiffComment }
 
 // Why: IPC writes aren't ordered, so serialize per worktree to stop an older snapshot from overwriting a newer one on disk.
 const persistQueueByWorktree = new Map<string, Promise<void>>()
@@ -104,6 +75,12 @@ function enqueueDiffCommentWrite(queueKey: string, run: () => Promise<void>): Pr
   }
   next.then(cleanup, cleanup)
   return next
+}
+
+export function hasPendingDiffCommentWrite(owner: DiffCommentOwner): boolean {
+  return persistQueueByWorktree.has(
+    persistQueueKey(owner.worktreeId, folderExecutionHostIdOf(owner))
+  )
 }
 
 export function enqueueDiffCommentHostWrite(
@@ -173,6 +150,7 @@ export function enqueueDiffCommentPersist(
         : mutation.previous) ?? []
     ).map(normalizeDiffComment)
     let sent: DiffComment[] = []
+    let saved: DiffComment[] | undefined
     let writeAttempted = false
     try {
       const scope = parseWorkspaceKey(worktreeId)
@@ -203,7 +181,10 @@ export function enqueueDiffCommentPersist(
       })
       const diffCommentsBase = base instanceof Promise ? await base : base
       writeAttempted = true
-      await writeDiffCommentsToHost(mutation.owner, { diffComments: requested, diffCommentsBase })
+      saved = await writeDiffCommentsToHost(mutation.owner, {
+        diffComments: requested,
+        diffCommentsBase
+      })
     } catch (err) {
       // Why: converge to what actually landed; rollback's identity guard no-ops when a later mutation owns the array.
       // Why: `has()`, not `get() ?? …` — an absent entry and a legitimately-`undefined` floor are different things.
@@ -222,10 +203,23 @@ export function enqueueDiffCommentPersist(
       throw err
     }
     clearDiffCommentFailureOwner(floorKey)
+    const authoritative = saved?.map(normalizeDiffComment)
+    if (
+      authoritative &&
+      !structuralValuesEqual(sent, authoritative) &&
+      lastMutationNextByQueue.get(floorKey) === stateList
+    ) {
+      const merged = mutateDiffComments(set, mutation.owner, () => authoritative)
+      if (merged) {
+        stateList = merged.next
+        lastMutationNextByQueue.set(floorKey, merged.next)
+      }
+    }
     // Out-of-band replacement during await reseeded floor; never restore the older captured list as floor.
     if (floorSeedEpochByQueue.get(floorKey) === seedEpoch) {
       lastPersistedByQueue.set(floorKey, stateList)
     }
+    broadcastDiffCommentsSynced(mutation.owner, authoritative ?? sent)
   }
   return enqueueDiffCommentWrite(queueKey, run)
 }

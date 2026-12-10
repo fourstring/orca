@@ -10,23 +10,8 @@ import {
 import { translate } from '@/i18n/i18n'
 import { activeAgentNotesSendFailureMessage } from '@/lib/agent-session/messaging/terminal/active-agent-note-send-result'
 import { createUiActivityActions } from './ui-slice-activity-actions'
-import { selectKnownWorktreeById } from '../../workspaces/selection/known-worktree-selection'
-import { combinedUncommittedDiffId } from '../editor/git/open-combined-diff'
-import { editorOpenOwner } from '../editor/git/editor-open-owner'
 import { editorViewTab } from '../editor/tabs/editor-view-placement'
-import {
-  afterPendingEntityTabs,
-  hasPendingEntityTab
-} from '@/runtime/workspace-layout/intents/layout-owner-pending-tabs'
-import { selectDiffCommentView } from '../diff-comments/diff-comment-owner'
-import {
-  diffCommentSendKey,
-  isNoteInFlight
-} from '@/components/notes/delivery/notes-send-in-flight'
-import {
-  isMarkdownReviewNotesEnabled,
-  withoutMarkdownReviewNotes
-} from '@/lib/editor/markdown/review-notes/markdown-review-notes-setting'
+import { openDiffNotesSendMenuInActiveWorktree } from './diff-notes-send-menu-target'
 
 let agentSendTargetModeInstanceCounter = 0
 
@@ -101,67 +86,7 @@ export function createUiAgentActions(
       }
     },
     diffNotesSendMenuOpenRequest: null,
-    openDiffNotesSendMenuForActiveWorktree: () => {
-      const state = get()
-      const worktreeId = state.activeWorktreeId
-      if (!worktreeId) {
-        return false
-      }
-      const worktree = selectKnownWorktreeById(state, worktreeId)
-      if (!worktree) {
-        return false
-      }
-      const contentOwner = editorOpenOwner(state, worktreeId)
-      const changesId = combinedUncommittedDiffId(worktreeId, contentOwner)
-      const changesFile = state.openFiles.find((file) => file.id === changesId)
-      const { owner, comments } = selectDiffCommentView(
-        state,
-        worktreeId,
-        changesFile ?? contentOwner
-      )
-      const visible =
-        comments && !isMarkdownReviewNotesEnabled(state.settings)
-          ? withoutMarkdownReviewNotes(comments)
-          : comments
-      if (
-        !owner ||
-        !visible?.some((note) => !note.sentAt && !isNoteInFlight(diffCommentSendKey(owner, note)))
-      ) {
-        return false
-      }
-
-      // Reopening an existing Changes tab would replace its entry snapshots and comparison.
-      const changesTab = changesFile ? editorViewTab(state, changesId) : undefined
-      if (changesTab) {
-        get().activateTab(changesTab.id, { worktreeId })
-        get().setActiveFile(changesId, worktreeId)
-      } else {
-        get().openAllDiffs(worktreeId, worktree.path)
-      }
-      const requestSendMenu = (): boolean => {
-        const openedTab = editorViewTab(get(), changesId)
-        if (!openedTab) {
-          return false
-        }
-        const nonce = (get().diffNotesSendMenuOpenRequest?.nonce ?? 0) + 1
-        set({
-          diffNotesSendMenuOpenRequest: {
-            worktreeId,
-            fileId: changesId,
-            tabId: openedTab.id,
-            nonce,
-            issuedAt: Date.now()
-          }
-        })
-        return true
-      }
-      // Switch on: main's frame draws the opened tab after this returns.
-      if (hasPendingEntityTab(worktreeId, changesId)) {
-        afterPendingEntityTabs(worktreeId, changesId, requestSendMenu)
-        return true
-      }
-      return requestSendMenu()
-    },
+    openDiffNotesSendMenuForActiveWorktree: () => openDiffNotesSendMenuInActiveWorktree(set, get),
     consumeDiffNotesSendMenuOpenRequest: (request) => {
       const state = get()
       if (state.diffNotesSendMenuOpenRequest !== request) {

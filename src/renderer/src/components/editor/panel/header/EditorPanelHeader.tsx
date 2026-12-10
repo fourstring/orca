@@ -39,6 +39,7 @@ type EditorPanelHeaderProps = {
   copiedPathVisible: boolean
   isSingleDiff: boolean
   isDiffSurface: boolean
+  canShowHeaderReviewNotes?: boolean
   isMarkdown: boolean
   isCsv: boolean
   isNotebook: boolean
@@ -79,6 +80,7 @@ export function EditorPanelHeader({
   copiedPathVisible,
   isSingleDiff,
   isDiffSurface,
+  canShowHeaderReviewNotes = isSingleDiff,
   isMarkdown,
   isCsv,
   isNotebook,
@@ -165,9 +167,9 @@ export function EditorPanelHeader({
         onCopyPath={onCopyPath}
         onOpenMarkdownPreview={onOpenMarkdownPreview}
       />
-      {isSingleDiff && (
+      {canShowHeaderReviewNotes && (
         <SendNotesSlot className="ml-1">
-          {/* Mount the menu only for a file with unsent notes; most diff headers have none. */}
+          {/* Mount the menu only for a file with unsent notes; most editor headers have none. */}
           {hasUnsentFileNotes ? (
             <DiffNotesSendMenu
               owner={commentOwner}
@@ -179,6 +181,7 @@ export function EditorPanelHeader({
               align="start"
               batch={{ size: 'sm' }}
               requestClear={clearNotes.requestClear}
+              openRequestTabId={viewStateId}
             />
           ) : null}
         </SendNotesSlot>

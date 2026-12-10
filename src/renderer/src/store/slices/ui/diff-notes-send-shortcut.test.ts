@@ -163,4 +163,71 @@ describe('Send review notes shortcut', () => {
     const remote = files.find((file) => file.id !== local.id)
     expect(store.getState().activeFileId).toBe(remote?.id)
   })
+
+  it('targets the active code editor tab when it already has unsent notes', async () => {
+    const store = await createStore('local')
+    const fileId = store.getState().openFile({
+      filePath: '/work/feature/a.ts',
+      relativePath: 'a.ts',
+      worktreeId: WT,
+      language: 'typescript',
+      mode: 'edit'
+    })
+    await main?.settle()
+
+    expect(await press(store)).toBe(true)
+
+    expect(changesFiles(store)).toHaveLength(0)
+    expect(store.getState().activeFileId).toBe(fileId)
+    expect(store.getState().diffNotesSendMenuOpenRequest?.fileId).toBe(fileId)
+  })
+
+  it('opens the commented file directly in a folder workspace without git diffs', async () => {
+    const store = createTestStore()
+    const folderId = 'folder-1'
+    const folderWorktreeId = `folder:${folderId}`
+    store.setState({
+      activeWorktreeId: folderWorktreeId,
+      activeWorkspaceExecutionHostId: 'local',
+      folderWorkspaces: [
+        {
+          id: folderId,
+          projectGroupId: 'pg-1',
+          name: 'notes-folder',
+          folderPath: '/work/notes-folder',
+          linkedTask: null,
+          comment: '',
+          isArchived: false,
+          isUnread: false,
+          isPinned: false,
+          sortOrder: 0,
+          lastActivityAt: 0,
+          createdAt: 0,
+          updatedAt: 0,
+          executionHostId: 'local',
+          diffComments: [
+            {
+              id: 'f1',
+              worktreeId: folderWorktreeId,
+              filePath: 'app.ts',
+              source: 'diff',
+              lineNumber: 3,
+              body: 'Refactor helper',
+              createdAt: 1,
+              side: 'modified'
+            }
+          ]
+        }
+      ]
+    })
+    main = await drawTabsFromMain(store)
+
+    expect(await press(store)).toBe(true)
+
+    expect(changesFiles(store)).toHaveLength(0)
+    const opened = store.getState().openFiles.find((file) => file.relativePath === 'app.ts')
+    expect(opened).toBeDefined()
+    expect(opened?.mode).toBe('edit')
+    expect(store.getState().diffNotesSendMenuOpenRequest?.fileId).toBe(opened?.id)
+  })
 })

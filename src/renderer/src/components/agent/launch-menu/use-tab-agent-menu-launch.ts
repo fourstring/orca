@@ -19,6 +19,8 @@ import {
 } from '@/lib/agent-session/launch/prompt/new-agent-prompt-outcome'
 import { activeAgentNotesSendFailureMessage } from '@/lib/agent-session/messaging/terminal/active-agent-note-send-result'
 import { getAgentCatalog } from '@/lib/agent-catalog/agent-catalog'
+import { launchReviewNotesAgentInPrimary } from '@/components/editor/review-note-delivery/cross-window-review-notes-client'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
 import { translate } from '@/i18n/i18n'
 import { readAgentMenuTerminalPending } from './agent-menu-launch-facts'
 
@@ -82,6 +84,91 @@ export function useTabAgentMenuLaunch({
       const { agent } = row
       const entry = getCatalogEntry(agent)
       const label = entry?.label ?? agent
+      if (isAuxiliaryWorkbenchWindow()) {
+        const pickerInputs = draft
+          ? agentPickerFreshLaunchInputs(
+              draft,
+              {
+                surface: row.kind === 'chat' ? 'chat' : 'terminal',
+                executionHostId: row.executionHostId
+              },
+              pickerEntry
+            )
+          : null
+        const effectivePrompt = prompt !== undefined ? prompt : draft?.prompt
+        const request = launchReviewNotesAgentInPrimary({
+          agent,
+          worktreeId,
+          ...(row.kind === 'chat' || row.kind === 'cli'
+            ? {
+                requestedSurface: row.kind === 'chat' ? ('chat' as const) : ('terminal' as const),
+                selectedExecutionHostId: row.executionHostId
+              }
+            : {}),
+          ...(pickerInputs?.agentArgs !== undefined ? { agentArgs: pickerInputs.agentArgs } : {}),
+          ...(pickerInputs?.sessionOptions !== undefined
+            ? { sessionOptions: pickerInputs.sessionOptions }
+            : {}),
+          ...(pickerInputs?.chatSessionOptions !== undefined
+            ? { chatSessionOptions: pickerInputs.chatSessionOptions }
+            : {}),
+          ...(effectivePrompt !== undefined ? { prompt: effectivePrompt } : {}),
+          ...(promptDelivery !== undefined ? { promptDelivery } : {}),
+          ...(launchSource !== undefined ? { launchSource } : {}),
+          ...(onPromptHandedOff ? { promptKeptByCaller: true } : {})
+        })
+        const outcome = request.then((response) =>
+          response.ok
+            ? {
+                delivered: response.delivered,
+                ...(response.failure ? { failure: response.failure } : {})
+              }
+            : {
+                delivered: false,
+                failure: response.failure,
+                message: response.message
+              }
+        )
+        if (onPromptHandedOff) {
+          onPromptHandedOff(outcome)
+        }
+        void outcome.then((result) => {
+          if (result.delivered) {
+            if (!onPromptHandedOff) {
+              onPromptDelivered?.()
+            }
+            if (effectivePrompt?.trim() && promptDelivery !== 'draft') {
+              toast.success(
+                translate('auto.store.slices.ui.66e3bd7ce6', 'Sent to {{value0}}', {
+                  value0: label
+                })
+              )
+            }
+            return
+          }
+          if (result.failure) {
+            toast.error(
+              translate('auto.store.slices.ui.53883b7bc3', "Couldn't send to {{value0}}", {
+                value0: label
+              }),
+              {
+                description: activeAgentNotesSendFailureMessage(result.failure.status, {
+                  explicitTarget: true,
+                  code: result.failure.code
+                })
+              }
+            )
+          } else if ('message' in result && result.message) {
+            toast.error(
+              translate('auto.store.slices.ui.53883b7bc3', "Couldn't send to {{value0}}", {
+                value0: label
+              }),
+              { description: result.message }
+            )
+          }
+        })
+        return draft?.prompt ? outcome.then((result) => result.delivered) : true
+      }
       const result = launchAgentInNewTabWithOutcome({
         requestId: createNonSecureContextUuid(),
         focusIntent: captureNativeChatComposerFocusIntent(),

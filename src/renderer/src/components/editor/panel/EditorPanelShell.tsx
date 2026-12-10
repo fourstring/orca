@@ -57,6 +57,7 @@ type EditorPanelShellProps = {
   onCloseRenameDialog: () => void
   onRenameConfirm: (newRelPath: string) => Promise<void>
   markdownAnnotationsEnabled: boolean
+  codeCommentsEnabled?: boolean
 }
 
 export function EditorPanelShell({
@@ -98,8 +99,13 @@ export function EditorPanelShell({
   onCloseMarkdownTableOfContents,
   onCloseRenameDialog,
   onRenameConfirm,
-  markdownAnnotationsEnabled
+  markdownAnnotationsEnabled,
+  codeCommentsEnabled = true
 }: EditorPanelShellProps): JSX.Element {
+  const canShowHeaderReviewNotes =
+    model.isDiffSurface ||
+    (model.isMonacoSourceSurface &&
+      (model.isMarkdown ? markdownAnnotationsEnabled : codeCommentsEnabled))
   return (
     <div ref={panelRef} className="flex flex-col flex-1 min-w-0 min-h-0">
       {shouldShowEditorPanelHeader(activeFile, model.isCombinedDiff) && (
@@ -109,6 +115,7 @@ export function EditorPanelShell({
           copiedPathVisible={copiedPathVisible}
           isSingleDiff={model.isSingleDiff}
           isDiffSurface={model.isDiffSurface}
+          canShowHeaderReviewNotes={canShowHeaderReviewNotes}
           isMarkdown={model.isMarkdown}
           isCsv={model.isCsv}
           isNotebook={model.isNotebook}
@@ -173,6 +180,7 @@ export function EditorPanelShell({
           showMarkdownFrontmatter={markdownFrontmatterVisible}
           onCloseMarkdownTableOfContents={onCloseMarkdownTableOfContents}
           markdownAnnotationsEnabled={markdownAnnotationsEnabled}
+          codeCommentsEnabled={codeCommentsEnabled}
         />
       </Suspense>
       <UntitledFileRenameDialog

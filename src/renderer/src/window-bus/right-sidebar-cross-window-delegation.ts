@@ -288,6 +288,12 @@ export const RIGHT_SIDEBAR_PRIMARY_DELEGATION_HANDLERS: WindowBusRpcHandlerMap =
   revealBotChat: (raw: unknown) => executePrimaryRevealBotChat(raw),
   revealOrchestrationWorker: (raw: unknown) => executePrimaryRevealOrchestrationWorker(raw),
   openBotAutomation: (raw: unknown) => executePrimaryOpenBotAutomation(raw),
+  openAgentSettings: (): PrimaryDelegationActionResult => {
+    const state = useAppStore.getState()
+    state.openSettingsTarget({ pane: 'agents', repoId: null })
+    state.openSettingsPage()
+    return { ok: true }
+  },
   deleteWorktree: (raw: unknown) => executePrimaryDeleteWorktree(raw),
   batchDeleteWorktrees: (raw: unknown) => executePrimaryBatchDeleteWorktrees(raw)
 }

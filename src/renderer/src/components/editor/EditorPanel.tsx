@@ -379,6 +379,7 @@ function EditorPanelInner({
           onCloseRenameDialog={closeRenameDialog}
           onRenameConfirm={handleRenameConfirm}
           markdownAnnotationsEnabled={markdownAnnotationsEnabled && markdownReviewNotesEnabled}
+          codeCommentsEnabled={markdownAnnotationsEnabled}
         />
       </DiffNavigationProvider>
     </EditorCommandOwnerContext>

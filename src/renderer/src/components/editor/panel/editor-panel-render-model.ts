@@ -227,10 +227,32 @@ export function getEditorPanelRenderModel({
         fileContents[activeFile.id]?.isBinary !== true &&
         !fileContents[activeFile.id]?.loadError &&
         activeFile.conflict?.conflictStatus !== 'unresolved'))
+  const isMonacoSourceSurface =
+    activeFile.mode === 'edit' &&
+    !isChangesMode &&
+    activeCustomEditor === null &&
+    activeFile.conflict?.kind !== 'conflict-placeholder' &&
+    activeFile.liveTail !== true &&
+    !activeFile.lspExternalDefinitionToken &&
+    inlineFileContent !== undefined &&
+    !inlineFileContent.loadError &&
+    inlineFileContent.csvPreview === undefined &&
+    inlineFileContent.isBinary !== true &&
+    (viewerLanguage === 'markdown'
+      ? inlineMarkdownRenderState === null || inlineMarkdownRenderState.renderMode === 'source'
+      : !(
+          (viewerLanguage === 'svg' ||
+            viewerLanguage === 'mermaid' ||
+            viewerLanguage === 'csv' ||
+            viewerLanguage === 'tsv' ||
+            viewerLanguage === 'notebook') &&
+          mdViewMode === 'rich'
+        ))
   return {
     isSingleDiff,
     isDiffSurface: isSingleDiff || isChangesMode,
     isCombinedDiff,
+    isMonacoSourceSurface,
     worktreeEntries,
     resolvedLanguage,
     openFileState,

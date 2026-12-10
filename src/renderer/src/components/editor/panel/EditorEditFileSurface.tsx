@@ -69,6 +69,7 @@ export function EditorEditFileSurface({
   showMarkdownFrontmatter,
   onCloseMarkdownTableOfContents,
   markdownAnnotationsEnabled,
+  codeCommentsEnabled = true,
   pendingEditorReveal,
   markdownDocuments,
   getConflictNavigation,
@@ -103,6 +104,7 @@ export function EditorEditFileSurface({
   showMarkdownFrontmatter: boolean
   onCloseMarkdownTableOfContents: () => void
   markdownAnnotationsEnabled: boolean
+  codeCommentsEnabled?: boolean
   pendingEditorReveal: PendingEditorReveal | null
   markdownDocuments: MarkdownDocumentsController
   getConflictNavigation: (
@@ -254,6 +256,9 @@ export function EditorEditFileSurface({
 
   // Remount per pane/path so cleanup snapshots scroll instead of reusing an instance across files.
   const monacoRemountKey = `${viewStateScopeId}\u0000${activeFile.filePath}`
+  const reveal = matchesPendingEditorReveal(pendingEditorReveal, activeFile, viewStateScopeId)
+    ? pendingEditorReveal
+    : null
   const monacoEditor = (
     // Contain Monaco initialization errors to this pane; retry remounts the editor.
     <RecoverableRenderErrorBoundary
@@ -285,22 +290,16 @@ export function EditorEditFileSurface({
         }
         worktreeId={activeFile.worktreeId}
         markdownAnnotationsEnabled={markdownAnnotationsEnabled && isMarkdown}
+        codeCommentsEnabled={
+          codeCommentsEnabled &&
+          !isMarkdown &&
+          activeFile.liveTail !== true &&
+          !activeFile.lspExternalDefinitionToken
+        }
         conflictDecorationsEnabled={activeFile.conflict?.conflictStatus === 'unresolved'}
-        revealLine={
-          matchesPendingEditorReveal(pendingEditorReveal, activeFile, viewStateScopeId)
-            ? pendingEditorReveal.line
-            : undefined
-        }
-        revealColumn={
-          matchesPendingEditorReveal(pendingEditorReveal, activeFile, viewStateScopeId)
-            ? pendingEditorReveal.column
-            : undefined
-        }
-        revealMatchLength={
-          matchesPendingEditorReveal(pendingEditorReveal, activeFile, viewStateScopeId)
-            ? pendingEditorReveal.matchLength
-            : undefined
-        }
+        revealLine={reveal?.line}
+        revealColumn={reveal?.column}
+        revealMatchLength={reveal?.matchLength}
         markdownDocuments={isMarkdown ? markdownDocuments.markdownDocuments : undefined}
       />
     </RecoverableRenderErrorBoundary>

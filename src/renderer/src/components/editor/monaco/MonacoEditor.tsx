@@ -25,6 +25,7 @@ import { useMonacoRevealScheduler } from './use-monaco-reveal-scheduler'
 import type { MonacoContentSyncMode } from '../model-lifetime/buffer-text/monaco-content-sync'
 import { useMonacoContentSyncBridge } from '../model-lifetime/buffer-text/use-monaco-content-sync-bridge'
 import { useMonacoMarkdownAnnotations } from '../markdown-source-tools/monaco/use-monaco-markdown-annotations'
+import { useMonacoCodeComments } from './use-monaco-code-comments'
 import { useMonacoEditorDecorations } from './use-monaco-editor-decorations'
 import { useMonacoGitBlame } from '../blame/use-monaco-git-blame'
 import { useMonacoEditorMount } from './use-monaco-editor-mount'
@@ -61,6 +62,7 @@ type MonacoEditorProps = {
   /** The open file's tab; its review notes belong to the copy it names. */
   noteSource?: WorkspaceResource
   markdownAnnotationsEnabled?: boolean
+  codeCommentsEnabled?: boolean
   conflictDecorationsEnabled?: boolean
   readOnly?: boolean
   // Why: shows another tab's record read-only; never moves its cursor line or takes its reveals.
@@ -86,6 +88,7 @@ export default function MonacoEditor({
   worktreeId,
   noteSource = NO_RESOURCE_EVIDENCE,
   markdownAnnotationsEnabled = false,
+  codeCommentsEnabled = false,
   conflictDecorationsEnabled = false,
   readOnly = false,
   passiveMirror = false,
@@ -200,6 +203,14 @@ export default function MonacoEditor({
     worktreeId,
     noteSource,
     markdownAnnotationsEnabled
+  })
+  useMonacoCodeComments({
+    mountedEditor,
+    monacoModelIdentity: modelUri,
+    relativePath,
+    worktreeId,
+    noteSource,
+    enabled: codeCommentsEnabled && !passiveMirror && !annotations.shouldShowMarkdownAnnotations
   })
 
   // Layout cleanup precedes the wrapper’s editor disposal, keeping final scroll readable.

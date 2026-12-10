@@ -82,11 +82,13 @@ export function useSourceControlNoteOpening({
       // Clear any dangling prior scroll request; only the diff branches below re-stamp it.
       cancelSourceControlEditorRevealFrames(pendingCommentEditorRevealFrameIdsRef)
       useAppStore.getState().setScrollToDiffCommentId(null)
-      if (getDiffCommentSource(comment) === 'markdown') {
+      const openInEditor = (isMarkdownNote: boolean): void => {
         const absPath = joinPath(worktreePath, filePath)
         const language = detectLanguage(filePath)
         useAppStore.getState().setEditorViewMode(absPath, 'edit')
-        useAppStore.getState().setMarkdownViewMode(absPath, 'source')
+        if (isMarkdownNote) {
+          useAppStore.getState().setMarkdownViewMode(absPath, 'source')
+        }
         useAppStore.getState().openFile(
           {
             filePath: absPath,
@@ -107,9 +109,14 @@ export function useSourceControlNoteOpening({
               column: 1,
               matchLength: 0
             })
-            useAppStore.getState().setScrollToDiffCommentId(commentId)
+            if (commentId) {
+              useAppStore.getState().setScrollToDiffCommentId(commentId)
+            }
           })
         })
+      }
+      if (getDiffCommentSource(comment) === 'markdown') {
+        openInEditor(true)
         return
       }
       const matches = entries.filter((e) => e.path === filePath)
@@ -132,24 +139,8 @@ export function useSourceControlNoteOpening({
         }
         return
       }
-      // If both diffs lost the file, open changes-mode editor fallback so DiffViewer can consume the reveal request.
-      const absPath = joinPath(worktreePath, filePath)
-      const language = detectLanguage(filePath)
-      useAppStore.getState().openFile(
-        {
-          filePath: absPath,
-          relativePath: filePath,
-          worktreeId: activeWorktreeId,
-          language,
-          mode: 'edit',
-          ...scopedRuntime
-        },
-        placement
-      )
-      if (commentId) {
-        useAppStore.getState().setEditorViewMode(absPath, 'changes')
-        useAppStore.getState().setScrollToDiffCommentId(commentId)
-      }
+      // If neither diff has the file (e.g. an unchanged file commented in the code editor), open edit mode directly.
+      openInEditor(false)
     },
     [
       activeWorktreeId,

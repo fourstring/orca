@@ -8,8 +8,10 @@ import {
 } from '../../../../../shared/file-review/diff-comment-mutation'
 import { readOwnedDiffComments, type DiffCommentOwner } from './diff-comment-owner'
 import { writeDiffCommentsToHost } from './diff-comment-host-write'
+import { broadcastDiffCommentsSynced } from './diff-comment-cross-window-broadcast'
 import {
   enqueueDiffCommentHostWrite,
+  normalizeDiffComment,
   reconcileDiffCommentQueueFloor
 } from './diff-comment-persistence'
 
@@ -56,5 +58,6 @@ export function enqueueDeliveredDiffCommentCleanup(
       return changed ? next : null
     }
     reconcileDiffCommentQueueFloor(set, owner, reconcile)
+    broadcastDiffCommentsSynced(owner, saved.map(normalizeDiffComment))
   })
 }

@@ -8,6 +8,8 @@ import {
   PRIMARY_WORKBENCH_ADOPT_NAMESPACE,
   startPrimaryDetachedSurfaceRedockSync
 } from './adopt-detached-editor-tabs'
+import { REVIEW_NOTES_PRIMARY_HANDLERS } from './deliver-cross-window-review-notes'
+import { startCrossWindowDiffCommentsSync } from './diff-comments-cross-window-sync'
 import {
   EDITOR_TAB_TRANSFER_HANDLERS,
   EDITOR_TAB_TRANSFER_RPC_NAMESPACE
@@ -20,6 +22,7 @@ import {
 import { RIGHT_SIDEBAR_DELEGATION_NAMESPACE } from './right-sidebar-delegation-types'
 import { startWorkbenchDirtyBufferLeasePublisher } from './workbench-dirty-buffer-lease-publisher'
 import { startPrimaryWorkspaceContextPublisher } from './workspace-context-sync'
+import { REVIEW_NOTES_RPC_NAMESPACE } from '../../../shared/multi-window/window-bus-protocol'
 
 export type PrimaryWindowBusEffect = () => () => void
 
@@ -96,6 +99,7 @@ registerPrimaryWindowBusEffect(startPrimaryWorkspaceContextPublisher)
 registerPrimaryWindowBusEffect(startPrimaryRightSidebarDockModeSync)
 registerPrimaryWindowBusEffect(startPrimaryDetachedSurfaceRedockSync)
 registerPrimaryWindowBusEffect(startPrimaryAuxiliaryRedockStateSync)
+registerPrimaryWindowBusEffect(startCrossWindowDiffCommentsSync)
 registerPrimaryWindowBusHandlers(
   RIGHT_SIDEBAR_DELEGATION_NAMESPACE,
   RIGHT_SIDEBAR_PRIMARY_DELEGATION_HANDLERS
@@ -105,6 +109,7 @@ registerPrimaryWindowBusHandlers(
   PRIMARY_WORKBENCH_ADOPT_HANDLERS
 )
 registerPrimaryWindowBusHandlers(EDITOR_TAB_TRANSFER_RPC_NAMESPACE, EDITOR_TAB_TRANSFER_HANDLERS)
+registerPrimaryWindowBusHandlers(REVIEW_NOTES_RPC_NAMESPACE, REVIEW_NOTES_PRIMARY_HANDLERS)
 
 export function PrimaryWindowBusHost(): null {
   useEffect(() => {

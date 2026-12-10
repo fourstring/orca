@@ -57,7 +57,12 @@ import { translate } from '@/i18n/i18n'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { agentSendDisabledReasonLabel } from '@/lib/agent-session/messaging/agent-send-disabled-reason-label'
 import { addQuoteToAgent } from '@/components/native-chat/selection-quotes/native-chat-workspace-selection'
+import { isAuxiliaryWorkbenchWindow } from '@/store/slices/right-sidebar/right-sidebar-dock-mode'
 import React, { useCallback, useMemo } from 'react'
+import {
+  CrossWindowNotesTargetMenuItems,
+  formatReviewNotesTimeAgo
+} from './CrossWindowNotesTargetMenuItems'
 import { orderSendTargetsByWorktreeAgentRows } from './review-notes-send-target-order'
 
 export function ReviewNotesSendMenuContent({
@@ -84,6 +89,7 @@ export function ReviewNotesSendMenuContent({
   onPromptHandedOff?: (delivered: Promise<unknown>) => void
 }): React.JSX.Element {
   const t = useTranslate()
+  const isAuxiliary = isAuxiliaryWorkbenchWindow()
   const hasPrompt = prompt.trim().length > 0
 
   const viewActive = useAppStateViewActive()
@@ -258,19 +264,33 @@ export function ReviewNotesSendMenuContent({
           ? t('components.native-chat.addSelectionToChat', 'Add to chat')
           : t('auto.components.editor.ReviewNotesSendMenuContent.03378aea75', 'Send notes to')}
       </DropdownMenuLabel>
-      {orderedSendTargets.map(({ target, agent }) => {
-        const itemProps = {
-          target,
-          now,
-          disabled: !hasPrompt || target.status !== 'eligible',
-          onSend: sendToAgentTarget
-        }
-        return agent ? (
-          <AgentRowTargetMenuItem key={target.paneKey} {...itemProps} agent={agent} />
-        ) : (
-          <AgentTargetMenuItem key={target.paneKey} {...itemProps} agent={null} name="" />
-        )
-      })}
+      {isAuxiliary ? (
+        <CrossWindowNotesTargetMenuItems
+          worktreeId={worktreeId}
+          prompt={prompt}
+          hasPrompt={hasPrompt}
+          mode={mode}
+          launchSource={launchSource}
+          now={now}
+          canSendPrompt={canSendPrompt}
+          onPromptDelivered={onPromptDelivered}
+          runNotesSend={runNotesSend}
+        />
+      ) : (
+        orderedSendTargets.map(({ target, agent }) => {
+          const itemProps = {
+            target,
+            now,
+            disabled: !hasPrompt || target.status !== 'eligible',
+            onSend: sendToAgentTarget
+          }
+          return agent ? (
+            <AgentRowTargetMenuItem key={target.paneKey} {...itemProps} agent={agent} />
+          ) : (
+            <AgentTargetMenuItem key={target.paneKey} {...itemProps} agent={null} name="" />
+          )
+        })
+      )}
       <DropdownMenuSeparator />
       <DropdownMenuLabel>
         {t('auto.components.editor.ReviewNotesSendMenuContent.a49800405b', 'New agent')}
@@ -397,30 +417,8 @@ function formatAgentRelativeTime(
 ): string | null {
   const doneAt = lastEnteredDoneAt(agent)
   if (doneAt !== null) {
-    return `${formatTimeAgo(doneAt, now, t)}`
+    return `${formatReviewNotesTimeAgo(doneAt, now, t)}`
   }
   const startedAt = agent.startedAt > 0 ? agent.startedAt : agent.entry.stateStartedAt
-  return startedAt > 0 ? `${formatTimeAgo(startedAt, now, t)}` : null
-}
-
-function formatTimeAgo(ts: number, now: number, t: Translate = translate): string {
-  const delta = now - ts
-  if (delta < 60_000) {
-    return t('auto.components.editor.ReviewNotesSendMenu.justNow', 'just now')
-  }
-  const minutes = Math.floor(delta / 60_000)
-  if (minutes < 60) {
-    return t('auto.components.editor.ReviewNotesSendMenu.minutesAgo', '{{minutes}}m ago', {
-      minutes
-    })
-  }
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) {
-    return t('auto.components.editor.ReviewNotesSendMenu.hoursAgo', '{{hours}}h ago', {
-      hours
-    })
-  }
-  return t('auto.components.editor.ReviewNotesSendMenu.daysAgo', '{{days}}d ago', {
-    days: Math.floor(hours / 24)
-  })
+  return startedAt > 0 ? `${formatReviewNotesTimeAgo(startedAt, now, t)}` : null
 }

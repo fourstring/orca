@@ -71,6 +71,7 @@ export function EditorContent({
   showMarkdownFrontmatter = false,
   onCloseMarkdownTableOfContents = noopCloseMarkdownTableOfContents,
   markdownAnnotationsEnabled = true,
+  codeCommentsEnabled = true,
   pendingEditorReveal,
   handleContentChange,
   handleContentChangeForFile,
@@ -102,6 +103,7 @@ export function EditorContent({
   showMarkdownFrontmatter?: boolean
   onCloseMarkdownTableOfContents?: () => void
   markdownAnnotationsEnabled?: boolean
+  codeCommentsEnabled?: boolean
   pendingEditorReveal: PendingEditorReveal | null
   handleContentChange: (content: string) => void
   handleContentChangeForFile: (file: OpenFile, content: string) => void
@@ -296,6 +298,7 @@ export function EditorContent({
         showMarkdownFrontmatter={showMarkdownFrontmatter}
         onCloseMarkdownTableOfContents={onCloseMarkdownTableOfContents}
         markdownAnnotationsEnabled={markdownAnnotationsEnabled}
+        codeCommentsEnabled={codeCommentsEnabled}
         pendingEditorReveal={pendingEditorReveal}
         markdownDocuments={markdownDocuments}
         getConflictNavigation={getConflictNavigation}

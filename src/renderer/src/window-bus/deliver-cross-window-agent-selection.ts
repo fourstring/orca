@@ -171,7 +171,7 @@ function resolveWorktreeIdForTarget(
     : null
 }
 
-function resolveLiveDeliveryInputs(state: AppState, targetKey: string) {
+export function resolveLiveDeliveryInputs(state: AppState, targetKey: string) {
   const parsed = launchSel.splitAgentTargetKey(targetKey)
   const worktreeId = parsed ? resolveWorktreeIdForTarget(state, targetKey, parsed.paneKey) : null
   if (!parsed || !worktreeId) {

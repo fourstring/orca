@@ -102,6 +102,11 @@ export const AGENT_SELECTION_RPC_NAMESPACE = 'agentSelection'
 export const AGENT_SELECTION_DELIVER_METHOD = 'deliverToTarget'
 export const AGENT_SELECTION_LAUNCH_METHOD = 'launchNewAgent'
 
+export const REVIEW_NOTES_RPC_NAMESPACE = 'reviewNotes'
+export const REVIEW_NOTES_DELIVER_METHOD = 'deliverToTarget'
+export const REVIEW_NOTES_LAUNCH_METHOD = 'launchNewAgent'
+export const DIFF_COMMENTS_SYNCED_TOPIC = 'diffComments.synced'
+
 export type AuxiliaryDeckGetResult =
   | { status: 'ok'; deck: unknown }
   | { status: 'fenced' | 'unavailable' }

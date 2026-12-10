@@ -166,6 +166,9 @@ export function installMonacoEditorSelectionAgentActions(options: {
   const blurSub = editorInstance.onDidBlurEditorText(dismissOffer)
 
   const onKeyDown = (event: KeyboardEvent): void => {
+    if (!editorInstance.hasTextFocus()) {
+      return
+    }
     const mode = matchSelectionAgentShortcut(event)
     if (!mode || event.repeat || !triggerMode(mode)) {
       return
