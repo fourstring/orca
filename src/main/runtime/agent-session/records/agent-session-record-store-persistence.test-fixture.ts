@@ -10,6 +10,10 @@ import {
   openJournalDomainDatabase
 } from '../../../native-chat/agent-session-journal/database/journal-domain-database'
 import type Database from '../../../sqlite/sync-database'
+import {
+  readAgentSessionBackgroundMeta,
+  writeAgentSessionBackgroundMeta
+} from './agent-session-background-meta'
 import type { RetiredAgentSessionClaimKey } from './agent-session-store-state'
 
 export type PersistedTestAgentSessionStore = {
@@ -21,6 +25,8 @@ export type PersistedTestAgentSessionStore = {
   unusableRecords: Record<string, { reason: string; raw: unknown }>
   /** Absent until the store first records a chat tab. */
   sessionTabs?: { tabId: string; sessionId: string }[]
+  /** Absent until the store holds at least one tabless background session. */
+  backgroundSessionIds?: string[]
 }
 
 /** A separate connection to the store's file, for seeding, read-back and injected failures. */
@@ -68,15 +74,21 @@ function writePersisted(db: Database.Database, persisted: PersistedTestAgentSess
         'INSERT INTO agent_session_retired_claim_keys (key_id, retired_at) VALUES (?, ?)'
       ).run(keyId, retiredAt)
     }
-    if (persisted.sessionTabs) {
-      persisted.sessionTabs.forEach(({ tabId, sessionId }, position) =>
-        db
-          .prepare('INSERT INTO agent_session_tabs (tab_id, session_id, position) VALUES (?, ?, ?)')
-          .run(tabId, sessionId, position)
-      )
+    if (persisted.sessionTabs || persisted.backgroundSessionIds?.length) {
+      for (const [position, { tabId, sessionId }] of (persisted.sessionTabs ?? []).entries()) {
+        db.prepare(
+          'INSERT INTO agent_session_tabs (tab_id, session_id, position) VALUES (?, ?, ?)'
+        ).run(tabId, sessionId, position)
+      }
       db.prepare(
         "INSERT INTO agent_session_store_meta (key, value) VALUES ('session_tabs_recorded', '1')"
       ).run()
+    }
+    if (persisted.backgroundSessionIds?.length) {
+      writeAgentSessionBackgroundMeta(db, {
+        background: persisted.backgroundSessionIds,
+        backgroundBackfilled: false
+      })
     }
     db.exec('COMMIT')
   } catch (error) {
@@ -105,6 +117,7 @@ export async function seedTestAgentSessionRecordStore(
   seed: {
     records: readonly (AgentSessionRecord | PersistedAgentSessionRecord)[]
     sessionTabs?: { tabId: string; sessionId: string }[]
+    backgroundSessionIds?: string[]
   }
 ): Promise<void> {
   await withTestAgentSessionDatabase(stateDirectory, (db) =>
@@ -115,7 +128,8 @@ export async function seedTestAgentSessionRecordStore(
       operations: {},
       retiredClaimKeys: [],
       unusableRecords: {},
-      ...(seed.sessionTabs ? { sessionTabs: seed.sessionTabs } : {})
+      ...(seed.sessionTabs ? { sessionTabs: seed.sessionTabs } : {}),
+      ...(seed.backgroundSessionIds ? { backgroundSessionIds: seed.backgroundSessionIds } : {})
     })
   )
 }
@@ -172,6 +186,10 @@ function readPersisted(db: Database.Database): PersistedTestAgentSessionStore {
       .prepare('SELECT tab_id, session_id FROM agent_session_tabs ORDER BY position')
       .all()
       .map((row) => ({ tabId: String(row.tab_id), sessionId: String(row.session_id) }))
+  }
+  const background = readAgentSessionBackgroundMeta(db)
+  if (background.ids.length > 0) {
+    persisted.backgroundSessionIds = background.ids
   }
   return persisted
 }

@@ -188,6 +188,9 @@ export async function ensureRuntimeStructuredAgentSessionHost(
         context.readWorkerDockSource(workerDockSourceOfSession(sessionId)),
       // Structured chat has no CLI hooks; this projection drives first-work renaming.
       onSessionStatusChanged: (summary, options) => {
+        if (summary.purpose === 'inline-chat') {
+          return
+        }
         context.notifyCrewChanges(crewChatStatusChange(summary.sessionId))
         context.onStructuredSessionStatusForMail(summary)
         context.observeWorkerAutoReleaseChat(summary)
@@ -205,16 +208,27 @@ export async function ensureRuntimeStructuredAgentSessionHost(
       onSessionTabHidden: (sessionId) => context.onStructuredSessionTabHidden(sessionId),
       queuedAgentMessageOwed: (sessionId, from) => context.structuredChatMailOwed(sessionId, from),
       assertNoTerminalWriter: (record) => context.assertStructuredChatAcquireAdmissible(record),
-      attentionDelivery: createStructuredAttentionMobileDelivery({
-        readNotificationSettings: () => context.requireStore().getSettings().notifications,
-        readWorkspaceLabels: (scope) =>
-          readStructuredAttentionWorkspaceLabels(context.requireStore(), scope),
-        ...context.botAttentionDeliveryDeps(),
-        // The same contexts the session's chat row carries.
-        readOrchestration: (paneKey) => context.readOrchestrationForPaneKey(paneKey),
-        dispatch: (event) => context.dispatchMobileNotification(event),
-        reconcile: (state) => context.reconcileStructuredPromptAttention(state)
-      }),
+      attentionDelivery: (() => {
+        const mobileAttention = createStructuredAttentionMobileDelivery({
+          readNotificationSettings: () => context.requireStore().getSettings().notifications,
+          readWorkspaceLabels: (scope) =>
+            readStructuredAttentionWorkspaceLabels(context.requireStore(), scope),
+          ...context.botAttentionDeliveryDeps(),
+          // The same contexts the session's chat row carries.
+          readOrchestration: (paneKey) => context.readOrchestrationForPaneKey(paneKey),
+          dispatch: (event) => context.dispatchMobileNotification(event),
+          reconcile: (state) => context.reconcileStructuredPromptAttention(state)
+        })
+        return {
+          deliver: (edge, summary) => {
+            if (summary?.purpose === 'inline-chat') {
+              return
+            }
+            mobileAttention.deliver(edge, summary)
+          },
+          reconcile: mobileAttention.reconcile
+        }
+      })(),
       createTurnAttention: () =>
         chatWorkerTurnStopReporter({
           ...context.workerTurnStopReportDeps,

@@ -97,6 +97,15 @@ export async function openTestAgentSessionRecordStore(
   })
 }
 
+/** Close the SQLite handle and reopen a fresh store from disk to test full persist -> reload durability. */
+export async function reloadTestAgentSessionRecordStore(
+  stateDirectory: string,
+  options?: Parameters<typeof openTestAgentSessionRecordStore>[1]
+): Promise<AgentSessionRecordStore> {
+  await closeTestAgentSessionDatabase(stateDirectory)
+  return openTestAgentSessionRecordStore(stateDirectory, options)
+}
+
 /** Seed a newer-build database that this host can read but never write. */
 export async function seedTestAgentSessionStoreFromNewerBuild(
   stateDirectory: string

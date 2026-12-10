@@ -236,8 +236,10 @@ export function buildBotChatBase(
       ...(link.title ? { title: link.title } : {})
     })
   }
-  const homeRecords = records.filter((record) =>
-    botOfHomeWorkspace([inputs.bot], record.location.workspaceId)
+  const homeRecords = records.filter(
+    (record) =>
+      record.purpose !== 'inline-chat' &&
+      botOfHomeWorkspace([inputs.bot], record.location.workspaceId)
   )
   const chats = new Map<string, BotChatBaseChat>()
   const sessionOfChat = new Map<string, string>()

@@ -207,6 +207,10 @@ export async function retireCapturedStructuredSessionSurface(
   runtime?: StructuredSessionSurfaceRuntime,
   background = false
 ): Promise<{ committed: boolean; error?: unknown }> {
+  // Inline-chat sessions hold no tab; leave their background membership intact across child closes.
+  if (host.deps?.store?.getConversation?.(sessionId)?.purpose === 'inline-chat') {
+    return { committed: false }
+  }
   const current = (hidden = false) =>
     structuredSessionSurfaceIsCurrent(host, sessionId, surface, runtime, hidden)
   if (!current()) {

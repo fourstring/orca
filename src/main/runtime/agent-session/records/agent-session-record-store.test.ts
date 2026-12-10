@@ -14,7 +14,8 @@ import {
   closeTestAgentSessionRecordStores,
   closeTestAgentSessionDatabase,
   openTestAgentSessionDatabase,
-  openTestAgentSessionRecordStore
+  openTestAgentSessionRecordStore,
+  reloadTestAgentSessionRecordStore
 } from './agent-session-record-store-test-harness'
 import {
   readPersistedTestAgentSessionStore,
@@ -475,5 +476,72 @@ describe('chat delete', () => {
 
     await expect(reopened.reserveOwner(reserveRequest())).rejects.toThrow('agent_session_deleted')
     expect(reopened.getRecord('session-alpha')).toBeNull()
+  })
+})
+
+describe('inline-chat purpose and background founding', () => {
+  it('founds and reserves inline-chat sessions in background without a tab and survives SQLite reload', async () => {
+    const store = await open()
+    const founded = await store.founding.commit(
+      reserveRequest({
+        sessionId: 'inline-founded-1',
+        purpose: 'inline-chat',
+        operation: { callerKey: 'client-1', operationId: operationId(), fingerprint: 'fp-inline-1' }
+      })
+    )
+    const reserved = await store.reserveOwner(
+      reserveRequest({
+        sessionId: 'inline-reserved-1',
+        purpose: 'inline-chat',
+        operation: { callerKey: 'client-1', operationId: operationId(), fingerprint: 'fp-inline-2' }
+      })
+    )
+    await store.founding.commit(
+      reserveRequest({
+        sessionId: 'regular-closed-1',
+        operation: { callerKey: 'client-1', operationId: operationId(), fingerprint: 'fp-reg-1' }
+      })
+    )
+    await store.setSessionTabVisibility('regular-closed-1', false)
+    // Settle background backfill so isSessionExplicitlyClosed enforces its real invariant.
+    await store.backfillBackgroundSessions(() => false)
+
+    expect(founded.record.purpose).toBe('inline-chat')
+    expect(reserved.record.purpose).toBe('inline-chat')
+    for (const id of ['inline-founded-1', 'inline-reserved-1']) {
+      expect(store.isSessionInBackground(id)).toBe(true)
+      expect(store.isSessionExplicitlyClosed(id)).toBe(false)
+      expect(store.isSessionTabVisible(id)).toBe(false)
+      expect(store.getSessionTabId(id)).toBeNull()
+    }
+    expect(store.isSessionExplicitlyClosed('regular-closed-1')).toBe(true)
+    expect(store.listBackgroundSessionIds().toSorted()).toEqual([
+      'inline-founded-1',
+      'inline-reserved-1'
+    ])
+
+    const persisted = await readPersistedTestAgentSessionStore(directory)
+    expect(persisted.records['inline-founded-1'].purpose).toBe('inline-chat')
+    expect(persisted.records['inline-reserved-1'].purpose).toBe('inline-chat')
+    expect(persisted.backgroundSessionIds?.toSorted()).toEqual([
+      'inline-founded-1',
+      'inline-reserved-1'
+    ])
+    expect(persisted.sessionTabs).toEqual([])
+
+    const reloaded = await reloadTestAgentSessionRecordStore(directory)
+    for (const id of ['inline-founded-1', 'inline-reserved-1']) {
+      expect(reloaded.getRecord(id)?.purpose).toBe('inline-chat')
+      expect(reloaded.getConversation(id)?.purpose).toBe('inline-chat')
+      expect(reloaded.isSessionInBackground(id)).toBe(true)
+      expect(reloaded.isSessionExplicitlyClosed(id)).toBe(false)
+      expect(reloaded.isSessionTabVisible(id)).toBe(false)
+      expect(reloaded.getSessionTabId(id)).toBeNull()
+    }
+    expect(reloaded.isSessionExplicitlyClosed('regular-closed-1')).toBe(true)
+    expect(reloaded.listBackgroundSessionIds().toSorted()).toEqual([
+      'inline-founded-1',
+      'inline-reserved-1'
+    ])
   })
 })

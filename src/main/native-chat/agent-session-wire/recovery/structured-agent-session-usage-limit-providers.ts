@@ -1,10 +1,10 @@
 import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import { isUsageLimitChatOpen } from './structured-agent-session-usage-limit-disposition'
 
-type TrackerStore = Parameters<typeof isUsageLimitChatOpen>[0] & {
+type TrackerStore = Omit<Parameters<typeof isUsageLimitChatOpen>[0], 'getRecord'> & {
   hostId: string
   getRecord(id: string):
-    | (Pick<AgentSessionRecord, 'provider'> & {
+    | (Pick<AgentSessionRecord, 'provider' | 'purpose'> & {
         location: Pick<AgentSessionRecord['location'], 'executionHostId' | 'wslDistro'>
       })
     | null

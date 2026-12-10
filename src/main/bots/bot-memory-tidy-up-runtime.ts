@@ -37,7 +37,9 @@ const runners = new WeakMap<object, BotTidyUpRunner>()
 
 function botSessions(bot: Bot) {
   return (readAgentSessionRecordStore()?.listRecords() ?? []).filter(
-    (record) => botOfHomeWorkspace([bot], record.location.workspaceId) !== null
+    (record) =>
+      record.purpose !== 'inline-chat' &&
+      botOfHomeWorkspace([bot], record.location.workspaceId) !== null
   )
 }
 

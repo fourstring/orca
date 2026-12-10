@@ -13,6 +13,16 @@ import {
 import { eventually } from '../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig-provider.test-fixture'
 import { appendUsageLimitedTurn } from '../native-chat/agent-session-wire/host/testing/structured-agent-session-usage-limited-turn.test-fixture'
 import { isUsageLimitChatOpen } from '../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition'
+import { setStructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
+import {
+  captureStructuredSessionSurface,
+  retireCapturedStructuredSessionSurface
+} from '../runtime/agent-session/lifecycle/structured-agent-session-close'
+import {
+  closeStructuredSessionsForWorktree,
+  createStructuredSweepProgress,
+  retireStructuredSessionTabsForWorktree
+} from '../runtime/workspaces/removal/structured-session-worktree-teardown'
 import { supersededLimitedLooks } from './bot-look-around-failures'
 import { closeSupersededLook } from './bot-superseded-look-close'
 
@@ -69,3 +79,53 @@ it.each([true, false])(
     expect(isUsageLimitChatOpen(store, LOOK)).toBe(false)
   }
 )
+
+it('never closes or schedules usage-limit continuation for a purpose inline-chat background session', async () => {
+  rig = await createQueuedMessageTestRig({
+    attach: { purpose: 'inline-chat' },
+    usageLimitAutoContinue: {
+      isEnabled: () => true,
+      isWorkspaceAsleep: () => false,
+      subscribe: () => () => {}
+    }
+  })
+  const { host, store } = rig
+  await eventually(() =>
+    expect(host.collaboratorsForTests().sessions.get(LOOK)?.child?.phase).toBe('ready')
+  )
+  await store.backfillBackgroundSessions(() => false)
+
+  expect(store.isSessionInBackground(LOOK)).toBe(true)
+  expect(isUsageLimitChatOpen(store, LOOK)).toBe(false)
+
+  await closeSupersededLook(host, LOOK)
+
+  expect(store.isSessionInBackground(LOOK)).toBe(true)
+  expect(store.isSessionExplicitlyClosed(LOOK)).toBe(false)
+  expect(host.reads.agentsStoppedByQuit()).toEqual([])
+
+  // Worktree teardown stops the live child to release cwd locks while keeping background intact.
+  setStructuredAgentSessionHost(host)
+  try {
+    const sessions = [{ sessionId: LOOK, agent: 'claude' as const }]
+    const progress = createStructuredSweepProgress(sessions)
+    await closeStructuredSessionsForWorktree(progress, Date.now() + 10_000)
+    await retireStructuredSessionTabsForWorktree(sessions)
+    expect(progress.closed).toBe(1)
+    expect(progress.unstopped).toEqual([])
+    expect(host.hasSession(LOOK)).toBe(false)
+    expect(store.isSessionInBackground(LOOK)).toBe(true)
+    expect(store.isSessionExplicitlyClosed(LOOK)).toBe(false)
+    expect(
+      await retireCapturedStructuredSessionSurface(
+        host,
+        LOOK,
+        captureStructuredSessionSurface(host, LOOK)
+      )
+    ).toEqual({ committed: false })
+    expect(store.isSessionInBackground(LOOK)).toBe(true)
+    expect(store.isSessionExplicitlyClosed(LOOK)).toBe(false)
+  } finally {
+    setStructuredAgentSessionHost(null)
+  }
+})

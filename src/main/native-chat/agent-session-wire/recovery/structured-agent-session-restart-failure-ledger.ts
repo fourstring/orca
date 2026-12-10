@@ -99,6 +99,7 @@ export function createStructuredAgentSessionRestartFailureLedger(deps: {
     const record = deps.getRecord(failure.marker.sessionId)
     if (
       !record ||
+      record.purpose === 'inline-chat' ||
       deps.savedByNewerOrca(failure.marker.sessionId) ||
       (await deps.deliveredSince(failure.marker))
     ) {
