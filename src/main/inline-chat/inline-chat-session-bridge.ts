@@ -1,0 +1,266 @@
+import { randomUUID } from 'node:crypto'
+import type { OrcaChatDeleteResult } from '../../shared/agent-session/chat-deletion/orca-chat-delete'
+import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
+import type { StructuredAgentSessionCaller } from '../native-chat/agent-session-wire/host/structured-agent-session-host-types'
+import { deleteOrcaChat } from '../native-chat/chat-deletion/orca-chat-delete'
+import { mintAgentSessionOperationId } from '../runtime/orchestration/mailbox/structured-pointer/structured-pointer-operation-id'
+import { InlineChatBranchSourceItemNotFoundError } from './inline-chat-branch-seed'
+import {
+  branchInlineChatInWorkspace,
+  forkInlineChatThread,
+  type InlineChatBranchingContext
+} from './inline-chat-session-branching'
+import type {
+  BranchInlineChatInWorkspaceInput,
+  CreateInlineChatRootThreadInput,
+  CreateInlineChatRootThreadTarget,
+  ForkInlineChatThreadInput,
+  InlineChatBranchedThreadResult,
+  InlineChatBridgeDeleteAnchorResult,
+  InlineChatBridgeDeleteThreadResult,
+  InlineChatCreatedThreadResult,
+  InlineChatForkedThreadResult,
+  InlineChatSessionBridgeDeps
+} from './inline-chat-session-bridge-types'
+import {
+  buildInlineChatCreateEnvelope,
+  createTablessInlineChatSession,
+  invalidateInlineChatBridgeIndex,
+  loadReplayedInlineChatThread,
+  persistInlineChatOrRollback,
+  rollbackNewlyCreatedSession,
+  type InlineChatSessionCreationContext
+} from './inline-chat-session-creation'
+import {
+  deleteInlineChatAnchorAcrossDbs,
+  deleteInlineChatThreadAcrossDbs
+} from './inline-chat-session-deletion'
+import {
+  buildInlineChatCreateOptions,
+  deriveInlineChatInitialTitle,
+  InlineChatCrossWorktreeForkError,
+  InlineChatThreadNotFoundError,
+  resolveInlineChatPermissionConfig,
+  serializeInlineChatDeliveredInstructionsContext,
+  supportsInlineChatPermissionMode
+} from './inline-chat-session-policy'
+
+export {
+  InlineChatBranchSourceItemNotFoundError,
+  InlineChatCrossWorktreeForkError,
+  InlineChatThreadNotFoundError,
+  resolveInlineChatPermissionConfig,
+  serializeInlineChatDeliveredInstructionsContext,
+  supportsInlineChatPermissionMode
+}
+export type {
+  BranchInlineChatInWorkspaceInput,
+  CreateInlineChatRootThreadInput,
+  CreateInlineChatRootThreadTarget,
+  ForkInlineChatThreadInput,
+  InlineChatBranchedThreadResult,
+  InlineChatBridgeDeleteAnchorResult,
+  InlineChatBridgeDeleteThreadResult,
+  InlineChatCreatedThreadResult,
+  InlineChatForkedThreadResult,
+  InlineChatSessionBridgeDeps
+}
+
+const DEFAULT_INLINE_CHAT_CALLER: StructuredAgentSessionCaller = { callerKey: 'inline-chat:host' }
+
+export class InlineChatSessionBridge {
+  private readonly now: () => number
+  private readonly logger: Pick<Console, 'warn'>
+  private readonly formatDeliveredInstructionsContext: (record: AgentSessionRecord) => string
+
+  constructor(private readonly deps: InlineChatSessionBridgeDeps) {
+    this.now = deps.now ?? Date.now
+    this.logger = deps.logger ?? console
+    this.formatDeliveredInstructionsContext =
+      deps.formatDeliveredInstructionsContext ?? serializeInlineChatDeliveredInstructionsContext
+  }
+
+  async createRootThread(
+    input: CreateInlineChatRootThreadInput
+  ): Promise<InlineChatCreatedThreadResult> {
+    const caller = input.caller ?? DEFAULT_INLINE_CHAT_CALLER
+    const sessionId = input.sessionId ?? randomUUID()
+    const clientOperationId = input.clientOperationId ?? mintAgentSessionOperationId(this.now())
+    const title = deriveInlineChatInitialTitle(input.firstMessage, input.title)
+    const optionConfig = buildInlineChatCreateOptions({
+      agent: input.agent,
+      permissionMode: input.permissionMode,
+      options: input.options,
+      selection: input.selection
+    })
+    const ctx = this.creationContext()
+    const host = await this.deps.ensureHost()
+    const envelope = buildInlineChatCreateEnvelope({
+      sessionId,
+      clientOperationId,
+      worktree: input.worktree,
+      agent: input.agent,
+      options: optionConfig.options,
+      optionsMode: input.optionsMode,
+      firstMessage: input.firstMessage,
+      ...(title ? { userConversationName: title } : {})
+    })
+    const writeRootThread = () => {
+      const threadInput = {
+        id: input.threadId,
+        sessionId,
+        forkKind: 'root' as const,
+        originWorkspaceId: input.currentWorkspaceId,
+        originWorktreeIdentityKey: input.currentWorktreeIdentityKey,
+        title
+      }
+      if (input.target.kind === 'new-anchor') {
+        return this.deps.db.createAnchorAndThread(input.target.anchor, threadInput)
+      }
+      const created = this.deps.db.createThreadOnAnchor(
+        input.target.anchorId,
+        threadInput,
+        input.target.remoteKeys ?? []
+      )
+      return { ...created, reusedAnchor: true }
+    }
+    return host.serializeCreateIntent(caller.callerKey, envelope, async () => {
+      let persistedInBeforeDelivery: ReturnType<typeof writeRootThread> | undefined
+      let hasBeforeDeliveryError = false
+      let beforeDeliveryError: unknown
+      // Persist to inline-chats.db before opening-message delivery wakes so TurnContext sees the thread immediately, or withdraw firstMessage on failure.
+      const beforeDelivery = input.firstMessage
+        ? (): boolean => {
+            try {
+              persistedInBeforeDelivery = writeRootThread()
+              return true
+            } catch (error) {
+              hasBeforeDeliveryError = true
+              beforeDeliveryError = error
+              return false
+            }
+          }
+        : undefined
+      const { replayed } = await createTablessInlineChatSession(ctx, {
+        host,
+        envelope,
+        worktree: input.worktree,
+        agent: input.agent,
+        caller,
+        options: optionConfig.options,
+        optionsMode: input.optionsMode,
+        firstMessage: input.firstMessage,
+        userConversationName: title || undefined,
+        beforeDelivery
+      })
+      if (hasBeforeDeliveryError) {
+        if (!replayed) {
+          await rollbackNewlyCreatedSession(ctx, sessionId, host)
+        }
+        throw beforeDeliveryError
+      }
+      if (persistedInBeforeDelivery !== undefined) {
+        return {
+          ...persistedInBeforeDelivery,
+          sessionId,
+          agentId: input.agent,
+          supportsPermissionMode: optionConfig.supportsPermissionMode,
+          permissionMode: optionConfig.permissionMode,
+          replayed
+        }
+      }
+      if (replayed) {
+        const existing = loadReplayedInlineChatThread(this.deps.db, sessionId)
+        if (existing) {
+          return {
+            ...existing,
+            reusedAnchor: true,
+            sessionId,
+            agentId: input.agent,
+            supportsPermissionMode: optionConfig.supportsPermissionMode,
+            permissionMode: optionConfig.permissionMode,
+            replayed: true
+          }
+        }
+      }
+      const persisted = await persistInlineChatOrRollback(
+        ctx,
+        sessionId,
+        host,
+        replayed,
+        writeRootThread
+      )
+      return {
+        ...persisted,
+        sessionId,
+        agentId: input.agent,
+        supportsPermissionMode: optionConfig.supportsPermissionMode,
+        permissionMode: optionConfig.permissionMode,
+        replayed
+      }
+    })
+  }
+
+  forkThread(input: ForkInlineChatThreadInput): Promise<InlineChatForkedThreadResult> {
+    return forkInlineChatThread(this.branchingContext(), input)
+  }
+
+  branchInWorkspace(
+    input: BranchInlineChatInWorkspaceInput
+  ): Promise<InlineChatBranchedThreadResult> {
+    return branchInlineChatInWorkspace(this.branchingContext(), input)
+  }
+
+  deleteThread(threadId: string): Promise<InlineChatBridgeDeleteThreadResult> {
+    return deleteInlineChatThreadAcrossDbs(this.deletionDeps(), threadId)
+  }
+
+  deleteAnchor(anchorId: string): Promise<InlineChatBridgeDeleteAnchorResult> {
+    return deleteInlineChatAnchorAcrossDbs(this.deletionDeps(), anchorId)
+  }
+
+  async deleteSession(sessionId: string): Promise<OrcaChatDeleteResult> {
+    const result = this.deps.deleteOrcaChat
+      ? await this.deps.deleteOrcaChat(sessionId)
+      : await deleteOrcaChat(this.deps.runtime, sessionId)
+    if (result.outcome === 'deleted') {
+      invalidateInlineChatBridgeIndex(this.deps.domainDbPath)
+    }
+    return result
+  }
+
+  private creationContext(): InlineChatSessionCreationContext {
+    return {
+      db: this.deps.db,
+      runtime: this.deps.runtime,
+      ensureHost: this.deps.ensureHost,
+      deleteSession: (sessionId: string) => this.deleteSession(sessionId),
+      domainDbPath: this.deps.domainDbPath,
+      logger: this.logger
+    }
+  }
+
+  private branchingContext(): InlineChatBranchingContext {
+    return {
+      ...this.creationContext(),
+      defaultCaller: DEFAULT_INLINE_CHAT_CALLER,
+      formatDeliveredInstructionsContext: this.formatDeliveredInstructionsContext,
+      now: this.now
+    }
+  }
+
+  private deletionDeps() {
+    return {
+      db: this.deps.db,
+      deleteSession: (sessionId: string) => this.deleteSession(sessionId),
+      invalidateIndex: () => invalidateInlineChatBridgeIndex(this.deps.domainDbPath),
+      logger: this.logger
+    }
+  }
+}
+
+export function createInlineChatSessionBridge(
+  deps: InlineChatSessionBridgeDeps
+): InlineChatSessionBridge {
+  return new InlineChatSessionBridge(deps)
+}
