@@ -7,14 +7,18 @@ import {
   AGENT_JOURNAL_THREAD_SCOPE,
   type AgentJournalMessageItem
 } from '../../shared/agent-session/journal/agent-session-journal-types'
+import { agentSessionFailureFact } from '../../shared/agent-session/failures/agent-session-failure'
+import { agentSessionFailureWords } from '../../shared/agent-session/failures/agent-session-failure-words'
 import type { AgentSessionExecutionLocation } from '../../shared/agent-session/lifecycle/agent-session-record'
 import { claudeProviderHandle } from '../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
+import { agentSessionSendBodyFingerprint } from '../../shared/agent-session/requests/structured-agent-session-send-mutation'
 import {
   formatReferencedPriorConversation,
   MAX_INLINE_CHAT_PRIOR_CONVERSATION_BYTES
 } from '../../shared/inline-chat/inline-chat-turn-prompt'
 import { CLAUDE_STRUCTURED_AGENT } from '../claude/structured/claude-structured-agent-definition'
 import { resolveStructuredAgentSessionForkIntent } from '../native-chat/agent-session-wire/acquisition/structured-agent-session-fork-intent'
+import { isWithheldOpeningMessage } from '../native-chat/agent-session-wire/acquisition/structured-agent-session-opening-withdrawal'
 import { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 import { createStructuredAgentSessionLogger } from '../native-chat/agent-session-wire/host/structured-agent-session-logger'
 import { setStructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
@@ -44,6 +48,7 @@ import {
   InlineChatBranchSourceItemNotFoundError,
   InlineChatCrossWorktreeForkError
 } from './inline-chat-session-bridge'
+import { deriveInlineChatInitialTitle } from './inline-chat-session-policy'
 
 const TEST_NOW = 1_800_000_000_000
 const COMMIT_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
@@ -144,12 +149,12 @@ async function createBridgeHarness(
     changeThreadGoal: unused,
     rewind: unused,
     recoverRewind: unused,
-    copyConversation: async ({ providerSessionId }: { providerSessionId: string }) => {
+    copyConversation: ({ providerSessionId }: { providerSessionId: string }) => {
       forkCopyCounter += 1
-      return {
+      return Promise.resolve({
         sessionId: `${providerSessionId}-fork-${forkCopyCounter}`,
         filePath: join(root, `fork-${forkCopyCounter}.jsonl`)
-      }
+      })
     }
   } as unknown as StructuredAgentSessionAdapter
 
@@ -169,25 +174,22 @@ async function createBridgeHarness(
     claimKeyId: 'inline-bridge-test-key',
     mintSpawnToken: () => 'spawn-unused',
     now: () => TEST_NOW,
-    resolveWorkspacePath: async (workspaceId) => join(root, workspaceId),
+    resolveWorkspacePath: (workspaceId) => Promise.resolve(join(root, workspaceId)),
     hasOpenDispatch: (record) => openDispatchSessionIds.has(record.sessionId)
   })
   setStructuredAgentSessionHost(host)
 
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: bridge & deleteOrcaChat only call these runtime members; publishStructuredAgentSessionTab throws to enforce tab: null.
   const runtime = {
-    ensureStructuredAgentSessionHost: async () => {},
+    ensureStructuredAgentSessionHost: () => Promise.resolve(),
     captureStructuredAgentSessionPresentation: () => null,
     bots: { list: () => [] },
     getOrchestrationDb: () => {
       throw new Error('orchestration db not used in bridge harness')
     },
-    publishStructuredAgentSessionTab: async () => {
-      throw new Error('inline-chat must never publish a workspace tab')
-    },
-    resolveStructuredAgentSessionCreateIntent: async (
-      input: StructuredAgentSessionCreateIntentInput
-    ) => {
+    publishStructuredAgentSessionTab: () =>
+      Promise.reject(new Error('inline-chat must never publish a workspace tab')),
+    resolveStructuredAgentSessionCreateIntent: (input: StructuredAgentSessionCreateIntentInput) => {
       const location = worktreeLocation(input.worktree)
       if (input.forkFrom) {
         return resolveStructuredAgentSessionForkIntent({
@@ -209,7 +211,7 @@ async function createBridgeHarness(
         input.agent === 'claude' && options.seedClaudePermission
           ? { [AGENT_CHAT_PERMISSION_MODE_OPTION_ID]: options.seedClaudePermission }
           : undefined
-      return {
+      return Promise.resolve({
         envelope: {
           sessionId: input.envelope.sessionId,
           clientOperationId: input.envelope.clientOperationId,
@@ -222,14 +224,14 @@ async function createBridgeHarness(
         accountHome: { variable: accountVariable, path: join(root, `home-${input.agent}`) },
         ...(seededOptions ? { options: seededOptions } : {}),
         runtimeKind: 'native' as const
-      }
+      })
     }
   } as unknown as OrcaRuntimeService
 
   const bridge = createInlineChatSessionBridge({
     db,
     runtime,
-    ensureHost: async () => host,
+    ensureHost: () => Promise.resolve(host),
     now: nextNow,
     logger: { warn: () => {} }
   })
@@ -608,7 +610,28 @@ describe('InlineChatSessionBridge', () => {
     expect(harness.store.isSessionExplicitlyClosed(forked.sessionId)).toBe(false)
     expect(harness.store.getSessionTabId(forked.sessionId)).toBeNull()
 
-    // Full deleteAnchor removes both root and forked sessions across both DBs.
+    // Stale deliveredInstructionsContext (mismatched handleRootId) must not inherit deliveredInstructionsKey.
+    harness.db.updateThreadDeliveredInstructions(
+      root.thread.id,
+      deliveredKey,
+      JSON.stringify({
+        provider: 'claude',
+        providerContextBoundary: null,
+        rewind: null,
+        handleRootId: 'claude:"stale-root-id"'
+      })
+    )
+    const staleFork = await harness.bridge.forkThread({
+      worktree: 'ws-a',
+      currentWorkspaceId: 'ws-a',
+      currentWorktreeIdentityKey: WT_A_KEY,
+      sourceThreadId: root.thread.id,
+      throughItemId: 'claude:claude-src-1:a1'
+    })
+    expect(staleFork.thread.deliveredInstructionsKey).toBeNull()
+    expect(staleFork.thread.deliveredInstructionsContext).toBeNull()
+
+    // Full deleteAnchor removes root and both forked sessions across both DBs.
     const anchorDeleted = await harness.bridge.deleteAnchor(root.anchor.id)
     expect(anchorDeleted.outcome).toBe('deleted')
     if (anchorDeleted.outcome === 'deleted') {
@@ -617,6 +640,7 @@ describe('InlineChatSessionBridge', () => {
     expect(harness.db.getAnchorById(root.anchor.id)).toBeNull()
     expect(harness.store.getRecord(root.sessionId)).toBeNull()
     expect(harness.store.getRecord(forked.sessionId)).toBeNull()
+    expect(harness.store.getRecord(staleFork.sessionId)).toBeNull()
   })
 
   it('omits permissionMode and reports supportsPermissionMode=false for pi/aug while defaulting claude to ask', async () => {
@@ -663,5 +687,183 @@ describe('InlineChatSessionBridge', () => {
     expect(harness.store.isSessionInBackground(claudeCreated.sessionId)).toBe(true)
     expect(harness.store.isSessionExplicitlyClosed(claudeCreated.sessionId)).toBe(false)
     expect(harness.store.getSessionTabId(claudeCreated.sessionId)).toBeNull()
+  })
+
+  it('preserves committed sessions on idempotency replay against a closed DB and returns existing threads on healthy replay', async () => {
+    const harness = await createBridgeHarness()
+    const rootInput = {
+      target: { kind: 'new-anchor' as const, anchor: anchorInput() },
+      worktree: 'ws-a',
+      currentWorkspaceId: 'ws-a',
+      currentWorktreeIdentityKey: WT_A_KEY,
+      agent: 'claude' as const,
+      sessionId: 'session-replay-root-1',
+      clientOperationId: `${TEST_NOW}-00000000000000000000000000000010`,
+      title: 'Replay root'
+    }
+    const created = await harness.bridge.createRootThread(rootInput)
+    expect(created.replayed).toBe(false)
+
+    const replayed = await harness.bridge.createRootThread(rootInput)
+    expect(replayed.replayed).toBe(true)
+    expect(replayed.thread.id).toBe(created.thread.id)
+    expect(replayed.anchor.id).toBe(created.anchor.id)
+
+    await appendJournalTurn(harness.host, created.sessionId, {
+      userId: 'r-u1',
+      userText: 'Initial turn',
+      assistantId: 'r-a1',
+      assistantText: 'Initial answer'
+    })
+    const branchInput = {
+      worktree: 'ws-b',
+      currentWorkspaceId: 'ws-b',
+      currentWorktreeIdentityKey: WT_B_KEY,
+      sourceThreadId: created.thread.id,
+      sessionId: 'session-replay-branch-1',
+      clientOperationId: `${TEST_NOW}-00000000000000000000000000000011`
+    }
+    const firstBranch = await harness.bridge.branchInWorkspace(branchInput)
+    expect(firstBranch.replayed).toBe(false)
+
+    // Append another turn after the branch; replay must return the persisted seedContext from SQLite.
+    await appendJournalTurn(harness.host, created.sessionId, {
+      userId: 'r-u2',
+      userText: 'Later turn after branch',
+      assistantId: 'r-a2',
+      assistantText: 'Later answer'
+    })
+    const replayedBranch = await harness.bridge.branchInWorkspace(branchInput)
+    expect(replayedBranch.replayed).toBe(true)
+    expect(replayedBranch.thread.id).toBe(firstBranch.thread.id)
+    expect(replayedBranch.seedContext).toEqual(firstBranch.seedContext)
+
+    // Replay against a closed inline-chats.db must propagate the read error WITHOUT deleting the Orca session.
+    harness.db.close()
+    await expect(harness.bridge.createRootThread(rootInput)).rejects.toThrow(/closed/i)
+    expect(harness.store.getRecord(created.sessionId)).not.toBeNull()
+    expect(harness.store.deletedChats.hasSession(created.sessionId)).toBe(false)
+  })
+
+  it('withdraws firstMessage before delivery and rolls back session on SQLite failure, and slices emoji titles by codepoints', async () => {
+    const readOnlyHarness = await createBridgeHarness({ readOnlyInlineDb: true })
+    const sessionId = 'session-first-msg-ro-1'
+    const clientMessageId = 'first-msg-withdrawn-1'
+    const firstMessage = {
+      clientMessageId,
+      body: {
+        kind: 'message' as const,
+        role: 'user' as const,
+        blocks: [{ type: 'text' as const, text: '🚀'.repeat(65) }]
+      }
+    }
+
+    await expect(
+      readOnlyHarness.bridge.createRootThread({
+        target: { kind: 'new-anchor', anchor: anchorInput() },
+        worktree: 'ws-a',
+        currentWorkspaceId: 'ws-a',
+        currentWorktreeIdentityKey: WT_A_KEY,
+        agent: 'claude',
+        sessionId,
+        firstMessage
+      })
+    ).rejects.toThrow(InlineChatDatabaseReadOnlyError)
+
+    expect(isWithheldOpeningMessage(clientMessageId)).toBe(true)
+    expect(readOnlyHarness.store.getRecord(sessionId)).toBeNull()
+    expect(readOnlyHarness.store.deletedChats.hasSession(sessionId)).toBe(true)
+
+    const derivedEmojiTitle = deriveInlineChatInitialTitle(firstMessage)
+    expect([...derivedEmojiTitle]).toHaveLength(60)
+    expect(derivedEmojiTitle.isWellFormed()).toBe(true)
+  })
+
+  it('preserves Thread B turns across multi-hop branchInWorkspace (A -> B -> C), strips prior notices, and excludes rejected submissions', async () => {
+    const harness = await createBridgeHarness()
+    const threadA = await harness.bridge.createRootThread({
+      target: { kind: 'new-anchor', anchor: anchorInput() },
+      worktree: 'ws-a',
+      currentWorkspaceId: 'ws-a',
+      currentWorktreeIdentityKey: WT_A_KEY,
+      agent: 'claude',
+      title: 'Thread A'
+    })
+    await appendJournalTurn(harness.host, threadA.sessionId, {
+      userId: 'a-u1',
+      userText: 'A1 '.repeat(6_000),
+      assistantId: 'a-a1',
+      assistantText: 'R1 '.repeat(14_000)
+    })
+
+    const threadB = await harness.bridge.branchInWorkspace({
+      worktree: 'ws-b',
+      currentWorkspaceId: 'ws-b',
+      currentWorktreeIdentityKey: WT_B_KEY,
+      sourceThreadId: threadA.thread.id
+    })
+    expect(threadB.seedTruncated).toBe(true)
+
+    // Add a rejected orca:* submission plus two valid turns and one post-cut turn on Thread B.
+    const { journal: journalB } = await harness.host.conversation(threadB.sessionId)
+    const fenceB = harness.store.getRecord(threadB.sessionId)!.lease.runtimeFence
+    const rejectedBody: AgentJournalMessageItem = {
+      kind: 'message',
+      role: 'user',
+      blocks: [{ type: 'text', text: 'Rejected prompt must not leak' }]
+    }
+    await journalB.appendSubmission({
+      clientMessageId: 'rejected-b-1',
+      fence: fenceB,
+      origin: 'client',
+      body: rejectedBody,
+      payloadFingerprint: agentSessionSendBodyFingerprint(threadB.sessionId, rejectedBody)
+    })
+    await journalB.resolveDispatch({
+      clientMessageId: 'rejected-b-1',
+      state: 'rejected',
+      ...agentSessionFailureWords(agentSessionFailureFact('cancelled'), { surface: 'rejection' }),
+      fence: fenceB,
+      recovered: true
+    })
+    await appendJournalTurn(harness.host, threadB.sessionId, {
+      userId: 'b-u1',
+      userText: 'Thread B turn 1 question',
+      assistantId: 'b-a1',
+      assistantText: 'Thread B turn 1 answer'
+    })
+    await appendJournalTurn(harness.host, threadB.sessionId, {
+      userId: 'b-u2',
+      userText: 'Thread B turn 2 question',
+      assistantId: 'b-a2',
+      assistantText: 'Thread B turn 2 answer'
+    })
+    await appendJournalTurn(harness.host, threadB.sessionId, {
+      userId: 'b-u3',
+      userText: 'Thread B post-cut secret',
+      assistantId: 'b-a3',
+      assistantText: 'Thread B post-cut answer'
+    })
+
+    const threadC = await harness.bridge.branchInWorkspace({
+      worktree: 'ws-c',
+      currentWorkspaceId: 'ws-c',
+      currentWorktreeIdentityKey: 'wt2:local:worktree-c',
+      sourceThreadId: threadB.thread.id,
+      throughItemId: 'claude:claude-src-1:b-a2'
+    })
+
+    expect(threadC.seedTruncated).toBe(true)
+    const formattedC = formatReferencedPriorConversation(threadC.seedContext.turns)
+    expect(formattedC.truncated).toBe(false)
+    expect(formattedC.byteLength).toBeLessThanOrEqual(MAX_INLINE_CHAT_PRIOR_CONVERSATION_BYTES)
+    expect(formattedC.body).toContain('Thread B turn 1 question')
+    expect(formattedC.body).toContain('Thread B turn 2 answer')
+    expect(formattedC.body).not.toContain('Thread B post-cut secret')
+    expect(formattedC.body).not.toContain('Rejected prompt must not leak')
+    // Exactly one trailing truncation notice, never embedded mid-transcript.
+    const noticeMatches = formattedC.body.match(/\[\.\.\.prior conversation truncated at 48 KB\]/g)
+    expect(noticeMatches).toHaveLength(1)
+    expect(formattedC.body.endsWith('[...prior conversation truncated at 48 KB]')).toBe(true)
   })
 })

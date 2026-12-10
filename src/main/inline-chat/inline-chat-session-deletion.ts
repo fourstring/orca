@@ -101,7 +101,7 @@ export async function deleteInlineChatAnchorAcrossDbs(
     (sessionId) => !preDeletedSessionIds.has(sessionId)
   )
   if (concurrentSessionIds.length > 0) {
-    await Promise.allSettled(
+    const settled = await Promise.allSettled(
       concurrentSessionIds.map(async (sessionId) => {
         const result = await deps.deleteSession(sessionId)
         if (result.outcome === 'refused' && result.reason !== 'not-found') {
@@ -111,6 +111,14 @@ export async function deleteInlineChatAnchorAcrossDbs(
         }
       })
     )
+    for (const [index, entry] of settled.entries()) {
+      if (entry.status === 'rejected') {
+        deps.logger.warn(
+          `[inline-chat] Concurrent session cleanup threw for ${concurrentSessionIds[index]} after anchor delete:`,
+          entry.reason
+        )
+      }
+    }
   }
   deps.invalidateIndex()
   return {

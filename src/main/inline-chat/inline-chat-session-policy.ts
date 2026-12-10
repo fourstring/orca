@@ -59,6 +59,14 @@ export type InlineChatDeliveredInstructionsContext = {
   handleRootId: string | null
 }
 
+type DeliveredInstructionsRecordFields = Pick<
+  AgentSessionRecord,
+  'provider' | 'providerHandleChain' | 'providerContextBoundary' | 'rewind'
+>
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
 /** True when the agent supports Orca chat permission modes (excludes pi/aug and unknown slugs). */
 export function supportsInlineChatPermissionMode(agent: string): boolean {
   return !chatAsksNoApprovals(agent) && agentChatPermissionModes(agent) !== null
@@ -67,7 +75,7 @@ export function supportsInlineChatPermissionMode(agent: string): boolean {
 /** Resolve permission gating for inline-chat creation: default `'ask'` for approval agents, omit for `pi`/`aug`. */
 export function resolveInlineChatPermissionConfig(
   agent: string,
-  requested?: AgentChatPermissionChoice | string
+  requested?: string
 ): InlineChatPermissionConfig {
   if (chatAsksNoApprovals(agent)) {
     return { supportsPermissionMode: false, permissionMode: undefined }
@@ -112,25 +120,78 @@ export function buildInlineChatCreateOptions(input: {
   }
 }
 
-/** Serialize the active provider-context fingerprint stored alongside `delivered_instructions_key`. */
-export function serializeInlineChatDeliveredInstructionsContext(
-  record: Pick<
-    AgentSessionRecord,
-    'provider' | 'providerHandleChain' | 'providerContextBoundary' | 'rewind'
-  >
-): string {
+export function buildInlineChatDeliveredInstructionsContext(
+  record: DeliveredInstructionsRecordFields
+): InlineChatDeliveredInstructionsContext {
   const head = agentSessionProviderHandleChainHead(record.providerHandleChain)
   const handleRootId = head?.handle ? agentSessionProviderHandleRoot(head.handle) : null
-  const context: InlineChatDeliveredInstructionsContext = {
+  return {
     provider: record.provider,
     providerContextBoundary: record.providerContextBoundary?.operationId ?? null,
     rewind: record.rewind ? `${record.rewind.operationId}:${record.rewind.phase}` : null,
     handleRootId
   }
-  return JSON.stringify(context)
 }
 
-/** Derive initial thread title without invoking LLM naming (explicit title or first user prompt <= 60 chars). */
+/** Serialize the active provider-context fingerprint stored alongside `delivered_instructions_key`. */
+export function serializeInlineChatDeliveredInstructionsContext(
+  record: DeliveredInstructionsRecordFields
+): string {
+  return JSON.stringify(buildInlineChatDeliveredInstructionsContext(record))
+}
+
+export function parseInlineChatDeliveredInstructionsContext(
+  rawJson: string | null
+): InlineChatDeliveredInstructionsContext | null {
+  if (!rawJson) {
+    return null
+  }
+  try {
+    const parsed: unknown = JSON.parse(rawJson)
+    if (
+      !isPlainRecord(parsed) ||
+      typeof parsed.provider !== 'string' ||
+      !(
+        parsed.providerContextBoundary === null ||
+        typeof parsed.providerContextBoundary === 'string'
+      ) ||
+      !(parsed.rewind === null || typeof parsed.rewind === 'string') ||
+      !(parsed.handleRootId === null || typeof parsed.handleRootId === 'string')
+    ) {
+      return null
+    }
+    return {
+      provider: parsed.provider,
+      providerContextBoundary: parsed.providerContextBoundary,
+      rewind: parsed.rewind,
+      handleRootId: parsed.handleRootId
+    }
+  } catch {
+    return null
+  }
+}
+
+/** True when persisted `delivered_instructions_context` still matches `record`'s provider context and active chain head. */
+export function isDeliveredInstructionsContextFreshForRecord(
+  rawJson: string | null,
+  record: DeliveredInstructionsRecordFields
+): boolean {
+  const parsed = parseInlineChatDeliveredInstructionsContext(rawJson)
+  if (!parsed) {
+    return false
+  }
+  const current = buildInlineChatDeliveredInstructionsContext(record)
+  if (
+    parsed.provider !== current.provider ||
+    parsed.providerContextBoundary !== current.providerContextBoundary ||
+    parsed.rewind !== current.rewind
+  ) {
+    return false
+  }
+  return parsed.handleRootId === null || parsed.handleRootId === current.handleRootId
+}
+
+/** Derive initial thread title without invoking LLM naming (explicit title or first user prompt <= 60 codepoints). */
 export function deriveInlineChatInitialTitle(
   firstMessage?: StructuredAgentSessionFirstMessage,
   explicitTitle?: string
@@ -146,5 +207,5 @@ export function deriveInlineChatInitialTitle(
     .flatMap((block) => (block.type === 'text' ? [block.text] : []))
     .join(' ')
   const collapsed = sanitizeCrossWindowSelectionText(rawText).replace(/\s+/g, ' ').trim()
-  return collapsed.slice(0, MAX_DERIVED_THREAD_TITLE_CHARS)
+  return [...collapsed].slice(0, MAX_DERIVED_THREAD_TITLE_CHARS).join('').trimEnd()
 }

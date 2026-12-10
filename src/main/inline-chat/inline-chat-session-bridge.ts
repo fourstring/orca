@@ -23,10 +23,12 @@ import type {
   InlineChatSessionBridgeDeps
 } from './inline-chat-session-bridge-types'
 import {
+  buildInlineChatCreateEnvelope,
   createTablessInlineChatSession,
   invalidateInlineChatBridgeIndex,
   loadReplayedInlineChatThread,
   persistInlineChatOrRollback,
+  rollbackNewlyCreatedSession,
   type InlineChatSessionCreationContext
 } from './inline-chat-session-creation'
 import {
@@ -92,32 +94,18 @@ export class InlineChatSessionBridge {
       selection: input.selection
     })
     const ctx = this.creationContext()
-    const { host, replayed } = await createTablessInlineChatSession(ctx, {
+    const host = await this.deps.ensureHost()
+    const envelope = buildInlineChatCreateEnvelope({
       sessionId,
       clientOperationId,
       worktree: input.worktree,
       agent: input.agent,
-      caller,
       options: optionConfig.options,
       optionsMode: input.optionsMode,
       firstMessage: input.firstMessage,
-      userConversationName: title || undefined
+      ...(title ? { userConversationName: title } : {})
     })
-    if (replayed) {
-      const existing = loadReplayedInlineChatThread(this.deps.db, sessionId)
-      if (existing) {
-        return {
-          ...existing,
-          reusedAnchor: true,
-          sessionId,
-          agentId: input.agent,
-          supportsPermissionMode: optionConfig.supportsPermissionMode,
-          permissionMode: optionConfig.permissionMode,
-          replayed: true
-        }
-      }
-    }
-    const persisted = await persistInlineChatOrRollback(ctx, sessionId, host, () => {
+    const writeRootThread = () => {
       const threadInput = {
         id: input.threadId,
         sessionId,
@@ -135,15 +123,82 @@ export class InlineChatSessionBridge {
         input.target.remoteKeys ?? []
       )
       return { ...created, reusedAnchor: true }
-    })
-    return {
-      ...persisted,
-      sessionId,
-      agentId: input.agent,
-      supportsPermissionMode: optionConfig.supportsPermissionMode,
-      permissionMode: optionConfig.permissionMode,
-      replayed
     }
+    return host.serializeCreateIntent(caller.callerKey, envelope, async () => {
+      let persistedInBeforeDelivery: ReturnType<typeof writeRootThread> | undefined
+      let hasBeforeDeliveryError = false
+      let beforeDeliveryError: unknown
+      // Persist to inline-chats.db before opening-message delivery wakes so TurnContext sees the thread immediately, or withdraw firstMessage on failure.
+      const beforeDelivery = input.firstMessage
+        ? (): boolean => {
+            try {
+              persistedInBeforeDelivery = writeRootThread()
+              return true
+            } catch (error) {
+              hasBeforeDeliveryError = true
+              beforeDeliveryError = error
+              return false
+            }
+          }
+        : undefined
+      const { replayed } = await createTablessInlineChatSession(ctx, {
+        host,
+        envelope,
+        worktree: input.worktree,
+        agent: input.agent,
+        caller,
+        options: optionConfig.options,
+        optionsMode: input.optionsMode,
+        firstMessage: input.firstMessage,
+        userConversationName: title || undefined,
+        beforeDelivery
+      })
+      if (hasBeforeDeliveryError) {
+        if (!replayed) {
+          await rollbackNewlyCreatedSession(ctx, sessionId, host)
+        }
+        throw beforeDeliveryError
+      }
+      if (persistedInBeforeDelivery !== undefined) {
+        return {
+          ...persistedInBeforeDelivery,
+          sessionId,
+          agentId: input.agent,
+          supportsPermissionMode: optionConfig.supportsPermissionMode,
+          permissionMode: optionConfig.permissionMode,
+          replayed
+        }
+      }
+      if (replayed) {
+        const existing = loadReplayedInlineChatThread(this.deps.db, sessionId)
+        if (existing) {
+          return {
+            ...existing,
+            reusedAnchor: true,
+            sessionId,
+            agentId: input.agent,
+            supportsPermissionMode: optionConfig.supportsPermissionMode,
+            permissionMode: optionConfig.permissionMode,
+            replayed: true
+          }
+        }
+      }
+      const persisted = await persistInlineChatOrRollback(
+        ctx,
+        sessionId,
+        host,
+        replayed,
+        writeRootThread
+      )
+      return {
+        ...persisted,
+        sessionId,
+        agentId: input.agent,
+        supportsPermissionMode: optionConfig.supportsPermissionMode,
+        permissionMode: optionConfig.permissionMode,
+        replayed
+      }
+    })
   }
 
   forkThread(input: ForkInlineChatThreadInput): Promise<InlineChatForkedThreadResult> {
