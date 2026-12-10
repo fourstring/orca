@@ -27174,7 +27174,8 @@
       "botItemBack": "Retour aux éléments",
       "botItemPrevious": "Élément précédent",
       "botItemNext": "Élément suivant",
-      "pageSearch": "Rechercher dans cette page"
+      "pageSearch": "Rechercher dans cette page",
+      "editorOpenInlineChat": "Ouvrir le chat en ligne"
     },
     "group": {
       "global": "Global",
@@ -31662,5 +31663,55 @@
     "itemNeedsYou": "À traiter",
     "accessContextExpires": "Demande d’accès · {{source}} · Expire dans {{left}}",
     "toDo": "À faire"
+  },
+  "inlineChat": {
+    "openAction": "Chat en ligne",
+    "openTooltip": "Interroger un agent sur cette sélection",
+    "shortcutTitle": "Ouvrir le chat en ligne",
+    "shortcutDescription": "Ouvrir un chat en ligne ancré à la sélection actuelle de l’éditeur",
+    "newThread": "Nouveau fil",
+    "renameThread": "Renommer le fil",
+    "renamePlaceholder": "Titre du fil",
+    "deleteThread": "Supprimer le fil",
+    "deleteAnchor": "Supprimer l’ancre",
+    "deleteRefused": "Attendez la fin du tour actif avant de supprimer.",
+    "threadCount_one": "{{count}} fil",
+    "threadCount_other": "{{count}} fils",
+    "threadCount_many": "{{count}} fils",
+    "noThreads": "Aucun chat en ligne pour le moment",
+    "fromCommit": "Depuis {{sha}}",
+    "close": "Fermer",
+    "minimize": "Réduire",
+    "unanchoredBanner": "Cette ancre n’a pas pu être associée au fichier actuel.",
+    "foreignWorktreeBanner": "Démarré dans un autre espace de travail. Les réponses incluent un contexte en lecture seule de la conversation d’origine.",
+    "branchInWorkspaceAction": "Créer une branche dans cet espace de travail",
+    "noApprovalSupportBadge": "Aucune approbation d’outil",
+    "noApprovalSupportWarning": "Cet agent fonctionne sans approbation interactive d’outils dans le chat en ligne.",
+    "renameLookupTimedOut": "La recherche de renommages a expiré. Certains déplacements de fichiers plus anciens peuvent ne pas apparaître.",
+    "renameLimitExceeded": "Trop de fichiers modifiés pour retracer tous les renommages.",
+    "largeDiffDisabled": "Le chat en ligne est indisponible sur les diffs volumineux tronqués.",
+    "drawerTitle": "Chats en ligne",
+    "anchoredGroup": "Ancrés",
+    "unanchoredGroup": "Désancrés",
+    "originalDeletedGroup": "Original / Lignes supprimées",
+    "includeOtherBranchesToggle": "Inclure les autres branches",
+    "reanchorAction": "Réancrer sur la sélection",
+    "reanchorNoSelectionHint": "Sélectionnez des lignes dans l’éditeur pour réancrer cette discussion.",
+    "drawerOpenAction": "Ouvrir",
+    "switchToSideBySideHint": "Passez en vue diff côte à côte pour afficher la mise en surbrillance en ligne",
+    "originalPathLabel": "À l’origine {{path}}",
+    "reason": {
+      "modifiedInCommit": "Modifié dans un commit ultérieur",
+      "deletedInCommit": "Supprimé dans un commit ultérieur",
+      "modifiedInWorkingTree": "Modifié dans l’arbre de travail",
+      "commitMissing": "Le commit d’origine est introuvable dans ce dépôt",
+      "uncommittedModified": "Des lignes non validées ont changé depuis la création de l’ancre",
+      "folderContentChanged": "Les lignes ancrées ont changé dans le dossier"
+    },
+    "state": {
+      "idle": "Inactif",
+      "working": "En cours",
+      "waitingApproval": "En attente d’approbation"
+    }
   }
 }

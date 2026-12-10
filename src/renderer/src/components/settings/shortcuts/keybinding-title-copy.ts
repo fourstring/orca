@@ -120,6 +120,8 @@ const STATIC_TITLE_COPY = {
     translate('keybindings.title.editorAddSelectionToAgent', 'Add selection to agent chat'),
   'editor.sendSelectionToAgent': () =>
     translate('keybindings.title.editorSendSelectionToAgent', 'Send selection to agent'),
+  'editor.openInlineChat': () =>
+    translate('keybindings.title.editorOpenInlineChat', 'Open inline chat'),
   'sourceControl.sendReviewNotes': () =>
     translate('keybindings.title.e9da9f872a', 'Send review notes to agent'),
   'fileExplorer.undo': () => translate('keybindings.title.fileExplorerUndo', 'Undo file operation'),

@@ -26586,7 +26586,8 @@
       "botItemNext": "下一个事项",
       "pageSearch": "在此页面中搜索",
       "editorAddSelectionToAgent": "将选区添加到智能体聊天",
-      "editorSendSelectionToAgent": "将选区发送给智能体"
+      "editorSendSelectionToAgent": "将选区发送给智能体",
+      "editorOpenInlineChat": "打开行内聊天"
     },
     "group": {
       "global": "全局",
@@ -31412,6 +31413,54 @@
       "invalidRequest": "无法完成此跨窗口请求。",
       "workspaceUnavailable": "目标工作区在 Orca 主窗口中已不可用。",
       "terminalOpenFailed": "无法为此文件夹打开终端。"
+    }
+  },
+  "inlineChat": {
+    "openAction": "行内聊天",
+    "openTooltip": "针对此选区向智能体提问",
+    "shortcutTitle": "打开行内聊天",
+    "shortcutDescription": "打开锚定到当前编辑器选区的行内聊天",
+    "newThread": "新建对话",
+    "renameThread": "重命名对话",
+    "renamePlaceholder": "对话标题",
+    "deleteThread": "删除对话",
+    "deleteAnchor": "删除锚点",
+    "deleteRefused": "请等待当前回合完成后再删除。",
+    "threadCount_other": "{{count}} 个对话",
+    "noThreads": "暂无行内聊天",
+    "fromCommit": "来自 {{sha}}",
+    "close": "关闭",
+    "minimize": "最小化",
+    "unanchoredBanner": "此锚点无法匹配到当前文件。",
+    "foreignWorktreeBanner": "此对话创建于其他工作区，回复将附带原对话的只读上下文。",
+    "branchInWorkspaceAction": "在当前工作区创建分支对话",
+    "noApprovalSupportBadge": "无工具审批",
+    "noApprovalSupportWarning": "此智能体在行内聊天中不支持交互式工具审批。",
+    "renameLookupTimedOut": "重命名追溯超时，部分较早的文件移动可能未显示。",
+    "renameLimitExceeded": "变更文件过多，无法追溯全部重命名。",
+    "largeDiffDisabled": "行内聊天在已截断的大型 Diff 中不可用。",
+    "drawerTitle": "行内聊天",
+    "anchoredGroup": "当前锚定",
+    "unanchoredGroup": "失锚聊天",
+    "originalDeletedGroup": "原版 / 已删除行",
+    "includeOtherBranchesToggle": "包含其他分支",
+    "reanchorAction": "重新锚定到当前选区",
+    "reanchorNoSelectionHint": "请在编辑器中选择代码行以重新锚定此聊天。",
+    "drawerOpenAction": "打开",
+    "switchToSideBySideHint": "请切换到并排 Diff 视图以查看行内高亮",
+    "originalPathLabel": "原路径 {{path}}",
+    "reason": {
+      "modifiedInCommit": "已在后续提交中修改",
+      "deletedInCommit": "已在后续提交中删除",
+      "modifiedInWorkingTree": "已在工作区中被修改",
+      "commitMissing": "原提交在当前仓库中不可用",
+      "uncommittedModified": "自锚点创建后未提交的代码行已变更",
+      "folderContentChanged": "文件夹中已锚定的代码行内容已变更"
+    },
+    "state": {
+      "idle": "空闲",
+      "working": "处理中",
+      "waitingApproval": "等待审批"
     }
   }
 }

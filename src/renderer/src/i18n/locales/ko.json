@@ -26698,7 +26698,8 @@
       "botItemBack": "항목으로 돌아가기",
       "botItemPrevious": "이전 항목",
       "botItemNext": "다음 항목",
-      "pageSearch": "이 페이지 검색"
+      "pageSearch": "이 페이지 검색",
+      "editorOpenInlineChat": "인라인 채팅 열기"
     },
     "group": {
       "global": "글로벌",
@@ -31525,5 +31526,53 @@
     "itemNeedsYou": "확인 필요",
     "accessContextExpires": "액세스 요청 · {{source}} · {{left}} 후 만료",
     "toDo": "할 일"
+  },
+  "inlineChat": {
+    "openAction": "인라인 채팅",
+    "openTooltip": "이 선택 영역에 대해 에이전트에게 질문하기",
+    "shortcutTitle": "인라인 채팅 열기",
+    "shortcutDescription": "현재 편집기 선택 영역에 고정된 인라인 채팅 열기",
+    "newThread": "새 스레드",
+    "renameThread": "스레드 이름 바꾸기",
+    "renamePlaceholder": "스레드 제목",
+    "deleteThread": "스레드 삭제",
+    "deleteAnchor": "앵커 삭제",
+    "deleteRefused": "삭제하기 전에 진행 중인 턴이 끝날 때까지 기다려 주세요.",
+    "threadCount_other": "스레드 {{count}}개",
+    "noThreads": "인라인 채팅이 아직 없습니다",
+    "fromCommit": "{{sha}}에서 시작",
+    "close": "닫기",
+    "minimize": "최소화",
+    "unanchoredBanner": "이 앵커를 현재 파일과 일치시킬 수 없습니다.",
+    "foreignWorktreeBanner": "다른 작업 공간에서 시작되었습니다. 답장 시 원래 대화의 읽기 전용 컨텍스트가 포함됩니다.",
+    "branchInWorkspaceAction": "이 작업 공간에서 분기",
+    "noApprovalSupportBadge": "도구 승인 없음",
+    "noApprovalSupportWarning": "이 에이전트는 인라인 채팅에서 대화형 도구 승인 없이 실행됩니다.",
+    "renameLookupTimedOut": "이름 변경 추적이 시간 초과되었습니다. 이전 파일 이동 중 일부가 표시되지 않을 수 있습니다.",
+    "renameLimitExceeded": "변경된 파일이 너무 많아 모든 이름 변경을 추적할 수 없습니다.",
+    "largeDiffDisabled": "잘린 대용량 Diff에서는 인라인 채팅을 사용할 수 없습니다.",
+    "drawerTitle": "인라인 채팅",
+    "anchoredGroup": "고정됨",
+    "unanchoredGroup": "고정 해제됨",
+    "originalDeletedGroup": "원본 / 삭제된 줄",
+    "includeOtherBranchesToggle": "다른 브랜치 포함",
+    "reanchorAction": "선택 영역에 다시 고정",
+    "reanchorNoSelectionHint": "이 채팅을 다시 고정하려면 편집기에서 줄을 선택하세요.",
+    "drawerOpenAction": "열기",
+    "switchToSideBySideHint": "인라인 강조 표시를 보려면 나란히 비교 보기로 전환하세요",
+    "originalPathLabel": "원래 경로 {{path}}",
+    "reason": {
+      "modifiedInCommit": "이후 커밋에서 수정됨",
+      "deletedInCommit": "이후 커밋에서 삭제됨",
+      "modifiedInWorkingTree": "작업 트리에서 수정됨",
+      "commitMissing": "원본 커밋을 이 저장소에서 사용할 수 없습니다",
+      "uncommittedModified": "앵커 생성 이후 커밋되지 않은 줄이 변경됨",
+      "folderContentChanged": "폴더의 고정된 줄 내용이 변경됨"
+    },
+    "state": {
+      "idle": "대기 중",
+      "working": "작업 중",
+      "waitingApproval": "승인 대기 중"
+    }
   }
 }
