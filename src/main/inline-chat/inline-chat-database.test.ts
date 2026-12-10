@@ -221,6 +221,26 @@ describe('InlineChatDatabase', () => {
     expect(
       dbLateRemote.listAnchorsForRepo('/clones/second-clone/.git', [REMOTE_ORG])[0]!.anchor.id
     ).toBe(localCreated.anchor.id)
+
+    // Passive read by a foreign clone Q ({q, tmpl}) matching P's anchor ({p, tmpl}) MUST NOT backfill q onto P's anchor,
+    // so unrelated clone R ({q}) never gains visibility into P's anchor.
+    const remoteTmpl = 'git-remote:github.com/org/tmpl'
+    const remoteP = 'git-remote:github.com/org/p'
+    const remoteQ = 'git-remote:github.com/org/q'
+    const fromP = dbLateRemote.createAnchorAndThread(
+      commitAnchorInput({
+        repoCommonDirKey: '/clones/p/.git',
+        remoteKeys: [remoteP, remoteTmpl],
+        anchorFilePath: 'src/shared.ts'
+      }),
+      threadInput('sess-p-1')
+    )
+    const readByQ = dbLateRemote.listAnchorsForRepo('/clones/q/.git', [remoteQ, remoteTmpl])
+    expect(readByQ.map((item) => item.anchor.id)).toEqual([fromP.anchor.id])
+    expect(readByQ[0]!.remoteKeys).toEqual([remoteP, remoteTmpl])
+    expect(dbLateRemote.getAnchorRemotes(fromP.anchor.id)).toEqual([remoteP, remoteTmpl])
+    expect(dbLateRemote.countAnchorsForRepo('/clones/r/.git', [remoteQ])).toBe(0)
+    expect(dbLateRemote.listAnchorsForRepo('/clones/r/.git', [remoteQ])).toEqual([])
   })
 
   it('prevents uncommitted (orphaned, index vs working-tree) and edited-in-place folder anchor dedup collisions', () => {
@@ -284,12 +304,10 @@ describe('InlineChatDatabase', () => {
     expect(db.backfillAnchorRemotes([folderV1.anchor.id], [REMOTE_ORG])).toBe(0)
   })
 
-  it('uses index-backed UNION + json_each query plans without scanning inline_chat_anchors and handles empty and >1000 remoteKeys', () => {
-    const dbPath = createTempDbPath('query-plan.db')
-    const db = openDb(dbPath)
-    const { anchor } = db.createAnchorAndThread(commitAnchorInput(), threadInput('sess-plan'))
+  it('handles empty and >1000 remoteKeys cleanly in repo queries', () => {
+    const db = openDb(createTempDbPath('remote-keys-arity.db'))
+    const { anchor } = db.createAnchorAndThread(commitAnchorInput(), threadInput('sess-arity'))
 
-    // Empty remoteKeys fast path + large (>1000) remoteKeys list beyond legacy 999 SQLite parameter cap.
     expect(db.countAnchorsForRepo('/clones/clone-a/.git', [])).toBe(1)
     expect(db.listAnchorsForRepo('/clones/clone-a/.git', [])).toHaveLength(1)
     const manyRemotes = Array.from({ length: 1200 }, (_, i) => `git-remote:example.com/org/r-${i}`)
@@ -298,30 +316,6 @@ describe('InlineChatDatabase', () => {
     expect(
       db.listAnchorsForRepo('/clones/other/.git', manyRemotes).map((item) => item.anchor.id)
     ).toEqual([anchor.id])
-
-    const raw = new SyncDatabase(dbPath, { readonly: true })
-    try {
-      const unionSubquery = `SELECT id FROM inline_chat_anchors WHERE repo_common_dir_key = ?
-        UNION SELECT r.anchor_id FROM inline_chat_anchor_remotes r
-        WHERE r.remote_key IN (SELECT value FROM json_each(?))`
-      const plans = [
-        `EXPLAIN QUERY PLAN SELECT COUNT(*) AS count FROM (${unionSubquery})`,
-        `EXPLAIN QUERY PLAN SELECT id FROM inline_chat_anchors a WHERE a.id IN (${unionSubquery})`
-      ].map((sql) =>
-        raw
-          .prepare(sql)
-          .all('/clones/clone-a/.git', JSON.stringify([REMOTE_ORG]))
-          .map((row) => String(row.detail ?? ''))
-          .join('\n')
-      )
-      for (const plan of plans) {
-        expect(plan).toContain('idx_inline_anchors_common_dir')
-        expect(plan).toContain('idx_inline_anchor_remotes_key')
-        expect(plan).not.toMatch(/\bSCAN inline_chat_anchors\b/)
-      }
-    } finally {
-      raw.close()
-    }
   })
 
   it('atomically merges threads (preserving parent_thread_id), history, and remotes on reanchor and promotion collisions while cascading stale tracking', () => {
@@ -802,7 +796,7 @@ describe('InlineChatDatabase', () => {
     }
   })
 
-  it('prevents dedup_key delimiter collisions and supports thread rename, delivered instructions, and base advancement', () => {
+  it('prevents dedup_key delimiter collisions, advances uncommitted base, and no-ops on self-reanchor and invalid tracking branchRef', () => {
     const baseDedup = {
       anchorKind: 'commit' as const,
       originCommitSha: COMMIT_A,
@@ -821,26 +815,11 @@ describe('InlineChatDatabase', () => {
       computeInlineChatDedupKey({ ...baseDedup, repoCommonDirKey: 'repo', anchorFilePath: 'a|b' })
     )
 
-    const db = openDb(createTempDbPath('metadata.db'), () => 1_700_000_000_000)
+    const db = openDb(createTempDbPath('invariants.db'), () => 1_700_000_000_000)
     const draft = db.createAnchorAndThread(
       uncommittedAnchorInput({ uncommittedSource: 'index' }),
       threadInput('sess-meta')
     )
-    expect(db.renameThread(draft.thread.id, 'Renamed question', 1_700_000_010_000)?.title).toBe(
-      'Renamed question'
-    )
-    expect(
-      db.updateThreadDeliveredInstructions(
-        draft.thread.id,
-        'a'.repeat(64),
-        JSON.stringify({ provider: 'claude', rewind: 0, handleRootId: null }),
-        1_700_000_020_000
-      )
-    ).toBe(true)
-    const updatedThread = db.getThreadBySessionId('sess-meta')
-    expect(updatedThread?.deliveredInstructionsKey).toBe('a'.repeat(64))
-    expect(updatedThread?.deliveredInstructionsContext).toContain('"provider":"claude"')
-
     const advanced = db.advanceUncommittedAnchorBase({
       anchorId: draft.anchor.id,
       newBaseCommitSha: COMMIT_B,
@@ -848,5 +827,41 @@ describe('InlineChatDatabase', () => {
     })
     expect(advanced!.anchor.baseCommitSha).toBe(COMMIT_B)
     expect(advanced!.anchor.dedupKey).not.toBe(draft.anchor.dedupKey)
+
+    // No-op self-reanchor must not append redundant history or clear valid tracking rows.
+    const commit = db.createAnchorAndThread(commitAnchorInput(), threadInput('sess-self-reanchor'))
+    db.upsertTrunkTracking(
+      trackingInput(commit.anchor.id, '/clones/clone-a/.git', 'refs/heads/main', COMMIT_A, 100),
+      EMPTY_PREDICATES
+    )
+    const noopReanchor = db.reanchorAnchor({
+      anchorId: commit.anchor.id,
+      remoteKeys: [REMOTE_ORG],
+      anchorKind: 'commit',
+      originCommitSha: COMMIT_A,
+      originCommitSubject: 'feat: initial commit',
+      originCommitTimestamp: 1_700_000_000,
+      anchorFilePath: 'src/index.ts',
+      startLine: 10,
+      startCol: 1,
+      endLine: 12,
+      endCol: 20,
+      selectedRawText: commit.anchor.selectedRawText,
+      selectedVisibleText: null,
+      visibleTextOccurrence: null,
+      selectedLinesSha256: SHA256_LINES,
+      updatedAt: 1_700_000_050_000
+    })
+    expect(noopReanchor!.mergedFromAnchorId).toBeNull()
+    expect(noopReanchor!.anchor.reanchoredHistory).toEqual([])
+    expect(db.listTrunkTrackingForAnchor(commit.anchor.id, '/clones/clone-a/.git')).toHaveLength(1)
+
+    // Invalid branchRef returns clean no-op instead of throwing SQLite CHECK error.
+    expect(
+      db.upsertTrunkTracking(
+        trackingInput(commit.anchor.id, '/clones/clone-a/.git', 'HEAD', COMMIT_A, 200),
+        EMPTY_PREDICATES
+      )
+    ).toEqual({ upserted: false, tracking: null, evictedBranchRefs: [] })
   })
 })

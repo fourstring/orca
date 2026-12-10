@@ -185,12 +185,14 @@ export function selectAnchorWithDetails(
 
 export function collectMissingRemoteAnchorIds(
   items: readonly InlineChatAnchorWithDetails[],
+  repoCommonDirKey: string,
   normalizedRemotes: readonly string[]
 ): string[] {
   return items
     .filter(
       (item) =>
         item.anchor.anchorKind !== 'folder' &&
+        item.anchor.repoCommonDirKey === repoCommonDirKey &&
         normalizedRemotes.some((key) => !item.remoteKeys.includes(key))
     )
     .map((item) => item.anchor.id)

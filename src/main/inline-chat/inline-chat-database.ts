@@ -129,7 +129,11 @@ export class InlineChatDatabase {
     if (this.readOnly || normalizedRemotes.length === 0 || items.length === 0) {
       return items
     }
-    const missingAnchorIds = collectMissingRemoteAnchorIds(items, normalizedRemotes)
+    const missingAnchorIds = collectMissingRemoteAnchorIds(
+      items,
+      repoCommonDirKey,
+      normalizedRemotes
+    )
     if (missingAnchorIds.length === 0) {
       return items
     }

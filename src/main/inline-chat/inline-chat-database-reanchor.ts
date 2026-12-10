@@ -139,6 +139,34 @@ export function reanchorAnchorInTx(
     return mergeAnchorIntoTargetInTx(db, source, conflict, mergedRemotes, historyEntry, updatedAt)
   }
 
+  const isNoopSelfReanchor =
+    newDedupKey === source.dedupKey &&
+    source.uncommittedState === 'active' &&
+    input.anchorKind === source.anchorKind &&
+    targetRepoCommonDirKey === source.repoCommonDirKey &&
+    anchorFilePath === source.anchorFilePath &&
+    input.startLine === source.startLine &&
+    input.startCol === source.startCol &&
+    input.endLine === source.endLine &&
+    input.endCol === source.endCol &&
+    originCommitSha === source.originCommitSha &&
+    baseCommitSha === source.baseCommitSha &&
+    ownerWorktreeKey === source.ownerWorktreeKey &&
+    uncommittedSource === source.uncommittedSource &&
+    selectedVisibleText === source.selectedVisibleText &&
+    visibleTextOccurrence === source.visibleTextOccurrence &&
+    input.selectedLinesSha256 === source.selectedLinesSha256
+  if (isNoopSelfReanchor) {
+    if (!isFolder) {
+      insertAnchorRemotes(db, source.id, mergedRemotes)
+    }
+    return {
+      anchor: source,
+      remoteKeys: selectRemotesForAnchor(db, source.id),
+      mergedFromAnchorId: null
+    }
+  }
+
   const nextHistory = [...source.reanchoredHistory, historyEntry]
   db.prepare(
     `UPDATE inline_chat_anchors

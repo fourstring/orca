@@ -23,6 +23,10 @@ export function upsertTrunkTrackingInTx(
   predicates: TrunkTrackingEvictionPredicates,
   nowMs: number
 ): UpsertTrunkTrackingResult {
+  if (!input.branchRef.startsWith('refs/heads/') && !input.branchRef.startsWith('refs/remotes/')) {
+    return { upserted: false, tracking: null, evictedBranchRefs: [] }
+  }
+
   const anchorExists = db
     .prepare("SELECT 1 FROM inline_chat_anchors WHERE id = ? AND anchor_kind = 'commit'")
     .get(input.anchorId)

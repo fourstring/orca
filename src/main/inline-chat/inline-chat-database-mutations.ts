@@ -97,6 +97,7 @@ export function deleteThreadBySessionIdInTx(
   return deleteLoadedThreadInTx(db, selectThreadBySessionId(db, sessionId))
 }
 
+// T2.3b diffs returned deletedSessionIds to roll back any threads inserted after pre-delete deleteOrcaChat.
 export function deleteAnchorInTx(db: SyncDatabase, anchorId: string): DeleteAnchorResult {
   const anchor = selectAnchorById(db, anchorId)
   if (!anchor) {
