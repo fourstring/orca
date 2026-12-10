@@ -19,6 +19,7 @@ export function structuredStatusSummariesEqual(
     a.usageLimitContinue?.continueAt === b.usageLimitContinue?.continueAt &&
     a.usageLimitContinue?.limitedAccount === b.usageLimitContinue?.limitedAccount &&
     a.agent === b.agent &&
+    a.purpose === b.purpose &&
     agentSessionPendingProviderSwitchEqual(a.pendingProviderSwitch, b.pendingProviderSwitch) &&
     a.status === b.status &&
     a.hostExecutionOwned === b.hostExecutionOwned &&
