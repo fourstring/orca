@@ -69,7 +69,7 @@ export function useGitStatusTurnCompletion(
           return
         }
         const { scope, sessionId } = edge.completion
-        // TurnCompletion omits `purpose`; reverse-look up the status snapshot to skip inline-chat.
+        // Best-effort snapshot lookup (do not activate statusFeed); worst case is one debounced git status refresh.
         if (
           scope.executionHostId !== expectedHost ||
           statusFeed?.getSnapshot().get(sessionId)?.purpose === 'inline-chat'

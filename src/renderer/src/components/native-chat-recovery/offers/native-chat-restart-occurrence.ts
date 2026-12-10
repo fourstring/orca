@@ -193,25 +193,22 @@ export function createNativeChatRestartOccurrence(
     // The host's own launch action already started its chats: it waits its turn, never drops.
     // Re-checked after each wait: another action may take the turn first. From here to begin()
     // nothing awaits, so the launch acquires the turn the moment it sees it free.
-    while (hostTook && current() && !turn.idle()) {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- Must serialize behind each active turn until idle.
-      await turn.waitIdle(() => !current())
+    if (hostTook && current() && !turn.idle()) {
+      const waitUntilIdle = (): Promise<void> =>
+        current() && !turn.idle()
+          ? turn.waitIdle(() => !current()).then(waitUntilIdle)
+          : Promise.resolve()
+      await waitUntilIdle()
     }
     // Checked before any further await, so an activation while one is in flight sends nothing.
-    const { requested, candidates } = resolveRestartContinueSelection(
-      target,
-      offer,
-      run,
-      sessionIds,
-      took
-    )
-    if (!current() || requested.length === 0 || !turn.idle()) {
+    const selected = resolveRestartContinueSelection(target, offer, run, sessionIds, took)
+    if (!current() || selected.requested.length === 0 || !turn.idle()) {
       return
     }
     const issued = turn.begin()
     const actionCurrent = () => current() && turn.begun() === issued
-    forgetUnsentResumes(requested)
-    let actionRun = nextResumeRun(run, candidates, Date.now(), startedBy)
+    forgetUnsentResumes(selected.requested)
+    let actionRun = nextResumeRun(run, selected.candidates, Date.now(), startedBy)
     setRun(actionRun)
     releaseRunStatus?.()
     const release = watchResumeRunStatus(
@@ -228,7 +225,7 @@ export function createNativeChatRestartOccurrence(
     }
     let outcomes = NO_RESTART_CONTINUATION
     try {
-      outcomes = await continueRestartChunks(target, requested, {
+      outcomes = await continueRestartChunks(target, selected.requested, {
         followHostLaunch: took !== undefined,
         current: actionCurrent,
         publish: (answer) => {

@@ -1,9 +1,6 @@
 import { createStructuredSessionStatusBurst } from './structured-agent-session-status-burst'
 import { useEffect } from 'react'
-import {
-  appendStructuredChatCompanionWrites,
-  projectStatus
-} from './structured-agent-session-status-projection'
+import { projectStatus } from './structured-agent-session-status-projection'
 import { getStructuredAgentSessionLaunchLifecycle } from '@/lib/agent-session/launch/structured-agent-session-launch-registry'
 import { subscribeStructuredAgentLaunchStatus } from '@/lib/agent-session/launch/structured-agent-session-launch-state-store'
 import { getStructuredAgentSessionLaunchFailedAt } from '@/lib/agent-session/launch/structured-agent-session-launch-failed-at'
@@ -80,10 +77,7 @@ function installStatusProjection(): () => void {
     draining = true
     try {
       while (queue.length) {
-        const next = queue.shift()
-        if (next) {
-          next()
-        }
+        queue.shift()?.()
       }
     } finally {
       draining = false
@@ -100,6 +94,35 @@ function installStatusProjection(): () => void {
       sameSemanticTab(tab, input.tab) &&
       (target ? structuredAgentSessionStatusFeedKey(target) : null) === input.member.hostKey
     )
+  }
+  const companions = (input: ProjectionInput, writes: StructuredChatCompanionWrite[]): void => {
+    if (!current(input)) {
+      return
+    }
+    const { member, tab, sleptAt, directory } = input
+    const latest = member.group?.feed.getSnapshot().get(tab.entityId)
+    if (latest?.purpose === 'inline-chat') {
+      writes.push(
+        { kind: 'slept-at', paneKey: member.paneKey, sleptAt: undefined },
+        { kind: 'clear-launch-directory', tabId: tab.id, sessionId: tab.entityId }
+      )
+      return
+    }
+    if ((member.group ? member.group.feed.getSessionSleepState(tab.entityId) : null) === sleptAt) {
+      writes.push({ kind: 'slept-at', paneKey: member.paneKey, sleptAt })
+    }
+    if (latest?.launchDirectory === directory) {
+      writes.push(
+        directory
+          ? {
+              kind: 'launch-directory',
+              tabId: tab.id,
+              sessionId: tab.entityId,
+              launchDirectory: directory
+            }
+          : { kind: 'clear-launch-directory', tabId: tab.id, sessionId: tab.entityId }
+      )
+    }
   }
   const project = (inputs: ProjectionInput[]): void => {
     const removed = [...retired]
@@ -122,14 +145,10 @@ function installStatusProjection(): () => void {
         }
       }
       for (const input of inputs) {
-        if (current(input)) {
-          appendStructuredChatCompanionWrites(input, writes)
-        }
+        companions(input, writes)
       }
       useAppStore.getState().applyStructuredChatCompanionWrites(writes)
-      for (const old of removed) {
-        retired.delete(old)
-      }
+      removed.forEach((old) => retired.delete(old))
     }
     if (dirty.length || removed.length) {
       useAppStore.getState().transactAgentStatuses((transaction) => {
@@ -196,9 +215,8 @@ function installStatusProjection(): () => void {
         member,
         tab,
         summary,
-        observation: inlineChat
-          ? 'unverifiable'
-          : (group?.feed.getSessionObservation(tab.entityId) ?? 'unverifiable'),
+        observation:
+          !inlineChat && group ? group.feed.getSessionObservation(tab.entityId) : 'unverifiable',
         failedAt:
           !inlineChat &&
           group &&
@@ -380,9 +398,7 @@ function installStatusProjection(): () => void {
       boundary(() => group.release?.())
     }
     groups.clear()
-    for (const member of members.values()) {
-      retired.add(member)
-    }
+    members.forEach((member) => retired.add(member))
     membership.clear()
     enqueue(() => project([]))
   }

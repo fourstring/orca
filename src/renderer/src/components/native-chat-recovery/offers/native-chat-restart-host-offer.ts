@@ -125,9 +125,12 @@ export async function readRestartHostLaunchTaken(
       'agentSession.restartLaunchSettled',
       { until: 'taken' }
     )
+    if (!Array.isArray(answer.sessions)) {
+      return []
+    }
     // SAFETY: the host is the single writer of these rows, as for restartResumable.
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: see above.
-    return Array.isArray(answer.sessions) ? (answer.sessions as ResumeCandidate[]) : []
+    return excludeInlineChatRows(target, answer.sessions as ResumeCandidate[])
   } catch (error) {
     // Any other failure still comes from a host that continues on its own; continuing here too would repeat it.
     return error instanceof RuntimeRpcCallError && error.code === 'method_not_found'
