@@ -39,7 +39,8 @@ function hasRunningChat(): boolean {
         continue
       }
       const feed = getStructuredAgentSessionStatusFeed(target)
-      const status = feed.getSnapshot().get(tab.entityId)?.status
+      const summary = feed.getSnapshot().get(tab.entityId)
+      const status = summary?.purpose === 'inline-chat' ? null : summary?.status
       if (
         feed.getSessionObservation(tab.entityId) === 'live' &&
         (status === 'working' || status === 'attention')
