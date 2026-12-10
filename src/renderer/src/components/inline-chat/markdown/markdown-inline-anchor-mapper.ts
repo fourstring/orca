@@ -12,7 +12,9 @@ import {
   parseMarkdownSourceDocument,
   type MarkdownBlockKind,
   type MarkdownSourceBlock,
-  type MarkdownSpecialBlockKind
+  type MarkdownSourceInput,
+  type MarkdownSpecialBlockKind,
+  type ParsedMarkdownSourceDocument
 } from './markdown-source-ast-blocks'
 import {
   buildNormalizedVisibleTextMap,
@@ -64,10 +66,10 @@ export type ResolveMarkdownVisibleSelectionInput = {
 export type ResolvedMarkdownSourceRange = ResolvedStreamRange
 
 export function projectSourceRangeToMarkdownAnchor(
-  markdownSource: string,
+  source: MarkdownSourceInput,
   range: InlineChatLineRange
 ): MarkdownSourceAnchorProjection | null {
-  const doc = parseMarkdownSourceDocument(markdownSource)
+  const doc = parseMarkdownSourceDocument(source)
   const normalizedRange = normalizeInlineChatLineRange(doc.lineIndex, range)
   if (!normalizedRange) {
     return null
@@ -138,7 +140,9 @@ export function projectSourceRangeToMarkdownAnchor(
     firstContentSourceStart === null ||
     lastContentSourceEnd === null
   ) {
-    const isCalloutHeader = intersecting.some((block) => block.calloutKind !== undefined)
+    const isCalloutHeader = intersecting.some(
+      (block) => block.calloutKind !== undefined && normalizedRange.startLine === block.startLine
+    )
     return {
       mdBlockStartLine,
       mdBlockEndLine,
@@ -177,7 +181,7 @@ export function projectSourceRangeToMarkdownAnchor(
 }
 
 export function resolveMarkdownVisibleSelectionToSourceRange(
-  markdownSource: string,
+  source: MarkdownSourceInput,
   input: ResolveMarkdownVisibleSelectionInput
 ): ResolvedMarkdownSourceRange | null {
   const normalizedNeedle = normalizeMarkdownVisibleText(input.selectedVisibleText)
@@ -185,7 +189,7 @@ export function resolveMarkdownVisibleSelectionToSourceRange(
     return null
   }
   const targetOccurrence = Math.max(0, input.visibleTextOccurrence ?? 0)
-  const doc = parseMarkdownSourceDocument(markdownSource)
+  const doc = parseMarkdownSourceDocument(source)
   if (doc.blocks.length === 0) {
     return null
   }
@@ -232,22 +236,35 @@ export function resolveMarkdownVisibleSelectionToSourceRange(
           subStream,
           normalizedNeedle,
           targetOccurrence,
+          true,
           true
         )
-        if (subMatch) {
+        if (subMatch || !input.allowDocumentFallback) {
           return subMatch
         }
-      }
-      const blockMatch = resolveNeedleInBlockStream(
-        doc,
-        overlapping,
-        fullStream,
-        normalizedNeedle,
-        targetOccurrence,
-        true
-      )
-      if (blockMatch || !input.allowDocumentFallback) {
-        return blockMatch
+        const enclosingFallback = resolveNeedleInBlockStream(
+          doc,
+          overlapping,
+          fullStream,
+          normalizedNeedle,
+          targetOccurrence,
+          false
+        )
+        if (enclosingFallback) {
+          return enclosingFallback
+        }
+      } else {
+        const blockMatch = resolveNeedleInBlockStream(
+          doc,
+          overlapping,
+          fullStream,
+          normalizedNeedle,
+          targetOccurrence,
+          true
+        )
+        if (blockMatch || !input.allowDocumentFallback) {
+          return blockMatch
+        }
       }
     } else if (!input.allowDocumentFallback) {
       return null
@@ -269,12 +286,15 @@ export {
   extractMarkdownSourceBlocks,
   normalizeMarkdownVisibleText,
   normalizeProseMirrorBlockKind,
+  parseMarkdownSourceDocument,
   readProseMirrorTopLevelBlockDescriptors,
   type MarkdownBlockAlignmentPair,
   type MarkdownBlockKind,
   type MarkdownProseMirrorBlockAlignment,
   type MarkdownSourceBlock,
+  type MarkdownSourceInput,
   type MarkdownSpecialBlockKind,
   type MarkdownVisibleSegment,
+  type ParsedMarkdownSourceDocument,
   type ProseMirrorBlockDescriptor
 }

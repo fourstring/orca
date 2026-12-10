@@ -1,9 +1,15 @@
+import { Editor } from '@tiptap/core'
 import { describe, expect, it } from 'vitest'
 import type { InlineChatLineRange } from '../../../../../shared/inline-chat/inline-chat-types'
+import { createRichMarkdownEditorCodec } from '../../editor/rich-markdown/document/rich-markdown-source-transport'
+import { encodeRawMarkdownHtmlForRichEditor } from '../../editor/rich-markdown/raw-source/raw-markdown-html'
+import { createRichMarkdownExtensions } from '../../editor/rich-markdown/schema/rich-markdown-extensions'
 import {
   alignMarkdownBlocksWithProseMirror,
   extractMarkdownSourceBlocks,
+  parseMarkdownSourceDocument,
   projectSourceRangeToMarkdownAnchor,
+  readProseMirrorTopLevelBlockDescriptors,
   resolveMarkdownVisibleSelectionToSourceRange,
   type ProseMirrorBlockDescriptor
 } from './markdown-inline-anchor-mapper'
@@ -338,7 +344,8 @@ describe('markdown-inline-anchor-mapper', () => {
 
       assertRoundTrip(source, lineRange(2, 3, 2, 9), 'repeat', 1, [1, 2])
 
-      // Narrowed Preview <li> scope (lines 2..2): occurrence 0 resolves specifically to line 2.
+      // Narrowed Preview <li> scope (lines 2..2): occurrence 0 resolves to line 2 AND returns
+      // canonical occurrence 1 within the returned enclosing list [1..2] so it round-trips.
       const liResolved = resolveMarkdownVisibleSelectionToSourceRange(source, {
         selectedVisibleText: 'repeat',
         visibleTextOccurrence: 0,
@@ -347,6 +354,57 @@ describe('markdown-inline-anchor-mapper', () => {
       })
       expect(liResolved).not.toBeNull()
       expect(liResolved!.range).toEqual(lineRange(2, 3, 2, 9))
+      expect(liResolved!.mdBlockStartLine).toBe(1)
+      expect(liResolved!.mdBlockEndLine).toBe(2)
+      expect(liResolved!.visibleTextOccurrence).toBe(1)
+      expect(liResolved!.matchedExactScope).toBe(true)
+
+      const roundTrippedFromLi = resolveMarkdownVisibleSelectionToSourceRange(source, {
+        selectedVisibleText: 'repeat',
+        visibleTextOccurrence: liResolved!.visibleTextOccurrence,
+        mdBlockStartLine: liResolved!.mdBlockStartLine,
+        mdBlockEndLine: liResolved!.mdBlockEndLine
+      })
+      expect(roundTrippedFromLi?.range).toEqual(lineRange(2, 3, 2, 9))
+
+      // Document-wide lookup returns canonical occurrence 0 relative to its enclosing block [4..4].
+      const docWide = resolveMarkdownVisibleSelectionToSourceRange(source, {
+        selectedVisibleText: 'repeat',
+        visibleTextOccurrence: 2
+      })
+      expect(docWide).not.toBeNull()
+      expect(docWide!.range).toEqual(lineRange(4, 22, 4, 28))
+      expect([docWide!.mdBlockStartLine, docWide!.mdBlockEndLine]).toEqual([4, 4])
+      expect(docWide!.visibleTextOccurrence).toBe(0)
+      expect(
+        resolveMarkdownVisibleSelectionToSourceRange(source, {
+          selectedVisibleText: 'repeat',
+          visibleTextOccurrence: docWide!.visibleTextOccurrence,
+          mdBlockStartLine: docWide!.mdBlockStartLine,
+          mdBlockEndLine: docWide!.mdBlockEndLine
+        })?.range
+      ).toEqual(lineRange(4, 22, 4, 28))
+
+      // Narrowed sub-block miss returns null by default (never silently escaping with matchedExactScope: true).
+      const distinctList = ['- alpha', '- beta'].join('\n')
+      expect(
+        resolveMarkdownVisibleSelectionToSourceRange(distinctList, {
+          selectedVisibleText: 'alpha',
+          visibleTextOccurrence: 0,
+          mdBlockStartLine: 2,
+          mdBlockEndLine: 2
+        })
+      ).toBeNull()
+      const explicitFallback = resolveMarkdownVisibleSelectionToSourceRange(distinctList, {
+        selectedVisibleText: 'alpha',
+        visibleTextOccurrence: 0,
+        mdBlockStartLine: 2,
+        mdBlockEndLine: 2,
+        allowDocumentFallback: true
+      })
+      expect(explicitFallback).not.toBeNull()
+      expect(explicitFallback!.matchedExactScope).toBe(false)
+      expect(explicitFallback!.range).toEqual(lineRange(1, 3, 1, 8))
 
       // Explicit block scope never silently drifts to an unrelated paragraph when occurrence is missing.
       expect(
@@ -439,6 +497,181 @@ describe('markdown-inline-anchor-mapper', () => {
           alignment.pairs[idx - 1].pmBlockIndex
         )
       }
+    })
+
+    it('aligns real Orca Rich Markdown Editor nodes (blockMath, inlineMath, image, rawMarkdownHtmlBlock, <details>) 1:1', () => {
+      const source = [
+        '# Rich Alignment',
+        '',
+        '$$',
+        'E = mc^2',
+        '$$',
+        '',
+        'Energy $a + b$ and ![diagram](img.png) in prose.',
+        '',
+        '![standalone](solo.png)',
+        '',
+        '<div class="custom-box">Raw HTML line</div>',
+        '',
+        '<details><p>Non-editable raw HTML block</p></details>',
+        '',
+        '<details class="orca-details" open>',
+        '<summary>Toggle &amp; Title</summary>',
+        '',
+        'Toggle **body** text.',
+        '',
+        '- Toggle item',
+        '',
+        '</details>',
+        '',
+        '> [!NOTE]',
+        '> Callout body.'
+      ].join('\n')
+
+      const codec = createRichMarkdownEditorCodec()
+      const editor = new Editor({
+        element: null,
+        extensions: createRichMarkdownExtensions({ codec }),
+        content: encodeRawMarkdownHtmlForRichEditor(source, codec),
+        contentType: 'markdown'
+      })
+      try {
+        const sourceBlocks = extractMarkdownSourceBlocks(source)
+        const pmBlocks = readProseMirrorTopLevelBlockDescriptors(editor)
+        const alignment = alignMarkdownBlocksWithProseMirror(sourceBlocks, pmBlocks)
+
+        expect(sourceBlocks.map((block) => block.kind)).toEqual([
+          'heading',
+          'math',
+          'paragraph',
+          'paragraph',
+          'html',
+          'html',
+          'html',
+          'blockquote'
+        ])
+        expect(pmBlocks[5].kind).toBe('rawMarkdownHtmlBlock')
+        expect(pmBlocks[6].kind).toBe('details')
+        // Every real source block aligns monotonically 1:1 to its ProseMirror node (synthetic trailing <p> excluded).
+        expect(alignment.sourceToPm).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+        if (pmBlocks.length > sourceBlocks.length) {
+          expect(alignment.pmToSource.at(-1)).toBeNull()
+        }
+      } finally {
+        editor.destroy()
+      }
+    })
+
+    it('preserves callouts, wildcard lists, and omitted-headingLevel headings in large-rewrite LIS fallback', () => {
+      const sourceBlocks = extractMarkdownSourceBlocks(
+        [
+          'Start anchor.',
+          ...Array.from({ length: 130 }, (_, i) => `Old block ${i}.`),
+          '> [!WARNING]\n> Unique callout anchor.',
+          ...Array.from({ length: 130 }, (_, i) => `Old middle ${i}.`),
+          '## Unique Heading Anchor',
+          '- Unique list item',
+          ...Array.from({ length: 40 }, (_, i) => `Old tail ${i}.`),
+          'End anchor.'
+        ].join('\n\n')
+      )
+
+      const calloutIdx = sourceBlocks.findIndex((block) => block.calloutKind === 'warning')
+      const headingIdx = sourceBlocks.findIndex((block) => block.kind === 'heading')
+      const listIdx = sourceBlocks.findIndex((block) => block.kind === 'bullet-list')
+
+      const pmBlocks: ProseMirrorBlockDescriptor[] = sourceBlocks.map((block, idx) => {
+        if (idx === 0 || idx === sourceBlocks.length - 1) {
+          return { kind: 'paragraph', visibleText: block.visibleText }
+        }
+        if (idx === calloutIdx) {
+          return { kind: 'blockquote', visibleText: '[!WARNING]\nUnique callout anchor.' }
+        }
+        if (idx === headingIdx) {
+          return { kind: 'heading', visibleText: 'Unique Heading Anchor' }
+        }
+        if (idx === listIdx) {
+          return { kind: 'list', visibleText: 'Unique list item' }
+        }
+        return { kind: 'paragraph', visibleText: `Rewritten PM draft ${idx}.` }
+      })
+
+      const alignment = alignMarkdownBlocksWithProseMirror(sourceBlocks, pmBlocks)
+      expect(alignment.sourceToPm[calloutIdx]).toBe(calloutIdx)
+      expect(alignment.sourceToPm[headingIdx]).toBe(headingIdx)
+      expect(alignment.sourceToPm[listIdx]).toBe(listIdx)
+    })
+
+    it('maps code lines starting with >, list-nested fences, lone interior CR, body [!KIND], ReDoS inputs, callout-body syntax-only, and ParsedMarkdownSourceDocument reuse', () => {
+      const codeAndLists = [
+        '```sh',
+        '> redirected output',
+        'echo ok',
+        '```',
+        '',
+        '- ```ts',
+        '  const inList = 1',
+        '  ```',
+        '',
+        '- Outer',
+        '  - Inner',
+        '',
+        '    ```js',
+        '    const nested = 2',
+        '    ```',
+        '',
+        '> ```txt',
+        '> > quoted gt',
+        '> ```'
+      ].join('\n')
+
+      assertRoundTrip(codeAndLists, lineRange(2, 1, 2, 20), '> redirected output', 0, [1, 4])
+      assertRoundTrip(codeAndLists, lineRange(7, 3, 7, 19), 'const inList = 1', 0, [6, 15])
+      assertRoundTrip(codeAndLists, lineRange(14, 5, 14, 21), 'const nested = 2', 0, [6, 15])
+      assertRoundTrip(codeAndLists, lineRange(18, 3, 18, 14), '> quoted gt', 0, [17, 19])
+
+      // Lone interior CR must keep exact splitNormalizedLines line numbers (Spec §3.4).
+      const loneCrSource = 'First \r line\n\nSecond paragraph\r'
+      const loneCrBlocks = extractMarkdownSourceBlocks(loneCrSource)
+      expect(loneCrBlocks.map((block) => [block.startLine, block.endLine])).toEqual([
+        [1, 1],
+        [3, 3]
+      ])
+      assertRoundTrip(loneCrSource, lineRange(3, 1, 3, 17), 'Second paragraph', 0, [3, 3])
+      assertRoundTrip(loneCrSource, lineRange(1, 9, 1, 13), 'line', 0, [1, 1])
+
+      // Callout body starting with literal `[!NOTE]` after a blank line must not be stripped,
+      // and syntax-only selection on a callout body line classifies as 'syntax-only' (not 'callout-header').
+      const calloutBody = ['> [!NOTE]', '>', '> [!NOTE] is a callout marker.', '> **bold**'].join(
+        '\n'
+      )
+      const calloutBlocks = extractMarkdownSourceBlocks(calloutBody)
+      expect(calloutBlocks[0].visibleText).toBe('[!NOTE] is a callout marker.\nbold')
+      assertRoundTrip(
+        calloutBody,
+        lineRange(3, 3, 3, 31),
+        '[!NOTE] is a callout marker.',
+        0,
+        [1, 4]
+      )
+      expect(projectSourceRangeToMarkdownAnchor(calloutBody, lineRange(4, 3, 4, 5))).toMatchObject({
+        requiresBlockBorderFallback: true,
+        fallbackReason: 'syntax-only'
+      })
+
+      // Multi-char named entity (&fjlig; -> "fj"), deeply quoted callout header, and unclosed HTML comments stay exact and linear.
+      const entitySource = `${'a'.repeat(500)} &fjlig; end`
+      assertRoundTrip(entitySource, lineRange(1, 502, 1, 513), 'fj end', 0, [1, 1])
+      expect(extractMarkdownSourceBlocks(`<div>${'<!--'.repeat(500)}`)).toHaveLength(1)
+      expect(extractMarkdownSourceBlocks(`${'> '.repeat(80)}plain`)).toHaveLength(1)
+
+      // ParsedMarkdownSourceDocument reuse and cache return identical object & projections.
+      const parsedA = parseMarkdownSourceDocument(calloutBody)
+      const parsedB = parseMarkdownSourceDocument(calloutBody)
+      expect(parsedB).toBe(parsedA)
+      expect(projectSourceRangeToMarkdownAnchor(parsedA, lineRange(3, 3, 3, 31))).toEqual(
+        projectSourceRangeToMarkdownAnchor(calloutBody, lineRange(3, 3, 3, 31))
+      )
     })
   })
 

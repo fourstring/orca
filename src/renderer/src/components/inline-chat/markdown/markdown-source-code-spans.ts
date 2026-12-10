@@ -1,11 +1,11 @@
+import { skipBlockquotePrefixes } from './markdown-source-line-prefixes'
 import {
-  appendVisibleSegment,
   appendMatchedTextNode,
+  appendVisibleSegment,
   type SpanBuilderContext
 } from './markdown-source-text-matcher'
 
-const BLOCKQUOTE_LINE_PREFIX_RE = /^[ \t]*(?:>[ \t]?)+/
-const FENCED_CODE_OPEN_RE = /^([ \t]{0,3})(`{3,}|~{3,})/
+const FENCED_CODE_START_RE = /^[ \t]{0,3}(?:`{3,}|~{3,})/
 
 export function appendMatchedInlineCode(
   ctx: SpanBuilderContext,
@@ -50,15 +50,16 @@ export function appendMatchedCodeLines(
   value: string,
   startLine: number,
   endLine: number,
-  offsets: { start: number; end: number }
+  offsets: { start: number; end: number },
+  blockquoteDepth: number
 ): void {
   if (!value) {
     return
   }
-  const firstSourceLine = ctx.lineIndex.lines[startLine - 1] ?? ''
-  const strippedFirst = firstSourceLine.replace(BLOCKQUOTE_LINE_PREFIX_RE, '')
+  // Inspect the node's own slice at offsets.start so list-inline and 4+-space nested-list fences match.
+  const sliceAtStart = ctx.source.slice(offsets.start, Math.min(offsets.end, offsets.start + 16))
   const isFenced =
-    FENCED_CODE_OPEN_RE.test(strippedFirst) || (nodeType === 'math' && endLine > startLine)
+    FENCED_CODE_START_RE.test(sliceAtStart) || (nodeType === 'math' && endLine > startLine)
   const contentStartLine = isFenced ? startLine + 1 : startLine
   const codeLines = value.split('\n')
 
@@ -77,7 +78,7 @@ export function appendMatchedCodeLines(
     if (lineNo >= 1 && lineNo <= endLine && lineNo <= ctx.lineIndex.lines.length) {
       const rawLine = ctx.lineIndex.lines[lineNo - 1]
       const lineBase = ctx.lineIndex.lineStartOffsets[lineNo - 1]
-      const quotePrefixLen = BLOCKQUOTE_LINE_PREFIX_RE.exec(rawLine)?.[0].length ?? 0
+      const quotePrefixLen = skipBlockquotePrefixes(rawLine, blockquoteDepth)
       const colIdx = rawLine.indexOf(codeLine, quotePrefixLen)
       if (colIdx !== -1) {
         appendVisibleSegment(

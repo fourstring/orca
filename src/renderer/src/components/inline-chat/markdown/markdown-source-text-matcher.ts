@@ -1,5 +1,9 @@
 import { parseMarkdownDocLink } from '../../editor/markdown/documents/markdown-doc-links'
-import type { MarkdownSourceLineIndex, MarkdownVisibleSegment } from './markdown-source-coordinates'
+import type {
+  MarkdownSourceLineIndex,
+  MarkdownSpecialInlineKind,
+  MarkdownVisibleSegment
+} from './markdown-source-coordinates'
 
 export type SpanBuilderContext = {
   readonly source: string
@@ -12,6 +16,7 @@ export type SpanBuilderContext = {
 
 const ASCII_PUNCTUATION_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/
 const HTML_ENTITY_RE = /^&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([a-zA-Z][a-zA-Z0-9]{1,31}));/
+const MAX_NAMED_ENTITY_DECODED_UNITS = 4
 
 type MatchedPiece = {
   readonly text: string
@@ -26,7 +31,7 @@ export function appendVisibleSegment(
   sourceStart: number,
   sourceEnd: number,
   kind: MarkdownVisibleSegment['kind'],
-  specialInlineKind?: MarkdownVisibleSegment['specialInlineKind']
+  specialInlineKind?: MarkdownSpecialInlineKind
 ): void {
   if (text.length === 0) {
     return
@@ -44,28 +49,20 @@ export function appendVisibleSegment(
   })
 }
 
-export function skipLineContinuationPrefix(
-  source: string,
-  startPos: number,
-  limitOffset: number
-): number {
-  let pos = startPos
-  while (pos < limitOffset) {
-    const ch = source.charAt(pos)
-    if (ch === ' ' || ch === '\t') {
-      pos += 1
-      continue
-    }
-    if (ch === '>') {
-      pos += 1
-      if (pos < limitOffset && (source.charAt(pos) === ' ' || source.charAt(pos) === '\t')) {
-        pos += 1
-      }
-      continue
-    }
-    break
-  }
-  return pos
+export function appendSpecialInlineMarker(
+  ctx: SpanBuilderContext,
+  sourceStart: number,
+  sourceEnd: number,
+  specialInlineKind: MarkdownSpecialInlineKind
+): void {
+  ctx.segments.push({
+    visibleStart: ctx.visibleLength,
+    visibleEnd: ctx.visibleLength,
+    sourceStart,
+    sourceEnd: Math.max(sourceStart, sourceEnd),
+    kind: 'atom',
+    specialInlineKind
+  })
 }
 
 function matchHtmlEntityAt(
@@ -90,8 +87,6 @@ function matchHtmlEntityAt(
     }
     return null
   }
-  const code = value.charCodeAt(vi)
-  const decodedLen = code >= 0xd800 && code <= 0xdbff && vi + 1 < value.length ? 2 : 1
   if (
     value.charAt(vi) === '&' &&
     source.slice(si, si + entityLen) === value.slice(vi, vi + entityLen)
@@ -99,17 +94,31 @@ function matchHtmlEntityAt(
     return null
   }
   const nextSourcePos = si + entityLen
-  const nextValuePos = vi + decodedLen
-  if (nextValuePos >= value.length) {
-    return { entityLen, decodedLen }
-  }
-  if (
-    nextSourcePos < limitOffset &&
-    (source.charCodeAt(nextSourcePos) === value.charCodeAt(nextValuePos) ||
-      source.charAt(nextSourcePos) === '\\' ||
-      source.charAt(nextSourcePos) === '&')
-  ) {
-    return { entityLen, decodedLen }
+  const maxDecoded = Math.min(MAX_NAMED_ENTITY_DECODED_UNITS, value.length - vi)
+  for (let decodedLen = 1; decodedLen <= maxDecoded; decodedLen += 1) {
+    const nextValuePos = vi + decodedLen
+    if (nextValuePos === value.length) {
+      return { entityLen, decodedLen }
+    }
+    if (nextSourcePos >= limitOffset) {
+      continue
+    }
+    const nextSourceChar = source.charAt(nextSourcePos)
+    if (nextSourceChar === '\\' || nextSourceChar === '&') {
+      return { entityLen, decodedLen }
+    }
+    if (source.charCodeAt(nextSourcePos) !== value.charCodeAt(nextValuePos)) {
+      continue
+    }
+    if (
+      nextValuePos + 1 >= value.length ||
+      nextSourcePos + 1 >= limitOffset ||
+      source.charCodeAt(nextSourcePos + 1) === value.charCodeAt(nextValuePos + 1) ||
+      source.charAt(nextSourcePos + 1) === '\\' ||
+      source.charAt(nextSourcePos + 1) === '&'
+    ) {
+      return { entityLen, decodedLen }
+    }
   }
   return null
 }
@@ -118,7 +127,8 @@ function tryMatchTextAt(
   value: string,
   source: string,
   startPos: number,
-  limitOffset: number
+  limitOffset: number,
+  budget: { remaining: number }
 ): { endPos: number; pieces: MatchedPiece[] } | null {
   const pieces: MatchedPiece[] = []
   let vi = 0
@@ -140,9 +150,10 @@ function tryMatchTextAt(
   }
 
   while (vi < value.length) {
-    if (si >= limitOffset) {
+    if (si >= limitOffset || budget.remaining <= 0) {
       return null
     }
+    budget.remaining -= 1
     const sourceChar = source.charAt(si)
     if (
       sourceChar === '\\' &&
@@ -186,6 +197,16 @@ function tryMatchTextAt(
   return { endPos: si, pieces }
 }
 
+function hasEscapeOrEntityBefore(source: string, from: number, to: number): boolean {
+  for (let idx = from; idx < to; idx += 1) {
+    const code = source.charCodeAt(idx)
+    if (code === 92 || code === 38) {
+      return true
+    }
+  }
+  return false
+}
+
 export function appendMatchedTextNode(
   ctx: SpanBuilderContext,
   value: string,
@@ -194,8 +215,26 @@ export function appendMatchedTextNode(
   if (!value) {
     return
   }
-  for (let pos = ctx.cursor; pos < limitOffset; pos += 1) {
-    const matched = tryMatchTextAt(value, ctx.source, pos, limitOffset)
+  // Fast path: native indexOf matches ordinary text nodes in O(1)/O(N) without character loops.
+  const literalIdx = ctx.source.indexOf(value, ctx.cursor)
+  if (
+    literalIdx !== -1 &&
+    literalIdx + value.length <= limitOffset &&
+    !hasEscapeOrEntityBefore(ctx.source, ctx.cursor, literalIdx)
+  ) {
+    appendVisibleSegment(ctx, value, literalIdx, literalIdx + value.length, 'text')
+    ctx.cursor = literalIdx + value.length
+    return
+  }
+
+  const firstCode = value.charCodeAt(0)
+  const budget = { remaining: Math.max(4096, (limitOffset - ctx.cursor) * 4) }
+  for (let pos = ctx.cursor; pos < limitOffset && budget.remaining > 0; pos += 1) {
+    const code = ctx.source.charCodeAt(pos)
+    if (code !== firstCode && code !== 92 && code !== 38) {
+      continue
+    }
+    const matched = tryMatchTextAt(value, ctx.source, pos, limitOffset, budget)
     if (matched) {
       for (const piece of matched.pieces) {
         appendVisibleSegment(ctx, piece.text, piece.sourceStart, piece.sourceEnd, piece.kind)
@@ -207,27 +246,6 @@ export function appendMatchedTextNode(
   const fallbackEnd = Math.min(limitOffset, ctx.cursor + value.length)
   appendVisibleSegment(ctx, value, ctx.cursor, fallbackEnd, 'atom')
   ctx.cursor = fallbackEnd
-}
-
-export function appendMatchedBreak(
-  ctx: SpanBuilderContext,
-  offsets: { start: number; end: number } | null,
-  limitOffset: number
-): void {
-  if (offsets) {
-    const nextPos = skipLineContinuationPrefix(ctx.source, offsets.end, limitOffset)
-    appendVisibleSegment(ctx, '\n', offsets.start, nextPos, 'break')
-    ctx.cursor = Math.max(ctx.cursor, nextPos)
-    return
-  }
-  const nlIdx = ctx.source.indexOf('\n', ctx.cursor)
-  if (nlIdx !== -1 && nlIdx < limitOffset) {
-    const nextPos = skipLineContinuationPrefix(ctx.source, nlIdx + 1, limitOffset)
-    appendVisibleSegment(ctx, '\n', nlIdx, nextPos, 'break')
-    ctx.cursor = nextPos
-    return
-  }
-  appendVisibleSegment(ctx, '\n', ctx.cursor, ctx.cursor, 'break')
 }
 
 export function appendMatchedDocLink(

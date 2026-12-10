@@ -6,9 +6,14 @@ import {
 } from '../../../../../shared/github/markdown/github-callouts'
 import { MARKDOWN_REMARK_PLUGINS } from '../../editor/markdown-preview/render-tree/markdown-preview-plugins'
 import {
+  countDetailsTagNestingDelta,
+  extractHtmlBlockVisibleText,
+  isNonRenderedHtmlComment
+} from './markdown-html-block-text'
+import {
   createMarkdownSourceLineIndex,
-  isMarkdownWhitespaceCode,
   normalizeMarkdownVisibleText,
+  offsetToLineCol,
   type MarkdownSourceLineIndex,
   type MarkdownVisibleSegment
 } from './markdown-source-coordinates'
@@ -64,40 +69,21 @@ export type ParsedMarkdownSourceDocument = {
   readonly blocks: readonly MarkdownSourceBlock[]
 }
 
+export type MarkdownSourceInput = string | ParsedMarkdownSourceDocument
+
 const NON_RENDERED_TOP_LEVEL_NODE_TYPES = new Set(['yaml', 'toml', 'definition'])
+const PARSED_DOCUMENT_CACHE_LIMIT = 8
+const MAX_CACHEABLE_SOURCE_LENGTH = 1_000_000
 
 // Reuse Preview's exact remark plugin stack so block spans and transforms stay 1:1 with Preview.
 const markdownAstProcessor = unified().use(remarkParse).use(MARKDOWN_REMARK_PLUGINS).freeze()
-
-export function isNonRenderedHtmlComment(value: string): boolean {
-  let index = 0
-  while (index < value.length) {
-    while (index < value.length && isMarkdownWhitespaceCode(value.charCodeAt(index))) {
-      index += 1
-    }
-    if (index >= value.length) {
-      return true
-    }
-    if (!value.startsWith('<!--', index)) {
-      return false
-    }
-    const closeIndex = value.indexOf('-->', index + 4)
-    if (closeIndex === -1) {
-      return true
-    }
-    index = closeIndex + 3
-  }
-  return true
-}
+const parsedDocumentCache = new Map<string, ParsedMarkdownSourceDocument>()
 
 function isNonRenderedTopLevelNode(node: MarkdownAstNode): boolean {
   if (NON_RENDERED_TOP_LEVEL_NODE_TYPES.has(node.type)) {
     return true
   }
-  if (node.type === 'html') {
-    return isNonRenderedHtmlComment(node.value ?? '')
-  }
-  return false
+  return node.type === 'html' ? isNonRenderedHtmlComment(node.value ?? '') : false
 }
 
 function classifyListKind(node: MarkdownAstNode): MarkdownBlockKind {
@@ -159,44 +145,124 @@ function classifyBlock(node: MarkdownAstNode): {
   }
 }
 
-function extractHtmlBlockVisibleText(rawHtml: string): string {
-  const withoutComments = rawHtml.replace(/<!--[\s\S]*?-->/g, ' ')
-  const withoutTags = withoutComments.replace(/<[^>]+>/g, ' ')
-  return normalizeMarkdownVisibleText(withoutTags)
-}
-
 function isMarkdownAstNode(value: unknown): value is MarkdownAstNode {
   return (
     typeof value === 'object' && value !== null && 'type' in value && typeof value.type === 'string'
   )
 }
 
-export function parseMarkdownSourceDocument(markdownSource: string): ParsedMarkdownSourceDocument {
+function findClosingDetailsNodeIndex(
+  children: readonly MarkdownAstNode[],
+  openIndex: number,
+  initialDelta: number
+): number {
+  let depth = initialDelta
+  for (let idx = openIndex + 1; idx < children.length; idx += 1) {
+    const candidate = children[idx]
+    if (candidate.type === 'html') {
+      depth += countDetailsTagNestingDelta(candidate.value ?? '')
+      if (depth <= 0) {
+        return idx
+      }
+    }
+  }
+  return -1
+}
+
+function extractNodeVisibleText(node: MarkdownAstNode, lineIndex: MarkdownSourceLineIndex): string {
+  if (isNonRenderedTopLevelNode(node)) {
+    return ''
+  }
+  if (node.type === 'html') {
+    return extractHtmlBlockVisibleText(node.value ?? '')
+  }
+  const offsets = getAstNodeOffsets(node, lineIndex)
+  if (!offsets) {
+    return ''
+  }
+  return extractBlockVisibleSegments(node, lineIndex, offsets.start, offsets.end).visibleText
+}
+
+function lineSpanFromOffsets(
+  lineIndex: MarkdownSourceLineIndex,
+  sourceStart: number,
+  sourceEnd: number
+): { startLine: number; endLine: number } {
+  const startLine = Math.max(1, offsetToLineCol(lineIndex, sourceStart).line)
+  const endLine = Math.max(
+    startLine,
+    offsetToLineCol(lineIndex, Math.max(sourceStart, sourceEnd - 1)).line
+  )
+  return { startLine, endLine }
+}
+
+function buildParsedMarkdownSourceDocument(markdownSource: string): ParsedMarkdownSourceDocument {
   const lineIndex = createMarkdownSourceLineIndex(markdownSource)
   if (lineIndex.normalizedSource.length === 0) {
     return { lineIndex, blocks: [] }
   }
-  const parsed = markdownAstProcessor.parse(lineIndex.normalizedSource)
-  const transformed: unknown = markdownAstProcessor.runSync(parsed, lineIndex.normalizedSource)
+  const parsed = markdownAstProcessor.parse(lineIndex.parserSource)
+  const transformed: unknown = markdownAstProcessor.runSync(parsed, lineIndex.parserSource)
   const children = isMarkdownAstNode(transformed) ? (transformed.children ?? []) : []
   const blocks: MarkdownSourceBlock[] = []
 
-  for (const child of children) {
+  for (let childIdx = 0; childIdx < children.length; childIdx += 1) {
+    const child = children[childIdx]
     if (isNonRenderedTopLevelNode(child)) {
       continue
     }
+    // Coalesce Orca `<details>...\n\nBody\n\n</details>` runs split by CommonMark HTML Type 6.
+    if (child.type === 'html') {
+      const openDelta = countDetailsTagNestingDelta(child.value ?? '')
+      if (openDelta > 0) {
+        const closeIdx = findClosingDetailsNodeIndex(children, childIdx, openDelta)
+        if (closeIdx !== -1) {
+          const startOffsets = getAstNodeOffsets(child, lineIndex)
+          const endOffsets = getAstNodeOffsets(children[closeIdx], lineIndex)
+          if (startOffsets && endOffsets) {
+            const visibleParts: string[] = []
+            for (let innerIdx = childIdx; innerIdx <= closeIdx; innerIdx += 1) {
+              const part = extractNodeVisibleText(children[innerIdx], lineIndex).trim()
+              if (part.length > 0) {
+                visibleParts.push(part)
+              }
+            }
+            const visibleText = visibleParts.join('\n')
+            const { startLine, endLine } = lineSpanFromOffsets(
+              lineIndex,
+              startOffsets.start,
+              endOffsets.end
+            )
+            blocks.push({
+              index: blocks.length,
+              kind: 'html',
+              startLine,
+              endLine,
+              sourceStartOffset: startOffsets.start,
+              sourceEndOffset: endOffsets.end,
+              specialBlockKind: 'html',
+              isSpecialRenderedBlock: true,
+              visibleText,
+              normalizedVisibleText: normalizeMarkdownVisibleText(visibleText),
+              segments: []
+            })
+            childIdx = closeIdx
+            continue
+          }
+        }
+      }
+    }
+
     const classification = classifyBlock(child)
     const offsets = getAstNodeOffsets(child, lineIndex)
-    if (!classification || !offsets || !child.position) {
+    if (!classification || !offsets) {
       continue
     }
-    const startLine = Math.max(1, child.position.start.line)
-    const endLine = Math.max(startLine, child.position.end.line)
+    const { startLine, endLine } = lineSpanFromOffsets(lineIndex, offsets.start, offsets.end)
     const extracted =
       classification.kind === 'html'
         ? { visibleText: extractHtmlBlockVisibleText(child.value ?? ''), segments: [] }
         : extractBlockVisibleSegments(child, lineIndex, offsets.start, offsets.end)
-    const normalizedVisibleText = normalizeMarkdownVisibleText(extracted.visibleText)
     blocks.push({
       index: blocks.length,
       kind: classification.kind,
@@ -214,7 +280,7 @@ export function parseMarkdownSourceDocument(markdownSource: string): ParsedMarkd
       specialBlockKind: classification.specialBlockKind,
       isSpecialRenderedBlock: classification.specialBlockKind !== null,
       visibleText: extracted.visibleText,
-      normalizedVisibleText,
+      normalizedVisibleText: normalizeMarkdownVisibleText(extracted.visibleText),
       segments: extracted.segments
     })
   }
@@ -222,6 +288,31 @@ export function parseMarkdownSourceDocument(markdownSource: string): ParsedMarkd
   return { lineIndex, blocks }
 }
 
-export function extractMarkdownSourceBlocks(markdownSource: string): MarkdownSourceBlock[] {
-  return [...parseMarkdownSourceDocument(markdownSource).blocks]
+export function parseMarkdownSourceDocument(
+  source: MarkdownSourceInput
+): ParsedMarkdownSourceDocument {
+  if (typeof source !== 'string') {
+    return source
+  }
+  const cached = parsedDocumentCache.get(source)
+  if (cached) {
+    parsedDocumentCache.delete(source)
+    parsedDocumentCache.set(source, cached)
+    return cached
+  }
+  const parsed = buildParsedMarkdownSourceDocument(source)
+  if (source.length <= MAX_CACHEABLE_SOURCE_LENGTH) {
+    parsedDocumentCache.set(source, parsed)
+    if (parsedDocumentCache.size > PARSED_DOCUMENT_CACHE_LIMIT) {
+      const oldestKey = parsedDocumentCache.keys().next().value
+      if (oldestKey !== undefined) {
+        parsedDocumentCache.delete(oldestKey)
+      }
+    }
+  }
+  return parsed
+}
+
+export function extractMarkdownSourceBlocks(source: MarkdownSourceInput): MarkdownSourceBlock[] {
+  return [...parseMarkdownSourceDocument(source).blocks]
 }

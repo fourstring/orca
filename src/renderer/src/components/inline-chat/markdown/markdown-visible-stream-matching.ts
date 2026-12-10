@@ -55,8 +55,10 @@ export function combineBlockStreams(blocks: readonly MarkdownSourceBlock[]): Com
       })
       visibleOffset += 1
     }
-    if (block.visibleText.length > 0) {
-      visibleParts.push(block.visibleText)
+    if (block.visibleText.length > 0 || block.segments.length > 0) {
+      if (block.visibleText.length > 0) {
+        visibleParts.push(block.visibleText)
+      }
       for (const seg of block.segments) {
         segments.push({
           ...seg,
@@ -97,6 +99,9 @@ export function sliceStreamToSourceOffsets(
       overlappingSpecialInline = segment.specialInlineKind
     }
     const visibleLength = segment.visibleEnd - segment.visibleStart
+    if (visibleLength <= 0) {
+      continue
+    }
     const isOneToOne =
       segment.kind === 'text' && segment.sourceEnd - segment.sourceStart === visibleLength
     let pieceSourceStart = segment.sourceStart
@@ -219,7 +224,8 @@ export function resolveNeedleInBlockStream(
   stream: CombinedBlockStream,
   normalizedNeedle: string,
   targetOccurrence: number,
-  matchedExactScope: boolean
+  matchedExactScope: boolean,
+  streamIsNarrowed = false
 ): ResolvedStreamRange | null {
   const normalizedMap = buildNormalizedVisibleTextMap(stream.visibleText, stream.segments)
   const matchStartIdx = findNthNormalizedOccurrence(
@@ -238,12 +244,34 @@ export function resolveNeedleInBlockStream(
     (block) => block.startLine <= range.endLine && block.endLine >= range.startLine
   )
   const enclosing = touchedBlocks.length > 0 ? touchedBlocks : blocks
+  const sameEnclosingStream =
+    !streamIsNarrowed &&
+    enclosing.length === blocks.length &&
+    enclosing[0].index === blocks[0].index
+
+  // Recompute occurrence against the returned enclosing block span so {mdBlock*, visibleTextOccurrence} round-trips.
+  let visibleTextOccurrence = targetOccurrence
+  if (!sameEnclosingStream) {
+    const enclosingStream = combineBlockStreams(enclosing)
+    const enclosingMap = buildNormalizedVisibleTextMap(
+      enclosingStream.visibleText,
+      enclosingStream.segments
+    )
+    visibleTextOccurrence = findNormalizedOccurrenceIndex(
+      enclosingMap.text,
+      normalizedNeedle,
+      sourceStart,
+      sourceEnd,
+      enclosingMap.chars
+    )
+  }
+
   return {
     range,
     mdBlockStartLine: enclosing[0].startLine,
     mdBlockEndLine: enclosing.at(-1)!.endLine,
     blockIndices: enclosing.map((block) => block.index),
-    visibleTextOccurrence: targetOccurrence,
+    visibleTextOccurrence,
     matchedExactScope
   }
 }

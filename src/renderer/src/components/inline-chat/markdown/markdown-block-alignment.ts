@@ -1,20 +1,17 @@
-import type { Editor } from '@tiptap/core'
 import { diffArrays } from 'diff'
-import type { GitHubCalloutKind } from '../../../../../shared/github/markdown/github-callouts'
-import { getRichMarkdownVisibleText } from '../../editor/rich-markdown/review/rich-markdown-visible-text-map'
-import { getRichMarkdownSerializationDocument } from '../../editor/rich-markdown/schema/rich-markdown-trailing-paragraph'
-import type { MarkdownBlockKind, MarkdownSourceBlock } from './markdown-source-ast-blocks'
+import {
+  readGitHubCalloutKind,
+  type GitHubCalloutKind
+} from '../../../../../shared/github/markdown/github-callouts'
+import { extractHtmlBlockVisibleText } from './markdown-html-block-text'
+import {
+  normalizeProseMirrorBlockKind,
+  readProseMirrorTopLevelBlockDescriptors,
+  type NormalizedAlignmentKind,
+  type ProseMirrorBlockDescriptor
+} from './markdown-prosemirror-block-descriptors'
+import type { MarkdownSourceBlock } from './markdown-source-ast-blocks'
 import { normalizeMarkdownVisibleText } from './markdown-source-coordinates'
-
-export type ProseMirrorBlockDescriptor = {
-  /** ProseMirror node type name (e.g. 'paragraph', 'heading', 'codeBlock', 'bulletList') or MarkdownBlockKind. */
-  readonly kind: string
-  /** Rendered visible text of the top-level ProseMirror block. */
-  readonly visibleText: string
-  readonly headingLevel?: number
-  /** True when the block is the synthetic trailing empty `<p>` from RichMarkdownTrailingParagraph. */
-  readonly isSyntheticTrailingParagraph?: boolean
-}
 
 export type MarkdownBlockAlignmentPair = {
   readonly sourceBlockIndex: number
@@ -26,8 +23,6 @@ export type MarkdownProseMirrorBlockAlignment = {
   readonly pmToSource: readonly (number | null)[]
   readonly pairs: readonly MarkdownBlockAlignmentPair[]
 }
-
-type NormalizedAlignmentKind = MarkdownBlockKind | 'list' | 'unknown'
 
 type AlignmentBlockItem = {
   readonly side: 'source' | 'pm'
@@ -42,68 +37,6 @@ const LIST_KINDS = new Set<NormalizedAlignmentKind>(['bullet-list', 'ordered-lis
 const CALLOUT_VISIBLE_PREFIX_RE = /^\[!([a-z]+)\](?:\s+|$)/i
 const ALIGNMENT_MAX_EDIT_LENGTH = 512
 
-const PROSEMIRROR_KIND_MAP: Record<string, NormalizedAlignmentKind> = {
-  heading: 'heading',
-  h1: 'heading',
-  h2: 'heading',
-  h3: 'heading',
-  h4: 'heading',
-  h5: 'heading',
-  h6: 'heading',
-  paragraph: 'paragraph',
-  p: 'paragraph',
-  blockquote: 'blockquote',
-  callout: 'blockquote',
-  bulletlist: 'bullet-list',
-  'bullet-list': 'bullet-list',
-  ul: 'bullet-list',
-  orderedlist: 'ordered-list',
-  'ordered-list': 'ordered-list',
-  ol: 'ordered-list',
-  tasklist: 'task-list',
-  'task-list': 'task-list',
-  list: 'list',
-  codeblock: 'code',
-  'code-block': 'code',
-  code: 'code',
-  pre: 'code',
-  table: 'table',
-  horizontalrule: 'thematic-break',
-  thematicbreak: 'thematic-break',
-  'thematic-break': 'thematic-break',
-  hr: 'thematic-break',
-  blockmath: 'math',
-  math: 'math',
-  rawmarkdownhtmlblock: 'html',
-  details: 'html',
-  orcadetails: 'html',
-  html: 'html',
-  footnotedefinition: 'footnote-definition',
-  'footnote-definition': 'footnote-definition'
-}
-
-export function normalizeProseMirrorBlockKind(rawKind: string): NormalizedAlignmentKind {
-  return PROSEMIRROR_KIND_MAP[rawKind.trim().toLowerCase()] ?? 'unknown'
-}
-
-export function readProseMirrorTopLevelBlockDescriptors(
-  editor: Editor
-): ProseMirrorBlockDescriptor[] {
-  const fullDoc = editor.state.doc
-  const serializationDoc = getRichMarkdownSerializationDocument(editor)
-  const descriptors: ProseMirrorBlockDescriptor[] = []
-  fullDoc.forEach((child, _offset, index) => {
-    const rawLevel = child.attrs?.level
-    descriptors.push({
-      kind: child.type.name,
-      visibleText: getRichMarkdownVisibleText(child),
-      ...(typeof rawLevel === 'number' ? { headingLevel: rawLevel } : {}),
-      ...(index >= serializationDoc.childCount ? { isSyntheticTrailingParagraph: true } : {})
-    })
-  })
-  return descriptors
-}
-
 function areAlignmentKindsCompatible(
   sourceKind: NormalizedAlignmentKind,
   pmKind: NormalizedAlignmentKind
@@ -117,9 +50,16 @@ function areAlignmentKindsCompatible(
   )
 }
 
-function stripMatchingCalloutPrefix(text: string, expectedKind: GitHubCalloutKind): string | null {
+function stripRecognizedCalloutPrefix(
+  text: string,
+  expectedKind?: GitHubCalloutKind
+): string | null {
   const match = CALLOUT_VISIBLE_PREFIX_RE.exec(text)
-  if (!match || match[1].toLowerCase() !== expectedKind) {
+  const parsedKind = match ? readGitHubCalloutKind(match[1].toLowerCase()) : null
+  if (!match || !parsedKind) {
+    return null
+  }
+  if (expectedKind && parsedKind !== expectedKind) {
     return null
   }
   return text.slice(match[0].length)
@@ -144,7 +84,7 @@ function itemsMatchForAlignment(left: AlignmentBlockItem, right: AlignmentBlockI
   }
   // Rich Markdown keeps `[!NOTE]` inside blockquote text while remarkGitHubCallouts strips it.
   if (sourceItem.calloutKind) {
-    const stripped = stripMatchingCalloutPrefix(pmItem.normalizedText, sourceItem.calloutKind)
+    const stripped = stripRecognizedCalloutPrefix(pmItem.normalizedText, sourceItem.calloutKind)
     if (stripped !== null && stripped === sourceItem.normalizedText) {
       return true
     }
@@ -152,8 +92,13 @@ function itemsMatchForAlignment(left: AlignmentBlockItem, right: AlignmentBlockI
   return false
 }
 
-function alignmentKey(item: AlignmentBlockItem): string {
-  return `${item.kind}\0${item.headingLevel ?? ''}\0${item.normalizedText}`
+function canonicalAlignmentKey(item: AlignmentBlockItem): string {
+  const canonicalKind = LIST_KINDS.has(item.kind) ? 'list' : item.kind
+  const canonicalText =
+    item.kind === 'blockquote'
+      ? (stripRecognizedCalloutPrefix(item.normalizedText) ?? item.normalizedText)
+      : item.normalizedText
+  return `${canonicalKind}\0${canonicalText}`
 }
 
 function alignMiddleWithUniqueLis(
@@ -162,22 +107,25 @@ function alignMiddleWithUniqueLis(
 ): MarkdownBlockAlignmentPair[] {
   const sourceCounts = new Map<string, number>()
   for (const item of sourceMiddle) {
-    const key = alignmentKey(item)
+    const key = canonicalAlignmentKey(item)
     sourceCounts.set(key, (sourceCounts.get(key) ?? 0) + 1)
   }
   const pmUniqueIndex = new Map<string, number>()
   const pmCounts = new Map<string, number>()
   for (let idx = 0; idx < pmMiddle.length; idx += 1) {
-    const key = alignmentKey(pmMiddle[idx])
+    const key = canonicalAlignmentKey(pmMiddle[idx])
     pmCounts.set(key, (pmCounts.get(key) ?? 0) + 1)
     pmUniqueIndex.set(key, idx)
   }
 
   const candidates: { sIdx: number; pIdx: number }[] = []
   for (let sIdx = 0; sIdx < sourceMiddle.length; sIdx += 1) {
-    const key = alignmentKey(sourceMiddle[sIdx])
+    const key = canonicalAlignmentKey(sourceMiddle[sIdx])
     if (sourceCounts.get(key) === 1 && pmCounts.get(key) === 1) {
-      candidates.push({ sIdx, pIdx: pmUniqueIndex.get(key)! })
+      const pIdx = pmUniqueIndex.get(key)!
+      if (itemsMatchForAlignment(sourceMiddle[sIdx], pmMiddle[pIdx])) {
+        candidates.push({ sIdx, pIdx })
+      }
     }
   }
   if (candidates.length === 0) {
@@ -234,13 +182,17 @@ export function alignMarkdownBlocksWithProseMirror(
   const pmItems: AlignmentBlockItem[] = []
   for (let index = 0; index < pmBlocks.length; index += 1) {
     const block = pmBlocks[index]
-    if (block.isSyntheticTrailingParagraph) {
+    if (block.isSyntheticTrailingParagraph || block.isEmpty === true) {
       continue
     }
     const kind = normalizeProseMirrorBlockKind(block.kind)
-    const normalizedText = normalizeMarkdownVisibleText(block.visibleText)
-    // Empty paragraphs never exist in rendered Markdown AST; skip to prevent trailing `<p>` drift.
-    if (kind === 'paragraph' && normalizedText.length === 0) {
+    const rawVisible =
+      kind === 'html' && block.visibleText.includes('<')
+        ? extractHtmlBlockVisibleText(block.visibleText)
+        : block.visibleText
+    const normalizedText = normalizeMarkdownVisibleText(rawVisible)
+    // Skip unflagged empty paragraphs (e.g. implicit trailing `<p>`); keep atom-only paragraphs (`isEmpty: false`).
+    if (block.isEmpty !== false && kind === 'paragraph' && normalizedText.length === 0) {
       continue
     }
     pmItems.push({
@@ -329,4 +281,10 @@ export function alignMarkdownBlocksWithProseMirror(
   }
 
   return { sourceToPm, pmToSource, pairs }
+}
+
+export {
+  normalizeProseMirrorBlockKind,
+  readProseMirrorTopLevelBlockDescriptors,
+  type ProseMirrorBlockDescriptor
 }

@@ -6,14 +6,16 @@ import { parseMarkdownDocLinkHref } from '../../editor/markdown/documents/markdo
 import { appendMatchedCodeLines, appendMatchedInlineCode } from './markdown-source-code-spans'
 import {
   lineColToOffset,
+  offsetToLineCol,
   type MarkdownSourceLineIndex,
   type MarkdownSpecialInlineKind,
   type MarkdownVisibleSegment
 } from './markdown-source-coordinates'
+import { appendMatchedBreak, skipCalloutHeaderPrefix } from './markdown-source-line-prefixes'
 import {
-  appendMatchedBreak,
   appendMatchedDocLink,
   appendMatchedTextNode,
+  appendSpecialInlineMarker,
   appendVisibleSegment,
   type SpanBuilderContext
 } from './markdown-source-text-matcher'
@@ -37,10 +39,12 @@ export type MarkdownAstNode = {
   children?: MarkdownAstNode[]
 }
 
-type TraversalContext = SpanBuilderContext & { pendingCalloutKind: GitHubCalloutKind | null }
+type TraversalContext = SpanBuilderContext & {
+  pendingCalloutKind: GitHubCalloutKind | null
+  blockquoteDepth: number
+}
 type OffsetSpan = { start: number; end: number }
 
-const CALLOUT_HEADER_PREFIX_RE = /^(?:[ \t]*>[ \t]?)*\[!([a-z]+)\](?:[ \t]*\n(?:[ \t]*>[ \t]?)*)?/i
 const ATX_HEADING_PREFIX_RE = /^#{1,6}(?:[ \t]+|$)/
 const HTML_BR_TAG_RE = /^<br\s*\/?>$/i
 
@@ -64,6 +68,15 @@ function advanceCursor(ctx: TraversalContext, offsets: OffsetSpan | null): void 
   }
 }
 
+function markSpecialInline(
+  ctx: TraversalContext,
+  offsets: OffsetSpan | null,
+  kind: MarkdownSpecialInlineKind
+): void {
+  appendSpecialInlineMarker(ctx, offsets?.start ?? ctx.cursor, offsets?.end ?? ctx.cursor, kind)
+  advanceCursor(ctx, offsets)
+}
+
 function extractPlainNodeText(node: MarkdownAstNode): string {
   if (node.type === 'text' || node.type === 'inlineCode') {
     return node.value ?? ''
@@ -72,33 +85,10 @@ function extractPlainNodeText(node: MarkdownAstNode): string {
 }
 
 function delimiterLengthForNode(nodeType: string, source: string, pos: number): number {
-  if (nodeType === 'strong') {
-    return 2
-  }
   if (nodeType === 'emphasis') {
     return 1
   }
-  return nodeType === 'delete' ? (source.startsWith('~~', pos) ? 2 : 1) : 0
-}
-
-function appendLeafAtom(
-  ctx: TraversalContext,
-  text: string,
-  offsets: OffsetSpan | null,
-  kind: 'atom' | 'break',
-  specialKind?: MarkdownSpecialInlineKind
-): void {
-  if (text.length > 0) {
-    appendVisibleSegment(
-      ctx,
-      text,
-      offsets?.start ?? ctx.cursor,
-      offsets?.end ?? ctx.cursor,
-      kind,
-      specialKind
-    )
-  }
-  advanceCursor(ctx, offsets)
+  return nodeType === 'strong' || source.startsWith('~~', pos) ? 2 : 1
 }
 
 function collectChildrenWithBlockBreaks(
@@ -187,22 +177,26 @@ function collectNodeSegments(
       appendMatchedInlineCode(ctx, node.value ?? '', offsets, limit)
       return
     case 'inlineMath':
-      appendLeafAtom(ctx, node.value ?? '', offsets, 'atom', 'inline-math')
+      markSpecialInline(ctx, offsets, 'inline-math')
       return
     case 'footnoteReference':
-      appendLeafAtom(ctx, node.label ?? node.identifier ?? '', offsets, 'atom', 'footnote-ref')
+      markSpecialInline(ctx, offsets, 'footnote-ref')
       return
     case 'image':
     case 'imageReference':
-      appendLeafAtom(ctx, node.alt ?? '', offsets, 'atom')
+      advanceCursor(ctx, offsets)
       return
     case 'html':
-      appendLeafAtom(
-        ctx,
-        HTML_BR_TAG_RE.test((node.value ?? '').trim()) ? '\n' : '',
-        offsets,
-        'break'
-      )
+      if (HTML_BR_TAG_RE.test((node.value ?? '').trim())) {
+        appendVisibleSegment(
+          ctx,
+          '\n',
+          offsets?.start ?? ctx.cursor,
+          offsets?.end ?? ctx.cursor,
+          'break'
+        )
+      }
+      advanceCursor(ctx, offsets)
       return
     case 'link':
     case 'linkReference':
@@ -239,10 +233,7 @@ function collectNodeSegments(
         ctx.cursor = Math.max(ctx.cursor, offsets.start)
       }
       if (ctx.pendingCalloutKind) {
-        const header = CALLOUT_HEADER_PREFIX_RE.exec(ctx.source.slice(ctx.cursor, limit))
-        if (header && header[1].toLowerCase() === ctx.pendingCalloutKind) {
-          ctx.cursor += header[0].length
-        }
+        ctx.cursor = skipCalloutHeaderPrefix(ctx.source, ctx.cursor, limit, ctx.pendingCalloutKind)
         ctx.pendingCalloutKind = null
       }
       collectInlineChildren(ctx, node.children, limit)
@@ -252,9 +243,15 @@ function collectNodeSegments(
     case 'blockquote': {
       const savedCallout = ctx.pendingCalloutKind
       const calloutKind = readGitHubCalloutKind(node.data?.hProperties?.dataCallout)
-      // Only a direct leading paragraph can still carry the raw `[!KIND]` marker in its source span.
-      ctx.pendingCalloutKind = node.children?.[0]?.type === 'paragraph' ? calloutKind : null
+      const firstChild = node.children?.[0]
+      const onOpeningLine =
+        firstChild?.type === 'paragraph' &&
+        typeof node.position?.start.line === 'number' &&
+        firstChild.position?.start.line === node.position.start.line
+      ctx.pendingCalloutKind = calloutKind && onOpeningLine ? calloutKind : null
+      ctx.blockquoteDepth += 1
       collectChildrenWithBlockBreaks(ctx, node.children ?? [], limit)
+      ctx.blockquoteDepth -= 1
       ctx.pendingCalloutKind = savedCallout
       advanceCursor(ctx, offsets)
       return
@@ -262,9 +259,17 @@ function collectNodeSegments(
     case 'code':
     case 'math':
       if (offsets) {
-        const startLine = node.position?.start.line ?? 1
-        const endLine = node.position?.end.line ?? startLine
-        appendMatchedCodeLines(ctx, node.type, node.value ?? '', startLine, endLine, offsets)
+        const sLine = offsetToLineCol(ctx.lineIndex, offsets.start).line
+        const eLine = offsetToLineCol(ctx.lineIndex, Math.max(offsets.start, offsets.end - 1)).line
+        appendMatchedCodeLines(
+          ctx,
+          node.type,
+          node.value ?? '',
+          sLine,
+          eLine,
+          offsets,
+          ctx.blockquoteDepth
+        )
       }
       return
     case 'tableCell':
@@ -292,13 +297,14 @@ export function extractBlockVisibleSegments(
   sourceEndOffset: number
 ): { visibleText: string; segments: MarkdownVisibleSegment[] } {
   const ctx: TraversalContext = {
-    source: lineIndex.normalizedSource,
+    source: lineIndex.parserSource,
     lineIndex,
     cursor: sourceStartOffset,
     visibleParts: [],
     visibleLength: 0,
     segments: [],
-    pendingCalloutKind: null
+    pendingCalloutKind: null,
+    blockquoteDepth: 0
   }
   collectNodeSegments(ctx, node, sourceEndOffset)
   return { visibleText: ctx.visibleParts.join(''), segments: ctx.segments }

@@ -17,6 +17,8 @@ export type MarkdownVisibleSegment = {
 
 export type MarkdownSourceLineIndex = {
   readonly normalizedSource: string
+  /** Same-length copy of `normalizedSource` with lone interior `\r` replaced by `' '` so remark-parse never splits fake lines. */
+  readonly parserSource: string
   readonly lines: readonly string[]
   /** 0-based character offset of column 1 for each 1-based line in `lines`. */
   readonly lineStartOffsets: readonly number[]
@@ -34,20 +36,19 @@ export type NormalizedVisibleTextMap = {
   readonly chars: readonly NormalizedVisibleTextCharSource[]
 }
 
-export function normalizeMarkdownSource(markdownSource: string): string {
-  return markdownSource.replace(/\r\n/g, '\n')
-}
-
 export function createMarkdownSourceLineIndex(markdownSource: string): MarkdownSourceLineIndex {
-  const normalizedSource = normalizeMarkdownSource(markdownSource)
   const lines = splitNormalizedLines(markdownSource)
+  const normalizedSource = lines.join('\n')
+  const parserSource = normalizedSource.includes('\r')
+    ? normalizedSource.replace(/\r/g, ' ')
+    : normalizedSource
   const lineStartOffsets: number[] = []
   let offset = 0
   for (const line of lines) {
     lineStartOffsets.push(offset)
     offset += line.length + 1
   }
-  return { normalizedSource, lines, lineStartOffsets }
+  return { normalizedSource, parserSource, lines, lineStartOffsets }
 }
 
 export function normalizeInlineChatLineRange(
