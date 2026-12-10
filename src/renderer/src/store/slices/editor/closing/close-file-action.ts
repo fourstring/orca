@@ -1,4 +1,4 @@
-import { closedEditorFileSnapshot } from './closed-editor-file-snapshot'
+import { appendRecentlyClosedEditorFile } from './closed-editor-file-snapshot'
 import { closedEditorTabOrder } from './recently-closed-editor-tabs'
 import { findAdjacentOpenFileId } from '../tabs/editor-tab-close-target'
 import {
@@ -9,9 +9,7 @@ import {
 import type { EditorGet, EditorSet } from '../types/editor-set-get'
 import type { EditorSlice } from '../types/editor-slice'
 import { getRecentlyClosedTabPosition } from '../../tabs/recently-closed-tab-position'
-import { pushRecentlyClosedTabKind } from '../../tabs/recently-closed-tabs'
 import { notifyHostOfMirroredEditorClose } from '@/runtime/web-session-tabs-sync/closing/close-mirrored-editor-tab'
-import { type ClosedEditorTabSnapshot, MAX_RECENT_CLOSED_EDITOR_TABS } from '../types/open-file'
 import { removeMarkdownVisibilityKeys } from '../tabs/workspace-editor-item'
 import {
   deleteUntouchedUntitledFile,
@@ -47,8 +45,9 @@ export function createCloseFileAction(
               ? owners.values().next().value
               : preClose?.worktreeId)
       if (
-        (opts?.placementWorkspaceId && owners?.size) ||
-        (owners && [...owners].some((id) => id !== placementId))
+        !opts?.closeAllPlacements &&
+        ((opts?.placementWorkspaceId && owners?.size) ||
+          (owners && [...owners].some((id) => id !== placementId)))
       ) {
         const tabIds = (placementId ? (state.unifiedTabsByWorktree[placementId] ?? []) : [])
           .filter((tab) => tab.entityId === fileId && isEditorTabContentType(tab.contentType))
@@ -231,39 +230,26 @@ export function createCloseFileAction(
           // Why: prune the closed id from tabBarOrderByWorktree so stale ids don't shift positions on the next reconcile.
           const worktreeId = placementId ?? closedFile?.worktreeId ?? activeWorktreeId
 
-          let nextRecentlyClosed = s.recentlyClosedEditorTabsByWorktree
-          let nextRecentlyClosedKinds = s.recentlyClosedTabKindsByWorktree
           const wtRecent = placementId ?? closedFile?.worktreeId
           // Exclude deleted empty placeholders, ephemeral previews and chat visuals from undo; they have no useful reopen target.
-          if (
+          const recentlyClosedPatch =
             closedFile &&
             wtRecent &&
             opts?.captureRecentlyClosed !== false &&
             !shouldDeleteFromDisk &&
             closedFile.mode !== 'markdown-preview'
-          ) {
-            const snap = closedEditorFileSnapshot(closedFile)
-            const stack = s.recentlyClosedEditorTabsByWorktree[wtRecent] ?? []
-            const position = ORCA_LAYOUT_OWNER_IS_MAIN
-              ? closedPosition
-              : getRecentlyClosedTabPosition(s, wtRecent, fileId)
-            nextRecentlyClosed = {
-              ...s.recentlyClosedEditorTabsByWorktree,
-              [wtRecent]: [
-                {
-                  ...(snap as ClosedEditorTabSnapshot),
-                  reopenId: fileId,
-                  ...(position ? { position } : {})
-                },
-                ...stack
-              ].slice(0, MAX_RECENT_CLOSED_EDITOR_TABS)
-            }
-            nextRecentlyClosedKinds = pushRecentlyClosedTabKind(
-              s.recentlyClosedTabKindsByWorktree,
-              wtRecent,
-              'editor'
-            )
-          }
+              ? appendRecentlyClosedEditorFile({
+                  state: s,
+                  closedFile,
+                  worktreeId: wtRecent,
+                  fileId,
+                  closedPosition,
+                  layoutOwnerIsMain: ORCA_LAYOUT_OWNER_IS_MAIN
+                })
+              : {
+                  recentlyClosedEditorTabsByWorktree: s.recentlyClosedEditorTabsByWorktree,
+                  recentlyClosedTabKindsByWorktree: s.recentlyClosedTabKindsByWorktree
+                }
 
           return {
             openFiles: newFiles,
@@ -287,15 +273,18 @@ export function createCloseFileAction(
             markdownTableOfContentsVisible: newMarkdownTableOfContentsVisible,
             ...closedEditorTabOrder(
               s,
-              worktreeId ? new Map([[worktreeId, closedTabOrderIds]]) : new Map()
+              opts?.closeAllPlacements && owners?.size
+                ? new Map([...owners].map((ownerId) => [ownerId, closedTabOrderIds]))
+                : worktreeId
+                  ? new Map([[worktreeId, closedTabOrderIds]])
+                  : new Map()
             ),
             pendingEditorReveal: null,
             pendingEditorFocusRequest:
               s.pendingEditorFocusRequest && fileIdsToClose.has(s.pendingEditorFocusRequest.fileId)
                 ? null
                 : s.pendingEditorFocusRequest,
-            recentlyClosedEditorTabsByWorktree: nextRecentlyClosed,
-            recentlyClosedTabKindsByWorktree: nextRecentlyClosedKinds,
+            ...recentlyClosedPatch,
             editorBufferKeepRequest: opts?.keepEditorBuffer
           }
         })
@@ -321,7 +310,12 @@ export function createCloseFileAction(
 
       // Why: route editor/diff closes through the unified close path (MRU + visual-neighbor fallback) so they match terminal/browser tab-close behavior.
       for (const unifiedTabId of unifiedTabIdsToClose) {
-        get().closeUnifiedTab(unifiedTabId, { editorRetirementHandled: true })
+        get().closeUnifiedTab(unifiedTabId, {
+          editorRetirementHandled: true,
+          ...(opts?.captureRecentlyClosed === false
+            ? { recordClose: 'cleanup', recordInteraction: false }
+            : {})
+        })
       }
     }
   }

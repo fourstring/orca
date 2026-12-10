@@ -9,7 +9,6 @@ import {
   Minimize2,
   PanelBottomClose,
   PanelsTopLeft,
-  Quote,
   PanelRightClose,
   Pencil,
   RotateCcw,
@@ -39,7 +38,8 @@ import { AgentSessionContextCopyMenuItem } from '../clipboard/AgentSessionContex
 import { ClearPaneTitleMenuItem } from '../titles/ClearPaneTitleMenuItem'
 import type { TerminalQuickCommandMenuHost } from '@/lib/terminal/quick-commands/use-terminal-quick-command-hosts'
 import { TerminalQuickCommandsSubmenu } from '../quick-commands/TerminalQuickCommandsSubmenu'
-import { AddToChatSubmenu } from '../../native-chat/selection-quotes/AddToChatMenu'
+import { TerminalAddToChatMenuItems } from './TerminalAddToChatMenuItems'
+import type { TerminalAddToCurrentChatAction } from '../clipboard/terminal-current-chat-target'
 import type { TerminalPaneAgentIdCopy } from './terminal-pane-context-menu-types'
 import { CopyOrcaIdMenuItem } from '../../native-chat/pane/actions/NativeChatCopyOrcaSessionIdMenuItem'
 
@@ -53,6 +53,8 @@ type TerminalContextMenuProps = {
   canExpandPane: boolean
   menuPaneIsExpanded: boolean
   onCopy: () => void
+  /** Quick-add action targeting the current chat/CLI agent; null when no selection or target exists. */
+  addToCurrentChat: TerminalAddToCurrentChatAction | null
   /** The selection to add and the workspace whose chats can take it; null with no selection. */
   addToChat: { worktreeId: string; quote: string } | null
   onSelectAll: () => void
@@ -161,6 +163,7 @@ function TerminalContextMenuItems({
   canExpandPane,
   menuPaneIsExpanded,
   onCopy,
+  addToCurrentChat,
   addToChat,
   onSelectAll,
   onPaste,
@@ -226,14 +229,7 @@ function TerminalContextMenuItems({
         {t('auto.components.terminal.pane.TerminalContextMenu.f3eeb1de13', 'Copy')}
         <DropdownMenuShortcut>{shortcuts.copy}</DropdownMenuShortcut>
       </DropdownMenuItem>
-      {addToChat ? (
-        <AddToChatSubmenu {...addToChat} launchSource="terminal_context_menu" />
-      ) : (
-        <DropdownMenuItem disabled>
-          <Quote />
-          {t('components.native-chat.addSelectionToChat', 'Add to chat')}
-        </DropdownMenuItem>
-      )}
+      <TerminalAddToChatMenuItems addToCurrentChat={addToCurrentChat} addToChat={addToChat} />
       <DropdownMenuItem onSelect={onSelectAll}>
         <TextSelect />
         {t('auto.components.terminal.pane.TerminalContextMenu.selectAll', 'Select All')}

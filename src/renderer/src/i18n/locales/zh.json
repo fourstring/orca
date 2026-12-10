@@ -21194,6 +21194,8 @@
         "deferredNote": "按需加载，不计入已用总量"
       },
       "dismissDeliveryNotice": "关闭",
+      "addSelectionToCurrentChat": "添加到当前聊天",
+      "noCurrentChatAvailable": "当前工作区没有活跃的聊天",
       "addSelectionToChat": "添加到聊天",
       "messageNotSent": "消息未发送",
       "userMessage": {
@@ -31412,6 +31414,20 @@
       "invalidRequest": "无法完成此跨窗口请求。",
       "workspaceUnavailable": "目标工作区在 Orca 主窗口中已不可用。",
       "terminalOpenFailed": "无法为此文件夹打开终端。"
+    },
+    "tabTransfer": {
+      "moveToSidebarWindow": "移动到侧边栏窗口",
+      "moveToMainWindow": "移动到主窗口",
+      "targetNotReady": "目标窗口仍在加载中，请稍后重试。",
+      "workspaceUnavailable": "目标工作区在另一个窗口中不可用。",
+      "conflictingDirtyDraft": "另一个窗口中“{{file}}”已有未保存的更改。请先保存或放弃更改，再移动此标签页。",
+      "unsavedNonTextDraft": "移动“{{file}}”到另一个窗口前，请先保存更改。",
+      "inProgress": "此文件正在窗口间移动，请稍后重试。",
+      "editedDuringMove": "移动“{{file}}”期间检测到新的编辑。已保留此标签页，避免丢失更改。",
+      "flushFailed": "移动此标签页前无法同步待保存的编辑。请保存更改后重试。",
+      "timedOut": "目标窗口响应超时，请重试。",
+      "sidebarWindowUnavailable": "独立的侧边栏窗口已关闭。",
+      "moveFailed": "无法将此标签页移动到另一个窗口。"
     }
   }
 }

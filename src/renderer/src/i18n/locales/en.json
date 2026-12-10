@@ -22923,6 +22923,8 @@
       },
       "dismissDeliveryNotice": "Dismiss",
       "editDeliveryNotice": "Edit",
+      "addSelectionToCurrentChat": "Add to current chat",
+      "noCurrentChatAvailable": "No active chat in this workspace",
       "addSelectionToChat": "Add to chat",
       "messageNotSent": "Message not sent",
       "userMessage": {
@@ -32607,6 +32609,20 @@
       "invalidRequest": "Could not complete this cross-window request.",
       "workspaceUnavailable": "Target workspace is no longer available in the main Orca window.",
       "terminalOpenFailed": "Could not open a terminal for this folder."
+    },
+    "tabTransfer": {
+      "moveToSidebarWindow": "Move to Sidebar Window",
+      "moveToMainWindow": "Move to Main Window",
+      "targetNotReady": "The target window is still loading. Please try again.",
+      "workspaceUnavailable": "Target workspace is not available in the other window.",
+      "conflictingDirtyDraft": "The other window already has unsaved changes for \"{{file}}\". Save or discard them before moving this tab.",
+      "unsavedNonTextDraft": "Save your changes before moving \"{{file}}\" to the other window.",
+      "inProgress": "This file is already being moved between windows. Please try again.",
+      "editedDuringMove": "Edits were made while moving \"{{file}}\". Kept this tab open so no changes were lost.",
+      "flushFailed": "Could not flush pending edits before moving this tab. Save your changes and try again.",
+      "timedOut": "The target window took too long to respond. Please try again.",
+      "sidebarWindowUnavailable": "The detached sidebar window is no longer open.",
+      "moveFailed": "Could not move this tab to the other window."
     }
   }
 }

@@ -30,6 +30,7 @@ import {
   removeEditorStateForReplacedPreview
 } from '../tabs/workspace-editor-item'
 import { createNonSecureContextUuid as createBrowserUuid } from '../../../../../../shared/identifiers/non-secure-context-uuid'
+import { toSshExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
 import { emptySplitGroup, insertSplitGroup } from '../../tabs/tabs-group-actions'
 import { translate } from '@/i18n/i18n'
 import { refreshExistingOpenFile } from './open-file-existing-tab-refresh'
@@ -54,24 +55,33 @@ export function applyOpenFileToState(
   const placementId = options?.placementWorkspaceId ?? worktreeId
   let operationProvenance = file.operationProvenance
   if (!operationProvenance && file.mode === 'edit' && file.readOnly !== true) {
+    const externalSshHost = file.externalSshTargetId?.trim()
+      ? toSshExecutionHostId(file.externalSshTargetId.trim())
+      : undefined
     try {
-      operationProvenance = captureEditorFileOperationProvenance(
+      const captured = captureEditorFileOperationProvenance(
         s,
         worktreeId,
         options?.suppressActiveRuntimeFallback ? null : file.runtimeEnvironmentId,
         options?.suppressActiveRuntimeFallback === true || file.runtimeEnvironmentId !== undefined,
-        options?.executionHostId
+        options?.executionHostId ?? externalSshHost
       )
+      if (!externalSshHost || captured.generation.route.executionHostId === externalSshHost) {
+        operationProvenance = captured
+      }
     } catch (error) {
-      toast.error(
-        extractIpcErrorMessage(
-          error,
-          translate(
-            'components.toastFallbacks.fileOwnerResolveFailed',
-            'Failed to resolve file owner.'
+      // External SSH files opened inside a local workspace route via externalSshTargetId without worktree provenance.
+      if (!externalSshHost) {
+        toast.error(
+          extractIpcErrorMessage(
+            error,
+            translate(
+              'components.toastFallbacks.fileOwnerResolveFailed',
+              'Failed to resolve file owner.'
+            )
           )
         )
-      )
+      }
       // Why: mirrored tabs can arrive before their graph row; allow convergence while mutation paths still fail closed without provenance.
     }
   }

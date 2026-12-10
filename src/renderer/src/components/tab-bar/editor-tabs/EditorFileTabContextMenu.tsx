@@ -21,6 +21,10 @@ import { TabWorkspaceLayoutMenuSection } from '../pane-actions/TabWorkspaceLayou
 import { CopyTabIdMenuItem } from '../pane-actions/CopyTabIdMenuItem'
 import { isVirtualEditorFile } from '@/store/slices/editor/tabs/editor-tab-content-type'
 import { CloseSplitPaneMenuItem } from '../pane-actions/CloseSplitPaneMenuItem'
+import {
+  MoveEditorTabBetweenWindowsMenuItem,
+  useEditorTabCrossWindowMoveDirection
+} from './MoveEditorTabBetweenWindowsMenuItem'
 
 type EditorFileTabContextMenuProps = {
   file: OpenFile & { tabId?: string }
@@ -89,6 +93,7 @@ export function EditorFileTabContextMenu({
     })
   )
   const revealBlocked = isRevealOrEditorOpenBlocked(revealOwner)
+  const crossWindowMoveDirection = useEditorTabCrossWindowMoveDirection(file, unifiedTabId)
 
   return (
     <ContextMenuContent
@@ -108,6 +113,13 @@ export function EditorFileTabContextMenu({
       <TabWorkspaceLayoutMenuSection
         unifiedTabId={unifiedTabId}
         groupId={groupId}
+        trailingSeparator={crossWindowMoveDirection === null}
+      />
+      <MoveEditorTabBetweenWindowsMenuItem
+        file={file}
+        unifiedTabId={unifiedTabId}
+        isPinned={isPinned}
+        direction={crossWindowMoveDirection}
         trailingSeparator
       />
       <ContextMenuItem

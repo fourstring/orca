@@ -4,11 +4,17 @@ import { getOpenFileExecutionHostId } from '@/lib/workspace/ownership/unified-ta
 import { useAppStore } from '@/store'
 import type { AppState } from '@/store/types'
 import { buildComparableEditorFileKey } from '../../../shared/multi-window/comparable-editor-file-key'
+import { ORCA_MULTI_WINDOW_ENABLED } from '../../../shared/multi-window/multi-window-switch'
 import { emitWindowEvent } from './window-bus-client'
 
 /** Publishes this workbench window's unsaved editor buffer leases to main's DirtyBufferLeaseRegistry. */
 export function startWorkbenchDirtyBufferLeasePublisher(): () => void {
-  if (typeof window === 'undefined' || window.api?.windows?.canDetachWindows !== true) {
+  const windowsApi = typeof window !== 'undefined' ? window.api?.windows : undefined
+  // Auxiliary windows report canDetachWindows=false (only primary detaches) yet still own dirty buffers.
+  const canPublishLeases =
+    windowsApi?.canDetachWindows === true ||
+    (ORCA_MULTI_WINDOW_ENABLED && windowsApi?.bootstrap?.role === 'auxiliary-workbench')
+  if (!canPublishLeases) {
     return () => {}
   }
   let held = new Map<string, string>()

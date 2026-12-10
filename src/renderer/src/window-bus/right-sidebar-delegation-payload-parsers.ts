@@ -9,6 +9,7 @@ import {
 import type { RuntimeClientTarget } from '../../../shared/remote-runtime/host-catalog/runtime-client-target'
 import { isFloatingWorkspaceId } from '../../../shared/workspace/identity/floating-workspace-worktree'
 import { parseWorkspaceKey } from '../../../shared/workspace/identity/workspace-scope'
+import { isWorktreeRetiredByRemoval } from '../../../shared/worktree/removal/removal-visibility'
 import { translate } from '@/i18n/i18n'
 import { getAgentCatalog } from '@/lib/agent-catalog/agent-catalog'
 import { findFolderWorkspaceOwner } from '@/lib/workspace/ownership/folder-workspace-runtime-owner'
@@ -80,15 +81,23 @@ export function isKnownPrimaryWorkspace(
   }
   const scope = parseWorkspaceKey(workspaceId)
   if (scope?.type === 'folder') {
+    if (executionHostId) {
+      return findFolderWorkspaceOwner(state, scope.folderWorkspaceId, executionHostId) !== null
+    }
     return (
       findFolderWorkspaceOwner(state, scope.folderWorkspaceId) !== null ||
       selectFolderWorkspaces(state).some((entry) => entry.id === scope.folderWorkspaceId)
     )
   }
-  return (
-    state.getKnownWorktreeById(workspaceId, executionHostId) !== null ||
-    state.allWorktrees().some((entry) => entry.id === workspaceId)
-  )
+  const known = state.getKnownWorktreeById(workspaceId, executionHostId)
+  if (known != null) {
+    return !isWorktreeRetiredByRemoval(known)
+  }
+  if (executionHostId) {
+    return false
+  }
+  const fallback = state.allWorktrees().find((entry) => entry.id === workspaceId)
+  return fallback != null && !isWorktreeRetiredByRemoval(fallback)
 }
 
 export function isSafeHttpUrl(value: unknown): value is string {

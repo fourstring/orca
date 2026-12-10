@@ -42,6 +42,7 @@ import { AgentSessionContextCopyMenuItem } from '@/components/terminal-pane/clip
 import {
   noNativeChatContextMenuTarget,
   readNativeChatContextMenuTarget,
+  resolveNativeChatQuoteWorktreeId,
   type NativeChatContextMenuTarget,
   type NativeChatLinkContextResolver
 } from './native-chat-context-menu-target'
@@ -169,14 +170,24 @@ export function useNativeChatContextMenu({
     returnFocusTo: null
   })
   const keybindings = useAppStore((s) => s.keybindings)
+  const activeWorktreeId = useAppStore((s) => s.activeWorktreeId)
   const shortcutLabel = formatOptionalPrimaryShortcutLabel('terminal.toggleNativeChat', keybindings)
   const { image, target } = state
+  const quoteWorktreeId = resolveNativeChatQuoteWorktreeId(
+    chatPane?.worktreeId,
+    fileLinkContext,
+    activeWorktreeId
+  )
   const hasSelection = state.selectedText.trim().length > 0
+  const hasQuoteAction = Boolean(
+    target.quoteText && (target.canQuoteCurrentChat || quoteWorktreeId)
+  )
   const hasEditItems =
     image !== undefined ||
     hasSelection ||
     state.canPaste ||
-    Boolean(target.quoteText ?? target.link ?? target.codeText ?? target.messageText) ||
+    hasQuoteAction ||
+    Boolean(target.link ?? target.codeText ?? target.messageText) ||
     (target.rewindItemId !== null && rewind !== undefined) ||
     target.slackPostedItemId !== null
   const hasSessionItems = onFind !== undefined || onHandOff !== undefined || showTerminalPaneActions
@@ -296,6 +307,7 @@ export function useNativeChatContextMenu({
           ) : null}
           <NativeChatContextMenuTargetItems
             target={target}
+            addToChatWorktreeId={quoteWorktreeId}
             onQuote={(text) => {
               flushSync(() => setState((prev) => ({ ...prev, open: false })))
               composerRef.current?.appendText(formatNativeChatQuote(text))

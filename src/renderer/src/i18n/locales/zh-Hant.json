@@ -21911,6 +21911,8 @@
       },
       "dismissDeliveryNotice": "關閉",
       "editDeliveryNotice": "編輯",
+      "addSelectionToCurrentChat": "新增到目前聊天",
+      "noCurrentChatAvailable": "目前工作區沒有活躍的聊天",
       "addSelectionToChat": "新增到聊天",
       "messageNotSent": "訊息未傳送",
       "userMessage": {
@@ -30757,5 +30759,29 @@
     "itemNeedsYou": "需要你",
     "accessContextExpires": "存取要求 · {{source}} · 將於 {{left}} 後過期",
     "toDo": "待辦"
+  },
+  "multiWindow": {
+    "delegation": {
+      "primaryUnavailable": "無法連線到 Orca 主視窗。",
+      "primaryTimedOut": "Orca 主視窗回應逾時，請重試。",
+      "actionFailed": "無法在 Orca 主視窗中完成此操作。",
+      "invalidRequest": "無法完成此跨視窗請求。",
+      "workspaceUnavailable": "目標工作區在 Orca 主視窗中已不可用。",
+      "terminalOpenFailed": "無法為此資料夾開啟終端機。"
+    },
+    "tabTransfer": {
+      "moveToSidebarWindow": "移動到側邊欄視窗",
+      "moveToMainWindow": "移動到主視窗",
+      "targetNotReady": "目標視窗仍在載入中，請稍後重試。",
+      "workspaceUnavailable": "目標工作區在另一個視窗中不可用。",
+      "conflictingDirtyDraft": "另一個視窗中「{{file}}」已有未儲存的變更。請先儲存或捨棄變更，再移動此分頁。",
+      "unsavedNonTextDraft": "移動「{{file}}」到另一個視窗前，請先儲存變更。",
+      "inProgress": "此檔案正在視窗間移動，請稍後重試。",
+      "editedDuringMove": "移動「{{file}}」期間偵測到新的編輯。已保留此分頁，避免遺失變更。",
+      "flushFailed": "移動此分頁前無法同步待儲存的編輯。請儲存變更後重試。",
+      "timedOut": "目標視窗回應逾時，請重試。",
+      "sidebarWindowUnavailable": "獨立的側邊欄視窗已關閉。",
+      "moveFailed": "無法將此分頁移動到另一個視窗。"
+    }
   }
 }

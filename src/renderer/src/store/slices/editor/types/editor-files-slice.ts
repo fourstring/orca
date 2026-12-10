@@ -150,6 +150,7 @@ export type EditorFilesSlice = {
       captureRecentlyClosed?: boolean
       keepEditorBuffer?: EditorBufferKeepRequest
       placementWorkspaceId?: string
+      closeAllPlacements?: boolean
     }
   ) => void
   closeAllFiles: () => void

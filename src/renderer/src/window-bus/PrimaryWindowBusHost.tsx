@@ -9,6 +9,11 @@ import {
   startPrimaryDetachedSurfaceRedockSync
 } from './adopt-detached-editor-tabs'
 import {
+  EDITOR_TAB_TRANSFER_HANDLERS,
+  EDITOR_TAB_TRANSFER_RPC_NAMESPACE
+} from './editor-tab-cross-window-transfer'
+import { startPrimaryAuxiliaryRedockStateSync } from './editor-tab-transfer-locks'
+import {
   RIGHT_SIDEBAR_PRIMARY_DELEGATION_HANDLERS,
   startPrimaryRightSidebarDockModeSync
 } from './right-sidebar-cross-window-delegation'
@@ -90,6 +95,7 @@ registerPrimaryWindowBusEffect(startWorkbenchDirtyBufferLeasePublisher)
 registerPrimaryWindowBusEffect(startPrimaryWorkspaceContextPublisher)
 registerPrimaryWindowBusEffect(startPrimaryRightSidebarDockModeSync)
 registerPrimaryWindowBusEffect(startPrimaryDetachedSurfaceRedockSync)
+registerPrimaryWindowBusEffect(startPrimaryAuxiliaryRedockStateSync)
 registerPrimaryWindowBusHandlers(
   RIGHT_SIDEBAR_DELEGATION_NAMESPACE,
   RIGHT_SIDEBAR_PRIMARY_DELEGATION_HANDLERS
@@ -98,6 +104,7 @@ registerPrimaryWindowBusHandlers(
   PRIMARY_WORKBENCH_ADOPT_NAMESPACE,
   PRIMARY_WORKBENCH_ADOPT_HANDLERS
 )
+registerPrimaryWindowBusHandlers(EDITOR_TAB_TRANSFER_RPC_NAMESPACE, EDITOR_TAB_TRANSFER_HANDLERS)
 
 export function PrimaryWindowBusHost(): null {
   useEffect(() => {

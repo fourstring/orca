@@ -5,20 +5,7 @@ import {
   type WindowSlotKey
 } from '../../../shared/multi-window/window-descriptor-types'
 import { emitMainWindowBusEvent } from '../bus/window-bus-hub'
-import {
-  AUXILIARY_BEGIN_REDOCK_TOPIC,
-  AUXILIARY_FALLBACK_STAGE_TOPIC,
-  AUXILIARY_STAGE_UNLOAD_TOPIC,
-  PRIMARY_DOCK_SURFACE_TOPIC,
-  bindDefaultAuxiliaryCloseRuntime,
-  clearDetachedSlotInNativeSettings,
-  closeAuxiliaryWindowHandle,
-  defaultCoordinatorRuntimeDeps,
-  isRedockAdoptionAcceptableInState,
-  readStrandedAuxiliaryDecks,
-  type AuxiliaryCloseCoordinatorDeps,
-  type ManagedAuxiliaryCloseWindowHandle
-} from './auxiliary-close-bus-registration'
+import * as closeBus from './auxiliary-close-bus-registration'
 import {
   createAuxiliaryCloseStateMachine,
   type AuxiliaryCloseEffect,
@@ -30,8 +17,8 @@ export * from './auxiliary-close-state-machine'
 
 type RedockResult = { ok: boolean; reason?: string }
 
-export function createAuxiliaryCloseCoordinator(deps: AuxiliaryCloseCoordinatorDeps = {}) {
-  const handles = new Map<WindowSlotKey, ManagedAuxiliaryCloseWindowHandle>()
+export function createAuxiliaryCloseCoordinator(deps: closeBus.AuxiliaryCloseCoordinatorDeps = {}) {
+  const handles = new Map<WindowSlotKey, closeBus.ManagedAuxiliaryCloseWindowHandle>()
   const redockWaiters = new Map<WindowSlotKey, Set<(result: RedockResult) => void>>()
   const emitToWindow =
     deps.emitToWindow ??
@@ -50,16 +37,7 @@ export function createAuxiliaryCloseCoordinator(deps: AuxiliaryCloseCoordinatorD
   }
 
   const clearDetachedSlotInUI = (slotKey: WindowSlotKey): Promise<void> =>
-    clearDetachedSlotInNativeSettings(deps.getNativeSettings?.() ?? null, slotKey)
-
-  const notifyPrimaryRightSidebarDocked = (slotKey: WindowSlotKey): void => {
-    if (slotKey === 'right-sidebar') {
-      emitToWindow('win_primary', PRIMARY_DOCK_SURFACE_TOPIC, {
-        slotKey,
-        surfaceKind: 'right-sidebar'
-      })
-    }
-  }
+    closeBus.clearDetachedSlotInNativeSettings(deps.getNativeSettings?.() ?? null, slotKey)
 
   const runEffects = (effects: readonly AuxiliaryCloseEffect[]): void => {
     const preCloseWrites: Promise<unknown>[] = []
@@ -75,32 +53,34 @@ export function createAuxiliaryCloseCoordinator(deps: AuxiliaryCloseCoordinatorD
           break
         case 'release-auxiliary-close-hold': {
           handle?.resumeAfterAbortedClose()
-          const releasedMode = machine.getState().slots[effect.slotKey]?.mode
-          if (
-            !(releasedMode?.kind === 'live' && releasedMode.preemptedRedockRequestId !== undefined)
-          ) {
+          const m = machine.getState().slots[effect.slotKey]?.mode
+          if (!(m?.kind === 'live' && m.preemptedRedockRequestId !== undefined)) {
+            closeBus.emitAuxiliaryCloseHoldReleased(emitToWindow, effect.windowId, effect.slotKey)
             settleRedockWaiters(effect.slotKey, { ok: false, reason: 'redock_preempted' })
           }
           break
         }
         case 'begin-auxiliary-unload-stage':
-          emitToWindow(effect.windowId, AUXILIARY_STAGE_UNLOAD_TOPIC, {
+          closeBus.emitPrimaryRedockState(emitToWindow, effect.slotKey, true)
+          emitToWindow(effect.windowId, closeBus.AUXILIARY_STAGE_UNLOAD_TOPIC, {
             slotKey: effect.slotKey,
             attemptId: effect.attemptId
           })
           break
         case 'destroy-auxiliary-preserving-topology':
-          closeAuxiliaryWindowHandle(handle, effect.forceDestroy)
+          closeBus.closeAuxiliaryWindowHandle(handle, effect.forceDestroy)
           break
         case 'begin-redock-adoption':
-          emitToWindow(effect.windowId, AUXILIARY_BEGIN_REDOCK_TOPIC, {
-            slotKey: effect.slotKey,
-            surfaceKind: effect.surfaceKind,
-            requestId: effect.requestId
-          })
+          closeBus.emitAuxiliaryBeginRedock(
+            emitToWindow,
+            effect.windowId,
+            effect.slotKey,
+            effect.surfaceKind,
+            effect.requestId
+          )
           break
         case 'fallback-stage-auxiliary-deck':
-          emitToWindow(effect.windowId, AUXILIARY_FALLBACK_STAGE_TOPIC, {
+          emitToWindow(effect.windowId, closeBus.AUXILIARY_FALLBACK_STAGE_TOPIC, {
             slotKey: effect.slotKey,
             requestId: effect.requestId
           })
@@ -116,7 +96,7 @@ export function createAuxiliaryCloseCoordinator(deps: AuxiliaryCloseCoordinatorD
           preCloseWrites.push(clearDetachedSlotInUI(effect.slotKey).catch(() => undefined))
           break
         case 'dock-primary-surface':
-          emitToWindow('win_primary', PRIMARY_DOCK_SURFACE_TOPIC, {
+          emitToWindow('win_primary', closeBus.PRIMARY_DOCK_SURFACE_TOPIC, {
             slotKey: effect.slotKey,
             surfaceKind: effect.surfaceKind
           })
@@ -144,7 +124,7 @@ export function createAuxiliaryCloseCoordinator(deps: AuxiliaryCloseCoordinatorD
           settleRedockWaiters(target.slotKey)
           return
         }
-        closeAuxiliaryWindowHandle(cur, target.forceDestroy)
+        closeBus.closeAuxiliaryWindowHandle(cur, target.forceDestroy)
       }
       if (preCloseWrites.length === 0) {
         finalize()
@@ -156,7 +136,9 @@ export function createAuxiliaryCloseCoordinator(deps: AuxiliaryCloseCoordinatorD
 
   const machine = createAuxiliaryCloseStateMachine({ onEffects: runEffects })
 
-  const trackAuxiliaryWindow = (handle: ManagedAuxiliaryCloseWindowHandle): (() => void) => {
+  const trackAuxiliaryWindow = (
+    handle: closeBus.ManagedAuxiliaryCloseWindowHandle
+  ): (() => void) => {
     handles.set(handle.slotKey, handle)
     machine.dispatch({
       type: 'register-auxiliary-window',
@@ -188,6 +170,7 @@ export function createAuxiliaryCloseCoordinator(deps: AuxiliaryCloseCoordinatorD
         priorSlot.mode.kind === 'live' &&
         priorState.primaryClosePhase === 'idle' &&
         deps.isAppQuitting?.() !== true
+      closeBus.emitPrimaryRedockState(emitToWindow, handle.slotKey, false)
       machine.dispatch({
         type: 'unregister-auxiliary-window',
         slotKey: handle.slotKey,
@@ -195,7 +178,7 @@ export function createAuxiliaryCloseCoordinator(deps: AuxiliaryCloseCoordinatorD
       })
       if (unexpectedIdleClose) {
         void clearDetachedSlotInUI(handle.slotKey).catch(() => undefined)
-        notifyPrimaryRightSidebarDocked(handle.slotKey)
+        closeBus.emitPrimaryRightSidebarDocked(emitToWindow, handle.slotKey)
       }
       settleRedockWaiters(
         handle.slotKey,
@@ -224,7 +207,7 @@ export function createAuxiliaryCloseCoordinator(deps: AuxiliaryCloseCoordinatorD
     const handle = handles.get(slotKey)
     if (!handle || handle.window.isDestroyed()) {
       await clearDetachedSlotInUI(slotKey)
-      notifyPrimaryRightSidebarDocked(slotKey)
+      closeBus.emitPrimaryRightSidebarDocked(emitToWindow, slotKey)
       return { ok: true }
     }
     return new Promise((resolve) => {
@@ -260,7 +243,7 @@ export function createAuxiliaryCloseCoordinator(deps: AuxiliaryCloseCoordinatorD
       machine.dispatch({ type: 'auxiliary-stage-confirmed', slotKey })
     },
     canAcceptRedockAdoption: (slotKey: WindowSlotKey): boolean =>
-      isRedockAdoptionAcceptableInState(machine.getState(), slotKey),
+      closeBus.isRedockAdoptionAcceptableInState(machine.getState(), slotKey),
     completeRedockAdoption: (
       slotKey: WindowSlotKey,
       requestId: number,
@@ -271,8 +254,15 @@ export function createAuxiliaryCloseCoordinator(deps: AuxiliaryCloseCoordinatorD
         slotKey,
         requestId
       })
-      const accepted = transition.nextState.slots[slotKey]?.mode.kind === 'closing-after-redock'
+      const liveSlot = transition.nextState.slots[slotKey]
+      const accepted = liveSlot?.mode.kind === 'closing-after-redock'
       if (!accepted) {
+        if (
+          liveSlot?.mode.kind === 'live' &&
+          liveSlot.mode.preemptedRedockRequestId === undefined
+        ) {
+          closeBus.emitAuxiliaryCloseHoldReleased(emitToWindow, liveSlot.windowId, slotKey)
+        }
         settleRedockWaiters(slotKey, { ok: false, reason: 'redock_preempted' })
       }
       return { accepted }
@@ -282,7 +272,7 @@ export function createAuxiliaryCloseCoordinator(deps: AuxiliaryCloseCoordinatorD
       return mode?.kind === 'closing-after-redock' && mode.durable
     },
     listStrandedDecks: (): { slotKey: WindowSlotKey; deck: unknown }[] =>
-      readStrandedAuxiliaryDecks(deps.getDeckPort?.(), isSlotDetachedOrLive),
+      closeBus.readStrandedAuxiliaryDecks(deps.getDeckPort?.(), isSlotDetachedOrLive),
     clearStrandedDeck: async (slotKey: WindowSlotKey): Promise<boolean> =>
       isWindowSlotKey(slotKey) && slotKey !== 'primary' && !isSlotDetachedOrLive(slotKey)
         ? Boolean(await deps.getDeckPort?.()?.clearAuxiliaryDeck(slotKey))
@@ -300,7 +290,7 @@ export function createAuxiliaryCloseCoordinator(deps: AuxiliaryCloseCoordinatorD
 export type AuxiliaryCloseCoordinator = ReturnType<typeof createAuxiliaryCloseCoordinator>
 
 export const auxiliaryCloseCoordinator = createAuxiliaryCloseCoordinator(
-  defaultCoordinatorRuntimeDeps
+  closeBus.defaultCoordinatorRuntimeDeps
 )
 
 export function configureAuxiliaryCloseCoordinatorRuntime(options: {
@@ -308,7 +298,7 @@ export function configureAuxiliaryCloseCoordinatorRuntime(options: {
   isAppQuitting: () => boolean
   isWindowlessLaunch: () => boolean
 }): void {
-  bindDefaultAuxiliaryCloseRuntime(auxiliaryCloseCoordinator, options)
+  closeBus.bindDefaultAuxiliaryCloseRuntime(auxiliaryCloseCoordinator, options)
 }
 
 export const isAuxiliarySlotDeckWriteBlocked = (slotKey: WindowSlotKey): boolean =>

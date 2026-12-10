@@ -32,6 +32,11 @@ import { subscribeAuxiliaryRightSidebarRouteIntents } from '@/store/slices/right
 import { useVisibleHostedReviewRefresh } from '@/store/slices/hosted-review/refresh/use-visible-hosted-review-refresh'
 import { useVisibleReviewRefreshReporting } from '@/store/slices/hosted-review/refresh/use-visible-review-refresh-reporting'
 import { subscribeGlobalAgentDirectoryUpdates } from '@/window-bus/global-agent-directory-store'
+import {
+  EDITOR_TAB_TRANSFER_HANDLERS,
+  EDITOR_TAB_TRANSFER_RPC_NAMESPACE
+} from '@/window-bus/editor-tab-cross-window-transfer'
+import { registerWindowRpcHandlers } from '@/window-bus/window-bus-client'
 import { startWorkbenchDirtyBufferLeasePublisher } from '@/window-bus/workbench-dirty-buffer-lease-publisher'
 import { startAuxiliaryWorkspaceContextSync } from '@/window-bus/workspace-context-sync'
 import {
@@ -234,6 +239,7 @@ export function useAuxiliaryShellServices(
       subscribeGlobalAgentDirectoryUpdates(),
       installAuxiliaryDeckPersistence(slotKey),
       startWorkbenchDirtyBufferLeasePublisher(),
+      registerWindowRpcHandlers(EDITOR_TAB_TRANSFER_RPC_NAMESPACE, EDITOR_TAB_TRANSFER_HANDLERS),
       installAuxiliaryIpcAndShortcuts(surfaceKind),
       ...(surfaceKind === 'right-sidebar'
         ? [subscribeAuxiliaryRightSidebarRouteIntents({ getTarget: () => useAppStore.getState() })]

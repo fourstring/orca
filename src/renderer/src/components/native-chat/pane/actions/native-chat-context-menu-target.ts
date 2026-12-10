@@ -5,10 +5,24 @@ import { nativeChatLinkActions } from '../../links/actions/native-chat-link-targ
 import { readNativeChatQuotableSelection } from '../../../../../../shared/native-chat/input/quotes/native-chat-quote-selection'
 import type { NativeChatMessageListHandle } from '../../messages/actions/use-native-chat-reveal-latest'
 import type { NativeChatReplySource } from '../../composer/reply/native-chat-reply-context'
+import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../../../shared/workspace/identity/floating-workspace-id'
+
+export function resolveNativeChatQuoteWorktreeId(
+  chatPaneWorktreeId: string | undefined,
+  fileLinkContext: NativeChatFileLinkContext | null | NativeChatLinkContextResolver,
+  activeWorktreeId: string | null
+): string | null {
+  const raw =
+    chatPaneWorktreeId ??
+    (fileLinkContext && typeof fileLinkContext === 'object' ? fileLinkContext.worktreeId : null)
+  return raw === FLOATING_TERMINAL_WORKTREE_ID ? activeWorktreeId : raw
+}
 
 export type NativeChatContextMenuTarget = {
   /** The selection the "Add to chat" offer would quote. */
   quoteText: string | null
+  /** True when the current chat's composer can accept the quoted selection directly. */
+  canQuoteCurrentChat: boolean
   link: FileLinkActions | null
   codeText: string | null
   messageText: string | null
@@ -21,6 +35,7 @@ export type NativeChatContextMenuTarget = {
 
 export const noNativeChatContextMenuTarget: NativeChatContextMenuTarget = {
   quoteText: null,
+  canQuoteCurrentChat: false,
   link: null,
   codeText: null,
   messageText: null,
@@ -47,7 +62,8 @@ export function readNativeChatContextMenuTarget(
   { root, composer, messageList, linkContext }: NativeChatContextMenuTargetSources
 ): NativeChatContextMenuTarget {
   const element = target instanceof Element ? target : null
-  const quotable = root && composer?.acceptsText() ? readNativeChatQuotableSelection(root) : null
+  const quotable = root ? readNativeChatQuotableSelection(root) : null
+  const canQuoteCurrentChat = Boolean(quotable && composer?.acceptsText())
   // The attribute, not the resolved `href` property, which rewrites chat file links into page URLs.
   const link = element?.closest('a[href], [data-native-chat-link-href]')
   const href = link?.getAttribute('data-native-chat-link-href') ?? link?.getAttribute('href')
@@ -57,6 +73,7 @@ export function readNativeChatContextMenuTarget(
   const messageText = (messageId && messageList?.messageCopyText?.(messageId)) || null
   return {
     quoteText: quotable?.text ?? null,
+    canQuoteCurrentChat,
     link:
       href && link
         ? nativeChatLinkActions(

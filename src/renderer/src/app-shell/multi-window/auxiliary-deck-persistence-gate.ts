@@ -27,32 +27,54 @@ export {
 const DECK_PERSIST_DEBOUNCE_MS = 300
 const REDOCK_PRIMARY_RPC_TIMEOUT_MS = 2_800
 const STAGE_UNLOAD_TOPIC = 'auxiliaryClose.stageUnload'
+const RELEASE_UNLOAD_STAGE_TOPIC = 'auxiliaryClose.releaseUnloadStage'
 const BEGIN_REDOCK_TOPIC = 'auxiliaryClose.beginRedock'
 const FALLBACK_STAGE_TOPIC = 'auxiliaryClose.fallbackStage'
 const REDOCK_SHIELD_EVENTS = ['keydown', 'beforeinput', 'paste', 'drop'] as const
 
 type SlotPersistenceGate = {
   unlocked: boolean
+  redockInFlight: boolean
+  unloadStaged: boolean
   lastSaved: AuxiliaryEditorDeckRecord | null
 }
 
 const slotGates = new Map<WindowSlotKey, SlotPersistenceGate>()
+const gateListeners = new Set<() => void>()
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
+
+function notifyGateListeners(): void {
+  gateListeners.forEach((listener) => listener())
+}
 
 function getOrCreateGate(slotKey: WindowSlotKey): SlotPersistenceGate {
   let gate = slotGates.get(slotKey)
   if (!gate) {
-    gate = { unlocked: false, lastSaved: null }
+    gate = { unlocked: false, redockInFlight: false, unloadStaged: false, lastSaved: null }
     slotGates.set(slotKey, gate)
   }
   return gate
+}
+
+export function isAuxiliarySlotTransferBlocked(slotKey: WindowSlotKey): boolean {
+  if (slotKey === 'primary') {
+    return false
+  }
+  const gate = getOrCreateGate(slotKey)
+  return !gate.unlocked || gate.redockInFlight || gate.unloadStaged
+}
+
+export function subscribeAuxiliarySlotTransferBlocked(listener: () => void): () => void {
+  gateListeners.add(listener)
+  return () => gateListeners.delete(listener)
 }
 
 export function lockAuxiliaryDeckPersistence(slotKey: WindowSlotKey): void {
   const gate = getOrCreateGate(slotKey)
   gate.unlocked = false
   gate.lastSaved = null
+  notifyGateListeners()
 }
 
 export function unlockAuxiliaryDeckPersistence(
@@ -61,7 +83,10 @@ export function unlockAuxiliaryDeckPersistence(
 ): void {
   const gate = getOrCreateGate(slotKey)
   gate.unlocked = true
+  gate.redockInFlight = false
+  gate.unloadStaged = false
   gate.lastSaved = baselineDeck
+  notifyGateListeners()
 }
 
 const hasDeckDataChanged = (s: AppState, p: AppState): boolean =>
@@ -96,10 +121,13 @@ export function installAuxiliaryDeckPersistence(slotKey: WindowSlotKey): () => v
     s.workspaceSessionReady && s.hydrationSucceeded && getOrCreateGate(slotKey).unlocked
 
   const setRedockInFlight = (next: boolean): void => {
-    if (redockInFlight === next) {
+    const gate = getOrCreateGate(slotKey)
+    if (redockInFlight === next && gate.redockInFlight === next) {
       return
     }
     redockInFlight = next
+    gate.redockInFlight = next
+    notifyGateListeners()
     if (next) {
       const body = typeof document !== 'undefined' ? document.body : null
       const previousInert = body ? body.inert : false
@@ -190,16 +218,26 @@ export function installAuxiliaryDeckPersistence(slotKey: WindowSlotKey): () => v
 
   const stopStageUnload = subscribeWindowEvent(STAGE_UNLOAD_TOPIC, (raw) => {
     if (isRecord(raw) && raw.slotKey === slotKey) {
+      getOrCreateGate(slotKey).unloadStaged = true
       setRedockInFlight(false)
+      notifyGateListeners()
       stageLiveDeckSync(true)
       window.api?.windows?.confirmAuxiliaryClose?.(slotKey)
     }
   })
 
+  const stopReleaseUnload = subscribeWindowEvent(RELEASE_UNLOAD_STAGE_TOPIC, (raw) => {
+    if (isRecord(raw) && raw.slotKey === slotKey) {
+      getOrCreateGate(slotKey).unloadStaged = false
+      notifyGateListeners()
+    }
+  })
+
   const stopFallbackStage = subscribeWindowEvent(FALLBACK_STAGE_TOPIC, (raw) => {
     if (isRecord(raw) && raw.slotKey === slotKey) {
-      setRedockInFlight(false)
+      // Slot is terminally closing-after-redock: stage once, then keep persistence/transfers locked until window destroys.
       stageLiveDeckSync(true)
+      lockAuxiliaryDeckPersistence(slotKey)
     }
   })
 
@@ -256,7 +294,7 @@ export function installAuxiliaryDeckPersistence(slotKey: WindowSlotKey): () => v
           [{ slotKey, requestId, durable }],
           { timeoutMs: REDOCK_PRIMARY_RPC_TIMEOUT_MS }
         ).catch(() => undefined)
-        if (durable && completion?.ok === true && completion.accepted === true) {
+        if (completion?.ok === true && completion.accepted === true) {
           lockAuxiliaryDeckPersistence(slotKey)
         } else {
           setRedockInFlight(false)
@@ -271,7 +309,10 @@ export function installAuxiliaryDeckPersistence(slotKey: WindowSlotKey): () => v
     setRedockInFlight(false)
     stopBeginRedock()
     stopFallbackStage()
+    stopReleaseUnload()
     stopStageUnload()
+    getOrCreateGate(slotKey).unloadStaged = false
+    notifyGateListeners()
     stopStore()
     clearDebounce()
   }

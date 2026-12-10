@@ -101,7 +101,7 @@ export function startPrimaryWorkspaceContextPublisher(
   return () => [stopTopology, stopStore, stopRpc].forEach((stop) => stop())
 }
 
-function commitTransition(
+export function commitAuxiliaryWorkspaceTransition(
   slotKey: winTypes.WindowSlotKey,
   prev: bindingMachine.AuxiliaryWorkspaceContextState,
   next: bindingMachine.AuxiliaryWorkspaceContextState,
@@ -150,7 +150,7 @@ export function seedAuxiliaryWorkspaceContextAtStartup(
     primaryReadyExecutionHostId: ph,
     seededFromStartup: true
   })
-  commitTransition(slotKey, cur.context, next, false, true)
+  commitAuxiliaryWorkspaceTransition(slotKey, cur.context, next, false, true)
   return next
 }
 
@@ -160,7 +160,7 @@ const dispatchBinding = (
   persistBinding = true
 ): void => {
   const cur = useAuxiliaryWorkspaceContextStore.getState().context
-  commitTransition(
+  commitAuxiliaryWorkspaceTransition(
     slotKey,
     cur,
     bindingMachine.reconcileAuxiliaryWorkspaceBinding(cur, event),

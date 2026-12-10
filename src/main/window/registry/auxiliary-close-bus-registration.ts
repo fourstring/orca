@@ -32,9 +32,51 @@ export function isRedockAdoptionAcceptableInState(
 
 export const AUXILIARY_CLOSE_BUS_NAMESPACE = 'auxiliaryClose'
 export const AUXILIARY_STAGE_UNLOAD_TOPIC = 'auxiliaryClose.stageUnload'
+export const AUXILIARY_RELEASE_UNLOAD_STAGE_TOPIC = 'auxiliaryClose.releaseUnloadStage'
 export const AUXILIARY_BEGIN_REDOCK_TOPIC = 'auxiliaryClose.beginRedock'
 export const AUXILIARY_FALLBACK_STAGE_TOPIC = 'auxiliaryClose.fallbackStage'
 export const PRIMARY_DOCK_SURFACE_TOPIC = 'auxiliaryClose.dockPrimarySurface'
+export const PRIMARY_AUXILIARY_REDOCK_STATE_TOPIC = 'auxiliaryClose.primarySlotRedockState'
+
+export function emitPrimaryRedockState(
+  emitToWindow: (windowId: OrcaWindowId, topic: string, payload: unknown) => void,
+  slotKey: WindowSlotKey,
+  redocking: boolean
+): void {
+  emitToWindow('win_primary', PRIMARY_AUXILIARY_REDOCK_STATE_TOPIC, { slotKey, redocking })
+}
+
+export function emitAuxiliaryCloseHoldReleased(
+  emitToWindow: (windowId: OrcaWindowId, topic: string, payload: unknown) => void,
+  windowId: OrcaWindowId,
+  slotKey: WindowSlotKey
+): void {
+  emitToWindow(windowId, AUXILIARY_RELEASE_UNLOAD_STAGE_TOPIC, { slotKey })
+  emitPrimaryRedockState(emitToWindow, slotKey, false)
+}
+
+export function emitPrimaryRightSidebarDocked(
+  emitToWindow: (windowId: OrcaWindowId, topic: string, payload: unknown) => void,
+  slotKey: WindowSlotKey
+): void {
+  if (slotKey === 'right-sidebar') {
+    emitToWindow('win_primary', PRIMARY_DOCK_SURFACE_TOPIC, {
+      slotKey,
+      surfaceKind: 'right-sidebar'
+    })
+  }
+}
+
+export function emitAuxiliaryBeginRedock(
+  emitToWindow: (windowId: OrcaWindowId, topic: string, payload: unknown) => void,
+  windowId: OrcaWindowId,
+  slotKey: WindowSlotKey,
+  surfaceKind: DetachedSurfaceKind,
+  requestId: number
+): void {
+  emitPrimaryRedockState(emitToWindow, slotKey, true)
+  emitToWindow(windowId, AUXILIARY_BEGIN_REDOCK_TOPIC, { slotKey, surfaceKind, requestId })
+}
 
 export type AuxiliaryDeckPersistencePort = {
   readonly listAuxiliaryDeckSlots: () => readonly WindowSlotKey[]

@@ -27,6 +27,11 @@ import {
 } from '../../../shared/ui-chrome/ui-chrome-types'
 import type { PersistedOpenFile } from '../../../shared/workspace-session/workspace-session-state-types'
 import { isKnownPrimaryWorkspace } from './right-sidebar-delegation-payload-parsers'
+import { markPrimaryRedockAdoptionInFlight } from './editor-tab-transfer-locks'
+import {
+  createDeckPlacementResolver,
+  inspectPrimaryDraftConflictForRedock
+} from './editor-tab-transfer-target-conflict'
 import { createPrimaryDetachedSurfaceRedockSync } from './stranded-auxiliary-deck-recovery'
 import { callWindowRpc, type WindowBusRpcHandlerMap } from './window-bus-client'
 
@@ -89,6 +94,7 @@ export async function adoptAuxiliaryDeckIntoPrimaryStore(
   deck: AuxiliaryEditorDeckRecord,
   mode: AdoptionMode
 ): Promise<void> {
+  const resolvePlacements = createDeckPlacementResolver(deck)
   for (const [workspaceKey, files] of Object.entries(deck.deckOpenFilesByWorkspace)) {
     if (files.length === 0) {
       continue
@@ -116,34 +122,36 @@ export async function adoptAuxiliaryDeckIntoPrimaryStore(
       const pf = ordered[index]
       const { dirtyDraftContent, isPreview, ...persistedBase } = pf
       const worktreeId = pf.worktreeId || targetWorktreeId
-      const beforeState = useAppStore.getState()
-      const shouldSelect =
-        activeMatches.length > 0 ? matchesActive(pf) : index === ordered.length - 1
-      const selection: EditorTabSelection =
-        shouldSelect && beforeState.activeWorktreeId === worktreeId ? 'focus' : 'background'
-      const existingDirtyFile = beforeState.openFiles.find(
-        (existing) =>
-          existing.worktreeId === worktreeId &&
-          existing.filePath === pf.filePath &&
-          existing.isDirty &&
-          beforeState.editorDrafts[existing.id] !== undefined
-      )
-      const existingDirtyDraft = existingDirtyFile
-        ? beforeState.editorDrafts[existingDirtyFile.id]
-        : undefined
-      const hadExistingDirty = existingDirtyDraft !== undefined
       const isReadOnly = pf.readOnly === true
       const hasDirtyDraft = !isReadOnly && dirtyDraftContent !== undefined
-      const fileId = beforeState.openFile(
-        {
-          ...persistedBase,
-          worktreeId,
-          mode: 'edit',
-          ...(isReadOnly ? { lastKnownDiskSignature: undefined } : {})
-        },
-        { preview: isPreview === true && !hasDirtyDraft, selection }
-      )
-      await awaitEntityTabsSettled(worktreeId, fileId)
+      const { hadExistingDirty, hasConflict } = await inspectPrimaryDraftConflictForRedock({
+        file: { ...persistedBase, worktreeId, mode: 'edit' },
+        incomingDirtyDraft: hasDirtyDraft ? dirtyDraftContent : undefined
+      })
+      const placements = resolvePlacements(useAppStore.getState(), pf, worktreeId)
+      const shouldSelect =
+        activeMatches.length > 0 ? matchesActive(pf) : index === ordered.length - 1
+      let fileId = ''
+      for (const placementWs of placements) {
+        const selection: EditorTabSelection =
+          shouldSelect && useAppStore.getState().activeWorktreeId === placementWs
+            ? 'focus'
+            : 'background'
+        fileId = useAppStore.getState().openFile(
+          {
+            ...persistedBase,
+            worktreeId,
+            mode: 'edit',
+            ...(isReadOnly ? { lastKnownDiskSignature: undefined } : {})
+          },
+          {
+            preview: isPreview === true && !hasDirtyDraft,
+            selection,
+            ...(placementWs !== worktreeId ? { placementWorkspaceId: placementWs } : {})
+          }
+        )
+        await awaitEntityTabsSettled(placementWs, fileId)
+      }
       if (hasDirtyDraft && dirtyDraftContent !== undefined) {
         if (!hadExistingDirty) {
           const store = useAppStore.getState()
@@ -152,7 +160,7 @@ export async function adoptAuxiliaryDeckIntoPrimaryStore(
           }
           store.setEditorDraft(fileId, dirtyDraftContent)
           store.markFileDirty(fileId, true)
-        } else if (existingDirtyDraft !== dirtyDraftContent) {
+        } else if (hasConflict) {
           appendStrandedDrafts(worktreeId, [{ ...pf, worktreeId }], { overwriteExisting: true })
           if (mode === 'redock') {
             const label = pf.relativePath || pf.filePath
@@ -245,6 +253,7 @@ export async function handleAdoptDetachedEditorTabs(
       sanitizedDeck = isAuxiliaryEditorDeckRecordEmpty(parsed.data) ? null : parsed.data
     }
   }
+  markPrimaryRedockAdoptionInFlight(raw.slotKey, true)
   try {
     if (sanitizedDeck) {
       await adoptAuxiliaryDeckIntoPrimaryStore(sanitizedDeck, 'redock')
@@ -254,6 +263,8 @@ export async function handleAdoptDetachedEditorTabs(
     return { durable }
   } catch {
     return { durable: false }
+  } finally {
+    markPrimaryRedockAdoptionInFlight(raw.slotKey, false)
   }
 }
 

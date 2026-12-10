@@ -44,6 +44,7 @@ export type EditorSaveQuiesceTarget =
   | {
       fileId: string
       /** Don't Save: no flush, and autosave held until the release runs. */ discard?: true
+      /** Hold autosave until the returned release callback runs while still flushing in-flight writes. */ hold?: true
     }
   | EditorPathMutationTarget
 
