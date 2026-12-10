@@ -21,6 +21,10 @@ import {
   isDrivingInputKind,
   type TerminalInputKind
 } from '../../../../shared/terminal/input/terminal-input-kind'
+import {
+  optionalLatin1Arg,
+  type TerminalInputEncoding
+} from '../../../../shared/terminal/input/terminal-binary-input'
 
 type RuntimeWriteDeps = Pick<PtyRuntimeControllerDeps, 'runtime'>
 
@@ -28,22 +32,24 @@ export function writePtyFromRuntimeController(
   deps: RuntimeWriteDeps,
   ptyId: string,
   data: string,
-  inputKind: TerminalInputKind
+  inputKind: TerminalInputKind,
+  options?: { encoding?: TerminalInputEncoding }
 ): boolean
 export function writePtyFromRuntimeController(
   deps: RuntimeWriteDeps,
   ptyId: string,
   data: string,
   inputKind: TerminalInputKind,
-  options: { waitForSettlement: true }
+  options: { waitForSettlement: true; encoding?: TerminalInputEncoding }
 ): WriteSettlement | Promise<WriteSettlement>
 export function writePtyFromRuntimeController(
   deps: RuntimeWriteDeps,
   ptyId: string,
   data: string,
   inputKind: TerminalInputKind,
-  options?: { waitForSettlement: true }
+  options?: { waitForSettlement?: true; encoding?: TerminalInputEncoding }
 ): boolean | WriteSettlement | Promise<WriteSettlement> {
+  const encodingArg = optionalLatin1Arg(options?.encoding)
   const observeAcceptedInput = (): void => {
     if (isDrivingInputKind(inputKind) && ptyOwnership.get(ptyId) === LOCAL_EXECUTION_HOST_ID) {
       deps.runtime?.observeClaudeTerminalEvidence?.(ptyId, { kind: 'input', data })
@@ -63,7 +69,7 @@ export function writePtyFromRuntimeController(
     }
     deps.runtime?.terminalRunFacts?.recordInput(ptyId, inputKind, data)
     try {
-      const result = provider.writeWithSettlement(ptyId, data)
+      const result = provider.writeWithSettlement(ptyId, data, ...encodingArg)
       const observe = (settlement: WriteSettlement): WriteSettlement => {
         if (settlement.outcome === 'accepted') {
           observeAcceptedInput()
@@ -78,7 +84,7 @@ export function writePtyFromRuntimeController(
   }
   deps.runtime?.terminalRunFacts?.recordInput(ptyId, inputKind, data)
   try {
-    const accepted = provider.write(ptyId, data) !== false
+    const accepted = provider.write(ptyId, data, ...encodingArg) !== false
     if (accepted) {
       observeAcceptedInput()
     }
@@ -278,20 +284,14 @@ function readReadyPtyProvider(
   }
 }
 
-export function hasPtyFromRuntimeController(deps: PtyRuntimeControllerDeps, ptyId: string) {
-  return readReadyPtyProvider(deps, ptyId, (provider) => provider.hasPty?.(ptyId) ?? null)
-}
+export const hasPtyFromRuntimeController = (deps: PtyRuntimeControllerDeps, ptyId: string) =>
+  readReadyPtyProvider(deps, ptyId, (provider) => provider.hasPty?.(ptyId) ?? null)
 
-export function getPtyAvailabilityFromRuntimeController(
+export const getPtyAvailabilityFromRuntimeController = (
   deps: PtyRuntimeControllerDeps,
   ptyId: string
-): boolean | null {
-  return readReadyPtyProvider(
-    deps,
-    ptyId,
-    (provider) => provider.getPtyAvailability?.(ptyId) ?? null
-  )
-}
+): boolean | null =>
+  readReadyPtyProvider(deps, ptyId, (provider) => provider.getPtyAvailability?.(ptyId) ?? null)
 
 export function resizePtyFromRuntimeController(
   deps: PtyRuntimeControllerDeps,
@@ -312,24 +312,18 @@ export function resizePtyFromRuntimeController(
   }
 }
 
-export function hasRendererSerializerFromRuntimeController(ptyId: string): boolean {
-  // Renderer readiness decides whether its restore or the daemon snapshot seeds history.
-  return rendererSerializerReadiness.has(ptyId)
-}
+// Renderer readiness decides whether its restore or the daemon snapshot seeds history.
+export const hasRendererSerializerFromRuntimeController = (ptyId: string): boolean =>
+  rendererSerializerReadiness.has(ptyId)
 
-export function getRendererSerializerGenerationFromRuntimeController(ptyId: string) {
-  return rendererSerializerReadiness.generation(ptyId)
-}
+export const getRendererSerializerGenerationFromRuntimeController = (ptyId: string) =>
+  rendererSerializerReadiness.generation(ptyId)
 
-export function waitForRendererSerializerFromRuntimeController(
+export const waitForRendererSerializerFromRuntimeController = (
   ptyId: string,
   afterGeneration = 0,
   timeoutMs?: number,
   signal?: AbortSignal
-) {
-  return rendererSerializerReadiness.wait(ptyId, afterGeneration ?? 0, timeoutMs, signal)
-}
+) => rendererSerializerReadiness.wait(ptyId, afterGeneration ?? 0, timeoutMs, signal)
 
-export function getSizeFromRuntimeController(ptyId: string) {
-  return ptySizes.get(ptyId) ?? null
-}
+export const getSizeFromRuntimeController = (ptyId: string) => ptySizes.get(ptyId) ?? null

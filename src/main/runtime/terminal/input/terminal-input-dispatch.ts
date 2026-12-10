@@ -20,6 +20,7 @@ import {
   agentPromptTakesLeadLine,
   buildAgentPromptPasteBytes
 } from '../../../../shared/agent-launch/startup/agent-prompt-injection'
+import { writtenTerminalInputBytes } from '../../../../shared/terminal/input/terminal-binary-input'
 
 export abstract class OrcaRuntimeWithControllerKnowsPtyIsLive extends OrcaRuntimeWithResolveTerminalPane {
   protected abstract writeTerminalAction(
@@ -172,15 +173,13 @@ export abstract class OrcaRuntimeWithControllerKnowsPtyIsLive extends OrcaRuntim
         payload,
         options
       )
-      return {
+      return this.terminalSendResult(
         handle,
-        accepted: !writeSettlement || writeSettlement.outcome === 'accepted',
-        ...(writeSettlement ? { writeSettlement } : {}),
-        bytesWritten:
-          !writeSettlement || writeSettlement.outcome === 'accepted'
-            ? Buffer.byteLength(payload, 'utf8')
-            : 0
-      }
+        pty.pty.ptyId,
+        payload,
+        options.encoding,
+        writeSettlement
+      )
     }
 
     const { leaf } = this.getLiveLeafForHandle(handle)
@@ -201,16 +200,20 @@ export abstract class OrcaRuntimeWithControllerKnowsPtyIsLive extends OrcaRuntim
     }
 
     const writeSettlement = await this.writeTerminalAction(leaf.ptyId, action, payload, options)
+    return this.terminalSendResult(handle, leaf.ptyId, payload, options.encoding, writeSettlement)
+  }
 
-    return {
-      handle,
-      accepted: !writeSettlement || writeSettlement.outcome === 'accepted',
-      ...(writeSettlement ? { writeSettlement } : {}),
-      bytesWritten:
-        !writeSettlement || writeSettlement.outcome === 'accepted'
-          ? Buffer.byteLength(payload, 'utf8')
-          : 0
-    }
+  private terminalSendResult(
+    handle: string,
+    ptyId: string,
+    payload: string,
+    encoding: RuntimeTerminalWriteOptions['encoding'],
+    writeSettlement: WriteSettlement | undefined
+  ): RuntimeTerminalSend {
+    const accepted = !writeSettlement || writeSettlement.outcome === 'accepted'
+    const hostPlatform = this.getPtyWriteHostPlatform(ptyId)
+    const bytesWritten = accepted ? writtenTerminalInputBytes(payload, encoding, hostPlatform) : 0
+    return { handle, accepted, ...(writeSettlement ? { writeSettlement } : {}), bytesWritten }
   }
 
   private async launchComposerAdmitsSubmit(

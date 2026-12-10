@@ -30,6 +30,7 @@ import type * as HistorySeedProtocol from '../history/seed-transfer/terminal-his
 import type * as PtyOwnerQueryProtocol from './daemon-pty-owner-query-protocol'
 import type { TerminalSnapshot, TerminalSnapshotReadOptions } from './terminal-snapshot'
 import type { SetLaunchNoteRequest } from './daemon-launch-note-protocol'
+import type { TerminalInputEncoding } from '../../../shared/terminal/input/terminal-binary-input'
 
 export type SessionState = 'created' | 'spawning' | 'running' | 'exiting' | 'exited'
 
@@ -89,6 +90,8 @@ export type WriteRequest = {
   payload: {
     sessionId: string
     data: string
+    /** Gated by control-hello `binaryInput`: raw 8-bit octets per code unit (`latin1`) for xterm `onBinary` mouse reports. */
+    encoding?: TerminalInputEncoding
   }
 }
 

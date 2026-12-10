@@ -1,4 +1,8 @@
 import { forgetHostSleptTerminal, isHostSleptTerminal } from './attachment/host-slept-terminals'
+import {
+  isAsciiOnlyTerminalInput,
+  isValidLatin1TerminalInput
+} from '../../../../../../shared/terminal/input/terminal-binary-input'
 import type { TerminalOutputCadence } from '../../../../../../shared/terminal/stream/terminal-multiplex-flow-control'
 import { lastVerifiedRuntimeStatus } from '../../../../../../shared/remote-runtime/host-status/runtime-host-status'
 import { webTerminalPlacementParentTabId } from '@/runtime/hosted-terminals/placement/web-session-terminal-placement'
@@ -3641,6 +3645,57 @@ export function createRemoteRuntimePtyTransport(
     return inputBatcher.push(data)
   }
 
+  function sendHighByteBinaryInputNow(data: string): boolean {
+    const targetHandle = handle
+    const targetLifecycleEpoch = lifecycleEpoch
+    if (!connected || !targetHandle || inputBlocked()) {
+      return false
+    }
+    if (!data) {
+      return true
+    }
+    const dispatch = (): boolean => {
+      if (
+        !connected ||
+        lifecycleEpoch !== targetLifecycleEpoch ||
+        handle !== targetHandle ||
+        inputBlocked()
+      ) {
+        return false
+      }
+      if (heldInputRelease?.waitingForValidation || recoveryInputHold.isHolding()) {
+        return true
+      }
+      const pending = inputBatcher.takePending()
+      if (pending && !sendUnacknowledgedInput(pending)) {
+        return false
+      }
+      // If flushing moved pending text into recoveryInputHold, drop this transient mouse report rather than jumping ahead of it.
+      if (heldInputRelease?.waitingForValidation || recoveryInputHold.isHolding()) {
+        return true
+      }
+      const stream = getCurrentMultiplexedStream(targetHandle)
+      // Drop high-byte legacy mouse reports when no binary-capable stream is open so UTF-8 RPC cannot corrupt them.
+      if (!stream || !stream.supportsBinaryInput?.()) {
+        return true
+      }
+      if (stream.acknowledgesInput()) {
+        inputJournal.send(stream, heldInputEndpoint(targetHandle), [
+          { text: data, queryReply: true, encoding: 'latin1' }
+        ])
+        return true
+      }
+      return stream.sendInput(data, undefined, 'latin1')
+    }
+    if (inputBatcher.hasPendingValidation()) {
+      inputBatcher.enqueueAfterValidation(() => {
+        void dispatch()
+      })
+      return true
+    }
+    return dispatch()
+  }
+
   function sendInputImmediateNow(data: string): boolean {
     const targetHandle = handle
     const targetLifecycleEpoch = lifecycleEpoch
@@ -4278,9 +4333,20 @@ export function createRemoteRuntimePtyTransport(
     },
 
     // Why: the kind only gates the local hold; terminal.send gets no kind, so the host classifies desktop bytes itself.
-    sendInput(data, inputKind): boolean {
+    sendInput(data, inputKind, encoding): boolean {
       if (ORCA_LAYOUT_OWNER_IS_MAIN && inputKind === 'driving') {
         requestUserWake()
+      }
+      if (encoding === 'latin1') {
+        if (!isValidLatin1TerminalInput(data)) {
+          return true
+        }
+        if (!isAsciiOnlyTerminalInput(data)) {
+          if (releaseThenShouldHold(inputKind)) {
+            return true
+          }
+          return sendHighByteBinaryInputNow(data)
+        }
       }
       if (releaseThenShouldHold(inputKind)) {
         if (!data) {

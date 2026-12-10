@@ -21,6 +21,7 @@ import { SessionNotFoundError } from '../protocol/daemon-errors'
 import { HOST_LOST_EXIT_CAUSE } from '../../../shared/terminal/pty/lifecycle/terminal-exit-cause'
 import type { DaemonRequest, GetSnapshotRequest } from '../protocol/daemon-rpc-contract'
 import { DaemonProcessInspections } from './daemon-process-inspections'
+import type { TerminalInputEncoding } from '../../../shared/terminal/input/terminal-binary-input'
 
 export type DaemonRequestRouterOptions = {
   host: TerminalHost
@@ -103,7 +104,12 @@ export class DaemonRequestRouter {
         setPtyOwnerHostColors(request.payload.colors)
         return {}
       case 'write':
-        return this.write(client, request.payload.sessionId, request.payload.data)
+        return this.write(
+          client,
+          request.payload.sessionId,
+          request.payload.data,
+          request.payload.encoding === 'latin1' ? 'latin1' : undefined
+        )
       case 'resize':
         return this.resize(
           client,
@@ -209,11 +215,16 @@ export class DaemonRequestRouter {
   private write(
     client: ConnectedDaemonClient | undefined,
     sessionId: string,
-    data: string
+    data: string,
+    encoding?: TerminalInputEncoding
   ): Record<string, never> {
     try {
       this.options.attachments.recordInput(sessionId)
-      this.options.host.write(sessionId, data)
+      if (encoding === 'latin1') {
+        this.options.host.write(sessionId, data, encoding)
+      } else {
+        this.options.host.write(sessionId, data)
+      }
     } catch (error) {
       this.options.attachments.clearInput(sessionId)
       if (error instanceof SessionNotFoundError) {

@@ -1,4 +1,5 @@
 import type { TerminalInputKind } from '../../../../../../shared/terminal/input/terminal-input-kind'
+import type { TerminalInputEncoding } from '../../../../../../shared/terminal/input/terminal-binary-input'
 
 export const TERMINAL_INPUT_COALESCE_MAX_CODE_UNITS = 4096
 export const PTY_INPUT_WRITE_QUEUE_MAX_PENDING_REPLIES = 64
@@ -11,6 +12,7 @@ export type PendingPtyInputWrite = {
   text: string
   replyOnly: boolean
   inputKind: TerminalInputKind
+  encoding?: TerminalInputEncoding
   resolveAccepted: ((accepted: boolean) => void) | undefined
   tooLarge: boolean | Promise<boolean>
   chunks?: Iterator<string>
@@ -18,7 +20,12 @@ export type PendingPtyInputWrite = {
 }
 
 export type PtyInputWriteQueue = {
-  enqueue: (id: string, data: string, inputKind: TerminalInputKind) => boolean
+  enqueue: (
+    id: string,
+    data: string,
+    inputKind: TerminalInputKind,
+    encoding?: TerminalInputEncoding
+  ) => boolean
   enqueueQueryReply: (id: string, data: string) => boolean
   enqueueAccepted: (id: string, data: string, inputKind: TerminalInputKind) => Promise<boolean>
   waitForDrain: () => Promise<void>
@@ -27,7 +34,12 @@ export type PtyInputWriteQueue = {
 
 export type PtyInputWriteQueueDeps = {
   isWritable: (id: string) => boolean
-  write: (id: string, data: string, inputKind: TerminalInputKind) => void
+  write: (
+    id: string,
+    data: string,
+    inputKind: TerminalInputKind,
+    encoding?: TerminalInputEncoding
+  ) => void
   writeAccepted?: (id: string, data: string, inputKind: TerminalInputKind) => Promise<boolean>
   yieldBetweenWrites?: () => Promise<void>
   onDrainFailure?: (id: string) => void

@@ -49,4 +49,6 @@ export type HelloResponse = {
   resizeModel?: string
   /** Opt-in screen projection support, advertised on the authenticated control connection. */
   visibleProjectionSnapshots?: true
+  /** Raw Latin-1 binary input support (`write.encoding = 'latin1'`), advertised on the authenticated control connection. */
+  binaryInput?: true
 }

@@ -16,6 +16,7 @@ import { findTerminalHttpLinkAtBufferPosition } from '../../../../../../shared/t
 import { httpLinkDirectClickDestination } from '@/lib/browser/navigation/http-link-destinations'
 import { isWindowsUserAgent } from '@/app-shell/platform/user-agent-platform'
 import type { GlobalSettings } from '../../../../../../shared/settings/global-settings-types'
+import type { TerminalInputEncoding } from '../../../../../../shared/terminal/input/terminal-binary-input'
 import {
   dashboardPreviewHttpActions,
   type DashboardPreviewLinkSource
@@ -29,7 +30,7 @@ export function installDashboardPreviewLinkInteraction(
     getSource: () => DashboardPreviewLinkSource | undefined
     onForegroundOpen: () => (() => void) | undefined
     request: (request: LinkActionRequest | null) => void
-    sendInput: (data: string) => boolean | Promise<boolean>
+    sendInput: (data: string, encoding?: TerminalInputEncoding) => boolean | Promise<boolean>
   }
 ) {
   const element = terminal.element
@@ -195,14 +196,17 @@ export function installDashboardPreviewLinkInteraction(
   element?.addEventListener('mouseup', fallback)
   element?.addEventListener('contextmenu', context)
   let forwarded: boolean | Promise<boolean> | undefined
-  const forward = (data: string): void => {
+  const forwardUtf8 = (data: string): void => {
     forwarded = deps.sendInput(data)
+  }
+  const forwardBinary = (data: string): void => {
+    forwarded = deps.sendInput(data, 'latin1')
   }
   return {
     handlers,
-    sendInput: (data: string): boolean | Promise<boolean> => {
+    sendInput: (data: string, encoding?: TerminalInputEncoding): boolean | Promise<boolean> => {
       forwarded = undefined
-      suppression.handlePtyInput(data, forward)
+      suppression.handlePtyInput(data, encoding === 'latin1' ? forwardBinary : forwardUtf8)
       return forwarded ?? false
     },
     dispose: () => {

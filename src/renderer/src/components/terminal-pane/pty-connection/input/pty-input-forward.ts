@@ -1,4 +1,5 @@
 import { subscribeToTerminalInputData } from '../../input/terminal-user-input-signal'
+import type { TerminalInputEncoding } from '../../../../../../shared/terminal/input/terminal-binary-input'
 import { rescalePixelMouseReport } from '../../emulation/terminal-capability-replies'
 import { isPassiveTerminalInputReport } from '../../input/terminal-passive-input-report'
 import { installTerminalImeCompositionRoute } from '../../input/ime/terminal-ime-composition-route'
@@ -22,7 +23,12 @@ import { recordAdmittedTerminalUserInput } from '@/diagnostics/telemetry/telemet
 import { noteTerminalWebglAtlasTyping } from '@/lib/pane-manager/terminal-rendering/terminal-webgl-atlas-rebuild-interaction'
 
 export function installPtyInputForward(session: ConnectPanePtySession): void {
-  session.forwardPtyInput = (data: string, wasUserInput = false): void => {
+  session.forwardPtyInput = (
+    data: string,
+    wasUserInput = false,
+    encoding: TerminalInputEncoding = 'utf8'
+  ): void => {
+    const isBinaryInput = encoding === 'latin1'
     if (wasUserInput) {
       noteTerminalWebglAtlasTyping()
     }
@@ -80,9 +86,12 @@ export function installPtyInputForward(session: ConnectPanePtySession): void {
     }
     // Why xterm's provenance: its own focus reports reach onData too, and no person typed them.
     const inputKind = wasUserInput ? 'driving' : 'query-reply'
-    const intent = session.pendingTerminalInputIntentFor(data)
+    // Binary reports come from xterm mouse tracking, never from keyboard Escape/Ctrl+C intents.
+    const intent = isBinaryInput ? null : session.pendingTerminalInputIntentFor(data)
     // Missed DOM keydowns can still yield exact Ctrl+C/Escape bytes; infer only on acknowledged transports, excluding fire-and-forget SSH.
-    const acknowledgedIntent = intent ?? session.inferIntentFromExactTerminalInput(data)
+    const acknowledgedIntent = isBinaryInput
+      ? null
+      : (intent ?? session.inferIntentFromExactTerminalInput(data))
     if (acknowledgedIntent && session.transport.sendInputAccepted) {
       const interruptStatusBaseline =
         useAppStore.getState().agentStatusByPaneKey.get(session.cacheKey) ?? null
@@ -144,9 +153,19 @@ export function installPtyInputForward(session: ConnectPanePtySession): void {
       return
     }
     session.claimViewportForUserActivity(data)
-    if (session.transport.sendInput(data, inputKind)) {
+    const sent = isBinaryInput
+      ? session.transport.sendInput(data, inputKind, 'latin1')
+      : session.transport.sendInput(data, inputKind)
+    if (sent) {
       if (wasUserInput) {
         recordAdmittedTerminalUserInput()
+        if (isBinaryInput && !isPassiveTerminalInputReport(data)) {
+          queueMicrotask(() => {
+            if (!session.disposed) {
+              session.recordRealUserTerminalInput?.()
+            }
+          })
+        }
       }
       session.markAcceptedTerminalInputSent()
       session.observeAcceptedShellCommandInput(data)
@@ -159,13 +178,20 @@ export function installPtyInputForward(session: ConnectPanePtySession): void {
   }
   // Bind once so provenance survives deferred input without allocating per-keystroke closures.
   const forwardUserInput = (data: string): void => session.forwardPtyInput(data, true)
+  const forwardBinaryUserInput = (data: string): void =>
+    session.forwardPtyInput(data, true, 'latin1')
   const forwardUnclassifiedInput = (data: string): void => session.forwardPtyInput(data, false)
   session.onDataDisposable = subscribeToTerminalInputData(
     session.pane.terminal,
-    (rawData, wasUserInput) => {
+    (rawData, wasUserInput, encoding) => {
+      const isBinary = encoding === 'latin1'
       // Rescale before deferral so the report uses the geometry xterm measured the click on.
-      const data = rescalePixelMouseReport(session.pane.terminal, rawData)
-      const forward = wasUserInput ? forwardUserInput : forwardUnclassifiedInput
+      const data = isBinary ? rawData : rescalePixelMouseReport(session.pane.terminal, rawData)
+      const forward = isBinary
+        ? forwardBinaryUserInput
+        : wasUserInput
+          ? forwardUserInput
+          : forwardUnclassifiedInput
       if (session.deps.deferPtyInput) {
         session.deps.deferPtyInput(session.pane.id, data, forward)
         return

@@ -51,6 +51,7 @@ export async function initializeMultiplexStream(
     unsequencedInputTail: Promise.resolve(),
     outputPaused: false,
     supportsOutputCadence,
+    supportsBinaryInput: request.capabilities?.binaryInput === 1,
     supportsDesktopViewportClaims: request.capabilities?.desktopViewportClaims === 1,
     desktopClaimTail: Promise.resolve(true),
     registeredRemoteDesktopDriver: false,

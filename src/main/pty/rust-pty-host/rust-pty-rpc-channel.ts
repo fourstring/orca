@@ -36,8 +36,8 @@ export class RustPtyRpcChannel {
     this.sendFrame(encodeJsonCommandFrame(command))
   }
 
-  sendChunkedWrite(ptyId: number, data: string, expectedFgPgid?: number): void {
-    const bytes = Buffer.from(data, 'utf8')
+  sendChunkedWrite(ptyId: number, data: string | Buffer, expectedFgPgid?: number): void {
+    const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data
     for (let offset = 0; offset < bytes.length; offset += MAX_WRITE_CHUNK_BYTES) {
       const slice = bytes.subarray(offset, Math.min(bytes.length, offset + MAX_WRITE_CHUNK_BYTES))
       const frame =

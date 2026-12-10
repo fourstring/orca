@@ -4,6 +4,12 @@ import {
   encodeTerminalStreamText
 } from '../../../../../../shared/terminal/stream/terminal-stream-protocol'
 import {
+  encodeLatin1TerminalBytes,
+  isAsciiOnlyTerminalInput,
+  isValidLatin1TerminalInput,
+  type TerminalInputEncoding
+} from '../../../../../../shared/terminal/input/terminal-binary-input'
+import {
   TERMINAL_MULTIPLEX_ACK_BATCH_BYTES,
   TERMINAL_MULTIPLEX_ACK_FLUSH_MS,
   type TerminalOutputCadence
@@ -44,14 +50,46 @@ export abstract class RemoteRuntimeTerminalFlowController extends RemoteRuntimeT
   protected sendInput(
     stream: RemoteRuntimeMultiplexedTerminalState,
     text: string,
-    inputSeq?: number
+    inputSeq?: number,
+    encoding?: TerminalInputEncoding
   ): boolean {
-    const sent = this.sendFrame(
-      stream.streamId,
-      TerminalStreamOpcode.Input,
-      encodeTerminalStreamText(text),
-      stream.supportsInputAck ? inputSeq : undefined
-    )
+    const effectiveSeq = stream.supportsInputAck ? inputSeq : undefined
+    let opcode = TerminalStreamOpcode.Input
+    let payload: Uint8Array
+    if (encoding === 'latin1') {
+      if (!isValidLatin1TerminalInput(text)) {
+        // Fill abandoned sequenced slots with an empty Input frame so the host ledger has no gap.
+        return effectiveSeq !== undefined
+          ? this.sendFrame(
+              stream.streamId,
+              TerminalStreamOpcode.Input,
+              new Uint8Array(0),
+              effectiveSeq
+            )
+          : true
+      }
+      if (isAsciiOnlyTerminalInput(text)) {
+        payload = encodeTerminalStreamText(text)
+      } else {
+        const rawBytes = stream.supportsBinaryInput ? encodeLatin1TerminalBytes(text) : null
+        if (!rawBytes) {
+          // Older hosts cannot decode raw 8-bit octets; drop high-byte reports while keeping sequenced ledgers contiguous.
+          return effectiveSeq !== undefined
+            ? this.sendFrame(
+                stream.streamId,
+                TerminalStreamOpcode.Input,
+                new Uint8Array(0),
+                effectiveSeq
+              )
+            : true
+        }
+        opcode = TerminalStreamOpcode.BinaryInput
+        payload = rawBytes
+      }
+    } else {
+      payload = encodeTerminalStreamText(text)
+    }
+    const sent = this.sendFrame(stream.streamId, opcode, payload, effectiveSeq)
     if (sent && !stream.outputPaused) {
       stream.watchdog.recordCommandInput(text)
     }

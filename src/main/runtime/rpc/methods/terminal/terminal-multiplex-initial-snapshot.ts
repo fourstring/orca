@@ -91,12 +91,14 @@ export async function publishMultiplexInitialSnapshot(
     seq: layoutSeq,
     ...((stream.supportsOutputPause ||
       stream.inputSessionId !== null ||
-      stream.supportsOutputCadence) && {
+      stream.supportsOutputCadence ||
+      stream.supportsBinaryInput) && {
       capabilities: {
         ...(stream.supportsOutputPause ? { outputPause: 1 as const } : {}),
         ...(stream.supportsOutputPauseDropNotice ? { outputPauseDropNotice: 1 as const } : {}),
         ...(stream.inputSessionId !== null ? { inputAck: 1 as const } : {}),
-        ...(stream.supportsOutputCadence ? { outputCadence: 1 as const } : {})
+        ...(stream.supportsOutputCadence ? { outputCadence: 1 as const } : {}),
+        ...(stream.supportsBinaryInput ? { binaryInput: 1 as const } : {})
       }
     }),
     ...(stream.inputSessionId !== null

@@ -22,6 +22,7 @@ import type { StartupCommandDelivery } from '../../../../../shared/agent-launch/
 import type { ProjectExecutionRuntimeResolution } from '../../../../../shared/execution-host/project-execution-runtime'
 import type { EventProps } from '../../../../../shared/telemetry/telemetry-event-classification'
 import type { TerminalInputKind } from '../../../../../shared/terminal/input/terminal-input-kind'
+import type { TerminalInputEncoding } from '../../../../../shared/terminal/input/terminal-binary-input'
 import type { TerminalOscColorQueryReplyColors } from '../../../../../shared/terminal/protocol/queries/terminal-osc-color-reply'
 import type { TuiAgent } from '../../../../../shared/agent-launch/catalog/tui-agent'
 import type { TerminalPanePlacement } from '../../../../../shared/workspace-layout/terminal-topology/terminal-pane-placement'
@@ -220,7 +221,11 @@ export type PtyTransport = {
     callbacks: PtyCallbacks
   }) => void
   disconnect: () => void
-  sendInput: (data: string, inputKind: TerminalInputKind) => boolean
+  sendInput: (
+    data: string,
+    inputKind: TerminalInputKind,
+    encoding?: TerminalInputEncoding
+  ) => boolean
   // Send query replies immediately, after flushing earlier input in order; debounce can miss raw-mode reads and leak replies at shell prompts (#7329).
   sendInputImmediate: (data: string) => boolean
   sendInputAccepted?: (

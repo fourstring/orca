@@ -14,6 +14,11 @@ import {
 } from './pty-input-write-queue-contract'
 import type { TerminalInputKind } from '../../../../../../shared/terminal/input/terminal-input-kind'
 import {
+  isAsciiOnlyTerminalInput,
+  optionalLatin1Arg,
+  type TerminalInputEncoding
+} from '../../../../../../shared/terminal/input/terminal-binary-input'
+import {
   createHeadQueue,
   peekHeadQueue,
   resetHeadQueue,
@@ -153,6 +158,8 @@ export function createPtyInputWriteQueue(deps: PtyInputWriteQueueDeps): PtyInput
         // Coalesce validated small entries without changing bytes; per-item nested timers throttle dense wheel/repeat input to ≥4ms and replay gestures seconds late.
         if (next.chunks === undefined && isCoalesciblePtyInput(next)) {
           let payload = next.text
+          const nextIsAsciiLatin1 =
+            next.encoding === 'latin1' ? isAsciiOnlyTerminalInput(next.text) : null
           removePending(next)
           let peek: PendingPtyInputWrite | undefined
           while ((peek = firstPending())) {
@@ -162,6 +169,9 @@ export function createPtyInputWriteQueue(deps: PtyInputWriteQueueDeps): PtyInput
               peek.chunks !== undefined ||
               !isCoalesciblePtyInput(peek) ||
               peek.inputKind !== next.inputKind ||
+              (peek.encoding ?? 'utf8') !== (next.encoding ?? 'utf8') ||
+              (nextIsAsciiLatin1 !== null &&
+                isAsciiOnlyTerminalInput(peek.text) !== nextIsAsciiLatin1) ||
               payload.length + peek.text.length > TERMINAL_INPUT_COALESCE_MAX_CODE_UNITS
             ) {
               break
@@ -169,7 +179,7 @@ export function createPtyInputWriteQueue(deps: PtyInputWriteQueueDeps): PtyInput
             payload += peek.text
             removePending(peek)
           }
-          deps.write(next.id, payload, next.inputKind)
+          deps.write(next.id, payload, next.inputKind, ...optionalLatin1Arg(next.encoding))
           if (firstPending()) {
             await yieldBetweenWrites()
           }
@@ -186,7 +196,8 @@ export function createPtyInputWriteQueue(deps: PtyInputWriteQueueDeps): PtyInput
         const writeGeneration = generation
         const accepted = next.resolveAccepted
           ? await writeAcceptedChunk(next, chunk.value)
-          : (deps.write(next.id, chunk.value, next.inputKind), true)
+          : (deps.write(next.id, chunk.value, next.inputKind, ...optionalLatin1Arg(next.encoding)),
+            true)
         if (generation !== writeGeneration || firstPending() !== next) {
           continue
         }
@@ -239,9 +250,10 @@ export function createPtyInputWriteQueue(deps: PtyInputWriteQueueDeps): PtyInput
   function enqueueInput(
     id: string,
     text: string,
-    queryReply: boolean,
+    replyOnly: boolean,
     inputKind: TerminalInputKind,
-    resolveAccepted?: PendingPtyInputWrite['resolveAccepted']
+    resolveAccepted?: PendingPtyInputWrite['resolveAccepted'],
+    encoding?: TerminalInputEncoding
   ): boolean {
     try {
       if (failedGeneration === generation) {
@@ -249,7 +261,6 @@ export function createPtyInputWriteQueue(deps: PtyInputWriteQueueDeps): PtyInput
         return false
       }
       // Every query reply stays atomic so host-side ordering can classify it (#13892).
-      const replyOnly = queryReply
       if (replyOnly && !admitReply(text)) {
         return false
       }
@@ -258,16 +269,16 @@ export function createPtyInputWriteQueue(deps: PtyInputWriteQueueDeps): PtyInput
         resolveAccepted?.(false)
         return false
       }
-      const item = {
-        sequence: nextSequence,
+      const item: PendingPtyInputWrite = {
+        sequence: nextSequence++,
         id,
         text,
         replyOnly,
         inputKind,
+        ...(encoding === 'latin1' ? { encoding } : {}),
         tooLarge,
         resolveAccepted
       }
-      nextSequence += 1
       if (replyOnly) {
         pendingReplies.items.push(item)
         pendingReplyCount += 1
@@ -284,13 +295,10 @@ export function createPtyInputWriteQueue(deps: PtyInputWriteQueueDeps): PtyInput
   }
 
   return {
-    enqueue(id: string, data: string, inputKind: TerminalInputKind): boolean {
-      return enqueueInput(id, data, false, inputKind)
-    },
+    enqueue: (id, data, inputKind, encoding) =>
+      enqueueInput(id, data, false, inputKind, undefined, encoding),
 
-    enqueueQueryReply(id: string, data: string): boolean {
-      return enqueueInput(id, data, true, 'query-reply')
-    },
+    enqueueQueryReply: (id, data) => enqueueInput(id, data, true, 'query-reply'),
 
     enqueueAccepted: (id, data, inputKind) =>
       new Promise((resolve) => {
@@ -307,9 +315,7 @@ export function createPtyInputWriteQueue(deps: PtyInputWriteQueueDeps): PtyInput
       generation += 1
       failedGeneration = null
       clearPending()
-      for (const cancel of pendingAcceptedCancels) {
-        cancel()
-      }
+      pendingAcceptedCancels.forEach((cancel) => cancel())
       pendingAcceptedCancels.clear()
     }
   }

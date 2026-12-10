@@ -25,6 +25,7 @@ import { createPreviewBoxFit } from './geometry/preview-terminal-box-fit'
 import { openStandaloneTerminal } from '../../standalone-terminal/open-standalone-terminal'
 import type { StandaloneTerminal } from '../../standalone-terminal/open-standalone-terminal'
 import { terminalPreviewApiFor } from './transport/terminal-preview-api'
+import type { TerminalInputEncoding } from '../../../../../shared/terminal/input/terminal-binary-input'
 import { LinkActionPopover } from '@/components/link-actions/LinkActionPopover'
 import { closeLinkActionRequest } from '@/components/link-actions/link-action-request'
 import type { LinkActionRequest } from '@/components/link-actions/link-action-request'
@@ -130,7 +131,13 @@ export function AgentTerminalPreview({
     const previewApi = terminalPreviewApiFor(ptyId)
     let linkDefaults: PreviewTerminalLinkHandler | undefined
     let linkInteraction: ReturnType<typeof installDashboardPreviewLinkInteraction> | null = null
-    const sendInput = (data: string): boolean | Promise<boolean> => previewApi.input(ptyId, data)
+    const sendInput = (
+      data: string,
+      encoding?: TerminalInputEncoding
+    ): boolean | Promise<boolean> =>
+      encoding === 'latin1'
+        ? previewApi.input(ptyId, data, encoding)
+        : previewApi.input(ptyId, data)
     const installLinks = (): void => {
       if (!terminal || !linkSourceRef.current) {
         return
@@ -230,8 +237,8 @@ export function AgentTerminalPreview({
           }),
           kittyKeyboardModes,
           sessionKey: ptyId,
-          sendInput: (data) =>
-            linkInteraction ? linkInteraction.sendInput(data) : sendInput(data),
+          sendInput: (data, encoding) =>
+            linkInteraction ? linkInteraction.sendInput(data, encoding) : sendInput(data, encoding),
           ...(linkSourceRef.current ? { linkHandlers } : {}),
           answersQueries: false,
           getSettings: () => settingsRef.current,

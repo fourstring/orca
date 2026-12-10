@@ -10,6 +10,7 @@ import { buildInheritedLocalPtyEnvironment } from '../../providers/local-pty/loc
 import { spawnPtyExecutable } from '../../providers/local-pty/local-pty-executable-spawn'
 import { destroyPtyProcess } from '../../providers/local-pty/local-pty-termination'
 import { buildPlainSshTerminalArgs } from './plain-ssh-terminal-args'
+import { resolvePtyWriteBytes } from '../../../shared/terminal/input/terminal-binary-input'
 
 export type PlainSshTerminalDeps = {
   getTarget: (targetId: string) => SshTarget | undefined
@@ -217,10 +218,18 @@ function ownedSession(sessionId: unknown, owner: number): Session | null {
   return session && session.owner === owner && !session.hungUp ? session : null
 }
 
-export function writePlainSshTerminal(sessionId: unknown, owner: number, data: unknown): void {
+export function writePlainSshTerminal(
+  sessionId: unknown,
+  owner: number,
+  data: unknown,
+  encoding?: unknown
+): void {
   const session = ownedSession(sessionId, owner)
   if (session && typeof data === 'string') {
-    onLivePty(session, (proc) => proc.write(data))
+    const payload = resolvePtyWriteBytes(data, encoding === 'latin1' ? 'latin1' : undefined)
+    if (payload !== null) {
+      onLivePty(session, (proc) => proc.write(payload))
+    }
   }
 }
 

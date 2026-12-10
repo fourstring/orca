@@ -17,11 +17,15 @@ import {
 } from '../reattach/cursor-agent-reattach-screen'
 
 import type { ConnectPanePtySession } from '../connect-pane-pty-session'
+import { isTerminalPointerReportOnly } from '../../../../../../shared/terminal/input/terminal-untyped-input'
 
 export function installShellCommandInference(session: ConnectPanePtySession): void {
   const detectAgentStatusFromTitle =
     session.deps.detectAgentStatusFromTitle ?? detectAgentStatusFromTitleDefault
   session.observeAcceptedShellCommandInput = (data: string): void => {
+    if (isTerminalPointerReportOnly(data)) {
+      return
+    }
     if (
       data.includes('\r') ||
       data.includes('\n') ||

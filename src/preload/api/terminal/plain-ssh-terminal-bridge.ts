@@ -4,6 +4,7 @@ import {
   type PlainSshTerminalEvent,
   type PlainSshTerminalOpenResult
 } from '../../../shared/terminal/runtime/plain-ssh-terminal'
+import type { TerminalInputEncoding } from '../../../shared/terminal/input/terminal-binary-input'
 
 export type PlainSshTerminalApi = {
   open: (args: {
@@ -11,7 +12,7 @@ export type PlainSshTerminalApi = {
     cols: number
     rows: number
   }) => Promise<PlainSshTerminalOpenResult>
-  write: (args: { sessionId: string; data: string }) => void
+  write: (args: { sessionId: string; data: string; encoding?: TerminalInputEncoding }) => void
   resize: (args: { sessionId: string; cols: number; rows: number }) => void
   close: (args: { sessionId: string }) => void
   ack: (args: { sessionId: string; chars: number }) => void

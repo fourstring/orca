@@ -38,6 +38,7 @@ export type DaemonHelloOutcome = {
   /** Null for a daemon that predates reporting it, whose emulators resize as xterm does. */
   resizeModel: string | null
   visibleProjectionSnapshots: boolean
+  binaryInput: boolean
   /** Preserve bytes after hello for the next reader, including partial binary frames. */
   remainder: Buffer
 }
@@ -127,6 +128,7 @@ export function sendDaemonHello(request: DaemonHelloRequest): Promise<DaemonHell
             resizeModel,
             visibleProjectionSnapshots:
               role === 'control' && response.visibleProjectionSnapshots === true,
+            binaryInput: role === 'control' && response.binaryInput === true,
             remainder
           })
         } else {

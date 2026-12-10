@@ -1,9 +1,15 @@
 import { DaemonPtySessionSpawn } from './daemon-pty-session-spawn'
 import { PtyWriteUnavailableError } from '../../../providers/pty/write-unavailable-error'
 import {
+  WRITE_ACCEPTED,
   writeRefused,
   type WriteSettlement
 } from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
+import {
+  isAsciiOnlyTerminalInput,
+  isValidLatin1TerminalInput,
+  type TerminalInputEncoding
+} from '../../../../shared/terminal/input/terminal-binary-input'
 
 export abstract class DaemonPtySessionInput extends DaemonPtySessionSpawn {
   getPtyAvailability(id: string): boolean | null {
@@ -18,17 +24,46 @@ export abstract class DaemonPtySessionInput extends DaemonPtySessionSpawn {
     return this.activeSessionIds.has(id) || this.ptyInventory.has(id)
   }
 
-  write(id: string, data: string): boolean {
+  private resolveDaemonWritePayload(
+    id: string,
+    data: string,
+    encoding?: TerminalInputEncoding
+  ): { sessionId: string; data: string; encoding?: 'latin1' } | null {
+    if (encoding !== 'latin1') {
+      return { sessionId: id, data }
+    }
+    if (!isValidLatin1TerminalInput(data)) {
+      return null
+    }
+    if (isAsciiOnlyTerminalInput(data)) {
+      return { sessionId: id, data }
+    }
+    // Daemons that did not advertise `binaryInput` in control hello ignore `encoding` and UTF-8-encode high bytes; Windows ConPTY cannot pass raw 0x80..0xFF.
+    if (!this.client.supportsBinaryInput() || process.platform === 'win32') {
+      return null
+    }
+    return { sessionId: id, data, encoding: 'latin1' }
+  }
+
+  write(id: string, data: string, encoding?: TerminalInputEncoding): boolean {
     // Remount recovery cannot reopen a live child's retired PTY master; refuse instead of dropping.
     if (this.inputClosedIncarnations.isClosed(id, this.ptyInventory.currentIncarnation(id))) {
       return false
     }
     const recoverable = this.prepareWrite(id)
-    return this.finishWrite(id, this.client.notify('write', { sessionId: id, data }), recoverable)
+    const payload = this.resolveDaemonWritePayload(id, data, encoding)
+    if (payload === null) {
+      return true
+    }
+    return this.finishWrite(id, this.client.notify('write', payload), recoverable)
   }
 
   /** Preserve ambiguous delivery as a settlement: throwing would look like proven refusal and permit replay. */
-  async writeWithSettlement(id: string, data: string): Promise<WriteSettlement> {
+  async writeWithSettlement(
+    id: string,
+    data: string,
+    encoding?: TerminalInputEncoding
+  ): Promise<WriteSettlement> {
     if (this.inputClosedIncarnations.isClosed(id, this.ptyInventory.currentIncarnation(id))) {
       return writeRefused('provider_refused_write')
     }
@@ -42,7 +77,11 @@ export abstract class DaemonPtySessionInput extends DaemonPtySessionSpawn {
       }
       throw error
     }
-    const settlement = await this.client.notifyWithSettlement('write', { sessionId: id, data })
+    const payload = this.resolveDaemonWritePayload(id, data, encoding)
+    if (payload === null) {
+      return WRITE_ACCEPTED
+    }
+    const settlement = await this.client.notifyWithSettlement('write', payload)
     if (settlement.outcome !== 'accepted' && recoverable) {
       this.armWriteRecovery(id)
     }

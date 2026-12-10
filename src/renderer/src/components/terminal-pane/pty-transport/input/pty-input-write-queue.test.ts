@@ -103,4 +103,45 @@ describe('pty input write queue', () => {
 
     expect(delivered).toEqual(['accepted:stale-active', 'ordinary:fresh'])
   })
+
+  it('separates utf8, ASCII latin1, and high-byte latin1 while coalescing matching latin1 batches', async () => {
+    const writes: { data: string; encoding: string | undefined }[] = []
+    let unblockFirst!: () => void
+    const firstYield = new Promise<void>((resolve) => {
+      unblockFirst = resolve
+    })
+    let yieldCount = 0
+    const queue = createPtyInputWriteQueue({
+      isWritable: () => true,
+      write: (_id, data, _inputKind, encoding) => {
+        writes.push({ data, encoding })
+      },
+      yieldBetweenWrites: async () => {
+        yieldCount += 1
+        if (yieldCount === 1) {
+          await firstYield
+        }
+      }
+    })
+
+    // First write drains immediately; the rest sit pending behind yieldBetweenWrites so coalescing runs on them.
+    expect(queue.enqueue('pty-1', 'head', 'driving')).toBe(true)
+    expect(queue.enqueue('pty-1', 'é', 'driving')).toBe(true)
+    expect(queue.enqueue('pty-1', '\x1b[M !!', 'driving', 'latin1')).toBe(true)
+    expect(queue.enqueue('pty-1', '\x1b[M`!!', 'driving', 'latin1')).toBe(true)
+    expect(queue.enqueue('pty-1', '\x1b[M \x84/', 'driving', 'latin1')).toBe(true)
+    expect(queue.enqueue('pty-1', '\x1b[M#\x84/', 'driving', 'latin1')).toBe(true)
+    expect(queue.enqueue('pty-1', 'tail', 'driving')).toBe(true)
+
+    unblockFirst()
+    await queue.waitForDrain()
+
+    expect(writes).toEqual([
+      { data: 'head', encoding: undefined },
+      { data: 'é', encoding: undefined },
+      { data: '\x1b[M !!\x1b[M`!!', encoding: 'latin1' },
+      { data: '\x1b[M \x84/\x1b[M#\x84/', encoding: 'latin1' },
+      { data: 'tail', encoding: undefined }
+    ])
+  })
 })

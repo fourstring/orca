@@ -36,7 +36,9 @@ export enum TerminalStreamOpcode {
   // Host->client, empty payload; at most once per pause, when the host first discards output for a paused stream. Sent only after `outputPauseDropNotice` negotiation.
   PausedOutputDropped = 19,
   // Client->host; negotiated per stream like SetOutputPaused.
-  SetOutputCadence = 20
+  SetOutputCadence = 20,
+  // Client->host; raw Latin-1 bytes (e.g. xterm.js onBinary VT200 mouse reports). Negotiated via `binaryInput`.
+  BinaryInput = 21
 }
 
 export type TerminalInputAckKind = 'applied' | 'delivery-unknown' | 'resend'
@@ -173,6 +175,7 @@ function isTerminalStreamOpcode(value: number): value is TerminalStreamOpcode {
     value === TerminalStreamOpcode.WriteUnavailable ||
     value === TerminalStreamOpcode.InputAck ||
     value === TerminalStreamOpcode.PausedOutputDropped ||
-    value === TerminalStreamOpcode.SetOutputCadence
+    value === TerminalStreamOpcode.SetOutputCadence ||
+    value === TerminalStreamOpcode.BinaryInput
   )
 }

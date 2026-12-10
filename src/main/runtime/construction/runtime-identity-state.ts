@@ -330,11 +330,11 @@ export abstract class OrcaRuntimeWithRuntimeId extends RuntimeBotConstructionHoo
   protected readonly terminalWaiters = new RuntimeTerminalWaiterRegistry()
 
   protected readonly terminalWriter = new LazyRuntimeTerminalWriter([
-    (ptyId, data, inputKind) => this.ptyController?.write(ptyId, data, inputKind) ?? false,
+    (id, data, kind, encoding) => this.ptyController?.write(id, data, kind, encoding) ?? false,
     (ptyId) => this.getPtyWriteHostPlatform(ptyId),
     (ptyId) => this.getPtyAgent(ptyId),
-    (ptyId, data, inputKind) =>
-      this.ptyController?.writeWithSettlement?.(ptyId, data, inputKind) ??
+    (id, data, kind, encoding) =>
+      this.ptyController?.writeWithSettlement?.(id, data, kind, encoding) ??
       writeRefused('provider_cannot_settle'),
     (ptyId) => this.claimIdleShellPromptForPty(ptyId)
   ])

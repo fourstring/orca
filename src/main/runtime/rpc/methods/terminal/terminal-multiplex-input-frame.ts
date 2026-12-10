@@ -1,7 +1,9 @@
 import {
+  TerminalStreamOpcode,
   decodeTerminalStreamText,
   type TerminalStreamFrame
 } from '../../../../../shared/terminal/stream/terminal-stream-protocol'
+import { decodeLatin1TerminalBytes } from '../../../../../shared/terminal/input/terminal-binary-input'
 import type { OrcaRuntimeService } from '../../../orca-runtime'
 import { isTerminalInputLockedForClient, sendTerminalStreamInput } from './terminal-input-delivery'
 import type {
@@ -22,7 +24,12 @@ export function handleMultiplexInputFrame(
   frame: TerminalStreamFrame
 ): void {
   const { runtime } = state
-  const text = decodeTerminalStreamText(frame.payload)
+  const encoding =
+    frame.opcode === TerminalStreamOpcode.BinaryInput ? ('latin1' as const) : undefined
+  const text =
+    encoding === 'latin1'
+      ? decodeLatin1TerminalBytes(frame.payload)
+      : decodeTerminalStreamText(frame.payload)
   // Mobile already has the higher-priority floor, so a rejected desktop claim must not suppress later phone input.
   const inputClaimTail = stream.isMobile ? Promise.resolve(true) : stream.desktopClaimTail
   const inputSessionId = frame.seq > 0 ? stream.inputSessionId : null
@@ -43,6 +50,7 @@ export function handleMultiplexInputFrame(
       client: stream.client,
       isMobile: stream.isMobile,
       arrivedAt,
+      ...(encoding ? { encoding } : {}),
       // Ack only after provider handoff because clients delete their replay copy.
       requireWriteSettlement: sequenced
     })

@@ -8,6 +8,7 @@ import { RuntimeTerminalWriter } from '../../../terminal/input/runtime-terminal-
 import { TerminalInputSequenceLedger } from './terminal-input-sequence-ledger'
 import type { TerminalMultiplexConnection } from './terminal-multiplex-connection'
 import { handleMultiplexInputFrame } from './terminal-multiplex-input-frame'
+import { installMultiplexSlotFrames } from './terminal-multiplex-slot-frames'
 import type { TerminalMultiplexStream, TerminalViewportClient } from './terminal-stream-types'
 
 afterEach(() => {
@@ -164,5 +165,105 @@ describe('handleMultiplexInputFrame', () => {
     } finally {
       await runtime.onPtyExit('pty-1', 0)
     }
+  })
+
+  it('decodes BinaryInput frames as raw latin1 bytes without UTF-8 replacement and bypasses plugin hooks', async () => {
+    const received: {
+      text: string
+      encoding: string | undefined
+      bypassPluginHooks: boolean | undefined
+    }[] = []
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: test stub only exercises runtime.sendTerminal.
+    const state = {
+      runtime: {
+        sendTerminal: async (
+          _handle: string,
+          action: { text: string },
+          options: { encoding?: string; bypassPluginHooks?: boolean }
+        ) => {
+          received.push({
+            text: action.text,
+            encoding: options.encoding,
+            bypassPluginHooks: options.bypassPluginHooks
+          })
+          return { handle: 'terminal-1', accepted: true, bytesWritten: action.text.length }
+        }
+      },
+      notifyStreamWriteUnavailable: vi.fn()
+    } as unknown as TerminalMultiplexConnection
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: unsequenced desktop stream stub.
+    const stream = {
+      terminal: 'terminal-1',
+      ptyId: 'pty-1',
+      client: undefined,
+      isMobile: false,
+      supportsBinaryInput: true,
+      inputSessionId: null,
+      unsequencedInputTail: Promise.resolve(),
+      desktopClaimTail: Promise.resolve(true)
+    } as unknown as TerminalMultiplexStream
+    const ledger = new TerminalInputSequenceLedger()
+
+    // Left click at col=100 (0x84), row=223 (0xFF) in VT200 default encoding.
+    const rawMousePacket = Uint8Array.from([0x1b, 0x5b, 0x4d, 0x20, 0x84, 0xff])
+    handleMultiplexInputFrame(state, ledger, stream, {
+      opcode: TerminalStreamOpcode.BinaryInput,
+      streamId: 1,
+      seq: 0,
+      payload: rawMousePacket
+    })
+
+    await vi.waitFor(() => expect(received).toHaveLength(1))
+    expect(received[0]).toEqual({
+      text: '\x1b[M \x84\xff',
+      encoding: 'latin1',
+      bypassPluginHooks: true
+    })
+  })
+
+  it('ignores BinaryInput slot frames unless the stream negotiated supportsBinaryInput', async () => {
+    const received: string[] = []
+    const streams = new Map<number, TerminalMultiplexStream>()
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: stub connection only exercises handleSlotFrame gating.
+    const state = {
+      closed: false,
+      streams,
+      runtime: {
+        sendTerminal: async (_handle: string, action: { text: string }) => {
+          received.push(action.text)
+          return { handle: 'terminal-1', accepted: true, bytesWritten: action.text.length }
+        }
+      },
+      notifyStreamWriteUnavailable: vi.fn()
+    } as unknown as TerminalMultiplexConnection
+    installMultiplexSlotFrames(state)
+
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal stream stub for slot-frame gating.
+    const stream = {
+      streamId: 1,
+      terminal: 'terminal-1',
+      ptyId: 'pty-1',
+      client: undefined,
+      isMobile: false,
+      supportsBinaryInput: false,
+      inputSessionId: null,
+      unsequencedInputTail: Promise.resolve(),
+      desktopClaimTail: Promise.resolve(true)
+    } as unknown as TerminalMultiplexStream
+    streams.set(1, stream)
+
+    const frame = {
+      opcode: TerminalStreamOpcode.BinaryInput,
+      streamId: 1,
+      seq: 0,
+      payload: Uint8Array.from([0x1b, 0x5b, 0x4d, 0x20, 0x84, 0xff])
+    }
+    state.handleSlotFrame(stream, frame)
+    await stream.unsequencedInputTail
+    expect(received).toEqual([])
+
+    stream.supportsBinaryInput = true
+    state.handleSlotFrame(stream, frame)
+    await vi.waitFor(() => expect(received).toEqual(['\x1b[M \x84\xff']))
   })
 })

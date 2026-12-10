@@ -1,4 +1,5 @@
 import type { Terminal } from '@xterm/xterm'
+import type { TerminalInputEncoding } from '../../../../../shared/terminal/input/terminal-binary-input'
 
 // Public onData mixes typing/paste/mouse with synthetic query replies; only the private core user-input signal preserves provenance.
 type TerminalWithCoreUserInput = {
@@ -33,7 +34,7 @@ export function subscribeToTerminalUserInput(
 /** Preserve xterm's input provenance across deferred PTY forwarding. */
 export function subscribeToTerminalInputData(
   terminal: Terminal,
-  listener: (data: string, wasUserInput: boolean) => void
+  listener: (data: string, wasUserInput: boolean, encoding?: TerminalInputEncoding) => void
 ): { dispose: () => void } {
   let pendingUserInput = false
   const userInput = subscribeToTerminalUserInput(terminal, () => {
@@ -42,10 +43,18 @@ export function subscribeToTerminalInputData(
   const dataInput = terminal.onData((data) => {
     const wasUserInput = pendingUserInput
     pendingUserInput = false
-    listener(data, wasUserInput)
+    listener(data, wasUserInput, 'utf8')
   })
+  // xterm emits DEFAULT-encoded mouse reports (X10/VT200/drag/any without ?1006h/?1016h) via onBinary without firing onUserInput.
+  const binaryInput =
+    typeof terminal.onBinary === 'function'
+      ? terminal.onBinary((data) => {
+          listener(data, true, 'latin1')
+        })
+      : null
   return {
     dispose: () => {
+      binaryInput?.dispose()
       dataInput.dispose()
       userInput?.dispose()
     }

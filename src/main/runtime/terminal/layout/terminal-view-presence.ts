@@ -12,6 +12,7 @@ import type { RuntimeTerminalAttention } from '../../../../shared/terminal/runti
 import type { RuntimeTerminalBufferSnapshot } from '../records/runtime-terminal-state-records'
 import { AUTHORITATIVE_TERMINAL_SNAPSHOT_TIMEOUT_MS } from '../output/provider-snapshot-budget'
 import { assertTerminalInputWithinLimitWithYield } from '../input/terminal-send-payload'
+import type { TerminalInputEncoding } from '../../../../shared/terminal/input/terminal-binary-input'
 import { TerminalViewerDevices } from './terminal-viewer-devices'
 
 // Covers a daemon reconnect plus the attach; past it the write proceeds and is refused as before.
@@ -276,7 +277,11 @@ export abstract class OrcaRuntimeWithNotifyRemoteTerminalViewPresenceChanged ext
 
   /** Raw keystroke pass-through for the pop-out dashboard's terminal preview.
    *  Honors the mobile-presence lock like the main window's pty:write path. */
-  async writeTerminalPreviewInput(ptyId: string, data: string): Promise<boolean> {
+  async writeTerminalPreviewInput(
+    ptyId: string,
+    data: string,
+    encoding?: TerminalInputEncoding
+  ): Promise<boolean> {
     if (data.length === 0) {
       return false
     }
@@ -284,7 +289,8 @@ export abstract class OrcaRuntimeWithNotifyRemoteTerminalViewPresenceChanged ext
       await assertTerminalInputWithinLimitWithYield(data)
       await this.writeTerminalInputChunks(ptyId, data, {
         inputKind: 'driving',
-        inputSource: 'desktop'
+        inputSource: 'desktop',
+        ...(encoding === 'latin1' ? { encoding } : {})
       })
       return true
     } catch {

@@ -298,7 +298,12 @@ export const remoteRuntimeTerminalPreviewApi: TerminalPreviewApi = {
     }
     return openSession(ptyId, parts.environmentId, parts.handle)
   },
-  input: (ptyId, data) => Promise.resolve(sessions.get(ptyId)?.stream?.sendInput(data) ?? false),
+  input: (ptyId, data, encoding) =>
+    Promise.resolve(
+      encoding === 'latin1'
+        ? (sessions.get(ptyId)?.stream?.sendInput(data, undefined, encoding) ?? false)
+        : (sessions.get(ptyId)?.stream?.sendInput(data) ?? false)
+    ),
   fit: (ptyId, cols, rows) => {
     // Why: the host answers the claim with a fit-override event, which triggers the resync repaint.
     const claimed = sessions.get(ptyId)?.stream?.claimViewport(cols, rows) ?? false

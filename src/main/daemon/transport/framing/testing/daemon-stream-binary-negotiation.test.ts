@@ -66,7 +66,8 @@ describe('daemon stream framing negotiation', () => {
   // Legacy daemons ignore binary negotiation and reply with an ordinary hello.
   function startFakeDaemon(
     protocolVersion: number,
-    afterStreamHello: (hello: { streamFraming?: string }) => Buffer
+    afterStreamHello: (hello: { streamFraming?: string }) => Buffer,
+    controlHelloExtras: Record<string, unknown> = {}
   ): Promise<void> {
     writeFileSync(tokenPath, 'fake-token\n')
     const identity = { pid: process.pid, startedAtMs: Date.now() - 1000, launchNonce: 'fake' }
@@ -84,7 +85,12 @@ describe('daemon stream framing negotiation', () => {
         buffered = buffered.slice(newline + 1)
         expect(hello.version).toBe(protocolVersion)
         const reply = Buffer.from(
-          encodeNdjson({ type: 'hello', ok: true, daemonIdentity: identity }),
+          encodeNdjson({
+            type: 'hello',
+            ok: true,
+            daemonIdentity: identity,
+            ...(hello.role === 'control' ? controlHelloExtras : {})
+          }),
           'utf8'
         )
         // Coalesce hello and data so the client must preserve the handshake read's remainder.
@@ -117,6 +123,24 @@ describe('daemon stream framing negotiation', () => {
       await client.ensureConnected()
       expect(requested).toBe('binary-v1')
       expect(await received).toBe(TERMINAL_TEXT)
+      expect(client.supportsBinaryInput()).toBe(false)
     }
   )
+
+  it('gates daemon binaryInput strictly on the control hello capability, not protocol version', async () => {
+    await startFakeDaemon(73, () => Buffer.alloc(0))
+    client = new DaemonClient({ socketPath, tokenPath, protocolVersion: 73 })
+    await client.ensureConnected()
+    expect(client.supportsBinaryInput()).toBe(false)
+    client.disconnect()
+    await new Promise<void>((resolve) => fakeDaemon!.close(() => resolve()))
+    fakeDaemon = null
+
+    await startFakeDaemon(68, () => Buffer.alloc(0), { binaryInput: true })
+    client = new DaemonClient({ socketPath, tokenPath, protocolVersion: 68 })
+    await client.ensureConnected()
+    expect(client.supportsBinaryInput()).toBe(true)
+    client.disconnect()
+    expect(client.supportsBinaryInput()).toBe(false)
+  })
 })

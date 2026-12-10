@@ -35,6 +35,7 @@ import type { TerminalProcessInspection as PtyProcessInspection } from '../../..
 import type { WriteSettlement } from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
 import type { StartupCwdFallback } from '../../../../shared/shell/launch/startup-cwd-fallback'
 import type { TerminalInputKind } from '../../../../shared/terminal/input/terminal-input-kind'
+import type { TerminalInputEncoding } from '../../../../shared/terminal/input/terminal-binary-input'
 import type { PaneResumeOutcome } from '../../../../shared/workspace-layout/published-layout/workspace-layout-published'
 
 export type PtyInventoryRefreshOptions = {
@@ -151,12 +152,18 @@ export type RuntimePtyController = {
   terminalLimit?(update?: TerminalLimitUpdate): Promise<TerminalLimitStatus | null>
   getAutomaticWorkStatus?(): Promise<AutomaticWorkStatus | null>
   resumeAutomaticWork?(): Promise<AutomaticWorkResumeOutcome>
-  write(ptyId: string, data: string, inputKind: TerminalInputKind): boolean
+  write(
+    ptyId: string,
+    data: string,
+    inputKind: TerminalInputKind,
+    encoding?: TerminalInputEncoding
+  ): boolean
   /** Three-valued settlement; local providers settle synchronously. */
   writeWithSettlement?(
     ptyId: string,
     data: string,
-    inputKind: TerminalInputKind
+    inputKind: TerminalInputKind,
+    encoding?: TerminalInputEncoding
   ): WriteSettlement | Promise<WriteSettlement>
   /** Attach existing local daemon output without creating, resizing or focusing; refuse uncertain, SSH-scoped or non-daemon sessions. */
   attach?(ptyId: string): Promise<boolean>

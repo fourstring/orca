@@ -4,6 +4,7 @@ import '@xterm/xterm/css/xterm.css'
 import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
 import type { DashboardCardTerminalInput } from '../../../../shared/agent-status/presentation/dashboard-snapshot'
 import type { TerminalKittyKeyboardModeTracker } from '../../../../shared/terminal/protocol/input-modes/terminal-kitty-keyboard-mode-tracker'
+import type { TerminalInputEncoding } from '../../../../shared/terminal/input/terminal-binary-input'
 import { getShortcutPlatform } from '@/lib/keyboard/shortcut-platform'
 import { useAppStore } from '@/store/index'
 import type { MacOptionAsAlt } from '@/components/terminal-pane/input/keyboard/terminal-option-shortcut-policy'
@@ -27,7 +28,7 @@ export type StandaloneTerminalArgs = {
   /** Names the session for paste planning; a remote-runtime pty id routes as remote. */
   sessionKey: string
   /** The user's keystrokes and pastes, plus xterm's replies to output when `answersQueries`. */
-  sendInput: (data: string) => boolean | Promise<boolean>
+  sendInput: (data: string, encoding?: TerminalInputEncoding) => boolean | Promise<boolean>
   /** Only the session’s sole emulator answers terminal queries; mirrors leave replies to the real pane. */
   answersQueries: boolean
   getSettings: () => GlobalSettings | null
@@ -80,6 +81,13 @@ export function openStandaloneTerminal(args: StandaloneTerminalArgs): Standalone
     }
     void args.sendInput(data)
   })
+  const binaryInputDisposable =
+    typeof terminal.onBinary === 'function'
+      ? terminal.onBinary((data) => {
+          noteTerminalWebglAtlasTyping()
+          void args.sendInput(data, 'latin1')
+        })
+      : null
 
   // Why a live getter: kitty state can change between keydown and commit.
   const imeBridge = installPreviewImeBridge(terminal, {
@@ -143,6 +151,7 @@ export function openStandaloneTerminal(args: StandaloneTerminalArgs): Standalone
         return
       }
       disposed = true
+      binaryInputDisposable?.dispose()
       userInputDisposable?.dispose()
       imeBridge?.dispose()
       disposeCompatibility()

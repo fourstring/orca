@@ -6,6 +6,7 @@ import type {
   TerminalPreviewConnectResult,
   TerminalPreviewDataPayload
 } from '../../../shared/terminal/replay/terminal-preview'
+import type { TerminalInputEncoding } from '../../../shared/terminal/input/terminal-binary-input'
 
 export type DashboardApi = {
   openPopout: () => Promise<void>
@@ -27,7 +28,7 @@ export type TerminalPreviewApi = {
     ptyId: string,
     opts?: { scrollbackRows?: number }
   ) => Promise<TerminalPreviewConnectResult>
-  input: (ptyId: string, data: string) => Promise<boolean>
+  input: (ptyId: string, data: string, encoding?: TerminalInputEncoding) => Promise<boolean>
   /** Claims the PTY grid; returns the size actually in effect. */
   fit: (ptyId: string, cols: number, rows: number) => Promise<{ cols: number; rows: number } | null>
   ack: (ptyId: string, bytes: number) => Promise<void>

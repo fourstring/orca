@@ -10,19 +10,10 @@ import { createPtyOutputProcessor } from '../output/pty-output-processor'
 import { createPtyPreconnectInputBuffer } from '../input/pty-preconnect-input-buffer'
 import type { IpcPtyTransportOptions, PtyTransport } from '../pty-transport-types'
 import type { TerminalInputKind } from '../../../../../../shared/terminal/input/terminal-input-kind'
+import { optionalLatin1Arg } from '../../../../../../shared/terminal/input/terminal-binary-input'
 
 export function createIpcPtyTransport(opts: IpcPtyTransportOptions = {}): PtyTransport {
-  const {
-    connectionId,
-    shellOverride,
-    onPtyExit,
-    onTitleChange,
-    onBell,
-    onAgentBecameIdle,
-    onAgentBecameWorking,
-    onAgentExited,
-    onAgentStatus
-  } = opts
+  const { connectionId } = opts
   let connected = false
   let destroyed = false
   let onAbandonedConnect: ((ptyId: string) => boolean) | undefined
@@ -30,7 +21,7 @@ export function createIpcPtyTransport(opts: IpcPtyTransportOptions = {}): PtyTra
   const localMetadata = createLocalPtySessionMetadataTracker({
     connectionId,
     cwd: opts.cwd,
-    initialShell: shellOverride ?? opts.localEffectiveShell
+    initialShell: opts.shellOverride ?? opts.localEffectiveShell
   })
   let lifecycleGeneration = 0
   let pendingConnectGeneration: number | null = null
@@ -44,7 +35,8 @@ export function createIpcPtyTransport(opts: IpcPtyTransportOptions = {}): PtyTra
 
   const inputWriteQueue = createPtyInputWriteQueue({
     isWritable: (id) => !destroyed && connected && ptyId === id,
-    write: (id, data, inputKind) => window.api.pty.write(id, data, inputKind),
+    write: (id, data, inputKind, encoding) =>
+      window.api.pty.write(id, data, inputKind, ...optionalLatin1Arg(encoding)),
     writeAccepted: (id, data, inputKind) => window.api.pty.writeAccepted(id, data, inputKind),
     onDrainFailure: (id) => {
       if (ptyId === id) {
@@ -59,16 +51,16 @@ export function createIpcPtyTransport(opts: IpcPtyTransportOptions = {}): PtyTra
     return lifecycleGeneration
   }
   const outputProcessor = createPtyOutputProcessor({
-    onTitleChange,
-    onBell,
+    onTitleChange: opts.onTitleChange,
+    onBell: opts.onBell,
     onAgentBecameIdle: (title, meta) => {
       if (!suppressAttentionEvents) {
-        onAgentBecameIdle?.(title, meta)
+        opts.onAgentBecameIdle?.(title, meta)
       }
     },
-    onAgentBecameWorking,
-    onAgentExited,
-    onAgentStatus
+    onAgentBecameWorking: opts.onAgentBecameWorking,
+    onAgentExited: opts.onAgentExited,
+    onAgentStatus: opts.onAgentStatus
   })
   const handlers = createIpcPtySessionHandlers({
     outputProcessor,
@@ -83,7 +75,7 @@ export function createIpcPtyTransport(opts: IpcPtyTransportOptions = {}): PtyTra
       ptyId = null
       preconnectInputBuffer?.clear()
     },
-    onPtyExit
+    onPtyExit: opts.onPtyExit
   })
   const bind = (id: string): void => {
     ptyId = id
@@ -122,7 +114,8 @@ export function createIpcPtyTransport(opts: IpcPtyTransportOptions = {}): PtyTra
     }
     await preconnectInputBuffer.flush({
       isCurrent: () => !destroyed && connected && ptyId === id,
-      sendInput: (data, inputKind) => inputWriteQueue.enqueue(id, data, inputKind),
+      sendInput: (data, inputKind, encoding) =>
+        inputWriteQueue.enqueue(id, data, inputKind, ...optionalLatin1Arg(encoding)),
       sendInputImmediate: (data) => inputWriteQueue.enqueueQueryReply(id, data),
       ...(connectionId
         ? {}
@@ -234,15 +227,21 @@ export function createIpcPtyTransport(opts: IpcPtyTransportOptions = {}): PtyTra
       storedCallbacks = {}
     },
 
-    sendInput(data, inputKind) {
+    sendInput(data, inputKind, encoding) {
       if (!destroyed && inputKind === 'driving') {
         opts.onDrivingInputAttempt?.(ptyId)
       }
       if (!destroyed && preconnectInputBuffer?.isBuffering()) {
-        return preconnectInputBuffer.enqueue(data, 'ordinary', inputKind, opts.onPreconnectInput)
+        return preconnectInputBuffer.enqueue(
+          data,
+          'ordinary',
+          inputKind,
+          opts.onPreconnectInput,
+          ...optionalLatin1Arg(encoding)
+        )
       }
       return !destroyed && connected && ptyId
-        ? inputWriteQueue.enqueue(ptyId, data, inputKind)
+        ? inputWriteQueue.enqueue(ptyId, data, inputKind, ...optionalLatin1Arg(encoding))
         : false
     },
 

@@ -80,6 +80,7 @@ export type TerminalMultiplexStream = {
   unsequencedInputTail: Promise<unknown>
   outputPaused: boolean
   supportsOutputCadence: boolean
+  supportsBinaryInput: boolean
   supportsDesktopViewportClaims: boolean
   desktopClaimTail: Promise<boolean>
   // Only this stream's floor may be released on detach.

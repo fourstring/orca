@@ -26,6 +26,10 @@ import { retireExitedLegacyAdapter, type ExitedLegacyVerdict } from './daemon-ro
 import { DaemonDrainedLegacyRetirement } from './daemon-router-drained-legacy'
 import type { WriteSettlement } from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
 import type { TerminalOscColorQueryReplyColors } from '../../../../shared/terminal/protocol/queries/terminal-osc-color-reply'
+import {
+  optionalLatin1Arg,
+  type TerminalInputEncoding
+} from '../../../../shared/terminal/input/terminal-binary-input'
 
 export class DaemonPtyRouter implements IPtyProvider {
   private current: DaemonPtyAdapter
@@ -171,9 +175,14 @@ export class DaemonPtyRouter implements IPtyProvider {
     return await this.ownerResolver.probe(id)
   }
 
-  write = (id: string, data: string): boolean => this.adapterFor(id).write(id, data)
-  writeWithSettlement = (id: string, data: string): Promise<WriteSettlement> =>
-    this.adapterFor(id).writeWithSettlement(id, data)
+  write = (id: string, data: string, encoding?: TerminalInputEncoding): boolean =>
+    this.adapterFor(id).write(id, data, ...optionalLatin1Arg(encoding))
+  writeWithSettlement = (
+    id: string,
+    data: string,
+    encoding?: TerminalInputEncoding
+  ): Promise<WriteSettlement> =>
+    this.adapterFor(id).writeWithSettlement(id, data, ...optionalLatin1Arg(encoding))
   resize = (id: string, cols: number, rows: number): void =>
     this.adapterFor(id).resize(id, cols, rows)
   pauseProducer = (id: string): void => this.adapterFor(id).pauseProducer(id)
@@ -262,41 +271,20 @@ export class DaemonPtyRouter implements IPtyProvider {
     return retireExitedLegacyAdapter({ adapter, error, current, legacy, exitProof, subscriptions })
   }
 
-  async getDefaultShell(): Promise<string> {
-    return this.current.getDefaultShell()
-  }
-
-  async getProfiles(): Promise<{ name: string; path: string }[]> {
-    return this.current.getProfiles()
-  }
-
-  onData(callback: (payload: DaemonPtyRouterDataEvent) => void): () => void {
-    return this.subscriptions.onData(callback)
-  }
-
-  onBackgroundStreamEvent(callback: (payload: PtyBackgroundStreamEvent) => void): () => void {
-    return this.subscriptions.onBackgroundStreamEvent(callback)
-  }
-
-  onWriteUnavailable(callback: (payload: { id: string }) => void): () => void {
-    return this.subscriptions.onWriteUnavailable(callback)
-  }
-
-  onReplay(callback: (payload: { id: string; data: string }) => void): () => void {
-    return this.subscriptions.onReplay(callback)
-  }
-
-  onExit(callback: (payload: DaemonPtyRouterExitEvent) => void): () => void {
-    return this.subscriptions.onExit(callback)
-  }
-
-  ackColdRestore(sessionId: string): void {
-    this.adapterFor(sessionId).ackColdRestore(sessionId)
-  }
-
-  clearTombstone(sessionId: string): void {
-    this.adapterFor(sessionId).clearTombstone(sessionId)
-  }
+  getDefaultShell = (): Promise<string> => this.current.getDefaultShell()
+  getProfiles = (): Promise<{ name: string; path: string }[]> => this.current.getProfiles()
+  onData = (callback: (payload: DaemonPtyRouterDataEvent) => void): (() => void) =>
+    this.subscriptions.onData(callback)
+  onBackgroundStreamEvent = (callback: (payload: PtyBackgroundStreamEvent) => void): (() => void) =>
+    this.subscriptions.onBackgroundStreamEvent(callback)
+  onWriteUnavailable = (callback: (payload: { id: string }) => void): (() => void) =>
+    this.subscriptions.onWriteUnavailable(callback)
+  onReplay = (callback: (payload: { id: string; data: string }) => void): (() => void) =>
+    this.subscriptions.onReplay(callback)
+  onExit = (callback: (payload: DaemonPtyRouterExitEvent) => void): (() => void) =>
+    this.subscriptions.onExit(callback)
+  ackColdRestore = (sessionId: string): void => this.adapterFor(sessionId).ackColdRestore(sessionId)
+  clearTombstone = (sessionId: string): void => this.adapterFor(sessionId).clearTombstone(sessionId)
 
   async reconcileOnStartup(
     validWorktreeIds: Set<string>

@@ -21,6 +21,7 @@ export type RemoteRuntimeMultiplexedTerminalState = {
   inputLedgerId: string | null
   outputPaused: boolean
   supportsOutputCadence: boolean
+  supportsBinaryInput: boolean
   /** Desired cadence; `hostOutputCadence` is what the host last accepted, so changes before the capability echo still land. */
   outputCadence: TerminalOutputCadence
   hostOutputCadence: TerminalOutputCadence

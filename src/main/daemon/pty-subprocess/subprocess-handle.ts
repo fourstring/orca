@@ -18,6 +18,7 @@ import { PtyPreListenerEvents } from './pre-listener-events'
 import { ptyProcessNameIsSpawnFile } from './spawn-file-foreground-process'
 import { inspectSpawnFileWindowsChildProcesses } from './spawn-file-child-processes'
 import { runsOnWinpty, type ConptyStartupEvents } from './conpty-startup-input-reader'
+import { resolvePtyWriteBytes } from '../../../shared/terminal/input/terminal-binary-input'
 
 export type DaemonPtyPhysicalOwner = ReturnType<typeof createDaemonPtyPhysicalOwner>
 
@@ -187,12 +188,16 @@ export function createDaemonPtySubprocessHandle(args: {
     // Windows proves the agent pid on a full read; POSIX reads carry it in their evidence instead.
     foregroundAgent: () => (process.platform === 'win32' ? foreground.cachedAgent() : null),
     pendingForegroundRefresh: foreground.pendingForegroundRefresh,
-    write: (data) => {
+    write: (data, encoding) => {
       if (dead || ioFailed || masterRetired) {
         return
       }
+      const payload = resolvePtyWriteBytes(data, encoding)
+      if (payload === null) {
+        return
+      }
       try {
-        proc.write(data)
+        proc.write(payload)
       } catch {
         failIo('write')
       }

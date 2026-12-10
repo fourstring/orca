@@ -1,5 +1,6 @@
 import { createNonSecureContextUuid as createBrowserUuid } from '../../../../../../../shared/identifiers/non-secure-context-uuid'
 import type { TerminalInputAckKind } from '../../../../../../../shared/terminal/stream/terminal-stream-protocol'
+import type { TerminalInputEncoding } from '../../../../../../../shared/terminal/input/terminal-binary-input'
 import type { RemoteRuntimeMultiplexedTerminal } from '../../../../../runtime/hosted-terminals/streams/remote-terminal-stream-contracts'
 import {
   isSameRemoteRuntimeInputEndpoint,
@@ -24,7 +25,11 @@ export type RemoteRuntimeInputStream = Pick<
   'sendInput' | 'inputLedgerId'
 >
 
-export type RemoteRuntimeInputSegment = { text: string; queryReply: boolean }
+export type RemoteRuntimeInputSegment = {
+  text: string
+  queryReply: boolean
+  encoding?: TerminalInputEncoding
+}
 
 /** Replay unacked input in order from cumulative host ACKs across stream replacement/stalls; withdrawn, stale-reply or over-budget slots resend empty so later sequence numbers can advance. */
 export type RemoteRuntimeInputJournal = {
@@ -47,7 +52,7 @@ export type RemoteRuntimeInputJournal = {
   discard: () => void
 }
 
-type Entry = { seq: number; text: string }
+type Entry = { seq: number; text: string; encoding?: TerminalInputEncoding }
 
 export function createRemoteRuntimeInputJournal(deps: {
   /** The stream a timed resend goes to, or null while there is none (the next `resume` resends). */
@@ -150,7 +155,11 @@ export function createRemoteRuntimeInputJournal(deps: {
     let index = 0
     for (let seq = ackedSeq + 1; seq < nextSeq; seq += 1) {
       const entry = entries[index]?.seq === seq ? entries[index++] : undefined
-      if (!stream.sendInput(entry?.text ?? '', seq)) {
+      const sent =
+        entry?.encoding === 'latin1'
+          ? stream.sendInput(entry.text, seq, entry.encoding)
+          : stream.sendInput(entry?.text ?? '', seq)
+      if (!sent) {
         resumedStream = null
         return
       }
@@ -172,11 +181,19 @@ export function createRemoteRuntimeInputJournal(deps: {
         nextSeq += 1
         // Why no entry for a query reply: it answers a probe that has timed out by any resend.
         if (!segment.queryReply) {
-          entries.push({ seq, text: segment.text })
+          entries.push({
+            seq,
+            text: segment.text,
+            ...(segment.encoding === 'latin1' ? { encoding: segment.encoding } : {})
+          })
           codeUnits += segment.text.length
         }
         // Why keep journaling after a failed send: the next stream resends the rest in order.
-        open = open && stream.sendInput(segment.text, seq)
+        open =
+          open &&
+          (segment.encoding === 'latin1'
+            ? stream.sendInput(segment.text, seq, segment.encoding)
+            : stream.sendInput(segment.text, seq))
         return seq
       })
       if (!open) {

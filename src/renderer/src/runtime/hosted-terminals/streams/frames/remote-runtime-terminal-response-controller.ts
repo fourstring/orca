@@ -21,6 +21,7 @@ type SubscribedCapabilities = {
   outputPauseDropNotice: boolean
   inputAck: boolean
   outputCadence: boolean
+  binaryInput: boolean
 }
 
 // Why parse: the frame comes off the wire, so a malformed or legacy capabilities value must read as "unsupported".
@@ -31,7 +32,8 @@ function parseSubscribedCapabilities(value: unknown): SubscribedCapabilities {
       outputPause: false,
       outputPauseDropNotice: false,
       inputAck: false,
-      outputCadence: false
+      outputCadence: false,
+      binaryInput: false
     }
   }
   const record: {
@@ -40,13 +42,15 @@ function parseSubscribedCapabilities(value: unknown): SubscribedCapabilities {
     outputPauseDropNotice?: unknown
     inputAck?: unknown
     outputCadence?: unknown
+    binaryInput?: unknown
   } = value
   return {
     ackOutputSourceRanges: record.ackOutputSourceRanges === 1,
     outputPause: record.outputPause === 1,
     outputPauseDropNotice: record.outputPause === 1 && record.outputPauseDropNotice === 1,
     inputAck: record.inputAck === 1,
-    outputCadence: record.outputCadence === 1
+    outputCadence: record.outputCadence === 1,
+    binaryInput: record.binaryInput === 1
   }
 }
 
@@ -102,6 +106,7 @@ export abstract class RemoteRuntimeTerminalResponseController extends RemoteRunt
           : null
       stream.supportsInputAck = stream.inputLedgerId !== null
       stream.supportsOutputCadence = capabilities.outputCadence
+      stream.supportsBinaryInput = capabilities.binaryInput
       this.syncOutputCadence(stream)
       if (stream.supportsOutputPause) {
         stream.callbacks.onOutputPauseCapability?.()

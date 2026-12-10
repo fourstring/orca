@@ -12,6 +12,10 @@ import { ptyOwnership } from '../provider/ownership-state'
 import { tryGetProviderForPty } from '../provider/registry'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
 import type { TerminalInputKind } from '../../../../shared/terminal/input/terminal-input-kind'
+import {
+  isTerminalInputEncoding,
+  type TerminalInputEncoding
+} from '../../../../shared/terminal/input/terminal-binary-input'
 import { interactiveOutputCharsByPty, lastInputAtByPty } from '../delivery/visibility-state'
 import {
   isSettledWrite,
@@ -36,6 +40,7 @@ export type PtyWritePayload = {
   id: string
   data: string
   inputKind: TerminalInputKind
+  encoding?: TerminalInputEncoding
   requireWriteSettlement?: true
   /** The startup-dialog card this choice was clicked on; refused unless the screen still reads as it. */
   requireStartupDialog?: string
@@ -78,6 +83,7 @@ export function createPtyWriteInput(deps: {
     verify = false
   ): boolean | Promise<boolean> => {
     const { id, data } = args
+    const encoding = args.encoding === 'latin1' ? 'latin1' : undefined
     if (runtime && isTerminalInputPaused(runtime, id, 'desktop')) {
       return false
     }
@@ -91,13 +97,21 @@ export function createPtyWriteInput(deps: {
     const chunks = iterateTerminalInputChunks(data)
     const first = chunks.next()
     if (first.done) {
-      return writeChunk(provider, id, data, verify)
+      return writeChunk(provider, id, data, verify, encoding)
     }
     const second = chunks.next()
     if (second.done) {
-      return writeChunk(provider, id, first.value, verify)
+      return writeChunk(provider, id, first.value, verify, encoding)
     }
-    return writePtyProviderInputChunks(provider, id, chunks, first.value, second.value, verify)
+    return writePtyProviderInputChunks(
+      provider,
+      id,
+      chunks,
+      first.value,
+      second.value,
+      verify,
+      encoding
+    )
   }
 
   const acceptedSettlement = (id: string, settlement: WriteSettlement): boolean => {
@@ -116,12 +130,19 @@ export function createPtyWriteInput(deps: {
     provider: IPtyProvider,
     id: string,
     data: string,
-    verify: boolean
+    verify: boolean,
+    encoding?: TerminalInputEncoding
   ): boolean | Promise<boolean> => {
     if (!verify) {
-      return provider.write(id, data) !== false
+      return (
+        (encoding === 'latin1' ? provider.write(id, data, encoding) : provider.write(id, data)) !==
+        false
+      )
     }
-    const settlement = provider.writeWithSettlement(id, data)
+    const settlement =
+      encoding === 'latin1'
+        ? provider.writeWithSettlement(id, data, encoding)
+        : provider.writeWithSettlement(id, data)
     return isSettledWrite(settlement)
       ? acceptedSettlement(id, settlement)
       : settlement.then((settled) => acceptedSettlement(id, settled))
@@ -167,14 +188,15 @@ export function createPtyWriteInput(deps: {
     chunks: Iterator<string>,
     firstChunk: string,
     secondChunk: string,
-    verify: boolean
+    verify: boolean,
+    encoding?: TerminalInputEncoding
   ): Promise<boolean> => {
     try {
       let chunk: IteratorResult<string> = { done: false, value: firstChunk }
       let nextChunk: IteratorResult<string> = { done: false, value: secondChunk }
       let wroteChunk = false
       while (!chunk.done) {
-        const accepted = writeChunk(provider, id, chunk.value, verify)
+        const accepted = writeChunk(provider, id, chunk.value, verify, encoding)
         if (!(typeof accepted === 'boolean' ? accepted : await accepted)) {
           if (wroteChunk) {
             // An accepted prefix is already in the PTY, so this is not a clean refusal.
@@ -202,6 +224,9 @@ export function createPtyWriteInput(deps: {
     typeof (value as { id?: unknown }).id === 'string' &&
     (value as { id: string }).id.length > 0 &&
     typeof (value as { data?: unknown }).data === 'string' &&
+    (!('encoding' in value) ||
+      value.encoding === undefined ||
+      isTerminalInputEncoding(value.encoding)) &&
     (!('requireStartupDialog' in value) ||
       value.requireStartupDialog === undefined ||
       typeof value.requireStartupDialog === 'string')

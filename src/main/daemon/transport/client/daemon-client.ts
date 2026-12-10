@@ -56,6 +56,7 @@ export class DaemonClient {
   private authenticatedStartKey: Buffer | null = null
   private daemonResizeModel: string | null | undefined
   private visibleProjectionSnapshots = false
+  private binaryInput = false
   private observedAuthenticatedDisconnect = false
 
   private pendingRequests = new DaemonPendingRequests()
@@ -73,17 +74,11 @@ export class DaemonClient {
     this.protocolVersion = opts.protocolVersion ?? PROTOCOL_VERSION
   }
 
-  isConnected(): boolean {
-    return this.connected
-  }
-
-  getDaemonIdentity(): DaemonEndpointIdentity | null {
-    return this.daemonIdentity ? { ...this.daemonIdentity } : null
-  }
-
-  getAuthenticatedConnectionGeneration(): number | null {
-    return this.daemonIdentity ? this.connectionGeneration : null
-  }
+  isConnected = (): boolean => this.connected
+  getDaemonIdentity = (): DaemonEndpointIdentity | null =>
+    this.daemonIdentity ? { ...this.daemonIdentity } : null
+  getAuthenticatedConnectionGeneration = (): number | null =>
+    this.daemonIdentity ? this.connectionGeneration : null
 
   /** Purpose-separated key bound to this connection's authenticated daemon start. */
   deriveStartKey(purpose: string): { launchNonce: string; key: Buffer } | null {
@@ -99,13 +94,9 @@ export class DaemonClient {
     return this.daemonResizeModel
   }
 
-  supportsVisibleProjectionSnapshot(): boolean {
-    return this.visibleProjectionSnapshots
-  }
-
-  hasObservedAuthenticatedDisconnect(): boolean {
-    return this.observedAuthenticatedDisconnect
-  }
+  supportsVisibleProjectionSnapshot = (): boolean => this.visibleProjectionSnapshots
+  supportsBinaryInput = (): boolean => this.binaryInput
+  hasObservedAuthenticatedDisconnect = (): boolean => this.observedAuthenticatedDisconnect
 
   async ensureConnected(): Promise<void> {
     return this.ensureConnectedWithTimeout(CONNECT_TIMEOUT_MS, false)
@@ -196,6 +187,7 @@ export class DaemonClient {
       this.daemonIdentity = controlHello.identity
       this.daemonResizeModel = controlHello.resizeModel
       this.visibleProjectionSnapshots = controlHello.visibleProjectionSnapshots
+      this.binaryInput = controlHello.binaryInput
       this.disconnectArmed = true
       this.connectionGeneration++
 
@@ -331,6 +323,7 @@ export class DaemonClient {
     this.daemonIdentity = null
     this.authenticatedStartKey = token.clearStartKey(this.authenticatedStartKey)
     this.visibleProjectionSnapshots = false
+    this.binaryInput = false
     if (explicit !== undefined) {
       this.connectionAttemptGeneration++
       this.cleanupSocketListeners?.()

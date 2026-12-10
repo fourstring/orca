@@ -76,7 +76,10 @@ export function installMultiplexSlotFrames(state: TerminalMultiplexConnection): 
       }
       return
     }
-    if (frame.opcode === TerminalStreamOpcode.Input) {
+    if (
+      frame.opcode === TerminalStreamOpcode.Input ||
+      (frame.opcode === TerminalStreamOpcode.BinaryInput && stream.supportsBinaryInput)
+    ) {
       handleMultiplexInputFrame(state, inputSequenceLedger, stream, frame)
       return
     }

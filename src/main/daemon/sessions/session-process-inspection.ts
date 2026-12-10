@@ -9,6 +9,7 @@ import { SessionLaunchNote } from './session-launch-note'
 import { SessionRepaintNudge } from './session-repaint-nudge'
 import type { TerminalShellRecoveryBarrier } from '../shell-readiness/terminal-shell-recovery-barrier'
 import type { JobTerminationOutcome } from '../../windows/windows-pty-job'
+import type { TerminalInputEncoding } from '../../../shared/terminal/input/terminal-binary-input'
 
 export abstract class SessionProcessInspection {
   /** Main's launch note for this process; Session feeds it the output that can retire it. */
@@ -104,9 +105,13 @@ export abstract class SessionProcessInspection {
     this._lastActivityAt = Date.now()
   }
 
-  protected writeInput(data: string): void {
+  protected writeInput(data: string, encoding?: TerminalInputEncoding): void {
     this.noteInputWritten()
-    this.subprocess.write(data)
+    if (encoding === 'latin1') {
+      this.subprocess.write(data, encoding)
+    } else {
+      this.subprocess.write(data)
+    }
   }
 
   /** Set by the shell-ready barrier: a held startup command counts as pending input. */

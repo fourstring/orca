@@ -2,6 +2,7 @@ import type { TerminalAttachmentLaunchResult } from '../../../../../shared/termi
 import type { TerminalStreamEndVerdict } from '../../../../../shared/terminal/stream/terminal-stream-end-verdict'
 import type { TerminalOutputCadence } from '../../../../../shared/terminal/stream/terminal-multiplex-flow-control'
 import type { TerminalInputAckKind } from '../../../../../shared/terminal/stream/terminal-stream-protocol'
+import type { TerminalInputEncoding } from '../../../../../shared/terminal/input/terminal-binary-input'
 import type {
   RemoteRuntimeSnapshotImage,
   RemoteRuntimeSnapshotOutcome,
@@ -62,7 +63,9 @@ export type RemoteTerminalTransportCloseEvent = {
 export type RemoteRuntimeMultiplexedTerminal = {
   streamId: number
   /** `inputSeq` is honored only once the host negotiated `inputAck`; see `acknowledgesInput`. */
-  sendInput: (text: string, inputSeq?: number) => boolean
+  sendInput: (text: string, inputSeq?: number, encoding?: TerminalInputEncoding) => boolean
+  /** True once the host confirmed `binaryInput`, enabling raw 8-bit `BinaryInput` frames. */
+  supportsBinaryInput?: () => boolean
   // Why: until the host echoes `inputAck`, delivery of a sent byte is unknown and must never be replayed.
   acknowledgesInput: () => boolean
   /** The host ledger that dedupes this stream's input; a different one has no record of earlier sends. */

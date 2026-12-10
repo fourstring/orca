@@ -3,6 +3,7 @@ import type {
   TerminalPreviewConnectResult,
   TerminalPreviewDataPayload
 } from '../../../shared/terminal/replay/terminal-preview'
+import type { TerminalInputEncoding } from '../../../shared/terminal/input/terminal-binary-input'
 import type { PreloadApi } from '../../api-types'
 
 export const terminalPreviewApi = {
@@ -11,8 +12,11 @@ export const terminalPreviewApi = {
     opts?: { scrollbackRows?: number }
   ): Promise<TerminalPreviewConnectResult> =>
     ipcRenderer.invoke('terminalPreview:connect', { ptyId, opts }),
-  input: (ptyId: string, data: string): Promise<boolean> =>
-    ipcRenderer.invoke('terminalPreview:input', { ptyId, data }),
+  input: (ptyId: string, data: string, encoding?: TerminalInputEncoding): Promise<boolean> =>
+    ipcRenderer.invoke(
+      'terminalPreview:input',
+      encoding === 'latin1' ? { ptyId, data, encoding } : { ptyId, data }
+    ),
   fit: (
     ptyId: string,
     cols: number,

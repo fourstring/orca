@@ -21,6 +21,7 @@ import type {
 } from '../protocol/daemon-rpc-contract'
 import type { TerminalSnapshot } from '../protocol/terminal-snapshot'
 import type { TerminalExitCause } from '../../../shared/terminal/pty/lifecycle/terminal-exit-cause'
+import type { TerminalInputEncoding } from '../../../shared/terminal/input/terminal-binary-input'
 
 export class Session extends SessionProcessInspection {
   readonly sessionId: string
@@ -123,23 +124,27 @@ export class Session extends SessionProcessInspection {
   }
 
   /** Claim termination before async teardown; false means exited or already claimed. */
-  beginTermination(): boolean {
-    return this.termination.beginTermination()
-  }
+  beginTermination = (): boolean => this.termination.beginTermination()
 
   get pid(): number {
     return this.subprocess.pid
   }
 
-  write(data: string): void {
+  write(data: string, encoding?: TerminalInputEncoding): void {
     // Human input must reach rc-file readers while automatic startup commands wait for readiness.
-    if (this.isAlive && !this._disposed && !this.startupIngress.answerLiveQueryReply(data)) {
+    if (
+      this.isAlive &&
+      !this._disposed &&
+      (encoding === 'latin1' || !this.startupIngress.answerLiveQueryReply(data))
+    ) {
       this.output.noteActivity()
       this.recoveryBarrier.forgetIdlePromptOnInput()
       this.focusReport.observeInput(data, this.recoveryBarrier.focusReportingArming)
-      this.shellReady.observeTypedInput(data)
+      if (encoding !== 'latin1') {
+        this.shellReady.observeTypedInput(data)
+      }
       this.producerPause.noteInput(data)
-      this.writeInput(data)
+      this.writeInput(data, encoding)
     }
   }
 
@@ -185,24 +190,17 @@ export class Session extends SessionProcessInspection {
   setHandoverPaused = (paused: boolean): void => this.producerPause.setHandoverPaused(paused)
 
   /** Signal the root only after its descendant snapshot has completed. */
-  signalTerminationRoot(): void {
-    this.termination.signalTerminationRoot()
-  }
+  signalTerminationRoot = (): void => this.termination.signalTerminationRoot()
 
   /** Arm escalation after a coordinator begins snapshot-first teardown. */
-  scheduleForceDisposeFallback(): void {
-    this.termination.scheduleForceDisposeFallback()
-  }
+  scheduleForceDisposeFallback = (): void => this.termination.scheduleForceDisposeFallback()
 
-  forceKillAndWaitForExit(timeoutMs?: number, idleGuard?: PosixIdlePtyGuard): Promise<void> {
-    return this.termination.forceKillAndWaitForExit(timeoutMs, idleGuard)
-  }
+  forceKillAndWaitForExit = (timeoutMs?: number, idleGuard?: PosixIdlePtyGuard): Promise<void> =>
+    this.termination.forceKillAndWaitForExit(timeoutMs, idleGuard)
 
   cancelTermination = (): void => this.termination.cancelTermination()
 
-  signal(sig: string): void {
-    this.termination.signal(sig)
-  }
+  signal = (sig: string): void => this.termination.signal(sig)
 
   attachClient(client: Omit<AttachedClient, 'token'>): symbol {
     const firstViewer = !this.output.hasAttachedClients

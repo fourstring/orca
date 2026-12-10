@@ -153,6 +153,9 @@ export function installCommandInferredPaneAgent(session: ConnectPanePtySession):
       session.deletePendingShellCommandCharacterAtCursor()
     } else if (final === '~' && (params === '200' || params === '201')) {
       // Bracketed paste wrappers are terminal framing, not shell command text.
+    } else if (final === 'M' && params === '') {
+      // X10/VT200 mouse report carries 3 trailing raw bytes after CSI M.
+      return Math.min(data.length, cursor + 4)
     } else {
       session.resetPendingShellCommandLine()
     }

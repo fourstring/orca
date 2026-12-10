@@ -6,6 +6,7 @@ import type { TerminalAgent } from '../../../../shared/agent-status/identity/ter
 import { iterateTerminalInputChunks } from '../../../../shared/terminal/input/terminal-input'
 import type { TerminalInputSource } from './terminal-input-admission'
 import type { TerminalInputKind } from '../../../../shared/terminal/input/terminal-input-kind'
+import type { TerminalInputEncoding } from '../../../../shared/terminal/input/terminal-binary-input'
 import {
   WRITE_ACCEPTED,
   writeRefused,
@@ -16,6 +17,7 @@ import {
 export type RuntimeTerminalWriteOptions = {
   inputSource?: TerminalInputSource
   inputKind: TerminalInputKind
+  encoding?: TerminalInputEncoding
   /** Exempts Orca-internal writes whose exact bytes must not be rewritten by plugin hooks. */
   bypassPluginHooks?: true
   signal?: AbortSignal
@@ -32,14 +34,20 @@ export type RuntimeTerminalWriteOptions = {
 
 export class RuntimeTerminalWriter {
   constructor(
-    private readonly write: (ptyId: string, data: string, inputKind: TerminalInputKind) => boolean,
+    private readonly write: (
+      ptyId: string,
+      data: string,
+      inputKind: TerminalInputKind,
+      encoding?: TerminalInputEncoding
+    ) => boolean,
     private readonly getWriteHostPlatform: (ptyId: string) => NodeJS.Platform = () =>
       process.platform,
     private readonly getAgent: (ptyId: string) => TerminalAgent | null = () => null,
     private readonly writeWithSettlement?: (
       ptyId: string,
       data: string,
-      inputKind: TerminalInputKind
+      inputKind: TerminalInputKind,
+      encoding?: TerminalInputEncoding
     ) => WriteSettlement | Promise<WriteSettlement>,
     private readonly claimIdleShellPrompt: (ptyId: string) => Promise<boolean> = async () => false
   ) {}
@@ -172,8 +180,12 @@ export class RuntimeTerminalWriter {
     data: string,
     options: RuntimeTerminalWriteOptions
   ): Promise<WriteSettlement | undefined> {
+    const encoding = options.encoding === 'latin1' ? 'latin1' : undefined
     if (!options.requireWriteSettlement) {
-      if (!this.write(ptyId, data, options.inputKind)) {
+      const accepted = encoding
+        ? this.write(ptyId, data, options.inputKind, encoding)
+        : this.write(ptyId, data, options.inputKind)
+      if (!accepted) {
         throw new Error(options.suffixFailureError ?? 'terminal_not_writable')
       }
       return undefined
@@ -182,7 +194,9 @@ export class RuntimeTerminalWriter {
       return writeRefused('provider_cannot_settle')
     }
     try {
-      return await this.writeWithSettlement(ptyId, data, options.inputKind)
+      return encoding
+        ? await this.writeWithSettlement(ptyId, data, options.inputKind, encoding)
+        : await this.writeWithSettlement(ptyId, data, options.inputKind)
     } catch {
       return writeUnverifiable('provider_threw_after_handoff', true)
     }

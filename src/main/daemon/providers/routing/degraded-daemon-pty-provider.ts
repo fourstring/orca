@@ -25,6 +25,10 @@ import {
 import { DegradedDaemonFreshSpawnRouter } from './degraded-daemon-fresh-spawn-routing'
 import { DegradedDaemonOwnerRecovery } from './degraded-daemon-owner-recovery'
 import type { WriteSettlement } from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
+import {
+  optionalLatin1Arg,
+  type TerminalInputEncoding
+} from '../../../../shared/terminal/input/terminal-binary-input'
 
 export class DegradedDaemonPtyProvider implements IPtyProvider {
   readonly isDegraded = true
@@ -122,13 +126,15 @@ export class DegradedDaemonPtyProvider implements IPtyProvider {
       this.ownerRecovery.resolveFencedOwner(request.id, request.expectedIncarnationId)
     )
 
-  write(id: string, data: string): boolean | void {
-    return this.providerFor(id).write(id, data)
-  }
+  write = (id: string, data: string, encoding?: TerminalInputEncoding): boolean | void =>
+    this.providerFor(id).write(id, data, ...optionalLatin1Arg(encoding))
 
-  async writeWithSettlement(id: string, data: string): Promise<WriteSettlement> {
-    return await this.providerFor(id).writeWithSettlement(id, data)
-  }
+  writeWithSettlement = async (
+    id: string,
+    data: string,
+    encoding?: TerminalInputEncoding
+  ): Promise<WriteSettlement> =>
+    await this.providerFor(id).writeWithSettlement(id, data, ...optionalLatin1Arg(encoding))
 
   resize(id: string, cols: number, rows: number): void {
     this.providerFor(id).resize(id, cols, rows)
@@ -337,17 +343,9 @@ export class DegradedDaemonPtyProvider implements IPtyProvider {
     await Promise.all(this.allDaemonAdapters().map((adapter) => adapter.disconnectOnly()))
   }
 
-  getCurrentAdapter(): DaemonPtyAdapter {
-    return this.current
-  }
-
-  getLegacyAdapters(): readonly DaemonPtyAdapter[] {
-    return this.legacy
-  }
-
-  getAllAdapters(): readonly DaemonPtyAdapter[] {
-    return this.allDaemonAdapters()
-  }
+  getCurrentAdapter = (): DaemonPtyAdapter => this.current
+  getLegacyAdapters = (): readonly DaemonPtyAdapter[] => this.legacy
+  getAllAdapters = (): readonly DaemonPtyAdapter[] => this.allDaemonAdapters()
 
   private providerFor(sessionId: string): IPtyProvider {
     return (
@@ -357,13 +355,9 @@ export class DegradedDaemonPtyProvider implements IPtyProvider {
     )
   }
 
-  private findProviderForExistingSession(sessionId: string): IPtyProvider | null {
-    return adoptOwningProvider(this.sessionProviders, this.allProviders(), sessionId)
-  }
+  private findProviderForExistingSession = (sessionId: string): IPtyProvider | null =>
+    adoptOwningProvider(this.sessionProviders, this.allProviders(), sessionId)
 
-  private allProviders(): IPtyProvider[] {
-    return [this.fallback, ...this.allDaemonAdapters()]
-  }
-
+  private allProviders = (): IPtyProvider[] => [this.fallback, ...this.allDaemonAdapters()]
   private allDaemonAdapters = (): DaemonPtyAdapter[] => [this.current, ...this.legacy]
 }
