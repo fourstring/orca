@@ -1,0 +1,226 @@
+import { randomUUID } from 'node:crypto'
+import { agentSessionRefusalError } from '../../shared/agent-session/failures/agent-session-wire-refusals'
+import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
+import type { StructuredAgentSessionCaller } from '../native-chat/agent-session-wire/host/structured-agent-session-host-types'
+import { mintAgentSessionOperationId } from '../runtime/orchestration/mailbox/structured-pointer/structured-pointer-operation-id'
+import { readInlineChatBranchSeed } from './inline-chat-branch-seed'
+import type {
+  BranchInlineChatInWorkspaceInput,
+  ForkInlineChatThreadInput,
+  InlineChatBranchedThreadResult,
+  InlineChatForkedThreadResult
+} from './inline-chat-session-bridge-types'
+import {
+  buildInlineChatCreateEnvelope,
+  commitTablessInlineChatFork,
+  createTablessInlineChatSession,
+  loadReplayedInlineChatThread,
+  persistInlineChatOrRollback,
+  type InlineChatSessionCreationContext
+} from './inline-chat-session-creation'
+import {
+  buildInlineChatCreateOptions,
+  InlineChatCrossWorktreeForkError,
+  InlineChatThreadNotFoundError,
+  supportsInlineChatPermissionMode
+} from './inline-chat-session-policy'
+
+export type InlineChatBranchingContext = InlineChatSessionCreationContext & {
+  defaultCaller: StructuredAgentSessionCaller
+  formatDeliveredInstructionsContext: (record: AgentSessionRecord) => string
+  now: () => number
+}
+
+/** Same-worktree native fork: serialized via `serializeCreateIntent`, `tab: null`, inherits `delivered_instructions_key`. */
+export async function forkInlineChatThread(
+  ctx: InlineChatBranchingContext,
+  input: ForkInlineChatThreadInput
+): Promise<InlineChatForkedThreadResult> {
+  const sourceThread = ctx.db.getThreadById(input.sourceThreadId)
+  if (!sourceThread) {
+    throw new InlineChatThreadNotFoundError(input.sourceThreadId)
+  }
+  if (sourceThread.originWorktreeIdentityKey !== input.currentWorktreeIdentityKey) {
+    throw new InlineChatCrossWorktreeForkError(
+      sourceThread.id,
+      sourceThread.originWorktreeIdentityKey,
+      input.currentWorktreeIdentityKey
+    )
+  }
+  const host = await ctx.ensureHost()
+  const sourceRecord = host.deps.store.getRecord(sourceThread.sessionId)
+  if (!sourceRecord) {
+    throw agentSessionRefusalError(
+      'agent_session_identity_required',
+      { reason: 'recordMissing' },
+      `Source inline chat session ${sourceThread.sessionId} is missing.`
+    )
+  }
+  const agent = sourceRecord.provider
+  const caller = input.caller ?? ctx.defaultCaller
+  const sessionId = input.sessionId ?? randomUUID()
+  const clientOperationId = input.clientOperationId ?? mintAgentSessionOperationId(ctx.now())
+  const title = input.title?.trim() || sourceThread.title
+  const forkFrom = { sessionId: sourceThread.sessionId, throughItemId: input.throughItemId }
+  const envelope = buildInlineChatCreateEnvelope({
+    sessionId,
+    clientOperationId,
+    worktree: input.worktree,
+    agent,
+    forkFrom,
+    ...(title ? { userConversationName: title } : {})
+  })
+  return host.serializeCreateIntent(caller.callerKey, envelope, async () => {
+    const { replayed } = await commitTablessInlineChatFork(ctx, {
+      host,
+      envelope,
+      worktree: input.worktree,
+      agent,
+      caller,
+      forkFrom,
+      userConversationName: title || undefined
+    })
+    if (replayed) {
+      const existing = loadReplayedInlineChatThread(ctx.db, sessionId)
+      if (existing) {
+        return {
+          ...existing,
+          sessionId,
+          agentId: agent,
+          supportsPermissionMode: supportsInlineChatPermissionMode(agent),
+          replayed: true
+        }
+      }
+    }
+    const forkedRecord = host.deps.store.getRecord(sessionId)
+    const shouldInherit =
+      input.inheritDeliveredInstructions !== false &&
+      sourceThread.deliveredInstructionsKey !== null &&
+      (input.expectedInstructionsKey === undefined ||
+        sourceThread.deliveredInstructionsKey === input.expectedInstructionsKey) &&
+      forkedRecord !== null
+    const deliveredInstructionsKey = shouldInherit ? sourceThread.deliveredInstructionsKey : null
+    const deliveredInstructionsContext = shouldInherit
+      ? ctx.formatDeliveredInstructionsContext(forkedRecord)
+      : null
+    const persisted = await persistInlineChatOrRollback(ctx, sessionId, host, () =>
+      ctx.db.createThreadOnAnchor(
+        sourceThread.anchorId,
+        {
+          id: input.threadId,
+          sessionId,
+          parentThreadId: sourceThread.id,
+          forkSourceItemId: input.throughItemId,
+          forkKind: 'native-fork',
+          originWorkspaceId: input.currentWorkspaceId,
+          originWorktreeIdentityKey: input.currentWorktreeIdentityKey,
+          title,
+          seedContextJson: null,
+          deliveredInstructionsKey,
+          deliveredInstructionsContext
+        },
+        input.remoteKeys ?? []
+      )
+    )
+    return {
+      ...persisted,
+      sessionId,
+      agentId: agent,
+      supportsPermissionMode: supportsInlineChatPermissionMode(agent),
+      replayed
+    }
+  })
+}
+
+/** Cross-worktree branch/continuation: reads source transcript through `throughItemId` and opens a fresh `tab: null` session. */
+export async function branchInlineChatInWorkspace(
+  ctx: InlineChatBranchingContext,
+  input: BranchInlineChatInWorkspaceInput
+): Promise<InlineChatBranchedThreadResult> {
+  const sourceThread = ctx.db.getThreadById(input.sourceThreadId)
+  if (!sourceThread) {
+    throw new InlineChatThreadNotFoundError(input.sourceThreadId)
+  }
+  const host = await ctx.ensureHost()
+  const agent =
+    input.agent ??
+    host.deps.store.getRecord(sourceThread.sessionId)?.provider ??
+    host.deps.store.getConversation(sourceThread.sessionId)?.provider
+  if (!agent) {
+    throw agentSessionRefusalError(
+      'agent_session_identity_required',
+      { reason: 'recordMissing' },
+      `Source inline chat session ${sourceThread.sessionId} is missing.`
+    )
+  }
+  const seed = await readInlineChatBranchSeed({
+    host,
+    sourceThread,
+    throughItemId: input.throughItemId,
+    maxBytes: input.maxPriorConversationBytes
+  })
+  const caller = input.caller ?? ctx.defaultCaller
+  const sessionId = input.sessionId ?? randomUUID()
+  const clientOperationId = input.clientOperationId ?? mintAgentSessionOperationId(ctx.now())
+  const title = input.title?.trim() || sourceThread.title
+  const optionConfig = buildInlineChatCreateOptions({
+    agent,
+    permissionMode: input.permissionMode,
+    options: input.options,
+    selection: input.selection
+  })
+  const { host: createdHost, replayed } = await createTablessInlineChatSession(ctx, {
+    sessionId,
+    clientOperationId,
+    worktree: input.worktree,
+    agent,
+    caller,
+    options: optionConfig.options,
+    optionsMode: input.optionsMode,
+    userConversationName: title || undefined
+  })
+  if (replayed) {
+    const existing = loadReplayedInlineChatThread(ctx.db, sessionId)
+    if (existing) {
+      return {
+        ...existing,
+        sessionId,
+        agentId: agent,
+        supportsPermissionMode: optionConfig.supportsPermissionMode,
+        permissionMode: optionConfig.permissionMode,
+        seedContext: seed.seedContext,
+        seedTruncated: seed.truncated,
+        replayed: true
+      }
+    }
+  }
+  const persisted = await persistInlineChatOrRollback(ctx, sessionId, createdHost, () =>
+    ctx.db.createThreadOnAnchor(
+      sourceThread.anchorId,
+      {
+        id: input.threadId,
+        sessionId,
+        parentThreadId: sourceThread.id,
+        forkSourceItemId: input.throughItemId ?? null,
+        forkKind: 'cross-worktree-branch',
+        originWorkspaceId: input.currentWorkspaceId,
+        originWorktreeIdentityKey: input.currentWorktreeIdentityKey,
+        title,
+        seedContextJson: seed.seedContextJson,
+        deliveredInstructionsKey: null,
+        deliveredInstructionsContext: null
+      },
+      input.remoteKeys ?? []
+    )
+  )
+  return {
+    ...persisted,
+    sessionId,
+    agentId: agent,
+    supportsPermissionMode: optionConfig.supportsPermissionMode,
+    permissionMode: optionConfig.permissionMode,
+    seedContext: seed.seedContext,
+    seedTruncated: seed.truncated,
+    replayed
+  }
+}
