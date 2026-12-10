@@ -2,6 +2,22 @@
 
 All notable changes to this custom build of Orca (`fourstring/orca`) are documented in this file.
 
+## [1.4.214-custom.0.5.0] - 2026-12-11
+
+### Features
+
+- **terminal**: Subscribe to xterm.js `onBinary` across main terminal panes and standalone terminals (`PlainSshTerminalView`, `AgentTerminalPreview`) to support legacy X10/VT200 default-encoding mouse reporting (`\x1b[M<cb><cx><cy>`) in CLI/TUI apps such as `htop`.
+- **terminal**: Thread raw 8-bit `latin1` binary input end-to-end across local PTYs, daemon sessions (negotiated via control-hello `binaryInput` without colliding with upstream protocol numbers), Rust PTY hosts, and remote `orcad` multiplexed streams (`BinaryInput` opcode), delivering high-coordinate octets (`96..223`) verbatim on POSIX hosts while safely dropping unrepresentable high-byte reports on Windows ConPTY, older daemons/remotes, and legacy relays without UTF-8 corruption, leaked keystrokes, or false pane recovery.
+- **editor**: Support inline line and range review comments directly in regular Monaco code editors alongside diff editors, reusing the unified review-notes store, decorators, and jump-to-comment navigation.
+- **editor**: Synchronize `diffComments` live across primary and detached auxiliary windows via window-bus broadcasts and support batch-sending review notes (`Send` / `Add to chat`) from detached windows to running agents across workspaces or to a newly launched primary agent tab.
+- **multi-window**: Move open editor tabs (`edit`, `markdown-preview`, and single-file `diff`) between the main window and detached right-sidebar windows via the tab context menu, guarded by physical-file transfer locks, autosave quiesce holds, buffer flushes, redock/close race guards, and SSH/WSL/folder workspace routing.
+- **multi-window**: Add a top-level `Add to current chat` quick action directly above `Add to chat` in Native Chat and CLI terminal selection context menus.
+
+### Bug Fixes
+
+- **terminal**: Strip VT200 `CSI M` 3-byte mouse payloads during shell-command inference so mouse reports do not pollute pending command buffers.
+- **multi-window**: Route transferred editor tabs strictly by provenance, explicit `runtimeEnvironmentId`, or workspace owner instead of falling back to global `activeRuntimeEnvironmentId`, preventing cross-host misrouting when switching active servers.
+
 ## [1.4.214-custom.0.4.2] - 2026-12-09
 
 ### Bug Fixes
