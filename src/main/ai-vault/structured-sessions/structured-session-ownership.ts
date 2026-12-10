@@ -34,6 +34,7 @@ import {
   resumesOwnedSession,
   type HistoryRowWithOwner
 } from './history-row-ownership-lookup'
+import { readInlineChatProviderHandleIndex } from '../../inline-chat/inline-chat-provider-handle-index'
 import { ensureStructuredAgentSessionHostUnlessRefused } from '../../runtime/agent-session/installation/structured-agent-session-host-refusal'
 import {
   listStructuredProviderSessionOwnership,
@@ -47,6 +48,19 @@ export type StructuredChatOpener = (agent: StructuredAgentId) => boolean
 
 export const OPENS_EVERY_STRUCTURED_CHAT: StructuredChatOpener = () => true
 
+function withProjectedSessions(
+  result: AiVaultListResult,
+  sessions: AiVaultListResult['sessions']
+): AiVaultListResult {
+  const hidden = result.sessions.length - sessions.length
+  if (hidden === 0 && sessions.every((row, index) => row === result.sessions[index])) {
+    return result
+  }
+  return hidden === 0
+    ? { ...result, sessions }
+    : { ...result, sessions, hiddenRowCount: (result.hiddenRowCount ?? 0) + hidden }
+}
+
 export function projectStructuredAiVaultSessions(
   result: AiVaultListResult,
   opensChat: StructuredChatOpener,
@@ -56,7 +70,15 @@ export function projectStructuredAiVaultSessions(
   const owner = historyRowOwnershipLookup()
   const deleted = historyRowOfDeletedChat()
   if (!owner) {
-    return result
+    const inlineChat = readInlineChatProviderHandleIndex()
+    return withProjectedSessions(
+      result,
+      result.sessions.filter(
+        (session) =>
+          session.executionHostId !== LOCAL_EXECUTION_HOST_ID ||
+          !inlineChat.matchesHistoryRow(session)
+      )
+    )
   }
   const rows = result.sessions.flatMap(
     (session): HistoryRowWithOwner<(typeof result.sessions)[number]>[] => {
@@ -72,7 +94,7 @@ export function projectStructuredAiVaultSessions(
           ? []
           : [{ row: session, ownership, filePath: session.filePath }]
       }
-      if (!opensChat(ownership.provider)) {
+      if (ownership.purpose === 'inline-chat' || !opensChat(ownership.provider)) {
         return []
       }
       const row = {
@@ -86,13 +108,7 @@ export function projectStructuredAiVaultSessions(
     }
   )
   const sessions = listsChatOnce ? oneRowPerChat(rows) : rows.map(({ row }) => row)
-  const hidden = result.sessions.length - sessions.length
-  if (hidden === 0 && sessions.every((row, index) => row === result.sessions[index])) {
-    return result
-  }
-  return hidden === 0
-    ? { ...result, sessions }
-    : { ...result, sessions, hiddenRowCount: (result.hiddenRowCount ?? 0) + hidden }
+  return withProjectedSessions(result, sessions)
 }
 
 /** Drop unverified Orca journal hits and apply transport redaction when ownership projection cannot run. */
@@ -103,10 +119,22 @@ export function finalizeUnprojectedSearchResponse(
   if (response.kind !== 'results') {
     return response
   }
+  const inlineChat = readInlineChatProviderHandleIndex()
   return {
     ...response,
     hits: response.hits
-      .filter((hit) => !(hit.source.filePath && isOrcaJournalSessionPath(hit.source.filePath)))
+      .filter(
+        (hit) =>
+          !(hit.source.filePath && isOrcaJournalSessionPath(hit.source.filePath)) &&
+          !(
+            (!hit.executionHostId || hit.executionHostId === LOCAL_EXECUTION_HOST_ID) &&
+            inlineChat.matchesHistoryRow({
+              agent: hit.agent,
+              sessionId: hit.sessionId,
+              filePath: hit.source.filePath
+            })
+          )
+      )
       .map((hit) => redactForTransport(hit, transport))
   }
 }
@@ -139,7 +167,7 @@ export function projectStructuredAiVaultSearchResponse(
             ? []
             : [{ row: redactForTransport(hit, transport), ownership, filePath }]
         }
-        if (!opensChat(ownership.provider)) {
+        if (ownership.purpose === 'inline-chat' || !opensChat(ownership.provider)) {
           return []
         }
         const { resumeCommand: _resumeCommand, ...owned } = hit
