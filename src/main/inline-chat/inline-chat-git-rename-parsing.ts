@@ -21,6 +21,7 @@ export type ParsedGitLogNameStatusCommit = {
 
 export type Pass1RenameStep = {
   commitSha: string | null
+  isMerge: boolean
   oldPath: string
   newPath: string
 }
@@ -28,6 +29,7 @@ export type Pass1RenameStep = {
 export type Pass1BirthInfo = {
   commitSha: string
   path: string
+  parentShas: string[]
   isMerge: boolean
   isRoot: boolean
   kind: 'add' | 'copy'
@@ -39,6 +41,11 @@ export type Pass1LineageSummary = {
   birth: Pass1BirthInfo | null
 }
 
+export type GitPathRenamePair = {
+  oldPath: string
+  newPath: string
+}
+
 const COMMIT_HEADER_PREFIX = 'COMMIT:'
 const RENAME_OR_COPY_STATUS_RE = /^([RC])\d*$/
 const SINGLE_PATH_STATUS_RE = /^[ADMTUXB]+$/
@@ -48,6 +55,14 @@ const RENAME_LIMIT_WARNING_RE =
 
 export function hasGitRenameLimitWarning(stderr: string | undefined): boolean {
   return typeof stderr === 'string' && stderr.length > 0 && RENAME_LIMIT_WARNING_RE.test(stderr)
+}
+
+export function isPureAddStatus(statusCode: string): boolean {
+  return statusCode.length > 0 && /^A+$/.test(statusCode)
+}
+
+export function isPureDeleteStatus(statusCode: string): boolean {
+  return statusCode.length > 0 && /^D+$/.test(statusCode)
 }
 
 function parseCommitHeader(headerBody: string): { commitSha: string; parentShas: string[] } | null {
@@ -78,7 +93,7 @@ function splitNulTokens(stdout: string): string[] {
 }
 
 /**
- * Parse NUL-delimited (`-z`) `git log --format=COMMIT:%H %P --name-status` (or `--format=`) output.
+ * Parse NUL-delimited (`-z`) `git log` / `git diff-tree` `--format=COMMIT:%H %P --name-status` output.
  * Path tokens are read verbatim without trimming so spaces, quotes, tabs, colons, dashes, and UTF-8 survive intact.
  */
 export function parseGitLogNameStatusZ(stdout: string): ParsedGitLogNameStatusCommit[] {
@@ -160,16 +175,10 @@ export function parseGitLogNameStatusZ(stdout: string): ParsedGitLogNameStatusCo
   return commits
 }
 
-export type GitPathRenamePair = {
-  oldPath: string
-  newPath: string
-}
-
 /** Parse NUL-delimited (`-z`) `git diff --name-status` / `git diff-tree --name-status` rename records. */
 export function parseGitDiffRenamesZ(stdout: string): GitPathRenamePair[] {
-  const commits = parseGitLogNameStatusZ(stdout)
   const renames: GitPathRenamePair[] = []
-  for (const commit of commits) {
+  for (const commit of parseGitLogNameStatusZ(stdout)) {
     for (const change of commit.changes) {
       if (change.kind === 'rename') {
         renames.push({ oldPath: change.oldPath, newPath: change.newPath })
@@ -177,10 +186,6 @@ export function parseGitDiffRenamesZ(stdout: string): GitPathRenamePair[] {
     }
   }
   return renames
-}
-
-function isPureAddStatus(statusCode: string): boolean {
-  return statusCode.length > 0 && /^A+$/.test(statusCode)
 }
 
 /**
@@ -197,6 +202,7 @@ export function extractPass1Lineage(
   let birth: Pass1BirthInfo | null = null
 
   for (const commit of commits) {
+    const isMerge = commit.parentShas.length >= 2
     let matchedBirth: Pass1BirthInfo | null = null
     for (const change of commit.changes) {
       if (change.kind === 'rename' && change.newPath === trackedPath) {
@@ -205,6 +211,7 @@ export function extractPass1Lineage(
         }
         renameSteps.push({
           commitSha: commit.commitSha,
+          isMerge,
           oldPath: change.oldPath,
           newPath: change.newPath
         })
@@ -215,7 +222,8 @@ export function extractPass1Lineage(
         matchedBirth = {
           commitSha: commit.commitSha,
           path: trackedPath,
-          isMerge: commit.parentShas.length >= 2,
+          parentShas: [...commit.parentShas],
+          isMerge,
           isRoot: commit.parentShas.length === 0,
           kind: 'copy'
         }
@@ -230,7 +238,8 @@ export function extractPass1Lineage(
         matchedBirth = {
           commitSha: commit.commitSha,
           path: trackedPath,
-          isMerge: commit.parentShas.length >= 2,
+          parentShas: [...commit.parentShas],
+          isMerge,
           isRoot: commit.parentShas.length === 0,
           kind: 'add'
         }
@@ -243,9 +252,5 @@ export function extractPass1Lineage(
     }
   }
 
-  return {
-    historicalPaths: [...historicalSet],
-    renameSteps,
-    birth
-  }
+  return { historicalPaths: [...historicalSet], renameSteps, birth }
 }

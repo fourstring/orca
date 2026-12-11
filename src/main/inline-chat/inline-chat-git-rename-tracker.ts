@@ -12,6 +12,7 @@ import {
   type RenameCommandConfig,
   type RenameCommandContext
 } from './inline-chat-git-rename-commands'
+import { createRenameDeadlineBudget, withRenameBudget } from './inline-chat-git-rename-exec'
 import type { Pass1RenameStep } from './inline-chat-git-rename-parsing'
 import { discoverPass2RenamedPaths } from './inline-chat-git-rename-pass2'
 
@@ -121,8 +122,10 @@ export function createInlineChatGitRenameTracker(
       discoveredRenameSteps.push(...pass1Result.renameSteps)
     }
 
+    const pass2CmdCtx = withRenameBudget(cmdCtx, createRenameDeadlineBudget(config.pass2TimeoutMs))
+
     const pass2 = await discoverPass2RenamedPaths({
-      cmdCtx,
+      cmdCtx: pass2CmdCtx,
       context,
       pass1Result,
       knownPaths,
@@ -131,9 +134,17 @@ export function createInlineChatGitRenameTracker(
     })
     renameLimitExceeded = renameLimitExceeded || pass2.renameLimitExceeded
     renameLookupTimedOut = renameLookupTimedOut || pass2.renameLookupTimedOut
+    if (renameLookupTimedOut) {
+      return {
+        knownPaths,
+        excludedAnchorIds: new Set(),
+        renameLimitExceeded,
+        renameLookupTimedOut: true
+      }
+    }
 
     const dedup = await computeExcludedAnchorIdsForRenames({
-      cmdCtx,
+      cmdCtx: pass2CmdCtx,
       targetCommitSha: context.targetCommitSha,
       lookupPath: context.lookupPath,
       knownPaths,

@@ -1,13 +1,28 @@
-import { isGitCommitAncestor } from './inline-chat-anchor-git-commands'
-import type { InlineChatCommitAnchorWithCandidates } from './inline-chat-git-commit-candidates'
+import type {
+  InlineChatAnchorRefCandidate,
+  InlineChatCommitAnchorWithCandidates
+} from './inline-chat-git-commit-candidates'
 import {
-  findLatestAddCommitForPath,
   readSingleCommitRenames,
   runPass1FollowHistory,
   type Pass1CommandResult,
   type RenameCommandContext
 } from './inline-chat-git-rename-commands'
+import {
+  buildRenamedAwayCommitMap,
+  extractNonMergeBirth,
+  type CutoffCommit
+} from './inline-chat-git-rename-dag'
+import { mapWithConcurrency, RENAME_HELPER_CONCURRENCY } from './inline-chat-git-rename-exec'
 import type { Pass1RenameStep } from './inline-chat-git-rename-parsing'
+import {
+  ancestryKey,
+  findLatestAddCommitForPath,
+  provePathRenamedAwayBeforeAdd,
+  resolveAncestryPairsBounded,
+  type AncestryPair,
+  type RenameAwayProofOutcome
+} from './inline-chat-git-rename-proof'
 
 export type RecreatedFileDeduplicationInput = {
   cmdCtx: RenameCommandContext
@@ -25,182 +40,126 @@ export type RecreatedFileDeduplicationResult = {
   renameLookupTimedOut: boolean
 }
 
-type AncestryPair = { ancestorSha: string; descendantSha: string }
-
 type CutoffOutcome = {
-  lookupCutoffSha: string | null
-  lineageBirthSha: string | null
+  lookupCutoff: CutoffCommit | null
+  lineageBirth: CutoffCommit | null
   renameLimitExceeded: boolean
   renameLookupTimedOut: boolean
-}
-
-function ancestryKey(ancestorSha: string, descendantSha: string): string {
-  return `${ancestorSha}\0${descendantSha}`
-}
-
-async function resolveAncestryPairs(
-  cmdCtx: RenameCommandContext,
-  pairs: readonly AncestryPair[],
-  memo: Map<string, boolean>
-): Promise<void> {
-  const uniquePending: AncestryPair[] = []
-  const seen = new Set<string>()
-  for (const pair of pairs) {
-    const key = ancestryKey(pair.ancestorSha, pair.descendantSha)
-    if (pair.ancestorSha === pair.descendantSha) {
-      memo.set(key, true)
-      continue
-    }
-    if (memo.has(key) || seen.has(key)) {
-      continue
-    }
-    seen.add(key)
-    uniquePending.push(pair)
-  }
-  if (uniquePending.length === 0) {
-    return
-  }
-  const results = await Promise.all(
-    uniquePending.map(async (pair) => ({
-      key: ancestryKey(pair.ancestorSha, pair.descendantSha),
-      isAncestor: await isGitCommitAncestor(
-        cmdCtx.repoRoot,
-        pair.ancestorSha,
-        pair.descendantSha,
-        cmdCtx.gitOptions
-      )
-    }))
-  )
-  for (const item of results) {
-    memo.set(item.key, item.isAncestor)
-  }
-}
-
-function buildRenamedAwayCommitMap(
-  lookupPath: string,
-  knownPaths: ReadonlySet<string>,
-  renameSteps: readonly Pass1RenameStep[]
-): Map<string, string> {
-  const renamedAway = new Map<string, string>()
-  for (const step of renameSteps) {
-    if (
-      step.commitSha !== null &&
-      step.oldPath !== lookupPath &&
-      knownPaths.has(step.oldPath) &&
-      !renamedAway.has(step.oldPath)
-    ) {
-      renamedAway.set(step.oldPath, step.commitSha)
-    }
-  }
-  return renamedAway
-}
-
-function extractTrustworthyBirthSha(pass1: Pass1CommandResult | null): string | null {
-  if (
-    pass1 === null ||
-    pass1.timedOut ||
-    pass1.renameLimitExceeded ||
-    pass1.birth === null ||
-    pass1.birth.isMerge ||
-    pass1.birth.isRoot
-  ) {
-    return null
-  }
-  return pass1.birth.commitSha
 }
 
 async function resolveLookupPathCutoff(
   input: RecreatedFileDeduplicationInput,
   lookupCandidateShas: readonly string[],
-  lineageBirthSha: string | null,
+  hasExternalTrackingAnchor: boolean,
+  lineageBirth: CutoffCommit | null,
   ancestryMemo: Map<string, boolean>
 ): Promise<CutoffOutcome> {
   const { cmdCtx, targetCommitSha, lookupPath, pass1 } = input
-  const noCutoff = (timedOut = false, limitExceeded = false): CutoffOutcome => ({
-    lookupCutoffSha: null,
-    lineageBirthSha,
+  const result = (
+    lookupCutoff: CutoffCommit | null,
+    timedOut = false,
+    limitExceeded = false,
+    birth = lineageBirth
+  ): CutoffOutcome => ({
+    lookupCutoff,
+    lineageBirth: birth,
     renameLimitExceeded: limitExceeded,
     renameLookupTimedOut: timedOut
   })
   if (lookupCandidateShas.length === 0) {
-    return noCutoff()
-  }
-  if (lineageBirthSha !== null && pass1 !== null && pass1.renameSteps.length === 0) {
-    return {
-      lookupCutoffSha: lineageBirthSha,
-      lineageBirthSha,
-      renameLimitExceeded: false,
-      renameLookupTimedOut: false
-    }
-  }
-  if (
-    pass1 !== null &&
-    !pass1.timedOut &&
-    !pass1.renameLimitExceeded &&
-    pass1.renameSteps.length > 0
-  ) {
-    const firstStep = pass1.renameSteps[0]
-    const lookupWasEarlierName = pass1.renameSteps.some((step) => step.oldPath === lookupPath)
-    return {
-      lookupCutoffSha:
-        !lookupWasEarlierName && firstStep.newPath === lookupPath ? firstStep.commitSha : null,
-      lineageBirthSha,
-      renameLimitExceeded: false,
-      renameLookupTimedOut: false
-    }
+    return result(null)
   }
 
   const latestAdd = await findLatestAddCommitForPath(cmdCtx, targetCommitSha, lookupPath)
   if (latestAdd.timedOut || latestAdd.addCommit === null || latestAdd.addCommit.isRoot) {
-    return noCutoff(latestAdd.timedOut)
+    return result(null, latestAdd.timedOut)
   }
-  const addSha = latestAdd.addCommit.commitSha
-  const preAddPairs = lookupCandidateShas
-    .filter((sha) => sha !== addSha)
-    .map((sha) => ({ ancestorSha: sha, descendantSha: addSha }))
-  await resolveAncestryPairs(cmdCtx, preAddPairs, ancestryMemo)
-  if (
-    !preAddPairs.some(
-      (pair) => ancestryMemo.get(ancestryKey(pair.ancestorSha, pair.descendantSha)) === true
-    )
-  ) {
-    return noCutoff()
+  const addCutoff: CutoffCommit = {
+    commitSha: latestAdd.addCommit.commitSha,
+    firstParentSha: latestAdd.addCommit.firstParentSha
   }
 
-  const singleCommit = await readSingleCommitRenames(cmdCtx, addSha)
+  const preAddPairs = lookupCandidateShas
+    .filter((sha) => sha !== addCutoff.commitSha)
+    .map((sha) => ({ ancestorSha: sha, descendantSha: addCutoff.commitSha }))
+  if ((await resolveAncestryPairsBounded(cmdCtx, preAddPairs, ancestryMemo)).timedOut) {
+    return result(null, true)
+  }
+  const hasPreAddCandidate = preAddPairs.some(
+    (pair) => ancestryMemo.get(ancestryKey(pair.ancestorSha, pair.descendantSha)) === true
+  )
+  if (!hasPreAddCandidate && !hasExternalTrackingAnchor) {
+    return result(null)
+  }
+
+  const singleCommit = await readSingleCommitRenames(cmdCtx, addCutoff.commitSha)
   if (singleCommit.timedOut) {
-    return noCutoff(true, singleCommit.renameLimitExceeded)
+    return result(null, true, singleCommit.renameLimitExceeded)
   }
   if (!singleCommit.renames.some((rename) => rename.newPath === lookupPath)) {
-    return {
-      lookupCutoffSha: addSha,
-      lineageBirthSha,
-      renameLimitExceeded: singleCommit.renameLimitExceeded,
-      renameLookupTimedOut: false
-    }
+    return result(addCutoff, false, singleCommit.renameLimitExceeded)
   }
 
-  // `addSha` renamed a file onto `lookupPath`: distinguish round-trip `a -> b -> a` from `c -> a`.
+  // Distinguish round-trip `a -> b -> a` from replacement `c -> a`.
   const inspectedPass1 = pass1 ?? (await runPass1FollowHistory(cmdCtx, targetCommitSha, lookupPath))
   const renameLimitExceeded = singleCommit.renameLimitExceeded || inspectedPass1.renameLimitExceeded
   if (inspectedPass1.timedOut) {
-    return noCutoff(true, renameLimitExceeded)
+    return result(null, true, renameLimitExceeded)
   }
-  const updatedBirthSha = lineageBirthSha ?? extractTrustworthyBirthSha(inspectedPass1)
   const steps =
     inspectedPass1.renameSteps.length > 0 ? inspectedPass1.renameSteps : input.discoveredRenameSteps
   const isRoundTrip = steps.some((step) => step.oldPath === lookupPath)
-  return {
-    lookupCutoffSha: isRoundTrip ? null : addSha,
-    lineageBirthSha: updatedBirthSha,
+  return result(
+    isRoundTrip ? null : addCutoff,
+    false,
     renameLimitExceeded,
-    renameLookupTimedOut: false
+    lineageBirth ?? extractNonMergeBirth(inspectedPass1)
+  )
+}
+
+function collectCandidateAncestryPairs(
+  matchingAnchors: readonly InlineChatCommitAnchorWithCandidates[],
+  targetCommitSha: string,
+  lookupPath: string,
+  knownPaths: ReadonlySet<string>,
+  cutoff: CutoffOutcome,
+  renamedAwayByPath: ReadonlyMap<string, string>
+): AncestryPair[] {
+  const pairs: AncestryPair[] = []
+  for (const entry of matchingAnchors) {
+    for (const candidate of entry.candidates) {
+      pairs.push({ ancestorSha: candidate.commitSha, descendantSha: targetCommitSha })
+      if (!knownPaths.has(candidate.filePath)) {
+        continue
+      }
+      if (cutoff.lineageBirth !== null && candidate.commitSha !== cutoff.lineageBirth.commitSha) {
+        pairs.push({
+          ancestorSha: candidate.commitSha,
+          descendantSha: cutoff.lineageBirth.commitSha
+        })
+      }
+      if (
+        candidate.filePath === lookupPath &&
+        cutoff.lookupCutoff !== null &&
+        candidate.commitSha !== cutoff.lookupCutoff.commitSha
+      ) {
+        pairs.push({
+          ancestorSha: candidate.commitSha,
+          descendantSha: cutoff.lookupCutoff.commitSha
+        })
+      }
+      const renamedAwaySha = renamedAwayByPath.get(candidate.filePath)
+      if (renamedAwaySha !== undefined) {
+        pairs.push({ ancestorSha: renamedAwaySha, descendantSha: candidate.commitSha })
+      }
+    }
   }
+  return pairs
 }
 
 /**
- * Compute anchor IDs excluded due to recreated filenames (`git mv a b` + recreate `a`,
- * `git rm a` + recreate `a`, `c -> a` replacement) or reverse renamed-away leakage onto `b`.
+ * Compute anchor IDs excluded due to recreated filenames (requiring verified `R: a -> b` rename-away
+ * proof per Spec v7 §4.4), reverse renamed-away leakage onto `b`, and squash-merged tracking rows.
  */
 export async function computeExcludedAnchorIdsForRenames(
   input: RecreatedFileDeduplicationInput
@@ -214,95 +173,149 @@ export async function computeExcludedAnchorIdsForRenames(
   }
 
   const ancestryMemo = new Map<string, boolean>()
+  const proofMemo = new Map<string, RenameAwayProofOutcome>()
   const renamedAwayByPath = buildRenamedAwayCommitMap(
     input.lookupPath,
     input.knownPaths,
     input.discoveredRenameSteps
   )
+
   const lookupCandidateShas = new Set<string>()
+  let hasExternalTrackingAnchor = false
   for (const entry of matchingAnchors) {
+    let matchesLookup = false
     for (const candidate of entry.candidates) {
       if (
         candidate.filePath === input.lookupPath &&
         candidate.commitSha !== input.targetCommitSha
       ) {
         lookupCandidateShas.add(candidate.commitSha)
+        matchesLookup = true
       }
+    }
+    if (
+      matchesLookup &&
+      entry.candidates.some((c) => c.source === 'tracking' && !input.knownPaths.has(c.filePath))
+    ) {
+      hasExternalTrackingAnchor = true
     }
   }
 
   const cutoff = await resolveLookupPathCutoff(
     input,
     [...lookupCandidateShas],
-    extractTrustworthyBirthSha(input.pass1),
+    hasExternalTrackingAnchor,
+    extractNonMergeBirth(input.pass1),
     ancestryMemo
   )
-
-  const pairsToResolve: AncestryPair[] = []
-  for (const entry of matchingAnchors) {
-    for (const candidate of entry.candidates) {
-      if (!input.knownPaths.has(candidate.filePath)) {
-        continue
-      }
-      if (cutoff.lineageBirthSha !== null && candidate.commitSha !== cutoff.lineageBirthSha) {
-        pairsToResolve.push({
-          ancestorSha: candidate.commitSha,
-          descendantSha: cutoff.lineageBirthSha
-        })
-      }
-      if (
-        candidate.filePath === input.lookupPath &&
-        cutoff.lookupCutoffSha !== null &&
-        candidate.commitSha !== cutoff.lookupCutoffSha
-      ) {
-        pairsToResolve.push({
-          ancestorSha: candidate.commitSha,
-          descendantSha: cutoff.lookupCutoffSha
-        })
-      }
-      const renamedAwaySha = renamedAwayByPath.get(candidate.filePath)
-      if (renamedAwaySha !== undefined) {
-        pairsToResolve.push({ ancestorSha: renamedAwaySha, descendantSha: candidate.commitSha })
-      }
-    }
+  let renameLimitExceeded = cutoff.renameLimitExceeded
+  let renameLookupTimedOut = cutoff.renameLookupTimedOut
+  if (renameLookupTimedOut) {
+    return { excludedAnchorIds, renameLimitExceeded, renameLookupTimedOut }
   }
-  await resolveAncestryPairs(input.cmdCtx, pairsToResolve, ancestryMemo)
+
+  const pairs = collectCandidateAncestryPairs(
+    matchingAnchors,
+    input.targetCommitSha,
+    input.lookupPath,
+    input.knownPaths,
+    cutoff,
+    renamedAwayByPath
+  )
+  if ((await resolveAncestryPairsBounded(input.cmdCtx, pairs, ancestryMemo)).timedOut) {
+    return { excludedAnchorIds, renameLimitExceeded, renameLookupTimedOut: true }
+  }
 
   const isStrictAncestor = (olderSha: string, newerSha: string): boolean =>
     olderSha !== newerSha && ancestryMemo.get(ancestryKey(olderSha, newerSha)) === true
+  const isAncestorOrEqual = (olderSha: string, newerSha: string): boolean =>
+    olderSha === newerSha || ancestryMemo.get(ancestryKey(olderSha, newerSha)) === true
 
-  for (const entry of matchingAnchors) {
-    const matchingCandidates = entry.candidates.filter((candidate) =>
-      input.knownPaths.has(candidate.filePath)
-    )
-    const allExcluded = matchingCandidates.every((candidate) => {
-      if (
-        cutoff.lineageBirthSha !== null &&
-        isStrictAncestor(candidate.commitSha, cutoff.lineageBirthSha)
-      ) {
-        return true
-      }
-      if (
-        candidate.filePath === input.lookupPath &&
-        cutoff.lookupCutoffSha !== null &&
-        isStrictAncestor(candidate.commitSha, cutoff.lookupCutoffSha)
-      ) {
-        return true
-      }
-      const renamedAwaySha = renamedAwayByPath.get(candidate.filePath)
-      return (
-        renamedAwaySha !== undefined &&
-        ancestryMemo.get(ancestryKey(renamedAwaySha, candidate.commitSha)) === true
-      )
+  const proveCutoff = async (
+    refSha: string,
+    targetCutoff: CutoffCommit,
+    filePath: string,
+    extraInspectionCommitSha?: string
+  ): Promise<boolean> => {
+    const proof = await provePathRenamedAwayBeforeAdd({
+      cmdCtx: input.cmdCtx,
+      refSha,
+      addCommitSha: targetCutoff.commitSha,
+      addFirstParentSha: targetCutoff.firstParentSha,
+      targetCommitSha: input.targetCommitSha,
+      lookupPath: input.lookupPath,
+      filePath,
+      extraInspectionCommitSha,
+      proofMemo
     })
-    if (allExcluded) {
-      excludedAnchorIds.add(entry.item.anchor.id)
+    renameLimitExceeded = renameLimitExceeded || proof.renameLimitExceeded
+    renameLookupTimedOut = renameLookupTimedOut || proof.timedOut
+    return proof.proven
+  }
+
+  const evaluateCandidate = async (candidate: InlineChatAnchorRefCandidate): Promise<boolean> => {
+    const renamedAwaySha = renamedAwayByPath.get(candidate.filePath)
+    if (renamedAwaySha !== undefined && isAncestorOrEqual(renamedAwaySha, candidate.commitSha)) {
+      return true
+    }
+    if (
+      candidate.filePath === input.lookupPath &&
+      cutoff.lookupCutoff !== null &&
+      isStrictAncestor(candidate.commitSha, cutoff.lookupCutoff.commitSha) &&
+      (await proveCutoff(candidate.commitSha, cutoff.lookupCutoff, input.lookupPath))
+    ) {
+      return true
+    }
+    if (
+      cutoff.lineageBirth !== null &&
+      isStrictAncestor(candidate.commitSha, cutoff.lineageBirth.commitSha) &&
+      (await proveCutoff(candidate.commitSha, cutoff.lineageBirth, candidate.filePath))
+    ) {
+      return true
+    }
+    return false
+  }
+
+  const anchorDecisions = await mapWithConcurrency(
+    matchingAnchors,
+    RENAME_HELPER_CONCURRENCY,
+    async (entry) => {
+      const matching = entry.candidates.filter((c) => input.knownPaths.has(c.filePath))
+      const ancestorMatching = matching.filter((c) =>
+        isAncestorOrEqual(c.commitSha, input.targetCommitSha)
+      )
+      if (ancestorMatching.length > 0) {
+        const flags = await Promise.all(ancestorMatching.map(evaluateCandidate))
+        return { anchorId: entry.item.anchor.id, exclude: flags.every(Boolean) }
+      }
+      const externalTrack = entry.candidates.find(
+        (c) =>
+          c.source === 'tracking' &&
+          !input.knownPaths.has(c.filePath) &&
+          isAncestorOrEqual(c.commitSha, input.targetCommitSha)
+      )
+      if (
+        externalTrack !== undefined &&
+        cutoff.lookupCutoff !== null &&
+        matching.every((c) => c.filePath === input.lookupPath) &&
+        (await proveCutoff(
+          matching[0].commitSha,
+          cutoff.lookupCutoff,
+          input.lookupPath,
+          externalTrack.commitSha
+        ))
+      ) {
+        return { anchorId: entry.item.anchor.id, exclude: true }
+      }
+      const flags = await Promise.all(matching.map(evaluateCandidate))
+      return { anchorId: entry.item.anchor.id, exclude: flags.every(Boolean) }
+    }
+  )
+
+  for (const decision of anchorDecisions) {
+    if (decision.exclude) {
+      excludedAnchorIds.add(decision.anchorId)
     }
   }
-
-  return {
-    excludedAnchorIds,
-    renameLimitExceeded: cutoff.renameLimitExceeded,
-    renameLookupTimedOut: cutoff.renameLookupTimedOut
-  }
+  return { excludedAnchorIds, renameLimitExceeded, renameLookupTimedOut }
 }

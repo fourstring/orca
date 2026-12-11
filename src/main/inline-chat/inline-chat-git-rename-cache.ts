@@ -14,14 +14,14 @@ export type CachedPass1History = {
   renameLimitExceeded: boolean
 }
 
-export type Pass2CommitRenameEdge = {
-  commitSha: string | null
-  oldPath: string
-  newPath: string
+export type Pass2CommitRenamesNode = {
+  commitSha: string
+  parentShas: readonly string[]
+  renames: readonly GitPathRenamePair[]
 }
 
-export type CachedPass2RecentLog = {
-  edges: readonly Pass2CommitRenameEdge[]
+export type CachedPass2CommitWindow = {
+  nodes: readonly Pass2CommitRenamesNode[]
   renameLimitExceeded: boolean
 }
 
@@ -32,8 +32,12 @@ export type CachedRenamePairList = {
 
 export type CachedLatestAddCommit = {
   commitSha: string
+  firstParentSha: string | null
   isRoot: boolean
-  isMerge: boolean
+}
+
+export type CachedDeleteCommit = {
+  commitSha: string
 }
 
 type ScopedEntry<T> = {
@@ -43,9 +47,10 @@ type ScopedEntry<T> = {
 }
 
 const PASS1_HISTORY_CACHE_MAX = 256
-const PASS2_RECENT_LOG_CACHE_MAX = 128
+const PASS2_WINDOW_CACHE_MAX = 128
 const PASS2_PAIR_DIFF_CACHE_MAX = 512
 const LATEST_ADD_COMMIT_CACHE_MAX = 512
+const LATEST_DELETE_COMMIT_CACHE_MAX = 512
 const COMMIT_RENAMES_CACHE_MAX = 512
 
 class BoundedRenameLruCache<T> {
@@ -114,17 +119,20 @@ function buildPathCandidates(rawPath: string): string[] {
   return candidates
 }
 
-/** Bounded per-repo LRU caches for Pass 1, Pass 2, and recreated-filename add-commit queries. */
+/** Bounded per-repo LRU caches for Pass 1, Pass 2 windows/diffs, and recreated-filename queries. */
 export class InlineChatGitRenameCacheStore {
   readonly pass1History = new BoundedRenameLruCache<CachedPass1History>(PASS1_HISTORY_CACHE_MAX)
-  readonly pass2RecentLog = new BoundedRenameLruCache<CachedPass2RecentLog>(
-    PASS2_RECENT_LOG_CACHE_MAX
+  readonly pass2CommitWindows = new BoundedRenameLruCache<CachedPass2CommitWindow>(
+    PASS2_WINDOW_CACHE_MAX
   )
   readonly pass2PairDiffs = new BoundedRenameLruCache<CachedRenamePairList>(
     PASS2_PAIR_DIFF_CACHE_MAX
   )
   readonly latestAddCommits = new BoundedRenameLruCache<CachedLatestAddCommit | null>(
     LATEST_ADD_COMMIT_CACHE_MAX
+  )
+  readonly latestDeleteCommits = new BoundedRenameLruCache<CachedDeleteCommit | null>(
+    LATEST_DELETE_COMMIT_CACHE_MAX
   )
   readonly commitRenames = new BoundedRenameLruCache<CachedRenamePairList>(COMMIT_RENAMES_CACHE_MAX)
 
@@ -163,9 +171,10 @@ export class InlineChatGitRenameCacheStore {
     this.generation += 1
     if (options.clearImmutable) {
       this.pass1History.clear()
-      this.pass2RecentLog.clear()
+      this.pass2CommitWindows.clear()
       this.pass2PairDiffs.clear()
       this.latestAddCommits.clear()
+      this.latestDeleteCommits.clear()
       this.commitRenames.clear()
       this.scopeKeyToPaths.clear()
       return
@@ -202,17 +211,19 @@ export class InlineChatGitRenameCacheStore {
       return
     }
     this.pass1History.deleteMutableByRepoScopeKeys(matchedScopes)
-    this.pass2RecentLog.deleteMutableByRepoScopeKeys(matchedScopes)
+    this.pass2CommitWindows.deleteMutableByRepoScopeKeys(matchedScopes)
     this.pass2PairDiffs.deleteMutableByRepoScopeKeys(matchedScopes)
     this.latestAddCommits.deleteMutableByRepoScopeKeys(matchedScopes)
+    this.latestDeleteCommits.deleteMutableByRepoScopeKeys(matchedScopes)
     this.commitRenames.deleteMutableByRepoScopeKeys(matchedScopes)
   }
 
   private clearAllMutable(): void {
     this.pass1History.deleteAllMutable()
-    this.pass2RecentLog.deleteAllMutable()
+    this.pass2CommitWindows.deleteAllMutable()
     this.pass2PairDiffs.deleteAllMutable()
     this.latestAddCommits.deleteAllMutable()
+    this.latestDeleteCommits.deleteAllMutable()
     this.commitRenames.deleteAllMutable()
   }
 }

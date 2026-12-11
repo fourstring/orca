@@ -2,27 +2,29 @@ import {
   isValidGitCommitSha,
   isValidInlineChatRelativePath
 } from '../../shared/inline-chat/inline-chat-path-validation'
-import {
-  batchCheckGitObjects,
-  buildGitBlobSpec,
-  isGitCommitAncestor
-} from './inline-chat-anchor-git-commands'
+import { buildGitBlobSpec } from './inline-chat-anchor-git-commands'
 import type { InlineChatDiscoverRenamedPathsContext } from './inline-chat-anchor-resolver-hooks'
 import {
   getExistingBlob,
   isExistingCommit,
   type InlineChatAnchorRefCandidate
 } from './inline-chat-git-commit-candidates'
-import type { Pass2CommitRenameEdge } from './inline-chat-git-rename-cache'
 import {
   runPass2CommitPairRenames,
-  runPass2RecentCommitRenames,
+  runPass2CommitWindowRenames,
   type Pass1CommandResult,
   type RenameCommandContext
 } from './inline-chat-git-rename-commands'
+import { walkCommitWindowRenames } from './inline-chat-git-rename-dag'
+import {
+  mapWithConcurrency,
+  RENAME_HELPER_CONCURRENCY,
+  runSafeBatchCheck,
+  runSafeIsCommitAncestor
+} from './inline-chat-git-rename-exec'
 import type { Pass1RenameStep } from './inline-chat-git-rename-parsing'
 
-type MissingPathCandidateItem = {
+type ExternalCandidateItem = {
   candidate: InlineChatAnchorRefCandidate
   sortTimestamp: number
 }
@@ -32,34 +34,11 @@ export type Pass2DiscoveryResult = {
   renameLookupTimedOut: boolean
 }
 
-const PASS2_PAIR_DIFF_CONCURRENCY = 4
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  worker: (item: T) => Promise<R>
-): Promise<R[]> {
-  const results: R[] = Array.from({ length: items.length })
-  let nextIndex = 0
-  const runWorker = async (): Promise<void> => {
-    const current = nextIndex
-    if (current >= items.length) {
-      return
-    }
-    nextIndex += 1
-    results[current] = await worker(items[current])
-    await runWorker()
-  }
-  const workerCount = Math.min(concurrency, items.length)
-  await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
-  return results
-}
-
 function collectExternalCandidates(
   context: InlineChatDiscoverRenamedPathsContext,
   knownPaths: ReadonlySet<string>
-): MissingPathCandidateItem[] {
-  const items: MissingPathCandidateItem[] = []
+): ExternalCandidateItem[] {
+  const items: ExternalCandidateItem[] = []
   for (const entry of context.commitAnchors) {
     const baseTimestamp = Math.max(
       entry.item.anchor.updatedAt,
@@ -78,11 +57,15 @@ function collectExternalCandidates(
   return items
 }
 
-async function filterMissingTargetPathCandidates(
+async function classifyExternalCandidates(
   cmdCtx: RenameCommandContext,
   targetCommitSha: string,
-  externalItems: readonly MissingPathCandidateItem[]
-): Promise<MissingPathCandidateItem[]> {
+  externalItems: readonly ExternalCandidateItem[]
+): Promise<{
+  timedOut: boolean
+  existingCommitItems: ExternalCandidateItem[]
+  missingTargetPathItems: ExternalCandidateItem[]
+}> {
   const specs: string[] = [`${targetCommitSha}^{commit}`]
   for (const item of externalItems) {
     specs.push(
@@ -90,82 +73,37 @@ async function filterMissingTargetPathCandidates(
       buildGitBlobSpec(targetCommitSha, item.candidate.filePath)
     )
   }
-  const batchMap = await batchCheckGitObjects(cmdCtx.repoRoot, specs, cmdCtx.gitOptions)
+  const checked = await runSafeBatchCheck(cmdCtx, specs)
+  if (checked.timedOut || checked.batchMap === null) {
+    return { timedOut: checked.timedOut, existingCommitItems: [], missingTargetPathItems: [] }
+  }
+  const { batchMap } = checked
   if (!isExistingCommit(batchMap, targetCommitSha)) {
-    return []
+    return { timedOut: false, existingCommitItems: [], missingTargetPathItems: [] }
   }
-  return externalItems.filter(
-    (item) =>
-      isExistingCommit(batchMap, item.candidate.commitSha) &&
+  const existingCommitItems: ExternalCandidateItem[] = []
+  const missingTargetPathItems: ExternalCandidateItem[] = []
+  for (const item of externalItems) {
+    if (!isExistingCommit(batchMap, item.candidate.commitSha)) {
+      continue
+    }
+    existingCommitItems.push(item)
+    if (
       getExistingBlob(batchMap, buildGitBlobSpec(targetCommitSha, item.candidate.filePath)) === null
-  )
-}
-
-async function filterEdgesAfterBirth(
-  cmdCtx: RenameCommandContext,
-  edges: readonly Pass2CommitRenameEdge[],
-  nonMergeBirthSha: string | null
-): Promise<readonly Pass2CommitRenameEdge[]> {
-  if (nonMergeBirthSha === null || edges.length === 0) {
-    return edges
-  }
-  const uniqueShas = new Set<string>()
-  for (const edge of edges) {
-    if (edge.commitSha !== null && edge.commitSha !== nonMergeBirthSha) {
-      uniqueShas.add(edge.commitSha)
+    ) {
+      missingTargetPathItems.push(item)
     }
   }
-  const excludedCommits = new Set<string>()
-  if (uniqueShas.size > 0) {
-    const checks = await Promise.all(
-      [...uniqueShas].map(async (sha) => ({
-        sha,
-        predatesBirth: await isGitCommitAncestor(
-          cmdCtx.repoRoot,
-          sha,
-          nonMergeBirthSha,
-          cmdCtx.gitOptions
-        )
-      }))
-    )
-    for (const check of checks) {
-      if (check.predatesBirth) {
-        excludedCommits.add(check.sha)
-      }
-    }
-  }
-  return edges.filter((edge) => edge.commitSha === null || !excludedCommits.has(edge.commitSha))
-}
-
-function walkReverseRenameEdges(
-  edges: readonly Pass2CommitRenameEdge[],
-  knownPaths: Set<string>,
-  discoveredRenameSteps: Pass1RenameStep[]
-): void {
-  let progress = true
-  while (progress) {
-    progress = false
-    for (const edge of edges) {
-      if (knownPaths.has(edge.newPath) && !knownPaths.has(edge.oldPath)) {
-        knownPaths.add(edge.oldPath)
-        discoveredRenameSteps.push({
-          commitSha: edge.commitSha,
-          oldPath: edge.oldPath,
-          newPath: edge.newPath
-        })
-        progress = true
-      }
-    }
-  }
+  return { timedOut: false, existingCommitItems, missingTargetPathItems }
 }
 
 async function selectPass2RefCommits(
   cmdCtx: RenameCommandContext,
   targetCommitSha: string,
-  remainingMissing: readonly MissingPathCandidateItem[],
+  remainingMissing: readonly ExternalCandidateItem[],
   nonMergeBirthSha: string | null,
   maxRefCommits: number
-): Promise<string[]> {
+): Promise<{ refShas: string[]; timedOut: boolean }> {
   const timestampByRefSha = new Map<string, number>()
   for (const item of remainingMissing) {
     const sha = item.candidate.commitSha
@@ -182,22 +120,29 @@ async function selectPass2RefCommits(
     .slice(0, maxRefCommits)
     .map(([sha]) => sha)
   if (nonMergeBirthSha === null || ordered.length === 0) {
-    return ordered
+    return { refShas: ordered, timedOut: false }
   }
-  const checks = await Promise.all(
-    ordered.map(async (sha) => ({
-      sha,
-      predatesBirth:
-        sha !== nonMergeBirthSha &&
-        (await isGitCommitAncestor(cmdCtx.repoRoot, sha, nonMergeBirthSha, cmdCtx.gitOptions))
-    }))
-  )
-  return checks.filter((check) => !check.predatesBirth).map((check) => check.sha)
+  let timedOut = false
+  const checks = await mapWithConcurrency(ordered, RENAME_HELPER_CONCURRENCY, async (sha) => {
+    if (sha === nonMergeBirthSha) {
+      return { sha, predatesBirth: false }
+    }
+    const check = await runSafeIsCommitAncestor(cmdCtx, sha, nonMergeBirthSha)
+    if (check.timedOut) {
+      timedOut = true
+    }
+    return { sha, predatesBirth: check.isAncestor }
+  })
+  return {
+    refShas: checks.filter((check) => !check.predatesBirth).map((check) => check.sha),
+    timedOut
+  }
 }
 
 /**
- * Pass 2 fallback: batch-check missing paths at `targetCommitSha`, walk recent non-first-parent
- * rename commits transitively, and diff up to `maxRefCommits` remaining ref commits against target.
+ * Pass 2 fallback under a shared deadline: batch-check external candidates, walk bounded
+ * newest-first commit windows (including merged PR branches when Pass 1 stopped at a merge),
+ * and diff up to `maxRefCommits` remaining missing-path commits against `targetCommitSha`.
  */
 export async function discoverPass2RenamedPaths(params: {
   cmdCtx: RenameCommandContext
@@ -213,46 +158,110 @@ export async function discoverPass2RenamedPaths(params: {
     return { renameLimitExceeded: false, renameLookupTimedOut: false }
   }
 
-  const missingAtTarget = await filterMissingTargetPathCandidates(
+  const classified = await classifyExternalCandidates(
     cmdCtx,
     context.targetCommitSha,
     externalItems
   )
-  if (missingAtTarget.length === 0) {
+  if (classified.timedOut) {
+    return { renameLimitExceeded: false, renameLookupTimedOut: true }
+  }
+
+  const mergeBirth =
+    pass1Result !== null &&
+    !pass1Result.timedOut &&
+    pass1Result.birth !== null &&
+    pass1Result.birth.isMerge
+      ? pass1Result.birth
+      : null
+  const shouldWalkRecentWindow =
+    classified.missingTargetPathItems.length > 0 ||
+    (mergeBirth !== null && classified.existingCommitItems.length > 0)
+  if (!shouldWalkRecentWindow) {
     return { renameLimitExceeded: false, renameLookupTimedOut: false }
   }
 
-  const nonMergeBirthSha =
+  const stopAtBirth =
     pass1Result !== null &&
     !pass1Result.renameLimitExceeded &&
     pass1Result.birth !== null &&
     !pass1Result.birth.isMerge &&
     !pass1Result.birth.isRoot
-      ? pass1Result.birth.commitSha
+      ? { commitSha: pass1Result.birth.commitSha, path: pass1Result.birth.path }
       : null
 
-  const recentLog = await runPass2RecentCommitRenames(cmdCtx, context.targetCommitSha)
-  let renameLimitExceeded = recentLog.renameLimitExceeded
-  let renameLookupTimedOut = recentLog.timedOut
-  if (!recentLog.timedOut && recentLog.edges.length > 0) {
-    const validEdges = await filterEdgesAfterBirth(cmdCtx, recentLog.edges, nonMergeBirthSha)
-    walkReverseRenameEdges(validEdges, knownPaths, discoveredRenameSteps)
+  let renameLimitExceeded = false
+  let renameLookupTimedOut = false
+
+  const recentWindow = await runPass2CommitWindowRenames(
+    cmdCtx,
+    [context.targetCommitSha],
+    `recent:${context.targetCommitSha}`
+  )
+  renameLimitExceeded = renameLimitExceeded || recentWindow.renameLimitExceeded
+  renameLookupTimedOut = renameLookupTimedOut || recentWindow.timedOut
+  if (!recentWindow.timedOut && recentWindow.nodes.length > 0) {
+    walkCommitWindowRenames({
+      nodes: recentWindow.nodes,
+      seedCommits: [context.targetCommitSha],
+      seedPaths: new Set([context.lookupPath]),
+      stopAtBirth,
+      knownPaths,
+      discoveredRenameSteps
+    })
   }
 
-  const stillMissing = missingAtTarget.filter((item) => !knownPaths.has(item.candidate.filePath))
+  // If Pass 1 stopped at a merge commit outside the recent-20 window, walk the merged PR branch boundedly.
+  if (
+    !renameLookupTimedOut &&
+    mergeBirth !== null &&
+    mergeBirth.parentShas.length >= 2 &&
+    classified.existingCommitItems.some((item) => !knownPaths.has(item.candidate.filePath))
+  ) {
+    const firstParent = mergeBirth.parentShas[0]
+    const sideParents = mergeBirth.parentShas.slice(1)
+    const mergeWindow = await runPass2CommitWindowRenames(
+      cmdCtx,
+      [...sideParents, '--not', firstParent],
+      `merge:${mergeBirth.commitSha}`
+    )
+    renameLimitExceeded = renameLimitExceeded || mergeWindow.renameLimitExceeded
+    renameLookupTimedOut = renameLookupTimedOut || mergeWindow.timedOut
+    if (!mergeWindow.timedOut && mergeWindow.nodes.length > 0) {
+      walkCommitWindowRenames({
+        nodes: mergeWindow.nodes,
+        seedCommits: sideParents,
+        seedPaths: new Set([mergeBirth.path]),
+        stopAtBirth: null,
+        knownPaths,
+        discoveredRenameSteps
+      })
+    }
+  }
+
+  const stillMissing = classified.missingTargetPathItems.filter(
+    (item) => !knownPaths.has(item.candidate.filePath)
+  )
   if (stillMissing.length === 0 || renameLookupTimedOut) {
     return { renameLimitExceeded, renameLookupTimedOut }
   }
 
-  const refShas = await selectPass2RefCommits(
+  const selected = await selectPass2RefCommits(
     cmdCtx,
     context.targetCommitSha,
     stillMissing,
-    nonMergeBirthSha,
+    stopAtBirth?.commitSha ?? null,
     params.maxRefCommits
   )
-  const pairDiffs = await mapWithConcurrency(refShas, PASS2_PAIR_DIFF_CONCURRENCY, (refSha) =>
-    runPass2CommitPairRenames(cmdCtx, refSha, context.targetCommitSha)
+  renameLookupTimedOut = renameLookupTimedOut || selected.timedOut
+  if (selected.refShas.length === 0 || renameLookupTimedOut) {
+    return { renameLimitExceeded, renameLookupTimedOut }
+  }
+
+  const pairDiffs = await mapWithConcurrency(
+    selected.refShas,
+    RENAME_HELPER_CONCURRENCY,
+    (refSha) => runPass2CommitPairRenames(cmdCtx, refSha, context.targetCommitSha)
   )
   for (const pairDiff of pairDiffs) {
     renameLimitExceeded = renameLimitExceeded || pairDiff.renameLimitExceeded

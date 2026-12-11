@@ -348,7 +348,7 @@ describeWithGit('Pass 2 non-first-parent merge rename fallback', () => {
       resolution: anchoredLine(7, 'keep-anchor-line'.length)
     })
 
-    // Branch 2: created + renamed on feature branch, merged via --no-ff, then buried > 20 commits deep on main.
+    // Branch 2: >pass2MaxCommitCount commits after rename exercises runPass2CommitPairRenames (P1-2) and gitconfig isolation (Nit).
     runGit(['checkout', '-b', 'feature-deep'], repoDir)
     const d1 = commitFiles(
       repoDir,
@@ -362,20 +362,117 @@ describeWithGit('Pass 2 non-first-parent merge rename fallback', () => {
       { 'deep-merged.ts': 'pad\nd1\nd2\ndeep-anchor\nd4\nd5\n' },
       'd2: mv deep-old->deep-merged'
     )
+    for (let index = 0; index < 3; index += 1) {
+      commitFiles(repoDir, { 'deep-side.ts': `side-${index}\n` }, `deep-side-${index}`)
+    }
     runGit(['checkout', 'main'], repoDir)
     commitFiles(repoDir, { 'keep.ts': 'k1\nk2\nk3\n' }, 'm3: main commit')
     runGit(['merge', '--no-ff', 'feature-deep', '-m', 'm4: merge feature-deep'], repoDir)
     let deepHead = runGit(['rev-parse', 'HEAD'], repoDir)
-    for (let index = 0; index < 22; index += 1) {
+    for (let index = 0; index < 4; index += 1) {
       deepHead = commitFiles(repoDir, { 'keep.ts': `k-${index}\n` }, `filler-${index}`)
     }
 
-    const deepResolved = await resolveWithRenames(db, repoDir, 'deep-merged.ts', deepHead)
-    expect(deepResolved.anchored).toHaveLength(1)
-    expect(deepResolved.anchored[0]).toMatchObject({
-      anchorId: deepAnchorId,
-      resolution: anchoredLine(4, 'deep-anchor'.length)
-    })
+    const invokedCommands: string[][] = []
+    const boundedTracker = createInlineChatGitRenameTracker({ pass2MaxCommitCount: 2 })
+    try {
+      const deepResolved = await resolveInlineChatAnchorsForFile({
+        db,
+        workspaceRoot: repoDir,
+        filePath: 'deep-merged.ts',
+        viewTarget: { kind: 'commit', commitSha: deepHead },
+        hooks: { discoverRenamedPaths: boundedTracker.discoverRenamedPaths },
+        gitOptions: {
+          useCache: false,
+          gitExec: (args, options) => {
+            invokedCommands.push(args)
+            return gitExecFileAsync(args, options)
+          }
+        }
+      })
+      expect(deepResolved.anchored).toHaveLength(1)
+      expect(deepResolved.anchored[0]).toMatchObject({
+        anchorId: deepAnchorId,
+        resolution: anchoredLine(4, 'deep-anchor'.length)
+      })
+      expect(
+        invokedCommands.some((args) => args.includes('rev-list') && args.includes('--max-count=2'))
+      ).toBe(true)
+      expect(
+        invokedCommands.some((args) => args.includes('log') && args.includes('--diff-filter=R'))
+      ).toBe(false)
+      expect(
+        invokedCommands.some(
+          (args) =>
+            args.includes('diff') &&
+            args.includes('--diff-filter=R') &&
+            args.includes(d1) &&
+            args.includes(deepHead)
+        )
+      ).toBe(true)
+      for (const args of invokedCommands) {
+        if (args.includes('log')) {
+          expect(args).toContain('--no-ext-diff')
+          expect(args).toContain('--no-textconv')
+          expect(args).toContain('--no-show-signature')
+        }
+        if (args.includes('diff-tree')) {
+          expect(args).toContain('--no-ext-diff')
+          expect(args).toContain('--no-textconv')
+        }
+      }
+    } finally {
+      boundedTracker.dispose()
+    }
+  })
+
+  it('preserves pre-merge anchors on routine 3-way merges (P0-1) and branch anchors after feature mv + --no-ff merge (P0-2)', async () => {
+    const { repoDir } = initRepo({ 'other.ts': 'o0\n' }, 'c0: root')
+    const identity = await resolveGitIdentity(repoDir, 'other.ts')
+    const db = makeDb()
+
+    // P0-1: routine 3-way merge modifying a.ts cleanly on both branches must preserve all pre-merge anchors.
+    const c1 = commitFiles(repoDir, { 'a.ts': 'l1\nl2\nmid-anchor\nl4\nl5\n' }, 'c1: add a.ts')
+    const c1AnchorId = await createCommitAnchor(db, identity, 'a.ts', c1, 3, 'mid-anchor')
+    runGit(['checkout', '-b', 'branch-3way'], repoDir)
+    const b1 = commitFiles(
+      repoDir,
+      { 'a.ts': 'l1-branch\nl2\nmid-anchor\nl4\nl5\n' },
+      'b1: edit l1'
+    )
+    const b1AnchorId = await createCommitAnchor(db, identity, 'a.ts', b1, 1, 'l1-branch')
+    runGit(['checkout', 'main'], repoDir)
+    const m1 = commitFiles(repoDir, { 'a.ts': 'l1\nl2\nmid-anchor\nl4\nl5-main\n' }, 'm1: edit l5')
+    const m1AnchorId = await createCommitAnchor(db, identity, 'a.ts', m1, 5, 'l5-main')
+    runGit(['merge', '--no-ff', 'branch-3way', '-m', 'm2: routine 3-way merge'], repoDir)
+    const m2 = runGit(['rev-parse', 'HEAD'], repoDir)
+
+    const threeWayResolved = await resolveWithRenames(db, repoDir, 'a.ts', m2)
+    expect(threeWayResolved.unanchored).toHaveLength(0)
+    expect(threeWayResolved.anchored.map((a) => a.anchorId).sort()).toEqual(
+      [c1AnchorId, b1AnchorId, m1AnchorId].sort()
+    )
+
+    // P0-2: feature branch does git mv a.ts -> b.ts, then creates anchor on b.ts, then --no-ff merges into main.
+    runGit(['checkout', '-b', 'feat-mv-b'], repoDir)
+    runGit(['mv', 'a.ts', 'b.ts'], repoDir)
+    runGit(['commit', '-m', 'f1: mv a->b'], repoDir)
+    const f2 = commitFiles(
+      repoDir,
+      { 'b.ts': 'l1-branch\nl2\nmid-anchor\nl4\nl5-main\nbranch-b-anchor\n' },
+      'f2: edit b'
+    )
+    const f2AnchorId = await createCommitAnchor(db, identity, 'b.ts', f2, 6, 'branch-b-anchor')
+    runGit(['checkout', 'main'], repoDir)
+    commitFiles(repoDir, { 'other.ts': 'o1\n' }, 'm3: advance main')
+    runGit(['merge', '--no-ff', 'feat-mv-b', '-m', 'm4: merge feat-mv-b'], repoDir)
+    const m4 = runGit(['rev-parse', 'HEAD'], repoDir)
+
+    const mergedB = await resolveWithRenames(db, repoDir, 'b.ts', m4)
+    expect(mergedB.unanchored).toHaveLength(0)
+    expect(mergedB.anchored.map((a) => a.anchorId).sort()).toEqual(
+      [c1AnchorId, b1AnchorId, m1AnchorId, f2AnchorId].sort()
+    )
   })
 })
 
@@ -426,25 +523,36 @@ describeWithGit('Recreated-filename deduplication & reverse leakage protection',
     )
   })
 
-  it('handles identical-content recreate (C100), delete+recreate with sibling branch visibility, initial add, round-trip a->b->a, and merged recreate', async () => {
+  it('handles identical-content C100 recreate, git rm+revert/rewrite (P1-1), round-trip a->b->a, PR branch mv+recreate (P1-3), and squash-merge tracking (P1-4)', async () => {
     const { repoDir } = initRepo({ 'base.ts': 'base\n' }, 'root')
     const identity = await resolveGitIdentity(repoDir, 'base.ts')
     const db = makeDb()
 
-    // 1. Identical-content recreation after git mv (git log --follow emits C100 z.ts -> y.ts).
+    // 1. Identical-content recreation after git mv (C100 z.ts -> y.ts): excluded from y.ts, anchored on z.ts.
     const y1 = commitFiles(repoDir, { 'y.ts': 'id1\nid-anchor\nid3\nid4\n' }, 'y1: add y')
     const oldYAnchorId = await createCommitAnchor(db, identity, 'y.ts', y1, 2, 'id-anchor')
     runGit(['mv', 'y.ts', 'z.ts'], repoDir)
     runGit(['commit', '-m', 'y2: mv y->z'], repoDir)
     const y3 = commitFiles(repoDir, { 'y.ts': 'id1\nid-anchor\nid3\nid4\n' }, 'y3: identical new y')
-
-    const zResolved = await resolveWithRenames(db, repoDir, 'z.ts', y3)
-    expect(zResolved.anchored.map((a) => a.anchorId)).toEqual([oldYAnchorId])
+    expect(
+      (await resolveWithRenames(db, repoDir, 'z.ts', y3)).anchored.map((a) => a.anchorId)
+    ).toEqual([oldYAnchorId])
     const newYResolved = await resolveWithRenames(db, repoDir, 'y.ts', y3)
     expect(newYResolved.anchored).toHaveLength(0)
     expect(newYResolved.unanchored).toHaveLength(0)
 
-    // 2. Delete + recreate with non-ancestor sibling branch anchor preserved for cross-branch toggle.
+    // 2. P1-1: git rm + git revert MUST stay anchored; git rm + rewrite without git mv MUST stay visible in unanchored.
+    const rev1 = commitFiles(repoDir, { 'rev.ts': 'r1\nrev-anchor\nr3\n' }, 'rev1: add rev')
+    const revAnchorId = await createCommitAnchor(db, identity, 'rev.ts', rev1, 2, 'rev-anchor')
+    runGit(['rm', 'rev.ts'], repoDir)
+    runGit(['commit', '-m', 'rev2: delete rev'], repoDir)
+    const revDel = runGit(['rev-parse', 'HEAD'], repoDir)
+    runGit(['revert', '--no-edit', revDel], repoDir)
+    const rev3 = runGit(['rev-parse', 'HEAD'], repoDir)
+    expect(
+      (await resolveWithRenames(db, repoDir, 'rev.ts', rev3)).anchored.map((a) => a.anchorId)
+    ).toEqual([revAnchorId])
+
     const d1 = commitFiles(repoDir, { 'd.ts': 'd-old-1\nd-old-anchor\nd-old-3\n' }, 'd1: add d')
     const oldDAnchorId = await createCommitAnchor(db, identity, 'd.ts', d1, 2, 'd-old-anchor')
     runGit(['checkout', '-b', 'sibling-d'], repoDir)
@@ -464,20 +572,21 @@ describeWithGit('Recreated-filename deduplication & reverse leakage protection',
     runGit(['checkout', 'main'], repoDir)
     runGit(['rm', 'd.ts'], repoDir)
     runGit(['commit', '-m', 'd2: delete d'], repoDir)
-    const d3 = commitFiles(repoDir, { 'd.ts': 'd-fresh-1\nd-fresh-2\n' }, 'd3: recreate d')
+    const d3 = commitFiles(repoDir, { 'd.ts': 'd-fresh-1\nd-fresh-2\n' }, 'd3: rewrite d')
 
     const dDefault = await resolveWithRenames(db, repoDir, 'd.ts', d3)
     expect(dDefault.anchored).toHaveLength(0)
-    expect(dDefault.unanchored).toHaveLength(0)
+    expect(dDefault.unanchored.map((a) => a.anchorId)).toEqual([oldDAnchorId])
     expect(dDefault.hasHiddenNonAncestorUnanchored).toBe(true)
 
     const dWithSibling = await resolveWithRenames(db, repoDir, 'd.ts', d3, {
       includeNonAncestorUnanchored: true
     })
-    expect(dWithSibling.unanchored.map((a) => a.anchorId)).toEqual([siblingDAnchorId])
-    expect(dWithSibling.unanchored.map((a) => a.anchorId)).not.toContain(oldDAnchorId)
+    expect(dWithSibling.unanchored.map((a) => a.anchorId).sort()).toEqual(
+      [oldDAnchorId, siblingDAnchorId].sort()
+    )
 
-    // 3. Round-trip rename `rt.ts -> tmp.ts -> rt.ts`: original anchor MUST remain anchored!
+    // 3. Round-trip rename `rt.ts -> tmp.ts -> rt.ts`: original anchor MUST remain anchored.
     const rt1 = commitFiles(repoDir, { 'rt.ts': 'r1\nrt-anchor\nr3\nr4\n' }, 'rt1: add rt')
     const rtAnchorId = await createCommitAnchor(db, identity, 'rt.ts', rt1, 2, 'rt-anchor')
     runGit(['mv', 'rt.ts', 'tmp.ts'], repoDir)
@@ -488,22 +597,112 @@ describeWithGit('Recreated-filename deduplication & reverse leakage protection',
     expect(rtResolved.anchored.map((a) => a.anchorId)).toEqual([rtAnchorId])
     expect(rtResolved.anchored[0]?.resolution).toEqual(anchoredLine(3, 'rt-anchor'.length))
 
-    // 4. Merged recreation: mv m.ts m-old.ts on main, recreate m.ts on feature branch with anchor at fAdd, merge into main.
-    const m1 = commitFiles(repoDir, { 'm.ts': 'm1\nold-m\nm3\n' }, 'm1: add m')
-    await createCommitAnchor(db, identity, 'm.ts', m1, 2, 'old-m')
-    runGit(['mv', 'm.ts', 'm-old.ts'], repoDir)
-    runGit(['commit', '-m', 'm2: mv m->m-old'], repoDir)
-    runGit(['checkout', '-b', 'feat-recreate-m'], repoDir)
-    const fAdd = commitFiles(repoDir, { 'm.ts': 'n1\nfeat-m\nn3\n' }, 'fAdd: recreate m on feat')
-    const featMAnchorId = await createCommitAnchor(db, identity, 'm.ts', fAdd, 2, 'feat-m')
+    // 4. P1-3: PR branch does git mv pr-a.ts -> pr-b.ts AND recreates pr-a.ts, merged via --no-ff into main.
+    const prBase = commitFiles(
+      repoDir,
+      { 'pr-a.ts': 'p1\npr-old-anchor\np3\np4\n' },
+      'pr0: add pr-a'
+    )
+    const prOldAnchorId = await createCommitAnchor(
+      db,
+      identity,
+      'pr-a.ts',
+      prBase,
+      2,
+      'pr-old-anchor'
+    )
+    runGit(['checkout', '-b', 'pr-mv-recreate'], repoDir)
+    runGit(['mv', 'pr-a.ts', 'pr-b.ts'], repoDir)
+    runGit(['commit', '-m', 'pr1: mv pr-a->pr-b'], repoDir)
+    const prNewCommit = commitFiles(
+      repoDir,
+      { 'pr-a.ts': 'n1\npr-new-anchor\nn3\n' },
+      'pr2: recreate pr-a on PR'
+    )
+    const prNewAnchorId = await createCommitAnchor(
+      db,
+      identity,
+      'pr-a.ts',
+      prNewCommit,
+      2,
+      'pr-new-anchor'
+    )
     runGit(['checkout', 'main'], repoDir)
     commitFiles(repoDir, { 'base.ts': 'base2\n' }, 'main advance')
-    runGit(['merge', '--no-ff', 'feat-recreate-m', '-m', 'merge recreate m'], repoDir)
-    const mMerged = runGit(['rev-parse', 'HEAD'], repoDir)
+    runGit(['merge', '--no-ff', 'pr-mv-recreate', '-m', 'merge pr-mv-recreate'], repoDir)
+    const prMerged = runGit(['rev-parse', 'HEAD'], repoDir)
 
-    const mergedMResolved = await resolveWithRenames(db, repoDir, 'm.ts', mMerged)
-    expect(mergedMResolved.unanchored).toHaveLength(0)
-    expect(mergedMResolved.anchored.map((a) => a.anchorId)).toEqual([featMAnchorId])
+    const prBResolved = await resolveWithRenames(db, repoDir, 'pr-b.ts', prMerged)
+    expect(prBResolved.unanchored).toHaveLength(0)
+    expect(prBResolved.anchored.map((a) => a.anchorId)).toEqual([prOldAnchorId])
+    const prAResolved = await resolveWithRenames(db, repoDir, 'pr-a.ts', prMerged)
+    expect(prAResolved.unanchored).toHaveLength(0)
+    expect(prAResolved.anchored.map((a) => a.anchorId)).toEqual([prNewAnchorId])
+
+    // 5. P1-4: squash-merged anchor with non-ancestor originCommitSha + main tracking row (both pre-mv & post-mv tracking).
+    runGit(['checkout', '-b', 'feat-squash'], repoDir)
+    const featSq = commitFiles(repoDir, { 'sq.ts': 's1\nsq-anchor\ns3\ns4\n' }, 'feat-sq: add sq')
+    const sqAnchorId = await createCommitAnchor(db, identity, 'sq.ts', featSq, 2, 'sq-anchor')
+    runGit(['checkout', 'main'], repoDir)
+    const mainSq = commitFiles(
+      repoDir,
+      { 'sq.ts': 's1\nsq-anchor\ns3\ns4\n' },
+      'squash-merge feat-sq'
+    )
+    const emptyPredicates = {
+      headAncestorShas: new Set<string>(),
+      branchReachableShas: new Set<string>(),
+      evaluatedTrackingShas: new Map<string, string>()
+    }
+    db.upsertTrunkTracking(
+      {
+        anchorId: sqAnchorId,
+        repoCommonDirKey: identity.repoCommonDirKey,
+        branchRef: 'refs/heads/main',
+        trackingCommitSha: mainSq,
+        trackingFilePath: 'sq.ts',
+        trackingStartLine: 2,
+        trackingEndLine: 2
+      },
+      emptyPredicates
+    )
+    runGit(['mv', 'sq.ts', 'sq-moved.ts'], repoDir)
+    runGit(['commit', '-m', 'sq2: mv sq->sq-moved'], repoDir)
+    const mainSqMoved = runGit(['rev-parse', 'HEAD'], repoDir)
+    const mainSqRecreated = commitFiles(
+      repoDir,
+      { 'sq.ts': 'fresh1\nfresh2\n' },
+      'sq3: recreate sq'
+    )
+
+    // Case A: tracking row still points to pre-mv (mainSq, sq.ts).
+    expect(
+      (await resolveWithRenames(db, repoDir, 'sq-moved.ts', mainSqRecreated)).anchored.map(
+        (a) => a.anchorId
+      )
+    ).toEqual([sqAnchorId])
+    const sqRecreatedA = await resolveWithRenames(db, repoDir, 'sq.ts', mainSqRecreated)
+    expect(sqRecreatedA.anchored).toHaveLength(0)
+    expect(sqRecreatedA.unanchored).toHaveLength(0)
+    expect(sqRecreatedA.hasHiddenNonAncestorUnanchored).toBe(false)
+
+    // Case B: tracking row updated to post-mv (mainSqMoved, sq-moved.ts) while origin remains non-ancestor featSq.
+    db.upsertTrunkTracking(
+      {
+        anchorId: sqAnchorId,
+        repoCommonDirKey: identity.repoCommonDirKey,
+        branchRef: 'refs/heads/main',
+        trackingCommitSha: mainSqMoved,
+        trackingFilePath: 'sq-moved.ts',
+        trackingStartLine: 2,
+        trackingEndLine: 2
+      },
+      emptyPredicates
+    )
+    const sqRecreatedB = await resolveWithRenames(db, repoDir, 'sq.ts', mainSqRecreated)
+    expect(sqRecreatedB.anchored).toHaveLength(0)
+    expect(sqRecreatedB.unanchored).toHaveLength(0)
+    expect(sqRecreatedB.hasHiddenNonAncestorUnanchored).toBe(false)
   })
 })
 
@@ -604,7 +803,7 @@ describeWithGit('Timeout fail-open, rename-limit detection, and cache invalidati
     })
     expect(followCallsAfterInvalidation).toBe(1)
 
-    // Caller-aborted signal MUST still reject rather than silently failing open.
+    // Caller-aborted signal AND superseded canStart() === false (P2-1) MUST propagate AbortError.
     const callerAbort = new AbortController()
     callerAbort.abort()
     await expect(
@@ -612,6 +811,30 @@ describeWithGit('Timeout fail-open, rename-limit detection, and cache invalidati
         gitOptions: { signal: callerAbort.signal, useCache: false }
       })
     ).rejects.toThrow()
+    await expect(
+      resolveWithRenames(db, repoDir, 'dst.ts', c2, {
+        gitOptions: { canStart: () => false, useCache: false }
+      })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    // P2-2: Pass 2 helper (cat-file --batch-check) timeout fails open with renameLookupTimedOut=true without failing file view.
+    let failNextBatchCheck = true
+    const pass2BatchTimeout = await resolveWithRenames(db, repoDir, 'dst.ts', c2, {
+      gitOptions: {
+        useCache: false,
+        gitExec: (args, options) => {
+          if (failNextBatchCheck && args.includes('cat-file')) {
+            failNextBatchCheck = false
+            return Promise.reject(new GitCommandTimeoutError(3000))
+          }
+          return gitExecFileAsync(args, options)
+        }
+      }
+    })
+    expect(pass2BatchTimeout.renameLookupTimedOut).toBe(true)
+    expect(pass2BatchTimeout.anchored.map((a) => a.anchorId).sort()).toEqual(
+      [oldSrcAnchorId, dstAnchorId].sort()
+    )
 
     // 2. Real Git rename-limit warning under LC_ALL=C with renameLimit=1 (2 inexact renames).
     runGit(['rm', 'f1.ts', 'f2.ts'], repoDir)

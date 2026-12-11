@@ -1,11 +1,16 @@
 import type {
-  CachedLatestAddCommit,
   CachedPass1History,
-  CachedPass2RecentLog,
-  Pass2CommitRenameEdge
+  CachedPass2CommitWindow,
+  Pass2CommitRenamesNode
 } from './inline-chat-git-rename-cache'
 import {
+  parseRevListParents,
+  sortCommitDagTopologicallyNewestFirst
+} from './inline-chat-git-rename-dag'
+import {
+  execRenameGitCommand,
   RENAME_GIT_CONFIG_ARGS,
+  resolveRenameCacheScope,
   runCachedRenameCommand,
   unwrapRenamePairOutcome,
   type RenameCommandConfig,
@@ -16,17 +21,17 @@ import {
   extractPass1Lineage,
   hasGitRenameLimitWarning,
   parseGitDiffRenamesZ,
-  parseGitLogNameStatusZ
+  parseGitLogNameStatusZ,
+  type GitPathRenamePair
 } from './inline-chat-git-rename-parsing'
 
 export type { RenameCommandConfig, RenameCommandContext, RenamePairCommandResult }
 
 export type Pass1CommandResult = CachedPass1History & { timedOut: boolean }
-export type Pass2RecentLogCommandResult = CachedPass2RecentLog & { timedOut: boolean }
-export type LatestAddCommitCommandResult = {
-  addCommit: CachedLatestAddCommit | null
-  timedOut: boolean
-}
+export type Pass2CommitWindowCommandResult = CachedPass2CommitWindow & { timedOut: boolean }
+
+export const DIFF_ISOLATION_ARGS = ['--no-ext-diff', '--no-textconv'] as const
+export const LOG_ISOLATION_ARGS = ['--no-ext-diff', '--no-textconv', '--no-show-signature'] as const
 
 export async function runPass1FollowHistory(
   ctx: RenameCommandContext,
@@ -48,6 +53,7 @@ export async function runPass1FollowHistory(
       '-M',
       `-l${config.renameLimit}`,
       '-z',
+      ...LOG_ISOLATION_ARGS,
       '--format=COMMIT:%H %P',
       `--max-count=${config.pass1MaxCount}`,
       targetCommitSha,
@@ -57,9 +63,7 @@ export async function runPass1FollowHistory(
     config.pass1TimeoutMs,
     (stdout, stderr) => {
       const lineage = extractPass1Lineage(parseGitLogNameStatusZ(stdout), lookupPath)
-      return {
-        value: { ...lineage, renameLimitExceeded: hasGitRenameLimitWarning(stderr) }
-      }
+      return { value: { ...lineage, renameLimitExceeded: hasGitRenameLimitWarning(stderr) } }
     }
   )
   return outcome.kind === 'ok'
@@ -73,48 +77,100 @@ export async function runPass1FollowHistory(
       }
 }
 
-export async function runPass2RecentCommitRenames(
+/**
+ * Strictly inspect at most `pass2MaxCommitCount` commits via `rev-list --parents --max-count=<N>`
+ * piped into `diff-tree --stdin -m --diff-filter=R`, returning topologically sorted newest-first nodes.
+ */
+export async function runPass2CommitWindowRenames(
   ctx: RenameCommandContext,
-  targetCommitSha: string
-): Promise<Pass2RecentLogCommandResult> {
+  revListArgs: readonly string[],
+  windowCacheTag: string
+): Promise<Pass2CommitWindowCommandResult> {
   const { config } = ctx
-  const outcome = await runCachedRenameCommand(
+  const cache = resolveRenameCacheScope(ctx)
+  const cacheKey = cache
+    ? `${cache.scopeKey}\0${windowCacheTag}\0${config.pass2MaxCommitCount}\0${config.renameLimit}`
+    : ''
+  if (cache) {
+    const cached = ctx.cacheStore.pass2CommitWindows.get(cacheKey)
+    if (cached.hit) {
+      return { timedOut: false, ...cached.value }
+    }
+  }
+
+  const startGeneration = ctx.cacheStore.getGeneration()
+  const revListOutcome = await execRenameGitCommand(
     ctx,
-    ctx.cacheStore.pass2RecentLog,
-    `${targetCommitSha}\0${config.pass2MaxCommitCount}\0${config.renameLimit}`,
+    ['rev-list', '--parents', `--max-count=${config.pass2MaxCommitCount}`, ...revListArgs],
+    config.pass2TimeoutMs
+  )
+  if (revListOutcome.kind !== 'ok') {
+    return { timedOut: revListOutcome.kind === 'timed-out', nodes: [], renameLimitExceeded: false }
+  }
+  const orderedDag = sortCommitDagTopologicallyNewestFirst(
+    parseRevListParents(revListOutcome.stdout)
+  )
+  if (orderedDag.length === 0) {
+    const empty: CachedPass2CommitWindow = { nodes: [], renameLimitExceeded: false }
+    if (cache && ctx.cacheStore.getGeneration() === startGeneration) {
+      ctx.cacheStore.pass2CommitWindows.set(cacheKey, cache.scopeKey, empty, false)
+    }
+    return { timedOut: false, ...empty }
+  }
+
+  const stdin = `${orderedDag.map((node) => node.commitSha).join('\n')}\n`
+  const diffTreeOutcome = await execRenameGitCommand(
+    ctx,
     [
       ...RENAME_GIT_CONFIG_ARGS,
-      'log',
-      '-n',
-      String(config.pass2MaxCommitCount),
+      'diff-tree',
+      '--stdin',
+      '-m',
       '--name-status',
       '--diff-filter=R',
       '-M',
       `-l${config.renameLimit}`,
-      '--format=COMMIT:%H %P',
+      '-r',
       '-z',
-      targetCommitSha
+      ...DIFF_ISOLATION_ARGS,
+      '--format=COMMIT:%H %P'
     ],
     config.pass2TimeoutMs,
-    (stdout, stderr) => {
-      const edges: Pass2CommitRenameEdge[] = []
-      for (const commit of parseGitLogNameStatusZ(stdout)) {
-        for (const change of commit.changes) {
-          if (change.kind === 'rename') {
-            edges.push({
-              commitSha: commit.commitSha,
-              oldPath: change.oldPath,
-              newPath: change.newPath
-            })
-          }
-        }
-      }
-      return { value: { edges, renameLimitExceeded: hasGitRenameLimitWarning(stderr) } }
-    }
+    { stdin }
   )
-  return outcome.kind === 'ok'
-    ? { timedOut: false, ...outcome.value }
-    : { timedOut: outcome.kind === 'timed-out', edges: [], renameLimitExceeded: false }
+  if (diffTreeOutcome.kind !== 'ok') {
+    return { timedOut: diffTreeOutcome.kind === 'timed-out', nodes: [], renameLimitExceeded: false }
+  }
+
+  const renamesByCommit = new Map<string, GitPathRenamePair[]>()
+  for (const commit of parseGitLogNameStatusZ(diffTreeOutcome.stdout)) {
+    if (commit.commitSha === null) {
+      continue
+    }
+    const list = renamesByCommit.get(commit.commitSha) ?? []
+    renamesByCommit.set(commit.commitSha, list)
+    for (const change of commit.changes) {
+      if (
+        change.kind === 'rename' &&
+        !list.some((item) => item.oldPath === change.oldPath && item.newPath === change.newPath)
+      ) {
+        list.push({ oldPath: change.oldPath, newPath: change.newPath })
+      }
+    }
+  }
+  const nodes: Pass2CommitRenamesNode[] = orderedDag.map((node) => ({
+    commitSha: node.commitSha,
+    parentShas: node.parentShas,
+    renames: renamesByCommit.get(node.commitSha) ?? []
+  }))
+  const result: CachedPass2CommitWindow = {
+    nodes,
+    renameLimitExceeded: hasGitRenameLimitWarning(diffTreeOutcome.stderr)
+  }
+  if (cache && ctx.cacheStore.getGeneration() === startGeneration) {
+    ctx.cacheStore.pass2CommitWindows.set(cacheKey, cache.scopeKey, result, false)
+  }
+  return { timedOut: false, ...result }
 }
 
 export async function runPass2CommitPairRenames(
@@ -136,8 +192,7 @@ export async function runPass2CommitPairRenames(
         '-M',
         `-l${config.renameLimit}`,
         '-z',
-        '--no-ext-diff',
-        '--no-textconv',
+        ...DIFF_ISOLATION_ARGS,
         refSha,
         targetCommitSha
       ],
@@ -150,49 +205,6 @@ export async function runPass2CommitPairRenames(
       })
     )
   )
-}
-
-export async function findLatestAddCommitForPath(
-  ctx: RenameCommandContext,
-  targetCommitSha: string,
-  lookupPath: string
-): Promise<LatestAddCommitCommandResult> {
-  const outcome = await runCachedRenameCommand(
-    ctx,
-    ctx.cacheStore.latestAddCommits,
-    `${targetCommitSha}\0${lookupPath}`,
-    [
-      '--literal-pathspecs',
-      '-c',
-      'core.quotePath=false',
-      'log',
-      '--diff-filter=A',
-      '-c',
-      '--name-status',
-      '--format=COMMIT:%H %P',
-      '-z',
-      '--max-count=1',
-      targetCommitSha,
-      '--',
-      lookupPath
-    ],
-    ctx.config.pass2TimeoutMs,
-    (stdout) => {
-      const first = parseGitLogNameStatusZ(stdout).find((commit) => commit.commitSha !== null)
-      const addCommit: CachedLatestAddCommit | null =
-        first && first.commitSha !== null
-          ? {
-              commitSha: first.commitSha,
-              isRoot: first.parentShas.length === 0,
-              isMerge: first.parentShas.length >= 2
-            }
-          : null
-      return { value: addCommit }
-    }
-  )
-  return outcome.kind === 'ok'
-    ? { timedOut: false, addCommit: outcome.value }
-    : { timedOut: outcome.kind === 'timed-out', addCommit: null }
 }
 
 export async function readSingleCommitRenames(
@@ -215,6 +227,7 @@ export async function readSingleCommitRenames(
         `-l${config.renameLimit}`,
         '-z',
         '-r',
+        ...DIFF_ISOLATION_ARGS,
         commitSha
       ],
       config.pass2TimeoutMs,
