@@ -635,6 +635,19 @@ import {
 import { RecipeVmWakeParams } from './host-management/recipe-vm-wake-params'
 import { ClientCapabilitiesUpdate } from './host-management/runtime-client-capabilities-params'
 import { StatusGetParams } from './host-management/status-params'
+import {
+  InlineChatBranchInWorkspaceParams,
+  InlineChatCapabilitiesParams,
+  InlineChatCreateParams,
+  InlineChatDeleteAnchorParams,
+  InlineChatDeleteThreadParams,
+  InlineChatForkParams,
+  InlineChatReanchorParams,
+  InlineChatRenameThreadParams,
+  InlineChatResolveForFileParams,
+  InlineChatSubscribeParams,
+  InlineChatUnsubscribeParams
+} from './inline-chat/inline-chat-rpc-params'
 import { JiraFavouriteFilterParams } from './jira/jira-favourite-filter-params'
 import {
   AssignableUsers,
@@ -1954,6 +1967,17 @@ export const RPC_PARAMS_BY_METHOD = {
   'hostedReview.createStacked': HostedReviewCreate,
   'hostedReview.forBranch': HostedReviewForBranch,
   'hostedReview.getCreationEligibility': HostedReviewCreationEligibility,
+  'inlineChat.branchInWorkspace': InlineChatBranchInWorkspaceParams,
+  'inlineChat.capabilities': InlineChatCapabilitiesParams,
+  'inlineChat.create': InlineChatCreateParams,
+  'inlineChat.deleteAnchor': InlineChatDeleteAnchorParams,
+  'inlineChat.deleteThread': InlineChatDeleteThreadParams,
+  'inlineChat.fork': InlineChatForkParams,
+  'inlineChat.reanchor': InlineChatReanchorParams,
+  'inlineChat.renameThread': InlineChatRenameThreadParams,
+  'inlineChat.resolveForFile': InlineChatResolveForFileParams,
+  'inlineChat.subscribe': InlineChatSubscribeParams,
+  'inlineChat.unsubscribe': InlineChatUnsubscribeParams,
   'jira.addIssueComment': IssueCommentOfJiraParams,
   'jira.attachmentImage': AttachmentImage,
   'jira.cancelGenerateIssueSummary': CancelGenerateIssueSummary,

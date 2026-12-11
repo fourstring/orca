@@ -128,4 +128,9 @@ export function registerOrcadRuntimeShutdownSteps(
   registerCleanup(() => runtime.stopRestoredMailRedrive())
   registerCleanup(() => runtime.stopLegacyWorkerTerminalRecovery())
   registerCleanup(() => disposeRuntimeLspSupervisor(runtime))
+  registerCleanup(() =>
+    import('../../inline-chat/inline-chat-service-registry').then(({ disposeInlineChatService }) =>
+      disposeInlineChatService(runtime)
+    )
+  )
 }

@@ -12,6 +12,7 @@ import {
 import { computerUseErrorRecoveryData } from '../../../../shared/computer/computer-use-error-recovery'
 import { errorResponse, mapEmulatorError, mapRuntimeError } from './rpc-response'
 import { PluginHookDeniedError } from '../../../plugins/hooks/plugin-hook-dispatch'
+import { extractInlineChatRpcError } from '../../../inline-chat/inline-chat-errors'
 
 export function invalidArgumentResponse(
   request: RpcRequest,
@@ -54,6 +55,12 @@ export function mapDispatcherError(
   }
   if (request.method.startsWith('emulator.')) {
     return mapEmulatorError(request.id, meta, error)
+  }
+  if (request.method.startsWith('inlineChat.')) {
+    const mapped = extractInlineChatRpcError(error)
+    if (mapped) {
+      return errorResponse(request.id, meta, mapped.code, mapped.message, mapped.data)
+    }
   }
   return mapRuntimeError(request.id, meta, error)
 }
