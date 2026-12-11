@@ -34,25 +34,31 @@ export type WorktreeBaseRefResolver = (
   repoIdentity: InlineChatGitRepoIdentity
 ) => string | null | undefined | Promise<string | null | undefined>
 
-const MISSING_MARKER_CODES = new Set(['ENOENT', 'ENOTDIR'])
+export type KeepAliveWorktreeProbeResult =
+  | { ok: true; headSha: string; branchRef: string }
+  | { ok: false }
+
+const WORKTREE_PROBE_ARGS = [
+  'rev-parse',
+  '--git-dir',
+  ...MID_OPERATION_GIT_MARKERS.flatMap((marker) => ['--git-path', marker]),
+  'HEAD^{commit}',
+  '--symbolic-full-name',
+  'HEAD'
+]
 
 function readErrnoCode(error: unknown): string | null {
-  if (typeof error !== 'object' || error === null || !('code' in error)) {
-    return null
-  }
-  return typeof error.code === 'string' ? error.code : null
+  return typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof error.code === 'string'
+    ? error.code
+    : null
 }
 
 function splitOutputLines(stdout: string): string[] {
-  const trimmed = stdout.endsWith('\r\n')
-    ? stdout.slice(0, -2)
-    : stdout.endsWith('\n')
-      ? stdout.slice(0, -1)
-      : stdout
-  if (trimmed.length === 0) {
-    return []
-  }
-  return trimmed.split('\n').map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
+  const trimmed = stdout.replace(/\r?\n$/, '')
+  return trimmed.length === 0 ? [] : trimmed.split('\n').map((line) => line.replace(/\r$/, ''))
 }
 
 function resolveHostGitPath(
@@ -81,108 +87,19 @@ async function isMarkerPresentOrUnreadable(markerPath: string): Promise<boolean>
     await lstat(markerPath)
     return true
   } catch (error) {
-    const code = readErrnoCode(error)
-    // Fail closed if the filesystem cannot confirm the marker is absent.
-    return !(code !== null && MISSING_MARKER_CODES.has(code))
+    // Fail closed on any error other than ENOENT (including ENOTDIR / EACCES).
+    return readErrnoCode(error) !== 'ENOENT'
   }
 }
 
-/**
- * Guard 3: Detect any mid-operation Git state in the per-worktree gitDir (never gitCommonDir).
- * Fails closed (returns true) when gitDir cannot be resolved or verified on disk.
- */
-export async function hasActiveGitWorktreeOperation(
+async function runOptionalGitShaQuery(
   repoRoot: string,
-  gitOptions: InlineChatGitCommandOptions = {}
-): Promise<boolean> {
-  const exec = gitOptions.gitExec ?? gitExecFileAsync
-  const args = ['rev-parse', '--git-dir']
-  for (const marker of MID_OPERATION_GIT_MARKERS) {
-    args.push('--git-path', marker)
-  }
-  let stdout: string
-  try {
-    const result = await exec(args, buildInlineChatGitExecOptions(repoRoot, gitOptions))
-    stdout = result.stdout
-  } catch (error) {
-    if (isFatalGitTransportError(error, gitOptions.signal)) {
-      throw error
-    }
-    return true
-  }
-
-  const lines = splitOutputLines(stdout)
-  if (lines.length !== 1 + MID_OPERATION_GIT_MARKERS.length) {
-    return true
-  }
-  if (lines.some((line) => line.length === 0 || line.startsWith('--'))) {
-    return true
-  }
-
-  const [rawGitDir, ...rawMarkerPaths] = lines
-  const hostGitDir = resolveHostGitPath(repoRoot, rawGitDir, gitOptions.wslDistro)
-  try {
-    const gitDirStats = await stat(hostGitDir)
-    if (!gitDirStats.isDirectory()) {
-      return true
-    }
-  } catch {
-    return true
-  }
-
-  const hostMarkerPaths = rawMarkerPaths.map((rawPath) =>
-    resolveHostGitPath(repoRoot, rawPath, gitOptions.wslDistro)
-  )
-  const checks = await Promise.all(hostMarkerPaths.map(isMarkerPresentOrUnreadable))
-  return checks.some(Boolean)
-}
-
-export async function resolveGitRefCommitSha(
-  repoRoot: string,
-  refName: string,
-  gitOptions: InlineChatGitCommandOptions = {}
+  args: string[],
+  gitOptions: InlineChatGitCommandOptions
 ): Promise<string | null> {
-  if (!isValidInlineChatTrunkBranchRef(refName)) {
-    return null
-  }
   const exec = gitOptions.gitExec ?? gitExecFileAsync
   try {
-    const { stdout } = await exec(
-      ['rev-parse', '--verify', '-q', `${refName}^{commit}`],
-      buildInlineChatGitExecOptions(repoRoot, gitOptions)
-    )
-    const sha = stdout.trim()
-    return isValidGitCommitSha(sha) ? sha : null
-  } catch (error) {
-    if (isFatalGitTransportError(error, gitOptions.signal)) {
-      throw error
-    }
-    const exitCode = readGitExitCode(error)
-    if (exitCode === 1 || exitCode === 128) {
-      return null
-    }
-    throw error
-  }
-}
-
-export async function resolveGitMergeBase(
-  repoRoot: string,
-  firstSha: string,
-  secondSha: string,
-  gitOptions: InlineChatGitCommandOptions = {}
-): Promise<string | null> {
-  if (!isValidGitCommitSha(firstSha) || !isValidGitCommitSha(secondSha)) {
-    return null
-  }
-  if (firstSha === secondSha) {
-    return firstSha
-  }
-  const exec = gitOptions.gitExec ?? gitExecFileAsync
-  try {
-    const { stdout } = await exec(
-      ['merge-base', firstSha, secondSha],
-      buildInlineChatGitExecOptions(repoRoot, gitOptions)
-    )
+    const { stdout } = await exec(args, buildInlineChatGitExecOptions(repoRoot, gitOptions))
     const sha = splitOutputLines(stdout)[0]?.trim() ?? ''
     return isValidGitCommitSha(sha) ? sha : null
   } catch (error) {
@@ -195,6 +112,100 @@ export async function resolveGitMergeBase(
     }
     throw error
   }
+}
+
+/**
+ * Guards 2 & 3 in one `git rev-parse` subprocess: verifies live `HEAD`, attached branch ref,
+ * per-worktree `gitDir` existence, and absence of all 7 mid-operation markers.
+ */
+export async function probeKeepAliveWorktreeState(params: {
+  repoRoot: string
+  expectedHeadSha: string
+  expectedBranchRef: string
+  gitOptions: InlineChatGitCommandOptions
+}): Promise<KeepAliveWorktreeProbeResult> {
+  const exec = params.gitOptions.gitExec ?? gitExecFileAsync
+  let stdout: string
+  try {
+    const result = await exec(
+      WORKTREE_PROBE_ARGS,
+      buildInlineChatGitExecOptions(params.repoRoot, params.gitOptions)
+    )
+    stdout = result.stdout
+  } catch (error) {
+    if (isFatalGitTransportError(error, params.gitOptions.signal)) {
+      throw error
+    }
+    return { ok: false }
+  }
+
+  const lines = splitOutputLines(stdout)
+  const markerCount = MID_OPERATION_GIT_MARKERS.length
+  if (
+    lines.length !== markerCount + 3 ||
+    lines.some((line) => line.length === 0 || line.startsWith('--'))
+  ) {
+    return { ok: false }
+  }
+
+  const liveHeadSha = lines[markerCount + 1]
+  const liveBranchRef = lines[markerCount + 2]
+  if (
+    !isValidGitCommitSha(liveHeadSha) ||
+    liveHeadSha !== params.expectedHeadSha ||
+    !liveBranchRef.startsWith('refs/heads/') ||
+    !isValidInlineChatTrunkBranchRef(liveBranchRef) ||
+    liveBranchRef !== params.expectedBranchRef
+  ) {
+    return { ok: false }
+  }
+
+  const hostGitDir = resolveHostGitPath(params.repoRoot, lines[0], params.gitOptions.wslDistro)
+  try {
+    if (!(await stat(hostGitDir)).isDirectory()) {
+      return { ok: false }
+    }
+  } catch {
+    return { ok: false }
+  }
+
+  const markerPaths = lines
+    .slice(1, markerCount + 1)
+    .map((rawPath) => resolveHostGitPath(params.repoRoot, rawPath, params.gitOptions.wslDistro))
+  const checks = await Promise.all(markerPaths.map(isMarkerPresentOrUnreadable))
+  return checks.some(Boolean)
+    ? { ok: false }
+    : { ok: true, headSha: liveHeadSha, branchRef: liveBranchRef }
+}
+
+export function resolveGitRefCommitSha(
+  repoRoot: string,
+  refName: string,
+  gitOptions: InlineChatGitCommandOptions = {}
+): Promise<string | null> {
+  if (!isValidInlineChatTrunkBranchRef(refName)) {
+    return Promise.resolve(null)
+  }
+  return runOptionalGitShaQuery(
+    repoRoot,
+    ['rev-parse', '--verify', '-q', `${refName}^{commit}`],
+    gitOptions
+  )
+}
+
+export function resolveGitMergeBase(
+  repoRoot: string,
+  firstSha: string,
+  secondSha: string,
+  gitOptions: InlineChatGitCommandOptions = {}
+): Promise<string | null> {
+  if (!isValidGitCommitSha(firstSha) || !isValidGitCommitSha(secondSha)) {
+    return Promise.resolve(null)
+  }
+  if (firstSha === secondSha) {
+    return Promise.resolve(firstSha)
+  }
+  return runOptionalGitShaQuery(repoRoot, ['merge-base', firstSha, secondSha], gitOptions)
 }
 
 /** Map a trunk ref (`refs/heads/<b...>` or `refs/remotes/<r>/<b...>`) to its local `refs/heads/<b...>` counterpart. */
@@ -216,6 +227,8 @@ export function extractLocalTrunkBranchRef(trunkRef: string): string | null {
 
 async function resolveVerifiedTrunkRef(
   repoIdentity: InlineChatGitRepoIdentity,
+  liveBranchRef: string,
+  headSha: string,
   gitOptions: InlineChatGitCommandOptions,
   getWorktreeBaseRef?: WorktreeBaseRefResolver
 ): Promise<{ trunkRef: string; trunkSha: string } | null> {
@@ -236,6 +249,9 @@ async function resolveVerifiedTrunkRef(
       worktreeBaseRef
     })
   } else if (repoIdentity.trunkRef && isValidInlineChatTrunkBranchRef(repoIdentity.trunkRef)) {
+    if (repoIdentity.trunkRef === liveBranchRef) {
+      return { trunkRef: liveBranchRef, trunkSha: headSha }
+    }
     const existingSha = await resolveGitRefCommitSha(
       repoIdentity.repoRoot,
       repoIdentity.trunkRef,
@@ -251,6 +267,9 @@ async function resolveVerifiedTrunkRef(
 
   if (!candidateRef) {
     return null
+  }
+  if (candidateRef === liveBranchRef) {
+    return { trunkRef: liveBranchRef, trunkSha: headSha }
   }
   const trunkSha = await resolveGitRefCommitSha(repoIdentity.repoRoot, candidateRef, gitOptions)
   return trunkSha ? { trunkRef: candidateRef, trunkSha } : null
@@ -269,6 +288,8 @@ export async function resolveKeepAliveTrunkTarget(params: {
 }): Promise<KeepAliveTrunkTarget | null> {
   const resolvedTrunk = await resolveVerifiedTrunkRef(
     params.repoIdentity,
+    params.liveBranchRef,
+    params.headSha,
     params.gitOptions,
     params.getWorktreeBaseRef
   )
@@ -277,11 +298,7 @@ export async function resolveKeepAliveTrunkTarget(params: {
   }
   const localTrunkRef = extractLocalTrunkBranchRef(resolvedTrunk.trunkRef)
   if (localTrunkRef && params.liveBranchRef === localTrunkRef) {
-    return {
-      branchRef: params.liveBranchRef,
-      commitSha: params.headSha,
-      isDirectHead: true
-    }
+    return { branchRef: params.liveBranchRef, commitSha: params.headSha, isDirectHead: true }
   }
   const mergeBaseSha = await resolveGitMergeBase(
     params.repoIdentity.repoRoot,
@@ -289,12 +306,7 @@ export async function resolveKeepAliveTrunkTarget(params: {
     resolvedTrunk.trunkSha,
     params.gitOptions
   )
-  if (!mergeBaseSha) {
-    return null
-  }
-  return {
-    branchRef: resolvedTrunk.trunkRef,
-    commitSha: mergeBaseSha,
-    isDirectHead: false
-  }
+  return mergeBaseSha
+    ? { branchRef: resolvedTrunk.trunkRef, commitSha: mergeBaseSha, isDirectHead: false }
+    : null
 }

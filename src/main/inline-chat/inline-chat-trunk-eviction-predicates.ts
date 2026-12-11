@@ -1,9 +1,9 @@
+import { mapWithConcurrency } from '../../shared/concurrency/map-with-concurrency'
 import { isValidGitCommitSha } from '../../shared/inline-chat/inline-chat-path-validation'
 import { gitExecFileAsync } from '../git/command-runner/git-exec-file'
 import {
   batchCheckGitObjects,
   buildInlineChatGitExecOptions,
-  isGitCommitAncestor,
   type InlineChatGitCommandOptions
 } from './inline-chat-anchor-git-commands'
 import { isFatalGitTransportError, readGitExitCode } from './inline-chat-anchor-git-exec'
@@ -12,6 +12,8 @@ import type {
   TrunkTrackingEvictionPredicates
 } from './inline-chat-database-types'
 import { isExistingCommit } from './inline-chat-git-commit-candidates'
+
+export const KEEP_ALIVE_GIT_CONCURRENCY = 6
 
 export type EvaluatedTrunkEvictionShas = {
   evaluatedShas: Set<string>
@@ -25,6 +27,41 @@ export const EMPTY_EVICTION_PREDICATES: TrunkTrackingEvictionPredicates = {
   evaluatedTrackingShas: new Map()
 }
 
+/**
+ * Strict ancestry probe for eviction safety: ONLY exit 0 -> true and exit 1 -> false.
+ * Exit 128 or any unexpected failure throws so the caller omits the row from `evaluatedTrackingShas`.
+ */
+async function isStrictGitCommitAncestor(
+  repoRoot: string,
+  ancestorSha: string,
+  descendantSha: string,
+  gitOptions: InlineChatGitCommandOptions
+): Promise<boolean> {
+  if (ancestorSha === descendantSha) {
+    return true
+  }
+  const exec = gitOptions.gitExec ?? gitExecFileAsync
+  try {
+    await exec(
+      ['merge-base', '--is-ancestor', ancestorSha, descendantSha],
+      buildInlineChatGitExecOptions(repoRoot, gitOptions)
+    )
+    return true
+  } catch (error) {
+    if (isFatalGitTransportError(error, gitOptions.signal)) {
+      throw error
+    }
+    if (readGitExitCode(error) === 1) {
+      return false
+    }
+    throw error
+  }
+}
+
+/**
+ * Strict branch-reachability probe: throws on exit 128 or any non-zero failure so
+ * eviction omits unverified rows from `evaluatedTrackingShas` rather than marking them unreachable.
+ */
 export async function isCommitReachableFromAnyBranch(
   repoRoot: string,
   commitSha: string,
@@ -34,35 +71,23 @@ export async function isCommitReachableFromAnyBranch(
     return false
   }
   const exec = gitOptions.gitExec ?? gitExecFileAsync
-  try {
-    const { stdout } = await exec(
-      [
-        'for-each-ref',
-        `--contains=${commitSha}`,
-        '--count=1',
-        '--format=%(refname)',
-        'refs/heads/',
-        'refs/remotes/'
-      ],
-      buildInlineChatGitExecOptions(repoRoot, gitOptions)
-    )
-    return stdout.trim().length > 0
-  } catch (error) {
-    if (isFatalGitTransportError(error, gitOptions.signal)) {
-      throw error
-    }
-    const exitCode = readGitExitCode(error)
-    // Git exits 129 (option parse: no such commit) or 128 when a pruned SHA no longer exists.
-    if (exitCode === 128 || exitCode === 129) {
-      return false
-    }
-    throw error
-  }
+  const { stdout } = await exec(
+    [
+      'for-each-ref',
+      `--contains=${commitSha}`,
+      '--count=1',
+      '--format=%(refname)',
+      'refs/heads/',
+      'refs/remotes/'
+    ],
+    buildInlineChatGitExecOptions(repoRoot, gitOptions)
+  )
+  return stdout.trim().length > 0
 }
 
 /**
  * Guard 6: Compute eviction predicates asynchronously OUTSIDE SQLite BEGIN IMMEDIATE.
- * Any row whose Git predicate check errors is omitted from `evaluatedTrackingShas` (TOCTOU fail-safe).
+ * Any row whose Git predicate check errors (including exit 128) is omitted from `evaluatedTrackingShas` (TOCTOU fail-safe).
  */
 export async function evaluateTrunkEvictionPredicatesForShas(params: {
   repoRoot: string
@@ -101,10 +126,12 @@ export async function evaluateTrunkEvictionPredicatesForShas(params: {
     }
   }
 
-  const evaluations = await Promise.all(
-    existingShas.map(async (sha) => {
+  const evaluations = await mapWithConcurrency(
+    existingShas,
+    KEEP_ALIVE_GIT_CONCURRENCY,
+    async (sha) => {
       try {
-        const isHeadAncestor = await isGitCommitAncestor(
+        const isHeadAncestor = await isStrictGitCommitAncestor(
           params.repoRoot,
           sha,
           params.headSha,
@@ -125,7 +152,7 @@ export async function evaluateTrunkEvictionPredicatesForShas(params: {
         }
         return { sha, ok: false as const, isHeadAncestor: false, isBranchReachable: false }
       }
-    })
+    }
   )
 
   for (const result of evaluations) {

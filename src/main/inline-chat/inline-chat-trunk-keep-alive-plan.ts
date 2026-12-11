@@ -1,4 +1,8 @@
-import { isValidGitCommitSha } from '../../shared/inline-chat/inline-chat-path-validation'
+import { mapWithConcurrency } from '../../shared/concurrency/map-with-concurrency'
+import {
+  isValidGitCommitSha,
+  isValidInlineChatRelativePath
+} from '../../shared/inline-chat/inline-chat-path-validation'
 import {
   isGitCommitAncestor,
   type InlineChatGitCommandOptions
@@ -6,12 +10,20 @@ import {
 import { MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE } from './inline-chat-database-schema'
 import type { InlineChatAnchorTrackingRecord } from './inline-chat-database-types'
 import type { InlineChatKeepAliveCandidate } from './inline-chat-git-commit-candidates'
+import { KEEP_ALIVE_GIT_CONCURRENCY } from './inline-chat-trunk-eviction-predicates'
 import type { MappedKeepAliveCoordinates } from './inline-chat-trunk-keep-alive-mapping'
+import type { KeepAliveTrunkTarget } from './inline-chat-trunk-worktree-guard'
 
 export type CandidateTrackingSnapshot = {
   candidate: InlineChatKeepAliveCandidate
   existingRows: readonly InlineChatAnchorTrackingRecord[]
   sameBranchRow: InlineChatAnchorTrackingRecord | null
+}
+
+export type PendingKeepAliveTouch = {
+  snapshot: CandidateTrackingSnapshot
+  branchRef: string
+  expectedCommitSha: string
 }
 
 export type PendingKeepAliveUpsert = {
@@ -21,13 +33,22 @@ export type PendingKeepAliveUpsert = {
 }
 
 export type KeepAliveWritePlan = {
-  touches: { anchorId: string; branchRef: string }[]
+  touches: PendingKeepAliveTouch[]
   pendingUpserts: PendingKeepAliveUpsert[]
   evictionShas: Set<string>
 }
 
 export const ancestorPairKey = (ancestorSha: string, descendantSha: string): string =>
   `${ancestorSha}\0${descendantSha}`
+
+function isValidLineBounds(startLine: number, endLine: number): boolean {
+  return (
+    Number.isInteger(startLine) &&
+    Number.isInteger(endLine) &&
+    startLine >= 1 &&
+    endLine >= startLine
+  )
+}
 
 export function filterValidCommitCandidates(
   candidates: readonly InlineChatKeepAliveCandidate[]
@@ -38,11 +59,14 @@ export function filterValidCommitCandidates(
     if (
       seenAnchorIds.has(candidate.anchor.id) ||
       candidate.anchor.anchorKind !== 'commit' ||
-      candidate.resolvedStartLine < 1 ||
-      candidate.resolvedEndLine < candidate.resolvedStartLine ||
-      candidate.selectedReference.startLine < 1 ||
-      candidate.selectedReference.endLine < candidate.selectedReference.startLine ||
-      !isValidGitCommitSha(candidate.selectedReference.commitSha)
+      !isValidLineBounds(candidate.resolvedStartLine, candidate.resolvedEndLine) ||
+      !isValidLineBounds(
+        candidate.selectedReference.startLine,
+        candidate.selectedReference.endLine
+      ) ||
+      !isValidGitCommitSha(candidate.selectedReference.commitSha) ||
+      !isValidInlineChatRelativePath(candidate.resolvedFilePath) ||
+      !isValidInlineChatRelativePath(candidate.selectedReference.filePath)
     ) {
       continue
     }
@@ -50,6 +74,35 @@ export function filterValidCommitCandidates(
     valid.push(candidate)
   }
   return valid
+}
+
+/**
+ * Early steady-state no-op filter BEFORE running ancestry or blob-diff subprocesses:
+ * skips candidates already anchored directly on `trunkTarget.commitSha` or already tracked at it.
+ */
+export function filterOutSteadyStateNoOps(
+  snapshots: readonly CandidateTrackingSnapshot[],
+  trunkTarget: KeepAliveTrunkTarget
+): CandidateTrackingSnapshot[] {
+  return snapshots.filter((snapshot) => {
+    const { candidate, sameBranchRow } = snapshot
+    if (candidate.anchor.originCommitSha === trunkTarget.commitSha) {
+      return false
+    }
+    if (!sameBranchRow || sameBranchRow.trackingCommitSha !== trunkTarget.commitSha) {
+      return true
+    }
+    if (trunkTarget.isDirectHead) {
+      return !(
+        sameBranchRow.trackingFilePath === candidate.resolvedFilePath &&
+        sameBranchRow.trackingStartLine === candidate.resolvedStartLine &&
+        sameBranchRow.trackingEndLine === candidate.resolvedEndLine
+      )
+    }
+    // Non-direct merge-base commit is immutable; an existing row on this trunk ref at the exact same
+    // commit SHA needs no repeat ancestry/diff probes on steady-state re-opens.
+    return false
+  })
 }
 
 export function collectKeepAliveAncestryPairs(
@@ -90,8 +143,10 @@ export async function batchCheckKeepAliveAncestryPairs(
   if (unique.size === 0) {
     return results
   }
-  const checked = await Promise.all(
-    [...unique.entries()].map(async ([key, pair]) => ({
+  const checked = await mapWithConcurrency(
+    [...unique.entries()],
+    KEEP_ALIVE_GIT_CONCURRENCY,
+    async ([key, pair]) => ({
       key,
       isAncestor: await isGitCommitAncestor(
         repoRoot,
@@ -99,7 +154,7 @@ export async function batchCheckKeepAliveAncestryPairs(
         pair.descendantSha,
         gitOptions
       )
-    }))
+    })
   )
   for (const entry of checked) {
     results.set(entry.key, entry.isAncestor)
@@ -175,7 +230,7 @@ export function planKeepAliveWrites(
   keepAliveCommitSha: string,
   ancestryMap: ReadonlyMap<string, boolean>
 ): KeepAliveWritePlan {
-  const touches: { anchorId: string; branchRef: string }[] = []
+  const touches: PendingKeepAliveTouch[] = []
   const pendingUpserts: PendingKeepAliveUpsert[] = []
   const evictionShas = new Set<string>()
   for (const snapshot of candidatesToMap) {
@@ -191,7 +246,11 @@ export function planKeepAliveWrites(
     }
     const coveringRow = findCoveringTrackingRow(snapshot, keepAliveCommitSha, ancestryMap)
     if (coveringRow) {
-      touches.push({ anchorId: snapshot.candidate.anchor.id, branchRef: coveringRow.branchRef })
+      touches.push({
+        snapshot,
+        branchRef: coveringRow.branchRef,
+        expectedCommitSha: coveringRow.trackingCommitSha
+      })
       continue
     }
     const projectedCount = snapshot.existingRows.length + (snapshot.sameBranchRow ? 0 : 1)

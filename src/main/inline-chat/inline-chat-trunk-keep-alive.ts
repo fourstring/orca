@@ -1,14 +1,10 @@
 import { isValidGitCommitSha } from '../../shared/inline-chat/inline-chat-path-validation'
-import { resolveGitCurrentBranchRef, resolveGitHeadSha } from './inline-chat-anchor-git-commands'
 import type {
   InlineChatKeepAliveOnTrunkContext,
   InlineChatKeepAliveOnTrunkHook
 } from './inline-chat-anchor-resolver-hooks'
-import {
-  isAbortError,
-  isGitTimeoutError,
-  isWslSkippedError
-} from './inline-chat-git-error-classification'
+import type { InlineChatAnchorRecord } from './inline-chat-database-types'
+import { isAbortError } from './inline-chat-git-error-classification'
 import {
   buildAnchorEvictionPredicates,
   EMPTY_EVICTION_PREDICATES,
@@ -18,6 +14,7 @@ import { mapKeepAliveCandidatesToCommit } from './inline-chat-trunk-keep-alive-m
 import {
   batchCheckKeepAliveAncestryPairs,
   collectKeepAliveAncestryPairs,
+  filterOutSteadyStateNoOps,
   filterSnapshotsNeedingMapping,
   filterValidCommitCandidates,
   planKeepAliveWrites,
@@ -25,7 +22,7 @@ import {
 } from './inline-chat-trunk-keep-alive-plan'
 import { isValidInlineChatTrunkBranchRef } from './inline-chat-trunk-ref'
 import {
-  hasActiveGitWorktreeOperation,
+  probeKeepAliveWorktreeState,
   resolveKeepAliveTrunkTarget,
   type WorktreeBaseRefResolver
 } from './inline-chat-trunk-worktree-guard'
@@ -35,6 +32,22 @@ export type KeepAliveInlineChatAnchorsOptions = {
   getWorktreeBaseRef?: WorktreeBaseRefResolver
   /** Optional timestamp override for deterministic tests. */
   now?: () => number
+}
+
+function isAnchorUnchangedForKeepAlive(
+  liveAnchor: InlineChatAnchorRecord | null,
+  original: InlineChatAnchorRecord
+): boolean {
+  return (
+    liveAnchor !== null &&
+    liveAnchor.anchorKind === 'commit' &&
+    liveAnchor.dedupKey === original.dedupKey &&
+    liveAnchor.reanchoredHistoryJson === original.reanchoredHistoryJson &&
+    liveAnchor.originCommitSha === original.originCommitSha &&
+    liveAnchor.anchorFilePath === original.anchorFilePath &&
+    liveAnchor.startLine === original.startLine &&
+    liveAnchor.endLine === original.endLine
+  )
 }
 
 async function runKeepAliveOnTrunk(
@@ -57,25 +70,20 @@ async function runKeepAliveOnTrunk(
     return
   }
 
-  const [hasActiveOperation, liveHeadSha, liveBranchRef] = await Promise.all([
-    hasActiveGitWorktreeOperation(repoIdentity.repoRoot, gitOptions),
-    resolveGitHeadSha(repoIdentity.repoRoot, gitOptions),
-    resolveGitCurrentBranchRef(repoIdentity.repoRoot, gitOptions)
-  ])
-  if (
-    hasActiveOperation ||
-    liveHeadSha === null ||
-    liveHeadSha !== targetCommitSha ||
-    liveBranchRef === null ||
-    liveBranchRef !== currentBranchRef
-  ) {
+  const worktreeState = await probeKeepAliveWorktreeState({
+    repoRoot: repoIdentity.repoRoot,
+    expectedHeadSha: targetCommitSha,
+    expectedBranchRef: currentBranchRef,
+    gitOptions
+  })
+  if (!worktreeState.ok) {
     return
   }
 
   const trunkTarget = await resolveKeepAliveTrunkTarget({
     repoIdentity,
-    liveBranchRef,
-    headSha: liveHeadSha,
+    liveBranchRef: worktreeState.branchRef,
+    headSha: worktreeState.headSha,
     gitOptions,
     getWorktreeBaseRef: options.getWorktreeBaseRef
   })
@@ -93,14 +101,19 @@ async function runKeepAliveOnTrunk(
     return { candidate, existingRows, sameBranchRow }
   })
 
+  const activeSnapshots = filterOutSteadyStateNoOps(snapshots, trunkTarget)
+  if (activeSnapshots.length === 0) {
+    return
+  }
+
   const ancestryMap = await batchCheckKeepAliveAncestryPairs(
     repoIdentity.repoRoot,
-    collectKeepAliveAncestryPairs(snapshots, trunkTarget.commitSha),
+    collectKeepAliveAncestryPairs(activeSnapshots, trunkTarget.commitSha),
     gitOptions
   )
 
   const candidatesToMap = filterSnapshotsNeedingMapping(
-    snapshots,
+    activeSnapshots,
     trunkTarget.commitSha,
     ancestryMap
   )
@@ -110,7 +123,7 @@ async function runKeepAliveOnTrunk(
 
   const mappedByAnchorId = await mapKeepAliveCandidatesToCommit({
     repoRoot: repoIdentity.repoRoot,
-    targetCommitSha: liveHeadSha,
+    targetCommitSha: worktreeState.headSha,
     keepAliveCommitSha: trunkTarget.commitSha,
     candidates: candidatesToMap.map((entry) => entry.candidate),
     gitOptions
@@ -127,7 +140,7 @@ async function runKeepAliveOnTrunk(
     evictionShas.size > 0
       ? await evaluateTrunkEvictionPredicatesForShas({
           repoRoot: repoIdentity.repoRoot,
-          headSha: liveHeadSha,
+          headSha: worktreeState.headSha,
           uniqueShas: [...evictionShas],
           gitOptions
         })
@@ -137,10 +150,38 @@ async function runKeepAliveOnTrunk(
     return
   }
   const timestamp = options.now?.()
+
+  // Synchronous write phase (zero intervening awaits): re-validate anchor identity and tracking row
+  // so mid-async reanchors or concurrent newer worktree writes are never poisoned or downgraded.
   for (const touch of touches) {
-    db.touchTrunkTracking(touch.anchorId, repoIdentity.repoCommonDirKey, touch.branchRef, timestamp)
+    const anchor = touch.snapshot.candidate.anchor
+    if (!isAnchorUnchangedForKeepAlive(db.getAnchorById(anchor.id), anchor)) {
+      continue
+    }
+    const liveCovering = db
+      .listTrunkTrackingForAnchor(anchor.id, repoIdentity.repoCommonDirKey)
+      .find((row) => row.branchRef === touch.branchRef)
+    if (!liveCovering || liveCovering.trackingCommitSha !== touch.expectedCommitSha) {
+      continue
+    }
+    db.touchTrunkTracking(anchor.id, repoIdentity.repoCommonDirKey, touch.branchRef, timestamp)
   }
+
   for (const upsert of pendingUpserts) {
+    const anchor = upsert.snapshot.candidate.anchor
+    if (!isAnchorUnchangedForKeepAlive(db.getAnchorById(anchor.id), anchor)) {
+      continue
+    }
+    const liveSameBranchRow =
+      db
+        .listTrunkTrackingForAnchor(anchor.id, repoIdentity.repoCommonDirKey)
+        .find((row) => row.branchRef === trunkTarget.branchRef) ?? null
+    if (
+      (liveSameBranchRow?.trackingCommitSha ?? null) !==
+      (upsert.snapshot.sameBranchRow?.trackingCommitSha ?? null)
+    ) {
+      continue
+    }
     const predicates =
       upsert.needsEvictionPredicates && evaluatedEviction
         ? buildAnchorEvictionPredicates(
@@ -151,7 +192,7 @@ async function runKeepAliveOnTrunk(
         : EMPTY_EVICTION_PREDICATES
     db.upsertTrunkTracking(
       {
-        anchorId: upsert.snapshot.candidate.anchor.id,
+        anchorId: anchor.id,
         repoCommonDirKey: repoIdentity.repoCommonDirKey,
         branchRef: trunkTarget.branchRef,
         trackingCommitSha: trunkTarget.commitSha,
@@ -179,10 +220,7 @@ export function createInlineChatTrunkKeepAliveHook(
       if (isAbortError(error, context.gitOptions.signal)) {
         throw error
       }
-      if (isWslSkippedError(error) || isGitTimeoutError(error, context.gitOptions.signal)) {
-        return
-      }
-      throw error
+      // Silent background optimization: degrade cleanly on transient Git or SQLite failures.
     }
   }
 }
