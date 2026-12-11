@@ -890,6 +890,22 @@
           "permissionsRequired_one": "{{value0}} permission required before agents can operate app windows.",
           "permissionsRequired_other": "{{value0}} permissions required before agents can operate app windows."
         },
+        "managedServers": {
+          "batch": {
+            "inProcessHelp_one": "{{count}} terminal runs inside Orca’s server process and cannot survive a restart. Close it before updating.",
+            "inProcessHelp_other": "{{count}} terminals run inside Orca’s server process and cannot survive a restart. Close them before updating.",
+            "liveSessionsNotice_one": "Sessions are active on {{servers}} selected server. They keep running through the update, and their panes reconnect when Orca’s server restarts.",
+            "liveSessionsNotice_other": "Sessions are active on {{servers}} selected servers. They keep running through the update, and their panes reconnect when Orca’s server restarts.",
+            "liveTerminalsNotice_one": "Terminals are running on {{servers}} selected server ({{terminals}} running). They keep running through the update, and their panes reconnect when Orca’s server restarts.",
+            "liveTerminalsNotice_other": "Terminals are running on {{servers}} selected servers ({{terminals}} running). They keep running through the update, and their panes reconnect when Orca’s server restarts.",
+            "toastFailed_one": "Could not update {{count}} server.",
+            "toastFailed_other": "Could not update {{count}} servers.",
+            "toastUpdated_one": "Updated {{count}} server.",
+            "toastUpdated_other": "Updated {{count}} servers.",
+            "updateCount_one": "Update {{count}} server",
+            "updateCount_other": "Update {{count}} servers"
+          }
+        },
         "repository": {
           "search": {
             "keepForkUpToDate": "Keep Fork Up to Date"

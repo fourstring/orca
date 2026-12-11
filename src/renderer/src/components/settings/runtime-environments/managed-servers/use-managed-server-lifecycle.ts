@@ -10,6 +10,12 @@ import type { PublicKnownRuntimeEnvironment } from '../../../../../../shared/rem
 import type { ManagedOrcadPreloadApi } from '../../../../../../preload/api/runtime/managed-orcad-api'
 import { useMountedRef } from '@/hooks/useMountedRef'
 import { managedServerOutcomeLabel } from './managed-server-copy'
+import {
+  EMPTY_MANAGED_SERVER_RECORD,
+  loadManagedServerStatus,
+  setManagedServerRowBusy,
+  useManagedServerStatusStore
+} from './managed-server-status-store'
 
 export type ManagedServerAction =
   | 'update'
@@ -26,6 +32,7 @@ export type ManagedServerLifecycle = {
   statusError: string | null
   recovery: OrcadManagedRuntimeStatus['recovery']
   busy: ManagedServerAction | 'status' | null
+  batchPhase: 'queued' | 'updating' | null
   confirmingStop: boolean
   confirmingForget: boolean
   confirmingRestore: boolean
@@ -57,9 +64,18 @@ export function useManagedServerLifecycle({
   onChanged: () => void
 }): ManagedServerLifecycle {
   const mountedRef = useMountedRef()
-  const [status, setStatus] = useState<OrcadManagedRuntimeStatus | null>(null)
-  const [statusError, setStatusError] = useState<string | null>(null)
-  const [busy, setBusy] = useState<ManagedServerAction | 'status' | null>(null)
+  const record = useManagedServerStatusStore(
+    (state) => state.records[environment.id] ?? EMPTY_MANAGED_SERVER_RECORD
+  )
+  const batchItemPhase = useManagedServerStatusStore(
+    (state) => state.batch.items[environment.id]?.phase ?? null
+  )
+  const status = record.status
+  const statusError = record.statusError
+  const batchPhase =
+    batchItemPhase === 'queued' || batchItemPhase === 'updating' ? batchItemPhase : null
+  const busy: ManagedServerAction | 'status' | null =
+    batchPhase !== null ? 'update' : (record.rowBusy ?? (record.statusLoading ? 'status' : null))
   const [confirmingStop, setStopConfirmation] = useState(false)
   const [confirmingForget, setForgetConfirmation] = useState(false)
   const [confirmingRestore, setRestoreConfirmation] = useState(false)
@@ -91,36 +107,24 @@ export function useManagedServerLifecycle({
       : null
 
   const loadStatus = useCallback(async () => {
-    setBusy('status')
-    try {
-      const next = await api.getStatus({ selector: environment.id })
-      if (mountedRef.current) {
-        setStatus(next)
-        setStatusError(null)
-      }
-    } catch (error) {
-      if (mountedRef.current) {
-        setStatusError(error instanceof Error ? error.message : String(error))
-      }
-    } finally {
-      if (mountedRef.current) {
-        setBusy(null)
-      }
-    }
-  }, [api, environment.id, mountedRef])
+    await loadManagedServerStatus(api, environment.id)
+  }, [api, environment.id])
 
   useEffect(() => {
     void loadStatus()
   }, [loadStatus])
 
   const run = async (action: ManagedServerAction): Promise<void> => {
+    if (batchPhase !== null) {
+      return
+    }
     const pastLiveTerminals = action === 'forceUpdate' ? confirmingForceUpdate : null
     if (action === 'forceUpdate' && !pastLiveTerminals) {
       return
     }
     // The build the operator saw running; Update anyway is refused if the host moved past it.
     const incumbentVersion = status?.activeVersion ?? null
-    setBusy(action)
+    setManagedServerRowBusy(environment.id, action)
     try {
       const selector = { selector: environment.id }
       const result =
@@ -166,9 +170,7 @@ export function useManagedServerLifecycle({
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error))
     } finally {
-      if (mountedRef.current) {
-        setBusy(null)
-      }
+      setManagedServerRowBusy(environment.id, null)
       void loadStatus()
     }
   }
@@ -178,6 +180,7 @@ export function useManagedServerLifecycle({
     statusError,
     recovery: status?.recovery ?? null,
     busy,
+    batchPhase,
     confirmingStop,
     confirmingForget,
     confirmingRestore,

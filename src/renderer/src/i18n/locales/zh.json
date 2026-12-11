@@ -13569,7 +13569,8 @@
           "search": {
             "title": "SSH 主机上的 Orca",
             "keywordSsh": "ssh",
-            "keywordFormerName": "受管服务器"
+            "keywordFormerName": "受管服务器",
+            "keywordBatchUpdate": "批量升级服务器"
           },
           "phase": {
             "fenced": "主机已锁定",
@@ -13626,7 +13627,37 @@
             "hostNewer": "未完成：上次运行此主机服务器的是较新的 Orca 版本，请更新 Orca 后重试",
             "preflightFailed": "未完成：新的 Orca 服务器未通过此主机上的启动检查，因此 Orca 未改动此主机"
           },
-          "reassurance": "在各个主机上运行，通过你自己的 SSH 连接访问，你的代码和文件留在原处，只有 Orca 的项目、标签页和终端列表会移到该主机"
+          "reassurance": "在各个主机上运行，通过你自己的 SSH 连接访问，你的代码和文件留在原处，只有 Orca 的项目、标签页和终端列表会移到该主机",
+          "batch": {
+            "toastAllCurrent": "所选服务器已是最新版本",
+            "toastUpdated_other": "已更新 {{count}} 台服务器",
+            "toastPartial": "已更新 {{updated}}/{{total}} 台服务器（{{issues}} 台需要处理）",
+            "toastFailed_other": "无法更新 {{count}} 台服务器",
+            "updateServers": "批量升级",
+            "updateAnywayCount": "仍然更新（{{count}}）",
+            "updateCount_other": "更新 {{count}} 台服务器",
+            "title": "批量升级 SSH Orca 服务器",
+            "description": "通过此应用批量更新所选 SSH 主机上的 Orca 服务器，包括因存在打开的终端而推迟自动更新的主机。",
+            "liveTerminalsNotice_other": "所选的 {{servers}} 台服务器上有终端正在运行（共 {{terminals}} 个）。更新期间终端会继续运行，Orca 服务器重启后其窗格会重新连接。",
+            "liveSessionsNotice_other": "所选的 {{servers}} 台服务器上有活跃会话。更新期间会话会继续运行，Orca 服务器重启后其窗格会重新连接。",
+            "progressLabel": "正在更新服务器（已完成 {{completed}}/{{total}}）…",
+            "progressAria": "服务器批量更新进度",
+            "selectAll": "全选服务器",
+            "selectedCount": "已选择 {{selected}}/{{total}} 台",
+            "selectOutdated": "仅选待更新（{{count}}）",
+            "checking": "正在检查 SSH 服务器…",
+            "summary": "已完成：{{updated}} 台已更新，{{current}} 台已是最新，{{deferred}} 台已推迟，{{failed}} 台失败。",
+            "statusDeferred": "已推迟",
+            "statusRecovery": "需要恢复",
+            "statusCloseTerminals": "请先关闭终端",
+            "statusHostNewer": "版本高于此应用",
+            "inProcessHelp_other": "有 {{count}} 个终端正在 Orca 服务器进程内运行，重启后无法保留，请先关闭后再更新。",
+            "uncountedHint": "Orca 无法统计此主机上的运行中终端数量，因此不会自动强制越过终端更新。",
+            "headerUpdating": "正在更新（{{completed}}/{{total}}）…",
+            "headerUpdateCount": "批量升级（{{count}}）",
+            "headerUpdateShortCount": "升级（{{count}}）",
+            "statusUpdating": "正在更新…"
+          }
         },
         "sshHostServer": {
           "sourceChanged": "此计算机上有此主机的 Orca 服务器尚未包含的项目或文件夹，通常是由较旧版本的 Orca 添加的。要重新连接，请将它们迁移到此主机上的 Orca 服务器，或保留服务器版本",

@@ -14805,7 +14805,8 @@
           "search": {
             "title": "Orca on your SSH hosts",
             "keywordSsh": "ssh",
-            "keywordFormerName": "managed servers"
+            "keywordFormerName": "managed servers",
+            "keywordBatchUpdate": "batch update servers"
           },
           "phase": {
             "fenced": "Host locked",
@@ -14863,7 +14864,43 @@
             "preflightFailed": "Not done: the new Orca server failed its startup check on this host, so Orca left the host as it was.",
             "defaultServerRowMenu": "Not done: this server is the default host for new projects. Change the default from a server’s ⋯ menu before stopping it."
           },
-          "reassurance": "Runs on each host, reached over your own SSH connection. Your code and files stay where they are. Only Orca’s list of projects, tabs and terminals moves to the host."
+          "reassurance": "Runs on each host, reached over your own SSH connection. Your code and files stay where they are. Only Orca’s list of projects, tabs and terminals moves to the host.",
+          "batch": {
+            "toastAllCurrent": "Selected servers are already up to date.",
+            "toastUpdated_one": "Updated {{count}} server.",
+            "toastUpdated_other": "Updated {{count}} servers.",
+            "toastPartial": "Updated {{updated}} of {{total}} servers ({{issues}} need attention).",
+            "toastFailed_one": "Could not update {{count}} server.",
+            "toastFailed_other": "Could not update {{count}} servers.",
+            "updateServers": "Update servers",
+            "updateAnywayCount": "Update anyway ({{count}})",
+            "updateCount_one": "Update {{count}} server",
+            "updateCount_other": "Update {{count}} servers",
+            "title": "Update SSH Orca servers",
+            "description": "Update Orca on selected SSH hosts from this app, including hosts whose automatic update waited for open terminals.",
+            "liveTerminalsNotice_one": "Terminals are running on {{servers}} selected server ({{terminals}} running). They keep running through the update, and their panes reconnect when Orca’s server restarts.",
+            "liveTerminalsNotice_other": "Terminals are running on {{servers}} selected servers ({{terminals}} running). They keep running through the update, and their panes reconnect when Orca’s server restarts.",
+            "liveSessionsNotice_one": "Sessions are active on {{servers}} selected server. They keep running through the update, and their panes reconnect when Orca’s server restarts.",
+            "liveSessionsNotice_other": "Sessions are active on {{servers}} selected servers. They keep running through the update, and their panes reconnect when Orca’s server restarts.",
+            "progressLabel": "Updating servers ({{completed}} of {{total}} complete)…",
+            "progressAria": "Batch server update progress",
+            "selectAll": "Select all servers",
+            "selectedCount": "{{selected}} of {{total}} selected",
+            "selectOutdated": "Select outdated ({{count}})",
+            "checking": "Checking SSH servers…",
+            "summary": "Finished: {{updated}} updated, {{current}} up to date, {{deferred}} deferred, {{failed}} failed.",
+            "statusDeferred": "Deferred",
+            "statusRecovery": "Recovery needed",
+            "statusCloseTerminals": "Close terminals first",
+            "statusHostNewer": "Newer than this app",
+            "inProcessHelp_one": "{{count}} terminal runs inside Orca’s server process and cannot survive a restart. Close it before updating.",
+            "inProcessHelp_other": "{{count}} terminals run inside Orca’s server process and cannot survive a restart. Close them before updating.",
+            "uncountedHint": "Orca couldn’t count running terminals on this host, so it won’t force past them automatically.",
+            "headerUpdating": "Updating ({{completed}}/{{total}})…",
+            "headerUpdateCount": "Update servers ({{count}})",
+            "headerUpdateShortCount": "Update ({{count}})",
+            "statusUpdating": "Updating…"
+          }
         },
         "sshHostServer": {
           "sourceChanged": "This computer has projects or folders for this host that its Orca server doesn’t have yet, often added by an older version of Orca. Move them to this host’s Orca server, or keep the server’s version, to connect again.",

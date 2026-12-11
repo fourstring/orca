@@ -1,18 +1,32 @@
 import { useRef } from 'react'
+import { ArrowUpCircle } from 'lucide-react'
 import { useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store/index'
 import { LoadingSpinner } from '../../../ui/LoadingSpinner'
 import { Button } from '../../../ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '../../../ui/tooltip'
 import { RuntimeAddServerMenu } from '../runtime-add-server-menu'
 import { useRuntimeServersPage } from '../runtime-servers-page-context'
 import { openRemoteServerUpdateDialog } from '../updates/RemoteServerUpdateDialog'
 
-/** The Servers caption: update status beside the label, Add server on the row's right edge. */
-export function RuntimeServerListHeader(): React.JSX.Element {
+export type ManagedServerBatchHeaderInfo = {
+  totalCount: number
+  outdatedCount: number
+  running: boolean
+  completedCount: number
+  runningTotalCount: number
+}
+
+/** The Servers caption: update status beside the label, batch upgrade and Add server on the right. */
+export function RuntimeServerListHeader({
+  managedBatch
+}: {
+  managedBatch?: ManagedServerBatchHeaderInfo
+}): React.JSX.Element {
   const t = useTranslate()
   const remoteServerUpdates = useAppStore((state) => state.remoteServerUpdates)
   const running = useAppStore((state) => state.remoteServerUpdatesRunning)
-  const { addButtonRef } = useRuntimeServersPage()
+  const { addButtonRef, batchUpdateButtonRef, setDialog } = useRuntimeServersPage()
   const updateButtonRef = useRef<HTMLButtonElement>(null)
   const openUpdates = (): void =>
     openRemoteServerUpdateDialog(() => updateButtonRef.current ?? addButtonRef.current)
@@ -22,6 +36,32 @@ export function RuntimeServerListHeader(): React.JSX.Element {
       availableCount += 1
     }
   }
+
+  const showManagedBatch = managedBatch !== undefined && managedBatch.totalCount > 0
+  const managedBatchLabel = managedBatch?.running
+    ? t(
+        'auto.components.settings.managedServers.batch.headerUpdating',
+        'Updating ({{completed}}/{{total}})…',
+        { completed: managedBatch.completedCount, total: managedBatch.runningTotalCount }
+      )
+    : managedBatch && managedBatch.outdatedCount > 0
+      ? t(
+          'auto.components.settings.managedServers.batch.headerUpdateCount',
+          'Update servers ({{count}})',
+          { count: managedBatch.outdatedCount }
+        )
+      : t('auto.components.settings.managedServers.batch.updateServers', 'Update servers')
+  const managedBatchShortLabel = managedBatch?.running
+    ? t('auto.components.settings.managedServers.batch.statusUpdating', 'Updating…')
+    : managedBatch && managedBatch.outdatedCount > 0
+      ? t(
+          'auto.components.settings.managedServers.batch.headerUpdateShortCount',
+          'Update ({{count}})',
+          {
+            count: managedBatch.outdatedCount
+          }
+        )
+      : t('auto.components.settings.managedServers.row.update', 'Update')
 
   return (
     <div
@@ -83,7 +123,34 @@ export function RuntimeServerListHeader(): React.JSX.Element {
           </>
         ) : null}
       </div>
-      <RuntimeAddServerMenu />
+      <div className="flex shrink-0 items-center gap-1.5">
+        {showManagedBatch ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                ref={batchUpdateButtonRef}
+                type="button"
+                variant="outline"
+                size="xs"
+                aria-haspopup="dialog"
+                aria-label={managedBatchLabel}
+                className="shrink-0 @max-[17rem]/settings-section:size-6"
+                onClick={() => setDialog('batch-update', batchUpdateButtonRef.current)}
+              >
+                {managedBatch.running ? <LoadingSpinner className="size-3" /> : <ArrowUpCircle />}
+                <span className="@max-xs/settings-section:hidden">{managedBatchLabel}</span>
+                <span className="hidden @max-xs/settings-section:inline @max-[17rem]/settings-section:hidden">
+                  {managedBatchShortLabel}
+                </span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top" sideOffset={4}>
+              {managedBatchLabel}
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
+        <RuntimeAddServerMenu />
+      </div>
     </div>
   )
 }

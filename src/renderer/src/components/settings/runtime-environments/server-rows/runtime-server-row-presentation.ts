@@ -37,6 +37,8 @@ export type RuntimeServerStatusInput = {
   remoteUpdate: RemoteServerUpdateEntry | undefined
   /** A managed server whose loaded status has no active version. */
   managedNotRunning?: boolean
+  /** In-flight managed SSH update phase for this server. */
+  managedUpdatePhase?: 'queued' | 'updating' | null
 }
 
 export function getRuntimeServerStatusIndicator(
@@ -51,6 +53,16 @@ export function getRuntimeServerStatusIndicator(
         'Access revoked'
       ),
       tone: 'destructive'
+    }
+  }
+  if (input.managedUpdatePhase) {
+    return {
+      label:
+        input.managedUpdatePhase === 'queued'
+          ? t('auto.components.settings.RemoteServerUpdateStatus.queued', 'Queued')
+          : t('auto.components.settings.managedServers.batch.statusUpdating', 'Updating…'),
+      tone: 'muted',
+      busy: true
     }
   }
   if (input.remoteUpdate && isRemoteServerUpdateInFlight(input.remoteUpdate)) {

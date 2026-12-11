@@ -94,6 +94,10 @@ export const getRuntimeEnvironmentsSearchEntry = createLocalizedCatalog(
         'auto.components.settings.managedServers.search.keywordFormerName',
         'managed servers'
       ),
+      ...translateSearchKeyword(
+        'auto.components.settings.managedServers.search.keywordBatchUpdate',
+        'batch update servers'
+      ),
       // Index machine-name fields mounted by Share this computer.
       ...getMachineNameSearchKeywords()
     ]
