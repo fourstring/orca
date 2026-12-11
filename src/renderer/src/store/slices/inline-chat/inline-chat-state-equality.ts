@@ -47,7 +47,10 @@ export function areInlineChatAnchorRectsEqual(
   )
 }
 
-function areRangesEqual(left: InlineChatLineRange, right: InlineChatLineRange): boolean {
+export function areInlineChatRangesEqual(
+  left: InlineChatLineRange,
+  right: InlineChatLineRange
+): boolean {
   return (
     left.startLine === right.startLine &&
     left.startCol === right.startCol &&
@@ -117,7 +120,7 @@ export function areResolvedInlineAnchorsEqual(
     left.originCommitTimestamp !== right.originCommitTimestamp ||
     left.baseCommitSha !== right.baseCommitSha ||
     left.anchorFilePath !== right.anchorFilePath ||
-    !areRangesEqual(left.originalRange, right.originalRange) ||
+    !areInlineChatRangesEqual(left.originalRange, right.originalRange) ||
     left.selectedRawText !== right.selectedRawText ||
     left.selectedVisibleText !== right.selectedVisibleText ||
     left.visibleTextOccurrence !== right.visibleTextOccurrence ||
@@ -155,8 +158,7 @@ export function areFloatingWindowsEqual(
     !areInlineChatViewTargetsEqual(left.viewTarget, right.viewTarget) ||
     left.resolutionKey !== right.resolutionKey ||
     left.surfaceKind !== right.surfaceKind ||
-    !areInlineChatAnchorRectsEqual(left.anchorRect, right.anchorRect) ||
-    left.hidden !== right.hidden
+    !areInlineChatAnchorRectsEqual(left.anchorRect, right.anchorRect)
   ) {
     return false
   }
@@ -170,8 +172,9 @@ export function areFloatingWindowsEqual(
   }
   if (left.mode === 'draft' && right.mode === 'draft') {
     return (
+      left.draftId === right.draftId &&
       left.existingAnchorId === right.existingAnchorId &&
-      areRangesEqual(left.range, right.range) &&
+      areInlineChatRangesEqual(left.range, right.range) &&
       left.selectedRawText === right.selectedRawText &&
       left.selectedVisibleText === right.selectedVisibleText &&
       left.visibleTextOccurrence === right.visibleTextOccurrence &&

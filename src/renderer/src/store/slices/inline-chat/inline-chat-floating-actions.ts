@@ -1,4 +1,5 @@
 import type { StateCreator } from 'zustand'
+import { createNonSecureContextUuid } from '../../../../../shared/identifiers/non-secure-context-uuid'
 import { normalizeInlineChatWorktreeSelector } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import type { AppState } from '../../types'
 import {
@@ -35,7 +36,7 @@ type FloatingWindowActions = Pick<
 >
 
 function toRememberedWindow(win: InlineChatFloatingWindowState): InlineChatRememberedFileWindow {
-  const { fileId: _fileId, hidden: _hidden, ...remembered } = win
+  const { fileId: _fileId, ...remembered } = win
   return remembered
 }
 
@@ -115,8 +116,7 @@ export function createInlineChatFloatingActions(set: InlineChatSet): FloatingWin
           threadId: input.threadId,
           sessionId: input.sessionId,
           anchorSnapshot,
-          anchorRect: input.anchorRect ?? null,
-          hidden: false
+          anchorRect: input.anchorRect ?? null
         })
       })
     },
@@ -126,9 +126,9 @@ export function createInlineChatFloatingActions(set: InlineChatSet): FloatingWin
       if (!hostId) {
         return
       }
-      set((state) =>
-        openWindowClearingHidden(state, input.fileId, {
-          mode: 'draft',
+      set((state) => {
+        const draftBody = {
+          mode: 'draft' as const,
           hostId,
           worktree: normalizeInlineChatWorktreeSelector(input.worktree),
           worktreeId: input.worktreeId,
@@ -147,10 +147,17 @@ export function createInlineChatFloatingActions(set: InlineChatSet): FloatingWin
           languageId: input.languageId ?? null,
           isDiffOriginalSide: input.isDiffOriginalSide ?? false,
           ...(input.dirtyBuffer ? { dirtyBuffer: input.dirtyBuffer } : {}),
-          anchorRect: input.anchorRect ?? null,
-          hidden: false
-        })
-      )
+          anchorRect: input.anchorRect ?? null
+        }
+        const current = state.inlineChatFloatingWindow
+        const reuseCurrentDraftId =
+          input.draftId === undefined &&
+          current?.mode === 'draft' &&
+          areFloatingWindowsEqual(current, { ...draftBody, draftId: current.draftId })
+        const draftId =
+          input.draftId ?? (reuseCurrentDraftId ? current.draftId : createNonSecureContextUuid())
+        return openWindowClearingHidden(state, input.fileId, { ...draftBody, draftId })
+      })
     },
 
     closeInlineChatFloatingWindow: () => {
@@ -200,10 +207,9 @@ export function createInlineChatFloatingActions(set: InlineChatSet): FloatingWin
                 fileId,
                 anchorSnapshot:
                   findAnchorSnapshot(state, remembered.resolutionKey, remembered.anchorId) ??
-                  remembered.anchorSnapshot,
-                hidden: false
+                  remembered.anchorSnapshot
               }
-            : { ...remembered, fileId, hidden: false }
+            : { ...remembered, fileId }
         return { inlineChatFloatingWindow: restored, inlineChatHiddenByFileId: nextHidden }
       })
     },
@@ -243,8 +249,7 @@ export function createInlineChatFloatingActions(set: InlineChatSet): FloatingWin
           current.anchorId === nextAnchorId &&
           current.threadId === input.threadId &&
           current.sessionId === input.sessionId &&
-          current.anchorSnapshot === nextSnapshot &&
-          !current.hidden
+          current.anchorSnapshot === nextSnapshot
         ) {
           return state
         }
@@ -254,14 +259,13 @@ export function createInlineChatFloatingActions(set: InlineChatSet): FloatingWin
             anchorId: nextAnchorId,
             threadId: input.threadId,
             sessionId: input.sessionId,
-            anchorSnapshot: nextSnapshot,
-            hidden: false
+            anchorSnapshot: nextSnapshot
           }
         }
       })
     },
 
-    setInlineChatFloatingGeometry: (geometry, viewport) => {
+    setInlineChatFloatingGeometry: (geometry, viewport, options) => {
       set((state) => {
         const current = state.inlineChatFloatingGeometry
         const merged = clampInlineChatFloatingGeometry(
@@ -273,15 +277,19 @@ export function createInlineChatFloatingActions(set: InlineChatSet): FloatingWin
           },
           viewport
         )
-        if (
+        const shouldPersist = options?.persist !== false
+        const unchanged =
           merged.width === current.width &&
           merged.height === current.height &&
           merged.x === current.x &&
           merged.y === current.y
-        ) {
+        if (unchanged) {
+          if (shouldPersist && (geometry.width !== undefined || geometry.height !== undefined)) {
+            persistInlineChatFloatingSize(merged.width, merged.height)
+          }
           return state
         }
-        if (merged.width !== current.width || merged.height !== current.height) {
+        if (shouldPersist && (merged.width !== current.width || merged.height !== current.height)) {
           persistInlineChatFloatingSize(merged.width, merged.height)
         }
         return { inlineChatFloatingGeometry: merged }

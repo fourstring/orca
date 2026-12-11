@@ -264,11 +264,14 @@ export function syncWindowFromResolvedResult(
 
 export function pruneHiddenByFile(
   hiddenByFile: HiddenByFileMap,
-  transform: (entry: InlineChatRememberedFileWindow) => InlineChatRememberedFileWindow | null
+  transform: (
+    entry: InlineChatRememberedFileWindow,
+    fileId: string
+  ) => InlineChatRememberedFileWindow | null
 ): HiddenByFileMap {
   let next: HiddenByFileMap | null = null
   for (const [fileId, entry] of Object.entries(hiddenByFile)) {
-    const updated = transform(entry)
+    const updated = transform(entry, fileId)
     if (updated === entry) {
       continue
     }

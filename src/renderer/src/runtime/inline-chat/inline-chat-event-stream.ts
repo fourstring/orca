@@ -137,6 +137,7 @@ export async function openInlineChatEventStream(
 
   const connect = async (isInitial: boolean): Promise<void> => {
     const candidate = ++generation
+    let ownReadyId: string | null = null
     releaseTransport(false)
     try {
       const opened = await subscribeRuntimeRpc(target, 'inlineChat.subscribe', params, {
@@ -156,6 +157,7 @@ export async function openInlineChatEventStream(
             hasConnectedOnce = true
             hadConnectFailure = false
             reconnectAttempt = 0
+            ownReadyId = frame.subscriptionId
             activeSubscriptionId = frame.subscriptionId
             handlers.onReady?.(frame.subscriptionId, { reconnected })
             if (reconnected) {
@@ -164,6 +166,7 @@ export async function openInlineChatEventStream(
             return
           }
           if (frame.type === 'end') {
+            ownReadyId = null
             activeSubscriptionId = null
             handleDrop(candidate)
             return
@@ -180,16 +183,17 @@ export async function openInlineChatEventStream(
           if (closed || candidate !== generation) {
             return
           }
+          ownReadyId = null
           activeSubscriptionId = null
           handleDrop(candidate)
         }
       })
       if (closed || candidate !== generation) {
         opened.unsubscribe()
-        if (activeSubscriptionId !== null) {
-          sendBestEffortUnsubscribe(target, activeSubscriptionId)
-          activeSubscriptionId = null
+        if (ownReadyId !== null && ownReadyId !== activeSubscriptionId) {
+          sendBestEffortUnsubscribe(target, ownReadyId)
         }
+        ownReadyId = null
         return
       }
       transportHandle = opened

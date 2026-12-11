@@ -47,7 +47,11 @@ function areSelectedLinesWithinUtf8Limit(lines: readonly string[], maxBytes: num
   return true
 }
 
-/** Build the optional `dirtyBuffer` payload for `inlineChat.create` / `inlineChat.reanchor`. */
+/**
+ * Build the optional `dirtyBuffer` payload for `inlineChat.create` / `inlineChat.reanchor`.
+ * @throws Error when `liveText` exceeds 1 MiB without `baselineText`, when `range` is out of
+ * bounds, or when `selectedLines` exceeds the line count or 1 MiB UTF-8 byte limits.
+ */
 export function buildInlineChatDirtyBufferPayload(
   input: BuildInlineChatDirtyBufferPayloadInput
 ): InlineChatDirtyBufferPayload | undefined {

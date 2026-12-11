@@ -5,12 +5,12 @@ import {
 } from '../../../../../shared/execution-host/execution-host'
 import type { InlineChatViewTarget } from '../../../../../shared/inline-chat/inline-chat-types'
 import { getRuntimeTargetForFileOwner } from '@/lib/files/access/file-owner-runtime-target'
+import { resolveOwner } from '@/lib/workspace/ownership/resolve-owner'
 import type { WorktreeOperationRouteState } from '@/lib/workspace/ownership/worktree-operation-route'
 import {
   normalizeInlineChatWorktreeSelector,
   resolveInlineChatCanonicalHostId
 } from '@/runtime/inline-chat/inline-chat-rpc-target'
-import { getRuntimeTargetHostId } from '@/runtime/rpc/targets/runtime-client-target'
 
 export type InlineChatFileResolutionKeyInput = {
   hostId?: ExecutionHostId | null
@@ -64,12 +64,33 @@ export function buildInlineChatRepoSubscriptionKey(
   return `${hostKeyPart(hostId)}\0${repoCommonDirKey}`
 }
 
-/** Resolve the canonical execution host id for an open file/worktree, or null when ownership is unresolved. */
+/** Resolve the canonical execution host id for an open file/worktree, or null when unroutable or unresolved. */
 export function resolveInlineChatHostIdForFileOwner(
   state: WorktreeOperationRouteState,
   worktreeId: string | null | undefined,
   runtimeEnvironmentId?: string | null
 ): ExecutionHostId | null {
   const target = getRuntimeTargetForFileOwner(state, worktreeId, runtimeEnvironmentId)
-  return target ? getRuntimeTargetHostId(target) : null
+  if (!target) {
+    return null
+  }
+  const canonicalHostId = resolveInlineChatCanonicalHostId(target)
+  if (!canonicalHostId) {
+    return null
+  }
+  if (worktreeId) {
+    const owner = resolveOwner(
+      state,
+      target.kind === 'environment'
+        ? { workspaceId: worktreeId, hostId: canonicalHostId }
+        : { workspaceId: worktreeId }
+    )
+    if (owner.kind === 'ambiguous') {
+      return null
+    }
+    if (owner.kind === 'resolved' && owner.owner.at !== LOCAL_EXECUTION_HOST_ID) {
+      return null
+    }
+  }
+  return canonicalHostId
 }

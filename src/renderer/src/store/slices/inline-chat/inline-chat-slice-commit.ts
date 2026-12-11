@@ -15,18 +15,11 @@ import type {
 const MAX_INLINE_CHAT_RESOLUTION_ENTRIES = 256
 
 /**
- * Resolve host for an RPC mutation: an explicit non-null unroutable host (e.g. `ssh:*` or
- * `runtime:unresolved-owner`) throws instead of collapsing to `'local'`.
+ * Resolve host for an RPC mutation: explicit `null` targets `'local'`, while any non-null
+ * unroutable host (e.g. `ssh:*` or `runtime:unresolved-owner`) throws instead of collapsing.
  */
-export function resolveInlineChatMutationHost(
-  state: AppState,
-  explicitHostId?: ExecutionHostId | null
-): ExecutionHostId {
-  if (explicitHostId !== undefined && explicitHostId !== null) {
-    return requireInlineChatCanonicalHostId(explicitHostId)
-  }
-  const activeHostId = state.inlineChatFloatingWindow?.hostId
-  return activeHostId ? requireInlineChatCanonicalHostId(activeHostId) : LOCAL_EXECUTION_HOST_ID
+export function resolveInlineChatMutationHost(hostId: ExecutionHostId | null): ExecutionHostId {
+  return hostId === null ? LOCAL_EXECUTION_HOST_ID : requireInlineChatCanonicalHostId(hostId)
 }
 
 /**

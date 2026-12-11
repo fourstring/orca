@@ -52,7 +52,6 @@ type InlineChatFloatingWindowBase = {
   resolutionKey: string | null
   surfaceKind: InlineChatSurfaceKind
   anchorRect: InlineChatAnchorRect | null
-  hidden: boolean
 }
 
 export type InlineChatFloatingThreadWindowState = InlineChatFloatingWindowBase & {
@@ -65,6 +64,7 @@ export type InlineChatFloatingThreadWindowState = InlineChatFloatingWindowBase &
 
 export type InlineChatFloatingDraftWindowState = InlineChatFloatingWindowBase & {
   mode: 'draft'
+  draftId: string
   existingAnchorId: string | null
   range: InlineChatLineRange
   selectedRawText: string
@@ -82,8 +82,8 @@ export type InlineChatFloatingWindowState =
   | InlineChatFloatingDraftWindowState
 
 export type InlineChatRememberedFileWindow =
-  | Omit<InlineChatFloatingThreadWindowState, 'fileId' | 'hidden'>
-  | Omit<InlineChatFloatingDraftWindowState, 'fileId' | 'hidden'>
+  | Omit<InlineChatFloatingThreadWindowState, 'fileId'>
+  | Omit<InlineChatFloatingDraftWindowState, 'fileId'>
 
 export type InlineChatFileResolutionRequest = {
   hostId: ExecutionHostId
@@ -122,7 +122,7 @@ export type ResolveInlineChatFileOptions = {
 
 export type OpenInlineChatFloatingWindowInput = Omit<
   InlineChatFloatingThreadWindowState,
-  'mode' | 'hidden' | 'hostId' | 'anchorRect' | 'resolutionKey' | 'anchorSnapshot'
+  'mode' | 'hostId' | 'anchorRect' | 'resolutionKey' | 'anchorSnapshot'
 > & {
   hostId?: ExecutionHostId | null
   resolutionKey?: string | null
@@ -133,7 +133,7 @@ export type OpenInlineChatFloatingWindowInput = Omit<
 export type OpenInlineChatDraftInput = Omit<
   InlineChatFloatingDraftWindowState,
   | 'mode'
-  | 'hidden'
+  | 'draftId'
   | 'hostId'
   | 'anchorRect'
   | 'resolutionKey'
@@ -145,6 +145,7 @@ export type OpenInlineChatDraftInput = Omit<
   | 'languageId'
   | 'isDiffOriginalSide'
 > & {
+  draftId?: string
   hostId?: ExecutionHostId | null
   resolutionKey?: string | null
   existingAnchorId?: string | null
@@ -165,11 +166,13 @@ export type SelectInlineChatThreadInput = {
 }
 
 export type InlineChatMutationOptions = {
-  hostId?: ExecutionHostId | null
+  /** Target execution host id, or explicit `null` for the local desktop host. */
+  hostId: ExecutionHostId | null
   signal?: AbortSignal
 }
 
 export type InlineChatCreateMutationOptions = InlineChatMutationOptions & {
+  draftId?: string
   resolutionKey?: string | null
   openInFloatingWindow?: {
     worktreeId: string
@@ -222,10 +225,6 @@ export type InlineChatSlice = {
     repoCommonDirKey: string,
     remoteKeys?: readonly string[]
   ) => () => void
-  releaseInlineChatRepoSubscription: (
-    hostId: ExecutionHostId | null | undefined,
-    repoCommonDirKey: string
-  ) => void
   openInlineChatFloatingWindow: (input: OpenInlineChatFloatingWindowInput) => void
   openInlineChatDraft: (input: OpenInlineChatDraftInput) => void
   closeInlineChatFloatingWindow: () => void
@@ -235,35 +234,36 @@ export type InlineChatSlice = {
   selectInlineChatThread: (input: SelectInlineChatThreadInput) => void
   setInlineChatFloatingGeometry: (
     geometry: Partial<InlineChatFloatingGeometry>,
-    viewport?: InlineChatFloatingViewport
+    viewport?: InlineChatFloatingViewport,
+    options?: { persist?: boolean }
   ) => void
   setInlineChatFloatingAnchorRect: (anchorRect: InlineChatAnchorRect | null) => void
   createInlineChat: (
     params: InlineChatCreateRequest,
-    options?: InlineChatCreateMutationOptions
+    options: InlineChatCreateMutationOptions
   ) => Promise<InlineChatCreateResult>
   forkInlineChat: (
     params: InlineChatForkRequest,
-    options?: InlineChatMutationOptions
+    options: InlineChatMutationOptions
   ) => Promise<InlineChatForkResult>
   branchInlineChatInWorkspace: (
     params: InlineChatBranchInWorkspaceRequest,
-    options?: InlineChatMutationOptions
+    options: InlineChatMutationOptions
   ) => Promise<InlineChatForkResult>
   reanchorInlineChat: (
     params: InlineChatReanchorRequest,
-    options?: InlineChatReanchorMutationOptions
+    options: InlineChatReanchorMutationOptions
   ) => Promise<InlineChatReanchorResult>
   renameInlineChatThread: (
     params: InlineChatRenameThreadRequest,
-    options?: InlineChatMutationOptions
+    options: InlineChatMutationOptions
   ) => Promise<{ thread: ResolvedInlineChatThread }>
   deleteInlineChatThread: (
     params: InlineChatDeleteThreadRequest,
-    options?: InlineChatMutationOptions
+    options: InlineChatMutationOptions
   ) => Promise<InlineChatDeleteResult>
   deleteInlineChatAnchor: (
     params: InlineChatDeleteAnchorRequest,
-    options?: InlineChatMutationOptions
+    options: InlineChatMutationOptions
   ) => Promise<InlineChatDeleteResult>
 }

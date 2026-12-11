@@ -5,7 +5,7 @@ import {
   resolveInlineChatRpcTarget
 } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import type { AppState } from '../../types'
-import type { InlineChatStoreCoordinator } from './inline-chat-repo-subscriptions'
+import type { InlineChatResolutionQueue } from './inline-chat-resolution-queue'
 import { resolutionMatchesRepoScope } from './inline-chat-resolution-patches'
 import {
   resolveInlineChatStoreHostId,
@@ -41,9 +41,37 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function markMatchingResolutionsStale(
+  set: InlineChatSet,
+  resolutionQueue: InlineChatResolutionQueue,
+  refreshLoaded: boolean,
+  shouldInvalidate: (key: string, entry: InlineChatFileResolutionEntry) => boolean
+): void {
+  const keysToRefresh: string[] = []
+  set((state) => {
+    let next: Record<string, InlineChatFileResolutionEntry> | null = null
+    for (const [key, entry] of Object.entries(state.inlineChatFileResolutions)) {
+      if (!shouldInvalidate(key, entry)) {
+        continue
+      }
+      keysToRefresh.push(key)
+      if (!entry.stale) {
+        next ??= { ...state.inlineChatFileResolutions }
+        next[key] = { ...entry, stale: true }
+      }
+    }
+    return next ? { inlineChatFileResolutions: next } : state
+  })
+  if (refreshLoaded) {
+    for (const key of keysToRefresh) {
+      resolutionQueue.scheduleDebouncedResolve(key)
+    }
+  }
+}
+
 export function createInlineChatResolutionActions(
   set: InlineChatSet,
-  coordinator: InlineChatStoreCoordinator
+  resolutionQueue: InlineChatResolutionQueue
 ): InlineChatResolutionActions {
   return {
     resolveInlineChatFile: async (params, options) => {
@@ -62,7 +90,7 @@ export function createInlineChatResolutionActions(
         includeNonAncestorUnanchored: params.includeNonAncestorUnanchored === true
       }
       const key = buildInlineChatFileResolutionKey(request)
-      const generation = coordinator.nextResolutionGeneration(key)
+      const generation = resolutionQueue.nextResolutionGeneration(key)
       const now = Date.now()
       set((state) => {
         const existing = state.inlineChatFileResolutions[key]
@@ -83,7 +111,7 @@ export function createInlineChatResolutionActions(
         const trimmed = trimInlineChatResolutionCache(
           { ...state.inlineChatFileResolutions, [key]: nextEntry },
           protectedKeys,
-          (evictedKey) => coordinator.dropResolutionKey(evictedKey)
+          (evictedKey) => resolutionQueue.dropResolutionKey(evictedKey)
         )
         return { inlineChatFileResolutions: trimmed }
       })
@@ -102,14 +130,15 @@ export function createInlineChatResolutionActions(
           canonicalHostId,
           options
         )
-        if (!coordinator.isLatestResolutionGeneration(key, generation)) {
+        if (!resolutionQueue.isLatestResolutionGeneration(key, generation)) {
           return null
         }
+        let shouldRefreshAfterLoad = false
         set((state) => {
           if (!Object.hasOwn(state.inlineChatFileResolutions, key)) {
             return state
           }
-          const nextEntry: InlineChatFileResolutionEntry = {
+          const candidateEntry: InlineChatFileResolutionEntry = {
             key,
             request,
             status: 'ready',
@@ -119,6 +148,13 @@ export function createInlineChatResolutionActions(
             generation,
             updatedAt: Date.now()
           }
+          const invalidation = resolutionQueue.consumeMatchingLoadingInvalidation(
+            candidateEntry,
+            canonicalHostId,
+            generation
+          )
+          shouldRefreshAfterLoad = invalidation.refreshLoaded
+          const nextEntry = invalidation.stale ? { ...candidateEntry, stale: true } : candidateEntry
           const nextWindow = syncWindowFromResolvedResult(
             state.inlineChatFloatingWindow,
             canonicalHostId,
@@ -132,9 +168,12 @@ export function createInlineChatResolutionActions(
               : {})
           }
         })
+        if (shouldRefreshAfterLoad) {
+          resolutionQueue.scheduleDebouncedResolve(key)
+        }
         return result
       } catch (error) {
-        if (!coordinator.isLatestResolutionGeneration(key, generation)) {
+        if (!resolutionQueue.isLatestResolutionGeneration(key, generation)) {
           return null
         }
         if (isAbortError(error)) {
@@ -144,7 +183,7 @@ export function createInlineChatResolutionActions(
               return state
             }
             if (existing.result === null && existing.status === 'loading') {
-              coordinator.dropResolutionKey(key)
+              resolutionQueue.dropResolutionKey(key)
               const next = { ...state.inlineChatFileResolutions }
               delete next[key]
               return { inlineChatFileResolutions: next }
@@ -185,41 +224,34 @@ export function createInlineChatResolutionActions(
         options?.filePaths && options.filePaths.length > 0
           ? new Set(options.filePaths.map(normalizeInlineChatFileKeyPath))
           : null
-      const keysToRefresh: string[] = []
-      set((state) => {
-        let next: Record<string, InlineChatFileResolutionEntry> | null = null
-        for (const [key, entry] of Object.entries(state.inlineChatFileResolutions)) {
-          if (
-            !resolutionMatchesRepoScope(
-              entry,
-              canonicalHostId,
-              repoCommonDirKey,
-              options?.remoteKeys
-            )
-          ) {
-            continue
-          }
-          if (
-            filePathSet &&
-            !filePathSet.has(entry.request.filePath) &&
-            (!entry.request.workingTreeOldPath ||
-              !filePathSet.has(entry.request.workingTreeOldPath))
-          ) {
-            continue
-          }
-          keysToRefresh.push(key)
-          if (!entry.stale) {
-            next ??= { ...state.inlineChatFileResolutions }
-            next[key] = { ...entry, stale: true }
-          }
+      const refreshLoaded = options?.refreshLoaded !== false
+      markMatchingResolutionsStale(set, resolutionQueue, refreshLoaded, (key, entry) => {
+        if (
+          filePathSet &&
+          !filePathSet.has(entry.request.filePath) &&
+          (!entry.request.workingTreeOldPath || !filePathSet.has(entry.request.workingTreeOldPath))
+        ) {
+          return false
         }
-        return next ? { inlineChatFileResolutions: next } : state
+        if (
+          entry.request.hostId === canonicalHostId &&
+          entry.status === 'loading' &&
+          entry.result === null
+        ) {
+          resolutionQueue.recordLoadingInvalidation(key, entry.generation, {
+            repoCommonDirKey,
+            remoteKeys: options?.remoteKeys,
+            refreshLoaded
+          })
+          return false
+        }
+        return resolutionMatchesRepoScope(
+          entry,
+          canonicalHostId,
+          repoCommonDirKey,
+          options?.remoteKeys
+        )
       })
-      if (options?.refreshLoaded !== false) {
-        for (const key of keysToRefresh) {
-          coordinator.scheduleDebouncedResolve(key)
-        }
-      }
     },
 
     invalidateInlineChatWorktree: (worktree, hostId, options) => {
@@ -228,33 +260,17 @@ export function createInlineChatResolutionActions(
         return
       }
       const normalizedWorktree = normalizeInlineChatWorktreeSelector(worktree)
-      const keysToRefresh: string[] = []
-      set((state) => {
-        let next: Record<string, InlineChatFileResolutionEntry> | null = null
-        for (const [key, entry] of Object.entries(state.inlineChatFileResolutions)) {
-          if (
-            entry.request.hostId !== canonicalHostId ||
-            entry.request.worktree !== normalizedWorktree
-          ) {
-            continue
-          }
-          keysToRefresh.push(key)
-          if (!entry.stale) {
-            next ??= { ...state.inlineChatFileResolutions }
-            next[key] = { ...entry, stale: true }
-          }
-        }
-        return next ? { inlineChatFileResolutions: next } : state
-      })
-      if (options?.refreshLoaded !== false) {
-        for (const key of keysToRefresh) {
-          coordinator.scheduleDebouncedResolve(key)
-        }
-      }
+      markMatchingResolutionsStale(
+        set,
+        resolutionQueue,
+        options?.refreshLoaded !== false,
+        (_key, entry) =>
+          entry.request.hostId === canonicalHostId && entry.request.worktree === normalizedWorktree
+      )
     },
 
     evictInlineChatFileResolution: (key) => {
-      coordinator.dropResolutionKey(key)
+      resolutionQueue.dropResolutionKey(key)
       set((state) => {
         if (!Object.hasOwn(state.inlineChatFileResolutions, key)) {
           return state
@@ -278,7 +294,7 @@ export function createInlineChatResolutionActions(
             entry.request.hostId === canonicalHostId &&
             entry.request.worktree === normalizedWorktree
           ) {
-            coordinator.dropResolutionKey(key)
+            resolutionQueue.dropResolutionKey(key)
             next ??= { ...state.inlineChatFileResolutions }
             delete next[key]
           }

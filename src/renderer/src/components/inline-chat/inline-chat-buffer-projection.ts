@@ -163,7 +163,7 @@ function projectSingleAnchoredItem(
         originalStartLine: anchor.originalRange.startLine,
         startCol: baselineRange.startCol,
         endCol: baselineRange.endCol,
-        span: baselineRange.endLine - baselineRange.startLine + 1,
+        span: anchor.originalRange.endLine - anchor.originalRange.startLine + 1,
         selectedLinesSha256: anchor.selectedLinesSha256,
         contextBefore: anchor.contextBefore ?? '',
         contextAfter: anchor.contextAfter ?? ''
@@ -206,8 +206,7 @@ function tryRecoverUnanchoredInLiveBuffer(
     contextBefore: anchor.contextBefore ?? '',
     contextAfter: anchor.contextAfter ?? ''
   }
-  // Preserve server-side orphaned tombstoning: if the anchor already matched disk yet the server
-  // returned unanchored, it was explicitly orphaned and must not be resurrected in the live buffer.
+  // ResolvedInlineAnchor omits uncommittedState; skip recovery when disk already matches (orphaned tombstone).
   if (
     isRecoverableUncommitted &&
     relocateAnchorByHashAndContextInBrowser(context.baselineLines, relocateInput, {

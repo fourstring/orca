@@ -102,7 +102,7 @@ export function createInlineChatDeleteRenameActions(
 ): InlineChatDeleteRenameActions {
   return {
     renameInlineChatThread: async (params, options) => {
-      const hostId = resolveInlineChatMutationHost(get(), options?.hostId)
+      const hostId = resolveInlineChatMutationHost(options.hostId)
       const result = await rpcRenameInlineChatThread(
         params,
         hostId,
@@ -125,7 +125,7 @@ export function createInlineChatDeleteRenameActions(
     },
 
     deleteInlineChatThread: async (params, options) => {
-      const hostId = resolveInlineChatMutationHost(get(), options?.hostId)
+      const hostId = resolveInlineChatMutationHost(options.hostId)
       const result = await rpcDeleteInlineChatThread(
         params,
         hostId,
@@ -178,7 +178,7 @@ export function createInlineChatDeleteRenameActions(
     },
 
     deleteInlineChatAnchor: async (params, options) => {
-      const hostId = resolveInlineChatMutationHost(get(), options?.hostId)
+      const hostId = resolveInlineChatMutationHost(options.hostId)
       const result = await rpcDeleteInlineChatAnchor(
         params,
         hostId,
