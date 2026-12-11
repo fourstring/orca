@@ -6,7 +6,8 @@ import type {
 } from '../../shared/inline-chat/inline-chat-types'
 import {
   relocateAnchorByHashAndContext,
-  type InlineChatTextReadResult
+  type InlineChatTextReadResult,
+  type InlineChatWindowHashCache
 } from './inline-chat-anchor-fingerprint'
 import { readDiskFileText } from './inline-chat-anchor-git-commands'
 import type {
@@ -114,20 +115,25 @@ export function buildResolvedInlineAnchor(
 export function resolveFingerprintAnchorStatus(
   anchor: InlineChatAnchorRecord,
   sourceLines: readonly string[] | null,
-  unanchoredReason: 'folder-content-changed' | 'uncommitted-modified'
+  unanchoredReason: 'folder-content-changed' | 'uncommitted-modified',
+  windowHashCache?: InlineChatWindowHashCache
 ): ResolvedInlineAnchorStatus {
   if (!sourceLines) {
     return { kind: 'unanchored', reason: unanchoredReason }
   }
-  const relocated = relocateAnchorByHashAndContext(sourceLines, {
-    startLine: anchor.startLine,
-    startCol: anchor.startCol,
-    endLine: anchor.endLine,
-    endCol: anchor.endCol,
-    selectedLinesSha256: anchor.selectedLinesSha256,
-    contextBefore: anchor.contextBefore,
-    contextAfter: anchor.contextAfter
-  })
+  const relocated = relocateAnchorByHashAndContext(
+    sourceLines,
+    {
+      startLine: anchor.startLine,
+      startCol: anchor.startCol,
+      endLine: anchor.endLine,
+      endCol: anchor.endCol,
+      selectedLinesSha256: anchor.selectedLinesSha256,
+      contextBefore: anchor.contextBefore,
+      contextAfter: anchor.contextAfter
+    },
+    windowHashCache
+  )
   if (!relocated) {
     return { kind: 'unanchored', reason: unanchoredReason }
   }
@@ -172,6 +178,7 @@ export async function resolveFolderAnchorsForFile(params: {
     ...(params.platform ? { platform: params.platform } : {})
   })
   const diskLines = extractLinesForFingerprintMatch(diskResult)
+  const windowHashCache: InlineChatWindowHashCache = new Map()
   const anchored: ResolvedInlineAnchor[] = []
   const unanchored: ResolvedInlineAnchor[] = []
 
@@ -187,7 +194,8 @@ export async function resolveFolderAnchorsForFile(params: {
     const resolution = resolveFingerprintAnchorStatus(
       item.anchor,
       diskLines,
-      'folder-content-changed'
+      'folder-content-changed',
+      windowHashCache
     )
     const resolved = buildResolvedInlineAnchor(
       item.anchor,

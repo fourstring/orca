@@ -170,6 +170,7 @@ export async function resolveGitCommitAnchors(params: {
   targetCommitSha: string | null
   anchorFilePath: string
   lookupPath: string
+  knownPaths: ReadonlySet<string>
   viewTarget: Exclude<InlineChatViewTarget, { kind: 'folder' }>
   matchingCommitAnchors: readonly InlineChatCommitAnchorWithCandidates[]
   currentWorktreeIdentityKey: string | null
@@ -190,6 +191,7 @@ export async function resolveGitCommitAnchors(params: {
       targetCommitSha: params.targetCommitSha,
       anchorFilePath: params.anchorFilePath,
       lookupPath: params.lookupPath,
+      knownPaths: params.knownPaths,
       includeIndexSpec: params.viewTarget.kind === 'index',
       matchingCommitAnchors: params.matchingCommitAnchors,
       gitOptions: params.gitOptions

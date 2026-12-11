@@ -9,16 +9,18 @@ import type {
   ResolvedInlineAnchor
 } from '../../shared/inline-chat/inline-chat-types'
 import {
+  resolveGitCurrentBranchRef,
   resolveGitHeadSha,
   type InlineChatGitCommandOptions
 } from './inline-chat-anchor-git-commands'
 import type { InlineChatDatabase } from './inline-chat-database'
 import type { InlineChatAnchorRecord } from './inline-chat-database-types'
 import type { ResolveInlineChatThreadProjector } from './inline-chat-folder-anchor'
-import type {
-  InlineChatCommitAnchorWithCandidates,
-  InlineChatKeepAliveCandidate,
-  ResolvedCommitAnchorEntry
+import {
+  buildCommitAnchorCandidates,
+  type InlineChatCommitAnchorWithCandidates,
+  type InlineChatKeepAliveCandidate,
+  type ResolvedCommitAnchorEntry
 } from './inline-chat-git-commit-candidates'
 import { computeAnchorFilePath, resolveProbeTarget } from './inline-chat-probe-target'
 import type {
@@ -166,4 +168,63 @@ export function partitionResolvedCommitAnchors(
     }
   }
   return { anchored, unanchored, hasHiddenNonAncestorUnanchored }
+}
+
+export async function runPromoteUncommittedIfNeeded(params: {
+  input: ResolveInlineChatAnchorsInput
+  repoIdentity: InlineChatGitRepoIdentity
+  currentWorktreeKey: string | null
+  targetCommitSha: string | null
+  gitOptions: InlineChatGitCommandOptions
+}): Promise<void> {
+  const promote = params.input.hooks?.promoteUncommitted
+  if (!promote || !params.currentWorktreeKey || params.input.db.readOnly) {
+    return
+  }
+  const activeUncommitted = params.input.db
+    .listActiveUncommittedAnchorsForWorktree(params.currentWorktreeKey)
+    .filter((anchor) => anchor.repoCommonDirKey === params.repoIdentity.repoCommonDirKey)
+  if (activeUncommitted.length === 0) {
+    return
+  }
+  const workspaceHeadSha =
+    params.input.viewTarget.kind === 'commit'
+      ? await resolveGitHeadSha(params.repoIdentity.repoRoot, params.gitOptions)
+      : params.targetCommitSha
+  await promote({
+    db: params.input.db,
+    repoIdentity: params.repoIdentity,
+    currentWorktreeKey: params.currentWorktreeKey,
+    headSha: workspaceHeadSha,
+    activeUncommittedAnchors: activeUncommitted,
+    gitOptions: params.gitOptions
+  })
+}
+
+export async function prioritizeMatchingCommitAnchors(
+  repoRoot: string,
+  matchingCommitAnchors: readonly InlineChatCommitAnchorWithCandidates[],
+  gitOptions: InlineChatGitCommandOptions
+): Promise<{
+  matchingCommitAnchors: readonly InlineChatCommitAnchorWithCandidates[]
+  currentBranchRef: string | null | undefined
+}> {
+  if (!matchingCommitAnchors.some((entry) => entry.item.tracking.length > 1)) {
+    return { matchingCommitAnchors, currentBranchRef: undefined }
+  }
+  const currentBranchRef = await resolveGitCurrentBranchRef(repoRoot, gitOptions)
+  if (currentBranchRef === null) {
+    return { matchingCommitAnchors, currentBranchRef }
+  }
+  return {
+    currentBranchRef,
+    matchingCommitAnchors: matchingCommitAnchors.map((entry) =>
+      entry.item.tracking.length > 1
+        ? {
+            item: entry.item,
+            candidates: buildCommitAnchorCandidates(entry.item, currentBranchRef)
+          }
+        : entry
+    )
+  }
 }

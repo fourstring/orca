@@ -134,6 +134,7 @@ export async function planCommitAnchorEvaluations(params: {
   targetCommitSha: string | null
   anchorFilePath: string
   lookupPath: string
+  knownPaths: ReadonlySet<string>
   includeIndexSpec: boolean
   matchingCommitAnchors: readonly InlineChatCommitAnchorWithCandidates[]
   gitOptions: InlineChatGitCommandOptions
@@ -254,8 +255,10 @@ export async function planCommitAnchorEvaluations(params: {
       continue
     }
 
+    const knownPathCandidates = existingCandidates.filter((c) => params.knownPaths.has(c.filePath))
+    const candidatePool = knownPathCandidates.length > 0 ? knownPathCandidates : existingCandidates
     const selectedRef =
-      existingCandidates.find((c) => ancestorMap.get(c.commitSha) === true) ?? existingCandidates[0]
+      candidatePool.find((c) => ancestorMap.get(c.commitSha) === true) ?? candidatePool[0]
     const refSpec = buildGitBlobSpec(selectedRef.commitSha, selectedRef.filePath)
     const refBlob = getExistingBlob(batchMap, refSpec)
     if (!refBlob) {

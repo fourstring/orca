@@ -1,4 +1,5 @@
 import {
+  mapLineRangeThroughHunks,
   reverseMapLineRangeBetweenTexts,
   reverseMapLineRangeThroughHunks,
   splitNormalizedLines
@@ -6,6 +7,7 @@ import {
 import type {
   InlineChatAnchorKind,
   InlineChatDirtyBufferPayload,
+  InlineChatLineDiffHunk,
   InlineChatLineRange,
   InlineChatUncommittedSource,
   InlineChatUncommittedState,
@@ -15,9 +17,9 @@ import {
   computeFingerprintFromSelectedLines,
   computeSelectedLinesFingerprint,
   hasLossyReplacementChar,
+  INLINE_CHAT_CONTEXT_LINE_COUNT,
   normalizedLinesMatch,
-  type InlineChatSelectedLinesFingerprint,
-  type InlineChatTextReadResult
+  type InlineChatSelectedLinesFingerprint
 } from './inline-chat-anchor-fingerprint'
 import {
   buildGitBlobSpec,
@@ -139,20 +141,82 @@ export function buildUncommittedClassification(
   }
 }
 
-export function extractReadableText(
-  result: InlineChatTextReadResult,
-  description: string
-): { text: string; lossless: boolean } {
-  if (result.kind === 'missing') {
-    throw new Error(`${description} not found`)
-  }
-  if (result.kind === 'lossy-or-binary') {
-    if (result.invalidUtf8) {
-      throw new Error(`${description} is binary or not valid UTF-8`)
+function lineRangeAt(line: number): InlineChatLineRange {
+  return { startLine: line, startCol: 1, endLine: line, endCol: 1 }
+}
+
+function verifyContextLinesAgainstDisk(
+  diskLines: readonly string[],
+  bufferStartLine: number,
+  expectedLines: readonly string[],
+  hunks: readonly InlineChatLineDiffHunk[]
+): boolean {
+  for (let offset = 0; offset < expectedLines.length; offset += 1) {
+    const mapped = reverseMapLineRangeThroughHunks(lineRangeAt(bufferStartLine + offset), hunks)
+    if (mapped.kind === 'anchored') {
+      const diskLine = mapped.range.startLine
+      if (diskLine > diskLines.length || diskLines[diskLine - 1] !== expectedLines[offset]) {
+        return false
+      }
     }
-    return { text: result.fallbackText, lossless: false }
   }
-  return { text: result.text, lossless: true }
+  return true
+}
+
+/** Verify every untouched context line in the 3-line before/after windows matches the disk file. */
+function matchesDiskWindowContext(
+  diskLines: readonly string[],
+  bufferRange: InlineChatLineRange,
+  diskRange: InlineChatLineRange,
+  hunks: readonly InlineChatLineDiffHunk[],
+  expectedBefore: string,
+  expectedAfter: string
+): boolean {
+  const beforeCount = Math.min(INLINE_CHAT_CONTEXT_LINE_COUNT, bufferRange.startLine - 1)
+  if (beforeCount === 0) {
+    if (
+      expectedBefore.length > 0 ||
+      (diskRange.startLine > 1 &&
+        mapLineRangeThroughHunks(lineRangeAt(diskRange.startLine - 1), hunks).kind === 'anchored')
+    ) {
+      return false
+    }
+  } else {
+    const beforeLines = expectedBefore.split('\n')
+    if (
+      beforeLines.length !== beforeCount ||
+      !verifyContextLinesAgainstDisk(
+        diskLines,
+        bufferRange.startLine - beforeCount,
+        beforeLines,
+        hunks
+      )
+    ) {
+      return false
+    }
+  }
+  if (expectedAfter.length === 0) {
+    const beyond = reverseMapLineRangeThroughHunks(lineRangeAt(bufferRange.endLine + 1), hunks)
+    return !(
+      beyond.kind === 'anchored' &&
+      beyond.range.startLine <= diskLines.length &&
+      (beyond.range.startLine < diskLines.length || diskLines[beyond.range.startLine - 1] !== '')
+    )
+  }
+  const afterLines = expectedAfter.split('\n')
+  if (!verifyContextLinesAgainstDisk(diskLines, bufferRange.endLine + 1, afterLines, hunks)) {
+    return false
+  }
+  if (afterLines.length < INLINE_CHAT_CONTEXT_LINE_COUNT) {
+    const beyond = reverseMapLineRangeThroughHunks(
+      lineRangeAt(bufferRange.endLine + 1 + afterLines.length),
+      hunks
+    )
+    if (beyond.kind === 'anchored' && beyond.range.startLine <= diskLines.length) {
+      return false
+    }
+  }
+  return true
 }
 
 /**
@@ -172,28 +236,19 @@ export async function classifyWorkingTreeWithHunks(
     dirtyBuffer.contextBefore,
     dirtyBuffer.contextAfter
   )
+  const fallbackUncommitted = () =>
+    buildUncommittedClassification(input, anchorFilePath, 'working-tree', headSha, fallbackFp)
+
   const hasLossyDirty =
     dirtyBuffer.selectedLines.some(hasLossyReplacementChar) ||
     hasLossyReplacementChar(dirtyBuffer.contextBefore) ||
     hasLossyReplacementChar(dirtyBuffer.contextAfter)
   if (hasLossyDirty || headSha === null) {
-    return buildUncommittedClassification(
-      input,
-      anchorFilePath,
-      'working-tree',
-      headSha,
-      fallbackFp
-    )
+    return fallbackUncommitted()
   }
   const diskMapping = reverseMapLineRangeThroughHunks(input.range, dirtyBuffer.hunks)
   if (diskMapping.kind !== 'anchored') {
-    return buildUncommittedClassification(
-      input,
-      anchorFilePath,
-      'working-tree',
-      headSha,
-      fallbackFp
-    )
+    return fallbackUncommitted()
   }
   const [headBlob, diskResult] = await Promise.all([
     readGitBlobText(repoIdentity.repoRoot, buildGitBlobSpec(headSha, anchorFilePath), gitOptions),
@@ -206,13 +261,7 @@ export async function classifyWorkingTreeWithHunks(
     throw new Error(`Working-tree file ${anchorFilePath} is binary or not valid UTF-8`)
   }
   if (headBlob.kind !== 'text' || diskResult.kind !== 'text') {
-    return buildUncommittedClassification(
-      input,
-      anchorFilePath,
-      'working-tree',
-      headSha,
-      fallbackFp
-    )
+    return fallbackUncommitted()
   }
   const diskLines = splitNormalizedLines(diskResult.text)
   const diskFp = computeSelectedLinesFingerprint(
@@ -220,14 +269,19 @@ export async function classifyWorkingTreeWithHunks(
     diskMapping.range.startLine,
     diskMapping.range.endLine
   )
-  if (!diskFp || !normalizedLinesMatch(diskFp.selectedLines, fallbackFp.selectedLines)) {
-    return buildUncommittedClassification(
-      input,
-      anchorFilePath,
-      'working-tree',
-      headSha,
-      fallbackFp
+  if (
+    !diskFp ||
+    !normalizedLinesMatch(diskFp.selectedLines, fallbackFp.selectedLines) ||
+    !matchesDiskWindowContext(
+      diskLines,
+      input.range,
+      diskMapping.range,
+      dirtyBuffer.hunks,
+      fallbackFp.contextBefore,
+      fallbackFp.contextAfter
     )
+  ) {
+    return fallbackUncommitted()
   }
   const headMapping = reverseMapLineRangeBetweenTexts(
     headBlob.text,
@@ -235,13 +289,7 @@ export async function classifyWorkingTreeWithHunks(
     diskMapping.range
   )
   if (headMapping.kind !== 'anchored') {
-    return buildUncommittedClassification(
-      input,
-      anchorFilePath,
-      'working-tree',
-      headSha,
-      fallbackFp
-    )
+    return fallbackUncommitted()
   }
   const headLines = splitNormalizedLines(headBlob.text)
   const headFp = computeSelectedLinesFingerprint(
@@ -250,23 +298,11 @@ export async function classifyWorkingTreeWithHunks(
     headMapping.range.endLine
   )
   if (!headFp || !normalizedLinesMatch(headFp.selectedLines, fallbackFp.selectedLines)) {
-    return buildUncommittedClassification(
-      input,
-      anchorFilePath,
-      'working-tree',
-      headSha,
-      fallbackFp
-    )
+    return fallbackUncommitted()
   }
   const commitMeta = await readCommitMetadata(repoIdentity.repoRoot, headSha, gitOptions)
   if (!commitMeta) {
-    return buildUncommittedClassification(
-      input,
-      anchorFilePath,
-      'working-tree',
-      headSha,
-      fallbackFp
-    )
+    return fallbackUncommitted()
   }
   return buildCommitClassification(input, anchorFilePath, headMapping.range, headFp, commitMeta)
 }

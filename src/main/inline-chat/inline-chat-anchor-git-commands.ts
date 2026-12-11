@@ -146,7 +146,7 @@ export async function isGitCommitAncestor(
       ['merge-base', '--is-ancestor', ancestorSha, descendantSha],
       buildInlineChatGitExecOptions(repoRoot, options)
     )
-    cache?.store.ancestors.set(cacheKey, cache.scopeKey, true)
+    cache?.store.ancestors.set(cacheKey, cache.scopeKey, true, true)
     return true
   } catch (error) {
     if (isFatalGitTransportError(error, options.signal)) {
@@ -154,7 +154,7 @@ export async function isGitCommitAncestor(
     }
     const exitCode = readGitExitCode(error)
     if (exitCode === 1) {
-      cache?.store.ancestors.set(cacheKey, cache.scopeKey, false)
+      cache?.store.ancestors.set(cacheKey, cache.scopeKey, false, false)
       return false
     }
     if (exitCode === 128) {
@@ -230,7 +230,7 @@ export async function diffGitBlobsUnifiedZero(
       buildInlineChatGitExecOptions(repoRoot, options, { maxBuffer: MAX_GIT_SHOW_BYTES })
     )
     const parsed = parseUnifiedZeroDiffHunks(stdout)
-    cache?.store.blobDiffs.set(cacheKey, cache.scopeKey, parsed)
+    cache?.store.blobDiffs.set(cacheKey, cache.scopeKey, parsed, useBlobOids)
     return parsed
   } catch (error) {
     if (isFatalGitTransportError(error, options.signal)) {
@@ -277,7 +277,7 @@ export async function readCommitMetadata(
       return null
     }
     const meta: InlineChatCommitMetadata = { sha, subject, timestamp }
-    cache?.store.commitMetadata.set(cacheKey, cache.scopeKey, meta)
+    cache?.store.commitMetadata.set(cacheKey, cache.scopeKey, meta, true)
     return meta
   } catch (error) {
     if (isFatalGitTransportError(error, options.signal)) {
@@ -285,7 +285,7 @@ export async function readCommitMetadata(
     }
     const exitCode = readGitExitCode(error)
     if (exitCode === 128) {
-      cache?.store.commitMetadata.set(cacheKey, cache.scopeKey, null)
+      cache?.store.commitMetadata.set(cacheKey, cache.scopeKey, null, false)
       return null
     }
     throw error

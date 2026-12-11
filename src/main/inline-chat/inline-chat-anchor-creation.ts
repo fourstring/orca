@@ -12,7 +12,6 @@ import {
   buildCommitClassification,
   buildUncommittedClassification,
   classifyWorkingTreeWithHunks,
-  extractReadableText,
   type ClassifiedInlineChatAnchor,
   type ClassifyInlineChatAnchorInput
 } from './inline-chat-anchor-creation-dirty'
@@ -40,6 +39,22 @@ import {
 import type { InlineChatGitRepoIdentity } from './inline-chat-repo-identity'
 
 export type { ClassifiedInlineChatAnchor, ClassifyInlineChatAnchorInput }
+
+function extractReadableText(
+  result: InlineChatTextReadResult,
+  description: string
+): { text: string; lossless: boolean } {
+  if (result.kind === 'missing') {
+    throw new Error(`${description} not found`)
+  }
+  if (result.kind === 'lossy-or-binary') {
+    if (result.invalidUtf8) {
+      throw new Error(`${description} is binary or not valid UTF-8`)
+    }
+    return { text: result.fallbackText, lossless: false }
+  }
+  return { text: result.text, lossless: true }
+}
 
 async function classifyFolderAnchor(
   input: ClassifyInlineChatAnchorInput,

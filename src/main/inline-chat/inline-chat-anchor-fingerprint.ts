@@ -197,13 +197,35 @@ function matchesBoundaryContext(
   return true
 }
 
+/** Per-file memoization mapping span length to 0-based SHA-256 window hashes across anchors. */
+export type InlineChatWindowHashCache = Map<number, readonly string[]>
+
+function getWindowHashesForSpan(
+  lines: readonly string[],
+  span: number,
+  cache?: InlineChatWindowHashCache
+): readonly string[] {
+  const cached = cache?.get(span)
+  if (cached) {
+    return cached
+  }
+  const lastStartIndex = lines.length - span
+  const hashes: string[] = []
+  for (let index = 0; index <= lastStartIndex; index += 1) {
+    hashes.push(sha256Hex(lines.slice(index, index + span).join('\n')))
+  }
+  cache?.set(span, hashes)
+  return hashes
+}
+
 /**
  * Relocate an uncommitted or folder anchor inside normalized LF lines using exact SHA-256 +
  * up to 3 lines of before/after context. Duplicate lines require unambiguous context matching.
  */
 export function relocateAnchorByHashAndContext(
   lines: readonly string[],
-  anchor: RelocateAnchorFingerprintInput
+  anchor: RelocateAnchorFingerprintInput,
+  windowHashCache?: InlineChatWindowHashCache
 ): InlineChatLineRange | null {
   const span = anchor.endLine - anchor.startLine + 1
   if (span < 1 || lines.length < span) {
@@ -234,10 +256,9 @@ export function relocateAnchorByHashAndContext(
 
   const hashMatches: number[] = []
   const exactContextMatches: number[] = []
-  const lastStartIndex = lines.length - span
-  for (let index = 0; index <= lastStartIndex; index += 1) {
-    const candidateHash = sha256Hex(lines.slice(index, index + span).join('\n'))
-    if (candidateHash !== anchor.selectedLinesSha256) {
+  const windowHashes = getWindowHashesForSpan(lines, span, windowHashCache)
+  for (let index = 0; index < windowHashes.length; index += 1) {
+    if (windowHashes[index] !== anchor.selectedLinesSha256) {
       continue
     }
     const startLine = index + 1

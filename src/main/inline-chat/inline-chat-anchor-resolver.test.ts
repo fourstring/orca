@@ -162,14 +162,51 @@ const resolveAtWt = (
   workspaceRoot: string,
   filePath: string,
   headSha: string | null,
-  currentWorktreeKey?: string
+  extra?: Partial<Parameters<typeof resolveInlineChatAnchorsForFile>[0]>
 ) =>
   resolveInlineChatAnchorsForFile({
     db,
     workspaceRoot,
     filePath,
     viewTarget: { kind: 'working-tree', headSha },
-    ...(currentWorktreeKey ? { currentWorktreeKey } : {})
+    ...extra
+  })
+
+const wtClassifier =
+  (
+    repoIdentity: InlineChatGitRepoIdentity,
+    headSha: string | null,
+    ownerWorktreeKey = 'wt2:main'
+  ) =>
+  (
+    filePath: string,
+    range: ReturnType<typeof r>,
+    selectedRawText: string,
+    extra?: Partial<Parameters<typeof classifyInlineChatAnchorForCreate>[0]>
+  ) =>
+    classifyInlineChatAnchorForCreate({
+      repoIdentity,
+      filePath,
+      viewTarget: { kind: 'working-tree', headSha },
+      range,
+      selectedRawText,
+      ownerWorktreeKey,
+      ...extra
+    })
+
+const classifyCommit = (
+  repoIdentity: InlineChatGitRepoIdentity,
+  filePath: string,
+  commitSha: string,
+  range: ReturnType<typeof r>,
+  selectedRawText: string
+) =>
+  classifyInlineChatAnchorForCreate({
+    repoIdentity,
+    filePath,
+    viewTarget: { kind: 'commit', commitSha },
+    range,
+    selectedRawText
   })
 
 afterEach(() => {
@@ -177,7 +214,7 @@ afterEach(() => {
     db.close()
   }
   invalidateInlineChatRepoIdentityCache()
-  invalidateInlineChatAnchorResolverCaches()
+  invalidateInlineChatAnchorResolverCaches(null, { clearImmutable: true })
 })
 
 afterAll(() => {
@@ -191,54 +228,43 @@ describeWithGit(
   () => {
     it('classifies clean and shifted untouched dirty working-tree selections (full & hunks) as commit anchors mapped to HEAD', async () => {
       const { repoDir, headSha } = initRepo(
-        { 'src/app.ts': 'line1\nline2\nline3\nline4\nline5\n' },
+        {
+          'src/app.ts': 'line1\nline2\nline3\nline4\nline5\n',
+          'src/blocks.ts': 'fn alpha() {\n  a()\n}\nfn beta() {\n  b()\n}\n'
+        },
         'feat: initial app'
       )
       const identity = await resolveGitIdentity(repoDir, 'src/app.ts')
+      const classify = wtClassifier(identity, headSha)
 
-      const clean = await classifyInlineChatAnchorForCreate({
-        repoIdentity: identity,
-        filePath: 'src/app.ts',
-        viewTarget: { kind: 'working-tree', headSha },
-        range: r(2, 1, 3, 6),
-        selectedRawText: 'line2\nline3',
-        ownerWorktreeKey: 'wt2:main'
+      const clean = await classify('src/app.ts', r(2, 1, 3, 6), 'line2\nline3')
+      expect(clean).toMatchObject({
+        anchorKind: 'commit',
+        originCommitSha: headSha,
+        originCommitSubject: 'feat: initial app',
+        startLine: 2,
+        endLine: 3,
+        contextBefore: 'line1',
+        contextAfter: 'line4\nline5'
       })
-      expect(clean.anchorKind).toBe('commit')
-      expect(clean.originCommitSha).toBe(headSha)
-      expect(clean.originCommitSubject).toBe('feat: initial app')
       expect(clean.originCommitTimestamp).toBeGreaterThan(0)
-      expect(clean.startLine).toBe(2)
-      expect(clean.endLine).toBe(3)
-      expect(clean.contextBefore).toBe('line1')
-      expect(clean.contextAfter).toBe('line4\nline5')
 
-      const dirtyFull = await classifyInlineChatAnchorForCreate({
-        repoIdentity: identity,
-        filePath: 'src/app.ts',
-        viewTarget: { kind: 'working-tree', headSha },
-        range: r(4, 2, 5, 6),
-        selectedRawText: 'ine2\nline3',
-        ownerWorktreeKey: 'wt2:main',
+      const dirtyFull = await classify('src/app.ts', r(4, 2, 5, 6), 'ine2\nline3', {
         dirtyBuffer: {
           kind: 'full',
           content: 'unsavedA\nunsavedB\nline1\nline2\nline3\nline4\nline5\n'
         }
       })
-      expect(dirtyFull.anchorKind).toBe('commit')
-      expect(dirtyFull.startLine).toBe(2)
-      expect(dirtyFull.startCol).toBe(2)
-      expect(dirtyFull.endLine).toBe(3)
-      expect(dirtyFull.selectedLinesSha256).toBe(clean.selectedLinesSha256)
+      expect(dirtyFull).toMatchObject({
+        anchorKind: 'commit',
+        startLine: 2,
+        startCol: 2,
+        endLine: 3,
+        selectedLinesSha256: clean.selectedLinesSha256
+      })
 
       writeRepoFile(repoDir, 'src/app.ts', 'diskTop\nline1\nline2\nline3\nline4\nline5\n')
-      const dirtyHunks = await classifyInlineChatAnchorForCreate({
-        repoIdentity: identity,
-        filePath: 'src/app.ts',
-        viewTarget: { kind: 'working-tree', headSha },
-        range: r(5, 1, 6, 6),
-        selectedRawText: 'line2\nline3',
-        ownerWorktreeKey: 'wt2:main',
+      const dirtyHunks = await classify('src/app.ts', r(5, 1, 6, 6), 'line2\nline3', {
         dirtyBuffer: {
           kind: 'hunks',
           hunks: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 2 }],
@@ -247,36 +273,40 @@ describeWithGit(
           contextAfter: 'line4\nline5'
         }
       })
-      expect(dirtyHunks.anchorKind).toBe('commit')
-      expect(dirtyHunks.startLine).toBe(2)
-      expect(dirtyHunks.endLine).toBe(3)
-      expect(dirtyHunks.selectedLinesSha256).toBe(clean.selectedLinesSha256)
+      expect(dirtyHunks).toMatchObject({
+        anchorKind: 'commit',
+        startLine: 2,
+        endLine: 3,
+        selectedLinesSha256: clean.selectedLinesSha256
+      })
+
+      // Stale-base oversized hunks on a repeated line (`}`) must fall back to uncommitted when disk context changed.
+      writeRepoFile(repoDir, 'src/blocks.ts', 'fn beta() {\n  b()\n}\nfn alpha() {\n  a()\n}\n')
+      const staleRepeatedHunks = await classify('src/blocks.ts', r(3, 1, 3, 2), '}', {
+        dirtyBuffer: {
+          kind: 'hunks',
+          hunks: [],
+          selectedLines: ['}'],
+          contextBefore: 'fn alpha() {\n  a()',
+          contextAfter: 'fn beta() {\n  b()\n}'
+        }
+      })
+      expect(staleRepeatedHunks.anchorKind).toBe('uncommitted')
     })
 
     it('classifies added/edited lines, literal U+FFFD, unborn/orphaned anchors, and rejects NUL/invalid-UTF-8 binary inputs', async () => {
       const { repoDir, headSha } = initRepo({ 'src/edit.ts': 'a\nb\nc\n' })
       const identity = await resolveGitIdentity(repoDir, 'src/edit.ts')
+      const classify = wtClassifier(identity, headSha)
 
       writeRepoFile(repoDir, 'src/edit.ts', 'a\nb-modified\nc\n')
-      const editedDisk = await classifyInlineChatAnchorForCreate({
-        repoIdentity: identity,
-        filePath: 'src/edit.ts',
-        viewTarget: { kind: 'working-tree', headSha },
-        range: r(2, 1, 2, 11),
-        selectedRawText: 'b-modified',
-        ownerWorktreeKey: 'wt2:main'
+      expect(await classify('src/edit.ts', r(2, 1, 2, 11), 'b-modified')).toMatchObject({
+        anchorKind: 'uncommitted',
+        uncommittedSource: 'working-tree',
+        baseCommitSha: headSha
       })
-      expect(editedDisk.anchorKind).toBe('uncommitted')
-      expect(editedDisk.uncommittedSource).toBe('working-tree')
-      expect(editedDisk.baseCommitSha).toBe(headSha)
 
-      const editedHunks = await classifyInlineChatAnchorForCreate({
-        repoIdentity: identity,
-        filePath: 'src/edit.ts',
-        viewTarget: { kind: 'working-tree', headSha },
-        range: r(1, 1, 1, 9),
-        selectedRawText: 'brandNew',
-        ownerWorktreeKey: 'wt2:main',
+      const editedHunks = await classify('src/edit.ts', r(1, 1, 1, 9), 'brandNew', {
         dirtyBuffer: {
           kind: 'hunks',
           hunks: [{ oldStart: 0, oldCount: 0, newStart: 1, newCount: 1 }],
@@ -288,13 +318,7 @@ describeWithGit(
       expect(editedHunks.anchorKind).toBe('uncommitted')
 
       // Valid UTF-8 containing literal U+FFFD -> conservatively uncommitted (and resolvable).
-      const lossyDirty = await classifyInlineChatAnchorForCreate({
-        repoIdentity: identity,
-        filePath: 'src/edit.ts',
-        viewTarget: { kind: 'working-tree', headSha },
-        range: r(1, 1, 1, 2),
-        selectedRawText: 'a',
-        ownerWorktreeKey: 'wt2:main',
+      const lossyDirty = await classify('src/edit.ts', r(1, 1, 1, 2), 'a', {
         dirtyBuffer: { kind: 'full', content: 'a\nb\nc\uFFFD\n' }
       })
       expect(lossyDirty.anchorKind).toBe('uncommitted')
@@ -302,22 +326,16 @@ describeWithGit(
       // NUL-bearing binary buffers & invalid UTF-8 buffers fail fast consistently across view targets.
       writeRepoFile(repoDir, 'bin/nul.dat', Buffer.from('a\0b\nc\n', 'utf8'))
       writeRepoFile(repoDir, 'bin/bad.dat', Buffer.from([0x61, 0x0a, 0xff, 0xfe, 0x0a]))
-      const binaryCases = [
-        ['bin/nul.dat', undefined],
-        ['bin/bad.dat', undefined],
-        ['src/edit.ts', { kind: 'full' as const, content: 'a\0b\n' }]
-      ] as const
       await Promise.all(
-        binaryCases.map(([filePath, dirtyBuffer]) =>
+        (
+          [
+            ['bin/nul.dat', undefined],
+            ['bin/bad.dat', undefined],
+            ['src/edit.ts', { kind: 'full' as const, content: 'a\0b\n' }]
+          ] as const
+        ).map(([filePath, dirtyBuffer]) =>
           expect(
-            classifyInlineChatAnchorForCreate({
-              repoIdentity: identity,
-              filePath,
-              viewTarget: { kind: 'working-tree', headSha },
-              range: r(1, 1, 1, 2),
-              selectedRawText: 'a',
-              ...(dirtyBuffer ? { dirtyBuffer } : {})
-            })
+            classify(filePath, r(1, 1, 1, 2), 'a', dirtyBuffer ? { dirtyBuffer } : undefined)
           ).rejects.toThrow(/binary|UTF-8|NUL/i)
         )
       )
@@ -325,17 +343,13 @@ describeWithGit(
       // Unborn repository (0 commits) -> uncommitted with baseCommitSha: null, resolves & honors orphaned.
       const unborn = initRepo()
       writeRepoFile(unborn.repoDir, 'fresh.ts', 'one\ntwo\nthree\n')
-      const unbornIdentity = await resolveGitIdentity(unborn.repoDir, 'fresh.ts')
-      const unbornClassified = await classifyInlineChatAnchorForCreate({
-        repoIdentity: unbornIdentity,
-        filePath: 'fresh.ts',
-        viewTarget: { kind: 'working-tree', headSha: null },
-        range: r(2, 1, 2, 4),
-        selectedRawText: 'two',
-        ownerWorktreeKey: 'wt2:unborn'
-      })
-      expect(unbornClassified.anchorKind).toBe('uncommitted')
-      expect(unbornClassified.baseCommitSha).toBeNull()
+      const unbornClassify = wtClassifier(
+        await resolveGitIdentity(unborn.repoDir, 'fresh.ts'),
+        null,
+        'wt2:unborn'
+      )
+      const unbornClassified = await unbornClassify('fresh.ts', r(2, 1, 2, 4), 'two')
+      expect(unbornClassified).toMatchObject({ anchorKind: 'uncommitted', baseCommitSha: null })
 
       const db = makeDb()
       const { anchor: unbornAnchor } = db.createAnchorAndThread(
@@ -343,81 +357,75 @@ describeWithGit(
         makeThreadInput('wt2:unborn')
       )
       writeRepoFile(unborn.repoDir, 'fresh.ts', 'zero\none\ntwo\nthree\n')
-      const unbornResolved = await resolveAtWt(db, unborn.repoDir, 'fresh.ts', null, 'wt2:unborn')
-      expect(unbornResolved.anchored[0]?.resolution).toEqual(anchored(3, 1, 3, 4))
+      const wtOpt = { currentWorktreeKey: 'wt2:unborn' }
+      expect(
+        (await resolveAtWt(db, unborn.repoDir, 'fresh.ts', null, wtOpt)).anchored[0]?.resolution
+      ).toEqual(anchored(3, 1, 3, 4))
 
       db.markUncommittedAnchorOrphaned(unbornAnchor.id)
-      const orphanedResolved = await resolveAtWt(db, unborn.repoDir, 'fresh.ts', null, 'wt2:unborn')
+      const orphanedResolved = await resolveAtWt(db, unborn.repoDir, 'fresh.ts', null, wtOpt)
       expect(orphanedResolved.anchored).toHaveLength(0)
       expect(orphanedResolved.unanchored[0]?.resolution).toEqual(unanchored('uncommitted-modified'))
     })
 
-    it('distinguishes index (:0:<path>) vs working-tree during creation and resolution', async () => {
+    it('distinguishes index (:0:<path>) vs working-tree during creation and resolves cross-source uncommitted anchors', async () => {
       const { repoDir, headSha } = initRepo({ 'src/staged.ts': 'l1\nl2\nl3\nl4\n' })
-      const identity = await resolveGitIdentity(repoDir, 'src/staged.ts')
+      const classify = wtClassifier(await resolveGitIdentity(repoDir, 'src/staged.ts'), headSha)
 
       writeRepoFile(repoDir, 'src/staged.ts', 'stagedTop\nl1\nl2\nl3-staged\nl4\n')
       runGit(['add', 'src/staged.ts'], repoDir)
-      writeRepoFile(repoDir, 'src/staged.ts', 'stagedTop\nl1\nl2-wt\nl3-staged\nl4\n')
 
-      const indexUntouched = await classifyInlineChatAnchorForCreate({
-        repoIdentity: identity,
-        filePath: 'src/staged.ts',
-        viewTarget: { kind: 'index', headSha },
-        range: r(3, 1, 3, 3),
-        selectedRawText: 'l2',
-        ownerWorktreeKey: 'wt2:main'
-      })
-      expect(indexUntouched.anchorKind).toBe('commit')
-      expect(indexUntouched.startLine).toBe(2)
+      const idxTarget = { viewTarget: { kind: 'index' as const, headSha } }
+      const indexUntouched = await classify('src/staged.ts', r(3, 1, 3, 3), 'l2', idxTarget)
+      expect(indexUntouched).toMatchObject({ anchorKind: 'commit', startLine: 2 })
 
-      const indexEdited = await classifyInlineChatAnchorForCreate({
-        repoIdentity: identity,
-        filePath: 'src/staged.ts',
-        viewTarget: { kind: 'index', headSha },
-        range: r(4, 1, 4, 10),
-        selectedRawText: 'l3-staged',
-        ownerWorktreeKey: 'wt2:main'
-      })
-      expect(indexEdited.anchorKind).toBe('uncommitted')
-      expect(indexEdited.uncommittedSource).toBe('index')
-
-      const wtEdited = await classifyInlineChatAnchorForCreate({
-        repoIdentity: identity,
-        filePath: 'src/staged.ts',
-        viewTarget: { kind: 'working-tree', headSha },
-        range: r(3, 1, 3, 6),
-        selectedRawText: 'l2-wt',
-        ownerWorktreeKey: 'wt2:main'
-      })
-      expect(wtEdited.anchorKind).toBe('uncommitted')
-      expect(wtEdited.uncommittedSource).toBe('working-tree')
+      const indexEdited = await classify('src/staged.ts', r(4, 1, 4, 10), 'l3-staged', idxTarget)
+      expect(indexEdited).toMatchObject({ anchorKind: 'uncommitted', uncommittedSource: 'index' })
 
       const db = makeDb()
       db.createAnchorAndThread(indexUntouched, makeThreadInput('wt2:main'))
       db.createAnchorAndThread(indexEdited, makeThreadInput('wt2:main'))
+      const wtOpt = { currentWorktreeKey: 'wt2:main' }
+
+      // Identical disk content: index-sourced uncommitted anchor anchors cleanly in working-tree view.
+      const wtMatching = await resolveAtWt(db, repoDir, 'src/staged.ts', headSha, wtOpt)
+      expect(wtMatching.anchored).toHaveLength(2)
+      expect(wtMatching.anchored.find((a) => a.uncommittedSource === 'index')?.resolution).toEqual(
+        anchored(4, 1, 4, 10)
+      )
+
+      // Diverged disk content: index-sourced anchor surfaces in unanchored (never dropped), and wt-sourced in index view too.
+      writeRepoFile(repoDir, 'src/staged.ts', 'stagedTop\nl1\nl2-wt\nl3-wt\nl4\n')
+      const wtEdited = await classify('src/staged.ts', r(3, 1, 3, 6), 'l2-wt')
+      expect(wtEdited).toMatchObject({
+        anchorKind: 'uncommitted',
+        uncommittedSource: 'working-tree'
+      })
       db.createAnchorAndThread(wtEdited, makeThreadInput('wt2:main'))
 
-      const indexView = await resolveInlineChatAnchorsForFile({
-        db,
-        workspaceRoot: repoDir,
-        filePath: 'src/staged.ts',
-        viewTarget: { kind: 'index', headSha },
-        currentWorktreeKey: 'wt2:main'
+      const indexView = await resolveAtWt(db, repoDir, 'src/staged.ts', headSha, {
+        ...wtOpt,
+        ...idxTarget
       })
       expect(indexView.anchored).toHaveLength(2)
-      expect(indexView.unanchored).toHaveLength(0)
       expect(indexView.anchored.find((a) => a.anchorKind === 'commit')?.resolution).toEqual(
         anchored(3, 1, 3, 3)
       )
-      expect(
-        indexView.anchored.find((a) => a.anchorKind === 'uncommitted')?.uncommittedSource
-      ).toBe('index')
+      expect(indexView.unanchored).toHaveLength(1)
+      expect(indexView.unanchored[0]).toMatchObject({
+        uncommittedSource: 'working-tree',
+        resolution: unanchored('uncommitted-modified')
+      })
 
-      const wtView = await resolveAtWt(db, repoDir, 'src/staged.ts', headSha, 'wt2:main')
-      expect(wtView.anchored).toHaveLength(1)
-      expect(wtView.anchored[0].uncommittedSource).toBe('working-tree')
-      expect(wtView.unanchored[0]?.resolution).toEqual(unanchored('modified-in-working-tree'))
+      const wtDiverged = await resolveAtWt(db, repoDir, 'src/staged.ts', headSha, wtOpt)
+      expect(wtDiverged.anchored).toHaveLength(1)
+      expect(wtDiverged.anchored[0].uncommittedSource).toBe('working-tree')
+      expect(wtDiverged.unanchored.find((a) => a.anchorKind === 'commit')?.resolution).toEqual(
+        unanchored('modified-in-working-tree')
+      )
+      expect(
+        wtDiverged.unanchored.find((a) => a.uncommittedSource === 'index')?.resolution
+      ).toEqual(unanchored('uncommitted-modified'))
     })
   }
 )
@@ -433,46 +441,34 @@ describeWithGit(
       const db = makeDb()
       const identity = await resolveGitIdentity(repoDir, 'src/core.ts')
 
-      let gitCalls = 0
-      const emptyResult = await resolveInlineChatAnchorsForFile({
-        db,
-        workspaceRoot: repoDir,
-        filePath: 'src/core.ts',
-        viewTarget: { kind: 'working-tree', headSha: c1 },
+      const emptyResult = await resolveAtWt(db, repoDir, 'src/core.ts', c1, {
         repoIdentity: identity,
         gitOptions: {
-          gitExec: () => {
-            gitCalls += 1
-            return Promise.reject(new Error('Should not run git when repo has 0 anchors'))
-          }
+          gitExec: () => Promise.reject(new Error('Should not run git when repo has 0 anchors'))
         }
       })
       expect(emptyResult.anchored).toEqual([])
-      expect(gitCalls).toBe(0)
 
-      const created = await classifyInlineChatAnchorForCreate({
-        repoIdentity: identity,
-        filePath: 'src/core.ts',
-        viewTarget: { kind: 'commit', commitSha: c1! },
-        range: r(2, 1, 2, 5),
-        selectedRawText: 'beta'
-      })
-      db.createAnchorAndThread(created, makeThreadInput())
+      db.createAnchorAndThread(
+        await classifyCommit(identity, 'src/core.ts', c1!, r(2, 1, 2, 5), 'beta'),
+        makeThreadInput()
+      )
 
       const c2 = commitFiles(
         repoDir,
         { 'src/core.ts': 'h1\nh2\nh3\nalpha\nbeta\ngamma\ndelta\n' },
-        'c2: prepend header'
+        'c2'
       )
-      const atC2 = await resolveAtCommit(db, repoDir, 'src/core.ts', c2)
-      expect(atC2.anchored[0]?.isFromHistoricalCommit).toBe(true)
-      expect(atC2.anchored[0]?.originCommitSubject).toBe('c1: base')
-      expect(atC2.anchored[0]?.resolution).toEqual(anchored(5, 1, 5, 5))
+      expect((await resolveAtCommit(db, repoDir, 'src/core.ts', c2)).anchored[0]).toMatchObject({
+        isFromHistoricalCommit: true,
+        originCommitSubject: 'c1: base',
+        resolution: anchored(5, 1, 5, 5)
+      })
 
       const c3 = commitFiles(
         repoDir,
         { 'src/core.ts': 'h1\nh2\nh3\nalpha\nbeta-edited\ngamma\ndelta\n' },
-        'c3: edit beta'
+        'c3'
       )
       expect(
         (await resolveAtCommit(db, repoDir, 'src/core.ts', c3)).unanchored[0]?.resolution
@@ -488,10 +484,7 @@ describeWithGit(
 
     it('isolates .gitattributes -diff, diff.interHunkContext, and log.showSignature', async () => {
       const { repoDir, headSha: c1 } = initRepo(
-        {
-          '.gitattributes': '*.txt -diff\n',
-          'notes.txt': 'l1\nl2\nl3\ntarget-line\nl5\nl6\nl7\n'
-        },
+        { '.gitattributes': '*.txt -diff\n', 'notes.txt': 'l1\nl2\nl3\ntarget-line\nl5\nl6\nl7\n' },
         'base notes'
       )
       runGit(['config', 'diff.interHunkContext', '10'], repoDir)
@@ -503,14 +496,10 @@ describeWithGit(
 
       const identity = await resolveGitIdentity(repoDir, 'notes.txt')
       const db = makeDb()
-      const created = await classifyInlineChatAnchorForCreate({
-        repoIdentity: identity,
-        filePath: 'notes.txt',
-        viewTarget: { kind: 'commit', commitSha: c1! },
-        range: r(4, 1, 4, 12),
-        selectedRawText: 'target-line'
-      })
-      db.createAnchorAndThread(created, makeThreadInput())
+      db.createAnchorAndThread(
+        await classifyCommit(identity, 'notes.txt', c1!, r(4, 1, 4, 12), 'target-line'),
+        makeThreadInput()
+      )
 
       // Modify lines both above (l1) and below (l7) within interHunkContext=10 -> target-line stays anchored!
       const c2 = commitFiles(
@@ -531,6 +520,7 @@ describeWithGit(
       const identity = await resolveGitIdentity(repoDir, '-dashed.ts')
       const db = makeDb()
 
+      const classifySpecial = wtClassifier(identity, c1)
       const specialCreated = await Promise.all(
         (
           [
@@ -538,13 +528,7 @@ describeWithGit(
             ['dir/foo..bar.ts', 'm2']
           ] as const
         ).map(([filePath, selected]) =>
-          classifyInlineChatAnchorForCreate({
-            repoIdentity: identity,
-            filePath,
-            viewTarget: { kind: 'working-tree', headSha: c1 },
-            range: r(2, 1, 2, selected.length + 1),
-            selectedRawText: selected
-          })
+          classifySpecial(filePath, r(2, 1, 2, selected.length + 1), selected)
         )
       )
       for (const created of specialCreated) {
@@ -575,138 +559,145 @@ describeWithGit(
       }
       const cc1 = makeColonCommit('p\nq\nr\n')
       const cc2 = makeColonCommit('x\ny\np\nq\nr\n', cc1)
-      const colonCreated = await classifyInlineChatAnchorForCreate({
-        repoIdentity: identity,
-        filePath: 'dir/foo:bar.ts',
-        viewTarget: { kind: 'commit', commitSha: cc1 },
-        range: r(2, 1, 2, 2),
-        selectedRawText: 'q'
-      })
-      db.createAnchorAndThread(colonCreated, makeThreadInput())
+      db.createAnchorAndThread(
+        await classifyCommit(identity, 'dir/foo:bar.ts', cc1, r(2, 1, 2, 2), 'q'),
+        makeThreadInput()
+      )
       expect(
         (await resolveAtCommit(db, repoDir, 'dir/foo:bar.ts', cc2)).anchored[0]?.resolution
       ).toEqual(anchored(4, 1, 4, 2))
     })
 
-    it('scopes submodule paths & promoteUncommitted, falls back to origin, and excludes dropped threads from keepAlive', async () => {
-      const { repoDir: superDir, headSha: superHead } = initRepo({ 'root.ts': 'r1\nr2\n' })
+    it('isolates same-remote submodule uncommitted anchors & paths, falls back to origin, and skips dropped keepAlive', async () => {
+      const { repoDir: superDir, headSha: superHead } = initRepo({ 'README.md': 'r1\nr2\n' })
+      runGit(['remote', 'add', 'origin', 'https://github.com/org/same-remote.git'], superDir)
       const subDir = join(superDir, 'libs', 'sub')
       mkdirSync(subDir, { recursive: true })
       runGit(['init'], subDir)
       runGit(['symbolic-ref', 'HEAD', 'refs/heads/main'], subDir)
+      runGit(['remote', 'add', 'origin', 'https://github.com/org/same-remote.git'], subDir)
       const subHead = commitFiles(
         subDir,
-        { 'src/foo.ts': 's1\ns2\ns3\n', 'src/other.ts': 'o1\n' },
+        { 'README.md': 'r1\nr2\n', 'src/foo.ts': 's1\ns2\ns3\n', 'src/other.ts': 'o1\n' },
         'sub init'
       )
 
       const db = makeDb()
       const [superIdentity, subIdentityOther] = await Promise.all([
-        resolveGitIdentity(superDir, 'root.ts'),
+        resolveGitIdentity(superDir, 'README.md'),
         resolveGitIdentity(superDir, 'libs/sub/src/other.ts')
       ])
 
-      // Create uncommitted anchor in superproject AND commit anchor in submodule via workspace-relative path.
-      writeRepoFile(superDir, 'root.ts', 'r1\nr2-dirty\n')
-      const superUncommitted = await classifyInlineChatAnchorForCreate({
-        repoIdentity: superIdentity,
-        workspaceRoot: superDir,
-        filePath: 'root.ts',
-        viewTarget: { kind: 'working-tree', headSha: superHead },
-        range: r(2, 1, 2, 9),
-        selectedRawText: 'r2-dirty',
-        ownerWorktreeKey: 'wt2:shared'
-      })
-      db.createAnchorAndThread(superUncommitted, makeThreadInput('wt2:shared'))
+      // Same remote + same worktreeKey + identical dirty README.md: superproject uncommitted anchor MUST NOT leak into submodule.
+      writeRepoFile(superDir, 'README.md', 'r1\nr2-dirty\n')
+      writeRepoFile(subDir, 'README.md', 'r1\nr2-dirty\n')
+      const superUncommitted = await wtClassifier(superIdentity, superHead, 'wt2:shared')(
+        'README.md',
+        r(2, 1, 2, 9),
+        'r2-dirty',
+        { workspaceRoot: superDir }
+      )
+      const { anchor: superAnchor } = db.createAnchorAndThread(
+        superUncommitted,
+        makeThreadInput('wt2:shared')
+      )
 
-      const subCreated = await classifyInlineChatAnchorForCreate({
-        repoIdentity: subIdentityOther,
-        workspaceRoot: superDir,
-        filePath: 'libs/sub/src/foo.ts',
-        viewTarget: { kind: 'working-tree', headSha: subHead },
-        range: r(2, 1, 2, 3),
-        selectedRawText: 's2',
-        ownerWorktreeKey: 'wt2:shared'
+      const subReadmeResolved = await resolveAtWt(db, superDir, 'libs/sub/README.md', subHead, {
+        currentWorktreeKey: 'wt2:shared',
+        hooks: {
+          promoteUncommitted: (ctx) => {
+            for (const a of ctx.activeUncommittedAnchors) {
+              db.markUncommittedAnchorOrphaned(a.id)
+            }
+            return Promise.resolve()
+          }
+        }
       })
+      expect(subReadmeResolved.anchored).toHaveLength(0)
+      expect(subReadmeResolved.unanchored).toHaveLength(0)
+      expect(db.listActiveUncommittedAnchorsForWorktree('wt2:shared').map((a) => a.id)).toEqual([
+        superAnchor.id
+      ])
+
+      const subCreated = await wtClassifier(subIdentityOther, subHead, 'wt2:shared')(
+        'libs/sub/src/foo.ts',
+        r(2, 1, 2, 3),
+        's2',
+        { workspaceRoot: superDir }
+      )
       expect(subCreated.anchorFilePath).toBe('src/foo.ts')
       const { anchor: subAnchor } = db.createAnchorAndThread(
         subCreated,
         makeThreadInput('wt2:shared')
       )
 
-      // Dead tracking row -> MUST fall back to originCommitSha instead of reporting commit-missing.
-      db.upsertTrunkTracking(
-        {
-          anchorId: subAnchor.id,
-          repoCommonDirKey: subIdentityOther.repoCommonDirKey,
-          branchRef: 'refs/heads/main',
-          trackingCommitSha: 'deadbeef'.repeat(5),
-          trackingFilePath: 'src/foo.ts',
-          trackingStartLine: 2,
-          trackingEndLine: 2
-        },
-        {
-          headAncestorShas: new Set(),
-          branchReachableShas: new Set(),
-          evaluatedTrackingShas: new Map()
-        }
-      )
-
-      let promotedCount = 0
-      const callOrder: string[] = []
-      const hooks: InlineChatAnchorResolverHooks = {
-        promoteUncommitted: (ctx) => {
-          promotedCount += ctx.activeUncommittedAnchors.length
-          return Promise.resolve()
-        },
-        discoverRenamedPaths: (ctx) => {
-          callOrder.push(`rename:${ctx.lookupPath}`)
-          return Promise.resolve({
-            knownPaths: ctx.initialKnownPaths,
-            excludedAnchorIds: new Set(),
-            renameLimitExceeded: true,
-            renameLookupTimedOut: false
-          })
-        },
-        keepAliveOnTrunk: (ctx) => {
-          callOrder.push(`keepAlive:${ctx.candidates.length}:${ctx.currentBranchRef ?? 'none'}`)
-          return Promise.resolve()
-        }
+      const trackingCtx = {
+        headAncestorShas: new Set<string>(),
+        branchReachableShas: new Set<string>(),
+        evaluatedTrackingShas: new Map<string, string>()
       }
+      const upsertSubTracking = (branchRef: string, sha: string, filePath: string, line: number) =>
+        db.upsertTrunkTracking(
+          {
+            anchorId: subAnchor.id,
+            repoCommonDirKey: subIdentityOther.repoCommonDirKey,
+            branchRef,
+            trackingCommitSha: sha,
+            trackingFilePath: filePath,
+            trackingStartLine: line,
+            trackingEndLine: line
+          },
+          trackingCtx
+        )
+      // Dead tracking row -> MUST fall back to originCommitSha instead of reporting commit-missing.
+      upsertSubTracking('refs/heads/main', 'deadbeef'.repeat(5), 'src/foo.ts', 2)
 
-      // Passing pre-resolved identity from sibling file `libs/sub/src/other.ts` must resolve `libs/sub/src/foo.ts` -> `src/foo.ts`.
-      const subResolved = await resolveInlineChatAnchorsForFile({
-        db,
-        workspaceRoot: superDir,
-        filePath: 'libs/sub/src/foo.ts',
-        viewTarget: { kind: 'working-tree', headSha: subHead },
+      const keepAliveWithBranch =
+        (overrideBranch?: string): InlineChatAnchorResolverHooks['keepAliveOnTrunk'] =>
+        (ctx) => {
+          for (const c of ctx.candidates) {
+            const ref = overrideBranch ?? ctx.currentBranchRef
+            if (ref) {
+              upsertSubTracking(ref, ctx.targetCommitSha, c.resolvedFilePath, c.resolvedStartLine)
+            }
+          }
+          return Promise.resolve()
+        }
+
+      // Pre-resolved identity from sibling file `libs/sub/src/other.ts` must resolve `libs/sub/src/foo.ts` -> `src/foo.ts`.
+      const subResolved = await resolveAtWt(db, superDir, 'libs/sub/src/foo.ts', subHead, {
         currentWorktreeKey: 'wt2:shared',
         repoIdentity: subIdentityOther,
-        hooks
-      })
-      expect(promotedCount).toBe(0)
-      expect(subResolved.anchored).toHaveLength(1)
-      expect(subResolved.renameLimitExceeded).toBe(true)
-      expect(callOrder).toEqual(['rename:src/foo.ts', 'keepAlive:1:refs/heads/main'])
-
-      // Dropping all threads via projectThread must prevent dead anchors from reaching keepAliveOnTrunk.
-      let deadKeepAliveCalled = 0
-      const dropped = await resolveInlineChatAnchorsForFile({
-        db,
-        workspaceRoot: superDir,
-        filePath: 'libs/sub/src/foo.ts',
-        viewTarget: { kind: 'working-tree', headSha: subHead },
-        repoIdentity: subIdentityOther,
-        projectThread: () => null,
         hooks: {
-          keepAliveOnTrunk: () => {
-            deadKeepAliveCalled += 1
-            return Promise.resolve()
-          }
+          discoverRenamedPaths: (ctx) =>
+            Promise.resolve({
+              knownPaths: ctx.initialKnownPaths,
+              excludedAnchorIds: new Set(),
+              renameLimitExceeded: true,
+              renameLookupTimedOut: false
+            }),
+          keepAliveOnTrunk: keepAliveWithBranch()
         }
       })
+      expect(subResolved).toMatchObject({ renameLimitExceeded: true })
+      expect(subResolved.anchored).toHaveLength(1)
+      expect(
+        db.listTrunkTrackingForAnchor(subAnchor.id, subIdentityOther.repoCommonDirKey)[0]
+          ?.trackingCommitSha
+      ).toBe(subHead)
+
+      // Dropping all threads via projectThread must prevent dead anchors from updating keepAlive tracking.
+      const dropped = await resolveAtWt(db, superDir, 'libs/sub/src/foo.ts', subHead, {
+        repoIdentity: subIdentityOther,
+        projectThread: () => null,
+        hooks: { keepAliveOnTrunk: keepAliveWithBranch('refs/heads/dropped-sentinel') }
+      })
       expect(dropped.anchored).toHaveLength(0)
-      expect(deadKeepAliveCalled).toBe(0)
+      expect(
+        db
+          .listTrunkTrackingForAnchor(subAnchor.id, subIdentityOther.repoCommonDirKey)
+          .map((t) => t.branchRef)
+      ).toEqual(['refs/heads/main'])
     })
   }
 )
@@ -744,7 +735,7 @@ describeWithGit('commit-missing bucketing & cache invalidation listener', () => 
         ...baseMissingRow,
         repoCommonDirKey: identity.repoCommonDirKey,
         originCommitSha: gcMissingSha,
-        originCommitSubject: 'local pruned commit'
+        originCommitSubject: 'local pruned'
       },
       makeThreadInput()
     )
@@ -753,30 +744,24 @@ describeWithGit('commit-missing bucketing & cache invalidation listener', () => 
         ...baseMissingRow,
         repoCommonDirKey: 'git:/other-clone/.git',
         originCommitSha: otherCloneSha,
-        originCommitSubject: 'unpushed other clone commit'
+        originCommitSubject: 'other clone'
       },
       makeThreadInput('wt2:other-clone')
     )
-    const siblingCreated = await classifyInlineChatAnchorForCreate({
-      repoIdentity: identity,
-      filePath: 'shared.ts',
-      viewTarget: { kind: 'commit', commitSha: siblingSha },
-      range: r(2, 1, 2, 10),
-      selectedRawText: 'y-sibling'
-    })
-    db.createAnchorAndThread(siblingCreated, makeThreadInput('wt2:sibling'))
+    db.createAnchorAndThread(
+      await classifyCommit(identity, 'shared.ts', siblingSha, r(2, 1, 2, 10), 'y-sibling'),
+      makeThreadInput('wt2:sibling')
+    )
 
     const defaultView = await resolveAtWt(db, repoDir, 'shared.ts', headSha)
     expect(defaultView.hasHiddenNonAncestorUnanchored).toBe(true)
     expect(defaultView.unanchored).toHaveLength(1)
-    expect(defaultView.unanchored[0].originCommitSha).toBe(gcMissingSha)
-    expect(defaultView.unanchored[0].resolution).toEqual(unanchored('commit-missing'))
+    expect(defaultView.unanchored[0]).toMatchObject({
+      originCommitSha: gcMissingSha,
+      resolution: unanchored('commit-missing')
+    })
 
-    const revealed = await resolveInlineChatAnchorsForFile({
-      db,
-      workspaceRoot: repoDir,
-      filePath: 'shared.ts',
-      viewTarget: { kind: 'working-tree', headSha },
+    const revealed = await resolveAtWt(db, repoDir, 'shared.ts', headSha, {
       includeNonAncestorUnanchored: true
     })
     expect(revealed.hasHiddenNonAncestorUnanchored).toBe(false)
@@ -785,32 +770,33 @@ describeWithGit('commit-missing bucketing & cache invalidation listener', () => 
     )
   })
 
-  it('clears cached ancestry results and notifies cache-invalidation listeners', async () => {
-    const { repoDir, headSha: c1 } = initRepo({ 'a.ts': '1\n' })
-    const c2 = commitFiles(repoDir, { 'a.ts': '2\n' }, 'c2')
-    let execCount = 0
-    const countingExec: NonNullable<Parameters<typeof isGitCommitAncestor>[3]>['gitExec'] = (
-      args,
-      opts
-    ) => {
-      execCount += 1
-      return Promise.resolve({ stdout: runGit(args, opts.cwd), stderr: '' })
-    }
+  it('evicts mutable negative cache entries on git invalidation while preserving immutable positive facts', async () => {
+    const { repoDir: upstreamDir, headSha: c1 } = initRepo({ 'a.ts': '1\n' }, 'c1')
+    const cloneDir = makeTempDir('orca-ic-clone-')
+    runGit(['clone', upstreamDir, cloneDir], cloneDir)
+    const c2 = commitFiles(upstreamDir, { 'a.ts': '2\n' }, 'c2')
+
     const listenerEvents: (readonly string[] | null | undefined)[] = []
     const unsubscribe = registerInlineChatAnchorCacheInvalidationListener((paths) => {
       listenerEvents.push(paths)
     })
     try {
-      const opts = { repoCommonDirKey: `git:${repoDir}`, gitExec: countingExec, useCache: true }
-      expect(await isGitCommitAncestor(repoDir, c1!, c2, opts)).toBe(true)
-      expect(await isGitCommitAncestor(repoDir, c1!, c2, opts)).toBe(true)
-      expect(execCount).toBe(1)
-      invalidateGitStatusReads([repoDir])
-      expect(await isGitCommitAncestor(repoDir, c1!, c2, opts)).toBe(true)
+      const opts = { repoCommonDirKey: `git:${cloneDir}`, useCache: true }
+      expect(await readCommitMetadata(cloneDir, c2, opts)).toBeNull()
+
+      runGit(['fetch', 'origin'], cloneDir)
+      invalidateGitStatusReads([cloneDir])
+      expect((await readCommitMetadata(cloneDir, c2, opts))?.subject).toBe('c2')
+      expect(await isGitCommitAncestor(cloneDir, c1!, c2, opts)).toBe(true)
+
       invalidateGitReadCaches()
-      expect(await isGitCommitAncestor(repoDir, c1!, c2, opts)).toBe(true)
-      expect(execCount).toBe(3)
-      expect(listenerEvents).toEqual([[repoDir], undefined])
+      const rejectingOpts = {
+        ...opts,
+        gitExec: () => Promise.reject(new Error('Expected immutable cache hit'))
+      }
+      expect((await readCommitMetadata(cloneDir, c2, rejectingOpts))?.subject).toBe('c2')
+      expect(await isGitCommitAncestor(cloneDir, c1!, c2, rejectingOpts)).toBe(true)
+      expect(listenerEvents).toEqual([[cloneDir], undefined])
     } finally {
       unsubscribe()
     }

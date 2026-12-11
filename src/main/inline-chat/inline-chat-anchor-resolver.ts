@@ -2,15 +2,16 @@ import { normalizeInlineChatRelativePath } from '../../shared/inline-chat/inline
 import type { ResolveInlineChatsForFileResult } from '../../shared/inline-chat/inline-chat-types'
 import {
   resolveGitCurrentBranchRef,
-  resolveGitHeadSha,
   resolveRepoRelativeAnchorPath,
   type InlineChatGitCommandOptions
 } from './inline-chat-anchor-git-commands'
 import {
   buildEmptyAnchorResolutionResult,
   partitionResolvedCommitAnchors,
+  prioritizeMatchingCommitAnchors,
   resolveRepoRelativeOldPath,
   resolveTargetCommitSha,
+  runPromoteUncommittedIfNeeded,
   type ResolveInlineChatAnchorsInput
 } from './inline-chat-anchor-resolver-hooks'
 import { resolveFolderAnchorsForFile } from './inline-chat-folder-anchor'
@@ -85,6 +86,7 @@ export type {
 export type {
   InlineChatSelectedLinesFingerprint,
   InlineChatTextReadResult,
+  InlineChatWindowHashCache,
   RelocateAnchorFingerprintInput
 } from './inline-chat-anchor-fingerprint'
 export type {
@@ -175,25 +177,13 @@ export async function resolveInlineChatAnchorsForFile(
       gitOptions
     )
 
-    if (input.hooks?.promoteUncommitted && currentWorktreeKey && !input.db.readOnly) {
-      const activeUncommitted = input.db
-        .listActiveUncommittedAnchorsForWorktree(currentWorktreeKey)
-        .filter((anchor) => anchor.repoCommonDirKey === repoIdentity.repoCommonDirKey)
-      if (activeUncommitted.length > 0) {
-        const workspaceHeadSha =
-          input.viewTarget.kind === 'commit'
-            ? await resolveGitHeadSha(repoIdentity.repoRoot, gitOptions)
-            : targetCommitSha
-        await input.hooks.promoteUncommitted({
-          db: input.db,
-          repoIdentity,
-          currentWorktreeKey,
-          headSha: workspaceHeadSha,
-          activeUncommittedAnchors: activeUncommitted,
-          gitOptions
-        })
-      }
-    }
+    await runPromoteUncommittedIfNeeded({
+      input,
+      repoIdentity,
+      currentWorktreeKey,
+      targetCommitSha,
+      gitOptions
+    })
 
     const items = input.db.listAnchorsForRepo(
       repoIdentity.repoCommonDirKey,
@@ -201,17 +191,9 @@ export async function resolveInlineChatAnchorsForFile(
     )
     const rawCommitItems = items.filter((item) => item.anchor.anchorKind === 'commit')
     const isWorkspaceHeadTarget = input.viewTarget.kind !== 'commit'
-    const needsBranchRef =
-      rawCommitItems.length > 0 &&
-      (rawCommitItems.some((item) => item.tracking.length > 0) ||
-        (isWorkspaceHeadTarget && Boolean(input.hooks?.keepAliveOnTrunk) && !input.db.readOnly))
-    const currentBranchRef = needsBranchRef
-      ? await resolveGitCurrentBranchRef(repoIdentity.repoRoot, gitOptions)
-      : null
-
     const commitAnchors: InlineChatCommitAnchorWithCandidates[] = rawCommitItems.map((item) => ({
       item,
-      candidates: buildCommitAnchorCandidates(item, currentBranchRef)
+      candidates: buildCommitAnchorCandidates(item, null)
     }))
     const initialKnownPaths = new Set<string>([
       anchorFilePath,
@@ -239,10 +221,15 @@ export async function resolveInlineChatAnchorsForFile(
       renameLookupTimedOut = discovered.renameLookupTimedOut
     }
 
-    const matchingCommitAnchors = commitAnchors.filter(
+    const filteredCommitAnchors = commitAnchors.filter(
       (entry) =>
         !excludedAnchorIds.has(entry.item.anchor.id) &&
         entry.candidates.some((candidate) => knownPaths.has(candidate.filePath))
+    )
+    const { matchingCommitAnchors, currentBranchRef } = await prioritizeMatchingCommitAnchors(
+      repoIdentity.repoRoot,
+      filteredCommitAnchors,
+      gitOptions
     )
 
     const commitOutcome = await resolveGitCommitAnchors({
@@ -250,6 +237,7 @@ export async function resolveInlineChatAnchorsForFile(
       targetCommitSha,
       anchorFilePath,
       lookupPath,
+      knownPaths,
       viewTarget: input.viewTarget,
       matchingCommitAnchors,
       currentWorktreeIdentityKey: currentWorktreeKey,
@@ -264,11 +252,15 @@ export async function resolveInlineChatAnchorsForFile(
       !input.db.readOnly &&
       commitOutcome.keepAliveCandidates.length > 0
     ) {
+      const branchRefForKeepAlive =
+        currentBranchRef !== undefined
+          ? currentBranchRef
+          : await resolveGitCurrentBranchRef(repoIdentity.repoRoot, gitOptions)
       await input.hooks.keepAliveOnTrunk({
         db: input.db,
         repoIdentity,
         targetCommitSha,
-        currentBranchRef,
+        currentBranchRef: branchRefForKeepAlive,
         candidates: commitOutcome.keepAliveCandidates,
         gitOptions
       })
@@ -282,6 +274,7 @@ export async function resolveInlineChatAnchorsForFile(
     if (input.viewTarget.kind === 'index' || input.viewTarget.kind === 'working-tree') {
       const uncommittedOutcome = await resolveUncommittedAnchorsForView({
         repoRoot: repoIdentity.repoRoot,
+        repoCommonDirKey: repoIdentity.repoCommonDirKey,
         anchorFilePath,
         workingTreeOldPath: repoRelativeOldPath,
         viewKind: input.viewTarget.kind,

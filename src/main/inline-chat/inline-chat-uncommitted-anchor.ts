@@ -1,5 +1,8 @@
 import type { ResolvedInlineAnchor } from '../../shared/inline-chat/inline-chat-types'
-import type { InlineChatTextReadResult } from './inline-chat-anchor-fingerprint'
+import type {
+  InlineChatTextReadResult,
+  InlineChatWindowHashCache
+} from './inline-chat-anchor-fingerprint'
 import {
   buildGitIndexBlobSpec,
   readDiskFileText,
@@ -18,6 +21,7 @@ import {
 /** Resolve own-worktree uncommitted anchors against either Git Index (`:0:<path>`) or disk. */
 export async function resolveUncommittedAnchorsForView(params: {
   repoRoot: string
+  repoCommonDirKey: string
   anchorFilePath: string
   workingTreeOldPath: string | null
   viewKind: 'index' | 'working-tree'
@@ -35,11 +39,10 @@ export async function resolveUncommittedAnchorsForView(params: {
     if (anchor.anchorKind !== 'uncommitted') {
       return false
     }
-    if (anchor.ownerWorktreeKey !== params.currentWorktreeKey) {
-      return false
-    }
-    const source = anchor.uncommittedSource ?? 'working-tree'
-    if (source !== params.viewKind) {
+    if (
+      anchor.ownerWorktreeKey !== params.currentWorktreeKey ||
+      anchor.repoCommonDirKey !== params.repoCommonDirKey
+    ) {
       return false
     }
     return (
@@ -68,6 +71,7 @@ export async function resolveUncommittedAnchorsForView(params: {
     sourceLines = extractLinesForFingerprintMatch(liveSource)
   }
 
+  const windowHashCache: InlineChatWindowHashCache = new Map()
   const anchored: ResolvedInlineAnchor[] = []
   const unanchored: ResolvedInlineAnchor[] = []
   for (const item of matching) {
@@ -82,7 +86,12 @@ export async function resolveUncommittedAnchorsForView(params: {
     const resolution =
       item.anchor.uncommittedState === 'orphaned'
         ? ({ kind: 'unanchored', reason: 'uncommitted-modified' } as const)
-        : resolveFingerprintAnchorStatus(item.anchor, sourceLines, 'uncommitted-modified')
+        : resolveFingerprintAnchorStatus(
+            item.anchor,
+            sourceLines,
+            'uncommitted-modified',
+            windowHashCache
+          )
     const resolved = buildResolvedInlineAnchor(
       item.anchor,
       resolution,

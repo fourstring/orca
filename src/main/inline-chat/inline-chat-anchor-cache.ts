@@ -12,6 +12,7 @@ export type InlineChatCommitMetadata = {
 type ScopedEntry<T> = {
   repoScopeKey: string
   value: T
+  immutable: boolean
 }
 
 const ANCESTOR_CACHE_MAX = 4096
@@ -33,9 +34,9 @@ class BoundedScopedLruCache<T> {
     return { hit: true, value: existing.value }
   }
 
-  set(key: string, repoScopeKey: string, value: T): void {
+  set(key: string, repoScopeKey: string, value: T, immutable = false): void {
     this.entries.delete(key)
-    this.entries.set(key, { repoScopeKey, value })
+    this.entries.set(key, { repoScopeKey, value, immutable })
     while (this.entries.size > this.maxEntries) {
       const oldest = this.entries.keys().next()
       if (oldest.done) {
@@ -49,20 +50,20 @@ class BoundedScopedLruCache<T> {
     this.entries.clear()
   }
 
-  deleteByRepoScopeKeys(scopeKeys: ReadonlySet<string>): void {
+  deleteMutableByRepoScopeKeys(scopeKeys: ReadonlySet<string>): void {
     if (scopeKeys.size === 0) {
       return
     }
     for (const [key, entry] of this.entries) {
-      if (scopeKeys.has(entry.repoScopeKey)) {
+      if (!entry.immutable && scopeKeys.has(entry.repoScopeKey)) {
         this.entries.delete(key)
       }
     }
   }
 
-  deleteWhere(predicate: (value: T) => boolean): void {
+  deleteAllMutable(): void {
     for (const [key, entry] of this.entries) {
-      if (predicate(entry.value)) {
+      if (!entry.immutable) {
         this.entries.delete(key)
       }
     }
@@ -113,12 +114,22 @@ export class InlineChatAnchorResolverCacheStore {
     }
   }
 
-  invalidate(worktreePaths?: readonly string[] | null): void {
-    if (!worktreePaths) {
+  invalidate(
+    worktreePaths?: readonly string[] | null,
+    options: { clearImmutable?: boolean } = {}
+  ): void {
+    if (options.clearImmutable) {
       this.ancestors.clear()
       this.blobDiffs.clear()
       this.commitMetadata.clear()
       this.scopeKeyToPaths.clear()
+      return
+    }
+    if (!worktreePaths) {
+      // Preserve content-addressed blob-OID diffs, positive ancestry, and non-null commit metadata.
+      this.ancestors.deleteAllMutable()
+      this.blobDiffs.deleteAllMutable()
+      this.commitMetadata.deleteAllMutable()
       return
     }
     const matchedScopes = new Set<string>()
@@ -144,17 +155,15 @@ export class InlineChatAnchorResolverCacheStore {
         hasUnmatchedPath = true
       }
     }
-    this.ancestors.deleteByRepoScopeKeys(matchedScopes)
-    this.blobDiffs.deleteByRepoScopeKeys(matchedScopes)
-    this.commitMetadata.deleteByRepoScopeKeys(matchedScopes)
-    for (const scopeKey of matchedScopes) {
-      this.scopeKeyToPaths.delete(scopeKey)
-    }
     if (hasUnmatchedPath) {
-      // An untracked linked worktree may have fetched new commits; clear negative entries globally.
-      this.ancestors.deleteWhere((isAncestor) => !isAncestor)
-      this.commitMetadata.deleteWhere((meta) => meta === null)
+      this.ancestors.deleteAllMutable()
+      this.blobDiffs.deleteAllMutable()
+      this.commitMetadata.deleteAllMutable()
+      return
     }
+    this.ancestors.deleteMutableByRepoScopeKeys(matchedScopes)
+    this.blobDiffs.deleteMutableByRepoScopeKeys(matchedScopes)
+    this.commitMetadata.deleteMutableByRepoScopeKeys(matchedScopes)
   }
 }
 
@@ -176,9 +185,10 @@ export function registerInlineChatAnchorCacheInvalidationListener(
 }
 
 export function invalidateInlineChatAnchorResolverCaches(
-  worktreePaths?: readonly string[] | null
+  worktreePaths?: readonly string[] | null,
+  options?: { clearImmutable?: boolean }
 ): void {
-  defaultAnchorResolverCacheStore.invalidate(worktreePaths)
+  defaultAnchorResolverCacheStore.invalidate(worktreePaths, options)
   for (const listener of cacheInvalidationListeners) {
     listener(worktreePaths)
   }
