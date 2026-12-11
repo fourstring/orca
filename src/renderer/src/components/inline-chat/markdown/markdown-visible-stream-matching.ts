@@ -241,7 +241,7 @@ export function resolveNeedleInBlockStream(
   const sourceEnd = normalizedMap.chars[matchEndIdx].sourceEnd
   const range = sourceOffsetsToLineRange(doc.lineIndex, sourceStart, sourceEnd)
   const touchedBlocks = blocks.filter(
-    (block) => block.startLine <= range.endLine && block.endLine >= range.startLine
+    (block) => block.sourceEndOffset > sourceStart && block.sourceStartOffset < sourceEnd
   )
   const enclosing = touchedBlocks.length > 0 ? touchedBlocks : blocks
   const sameEnclosingStream =

@@ -76,49 +76,19 @@ describe('markdown-inline-anchor-mapper', () => {
   describe('non-rendered top-level node filtering & line-number accuracy', () => {
     it('excludes YAML frontmatter, reference definitions, and single/multi-line HTML comments while preserving exact 1-based line numbers', () => {
       const source = [
-        '---',
-        'title: Inline Chat Spec',
-        'tags:',
-        '  - markdown',
-        '---',
-        '',
+        '---\ntitle: Inline Chat Spec\ntags:\n  - markdown\n---',
         '<!-- Single-line HTML comment -->',
-        '',
         '[spec]: https://example.com/spec "Spec"',
-        '',
-        '<!--',
-        'Multi-line',
-        'HTML comment',
-        '-->',
-        '',
+        '<!--\nMulti-line\nHTML comment\n-->',
         '# Heading After Non-Rendered Nodes',
-        '',
         'See the [specification][spec] for details.',
-        '',
         '<!-- Trailing comment -->'
-      ].join('\n')
+      ].join('\n\n')
 
       const blocks = extractMarkdownSourceBlocks(source)
-      expect(
-        blocks.map((block) => ({
-          kind: block.kind,
-          startLine: block.startLine,
-          endLine: block.endLine,
-          visibleText: block.visibleText
-        }))
-      ).toEqual([
-        {
-          kind: 'heading',
-          startLine: 16,
-          endLine: 16,
-          visibleText: 'Heading After Non-Rendered Nodes'
-        },
-        {
-          kind: 'paragraph',
-          startLine: 18,
-          endLine: 18,
-          visibleText: 'See the specification for details.'
-        }
+      expect(blocks.map((b) => [b.kind, b.startLine, b.endLine, b.visibleText])).toEqual([
+        ['heading', 16, 16, 'Heading After Non-Rendered Nodes'],
+        ['paragraph', 18, 18, 'See the specification for details.']
       ])
 
       // Selecting inside frontmatter, comments, or reference definitions yields no rendered anchor.
@@ -156,15 +126,10 @@ describe('markdown-inline-anchor-mapper', () => {
   describe('hard line breaks and setext headings', () => {
     it('round-trips two-space hard breaks, backslash hard breaks, and remarkLineBreaks soft breaks', () => {
       const source = [
-        'Two spaces first  ',
-        'Two spaces second',
-        '',
-        'Backslash first\\',
-        'Backslash second',
-        '',
-        'Soft break first',
-        'Soft break second'
-      ].join('\n')
+        'Two spaces first  \nTwo spaces second',
+        'Backslash first\\\nBackslash second',
+        'Soft break first\nSoft break second'
+      ].join('\n\n')
 
       const blocks = extractMarkdownSourceBlocks(source)
       expect(blocks.map((block) => [block.startLine, block.endLine])).toEqual([
@@ -188,49 +153,25 @@ describe('markdown-inline-anchor-mapper', () => {
 
     it('maps single-line and multi-line setext headings to exact 1-based line spans and round-trips cleanly', () => {
       const source = [
-        'Release Title',
-        '=============',
-        '',
-        'Section One',
-        'Details',
-        '-----------',
-        '',
+        'Release Title\n=============',
+        'Section One\nDetails\n-----------',
         'Body prose.'
-      ].join('\n')
+      ].join('\n\n')
 
       const blocks = extractMarkdownSourceBlocks(source)
       expect(
-        blocks.map((block) => ({
-          kind: block.kind,
-          level: block.headingLevel,
-          startLine: block.startLine,
-          endLine: block.endLine,
-          visibleText: block.visibleText
-        }))
+        blocks.map((b) => [b.kind, b.headingLevel, b.startLine, b.endLine, b.visibleText])
       ).toEqual([
-        { kind: 'heading', level: 1, startLine: 1, endLine: 2, visibleText: 'Release Title' },
-        {
-          kind: 'heading',
-          level: 2,
-          startLine: 4,
-          endLine: 6,
-          visibleText: 'Section One\nDetails'
-        },
-        {
-          kind: 'paragraph',
-          level: undefined,
-          startLine: 8,
-          endLine: 8,
-          visibleText: 'Body prose.'
-        }
+        ['heading', 1, 1, 2, 'Release Title'],
+        ['heading', 2, 4, 6, 'Section One\nDetails'],
+        ['paragraph', undefined, 8, 8, 'Body prose.']
       ])
 
       assertRoundTrip(source, lineRange(1, 1, 1, 14), 'Release Title', 0, [1, 2])
       assertRoundTrip(source, lineRange(4, 1, 5, 8), 'Section One\nDetails', 0, [4, 6])
 
       // Selecting only the setext underline syntax falls back cleanly to block-border highlighting.
-      const underlineOnly = projectSourceRangeToMarkdownAnchor(source, lineRange(2, 1, 2, 14))
-      expect(underlineOnly).toMatchObject({
+      expect(projectSourceRangeToMarkdownAnchor(source, lineRange(2, 1, 2, 14))).toMatchObject({
         requiresBlockBorderFallback: true,
         fallbackReason: 'syntax-only',
         mdBlockStartLine: 1,
@@ -319,22 +260,11 @@ describe('markdown-inline-anchor-mapper', () => {
     it('round-trips fenced code blocks, lists, blockquotes, tables, escapes, entities, and multi-block spans', () => {
       const source = [
         'Use \\*stars\\* &amp; `inlineCode`.',
-        '',
-        '```ts',
-        'const alpha = 1',
-        'const beta = 2',
-        '```',
-        '',
-        '- Item one',
-        '- Item **two**',
-        '',
-        '> Quoted line one',
-        '> Quoted line two',
-        '',
-        '| Name | Score |',
-        '| --- | --- |',
-        '| Alice | 98 |'
-      ].join('\n')
+        '```ts\nconst alpha = 1\nconst beta = 2\n```',
+        '- Item one\n- Item **two**',
+        '> Quoted line one\n> Quoted line two',
+        '| Name | Score |\n| --- | --- |\n| Alice | 98 |'
+      ].join('\n\n')
 
       assertRoundTrip(source, lineRange(1, 5, 1, 20), '*stars* &', 0, [1, 1])
       assertRoundTrip(source, lineRange(1, 22, 1, 32), 'inlineCode', 0, [1, 1])
@@ -442,19 +372,11 @@ describe('markdown-inline-anchor-mapper', () => {
   describe('monotonic ProseMirror block alignment & synthetic trailing paragraph exclusion', () => {
     it('excludes synthetic trailing empty <p> without shifting real blocks and aligns callouts cleanly', () => {
       const source = [
-        '---',
-        'title: Doc',
-        '---',
-        '',
+        '---\ntitle: Doc\n---',
         '# Overview',
-        '',
-        '> [!NOTE]',
-        '> Callout body text.',
-        '',
-        '```ts',
-        'export const n = 1',
-        '```'
-      ].join('\n')
+        '> [!NOTE]\n> Callout body text.',
+        '```ts\nexport const n = 1\n```'
+      ].join('\n\n')
 
       const sourceBlocks = extractMarkdownSourceBlocks(source)
       expect(sourceBlocks.map((block) => block.kind)).toEqual(['heading', 'blockquote', 'code'])
@@ -482,18 +404,12 @@ describe('markdown-inline-anchor-mapper', () => {
     it('preserves strict monotonic alignment on dirty documents with insertions, deletions, and in-place edits', () => {
       const source = [
         '# Title',
-        '',
         'Paragraph A.',
-        '',
         'Paragraph B.',
-        '',
         'Paragraph C.',
-        '',
         'Paragraph D.',
-        '',
-        '- Bullet one',
-        '- Bullet two'
-      ].join('\n')
+        '- Bullet one\n- Bullet two'
+      ].join('\n\n')
 
       const sourceBlocks = extractMarkdownSourceBlocks(source)
       const dirtyPmBlocks: ProseMirrorBlockDescriptor[] = [
@@ -509,7 +425,6 @@ describe('markdown-inline-anchor-mapper', () => {
       const alignment = alignMarkdownBlocksWithProseMirror(sourceBlocks, dirtyPmBlocks)
       expect(alignment.sourceToPm).toEqual([0, 2, null, null, 4, 5])
       expect(alignment.pmToSource).toEqual([0, null, 1, null, 4, 5, null])
-
       for (let idx = 1; idx < alignment.pairs.length; idx += 1) {
         expect(alignment.pairs[idx].sourceBlockIndex).toBeGreaterThan(
           alignment.pairs[idx - 1].sourceBlockIndex
@@ -543,12 +458,11 @@ describe('markdown-inline-anchor-mapper', () => {
         'html',
         'blockquote'
       ])
+      expect(pmBlocks).toHaveLength(8)
       expect(pmBlocks[5].kind).toBe('rawMarkdownHtmlBlock')
       expect(pmBlocks[6].kind).toBe('details')
       expect(alignment.sourceToPm).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
-      if (pmBlocks.length > sourceBlocks.length) {
-        expect(alignment.pmToSource.at(-1)).toBeNull()
-      }
+      expect(alignment.pmToSource).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
     })
 
     it('preserves callouts, wildcard lists, and omitted-headingLevel headings in large-rewrite LIS fallback', () => {
@@ -724,98 +638,58 @@ describe('markdown-inline-anchor-mapper', () => {
   describe('special rendered blocks (KaTeX math, Mermaid fences, footnotes)', () => {
     it('preserves exact block line bounds and flags block-border fallback for display math, Mermaid, inline math, and footnotes', () => {
       const source = [
-        '$$',
-        '\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}',
-        '$$',
-        '',
-        '```mermaid',
-        'flowchart LR',
-        '  A --> B',
-        '```',
-        '',
+        '$$\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n$$',
+        '```mermaid\nflowchart LR\n  A --> B\n```',
         'Energy $E = mc^2$ in prose[^1].',
-        '',
         '[^1]: Einstein mass-energy equivalence.'
-      ].join('\n')
+      ].join('\n\n')
 
       const blocks = extractMarkdownSourceBlocks(source)
       expect(
-        blocks.map((block) => ({
-          kind: block.kind,
-          startLine: block.startLine,
-          endLine: block.endLine,
-          special: block.specialBlockKind,
-          isSpecial: block.isSpecialRenderedBlock
-        }))
+        blocks.map((b) => [
+          b.kind,
+          b.startLine,
+          b.endLine,
+          b.specialBlockKind,
+          b.isSpecialRenderedBlock
+        ])
       ).toEqual([
-        { kind: 'math', startLine: 1, endLine: 3, special: 'math', isSpecial: true },
-        { kind: 'code', startLine: 5, endLine: 8, special: 'mermaid', isSpecial: true },
-        { kind: 'paragraph', startLine: 10, endLine: 10, special: null, isSpecial: false },
-        {
-          kind: 'footnote-definition',
-          startLine: 12,
-          endLine: 12,
-          special: 'footnote',
-          isSpecial: true
-        }
+        ['math', 1, 3, 'math', true],
+        ['code', 5, 8, 'mermaid', true],
+        ['paragraph', 10, 10, null, false],
+        ['footnote-definition', 12, 12, 'footnote', true]
       ])
 
-      expect(projectSourceRangeToMarkdownAnchor(source, lineRange(2, 1, 2, 15))).toMatchObject({
-        mdBlockStartLine: 1,
-        mdBlockEndLine: 3,
-        selectedVisibleText: null,
-        visibleTextOccurrence: null,
-        isSpecialRenderedBlock: true,
-        specialBlockKind: 'math',
-        requiresBlockBorderFallback: true,
-        fallbackReason: 'math'
-      })
-      expect(projectSourceRangeToMarkdownAnchor(source, lineRange(6, 1, 7, 10))).toMatchObject({
-        mdBlockStartLine: 5,
-        mdBlockEndLine: 8,
-        selectedVisibleText: null,
-        visibleTextOccurrence: null,
-        isSpecialRenderedBlock: true,
-        specialBlockKind: 'mermaid',
-        requiresBlockBorderFallback: true,
-        fallbackReason: 'mermaid'
-      })
-
+      const assertFallback = (
+        range: InlineChatLineRange,
+        lines: [number, number],
+        reason: string,
+        specialKind?: string
+      ) =>
+        expect(projectSourceRangeToMarkdownAnchor(source, range)).toMatchObject({
+          mdBlockStartLine: lines[0],
+          mdBlockEndLine: lines[1],
+          selectedVisibleText: null,
+          visibleTextOccurrence: null,
+          isSpecialRenderedBlock: true,
+          ...(specialKind ? { specialBlockKind: specialKind } : {}),
+          requiresBlockBorderFallback: true,
+          fallbackReason: reason
+        })
+      assertFallback(lineRange(2, 1, 2, 15), [1, 3], 'math', 'math')
+      assertFallback(lineRange(6, 1, 7, 10), [5, 8], 'mermaid', 'mermaid')
       assertRoundTrip(source, lineRange(10, 1, 10, 7), 'Energy', 0, [10, 10])
-
-      expect(projectSourceRangeToMarkdownAnchor(source, lineRange(10, 8, 10, 18))).toMatchObject({
-        mdBlockStartLine: 10,
-        mdBlockEndLine: 10,
-        selectedVisibleText: null,
-        isSpecialRenderedBlock: true,
-        requiresBlockBorderFallback: true,
-        fallbackReason: 'inline-math'
-      })
-      expect(projectSourceRangeToMarkdownAnchor(source, lineRange(12, 1, 12, 20))).toMatchObject({
-        mdBlockStartLine: 12,
-        mdBlockEndLine: 12,
-        selectedVisibleText: null,
-        isSpecialRenderedBlock: true,
-        specialBlockKind: 'footnote',
-        requiresBlockBorderFallback: true,
-        fallbackReason: 'footnote'
-      })
+      assertFallback(lineRange(10, 8, 10, 18), [10, 10], 'inline-math')
+      assertFallback(lineRange(12, 1, 12, 20), [12, 12], 'footnote', 'footnote')
     })
   })
 
   describe('adversarial plugin composition and edge cases', () => {
     it('composes GitHub callout + CJK emphasis + [[doc|alias]] + nested list without stripping literal markers in lists', () => {
       const source = [
-        '> [!IMPORTANT]',
-        '> 请先阅读 [[design|设计文档]] 中的**「核心约束」**。',
-        '>',
-        '> - 第一条',
-        '> - 第二条',
-        '',
-        '> [!NOTE]',
-        '>',
-        '> - [!TIP] literal list marker'
-      ].join('\n')
+        '> [!IMPORTANT]\n> 请先阅读 [[design|设计文档]] 中的**「核心约束」**。\n>\n> - 第一条\n> - 第二条',
+        '> [!NOTE]\n>\n> - [!TIP] literal list marker'
+      ].join('\n\n')
 
       const blocks = extractMarkdownSourceBlocks(source)
       expect(blocks).toHaveLength(2)
@@ -831,15 +705,10 @@ describe('markdown-inline-anchor-mapper', () => {
     it('handles repeated [[doc]] links, inline code containing [[...]], indented code, task lists, and consecutive HTML entities', () => {
       const source = [
         'Compare `[[not-a-doc]]`, architecture, [[architecture]], and [[architecture]].',
-        '',
-        '    const indentA = 1',
-        '    const indentB = 2',
-        '',
-        '- [x] Completed item',
-        '- [ ] Pending item',
-        '',
+        '    const indentA = 1\n    const indentB = 2',
+        '- [x] Completed item\n- [ ] Pending item',
         'Tags &lt;&gt; &amp; &#x1F680; end.'
-      ].join('\n')
+      ].join('\n\n')
 
       assertRoundTrip(source, lineRange(1, 26, 1, 38), 'architecture', 0, [1, 1])
       assertRoundTrip(source, lineRange(1, 40, 1, 56), 'architecture', 1, [1, 1])
@@ -884,6 +753,137 @@ describe('markdown-inline-anchor-mapper', () => {
           alignment.pairs[idx - 1].pmBlockIndex
         )
       }
+    })
+
+    it('preserves projection-resolve-projection fixpoint across boundary-column and adjacent special-block selections', () => {
+      const source = [
+        '$$\nE = mc^2\n$$',
+        'After **math** cat and cat.',
+        '```mermaid\ngraph TD\n  A --> B\n```',
+        'After mermaid.',
+        '---',
+        '<div>\nhtml block\n</div>',
+        'Final **bold** cat\nsecond cat',
+        '> [!NOTE]\n> Callout cat and cat'
+      ].join('\n\n')
+      const parsed = parseMarkdownSourceDocument(source)
+
+      // Starting at prevBlockEndLine:len+1 must NOT pull in adjacent $$, mermaid, ---, HTML, or prior plain blocks.
+      expect(projectSourceRangeToMarkdownAnchor(parsed, lineRange(3, 3, 5, 15))).toMatchObject({
+        mdBlockStartLine: 5,
+        mdBlockEndLine: 5,
+        blockIndices: [1],
+        selectedVisibleText: 'After math',
+        visibleTextOccurrence: 0,
+        requiresBlockBorderFallback: false
+      })
+      expect(projectSourceRangeToMarkdownAnchor(parsed, lineRange(10, 4, 12, 15))).toMatchObject({
+        mdBlockStartLine: 12,
+        mdBlockEndLine: 12,
+        blockIndices: [3],
+        selectedVisibleText: 'After mermaid.',
+        visibleTextOccurrence: 0,
+        requiresBlockBorderFallback: false
+      })
+      expect(projectSourceRangeToMarkdownAnchor(parsed, lineRange(14, 4, 20, 15))).toMatchObject({
+        requiresBlockBorderFallback: true,
+        fallbackReason: 'html',
+        mdBlockStartLine: 16,
+        mdBlockEndLine: 21
+      })
+      expect(projectSourceRangeToMarkdownAnchor(parsed, lineRange(18, 7, 20, 15))).toMatchObject({
+        mdBlockStartLine: 20,
+        mdBlockEndLine: 21,
+        blockIndices: [6],
+        selectedVisibleText: 'Final bold',
+        visibleTextOccurrence: 0,
+        requiresBlockBorderFallback: false
+      })
+
+      // Systematic fixpoint check across boundary columns (start, mid, end, EOL) over the full document.
+      const points: { line: number; col: number }[] = []
+      for (let line = 1; line <= parsed.lineIndex.lines.length; line += 1) {
+        const len = parsed.lineIndex.lines[line - 1].length
+        for (const col of new Set([
+          1,
+          Math.max(1, Math.floor(len / 2)),
+          Math.max(1, len),
+          len + 1
+        ])) {
+          points.push({ line, col })
+        }
+      }
+      for (let i = 0; i < points.length; i += 1) {
+        for (let j = i + 1; j < points.length; j += 1) {
+          const range = lineRange(points[i].line, points[i].col, points[j].line, points[j].col)
+          const p1 = projectSourceRangeToMarkdownAnchor(parsed, range)
+          if (!p1 || p1.requiresBlockBorderFallback || !p1.selectedVisibleText) {
+            continue
+          }
+          const resolved = resolveMarkdownVisibleSelectionToSourceRange(parsed, {
+            selectedVisibleText: p1.selectedVisibleText,
+            visibleTextOccurrence: p1.visibleTextOccurrence,
+            mdBlockStartLine: p1.mdBlockStartLine,
+            mdBlockEndLine: p1.mdBlockEndLine
+          })
+          expect(resolved).not.toBeNull()
+          const p2 = projectSourceRangeToMarkdownAnchor(parsed, resolved!.range)
+          expect(p2).toMatchObject({
+            mdBlockStartLine: p1.mdBlockStartLine,
+            mdBlockEndLine: p1.mdBlockEndLine,
+            blockIndices: p1.blockIndices,
+            selectedVisibleText: p1.selectedVisibleText,
+            visibleTextOccurrence: p1.visibleTextOccurrence
+          })
+        }
+      }
+    })
+
+    it('aligns real TipTap multi-line HTML wrappers, footnote references, and footnote definitions', () => {
+      const soloHtml = alignWithRealRichEditor('<div>\nblock <b>bold</b>\n</div>')
+      expect(soloHtml.sourceBlocks).toHaveLength(1)
+      expect(soloHtml.alignment.sourceToPm).toEqual([1])
+      expect(soloHtml.alignment.pmToSource[1]).toBe(0)
+
+      const sandwichedHtml = alignWithRealRichEditor(
+        '# Before\n\n<div>\nblock <b>bold</b>\n</div>\n\nAfter.'
+      )
+      expect(sandwichedHtml.alignment.sourceToPm).toEqual([0, 2, 4])
+      expect(sandwichedHtml.alignment.pmToSource.slice(0, 5)).toEqual([0, null, 1, null, 2])
+
+      const footnotes = alignWithRealRichEditor(
+        'Foo[^1] and **bold**[^note].\n\n[^1]: First footnote definition.\n\n[^note]: Second note.'
+      )
+      expect(footnotes.sourceBlocks.map((b) => b.kind)).toEqual([
+        'paragraph',
+        'footnote-definition',
+        'footnote-definition'
+      ])
+      expect(footnotes.alignment.sourceToPm).toEqual([0, 1, 2])
+    })
+
+    it('degrades gracefully without throwing RangeError on pathological deep nesting and decodes uppercase/invalid named entities', () => {
+      const deepBlockquote = `${'> '.repeat(25_000)}x`
+      expect(() => extractMarkdownSourceBlocks(deepBlockquote)).not.toThrow()
+      expect(() =>
+        projectSourceRangeToMarkdownAnchor(deepBlockquote, lineRange(1, 1, 1, 20))
+      ).not.toThrow()
+
+      // Selecting opening `**` on line 2 of a callout classifies as syntax-only (not callout-header).
+      const boldCallout = '> [!NOTE]\n> **bold**'
+      expect(projectSourceRangeToMarkdownAnchor(boldCallout, lineRange(2, 3, 2, 5))).toMatchObject({
+        requiresBlockBorderFallback: true,
+        fallbackReason: 'syntax-only'
+      })
+
+      const entities = 'Check &AMP; &LT; &notarealentity123; end'
+      assertRoundTrip(
+        entities,
+        lineRange(1, 1, 1, 41),
+        'Check & < &notarealentity123; end',
+        0,
+        [1, 1]
+      )
     })
   })
 })

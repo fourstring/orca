@@ -8,6 +8,7 @@ import { MARKDOWN_REMARK_PLUGINS } from '../../editor/markdown-preview/render-tr
 import {
   countDetailsTagNestingDelta,
   extractHtmlBlockVisibleText,
+  findClosingDetailsNodeIndex,
   isNonRenderedHtmlComment
 } from './markdown-html-block-text'
 import {
@@ -151,24 +152,6 @@ function isMarkdownAstNode(value: unknown): value is MarkdownAstNode {
   )
 }
 
-function findClosingDetailsNodeIndex(
-  children: readonly MarkdownAstNode[],
-  openIndex: number,
-  initialDelta: number
-): number {
-  let depth = initialDelta
-  for (let idx = openIndex + 1; idx < children.length; idx += 1) {
-    const candidate = children[idx]
-    if (candidate.type === 'html') {
-      depth += countDetailsTagNestingDelta(candidate.value ?? '')
-      if (depth <= 0) {
-        return idx
-      }
-    }
-  }
-  return -1
-}
-
 function extractNodeVisibleText(node: MarkdownAstNode, lineIndex: MarkdownSourceLineIndex): string {
   if (isNonRenderedTopLevelNode(node)) {
     return ''
@@ -201,6 +184,20 @@ function buildParsedMarkdownSourceDocument(markdownSource: string): ParsedMarkdo
   if (lineIndex.normalizedSource.length === 0) {
     return { lineIndex, blocks: [] }
   }
+  try {
+    return extractParsedDocumentBlocks(lineIndex)
+  } catch (error) {
+    // Pathological deep nesting (e.g. thousands of nested emphasis/blockquotes) must degrade cleanly, never crash the renderer.
+    if (error instanceof RangeError) {
+      return { lineIndex, blocks: [] }
+    }
+    throw error
+  }
+}
+
+function extractParsedDocumentBlocks(
+  lineIndex: MarkdownSourceLineIndex
+): ParsedMarkdownSourceDocument {
   const parsed = markdownAstProcessor.parse(lineIndex.parserSource)
   const transformed: unknown = markdownAstProcessor.runSync(parsed, lineIndex.parserSource)
   const children = isMarkdownAstNode(transformed) ? (transformed.children ?? []) : []

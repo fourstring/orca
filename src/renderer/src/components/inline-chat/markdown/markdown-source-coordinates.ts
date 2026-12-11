@@ -39,6 +39,7 @@ export type NormalizedVisibleTextMap = {
 export function createMarkdownSourceLineIndex(markdownSource: string): MarkdownSourceLineIndex {
   const lines = splitNormalizedLines(markdownSource)
   const normalizedSource = lines.join('\n')
+  // Follow Spec §3.4 splitNormalizedLines (lone interior \r stays on one line, unlike Preview/Monaco).
   const parserSource = normalizedSource.includes('\r')
     ? normalizedSource.replace(/\r/g, ' ')
     : normalizedSource

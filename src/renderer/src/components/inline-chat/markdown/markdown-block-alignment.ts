@@ -1,12 +1,14 @@
 import { diffArrays } from 'diff'
 import {
-  readGitHubCalloutKind,
-  type GitHubCalloutKind
-} from '../../../../../shared/github/markdown/github-callouts'
+  canonicalAlignmentKey,
+  itemsMatchForAlignment,
+  matchUnmatchedHtmlWrapperRuns,
+  type AlignmentBlockItem,
+  type AlignmentIndexPair
+} from './markdown-block-alignment-matching'
 import {
   normalizeProseMirrorBlockKind,
   readProseMirrorTopLevelBlockDescriptors,
-  type NormalizedAlignmentKind,
   type ProseMirrorBlockDescriptor
 } from './markdown-prosemirror-block-descriptors'
 import type { MarkdownSourceBlock } from './markdown-source-ast-blocks'
@@ -23,87 +25,13 @@ export type MarkdownProseMirrorBlockAlignment = {
   readonly pairs: readonly MarkdownBlockAlignmentPair[]
 }
 
-type AlignmentBlockItem = {
-  readonly side: 'source' | 'pm'
-  readonly originalIndex: number
-  readonly kind: NormalizedAlignmentKind
-  readonly headingLevel?: number
-  readonly calloutKind?: GitHubCalloutKind
-  readonly normalizedText: string
-}
-
-const LIST_KINDS = new Set<NormalizedAlignmentKind>(['bullet-list', 'ordered-list', 'task-list'])
-const CALLOUT_VISIBLE_PREFIX_RE = /^\[!([a-z]+)\](?:\s+|$)/i
 const ALIGNMENT_MAX_EDIT_LENGTH = 512
-
-function areAlignmentKindsCompatible(
-  sourceKind: NormalizedAlignmentKind,
-  pmKind: NormalizedAlignmentKind
-): boolean {
-  if (sourceKind === pmKind) {
-    return true
-  }
-  return (
-    (pmKind === 'list' && LIST_KINDS.has(sourceKind)) ||
-    (sourceKind === 'list' && LIST_KINDS.has(pmKind))
-  )
-}
-
-function stripRecognizedCalloutPrefix(
-  text: string,
-  expectedKind?: GitHubCalloutKind
-): string | null {
-  const match = CALLOUT_VISIBLE_PREFIX_RE.exec(text)
-  const parsedKind = match ? readGitHubCalloutKind(match[1].toLowerCase()) : null
-  if (!match || !parsedKind) {
-    return null
-  }
-  if (expectedKind && parsedKind !== expectedKind) {
-    return null
-  }
-  return text.slice(match[0].length)
-}
-
-function itemsMatchForAlignment(left: AlignmentBlockItem, right: AlignmentBlockItem): boolean {
-  const sourceItem = left.side === 'source' ? left : right
-  const pmItem = left.side === 'source' ? right : left
-  if (!areAlignmentKindsCompatible(sourceItem.kind, pmItem.kind)) {
-    return false
-  }
-  if (
-    sourceItem.kind === 'heading' &&
-    sourceItem.headingLevel !== undefined &&
-    pmItem.headingLevel !== undefined &&
-    sourceItem.headingLevel !== pmItem.headingLevel
-  ) {
-    return false
-  }
-  if (sourceItem.normalizedText === pmItem.normalizedText) {
-    return true
-  }
-  // Rich Markdown keeps `[!NOTE]` inside blockquote text while remarkGitHubCallouts strips it.
-  if (sourceItem.calloutKind) {
-    const stripped = stripRecognizedCalloutPrefix(pmItem.normalizedText, sourceItem.calloutKind)
-    if (stripped !== null && stripped === sourceItem.normalizedText) {
-      return true
-    }
-  }
-  return false
-}
-
-function canonicalAlignmentKey(item: AlignmentBlockItem): string {
-  const canonicalKind = LIST_KINDS.has(item.kind) ? 'list' : item.kind
-  const canonicalText =
-    item.kind === 'blockquote'
-      ? (stripRecognizedCalloutPrefix(item.normalizedText) ?? item.normalizedText)
-      : item.normalizedText
-  return `${canonicalKind}\0${canonicalText}`
-}
 
 function alignMiddleWithUniqueLis(
   sourceMiddle: readonly AlignmentBlockItem[],
-  pmMiddle: readonly AlignmentBlockItem[]
-): MarkdownBlockAlignmentPair[] {
+  pmMiddle: readonly AlignmentBlockItem[],
+  prefixOffset: number
+): AlignmentIndexPair[] {
   const sourceCounts = new Map<string, number>()
   for (const item of sourceMiddle) {
     const key = canonicalAlignmentKey(item)
@@ -157,8 +85,8 @@ function alignMiddleWithUniqueLis(
     cursor = prev[cursor]
   }
   return lis.toReversed().map(({ sIdx, pIdx }) => ({
-    sourceBlockIndex: sourceMiddle[sIdx].originalIndex,
-    pmBlockIndex: pmMiddle[pIdx].originalIndex
+    sourceItemIdx: prefixOffset + sIdx,
+    pmItemIdx: prefixOffset + pIdx
   }))
 }
 
@@ -220,12 +148,9 @@ export function alignMarkdownBlocksWithProseMirror(
     suffix += 1
   }
 
-  const pairs: MarkdownBlockAlignmentPair[] = []
+  const itemPairs: AlignmentIndexPair[] = []
   for (let idx = 0; idx < prefix; idx += 1) {
-    pairs.push({
-      sourceBlockIndex: sourceItems[idx].originalIndex,
-      pmBlockIndex: pmItems[idx].originalIndex
-    })
+    itemPairs.push({ sourceItemIdx: idx, pmItemIdx: idx })
   }
 
   const sourceMiddle = sourceItems.slice(prefix, sourceItems.length - suffix)
@@ -247,9 +172,9 @@ export function alignMarkdownBlocksWithProseMirror(
           sCursor += count
         } else {
           for (let offset = 0; offset < count; offset += 1) {
-            pairs.push({
-              sourceBlockIndex: sourceMiddle[sCursor + offset].originalIndex,
-              pmBlockIndex: pmMiddle[pCursor + offset].originalIndex
+            itemPairs.push({
+              sourceItemIdx: prefix + sCursor + offset,
+              pmItemIdx: prefix + pCursor + offset
             })
           }
           sCursor += count
@@ -257,18 +182,24 @@ export function alignMarkdownBlocksWithProseMirror(
         }
       }
     } else {
-      pairs.push(...alignMiddleWithUniqueLis(sourceMiddle, pmMiddle))
+      itemPairs.push(...alignMiddleWithUniqueLis(sourceMiddle, pmMiddle, prefix))
     }
   }
 
   for (let idx = 0; idx < suffix; idx += 1) {
-    const sourceItem = sourceItems[sourceItems.length - suffix + idx]
-    const pmItem = pmItems[pmItems.length - suffix + idx]
-    pairs.push({
-      sourceBlockIndex: sourceItem.originalIndex,
-      pmBlockIndex: pmItem.originalIndex
+    itemPairs.push({
+      sourceItemIdx: sourceItems.length - suffix + idx,
+      pmItemIdx: pmItems.length - suffix + idx
     })
   }
+
+  const resolvedItemPairs = matchUnmatchedHtmlWrapperRuns(sourceItems, pmItems, itemPairs)
+  const pairs: MarkdownBlockAlignmentPair[] = resolvedItemPairs.map(
+    ({ sourceItemIdx, pmItemIdx }) => ({
+      sourceBlockIndex: sourceItems[sourceItemIdx].originalIndex,
+      pmBlockIndex: pmItems[pmItemIdx].originalIndex
+    })
+  )
 
   for (const pair of pairs) {
     sourceToPm[pair.sourceBlockIndex] = pair.pmBlockIndex

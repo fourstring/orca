@@ -24,6 +24,7 @@ import {
   type MarkdownSpecialInlineKind,
   type MarkdownVisibleSegment
 } from './markdown-source-coordinates'
+import { findCalloutHeaderLine } from './markdown-source-line-prefixes'
 import {
   combineBlockStreams,
   filterSegmentsToLineRange,
@@ -65,6 +66,27 @@ export type ResolveMarkdownVisibleSelectionInput = {
 
 export type ResolvedMarkdownSourceRange = ResolvedStreamRange
 
+function buildBlockFallbackProjection(
+  intersecting: readonly MarkdownSourceBlock[],
+  normalizedRange: InlineChatLineRange,
+  isSpecialRenderedBlock: boolean,
+  specialBlockKind: MarkdownSpecialBlockKind | null,
+  fallbackReason: MarkdownFallbackReason | null
+): MarkdownSourceAnchorProjection {
+  return {
+    mdBlockStartLine: intersecting[0].startLine,
+    mdBlockEndLine: intersecting.at(-1)!.endLine,
+    blockIndices: intersecting.map((block) => block.index),
+    selectedVisibleText: null,
+    visibleTextOccurrence: null,
+    isSpecialRenderedBlock,
+    specialBlockKind,
+    requiresBlockBorderFallback: true,
+    fallbackReason,
+    normalizedSourceRange: normalizedRange
+  }
+}
+
 export function projectSourceRangeToMarkdownAnchor(
   source: MarkdownSourceInput,
   range: InlineChatLineRange
@@ -74,33 +96,6 @@ export function projectSourceRangeToMarkdownAnchor(
   if (!normalizedRange) {
     return null
   }
-  const intersecting = doc.blocks.filter(
-    (block) =>
-      block.startLine <= normalizedRange.endLine && block.endLine >= normalizedRange.startLine
-  )
-  if (intersecting.length === 0) {
-    return null
-  }
-
-  const mdBlockStartLine = intersecting[0].startLine
-  const mdBlockEndLine = intersecting.at(-1)!.endLine
-  const blockIndices = intersecting.map((block) => block.index)
-  const specialBlock = intersecting.find((block) => block.isSpecialRenderedBlock)
-  if (specialBlock) {
-    return {
-      mdBlockStartLine,
-      mdBlockEndLine,
-      blockIndices,
-      selectedVisibleText: null,
-      visibleTextOccurrence: null,
-      isSpecialRenderedBlock: true,
-      specialBlockKind: specialBlock.specialBlockKind,
-      requiresBlockBorderFallback: true,
-      fallbackReason: specialBlock.specialBlockKind,
-      normalizedSourceRange: normalizedRange
-    }
-  }
-
   const selStartOffset = lineColToOffset(
     doc.lineIndex,
     normalizedRange.startLine,
@@ -111,6 +106,28 @@ export function projectSourceRangeToMarkdownAnchor(
     normalizedRange.endLine,
     normalizedRange.endCol
   )
+  if (selEndOffset <= selStartOffset) {
+    return null
+  }
+  // Use strict character-offset overlap so selections starting at the previous block's EOL do not pull it in.
+  const intersecting = doc.blocks.filter(
+    (block) => block.sourceEndOffset > selStartOffset && block.sourceStartOffset < selEndOffset
+  )
+  if (intersecting.length === 0) {
+    return null
+  }
+
+  const specialBlock = intersecting.find((block) => block.isSpecialRenderedBlock)
+  if (specialBlock) {
+    return buildBlockFallbackProjection(
+      intersecting,
+      normalizedRange,
+      true,
+      specialBlock.specialBlockKind,
+      specialBlock.specialBlockKind
+    )
+  }
+
   const stream = combineBlockStreams(intersecting)
   const {
     rawVisibleText,
@@ -120,18 +137,13 @@ export function projectSourceRangeToMarkdownAnchor(
   } = sliceStreamToSourceOffsets(stream, selStartOffset, selEndOffset)
 
   if (overlappingSpecialInline) {
-    return {
-      mdBlockStartLine,
-      mdBlockEndLine,
-      blockIndices,
-      selectedVisibleText: null,
-      visibleTextOccurrence: null,
-      isSpecialRenderedBlock: true,
-      specialBlockKind: overlappingSpecialInline === 'inline-math' ? 'math' : 'footnote',
-      requiresBlockBorderFallback: true,
-      fallbackReason: overlappingSpecialInline,
-      normalizedSourceRange: normalizedRange
-    }
+    return buildBlockFallbackProjection(
+      intersecting,
+      normalizedRange,
+      true,
+      overlappingSpecialInline === 'inline-math' ? 'math' : 'footnote',
+      overlappingSpecialInline
+    )
   }
 
   const normalizedSelected = normalizeMarkdownVisibleText(rawVisibleText)
@@ -140,28 +152,35 @@ export function projectSourceRangeToMarkdownAnchor(
     firstContentSourceStart === null ||
     lastContentSourceEnd === null
   ) {
-    const isCalloutHeader = intersecting.some(
-      (block) =>
-        block.calloutKind !== undefined &&
-        ((normalizedRange.startLine <= block.startLine &&
-          normalizedRange.endLine >= block.startLine) ||
-          (block.segments.length > 0 && selEndOffset <= block.segments[0].sourceStart))
+    const isCalloutHeader = intersecting.some((block) => {
+      if (block.calloutKind === undefined) {
+        return false
+      }
+      const headerLine = findCalloutHeaderLine(doc.lineIndex, block.startLine, block.endLine)
+      return normalizedRange.startLine <= headerLine && normalizedRange.endLine >= headerLine
+    })
+    return buildBlockFallbackProjection(
+      intersecting,
+      normalizedRange,
+      false,
+      null,
+      isCalloutHeader ? 'callout-header' : 'syntax-only'
     )
-    return {
-      mdBlockStartLine,
-      mdBlockEndLine,
-      blockIndices,
-      selectedVisibleText: null,
-      visibleTextOccurrence: null,
-      isSpecialRenderedBlock: false,
-      specialBlockKind: null,
-      requiresBlockBorderFallback: true,
-      fallbackReason: isCalloutHeader ? 'callout-header' : 'syntax-only',
-      normalizedSourceRange: normalizedRange
-    }
   }
 
-  const normalizedBlockMap = buildNormalizedVisibleTextMap(stream.visibleText, stream.segments)
+  // Scope block metadata and occurrence to blocks actually overlapped by visible content (fixpoint invariant).
+  const contentBlocks = intersecting.filter(
+    (block) =>
+      block.sourceEndOffset > firstContentSourceStart &&
+      block.sourceStartOffset < lastContentSourceEnd
+  )
+  const scopedBlocks = contentBlocks.length > 0 ? contentBlocks : intersecting
+  const scopedStream =
+    scopedBlocks.length === intersecting.length ? stream : combineBlockStreams(scopedBlocks)
+  const normalizedBlockMap = buildNormalizedVisibleTextMap(
+    scopedStream.visibleText,
+    scopedStream.segments
+  )
   const visibleTextOccurrence = findNormalizedOccurrenceIndex(
     normalizedBlockMap.text,
     normalizedSelected,
@@ -171,9 +190,9 @@ export function projectSourceRangeToMarkdownAnchor(
   )
 
   return {
-    mdBlockStartLine,
-    mdBlockEndLine,
-    blockIndices,
+    mdBlockStartLine: scopedBlocks[0].startLine,
+    mdBlockEndLine: scopedBlocks.at(-1)!.endLine,
+    blockIndices: scopedBlocks.map((block) => block.index),
     selectedVisibleText: rawVisibleText,
     visibleTextOccurrence,
     isSpecialRenderedBlock: false,
@@ -198,6 +217,22 @@ export function resolveMarkdownVisibleSelectionToSourceRange(
     return null
   }
 
+  const tryResolve = (
+    blocks: readonly MarkdownSourceBlock[],
+    stream: ReturnType<typeof combineBlockStreams>,
+    matchedExactScope: boolean,
+    streamIsNarrowed = false
+  ): ResolvedMarkdownSourceRange | null =>
+    resolveNeedleInBlockStream(
+      doc,
+      blocks,
+      stream,
+      normalizedNeedle,
+      targetOccurrence,
+      matchedExactScope,
+      streamIsNarrowed
+    )
+
   if (typeof input.blockIndex === 'number') {
     const targetBlock = doc.blocks[input.blockIndex]
     if (!targetBlock) {
@@ -205,14 +240,7 @@ export function resolveMarkdownVisibleSelectionToSourceRange(
         return null
       }
     } else {
-      const scoped = resolveNeedleInBlockStream(
-        doc,
-        [targetBlock],
-        combineBlockStreams([targetBlock]),
-        normalizedNeedle,
-        targetOccurrence,
-        true
-      )
+      const scoped = tryResolve([targetBlock], combineBlockStreams([targetBlock]), true)
       if (scoped || !input.allowDocumentFallback) {
         return scoped
       }
@@ -237,38 +265,16 @@ export function resolveMarkdownVisibleSelectionToSourceRange(
           scopeStartLine,
           scopeEndLine
         )
-        const subMatch = resolveNeedleInBlockStream(
-          doc,
-          overlapping,
-          subStream,
-          normalizedNeedle,
-          targetOccurrence,
-          true,
-          true
-        )
+        const subMatch = tryResolve(overlapping, subStream, true, true)
         if (subMatch || !input.allowDocumentFallback) {
           return subMatch
         }
-        const enclosingFallback = resolveNeedleInBlockStream(
-          doc,
-          overlapping,
-          fullStream,
-          normalizedNeedle,
-          targetOccurrence,
-          false
-        )
+        const enclosingFallback = tryResolve(overlapping, fullStream, false)
         if (enclosingFallback) {
           return enclosingFallback
         }
       } else {
-        const blockMatch = resolveNeedleInBlockStream(
-          doc,
-          overlapping,
-          fullStream,
-          normalizedNeedle,
-          targetOccurrence,
-          true
-        )
+        const blockMatch = tryResolve(overlapping, fullStream, true)
         if (blockMatch || !input.allowDocumentFallback) {
           return blockMatch
         }
@@ -278,12 +284,9 @@ export function resolveMarkdownVisibleSelectionToSourceRange(
     }
   }
 
-  return resolveNeedleInBlockStream(
-    doc,
+  return tryResolve(
     doc.blocks,
     combineBlockStreams(doc.blocks),
-    normalizedNeedle,
-    targetOccurrence,
     input.blockIndex == null && input.mdBlockStartLine == null && input.mdBlockEndLine == null
   )
 }

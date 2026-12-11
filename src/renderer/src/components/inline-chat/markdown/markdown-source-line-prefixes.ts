@@ -62,6 +62,19 @@ export function hasOnlyEmptyQuoteLinesBefore(
   return true
 }
 
+export function findCalloutHeaderLine(
+  lineIndex: MarkdownSourceLineIndex,
+  startLine: number,
+  endLine: number
+): number {
+  for (let lineNo = startLine; lineNo <= endLine; lineNo += 1) {
+    if (!EMPTY_QUOTE_LINE_RE.test(lineIndex.lines[lineNo - 1] ?? '')) {
+      return lineNo
+    }
+  }
+  return startLine
+}
+
 export function skipLineContinuationPrefix(
   source: string,
   startPos: number,

@@ -20,7 +20,19 @@ const ASCII_PUNCTUATION_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/
 const HTML_ENTITY_RE = /^&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([a-zA-Z][a-zA-Z0-9]{1,31}));/
 const MAX_NAMED_ENTITY_CACHE_SIZE = 256
 const htmlEntityDecoderProcessor = unified().use(remarkParse).freeze()
-const decodedNamedEntityCache = new Map<string, string | null>()
+const COMMON_NAMED_ENTITIES: Record<string, string> = {
+  '&amp;': '&',
+  '&AMP;': '&',
+  '&lt;': '<',
+  '&LT;': '<',
+  '&gt;': '>',
+  '&GT;': '>',
+  '&quot;': '"',
+  '&QUOT;': '"',
+  '&apos;': "'",
+  '&nbsp;': '\u00A0'
+}
+const decodedNamedEntityCache = new Map<string, string>()
 
 type MatchedPiece = {
   readonly text: string
@@ -70,8 +82,14 @@ export function appendSpecialInlineMarker(
 }
 
 function decodeNamedHtmlEntity(rawEntity: string): string | null {
+  const common = COMMON_NAMED_ENTITIES[rawEntity]
+  if (common !== undefined) {
+    return common
+  }
   const cached = decodedNamedEntityCache.get(rawEntity)
   if (cached !== undefined) {
+    decodedNamedEntityCache.delete(rawEntity)
+    decodedNamedEntityCache.set(rawEntity, cached)
     return cached
   }
   // Wrap with literal `x` so decoded characters like `#`, `>`, or `*` never trigger Markdown block syntax.
@@ -82,11 +100,17 @@ function decodeNamedHtmlEntity(rawEntity: string): string | null {
     textNode?.type === 'text' && textNode.value.startsWith('x') && textNode.value.endsWith('x')
       ? textNode.value.slice(1, -1)
       : null
-  const decoded = inner !== null && inner !== rawEntity ? inner : null
-  if (decodedNamedEntityCache.size < MAX_NAMED_ENTITY_CACHE_SIZE) {
-    decodedNamedEntityCache.set(rawEntity, decoded)
+  if (inner === null || inner === rawEntity) {
+    return null
   }
-  return decoded
+  decodedNamedEntityCache.set(rawEntity, inner)
+  if (decodedNamedEntityCache.size > MAX_NAMED_ENTITY_CACHE_SIZE) {
+    const oldest = decodedNamedEntityCache.keys().next().value
+    if (oldest !== undefined) {
+      decodedNamedEntityCache.delete(oldest)
+    }
+  }
+  return inner
 }
 
 function matchHtmlEntityAt(

@@ -122,3 +122,21 @@ export function countDetailsTagNestingDelta(rawHtml: string): number {
   }
   return delta
 }
+
+export function findClosingDetailsNodeIndex(
+  children: readonly { readonly type: string; readonly value?: string }[],
+  openIndex: number,
+  initialDelta: number
+): number {
+  let depth = initialDelta
+  for (let idx = openIndex + 1; idx < children.length; idx += 1) {
+    const candidate = children[idx]
+    if (candidate.type === 'html') {
+      depth += countDetailsTagNestingDelta(candidate.value ?? '')
+      if (depth <= 0) {
+        return idx
+      }
+    }
+  }
+  return -1
+}
