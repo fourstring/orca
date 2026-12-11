@@ -2,6 +2,13 @@
 
 All notable changes to this custom build of Orca (`fourstring/orca`) are documented in this file.
 
+## [1.4.214-custom.0.5.1] - 2026-12-11
+
+### Features
+
+- **remote-servers**: Add a batch manual upgrade button (`Update servers` / `批量升级`) and dialog in **Settings → Remote Orca servers** for SSH-managed `orcad` hosts, allowing multi-select upgrades across servers whose automatic updates deferred due to open CLI/agent terminal tabs.
+- **remote-servers**: Confirm running daemon terminals once across all selected hosts so `orcad` restarts while preserving active terminal sessions and reconnecting panes, with bounded concurrency, live per-host progress, row status sync, and safety blocks for in-process terminals, uncounted terminal censuses, recovery/migration states, and newer host versions.
+
 ## [1.4.214-custom.0.5.0] - 2026-12-11
 
 ### Features
