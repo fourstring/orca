@@ -8,9 +8,9 @@ import {
   type InlineChatSubscriptionHandle
 } from '@/runtime/inline-chat/inline-chat-rpc-client'
 import { buildInlineChatRepoSubscriptionKey } from './inline-chat-store-keys'
-import type { InlineChatFileResolutionEntry } from './inline-chat-store-types'
 
-export const MAX_INLINE_CHAT_RESOLUTION_ENTRIES = 256
+const MAX_INLINE_CHAT_SUBSCRIPTION_KEYS = 256
+const MAX_CONCURRENT_BACKGROUND_RESOLVES = 4
 const RE_RESOLVE_DEBOUNCE_MS = 120
 
 type RepoSubscriptionRecord = {
@@ -19,14 +19,34 @@ type RepoSubscriptionRecord = {
   repoCommonDirKey: string
   refCount: number
   closed: boolean
+  /** `null` means filter omitted because key count exceeded the 256-key protocol cap. */
+  filterKeys: Set<string> | null
+  streamGeneration: number
   handle: InlineChatSubscriptionHandle | null
-  abortController: AbortController
+  abortController: AbortController | null
 }
 
 export type InlineChatCoordinatorCallbacks = {
   onEvent: (hostId: ExecutionHostId, event: InlineChatSubscriptionEvent) => void
   onResync: (hostId: ExecutionHostId, repoCommonDirKey: string) => void
-  onTriggerDebouncedResolve: (resolutionKey: string) => void
+  onTriggerDebouncedResolve: (resolutionKey: string) => Promise<void>
+  getPriorityResolutionKey?: () => string | null
+}
+
+function buildFilterKeySet(
+  repoCommonDirKey: string,
+  remoteKeys: readonly string[]
+): Set<string> | null {
+  const keys = new Set<string>()
+  if (repoCommonDirKey.length > 0) {
+    keys.add(repoCommonDirKey)
+  }
+  for (const remoteKey of remoteKeys) {
+    if (remoteKey.length > 0) {
+      keys.add(remoteKey)
+    }
+  }
+  return keys.size > MAX_INLINE_CHAT_SUBSCRIPTION_KEYS ? null : keys
 }
 
 /** Per-store runtime coordinator holding non-serializable timers, generation counters, and live RPC streams. */
@@ -34,7 +54,10 @@ export class InlineChatStoreCoordinator {
   private readonly capabilitiesInFlight = new Map<string, Promise<InlineChatCapabilities>>()
   private readonly resolutionGenerations = new Map<string, number>()
   private readonly debouncedResolves = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly pendingResolveQueue: string[] = []
+  private readonly queuedResolveKeys = new Set<string>()
   private readonly repoSubscriptions = new Map<string, RepoSubscriptionRecord>()
+  private activeBackgroundResolves = 0
 
   constructor(private readonly callbacks: InlineChatCoordinatorCallbacks) {}
 
@@ -56,6 +79,7 @@ export class InlineChatStoreCoordinator {
   }
 
   nextResolutionGeneration(key: string): number {
+    this.cancelPendingResolve(key)
     const next = (this.resolutionGenerations.get(key) ?? 0) + 1
     this.resolutionGenerations.set(key, next)
     return next
@@ -65,13 +89,23 @@ export class InlineChatStoreCoordinator {
     return this.resolutionGenerations.get(key) === generation
   }
 
-  dropResolutionKey(key: string): void {
-    this.resolutionGenerations.delete(key)
+  private cancelPendingResolve(key: string): void {
     const timer = this.debouncedResolves.get(key)
     if (timer !== undefined) {
       clearTimeout(timer)
       this.debouncedResolves.delete(key)
     }
+    if (this.queuedResolveKeys.delete(key)) {
+      const idx = this.pendingResolveQueue.indexOf(key)
+      if (idx !== -1) {
+        this.pendingResolveQueue.splice(idx, 1)
+      }
+    }
+  }
+
+  dropResolutionKey(key: string): void {
+    this.resolutionGenerations.delete(key)
+    this.cancelPendingResolve(key)
   }
 
   scheduleDebouncedResolve(key: string): void {
@@ -81,9 +115,96 @@ export class InlineChatStoreCoordinator {
     }
     const timer = setTimeout(() => {
       this.debouncedResolves.delete(key)
-      this.callbacks.onTriggerDebouncedResolve(key)
+      this.enqueueBackgroundResolve(key)
     }, RE_RESOLVE_DEBOUNCE_MS)
     this.debouncedResolves.set(key, timer)
+  }
+
+  private enqueueBackgroundResolve(key: string): void {
+    if (this.queuedResolveKeys.has(key)) {
+      return
+    }
+    this.queuedResolveKeys.add(key)
+    const priorityKey = this.callbacks.getPriorityResolutionKey?.() ?? null
+    if (priorityKey === key) {
+      this.pendingResolveQueue.unshift(key)
+    } else {
+      this.pendingResolveQueue.push(key)
+    }
+    this.drainBackgroundResolves()
+  }
+
+  private drainBackgroundResolves(): void {
+    while (
+      this.activeBackgroundResolves < MAX_CONCURRENT_BACKGROUND_RESOLVES &&
+      this.pendingResolveQueue.length > 0
+    ) {
+      const key = this.pendingResolveQueue.shift()
+      if (key === undefined) {
+        break
+      }
+      this.queuedResolveKeys.delete(key)
+      this.activeBackgroundResolves += 1
+      void this.callbacks
+        .onTriggerDebouncedResolve(key)
+        .catch(() => undefined)
+        .finally(() => {
+          this.activeBackgroundResolves -= 1
+          this.drainBackgroundResolves()
+        })
+    }
+  }
+
+  private openStreamForRecord(record: RepoSubscriptionRecord): void {
+    record.streamGeneration += 1
+    const streamGen = record.streamGeneration
+    record.abortController?.abort()
+    record.handle?.unsubscribe()
+    record.handle = null
+
+    const abortController = new AbortController()
+    record.abortController = abortController
+    const params =
+      record.filterKeys !== null && record.filterKeys.size > 0
+        ? { repoCommonDirKeys: Array.from(record.filterKeys) }
+        : {}
+
+    void subscribeInlineChatEvents(
+      params,
+      {
+        onEvent: (event) => {
+          if (!record.closed && record.streamGeneration === streamGen) {
+            this.callbacks.onEvent(record.hostId, event)
+          }
+        },
+        onResync: () => {
+          if (!record.closed && record.streamGeneration === streamGen) {
+            this.callbacks.onResync(record.hostId, record.repoCommonDirKey)
+          }
+        },
+        onError: () => {
+          // Transient disconnects are handled by stream reconnect + onResync.
+        }
+      },
+      record.hostId,
+      {
+        signal: abortController.signal,
+        reconnect: true,
+        retryInitialConnect: true
+      }
+    )
+      .then((handle) => {
+        if (record.closed || record.streamGeneration !== streamGen) {
+          handle.unsubscribe()
+          return
+        }
+        record.handle = handle
+      })
+      .catch(() => {
+        if (this.repoSubscriptions.get(record.key) === record && record.refCount <= 0) {
+          this.repoSubscriptions.delete(record.key)
+        }
+      })
   }
 
   ensureRepoSubscribed(
@@ -92,76 +213,53 @@ export class InlineChatStoreCoordinator {
     remoteKeys: readonly string[]
   ): () => void {
     const key = buildInlineChatRepoSubscriptionKey(hostId, repoCommonDirKey)
-    const existing = this.repoSubscriptions.get(key)
-    if (existing) {
-      existing.refCount += 1
+    let record = this.repoSubscriptions.get(key)
+    if (record) {
+      record.refCount += 1
+      if (record.filterKeys !== null && remoteKeys.length > 0) {
+        let expanded = false
+        for (const remoteKey of remoteKeys) {
+          if (remoteKey.length > 0 && !record.filterKeys.has(remoteKey)) {
+            record.filterKeys.add(remoteKey)
+            expanded = true
+          }
+        }
+        if (expanded) {
+          if (record.filterKeys.size > MAX_INLINE_CHAT_SUBSCRIPTION_KEYS) {
+            record.filterKeys = null
+          }
+          this.openStreamForRecord(record)
+        }
+      }
     } else {
-      const abortController = new AbortController()
-      const record: RepoSubscriptionRecord = {
+      record = {
         key,
         hostId,
         repoCommonDirKey,
         refCount: 1,
         closed: false,
+        filterKeys: buildFilterKeySet(repoCommonDirKey, remoteKeys),
+        streamGeneration: 0,
         handle: null,
-        abortController
+        abortController: null
       }
       this.repoSubscriptions.set(key, record)
-      const filterKeys = Array.from(
-        new Set([repoCommonDirKey, ...remoteKeys].filter((entry) => entry.length > 0))
-      )
-      void subscribeInlineChatEvents(
-        { repoCommonDirKeys: filterKeys },
-        {
-          onEvent: (event) => {
-            if (!record.closed) {
-              this.callbacks.onEvent(hostId, event)
-            }
-          },
-          onResync: () => {
-            if (!record.closed) {
-              this.callbacks.onResync(hostId, repoCommonDirKey)
-            }
-          },
-          onError: () => {
-            // Transient disconnects are handled by stream reconnect + onResync.
-          }
-        },
-        hostId,
-        {
-          signal: abortController.signal,
-          reconnect: true,
-          retryInitialConnect: true
-        }
-      )
-        .then((handle) => {
-          if (record.closed) {
-            handle.unsubscribe()
-            return
-          }
-          record.handle = handle
-        })
-        .catch(() => {
-          if (this.repoSubscriptions.get(key) === record && record.refCount <= 0) {
-            this.repoSubscriptions.delete(key)
-          }
-        })
+      this.openStreamForRecord(record)
     }
 
+    const boundRecord = record
     let released = false
     return () => {
       if (released) {
         return
       }
       released = true
-      this.releaseRepoSubscription(hostId, repoCommonDirKey)
+      this.releaseRepoSubscriptionRecord(key, boundRecord)
     }
   }
 
-  releaseRepoSubscription(hostId: ExecutionHostId, repoCommonDirKey: string): void {
-    const key = buildInlineChatRepoSubscriptionKey(hostId, repoCommonDirKey)
-    const record = this.repoSubscriptions.get(key)
-    if (!record) {
+  private releaseRepoSubscriptionRecord(key: string, record: RepoSubscriptionRecord): void {
+    if (this.repoSubscriptions.get(key) !== record || record.closed) {
       return
     }
     record.refCount -= 1
@@ -170,9 +268,18 @@ export class InlineChatStoreCoordinator {
     }
     record.closed = true
     this.repoSubscriptions.delete(key)
-    record.abortController.abort()
+    record.abortController?.abort()
+    record.abortController = null
     record.handle?.unsubscribe()
     record.handle = null
+  }
+
+  releaseRepoSubscription(hostId: ExecutionHostId, repoCommonDirKey: string): void {
+    const key = buildInlineChatRepoSubscriptionKey(hostId, repoCommonDirKey)
+    const record = this.repoSubscriptions.get(key)
+    if (record) {
+      this.releaseRepoSubscriptionRecord(key, record)
+    }
   }
 
   disposeAll(): void {
@@ -180,9 +287,12 @@ export class InlineChatStoreCoordinator {
       clearTimeout(timer)
     }
     this.debouncedResolves.clear()
+    this.pendingResolveQueue.length = 0
+    this.queuedResolveKeys.clear()
     for (const record of this.repoSubscriptions.values()) {
       record.closed = true
-      record.abortController.abort()
+      record.abortController?.abort()
+      record.abortController = null
       record.handle?.unsubscribe()
       record.handle = null
     }
@@ -190,31 +300,4 @@ export class InlineChatStoreCoordinator {
     this.capabilitiesInFlight.clear()
     this.resolutionGenerations.clear()
   }
-}
-
-/** Trim the oldest non-protected entries if the resolution cache ever exceeds `MAX_INLINE_CHAT_RESOLUTION_ENTRIES`. */
-export function trimResolutionCache(
-  resolutions: Record<string, InlineChatFileResolutionEntry>,
-  protectedKeys: ReadonlySet<string>,
-  onEvicted: (key: string) => void
-): Record<string, InlineChatFileResolutionEntry> {
-  const keys = Object.keys(resolutions)
-  if (keys.length <= MAX_INLINE_CHAT_RESOLUTION_ENTRIES) {
-    return resolutions
-  }
-  const excess = keys.length - MAX_INLINE_CHAT_RESOLUTION_ENTRIES
-  const evictable = keys
-    .filter((key) => !protectedKeys.has(key))
-    .sort((left, right) => resolutions[left].updatedAt - resolutions[right].updatedAt)
-  if (evictable.length === 0) {
-    return resolutions
-  }
-  const next = { ...resolutions }
-  const count = Math.min(excess, evictable.length)
-  for (let index = 0; index < count; index += 1) {
-    const key = evictable[index]
-    delete next[key]
-    onEvicted(key)
-  }
-  return next
 }

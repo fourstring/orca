@@ -2,16 +2,14 @@ import type { StateCreator } from 'zustand'
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 import type { InlineChatCapabilities } from '../../../../../shared/inline-chat/inline-chat-types'
 import { getInlineChatCapabilities } from '@/runtime/inline-chat/inline-chat-rpc-client'
-import {
-  resolveInlineChatCanonicalHostId,
-  resolveInlineChatRpcTarget
-} from '@/runtime/inline-chat/inline-chat-rpc-target'
+import { resolveInlineChatRpcTarget } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import type { AppState } from '../../types'
 import { createInlineChatFloatingActions } from './inline-chat-floating-actions'
 import { readInitialInlineChatFloatingGeometry } from './inline-chat-floating-geometry'
 import { createInlineChatMutationActions } from './inline-chat-mutation-actions'
 import { InlineChatStoreCoordinator } from './inline-chat-repo-subscriptions'
 import { createInlineChatResolutionActions } from './inline-chat-resolution-actions'
+import { resolveInlineChatStoreHostId } from './inline-chat-slice-commit'
 import type { InlineChatFileResolutionEntry, InlineChatSlice } from './inline-chat-store-types'
 import { applyInlineChatSubscriptionEvent } from './inline-chat-subscription-event-apply'
 
@@ -55,13 +53,14 @@ export const createInlineChatSlice: StateCreator<AppState, [], [], InlineChatSli
     onResync: (hostId, repoCommonDirKey) => {
       get().invalidateInlineChatRepo(hostId, repoCommonDirKey, { refreshLoaded: true })
     },
-    onTriggerDebouncedResolve: (key) => {
+    onTriggerDebouncedResolve: async (key) => {
       const entry = get().inlineChatFileResolutions[key]
       if (!entry) {
         return
       }
-      void get().resolveInlineChatFile(entry.request, { background: true })
-    }
+      await get().resolveInlineChatFile(entry.request, { background: true })
+    },
+    getPriorityResolutionKey: () => get().inlineChatFloatingWindow?.resolutionKey ?? null
   })
 
   return {
@@ -72,7 +71,7 @@ export const createInlineChatSlice: StateCreator<AppState, [], [], InlineChatSli
     inlineChatHiddenByFileId: {},
 
     loadInlineChatCapabilities: async (hostId, options) => {
-      const canonicalHostId = resolveInlineChatCanonicalHostId(hostId)
+      const canonicalHostId = resolveInlineChatStoreHostId(hostId)
       if (!canonicalHostId) {
         return { supported: false }
       }
@@ -116,7 +115,7 @@ export const createInlineChatSlice: StateCreator<AppState, [], [], InlineChatSli
     },
 
     ensureInlineChatRepoSubscribed: (hostId, repoCommonDirKey, remoteKeys) => {
-      const canonicalHostId = resolveInlineChatCanonicalHostId(hostId)
+      const canonicalHostId = resolveInlineChatStoreHostId(hostId)
       if (!canonicalHostId || !repoCommonDirKey || !resolveInlineChatRpcTarget(canonicalHostId)) {
         return () => undefined
       }
@@ -130,7 +129,7 @@ export const createInlineChatSlice: StateCreator<AppState, [], [], InlineChatSli
     },
 
     releaseInlineChatRepoSubscription: (hostId, repoCommonDirKey) => {
-      const canonicalHostId = resolveInlineChatCanonicalHostId(hostId)
+      const canonicalHostId = resolveInlineChatStoreHostId(hostId)
       if (!canonicalHostId || !repoCommonDirKey) {
         return
       }

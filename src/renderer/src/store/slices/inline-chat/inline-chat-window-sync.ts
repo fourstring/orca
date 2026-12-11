@@ -1,17 +1,25 @@
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 import type {
   InlineChatThreadLiveState,
+  InlineChatViewTarget,
   ResolvedInlineAnchor,
   ResolvedInlineChatThread,
   ResolveInlineChatsForFileResult
 } from '../../../../../shared/inline-chat/inline-chat-types'
 import { patchAnchorThread } from './inline-chat-resolution-patches'
+import { areResolvedInlineAnchorsEqual } from './inline-chat-state-equality'
 import type {
   InlineChatFloatingWindowState,
   InlineChatRememberedFileWindow
 } from './inline-chat-store-types'
 
 type HiddenByFileMap = Record<string, InlineChatRememberedFileWindow>
+
+export type InlineChatWindowReanchorTarget = {
+  filePath: string
+  viewTarget: InlineChatViewTarget
+  resolutionKey?: string | null
+}
 
 export function patchThreadLiveStateInWindow(
   win: InlineChatFloatingWindowState | null,
@@ -117,7 +125,15 @@ export function syncWindowAfterThreadDeletion(
   threadId: string,
   anchorDeleted: boolean
 ): InlineChatFloatingWindowState | null {
-  if (!win || win.hostId !== hostId || win.mode !== 'thread' || win.anchorId !== anchorId) {
+  if (!win || win.hostId !== hostId) {
+    return win
+  }
+  if (win.mode === 'draft') {
+    return anchorDeleted && win.existingAnchorId === anchorId
+      ? { ...win, existingAnchorId: null }
+      : win
+  }
+  if (win.anchorId !== anchorId) {
     return win
   }
   if (anchorDeleted) {
@@ -146,12 +162,29 @@ export function syncWindowAfterThreadDeletion(
   return nextSnapshot === win.anchorSnapshot ? win : { ...win, anchorSnapshot: nextSnapshot }
 }
 
+export function retargetSnapshotAnchorId(
+  snapshot: ResolvedInlineAnchor | null,
+  survivingAnchorId: string
+): ResolvedInlineAnchor | null {
+  if (!snapshot || snapshot.anchorId === survivingAnchorId) {
+    return snapshot
+  }
+  return {
+    ...snapshot,
+    anchorId: survivingAnchorId,
+    threads: snapshot.threads.map((thread) =>
+      thread.anchorId === survivingAnchorId ? thread : { ...thread, anchorId: survivingAnchorId }
+    )
+  }
+}
+
 export function syncWindowAfterAnchorMerge(
   win: InlineChatFloatingWindowState | null,
   hostId: ExecutionHostId,
   mergedFromAnchorId: string,
   survivingAnchorId: string,
-  updatedAnchor?: ResolvedInlineAnchor | null
+  updatedAnchor?: ResolvedInlineAnchor | null,
+  targetUpdate?: InlineChatWindowReanchorTarget
 ): InlineChatFloatingWindowState | null {
   if (!win || win.hostId !== hostId) {
     return win
@@ -163,13 +196,29 @@ export function syncWindowAfterAnchorMerge(
     win.mode === 'thread' &&
     (win.anchorId === mergedFromAnchorId || win.anchorId === survivingAnchorId)
   ) {
-    const nextSnapshot = updatedAnchor ?? win.anchorSnapshot
-    if (win.anchorId === survivingAnchorId && nextSnapshot === win.anchorSnapshot) {
+    const nextSnapshot =
+      updatedAnchor !== undefined
+        ? updatedAnchor
+        : retargetSnapshotAnchorId(win.anchorSnapshot, survivingAnchorId)
+    const nextFilePath = targetUpdate?.filePath ?? win.filePath
+    const nextViewTarget = targetUpdate?.viewTarget ?? win.viewTarget
+    const nextResolutionKey =
+      targetUpdate?.resolutionKey !== undefined ? targetUpdate.resolutionKey : win.resolutionKey
+    if (
+      win.anchorId === survivingAnchorId &&
+      areResolvedInlineAnchorsEqual(win.anchorSnapshot, nextSnapshot) &&
+      nextFilePath === win.filePath &&
+      nextViewTarget === win.viewTarget &&
+      nextResolutionKey === win.resolutionKey
+    ) {
       return win
     }
     return {
       ...win,
       anchorId: survivingAnchorId,
+      filePath: nextFilePath,
+      viewTarget: nextViewTarget,
+      resolutionKey: nextResolutionKey,
       anchorSnapshot: nextSnapshot
     }
   }
@@ -179,15 +228,35 @@ export function syncWindowAfterAnchorMerge(
 export function syncWindowFromResolvedResult(
   win: InlineChatFloatingWindowState | null,
   hostId: ExecutionHostId,
+  resolutionKey: string,
   result: ResolveInlineChatsForFileResult
 ): InlineChatFloatingWindowState | null {
   if (!win || win.mode !== 'thread' || win.hostId !== hostId) {
     return win
   }
+  if (win.resolutionKey !== null && win.resolutionKey !== resolutionKey) {
+    return win
+  }
   const found =
     result.anchored.find((anchor) => anchor.anchorId === win.anchorId) ??
     result.unanchored.find((anchor) => anchor.anchorId === win.anchorId)
-  if (!found || found === win.anchorSnapshot) {
+  if (!found) {
+    return win
+  }
+  const hasActiveThread = found.threads.some((thread) => thread.threadId === win.threadId)
+  if (!hasActiveThread) {
+    const fallback = found.threads[0]
+    if (!fallback) {
+      return null
+    }
+    return {
+      ...win,
+      threadId: fallback.threadId,
+      sessionId: fallback.sessionId,
+      anchorSnapshot: found
+    }
+  }
+  if (areResolvedInlineAnchorsEqual(win.anchorSnapshot, found)) {
     return win
   }
   return { ...win, anchorSnapshot: found }

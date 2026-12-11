@@ -359,14 +359,16 @@ describe('inline-chat-buffer-projection', () => {
     })
 
     it('relocates an uncommitted/folder anchor across repeated lines ONLY when before and after context match uniquely, and unanchors when ambiguous', () => {
-      const baseline = [
+      const alphaBlock = [
         'const headerA = 1',
         'const guardA = 2',
         'function alpha() {',
         '  return null',
         '}',
         'const tailA1 = 1',
-        'const tailA2 = 2',
+        'const tailA2 = 2'
+      ]
+      const betaBlock = [
         'const sep = 0',
         'const headerB = 1',
         'const guardB = 2',
@@ -374,8 +376,12 @@ describe('inline-chat-buffer-projection', () => {
         '  return null',
         '}',
         'const tailB1 = 1',
-        'const tailB2 = 2'
-      ].join('\n')
+        'const tailB2 = 2',
+        'const tailB3 = 3',
+        'const tailB4 = 4',
+        'const tailB5 = 5'
+      ]
+      const baseline = [...alphaBlock, ...betaBlock].join('\n')
       const range: InlineChatLineRange = { startLine: 4, startCol: 3, endLine: 4, endCol: 14 }
       const uncommittedAlpha = makeAnchor({
         id: 'u-alpha',
@@ -392,24 +398,7 @@ describe('inline-chat-buffer-projection', () => {
       const baseResolution = makeResolution([uncommittedAlpha, uncommittedBeta])
 
       // Move the entire alpha block (with intact 3-line before/after context) below beta.
-      const movedBelowBeta = [
-        'const sep = 0',
-        'const headerB = 1',
-        'const guardB = 2',
-        'function beta() {',
-        '  return null',
-        '}',
-        'const tailB1 = 1',
-        'const tailB2 = 2',
-        'const divider = 99',
-        'const headerA = 1',
-        'const guardA = 2',
-        'function alpha() {',
-        '  return null',
-        '}',
-        'const tailA1 = 1',
-        'const tailA2 = 2'
-      ].join('\n')
+      const movedBelowBeta = [...betaBlock, 'const divider = 99', ...alphaBlock].join('\n')
       const relocated = projectInlineChatAnchorsForBuffer({
         resolution: baseResolution,
         baselineText: baseline,
@@ -419,9 +408,9 @@ describe('inline-chat-buffer-projection', () => {
       expect(relocated.anchored).toHaveLength(2)
       expect(relocated.anchored[0].resolution).toEqual({
         kind: 'anchored',
-        currentStartLine: 13,
+        currentStartLine: 16,
         currentStartCol: 3,
-        currentEndLine: 13,
+        currentEndLine: 16,
         currentEndCol: 14
       })
       expect(relocated.anchored[1].resolution).toEqual({
@@ -433,33 +422,13 @@ describe('inline-chat-buffer-projection', () => {
       })
 
       // Cut alpha from above sep+beta and paste two identical copies of alpha below ->
-      // alpha's identical context is ambiguous (MUST unanchor), while beta stays anchored at line 5
-      // and NEVER Myers-teleports onto alpha #2's `return null` at line 21.
+      // alpha's identical context is ambiguous (MUST unanchor), while beta stays anchored at line 5.
       const duplicatedAmbiguous = [
-        'const sep = 0',
-        'const headerB = 1',
-        'const guardB = 2',
-        'function beta() {',
-        '  return null',
-        '}',
-        'const tailB1 = 1',
-        'const tailB2 = 2',
+        ...betaBlock,
         'const divider1 = 99',
-        'const headerA = 1',
-        'const guardA = 2',
-        'function alpha() {',
-        '  return null',
-        '}',
-        'const tailA1 = 1',
-        'const tailA2 = 2',
+        ...alphaBlock,
         'const divider2 = 100',
-        'const headerA = 1',
-        'const guardA = 2',
-        'function alpha() {',
-        '  return null',
-        '}',
-        'const tailA1 = 1',
-        'const tailA2 = 2'
+        ...alphaBlock
       ].join('\n')
       const ambiguous = projectInlineChatAnchorsForBuffer({
         resolution: baseResolution,
@@ -481,6 +450,168 @@ describe('inline-chat-buffer-projection', () => {
         kind: 'unanchored',
         reason: 'uncommitted-modified'
       })
+    })
+
+    it('refuses context-mismatched rewrites around a unique line and keeps identical blocks anchored without flicker on unrelated edits', () => {
+      // 1) Context-mismatched rewrite around a unique selection line must transition to unanchored.
+      const uniqueBaseline = [
+        'const before1 = "old-a"',
+        'const before2 = "old-b"',
+        'function oldOwner() {',
+        '  const uniqueMarker = 987654321',
+        '}',
+        'const after1 = "old-c"',
+        'const after2 = "old-d"'
+      ].join('\n')
+      const uniqueAnchor = makeAnchor({
+        id: 'u-unique',
+        anchorKind: 'uncommitted',
+        baselineText: uniqueBaseline,
+        range: { startLine: 4, startCol: 3, endLine: 4, endCol: 33 }
+      })
+      const rewrittenContext = [
+        'const before1 = "new-a"',
+        'const before2 = "new-b"',
+        'function newOwner() {',
+        '  const uniqueMarker = 987654321',
+        '}',
+        'const after1 = "new-c"',
+        'const after2 = "new-d"'
+      ].join('\n')
+      const afterRewrite = projectInlineChatAnchorsForBuffer({
+        resolution: makeResolution([uniqueAnchor]),
+        baselineText: uniqueBaseline,
+        liveText: rewrittenContext
+      })
+      expect(afterRewrite.anchored).toHaveLength(0)
+      expect(afterRewrite.unanchored).toHaveLength(1)
+      expect(afterRewrite.unanchored[0].resolution).toEqual({
+        kind: 'unanchored',
+        reason: 'uncommitted-modified'
+      })
+
+      // 2) Two completely identical blocks (identical selection + identical 3-line before/after context):
+      // an unrelated insertion above both must keep block #1 anchored via O(1) hunk+context verification.
+      const block = [
+        'const ctxBefore1 = 1',
+        'const ctxBefore2 = 2',
+        'function dupBlock() {',
+        '  return null',
+        '}',
+        'const ctxAfter1 = 1',
+        'const ctxAfter2 = 2'
+      ]
+      const identicalBaseline = [...block, '// divider', ...block].join('\n')
+      const blockOneAnchor = makeAnchor({
+        id: 'u-dup-1',
+        anchorKind: 'uncommitted',
+        baselineText: identicalBaseline,
+        range: { startLine: 4, startCol: 3, endLine: 4, endCol: 14 }
+      })
+      const withUnrelatedHeader = ['// banner 1', '// banner 2', identicalBaseline].join('\n')
+      const shiftedIdentical = projectInlineChatAnchorsForBuffer({
+        resolution: makeResolution([blockOneAnchor]),
+        baselineText: identicalBaseline,
+        liveText: withUnrelatedHeader
+      })
+      expect(shiftedIdentical.unanchored).toHaveLength(0)
+      expect(shiftedIdentical.anchored).toHaveLength(1)
+      expect(shiftedIdentical.anchored[0].resolution).toEqual({
+        kind: 'anchored',
+        currentStartLine: 6,
+        currentStartCol: 3,
+        currentEndLine: 6,
+        currentEndCol: 14
+      })
+    })
+  })
+
+  describe('unsaved uncommitted anchor recovery and orphaned non-resurrection', () => {
+    it('recovers newly created unsaved Git uncommitted anchors from server unanchored snapshots without resurrecting orphaned-on-disk anchors', () => {
+      const diskBaseline = [
+        'export function existing() {',
+        '  return 1',
+        '}',
+        '',
+        'export function orphanedBlock() {',
+        '  const tombstoned = true',
+        '  return tombstoned',
+        '}'
+      ].join('\n')
+
+      // Live buffer adds a new unsaved function (not on disk yet) and inserts a header comment at line 1.
+      const liveWithUnsavedDraft = [
+        '// unsaved header',
+        'export function existing() {',
+        '  return 1',
+        '}',
+        '',
+        'export function newlyTyped() {',
+        '  const draftValue = "unsaved"',
+        '  return draftValue',
+        '}',
+        '',
+        'export function orphanedBlock() {',
+        '  const tombstoned = true',
+        '  return tombstoned',
+        '}'
+      ].join('\n')
+
+      // Anchor 1: Created on unsaved draft lines -> server resolveForFile read disk and returned unanchored.
+      const unsavedDraftAnchor = makeAnchor({
+        id: 'u-unsaved-draft',
+        anchorKind: 'uncommitted',
+        baselineText: liveWithUnsavedDraft,
+        range: { startLine: 7, startCol: 3, endLine: 8, endCol: 20 },
+        unanchoredReason: 'uncommitted-modified'
+      })
+
+      // Anchor 2: Server tombstoned it as `orphaned` even though its exact lines sit on disk.
+      const orphanedOnDiskAnchor = makeAnchor({
+        id: 'u-orphaned-disk',
+        anchorKind: 'uncommitted',
+        baselineText: diskBaseline,
+        range: { startLine: 6, startCol: 3, endLine: 7, endCol: 20 },
+        unanchoredReason: 'uncommitted-modified'
+      })
+
+      const serverResolution = makeResolution([], [unsavedDraftAnchor, orphanedOnDiskAnchor])
+      const projected = projectInlineChatAnchorsForBuffer({
+        resolution: serverResolution,
+        baselineText: diskBaseline,
+        liveText: liveWithUnsavedDraft
+      })
+
+      // Unsaved Git anchor MUST recover to anchored at its live coordinates; orphaned-on-disk anchor MUST stay unanchored.
+      expect(projected.anchored.map((item) => item.anchorId)).toEqual(['u-unsaved-draft'])
+      expect(projected.anchored[0].resolution).toEqual({
+        kind: 'anchored',
+        currentStartLine: 7,
+        currentStartCol: 3,
+        currentEndLine: 8,
+        currentEndCol: 20
+      })
+      expect(projected.unanchored.map((item) => item.anchorId)).toEqual(['u-orphaned-disk'])
+      expect(projected.unanchored[0].resolution).toEqual({
+        kind: 'unanchored',
+        reason: 'uncommitted-modified'
+      })
+
+      // Editing inside the unsaved draft lines drops the recovered anchor back to unanchored.
+      const editedDraft = liveWithUnsavedDraft.replace(
+        'const draftValue = "unsaved"',
+        'const draftValue = "edited"'
+      )
+      const afterDraftEdit = projectInlineChatAnchorsForBuffer({
+        resolution: serverResolution,
+        baselineText: diskBaseline,
+        liveText: editedDraft
+      })
+      expect(afterDraftEdit.anchored).toHaveLength(0)
+      expect(afterDraftEdit.unanchored.map((item) => item.anchorId)).toEqual([
+        'u-unsaved-draft',
+        'u-orphaned-disk'
+      ])
     })
   })
 

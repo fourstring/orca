@@ -1,5 +1,6 @@
 import {
   LOCAL_EXECUTION_HOST_ID,
+  canonicalExecutionHostId,
   type ExecutionHostId
 } from '../../../../../shared/execution-host/execution-host'
 import type { InlineChatViewTarget } from '../../../../../shared/inline-chat/inline-chat-types'
@@ -20,8 +21,11 @@ export type InlineChatFileResolutionKeyInput = {
   includeNonAncestorUnanchored?: boolean
 }
 
-export function normalizeInlineChatStoreHostId(hostId?: ExecutionHostId | null): ExecutionHostId {
-  return resolveInlineChatCanonicalHostId(hostId) ?? LOCAL_EXECUTION_HOST_ID
+function hostKeyPart(hostId?: ExecutionHostId | null): string {
+  if (hostId === undefined || hostId === null) {
+    return LOCAL_EXECUTION_HOST_ID
+  }
+  return resolveInlineChatCanonicalHostId(hostId) ?? canonicalExecutionHostId(hostId) ?? hostId
 }
 
 export function normalizeInlineChatFileKeyPath(filePath: string): string {
@@ -42,7 +46,7 @@ export function serializeInlineChatViewTargetKey(viewTarget: InlineChatViewTarge
 }
 
 export function buildInlineChatFileResolutionKey(input: InlineChatFileResolutionKeyInput): string {
-  const hostId = normalizeInlineChatStoreHostId(input.hostId)
+  const hostId = hostKeyPart(input.hostId)
   const worktree = normalizeInlineChatWorktreeSelector(input.worktree)
   const filePath = normalizeInlineChatFileKeyPath(input.filePath)
   const viewKey = serializeInlineChatViewTargetKey(input.viewTarget)
@@ -57,7 +61,7 @@ export function buildInlineChatRepoSubscriptionKey(
   hostId: ExecutionHostId | null | undefined,
   repoCommonDirKey: string
 ): string {
-  return `${normalizeInlineChatStoreHostId(hostId)}\0${repoCommonDirKey}`
+  return `${hostKeyPart(hostId)}\0${repoCommonDirKey}`
 }
 
 /** Resolve the canonical execution host id for an open file/worktree, or null when ownership is unresolved. */

@@ -114,11 +114,14 @@ function parseThreadEvent(
     }
   }
   if (type === 'threadUpdated') {
-    if (typeof record.updatedAt !== 'number') {
+    if (typeof record.updatedAt !== 'number' || !Number.isFinite(record.updatedAt)) {
       return null
     }
     const title = readOptionalString(record, 'title')
-    const messageCount = typeof record.messageCount === 'number' ? record.messageCount : undefined
+    const messageCount =
+      typeof record.messageCount === 'number' && Number.isFinite(record.messageCount)
+        ? record.messageCount
+        : undefined
     return {
       ...scope,
       type,
@@ -158,7 +161,7 @@ export function parseInlineChatStreamFrame(raw: unknown): InlineChatStreamFrame 
     return null
   }
   if (raw.type === 'ready') {
-    return typeof raw.subscriptionId === 'string'
+    return typeof raw.subscriptionId === 'string' && raw.subscriptionId.length > 0
       ? { type: 'ready', subscriptionId: raw.subscriptionId }
       : null
   }

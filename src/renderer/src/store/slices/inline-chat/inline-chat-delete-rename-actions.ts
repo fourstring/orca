@@ -11,8 +11,12 @@ import {
   removeAnchorFromResolutions,
   removeThreadFromResolutions
 } from './inline-chat-resolution-patches'
-import { normalizeInlineChatStoreHostId } from './inline-chat-store-keys'
-import type { InlineChatMutationOptions, InlineChatSlice } from './inline-chat-store-types'
+import {
+  commitInlineChatSlicePatch,
+  inlineChatSignalCallOptions,
+  resolveInlineChatMutationHost
+} from './inline-chat-slice-commit'
+import type { InlineChatSlice } from './inline-chat-store-types'
 import {
   patchThreadMetadataInWindow,
   pruneHiddenByFile,
@@ -28,48 +32,29 @@ type InlineChatDeleteRenameActions = Pick<
   'renameInlineChatThread' | 'deleteInlineChatThread' | 'deleteInlineChatAnchor'
 >
 
-function resolveHost(state: AppState, explicitHostId?: ExecutionHostId | null): ExecutionHostId {
-  return normalizeInlineChatStoreHostId(explicitHostId ?? state.inlineChatFloatingWindow?.hostId)
-}
-
-function signalCallOptions(options?: InlineChatMutationOptions) {
-  return options?.signal ? { signal: options.signal } : undefined
-}
-
-function commitSliceDiff(
-  state: AppState,
-  nextResolutions: AppState['inlineChatFileResolutions'],
-  nextWindow: AppState['inlineChatFloatingWindow'],
-  nextHidden: AppState['inlineChatHiddenByFileId'] = state.inlineChatHiddenByFileId
-): AppState | Partial<AppState> {
-  if (
-    nextResolutions === state.inlineChatFileResolutions &&
-    nextWindow === state.inlineChatFloatingWindow &&
-    nextHidden === state.inlineChatHiddenByFileId
-  ) {
-    return state
-  }
-  return {
-    ...(nextResolutions !== state.inlineChatFileResolutions
-      ? { inlineChatFileResolutions: nextResolutions }
-      : {}),
-    ...(nextWindow !== state.inlineChatFloatingWindow
-      ? { inlineChatFloatingWindow: nextWindow }
-      : {}),
-    ...(nextHidden !== state.inlineChatHiddenByFileId
-      ? { inlineChatHiddenByFileId: nextHidden }
-      : {})
-  }
-}
-
 function findAnchorIdForThread(
   state: AppState,
   hostId: ExecutionHostId,
   threadId: string
 ): string | undefined {
   const active = state.inlineChatFloatingWindow
-  if (active?.mode === 'thread' && active.hostId === hostId && active.threadId === threadId) {
+  if (
+    active?.mode === 'thread' &&
+    active.hostId === hostId &&
+    (active.threadId === threadId ||
+      active.anchorSnapshot?.threads.some((thread) => thread.threadId === threadId))
+  ) {
     return active.anchorId
+  }
+  for (const hidden of Object.values(state.inlineChatHiddenByFileId)) {
+    if (
+      hidden.mode === 'thread' &&
+      hidden.hostId === hostId &&
+      (hidden.threadId === threadId ||
+        hidden.anchorSnapshot?.threads.some((thread) => thread.threadId === threadId))
+    ) {
+      return hidden.anchorId
+    }
   }
   for (const entry of Object.values(state.inlineChatFileResolutions)) {
     if (entry.request.hostId !== hostId || !entry.result) {
@@ -117,8 +102,12 @@ export function createInlineChatDeleteRenameActions(
 ): InlineChatDeleteRenameActions {
   return {
     renameInlineChatThread: async (params, options) => {
-      const hostId = resolveHost(get(), options?.hostId)
-      const result = await rpcRenameInlineChatThread(params, hostId, signalCallOptions(options))
+      const hostId = resolveInlineChatMutationHost(get(), options?.hostId)
+      const result = await rpcRenameInlineChatThread(
+        params,
+        hostId,
+        inlineChatSignalCallOptions(options)
+      )
       const patch = {
         anchorId: result.thread.anchorId,
         threadId: result.thread.threadId,
@@ -126,7 +115,7 @@ export function createInlineChatDeleteRenameActions(
         updatedAt: result.thread.updatedAt
       }
       set((state) =>
-        commitSliceDiff(
+        commitInlineChatSlicePatch(
           state,
           patchThreadMetadataInResolutions(state.inlineChatFileResolutions, hostId, patch),
           patchThreadMetadataInWindow(state.inlineChatFloatingWindow, hostId, patch)
@@ -136,8 +125,12 @@ export function createInlineChatDeleteRenameActions(
     },
 
     deleteInlineChatThread: async (params, options) => {
-      const hostId = resolveHost(get(), options?.hostId)
-      const result = await rpcDeleteInlineChatThread(params, hostId, signalCallOptions(options))
+      const hostId = resolveInlineChatMutationHost(get(), options?.hostId)
+      const result = await rpcDeleteInlineChatThread(
+        params,
+        hostId,
+        inlineChatSignalCallOptions(options)
+      )
       if (result.outcome !== 'deleted') {
         return result
       }
@@ -149,16 +142,20 @@ export function createInlineChatDeleteRenameActions(
           return state
         }
         const nextHidden = pruneHiddenByFile(state.inlineChatHiddenByFileId, (entry) => {
-          if (
-            entry.hostId !== hostId ||
-            entry.mode !== 'thread' ||
-            entry.anchorId !== targetAnchorId
-          ) {
+          if (entry.hostId !== hostId) {
+            return entry
+          }
+          if (entry.mode === 'draft') {
+            return anchorDeleted && entry.existingAnchorId === targetAnchorId
+              ? { ...entry, existingAnchorId: null }
+              : entry
+          }
+          if (entry.anchorId !== targetAnchorId) {
             return entry
           }
           return anchorDeleted || entry.threadId === params.threadId ? null : entry
         })
-        return commitSliceDiff(
+        return commitInlineChatSlicePatch(
           state,
           removeThreadFromResolutions(
             state.inlineChatFileResolutions,
@@ -181,8 +178,12 @@ export function createInlineChatDeleteRenameActions(
     },
 
     deleteInlineChatAnchor: async (params, options) => {
-      const hostId = resolveHost(get(), options?.hostId)
-      const result = await rpcDeleteInlineChatAnchor(params, hostId, signalCallOptions(options))
+      const hostId = resolveInlineChatMutationHost(get(), options?.hostId)
+      const result = await rpcDeleteInlineChatAnchor(
+        params,
+        hostId,
+        inlineChatSignalCallOptions(options)
+      )
       if (result.outcome !== 'deleted') {
         invalidateWorktreesContainingAnchor(get, hostId, params.anchorId)
         return result
@@ -200,7 +201,7 @@ export function createInlineChatDeleteRenameActions(
           }
           return entry
         })
-        return commitSliceDiff(
+        return commitInlineChatSlicePatch(
           state,
           removeAnchorFromResolutions(state.inlineChatFileResolutions, hostId, params.anchorId),
           syncWindowAfterAnchorDeletion(state.inlineChatFloatingWindow, hostId, params.anchorId),

@@ -15,14 +15,12 @@ import {
   upsertAnchorInResolutions
 } from './inline-chat-resolution-patches'
 import {
-  normalizeInlineChatFileKeyPath,
-  normalizeInlineChatStoreHostId
-} from './inline-chat-store-keys'
-import type {
-  InlineChatFloatingWindowState,
-  InlineChatMutationOptions,
-  InlineChatSlice
-} from './inline-chat-store-types'
+  commitInlineChatSlicePatch,
+  inlineChatSignalCallOptions,
+  resolveInlineChatMutationHost
+} from './inline-chat-slice-commit'
+import { normalizeInlineChatFileKeyPath } from './inline-chat-store-keys'
+import type { InlineChatFloatingWindowState, InlineChatSlice } from './inline-chat-store-types'
 import {
   insertThreadIntoWindow,
   pruneHiddenByFile,
@@ -43,40 +41,6 @@ type InlineChatMutationActions = Pick<
   | 'deleteInlineChatAnchor'
 >
 
-function resolveHost(state: AppState, explicitHostId?: ExecutionHostId | null): ExecutionHostId {
-  return normalizeInlineChatStoreHostId(explicitHostId ?? state.inlineChatFloatingWindow?.hostId)
-}
-
-function signalCallOptions(options?: InlineChatMutationOptions) {
-  return options?.signal ? { signal: options.signal } : undefined
-}
-
-function commitSliceDiff(
-  state: AppState,
-  nextResolutions: AppState['inlineChatFileResolutions'],
-  nextWindow: AppState['inlineChatFloatingWindow'],
-  nextHidden: AppState['inlineChatHiddenByFileId'] = state.inlineChatHiddenByFileId
-): AppState | Partial<AppState> {
-  if (
-    nextResolutions === state.inlineChatFileResolutions &&
-    nextWindow === state.inlineChatFloatingWindow &&
-    nextHidden === state.inlineChatHiddenByFileId
-  ) {
-    return state
-  }
-  return {
-    ...(nextResolutions !== state.inlineChatFileResolutions
-      ? { inlineChatFileResolutions: nextResolutions }
-      : {}),
-    ...(nextWindow !== state.inlineChatFloatingWindow
-      ? { inlineChatFloatingWindow: nextWindow }
-      : {}),
-    ...(nextHidden !== state.inlineChatHiddenByFileId
-      ? { inlineChatHiddenByFileId: nextHidden }
-      : {})
-  }
-}
-
 function syncForkedThread(
   set: InlineChatSet,
   hostId: ExecutionHostId,
@@ -84,12 +48,25 @@ function syncForkedThread(
   sourceThreadId: string
 ): void {
   set((state) =>
-    commitSliceDiff(
+    commitInlineChatSlicePatch(
       state,
       insertThreadIntoResolutions(state.inlineChatFileResolutions, hostId, thread),
       insertThreadIntoWindow(state.inlineChatFloatingWindow, hostId, thread, sourceThreadId)
     )
   )
+}
+
+function triggerImmediateResolutionRefresh(
+  get: InlineChatGet,
+  resolutionKey: string | null | undefined
+): void {
+  if (!resolutionKey) {
+    return
+  }
+  const entry = get().inlineChatFileResolutions[resolutionKey]
+  if (entry) {
+    void get().resolveInlineChatFile(entry.request, { background: true })
+  }
 }
 
 export function createInlineChatMutationActions(
@@ -98,25 +75,31 @@ export function createInlineChatMutationActions(
 ): InlineChatMutationActions {
   return {
     createInlineChat: async (params, options) => {
-      const hostId = resolveHost(get(), options?.hostId)
+      const hostId = resolveInlineChatMutationHost(get(), options?.hostId)
       const normalizedWorktree = normalizeInlineChatWorktreeSelector(params.worktree)
-      const result = await rpcCreateInlineChat(params, hostId, signalCallOptions(options))
+      const hasDirtyBuffer = 'dirtyBuffer' in params && params.dirtyBuffer !== undefined
+      const result = await rpcCreateInlineChat(params, hostId, inlineChatSignalCallOptions(options))
       set((state) => {
         const nextResolutions = upsertAnchorInResolutions(
           state.inlineChatFileResolutions,
           hostId,
           result.anchor,
-          { resolutionKey: options?.resolutionKey }
+          {
+            resolutionKey: options?.resolutionKey,
+            skipTargetUpsert: hasDirtyBuffer
+          }
         )
         const current = state.inlineChatFloatingWindow
         let nextWindow: InlineChatFloatingWindowState | null = current
+        let nextHidden = state.inlineChatHiddenByFileId
         if (options?.openInFloatingWindow) {
+          const fileId = options.openInFloatingWindow.fileId ?? null
           nextWindow = {
             mode: 'thread',
             hostId,
             worktree: normalizedWorktree,
             worktreeId: options.openInFloatingWindow.worktreeId,
-            fileId: options.openInFloatingWindow.fileId ?? null,
+            fileId,
             filePath: normalizeInlineChatFileKeyPath(options.openInFloatingWindow.filePath),
             viewTarget: options.openInFloatingWindow.viewTarget,
             resolutionKey: options.resolutionKey ?? null,
@@ -127,6 +110,10 @@ export function createInlineChatMutationActions(
             anchorSnapshot: result.anchor,
             anchorRect: options.openInFloatingWindow.anchorRect ?? null,
             hidden: false
+          }
+          if (fileId && Object.hasOwn(state.inlineChatHiddenByFileId, fileId)) {
+            nextHidden = { ...state.inlineChatHiddenByFileId }
+            delete nextHidden[fileId]
           }
         } else if (
           current?.mode === 'draft' &&
@@ -166,46 +153,63 @@ export function createInlineChatMutationActions(
             hidden: false
           }
         }
-        return commitSliceDiff(state, nextResolutions, nextWindow)
+        return commitInlineChatSlicePatch(state, nextResolutions, nextWindow, nextHidden)
       })
       get().invalidateInlineChatWorktree(normalizedWorktree, hostId, { refreshLoaded: true })
+      if (hasDirtyBuffer) {
+        triggerImmediateResolutionRefresh(get, options?.resolutionKey)
+      }
       return result
     },
 
     forkInlineChat: async (params, options) => {
-      const hostId = resolveHost(get(), options?.hostId)
-      const result = await rpcForkInlineChat(params, hostId, signalCallOptions(options))
+      const hostId = resolveInlineChatMutationHost(get(), options?.hostId)
+      const result = await rpcForkInlineChat(params, hostId, inlineChatSignalCallOptions(options))
       syncForkedThread(set, hostId, result.thread, params.sourceThreadId)
       return result
     },
 
     branchInlineChatInWorkspace: async (params, options) => {
-      const hostId = resolveHost(get(), options?.hostId)
+      const hostId = resolveInlineChatMutationHost(get(), options?.hostId)
       const result = await rpcBranchInlineChatInWorkspace(
         params,
         hostId,
-        signalCallOptions(options)
+        inlineChatSignalCallOptions(options)
       )
       syncForkedThread(set, hostId, result.thread, params.sourceThreadId)
       return result
     },
 
     reanchorInlineChat: async (params, options) => {
-      const hostId = resolveHost(get(), options?.hostId)
+      const hostId = resolveInlineChatMutationHost(get(), options?.hostId)
       const normalizedWorktree = normalizeInlineChatWorktreeSelector(params.worktree)
-      const result = await rpcReanchorInlineChat(params, hostId, signalCallOptions(options))
+      const hasDirtyBuffer = params.dirtyBuffer !== undefined
+      const result = await rpcReanchorInlineChat(
+        params,
+        hostId,
+        inlineChatSignalCallOptions(options)
+      )
       const removeIds = result.mergedFromAnchorId
         ? [params.anchorId, result.mergedFromAnchorId]
         : [params.anchorId]
       const removeSet = new Set(removeIds)
       const mergedFromId = result.mergedFromAnchorId ?? params.anchorId
+      const normalizedFilePath = normalizeInlineChatFileKeyPath(params.filePath)
       set((state) => {
         const nextHidden = pruneHiddenByFile(state.inlineChatHiddenByFileId, (entry) => {
           if (entry.hostId !== hostId) {
             return entry
           }
           if (entry.mode === 'thread' && removeSet.has(entry.anchorId)) {
-            return { ...entry, anchorId: result.anchor.anchorId, anchorSnapshot: result.anchor }
+            return {
+              ...entry,
+              anchorId: result.anchor.anchorId,
+              filePath: normalizedFilePath,
+              viewTarget: params.viewTarget,
+              resolutionKey:
+                options?.resolutionKey !== undefined ? options.resolutionKey : entry.resolutionKey,
+              anchorSnapshot: result.anchor
+            }
           }
           if (
             entry.mode === 'draft' &&
@@ -216,23 +220,34 @@ export function createInlineChatMutationActions(
           }
           return entry
         })
-        return commitSliceDiff(
+        return commitInlineChatSlicePatch(
           state,
           upsertAnchorInResolutions(state.inlineChatFileResolutions, hostId, result.anchor, {
             resolutionKey: options?.resolutionKey,
-            removeAnchorIds: removeIds
+            removeAnchorIds: removeIds,
+            skipTargetUpsert: hasDirtyBuffer
           }),
           syncWindowAfterAnchorMerge(
             state.inlineChatFloatingWindow,
             hostId,
             mergedFromId,
             result.anchor.anchorId,
-            result.anchor
+            result.anchor,
+            {
+              filePath: normalizedFilePath,
+              viewTarget: params.viewTarget,
+              ...(options?.resolutionKey !== undefined
+                ? { resolutionKey: options.resolutionKey }
+                : {})
+            }
           ),
           nextHidden
         )
       })
       get().invalidateInlineChatWorktree(normalizedWorktree, hostId, { refreshLoaded: true })
+      if (hasDirtyBuffer) {
+        triggerImmediateResolutionRefresh(get, options?.resolutionKey)
+      }
       return result
     },
 

@@ -2,19 +2,18 @@ import type { StateCreator } from 'zustand'
 import { resolveInlineChatsForFile } from '@/runtime/inline-chat/inline-chat-rpc-client'
 import {
   normalizeInlineChatWorktreeSelector,
-  resolveInlineChatCanonicalHostId,
   resolveInlineChatRpcTarget
 } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import type { AppState } from '../../types'
-import {
-  trimResolutionCache,
-  type InlineChatStoreCoordinator
-} from './inline-chat-repo-subscriptions'
+import type { InlineChatStoreCoordinator } from './inline-chat-repo-subscriptions'
 import { resolutionMatchesRepoScope } from './inline-chat-resolution-patches'
 import {
+  resolveInlineChatStoreHostId,
+  trimInlineChatResolutionCache
+} from './inline-chat-slice-commit'
+import {
   buildInlineChatFileResolutionKey,
-  normalizeInlineChatFileKeyPath,
-  normalizeInlineChatStoreHostId
+  normalizeInlineChatFileKeyPath
 } from './inline-chat-store-keys'
 import type {
   InlineChatFileResolutionEntry,
@@ -48,7 +47,7 @@ export function createInlineChatResolutionActions(
 ): InlineChatResolutionActions {
   return {
     resolveInlineChatFile: async (params, options) => {
-      const canonicalHostId = resolveInlineChatCanonicalHostId(params.hostId)
+      const canonicalHostId = resolveInlineChatStoreHostId(params.hostId)
       if (!canonicalHostId || !resolveInlineChatRpcTarget(canonicalHostId)) {
         return null
       }
@@ -81,7 +80,7 @@ export function createInlineChatResolutionActions(
         if (state.inlineChatFloatingWindow?.resolutionKey) {
           protectedKeys.add(state.inlineChatFloatingWindow.resolutionKey)
         }
-        const trimmed = trimResolutionCache(
+        const trimmed = trimInlineChatResolutionCache(
           { ...state.inlineChatFileResolutions, [key]: nextEntry },
           protectedKeys,
           (evictedKey) => coordinator.dropResolutionKey(evictedKey)
@@ -123,6 +122,7 @@ export function createInlineChatResolutionActions(
           const nextWindow = syncWindowFromResolvedResult(
             state.inlineChatFloatingWindow,
             canonicalHostId,
+            key,
             result
           )
           return {
@@ -134,7 +134,23 @@ export function createInlineChatResolutionActions(
         })
         return result
       } catch (error) {
-        if (isAbortError(error) || !coordinator.isLatestResolutionGeneration(key, generation)) {
+        if (!coordinator.isLatestResolutionGeneration(key, generation)) {
+          return null
+        }
+        if (isAbortError(error)) {
+          set((state) => {
+            const existing = state.inlineChatFileResolutions[key]
+            if (!existing || existing.generation !== generation) {
+              return state
+            }
+            if (existing.result === null && existing.status === 'loading') {
+              coordinator.dropResolutionKey(key)
+              const next = { ...state.inlineChatFileResolutions }
+              delete next[key]
+              return { inlineChatFileResolutions: next }
+            }
+            return state
+          })
           return null
         }
         set((state) => {
@@ -161,7 +177,10 @@ export function createInlineChatResolutionActions(
     },
 
     invalidateInlineChatRepo: (hostId, repoCommonDirKey, options) => {
-      const canonicalHostId = normalizeInlineChatStoreHostId(hostId)
+      const canonicalHostId = resolveInlineChatStoreHostId(hostId)
+      if (!canonicalHostId) {
+        return
+      }
       const filePathSet =
         options?.filePaths && options.filePaths.length > 0
           ? new Set(options.filePaths.map(normalizeInlineChatFileKeyPath))
@@ -204,7 +223,10 @@ export function createInlineChatResolutionActions(
     },
 
     invalidateInlineChatWorktree: (worktree, hostId, options) => {
-      const canonicalHostId = normalizeInlineChatStoreHostId(hostId)
+      const canonicalHostId = resolveInlineChatStoreHostId(hostId)
+      if (!canonicalHostId) {
+        return
+      }
       const normalizedWorktree = normalizeInlineChatWorktreeSelector(worktree)
       const keysToRefresh: string[] = []
       set((state) => {
@@ -244,7 +266,10 @@ export function createInlineChatResolutionActions(
     },
 
     evictInlineChatWorktreeResolutions: (worktree, hostId) => {
-      const canonicalHostId = normalizeInlineChatStoreHostId(hostId)
+      const canonicalHostId = resolveInlineChatStoreHostId(hostId)
+      if (!canonicalHostId) {
+        return
+      }
       const normalizedWorktree = normalizeInlineChatWorktreeSelector(worktree)
       set((state) => {
         let next: Record<string, InlineChatFileResolutionEntry> | null = null

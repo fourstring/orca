@@ -246,34 +246,62 @@ export function insertThreadIntoResolutions(
   })
 }
 
+/**
+ * Upsert an anchor on its target resolution (when not skipped for dirty-buffer creates), remove
+ * explicitly merged-away anchor IDs across sibling views, and refresh threads in place on sibling
+ * views that already carry `anchor.anchorId` without wiping their view-specific resolutions.
+ */
 export function upsertAnchorInResolutions(
   resolutions: ResolutionMap,
   hostId: ExecutionHostId,
   anchor: ResolvedInlineAnchor,
-  options: { resolutionKey?: string | null; removeAnchorIds?: readonly string[] }
+  options: {
+    resolutionKey?: string | null
+    removeAnchorIds?: readonly string[]
+    skipTargetUpsert?: boolean
+  }
 ): ResolutionMap {
-  const removeSet = new Set(options.removeAnchorIds ?? [])
-  removeSet.add(anchor.anchorId)
+  const mergedAwaySet = new Set(
+    (options.removeAnchorIds ?? []).filter((id) => id !== anchor.anchorId)
+  )
   return mapResolutions(resolutions, hostId, (result, entry) => {
     const targetMatch =
       options.resolutionKey !== undefined &&
       options.resolutionKey !== null &&
       entry.key === options.resolutionKey
-    const hadAny =
-      result.anchored.some((item) => removeSet.has(item.anchorId)) ||
-      result.unanchored.some((item) => removeSet.has(item.anchorId))
-    if (!targetMatch && !hadAny) {
-      return null
-    }
-    const filteredAnchored = result.anchored.filter((item) => !removeSet.has(item.anchorId))
-    const filteredUnanchored = result.unanchored.filter((item) => !removeSet.has(item.anchorId))
-    if (targetMatch) {
+    if (targetMatch && !options.skipTargetUpsert) {
+      const filteredAnchored = result.anchored.filter(
+        (item) => item.anchorId !== anchor.anchorId && !mergedAwaySet.has(item.anchorId)
+      )
+      const filteredUnanchored = result.unanchored.filter(
+        (item) => item.anchorId !== anchor.anchorId && !mergedAwaySet.has(item.anchorId)
+      )
       if (anchor.resolution.kind === 'anchored') {
         filteredAnchored.push(anchor)
       } else {
         filteredUnanchored.push(anchor)
       }
+      return { ...result, anchored: filteredAnchored, unanchored: filteredUnanchored }
     }
-    return { ...result, anchored: filteredAnchored, unanchored: filteredUnanchored }
+
+    const syncSibling = (item: ResolvedInlineAnchor): ResolvedInlineAnchor | null => {
+      if (mergedAwaySet.has(item.anchorId)) {
+        return null
+      }
+      if (item.anchorId === anchor.anchorId) {
+        return { ...item, threads: anchor.threads }
+      }
+      return item
+    }
+    const anchored = updateAnchorList(result.anchored, syncSibling)
+    const unanchored = updateAnchorList(result.unanchored, syncSibling)
+    if (!anchored && !unanchored) {
+      return null
+    }
+    return {
+      ...result,
+      anchored: anchored ?? result.anchored,
+      unanchored: unanchored ?? result.unanchored
+    }
   })
 }

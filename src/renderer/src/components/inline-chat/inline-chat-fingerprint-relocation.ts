@@ -166,7 +166,7 @@ export function relocateAnchorByHashAndContextInBrowser(
   options?: {
     windowHashCache?: InlineChatBrowserWindowHashCache
     deadlineMs?: number
-    /** Conservative hunk-mapped start line; only accepted when the selected lines are unique in `lines`. */
+    /** O(1) hint from conservative hunk mapping; accepted only when hash and context both match. */
     hunkMappedStartLine?: number
   }
 ): InlineChatLineRange | null {
@@ -176,6 +176,39 @@ export function relocateAnchorByHashAndContextInBrowser(
   }
   const expectedBefore = normalizeContextBlock(anchor.contextBefore)
   const expectedAfter = normalizeContextBlock(anchor.contextAfter)
+  const originallyContextless =
+    anchor.originalStartLine === 1 && expectedBefore.length === 0 && expectedAfter.length === 0
+
+  const toRange = (startLine: number): InlineChatLineRange => ({
+    startLine,
+    startCol: anchor.startCol,
+    endLine: startLine + span - 1,
+    endCol: anchor.endCol
+  })
+
+  // O(1) fast path: verify hash + exact/boundary context at the hunk-mapped line without scanning the whole file.
+  const hintStart = options?.hunkMappedStartLine
+  if (hintStart !== undefined && hintStart >= 1 && hintStart + span - 1 <= lines.length) {
+    const hintHash = sha256HexUtf8(lines.slice(hintStart - 1, hintStart - 1 + span).join('\n'))
+    if (hintHash === anchor.selectedLinesSha256) {
+      const hintContext = readWindowContext(lines, hintStart, hintStart + span - 1)
+      if (
+        (hintContext.before === expectedBefore && hintContext.after === expectedAfter) ||
+        matchesBoundaryContext(
+          lines,
+          hintStart,
+          span,
+          expectedBefore,
+          expectedAfter,
+          anchor.originalStartLine
+        ) ||
+        originallyContextless
+      ) {
+        return toRange(hintStart)
+      }
+    }
+  }
+
   const windowHashes = getWindowHashesForSpan(
     lines,
     span,
@@ -199,13 +232,6 @@ export function relocateAnchorByHashAndContextInBrowser(
       exactContextMatches.push(startLine)
     }
   }
-
-  const toRange = (startLine: number): InlineChatLineRange => ({
-    startLine,
-    startCol: anchor.startCol,
-    endLine: startLine + span - 1,
-    endCol: anchor.endCol
-  })
 
   if (hashMatches.length === 0) {
     return null
@@ -234,11 +260,7 @@ export function relocateAnchorByHashAndContextInBrowser(
     return null
   }
 
-  if (
-    hashMatches.length === 1 &&
-    options?.hunkMappedStartLine !== undefined &&
-    options.hunkMappedStartLine === hashMatches[0]
-  ) {
+  if (hashMatches.length === 1 && originallyContextless) {
     return toRange(hashMatches[0])
   }
   return null

@@ -109,12 +109,13 @@ function withProjectedUnanchored(
 }
 
 type BufferProjectionContext = {
-  baselineLineCount: number
+  baselineLines: readonly string[]
   liveLines: readonly string[]
   hunks: readonly InlineChatLineDiffHunk[]
   hasLossyOrNul: boolean
   hasNul: boolean
   windowHashCache: InlineChatBrowserWindowHashCache
+  baselineWindowHashCache: InlineChatBrowserWindowHashCache
   relocationDeadlineMs: number
 }
 
@@ -134,7 +135,7 @@ function projectSingleAnchoredItem(
   }
 
   if (anchor.anchorKind === 'commit') {
-    if (context.hasLossyOrNul || baselineRange.endLine > context.baselineLineCount) {
+    if (context.hasLossyOrNul || baselineRange.endLine > context.baselineLines.length) {
       return withProjectedUnanchored(anchor, fallbackReason)
     }
     const mapped = mapLineRangeThroughHunks(baselineRange, context.hunks)
@@ -147,7 +148,7 @@ function projectSingleAnchoredItem(
     return withProjectedUnanchored(anchor, fallbackReason)
   }
   const hunkMapped =
-    !context.hasLossyOrNul && baselineRange.endLine <= context.baselineLineCount
+    !context.hasLossyOrNul && baselineRange.endLine <= context.baselineLines.length
       ? mapLineRangeThroughHunks(baselineRange, context.hunks)
       : ({ kind: 'unanchored' } as const)
   const hunkMappedRange =
@@ -182,6 +183,48 @@ function projectSingleAnchoredItem(
     : withProjectedUnanchored(anchor, fallbackReason)
 }
 
+function tryRecoverUnanchoredInLiveBuffer(
+  anchor: ResolvedInlineAnchor,
+  context: BufferProjectionContext
+): ResolvedInlineAnchor | null {
+  if (context.hasNul || !anchor.selectedLinesSha256 || anchor.resolution.kind !== 'unanchored') {
+    return null
+  }
+  const isRecoverableFolder =
+    anchor.anchorKind === 'folder' && anchor.resolution.reason === 'folder-content-changed'
+  const isRecoverableUncommitted =
+    anchor.anchorKind === 'uncommitted' && anchor.resolution.reason === 'uncommitted-modified'
+  if (!isRecoverableFolder && !isRecoverableUncommitted) {
+    return null
+  }
+  const relocateInput = {
+    originalStartLine: anchor.originalRange.startLine,
+    startCol: anchor.originalRange.startCol,
+    endCol: anchor.originalRange.endCol,
+    span: anchor.originalRange.endLine - anchor.originalRange.startLine + 1,
+    selectedLinesSha256: anchor.selectedLinesSha256,
+    contextBefore: anchor.contextBefore ?? '',
+    contextAfter: anchor.contextAfter ?? ''
+  }
+  // Preserve server-side orphaned tombstoning: if the anchor already matched disk yet the server
+  // returned unanchored, it was explicitly orphaned and must not be resurrected in the live buffer.
+  if (
+    isRecoverableUncommitted &&
+    relocateAnchorByHashAndContextInBrowser(context.baselineLines, relocateInput, {
+      windowHashCache: context.baselineWindowHashCache,
+      deadlineMs: context.relocationDeadlineMs,
+      hunkMappedStartLine: anchor.originalRange.startLine
+    }) !== null
+  ) {
+    return null
+  }
+  const relocated = relocateAnchorByHashAndContextInBrowser(context.liveLines, relocateInput, {
+    windowHashCache: context.windowHashCache,
+    deadlineMs: context.relocationDeadlineMs
+  })
+  return relocated ? withProjectedAnchoredRange(anchor, relocated) : null
+}
+
 /**
  * Synchronously project server-resolved anchors from a clean baseline (`fileContents` or
  * editable Diff `diffContents`) onto the live unsaved buffer (`editBuffers`).
@@ -211,17 +254,16 @@ export function projectInlineChatAnchorsForBuffer(
   const hunks = hasLossyOrNul
     ? []
     : computeConservativeLineDiffHunks(baselineText, liveText, diffOptions)
-  const windowHashCache: InlineChatBrowserWindowHashCache = new Map()
   const relocationBudgetMs = diffOptions?.timeoutMs ?? DEFAULT_RELOCATION_BUDGET_MS
-  const relocationDeadlineMs = relocationBudgetMs <= 0 ? 0 : Date.now() + relocationBudgetMs
   const context: BufferProjectionContext = {
-    baselineLineCount: baselineLines.length,
+    baselineLines,
     liveLines,
     hunks,
     hasLossyOrNul,
     hasNul,
-    windowHashCache,
-    relocationDeadlineMs
+    windowHashCache: new Map(),
+    baselineWindowHashCache: new Map(),
+    relocationDeadlineMs: relocationBudgetMs <= 0 ? 0 : Date.now() + relocationBudgetMs
   }
 
   const nextAnchored: ResolvedInlineAnchor[] = []
@@ -241,31 +283,11 @@ export function projectInlineChatAnchorsForBuffer(
   }
 
   for (const anchor of resolution.unanchored) {
-    if (
-      !hasNul &&
-      anchor.anchorKind === 'folder' &&
-      anchor.resolution.kind === 'unanchored' &&
-      anchor.resolution.reason === 'folder-content-changed' &&
-      anchor.selectedLinesSha256
-    ) {
-      const relocated = relocateAnchorByHashAndContextInBrowser(
-        liveLines,
-        {
-          originalStartLine: anchor.originalRange.startLine,
-          startCol: anchor.originalRange.startCol,
-          endCol: anchor.originalRange.endCol,
-          span: anchor.originalRange.endLine - anchor.originalRange.startLine + 1,
-          selectedLinesSha256: anchor.selectedLinesSha256,
-          contextBefore: anchor.contextBefore ?? '',
-          contextAfter: anchor.contextAfter ?? ''
-        },
-        { windowHashCache, deadlineMs: relocationDeadlineMs }
-      )
-      if (relocated) {
-        changed = true
-        nextAnchored.push(withProjectedAnchoredRange(anchor, relocated))
-        continue
-      }
+    const recovered = tryRecoverUnanchoredInLiveBuffer(anchor, context)
+    if (recovered) {
+      changed = true
+      nextAnchored.push(recovered)
+      continue
     }
     nextUnanchored.push(anchor)
   }

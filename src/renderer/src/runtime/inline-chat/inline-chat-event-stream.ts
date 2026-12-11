@@ -1,8 +1,8 @@
 import type { InlineChatSubscriptionEvent } from '../../../../shared/inline-chat/inline-chat-types'
 import type { RuntimeClientTarget } from '../../../../shared/remote-runtime/host-catalog/runtime-client-target'
+import { hasRuntimeRpcErrorCode } from '../../../../shared/remote-runtime/rpc/runtime-rpc-error-code'
 import { createRuntimeRpcAbortError } from '../rpc/calls/abortable-runtime-environment-call'
 import { callRuntimeRpc } from '../rpc/calls/runtime-rpc-call'
-import { RuntimeRpcCallError } from '../rpc/calls/runtime-rpc-result'
 import { subscribeRuntimeRpc } from '../rpc/subscriptions/runtime-rpc-subscribe'
 import { parseInlineChatStreamFrame } from './inline-chat-stream-frame-parser'
 
@@ -31,14 +31,9 @@ export type InlineChatSubscriptionHandle = {
 }
 
 export function isInlineChatMethodUnavailableError(error: unknown): boolean {
-  if (error instanceof RuntimeRpcCallError) {
-    return error.code === 'method_not_found' || error.code === 'forbidden'
-  }
-  if (typeof error === 'object' && error !== null && 'code' in error) {
-    const code = error.code
-    return code === 'method_not_found' || code === 'forbidden'
-  }
-  return false
+  return (
+    hasRuntimeRpcErrorCode(error, 'method_not_found') || hasRuntimeRpcErrorCode(error, 'forbidden')
+  )
 }
 
 function sendBestEffortUnsubscribe(target: RuntimeClientTarget, subscriptionId: string): void {
@@ -64,6 +59,7 @@ export async function openInlineChatEventStream(
   let closed = false
   let generation = 0
   let hasConnectedOnce = false
+  let hadConnectFailure = false
   let reconnectAttempt = 0
   let activeSubscriptionId: string | null = null
   let transportHandle: { unsubscribe: () => void } | null = null
@@ -117,8 +113,12 @@ export async function openInlineChatEventStream(
     if (closed || candidate !== generation) {
       return
     }
+    hadConnectFailure = true
     if (error !== undefined) {
       handlers.onError?.(error)
+      if (closed || candidate !== generation) {
+        return
+      }
     }
     if (error !== undefined && isInlineChatMethodUnavailableError(error)) {
       teardown()
@@ -152,8 +152,9 @@ export async function openInlineChatEventStream(
             return
           }
           if (frame.type === 'ready') {
-            const reconnected = hasConnectedOnce
+            const reconnected = hasConnectedOnce || hadConnectFailure
             hasConnectedOnce = true
+            hadConnectFailure = false
             reconnectAttempt = 0
             activeSubscriptionId = frame.subscriptionId
             handlers.onReady?.(frame.subscriptionId, { reconnected })
@@ -170,9 +171,15 @@ export async function openInlineChatEventStream(
           handlers.onEvent(frame)
         },
         onError: (error) => {
+          if (closed || candidate !== generation) {
+            return
+          }
           handleDrop(candidate, error)
         },
         onClose: () => {
+          if (closed || candidate !== generation) {
+            return
+          }
           activeSubscriptionId = null
           handleDrop(candidate)
         }
