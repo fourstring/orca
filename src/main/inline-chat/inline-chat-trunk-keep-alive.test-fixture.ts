@@ -1,0 +1,263 @@
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  classifyInlineChatAnchorForCreate,
+  invalidateInlineChatAnchorResolverCaches,
+  resolveInlineChatAnchorsForFile,
+  type InlineChatKeepAliveOnTrunkHook
+} from './inline-chat-anchor-resolver'
+import { openInlineChatDatabase, type InlineChatDatabase } from './inline-chat-database'
+import {
+  invalidateInlineChatRepoIdentityCache,
+  resolveInlineChatRepoIdentity,
+  type InlineChatGitRepoIdentity
+} from './inline-chat-repo-identity'
+import { keepAliveInlineChatAnchorsOnTrunk } from './inline-chat-trunk-keep-alive'
+
+export const GIT_AVAILABLE = (() => {
+  try {
+    execFileSync('git', ['--version'], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+})()
+
+const GIT_CONFIG_ARGS = [
+  '-c',
+  'user.name=Test User',
+  '-c',
+  'user.email=test@example.com',
+  '-c',
+  'commit.gpgsign=false',
+  '-c',
+  'core.autocrlf=false'
+]
+
+export const EMPTY_PREDICATES = {
+  headAncestorShas: new Set<string>(),
+  branchReachableShas: new Set<string>(),
+  evaluatedTrackingShas: new Map<string, string>()
+}
+
+const tempRoots: string[] = []
+const openDatabases: InlineChatDatabase[] = []
+let sessionCounter = 0
+
+export function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempRoots.push(dir)
+  return dir
+}
+
+export function makeDb(now?: () => number): InlineChatDatabase {
+  const db = openInlineChatDatabase(':memory:', now ? { now } : {})
+  openDatabases.push(db)
+  return db
+}
+
+export function cleanupKeepAliveTestCase(): void {
+  for (const db of openDatabases.splice(0)) {
+    db.close()
+  }
+  invalidateInlineChatRepoIdentityCache()
+  invalidateInlineChatAnchorResolverCaches(null, { clearImmutable: true })
+}
+
+export function cleanupKeepAliveTempDirs(): void {
+  for (const root of tempRoots.splice(0)) {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+export function runGit(args: string[], cwd: string): string {
+  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C', LANGUAGE: 'en' }
+  delete env.GIT_DIR
+  delete env.GIT_WORK_TREE
+  delete env.GIT_INDEX_FILE
+  return execFileSync('git', [...GIT_CONFIG_ARGS, ...args], {
+    cwd,
+    encoding: 'utf8',
+    env,
+    stdio: ['ignore', 'pipe', 'pipe']
+  }).trim()
+}
+
+export function runGitAllowFailure(args: string[], cwd: string): boolean {
+  try {
+    runGit(args, cwd)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function commitFiles(
+  repoDir: string,
+  files: Record<string, string>,
+  message: string
+): string {
+  for (const [relPath, content] of Object.entries(files)) {
+    const absPath = join(repoDir, ...relPath.split('/'))
+    mkdirSync(join(absPath, '..'), { recursive: true })
+    writeFileSync(absPath, content)
+  }
+  runGit(['add', '--', ...Object.keys(files)], repoDir)
+  runGit(['commit', '-m', message], repoDir)
+  return runGit(['rev-parse', 'HEAD'], repoDir)
+}
+
+export function initRepo(files: Record<string, string>, branch = 'main'): string {
+  const repoDir = makeTempDir('orca-ic-keepalive-')
+  runGit(['init'], repoDir)
+  runGit(['symbolic-ref', 'HEAD', `refs/heads/${branch}`], repoDir)
+  commitFiles(repoDir, files, 'initial commit')
+  return repoDir
+}
+
+export function pruneUnreachableObjects(repoDir: string): void {
+  runGit(['reflog', 'expire', '--expire=now', '--all'], repoDir)
+  runGit(['gc', '--prune=now'], repoDir)
+}
+
+export const commitExists = (repoDir: string, sha: string): boolean =>
+  runGitAllowFailure(['cat-file', '-e', `${sha}^{commit}`], repoDir)
+
+export async function resolveGitIdentity(
+  repoDir: string,
+  filePath: string
+): Promise<InlineChatGitRepoIdentity> {
+  const identity = await resolveInlineChatRepoIdentity(repoDir, filePath, { useCache: false })
+  if (identity.kind !== 'git') {
+    throw new Error(`Expected git identity, got ${identity.kind}`)
+  }
+  return identity
+}
+
+export async function createAnchor(
+  db: InlineChatDatabase,
+  repoDir: string,
+  filePath: string,
+  range: [number, number, number, number],
+  selectedRawText: string,
+  worktreeKey = 'wt2:main'
+): Promise<{ anchorId: string; originCommitSha: string; identity: InlineChatGitRepoIdentity }> {
+  const headSha = runGit(['rev-parse', 'HEAD'], repoDir)
+  const identity = await resolveGitIdentity(repoDir, filePath)
+  const [startLine, startCol, endLine, endCol] = range
+  const classified = await classifyInlineChatAnchorForCreate({
+    repoIdentity: identity,
+    filePath,
+    viewTarget: { kind: 'working-tree', headSha },
+    range: { startLine, startCol, endLine, endCol },
+    selectedRawText,
+    ownerWorktreeKey: worktreeKey
+  })
+  sessionCounter += 1
+  const created = db.createAnchorAndThread(classified, {
+    sessionId: `session-ka-${sessionCounter}`,
+    forkKind: 'root',
+    originWorkspaceId: 'ws-ka',
+    originWorktreeIdentityKey: worktreeKey,
+    title: `Thread ${sessionCounter}`
+  })
+  return { anchorId: created.anchor.id, originCommitSha: headSha, identity }
+}
+
+export async function setupSquashMergedMain(
+  db: InlineChatDatabase,
+  filePath: string,
+  baseContent: string,
+  featContent: string,
+  range: [number, number, number, number],
+  selectedRawText: string
+) {
+  const repoDir = initRepo({ [filePath]: baseContent })
+  runGit(['checkout', '-b', 'feat-src'], repoDir)
+  const featureSha = commitFiles(repoDir, { [filePath]: featContent }, 'feat-src')
+  const anchor = await createAnchor(db, repoDir, filePath, range, selectedRawText)
+  runGit(['checkout', 'main'], repoDir)
+  runGit(['merge', '--squash', 'feat-src'], repoDir)
+  runGit(['commit', '-m', 'squash feat-src'], repoDir)
+  return {
+    repoDir,
+    featureSha,
+    mainSha: runGit(['rev-parse', 'HEAD'], repoDir),
+    anchor,
+    repoKey: anchor.identity.repoCommonDirKey
+  }
+}
+
+export const resolveWt = (
+  db: InlineChatDatabase,
+  workspaceRoot: string,
+  filePath: string,
+  headSha: string | null,
+  hook: InlineChatKeepAliveOnTrunkHook = keepAliveInlineChatAnchorsOnTrunk,
+  extra?: Partial<Parameters<typeof resolveInlineChatAnchorsForFile>[0]>
+) =>
+  resolveInlineChatAnchorsForFile({
+    db,
+    workspaceRoot,
+    filePath,
+    viewTarget: { kind: 'working-tree', headSha },
+    hooks: { keepAliveOnTrunk: hook },
+    ...extra
+  })
+
+export function seedTracking(
+  db: InlineChatDatabase,
+  anchorId: string,
+  repoCommonDirKey: string,
+  branchRef: string,
+  trackingCommitSha: string,
+  trackingFilePath: string,
+  lines: [number, number],
+  updatedAt: number
+): void {
+  db.upsertTrunkTracking(
+    {
+      anchorId,
+      repoCommonDirKey,
+      branchRef,
+      trackingCommitSha,
+      trackingFilePath,
+      trackingStartLine: lines[0],
+      trackingEndLine: lines[1],
+      updatedAt
+    },
+    EMPTY_PREDICATES
+  )
+}
+
+export function createDanglingCommits(
+  repoDir: string,
+  baseSha: string,
+  count: number,
+  returnBranch: string,
+  prefix = 'tmp-dangling'
+): string[] {
+  const shas: string[] = []
+  for (let i = 1; i <= count; i += 1) {
+    runGit(['checkout', '-b', `${prefix}-${i}`, baseSha], repoDir)
+    shas.push(commitFiles(repoDir, { [`${prefix}-${i}.txt`]: `${i}\n` }, `${prefix} ${i}`))
+  }
+  runGit(['checkout', returnBranch], repoDir)
+  for (let i = 1; i <= count; i += 1) {
+    runGit(['branch', '-D', `${prefix}-${i}`], repoDir)
+  }
+  return shas
+}
+
+export const anchored = (sL: number, sC: number, eL: number, eC: number) => ({
+  kind: 'anchored' as const,
+  currentStartLine: sL,
+  currentStartCol: sC,
+  currentEndLine: eL,
+  currentEndCol: eC
+})
+
+export const gitExitError = (code: number, message: string): Error & { code: number } =>
+  Object.assign(new Error(message), { code })
