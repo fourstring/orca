@@ -34,7 +34,11 @@ import type { OrchestrationDb } from '../../orchestration/db/orchestration-db'
 import type { OrcaRuntimeService } from '../../orca-runtime'
 import type { RuntimeStore } from '../../construction/runtime-store-contract'
 import { hostAntigravityChatCanSwitchAccount } from '../../../antigravity/antigravity-chat-can-switch-account'
+import { routeStructuredAgentSessionTurnContext } from '../../../inline-chat/inline-chat-turn-context'
+import { getStructuredAgentSessionHost } from '../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import type { StructuredAgentSessionStatusSink } from '../../../native-chat/agent-session-wire/observations/structured-agent-session-status-ownership'
+import type { StructuredAgentSessionTurnContext } from '../../../native-chat/agent-session-wire/structured-agent-session-turn-context'
+import { peekOpenedAgentSessionRecordStore } from '../records/agent-session-record-store-slot'
 
 type StructuredHostDeps = Exclude<
   Parameters<typeof installStructuredAgentSessionHost>[0],
@@ -90,6 +94,8 @@ export type RuntimeStructuredAgentSessionHostBootstrapContext = {
   botStructuredSessionHostDeps: (
     requireStore: () => RuntimeStore
   ) => ReturnType<OrcaRuntimeService['botStructuredSessionHostDeps']>
+  /** Lazy inline-chat turn context provider; absent or null degrades safely for inline-chat sessions. */
+  getInlineChatTurnContext?: () => StructuredAgentSessionTurnContext | null
   usageLimitAutoContinueHostDeps: () => StructuredHostDeps['usageLimitAutoContinue']
   resolveStructuredAgentLaunchAccountHome: NonNullable<StructuredHostDeps['launchAccountHome']>
   resolveStructuredAgentSwitchAccountHome: NonNullable<
@@ -155,13 +161,25 @@ export async function ensureRuntimeStructuredAgentSessionHost(
         logger
       )
     )
+    const botDeps = context.botStructuredSessionHostDeps(() => context.requireStore())
+    const readSessionRecord = (sessionId: string) =>
+      (
+        getStructuredAgentSessionHost()?.deps.store ?? peekOpenedAgentSessionRecordStore()
+      )?.getRecord(sessionId) ?? null
+    const routedTurnContext = routeStructuredAgentSessionTurnContext({
+      getRecord: readSessionRecord,
+      inlineChat: () => context.getInlineChatTurnContext?.() ?? null,
+      fallback: botDeps.turnContext,
+      logger
+    })
     return {
       legacySessionTabIds: context.legacySessionTabIds,
       hostId: LOCAL_EXECUTION_HOST_ID,
       claimKeyId: context.claimKeyId,
       logger,
       ...context.structuredAgentCatalogDependencies(),
-      ...context.botStructuredSessionHostDeps(() => context.requireStore()),
+      ...botDeps,
+      turnContext: routedTurnContext,
       claudeCliFlags: claudeCliFlagSupport,
       usageLimitAutoContinue: context.usageLimitAutoContinueHostDeps(),
       idleSweep: { idleMs: () => nativeChatIdleStopMs(context.requireStore().getSettings()) },
