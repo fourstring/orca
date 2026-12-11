@@ -40,32 +40,6 @@ jobs:
         with:
           save-cache: 'true'
 
-  # node-server's hosted macOS lane needs nothing; this serves hosted macOS PR contracts and updater tests.
-  warm-macos-runtime:
-    if: github.event_name != 'pull_request'
-    concurrency:
-      group: ci-cache-warmup-macos-runtime-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: ${{ github.event_name != 'schedule' }}
-    runs-on: macos-15
-    timeout-minutes: 15
-    env:
-      ORCA_BACKGROUND_LAUNCH: '1'
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/install-node-dependencies
-        with:
-          native-runtime: node
-          node-version: '24'
-          # A main-scoped archive stops each macOS PR from saving its own copy.
-          cache-electron-package: 'true'
-          cache-pnpm-store: 'false'
-      - name: Populate shared Electron archive
-        run: node config/scripts/electron-installation/platform-layout/install-electron-package-binary.mjs
-      - name: Verify native cache is usable
-        run: node config/scripts/native-build/node-addons/ensure-native-runtime.mjs --check-only
-
   warm-windows:
     concurrency:
       group: ci-cache-warmup-windows-${{ matrix.os }}-${{ github.event.pull_request.number || github.ref }}

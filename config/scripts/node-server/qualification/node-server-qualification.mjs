@@ -1,8 +1,6 @@
 export const NODE_SERVER_RUNNERS = [
   'ubuntu-22.04',
   'ubuntu-24.04-arm',
-  'macos-15',
-  'macos-15-intel',
   'windows-2022',
   'windows-11-arm'
 ]
@@ -37,7 +35,6 @@ const PLATFORM_PREFIXES = [
 
 const PLATFORM_FAMILIES = [
   { pattern: /(?:^|[/.-])(?:windows|win32|wsl)(?:[/.-]|$)/i, prefix: 'windows-' },
-  { pattern: /(?:^|[/.-])(?:macos|darwin|posix)(?:[/.-]|$)/i, prefix: 'macos-' },
   { pattern: /(?:^|[/.-])(?:linux|posix)(?:[/.-]|$)/i, prefix: 'ubuntu-' }
 ]
 
