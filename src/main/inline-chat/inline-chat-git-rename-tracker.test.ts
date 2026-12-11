@@ -774,6 +774,9 @@ describeWithGit('Timeout fail-open, rename-limit detection, and cache invalidati
       now: () => fakeNow
     })
     try {
+      const clearAll = () => cooldownTracker.invalidateCache(null, { clearImmutable: true })
+      const both = [oldSrcId, dstId]
+      const onAdd = onGit((a) => a.includes('--diff-filter=A'), timeoutErr)
       const check = async (opts: InlineChatGitCommandOptions, timedOut: boolean, ids: string[]) => {
         const res = await r.resolve('dst.ts', c2, {
           hooks: { discoverRenamedPaths: cooldownTracker.discoverRenamedPaths },
@@ -782,21 +785,20 @@ describeWithGit('Timeout fail-open, rename-limit detection, and cache invalidati
         expect(res.renameLookupTimedOut).toBe(timedOut)
         expect(anchoredIds(res)).toEqual([...ids].sort())
       }
-      // Budget-starved timeout (clamped below pass1TimeoutMs) must not record a 45s cooldown.
+      // Budget-starved timeout (<1s) must not record cooldown; full/Pass 2 timeouts (>=1s) record 45s cooldown.
       await check({ ...onFollow(timeoutErr), timeout: 50 }, true, [dstId])
-      await check({ useCache: true }, false, [oldSrcId, dstId])
-
-      cooldownTracker.invalidateCache(null, { clearImmutable: true })
+      await check({ useCache: true }, false, both)
+      clearAll()
       await check(onFollow(timeoutErr), true, [dstId])
-      // Routine status invalidation keeps commit-keyed 45s cooldown; clearImmutable or TTL expiry clears it.
       invalidateGitStatusReads([r.repoDir])
       await check({ useCache: true }, true, [dstId])
-      cooldownTracker.invalidateCache(null, { clearImmutable: true })
-      await check({ useCache: true }, false, [oldSrcId, dstId])
-      cooldownTracker.invalidateCache(null, { clearImmutable: true })
-      await check(onFollow(timeoutErr), true, [dstId])
+      clearAll()
+      await check({ useCache: true }, false, both)
+      clearAll()
+      await check({ ...onAdd, timeout: 2_500 }, true, both)
+      await check({ useCache: true }, true, both)
       fakeNow += 45_000
-      await check({ useCache: true }, false, [oldSrcId, dstId])
+      await check({ useCache: true }, false, both)
     } finally {
       cooldownTracker.dispose()
     }
@@ -814,13 +816,9 @@ describeWithGit('Timeout fail-open, rename-limit detection, and cache invalidati
     })
 
     let failBatch = true
-    const pass2Timeout = await resolveDst(
-      onGit(
-        (a) => (failBatch && a.includes('cat-file') ? !(failBatch = false) : false),
-        timeoutErr,
-        false
-      )
-    )
+    const isCat = (a: string[]) =>
+      failBatch && a.includes('cat-file') ? !(failBatch = false) : false
+    const pass2Timeout = await resolveDst(onGit(isCat, timeoutErr, false))
     expect(pass2Timeout.renameLookupTimedOut).toBe(true)
     expect(anchoredIds(pass2Timeout)).toEqual([oldSrcId, dstId].sort())
 

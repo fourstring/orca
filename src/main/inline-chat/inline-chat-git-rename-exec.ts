@@ -70,6 +70,8 @@ export const RENAME_GIT_CONFIG_ARGS = [
   'log.showSignature=false'
 ] as const
 
+const MIN_COOLDOWN_ELIGIBLE_TIMEOUT_MS = 1_000
+
 export function formatTimeoutCooldownKey(namespace: string, cacheKey: string): string {
   return `${namespace}\0${cacheKey}`
 }
@@ -177,7 +179,11 @@ export async function execRenameGitCommand(
         throw error
       }
       if (isFailOpenRenameTimeout(error, gitOptions)) {
-        return { kind: 'timed-out', budgetExhausted: effectiveTimeout < timeoutBudgetMs }
+        return {
+          kind: 'timed-out',
+          budgetExhausted:
+            effectiveTimeout < Math.min(timeoutBudgetMs, MIN_COOLDOWN_ELIGIBLE_TIMEOUT_MS)
+        }
       }
       if (readGitExitCode(error) === 128) {
         return { kind: 'missing' }
