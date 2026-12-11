@@ -12,6 +12,10 @@ import {
   type RenameCommandConfig,
   type RenameCommandContext
 } from './inline-chat-git-rename-commands'
+import {
+  createRenameConcurrencyLimiter,
+  RENAME_HELPER_CONCURRENCY
+} from './inline-chat-git-rename-concurrency'
 import { createRenameDeadlineBudget, withRenameBudget } from './inline-chat-git-rename-exec'
 import { refineMergeRenameSteps } from './inline-chat-git-rename-merge-refinement'
 import type { Pass1RenameStep } from './inline-chat-git-rename-parsing'
@@ -24,6 +28,8 @@ export type InlineChatGitRenameTrackerOptions = {
   pass2MaxCommitCount?: number
   pass2MaxRefCommits?: number
   renameLimit?: number
+  timeoutCooldownMs?: number
+  now?: () => number
   registerInvalidation?: boolean
 }
 
@@ -42,6 +48,7 @@ const DEFAULT_PASS2_TIMEOUT_MS = 3000
 const DEFAULT_PASS2_MAX_COMMIT_COUNT = 20
 const DEFAULT_PASS2_MAX_REF_COMMITS = 20
 const DEFAULT_RENAME_LIMIT = 2000
+const DEFAULT_TIMEOUT_COOLDOWN_MS = 45_000
 
 /**
  * Create a bounded-cache Git rename discovery hook implementing Pass 1 (`--follow --first-parent`),
@@ -56,7 +63,9 @@ export function createInlineChatGitRenameTracker(
     pass1MaxCount: options.pass1MaxCount ?? DEFAULT_PASS1_MAX_COUNT,
     pass2TimeoutMs: options.pass2TimeoutMs ?? DEFAULT_PASS2_TIMEOUT_MS,
     pass2MaxCommitCount: options.pass2MaxCommitCount ?? DEFAULT_PASS2_MAX_COMMIT_COUNT,
-    renameLimit: options.renameLimit ?? DEFAULT_RENAME_LIMIT
+    renameLimit: options.renameLimit ?? DEFAULT_RENAME_LIMIT,
+    timeoutCooldownMs: options.timeoutCooldownMs ?? DEFAULT_TIMEOUT_COOLDOWN_MS,
+    now: options.now ?? Date.now
   }
   const pass2MaxRefCommits = options.pass2MaxRefCommits ?? DEFAULT_PASS2_MAX_REF_COMMITS
 
@@ -96,7 +105,8 @@ export function createInlineChatGitRenameTracker(
       repoRoot: context.repoIdentity.repoRoot,
       gitOptions: context.gitOptions,
       cacheStore,
-      config
+      config,
+      limiter: createRenameConcurrencyLimiter(RENAME_HELPER_CONCURRENCY)
     }
     let renameLimitExceeded = false
     let renameLookupTimedOut = false
@@ -196,14 +206,21 @@ export function createInlineChatGitRenameTracker(
   }
 }
 
-const defaultRenameTracker = createInlineChatGitRenameTracker({ registerInvalidation: true })
+let defaultRenameTracker: InlineChatGitRenameTracker | null = null
 
-export const discoverInlineChatRenamedPaths: InlineChatDiscoverRenamedPathsHook =
-  defaultRenameTracker.discoverRenamedPaths
+function getDefaultRenameTracker(): InlineChatGitRenameTracker {
+  if (defaultRenameTracker === null) {
+    defaultRenameTracker = createInlineChatGitRenameTracker({ registerInvalidation: true })
+  }
+  return defaultRenameTracker
+}
+
+export const discoverInlineChatRenamedPaths: InlineChatDiscoverRenamedPathsHook = (context) =>
+  getDefaultRenameTracker().discoverRenamedPaths(context)
 
 export function invalidateInlineChatRenameTrackerCaches(
   worktreePaths?: readonly string[] | null,
   options?: { clearImmutable?: boolean }
 ): void {
-  defaultRenameTracker.invalidateCache(worktreePaths, options)
+  defaultRenameTracker?.invalidateCache(worktreePaths, options)
 }

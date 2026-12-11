@@ -9,6 +9,7 @@ import {
 } from './inline-chat-git-rename-dag'
 import {
   execRenameGitCommand,
+  formatTimeoutCooldownKey,
   RENAME_GIT_CONFIG_ARGS,
   resolveRenameCacheScope,
   runCachedRenameCommand,
@@ -49,6 +50,7 @@ export async function runPass1FollowHistory(
       'log',
       '--follow',
       '--first-parent',
+      '-m',
       '--name-status',
       '-M',
       `-l${config.renameLimit}`,
@@ -63,7 +65,8 @@ export async function runPass1FollowHistory(
     config.pass1TimeoutMs,
     (stdout, stderr) => {
       const lineage = extractPass1Lineage(parseGitLogNameStatusZ(stdout), lookupPath)
-      return { value: { ...lineage, renameLimitExceeded: hasGitRenameLimitWarning(stderr) } }
+      const renameLimitExceeded = hasGitRenameLimitWarning(stderr)
+      return { value: { ...lineage, renameLimitExceeded }, immutable: !renameLimitExceeded }
     }
   )
   return outcome.kind === 'ok'
@@ -92,20 +95,39 @@ export async function runPass2CommitWindowRenames(
   const cacheKey = cache
     ? `${cache.scopeKey}\0${windowCacheTag}\0${config.pass2MaxCommitCount}\0${config.renameLimit}`
     : ''
+  const cooldownKey = cache
+    ? formatTimeoutCooldownKey(ctx.cacheStore.pass2CommitWindows.namespace, cacheKey)
+    : ''
   if (cache) {
     const cached = ctx.cacheStore.pass2CommitWindows.get(cacheKey)
     if (cached.hit) {
       return { timedOut: false, ...cached.value }
     }
+    if (ctx.cacheStore.isTimeoutCooldownActive(cooldownKey, config.now())) {
+      return { timedOut: true, nodes: [], renameLimitExceeded: false }
+    }
   }
 
   const startGeneration = ctx.cacheStore.getGeneration()
+  const recordCooldown = (budgetExhausted?: boolean): void => {
+    if (!budgetExhausted && cache && ctx.cacheStore.getGeneration() === startGeneration) {
+      ctx.cacheStore.recordTimeoutCooldown(
+        cooldownKey,
+        cache.scopeKey,
+        config.timeoutCooldownMs,
+        config.now()
+      )
+    }
+  }
   const revListOutcome = await execRenameGitCommand(
     ctx,
     ['rev-list', '--parents', `--max-count=${config.pass2MaxCommitCount}`, ...revListArgs],
     config.pass2TimeoutMs
   )
   if (revListOutcome.kind !== 'ok') {
+    if (revListOutcome.kind === 'timed-out') {
+      recordCooldown(revListOutcome.budgetExhausted)
+    }
     return { timedOut: revListOutcome.kind === 'timed-out', nodes: [], renameLimitExceeded: false }
   }
   const orderedDag = sortCommitDagTopologicallyNewestFirst(
@@ -114,7 +136,7 @@ export async function runPass2CommitWindowRenames(
   if (orderedDag.length === 0) {
     const empty: CachedPass2CommitWindow = { nodes: [], renameLimitExceeded: false }
     if (cache && ctx.cacheStore.getGeneration() === startGeneration) {
-      ctx.cacheStore.pass2CommitWindows.set(cacheKey, cache.scopeKey, empty, false)
+      ctx.cacheStore.pass2CommitWindows.set(cacheKey, cache.scopeKey, empty, true)
     }
     return { timedOut: false, ...empty }
   }
@@ -137,7 +159,7 @@ export async function runPass2CommitWindowRenames(
     }))
     const empty: CachedPass2CommitWindow = { nodes: emptyNodes, renameLimitExceeded: false }
     if (cache && ctx.cacheStore.getGeneration() === startGeneration) {
-      ctx.cacheStore.pass2CommitWindows.set(cacheKey, cache.scopeKey, empty, false)
+      ctx.cacheStore.pass2CommitWindows.set(cacheKey, cache.scopeKey, empty, true)
     }
     return { timedOut: false, ...empty }
   }
@@ -162,6 +184,9 @@ export async function runPass2CommitWindowRenames(
     { stdin }
   )
   if (diffTreeOutcome.kind !== 'ok') {
+    if (diffTreeOutcome.kind === 'timed-out') {
+      recordCooldown(diffTreeOutcome.budgetExhausted)
+    }
     return { timedOut: diffTreeOutcome.kind === 'timed-out', nodes: [], renameLimitExceeded: false }
   }
 
@@ -195,7 +220,12 @@ export async function runPass2CommitWindowRenames(
     renameLimitExceeded: hasGitRenameLimitWarning(diffTreeOutcome.stderr)
   }
   if (cache && ctx.cacheStore.getGeneration() === startGeneration) {
-    ctx.cacheStore.pass2CommitWindows.set(cacheKey, cache.scopeKey, result, false)
+    ctx.cacheStore.pass2CommitWindows.set(
+      cacheKey,
+      cache.scopeKey,
+      result,
+      !result.renameLimitExceeded
+    )
   }
   return { timedOut: false, ...result }
 }
@@ -224,12 +254,13 @@ export async function runPass2CommitPairRenames(
         targetCommitSha
       ],
       config.pass2TimeoutMs,
-      (stdout, stderr) => ({
-        value: {
-          renames: parseGitDiffRenamesZ(stdout),
-          renameLimitExceeded: hasGitRenameLimitWarning(stderr)
+      (stdout, stderr) => {
+        const renameLimitExceeded = hasGitRenameLimitWarning(stderr)
+        return {
+          value: { renames: parseGitDiffRenamesZ(stdout), renameLimitExceeded },
+          immutable: !renameLimitExceeded
         }
-      })
+      }
     )
   )
 }

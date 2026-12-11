@@ -2,7 +2,9 @@ import type {
   InlineChatAnchorRefCandidate,
   InlineChatCommitAnchorWithCandidates
 } from './inline-chat-git-commit-candidates'
+import { ancestryKey, resolveAncestryPairsBounded } from './inline-chat-git-rename-ancestry'
 import type { Pass1CommandResult, RenameCommandContext } from './inline-chat-git-rename-commands'
+import { mapWithConcurrency, RENAME_HELPER_CONCURRENCY } from './inline-chat-git-rename-concurrency'
 import {
   buildRenamedAwayCommitMap,
   buildRenamedIntoCommitMap,
@@ -10,13 +12,10 @@ import {
   extractNonMergeBirth,
   type CutoffCommit
 } from './inline-chat-git-rename-dag'
-import { mapWithConcurrency, RENAME_HELPER_CONCURRENCY } from './inline-chat-git-rename-exec'
 import type { Pass1RenameStep } from './inline-chat-git-rename-parsing'
 import { resolvePathAddCutoff } from './inline-chat-git-rename-path-cutoff'
 import {
-  ancestryKey,
   provePathRenamedAwayBeforeAdd,
-  resolveAncestryPairsBounded,
   type RenameAwayProofOutcome
 } from './inline-chat-git-rename-proof'
 
@@ -87,7 +86,7 @@ export async function computeExcludedAnchorIdsForRenames(
     const upperSha =
       path === input.lookupPath
         ? input.targetCommitSha
-        : (renamedAwayByPath.get(path)?.firstParentSha ?? null)
+        : (renamedAwayByPath.get(path)?.edgeParentSha ?? null)
     if (upperSha !== null) {
       pathQueries.push({ path, upperSha, candidateShas: [...shas] })
     }

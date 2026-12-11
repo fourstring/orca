@@ -16,6 +16,7 @@ import type {
   CachedRenamePairList,
   InlineChatGitRenameCacheStore
 } from './inline-chat-git-rename-cache'
+import type { RenameConcurrencyLimiter } from './inline-chat-git-rename-concurrency'
 
 export type RenameCommandConfig = {
   pass1TimeoutMs: number
@@ -23,6 +24,8 @@ export type RenameCommandConfig = {
   pass2TimeoutMs: number
   pass2MaxCommitCount: number
   renameLimit: number
+  timeoutCooldownMs: number
+  now: () => number
 }
 
 export type RenameDeadlineBudget = {
@@ -36,6 +39,7 @@ export type RenameCommandContext = {
   gitOptions: InlineChatGitCommandOptions
   cacheStore: InlineChatGitRenameCacheStore
   config: RenameCommandConfig
+  limiter: RenameConcurrencyLimiter
   budget?: RenameDeadlineBudget
 }
 
@@ -48,10 +52,11 @@ export type RenamePairCommandResult = CachedRenamePairList & { timedOut: boolean
 
 export type RawRenameGitOutcome =
   | { kind: 'ok'; stdout: string; stderr: string | undefined }
-  | { kind: 'timed-out' }
+  | { kind: 'timed-out'; budgetExhausted?: boolean }
   | { kind: 'missing' }
 
 type ScopedCacheBucket<T> = {
+  readonly namespace: string
   get: (key: string) => { hit: true; value: T } | { hit: false }
   set: (key: string, repoScopeKey: string, value: T, immutable?: boolean) => void
 }
@@ -65,7 +70,9 @@ export const RENAME_GIT_CONFIG_ARGS = [
   'log.showSignature=false'
 ] as const
 
-export const RENAME_HELPER_CONCURRENCY = 4
+export function formatTimeoutCooldownKey(namespace: string, cacheKey: string): string {
+  return `${namespace}\0${cacheKey}`
+}
 
 export function createRenameDeadlineBudget(timeoutMs: number): RenameDeadlineBudget {
   const deadlineMs = Date.now() + Math.max(0, timeoutMs)
@@ -98,27 +105,6 @@ export function isFailOpenRenameTimeout(
     return true
   }
   return error instanceof Error && error.name === 'AbortError'
-}
-
-export async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  worker: (item: T) => Promise<R>
-): Promise<R[]> {
-  const results: R[] = Array.from({ length: items.length })
-  let nextIndex = 0
-  const runWorker = async (): Promise<void> => {
-    const current = nextIndex
-    if (current >= items.length) {
-      return
-    }
-    nextIndex += 1
-    results[current] = await worker(items[current])
-    await runWorker()
-  }
-  const workerCount = Math.min(concurrency, items.length)
-  await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
-  return results
 }
 
 export function resolveRenameCacheScope(ctx: RenameCommandContext): { scopeKey: string } | null {
@@ -160,36 +146,44 @@ export async function execRenameGitCommand(
   extra: { stdin?: string } = {}
 ): Promise<RawRenameGitOutcome> {
   const { repoRoot, gitOptions } = ctx
-  const timeout = resolveEffectiveTimeoutMs(gitOptions, timeoutBudgetMs, ctx.budget)
-  if (timeout === null) {
-    return { kind: 'timed-out' }
+  if (
+    !isCallerCancelled(gitOptions) &&
+    resolveEffectiveTimeoutMs(gitOptions, timeoutBudgetMs, ctx.budget) === null
+  ) {
+    return { kind: 'timed-out', budgetExhausted: true }
   }
-  const exec = gitOptions.gitExec ?? gitExecFileAsync
-  try {
-    const { stdout, stderr } = await exec(
-      args,
-      buildInlineChatGitExecOptions(
-        repoRoot,
-        { ...gitOptions, timeout },
-        {
-          maxBuffer: MAX_GIT_SHOW_BYTES,
-          ...(extra.stdin !== undefined ? { stdin: extra.stdin } : {})
-        }
+  return ctx.limiter.run(async () => {
+    const timeout = resolveEffectiveTimeoutMs(gitOptions, timeoutBudgetMs, ctx.budget)
+    if (!isCallerCancelled(gitOptions) && timeout === null) {
+      return { kind: 'timed-out', budgetExhausted: true }
+    }
+    const exec = gitOptions.gitExec ?? gitExecFileAsync
+    try {
+      const { stdout, stderr } = await exec(
+        args,
+        buildInlineChatGitExecOptions(
+          repoRoot,
+          { ...gitOptions, timeout: timeout ?? timeoutBudgetMs },
+          {
+            maxBuffer: MAX_GIT_SHOW_BYTES,
+            ...(extra.stdin !== undefined ? { stdin: extra.stdin } : {})
+          }
+        )
       )
-    )
-    return { kind: 'ok', stdout, stderr }
-  } catch (error) {
-    if (isCallerCancelled(gitOptions) || isWslSkippedError(error)) {
+      return { kind: 'ok', stdout, stderr }
+    } catch (error) {
+      if (isCallerCancelled(gitOptions) || isWslSkippedError(error)) {
+        throw error
+      }
+      if (isFailOpenRenameTimeout(error, gitOptions)) {
+        return { kind: 'timed-out' }
+      }
+      if (readGitExitCode(error) === 128) {
+        return { kind: 'missing' }
+      }
       throw error
     }
-    if (isFailOpenRenameTimeout(error, gitOptions)) {
-      return { kind: 'timed-out' }
-    }
-    if (readGitExitCode(error) === 128) {
-      return { kind: 'missing' }
-    }
-    throw error
-  }
+  })
 }
 
 export async function runCachedRenameCommand<T>(
@@ -203,16 +197,33 @@ export async function runCachedRenameCommand<T>(
 ): Promise<CachedRenameCommandOutcome<T>> {
   const cache = resolveRenameCacheScope(ctx)
   const cacheKey = cache ? `${cache.scopeKey}\0${keySuffix}` : ''
+  const cooldownKey = cache ? formatTimeoutCooldownKey(bucket.namespace, cacheKey) : ''
   if (cache) {
     const cached = bucket.get(cacheKey)
     if (cached.hit) {
       return { kind: 'ok', value: cached.value }
     }
+    if (ctx.cacheStore.isTimeoutCooldownActive(cooldownKey, ctx.config.now())) {
+      return { kind: 'timed-out' }
+    }
   }
   const startGeneration = ctx.cacheStore.getGeneration()
   const outcome = await execRenameGitCommand(ctx, args, timeoutBudgetMs, extra)
   if (outcome.kind !== 'ok') {
-    return outcome
+    if (
+      outcome.kind === 'timed-out' &&
+      !outcome.budgetExhausted &&
+      cache &&
+      ctx.cacheStore.getGeneration() === startGeneration
+    ) {
+      ctx.cacheStore.recordTimeoutCooldown(
+        cooldownKey,
+        cache.scopeKey,
+        ctx.config.timeoutCooldownMs,
+        ctx.config.now()
+      )
+    }
+    return { kind: outcome.kind }
   }
   const parsed = parse(outcome.stdout, outcome.stderr)
   if (cache && ctx.cacheStore.getGeneration() === startGeneration) {
@@ -233,25 +244,33 @@ export async function runSafeBatchCheck(
   ctx: RenameCommandContext,
   specs: readonly string[]
 ): Promise<{ timedOut: boolean; batchMap: Map<string, GitBatchCheckEntry> | null }> {
-  const timeout = resolveEffectiveTimeoutMs(ctx.gitOptions, ctx.config.pass2TimeoutMs, ctx.budget)
-  if (timeout === null) {
+  if (
+    !isCallerCancelled(ctx.gitOptions) &&
+    resolveEffectiveTimeoutMs(ctx.gitOptions, ctx.config.pass2TimeoutMs, ctx.budget) === null
+  ) {
     return { timedOut: true, batchMap: null }
   }
-  try {
-    const batchMap = await batchCheckGitObjects(ctx.repoRoot, specs, {
-      ...ctx.gitOptions,
-      timeout
-    })
-    return { timedOut: false, batchMap }
-  } catch (error) {
-    if (isCallerCancelled(ctx.gitOptions) || isWslSkippedError(error)) {
-      throw error
-    }
-    if (isFailOpenRenameTimeout(error, ctx.gitOptions)) {
+  return ctx.limiter.run(async () => {
+    const timeout = resolveEffectiveTimeoutMs(ctx.gitOptions, ctx.config.pass2TimeoutMs, ctx.budget)
+    if (!isCallerCancelled(ctx.gitOptions) && timeout === null) {
       return { timedOut: true, batchMap: null }
     }
-    throw error
-  }
+    try {
+      const batchMap = await batchCheckGitObjects(ctx.repoRoot, specs, {
+        ...ctx.gitOptions,
+        timeout: timeout ?? ctx.config.pass2TimeoutMs
+      })
+      return { timedOut: false, batchMap }
+    } catch (error) {
+      if (isCallerCancelled(ctx.gitOptions) || isWslSkippedError(error)) {
+        throw error
+      }
+      if (isFailOpenRenameTimeout(error, ctx.gitOptions)) {
+        return { timedOut: true, batchMap: null }
+      }
+      throw error
+    }
+  })
 }
 
 export async function runSafeIsCommitAncestor(
@@ -262,23 +281,31 @@ export async function runSafeIsCommitAncestor(
   if (ancestorSha === descendantSha) {
     return { timedOut: false, isAncestor: true }
   }
-  const timeout = resolveEffectiveTimeoutMs(ctx.gitOptions, ctx.config.pass2TimeoutMs, ctx.budget)
-  if (timeout === null) {
+  if (
+    !isCallerCancelled(ctx.gitOptions) &&
+    resolveEffectiveTimeoutMs(ctx.gitOptions, ctx.config.pass2TimeoutMs, ctx.budget) === null
+  ) {
     return { timedOut: true, isAncestor: false }
   }
-  try {
-    const isAncestor = await isGitCommitAncestor(ctx.repoRoot, ancestorSha, descendantSha, {
-      ...ctx.gitOptions,
-      timeout
-    })
-    return { timedOut: false, isAncestor }
-  } catch (error) {
-    if (isCallerCancelled(ctx.gitOptions) || isWslSkippedError(error)) {
-      throw error
-    }
-    if (isFailOpenRenameTimeout(error, ctx.gitOptions)) {
+  return ctx.limiter.run(async () => {
+    const timeout = resolveEffectiveTimeoutMs(ctx.gitOptions, ctx.config.pass2TimeoutMs, ctx.budget)
+    if (!isCallerCancelled(ctx.gitOptions) && timeout === null) {
       return { timedOut: true, isAncestor: false }
     }
-    throw error
-  }
+    try {
+      const isAncestor = await isGitCommitAncestor(ctx.repoRoot, ancestorSha, descendantSha, {
+        ...ctx.gitOptions,
+        timeout: timeout ?? ctx.config.pass2TimeoutMs
+      })
+      return { timedOut: false, isAncestor }
+    } catch (error) {
+      if (isCallerCancelled(ctx.gitOptions) || isWslSkippedError(error)) {
+        throw error
+      }
+      if (isFailOpenRenameTimeout(error, ctx.gitOptions)) {
+        return { timedOut: true, isAncestor: false }
+      }
+      throw error
+    }
+  })
 }

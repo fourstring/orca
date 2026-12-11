@@ -50,17 +50,26 @@ type ScopedEntry<T> = {
   immutable: boolean
 }
 
+type TimeoutCooldownEntry = {
+  repoScopeKey: string
+  expiresAtMs: number
+}
+
 const PASS1_HISTORY_CACHE_MAX = 256
 const PASS2_WINDOW_CACHE_MAX = 128
 const PASS2_PAIR_DIFF_CACHE_MAX = 512
 const LATEST_ADD_COMMIT_CACHE_MAX = 512
 const LATEST_DELETE_COMMIT_CACHE_MAX = 512
 const COMMIT_RENAMES_CACHE_MAX = 512
+const TIMEOUT_COOLDOWN_CACHE_MAX = 512
 
 class BoundedRenameLruCache<T> {
   private readonly entries = new Map<string, ScopedEntry<T>>()
 
-  constructor(private readonly maxEntries: number) {}
+  constructor(
+    readonly namespace: string,
+    private readonly maxEntries: number
+  ) {}
 
   get(key: string): { hit: true; value: T } | { hit: false } {
     const existing = this.entries.get(key)
@@ -125,26 +134,66 @@ function buildPathCandidates(rawPath: string): string[] {
 
 /** Bounded per-repo LRU caches for Pass 1, Pass 2 windows/diffs, and recreated-filename queries. */
 export class InlineChatGitRenameCacheStore {
-  readonly pass1History = new BoundedRenameLruCache<CachedPass1History>(PASS1_HISTORY_CACHE_MAX)
+  readonly pass1History = new BoundedRenameLruCache<CachedPass1History>(
+    'pass1',
+    PASS1_HISTORY_CACHE_MAX
+  )
   readonly pass2CommitWindows = new BoundedRenameLruCache<CachedPass2CommitWindow>(
+    'pass2-window',
     PASS2_WINDOW_CACHE_MAX
   )
   readonly pass2PairDiffs = new BoundedRenameLruCache<CachedRenamePairList>(
+    'pass2-pair',
     PASS2_PAIR_DIFF_CACHE_MAX
   )
   readonly latestAddCommits = new BoundedRenameLruCache<CachedLatestAddCommit | null>(
+    'latest-add',
     LATEST_ADD_COMMIT_CACHE_MAX
   )
   readonly latestDeleteCommits = new BoundedRenameLruCache<CachedDeleteCommit | null>(
+    'latest-delete',
     LATEST_DELETE_COMMIT_CACHE_MAX
   )
-  readonly commitRenames = new BoundedRenameLruCache<CachedRenamePairList>(COMMIT_RENAMES_CACHE_MAX)
+  readonly commitRenames = new BoundedRenameLruCache<CachedRenamePairList>(
+    'commit-renames',
+    COMMIT_RENAMES_CACHE_MAX
+  )
 
+  private readonly timeoutCooldowns = new Map<string, TimeoutCooldownEntry>()
   private readonly scopeKeyToPaths = new Map<string, Set<string>>()
   private generation = 0
 
   getGeneration(): number {
     return this.generation
+  }
+
+  isTimeoutCooldownActive(key: string, nowMs: number): boolean {
+    const entry = this.timeoutCooldowns.get(key)
+    if (!entry) {
+      return false
+    }
+    if (entry.expiresAtMs <= nowMs) {
+      this.timeoutCooldowns.delete(key)
+      return false
+    }
+    this.timeoutCooldowns.delete(key)
+    this.timeoutCooldowns.set(key, entry)
+    return true
+  }
+
+  recordTimeoutCooldown(key: string, repoScopeKey: string, ttlMs: number, nowMs: number): void {
+    if (ttlMs <= 0) {
+      return
+    }
+    this.timeoutCooldowns.delete(key)
+    this.timeoutCooldowns.set(key, { repoScopeKey, expiresAtMs: nowMs + ttlMs })
+    while (this.timeoutCooldowns.size > TIMEOUT_COOLDOWN_CACHE_MAX) {
+      const oldest = this.timeoutCooldowns.keys().next()
+      if (oldest.done) {
+        break
+      }
+      this.timeoutCooldowns.delete(oldest.value)
+    }
   }
 
   registerRepoScopePath(repoScopeKey: string, repoRoot: string, gitCommonDir?: string): void {
@@ -180,6 +229,7 @@ export class InlineChatGitRenameCacheStore {
       this.latestAddCommits.clear()
       this.latestDeleteCommits.clear()
       this.commitRenames.clear()
+      this.timeoutCooldowns.clear()
       this.scopeKeyToPaths.clear()
       return
     }
@@ -220,6 +270,11 @@ export class InlineChatGitRenameCacheStore {
     this.latestAddCommits.deleteMutableByRepoScopeKeys(matchedScopes)
     this.latestDeleteCommits.deleteMutableByRepoScopeKeys(matchedScopes)
     this.commitRenames.deleteMutableByRepoScopeKeys(matchedScopes)
+    for (const [key, entry] of this.timeoutCooldowns) {
+      if (matchedScopes.has(entry.repoScopeKey)) {
+        this.timeoutCooldowns.delete(key)
+      }
+    }
   }
 
   private clearAllMutable(): void {
@@ -229,5 +284,6 @@ export class InlineChatGitRenameCacheStore {
     this.latestAddCommits.deleteAllMutable()
     this.latestDeleteCommits.deleteAllMutable()
     this.commitRenames.deleteAllMutable()
+    this.timeoutCooldowns.clear()
   }
 }

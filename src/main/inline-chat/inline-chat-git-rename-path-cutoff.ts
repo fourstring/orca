@@ -1,3 +1,4 @@
+import { ancestryKey, resolveAncestryPairsBounded } from './inline-chat-git-rename-ancestry'
 import {
   readSingleCommitRenames,
   runPass1FollowHistory,
@@ -6,11 +7,7 @@ import {
 } from './inline-chat-git-rename-commands'
 import { extractNonMergeBirth, type CutoffCommit } from './inline-chat-git-rename-dag'
 import type { Pass1RenameStep } from './inline-chat-git-rename-parsing'
-import {
-  ancestryKey,
-  findLatestAddCommitForPath,
-  resolveAncestryPairsBounded
-} from './inline-chat-git-rename-proof'
+import { findLatestAddCommitForPath } from './inline-chat-git-rename-path-history'
 
 export type PathAddCutoffResult = {
   path: string
@@ -53,7 +50,7 @@ function resolvePreRoundTripCutoff(
   }
   return {
     commitSha: oldestPreLoopRenameInto.commitSha,
-    firstParentSha: oldestPreLoopRenameInto.firstParentSha ?? null,
+    firstParentSha: oldestPreLoopRenameInto.edgeParentSha ?? null,
     renameInSourcePath: oldestPreLoopRenameInto.oldPath
   }
 }

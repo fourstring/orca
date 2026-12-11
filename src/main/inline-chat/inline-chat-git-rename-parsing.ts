@@ -21,7 +21,7 @@ export type ParsedGitLogNameStatusCommit = {
 
 export type Pass1RenameStep = {
   commitSha: string | null
-  firstParentSha?: string | null
+  edgeParentSha?: string | null
   isMerge: boolean
   oldPath: string
   newPath: string
@@ -199,10 +199,18 @@ export function extractPass1Lineage(
 ): Pass1LineageSummary {
   const historicalSet = new Set<string>()
   const renameSteps: Pass1RenameStep[] = []
+  const seenCommitShas = new Set<string>()
   let trackedPath = lookupPath
   let birth: Pass1BirthInfo | null = null
 
   for (const commit of commits) {
+    // Under `--first-parent -m` (Git 2.25-2.30), ignore any repeated merge header after the first-parent diff.
+    if (commit.commitSha !== null) {
+      if (seenCommitShas.has(commit.commitSha)) {
+        continue
+      }
+      seenCommitShas.add(commit.commitSha)
+    }
     const isMerge = commit.parentShas.length >= 2
     let matchedBirth: Pass1BirthInfo | null = null
     for (const change of commit.changes) {
@@ -212,7 +220,7 @@ export function extractPass1Lineage(
         }
         renameSteps.push({
           commitSha: commit.commitSha,
-          firstParentSha: commit.parentShas[0] ?? null,
+          edgeParentSha: commit.parentShas[0] ?? null,
           isMerge,
           oldPath: change.oldPath,
           newPath: change.newPath

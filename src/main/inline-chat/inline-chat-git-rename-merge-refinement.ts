@@ -1,20 +1,14 @@
+import { ancestryKey, resolveAncestryPairsBounded } from './inline-chat-git-rename-ancestry'
 import {
   readSingleCommitRenames,
   runPass1FollowHistory,
   type RenameCommandContext
 } from './inline-chat-git-rename-commands'
+import { mapWithConcurrency, RENAME_HELPER_CONCURRENCY } from './inline-chat-git-rename-concurrency'
 import type { AncestryPair } from './inline-chat-git-rename-dag'
-import {
-  mapWithConcurrency,
-  RENAME_HELPER_CONCURRENCY,
-  runSafeIsCommitAncestor
-} from './inline-chat-git-rename-exec'
+import { runSafeIsCommitAncestor } from './inline-chat-git-rename-exec'
 import type { Pass1RenameStep } from './inline-chat-git-rename-parsing'
-import {
-  ancestryKey,
-  findLatestAddCommitForPath,
-  resolveAncestryPairsBounded
-} from './inline-chat-git-rename-proof'
+import { findLatestAddCommitForPath } from './inline-chat-git-rename-path-history'
 
 type ConcreteRenameStep = Pass1RenameStep & { commitSha: string }
 
@@ -46,7 +40,7 @@ async function resolveMergeRenameStepViaGit(
   if (single.renames.some((r) => r.oldPath === step.oldPath && r.newPath === step.newPath)) {
     resolvedStep = {
       commitSha,
-      firstParentSha: addRes.addCommit.firstParentSha,
+      edgeParentSha: addRes.addCommit.firstParentSha,
       isMerge: false,
       oldPath: step.oldPath,
       newPath: step.newPath
@@ -65,9 +59,9 @@ async function resolveMergeRenameStepViaGit(
   if (resolvedStep === null || resolvedStep.commitSha === null) {
     return { resolvedStep: null, renameLimitExceeded, timedOut: false }
   }
-  const firstParentSha = step.firstParentSha ?? null
-  if (firstParentSha !== null) {
-    const preMerge = await runSafeIsCommitAncestor(cmdCtx, resolvedStep.commitSha, firstParentSha)
+  const edgeParentSha = step.edgeParentSha ?? null
+  if (edgeParentSha !== null) {
+    const preMerge = await runSafeIsCommitAncestor(cmdCtx, resolvedStep.commitSha, edgeParentSha)
     if (preMerge.timedOut) {
       return { resolvedStep: null, renameLimitExceeded, timedOut: true }
     }
@@ -136,13 +130,13 @@ export async function refineMergeRenameSteps(params: {
   const ancestryMemo = new Map<string, boolean>()
   const preCheckPairs: AncestryPair[] = []
   for (const entry of mergeSteps) {
-    const firstParentSha = entry.step.firstParentSha ?? null
-    if (firstParentSha === null) {
+    const edgeParentSha = entry.step.edgeParentSha ?? null
+    if (edgeParentSha === null) {
       continue
     }
     for (const candidate of entry.laterNonMergeSteps) {
       preCheckPairs.push(
-        { ancestorSha: candidate.commitSha, descendantSha: firstParentSha },
+        { ancestorSha: candidate.commitSha, descendantSha: edgeParentSha },
         { ancestorSha: candidate.commitSha, descendantSha: entry.step.commitSha }
       )
     }
@@ -153,13 +147,13 @@ export async function refineMergeRenameSteps(params: {
 
   const pendingGitRefinements: QueuedMergeRenameStep[] = []
   for (const entry of mergeSteps) {
-    const firstParentSha = entry.step.firstParentSha ?? null
+    const edgeParentSha = entry.step.edgeParentSha ?? null
     const existingRefinement =
-      firstParentSha === null
+      edgeParentSha === null
         ? undefined
         : entry.laterNonMergeSteps.find(
             (candidate) =>
-              ancestryMemo.get(ancestryKey(candidate.commitSha, firstParentSha)) === false &&
+              ancestryMemo.get(ancestryKey(candidate.commitSha, edgeParentSha)) === false &&
               ancestryMemo.get(ancestryKey(candidate.commitSha, entry.step.commitSha)) === true
           )
     if (existingRefinement !== undefined) {

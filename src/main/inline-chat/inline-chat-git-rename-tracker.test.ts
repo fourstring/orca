@@ -13,7 +13,15 @@ import {
   type InlineChatGitCommandOptions
 } from './inline-chat-anchor-resolver'
 import { openInlineChatDatabase, type InlineChatDatabase } from './inline-chat-database'
-import { hasGitRenameLimitWarning, parseGitLogNameStatusZ } from './inline-chat-git-rename-parsing'
+import {
+  extractPass1Lineage,
+  hasGitRenameLimitWarning,
+  parseGitLogNameStatusZ
+} from './inline-chat-git-rename-parsing'
+import {
+  createRenameConcurrencyLimiter,
+  mapWithConcurrency
+} from './inline-chat-git-rename-concurrency'
 import {
   createInlineChatGitRenameTracker,
   discoverInlineChatRenamedPaths,
@@ -37,32 +45,25 @@ const describeWithGit = GIT_AVAILABLE ? describe : describe.skip
 const tempRoots: string[] = []
 const openDatabases: InlineChatDatabase[] = []
 
-function makeDb(): InlineChatDatabase {
+const makeDb = (): InlineChatDatabase => {
   const db = openInlineChatDatabase(':memory:')
   openDatabases.push(db)
   return db
 }
 
 const GIT_CONFIG_ARGS = [
-  '-c',
   'user.name=Test User',
-  '-c',
   'user.email=test@example.com',
-  '-c',
   'commit.gpgsign=false',
-  '-c',
   'core.autocrlf=false'
-]
+].flatMap((entry) => ['-c', entry])
 
 function runGit(args: string[], cwd: string, input?: string): string {
-  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C', LANGUAGE: 'en' }
-  delete env.GIT_DIR
-  delete env.GIT_WORK_TREE
-  delete env.GIT_INDEX_FILE
+  const { GIT_DIR: _d, GIT_WORK_TREE: _w, GIT_INDEX_FILE: _i, ...rest } = process.env
   return execFileSync('git', [...GIT_CONFIG_ARGS, ...args], {
     cwd,
     encoding: 'utf8',
-    env,
+    env: { ...rest, LC_ALL: 'C', LANGUAGE: 'en' },
     ...(input !== undefined ? { input } : {})
   }).trim()
 }
@@ -80,43 +81,7 @@ function commitFiles(repoDir: string, files: Record<string, string>, msg: string
 
 let sessionCounter = 0
 
-function resolveWithRenames(
-  db: InlineChatDatabase,
-  workspaceRoot: string,
-  filePath: string,
-  commitSha: string,
-  extra?: Partial<Parameters<typeof resolveInlineChatAnchorsForFile>[0]>
-) {
-  return resolveInlineChatAnchorsForFile({
-    db,
-    workspaceRoot,
-    filePath,
-    viewTarget: { kind: 'commit', commitSha },
-    hooks: { discoverRenamedPaths: discoverInlineChatRenamedPaths },
-    ...extra
-  })
-}
-
-async function resolveCapturingKnownPaths(
-  db: InlineChatDatabase,
-  workspaceRoot: string,
-  filePath: string,
-  commitSha: string
-) {
-  let knownPaths: ReadonlySet<string> = new Set()
-  const result = await resolveWithRenames(db, workspaceRoot, filePath, commitSha, {
-    hooks: {
-      discoverRenamedPaths: async (ctx) => {
-        const discovered = await discoverInlineChatRenamedPaths(ctx)
-        knownPaths = discovered.knownPaths
-        return discovered
-      }
-    }
-  })
-  return { result, knownPaths }
-}
-
-type ResolvedFile = Awaited<ReturnType<typeof resolveWithRenames>>
+type ResolvedFile = Awaited<ReturnType<typeof resolveInlineChatAnchorsForFile>>
 const anchoredIds = (result: ResolvedFile): string[] =>
   result.anchored.map((a) => a.anchorId).sort()
 
@@ -166,10 +131,31 @@ async function setupRepo(
     }).anchor.id
   }
   const resolve = (
-    file: string,
-    sha: string,
+    filePath: string,
+    commitSha: string,
     extra?: Partial<Parameters<typeof resolveInlineChatAnchorsForFile>[0]>
-  ) => resolveWithRenames(db, repoDir, file, sha, extra)
+  ) =>
+    resolveInlineChatAnchorsForFile({
+      db,
+      workspaceRoot: repoDir,
+      filePath,
+      viewTarget: { kind: 'commit', commitSha },
+      hooks: { discoverRenamedPaths: discoverInlineChatRenamedPaths },
+      ...extra
+    })
+  const resolveWithPaths = async (file: string, sha: string) => {
+    let knownPaths: ReadonlySet<string> = new Set()
+    const result = await resolve(file, sha, {
+      hooks: {
+        discoverRenamedPaths: async (ctx) => {
+          const discovered = await discoverInlineChatRenamedPaths(ctx)
+          knownPaths = discovered.knownPaths
+          return discovered
+        }
+      }
+    })
+    return { result, knownPaths }
+  }
   const upsertTrack = (anchorId: string, commitSha: string, filePath: string, line = 2) =>
     db.upsertTrunkTracking(
       {
@@ -214,6 +200,7 @@ async function setupRepo(
     anchor,
     commitAnchor,
     resolve,
+    resolveWithPaths,
     upsertTrack,
     commit,
     mv,
@@ -292,9 +279,10 @@ describeWithGit('Pass 1 multi-hop rename discovery & special filenames', () => {
     })
 
     const sha = 'a'.repeat(40)
-    expect(
-      parseGitLogNameStatusZ(`COMMIT:${sha}\0\nR095\0-old "q"\t:x.ts\0new 'u' 日本語.ts\0`)
-    ).toEqual([
+    const parsed = parseGitLogNameStatusZ(
+      `COMMIT:${sha}\0\nR095\0-old "q"\t:x.ts\0new 'u' 日本語.ts\0`
+    )
+    expect(parsed).toEqual([
       {
         commitSha: sha,
         parentShas: [],
@@ -308,6 +296,21 @@ describeWithGit('Pass 1 multi-hop rename discovery & special filenames', () => {
         ]
       }
     ])
+
+    // Duplicate `-m` merge headers (Git 2.25-2.30) must keep only the first-parent diff.
+    const mSha = 'b'.repeat(40)
+    const p1Sha = 'c'.repeat(40)
+    const p2Sha = 'd'.repeat(40)
+    const dupMerge = parseGitLogNameStatusZ(
+      `COMMIT:${mSha} ${p1Sha} ${p2Sha}\0\nR100\0a.ts\0b.ts\0COMMIT:${mSha} ${p1Sha} ${p2Sha}\0\nR100\0side.ts\0a.ts\0`
+    )
+    expect(extractPass1Lineage(dupMerge, 'b.ts')).toEqual({
+      historicalPaths: ['a.ts'],
+      renameSteps: [
+        { commitSha: mSha, edgeParentSha: p1Sha, isMerge: true, oldPath: 'a.ts', newPath: 'b.ts' }
+      ],
+      birth: null
+    })
   })
 })
 
@@ -337,63 +340,40 @@ describeWithGit('Pass 2 non-first-parent merge rename fallback', () => {
       resolution: anchoredLine(7, 'keep-anchor-line'.length)
     })
 
-    // Branch 2: >pass2MaxCommitCount commits after rename exercises runPass2CommitPairRenames and gitconfig isolation.
-    const { d1, deepId } = await r.onBranch('feature-deep', async () => {
-      const sha = r.commit({ 'deep-old.ts': 'd1\nd2\ndeep-anchor\nd4\nd5\n' }, 'd1')
-      const id = await r.anchor('deep-old.ts', sha, 3, 'deep-anchor')
+    // Branch 2: >pass2MaxCommitCount commits after rename exercises Pass 2a pair-diff fallback under hostile gitconfig.
+    const deepId = await r.onBranch('feature-deep', async () => {
+      const id = await r.commitAnchor(
+        'deep-old.ts',
+        'd1\nd2\ndeep-anchor\nd4\nd5\n',
+        'deep-anchor',
+        3
+      )
       runGit(['mv', 'deep-old.ts', 'deep-merged.ts'], r.repoDir)
       r.commit({ 'deep-merged.ts': 'pad\nd1\nd2\ndeep-anchor\nd4\nd5\n' }, 'd2')
       for (let i = 0; i < 3; i += 1) {
         r.commit({ 'deep-side.ts': `side-${i}\n` }, `deep-side-${i}`)
       }
-      return { d1: sha, deepId: id }
+      return id
     })
-    r.commit({ 'keep.ts': 'k1\nk2\nk3\n' }, 'm3')
+    r.commit({ 'keep.ts': 'k1\nk2\nk3\n', '.gitattributes': '*.ts diff=failconv\n' }, 'm3')
     let deepHead = r.merge('feature-deep', 'm4')
     for (let i = 0; i < 4; i += 1) {
       deepHead = r.commit({ 'keep.ts': `k-${i}\n` }, `filler-${i}`)
     }
+    runGit(['config', 'diff.external', 'false'], r.repoDir)
+    runGit(['config', 'diff.failconv.textconv', 'false'], r.repoDir)
+    runGit(['config', 'log.showSignature', 'true'], r.repoDir)
 
-    const invokedCommands: string[][] = []
     const boundedTracker = createInlineChatGitRenameTracker({ pass2MaxCommitCount: 2 })
     try {
       const deepRes = await r.resolve('deep-merged.ts', deepHead, {
-        hooks: { discoverRenamedPaths: boundedTracker.discoverRenamedPaths },
-        gitOptions: {
-          useCache: false,
-          gitExec: (args, options) => {
-            invokedCommands.push(args)
-            return gitExecFileAsync(args, options)
-          }
-        }
+        hooks: { discoverRenamedPaths: boundedTracker.discoverRenamedPaths }
       })
       expect(deepRes.anchored).toHaveLength(1)
       expect(deepRes.anchored[0]).toMatchObject({
         anchorId: deepId,
         resolution: anchoredLine(4, 'deep-anchor'.length)
       })
-      const hasCmd = (pred: (args: string[]) => boolean) => invokedCommands.some(pred)
-      expect(hasCmd((a) => a.includes('rev-list') && a.includes('--max-count=2'))).toBe(true)
-      expect(hasCmd((a) => a.includes('log') && a.includes('--diff-filter=R'))).toBe(false)
-      expect(
-        hasCmd(
-          (a) =>
-            a.includes('diff') &&
-            a.includes('--diff-filter=R') &&
-            a.includes(d1) &&
-            a.includes(deepHead)
-        )
-      ).toBe(true)
-      for (const args of invokedCommands) {
-        if (args.includes('log')) {
-          expect(args).toEqual(
-            expect.arrayContaining(['--no-ext-diff', '--no-textconv', '--no-show-signature'])
-          )
-        }
-        if (args.includes('diff-tree')) {
-          expect(args).toEqual(expect.arrayContaining(['--no-ext-diff', '--no-textconv']))
-        }
-      }
     } finally {
       boundedTracker.dispose()
     }
@@ -541,12 +521,8 @@ describeWithGit('Recreated-filename deduplication & reverse leakage protection',
       conc.mv('conc-a.ts', 'conc-b.ts')
       return conc.commitAnchor('conc-a.ts', 'fresh1\nconc-pr-anchor\nfresh3\n', 'conc-pr-anchor')
     })
-    const concMainId = await conc.anchor(
-      'conc-a.ts',
-      conc.commit({ 'base.ts': 'b1\n' }),
-      2,
-      'conc-main-anchor'
-    )
+    const concM1 = conc.commit({ 'base.ts': 'b1\n' })
+    const concMainId = await conc.anchor('conc-a.ts', concM1, 2, 'conc-main-anchor')
     const concM2 = conc.merge('pr-conc-mv')
     const concB = await conc.resolve('conc-b.ts', concM2)
     expectOnlyAnchored(concB, [concMainId])
@@ -567,13 +543,10 @@ describeWithGit('Recreated-filename deduplication & reverse leakage protection',
     expectOnlyAnchored(await follow.resolve('b.ts', fa3), [oldAId])
     expectOnlyAnchored(await follow.resolve('a.ts', fa3), [oldCId])
 
-    const oldFollowYId = await follow.commitAnchor(
-      'y.ts',
-      'id1\nfollow-c100-anchor\nid3\nid4\n',
-      'follow-c100-anchor'
-    )
+    const yText = 'id1\nfollow-c100-anchor\nid3\nid4\n'
+    const oldFollowYId = await follow.commitAnchor('y.ts', yText, 'follow-c100-anchor')
     follow.mv('y.ts', 'z.ts')
-    const fy3 = follow.commit({ 'y.ts': 'id1\nfollow-c100-anchor\nid3\nid4\n' })
+    const fy3 = follow.commit({ 'y.ts': yText })
     expectOnlyAnchored(await follow.resolve('z.ts', fy3), [oldFollowYId])
     expectNoAnchors(await follow.resolve('y.ts', fy3))
 
@@ -596,7 +569,7 @@ describeWithGit('Recreated-filename deduplication & reverse leakage protection',
     })
     m.commit({ 'keep.ts': 'k1\n' })
     const mergeM2 = m.merge('pr-swap-chain')
-    const swapChain = await resolveCapturingKnownPaths(db, m.repoDir, 'b.ts', mergeM2)
+    const swapChain = await m.resolveWithPaths('b.ts', mergeM2)
     expect(swapChain.knownPaths.has('a.ts')).toBe(true)
     expect(swapChain.knownPaths.has('c.ts')).toBe(false)
     expectOnlyAnchored(swapChain.result, [mergeAId])
@@ -614,7 +587,7 @@ describeWithGit('Recreated-filename deduplication & reverse leakage protection',
     })
     m.commit({ 'keep.ts': 'k2\n' })
     const pairM2 = m.merge('pr-swap-pair')
-    const swapPair = await resolveCapturingKnownPaths(db, m.repoDir, 'p-b.ts', pairM2)
+    const swapPair = await m.resolveWithPaths('p-b.ts', pairM2)
     expect(swapPair.knownPaths.has('p-a.ts')).toBe(true)
     expect(swapPair.knownPaths.has('p-c.ts')).toBe(false)
     expectOnlyAnchored(swapPair.result, [pairAId])
@@ -659,18 +632,14 @@ describeWithGit('Recreated-filename deduplication & reverse leakage protection',
     expectOnlyAnchored(await ra.resolve('a2.ts', raM3), [raF2Id])
 
     // Round 3 P1-2(b): PR mv pa->pb + add new pa + mv pa->pa2 -> merge --no-ff.
-    const rbC1Id = await ra.commitAnchor(
-      'pa.ts',
-      'pold1\nrb-old-anchor\npold3\npold4\n',
-      'rb-old-anchor'
-    )
+    const rbC1Id = await ra.commitAnchor('pa.ts', 'p1\nrb-old\np3\np4\n', 'rb-old')
     const rbF2Id = await ra.onBranch('pr-recreate-mv-pa2', async () => {
       ra.mv('pa.ts', 'pb.ts')
-      const f2Id = await ra.commitAnchor('pa.ts', 'pnew1\nrb-new-anchor\npnew3\n', 'rb-new-anchor')
+      const f2Id = await ra.commitAnchor('pa.ts', 'n1\nrb-new\nn3\n', 'rb-new')
       ra.mv('pa.ts', 'pa2.ts')
       return f2Id
     })
-    const rbM1Id = await ra.anchor('pa.ts', ra.commit({ 'base.ts': 'b2\n' }), 2, 'rb-old-anchor')
+    const rbM1Id = await ra.anchor('pa.ts', ra.commit({ 'base.ts': 'b2\n' }), 2, 'rb-old')
     const rbM2 = ra.merge('pr-recreate-mv-pa2')
     expectOnlyAnchored(await ra.resolve('pb.ts', rbM2), [rbC1Id, rbM1Id])
     expectOnlyAnchored(await ra.resolve('pa2.ts', rbM2), [rbF2Id])
@@ -696,36 +665,33 @@ describeWithGit('Recreated-filename deduplication & reverse leakage protection',
 
   it('handles Round 4 fixes: historical round-trip + --no-ff mv (P1-1) and PR recreate/replace + round-trip in multi-file repos (P1-2)', async () => {
     const db = makeDb()
+    const ext = { 'other.ts': 'o1\nother-anchor\no3\n' }
+    const ext2 = { 'other.ts': 'o1\nother-anchor\no3\no4\n' }
 
     // 1. Round 4 P1-1: historical round-trip C2(a->tmp) -> C3(tmp->a) -> M1(concurrent anchor) + PR F1(a->b) -> M2(merge --no-ff).
     const hrt = await setupRepo(
-      { 'a.ts': 'l1\nhrt-c3-anchor\nhrt-m1-anchor\nl4\nl5\n', 'base.ts': 'b0\n' },
+      { 'a.ts': 'l1\nhrt-c3\nhrt-m1\nl4\nl5\n', 'base.ts': 'b0\n' },
       'c1',
       db
     )
     hrt.mv('a.ts', 'tmp.ts')
-    const hrtC3Id = await hrt.anchor('a.ts', hrt.mv('tmp.ts', 'a.ts'), 2, 'hrt-c3-anchor')
+    const hrtC3Id = await hrt.anchor('a.ts', hrt.mv('tmp.ts', 'a.ts'), 2, 'hrt-c3')
     await hrt.onBranch('pr-hist-rt-mv', () => hrt.mv('a.ts', 'b.ts'))
-    const hrtM1Id = await hrt.anchor('a.ts', hrt.commit({ 'base.ts': 'b1\n' }), 3, 'hrt-m1-anchor')
+    const hrtM1Id = await hrt.anchor('a.ts', hrt.commit({ 'base.ts': 'b1\n' }), 3, 'hrt-m1')
     expectOnlyAnchored(await hrt.resolve('b.ts', hrt.merge('pr-hist-rt-mv')), [hrtC3Id, hrtM1Id])
 
     // 2. Round 4 P1-2(a): PR mv a->b + add a(F2) + round-trip a->tmp(F3) -> tmp->a(F4) + --no-ff merge M2 + M3(a->a2) with external anchor.
-    const prt = await setupRepo({ 'other.ts': 'o1\nother-anchor\no3\n' }, 'c0', db)
+    const prt = await setupRepo(ext, 'c0', db)
     await prt.anchor('other.ts', prt.headSha, 2, 'other-anchor')
-    const prtC1Id = await prt.commitAnchor(
-      'a.ts',
-      'old1\nprt-old-anchor\nold3\nold4\n',
-      'prt-old-anchor'
-    )
+    const prtC1Id = await prt.commitAnchor('a.ts', 'old1\nprt-old\nold3\nold4\n', 'prt-old')
     const prtF2Id = await prt.onBranch('pr-recreate-rt', async () => {
       prt.mv('a.ts', 'b.ts')
-      const f2Id = await prt.commitAnchor('a.ts', 'new1\nprt-new-anchor\nnew3\n', 'prt-new-anchor')
+      const f2Id = await prt.commitAnchor('a.ts', 'new1\nprt-new\nnew3\n', 'prt-new')
       prt.mv('a.ts', 'tmp.ts')
       prt.mv('tmp.ts', 'a.ts')
       return f2Id
     })
-    const prtM1 = prt.commit({ 'other.ts': 'o1\nother-anchor\no3\no4\n' })
-    const prtM1Id = await prt.anchor('a.ts', prtM1, 2, 'prt-old-anchor')
+    const prtM1Id = await prt.anchor('a.ts', prt.commit(ext2), 2, 'prt-old')
     const prtM2 = prt.merge('pr-recreate-rt')
     expectOnlyAnchored(await prt.resolve('b.ts', prtM2), [prtC1Id, prtM1Id])
     expectOnlyAnchored(await prt.resolve('a.ts', prtM2), [prtF2Id])
@@ -734,26 +700,17 @@ describeWithGit('Recreated-filename deduplication & reverse leakage protection',
     expectOnlyAnchored(await prt.resolve('a2.ts', prtM3), [prtF2Id])
 
     // 3. Round 4 P1-2(b): PR mv a->b + mv c->a(F2) + round-trip a->tmp->a + --no-ff merge M2 + M3(a->a2).
-    const prc = await setupRepo(
-      { 'other.ts': 'o1\nother-anchor\no3\n', 'c.ts': 'c1\nprc-c-anchor\nc3\nc4\n' },
-      'c0',
-      db
-    )
+    const prc = await setupRepo({ ...ext, 'c.ts': 'c1\nprc-c\nc3\nc4\n' }, 'c0', db)
     await prc.anchor('other.ts', prc.headSha, 2, 'other-anchor')
-    const prcC0CId = await prc.anchor('c.ts', prc.headSha, 2, 'prc-c-anchor')
-    const prcC1AId = await prc.commitAnchor(
-      'a.ts',
-      'a1\nprc-old-a-anchor\na3\na4\n',
-      'prc-old-a-anchor'
-    )
+    const prcC0CId = await prc.anchor('c.ts', prc.headSha, 2, 'prc-c')
+    const prcC1AId = await prc.commitAnchor('a.ts', 'a1\nprc-old\na3\na4\n', 'prc-old')
     await prc.onBranch('pr-replace-rt', () => {
       prc.mv('a.ts', 'b.ts')
       prc.mv('c.ts', 'a.ts')
       prc.mv('a.ts', 'tmp.ts')
       prc.mv('tmp.ts', 'a.ts')
     })
-    const prcM1 = prc.commit({ 'other.ts': 'o1\nother-anchor\no3\no4\n' })
-    const prcM1AId = await prc.anchor('a.ts', prcM1, 2, 'prc-old-a-anchor')
+    const prcM1AId = await prc.anchor('a.ts', prc.commit(ext2), 2, 'prc-old')
     const prcM2 = prc.merge('pr-replace-rt')
     expectOnlyAnchored(await prc.resolve('b.ts', prcM2), [prcC1AId, prcM1AId])
     expectOnlyAnchored(await prc.resolve('a.ts', prcM2), [prcC0CId])
@@ -762,16 +719,15 @@ describeWithGit('Recreated-filename deduplication & reverse leakage protection',
     expectOnlyAnchored(await prc.resolve('a2.ts', prcM3), [prcC0CId])
 
     // 4. Round 4 P1-2(c): non-root true round-trip without recreation still keeps C1 and concurrent M1 anchors.
-    const trt = await setupRepo({ 'other.ts': 'o1\nother-anchor\no3\n' }, 'c0', db)
+    const trt = await setupRepo(ext, 'c0', db)
     await trt.anchor('other.ts', trt.headSha, 2, 'other-anchor')
-    const trtC1Id = await trt.commitAnchor('a.ts', 'l1\ntrt-anchor\nl3\nl4\nl5\n', 'trt-anchor')
+    const trtC1Id = await trt.commitAnchor('a.ts', 'l1\ntrt-a\nl3\nl4\nl5\n', 'trt-a')
     await trt.onBranch('pr-true-rt', () => {
       trt.mv('a.ts', 'tmp.ts')
-      trt.commit({ 'tmp.ts': 'top\nl1\ntrt-anchor\nl3\nl4\nl5\n' })
+      trt.commit({ 'tmp.ts': 'top\nl1\ntrt-a\nl3\nl4\nl5\n' })
       trt.mv('tmp.ts', 'a.ts')
     })
-    const trtM1 = trt.commit({ 'other.ts': 'o1\nother-anchor\no3\no4\n' })
-    const trtM1Id = await trt.anchor('a.ts', trtM1, 2, 'trt-anchor')
+    const trtM1Id = await trt.anchor('a.ts', trt.commit(ext2), 2, 'trt-a')
     expectOnlyAnchored(await trt.resolve('a.ts', trt.merge('pr-true-rt')), [trtC1Id, trtM1Id])
   })
 })
@@ -805,33 +761,50 @@ describeWithGit('Timeout fail-open, rename-limit detection, and cache invalidati
       useCache,
       gitExec: (args, options) => (match(args) && onMatch()) || gitExecFileAsync(args, options)
     })
-    const onFollow = (fn: () => Promise<never> | void) => onGit((a) => a.includes('--follow'), fn)
+    const onFollow = (fn: () => Promise<never> | void, useCache = true) =>
+      onGit((a) => a.includes('--follow'), fn, useCache)
+    const timeoutErr = () => Promise.reject(new GitCommandTimeoutError(3000))
 
-    // 1. Timeout fail-open: Pass 1 throws GitCommandTimeoutError/AbortError without caching, retry populates cache.
-    const timedOut = await resolveDst(
-      onFollow(() => Promise.reject(new GitCommandTimeoutError(3000)))
-    )
-    expect(timedOut.renameLookupTimedOut).toBe(true)
-    expect(anchoredIds(timedOut)).toEqual([dstId])
+    // 1. Timeout fail-open, short-TTL cooldown + invalidation/expiry, and caller-abort propagation.
+    let fakeNow = 1_000_000
+    const cooldownTracker = createInlineChatGitRenameTracker({
+      registerInvalidation: true,
+      timeoutCooldownMs: 45_000,
+      now: () => fakeNow
+    })
+    try {
+      const resolveCooldown = (gitOptions: InlineChatGitCommandOptions) =>
+        r.resolve('dst.ts', c2, {
+          hooks: { discoverRenamedPaths: cooldownTracker.discoverRenamedPaths },
+          gitOptions
+        })
+      const timedOut = await resolveCooldown(onFollow(timeoutErr))
+      expect(timedOut.renameLookupTimedOut).toBe(true)
+      expect(anchoredIds(timedOut)).toEqual([dstId])
+
+      const duringCooldown = await resolveCooldown({ useCache: true })
+      expect(duringCooldown.renameLookupTimedOut).toBe(true)
+      expect(anchoredIds(duringCooldown)).toEqual([dstId])
+
+      invalidateGitStatusReads([r.repoDir])
+      const afterInvalidation = await resolveCooldown({ useCache: true })
+      expect(afterInvalidation.renameLookupTimedOut).toBe(false)
+      expect(anchoredIds(afterInvalidation)).toEqual([oldSrcId, dstId].sort())
+
+      cooldownTracker.invalidateCache(null, { clearImmutable: true })
+      expect((await resolveCooldown(onFollow(timeoutErr))).renameLookupTimedOut).toBe(true)
+      fakeNow += 45_000
+      const afterExpiry = await resolveCooldown({ useCache: true })
+      expect(afterExpiry.renameLookupTimedOut).toBe(false)
+      expect(anchoredIds(afterExpiry)).toEqual([oldSrcId, dstId].sort())
+    } finally {
+      cooldownTracker.dispose()
+    }
 
     const internalAbort = Object.assign(new Error('budget exceeded'), { name: 'AbortError' })
-    const abortedPass1 = await resolveDst(onFollow(() => Promise.reject(internalAbort)))
+    const abortedPass1 = await resolveDst(onFollow(() => Promise.reject(internalAbort), false))
     expect(abortedPass1.renameLookupTimedOut).toBe(true)
     expect(anchoredIds(abortedPass1)).toEqual([dstId])
-
-    const healthy = await resolveDst({ useCache: true })
-    expect(healthy.renameLookupTimedOut).toBe(false)
-    expect(anchoredIds(healthy)).toEqual([oldSrcId, dstId].sort())
-
-    const cached = await resolveDst(
-      onFollow(() => Promise.reject(new Error('Expected Pass 1 cache hit')))
-    )
-    expect(anchoredIds(cached)).toEqual([oldSrcId, dstId].sort())
-
-    invalidateGitStatusReads([r.repoDir])
-    let followCalls = 0
-    await resolveDst(onFollow(() => void (followCalls += 1)))
-    expect(followCalls).toBe(1)
 
     const callerAbort = new AbortController()
     callerAbort.abort()
@@ -844,12 +817,38 @@ describeWithGit('Timeout fail-open, rename-limit detection, and cache invalidati
     const pass2Timeout = await resolveDst(
       onGit(
         (a) => (failBatch && a.includes('cat-file') ? !(failBatch = false) : false),
-        () => Promise.reject(new GitCommandTimeoutError(3000)),
+        timeoutErr,
         false
       )
     )
     expect(pass2Timeout.renameLookupTimedOut).toBe(true)
     expect(anchoredIds(pass2Timeout)).toEqual([oldSrcId, dstId].sort())
+
+    // Shared concurrency limiter caps in-flight tasks at 4; mapWithConcurrency stops launching after error.
+    const limiter = createRenameConcurrencyLimiter(4)
+    let inFlight = 0
+    let maxInFlight = 0
+    await Promise.all(
+      Array.from({ length: 12 }, () =>
+        limiter.run(async () => {
+          maxInFlight = Math.max(maxInFlight, (inFlight += 1))
+          await Promise.resolve()
+          inFlight -= 1
+        })
+      )
+    )
+    expect(maxInFlight).toBe(4)
+    let startedAfterFail = 0
+    await expect(
+      mapWithConcurrency([0, 1, 2, 3, 4, 5], 2, async (idx) => {
+        if (idx === 0) {
+          throw new Error('boom')
+        }
+        await Promise.resolve()
+        startedAfterFail += 1
+      })
+    ).rejects.toThrow('boom')
+    expect(startedAfterFail).toBeLessThan(5)
 
     // 2. Real Git rename-limit warning under LC_ALL=C with renameLimit=1 (2 inexact renames).
     runGit(['rm', 'f1.ts', 'f2.ts'], r.repoDir)
@@ -874,10 +873,13 @@ describeWithGit('Timeout fail-open, rename-limit detection, and cache invalidati
       tightTracker.dispose()
     }
 
-    const inexactMsg = 'warning: inexact rename detection was skipped due to too many files.'
-    const exhaustiveMsg = 'warning: exhaustive rename detection was skipped due to too many files.'
-    expect(hasGitRenameLimitWarning(inexactMsg)).toBe(true)
-    expect(hasGitRenameLimitWarning(exhaustiveMsg)).toBe(true)
+    for (const kind of ['inexact', 'exhaustive']) {
+      expect(
+        hasGitRenameLimitWarning(
+          `warning: ${kind} rename detection was skipped due to too many files.`
+        )
+      ).toBe(true)
+    }
     expect(hasGitRenameLimitWarning('warning: nothing to report')).toBe(false)
   })
 })

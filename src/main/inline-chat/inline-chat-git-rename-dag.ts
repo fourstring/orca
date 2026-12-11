@@ -13,7 +13,7 @@ export type CutoffCommit = {
 
 export type RenamedAwayStep = {
   commitSha: string
-  firstParentSha: string | null
+  edgeParentSha: string | null
   newPath: string
   isMerge: boolean
 }
@@ -171,7 +171,7 @@ export function walkCommitWindowRenames(params: {
         params.knownPaths.add(rename.oldPath)
         recordRenameStep(params.discoveredRenameSteps, {
           commitSha: node.commitSha,
-          firstParentSha: edge.parentSha,
+          edgeParentSha: edge.parentSha,
           isMerge,
           oldPath: rename.oldPath,
           newPath: rename.newPath
@@ -211,7 +211,7 @@ export function buildRenamedAwayCommitMap(
     }
     map.set(step.oldPath, {
       commitSha: step.commitSha,
-      firstParentSha: step.firstParentSha ?? null,
+      edgeParentSha: step.edgeParentSha ?? null,
       newPath: step.newPath,
       isMerge: step.isMerge
     })
@@ -238,7 +238,7 @@ export function buildRenamedIntoCommitMap(
     }
     map.set(step.newPath, {
       commitSha: step.commitSha,
-      firstParentSha: step.firstParentSha ?? null,
+      firstParentSha: step.edgeParentSha ?? null,
       renameInSourcePath: step.oldPath
     })
   }
