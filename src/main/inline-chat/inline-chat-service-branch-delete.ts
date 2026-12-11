@@ -1,0 +1,252 @@
+import type { z } from 'zod'
+import type {
+  InlineChatDeleteResult,
+  InlineChatForkResult,
+  ResolvedInlineChatThread
+} from '../../shared/inline-chat/inline-chat-types'
+import type {
+  InlineChatBranchInWorkspaceParams,
+  InlineChatDeleteAnchorParams,
+  InlineChatDeleteThreadParams,
+  InlineChatForkParams,
+  InlineChatRenameThreadParams
+} from '../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
+import type { StructuredAgentSessionCaller } from '../native-chat/agent-session-wire/host/structured-agent-session-host-types'
+import { InlineChatThreadNotFoundError } from './inline-chat-session-bridge'
+import {
+  readBestEffortWorktreeRemoteKeys,
+  type InlineChatServiceMutationContext
+} from './inline-chat-service-create'
+import {
+  emitThreadCreatedEvent,
+  projectSingleThreadResult
+} from './inline-chat-service-projections'
+import { computeInlineChatAnchorInstructionsKey } from './inline-chat-turn-context'
+import { resolveInlineChatWorktreeContext } from './inline-chat-worktree-context'
+
+export async function forkInlineChatServiceThread(
+  ctx: InlineChatServiceMutationContext,
+  params: z.output<typeof InlineChatForkParams>,
+  caller?: StructuredAgentSessionCaller,
+  signal?: AbortSignal
+): Promise<InlineChatForkResult> {
+  const db = ctx.requireWritableDb({ createIfMissing: false })
+  const sourceThread = db?.getThreadById(params.sourceThreadId) ?? null
+  if (!db || !sourceThread) {
+    throw new InlineChatThreadNotFoundError(params.sourceThreadId)
+  }
+  const worktree = await resolveInlineChatWorktreeContext(ctx.runtime, params.worktree)
+  const sourceAnchor = db.getAnchorById(sourceThread.anchorId)
+  const expectedInstructionsKey = sourceAnchor
+    ? computeInlineChatAnchorInstructionsKey(sourceAnchor, sourceThread)
+    : undefined
+  const remoteKeys = sourceAnchor
+    ? await readBestEffortWorktreeRemoteKeys(ctx, worktree, sourceAnchor.anchorFilePath, signal)
+    : []
+  const forked = await ctx.ensureSessionBridge(db).forkThread({
+    worktree: params.worktree,
+    currentWorkspaceId: worktree.workspaceId,
+    currentWorktreeIdentityKey: worktree.worktreeIdentityKey,
+    sourceThreadId: params.sourceThreadId,
+    throughItemId: params.throughItemId,
+    caller,
+    title: params.title,
+    remoteKeys,
+    expectedInstructionsKey,
+    clientOperationId: params.clientOperationId
+  })
+  if (!forked.replayed) {
+    emitThreadCreatedEvent(ctx.eventBus, {
+      repoCommonDirKey: forked.anchor.repoCommonDirKey,
+      remoteKeys: forked.remoteKeys,
+      anchor: forked.anchor,
+      thread: forked.thread
+    })
+  }
+  return {
+    thread: projectSingleThreadResult({
+      thread: forked.thread,
+      currentWorktreeIdentityKey: worktree.worktreeIdentityKey,
+      ctx: ctx.metadataContext(),
+      agentIdOverride: forked.agentId,
+      supportsPermissionModeOverride: forked.supportsPermissionMode
+    })
+  }
+}
+
+export async function branchInlineChatServiceThread(
+  ctx: InlineChatServiceMutationContext,
+  params: z.output<typeof InlineChatBranchInWorkspaceParams>,
+  caller?: StructuredAgentSessionCaller,
+  signal?: AbortSignal
+): Promise<InlineChatForkResult> {
+  const db = ctx.requireWritableDb({ createIfMissing: false })
+  const sourceThread = db?.getThreadById(params.sourceThreadId) ?? null
+  if (!db || !sourceThread) {
+    throw new InlineChatThreadNotFoundError(params.sourceThreadId)
+  }
+  const worktree = await resolveInlineChatWorktreeContext(ctx.runtime, params.worktree)
+  const sourceAnchor = db.getAnchorById(sourceThread.anchorId)
+  const remoteKeys = sourceAnchor
+    ? await readBestEffortWorktreeRemoteKeys(ctx, worktree, sourceAnchor.anchorFilePath, signal)
+    : []
+  const branched = await ctx.ensureSessionBridge(db).branchInWorkspace({
+    worktree: params.worktree,
+    currentWorkspaceId: worktree.workspaceId,
+    currentWorktreeIdentityKey: worktree.worktreeIdentityKey,
+    sourceThreadId: params.sourceThreadId,
+    throughItemId: params.throughItemId,
+    agent: params.agent,
+    caller,
+    permissionMode: params.permissionMode,
+    options: params.options,
+    selection: params.selection,
+    title: params.title,
+    remoteKeys,
+    clientOperationId: params.clientOperationId
+  })
+  if (!branched.replayed) {
+    emitThreadCreatedEvent(ctx.eventBus, {
+      repoCommonDirKey: branched.anchor.repoCommonDirKey,
+      remoteKeys: branched.remoteKeys,
+      anchor: branched.anchor,
+      thread: branched.thread
+    })
+  }
+  return {
+    thread: projectSingleThreadResult({
+      thread: branched.thread,
+      currentWorktreeIdentityKey: worktree.worktreeIdentityKey,
+      ctx: ctx.metadataContext(),
+      agentIdOverride: branched.agentId,
+      supportsPermissionModeOverride: branched.supportsPermissionMode
+    })
+  }
+}
+
+export async function deleteInlineChatServiceThread(
+  ctx: InlineChatServiceMutationContext,
+  params: z.output<typeof InlineChatDeleteThreadParams>
+): Promise<InlineChatDeleteResult> {
+  const db = ctx.requireWritableDb({ createIfMissing: false })
+  if (!db) {
+    return { outcome: 'deleted' }
+  }
+  const result = await ctx.ensureSessionBridge(db).deleteThread(params.threadId)
+  if (result.outcome === 'refused') {
+    return { outcome: 'refused', reason: result.reason }
+  }
+  const removed = result.deletedThread
+  if (removed?.deleted && removed.anchorId && removed.sessionId && removed.repoCommonDirKey) {
+    ctx.forgetSession(removed.sessionId)
+    ctx.eventBus.emit({
+      type: 'threadDeleted',
+      repoCommonDirKey: removed.repoCommonDirKey,
+      remoteKeys: removed.remoteKeys,
+      anchorId: removed.anchorId,
+      threadId: params.threadId,
+      sessionId: removed.sessionId,
+      anchorDeleted: removed.anchorDeleted
+    })
+    if (removed.anchorDeleted && removed.anchorFilePath) {
+      ctx.eventBus.emit({
+        type: 'anchorDeleted',
+        repoCommonDirKey: removed.repoCommonDirKey,
+        remoteKeys: removed.remoteKeys,
+        anchorId: removed.anchorId,
+        anchorFilePath: removed.anchorFilePath
+      })
+    }
+  }
+  return {
+    outcome: 'deleted',
+    ...(result.deletedAnchorId ? { deletedAnchorId: result.deletedAnchorId } : {})
+  }
+}
+
+export async function deleteInlineChatServiceAnchor(
+  ctx: InlineChatServiceMutationContext,
+  params: z.output<typeof InlineChatDeleteAnchorParams>
+): Promise<InlineChatDeleteResult> {
+  const db = ctx.requireWritableDb({ createIfMissing: false })
+  if (!db) {
+    return { outcome: 'deleted' }
+  }
+  const preThreads = db.listThreadsForAnchor(params.anchorId)
+  const threadIdBySession = new Map(preThreads.map((thread) => [thread.sessionId, thread.id]))
+  const result = await ctx.ensureSessionBridge(db).deleteAnchor(params.anchorId)
+  if (result.outcome === 'refused') {
+    for (const removed of result.partiallyDeletedThreads) {
+      if (removed.deleted && removed.anchorId && removed.sessionId && removed.repoCommonDirKey) {
+        ctx.forgetSession(removed.sessionId)
+        ctx.eventBus.emit({
+          type: 'threadDeleted',
+          repoCommonDirKey: removed.repoCommonDirKey,
+          remoteKeys: removed.remoteKeys,
+          anchorId: removed.anchorId,
+          threadId: threadIdBySession.get(removed.sessionId) ?? removed.sessionId,
+          sessionId: removed.sessionId,
+          anchorDeleted: removed.anchorDeleted
+        })
+        if (removed.anchorDeleted && removed.anchorFilePath) {
+          ctx.eventBus.emit({
+            type: 'anchorDeleted',
+            repoCommonDirKey: removed.repoCommonDirKey,
+            remoteKeys: removed.remoteKeys,
+            anchorId: removed.anchorId,
+            anchorFilePath: removed.anchorFilePath
+          })
+        }
+      }
+    }
+    return { outcome: 'refused', reason: result.reason }
+  }
+  const deletedAnchor = result.deletedAnchor
+  if (deletedAnchor?.deleted && deletedAnchor.repoCommonDirKey && deletedAnchor.anchorFilePath) {
+    for (const sessionId of deletedAnchor.deletedSessionIds) {
+      ctx.forgetSession(sessionId)
+    }
+    ctx.eventBus.emit({
+      type: 'anchorDeleted',
+      repoCommonDirKey: deletedAnchor.repoCommonDirKey,
+      remoteKeys: deletedAnchor.remoteKeys,
+      anchorId: params.anchorId,
+      anchorFilePath: deletedAnchor.anchorFilePath
+    })
+  }
+  return {
+    outcome: 'deleted',
+    ...(result.deletedAnchorId ? { deletedAnchorId: result.deletedAnchorId } : {})
+  }
+}
+
+export function renameInlineChatServiceThread(
+  ctx: InlineChatServiceMutationContext,
+  params: z.output<typeof InlineChatRenameThreadParams>
+): { thread: ResolvedInlineChatThread } {
+  const db = ctx.requireWritableDb({ createIfMissing: false })
+  const updated = db?.renameThread(params.threadId, params.title.trim()) ?? null
+  if (!db || !updated) {
+    throw new InlineChatThreadNotFoundError(params.threadId)
+  }
+  const anchor = db.getAnchorById(updated.anchorId)
+  if (anchor) {
+    ctx.eventBus.emit({
+      type: 'threadUpdated',
+      repoCommonDirKey: anchor.repoCommonDirKey,
+      remoteKeys: db.getAnchorRemotes(anchor.id),
+      anchorId: updated.anchorId,
+      threadId: updated.id,
+      sessionId: updated.sessionId,
+      title: updated.title,
+      updatedAt: updated.updatedAt
+    })
+  }
+  return {
+    thread: projectSingleThreadResult({
+      thread: updated,
+      currentWorktreeIdentityKey: null,
+      ctx: ctx.metadataContext()
+    })
+  }
+}
