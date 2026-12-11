@@ -75,7 +75,7 @@ export type AnchorPromotionAction =
       kind: 'orphan'
       anchor: InlineChatAnchorRecord
     }
-  | { kind: 'keep-active' }
+  | { kind: 'keep-active'; anchor: InlineChatAnchorRecord; cacheable: boolean }
 
 function computeShiftedMdBlockLines(
   anchor: InlineChatAnchorRecord,

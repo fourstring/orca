@@ -15,10 +15,17 @@ import {
   type PlannedAnchorCommitCandidate
 } from './inline-chat-uncommitted-history-parser'
 import {
+  clearUncommittedPromoterKeepActiveCache,
+  filterUncachedPromoterAnchors,
+  recordCacheableKeepActiveActions,
+  shouldUsePromoterKeepActiveCache
+} from './inline-chat-uncommitted-keep-active-cache'
+import {
   createPromotionRunState,
   getOrLoadCommitBlobLines,
   getOrLoadCommitChain,
   getOrLoadCommitMetadata,
+  getOrLoadHasInProgressGitOperation,
   getOrLoadIsCommitAncestor,
   getOrLoadIsCommitReachableFromLocalBranch,
   getOrLoadLiveSourceLines,
@@ -39,6 +46,7 @@ import {
   type LiveMatchOutcome
 } from './inline-chat-uncommitted-promoter-mutations'
 
+export { clearUncommittedPromoterKeepActiveCache }
 export type {
   CreateUncommittedPromoterOptions,
   InlineChatAnchorBaseAdvancedEvent,
@@ -105,46 +113,31 @@ async function scanTipsForCommitMatch(
   anchor: InlineChatAnchorRecord,
   tips: readonly string[],
   index = 0
-): Promise<CommitMatchOutcome | null> {
+): Promise<{ match: CommitMatchOutcome | null; degraded: boolean }> {
   if (index >= tips.length) {
-    return null
+    return { match: null, degraded: false }
   }
   const snapshot = await getOrLoadCommitChain(state, anchor.baseCommitSha, tips[index])
-  const { candidates } = planAnchorCommitCandidates(anchor.anchorFilePath, snapshot)
-  const match = await findEarliestCommitMatch(state, anchor, candidates)
+  const plan = planAnchorCommitCandidates(anchor.anchorFilePath, snapshot)
+  const match = await findEarliestCommitMatch(state, anchor, plan.candidates)
   if (match) {
-    return match
+    return { match, degraded: false }
   }
-  return scanTipsForCommitMatch(state, anchor, tips, index + 1)
+  const rest = await scanTipsForCommitMatch(state, anchor, tips, index + 1)
+  return { match: rest.match, degraded: plan.degraded || rest.degraded }
 }
 
-async function matchAnchorInLivePath(
+async function matchAnchorInLiveSource(
   state: PromotionRunState,
   anchor: InlineChatAnchorRecord,
+  source: InlineChatUncommittedSource,
   filePath: string
 ): Promise<LiveMatchOutcome | null> {
-  const sourceOrder: readonly InlineChatUncommittedSource[] =
-    anchor.uncommittedSource === 'index' ? ['index', 'working-tree'] : ['working-tree', 'index']
-
-  const primary = await getOrLoadLiveSourceLines(state, sourceOrder[0], filePath)
-  if (primary.lines) {
-    const matched = relocateAnchorByHashAndContext(primary.lines, anchor, primary.windowHashCache)
-    if (matched) {
-      return { filePath, range: matched, lines: primary.lines }
-    }
-  }
-  const secondary = await getOrLoadLiveSourceLines(state, sourceOrder[1], filePath)
-  if (secondary.lines) {
-    const matched = relocateAnchorByHashAndContext(
-      secondary.lines,
-      anchor,
-      secondary.windowHashCache
-    )
-    if (matched) {
-      return { filePath, range: matched, lines: secondary.lines }
-    }
-  }
-  return null
+  const parsed = await getOrLoadLiveSourceLines(state, source, filePath)
+  const matched = parsed.lines
+    ? relocateAnchorByHashAndContext(parsed.lines, anchor, parsed.windowHashCache)
+    : null
+  return matched && parsed.lines ? { filePath, range: matched, lines: parsed.lines } : null
 }
 
 async function matchAnchorInLivePaths(
@@ -156,24 +149,31 @@ async function matchAnchorInLivePaths(
   if (index >= paths.length) {
     return null
   }
-  const match = await matchAnchorInLivePath(state, anchor, paths[index])
-  if (match) {
-    return match
-  }
-  return matchAnchorInLivePaths(state, anchor, paths, index + 1)
+  const filePath = paths[index]
+  const primary: InlineChatUncommittedSource =
+    anchor.uncommittedSource === 'index' ? 'index' : 'working-tree'
+  const secondary: InlineChatUncommittedSource = primary === 'index' ? 'working-tree' : 'index'
+  const match =
+    (await matchAnchorInLiveSource(state, anchor, primary, filePath)) ??
+    (await matchAnchorInLiveSource(state, anchor, secondary, filePath))
+  return match ?? matchAnchorInLivePaths(state, anchor, paths, index + 1)
 }
 
 async function findLiveWorktreeMatch(
   state: PromotionRunState,
   anchor: InlineChatAnchorRecord,
   fallbackPaths: readonly string[]
-): Promise<LiveMatchOutcome | null> {
+): Promise<{ match: LiveMatchOutcome | null; degraded: boolean }> {
   const direct = await matchAnchorInLivePaths(state, anchor, fallbackPaths)
   if (direct) {
-    return direct
+    return { match: direct, degraded: false }
   }
-  const stagedTargets = await getOrLoadStagedRenamesForPaths(state, fallbackPaths)
-  return stagedTargets.length > 0 ? matchAnchorInLivePaths(state, anchor, stagedTargets) : null
+  const { targets, degraded } = await getOrLoadStagedRenamesForPaths(state, fallbackPaths)
+  if (targets.length === 0) {
+    return { match: null, degraded }
+  }
+  const renamed = await matchAnchorInLivePaths(state, anchor, targets)
+  return { match: renamed, degraded: renamed ? false : degraded }
 }
 
 async function buildPromoteAction(
@@ -191,31 +191,53 @@ async function evaluateUncommittedAnchor(
   lineage: LineageResolution
 ): Promise<AnchorPromotionAction> {
   if (lineage.kind === 'dormant') {
-    return { kind: 'keep-active' }
+    return { kind: 'keep-active', anchor, cacheable: true }
   }
   if (lineage.kind === 'reflog-branch-switch') {
-    const reflogMatch = await scanTipsForCommitMatch(state, anchor, [lineage.prevTip])
+    const reflogResult = await scanTipsForCommitMatch(state, anchor, [lineage.prevTip])
     // Branch-switch reflog miss MUST keep the anchor active rather than falsely orphaning it.
-    return reflogMatch ? buildPromoteAction(state, anchor, reflogMatch) : { kind: 'keep-active' }
+    return reflogResult.match
+      ? buildPromoteAction(state, anchor, reflogResult.match)
+      : { kind: 'keep-active', anchor, cacheable: !reflogResult.degraded }
   }
 
   const snapshot = await getOrLoadCommitChain(state, anchor.baseCommitSha, lineage.tipSha)
-  const { candidates, fallbackPaths } = planAnchorCommitCandidates(anchor.anchorFilePath, snapshot)
-  const commitMatch = await findEarliestCommitMatch(state, anchor, candidates)
+  const plan = planAnchorCommitCandidates(anchor.anchorFilePath, snapshot)
+  const commitMatch = await findEarliestCommitMatch(state, anchor, plan.candidates)
   if (commitMatch) {
     return buildPromoteAction(state, anchor, commitMatch)
   }
-  const liveMatch = await findLiveWorktreeMatch(state, anchor, fallbackPaths)
-  if (liveMatch) {
-    return { kind: 'advance-base', anchor, newBaseCommitSha: state.headSha, match: liveMatch }
+  const liveResult = await findLiveWorktreeMatch(state, anchor, plan.fallbackPaths)
+  if (liveResult.match) {
+    return {
+      kind: 'advance-base',
+      anchor,
+      newBaseCommitSha: state.headSha,
+      match: liveResult.match
+    }
   }
+  let siblingDegraded = false
   if (anchor.baseCommitSha !== null) {
     const siblingTips = await getOrLoadReachableSiblingTipsForBase(state, anchor.baseCommitSha)
-    const siblingMatch =
-      siblingTips.length > 0 ? await scanTipsForCommitMatch(state, anchor, siblingTips) : null
-    if (siblingMatch) {
-      return buildPromoteAction(state, anchor, siblingMatch)
+    if (siblingTips.length > 0) {
+      const siblingResult = await scanTipsForCommitMatch(state, anchor, siblingTips)
+      if (siblingResult.match) {
+        return buildPromoteAction(state, anchor, siblingResult.match)
+      }
+      siblingDegraded = siblingResult.degraded
     }
+  }
+  const degraded = plan.degraded || liveResult.degraded || siblingDegraded
+  // Unsaved editor buffers / stashed edits over unrelated commits, degraded Git reads, or in-progress
+  // merge/rebase/cherry-pick/revert operations MUST keep the anchor active rather than orphaning it.
+  if (degraded) {
+    return { kind: 'keep-active', anchor, cacheable: false }
+  }
+  if (!plan.anyTrackedPathTouched) {
+    return { kind: 'keep-active', anchor, cacheable: true }
+  }
+  if (await getOrLoadHasInProgressGitOperation(state)) {
+    return { kind: 'keep-active', anchor, cacheable: false }
   }
   return { kind: 'orphan', anchor }
 }
@@ -259,7 +281,13 @@ export function createUncommittedInlineChatPromoter(
     }
 
     const state = createPromotionRunState(context, headSha, maxCommitScan, maxReflogEntries)
-    const distinctBases = [...new Set(eligible.map((anchor) => anchor.baseCommitSha))]
+    const useKeepActiveCache = shouldUsePromoterKeepActiveCache(context.gitOptions)
+    const toEvaluate = await filterUncachedPromoterAnchors(state, eligible, useKeepActiveCache)
+    if (toEvaluate.length === 0) {
+      return
+    }
+
+    const distinctBases = [...new Set(toEvaluate.map((anchor) => anchor.baseCommitSha))]
     const resolvedLineages = await Promise.all(
       distinctBases.map(async (baseSha) => ({
         baseSha,
@@ -271,7 +299,7 @@ export function createUncommittedInlineChatPromoter(
     )
 
     const actions = await Promise.all(
-      eligible.map((anchor) =>
+      toEvaluate.map((anchor) =>
         evaluateUncommittedAnchor(
           state,
           anchor,
@@ -279,6 +307,7 @@ export function createUncommittedInlineChatPromoter(
         )
       )
     )
+    await recordCacheableKeepActiveActions(state, actions, useKeepActiveCache)
     for (const action of actions) {
       applyUncommittedPromotionAction(context, options, action)
     }

@@ -20,6 +20,7 @@ export type GitCommitChainSnapshot = {
   truncated: boolean
   initialChanges: GitCommitPathChange[] | null
   fallbackFullScan: boolean
+  degraded: boolean
 }
 
 export type PlannedAnchorCommitCandidate = {
@@ -31,6 +32,8 @@ export type PlannedAnchorCommitScan = {
   candidates: PlannedAnchorCommitCandidate[]
   finalPath: string
   fallbackPaths: string[]
+  anyTrackedPathTouched: boolean
+  degraded: boolean
 }
 
 function parseChangeEntry(
@@ -153,10 +156,15 @@ export function findStagedRenameTarget(
   return added.length === 1 ? added[0].path : null
 }
 
-function addBoundedPath(trackedPaths: Set<string>, path: string): void {
-  if (trackedPaths.size < MAX_TRACKED_PATHS) {
-    trackedPaths.add(path)
+function addBoundedPath(trackedPaths: Set<string>, path: string): boolean {
+  if (trackedPaths.has(path)) {
+    return false
   }
+  if (trackedPaths.size >= MAX_TRACKED_PATHS) {
+    return true
+  }
+  trackedPaths.add(path)
+  return false
 }
 
 /**
@@ -167,7 +175,7 @@ function applyCommitChangesToTrackedPaths(
   trackedPaths: Set<string>,
   preferredPath: string,
   changes: readonly GitCommitPathChange[]
-): { nextPreferred: string; checkPaths: string[] } {
+): { nextPreferred: string; checkPaths: string[]; touchedAny: boolean; overflowed: boolean } {
   const snapshotPaths = [...trackedPaths]
   const checkPaths: string[] = []
   const seenChecks = new Set<string>()
@@ -184,12 +192,15 @@ function applyCommitChangesToTrackedPaths(
     .map((entry) => entry.path)
 
   let nextPreferred = preferredPath
+  let touchedAny = false
+  let overflowed = false
   for (const tracked of snapshotPaths) {
     let hadRenameFromTracked = false
     for (const entry of changes) {
       if (entry.status === 'rename' && entry.oldPath === tracked) {
         hadRenameFromTracked = true
-        addBoundedPath(trackedPaths, entry.newPath)
+        touchedAny = true
+        overflowed = addBoundedPath(trackedPaths, entry.newPath) || overflowed
         addCheck(entry.newPath)
         if (tracked === nextPreferred) {
           nextPreferred = entry.newPath
@@ -202,13 +213,15 @@ function applyCommitChangesToTrackedPaths(
         (entry.status === 'rename' && entry.newPath === tracked)
     )
     if (touched) {
+      touchedAny = true
       addCheck(tracked)
     }
     if (!hadRenameFromTracked) {
       const deleted = changes.some((entry) => entry.status === 'delete' && entry.path === tracked)
       if (deleted) {
+        touchedAny = true
         if (addedPaths.length === 1) {
-          addBoundedPath(trackedPaths, addedPaths[0])
+          overflowed = addBoundedPath(trackedPaths, addedPaths[0]) || overflowed
           addCheck(addedPaths[0])
           if (tracked === nextPreferred) {
             nextPreferred = addedPaths[0]
@@ -224,7 +237,7 @@ function applyCommitChangesToTrackedPaths(
       }
     }
   }
-  return { nextPreferred, checkPaths }
+  return { nextPreferred, checkPaths, touchedAny, overflowed }
 }
 
 function buildFallbackPaths(
@@ -245,7 +258,13 @@ export function planAnchorCommitCandidates(
   snapshot: GitCommitChainSnapshot
 ): PlannedAnchorCommitScan {
   if (snapshot.commits.length === 0) {
-    return { candidates: [], finalPath: initialFilePath, fallbackPaths: [initialFilePath] }
+    return {
+      candidates: [],
+      finalPath: initialFilePath,
+      fallbackPaths: [initialFilePath],
+      anyTrackedPathTouched: false,
+      degraded: snapshot.degraded
+    }
   }
   if (snapshot.fallbackFullScan) {
     return {
@@ -254,48 +273,42 @@ export function planAnchorCommitCandidates(
         filePath: initialFilePath
       })),
       finalPath: initialFilePath,
-      fallbackPaths: [initialFilePath]
+      fallbackPaths: [initialFilePath],
+      anyTrackedPathTouched: true,
+      degraded: true
     }
   }
 
   const candidates: PlannedAnchorCommitCandidate[] = []
   const trackedPaths = new Set<string>([initialFilePath])
   let preferredPath = initialFilePath
+  let anyTrackedPathTouched = false
+  let degraded = snapshot.degraded
   let startIndex = 0
 
   if (snapshot.truncated) {
-    if (snapshot.initialChanges !== null) {
-      // `git diff base commits[0]` already spans base -> commits[0], so avoid re-applying commits[0].
-      const initialStep = applyCommitChangesToTrackedPaths(
-        trackedPaths,
-        preferredPath,
-        snapshot.initialChanges
-      )
-      preferredPath = initialStep.nextPreferred
-      for (const path of initialStep.checkPaths) {
-        candidates.push({ commitSha: snapshot.commits[0].sha, filePath: path })
-      }
-      startIndex = 1
-    } else {
-      // Unborn truncated history or overflowed initial diff: inspect commits[0] unconditionally.
-      const firstStep = applyCommitChangesToTrackedPaths(
-        trackedPaths,
-        preferredPath,
-        snapshot.commits[0].changes
-      )
-      preferredPath = firstStep.nextPreferred
-      const firstPaths = new Set<string>([...firstStep.checkPaths, ...trackedPaths])
-      for (const path of firstPaths) {
-        candidates.push({ commitSha: snapshot.commits[0].sha, filePath: path })
-      }
-      startIndex = 1
+    // `git diff base commits[0]` already spans base -> commits[0]; otherwise inspect commits[0] unconditionally.
+    const changesForFirst = snapshot.initialChanges ?? snapshot.commits[0].changes
+    const firstStep = applyCommitChangesToTrackedPaths(trackedPaths, preferredPath, changesForFirst)
+    preferredPath = firstStep.nextPreferred
+    anyTrackedPathTouched = anyTrackedPathTouched || firstStep.touchedAny
+    degraded = degraded || firstStep.overflowed
+    const firstPaths =
+      snapshot.initialChanges !== null
+        ? firstStep.checkPaths
+        : [...new Set<string>([...firstStep.checkPaths, ...trackedPaths])]
+    for (const path of firstPaths) {
+      candidates.push({ commitSha: snapshot.commits[0].sha, filePath: path })
     }
+    startIndex = 1
   }
 
   for (let index = startIndex; index < snapshot.commits.length; index += 1) {
     const commit = snapshot.commits[index]
     const step = applyCommitChangesToTrackedPaths(trackedPaths, preferredPath, commit.changes)
     preferredPath = step.nextPreferred
+    anyTrackedPathTouched = anyTrackedPathTouched || step.touchedAny
+    degraded = degraded || step.overflowed
     for (const path of step.checkPaths) {
       candidates.push({ commitSha: commit.sha, filePath: path })
     }
@@ -304,6 +317,8 @@ export function planAnchorCommitCandidates(
   return {
     candidates,
     finalPath: preferredPath,
-    fallbackPaths: buildFallbackPaths(preferredPath, initialFilePath, trackedPaths)
+    fallbackPaths: buildFallbackPaths(preferredPath, initialFilePath, trackedPaths),
+    anyTrackedPathTouched,
+    degraded
   }
 }

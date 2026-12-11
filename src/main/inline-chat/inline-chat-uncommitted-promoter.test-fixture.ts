@@ -55,22 +55,12 @@ export function cleanupPromoterTestAfterAll(): void {
   }
 }
 
-export function makeDb(): InlineChatDatabase {
-  const db = openInlineChatDatabase(':memory:')
-  openDatabases.push(db)
-  return db
-}
-
 export function runGit(args: string[], cwd: string): string {
   const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C', LANGUAGE: 'en' }
   delete env.GIT_DIR
   delete env.GIT_WORK_TREE
   delete env.GIT_INDEX_FILE
-  return execFileSync('git', [...GIT_CONFIG_ARGS, ...args], {
-    cwd,
-    encoding: 'utf8',
-    env
-  }).trim()
+  return execFileSync('git', [...GIT_CONFIG_ARGS, ...args], { cwd, encoding: 'utf8', env }).trim()
 }
 
 export function writeRepoFile(repoDir: string, relPath: string, content: string | Buffer): void {
@@ -92,12 +82,12 @@ export function commitFiles(
   return runGit(['rev-parse', 'HEAD'], repoDir)
 }
 
-export function amendFile(repoDir: string, relPath: string, content: string, msg: string): string {
-  writeRepoFile(repoDir, relPath, content)
-  runGit(['add', relPath], repoDir)
-  runGit(['commit', '--amend', '-m', msg], repoDir)
-  return runGit(['rev-parse', 'HEAD'], repoDir)
-}
+export const r = (startLine: number, startCol: number, endLine: number, endCol: number) => ({
+  startLine,
+  startCol,
+  endLine,
+  endCol
+})
 
 export const anchoredRange = (
   currentStartLine: number,
@@ -110,35 +100,6 @@ export const anchoredRange = (
   currentStartCol,
   currentEndLine,
   currentEndCol
-})
-
-export function initRepo(
-  files?: Record<string, string>,
-  message = 'initial commit'
-): { repoDir: string; headSha: string | null } {
-  const repoDir = mkdtempSync(join(tmpdir(), 'orca-ic-promoter-'))
-  tempRoots.push(repoDir)
-  runGit(['init'], repoDir)
-  runGit(['symbolic-ref', 'HEAD', 'refs/heads/main'], repoDir)
-  return { repoDir, headSha: files ? commitFiles(repoDir, files, message) : null }
-}
-
-export async function resolveGitIdentity(
-  repoDir: string,
-  filePath: string
-): Promise<InlineChatGitRepoIdentity> {
-  const identity = await resolveInlineChatRepoIdentity(repoDir, filePath)
-  if (identity.kind !== 'git') {
-    throw new Error(`Expected git identity, got ${identity.kind}`)
-  }
-  return identity
-}
-
-export const r = (startLine: number, startCol: number, endLine: number, endCol: number) => ({
-  startLine,
-  startCol,
-  endLine,
-  endCol
 })
 
 export function makeThreadInput(
@@ -156,92 +117,128 @@ export function makeThreadInput(
   }
 }
 
-export async function createUncommittedAnchor(params: {
-  db: InlineChatDatabase
-  repoDir: string
-  filePath: string
-  headSha: string | null
-  range: ReturnType<typeof r>
-  selectedRawText: string
-  worktreeKey?: string
-  source?: 'working-tree' | 'index'
-  mdBlockStartLine?: number | null
-  mdBlockEndLine?: number | null
-}) {
-  const identity = await resolveGitIdentity(params.repoDir, params.filePath)
-  const worktreeKey = params.worktreeKey ?? 'wt2:main'
-  const classified = await classifyInlineChatAnchorForCreate({
-    repoIdentity: identity,
-    filePath: params.filePath,
-    viewTarget: { kind: params.source ?? 'working-tree', headSha: params.headSha },
-    range: params.range,
-    selectedRawText: params.selectedRawText,
-    ownerWorktreeKey: worktreeKey,
-    mdBlockStartLine: params.mdBlockStartLine ?? null,
-    mdBlockEndLine: params.mdBlockEndLine ?? null
-  })
-  expect(classified.anchorKind).toBe('uncommitted')
-  return params.db.createAnchorAndThread(classified, makeThreadInput(worktreeKey))
-}
-
-export async function reanchorUncommittedAt(params: {
-  db: InlineChatDatabase
-  repoDir: string
-  anchorId: string
-  filePath: string
-  headSha: string | null
-  range: ReturnType<typeof r>
-  selectedRawText: string
-  worktreeKey?: string
-  updatedAt?: number
-}) {
-  const worktreeKey = params.worktreeKey ?? 'wt2:main'
-  const identity = await resolveGitIdentity(params.repoDir, params.filePath)
-  const classified = await classifyInlineChatAnchorForCreate({
-    repoIdentity: identity,
-    filePath: params.filePath,
-    viewTarget: { kind: 'working-tree', headSha: params.headSha },
-    range: params.range,
-    selectedRawText: params.selectedRawText,
-    ownerWorktreeKey: worktreeKey
-  })
-  return params.db.reanchorAnchor({
-    anchorId: params.anchorId,
-    remoteKeys: classified.remoteKeys,
-    anchorKind: 'uncommitted',
-    uncommittedSource: 'working-tree',
-    baseCommitSha: params.headSha,
-    ownerWorktreeKey: worktreeKey,
-    anchorFilePath: params.filePath,
-    startLine: params.range.startLine,
-    startCol: params.range.startCol,
-    endLine: params.range.endLine,
-    endCol: params.range.endCol,
-    selectedRawText: params.selectedRawText,
-    selectedLinesSha256: classified.selectedLinesSha256,
-    contextBefore: classified.contextBefore,
-    contextAfter: classified.contextAfter,
-    ...(params.updatedAt !== undefined ? { updatedAt: params.updatedAt } : {})
-  })!.anchor
-}
-
-export function resolveWithPromoter(
-  db: InlineChatDatabase,
+export async function resolveGitIdentity(
   repoDir: string,
-  filePath: string,
-  headSha: string | null,
-  options: {
-    worktreeKey?: string
-    viewKind?: 'working-tree' | 'index'
-    promoter?: InlineChatPromoteUncommittedHook
-  } = {}
+  filePath: string
+): Promise<InlineChatGitRepoIdentity> {
+  const identity = await resolveInlineChatRepoIdentity(repoDir, filePath)
+  if (identity.kind !== 'git') {
+    throw new Error(`Expected git identity, got ${identity.kind}`)
+  }
+  return identity
+}
+
+export function createPromoterTestRepo(
+  files?: Record<string, string>,
+  options: { message?: string; db?: InlineChatDatabase; worktreeKey?: string } = {}
 ) {
-  return resolveInlineChatAnchorsForFile({
+  const repoDir = mkdtempSync(join(tmpdir(), 'orca-ic-promoter-'))
+  tempRoots.push(repoDir)
+  runGit(['init'], repoDir)
+  runGit(['symbolic-ref', 'HEAD', 'refs/heads/main'], repoDir)
+  const headSha = files ? commitFiles(repoDir, files, options.message ?? 'initial commit') : null
+  const db =
+    options.db ??
+    (() => {
+      const created = openInlineChatDatabase(':memory:')
+      openDatabases.push(created)
+      return created
+    })()
+  const defaultWt = options.worktreeKey ?? 'wt2:main'
+
+  return {
     db,
-    workspaceRoot: repoDir,
-    filePath,
-    viewTarget: { kind: options.viewKind ?? 'working-tree', headSha },
-    currentWorktreeKey: options.worktreeKey ?? 'wt2:main',
-    hooks: { promoteUncommitted: options.promoter ?? promoteUncommittedInlineChatAnchors }
-  })
+    repoDir,
+    headSha,
+    git: (args: string[]) => runGit(args, repoDir),
+    write: (relPath: string, content: string | Buffer) => writeRepoFile(repoDir, relPath, content),
+    commit: (nextFiles: Record<string, string | Buffer>, msg: string) =>
+      commitFiles(repoDir, nextFiles, msg),
+    amend: (relPath: string, content: string, msg: string) => {
+      writeRepoFile(repoDir, relPath, content)
+      runGit(['add', relPath], repoDir)
+      runGit(['commit', '--amend', '-m', msg], repoDir)
+      return runGit(['rev-parse', 'HEAD'], repoDir)
+    },
+    identity: (filePath: string) => resolveGitIdentity(repoDir, filePath),
+    draft: async (
+      filePath: string,
+      baseSha: string | null,
+      line: number,
+      text: string,
+      extra: {
+        startCol?: number
+        worktreeKey?: string
+        source?: 'working-tree' | 'index'
+        mdBlockLine?: number
+      } = {}
+    ) => {
+      const startCol = extra.startCol ?? 1
+      const wt = extra.worktreeKey ?? defaultWt
+      const classified = await classifyInlineChatAnchorForCreate({
+        repoIdentity: await resolveGitIdentity(repoDir, filePath),
+        filePath,
+        viewTarget: { kind: extra.source ?? 'working-tree', headSha: baseSha },
+        range: r(line, startCol, line, startCol + text.length),
+        selectedRawText: text,
+        ownerWorktreeKey: wt,
+        mdBlockStartLine: extra.mdBlockLine ?? null,
+        mdBlockEndLine: extra.mdBlockLine ?? null
+      })
+      expect(classified.anchorKind).toBe('uncommitted')
+      return db.createAnchorAndThread(classified, makeThreadInput(wt))
+    },
+    reanchor: async (
+      anchorId: string,
+      filePath: string,
+      baseSha: string | null,
+      line: number,
+      text: string,
+      updatedAt?: number
+    ) => {
+      const classified = await classifyInlineChatAnchorForCreate({
+        repoIdentity: await resolveGitIdentity(repoDir, filePath),
+        filePath,
+        viewTarget: { kind: 'working-tree', headSha: baseSha },
+        range: r(line, 1, line, text.length + 1),
+        selectedRawText: text,
+        ownerWorktreeKey: defaultWt
+      })
+      return db.reanchorAnchor({
+        anchorId,
+        remoteKeys: classified.remoteKeys,
+        anchorKind: 'uncommitted',
+        uncommittedSource: 'working-tree',
+        baseCommitSha: baseSha,
+        ownerWorktreeKey: defaultWt,
+        anchorFilePath: filePath,
+        startLine: line,
+        startCol: 1,
+        endLine: line,
+        endCol: text.length + 1,
+        selectedRawText: text,
+        selectedLinesSha256: classified.selectedLinesSha256,
+        contextBefore: classified.contextBefore,
+        contextAfter: classified.contextAfter,
+        ...(updatedAt !== undefined ? { updatedAt } : {})
+      })!.anchor
+    },
+    resolve: (
+      filePath: string,
+      targetHeadSha: string | null,
+      extra: {
+        worktreeKey?: string
+        viewKind?: 'working-tree' | 'index'
+        promoter?: InlineChatPromoteUncommittedHook
+      } = {}
+    ) =>
+      resolveInlineChatAnchorsForFile({
+        db,
+        workspaceRoot: repoDir,
+        filePath,
+        viewTarget: { kind: extra.viewKind ?? 'working-tree', headSha: targetHeadSha },
+        currentWorktreeKey: extra.worktreeKey ?? defaultWt,
+        hooks: { promoteUncommitted: extra.promoter ?? promoteUncommittedInlineChatAnchors }
+      })
+  }
 }
