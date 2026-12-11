@@ -111,12 +111,7 @@ export async function runPass2CommitWindowRenames(
   const startGeneration = ctx.cacheStore.getGeneration()
   const recordCooldown = (budgetExhausted?: boolean): void => {
     if (!budgetExhausted && cache && ctx.cacheStore.getGeneration() === startGeneration) {
-      ctx.cacheStore.recordTimeoutCooldown(
-        cooldownKey,
-        cache.scopeKey,
-        config.timeoutCooldownMs,
-        config.now()
-      )
+      ctx.cacheStore.recordTimeoutCooldown(cooldownKey, config.timeoutCooldownMs, config.now())
     }
   }
   const revListOutcome = await execRenameGitCommand(

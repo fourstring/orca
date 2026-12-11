@@ -163,7 +163,6 @@ export async function findLatestDeleteCommitBounded(
     if (!budgetExhausted && cache && ctx.cacheStore.getGeneration() === startGeneration) {
       ctx.cacheStore.recordTimeoutCooldown(
         cooldownKey,
-        cache.scopeKey,
         ctx.config.timeoutCooldownMs,
         ctx.config.now()
       )

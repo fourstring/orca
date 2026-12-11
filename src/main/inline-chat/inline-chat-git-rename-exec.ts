@@ -157,13 +157,14 @@ export async function execRenameGitCommand(
     if (!isCallerCancelled(gitOptions) && timeout === null) {
       return { kind: 'timed-out', budgetExhausted: true }
     }
+    const effectiveTimeout = timeout ?? timeoutBudgetMs
     const exec = gitOptions.gitExec ?? gitExecFileAsync
     try {
       const { stdout, stderr } = await exec(
         args,
         buildInlineChatGitExecOptions(
           repoRoot,
-          { ...gitOptions, timeout: timeout ?? timeoutBudgetMs },
+          { ...gitOptions, timeout: effectiveTimeout },
           {
             maxBuffer: MAX_GIT_SHOW_BYTES,
             ...(extra.stdin !== undefined ? { stdin: extra.stdin } : {})
@@ -176,7 +177,7 @@ export async function execRenameGitCommand(
         throw error
       }
       if (isFailOpenRenameTimeout(error, gitOptions)) {
-        return { kind: 'timed-out' }
+        return { kind: 'timed-out', budgetExhausted: effectiveTimeout < timeoutBudgetMs }
       }
       if (readGitExitCode(error) === 128) {
         return { kind: 'missing' }
@@ -218,7 +219,6 @@ export async function runCachedRenameCommand<T>(
     ) {
       ctx.cacheStore.recordTimeoutCooldown(
         cooldownKey,
-        cache.scopeKey,
         ctx.config.timeoutCooldownMs,
         ctx.config.now()
       )

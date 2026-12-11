@@ -50,11 +50,6 @@ type ScopedEntry<T> = {
   immutable: boolean
 }
 
-type TimeoutCooldownEntry = {
-  repoScopeKey: string
-  expiresAtMs: number
-}
-
 const PASS1_HISTORY_CACHE_MAX = 256
 const PASS2_WINDOW_CACHE_MAX = 128
 const PASS2_PAIR_DIFF_CACHE_MAX = 512
@@ -159,7 +154,7 @@ export class InlineChatGitRenameCacheStore {
     COMMIT_RENAMES_CACHE_MAX
   )
 
-  private readonly timeoutCooldowns = new Map<string, TimeoutCooldownEntry>()
+  private readonly timeoutCooldowns = new Map<string, number>()
   private readonly scopeKeyToPaths = new Map<string, Set<string>>()
   private generation = 0
 
@@ -168,25 +163,25 @@ export class InlineChatGitRenameCacheStore {
   }
 
   isTimeoutCooldownActive(key: string, nowMs: number): boolean {
-    const entry = this.timeoutCooldowns.get(key)
-    if (!entry) {
+    const expiresAtMs = this.timeoutCooldowns.get(key)
+    if (expiresAtMs === undefined) {
       return false
     }
-    if (entry.expiresAtMs <= nowMs) {
+    if (expiresAtMs <= nowMs) {
       this.timeoutCooldowns.delete(key)
       return false
     }
     this.timeoutCooldowns.delete(key)
-    this.timeoutCooldowns.set(key, entry)
+    this.timeoutCooldowns.set(key, expiresAtMs)
     return true
   }
 
-  recordTimeoutCooldown(key: string, repoScopeKey: string, ttlMs: number, nowMs: number): void {
+  recordTimeoutCooldown(key: string, ttlMs: number, nowMs: number): void {
     if (ttlMs <= 0) {
       return
     }
     this.timeoutCooldowns.delete(key)
-    this.timeoutCooldowns.set(key, { repoScopeKey, expiresAtMs: nowMs + ttlMs })
+    this.timeoutCooldowns.set(key, nowMs + ttlMs)
     while (this.timeoutCooldowns.size > TIMEOUT_COOLDOWN_CACHE_MAX) {
       const oldest = this.timeoutCooldowns.keys().next()
       if (oldest.done) {
@@ -270,11 +265,6 @@ export class InlineChatGitRenameCacheStore {
     this.latestAddCommits.deleteMutableByRepoScopeKeys(matchedScopes)
     this.latestDeleteCommits.deleteMutableByRepoScopeKeys(matchedScopes)
     this.commitRenames.deleteMutableByRepoScopeKeys(matchedScopes)
-    for (const [key, entry] of this.timeoutCooldowns) {
-      if (matchedScopes.has(entry.repoScopeKey)) {
-        this.timeoutCooldowns.delete(key)
-      }
-    }
   }
 
   private clearAllMutable(): void {
@@ -284,6 +274,5 @@ export class InlineChatGitRenameCacheStore {
     this.latestAddCommits.deleteAllMutable()
     this.latestDeleteCommits.deleteAllMutable()
     this.commitRenames.deleteAllMutable()
-    this.timeoutCooldowns.clear()
   }
 }

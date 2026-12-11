@@ -340,7 +340,7 @@ describeWithGit('Pass 2 non-first-parent merge rename fallback', () => {
       resolution: anchoredLine(7, 'keep-anchor-line'.length)
     })
 
-    // Branch 2: >pass2MaxCommitCount commits after rename exercises Pass 2a pair-diff fallback under hostile gitconfig.
+    // Branch 2: >pass2MaxCommitCount commits exercises Pass 2a pair-diff fallback with defensive gitconfig guards.
     const deepId = await r.onBranch('feature-deep', async () => {
       const id = await r.commitAnchor(
         'deep-old.ts',
@@ -360,6 +360,7 @@ describeWithGit('Pass 2 non-first-parent merge rename fallback', () => {
     for (let i = 0; i < 4; i += 1) {
       deepHead = r.commit({ 'keep.ts': `k-${i}\n` }, `filler-${i}`)
     }
+    // Defensive gitconfig guards (alongside active diff.renames=false and log.follow=true isolation checks).
     runGit(['config', 'diff.external', 'false'], r.repoDir)
     runGit(['config', 'diff.failconv.textconv', 'false'], r.repoDir)
     runGit(['config', 'log.showSignature', 'true'], r.repoDir)
@@ -773,30 +774,29 @@ describeWithGit('Timeout fail-open, rename-limit detection, and cache invalidati
       now: () => fakeNow
     })
     try {
-      const resolveCooldown = (gitOptions: InlineChatGitCommandOptions) =>
-        r.resolve('dst.ts', c2, {
+      const check = async (opts: InlineChatGitCommandOptions, timedOut: boolean, ids: string[]) => {
+        const res = await r.resolve('dst.ts', c2, {
           hooks: { discoverRenamedPaths: cooldownTracker.discoverRenamedPaths },
-          gitOptions
+          gitOptions: opts
         })
-      const timedOut = await resolveCooldown(onFollow(timeoutErr))
-      expect(timedOut.renameLookupTimedOut).toBe(true)
-      expect(anchoredIds(timedOut)).toEqual([dstId])
-
-      const duringCooldown = await resolveCooldown({ useCache: true })
-      expect(duringCooldown.renameLookupTimedOut).toBe(true)
-      expect(anchoredIds(duringCooldown)).toEqual([dstId])
-
-      invalidateGitStatusReads([r.repoDir])
-      const afterInvalidation = await resolveCooldown({ useCache: true })
-      expect(afterInvalidation.renameLookupTimedOut).toBe(false)
-      expect(anchoredIds(afterInvalidation)).toEqual([oldSrcId, dstId].sort())
+        expect(res.renameLookupTimedOut).toBe(timedOut)
+        expect(anchoredIds(res)).toEqual([...ids].sort())
+      }
+      // Budget-starved timeout (clamped below pass1TimeoutMs) must not record a 45s cooldown.
+      await check({ ...onFollow(timeoutErr), timeout: 50 }, true, [dstId])
+      await check({ useCache: true }, false, [oldSrcId, dstId])
 
       cooldownTracker.invalidateCache(null, { clearImmutable: true })
-      expect((await resolveCooldown(onFollow(timeoutErr))).renameLookupTimedOut).toBe(true)
+      await check(onFollow(timeoutErr), true, [dstId])
+      // Routine status invalidation keeps commit-keyed 45s cooldown; clearImmutable or TTL expiry clears it.
+      invalidateGitStatusReads([r.repoDir])
+      await check({ useCache: true }, true, [dstId])
+      cooldownTracker.invalidateCache(null, { clearImmutable: true })
+      await check({ useCache: true }, false, [oldSrcId, dstId])
+      cooldownTracker.invalidateCache(null, { clearImmutable: true })
+      await check(onFollow(timeoutErr), true, [dstId])
       fakeNow += 45_000
-      const afterExpiry = await resolveCooldown({ useCache: true })
-      expect(afterExpiry.renameLookupTimedOut).toBe(false)
-      expect(anchoredIds(afterExpiry)).toEqual([oldSrcId, dstId].sort())
+      await check({ useCache: true }, false, [oldSrcId, dstId])
     } finally {
       cooldownTracker.dispose()
     }
