@@ -1,7 +1,6 @@
 import { isValidGitCommitSha } from '../../shared/inline-chat/inline-chat-path-validation'
 import type { InlineChatUncommittedSource } from '../../shared/inline-chat/inline-chat-types'
 import { relocateAnchorByHashAndContext } from './inline-chat-anchor-fingerprint'
-import { isGitCommitAncestor, readCommitMetadata } from './inline-chat-anchor-git-commands'
 import type {
   InlineChatPromoteUncommittedContext,
   InlineChatPromoteUncommittedHook
@@ -19,9 +18,13 @@ import {
   createPromotionRunState,
   getOrLoadCommitBlobLines,
   getOrLoadCommitChain,
+  getOrLoadCommitMetadata,
+  getOrLoadIsCommitAncestor,
+  getOrLoadIsCommitReachableFromLocalBranch,
   getOrLoadLiveSourceLines,
+  getOrLoadReachableSiblingTipsForBase,
   getOrLoadReflogTipsForBase,
-  getOrLoadStagedRename,
+  getOrLoadStagedRenamesForPaths,
   type PromotionRunState
 } from './inline-chat-uncommitted-promoter-cache'
 import {
@@ -46,7 +49,7 @@ export type {
 
 type LineageResolution =
   | { kind: 'same-branch'; tipSha: string }
-  | { kind: 'reflog-branch-switch'; prevTips: string[] }
+  | { kind: 'reflog-branch-switch'; prevTip: string }
   | { kind: 'dormant' }
 
 async function resolveLineageForBase(
@@ -56,17 +59,19 @@ async function resolveLineageForBase(
   if (baseCommitSha === null) {
     return { kind: 'same-branch', tipSha: state.headSha }
   }
-  const sameBranch = await isGitCommitAncestor(
-    state.context.repoIdentity.repoRoot,
-    baseCommitSha,
-    state.headSha,
-    state.context.gitOptions
-  )
+  const sameBranch = await getOrLoadIsCommitAncestor(state, baseCommitSha, state.headSha)
   if (sameBranch) {
     return { kind: 'same-branch', tipSha: state.headSha }
   }
   const prevTips = await getOrLoadReflogTipsForBase(state, baseCommitSha)
-  return prevTips.length > 0 ? { kind: 'reflog-branch-switch', prevTips } : { kind: 'dormant' }
+  if (prevTips.length === 0) {
+    return { kind: 'dormant' }
+  }
+  // Spec §4.7: inspect ONLY the single most recent reflog entry descended from baseCommitSha,
+  // and refuse dangling pre-amend / reset --hard tips unreachable from any local branch ref.
+  const latestTip = prevTips[0]
+  const reachable = await getOrLoadIsCommitReachableFromLocalBranch(state, latestTip)
+  return reachable ? { kind: 'reflog-branch-switch', prevTip: latestTip } : { kind: 'dormant' }
 }
 
 /** Inspect candidate commits strictly oldest-to-newest and short-circuit on the earliest strong match. */
@@ -95,29 +100,29 @@ async function findEarliestCommitMatch(
   return findEarliestCommitMatch(state, anchor, candidates, index + 1)
 }
 
-async function scanReflogTipsForMatch(
+async function scanTipsForCommitMatch(
   state: PromotionRunState,
   anchor: InlineChatAnchorRecord,
-  prevTips: readonly string[],
+  tips: readonly string[],
   index = 0
 ): Promise<CommitMatchOutcome | null> {
-  if (index >= prevTips.length) {
+  if (index >= tips.length) {
     return null
   }
-  const snapshot = await getOrLoadCommitChain(state, anchor.baseCommitSha, prevTips[index])
+  const snapshot = await getOrLoadCommitChain(state, anchor.baseCommitSha, tips[index])
   const { candidates } = planAnchorCommitCandidates(anchor.anchorFilePath, snapshot)
   const match = await findEarliestCommitMatch(state, anchor, candidates)
   if (match) {
     return match
   }
-  return scanReflogTipsForMatch(state, anchor, prevTips, index + 1)
+  return scanTipsForCommitMatch(state, anchor, tips, index + 1)
 }
 
 async function matchAnchorInLivePath(
   state: PromotionRunState,
   anchor: InlineChatAnchorRecord,
   filePath: string
-): Promise<{ match: LiveMatchOutcome | null; anyReadable: boolean }> {
+): Promise<LiveMatchOutcome | null> {
   const sourceOrder: readonly InlineChatUncommittedSource[] =
     anchor.uncommittedSource === 'index' ? ['index', 'working-tree'] : ['working-tree', 'index']
 
@@ -125,7 +130,7 @@ async function matchAnchorInLivePath(
   if (primary.lines) {
     const matched = relocateAnchorByHashAndContext(primary.lines, anchor, primary.windowHashCache)
     if (matched) {
-      return { match: { filePath, range: matched, lines: primary.lines }, anyReadable: true }
+      return { filePath, range: matched, lines: primary.lines }
     }
   }
   const secondary = await getOrLoadLiveSourceLines(state, sourceOrder[1], filePath)
@@ -136,37 +141,39 @@ async function matchAnchorInLivePath(
       secondary.windowHashCache
     )
     if (matched) {
-      return { match: { filePath, range: matched, lines: secondary.lines }, anyReadable: true }
+      return { filePath, range: matched, lines: secondary.lines }
     }
   }
-  return { match: null, anyReadable: primary.lines !== null || secondary.lines !== null }
+  return null
+}
+
+async function matchAnchorInLivePaths(
+  state: PromotionRunState,
+  anchor: InlineChatAnchorRecord,
+  paths: readonly string[],
+  index = 0
+): Promise<LiveMatchOutcome | null> {
+  if (index >= paths.length) {
+    return null
+  }
+  const match = await matchAnchorInLivePath(state, anchor, paths[index])
+  if (match) {
+    return match
+  }
+  return matchAnchorInLivePaths(state, anchor, paths, index + 1)
 }
 
 async function findLiveWorktreeMatch(
   state: PromotionRunState,
   anchor: InlineChatAnchorRecord,
-  trackedPath: string
+  fallbackPaths: readonly string[]
 ): Promise<LiveMatchOutcome | null> {
-  const primary = await matchAnchorInLivePath(state, anchor, trackedPath)
-  if (primary.match) {
-    return primary.match
+  const direct = await matchAnchorInLivePaths(state, anchor, fallbackPaths)
+  if (direct) {
+    return direct
   }
-  if (trackedPath !== anchor.anchorFilePath) {
-    const original = await matchAnchorInLivePath(state, anchor, anchor.anchorFilePath)
-    if (original.match) {
-      return original.match
-    }
-  }
-  if (!primary.anyReadable) {
-    const stagedNewPath = await getOrLoadStagedRename(state, trackedPath)
-    if (stagedNewPath && stagedNewPath !== trackedPath) {
-      const renamed = await matchAnchorInLivePath(state, anchor, stagedNewPath)
-      if (renamed.match) {
-        return renamed.match
-      }
-    }
-  }
-  return null
+  const stagedTargets = await getOrLoadStagedRenamesForPaths(state, fallbackPaths)
+  return stagedTargets.length > 0 ? matchAnchorInLivePaths(state, anchor, stagedTargets) : null
 }
 
 async function buildPromoteAction(
@@ -174,11 +181,7 @@ async function buildPromoteAction(
   anchor: InlineChatAnchorRecord,
   match: CommitMatchOutcome
 ): Promise<AnchorPromotionAction> {
-  const commitMeta = await readCommitMetadata(
-    state.context.repoIdentity.repoRoot,
-    match.commitSha,
-    state.context.gitOptions
-  )
+  const commitMeta = await getOrLoadCommitMetadata(state, match.commitSha)
   return { kind: 'promote', anchor, match, commitMeta }
 }
 
@@ -191,36 +194,25 @@ async function evaluateUncommittedAnchor(
     return { kind: 'keep-active' }
   }
   if (lineage.kind === 'reflog-branch-switch') {
-    const reflogMatch = await scanReflogTipsForMatch(state, anchor, lineage.prevTips)
+    const reflogMatch = await scanTipsForCommitMatch(state, anchor, [lineage.prevTip])
     // Branch-switch reflog miss MUST keep the anchor active rather than falsely orphaning it.
     return reflogMatch ? buildPromoteAction(state, anchor, reflogMatch) : { kind: 'keep-active' }
   }
 
   const snapshot = await getOrLoadCommitChain(state, anchor.baseCommitSha, lineage.tipSha)
-  const { candidates, finalPath } = planAnchorCommitCandidates(anchor.anchorFilePath, snapshot)
+  const { candidates, fallbackPaths } = planAnchorCommitCandidates(anchor.anchorFilePath, snapshot)
   const commitMatch = await findEarliestCommitMatch(state, anchor, candidates)
   if (commitMatch) {
     return buildPromoteAction(state, anchor, commitMatch)
   }
-  const liveMatch = await findLiveWorktreeMatch(state, anchor, finalPath)
+  const liveMatch = await findLiveWorktreeMatch(state, anchor, fallbackPaths)
   if (liveMatch) {
     return { kind: 'advance-base', anchor, newBaseCommitSha: state.headSha, match: liveMatch }
   }
-  // Guard against committing on a sibling branch from the same base and then fast-forwarding HEAD.
   if (anchor.baseCommitSha !== null) {
-    const prevTips = await getOrLoadReflogTipsForBase(state, anchor.baseCommitSha)
-    const headAncestorFlags = await Promise.all(
-      prevTips.map((sha) =>
-        isGitCommitAncestor(
-          state.context.repoIdentity.repoRoot,
-          sha,
-          state.headSha,
-          state.context.gitOptions
-        )
-      )
-    )
-    const siblingTips = prevTips.filter((_, index) => !headAncestorFlags[index])
-    const siblingMatch = await scanReflogTipsForMatch(state, anchor, siblingTips)
+    const siblingTips = await getOrLoadReachableSiblingTipsForBase(state, anchor.baseCommitSha)
+    const siblingMatch =
+      siblingTips.length > 0 ? await scanTipsForCommitMatch(state, anchor, siblingTips) : null
     if (siblingMatch) {
       return buildPromoteAction(state, anchor, siblingMatch)
     }

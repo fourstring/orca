@@ -1,20 +1,28 @@
+import { splitNormalizedLines } from '../../shared/inline-chat/git-hunk-line-mapper'
 import type { InlineChatUncommittedSource } from '../../shared/inline-chat/inline-chat-types'
 import type { InlineChatWindowHashCache } from './inline-chat-anchor-fingerprint'
 import {
   buildGitBlobSpec,
   buildGitIndexBlobSpec,
   isGitCommitAncestor,
+  readCommitMetadata,
   readDiskFileText,
-  readGitBlobText
+  readGitBlobText,
+  type InlineChatCommitMetadata
 } from './inline-chat-anchor-git-commands'
 import type { InlineChatPromoteUncommittedContext } from './inline-chat-anchor-resolver-hooks'
 import { extractLinesForFingerprintMatch } from './inline-chat-folder-anchor'
 import {
+  isCommitReachableFromLocalBranch,
   readCommitChainChanges,
   readRecentHeadReflogShas,
-  readStagedRenameForPath
+  readStagedDiffChanges
 } from './inline-chat-uncommitted-git-history'
-import type { GitCommitChainSnapshot } from './inline-chat-uncommitted-history-parser'
+import {
+  findStagedRenameTarget,
+  type GitCommitChainSnapshot,
+  type GitCommitPathChange
+} from './inline-chat-uncommitted-history-parser'
 
 export type CachedParsedLines = {
   lines: string[] | null
@@ -29,9 +37,13 @@ export type PromotionRunState = {
   blobLinesCache: Map<string, Promise<CachedParsedLines>>
   liveLinesCache: Map<string, Promise<CachedParsedLines>>
   chainCache: Map<string, Promise<GitCommitChainSnapshot>>
-  stagedRenameCache: Map<string, Promise<string | null>>
+  ancestorCache: Map<string, Promise<boolean>>
+  commitMetadataCache: Map<string, Promise<InlineChatCommitMetadata | null>>
+  localBranchReachableCache: Map<string, Promise<boolean>>
+  stagedDiffChangesPromise: Promise<GitCommitPathChange[] | null> | null
   reflogShasPromise: Promise<string[]> | null
   reflogTipsByBaseCache: Map<string, Promise<string[]>>
+  reachableSiblingTipsByBaseCache: Map<string, Promise<string[]>>
 }
 
 export function createPromotionRunState(
@@ -48,9 +60,13 @@ export function createPromotionRunState(
     blobLinesCache: new Map(),
     liveLinesCache: new Map(),
     chainCache: new Map(),
-    stagedRenameCache: new Map(),
+    ancestorCache: new Map(),
+    commitMetadataCache: new Map(),
+    localBranchReachableCache: new Map(),
+    stagedDiffChangesPromise: null,
     reflogShasPromise: null,
-    reflogTipsByBaseCache: new Map()
+    reflogTipsByBaseCache: new Map(),
+    reachableSiblingTipsByBaseCache: new Map()
   }
 }
 
@@ -64,12 +80,13 @@ export function getOrLoadCommitBlobLines(
   if (existing) {
     return existing
   }
+  // Require lossless `text` blobs for commit promotion to stay consistent with T1.6a commit classification.
   const promise = readGitBlobText(
     state.context.repoIdentity.repoRoot,
     buildGitBlobSpec(commitSha, filePath),
     state.context.gitOptions
   ).then((result) => ({
-    lines: extractLinesForFingerprintMatch(result),
+    lines: result.kind === 'text' ? splitNormalizedLines(result.text) : null,
     windowHashCache: new Map<number, readonly string[]>()
   }))
   state.blobLinesCache.set(key, promise)
@@ -121,6 +138,60 @@ export function getOrLoadCommitChain(
   return promise
 }
 
+export function getOrLoadIsCommitAncestor(
+  state: PromotionRunState,
+  ancestorSha: string,
+  descendantSha: string
+): Promise<boolean> {
+  const key = `${ancestorSha}\0${descendantSha}`
+  const existing = state.ancestorCache.get(key)
+  if (existing) {
+    return existing
+  }
+  const promise = isGitCommitAncestor(
+    state.context.repoIdentity.repoRoot,
+    ancestorSha,
+    descendantSha,
+    state.context.gitOptions
+  )
+  state.ancestorCache.set(key, promise)
+  return promise
+}
+
+export function getOrLoadCommitMetadata(
+  state: PromotionRunState,
+  commitSha: string
+): Promise<InlineChatCommitMetadata | null> {
+  const existing = state.commitMetadataCache.get(commitSha)
+  if (existing) {
+    return existing
+  }
+  const promise = readCommitMetadata(
+    state.context.repoIdentity.repoRoot,
+    commitSha,
+    state.context.gitOptions
+  )
+  state.commitMetadataCache.set(commitSha, promise)
+  return promise
+}
+
+export function getOrLoadIsCommitReachableFromLocalBranch(
+  state: PromotionRunState,
+  commitSha: string
+): Promise<boolean> {
+  const existing = state.localBranchReachableCache.get(commitSha)
+  if (existing) {
+    return existing
+  }
+  const promise = isCommitReachableFromLocalBranch(
+    state.context.repoIdentity.repoRoot,
+    commitSha,
+    state.context.gitOptions
+  )
+  state.localBranchReachableCache.set(commitSha, promise)
+  return promise
+}
+
 function getOrLoadReflogShas(state: PromotionRunState): Promise<string[]> {
   if (!state.reflogShasPromise) {
     state.reflogShasPromise = readRecentHeadReflogShas(
@@ -146,11 +217,8 @@ export function getOrLoadReflogTipsForBase(
     if (candidates.length === 0) {
       return []
     }
-    const { repoRoot } = state.context.repoIdentity
     const ancestorFlags = await Promise.all(
-      candidates.map((sha) =>
-        isGitCommitAncestor(repoRoot, baseCommitSha, sha, state.context.gitOptions)
-      )
+      candidates.map((sha) => getOrLoadIsCommitAncestor(state, baseCommitSha, sha))
     )
     return candidates.filter((_, index) => ancestorFlags[index])
   })()
@@ -158,20 +226,92 @@ export function getOrLoadReflogTipsForBase(
   return promise
 }
 
-export function getOrLoadStagedRename(
+async function pruneRedundantAncestorTips(
   state: PromotionRunState,
-  sourcePath: string
-): Promise<string | null> {
-  const existing = state.stagedRenameCache.get(sourcePath)
+  tips: readonly string[]
+): Promise<string[]> {
+  if (tips.length <= 1) {
+    return [...tips]
+  }
+  const pairs: { earlierIndex: number; laterIndex: number }[] = []
+  for (let laterIndex = 1; laterIndex < tips.length; laterIndex += 1) {
+    for (let earlierIndex = 0; earlierIndex < laterIndex; earlierIndex += 1) {
+      pairs.push({ earlierIndex, laterIndex })
+    }
+  }
+  const flags = await Promise.all(
+    pairs.map(({ earlierIndex, laterIndex }) =>
+      getOrLoadIsCommitAncestor(state, tips[laterIndex], tips[earlierIndex])
+    )
+  )
+  const redundant = new Set<number>()
+  for (let index = 0; index < pairs.length; index += 1) {
+    if (flags[index]) {
+      redundant.add(pairs[index].laterIndex)
+    }
+  }
+  return tips.filter((_, index) => !redundant.has(index))
+}
+
+/** Return pruned, local-branch-reachable reflog tips descended from `baseCommitSha` that are not ancestors of `headSha`. */
+export function getOrLoadReachableSiblingTipsForBase(
+  state: PromotionRunState,
+  baseCommitSha: string
+): Promise<string[]> {
+  const existing = state.reachableSiblingTipsByBaseCache.get(baseCommitSha)
   if (existing) {
     return existing
   }
-  const promise = readStagedRenameForPath(
-    state.context.repoIdentity.repoRoot,
-    state.headSha,
-    sourcePath,
-    state.context.gitOptions
-  )
-  state.stagedRenameCache.set(sourcePath, promise)
+  const promise = (async (): Promise<string[]> => {
+    const prevTips = await getOrLoadReflogTipsForBase(state, baseCommitSha)
+    if (prevTips.length === 0) {
+      return []
+    }
+    const checks = await Promise.all(
+      prevTips.map(async (sha) => ({
+        sha,
+        isHeadAncestor: await getOrLoadIsCommitAncestor(state, sha, state.headSha),
+        isBranchReachable: await getOrLoadIsCommitReachableFromLocalBranch(state, sha)
+      }))
+    )
+    const reachableNonHead = checks
+      .filter((entry) => !entry.isHeadAncestor && entry.isBranchReachable)
+      .map((entry) => entry.sha)
+    return pruneRedundantAncestorTips(state, reachableNonHead)
+  })()
+  state.reachableSiblingTipsByBaseCache.set(baseCommitSha, promise)
   return promise
+}
+
+function getOrLoadStagedDiffChanges(
+  state: PromotionRunState
+): Promise<GitCommitPathChange[] | null> {
+  if (!state.stagedDiffChangesPromise) {
+    state.stagedDiffChangesPromise = readStagedDiffChanges(
+      state.context.repoIdentity.repoRoot,
+      state.headSha,
+      state.context.gitOptions
+    )
+  }
+  return state.stagedDiffChangesPromise
+}
+
+export async function getOrLoadStagedRenamesForPaths(
+  state: PromotionRunState,
+  sourcePaths: readonly string[]
+): Promise<string[]> {
+  const changes = await getOrLoadStagedDiffChanges(state)
+  if (!changes) {
+    return []
+  }
+  const targets: string[] = []
+  const seen = new Set<string>(sourcePaths)
+  for (const sourcePath of sourcePaths) {
+    const target = findStagedRenameTarget(changes, sourcePath)
+    if (target && !seen.has(target)) {
+      seen.add(target)
+      targets.push(target)
+    }
+  }
+  return targets
 }

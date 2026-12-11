@@ -33,6 +33,7 @@ const GIT_LOG_NAME_STATUS_ARGS = [
   '-l2000',
   '--name-status',
   '-z',
+  '--topo-order',
   '--reverse'
 ] as const
 
@@ -87,6 +88,40 @@ export async function readRecentHeadReflogShas(
   }
 }
 
+/** Check whether `commitSha` is reachable from any local branch (`refs/heads/*`, Git >= 2.25). */
+export async function isCommitReachableFromLocalBranch(
+  repoRoot: string,
+  commitSha: string,
+  options: InlineChatGitCommandOptions = {}
+): Promise<boolean> {
+  if (!isValidGitCommitSha(commitSha)) {
+    return false
+  }
+  const exec = options.gitExec ?? gitExecFileAsync
+  try {
+    const { stdout } = await exec(
+      [
+        'for-each-ref',
+        `--contains=${commitSha}`,
+        '--count=1',
+        '--format=%(refname)',
+        'refs/heads/'
+      ],
+      buildInlineChatGitExecOptions(repoRoot, options)
+    )
+    return stdout.trim().length > 0
+  } catch (error) {
+    if (isFatalGitTransportError(error, options.signal)) {
+      throw error
+    }
+    const exitCode = readGitExitCode(error)
+    if (exitCode === 1 || exitCode === 128) {
+      return false
+    }
+    throw error
+  }
+}
+
 async function readDiffNameStatus(
   repoRoot: string,
   extraArgs: readonly string[],
@@ -123,7 +158,7 @@ async function readRevListFallback(
   const exec = options.gitExec ?? gitExecFileAsync
   try {
     const { stdout } = await exec(
-      ['rev-list', '--reverse', `--max-count=${maxCommits + 1}`, rangeArg, '--'],
+      ['rev-list', '--topo-order', '--reverse', `--max-count=${maxCommits + 1}`, rangeArg, '--'],
       buildInlineChatGitExecOptions(repoRoot, options)
     )
     const shas = stdout
@@ -204,33 +239,14 @@ export async function readCommitChainChanges(
   }
 }
 
-/** Look up a staged rename `sourcePath -> newPath` (or unique low-similarity D+A pair) relative to `headSha`. */
-export async function readStagedRenameForPath(
+/** Read staged index path changes relative to `headSha` once per promotion run. */
+export async function readStagedDiffChanges(
   repoRoot: string,
   headSha: string,
-  sourcePath: string,
   options: InlineChatGitCommandOptions = {}
-): Promise<string | null> {
+): Promise<GitCommitPathChange[] | null> {
   if (!isValidGitCommitSha(headSha)) {
     return null
   }
-  const changes = await readDiffNameStatus(repoRoot, ['--cached', headSha, '--'], options)
-  if (!changes) {
-    return null
-  }
-  const rename = changes.find(
-    (entry): entry is Extract<GitCommitPathChange, { status: 'rename' }> =>
-      entry.status === 'rename' && entry.oldPath === sourcePath
-  )
-  if (rename) {
-    return rename.newPath
-  }
-  const deleted = changes.some((entry) => entry.status === 'delete' && entry.path === sourcePath)
-  if (!deleted) {
-    return null
-  }
-  const added = changes.filter(
-    (entry): entry is Extract<GitCommitPathChange, { status: 'add' }> => entry.status === 'add'
-  )
-  return added.length === 1 ? added[0].path : null
+  return readDiffNameStatus(repoRoot, ['--cached', headSha, '--'], options)
 }

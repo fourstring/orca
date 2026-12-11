@@ -2,6 +2,7 @@ import { isValidInlineChatRelativePath } from '../../shared/inline-chat/inline-c
 
 const COMMIT_HEADER_RE = /^COMMIT:([0-9a-f]{40,64})$/
 const MAX_LOW_SIMILARITY_RENAME_CANDIDATES = 5
+const MAX_TRACKED_PATHS = 16
 
 export type GitCommitPathChange =
   | { status: 'add'; path: string }
@@ -24,6 +25,12 @@ export type GitCommitChainSnapshot = {
 export type PlannedAnchorCommitCandidate = {
   commitSha: string
   filePath: string
+}
+
+export type PlannedAnchorCommitScan = {
+  candidates: PlannedAnchorCommitCandidate[]
+  finalPath: string
+  fallbackPaths: string[]
 }
 
 function parseChangeEntry(
@@ -121,47 +128,124 @@ export function parseGitDiffNameStatusNullOutput(stdout: string): GitCommitPathC
   return changes
 }
 
-function applyCommitChangesToPath(
-  currentPath: string,
-  changes: readonly GitCommitPathChange[]
-): { nextPath: string; checkPaths: string[] } {
+/** Resolve a staged rename target (or unique low-similarity D+A destination) from cached staged diff entries. */
+export function findStagedRenameTarget(
+  changes: readonly GitCommitPathChange[] | null,
+  sourcePath: string
+): string | null {
+  if (!changes) {
+    return null
+  }
   const rename = changes.find(
     (entry): entry is Extract<GitCommitPathChange, { status: 'rename' }> =>
-      entry.status === 'rename' && entry.oldPath === currentPath
+      entry.status === 'rename' && entry.oldPath === sourcePath
   )
   if (rename) {
-    return { nextPath: rename.newPath, checkPaths: [rename.newPath] }
+    return rename.newPath
   }
-  const touched = changes.some(
-    (entry) =>
-      ((entry.status === 'add' || entry.status === 'modify') && entry.path === currentPath) ||
-      (entry.status === 'rename' && entry.newPath === currentPath)
+  const deleted = changes.some((entry) => entry.status === 'delete' && entry.path === sourcePath)
+  if (!deleted) {
+    return null
+  }
+  const added = changes.filter(
+    (entry): entry is Extract<GitCommitPathChange, { status: 'add' }> => entry.status === 'add'
   )
-  if (touched) {
-    return { nextPath: currentPath, checkPaths: [currentPath] }
-  }
-  // Low-similarity `git mv` + edit (<50% similarity) emits D + A; probe small add sets with strong context matching.
-  const deleted = changes.some((entry) => entry.status === 'delete' && entry.path === currentPath)
-  if (deleted) {
-    const addedPaths = changes
-      .filter(
-        (entry): entry is Extract<GitCommitPathChange, { status: 'add' }> => entry.status === 'add'
-      )
-      .map((entry) => entry.path)
-    if (addedPaths.length > 0 && addedPaths.length <= MAX_LOW_SIMILARITY_RENAME_CANDIDATES) {
-      return { nextPath: currentPath, checkPaths: addedPaths }
-    }
-  }
-  return { nextPath: currentPath, checkPaths: [] }
+  return added.length === 1 ? added[0].path : null
 }
 
-/** Plan ordered `(commitSha, filePath)` blob checks across a commit chain, following renames. */
+function addBoundedPath(trackedPaths: Set<string>, path: string): void {
+  if (trackedPaths.size < MAX_TRACKED_PATHS) {
+    trackedPaths.add(path)
+  }
+}
+
+/**
+ * Evaluate a commit's path changes against all tracked paths without dropping `oldPath` across
+ * parallel merge-DAG branches, and collect deduplicated paths to inspect in this commit.
+ */
+function applyCommitChangesToTrackedPaths(
+  trackedPaths: Set<string>,
+  preferredPath: string,
+  changes: readonly GitCommitPathChange[]
+): { nextPreferred: string; checkPaths: string[] } {
+  const snapshotPaths = [...trackedPaths]
+  const checkPaths: string[] = []
+  const seenChecks = new Set<string>()
+  const addCheck = (path: string): void => {
+    if (!seenChecks.has(path)) {
+      seenChecks.add(path)
+      checkPaths.push(path)
+    }
+  }
+  const addedPaths = changes
+    .filter(
+      (entry): entry is Extract<GitCommitPathChange, { status: 'add' }> => entry.status === 'add'
+    )
+    .map((entry) => entry.path)
+
+  let nextPreferred = preferredPath
+  for (const tracked of snapshotPaths) {
+    let hadRenameFromTracked = false
+    for (const entry of changes) {
+      if (entry.status === 'rename' && entry.oldPath === tracked) {
+        hadRenameFromTracked = true
+        addBoundedPath(trackedPaths, entry.newPath)
+        addCheck(entry.newPath)
+        if (tracked === nextPreferred) {
+          nextPreferred = entry.newPath
+        }
+      }
+    }
+    const touched = changes.some(
+      (entry) =>
+        ((entry.status === 'add' || entry.status === 'modify') && entry.path === tracked) ||
+        (entry.status === 'rename' && entry.newPath === tracked)
+    )
+    if (touched) {
+      addCheck(tracked)
+    }
+    if (!hadRenameFromTracked) {
+      const deleted = changes.some((entry) => entry.status === 'delete' && entry.path === tracked)
+      if (deleted) {
+        if (addedPaths.length === 1) {
+          addBoundedPath(trackedPaths, addedPaths[0])
+          addCheck(addedPaths[0])
+          if (tracked === nextPreferred) {
+            nextPreferred = addedPaths[0]
+          }
+        } else if (
+          addedPaths.length > 1 &&
+          addedPaths.length <= MAX_LOW_SIMILARITY_RENAME_CANDIDATES
+        ) {
+          for (const addedPath of addedPaths) {
+            addCheck(addedPath)
+          }
+        }
+      }
+    }
+  }
+  return { nextPreferred, checkPaths }
+}
+
+function buildFallbackPaths(
+  preferredPath: string,
+  initialFilePath: string,
+  trackedPaths: ReadonlySet<string>
+): string[] {
+  const ordered = new Set<string>([preferredPath, initialFilePath])
+  for (const path of trackedPaths) {
+    ordered.add(path)
+  }
+  return [...ordered]
+}
+
+/** Plan deduplicated `(commitSha, filePath)` blob checks across a commit DAG, preserving branch-parallel paths. */
 export function planAnchorCommitCandidates(
   initialFilePath: string,
   snapshot: GitCommitChainSnapshot
-): { candidates: PlannedAnchorCommitCandidate[]; finalPath: string } {
+): PlannedAnchorCommitScan {
   if (snapshot.commits.length === 0) {
-    return { candidates: [], finalPath: initialFilePath }
+    return { candidates: [], finalPath: initialFilePath, fallbackPaths: [initialFilePath] }
   }
   if (snapshot.fallbackFullScan) {
     return {
@@ -169,28 +253,38 @@ export function planAnchorCommitCandidates(
         commitSha: commit.sha,
         filePath: initialFilePath
       })),
-      finalPath: initialFilePath
+      finalPath: initialFilePath,
+      fallbackPaths: [initialFilePath]
     }
   }
 
   const candidates: PlannedAnchorCommitCandidate[] = []
-  let currentPath = initialFilePath
+  const trackedPaths = new Set<string>([initialFilePath])
+  let preferredPath = initialFilePath
   let startIndex = 0
 
   if (snapshot.truncated) {
     if (snapshot.initialChanges !== null) {
       // `git diff base commits[0]` already spans base -> commits[0], so avoid re-applying commits[0].
-      const initialStep = applyCommitChangesToPath(currentPath, snapshot.initialChanges)
-      currentPath = initialStep.nextPath
+      const initialStep = applyCommitChangesToTrackedPaths(
+        trackedPaths,
+        preferredPath,
+        snapshot.initialChanges
+      )
+      preferredPath = initialStep.nextPreferred
       for (const path of initialStep.checkPaths) {
         candidates.push({ commitSha: snapshot.commits[0].sha, filePath: path })
       }
       startIndex = 1
     } else {
       // Unborn truncated history or overflowed initial diff: inspect commits[0] unconditionally.
-      const firstStep = applyCommitChangesToPath(currentPath, snapshot.commits[0].changes)
-      currentPath = firstStep.nextPath
-      const firstPaths = firstStep.checkPaths.length > 0 ? firstStep.checkPaths : [currentPath]
+      const firstStep = applyCommitChangesToTrackedPaths(
+        trackedPaths,
+        preferredPath,
+        snapshot.commits[0].changes
+      )
+      preferredPath = firstStep.nextPreferred
+      const firstPaths = new Set<string>([...firstStep.checkPaths, ...trackedPaths])
       for (const path of firstPaths) {
         candidates.push({ commitSha: snapshot.commits[0].sha, filePath: path })
       }
@@ -200,12 +294,16 @@ export function planAnchorCommitCandidates(
 
   for (let index = startIndex; index < snapshot.commits.length; index += 1) {
     const commit = snapshot.commits[index]
-    const step = applyCommitChangesToPath(currentPath, commit.changes)
-    currentPath = step.nextPath
+    const step = applyCommitChangesToTrackedPaths(trackedPaths, preferredPath, commit.changes)
+    preferredPath = step.nextPreferred
     for (const path of step.checkPaths) {
       candidates.push({ commitSha: commit.sha, filePath: path })
     }
   }
 
-  return { candidates, finalPath: currentPath }
+  return {
+    candidates,
+    finalPath: preferredPath,
+    fallbackPaths: buildFallbackPaths(preferredPath, initialFilePath, trackedPaths)
+  }
 }

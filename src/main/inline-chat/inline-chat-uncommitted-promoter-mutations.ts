@@ -109,6 +109,17 @@ export function applyUncommittedPromotionAction(
   if (action.kind === 'keep-active' || !context.db.isOpen() || context.db.readOnly) {
     return
   }
+  // Synchronous re-read before SQLite write rejects stale snapshots from concurrent resolves or manual reanchors.
+  const current = context.db.getAnchorById(action.anchor.id)
+  if (
+    current === null ||
+    current.anchorKind !== 'uncommitted' ||
+    current.uncommittedState !== 'active' ||
+    current.baseCommitSha !== action.anchor.baseCommitSha ||
+    current.dedupKey !== action.anchor.dedupKey
+  ) {
+    return
+  }
   if (action.kind === 'promote') {
     const { anchor, match, commitMeta } = action
     const refreshedFp = computeSelectedLinesFingerprint(
