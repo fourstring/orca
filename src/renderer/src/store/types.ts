@@ -52,6 +52,7 @@ import type { StructuredSessionLaunchDirectorySlice } from './slices/agent-statu
 import type { StructuredChatSleptAtSlice } from './slices/agent-status/structured-sessions/structured-chat-slept-at'
 import type { StructuredChatCompanionWritesSlice } from './slices/agent-status/structured-sessions/structured-chat-companion-writes'
 import type { EphemeralVmLifecycleSlice } from './slices/ephemeral-vm/ephemeral-vm-lifecycle'
+import type { InlineChatSlice } from './slices/inline-chat/inline-chat-store-types'
 import type { WorkspaceAttentionSlice } from './slices/workspace-attention/workspace-attention-contract'
 
 export type AppState = RepoSlice &
@@ -106,4 +107,5 @@ export type AppState = RepoSlice &
   StructuredChatSleptAtSlice &
   StructuredChatCompanionWritesSlice &
   WorkspaceAttentionSlice &
-  EphemeralVmLifecycleSlice
+  EphemeralVmLifecycleSlice &
+  InlineChatSlice
