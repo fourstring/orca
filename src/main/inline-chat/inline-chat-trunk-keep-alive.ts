@@ -15,9 +15,9 @@ import {
   batchCheckKeepAliveAncestryPairs,
   collectKeepAliveAncestryPairs,
   filterOutSteadyStateNoOps,
-  filterSnapshotsNeedingMapping,
   filterValidCommitCandidates,
-  planKeepAliveWrites,
+  partitionSnapshotsAfterAncestry,
+  planKeepAliveUpserts,
   type CandidateTrackingSnapshot
 } from './inline-chat-trunk-keep-alive-plan'
 import { isValidInlineChatTrunkBranchRef } from './inline-chat-trunk-ref'
@@ -112,28 +112,30 @@ async function runKeepAliveOnTrunk(
     gitOptions
   )
 
-  const candidatesToMap = filterSnapshotsNeedingMapping(
+  const { touches, candidatesToMap } = partitionSnapshotsAfterAncestry(
     activeSnapshots,
     trunkTarget.commitSha,
     ancestryMap
   )
-  if (candidatesToMap.length === 0) {
+  if (touches.length === 0 && candidatesToMap.length === 0) {
     return
   }
 
-  const mappedByAnchorId = await mapKeepAliveCandidatesToCommit({
-    repoRoot: repoIdentity.repoRoot,
-    targetCommitSha: worktreeState.headSha,
-    keepAliveCommitSha: trunkTarget.commitSha,
-    candidates: candidatesToMap.map((entry) => entry.candidate),
-    gitOptions
-  })
-  const { touches, pendingUpserts, evictionShas } = planKeepAliveWrites(
+  const mappedByAnchorId =
+    candidatesToMap.length > 0
+      ? await mapKeepAliveCandidatesToCommit({
+          repoRoot: repoIdentity.repoRoot,
+          targetCommitSha: worktreeState.headSha,
+          keepAliveCommitSha: trunkTarget.commitSha,
+          candidates: candidatesToMap.map((entry) => entry.candidate),
+          gitOptions
+        })
+      : new Map()
+  const { pendingUpserts, evictionShas } = planKeepAliveUpserts(
     candidatesToMap,
     mappedByAnchorId,
     trunkTarget.branchRef,
-    trunkTarget.commitSha,
-    ancestryMap
+    trunkTarget.commitSha
   )
 
   const evaluatedEviction =

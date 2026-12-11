@@ -178,38 +178,15 @@ export async function probeKeepAliveWorktreeState(params: {
     : { ok: true, headSha: liveHeadSha, branchRef: liveBranchRef }
 }
 
-export function resolveGitRefCommitSha(
-  repoRoot: string,
-  refName: string,
-  gitOptions: InlineChatGitCommandOptions = {}
-): Promise<string | null> {
-  if (!isValidInlineChatTrunkBranchRef(refName)) {
-    return Promise.resolve(null)
-  }
-  return runOptionalGitShaQuery(
-    repoRoot,
-    ['rev-parse', '--verify', '-q', `${refName}^{commit}`],
-    gitOptions
-  )
-}
-
-export function resolveGitMergeBase(
-  repoRoot: string,
-  firstSha: string,
-  secondSha: string,
-  gitOptions: InlineChatGitCommandOptions = {}
-): Promise<string | null> {
-  if (!isValidGitCommitSha(firstSha) || !isValidGitCommitSha(secondSha)) {
-    return Promise.resolve(null)
-  }
-  if (firstSha === secondSha) {
-    return Promise.resolve(firstSha)
-  }
-  return runOptionalGitShaQuery(repoRoot, ['merge-base', firstSha, secondSha], gitOptions)
-}
-
-/** Map a trunk ref (`refs/heads/<b...>` or `refs/remotes/<r>/<b...>`) to its local `refs/heads/<b...>` counterpart. */
-export function extractLocalTrunkBranchRef(trunkRef: string): string | null {
+/**
+ * Map a trunk ref (`refs/heads/<b...>` or `refs/remotes/<r>/<b...>`) to its local `refs/heads/<b...>` counterpart.
+ * When `remoteNames` is provided, matches the longest configured remote prefix so remote names containing `/`
+ * (e.g. `team/fork`) are never misparsed as part of the local branch name.
+ */
+export function extractLocalTrunkBranchRef(
+  trunkRef: string,
+  remoteNames?: readonly string[]
+): string | null {
   if (!isValidInlineChatTrunkBranchRef(trunkRef)) {
     return null
   }
@@ -217,12 +194,41 @@ export function extractLocalTrunkBranchRef(trunkRef: string): string | null {
     return trunkRef
   }
   const withoutPrefix = trunkRef.slice('refs/remotes/'.length)
+  if (remoteNames !== undefined) {
+    let bestRemote = ''
+    for (const remote of remoteNames) {
+      if (remote.length > bestRemote.length && withoutPrefix.startsWith(`${remote}/`)) {
+        bestRemote = remote
+      }
+    }
+    if (!bestRemote) {
+      return null
+    }
+    const localRef = `refs/heads/${withoutPrefix.slice(bestRemote.length + 1)}`
+    return isValidInlineChatTrunkBranchRef(localRef) ? localRef : null
+  }
   const slashIndex = withoutPrefix.indexOf('/')
   if (slashIndex <= 0) {
     return null
   }
   const localRef = `refs/heads/${withoutPrefix.slice(slashIndex + 1)}`
   return isValidInlineChatTrunkBranchRef(localRef) ? localRef : null
+}
+
+async function listGitRemoteNames(
+  repoRoot: string,
+  gitOptions: InlineChatGitCommandOptions
+): Promise<string[]> {
+  const exec = gitOptions.gitExec ?? gitExecFileAsync
+  try {
+    const { stdout } = await exec(['remote'], buildInlineChatGitExecOptions(repoRoot, gitOptions))
+    return splitOutputLines(stdout).filter((name) => name.length > 0)
+  } catch (error) {
+    if (isFatalGitTransportError(error, gitOptions.signal)) {
+      throw error
+    }
+    return []
+  }
 }
 
 async function resolveVerifiedTrunkRef(
@@ -232,46 +238,42 @@ async function resolveVerifiedTrunkRef(
   gitOptions: InlineChatGitCommandOptions,
   getWorktreeBaseRef?: WorktreeBaseRefResolver
 ): Promise<{ trunkRef: string; trunkSha: string } | null> {
-  const trunkExecOptions = {
-    ...(gitOptions.wslDistro ? { wslDistro: gitOptions.wslDistro } : {}),
-    ...(gitOptions.admissionTier ? { admissionTier: gitOptions.admissionTier } : {}),
-    ...(gitOptions.canStart ? { canStart: gitOptions.canStart } : {}),
-    ...(gitOptions.signal ? { signal: gitOptions.signal } : {}),
-    ...(gitOptions.timeout !== undefined ? { timeout: gitOptions.timeout } : {}),
-    ...(gitOptions.gitExec ? { gitExec: gitOptions.gitExec } : {})
-  }
+  const resolveRefSha = (refName: string): Promise<string | null> =>
+    refName === liveBranchRef
+      ? Promise.resolve(headSha)
+      : isValidInlineChatTrunkBranchRef(refName)
+        ? runOptionalGitShaQuery(
+            repoIdentity.repoRoot,
+            ['rev-parse', '--verify', '-q', `${refName}^{commit}`],
+            gitOptions
+          )
+        : Promise.resolve(null)
 
-  let candidateRef: string | null = null
-  if (getWorktreeBaseRef) {
-    const worktreeBaseRef = await getWorktreeBaseRef(repoIdentity)
-    candidateRef = await resolveTrunkRef(repoIdentity.repoRoot, {
-      ...trunkExecOptions,
-      worktreeBaseRef
-    })
-  } else if (repoIdentity.trunkRef && isValidInlineChatTrunkBranchRef(repoIdentity.trunkRef)) {
-    if (repoIdentity.trunkRef === liveBranchRef) {
-      return { trunkRef: liveBranchRef, trunkSha: headSha }
-    }
-    const existingSha = await resolveGitRefCommitSha(
-      repoIdentity.repoRoot,
-      repoIdentity.trunkRef,
-      gitOptions
-    )
+  if (
+    !getWorktreeBaseRef &&
+    repoIdentity.trunkRef &&
+    isValidInlineChatTrunkBranchRef(repoIdentity.trunkRef)
+  ) {
+    const existingSha = await resolveRefSha(repoIdentity.trunkRef)
     if (existingSha) {
       return { trunkRef: repoIdentity.trunkRef, trunkSha: existingSha }
     }
-    candidateRef = await resolveTrunkRef(repoIdentity.repoRoot, trunkExecOptions)
-  } else {
-    candidateRef = await resolveTrunkRef(repoIdentity.repoRoot, trunkExecOptions)
   }
 
+  const worktreeBaseRef = getWorktreeBaseRef ? await getWorktreeBaseRef(repoIdentity) : undefined
+  const candidateRef = await resolveTrunkRef(repoIdentity.repoRoot, {
+    worktreeBaseRef,
+    wslDistro: gitOptions.wslDistro,
+    admissionTier: gitOptions.admissionTier,
+    canStart: gitOptions.canStart,
+    signal: gitOptions.signal,
+    timeout: gitOptions.timeout,
+    gitExec: gitOptions.gitExec
+  })
   if (!candidateRef) {
     return null
   }
-  if (candidateRef === liveBranchRef) {
-    return { trunkRef: liveBranchRef, trunkSha: headSha }
-  }
-  const trunkSha = await resolveGitRefCommitSha(repoIdentity.repoRoot, candidateRef, gitOptions)
+  const trunkSha = await resolveRefSha(candidateRef)
   return trunkSha ? { trunkRef: candidateRef, trunkSha } : null
 }
 
@@ -296,16 +298,28 @@ export async function resolveKeepAliveTrunkTarget(params: {
   if (!resolvedTrunk) {
     return null
   }
-  const localTrunkRef = extractLocalTrunkBranchRef(resolvedTrunk.trunkRef)
+  let localTrunkRef: string | null = null
+  if (resolvedTrunk.trunkRef.startsWith('refs/heads/')) {
+    localTrunkRef = resolvedTrunk.trunkRef
+  } else {
+    const liveBranchName = params.liveBranchRef.slice('refs/heads/'.length)
+    const remoteTail = resolvedTrunk.trunkRef.slice('refs/remotes/'.length)
+    if (remoteTail.endsWith(`/${liveBranchName}`)) {
+      const remoteNames = await listGitRemoteNames(params.repoIdentity.repoRoot, params.gitOptions)
+      localTrunkRef = extractLocalTrunkBranchRef(resolvedTrunk.trunkRef, remoteNames)
+    }
+  }
   if (localTrunkRef && params.liveBranchRef === localTrunkRef) {
     return { branchRef: params.liveBranchRef, commitSha: params.headSha, isDirectHead: true }
   }
-  const mergeBaseSha = await resolveGitMergeBase(
-    params.repoIdentity.repoRoot,
-    params.headSha,
-    resolvedTrunk.trunkSha,
-    params.gitOptions
-  )
+  const mergeBaseSha =
+    params.headSha === resolvedTrunk.trunkSha
+      ? params.headSha
+      : await runOptionalGitShaQuery(
+          params.repoIdentity.repoRoot,
+          ['merge-base', params.headSha, resolvedTrunk.trunkSha],
+          params.gitOptions
+        )
   return mergeBaseSha
     ? { branchRef: resolvedTrunk.trunkRef, commitSha: mergeBaseSha, isDirectHead: false }
     : null

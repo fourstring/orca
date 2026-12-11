@@ -32,8 +32,7 @@ export type PendingKeepAliveUpsert = {
   needsEvictionPredicates: boolean
 }
 
-export type KeepAliveWritePlan = {
-  touches: PendingKeepAliveTouch[]
+export type KeepAliveUpsertPlan = {
   pendingUpserts: PendingKeepAliveUpsert[]
   evictionShas: Set<string>
 }
@@ -93,6 +92,7 @@ export function filterOutSteadyStateNoOps(
       return true
     }
     if (trunkTarget.isDirectHead) {
+      // Skip updated_at touch when already matching target commit & lines: eviction never drops target branch or HEAD-ancestor rows.
       return !(
         sameBranchRow.trackingFilePath === candidate.resolvedFilePath &&
         sameBranchRow.trackingStartLine === candidate.resolvedStartLine &&
@@ -162,15 +162,22 @@ export async function batchCheckKeepAliveAncestryPairs(
   return results
 }
 
-export function filterSnapshotsNeedingMapping(
+/**
+ * Partition snapshots after ancestry checks: skips origin-covered and downgrade rows, routes
+ * covering-row hits straight to `touches` (skipping `cat-file`/diff), and keeps only genuine upsert
+ * candidates in `candidatesToMap`.
+ */
+export function partitionSnapshotsAfterAncestry(
   snapshots: readonly CandidateTrackingSnapshot[],
   keepAliveCommitSha: string,
   ancestryMap: ReadonlyMap<string, boolean>
-): CandidateTrackingSnapshot[] {
-  return snapshots.filter((snapshot) => {
+): { touches: PendingKeepAliveTouch[]; candidatesToMap: CandidateTrackingSnapshot[] } {
+  const touches: PendingKeepAliveTouch[] = []
+  const candidatesToMap: CandidateTrackingSnapshot[] = []
+  for (const snapshot of snapshots) {
     const originSha = snapshot.candidate.anchor.originCommitSha
     if (originSha && ancestryMap.get(ancestorPairKey(originSha, keepAliveCommitSha)) === true) {
-      return false
+      continue
     }
     if (
       snapshot.sameBranchRow &&
@@ -179,10 +186,20 @@ export function filterSnapshotsNeedingMapping(
         ancestorPairKey(keepAliveCommitSha, snapshot.sameBranchRow.trackingCommitSha)
       ) === true
     ) {
-      return false
+      continue
     }
-    return true
-  })
+    const coveringRow = findCoveringTrackingRow(snapshot, keepAliveCommitSha, ancestryMap)
+    if (coveringRow) {
+      touches.push({
+        snapshot,
+        branchRef: coveringRow.branchRef,
+        expectedCommitSha: coveringRow.trackingCommitSha
+      })
+      continue
+    }
+    candidatesToMap.push(snapshot)
+  }
+  return { touches, candidatesToMap }
 }
 
 function isExactSameTrackingCoords(
@@ -222,15 +239,13 @@ function findCoveringTrackingRow(
   return null
 }
 
-/** Partition mapped candidates into no-ops, covering-row timestamp touches, and upserts. */
-export function planKeepAliveWrites(
+/** Build upsert items and collect eviction candidate SHAs for mapped candidates. */
+export function planKeepAliveUpserts(
   candidatesToMap: readonly CandidateTrackingSnapshot[],
   mappedByAnchorId: ReadonlyMap<string, MappedKeepAliveCoordinates>,
   trunkBranchRef: string,
-  keepAliveCommitSha: string,
-  ancestryMap: ReadonlyMap<string, boolean>
-): KeepAliveWritePlan {
-  const touches: PendingKeepAliveTouch[] = []
+  keepAliveCommitSha: string
+): KeepAliveUpsertPlan {
   const pendingUpserts: PendingKeepAliveUpsert[] = []
   const evictionShas = new Set<string>()
   for (const snapshot of candidatesToMap) {
@@ -244,15 +259,6 @@ export function planKeepAliveWrites(
     ) {
       continue
     }
-    const coveringRow = findCoveringTrackingRow(snapshot, keepAliveCommitSha, ancestryMap)
-    if (coveringRow) {
-      touches.push({
-        snapshot,
-        branchRef: coveringRow.branchRef,
-        expectedCommitSha: coveringRow.trackingCommitSha
-      })
-      continue
-    }
     const projectedCount = snapshot.existingRows.length + (snapshot.sameBranchRow ? 0 : 1)
     const needsEvictionPredicates = projectedCount > MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE
     if (needsEvictionPredicates) {
@@ -264,5 +270,5 @@ export function planKeepAliveWrites(
     }
     pendingUpserts.push({ snapshot, mapped, needsEvictionPredicates })
   }
-  return { touches, pendingUpserts, evictionShas }
+  return { pendingUpserts, evictionShas }
 }

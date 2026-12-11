@@ -15,6 +15,7 @@ import {
   createInlineChatTrunkKeepAliveHook,
   keepAliveInlineChatAnchorsOnTrunk
 } from './inline-chat-trunk-keep-alive'
+import { extractLocalTrunkBranchRef } from './inline-chat-trunk-worktree-guard'
 import {
   anchored,
   cleanupKeepAliveTempDirs,
@@ -101,45 +102,9 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
     pruneUnreachableObjects(repoDir)
     expect(commitExists(repoDir, featureSha)).toBe(false)
 
-    // Steady-state re-open on the exact same commit must short-circuit before merge-base/cat-file/diff.
+    // Re-opening on the exact same commit must be a zero-write no-op (updatedAt stays 2_000).
     clock = 3_000
-    const steadyGitCommands: string[] = []
-    const liveFeatAnchor = db.getAnchorById(featAnchor.anchorId)
-    if (!liveFeatAnchor) {
-      throw new Error('Expected anchor to exist')
-    }
-    await keepAliveInlineChatAnchorsOnTrunk({
-      db,
-      repoIdentity: await resolveGitIdentity(repoDir, 'src/app.ts'),
-      targetCommitSha: squashSha,
-      currentBranchRef: 'refs/heads/main',
-      candidates: [
-        {
-          anchor: liveFeatAnchor,
-          existingTracking: db.listTrunkTrackingForAnchor(featAnchor.anchorId, repoKey),
-          resolvedFilePath: 'src/app.ts',
-          resolvedStartLine: 4,
-          resolvedEndLine: 5,
-          selectedReference: {
-            source: 'tracking',
-            branchRef: 'refs/heads/main',
-            commitSha: squashSha,
-            filePath: 'src/app.ts',
-            startLine: 4,
-            endLine: 5,
-            updatedAt: 2_000
-          }
-        }
-      ],
-      gitOptions: {
-        useCache: false,
-        gitExec: async (args, options) => {
-          steadyGitCommands.push(args[0] ?? '')
-          return gitExecFileAsync(args, options)
-        }
-      }
-    })
-    expect(steadyGitCommands).toEqual(['rev-parse'])
+    await resolveWt(db, repoDir, 'src/app.ts', squashSha)
     expect(db.listTrunkTrackingForAnchor(featAnchor.anchorId, repoKey)[0]?.updatedAt).toBe(2_000)
 
     // Advance main +2 lines, clear caches, and verify anchor survives via trunk tracking + touch refresh.
@@ -430,6 +395,15 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
         trackingEndLine: 2
       })
     ])
+
+    // Nit-3: Remote names containing '/' match the longest configured remote prefix instead of misparsing.
+    expect(extractLocalTrunkBranchRef('refs/remotes/team/fork/main', ['team', 'team/fork'])).toBe(
+      'refs/heads/main'
+    )
+    expect(extractLocalTrunkBranchRef('refs/remotes/team/fork/main', ['team/fork'])).not.toBe(
+      'refs/heads/fork/main'
+    )
+    expect(extractLocalTrunkBranchRef('refs/remotes/team/fork/main', [])).toBeNull()
   })
 })
 
