@@ -7,14 +7,21 @@ import type {
 import { computeExcludedAnchorIdsForRenames } from './inline-chat-git-recreated-file-dedup'
 import { InlineChatGitRenameCacheStore } from './inline-chat-git-rename-cache'
 import {
+  readSingleCommitRenames,
   runPass1FollowHistory,
   type Pass1CommandResult,
   type RenameCommandConfig,
   type RenameCommandContext
 } from './inline-chat-git-rename-commands'
-import { createRenameDeadlineBudget, withRenameBudget } from './inline-chat-git-rename-exec'
+import {
+  createRenameDeadlineBudget,
+  mapWithConcurrency,
+  RENAME_HELPER_CONCURRENCY,
+  withRenameBudget
+} from './inline-chat-git-rename-exec'
 import type { Pass1RenameStep } from './inline-chat-git-rename-parsing'
 import { discoverPass2RenamedPaths } from './inline-chat-git-rename-pass2'
+import { findLatestAddCommitForPath } from './inline-chat-git-rename-proof'
 
 export type InlineChatGitRenameTrackerOptions = {
   pass1TimeoutMs?: number
@@ -41,6 +48,84 @@ const DEFAULT_PASS2_TIMEOUT_MS = 3000
 const DEFAULT_PASS2_MAX_COMMIT_COUNT = 20
 const DEFAULT_PASS2_MAX_REF_COMMITS = 20
 const DEFAULT_RENAME_LIMIT = 2000
+
+async function refineMergeRenameSteps(params: {
+  cmdCtx: RenameCommandContext
+  lookupPath: string
+  knownPaths: ReadonlySet<string>
+  candidatePaths: ReadonlySet<string>
+  discoveredRenameSteps: Pass1RenameStep[]
+}): Promise<{ renameLimitExceeded: boolean; renameLookupTimedOut: boolean }> {
+  const { cmdCtx, lookupPath, knownPaths, candidatePaths, discoveredRenameSteps } = params
+  const nonMergeOldPaths = new Set<string>()
+  for (const step of discoveredRenameSteps) {
+    if (!step.isMerge && step.commitSha !== null) {
+      nonMergeOldPaths.add(step.oldPath)
+    }
+  }
+  const mergeSteps: (Pass1RenameStep & { commitSha: string })[] = []
+  const queuedOldPaths = new Set<string>()
+  for (const step of discoveredRenameSteps) {
+    if (
+      !step.isMerge ||
+      step.commitSha === null ||
+      step.oldPath === lookupPath ||
+      !knownPaths.has(step.oldPath) ||
+      !candidatePaths.has(step.oldPath) ||
+      nonMergeOldPaths.has(step.oldPath) ||
+      queuedOldPaths.has(step.oldPath)
+    ) {
+      continue
+    }
+    queuedOldPaths.add(step.oldPath)
+    mergeSteps.push({ ...step, commitSha: step.commitSha })
+  }
+  if (mergeSteps.length === 0) {
+    return { renameLimitExceeded: false, renameLookupTimedOut: false }
+  }
+  let renameLimitExceeded = false
+  let renameLookupTimedOut = false
+  const refined = await mapWithConcurrency(mergeSteps, RENAME_HELPER_CONCURRENCY, async (step) => {
+    const addRes = await findLatestAddCommitForPath(cmdCtx, step.commitSha, step.newPath)
+    if (addRes.timedOut || addRes.addCommit === null) {
+      renameLookupTimedOut = renameLookupTimedOut || addRes.timedOut
+      return null
+    }
+    const commitSha = addRes.addCommit.commitSha
+    const single = await readSingleCommitRenames(cmdCtx, commitSha)
+    renameLimitExceeded = renameLimitExceeded || single.renameLimitExceeded
+    if (single.timedOut) {
+      renameLookupTimedOut = true
+      return null
+    }
+    if (single.renames.some((r) => r.oldPath === step.oldPath && r.newPath === step.newPath)) {
+      return {
+        commitSha,
+        firstParentSha: addRes.addCommit.firstParentSha,
+        isMerge: false,
+        oldPath: step.oldPath,
+        newPath: step.newPath
+      }
+    }
+    const follow = await runPass1FollowHistory(cmdCtx, commitSha, step.newPath)
+    renameLimitExceeded = renameLimitExceeded || follow.renameLimitExceeded
+    if (follow.timedOut) {
+      renameLookupTimedOut = true
+      return null
+    }
+    return (
+      follow.renameSteps.find(
+        (s) => s.commitSha !== null && !s.isMerge && s.oldPath === step.oldPath
+      ) ?? null
+    )
+  })
+  for (const resolvedStep of refined) {
+    if (resolvedStep !== null) {
+      discoveredRenameSteps.push(resolvedStep)
+    }
+  }
+  return { renameLimitExceeded, renameLookupTimedOut }
+}
 
 /**
  * Create a bounded-cache Git rename discovery hook implementing Pass 1 (`--follow --first-parent`),
@@ -134,6 +219,30 @@ export function createInlineChatGitRenameTracker(
     })
     renameLimitExceeded = renameLimitExceeded || pass2.renameLimitExceeded
     renameLookupTimedOut = renameLookupTimedOut || pass2.renameLookupTimedOut
+    if (renameLookupTimedOut) {
+      return {
+        knownPaths,
+        excludedAnchorIds: new Set(),
+        renameLimitExceeded,
+        renameLookupTimedOut: true
+      }
+    }
+
+    const candidatePaths = new Set<string>()
+    for (const entry of context.commitAnchors) {
+      for (const candidate of entry.candidates) {
+        candidatePaths.add(candidate.filePath)
+      }
+    }
+    const refined = await refineMergeRenameSteps({
+      cmdCtx: pass2CmdCtx,
+      lookupPath: context.lookupPath,
+      knownPaths,
+      candidatePaths,
+      discoveredRenameSteps
+    })
+    renameLimitExceeded = renameLimitExceeded || refined.renameLimitExceeded
+    renameLookupTimedOut = renameLookupTimedOut || refined.renameLookupTimedOut
     if (renameLookupTimedOut) {
       return {
         knownPaths,

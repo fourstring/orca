@@ -5,6 +5,7 @@ import {
   runPass2CommitPairRenames,
   type RenameCommandContext
 } from './inline-chat-git-rename-commands'
+import type { AncestryPair } from './inline-chat-git-rename-dag'
 import {
   mapWithConcurrency,
   RENAME_GIT_CONFIG_ARGS,
@@ -18,8 +19,6 @@ import {
   parseGitLogNameStatusZ,
   type ParsedGitLogNameStatusCommit
 } from './inline-chat-git-rename-parsing'
-
-export type AncestryPair = { ancestorSha: string; descendantSha: string }
 
 export type RenameAwayProofOutcome = {
   proven: boolean
@@ -100,16 +99,16 @@ export async function findLatestAddCommitForPath(
     : { timedOut: outcome.kind === 'timed-out', addCommit: null }
 }
 
-async function findLatestDeleteCommitInRange(
+async function findLatestDeleteCommit(
   ctx: RenameCommandContext,
-  refSha: string,
+  refSha: string | null,
   upperSha: string,
   filePath: string
-): Promise<{ deleteCommit: CachedDeleteCommit | null; timedOut: boolean }> {
+): Promise<{ deleteCommit: CachedDeleteCommit | null; missing: boolean; timedOut: boolean }> {
   const outcome = await runCachedRenameCommand(
     ctx,
     ctx.cacheStore.latestDeleteCommits,
-    `${refSha}\0${upperSha}\0${filePath}`,
+    `${refSha ?? ''}\0${upperSha}\0${filePath}`,
     [
       '--literal-pathspecs',
       ...RENAME_GIT_CONFIG_ARGS,
@@ -123,7 +122,7 @@ async function findLatestDeleteCommitInRange(
       '--format=COMMIT:%H %P',
       '-z',
       '--max-count=1',
-      `${refSha}..${upperSha}`,
+      refSha === null ? upperSha : `${refSha}..${upperSha}`,
       '--',
       filePath
     ],
@@ -136,8 +135,12 @@ async function findLatestDeleteCommitInRange(
     }
   )
   return outcome.kind === 'ok'
-    ? { timedOut: false, deleteCommit: outcome.value }
-    : { timedOut: outcome.kind === 'timed-out', deleteCommit: null }
+    ? { timedOut: false, missing: false, deleteCommit: outcome.value }
+    : {
+        timedOut: outcome.kind === 'timed-out',
+        missing: outcome.kind === 'missing',
+        deleteCommit: null
+      }
 }
 
 /** Resolve unique ancestry pairs with bounded concurrency and fail-open timeout handling. */
@@ -200,6 +203,7 @@ export async function provePathRenamedAwayBeforeAdd(params: {
   lookupPath: string
   knownPaths: ReadonlySet<string>
   filePath: string
+  excludeRenameTargetPath?: string | null
   extraInspectionCommitSha?: string | null
   proofMemo: Map<string, RenameAwayProofOutcome>
 }): Promise<RenameAwayProofOutcome> {
@@ -213,7 +217,7 @@ export async function provePathRenamedAwayBeforeAdd(params: {
     knownPaths,
     filePath
   } = params
-  const memoKey = `${refSha}\0${addCommitSha}\0${lookupPath}\0${filePath}\0${params.extraInspectionCommitSha ?? ''}`
+  const memoKey = `${refSha}\0${addCommitSha}\0${lookupPath}\0${filePath}\0${params.excludeRenameTargetPath ?? ''}\0${params.extraInspectionCommitSha ?? ''}`
   const cached = params.proofMemo.get(memoKey)
   if (cached) {
     return cached
@@ -232,6 +236,7 @@ export async function provePathRenamedAwayBeforeAdd(params: {
         r.oldPath === filePath &&
         r.newPath !== filePath &&
         r.newPath !== lookupPath &&
+        r.newPath !== params.excludeRenameTargetPath &&
         !knownPaths.has(r.newPath)
     )
 
@@ -254,17 +259,20 @@ export async function provePathRenamedAwayBeforeAdd(params: {
       return finish({ proven: true, renameLimitExceeded, timedOut: false })
     }
 
-    const deleteResult = await findLatestDeleteCommitInRange(
-      cmdCtx,
-      refSha,
-      addFirstParentSha,
-      filePath
-    )
+    const deleteResult = await findLatestDeleteCommit(cmdCtx, refSha, addFirstParentSha, filePath)
     if (deleteResult.timedOut) {
       return finish({ proven: false, renameLimitExceeded, timedOut: true })
     }
-    if (deleteResult.deleteCommit !== null) {
-      const delRenames = await readSingleCommitRenames(cmdCtx, deleteResult.deleteCommit.commitSha)
+    let deleteCommit = deleteResult.deleteCommit
+    if (deleteCommit === null && deleteResult.missing && params.extraInspectionCommitSha) {
+      const fallbackDelete = await findLatestDeleteCommit(cmdCtx, null, addFirstParentSha, filePath)
+      if (fallbackDelete.timedOut) {
+        return finish({ proven: false, renameLimitExceeded, timedOut: true })
+      }
+      deleteCommit = fallbackDelete.deleteCommit
+    }
+    if (deleteCommit !== null) {
+      const delRenames = await readSingleCommitRenames(cmdCtx, deleteCommit.commitSha)
       renameLimitExceeded = renameLimitExceeded || delRenames.renameLimitExceeded
       if (delRenames.timedOut) {
         return finish({ proven: false, renameLimitExceeded, timedOut: true })

@@ -1,8 +1,22 @@
 import { isValidGitCommitSha } from '../../shared/inline-chat/inline-chat-path-validation'
+import type { InlineChatCommitAnchorWithCandidates } from './inline-chat-git-commit-candidates'
 import type { Pass2CommitRenamesNode } from './inline-chat-git-rename-cache'
 import type { Pass1BirthInfo, Pass1RenameStep } from './inline-chat-git-rename-parsing'
 
-export type CutoffCommit = { commitSha: string; firstParentSha: string | null }
+export type AncestryPair = { ancestorSha: string; descendantSha: string }
+
+export type CutoffCommit = {
+  commitSha: string
+  firstParentSha: string | null
+  renameInSourcePath?: string | null
+}
+
+export type RenamedAwayStep = {
+  commitSha: string
+  firstParentSha: string | null
+  newPath: string
+  isMerge: boolean
+}
 
 export type RevListCommitNode = {
   commitSha: string
@@ -184,19 +198,24 @@ export function buildRenamedAwayCommitMap(
   lookupPath: string,
   knownPaths: ReadonlySet<string>,
   renameSteps: readonly Pass1RenameStep[]
-): Map<string, string> {
-  const nonMergeMap = new Map<string, string>()
-  const mergeFallbackMap = new Map<string, string>()
+): Map<string, RenamedAwayStep> {
+  const nonMergeMap = new Map<string, RenamedAwayStep>()
+  const mergeFallbackMap = new Map<string, RenamedAwayStep>()
   for (const step of renameSteps) {
     if (step.commitSha === null || step.oldPath === lookupPath || !knownPaths.has(step.oldPath)) {
       continue
     }
     const targetMap = step.isMerge ? mergeFallbackMap : nonMergeMap
     if (!targetMap.has(step.oldPath)) {
-      targetMap.set(step.oldPath, step.commitSha)
+      targetMap.set(step.oldPath, {
+        commitSha: step.commitSha,
+        firstParentSha: step.firstParentSha ?? null,
+        newPath: step.newPath,
+        isMerge: step.isMerge
+      })
     }
   }
-  return new Map<string, string>([...mergeFallbackMap, ...nonMergeMap])
+  return new Map<string, RenamedAwayStep>([...mergeFallbackMap, ...nonMergeMap])
 }
 
 /** Map each non-lookup historical path to the newest non-merge commit that renamed this file into it. */
@@ -218,10 +237,57 @@ export function buildRenamedIntoCommitMap(
     }
     map.set(step.newPath, {
       commitSha: step.commitSha,
-      firstParentSha: step.firstParentSha ?? null
+      firstParentSha: step.firstParentSha ?? null,
+      renameInSourcePath: step.oldPath
     })
   }
   return map
+}
+
+export function collectCandidateAncestryPairs(params: {
+  matchingAnchors: readonly InlineChatCommitAnchorWithCandidates[]
+  targetCommitSha: string
+  knownPaths: ReadonlySet<string>
+  pathAddCutoffs: ReadonlyMap<string, CutoffCommit>
+  lineageBirth: CutoffCommit | null
+  renamedAwayByPath: ReadonlyMap<string, RenamedAwayStep>
+  renamedIntoByPath: ReadonlyMap<string, CutoffCommit>
+}): AncestryPair[] {
+  const {
+    matchingAnchors,
+    targetCommitSha,
+    knownPaths,
+    pathAddCutoffs,
+    lineageBirth,
+    renamedAwayByPath,
+    renamedIntoByPath
+  } = params
+  const pairs: AncestryPair[] = []
+  const pushCutoffPair = (targetCutoff: CutoffCommit | null, candidateSha: string): void => {
+    if (
+      targetCutoff !== null &&
+      candidateSha !== targetCutoff.commitSha &&
+      candidateSha !== targetCommitSha
+    ) {
+      pairs.push({ ancestorSha: targetCutoff.commitSha, descendantSha: candidateSha })
+    }
+  }
+  for (const entry of matchingAnchors) {
+    for (const candidate of entry.candidates) {
+      pairs.push({ ancestorSha: candidate.commitSha, descendantSha: targetCommitSha })
+      if (!knownPaths.has(candidate.filePath)) {
+        continue
+      }
+      pushCutoffPair(pathAddCutoffs.get(candidate.filePath) ?? null, candidate.commitSha)
+      pushCutoffPair(lineageBirth, candidate.commitSha)
+      pushCutoffPair(renamedIntoByPath.get(candidate.filePath) ?? null, candidate.commitSha)
+      const renamedAway = renamedAwayByPath.get(candidate.filePath)
+      if (renamedAway !== undefined) {
+        pairs.push({ ancestorSha: renamedAway.commitSha, descendantSha: candidate.commitSha })
+      }
+    }
+  }
+  return pairs
 }
 
 export function extractNonMergeBirth(
