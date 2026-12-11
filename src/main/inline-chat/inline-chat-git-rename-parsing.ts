@@ -21,6 +21,7 @@ export type ParsedGitLogNameStatusCommit = {
 
 export type Pass1RenameStep = {
   commitSha: string | null
+  firstParentSha?: string | null
   isMerge: boolean
   oldPath: string
   newPath: string
@@ -211,6 +212,7 @@ export function extractPass1Lineage(
         }
         renameSteps.push({
           commitSha: commit.commitSha,
+          firstParentSha: commit.parentShas[0] ?? null,
           isMerge,
           oldPath: change.oldPath,
           newPath: change.newPath

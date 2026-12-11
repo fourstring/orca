@@ -136,35 +136,45 @@ export function walkCommitWindowRenames(params: {
 
   for (const node of params.nodes) {
     const activePaths = pathsByCommit.get(node.commitSha)
-    if (!activePaths || activePaths.size === 0) {
+    if (!activePaths || activePaths.size === 0 || node.parentEdges.length === 0) {
       continue
     }
-    const isMerge = node.parentShas.length >= 2
-    const nextParentPaths = new Set<string>(activePaths)
+    const isMerge = node.parentEdges.length >= 2
+    const basePaths = new Set<string>(activePaths)
     if (params.stopAtBirth !== null && node.commitSha === params.stopAtBirth.commitSha) {
-      nextParentPaths.delete(params.stopAtBirth.path)
+      basePaths.delete(params.stopAtBirth.path)
     }
-    for (const rename of node.renames) {
-      if (!activePaths.has(rename.newPath)) {
-        continue
-      }
-      params.knownPaths.add(rename.oldPath)
-      recordRenameStep(params.discoveredRenameSteps, {
-        commitSha: node.commitSha,
-        isMerge,
-        oldPath: rename.oldPath,
-        newPath: rename.newPath
-      })
-      if (!isMerge) {
-        nextParentPaths.delete(rename.newPath)
-      }
-      nextParentPaths.add(rename.oldPath)
-    }
-    if (nextParentPaths.size === 0) {
+    if (basePaths.size === 0) {
       continue
     }
-    for (const parentSha of node.parentShas) {
-      addPathsToCommit(pathsByCommit, parentSha, nextParentPaths)
+    for (const edge of node.parentEdges) {
+      const replacedNewPaths = new Set<string>()
+      const addedOldPaths = new Set<string>()
+      for (const rename of edge.renames) {
+        if (!basePaths.has(rename.newPath)) {
+          continue
+        }
+        params.knownPaths.add(rename.oldPath)
+        recordRenameStep(params.discoveredRenameSteps, {
+          commitSha: node.commitSha,
+          firstParentSha: edge.parentSha,
+          isMerge,
+          oldPath: rename.oldPath,
+          newPath: rename.newPath
+        })
+        replacedNewPaths.add(rename.newPath)
+        addedOldPaths.add(rename.oldPath)
+      }
+      const nextParentPaths = new Set<string>(basePaths)
+      for (const replaced of replacedNewPaths) {
+        nextParentPaths.delete(replaced)
+      }
+      for (const added of addedOldPaths) {
+        nextParentPaths.add(added)
+      }
+      if (nextParentPaths.size > 0) {
+        addPathsToCommit(pathsByCommit, edge.parentSha, nextParentPaths)
+      }
     }
   }
 }
@@ -187,6 +197,31 @@ export function buildRenamedAwayCommitMap(
     }
   }
   return new Map<string, string>([...mergeFallbackMap, ...nonMergeMap])
+}
+
+/** Map each non-lookup historical path to the newest non-merge commit that renamed this file into it. */
+export function buildRenamedIntoCommitMap(
+  lookupPath: string,
+  knownPaths: ReadonlySet<string>,
+  renameSteps: readonly Pass1RenameStep[]
+): Map<string, CutoffCommit> {
+  const map = new Map<string, CutoffCommit>()
+  for (const step of renameSteps) {
+    if (
+      step.commitSha === null ||
+      step.isMerge ||
+      step.newPath === lookupPath ||
+      !knownPaths.has(step.newPath) ||
+      map.has(step.newPath)
+    ) {
+      continue
+    }
+    map.set(step.newPath, {
+      commitSha: step.commitSha,
+      firstParentSha: step.firstParentSha ?? null
+    })
+  }
+  return map
 }
 
 export function extractNonMergeBirth(

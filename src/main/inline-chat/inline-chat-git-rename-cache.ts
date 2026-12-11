@@ -14,10 +14,14 @@ export type CachedPass1History = {
   renameLimitExceeded: boolean
 }
 
+export type Pass2ParentRenamesEdge = {
+  parentSha: string
+  renames: readonly GitPathRenamePair[]
+}
+
 export type Pass2CommitRenamesNode = {
   commitSha: string
-  parentShas: readonly string[]
-  renames: readonly GitPathRenamePair[]
+  parentEdges: readonly Pass2ParentRenamesEdge[]
 }
 
 export type CachedPass2CommitWindow = {

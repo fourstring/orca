@@ -67,6 +67,8 @@ export async function findLatestAddCommitForPath(
     [
       '--literal-pathspecs',
       ...RENAME_GIT_CONFIG_ARGS,
+      '-c',
+      'log.follow=false',
       'log',
       '--no-merges',
       '--diff-filter=A',
@@ -111,6 +113,8 @@ async function findLatestDeleteCommitInRange(
     [
       '--literal-pathspecs',
       ...RENAME_GIT_CONFIG_ARGS,
+      '-c',
+      'log.follow=false',
       'log',
       '--no-merges',
       '--diff-filter=D',
@@ -194,12 +198,21 @@ export async function provePathRenamedAwayBeforeAdd(params: {
   addFirstParentSha: string | null
   targetCommitSha: string
   lookupPath: string
+  knownPaths: ReadonlySet<string>
   filePath: string
   extraInspectionCommitSha?: string | null
   proofMemo: Map<string, RenameAwayProofOutcome>
 }): Promise<RenameAwayProofOutcome> {
-  const { cmdCtx, refSha, addCommitSha, addFirstParentSha, targetCommitSha, lookupPath, filePath } =
-    params
+  const {
+    cmdCtx,
+    refSha,
+    addCommitSha,
+    addFirstParentSha,
+    targetCommitSha,
+    lookupPath,
+    knownPaths,
+    filePath
+  } = params
   const memoKey = `${refSha}\0${addCommitSha}\0${lookupPath}\0${filePath}\0${params.extraInspectionCommitSha ?? ''}`
   const cached = params.proofMemo.get(memoKey)
   if (cached) {
@@ -215,7 +228,11 @@ export async function provePathRenamedAwayBeforeAdd(params: {
   }
   const hasRenameAway = (renames: readonly { oldPath: string; newPath: string }[]): boolean =>
     renames.some(
-      (r) => r.oldPath === filePath && r.newPath !== filePath && r.newPath !== lookupPath
+      (r) =>
+        r.oldPath === filePath &&
+        r.newPath !== filePath &&
+        r.newPath !== lookupPath &&
+        !knownPaths.has(r.newPath)
     )
 
   const targetDiff = await runPass2CommitPairRenames(cmdCtx, refSha, targetCommitSha)

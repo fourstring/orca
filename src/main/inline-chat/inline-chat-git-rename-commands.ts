@@ -79,7 +79,8 @@ export async function runPass1FollowHistory(
 
 /**
  * Strictly inspect at most `pass2MaxCommitCount` commits via `rev-list --parents --max-count=<N>`
- * piped into `diff-tree --stdin -m --diff-filter=R`, returning topologically sorted newest-first nodes.
+ * piped as per-parent `<commit> <parent>` edges into `diff-tree --stdin --diff-filter=R`, returning
+ * topologically sorted newest-first nodes with per-parent rename edges kept separate.
  */
 export async function runPass2CommitWindowRenames(
   ctx: RenameCommandContext,
@@ -118,14 +119,36 @@ export async function runPass2CommitWindowRenames(
     return { timedOut: false, ...empty }
   }
 
-  const stdin = `${orderedDag.map((node) => node.commitSha).join('\n')}\n`
+  const stdinLines: string[] = []
+  const seenEdges = new Set<string>()
+  for (const node of orderedDag) {
+    for (const parentSha of node.parentShas) {
+      const edgeKey = `${node.commitSha}\0${parentSha}`
+      if (!seenEdges.has(edgeKey)) {
+        seenEdges.add(edgeKey)
+        stdinLines.push(`${node.commitSha} ${parentSha}`)
+      }
+    }
+  }
+  if (stdinLines.length === 0) {
+    const emptyNodes: Pass2CommitRenamesNode[] = orderedDag.map((node) => ({
+      commitSha: node.commitSha,
+      parentEdges: []
+    }))
+    const empty: CachedPass2CommitWindow = { nodes: emptyNodes, renameLimitExceeded: false }
+    if (cache && ctx.cacheStore.getGeneration() === startGeneration) {
+      ctx.cacheStore.pass2CommitWindows.set(cacheKey, cache.scopeKey, empty, false)
+    }
+    return { timedOut: false, ...empty }
+  }
+
+  const stdin = `${stdinLines.join('\n')}\n`
   const diffTreeOutcome = await execRenameGitCommand(
     ctx,
     [
       ...RENAME_GIT_CONFIG_ARGS,
       'diff-tree',
       '--stdin',
-      '-m',
       '--name-status',
       '--diff-filter=R',
       '-M',
@@ -142,13 +165,15 @@ export async function runPass2CommitWindowRenames(
     return { timedOut: diffTreeOutcome.kind === 'timed-out', nodes: [], renameLimitExceeded: false }
   }
 
-  const renamesByCommit = new Map<string, GitPathRenamePair[]>()
+  const renamesByEdge = new Map<string, GitPathRenamePair[]>()
   for (const commit of parseGitLogNameStatusZ(diffTreeOutcome.stdout)) {
-    if (commit.commitSha === null) {
+    const parentSha = commit.parentShas[0]
+    if (commit.commitSha === null || parentSha === undefined) {
       continue
     }
-    const list = renamesByCommit.get(commit.commitSha) ?? []
-    renamesByCommit.set(commit.commitSha, list)
+    const edgeKey = `${commit.commitSha}\0${parentSha}`
+    const list = renamesByEdge.get(edgeKey) ?? []
+    renamesByEdge.set(edgeKey, list)
     for (const change of commit.changes) {
       if (
         change.kind === 'rename' &&
@@ -160,8 +185,10 @@ export async function runPass2CommitWindowRenames(
   }
   const nodes: Pass2CommitRenamesNode[] = orderedDag.map((node) => ({
     commitSha: node.commitSha,
-    parentShas: node.parentShas,
-    renames: renamesByCommit.get(node.commitSha) ?? []
+    parentEdges: node.parentShas.map((parentSha) => ({
+      parentSha,
+      renames: renamesByEdge.get(`${node.commitSha}\0${parentSha}`) ?? []
+    }))
   }))
   const result: CachedPass2CommitWindow = {
     nodes,
