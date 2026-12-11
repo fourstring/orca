@@ -7,8 +7,7 @@ import type { StructuredAgentSessionCaller } from '../native-chat/agent-session-
 import type { StructuredAgentSessionTurnContext } from '../native-chat/agent-session-wire/structured-agent-session-turn-context'
 import { peekOpenedAgentSessionRecordStore } from '../runtime/agent-session/records/agent-session-record-store-slot'
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
-import { resolveInlineChatAnchorsForFile } from './inline-chat-anchor-resolver'
-import { buildEmptyAnchorResolutionResult } from './inline-chat-anchor-resolver-hooks'
+import { registerInlineChatAnchorCacheInvalidationListener } from './inline-chat-anchor-cache'
 import {
   InlineChatEventBus,
   type InlineChatEventListener,
@@ -21,13 +20,8 @@ import {
 import type { InlineChatObservedHost } from './inline-chat-host-observer'
 import {
   createInlineChatRepoIdentityResolver,
-  toInlineChatRepoIdentitySummary,
   type InlineChatRepoIdentityResolver
 } from './inline-chat-repo-identity'
-import {
-  projectResolvedInlineChatThread,
-  readInlineChatSessionMetadataBatch
-} from './inline-chat-session-metadata'
 import {
   branchInlineChatServiceThread,
   deleteInlineChatServiceAnchor,
@@ -39,22 +33,13 @@ import {
   createInlineChatAnchorOrThread,
   type InlineChatServiceMutationContext
 } from './inline-chat-service-create'
-import {
-  emitUncommittedMutationEvents,
-  reconcileRepoThreadsSafely
-} from './inline-chat-service-projections'
 import { reanchorInlineChatServiceAnchor } from './inline-chat-service-reanchor'
+import { resolveInlineChatServiceForFile } from './inline-chat-service-resolve'
 import {
   INLINE_CHAT_DATABASE_FILENAME,
   InlineChatServiceRuntimeState
 } from './inline-chat-service-runtime-state'
-import { createInlineChatTrunkKeepAliveHook } from './inline-chat-trunk-keep-alive'
 import { InlineChatTurnContextController } from './inline-chat-turn-context-wiring'
-import { createUncommittedInlineChatPromoter } from './inline-chat-uncommitted-promoter'
-import {
-  createInlineChatWorktreeBaseRefResolver,
-  resolveInlineChatWorktreeContext
-} from './inline-chat-worktree-context'
 
 export { INLINE_CHAT_DATABASE_FILENAME }
 
@@ -77,6 +62,7 @@ export type InlineChatServiceDeps = {
 
 export type InlineChatOperationOptions = {
   signal?: AbortSignal
+  assertAgentAllowed?: (agent: string) => void
 }
 
 /** Top-level per-runtime orchestrator for inline chat persistence, Git anchoring, sessions, and events. */
@@ -85,6 +71,7 @@ export class InlineChatService {
   private readonly now: () => number
   private readonly eventBus: InlineChatEventBus
   private readonly repoIdentityResolver: InlineChatRepoIdentityResolver
+  private readonly stopRepoIdentityInvalidation: () => void
   private readonly renameTracker: InlineChatGitRenameTracker
   private readonly runtimeState: InlineChatServiceRuntimeState
   private readonly turnContextController: InlineChatTurnContextController
@@ -96,6 +83,17 @@ export class InlineChatService {
     this.eventBus = new InlineChatEventBus(logger)
     this.repoIdentityResolver =
       deps.repoIdentityResolver ?? createInlineChatRepoIdentityResolver({ platform: this.platform })
+    this.stopRepoIdentityInvalidation = registerInlineChatAnchorCacheInvalidationListener(
+      (worktreePaths) => {
+        if (!worktreePaths || worktreePaths.length === 0) {
+          this.repoIdentityResolver.invalidate()
+          return
+        }
+        for (const worktreePath of worktreePaths) {
+          this.repoIdentityResolver.invalidate(worktreePath)
+        }
+      }
+    )
     this.renameTracker = createInlineChatGitRenameTracker({
       now: this.now,
       registerInvalidation: true
@@ -123,7 +121,8 @@ export class InlineChatService {
         )?.getRecord(sessionId) ?? null,
       getDatabaseIfAvailable: () => this.runtimeState.openDatabaseIfExists(),
       emitEvent: (event) => this.eventBus.emit(event),
-      onTurnEnded: (sessionId) => this.runtimeState.emitThreadMessageCountUpdate(sessionId),
+      onTurnEnded: (sessionId, turnId) =>
+        this.runtimeState.emitThreadMessageCountUpdate(sessionId, turnId),
       logger,
       now: this.now
     })
@@ -143,87 +142,24 @@ export class InlineChatService {
     return this.eventBus.subscribe(listener, options)
   }
 
-  async resolveForFile(
+  resolveForFile(
     params: z.output<typeof RpcParams.InlineChatResolveForFileParams>,
     options: InlineChatOperationOptions = {}
   ): Promise<Types.ResolveInlineChatsForFileResult> {
-    if (!this.runtimeState.isSqliteAvailable()) {
-      return buildEmptyAnchorResolutionResult({ kind: 'unavailable', reason: 'git-error' })
-    }
-    const worktree = await resolveInlineChatWorktreeContext(this.deps.runtime, params.worktree)
-    const repoIdentity = await this.repoIdentityResolver.resolve(
-      worktree.workspaceRoot,
-      params.filePath,
+    return resolveInlineChatServiceForFile(
       {
-        workspaceKind: worktree.workspaceKind,
-        worktreeBaseRef: worktree.worktreeBaseRef,
-        ...(worktree.wslDistro ? { wslDistro: worktree.wslDistro } : {}),
-        ...(options.signal ? { signal: options.signal } : {})
-      }
-    )
-    const identitySummary = toInlineChatRepoIdentitySummary(repoIdentity)
-    if (repoIdentity.kind === 'unavailable') {
-      return buildEmptyAnchorResolutionResult(identitySummary)
-    }
-    const db = this.runtimeState.openDatabaseIfExists()
-    if (
-      !db ||
-      db.countAnchorsForRepo(repoIdentity.repoCommonDirKey, repoIdentity.remoteKeys) === 0
-    ) {
-      return buildEmptyAnchorResolutionResult(identitySummary)
-    }
-
-    const sameRuntimeHost = this.runtimeState.getSameRuntimeHost()
-    this.runtimeState.scheduleOrphanSweepIfReady(sameRuntimeHost)
-    reconcileRepoThreadsSafely({
-      items: db.listAnchorsForRepo(repoIdentity.repoCommonDirKey, repoIdentity.remoteKeys),
-      sameRuntimeHost,
-      maintenance: this.runtimeState.ensureMaintenance(db),
-      eventBus: this.eventBus,
-      domainDbPath: this.runtimeState.resolveDomainDbPath(),
-      onSessionPruned: (sessionId) => this.forgetSession(sessionId)
-    })
-    if (db.countAnchorsForRepo(repoIdentity.repoCommonDirKey, repoIdentity.remoteKeys) === 0) {
-      return buildEmptyAnchorResolutionResult(identitySummary)
-    }
-
-    const remainingThreads = db
-      .listAnchorsForRepo(repoIdentity.repoCommonDirKey, repoIdentity.remoteKeys)
-      .flatMap((item) => item.threads)
-    const metadataBySession = readInlineChatSessionMetadataBatch(
-      remainingThreads.map((thread) => thread.sessionId),
-      this.runtimeState.metadataContext()
-    )
-    return resolveInlineChatAnchorsForFile({
-      db,
-      workspaceRoot: worktree.workspaceRoot,
-      filePath: params.filePath,
-      viewTarget: params.viewTarget,
-      currentWorktreeKey: worktree.worktreeIdentityKey,
-      workingTreeOldPath: params.workingTreeOldPath,
-      includeNonAncestorUnanchored: params.includeNonAncestorUnanchored,
-      repoIdentity,
-      gitOptions: {
-        ...(worktree.wslDistro ? { wslDistro: worktree.wslDistro } : {}),
-        ...(options.signal ? { signal: options.signal } : {})
+        runtime: this.deps.runtime,
+        platform: this.platform,
+        now: this.now,
+        eventBus: this.eventBus,
+        repoIdentityResolver: this.repoIdentityResolver,
+        renameTracker: this.renameTracker,
+        runtimeState: this.runtimeState,
+        forgetSession: (sessionId) => this.forgetSession(sessionId)
       },
-      hooks: {
-        discoverRenamedPaths: this.renameTracker.discoverRenamedPaths,
-        keepAliveOnTrunk: createInlineChatTrunkKeepAliveHook({
-          getWorktreeBaseRef: createInlineChatWorktreeBaseRefResolver(worktree, this.platform),
-          now: this.now
-        }),
-        promoteUncommitted: createUncommittedInlineChatPromoter({
-          onAnchorMutated: (event) => emitUncommittedMutationEvents(this.eventBus, event)
-        })
-      },
-      projectThread: ({ thread, currentWorktreeIdentityKey }) =>
-        projectResolvedInlineChatThread({
-          thread,
-          currentWorktreeIdentityKey,
-          metadata: metadataBySession.get(thread.sessionId)
-        })
-    })
+      params,
+      options.signal
+    )
   }
 
   create(
@@ -239,7 +175,13 @@ export class InlineChatService {
     caller?: StructuredAgentSessionCaller,
     options: InlineChatOperationOptions = {}
   ): Promise<Types.InlineChatForkResult> {
-    return forkInlineChatServiceThread(this.mutationContext(), params, caller, options.signal)
+    return forkInlineChatServiceThread(
+      this.mutationContext(),
+      params,
+      caller,
+      options.signal,
+      options.assertAgentAllowed
+    )
   }
 
   branchInWorkspace(
@@ -247,7 +189,13 @@ export class InlineChatService {
     caller?: StructuredAgentSessionCaller,
     options: InlineChatOperationOptions = {}
   ): Promise<Types.InlineChatForkResult> {
-    return branchInlineChatServiceThread(this.mutationContext(), params, caller, options.signal)
+    return branchInlineChatServiceThread(
+      this.mutationContext(),
+      params,
+      caller,
+      options.signal,
+      options.assertAgentAllowed
+    )
   }
 
   reanchor(
@@ -276,6 +224,7 @@ export class InlineChatService {
   }
 
   dispose(): void {
+    this.stopRepoIdentityInvalidation()
     this.runtimeState.dispose()
     this.turnContextController.clear()
     this.renameTracker.dispose()
@@ -284,7 +233,7 @@ export class InlineChatService {
   }
 
   private forgetSession(sessionId: string): void {
-    this.runtimeState.hostObserver.forgetSession(sessionId)
+    this.runtimeState.forgetSession(sessionId)
     this.turnContextController.forgetSession(sessionId)
   }
 
@@ -296,6 +245,7 @@ export class InlineChatService {
       eventBus: this.eventBus,
       turnContextController: this.turnContextController,
       requireWritableDb: (options) => this.runtimeState.requireWritableDatabase(options),
+      ensureHost: () => this.runtimeState.ensureHost(),
       ensureSessionBridge: (db) => this.runtimeState.ensureSessionBridge(db),
       metadataContext: () => this.runtimeState.metadataContext(),
       forgetSession: (sessionId) => this.forgetSession(sessionId)

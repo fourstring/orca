@@ -316,6 +316,9 @@ export class AgentSessionSubscribers {
   }
 
   private notifyCountChanged(sessionId: string, count: number): void {
+    if (this.countListeners.size === 0) {
+      return
+    }
     for (const listener of Array.from(this.countListeners)) {
       try {
         listener(sessionId, count)

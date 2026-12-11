@@ -14,6 +14,7 @@ import type {
 import type { StructuredAgentSessionCaller } from '../native-chat/agent-session-wire/host/structured-agent-session-host-types'
 import { InlineChatThreadNotFoundError } from './inline-chat-session-bridge'
 import {
+  deriveInlineChatOperationSessionId,
   readBestEffortWorktreeRemoteKeys,
   type InlineChatServiceMutationContext
 } from './inline-chat-service-create'
@@ -24,17 +25,41 @@ import {
 import { computeInlineChatAnchorInstructionsKey } from './inline-chat-turn-context'
 import { resolveInlineChatWorktreeContext } from './inline-chat-worktree-context'
 
+async function assertSourceThreadAgentAllowed(
+  ctx: InlineChatServiceMutationContext,
+  sourceSessionId: string,
+  explicitAgent: string | undefined,
+  assertAgentAllowed: ((agent: string) => void) | undefined
+): Promise<void> {
+  if (!assertAgentAllowed) {
+    return
+  }
+  if (explicitAgent) {
+    assertAgentAllowed(explicitAgent)
+    return
+  }
+  const host = await ctx.ensureHost()
+  const sourceAgent =
+    host.deps.store.getRecord(sourceSessionId)?.provider ??
+    host.deps.store.getConversation(sourceSessionId)?.provider
+  if (sourceAgent) {
+    assertAgentAllowed(sourceAgent)
+  }
+}
+
 export async function forkInlineChatServiceThread(
   ctx: InlineChatServiceMutationContext,
   params: z.output<typeof InlineChatForkParams>,
   caller?: StructuredAgentSessionCaller,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  assertAgentAllowed?: (agent: string) => void
 ): Promise<InlineChatForkResult> {
   const db = ctx.requireWritableDb({ createIfMissing: false })
   const sourceThread = db?.getThreadById(params.sourceThreadId) ?? null
   if (!db || !sourceThread) {
     throw new InlineChatThreadNotFoundError(params.sourceThreadId)
   }
+  await assertSourceThreadAgentAllowed(ctx, sourceThread.sessionId, undefined, assertAgentAllowed)
   const worktree = await resolveInlineChatWorktreeContext(ctx.runtime, params.worktree)
   const sourceAnchor = db.getAnchorById(sourceThread.anchorId)
   const expectedInstructionsKey = sourceAnchor
@@ -43,7 +68,9 @@ export async function forkInlineChatServiceThread(
   const remoteKeys = sourceAnchor
     ? await readBestEffortWorktreeRemoteKeys(ctx, worktree, sourceAnchor.anchorFilePath, signal)
     : []
+  const sessionId = deriveInlineChatOperationSessionId('fork', caller, params.clientOperationId)
   const forked = await ctx.ensureSessionBridge(db).forkThread({
+    sessionId,
     worktree: params.worktree,
     currentWorkspaceId: worktree.workspaceId,
     currentWorktreeIdentityKey: worktree.worktreeIdentityKey,
@@ -78,19 +105,28 @@ export async function branchInlineChatServiceThread(
   ctx: InlineChatServiceMutationContext,
   params: z.output<typeof InlineChatBranchInWorkspaceParams>,
   caller?: StructuredAgentSessionCaller,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  assertAgentAllowed?: (agent: string) => void
 ): Promise<InlineChatForkResult> {
   const db = ctx.requireWritableDb({ createIfMissing: false })
   const sourceThread = db?.getThreadById(params.sourceThreadId) ?? null
   if (!db || !sourceThread) {
     throw new InlineChatThreadNotFoundError(params.sourceThreadId)
   }
+  await assertSourceThreadAgentAllowed(
+    ctx,
+    sourceThread.sessionId,
+    params.agent,
+    assertAgentAllowed
+  )
   const worktree = await resolveInlineChatWorktreeContext(ctx.runtime, params.worktree)
   const sourceAnchor = db.getAnchorById(sourceThread.anchorId)
   const remoteKeys = sourceAnchor
     ? await readBestEffortWorktreeRemoteKeys(ctx, worktree, sourceAnchor.anchorFilePath, signal)
     : []
+  const sessionId = deriveInlineChatOperationSessionId('branch', caller, params.clientOperationId)
   const branched = await ctx.ensureSessionBridge(db).branchInWorkspace({
+    sessionId,
     worktree: params.worktree,
     currentWorkspaceId: worktree.workspaceId,
     currentWorktreeIdentityKey: worktree.worktreeIdentityKey,

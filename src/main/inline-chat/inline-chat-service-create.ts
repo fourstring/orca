@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { z } from 'zod'
 import { agentSessionExecutionOptionsRecord } from '../../shared/agent-session/options/protocol/agent-session-execution-options'
 import type {
@@ -6,8 +6,10 @@ import type {
   ResolvedInlineAnchorStatus
 } from '../../shared/inline-chat/inline-chat-types'
 import type { InlineChatCreateParams } from '../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
+import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 import type { StructuredAgentSessionCaller } from '../native-chat/agent-session-wire/host/structured-agent-session-host-types'
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
+import { resolveGitHeadSha } from './inline-chat-anchor-git-exec'
 import type { InlineChatDatabase } from './inline-chat-database'
 import { InlineChatAnchorNotFoundError } from './inline-chat-errors'
 import type { InlineChatEventBus } from './inline-chat-event-bus'
@@ -35,9 +37,47 @@ export type InlineChatServiceMutationContext = {
   eventBus: InlineChatEventBus
   turnContextController: InlineChatTurnContextController
   requireWritableDb: (options?: { createIfMissing?: boolean }) => InlineChatDatabase | null
+  ensureHost: () => Promise<StructuredAgentSessionHost>
   ensureSessionBridge: (db: InlineChatDatabase) => InlineChatSessionBridge
   metadataContext: () => MetadataReadContext
   forgetSession: (sessionId: string) => void
+}
+
+const DEFAULT_INLINE_CHAT_OPERATION_CALLER_KEY = 'inline-chat:host'
+
+/** Derive a deterministic RFC-4122 UUID when `clientOperationId` is supplied so RPC retries replay identically. */
+export function deriveInlineChatOperationSessionId(
+  operationKind: 'create' | 'fork' | 'branch',
+  caller: StructuredAgentSessionCaller | undefined,
+  clientOperationId: string | undefined
+): string {
+  if (!clientOperationId) {
+    return randomUUID()
+  }
+  const callerKey = caller?.callerKey ?? DEFAULT_INLINE_CHAT_OPERATION_CALLER_KEY
+  const digest = createHash('sha256')
+    .update(JSON.stringify(['inline-chat-op-session', operationKind, callerKey, clientOperationId]))
+    .digest()
+  const bytes = Uint8Array.from(digest.subarray(0, 16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Buffer.from(bytes).toString('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
+async function resolveBestEffortCommitHeadSha(
+  repoRoot: string,
+  wslDistro: string | undefined,
+  signal: AbortSignal | undefined
+): Promise<string | null> {
+  try {
+    return await resolveGitHeadSha(repoRoot, {
+      ...(wslDistro ? { wslDistro } : {}),
+      ...(signal ? { signal } : {})
+    })
+  } catch {
+    return null
+  }
 }
 
 export async function readBestEffortWorktreeRemoteKeys(
@@ -88,12 +128,13 @@ export async function createInlineChatAnchorOrThread(
       }
     : undefined
   const derivedTitle = deriveInlineChatTitleFromFirstMessage(firstMessage, params.title)
-  const sessionId = randomUUID()
+  const sessionId = deriveInlineChatOperationSessionId('create', caller, params.clientOperationId)
+  const alreadyExistsInDb = Boolean(params.clientOperationId && db.getThreadBySessionId(sessionId))
   const bridge = ctx.ensureSessionBridge(db)
 
   let target: Parameters<InlineChatSessionBridge['createRootThread']>[0]['target']
   let resolution: ResolvedInlineAnchorStatus
-  let isFromHistoricalCommit = false
+  const anchorIsFromHistoricalCommit = false
 
   if (isOnExistingAnchor) {
     const existing = db.getAnchorById(params.anchorId)
@@ -109,7 +150,12 @@ export async function createInlineChatAnchorOrThread(
     target = { kind: 'existing-anchor', anchorId: params.anchorId, remoteKeys }
     resolution = defaultInlineChatAnchorResolution(existing)
   } else {
-    const classified = await classifyInlineChatWorktreeSelection(ctx, worktree, params, signal)
+    const { classified, repoRoot } = await classifyInlineChatWorktreeSelection(
+      ctx,
+      worktree,
+      params,
+      signal
+    )
     resolution = {
       kind: 'anchored',
       currentStartLine: params.range.startLine,
@@ -117,25 +163,31 @@ export async function createInlineChatAnchorOrThread(
       currentEndLine: params.range.endLine,
       currentEndCol: params.range.endCol
     }
-    isFromHistoricalCommit =
-      params.viewTarget.kind === 'commit' &&
-      classified.originCommitSha !== null &&
-      params.viewTarget.commitSha !== classified.originCommitSha
     const currentHeadSha =
-      params.viewTarget.kind === 'index' || params.viewTarget.kind === 'working-tree'
-        ? params.viewTarget.headSha
-        : null
-    ctx.turnContextController.rememberSessionHint(sessionId, {
-      anchorFilePath: classified.anchorFilePath,
-      selectedLinesSha256: classified.selectedLinesSha256,
-      reanchorEpoch: 0,
-      languageId: params.languageId ?? null,
-      viewTarget: params.viewTarget,
-      isDiffOriginalSide: params.isDiffOriginalSide,
-      currentHeadSha,
-      isFromHistoricalCommit,
-      resolution
-    })
+      params.viewTarget.kind === 'commit'
+        ? await resolveBestEffortCommitHeadSha(repoRoot, worktree.wslDistro, signal)
+        : params.viewTarget.kind === 'index' || params.viewTarget.kind === 'working-tree'
+          ? params.viewTarget.headSha
+          : null
+    const promptIsFromHistoricalCommit =
+      params.viewTarget.kind === 'commit'
+        ? currentHeadSha !== null
+          ? classified.originCommitSha !== currentHeadSha
+          : true
+        : false
+    if (!alreadyExistsInDb) {
+      ctx.turnContextController.rememberSessionHint(sessionId, {
+        anchorFilePath: classified.anchorFilePath,
+        selectedLinesSha256: classified.selectedLinesSha256,
+        reanchorEpoch: 0,
+        languageId: params.languageId ?? null,
+        viewTarget: params.viewTarget,
+        isDiffOriginalSide: params.isDiffOriginalSide,
+        currentHeadSha,
+        isFromHistoricalCommit: promptIsFromHistoricalCommit,
+        resolution
+      })
+    }
     target = { kind: 'new-anchor', anchor: classified }
   }
 
@@ -157,7 +209,9 @@ export async function createInlineChatAnchorOrThread(
       clientOperationId: params.clientOperationId
     })
   } catch (error) {
-    ctx.turnContextController.forgetSession(sessionId)
+    if (!alreadyExistsInDb && (!db.isOpen() || !db.getThreadBySessionId(sessionId))) {
+      ctx.turnContextController.forgetSession(sessionId)
+    }
     throw error
   }
 
@@ -195,7 +249,7 @@ export async function createInlineChatAnchorOrThread(
     db,
     anchor: created.anchor,
     resolution,
-    isFromHistoricalCommit,
+    isFromHistoricalCommit: anchorIsFromHistoricalCommit,
     isAncestorCommit: true,
     currentWorktreeIdentityKey: worktree.worktreeIdentityKey,
     ctx: metadataCtx,

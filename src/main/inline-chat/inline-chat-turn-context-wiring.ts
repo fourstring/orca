@@ -78,7 +78,7 @@ export type InlineChatTurnContextControllerDeps = {
   getRecord: (sessionId: string) => AgentSessionRecord | null | undefined
   getDatabaseIfAvailable: () => InlineChatDatabase | null
   emitEvent: (event: InlineChatSubscriptionEvent) => void
-  onTurnEnded?: (sessionId: string) => void
+  onTurnEnded?: (sessionId: string, turnId: string) => void
   logger?: Pick<Console, 'warn'>
   now?: () => number
 }
@@ -100,7 +100,7 @@ export class InlineChatTurnContextController {
       resolveAnchorState: ({ sessionId, anchor, clientMessageId }) =>
         this.resolveAnchorState(sessionId, anchor, clientMessageId),
       onHandedOver: (sessionId, message) => this.handleHandedOver(sessionId, message),
-      onTurnEnded: (sessionId) => deps.onTurnEnded?.(sessionId),
+      onTurnEnded: (sessionId, turnId) => deps.onTurnEnded?.(sessionId, turnId),
       logger: deps.logger,
       now: deps.now
     })
@@ -145,7 +145,7 @@ export class InlineChatTurnContextController {
         hintMatches && hint.resolution
           ? hint.resolution
           : defaultInlineChatAnchorResolution(anchor),
-      ...(hint?.languageId !== undefined ? { languageId: hint.languageId } : {}),
+      ...(hintMatches && hint.languageId !== undefined ? { languageId: hint.languageId } : {}),
       ...(hintMatches && hint.viewTarget !== undefined ? { viewTarget: hint.viewTarget } : {}),
       ...(hintMatches && hint.isDiffOriginalSide !== undefined
         ? { isDiffOriginalSide: hint.isDiffOriginalSide }

@@ -24,9 +24,12 @@ function matchesRepoFilter(
   return event.remoteKeys.some((remoteKey) => filter.has(remoteKey))
 }
 
+const MAX_CLAIMED_TURN_UPDATES = 512
+
 /** Fan-out event bus for inline-chat incremental subscription events with optional repo filtering. */
 export class InlineChatEventBus {
   private readonly subscribers = new Set<SubscriberEntry>()
+  private readonly claimedTurnUpdates = new Set<string>()
 
   constructor(private readonly logger: Pick<Console, 'warn'> = console) {}
 
@@ -63,7 +66,32 @@ export class InlineChatEventBus {
     return this.subscribers.size
   }
 
+  claimTurnUpdate(sessionId: string, turnId: string): boolean {
+    const key = `${sessionId}\0${turnId}`
+    if (this.claimedTurnUpdates.has(key)) {
+      return false
+    }
+    if (this.claimedTurnUpdates.size >= MAX_CLAIMED_TURN_UPDATES) {
+      const oldest = this.claimedTurnUpdates.values().next().value
+      if (oldest !== undefined) {
+        this.claimedTurnUpdates.delete(oldest)
+      }
+    }
+    this.claimedTurnUpdates.add(key)
+    return true
+  }
+
+  forgetSessionTurnUpdates(sessionId: string): void {
+    const prefix = `${sessionId}\0`
+    for (const key of this.claimedTurnUpdates) {
+      if (key.startsWith(prefix)) {
+        this.claimedTurnUpdates.delete(key)
+      }
+    }
+  }
+
   clear(): void {
     this.subscribers.clear()
+    this.claimedTurnUpdates.clear()
   }
 }

@@ -51,18 +51,6 @@ export type InlineChatRuntimeStateDeps = {
   logger: Pick<Console, 'warn'>
 }
 
-function normalizeDirPath(pathValue: string, platform: NodeJS.Platform): string {
-  const resolved = resolve(pathValue)
-  return platform === 'win32' ? resolved.toLowerCase() : resolved
-}
-
-function resolveDefaultInlineChatDbPath(): string {
-  if (!hasAppEnvironment()) {
-    throw new Error('Cannot resolve default inline-chats.db path before app environment is ready')
-  }
-  return join(getProfileUserDataPath(), INLINE_CHAT_DATABASE_FILENAME)
-}
-
 /** Manages lazy SQLite lifecycle, same-runtime host observation, watchdog, orphan sweep, and bridge wiring. */
 export class InlineChatServiceRuntimeState {
   readonly isSqliteAvailable: () => boolean
@@ -80,8 +68,16 @@ export class InlineChatServiceRuntimeState {
       getHost: deps.getHost,
       subscribeHostChanged: deps.subscribeHostChanged,
       isHostInSameRuntime: (host) => this.isHostInSameRuntime(host),
-      onLiveStateChanged: (sessionId, liveState) =>
-        this.emitThreadLiveStateChanged(sessionId, liveState),
+      onLiveStateChanged: (sessionId, liveState) => {
+        if (this.deps.eventBus.subscriberCount() > 0) {
+          emitThreadLiveStateEventForSession({
+            db: this.openDatabaseIfExists(),
+            eventBus: this.deps.eventBus,
+            sessionId,
+            liveState
+          })
+        }
+      },
       onPendingApproval: (sessionId, prompt) => {
         const db = this.openDatabaseIfExists()
         if (db) {
@@ -91,14 +87,21 @@ export class InlineChatServiceRuntimeState {
       onApprovalCleared: (sessionId) => this.maintenance?.onApprovalCleared(sessionId),
       onSubscriberCountChanged: (sessionId, count) =>
         this.maintenance?.onSubscriberCountChanged(sessionId, count),
-      onTurnCompleted: (sessionId) => this.emitThreadMessageCountUpdate(sessionId),
+      onTurnCompleted: (sessionId, turnId) => this.emitThreadMessageCountUpdate(sessionId, turnId),
       onHostBound: (host) => this.scheduleOrphanSweepIfReady(host),
       logger: deps.logger
     })
+    this.hostObserver.syncHostBinding()
   }
 
   resolveDbPath(): string {
-    return this.deps.dbPath ?? resolveDefaultInlineChatDbPath()
+    if (this.deps.dbPath) {
+      return this.deps.dbPath
+    }
+    if (!hasAppEnvironment()) {
+      throw new Error('Cannot resolve default inline-chats.db path before app environment is ready')
+    }
+    return join(getProfileUserDataPath(), INLINE_CHAT_DATABASE_FILENAME)
   }
 
   resolveDomainDbPath(): string | null {
@@ -125,11 +128,9 @@ export class InlineChatServiceRuntimeState {
     }
     try {
       const dbPath = this.resolveDbPath()
-      return (
-        dbPath !== ':memory:' &&
-        normalizeDirPath(dirname(dbPath), this.deps.platform) ===
-          normalizeDirPath(hostStateDir, this.deps.platform)
-      )
+      const norm = (dir: string) =>
+        this.deps.platform === 'win32' ? resolve(dir).toLowerCase() : resolve(dir)
+      return dbPath !== ':memory:' && norm(dirname(dbPath)) === norm(hostStateDir)
     } catch {
       return false
     }
@@ -147,16 +148,12 @@ export class InlineChatServiceRuntimeState {
     if (this.db?.isOpen()) {
       return this.db
     }
-    let dbPath: string
     try {
-      dbPath = this.resolveDbPath()
+      const dbPath = this.resolveDbPath()
+      return dbPath === ':memory:' || existsSync(dbPath) ? this.openOrGetDatabase(dbPath) : null
     } catch {
       return null
     }
-    if (dbPath !== ':memory:' && !existsSync(dbPath)) {
-      return null
-    }
-    return this.openOrGetDatabase(dbPath)
   }
 
   requireWritableDatabase(options: { createIfMissing?: boolean } = {}): InlineChatDatabase | null {
@@ -176,6 +173,22 @@ export class InlineChatServiceRuntimeState {
     return db
   }
 
+  async ensureHost(): Promise<StructuredAgentSessionHost> {
+    if (this.deps.ensureHost) {
+      return this.deps.ensureHost()
+    }
+    const existing = getStructuredAgentSessionHost()
+    if (existing && this.isHostInSameRuntime(existing)) {
+      return existing
+    }
+    await this.deps.runtime.ensureStructuredAgentSessionHost()
+    const installed = getStructuredAgentSessionHost()
+    if (!installed || !this.isHostInSameRuntime(installed)) {
+      throw new Error('StructuredAgentSessionHost failed to install for inline chat')
+    }
+    return installed
+  }
+
   ensureSessionBridge(db: InlineChatDatabase): InlineChatSessionBridge {
     if (this.sessionBridge) {
       return this.sessionBridge
@@ -184,20 +197,7 @@ export class InlineChatServiceRuntimeState {
     this.sessionBridge = createInlineChatSessionBridge({
       db,
       runtime: this.deps.runtime,
-      ensureHost:
-        this.deps.ensureHost ??
-        (async () => {
-          const existing = getStructuredAgentSessionHost()
-          if (existing && this.isHostInSameRuntime(existing)) {
-            return existing
-          }
-          await this.deps.runtime.ensureStructuredAgentSessionHost()
-          const installed = getStructuredAgentSessionHost()
-          if (!installed || !this.isHostInSameRuntime(installed)) {
-            throw new Error('StructuredAgentSessionHost failed to install for inline chat')
-          }
-          return installed
-        }),
+      ensureHost: () => this.ensureHost(),
       deleteOrcaChat: this.deps.deleteOrcaChat,
       domainDbPath: domainDbPath ?? undefined,
       now: this.deps.now,
@@ -261,19 +261,18 @@ export class InlineChatServiceRuntimeState {
     }
   }
 
-  emitThreadLiveStateChanged(
-    sessionId: string,
-    liveState: 'idle' | 'working' | 'waiting-approval'
-  ): void {
-    emitThreadLiveStateEventForSession({
-      db: this.openDatabaseIfExists(),
-      eventBus: this.deps.eventBus,
-      sessionId,
-      liveState
-    })
+  forgetSession(sessionId: string): void {
+    this.hostObserver.forgetSession(sessionId)
+    this.deps.eventBus.forgetSessionTurnUpdates(sessionId)
   }
 
-  emitThreadMessageCountUpdate(sessionId: string): void {
+  emitThreadMessageCountUpdate(sessionId: string, turnId?: string): void {
+    if (
+      this.deps.eventBus.subscriberCount() === 0 ||
+      (turnId && !this.deps.eventBus.claimTurnUpdate(sessionId, turnId))
+    ) {
+      return
+    }
     emitThreadMessageCountEventForSession({
       db: this.openDatabaseIfExists(),
       eventBus: this.deps.eventBus,
@@ -294,8 +293,7 @@ export class InlineChatServiceRuntimeState {
     }
     this.hostObserver.dispose()
     this.maintenance?.dispose()
-    this.maintenance = null
-    this.sessionBridge = null
+    this.maintenance = this.sessionBridge = null
     this.db?.close()
     this.db = null
   }

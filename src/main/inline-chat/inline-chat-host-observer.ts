@@ -2,33 +2,23 @@ import type {
   AgentSessionStatusEvent,
   AgentSessionStatusSummary
 } from '../../shared/agent-session/agent-session-wire'
-import type { AgentJournalRenderItem } from '../../shared/agent-session/journal/agent-session-journal-types'
 import type { AgentSessionTurnCompletionEvent } from '../../shared/agent-session/view/agent-session-turn-completion-wire'
 import type { InlineChatThreadLiveState } from '../../shared/inline-chat/inline-chat-types'
-import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 import {
   getStructuredAgentSessionHost,
   onStructuredAgentSessionHostChanged
 } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import type { InlineChatPendingApprovalPrompt } from './inline-chat-approval-watchdog-envelope'
+import {
+  isHostApprovalPromptStillPending,
+  isHostInlineChatSession,
+  resolveFirstPendingApprovalOnHost,
+  toPendingApprovalPrompt,
+  type InlineChatObservedHost
+} from './inline-chat-host-approval-probe'
 import { projectInlineChatLiveState } from './inline-chat-session-metadata'
 
-export type InlineChatObservedHost = Pick<
-  StructuredAgentSessionHost,
-  | 'deps'
-  | 'subscribeStatus'
-  | 'subscribeTurnCompletions'
-  | 'readStatusSummary'
-  | 'publishedWork'
-  | 'approvalPrompt'
-  | 'getSessionSubscriberCount'
-  | 'agentRunning'
-  | 'cancel'
-> & {
-  onSessionSubscriberCountChanged?: (
-    listener: (sessionId: string, count: number) => void
-  ) => () => void
-}
+export type { InlineChatObservedHost }
 
 export type InlineChatHostObserverDeps = {
   getHost?: () => InlineChatObservedHost | null
@@ -38,36 +28,20 @@ export type InlineChatHostObserverDeps = {
   onPendingApproval: (sessionId: string, prompt: InlineChatPendingApprovalPrompt) => void
   onApprovalCleared: (sessionId: string) => void
   onSubscriberCountChanged: (sessionId: string, count: number) => void
-  onTurnCompleted: (sessionId: string) => void
+  onTurnCompleted: (sessionId: string, turnId: string) => void
   onHostBound: (host: InlineChatObservedHost) => void
   logger?: Pick<Console, 'warn'>
 }
 
-function isHostInlineChatSession(host: InlineChatObservedHost, sessionId: string): boolean {
-  const record =
-    host.deps.store.getConversation(sessionId) ?? host.deps.store.getRecord(sessionId) ?? null
-  return record?.purpose === 'inline-chat'
-}
-
-function toPendingApprovalPrompt(
-  item: AgentJournalRenderItem | null | undefined
-): InlineChatPendingApprovalPrompt | null {
-  if (!item || item.body.kind !== 'approval' || item.body.resolution.state !== 'pending') {
-    return null
-  }
-  const turnId = item.turnScope?.kind === 'turn' ? item.turnScope.turnItemId : undefined
-  return {
-    itemId: item.itemId,
-    expectedRevision: item.revision,
-    ...(turnId !== undefined ? { turnId } : {})
-  }
-}
+let nextHostObserverId = 0
 
 /** Observes the same-runtime host for inline-chat live states, approvals, subscriber counts, and turns. */
 export class InlineChatHostObserver {
+  private readonly observerId = ++nextHostObserverId
   private readonly getHost: () => InlineChatObservedHost | null
   private readonly logger: Pick<Console, 'warn'>
   private readonly liveStates = new Map<string, InlineChatThreadLiveState>()
+  private readonly approvalEpochs = new Map<string, number>()
   private readonly stopHostChanged: () => void
   private boundHost: InlineChatObservedHost | null = null
   private cleanups: (() => void)[] = []
@@ -79,7 +53,6 @@ export class InlineChatHostObserver {
     this.stopHostChanged = (deps.subscribeHostChanged ?? onStructuredAgentSessionHostChanged)(() =>
       this.syncHostBinding()
     )
-    this.syncHostBinding()
   }
 
   getLiveStateMap(): ReadonlyMap<string, InlineChatThreadLiveState> {
@@ -88,30 +61,14 @@ export class InlineChatHostObserver {
 
   forgetSession(sessionId: string): void {
     this.liveStates.delete(sessionId)
-    this.deps.onApprovalCleared(sessionId)
+    this.clearApproval(sessionId)
   }
 
-  async isPromptStillPending(
+  isPromptStillPending(
     sessionId: string,
     prompt: InlineChatPendingApprovalPrompt
   ): Promise<boolean> {
-    const host = this.boundHost
-    if (!host || !isHostInlineChatSession(host, sessionId)) {
-      return false
-    }
-    const published = host
-      .publishedWork(sessionId)
-      ?.actionablePrompts()
-      .find((item) => item.itemId === prompt.itemId)
-    if (published) {
-      return toPendingApprovalPrompt(published)?.expectedRevision === prompt.expectedRevision
-    }
-    try {
-      const resolved = toPendingApprovalPrompt(await host.approvalPrompt(sessionId, prompt.itemId))
-      return resolved?.expectedRevision === prompt.expectedRevision
-    } catch {
-      return false
-    }
+    return isHostApprovalPromptStillPending(this.boundHost, sessionId, prompt)
   }
 
   syncHostBinding(): void {
@@ -152,16 +109,33 @@ export class InlineChatHostObserver {
         this.logger.warn('[inline-chat] Failed detaching host observer subscription:', error)
       }
     }
+    const previousStates = Array.from(this.liveStates.entries())
+    this.liveStates.clear()
+    const approvalSessionIds = new Set<string>(this.approvalEpochs.keys())
+    for (const [sessionId] of previousStates) {
+      approvalSessionIds.add(sessionId)
+    }
+    this.approvalEpochs.clear()
+    for (const sessionId of approvalSessionIds) {
+      this.deps.onApprovalCleared(sessionId)
+    }
+    if (!this.disposed) {
+      for (const [sessionId, previousState] of previousStates) {
+        if (previousState !== 'idle') {
+          this.deps.onLiveStateChanged(sessionId, 'idle')
+        }
+      }
+    }
   }
 
   private bindHost(host: InlineChatObservedHost): void {
     this.cleanups.push(
       host.subscribeStatus({
-        id: 'inline-chat-service:status',
+        id: `inline-chat-service:${this.observerId}:status`,
         emit: (event) => this.handleStatusEvent(host, event)
       }),
       host.subscribeTurnCompletions({
-        id: 'inline-chat-service:turns',
+        id: `inline-chat-service:${this.observerId}:turns`,
         includePrompts: true,
         emit: (event) => this.handleTurnCompletionEvent(host, event),
         onState: (state) => {
@@ -169,7 +143,7 @@ export class InlineChatHostObserver {
             return
           }
           if (state.pendingPromptIds.length === 0) {
-            this.deps.onApprovalCleared(state.sessionId)
+            this.clearApproval(state.sessionId)
             return
           }
           this.syncPendingApproval(host, state.sessionId, state.pendingPromptIds)
@@ -178,7 +152,7 @@ export class InlineChatHostObserver {
           if (!isHostInlineChatSession(host, sessionId) && !this.liveStates.has(sessionId)) {
             return
           }
-          this.deps.onApprovalCleared(sessionId)
+          this.clearApproval(sessionId)
           this.updateLiveState(sessionId, 'idle')
         }
       })
@@ -224,7 +198,7 @@ export class InlineChatHostObserver {
       this.updateLiveState(summary.sessionId, nextState)
     }
     if (summary.status !== 'attention' || summary.attentionAsksOnlyQuestions) {
-      this.deps.onApprovalCleared(summary.sessionId)
+      this.clearApproval(summary.sessionId)
     } else {
       this.syncPendingApproval(host, summary.sessionId)
     }
@@ -243,15 +217,26 @@ export class InlineChatHostObserver {
         return
       }
       if (asksOnlyQuestions) {
-        this.deps.onApprovalCleared(sessionId)
+        this.clearApproval(sessionId)
       } else {
         this.syncPendingApproval(host, sessionId, [promptId])
       }
       return
     }
     if (isHostInlineChatSession(host, event.completion.sessionId)) {
-      this.deps.onTurnCompleted(event.completion.sessionId)
+      this.deps.onTurnCompleted(event.completion.sessionId, event.completion.turnId)
     }
+  }
+
+  private bumpApprovalEpoch(sessionId: string): number {
+    const next = (this.approvalEpochs.get(sessionId) ?? 0) + 1
+    this.approvalEpochs.set(sessionId, next)
+    return next
+  }
+
+  private clearApproval(sessionId: string): void {
+    this.bumpApprovalEpoch(sessionId)
+    this.deps.onApprovalCleared(sessionId)
   }
 
   private syncPendingApproval(
@@ -259,6 +244,7 @@ export class InlineChatHostObserver {
     sessionId: string,
     candidatePromptIds?: readonly string[]
   ): void {
+    const epoch = this.bumpApprovalEpoch(sessionId)
     const published = host.publishedWork(sessionId)?.actionablePrompts() ?? []
     for (const item of published) {
       const prompt = toPendingApprovalPrompt(item)
@@ -272,32 +258,16 @@ export class InlineChatHostObserver {
         ? candidatePromptIds
         : (host.publishedWork(sessionId)?.actionablePromptIds() ?? [])
     if (targetIds.length > 0) {
-      void this.resolveFirstPendingApprovalAsync(host, sessionId, targetIds)
+      void resolveFirstPendingApprovalOnHost({
+        host,
+        sessionId,
+        promptIds: targetIds,
+        isStillCurrent: () =>
+          !this.disposed && this.boundHost === host && this.approvalEpochs.get(sessionId) === epoch,
+        onFound: (prompt) => this.deps.onPendingApproval(sessionId, prompt),
+        logger: this.logger
+      })
     }
-  }
-
-  private async resolveFirstPendingApprovalAsync(
-    host: InlineChatObservedHost,
-    sessionId: string,
-    promptIds: readonly string[],
-    index = 0
-  ): Promise<void> {
-    if (this.disposed || this.boundHost !== host || index >= promptIds.length) {
-      return
-    }
-    try {
-      const prompt = toPendingApprovalPrompt(await host.approvalPrompt(sessionId, promptIds[index]))
-      if (this.disposed || this.boundHost !== host) {
-        return
-      }
-      if (prompt) {
-        this.deps.onPendingApproval(sessionId, prompt)
-        return
-      }
-    } catch (error) {
-      this.logger.warn(`[inline-chat] Failed reading approval prompt for ${sessionId}:`, error)
-    }
-    await this.resolveFirstPendingApprovalAsync(host, sessionId, promptIds, index + 1)
   }
 
   private updateLiveState(sessionId: string, nextState: InlineChatThreadLiveState): void {

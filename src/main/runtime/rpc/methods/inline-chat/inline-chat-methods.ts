@@ -68,7 +68,8 @@ export const INLINE_CHAT_METHODS = [
     handler: (params, ctx) => {
       requireStructuredCapability(ctx)
       return getInlineChatService(ctx.runtime).fork(params, structuredCallerFor(ctx), {
-        signal: ctx.signal
+        signal: ctx.signal,
+        assertAgentAllowed: (agent) => requireStructuredAgentAudience(ctx, agent)
       })
     }
   }),
@@ -84,7 +85,8 @@ export const INLINE_CHAT_METHODS = [
         requireStructuredCapability(ctx)
       }
       return getInlineChatService(ctx.runtime).branchInWorkspace(params, structuredCallerFor(ctx), {
-        signal: ctx.signal
+        signal: ctx.signal,
+        assertAgentAllowed: (agent) => requireStructuredAgentAudience(ctx, agent)
       })
     }
   }),

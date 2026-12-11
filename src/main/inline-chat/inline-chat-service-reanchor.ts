@@ -31,7 +31,7 @@ export async function classifyInlineChatWorktreeSelection(
   worktree: ResolvedInlineChatWorktreeContext,
   params: InlineChatSelectionClassifyParams,
   signal?: AbortSignal
-): Promise<ClassifiedInlineChatAnchor> {
+): Promise<{ classified: ClassifiedInlineChatAnchor; repoRoot: string }> {
   const repoIdentity = await ctx.repoIdentityResolver.resolve(
     worktree.workspaceRoot,
     params.filePath,
@@ -45,7 +45,7 @@ export async function classifyInlineChatWorktreeSelection(
   if (repoIdentity.kind === 'unavailable') {
     throw new InlineChatRepoUnavailableError(repoIdentity.reason)
   }
-  return classifyInlineChatAnchorForCreate(
+  const classified = await classifyInlineChatAnchorForCreate(
     {
       repoIdentity,
       workspaceRoot: worktree.workspaceRoot,
@@ -66,6 +66,7 @@ export async function classifyInlineChatWorktreeSelection(
       ...(signal ? { signal } : {})
     }
   )
+  return { classified, repoRoot: repoIdentity.repoRoot }
 }
 
 export async function reanchorInlineChatServiceAnchor(
@@ -78,8 +79,9 @@ export async function reanchorInlineChatServiceAnchor(
   if (!db || !previousAnchor) {
     throw new InlineChatAnchorNotFoundError(params.anchorId)
   }
+  const preThreads = db.listThreadsForAnchor(params.anchorId)
   const worktree = await resolveInlineChatWorktreeContext(ctx.runtime, params.worktree)
-  const classified = await classifyInlineChatWorktreeSelection(ctx, worktree, params, signal)
+  const { classified } = await classifyInlineChatWorktreeSelection(ctx, worktree, params, signal)
   const mutated = db.reanchorAnchor({
     anchorId: params.anchorId,
     repoCommonDirKey: classified.repoCommonDirKey,
@@ -107,6 +109,9 @@ export async function reanchorInlineChatServiceAnchor(
   })
   if (!mutated) {
     throw new InlineChatAnchorNotFoundError(params.anchorId)
+  }
+  for (const thread of preThreads) {
+    ctx.turnContextController.forgetSession(thread.sessionId)
   }
   ctx.eventBus.emit({
     type: 'anchorUpdated',

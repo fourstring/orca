@@ -101,7 +101,7 @@ export function reconcileRepoThreadsSafely(params: {
   eventBus: InlineChatEventBus
   domainDbPath: string | null
   onSessionPruned: (sessionId: string) => void
-}): void {
+}): number {
   const { items, sameRuntimeHost, maintenance, eventBus, domainDbPath, onSessionPruned } = params
   const infoBySessionId = new Map<string, PrunableThreadInfo>()
   const eligibleSessionIds: string[] = []
@@ -125,12 +125,12 @@ export function reconcileRepoThreadsSafely(params: {
     }
   }
   if (eligibleSessionIds.length === 0) {
-    return
+    return 0
   }
 
   const reconciled = maintenance.reconcileMissingThreads(eligibleSessionIds)
   if (reconciled.prunedSessionIds.length === 0) {
-    return
+    return 0
   }
 
   const deletedAnchors = new Set(reconciled.deletedAnchorIds)
@@ -165,6 +165,7 @@ export function reconcileRepoThreadsSafely(params: {
   if (domainDbPath) {
     invalidateInlineChatProviderHandleIndex(domainDbPath)
   }
+  return reconciled.prunedSessionIds.length
 }
 
 export function projectSingleThreadResult(params: {
@@ -250,6 +251,9 @@ export function emitThreadLiveStateEventForSession(params: {
   liveState: InlineChatThreadLiveState
 }): void {
   const { db, eventBus, sessionId, liveState } = params
+  if (eventBus.subscriberCount() === 0) {
+    return
+  }
   const thread = db?.isOpen() ? db.getThreadBySessionId(sessionId) : null
   const anchor = db && thread ? db.getAnchorById(thread.anchorId) : null
   if (!db || !thread || !anchor) {
@@ -274,6 +278,9 @@ export function emitThreadMessageCountEventForSession(params: {
   updatedAt: number
 }): void {
   const { db, eventBus, sessionId, ctx, updatedAt } = params
+  if (eventBus.subscriberCount() === 0) {
+    return
+  }
   const thread = db?.isOpen() ? db.getThreadBySessionId(sessionId) : null
   const anchor = db && thread ? db.getAnchorById(thread.anchorId) : null
   if (!db || !thread || !anchor) {
