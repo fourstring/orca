@@ -193,29 +193,30 @@ export function walkCommitWindowRenames(params: {
   }
 }
 
-/** Map each historical path to the newest commit that renamed this file away from it (preferring non-merge commits). */
+/** Map each historical path to the newest commit that renamed this file away from it. */
 export function buildRenamedAwayCommitMap(
   lookupPath: string,
   knownPaths: ReadonlySet<string>,
   renameSteps: readonly Pass1RenameStep[]
 ): Map<string, RenamedAwayStep> {
-  const nonMergeMap = new Map<string, RenamedAwayStep>()
-  const mergeFallbackMap = new Map<string, RenamedAwayStep>()
+  const map = new Map<string, RenamedAwayStep>()
   for (const step of renameSteps) {
-    if (step.commitSha === null || step.oldPath === lookupPath || !knownPaths.has(step.oldPath)) {
+    if (
+      step.commitSha === null ||
+      step.oldPath === lookupPath ||
+      !knownPaths.has(step.oldPath) ||
+      map.has(step.oldPath)
+    ) {
       continue
     }
-    const targetMap = step.isMerge ? mergeFallbackMap : nonMergeMap
-    if (!targetMap.has(step.oldPath)) {
-      targetMap.set(step.oldPath, {
-        commitSha: step.commitSha,
-        firstParentSha: step.firstParentSha ?? null,
-        newPath: step.newPath,
-        isMerge: step.isMerge
-      })
-    }
+    map.set(step.oldPath, {
+      commitSha: step.commitSha,
+      firstParentSha: step.firstParentSha ?? null,
+      newPath: step.newPath,
+      isMerge: step.isMerge
+    })
   }
-  return new Map<string, RenamedAwayStep>([...mergeFallbackMap, ...nonMergeMap])
+  return map
 }
 
 /** Map each non-lookup historical path to the newest non-merge commit that renamed this file into it. */

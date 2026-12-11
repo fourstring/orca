@@ -2,12 +2,7 @@ import type {
   InlineChatAnchorRefCandidate,
   InlineChatCommitAnchorWithCandidates
 } from './inline-chat-git-commit-candidates'
-import {
-  readSingleCommitRenames,
-  runPass1FollowHistory,
-  type Pass1CommandResult,
-  type RenameCommandContext
-} from './inline-chat-git-rename-commands'
+import type { Pass1CommandResult, RenameCommandContext } from './inline-chat-git-rename-commands'
 import {
   buildRenamedAwayCommitMap,
   buildRenamedIntoCommitMap,
@@ -17,9 +12,9 @@ import {
 } from './inline-chat-git-rename-dag'
 import { mapWithConcurrency, RENAME_HELPER_CONCURRENCY } from './inline-chat-git-rename-exec'
 import type { Pass1RenameStep } from './inline-chat-git-rename-parsing'
+import { resolvePathAddCutoff } from './inline-chat-git-rename-path-cutoff'
 import {
   ancestryKey,
-  findLatestAddCommitForPath,
   provePathRenamedAwayBeforeAdd,
   resolveAncestryPairsBounded,
   type RenameAwayProofOutcome
@@ -39,88 +34,6 @@ export type RecreatedFileDeduplicationResult = {
   excludedAnchorIds: Set<string>
   renameLimitExceeded: boolean
   renameLookupTimedOut: boolean
-}
-
-type PathAddCutoffResult = {
-  path: string
-  cutoff: CutoffCommit | null
-  discoveredBirth: CutoffCommit | null
-  renameLimitExceeded: boolean
-  renameLookupTimedOut: boolean
-}
-
-async function resolvePathAddCutoff(params: {
-  input: RecreatedFileDeduplicationInput
-  path: string
-  upperSha: string
-  candidateShas: readonly string[]
-  ancestryMemo: Map<string, boolean>
-}): Promise<PathAddCutoffResult> {
-  const { input, path, upperSha, candidateShas, ancestryMemo } = params
-  const { cmdCtx, targetCommitSha, lookupPath, pass1 } = input
-  const done = (
-    cutoff: CutoffCommit | null,
-    timedOut = false,
-    limitExceeded = false,
-    discoveredBirth: CutoffCommit | null = null
-  ): PathAddCutoffResult => ({
-    path,
-    cutoff,
-    discoveredBirth,
-    renameLimitExceeded: limitExceeded,
-    renameLookupTimedOut: timedOut
-  })
-  if (candidateShas.length === 0) {
-    return done(null)
-  }
-
-  const latestAdd = await findLatestAddCommitForPath(cmdCtx, upperSha, path)
-  if (latestAdd.timedOut || latestAdd.addCommit === null || latestAdd.addCommit.isRoot) {
-    return done(null, latestAdd.timedOut)
-  }
-  const addCutoff: CutoffCommit = {
-    commitSha: latestAdd.addCommit.commitSha,
-    firstParentSha: latestAdd.addCommit.firstParentSha
-  }
-
-  const descendantPairs = candidateShas
-    .filter((sha) => sha !== addCutoff.commitSha)
-    .map((sha) => ({ ancestorSha: addCutoff.commitSha, descendantSha: sha }))
-  if ((await resolveAncestryPairsBounded(cmdCtx, descendantPairs, ancestryMemo)).timedOut) {
-    return done(null, true)
-  }
-  const hasNonDescendantCandidate = descendantPairs.some(
-    (pair) => ancestryMemo.get(ancestryKey(pair.ancestorSha, pair.descendantSha)) === false
-  )
-  if (!hasNonDescendantCandidate) {
-    return done(null)
-  }
-
-  const singleCommit = await readSingleCommitRenames(cmdCtx, addCutoff.commitSha)
-  if (singleCommit.timedOut) {
-    return done(null, true, singleCommit.renameLimitExceeded)
-  }
-  const renameIntoPath = singleCommit.renames.find((rename) => rename.newPath === path)
-  if (!renameIntoPath) {
-    return done(addCutoff, false, singleCommit.renameLimitExceeded)
-  }
-
-  // Follow from `addCutoff.commitSha` (not `targetCommitSha`) so PR-branch round-trips `a -> tmp -> a` are detected.
-  const inspectedPass1 =
-    path === lookupPath && addCutoff.commitSha === targetCommitSha && pass1 !== null
-      ? pass1
-      : await runPass1FollowHistory(cmdCtx, addCutoff.commitSha, path)
-  const renameLimitExceeded = singleCommit.renameLimitExceeded || inspectedPass1.renameLimitExceeded
-  if (inspectedPass1.timedOut) {
-    return done(null, true, renameLimitExceeded)
-  }
-  const isRoundTrip = inspectedPass1.renameSteps.some((step) => step.oldPath === path)
-  return done(
-    isRoundTrip ? null : { ...addCutoff, renameInSourcePath: renameIntoPath.oldPath },
-    false,
-    renameLimitExceeded,
-    path === lookupPath ? extractNonMergeBirth(inspectedPass1) : null
-  )
 }
 
 /**
@@ -183,7 +96,15 @@ export async function computeExcludedAnchorIdsForRenames(
   const pathCutoffResults = await mapWithConcurrency(
     pathQueries,
     RENAME_HELPER_CONCURRENCY,
-    (query) => resolvePathAddCutoff({ input, ...query, ancestryMemo })
+    (query) =>
+      resolvePathAddCutoff({
+        cmdCtx: input.cmdCtx,
+        targetCommitSha: input.targetCommitSha,
+        lookupPath: input.lookupPath,
+        pass1: input.pass1,
+        ...query,
+        ancestryMemo
+      })
   )
   const pathAddCutoffs = new Map<string, CutoffCommit>()
   let lineageBirth = extractNonMergeBirth(input.pass1)
