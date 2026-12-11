@@ -12,6 +12,7 @@ export async function setStructuredAgentSessionTabVisibility(
     deps: {
       logger: StructuredAgentSessionLogger
       store: {
+        getConversation?: AgentSessionRecordStore['getConversation']
         setSessionTabVisibility: (
           sessionId: string,
           visible: boolean,
@@ -28,10 +29,20 @@ export async function setStructuredAgentSessionTabVisibility(
   tabId?: string,
   options?: AgentSessionTabVisibilityOptions
 ): Promise<void> {
-  await (options
-    ? host.deps.store.setSessionTabVisibility(sessionId, visible, tabId, options)
-    : host.deps.store.setSessionTabVisibility(sessionId, visible, tabId))
-  if (!visible) {
+  // Inline-chat sessions stay tabless in background regardless of requested visibility.
+  const isInlineChat = host.deps.store.getConversation?.(sessionId)?.purpose === 'inline-chat'
+  const effectiveVisible = isInlineChat ? false : visible
+  const effectiveTabId = isInlineChat ? undefined : tabId
+  const effectiveOptions = isInlineChat ? { ...options, background: true } : options
+  await (effectiveOptions
+    ? host.deps.store.setSessionTabVisibility(
+        sessionId,
+        effectiveVisible,
+        effectiveTabId,
+        effectiveOptions
+      )
+    : host.deps.store.setSessionTabVisibility(sessionId, effectiveVisible, effectiveTabId))
+  if (!effectiveVisible) {
     void host.restartResume.dismiss([sessionId]).catch(() => {
       host.deps.logger.warn('forgetting recovery records on chat close failed', {
         scope: 'tab-close-recovery-dismiss',
@@ -102,8 +113,14 @@ export function createStructuredAgentSessionTabSurface(
     getSessionTabId: (sessionId: string): string | null =>
       host.deps.store.getSessionTabId(sessionId),
     showSessionTabs: async (sessionIds: readonly string[]) => {
-      const result = await host.deps.store.showSessionTabs(sessionIds)
-      sessionIds.forEach(delivery.publishStatus)
+      const visibleIds = sessionIds.filter(
+        (sessionId) => host.deps.store.getConversation(sessionId)?.purpose !== 'inline-chat'
+      )
+      if (visibleIds.length === 0) {
+        return
+      }
+      const result = await host.deps.store.showSessionTabs(visibleIds)
+      visibleIds.forEach(delivery.publishStatus)
       return result
     },
     notifySessionTabHidden: (sessionId: string, tabId?: string): void =>
@@ -122,24 +139,32 @@ export function createStructuredAgentSessionTabSurface(
         background?: boolean
       }
     ): Promise<void> => {
+      const isInlineChat = host.deps.store.getConversation(sessionId)?.purpose === 'inline-chat'
+      const effectiveVisible = isInlineChat ? false : visible
       let actualId: string | null = null
-      await setStructuredAgentSessionTabVisibility(host, sessionId, visible, tabId, {
-        check: options?.check,
-        writerFence: options?.writerFence,
-        capture: (id) => {
-          actualId = id
-          options?.capture?.(id)
-        },
-        background: options?.background
-      })
-      if (!visible) {
-        if (!options?.deferHiddenNotice) {
+      await setStructuredAgentSessionTabVisibility(
+        host,
+        sessionId,
+        effectiveVisible,
+        isInlineChat ? undefined : tabId,
+        {
+          check: options?.check,
+          writerFence: options?.writerFence,
+          capture: (id) => {
+            actualId = id
+            options?.capture?.(id)
+          },
+          background: isInlineChat ? true : options?.background
+        }
+      )
+      if (!effectiveVisible) {
+        if (!options?.deferHiddenNotice && (!visible || actualId !== null)) {
           notifyTabHidden(host, sessionId, actualId ?? undefined)
         }
       }
       delivery.publishStatus(sessionId)
       // Tab visibility and handle closure jointly determine status-row lifetime.
-      if (!visible && !sessions.get(sessionId)?.child) {
+      if (!effectiveVisible && !sessions.get(sessionId)?.child) {
         delivery.forgetStatus(sessionId)
       }
     }
