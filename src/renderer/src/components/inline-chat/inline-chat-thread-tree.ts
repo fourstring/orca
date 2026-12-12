@@ -80,12 +80,14 @@ export function formatInlineChatAnchorLineRange(anchor: ResolvedInlineAnchor): s
 export function getInlineChatAnchorOriginInfo(
   anchor: ResolvedInlineAnchor
 ): InlineChatAnchorOriginInfo {
-  if (anchor.originCommitSha) {
+  const trimmedSha = anchor.originCommitSha?.trim() ?? ''
+  if (trimmedSha.length > 0) {
+    const trimmedSubject = anchor.originCommitSubject?.trim() ?? ''
     return {
       kind: 'commit',
-      shortSha: anchor.originCommitSha.slice(0, 7),
-      fullSha: anchor.originCommitSha,
-      subject: anchor.originCommitSubject
+      shortSha: trimmedSha.slice(0, 7),
+      fullSha: trimmedSha,
+      subject: trimmedSubject.length > 0 ? trimmedSubject : null
     }
   }
   switch (anchor.anchorKind) {
@@ -279,4 +281,14 @@ export function getInlineChatUnanchoredReasonCopy(
     return null
   }
   return getInlineChatUnanchoredReasonLabel(status.reason, copy)
+}
+
+export function collectInlineChatTreeThreadIds(model: InlineChatThreadTreeModel): Set<string> {
+  const ids = new Set<string>()
+  for (const group of model.groups) {
+    for (const row of group.rows) {
+      ids.add(row.thread.threadId)
+    }
+  }
+  return ids
 }

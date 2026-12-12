@@ -4,21 +4,33 @@ import type {
 } from '../../../../shared/inline-chat/inline-chat-types'
 import type { InlineChatCopy } from '@/i18n/inline-chat-copy'
 
-const DELETE_REFUSED_REASONS = new Set<InlineChatDeleteRefusedReason>([
-  'unavailable',
-  'group',
-  'home',
-  'workers'
-])
+const DELETE_REFUSED_REASONS = new Set<string>(['unavailable', 'group', 'home', 'workers'])
+
+function isDeleteRefusedReasonValue(value: unknown): value is InlineChatDeleteRefusedReason {
+  return typeof value === 'string' && DELETE_REFUSED_REASONS.has(value.trim().toLowerCase())
+}
+
+function isStructuredDeleteRefusalError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) {
+    return false
+  }
+  const outcome = 'outcome' in error ? error.outcome : undefined
+  if (outcome === 'refused') {
+    return true
+  }
+  const reason = 'reason' in error ? error.reason : undefined
+  return isDeleteRefusedReasonValue(reason)
+}
 
 function isDeleteRefusalMessage(message: string): boolean {
   const normalized = message.trim().toLowerCase()
-  for (const reason of DELETE_REFUSED_REASONS) {
-    if (normalized === reason) {
-      return true
-    }
+  if (DELETE_REFUSED_REASONS.has(normalized)) {
+    return true
   }
-  return normalized.includes('refused') || normalized.includes('active turn')
+  if (normalized.includes('active turn')) {
+    return true
+  }
+  return normalized.includes('delete') && normalized.includes('refused')
 }
 
 export function isInlineChatDeleteRefusedResult(
@@ -40,6 +52,9 @@ export function extractInlineChatActionError(error: unknown): string | null {
 }
 
 export function formatInlineChatDeleteError(error: unknown, copy: InlineChatCopy): string {
+  if (isStructuredDeleteRefusalError(error)) {
+    return copy.deleteRefused
+  }
   const message = extractInlineChatActionError(error)
   if (message === null || isDeleteRefusalMessage(message)) {
     return copy.deleteRefused

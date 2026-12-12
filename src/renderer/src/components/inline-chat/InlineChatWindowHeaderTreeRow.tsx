@@ -49,6 +49,8 @@ export function InlineChatLiveStateIndicator({
   }
 }
 
+type InlineChatRenameCancelReason = 'escape' | 'blur' | 'unchanged'
+
 type InlineChatThreadRenameFieldProps = {
   initialTitle: string
   copy: InlineChatCopy
@@ -56,7 +58,7 @@ type InlineChatThreadRenameFieldProps = {
   errorMessage: string | null
   onClearError: () => void
   onSubmit: (title: string) => void
-  onCancel: () => void
+  onCancel: (reason: InlineChatRenameCancelReason) => void
 }
 
 function InlineChatThreadRenameField({
@@ -71,6 +73,7 @@ function InlineChatThreadRenameField({
   const [draftTitle, setDraftTitle] = useState(initialTitle)
   const [emptySubmitted, setEmptySubmitted] = useState(false)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const wasSavingRef = useRef(isSaving)
   const errorId = useId()
 
   useEffect(() => {
@@ -82,8 +85,19 @@ function InlineChatThreadRenameField({
     node.select()
   }, [])
 
+  // Restore input focus if an async save fails so keyboard retry works immediately.
+  useEffect(() => {
+    if (wasSavingRef.current && !isSaving && errorMessage !== null) {
+      inputRef.current?.focus()
+    }
+    wasSavingRef.current = isSaving
+  }, [errorMessage, isSaving])
+
   const handleChange = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>) => {
+      if (isSaving) {
+        return
+      }
       setDraftTitle(event.target.value)
       if (emptySubmitted) {
         setEmptySubmitted(false)
@@ -92,7 +106,7 @@ function InlineChatThreadRenameField({
         onClearError()
       }
     },
-    [emptySubmitted, errorMessage, onClearError]
+    [emptySubmitted, errorMessage, isSaving, onClearError]
   )
 
   const handleKeyDown = useCallback(
@@ -102,7 +116,7 @@ function InlineChatThreadRenameField({
         event.stopPropagation()
         event.nativeEvent.stopImmediatePropagation()
         if (!isSaving) {
-          onCancel()
+          onCancel('escape')
         }
         return
       }
@@ -118,7 +132,7 @@ function InlineChatThreadRenameField({
           return
         }
         if (trimmed === initialTitle.trim()) {
-          onCancel()
+          onCancel('unchanged')
           return
         }
         onSubmit(trimmed)
@@ -129,7 +143,7 @@ function InlineChatThreadRenameField({
 
   const handleBlur = useCallback(() => {
     if (!isSaving) {
-      onCancel()
+      onCancel('blur')
     }
   }, [isSaving, onCancel])
 
@@ -138,21 +152,24 @@ function InlineChatThreadRenameField({
   return (
     <div className="min-w-0 flex-1 py-0.5 pr-1">
       <div className="flex items-center gap-1.5">
-        <Input
-          ref={inputRef}
-          density="compact"
-          surface="background"
-          value={draftTitle}
-          placeholder={copy.renamePlaceholder}
-          aria-label={copy.renameThread}
-          aria-invalid={isInvalid || undefined}
-          aria-describedby={errorMessage !== null ? errorId : undefined}
-          disabled={isSaving}
-          onChange={handleChange}
-          onKeyDown={handleKeyDown}
-          onBlur={handleBlur}
-          className="min-w-0 flex-1"
-        />
+        <div className={cn('min-w-0 flex-1', isSaving ? 'opacity-60' : undefined)}>
+          <Input
+            ref={inputRef}
+            density="compact"
+            surface="background"
+            value={draftTitle}
+            placeholder={copy.renamePlaceholder}
+            aria-label={copy.renameThread}
+            aria-busy={isSaving || undefined}
+            aria-invalid={isInvalid || undefined}
+            aria-describedby={errorMessage !== null ? errorId : undefined}
+            readOnly={isSaving}
+            onChange={handleChange}
+            onKeyDown={handleKeyDown}
+            onBlur={handleBlur}
+            className="min-w-0 flex-1"
+          />
+        </div>
         {isSaving ? (
           <Loader2
             className="size-3 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none"
@@ -209,6 +226,15 @@ export function InlineChatWindowHeaderTreeRow({
   const { anchorId, thread, depth, visualDepth } = row
   const indentClass = getVisualDepthIndentClass(visualDepth)
   const displayTitle = thread.title.trim() || copy.openAction
+  const selectButtonRef = useRef<HTMLButtonElement | null>(null)
+  const restoreRowFocusRef = useRef(false)
+
+  useEffect(() => {
+    if (!isEditing && restoreRowFocusRef.current) {
+      restoreRowFocusRef.current = false
+      selectButtonRef.current?.focus()
+    }
+  }, [isEditing])
 
   const handleSelectClick = useCallback(() => {
     onSelect(anchorId, thread.threadId, thread.sessionId)
@@ -235,6 +261,14 @@ export function InlineChatWindowHeaderTreeRow({
       onSubmitRename(thread.threadId, title)
     },
     [onSubmitRename, thread.threadId]
+  )
+
+  const handleRenameCancel = useCallback(
+    (reason: InlineChatRenameCancelReason) => {
+      restoreRowFocusRef.current = reason === 'escape' || reason === 'unchanged'
+      onCancelRename()
+    },
+    [onCancelRename]
   )
 
   const showForkIcon = thread.forkKind !== 'root' || depth > 0
@@ -270,17 +304,18 @@ export function InlineChatWindowHeaderTreeRow({
           errorMessage={renameError}
           onClearError={onClearRenameError}
           onSubmit={handleRenameSubmit}
-          onCancel={onCancelRename}
+          onCancel={handleRenameCancel}
         />
       ) : (
         <>
           <button
+            ref={selectButtonRef}
             type="button"
             onClick={handleSelectClick}
             className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >
             <InlineChatLiveStateIndicator liveState={thread.liveState} copy={copy} />
-            <span className="min-w-0 flex-1 truncate text-xs text-foreground">{displayTitle}</span>
+            <span className="min-w-0 flex-1 truncate text-xs">{displayTitle}</span>
             <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
               {thread.messageCount}
             </span>
@@ -300,7 +335,7 @@ export function InlineChatWindowHeaderTreeRow({
                   <TooltipTrigger asChild>
                     <Button
                       type="button"
-                      variant="ghost-inset"
+                      variant="ghost-on-accent-inset"
                       size="icon-xs"
                       aria-label={copy.renameThread}
                       disabled={isAnyBusy}
@@ -320,20 +355,22 @@ export function InlineChatWindowHeaderTreeRow({
                   <TooltipTrigger asChild>
                     <Button
                       type="button"
-                      variant="ghost-muted-destructive"
+                      variant="ghost-on-accent-inset"
                       size="icon-xs"
                       aria-label={copy.deleteThread}
                       disabled={isAnyBusy}
                       onClick={handleDeleteClick}
                     >
-                      {isDeleting ? (
-                        <Loader2
-                          className="size-3 animate-spin motion-reduce:animate-none"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Trash2 className="size-3" aria-hidden="true" />
-                      )}
+                      <span className="inline-flex size-full items-center justify-center text-muted-foreground transition-colors hover:text-destructive">
+                        {isDeleting ? (
+                          <Loader2
+                            className="size-3 animate-spin motion-reduce:animate-none"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Trash2 className="size-3" aria-hidden="true" />
+                        )}
+                      </span>
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent side="top" sideOffset={4}>

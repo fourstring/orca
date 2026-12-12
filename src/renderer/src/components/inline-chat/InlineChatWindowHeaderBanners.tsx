@@ -1,7 +1,63 @@
+import { useCallback, useState } from 'react'
 import { AlertCircle, GitBranch, Loader2, Unlink, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import type { InlineChatCopy } from '@/i18n/inline-chat-copy'
+
+function InlineChatErrorBannerStrip({
+  message,
+  closeLabel,
+  onDismiss
+}: {
+  message: string
+  closeLabel: string
+  onDismiss: () => void
+}): React.JSX.Element {
+  return (
+    <div
+      role="alert"
+      data-inline-chat-banner="error"
+      className="flex items-start gap-2 border-t border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs"
+    >
+      <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden="true" />
+      <p className="min-w-0 flex-1 leading-snug text-destructive">{message}</p>
+      <Button
+        type="button"
+        variant="ghost-muted"
+        size="icon-xs"
+        aria-label={closeLabel}
+        onClick={onDismiss}
+        className="-my-0.5"
+      >
+        <X className="size-3.5" aria-hidden="true" />
+      </Button>
+    </div>
+  )
+}
+
+function DismissibleExternalErrorBanner({
+  message,
+  closeLabel
+}: {
+  message: string
+  closeLabel: string
+}): React.JSX.Element | null {
+  const [dismissed, setDismissed] = useState(false)
+  const handleDismiss = useCallback(() => {
+    setDismissed(true)
+  }, [])
+
+  if (dismissed) {
+    return null
+  }
+  return (
+    <InlineChatErrorBannerStrip
+      message={message}
+      closeLabel={closeLabel}
+      onDismiss={handleDismiss}
+    />
+  )
+}
 
 export type InlineChatWindowHeaderBannersProps = {
   copy: InlineChatCopy
@@ -11,9 +67,11 @@ export type InlineChatWindowHeaderBannersProps = {
   isBranching: boolean
   isActionBusy: boolean
   showNoApprovalWarning: boolean
-  errorMessage: string | null
+  localErrorMessage: string | null
+  externalErrorMessage: string | null
   onBranchInWorkspace?: () => void
-  onDismissError: () => void
+  onClearLocalError: () => void
+  onDismissExternalError?: () => void
 }
 
 export function InlineChatWindowHeaderBanners({
@@ -24,29 +82,29 @@ export function InlineChatWindowHeaderBanners({
   isBranching,
   isActionBusy,
   showNoApprovalWarning,
-  errorMessage,
+  localErrorMessage,
+  externalErrorMessage,
   onBranchInWorkspace,
-  onDismissError
+  onClearLocalError,
+  onDismissExternalError
 }: InlineChatWindowHeaderBannersProps): React.JSX.Element | null {
   const hasAnyBanner =
     unanchoredReason !== null ||
     showForeignWorktree ||
     showNoApprovalWarning ||
-    errorMessage !== null
+    localErrorMessage !== null ||
+    externalErrorMessage !== null
 
   if (!hasAnyBanner) {
     return null
   }
 
   return (
-    <div
-      data-slot="inline-chat-header-banners"
-      className="divide-y divide-border border-t border-border"
-    >
+    <div data-slot="inline-chat-header-banners" className="empty:hidden">
       {unanchoredReason !== null ? (
         <div
           data-inline-chat-banner="unanchored"
-          className="flex items-start gap-2 bg-status-warning-background px-2.5 py-1.5 text-xs"
+          className="flex items-start gap-2 border-t border-status-warning-border bg-status-warning-background px-2.5 py-1.5 text-xs"
         >
           <Unlink
             className="mt-0.5 size-3.5 shrink-0 text-status-warning-foreground"
@@ -64,7 +122,7 @@ export function InlineChatWindowHeaderBanners({
       {showForeignWorktree ? (
         <div
           data-inline-chat-banner="foreign-worktree"
-          className="flex items-start gap-2 bg-muted px-2.5 py-1.5 text-xs"
+          className="flex items-start gap-2 border-t border-border bg-muted px-2.5 py-1.5 text-xs"
         >
           <GitBranch
             className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
@@ -96,7 +154,7 @@ export function InlineChatWindowHeaderBanners({
       {showNoApprovalWarning ? (
         <div
           data-inline-chat-banner="no-approval-support"
-          className="flex items-start gap-2 bg-status-warning-background px-2.5 py-1.5 text-xs"
+          className="flex items-start gap-2 border-t border-status-warning-border bg-status-warning-background px-2.5 py-1.5 text-xs"
         >
           <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
             <Badge variant="warning">{copy.noApprovalSupportBadge}</Badge>
@@ -107,25 +165,26 @@ export function InlineChatWindowHeaderBanners({
         </div>
       ) : null}
 
-      {errorMessage !== null ? (
-        <div
-          role="alert"
-          data-inline-chat-banner="error"
-          className="flex items-start gap-2 border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs"
-        >
-          <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden="true" />
-          <p className="min-w-0 flex-1 leading-snug text-destructive">{errorMessage}</p>
-          <Button
-            type="button"
-            variant="ghost-muted"
-            size="icon-xs"
-            aria-label={copy.close}
-            onClick={onDismissError}
-            className="-my-0.5"
-          >
-            <X className="size-3.5" aria-hidden="true" />
-          </Button>
-        </div>
+      {localErrorMessage !== null ? (
+        <InlineChatErrorBannerStrip
+          message={localErrorMessage}
+          closeLabel={copy.close}
+          onDismiss={onClearLocalError}
+        />
+      ) : externalErrorMessage !== null ? (
+        onDismissExternalError ? (
+          <InlineChatErrorBannerStrip
+            message={externalErrorMessage}
+            closeLabel={copy.close}
+            onDismiss={onDismissExternalError}
+          />
+        ) : (
+          <DismissibleExternalErrorBanner
+            key={externalErrorMessage}
+            message={externalErrorMessage}
+            closeLabel={copy.close}
+          />
+        )
       ) : null}
     </div>
   )
