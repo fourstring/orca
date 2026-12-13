@@ -2,6 +2,7 @@ import type { StateCreator } from 'zustand'
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 import type { InlineChatSubscriptionEvent } from '../../../../../shared/inline-chat/inline-chat-types'
 import type { AppState } from '../../types'
+import { transitionInlineChatWindows } from './inline-chat-window-transitions'
 import {
   patchThreadLiveStateInResolutions,
   patchThreadMetadataInResolutions,
@@ -13,8 +14,6 @@ import type { InlineChatSlice } from './inline-chat-store-types'
 import {
   patchThreadLiveStateInWindow,
   patchThreadMetadataInWindow,
-  pruneHiddenByFile,
-  retargetSnapshotAnchorId,
   syncWindowAfterAnchorDeletion,
   syncWindowAfterAnchorMerge,
   syncWindowAfterThreadDeletion
@@ -53,24 +52,12 @@ export function applyInlineChatSubscriptionEvent(
   }
 
   if (event.type === 'anchorDeleted') {
+    get().observeInlineChatAnchorChange(hostId, event.anchorId)
     set((state) => {
-      const nextHidden = pruneHiddenByFile(state.inlineChatHiddenByFileId, (entry) => {
-        if (entry.hostId !== hostId) {
-          return entry
-        }
-        if (entry.mode === 'thread' && entry.anchorId === event.anchorId) {
-          return null
-        }
-        if (entry.mode === 'draft' && entry.existingAnchorId === event.anchorId) {
-          return { ...entry, existingAnchorId: null }
-        }
-        return entry
-      })
-      return commitInlineChatSlicePatch(
+      return transitionInlineChatWindows(
         state,
         removeAnchorFromResolutions(state.inlineChatFileResolutions, hostId, event.anchorId),
-        syncWindowAfterAnchorDeletion(state.inlineChatFloatingWindow, hostId, event.anchorId),
-        nextHidden
+        (win) => syncWindowAfterAnchorDeletion(win, hostId, event.anchorId)
       )
     })
     get().invalidateInlineChatRepo(hostId, event.repoCommonDirKey, {
@@ -81,22 +68,9 @@ export function applyInlineChatSubscriptionEvent(
   }
 
   if (event.type === 'threadDeleted') {
+    get().observeInlineChatAnchorChange(hostId, event.anchorId)
     set((state) => {
-      const nextHidden = pruneHiddenByFile(state.inlineChatHiddenByFileId, (entry) => {
-        if (entry.hostId !== hostId) {
-          return entry
-        }
-        if (entry.mode === 'draft') {
-          return event.anchorDeleted && entry.existingAnchorId === event.anchorId
-            ? { ...entry, existingAnchorId: null }
-            : entry
-        }
-        if (entry.anchorId !== event.anchorId) {
-          return entry
-        }
-        return event.anchorDeleted || entry.threadId === event.threadId ? null : entry
-      })
-      return commitInlineChatSlicePatch(
+      return transitionInlineChatWindows(
         state,
         removeThreadFromResolutions(
           state.inlineChatFileResolutions,
@@ -105,14 +79,14 @@ export function applyInlineChatSubscriptionEvent(
           event.threadId,
           event.anchorDeleted
         ),
-        syncWindowAfterThreadDeletion(
-          state.inlineChatFloatingWindow,
-          hostId,
-          event.anchorId,
-          event.threadId,
-          event.anchorDeleted
-        ),
-        nextHidden
+        (win) =>
+          syncWindowAfterThreadDeletion(
+            win,
+            hostId,
+            event.anchorId,
+            event.threadId,
+            event.anchorDeleted
+          )
       )
     })
     get().invalidateInlineChatRepo(hostId, event.repoCommonDirKey, {
@@ -122,38 +96,34 @@ export function applyInlineChatSubscriptionEvent(
     return
   }
 
-  if (
-    (event.type === 'anchorUpdated' || event.type === 'anchorPromoted') &&
-    event.mergedFromAnchorId
-  ) {
+  if (event.type === 'anchorUpdated' || event.type === 'anchorPromoted') {
     const mergedFromId = event.mergedFromAnchorId
+    if (event.type === 'anchorPromoted' && mergedFromId) {
+      get().observeInlineChatAnchorChange(hostId, mergedFromId)
+    }
+    get().observeInlineChatAnchorChange(
+      hostId,
+      event.anchorId,
+      event.type === 'anchorUpdated'
+        ? { from: mergedFromId ?? event.anchorId, path: event.anchorFilePath }
+        : undefined
+    )
     set((state) => {
-      const nextHidden = pruneHiddenByFile(state.inlineChatHiddenByFileId, (entry) => {
-        if (entry.hostId !== hostId) {
-          return entry
-        }
-        if (entry.mode === 'thread' && entry.anchorId === mergedFromId) {
-          return {
-            ...entry,
-            anchorId: event.anchorId,
-            anchorSnapshot: retargetSnapshotAnchorId(entry.anchorSnapshot, event.anchorId)
-          }
-        }
-        if (entry.mode === 'draft' && entry.existingAnchorId === mergedFromId) {
-          return { ...entry, existingAnchorId: event.anchorId }
-        }
-        return entry
-      })
-      return commitInlineChatSlicePatch(
+      return transitionInlineChatWindows(
         state,
-        removeAnchorFromResolutions(state.inlineChatFileResolutions, hostId, mergedFromId),
-        syncWindowAfterAnchorMerge(
-          state.inlineChatFloatingWindow,
-          hostId,
-          mergedFromId,
-          event.anchorId
-        ),
-        nextHidden
+        mergedFromId
+          ? removeAnchorFromResolutions(state.inlineChatFileResolutions, hostId, mergedFromId)
+          : state.inlineChatFileResolutions,
+        (win) =>
+          syncWindowAfterAnchorMerge(
+            win,
+            hostId,
+            mergedFromId ?? event.anchorId,
+            event.anchorId,
+            undefined,
+            undefined,
+            event.type === 'anchorUpdated' ? event.anchorFilePath : undefined
+          )
       )
     })
   }

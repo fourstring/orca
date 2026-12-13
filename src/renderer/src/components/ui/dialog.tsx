@@ -8,7 +8,10 @@ import * as DialogPrimitive from 'radix-ui/dialog'
 
 import { usePortalContainer } from './portal-container-context'
 import { cn } from '@/lib/class-names'
-import { handleOverlayCloseAutoFocus } from '@/lib/overlay-interaction/overlay-focus-ownership'
+import {
+  handleOverlayCloseAutoFocus,
+  overlayFocusContains
+} from '@/lib/overlay-interaction/overlay-focus-ownership'
 import { OverlayFocusScope, useOverlayFocusScope } from './use-overlay-focus-scope'
 import { handleImeOverlayEscape } from '@/lib/text-input/ime/ime-overlay-escape'
 import { Button } from '@/components/ui/button'
@@ -130,6 +133,27 @@ const unifiedDialogSizeClass: Record<UnifiedDialogSize, string> = {
     'flex h-[min(28rem,calc(100dvh-3rem))] flex-col sm:max-w-[680px] data-[state=open]:[--tw-enter-scale:1]! data-[state=closed]:[--tw-exit-scale:1]!'
 }
 
+type DialogOutsideEvent = Parameters<
+  NonNullable<React.ComponentProps<typeof DialogPrimitive.Content>['onInteractOutside']>
+>[0]
+
+function isEventWithinOverlayScope(
+  scopeElement: HTMLElement | null,
+  event: DialogOutsideEvent
+): boolean {
+  if (!scopeElement) {
+    return false
+  }
+  const rawTarget = event.detail.originalEvent.target ?? event.target
+  const targetElement =
+    rawTarget instanceof Element
+      ? rawTarget
+      : rawTarget instanceof Node
+        ? rawTarget.parentElement
+        : null
+  return targetElement !== null && overlayFocusContains(scopeElement, targetElement)
+}
+
 function DialogContent({
   className,
   children,
@@ -210,13 +234,13 @@ function DialogContent({
           }
         }}
         onPointerDownOutside={(event) => {
-          if (busy) {
+          if (busy || isEventWithinOverlayScope(scope.current, event)) {
             event.preventDefault()
           }
           onPointerDownOutside?.(event)
         }}
         onInteractOutside={(event) => {
-          if (busy) {
+          if (busy || isEventWithinOverlayScope(scope.current, event)) {
             event.preventDefault()
           }
           onInteractOutside?.(event)

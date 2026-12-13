@@ -218,7 +218,8 @@ export function removeThreadFromResolutions(
 export function insertThreadIntoResolutions(
   resolutions: ResolutionMap,
   hostId: ExecutionHostId,
-  thread: ResolvedInlineChatThread
+  thread: ResolvedInlineChatThread,
+  worktree?: string
 ): ResolutionMap {
   const insert = (anchor: ResolvedInlineAnchor): ResolvedInlineAnchor => {
     if (anchor.anchorId !== thread.anchorId) {
@@ -232,7 +233,10 @@ export function insertThreadIntoResolutions(
     }
     return { ...anchor, threads: [...anchor.threads, thread] }
   }
-  return mapResolutions(resolutions, hostId, (result) => {
+  return mapResolutions(resolutions, hostId, (result, entry) => {
+    if (worktree && entry.request.worktree !== worktree) {
+      return null
+    }
     const anchored = updateAnchorList(result.anchored, insert)
     const unanchored = updateAnchorList(result.unanchored, insert)
     if (!anchored && !unanchored) {
@@ -257,6 +261,7 @@ export function upsertAnchorInResolutions(
   anchor: ResolvedInlineAnchor,
   options: {
     resolutionKey?: string | null
+    worktree?: string
     removeAnchorIds?: readonly string[]
     skipTargetUpsert?: boolean
   }
@@ -265,6 +270,9 @@ export function upsertAnchorInResolutions(
     (options.removeAnchorIds ?? []).filter((id) => id !== anchor.anchorId)
   )
   return mapResolutions(resolutions, hostId, (result, entry) => {
+    if (options.worktree && entry.request.worktree !== options.worktree) {
+      return null
+    }
     const targetMatch =
       options.resolutionKey !== undefined &&
       options.resolutionKey !== null &&

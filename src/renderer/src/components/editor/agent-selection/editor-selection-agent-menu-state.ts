@@ -1,7 +1,13 @@
+import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 import type {
   CrossWindowSelectionDeliveryMode,
   FormattedEditorSelectionPayload
 } from '../../../../../shared/multi-window/global-agent-directory-types'
+
+export type FloatingInlineChatOffer = {
+  readonly hostId: ExecutionHostId
+  readonly open: () => void
+}
 
 export type SelectionAnchorRect = {
   readonly left: number
@@ -20,6 +26,7 @@ export type FloatingSelectionOffer = {
   readonly selection: FormattedEditorSelectionPayload
   readonly sourceWorktreeId: string | null
   readonly returnFocus: HTMLElement | null
+  readonly inlineChat?: FloatingInlineChatOffer | null
 }
 
 export type OpenEditorSelectionAgentMenu = {
@@ -96,12 +103,13 @@ export function subscribeEditorSelectionAgentOverlayState(listener: () => void):
 export function setFloatingSelectionOffer(
   offer: Omit<
     FloatingSelectionOffer,
-    'id' | 'returnFocus' | 'preferredSide' | 'contextElement' | 'portalContainer'
+    'id' | 'returnFocus' | 'preferredSide' | 'contextElement' | 'portalContainer' | 'inlineChat'
   > & {
     preferredSide?: 'top' | 'bottom'
     contextElement?: Element | null
     portalContainer?: HTMLElement | null
     returnFocus?: HTMLElement | null
+    inlineChat?: FloatingInlineChatOffer | null
   }
 ): void {
   // Never steal focus or replace an actively open target picker menu.
@@ -116,7 +124,8 @@ export function setFloatingSelectionOffer(
       preferredSide: offer.preferredSide ?? 'bottom',
       contextElement: offer.contextElement ?? null,
       portalContainer: offer.portalContainer ?? null,
-      returnFocus: offer.returnFocus ?? captureActiveFocusElement()
+      returnFocus: offer.returnFocus ?? captureActiveFocusElement(),
+      ...(offer.inlineChat !== undefined ? { inlineChat: offer.inlineChat } : {})
     },
     menu: null
   }

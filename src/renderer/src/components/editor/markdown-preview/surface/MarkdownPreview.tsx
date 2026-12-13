@@ -22,6 +22,11 @@ export default function MarkdownPreview({
   content,
   filePath,
   sourceFileId = null,
+  inlineChatFileId = null,
+  inlineChatViewStateId = null,
+  inlineChatBaselineText,
+  inlineChatDisabled = false,
+  inlineChatRequireProvenLiveDraft = false,
   sourceWorktreeId = null,
   sourceRelativePath = null,
   sourceRuntimeEnvironmentId = undefined,
@@ -94,7 +99,18 @@ export default function MarkdownPreview({
     rootRef: foundation.rootRef,
     content: displayedContent,
     relativePath: chatRelativePath,
-    worktreeId: chatWorktreeId
+    worktreeId: chatWorktreeId,
+    viewStateId: inlineChatViewStateId,
+    requireProvenLiveDraft: inlineChatRequireProvenLiveDraft,
+    inlineChat: {
+      ...((inlineChatFileId ?? sourceFileId) ? { fileId: inlineChatFileId ?? sourceFileId } : {}),
+      ...(sourceFileId ? { sourceFileId } : {}),
+      ...(sourceRuntimeEnvironmentId !== undefined
+        ? { runtimeEnvironmentId: sourceRuntimeEnvironmentId }
+        : {}),
+      ...(inlineChatBaselineText !== undefined ? { baselineText: inlineChatBaselineText } : {}),
+      ...(documentState.refreshing || inlineChatDisabled ? { disabled: true } : {})
+    }
   })
 
   return (

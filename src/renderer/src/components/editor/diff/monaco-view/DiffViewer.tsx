@@ -18,7 +18,6 @@ import {
 } from '../../commands/editor-shortcuts'
 import { diffEditorScrollbarOptions } from './diff-editor-scrollbar-options'
 import { LargeDiffFallback } from '../large-files/LargeDiffFallback'
-import { getLargeDiffRenderLimit } from '../../../../../../shared/source-control/diff/large-diff-render-limit'
 import { useDiffViewerLargeDiffLifecycle } from '../large-files/useDiffViewerLargeDiffLifecycle'
 import { useDiffViewerFirstChangeAutoScroll } from './useDiffViewerFirstChangeAutoScroll'
 import { getDiffViewerLargeDiffSaveAction } from '../large-files/diff-viewer-large-diff-save-action'
@@ -46,6 +45,11 @@ import { syncKeptDiffModelsOnMount } from './diff-kept-model-content-sync'
 import { useDiffViewerComments } from './use-diff-viewer-comments'
 import { useDiffViewerLspProjection } from './use-diff-viewer-lsp-projection'
 import { useDiffViewerSelection } from '../../agent-selection/install-editor-selection-agent-actions'
+import {
+  buildDiffViewerInlineChatSelectionMeta,
+  useDiffEditorEffectiveSideBySide,
+  useDiffViewerRenderLimit
+} from './diff-viewer-inline-chat-state'
 
 export default function DiffViewer({
   modelKey,
@@ -72,7 +76,13 @@ export default function DiffViewer({
   onContentChange,
   onSave,
   largeDiffRenderLimit,
-  largeDiffSaveContentAvailable
+  largeDiffSaveContentAvailable,
+  inlineChatBaselineText,
+  inlineChatDisabled = false,
+  inlineChatOriginalDisabled = false,
+  inlineChatModifiedDisabled = false,
+  inlineChatModifiedRequireLiveDraft = false,
+  inlineChatViewStateId = null
 }: DiffViewerProps): React.JSX.Element {
   const t = useTranslate()
   const diffWordWrap = useAppStore((s) => s.settings?.diffWordWrap)
@@ -102,9 +112,12 @@ export default function DiffViewer({
     applyModelLanguage([models?.original, models?.modified], language)
   }, [modifiedEditor, language])
 
-  const renderLimit = useMemo(
-    () => largeDiffRenderLimit ?? getLargeDiffRenderLimit({ originalContent, modifiedContent }),
-    [largeDiffRenderLimit, originalContent, modifiedContent]
+  const renderLimit = useDiffViewerRenderLimit(
+    modelOwnerKey,
+    inlineChatViewStateId,
+    largeDiffRenderLimit,
+    originalContent,
+    modifiedContent
   )
 
   const handleEnterLargeDiffFallback = useCallback(() => {
@@ -206,7 +219,26 @@ export default function DiffViewer({
   })
 
   const { setupCopy, toastNode } = useContextualCopySetup()
-  const sel = { relativePath, originalRelativePath, language, worktreeId }
+  const effectiveSideBySide = useDiffEditorEffectiveSideBySide(
+    diffEditorRef,
+    mountedDiffEditor,
+    sideBySide
+  )
+  const sel = buildDiffViewerInlineChatSelectionMeta({
+    relativePath,
+    originalRelativePath,
+    language,
+    worktreeId,
+    viewStateId: inlineChatViewStateId,
+    modelOwnerKey,
+    runtimeEnvironmentId: noteSource.runtimeEnvironmentId,
+    effectiveSideBySide,
+    baseDisabled: inlineChatDisabled || renderLimit.limited,
+    originalDisabled: inlineChatOriginalDisabled,
+    modifiedDisabled: inlineChatModifiedDisabled,
+    modifiedRequireProvenLiveDraft: inlineChatModifiedRequireLiveDraft,
+    baselineText: inlineChatBaselineText
+  })
   useDiffViewerSelection(diffEditorRef, modifiedEditor, sel)
 
   const handleMount: DiffOnMount = useCallback(

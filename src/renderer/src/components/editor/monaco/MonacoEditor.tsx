@@ -67,6 +67,9 @@ type MonacoEditorProps = {
   passiveMirror?: boolean
   liveTail?: boolean
   autoHeight?: boolean
+  inlineChatBaselineText?: string | null
+  inlineChatDisabled?: boolean
+  inlineChatRequireProvenLiveDraft?: boolean
 }
 
 export default function MonacoEditor({
@@ -90,7 +93,10 @@ export default function MonacoEditor({
   readOnly = false,
   passiveMirror = false,
   liveTail = false,
-  autoHeight = false
+  autoHeight = false,
+  inlineChatBaselineText,
+  inlineChatDisabled = false,
+  inlineChatRequireProvenLiveDraft = false
 }: MonacoEditorProps): React.JSX.Element {
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
   const editorContainerRef = useRef<HTMLDivElement | null>(null)
@@ -239,7 +245,17 @@ export default function MonacoEditor({
     editor: mountedEditor,
     relativePath,
     language,
-    worktreeId
+    worktreeId,
+    viewStateId,
+    requireProvenLiveDraft: inlineChatRequireProvenLiveDraft,
+    inlineChat: {
+      fileId,
+      ...(noteSource.runtimeEnvironmentId !== undefined
+        ? { runtimeEnvironmentId: noteSource.runtimeEnvironmentId }
+        : {}),
+      ...(inlineChatBaselineText !== undefined ? { baselineText: inlineChatBaselineText } : {}),
+      ...(inlineChatDisabled || liveTail ? { disabled: true } : {})
+    }
   })
 
   const decorations = useMonacoEditorDecorations({

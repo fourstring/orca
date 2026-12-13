@@ -1,10 +1,15 @@
 import { Reply } from 'lucide-react'
+import { createContext, useContext } from 'react'
 import { cn } from '@/lib/class-names'
 import { useTranslate } from '@/i18n/use-translate'
 import {
   startNativeChatReply,
   type NativeChatReplySource
 } from '../../composer/reply/native-chat-reply-context'
+
+export const NativeChatReplyActionContext = createContext<
+  ((source: NativeChatReplySource) => void) | null | undefined
+>(undefined)
 
 /** Reply in a row's action bar: the next message from this chat's message box answers this one. */
 export function NativeChatReplyAction({
@@ -13,14 +18,20 @@ export function NativeChatReplyAction({
 }: {
   source: NativeChatReplySource
   className?: string
-}): React.JSX.Element {
+}): React.JSX.Element | null {
   const t = useTranslate()
+  const reply = useContext(NativeChatReplyActionContext)
+  if (reply === null) {
+    return null
+  }
   const label = t('components.native-chat.reply.action', 'Reply')
   return (
     <button
       type="button"
       data-native-chat-reply-action=""
-      onClick={(event) => startNativeChatReply(event.currentTarget, source)}
+      onClick={(event) =>
+        reply ? reply(source) : startNativeChatReply(event.currentTarget, source)
+      }
       aria-label={label}
       title={label}
       className={cn(

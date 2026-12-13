@@ -209,12 +209,15 @@ export function VirtualMarkdownPreviewBody({
     >
       {rows.map((row) => {
         const block = available.get(row.index)
+        const blockMeta = document.blocks[row.index]
         return (
           <div
             key={row.key}
             data-index={row.index}
             data-preview-block-index={row.index}
-            data-preview-block-key={markdownPreviewScrollAnchorKey(document.blocks[row.index])}
+            data-preview-block-key={markdownPreviewScrollAnchorKey(blockMeta)}
+            data-preview-block-source-line={blockMeta?.sourceLine ?? undefined}
+            data-preview-block-source-end-line={blockMeta?.sourceEndLine ?? undefined}
             data-preview-block-loaded={block ? true : undefined}
             ref={block ? virtualizer.measureElement : undefined}
             className="absolute left-0 top-0 w-full flow-root"
@@ -224,7 +227,7 @@ export function VirtualMarkdownPreviewBody({
             }}
           >
             {block?.oversized ? (
-              <p className="text-sm text-muted-foreground">
+              <p className="text-sm text-muted-foreground" data-markdown-preview-non-source="true">
                 {t(
                   'editor.markdownPreview.blockTooLarge',
                   'This block is too large to render. Open source view to read it.'

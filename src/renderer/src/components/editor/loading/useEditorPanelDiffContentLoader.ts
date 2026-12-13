@@ -23,6 +23,7 @@ import {
   getGitDiffEncodingOptions,
   gitDiffEncodingKey
 } from '../../../../../shared/git/diff/git-diff-encoding'
+import { readHostVerifiedHeadShaForOpenFile } from '../diff/monaco-view/diff-viewer-inline-chat-state'
 
 const inFlightDiffReads = new Map<string, InFlightContentRead<DiffContent>>()
 
@@ -190,13 +191,32 @@ export function useEditorPanelDiffContentLoader({
                 }
               })
             }
+            const usesDynamicHead =
+              compareAgainstHead ||
+              effectiveDiffSource === 'staged' ||
+              effectiveDiffSource === 'unstaged'
+            const headShaAtStart = usesDynamicHead
+              ? readHostVerifiedHeadShaForOpenFile(useAppStore.getState(), file)
+              : null
             const result = await pending.promise
             if (!isCurrentRead()) {
               return
             }
+            const headShaAtEnd = usesDynamicHead
+              ? readHostVerifiedHeadShaForOpenFile(useAppStore.getState(), file)
+              : null
+            const headMovedMidFlight =
+              usesDynamicHead && headShaAtStart !== null && headShaAtEnd !== headShaAtStart
             setDiffContents((prev) => ({
               ...prev,
-              [file.id]: { ...result, encodingKey }
+              [file.id]: {
+                ...result,
+                encodingKey,
+                loadedRelativePath: file.relativePath,
+                loadedOldPath: file.branchOldPath ?? null,
+                ...(usesDynamicHead ? { loadedHeadSha: headShaAtStart } : {}),
+                ...(headMovedMidFlight ? { isStale: true } : {})
+              }
             }))
             // Why: an unstaged diff saves its modified side to the working-tree file, so that side is its baseline.
             if (

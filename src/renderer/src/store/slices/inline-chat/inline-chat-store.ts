@@ -10,6 +10,7 @@ import { createInlineChatMutationActions } from './inline-chat-mutation-actions'
 import { InlineChatRepoSubscriptions } from './inline-chat-repo-subscriptions'
 import { createInlineChatResolutionActions } from './inline-chat-resolution-actions'
 import { InlineChatResolutionQueue } from './inline-chat-resolution-queue'
+import { resolutionMatchesRepoScope } from './inline-chat-resolution-patches'
 import { resolveInlineChatStoreHostId } from './inline-chat-slice-commit'
 import type { InlineChatFileResolutionEntry, InlineChatSlice } from './inline-chat-store-types'
 import { applyInlineChatSubscriptionEvent } from './inline-chat-subscription-event-apply'
@@ -51,8 +52,32 @@ export const createInlineChatSlice: StateCreator<AppState, [], [], InlineChatSli
 ) => {
   const subscriptions = new InlineChatRepoSubscriptions({
     onEvent: (hostId, event) => applyInlineChatSubscriptionEvent(set, get, hostId, event),
-    onResync: (hostId, repoCommonDirKey) => {
-      get().invalidateInlineChatRepo(hostId, repoCommonDirKey, { refreshLoaded: true })
+    onResync: (hostId, repoCommonDirKey, reason) => {
+      if (reason === 'initial') {
+        // Lazily stale pre-existing cached entries without re-resolving inactive tabs or in-flight initial loads.
+        set((state) => {
+          let next: Record<string, InlineChatFileResolutionEntry> | null = null
+          for (const [key, entry] of Object.entries(state.inlineChatFileResolutions)) {
+            if (
+              entry.result === null ||
+              entry.stale ||
+              !resolutionMatchesRepoScope(entry, hostId, repoCommonDirKey)
+            ) {
+              continue
+            }
+            next ??= { ...state.inlineChatFileResolutions }
+            next[key] = { ...entry, stale: true }
+          }
+          return next ? { inlineChatFileResolutions: next } : state
+        })
+      } else {
+        // True disconnect/filter-expansion recovery marks all repo keys stale lazily; active consumers refresh their own keys.
+        get().invalidateInlineChatRepo(hostId, repoCommonDirKey, { refreshLoaded: false })
+      }
+      const priorityKey = get().inlineChatFloatingWindow?.resolutionKey ?? null
+      if (priorityKey && get().inlineChatFileResolutions[priorityKey]?.stale) {
+        resolutionQueue.scheduleDebouncedResolve(priorityKey)
+      }
     }
   })
   const resolutionQueue = new InlineChatResolutionQueue({

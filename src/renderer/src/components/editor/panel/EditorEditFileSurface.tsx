@@ -35,12 +35,14 @@ import PluginCustomEditorFrame from '../plugin-editors/PluginCustomEditorFrame'
 import PluginBytesCustomEditorSurface from '../plugin-editors/PluginBytesCustomEditorSurface'
 import { ExternalFileChangeBanner } from '../external-changes/ExternalFileChangeBanner'
 import { isEditorWritableView } from '../save/queue/editor-save-writer-view'
+import {
+  buildFileInlineChatProps,
+  useFileContentTargetFreshness
+} from '../diff/monaco-view/diff-viewer-inline-chat-state'
 
 // Retry is a user act: it may start a stopped WSL distro.
-
 const noopEditorContentChange = (_content: string): void => {}
 const noopEditorSave = async (_content: string): Promise<boolean> => false
-
 type MarkdownDocumentsController = ReturnType<typeof useMarkdownDocuments>
 
 export function EditorEditFileSurface({
@@ -117,6 +119,7 @@ export function EditorEditFileSurface({
   reloadContent: (file: OpenFile, options?: ReloadContentOptions) => void
 }): React.JSX.Element {
   const t = useTranslate()
+  const fileFreshness = useFileContentTargetFreshness(activeFile, fileContent)
   if (activeFile.conflict?.kind === 'conflict-placeholder') {
     return <ConflictPlaceholderView file={activeFile} />
   }
@@ -230,7 +233,9 @@ export function EditorEditFileSurface({
       <ChangesModeView
         activeFile={activeFile}
         dc={diffContent}
+        fileContent={fileContent}
         modifiedContent={currentContent}
+        baselineContent={fileContent.content}
         hasEditBuffer={editBuffer !== undefined}
         activeConflictEntry={activeConflictEntry}
         resolvedLanguage={monacoLanguage}
@@ -254,6 +259,15 @@ export function EditorEditFileSurface({
 
   // Remount per pane/path so cleanup snapshots scroll instead of reusing an instance across files.
   const monacoRemountKey = `${viewStateScopeId}\u0000${activeFile.filePath}`
+  const matchedReveal =
+    pendingEditorReveal &&
+    (!pendingEditorReveal.viewStateId || pendingEditorReveal.viewStateId === viewStateScopeId) &&
+    (pendingEditorReveal.fileId
+      ? pendingEditorReveal.fileId === activeFile.id
+      : pendingEditorReveal.filePath === activeFile.filePath)
+      ? pendingEditorReveal
+      : null
+  const monacoInlineChat = buildFileInlineChatProps(fileFreshness, fileContent.content)
   const monacoEditor = (
     // Contain Monaco initialization errors to this pane; retry remounts the editor.
     <RecoverableRenderErrorBoundary
@@ -270,6 +284,7 @@ export function EditorEditFileSurface({
         viewStateId={viewStateScopeId}
         relativePath={activeFile.relativePath}
         content={currentContent}
+        {...monacoInlineChat}
         language={monacoLanguage}
         readOnly={activeFile.readOnly === true}
         liveTail={activeFile.liveTail === true}
@@ -286,21 +301,9 @@ export function EditorEditFileSurface({
         worktreeId={activeFile.worktreeId}
         markdownAnnotationsEnabled={markdownAnnotationsEnabled && isMarkdown}
         conflictDecorationsEnabled={activeFile.conflict?.conflictStatus === 'unresolved'}
-        revealLine={
-          matchesPendingEditorReveal(pendingEditorReveal, activeFile, viewStateScopeId)
-            ? pendingEditorReveal.line
-            : undefined
-        }
-        revealColumn={
-          matchesPendingEditorReveal(pendingEditorReveal, activeFile, viewStateScopeId)
-            ? pendingEditorReveal.column
-            : undefined
-        }
-        revealMatchLength={
-          matchesPendingEditorReveal(pendingEditorReveal, activeFile, viewStateScopeId)
-            ? pendingEditorReveal.matchLength
-            : undefined
-        }
+        revealLine={matchedReveal?.line}
+        revealColumn={matchedReveal?.column}
+        revealMatchLength={matchedReveal?.matchLength}
         markdownDocuments={isMarkdown ? markdownDocuments.markdownDocuments : undefined}
       />
     </RecoverableRenderErrorBoundary>
@@ -323,6 +326,7 @@ export function EditorEditFileSurface({
       viewStateScopeId={viewStateScopeId}
       editorViewStateKey={editorViewStateKey}
       currentContent={currentContent}
+      {...monacoInlineChat}
       mdViewMode={mdViewMode}
       inlineMarkdownRenderState={inlineMarkdownRenderState}
       showMarkdownTableOfContents={showMarkdownTableOfContents}
@@ -400,15 +404,4 @@ export function EditorEditFileSurface({
       <div className="min-h-0 flex-1 relative">{editorSurface}</div>
     </div>
   )
-}
-
-function matchesPendingEditorReveal(
-  reveal: PendingEditorReveal | null,
-  file: Pick<OpenFile, 'id' | 'filePath'>,
-  viewStateId: string
-): reveal is PendingEditorReveal {
-  if (!reveal || (reveal.viewStateId && reveal.viewStateId !== viewStateId)) {
-    return false
-  }
-  return reveal.fileId ? reveal.fileId === file.id : reveal.filePath === file.filePath
 }

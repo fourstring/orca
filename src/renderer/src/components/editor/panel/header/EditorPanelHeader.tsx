@@ -3,6 +3,10 @@ import { ArrowDown, ArrowUp, Columns2, Eye, FileText, ListTree, Rows2 } from 'lu
 import { useAppStore } from '@/store/index'
 import { useVisibleWorktreeDiffComments } from '../../../diff-comments/use-visible-worktree-diff-comments'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
+import {
+  EditorPanelInlineChatDrawer,
+  type EditorPanelInlineChatContext
+} from '@/components/inline-chat/InlineChatSectionDrawer'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { FloatingSplitTabCloseButton } from '@/components/floating-terminal/workspace/floating-split-tab-close-button'
 import EditorViewToggle, {
@@ -71,6 +75,7 @@ type EditorPanelHeaderProps = {
   createArtifactRequest?: () => Promise<ArtifactWriteRequest>
   /** Reload from Disk; absent where the panel can't reload (e.g. fixtures without a panel). */
   onReloadFromDisk?: (ui?: EditorReloadUi) => void
+  inlineChatContext?: EditorPanelInlineChatContext
 }
 
 export function EditorPanelHeader({
@@ -108,7 +113,8 @@ export function EditorPanelHeader({
   onToggleMarkdownFrontmatter,
   onExportMarkdownToPdf,
   createArtifactRequest,
-  onReloadFromDisk
+  onReloadFromDisk,
+  inlineChatContext
 }: EditorPanelHeaderProps): React.JSX.Element {
   const t = useTranslate()
   const headerRef = useRef<HTMLDivElement>(null)
@@ -355,6 +361,16 @@ export function EditorPanelHeader({
           createRequest={createArtifactRequest}
         />
       ) : null}
+      <EditorPanelInlineChatDrawer
+        activeFile={activeFile}
+        viewStateId={viewStateId}
+        isSingleDiff={isSingleDiff}
+        isDiffSurface={isDiffSurface}
+        isMarkdown={isMarkdown}
+        sideBySide={sideBySide}
+        onToggleSideBySide={onToggleSideBySide}
+        context={inlineChatContext}
+      />
       <EditorPanelActionsMenu
         fileLocationActions={
           activeFile.mode === 'edit' ||

@@ -62,6 +62,11 @@ export type DiffContent = GitDiffResult & {
   loadError?: string
   /** Superseded by an external change; still rendered until the lazy reload lands. */
   isStale?: boolean
+  /** Host-verified HEAD SHA observed when this diff snapshot was loaded (for inline-chat freshness). */
+  loadedHeadSha?: string | null
+  /** Repo-relative path and optional old path captured when this diff snapshot was loaded. */
+  loadedRelativePath?: string
+  loadedOldPath?: string | null
 }
 
 export type OutstandingDiffRead = { generation: number; encodingKey?: string }

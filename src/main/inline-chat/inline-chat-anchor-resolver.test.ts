@@ -226,6 +226,20 @@ afterAll(() => {
 describeWithGit(
   '§4.3 creation classification (commit, uncommitted, dirty, binary, index, unborn)',
   () => {
+    it('rejects a stale selection when the working tree or index changes without a new HEAD', async () => {
+      const { repoDir, headSha } = initRepo({ 'doc.md': '😀cached\ndocument\n' })
+      const classify = wtClassifier(await resolveGitIdentity(repoDir, 'doc.md'), headSha)
+      const selection = r(1, 3, 2, 4)
+      const text = 'cached\r\ndoc'
+      const index = { viewTarget: { kind: 'index' as const, headSha } }
+      writeRepoFile(repoDir, 'doc.md', '😀newest\r\ndocument\r\n')
+      await expect(classify('doc.md', selection, text)).rejects.toThrow(/selection/i)
+      expect((await classify('doc.md', selection, text, index)).anchorKind).toBe('commit')
+      await expect(classify('doc.md', r(1, 2, 2, 4), text, index)).rejects.toThrow(/selection/i)
+      runGit(['add', 'doc.md'], repoDir)
+      await expect(classify('doc.md', selection, text, index)).rejects.toThrow(/selection/i)
+    })
+
     it('classifies clean and shifted untouched dirty working-tree selections (full & hunks) as commit anchors mapped to HEAD', async () => {
       const { repoDir, headSha } = initRepo(
         {
@@ -816,13 +830,14 @@ describe('non-Git folder workspace anchors & cross-platform host path resolution
       throw new Error(`Expected folder identity, got ${identity.kind}`)
     }
     const db = makeDb()
-    const classified = await classifyInlineChatAnchorForCreate({
+    const selection = {
       repoIdentity: identity,
       filePath: 'doc.md',
-      viewTarget: { kind: 'folder' },
+      viewTarget: { kind: 'folder' as const },
       range: r(7, 3, 7, 15),
       selectedRawText: 'return value'
-    })
+    }
+    const classified = await classifyInlineChatAnchorForCreate(selection)
     expect(classified.anchorKind).toBe('folder')
     expect(classified.remoteKeys).toEqual([])
     expect(classified.contextBefore).toBe('sharedAfter1\nsharedAfter2\nif (beta) {')
@@ -839,6 +854,7 @@ describe('non-Git folder workspace anchors & cross-platform host path resolution
         currentWorktreeKey: 'wt2:folder'
       })
     writeRepoFile(folderDir, 'doc.md', `top1\ntop2\ntop3\n${baseBody}`)
+    await expect(classifyInlineChatAnchorForCreate(selection)).rejects.toThrow(/selection/i)
     expect((await resolveDoc()).anchored[0]?.resolution).toEqual(anchored(10, 3, 10, 15))
 
     // Edit beta's target while alpha keeps identical contextAfter ('}\nsharedAfter1\nsharedAfter2') -> MUST NOT teleport!

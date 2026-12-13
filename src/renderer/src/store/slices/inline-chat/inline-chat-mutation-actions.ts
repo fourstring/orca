@@ -1,12 +1,14 @@
 import type { StateCreator } from 'zustand'
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
-import type { ResolvedInlineChatThread } from '../../../../../shared/inline-chat/inline-chat-types'
+import type {
+  InlineChatReanchorResult,
+  ResolvedInlineChatThread
+} from '../../../../../shared/inline-chat/inline-chat-types'
 import {
   branchInlineChatInWorkspace as rpcBranchInlineChatInWorkspace,
   createInlineChat as rpcCreateInlineChat,
   forkInlineChat as rpcForkInlineChat,
-  reanchorInlineChat as rpcReanchorInlineChat,
-  type InlineChatCreateRequest
+  reanchorInlineChat as rpcReanchorInlineChat
 } from '@/runtime/inline-chat/inline-chat-rpc-client'
 import { normalizeInlineChatWorktreeSelector } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import type { AppState } from '../../types'
@@ -20,17 +22,15 @@ import {
   inlineChatSignalCallOptions,
   resolveInlineChatMutationHost
 } from './inline-chat-slice-commit'
+import { resolveInlineChatCreation, settleCreatedInlineChat } from './inline-chat-created-window'
+import { moveInlineChatComposer } from './inline-chat-composer-lifetime'
+import { InlineChatReanchors } from './inline-chat-reanchor-lifetime'
+import { transitionInlineChatWindows } from './inline-chat-window-transitions'
 import {
-  areInlineChatRangesEqual,
-  areInlineChatViewTargetsEqual
-} from './inline-chat-state-equality'
-import { normalizeInlineChatFileKeyPath } from './inline-chat-store-keys'
-import type {
-  InlineChatCreateMutationOptions,
-  InlineChatFloatingDraftWindowState,
-  InlineChatFloatingWindowState,
-  InlineChatSlice
-} from './inline-chat-store-types'
+  buildInlineChatFileResolutionKey,
+  normalizeInlineChatFileKeyPath
+} from './inline-chat-store-keys'
+import type { InlineChatSlice } from './inline-chat-store-types'
 import {
   insertThreadIntoWindow,
   pruneHiddenByFile,
@@ -46,6 +46,7 @@ type InlineChatMutationActions = Pick<
   | 'forkInlineChat'
   | 'branchInlineChatInWorkspace'
   | 'reanchorInlineChat'
+  | 'observeInlineChatAnchorChange'
   | 'renameInlineChatThread'
   | 'deleteInlineChatThread'
   | 'deleteInlineChatAnchor'
@@ -55,43 +56,17 @@ function syncForkedThread(
   set: InlineChatSet,
   hostId: ExecutionHostId,
   thread: ResolvedInlineChatThread,
-  sourceThreadId: string
+  sourceThreadId: string | undefined,
+  worktree: string
 ): void {
   set((state) =>
     commitInlineChatSlicePatch(
       state,
-      insertThreadIntoResolutions(state.inlineChatFileResolutions, hostId, thread),
-      insertThreadIntoWindow(state.inlineChatFloatingWindow, hostId, thread, sourceThreadId)
+      insertThreadIntoResolutions(state.inlineChatFileResolutions, hostId, thread, worktree),
+      state.inlineChatFloatingWindow?.worktree === worktree
+        ? insertThreadIntoWindow(state.inlineChatFloatingWindow, hostId, thread, sourceThreadId)
+        : state.inlineChatFloatingWindow
     )
-  )
-}
-
-type DraftWindowLike = Pick<
-  InlineChatFloatingDraftWindowState,
-  'draftId' | 'hostId' | 'worktree' | 'filePath' | 'viewTarget' | 'existingAnchorId' | 'range'
->
-
-function matchesCreatedDraft(
-  draft: DraftWindowLike,
-  hostId: ExecutionHostId,
-  normalizedWorktree: string,
-  params: InlineChatCreateRequest,
-  options: InlineChatCreateMutationOptions
-): boolean {
-  if (draft.hostId !== hostId || draft.worktree !== normalizedWorktree) {
-    return false
-  }
-  if (options.draftId !== undefined) {
-    return draft.draftId === options.draftId
-  }
-  if ('anchorId' in params) {
-    return draft.existingAnchorId === params.anchorId
-  }
-  return (
-    draft.existingAnchorId === null &&
-    draft.filePath === normalizeInlineChatFileKeyPath(params.filePath) &&
-    areInlineChatRangesEqual(draft.range, params.range) &&
-    areInlineChatViewTargetsEqual(draft.viewTarget, params.viewTarget)
   )
 }
 
@@ -112,97 +87,86 @@ export function createInlineChatMutationActions(
   set: InlineChatSet,
   get: InlineChatGet
 ): InlineChatMutationActions {
+  const reanchors = new InlineChatReanchors()
   return {
+    observeInlineChatAnchorChange: reanchors.observe,
     createInlineChat: async (params, options) => {
       const hostId = resolveInlineChatMutationHost(options.hostId)
       const normalizedWorktree = normalizeInlineChatWorktreeSelector(params.worktree)
       const hasDirtyBuffer = 'dirtyBuffer' in params && params.dirtyBuffer !== undefined
-      const result = await rpcCreateInlineChat(params, hostId, inlineChatSignalCallOptions(options))
-      set((state) => {
-        const nextResolutions = upsertAnchorInResolutions(
-          state.inlineChatFileResolutions,
-          hostId,
-          result.anchor,
-          {
-            resolutionKey: options.resolutionKey,
-            skipTargetUpsert: hasDirtyBuffer
-          }
-        )
-        const current = state.inlineChatFloatingWindow
-        let nextWindow: InlineChatFloatingWindowState | null = current
-        const openedFileId = options.openInFloatingWindow?.fileId ?? null
-        if (options.openInFloatingWindow) {
-          nextWindow = {
-            mode: 'thread',
-            hostId,
-            worktree: normalizedWorktree,
-            worktreeId: options.openInFloatingWindow.worktreeId,
-            fileId: openedFileId,
-            filePath: normalizeInlineChatFileKeyPath(options.openInFloatingWindow.filePath),
-            viewTarget: options.openInFloatingWindow.viewTarget,
-            resolutionKey: options.resolutionKey ?? null,
-            surfaceKind: options.openInFloatingWindow.surfaceKind,
-            anchorId: result.anchor.anchorId,
-            threadId: result.thread.threadId,
-            sessionId: result.thread.sessionId,
-            anchorSnapshot: result.anchor,
-            anchorRect: options.openInFloatingWindow.anchorRect ?? null
-          }
-        } else if (
-          current?.mode === 'draft' &&
-          matchesCreatedDraft(current, hostId, normalizedWorktree, params, options)
-        ) {
-          nextWindow = {
-            mode: 'thread',
-            hostId: current.hostId,
-            worktree: current.worktree,
-            worktreeId: current.worktreeId,
-            fileId: current.fileId,
-            filePath: current.filePath,
-            viewTarget: current.viewTarget,
-            resolutionKey: options.resolutionKey ?? current.resolutionKey,
-            surfaceKind: current.surfaceKind,
-            anchorId: result.anchor.anchorId,
-            threadId: result.thread.threadId,
-            sessionId: result.thread.sessionId,
-            anchorSnapshot: result.anchor,
-            anchorRect: current.anchorRect
-          }
-        } else if (
-          current?.mode === 'thread' &&
-          current.hostId === hostId &&
-          current.anchorId === result.anchor.anchorId
-        ) {
-          nextWindow = {
-            ...current,
-            threadId: result.thread.threadId,
-            sessionId: result.thread.sessionId,
-            anchorSnapshot: result.anchor
-          }
+      const reply = await rpcCreateInlineChat(params, hostId, inlineChatSignalCallOptions(options))
+      let result = reply
+      if (options.draftId !== undefined && !options.openInFloatingWindow) {
+        const readOwner = () =>
+          resolveInlineChatCreation(get(), reply, hostId, normalizedWorktree, params, options)
+        let owner = readOwner()
+        if (owner?.result === null && owner.request) {
+          await get().resolveInlineChatFile(owner.request, { background: true })
+          owner = readOwner()
         }
+        if (!owner?.result) {
+          if (owner) {
+            set((state) =>
+              transitionInlineChatWindows(state, state.inlineChatFileResolutions, (win) =>
+                settleCreatedInlineChat(win, null, hostId, normalizedWorktree, params, options)
+              )
+            )
+          }
+          get().invalidateInlineChatWorktree(normalizedWorktree, hostId, { refreshLoaded: true })
+          return reply
+        }
+        result = owner.result
+      }
+      set((state) => {
+        const nextResolutions =
+          result !== reply
+            ? state.inlineChatFileResolutions
+            : upsertAnchorInResolutions(state.inlineChatFileResolutions, hostId, result.anchor, {
+                resolutionKey: options.resolutionKey,
+                worktree: normalizedWorktree,
+                skipTargetUpsert: hasDirtyBuffer
+              })
+        if (!options.openInFloatingWindow) {
+          return transitionInlineChatWindows(state, nextResolutions, (win, visible) => {
+            if (
+              visible &&
+              options.draftId === undefined &&
+              win.mode === 'thread' &&
+              win.worktree === normalizedWorktree &&
+              win.hostId === hostId &&
+              win.anchorId === result.anchor.anchorId &&
+              !win.historyOnly
+            ) {
+              return moveInlineChatComposer(win, {
+                ...win,
+                threadId: result.thread.threadId,
+                sessionId: result.thread.sessionId,
+                anchorSnapshot: result.anchor
+              })
+            }
+            return settleCreatedInlineChat(win, result, hostId, normalizedWorktree, params, options)
+          })
+        }
+        const openedFileId = options.openInFloatingWindow.fileId ?? null
+        const nextWindow = moveInlineChatComposer(state.inlineChatFloatingWindow, {
+          mode: 'thread',
+          hostId,
+          worktree: normalizedWorktree,
+          worktreeId: options.openInFloatingWindow.worktreeId,
+          fileId: openedFileId,
+          filePath: normalizeInlineChatFileKeyPath(options.openInFloatingWindow.filePath),
+          viewTarget: options.openInFloatingWindow.viewTarget,
+          resolutionKey: options.resolutionKey ?? null,
+          surfaceKind: options.openInFloatingWindow.surfaceKind,
+          anchorId: result.anchor.anchorId,
+          threadId: result.thread.threadId,
+          sessionId: result.thread.sessionId,
+          anchorSnapshot: result.anchor,
+          anchorRect: options.openInFloatingWindow.anchorRect ?? null
+        })
         const nextHidden = pruneHiddenByFile(state.inlineChatHiddenByFileId, (entry, fileId) => {
           if (openedFileId !== null && fileId === openedFileId) {
             return null
-          }
-          if (
-            entry.mode === 'draft' &&
-            matchesCreatedDraft(entry, hostId, normalizedWorktree, params, options)
-          ) {
-            return {
-              mode: 'thread',
-              hostId: entry.hostId,
-              worktree: entry.worktree,
-              worktreeId: entry.worktreeId,
-              filePath: entry.filePath,
-              viewTarget: entry.viewTarget,
-              resolutionKey: options.resolutionKey ?? entry.resolutionKey,
-              surfaceKind: entry.surfaceKind,
-              anchorId: result.anchor.anchorId,
-              threadId: result.thread.threadId,
-              sessionId: result.thread.sessionId,
-              anchorSnapshot: result.anchor,
-              anchorRect: entry.anchorRect
-            }
           }
           return entry
         })
@@ -218,7 +182,13 @@ export function createInlineChatMutationActions(
     forkInlineChat: async (params, options) => {
       const hostId = resolveInlineChatMutationHost(options.hostId)
       const result = await rpcForkInlineChat(params, hostId, inlineChatSignalCallOptions(options))
-      syncForkedThread(set, hostId, result.thread, params.sourceThreadId)
+      syncForkedThread(
+        set,
+        hostId,
+        result.thread,
+        options.selectForkIf?.() === false ? undefined : params.sourceThreadId,
+        normalizeInlineChatWorktreeSelector(params.worktree)
+      )
       return result
     },
 
@@ -229,7 +199,13 @@ export function createInlineChatMutationActions(
         hostId,
         inlineChatSignalCallOptions(options)
       )
-      syncForkedThread(set, hostId, result.thread, params.sourceThreadId)
+      syncForkedThread(
+        set,
+        hostId,
+        result.thread,
+        options.selectForkIf?.() === false ? undefined : params.sourceThreadId,
+        normalizeInlineChatWorktreeSelector(params.worktree)
+      )
       return result
     },
 
@@ -237,64 +213,54 @@ export function createInlineChatMutationActions(
       const hostId = resolveInlineChatMutationHost(options.hostId)
       const normalizedWorktree = normalizeInlineChatWorktreeSelector(params.worktree)
       const hasDirtyBuffer = params.dirtyBuffer !== undefined
-      const result = await rpcReanchorInlineChat(
-        params,
+      const pending = reanchors.begin(
+        get(),
         hostId,
-        inlineChatSignalCallOptions(options)
+        params.anchorId,
+        options.resolutionKey ?? buildInlineChatFileResolutionKey({ ...params, hostId }),
+        options.signal
       )
+      let result: InlineChatReanchorResult
+      try {
+        result = await rpcReanchorInlineChat(params, hostId, inlineChatSignalCallOptions(options))
+        if (!pending.accept(get(), result)) {
+          get().invalidateInlineChatWorktree(normalizedWorktree, hostId, { refreshLoaded: true })
+          return result
+        }
+      } finally {
+        pending.release()
+      }
       const removeIds = result.mergedFromAnchorId
         ? [params.anchorId, result.mergedFromAnchorId]
         : [params.anchorId]
-      const removeSet = new Set(removeIds)
       const mergedFromId = result.mergedFromAnchorId ?? params.anchorId
       const normalizedFilePath = normalizeInlineChatFileKeyPath(params.filePath)
       set((state) => {
-        const nextHidden = pruneHiddenByFile(state.inlineChatHiddenByFileId, (entry) => {
-          if (entry.hostId !== hostId) {
-            return entry
-          }
-          if (entry.mode === 'thread' && removeSet.has(entry.anchorId)) {
-            return {
-              ...entry,
-              anchorId: result.anchor.anchorId,
-              filePath: normalizedFilePath,
-              viewTarget: params.viewTarget,
-              resolutionKey:
-                options.resolutionKey !== undefined ? options.resolutionKey : entry.resolutionKey,
-              anchorSnapshot: result.anchor
-            }
-          }
-          if (
-            entry.mode === 'draft' &&
-            entry.existingAnchorId !== null &&
-            removeSet.has(entry.existingAnchorId)
-          ) {
-            return { ...entry, existingAnchorId: result.anchor.anchorId }
-          }
-          return entry
-        })
-        return commitInlineChatSlicePatch(
+        return transitionInlineChatWindows(
           state,
           upsertAnchorInResolutions(state.inlineChatFileResolutions, hostId, result.anchor, {
             resolutionKey: options.resolutionKey,
+            worktree: normalizedWorktree,
             removeAnchorIds: removeIds,
             skipTargetUpsert: hasDirtyBuffer
           }),
-          syncWindowAfterAnchorMerge(
-            state.inlineChatFloatingWindow,
-            hostId,
-            mergedFromId,
-            result.anchor.anchorId,
-            result.anchor,
-            {
-              filePath: normalizedFilePath,
-              viewTarget: params.viewTarget,
-              ...(options.resolutionKey !== undefined
-                ? { resolutionKey: options.resolutionKey }
-                : {})
-            }
-          ),
-          nextHidden
+          (win) =>
+            syncWindowAfterAnchorMerge(
+              win,
+              hostId,
+              mergedFromId,
+              result.anchor.anchorId,
+              win.worktree === normalizedWorktree ? result.anchor : undefined,
+              win.worktree === normalizedWorktree
+                ? {
+                    filePath: normalizedFilePath,
+                    viewTarget: params.viewTarget,
+                    surfaceKind: options.surfaceKind,
+                    selection: params,
+                    resolutionKey: options.resolutionKey
+                  }
+                : undefined
+            )
         )
       })
       get().invalidateInlineChatWorktree(normalizedWorktree, hostId, { refreshLoaded: true })

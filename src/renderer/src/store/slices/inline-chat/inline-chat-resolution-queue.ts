@@ -11,8 +11,15 @@ export type InlineChatLoadingInvalidationScope = {
   refreshLoaded: boolean
 }
 
-type LoadingInvalidationBucket = {
+export type InlineChatKeyResolutionState = {
+  readonly latestGeneration: number
+  readonly inFlightOrPending: boolean
+  readonly invalidatedGeneration: number | null
+}
+
+type InFlightInvalidationBucket = {
   generation: number
+  directRefreshLoaded: boolean | null
   scopes: Map<string, InlineChatLoadingInvalidationScope>
 }
 
@@ -21,13 +28,77 @@ export type InlineChatResolutionQueueCallbacks = {
   getPriorityResolutionKey?: () => string | null
 }
 
+/** Build the preserved stale entry when an in-flight resolve completes after a newer invalidation. */
+export function buildInvalidatedResolutionEntry(
+  existing: InlineChatFileResolutionEntry,
+  generation: number
+): InlineChatFileResolutionEntry {
+  return existing.result !== null
+    ? {
+        ...existing,
+        status: 'ready',
+        error: null,
+        stale: true,
+        generation,
+        updatedAt: Date.now()
+      }
+    : {
+        ...existing,
+        status: 'loading',
+        result: null,
+        error: null,
+        stale: true,
+        generation,
+        updatedAt: Date.now()
+      }
+}
+
+export function buildResolutionFailurePatch(
+  resolutions: Record<string, InlineChatFileResolutionEntry>,
+  resolutionQueue: InlineChatResolutionQueue,
+  key: string,
+  generation: number,
+  error: unknown
+): Record<string, InlineChatFileResolutionEntry> | null {
+  const existing = resolutions[key]
+  if (!existing) {
+    return null
+  }
+  if (error instanceof Error && error.name === 'AbortError') {
+    if (existing.generation !== generation) {
+      return null
+    }
+    if (existing.result === null && existing.status === 'loading') {
+      resolutionQueue.dropResolutionKey(key)
+      const next = { ...resolutions }
+      delete next[key]
+      return next
+    }
+    return null
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  return {
+    ...resolutions,
+    [key]: {
+      ...existing,
+      status: 'error',
+      error: message,
+      stale: true,
+      generation,
+      updatedAt: Date.now()
+    }
+  }
+}
+
 /**
  * Per-store resolution lifecycle queue tracking request generations, invalidations received while
- * initial loads are in flight, and a concurrency-capped debounced background re-resolve queue.
+ * cold or cached loads are in flight, and a concurrency-capped debounced background re-resolve queue.
  */
 export class InlineChatResolutionQueue {
   private readonly resolutionGenerations = new Map<string, number>()
-  private readonly loadingInvalidations = new Map<string, LoadingInvalidationBucket>()
+  private readonly inFlightGenerations = new Map<string, number>()
+  private readonly loadingInvalidations = new Map<string, InFlightInvalidationBucket>()
+  private readonly lastInvalidatedGeneration = new Map<string, number>()
   private readonly debouncedResolves = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly pendingResolveQueue: string[] = []
   private readonly queuedResolveKeys = new Set<string>()
@@ -38,13 +109,56 @@ export class InlineChatResolutionQueue {
   nextResolutionGeneration(key: string): number {
     this.cancelPendingResolve(key)
     this.loadingInvalidations.delete(key)
+    this.lastInvalidatedGeneration.delete(key)
     const next = (this.resolutionGenerations.get(key) ?? 0) + 1
     this.resolutionGenerations.set(key, next)
+    this.inFlightGenerations.set(key, next)
     return next
+  }
+
+  finishResolutionGeneration(key: string, generation: number): void {
+    if (this.inFlightGenerations.get(key) === generation) {
+      this.inFlightGenerations.delete(key)
+    }
+  }
+
+  clearInvalidationForGeneration(key: string, generation: number): void {
+    const bucket = this.loadingInvalidations.get(key)
+    if (bucket?.generation === generation) {
+      this.loadingInvalidations.delete(key)
+    }
   }
 
   isLatestResolutionGeneration(key: string, generation: number): boolean {
     return this.resolutionGenerations.get(key) === generation
+  }
+
+  isResolutionInFlight(key: string, generation?: number): boolean {
+    const active = this.inFlightGenerations.get(key)
+    return generation === undefined ? active !== undefined : active === generation
+  }
+
+  getKeyResolutionState(key: string): InlineChatKeyResolutionState {
+    return {
+      latestGeneration: this.resolutionGenerations.get(key) ?? 0,
+      inFlightOrPending:
+        this.inFlightGenerations.has(key) ||
+        this.debouncedResolves.has(key) ||
+        this.queuedResolveKeys.has(key),
+      invalidatedGeneration: this.lastInvalidatedGeneration.get(key) ?? null
+    }
+  }
+
+  private ensureInFlightBucket(key: string, generation: number): InFlightInvalidationBucket | null {
+    if (this.inFlightGenerations.get(key) !== generation) {
+      return null
+    }
+    let bucket = this.loadingInvalidations.get(key)
+    if (!bucket || bucket.generation !== generation) {
+      bucket = { generation, directRefreshLoaded: null, scopes: new Map() }
+      this.loadingInvalidations.set(key, bucket)
+    }
+    return bucket
   }
 
   recordLoadingInvalidation(
@@ -52,13 +166,9 @@ export class InlineChatResolutionQueue {
     generation: number,
     scope: InlineChatLoadingInvalidationScope
   ): void {
-    if (this.resolutionGenerations.get(key) !== generation) {
+    const bucket = this.ensureInFlightBucket(key, generation)
+    if (!bucket) {
       return
-    }
-    let bucket = this.loadingInvalidations.get(key)
-    if (!bucket || bucket.generation !== generation) {
-      bucket = { generation, scopes: new Map() }
-      this.loadingInvalidations.set(key, bucket)
     }
     const existing = bucket.scopes.get(scope.repoCommonDirKey)
     if (!existing) {
@@ -82,6 +192,14 @@ export class InlineChatResolutionQueue {
     })
   }
 
+  recordDirectInFlightInvalidation(key: string, generation: number, refreshLoaded: boolean): void {
+    const bucket = this.ensureInFlightBucket(key, generation)
+    if (!bucket) {
+      return
+    }
+    bucket.directRefreshLoaded = (bucket.directRefreshLoaded ?? false) || refreshLoaded
+  }
+
   consumeMatchingLoadingInvalidation(
     entry: InlineChatFileResolutionEntry,
     hostId: ExecutionHostId,
@@ -95,8 +213,8 @@ export class InlineChatResolutionQueue {
     if (bucket.generation !== generation) {
       return { stale: false, refreshLoaded: false }
     }
-    let stale = false
-    let refreshLoaded = false
+    let stale = bucket.directRefreshLoaded !== null
+    let refreshLoaded = bucket.directRefreshLoaded === true
     for (const scope of bucket.scopes.values()) {
       if (resolutionMatchesRepoScope(entry, hostId, scope.repoCommonDirKey, scope.remoteKeys)) {
         stale = true
@@ -105,12 +223,17 @@ export class InlineChatResolutionQueue {
         }
       }
     }
+    if (stale) {
+      this.lastInvalidatedGeneration.set(entry.key, generation)
+    }
     return { stale, refreshLoaded }
   }
 
   dropResolutionKey(key: string): void {
     this.resolutionGenerations.delete(key)
+    this.inFlightGenerations.delete(key)
     this.loadingInvalidations.delete(key)
+    this.lastInvalidatedGeneration.delete(key)
     this.cancelPendingResolve(key)
   }
 
