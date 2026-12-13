@@ -15,6 +15,7 @@ import { InlineChatAnchorNotFoundError } from './inline-chat-errors'
 import type { InlineChatEventBus } from './inline-chat-event-bus'
 import type { InlineChatRepoIdentityResolver } from './inline-chat-repo-identity'
 import type { InlineChatSessionBridge } from './inline-chat-session-bridge'
+import { safeReadInlineChatThreadBySession } from './inline-chat-session-creation'
 import { deriveInlineChatTitleFromFirstMessage } from './inline-chat-session-metadata'
 import {
   emitThreadCreatedEvent,
@@ -213,7 +214,7 @@ export async function createInlineChatAnchorOrThread(
       clientOperationId: params.clientOperationId
     })
   } catch (error) {
-    if (!alreadyExistsInDb && (!db.isOpen() || !(await db.getThreadBySessionId(sessionId)))) {
+    if (!alreadyExistsInDb && !(await safeReadInlineChatThreadBySession(db, sessionId))) {
       ctx.turnContextController.forgetSession(sessionId)
     }
     throw error

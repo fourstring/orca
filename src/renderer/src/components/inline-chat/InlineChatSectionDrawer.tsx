@@ -165,7 +165,13 @@ export function EditorPanelInlineChatDrawer({
   const gitBranchCompareSummary = useAppStore(
     (s) => s.gitBranchCompareSummaryByWorktree[activeFile.worktreeId]
   )
-  const effectiveDraftText = useAppStore((s) => readEffectiveDraftTextForOpenFile(s, activeFile))
+  const editorDrafts = useAppStore((s) => s.editorDrafts)
+  const editorBufferIdOf = useAppStore((s) => s.editorBufferIdOf)
+  const editorBufferViews = useAppStore((s) => s.editorBufferViews)
+  const effectiveDraftText = readEffectiveDraftTextForOpenFile(
+    { editorDrafts, editorBufferIdOf, editorBufferViews },
+    activeFile
+  )
   const subscribeDiffLimit = useCallback(
     (listener: () => void) =>
       isDiffSurface ? subscribeRenderedDiffLimit(activeFile.id, listener) : () => {},
@@ -206,8 +212,6 @@ export function EditorPanelInlineChatDrawer({
   const runtimeEnvironmentCatalogHydrated = useAppStore((s) => s.runtimeEnvironmentCatalogHydrated)
   const removedRuntimeEnvironmentIds = useAppStore((s) => s.removedRuntimeEnvironmentIds)
   const getKnownWorktreeById = useAppStore((s) => s.getKnownWorktreeById)
-  const editorBufferIdOf = useAppStore((s) => s.editorBufferIdOf)
-  const editorBufferViews = useAppStore((s) => s.editorBufferViews)
   const capabilitiesByHost = useAppStore((s) => s.inlineChatCapabilitiesByHost)
 
   const target = useMemo(() => {
@@ -222,7 +226,7 @@ export function EditorPanelInlineChatDrawer({
         gitBranchCompareSummary !== undefined
           ? { [activeFile.worktreeId]: gitBranchCompareSummary }
           : {},
-      editorDrafts: effectiveDraftText !== undefined ? { [activeFile.id]: effectiveDraftText } : {},
+      editorDrafts,
       openFiles,
       activeFileId,
       repos,
@@ -268,7 +272,7 @@ export function EditorPanelInlineChatDrawer({
     drawerCaches,
     editorBufferIdOf,
     editorBufferViews,
-    effectiveDraftText,
+    editorDrafts,
     fileContent,
     folderWorkspaces,
     getKnownWorktreeById,

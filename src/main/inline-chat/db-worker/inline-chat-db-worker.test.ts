@@ -3,12 +3,13 @@ import { build } from 'esbuild'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { spawnWorkerThread } from '../../worker-threads/worker-thread-spawn'
 import { migrateSqliteSchema, type SqliteMigration } from '../../sqlite/sqlite-schema-write-floor'
 import SyncDatabase from '../../sqlite/sync-database'
 import { INLINE_CHAT_MIGRATIONS } from '../inline-chat-database-schema'
 import { InlineChatDatabaseReadOnlyError } from '../inline-chat-database-types'
+import { InlineChatTurnContextController } from '../inline-chat-turn-context-wiring'
 import { InlineChatDbWorkerClient } from './inline-chat-db-worker-client'
 
 const COMMIT_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
@@ -235,5 +236,136 @@ describe('InlineChatDbWorkerClient (real worker_threads)', () => {
     expect(handles.readable).toBe(true)
     expect(handles.rows).toHaveLength(1)
     expect(handles.rows[0]?.sessionId).toBe('sess-ic-1')
+  })
+
+  it('does not respawn an idle-torn-down worker on close() and fails closed on checkIntegrity() worker fault', async () => {
+    const dir = makeTempDir('orca-ic-worker-idle-close-')
+    const dbPath = join(dir, 'inline-chats.db')
+    let spawnCount = 0
+    let resolveFirstExit!: () => void
+    const firstWorkerExited = new Promise<void>((resolve) => {
+      resolveFirstExit = resolve
+    })
+    const client = new InlineChatDbWorkerClient(
+      () => {
+        spawnCount += 1
+        const worker = spawnWorkerThread(workerBundlePath, { name: 'orca-inline-chat-db' })
+        if (spawnCount === 1) {
+          const origTerminate = worker.terminate.bind(worker)
+          worker.terminate = async () => {
+            const code = await origTerminate()
+            resolveFirstExit()
+            return code
+          }
+        }
+        return worker
+      },
+      10_000,
+      50
+    )
+    activeClients.push(client)
+
+    const db = await client.openDatabase(dbPath)
+    expect(spawnCount).toBe(1)
+    await firstWorkerExited
+    await client.retired()
+
+    // Closing after idle teardown must be a clean no-op without spawning a replacement worker.
+    await db.close()
+    expect(spawnCount).toBe(1)
+
+    // checkIntegrity() must fail closed (return false) when the worker queue is faulted/disposed.
+    const db2 = await client.openDatabase(dbPath)
+    expect(spawnCount).toBe(2)
+    client.dispose()
+    await client.retired()
+    expect(await db2.checkIntegrity()).toBe(false)
+    await db2.close()
+    expect(spawnCount).toBe(2)
+  })
+
+  it('keeps manual user renames atomic against concurrent persistDerivedTitle via onlyIfBlank', async () => {
+    const dir = makeTempDir('orca-ic-worker-rename-race-')
+    const dbPath = join(dir, 'inline-chats.db')
+    const client = spawnRealClient()
+    const db = await client.openDatabase(dbPath)
+    const created = await db.createAnchorAndThread(
+      {
+        repoCommonDirKey: '/repos/demo/.git',
+        remoteKeys: [],
+        anchorKind: 'commit',
+        originCommitSha: COMMIT_A,
+        anchorFilePath: 'src/race.ts',
+        startLine: 1,
+        startCol: 1,
+        endLine: 2,
+        endCol: 1,
+        selectedRawText: 'const race = 1',
+        selectedLinesSha256: LINES_SHA
+      },
+      {
+        sessionId: 'sess-rename-race',
+        forkKind: 'root',
+        originWorkspaceId: 'ws-1',
+        originWorktreeIdentityKey: 'wt2:local:ws-1'
+      }
+    )
+
+    let releaseRead!: () => void
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve
+    })
+    let markReadStarted!: () => void
+    const readStarted = new Promise<void>((resolve) => {
+      markReadStarted = resolve
+    })
+    let markRenameSettled!: (result: unknown) => void
+    const renameSettled = new Promise<unknown>((resolve) => {
+      markRenameSettled = resolve
+    })
+    const origGetThread = db.getThreadBySessionId.bind(db)
+    const origRename = db.renameThread.bind(db)
+    const getThreadSpy = vi
+      .spyOn(db, 'getThreadBySessionId')
+      .mockImplementation(async (sessionId) => {
+        const thread = await origGetThread(sessionId)
+        markReadStarted()
+        await readGate
+        return thread
+      })
+    const renameSpy = vi
+      .spyOn(db, 'renameThread')
+      .mockImplementation(async (threadId, title, updatedAt, options) => {
+        const result = await origRename(threadId, title, updatedAt, options)
+        if (options?.onlyIfBlank) {
+          markRenameSettled(result)
+        }
+        return result
+      })
+    const emitted: unknown[] = []
+    const controller = new InlineChatTurnContextController({
+      getRecord: () => null,
+      getDatabaseIfAvailable: async () => db,
+      peekDatabase: () => db,
+      emitEvent: (event) => void emitted.push(event)
+    })
+
+    controller.turnContext.handedOver?.('sess-rename-race', {
+      kind: 'message',
+      role: 'user',
+      blocks: [{ type: 'text', text: 'Auto derived first sentence.' }]
+    })
+    await readStarted
+    const manual = await origRename(created.thread.id, 'User Custom Title')
+    expect(manual?.title).toBe('User Custom Title')
+    releaseRead()
+    expect(await renameSettled).toBeNull()
+    getThreadSpy.mockRestore()
+    renameSpy.mockRestore()
+
+    const finalThread = await db.getThreadById(created.thread.id)
+    expect(finalThread?.title).toBe('User Custom Title')
+    expect(emitted).toEqual([])
+    await db.close()
   })
 })

@@ -188,8 +188,9 @@ export function createInlineChatRepoIdentityResolver(
           platform
         })
         if (useCache && outcome.kind === 'resolved' && startGeneration === invalidationGeneration) {
+          const canCommit = (): boolean => startGeneration === invalidationGeneration
           for (const scope of outcome.cacheScopes) {
-            await cache.store(cacheMeta, scope, outcome.entry)
+            await cache.store(cacheMeta, scope, outcome.entry, canCommit)
           }
         }
         return outcome
@@ -198,14 +199,22 @@ export function createInlineChatRepoIdentityResolver(
       if (!canCoalesce) {
         return runProbe()
       }
+      const [normalizedWorkspaceRoot, normalizedProbeDir] = await Promise.all([
+        normalizeInlineChatIdentityPath(workspaceRoot, {
+          platform,
+          wslDistro: effectiveWslDistro
+        }),
+        normalizeInlineChatIdentityPath(initialTarget.probeDir, {
+          platform,
+          wslDistro: effectiveWslDistro
+        })
+      ])
       const probeKey = stableInFlightKey([
         cacheMeta.runtimeKey,
         cacheMeta.workspaceKind ?? 'auto',
         cacheMeta.worktreeBaseRef,
-        await normalizeInlineChatIdentityPath(initialTarget.probeDir, {
-          platform,
-          wslDistro: effectiveWslDistro
-        })
+        normalizedWorkspaceRoot,
+        normalizedProbeDir
       ])
       return probeInFlight.run(probeKey, runProbe)
     }
@@ -217,6 +226,10 @@ export function createInlineChatRepoIdentityResolver(
         lexicalWslDistro ? `wsl:${lexicalWslDistro.trim().toLowerCase()}` : 'local',
         options.workspaceKind ?? 'auto',
         options.worktreeBaseRef?.trim() ?? '',
+        normalizeInlineChatLexicalPath(workspaceRoot, {
+          platform,
+          wslDistro: lexicalWslDistro
+        }),
         normalizeInlineChatLexicalPath(lexicalProbeDir, {
           platform,
           wslDistro: lexicalWslDistro

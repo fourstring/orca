@@ -15,11 +15,15 @@ import {
   searchHit,
   searchResults
 } from '../../../shared/ai-vault/search/ai-vault-search-test-fixture'
+import { setSharedInlineChatDbWorkerFactory } from '../../inline-chat/db-worker/inline-chat-db-worker-client'
+import { handleInlineChatDbRequest } from '../../inline-chat/db-worker/inline-chat-db-worker-entry'
+import type { InlineChatDbWorkerRequest } from '../../inline-chat/db-worker/inline-chat-db-worker-protocol'
 import { installInProcessInlineChatDbWorker } from '../../inline-chat/db-worker/inline-chat-db-worker.test-fixture'
 import {
   invalidateInlineChatProviderHandleIndex,
   isInlineChatTranscriptProtected
 } from '../../inline-chat/inline-chat-provider-handle-index'
+import { inProcessWorker } from '../../worker-threads/in-process-worker.test-fixture'
 import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../native-chat/agent-session-journal/database/journal-domain-schema-001'
 import { journalDomainDatabasePath } from '../../native-chat/agent-session-journal/database/journal-host-database'
 import { setStructuredAgentSessionHost } from '../../native-chat/agent-session-wire/host/structured-agent-session-registry'
@@ -603,4 +607,81 @@ it('skips purpose=inline-chat sessions in cursorChatAcpSessions and protects tra
       domainDbPath
     )
   ).toBe(true)
+})
+
+it('does not resurrect a stale provider handle index cache entry when invalidated mid-read on an unchanged file stamp', async () => {
+  const domainDbPath = journalDomainDatabasePath(getProfileUserDataPath())
+  const handleA = '019fd532-7c11-7a90-b6de-4e1a2c3d6a01'
+  const handleB = '019fd532-7c11-7a90-b6de-4e1a2c3d6b02'
+  writeDomainRecords(domainDbPath, [
+    persistedRecord('inline-race-1', 'codex', [handleA], 'inline-chat')
+  ])
+  const pinnedTime = new Date('2026-08-12T00:00:00.000Z')
+  utimesSync(domainDbPath, pinnedTime, pinnedTime)
+  const pinnedStat = statSync(domainDbPath, { bigint: true })
+
+  let releaseFirstReply!: () => void
+  const firstReplyGate = new Promise<void>((resolve) => {
+    releaseFirstReply = resolve
+  })
+  let markFirstReadSnapshotted!: () => void
+  const firstReadSnapshotted = new Promise<void>((resolve) => {
+    markFirstReadSnapshotted = resolve
+  })
+  let providerReadCount = 0
+
+  setSharedInlineChatDbWorkerFactory(
+    inProcessWorker<InlineChatDbWorkerRequest>(async (request) => {
+      const response = handleInlineChatDbRequest(request)
+      if (request.store === 'domainRead' && request.op === 'readProviderHandleRows') {
+        providerReadCount += 1
+        if (providerReadCount === 1) {
+          markFirstReadSnapshotted()
+          await firstReplyGate
+        }
+      }
+      return response
+    }).factory
+  )
+
+  try {
+    invalidateInlineChatProviderHandleIndex(domainDbPath)
+    const firstCheck = isInlineChatTranscriptProtected(
+      { agent: 'codex', filePath: `/sessions/rollout-${handleA}.jsonl` },
+      domainDbPath
+    )
+    await firstReadSnapshotted
+
+    // Mutate agent_session_records in place while read 1 is paused, preserving the exact file stamp.
+    const updated = persistedRecord('inline-race-1', 'codex', [handleA, handleB], 'inline-chat')
+    const db = new SyncDatabase(domainDbPath)
+    try {
+      db.prepare('UPDATE agent_session_records SET record_json = ? WHERE session_id = ?').run(
+        JSON.stringify(encodeAgentSessionRecord(updated)),
+        updated.sessionId
+      )
+    } finally {
+      db.close()
+    }
+    utimesSync(domainDbPath, pinnedTime, pinnedTime)
+    const updatedStat = statSync(domainDbPath, { bigint: true })
+    expect(updatedStat.size).toBe(pinnedStat.size)
+    expect(updatedStat.mtimeNs).toBe(pinnedStat.mtimeNs)
+
+    invalidateInlineChatProviderHandleIndex(domainDbPath)
+    releaseFirstReply()
+    expect(await firstCheck).toBe(true)
+
+    // Subsequent check must re-read rather than serve the stale invalidated V1 snapshot.
+    expect(
+      await isInlineChatTranscriptProtected(
+        { agent: 'codex', filePath: `/sessions/rollout-${handleB}.jsonl` },
+        domainDbPath
+      )
+    ).toBe(true)
+    expect(providerReadCount).toBe(2)
+  } finally {
+    releaseFirstReply()
+    restoreInlineChatWorker = installInProcessInlineChatDbWorker()
+  }
 })

@@ -31,7 +31,8 @@ export type InlineChatDbWorkerCaller = {
     path: string,
     op: string,
     args: unknown[],
-    nowMs?: number
+    nowMs?: number,
+    options?: { onlyExistingWorker?: boolean }
   ) => Promise<unknown>
 }
 
@@ -55,7 +56,9 @@ export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
       return
     }
     this.closed = true
-    await this.client.call('inlineChat', this.workerPathKey, 'close', [])
+    await this.client.call('inlineChat', this.workerPathKey, 'close', [], undefined, {
+      onlyExistingWorker: true
+    })
   }
 
   getDbCreatedAt(): Promise<number | null> {
@@ -66,7 +69,7 @@ export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
     if (this.closed) {
       return Promise.resolve(false)
     }
-    return this.invoke<boolean>('checkIntegrity', [])
+    return this.invoke<boolean>('checkIntegrity', []).catch(() => false)
   }
 
   countAnchorsForRepo(repoCommonDirKey: string, remoteKeys: readonly string[]): Promise<number> {
@@ -229,10 +232,20 @@ export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
   renameThread(
     threadId: string,
     title: string,
-    updatedAt?: number
+    updatedAt?: number,
+    options?: { onlyIfBlank?: boolean }
   ): Promise<InlineChatThreadRecord | null> {
-    const args = updatedAt === undefined ? [threadId, title] : [threadId, title, updatedAt]
-    return this.invoke<InlineChatThreadRecord | null>('renameThread', args, updatedAt === undefined)
+    const args =
+      options !== undefined
+        ? [threadId, title, updatedAt ?? this.now(), options]
+        : updatedAt === undefined
+          ? [threadId, title]
+          : [threadId, title, updatedAt]
+    return this.invoke<InlineChatThreadRecord | null>(
+      'renameThread',
+      args,
+      options === undefined && updatedAt === undefined
+    )
   }
 
   updateThreadDeliveredInstructions(

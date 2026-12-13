@@ -127,7 +127,8 @@ export type InlineChatDatabaseClient = {
   renameThread(
     threadId: string,
     title: string,
-    updatedAt?: number
+    updatedAt?: number,
+    options?: { onlyIfBlank?: boolean }
   ): Promise<InlineChatThreadRecord | null>
   updateThreadDeliveredInstructions(
     threadId: string,

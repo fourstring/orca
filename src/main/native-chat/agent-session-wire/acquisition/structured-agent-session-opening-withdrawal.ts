@@ -82,7 +82,22 @@ export function settleOpeningThenRegister(
     }
     return withdrawOpeningMessage(journal, refused, fence, failed).then(register)
   }
-  return options.prepareBeforeDelivery
-    ? Promise.resolve(options.prepareBeforeDelivery()).then(settle)
-    : settle()
+  const prepare = options.prepareBeforeDelivery
+  if (!prepare) {
+    return settle()
+  }
+  return Promise.resolve()
+    .then(() => prepare())
+    .then(
+      () => settle(),
+      async (error: unknown) => {
+        const first = options.firstMessage
+        if (first) {
+          withheld.add(first.clientMessageId)
+          await withdrawOpeningMessage(journal, first.clientMessageId, fence, failed)
+        }
+        register()
+        throw error
+      }
+    )
 }

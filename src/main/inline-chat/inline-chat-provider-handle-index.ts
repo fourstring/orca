@@ -53,6 +53,7 @@ const emptyIndex = (readable: boolean): InlineChatProviderHandleIndex => ({
 const EMPTY_READABLE_INDEX = emptyIndex(true)
 const UNREADABLE_INDEX = emptyIndex(false)
 const indexCache = new Map<string, { stamp: string; index: InlineChatProviderHandleIndex }>()
+let invalidationGeneration = 0
 
 onInlineChatRecordWrite((stateDirectory) =>
   invalidateInlineChatProviderHandleIndex(journalDomainDatabasePath(stateDirectory))
@@ -71,6 +72,7 @@ export const defaultInlineChatDomainDbPath = (): string | null =>
   hasAppEnvironment() ? journalDomainDatabasePath(getProfileUserDataPath()) : null
 
 export function invalidateInlineChatProviderHandleIndex(domainDbPath?: string): void {
+  invalidationGeneration += 1
   if (domainDbPath === undefined) {
     indexCache.clear()
   } else {
@@ -234,6 +236,7 @@ export async function readInlineChatProviderHandleIndex(
     return EMPTY_READABLE_INDEX
   }
   const key = cacheKey(dbPath)
+  const startGeneration = invalidationGeneration
   const stampResult = await readDbFileStamp(dbPath)
   if (stampResult.kind !== 'present') {
     indexCache.delete(key)
@@ -257,10 +260,12 @@ export async function readInlineChatProviderHandleIndex(
       return UNREADABLE_INDEX
     }
     const index = buildInlineChatIndexFromRows(result.rows)
-    if (indexCache.size >= MAX_CACHED_DB_PATHS) {
-      indexCache.delete(indexCache.keys().next().value!)
+    if (startGeneration === invalidationGeneration) {
+      if (indexCache.size >= MAX_CACHED_DB_PATHS) {
+        indexCache.delete(indexCache.keys().next().value!)
+      }
+      indexCache.set(key, { stamp, index })
     }
-    indexCache.set(key, { stamp, index })
     return index
   } catch (error) {
     indexCache.delete(key)

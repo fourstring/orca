@@ -238,16 +238,16 @@ export class InlineChatServiceRuntimeState {
     )
   }
 
-  dispose(): void {
+  dispose(): Promise<void> {
     if (this.disposed) {
-      return
+      return this.dbLifecycle.dispose()
     }
     this.disposed = true
     this.orphanSweep.dispose()
     this.hostObserver.dispose()
     this.maintenance?.dispose()
     this.maintenance = this.sessionBridge = null
-    this.dbLifecycle.dispose()
+    return this.dbLifecycle.dispose()
   }
 
   private withExistingDb(

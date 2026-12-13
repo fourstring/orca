@@ -224,13 +224,14 @@ export class InlineChatService {
     return deleteInlineChatServiceAnchor(this.mutationContext(), params)
   }
 
-  dispose(): void {
+  dispose(): Promise<void> {
     this.stopRepoIdentityInvalidation()
-    this.runtimeState.dispose()
+    const disposed = this.runtimeState.dispose()
     this.turnContextController.clear()
     this.renameTracker.dispose()
     this.repoIdentityResolver.invalidate()
     this.eventBus.clear()
+    return disposed
   }
 
   private forgetSession(sessionId: string): void {

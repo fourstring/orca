@@ -11,6 +11,7 @@ import { inlineChatFileExists } from './inline-chat-runtime-db-paths'
 export class InlineChatDatabaseLifecycle {
   private db: InlineChatDatabaseClient | null = null
   private openingDb: Promise<InlineChatDatabaseClient> | null = null
+  private disposePromise: Promise<void> | null = null
   private disposed = false
 
   constructor(
@@ -75,13 +76,21 @@ export class InlineChatDatabaseLifecycle {
     return db
   }
 
-  dispose(): void {
+  dispose(): Promise<void> {
+    if (this.disposePromise) {
+      return this.disposePromise
+    }
     this.disposed = true
     const db = this.db
     this.db = null
-    if (db) {
-      void db.close().catch(() => {})
-    }
+    const pendingOpen = this.openingDb
+    this.openingDb = null
+    const closeExisting = db ? db.close().catch(() => {}) : Promise.resolve()
+    const closeOpening = pendingOpen
+      ? pendingOpen.then((opened) => opened.close()).catch(() => {})
+      : Promise.resolve()
+    this.disposePromise = Promise.all([closeExisting, closeOpening]).then(() => undefined)
+    return this.disposePromise
   }
 
   private openOrGet(dbPath: string): Promise<InlineChatDatabaseClient> {
@@ -94,9 +103,9 @@ export class InlineChatDatabaseLifecycle {
     const workerClient = this.deps.dbWorkerClient ?? getSharedInlineChatDbWorkerClient()
     const promise = workerClient
       .openDatabase(dbPath, { now: this.deps.now })
-      .then((opened) => {
+      .then(async (opened) => {
         if (this.disposed) {
-          void opened.close().catch(() => {})
+          await opened.close().catch(() => {})
           throw new Error('InlineChatService is disposed')
         }
         this.db = opened

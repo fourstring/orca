@@ -128,9 +128,16 @@ export function registerOrcadRuntimeShutdownSteps(
   registerCleanup(() => runtime.stopRestoredMailRedrive())
   registerCleanup(() => runtime.stopLegacyWorkerTerminalRecovery())
   registerCleanup(() => disposeRuntimeLspSupervisor(runtime))
-  registerCleanup(() =>
-    import('../../inline-chat/inline-chat-service-registry').then(({ disposeInlineChatService }) =>
-      disposeInlineChatService(runtime)
-    )
-  )
+  registerCleanup(async () => {
+    const [{ disposeInlineChatService }, { disposeSharedInlineChatDbWorkerClient }] =
+      await Promise.all([
+        import('../../inline-chat/inline-chat-service-registry'),
+        import('../../inline-chat/db-worker/inline-chat-db-worker-client')
+      ])
+    try {
+      await disposeInlineChatService(runtime)
+    } finally {
+      await disposeSharedInlineChatDbWorkerClient()
+    }
+  })
 }

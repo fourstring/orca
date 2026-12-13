@@ -521,6 +521,49 @@ describe('transient failure safety, WSL routing/caching, and in-flight coalescin
     }
   })
 
+  it('does not coalesce concurrent nested folder workspaces sharing the same probeDir', async () => {
+    const parentDir = makeTempDir('ic-nested-folder-')
+    const subDir = join(parentDir, 'sub')
+    mkdirSync(subDir, { recursive: true })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let calls = 0
+    const gitExec: InlineChatGitExec = async () => {
+      calls += 1
+      await gate
+      throw Object.assign(
+        new Error('fatal: not a git repository (or any of the parent directories): .git'),
+        { stderr: 'fatal: not a git repository (or any of the parent directories): .git\n' }
+      )
+    }
+
+    const resolver = createInlineChatRepoIdentityResolver({ gitExec })
+    const parentPromise = resolver.resolve(parentDir, 'sub/a.ts', { useCache: true })
+    const subPromise = resolver.resolve(subDir, 'a.ts', { useCache: true })
+    release()
+    const [parentIdentity, subIdentity] = await Promise.all([parentPromise, subPromise])
+
+    expect(calls).toBe(2)
+    expect(parentIdentity.kind).toBe('folder')
+    expect(subIdentity.kind).toBe('folder')
+    if (parentIdentity.kind === 'folder' && subIdentity.kind === 'folder') {
+      expect(parentIdentity.repoCommonDirKey).not.toBe(subIdentity.repoCommonDirKey)
+      expect(parentIdentity.anchorFilePath).toBe('sub/a.ts')
+      expect(subIdentity.anchorFilePath).toBe('a.ts')
+
+      // Subsequent cached lookup under parentDir must not hit subDir's cached folder entry.
+      const parentCached = await resolver.resolve(parentDir, 'sub/b.ts', { useCache: true })
+      expect(calls).toBe(2)
+      expect(parentCached.kind).toBe('folder')
+      if (parentCached.kind === 'folder') {
+        expect(parentCached.repoCommonDirKey).toBe(parentIdentity.repoCommonDirKey)
+        expect(parentCached.anchorFilePath).toBe('sub/b.ts')
+      }
+    }
+  })
+
   it('rejects targetFilePath traversal outside workspaceRoot while accepting in-workspace absolute paths', async () => {
     const dir = makeTempDir('ic-t1-5-boundary-')
     const gitExec: InlineChatGitExec = (args) =>

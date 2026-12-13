@@ -257,9 +257,12 @@ export class InlineChatDatabase {
   renameThread(
     threadId: string,
     title: string,
-    updatedAt = this.now()
+    updatedAt = this.now(),
+    options?: { onlyIfBlank?: boolean }
   ): DbTypes.InlineChatThreadRecord | null {
-    return this.transaction(() => mutations.renameThreadInTx(this.db, threadId, title, updatedAt))
+    return this.transaction(() =>
+      mutations.renameThreadInTx(this.db, threadId, title, updatedAt, options?.onlyIfBlank === true)
+    )
   }
 
   updateThreadDeliveredInstructions(

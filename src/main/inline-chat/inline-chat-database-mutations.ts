@@ -16,8 +16,21 @@ export function renameThreadInTx(
   db: SyncDatabase,
   threadId: string,
   title: string,
-  updatedAt: number
+  updatedAt: number,
+  onlyIfBlank = false
 ): InlineChatThreadRecord | null {
+  if (onlyIfBlank) {
+    const current = selectThreadById(db, threadId)
+    if (!current || current.title.trim().length > 0) {
+      return null
+    }
+    const result = db
+      .prepare(
+        'UPDATE inline_chat_threads SET title = ?, updated_at = ? WHERE id = ? AND title = ?'
+      )
+      .run(title, updatedAt, threadId, current.title)
+    return Number(result.changes) === 0 ? null : selectThreadById(db, threadId)
+  }
   const result = db
     .prepare('UPDATE inline_chat_threads SET title = ?, updated_at = ? WHERE id = ?')
     .run(title, updatedAt, threadId)

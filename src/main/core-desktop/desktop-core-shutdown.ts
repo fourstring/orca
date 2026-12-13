@@ -22,6 +22,7 @@ import { ConnectorTurnEvents } from '../connector-cloud/connector-turn-events'
 import { getCanonicalUserDataPath } from '../persistence/loading-store/user-data-path'
 import { getWorkspaceCleanupRunner } from '../workspaces/cleanup/workspace-cleanup-runner-registry'
 import { disposeRuntimeLspSupervisor } from '../runtime/lsp/runtime-lsp-supervisor-registry'
+import { disposeSharedInlineChatDbWorkerClient } from '../inline-chat/db-worker/inline-chat-db-worker-client'
 import { disposeInlineChatService } from '../inline-chat/inline-chat-service-registry'
 import { shutdownWatchersOnce } from '../startup/quit/filesystem-watcher-quit-shutdown'
 
@@ -240,9 +241,13 @@ export function beginDesktopCoreShutdown(
   const inlineChatShutdown = Promise.allSettled([
     structuredAgentSessionShutdown,
     rpcStopAndClear
-  ]).then(() => {
-    if (runtime) {
-      disposeInlineChatService(runtime)
+  ]).then(async () => {
+    try {
+      if (runtime) {
+        await disposeInlineChatService(runtime)
+      }
+    } finally {
+      await disposeSharedInlineChatDbWorkerClient()
     }
   })
   // Normal quits preserve the detached daemon for warm reattach.

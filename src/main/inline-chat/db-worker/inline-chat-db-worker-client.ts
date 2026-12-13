@@ -51,11 +51,12 @@ export class InlineChatDbWorkerClient {
 
   constructor(
     factory: WorkerThreadFactory = spawnInlineChatDbWorker,
-    private readonly timeoutMs = OPERATION_TIMEOUT_MS
+    private readonly timeoutMs = OPERATION_TIMEOUT_MS,
+    idleTeardownMs = IDLE_TEARDOWN_MS
   ) {
     this.queue = new WorkerThreadRequestQueue({
       factory,
-      idleTeardownMs: IDLE_TEARDOWN_MS,
+      idleTeardownMs,
       maxConsecutiveDeaths: 2,
       queueCap: {
         maxQueuedCalls: MAX_QUEUED_CALLS,
@@ -77,8 +78,10 @@ export class InlineChatDbWorkerClient {
     path: string,
     op: string,
     args: unknown[],
-    nowMs?: number
+    nowMs?: number,
+    options?: { onlyExistingWorker?: boolean }
   ): Promise<unknown> {
+    const onlyExistingWorker = options?.onlyExistingWorker === true
     let response: InlineChatDbWorkerResponse
     try {
       response = await this.queue.dispatch(
@@ -86,10 +89,20 @@ export class InlineChatDbWorkerClient {
           nowMs === undefined
             ? { id, store, path, op, args }
             : { id, store, path, op, args, nowMs },
-        this.timeoutMs
+        this.timeoutMs,
+        undefined,
+        undefined,
+        false,
+        onlyExistingWorker
       )
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      if (
+        onlyExistingWorker &&
+        (message === 'Worker is not running' || message === 'Worker request queue disposed')
+      ) {
+        return undefined
+      }
       throw new Error(`The inline-chat DB worker didn't answer ${store}.${op}: ${message}`)
     }
     if (response.ok) {
@@ -173,7 +186,12 @@ export function setSharedInlineChatDbWorkerFactory(factory: WorkerThreadFactory 
   sharedWorkerFactory = factory
 }
 
-export function disposeSharedInlineChatDbWorkerClient(): void {
-  sharedClient?.dispose()
+export async function disposeSharedInlineChatDbWorkerClient(): Promise<void> {
+  const client = sharedClient
   sharedClient = null
+  if (!client) {
+    return
+  }
+  client.dispose()
+  await client.retired().catch(() => {})
 }

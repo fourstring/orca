@@ -188,7 +188,9 @@ export class InlineChatTurnContextController {
       if (!thread || thread.title.trim().length > 0) {
         return
       }
-      const updated = await db.renameThread(thread.id, derivedTitle)
+      const updated = await db.renameThread(thread.id, derivedTitle, undefined, {
+        onlyIfBlank: true
+      })
       if (!updated) {
         return
       }
