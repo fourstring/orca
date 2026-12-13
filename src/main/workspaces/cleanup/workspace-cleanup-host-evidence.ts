@@ -118,6 +118,12 @@ export function withCleanupHostBlockers(
   dirtyEditor: boolean
 ): WorkspaceCleanupEvaluationInput {
   const blockers = [...input.blockers]
+  if (summary.isMainWorktree && !blockers.includes('main-worktree')) {
+    blockers.push('main-worktree')
+  }
+  if (summary.isPinned && !blockers.includes('pinned')) {
+    blockers.push('pinned')
+  }
   if (agentLive) {
     blockers.push('live-agent')
   }

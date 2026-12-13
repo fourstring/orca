@@ -9,6 +9,8 @@ import { invalidateInlineChatProviderHandleIndex } from './inline-chat-provider-
 export type InlineChatSessionDeleteFence = {
   expectedHost?: object
   isDisposed?: () => boolean
+  admitDelete?: () => boolean | Promise<boolean>
+  isStillEligibleSync?: () => boolean
 }
 
 export type InlineChatRollbackContext = {

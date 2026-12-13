@@ -2,6 +2,10 @@ import type { OrcaChatDeleteResult } from '../../shared/agent-session/chat-delet
 import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
 import type { AgentSessionRecordStore } from '../runtime/agent-session/records/agent-session-record-store'
 import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
+import {
+  InlineChatDatabaseReadOnlyError,
+  InlineChatDatabaseReplacedError
+} from './inline-chat-database-types'
 import type { InlineChatObservedHost } from './inline-chat-host-observer'
 import type { InlineChatLifecycleMaintenance } from './inline-chat-lifecycle-maintenance'
 
@@ -43,6 +47,8 @@ export type InlineChatOrphanSweepHost = {
 export type InlineChatOrphanDeleteFence = {
   expectedHost: InlineChatOrphanSweepHost
   isDisposed: () => boolean
+  admitDelete?: () => boolean | Promise<boolean>
+  isStillEligibleSync?: () => boolean
 }
 
 export type InlineChatOrphanSweepSkipReason =
@@ -123,6 +129,43 @@ export function isEligibleOrphanRecord(params: {
     return false
   }
   return !isInlineChatSessionActive(host, record, isSessionActive)
+}
+
+export async function verifyOrphanCandidateAbsentAtomically(params: {
+  inlineChatDb: InlineChatMaintenanceDb
+  sessionId: string
+  sweepOpenGeneration: string
+  dbCreatedAt: number
+  logger: Pick<Console, 'warn'>
+}): Promise<'absent' | 'present' | 'abort' | 'skip'> {
+  const { inlineChatDb, sessionId, sweepOpenGeneration, logger } = params
+  try {
+    const thread = await inlineChatDb.getThreadBySessionId(sessionId, {
+      expectedOpenGeneration: sweepOpenGeneration,
+      requireWritable: true
+    })
+    if (
+      !inlineChatDb.isOpen() ||
+      inlineChatDb.readOnly ||
+      inlineChatDb.fileReplaced ||
+      inlineChatDb.openGeneration !== sweepOpenGeneration
+    ) {
+      return 'abort'
+    }
+    return thread === null ? 'absent' : 'present'
+  } catch (error) {
+    if (
+      error instanceof InlineChatDatabaseReplacedError ||
+      error instanceof InlineChatDatabaseReadOnlyError
+    ) {
+      return 'abort'
+    }
+    logger.warn(
+      `[inline-chat] Orphan sweep failed verifying inline_chat_threads for ${sessionId}; skipping:`,
+      error
+    )
+    return 'skip'
+  }
 }
 
 /** Schedules at most one idle orphan-cleanup pass per bound host once an open writable DB exists. */

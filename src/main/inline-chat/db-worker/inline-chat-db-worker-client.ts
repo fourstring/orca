@@ -105,9 +105,13 @@ export class InlineChatDbWorkerClient {
           ...(options?.expectedFileIdentity !== undefined
             ? { expectedFileIdentity: options.expectedFileIdentity }
             : {}),
+          ...(options?.expectedDbCreatedAt !== undefined
+            ? { expectedDbCreatedAt: options.expectedDbCreatedAt }
+            : {}),
           ...(options?.expectedOpenGeneration !== undefined
             ? { expectedOpenGeneration: options.expectedOpenGeneration }
-            : {})
+            : {}),
+          ...(options?.requireWritable === true ? { requireWritable: true } : {})
         }),
         this.timeoutMs,
         undefined,
@@ -157,12 +161,15 @@ export class InlineChatDbWorkerClient {
   /** Opens an existing DB without creating a new file; returns null ONLY on confirmed ENOENT. */
   async openDatabaseIfExists(
     dbPath: string,
-    options: InlineChatDatabaseOpenOptions = {}
+    options: InlineChatDatabaseOpenOptions & { expectedFileIdentity?: string } = {}
   ): Promise<InlineChatDatabaseHandle | null> {
     const now = options.now ?? Date.now
     const workerPathKey = dbPath === ':memory:' ? `:memory:#${++memoryHandleSeq}` : dbPath
     const opened = await this.call('inlineChat', workerPathKey, 'open', [], now(), {
-      createIfMissing: false
+      createIfMissing: false,
+      ...(options.expectedFileIdentity !== undefined
+        ? { expectedFileIdentity: options.expectedFileIdentity }
+        : {})
     })
     if (opened === null) {
       return null

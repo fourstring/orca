@@ -1,15 +1,73 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
+import { encodeAgentSessionRecord } from '../../../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
 import {
   agentSessionLeaseFixture,
   agentSessionRecordFixture
 } from '../../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
-import { WORKSPACE_CLEANUP_RULE_GRACE_MS } from '../../../../shared/workspace-cleanup/workspace-cleanup-evaluation'
+import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
+import type { Repo } from '../../../../shared/repository/repo-types'
+import {
+  evaluateWorkspaceCleanup,
+  WORKSPACE_CLEANUP_RULE_GRACE_MS
+} from '../../../../shared/workspace-cleanup/workspace-cleanup-evaluation'
+import { getDefaultWorkspaceCleanupRules } from '../../../../shared/workspace-cleanup/workspace-cleanup-policy'
+import type { RuntimeWorktreePsSummary } from '../../../../shared/worktree/catalog/runtime-worktree-contracts'
+import type { GitWorktreeInfo } from '../../../../shared/worktree/types'
+import type * as WorkspaceCleanupActivityModule from '../../../ipc/workspace-cleanup/workspace-cleanup-activity'
+import type * as WorkspaceCleanupGitEvidenceModule from '../../../ipc/workspace-cleanup/workspace-cleanup-git-evidence'
+import { selectScannedWorkspaceCleanupWorktrees } from '../../../ipc/workspace-cleanup/workspace-cleanup-worktree-matching'
+import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../../native-chat/agent-session-journal/database/journal-domain-schema-001'
+import type { JournalSqlDatabase } from '../../../native-chat/agent-session-journal/database/journal-sql-database'
+import { loadAgentSessionStoreRows } from '../../../runtime/agent-session/records/agent-session-record-rows'
+import { AgentSessionRecordStore } from '../../../runtime/agent-session/records/agent-session-record-store'
+import type { RuntimeStore } from '../../../runtime/construction/runtime-store-contract'
+import type { OrcaRuntimeService } from '../../../runtime/orca-runtime'
+import SyncDatabase from '../../../sqlite/sync-database'
+import {
+  createBotUsageLimitHoldChecker,
+  type BotUsageLimitHoldHost
+} from '../workspace-cleanup-bot-usage-limit'
+import {
+  matchWorkspaceCleanupWorktreesToTargets,
+  workspaceCleanupCheckoutAliasKey
+} from '../workspace-cleanup-checkout-identity'
+import { collectWorkspaceCleanupWorkspaces } from '../workspace-cleanup-run-evidence'
 import {
   forgetHostNativeChats,
   listHostNativeChats,
   nativeChatWorkspaceFolder
 } from './deleted-workspace-native-chats'
+
+const { listGitWorktreesMock, readGitEvidenceMock } = vi.hoisted(() => ({
+  listGitWorktreesMock: vi.fn(),
+  readGitEvidenceMock: vi.fn()
+}))
+
+vi.mock('../../../ipc/workspace-cleanup/workspace-cleanup-worktree-listing', () => ({
+  listCleanupGitWorktrees: listGitWorktreesMock,
+  handleRepoWorktreeListError: vi.fn()
+}))
+
+vi.mock('../../../ipc/workspace-cleanup/workspace-cleanup-git-evidence', async (importOriginal) => {
+  const actual = await importOriginal<typeof WorkspaceCleanupGitEvidenceModule>()
+  return { ...actual, readWorkspaceCleanupGitEvidence: readGitEvidenceMock }
+})
+
+vi.mock('../../../ipc/workspace-cleanup/workspace-cleanup-activity', async (importOriginal) => {
+  const actual = await importOriginal<typeof WorkspaceCleanupActivityModule>()
+  return {
+    ...actual,
+    resolveWorkspaceCleanupActivityWithTimeout: vi.fn(async (_route, worktree) => worktree)
+  }
+})
+
+vi.mock('../../../ipc/workspace-cleanup/workspace-cleanup-pr-backfill', () => ({
+  backfillWorkspaceCleanupPRCache: vi.fn(async () => {})
+}))
 
 const recordsById = vi.hoisted(() => new Map<string, AgentSessionRecord>())
 const forgottenIds = vi.hoisted((): string[] => [])
@@ -113,4 +171,362 @@ it('preserves purpose=inline-chat records while forgetting ordinary native chats
   const staleResult = await forgetHostNativeChats([staleInlineSnapshot], async () => true)
   expect(staleResult.deleted).toBe(0)
   expect(forgottenIds).toEqual(['ordinary-chat-1'])
+})
+
+describe('Workspace cleanup identity, 1-to-1 evidence join, and unreadable-open holds (P1-6, P1-7, P1-8)', () => {
+  const NOW = 1_800_000_000_000
+  const OLD = NOW - 10 * 24 * 60 * 60 * 1000
+  const cleanupTempDirs: string[] = []
+  const makeTempDir = (prefix: string) => {
+    const dir = mkdtempSync(join(tmpdir(), prefix))
+    cleanupTempDirs.push(dir)
+    return dir
+  }
+  const makeRepo = (id = 'repo'): Repo => ({
+    id,
+    path: 'C:/Repo',
+    displayName: id,
+    badgeColor: '#000',
+    addedAt: OLD
+  })
+  const makeGitWorktree = (path: string, branch = 'refs/heads/feat/merged'): GitWorktreeInfo => ({
+    path,
+    head: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    branch,
+    isBare: false,
+    isMainWorktree: false
+  })
+  const makeSummary = (
+    worktreeId: string,
+    path: string,
+    overrides: Partial<RuntimeWorktreePsSummary> = {}
+  ): RuntimeWorktreePsSummary => ({
+    worktreeId,
+    repoId: 'repo',
+    repo: 'repo',
+    path,
+    displayName: worktreeId,
+    branch: 'refs/heads/feat/merged',
+    isArchived: false,
+    isMainWorktree: false,
+    hasHostSidebarActivity: false,
+    parentWorktreeId: null,
+    childWorktreeIds: [],
+    workspaceStatus: 'active',
+    sortOrder: 0,
+    linkedIssue: null,
+    linkedPR: null,
+    linkedLinearIssue: null,
+    linkedGitLabMR: null,
+    linkedGitLabIssue: null,
+    comment: '',
+    isPinned: false,
+    isActive: false,
+    unread: false,
+    liveTerminalCount: 0,
+    hasAttachedPty: false,
+    lastOutputAt: null,
+    preview: '',
+    status: 'inactive',
+    lastActivityAt: OLD,
+    createdAt: OLD,
+    agents: [],
+    unverifiableTerminalCount: 0,
+    ...overrides
+  })
+  const makeStoreAndRuntime = (repo: Repo, summaries: readonly RuntimeWorktreePsSummary[]) => {
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal RuntimeStore stub for collector/evaluator pipeline.
+    const store = {
+      getRepos: () => [repo],
+      getRepo: (id: string) => (id === repo.id ? repo : undefined),
+      getWorktreeMeta: () => undefined,
+      getAllWorktreeMeta: () => ({}),
+      getGitHubCache: () => ({ pr: {} }),
+      getSettings: () => ({}),
+      getWorkspaceCleanupConfig: () => ({}),
+      getBots: () => [],
+      getAutomations: () => [],
+      getProjects: () => []
+    } as unknown as RuntimeStore
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal runtime stub for collector/evaluator pipeline.
+    const runtime = {
+      getWorktreePs: async () => ({ worktrees: [...summaries], truncated: false }),
+      worktrees: { listPs: () => [...summaries] },
+      prCache: { getAll: () => ({}) },
+      getExistingOrchestrationDb: () => null,
+      getExistingBotItemsStore: () => null,
+      getExistingAutomationRunsStore: () => null,
+      getClientUnsavedEditorWorktreeIds: () => []
+    } as unknown as OrcaRuntimeService
+    return { store, runtime }
+  }
+  const mergedGitEvidence = {
+    clean: true,
+    upstreamAhead: 0,
+    upstreamBehind: 0,
+    checkedAt: NOW,
+    dirtyFileCount: 0,
+    merge: { headInDefaultBranch: true, aheadOfDefault: 1 },
+    atRiskLocalFiles: { count: 0, samplePaths: [], complete: true },
+    blockers: []
+  }
+
+  afterEach(() => {
+    listGitWorktreesMock.mockReset()
+    readGitEvidenceMock.mockReset()
+    for (const dir of cleanupTempDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+  })
+
+  it('P1-6: preserves 1-to-1 scan assignment in collectWorkspaceCleanupWorkspaces and never drops pinned blockers', async () => {
+    const repo = makeRepo('repo')
+    listGitWorktreesMock.mockResolvedValue({
+      route: { kind: 'local', hostId: LOCAL_EXECUTION_HOST_ID },
+      gitWorktrees: [makeGitWorktree('C:/Repo/X')]
+    })
+    readGitEvidenceMock.mockResolvedValue(mergedGitEvidence)
+    const rules = { ...getDefaultWorkspaceCleanupRules(), merged: { enabled: true } }
+
+    const unpinnedEnv = makeStoreAndRuntime(repo, [
+      makeSummary('repo::C:/Repo/X', 'C:/Repo/X'),
+      makeSummary('repo::c:\\repo\\x', 'c:\\repo\\x')
+    ])
+    const unpinnedCollected = await collectWorkspaceCleanupWorkspaces({
+      store: unpinnedEnv.store,
+      runtime: unpinnedEnv.runtime,
+      globalRules: rules,
+      now: NOW,
+      readPairedFolderChildren: async () => ({ complete: true, children: [] })
+    })
+    expect(unpinnedCollected).toHaveLength(2)
+    expect(
+      evaluateWorkspaceCleanup(unpinnedCollected[0]!.input, unpinnedCollected[0]!.policy, NOW)
+    ).toEqual({ action: 'delete', reason: 'merged' })
+    expect(
+      evaluateWorkspaceCleanup(unpinnedCollected[1]!.input, unpinnedCollected[1]!.policy, NOW)
+        .action
+    ).toBe('keep')
+    expect(unpinnedCollected[1]!.input.blockers).toContain('git-status-error')
+
+    const pinnedEnv = makeStoreAndRuntime(repo, [
+      makeSummary('repo::C:/Repo/X', 'C:/Repo/X'),
+      makeSummary('repo::c:\\repo\\x', 'c:\\repo\\x', { isPinned: true })
+    ])
+    const pinnedCollected = await collectWorkspaceCleanupWorkspaces({
+      store: pinnedEnv.store,
+      runtime: pinnedEnv.runtime,
+      globalRules: rules,
+      now: NOW,
+      readPairedFolderChildren: async () => ({ complete: true, children: [] })
+    })
+    expect(pinnedCollected).toHaveLength(2)
+    expect(
+      evaluateWorkspaceCleanup(pinnedCollected[0]!.input, pinnedCollected[0]!.policy, NOW)
+    ).toEqual({ action: 'delete', reason: 'merged' })
+    expect(pinnedCollected[1]!.input.blockers).toContain('pinned')
+    expect(
+      evaluateWorkspaceCleanup(pinnedCollected[1]!.input, pinnedCollected[1]!.policy, NOW)
+    ).toEqual({ action: 'keep', cause: 'pinned' })
+  })
+
+  it('P1-7: separates WSL UNC aliases from unrelated Windows SMB UNC shares named wsl across selector, collector, and evaluator', async () => {
+    const winOpts = { hostId: LOCAL_EXECUTION_HOST_ID, platform: 'win32' } as const
+    const wslTarget = 'repo::\\\\wsl$\\Ubuntu\\home\\wt'
+    const wslLocalhostAlias = 'repo::\\\\wsl.localhost\\ubuntu\\home\\wt'
+    const smbShare = 'repo::\\\\wsl\\ubuntu\\home\\wt'
+
+    expect(workspaceCleanupCheckoutAliasKey(wslTarget, winOpts)).not.toBe(
+      workspaceCleanupCheckoutAliasKey(smbShare, winOpts)
+    )
+    expect(workspaceCleanupCheckoutAliasKey(wslTarget, winOpts)).toBe(
+      workspaceCleanupCheckoutAliasKey(wslLocalhostAlias, winOpts)
+    )
+    expect(workspaceCleanupCheckoutAliasKey(wslTarget, winOpts)).not.toBe(
+      workspaceCleanupCheckoutAliasKey('repo::\\\\wsl$\\Debian\\home\\wt', winOpts)
+    )
+    expect(workspaceCleanupCheckoutAliasKey(wslTarget, winOpts)).not.toBe(
+      workspaceCleanupCheckoutAliasKey('repo::\\\\wsl$\\Ubuntu\\home\\Wt', winOpts)
+    )
+    expect(
+      workspaceCleanupCheckoutAliasKey('repo::\\\\wsl$\\Ubuntu\\home\\\u00e9', winOpts)
+    ).not.toBe(workspaceCleanupCheckoutAliasKey('repo::\\\\wsl$\\Ubuntu\\home\\e\u0301', winOpts))
+
+    expect([
+      ...matchWorkspaceCleanupWorktreesToTargets(
+        [smbShare],
+        new Set([wslTarget]),
+        winOpts
+      ).entries()
+    ]).toEqual([])
+    expect([
+      ...matchWorkspaceCleanupWorktreesToTargets(
+        [wslLocalhostAlias],
+        new Set([wslTarget]),
+        winOpts
+      ).entries()
+    ]).toEqual([[wslLocalhostAlias, wslTarget]])
+
+    const repo = makeRepo('repo')
+    const { store, runtime } = makeStoreAndRuntime(repo, [
+      makeSummary(wslTarget, '\\\\wsl$\\Ubuntu\\home\\wt')
+    ])
+    const selected = selectScannedWorkspaceCleanupWorktrees({
+      store,
+      repo,
+      hostId: LOCAL_EXECUTION_HOST_ID,
+      repoOwnerCount: 1,
+      repoIsFolder: false,
+      includeAllWorkspaces: false,
+      scannedAt: NOW,
+      gitWorktrees: [
+        { gitWorktree: makeGitWorktree('\\\\wsl\\ubuntu\\home\\wt'), worktreeId: smbShare }
+      ],
+      targetWorktreeIds: new Set([wslTarget])
+    })
+    expect(selected.candidateWorktrees).toEqual([])
+
+    listGitWorktreesMock.mockResolvedValue({
+      route: { kind: 'local', hostId: LOCAL_EXECUTION_HOST_ID },
+      gitWorktrees: [makeGitWorktree('\\\\wsl\\ubuntu\\home\\wt')]
+    })
+    readGitEvidenceMock.mockResolvedValue(mergedGitEvidence)
+    const rules = { ...getDefaultWorkspaceCleanupRules(), merged: { enabled: true } }
+    const collected = await collectWorkspaceCleanupWorkspaces({
+      store,
+      runtime,
+      globalRules: rules,
+      now: NOW,
+      readPairedFolderChildren: async () => ({ complete: true, children: [] })
+    })
+    expect(collected).toHaveLength(1)
+    expect(collected[0]!.input.blockers).toContain('git-status-error')
+    expect(evaluateWorkspaceCleanup(collected[0]!.input, collected[0]!.policy, NOW).action).toBe(
+      'keep'
+    )
+  })
+
+  it('P1-8: holds on unreadable SQLite records without a conversation view (schemaVersion:999, broken chain, untrustworthy location) via real loader and AgentSessionRecordStore', async () => {
+    const repo = makeRepo('repo')
+    const variants = [
+      { worktreeId: 'repo::C:/Repo/X', path: 'C:/Repo/X' },
+      { worktreeId: 'repo::C:\\Repo\\X', path: 'C:\\Repo\\X' },
+      { worktreeId: 'repo::c:\\repo\\x', path: 'c:\\repo\\x' }
+    ]
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal RuntimeStore for usage-limit checker.
+    const runtimeStore = {
+      getRepos: () => [repo],
+      getSettings: () => ({}),
+      getProjects: () => []
+    } as unknown as RuntimeStore
+
+    const runWithSeededRecord = async (
+      name: string,
+      mutateRecord: (encoded: Record<string, unknown>) => Record<string, unknown>
+    ) => {
+      const dir = makeTempDir(`orca-p1-8-${name}-`)
+      const dbPath = join(dir, 'agent-sessions.db')
+      const sessionId = 'session-alpha-1'
+      const lease = agentSessionLeaseFixture({ sessionId })
+      const base = agentSessionRecordFixture(lease)
+      const encoded = encodeAgentSessionRecord({
+        ...base,
+        sessionId,
+        location: {
+          executionHostId: LOCAL_EXECUTION_HOST_ID,
+          wslDistro: null,
+          workspaceId: 'repo::C:/Repo/X',
+          workspaceKind: 'git-worktree'
+        }
+      })
+      const mutated = mutateRecord({ ...encoded })
+      const db = new SyncDatabase(dbPath)
+      let loaded: ReturnType<typeof loadAgentSessionStoreRows>
+      try {
+        db.exec(JOURNAL_DOMAIN_SCHEMA_001)
+        db.prepare('INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)').run(
+          sessionId,
+          JSON.stringify(mutated)
+        )
+        db.prepare(
+          'INSERT INTO agent_session_tabs (tab_id, session_id, position) VALUES (?, ?, 0)'
+        ).run('tab-1', sessionId)
+        db.prepare(
+          "INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES ('session_tabs_recorded', '1')"
+        ).run()
+        db.prepare(
+          "INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES ('session_background_backfilled', '1')"
+        ).run()
+        loaded = loadAgentSessionStoreRows(db)
+      } finally {
+        db.close()
+      }
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: journal stub supplies only stateDirectory and readOnly flag needed by AgentSessionRecordStore.open.
+      const fakeJournal = {
+        stateDirectory: dir,
+        readOnly: false
+      } as unknown as JournalSqlDatabase
+      const store = AgentSessionRecordStore.open({
+        journalDatabase: fakeJournal,
+        records: loaded,
+        hostId: 'host-1',
+        legacySessionTabIds: []
+      })
+      const usageHost: BotUsageLimitHoldHost = {
+        deps: { store },
+        usageLimitContinue: {
+          isSessionCachedOrLoaded: () => true,
+          readCleanupUsageLimitWait: async () => 'waiting'
+        }
+      }
+      const checker = createBotUsageLimitHoldChecker({
+        store: runtimeStore,
+        getHost: () => usageHost
+      })
+      try {
+        const outcomes: string[] = []
+        for (const variant of variants) {
+          outcomes.push(await checker.checkWorkspace({ ...variant, repo }))
+        }
+        const otherWorkspace = await checker.checkWorkspace({
+          worktreeId: 'repo::C:/Repo/Other',
+          path: 'C:/Repo/Other',
+          repo
+        })
+        return { outcomes, otherWorkspace }
+      } finally {
+        checker.dispose()
+      }
+    }
+
+    const healthy = await runWithSeededRecord('healthy', (rec) => rec)
+    expect(healthy.outcomes).toEqual(['waiting', 'waiting', 'waiting'])
+    expect(healthy.otherWorkspace).toBe('none')
+
+    const badLease = await runWithSeededRecord('bad-lease', (rec) => ({
+      ...rec,
+      lease: Object.assign({}, rec.lease, { minimumNextFence: -1 })
+    }))
+    expect(badLease.outcomes).toEqual(['unverified', 'unverified', 'unverified'])
+
+    const futureSchema = await runWithSeededRecord('schema-999', (rec) => ({
+      ...rec,
+      schemaVersion: 999
+    }))
+    expect(futureSchema.outcomes).toEqual(['unverified', 'unverified', 'unverified'])
+
+    const brokenChain = await runWithSeededRecord('broken-chain', (rec) => ({
+      ...rec,
+      providerHandleChain: 'broken'
+    }))
+    expect(brokenChain.outcomes).toEqual(['unverified', 'unverified', 'unverified'])
+    expect(brokenChain.otherWorkspace).toBe('none')
+
+    const badLocation = await runWithSeededRecord('bad-location', (rec) => ({
+      ...rec,
+      location: { executionHostId: 'not-a-host', wslDistro: null, workspaceId: 'repo::C:/Repo/X' }
+    }))
+    expect(badLocation.outcomes).toEqual(['unverified', 'unverified', 'unverified'])
+    expect(badLocation.otherWorkspace).toBe('unverified')
+  })
 })

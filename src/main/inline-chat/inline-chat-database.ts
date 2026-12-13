@@ -1,8 +1,12 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { sqliteSchemaAccess, type SqliteSchemaAccess } from '../sqlite/sqlite-schema-write-floor'
+import type { SqliteSchemaAccess } from '../sqlite/sqlite-schema-write-floor'
 import SyncDatabase from '../sqlite/sync-database'
 import * as mutations from './inline-chat-database-mutations'
+import {
+  readThreadBySessionIdWritableInSnapshot,
+  runInlineChatWriteTransaction
+} from './inline-chat-database-mutations'
 import * as promotion from './inline-chat-database-promotion'
 import * as queries from './inline-chat-database-queries'
 import { reanchorAnchorInTx } from './inline-chat-database-reanchor'
@@ -10,8 +14,9 @@ import * as repoQueries from './inline-chat-database-repo-queries'
 import {
   bootstrapInlineChatDatabase,
   checkInlineChatDatabaseIntegrity,
-  INLINE_CHAT_MIGRATIONS,
-  refreshInlineChatDatabaseSchemaAccess
+  readDbCreatedAt,
+  refreshInlineChatDatabaseSchemaAccess,
+  type InlineChatDatabaseOpenSnapshot
 } from './inline-chat-database-schema'
 import { touchTrunkTrackingInTx, upsertTrunkTrackingInTx } from './inline-chat-database-tracking'
 import { InlineChatDatabaseReadOnlyError } from './inline-chat-database-types'
@@ -31,26 +36,24 @@ export type * from './inline-chat-database-types'
 
 export class InlineChatDatabase {
   private closed = false
-  private _schemaAccess: SqliteSchemaAccess
-  private _dbCreatedAt: number | null
+  private readonly openState: InlineChatDatabaseOpenSnapshot
+  private requestExpectedDbCreatedAt: number | null | undefined
 
   private constructor(
     private readonly db: SyncDatabase,
     readonly dbPath: string,
-    schemaAccess: SqliteSchemaAccess,
-    dbCreatedAt: number | null,
+    openState: InlineChatDatabaseOpenSnapshot,
     private readonly now: () => number
   ) {
-    this._schemaAccess = schemaAccess
-    this._dbCreatedAt = dbCreatedAt
+    this.openState = openState
   }
 
   get schemaAccess(): SqliteSchemaAccess {
-    return this._schemaAccess
+    return this.openState.schemaAccess
   }
 
   get readOnly(): boolean {
-    return this._schemaAccess === 'read-only'
+    return this.openState.schemaAccess === 'read-only'
   }
 
   static open(
@@ -58,13 +61,16 @@ export class InlineChatDatabase {
     options: DbTypes.InlineChatDatabaseOpenOptions = {}
   ): InlineChatDatabase {
     const now = options.now ?? Date.now
-    if (dbPath !== ':memory:') {
+    if (dbPath !== ':memory:' && !options.fileMustExist) {
       mkdirSync(dirname(dbPath), { recursive: true })
     }
-    const db = new SyncDatabase(dbPath)
+    const db = new SyncDatabase(dbPath, options.fileMustExist ? { fileMustExist: true } : undefined)
     try {
-      const { schemaAccess, dbCreatedAt } = bootstrapInlineChatDatabase(db, dbPath, now)
-      return new InlineChatDatabase(db, dbPath, schemaAccess, dbCreatedAt, now)
+      options.beforeBootstrap?.()
+      const snapshot = bootstrapInlineChatDatabase(db, dbPath, now, {
+        expectedDbCreatedAt: options.expectedDbCreatedAt
+      })
+      return new InlineChatDatabase(db, dbPath, snapshot, now)
     } catch (error) {
       db.close()
       throw error
@@ -95,21 +101,44 @@ export class InlineChatDatabase {
 
   getDbCreatedAt(): number | null {
     this.assertOpen()
-    return this._dbCreatedAt
+    return this.openState.dbCreatedAt
   }
 
-  /** Re-probes PRAGMA user_version / write_floor so externally upgraded or restored files reflect live access. */
+  readLiveDbCreatedAt(): number | null {
+    this.assertOpen()
+    this.openState.dbCreatedAt = readDbCreatedAt(this.db)
+    return this.openState.dbCreatedAt
+  }
+
+  setRequestExpectedDbCreatedAt(expectedDbCreatedAt: number | null | undefined): void {
+    this.requestExpectedDbCreatedAt = expectedDbCreatedAt
+  }
+
   refreshSchemaAccess(): SqliteSchemaAccess {
     this.assertOpen()
     const next = refreshInlineChatDatabaseSchemaAccess(
       this.db,
-      this._schemaAccess,
-      this._dbCreatedAt,
+      this.openState.schemaAccess,
+      this.openState.dbCreatedAt,
       this.now
     )
-    this._schemaAccess = next.schemaAccess
-    this._dbCreatedAt = next.dbCreatedAt
-    return this._schemaAccess
+    this.openState.schemaAccess = next.schemaAccess
+    this.openState.dbCreatedAt = next.dbCreatedAt
+    return this.openState.schemaAccess
+  }
+
+  getThreadBySessionIdWritable(
+    sessionId: string,
+    expectedDbCreatedAt?: number | null
+  ): DbTypes.InlineChatThreadRecord | null {
+    this.assertOpen()
+    return readThreadBySessionIdWritableInSnapshot({
+      db: this.db,
+      state: this.openState,
+      now: this.now,
+      sessionId,
+      expectedDbCreatedAt
+    })
   }
 
   checkIntegrity(): boolean {
@@ -127,37 +156,17 @@ export class InlineChatDatabase {
     remoteKeys: readonly string[]
   ): DbTypes.InlineChatAnchorWithDetails[] {
     this.assertOpen()
-    const normalizedRemotes = queries.normalizeRemoteKeys(remoteKeys)
-    const items = repoQueries.selectAnchorsForRepoWithDetails(
-      this.db,
+    return repoQueries.listAnchorsForRepoWithBackfill({
+      db: this.db,
       repoCommonDirKey,
-      normalizedRemotes
-    )
-    if (
-      this.refreshSchemaAccess() === 'read-only' ||
-      normalizedRemotes.length === 0 ||
-      items.length === 0
-    ) {
-      return items
-    }
-    const missingAnchorIds = repoQueries.collectMissingRemoteAnchorIds(
-      items,
-      repoCommonDirKey,
-      normalizedRemotes
-    )
-    if (missingAnchorIds.length === 0) {
-      return items
-    }
-    this.transaction(() =>
-      writes.backfillAnchorRemotesInTx(this.db, missingAnchorIds, normalizedRemotes)
-    )
-    const backfilled = new Set(missingAnchorIds)
-    for (const item of items) {
-      if (backfilled.has(item.anchor.id)) {
-        item.remoteKeys = queries.normalizeRemoteKeys([...item.remoteKeys, ...normalizedRemotes])
+      remoteKeys,
+      isWritable: () => this.refreshSchemaAccess() !== 'read-only',
+      backfill: (missingAnchorIds, normalizedRemotes) => {
+        this.transaction(() =>
+          writes.backfillAnchorRemotesInTx(this.db, missingAnchorIds, normalizedRemotes)
+        )
       }
-    }
-    return items
+    })
   }
 
   backfillAnchorRemotes = (anchorIds: readonly string[], remoteKeys: readonly string[]): number =>
@@ -310,26 +319,13 @@ export class InlineChatDatabase {
 
   private transaction<T>(write: () => T): T {
     this.assertOpen()
-    if (this.refreshSchemaAccess() === 'read-only') {
-      throw new InlineChatDatabaseReadOnlyError()
-    }
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
-      if (sqliteSchemaAccess(this.db, INLINE_CHAT_MIGRATIONS.length) === 'read-only') {
-        this.db.exec('ROLLBACK')
-        this._schemaAccess = 'read-only'
-        this.db.pragma('query_only = ON')
-        throw new InlineChatDatabaseReadOnlyError()
-      }
-      const result = write()
-      this.db.exec('COMMIT')
-      return result
-    } catch (error) {
-      if (this.db.isTransaction) {
-        this.db.exec('ROLLBACK')
-      }
-      throw error
-    }
+    return runInlineChatWriteTransaction({
+      db: this.db,
+      state: this.openState,
+      now: this.now,
+      expectedDbCreatedAt: this.requestExpectedDbCreatedAt,
+      write
+    })
   }
 }
 

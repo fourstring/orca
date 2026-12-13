@@ -1,6 +1,6 @@
 // Runtime- and host-aware checkout identity matching for destructive workspace cleanup.
 // Deliberately separate from the shared UI `worktreeIdentityKey` so byte-exact POSIX/SSH/WSL tails
-// never collide via Unicode NFC folding, while proven Windows drive/UNC spellings still join safely.
+// never collide via Unicode NFC folding, and WSL aliases never collide with raw SMB UNC paths.
 import {
   LOCAL_EXECUTION_HOST_ID,
   normalizeExecutionHostId,
@@ -8,7 +8,6 @@ import {
 } from '../../../shared/execution-host/execution-host'
 import { normalizeRuntimePathSeparators } from '../../../shared/file-access/cross-platform-path'
 import { FOLDER_WORKSPACE_INSTANCE_SEPARATOR, splitWorktreeId } from '../../../shared/worktree/id'
-import { WORKTREE_ID_SEPARATOR } from '../../../shared/terminal/pty/lifecycle/pty-session-id-format'
 
 export type WorkspaceCleanupCheckoutIdentityOptions = {
   hostId?: ExecutionHostId
@@ -26,6 +25,8 @@ export type WorkspaceCleanupCheckoutIndex<T> = {
   getUnique(queryId: string): T | undefined
   hasUniqueMatch(queryId: string): boolean
 }
+
+type CheckoutAliasNamespace = 'remote' | 'wsl' | 'unc' | 'drive' | 'posix'
 
 const FOLDER_INSTANCE_UUID_PATTERN = /^[0-9a-f-]{36}$/
 
@@ -51,39 +52,50 @@ function collapsePosixSlashes(value: string): string {
   return value.includes('//') ? value.replace(/\/+/g, '/') : value
 }
 
-function normalizeCheckoutPath(
+function classifyCheckoutPath(
   rawPath: string,
   hostId: ExecutionHostId,
   platform: NodeJS.Platform
-): string {
+): { namespace: CheckoutAliasNamespace; components: readonly string[] } {
+  const normalizedHostId = normalizeExecutionHostId(hostId)
   // Remote/SSH hosts may be byte-exact Linux filesystems; never fold case, slashes, or Unicode.
-  if (normalizeExecutionHostId(hostId) !== LOCAL_EXECUTION_HOST_ID) {
-    return rawPath
+  if (normalizedHostId !== LOCAL_EXECUTION_HOST_ID) {
+    return { namespace: 'remote', components: [normalizedHostId ?? hostId, rawPath] }
   }
-  // Proven WSL UNC aliases: fold UNC host + distro name only, keeping the Linux tail byte-exact and case-sensitive.
+  // Proven WSL UNC aliases: fold host + distro name only, keeping the Linux tail byte-exact and case-sensitive.
   if (/^(?:\\\\|\/\/)(?:wsl\.localhost|wsl\$)[\\/][^\\/]+/i.test(rawPath)) {
     const normalized = trimTrailingSlash(normalizeRuntimePathSeparators(rawPath))
     const match = normalized.match(/^\/\/(?:wsl\.localhost|wsl\$)\/([^/]+)(\/[\s\S]*)?$/i)
     if (match) {
-      return `//wsl/${match[1].toLowerCase()}${match[2] ?? ''}`
+      return { namespace: 'wsl', components: [match[1].toLowerCase(), match[2] ?? ''] }
     }
   }
-  // Proven Windows drive or UNC path: fold separators and case, without Unicode NFC folding.
-  const isWindowsDrive = /^[A-Za-z]:[\\/]/.test(rawPath)
+  // Proven Windows drive path: fold separators and ASCII/case, without Unicode NFC folding.
+  if (/^[A-Za-z]:[\\/]/.test(rawPath)) {
+    return {
+      namespace: 'drive',
+      components: [trimTrailingSlash(normalizeRuntimePathSeparators(rawPath)).toLowerCase()]
+    }
+  }
+  // Proven Windows SMB UNC path (`\\server\share\...`): kept in a distinct `unc` namespace so
+  // an SMB server named `wsl` can never collide with a `\\wsl$\` / `\\wsl.localhost\` mount.
   const isBackslashUnc = /^\\\\[^\\/]+\\[^\\/]+/.test(rawPath)
   const isLocalWinForwardUnc = platform === 'win32' && /^\/\/[^/]+\/[^/]+/.test(rawPath)
-  if (isWindowsDrive || isBackslashUnc || isLocalWinForwardUnc) {
-    return trimTrailingSlash(normalizeRuntimePathSeparators(rawPath)).toLowerCase()
+  if (isBackslashUnc || isLocalWinForwardUnc) {
+    return {
+      namespace: 'unc',
+      components: [trimTrailingSlash(normalizeRuntimePathSeparators(rawPath)).toLowerCase()]
+    }
   }
   // Local POSIX path: NFC only on macOS (HFS+/APFS); Linux and POSIX paths on other platforms stay byte-exact.
   const posixPath = platform === 'darwin' ? rawPath.normalize('NFC') : rawPath
-  return trimTrailingSlash(collapsePosixSlashes(posixPath))
+  return { namespace: 'posix', components: [trimTrailingSlash(collapsePosixSlashes(posixPath))] }
 }
 
 /**
- * Computes a runtime-aware alias key for destructive workspace cleanup matching.
- * Preserves repo IDs, folder-workspace instance suffixes, execution host boundaries, WSL distro
- * boundaries, and byte-exact POSIX/SSH/WSL Linux tails.
+ * Computes a typed, runtime-aware alias key for destructive workspace cleanup matching.
+ * Preserves repo IDs, explicit path namespace (`wsl` vs `unc` vs `drive` vs `posix` vs `remote`),
+ * folder-workspace instance suffixes, WSL distro boundaries, and byte-exact POSIX/SSH/WSL tails.
  */
 export function workspaceCleanupCheckoutAliasKey(
   worktreeId: string,
@@ -91,13 +103,13 @@ export function workspaceCleanupCheckoutAliasKey(
 ): string {
   const parsed = splitWorktreeId(worktreeId)
   if (!parsed || !parsed.repoId || !parsed.worktreePath) {
-    return worktreeId
+    return JSON.stringify(['raw', worktreeId])
   }
   const hostId = options.hostId ?? LOCAL_EXECUTION_HOST_ID
   const platform = options.platform ?? process.platform
   const { path, suffix } = splitFolderSuffix(parsed.worktreePath)
-  const normalizedPath = normalizeCheckoutPath(path, hostId, platform)
-  return `${parsed.repoId}${WORKTREE_ID_SEPARATOR}${normalizedPath}${suffix}`
+  const { namespace, components } = classifyCheckoutPath(path, hostId, platform)
+  return JSON.stringify(['v1', parsed.repoId, namespace, ...components, suffix])
 }
 
 /**
@@ -176,9 +188,13 @@ export function matchWorkspaceCleanupWorktreesToTargets(
     options
   )
 
-  // Pass 1: exact matches always win and reserve both sides.
+  // Pass 1: exact matches always win and reserve both sides (rejecting duplicate worktree IDs).
   for (const worktreeId of worktreeIds) {
-    if (targetWorktreeIds.has(worktreeId) && !matchedTargetByWorktreeId.has(worktreeId)) {
+    if (
+      targetWorktreeIds.has(worktreeId) &&
+      !matchedTargetByWorktreeId.has(worktreeId) &&
+      worktreeIndex.lookup(worktreeId).kind === 'exact'
+    ) {
       matchedTargetByWorktreeId.set(worktreeId, worktreeId)
       claimedTargets.add(worktreeId)
     }
@@ -202,4 +218,44 @@ export function matchWorkspaceCleanupWorktreesToTargets(
   }
 
   return matchedTargetByWorktreeId
+}
+
+/**
+ * Computes a reverse-unique 1-to-1 map from requested `targetWorktreeIds` to scanned candidates.
+ * Each candidate is consumed at most once; duplicate or ambiguous candidates are withheld.
+ */
+export function assignWorkspaceCleanupCandidatesToTargets<T>(
+  candidates: readonly { readonly id: string; readonly value: T }[],
+  targetWorktreeIds: ReadonlySet<string>,
+  options: WorkspaceCleanupCheckoutIdentityOptions = {}
+): Map<string, T> {
+  const uniqueById = new Map<string, T>()
+  const duplicateIds = new Set<string>()
+  for (const entry of candidates) {
+    if (duplicateIds.has(entry.id)) {
+      continue
+    }
+    if (uniqueById.has(entry.id)) {
+      uniqueById.delete(entry.id)
+      duplicateIds.add(entry.id)
+    } else {
+      uniqueById.set(entry.id, entry.value)
+    }
+  }
+  const matched = matchWorkspaceCleanupWorktreesToTargets(
+    candidates.map((entry) => entry.id),
+    targetWorktreeIds,
+    options
+  )
+  const assignedByTargetId = new Map<string, T>()
+  for (const [candidateId, targetId] of matched) {
+    if (duplicateIds.has(candidateId) || assignedByTargetId.has(targetId)) {
+      continue
+    }
+    const value = uniqueById.get(candidateId)
+    if (value !== undefined) {
+      assignedByTargetId.set(targetId, value)
+    }
+  }
+  return assignedByTargetId
 }

@@ -29,17 +29,22 @@ export async function inlineChatFileExists(filePath: string): Promise<boolean> {
   }
 }
 
-/** Returns false ONLY on confirmed ENOENT; propagates access denied / I/O / invalid path errors. */
-export async function checkInlineChatFileExistsStrict(filePath: string): Promise<boolean> {
+/** Returns `{ dev:ino }` when present or `null` ONLY on confirmed ENOENT; propagates access/I/O errors. */
+export async function checkInlineChatFileIdentityStrict(filePath: string): Promise<string | null> {
   try {
-    await stat(filePath)
-    return true
+    const info = await stat(filePath, { bigint: true })
+    return `${info.dev.toString()}:${info.ino.toString()}`
   } catch (error) {
     if (isEnoentError(error)) {
-      return false
+      return null
     }
     throw error
   }
+}
+
+/** Returns false ONLY on confirmed ENOENT; propagates access denied / I/O / invalid path errors. */
+export async function checkInlineChatFileExistsStrict(filePath: string): Promise<boolean> {
+  return (await checkInlineChatFileIdentityStrict(filePath)) !== null
 }
 
 export function resolveInlineChatDbPath(

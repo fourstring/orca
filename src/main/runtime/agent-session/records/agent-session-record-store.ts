@@ -22,7 +22,12 @@ import type {
   AgentSessionExecutionLocation,
   AgentSessionRecord
 } from '../../../../shared/agent-session/lifecycle/agent-session-record'
-import { readAgentSessionWorkspaceAttention } from './agent-session-workspace-attention'
+import {
+  AgentSessionUnreadableOpenHoldIndex,
+  readAgentSessionWorkspaceAttention,
+  type UnreadableOpenHoldQuery,
+  type UnreadableWorkspaceKeyFn
+} from './agent-session-workspace-attention'
 import type { AgentSessionConversationKeys } from './agent-session-conversation-key-index'
 import type { AgentSessionOptionsReplacement } from '../../../../shared/agent-session/options/protocol/agent-session-options-replacement'
 import type { AgentSessionProcessIdentityCommit } from '../ownership/agent-session-lease-transitions'
@@ -71,6 +76,7 @@ export const AGENT_SESSION_LEASE_TTL_MS = 30_000,
 
 export class AgentSessionRecordStore extends AgentSessionRecordForgets {
   readonly conversationReceipts: ReturnType<typeof createAgentSessionConversationReceipts>
+  private readonly unreadableOpenHolds = new AgentSessionUnreadableOpenHoldIndex()
 
   private constructor(
     transactions: AgentSessionStoreTransactions,
@@ -218,6 +224,12 @@ export class AgentSessionRecordStore extends AgentSessionRecordForgets {
 
   /** Unreadable records still count as present and can never grant writers. */
   isSessionUnreadable = (sessionId: string): boolean => this.state.unreadableRecords.has(sessionId)
+
+  /** Indexed store-level unreadable-open hold derived from durable tab/background membership, independent of conversation decoding. */
+  hasUnreadableOpenHoldForWorkspace = (
+    query: UnreadableOpenHoldQuery,
+    workspaceKeyOf: UnreadableWorkspaceKeyFn
+  ): boolean => this.unreadableOpenHolds.hasHold(this.state, query, workspaceKeyOf)
 
   listOperationRows = (): AgentSessionOperationRow[] => [...this.state.operations.values()]
 

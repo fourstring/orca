@@ -1,12 +1,10 @@
 import { getStructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import type { InlineChatDbOpenState } from './db-worker/inline-chat-db-worker-protocol'
-import {
-  InlineChatDatabaseReadOnlyError,
-  InlineChatDatabaseReplacedError
-} from './inline-chat-database-types'
+import { InlineChatDatabaseReadOnlyError } from './inline-chat-database-types'
 import {
   DEFAULT_INLINE_CHAT_ORPHAN_MIN_AGE_MS,
   isEligibleOrphanRecord,
+  verifyOrphanCandidateAbsentAtomically,
   type InlineChatMaintenanceDb,
   type InlineChatOrphanDeleteFence,
   type InlineChatOrphanSweepHost,
@@ -14,6 +12,10 @@ import {
   type SweepOrphanedInlineChatSessionsDeps,
   type SweepOrphanedInlineChatSessionsResult
 } from './inline-chat-orphan-sweep-scheduler'
+import {
+  beginInlineChatOrphanDeleteGuard,
+  isInlineChatSessionLinkageActive
+} from './inline-chat-session-deletion'
 
 export { DEFAULT_INLINE_CHAT_ORPHAN_MIN_AGE_MS }
 export type {
@@ -35,7 +37,7 @@ function runSequentially<T>(items: readonly T[], task: (item: T) => Promise<void
 /**
  * Startup idle orphan sweep (Spec §5.1.3): fails closed unless inline-chats.db is open, writable,
  * intact, and has a valid `db_created_at` watermark on the exact same physical open generation,
- * and never deletes pre-watermark, fresh, live, or post-disposal/host-changed sessions.
+ * and never deletes pre-watermark, fresh, live, linking, or post-disposal/host-changed sessions.
  */
 export async function sweepOrphanedInlineChatSessions(
   deps: SweepOrphanedInlineChatSessionsDeps
@@ -164,6 +166,7 @@ export async function sweepOrphanedInlineChatSessions(
   const candidates = inlineRecords.filter(
     (record) =>
       !knownThreadSessionIds.has(record.sessionId) &&
+      !isInlineChatSessionLinkageActive(record.sessionId) &&
       isEligibleOrphanRecord({
         record,
         host,
@@ -181,78 +184,83 @@ export async function sweepOrphanedInlineChatSessions(
       aborted = true
       return
     }
-    try {
-      if (
-        (await inlineChatDb.getThreadBySessionId(candidate.sessionId, generationFence)) !== null
-      ) {
-        return
-      }
-    } catch (error) {
-      if (
-        error instanceof InlineChatDatabaseReplacedError ||
-        error instanceof InlineChatDatabaseReadOnlyError
-      ) {
-        aborted = true
-        return
-      }
-      logger.warn(
-        `[inline-chat] Orphan sweep failed re-checking inline_chat_threads for ${candidate.sessionId}; skipping:`,
-        error
-      )
-      return
-    }
-    if (!isSweepFenceValid()) {
-      aborted = true
+    const sessionGuard = beginInlineChatOrphanDeleteGuard(candidate.sessionId)
+    if (!sessionGuard) {
       return
     }
     try {
-      const liveState = await inlineChatDb.refreshOpenState(generationFence)
-      if (liveState.readOnly || liveState.openGeneration !== sweepOpenGeneration) {
-        aborted = true
-        return
-      }
-    } catch {
-      aborted = true
-      return
-    }
-    // Re-verify disposal, exact host/store identity, DB generation/open/writability, and live record
-    // synchronously after the final await before initiating deletion.
-    const activeHost = isSweepFenceValid()
-    if (!activeHost) {
-      aborted = true
-      return
-    }
-    const freshRecord = activeHost.deps.store.getRecord(candidate.sessionId)
-    if (
-      !freshRecord ||
-      !isEligibleOrphanRecord({
-        record: freshRecord,
-        host: activeHost,
-        dbCreatedAt,
-        nowMs: now(),
-        minAgeMs,
-        isSessionActive: deps.isSessionActive
-      })
-    ) {
-      return
-    }
-    try {
-      const outcome = await deps.deleteSession(candidate.sessionId, {
-        expectedHost: activeHost,
-        isDisposed: () => isSweepFenceValid() === null
-      })
-      if (outcome.outcome === 'deleted') {
-        sweptSessionIds.push(candidate.sessionId)
-      } else if (outcome.reason !== 'not-found') {
-        logger.warn(
-          `[inline-chat] Orphan sweep delete refused for session ${candidate.sessionId}: ${outcome.reason}`
+      const isCandidateEligibleSync = (): boolean => {
+        if (aborted || !sessionGuard.isValid()) {
+          return false
+        }
+        const activeHost = isSweepFenceValid()
+        if (!activeHost) {
+          return false
+        }
+        const freshRecord = activeHost.deps.store.getRecord(candidate.sessionId)
+        return (
+          freshRecord !== null &&
+          isEligibleOrphanRecord({
+            record: freshRecord,
+            host: activeHost,
+            dbCreatedAt,
+            nowMs: now(),
+            minAgeMs,
+            isSessionActive: deps.isSessionActive
+          })
         )
       }
-    } catch (error) {
-      logger.warn(
-        `[inline-chat] Orphan sweep delete threw for session ${candidate.sessionId}:`,
-        error
-      )
+
+      const admitOrphanDelete = async (): Promise<boolean> => {
+        if (!isCandidateEligibleSync()) {
+          return false
+        }
+        const check = await verifyOrphanCandidateAbsentAtomically({
+          inlineChatDb,
+          sessionId: candidate.sessionId,
+          sweepOpenGeneration,
+          dbCreatedAt,
+          logger
+        })
+        if (check === 'abort') {
+          aborted = true
+          return false
+        }
+        return check === 'absent' && isCandidateEligibleSync()
+      }
+
+      if (!(await admitOrphanDelete())) {
+        return
+      }
+      const activeHost = isSweepFenceValid()
+      if (!activeHost || !isCandidateEligibleSync()) {
+        if (!activeHost) {
+          aborted = true
+        }
+        return
+      }
+      try {
+        const outcome = await deps.deleteSession(candidate.sessionId, {
+          expectedHost: activeHost,
+          isDisposed: () => aborted || isSweepFenceValid() === null || !sessionGuard.isValid(),
+          admitDelete: admitOrphanDelete,
+          isStillEligibleSync: isCandidateEligibleSync
+        })
+        if (outcome.outcome === 'deleted') {
+          sweptSessionIds.push(candidate.sessionId)
+        } else if (outcome.reason !== 'not-found') {
+          logger.warn(
+            `[inline-chat] Orphan sweep delete refused for session ${candidate.sessionId}: ${outcome.reason}`
+          )
+        }
+      } catch (error) {
+        logger.warn(
+          `[inline-chat] Orphan sweep delete threw for session ${candidate.sessionId}:`,
+          error
+        )
+      }
+    } finally {
+      sessionGuard.release()
     }
   })
 

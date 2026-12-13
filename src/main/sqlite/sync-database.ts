@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
-import { basename } from 'node:path'
+import { basename, resolve } from 'node:path'
 import type { backup, BackupOptions, DatabaseSync, SQLInputValue } from 'node:sqlite'
+import { fileURLToPath } from 'node:url'
 import { isSqliteAvailable } from './sqlite-availability'
 import { classifySqliteReadFailure } from './sqlite-read-failure'
 import { NodeSqliteStatement } from './node-sqlite-statement'
@@ -30,6 +31,57 @@ const SCHEMA_CHANGING_SQL = /\b(?:ALTER|CREATE|DROP|REINDEX|VACUUM|ATTACH|DETACH
 // Reused wildcard rows can retain stale column names after DDL; PRAGMAs are one-shot settings.
 function isStatementCacheable(sql: string): boolean {
   return !PRAGMA_STATEMENT.test(sql) && !sql.replace(AGGREGATE_STAR, '').includes('*')
+}
+
+function sqlitePathToString(path: SqlitePath): string | null {
+  if (typeof path === 'string') {
+    return path
+  }
+  if (path instanceof URL) {
+    return fileURLToPath(path)
+  }
+  return Buffer.isBuffer(path) ? path.toString('utf8') : null
+}
+
+/** Encodes a filesystem path as a SQLite URI (`mode=rw`) so sqlite3_open_v2 never creates a missing file. */
+function toSqliteExistingWritableUri(path: SqlitePath): string | null {
+  const raw = sqlitePathToString(path)
+  if (!raw || raw === ':memory:') {
+    return null
+  }
+  const abs = resolve(raw)
+  const encodeSegment = (segment: string, index: number, isDrive: boolean): string =>
+    isDrive && index === 0 && /^[A-Za-z]:$/.test(segment) ? segment : encodeURIComponent(segment)
+  if (process.platform === 'win32') {
+    let normalized = abs
+    if (normalized.startsWith('\\\\?\\UNC\\')) {
+      normalized = `\\\\${normalized.slice(8)}`
+    } else if (normalized.startsWith('\\\\?\\')) {
+      normalized = normalized.slice(4)
+    }
+    normalized = normalized.replace(/\\/g, '/')
+    if (normalized.startsWith('//')) {
+      const rest = normalized
+        .slice(2)
+        .split('/')
+        .map((segment, index) => encodeSegment(segment, index, false))
+        .join('/')
+      return `file:////${rest}?mode=rw`
+    }
+    const isDrive = /^[A-Za-z]:\//.test(normalized)
+    const trimmed = normalized.startsWith('/') ? normalized.slice(1) : normalized
+    const encoded = trimmed
+      .split('/')
+      .map((segment, index) => encodeSegment(segment, index, isDrive))
+      .join('/')
+    return `file:///${encoded}?mode=rw`
+  }
+  const trimmed = abs.startsWith('/') ? abs.slice(1) : abs
+  const encoded = trimmed
+    .split('/')
+    .map((segment, index) => encodeSegment(segment, index, false))
+    .join('/')
+  return `file:///${encoded}?mode=rw`
 }
 
 // Node 18 SSH companions import this module without opening SQLite; load the builtin lazily.
@@ -80,8 +132,15 @@ class SyncDatabase {
       throw new Error(`SQLite database does not exist: ${String(path)}`)
     }
     const DatabaseSync = loadDatabaseSync()
+    const existingWritableUri =
+      options.fileMustExist && !options.readonly && !('bun' in process.versions)
+        ? toSqliteExistingWritableUri(path)
+        : null
     const openDb = (readOnly: boolean | undefined): DatabaseSync =>
-      new DatabaseSync(path, { readOnly, timeout: options.timeout })
+      new DatabaseSync(!readOnly && existingWritableUri ? existingWritableUri : path, {
+        readOnly,
+        timeout: options.timeout
+      })
     this.db = openDb(options.readonly)
     // Bun's read-only handle cannot create a WAL database's missing -shm. A brief writable handle
     // creates it, so this connection stays truly read-only (TEMP tables still work). existsSync:

@@ -10,6 +10,8 @@ import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wi
 import type { StructuredAgentSessionCaller } from '../native-chat/agent-session-wire/host/structured-agent-session-host-types'
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
+import type { InlineChatSessionDeleteFence } from './inline-chat-session-rollback'
+
 import type {
   CreateInlineChatAnchorInput,
   DeleteAnchorResult,
@@ -22,7 +24,10 @@ export type InlineChatSessionBridgeDeps = {
   db: InlineChatDatabaseClient
   runtime: OrcaRuntimeService
   ensureHost: () => Promise<StructuredAgentSessionHost>
-  deleteOrcaChat?: (sessionId: string) => Promise<OrcaChatDeleteResult>
+  deleteOrcaChat?: (
+    sessionId: string,
+    fence?: InlineChatSessionDeleteFence
+  ) => Promise<OrcaChatDeleteResult>
   domainDbPath?: string
   formatDeliveredInstructionsContext?: (record: AgentSessionRecord) => string
   now?: () => number
@@ -49,6 +54,7 @@ export type CreateInlineChatRootThreadInput = {
   sessionId?: string
   threadId?: string
   clientOperationId?: string
+  signal?: AbortSignal
 }
 
 export type InlineChatCreatedThreadResult = {
@@ -77,6 +83,7 @@ export type ForkInlineChatThreadInput = {
   sessionId?: string
   threadId?: string
   clientOperationId?: string
+  signal?: AbortSignal
 }
 
 export type InlineChatForkedThreadResult = {
@@ -107,6 +114,7 @@ export type BranchInlineChatInWorkspaceInput = {
   sessionId?: string
   threadId?: string
   clientOperationId?: string
+  signal?: AbortSignal
 }
 
 export type InlineChatBranchedThreadResult = InlineChatForkedThreadResult & {

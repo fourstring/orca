@@ -13,6 +13,7 @@ import {
 import { resolveUncommittedStructuredCreate } from '../runtime/rpc/methods/structured-sessions/creation/structured-agent-session-precommit-refusal'
 import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 import type { InlineChatAnchorRecord, InlineChatThreadRecord } from './inline-chat-database-types'
+import { throwIfInlineChatAborted } from './inline-chat-git-error-classification'
 import {
   invalidateInlineChatBridgeIndex,
   lookupInlineChatThreadBySessionStrict,
@@ -105,8 +106,10 @@ export async function createTablessInlineChatSession(
     userConversationName?: string
     prepareBeforeDelivery?: () => void | Promise<void>
     beforeDelivery?: () => boolean
+    signal?: AbortSignal
   }
 ): Promise<{ replayed: boolean }> {
+  throwIfInlineChatAborted(params.signal)
   const prepared = await resolveUncommittedStructuredCreate(
     () =>
       prepareStructuredAgentSessionCreateForWorktree({
@@ -134,12 +137,22 @@ export async function createTablessInlineChatSession(
   if ('refusal' in prepared) {
     throw new AgentSessionRefusalError(prepared.refusal)
   }
-  const commitResult = await commitStructuredAgentSessionCreate({
-    runtime: ctx.runtime,
-    caller: params.caller,
-    prepared: { ...prepared, tab: null },
-    activate: false
-  })
+  // Last pre-commit abort check: close any prepared resources before crossing the irrevocable native commit boundary.
+  if (params.signal?.aborted) {
+    await prepared.attachParams.fork?.prepared.close()
+    throwIfInlineChatAborted(params.signal)
+  }
+  let commitResult: Awaited<ReturnType<typeof commitStructuredAgentSessionCreate>>
+  try {
+    commitResult = await commitStructuredAgentSessionCreate({
+      runtime: ctx.runtime,
+      caller: params.caller,
+      prepared: { ...prepared, tab: null },
+      activate: false
+    })
+  } finally {
+    await prepared.attachParams.fork?.prepared.close()
+  }
   if (!commitResult.ok) {
     throw new AgentSessionRefusalError(commitResult.refusal)
   }
@@ -158,8 +171,10 @@ export async function commitTablessInlineChatFork(
     caller: StructuredAgentSessionCaller
     forkFrom: { sessionId: string; throughItemId: string }
     userConversationName?: string
+    signal?: AbortSignal
   }
 ): Promise<{ replayed: boolean }> {
+  throwIfInlineChatAborted(params.signal)
   const prepared = await resolveUncommittedStructuredCreate(
     () =>
       prepareStructuredAgentSessionCreateForWorktree({
@@ -183,6 +198,8 @@ export async function commitTablessInlineChatFork(
   }
   let commitResult: Awaited<ReturnType<typeof commitStructuredAgentSessionCreate>>
   try {
+    // Check abort before crossing the irrevocable native fork commit; finally always closes prepared fork resources.
+    throwIfInlineChatAborted(params.signal)
     commitResult = await commitStructuredAgentSessionCreate({
       runtime: ctx.runtime,
       caller: params.caller,

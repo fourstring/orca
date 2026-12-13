@@ -26,6 +26,7 @@ import {
   type BranchSeedSourceThread,
   type ExtractedInlineChatBranchSeed
 } from './inline-chat-branch-seed-budget'
+import { throwIfInlineChatAborted } from './inline-chat-git-error-classification'
 
 export { hasPriorTruncationNotice, parseInlineChatSeedContext }
 export type { ExtractedInlineChatBranchSeed }
@@ -216,16 +217,20 @@ export async function readInlineChatBranchSeed(input: {
   sourceThread: BranchSeedSourceThread & { sessionId: string }
   throughItemId?: string | null
   maxBytes?: number
+  signal?: AbortSignal
 }): Promise<ExtractedInlineChatBranchSeed> {
+  throwIfInlineChatAborted(input.signal)
   const cap = normalizeSeedByteCap(input.maxBytes)
   const requestedThroughItemId = input.throughItemId ?? null
   const reads = await input.host.journalReads(input.sourceThread.sessionId)
+  throwIfInlineChatAborted(input.signal)
   const [floor, canonicalThroughId] = await Promise.all([
     reads.contextFloor(),
     requestedThroughItemId !== null
       ? reads.canonicalItemId(requestedThroughItemId)
       : Promise.resolve(null)
   ])
+  throwIfInlineChatAborted(input.signal)
   const floorSequence = floor?.sequence ?? null
   const cutItem =
     requestedThroughItemId !== null && canonicalThroughId !== null
@@ -237,10 +242,13 @@ export async function readInlineChatBranchSeed(input: {
           floorSequence
         )
       : null
+  throwIfInlineChatAborted(input.signal)
 
   const visitedItems: AgentJournalRenderItem[] = []
   const submissionItemIds: string[] = []
   const controller = new AbortController()
+  const onCallerAbort = (): void => controller.abort()
+  input.signal?.addEventListener('abort', onCallerAbort, { once: true })
   const candidateByteCeiling = Math.max(cap * 2, MAX_INLINE_CHAT_PRIOR_CONVERSATION_BYTES * 2)
   let confirmedBytes = 0
   let confirmedCount = 0
@@ -291,9 +299,13 @@ export async function readInlineChatBranchSeed(input: {
     if (!controller.signal.aborted) {
       throw error
     }
+  } finally {
+    input.signal?.removeEventListener('abort', onCallerAbort)
   }
+  throwIfInlineChatAborted(input.signal)
 
   const visitedSubmissions = await loadVisitedSubmissions(reads, submissionItemIds)
+  throwIfInlineChatAborted(input.signal)
   return finalizeBranchSeed({
     sourceThread: input.sourceThread,
     items: visitedItems,

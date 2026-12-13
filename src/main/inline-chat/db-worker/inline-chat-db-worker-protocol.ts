@@ -1,4 +1,10 @@
 // Electron-free protocol shared by the inline-chat DB worker and its main-thread client.
+import { InlineChatDatabaseReplacedError } from '../inline-chat-database-types'
+
+export type InlineChatDbGenerationFence = {
+  expectedOpenGeneration?: string
+  requireWritable?: boolean
+}
 
 export const INLINE_CHAT_DB_STORES = ['inlineChat', 'domainRead'] as const
 
@@ -40,6 +46,10 @@ export type DomainProviderHandleRow = {
 export type DomainProviderHandleReadResult = {
   readable: boolean
   rows: DomainProviderHandleRow[]
+  /** Stable pre/post `(dev, ino, size, mtimeNs)` stamp verified inside the worker around the SQLite read. */
+  fileStamp?: string
+  /** True when the backing file or WAL changed mid-read so the caller may retry boundedly. */
+  changed?: boolean
   warning?: string
 }
 
@@ -61,8 +71,12 @@ export type InlineChatDbWorkerRequest = {
   createIfMissing?: boolean
   /** Optional fence: fail closed if the backing file identity on disk no longer matches. */
   expectedFileIdentity?: string | null
+  /** Optional fence: fail closed if the persisted `schema_meta.db_created_at` watermark no longer matches. */
+  expectedDbCreatedAt?: number | null
   /** Optional fence: fail closed if the active physical open generation no longer matches. */
   expectedOpenGeneration?: string
+  /** Optional fence: require live writable schema access and atomic snapshot verification. */
+  requireWritable?: boolean
 }
 
 export type InlineChatDbWorkerResponse =
@@ -79,7 +93,9 @@ export type InlineChatDbWorkerCallOptions = {
   onlyExistingWorker?: boolean
   createIfMissing?: boolean
   expectedFileIdentity?: string | null
+  expectedDbCreatedAt?: number | null
   expectedOpenGeneration?: string
+  requireWritable?: boolean
   onOpenState?: (openState: InlineChatDbOpenState) => void
 }
 
@@ -94,4 +110,104 @@ export type InlineChatDbWorkerCaller = {
   ) => Promise<unknown>
   isRetiring?: () => boolean
   waitForRetirement?: (timeoutMs?: number) => Promise<boolean>
+}
+
+/** Tracks a handle's open state, physical/logical identity fences, and replacement state. */
+export class InlineChatDbHandleSession {
+  private closed = false
+  private _openState: InlineChatDbOpenState
+  private readonly initialFileIdentity: string | null
+  private expectedDbCreatedAt: number | null
+  private _fileReplaced = false
+
+  constructor(
+    readonly client: InlineChatDbWorkerCaller,
+    readonly workerPathKey: string,
+    initialOpenState: InlineChatDbOpenState,
+    readonly now: () => number
+  ) {
+    this._openState = initialOpenState
+    this.initialFileIdentity = initialOpenState.fileIdentity
+    this.expectedDbCreatedAt = initialOpenState.dbCreatedAt
+  }
+
+  get openState(): InlineChatDbOpenState {
+    return this._openState
+  }
+
+  get fileReplaced(): boolean {
+    return this._fileReplaced
+  }
+
+  isOpen(): boolean {
+    return !this.closed
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) {
+      return
+    }
+    this.closed = true
+    await this.client.call('inlineChat', this.workerPathKey, 'close', [], undefined, {
+      onlyExistingWorker: true
+    })
+  }
+
+  syncOpenState(next: InlineChatDbOpenState): void {
+    if (this.expectedDbCreatedAt === null && next.dbCreatedAt !== null) {
+      this.expectedDbCreatedAt = next.dbCreatedAt
+    }
+    if (
+      (this.initialFileIdentity !== null && next.fileIdentity !== this.initialFileIdentity) ||
+      (this.expectedDbCreatedAt !== null && next.dbCreatedAt !== this.expectedDbCreatedAt)
+    ) {
+      this._fileReplaced = true
+    }
+    this._openState = next
+  }
+
+  async callFenced<T>(
+    op: string,
+    args: unknown[],
+    nowMs: number | undefined,
+    fence?: InlineChatDbGenerationFence
+  ): Promise<T> {
+    if (this.closed) {
+      throw new Error('InlineChatDatabase is closed')
+    }
+    if (this._fileReplaced) {
+      throw new InlineChatDatabaseReplacedError()
+    }
+    let sawOpenState = false
+    const options: InlineChatDbWorkerCallOptions = {
+      expectedFileIdentity: this.initialFileIdentity,
+      ...(this.expectedDbCreatedAt !== null
+        ? { expectedDbCreatedAt: this.expectedDbCreatedAt }
+        : {}),
+      ...(fence?.expectedOpenGeneration !== undefined
+        ? { expectedOpenGeneration: fence.expectedOpenGeneration }
+        : {}),
+      ...(fence?.requireWritable === true ? { requireWritable: true } : {}),
+      onOpenState: (openState) => {
+        sawOpenState = true
+        this.syncOpenState(openState)
+      }
+    }
+    try {
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: worker method returns the exact contract type for `op`.
+      return (await this.client.call(
+        'inlineChat',
+        this.workerPathKey,
+        op,
+        args,
+        nowMs,
+        options
+      )) as T
+    } catch (error) {
+      if (error instanceof InlineChatDatabaseReplacedError && !sawOpenState) {
+        this._fileReplaced = true
+      }
+      throw error
+    }
+  }
 }

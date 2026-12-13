@@ -197,3 +197,37 @@ export function collectMissingRemoteAnchorIds(
     )
     .map((item) => item.anchor.id)
 }
+
+export function listAnchorsForRepoWithBackfill(params: {
+  db: SyncDatabase
+  repoCommonDirKey: string
+  remoteKeys: readonly string[]
+  isWritable: () => boolean
+  backfill: (missingAnchorIds: readonly string[], normalizedRemotes: readonly string[]) => void
+}): InlineChatAnchorWithDetails[] {
+  const normalizedRemotes = normalizeRemoteKeys(params.remoteKeys)
+  const items = selectAnchorsForRepoWithDetails(
+    params.db,
+    params.repoCommonDirKey,
+    normalizedRemotes
+  )
+  if (!params.isWritable() || normalizedRemotes.length === 0 || items.length === 0) {
+    return items
+  }
+  const missingAnchorIds = collectMissingRemoteAnchorIds(
+    items,
+    params.repoCommonDirKey,
+    normalizedRemotes
+  )
+  if (missingAnchorIds.length === 0) {
+    return items
+  }
+  params.backfill(missingAnchorIds, normalizedRemotes)
+  const backfilled = new Set(missingAnchorIds)
+  for (const item of items) {
+    if (backfilled.has(item.anchor.id)) {
+      item.remoteKeys = normalizeRemoteKeys([...item.remoteKeys, ...normalizedRemotes])
+    }
+  }
+  return items
+}

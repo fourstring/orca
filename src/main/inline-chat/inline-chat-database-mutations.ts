@@ -1,3 +1,4 @@
+import { sqliteSchemaAccess } from '../sqlite/sqlite-schema-write-floor'
 import type SyncDatabase from '../sqlite/sync-database'
 import {
   selectAnchorById,
@@ -6,10 +7,18 @@ import {
   selectThreadBySessionId,
   selectThreadsForAnchor
 } from './inline-chat-database-queries'
-import type {
-  DeleteAnchorResult,
-  DeleteThreadResult,
-  InlineChatThreadRecord
+import {
+  INLINE_CHAT_MIGRATIONS,
+  readDbCreatedAt,
+  refreshInlineChatDatabaseSchemaAccess,
+  type InlineChatDatabaseOpenSnapshot
+} from './inline-chat-database-schema'
+import {
+  InlineChatDatabaseReadOnlyError,
+  InlineChatDatabaseReplacedError,
+  type DeleteAnchorResult,
+  type DeleteThreadResult,
+  type InlineChatThreadRecord
 } from './inline-chat-database-types'
 
 export function renameThreadInTx(
@@ -133,5 +142,97 @@ export function deleteAnchorInTx(db: SyncDatabase, anchorId: string): DeleteAnch
     remoteKeys,
     deletedThreadIds: threads.map((thread) => thread.id),
     deletedSessionIds: threads.map((thread) => thread.sessionId)
+  }
+}
+
+function assertExpectedWatermark(
+  liveDbCreatedAt: number | null,
+  expectedDbCreatedAt: number | null | undefined
+): void {
+  if (
+    expectedDbCreatedAt !== undefined &&
+    expectedDbCreatedAt !== null &&
+    liveDbCreatedAt !== expectedDbCreatedAt
+  ) {
+    throw new InlineChatDatabaseReplacedError('Inline chat database logical identity changed')
+  }
+}
+
+/** Executes a write inside BEGIN IMMEDIATE after verifying live write-floor and logical watermark inside the transaction. */
+export function runInlineChatWriteTransaction<T>(params: {
+  db: SyncDatabase
+  state: InlineChatDatabaseOpenSnapshot
+  now: () => number
+  expectedDbCreatedAt: number | null | undefined
+  write: () => T
+}): T {
+  const { db, state, now, expectedDbCreatedAt, write } = params
+  const refreshed = refreshInlineChatDatabaseSchemaAccess(
+    db,
+    state.schemaAccess,
+    state.dbCreatedAt,
+    now
+  )
+  state.schemaAccess = refreshed.schemaAccess
+  state.dbCreatedAt = refreshed.dbCreatedAt
+  if (state.schemaAccess === 'read-only') {
+    throw new InlineChatDatabaseReadOnlyError()
+  }
+  assertExpectedWatermark(state.dbCreatedAt, expectedDbCreatedAt)
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    if (sqliteSchemaAccess(db, INLINE_CHAT_MIGRATIONS.length) === 'read-only') {
+      db.exec('ROLLBACK')
+      state.schemaAccess = 'read-only'
+      db.pragma('query_only = ON')
+      throw new InlineChatDatabaseReadOnlyError()
+    }
+    state.dbCreatedAt = readDbCreatedAt(db)
+    assertExpectedWatermark(state.dbCreatedAt, expectedDbCreatedAt)
+    const result = write()
+    db.exec('COMMIT')
+    return result
+  } catch (error) {
+    if (db.isTransaction) {
+      db.exec('ROLLBACK')
+    }
+    throw error
+  }
+}
+
+/** Atomically checks live writable schema access, persisted watermark, and thread lookup inside one SQLite snapshot. */
+export function readThreadBySessionIdWritableInSnapshot(params: {
+  db: SyncDatabase
+  state: InlineChatDatabaseOpenSnapshot
+  now: () => number
+  sessionId: string
+  expectedDbCreatedAt: number | null | undefined
+}): InlineChatThreadRecord | null {
+  const { db, state, now, sessionId, expectedDbCreatedAt } = params
+  db.exec('BEGIN DEFERRED')
+  try {
+    const next = refreshInlineChatDatabaseSchemaAccess(
+      db,
+      state.schemaAccess,
+      state.dbCreatedAt,
+      now,
+      { allowWriteMigration: false }
+    )
+    state.schemaAccess = next.schemaAccess
+    state.dbCreatedAt = next.dbCreatedAt
+    if (next.schemaAccess === 'read-only') {
+      db.exec('COMMIT')
+      db.pragma('query_only = ON')
+      throw new InlineChatDatabaseReadOnlyError()
+    }
+    assertExpectedWatermark(next.dbCreatedAt, expectedDbCreatedAt)
+    const thread = selectThreadBySessionId(db, sessionId)
+    db.exec('COMMIT')
+    return thread
+  } catch (error) {
+    if (db.isTransaction) {
+      db.exec('ROLLBACK')
+    }
+    throw error
   }
 }

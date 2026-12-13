@@ -232,7 +232,8 @@ export async function createInlineChatAnchorOrThread(
       selection: params.selection,
       firstMessage,
       ...(derivedTitle ? { title: derivedTitle } : {}),
-      clientOperationId: params.clientOperationId
+      clientOperationId: params.clientOperationId,
+      ...(signal ? { signal } : {})
     })
   } catch (error) {
     if (!alreadyExistsInDb && !(await safeReadInlineChatThreadBySession(db, sessionId))) {

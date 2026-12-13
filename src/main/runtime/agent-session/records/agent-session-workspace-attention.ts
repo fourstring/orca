@@ -1,10 +1,17 @@
 import type { StructuredAttentionRead } from '../../../../shared/agent-session/view/agent-session-attention'
 import type { AgentSessionConversationView } from '../../../../shared/agent-session/lifecycle/leases/agent-session-conversation-view'
 import {
+  AGENT_SESSION_RECORD_SCHEMA_VERSION,
   agentSessionExecutionLocationsEqual,
+  isAgentSessionExecutionLocation,
   type AgentSessionExecutionLocation
 } from '../../../../shared/agent-session/lifecycle/agent-session-record'
+import {
+  parseRoutableExecutionHostId,
+  type ExecutionHostId
+} from '../../../../shared/execution-host/execution-host'
 import type { JournalSqlDatabase } from '../../../native-chat/agent-session-journal/database/journal-sql-database'
+import type { AgentSessionStoreState } from './agent-session-store-state'
 
 /** Each saved chat in this workspace reports its committed cursor without opening it. */
 export async function readAgentSessionWorkspaceAttention(
@@ -38,4 +45,157 @@ export async function readAgentSessionWorkspaceAttention(
       })
   )
   return reads.flatMap((read) => (read ? [read] : []))
+}
+
+export type UnreadableWorkspaceKeyFn = (workspaceId: string) => string
+
+export type UnreadableOpenHoldQuery = {
+  executionHostId: ExecutionHostId
+  workspaceKey: string
+  queryWslDistro: string | null
+}
+
+type IndexedScopedHold = {
+  readonly executionHostId: ExecutionHostId
+  readonly wslDistro: string | null
+}
+
+type BuiltUnreadableHoldIndex = {
+  readonly hasUnscopedHold: boolean
+  readonly byWorkspaceKey: Map<string, IndexedScopedHold[]>
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function extractTrustedUnreadableLocation(
+  sessionId: string,
+  entry: { raw: unknown; conversation?: { location: AgentSessionExecutionLocation } }
+):
+  | { kind: 'trusted'; location: AgentSessionExecutionLocation; hostId: ExecutionHostId }
+  | { kind: 'untrusted' } {
+  if (entry.conversation) {
+    const { location } = entry.conversation
+    if (location.executionHostId !== location.executionHostId.trim()) {
+      return { kind: 'untrusted' }
+    }
+    const parsedHost = parseRoutableExecutionHostId(location.executionHostId)
+    return parsedHost ? { kind: 'trusted', location, hostId: parsedHost.id } : { kind: 'untrusted' }
+  }
+  const { raw } = entry
+  if (
+    !isPlainObject(raw) ||
+    raw.schemaVersion !== AGENT_SESSION_RECORD_SCHEMA_VERSION ||
+    raw.sessionId !== sessionId ||
+    !isAgentSessionExecutionLocation(raw.location)
+  ) {
+    return { kind: 'untrusted' }
+  }
+  const rawHostId = raw.location.executionHostId
+  if (rawHostId !== rawHostId.trim()) {
+    return { kind: 'untrusted' }
+  }
+  const parsedHost = parseRoutableExecutionHostId(rawHostId)
+  return parsedHost
+    ? { kind: 'trusted', location: raw.location, hostId: parsedHost.id }
+    : { kind: 'untrusted' }
+}
+
+/** Durable open/background membership derived directly from tab/background tables, independent of conversation decoding. */
+function isUnreadableRecordPotentiallyOpen(
+  state: AgentSessionStoreState,
+  sessionId: string
+): boolean {
+  const tabs = state.sessionTabs
+  if (tabs === null) {
+    return true
+  }
+  return (
+    tabs.tabIdFor(sessionId) !== undefined ||
+    tabs.isInBackground(sessionId) ||
+    !tabs.backgroundBackfilled
+  )
+}
+
+function buildUnreadableHoldIndex(
+  state: AgentSessionStoreState,
+  workspaceKeyOf: UnreadableWorkspaceKeyFn
+): BuiltUnreadableHoldIndex {
+  let hasUnscopedHold = false
+  const byWorkspaceKey = new Map<string, IndexedScopedHold[]>()
+  for (const [sessionId, entry] of state.unreadableRecords) {
+    if (!isUnreadableRecordPotentiallyOpen(state, sessionId)) {
+      continue
+    }
+    const attributed = extractTrustedUnreadableLocation(sessionId, entry)
+    if (attributed.kind === 'untrusted') {
+      hasUnscopedHold = true
+      break
+    }
+    const key = workspaceKeyOf(attributed.location.workspaceId)
+    const item: IndexedScopedHold = {
+      executionHostId: attributed.hostId,
+      wslDistro: attributed.location.wslDistro
+    }
+    const bucket = byWorkspaceKey.get(key)
+    if (bucket) {
+      bucket.push(item)
+    } else {
+      byWorkspaceKey.set(key, [item])
+    }
+  }
+  return { hasUnscopedHold, byWorkspaceKey }
+}
+
+function matchesWslDistroBoundary(
+  queryWslDistro: string | null,
+  recordWslDistro: string | null
+): boolean {
+  if (!queryWslDistro || !recordWslDistro) {
+    return true
+  }
+  return queryWslDistro.toLowerCase() === recordWslDistro.toLowerCase()
+}
+
+/** Per-store lazy cache of unreadable-open workspace holds, automatically invalidated on unreadableRecords/sessionTabs changes. */
+export class AgentSessionUnreadableOpenHoldIndex {
+  private readonly builtByKeyFn = new Map<UnreadableWorkspaceKeyFn, BuiltUnreadableHoldIndex>()
+  private lastUnreadableRecords: AgentSessionStoreState['unreadableRecords'] | null = null
+  private lastSessionTabs: AgentSessionStoreState['sessionTabs'] | undefined = undefined
+
+  hasHold(
+    state: AgentSessionStoreState,
+    query: UnreadableOpenHoldQuery,
+    workspaceKeyOf: UnreadableWorkspaceKeyFn
+  ): boolean {
+    if (state.unreadableRecords.size === 0) {
+      return false
+    }
+    if (
+      this.lastUnreadableRecords !== state.unreadableRecords ||
+      this.lastSessionTabs !== state.sessionTabs
+    ) {
+      this.builtByKeyFn.clear()
+      this.lastUnreadableRecords = state.unreadableRecords
+      this.lastSessionTabs = state.sessionTabs
+    }
+    let built = this.builtByKeyFn.get(workspaceKeyOf)
+    if (!built) {
+      built = buildUnreadableHoldIndex(state, workspaceKeyOf)
+      this.builtByKeyFn.set(workspaceKeyOf, built)
+    }
+    if (built.hasUnscopedHold) {
+      return true
+    }
+    const entries = built.byWorkspaceKey.get(query.workspaceKey)
+    return (
+      entries !== undefined &&
+      entries.some(
+        (entry) =>
+          entry.executionHostId === query.executionHostId &&
+          matchesWslDistroBoundary(query.queryWslDistro, entry.wslDistro)
+      )
+    )
+  }
 }

@@ -12,6 +12,7 @@ import type {
   InlineChatRenameThreadParams
 } from '../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
 import type { StructuredAgentSessionCaller } from '../native-chat/agent-session-wire/host/structured-agent-session-host-types'
+import type { DeleteThreadResult } from './inline-chat-database-types'
 import { throwIfInlineChatAborted } from './inline-chat-git-error-classification'
 import { InlineChatThreadNotFoundError } from './inline-chat-session-bridge'
 import {
@@ -30,7 +31,8 @@ async function assertSourceThreadAgentAllowed(
   ctx: InlineChatServiceMutationContext,
   sourceSessionId: string,
   explicitAgent: string | undefined,
-  assertAgentAllowed: ((agent: string) => void) | undefined
+  assertAgentAllowed: ((agent: string) => void) | undefined,
+  signal?: AbortSignal
 ): Promise<void> {
   if (!assertAgentAllowed) {
     return
@@ -40,11 +42,38 @@ async function assertSourceThreadAgentAllowed(
     return
   }
   const host = await ctx.ensureHost()
+  throwIfInlineChatAborted(signal)
   const sourceAgent =
     host.deps.store.getRecord(sourceSessionId)?.provider ??
     host.deps.store.getConversation(sourceSessionId)?.provider
   if (sourceAgent) {
     assertAgentAllowed(sourceAgent)
+  }
+}
+
+async function finishInlineChatForkOrBranch(
+  ctx: InlineChatServiceMutationContext,
+  worktreeIdentityKey: string,
+  result: Awaited<
+    ReturnType<ReturnType<InlineChatServiceMutationContext['ensureSessionBridge']>['forkThread']>
+  >
+): Promise<InlineChatForkResult> {
+  if (!result.replayed) {
+    emitThreadCreatedEvent(ctx.eventBus, {
+      repoCommonDirKey: result.anchor.repoCommonDirKey,
+      remoteKeys: result.remoteKeys,
+      anchor: result.anchor,
+      thread: result.thread
+    })
+  }
+  return {
+    thread: await projectSingleThreadResult({
+      thread: result.thread,
+      currentWorktreeIdentityKey: worktreeIdentityKey,
+      ctx: ctx.metadataContext(),
+      agentIdOverride: result.agentId,
+      supportsPermissionModeOverride: result.supportsPermissionMode
+    })
   }
 }
 
@@ -63,7 +92,13 @@ export async function forkInlineChatServiceThread(
   if (!db || !sourceThread) {
     throw new InlineChatThreadNotFoundError(params.sourceThreadId)
   }
-  await assertSourceThreadAgentAllowed(ctx, sourceThread.sessionId, undefined, assertAgentAllowed)
+  await assertSourceThreadAgentAllowed(
+    ctx,
+    sourceThread.sessionId,
+    undefined,
+    assertAgentAllowed,
+    signal
+  )
   throwIfInlineChatAborted(signal)
   const worktree = await resolveInlineChatWorktreeContext(ctx.runtime, params.worktree)
   throwIfInlineChatAborted(signal)
@@ -88,25 +123,10 @@ export async function forkInlineChatServiceThread(
     title: params.title,
     remoteKeys,
     expectedInstructionsKey,
-    clientOperationId: params.clientOperationId
+    clientOperationId: params.clientOperationId,
+    ...(signal ? { signal } : {})
   })
-  if (!forked.replayed) {
-    emitThreadCreatedEvent(ctx.eventBus, {
-      repoCommonDirKey: forked.anchor.repoCommonDirKey,
-      remoteKeys: forked.remoteKeys,
-      anchor: forked.anchor,
-      thread: forked.thread
-    })
-  }
-  return {
-    thread: await projectSingleThreadResult({
-      thread: forked.thread,
-      currentWorktreeIdentityKey: worktree.worktreeIdentityKey,
-      ctx: ctx.metadataContext(),
-      agentIdOverride: forked.agentId,
-      supportsPermissionModeOverride: forked.supportsPermissionMode
-    })
-  }
+  return finishInlineChatForkOrBranch(ctx, worktree.worktreeIdentityKey, forked)
 }
 
 export async function branchInlineChatServiceThread(
@@ -128,7 +148,8 @@ export async function branchInlineChatServiceThread(
     ctx,
     sourceThread.sessionId,
     params.agent,
-    assertAgentAllowed
+    assertAgentAllowed,
+    signal
   )
   throwIfInlineChatAborted(signal)
   const worktree = await resolveInlineChatWorktreeContext(ctx.runtime, params.worktree)
@@ -154,23 +175,37 @@ export async function branchInlineChatServiceThread(
     selection: params.selection,
     title: params.title,
     remoteKeys,
-    clientOperationId: params.clientOperationId
+    clientOperationId: params.clientOperationId,
+    ...(signal ? { signal } : {})
   })
-  if (!branched.replayed) {
-    emitThreadCreatedEvent(ctx.eventBus, {
-      repoCommonDirKey: branched.anchor.repoCommonDirKey,
-      remoteKeys: branched.remoteKeys,
-      anchor: branched.anchor,
-      thread: branched.thread
-    })
+  return finishInlineChatForkOrBranch(ctx, worktree.worktreeIdentityKey, branched)
+}
+
+function emitDeletedThreadEvents(
+  ctx: InlineChatServiceMutationContext,
+  removed: DeleteThreadResult,
+  threadId: string
+): void {
+  if (!removed.deleted || !removed.anchorId || !removed.sessionId || !removed.repoCommonDirKey) {
+    return
   }
-  return {
-    thread: await projectSingleThreadResult({
-      thread: branched.thread,
-      currentWorktreeIdentityKey: worktree.worktreeIdentityKey,
-      ctx: ctx.metadataContext(),
-      agentIdOverride: branched.agentId,
-      supportsPermissionModeOverride: branched.supportsPermissionMode
+  ctx.forgetSession(removed.sessionId)
+  ctx.eventBus.emit({
+    type: 'threadDeleted',
+    repoCommonDirKey: removed.repoCommonDirKey,
+    remoteKeys: removed.remoteKeys,
+    anchorId: removed.anchorId,
+    threadId,
+    sessionId: removed.sessionId,
+    anchorDeleted: removed.anchorDeleted
+  })
+  if (removed.anchorDeleted && removed.anchorFilePath) {
+    ctx.eventBus.emit({
+      type: 'anchorDeleted',
+      repoCommonDirKey: removed.repoCommonDirKey,
+      remoteKeys: removed.remoteKeys,
+      anchorId: removed.anchorId,
+      anchorFilePath: removed.anchorFilePath
     })
   }
 }
@@ -187,27 +222,8 @@ export async function deleteInlineChatServiceThread(
   if (result.outcome === 'refused') {
     return { outcome: 'refused', reason: result.reason }
   }
-  const removed = result.deletedThread
-  if (removed?.deleted && removed.anchorId && removed.sessionId && removed.repoCommonDirKey) {
-    ctx.forgetSession(removed.sessionId)
-    ctx.eventBus.emit({
-      type: 'threadDeleted',
-      repoCommonDirKey: removed.repoCommonDirKey,
-      remoteKeys: removed.remoteKeys,
-      anchorId: removed.anchorId,
-      threadId: params.threadId,
-      sessionId: removed.sessionId,
-      anchorDeleted: removed.anchorDeleted
-    })
-    if (removed.anchorDeleted && removed.anchorFilePath) {
-      ctx.eventBus.emit({
-        type: 'anchorDeleted',
-        repoCommonDirKey: removed.repoCommonDirKey,
-        remoteKeys: removed.remoteKeys,
-        anchorId: removed.anchorId,
-        anchorFilePath: removed.anchorFilePath
-      })
-    }
+  if (result.deletedThread) {
+    emitDeletedThreadEvents(ctx, result.deletedThread, params.threadId)
   }
   return {
     outcome: 'deleted',
@@ -228,26 +244,12 @@ export async function deleteInlineChatServiceAnchor(
   const result = await ctx.ensureSessionBridge(db).deleteAnchor(params.anchorId)
   if (result.outcome === 'refused') {
     for (const removed of result.partiallyDeletedThreads) {
-      if (removed.deleted && removed.anchorId && removed.sessionId && removed.repoCommonDirKey) {
-        ctx.forgetSession(removed.sessionId)
-        ctx.eventBus.emit({
-          type: 'threadDeleted',
-          repoCommonDirKey: removed.repoCommonDirKey,
-          remoteKeys: removed.remoteKeys,
-          anchorId: removed.anchorId,
-          threadId: threadIdBySession.get(removed.sessionId) ?? removed.sessionId,
-          sessionId: removed.sessionId,
-          anchorDeleted: removed.anchorDeleted
-        })
-        if (removed.anchorDeleted && removed.anchorFilePath) {
-          ctx.eventBus.emit({
-            type: 'anchorDeleted',
-            repoCommonDirKey: removed.repoCommonDirKey,
-            remoteKeys: removed.remoteKeys,
-            anchorId: removed.anchorId,
-            anchorFilePath: removed.anchorFilePath
-          })
-        }
+      if (removed.sessionId) {
+        emitDeletedThreadEvents(
+          ctx,
+          removed,
+          threadIdBySession.get(removed.sessionId) ?? removed.sessionId
+        )
       }
     }
     return { outcome: 'refused', reason: result.reason }

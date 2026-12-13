@@ -3,86 +3,66 @@ import {
   InlineChatDatabaseReplacedError
 } from '../inline-chat-database-types'
 import type * as DbTypes from '../inline-chat-database-types'
+import { markInlineChatSessionLinkageSync } from '../inline-chat-session-deletion'
 import type {
   InlineChatDatabaseClient,
   InlineChatDbGenerationFence,
   InlineChatDbMethodOp
 } from './inline-chat-db-client-interface'
-import type {
-  InlineChatDbOpenState,
-  InlineChatDbWorkerCaller,
-  InlineChatDbWorkerCallOptions
+import {
+  InlineChatDbHandleSession,
+  type InlineChatDbOpenState,
+  type InlineChatDbWorkerCaller,
+  type InlineChatDbWorkerCallOptions
 } from './inline-chat-db-worker-protocol'
 
 export type { InlineChatDbWorkerCaller, InlineChatDbWorkerCallOptions }
 
 export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
-  private closed = false
-  private _openState: InlineChatDbOpenState
-  private readonly initialFileIdentity: string | null
-  private readonly initialDbCreatedAt: number | null
-  private _fileReplaced = false
+  private readonly session: InlineChatDbHandleSession
 
   constructor(
-    private readonly client: InlineChatDbWorkerCaller,
+    client: InlineChatDbWorkerCaller,
     readonly dbPath: string,
-    private readonly workerPathKey: string,
+    workerPathKey: string,
     initialOpenState: InlineChatDbOpenState,
-    private readonly now: () => number
+    now: () => number
   ) {
-    this._openState = initialOpenState
-    this.initialFileIdentity = initialOpenState.fileIdentity
-    this.initialDbCreatedAt = initialOpenState.dbCreatedAt
+    this.session = new InlineChatDbHandleSession(client, workerPathKey, initialOpenState, now)
   }
 
   get readOnly(): boolean {
-    return this._openState.readOnly
+    return this.session.openState.readOnly
   }
   get openGeneration(): string {
-    return this._openState.openGeneration
+    return this.session.openState.openGeneration
   }
   get fileIdentity(): string | null {
-    return this._openState.fileIdentity
+    return this.session.openState.fileIdentity
   }
   get fileReplaced(): boolean {
-    return this._fileReplaced
+    return this.session.fileReplaced
   }
-  isOpen = (): boolean => !this.closed
-  isWorkerRetiring = (): boolean => this.client.isRetiring?.() ?? false
+  isOpen = (): boolean => this.session.isOpen()
+  isWorkerRetiring = (): boolean => this.session.client.isRetiring?.() ?? false
   waitForWorkerRetirement = (timeoutMs?: number): Promise<boolean> =>
-    this.client.waitForRetirement ? this.client.waitForRetirement(timeoutMs) : Promise.resolve(true)
-
-  async close(): Promise<void> {
-    if (this.closed) {
-      return
-    }
-    this.closed = true
-    await this.client.call('inlineChat', this.workerPathKey, 'close', [], undefined, {
-      onlyExistingWorker: true
-    })
-  }
+    this.session.client.waitForRetirement
+      ? this.session.client.waitForRetirement(timeoutMs)
+      : Promise.resolve(true)
+  close = (): Promise<void> => this.session.close()
 
   async refreshOpenState(fence?: InlineChatDbGenerationFence): Promise<InlineChatDbOpenState> {
-    if (this.closed) {
-      throw new Error('InlineChatDatabase is closed')
-    }
-    if (this._fileReplaced) {
-      throw new InlineChatDatabaseReplacedError()
-    }
-    const refreshed = await this.client.call(
-      'inlineChat',
-      this.workerPathKey,
+    const refreshed = await this.session.callFenced<InlineChatDbOpenState>(
       'refreshOpenState',
       [],
-      this.now(),
-      this.buildCallOptions(fence)
+      this.session.now(),
+      fence
     )
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: worker `inlineChat.refreshOpenState` returns InlineChatDbOpenState.
-    this.syncOpenState(refreshed as InlineChatDbOpenState)
-    if (this._fileReplaced) {
+    this.session.syncOpenState(refreshed)
+    if (this.session.fileReplaced) {
       throw new InlineChatDatabaseReplacedError()
     }
-    return this._openState
+    return this.session.openState
   }
 
   async verifyWritable(fence?: InlineChatDbGenerationFence): Promise<InlineChatDbOpenState> {
@@ -97,17 +77,17 @@ export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
     this.invoke<number | null>('getDbCreatedAt', [], false, fence)
 
   async checkIntegrity(fence?: InlineChatDbGenerationFence): Promise<boolean> {
-    if (this.closed || this._fileReplaced) {
+    if (!this.session.isOpen() || this.session.fileReplaced) {
       return false
     }
     try {
       const ok = await this.invoke<boolean>('checkIntegrity', [], false, fence)
       return (
         ok &&
-        !this.closed &&
-        !this._fileReplaced &&
+        this.session.isOpen() &&
+        !this.session.fileReplaced &&
         (fence?.expectedOpenGeneration === undefined ||
-          this._openState.openGeneration === fence.expectedOpenGeneration)
+          this.session.openState.openGeneration === fence.expectedOpenGeneration)
       )
     } catch {
       return false
@@ -167,7 +147,7 @@ export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
     sessionId: string,
     fence?: InlineChatDbGenerationFence
   ): Promise<DbTypes.InlineChatThreadRecord | null> =>
-    this.invoke('getThreadBySessionId', [sessionId], false, fence)
+    this.invoke('getThreadBySessionId', [sessionId], fence?.requireWritable === true, fence)
 
   listThreadsForAnchor = (anchorId: string): Promise<DbTypes.InlineChatThreadRecord[]> =>
     this.invoke('listThreadsForAnchor', [anchorId])
@@ -178,15 +158,27 @@ export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
   createAnchorAndThread = (
     anchorInput: DbTypes.CreateInlineChatAnchorInput,
     threadInput: DbTypes.CreateInlineChatThreadInput
-  ): Promise<DbTypes.CreateAnchorAndThreadResult> =>
-    this.invoke('createAnchorAndThread', [anchorInput, threadInput], true)
+  ): Promise<DbTypes.CreateAnchorAndThreadResult> => {
+    const reservation = markInlineChatSessionLinkageSync(threadInput.sessionId)
+    return this.invoke<DbTypes.CreateAnchorAndThreadResult>(
+      'createAnchorAndThread',
+      [anchorInput, threadInput],
+      true
+    ).finally(() => reservation.release())
+  }
 
   createThreadOnAnchor = (
     anchorId: string,
     threadInput: DbTypes.CreateInlineChatThreadInput,
     remoteKeys: readonly string[] = []
-  ): Promise<DbTypes.CreateThreadOnAnchorResult> =>
-    this.invoke('createThreadOnAnchor', [anchorId, threadInput, [...remoteKeys]], true)
+  ): Promise<DbTypes.CreateThreadOnAnchorResult> => {
+    const reservation = markInlineChatSessionLinkageSync(threadInput.sessionId)
+    return this.invoke<DbTypes.CreateThreadOnAnchorResult>(
+      'createThreadOnAnchor',
+      [anchorId, threadInput, [...remoteKeys]],
+      true
+    ).finally(() => reservation.release())
+  }
 
   promoteUncommittedAnchor = (
     input: DbTypes.PromoteUncommittedAnchorInput
@@ -203,15 +195,7 @@ export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
     updatedAt?: number,
     guard?: DbTypes.UncommittedAnchorGuard
   ): Promise<boolean> =>
-    this.invoke(
-      'markUncommittedAnchorOrphaned',
-      guard !== undefined
-        ? [anchorId, updatedAt ?? this.now(), guard]
-        : updatedAt === undefined
-          ? [anchorId]
-          : [anchorId, updatedAt],
-      guard === undefined && updatedAt === undefined
-    )
+    this.invokeWithTimestamp('markUncommittedAnchorOrphaned', [anchorId], updatedAt, guard)
 
   reanchorAnchor = (
     input: DbTypes.ReanchorAnchorInput
@@ -230,14 +214,11 @@ export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
     updatedAt?: number,
     guard?: DbTypes.TrunkTrackingAnchorGuard
   ): Promise<boolean> =>
-    this.invoke(
+    this.invokeWithTimestamp(
       'touchTrunkTracking',
-      guard !== undefined
-        ? [anchorId, repoCommonDirKey, branchRef, updatedAt ?? this.now(), guard]
-        : updatedAt === undefined
-          ? [anchorId, repoCommonDirKey, branchRef]
-          : [anchorId, repoCommonDirKey, branchRef, updatedAt],
-      guard === undefined && updatedAt === undefined
+      [anchorId, repoCommonDirKey, branchRef],
+      updatedAt,
+      guard
     )
 
   renameThread = (
@@ -246,15 +227,7 @@ export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
     updatedAt?: number,
     options?: { onlyIfBlank?: boolean }
   ): Promise<DbTypes.InlineChatThreadRecord | null> =>
-    this.invoke(
-      'renameThread',
-      options !== undefined
-        ? [threadId, title, updatedAt ?? this.now(), options]
-        : updatedAt === undefined
-          ? [threadId, title]
-          : [threadId, title, updatedAt],
-      options === undefined && updatedAt === undefined
-    )
+    this.invokeWithTimestamp('renameThread', [threadId, title], updatedAt, options)
 
   updateThreadDeliveredInstructions = (
     threadId: string,
@@ -262,12 +235,10 @@ export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
     deliveredInstructionsContext: string | null,
     updatedAt?: number
   ): Promise<boolean> =>
-    this.invoke(
+    this.invokeWithTimestamp(
       'updateThreadDeliveredInstructions',
-      updatedAt === undefined
-        ? [threadId, deliveredInstructionsKey, deliveredInstructionsContext]
-        : [threadId, deliveredInstructionsKey, deliveredInstructionsContext, updatedAt],
-      updatedAt === undefined
+      [threadId, deliveredInstructionsKey, deliveredInstructionsContext],
+      updatedAt
     )
 
   deleteThread = (threadId: string): Promise<DbTypes.DeleteThreadResult> =>
@@ -279,26 +250,19 @@ export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
   deleteAnchor = (anchorId: string): Promise<DbTypes.DeleteAnchorResult> =>
     this.invoke('deleteAnchor', [anchorId])
 
-  private buildCallOptions(fence?: InlineChatDbGenerationFence): InlineChatDbWorkerCallOptions {
-    return {
-      expectedFileIdentity: this.initialFileIdentity,
-      ...(fence?.expectedOpenGeneration !== undefined
-        ? { expectedOpenGeneration: fence.expectedOpenGeneration }
-        : {}),
-      onOpenState: (openState) => this.syncOpenState(openState)
-    }
-  }
-
-  private syncOpenState(next: InlineChatDbOpenState): void {
-    if (
-      (this.initialFileIdentity !== null && next.fileIdentity !== this.initialFileIdentity) ||
-      (this.initialDbCreatedAt !== null &&
-        next.dbCreatedAt !== null &&
-        next.dbCreatedAt !== this.initialDbCreatedAt)
-    ) {
-      this._fileReplaced = true
-    }
-    this._openState = next
+  private invokeWithTimestamp<T>(
+    op: InlineChatDbMethodOp,
+    head: unknown[],
+    updatedAt: number | undefined,
+    tail?: unknown
+  ): Promise<T> {
+    const args =
+      tail !== undefined
+        ? [...head, updatedAt ?? this.session.now(), tail]
+        : updatedAt === undefined
+          ? head
+          : [...head, updatedAt]
+    return this.invoke<T>(op, args, tail === undefined && updatedAt === undefined)
   }
 
   private invoke<T>(
@@ -307,20 +271,6 @@ export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
     passNow = false,
     fence?: InlineChatDbGenerationFence
   ): Promise<T> {
-    if (this.closed) {
-      return Promise.reject(new Error('InlineChatDatabase is closed'))
-    }
-    if (this._fileReplaced) {
-      return Promise.reject(new InlineChatDatabaseReplacedError())
-    }
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: worker method returns the exact contract type for `op`.
-    return this.client.call(
-      'inlineChat',
-      this.workerPathKey,
-      op,
-      args,
-      passNow ? this.now() : undefined,
-      this.buildCallOptions(fence)
-    ) as Promise<T>
+    return this.session.callFenced<T>(op, args, passNow ? this.session.now() : undefined, fence)
   }
 }

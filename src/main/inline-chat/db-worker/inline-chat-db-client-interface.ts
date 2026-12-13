@@ -21,7 +21,12 @@ import type {
   UpsertTrunkTrackingInput,
   UpsertTrunkTrackingResult
 } from '../inline-chat-database-types'
-import type { InlineChatDbOpenState } from './inline-chat-db-worker-protocol'
+import type {
+  InlineChatDbGenerationFence,
+  InlineChatDbOpenState
+} from './inline-chat-db-worker-protocol'
+
+export type { InlineChatDbGenerationFence }
 
 export const INLINE_CHAT_DB_METHOD_OPS = [
   'getDbCreatedAt',
@@ -58,10 +63,6 @@ export type InlineChatDbMethodOp = (typeof INLINE_CHAT_DB_METHOD_OPS)[number]
 
 export function isInlineChatDbMethodOp(op: string): op is InlineChatDbMethodOp {
   return INLINE_CHAT_DB_METHOD_OPS.some((entry) => entry === op)
-}
-
-export type InlineChatDbGenerationFence = {
-  expectedOpenGeneration?: string
 }
 
 /** Async worker-backed interface mirroring every InlineChatDatabase operation off the main loop. */

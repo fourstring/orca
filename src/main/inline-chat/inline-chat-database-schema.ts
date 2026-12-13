@@ -6,6 +6,7 @@ import {
   type SqliteMigration,
   type SqliteSchemaAccess
 } from '../sqlite/sqlite-schema-write-floor'
+import { InlineChatDatabaseReplacedError } from './inline-chat-database-types'
 import {
   computeInlineChatDedupKey,
   computeOrphanedAnchorDedupKey,
@@ -136,30 +137,9 @@ export function migrateInlineChatDatabase(db: SyncDatabase): SqliteSchemaAccess 
   return migrateSqliteSchema(db, INLINE_CHAT_MIGRATIONS)
 }
 
-/** Probes write-floor before any write pragma so newer read-only databases are never modified on open. */
-export function bootstrapInlineChatDatabase(
-  db: SyncDatabase,
-  dbPath: string,
-  now: () => number
-): { schemaAccess: SqliteSchemaAccess; dbCreatedAt: number | null } {
-  db.pragma('busy_timeout = 5000')
-  db.pragma('foreign_keys = ON')
-  const probedAccess = sqliteSchemaAccess(db, INLINE_CHAT_MIGRATIONS.length)
-  if (probedAccess === 'read-only') {
-    db.pragma('query_only = ON')
-    return { schemaAccess: 'read-only', dbCreatedAt: readDbCreatedAt(db) }
-  }
-  db.pragma('journal_mode = WAL')
-  const schemaAccess = migrateInlineChatDatabase(db)
-  if (schemaAccess === 'read-only') {
-    db.pragma('query_only = ON')
-    return { schemaAccess: 'read-only', dbCreatedAt: readDbCreatedAt(db) }
-  }
-  const dbCreatedAt = ensureInlineChatDbCreatedAt(db, now(), schemaAccess)
-  if (dbPath !== ':memory:') {
-    hardenSqliteDatabaseFiles(dbPath)
-  }
-  return { schemaAccess, dbCreatedAt }
+export type InlineChatDatabaseOpenSnapshot = {
+  schemaAccess: SqliteSchemaAccess
+  dbCreatedAt: number | null
 }
 
 export function readDbCreatedAt(db: SyncDatabase): number | null {
@@ -169,8 +149,7 @@ export function readDbCreatedAt(db: SyncDatabase): number | null {
   if (!hasMeta) {
     return null
   }
-  const row = db.prepare("SELECT value FROM schema_meta WHERE key = 'db_created_at'").get()
-  const raw = row?.value
+  const raw = db.prepare("SELECT value FROM schema_meta WHERE key = 'db_created_at'").get()?.value
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     return raw
   }
@@ -193,11 +172,8 @@ export function ensureInlineChatDbCreatedAt(
   access: SqliteSchemaAccess
 ): number | null {
   const existing = readDbCreatedAt(db)
-  if (existing !== null) {
+  if (existing !== null || access === 'read-only') {
     return existing
-  }
-  if (access === 'read-only') {
-    return null
   }
   const watermark = Math.trunc(nowMs)
   db.exec('BEGIN IMMEDIATE')
@@ -216,29 +192,82 @@ export function ensureInlineChatDbCreatedAt(
   }
 }
 
+/** Probes write-floor and optional logical watermark before any write pragma so newer or replaced databases are never modified on open. */
+export function bootstrapInlineChatDatabase(
+  db: SyncDatabase,
+  dbPath: string,
+  now: () => number,
+  options: { expectedDbCreatedAt?: number | null } = {}
+): InlineChatDatabaseOpenSnapshot {
+  db.pragma('busy_timeout = 5000')
+  db.pragma('foreign_keys = ON')
+  if (
+    options.expectedDbCreatedAt !== undefined &&
+    options.expectedDbCreatedAt !== null &&
+    readDbCreatedAt(db) !== options.expectedDbCreatedAt
+  ) {
+    throw new InlineChatDatabaseReplacedError('Inline chat database logical identity changed')
+  }
+  const probedAccess = sqliteSchemaAccess(db, INLINE_CHAT_MIGRATIONS.length)
+  if (probedAccess === 'read-only') {
+    db.pragma('query_only = ON')
+    return { schemaAccess: 'read-only', dbCreatedAt: readDbCreatedAt(db) }
+  }
+  db.pragma('journal_mode = WAL')
+  const schemaAccess = migrateInlineChatDatabase(db)
+  if (schemaAccess === 'read-only') {
+    db.pragma('query_only = ON')
+    return { schemaAccess: 'read-only', dbCreatedAt: readDbCreatedAt(db) }
+  }
+  const dbCreatedAt = ensureInlineChatDbCreatedAt(db, now(), schemaAccess)
+  if (
+    options.expectedDbCreatedAt !== undefined &&
+    options.expectedDbCreatedAt !== null &&
+    dbCreatedAt !== options.expectedDbCreatedAt
+  ) {
+    throw new InlineChatDatabaseReplacedError('Inline chat database logical identity changed')
+  }
+  if (dbPath !== ':memory:') {
+    hardenSqliteDatabaseFiles(dbPath)
+  }
+  return { schemaAccess, dbCreatedAt }
+}
+
 export function refreshInlineChatDatabaseSchemaAccess(
   db: SyncDatabase,
   currentAccess: SqliteSchemaAccess,
   currentDbCreatedAt: number | null,
-  now: () => number
-): { schemaAccess: SqliteSchemaAccess; dbCreatedAt: number | null } {
+  now: () => number,
+  options: { allowWriteMigration?: boolean } = {}
+): InlineChatDatabaseOpenSnapshot {
   const probed = sqliteSchemaAccess(db, INLINE_CHAT_MIGRATIONS.length)
   if (probed === 'read-only') {
-    if (currentAccess !== 'read-only') {
+    if (currentAccess !== 'read-only' && !db.isTransaction) {
       db.pragma('query_only = ON')
     }
     return { schemaAccess: 'read-only', dbCreatedAt: readDbCreatedAt(db) }
   }
   if (currentAccess === 'read-only') {
+    if (options.allowWriteMigration === false) {
+      return { schemaAccess: probed, dbCreatedAt: readDbCreatedAt(db) }
+    }
+    const liveBeforeMigrate = readDbCreatedAt(db)
+    if (currentDbCreatedAt !== null && liveBeforeMigrate !== currentDbCreatedAt) {
+      return { schemaAccess: probed, dbCreatedAt: liveBeforeMigrate }
+    }
     db.pragma('query_only = OFF')
     const migrated = migrateInlineChatDatabase(db)
     if (migrated === 'read-only') {
       db.pragma('query_only = ON')
       return { schemaAccess: 'read-only', dbCreatedAt: readDbCreatedAt(db) }
     }
-    return { schemaAccess: migrated, dbCreatedAt: ensureInlineChatDbCreatedAt(db, now(), migrated) }
+    const dbCreatedAt =
+      currentDbCreatedAt === null
+        ? ensureInlineChatDbCreatedAt(db, now(), migrated)
+        : readDbCreatedAt(db)
+    return { schemaAccess: migrated, dbCreatedAt }
   }
-  return { schemaAccess: probed, dbCreatedAt: currentDbCreatedAt }
+  return { schemaAccess: probed, dbCreatedAt: readDbCreatedAt(db) }
 }
 
 export function checkInlineChatDatabaseIntegrity(db: SyncDatabase): boolean {

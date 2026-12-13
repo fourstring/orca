@@ -69,14 +69,36 @@ function handleInlineChatStoreRequest(request: InlineChatDbWorkerRequest): Inlin
     const createIfMissing = request.createIfMissing !== false
     const existing = getOpenedInlineChatEntry(request.path)
     if (existing && syncEntryIdentityAndAccess(request.path, existing, true)) {
+      assertInlineChatRequestFences(request, existing)
       const openState = snapshotInlineChatOpenState(existing)
       return { value: openState, openState }
     }
     const physicalPath = physicalInlineChatDbPath(request.path)
     if (physicalPath !== ':memory:' && !createIfMissing) {
-      if (!readInlineChatFileIdentity(physicalPath).exists) {
+      const preStat = readInlineChatFileIdentity(physicalPath)
+      if (!preStat.exists) {
+        if (request.expectedFileIdentity !== undefined && request.expectedFileIdentity !== null) {
+          throw new InlineChatDatabaseReplacedError(
+            'Inline chat database file vanished before open'
+          )
+        }
         return { value: null }
       }
+      if (
+        request.expectedFileIdentity !== undefined &&
+        request.expectedFileIdentity !== null &&
+        preStat.identity !== request.expectedFileIdentity
+      ) {
+        throw new InlineChatDatabaseReplacedError(
+          'Inline chat database file identity changed before open'
+        )
+      }
+      const entry = openFreshInlineChatEntry(request.path, request.nowMs, {
+        fileMustExist: true,
+        expectedPreOpenIdentity: preStat.identity
+      })
+      const openState = snapshotInlineChatOpenState(entry)
+      return { value: openState, openState }
     }
     const entry = openFreshInlineChatEntry(request.path, request.nowMs)
     const openState = snapshotInlineChatOpenState(entry)
@@ -89,27 +111,57 @@ function handleInlineChatStoreRequest(request: InlineChatDbWorkerRequest): Inlin
   if (request.op === 'refreshOpenState') {
     let entry = getOpenedInlineChatEntry(request.path)
     if (!entry || !syncEntryIdentityAndAccess(request.path, entry, true)) {
-      entry = reopenExistingInlineChatEntry(request.path, request.nowMs)
+      entry = reopenExistingInlineChatEntry(request.path, request.nowMs, request)
     }
     assertInlineChatRequestFences(request, entry)
     const openState = snapshotInlineChatOpenState(entry)
     return { value: openState, openState }
+  }
+  if (request.op === 'getThreadBySessionId' && request.requireWritable) {
+    const sessionId = typeof request.args[0] === 'string' ? request.args[0] : ''
+    let entry = getOpenedInlineChatEntry(request.path)
+    if (!entry || !syncEntryIdentityAndAccess(request.path, entry, false)) {
+      entry = reopenExistingInlineChatEntry(request.path, request.nowMs, request)
+    }
+    assertInlineChatRequestFences(request, entry)
+    entry.nowMs = request.nowMs
+    let thread: unknown
+    try {
+      thread = entry.db.getThreadBySessionIdWritable(sessionId, request.expectedDbCreatedAt)
+    } finally {
+      entry.nowMs = undefined
+      if (entry.db.isOpen()) {
+        recordEntryAccessChange(entry)
+      }
+    }
+    if (!syncEntryIdentityAndAccess(request.path, entry, false)) {
+      throw new InlineChatDatabaseReplacedError(
+        'Inline chat database file vanished or changed during writable lookup'
+      )
+    }
+    assertInlineChatRequestFences(request, entry)
+    return { value: thread, openState: snapshotInlineChatOpenState(entry) }
   }
   if (!isInlineChatDbMethodOp(request.op)) {
     throw new Error(`The inline-chat DB worker has no inlineChat.${request.op}.`)
   }
   let entry = getOpenedInlineChatEntry(request.path)
   if (!entry || !syncEntryIdentityAndAccess(request.path, entry, false)) {
-    entry = reopenExistingInlineChatEntry(request.path, request.nowMs)
+    entry = reopenExistingInlineChatEntry(request.path, request.nowMs, request)
   }
   assertInlineChatRequestFences(request, entry)
   entry.nowMs = request.nowMs
+  entry.db.setRequestExpectedDbCreatedAt(request.expectedDbCreatedAt)
   try {
     const value = callInlineChatDbMethod(entry.db, request.op, request.args)
     recordEntryAccessChange(entry)
     return { value, openState: snapshotInlineChatOpenState(entry) }
   } finally {
     entry.nowMs = undefined
+    if (entry.db.isOpen()) {
+      entry.db.setRequestExpectedDbCreatedAt(undefined)
+      recordEntryAccessChange(entry)
+    }
   }
 }
 

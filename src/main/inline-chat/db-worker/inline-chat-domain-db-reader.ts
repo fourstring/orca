@@ -1,6 +1,6 @@
 // Worker-only read-only SQLite queries against agent-session-domain.db for inline-chat metadata,
 // forgotten-chat tombstones, and provider-handle indexing.
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { isSqliteAvailable } from '../../sqlite/sqlite-availability'
 import SyncDatabase from '../../sqlite/sync-database'
 import {
@@ -153,16 +153,75 @@ export function readDomainForgottenChatTombstones(
   return warning ? { tombstones: [...tombstones], warning } : { tombstones: [...tombstones] }
 }
 
-/** Reads raw `purpose = 'inline-chat'` rows from agent-session-domain.db; fails closed (`readable: false`) on any missing/corrupt/unreadable evidence. */
+function isMissingPathError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    'code' in error &&
+    (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+  )
+}
+
+function statOptionalSync(
+  filePath: string
+): { kind: 'missing' } | { kind: 'unreadable' } | { kind: 'present'; token: string } {
+  try {
+    const info = statSync(filePath, { bigint: true })
+    return { kind: 'present', token: `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}` }
+  } catch (error) {
+    return isMissingPathError(error) ? { kind: 'missing' } : { kind: 'unreadable' }
+  }
+}
+
+/** Captures a coherent main + `-wal` + main-recheck file identity stamp synchronously inside the worker. */
+function readCoherentDomainFileStampSync(
+  domainDbPath: string
+):
+  | { kind: 'present'; stamp: string }
+  | { kind: 'changed' }
+  | { kind: 'unreadable'; reason: string } {
+  const mainBefore = statOptionalSync(domainDbPath)
+  if (mainBefore.kind === 'missing') {
+    return { kind: 'unreadable', reason: 'Domain database file is missing or inaccessible' }
+  }
+  if (mainBefore.kind === 'unreadable') {
+    return { kind: 'unreadable', reason: 'Domain database file could not be inspected' }
+  }
+  const wal = statOptionalSync(`${domainDbPath}-wal`)
+  if (wal.kind === 'unreadable') {
+    return { kind: 'unreadable', reason: 'Domain database WAL file could not be inspected' }
+  }
+  const mainAfter = statOptionalSync(domainDbPath)
+  if (mainAfter.kind !== 'present') {
+    return { kind: 'unreadable', reason: 'Domain database file vanished during inspection' }
+  }
+  if (mainAfter.token !== mainBefore.token) {
+    return { kind: 'changed' }
+  }
+  return {
+    kind: 'present',
+    stamp: `${mainBefore.token}|${wal.kind === 'present' ? wal.token : ''}`
+  }
+}
+
+/** Reads raw `purpose = 'inline-chat'` rows from agent-session-domain.db; fails closed (`readable: false`) on any missing/corrupt/unreadable evidence or mid-read file change. */
 export function readDomainProviderHandleRows(domainDbPath: string): DomainProviderHandleReadResult {
   if (!isSqliteAvailable()) {
     return { readable: false, rows: [], warning: 'SQLite is unavailable' }
   }
-  if (!existsSync(domainDbPath)) {
+  const beforeStamp = readCoherentDomainFileStampSync(domainDbPath)
+  if (beforeStamp.kind === 'changed') {
     return {
       readable: false,
       rows: [],
-      warning: 'Domain database file is missing or inaccessible'
+      changed: true,
+      warning: 'Domain database file changed before read'
+    }
+  }
+  if (beforeStamp.kind === 'unreadable') {
+    return {
+      readable: false,
+      rows: [],
+      warning: beforeStamp.reason
     }
   }
   let db: SyncDatabase | null = null
@@ -221,7 +280,26 @@ export function readDomainProviderHandleRows(domainDbPath: string): DomainProvid
       }
       rows.push({ sessionId: row.session_id, recordJson: row.record_json })
     }
-    return { readable: true, rows }
+    const afterStamp = readCoherentDomainFileStampSync(domainDbPath)
+    if (
+      afterStamp.kind === 'changed' ||
+      (afterStamp.kind === 'present' && afterStamp.stamp !== beforeStamp.stamp)
+    ) {
+      return {
+        readable: false,
+        rows: [],
+        changed: true,
+        warning: 'Domain database file changed during read'
+      }
+    }
+    if (afterStamp.kind === 'unreadable') {
+      return {
+        readable: false,
+        rows: [],
+        warning: afterStamp.reason
+      }
+    }
+    return { readable: true, rows, fileStamp: beforeStamp.stamp }
   } catch (error) {
     return { readable: false, rows: [], warning: errorText(error) }
   } finally {

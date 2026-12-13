@@ -1,7 +1,7 @@
 // @orca-isolated-worker -- Suite hooks own the temporary esbuild worker bundle and real Worker thread.
 import { build } from 'esbuild'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -9,17 +9,32 @@ import { LOCAL_EXECUTION_HOST_ID } from '../../../shared/execution-host/executio
 import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../native-chat/agent-session-journal/database/journal-domain-schema-001'
 import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
 import { spawnWorkerThread } from '../../worker-threads/worker-thread-spawn'
+import { inProcessWorker } from '../../worker-threads/in-process-worker.test-fixture'
 import { migrateSqliteSchema, type SqliteMigration } from '../../sqlite/sqlite-schema-write-floor'
 import SyncDatabase from '../../sqlite/sync-database'
+import { InlineChatDatabaseLifecycle } from '../inline-chat-database-lifecycle'
 import { INLINE_CHAT_MIGRATIONS } from '../inline-chat-database-schema'
-import { InlineChatDatabaseReadOnlyError } from '../inline-chat-database-types'
+import {
+  InlineChatDatabaseReadOnlyError,
+  InlineChatDatabaseReplacedError
+} from '../inline-chat-database-types'
 import { InlineChatEventBus } from '../inline-chat-event-bus'
-import { DB_CREATED_AT, QUIET_LOGGER } from '../inline-chat-lifecycle-maintenance.test-fixture'
+import {
+  DB_CREATED_AT,
+  makeAnchorInput,
+  makeInlineRecord,
+  QUIET_LOGGER
+} from '../inline-chat-lifecycle-maintenance.test-fixture'
+import { sweepOrphanedInlineChatSessions } from '../inline-chat-orphan-sweep'
 import {
   readInlineChatProviderHandleIndex,
   resetInlineChatProviderHandleIndexForTests
 } from '../inline-chat-provider-handle-index'
 import { InlineChatService } from '../inline-chat-service'
+import {
+  deleteInlineChatServiceAnchor,
+  deleteInlineChatServiceThread
+} from '../inline-chat-service-branch-delete'
 import type { InlineChatServiceMutationContext } from '../inline-chat-service-create'
 import { reanchorInlineChatServiceAnchor } from '../inline-chat-service-reanchor'
 import { InlineChatTurnContextController } from '../inline-chat-turn-context-wiring'
@@ -31,7 +46,11 @@ import {
   resetSharedInlineChatDbWorkerClient,
   setSharedInlineChatDbWorkerFactory
 } from './inline-chat-db-worker-client'
-import type { InlineChatDbWorkerResponse } from './inline-chat-db-worker-protocol'
+import { handleInlineChatDbRequest } from './inline-chat-db-worker-entry'
+import type {
+  InlineChatDbWorkerRequest,
+  InlineChatDbWorkerResponse
+} from './inline-chat-db-worker-protocol'
 
 const COMMIT_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const COMMIT_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
@@ -62,6 +81,7 @@ beforeAll(async () => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   resetSharedInlineChatDbWorkerClient()
   setSharedInlineChatDbWorkerFactory(null)
   resetInlineChatProviderHandleIndexForTests()
@@ -647,5 +667,157 @@ describe('InlineChatDbWorkerClient (real worker_threads)', () => {
 
     expect((await db.getAnchorById(created.anchor.id))?.anchorFilePath).toBe('src/old.ts')
     await db.close()
+  })
+
+  it('P1-1: detects same-inode watermark mutation on writable refresh, blocks pre-watermark sweep, and rejects post-reopen writes before modifying SQLite', async () => {
+    const dir = makeTempDir('orca-ic-p1-1-')
+    const dbPath = join(dir, 'inline-chats.db')
+    let activeWorker: ReturnType<typeof spawnWorkerThread> | null = null
+    const client = new InlineChatDbWorkerClient(() => {
+      activeWorker = spawnWorkerThread(workerBundlePath, { name: 'orca-inline-chat-db' })
+      return activeWorker
+    })
+    activeClients.push(client)
+    const handleA = await client.openDatabase(dbPath, { now: () => 10_000 })
+    const handleB = await client.openDatabase(dbPath, { now: () => 10_000 })
+    const created = await handleA.createAnchorAndThread(makeAnchorInput(1), {
+      sessionId: 'sess-watermark-1',
+      forkKind: 'root',
+      originWorkspaceId: 'ws-1',
+      originWorktreeIdentityKey: 'wt2:local:ws-1',
+      title: 'original title'
+    })
+    const initialGen = handleA.openGeneration
+    const external = new SyncDatabase(dbPath)
+    try {
+      external.prepare("UPDATE schema_meta SET value = 90000 WHERE key = 'db_created_at'").run()
+    } finally {
+      external.close()
+    }
+    await expect(handleA.refreshOpenState()).rejects.toBeInstanceOf(InlineChatDatabaseReplacedError)
+    expect(handleA.fileReplaced).toBe(true)
+    expect(handleA.openGeneration).not.toBe(initialGen)
+
+    const preWatermark = makeInlineRecord('pre-watermark', {
+      createdAt: 20_000,
+      updatedAt: 20_000
+    })
+    const deleteSession = vi.fn(async () => ({ outcome: 'deleted' as const }))
+    const sweepResult = await sweepOrphanedInlineChatSessions({
+      inlineChatDb: handleA,
+      deleteSession,
+      getHost: () => ({
+        deps: {
+          store: {
+            readOnly: false,
+            listRecords: () => [preWatermark],
+            getRecord: (id: string) => (id === preWatermark.sessionId ? preWatermark : null),
+            isSessionUnreadable: () => false
+          }
+        },
+        getSessionSubscriberCount: () => 0
+      }),
+      now: () => 200_000,
+      logger: QUIET_LOGGER
+    })
+    expect(sweepResult.sweptSessionIds).toEqual([])
+    expect(sweepResult.skippedReason).toBe('inline-db-read-failed')
+    expect(deleteSession).not.toHaveBeenCalled()
+
+    await activeWorker!.terminate()
+    await client.retired()
+    await expect(handleB.renameThread(created.thread.id, 'stale update')).rejects.toBeInstanceOf(
+      InlineChatDatabaseReplacedError
+    )
+    expect(handleB.fileReplaced).toBe(true)
+
+    const verify = new SyncDatabase(dbPath, { readonly: true, fileMustExist: true })
+    try {
+      expect(
+        verify.prepare('SELECT title FROM inline_chat_threads WHERE id = ?').get(created.thread.id)
+      ).toEqual({ title: 'original title' })
+    } finally {
+      verify.close()
+    }
+  })
+
+  it('P2-9: fails closed without creating a new DB when an existing file is parked between statSync and SQLite open, including deleteThread/deleteAnchor', async () => {
+    const dir = makeTempDir('orca-ic-p2-9-')
+    const dbPath = join(dir, 'inline chats #1.db')
+    const parkedPath = join(dir, 'parked.db')
+    const seedClient = new InlineChatDbWorkerClient(
+      inProcessWorker<InlineChatDbWorkerRequest>(handleInlineChatDbRequest).factory
+    )
+    activeClients.push(seedClient)
+    const seeded = await seedClient.openDatabase(dbPath, { now: () => 10_000 })
+    const created = await seeded.createAnchorAndThread(makeAnchorInput(2), {
+      sessionId: 'real',
+      forkKind: 'root',
+      originWorkspaceId: 'ws-1',
+      originWorktreeIdentityKey: 'wt2:local:ws-1'
+    })
+    await seeded.close()
+
+    const origStatSync = fs.statSync.bind(fs)
+    const armParkOnFirstStat = () => {
+      let parked = false
+      return vi.spyOn(fs, 'statSync').mockImplementation((...args) => {
+        const result = origStatSync(...args)
+        if (!parked && String(args[0]) === dbPath) {
+          parked = true
+          renameSync(dbPath, parkedPath)
+        }
+        return result
+      })
+    }
+
+    const statSpy = armParkOnFirstStat()
+    const raceClient = new InlineChatDbWorkerClient(
+      inProcessWorker<InlineChatDbWorkerRequest>(handleInlineChatDbRequest).factory
+    )
+    activeClients.push(raceClient)
+    await expect(
+      raceClient.openDatabaseIfExists(dbPath, { now: () => 99_999 })
+    ).rejects.toBeInstanceOf(InlineChatDatabaseReplacedError)
+    expect(existsSync(dbPath)).toBe(false)
+    statSpy.mockRestore()
+
+    for (const op of ['thread', 'anchor'] as const) {
+      renameSync(parkedPath, dbPath)
+      const opStatSpy = armParkOnFirstStat()
+      const serviceClient = new InlineChatDbWorkerClient(
+        inProcessWorker<InlineChatDbWorkerRequest>(handleInlineChatDbRequest).factory
+      )
+      activeClients.push(serviceClient)
+      const lifecycle = new InlineChatDatabaseLifecycle({
+        isSqliteAvailable: () => true,
+        resolveDbPath: () => dbPath,
+        dbWorkerClient: serviceClient,
+        now: () => 99_999,
+        onOpened: () => {}
+      })
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: delete services fail inside requireWritableDb before touching other context fields.
+      const ctx = {
+        requireWritableDb: (options?: { createIfMissing?: boolean }) =>
+          lifecycle.requireWritable(options)
+      } as never
+      const deletion =
+        op === 'thread'
+          ? deleteInlineChatServiceThread(ctx, { threadId: created.thread.id })
+          : deleteInlineChatServiceAnchor(ctx, { anchorId: created.anchor.id })
+      await expect(deletion).rejects.toBeInstanceOf(InlineChatDatabaseReplacedError)
+      expect(existsSync(dbPath)).toBe(false)
+      opStatSpy.mockRestore()
+      await lifecycle.dispose()
+    }
+
+    const verify = new SyncDatabase(parkedPath, { readonly: true, fileMustExist: true })
+    try {
+      expect(
+        verify.prepare("SELECT session_id FROM inline_chat_threads WHERE session_id = 'real'").get()
+      ).toEqual({ session_id: 'real' })
+    } finally {
+      verify.close()
+    }
   })
 })

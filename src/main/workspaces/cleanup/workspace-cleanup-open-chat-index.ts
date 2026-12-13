@@ -13,12 +13,16 @@ const listRawOpenChatIds = (recordStore: OpenChatIndexStore): Set<string> =>
 const isRawChatOpen = (recordStore: OpenChatIndexStore, sessionId: string): boolean =>
   recordStore.isSessionTabVisible(sessionId) || recordStore.isSessionInBackground(sessionId)
 
-const localCheckoutKey = (workspaceId: string): string =>
+export const localWorkspaceCleanupCheckoutKey = (workspaceId: string): string =>
   workspaceCleanupCheckoutAliasKey(workspaceId, { hostId: LOCAL_EXECUTION_HOST_ID })
 
-function matchesWslBoundary(worktreeId: string, recordWslDistro: string | null): boolean {
+export function queryWorktreeWslDistro(worktreeId: string): string | null {
   const worktreePath = splitWorktreeIdForFilesystem(worktreeId)?.worktreePath
-  const pathDistro = worktreePath ? wslDistroForPath(worktreePath) : null
+  return worktreePath ? wslDistroForPath(worktreePath) : null
+}
+
+function matchesWslBoundary(worktreeId: string, recordWslDistro: string | null): boolean {
+  const pathDistro = queryWorktreeWslDistro(worktreeId)
   if (!pathDistro || !recordWslDistro) {
     return true
   }
@@ -36,14 +40,41 @@ export type OpenChatIndexStore = Pick<
 > & {
   conversationsKeyedBy?: StructuredAgentSessionHost['deps']['store']['conversationsKeyedBy']
   isSessionUnreadable?: StructuredAgentSessionHost['deps']['store']['isSessionUnreadable']
+  hasUnreadableOpenHoldForWorkspace?: StructuredAgentSessionHost['deps']['store']['hasUnreadableOpenHoldForWorkspace']
+  listHeldSessionIds?: StructuredAgentSessionHost['deps']['store']['listHeldSessionIds']
   onRecordsChanged?: StructuredAgentSessionHost['deps']['store']['onRecordsChanged']
 }
 
 /** Module-level key function so AgentSessionConversationKeyIndexes keeps one store-lifetime incremental index. */
 const localWorkspaceConversationKeys: AgentSessionConversationKeys = (inputs) =>
   inputs.location.executionHostId === LOCAL_EXECUTION_HOST_ID
-    ? [localCheckoutKey(inputs.location.workspaceId)]
+    ? [localWorkspaceCleanupCheckoutKey(inputs.location.workspaceId)]
     : []
+
+export function hasStoreUnreadableOpenHold(
+  recordStore: OpenChatIndexStore,
+  worktreeId: string
+): boolean {
+  if (typeof recordStore.hasUnreadableOpenHoldForWorkspace === 'function') {
+    return recordStore.hasUnreadableOpenHoldForWorkspace(
+      {
+        executionHostId: LOCAL_EXECUTION_HOST_ID,
+        workspaceKey: localWorkspaceCleanupCheckoutKey(worktreeId),
+        queryWslDistro: queryWorktreeWslDistro(worktreeId)
+      },
+      localWorkspaceCleanupCheckoutKey
+    )
+  }
+  if (
+    typeof recordStore.listHeldSessionIds === 'function' &&
+    typeof recordStore.isSessionUnreadable === 'function'
+  ) {
+    return recordStore
+      .listHeldSessionIds()
+      .some((sessionId) => recordStore.isSessionUnreadable!(sessionId))
+  }
+  return false
+}
 
 export type OpenWorkspaceChatIndex = {
   collectOpenSessionIds: (
@@ -118,7 +149,7 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
       record &&
       record.purpose !== 'inline-chat' &&
       record.location.executionHostId === LOCAL_EXECUTION_HOST_ID
-        ? localCheckoutKey(record.location.workspaceId)
+        ? localWorkspaceCleanupCheckoutKey(record.location.workspaceId)
         : null
     bySession.set(sessionId, workspaceKey)
     if (workspaceKey !== null) {
@@ -158,7 +189,7 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
     recordStore: OpenChatIndexStore,
     worktreeId: string
   ): { status: 'ok'; sessionIds: Iterable<string> } | { status: 'unverified' } => {
-    const lookupKey = localCheckoutKey(worktreeId)
+    const lookupKey = localWorkspaceCleanupCheckoutKey(worktreeId)
     if (ensureStoreSubscription(recordStore)) {
       if (!openByWorkspaceKey || !workspaceKeyBySession) {
         const nextByWorkspaceKey = new Map<string, Set<string>>()
@@ -224,7 +255,7 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
         record &&
         record.purpose !== 'inline-chat' &&
         record.location.executionHostId === LOCAL_EXECUTION_HOST_ID &&
-        localCheckoutKey(record.location.workspaceId) === lookupKey &&
+        localWorkspaceCleanupCheckoutKey(record.location.workspaceId) === lookupKey &&
         matchesWslBoundary(worktreeId, record.location.wslDistro)
       ) {
         matched.push(sessionId)
@@ -236,8 +267,11 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
   return {
     dispose,
     collectOpenSessionIds: (recordStore, worktreeId, target) => {
+      if (hasStoreUnreadableOpenHold(recordStore, worktreeId)) {
+        return 'unverified'
+      }
       if (typeof recordStore.conversationsKeyedBy === 'function') {
-        const lookupKey = localCheckoutKey(worktreeId)
+        const lookupKey = localWorkspaceCleanupCheckoutKey(worktreeId)
         for (const conversation of recordStore.conversationsKeyedBy(
           localWorkspaceConversationKeys,
           lookupKey

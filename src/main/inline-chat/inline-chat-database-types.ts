@@ -22,6 +22,12 @@ export class InlineChatDatabaseReplacedError extends Error {
 
 export type InlineChatDatabaseOpenOptions = {
   now?: () => number
+  /** When true, refuse to create a missing database file at the physical SQLite open boundary. */
+  fileMustExist?: boolean
+  /** When provided, verify `schema_meta.db_created_at` matches before running any write PRAGMA or migration. */
+  expectedDbCreatedAt?: number | null
+  /** Optional worker hook invoked after physical SQLite open and before any bootstrap PRAGMA/DDL. */
+  beforeBootstrap?: () => void
 }
 
 export type InlineChatDedupKeyInput = {

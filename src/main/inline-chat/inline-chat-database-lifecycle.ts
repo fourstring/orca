@@ -9,7 +9,7 @@ import {
 } from './inline-chat-database-types'
 import { InlineChatUnavailableError } from './inline-chat-errors'
 import {
-  checkInlineChatFileExistsStrict,
+  checkInlineChatFileIdentityStrict,
   inlineChatFileExists
 } from './inline-chat-runtime-db-paths'
 
@@ -98,12 +98,15 @@ export class InlineChatDatabaseLifecycle {
       }
     }
     const dbPath = this.deps.resolveDbPath()
+    let expectedFileIdentity: string | undefined
     if (!createIfMissing && dbPath !== ':memory:' && !this.openingDb) {
-      if (!(await checkInlineChatFileExistsStrict(dbPath))) {
+      const observedIdentity = await checkInlineChatFileIdentityStrict(dbPath)
+      if (observedIdentity === null) {
         return null
       }
+      expectedFileIdentity = observedIdentity
     }
-    let db = await this.openOrGet(dbPath, createIfMissing)
+    let db = await this.openOrGet(dbPath, createIfMissing, expectedFileIdentity)
     if (!db && createIfMissing) {
       db = await this.openOrGet(dbPath, true)
     }
@@ -145,7 +148,8 @@ export class InlineChatDatabaseLifecycle {
 
   private openOrGet(
     dbPath: string,
-    createIfMissing: boolean
+    createIfMissing: boolean,
+    expectedFileIdentity?: string
   ): Promise<InlineChatDatabaseClient | null> {
     if (this.db?.isOpen() && !this.db.fileReplaced) {
       return Promise.resolve(this.db)
@@ -156,7 +160,10 @@ export class InlineChatDatabaseLifecycle {
     const workerClient = this.deps.dbWorkerClient ?? getSharedInlineChatDbWorkerClient()
     const openPromise = createIfMissing
       ? workerClient.openDatabase(dbPath, { now: this.deps.now })
-      : workerClient.openDatabaseIfExists(dbPath, { now: this.deps.now })
+      : workerClient.openDatabaseIfExists(dbPath, {
+          now: this.deps.now,
+          ...(expectedFileIdentity !== undefined ? { expectedFileIdentity } : {})
+        })
     const promise = openPromise
       .then(async (opened) => {
         if (!opened) {

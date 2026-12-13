@@ -1,9 +1,8 @@
 import type { RuntimeStore } from '../../runtime/construction/runtime-store-contract'
 import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
 import {
-  createWorkspaceCleanupCheckoutIndex,
-  workspaceCleanupCheckoutAliasKey,
-  type WorkspaceCleanupCheckoutIndex
+  assignWorkspaceCleanupCandidatesToTargets,
+  workspaceCleanupCheckoutAliasKey
 } from './workspace-cleanup-checkout-identity'
 import {
   buildFolderMembership,
@@ -85,15 +84,14 @@ async function scanTargets(
   signal: AbortSignal | undefined,
   readAutomationIndex: () => BotAutomationIndex,
   gitEvidenceReuse: WorkspaceCleanupGitEvidencePass | undefined
-): Promise<WorkspaceCleanupCheckoutIndex<WorkspaceCleanupCandidate>> {
-  const localCandidates: { id: string; value: WorkspaceCleanupCandidate }[] = []
+): Promise<Map<string, WorkspaceCleanupCandidate>> {
+  const localById = new Map<string, WorkspaceCleanupCandidate>()
+  const duplicateInBatch = new Set<string>()
   for (let start = 0; start < worktreeIds.length; start += WORKSPACE_CLEANUP_TARGET_BATCH_LIMIT) {
     const batch = worktreeIds.slice(start, start + WORKSPACE_CLEANUP_TARGET_BATCH_LIMIT)
-    // Re-stat activity: a time rule must not fire on a stale persisted stamp.
     const result = await scanWorkspaceCleanup(
       store,
       { worktreeIds: batch, refreshActivity: true },
-      // Without the orchestration store the scan can't prove a worker was released.
       {
         signal,
         getOrchestrationDb: () => runtime.getExistingOrchestrationDb(),
@@ -101,14 +99,27 @@ async function scanTargets(
         gitEvidenceReuse
       }
     )
+    const seenInBatch = new Set<string>()
     for (const candidate of result.candidates) {
-      // A same-id repo row on another host scans too; only this host's checkout is evidence here.
-      if (normalizeExecutionHostId(candidate.executionHostId) === LOCAL_EXECUTION_HOST_ID) {
-        localCandidates.push({ id: candidate.worktreeId, value: candidate })
+      if (normalizeExecutionHostId(candidate.executionHostId) !== LOCAL_EXECUTION_HOST_ID) {
+        continue
+      }
+      if (seenInBatch.has(candidate.worktreeId)) {
+        duplicateInBatch.add(candidate.worktreeId)
+      } else {
+        seenInBatch.add(candidate.worktreeId)
+        if (!localById.has(candidate.worktreeId)) {
+          localById.set(candidate.worktreeId, candidate)
+        }
       }
     }
   }
-  return createWorkspaceCleanupCheckoutIndex(localCandidates, { hostId: LOCAL_EXECUTION_HOST_ID })
+  const uniqueCandidates = [...localById.entries()]
+    .filter(([id]) => !duplicateInBatch.has(id))
+    .map(([id, value]) => ({ id, value }))
+  return assignWorkspaceCleanupCandidatesToTargets(uniqueCandidates, new Set(worktreeIds), {
+    hostId: LOCAL_EXECUTION_HOST_ID
+  })
 }
 
 /** Every workspace this process owns, with the evidence the evaluator reads; one id narrows it for a
@@ -213,7 +224,11 @@ export async function collectWorkspaceCleanupWorkspaces(args: {
         )
       )
       .map((summary) => summary.worktreeId)
-    const candidates = await scanTargets(
+    const gitTargetCounts = new Map<string, number>()
+    for (const id of gitTargets) {
+      gitTargetCounts.set(id, (gitTargetCounts.get(id) ?? 0) + 1)
+    }
+    const candidatesByTargetId = await scanTargets(
       store,
       runtime,
       gitTargets,
@@ -231,22 +246,33 @@ export async function collectWorkspaceCleanupWorkspaces(args: {
     })
 
     const dirtyEditors = dirtyEditorWorktreeIds(store, runtime)
-    const scanned = createWorkspaceCleanupCheckoutIndex(
-      gitTargets.map((id) => ({ id, value: id })),
-      { hostId: LOCAL_EXECUTION_HOST_ID }
-    )
     const reviewAt = args.reviewNow ? args.reviewNow() : now
     return summaries.map((summary) => {
       const repo = repos.get(summary.repoId)!
-      const candidate = candidates.getUnique(summary.worktreeId)
+      const targetCount = gitTargetCounts.get(summary.worktreeId) ?? 0
+      const requestedGit = targetCount > 0
+      // Consume each scanned candidate at most once and never attach evidence to excluded (e.g. pinned/main) or duplicate summaries.
+      let candidate: WorkspaceCleanupCandidate | undefined
+      if (targetCount === 1) {
+        candidate = candidatesByTargetId.get(summary.worktreeId)
+        if (candidate !== undefined) {
+          candidatesByTargetId.delete(summary.worktreeId)
+        }
+      }
       const agentLive = summary.agents.some((agent) => LIVE_AGENT_STATES.has(agent.state))
       const paneAgentStates = new Map(summary.agents.map((agent) => [agent.paneKey, agent.state]))
-      // A target Git no longer lists (or that matches ambiguously) carries no evidence, so it can only be kept.
+      // A target Git no longer lists (or that matches ambiguously/duplicately) carries no evidence, so it is held.
+      const withoutGit = cleanupInputWithoutGit(summary)
       const baseInput: WorkspaceCleanupEvaluationInput = candidate
         ? candidate
-        : scanned.hasUniqueMatch(summary.worktreeId)
-          ? { ...cleanupInputWithoutGit(summary), blockers: ['git-status-error'] }
-          : cleanupInputWithoutGit(summary)
+        : requestedGit
+          ? {
+              ...withoutGit,
+              blockers: withoutGit.blockers.includes('git-status-error')
+                ? withoutGit.blockers
+                : [...withoutGit.blockers, 'git-status-error']
+            }
+          : withoutGit
       const hostInput = withCleanupHostBlockers(
         baseInput,
         summary,

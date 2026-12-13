@@ -1,7 +1,8 @@
 // @orca-isolated-worker -- Suite hooks own the temporary esbuild worker bundle and real Worker thread.
 import { build } from 'esbuild'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, renameSync, rmSync } from 'node:fs'
+import fsPromises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -13,6 +14,9 @@ import {
 } from '../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
 import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../native-chat/agent-session-journal/database/journal-domain-schema-001'
 import type { StructuredAgentSessionHost } from '../../native-chat/agent-session-wire/host/structured-agent-session-host'
+import { setStructuredAgentSessionHost } from '../../native-chat/agent-session-wire/host/structured-agent-session-registry'
+import { deleteOrcaChat } from '../../native-chat/chat-deletion/orca-chat-delete'
+import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
 import SyncDatabase from '../../sqlite/sync-database'
 import { inProcessWorker } from '../../worker-threads/in-process-worker.test-fixture'
 import { spawnWorkerThread } from '../../worker-threads/worker-thread-spawn'
@@ -160,6 +164,8 @@ beforeAll(async () => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
+  setStructuredAgentSessionHost(null)
   resetSharedInlineChatDbWorkerClient()
   setSharedInlineChatDbWorkerFactory(null)
   resetInlineChatProviderHandleIndexForTests()
@@ -573,5 +579,274 @@ describe('InlineChatDbWorker safety regressions (real worker_threads)', () => {
     )
     expect((await readInlineChatProviderHandleIndex(vanishPath)).readable).toBe(false)
     expect(await isInlineChatTranscriptProtected(codexTarget, vanishPath)).toBe(true)
+  })
+
+  it('P1-4 & P1-5: protects warmed domain DB across unlink/replace races and fails closed on corrupt provider, namespace mismatch, or bad host', async () => {
+    const dir = makeTempDir('orca-ic-p1-4-5-')
+    const codexId = '019fd532-7c11-7a90-b6de-4e1a2c3d8001'
+    const claudeId = '019fd532-7c11-7a90-b6de-4e1a2c3d8002'
+    const codexTarget = { agent: 'codex', filePath: `/sessions/rollout-${codexId}.jsonl` }
+    const claudeTarget = { agent: 'claude', filePath: `/claude/projects/-repo/${claudeId}.jsonl` }
+    const seedDomain = (dbPath: string, rows: readonly [string, string][] = []) => {
+      const db = new SyncDatabase(dbPath)
+      try {
+        db.exec(JOURNAL_DOMAIN_SCHEMA_001)
+        const stmt = db.prepare(
+          'INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)'
+        )
+        for (const [id, json] of rows) {
+          stmt.run(id, json)
+        }
+      } finally {
+        db.close()
+      }
+    }
+    const encodedRow = (
+      sessionId: string,
+      overrides: Record<string, unknown> = {}
+    ): [string, string] => {
+      const lease = agentSessionLeaseFixture({ sessionId })
+      const base = agentSessionRecordFixture(lease)
+      const encoded = encodeAgentSessionRecord({
+        ...base,
+        sessionId,
+        provider: 'codex',
+        purpose: 'inline-chat',
+        accountHome: { variable: 'CODEX_HOME', path: '/home/user/.codex' },
+        providerHandleChain: [
+          {
+            ...base.providerHandleChain[0]!,
+            linkId: 'link-1',
+            handle: codexProviderHandle(codexId)
+          }
+        ],
+        lease: {
+          ...lease,
+          claimStatus: 'released',
+          ownerProcess: null,
+          provenHandleLinkId: 'link-1'
+        }
+      })
+      return [sessionId, JSON.stringify({ ...encoded, ...overrides })]
+    }
+    setSharedInlineChatDbWorkerFactory(() =>
+      spawnWorkerThread(workerBundlePath, { name: 'orca-inline-chat-db' })
+    )
+
+    // P1-4: external unlink & external replacement between main-file stat and -wal stat on a warmed index.
+    const origStat = fsPromises.stat.bind(fsPromises)
+    const runStatRace = async (dbPath: string, mutateOnFirstStat: () => void) => {
+      let injected = false
+      const spy = vi.spyOn(fsPromises, 'stat').mockImplementation(async (...args) => {
+        const res = await origStat(...args)
+        if (!injected && String(args[0]) === dbPath) {
+          injected = true
+          mutateOnFirstStat()
+        }
+        return res
+      })
+      try {
+        expect(await isInlineChatTranscriptProtected(codexTarget, dbPath)).toBe(true)
+        expect(injected).toBe(true)
+      } finally {
+        spy.mockRestore()
+      }
+    }
+    const unlinkDbPath = join(dir, 'unlink-domain.db')
+    seedDomain(unlinkDbPath)
+    expect(await isInlineChatTranscriptProtected(codexTarget, unlinkDbPath)).toBe(false)
+    await runStatRace(unlinkDbPath, () => rmSync(unlinkDbPath, { force: true }))
+
+    const replaceDbPath = join(dir, 'replace-domain.db')
+    const stagedDbPath = join(dir, 'staged-with-b.db')
+    seedDomain(replaceDbPath)
+    seedDomain(stagedDbPath, [encodedRow('session-inline-b')])
+    expect(await isInlineChatTranscriptProtected(codexTarget, replaceDbPath)).toBe(false)
+    await runStatRace(replaceDbPath, () => renameSync(stagedDbPath, replaceDbPath))
+
+    // P1-5: valid Codex control, corrupt provider, provider/chain mismatch, bad host, ssh:server, broken chain.
+    const validPath = join(dir, 'valid.db')
+    seedDomain(validPath, [encodedRow('session-alpha-1')])
+    expect((await readInlineChatProviderHandleIndex(validPath)).readable).toBe(true)
+    expect(await isInlineChatTranscriptProtected(codexTarget, validPath)).toBe(true)
+    expect(await isInlineChatTranscriptProtected(claudeTarget, validPath)).toBe(false)
+
+    const spacePath = join(dir, 'space-provider.db')
+    seedDomain(spacePath, [encodedRow('session-alpha-1', { provider: 'codex ' })])
+    expect((await readInlineChatProviderHandleIndex(spacePath)).readable).toBe(false)
+    expect(await isInlineChatTranscriptProtected(codexTarget, spacePath)).toBe(true)
+
+    const mismatchPath = join(dir, 'mismatch-provider.db')
+    seedDomain(mismatchPath, [encodedRow('session-alpha-1', { provider: 'claude' })])
+    const mismatchIndex = await readInlineChatProviderHandleIndex(mismatchPath)
+    expect(mismatchIndex.readable).toBe(false)
+    expect(mismatchIndex.entries).toEqual([])
+    expect(await isInlineChatTranscriptProtected(codexTarget, mismatchPath)).toBe(true)
+
+    const badLoc = {
+      executionHostId: 'not-a-host',
+      wslDistro: null,
+      workspaceId: 'repo::/tmp/wt',
+      workspaceKind: 'git-worktree'
+    }
+    const badHostPath = join(dir, 'bad-host.db')
+    seedDomain(badHostPath, [encodedRow('session-alpha-1', { location: badLoc })])
+    expect((await readInlineChatProviderHandleIndex(badHostPath)).readable).toBe(false)
+    expect(await isInlineChatTranscriptProtected(codexTarget, badHostPath)).toBe(true)
+
+    const sshPath = join(dir, 'ssh-host.db')
+    seedDomain(sshPath, [
+      encodedRow('session-alpha-1', { location: { ...badLoc, executionHostId: 'ssh:server' } })
+    ])
+    const sshIndex = await readInlineChatProviderHandleIndex(sshPath)
+    expect(sshIndex.readable).toBe(true)
+    expect(sshIndex.entries).toEqual([])
+    expect(await isInlineChatTranscriptProtected(codexTarget, sshPath)).toBe(false)
+
+    const brokenChainPath = join(dir, 'broken-chain.db')
+    seedDomain(brokenChainPath, [encodedRow('session-alpha-1', { providerHandleChain: 'broken' })])
+    expect((await readInlineChatProviderHandleIndex(brokenChainPath)).readable).toBe(true)
+    expect(await isInlineChatTranscriptProtected(codexTarget, brokenChainPath)).toBe(true)
+    expect(await isInlineChatTranscriptProtected(claudeTarget, brokenChainPath)).toBe(false)
+  })
+
+  it('P1-2 Repro A & B: blocks orphan deletion across queued createThreadOnAnchor and commit-lane subscriber/insert/schema-ro races while sweeping clean orphans', async () => {
+    const dir = makeTempDir('orca-ic-p1-2-')
+    const nowMs = DB_CREATED_AT + 120_000
+
+    // Repro A: FIFO createThreadOnAnchor queued right behind getThreadBySessionId on same worker.
+    const reproAPath = join(dir, 'repro-a.db')
+    const clientA = new InlineChatDbWorkerClient(() =>
+      spawnWorkerThread(workerBundlePath, { name: 'orca-inline-chat-db' })
+    )
+    activeClients.push(clientA)
+    const dbA = await clientA.openDatabase(reproAPath, { now: () => DB_CREATED_AT })
+    const rootThread = (sessionId: string) => ({
+      sessionId,
+      forkKind: 'root' as const,
+      originWorkspaceId: 'ws-1',
+      originWorktreeIdentityKey: 'wt2:local:ws-1'
+    })
+    const anchorA = (
+      await dbA.createAnchorAndThread(makeAnchorInput('src/a.ts'), rootThread('seed-a'))
+    ).anchor
+    const recA = makeInlineRecord('orphan-insert')
+    const origLookup = dbA.getThreadBySessionId
+    let queuedInsert: Promise<unknown> | null = null
+    dbA.getThreadBySessionId = (sessionId, fence) => {
+      const pending = origLookup(sessionId, fence)
+      if (sessionId === 'orphan-insert' && queuedInsert === null) {
+        queuedInsert = dbA.createThreadOnAnchor(anchorA.id, rootThread('orphan-insert'))
+      }
+      return pending
+    }
+    const deleteA = vi.fn(async () => ({ outcome: 'deleted' as const }))
+    const hostA = {
+      deps: {
+        store: {
+          readOnly: false,
+          listRecords: () => [recA],
+          getRecord: (id: string) => (id === recA.sessionId ? recA : null),
+          isSessionUnreadable: () => false
+        }
+      },
+      getSessionSubscriberCount: () => 0
+    }
+    const resA = await sweepOrphanedInlineChatSessions({
+      inlineChatDb: dbA,
+      deleteSession: deleteA,
+      getHost: () => hostA,
+      now: () => nowMs,
+      logger: QUIET_LOGGER
+    })
+    await queuedInsert
+    expect(resA.sweptSessionIds).toEqual([])
+    expect(deleteA).not.toHaveBeenCalled()
+    expect((await origLookup('orphan-insert'))?.sessionId).toBe('orphan-insert')
+    await dbA.close()
+
+    // Repro B: real deleteOrcaChat commit-lane races (subscriber, DB insert, schema read-only) + clean control.
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: deleteOrcaChat reads only these runtime fields.
+    const runtime = {
+      ensureStructuredAgentSessionHost: async () => {},
+      bots: { list: () => [] },
+      getOrchestrationDb: () => {
+        throw new Error('no orchestration db')
+      }
+    } as unknown as OrcaRuntimeService
+    for (const scenario of ['subscriber', 'db-insert', 'schema-ro', 'clean'] as const) {
+      const dbPath = join(dir, `repro-b-${scenario}.db`)
+      const client = new InlineChatDbWorkerClient(() =>
+        spawnWorkerThread(workerBundlePath, { name: 'orca-inline-chat-db' })
+      )
+      activeClients.push(client)
+      const db = await client.openDatabase(dbPath, { now: () => DB_CREATED_AT })
+      const anchor = (
+        await db.createAnchorAndThread(makeAnchorInput('src/b.ts'), rootThread(`seed-${scenario}`))
+      ).anchor
+      const candidate = makeInlineRecord(`orphan-${scenario}`)
+      let subscriberCount = 0
+      const forgetChat = vi.fn(async () => scenario === 'clean')
+      let injected = false
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: host stub exercising real deleteOrcaChat commit lane.
+      const host = {
+        deps: {
+          store: {
+            readOnly: false,
+            listRecords: () => [candidate],
+            getRecord: (id: string) => (id === candidate.sessionId ? candidate : null),
+            getConversation: () => null,
+            listConversations: () => [],
+            getVisibleSessionTabIndex: () => ({ present: true, sessionIds: [] }),
+            isSessionUnreadable: () => false,
+            forgetChat
+          },
+          adapter: {}
+        },
+        hasSession: () => false,
+        isSessionTabVisible: () => false,
+        getSessionSubscriberCount: (id: string) =>
+          id === candidate.sessionId ? subscriberCount : 0,
+        mutations: { removeStatus: vi.fn() },
+        serialize: async (_id: string, work: () => Promise<unknown>) => {
+          if (!injected) {
+            injected = true
+            if (scenario === 'subscriber') {
+              subscriberCount = 1
+            } else if (scenario === 'db-insert') {
+              await db.createThreadOnAnchor(anchor.id, rootThread(candidate.sessionId))
+            } else if (scenario === 'schema-ro') {
+              const ext = new SyncDatabase(dbPath)
+              try {
+                ext.exec('PRAGMA user_version = 100')
+                ext.prepare("UPDATE schema_meta SET value = '100' WHERE key = 'write_floor'").run()
+              } finally {
+                ext.close()
+              }
+            }
+          }
+          return work()
+        }
+      } as unknown as StructuredAgentSessionHost
+      setStructuredAgentSessionHost(host)
+      const warnings: unknown[][] = []
+      const res = await sweepOrphanedInlineChatSessions({
+        inlineChatDb: db,
+        getHost: () => host,
+        deleteSession: (sessionId, fence) => deleteOrcaChat(runtime, sessionId, fence),
+        now: () => nowMs,
+        logger: { warn: (...args: unknown[]) => warnings.push(args) }
+      })
+      expect(warnings.filter((args) => String(args[0]).includes('threw'))).toEqual([])
+      expect(injected).toBe(true)
+      if (scenario === 'clean') {
+        expect(forgetChat).toHaveBeenCalledTimes(1)
+        expect(res.sweptSessionIds).toEqual([candidate.sessionId])
+      } else {
+        expect(forgetChat).not.toHaveBeenCalled()
+        expect(res.sweptSessionIds).toEqual([])
+      }
+      await db.close()
+    }
   })
 })
