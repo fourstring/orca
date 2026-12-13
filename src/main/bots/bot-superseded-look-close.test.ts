@@ -109,7 +109,7 @@ it('never closes or schedules usage-limit continuation for a purpose inline-chat
   try {
     const sessions = [{ sessionId: LOOK, agent: 'claude' as const }]
     const progress = createStructuredSweepProgress(sessions)
-    await closeStructuredSessionsForWorktree(progress, Date.now() + 10_000)
+    await closeStructuredSessionsForWorktree(progress, NOW + 10_000)
     await retireStructuredSessionTabsForWorktree(sessions)
     expect(progress.closed).toBe(1)
     expect(progress.unstopped).toEqual([])

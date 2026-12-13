@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef } from 'react'
+import { useCallback, useMemo } from 'react'
 import {
   agentSessionContextFloorSequence,
   latestAgentSessionContextClearSequence
@@ -50,21 +50,15 @@ export function useInlineChatForkSurface(
           : nativeChatForkSupport(host, registered, forkSupport, inherited, forkScope),
     [historyOnly, foreign, host, registered, forkSupport, inherited, forkScope]
   )
-  const latest = useRef({ onFork, inventory, pendingFork, support })
-  useLayoutEffect(() => {
-    latest.current = { onFork, inventory, pendingFork, support }
-  })
-  const request = useCallback<NativeChatForkSurface['request']>(async (itemId) => {
-    const live = latest.current
-    if (
-      live.support.kind === 'known' &&
-      !live.pendingFork &&
-      live.inventory.forkableItemIds.has(itemId)
-    ) {
-      await live.onFork(itemId)
-    }
-    return undefined
-  }, [])
+  const request = useCallback<NativeChatForkSurface['request']>(
+    async (itemId) => {
+      if (support.kind === 'known' && !pendingFork && inventory.forkableItemIds.has(itemId)) {
+        await onFork(itemId)
+      }
+      return undefined
+    },
+    [inventory.forkableItemIds, onFork, pendingFork, support.kind]
+  )
   const rowAction = useMemo(
     () => (support.kind === 'none' ? undefined : { support, pendingItemId: pendingFork, request }),
     [support, pendingFork, request]

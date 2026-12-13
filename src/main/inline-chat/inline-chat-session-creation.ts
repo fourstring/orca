@@ -14,15 +14,12 @@ import {
   structuredAgentSessionCreateIntentFingerprint
 } from '../runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create'
 import { resolveUncommittedStructuredCreate } from '../runtime/rpc/methods/structured-sessions/creation/structured-agent-session-precommit-refusal'
-import type {
-  InlineChatAnchorRecord,
-  InlineChatDatabase,
-  InlineChatThreadRecord
-} from './inline-chat-database'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
+import type { InlineChatAnchorRecord, InlineChatThreadRecord } from './inline-chat-database-types'
 import { invalidateInlineChatProviderHandleIndex } from './inline-chat-provider-handle-index'
 
 export type InlineChatSessionCreationContext = {
-  db: InlineChatDatabase
+  db: InlineChatDatabaseClient
   runtime: OrcaRuntimeService
   ensureHost: () => Promise<StructuredAgentSessionHost>
   deleteSession: (sessionId: string) => Promise<OrcaChatDeleteResult>
@@ -76,30 +73,34 @@ export function invalidateInlineChatBridgeIndex(
   invalidateInlineChatProviderHandleIndex(resolvedPath)
 }
 
-export function safeReadInlineChatThreadBySession(
-  db: InlineChatDatabase,
+export async function safeReadInlineChatThreadBySession(
+  db: InlineChatDatabaseClient,
   sessionId: string
-): InlineChatThreadRecord | null {
+): Promise<InlineChatThreadRecord | null> {
   try {
-    return db.isOpen() ? db.getThreadBySessionId(sessionId) : null
+    return db.isOpen() ? await db.getThreadBySessionId(sessionId) : null
   } catch {
     return null
   }
 }
 
-export function loadReplayedInlineChatThread(
-  db: InlineChatDatabase,
+export async function loadReplayedInlineChatThread(
+  db: InlineChatDatabaseClient,
   sessionId: string
-): { anchor: InlineChatAnchorRecord; remoteKeys: string[]; thread: InlineChatThreadRecord } | null {
-  const thread = db.getThreadBySessionId(sessionId)
+): Promise<{
+  anchor: InlineChatAnchorRecord
+  remoteKeys: string[]
+  thread: InlineChatThreadRecord
+} | null> {
+  const thread = await db.getThreadBySessionId(sessionId)
   if (!thread) {
     return null
   }
-  const anchor = db.getAnchorById(thread.anchorId)
+  const anchor = await db.getAnchorById(thread.anchorId)
   if (!anchor) {
     return null
   }
-  return { anchor, remoteKeys: db.getAnchorRemotes(anchor.id), thread }
+  return { anchor, remoteKeys: await db.getAnchorRemotes(anchor.id), thread }
 }
 
 /** Create an at-rest `purpose: 'inline-chat'` session in the background set with `tab: null`. */
@@ -115,6 +116,7 @@ export async function createTablessInlineChatSession(
     optionsMode?: 'replace-model-selection'
     firstMessage?: StructuredAgentSessionFirstMessage
     userConversationName?: string
+    prepareBeforeDelivery?: () => void | Promise<void>
     beforeDelivery?: () => boolean
   }
 ): Promise<{ replayed: boolean }> {
@@ -134,6 +136,9 @@ export async function createTablessInlineChatSession(
         ...(params.firstMessage ? { firstMessage: params.firstMessage } : {}),
         ...(params.userConversationName
           ? { userConversationName: params.userConversationName }
+          : {}),
+        ...(params.prepareBeforeDelivery
+          ? { prepareBeforeDelivery: params.prepareBeforeDelivery }
           : {}),
         ...(params.beforeDelivery ? { beforeDelivery: params.beforeDelivery } : {})
       }),
@@ -213,7 +218,7 @@ export async function rollbackNewlyCreatedSession(
   sessionId: string,
   host: StructuredAgentSessionHost
 ): Promise<void> {
-  if (safeReadInlineChatThreadBySession(ctx.db, sessionId)) {
+  if (await safeReadInlineChatThreadBySession(ctx.db, sessionId)) {
     return
   }
   try {
@@ -239,10 +244,10 @@ export async function persistInlineChatOrRollback<T>(
   sessionId: string,
   host: StructuredAgentSessionHost,
   replayed: boolean,
-  write: () => T
+  write: () => Promise<T>
 ): Promise<T> {
   try {
-    return write()
+    return await write()
   } catch (error) {
     if (!replayed) {
       await rollbackNewlyCreatedSession(ctx, sessionId, host)

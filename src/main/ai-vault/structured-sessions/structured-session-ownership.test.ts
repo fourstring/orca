@@ -1,5 +1,5 @@
 import { rmSync, statSync, utimesSync } from 'node:fs'
-import { afterEach, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, expect, it } from 'vitest'
 import type { AgentSessionRecord } from '../../../shared/agent-session/lifecycle/agent-session-record'
 import {
   agentSessionProviderHandleKey,
@@ -15,6 +15,7 @@ import {
   searchHit,
   searchResults
 } from '../../../shared/ai-vault/search/ai-vault-search-test-fixture'
+import { installInProcessInlineChatDbWorker } from '../../inline-chat/db-worker/inline-chat-db-worker.test-fixture'
 import {
   invalidateInlineChatProviderHandleIndex,
   isInlineChatTranscriptProtected
@@ -45,6 +46,17 @@ import {
   PROVIDER_SESSION
 } from './structured-session-ownership.test-support'
 
+let restoreInlineChatWorker: (() => void) | null = null
+
+beforeAll(() => {
+  restoreInlineChatWorker = installInProcessInlineChatDbWorker()
+})
+
+afterAll(() => {
+  restoreInlineChatWorker?.()
+  restoreInlineChatWorker = null
+})
+
 // The host is process-wide: a shared test runner must not hand this partial one to the next file.
 afterEach(() => {
   setStructuredAgentSessionHost(null)
@@ -67,7 +79,7 @@ it.each([
   ).rejects.toThrow('agent_session_conflict')
 })
 
-it('lists a Cursor ACP session only as its owning chat, previewed from the last turn', () => {
+it('lists a Cursor ACP session only as its owning chat, previewed from the last turn', async () => {
   const owned = '6f1c2a54-0d4e-4c55-9a7e-2b8f0c1d3e4a'
   installOwnership({
     handle: { transport: 'acp', agent: 'cursor', nativeId: owned },
@@ -88,7 +100,7 @@ it('lists a Cursor ACP session only as its owning chat, previewed from the last 
       messageCount: 0,
       resumeCommand: ''
     })
-  const result = projectStructuredAiVaultSessions(
+  const result = await projectStructuredAiVaultSessions(
     {
       ...listResult(),
       sessions: [
@@ -119,7 +131,7 @@ it('lists a Cursor ACP session only as its owning chat, previewed from the last 
   ])
 })
 
-it('lists a chat that holds a rewound-away conversation once, as its head', () => {
+it('lists a chat that holds a rewound-away conversation once, as its head', async () => {
   const original = '019fd532-7c11-7a90-b6de-4e1a2c3d5f61'
   const rewound = '019fd532-7c11-7a90-b6de-4e1a2c3d5f62'
   installChats([codexChatHolding('chat-1', [original, rewound])])
@@ -130,7 +142,7 @@ it('lists a chat that holds a rewound-away conversation once, as its head', () =
       filePath: `/sessions/rollout-${sessionId}.jsonl`
     })
 
-  const result = projectStructuredAiVaultSessions(
+  const result = await projectStructuredAiVaultSessions(
     { ...listResult(), sessions: [row(original), row(rewound)] },
     OPENS_EVERY_STRUCTURED_CHAT
   )
@@ -201,7 +213,7 @@ function emptyStoreState(records: readonly AgentSessionRecord[]): AgentSessionSt
   }
 }
 
-it('excludes inline-chat sessions from AI Vault list and search without an installed host and invalidates immediately on new handle links', () => {
+it('excludes inline-chat sessions from AI Vault list and search without an installed host and invalidates immediately on new handle links', async () => {
   setStructuredAgentSessionHost(null)
   expect(historyRowOwnershipLookup()).toBeNull()
 
@@ -261,7 +273,7 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
   })
 
   // Initial read populates the host-independent index cache.
-  const firstList = projectStructuredAiVaultSessions(
+  const firstList = await projectStructuredAiVaultSessions(
     {
       ...listResult(),
       sessions: [
@@ -279,7 +291,7 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
   ])
   expect(firstList.hiddenRowCount).toBe(2)
 
-  const firstSearch = projectStructuredAiVaultSearchResponse(
+  const firstSearch = await projectStructuredAiVaultSearchResponse(
     makeSearch([
       { agent: 'codex', sessionId: inlineCodexA },
       { agent: 'codex', sessionId: inlineCodexB },
@@ -315,7 +327,7 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
   expect(updatedStat.mtimeNs).toBe(pinnedStat.mtimeNs)
 
   // Before store-commit invalidation, the cached index still serves the pre-update snapshot.
-  const staleBeforeInvalidation = projectStructuredAiVaultSessions(
+  const staleBeforeInvalidation = await projectStructuredAiVaultSessions(
     {
       ...listResult(),
       sessions: [
@@ -354,7 +366,7 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
     userDataPath
   )
 
-  const afterList = projectStructuredAiVaultSessions(
+  const afterList = await projectStructuredAiVaultSessions(
     {
       ...listResult(),
       sessions: [
@@ -369,7 +381,7 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
   expect(afterList.sessions.map((session) => session.sessionId)).toEqual([ordinaryCodex])
   expect(afterList.hiddenRowCount).toBe(3)
 
-  const afterSearch = projectStructuredAiVaultSearchResponse(
+  const afterSearch = await projectStructuredAiVaultSearchResponse(
     makeSearch([
       { agent: 'codex', sessionId: inlineCodexA },
       { agent: 'codex', sessionId: inlineCodexB },
@@ -384,7 +396,7 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
   }
 })
 
-it('excludes inline-chat sessions from AI Vault list and search when the host is installed', () => {
+it('excludes inline-chat sessions from AI Vault list and search when the host is installed', async () => {
   const inlineThread = '019fd532-7c11-7a90-b6de-4e1a2c3d5f81'
   const ordinaryThread = '019fd532-7c11-7a90-b6de-4e1a2c3d5f82'
   const inlineChat = {
@@ -401,7 +413,7 @@ it('excludes inline-chat sessions from AI Vault list and search when the host is
       filePath: `/sessions/rollout-${sessionId}.jsonl`
     })
 
-  const listed = projectStructuredAiVaultSessions(
+  const listed = await projectStructuredAiVaultSessions(
     { ...listResult(), sessions: [row(inlineThread), row(ordinaryThread)] },
     OPENS_EVERY_STRUCTURED_CHAT
   )
@@ -413,7 +425,7 @@ it('excludes inline-chat sessions from AI Vault list and search when the host is
   ])
   expect(listed.hiddenRowCount).toBe(1)
 
-  const searched = projectStructuredAiVaultSearchResponse(
+  const searched = await projectStructuredAiVaultSearchResponse(
     {
       ...searchResults(),
       hits: [
@@ -501,7 +513,7 @@ it('excludes purpose=inline-chat rows from Orca journal SQL discovery and parsin
   ).not.toBeNull()
 })
 
-it('skips purpose=inline-chat sessions in cursorChatAcpSessions and protects transcripts under # ancestor directories', () => {
+it('skips purpose=inline-chat sessions in cursorChatAcpSessions and protects transcripts under # ancestor directories', async () => {
   const inlineCursorId = '11111111-1111-4111-8111-111111111111'
   const ordinaryCursorId = '22222222-2222-4222-8222-222222222222'
   const makeCursorRecord = (
@@ -565,7 +577,7 @@ it('skips purpose=inline-chat sessions in cursorChatAcpSessions and protects tra
   ])
 
   expect(
-    isInlineChatTranscriptProtected(
+    await isInlineChatTranscriptProtected(
       {
         agent: 'codex',
         filePath: `C:\\Users\\dev#1\\.codex\\sessions\\2026\\11\\01\\rollout-2026-11-01T10-00-00-${inlineCodexId}.jsonl`
@@ -574,7 +586,7 @@ it('skips purpose=inline-chat sessions in cursorChatAcpSessions and protects tra
     )
   ).toBe(true)
   expect(
-    isInlineChatTranscriptProtected(
+    await isInlineChatTranscriptProtected(
       {
         agent: 'claude',
         filePath: `/home/dev#1/.claude/projects/-work-c#app/${inlineClaudeId}.jsonl`
@@ -583,7 +595,7 @@ it('skips purpose=inline-chat sessions in cursorChatAcpSessions and protects tra
     )
   ).toBe(true)
   expect(
-    isInlineChatTranscriptProtected(
+    await isInlineChatTranscriptProtected(
       {
         agent: 'opencode',
         filePath: `/home/dev#1/.local/share/opencode/opencode.db#${inlineOpenCodeId}`

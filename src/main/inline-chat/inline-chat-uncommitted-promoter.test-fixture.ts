@@ -9,7 +9,11 @@ import {
   resolveInlineChatAnchorsForFile,
   type InlineChatPromoteUncommittedHook
 } from './inline-chat-anchor-resolver'
-import { openInlineChatDatabase, type InlineChatDatabase } from './inline-chat-database'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
+import {
+  closeInlineChatDbStores,
+  openInProcessInlineChatDatabase
+} from './db-worker/inline-chat-db-worker.test-fixture'
 import {
   invalidateInlineChatRepoIdentityCache,
   resolveInlineChatRepoIdentity,
@@ -38,13 +42,12 @@ const GIT_CONFIG_ARGS = [
 ]
 
 const tempRoots: string[] = []
-const openDatabases: InlineChatDatabase[] = []
+const openDatabases: { dispose: () => Promise<void> }[] = []
 let sessionCounter = 0
 
-export function cleanupPromoterTestAfterEach(): void {
-  for (const db of openDatabases.splice(0)) {
-    db.close()
-  }
+export async function cleanupPromoterTestAfterEach(): Promise<void> {
+  await Promise.all(openDatabases.splice(0).map((entry) => entry.dispose()))
+  closeInlineChatDbStores()
   invalidateInlineChatRepoIdentityCache()
   invalidateInlineChatAnchorResolverCaches(null, { clearImmutable: true })
 }
@@ -128,9 +131,9 @@ export async function resolveGitIdentity(
   return identity
 }
 
-export function createPromoterTestRepo(
+export async function createPromoterTestRepo(
   files?: Record<string, string>,
-  options: { message?: string; db?: InlineChatDatabase; worktreeKey?: string } = {}
+  options: { message?: string; db?: InlineChatDatabaseClient; worktreeKey?: string } = {}
 ) {
   const repoDir = mkdtempSync(join(tmpdir(), 'orca-ic-promoter-'))
   tempRoots.push(repoDir)
@@ -139,11 +142,16 @@ export function createPromoterTestRepo(
   const headSha = files ? commitFiles(repoDir, files, options.message ?? 'initial commit') : null
   const db =
     options.db ??
-    (() => {
-      const created = openInlineChatDatabase(':memory:')
-      openDatabases.push(created)
+    (await (async () => {
+      const { client, db: created } = await openInProcessInlineChatDatabase(':memory:')
+      openDatabases.push({
+        dispose: async () => {
+          await created.close()
+          client.dispose()
+        }
+      })
       return created
-    })()
+    })())
   const defaultWt = options.worktreeKey ?? 'wt2:main'
 
   return {
@@ -204,7 +212,7 @@ export function createPromoterTestRepo(
         selectedRawText: text,
         ownerWorktreeKey: defaultWt
       })
-      return db.reanchorAnchor({
+      const mutated = await db.reanchorAnchor({
         anchorId,
         remoteKeys: classified.remoteKeys,
         anchorKind: 'uncommitted',
@@ -221,7 +229,8 @@ export function createPromoterTestRepo(
         contextBefore: classified.contextBefore,
         contextAfter: classified.contextAfter,
         ...(updatedAt !== undefined ? { updatedAt } : {})
-      })!.anchor
+      })
+      return mutated!.anchor
     },
     resolve: (
       filePath: string,

@@ -120,6 +120,7 @@ export class InlineChatService {
           this.runtimeState.getSameRuntimeHost()?.deps.store ?? peekOpenedAgentSessionRecordStore()
         )?.getRecord(sessionId) ?? null,
       getDatabaseIfAvailable: () => this.runtimeState.openDatabaseIfExists(),
+      peekDatabase: () => this.runtimeState.peekOpenDatabase(),
       emitEvent: (event) => this.eventBus.emit(event),
       onTurnEnded: (sessionId, turnId) =>
         this.runtimeState.emitThreadMessageCountUpdate(sessionId, turnId),
@@ -205,9 +206,9 @@ export class InlineChatService {
     return reanchorInlineChatServiceAnchor(this.mutationContext(), params, options.signal)
   }
 
-  renameThread(params: z.output<typeof RpcParams.InlineChatRenameThreadParams>): {
+  renameThread(params: z.output<typeof RpcParams.InlineChatRenameThreadParams>): Promise<{
     thread: Types.ResolvedInlineChatThread
-  } {
+  }> {
     return renameInlineChatServiceThread(this.mutationContext(), params)
   }
 

@@ -56,6 +56,7 @@ function liveWorkingSession(
     ...turnItem('turn-1', turnState),
     ...(recoveredAt === undefined ? {} : { recoveredAt })
   }
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: narrow journal read surface for working-at-stop and crash-cut witness paths.
   const journal = {
     wroteBeforeOpen: () => false,
     reads: {
@@ -72,7 +73,6 @@ function liveWorkingSession(
         recovered: [turn]
       })
     }
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: narrow journal read surface for working-at-stop and crash-cut witness paths.
   } as unknown as SqlAgentSessionJournal
   const emptyHeld = new Set<string>()
   return {

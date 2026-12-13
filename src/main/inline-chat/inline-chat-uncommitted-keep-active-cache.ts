@@ -8,7 +8,7 @@ import {
   type PromotionRunState
 } from './inline-chat-uncommitted-promoter-cache'
 import type { AnchorPromotionAction } from './inline-chat-uncommitted-promoter-mutations'
-import { normalizeInlineChatIdentityPath } from './inline-chat-repo-identity-paths'
+import { normalizeInlineChatLexicalPath } from './inline-chat-repo-identity-paths'
 
 const MAX_KEEP_ACTIVE_CACHE_ENTRIES = 256
 
@@ -23,7 +23,7 @@ const scopeKeyToPaths = new Map<string, Set<string>>()
 function buildPathCandidates(rawPath: string): string[] {
   const candidates = [rawPath]
   if (!isWslUncPath(rawPath)) {
-    const normalized = normalizeInlineChatIdentityPath(rawPath)
+    const normalized = normalizeInlineChatLexicalPath(rawPath)
     if (normalized !== rawPath) {
       candidates.push(normalized)
     }

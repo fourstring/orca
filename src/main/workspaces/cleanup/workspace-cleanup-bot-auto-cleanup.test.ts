@@ -40,6 +40,9 @@ import { collectWorkspaceCleanupWorkspaces } from './workspace-cleanup-run-evide
 import { WorkspaceCleanupRunner } from './workspace-cleanup-runner'
 import { readWorkspaceCleanupRunHistory } from './workspace-cleanup-run-history'
 import { peekWorktreeMetaForHost } from '../../persistence/loading-store/worktree-metadata/worktree-identity-metadata'
+import { installRealWorkerThreadChildProcesses } from '../../worker-thread-child-process/worker-thread-child-process-real.test-fixtures'
+
+installRealWorkerThreadChildProcesses()
 
 const NOW = 1_800_000_000_000
 const OLD_ACTIVITY = NOW - WORKSPACE_CLEANUP_RULE_GRACE_MS - 60_000

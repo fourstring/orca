@@ -2,12 +2,12 @@ import type { OrcaChatDeleteResult } from '../../shared/agent-session/chat-delet
 import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
 import { getStructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import type { AgentSessionRecordStore } from '../runtime/agent-session/records/agent-session-record-store'
-import type { InlineChatDatabase } from './inline-chat-database'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 
 export const DEFAULT_INLINE_CHAT_ORPHAN_MIN_AGE_MS = 60_000
 
 export type InlineChatMaintenanceDb = Pick<
-  InlineChatDatabase,
+  InlineChatDatabaseClient,
   | 'isOpen'
   | 'readOnly'
   | 'checkIntegrity'
@@ -137,10 +137,10 @@ export async function sweepOrphanedInlineChatSessions(
   if (inlineChatDb.readOnly) {
     return { sweptSessionIds: [], skippedReason: 'inline-db-read-only', inspectedCount: 0 }
   }
-  if (!inlineChatDb.checkIntegrity()) {
+  if (!(await inlineChatDb.checkIntegrity())) {
     return { sweptSessionIds: [], skippedReason: 'inline-db-integrity-failed', inspectedCount: 0 }
   }
-  const dbCreatedAt = inlineChatDb.getDbCreatedAt()
+  const dbCreatedAt = await inlineChatDb.getDbCreatedAt()
   if (dbCreatedAt === null || !Number.isFinite(dbCreatedAt) || dbCreatedAt <= 0) {
     return { sweptSessionIds: [], skippedReason: 'missing-db-created-at', inspectedCount: 0 }
   }
@@ -155,7 +155,7 @@ export async function sweepOrphanedInlineChatSessions(
 
   let knownThreadSessionIds: Set<string>
   try {
-    knownThreadSessionIds = new Set(inlineChatDb.listAllThreadSessionIds())
+    knownThreadSessionIds = new Set(await inlineChatDb.listAllThreadSessionIds())
   } catch (error) {
     ;(deps.logger ?? console).warn(
       '[inline-chat] Aborting orphan sweep because inline_chat_threads could not be read:',
@@ -204,7 +204,7 @@ export async function sweepOrphanedInlineChatSessions(
       return
     }
     try {
-      if (inlineChatDb.getThreadBySessionId(candidate.sessionId) !== null) {
+      if ((await inlineChatDb.getThreadBySessionId(candidate.sessionId)) !== null) {
         return
       }
     } catch (error) {

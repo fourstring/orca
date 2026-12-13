@@ -216,7 +216,7 @@ export async function classifyInlineChatAnchorForCreate(
   options: InlineChatGitCommandOptions = {}
 ): Promise<ClassifiedInlineChatAnchor> {
   const anchorFilePath = input.workspaceRoot
-    ? resolveRepoRelativeAnchorPath(
+    ? await resolveRepoRelativeAnchorPath(
         input.workspaceRoot,
         input.filePath,
         input.repoIdentity.repoRoot,

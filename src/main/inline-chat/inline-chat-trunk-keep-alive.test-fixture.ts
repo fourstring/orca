@@ -8,7 +8,11 @@ import {
   resolveInlineChatAnchorsForFile,
   type InlineChatKeepAliveOnTrunkHook
 } from './inline-chat-anchor-resolver'
-import { openInlineChatDatabase, type InlineChatDatabase } from './inline-chat-database'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
+import {
+  closeInlineChatDbStores,
+  openInProcessInlineChatDatabase
+} from './db-worker/inline-chat-db-worker.test-fixture'
 import {
   invalidateInlineChatRepoIdentityCache,
   resolveInlineChatRepoIdentity,
@@ -43,7 +47,7 @@ export const EMPTY_PREDICATES = {
 }
 
 const tempRoots: string[] = []
-const openDatabases: InlineChatDatabase[] = []
+const openDatabases: { dispose: () => Promise<void> }[] = []
 let sessionCounter = 0
 
 export function makeTempDir(prefix: string): string {
@@ -52,16 +56,20 @@ export function makeTempDir(prefix: string): string {
   return dir
 }
 
-export function makeDb(now?: () => number): InlineChatDatabase {
-  const db = openInlineChatDatabase(':memory:', now ? { now } : {})
-  openDatabases.push(db)
+export async function makeDb(now?: () => number): Promise<InlineChatDatabaseClient> {
+  const { client, db } = await openInProcessInlineChatDatabase(':memory:', now ? { now } : {})
+  openDatabases.push({
+    dispose: async () => {
+      await db.close()
+      client.dispose()
+    }
+  })
   return db
 }
 
-export function cleanupKeepAliveTestCase(): void {
-  for (const db of openDatabases.splice(0)) {
-    db.close()
-  }
+export async function cleanupKeepAliveTestCase(): Promise<void> {
+  await Promise.all(openDatabases.splice(0).map((entry) => entry.dispose()))
+  closeInlineChatDbStores()
   invalidateInlineChatRepoIdentityCache()
   invalidateInlineChatAnchorResolverCaches(null, { clearImmutable: true })
 }
@@ -137,7 +145,7 @@ export async function resolveGitIdentity(
 }
 
 export async function createAnchor(
-  db: InlineChatDatabase,
+  db: InlineChatDatabaseClient,
   repoDir: string,
   filePath: string,
   range: [number, number, number, number],
@@ -156,7 +164,7 @@ export async function createAnchor(
     ownerWorktreeKey: worktreeKey
   })
   sessionCounter += 1
-  const created = db.createAnchorAndThread(classified, {
+  const created = await db.createAnchorAndThread(classified, {
     sessionId: `session-ka-${sessionCounter}`,
     forkKind: 'root',
     originWorkspaceId: 'ws-ka',
@@ -167,7 +175,7 @@ export async function createAnchor(
 }
 
 export async function setupSquashMergedMain(
-  db: InlineChatDatabase,
+  db: InlineChatDatabaseClient,
   filePath: string,
   baseContent: string,
   featContent: string,
@@ -191,7 +199,7 @@ export async function setupSquashMergedMain(
 }
 
 export const resolveWt = (
-  db: InlineChatDatabase,
+  db: InlineChatDatabaseClient,
   workspaceRoot: string,
   filePath: string,
   headSha: string | null,
@@ -207,8 +215,8 @@ export const resolveWt = (
     ...extra
   })
 
-export function seedTracking(
-  db: InlineChatDatabase,
+export async function seedTracking(
+  db: InlineChatDatabaseClient,
   anchorId: string,
   repoCommonDirKey: string,
   branchRef: string,
@@ -216,8 +224,8 @@ export function seedTracking(
   trackingFilePath: string,
   lines: [number, number],
   updatedAt: number
-): void {
-  db.upsertTrunkTracking(
+): Promise<void> {
+  await db.upsertTrunkTracking(
     {
       anchorId,
       repoCommonDirKey,

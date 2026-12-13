@@ -54,14 +54,14 @@ export async function forkInlineChatServiceThread(
   signal?: AbortSignal,
   assertAgentAllowed?: (agent: string) => void
 ): Promise<InlineChatForkResult> {
-  const db = ctx.requireWritableDb({ createIfMissing: false })
-  const sourceThread = db?.getThreadById(params.sourceThreadId) ?? null
+  const db = await ctx.requireWritableDb({ createIfMissing: false })
+  const sourceThread = db ? await db.getThreadById(params.sourceThreadId) : null
   if (!db || !sourceThread) {
     throw new InlineChatThreadNotFoundError(params.sourceThreadId)
   }
   await assertSourceThreadAgentAllowed(ctx, sourceThread.sessionId, undefined, assertAgentAllowed)
   const worktree = await resolveInlineChatWorktreeContext(ctx.runtime, params.worktree)
-  const sourceAnchor = db.getAnchorById(sourceThread.anchorId)
+  const sourceAnchor = await db.getAnchorById(sourceThread.anchorId)
   const expectedInstructionsKey = sourceAnchor
     ? computeInlineChatAnchorInstructionsKey(sourceAnchor, sourceThread)
     : undefined
@@ -91,7 +91,7 @@ export async function forkInlineChatServiceThread(
     })
   }
   return {
-    thread: projectSingleThreadResult({
+    thread: await projectSingleThreadResult({
       thread: forked.thread,
       currentWorktreeIdentityKey: worktree.worktreeIdentityKey,
       ctx: ctx.metadataContext(),
@@ -108,8 +108,8 @@ export async function branchInlineChatServiceThread(
   signal?: AbortSignal,
   assertAgentAllowed?: (agent: string) => void
 ): Promise<InlineChatForkResult> {
-  const db = ctx.requireWritableDb({ createIfMissing: false })
-  const sourceThread = db?.getThreadById(params.sourceThreadId) ?? null
+  const db = await ctx.requireWritableDb({ createIfMissing: false })
+  const sourceThread = db ? await db.getThreadById(params.sourceThreadId) : null
   if (!db || !sourceThread) {
     throw new InlineChatThreadNotFoundError(params.sourceThreadId)
   }
@@ -120,7 +120,7 @@ export async function branchInlineChatServiceThread(
     assertAgentAllowed
   )
   const worktree = await resolveInlineChatWorktreeContext(ctx.runtime, params.worktree)
-  const sourceAnchor = db.getAnchorById(sourceThread.anchorId)
+  const sourceAnchor = await db.getAnchorById(sourceThread.anchorId)
   const remoteKeys = sourceAnchor
     ? await readBestEffortWorktreeRemoteKeys(ctx, worktree, sourceAnchor.anchorFilePath, signal)
     : []
@@ -150,7 +150,7 @@ export async function branchInlineChatServiceThread(
     })
   }
   return {
-    thread: projectSingleThreadResult({
+    thread: await projectSingleThreadResult({
       thread: branched.thread,
       currentWorktreeIdentityKey: worktree.worktreeIdentityKey,
       ctx: ctx.metadataContext(),
@@ -164,7 +164,7 @@ export async function deleteInlineChatServiceThread(
   ctx: InlineChatServiceMutationContext,
   params: z.output<typeof InlineChatDeleteThreadParams>
 ): Promise<InlineChatDeleteResult> {
-  const db = ctx.requireWritableDb({ createIfMissing: false })
+  const db = await ctx.requireWritableDb({ createIfMissing: false })
   if (!db) {
     return { outcome: 'deleted' }
   }
@@ -204,11 +204,11 @@ export async function deleteInlineChatServiceAnchor(
   ctx: InlineChatServiceMutationContext,
   params: z.output<typeof InlineChatDeleteAnchorParams>
 ): Promise<InlineChatDeleteResult> {
-  const db = ctx.requireWritableDb({ createIfMissing: false })
+  const db = await ctx.requireWritableDb({ createIfMissing: false })
   if (!db) {
     return { outcome: 'deleted' }
   }
-  const preThreads = db.listThreadsForAnchor(params.anchorId)
+  const preThreads = await db.listThreadsForAnchor(params.anchorId)
   const threadIdBySession = new Map(preThreads.map((thread) => [thread.sessionId, thread.id]))
   const result = await ctx.ensureSessionBridge(db).deleteAnchor(params.anchorId)
   if (result.outcome === 'refused') {
@@ -256,21 +256,21 @@ export async function deleteInlineChatServiceAnchor(
   }
 }
 
-export function renameInlineChatServiceThread(
+export async function renameInlineChatServiceThread(
   ctx: InlineChatServiceMutationContext,
   params: z.output<typeof InlineChatRenameThreadParams>
-): { thread: ResolvedInlineChatThread } {
-  const db = ctx.requireWritableDb({ createIfMissing: false })
-  const updated = db?.renameThread(params.threadId, params.title.trim()) ?? null
+): Promise<{ thread: ResolvedInlineChatThread }> {
+  const db = await ctx.requireWritableDb({ createIfMissing: false })
+  const updated = db ? await db.renameThread(params.threadId, params.title.trim()) : null
   if (!db || !updated) {
     throw new InlineChatThreadNotFoundError(params.threadId)
   }
-  const anchor = db.getAnchorById(updated.anchorId)
+  const anchor = await db.getAnchorById(updated.anchorId)
   if (anchor) {
     ctx.eventBus.emit({
       type: 'threadUpdated',
       repoCommonDirKey: anchor.repoCommonDirKey,
-      remoteKeys: db.getAnchorRemotes(anchor.id),
+      remoteKeys: await db.getAnchorRemotes(anchor.id),
       anchorId: updated.anchorId,
       threadId: updated.id,
       sessionId: updated.sessionId,
@@ -279,7 +279,7 @@ export function renameInlineChatServiceThread(
     })
   }
   return {
-    thread: projectSingleThreadResult({
+    thread: await projectSingleThreadResult({
       thread: updated,
       currentWorktreeIdentityKey: null,
       ctx: ctx.metadataContext()

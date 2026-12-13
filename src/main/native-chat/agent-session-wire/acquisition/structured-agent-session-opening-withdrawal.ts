@@ -66,15 +66,23 @@ export async function withdrawOpeningMessage(
  *  it is kept; after its withdrawal when it is refused. */
 export function settleOpeningThenRegister(
   journal: Pick<AgentSessionJournal, 'resolveDispatch' | 'reads'>,
-  options: Pick<StructuredAgentSessionCreateOptions, 'firstMessage' | 'beforeDelivery'>,
+  options: Pick<
+    StructuredAgentSessionCreateOptions,
+    'firstMessage' | 'prepareBeforeDelivery' | 'beforeDelivery'
+  >,
   fence: number,
   failed: () => void,
   register: () => void
 ): Promise<void> | undefined {
-  const refused = refusedOpeningMessage(options)
-  if (refused === undefined) {
-    register()
-    return undefined
+  const settle = (): Promise<void> | undefined => {
+    const refused = refusedOpeningMessage(options)
+    if (refused === undefined) {
+      register()
+      return undefined
+    }
+    return withdrawOpeningMessage(journal, refused, fence, failed).then(register)
   }
-  return withdrawOpeningMessage(journal, refused, fence, failed).then(register)
+  return options.prepareBeforeDelivery
+    ? Promise.resolve(options.prepareBeforeDelivery()).then(settle)
+    : settle()
 }

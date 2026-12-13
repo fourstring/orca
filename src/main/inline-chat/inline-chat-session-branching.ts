@@ -41,7 +41,7 @@ export async function forkInlineChatThread(
   ctx: InlineChatBranchingContext,
   input: ForkInlineChatThreadInput
 ): Promise<InlineChatForkedThreadResult> {
-  const sourceThread = ctx.db.getThreadById(input.sourceThreadId)
+  const sourceThread = await ctx.db.getThreadById(input.sourceThreadId)
   if (!sourceThread) {
     throw new InlineChatThreadNotFoundError(input.sourceThreadId)
   }
@@ -86,7 +86,7 @@ export async function forkInlineChatThread(
       userConversationName: title || undefined
     })
     if (replayed) {
-      const existing = loadReplayedInlineChatThread(ctx.db, sessionId)
+      const existing = await loadReplayedInlineChatThread(ctx.db, sessionId)
       if (existing) {
         return {
           ...existing,
@@ -147,7 +147,7 @@ export async function branchInlineChatInWorkspace(
   ctx: InlineChatBranchingContext,
   input: BranchInlineChatInWorkspaceInput
 ): Promise<InlineChatBranchedThreadResult> {
-  const sourceThread = ctx.db.getThreadById(input.sourceThreadId)
+  const sourceThread = await ctx.db.getThreadById(input.sourceThreadId)
   if (!sourceThread) {
     throw new InlineChatThreadNotFoundError(input.sourceThreadId)
   }
@@ -200,7 +200,7 @@ export async function branchInlineChatInWorkspace(
       userConversationName: title || undefined
     })
     if (replayed) {
-      const existing = loadReplayedInlineChatThread(ctx.db, sessionId)
+      const existing = await loadReplayedInlineChatThread(ctx.db, sessionId)
       if (existing) {
         const persistedSeed = parseInlineChatSeedContext(existing.thread.seedContextJson)
         return {

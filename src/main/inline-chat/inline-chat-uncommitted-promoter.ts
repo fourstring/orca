@@ -309,7 +309,7 @@ export function createUncommittedInlineChatPromoter(
     )
     await recordCacheableKeepActiveActions(state, actions, useKeepActiveCache)
     for (const action of actions) {
-      applyUncommittedPromotionAction(context, options, action)
+      await applyUncommittedPromotionAction(context, options, action)
     }
   }
 }

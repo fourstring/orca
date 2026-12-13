@@ -12,8 +12,8 @@ import {
 } from './deleted-workspace-native-chats'
 
 const recordsById = vi.hoisted(() => new Map<string, AgentSessionRecord>())
-const forgottenIds = vi.hoisted(() => [] as string[])
-const removedStatuses = vi.hoisted(() => [] as { sessionId: string; agent: string }[])
+const forgottenIds = vi.hoisted((): string[] => [])
+const removedStatuses = vi.hoisted((): { sessionId: string; agent: string }[] => [])
 const host = vi.hoisted(() => ({
   deps: {
     store: {

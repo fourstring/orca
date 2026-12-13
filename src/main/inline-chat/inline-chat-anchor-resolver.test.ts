@@ -19,7 +19,11 @@ import {
   resolveInlineChatAnchorsForFile,
   type InlineChatAnchorResolverHooks
 } from './inline-chat-anchor-resolver'
-import { openInlineChatDatabase, type InlineChatDatabase } from './inline-chat-database'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
+import {
+  closeInlineChatDbStores,
+  openInProcessInlineChatDatabase
+} from './db-worker/inline-chat-db-worker.test-fixture'
 import {
   invalidateInlineChatRepoIdentityCache,
   resolveInlineChatRepoIdentity,
@@ -37,7 +41,7 @@ const GIT_AVAILABLE = (() => {
 
 const describeWithGit = GIT_AVAILABLE ? describe : describe.skip
 const tempRoots: string[] = []
-const openDatabases: InlineChatDatabase[] = []
+const closeDatabases: (() => Promise<void>)[] = []
 
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -45,9 +49,9 @@ function makeTempDir(prefix: string): string {
   return dir
 }
 
-function makeDb(): InlineChatDatabase {
-  const db = openInlineChatDatabase(':memory:')
-  openDatabases.push(db)
+async function makeDb(): Promise<InlineChatDatabaseClient> {
+  const { client, db } = await openInProcessInlineChatDatabase(':memory:')
+  closeDatabases.push(() => db.close().finally(() => client.dispose()))
   return db
 }
 
@@ -145,7 +149,7 @@ function makeThreadInput(worktreeKey = 'wt2:primary') {
 }
 
 const resolveAtCommit = (
-  db: InlineChatDatabase,
+  db: InlineChatDatabaseClient,
   workspaceRoot: string,
   filePath: string,
   commitSha: string
@@ -158,7 +162,7 @@ const resolveAtCommit = (
   })
 
 const resolveAtWt = (
-  db: InlineChatDatabase,
+  db: InlineChatDatabaseClient,
   workspaceRoot: string,
   filePath: string,
   headSha: string | null,
@@ -209,10 +213,9 @@ const classifyCommit = (
     selectedRawText
   })
 
-afterEach(() => {
-  for (const db of openDatabases.splice(0)) {
-    db.close()
-  }
+afterEach(async () => {
+  await Promise.all(closeDatabases.splice(0).map((close) => close()))
+  closeInlineChatDbStores()
   invalidateInlineChatRepoIdentityCache()
   invalidateInlineChatAnchorResolverCaches(null, { clearImmutable: true })
 })
@@ -365,8 +368,8 @@ describeWithGit(
       const unbornClassified = await unbornClassify('fresh.ts', r(2, 1, 2, 4), 'two')
       expect(unbornClassified).toMatchObject({ anchorKind: 'uncommitted', baseCommitSha: null })
 
-      const db = makeDb()
-      const { anchor: unbornAnchor } = db.createAnchorAndThread(
+      const db = await makeDb()
+      const { anchor: unbornAnchor } = await db.createAnchorAndThread(
         unbornClassified,
         makeThreadInput('wt2:unborn')
       )
@@ -376,7 +379,7 @@ describeWithGit(
         (await resolveAtWt(db, unborn.repoDir, 'fresh.ts', null, wtOpt)).anchored[0]?.resolution
       ).toEqual(anchored(3, 1, 3, 4))
 
-      db.markUncommittedAnchorOrphaned(unbornAnchor.id)
+      await db.markUncommittedAnchorOrphaned(unbornAnchor.id)
       const orphanedResolved = await resolveAtWt(db, unborn.repoDir, 'fresh.ts', null, wtOpt)
       expect(orphanedResolved.anchored).toHaveLength(0)
       expect(orphanedResolved.unanchored[0]?.resolution).toEqual(unanchored('uncommitted-modified'))
@@ -396,9 +399,9 @@ describeWithGit(
       const indexEdited = await classify('src/staged.ts', r(4, 1, 4, 10), 'l3-staged', idxTarget)
       expect(indexEdited).toMatchObject({ anchorKind: 'uncommitted', uncommittedSource: 'index' })
 
-      const db = makeDb()
-      db.createAnchorAndThread(indexUntouched, makeThreadInput('wt2:main'))
-      db.createAnchorAndThread(indexEdited, makeThreadInput('wt2:main'))
+      const db = await makeDb()
+      await db.createAnchorAndThread(indexUntouched, makeThreadInput('wt2:main'))
+      await db.createAnchorAndThread(indexEdited, makeThreadInput('wt2:main'))
       const wtOpt = { currentWorktreeKey: 'wt2:main' }
 
       // Identical disk content: index-sourced uncommitted anchor anchors cleanly in working-tree view.
@@ -415,7 +418,7 @@ describeWithGit(
         anchorKind: 'uncommitted',
         uncommittedSource: 'working-tree'
       })
-      db.createAnchorAndThread(wtEdited, makeThreadInput('wt2:main'))
+      await db.createAnchorAndThread(wtEdited, makeThreadInput('wt2:main'))
 
       const indexView = await resolveAtWt(db, repoDir, 'src/staged.ts', headSha, {
         ...wtOpt,
@@ -452,7 +455,7 @@ describeWithGit(
         { 'src/core.ts': 'alpha\nbeta\ngamma\ndelta\n' },
         'c1: base'
       )
-      const db = makeDb()
+      const db = await makeDb()
       const identity = await resolveGitIdentity(repoDir, 'src/core.ts')
 
       const emptyResult = await resolveAtWt(db, repoDir, 'src/core.ts', c1, {
@@ -463,7 +466,7 @@ describeWithGit(
       })
       expect(emptyResult.anchored).toEqual([])
 
-      db.createAnchorAndThread(
+      await db.createAnchorAndThread(
         await classifyCommit(identity, 'src/core.ts', c1!, r(2, 1, 2, 5), 'beta'),
         makeThreadInput()
       )
@@ -509,8 +512,8 @@ describeWithGit(
       expect(meta?.timestamp).toBeGreaterThan(0)
 
       const identity = await resolveGitIdentity(repoDir, 'notes.txt')
-      const db = makeDb()
-      db.createAnchorAndThread(
+      const db = await makeDb()
+      await db.createAnchorAndThread(
         await classifyCommit(identity, 'notes.txt', c1!, r(4, 1, 4, 12), 'target-line'),
         makeThreadInput()
       )
@@ -532,7 +535,7 @@ describeWithGit(
         'dir/foo..bar.ts': 'm1\nm2\nm3\n'
       })
       const identity = await resolveGitIdentity(repoDir, '-dashed.ts')
-      const db = makeDb()
+      const db = await makeDb()
 
       const classifySpecial = wtClassifier(identity, c1)
       const specialCreated = await Promise.all(
@@ -546,7 +549,7 @@ describeWithGit(
         )
       )
       for (const created of specialCreated) {
-        db.createAnchorAndThread(created, makeThreadInput())
+        await db.createAnchorAndThread(created, makeThreadInput())
       }
 
       const c2 = commitFiles(
@@ -573,7 +576,7 @@ describeWithGit(
       }
       const cc1 = makeColonCommit('p\nq\nr\n')
       const cc2 = makeColonCommit('x\ny\np\nq\nr\n', cc1)
-      db.createAnchorAndThread(
+      await db.createAnchorAndThread(
         await classifyCommit(identity, 'dir/foo:bar.ts', cc1, r(2, 1, 2, 2), 'q'),
         makeThreadInput()
       )
@@ -596,7 +599,7 @@ describeWithGit(
         'sub init'
       )
 
-      const db = makeDb()
+      const db = await makeDb()
       const [superIdentity, subIdentityOther] = await Promise.all([
         resolveGitIdentity(superDir, 'README.md'),
         resolveGitIdentity(superDir, 'libs/sub/src/other.ts')
@@ -611,7 +614,7 @@ describeWithGit(
         'r2-dirty',
         { workspaceRoot: superDir }
       )
-      const { anchor: superAnchor } = db.createAnchorAndThread(
+      const { anchor: superAnchor } = await db.createAnchorAndThread(
         superUncommitted,
         makeThreadInput('wt2:shared')
       )
@@ -619,19 +622,18 @@ describeWithGit(
       const subReadmeResolved = await resolveAtWt(db, superDir, 'libs/sub/README.md', subHead, {
         currentWorktreeKey: 'wt2:shared',
         hooks: {
-          promoteUncommitted: (ctx) => {
+          promoteUncommitted: async (ctx) => {
             for (const a of ctx.activeUncommittedAnchors) {
-              db.markUncommittedAnchorOrphaned(a.id)
+              await db.markUncommittedAnchorOrphaned(a.id)
             }
-            return Promise.resolve()
           }
         }
       })
       expect(subReadmeResolved.anchored).toHaveLength(0)
       expect(subReadmeResolved.unanchored).toHaveLength(0)
-      expect(db.listActiveUncommittedAnchorsForWorktree('wt2:shared').map((a) => a.id)).toEqual([
-        superAnchor.id
-      ])
+      expect(
+        (await db.listActiveUncommittedAnchorsForWorktree('wt2:shared')).map((a) => a.id)
+      ).toEqual([superAnchor.id])
 
       const subCreated = await wtClassifier(subIdentityOther, subHead, 'wt2:shared')(
         'libs/sub/src/foo.ts',
@@ -640,7 +642,7 @@ describeWithGit(
         { workspaceRoot: superDir }
       )
       expect(subCreated.anchorFilePath).toBe('src/foo.ts')
-      const { anchor: subAnchor } = db.createAnchorAndThread(
+      const { anchor: subAnchor } = await db.createAnchorAndThread(
         subCreated,
         makeThreadInput('wt2:shared')
       )
@@ -664,18 +666,22 @@ describeWithGit(
           trackingCtx
         )
       // Dead tracking row -> MUST fall back to originCommitSha instead of reporting commit-missing.
-      upsertSubTracking('refs/heads/main', 'deadbeef'.repeat(5), 'src/foo.ts', 2)
+      await upsertSubTracking('refs/heads/main', 'deadbeef'.repeat(5), 'src/foo.ts', 2)
 
       const keepAliveWithBranch =
         (overrideBranch?: string): InlineChatAnchorResolverHooks['keepAliveOnTrunk'] =>
-        (ctx) => {
+        async (ctx) => {
           for (const c of ctx.candidates) {
             const ref = overrideBranch ?? ctx.currentBranchRef
             if (ref) {
-              upsertSubTracking(ref, ctx.targetCommitSha, c.resolvedFilePath, c.resolvedStartLine)
+              await upsertSubTracking(
+                ref,
+                ctx.targetCommitSha,
+                c.resolvedFilePath,
+                c.resolvedStartLine
+              )
             }
           }
-          return Promise.resolve()
         }
 
       // Pre-resolved identity from sibling file `libs/sub/src/other.ts` must resolve `libs/sub/src/foo.ts` -> `src/foo.ts`.
@@ -696,7 +702,7 @@ describeWithGit(
       expect(subResolved).toMatchObject({ renameLimitExceeded: true })
       expect(subResolved.anchored).toHaveLength(1)
       expect(
-        db.listTrunkTrackingForAnchor(subAnchor.id, subIdentityOther.repoCommonDirKey)[0]
+        (await db.listTrunkTrackingForAnchor(subAnchor.id, subIdentityOther.repoCommonDirKey))[0]
           ?.trackingCommitSha
       ).toBe(subHead)
 
@@ -708,9 +714,9 @@ describeWithGit(
       })
       expect(dropped.anchored).toHaveLength(0)
       expect(
-        db
-          .listTrunkTrackingForAnchor(subAnchor.id, subIdentityOther.repoCommonDirKey)
-          .map((t) => t.branchRef)
+        (await db.listTrunkTrackingForAnchor(subAnchor.id, subIdentityOther.repoCommonDirKey)).map(
+          (t) => t.branchRef
+        )
       ).toEqual(['refs/heads/main'])
     })
   }
@@ -725,7 +731,7 @@ describeWithGit('commit-missing bucketing & cache invalidation listener', () => 
     runGit(['checkout', 'main'], repoDir)
 
     const identity = await resolveGitIdentity(repoDir, 'shared.ts')
-    const db = makeDb()
+    const db = await makeDb()
     const fp = computeSelectedLinesFingerprint(['y'], 1, 1)!
     const baseMissingRow = {
       remoteKeys: identity.remoteKeys,
@@ -744,7 +750,7 @@ describeWithGit('commit-missing bucketing & cache invalidation listener', () => 
 
     const gcMissingSha = '1'.repeat(40)
     const otherCloneSha = '2'.repeat(40)
-    db.createAnchorAndThread(
+    await db.createAnchorAndThread(
       {
         ...baseMissingRow,
         repoCommonDirKey: identity.repoCommonDirKey,
@@ -753,7 +759,7 @@ describeWithGit('commit-missing bucketing & cache invalidation listener', () => 
       },
       makeThreadInput()
     )
-    db.createAnchorAndThread(
+    await db.createAnchorAndThread(
       {
         ...baseMissingRow,
         repoCommonDirKey: 'git:/other-clone/.git',
@@ -762,7 +768,7 @@ describeWithGit('commit-missing bucketing & cache invalidation listener', () => 
       },
       makeThreadInput('wt2:other-clone')
     )
-    db.createAnchorAndThread(
+    await db.createAnchorAndThread(
       await classifyCommit(identity, 'shared.ts', siblingSha, r(2, 1, 2, 10), 'y-sibling'),
       makeThreadInput('wt2:sibling')
     )
@@ -829,7 +835,7 @@ describe('non-Git folder workspace anchors & cross-platform host path resolution
     if (identity.kind !== 'folder') {
       throw new Error(`Expected folder identity, got ${identity.kind}`)
     }
-    const db = makeDb()
+    const db = await makeDb()
     const selection = {
       repoIdentity: identity,
       filePath: 'doc.md',
@@ -842,7 +848,7 @@ describe('non-Git folder workspace anchors & cross-platform host path resolution
     expect(classified.remoteKeys).toEqual([])
     expect(classified.contextBefore).toBe('sharedAfter1\nsharedAfter2\nif (beta) {')
     expect(classified.contextAfter).toBe('}\nsharedAfter1\nsharedAfter2')
-    db.createAnchorAndThread(classified, makeThreadInput('wt2:folder'))
+    await db.createAnchorAndThread(classified, makeThreadInput('wt2:folder'))
 
     // Insert 3 lines at top -> shifts from line 7 to line 10 cleanly.
     const resolveDoc = () =>

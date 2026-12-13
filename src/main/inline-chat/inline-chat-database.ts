@@ -1,64 +1,30 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { SqliteSchemaAccess } from '../sqlite/sqlite-schema-write-floor'
-import SyncDatabase, { isSqliteAvailable } from '../sqlite/sync-database'
-import {
-  deleteAnchorInTx,
-  deleteThreadBySessionIdInTx,
-  deleteThreadInTx,
-  renameThreadInTx,
-  updateThreadDeliveredInstructionsInTx
-} from './inline-chat-database-mutations'
-import {
-  advanceUncommittedAnchorBaseInTx,
-  markUncommittedAnchorOrphanedInTx,
-  promoteUncommittedAnchorInTx
-} from './inline-chat-database-promotion'
-import {
-  normalizeRemoteKeys,
-  selectAllThreadSessionIds,
-  selectAnchorById,
-  selectRemotesForAnchor,
-  selectThreadById,
-  selectThreadBySessionId,
-  selectThreadsForAnchor,
-  selectTrackingForAnchor
-} from './inline-chat-database-queries'
+import SyncDatabase from '../sqlite/sync-database'
+import * as mutations from './inline-chat-database-mutations'
+import * as promotion from './inline-chat-database-promotion'
+import * as queries from './inline-chat-database-queries'
 import { reanchorAnchorInTx } from './inline-chat-database-reanchor'
-import {
-  collectMissingRemoteAnchorIds,
-  countAnchorsForRepoQuery,
-  listActiveUncommittedAnchorsForWorktreeQuery,
-  selectAnchorsForRepoWithDetails,
-  selectAnchorWithDetails
-} from './inline-chat-database-repo-queries'
-import { parseInlineChatReanchorHistory } from './inline-chat-database-rows'
+import * as repoQueries from './inline-chat-database-repo-queries'
 import {
   bootstrapInlineChatDatabase,
-  checkInlineChatDatabaseIntegrity,
+  checkInlineChatDatabaseIntegrity
+} from './inline-chat-database-schema'
+import { touchTrunkTrackingInTx, upsertTrunkTrackingInTx } from './inline-chat-database-tracking'
+import { InlineChatDatabaseReadOnlyError } from './inline-chat-database-types'
+import type * as DbTypes from './inline-chat-database-types'
+import * as writes from './inline-chat-database-writes'
+
+export { isSqliteAvailable } from '../sqlite/sqlite-availability'
+export { parseInlineChatReanchorHistory } from './inline-chat-database-rows'
+export {
   computeInlineChatDedupKey,
   computeOrphanedAnchorDedupKey,
   INLINE_CHAT_MIGRATIONS,
   MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE
 } from './inline-chat-database-schema'
-import { touchTrunkTrackingInTx, upsertTrunkTrackingInTx } from './inline-chat-database-tracking'
-import { InlineChatDatabaseReadOnlyError } from './inline-chat-database-types'
-import type * as DbTypes from './inline-chat-database-types'
-import {
-  backfillAnchorRemotesInTx,
-  createAnchorAndThreadInTx,
-  createThreadOnAnchorInTx
-} from './inline-chat-database-writes'
-
-export {
-  computeInlineChatDedupKey,
-  computeOrphanedAnchorDedupKey,
-  INLINE_CHAT_MIGRATIONS,
-  InlineChatDatabaseReadOnlyError,
-  isSqliteAvailable,
-  MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE,
-  parseInlineChatReanchorHistory
-}
+export { InlineChatDatabaseReadOnlyError }
 export type * from './inline-chat-database-types'
 
 export class InlineChatDatabase {
@@ -105,6 +71,16 @@ export class InlineChatDatabase {
     this.db.close()
   }
 
+  shrinkMemory(): void {
+    if (!this.closed && !this.db.isTransaction) {
+      try {
+        this.db.pragma('shrink_memory')
+      } catch {
+        // Best-effort release of idle SQLite page cache.
+      }
+    }
+  }
+
   getDbCreatedAt(): number | null {
     this.assertOpen()
     return this.dbCreatedAt
@@ -116,7 +92,7 @@ export class InlineChatDatabase {
 
   countAnchorsForRepo(repoCommonDirKey: string, remoteKeys: readonly string[]): number {
     this.assertOpen()
-    return countAnchorsForRepoQuery(this.db, repoCommonDirKey, remoteKeys)
+    return repoQueries.countAnchorsForRepoQuery(this.db, repoCommonDirKey, remoteKeys)
   }
 
   listAnchorsForRepo(
@@ -124,12 +100,16 @@ export class InlineChatDatabase {
     remoteKeys: readonly string[]
   ): DbTypes.InlineChatAnchorWithDetails[] {
     this.assertOpen()
-    const normalizedRemotes = normalizeRemoteKeys(remoteKeys)
-    const items = selectAnchorsForRepoWithDetails(this.db, repoCommonDirKey, normalizedRemotes)
+    const normalizedRemotes = queries.normalizeRemoteKeys(remoteKeys)
+    const items = repoQueries.selectAnchorsForRepoWithDetails(
+      this.db,
+      repoCommonDirKey,
+      normalizedRemotes
+    )
     if (this.readOnly || normalizedRemotes.length === 0 || items.length === 0) {
       return items
     }
-    const missingAnchorIds = collectMissingRemoteAnchorIds(
+    const missingAnchorIds = repoQueries.collectMissingRemoteAnchorIds(
       items,
       repoCommonDirKey,
       normalizedRemotes
@@ -137,25 +117,27 @@ export class InlineChatDatabase {
     if (missingAnchorIds.length === 0) {
       return items
     }
-    this.transaction(() => backfillAnchorRemotesInTx(this.db, missingAnchorIds, normalizedRemotes))
+    this.transaction(() =>
+      writes.backfillAnchorRemotesInTx(this.db, missingAnchorIds, normalizedRemotes)
+    )
     const backfilled = new Set(missingAnchorIds)
     for (const item of items) {
       if (backfilled.has(item.anchor.id)) {
-        item.remoteKeys = normalizeRemoteKeys([...item.remoteKeys, ...normalizedRemotes])
+        item.remoteKeys = queries.normalizeRemoteKeys([...item.remoteKeys, ...normalizedRemotes])
       }
     }
     return items
   }
 
   backfillAnchorRemotes(anchorIds: readonly string[], remoteKeys: readonly string[]): number {
-    return this.transaction(() => backfillAnchorRemotesInTx(this.db, anchorIds, remoteKeys))
+    return this.transaction(() => writes.backfillAnchorRemotesInTx(this.db, anchorIds, remoteKeys))
   }
 
   listActiveUncommittedAnchorsForWorktree(
     ownerWorktreeKey: string
   ): DbTypes.InlineChatAnchorRecord[] {
     this.assertOpen()
-    return listActiveUncommittedAnchorsForWorktreeQuery(this.db, ownerWorktreeKey)
+    return repoQueries.listActiveUncommittedAnchorsForWorktreeQuery(this.db, ownerWorktreeKey)
   }
 
   listTrunkTrackingForAnchor(
@@ -163,17 +145,17 @@ export class InlineChatDatabase {
     repoCommonDirKey: string
   ): DbTypes.InlineChatAnchorTrackingRecord[] {
     this.assertOpen()
-    return selectTrackingForAnchor(this.db, anchorId, repoCommonDirKey)
+    return queries.selectTrackingForAnchor(this.db, anchorId, repoCommonDirKey)
   }
 
   getAnchorById(anchorId: string): DbTypes.InlineChatAnchorRecord | null {
     this.assertOpen()
-    return selectAnchorById(this.db, anchorId)
+    return queries.selectAnchorById(this.db, anchorId)
   }
 
   getAnchorRemotes(anchorId: string): string[] {
     this.assertOpen()
-    return selectRemotesForAnchor(this.db, anchorId)
+    return queries.selectRemotesForAnchor(this.db, anchorId)
   }
 
   getAnchorWithDetails(
@@ -181,27 +163,27 @@ export class InlineChatDatabase {
     repoCommonDirKey?: string
   ): DbTypes.InlineChatAnchorWithDetails | null {
     this.assertOpen()
-    return selectAnchorWithDetails(this.db, anchorId, repoCommonDirKey)
+    return repoQueries.selectAnchorWithDetails(this.db, anchorId, repoCommonDirKey)
   }
 
   getThreadById(threadId: string): DbTypes.InlineChatThreadRecord | null {
     this.assertOpen()
-    return selectThreadById(this.db, threadId)
+    return queries.selectThreadById(this.db, threadId)
   }
 
   getThreadBySessionId(sessionId: string): DbTypes.InlineChatThreadRecord | null {
     this.assertOpen()
-    return selectThreadBySessionId(this.db, sessionId)
+    return queries.selectThreadBySessionId(this.db, sessionId)
   }
 
   listThreadsForAnchor(anchorId: string): DbTypes.InlineChatThreadRecord[] {
     this.assertOpen()
-    return selectThreadsForAnchor(this.db, anchorId)
+    return queries.selectThreadsForAnchor(this.db, anchorId)
   }
 
   listAllThreadSessionIds(): string[] {
     this.assertOpen()
-    return selectAllThreadSessionIds(this.db)
+    return queries.selectAllThreadSessionIds(this.db)
   }
 
   createAnchorAndThread(
@@ -209,7 +191,7 @@ export class InlineChatDatabase {
     threadInput: DbTypes.CreateInlineChatThreadInput
   ): DbTypes.CreateAnchorAndThreadResult {
     return this.transaction(() =>
-      createAnchorAndThreadInTx(this.db, anchorInput, threadInput, this.now())
+      writes.createAnchorAndThreadInTx(this.db, anchorInput, threadInput, this.now())
     )
   }
 
@@ -219,24 +201,34 @@ export class InlineChatDatabase {
     remoteKeys: readonly string[] = []
   ): DbTypes.CreateThreadOnAnchorResult {
     return this.transaction(() =>
-      createThreadOnAnchorInTx(this.db, anchorId, threadInput, remoteKeys, this.now())
+      writes.createThreadOnAnchorInTx(this.db, anchorId, threadInput, remoteKeys, this.now())
     )
   }
 
   promoteUncommittedAnchor(
     input: DbTypes.PromoteUncommittedAnchorInput
   ): DbTypes.AnchorMutationResult | null {
-    return this.transaction(() => promoteUncommittedAnchorInTx(this.db, input, this.now()))
+    return this.transaction(() =>
+      promotion.promoteUncommittedAnchorInTx(this.db, input, this.now())
+    )
   }
 
   advanceUncommittedAnchorBase(
     input: DbTypes.AdvanceUncommittedAnchorBaseInput
   ): DbTypes.AnchorMutationResult | null {
-    return this.transaction(() => advanceUncommittedAnchorBaseInTx(this.db, input, this.now()))
+    return this.transaction(() =>
+      promotion.advanceUncommittedAnchorBaseInTx(this.db, input, this.now())
+    )
   }
 
-  markUncommittedAnchorOrphaned(anchorId: string, updatedAt = this.now()): boolean {
-    return this.transaction(() => markUncommittedAnchorOrphanedInTx(this.db, anchorId, updatedAt))
+  markUncommittedAnchorOrphaned(
+    anchorId: string,
+    updatedAt = this.now(),
+    guard?: DbTypes.UncommittedAnchorGuard
+  ): boolean {
+    return this.transaction(() =>
+      promotion.markUncommittedAnchorOrphanedInTx(this.db, anchorId, updatedAt, guard)
+    )
   }
 
   reanchorAnchor(input: DbTypes.ReanchorAnchorInput): DbTypes.AnchorMutationResult | null {
@@ -254,10 +246,11 @@ export class InlineChatDatabase {
     anchorId: string,
     repoCommonDirKey: string,
     branchRef: string,
-    updatedAt = this.now()
+    updatedAt = this.now(),
+    guard?: DbTypes.TrunkTrackingAnchorGuard
   ): boolean {
     return this.transaction(() =>
-      touchTrunkTrackingInTx(this.db, anchorId, repoCommonDirKey, branchRef, updatedAt)
+      touchTrunkTrackingInTx(this.db, anchorId, repoCommonDirKey, branchRef, updatedAt, guard)
     )
   }
 
@@ -266,7 +259,7 @@ export class InlineChatDatabase {
     title: string,
     updatedAt = this.now()
   ): DbTypes.InlineChatThreadRecord | null {
-    return this.transaction(() => renameThreadInTx(this.db, threadId, title, updatedAt))
+    return this.transaction(() => mutations.renameThreadInTx(this.db, threadId, title, updatedAt))
   }
 
   updateThreadDeliveredInstructions(
@@ -276,7 +269,7 @@ export class InlineChatDatabase {
     updatedAt = this.now()
   ): boolean {
     return this.transaction(() =>
-      updateThreadDeliveredInstructionsInTx(
+      mutations.updateThreadDeliveredInstructionsInTx(
         this.db,
         threadId,
         deliveredInstructionsKey,
@@ -287,15 +280,15 @@ export class InlineChatDatabase {
   }
 
   deleteThread(threadId: string): DbTypes.DeleteThreadResult {
-    return this.transaction(() => deleteThreadInTx(this.db, threadId))
+    return this.transaction(() => mutations.deleteThreadInTx(this.db, threadId))
   }
 
   deleteThreadBySessionId(sessionId: string): DbTypes.DeleteThreadResult {
-    return this.transaction(() => deleteThreadBySessionIdInTx(this.db, sessionId))
+    return this.transaction(() => mutations.deleteThreadBySessionIdInTx(this.db, sessionId))
   }
 
   deleteAnchor(anchorId: string): DbTypes.DeleteAnchorResult {
-    return this.transaction(() => deleteAnchorInTx(this.db, anchorId))
+    return this.transaction(() => mutations.deleteAnchorInTx(this.db, anchorId))
   }
 
   private assertOpen(): void {

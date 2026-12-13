@@ -74,15 +74,15 @@ export async function reanchorInlineChatServiceAnchor(
   params: z.output<typeof InlineChatReanchorParams>,
   signal?: AbortSignal
 ): Promise<InlineChatReanchorResult> {
-  const db = ctx.requireWritableDb({ createIfMissing: false })
-  const previousAnchor = db?.getAnchorById(params.anchorId) ?? null
+  const db = await ctx.requireWritableDb({ createIfMissing: false })
+  const previousAnchor = db ? await db.getAnchorById(params.anchorId) : null
   if (!db || !previousAnchor) {
     throw new InlineChatAnchorNotFoundError(params.anchorId)
   }
-  const preThreads = db.listThreadsForAnchor(params.anchorId)
+  const preThreads = await db.listThreadsForAnchor(params.anchorId)
   const worktree = await resolveInlineChatWorktreeContext(ctx.runtime, params.worktree)
   const { classified } = await classifyInlineChatWorktreeSelection(ctx, worktree, params, signal)
-  const mutated = db.reanchorAnchor({
+  const mutated = await db.reanchorAnchor({
     anchorId: params.anchorId,
     repoCommonDirKey: classified.repoCommonDirKey,
     remoteKeys: classified.remoteKeys,
@@ -133,7 +133,7 @@ export async function reanchorInlineChatServiceAnchor(
       anchorFilePath: previousAnchor.anchorFilePath
     })
   }
-  const anchor = projectAnchorWithThreadsResult({
+  const anchor = await projectAnchorWithThreadsResult({
     db,
     anchor: mutated.anchor,
     resolution: {

@@ -9,17 +9,17 @@ import type { InlineChatDeleteRefusedReason } from '../../shared/inline-chat/inl
 import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 import type { StructuredAgentSessionCaller } from '../native-chat/agent-session-wire/host/structured-agent-session-host-types'
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 import type {
   CreateInlineChatAnchorInput,
   DeleteAnchorResult,
   DeleteThreadResult,
   InlineChatAnchorRecord,
-  InlineChatDatabase,
   InlineChatThreadRecord
-} from './inline-chat-database'
+} from './inline-chat-database-types'
 
 export type InlineChatSessionBridgeDeps = {
-  db: InlineChatDatabase
+  db: InlineChatDatabaseClient
   runtime: OrcaRuntimeService
   ensureHost: () => Promise<StructuredAgentSessionHost>
   deleteOrcaChat?: (sessionId: string) => Promise<OrcaChatDeleteResult>

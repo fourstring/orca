@@ -1,23 +1,24 @@
 import type { OrcaChatDeleteResult } from '../../shared/agent-session/chat-deletion/orca-chat-delete'
 import type { InlineChatDeleteRefusedReason } from '../../shared/inline-chat/inline-chat-types'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 import {
   InlineChatDatabaseReadOnlyError,
-  type InlineChatDatabase,
+  type DeleteThreadResult,
   type InlineChatThreadRecord
-} from './inline-chat-database'
+} from './inline-chat-database-types'
 import type {
   InlineChatBridgeDeleteAnchorResult,
   InlineChatBridgeDeleteThreadResult
 } from './inline-chat-session-bridge-types'
 
 export type InlineChatDeletionDeps = {
-  db: InlineChatDatabase
+  db: InlineChatDatabaseClient
   deleteSession: (sessionId: string) => Promise<OrcaChatDeleteResult>
   invalidateIndex: () => void
   logger: Pick<Console, 'warn'>
 }
 
-function assertDatabaseWritableForDelete(db: InlineChatDatabase): void {
+function assertDatabaseWritableForDelete(db: InlineChatDatabaseClient): void {
   if (!db.isOpen()) {
     throw new Error('InlineChatDatabase is closed')
   }
@@ -53,7 +54,7 @@ export async function deleteInlineChatThreadAcrossDbs(
   threadId: string
 ): Promise<InlineChatBridgeDeleteThreadResult> {
   assertDatabaseWritableForDelete(deps.db)
-  const thread = deps.db.getThreadById(threadId)
+  const thread = await deps.db.getThreadById(threadId)
   if (!thread) {
     return { outcome: 'deleted', deletedThread: null }
   }
@@ -61,7 +62,7 @@ export async function deleteInlineChatThreadAcrossDbs(
   if (deleteResult.outcome === 'refused' && deleteResult.reason !== 'not-found') {
     return { outcome: 'refused', reason: deleteResult.reason }
   }
-  const deletedThread = deps.db.deleteThread(threadId)
+  const deletedThread = await deps.db.deleteThread(threadId)
   deps.invalidateIndex()
   return {
     outcome: 'deleted',
@@ -78,24 +79,27 @@ export async function deleteInlineChatAnchorAcrossDbs(
   anchorId: string
 ): Promise<InlineChatBridgeDeleteAnchorResult> {
   assertDatabaseWritableForDelete(deps.db)
-  const anchor = deps.db.getAnchorById(anchorId)
+  const anchor = await deps.db.getAnchorById(anchorId)
   if (!anchor) {
     return { outcome: 'deleted', deletedAnchor: null }
   }
-  const threads = deps.db.listThreadsForAnchor(anchorId)
+  const threads = await deps.db.listThreadsForAnchor(anchorId)
   const { deletedThreads, refusedReason } = await deleteAnchorSessionsSequentially(
     threads,
     deps.deleteSession
   )
   if (refusedReason !== null) {
     // Remove only threads whose Orca sessions were already deleted so neither DB diverges.
-    const partiallyDeletedThreads = deletedThreads.map((thread) => deps.db.deleteThread(thread.id))
+    const partiallyDeletedThreads: DeleteThreadResult[] = []
+    for (const thread of deletedThreads) {
+      partiallyDeletedThreads.push(await deps.db.deleteThread(thread.id))
+    }
     if (deletedThreads.length > 0) {
       deps.invalidateIndex()
     }
     return { outcome: 'refused', reason: refusedReason, partiallyDeletedThreads }
   }
-  const deletedAnchor = deps.db.deleteAnchor(anchorId)
+  const deletedAnchor = await deps.db.deleteAnchor(anchorId)
   const preDeletedSessionIds = new Set(deletedThreads.map((thread) => thread.sessionId))
   const concurrentSessionIds = deletedAnchor.deletedSessionIds.filter(
     (sessionId) => !preDeletedSessionIds.has(sessionId)

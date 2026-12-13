@@ -20,11 +20,10 @@ import {
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import { migrateSqliteSchema, type SqliteMigration } from '../sqlite/sqlite-schema-write-floor'
 import SyncDatabase from '../sqlite/sync-database'
-import {
-  INLINE_CHAT_MIGRATIONS,
-  InlineChatDatabase,
-  type CreateInlineChatAnchorInput
-} from './inline-chat-database'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
+import { openInProcessInlineChatDatabase } from './db-worker/inline-chat-db-worker.test-fixture'
+import { INLINE_CHAT_MIGRATIONS, InlineChatDatabase } from './inline-chat-database'
+import type { CreateInlineChatAnchorInput } from './inline-chat-database-types'
 import type {
   InlineChatWatchdogClock,
   InlineChatWatchdogTimerHandle
@@ -70,7 +69,7 @@ export function makeAnchorInput(
   }
 }
 
-export function seedRootThread(db: InlineChatDatabase, line: number, sessionId: string) {
+export function seedRootThread(db: InlineChatDatabaseClient, line: number, sessionId: string) {
   return db.createAnchorAndThread(makeAnchorInput(line), {
     sessionId,
     forkKind: 'root',
@@ -79,13 +78,16 @@ export function seedRootThread(db: InlineChatDatabase, line: number, sessionId: 
   })
 }
 
-export function openTrackedInlineDb(
+export async function openTrackedInlineDb(
   cleanups: CleanupRegistry,
   dbPath: string,
   nowMs = DB_CREATED_AT
-): InlineChatDatabase {
-  const db = InlineChatDatabase.open(dbPath, { now: () => nowMs })
-  cleanups.push(() => db.close())
+): Promise<InlineChatDatabaseClient> {
+  const { client, db } = await openInProcessInlineChatDatabase(dbPath, { now: () => nowMs })
+  cleanups.push(async () => {
+    await db.close()
+    client.dispose()
+  })
   return db
 }
 
@@ -109,11 +111,11 @@ export function makeInlineRecord(
   return { ...base, purpose: 'inline-chat', ...overrides }
 }
 
-export function openReadOnlyInlineChatDb(
+export async function openReadOnlyInlineChatDb(
   cleanups: CleanupRegistry,
   dbPath: string,
   nowMs: number
-): InlineChatDatabase {
+): Promise<InlineChatDatabaseClient> {
   const initial = InlineChatDatabase.open(dbPath, { now: () => nowMs })
   initial.close()
   const raw = new SyncDatabase(dbPath)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type * as React from 'react'
 import type { InlineChatFloatingViewport } from '@/store/slices/inline-chat/inline-chat-floating-geometry'
 import {
@@ -53,13 +53,11 @@ type ActivePointerInteraction =
 type InlineChatFloatingPointerOptions = {
   readonly windowRef: React.RefObject<HTMLDivElement | null>
   readonly headerRef: React.RefObject<HTMLDivElement | null>
-  readonly latestRef: React.RefObject<{
-    readonly resolvedGeometry: InlineChatResolvedGeometry
-    readonly getLiveClipBounds: (
-      viewport: InlineChatFloatingViewport
-    ) => InlineChatFloatingBounds | null
-    readonly commitInteractionGeometry: (commit: InlineChatPointerGeometryCommit) => void
-  }>
+  readonly resolvedGeometry: InlineChatResolvedGeometry
+  readonly getLiveClipBounds: (
+    viewport: InlineChatFloatingViewport
+  ) => InlineChatFloatingBounds | null
+  readonly commitInteractionGeometry: (commit: InlineChatPointerGeometryCommit) => void
 }
 
 function setPointerCaptureSafely(target: HTMLElement, pointerId: number): void {
@@ -95,12 +93,26 @@ function areResolvedGeometriesEqual(
 export function useInlineChatFloatingPointerInteraction({
   windowRef,
   headerRef,
-  latestRef
+  resolvedGeometry,
+  getLiveClipBounds,
+  commitInteractionGeometry
 }: InlineChatFloatingPointerOptions): {
   readonly activeInteraction: InlineChatPointerInteractionKind | null
   readonly handleWindowPointerDown: (event: React.PointerEvent<HTMLDivElement>) => void
   readonly handleResizePointerDown: (event: React.PointerEvent<HTMLDivElement>) => void
 } {
+  const latestRef = useRef({
+    resolvedGeometry,
+    getLiveClipBounds,
+    commitInteractionGeometry
+  })
+  useLayoutEffect(() => {
+    latestRef.current = {
+      resolvedGeometry,
+      getLiveClipBounds,
+      commitInteractionGeometry
+    }
+  }, [commitInteractionGeometry, getLiveClipBounds, resolvedGeometry])
   const interactionRef = useRef<ActivePointerInteraction | null>(null)
   const [activeInteraction, setActiveInteraction] =
     useState<InlineChatPointerInteractionKind | null>(null)
@@ -249,7 +261,7 @@ export function useInlineChatFloatingPointerInteraction({
       captureTarget.addEventListener('lostpointercapture', handleLostCapture)
       setPointerCaptureSafely(captureTarget, pointerId)
     },
-    [latestRef]
+    []
   )
 
   const handleWindowPointerDown = useCallback(

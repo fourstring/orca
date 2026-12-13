@@ -294,7 +294,7 @@ describe('Orca journal session scanner & search indexing', () => {
     const folderWorkspacePathsById = { 'folder:fw-1': folderPath }
     installChats([devinWt, devinFolder])
 
-    const unscoped = projectStructuredAiVaultSessions(
+    const unscoped = await projectStructuredAiVaultSessions(
       await scanAiVaultSessions({ ...roots, folderWorkspacePathsById }),
       OPENS_EVERY_STRUCTURED_CHAT
     )
@@ -353,7 +353,10 @@ describe('Orca journal session scanner & search indexing', () => {
 
     // If a chat is forgotten after the scan, projection drops the stale journal row.
     installChats([devinFolder])
-    const afterForget = projectStructuredAiVaultSessions(unscoped, OPENS_EVERY_STRUCTURED_CHAT)
+    const afterForget = await projectStructuredAiVaultSessions(
+      unscoped,
+      OPENS_EVERY_STRUCTURED_CHAT
+    )
     expect(afterForget.sessions.map((session) => session.structuredSession?.sessionId)).toEqual([
       devinFolder.sessionId
     ])
@@ -428,7 +431,7 @@ describe('Orca journal session scanner & search indexing', () => {
     ])
 
     installChats([nativeDevin, cursorChat])
-    const projected = projectStructuredAiVaultSessions(
+    const projected = await projectStructuredAiVaultSessions(
       await scanAiVaultSessions(roots),
       OPENS_EVERY_STRUCTURED_CHAT
     )
@@ -541,7 +544,7 @@ describe('Orca journal session scanner & search indexing', () => {
         expect(raw.hits[0]?.messageCount).toBe(2)
 
         const response = toResponse(raw)
-        const ipcProjected = projectStructuredAiVaultSearchResponse(
+        const ipcProjected = await projectStructuredAiVaultSearchResponse(
           response,
           OPENS_EVERY_STRUCTURED_CHAT,
           'ipc'
@@ -556,7 +559,7 @@ describe('Orca journal session scanner & search indexing', () => {
           expect(ipcProjected.hits[0]?.resumeCommand).toBeUndefined()
         }
 
-        const relayProjected = projectStructuredAiVaultSearchResponse(
+        const relayProjected = await projectStructuredAiVaultSearchResponse(
           response,
           OPENS_EVERY_STRUCTURED_CHAT,
           'relay'
@@ -618,7 +621,7 @@ describe('Orca journal session scanner & search indexing', () => {
 
         // Even before the next search sweep, forgetting the chat hides its stale search hit immediately.
         installChats([siblingDevinChat])
-        const droppedProjected = projectStructuredAiVaultSearchResponse(
+        const droppedProjected = await projectStructuredAiVaultSearchResponse(
           toResponse(updatedRaw),
           OPENS_EVERY_STRUCTURED_CHAT,
           'ipc'
@@ -837,7 +840,7 @@ describe('Orca journal session scanner & search indexing', () => {
         expect(hostFailed.hits[0]?.source.filePath).toBeUndefined()
       }
 
-      const unprojected = finalizeUnprojectedSearchResponse(rawResponse, 'relay')
+      const unprojected = await finalizeUnprojectedSearchResponse(rawResponse, 'relay')
       expect(unprojected.kind).toBe('results')
       if (unprojected.kind === 'results') {
         expect(unprojected.hits.map((hit) => hit.sessionId)).toEqual(['native-1'])

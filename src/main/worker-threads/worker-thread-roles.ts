@@ -13,6 +13,7 @@ export type WorkerThreadRole =
   | 'orca-environment-store'
   | 'orca-foreign-sqlite-reader'
   | 'orca-google-pdf-text'
+  | 'orca-inline-chat-db'
   | 'orca-journal-checkpoint'
   | 'orca-journal-sql-reader'
   | 'orca-journal-sql-writer'

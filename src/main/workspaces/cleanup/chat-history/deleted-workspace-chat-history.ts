@@ -166,7 +166,7 @@ export async function sweepDeletedWorkspaceChatHistory(
       deps.deleteSessions(
         targets,
         async (target) => {
-          if (isInlineChatTranscriptProtected(target, deps.domainDbPath)) {
+          if (await isInlineChatTranscriptProtected(target, deps.domainDbPath)) {
             return false
           }
           if (target.agent === 'codex') {

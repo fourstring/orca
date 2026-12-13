@@ -1,17 +1,13 @@
-import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react'
 import { resolveEffectiveDirtySource } from '@/components/editor/agent-selection/inline-chat-effective-dirty-source'
 import { resolveVerifiedInlineChatHostId } from '@/components/editor/agent-selection/inline-chat-selection-host-verification'
-import {
-  normalizeInlineChatWorktreeSelector,
-  resolveInlineChatRpcTarget
-} from '@/runtime/inline-chat/inline-chat-rpc-target'
-import {
-  getRuntimeEnvironmentRegistration,
-  onRuntimeEnvironmentRevisionsPublished,
-  resolveContinuedRuntimeEnvironmentRevision,
-  type RuntimeEnvironmentRegistration
-} from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
+import { normalizeInlineChatWorktreeSelector } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import { useAppStore } from '@/store'
+import {
+  selectDetectedWorktreesByRepo,
+  selectFolderWorkspaces,
+  selectWorktreesByRepo
+} from '@/store/workspaces/catalog/workspace-record-fields'
 import {
   findInlineChatSource,
   inlineChatSourceKey,
@@ -28,45 +24,7 @@ import { projectInlineChatAnchorsForBuffer } from './inline-chat-buffer-projecti
 import { useDebouncedLiveBufferText } from './inline-chat-drawer-anchor-groups'
 import type { InlineChatDrawerControllerParams } from './inline-chat-drawer-types'
 import { matchesInlineChatDraftSource } from './inline-chat-submit-selection'
-
-function useProjectionPairing(
-  hostId: InlineChatDrawerControllerParams['hostId'],
-  fileId: string | null | undefined
-) {
-  const target = resolveInlineChatRpcTarget(hostId)
-  const environmentId = target?.kind === 'environment' ? target.environmentId : null
-  const initial = useRef<{
-    environmentId: string
-    fileId: string
-    registration: RuntimeEnvironmentRegistration
-  } | null>(null)
-  const registration = useSyncExternalStore(onRuntimeEnvironmentRevisionsPublished, () => {
-    if (!environmentId || !fileId) {
-      return undefined
-    }
-    const current = getRuntimeEnvironmentRegistration(environmentId)
-    const before = initial.current
-    if (
-      !current ||
-      before?.environmentId !== environmentId ||
-      before.fileId !== fileId ||
-      before.registration === current
-    ) {
-      return current
-    }
-    const from = before.registration.revision
-    return from !== current.revision &&
-      resolveContinuedRuntimeEnvironmentRevision(environmentId, from) === current.revision
-      ? current
-      : undefined
-  })
-  useLayoutEffect(() => {
-    if (registration && environmentId && fileId) {
-      initial.current = { environmentId, fileId, registration }
-    }
-  }, [environmentId, fileId, registration])
-  return environmentId ? (registration?.revision ?? null) : undefined
-}
+import { useInlineChatProjectionPairing } from './use-inline-chat-projection-pairing'
 
 export function useInlineChatProjectionSource({
   enabled = true,
@@ -112,7 +70,7 @@ export function useInlineChatProjectionSource({
       : null
   const ready = !primaryTargetStale && !primaryTargetLoadFailed && !primaryAwaitingInitialBody
   const originalReady = !originalTargetStale && !originalTargetLoadFailed
-  const pairingRevision = useProjectionPairing(hostId, fileId)
+  const pairingRevision = useInlineChatProjectionPairing(hostId, fileId)
   useLayoutEffect(() => {
     if (
       !enabled ||
@@ -200,6 +158,16 @@ export function useInlineChatFloatingProjection(
   const key = inlineChatSourceKey(win)
   const openFiles = useAppStore((state) => state.openFiles)
   const file = openFiles.find((item) => item.id === fileId && item.worktreeId === worktreeId)
+  const repos = useAppStore((state) => state.repos)
+  const worktreesByRepo = useAppStore(selectWorktreesByRepo)
+  const detectedWorktreesByRepo = useAppStore(selectDetectedWorktreesByRepo)
+  const folderWorkspaces = useAppStore(selectFolderWorkspaces)
+  const projectGroups = useAppStore((state) => state.projectGroups)
+  const runtimeEnvironments = useAppStore((state) => state.runtimeEnvironments)
+  const runtimeEnvironmentCatalogHydrated = useAppStore(
+    (state) => state.runtimeEnvironmentCatalogHydrated
+  )
+  const removedRuntimeEnvironmentIds = useAppStore((state) => state.removedRuntimeEnvironmentIds)
   const drafts = useAppStore((state) => state.editorDrafts)
   const bufferIds = useAppStore((state) => state.editorBufferIdOf)
   const viewIndex = useAppStore((state) => state.editorBufferViews)
@@ -211,7 +179,14 @@ export function useInlineChatFloatingProjection(
     () =>
       resolveEffectiveDirtySource({
         state: {
-          ...useAppStore.getState(),
+          repos,
+          worktreesByRepo,
+          detectedWorktreesByRepo,
+          folderWorkspaces,
+          projectGroups,
+          runtimeEnvironments,
+          runtimeEnvironmentCatalogHydrated,
+          removedRuntimeEnvironmentIds,
           openFiles,
           editorDrafts: drafts,
           editorBufferIdOf: bufferIds,
@@ -223,7 +198,24 @@ export function useInlineChatFloatingProjection(
         isDiffOriginalSide: surfaceKind === 'monaco-diff-original',
         hostId
       }),
-    [bufferIds, drafts, file, hostId, openFiles, surfaceKind, viewIndex, viewTarget]
+    [
+      bufferIds,
+      detectedWorktreesByRepo,
+      drafts,
+      file,
+      folderWorkspaces,
+      hostId,
+      openFiles,
+      projectGroups,
+      removedRuntimeEnvironmentIds,
+      repos,
+      runtimeEnvironmentCatalogHydrated,
+      runtimeEnvironments,
+      surfaceKind,
+      viewIndex,
+      viewTarget,
+      worktreesByRepo
+    ]
   )
   const liveText = useDebouncedLiveBufferText(dirty.liveText, baselineText, key)
   const draft = win.mode === 'draft' && !win.existingAnchorId ? win : null

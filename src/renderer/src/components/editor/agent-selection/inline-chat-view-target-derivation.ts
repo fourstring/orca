@@ -13,6 +13,10 @@ import {
 import type { WorktreeOperationRouteState } from '@/lib/workspace/ownership/worktree-operation-route'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import type { AppState } from '@/store/types'
+import {
+  selectDetectedWorktreesByRepo,
+  selectWorktreesByRepo
+} from '@/store/workspaces/catalog/workspace-record-fields'
 import { canonicalHostIdForKnownWorktree } from './inline-chat-selection-host-verification'
 
 export type InlineChatViewTargetState = Pick<AppState, 'repos'> &
@@ -58,11 +62,12 @@ function isSoleOwnerWorktreeForHost(
   worktreeId: string,
   hostId: ExecutionHostId
 ): boolean {
-  if (resolveIndexedWorktreeOwner(state.worktreesByRepo, worktreeId).kind === 'ambiguous') {
+  const worktreesByRepo = selectWorktreesByRepo(state)
+  if (resolveIndexedWorktreeOwner(worktreesByRepo, worktreeId).kind === 'ambiguous') {
     return false
   }
-  const listed = findIndexedWorktrees(state.worktreesByRepo, worktreeId)
-  const detected = findIndexedDetectedWorktrees(state.detectedWorktreesByRepo, worktreeId)
+  const listed = findIndexedWorktrees(worktreesByRepo, worktreeId)
+  const detected = findIndexedDetectedWorktrees(selectDetectedWorktreesByRepo(state), worktreeId)
   let matchedOwnerHost = false
   for (const row of [...listed, ...detected]) {
     const rowHost = canonicalHostIdForKnownWorktree(row)

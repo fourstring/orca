@@ -99,6 +99,7 @@ describe('inline-chat status sink and child-work isolation', () => {
     const session = {
       params: { location: FIRST, provider: 'claude' as const }
     } as NonNullable<ReturnType<StructuredAgentSessionStatusFeedDeps['sessions']['get']>>
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: narrow status feed deps fixture exercising child-work isolation for inline-chat.
     const deps = {
       sessions: new Map([['inline-1', session]]),
       getConversation: () =>

@@ -19,6 +19,7 @@ import type { WorktreeOperationRouteState } from '@/lib/workspace/ownership/work
 import { resolveInlineChatCanonicalHostId } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/inline-chat-store-types'
+import { selectDetectedWorktreesByRepo } from '@/store/workspaces/catalog/workspace-record-fields'
 import {
   isOpenFileEligibleForInlineChat,
   resolveMatchingOpenFileForInlineChat
@@ -163,7 +164,7 @@ export function resolveVerifiedInlineChatHostId(
       : resource.runtimeEnvironmentId === null
         ? LOCAL_EXECUTION_HOST_ID
         : undefined
-  if (explicitHostId && !state.detectedWorktreesByRepo) {
+  if (explicitHostId && !selectDetectedWorktreesByRepo(state)) {
     return null
   }
   const owner = resolveOwner(ownerState, {

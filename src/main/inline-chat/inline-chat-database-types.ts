@@ -159,6 +159,21 @@ export type CreateThreadOnAnchorResult = {
   thread: InlineChatThreadRecord
 }
 
+export type UncommittedAnchorGuard = {
+  expectedBaseCommitSha?: string | null
+  expectedDedupKey?: string
+}
+
+export type TrunkTrackingAnchorGuard = {
+  expectedDedupKey: string
+  expectedReanchoredHistoryJson: string
+  expectedOriginCommitSha: string | null
+  expectedAnchorFilePath: string
+  expectedStartLine: number
+  expectedEndLine: number
+  expectedSameBranchCommitSha: string | null
+}
+
 export type PromoteUncommittedAnchorInput = {
   anchorId: string
   originCommitSha: string
@@ -178,6 +193,8 @@ export type PromoteUncommittedAnchorInput = {
   contextBefore?: string
   contextAfter?: string
   remoteKeys: readonly string[]
+  expectedBaseCommitSha?: string | null
+  expectedDedupKey?: string
   updatedAt?: number
 }
 
@@ -198,6 +215,8 @@ export type AdvanceUncommittedAnchorBaseInput = {
   contextBefore?: string
   contextAfter?: string
   remoteKeys?: readonly string[]
+  expectedBaseCommitSha?: string | null
+  expectedDedupKey?: string
   updatedAt?: number
 }
 
@@ -242,6 +261,7 @@ export type UpsertTrunkTrackingInput = {
   trackingFilePath: string
   trackingStartLine: number
   trackingEndLine: number
+  guard?: TrunkTrackingAnchorGuard
   updatedAt?: number
 }
 

@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type {
   AgentSessionCancelResult,
   AgentSessionMutationEnvelope,
@@ -28,6 +28,7 @@ import {
   openTestAgentSessionRecordStore
 } from '../runtime/agent-session/records/agent-session-record-store-test-harness'
 import SyncDatabase from '../sqlite/sync-database'
+import { installInProcessInlineChatDbWorker } from './db-worker/inline-chat-db-worker.test-fixture'
 import {
   buildInlineChatWatchdogCancelEnvelope,
   createInlineChatLifecycleMaintenance,
@@ -52,6 +53,16 @@ import {
 } from './inline-chat-lifecycle-maintenance.test-fixture'
 
 const cleanupCallbacks: CleanupRegistry = []
+let restoreInlineChatWorker: (() => void) | null = null
+
+beforeAll(() => {
+  restoreInlineChatWorker = installInProcessInlineChatDbWorker()
+})
+
+afterAll(() => {
+  restoreInlineChatWorker?.()
+  restoreInlineChatWorker = null
+})
 
 afterEach(async () => {
   vi.useRealTimers()
@@ -66,8 +77,8 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
   it('protects pre-watermark, fresh, live/handoff/winding-down, subscribed, regular, and linked records while sweeping genuine orphans', async () => {
     const root = makeTempDir(cleanupCallbacks, 'orca-ic-sweep-')
     const nowMs = DB_CREATED_AT + 120_000
-    const inlineChatDb = openTrackedInlineDb(cleanupCallbacks, join(root, 'inline-chats.db'))
-    expect(seedRootThread(inlineChatDb, 10, 'inline-linked-01').thread.sessionId).toBe(
+    const inlineChatDb = await openTrackedInlineDb(cleanupCallbacks, join(root, 'inline-chats.db'))
+    expect((await seedRootThread(inlineChatDb, 10, 'inline-linked-01')).thread.sessionId).toBe(
       'inline-linked-01'
     )
 
@@ -161,13 +172,13 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
     ]) {
       expect(store.getRecord(id)).not.toBeNull()
     }
-    expect(inlineChatDb.getThreadBySessionId('inline-linked-01')).not.toBeNull()
+    expect(await inlineChatDb.getThreadBySessionId('inline-linked-01')).not.toBeNull()
   })
 
   it('aborts mid-sweep on concurrent thread insertion, disposal, or host teardown', async () => {
     const root = makeTempDir(cleanupCallbacks, 'orca-ic-sweep-toctou-')
     const nowMs = DB_CREATED_AT + 120_000
-    const inlineChatDb = openTrackedInlineDb(cleanupCallbacks, join(root, 'inline-chats.db'))
+    const inlineChatDb = await openTrackedInlineDb(cleanupCallbacks, join(root, 'inline-chats.db'))
     const orphans = ['inline-toctou-01', 'inline-toctou-02', 'inline-toctou-03'].map((id) =>
       makeInlineRecord(id)
     )
@@ -184,7 +195,7 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
       deleteSession: async (sessionId) => {
         const res = await deleteOrcaChat(runtime, sessionId)
         if (sessionId === 'inline-toctou-01') {
-          seedRootThread(inlineChatDb, 50, 'inline-toctou-02')
+          await seedRootThread(inlineChatDb, 50, 'inline-toctou-02')
         }
         return res
       }
@@ -199,7 +210,7 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
 
     // Mid-sweep disposal aborts remaining candidates.
     const dispRoot = makeTempDir(cleanupCallbacks, 'orca-ic-sweep-dispose-')
-    const dispDb = openTrackedInlineDb(cleanupCallbacks, join(dispRoot, 'inline-chats.db'))
+    const dispDb = await openTrackedInlineDb(cleanupCallbacks, join(dispRoot, 'inline-chats.db'))
     const dispPair = [makeInlineRecord('inline-disp-01'), makeInlineRecord('inline-disp-02')]
     await seedTestAgentSessionRecordStore(dispRoot, {
       records: dispPair,
@@ -229,7 +240,10 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
 
     // Mid-sweep host teardown aborts remaining candidates.
     const teardownRoot = makeTempDir(cleanupCallbacks, 'orca-ic-sweep-teardown-')
-    const teardownDb = openTrackedInlineDb(cleanupCallbacks, join(teardownRoot, 'inline-chats.db'))
+    const teardownDb = await openTrackedInlineDb(
+      cleanupCallbacks,
+      join(teardownRoot, 'inline-chats.db')
+    )
     const pair = [makeInlineRecord('inline-td-01'), makeInlineRecord('inline-td-02')]
     await seedTestAgentSessionRecordStore(teardownRoot, {
       records: pair,
@@ -277,7 +291,7 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
         logger: QUIET_LOGGER
       })
 
-    const readOnlyDb = openReadOnlyInlineChatDb(
+    const readOnlyDb = await openReadOnlyInlineChatDb(
       cleanupCallbacks,
       join(root, 'readonly.db'),
       DB_CREATED_AT
@@ -288,12 +302,12 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
       inspectedCount: 0
     })
 
-    const writableDb = openTrackedInlineDb(cleanupCallbacks, join(root, 'writable.db'))
+    const writableDb = await openTrackedInlineDb(cleanupCallbacks, join(root, 'writable.db'))
     const noWatermarkDb = {
       isOpen: () => writableDb.isOpen(),
       readOnly: writableDb.readOnly,
       checkIntegrity: () => writableDb.checkIntegrity(),
-      getDbCreatedAt: () => null,
+      getDbCreatedAt: () => Promise.resolve(null),
       listAllThreadSessionIds: () => writableDb.listAllThreadSessionIds(),
       getThreadBySessionId: (id: string) => writableDb.getThreadBySessionId(id),
       deleteThreadBySessionId: (id: string) => writableDb.deleteThreadBySessionId(id)
@@ -310,7 +324,7 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
     })
 
     const damagedPath = join(root, 'damaged.db')
-    const damagedDb = openTrackedInlineDb(cleanupCallbacks, damagedPath)
+    const damagedDb = await openTrackedInlineDb(cleanupCallbacks, damagedPath)
     const sabotage = new SyncDatabase(damagedPath)
     sabotage.exec('DROP TABLE inline_chat_threads')
     sabotage.close()
@@ -320,7 +334,7 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
       inspectedCount: 0
     })
 
-    writableDb.close()
+    await writableDb.close()
     expect(await runSweep(writableDb)).toEqual({
       sweptSessionIds: [],
       skippedReason: 'inline-db-closed',
@@ -329,7 +343,7 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
     expect(store.getRecord(orphan.sessionId)).not.toBeNull()
 
     const newerRoot = makeTempDir(cleanupCallbacks, 'orca-ic-sweep-ro-store-')
-    const newerInlineDb = openTrackedInlineDb(cleanupCallbacks, join(newerRoot, 'inline.db'))
+    const newerInlineDb = await openTrackedInlineDb(cleanupCallbacks, join(newerRoot, 'inline.db'))
     await seedTestAgentSessionRecordStore(newerRoot, { records: [orphan] })
     const roStore = await openRealReadOnlyAgentSessionRecordStore(cleanupCallbacks, newerRoot)
     expect(roStore.readOnly).toBe(true)
@@ -344,10 +358,10 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
 describe('reconcileMissingInlineChatThreads (confirmed-missing read-time reconciliation)', () => {
   it('prunes via explicit journal.forgotten-chat tombstones across >200 chunks and fails closed without meta table', async () => {
     const root = makeTempDir(cleanupCallbacks, 'orca-ic-reconcile-tombstone-')
-    const inlineChatDb = openTrackedInlineDb(cleanupCallbacks, join(root, 'inline-chats.db'))
-    const first = seedRootThread(inlineChatDb, 1, 'inline-chunk-000')
-    const middle = seedRootThread(inlineChatDb, 2, 'inline-chunk-100')
-    const tail = seedRootThread(inlineChatDb, 3, 'inline-chunk-204')
+    const inlineChatDb = await openTrackedInlineDb(cleanupCallbacks, join(root, 'inline-chats.db'))
+    const first = await seedRootThread(inlineChatDb, 1, 'inline-chunk-000')
+    const middle = await seedRootThread(inlineChatDb, 2, 'inline-chunk-100')
+    const tail = await seedRootThread(inlineChatDb, 3, 'inline-chunk-204')
 
     await withTestAgentSessionDatabase(root, (db) => {
       const insert = db.prepare('INSERT INTO agent_session_store_meta (key, value) VALUES (?, ?)')
@@ -359,7 +373,7 @@ describe('reconcileMissingInlineChatThreads (confirmed-missing read-time reconci
       { length: 205 },
       (_, index) => `inline-chunk-${String(index).padStart(3, '0')}`
     )
-    const result = reconcileMissingInlineChatThreads(
+    const result = await reconcileMissingInlineChatThreads(
       {
         inlineChatDb,
         getHost: () => null,
@@ -373,19 +387,19 @@ describe('reconcileMissingInlineChatThreads (confirmed-missing read-time reconci
       prunedSessionIds: ['inline-chunk-000', 'inline-chunk-204'],
       deletedAnchorIds: [first.anchor.id, tail.anchor.id]
     })
-    expect(inlineChatDb.getThreadBySessionId('inline-chunk-000')).toBeNull()
-    expect(inlineChatDb.getAnchorById(first.anchor.id)).toBeNull()
-    expect(inlineChatDb.getThreadBySessionId('inline-chunk-204')).toBeNull()
-    expect(inlineChatDb.getAnchorById(tail.anchor.id)).toBeNull()
-    expect(inlineChatDb.getThreadBySessionId('inline-chunk-100')).not.toBeNull()
-    expect(inlineChatDb.getAnchorById(middle.anchor.id)).not.toBeNull()
+    expect(await inlineChatDb.getThreadBySessionId('inline-chunk-000')).toBeNull()
+    expect(await inlineChatDb.getAnchorById(first.anchor.id)).toBeNull()
+    expect(await inlineChatDb.getThreadBySessionId('inline-chunk-204')).toBeNull()
+    expect(await inlineChatDb.getAnchorById(tail.anchor.id)).toBeNull()
+    expect(await inlineChatDb.getThreadBySessionId('inline-chunk-100')).not.toBeNull()
+    expect(await inlineChatDb.getAnchorById(middle.anchor.id)).not.toBeNull()
 
     const noMetaDbPath = join(root, 'no-meta-domain.db')
     const noMetaRaw = new SyncDatabase(noMetaDbPath)
     noMetaRaw.exec('CREATE TABLE unrelated_table (id TEXT PRIMARY KEY)')
     noMetaRaw.close()
     expect(
-      reconcileMissingInlineChatThreads(
+      await reconcileMissingInlineChatThreads(
         {
           inlineChatDb,
           getHost: () => null,
@@ -395,15 +409,15 @@ describe('reconcileMissingInlineChatThreads (confirmed-missing read-time reconci
         ['inline-chunk-100']
       )
     ).toEqual({ prunedSessionIds: [], deletedAnchorIds: [] })
-    expect(inlineChatDb.getThreadBySessionId('inline-chunk-100')).not.toBeNull()
+    expect(await inlineChatDb.getThreadBySessionId('inline-chunk-100')).not.toBeNull()
   })
 
   it('never deletes on readOnly store or unreadable rows, and prunes confirmed missing threads on writable store', async () => {
     const root = makeTempDir(cleanupCallbacks, 'orca-ic-reconcile-store-')
-    const inlineChatDb = openTrackedInlineDb(cleanupCallbacks, join(root, 'inline-chats.db'))
-    const liveEntry = seedRootThread(inlineChatDb, 1, 'inline-live-keep-01')
-    const unreadableEntry = seedRootThread(inlineChatDb, 2, 'inline-corrupt-keep-01')
-    const missingEntry = seedRootThread(inlineChatDb, 3, 'inline-missing-prune-01')
+    const inlineChatDb = await openTrackedInlineDb(cleanupCallbacks, join(root, 'inline-chats.db'))
+    const liveEntry = await seedRootThread(inlineChatDb, 1, 'inline-live-keep-01')
+    const unreadableEntry = await seedRootThread(inlineChatDb, 2, 'inline-corrupt-keep-01')
+    const missingEntry = await seedRootThread(inlineChatDb, 3, 'inline-missing-prune-01')
     const allIds = ['inline-live-keep-01', 'inline-corrupt-keep-01', 'inline-missing-prune-01']
 
     await seedTestAgentSessionRecordStore(root, {
@@ -430,7 +444,7 @@ describe('reconcileMissingInlineChatThreads (confirmed-missing read-time reconci
     expect(roStore.readOnly).toBe(true)
 
     expect(
-      reconcileMissingInlineChatThreads(
+      await reconcileMissingInlineChatThreads(
         {
           inlineChatDb,
           getHost: () => ({ deps: { store: roStore } }),
@@ -440,10 +454,10 @@ describe('reconcileMissingInlineChatThreads (confirmed-missing read-time reconci
         allIds
       )
     ).toEqual({ prunedSessionIds: [], deletedAnchorIds: [] })
-    expect(inlineChatDb.getThreadBySessionId('inline-missing-prune-01')).not.toBeNull()
+    expect(await inlineChatDb.getThreadBySessionId('inline-missing-prune-01')).not.toBeNull()
 
     expect(
-      reconcileMissingInlineChatThreads(
+      await reconcileMissingInlineChatThreads(
         {
           inlineChatDb,
           getHost: () => ({ deps: { store: writableStore } }),
@@ -456,20 +470,20 @@ describe('reconcileMissingInlineChatThreads (confirmed-missing read-time reconci
       prunedSessionIds: ['inline-missing-prune-01'],
       deletedAnchorIds: [missingEntry.anchor.id]
     })
-    expect(inlineChatDb.getThreadBySessionId('inline-missing-prune-01')).toBeNull()
-    expect(inlineChatDb.getAnchorById(missingEntry.anchor.id)).toBeNull()
-    expect(inlineChatDb.getThreadBySessionId('inline-live-keep-01')).not.toBeNull()
-    expect(inlineChatDb.getAnchorById(liveEntry.anchor.id)).not.toBeNull()
-    expect(inlineChatDb.getThreadBySessionId('inline-corrupt-keep-01')).not.toBeNull()
-    expect(inlineChatDb.getAnchorById(unreadableEntry.anchor.id)).not.toBeNull()
+    expect(await inlineChatDb.getThreadBySessionId('inline-missing-prune-01')).toBeNull()
+    expect(await inlineChatDb.getAnchorById(missingEntry.anchor.id)).toBeNull()
+    expect(await inlineChatDb.getThreadBySessionId('inline-live-keep-01')).not.toBeNull()
+    expect(await inlineChatDb.getAnchorById(liveEntry.anchor.id)).not.toBeNull()
+    expect(await inlineChatDb.getThreadBySessionId('inline-corrupt-keep-01')).not.toBeNull()
+    expect(await inlineChatDb.getAnchorById(unreadableEntry.anchor.id)).not.toBeNull()
 
-    const roInlineDb = openReadOnlyInlineChatDb(
+    const roInlineDb = await openReadOnlyInlineChatDb(
       cleanupCallbacks,
       join(root, 'inline-ro.db'),
       DB_CREATED_AT
     )
     expect(
-      reconcileMissingInlineChatThreads(
+      await reconcileMissingInlineChatThreads(
         {
           inlineChatDb: roInlineDb,
           getHost: () => ({ deps: { store: writableStore } }),
@@ -484,6 +498,12 @@ describe('reconcileMissingInlineChatThreads (confirmed-missing read-time reconci
 
 describe('InlineChatLifecycleMaintenance facade (global fake timers and dispose)', () => {
   it('cancels timers cleanly on approval clearance, default global fake timers, and maintenance dispose', async () => {
+    const root = makeTempDir(cleanupCallbacks, 'orca-ic-maintenance-facade-')
+    const inlineChatDb = await openTrackedInlineDb(
+      cleanupCallbacks,
+      join(root, 'inline-chats.db'),
+      HOST_TEST_NOW
+    )
     vi.useFakeTimers()
     vi.setSystemTime(HOST_TEST_NOW)
 
@@ -512,12 +532,6 @@ describe('InlineChatLifecycleMaintenance facade (global fake timers and dispose)
       }
     }
 
-    const root = makeTempDir(cleanupCallbacks, 'orca-ic-maintenance-facade-')
-    const inlineChatDb = openTrackedInlineDb(
-      cleanupCallbacks,
-      join(root, 'inline-chats.db'),
-      HOST_TEST_NOW
-    )
     const maintenance = createInlineChatLifecycleMaintenance({
       inlineChatDb,
       deleteSession: () => Promise.resolve({ outcome: 'refused', reason: 'not-found' }),

@@ -5,6 +5,7 @@ import { pruneJournalWriterOperations } from './journal-writer-operation-expiry'
 import { copyAgentSessionStoreCache } from '../../runtime/agent-session/records/agent-session-store-cache'
 import { journalDomainPublicCursor } from './journal-domain-context-replacement'
 import {
+  decodeSqliteOperationKey,
   loadAgentSessionStoreTabs,
   loadAgentSessionStoreRecordRow
 } from '../../runtime/agent-session/records/agent-session-record-rows'
@@ -129,9 +130,11 @@ export function resolveJournalWriterStoreMutation(
   const operationKeys =
     identity.allCallers && identity.operationId !== undefined
       ? db
-          .prepare('SELECT operation_key FROM agent_session_operations WHERE operation_id=?')
+          .prepare(
+            'SELECT CAST(operation_key AS BLOB) AS operation_key FROM agent_session_operations WHERE operation_id=?'
+          )
           .all(identity.operationId)
-          .map((row) => String(row.operation_key))
+          .map((row) => decodeSqliteOperationKey(row.operation_key) ?? String(row.operation_key))
       : []
   if (identity.operationKey && !operationKeys.includes(identity.operationKey)) {
     operationKeys.push(identity.operationKey)

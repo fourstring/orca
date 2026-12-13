@@ -1,0 +1,141 @@
+// Main-thread async contract for InlineChatDatabase. Imports only pure types so main-thread
+// callers never pull SQLite modules into the Electron main or orcad event-loop graph.
+import type {
+  AdvanceUncommittedAnchorBaseInput,
+  AnchorMutationResult,
+  CreateAnchorAndThreadResult,
+  CreateInlineChatAnchorInput,
+  CreateInlineChatThreadInput,
+  CreateThreadOnAnchorResult,
+  DeleteAnchorResult,
+  DeleteThreadResult,
+  InlineChatAnchorRecord,
+  InlineChatAnchorTrackingRecord,
+  InlineChatAnchorWithDetails,
+  InlineChatThreadRecord,
+  PromoteUncommittedAnchorInput,
+  ReanchorAnchorInput,
+  TrunkTrackingAnchorGuard,
+  TrunkTrackingEvictionPredicates,
+  UncommittedAnchorGuard,
+  UpsertTrunkTrackingInput,
+  UpsertTrunkTrackingResult
+} from '../inline-chat-database-types'
+
+export const INLINE_CHAT_DB_METHOD_OPS = [
+  'getDbCreatedAt',
+  'checkIntegrity',
+  'countAnchorsForRepo',
+  'listAnchorsForRepo',
+  'backfillAnchorRemotes',
+  'listActiveUncommittedAnchorsForWorktree',
+  'listTrunkTrackingForAnchor',
+  'getAnchorById',
+  'getAnchorRemotes',
+  'getAnchorWithDetails',
+  'getThreadById',
+  'getThreadBySessionId',
+  'listThreadsForAnchor',
+  'listAllThreadSessionIds',
+  'createAnchorAndThread',
+  'createThreadOnAnchor',
+  'promoteUncommittedAnchor',
+  'advanceUncommittedAnchorBase',
+  'markUncommittedAnchorOrphaned',
+  'reanchorAnchor',
+  'upsertTrunkTracking',
+  'touchTrunkTracking',
+  'renameThread',
+  'updateThreadDeliveredInstructions',
+  'deleteThread',
+  'deleteThreadBySessionId',
+  'deleteAnchor'
+] as const
+
+export type InlineChatDbMethodOp = (typeof INLINE_CHAT_DB_METHOD_OPS)[number]
+
+export function isInlineChatDbMethodOp(op: string): op is InlineChatDbMethodOp {
+  return INLINE_CHAT_DB_METHOD_OPS.some((entry) => entry === op)
+}
+
+/** Async worker-backed interface mirroring every InlineChatDatabase operation off the main loop. */
+export type InlineChatDatabaseClient = {
+  readonly dbPath: string
+  readonly readOnly: boolean
+  isOpen(): boolean
+  close(): Promise<void>
+  getDbCreatedAt(): Promise<number | null>
+  checkIntegrity(): Promise<boolean>
+  countAnchorsForRepo(repoCommonDirKey: string, remoteKeys: readonly string[]): Promise<number>
+  listAnchorsForRepo(
+    repoCommonDirKey: string,
+    remoteKeys: readonly string[]
+  ): Promise<InlineChatAnchorWithDetails[]>
+  backfillAnchorRemotes(
+    anchorIds: readonly string[],
+    remoteKeys: readonly string[]
+  ): Promise<number>
+  listActiveUncommittedAnchorsForWorktree(
+    ownerWorktreeKey: string
+  ): Promise<InlineChatAnchorRecord[]>
+  listTrunkTrackingForAnchor(
+    anchorId: string,
+    repoCommonDirKey: string
+  ): Promise<InlineChatAnchorTrackingRecord[]>
+  getAnchorById(anchorId: string): Promise<InlineChatAnchorRecord | null>
+  getAnchorRemotes(anchorId: string): Promise<string[]>
+  getAnchorWithDetails(
+    anchorId: string,
+    repoCommonDirKey?: string
+  ): Promise<InlineChatAnchorWithDetails | null>
+  getThreadById(threadId: string): Promise<InlineChatThreadRecord | null>
+  getThreadBySessionId(sessionId: string): Promise<InlineChatThreadRecord | null>
+  listThreadsForAnchor(anchorId: string): Promise<InlineChatThreadRecord[]>
+  listAllThreadSessionIds(): Promise<string[]>
+  createAnchorAndThread(
+    anchorInput: CreateInlineChatAnchorInput,
+    threadInput: CreateInlineChatThreadInput
+  ): Promise<CreateAnchorAndThreadResult>
+  createThreadOnAnchor(
+    anchorId: string,
+    threadInput: CreateInlineChatThreadInput,
+    remoteKeys?: readonly string[]
+  ): Promise<CreateThreadOnAnchorResult>
+  promoteUncommittedAnchor(
+    input: PromoteUncommittedAnchorInput
+  ): Promise<AnchorMutationResult | null>
+  advanceUncommittedAnchorBase(
+    input: AdvanceUncommittedAnchorBaseInput
+  ): Promise<AnchorMutationResult | null>
+  markUncommittedAnchorOrphaned(
+    anchorId: string,
+    updatedAt?: number,
+    guard?: UncommittedAnchorGuard
+  ): Promise<boolean>
+  reanchorAnchor(input: ReanchorAnchorInput): Promise<AnchorMutationResult | null>
+  upsertTrunkTracking(
+    input: UpsertTrunkTrackingInput,
+    predicates: TrunkTrackingEvictionPredicates
+  ): Promise<UpsertTrunkTrackingResult>
+  touchTrunkTracking(
+    anchorId: string,
+    repoCommonDirKey: string,
+    branchRef: string,
+    updatedAt?: number,
+    guard?: TrunkTrackingAnchorGuard
+  ): Promise<boolean>
+  renameThread(
+    threadId: string,
+    title: string,
+    updatedAt?: number
+  ): Promise<InlineChatThreadRecord | null>
+  updateThreadDeliveredInstructions(
+    threadId: string,
+    deliveredInstructionsKey: string | null,
+    deliveredInstructionsContext: string | null,
+    updatedAt?: number
+  ): Promise<boolean>
+  deleteThread(threadId: string): Promise<DeleteThreadResult>
+  deleteThreadBySessionId(sessionId: string): Promise<DeleteThreadResult>
+  deleteAnchor(anchorId: string): Promise<DeleteAnchorResult>
+}

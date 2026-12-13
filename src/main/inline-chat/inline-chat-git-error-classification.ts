@@ -27,19 +27,17 @@ export function isGitTimeoutError(error: unknown, signal?: AbortSignal): boolean
   if (!error || typeof error !== 'object') {
     return false
   }
-  const candidate = error as {
-    code?: unknown
-    killed?: unknown
-    timedOut?: unknown
-    signal?: unknown
-  }
-  if (candidate.code === 'ETIMEDOUT' || candidate.timedOut === true) {
+  const code = 'code' in error ? error.code : undefined
+  const timedOut = 'timedOut' in error ? error.timedOut : undefined
+  const errSignal = 'signal' in error ? error.signal : undefined
+  const killed = 'killed' in error ? error.killed : undefined
+  if (code === 'ETIMEDOUT' || timedOut === true) {
     return true
   }
-  if (candidate.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || candidate.signal === 'SIGKILL') {
+  if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || errSignal === 'SIGKILL') {
     return false
   }
-  return candidate.killed === true && !signal?.aborted
+  return killed === true && !signal?.aborted
 }
 
 export function isAbortError(error: unknown, signal?: AbortSignal): boolean {
@@ -61,7 +59,7 @@ export function isMissingDirectoryError(error: unknown): boolean {
   if (isMissingCommandBinaryError(error)) {
     return false
   }
-  if (error && typeof error === 'object' && (error as { code?: unknown }).code === 'ENOENT') {
+  if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
     return true
   }
   return MISSING_DIR_TEXT_RE.test(readGitCommandFailureText(error))

@@ -5,7 +5,7 @@ import type {
   Pass1BirthInfo,
   Pass1RenameStep
 } from './inline-chat-git-rename-parsing'
-import { normalizeInlineChatIdentityPath } from './inline-chat-repo-identity-paths'
+import { normalizeInlineChatLexicalPath } from './inline-chat-repo-identity-paths'
 
 export type CachedPass1History = {
   historicalPaths: readonly string[]
@@ -119,7 +119,7 @@ function pathsOverlap(left: string, right: string): boolean {
 function buildPathCandidates(rawPath: string): string[] {
   const candidates = [rawPath]
   if (!isWslUncPath(rawPath)) {
-    const normalized = normalizeInlineChatIdentityPath(rawPath)
+    const normalized = normalizeInlineChatLexicalPath(rawPath)
     if (normalized !== rawPath) {
       candidates.push(normalized)
     }

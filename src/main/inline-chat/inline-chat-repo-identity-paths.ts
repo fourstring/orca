@@ -1,9 +1,9 @@
+import { realpath } from 'node:fs/promises'
 import { posix, win32 } from 'node:path'
 import {
   isWindowsAbsolutePathLike,
   normalizeRuntimePathSeparators
 } from '../../shared/file-access/cross-platform-path'
-import { resolveRealPathSync } from '../../shared/file-access/real-path-sync'
 import {
   foldWslUncPathCaseInsensitiveParts,
   isWslUncPath,
@@ -67,7 +67,7 @@ export function isWindowsFlavor(pathValue: string): boolean {
   return isWindowsAbsolutePathLike(pathValue) || pathValue.includes('\\')
 }
 
-/** True only when calling host fs.realpathSync on `rawPath` is safe for the target platform and namespace. */
+/** True only when calling host fs.promises.realpath on `rawPath` is safe for the target platform and namespace. */
 export function canUseHostRealPath(rawPath: string, platform: NodeJS.Platform): boolean {
   if (platform !== process.platform || isWslUncPath(rawPath)) {
     return false
@@ -75,6 +75,15 @@ export function canUseHostRealPath(rawPath: string, platform: NodeJS.Platform): 
   return process.platform === 'win32'
     ? isWindowsAbsolutePathLike(rawPath)
     : looksLikePosixAbsolutePath(rawPath)
+}
+
+/** Resolve symlinks asynchronously via `node:fs/promises`, returning null when missing or unreadable. */
+export async function resolveRealPathAsync(targetPath: string): Promise<string | null> {
+  try {
+    return await realpath(targetPath)
+  } catch {
+    return null
+  }
 }
 
 function normalizeRevParseOutputPath(rawPath: string): string {
@@ -151,7 +160,7 @@ function inferWslDriveExecutionCwd(cwd: string, rawToplevel: string, wslDistro?:
 export function parseGitRevParsePaths(
   stdout: string,
   cwd: string,
-  options: { wslDistro?: string } = {}
+  options: { wslDistro?: string; resolvedCwd?: string } = {}
 ): ParsedGitRevParsePaths | null {
   const trimmedTrailing = stdout.endsWith('\r\n')
     ? stdout.slice(0, -2)
@@ -183,9 +192,7 @@ export function parseGitRevParsePaths(
   ) {
     executionCwd = inferWslDriveExecutionCwd(cwd, rawToplevel, options.wslDistro)
   } else {
-    const resolvedCwd = canUseHostRealPath(cwd, process.platform)
-      ? (resolveRealPathSync(cwd) ?? cwd)
-      : cwd
+    const resolvedCwd = options.resolvedCwd ?? cwd
     executionCwd = toWslExecutionSpace(resolvedCwd)
   }
 
@@ -206,28 +213,22 @@ function isDrvfsMountedLinuxPath(normalizedPosix: string, wslDistro?: string): b
   return wslDrivePathUnderRoots(normalizedPosix, roots) !== null
 }
 
-/** Canonicalize a path for cross-worktree identity keys using realpath + platform case folding. */
-export function normalizeInlineChatIdentityPath(
+/** Lexically canonicalize a path with platform case folding (pure sync, zero FS I/O). */
+export function normalizeInlineChatLexicalPath(
   rawPath: string,
-  options: InlineChatPathNormalizeOptions = {}
+  options: Omit<InlineChatPathNormalizeOptions, 'resolveRealPath'> = {}
 ): string {
   const platform = options.platform ?? process.platform
-  const shouldResolveReal =
-    options.resolveRealPath !== false && canUseHostRealPath(rawPath, platform)
-  const candidate = shouldResolveReal ? (resolveRealPathSync(rawPath) ?? rawPath) : rawPath
-
-  const rawWslFolded = foldWslUncPathCaseInsensitiveParts(candidate)
+  const rawWslFolded = foldWslUncPathCaseInsensitiveParts(rawPath)
   if (rawWslFolded) {
-    const normalizedWsl = foldWslUncPathCaseInsensitiveParts(win32.normalize(candidate))
+    const normalizedWsl = foldWslUncPathCaseInsensitiveParts(win32.normalize(rawPath))
     return stripTrailingSlash(normalizedWsl ?? rawWslFolded)
   }
-  if (isWindowsAbsolutePathLike(candidate)) {
-    const normalized = stripTrailingSlash(
-      normalizeRuntimePathSeparators(win32.normalize(candidate))
-    )
+  if (isWindowsAbsolutePathLike(rawPath)) {
+    const normalized = stripTrailingSlash(normalizeRuntimePathSeparators(win32.normalize(rawPath)))
     return normalized.toLowerCase()
   }
-  const normalizedPosix = stripTrailingSlash(posix.normalize(candidate))
+  const normalizedPosix = stripTrailingSlash(posix.normalize(rawPath))
   if (options.caseInsensitivePosix || isDrvfsMountedLinuxPath(normalizedPosix, options.wslDistro)) {
     return normalizedPosix.toLowerCase()
   }
@@ -237,16 +238,28 @@ export function normalizeInlineChatIdentityPath(
   return normalizedPosix
 }
 
+/** Canonicalize a path for cross-worktree identity keys using async realpath + platform case folding. */
+export async function normalizeInlineChatIdentityPath(
+  rawPath: string,
+  options: InlineChatPathNormalizeOptions = {}
+): Promise<string> {
+  const platform = options.platform ?? process.platform
+  const shouldResolveReal =
+    options.resolveRealPath !== false && canUseHostRealPath(rawPath, platform)
+  const candidate = shouldResolveReal ? ((await resolveRealPathAsync(rawPath)) ?? rawPath) : rawPath
+  return normalizeInlineChatLexicalPath(candidate, options)
+}
+
 /** Preserve real host-executable casing and native WSL UNC prefix for fs/git cwd use. */
-export function resolveHostExecutablePath(
+export async function resolveHostExecutablePath(
   rawPath: string,
   platform: NodeJS.Platform = process.platform
-): string {
+): Promise<string> {
   if (isWslUncPath(rawPath)) {
     return stripTrailingBackslash(win32.normalize(rawPath))
   }
   if (canUseHostRealPath(rawPath, platform)) {
-    const real = resolveRealPathSync(rawPath)
+    const real = await resolveRealPathAsync(rawPath)
     if (real) {
       return isWindowsAbsolutePathLike(real)
         ? stripTrailingBackslash(real)
@@ -259,12 +272,12 @@ export function resolveHostExecutablePath(
   return stripTrailingSlash(posix.normalize(rawPath))
 }
 
-export function buildInlineChatGitRepoKey(
+export async function buildInlineChatGitRepoKey(
   commonDir: string,
   options: InlineChatPathNormalizeOptions = {}
-): string {
+): Promise<string> {
   const normalizedDistro = options.wslDistro?.trim().toLowerCase()
-  const normalized = normalizeInlineChatIdentityPath(commonDir, {
+  const normalized = await normalizeInlineChatIdentityPath(commonDir, {
     platform: options.platform,
     resolveRealPath: normalizedDistro ? false : options.resolveRealPath,
     wslDistro: options.wslDistro,
@@ -275,11 +288,11 @@ export function buildInlineChatGitRepoKey(
     : `${INLINE_CHAT_GIT_KEY_PREFIX}${normalized}`
 }
 
-export function buildInlineChatFolderRepoKey(
+export async function buildInlineChatFolderRepoKey(
   workspaceRoot: string,
   options: InlineChatPathNormalizeOptions = {}
-): string {
-  return `${INLINE_CHAT_FOLDER_KEY_PREFIX}${normalizeInlineChatIdentityPath(workspaceRoot, options)}`
+): Promise<string> {
+  return `${INLINE_CHAT_FOLDER_KEY_PREFIX}${await normalizeInlineChatIdentityPath(workspaceRoot, options)}`
 }
 
 export function translateGitToplevelToHostPath(

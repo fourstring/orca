@@ -10,6 +10,10 @@ import {
   resolveIndexedWorktreeOwner
 } from '@/lib/workspace/ownership/worktree-runtime-owner-index'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
+import {
+  selectDetectedWorktreesByRepo,
+  selectWorktreesByRepo
+} from '@/store/workspaces/catalog/workspace-record-fields'
 
 export type ResolvedEditorPanelInlineChatRenamePaths = {
   readonly originalFilePath: string | null
@@ -36,11 +40,12 @@ function isSoleOwnerWorktreeForHost(
   worktreeId: string,
   hostId: ExecutionHostId
 ): boolean {
-  if (resolveIndexedWorktreeOwner(state.worktreesByRepo, worktreeId).kind === 'ambiguous') {
+  const worktreesByRepo = selectWorktreesByRepo(state)
+  if (resolveIndexedWorktreeOwner(worktreesByRepo, worktreeId).kind === 'ambiguous') {
     return false
   }
-  const listed = findIndexedWorktrees(state.worktreesByRepo, worktreeId)
-  const detected = findIndexedDetectedWorktrees(state.detectedWorktreesByRepo, worktreeId)
+  const listed = findIndexedWorktrees(worktreesByRepo, worktreeId)
+  const detected = findIndexedDetectedWorktrees(selectDetectedWorktreesByRepo(state), worktreeId)
   let matchedOwnerHost = false
   for (const row of [...listed, ...detected]) {
     const rowHost = canonicalHostIdForKnownWorktree(row)

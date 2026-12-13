@@ -16,8 +16,29 @@ import {
 import type {
   AdvanceUncommittedAnchorBaseInput,
   AnchorMutationResult,
-  PromoteUncommittedAnchorInput
+  InlineChatAnchorRecord,
+  PromoteUncommittedAnchorInput,
+  UncommittedAnchorGuard
 } from './inline-chat-database-types'
+
+function matchesUncommittedGuard(
+  source: InlineChatAnchorRecord | null,
+  guard?: UncommittedAnchorGuard
+): source is InlineChatAnchorRecord {
+  if (!source || source.anchorKind !== 'uncommitted' || source.uncommittedState !== 'active') {
+    return false
+  }
+  if (
+    guard?.expectedBaseCommitSha !== undefined &&
+    source.baseCommitSha !== guard.expectedBaseCommitSha
+  ) {
+    return false
+  }
+  if (guard?.expectedDedupKey !== undefined && source.dedupKey !== guard.expectedDedupKey) {
+    return false
+  }
+  return true
+}
 
 export function promoteUncommittedAnchorInTx(
   db: SyncDatabase,
@@ -25,7 +46,7 @@ export function promoteUncommittedAnchorInTx(
   nowMs: number
 ): AnchorMutationResult | null {
   const source = selectAnchorById(db, input.anchorId)
-  if (!source || source.anchorKind !== 'uncommitted' || source.uncommittedState !== 'active') {
+  if (!matchesUncommittedGuard(source, input)) {
     return null
   }
   const updatedAt = input.updatedAt ?? nowMs
@@ -146,7 +167,7 @@ export function advanceUncommittedAnchorBaseInTx(
   nowMs: number
 ): AnchorMutationResult | null {
   const source = selectAnchorById(db, input.anchorId)
-  if (!source || source.anchorKind !== 'uncommitted' || source.uncommittedState !== 'active') {
+  if (!matchesUncommittedGuard(source, input)) {
     return null
   }
   const updatedAt = input.updatedAt ?? nowMs
@@ -263,8 +284,12 @@ export function advanceUncommittedAnchorBaseInTx(
 export function markUncommittedAnchorOrphanedInTx(
   db: SyncDatabase,
   anchorId: string,
-  updatedAt: number
+  updatedAt: number,
+  guard?: UncommittedAnchorGuard
 ): boolean {
+  if (guard && !matchesUncommittedGuard(selectAnchorById(db, anchorId), guard)) {
+    return false
+  }
   const result = db
     .prepare(
       `UPDATE inline_chat_anchors

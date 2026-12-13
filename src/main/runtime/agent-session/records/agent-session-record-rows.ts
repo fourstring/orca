@@ -53,6 +53,10 @@ export function withoutRetiredLeaseLatches(lease: AgentSessionLease): AgentSessi
   return current
 }
 
+import { decodeSqliteOperationKey } from './agent-session-operation-key-codec'
+
+export { decodeSqliteOperationKey }
+
 function text(row: SqliteRow, column: string): string | null {
   const value = row[column]
   return typeof value === 'string' ? value : null
@@ -151,9 +155,11 @@ export function loadAgentSessionStoreRows(
     clearPredecessors.add(state, sessionId)
   }
   for (const row of db
-    .prepare('SELECT operation_key, row_json FROM agent_session_operations ORDER BY rowid')
+    .prepare(
+      'SELECT CAST(operation_key AS BLOB) AS operation_key, row_json FROM agent_session_operations ORDER BY rowid'
+    )
     .all()) {
-    const key = text(row, 'operation_key')
+    const key = decodeSqliteOperationKey(row.operation_key)
     const parsed = parseJson(text(row, 'row_json'))
     if (key !== null && parsed.ok && isReadableAgentSessionStoreOperation(key, parsed.value)) {
       state.operations.set(key, parsed.value)

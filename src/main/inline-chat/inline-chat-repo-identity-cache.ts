@@ -1,10 +1,9 @@
-import { statSync } from 'node:fs'
-import { posix, win32 } from 'node:path'
-import {
-  isPathInsideOrEqual,
-  isWindowsAbsolutePathLike
-} from '../../shared/file-access/cross-platform-path'
+import { isPathInsideOrEqual } from '../../shared/file-access/cross-platform-path'
 import { isWslUncPath } from '../../shared/file-access/wsl-paths'
+import {
+  areGitMetadataStampsFresh,
+  type GitMetadataFileStamp
+} from './inline-chat-git-metadata-stamps'
 import {
   computeAnchorFilePath,
   hasLocalDotGitMarker,
@@ -12,14 +11,15 @@ import {
   listAncestorDirsUpTo,
   type ResolvedProbeTarget
 } from './inline-chat-probe-target'
-import { normalizeInlineChatIdentityPath } from './inline-chat-repo-identity-paths'
-import { DEFAULT_TRUNK_CANDIDATE_REFS } from './inline-chat-trunk-ref'
+import {
+  normalizeInlineChatIdentityPath,
+  normalizeInlineChatLexicalPath
+} from './inline-chat-repo-identity-paths'
 
-export type GitMetadataFileStamp = {
-  path: string
-  mtimeMs: number | null
-  size: number | null
-}
+export {
+  snapshotGitMetadataStamps,
+  type GitMetadataFileStamp
+} from './inline-chat-git-metadata-stamps'
 
 export type CachedInlineChatGitIdentity = {
   kind: 'git'
@@ -33,6 +33,7 @@ export type CachedInlineChatGitIdentity = {
   watchedStamps: GitMetadataFileStamp[]
   hadDotGitMarker: boolean
   scopeRoot: string
+  aliasPaths: string[]
 }
 
 export type CachedInlineChatFolderIdentity = {
@@ -41,6 +42,7 @@ export type CachedInlineChatFolderIdentity = {
   repoRoot: string
   normalizedRepoRoot: string
   scopeRoot: string
+  aliasPaths: string[]
 }
 
 export type CachedInlineChatIdentityEntry =
@@ -57,76 +59,46 @@ export type InlineChatRepoCacheQuery = {
 }
 
 const CACHE_MAX_ENTRIES = 512
+const MAX_ALIAS_PATHS_PER_ENTRY = 16
 
-function readFileStamp(filePath: string): { mtimeMs: number | null; size: number | null } {
-  try {
-    const stats = statSync(filePath, { throwIfNoEntry: false })
-    return stats ? { mtimeMs: stats.mtimeMs, size: stats.size } : { mtimeMs: null, size: null }
-  } catch {
-    return { mtimeMs: null, size: null }
-  }
-}
-
-function joinCommonDirPath(hostCommonDir: string, relativePosixPath: string): string {
-  const segments = relativePosixPath.split('/').filter(Boolean)
-  return isWindowsAbsolutePathLike(hostCommonDir)
-    ? win32.join(hostCommonDir, ...segments)
-    : posix.join(hostCommonDir, ...segments)
-}
-
-/** Snapshot `.git/config`, `packed-refs`, and trunk ref candidate stamps for zero-subprocess freshness checks. */
-export function snapshotGitMetadataStamps(
-  hostCommonDir: string,
-  configuredBaseRefs: readonly string[],
-  resolvedTrunkRef: string | null
-): GitMetadataFileStamp[] {
-  if (isWslUncPath(hostCommonDir)) {
-    return []
-  }
-  try {
-    if (!statSync(hostCommonDir, { throwIfNoEntry: false })?.isDirectory()) {
-      return []
-    }
-  } catch {
-    return []
-  }
-  const relativePaths = new Set<string>([
-    'config',
-    'packed-refs',
-    ...DEFAULT_TRUNK_CANDIDATE_REFS,
-    ...configuredBaseRefs
-  ])
-  if (resolvedTrunkRef) {
-    relativePaths.add(resolvedTrunkRef)
-  }
-  const stamps: GitMetadataFileStamp[] = []
-  for (const relPath of relativePaths) {
-    const fullPath = joinCommonDirPath(hostCommonDir, relPath)
-    const stamp = readFileStamp(fullPath)
-    stamps.push({ path: fullPath, mtimeMs: stamp.mtimeMs, size: stamp.size })
-  }
-  return stamps
-}
-
-function buildCacheKey(
+async function buildCacheKey(
   runtimeKey: string,
   workspaceKind: 'git' | 'folder' | undefined,
   worktreeBaseRef: string,
   scopeDir: string,
   platform: NodeJS.Platform
-): string {
-  const normalizedDir = normalizeInlineChatIdentityPath(scopeDir, { platform })
+): Promise<string> {
+  const normalizedDir = await normalizeInlineChatIdentityPath(scopeDir, { platform })
   return `${runtimeKey}\0${workspaceKind ?? 'auto'}\0${worktreeBaseRef}\0${normalizedDir}`
 }
 
-function isEntryFresh(entry: CachedInlineChatIdentityEntry): boolean {
+async function isEntryFresh(entry: CachedInlineChatIdentityEntry): Promise<boolean> {
   if (entry.kind === 'folder') {
-    return !hasLocalDotGitMarker(entry.scopeRoot)
+    return !(await hasLocalDotGitMarker(entry.scopeRoot))
   }
-  return entry.watchedStamps.every((expected) => {
-    const current = readFileStamp(expected.path)
-    return current.mtimeMs === expected.mtimeMs && current.size === expected.size
-  })
+  return areGitMetadataStampsFresh(entry.watchedStamps)
+}
+
+function recordEntryAliasPath(
+  entry: CachedInlineChatIdentityEntry,
+  workspaceRoot: string,
+  platform: NodeJS.Platform
+): void {
+  const candidates = [workspaceRoot]
+  if (!isWslUncPath(workspaceRoot)) {
+    const lexical = normalizeInlineChatLexicalPath(workspaceRoot, { platform })
+    if (lexical !== workspaceRoot) {
+      candidates.push(lexical)
+    }
+  }
+  for (const candidate of candidates) {
+    if (
+      entry.aliasPaths.length < MAX_ALIAS_PATHS_PER_ENTRY &&
+      !entry.aliasPaths.includes(candidate)
+    ) {
+      entry.aliasPaths.push(candidate)
+    }
+  }
 }
 
 function pathsOverlap(left: string, right: string): boolean {
@@ -153,12 +125,12 @@ export type MaterializedInlineChatIdentity =
       anchorFilePath: string | null
     }
 
-export function materializeCachedIdentity(
+export async function materializeCachedIdentity(
   cached: CachedInlineChatIdentityEntry,
   probeTarget: ResolvedProbeTarget,
   workspaceRoot: string,
   platform: NodeJS.Platform
-): MaterializedInlineChatIdentity {
+): Promise<MaterializedInlineChatIdentity> {
   if (cached.kind === 'folder') {
     return {
       kind: 'folder',
@@ -166,7 +138,7 @@ export function materializeCachedIdentity(
       repoRoot: cached.repoRoot,
       remoteKeys: [],
       trunkRef: null,
-      anchorFilePath: computeAnchorFilePath(probeTarget, workspaceRoot, { platform })
+      anchorFilePath: await computeAnchorFilePath(probeTarget, workspaceRoot, { platform })
     }
   }
   return {
@@ -176,7 +148,7 @@ export function materializeCachedIdentity(
     gitCommonDir: cached.gitCommonDir,
     remoteKeys: cached.remoteKeys,
     trunkRef: cached.trunkRef,
-    anchorFilePath: computeAnchorFilePath(probeTarget, cached.repoRoot, { platform }),
+    anchorFilePath: await computeAnchorFilePath(probeTarget, cached.repoRoot, { platform }),
     ...(cached.wslDistro ? { wslDistro: cached.wslDistro } : {})
   }
 }
@@ -196,9 +168,11 @@ export function createInlineChatRepoIdentityCache(defaultPlatform?: NodeJS.Platf
     }
   }
 
-  const lookup = (query: InlineChatRepoCacheQuery): CachedInlineChatIdentityEntry | null => {
+  const lookup = async (
+    query: InlineChatRepoCacheQuery
+  ): Promise<CachedInlineChatIdentityEntry | null> => {
     if (isWslUncPath(query.workspaceRoot)) {
-      const key = buildCacheKey(
+      const key = await buildCacheKey(
         query.runtimeKey,
         query.workspaceKind,
         query.worktreeBaseRef,
@@ -207,6 +181,7 @@ export function createInlineChatRepoIdentityCache(defaultPlatform?: NodeJS.Platf
       )
       const hit = entries.get(key)
       if (hit) {
+        recordEntryAliasPath(hit, query.workspaceRoot, query.platform)
         remember(key, hit)
         return hit
       }
@@ -215,18 +190,21 @@ export function createInlineChatRepoIdentityCache(defaultPlatform?: NodeJS.Platf
     const ancestorDirs = listAncestorDirsUpTo(query.probeDir, query.workspaceRoot)
     for (let index = 0; index < ancestorDirs.length; index += 1) {
       const dir = ancestorDirs[index]
-      const hasMarker = hasLocalDotGitMarker(dir)
-      const isInnerSymlink = index < ancestorDirs.length - 1 && isLocalSymlinkBoundary(dir)
-      const key = buildCacheKey(
-        query.runtimeKey,
-        query.workspaceKind,
-        query.worktreeBaseRef,
-        dir,
-        query.platform
-      )
+      const [hasMarker, isInnerSymlink, key] = await Promise.all([
+        hasLocalDotGitMarker(dir),
+        index < ancestorDirs.length - 1 ? isLocalSymlinkBoundary(dir) : Promise.resolve(false),
+        buildCacheKey(
+          query.runtimeKey,
+          query.workspaceKind,
+          query.worktreeBaseRef,
+          dir,
+          query.platform
+        )
+      ])
       const hit = entries.get(key)
       if (hasMarker) {
-        if (hit && hit.kind === 'git' && isEntryFresh(hit)) {
+        if (hit && hit.kind === 'git' && (await isEntryFresh(hit))) {
+          recordEntryAliasPath(hit, query.workspaceRoot, query.platform)
           remember(key, hit)
           return hit
         }
@@ -243,7 +221,8 @@ export function createInlineChatRepoIdentityCache(defaultPlatform?: NodeJS.Platf
           }
           continue
         }
-        if (isEntryFresh(hit)) {
+        if (await isEntryFresh(hit)) {
+          recordEntryAliasPath(hit, query.workspaceRoot, query.platform)
           remember(key, hit)
           return hit
         }
@@ -256,12 +235,12 @@ export function createInlineChatRepoIdentityCache(defaultPlatform?: NodeJS.Platf
     return null
   }
 
-  const store = (
+  const store = async (
     query: Omit<InlineChatRepoCacheQuery, 'workspaceRoot' | 'probeDir'>,
     scopeRoot: string,
     entry: CachedInlineChatIdentityEntry
-  ): void => {
-    const key = buildCacheKey(
+  ): Promise<void> => {
+    const key = await buildCacheKey(
       query.runtimeKey,
       query.workspaceKind,
       query.worktreeBaseRef,
@@ -278,7 +257,7 @@ export function createInlineChatRepoIdentityCache(defaultPlatform?: NodeJS.Platf
     }
     const candidates = [repoOrWorkspacePath]
     if (!isWslUncPath(repoOrWorkspacePath)) {
-      const normalized = normalizeInlineChatIdentityPath(repoOrWorkspacePath, {
+      const normalized = normalizeInlineChatLexicalPath(repoOrWorkspacePath, {
         platform: defaultPlatform
       })
       if (normalized !== repoOrWorkspacePath) {
@@ -289,8 +268,14 @@ export function createInlineChatRepoIdentityCache(defaultPlatform?: NodeJS.Platf
     for (const [key, entry] of entries) {
       const entryPaths =
         entry.kind === 'git'
-          ? [entry.scopeRoot, entry.repoRoot, entry.normalizedRepoRoot, entry.gitCommonDir]
-          : [entry.scopeRoot, entry.repoRoot, entry.normalizedRepoRoot]
+          ? [
+              entry.scopeRoot,
+              entry.repoRoot,
+              entry.normalizedRepoRoot,
+              entry.gitCommonDir,
+              ...entry.aliasPaths
+            ]
+          : [entry.scopeRoot, entry.repoRoot, entry.normalizedRepoRoot, ...entry.aliasPaths]
       if (
         candidates.some((target) => entryPaths.some((entryPath) => pathsOverlap(entryPath, target)))
       ) {

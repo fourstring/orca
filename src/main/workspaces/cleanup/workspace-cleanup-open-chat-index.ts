@@ -2,10 +2,13 @@
 import { LOCAL_EXECUTION_HOST_ID } from '../../../shared/execution-host/execution-host'
 import type { AgentSessionConversationKeys } from '../../runtime/agent-session/records/agent-session-conversation-key-index'
 import type { StructuredAgentSessionHost } from '../../native-chat/agent-session-wire/host/structured-agent-session-host'
-import {
-  isUsageLimitChatOpen,
-  openUsageLimitChats
-} from '../../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition'
+import { isUsageLimitChatOpen } from '../../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition'
+
+const listRawOpenChatIds = (recordStore: OpenChatIndexStore): Set<string> =>
+  new Set([...recordStore.listVisibleSessionIds(), ...recordStore.listBackgroundSessionIds()])
+
+const isRawChatOpen = (recordStore: OpenChatIndexStore, sessionId: string): boolean =>
+  recordStore.isSessionTabVisible(sessionId) || recordStore.isSessionInBackground(sessionId)
 
 export type OpenChatIndexStore = Pick<
   StructuredAgentSessionHost['deps']['store'],
@@ -141,7 +144,7 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
       if (!openByWorkspace || !workspaceBySession) {
         const nextByWorkspace = new Map<string, Set<string>>()
         const nextBySession = new Map<string, string | null>()
-        for (const sessionId of openUsageLimitChats(recordStore)) {
+        for (const sessionId of listRawOpenChatIds(recordStore)) {
           upsertIndexedSession(nextByWorkspace, nextBySession, recordStore, sessionId)
         }
         pendingChangedIds.clear()
@@ -151,13 +154,13 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
       } else {
         for (const sessionId of pendingChangedIds) {
           removeIndexedSession(sessionId)
-          if (isUsageLimitChatOpen(recordStore, sessionId)) {
+          if (isRawChatOpen(recordStore, sessionId)) {
             upsertIndexedSession(openByWorkspace, workspaceBySession, recordStore, sessionId)
           }
           pendingChangedIds.delete(sessionId)
         }
         if (pendingTabsReconcile) {
-          const liveOpen = new Set(openUsageLimitChats(recordStore))
+          const liveOpen = listRawOpenChatIds(recordStore)
           for (const sessionId of workspaceBySession.keys()) {
             if (!liveOpen.has(sessionId)) {
               removeIndexedSession(sessionId)
@@ -174,7 +177,7 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
       return openByWorkspace.get(worktreeId) ?? []
     }
     const matched: string[] = []
-    for (const sessionId of openUsageLimitChats(recordStore)) {
+    for (const sessionId of listRawOpenChatIds(recordStore)) {
       const record = recordStore.getRecord(sessionId)
       if (
         record &&

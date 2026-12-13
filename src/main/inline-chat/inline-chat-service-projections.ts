@@ -6,7 +6,7 @@ import type {
 } from '../../shared/inline-chat/inline-chat-types'
 import type { InlineChatObservedHost } from './inline-chat-host-observer'
 import type { AgentSessionRecordStore } from '../runtime/agent-session/records/agent-session-record-store'
-import type { InlineChatDatabase } from './inline-chat-database'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 import type {
   InlineChatAnchorRecord,
   InlineChatAnchorWithDetails,
@@ -94,14 +94,14 @@ type PrunableThreadInfo = {
  * Safely reconcile confirmed-missing threads for a repo's anchors, skipping any session owned by
  * another execution host (`runtime:*` / `ssh:*`) and emitting `threadDeleted` / `anchorDeleted` events.
  */
-export function reconcileRepoThreadsSafely(params: {
+export async function reconcileRepoThreadsSafely(params: {
   items: readonly InlineChatAnchorWithDetails[]
   sameRuntimeHost: InlineChatObservedHost | null
   maintenance: InlineChatLifecycleMaintenance
   eventBus: InlineChatEventBus
   domainDbPath: string | null
   onSessionPruned: (sessionId: string) => void
-}): number {
+}): Promise<number> {
   const { items, sameRuntimeHost, maintenance, eventBus, domainDbPath, onSessionPruned } = params
   const infoBySessionId = new Map<string, PrunableThreadInfo>()
   const eligibleSessionIds: string[] = []
@@ -128,7 +128,7 @@ export function reconcileRepoThreadsSafely(params: {
     return 0
   }
 
-  const reconciled = maintenance.reconcileMissingThreads(eligibleSessionIds)
+  const reconciled = await maintenance.reconcileMissingThreads(eligibleSessionIds)
   if (reconciled.prunedSessionIds.length === 0) {
     return 0
   }
@@ -168,22 +168,22 @@ export function reconcileRepoThreadsSafely(params: {
   return reconciled.prunedSessionIds.length
 }
 
-export function projectSingleThreadResult(params: {
+export async function projectSingleThreadResult(params: {
   thread: InlineChatThreadRecord
   currentWorktreeIdentityKey: string | null
   ctx: MetadataReadContext
   agentIdOverride?: string
   supportsPermissionModeOverride?: boolean
   messageCountFloor?: number
-}): ResolvedInlineChatThread {
-  const metadata = readInlineChatSessionMetadataBatch([params.thread.sessionId], params.ctx).get(
-    params.thread.sessionId
-  )
+}): Promise<ResolvedInlineChatThread> {
+  const metadata = (
+    await readInlineChatSessionMetadataBatch([params.thread.sessionId], params.ctx)
+  ).get(params.thread.sessionId)
   return projectResolvedInlineChatThread({ ...params, metadata })
 }
 
-export function projectAnchorWithThreadsResult(params: {
-  db: InlineChatDatabase
+export async function projectAnchorWithThreadsResult(params: {
+  db: InlineChatDatabaseClient
   anchor: InlineChatAnchorRecord
   resolution: ResolvedInlineAnchorStatus
   isFromHistoricalCommit: boolean
@@ -194,9 +194,9 @@ export function projectAnchorWithThreadsResult(params: {
     string,
     { agentId?: string; supportsPermissionMode?: boolean; messageCountFloor?: number }
   >
-}): ResolvedInlineAnchor {
-  const threads = params.db.listThreadsForAnchor(params.anchor.id)
-  const metadataBySession = readInlineChatSessionMetadataBatch(
+}): Promise<ResolvedInlineAnchor> {
+  const threads = await params.db.listThreadsForAnchor(params.anchor.id)
+  const metadataBySession = await readInlineChatSessionMetadataBatch(
     threads.map((thread) => thread.sessionId),
     params.ctx
   )
@@ -244,25 +244,25 @@ export function emitThreadCreatedEvent(
   })
 }
 
-export function emitThreadLiveStateEventForSession(params: {
-  db: InlineChatDatabase | null
+export async function emitThreadLiveStateEventForSession(params: {
+  db: InlineChatDatabaseClient | null
   eventBus: InlineChatEventBus
   sessionId: string
   liveState: InlineChatThreadLiveState
-}): void {
+}): Promise<void> {
   const { db, eventBus, sessionId, liveState } = params
   if (eventBus.subscriberCount() === 0) {
     return
   }
-  const thread = db?.isOpen() ? db.getThreadBySessionId(sessionId) : null
-  const anchor = db && thread ? db.getAnchorById(thread.anchorId) : null
+  const thread = db?.isOpen() ? await db.getThreadBySessionId(sessionId) : null
+  const anchor = db && thread ? await db.getAnchorById(thread.anchorId) : null
   if (!db || !thread || !anchor) {
     return
   }
   eventBus.emit({
     type: 'threadLiveStateChanged',
     repoCommonDirKey: anchor.repoCommonDirKey,
-    remoteKeys: db.getAnchorRemotes(anchor.id),
+    remoteKeys: await db.getAnchorRemotes(anchor.id),
     anchorId: anchor.id,
     threadId: thread.id,
     sessionId,
@@ -270,27 +270,27 @@ export function emitThreadLiveStateEventForSession(params: {
   })
 }
 
-export function emitThreadMessageCountEventForSession(params: {
-  db: InlineChatDatabase | null
+export async function emitThreadMessageCountEventForSession(params: {
+  db: InlineChatDatabaseClient | null
   eventBus: InlineChatEventBus
   sessionId: string
   ctx: MetadataReadContext
   updatedAt: number
-}): void {
+}): Promise<void> {
   const { db, eventBus, sessionId, ctx, updatedAt } = params
   if (eventBus.subscriberCount() === 0) {
     return
   }
-  const thread = db?.isOpen() ? db.getThreadBySessionId(sessionId) : null
-  const anchor = db && thread ? db.getAnchorById(thread.anchorId) : null
+  const thread = db?.isOpen() ? await db.getThreadBySessionId(sessionId) : null
+  const anchor = db && thread ? await db.getAnchorById(thread.anchorId) : null
   if (!db || !thread || !anchor) {
     return
   }
-  const meta = readInlineChatSessionMetadataBatch([sessionId], ctx).get(sessionId)
+  const meta = (await readInlineChatSessionMetadataBatch([sessionId], ctx)).get(sessionId)
   eventBus.emit({
     type: 'threadUpdated',
     repoCommonDirKey: anchor.repoCommonDirKey,
-    remoteKeys: db.getAnchorRemotes(anchor.id),
+    remoteKeys: await db.getAnchorRemotes(anchor.id),
     anchorId: anchor.id,
     threadId: thread.id,
     sessionId,

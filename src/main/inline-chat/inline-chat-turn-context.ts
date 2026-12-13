@@ -5,7 +5,7 @@ import type {
   StructuredAgentSessionTurnContext,
   StructuredAgentSessionTurnContextPlan
 } from '../native-chat/agent-session-wire/structured-agent-session-turn-context'
-import type { InlineChatDatabase } from './inline-chat-database'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 import type { InlineChatAnchorRecord, InlineChatThreadRecord } from './inline-chat-database-types'
 import {
   buildInlineChatAnchorTurnPrompt,
@@ -64,7 +64,7 @@ export { routeStructuredAgentSessionTurnContext }
 export type { RouteStructuredAgentSessionTurnContextDeps }
 
 export type InlineChatTurnContextDatabase = Pick<
-  InlineChatDatabase,
+  InlineChatDatabaseClient,
   | 'isOpen'
   | 'readOnly'
   | 'getThreadBySessionId'
@@ -74,7 +74,12 @@ export type InlineChatTurnContextDatabase = Pick<
 
 export type InlineChatTurnContextDeps = {
   getRecord: (sessionId: string) => AgentSessionRecord | null | undefined
-  getDatabase: () => InlineChatTurnContextDatabase | null
+  getDatabase: () =>
+    | InlineChatTurnContextDatabase
+    | null
+    | Promise<InlineChatTurnContextDatabase | null>
+  /** Synchronous peek of an already-open DB handle so `given()` enqueues writes FIFO without awaiting. */
+  peekDatabase?: () => InlineChatTurnContextDatabase | null
   resolveAnchorState?: (args: {
     sessionId: string
     record: AgentSessionRecord
@@ -99,16 +104,16 @@ export function createInlineChatTurnContext(
 ): StructuredAgentSessionTurnContext {
   const now = deps.now ?? Date.now
 
-  const readThreadAndAnchor = (
+  const readThreadAndAnchor = async (
     db: InlineChatTurnContextDatabase,
     sessionId: string
-  ): { thread: InlineChatThreadRecord; anchor: InlineChatAnchorRecord } | null => {
+  ): Promise<{ thread: InlineChatThreadRecord; anchor: InlineChatAnchorRecord } | null> => {
     if (!db.isOpen()) {
       return null
     }
     try {
-      const thread = db.getThreadBySessionId(sessionId)
-      const anchor = thread ? db.getAnchorById(thread.anchorId) : null
+      const thread = await db.getThreadBySessionId(sessionId)
+      const anchor = thread ? await db.getAnchorById(thread.anchorId) : null
       return thread && anchor ? { thread, anchor } : null
     } catch (error) {
       deps.logger?.warn('reading inline-chat thread/anchor for turn context failed', {
@@ -126,25 +131,29 @@ export function createInlineChatTurnContext(
     threadId: string,
     key: string,
     context: InlineChatDeliveredInstructionsContext
-  ): void => {
+  ): Promise<void> => {
     if (!db.isOpen() || db.readOnly) {
-      return
+      return Promise.resolve()
     }
-    try {
-      db.updateThreadDeliveredInstructions(
+    // Enqueue onto the serialized worker queue synchronously before returning so FIFO ordering holds.
+    return db
+      .updateThreadDeliveredInstructions(
         threadId,
         key,
         serializeInlineChatDeliveredInstructionsContext(context),
         now()
       )
-    } catch (error) {
-      deps.logger?.warn('persisting inline-chat delivered instructions receipt failed', {
-        scope: 'inline-chat-turn-context',
-        sessionId,
-        threadId,
-        error
-      })
-    }
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          deps.logger?.warn('persisting inline-chat delivered instructions receipt failed', {
+            scope: 'inline-chat-turn-context',
+            sessionId,
+            threadId,
+            error
+          })
+        }
+      )
   }
 
   const planTurn = async (
@@ -157,8 +166,8 @@ export function createInlineChatTurnContext(
     if (!initialRecord || initialRecord.purpose !== 'inline-chat') {
       return null
     }
-    const db = deps.getDatabase()
-    const loaded = db ? readThreadAndAnchor(db, sessionId) : null
+    const db = await deps.getDatabase()
+    const loaded = db ? await readThreadAndAnchor(db, sessionId) : null
     if (!db || !loaded) {
       return null
     }
@@ -185,7 +194,7 @@ export function createInlineChatTurnContext(
             error
           })
         }
-        const reloaded = readThreadAndAnchor(db, sessionId)
+        const reloaded = await readThreadAndAnchor(db, sessionId)
         const nextRecord = reloaded ? deps.getRecord(sessionId) : null
         if (!reloaded || !nextRecord || nextRecord.purpose !== 'inline-chat') {
           return null
@@ -229,7 +238,7 @@ export function createInlineChatTurnContext(
       return null
     }
     if (delivery.decision === 'backfill-handle-root') {
-      persistDeliveredInstructions(db, sessionId, thread.id, targetKey, delivery.nextContext)
+      await persistDeliveredInstructions(db, sessionId, thread.id, targetKey, delivery.nextContext)
       return null
     }
     const text = buildInlineChatAnchorTurnPrompt(anchor, thread, resolution, resolvedState)
@@ -240,7 +249,7 @@ export function createInlineChatTurnContext(
       text,
       instructionsKey: targetKey,
       given: (receipt) => {
-        const activeDb = deps.getDatabase()
+        const activeDb = deps.peekDatabase ? deps.peekDatabase() : db
         const recordAtGiven = activeDb ? deps.getRecord(sessionId) : null
         if (!activeDb || !recordAtGiven) {
           return
@@ -266,7 +275,7 @@ export function createInlineChatTurnContext(
         if (!sameHandleConfirmed && !forgedFirstChainSameTurn) {
           return
         }
-        persistDeliveredInstructions(activeDb, sessionId, threadId, targetKey, contextAtGiven)
+        void persistDeliveredInstructions(activeDb, sessionId, threadId, targetKey, contextAtGiven)
       }
     }
   }

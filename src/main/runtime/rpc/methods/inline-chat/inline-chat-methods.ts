@@ -15,7 +15,7 @@ import {
   getInlineChatService,
   peekInlineChatService
 } from '../../../../inline-chat/inline-chat-service-registry'
-import { isSqliteAvailable } from '../../../../sqlite/sync-database'
+import { isSqliteAvailable } from '../../../../sqlite/sqlite-availability'
 import { defineMethod, defineStreamingMethod } from '../../core'
 import {
   requireStructuredAgentAudience,

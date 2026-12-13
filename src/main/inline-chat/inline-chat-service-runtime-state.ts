@@ -1,27 +1,25 @@
-import { existsSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
 import type { OrcaChatDeleteResult } from '../../shared/agent-session/chat-deletion/orca-chat-delete'
-import { hasAppEnvironment } from '../../shared/app-lifecycle/app-environment'
-import { journalDomainDatabasePath } from '../native-chat/agent-session-journal/database/journal-host-database'
 import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 import { getStructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
-import { getProfileUserDataPath } from '../orca-profiles/profile-storage-paths'
 import { peekOpenedAgentSessionRecordStore } from '../runtime/agent-session/records/agent-session-record-store-slot'
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
-import { isSqliteAvailable as defaultIsSqliteAvailable } from '../sqlite/sync-database'
-import {
-  InlineChatDatabaseReadOnlyError,
-  openInlineChatDatabase,
-  type InlineChatDatabase
-} from './inline-chat-database'
-import { InlineChatUnavailableError } from './inline-chat-errors'
+import { isSqliteAvailable as defaultIsSqliteAvailable } from '../sqlite/sqlite-availability'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
+import type { InlineChatDbWorkerClient } from './db-worker/inline-chat-db-worker-client'
+import { InlineChatDatabaseLifecycle } from './inline-chat-database-lifecycle'
 import type { InlineChatEventBus } from './inline-chat-event-bus'
 import { InlineChatHostObserver, type InlineChatObservedHost } from './inline-chat-host-observer'
 import {
   createInlineChatLifecycleMaintenance,
   type InlineChatLifecycleMaintenance
 } from './inline-chat-lifecycle-maintenance'
-import { defaultInlineChatDomainDbPath } from './inline-chat-provider-handle-index'
+import { InlineChatOrphanSweepScheduler } from './inline-chat-orphan-sweep-scheduler'
+import {
+  getInlineChatSameRuntimeHost,
+  isInlineChatHostInSameRuntime,
+  resolveInlineChatDbPath,
+  resolveInlineChatDomainDbPath
+} from './inline-chat-runtime-db-paths'
 import {
   createInlineChatSessionBridge,
   type InlineChatSessionBridge
@@ -32,13 +30,14 @@ import {
   type MetadataReadContext
 } from './inline-chat-service-projections'
 
-export const INLINE_CHAT_DATABASE_FILENAME = 'inline-chats.db'
+export { INLINE_CHAT_DATABASE_FILENAME } from './inline-chat-runtime-db-paths'
 
 export type InlineChatRuntimeStateDeps = {
   runtime: OrcaRuntimeService
   eventBus: InlineChatEventBus
   dbPath?: string
   domainDbPath?: string | null
+  dbWorkerClient?: InlineChatDbWorkerClient
   isSqliteAvailable?: () => boolean
   getHost?: () => InlineChatObservedHost | null
   ensureHost?: () => Promise<StructuredAgentSessionHost>
@@ -51,38 +50,61 @@ export type InlineChatRuntimeStateDeps = {
   logger: Pick<Console, 'warn'>
 }
 
-/** Manages lazy SQLite lifecycle, same-runtime host observation, watchdog, orphan sweep, and bridge wiring. */
+/** Manages lazy worker-backed SQLite lifecycle, same-runtime host observation, watchdog, orphan sweep, and bridge wiring. */
 export class InlineChatServiceRuntimeState {
   readonly isSqliteAvailable: () => boolean
   readonly hostObserver: InlineChatHostObserver
-  private db: InlineChatDatabase | null = null
+  private readonly dbLifecycle: InlineChatDatabaseLifecycle
+  private readonly orphanSweep: InlineChatOrphanSweepScheduler
   private sessionBridge: InlineChatSessionBridge | null = null
   private maintenance: InlineChatLifecycleMaintenance | null = null
-  private sweptHost: InlineChatObservedHost | null = null
-  private sweepTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
 
   constructor(private readonly deps: InlineChatRuntimeStateDeps) {
     this.isSqliteAvailable = deps.isSqliteAvailable ?? defaultIsSqliteAvailable
+    this.orphanSweep = new InlineChatOrphanSweepScheduler({
+      isSqliteAvailable: this.isSqliteAvailable,
+      peekOpenDatabase: () => this.peekOpenDatabase(),
+      openDatabaseIfExists: () => this.openDatabaseIfExists(),
+      ensureMaintenance: (db) => this.ensureMaintenance(db),
+      getSameRuntimeHost: () => this.getSameRuntimeHost(),
+      logger: deps.logger
+    })
+    this.dbLifecycle = new InlineChatDatabaseLifecycle({
+      isSqliteAvailable: this.isSqliteAvailable,
+      resolveDbPath: () => this.resolveDbPath(),
+      dbWorkerClient: deps.dbWorkerClient,
+      now: deps.now,
+      onOpened: (opened) => {
+        this.sessionBridge = null
+        this.maintenance?.dispose()
+        this.maintenance = null
+        this.orphanSweep.resetHost()
+        this.orphanSweep.scheduleWithDbIfHostReady(opened)
+      }
+    })
     this.hostObserver = new InlineChatHostObserver({
       getHost: deps.getHost,
       subscribeHostChanged: deps.subscribeHostChanged,
       isHostInSameRuntime: (host) => this.isHostInSameRuntime(host),
       onLiveStateChanged: (sessionId, liveState) => {
         if (this.deps.eventBus.subscriberCount() > 0) {
-          emitThreadLiveStateEventForSession({
-            db: this.openDatabaseIfExists(),
-            eventBus: this.deps.eventBus,
-            sessionId,
-            liveState
-          })
+          this.withExistingDb('emit thread live state event', (db) =>
+            emitThreadLiveStateEventForSession({
+              db,
+              eventBus: this.deps.eventBus,
+              sessionId,
+              liveState
+            })
+          )
         }
       },
       onPendingApproval: (sessionId, prompt) => {
-        const db = this.openDatabaseIfExists()
-        if (db) {
-          this.ensureMaintenance(db).onPendingApproval(sessionId, prompt)
-        }
+        this.withExistingDb('register pending approval', (db) => {
+          if (db && !this.disposed) {
+            this.ensureMaintenance(db).onPendingApproval(sessionId, prompt)
+          }
+        })
       },
       onApprovalCleared: (sessionId) => this.maintenance?.onApprovalCleared(sessionId),
       onSubscriberCountChanged: (sessionId, count) =>
@@ -95,82 +117,33 @@ export class InlineChatServiceRuntimeState {
   }
 
   resolveDbPath(): string {
-    if (this.deps.dbPath) {
-      return this.deps.dbPath
-    }
-    if (!hasAppEnvironment()) {
-      throw new Error('Cannot resolve default inline-chats.db path before app environment is ready')
-    }
-    return join(getProfileUserDataPath(), INLINE_CHAT_DATABASE_FILENAME)
+    return resolveInlineChatDbPath(this.deps)
   }
 
   resolveDomainDbPath(): string | null {
-    if (this.deps.domainDbPath !== undefined) {
-      return this.deps.domainDbPath
-    }
-    const host = this.getSameRuntimeHost()
-    if (host?.deps.journalDatabase?.stateDirectory) {
-      return journalDomainDatabasePath(host.deps.journalDatabase.stateDirectory)
-    }
-    if (this.deps.dbPath && this.deps.dbPath !== ':memory:') {
-      return journalDomainDatabasePath(dirname(this.deps.dbPath))
-    }
-    return defaultInlineChatDomainDbPath()
+    return resolveInlineChatDomainDbPath(this.deps)
   }
 
   isHostInSameRuntime(host: InlineChatObservedHost): boolean {
-    if (this.deps.getHost !== undefined) {
-      return true
-    }
-    const hostStateDir = host.deps.journalDatabase?.stateDirectory
-    if (!hostStateDir) {
-      return false
-    }
-    try {
-      const dbPath = this.resolveDbPath()
-      const norm = (dir: string) =>
-        this.deps.platform === 'win32' ? resolve(dir).toLowerCase() : resolve(dir)
-      return dbPath !== ':memory:' && norm(dirname(dbPath)) === norm(hostStateDir)
-    } catch {
-      return false
-    }
+    return isInlineChatHostInSameRuntime(this.deps, host)
   }
 
   getSameRuntimeHost(): InlineChatObservedHost | null {
-    const candidate = (this.deps.getHost ?? getStructuredAgentSessionHost)()
-    return candidate && this.isHostInSameRuntime(candidate) ? candidate : null
+    return getInlineChatSameRuntimeHost(this.deps)
   }
 
-  openDatabaseIfExists(): InlineChatDatabase | null {
-    if (this.disposed || !this.isSqliteAvailable()) {
-      return null
-    }
-    if (this.db?.isOpen()) {
-      return this.db
-    }
-    try {
-      const dbPath = this.resolveDbPath()
-      return dbPath === ':memory:' || existsSync(dbPath) ? this.openOrGetDatabase(dbPath) : null
-    } catch {
-      return null
-    }
+  peekOpenDatabase(): InlineChatDatabaseClient | null {
+    return this.dbLifecycle.peekOpen()
   }
 
-  requireWritableDatabase(options: { createIfMissing?: boolean } = {}): InlineChatDatabase | null {
-    if (this.disposed) {
-      throw new Error('InlineChatService is disposed')
-    }
-    if (!this.isSqliteAvailable()) {
-      throw new InlineChatUnavailableError()
-    }
-    const db =
-      options.createIfMissing === false
-        ? this.openDatabaseIfExists()
-        : this.openOrGetDatabase(this.resolveDbPath())
-    if (db?.readOnly) {
-      throw new InlineChatDatabaseReadOnlyError()
-    }
-    return db
+  openDatabaseIfExists(): Promise<InlineChatDatabaseClient | null> {
+    return this.dbLifecycle.openIfExists()
+  }
+
+  requireWritableDatabase(
+    options: { createIfMissing?: boolean } = {}
+  ): Promise<InlineChatDatabaseClient | null> {
+    return this.dbLifecycle.requireWritable(options)
   }
 
   async ensureHost(): Promise<StructuredAgentSessionHost> {
@@ -189,7 +162,7 @@ export class InlineChatServiceRuntimeState {
     return installed
   }
 
-  ensureSessionBridge(db: InlineChatDatabase): InlineChatSessionBridge {
+  ensureSessionBridge(db: InlineChatDatabaseClient): InlineChatSessionBridge {
     if (this.sessionBridge) {
       return this.sessionBridge
     }
@@ -206,7 +179,7 @@ export class InlineChatServiceRuntimeState {
     return this.sessionBridge
   }
 
-  ensureMaintenance(db: InlineChatDatabase): InlineChatLifecycleMaintenance {
+  ensureMaintenance(db: InlineChatDatabaseClient): InlineChatLifecycleMaintenance {
     if (this.maintenance) {
       return this.maintenance
     }
@@ -227,27 +200,7 @@ export class InlineChatServiceRuntimeState {
   }
 
   scheduleOrphanSweepIfReady(host: InlineChatObservedHost | null): void {
-    if (this.disposed || !host || this.sweptHost === host || !this.isSqliteAvailable()) {
-      return
-    }
-    const db = this.openDatabaseIfExists()
-    if (!db || !db.isOpen() || db.readOnly) {
-      return
-    }
-    this.sweptHost = host
-    const maintenance = this.ensureMaintenance(db)
-    if (this.sweepTimer !== null) {
-      clearTimeout(this.sweepTimer)
-    }
-    this.sweepTimer = setTimeout(() => {
-      this.sweepTimer = null
-      if (!this.disposed) {
-        void maintenance.sweepOrphans().catch((error: unknown) => {
-          this.deps.logger.warn('[inline-chat] Idle orphan sweep failed:', error)
-        })
-      }
-    }, 0)
-    this.sweepTimer.unref?.()
+    this.orphanSweep.scheduleIfReady(host)
   }
 
   metadataContext(): MetadataReadContext {
@@ -273,13 +226,16 @@ export class InlineChatServiceRuntimeState {
     ) {
       return
     }
-    emitThreadMessageCountEventForSession({
-      db: this.openDatabaseIfExists(),
-      eventBus: this.deps.eventBus,
-      sessionId,
-      ctx: this.metadataContext(),
-      updatedAt: this.deps.now()
-    })
+    const updatedAt = this.deps.now()
+    this.withExistingDb('emit thread message count event', (db) =>
+      emitThreadMessageCountEventForSession({
+        db,
+        eventBus: this.deps.eventBus,
+        sessionId,
+        ctx: this.metadataContext(),
+        updatedAt
+      })
+    )
   }
 
   dispose(): void {
@@ -287,28 +243,21 @@ export class InlineChatServiceRuntimeState {
       return
     }
     this.disposed = true
-    if (this.sweepTimer !== null) {
-      clearTimeout(this.sweepTimer)
-      this.sweepTimer = null
-    }
+    this.orphanSweep.dispose()
     this.hostObserver.dispose()
     this.maintenance?.dispose()
     this.maintenance = this.sessionBridge = null
-    this.db?.close()
-    this.db = null
+    this.dbLifecycle.dispose()
   }
 
-  private openOrGetDatabase(dbPath: string): InlineChatDatabase {
-    if (this.db?.isOpen()) {
-      return this.db
-    }
-    const opened = openInlineChatDatabase(dbPath, { now: this.deps.now })
-    this.db = opened
-    this.sessionBridge = null
-    this.maintenance?.dispose()
-    this.maintenance = null
-    this.sweptHost = null
-    this.scheduleOrphanSweepIfReady(this.getSameRuntimeHost())
-    return opened
+  private withExistingDb(
+    label: string,
+    action: (db: InlineChatDatabaseClient | null) => unknown
+  ): void {
+    void this.openDatabaseIfExists()
+      .then(action)
+      .catch((error: unknown) => {
+        this.deps.logger.warn(`[inline-chat] Failed to ${label}:`, error)
+      })
   }
 }

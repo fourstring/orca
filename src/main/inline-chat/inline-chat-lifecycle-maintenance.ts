@@ -133,9 +133,11 @@ export class InlineChatLifecycleMaintenance {
     return run
   }
 
-  reconcileMissingThreads(sessionIds: readonly string[]): ReconcileMissingInlineChatThreadsResult {
+  reconcileMissingThreads(
+    sessionIds: readonly string[]
+  ): Promise<ReconcileMissingInlineChatThreadsResult> {
     if (this.disposed) {
-      return { prunedSessionIds: [], deletedAnchorIds: [] }
+      return Promise.resolve({ prunedSessionIds: [], deletedAnchorIds: [] })
     }
     return reconcileMissingInlineChatThreads(
       {

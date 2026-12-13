@@ -114,14 +114,17 @@ export async function resolveInlineChatAnchorsForFile(
     return buildEmptyAnchorResolutionResult(identitySummary)
   }
 
-  if (input.db.countAnchorsForRepo(repoIdentity.repoCommonDirKey, repoIdentity.remoteKeys) === 0) {
+  if (
+    (await input.db.countAnchorsForRepo(repoIdentity.repoCommonDirKey, repoIdentity.remoteKeys)) ===
+    0
+  ) {
     return buildEmptyAnchorResolutionResult(identitySummary)
   }
 
   // Recompute from workspaceRoot + filePath whenever a pre-resolved repoIdentity is supplied (may belong to a sibling file).
   const anchorFilePath =
     input.repoIdentity !== undefined || repoIdentity.anchorFilePath === null
-      ? resolveRepoRelativeAnchorPath(
+      ? await resolveRepoRelativeAnchorPath(
           input.workspaceRoot,
           normalizedInputPath,
           repoIdentity.repoRoot,
@@ -131,7 +134,7 @@ export async function resolveInlineChatAnchorsForFile(
   const currentWorktreeKey = input.currentWorktreeKey ?? null
 
   if (repoIdentity.kind === 'folder' || input.viewTarget.kind === 'folder') {
-    const items = input.db.listAnchorsForRepo(
+    const items = await input.db.listAnchorsForRepo(
       repoIdentity.repoCommonDirKey,
       repoIdentity.remoteKeys
     )
@@ -162,7 +165,7 @@ export async function resolveInlineChatAnchorsForFile(
     gitCommonDir: repoIdentity.gitCommonDir,
     ...(repoIdentity.wslDistro ? { wslDistro: repoIdentity.wslDistro } : {})
   }
-  const repoRelativeOldPath = resolveRepoRelativeOldPath(
+  const repoRelativeOldPath = await resolveRepoRelativeOldPath(
     input.workspaceRoot,
     repoIdentity,
     input.workingTreeOldPath,
@@ -185,7 +188,7 @@ export async function resolveInlineChatAnchorsForFile(
       gitOptions
     })
 
-    const items = input.db.listAnchorsForRepo(
+    const items = await input.db.listAnchorsForRepo(
       repoIdentity.repoCommonDirKey,
       repoIdentity.remoteKeys
     )

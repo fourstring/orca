@@ -37,12 +37,13 @@ import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import { migrateSqliteSchema, type SqliteMigration } from '../sqlite/sqlite-schema-write-floor'
 import SyncDatabase from '../sqlite/sync-database'
 import { parseInlineChatSeedContext } from './inline-chat-branch-seed'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
+import { openInProcessInlineChatDatabase } from './db-worker/inline-chat-db-worker.test-fixture'
+import { INLINE_CHAT_MIGRATIONS, InlineChatDatabase } from './inline-chat-database'
 import {
-  INLINE_CHAT_MIGRATIONS,
-  InlineChatDatabase,
   InlineChatDatabaseReadOnlyError,
   type CreateInlineChatAnchorInput
-} from './inline-chat-database'
+} from './inline-chat-database-types'
 import {
   createInlineChatSessionBridge,
   InlineChatBranchSourceItemNotFoundError,
@@ -58,7 +59,7 @@ const WT_B_KEY = 'wt2:local:worktree-b'
 
 type BridgeHarness = {
   root: string
-  db: InlineChatDatabase
+  db: InlineChatDatabaseClient
   dbPath: string
   host: StructuredAgentSessionHost
   store: Awaited<ReturnType<typeof openTestAgentSessionRecordStore>>
@@ -120,9 +121,9 @@ async function createBridgeHarness(
     clock += 1000
     return clock
   }
-  let db = InlineChatDatabase.open(dbPath, { now: nextNow })
   if (options.readOnlyInlineDb) {
-    db.close()
+    const seed = InlineChatDatabase.open(dbPath, { now: nextNow })
+    seed.close()
     const raw = new SyncDatabase(dbPath)
     const futureBreaking: SqliteMigration = {
       raisesWriteFloor: true,
@@ -130,8 +131,10 @@ async function createBridgeHarness(
     }
     migrateSqliteSchema(raw, [...INLINE_CHAT_MIGRATIONS, futureBreaking])
     raw.close()
-    db = InlineChatDatabase.open(dbPath, { now: nextNow })
   }
+  const { client: dbWorkerClient, db } = await openInProcessInlineChatDatabase(dbPath, {
+    now: nextNow
+  })
 
   const store = await openTestAgentSessionRecordStore(root)
   const journalDatabase = await openTestAgentSessionDatabase(root)
@@ -249,10 +252,11 @@ async function createBridgeHarness(
       setStructuredAgentSessionHost(null)
       await host.flushAllStreamedEvents()
       if (db.isOpen()) {
-        db.close()
+        await db.close()
       }
+      dbWorkerClient.dispose()
       await closeTestAgentSessionDatabase(root)
-      rmSync(root, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   }
   activeHarnesses.push(harness)
@@ -348,15 +352,15 @@ describe('InlineChatSessionBridge', () => {
     harness.openDispatchSessionIds.add(second.sessionId)
     const workersRefusal = await harness.bridge.deleteThread(second.thread.id)
     expect(workersRefusal).toEqual({ outcome: 'refused', reason: 'workers' })
-    expect(harness.db.getThreadById(second.thread.id)).not.toBeNull()
-    expect(harness.db.getAnchorById(first.anchor.id)).not.toBeNull()
+    expect(await harness.db.getThreadById(second.thread.id)).not.toBeNull()
+    expect(await harness.db.getAnchorById(first.anchor.id)).not.toBeNull()
     expect(harness.store.getRecord(second.sessionId)).not.toBeNull()
 
     setStructuredAgentSessionHost(null)
     const unavailableRefusal = await harness.bridge.deleteThread(first.thread.id)
     expect(unavailableRefusal).toEqual({ outcome: 'refused', reason: 'unavailable' })
-    expect(harness.db.getThreadById(first.thread.id)).not.toBeNull()
-    expect(harness.db.getAnchorById(first.anchor.id)).not.toBeNull()
+    expect(await harness.db.getThreadById(first.thread.id)).not.toBeNull()
+    expect(await harness.db.getAnchorById(first.anchor.id)).not.toBeNull()
 
     // Re-attach host: deleteAnchor deletes idle thread 1 from both DBs while keeping refused thread 2 and the anchor intact.
     setStructuredAgentSessionHost(harness.host)
@@ -366,10 +370,10 @@ describe('InlineChatSessionBridge', () => {
       expect(anchorRefusal.reason).toBe('workers')
       expect(anchorRefusal.partiallyDeletedThreads).toHaveLength(1)
     }
-    expect(harness.db.getThreadById(first.thread.id)).toBeNull()
+    expect(await harness.db.getThreadById(first.thread.id)).toBeNull()
     expect(harness.store.getRecord(first.sessionId)).toBeNull()
-    expect(harness.db.getThreadById(second.thread.id)).not.toBeNull()
-    expect(harness.db.getAnchorById(first.anchor.id)).not.toBeNull()
+    expect(await harness.db.getThreadById(second.thread.id)).not.toBeNull()
+    expect(await harness.db.getAnchorById(first.anchor.id)).not.toBeNull()
     expect(harness.store.getRecord(second.sessionId)).not.toBeNull()
   })
 
@@ -392,8 +396,8 @@ describe('InlineChatSessionBridge', () => {
     if (deleted.outcome === 'deleted') {
       expect(deleted.deletedAnchorId).toBe(created.anchor.id)
     }
-    expect(harness.db.getThreadById(created.thread.id)).toBeNull()
-    expect(harness.db.getAnchorById(created.anchor.id)).toBeNull()
+    expect(await harness.db.getThreadById(created.thread.id)).toBeNull()
+    expect(await harness.db.getAnchorById(created.anchor.id)).toBeNull()
 
     // Repeating deleteThread on an already-deleted thread is idempotent.
     const repeat = await harness.bridge.deleteThread(created.thread.id)
@@ -573,7 +577,7 @@ describe('InlineChatSessionBridge', () => {
       assistantText: 'First answer'
     })
     const deliveredKey = 'a'.repeat(64)
-    harness.db.updateThreadDeliveredInstructions(
+    await harness.db.updateThreadDeliveredInstructions(
       root.thread.id,
       deliveredKey,
       JSON.stringify({
@@ -611,7 +615,7 @@ describe('InlineChatSessionBridge', () => {
     expect(harness.store.getSessionTabId(forked.sessionId)).toBeNull()
 
     // Stale deliveredInstructionsContext (mismatched handleRootId) must not inherit deliveredInstructionsKey.
-    harness.db.updateThreadDeliveredInstructions(
+    await harness.db.updateThreadDeliveredInstructions(
       root.thread.id,
       deliveredKey,
       JSON.stringify({
@@ -637,7 +641,7 @@ describe('InlineChatSessionBridge', () => {
     if (anchorDeleted.outcome === 'deleted') {
       expect(anchorDeleted.deletedAnchorId).toBe(root.anchor.id)
     }
-    expect(harness.db.getAnchorById(root.anchor.id)).toBeNull()
+    expect(await harness.db.getAnchorById(root.anchor.id)).toBeNull()
     expect(harness.store.getRecord(root.sessionId)).toBeNull()
     expect(harness.store.getRecord(forked.sessionId)).toBeNull()
     expect(harness.store.getRecord(staleFork.sessionId)).toBeNull()
@@ -739,7 +743,7 @@ describe('InlineChatSessionBridge', () => {
     expect(replayedBranch.seedContext).toEqual(firstBranch.seedContext)
 
     // Replay against a closed inline-chats.db must propagate the read error WITHOUT deleting the Orca session.
-    harness.db.close()
+    await harness.db.close()
     await expect(harness.bridge.createRootThread(rootInput)).rejects.toThrow(/closed/i)
     expect(harness.store.getRecord(created.sessionId)).not.toBeNull()
     expect(harness.store.deletedChats.hasSession(created.sessionId)).toBe(false)

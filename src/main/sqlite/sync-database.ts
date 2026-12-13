@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { basename } from 'node:path'
 import type { backup, BackupOptions, DatabaseSync, SQLInputValue } from 'node:sqlite'
-import { hasNodeSqliteReaderApi } from './node-sqlite-reader-api'
+import { isSqliteAvailable } from './sqlite-availability'
 import { classifySqliteReadFailure } from './sqlite-read-failure'
 import { NodeSqliteStatement } from './node-sqlite-statement'
 import type { SqliteStatement } from './sqlite-statement'
@@ -62,14 +62,7 @@ function hasBackup(value: unknown): value is { backup: typeof backup } {
   )
 }
 
-export function isSqliteAvailable(): boolean {
-  try {
-    const sqlite: unknown = process.getBuiltinModule?.('node:sqlite')
-    return hasNodeSqliteReaderApi(sqlite)
-  } catch {
-    return false
-  }
-}
+export { isSqliteAvailable }
 
 class SyncDatabase {
   private readonly db: DatabaseSync

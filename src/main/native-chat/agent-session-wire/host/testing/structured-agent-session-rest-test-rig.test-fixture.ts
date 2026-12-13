@@ -135,6 +135,35 @@ export function collectSubscriber(): {
   return { events, emit: (event) => events.push(event) }
 }
 
+function isWindowsTransientRmError(error: unknown): boolean {
+  if (
+    process.platform !== 'win32' ||
+    typeof error !== 'object' ||
+    error === null ||
+    !('code' in error)
+  ) {
+    return false
+  }
+  return error.code === 'EBUSY' || error.code === 'EPERM' || error.code === 'ENOTEMPTY'
+}
+
+async function removeRestTestRoot(root: string): Promise<void> {
+  try {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  } catch (error) {
+    if (!isWindowsTransientRmError(error) || vi.isFakeTimers()) {
+      throw error
+    }
+    // Bun's fs/promises.rm ignores maxRetries on Windows EBUSY while SQLite worker handles finish releasing.
+    await vi.waitFor(
+      async () => {
+        await rm(root, { recursive: true, force: true })
+      },
+      { timeout: 5_000, interval: 50 }
+    )
+  }
+}
+
 export async function createRestTestRig(
   deps: Partial<StructuredAgentSessionHostDeps> = {}
 ): Promise<RestTestRig> {
@@ -217,8 +246,9 @@ export async function createRestTestRig(
     },
     dispose: async () => {
       await rig.host.flushAllStreamedEvents().catch(() => undefined)
+      await rig.host.drainStatusWrites().catch(() => undefined)
       await closeTestAgentSessionRecordStores()
-      await rm(root, { recursive: true, force: true })
+      await removeRestTestRoot(root)
     }
   }
   rig.host.subscribeStatus({ id: 'status', emit: (event) => statusEvents.push(event) })

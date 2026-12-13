@@ -2,10 +2,10 @@ import type { RuntimeStore } from '../../runtime/construction/runtime-store-cont
 import { isFolderRepo } from '../../../shared/repository/repo-kind'
 import type { PRInfo } from '../../../shared/github/pull-requests/pull-request-types'
 import type { PRCacheView } from '../../../shared/sidebar-list/feed-facts/workspace-review-facts'
-import { readWorktreeMetaForHost } from '../../persistence/host-qualified-worktree-meta'
+import { worktreeIdentityKey } from '../../../shared/worktree/id'
 import type { Repo } from '../../../shared/repository/repo-types'
 import type { GitWorktreeInfo } from '../../../shared/worktree/types'
-import { mergeWorktree } from '../worktrees/metadata/worktree-metadata-merge'
+import { selectScannedWorkspaceCleanupWorktrees } from './workspace-cleanup-worktree-matching'
 import type {
   WorkspaceCleanupAutomationRunLookup,
   WorkspaceCleanupCandidate,
@@ -17,7 +17,6 @@ import {
   listCleanupGitWorktrees
 } from './workspace-cleanup-worktree-listing'
 import type { WorkspaceCleanupGitRoute } from './workspace-cleanup-git-route'
-import { shouldScanBroadWorkspaceCleanupWorktree } from './workspace-cleanup-scan-eligibility'
 import {
   resolvePersistedWorkspaceCleanupActivityWorktree,
   resolveWorkspaceCleanupActivityWithTimeout,
@@ -36,7 +35,6 @@ import {
   mapWorkspaceCleanupWithConcurrency,
   throwIfWorkspaceCleanupScanAborted
 } from './workspace-cleanup-scan-primitives'
-import { listWorkspaceCleanupFolderWorkspaces } from './workspace-cleanup-folder-workspaces'
 import { createWorkspaceCleanupRepoRefs } from './workspace-cleanup-merge-evidence'
 import {
   createWorkspaceCleanupProgressEmitter,
@@ -47,7 +45,6 @@ import {
   getTargetWorktreeIdsByRepo,
   hasTargetedWorkspaceCleanupScan
 } from './workspace-cleanup-scan-targets'
-import { isWorktreeMetaOwnedByRepo } from '../../workspaces/catalog/worktree-metadata-ownership'
 import { runtimeVisibleRepos } from '../../runtime/workspaces/catalog/runtime-visible-catalog'
 import {
   createWorkspaceCleanupReleasedWorkerLookup,
@@ -213,29 +210,22 @@ async function scanRepoWorkspaces(
     return { scannedAt, candidates, errors: [] }
   }
 
-  const mergedWorktrees =
-    repoIsFolder && includeAllWorkspaces
-      ? listWorkspaceCleanupFolderWorkspaces(store, repo, repoOwnerCount)
-      : gitWorktrees.map((gitWorktree) => {
-          const worktreeId = `${repo.id}::${gitWorktree.path}`
-          // Host-qualified first: the same repoId::path is a different checkout on each host.
-          const hostMeta = readWorktreeMetaForHost(store, worktreeId, route.hostId)
-          const meta = store.getWorktreeMeta(worktreeId)
-          const ownedMeta =
-            hostMeta ?? (isWorktreeMetaOwnedByRepo(repo, meta, repoOwnerCount) ? meta : undefined)
-          return mergeWorktree(repo.id, gitWorktree, ownedMeta, repo.displayName)
-        })
-  // Full-list views filter client-side; age thresholds here would hide workspaces from every view.
-  const candidateWorktrees = targetWorktreeIds
-    ? mergedWorktrees.filter((worktree) => targetWorktreeIds.has(worktree.id))
-    : mergedWorktrees.filter((worktree) =>
-        shouldScanBroadWorkspaceCleanupWorktree({
-          includeAllWorkspaces,
-          repoIsFolder,
-          worktree,
-          scannedAt
-        })
-      )
+  const skipGitWorktreeKeys = new Set([...skipGitWorktreeIds].map(worktreeIdentityKey))
+  const identifiedWorktrees = gitWorktrees.map((gitWorktree) => ({
+    gitWorktree,
+    worktreeId: `${repo.id}::${gitWorktree.path}`
+  }))
+  const { mergedWorktrees, candidateWorktrees } = selectScannedWorkspaceCleanupWorktrees({
+    store,
+    repo,
+    hostId: route.hostId,
+    repoOwnerCount,
+    repoIsFolder,
+    includeAllWorkspaces,
+    scannedAt,
+    gitWorktrees: identifiedWorktrees,
+    targetWorktreeIds
+  })
   // Discover all targeted/full-list rows upfront so progress does not stay near 100%.
   const reportDiscoveredUpfront = targetWorktreeIds !== undefined || includeAllWorkspaces
   if (reportDiscoveredUpfront && candidateWorktrees.length > 0) {
@@ -292,7 +282,8 @@ async function scanRepoWorkspaces(
         route,
         prCache,
         // Defer Git for active rows during fleet scans; forced removal preflight reads fresh evidence.
-        skipGit: skipGitWorktreeIds.has(worktreeWithActivity.id) || !isInactive,
+        skipGit:
+          skipGitWorktreeKeys.has(worktreeIdentityKey(worktreeWithActivity.id)) || !isInactive,
         forceGitCheck: Boolean(targetWorktreeIds),
         findAutomationRun,
         releasedWorker: await findReleasedWorker(worktreeWithActivity, mergedWorktrees),

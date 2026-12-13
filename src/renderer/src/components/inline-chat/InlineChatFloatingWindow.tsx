@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { DismissableLayer } from 'radix-ui/internal'
 import { resolveEnclosingDialogContainer } from '@/components/editor/agent-selection/editor-surface-selection-readers'
@@ -201,7 +201,7 @@ function InlineChatFloatingWindowSurface({
                 width: commit.geometry.width,
                 height: commit.geometry.height
               }
-        latestPropsRef.current.onGeometryChange(patch, commit.viewport, {
+        onGeometryChange(patch, commit.viewport, {
           persist: commit.persist
         })
         return
@@ -234,41 +234,15 @@ function InlineChatFloatingWindowSurface({
       })
 
       if (commit.persist && commit.kind === 'resize') {
-        const persistPatch = buildClippedResizePersistPatch(commit, latestPropsRef.current.geometry)
+        const persistPatch = buildClippedResizePersistPatch(commit, geometry)
         if (persistPatch) {
           // Omit transient viewport so the store preserves untouched preferred axes and body position.
-          latestPropsRef.current.onGeometryChange(persistPatch, undefined, { persist: true })
+          onGeometryChange(persistPatch, undefined, { persist: true })
         }
       }
     },
-    [resolvedContainer]
+    [geometry, onGeometryChange, resolvedContainer]
   )
-
-  const latestPropsRef = useRef({
-    geometry,
-    resolvedGeometry,
-    getLiveClipBounds,
-    commitInteractionGeometry,
-    onGeometryChange,
-    onClose
-  })
-  useLayoutEffect(() => {
-    latestPropsRef.current = {
-      geometry,
-      resolvedGeometry,
-      getLiveClipBounds,
-      commitInteractionGeometry,
-      onGeometryChange,
-      onClose
-    }
-  }, [
-    commitInteractionGeometry,
-    geometry,
-    getLiveClipBounds,
-    onClose,
-    onGeometryChange,
-    resolvedGeometry
-  ])
 
   useEffect(() => {
     const ownerView = resolvedContainer?.ownerDocument.defaultView ?? window
@@ -282,7 +256,9 @@ function InlineChatFloatingWindowSurface({
     useInlineChatFloatingPointerInteraction({
       windowRef,
       headerRef,
-      latestRef: latestPropsRef
+      resolvedGeometry,
+      getLiveClipBounds,
+      commitInteractionGeometry
     })
 
   const handleKeyDown = useCallback(
@@ -292,9 +268,9 @@ function InlineChatFloatingWindowSurface({
       }
       event.preventDefault()
       event.stopPropagation()
-      latestPropsRef.current.onClose()
+      onClose()
     },
-    [getOpenOwnedOverlays]
+    [getOpenOwnedOverlays, onClose]
   )
 
   const { originOffset } = surfaceMetrics

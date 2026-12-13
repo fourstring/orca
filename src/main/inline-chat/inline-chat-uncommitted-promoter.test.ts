@@ -7,7 +7,7 @@ import {
   invalidateInlineChatAnchorResolverCaches,
   resolveInlineChatAnchorsForFile
 } from './inline-chat-anchor-resolver'
-import { computeInlineChatDedupKey } from './inline-chat-database'
+import { computeInlineChatDedupKey } from './inline-chat-dedup-key'
 import {
   createUncommittedInlineChatPromoter,
   promoteUncommittedInlineChatAnchors,
@@ -33,7 +33,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
   it('promotes across multi-commit chain (<=32) to earliest matching commit, supports git mv rename & unborn initial commit', async () => {
     const baseApp =
       'const alpha = 1\nconst beta = 2\nconst gamma = 3\nconst delta = 4\nconst epsilon = 5\nconst zeta = 6\n'
-    const repo = createPromoterTestRepo(
+    const repo = await createPromoterTestRepo(
       { 'src/app.ts': baseApp, 'src/other.ts': 'o1\n' },
       { message: 'c0: base' }
     )
@@ -73,7 +73,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
       })
     })
 
-    const stored = repo.db.getAnchorById(anchor.id)
+    const stored = await repo.db.getAnchorById(anchor.id)
     expect(stored).toMatchObject({
       anchorKind: 'commit',
       originCommitSha: c2,
@@ -105,7 +105,9 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
         visibleTextOccurrence: null
       })
     )
-    expect(repo.db.getAnchorRemotes(anchor.id)).toEqual(['git-remote:github.com/org/promo-repo'])
+    expect(await repo.db.getAnchorRemotes(anchor.id)).toEqual([
+      'git-remote:github.com/org/promo-repo'
+    ])
     expect(promotedEvents).toHaveLength(1)
     expect(promotedEvents[0]).toMatchObject({
       kind: 'promoted',
@@ -122,18 +124,21 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
     })
 
     // Unborn repository stays active until first commit, then promotes cleanly on initial commit.
-    const unborn = createPromoterTestRepo(undefined, { db: repo.db, worktreeKey: 'wt2:unborn' })
+    const unborn = await createPromoterTestRepo(undefined, {
+      db: repo.db,
+      worktreeKey: 'wt2:unborn'
+    })
     unborn.write('fresh.ts', 'u1\nu2\nu3\n')
     const { anchor: unbornAnchor } = await unborn.draft('fresh.ts', null, 2, 'u2')
     await unborn.resolve('fresh.ts', null)
-    expect(repo.db.getAnchorById(unbornAnchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(unbornAnchor.id)).toMatchObject({
       anchorKind: 'uncommitted',
       uncommittedState: 'active',
       baseCommitSha: null
     })
     const firstSha = unborn.commit({ 'fresh.ts': 'u0\nu1\nu2\nu3\n' }, 'root commit')
     const afterRoot = await unborn.resolve('fresh.ts', firstSha)
-    expect(repo.db.getAnchorById(unbornAnchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(unbornAnchor.id)).toMatchObject({
       anchorKind: 'commit',
       originCommitSha: firstSha,
       originCommitSubject: 'root commit',
@@ -144,7 +149,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
   })
 
   it('promotes via HEAD reflog prevTip on branch switch and sibling fast-forward, while refusing dangling pre-amend / hard-reset commits', async () => {
-    const repo = createPromoterTestRepo(
+    const repo = await createPromoterTestRepo(
       { 'src/feature.ts': 'l1\nl2\nl3\nl4\n' },
       { message: 'base' }
     )
@@ -173,7 +178,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
         onAnchorPromoted: (event) => promoted.push(event)
       })
     })
-    expect(repo.db.getAnchorById(anchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(anchor.id)).toMatchObject({
       anchorKind: 'commit',
       originCommitSha: a1,
       originCommitSubject: 'a1: commit feature'
@@ -191,7 +196,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
     repo.git(['checkout', 'main'])
     const mainM1 = repo.commit({ 'src/other-main.ts': 'm1\n' }, 'main advances')
     await repo.resolve('src/feature.ts', mainM1)
-    expect(repo.db.getAnchorById(siblingAnchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(siblingAnchor.id)).toMatchObject({
       anchorKind: 'commit',
       originCommitSha: featC1,
       originCommitSubject: 'feat-c commit'
@@ -206,7 +211,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
       'amended without anchor'
     )
     await repo.resolve('src/feature.ts', mainAmended)
-    expect(repo.db.getAnchorById(sameAmendAnchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(sameAmendAnchor.id)).toMatchObject({
       anchorKind: 'uncommitted',
       uncommittedState: 'orphaned',
       originCommitSha: null
@@ -220,7 +225,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
     repo.amend('src/feature.ts', 'l1\nl2\nconst branchAmendKept = 4\nl3\nl4\n', 'branch-a amended')
     repo.git(['checkout', 'branch-b'])
     await repo.resolve('src/feature.ts', b0)
-    expect(repo.db.getAnchorById(switchAmendAnchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(switchAmendAnchor.id)).toMatchObject({
       anchorKind: 'uncommitted',
       uncommittedState: 'active',
       baseCommitSha: a1Tip,
@@ -235,14 +240,14 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
     repo.git(['reset', '--hard', resetBase])
     repo.git(['checkout', 'branch-b'])
     await repo.resolve('src/feature.ts', b0)
-    expect(repo.db.getAnchorById(hardResetAnchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(hardResetAnchor.id)).toMatchObject({
       uncommittedState: 'active',
       originCommitSha: null
     })
     repo.git(['checkout', 'main'])
     const afterResetUnrelated = repo.commit({ 'src/after-reset.ts': 'ok\n' }, 'unrelated')
     await repo.resolve('src/feature.ts', afterResetUnrelated)
-    expect(repo.db.getAnchorById(hardResetAnchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(hardResetAnchor.id)).toMatchObject({
       uncommittedState: 'active',
       originCommitSha: null
     })
@@ -251,7 +256,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
       'touch feature after reset'
     )
     await repo.resolve('src/feature.ts', afterResetEdit)
-    expect(repo.db.getAnchorById(hardResetAnchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(hardResetAnchor.id)).toMatchObject({
       uncommittedState: 'orphaned',
       originCommitSha: null
     })
@@ -260,7 +265,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
   it('tracks non-linear merge DAG side-branch renames to earliest commit A1 and follows low-similarity D+A chains', async () => {
     const baseDag =
       'const d1 = 1\nconst d2 = 2\nconst d3 = 3\nconst d4 = 4\nconst d5 = 5\nconst d6 = 6\n'
-    const repo = createPromoterTestRepo(
+    const repo = await createPromoterTestRepo(
       { 'src/dag.ts': baseDag, 'src/tiny.ts': 'x\ny\n' },
       { message: 'dag base' }
     )
@@ -284,7 +289,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
     const m1 = repo.git(['rev-parse', 'HEAD'])
 
     await repo.resolve('src/dag-moved.ts', m1)
-    expect(repo.db.getAnchorById(dagAnchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(dagAnchor.id)).toMatchObject({
       anchorKind: 'commit',
       originCommitSha: a1,
       originCommitSubject: 'A1: introduce anchor in src/dag.ts',
@@ -307,7 +312,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
       'c2: introduce anchor in tiny-renamed.ts'
     )
     await repo.resolve('src/tiny-renamed.ts', c2LowSim)
-    expect(repo.db.getAnchorById(lowSimAnchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(lowSimAnchor.id)).toMatchObject({
       anchorKind: 'commit',
       originCommitSha: c2LowSim,
       anchorFilePath: 'src/tiny-renamed.ts',
@@ -316,7 +321,10 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
   })
 
   it('keeps anchor active (never falsely orphaned) when switching branches with no reflog hit or unchanged HEAD', async () => {
-    const repo = createPromoterTestRepo({ 'src/keep.ts': 'k1\nk2\nk3\n' }, { message: 'init' })
+    const repo = await createPromoterTestRepo(
+      { 'src/keep.ts': 'k1\nk2\nk3\n' },
+      { message: 'init' }
+    )
     repo.git(['checkout', '-b', 'branch-b'])
     const b0 = repo.commit({ 'src/b.ts': 'b\n' }, 'b0')
     repo.git(['checkout', 'main'])
@@ -335,7 +343,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
           onAnchorMutated: (event) => mutations.push(event)
         })
       })
-      expect(repo.db.getAnchorById(anchor.id)).toMatchObject({
+      expect(await repo.db.getAnchorById(anchor.id)).toMatchObject({
         anchorKind: 'uncommitted',
         uncommittedState: 'active',
         baseCommitSha: a0
@@ -351,7 +359,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
   })
 
   it('advances base_commit_sha on partial commits (incl. >32 commits, staged git mv with untracked stub, and literal U+FFFD)', async () => {
-    const repo = createPromoterTestRepo(
+    const repo = await createPromoterTestRepo(
       { 'src/partial.ts': 'l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n', 'src/counter.txt': '0\n' },
       { message: 'c0: base' }
     )
@@ -374,7 +382,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
         onAnchorMutated: (event) => events.push(event)
       })
     })
-    const advanced = repo.db.getAnchorById(anchor.id)
+    const advanced = await repo.db.getAnchorById(anchor.id)
     expect(advanced).toMatchObject({
       anchorKind: 'uncommitted',
       uncommittedState: 'active',
@@ -414,7 +422,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
       latestSha = repo.commit({ 'src/counter.txt': `${step}\n` }, `tick ${step}`)
     }
     await repo.resolve('src/partial.ts', latestSha)
-    expect(repo.db.getAnchorById(anchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(anchor.id)).toMatchObject({
       uncommittedState: 'active',
       baseCommitSha: latestSha,
       startLine: 10
@@ -422,7 +430,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
 
     const cFinal = repo.commit({ 'src/partial.ts': withHunk2 }, 'cFinal: commit hunk 2')
     await repo.resolve('src/partial.ts', cFinal)
-    expect(repo.db.getAnchorById(anchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(anchor.id)).toMatchObject({
       anchorKind: 'commit',
       originCommitSha: cFinal,
       startLine: 10
@@ -446,7 +454,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
     repo.git(['commit', '--only', 'src/unrelated-only.ts', '-m', 'partial other file'])
     const cPartialMove = repo.git(['rev-parse', 'HEAD'])
     await repo.resolve('src/indexed-moved.ts', cPartialMove, { viewKind: 'index' })
-    expect(repo.db.getAnchorById(stagedMoveAnchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(stagedMoveAnchor.id)).toMatchObject({
       uncommittedState: 'active',
       baseCommitSha: cPartialMove,
       anchorFilePath: 'src/indexed-moved.ts'
@@ -457,7 +465,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
     const { anchor: lossyAnchor } = await repo.draft('src/lossy.ts', cPartialMove, 2, 'keep-lossy')
     const cLossy = repo.commit({ 'src/lossy.ts': 'l1\nkeep-lossy\nl3\uFFFD\n' }, 'literal U+FFFD')
     await repo.resolve('src/lossy.ts', cLossy)
-    expect(repo.db.getAnchorById(lossyAnchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(lossyAnchor.id)).toMatchObject({
       anchorKind: 'uncommitted',
       uncommittedState: 'active',
       baseCommitSha: cLossy,
@@ -466,13 +474,13 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
   })
 
   it('rejects stale snapshots during concurrent resolves, newer base advances, and manual reanchors (P1-3)', async () => {
-    const repo = createPromoterTestRepo(
+    const repo = await createPromoterTestRepo(
       { 'src/race.ts': 'r1\nr2\nr3\nr4\n', 'src/other.ts': 'o0\n' },
       { message: 'c0' }
     )
     repo.write('src/race.ts', 'r1\nr2-draft\nr3\nr4\n')
     const { anchor } = await repo.draft('src/race.ts', repo.headSha, 2, 'r2-draft')
-    const staleC0Snapshot = repo.db.getAnchorById(anchor.id)!
+    const staleC0Snapshot = (await repo.db.getAnchorById(anchor.id))!
     const c1 = repo.commit({ 'src/other.ts': 'o1\n' }, 'c1')
 
     const events: InlineChatUncommittedMutationEvent[] = []
@@ -484,11 +492,11 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
       repo.resolve('src/race.ts', c1, { promoter })
     ])
     expect(events.filter((e) => e.kind === 'base-advanced')).toHaveLength(1)
-    expect(repo.db.getAnchorById(anchor.id)?.baseCommitSha).toBe(c1)
+    expect((await repo.db.getAnchorById(anchor.id))?.baseCommitSha).toBe(c1)
 
     const c2 = repo.commit({ 'src/other.ts': 'o2\n' }, 'c2')
     await repo.resolve('src/race.ts', c2)
-    expect(repo.db.getAnchorById(anchor.id)?.baseCommitSha).toBe(c2)
+    expect((await repo.db.getAnchorById(anchor.id))?.baseCommitSha).toBe(c2)
 
     const staleEvents: InlineChatUncommittedMutationEvent[] = []
     const identity = await repo.identity('src/race.ts')
@@ -505,15 +513,15 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
       })
 
     await runStalePromoter(c1, staleC0Snapshot)
-    expect(repo.db.getAnchorById(anchor.id)?.baseCommitSha).toBe(c2)
+    expect((await repo.db.getAnchorById(anchor.id))?.baseCommitSha).toBe(c2)
     expect(staleEvents).toEqual([])
 
-    const preReanchorSnapshot = repo.db.getAnchorById(anchor.id)!
+    const preReanchorSnapshot = (await repo.db.getAnchorById(anchor.id))!
     const c3 = repo.commit({ 'src/other.ts': 'o3\n' }, 'c3')
     repo.write('src/race.ts', 'r1\nr2\nr3-reanchored\nr4\n')
     await repo.reanchor(anchor.id, 'src/race.ts', c2, 3, 'r3-reanchored')
     await runStalePromoter(c3, preReanchorSnapshot)
-    expect(repo.db.getAnchorById(anchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(anchor.id)).toMatchObject({
       uncommittedState: 'active',
       baseCommitSha: c2,
       startLine: 3,
@@ -525,7 +533,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
   it('marks discarded changes orphaned (never zombie-promoting later) and refuses cross-block teleportation or binary matches', async () => {
     const repeatedBase =
       'if (alpha) {\n  return value\n}\ns1\ns2\nif (beta) {\n  return oldValue\n}\ns1\ns2\n'
-    const repo = createPromoterTestRepo(
+    const repo = await createPromoterTestRepo(
       { 'src/discard.ts': 'd1\nd2\nd3\n', 'src/blocks.ts': repeatedBase },
       { message: 'c0' }
     )
@@ -562,8 +570,8 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
         onAnchorMutated: (event) => mutations.push(event)
       })
     })
-    expect(repo.db.getAnchorById(discardedAnchor.id)?.uncommittedState).toBe('orphaned')
-    expect(repo.db.getAnchorById(betaAnchor.id)?.uncommittedState).toBe('orphaned')
+    expect((await repo.db.getAnchorById(discardedAnchor.id))?.uncommittedState).toBe('orphaned')
+    expect((await repo.db.getAnchorById(betaAnchor.id))?.uncommittedState).toBe('orphaned')
     expect(mutations.map((m) => m.kind)).toEqual(['orphaned', 'orphaned'])
 
     // Re-add identical lines and commit C2 -> orphaned anchor MUST NEVER zombie-promote.
@@ -579,10 +587,10 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
       repoIdentity: await repo.identity('src/discard.ts'),
       currentWorktreeKey: 'wt2:main',
       headSha: c2,
-      activeUncommittedAnchors: [repo.db.getAnchorById(discardedAnchor.id)!],
+      activeUncommittedAnchors: [(await repo.db.getAnchorById(discardedAnchor.id))!],
       gitOptions: {}
     })
-    expect(repo.db.getAnchorById(discardedAnchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(discardedAnchor.id)).toMatchObject({
       uncommittedState: 'orphaned',
       originCommitSha: null
     })
@@ -595,14 +603,14 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
       'c3: binary nul'
     )
     await repo.resolve('src/bin-guard.ts', c3)
-    expect(repo.db.getAnchorById(binAnchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(binAnchor.id)).toMatchObject({
       uncommittedState: 'orphaned',
       originCommitSha: null
     })
   })
 
   it('atomically merges threads, parent_thread_id, history, and remotes when promotion collides with an existing commit anchor', async () => {
-    const repo = createPromoterTestRepo({ 'src/merge.ts': 'm1\nm2\nm3\n' }, { message: 'c0' })
+    const repo = await createPromoterTestRepo({ 'src/merge.ts': 'm1\nm2\nm3\n' }, { message: 'c0' })
     repo.git(['remote', 'add', 'origin', 'https://github.com/org/merge-repo.git'])
 
     repo.write('src/merge.ts', 'm1-edited\nconst shared = 7\nm2\nm3\n')
@@ -621,7 +629,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
       'const shared = 7',
       1_700_000_500
     )
-    const { thread: childForkThread } = repo.db.createThreadOnAnchor(
+    const { thread: childForkThread } = await repo.db.createThreadOnAnchor(
       uncommittedAnchor.id,
       makeThreadInput('wt2:main', { parentThreadId: rootThread.id, forkKind: 'native-fork' }),
       ['git-remote:github.com/fork/extra-remote']
@@ -636,10 +644,8 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
       range: r(2, 1, 2, 17),
       selectedRawText: 'const shared = 7'
     })
-    const { anchor: existingCommitAnchor, thread: existingThread } = repo.db.createAnchorAndThread(
-      existingCommitClassified,
-      makeThreadInput('wt2:other')
-    )
+    const { anchor: existingCommitAnchor, thread: existingThread } =
+      await repo.db.createAnchorAndThread(existingCommitClassified, makeThreadInput('wt2:other'))
 
     const promotedEvents: InlineChatAnchorPromotedEvent[] = []
     const resolved = await repo.resolve('src/merge.ts', c1, {
@@ -647,21 +653,21 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
         onAnchorPromoted: (event) => promotedEvents.push(event)
       })
     })
-    expect(repo.db.getAnchorById(uncommittedAnchor.id)).toBeNull()
-    const mergedAnchor = repo.db.getAnchorById(existingCommitAnchor.id)
+    expect(await repo.db.getAnchorById(uncommittedAnchor.id)).toBeNull()
+    const mergedAnchor = await repo.db.getAnchorById(existingCommitAnchor.id)
     expect(mergedAnchor).toMatchObject({
       id: existingCommitAnchor.id,
       anchorKind: 'commit',
       originCommitSha: c1
     })
-    const mergedThreads = repo.db.listThreadsForAnchor(existingCommitAnchor.id)
+    const mergedThreads = await repo.db.listThreadsForAnchor(existingCommitAnchor.id)
     expect(mergedThreads.map((t) => t.id).sort()).toEqual(
       [existingThread.id, rootThread.id, childForkThread.id].sort()
     )
     expect(mergedThreads.find((t) => t.id === childForkThread.id)?.parentThreadId).toBe(
       rootThread.id
     )
-    expect(repo.db.getAnchorRemotes(existingCommitAnchor.id)).toEqual([
+    expect(await repo.db.getAnchorRemotes(existingCommitAnchor.id)).toEqual([
       'git-remote:github.com/fork/extra-remote',
       'git-remote:github.com/org/merge-repo'
     ])
@@ -674,7 +680,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
     expect(mergedAnchor?.reanchoredHistory).toHaveLength(1)
     expect(resolved.anchored[0]?.threads).toHaveLength(3)
 
-    repo.db.close()
+    await repo.db.close()
     await expect(
       promoteUncommittedInlineChatAnchors({
         db: repo.db,
@@ -688,7 +694,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
   })
 
   it('preserves anchors across git stash, MERGE_HEAD, and degraded Git reads while caching dormant keep-active lookups', async () => {
-    const repo = createPromoterTestRepo(
+    const repo = await createPromoterTestRepo(
       { 'src/stashed.ts': 's1\ns2\ns3\n', 'src/other.ts': 'o0\n' },
       { message: 'c0' }
     )
@@ -704,7 +710,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
     repo.git(['stash', 'push', '-m', 'wip'])
     const c1 = repo.commit({ 'src/other.ts': 'o1\n' }, 'unrelated while stashed')
     await repo.resolve('src/stashed.ts', c1)
-    expect(repo.db.getAnchorById(stashedAnchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(stashedAnchor.id)).toMatchObject({
       anchorKind: 'uncommitted',
       uncommittedState: 'active',
       baseCommitSha: repo.headSha
@@ -715,7 +721,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
       'commit popped stash'
     )
     await repo.resolve('src/stashed.ts', c2)
-    expect(repo.db.getAnchorById(stashedAnchor.id)).toMatchObject({
+    expect(await repo.db.getAnchorById(stashedAnchor.id)).toMatchObject({
       anchorKind: 'commit',
       originCommitSha: c2,
       startLine: 2
@@ -728,7 +734,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
     const mergeHeadPath = join(repo.repoDir, '.git', 'MERGE_HEAD')
     writeFileSync(mergeHeadPath, `${c2}\n`)
     await repo.resolve('src/stashed.ts', c3)
-    expect(repo.db.getAnchorById(mergeAnchor.id)?.uncommittedState).toBe('active')
+    expect((await repo.db.getAnchorById(mergeAnchor.id))?.uncommittedState).toBe('active')
     rmSync(mergeHeadPath)
 
     // P2-1: Degraded Git log maxBuffer overflow fails closed (keep-active) instead of orphaning.
@@ -738,7 +744,7 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
       repoIdentity: identity,
       currentWorktreeKey: 'wt2:main',
       headSha: c3,
-      activeUncommittedAnchors: [repo.db.getAnchorById(mergeAnchor.id)!],
+      activeUncommittedAnchors: [(await repo.db.getAnchorById(mergeAnchor.id))!],
       gitOptions: {
         gitExec: (args, opts) =>
           args.includes('log')
@@ -750,9 +756,9 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
             : gitExecFileAsync(args, opts)
       }
     })
-    expect(repo.db.getAnchorById(mergeAnchor.id)?.uncommittedState).toBe('active')
+    expect((await repo.db.getAnchorById(mergeAnchor.id))?.uncommittedState).toBe('active')
     await repo.resolve('src/stashed.ts', c3)
-    expect(repo.db.getAnchorById(mergeAnchor.id)?.uncommittedState).toBe('orphaned')
+    expect((await repo.db.getAnchorById(mergeAnchor.id))?.uncommittedState).toBe('orphaned')
 
     // P2-2: Dormant branch-switch keep-active outcome is cached and invalidated cleanly.
     repo.git(['checkout', '-b', 'cache-side'])

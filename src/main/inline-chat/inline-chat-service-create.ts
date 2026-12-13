@@ -10,7 +10,7 @@ import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wi
 import type { StructuredAgentSessionCaller } from '../native-chat/agent-session-wire/host/structured-agent-session-host-types'
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import { resolveGitHeadSha } from './inline-chat-anchor-git-exec'
-import type { InlineChatDatabase } from './inline-chat-database'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 import { InlineChatAnchorNotFoundError } from './inline-chat-errors'
 import type { InlineChatEventBus } from './inline-chat-event-bus'
 import type { InlineChatRepoIdentityResolver } from './inline-chat-repo-identity'
@@ -36,9 +36,11 @@ export type InlineChatServiceMutationContext = {
   repoIdentityResolver: InlineChatRepoIdentityResolver
   eventBus: InlineChatEventBus
   turnContextController: InlineChatTurnContextController
-  requireWritableDb: (options?: { createIfMissing?: boolean }) => InlineChatDatabase | null
+  requireWritableDb: (options?: {
+    createIfMissing?: boolean
+  }) => Promise<InlineChatDatabaseClient | null>
   ensureHost: () => Promise<StructuredAgentSessionHost>
-  ensureSessionBridge: (db: InlineChatDatabase) => InlineChatSessionBridge
+  ensureSessionBridge: (db: InlineChatDatabaseClient) => InlineChatSessionBridge
   metadataContext: () => MetadataReadContext
   forgetSession: (sessionId: string) => void
 }
@@ -113,7 +115,7 @@ export async function createInlineChatAnchorOrThread(
   signal?: AbortSignal
 ): Promise<InlineChatCreateResult> {
   const isOnExistingAnchor = 'anchorId' in params
-  const db = ctx.requireWritableDb({ createIfMissing: !isOnExistingAnchor })
+  const db = await ctx.requireWritableDb({ createIfMissing: !isOnExistingAnchor })
   if (!db) {
     throw new InlineChatAnchorNotFoundError(isOnExistingAnchor ? params.anchorId : '')
   }
@@ -129,7 +131,9 @@ export async function createInlineChatAnchorOrThread(
     : undefined
   const derivedTitle = deriveInlineChatTitleFromFirstMessage(firstMessage, params.title)
   const sessionId = deriveInlineChatOperationSessionId('create', caller, params.clientOperationId)
-  const alreadyExistsInDb = Boolean(params.clientOperationId && db.getThreadBySessionId(sessionId))
+  const alreadyExistsInDb = Boolean(
+    params.clientOperationId && (await db.getThreadBySessionId(sessionId))
+  )
   const bridge = ctx.ensureSessionBridge(db)
 
   let target: Parameters<InlineChatSessionBridge['createRootThread']>[0]['target']
@@ -137,7 +141,7 @@ export async function createInlineChatAnchorOrThread(
   const anchorIsFromHistoricalCommit = false
 
   if (isOnExistingAnchor) {
-    const existing = db.getAnchorById(params.anchorId)
+    const existing = await db.getAnchorById(params.anchorId)
     if (!existing) {
       throw new InlineChatAnchorNotFoundError(params.anchorId)
     }
@@ -209,7 +213,7 @@ export async function createInlineChatAnchorOrThread(
       clientOperationId: params.clientOperationId
     })
   } catch (error) {
-    if (!alreadyExistsInDb && (!db.isOpen() || !db.getThreadBySessionId(sessionId))) {
+    if (!alreadyExistsInDb && (!db.isOpen() || !(await db.getThreadBySessionId(sessionId)))) {
       ctx.turnContextController.forgetSession(sessionId)
     }
     throw error
@@ -245,7 +249,7 @@ export async function createInlineChatAnchorOrThread(
     ]
   ])
   const metadataCtx = ctx.metadataContext()
-  const anchor = projectAnchorWithThreadsResult({
+  const anchor = await projectAnchorWithThreadsResult({
     db,
     anchor: created.anchor,
     resolution,
@@ -257,13 +261,13 @@ export async function createInlineChatAnchorOrThread(
   })
   const thread =
     anchor.threads.find((entry) => entry.threadId === created.thread.id) ??
-    projectSingleThreadResult({
+    (await projectSingleThreadResult({
       thread: created.thread,
       currentWorktreeIdentityKey: worktree.worktreeIdentityKey,
       ctx: metadataCtx,
       agentIdOverride: created.agentId,
       supportsPermissionModeOverride: created.supportsPermissionMode,
       messageCountFloor: firstMessage ? 1 : 0
-    })
+    }))
   return { anchor, thread }
 }

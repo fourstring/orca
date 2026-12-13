@@ -101,24 +101,17 @@ function emitMutationEvent(
 }
 
 /** Apply a planned uncommitted anchor state transition atomically in SQLite and dispatch callbacks. */
-export function applyUncommittedPromotionAction(
+export async function applyUncommittedPromotionAction(
   context: InlineChatPromoteUncommittedContext,
   options: CreateUncommittedPromoterOptions,
   action: AnchorPromotionAction
-): void {
+): Promise<void> {
   if (action.kind === 'keep-active' || !context.db.isOpen() || context.db.readOnly) {
     return
   }
-  // Synchronous re-read before SQLite write rejects stale snapshots from concurrent resolves or manual reanchors.
-  const current = context.db.getAnchorById(action.anchor.id)
-  if (
-    current === null ||
-    current.anchorKind !== 'uncommitted' ||
-    current.uncommittedState !== 'active' ||
-    current.baseCommitSha !== action.anchor.baseCommitSha ||
-    current.dedupKey !== action.anchor.dedupKey
-  ) {
-    return
+  const guard = {
+    expectedBaseCommitSha: action.anchor.baseCommitSha,
+    expectedDedupKey: action.anchor.dedupKey
   }
   if (action.kind === 'promote') {
     const { anchor, match, commitMeta } = action
@@ -127,7 +120,7 @@ export function applyUncommittedPromotionAction(
       match.range.startLine,
       match.range.endLine
     )
-    const result = context.db.promoteUncommittedAnchor({
+    const result = await context.db.promoteUncommittedAnchor({
       anchorId: anchor.id,
       originCommitSha: match.commitSha,
       originCommitSubject: commitMeta?.subject ?? null,
@@ -144,7 +137,8 @@ export function applyUncommittedPromotionAction(
             contextAfter: refreshedFp.contextAfter
           }
         : {}),
-      remoteKeys: context.repoIdentity.remoteKeys
+      remoteKeys: context.repoIdentity.remoteKeys,
+      ...guard
     })
     if (result) {
       emitMutationEvent(options, {
@@ -167,7 +161,7 @@ export function applyUncommittedPromotionAction(
       match.range.startLine,
       match.range.endLine
     )
-    const result = context.db.advanceUncommittedAnchorBase({
+    const result = await context.db.advanceUncommittedAnchorBase({
       anchorId: anchor.id,
       newBaseCommitSha,
       anchorFilePath: match.filePath,
@@ -182,7 +176,8 @@ export function applyUncommittedPromotionAction(
             contextAfter: refreshedFp.contextAfter
           }
         : {}),
-      remoteKeys: context.repoIdentity.remoteKeys
+      remoteKeys: context.repoIdentity.remoteKeys,
+      ...guard
     })
     if (result) {
       emitMutationEvent(options, {
@@ -200,8 +195,8 @@ export function applyUncommittedPromotionAction(
   }
 
   const { anchor } = action
-  const storedRemotes = context.db.getAnchorRemotes(anchor.id)
-  if (context.db.markUncommittedAnchorOrphaned(anchor.id)) {
+  const storedRemotes = await context.db.getAnchorRemotes(anchor.id)
+  if (await context.db.markUncommittedAnchorOrphaned(anchor.id, undefined, guard)) {
     emitMutationEvent(options, {
       kind: 'orphaned',
       anchorId: anchor.id,

@@ -14,6 +14,7 @@ import {
   readAgentSessionBackgroundMeta,
   writeAgentSessionBackgroundMeta
 } from './agent-session-background-meta'
+import { decodeSqliteOperationKey } from './agent-session-record-rows'
 import type { RetiredAgentSessionClaimKey } from './agent-session-store-state'
 
 export type PersistedTestAgentSessionStore = {
@@ -160,12 +161,13 @@ function readPersisted(db: Database.Database): PersistedTestAgentSessionStore {
     ) as PersistedAgentSessionRecord
   }
   for (const row of db
-    .prepare('SELECT operation_key, row_json FROM agent_session_operations ORDER BY rowid')
+    .prepare(
+      'SELECT CAST(operation_key AS BLOB) AS operation_key, row_json FROM agent_session_operations ORDER BY rowid'
+    )
     .all()) {
+    const operationKey = decodeSqliteOperationKey(row.operation_key) ?? String(row.operation_key)
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: test read-back of rows the store wrote after validating them.
-    persisted.operations[String(row.operation_key)] = parsed(
-      row.row_json
-    ) as AgentSessionOperationRow
+    persisted.operations[operationKey] = parsed(row.row_json) as AgentSessionOperationRow
   }
   for (const row of db
     .prepare('SELECT key_id, retired_at FROM agent_session_retired_claim_keys ORDER BY rowid')

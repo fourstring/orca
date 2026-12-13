@@ -1,18 +1,10 @@
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { GitCommandTimeoutError } from '../../shared/git/commands/git-command-timeout'
-import { gitExecFileAsync } from '../git/command-runner/git-exec-file'
+import { gitExecFileAsync, gitExecFileAsyncBuffer } from '../git/command-runner/git-exec-file'
 import { invalidateGitStatusReads } from '../git/source-control/git-read-cache-invalidation'
-import {
-  classifyInlineChatAnchorForCreate,
-  invalidateInlineChatAnchorResolverCaches,
-  resolveInlineChatAnchorsForFile,
-  type InlineChatGitCommandOptions
-} from './inline-chat-anchor-resolver'
-import { openInlineChatDatabase, type InlineChatDatabase } from './inline-chat-database'
+import type { InlineChatGitCommandOptions } from './inline-chat-anchor-resolver'
 import {
   extractPass1Lineage,
   hasGitRenameLimitWarning,
@@ -22,215 +14,24 @@ import {
   createRenameConcurrencyLimiter,
   mapWithConcurrency
 } from './inline-chat-git-rename-concurrency'
+import { createInlineChatGitRenameTracker } from './inline-chat-git-rename-tracker'
 import {
-  createInlineChatGitRenameTracker,
-  discoverInlineChatRenamedPaths,
-  invalidateInlineChatRenameTrackerCaches
-} from './inline-chat-git-rename-tracker'
-import {
-  invalidateInlineChatRepoIdentityCache,
-  resolveInlineChatRepoIdentity
-} from './inline-chat-repo-identity'
-
-const GIT_AVAILABLE = (() => {
-  try {
-    execFileSync('git', ['--version'], { stdio: 'ignore' })
-    return true
-  } catch {
-    return false
-  }
-})()
+  anchoredIds,
+  anchoredLine,
+  cleanupRenameTrackerAfterAll,
+  cleanupRenameTrackerAfterEach,
+  expectNoAnchors,
+  expectOnlyAnchored,
+  GIT_AVAILABLE,
+  makeDb,
+  runGit,
+  setupRepo
+} from './inline-chat-git-rename-tracker.test-fixture'
 
 const describeWithGit = GIT_AVAILABLE ? describe : describe.skip
-const tempRoots: string[] = []
-const openDatabases: InlineChatDatabase[] = []
 
-const makeDb = (): InlineChatDatabase => {
-  const db = openInlineChatDatabase(':memory:')
-  openDatabases.push(db)
-  return db
-}
-
-const GIT_CONFIG_ARGS = [
-  'user.name=Test User',
-  'user.email=test@example.com',
-  'commit.gpgsign=false',
-  'core.autocrlf=false'
-].flatMap((entry) => ['-c', entry])
-
-function runGit(args: string[], cwd: string, input?: string): string {
-  const { GIT_DIR: _d, GIT_WORK_TREE: _w, GIT_INDEX_FILE: _i, ...rest } = process.env
-  return execFileSync('git', [...GIT_CONFIG_ARGS, ...args], {
-    cwd,
-    encoding: 'utf8',
-    env: { ...rest, LC_ALL: 'C', LANGUAGE: 'en' },
-    ...(input !== undefined ? { input } : {})
-  }).trim()
-}
-
-function commitFiles(repoDir: string, files: Record<string, string>, msg: string): string {
-  for (const [relPath, content] of Object.entries(files)) {
-    const absPath = join(repoDir, ...relPath.split('/'))
-    mkdirSync(join(absPath, '..'), { recursive: true })
-    writeFileSync(absPath, content, 'utf8')
-  }
-  runGit(['add', '--', ...Object.keys(files)], repoDir)
-  runGit(['commit', '-m', msg], repoDir)
-  return runGit(['rev-parse', 'HEAD'], repoDir)
-}
-
-let sessionCounter = 0
-
-type ResolvedFile = Awaited<ReturnType<typeof resolveInlineChatAnchorsForFile>>
-const anchoredIds = (result: ResolvedFile): string[] =>
-  result.anchored.map((a) => a.anchorId).sort()
-
-function expectOnlyAnchored(result: ResolvedFile, expectedIds: readonly string[]): void {
-  expect(result.unanchored).toHaveLength(0)
-  expect(anchoredIds(result)).toEqual([...expectedIds].sort())
-}
-
-function expectNoAnchors(result: ResolvedFile, checkHidden = false): void {
-  expect(result.anchored).toHaveLength(0)
-  expect(result.unanchored).toHaveLength(0)
-  if (checkHidden) {
-    expect(result.hasHiddenNonAncestorUnanchored).toBe(false)
-  }
-}
-
-async function setupRepo(
-  files: Record<string, string>,
-  message = 'initial commit',
-  existingDb?: InlineChatDatabase
-) {
-  const repoDir = mkdtempSync(join(tmpdir(), 'orca-ic-rename-'))
-  tempRoots.push(repoDir)
-  runGit(['init'], repoDir)
-  runGit(['symbolic-ref', 'HEAD', 'refs/heads/main'], repoDir)
-  const headSha = commitFiles(repoDir, files, message)
-  const identity = await resolveInlineChatRepoIdentity(repoDir, Object.keys(files)[0])
-  if (identity.kind !== 'git') {
-    throw new Error(`Expected git identity, got ${identity.kind}`)
-  }
-  const db = existingDb ?? makeDb()
-  const anchor = async (filePath: string, commitSha: string, line: number, text: string) => {
-    const classified = await classifyInlineChatAnchorForCreate({
-      repoIdentity: identity,
-      filePath,
-      viewTarget: { kind: 'commit', commitSha },
-      range: { startLine: line, startCol: 1, endLine: line, endCol: text.length + 1 },
-      selectedRawText: text
-    })
-    sessionCounter += 1
-    return db.createAnchorAndThread(classified, {
-      sessionId: `rename-session-${sessionCounter}`,
-      forkKind: 'root' as const,
-      originWorkspaceId: 'ws-1',
-      originWorktreeIdentityKey: 'wt2:primary',
-      title: `Thread ${sessionCounter}`
-    }).anchor.id
-  }
-  const resolve = (
-    filePath: string,
-    commitSha: string,
-    extra?: Partial<Parameters<typeof resolveInlineChatAnchorsForFile>[0]>
-  ) =>
-    resolveInlineChatAnchorsForFile({
-      db,
-      workspaceRoot: repoDir,
-      filePath,
-      viewTarget: { kind: 'commit', commitSha },
-      hooks: { discoverRenamedPaths: discoverInlineChatRenamedPaths },
-      ...extra
-    })
-  const resolveWithPaths = async (file: string, sha: string) => {
-    let knownPaths: ReadonlySet<string> = new Set()
-    const result = await resolve(file, sha, {
-      hooks: {
-        discoverRenamedPaths: async (ctx) => {
-          const discovered = await discoverInlineChatRenamedPaths(ctx)
-          knownPaths = discovered.knownPaths
-          return discovered
-        }
-      }
-    })
-    return { result, knownPaths }
-  }
-  const upsertTrack = (anchorId: string, commitSha: string, filePath: string, line = 2) =>
-    db.upsertTrunkTracking(
-      {
-        anchorId,
-        repoCommonDirKey: identity.repoCommonDirKey,
-        branchRef: 'refs/heads/main',
-        trackingCommitSha: commitSha,
-        trackingFilePath: filePath,
-        trackingStartLine: line,
-        trackingEndLine: line
-      },
-      {
-        headAncestorShas: new Set(),
-        branchReachableShas: new Set(),
-        evaluatedTrackingShas: new Map()
-      }
-    )
-  const commit = (nextFiles: Record<string, string>, msg = 'commit') =>
-    commitFiles(repoDir, nextFiles, msg)
-  const mv = (from: string, to: string, msg = `mv ${from}->${to}`) => {
-    runGit(['mv', '--', from, to], repoDir)
-    runGit(['commit', '-m', msg], repoDir)
-    return runGit(['rev-parse', 'HEAD'], repoDir)
-  }
-  const merge = (branch: string, msg = `merge ${branch}`) => {
-    runGit(['merge', '--no-ff', branch, '-m', msg], repoDir)
-    return runGit(['rev-parse', 'HEAD'], repoDir)
-  }
-  const onBranch = async <T>(branch: string, fn: () => Promise<T> | T): Promise<T> => {
-    runGit(['checkout', '-b', branch], repoDir)
-    try {
-      return await fn()
-    } finally {
-      runGit(['checkout', 'main'], repoDir)
-    }
-  }
-  const commitAnchor = (file: string, content: string, text: string, line = 2) =>
-    anchor(file, commit({ [file]: content }), line, text)
-  return {
-    repoDir,
-    headSha,
-    anchor,
-    commitAnchor,
-    resolve,
-    resolveWithPaths,
-    upsertTrack,
-    commit,
-    mv,
-    merge,
-    onBranch
-  }
-}
-
-const anchoredLine = (line: number, textLen: number) => ({
-  kind: 'anchored' as const,
-  currentStartLine: line,
-  currentStartCol: 1,
-  currentEndLine: line,
-  currentEndCol: textLen + 1
-})
-
-afterEach(() => {
-  for (const db of openDatabases.splice(0)) {
-    db.close()
-  }
-  invalidateInlineChatRepoIdentityCache()
-  invalidateInlineChatAnchorResolverCaches(null, { clearImmutable: true })
-  invalidateInlineChatRenameTrackerCaches(null, { clearImmutable: true })
-})
-
-afterAll(() => {
-  for (const root of tempRoots) {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
+afterEach(cleanupRenameTrackerAfterEach)
+afterAll(cleanupRenameTrackerAfterAll)
 
 describeWithGit('Pass 1 multi-hop rename discovery & special filenames', () => {
   it('resolves multi-hop renames across spaces, leading dashes, colons, UTF-8, and diff.renames=false', async () => {
@@ -493,14 +294,14 @@ describeWithGit('Recreated-filename deduplication & reverse leakage protection',
       r.commitAnchor('sq.ts', 's1\nsq-anchor\ns3\ns4\n', 'sq-anchor')
     )
     const mainSq = r.commit({ 'sq.ts': 's1\nsq-anchor\ns3\ns4\n' }, 'squash-merge')
-    r.upsertTrack(sqId, mainSq, 'sq.ts')
+    await r.upsertTrack(sqId, mainSq, 'sq.ts')
     const mainSqMoved = r.mv('sq.ts', 'sq-moved.ts')
     const mainSqRecreated = r.commit({ 'sq.ts': 'fresh1\nfresh2\n' }, 'sq3')
 
     expectOnlyAnchored(await r.resolve('sq-moved.ts', mainSqRecreated), [sqId])
     expectNoAnchors(await r.resolve('sq.ts', mainSqRecreated), true)
 
-    r.upsertTrack(sqId, mainSqMoved, 'sq-moved.ts')
+    await r.upsertTrack(sqId, mainSqMoved, 'sq-moved.ts')
     expectNoAnchors(await r.resolve('sq.ts', mainSqRecreated), true)
 
     const newSqId = await r.anchor('sq.ts', mainSqRecreated, 2, 'fresh2')
@@ -512,7 +313,7 @@ describeWithGit('Recreated-filename deduplication & reverse leakage protection',
   })
 
   it('handles Round 2 fixes: concurrent main anchor, log.follow=true isolation, and per-parent multi-parent merges', async () => {
-    const db = makeDb()
+    const db = await makeDb()
     const conc = await setupRepo(
       { 'conc-a.ts': 'ca1\nconc-main-anchor\nca3\nca4\n', 'base.ts': 'b0\n' },
       'c1',
@@ -596,7 +397,7 @@ describeWithGit('Recreated-filename deduplication & reverse leakage protection',
   })
 
   it('handles Round 3 fixes: PR-branch round-trip --no-ff (P1-1), PR recreate+rename a->a2 across --no-ff (P1-2), and GC-pruned squash origin (P2)', async () => {
-    const db = makeDb()
+    const db = await makeDb()
     const rt = await setupRepo(
       { 'a.ts': 'l1\nrt-pr-anchor\nl3\nl4\nl5\n', 'base.ts': 'b0\n' },
       'c1',
@@ -654,7 +455,7 @@ describeWithGit('Recreated-filename deduplication & reverse leakage protection',
     gc.commit({ 'sq.ts': 's1\nsq-gc-anchor\ns3\ns4\n' }, 'squash-merge')
     gc.mv('sq.ts', 'sq-moved.ts')
     const mainEdited = gc.commit({ 'sq-moved.ts': 'top\ns1\nsq-gc-anchor\ns3\ns4\n' }, 'edit')
-    gc.upsertTrack(sqGcId, mainEdited, 'sq-moved.ts', 3)
+    await gc.upsertTrack(sqGcId, mainEdited, 'sq-moved.ts', 3)
     runGit(['branch', '-D', 'feat-sq-gc'], gc.repoDir)
     runGit(['reflog', 'expire', '--expire=now', '--all'], gc.repoDir)
     runGit(['gc', '--prune=now'], gc.repoDir)
@@ -665,7 +466,7 @@ describeWithGit('Recreated-filename deduplication & reverse leakage protection',
   })
 
   it('handles Round 4 fixes: historical round-trip + --no-ff mv (P1-1) and PR recreate/replace + round-trip in multi-file repos (P1-2)', async () => {
-    const db = makeDb()
+    const db = await makeDb()
     const ext = { 'other.ts': 'o1\nother-anchor\no3\n' }
     const ext2 = { 'other.ts': 'o1\nother-anchor\no3\no4\n' }
 
@@ -760,7 +561,10 @@ describeWithGit('Timeout fail-open, rename-limit detection, and cache invalidati
       useCache = true
     ): InlineChatGitCommandOptions => ({
       useCache,
-      gitExec: (args, options) => (match(args) && onMatch()) || gitExecFileAsync(args, options)
+      gitExec: (args, options) =>
+        (match(args) && onMatch()) || gitExecFileAsync(args, { ...options, timeout: undefined }),
+      gitExecBuffer: (args, options) =>
+        gitExecFileAsyncBuffer(args, { ...options, timeout: undefined })
     })
     const onFollow = (fn: () => Promise<never> | void, useCache = true) =>
       onGit((a) => a.includes('--follow'), fn, useCache)

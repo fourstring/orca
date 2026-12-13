@@ -52,24 +52,37 @@ function isReanchorHistoryEntry(value: unknown): value is InlineChatReanchorHist
   if (typeof value !== 'object' || value === null) {
     return false
   }
-  const candidate = value as Record<string, unknown>
-  const range = candidate.previousRange
-  if (typeof range !== 'object' || range === null) {
+  if (
+    !('previousRange' in value) ||
+    !('previousAnchorKind' in value) ||
+    !('previousOriginCommitSha' in value) ||
+    !('previousBaseCommitSha' in value) ||
+    !('previousAnchorFilePath' in value) ||
+    !('reanchoredAt' in value)
+  ) {
     return false
   }
-  const rangeObj = range as Record<string, unknown>
+  const range = value.previousRange
+  if (
+    typeof range !== 'object' ||
+    range === null ||
+    !('startLine' in range) ||
+    !('startCol' in range) ||
+    !('endLine' in range) ||
+    !('endCol' in range)
+  ) {
+    return false
+  }
   return (
-    isAnchorKind(candidate.previousAnchorKind) &&
-    (candidate.previousOriginCommitSha === null ||
-      typeof candidate.previousOriginCommitSha === 'string') &&
-    (candidate.previousBaseCommitSha === null ||
-      typeof candidate.previousBaseCommitSha === 'string') &&
-    typeof candidate.previousAnchorFilePath === 'string' &&
-    typeof rangeObj.startLine === 'number' &&
-    typeof rangeObj.startCol === 'number' &&
-    typeof rangeObj.endLine === 'number' &&
-    typeof rangeObj.endCol === 'number' &&
-    typeof candidate.reanchoredAt === 'number'
+    isAnchorKind(value.previousAnchorKind) &&
+    (value.previousOriginCommitSha === null || typeof value.previousOriginCommitSha === 'string') &&
+    (value.previousBaseCommitSha === null || typeof value.previousBaseCommitSha === 'string') &&
+    typeof value.previousAnchorFilePath === 'string' &&
+    typeof range.startLine === 'number' &&
+    typeof range.startCol === 'number' &&
+    typeof range.endLine === 'number' &&
+    typeof range.endCol === 'number' &&
+    typeof value.reanchoredAt === 'number'
   )
 }
 

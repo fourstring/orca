@@ -20,7 +20,10 @@ import type {
   InlineChatDrawerBusyAction,
   InlineChatDrawerReanchorOutcome
 } from './inline-chat-drawer-types'
-import { captureLiveInlineChatSurfaceSelection } from './inline-chat-surface-registry'
+import {
+  captureDrawerLiveSelection,
+  runDrawerMutationWithFinally
+} from './inline-chat-drawer-mutation-runner'
 import {
   extractInlineChatActionError,
   isInlineChatDeleteRefusedResult
@@ -167,15 +170,7 @@ export function useInlineChatDrawerActions(
       ) {
         return { outcome: 'forbidden' }
       }
-      const captured = p.captureLiveSelection
-        ? p.captureLiveSelection()
-        : captureLiveInlineChatSurfaceSelection({
-            fileId: p.fileId,
-            viewStateId: p.viewStateId,
-            sectionKey: p.sectionKey,
-            allowedSides: p.allowedSelectionSides,
-            preferredSide: 'modified'
-          })
+      const captured = captureDrawerLiveSelection(p)
       const payload = buildVerifiedDrawerReanchorPayload({
         ...p,
         anchorId: item.anchor.anchorId,
@@ -196,25 +191,27 @@ export function useInlineChatDrawerActions(
         'reanchor',
         item.anchor.anchorId
       )
-      try {
-        const result = await reanchorInlineChat(payload.params, {
-          hostId: payload.hostId,
-          surfaceKind: captured?.eligible.surfaceKind,
-          resolutionKey: payload.resolutionKey
-        })
-        return { outcome: 'reanchored', result }
-      } catch (error) {
-        if (canApplySettledResult(capturedOwnerEpoch, capturedGenerationKey)) {
-          setActionErrorState({
-            ownerEpoch: capturedOwnerEpoch,
-            generationKey: capturedGenerationKey,
-            message: extractInlineChatActionError(error) ?? copy.reanchorAction
+      return runDrawerMutationWithFinally<InlineChatDrawerReanchorOutcome>({
+        run: async () => {
+          const result = await reanchorInlineChat(payload.params, {
+            hostId: payload.hostId,
+            surfaceKind: captured?.eligible.surfaceKind,
+            resolutionKey: payload.resolutionKey
           })
-        }
-        return { outcome: 'forbidden' }
-      } finally {
-        finishBusyAction(token, capturedOwnerEpoch, capturedGenerationKey)
-      }
+          return { outcome: 'reanchored', result }
+        },
+        onError: (error) => {
+          if (canApplySettledResult(capturedOwnerEpoch, capturedGenerationKey)) {
+            setActionErrorState({
+              ownerEpoch: capturedOwnerEpoch,
+              generationKey: capturedGenerationKey,
+              message: extractInlineChatActionError(error) ?? copy.reanchorAction
+            })
+          }
+          return { outcome: 'forbidden' }
+        },
+        onFinally: () => finishBusyAction(token, capturedOwnerEpoch, capturedGenerationKey)
+      })
     },
     [
       beginBusyAction,
@@ -245,38 +242,40 @@ export function useInlineChatDrawerActions(
         'delete',
         item.anchor.anchorId
       )
-      try {
-        const result = await deleteInlineChatAnchor(
-          { anchorId: item.anchor.anchorId },
-          { hostId: p.hostId }
-        )
-        if (
-          isInlineChatDeleteRefusedResult(result) &&
-          canApplySettledResult(capturedOwnerEpoch, capturedGenerationKey)
-        ) {
-          setActionErrorState({
-            ownerEpoch: capturedOwnerEpoch,
-            generationKey: capturedGenerationKey,
-            message: formatInlineChatDrawerDeleteRefusal(t)
-          })
-          paramsRef.current.onRefreshAfterRefusal()
-        }
-        return result
-      } catch (error) {
-        if (canApplySettledResult(capturedOwnerEpoch, capturedGenerationKey)) {
-          setActionErrorState({
-            ownerEpoch: capturedOwnerEpoch,
-            generationKey: capturedGenerationKey,
-            message: formatInlineChatDrawerDeleteError(error, t)
-          })
-          if (isInlineChatDrawerDeleteRefusalError(error)) {
+      return runDrawerMutationWithFinally<InlineChatDeleteResult | void>({
+        run: async () => {
+          const result = await deleteInlineChatAnchor(
+            { anchorId: item.anchor.anchorId },
+            { hostId: p.hostId }
+          )
+          if (
+            isInlineChatDeleteRefusedResult(result) &&
+            canApplySettledResult(capturedOwnerEpoch, capturedGenerationKey)
+          ) {
+            setActionErrorState({
+              ownerEpoch: capturedOwnerEpoch,
+              generationKey: capturedGenerationKey,
+              message: formatInlineChatDrawerDeleteRefusal(t)
+            })
             paramsRef.current.onRefreshAfterRefusal()
           }
-        }
-        return undefined
-      } finally {
-        finishBusyAction(token, capturedOwnerEpoch, capturedGenerationKey)
-      }
+          return result
+        },
+        onError: (error) => {
+          if (canApplySettledResult(capturedOwnerEpoch, capturedGenerationKey)) {
+            setActionErrorState({
+              ownerEpoch: capturedOwnerEpoch,
+              generationKey: capturedGenerationKey,
+              message: formatInlineChatDrawerDeleteError(error, t)
+            })
+            if (isInlineChatDrawerDeleteRefusalError(error)) {
+              paramsRef.current.onRefreshAfterRefusal()
+            }
+          }
+          return undefined
+        },
+        onFinally: () => finishBusyAction(token, capturedOwnerEpoch, capturedGenerationKey)
+      })
     },
     [
       beginBusyAction,

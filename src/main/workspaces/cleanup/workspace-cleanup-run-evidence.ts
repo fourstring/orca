@@ -100,7 +100,7 @@ async function scanTargets(
     for (const candidate of result.candidates) {
       // A same-id repo row on another host scans too; only this host's checkout is evidence here.
       if (normalizeExecutionHostId(candidate.executionHostId) === LOCAL_EXECUTION_HOST_ID) {
-        candidates.set(candidate.worktreeId, candidate)
+        candidates.set(worktreeIdentityKey(candidate.worktreeId), candidate)
       }
     }
   }
@@ -227,17 +227,18 @@ export async function collectWorkspaceCleanupWorkspaces(args: {
     })
 
     const dirtyEditors = dirtyEditorWorktreeIds(store, runtime)
-    const scanned = new Set(gitTargets)
+    const scanned = new Set(gitTargets.map(worktreeIdentityKey))
     const reviewAt = args.reviewNow ? args.reviewNow() : now
     return summaries.map((summary) => {
       const repo = repos.get(summary.repoId)!
-      const candidate = candidates.get(summary.worktreeId)
+      const summaryKey = worktreeIdentityKey(summary.worktreeId)
+      const candidate = candidates.get(summaryKey)
       const agentLive = summary.agents.some((agent) => LIVE_AGENT_STATES.has(agent.state))
       const paneAgentStates = new Map(summary.agents.map((agent) => [agent.paneKey, agent.state]))
       // A target Git no longer lists carries no evidence, so it can only be kept.
       const baseInput: WorkspaceCleanupEvaluationInput = candidate
         ? candidate
-        : scanned.has(summary.worktreeId)
+        : scanned.has(summaryKey)
           ? { ...cleanupInputWithoutGit(summary), blockers: ['git-status-error'] }
           : cleanupInputWithoutGit(summary)
       const hostInput = withCleanupHostBlockers(

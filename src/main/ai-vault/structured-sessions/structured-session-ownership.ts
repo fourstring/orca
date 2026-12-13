@@ -61,16 +61,16 @@ function withProjectedSessions(
     : { ...result, sessions, hiddenRowCount: (result.hiddenRowCount ?? 0) + hidden }
 }
 
-export function projectStructuredAiVaultSessions(
+export async function projectStructuredAiVaultSessions(
   result: AiVaultListResult,
   opensChat: StructuredChatOpener,
   // Older clients size Show more by row count alone, so they keep a row per conversation.
   listsChatOnce = true
-): AiVaultListResult {
+): Promise<AiVaultListResult> {
   const owner = historyRowOwnershipLookup()
   const deleted = historyRowOfDeletedChat()
   if (!owner) {
-    const inlineChat = readInlineChatProviderHandleIndex()
+    const inlineChat = await readInlineChatProviderHandleIndex()
     return withProjectedSessions(
       result,
       result.sessions.filter(
@@ -112,14 +112,14 @@ export function projectStructuredAiVaultSessions(
 }
 
 /** Drop unverified Orca journal hits and apply transport redaction when ownership projection cannot run. */
-export function finalizeUnprojectedSearchResponse(
+export async function finalizeUnprojectedSearchResponse(
   response: AiVaultSearchResponse,
   transport: SessionSearchTransport = 'ipc'
-): AiVaultSearchResponse {
+): Promise<AiVaultSearchResponse> {
   if (response.kind !== 'results') {
     return response
   }
-  const inlineChat = readInlineChatProviderHandleIndex()
+  const inlineChat = await readInlineChatProviderHandleIndex()
   return {
     ...response,
     hits: response.hits
@@ -140,11 +140,11 @@ export function finalizeUnprojectedSearchResponse(
 }
 
 /** Owned search hits open their chat and omit terminal resume commands, matching history rows. */
-export function projectStructuredAiVaultSearchResponse(
+export async function projectStructuredAiVaultSearchResponse(
   response: AiVaultSearchResponse,
   opensChat: StructuredChatOpener,
   transport: SessionSearchTransport = 'ipc'
-): AiVaultSearchResponse {
+): Promise<AiVaultSearchResponse> {
   if (response.kind !== 'results') {
     return response
   }

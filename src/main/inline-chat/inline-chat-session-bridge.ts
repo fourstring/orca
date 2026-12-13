@@ -105,7 +105,7 @@ export class InlineChatSessionBridge {
       firstMessage: input.firstMessage,
       ...(title ? { userConversationName: title } : {})
     })
-    const writeRootThread = () => {
+    const writeRootThread = async () => {
       const threadInput = {
         id: input.threadId,
         sessionId,
@@ -117,7 +117,7 @@ export class InlineChatSessionBridge {
       if (input.target.kind === 'new-anchor') {
         return this.deps.db.createAnchorAndThread(input.target.anchor, threadInput)
       }
-      const created = this.deps.db.createThreadOnAnchor(
+      const created = await this.deps.db.createThreadOnAnchor(
         input.target.anchorId,
         threadInput,
         input.target.remoteKeys ?? []
@@ -125,22 +125,21 @@ export class InlineChatSessionBridge {
       return { ...created, reusedAnchor: true }
     }
     return host.serializeCreateIntent(caller.callerKey, envelope, async () => {
-      let persistedInBeforeDelivery: ReturnType<typeof writeRootThread> | undefined
+      let persistedInBeforeDelivery: Awaited<ReturnType<typeof writeRootThread>> | undefined
       let hasBeforeDeliveryError = false
       let beforeDeliveryError: unknown
       // Persist to inline-chats.db before opening-message delivery wakes so TurnContext sees the thread immediately, or withdraw firstMessage on failure.
-      const beforeDelivery = input.firstMessage
-        ? (): boolean => {
+      const prepareBeforeDelivery = input.firstMessage
+        ? async (): Promise<void> => {
             try {
-              persistedInBeforeDelivery = writeRootThread()
-              return true
+              persistedInBeforeDelivery = await writeRootThread()
             } catch (error) {
               hasBeforeDeliveryError = true
               beforeDeliveryError = error
-              return false
             }
           }
         : undefined
+      const beforeDelivery = input.firstMessage ? (): boolean => !hasBeforeDeliveryError : undefined
       const { replayed } = await createTablessInlineChatSession(ctx, {
         host,
         envelope,
@@ -151,6 +150,7 @@ export class InlineChatSessionBridge {
         optionsMode: input.optionsMode,
         firstMessage: input.firstMessage,
         userConversationName: title || undefined,
+        prepareBeforeDelivery,
         beforeDelivery
       })
       if (hasBeforeDeliveryError) {
@@ -170,7 +170,7 @@ export class InlineChatSessionBridge {
         }
       }
       if (replayed) {
-        const existing = loadReplayedInlineChatThread(this.deps.db, sessionId)
+        const existing = await loadReplayedInlineChatThread(this.deps.db, sessionId)
         if (existing) {
           return {
             ...existing,

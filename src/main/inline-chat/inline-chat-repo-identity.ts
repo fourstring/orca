@@ -7,12 +7,15 @@ import type { InlineChatRepoIdentitySummary } from '../../shared/inline-chat/inl
 import { gitExecFileAsync } from '../git/command-runner/git-exec-file'
 import { routeLocalGitOptions } from '../git/command-runner/host-routing/local-git-runtime-route'
 import type { LocalGitExecOptions } from '../git/refs/resolution/repo-default-base-ref'
-import { resolveProbeTarget } from './inline-chat-probe-target'
+import { computeLexicalProbeDir, resolveProbeTarget } from './inline-chat-probe-target'
 import {
   createInlineChatRepoIdentityCache,
   materializeCachedIdentity
 } from './inline-chat-repo-identity-cache'
-import { normalizeInlineChatIdentityPath } from './inline-chat-repo-identity-paths'
+import {
+  normalizeInlineChatIdentityPath,
+  normalizeInlineChatLexicalPath
+} from './inline-chat-repo-identity-paths'
 import {
   probeInlineChatRepository,
   type InlineChatRepoProbeOutcome
@@ -22,6 +25,7 @@ import type { InlineChatGitExec } from './inline-chat-trunk-ref'
 export { extractInlineChatRemoteKeys, normalizeInlineChatRemoteKey } from './inline-chat-remote-url'
 export {
   normalizeInlineChatIdentityPath,
+  normalizeInlineChatLexicalPath,
   parseGitRevParsePaths,
   type ParsedGitRevParsePaths
 } from './inline-chat-repo-identity-paths'
@@ -114,12 +118,14 @@ export function createInlineChatRepoIdentityResolver(
   defaults: Pick<ResolveInlineChatRepoIdentityOptions, 'gitExec' | 'platform'> = {}
 ): InlineChatRepoIdentityResolver {
   const cache = createInlineChatRepoIdentityCache(defaults.platform)
-  const inFlight = new InFlightPromiseDedupe<InlineChatRepoProbeOutcome>()
+  const lexicalInFlight = new InFlightPromiseDedupe<InlineChatRepoProbeOutcome>()
+  const probeInFlight = new InFlightPromiseDedupe<InlineChatRepoProbeOutcome>()
   let invalidationGeneration = 0
 
   const invalidate = (repoOrWorkspacePath?: string): void => {
     invalidationGeneration += 1
-    inFlight.clear()
+    lexicalInFlight.clear()
+    probeInFlight.clear()
     cache.invalidate(repoOrWorkspacePath)
   }
 
@@ -132,61 +138,96 @@ export function createInlineChatRepoIdentityResolver(
     const platform = options.platform ?? process.platform
     const exec = options.gitExec ?? gitExecFileAsync
     const useCache = callerOptions.useCache ?? callerOptions.gitExec === undefined
-    const initialTarget = resolveProbeTarget(workspaceRoot, targetFilePath, platform)
-    const effectiveWslDistro = resolveEffectiveWslDistro(initialTarget.probeDir, options.wslDistro)
-    const cacheMeta = {
-      runtimeKey: effectiveWslDistro ? `wsl:${effectiveWslDistro.trim().toLowerCase()}` : 'local',
-      workspaceKind: options.workspaceKind,
-      worktreeBaseRef: options.worktreeBaseRef?.trim() ?? '',
-      platform
-    }
-
-    if (useCache) {
-      const cached = cache.lookup({
-        ...cacheMeta,
-        workspaceRoot,
-        probeDir: initialTarget.probeDir
-      })
-      if (cached) {
-        return materializeCachedIdentity(cached, initialTarget, workspaceRoot, platform)
-      }
-    }
-
-    const startGeneration = invalidationGeneration
-    const runProbe = async (): Promise<InlineChatRepoProbeOutcome> => {
-      const outcome = await probeInlineChatRepository({
-        exec,
-        workspaceRoot,
-        initialTarget,
-        options,
-        effectiveWslDistro,
-        platform
-      })
-      if (useCache && outcome.kind === 'resolved' && startGeneration === invalidationGeneration) {
-        for (const scope of outcome.cacheScopes) {
-          cache.store(cacheMeta, scope, outcome.entry)
-        }
-      }
-      return outcome
-    }
-
     const canCoalesce =
       useCache && !options.signal && !options.canStart && options.timeout === undefined
-    const outcome = canCoalesce
-      ? await inFlight.run(
-          stableInFlightKey([
-            cacheMeta.runtimeKey,
-            cacheMeta.workspaceKind ?? 'auto',
-            cacheMeta.worktreeBaseRef,
-            normalizeInlineChatIdentityPath(initialTarget.probeDir, {
-              platform,
-              wslDistro: effectiveWslDistro
-            })
-          ]),
-          runProbe
-        )
-      : await runProbe()
+    const lexicalProbeDir = computeLexicalProbeDir(workspaceRoot, targetFilePath)
+    const initialTargetPromise = resolveProbeTarget(workspaceRoot, targetFilePath, platform)
 
+    const resolveOrProbeEntry = async (): Promise<InlineChatRepoProbeOutcome> => {
+      const initialTarget = await initialTargetPromise
+      const effectiveWslDistro = resolveEffectiveWslDistro(
+        initialTarget.probeDir,
+        options.wslDistro
+      )
+      const cacheMeta = {
+        runtimeKey: effectiveWslDistro ? `wsl:${effectiveWslDistro.trim().toLowerCase()}` : 'local',
+        workspaceKind: options.workspaceKind,
+        worktreeBaseRef: options.worktreeBaseRef?.trim() ?? '',
+        platform
+      }
+
+      if (useCache) {
+        const cached = await cache.lookup({
+          ...cacheMeta,
+          workspaceRoot,
+          probeDir: initialTarget.probeDir
+        })
+        if (cached) {
+          return { kind: 'resolved', entry: cached, cacheScopes: [] }
+        }
+      }
+
+      const startGeneration = invalidationGeneration
+      const runProbe = async (): Promise<InlineChatRepoProbeOutcome> => {
+        if (useCache) {
+          const cached = await cache.lookup({
+            ...cacheMeta,
+            workspaceRoot,
+            probeDir: initialTarget.probeDir
+          })
+          if (cached) {
+            return { kind: 'resolved', entry: cached, cacheScopes: [] }
+          }
+        }
+        const outcome = await probeInlineChatRepository({
+          exec,
+          workspaceRoot,
+          initialTarget,
+          options,
+          effectiveWslDistro,
+          platform
+        })
+        if (useCache && outcome.kind === 'resolved' && startGeneration === invalidationGeneration) {
+          for (const scope of outcome.cacheScopes) {
+            await cache.store(cacheMeta, scope, outcome.entry)
+          }
+        }
+        return outcome
+      }
+
+      if (!canCoalesce) {
+        return runProbe()
+      }
+      const probeKey = stableInFlightKey([
+        cacheMeta.runtimeKey,
+        cacheMeta.workspaceKind ?? 'auto',
+        cacheMeta.worktreeBaseRef,
+        await normalizeInlineChatIdentityPath(initialTarget.probeDir, {
+          platform,
+          wslDistro: effectiveWslDistro
+        })
+      ])
+      return probeInFlight.run(probeKey, runProbe)
+    }
+
+    let outcomePromise: Promise<InlineChatRepoProbeOutcome>
+    if (canCoalesce && lexicalProbeDir !== null) {
+      const lexicalWslDistro = resolveEffectiveWslDistro(lexicalProbeDir, options.wslDistro)
+      const lexicalKey = stableInFlightKey([
+        lexicalWslDistro ? `wsl:${lexicalWslDistro.trim().toLowerCase()}` : 'local',
+        options.workspaceKind ?? 'auto',
+        options.worktreeBaseRef?.trim() ?? '',
+        normalizeInlineChatLexicalPath(lexicalProbeDir, {
+          platform,
+          wslDistro: lexicalWslDistro
+        })
+      ])
+      outcomePromise = lexicalInFlight.run(lexicalKey, resolveOrProbeEntry)
+    } else {
+      outcomePromise = resolveOrProbeEntry()
+    }
+
+    const [initialTarget, outcome] = await Promise.all([initialTargetPromise, outcomePromise])
     return outcome.kind === 'unavailable'
       ? outcome.identity
       : materializeCachedIdentity(outcome.entry, initialTarget, workspaceRoot, platform)

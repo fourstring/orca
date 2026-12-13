@@ -1,20 +1,15 @@
 import { isPathInsideOrEqual } from '../../shared/file-access/cross-platform-path'
 import { isWslUncPath } from '../../shared/file-access/wsl-paths'
-import { UNTRANSLATED_GIT_OUTPUT_ENV } from '../../shared/git/commands/git-output-locale'
-import type { GitExecOptions } from '../git/command-runner/git-exec-options'
-import type { LocalGitExecOptions } from '../git/refs/resolution/repo-default-base-ref'
 import {
   classifyUnavailableGitReason,
   isAbortError,
   isGenuineNotGitRepoError,
   isGitTimeoutError,
-  isMissingDirectoryError,
   isWslSkippedError
 } from './inline-chat-git-error-classification'
 import {
   hasLocalDotGitMarker,
   listAncestorDirsUpTo,
-  stepProbeTargetUp,
   type ResolvedProbeTarget
 } from './inline-chat-probe-target'
 import { extractInlineChatRemoteKeys } from './inline-chat-remote-url'
@@ -25,23 +20,26 @@ import {
 import {
   buildInlineChatFolderRepoKey,
   buildInlineChatGitRepoKey,
+  canUseHostRealPath,
   normalizeInlineChatIdentityPath,
+  normalizeInlineChatLexicalPath,
   parseGitRevParsePaths,
   resolveHostExecutablePath,
+  resolveRealPathAsync,
   translateGitToplevelToHostPath
 } from './inline-chat-repo-identity-paths'
+import {
+  buildRepoProbeGitOptions,
+  probeRevParseWithWslWalkUp,
+  type InlineChatRepoProbeOptions
+} from './inline-chat-repo-rev-parse'
 import {
   buildConfiguredBaseRefCandidates,
   resolveTrunkRef,
   type InlineChatGitExec
 } from './inline-chat-trunk-ref'
 
-export type InlineChatRepoProbeOptions = LocalGitExecOptions & {
-  workspaceKind?: 'git' | 'folder'
-  worktreeBaseRef?: string | null
-  signal?: AbortSignal
-  timeout?: number
-}
+export type { InlineChatRepoProbeOptions }
 
 export type InlineChatRepoProbeOutcome =
   | { kind: 'resolved'; entry: CachedInlineChatIdentityEntry; cacheScopes: string[] }
@@ -49,58 +47,6 @@ export type InlineChatRepoProbeOutcome =
       kind: 'unavailable'
       identity: { kind: 'unavailable'; reason: 'wsl-skipped' | 'git-timeout' | 'git-error' }
     }
-
-function buildGitOptions(
-  cwd: string,
-  options: InlineChatRepoProbeOptions,
-  effectiveWslDistro?: string
-): GitExecOptions {
-  return {
-    cwd,
-    env: { ...process.env, ...UNTRANSLATED_GIT_OUTPUT_ENV, GIT_OPTIONAL_LOCKS: '0' },
-    ...(effectiveWslDistro ? { wslDistro: effectiveWslDistro } : {}),
-    ...(options.admissionTier ? { admissionTier: options.admissionTier } : {}),
-    ...(options.canStart ? { canStart: options.canStart } : {}),
-    ...(options.signal ? { signal: options.signal } : {}),
-    ...(options.timeout !== undefined ? { timeout: options.timeout } : {})
-  }
-}
-
-async function probeRevParseWithWslWalkUp(
-  exec: InlineChatGitExec,
-  workspaceRoot: string,
-  target: ResolvedProbeTarget,
-  options: InlineChatRepoProbeOptions,
-  effectiveWslDistro?: string
-): Promise<
-  | { ok: true; stdout: string; target: ResolvedProbeTarget }
-  | { ok: false; error: unknown; target: ResolvedProbeTarget }
-> {
-  try {
-    const { stdout } = await exec(
-      ['rev-parse', '--show-toplevel', '--git-common-dir', '--show-prefix'],
-      buildGitOptions(target.probeDir, options, effectiveWslDistro)
-    )
-    return { ok: true, stdout, target }
-  } catch (error) {
-    if (isAbortError(error, options.signal)) {
-      throw error
-    }
-    if (isWslUncPath(target.probeDir) && isMissingDirectoryError(error)) {
-      const parentTarget = stepProbeTargetUp(workspaceRoot, target)
-      if (parentTarget) {
-        return probeRevParseWithWslWalkUp(
-          exec,
-          workspaceRoot,
-          parentTarget,
-          options,
-          effectiveWslDistro
-        )
-      }
-    }
-    return { ok: false, error, target }
-  }
-}
 
 function selectLocalGitCacheScopeRoot(
   workspaceRoot: string,
@@ -162,17 +108,29 @@ export async function probeInlineChatRepository(params: {
     if (isGenuineNotGitRepoError(error)) {
       const hasCorruptMarker =
         !isWslUncPath(workspaceRoot) &&
-        listAncestorDirsUpTo(target.probeDir, workspaceRoot).some(hasLocalDotGitMarker)
+        (
+          await Promise.all(
+            listAncestorDirsUpTo(target.probeDir, workspaceRoot).map(hasLocalDotGitMarker)
+          )
+        ).some(Boolean)
       if (options.workspaceKind === 'git' || hasCorruptMarker) {
         return { kind: 'unavailable', identity: { kind: 'unavailable', reason: 'git-error' } }
       }
       const scopeRoot = isWslUncPath(workspaceRoot) ? target.probeDir : workspaceRoot
+      const [repoCommonDirKey, repoRoot, normalizedRepoRoot] = await Promise.all([
+        buildInlineChatFolderRepoKey(workspaceRoot, { platform }),
+        resolveHostExecutablePath(workspaceRoot, platform),
+        normalizeInlineChatIdentityPath(workspaceRoot, { platform })
+      ])
+      const lexicalWorkspace = normalizeInlineChatLexicalPath(workspaceRoot, { platform })
       const folderEntry: CachedInlineChatIdentityEntry = {
         kind: 'folder',
-        repoCommonDirKey: buildInlineChatFolderRepoKey(workspaceRoot, { platform }),
-        repoRoot: resolveHostExecutablePath(workspaceRoot, platform),
-        normalizedRepoRoot: normalizeInlineChatIdentityPath(workspaceRoot, { platform }),
-        scopeRoot
+        repoCommonDirKey,
+        repoRoot,
+        normalizedRepoRoot,
+        scopeRoot,
+        aliasPaths:
+          lexicalWorkspace === workspaceRoot ? [workspaceRoot] : [workspaceRoot, lexicalWorkspace]
       }
       return {
         kind: 'resolved',
@@ -189,14 +147,18 @@ export async function probeInlineChatRepository(params: {
   }
 
   const { stdout: revParseStdout, target } = probeResult
+  const resolvedCwd = canUseHostRealPath(target.probeDir, process.platform)
+    ? ((await resolveRealPathAsync(target.probeDir)) ?? target.probeDir)
+    : target.probeDir
   const parsed = parseGitRevParsePaths(revParseStdout, target.probeDir, {
-    wslDistro: effectiveWslDistro
+    wslDistro: effectiveWslDistro,
+    resolvedCwd
   })
   if (!parsed) {
     return { kind: 'unavailable', identity: { kind: 'unavailable', reason: 'git-error' } }
   }
 
-  const hostRepoRoot = resolveHostExecutablePath(
+  const hostRepoRoot = await resolveHostExecutablePath(
     translateGitToplevelToHostPath(parsed.toplevel, target.probeDir, effectiveWslDistro),
     platform
   )
@@ -210,7 +172,7 @@ export async function probeInlineChatRepository(params: {
   let trunkRef: string | null
   try {
     const [remoteResult, resolvedTrunk] = await Promise.all([
-      exec(['remote', '-v'], buildGitOptions(hostRepoRoot, options, effectiveWslDistro)),
+      exec(['remote', '-v'], buildRepoProbeGitOptions(hostRepoRoot, options, effectiveWslDistro)),
       resolveTrunkRef(hostRepoRoot, {
         worktreeBaseRef: options.worktreeBaseRef,
         wslDistro: effectiveWslDistro,
@@ -236,14 +198,16 @@ export async function probeInlineChatRepository(params: {
     }
   }
 
-  const normalizedRepoRoot = normalizeInlineChatIdentityPath(hostRepoRoot, {
-    platform,
-    wslDistro: effectiveWslDistro
-  })
-  const normalizedWorkspace = normalizeInlineChatIdentityPath(workspaceRoot, {
-    platform,
-    wslDistro: effectiveWslDistro
-  })
+  const [normalizedRepoRoot, normalizedWorkspace] = await Promise.all([
+    normalizeInlineChatIdentityPath(hostRepoRoot, {
+      platform,
+      wslDistro: effectiveWslDistro
+    }),
+    normalizeInlineChatIdentityPath(workspaceRoot, {
+      platform,
+      wslDistro: effectiveWslDistro
+    })
+  ])
   const scopeRoot = isWslUncPath(workspaceRoot)
     ? target.probeDir
     : selectLocalGitCacheScopeRoot(
@@ -254,34 +218,43 @@ export async function probeInlineChatRepository(params: {
         target.probeDir
       )
   const isDrvfsCommonDir = /^[A-Za-z]:[\\/]/.test(hostCommonDir)
-  const gitEntry: CachedInlineChatIdentityEntry = {
-    kind: 'git',
-    repoCommonDirKey: buildInlineChatGitRepoKey(parsed.commonDir, {
+  const [repoCommonDirKey, gitCommonDir, watchedStamps, hadDotGitMarker] = await Promise.all([
+    buildInlineChatGitRepoKey(parsed.commonDir, {
       wslDistro: effectiveWslDistro,
       platform,
       caseInsensitivePosix: isDrvfsCommonDir
     }),
-    repoRoot: hostRepoRoot,
-    normalizedRepoRoot,
-    gitCommonDir: normalizeInlineChatIdentityPath(
-      effectiveWslDistro ? parsed.commonDir : hostCommonDir,
-      {
-        platform,
-        resolveRealPath: effectiveWslDistro ? false : undefined,
-        wslDistro: effectiveWslDistro,
-        caseInsensitivePosix: isDrvfsCommonDir
-      }
-    ),
-    remoteKeys: extractInlineChatRemoteKeys(remoteStdout),
-    trunkRef,
-    ...(effectiveWslDistro ? { wslDistro: effectiveWslDistro } : {}),
-    watchedStamps: snapshotGitMetadataStamps(
+    normalizeInlineChatIdentityPath(effectiveWslDistro ? parsed.commonDir : hostCommonDir, {
+      platform,
+      resolveRealPath: effectiveWslDistro ? false : undefined,
+      wslDistro: effectiveWslDistro,
+      caseInsensitivePosix: isDrvfsCommonDir
+    }),
+    snapshotGitMetadataStamps(
       hostCommonDir,
       buildConfiguredBaseRefCandidates(options.worktreeBaseRef),
       trunkRef
     ),
-    hadDotGitMarker: !isWslUncPath(scopeRoot) && hasLocalDotGitMarker(scopeRoot),
-    scopeRoot
+    isWslUncPath(scopeRoot) ? Promise.resolve(false) : hasLocalDotGitMarker(scopeRoot)
+  ])
+  const lexicalWorkspace = normalizeInlineChatLexicalPath(workspaceRoot, {
+    platform,
+    wslDistro: effectiveWslDistro
+  })
+  const gitEntry: CachedInlineChatIdentityEntry = {
+    kind: 'git',
+    repoCommonDirKey,
+    repoRoot: hostRepoRoot,
+    normalizedRepoRoot,
+    gitCommonDir,
+    remoteKeys: extractInlineChatRemoteKeys(remoteStdout),
+    trunkRef,
+    ...(effectiveWslDistro ? { wslDistro: effectiveWslDistro } : {}),
+    watchedStamps,
+    hadDotGitMarker,
+    scopeRoot,
+    aliasPaths:
+      lexicalWorkspace === workspaceRoot ? [workspaceRoot] : [workspaceRoot, lexicalWorkspace]
   }
   return {
     kind: 'resolved',
