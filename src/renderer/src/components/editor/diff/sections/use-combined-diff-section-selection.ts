@@ -6,6 +6,7 @@ import {
   normalizeRelativePath,
   relativePathInsideRoot
 } from '../../../../../../shared/file-access/cross-platform-path'
+import type { InlineChatSelectionContext } from '../../agent-selection/inline-chat-selection-eligibility'
 import { useDiffViewerSelection } from '../../agent-selection/install-editor-selection-agent-actions'
 import type { DiffSection } from './diff-section-types'
 
@@ -88,13 +89,45 @@ export function useCombinedDiffSectionSelection(
   mountedEditor: monacoEditor.ICodeEditor | null,
   section: DiffSection,
   language: string,
-  worktreeId?: string
+  worktreeId?: string,
+  inlineChatOptions?: {
+    readonly fileId?: string
+    readonly runtimeEnvironmentId?: string | null
+    readonly isLargeDiffLimited?: boolean
+  }
 ): void {
   const resolved = resolveCombinedDiffSectionTarget(section, worktreeId)
+  const disableInlineChat =
+    !worktreeId ||
+    worktreeId.startsWith('github-pr:') ||
+    inlineChatOptions?.isLargeDiffLimited === true ||
+    resolved.sourceWorktreeId !== worktreeId
+  const sharedInlineChat: InlineChatSelectionContext = disableInlineChat
+    ? { disabled: true }
+    : {
+        ...(inlineChatOptions?.fileId ? { fileId: inlineChatOptions.fileId } : {}),
+        ...(inlineChatOptions?.runtimeEnvironmentId !== undefined
+          ? { runtimeEnvironmentId: inlineChatOptions.runtimeEnvironmentId }
+          : {}),
+        combinedSectionArea: section.area ?? null
+      }
+  const modifiedInlineChat: InlineChatSelectionContext =
+    !disableInlineChat && section.area === 'unstaged'
+      ? {
+          ...sharedInlineChat,
+          isDirty: section.dirty,
+          ...(section.diffResult?.kind === 'text'
+            ? { baselineText: section.diffResult.modifiedContent }
+            : {})
+        }
+      : sharedInlineChat
+
   useDiffViewerSelection(diffEditorRef, mountedEditor, {
     relativePath: resolved.relativePath,
     originalRelativePath: resolved.originalRelativePath,
     language,
-    worktreeId: resolved.sourceWorktreeId
+    worktreeId: resolved.sourceWorktreeId,
+    originalInlineChat: sharedInlineChat,
+    modifiedInlineChat
   })
 }

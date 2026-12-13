@@ -7,6 +7,17 @@ export type InlineChatCopy = {
   shortcutTitle: string
   shortcutDescription: string
   newThread: string
+  clearDisabled: string
+  commandDisabled: string
+  sending: string
+  attachmentNotSent: string
+  selectionRequired: string
+  resumeDraft: string
+  sendFailed: string
+  attachmentFailed: string
+  agentUnavailable: string
+  historyUnavailable: string
+  modelDefault: string
   renameThread: string
   renamePlaceholder: string
   deleteThread: string
@@ -60,6 +71,32 @@ export function getInlineChatCopy(t: Translate = translate): InlineChatCopy {
       'Open an inline chat anchored to the current editor selection'
     ),
     newThread: t('inlineChat.newThread', 'New thread'),
+    commandDisabled: t(
+      'inlineChat.commandDisabled',
+      'This chat command is unavailable in inline chat. Use the controls below for model and permission changes.'
+    ),
+    sending: t('inlineChat.sending', 'Sending…'),
+    selectionRequired: t(
+      'inlineChat.selectionRequired',
+      'Select text in this editor and open Inline chat again to send this draft.'
+    ),
+    resumeDraft: t(
+      'inlineChat.resumeDraft',
+      'A draft needs attention. Choose New thread to review and retry it.'
+    ),
+    attachmentNotSent: t(
+      'inlineChat.attachmentNotSent',
+      'The chat was created but the message and attachments were not sent. Send again to retry.'
+    ),
+    clearDisabled: t(
+      'inlineChat.clearDisabled',
+      'Use New thread instead of /clear in inline chat.'
+    ),
+    sendFailed: t('inlineChat.sendFailed', 'Could not send the message. Try again.'),
+    attachmentFailed: t('inlineChat.attachmentFailed', 'Could not attach files to this chat.'),
+    agentUnavailable: t('inlineChat.agentUnavailable', 'This agent is unavailable on this host.'),
+    historyUnavailable: t('inlineChat.historyUnavailable', 'Could not load this conversation.'),
+    modelDefault: t('inlineChat.modelDefault', 'Default model'),
     renameThread: t('inlineChat.renameThread', 'Rename thread'),
     renamePlaceholder: t('inlineChat.renamePlaceholder', 'Thread title'),
     deleteThread: t('inlineChat.deleteThread', 'Delete thread'),

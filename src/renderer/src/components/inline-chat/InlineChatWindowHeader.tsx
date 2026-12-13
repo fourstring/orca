@@ -35,7 +35,7 @@ export type InlineChatWindowHeaderProps = {
   errorMessage?: string | null
   onDismissError?: () => void
   onSelectThread: (anchorId: string, threadId: string, sessionId: string) => void
-  onNewThread: () => void
+  onNewThread?: () => void
   onRenameThread?: (threadId: string, title: string) => Promise<void> | void
   onDeleteThread?: (
     threadId: string
@@ -172,22 +172,24 @@ export function InlineChatWindowHeader({
         ) : null}
 
         <div data-no-drag="true" className="flex shrink-0 items-center gap-0.5">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={copy.newThread}
-                onClick={actions.handleNewThreadClick}
-              >
-                <Plus className="size-3.5" aria-hidden="true" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="top" sideOffset={4}>
-              {copy.newThread}
-            </TooltipContent>
-          </Tooltip>
+          {onNewThread ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={copy.newThread}
+                  onClick={actions.handleNewThreadClick}
+                >
+                  <Plus className="size-3.5" aria-hidden="true" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="top" sideOffset={4}>
+                {copy.newThread}
+              </TooltipContent>
+            </Tooltip>
+          ) : null}
 
           {onMinimize ? (
             <Tooltip>

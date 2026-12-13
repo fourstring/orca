@@ -8,6 +8,7 @@ import { BrowserWebAuthnAccountDialog } from './components/browser-pane/page-pro
 import { BrowserExtensionInstallDialog } from './components/browser-pane/page-prompts/browser-extension-install-dialog'
 import { BrowserPagePrompts } from './components/browser-pane/page-prompts/browser-page-prompts'
 import { LinkRoutingPreferenceDialogProvider } from './components/link-actions/link-routing-preference-dialog'
+import { InlineChatFloatingHost } from './components/inline-chat/InlineChatFloatingHost'
 import { SkillFreshnessNudge } from './components/skills/freshness/SkillFreshnessNudge'
 import PinnedTabCloseDialog from './components/terminal-pane/layout/close/PinnedTabCloseDialog'
 import RunningTerminalCloseDialog from './components/terminal-pane/layout/close/RunningTerminalCloseDialog'
@@ -133,6 +134,7 @@ function App(): React.JSX.Element {
                 )}
                 <SpaceWindowStatePublisher />
                 <AppWorkspaceShell layout={layout} floatingWorkspace={floatingWorkspace} />
+                <InlineChatFloatingHost />
                 <AppRootSurfaces
                   floatingWorkspace={floatingWorkspace}
                   onboardingGate={onboardingGate}

@@ -167,7 +167,10 @@ export function MarkdownPreviewSurface({
           data-markdown-preview-incomplete={largePreview || undefined}
         >
           {frontMatter && frontmatterVisible ? (
-            <div className="mb-4 rounded border border-border/60 bg-muted/40 px-3 py-2">
+            <div
+              className="mb-4 rounded border border-border/60 bg-muted/40 px-3 py-2"
+              data-markdown-preview-non-source="true"
+            >
               <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
                 {t('auto.components.editor.MarkdownPreview.2b2b31382c', 'Front Matter')}
               </div>
@@ -178,7 +181,10 @@ export function MarkdownPreviewSurface({
           ) : null}
           {largePreview ? (
             <>
-              <p className="relative text-xs text-muted-foreground">
+              <p
+                className="relative text-xs text-muted-foreground"
+                data-markdown-preview-non-source="true"
+              >
                 {t(
                   'editor.markdownPreview.largeNotice',
                   'Large preview. Use source view to copy the complete document. PDF export is unavailable.'
@@ -215,14 +221,22 @@ export function MarkdownPreviewSurface({
                   activeAnnotationBlockKey={foundation.activeAnnotationBlockKey}
                 />
               ) : documentState.status === 'error' ? (
-                <p role="alert" className="text-sm text-muted-foreground">
+                <p
+                  role="alert"
+                  className="text-sm text-muted-foreground"
+                  data-markdown-preview-non-source="true"
+                >
                   {t(
                     'editor.markdownPreview.processingFailed',
                     'This document cannot be rendered within the preview limits. Open source view to read the complete file.'
                   )}
                 </p>
               ) : (
-                <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+                <p
+                  role="status"
+                  className="flex items-center gap-2 text-sm text-muted-foreground"
+                  data-markdown-preview-non-source="true"
+                >
                   <Loader2 className="size-4 animate-spin" />
                   {t('editor.markdownPreview.preparing', 'Preparing preview…')}
                 </p>

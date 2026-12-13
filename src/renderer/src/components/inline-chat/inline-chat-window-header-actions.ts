@@ -17,6 +17,14 @@ import type { InlineChatWindowHeaderBusyAction } from './InlineChatWindowHeaderS
 
 type InFlightAction = InlineChatWindowHeaderBusyAction & { token: number }
 
+async function runHeaderTask(task: () => Promise<void>, release: () => void): Promise<void> {
+  try {
+    await task()
+  } finally {
+    release()
+  }
+}
+
 export type UseInlineChatWindowHeaderActionsParams = {
   mode: 'thread' | 'draft'
   contextKey: string
@@ -25,7 +33,7 @@ export type UseInlineChatWindowHeaderActionsParams = {
   busyAction: InlineChatWindowHeaderBusyAction | null
   copy: InlineChatCopy
   onSelectThread: (anchorId: string, threadId: string, sessionId: string) => void
-  onNewThread: () => void
+  onNewThread?: () => void
   onRenameThread?: (threadId: string, title: string) => Promise<void> | void
   onDeleteThread?: (
     threadId: string
@@ -113,10 +121,9 @@ export function useInlineChatWindowHeaderActions({
       inFlightActionRef.current = { token, kind, threadId }
       const capturedContextKey = liveRef.current.contextKey
       setLocalBusyAction({ kind, threadId })
-      void (async () => {
-        try {
-          await task(capturedContextKey)
-        } finally {
+      void runHeaderTask(
+        () => task(capturedContextKey),
+        () => {
           if (inFlightActionRef.current?.token === token) {
             inFlightActionRef.current = null
             if (isMountedRef.current) {
@@ -124,7 +131,7 @@ export function useInlineChatWindowHeaderActions({
             }
           }
         }
-      })()
+      )
     },
     []
   )
@@ -280,7 +287,7 @@ export function useInlineChatWindowHeaderActions({
   const handleNewThreadClick = useCallback(() => {
     closeSwitcherAndResetRename()
     setLocalErrorState(null)
-    onNewThread()
+    onNewThread?.()
   }, [closeSwitcherAndResetRename, onNewThread])
 
   const clearLocalError = useCallback(() => {

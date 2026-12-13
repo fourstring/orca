@@ -14,6 +14,7 @@ export type DiffSectionItemProps = {
   isDark: boolean
   sectionHeight: number | undefined
   worktreeId?: string
+  combinedDiffFileId?: string
   workspaceRootPath?: string
   isSurfaceVisible?: boolean
   /** The combined diff's tab; its review notes belong to the copy it names. */

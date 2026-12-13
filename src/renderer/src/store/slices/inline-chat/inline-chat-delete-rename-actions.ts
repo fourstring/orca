@@ -6,6 +6,7 @@ import {
   renameInlineChatThread as rpcRenameInlineChatThread
 } from '@/runtime/inline-chat/inline-chat-rpc-client'
 import type { AppState } from '../../types'
+import { transitionInlineChatWindows } from './inline-chat-window-transitions'
 import {
   patchThreadMetadataInResolutions,
   removeAnchorFromResolutions,
@@ -19,7 +20,6 @@ import {
 import type { InlineChatSlice } from './inline-chat-store-types'
 import {
   patchThreadMetadataInWindow,
-  pruneHiddenByFile,
   syncWindowAfterAnchorDeletion,
   syncWindowAfterThreadDeletion
 } from './inline-chat-window-sync'
@@ -69,6 +69,13 @@ function findAnchorIdForThread(
       )
     if (hit) {
       return hit.anchorId
+    }
+  }
+  for (const win of [active, ...Object.values(state.inlineChatHiddenByFileId)]) {
+    const parked =
+      win?.hostId === hostId && win.parkedComposers?.find((item) => item.threadId === threadId)
+    if (parked) {
+      return parked.anchorId
     }
   }
   return undefined
@@ -134,28 +141,15 @@ export function createInlineChatDeleteRenameActions(
       if (result.outcome !== 'deleted') {
         return result
       }
+      const anchorDeleted = result.deletedAnchorId !== undefined
+      const targetAnchorId =
+        result.deletedAnchorId ?? findAnchorIdForThread(get(), hostId, params.threadId)
+      if (!targetAnchorId) {
+        return result
+      }
+      get().observeInlineChatAnchorChange(hostId, targetAnchorId)
       set((state) => {
-        const anchorDeleted = result.deletedAnchorId !== undefined
-        const targetAnchorId =
-          result.deletedAnchorId ?? findAnchorIdForThread(state, hostId, params.threadId)
-        if (!targetAnchorId) {
-          return state
-        }
-        const nextHidden = pruneHiddenByFile(state.inlineChatHiddenByFileId, (entry) => {
-          if (entry.hostId !== hostId) {
-            return entry
-          }
-          if (entry.mode === 'draft') {
-            return anchorDeleted && entry.existingAnchorId === targetAnchorId
-              ? { ...entry, existingAnchorId: null }
-              : entry
-          }
-          if (entry.anchorId !== targetAnchorId) {
-            return entry
-          }
-          return anchorDeleted || entry.threadId === params.threadId ? null : entry
-        })
-        return commitInlineChatSlicePatch(
+        return transitionInlineChatWindows(
           state,
           removeThreadFromResolutions(
             state.inlineChatFileResolutions,
@@ -164,14 +158,14 @@ export function createInlineChatDeleteRenameActions(
             params.threadId,
             anchorDeleted
           ),
-          syncWindowAfterThreadDeletion(
-            state.inlineChatFloatingWindow,
-            hostId,
-            targetAnchorId,
-            params.threadId,
-            anchorDeleted
-          ),
-          nextHidden
+          (win) =>
+            syncWindowAfterThreadDeletion(
+              win,
+              hostId,
+              targetAnchorId,
+              params.threadId,
+              anchorDeleted
+            )
         )
       })
       return result
@@ -188,24 +182,12 @@ export function createInlineChatDeleteRenameActions(
         invalidateWorktreesContainingAnchor(get, hostId, params.anchorId)
         return result
       }
+      get().observeInlineChatAnchorChange(hostId, params.anchorId)
       set((state) => {
-        const nextHidden = pruneHiddenByFile(state.inlineChatHiddenByFileId, (entry) => {
-          if (entry.hostId !== hostId) {
-            return entry
-          }
-          if (entry.mode === 'thread' && entry.anchorId === params.anchorId) {
-            return null
-          }
-          if (entry.mode === 'draft' && entry.existingAnchorId === params.anchorId) {
-            return { ...entry, existingAnchorId: null }
-          }
-          return entry
-        })
-        return commitInlineChatSlicePatch(
+        return transitionInlineChatWindows(
           state,
           removeAnchorFromResolutions(state.inlineChatFileResolutions, hostId, params.anchorId),
-          syncWindowAfterAnchorDeletion(state.inlineChatFloatingWindow, hostId, params.anchorId),
-          nextHidden
+          (win) => syncWindowAfterAnchorDeletion(win, hostId, params.anchorId)
         )
       })
       return result

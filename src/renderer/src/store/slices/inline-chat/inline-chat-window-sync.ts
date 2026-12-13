@@ -1,25 +1,34 @@
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 import type {
   InlineChatThreadLiveState,
-  InlineChatViewTarget,
   ResolvedInlineAnchor,
   ResolvedInlineChatThread,
   ResolveInlineChatsForFileResult
 } from '../../../../../shared/inline-chat/inline-chat-types'
 import { patchAnchorThread } from './inline-chat-resolution-patches'
+import {
+  detachInlineChatDraft,
+  retargetInlineChatDraft,
+  retargetInlineChatThread,
+  type InlineChatWindowReanchorTarget
+} from './inline-chat-thread-owner'
+import {
+  forgetInlineChatComposers,
+  moveInlineChatComposer,
+  survivingInlineChatWindow
+} from './inline-chat-composer-lifetime'
 import { areResolvedInlineAnchorsEqual } from './inline-chat-state-equality'
 import type {
   InlineChatFloatingWindowState,
   InlineChatRememberedFileWindow
 } from './inline-chat-store-types'
 
-type HiddenByFileMap = Record<string, InlineChatRememberedFileWindow>
+export {
+  retargetSnapshotAnchorId,
+  type InlineChatWindowReanchorTarget
+} from './inline-chat-thread-owner'
 
-export type InlineChatWindowReanchorTarget = {
-  filePath: string
-  viewTarget: InlineChatViewTarget
-  resolutionKey?: string | null
-}
+type HiddenByFileMap = Record<string, InlineChatRememberedFileWindow>
 
 export function patchThreadLiveStateInWindow(
   win: InlineChatFloatingWindowState | null,
@@ -90,15 +99,17 @@ export function insertThreadIntoWindow(
     nextSnapshot = { ...nextSnapshot, threads: nextThreads }
   }
   const shouldSwitch =
-    switchIfSourceThreadId !== undefined && win.threadId === switchIfSourceThreadId
+    !win.historyOnly &&
+    switchIfSourceThreadId !== undefined &&
+    win.threadId === switchIfSourceThreadId
   if (!shouldSwitch && nextSnapshot === win.anchorSnapshot) {
     return win
   }
-  return {
+  return moveInlineChatComposer(win, {
     ...win,
     ...(shouldSwitch ? { threadId: thread.threadId, sessionId: thread.sessionId } : {}),
     anchorSnapshot: nextSnapshot
-  }
+  })
 }
 
 export function syncWindowAfterAnchorDeletion(
@@ -109,11 +120,12 @@ export function syncWindowAfterAnchorDeletion(
   if (!win || win.hostId !== hostId) {
     return win
   }
+  win = forgetInlineChatComposers(win, anchorId)
   if (win.mode === 'thread' && win.anchorId === anchorId) {
-    return null
+    return survivingInlineChatWindow(win)
   }
   if (win.mode === 'draft' && win.existingAnchorId === anchorId) {
-    return { ...win, existingAnchorId: null }
+    return detachInlineChatDraft(win)
   }
   return win
 }
@@ -128,16 +140,15 @@ export function syncWindowAfterThreadDeletion(
   if (!win || win.hostId !== hostId) {
     return win
   }
+  if (anchorDeleted) {
+    return syncWindowAfterAnchorDeletion(win, hostId, anchorId)
+  }
+  win = forgetInlineChatComposers(win, anchorId, threadId)
   if (win.mode === 'draft') {
-    return anchorDeleted && win.existingAnchorId === anchorId
-      ? { ...win, existingAnchorId: null }
-      : win
+    return win
   }
   if (win.anchorId !== anchorId) {
     return win
-  }
-  if (anchorDeleted) {
-    return null
   }
   const remaining = win.anchorSnapshot
     ? win.anchorSnapshot.threads.filter((thread) => thread.threadId !== threadId)
@@ -150,32 +161,20 @@ export function syncWindowAfterThreadDeletion(
   if (win.threadId === threadId) {
     const fallback = remaining[0]
     if (!fallback) {
-      return null
+      return survivingInlineChatWindow(win)
     }
-    return {
-      ...win,
-      threadId: fallback.threadId,
-      sessionId: fallback.sessionId,
-      anchorSnapshot: nextSnapshot
-    }
-  }
-  return nextSnapshot === win.anchorSnapshot ? win : { ...win, anchorSnapshot: nextSnapshot }
-}
-
-export function retargetSnapshotAnchorId(
-  snapshot: ResolvedInlineAnchor | null,
-  survivingAnchorId: string
-): ResolvedInlineAnchor | null {
-  if (!snapshot || snapshot.anchorId === survivingAnchorId) {
-    return snapshot
-  }
-  return {
-    ...snapshot,
-    anchorId: survivingAnchorId,
-    threads: snapshot.threads.map((thread) =>
-      thread.anchorId === survivingAnchorId ? thread : { ...thread, anchorId: survivingAnchorId }
+    return moveInlineChatComposer(
+      win,
+      {
+        ...win,
+        threadId: fallback.threadId,
+        sessionId: fallback.sessionId,
+        anchorSnapshot: nextSnapshot
+      },
+      true
     )
   }
+  return nextSnapshot === win.anchorSnapshot ? win : { ...win, anchorSnapshot: nextSnapshot }
 }
 
 export function syncWindowAfterAnchorMerge(
@@ -184,45 +183,53 @@ export function syncWindowAfterAnchorMerge(
   mergedFromAnchorId: string,
   survivingAnchorId: string,
   updatedAnchor?: ResolvedInlineAnchor | null,
-  targetUpdate?: InlineChatWindowReanchorTarget
+  targetUpdate?: InlineChatWindowReanchorTarget,
+  anchorFilePath = updatedAnchor?.anchorFilePath
 ): InlineChatFloatingWindowState | null {
   if (!win || win.hostId !== hostId) {
     return win
   }
-  if (win.mode === 'draft' && win.existingAnchorId === mergedFromAnchorId) {
-    return { ...win, existingAnchorId: survivingAnchorId }
+  const slots = win.parkedComposers
+  const parkedComposers = slots?.map((slot) =>
+    retargetInlineChatThread(
+      slot,
+      mergedFromAnchorId,
+      survivingAnchorId,
+      updatedAnchor,
+      targetUpdate
+    )
+  )
+  if (parkedComposers?.some((item, index) => item !== slots?.[index])) {
+    win = { ...win, parkedComposers }
   }
-  if (
-    win.mode === 'thread' &&
-    (win.anchorId === mergedFromAnchorId || win.anchorId === survivingAnchorId)
-  ) {
-    const nextSnapshot =
-      updatedAnchor !== undefined
-        ? updatedAnchor
-        : retargetSnapshotAnchorId(win.anchorSnapshot, survivingAnchorId)
-    const nextFilePath = targetUpdate?.filePath ?? win.filePath
-    const nextViewTarget = targetUpdate?.viewTarget ?? win.viewTarget
-    const nextResolutionKey =
-      targetUpdate?.resolutionKey !== undefined ? targetUpdate.resolutionKey : win.resolutionKey
-    if (
-      win.anchorId === survivingAnchorId &&
-      areResolvedInlineAnchorsEqual(win.anchorSnapshot, nextSnapshot) &&
-      nextFilePath === win.filePath &&
-      nextViewTarget === win.viewTarget &&
-      nextResolutionKey === win.resolutionKey
-    ) {
-      return win
-    }
-    return {
-      ...win,
-      anchorId: survivingAnchorId,
-      filePath: nextFilePath,
-      viewTarget: nextViewTarget,
-      resolutionKey: nextResolutionKey,
-      anchorSnapshot: nextSnapshot
+  if (win.mode === 'draft') {
+    return retargetInlineChatDraft(
+      win,
+      mergedFromAnchorId,
+      survivingAnchorId,
+      targetUpdate,
+      anchorFilePath
+    )
+  }
+  if (win.parkedDraft) {
+    const parkedDraft = retargetInlineChatDraft(
+      win.parkedDraft,
+      mergedFromAnchorId,
+      survivingAnchorId,
+      targetUpdate,
+      anchorFilePath
+    )
+    if (parkedDraft !== win.parkedDraft) {
+      win = { ...win, parkedDraft }
     }
   }
-  return win
+  return retargetInlineChatThread(
+    win,
+    mergedFromAnchorId,
+    survivingAnchorId,
+    updatedAnchor,
+    targetUpdate
+  )
 }
 
 export function syncWindowFromResolvedResult(
@@ -249,12 +256,16 @@ export function syncWindowFromResolvedResult(
     if (!fallback) {
       return null
     }
-    return {
-      ...win,
-      threadId: fallback.threadId,
-      sessionId: fallback.sessionId,
-      anchorSnapshot: found
-    }
+    return moveInlineChatComposer(
+      win,
+      {
+        ...win,
+        threadId: fallback.threadId,
+        sessionId: fallback.sessionId,
+        anchorSnapshot: found
+      },
+      true
+    )
   }
   if (areResolvedInlineAnchorsEqual(win.anchorSnapshot, found)) {
     return win

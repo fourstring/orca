@@ -35,6 +35,7 @@ export function DiffSectionItem({
   isDark,
   sectionHeight,
   worktreeId,
+  combinedDiffFileId,
   workspaceRootPath,
   isSurfaceVisible = true,
   noteSource = NO_RESOURCE_EVIDENCE,
@@ -215,7 +216,11 @@ export function DiffSectionItem({
     isLargeDiffLimited,
     setSectionHeights
   })
-  useCombinedDiffSectionSelection(diffEditorRef, modifiedEditor, section, language, worktreeId)
+  useCombinedDiffSectionSelection(diffEditorRef, modifiedEditor, section, language, worktreeId, {
+    fileId: combinedDiffFileId,
+    runtimeEnvironmentId: noteSource.runtimeEnvironmentId,
+    isLargeDiffLimited
+  })
 
   const handleMount: DiffOnMount = (editor, _monaco) => {
     diffEditorRef.current = editor

@@ -2,7 +2,7 @@ import type { QueuedEditLeaseLoss } from '../../../../../../shared/native-chat/i
 import { queuedEditPublicationKey } from '../../../../../../shared/native-chat/input/queued-messages/queued-message-edit-publication'
 // Edit inside the card while prompts own the composer; host owns durable content, this pane owns typing, a delivery hold lease and compare-and-set Save.
 
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef } from 'react'
+import { useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef } from 'react'
 import { toast } from 'sonner'
 import { structuredAgentSessionHostKey } from '@/runtime/native-chat/host-capabilities/structured-agent-session-host-capability'
 import type { AgentSessionQueuedMessageUpdateResult } from '../../../../../../shared/agent-session/requests/agent-session-queued-message-wire'
@@ -16,6 +16,7 @@ import {
 import { queuedEditNotice } from './queued-message-edit-notices'
 import {
   createNativeChatQueuedEditDraft,
+  NativeChatQueuedEditHandBackContext,
   discardNativeChatQueuedEdit,
   handBackNativeChatQueuedEdit,
   nativeChatQueuedEditDirty,
@@ -39,6 +40,7 @@ import {
 export function useStructuredAgentSessionQueuedEdit(args: StructuredQueuedEditArgs) {
   const { transport, messages, cards, submissions, composerScopeKey, promptOpen } = args
   const { target, sessionId, capable, write } = transport
+  const handBack = useContext(NativeChatQueuedEditHandBackContext)
   const imagesCapable = transport.imagesCapable === true
   const scope = `${structuredAgentSessionHostKey(target)}:${sessionId}:${composerScopeKey ?? ''}`
   const { activeRef, shown, setShown, reopenRef } = useKeptNativeChatQueuedEdit()
@@ -199,7 +201,7 @@ export function useStructuredAgentSessionQueuedEdit(args: StructuredQueuedEditAr
       })
       const edit: Edit = {
         scope,
-        ...createNativeChatQueuedEditDraft(message.body, composerScopeKey),
+        ...createNativeChatQueuedEditDraft(message.body, composerScopeKey, handBack),
         messageId,
         body: message.body,
         baseFingerprint,
@@ -223,6 +225,7 @@ export function useStructuredAgentSessionQueuedEdit(args: StructuredQueuedEditAr
     [
       activeRef,
       capable,
+      handBack,
       composerScopeKey,
       messages,
       render,

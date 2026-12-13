@@ -1,9 +1,13 @@
 import React from 'react'
 import { lazyWithRetry as lazy } from '@/app-shell/startup/lazy-with-retry'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
-import type { GitDiffResult } from '../../../../../shared/git/diff/git-diff-compare-types'
+import type { DiffContent, FileContent } from '../loading/editor-panel-content-types'
 import type { GitStatusEntry } from '../../../../../shared/git/status/git-status-types'
 import { ConflictBanner } from '../conflict-review/ConflictComponents'
+import {
+  resolveChangesModeModifiedSource,
+  useDiffContentTargetFreshness
+} from '../diff/monaco-view/diff-viewer-inline-chat-state'
 import { getDiffContentSignature } from '../diff/sections/diff-content-signature'
 import { useTranslate } from '@/i18n/use-translate'
 
@@ -13,7 +17,9 @@ const DiffViewer = lazy(() => import('../diff/monaco-view/DiffViewer'))
 export function ChangesModeView({
   activeFile,
   dc,
+  fileContent,
   modifiedContent: workingTreeContent,
+  baselineContent,
   hasEditBuffer,
   activeConflictEntry,
   resolvedLanguage,
@@ -24,8 +30,10 @@ export function ChangesModeView({
   onSave
 }: {
   activeFile: OpenFile
-  dc: GitDiffResult | undefined
+  dc: DiffContent | undefined
+  fileContent?: FileContent
   modifiedContent: string
+  baselineContent?: string
   hasEditBuffer?: boolean
   activeConflictEntry: GitStatusEntry | null
   resolvedLanguage: string
@@ -36,6 +44,14 @@ export function ChangesModeView({
   onSave: (content: string) => Promise<boolean>
 }): React.JSX.Element {
   const t = useTranslate()
+  const effectiveFileContent =
+    fileContent ??
+    (baselineContent !== undefined ? { content: baselineContent, isBinary: false } : undefined)
+  const targetFreshness = useDiffContentTargetFreshness(activeFile, dc, {
+    fileContent: effectiveFileContent,
+    isChangesMode: true,
+    hasEditBuffer
+  })
   if (!dc) {
     return (
       <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
@@ -62,10 +78,12 @@ export function ChangesModeView({
   }
   // Matching sides render blank in Monaco; explain that Changes mode has no changes to show.
   const isDiffBodyPruned = dc.largeDiffRenderLimit?.limited === true
-  const isCurrentDecodedFile =
-    !dc.modifiedFromCommit &&
-    dc.modifiedUtf8DiskSignature !== undefined &&
-    dc.modifiedUtf8DiskSignature === activeFile.lastKnownDiskSignature
+  const { isCurrentDecodedFile } = resolveChangesModeModifiedSource({
+    activeFile,
+    diffContent: dc,
+    fileContent: effectiveFileContent,
+    editBuffer: hasEditBuffer ? workingTreeContent : undefined
+  })
   const modifiedContent =
     !hasEditBuffer && isCurrentDecodedFile ? dc.modifiedContent : workingTreeContent
   const isIdentical = !isDiffBodyPruned && dc.originalContent === modifiedContent
@@ -88,7 +106,18 @@ export function ChangesModeView({
           originalModelKey={originalModelKey}
           originalContent={dc.originalContent}
           modifiedContent={modifiedContent}
-          largeDiffRenderLimit={dc.largeDiffRenderLimit}
+          inlineChatBaselineText={
+            targetFreshness.modifiedBaselineTrusted
+              ? (targetFreshness.chosenModifiedBaselineText ?? baselineContent ?? null)
+              : null
+          }
+          inlineChatOriginalDisabled={targetFreshness.originalDisabled}
+          inlineChatModifiedDisabled={targetFreshness.modifiedDisabled}
+          inlineChatModifiedRequireLiveDraft={targetFreshness.modifiedRequiresProvenLiveDraft}
+          inlineChatViewStateId={viewStateScopeId}
+          largeDiffRenderLimit={
+            dc.largeDiffRenderLimit?.limited ? dc.largeDiffRenderLimit : undefined
+          }
           language={resolvedLanguage}
           filePath={activeFile.filePath}
           relativePath={activeFile.relativePath}

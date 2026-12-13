@@ -120,6 +120,7 @@ export function CombinedDiffSectionList({
                   isDark={isDark}
                   sectionHeight={sectionHeights[virtualItem.index]}
                   worktreeId={file.worktreeId}
+                  combinedDiffFileId={file.id}
                   workspaceRootPath={file.filePath}
                   isSurfaceVisible={isSurfaceVisible}
                   noteSource={file}

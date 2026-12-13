@@ -24,6 +24,7 @@ import { useTranslate } from '@/i18n/use-translate'
 import { useEditorConflictNavigation } from './conflict-review/useEditorConflictNavigation'
 import { useMarkdownDocuments } from './markdown/documents/useMarkdownDocuments'
 import type { MarkdownRenderState } from './markdown/render-mode/markdown-render-mode'
+import { useFileContentTargetFreshness } from './diff/monaco-view/diff-viewer-inline-chat-state'
 
 // Retry is a user act: it may start a stopped WSL distro.
 
@@ -111,6 +112,10 @@ export function EditorContent({
   reloadContent: (file: OpenFile, options?: ReloadContentOptions) => void
 }): React.JSX.Element {
   const t = useTranslate()
+  const markdownPreviewFreshness = useFileContentTargetFreshness(
+    activeFile,
+    activeFile.mode === 'markdown-preview' ? fileContents[activeFile.id] : undefined
+  )
   const editorViewStateKey =
     viewStateScopeId === activeFile.id
       ? activeFile.id
@@ -253,6 +258,13 @@ export function EditorContent({
             content={previewContent}
             filePath={activeFile.filePath}
             sourceFileId={previewSourceFileId}
+            inlineChatFileId={activeFile.id}
+            inlineChatViewStateId={viewStateScopeId}
+            inlineChatBaselineText={
+              markdownPreviewFreshness.baselineTrusted ? fileContent.content : null
+            }
+            inlineChatDisabled={markdownPreviewFreshness.disabled}
+            inlineChatRequireProvenLiveDraft={markdownPreviewFreshness.requiresProvenLiveDraft}
             sourceWorktreeId={activeFile.worktreeId}
             sourceRelativePath={activeFile.relativePath}
             sourceRuntimeEnvironmentId={activeFile.runtimeEnvironmentId}

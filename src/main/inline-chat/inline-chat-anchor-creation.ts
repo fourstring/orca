@@ -7,6 +7,7 @@ import {
   normalizeInlineChatRelativePath
 } from '../../shared/inline-chat/inline-chat-path-validation'
 import type { InlineChatUncommittedSource } from '../../shared/inline-chat/inline-chat-types'
+import { doesInlineChatSelectionMatchLines } from '../../shared/inline-chat/inline-chat-selection-match'
 import {
   buildAnchorSharedFields,
   buildCommitClassification,
@@ -56,6 +57,14 @@ function extractReadableText(
   return { text: result.text, lossless: true }
 }
 
+function fingerprintMutableSelection(text: string, input: ClassifyInlineChatAnchorInput) {
+  const { lines, fingerprint } = splitAndFingerprintText(text, input.range)
+  if (!doesInlineChatSelectionMatchLines(lines, input.range, input.selectedRawText)) {
+    throw new Error('The selection has changed. Select the text again and reopen Inline chat.')
+  }
+  return fingerprint
+}
+
 async function classifyFolderAnchor(
   input: ClassifyInlineChatAnchorInput,
   anchorFilePath: string
@@ -77,7 +86,7 @@ async function classifyFolderAnchor(
       ...(input.platform ? { platform: input.platform } : {})
     })
     const { text } = extractReadableText(disk, `Folder file ${anchorFilePath}`)
-    fingerprint = splitAndFingerprintText(text, input.range).fingerprint
+    fingerprint = fingerprintMutableSelection(text, input)
   }
   return {
     ...buildAnchorSharedFields(input, anchorFilePath, input.range, fingerprint),
@@ -169,7 +178,10 @@ async function classifyLiveSourceAnchor(
     currentSource,
     source === 'index' ? `Index blob :0:${anchorFilePath}` : `Working-tree file ${anchorFilePath}`
   )
-  const { fingerprint: currentFp } = splitAndFingerprintText(currentReadable.text, input.range)
+  const currentFp =
+    source === 'working-tree' && input.dirtyBuffer
+      ? splitAndFingerprintText(currentReadable.text, input.range).fingerprint
+      : fingerprintMutableSelection(currentReadable.text, input)
 
   if (headSha === null || headBlob.kind !== 'text' || !currentReadable.lossless) {
     return buildUncommittedClassification(input, anchorFilePath, source, headSha, currentFp)

@@ -1,4 +1,6 @@
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
+import type { NativeChatAgent } from '../../../../../shared/agent-launch/permissions/agent-chat-permission-support'
+import type { AgentChatPermissionMode } from '../../../../../shared/agent-launch/permissions/agent-chat-permission-mode'
 import type {
   InlineChatCapabilities,
   InlineChatCreateResult,
@@ -25,6 +27,7 @@ import type {
   InlineChatFloatingGeometry,
   InlineChatFloatingViewport
 } from './inline-chat-floating-geometry'
+import type { InlineChatReanchors } from './inline-chat-reanchor-lifetime'
 
 export type { InlineChatFloatingGeometry, InlineChatFloatingViewport }
 
@@ -42,6 +45,42 @@ export type InlineChatAnchorRect = {
   height: number
 }
 
+export type InlineChatRecovery = {
+  text: string
+  paths: string[]
+  uploadedPaths?: string[]
+  error?: string
+}
+
+export type InlineChatComposerState = InlineChatRecovery & {
+  selection?: { start: number; end: number; direction: 'forward' | 'backward' | 'none' }
+  agent: NativeChatAgent
+  permission: AgentChatPermissionMode
+  model?: string
+  attempt?: {
+    clientOperationId: string
+    clientMessageId: string
+    pending: boolean
+    error?: string
+    recovered?: InlineChatRecovery
+  }
+}
+
+export type InlineChatParkedComposer = Pick<
+  InlineChatFloatingThreadWindowState,
+  | 'anchorId'
+  | 'threadId'
+  | 'sessionId'
+  | 'composer'
+  | 'filePath'
+  | 'viewTarget'
+  | 'resolutionKey'
+  | 'surfaceKind'
+  | 'anchorRect'
+  | 'historyOnly'
+  | 'anchorSnapshot'
+> & { composerId: string }
+
 type InlineChatFloatingWindowBase = {
   hostId: ExecutionHostId
   worktree: string
@@ -52,10 +91,19 @@ type InlineChatFloatingWindowBase = {
   resolutionKey: string | null
   surfaceKind: InlineChatSurfaceKind
   anchorRect: InlineChatAnchorRect | null
+  composer?: InlineChatComposerState
+  composerId?: string
+  parkedComposers?: InlineChatParkedComposer[]
+  rememberedOwner?: { editorTabId?: string; path: string; pairingRevision?: number }
 }
 
 export type InlineChatFloatingThreadWindowState = InlineChatFloatingWindowBase & {
   mode: 'thread'
+  historyOnly?: boolean
+  parkedDraft?: Omit<
+    InlineChatFloatingDraftWindowState,
+    'fileId' | 'parkedComposers' | 'rememberedOwner'
+  >
   anchorId: string
   threadId: string
   sessionId: string
@@ -66,7 +114,9 @@ export type InlineChatFloatingDraftWindowState = InlineChatFloatingWindowBase & 
   mode: 'draft'
   draftId: string
   existingAnchorId: string | null
-  range: InlineChatLineRange
+  indexBaselineKey?: string | null
+  reanchor?: { from: string; path: string; phase: 'event' | 'reply' | 'confirmed' }
+  range: InlineChatLineRange | null
   selectedRawText: string
   selectedVisibleText: string | null
   visibleTextOccurrence: number | null
@@ -169,10 +219,12 @@ export type InlineChatMutationOptions = {
   /** Target execution host id, or explicit `null` for the local desktop host. */
   hostId: ExecutionHostId | null
   signal?: AbortSignal
+  selectForkIf?: () => boolean
 }
 
 export type InlineChatCreateMutationOptions = InlineChatMutationOptions & {
   draftId?: string
+  composerId?: string
   resolutionKey?: string | null
   openInFloatingWindow?: {
     worktreeId: string
@@ -184,9 +236,8 @@ export type InlineChatCreateMutationOptions = InlineChatMutationOptions & {
   }
 }
 
-export type InlineChatReanchorMutationOptions = InlineChatMutationOptions & {
-  resolutionKey?: string | null
-}
+export type InlineChatReanchorMutationOptions = InlineChatMutationOptions &
+  Partial<Pick<InlineChatFloatingWindowBase, 'resolutionKey' | 'surfaceKind'>>
 
 export type InlineChatInvalidateRepoOptions = {
   remoteKeys?: readonly string[]
@@ -195,6 +246,7 @@ export type InlineChatInvalidateRepoOptions = {
 }
 
 export type InlineChatSlice = {
+  observeInlineChatAnchorChange: InlineChatReanchors['observe']
   inlineChatCapabilitiesByHost: Record<string, InlineChatCapabilities>
   inlineChatFileResolutions: Record<string, InlineChatFileResolutionEntry>
   inlineChatFloatingWindow: InlineChatFloatingWindowState | null
@@ -226,9 +278,12 @@ export type InlineChatSlice = {
     remoteKeys?: readonly string[]
   ) => () => void
   openInlineChatFloatingWindow: (input: OpenInlineChatFloatingWindowInput) => void
-  openInlineChatDraft: (input: OpenInlineChatDraftInput) => void
+  openInlineChatDraft: (input: OpenInlineChatDraftInput, viewStateId?: string | null) => void
   closeInlineChatFloatingWindow: () => void
-  hideInlineChatFloatingWindowForFile: (fileId: string) => void
+  hideInlineChatFloatingWindowForFile: (
+    fileId: string,
+    owner?: InlineChatFloatingWindowBase['rememberedOwner']
+  ) => void
   restoreInlineChatFloatingWindowForFile: (fileId: string) => void
   clearInlineChatFileMemory: (fileId: string) => void
   selectInlineChatThread: (input: SelectInlineChatThreadInput) => void

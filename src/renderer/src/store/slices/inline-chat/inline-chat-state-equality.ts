@@ -48,9 +48,12 @@ export function areInlineChatAnchorRectsEqual(
 }
 
 export function areInlineChatRangesEqual(
-  left: InlineChatLineRange,
-  right: InlineChatLineRange
+  left: InlineChatLineRange | null,
+  right: InlineChatLineRange | null
 ): boolean {
+  if (!left || !right) {
+    return left === right
+  }
   return (
     left.startLine === right.startLine &&
     left.startCol === right.startCol &&
@@ -164,6 +167,7 @@ export function areFloatingWindowsEqual(
   }
   if (left.mode === 'thread' && right.mode === 'thread') {
     return (
+      Boolean(left.historyOnly) === Boolean(right.historyOnly) &&
       left.anchorId === right.anchorId &&
       left.threadId === right.threadId &&
       left.sessionId === right.sessionId &&
@@ -174,6 +178,7 @@ export function areFloatingWindowsEqual(
     return (
       left.draftId === right.draftId &&
       left.existingAnchorId === right.existingAnchorId &&
+      left.reanchor === right.reanchor &&
       areInlineChatRangesEqual(left.range, right.range) &&
       left.selectedRawText === right.selectedRawText &&
       left.selectedVisibleText === right.selectedVisibleText &&

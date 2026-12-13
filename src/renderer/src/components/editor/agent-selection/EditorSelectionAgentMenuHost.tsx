@@ -1,11 +1,21 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
-import { MessageSquarePlus, Send } from 'lucide-react'
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore
+} from 'react'
+import { MessageSquarePlus, MessageSquareText, Send } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { ShortcutKeyCombo } from '@/components/ui/ShortcutKeyCombo'
 import { preventAgentSendTargetOutsideDismiss } from '@/components/browser-pane/annotate/delivery/prevent-agent-send-target-outside-dismiss'
+import { getInlineChatCopy } from '@/i18n/inline-chat-copy'
 import { useTranslate } from '@/i18n/use-translate'
 import { useShortcutKeyDetails } from '@/lib/keyboard/useShortcutLabel'
+import { useAppStore } from '@/store/index'
 import {
   selectRunningAgentTargets,
   subscribeGlobalAgentDirectoryUpdates,
@@ -47,6 +57,54 @@ function FloatingSelectionActionBar({
   const contentRef = useRef<HTMLDivElement>(null)
   const addShortcut = useShortcutKeyDetails('editor.addSelectionToAgent')
   const sendShortcut = useShortcutKeyDetails('editor.sendSelectionToAgent')
+  const inlineChatShortcut = useShortcutKeyDetails('editor.openInlineChat')
+  const inlineChatCopy = useMemo(() => getInlineChatCopy(t), [t])
+  const inlineChatHostId = offer.inlineChat?.hostId ?? null
+  const inlineChatCapabilities = useAppStore((state) =>
+    inlineChatHostId ? state.inlineChatCapabilitiesByHost[inlineChatHostId] : undefined
+  )
+  const loadInlineChatCapabilities = useAppStore((state) => state.loadInlineChatCapabilities)
+  const [probedUnsupportedHostId, setProbedUnsupportedHostId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!inlineChatHostId || inlineChatCapabilities !== undefined) {
+      return undefined
+    }
+    let cancelled = false
+    void loadInlineChatCapabilities(inlineChatHostId)
+      .then((capabilities) => {
+        if (!cancelled && !capabilities.supported) {
+          setProbedUnsupportedHostId(inlineChatHostId)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setProbedUnsupportedHostId(inlineChatHostId)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [inlineChatCapabilities, inlineChatHostId, loadInlineChatCapabilities])
+
+  const isInlineChatUnsupported =
+    inlineChatCapabilities?.supported === false ||
+    (inlineChatCapabilities === undefined && probedUnsupportedHostId === inlineChatHostId)
+  const showInlineChatAction = offer.inlineChat != null && !isInlineChatUnsupported
+
+  const handleOpenInlineChat = useCallback(
+    (event: React.MouseEvent<HTMLButtonElement>) => {
+      event.preventDefault()
+      event.stopPropagation()
+      const inlineChatOffer = offer.inlineChat
+      if (!inlineChatOffer) {
+        return
+      }
+      clearFloatingSelectionOffer(offer.ownerId)
+      inlineChatOffer.open()
+    },
+    [offer.inlineChat, offer.ownerId]
+  )
 
   const virtualRef = useMemo(
     () => ({
@@ -140,6 +198,29 @@ function FloatingSelectionActionBar({
               />
             ) : null}
           </Button>
+          {showInlineChatAction ? (
+            <>
+              <div className="mx-0.5 h-3.5 w-px bg-border" aria-hidden />
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                data-agent-selection-action="inline-chat"
+                onClick={handleOpenInlineChat}
+              >
+                <MessageSquareText className="size-3.5 shrink-0" aria-hidden />
+                <span>{inlineChatCopy.openAction}</span>
+                {inlineChatShortcut.keys.length > 0 ? (
+                  <ShortcutKeyCombo
+                    keys={inlineChatShortcut.keys}
+                    doubleTap={inlineChatShortcut.doubleTap}
+                    size="compact"
+                    className="ml-0.5"
+                  />
+                ) : null}
+              </Button>
+            </>
+          ) : null}
         </div>
       </PopoverContent>
     </Popover>

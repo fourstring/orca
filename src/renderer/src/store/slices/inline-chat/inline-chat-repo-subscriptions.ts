@@ -20,13 +20,20 @@ type RepoSubscriptionRecord = {
   /** `null` means filter omitted because key count exceeded the 256-key protocol cap. */
   filterKeys: Set<string> | null
   streamGeneration: number
+  readyCount: number
   handle: InlineChatSubscriptionHandle | null
   abortController: AbortController | null
 }
 
+export type InlineChatSubscriptionResyncReason = 'initial' | 'reconnect'
+
 export type InlineChatSubscriptionCoordinatorCallbacks = {
   onEvent: (hostId: ExecutionHostId, event: InlineChatSubscriptionEvent) => void
-  onResync: (hostId: ExecutionHostId, repoCommonDirKey: string) => void
+  onResync: (
+    hostId: ExecutionHostId,
+    repoCommonDirKey: string,
+    reason?: InlineChatSubscriptionResyncReason
+  ) => void
 }
 
 function buildFilterKeySet(
@@ -106,7 +113,10 @@ export class InlineChatRepoSubscriptions {
         // Covers initial subscribe, filter expansion, and reconnect gaps in one debounced resync.
         onReady: () => {
           if (!record.closed && record.streamGeneration === streamGen) {
-            this.callbacks.onResync(record.hostId, record.repoCommonDirKey)
+            const reason: InlineChatSubscriptionResyncReason =
+              record.readyCount === 0 && streamGen === 1 ? 'initial' : 'reconnect'
+            record.readyCount += 1
+            this.callbacks.onResync(record.hostId, record.repoCommonDirKey, reason)
           }
         },
         onError: () => {
@@ -168,6 +178,7 @@ export class InlineChatRepoSubscriptions {
         closed: false,
         filterKeys: buildFilterKeySet(repoCommonDirKey, remoteKeys),
         streamGeneration: 0,
+        readyCount: 0,
         handle: null,
         abortController: null
       }
