@@ -1,5 +1,6 @@
-import { Editor } from '@tiptap/core'
-import type { Editor as TipTapEditor } from '@tiptap/react'
+// @vitest-environment happy-dom
+
+import { Editor } from '@tiptap/react'
 import { describe, expect, it } from 'vitest'
 import { resolveMarkdownVisibleSelectionToSourceRange } from '@/components/inline-chat/markdown/markdown-inline-anchor-mapper'
 import { extractFrontMatter } from '../markdown/source-scanning/markdown-frontmatter'
@@ -524,15 +525,14 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
     const fullWithFrontmatter = '---\ntitle: Demo\n---\nTitle\n=====\n\nBody'
     const frontMatter = extractFrontMatter(fullWithFrontmatter)
     const bodyOnly = frontMatter ? frontMatter.body : fullWithFrontmatter
+    const root = document.createElement('div')
+    document.body.appendChild(root)
     const editor = new Editor({
-      element: null,
+      element: root,
       extensions: createRichMarkdownExtensions({ codec }),
       content: encodeRawMarkdownHtmlForRichEditor(bodyOnly, codec),
       contentType: 'markdown'
     })
-    const stubRoot = {
-      getBoundingClientRect: () => ({ top: 0, left: 0, width: 200, height: 200 })
-    } as unknown as HTMLElement
 
     try {
       let bodyFrom = -1
@@ -551,8 +551,8 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
       // Without verified source, must refuse rather than falling back to canonical `# Title\n\nBody` (line 3).
       expect(
         readRichMarkdownInlineChatSelection({
-          editor: editor as unknown as TipTapEditor,
-          root: stubRoot,
+          editor,
+          root,
           relativePath: 'docs/guide.md',
           worktreeId: 'wt-1',
           markdownSource: null
@@ -561,8 +561,8 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
 
       // With verified Setext source, `Body` maps to exact line 4 (not canonical line 3).
       const setextCaptured = readRichMarkdownInlineChatSelection({
-        editor: editor as unknown as TipTapEditor,
-        root: stubRoot,
+        editor,
+        root,
         relativePath: 'docs/guide.md',
         worktreeId: 'wt-1',
         markdownSource: 'Title\n=====\n\nBody'
@@ -572,8 +572,8 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
 
       // With YAML frontmatter + Setext heading, `Body` maps to exact line 7.
       const frontmatterCaptured = readRichMarkdownInlineChatSelection({
-        editor: editor as unknown as TipTapEditor,
-        root: stubRoot,
+        editor,
+        root,
         relativePath: 'docs/guide.md',
         worktreeId: 'wt-1',
         markdownSource: fullWithFrontmatter
@@ -589,8 +589,8 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
       // Diverged/unaligned source must fail closed instead of guessing coordinates.
       expect(
         readRichMarkdownInlineChatSelection({
-          editor: editor as unknown as TipTapEditor,
-          root: stubRoot,
+          editor,
+          root,
           relativePath: 'docs/guide.md',
           worktreeId: 'wt-1',
           markdownSource: 'Title\n=====\n\nCompletely different paragraph'
@@ -598,6 +598,7 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
       ).toBeNull()
     } finally {
       editor.destroy()
+      root.remove()
     }
   })
 

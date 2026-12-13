@@ -241,7 +241,10 @@ export function InlineChatFileDrawer({
   const formattedLoadError = loadError ? (displayIpcErrorMessage(loadError, t) ?? loadError) : null
   const unavailableLabel =
     unavailableReason !== null
-      ? t('auto.components.workspace.cleanup.gitStatusErrorBlocker', 'Git status unavailable')
+      ? t(
+          'auto.components.workspace.cleanup.candidateRow.gitStatusErrorBlocker',
+          'Git status unavailable'
+        )
       : null
 
   const triggerTooltipText =

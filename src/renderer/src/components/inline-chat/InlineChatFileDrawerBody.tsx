@@ -125,7 +125,7 @@ export function InlineChatFileDrawerBody({
           <p className="min-w-0 leading-snug">
             {formattedLoadError ??
               t(
-                'auto.components.workspace.cleanup.gitStatusErrorBlocker',
+                'auto.components.workspace.cleanup.candidateRow.gitStatusErrorBlocker',
                 'Git status unavailable'
               )}
           </p>

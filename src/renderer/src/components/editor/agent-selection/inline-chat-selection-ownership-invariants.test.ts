@@ -177,10 +177,13 @@ function makeBaseState(
     floatingWorkspacePath: '/home/user'
   }
 
+  const openFiles: OpenFile[] = []
+  const activeFileId: string | null = null
+
   return {
     ...catalogState,
-    openFiles: [] as OpenFile[],
-    activeFileId: null as string | null,
+    openFiles,
+    activeFileId,
     inlineChatCapabilitiesByHost: {},
     inlineChatFileResolutions: {},
     editorDrafts: {},
