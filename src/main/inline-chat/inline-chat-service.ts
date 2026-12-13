@@ -35,6 +35,7 @@ import {
 } from './inline-chat-service-create'
 import { reanchorInlineChatServiceAnchor } from './inline-chat-service-reanchor'
 import { resolveInlineChatServiceForFile } from './inline-chat-service-resolve'
+import type { InlineChatDbWorkerClient } from './db-worker/inline-chat-db-worker-client'
 import {
   INLINE_CHAT_DATABASE_FILENAME,
   InlineChatServiceRuntimeState
@@ -47,6 +48,7 @@ export type InlineChatServiceDeps = {
   runtime: OrcaRuntimeService
   dbPath?: string
   domainDbPath?: string | null
+  dbWorkerClient?: InlineChatDbWorkerClient
   isSqliteAvailable?: () => boolean
   getHost?: () => InlineChatObservedHost | null
   ensureHost?: () => Promise<StructuredAgentSessionHost>
@@ -103,6 +105,7 @@ export class InlineChatService {
       eventBus: this.eventBus,
       dbPath: deps.dbPath,
       domainDbPath: deps.domainDbPath,
+      dbWorkerClient: deps.dbWorkerClient,
       isSqliteAvailable: deps.isSqliteAvailable,
       getHost: deps.getHost,
       ensureHost: deps.ensureHost,

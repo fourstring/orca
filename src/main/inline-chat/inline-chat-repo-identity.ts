@@ -7,6 +7,7 @@ import type { InlineChatRepoIdentitySummary } from '../../shared/inline-chat/inl
 import { gitExecFileAsync } from '../git/command-runner/git-exec-file'
 import { routeLocalGitOptions } from '../git/command-runner/host-routing/local-git-runtime-route'
 import type { LocalGitExecOptions } from '../git/refs/resolution/repo-default-base-ref'
+import { throwIfInlineChatAborted } from './inline-chat-git-error-classification'
 import { computeLexicalProbeDir, resolveProbeTarget } from './inline-chat-probe-target'
 import {
   createInlineChatRepoIdentityCache,
@@ -135,6 +136,7 @@ export function createInlineChatRepoIdentityResolver(
     callerOptions: ResolveInlineChatRepoIdentityOptions = {}
   ): Promise<InlineChatRepoIdentity> => {
     const options: ResolveInlineChatRepoIdentityOptions = { ...defaults, ...callerOptions }
+    throwIfInlineChatAborted(options.signal)
     const platform = options.platform ?? process.platform
     const exec = options.gitExec ?? gitExecFileAsync
     const useCache = callerOptions.useCache ?? callerOptions.gitExec === undefined
@@ -145,6 +147,7 @@ export function createInlineChatRepoIdentityResolver(
 
     const resolveOrProbeEntry = async (): Promise<InlineChatRepoProbeOutcome> => {
       const initialTarget = await initialTargetPromise
+      throwIfInlineChatAborted(options.signal)
       const effectiveWslDistro = resolveEffectiveWslDistro(
         initialTarget.probeDir,
         options.wslDistro
@@ -157,11 +160,15 @@ export function createInlineChatRepoIdentityResolver(
       }
 
       if (useCache) {
-        const cached = await cache.lookup({
-          ...cacheMeta,
-          workspaceRoot,
-          probeDir: initialTarget.probeDir
-        })
+        const cached = await cache.lookup(
+          {
+            ...cacheMeta,
+            workspaceRoot,
+            probeDir: initialTarget.probeDir
+          },
+          options.signal
+        )
+        throwIfInlineChatAborted(options.signal)
         if (cached) {
           return { kind: 'resolved', entry: cached, cacheScopes: [] }
         }
@@ -169,12 +176,17 @@ export function createInlineChatRepoIdentityResolver(
 
       const startGeneration = invalidationGeneration
       const runProbe = async (): Promise<InlineChatRepoProbeOutcome> => {
+        throwIfInlineChatAborted(options.signal)
         if (useCache) {
-          const cached = await cache.lookup({
-            ...cacheMeta,
-            workspaceRoot,
-            probeDir: initialTarget.probeDir
-          })
+          const cached = await cache.lookup(
+            {
+              ...cacheMeta,
+              workspaceRoot,
+              probeDir: initialTarget.probeDir
+            },
+            options.signal
+          )
+          throwIfInlineChatAborted(options.signal)
           if (cached) {
             return { kind: 'resolved', entry: cached, cacheScopes: [] }
           }
@@ -187,6 +199,7 @@ export function createInlineChatRepoIdentityResolver(
           effectiveWslDistro,
           platform
         })
+        throwIfInlineChatAborted(options.signal)
         if (useCache && outcome.kind === 'resolved' && startGeneration === invalidationGeneration) {
           const canCommit = (): boolean => startGeneration === invalidationGeneration
           for (const scope of outcome.cacheScopes) {
@@ -241,9 +254,18 @@ export function createInlineChatRepoIdentityResolver(
     }
 
     const [initialTarget, outcome] = await Promise.all([initialTargetPromise, outcomePromise])
-    return outcome.kind === 'unavailable'
-      ? outcome.identity
-      : materializeCachedIdentity(outcome.entry, initialTarget, workspaceRoot, platform)
+    throwIfInlineChatAborted(options.signal)
+    if (outcome.kind === 'unavailable') {
+      return outcome.identity
+    }
+    const materialized = await materializeCachedIdentity(
+      outcome.entry,
+      initialTarget,
+      workspaceRoot,
+      platform
+    )
+    throwIfInlineChatAborted(options.signal)
+    return materialized
   }
 
   return { resolve, invalidate }

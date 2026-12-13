@@ -3,7 +3,11 @@ import type {
   InlineChatKeepAliveOnTrunkContext,
   InlineChatKeepAliveOnTrunkHook
 } from './inline-chat-anchor-resolver-hooks'
-import type { InlineChatAnchorRecord, TrunkTrackingAnchorGuard } from './inline-chat-database-types'
+import type {
+  InlineChatAnchorRecord,
+  InlineChatAnchorTrackingRecord,
+  TrunkTrackingAnchorGuard
+} from './inline-chat-database-types'
 import { isAbortError } from './inline-chat-git-error-classification'
 import {
   buildAnchorEvictionPredicates,
@@ -49,6 +53,8 @@ function buildTrunkTrackingGuard(
   }
 }
 
+const KEEP_ALIVE_TRACKING_BATCH_SIZE = 100
+
 async function runKeepAliveOnTrunk(
   context: InlineChatKeepAliveOnTrunkContext,
   options: KeepAliveInlineChatAnchorsOptions
@@ -90,17 +96,46 @@ async function runKeepAliveOnTrunk(
     return
   }
 
-  const snapshots: CandidateTrackingSnapshot[] = await Promise.all(
-    validCandidates.map(async (candidate) => {
-      const existingRows = await db.listTrunkTrackingForAnchor(
-        candidate.anchor.id,
-        repoIdentity.repoCommonDirKey
-      )
-      const sameBranchRow =
-        existingRows.find((row) => row.branchRef === trunkTarget.branchRef) ?? null
-      return { candidate, existingRows, sameBranchRow }
-    })
+  // Candidates already anchored on `trunkTarget.commitSha` are always steady-state no-ops.
+  const candidatesToQuery = validCandidates.filter(
+    (candidate) => candidate.anchor.originCommitSha !== trunkTarget.commitSha
   )
+  if (candidatesToQuery.length === 0) {
+    return
+  }
+
+  // Sequential batched reads keep background fan-out to at most 1 queued worker call regardless of candidate count.
+  const rowsByAnchorId = new Map<string, InlineChatAnchorTrackingRecord[]>()
+  for (let start = 0; start < candidatesToQuery.length; start += KEEP_ALIVE_TRACKING_BATCH_SIZE) {
+    if (!db.isOpen() || db.readOnly) {
+      return
+    }
+    if (gitOptions.signal?.aborted) {
+      throw gitOptions.signal.reason ?? new Error('Aborted')
+    }
+    const batchAnchorIds = candidatesToQuery
+      .slice(start, start + KEEP_ALIVE_TRACKING_BATCH_SIZE)
+      .map((candidate) => candidate.anchor.id)
+    const batchRows = await db.listTrunkTrackingForAnchors(
+      batchAnchorIds,
+      repoIdentity.repoCommonDirKey
+    )
+    for (const row of batchRows) {
+      const list = rowsByAnchorId.get(row.anchorId)
+      if (list) {
+        list.push(row)
+      } else {
+        rowsByAnchorId.set(row.anchorId, [row])
+      }
+    }
+  }
+
+  const snapshots: CandidateTrackingSnapshot[] = candidatesToQuery.map((candidate) => {
+    const existingRows = rowsByAnchorId.get(candidate.anchor.id) ?? []
+    const sameBranchRow =
+      existingRows.find((row) => row.branchRef === trunkTarget.branchRef) ?? null
+    return { candidate, existingRows, sameBranchRow }
+  })
 
   const activeSnapshots = filterOutSteadyStateNoOps(snapshots, trunkTarget)
   if (activeSnapshots.length === 0) {

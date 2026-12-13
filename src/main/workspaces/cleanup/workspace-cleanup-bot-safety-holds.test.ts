@@ -42,6 +42,14 @@ import {
   resolveCandidateChatWslDistros,
   type BotUsageLimitHoldHost
 } from './workspace-cleanup-bot-usage-limit'
+import { createOpenWorkspaceChatIndex } from './workspace-cleanup-open-chat-index'
+import { LOCAL_EXECUTION_HOST_ID } from '../../../shared/execution-host/execution-host'
+import { agentSessionRecordFixture } from '../../native-chat/testing/agent-session-record-test-fixture'
+import { seedTestAgentSessionRecordStore } from '../../runtime/agent-session/records/agent-session-record-store-persistence.test-fixture'
+import {
+  closeTestAgentSessionDatabase,
+  openTestAgentSessionRecordStore
+} from '../../runtime/agent-session/records/agent-session-record-store-test-harness'
 import { collectWorkspaceCleanupWorkspaces } from './workspace-cleanup-run-evidence'
 import { decideWorkspaceCleanups } from './workspace-cleanup-removal-step'
 import { installRealWorkerThreadChildProcesses } from '../../worker-thread-child-process/worker-thread-child-process-real.test-fixtures'
@@ -749,5 +757,87 @@ describe('bot worktree auto-cleanup mandatory safety invariants', () => {
       () => true
     )
     expect(exhaustedOutcome).toBe('none')
+  })
+
+  it('finds waiting bot usage-limit holds across Windows slash/case aliases with a real AgentSessionRecordStore and fallback paths', async () => {
+    const dir = makeTempDir('orca-cleanup-win-hold-')
+    const repo: Repo = {
+      id: 'repo-1',
+      path: 'C:\\Repo',
+      displayName: 'app',
+      badgeColor: '#000',
+      addedAt: 0
+    }
+    const otherRepo: Repo = { ...repo, id: 'other-repo' }
+    const record = agentSessionRecordFixture({
+      sessionId: 'session-alpha-1',
+      location: {
+        executionHostId: LOCAL_EXECUTION_HOST_ID,
+        wslDistro: null,
+        workspaceId: 'repo-1::C:/Repo/X',
+        workspaceKind: 'git-worktree'
+      }
+    })
+    await seedTestAgentSessionRecordStore(dir, {
+      records: [record],
+      sessionTabs: [{ tabId: 'tab-alpha-1', sessionId: record.sessionId }]
+    })
+    const recordStore = await openTestAgentSessionRecordStore(dir)
+    const runtimeStore = partialRuntimeStore({
+      getRepos: () => [repo, otherRepo],
+      getSettings: () => ({})
+    })
+    const host: BotUsageLimitHoldHost = {
+      deps: { store: recordStore },
+      usageLimitContinue: {
+        readCleanupUsageLimitWait: async (id) => (id === record.sessionId ? 'waiting' : 'none')
+      }
+    }
+    const checker = createBotUsageLimitHoldChecker({ store: runtimeStore, getHost: () => host })
+    const openIndex = createOpenWorkspaceChatIndex()
+    try {
+      for (const path of ['C:/Repo/X', 'C:\\Repo\\X', 'c:\\repo\\x']) {
+        expect(await checker.checkWorkspace({ worktreeId: `repo-1::${path}`, path, repo })).toBe(
+          'waiting'
+        )
+      }
+      expect(
+        await checker.checkWorkspace({
+          worktreeId: 'other-repo::C:\\Repo\\X',
+          path: 'C:\\Repo\\X',
+          repo: otherRepo
+        })
+      ).toBe('none')
+
+      const found = new Set<string>()
+      const fallbackStore = {
+        getRecord: (id: string) => recordStore.getRecord(id),
+        listVisibleSessionIds: () => recordStore.listVisibleSessionIds(),
+        listBackgroundSessionIds: () => recordStore.listBackgroundSessionIds(),
+        isSessionTabVisible: (id: string) => recordStore.isSessionTabVisible(id),
+        isSessionInBackground: (id: string) => recordStore.isSessionInBackground(id),
+        listWorkspaceSessions: (ws: Parameters<typeof recordStore.listWorkspaceSessions>[0]) =>
+          recordStore.listWorkspaceSessions(ws)
+      }
+      expect(openIndex.collectOpenSessionIds(fallbackStore, 'repo-1::c:\\repo\\x', found)).toBe(
+        'ok'
+      )
+      expect([...found]).toEqual([record.sessionId])
+      expect(
+        openIndex.collectOpenSessionIds(
+          {
+            ...fallbackStore,
+            getRecord: () => null,
+            isSessionUnreadable: (id) => id === record.sessionId
+          },
+          'repo-1::C:\\Repo\\X',
+          new Set<string>()
+        )
+      ).toBe('unverified')
+    } finally {
+      openIndex.dispose()
+      checker.dispose()
+      await closeTestAgentSessionDatabase(dir)
+    }
   })
 })

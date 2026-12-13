@@ -30,6 +30,7 @@ import {
   DEFAULT_INLINE_CHAT_ORPHAN_MIN_AGE_MS,
   sweepOrphanedInlineChatSessions,
   type InlineChatMaintenanceDb,
+  type InlineChatOrphanDeleteFence,
   type InlineChatOrphanSweepHost,
   type InlineChatOrphanSweepSkipReason,
   type SweepOrphanedInlineChatSessionsDeps,
@@ -72,7 +73,10 @@ export type InlineChatLifecycleHost = InlineChatOrphanSweepHost &
 
 export type InlineChatLifecycleMaintenanceDeps = {
   inlineChatDb: InlineChatMaintenanceDb
-  deleteSession: (sessionId: string) => Promise<OrcaChatDeleteResult>
+  deleteSession: (
+    sessionId: string,
+    fence?: InlineChatOrphanDeleteFence
+  ) => Promise<OrcaChatDeleteResult>
   getHost?: () => InlineChatLifecycleHost | StructuredAgentSessionHost | null
   domainDbPath?: string | null
   isSessionActive?: (sessionId: string, record: AgentSessionRecord) => boolean
@@ -160,6 +164,13 @@ export class InlineChatLifecycleMaintenance {
 
   onSubscriberCountChanged(sessionId: string, subscriberCount: number): void {
     this.watchdog.onSubscriberCountChanged(sessionId, subscriberCount)
+  }
+
+  quiesce(): Promise<void> {
+    return (this.activeSweep ?? Promise.resolve()).then(
+      () => undefined,
+      () => undefined
+    )
   }
 
   dispose(): void {

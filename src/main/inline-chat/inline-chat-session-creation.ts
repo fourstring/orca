@@ -1,12 +1,9 @@
 import type { AgentSessionMutationEnvelope } from '../../shared/agent-session/agent-session-wire'
-import type { OrcaChatDeleteResult } from '../../shared/agent-session/chat-deletion/orca-chat-delete'
 import { AgentSessionRefusalError } from '../../shared/agent-session/failures/agent-session-wire-refusals'
 import type { StructuredAgentSessionFirstMessage } from '../../shared/agent-session/lifecycle/operations/structured-agent-session-create'
 import type { StructuredAgentId } from '../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
-import { journalDomainDatabasePath } from '../native-chat/agent-session-journal/database/journal-host-database'
 import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 import type { StructuredAgentSessionCaller } from '../native-chat/agent-session-wire/host/structured-agent-session-host-types'
-import { getStructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import {
   commitStructuredAgentSessionCreate,
@@ -16,15 +13,29 @@ import {
 import { resolveUncommittedStructuredCreate } from '../runtime/rpc/methods/structured-sessions/creation/structured-agent-session-precommit-refusal'
 import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 import type { InlineChatAnchorRecord, InlineChatThreadRecord } from './inline-chat-database-types'
-import { invalidateInlineChatProviderHandleIndex } from './inline-chat-provider-handle-index'
+import {
+  invalidateInlineChatBridgeIndex,
+  lookupInlineChatThreadBySessionStrict,
+  persistInlineChatOrRollback,
+  rollbackNewlyCreatedSession,
+  safeReadInlineChatThreadBySession,
+  type InlineChatRollbackContext,
+  type InlineChatSessionDeleteFence,
+  type InlineChatThreadLookupResult
+} from './inline-chat-session-rollback'
 
-export type InlineChatSessionCreationContext = {
-  db: InlineChatDatabaseClient
+export {
+  invalidateInlineChatBridgeIndex,
+  lookupInlineChatThreadBySessionStrict,
+  persistInlineChatOrRollback,
+  rollbackNewlyCreatedSession,
+  safeReadInlineChatThreadBySession
+}
+export type { InlineChatSessionDeleteFence, InlineChatThreadLookupResult }
+
+export type InlineChatSessionCreationContext = InlineChatRollbackContext & {
   runtime: OrcaRuntimeService
   ensureHost: () => Promise<StructuredAgentSessionHost>
-  deleteSession: (sessionId: string) => Promise<OrcaChatDeleteResult>
-  domainDbPath?: string
-  logger: Pick<Console, 'warn'>
 }
 
 export function buildInlineChatCreateEnvelope(params: {
@@ -57,30 +68,6 @@ export function buildInlineChatCreateEnvelope(params: {
       ...(params.firstMessage ? { firstMessage: params.firstMessage } : {}),
       ...(params.userConversationName ? { userConversationName: params.userConversationName } : {})
     })
-  }
-}
-
-export function invalidateInlineChatBridgeIndex(
-  domainDbPath: string | undefined,
-  host?: StructuredAgentSessionHost
-): void {
-  const activeHost = host ?? getStructuredAgentSessionHost()
-  const resolvedPath =
-    domainDbPath ??
-    (activeHost
-      ? journalDomainDatabasePath(activeHost.deps.journalDatabase.stateDirectory)
-      : undefined)
-  invalidateInlineChatProviderHandleIndex(resolvedPath)
-}
-
-export async function safeReadInlineChatThreadBySession(
-  db: InlineChatDatabaseClient,
-  sessionId: string
-): Promise<InlineChatThreadRecord | null> {
-  try {
-    return db.isOpen() ? await db.getThreadBySessionId(sessionId) : null
-  } catch {
-    return null
   }
 }
 
@@ -210,48 +197,4 @@ export async function commitTablessInlineChatFork(
   }
   invalidateInlineChatBridgeIndex(ctx.domainDbPath, params.host)
   return { replayed: commitResult.replayed }
-}
-
-/** Roll back a newly created Orca session when `inline-chats.db` failed to record it. */
-export async function rollbackNewlyCreatedSession(
-  ctx: InlineChatSessionCreationContext,
-  sessionId: string,
-  host: StructuredAgentSessionHost
-): Promise<void> {
-  if (await safeReadInlineChatThreadBySession(ctx.db, sessionId)) {
-    return
-  }
-  try {
-    const outcome = await ctx.deleteSession(sessionId)
-    if (outcome.outcome === 'refused' && outcome.reason !== 'not-found') {
-      ctx.logger.warn(
-        `[inline-chat] Rollback deleteOrcaChat refused for orphan session ${sessionId}: ${outcome.reason}`
-      )
-    }
-  } catch (rollbackError) {
-    ctx.logger.warn(
-      `[inline-chat] Rollback deleteOrcaChat threw for orphan session ${sessionId}:`,
-      rollbackError
-    )
-  } finally {
-    invalidateInlineChatBridgeIndex(ctx.domainDbPath, host)
-  }
-}
-
-/** Persist to `inline-chats.db` or immediately roll back a newly created (non-replayed) Orca session via `deleteOrcaChat`. */
-export async function persistInlineChatOrRollback<T>(
-  ctx: InlineChatSessionCreationContext,
-  sessionId: string,
-  host: StructuredAgentSessionHost,
-  replayed: boolean,
-  write: () => Promise<T>
-): Promise<T> {
-  try {
-    return await write()
-  } catch (error) {
-    if (!replayed) {
-      await rollbackNewlyCreatedSession(ctx, sessionId, host)
-    }
-    throw error
-  }
 }

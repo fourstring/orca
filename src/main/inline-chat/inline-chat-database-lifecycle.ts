@@ -3,14 +3,20 @@ import {
   type InlineChatDbWorkerClient
 } from './db-worker/inline-chat-db-worker-client'
 import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
-import { InlineChatDatabaseReadOnlyError } from './inline-chat-database-types'
+import {
+  InlineChatDatabaseReadOnlyError,
+  InlineChatDatabaseReplacedError
+} from './inline-chat-database-types'
 import { InlineChatUnavailableError } from './inline-chat-errors'
-import { inlineChatFileExists } from './inline-chat-runtime-db-paths'
+import {
+  checkInlineChatFileExistsStrict,
+  inlineChatFileExists
+} from './inline-chat-runtime-db-paths'
 
 /** Manages lazy, coalesced opening and disposal of the worker-backed inline-chat SQLite handle. */
 export class InlineChatDatabaseLifecycle {
   private db: InlineChatDatabaseClient | null = null
-  private openingDb: Promise<InlineChatDatabaseClient> | null = null
+  private openingDb: Promise<InlineChatDatabaseClient | null> | null = null
   private disposePromise: Promise<void> | null = null
   private disposed = false
 
@@ -25,20 +31,24 @@ export class InlineChatDatabaseLifecycle {
   ) {}
 
   peekOpen(): InlineChatDatabaseClient | null {
-    return !this.disposed && this.db?.isOpen() ? this.db : null
+    return !this.disposed && this.db?.isOpen() && !this.db.fileReplaced ? this.db : null
   }
 
+  /** Optional best-effort read acquisition: returns null on missing DB or transient open failure. */
   async openIfExists(): Promise<InlineChatDatabaseClient | null> {
     if (this.disposed || !this.deps.isSqliteAvailable()) {
       return null
     }
-    if (this.db?.isOpen()) {
+    if (this.db?.isOpen() && !this.db.fileReplaced) {
       return this.db
+    }
+    if (this.db?.fileReplaced) {
+      await this.dropStaleHandle(this.db)
     }
     if (this.openingDb) {
       try {
         const opened = await this.openingDb
-        return !this.disposed && opened.isOpen() ? opened : null
+        return !this.disposed && opened?.isOpen() && !opened.fileReplaced ? opened : null
       } catch {
         return null
       }
@@ -48,12 +58,17 @@ export class InlineChatDatabaseLifecycle {
       if (dbPath !== ':memory:' && !(await inlineChatFileExists(dbPath))) {
         return null
       }
-      return this.disposed ? null : await this.openOrGet(dbPath)
+      return this.disposed ? null : await this.openOrGet(dbPath, false)
     } catch {
       return null
     }
   }
 
+  /**
+   * Strict mutation acquisition: verifies live physical open state and writability in the worker.
+   * When `createIfMissing === false`, returns `null` ONLY on confirmed ENOENT and propagates worker,
+   * permission, corruption, and transport errors.
+   */
   async requireWritable(
     options: { createIfMissing?: boolean } = {}
   ): Promise<InlineChatDatabaseClient | null> {
@@ -63,14 +78,42 @@ export class InlineChatDatabaseLifecycle {
     if (!this.deps.isSqliteAvailable()) {
       throw new InlineChatUnavailableError()
     }
-    const db =
-      options.createIfMissing === false
-        ? await this.openIfExists()
-        : await this.openOrGet(this.deps.resolveDbPath())
+    const createIfMissing = options.createIfMissing !== false
+    const cached = this.db
+    if (cached?.isOpen()) {
+      try {
+        const state = await cached.refreshOpenState()
+        if (this.disposed) {
+          throw new Error('InlineChatService is disposed')
+        }
+        if (state.readOnly) {
+          throw new InlineChatDatabaseReadOnlyError()
+        }
+        return cached
+      } catch (error) {
+        if (!(error instanceof InlineChatDatabaseReplacedError)) {
+          throw error
+        }
+        await this.dropStaleHandle(cached)
+      }
+    }
+    const dbPath = this.deps.resolveDbPath()
+    if (!createIfMissing && dbPath !== ':memory:' && !this.openingDb) {
+      if (!(await checkInlineChatFileExistsStrict(dbPath))) {
+        return null
+      }
+    }
+    let db = await this.openOrGet(dbPath, createIfMissing)
+    if (!db && createIfMissing) {
+      db = await this.openOrGet(dbPath, true)
+    }
     if (this.disposed) {
       throw new Error('InlineChatService is disposed')
     }
-    if (db?.readOnly) {
+    if (!db) {
+      return null
+    }
+    if (db.readOnly) {
       throw new InlineChatDatabaseReadOnlyError()
     }
     return db
@@ -87,23 +130,38 @@ export class InlineChatDatabaseLifecycle {
     this.openingDb = null
     const closeExisting = db ? db.close().catch(() => {}) : Promise.resolve()
     const closeOpening = pendingOpen
-      ? pendingOpen.then((opened) => opened.close()).catch(() => {})
+      ? pendingOpen.then((opened) => opened?.close()).catch(() => {})
       : Promise.resolve()
     this.disposePromise = Promise.all([closeExisting, closeOpening]).then(() => undefined)
     return this.disposePromise
   }
 
-  private openOrGet(dbPath: string): Promise<InlineChatDatabaseClient> {
-    if (this.db?.isOpen()) {
+  private async dropStaleHandle(stale: InlineChatDatabaseClient): Promise<void> {
+    if (this.db === stale) {
+      this.db = null
+    }
+    await stale.close().catch(() => {})
+  }
+
+  private openOrGet(
+    dbPath: string,
+    createIfMissing: boolean
+  ): Promise<InlineChatDatabaseClient | null> {
+    if (this.db?.isOpen() && !this.db.fileReplaced) {
       return Promise.resolve(this.db)
     }
     if (this.openingDb) {
       return this.openingDb
     }
     const workerClient = this.deps.dbWorkerClient ?? getSharedInlineChatDbWorkerClient()
-    const promise = workerClient
-      .openDatabase(dbPath, { now: this.deps.now })
+    const openPromise = createIfMissing
+      ? workerClient.openDatabase(dbPath, { now: this.deps.now })
+      : workerClient.openDatabaseIfExists(dbPath, { now: this.deps.now })
+    const promise = openPromise
       .then(async (opened) => {
+        if (!opened) {
+          return null
+        }
         if (this.disposed) {
           await opened.close().catch(() => {})
           throw new Error('InlineChatService is disposed')

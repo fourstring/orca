@@ -1,14 +1,29 @@
 // Incremental open-chat workspace index for bot usage-limit holds.
 import { LOCAL_EXECUTION_HOST_ID } from '../../../shared/execution-host/execution-host'
+import { splitWorktreeIdForFilesystem } from '../../../shared/worktree/id'
 import type { AgentSessionConversationKeys } from '../../runtime/agent-session/records/agent-session-conversation-key-index'
 import type { StructuredAgentSessionHost } from '../../native-chat/agent-session-wire/host/structured-agent-session-host'
 import { isUsageLimitChatOpen } from '../../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition'
+import { wslDistroForPath } from '../../wsl/filesystem/wsl-unc-access-gate'
+import { workspaceCleanupCheckoutAliasKey } from './workspace-cleanup-checkout-identity'
 
 const listRawOpenChatIds = (recordStore: OpenChatIndexStore): Set<string> =>
   new Set([...recordStore.listVisibleSessionIds(), ...recordStore.listBackgroundSessionIds()])
 
 const isRawChatOpen = (recordStore: OpenChatIndexStore, sessionId: string): boolean =>
   recordStore.isSessionTabVisible(sessionId) || recordStore.isSessionInBackground(sessionId)
+
+const localCheckoutKey = (workspaceId: string): string =>
+  workspaceCleanupCheckoutAliasKey(workspaceId, { hostId: LOCAL_EXECUTION_HOST_ID })
+
+function matchesWslBoundary(worktreeId: string, recordWslDistro: string | null): boolean {
+  const worktreePath = splitWorktreeIdForFilesystem(worktreeId)?.worktreePath
+  const pathDistro = worktreePath ? wslDistroForPath(worktreePath) : null
+  if (!pathDistro || !recordWslDistro) {
+    return true
+  }
+  return pathDistro.toLowerCase() === recordWslDistro.toLowerCase()
+}
 
 export type OpenChatIndexStore = Pick<
   StructuredAgentSessionHost['deps']['store'],
@@ -26,7 +41,9 @@ export type OpenChatIndexStore = Pick<
 
 /** Module-level key function so AgentSessionConversationKeyIndexes keeps one store-lifetime incremental index. */
 const localWorkspaceConversationKeys: AgentSessionConversationKeys = (inputs) =>
-  inputs.location.executionHostId === LOCAL_EXECUTION_HOST_ID ? [inputs.location.workspaceId] : []
+  inputs.location.executionHostId === LOCAL_EXECUTION_HOST_ID
+    ? [localCheckoutKey(inputs.location.workspaceId)]
+    : []
 
 export type OpenWorkspaceChatIndex = {
   collectOpenSessionIds: (
@@ -38,12 +55,13 @@ export type OpenWorkspaceChatIndex = {
 }
 
 /**
- * Resolves open/background local chats for a worktree across all WSL distros in O(workspace chats)
- * via `conversationsKeyedBy`, with an O(changed)-per-event incremental `onRecordsChanged` fallback.
+ * Resolves open/background local chats for a worktree across safe local checkout path spellings
+ * in O(workspace chats) via `conversationsKeyedBy`, with an O(changed)-per-event incremental
+ * `onRecordsChanged` fallback.
  */
 export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspaceChatIndex {
-  let openByWorkspace: Map<string, Set<string>> | null = null
-  let workspaceBySession: Map<string, string | null> | null = null
+  let openByWorkspaceKey: Map<string, Set<string>> | null = null
+  let workspaceKeyBySession: Map<string, string | null> | null = null
   const pendingChangedIds = new Set<string>()
   let pendingTabsReconcile = false
   let subscribedStore: OpenChatIndexStore | null = null
@@ -54,8 +72,8 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
     unsubscribeStore?.()
     unsubscribeStore = null
     subscribedStore = null
-    openByWorkspace = null
-    workspaceBySession = null
+    openByWorkspaceKey = null
+    workspaceKeyBySession = null
     pendingChangedIds.clear()
     pendingTabsReconcile = false
   }
@@ -75,40 +93,40 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
   }
 
   const removeIndexedSession = (sessionId: string): void => {
-    if (!openByWorkspace || !workspaceBySession) {
+    if (!openByWorkspaceKey || !workspaceKeyBySession) {
       return
     }
-    const previousWorkspace = workspaceBySession.get(sessionId)
-    if (previousWorkspace) {
-      const bucket = openByWorkspace.get(previousWorkspace)
+    const previousKey = workspaceKeyBySession.get(sessionId)
+    if (previousKey) {
+      const bucket = openByWorkspaceKey.get(previousKey)
       bucket?.delete(sessionId)
       if (bucket && bucket.size === 0) {
-        openByWorkspace.delete(previousWorkspace)
+        openByWorkspaceKey.delete(previousKey)
       }
     }
-    workspaceBySession.delete(sessionId)
+    workspaceKeyBySession.delete(sessionId)
   }
 
   const upsertIndexedSession = (
-    byWorkspace: Map<string, Set<string>>,
+    byWorkspaceKey: Map<string, Set<string>>,
     bySession: Map<string, string | null>,
     recordStore: OpenChatIndexStore,
     sessionId: string
   ): void => {
     const record = recordStore.getRecord(sessionId)
-    const workspaceId =
+    const workspaceKey =
       record &&
       record.purpose !== 'inline-chat' &&
       record.location.executionHostId === LOCAL_EXECUTION_HOST_ID
-        ? record.location.workspaceId
+        ? localCheckoutKey(record.location.workspaceId)
         : null
-    bySession.set(sessionId, workspaceId)
-    if (workspaceId !== null) {
-      const bucket = byWorkspace.get(workspaceId)
+    bySession.set(sessionId, workspaceKey)
+    if (workspaceKey !== null) {
+      const bucket = byWorkspaceKey.get(workspaceKey)
       if (bucket) {
         bucket.add(sessionId)
       } else {
-        byWorkspace.set(workspaceId, new Set([sessionId]))
+        byWorkspaceKey.set(workspaceKey, new Set([sessionId]))
       }
     }
   }
@@ -121,7 +139,7 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
     subscribedStore = recordStore
     if (!disposed && typeof recordStore.onRecordsChanged === 'function') {
       unsubscribeStore = recordStore.onRecordsChanged((sessionIds, tabsChanged) => {
-        if (!openByWorkspace || !workspaceBySession) {
+        if (!openByWorkspaceKey || !workspaceKeyBySession) {
           return
         }
         for (const id of sessionIds) {
@@ -139,66 +157,94 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
   const readFallbackOpenIds = (
     recordStore: OpenChatIndexStore,
     worktreeId: string
-  ): Iterable<string> => {
+  ): { status: 'ok'; sessionIds: Iterable<string> } | { status: 'unverified' } => {
+    const lookupKey = localCheckoutKey(worktreeId)
     if (ensureStoreSubscription(recordStore)) {
-      if (!openByWorkspace || !workspaceBySession) {
-        const nextByWorkspace = new Map<string, Set<string>>()
+      if (!openByWorkspaceKey || !workspaceKeyBySession) {
+        const nextByWorkspaceKey = new Map<string, Set<string>>()
         const nextBySession = new Map<string, string | null>()
         for (const sessionId of listRawOpenChatIds(recordStore)) {
-          upsertIndexedSession(nextByWorkspace, nextBySession, recordStore, sessionId)
+          upsertIndexedSession(nextByWorkspaceKey, nextBySession, recordStore, sessionId)
         }
         pendingChangedIds.clear()
         pendingTabsReconcile = false
-        openByWorkspace = nextByWorkspace
-        workspaceBySession = nextBySession
+        openByWorkspaceKey = nextByWorkspaceKey
+        workspaceKeyBySession = nextBySession
       } else {
         for (const sessionId of pendingChangedIds) {
           removeIndexedSession(sessionId)
           if (isRawChatOpen(recordStore, sessionId)) {
-            upsertIndexedSession(openByWorkspace, workspaceBySession, recordStore, sessionId)
+            upsertIndexedSession(openByWorkspaceKey, workspaceKeyBySession, recordStore, sessionId)
           }
           pendingChangedIds.delete(sessionId)
         }
         if (pendingTabsReconcile) {
           const liveOpen = listRawOpenChatIds(recordStore)
-          for (const sessionId of workspaceBySession.keys()) {
+          for (const sessionId of workspaceKeyBySession.keys()) {
             if (!liveOpen.has(sessionId)) {
               removeIndexedSession(sessionId)
             }
           }
           for (const sessionId of liveOpen) {
-            if (!workspaceBySession.has(sessionId)) {
-              upsertIndexedSession(openByWorkspace, workspaceBySession, recordStore, sessionId)
+            if (!workspaceKeyBySession.has(sessionId)) {
+              upsertIndexedSession(
+                openByWorkspaceKey,
+                workspaceKeyBySession,
+                recordStore,
+                sessionId
+              )
             }
           }
           pendingTabsReconcile = false
         }
       }
-      return openByWorkspace.get(worktreeId) ?? []
+      if (recordStore.isSessionUnreadable) {
+        for (const sessionId of workspaceKeyBySession.keys()) {
+          if (recordStore.isSessionUnreadable(sessionId)) {
+            return { status: 'unverified' }
+          }
+        }
+      }
+      const matched: string[] = []
+      for (const sessionId of openByWorkspaceKey.get(lookupKey) ?? []) {
+        const record = recordStore.getRecord(sessionId)
+        if (!record || matchesWslBoundary(worktreeId, record.location.wslDistro)) {
+          matched.push(sessionId)
+        }
+      }
+      return { status: 'ok', sessionIds: matched }
     }
     const matched: string[] = []
     for (const sessionId of listRawOpenChatIds(recordStore)) {
+      if (recordStore.isSessionUnreadable?.(sessionId)) {
+        return { status: 'unverified' }
+      }
       const record = recordStore.getRecord(sessionId)
       if (
         record &&
         record.purpose !== 'inline-chat' &&
         record.location.executionHostId === LOCAL_EXECUTION_HOST_ID &&
-        record.location.workspaceId === worktreeId
+        localCheckoutKey(record.location.workspaceId) === lookupKey &&
+        matchesWslBoundary(worktreeId, record.location.wslDistro)
       ) {
         matched.push(sessionId)
       }
     }
-    return matched
+    return { status: 'ok', sessionIds: matched }
   }
 
   return {
     dispose,
     collectOpenSessionIds: (recordStore, worktreeId, target) => {
       if (typeof recordStore.conversationsKeyedBy === 'function') {
+        const lookupKey = localCheckoutKey(worktreeId)
         for (const conversation of recordStore.conversationsKeyedBy(
           localWorkspaceConversationKeys,
-          worktreeId
+          lookupKey
         )) {
+          if (!matchesWslBoundary(worktreeId, conversation.location.wslDistro)) {
+            continue
+          }
           if (recordStore.isSessionUnreadable?.(conversation.sessionId)) {
             return 'unverified'
           }
@@ -211,7 +257,11 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
         }
         return 'ok'
       }
-      for (const sessionId of readFallbackOpenIds(recordStore, worktreeId)) {
+      const fallback = readFallbackOpenIds(recordStore, worktreeId)
+      if (fallback.status !== 'ok') {
+        return 'unverified'
+      }
+      for (const sessionId of fallback.sessionIds) {
         target.add(sessionId)
       }
       return 'ok'

@@ -2,8 +2,11 @@
 // lookups run here, off Electron main and orcad's event loop. Requests are serialized FIFO by the client.
 import { parentPort } from 'node:worker_threads'
 import { installWorkerSendLedger } from '../../worker-threads/worker-send-ledger'
-import { InlineChatDatabase } from '../inline-chat-database'
-import { InlineChatDatabaseReadOnlyError } from '../inline-chat-database-types'
+import type { InlineChatDatabase } from '../inline-chat-database'
+import {
+  InlineChatDatabaseReadOnlyError,
+  InlineChatDatabaseReplacedError
+} from '../inline-chat-database-types'
 import {
   INLINE_CHAT_DB_METHOD_OPS,
   isInlineChatDbMethodOp,
@@ -11,10 +14,26 @@ import {
 } from './inline-chat-db-client-interface'
 import {
   INLINE_CHAT_DB_READ_ONLY_ERROR_CODE,
-  type InlineChatDbOpenResult,
+  INLINE_CHAT_DB_REPLACED_ERROR_CODE,
+  type InlineChatDbOpenState,
   type InlineChatDbWorkerRequest,
   type InlineChatDbWorkerResponse
 } from './inline-chat-db-worker-protocol'
+import {
+  assertInlineChatRequestFences,
+  closeAllOpenedInlineChatEntries,
+  closeOpenedInlineChatEntry,
+  currentInlineChatOpenState,
+  getOpenedInlineChatEntries,
+  getOpenedInlineChatEntry,
+  openFreshInlineChatEntry,
+  physicalInlineChatDbPath,
+  readInlineChatFileIdentity,
+  recordEntryAccessChange,
+  reopenExistingInlineChatEntry,
+  snapshotInlineChatOpenState,
+  syncEntryIdentityAndAccess
+} from './inline-chat-db-worker-store-registry'
 import {
   readDomainForgottenChatTombstones,
   readDomainProviderHandleRows,
@@ -30,39 +49,6 @@ void VERIFIED_METHOD_OPS
 const IDLE_SHRINK_MS = 30_000
 let idleShrinkTimer: ReturnType<typeof setTimeout> | undefined
 
-type OpenInlineChatEntry = {
-  db: InlineChatDatabase
-  nowMs: number | undefined
-}
-
-const opened = new Map<string, OpenInlineChatEntry>()
-
-function physicalDbPath(pathKey: string): string {
-  return pathKey.startsWith(':memory:') ? ':memory:' : pathKey
-}
-
-function openInlineChatEntry(pathKey: string, nowMs?: number): OpenInlineChatEntry {
-  const existing = opened.get(pathKey)
-  if (existing && existing.db.isOpen()) {
-    return existing
-  }
-  const clock: { nowMs: number | undefined } = { nowMs }
-  const db = InlineChatDatabase.open(physicalDbPath(pathKey), {
-    now: () => clock.nowMs ?? Date.now()
-  })
-  clock.nowMs = undefined
-  const entry: OpenInlineChatEntry = { db, nowMs: undefined }
-  Object.defineProperty(entry, 'nowMs', {
-    get: () => clock.nowMs,
-    set: (value: number | undefined) => {
-      clock.nowMs = value
-    },
-    enumerable: true
-  })
-  opened.set(pathKey, entry)
-  return entry
-}
-
 function callInlineChatDbMethod(
   db: InlineChatDatabase,
   op: InlineChatDbMethodOp,
@@ -73,36 +59,55 @@ function callInlineChatDbMethod(
   return method.apply(db, args as never[])
 }
 
-function handleInlineChatStoreRequest(request: InlineChatDbWorkerRequest): unknown {
+type InlineChatStoreReply = {
+  value: unknown
+  openState?: InlineChatDbOpenState
+}
+
+function handleInlineChatStoreRequest(request: InlineChatDbWorkerRequest): InlineChatStoreReply {
   if (request.op === 'open') {
-    const entry = openInlineChatEntry(request.path, request.nowMs)
-    const result: InlineChatDbOpenResult = {
-      readOnly: entry.db.readOnly,
-      dbCreatedAt: entry.db.getDbCreatedAt()
+    const createIfMissing = request.createIfMissing !== false
+    const existing = getOpenedInlineChatEntry(request.path)
+    if (existing && syncEntryIdentityAndAccess(request.path, existing, true)) {
+      const openState = snapshotInlineChatOpenState(existing)
+      return { value: openState, openState }
     }
-    return result
+    const physicalPath = physicalInlineChatDbPath(request.path)
+    if (physicalPath !== ':memory:' && !createIfMissing) {
+      if (!readInlineChatFileIdentity(physicalPath).exists) {
+        return { value: null }
+      }
+    }
+    const entry = openFreshInlineChatEntry(request.path, request.nowMs)
+    const openState = snapshotInlineChatOpenState(entry)
+    return { value: openState, openState }
   }
   if (request.op === 'close') {
-    const existing = opened.get(request.path)
-    if (existing) {
-      existing.db.close()
-      opened.delete(request.path)
+    closeOpenedInlineChatEntry(request.path)
+    return { value: undefined }
+  }
+  if (request.op === 'refreshOpenState') {
+    let entry = getOpenedInlineChatEntry(request.path)
+    if (!entry || !syncEntryIdentityAndAccess(request.path, entry, true)) {
+      entry = reopenExistingInlineChatEntry(request.path, request.nowMs)
     }
-    return undefined
+    assertInlineChatRequestFences(request, entry)
+    const openState = snapshotInlineChatOpenState(entry)
+    return { value: openState, openState }
   }
   if (!isInlineChatDbMethodOp(request.op)) {
     throw new Error(`The inline-chat DB worker has no inlineChat.${request.op}.`)
   }
-  let entry = opened.get(request.path)
-  if (!entry || !entry.db.isOpen()) {
-    if (request.path.startsWith(':memory:')) {
-      throw new Error('InlineChatDatabase is closed')
-    }
-    entry = openInlineChatEntry(request.path, request.nowMs)
+  let entry = getOpenedInlineChatEntry(request.path)
+  if (!entry || !syncEntryIdentityAndAccess(request.path, entry, false)) {
+    entry = reopenExistingInlineChatEntry(request.path, request.nowMs)
   }
+  assertInlineChatRequestFences(request, entry)
   entry.nowMs = request.nowMs
   try {
-    return callInlineChatDbMethod(entry.db, request.op, request.args)
+    const value = callInlineChatDbMethod(entry.db, request.op, request.args)
+    recordEntryAccessChange(entry)
+    return { value, openState: snapshotInlineChatOpenState(entry) }
   } finally {
     entry.nowMs = undefined
   }
@@ -137,25 +142,41 @@ export function handleInlineChatDbRequest(
 ): InlineChatDbWorkerResponse {
   try {
     if (request.store === 'inlineChat') {
-      return { id: request.id, ok: true, value: handleInlineChatStoreRequest(request) }
+      const reply = handleInlineChatStoreRequest(request)
+      return reply.openState
+        ? { id: request.id, ok: true, value: reply.value, openState: reply.openState }
+        : { id: request.id, ok: true, value: reply.value }
     }
     if (request.store === 'domainRead') {
       return { id: request.id, ok: true, value: handleDomainReadRequest(request) }
     }
     throw new Error(`The inline-chat DB worker has no ${String(request.store)} store.`)
   } catch (error) {
+    const openState =
+      request.store === 'inlineChat' ? currentInlineChatOpenState(request.path) : undefined
     if (error instanceof InlineChatDatabaseReadOnlyError) {
       return {
         id: request.id,
         ok: false,
         error: error.message,
-        code: INLINE_CHAT_DB_READ_ONLY_ERROR_CODE
+        code: INLINE_CHAT_DB_READ_ONLY_ERROR_CODE,
+        ...(openState ? { openState } : {})
+      }
+    }
+    if (error instanceof InlineChatDatabaseReplacedError) {
+      return {
+        id: request.id,
+        ok: false,
+        error: error.message,
+        code: INLINE_CHAT_DB_REPLACED_ERROR_CODE,
+        ...(openState ? { openState } : {})
       }
     }
     return {
       id: request.id,
       ok: false,
-      error: error instanceof Error ? error.message : String(error)
+      error: error instanceof Error ? error.message : String(error),
+      ...(openState ? { openState } : {})
     }
   }
 }
@@ -171,7 +192,7 @@ function scheduleIdleShrink(): void {
   clearIdleShrink()
   idleShrinkTimer = setTimeout(() => {
     idleShrinkTimer = undefined
-    for (const entry of opened.values()) {
+    for (const entry of getOpenedInlineChatEntries()) {
       entry.db.shrinkMemory()
     }
   }, IDLE_SHRINK_MS)
@@ -181,10 +202,7 @@ function scheduleIdleShrink(): void {
 /** Closes every open inline-chat database handle; the next request reopens on demand. */
 export function closeInlineChatDbStores(): void {
   clearIdleShrink()
-  for (const entry of opened.values()) {
-    entry.db.close()
-  }
-  opened.clear()
+  closeAllOpenedInlineChatEntries()
 }
 
 const port = parentPort

@@ -2,9 +2,9 @@ import type { RuntimeStore } from '../../runtime/construction/runtime-store-cont
 import { isFolderRepo } from '../../../shared/repository/repo-kind'
 import type { PRInfo } from '../../../shared/github/pull-requests/pull-request-types'
 import type { PRCacheView } from '../../../shared/sidebar-list/feed-facts/workspace-review-facts'
-import { worktreeIdentityKey } from '../../../shared/worktree/id'
 import type { Repo } from '../../../shared/repository/repo-types'
 import type { GitWorktreeInfo } from '../../../shared/worktree/types'
+import { createWorkspaceCleanupCheckoutIndex } from '../../workspaces/cleanup/workspace-cleanup-checkout-identity'
 import { selectScannedWorkspaceCleanupWorktrees } from './workspace-cleanup-worktree-matching'
 import type {
   WorkspaceCleanupAutomationRunLookup,
@@ -210,7 +210,10 @@ async function scanRepoWorkspaces(
     return { scannedAt, candidates, errors: [] }
   }
 
-  const skipGitWorktreeKeys = new Set([...skipGitWorktreeIds].map(worktreeIdentityKey))
+  const skipGitWorktrees = createWorkspaceCleanupCheckoutIndex(
+    [...skipGitWorktreeIds].map((id) => ({ id, value: id })),
+    { hostId: route.hostId }
+  )
   const identifiedWorktrees = gitWorktrees.map((gitWorktree) => ({
     gitWorktree,
     worktreeId: `${repo.id}::${gitWorktree.path}`
@@ -282,8 +285,7 @@ async function scanRepoWorkspaces(
         route,
         prCache,
         // Defer Git for active rows during fleet scans; forced removal preflight reads fresh evidence.
-        skipGit:
-          skipGitWorktreeKeys.has(worktreeIdentityKey(worktreeWithActivity.id)) || !isInactive,
+        skipGit: skipGitWorktrees.hasUniqueMatch(worktreeWithActivity.id) || !isInactive,
         forceGitCheck: Boolean(targetWorktreeIds),
         findAutomationRun,
         releasedWorker: await findReleasedWorker(worktreeWithActivity, mergedWorktrees),

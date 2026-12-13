@@ -29,7 +29,8 @@ import {
   loadReplayedInlineChatThread,
   persistInlineChatOrRollback,
   rollbackNewlyCreatedSession,
-  type InlineChatSessionCreationContext
+  type InlineChatSessionCreationContext,
+  type InlineChatSessionDeleteFence
 } from './inline-chat-session-creation'
 import {
   deleteInlineChatAnchorAcrossDbs,
@@ -219,10 +220,16 @@ export class InlineChatSessionBridge {
     return deleteInlineChatAnchorAcrossDbs(this.deletionDeps(), anchorId)
   }
 
-  async deleteSession(sessionId: string): Promise<OrcaChatDeleteResult> {
+  async deleteSession(
+    sessionId: string,
+    fence?: InlineChatSessionDeleteFence
+  ): Promise<OrcaChatDeleteResult> {
+    if (fence?.isDisposed?.()) {
+      return { outcome: 'refused', reason: 'unavailable' }
+    }
     const result = this.deps.deleteOrcaChat
       ? await this.deps.deleteOrcaChat(sessionId)
-      : await deleteOrcaChat(this.deps.runtime, sessionId)
+      : await deleteOrcaChat(this.deps.runtime, sessionId, fence)
     if (result.outcome === 'deleted') {
       invalidateInlineChatBridgeIndex(this.deps.domainDbPath)
     }
@@ -234,7 +241,8 @@ export class InlineChatSessionBridge {
       db: this.deps.db,
       runtime: this.deps.runtime,
       ensureHost: this.deps.ensureHost,
-      deleteSession: (sessionId: string) => this.deleteSession(sessionId),
+      deleteSession: (sessionId: string, fence?: InlineChatSessionDeleteFence) =>
+        this.deleteSession(sessionId, fence),
       domainDbPath: this.deps.domainDbPath,
       logger: this.logger
     }

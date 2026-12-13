@@ -47,6 +47,27 @@ export function isAbortError(error: unknown, signal?: AbortSignal): boolean {
   return Boolean(signal?.aborted) || (error instanceof Error && error.name === 'AbortError')
 }
 
+export function createInlineChatAbortError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error && signal.reason.name === 'AbortError') {
+    return signal.reason
+  }
+  const message =
+    signal?.reason instanceof Error
+      ? signal.reason.message
+      : typeof signal?.reason === 'string' && signal.reason.length > 0
+        ? signal.reason
+        : 'Inline chat operation aborted'
+  const error = new Error(message)
+  error.name = 'AbortError'
+  return error
+}
+
+export function throwIfInlineChatAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw createInlineChatAbortError(signal)
+  }
+}
+
 export function isGenuineNotGitRepoError(error: unknown): boolean {
   const text = readGitCommandFailureText(error)
   if (CORRUPT_GIT_DIR_RE.test(text)) {

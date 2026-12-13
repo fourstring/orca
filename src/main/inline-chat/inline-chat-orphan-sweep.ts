@@ -1,116 +1,28 @@
-import type { OrcaChatDeleteResult } from '../../shared/agent-session/chat-deletion/orca-chat-delete'
-import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
 import { getStructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
-import type { AgentSessionRecordStore } from '../runtime/agent-session/records/agent-session-record-store'
-import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
+import type { InlineChatDbOpenState } from './db-worker/inline-chat-db-worker-protocol'
+import {
+  InlineChatDatabaseReadOnlyError,
+  InlineChatDatabaseReplacedError
+} from './inline-chat-database-types'
+import {
+  DEFAULT_INLINE_CHAT_ORPHAN_MIN_AGE_MS,
+  isEligibleOrphanRecord,
+  type InlineChatMaintenanceDb,
+  type InlineChatOrphanDeleteFence,
+  type InlineChatOrphanSweepHost,
+  type InlineChatOrphanSweepSkipReason,
+  type SweepOrphanedInlineChatSessionsDeps,
+  type SweepOrphanedInlineChatSessionsResult
+} from './inline-chat-orphan-sweep-scheduler'
 
-export const DEFAULT_INLINE_CHAT_ORPHAN_MIN_AGE_MS = 60_000
-
-export type InlineChatMaintenanceDb = Pick<
-  InlineChatDatabaseClient,
-  | 'isOpen'
-  | 'readOnly'
-  | 'checkIntegrity'
-  | 'getDbCreatedAt'
-  | 'listAllThreadSessionIds'
-  | 'getThreadBySessionId'
-  | 'deleteThreadBySessionId'
->
-
-export type InlineChatOrphanSweepHost = {
-  deps: {
-    store: Pick<
-      AgentSessionRecordStore,
-      'readOnly' | 'listRecords' | 'getRecord' | 'isSessionUnreadable'
-    >
-    hasOpenDispatch?: (
-      record: Pick<AgentSessionRecord, 'sessionId' | 'location' | 'conversationCommand'>
-    ) => boolean
-  }
-  agentRunning?: (sessionId: string) => boolean
-  reads?: {
-    agentRunning?: (sessionId: string) => boolean
-    agentStarting?: (sessionId: string) => boolean
-    startWindingDown?: (sessionId: string) => boolean
-  }
-  getSessionSubscriberCount?: (sessionId: string) => number
-}
-
-export type InlineChatOrphanSweepSkipReason =
-  | 'inline-db-closed'
-  | 'inline-db-read-only'
-  | 'inline-db-integrity-failed'
-  | 'missing-db-created-at'
-  | 'inline-db-read-failed'
-  | 'host-uninstalled'
-  | 'store-read-only'
-  | 'disposed'
-
-export type SweepOrphanedInlineChatSessionsDeps = {
-  inlineChatDb: InlineChatMaintenanceDb
-  deleteSession: (sessionId: string) => Promise<OrcaChatDeleteResult>
-  getHost?: () => InlineChatOrphanSweepHost | null
-  isDisposed?: () => boolean
-  isSessionActive?: (sessionId: string, record: AgentSessionRecord) => boolean
-  minAgeMs?: number
-  now?: () => number
-  logger?: Pick<Console, 'warn'>
-}
-
-export type SweepOrphanedInlineChatSessionsResult = {
-  sweptSessionIds: string[]
-  skippedReason?: InlineChatOrphanSweepSkipReason
-  inspectedCount: number
-}
-
-function isInlineChatSessionActive(
-  host: InlineChatOrphanSweepHost,
-  record: AgentSessionRecord,
-  isSessionActive?: (sessionId: string, record: AgentSessionRecord) => boolean
-): boolean {
-  if (
-    record.lease.claimStatus !== 'released' ||
-    record.lease.unreconciled ||
-    record.lease.handoffStage !== null
-  ) {
-    return true
-  }
-  if (host.deps.hasOpenDispatch?.(record) === true) {
-    return true
-  }
-  if (
-    host.agentRunning?.(record.sessionId) === true ||
-    host.reads?.agentRunning?.(record.sessionId) === true ||
-    host.reads?.agentStarting?.(record.sessionId) === true ||
-    host.reads?.startWindingDown?.(record.sessionId) === true
-  ) {
-    return true
-  }
-  if ((host.getSessionSubscriberCount?.(record.sessionId) ?? 0) > 0) {
-    return true
-  }
-  return isSessionActive?.(record.sessionId, record) === true
-}
-
-function isEligibleOrphanRecord(params: {
-  record: AgentSessionRecord
-  host: InlineChatOrphanSweepHost
-  dbCreatedAt: number
-  nowMs: number
-  minAgeMs: number
-  isSessionActive?: (sessionId: string, record: AgentSessionRecord) => boolean
-}): boolean {
-  const { record, host, dbCreatedAt, nowMs, minAgeMs, isSessionActive } = params
-  if (record.purpose !== 'inline-chat' || host.deps.store.isSessionUnreadable(record.sessionId)) {
-    return false
-  }
-  if (!Number.isFinite(record.createdAt) || record.createdAt < dbCreatedAt) {
-    return false
-  }
-  if (nowMs - record.createdAt <= minAgeMs) {
-    return false
-  }
-  return !isInlineChatSessionActive(host, record, isSessionActive)
+export { DEFAULT_INLINE_CHAT_ORPHAN_MIN_AGE_MS }
+export type {
+  InlineChatMaintenanceDb,
+  InlineChatOrphanDeleteFence,
+  InlineChatOrphanSweepHost,
+  InlineChatOrphanSweepSkipReason,
+  SweepOrphanedInlineChatSessionsDeps,
+  SweepOrphanedInlineChatSessionsResult
 }
 
 function runSequentially<T>(items: readonly T[], task: (item: T) => Promise<void>): Promise<void> {
@@ -122,53 +34,131 @@ function runSequentially<T>(items: readonly T[], task: (item: T) => Promise<void
 
 /**
  * Startup idle orphan sweep (Spec §5.1.3): fails closed unless inline-chats.db is open, writable,
- * intact, and has a valid `db_created_at` watermark, and never deletes pre-watermark, fresh, or live sessions.
+ * intact, and has a valid `db_created_at` watermark on the exact same physical open generation,
+ * and never deletes pre-watermark, fresh, live, or post-disposal/host-changed sessions.
  */
 export async function sweepOrphanedInlineChatSessions(
   deps: SweepOrphanedInlineChatSessionsDeps
 ): Promise<SweepOrphanedInlineChatSessionsResult> {
+  const logger = deps.logger ?? console
+  const skip = (
+    skippedReason: InlineChatOrphanSweepSkipReason
+  ): SweepOrphanedInlineChatSessionsResult => ({
+    sweptSessionIds: [],
+    skippedReason,
+    inspectedCount: 0
+  })
   if (deps.isDisposed?.()) {
-    return { sweptSessionIds: [], skippedReason: 'disposed', inspectedCount: 0 }
+    return skip('disposed')
   }
   const { inlineChatDb } = deps
   if (!inlineChatDb.isOpen()) {
-    return { sweptSessionIds: [], skippedReason: 'inline-db-closed', inspectedCount: 0 }
+    return skip('inline-db-closed')
   }
-  if (inlineChatDb.readOnly) {
-    return { sweptSessionIds: [], skippedReason: 'inline-db-read-only', inspectedCount: 0 }
+  if (inlineChatDb.fileReplaced) {
+    return skip('inline-db-read-failed')
   }
-  if (!(await inlineChatDb.checkIntegrity())) {
-    return { sweptSessionIds: [], skippedReason: 'inline-db-integrity-failed', inspectedCount: 0 }
+  let openState: InlineChatDbOpenState
+  try {
+    openState = await inlineChatDb.refreshOpenState()
+  } catch (error) {
+    if (error instanceof InlineChatDatabaseReadOnlyError) {
+      return skip('inline-db-read-only')
+    }
+    logger.warn(
+      '[inline-chat] Aborting orphan sweep because inline-chats.db state could not be verified:',
+      error
+    )
+    return skip('inline-db-read-failed')
   }
-  const dbCreatedAt = await inlineChatDb.getDbCreatedAt()
+  if (deps.isDisposed?.()) {
+    return skip('disposed')
+  }
+  if (!inlineChatDb.isOpen()) {
+    return skip('inline-db-closed')
+  }
+  if (inlineChatDb.fileReplaced) {
+    return skip('inline-db-read-failed')
+  }
+  if (openState.readOnly || inlineChatDb.readOnly) {
+    return skip('inline-db-read-only')
+  }
+  const sweepOpenGeneration = openState.openGeneration
+  const generationFence = { expectedOpenGeneration: sweepOpenGeneration }
+  const dbCreatedAt = openState.dbCreatedAt
   if (dbCreatedAt === null || !Number.isFinite(dbCreatedAt) || dbCreatedAt <= 0) {
-    return { sweptSessionIds: [], skippedReason: 'missing-db-created-at', inspectedCount: 0 }
+    return skip('missing-db-created-at')
+  }
+  if (!(await inlineChatDb.checkIntegrity(generationFence))) {
+    return skip('inline-db-integrity-failed')
+  }
+  if (deps.isDisposed?.()) {
+    return skip('disposed')
+  }
+  if (
+    !inlineChatDb.isOpen() ||
+    inlineChatDb.readOnly ||
+    inlineChatDb.fileReplaced ||
+    inlineChatDb.openGeneration !== sweepOpenGeneration
+  ) {
+    return skip(inlineChatDb.readOnly ? 'inline-db-read-only' : 'inline-db-read-failed')
   }
   const getHost = deps.getHost ?? getStructuredAgentSessionHost
   const host = getHost()
   if (!host) {
-    return { sweptSessionIds: [], skippedReason: 'host-uninstalled', inspectedCount: 0 }
+    return skip('host-uninstalled')
   }
-  if (host.deps.store.readOnly) {
-    return { sweptSessionIds: [], skippedReason: 'store-read-only', inspectedCount: 0 }
+  const initialStore = host.deps.store
+  if (initialStore.readOnly) {
+    return skip('store-read-only')
   }
 
   let knownThreadSessionIds: Set<string>
   try {
-    knownThreadSessionIds = new Set(await inlineChatDb.listAllThreadSessionIds())
+    knownThreadSessionIds = new Set(await inlineChatDb.listAllThreadSessionIds(generationFence))
   } catch (error) {
-    ;(deps.logger ?? console).warn(
+    logger.warn(
       '[inline-chat] Aborting orphan sweep because inline_chat_threads could not be read:',
       error
     )
-    return { sweptSessionIds: [], skippedReason: 'inline-db-read-failed', inspectedCount: 0 }
+    return skip('inline-db-read-failed')
+  }
+
+  const isSweepFenceValid = (): InlineChatOrphanSweepHost | null => {
+    if (
+      deps.isDisposed?.() ||
+      !inlineChatDb.isOpen() ||
+      inlineChatDb.readOnly ||
+      inlineChatDb.fileReplaced ||
+      inlineChatDb.openGeneration !== sweepOpenGeneration
+    ) {
+      return null
+    }
+    const activeHost = getHost()
+    return activeHost &&
+      activeHost === host &&
+      activeHost.deps.store === initialStore &&
+      !activeHost.deps.store.readOnly
+      ? activeHost
+      : null
+  }
+
+  if (!isSweepFenceValid()) {
+    return skip(
+      deps.isDisposed?.()
+        ? 'disposed'
+        : !inlineChatDb.isOpen()
+          ? 'inline-db-closed'
+          : inlineChatDb.readOnly
+            ? 'inline-db-read-only'
+            : 'host-uninstalled'
+    )
   }
 
   const now = deps.now ?? Date.now
   const minAgeMs = deps.minAgeMs ?? DEFAULT_INLINE_CHAT_ORPHAN_MIN_AGE_MS
-  const logger = deps.logger ?? console
   const initialNowMs = now()
-  const inlineRecords = host.deps.store
+  const inlineRecords = initialStore
     .listRecords()
     .filter((record) => record.purpose === 'inline-chat')
   const candidates = inlineRecords.filter(
@@ -187,31 +177,49 @@ export async function sweepOrphanedInlineChatSessions(
   const sweptSessionIds: string[] = []
   let aborted = false
   await runSequentially(candidates, async (candidate) => {
-    // Re-verify disposal, host identity, DB state, and live record right before deleting to eliminate TOCTOU races.
-    if (aborted || deps.isDisposed?.()) {
-      aborted = true
-      return
-    }
-    const activeHost = getHost()
-    if (
-      !activeHost ||
-      activeHost !== host ||
-      activeHost.deps.store.readOnly ||
-      !inlineChatDb.isOpen() ||
-      inlineChatDb.readOnly
-    ) {
+    if (aborted || !isSweepFenceValid()) {
       aborted = true
       return
     }
     try {
-      if ((await inlineChatDb.getThreadBySessionId(candidate.sessionId)) !== null) {
+      if (
+        (await inlineChatDb.getThreadBySessionId(candidate.sessionId, generationFence)) !== null
+      ) {
         return
       }
     } catch (error) {
+      if (
+        error instanceof InlineChatDatabaseReplacedError ||
+        error instanceof InlineChatDatabaseReadOnlyError
+      ) {
+        aborted = true
+        return
+      }
       logger.warn(
         `[inline-chat] Orphan sweep failed re-checking inline_chat_threads for ${candidate.sessionId}; skipping:`,
         error
       )
+      return
+    }
+    if (!isSweepFenceValid()) {
+      aborted = true
+      return
+    }
+    try {
+      const liveState = await inlineChatDb.refreshOpenState(generationFence)
+      if (liveState.readOnly || liveState.openGeneration !== sweepOpenGeneration) {
+        aborted = true
+        return
+      }
+    } catch {
+      aborted = true
+      return
+    }
+    // Re-verify disposal, exact host/store identity, DB generation/open/writability, and live record
+    // synchronously after the final await before initiating deletion.
+    const activeHost = isSweepFenceValid()
+    if (!activeHost) {
+      aborted = true
       return
     }
     const freshRecord = activeHost.deps.store.getRecord(candidate.sessionId)
@@ -229,7 +237,10 @@ export async function sweepOrphanedInlineChatSessions(
       return
     }
     try {
-      const outcome = await deps.deleteSession(candidate.sessionId)
+      const outcome = await deps.deleteSession(candidate.sessionId, {
+        expectedHost: activeHost,
+        isDisposed: () => isSweepFenceValid() === null
+      })
       if (outcome.outcome === 'deleted') {
         sweptSessionIds.push(candidate.sessionId)
       } else if (outcome.reason !== 'not-found') {

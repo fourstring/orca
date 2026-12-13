@@ -189,10 +189,12 @@ export async function sweepDeletedWorkspaceChatHistory(
               groupKept.stillAllowedFalse += 1
               return false
             }
-            return true
+            return !(await isInlineChatTranscriptProtected(target, deps.domainDbPath))
           }
           return (
-            (await isChatStillIdleInGoneFolder(target.filePath, key, Date.now())) && stillGone()
+            (await isChatStillIdleInGoneFolder(target.filePath, key, Date.now())) &&
+            (await stillGone()) &&
+            !(await isInlineChatTranscriptProtected(target, deps.domainDbPath))
           )
         },
         stillGone

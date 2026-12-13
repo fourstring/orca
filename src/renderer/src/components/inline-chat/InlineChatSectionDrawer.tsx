@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { readEffectiveDraftTextForOpenFile } from '@/components/editor/diff/monaco-view/diff-viewer-inline-chat-state'
 import type {
   DiffContent,
@@ -18,6 +19,7 @@ import {
   type InlineChatDrawerBaselineKeyCache,
   type InlineChatDrawerDraftLimitCache
 } from './inline-chat-file-drawer-targets'
+import { selectScopedEditorDraftsForOpenFile } from '@/store/slices/inline-chat/inline-chat-draft-source'
 import { selectEffectiveDiffModifiedContent } from './inline-chat-drawer-diff-limit'
 import {
   lookupRenderedDiffLimitState,
@@ -165,7 +167,9 @@ export function EditorPanelInlineChatDrawer({
   const gitBranchCompareSummary = useAppStore(
     (s) => s.gitBranchCompareSummaryByWorktree[activeFile.worktreeId]
   )
-  const editorDrafts = useAppStore((s) => s.editorDrafts)
+  const editorDrafts = useAppStore(
+    useShallow((s) => selectScopedEditorDraftsForOpenFile(s, activeFile))
+  )
   const editorBufferIdOf = useAppStore((s) => s.editorBufferIdOf)
   const editorBufferViews = useAppStore((s) => s.editorBufferViews)
   const effectiveDraftText = readEffectiveDraftTextForOpenFile(

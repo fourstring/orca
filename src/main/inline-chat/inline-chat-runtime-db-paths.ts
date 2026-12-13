@@ -1,4 +1,4 @@
-import { access } from 'node:fs/promises'
+import { access, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { hasAppEnvironment } from '../../shared/app-lifecycle/app-environment'
 import { journalDomainDatabasePath } from '../native-chat/agent-session-journal/database/journal-host-database'
@@ -16,12 +16,29 @@ export type InlineChatRuntimePathConfig = {
   platform: NodeJS.Platform
 }
 
+function isEnoentError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT'
+}
+
 export async function inlineChatFileExists(filePath: string): Promise<boolean> {
   try {
     await access(filePath)
     return true
   } catch {
     return false
+  }
+}
+
+/** Returns false ONLY on confirmed ENOENT; propagates access denied / I/O / invalid path errors. */
+export async function checkInlineChatFileExistsStrict(filePath: string): Promise<boolean> {
+  try {
+    await stat(filePath)
+    return true
+  } catch (error) {
+    if (isEnoentError(error)) {
+      return false
+    }
+    throw error
   }
 }
 

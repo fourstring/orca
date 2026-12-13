@@ -1,7 +1,7 @@
 // Host-level workspace filtering, Git-scan gating, and local editor/activity blockers for cleanup.
 import type { RuntimeStore } from '../../runtime/construction/runtime-store-contract'
 import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
-import { worktreeIdentityKey } from '../../../shared/worktree/id'
+import { workspaceCleanupCheckoutAliasKey } from './workspace-cleanup-checkout-identity'
 import { summaryHostId } from './workspace-cleanup-folder-membership'
 import { listClientUnsavedEditorWorktreeIds } from './workspace-cleanup-client-unsaved-editors'
 import { runtimeVisibleRepos } from '../../runtime/workspaces/catalog/runtime-visible-catalog'
@@ -94,16 +94,18 @@ export function cleanupInputWithoutGit(
   }
 }
 
-/** Every connected window, this host's own included, reports its unsaved buffers; the session adds drafts no window holds open. Keyed by identity so path spellings match. */
+/** Every connected window, this host's own included, reports its unsaved buffers; the session adds drafts no window holds open. Keyed by safe local checkout identity so path spellings match without POSIX NFC collisions. */
 export function dirtyEditorWorktreeIds(
   store: RuntimeStore,
   runtime: OrcaRuntimeService
 ): Set<string> {
+  const localKey = (id: string) =>
+    workspaceCleanupCheckoutAliasKey(id, { hostId: LOCAL_EXECUTION_HOST_ID })
   const session = store.getWorkspaceSession?.(LOCAL_EXECUTION_HOST_ID)
-  const ids = new Set([...listClientUnsavedEditorWorktreeIds(runtime)].map(worktreeIdentityKey))
+  const ids = new Set([...listClientUnsavedEditorWorktreeIds(runtime)].map(localKey))
   for (const [worktreeId, files] of Object.entries(session?.openFilesByWorktree ?? {})) {
     if (files.some((file) => file.dirtyDraftContent !== undefined)) {
-      ids.add(worktreeIdentityKey(worktreeId))
+      ids.add(localKey(worktreeId))
     }
   }
   return ids

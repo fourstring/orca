@@ -13,6 +13,13 @@ export class InlineChatDatabaseReadOnlyError extends Error {
   }
 }
 
+export class InlineChatDatabaseReplacedError extends Error {
+  constructor(message = 'Inline chat database file was removed or replaced') {
+    super(message)
+    this.name = 'InlineChatDatabaseReplacedError'
+  }
+}
+
 export type InlineChatDatabaseOpenOptions = {
   now?: () => number
 }

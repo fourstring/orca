@@ -1,6 +1,129 @@
+import type { OrcaChatDeleteResult } from '../../shared/agent-session/chat-deletion/orca-chat-delete'
+import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
+import type { AgentSessionRecordStore } from '../runtime/agent-session/records/agent-session-record-store'
 import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 import type { InlineChatObservedHost } from './inline-chat-host-observer'
 import type { InlineChatLifecycleMaintenance } from './inline-chat-lifecycle-maintenance'
+
+export const DEFAULT_INLINE_CHAT_ORPHAN_MIN_AGE_MS = 60_000
+
+export type InlineChatMaintenanceDb = Pick<
+  InlineChatDatabaseClient,
+  | 'isOpen'
+  | 'readOnly'
+  | 'openGeneration'
+  | 'fileReplaced'
+  | 'refreshOpenState'
+  | 'checkIntegrity'
+  | 'getDbCreatedAt'
+  | 'listAllThreadSessionIds'
+  | 'getThreadBySessionId'
+  | 'deleteThreadBySessionId'
+>
+
+export type InlineChatOrphanSweepHost = {
+  deps: {
+    store: Pick<
+      AgentSessionRecordStore,
+      'readOnly' | 'listRecords' | 'getRecord' | 'isSessionUnreadable'
+    >
+    hasOpenDispatch?: (
+      record: Pick<AgentSessionRecord, 'sessionId' | 'location' | 'conversationCommand'>
+    ) => boolean
+  }
+  agentRunning?: (sessionId: string) => boolean
+  reads?: {
+    agentRunning?: (sessionId: string) => boolean
+    agentStarting?: (sessionId: string) => boolean
+    startWindingDown?: (sessionId: string) => boolean
+  }
+  getSessionSubscriberCount?: (sessionId: string) => number
+}
+
+export type InlineChatOrphanDeleteFence = {
+  expectedHost: InlineChatOrphanSweepHost
+  isDisposed: () => boolean
+}
+
+export type InlineChatOrphanSweepSkipReason =
+  | 'inline-db-closed'
+  | 'inline-db-read-only'
+  | 'inline-db-integrity-failed'
+  | 'missing-db-created-at'
+  | 'inline-db-read-failed'
+  | 'host-uninstalled'
+  | 'store-read-only'
+  | 'disposed'
+
+export type SweepOrphanedInlineChatSessionsDeps = {
+  inlineChatDb: InlineChatMaintenanceDb
+  deleteSession: (
+    sessionId: string,
+    fence?: InlineChatOrphanDeleteFence
+  ) => Promise<OrcaChatDeleteResult>
+  getHost?: () => InlineChatOrphanSweepHost | null
+  isDisposed?: () => boolean
+  isSessionActive?: (sessionId: string, record: AgentSessionRecord) => boolean
+  minAgeMs?: number
+  now?: () => number
+  logger?: Pick<Console, 'warn'>
+}
+
+export type SweepOrphanedInlineChatSessionsResult = {
+  sweptSessionIds: string[]
+  skippedReason?: InlineChatOrphanSweepSkipReason
+  inspectedCount: number
+}
+
+export function isInlineChatSessionActive(
+  host: InlineChatOrphanSweepHost,
+  record: AgentSessionRecord,
+  isSessionActive?: (sessionId: string, record: AgentSessionRecord) => boolean
+): boolean {
+  if (
+    record.lease.claimStatus !== 'released' ||
+    record.lease.unreconciled ||
+    record.lease.handoffStage !== null
+  ) {
+    return true
+  }
+  if (host.deps.hasOpenDispatch?.(record) === true) {
+    return true
+  }
+  if (
+    host.agentRunning?.(record.sessionId) === true ||
+    host.reads?.agentRunning?.(record.sessionId) === true ||
+    host.reads?.agentStarting?.(record.sessionId) === true ||
+    host.reads?.startWindingDown?.(record.sessionId) === true
+  ) {
+    return true
+  }
+  if ((host.getSessionSubscriberCount?.(record.sessionId) ?? 0) > 0) {
+    return true
+  }
+  return isSessionActive?.(record.sessionId, record) === true
+}
+
+export function isEligibleOrphanRecord(params: {
+  record: AgentSessionRecord
+  host: InlineChatOrphanSweepHost
+  dbCreatedAt: number
+  nowMs: number
+  minAgeMs: number
+  isSessionActive?: (sessionId: string, record: AgentSessionRecord) => boolean
+}): boolean {
+  const { record, host, dbCreatedAt, nowMs, minAgeMs, isSessionActive } = params
+  if (record.purpose !== 'inline-chat' || host.deps.store.isSessionUnreadable(record.sessionId)) {
+    return false
+  }
+  if (!Number.isFinite(record.createdAt) || record.createdAt < dbCreatedAt) {
+    return false
+  }
+  if (nowMs - record.createdAt <= minAgeMs) {
+    return false
+  }
+  return !isInlineChatSessionActive(host, record, isSessionActive)
+}
 
 /** Schedules at most one idle orphan-cleanup pass per bound host once an open writable DB exists. */
 export class InlineChatOrphanSweepScheduler {

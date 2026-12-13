@@ -1,0 +1,205 @@
+// Runtime- and host-aware checkout identity matching for destructive workspace cleanup.
+// Deliberately separate from the shared UI `worktreeIdentityKey` so byte-exact POSIX/SSH/WSL tails
+// never collide via Unicode NFC folding, while proven Windows drive/UNC spellings still join safely.
+import {
+  LOCAL_EXECUTION_HOST_ID,
+  normalizeExecutionHostId,
+  type ExecutionHostId
+} from '../../../shared/execution-host/execution-host'
+import { normalizeRuntimePathSeparators } from '../../../shared/file-access/cross-platform-path'
+import { FOLDER_WORKSPACE_INSTANCE_SEPARATOR, splitWorktreeId } from '../../../shared/worktree/id'
+import { WORKTREE_ID_SEPARATOR } from '../../../shared/terminal/pty/lifecycle/pty-session-id-format'
+
+export type WorkspaceCleanupCheckoutIdentityOptions = {
+  hostId?: ExecutionHostId
+  platform?: NodeJS.Platform
+}
+
+export type WorkspaceCleanupCheckoutLookupResult<T> =
+  | { readonly kind: 'exact'; readonly value: T }
+  | { readonly kind: 'alias'; readonly value: T }
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'ambiguous' }
+
+export type WorkspaceCleanupCheckoutIndex<T> = {
+  lookup(queryId: string): WorkspaceCleanupCheckoutLookupResult<T>
+  getUnique(queryId: string): T | undefined
+  hasUniqueMatch(queryId: string): boolean
+}
+
+const FOLDER_INSTANCE_UUID_PATTERN = /^[0-9a-f-]{36}$/
+
+function splitFolderSuffix(worktreePath: string): { path: string; suffix: string } {
+  const suffixAt = worktreePath.lastIndexOf(FOLDER_WORKSPACE_INSTANCE_SEPARATOR)
+  if (suffixAt <= 0) {
+    return { path: worktreePath, suffix: '' }
+  }
+  const instanceId = worktreePath.slice(suffixAt + FOLDER_WORKSPACE_INSTANCE_SEPARATOR.length)
+  return FOLDER_INSTANCE_UUID_PATTERN.test(instanceId)
+    ? { path: worktreePath.slice(0, suffixAt), suffix: worktreePath.slice(suffixAt) }
+    : { path: worktreePath, suffix: '' }
+}
+
+function trimTrailingSlash(value: string): string {
+  if (!value.endsWith('/') || value === '/' || /^[A-Za-z]:\/$/.test(value)) {
+    return value
+  }
+  return value.replace(/\/+$/, '')
+}
+
+function collapsePosixSlashes(value: string): string {
+  return value.includes('//') ? value.replace(/\/+/g, '/') : value
+}
+
+function normalizeCheckoutPath(
+  rawPath: string,
+  hostId: ExecutionHostId,
+  platform: NodeJS.Platform
+): string {
+  // Remote/SSH hosts may be byte-exact Linux filesystems; never fold case, slashes, or Unicode.
+  if (normalizeExecutionHostId(hostId) !== LOCAL_EXECUTION_HOST_ID) {
+    return rawPath
+  }
+  // Proven WSL UNC aliases: fold UNC host + distro name only, keeping the Linux tail byte-exact and case-sensitive.
+  if (/^(?:\\\\|\/\/)(?:wsl\.localhost|wsl\$)[\\/][^\\/]+/i.test(rawPath)) {
+    const normalized = trimTrailingSlash(normalizeRuntimePathSeparators(rawPath))
+    const match = normalized.match(/^\/\/(?:wsl\.localhost|wsl\$)\/([^/]+)(\/[\s\S]*)?$/i)
+    if (match) {
+      return `//wsl/${match[1].toLowerCase()}${match[2] ?? ''}`
+    }
+  }
+  // Proven Windows drive or UNC path: fold separators and case, without Unicode NFC folding.
+  const isWindowsDrive = /^[A-Za-z]:[\\/]/.test(rawPath)
+  const isBackslashUnc = /^\\\\[^\\/]+\\[^\\/]+/.test(rawPath)
+  const isLocalWinForwardUnc = platform === 'win32' && /^\/\/[^/]+\/[^/]+/.test(rawPath)
+  if (isWindowsDrive || isBackslashUnc || isLocalWinForwardUnc) {
+    return trimTrailingSlash(normalizeRuntimePathSeparators(rawPath)).toLowerCase()
+  }
+  // Local POSIX path: NFC only on macOS (HFS+/APFS); Linux and POSIX paths on other platforms stay byte-exact.
+  const posixPath = platform === 'darwin' ? rawPath.normalize('NFC') : rawPath
+  return trimTrailingSlash(collapsePosixSlashes(posixPath))
+}
+
+/**
+ * Computes a runtime-aware alias key for destructive workspace cleanup matching.
+ * Preserves repo IDs, folder-workspace instance suffixes, execution host boundaries, WSL distro
+ * boundaries, and byte-exact POSIX/SSH/WSL Linux tails.
+ */
+export function workspaceCleanupCheckoutAliasKey(
+  worktreeId: string,
+  options: WorkspaceCleanupCheckoutIdentityOptions = {}
+): string {
+  const parsed = splitWorktreeId(worktreeId)
+  if (!parsed || !parsed.repoId || !parsed.worktreePath) {
+    return worktreeId
+  }
+  const hostId = options.hostId ?? LOCAL_EXECUTION_HOST_ID
+  const platform = options.platform ?? process.platform
+  const { path, suffix } = splitFolderSuffix(parsed.worktreePath)
+  const normalizedPath = normalizeCheckoutPath(path, hostId, platform)
+  return `${parsed.repoId}${WORKTREE_ID_SEPARATOR}${normalizedPath}${suffix}`
+}
+
+/**
+ * Exact-ID-first, unique-safe-alias-second lookup index that rejects ambiguous aliases rather than
+ * silently using last-writer-wins.
+ */
+export function createWorkspaceCleanupCheckoutIndex<T>(
+  entries: Iterable<{ id: string; value: T }>,
+  options: WorkspaceCleanupCheckoutIdentityOptions = {}
+): WorkspaceCleanupCheckoutIndex<T> {
+  const exact = new Map<string, { value: T; duplicate: boolean }>()
+  const byAlias = new Map<string, { id: string; value: T }[]>()
+  for (const entry of entries) {
+    const existingExact = exact.get(entry.id)
+    if (existingExact) {
+      existingExact.duplicate = true
+    } else {
+      exact.set(entry.id, { value: entry.value, duplicate: false })
+    }
+    const alias = workspaceCleanupCheckoutAliasKey(entry.id, options)
+    const bucket = byAlias.get(alias)
+    if (bucket) {
+      bucket.push(entry)
+    } else {
+      byAlias.set(alias, [entry])
+    }
+  }
+
+  const lookup = (queryId: string): WorkspaceCleanupCheckoutLookupResult<T> => {
+    const exactEntry = exact.get(queryId)
+    if (exactEntry) {
+      return exactEntry.duplicate
+        ? { kind: 'ambiguous' }
+        : { kind: 'exact', value: exactEntry.value }
+    }
+    const bucket = byAlias.get(workspaceCleanupCheckoutAliasKey(queryId, options))
+    if (!bucket || bucket.length === 0) {
+      return { kind: 'missing' }
+    }
+    if (bucket.length > 1) {
+      return { kind: 'ambiguous' }
+    }
+    return { kind: 'alias', value: bucket[0]!.value }
+  }
+
+  return {
+    lookup,
+    getUnique(queryId) {
+      const result = lookup(queryId)
+      return result.kind === 'exact' || result.kind === 'alias' ? result.value : undefined
+    },
+    hasUniqueMatch(queryId) {
+      const result = lookup(queryId)
+      return result.kind === 'exact' || result.kind === 'alias'
+    }
+  }
+}
+
+/**
+ * Bijectively matches discovered worktrees to requested target IDs: exact IDs match first, and an
+ * unclaimed target falls back ONLY to a unique unclaimed safe alias with zero collision in either set.
+ */
+export function matchWorkspaceCleanupWorktreesToTargets(
+  worktreeIds: readonly string[],
+  targetWorktreeIds: ReadonlySet<string>,
+  options: WorkspaceCleanupCheckoutIdentityOptions = {}
+): Map<string, string> {
+  const matchedTargetByWorktreeId = new Map<string, string>()
+  const claimedTargets = new Set<string>()
+  const worktreeIndex = createWorkspaceCleanupCheckoutIndex(
+    worktreeIds.map((id) => ({ id, value: id })),
+    options
+  )
+  const targetIndex = createWorkspaceCleanupCheckoutIndex(
+    [...targetWorktreeIds].map((id) => ({ id, value: id })),
+    options
+  )
+
+  // Pass 1: exact matches always win and reserve both sides.
+  for (const worktreeId of worktreeIds) {
+    if (targetWorktreeIds.has(worktreeId) && !matchedTargetByWorktreeId.has(worktreeId)) {
+      matchedTargetByWorktreeId.set(worktreeId, worktreeId)
+      claimedTargets.add(worktreeId)
+    }
+  }
+
+  // Pass 2: unclaimed targets fall back only to a unique, unclaimed safe alias in both directions.
+  for (const targetId of targetWorktreeIds) {
+    if (claimedTargets.has(targetId)) {
+      continue
+    }
+    const hit = worktreeIndex.lookup(targetId)
+    if (hit.kind !== 'alias' || matchedTargetByWorktreeId.has(hit.value)) {
+      continue
+    }
+    const reverse = targetIndex.lookup(hit.value)
+    if (reverse.kind !== 'alias' || reverse.value !== targetId) {
+      continue
+    }
+    matchedTargetByWorktreeId.set(hit.value, targetId)
+    claimedTargets.add(targetId)
+  }
+
+  return matchedTargetByWorktreeId
+}

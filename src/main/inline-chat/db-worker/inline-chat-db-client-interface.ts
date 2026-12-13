@@ -21,6 +21,7 @@ import type {
   UpsertTrunkTrackingInput,
   UpsertTrunkTrackingResult
 } from '../inline-chat-database-types'
+import type { InlineChatDbOpenState } from './inline-chat-db-worker-protocol'
 
 export const INLINE_CHAT_DB_METHOD_OPS = [
   'getDbCreatedAt',
@@ -30,6 +31,7 @@ export const INLINE_CHAT_DB_METHOD_OPS = [
   'backfillAnchorRemotes',
   'listActiveUncommittedAnchorsForWorktree',
   'listTrunkTrackingForAnchor',
+  'listTrunkTrackingForAnchors',
   'getAnchorById',
   'getAnchorRemotes',
   'getAnchorWithDetails',
@@ -58,14 +60,25 @@ export function isInlineChatDbMethodOp(op: string): op is InlineChatDbMethodOp {
   return INLINE_CHAT_DB_METHOD_OPS.some((entry) => entry === op)
 }
 
+export type InlineChatDbGenerationFence = {
+  expectedOpenGeneration?: string
+}
+
 /** Async worker-backed interface mirroring every InlineChatDatabase operation off the main loop. */
 export type InlineChatDatabaseClient = {
   readonly dbPath: string
   readonly readOnly: boolean
+  readonly openGeneration: string
+  readonly fileIdentity: string | null
+  readonly fileReplaced: boolean
   isOpen(): boolean
   close(): Promise<void>
-  getDbCreatedAt(): Promise<number | null>
-  checkIntegrity(): Promise<boolean>
+  refreshOpenState(fence?: InlineChatDbGenerationFence): Promise<InlineChatDbOpenState>
+  verifyWritable(fence?: InlineChatDbGenerationFence): Promise<InlineChatDbOpenState>
+  isWorkerRetiring?: () => boolean
+  waitForWorkerRetirement?: (timeoutMs?: number) => Promise<boolean>
+  getDbCreatedAt(fence?: InlineChatDbGenerationFence): Promise<number | null>
+  checkIntegrity(fence?: InlineChatDbGenerationFence): Promise<boolean>
   countAnchorsForRepo(repoCommonDirKey: string, remoteKeys: readonly string[]): Promise<number>
   listAnchorsForRepo(
     repoCommonDirKey: string,
@@ -82,6 +95,10 @@ export type InlineChatDatabaseClient = {
     anchorId: string,
     repoCommonDirKey: string
   ): Promise<InlineChatAnchorTrackingRecord[]>
+  listTrunkTrackingForAnchors(
+    anchorIds: readonly string[],
+    repoCommonDirKey: string
+  ): Promise<InlineChatAnchorTrackingRecord[]>
   getAnchorById(anchorId: string): Promise<InlineChatAnchorRecord | null>
   getAnchorRemotes(anchorId: string): Promise<string[]>
   getAnchorWithDetails(
@@ -89,9 +106,12 @@ export type InlineChatDatabaseClient = {
     repoCommonDirKey?: string
   ): Promise<InlineChatAnchorWithDetails | null>
   getThreadById(threadId: string): Promise<InlineChatThreadRecord | null>
-  getThreadBySessionId(sessionId: string): Promise<InlineChatThreadRecord | null>
+  getThreadBySessionId(
+    sessionId: string,
+    fence?: InlineChatDbGenerationFence
+  ): Promise<InlineChatThreadRecord | null>
   listThreadsForAnchor(anchorId: string): Promise<InlineChatThreadRecord[]>
-  listAllThreadSessionIds(): Promise<string[]>
+  listAllThreadSessionIds(fence?: InlineChatDbGenerationFence): Promise<string[]>
   createAnchorAndThread(
     anchorInput: CreateInlineChatAnchorInput,
     threadInput: CreateInlineChatThreadInput

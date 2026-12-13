@@ -1,4 +1,4 @@
-import { rmSync, statSync, utimesSync } from 'node:fs'
+import { rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest'
 import type { AgentSessionRecord } from '../../../shared/agent-session/lifecycle/agent-session-record'
 import {
@@ -15,13 +15,15 @@ import {
   searchHit,
   searchResults
 } from '../../../shared/ai-vault/search/ai-vault-search-test-fixture'
+import { buildOrcaJournalSessionPath } from '../../../shared/ai-vault/session-display/orca-journal-session-path'
 import { setSharedInlineChatDbWorkerFactory } from '../../inline-chat/db-worker/inline-chat-db-worker-client'
 import { handleInlineChatDbRequest } from '../../inline-chat/db-worker/inline-chat-db-worker-entry'
 import type { InlineChatDbWorkerRequest } from '../../inline-chat/db-worker/inline-chat-db-worker-protocol'
 import { installInProcessInlineChatDbWorker } from '../../inline-chat/db-worker/inline-chat-db-worker.test-fixture'
 import {
   invalidateInlineChatProviderHandleIndex,
-  isInlineChatTranscriptProtected
+  isInlineChatTranscriptProtected,
+  resetInlineChatProviderHandleIndexForTests
 } from '../../inline-chat/inline-chat-provider-handle-index'
 import { inProcessWorker } from '../../worker-threads/in-process-worker.test-fixture'
 import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../native-chat/agent-session-journal/database/journal-domain-schema-001'
@@ -37,6 +39,7 @@ import { cursorChatAcpSessions } from './cursor-chat-acp-sessions'
 import { historyRowOwnershipLookup } from './history-row-ownership-lookup'
 import {
   assertLegacyAiVaultResumeCommandAllowed,
+  finalizeUnprojectedSearchResponse,
   OPENS_EVERY_STRUCTURED_CHAT,
   projectStructuredAiVaultSearchResponse,
   projectStructuredAiVaultSessions
@@ -65,10 +68,10 @@ afterAll(() => {
 afterEach(() => {
   setStructuredAgentSessionHost(null)
   const dbPath = journalDomainDatabasePath(getProfileUserDataPath())
-  for (const suffix of ['', '-wal', '-shm']) {
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
     rmSync(`${dbPath}${suffix}`, { force: true })
   }
-  invalidateInlineChatProviderHandleIndex()
+  resetInlineChatProviderHandleIndexForTests()
 })
 
 it.each([
@@ -684,4 +687,132 @@ it('does not resurrect a stale provider handle index cache entry when invalidate
     releaseFirstReply()
     restoreInlineChatWorker = installInProcessInlineChatDbWorker()
   }
+})
+
+it('retries mid-read invalidation so the first caller asking about newly committed B gets protected=true, and fails closed on missing/corrupt DBs and hostless AI Vault', async () => {
+  const userDataPath = getProfileUserDataPath()
+  const domainDbPath = journalDomainDatabasePath(userDataPath)
+  const handleA = '019fd532-7c11-7a90-b6de-4e1a2c3d7a01'
+  const handleB = '019fd532-7c11-7a90-b6de-4e1a2c3d7b02'
+  const initialA = persistedRecord('inline-bfirst-1', 'codex', [handleA], 'inline-chat')
+  writeDomainRecords(domainDbPath, [initialA])
+
+  let releaseReply!: () => void
+  let markSnap!: () => void
+  const replyGate = new Promise<void>((r) => void (releaseReply = r))
+  const snapReady = new Promise<void>((r) => void (markSnap = r))
+  let reads = 0
+  setSharedInlineChatDbWorkerFactory(
+    inProcessWorker<InlineChatDbWorkerRequest>(async (request) => {
+      const response = handleInlineChatDbRequest(request)
+      if (
+        request.store === 'domainRead' &&
+        request.op === 'readProviderHandleRows' &&
+        ++reads === 1
+      ) {
+        markSnap()
+        await replyGate
+      }
+      return response
+    }).factory
+  )
+  try {
+    invalidateInlineChatProviderHandleIndex(domainDbPath)
+    const firstB = isInlineChatTranscriptProtected(
+      { agent: 'codex', filePath: `/sessions/rollout-${handleB}.jsonl` },
+      domainDbPath
+    )
+    await snapReady
+    const recordB = persistedRecord('inline-bfirst-2', 'codex', [handleB], 'inline-chat')
+    const writer = new SyncDatabase(domainDbPath)
+    writer
+      .prepare('INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)')
+      .run(recordB.sessionId, JSON.stringify(encodeAgentSessionRecord(recordB)))
+    writer.close()
+    new AgentSessionRecordsChanged().notify(
+      {
+        records: {
+          upsert: [[recordB.sessionId, JSON.stringify(encodeAgentSessionRecord(recordB))]],
+          remove: []
+        },
+        operations: { upsert: [], remove: [] },
+        retiredClaimKeys: null,
+        sessionTabs: null
+      },
+      emptyStoreState([initialA]),
+      emptyStoreState([initialA, recordB]),
+      userDataPath
+    )
+    releaseReply()
+    expect(await firstB).toBe(true)
+    expect(reads).toBe(2)
+  } finally {
+    releaseReply()
+    restoreInlineChatWorker = installInProcessInlineChatDbWorker()
+  }
+
+  // Hostless AI Vault suppresses unverified local rows/hits on corrupt or locked DB while keeping remote rows and journal/relay rules.
+  setStructuredAgentSessionHost(null)
+  const ordId = '019fd532-7c11-7a90-b6de-4e1a2c3d9002'
+  const remId = '019fd532-7c11-7a90-b6de-4e1a2c3d9003'
+  const jId = '019fd532-7c11-7a90-b6de-4e1a2c3d9004'
+  const rows = [
+    historySession({ id: `local:codex:${handleA}`, sessionId: handleA }),
+    historySession({ id: `local:codex:${ordId}`, sessionId: ordId }),
+    historySession({ id: `remote:${remId}`, executionHostId: 'runtime:remote', sessionId: remId })
+  ]
+  const listNow = () =>
+    projectStructuredAiVaultSessions(
+      { ...listResult(), sessions: rows },
+      OPENS_EVERY_STRUCTURED_CHAT
+    )
+
+  writeFileSync(domainDbPath, 'not-a-sqlite-db')
+  invalidateInlineChatProviderHandleIndex(domainDbPath)
+  const corruptList = await listNow()
+  expect(corruptList.sessions.map((s) => s.sessionId)).toEqual([remId])
+  expect(corruptList.hiddenRowCount).toBe(2)
+  const corruptSearch = await finalizeUnprojectedSearchResponse(
+    {
+      ...searchResults(),
+      hits: [
+        { ...searchHit(), executionHostId: 'local' as const, sessionId: handleA },
+        { ...searchHit(), executionHostId: undefined, sessionId: ordId },
+        { ...searchHit(), executionHostId: 'runtime:remote' as const, sessionId: remId },
+        {
+          ...searchHit(),
+          executionHostId: 'runtime:remote' as const,
+          sessionId: jId,
+          source: {
+            presence: 'present' as const,
+            filePath: buildOrcaJournalSessionPath(domainDbPath, jId)
+          }
+        }
+      ]
+    },
+    'relay'
+  )
+  expect(
+    corruptSearch.kind === 'results'
+      ? corruptSearch.hits.map((h) => [h.sessionId, h.source.filePath])
+      : []
+  ).toEqual([[remId, undefined]])
+
+  rmSync(domainDbPath, { force: true })
+  writeDomainRecords(domainDbPath, [initialA])
+  const locker = new SyncDatabase(domainDbPath)
+  try {
+    locker.exec('PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE')
+    invalidateInlineChatProviderHandleIndex(domainDbPath)
+    const lockedList = await listNow()
+    expect(lockedList.sessions.map((s) => s.sessionId)).toEqual([remId])
+    expect(lockedList.hiddenRowCount).toBe(2)
+    locker.exec('COMMIT')
+  } finally {
+    locker.close()
+  }
+  invalidateInlineChatProviderHandleIndex(domainDbPath)
+  const restored = await listNow()
+  expect(restored.sessions.map((s) => s.sessionId)).toEqual([ordId, remId])
+  expect(restored.hiddenRowCount).toBe(1)
 })

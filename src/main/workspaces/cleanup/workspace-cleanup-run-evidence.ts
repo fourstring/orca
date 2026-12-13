@@ -1,6 +1,10 @@
 import type { RuntimeStore } from '../../runtime/construction/runtime-store-contract'
 import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
-import { worktreeIdentityKey } from '../../../shared/worktree/id'
+import {
+  createWorkspaceCleanupCheckoutIndex,
+  workspaceCleanupCheckoutAliasKey,
+  type WorkspaceCleanupCheckoutIndex
+} from './workspace-cleanup-checkout-identity'
 import {
   buildFolderMembership,
   folderGroupByKey,
@@ -81,8 +85,8 @@ async function scanTargets(
   signal: AbortSignal | undefined,
   readAutomationIndex: () => BotAutomationIndex,
   gitEvidenceReuse: WorkspaceCleanupGitEvidencePass | undefined
-): Promise<Map<string, WorkspaceCleanupCandidate>> {
-  const candidates = new Map<string, WorkspaceCleanupCandidate>()
+): Promise<WorkspaceCleanupCheckoutIndex<WorkspaceCleanupCandidate>> {
+  const localCandidates: { id: string; value: WorkspaceCleanupCandidate }[] = []
   for (let start = 0; start < worktreeIds.length; start += WORKSPACE_CLEANUP_TARGET_BATCH_LIMIT) {
     const batch = worktreeIds.slice(start, start + WORKSPACE_CLEANUP_TARGET_BATCH_LIMIT)
     // Re-stat activity: a time rule must not fire on a stale persisted stamp.
@@ -100,11 +104,11 @@ async function scanTargets(
     for (const candidate of result.candidates) {
       // A same-id repo row on another host scans too; only this host's checkout is evidence here.
       if (normalizeExecutionHostId(candidate.executionHostId) === LOCAL_EXECUTION_HOST_ID) {
-        candidates.set(worktreeIdentityKey(candidate.worktreeId), candidate)
+        localCandidates.push({ id: candidate.worktreeId, value: candidate })
       }
     }
   }
-  return candidates
+  return createWorkspaceCleanupCheckoutIndex(localCandidates, { hostId: LOCAL_EXECUTION_HOST_ID })
 }
 
 /** Every workspace this process owns, with the evidence the evaluator reads; one id narrows it for a
@@ -227,25 +231,29 @@ export async function collectWorkspaceCleanupWorkspaces(args: {
     })
 
     const dirtyEditors = dirtyEditorWorktreeIds(store, runtime)
-    const scanned = new Set(gitTargets.map(worktreeIdentityKey))
+    const scanned = createWorkspaceCleanupCheckoutIndex(
+      gitTargets.map((id) => ({ id, value: id })),
+      { hostId: LOCAL_EXECUTION_HOST_ID }
+    )
     const reviewAt = args.reviewNow ? args.reviewNow() : now
     return summaries.map((summary) => {
       const repo = repos.get(summary.repoId)!
-      const summaryKey = worktreeIdentityKey(summary.worktreeId)
-      const candidate = candidates.get(summaryKey)
+      const candidate = candidates.getUnique(summary.worktreeId)
       const agentLive = summary.agents.some((agent) => LIVE_AGENT_STATES.has(agent.state))
       const paneAgentStates = new Map(summary.agents.map((agent) => [agent.paneKey, agent.state]))
-      // A target Git no longer lists carries no evidence, so it can only be kept.
+      // A target Git no longer lists (or that matches ambiguously) carries no evidence, so it can only be kept.
       const baseInput: WorkspaceCleanupEvaluationInput = candidate
         ? candidate
-        : scanned.has(summaryKey)
+        : scanned.hasUniqueMatch(summary.worktreeId)
           ? { ...cleanupInputWithoutGit(summary), blockers: ['git-status-error'] }
           : cleanupInputWithoutGit(summary)
       const hostInput = withCleanupHostBlockers(
         baseInput,
         summary,
         agentLive,
-        dirtyEditors.has(worktreeIdentityKey(summary.worktreeId))
+        dirtyEditors.has(
+          workspaceCleanupCheckoutAliasKey(summary.worktreeId, { hostId: LOCAL_EXECUTION_HOST_ID })
+        )
       )
       const folderSiblings = membership.siblingsOf(summary)
       const localFolderKey = membership.localFolderKeyOf(summary)

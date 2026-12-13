@@ -76,7 +76,7 @@ export async function projectStructuredAiVaultSessions(
       result.sessions.filter(
         (session) =>
           session.executionHostId !== LOCAL_EXECUTION_HOST_ID ||
-          !inlineChat.matchesHistoryRow(session)
+          (inlineChat.readable && !inlineChat.matchesHistoryRow(session))
       )
     )
   }
@@ -111,7 +111,7 @@ export async function projectStructuredAiVaultSessions(
   return withProjectedSessions(result, sessions)
 }
 
-/** Drop unverified Orca journal hits and apply transport redaction when ownership projection cannot run. */
+/** Drop unverified Orca journal hits, suppress unverified local hits when inline ownership is unreadable, and apply transport redaction. */
 export async function finalizeUnprojectedSearchResponse(
   response: AiVaultSearchResponse,
   transport: SessionSearchTransport = 'ipc'
@@ -126,14 +126,13 @@ export async function finalizeUnprojectedSearchResponse(
       .filter(
         (hit) =>
           !(hit.source.filePath && isOrcaJournalSessionPath(hit.source.filePath)) &&
-          !(
-            (!hit.executionHostId || hit.executionHostId === LOCAL_EXECUTION_HOST_ID) &&
-            inlineChat.matchesHistoryRow({
-              agent: hit.agent,
-              sessionId: hit.sessionId,
-              filePath: hit.source.filePath
-            })
-          )
+          ((Boolean(hit.executionHostId) && hit.executionHostId !== LOCAL_EXECUTION_HOST_ID) ||
+            (inlineChat.readable &&
+              !inlineChat.matchesHistoryRow({
+                agent: hit.agent,
+                sessionId: hit.sessionId,
+                filePath: hit.source.filePath
+              })))
       )
       .map((hit) => redactForTransport(hit, transport))
   }

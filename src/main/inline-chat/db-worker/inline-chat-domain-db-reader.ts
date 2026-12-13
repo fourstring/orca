@@ -153,10 +153,17 @@ export function readDomainForgottenChatTombstones(
   return warning ? { tombstones: [...tombstones], warning } : { tombstones: [...tombstones] }
 }
 
-/** Reads raw `purpose = 'inline-chat'` rows from agent-session-domain.db; fails closed (`readable: false`) on error. */
+/** Reads raw `purpose = 'inline-chat'` rows from agent-session-domain.db; fails closed (`readable: false`) on any missing/corrupt/unreadable evidence. */
 export function readDomainProviderHandleRows(domainDbPath: string): DomainProviderHandleReadResult {
-  if (!isSqliteAvailable() || !existsSync(domainDbPath)) {
-    return { readable: true, rows: [] }
+  if (!isSqliteAvailable()) {
+    return { readable: false, rows: [], warning: 'SQLite is unavailable' }
+  }
+  if (!existsSync(domainDbPath)) {
+    return {
+      readable: false,
+      rows: [],
+      warning: 'Domain database file is missing or inaccessible'
+    }
   }
   let db: SyncDatabase | null = null
   try {
@@ -167,19 +174,52 @@ export function readDomainProviderHandleRows(domainDbPath: string): DomainProvid
     })
     db.pragma('query_only = ON')
     if (!hasSqliteTable(db, 'agent_session_records')) {
-      return { readable: true, rows: [] }
+      return {
+        readable: false,
+        rows: [],
+        warning: 'Domain database is missing agent_session_records table'
+      }
+    }
+    // Fail closed if any row cannot be parsed as a JSON object or has a non-text purpose field,
+    // so corrupt inline-chat records can never silently drop out of the protected set.
+    const corruptRow = db
+      .prepare(
+        `SELECT 1 AS corrupt FROM agent_session_records
+         WHERE typeof(session_id) != 'text'
+            OR length(session_id) = 0
+            OR typeof(record_json) != 'text'
+            OR NOT json_valid(record_json)
+            OR json_type(record_json) != 'object'
+            OR (
+              json_type(record_json, '$.purpose') IS NOT NULL
+              AND json_type(record_json, '$.purpose') NOT IN ('null', 'text')
+            )
+         LIMIT 1`
+      )
+      .get()
+    if (corruptRow) {
+      return {
+        readable: false,
+        rows: [],
+        warning: 'Domain database contains malformed agent_session_records row'
+      }
     }
     const rawRows = db
       .prepare(
         `SELECT session_id, record_json FROM agent_session_records
-         WHERE json_valid(record_json) AND json_extract(record_json, '$.purpose') = 'inline-chat'`
+         WHERE json_extract(record_json, '$.purpose') = 'inline-chat'`
       )
       .all()
     const rows: DomainProviderHandleRow[] = []
     for (const row of rawRows) {
-      if (typeof row.session_id === 'string' && typeof row.record_json === 'string') {
-        rows.push({ sessionId: row.session_id, recordJson: row.record_json })
+      if (typeof row.session_id !== 'string' || typeof row.record_json !== 'string') {
+        return {
+          readable: false,
+          rows: [],
+          warning: 'Domain database returned unexpected inline-chat row column types'
+        }
       }
+      rows.push({ sessionId: row.session_id, recordJson: row.record_json })
     }
     return { readable: true, rows }
   } catch (error) {

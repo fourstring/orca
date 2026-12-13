@@ -58,6 +58,7 @@ export class InlineChatServiceRuntimeState {
   private readonly orphanSweep: InlineChatOrphanSweepScheduler
   private sessionBridge: InlineChatSessionBridge | null = null
   private maintenance: InlineChatLifecycleMaintenance | null = null
+  private disposePromise: Promise<void> | null = null
   private disposed = false
 
   constructor(private readonly deps: InlineChatRuntimeStateDeps) {
@@ -186,7 +187,7 @@ export class InlineChatServiceRuntimeState {
     const bridge = this.ensureSessionBridge(db)
     this.maintenance = createInlineChatLifecycleMaintenance({
       inlineChatDb: db,
-      deleteSession: (sessionId) => bridge.deleteSession(sessionId),
+      deleteSession: (sessionId, fence) => bridge.deleteSession(sessionId, fence),
       getHost: () => this.getSameRuntimeHost(),
       domainDbPath: this.resolveDomainDbPath(),
       orphanMinAgeMs: this.deps.orphanMinAgeMs,
@@ -239,15 +240,20 @@ export class InlineChatServiceRuntimeState {
   }
 
   dispose(): Promise<void> {
-    if (this.disposed) {
-      return this.dbLifecycle.dispose()
+    if (this.disposePromise) {
+      return this.disposePromise
     }
     this.disposed = true
     this.orphanSweep.dispose()
     this.hostObserver.dispose()
-    this.maintenance?.dispose()
+    const maintenance = this.maintenance
+    maintenance?.dispose()
     this.maintenance = this.sessionBridge = null
-    return this.dbLifecycle.dispose()
+    this.disposePromise = Promise.all([
+      maintenance?.quiesce() ?? Promise.resolve(),
+      this.dbLifecycle.dispose()
+    ]).then(() => undefined)
+    return this.disposePromise
   }
 
   private withExistingDb(

@@ -29,6 +29,7 @@ import {
 } from '../runtime/agent-session/records/agent-session-record-store-test-harness'
 import SyncDatabase from '../sqlite/sync-database'
 import { installInProcessInlineChatDbWorker } from './db-worker/inline-chat-db-worker.test-fixture'
+import { InlineChatEventBus } from './inline-chat-event-bus'
 import {
   buildInlineChatWatchdogCancelEnvelope,
   createInlineChatLifecycleMaintenance,
@@ -39,6 +40,7 @@ import {
   sweepOrphanedInlineChatSessions,
   type InlineChatApprovalWatchdogHost
 } from './inline-chat-lifecycle-maintenance'
+import { InlineChatServiceRuntimeState } from './inline-chat-service-runtime-state'
 import {
   createRealHostAndRuntime,
   DB_CREATED_AT,
@@ -305,7 +307,19 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
     const writableDb = await openTrackedInlineDb(cleanupCallbacks, join(root, 'writable.db'))
     const noWatermarkDb = {
       isOpen: () => writableDb.isOpen(),
-      readOnly: writableDb.readOnly,
+      get readOnly() {
+        return writableDb.readOnly
+      },
+      get openGeneration() {
+        return writableDb.openGeneration
+      },
+      get fileReplaced() {
+        return writableDb.fileReplaced
+      },
+      refreshOpenState: async () => ({
+        ...(await writableDb.refreshOpenState()),
+        dbCreatedAt: null
+      }),
       checkIntegrity: () => writableDb.checkIntegrity(),
       getDbCreatedAt: () => Promise.resolve(null),
       listAllThreadSessionIds: () => writableDb.listAllThreadSessionIds(),
@@ -660,5 +674,121 @@ describe('inline-chat tab visibility defense-in-depth hardening', () => {
     expect(rig.host.isSessionTabVisible(HOST_TEST_SESSION)).toBe(false)
     expect(rig.store.isSessionInBackground(HOST_TEST_SESSION)).toBe(true)
     expect(rig.store.isSessionExplicitlyClosed(HOST_TEST_SESSION)).toBe(false)
+  })
+
+  it('fences orphan sweep post-await disposal/host/close, fenced deleteOrcaChat, and runtimeState.dispose() quiescence', async () => {
+    const root = makeTempDir(cleanupCallbacks, 'orca-ic-sweep-fence-')
+    const nowMs = DB_CREATED_AT + 120_000
+    const inlineChatDb = await openTrackedInlineDb(cleanupCallbacks, join(root, 'inline-chats.db'))
+    const orphan = makeInlineRecord('inline-orphan-race-01')
+    await seedTestAgentSessionRecordStore(root, { records: [orphan] })
+    const { host, runtime } = await createRealHostAndRuntime(cleanupCallbacks, root, nowMs)
+    setStructuredAgentSessionHost(host)
+
+    let disposed = false
+    let activeHost: typeof host | null = host
+    const deleteSession = vi.fn(
+      (sessionId: string, fence?: { expectedHost?: object; isDisposed?: () => boolean }) =>
+        deleteOrcaChat(runtime, sessionId, fence)
+    )
+    let releaseLookup!: () => void
+    const lookupGate = new Promise<void>((r) => {
+      releaseLookup = r
+    })
+    let markLookupEntered!: () => void
+    const lookupEntered = new Promise<void>((r) => {
+      markLookupEntered = r
+    })
+    const origLookup = inlineChatDb.getThreadBySessionId.bind(inlineChatDb)
+    vi.spyOn(inlineChatDb, 'getThreadBySessionId').mockImplementation(async (sessionId, fence) => {
+      markLookupEntered()
+      await lookupGate
+      return origLookup(sessionId, fence)
+    })
+
+    const sweepPromise = sweepOrphanedInlineChatSessions({
+      inlineChatDb,
+      getHost: () => activeHost,
+      deleteSession,
+      isDisposed: () => disposed,
+      now: () => nowMs,
+      logger: QUIET_LOGGER
+    })
+    await lookupEntered
+    disposed = true
+    activeHost = null
+    setStructuredAgentSessionHost(null)
+    const closePromise = inlineChatDb.close()
+    releaseLookup()
+    const [sweepResult] = await Promise.all([sweepPromise, closePromise])
+    expect(sweepResult.sweptSessionIds).toEqual([])
+    expect(deleteSession).not.toHaveBeenCalled()
+    expect(host.deps.store.getRecord(orphan.sessionId)).not.toBeNull()
+
+    // Fenced deleteOrcaChat refuses on disposal, host mismatch, or host unbind without bootstrapping.
+    setStructuredAgentSessionHost(host)
+    expect(
+      await deleteOrcaChat(runtime, orphan.sessionId, {
+        expectedHost: host,
+        isDisposed: () => true
+      })
+    ).toEqual({ outcome: 'refused', reason: 'unavailable' })
+    expect(
+      await deleteOrcaChat(runtime, orphan.sessionId, { expectedHost: { other: true } })
+    ).toEqual({ outcome: 'refused', reason: 'unavailable' })
+    setStructuredAgentSessionHost(null)
+    expect(await deleteOrcaChat(runtime, orphan.sessionId, { expectedHost: host })).toEqual({
+      outcome: 'refused',
+      reason: 'unavailable'
+    })
+
+    // RuntimeState.dispose() quiesces an active maintenance orphan sweep before resolving.
+    setStructuredAgentSessionHost(host)
+    const qDbPath = join(root, 'inline-chats-quiesce.db')
+    const seedDb = await openTrackedInlineDb(cleanupCallbacks, qDbPath)
+    await seedDb.close()
+    let markSweepIn!: () => void
+    const sweepIn = new Promise<void>((r) => {
+      markSweepIn = r
+    })
+    let releaseSweep!: () => void
+    const sweepGate = new Promise<void>((r) => {
+      releaseSweep = r
+    })
+    let disposeSettled = false
+    const deleteSpy = vi.fn(async () => ({ outcome: 'deleted' as const }))
+    const runtimeState = new InlineChatServiceRuntimeState({
+      runtime,
+      eventBus: new InlineChatEventBus(QUIET_LOGGER),
+      dbPath: qDbPath,
+      domainDbPath: join(root, 'agent-session-domain.db'),
+      isSqliteAvailable: () => true,
+      getHost: () => host,
+      deleteOrcaChat: deleteSpy,
+      platform: process.platform,
+      now: () => DB_CREATED_AT + 180_000,
+      logger: QUIET_LOGGER
+    })
+    cleanupCallbacks.push(() => runtimeState.dispose())
+    const openDb = await runtimeState.openDatabaseIfExists()
+    const origQ = openDb!.getThreadBySessionId.bind(openDb!)
+    vi.spyOn(openDb!, 'getThreadBySessionId').mockImplementation(async (sessionId, fence) => {
+      markSweepIn()
+      await sweepGate
+      return origQ(sessionId, fence)
+    })
+    const activeSweep = runtimeState.ensureMaintenance(openDb!).sweepOrphans()
+    await sweepIn
+    const disposePromise = runtimeState.dispose().then(() => {
+      disposeSettled = true
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(disposeSettled).toBe(false)
+    releaseSweep()
+    const [qOutcome] = await Promise.all([activeSweep, disposePromise])
+    expect(disposeSettled).toBe(true)
+    expect(qOutcome.sweptSessionIds).toEqual([])
+    expect(deleteSpy).not.toHaveBeenCalled()
   })
 })

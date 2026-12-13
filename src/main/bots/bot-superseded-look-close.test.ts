@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { applyAgentSessionStatusEvent } from '../../shared/agent-session/view/agent-session-status-snapshot-fold'
 import type { AgentSessionStatusSummary } from '../../shared/agent-session/agent-session-wire'
 import { usageLimitStops } from '../../shared/bots/bot-usage-limit-stop'
@@ -109,7 +109,13 @@ it('never closes or schedules usage-limit continuation for a purpose inline-chat
   try {
     const sessions = [{ sessionId: LOOK, agent: 'claude' as const }]
     const progress = createStructuredSweepProgress(sessions)
-    await closeStructuredSessionsForWorktree(progress, NOW + 10_000)
+    // Prove the controlled clock keeps teardown deterministic even after 2027-01-15 (NOW + 10_001).
+    const realDateNow = vi.spyOn(Date, 'now').mockReturnValue(NOW + 10_001)
+    try {
+      await closeStructuredSessionsForWorktree(progress, NOW + 10_000, { now: () => NOW })
+    } finally {
+      realDateNow.mockRestore()
+    }
     await retireStructuredSessionTabsForWorktree(sessions)
     expect(progress.closed).toBe(1)
     expect(progress.unstopped).toEqual([])

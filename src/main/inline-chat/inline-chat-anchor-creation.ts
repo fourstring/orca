@@ -37,6 +37,7 @@ import {
   resolveRepoRelativeAnchorPath,
   type InlineChatGitCommandOptions
 } from './inline-chat-anchor-git-commands'
+import { throwIfInlineChatAborted } from './inline-chat-git-error-classification'
 import type { InlineChatGitRepoIdentity } from './inline-chat-repo-identity'
 
 export type { ClassifiedInlineChatAnchor, ClassifyInlineChatAnchorInput }
@@ -67,8 +68,10 @@ function fingerprintMutableSelection(text: string, input: ClassifyInlineChatAnch
 
 async function classifyFolderAnchor(
   input: ClassifyInlineChatAnchorInput,
-  anchorFilePath: string
+  anchorFilePath: string,
+  signal?: AbortSignal
 ): Promise<ClassifiedInlineChatAnchor> {
+  throwIfInlineChatAborted(signal)
   let fingerprint: InlineChatSelectedLinesFingerprint
   if (input.dirtyBuffer?.kind === 'full') {
     fingerprint = splitAndFingerprintText(input.dirtyBuffer.content, input.range).fingerprint
@@ -85,6 +88,7 @@ async function classifyFolderAnchor(
         : {}),
       ...(input.platform ? { platform: input.platform } : {})
     })
+    throwIfInlineChatAborted(signal)
     const { text } = extractReadableText(disk, `Folder file ${anchorFilePath}`)
     fingerprint = fingerprintMutableSelection(text, input)
   }
@@ -116,6 +120,7 @@ async function classifyCommitViewAnchor(
     readCommitMetadata(repoIdentity.repoRoot, commitSha, gitOptions),
     readGitBlobText(repoIdentity.repoRoot, buildGitBlobSpec(commitSha, anchorFilePath), gitOptions)
   ])
+  throwIfInlineChatAborted(gitOptions.signal)
   if (!commitMeta) {
     throw new Error(`Commit not found: ${commitSha}`)
   }
@@ -136,6 +141,7 @@ async function classifyLiveSourceAnchor(
     throw new Error(`Invalid HEAD commit SHA: ${providedHeadSha}`)
   }
   const headSha = providedHeadSha ?? (await resolveGitHeadSha(repoIdentity.repoRoot, gitOptions))
+  throwIfInlineChatAborted(gitOptions.signal)
   if (source === 'working-tree' && input.dirtyBuffer?.kind === 'hunks') {
     return classifyWorkingTreeWithHunks(
       input,
@@ -174,6 +180,7 @@ async function classifyLiveSourceAnchor(
           })
 
   const [headBlob, currentSource] = await Promise.all([headPromise, currentPromise])
+  throwIfInlineChatAborted(gitOptions.signal)
   const currentReadable = extractReadableText(
     currentSource,
     source === 'index' ? `Index blob :0:${anchorFilePath}` : `Working-tree file ${anchorFilePath}`
@@ -204,6 +211,7 @@ async function classifyLiveSourceAnchor(
     return buildUncommittedClassification(input, anchorFilePath, source, headSha, currentFp)
   }
   const commitMeta = await readCommitMetadata(repoIdentity.repoRoot, headSha, gitOptions)
+  throwIfInlineChatAborted(gitOptions.signal)
   if (!commitMeta) {
     return buildUncommittedClassification(input, anchorFilePath, source, headSha, currentFp)
   }
@@ -215,6 +223,7 @@ export async function classifyInlineChatAnchorForCreate(
   input: ClassifyInlineChatAnchorInput,
   options: InlineChatGitCommandOptions = {}
 ): Promise<ClassifiedInlineChatAnchor> {
+  throwIfInlineChatAborted(options.signal)
   const anchorFilePath = input.workspaceRoot
     ? await resolveRepoRelativeAnchorPath(
         input.workspaceRoot,
@@ -223,6 +232,7 @@ export async function classifyInlineChatAnchorForCreate(
         input.platform ?? process.platform
       )
     : normalizeInlineChatRelativePath(input.filePath)
+  throwIfInlineChatAborted(options.signal)
   validateInlineChatLineRange(input.range)
   if (input.dirtyBuffer?.kind === 'full' && hasNulChar(input.dirtyBuffer.content)) {
     throw new Error(`Dirty buffer for ${anchorFilePath} is binary (contains NUL bytes)`)
@@ -244,7 +254,7 @@ export async function classifyInlineChatAnchorForCreate(
   }
 
   if (input.repoIdentity.kind === 'folder' || input.viewTarget.kind === 'folder') {
-    return classifyFolderAnchor(input, anchorFilePath)
+    return classifyFolderAnchor(input, anchorFilePath, options.signal)
   }
 
   const gitOptions: InlineChatGitCommandOptions = {

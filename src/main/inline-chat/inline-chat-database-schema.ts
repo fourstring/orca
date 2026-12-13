@@ -216,6 +216,31 @@ export function ensureInlineChatDbCreatedAt(
   }
 }
 
+export function refreshInlineChatDatabaseSchemaAccess(
+  db: SyncDatabase,
+  currentAccess: SqliteSchemaAccess,
+  currentDbCreatedAt: number | null,
+  now: () => number
+): { schemaAccess: SqliteSchemaAccess; dbCreatedAt: number | null } {
+  const probed = sqliteSchemaAccess(db, INLINE_CHAT_MIGRATIONS.length)
+  if (probed === 'read-only') {
+    if (currentAccess !== 'read-only') {
+      db.pragma('query_only = ON')
+    }
+    return { schemaAccess: 'read-only', dbCreatedAt: readDbCreatedAt(db) }
+  }
+  if (currentAccess === 'read-only') {
+    db.pragma('query_only = OFF')
+    const migrated = migrateInlineChatDatabase(db)
+    if (migrated === 'read-only') {
+      db.pragma('query_only = ON')
+      return { schemaAccess: 'read-only', dbCreatedAt: readDbCreatedAt(db) }
+    }
+    return { schemaAccess: migrated, dbCreatedAt: ensureInlineChatDbCreatedAt(db, now(), migrated) }
+  }
+  return { schemaAccess: probed, dbCreatedAt: currentDbCreatedAt }
+}
+
 export function checkInlineChatDatabaseIntegrity(db: SyncDatabase): boolean {
   try {
     if (db.pragma('quick_check(1)', { simple: true }) !== 'ok') {

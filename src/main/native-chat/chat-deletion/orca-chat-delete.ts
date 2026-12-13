@@ -31,6 +31,22 @@ import { unsettledQueuedMessages } from '../agent-session-wire/delivery/structur
 
 type ChatHost = NonNullable<ReturnType<typeof getStructuredAgentSessionHost>>
 
+export type DeleteOrcaChatOptions = {
+  /** When provided, refuse deletion unless this exact host instance remains installed. */
+  expectedHost?: object
+  /** Optional disposal predicate checked across async boundaries before stopping or committing. */
+  isDisposed?: () => boolean
+}
+
+function isDeleteFencedOut(host: ChatHost, options?: DeleteOrcaChatOptions): boolean {
+  return (
+    options?.isDisposed?.() === true ||
+    (options?.expectedHost !== undefined &&
+      getStructuredAgentSessionHost() !== options.expectedHost) ||
+    host.deps.store.readOnly
+  )
+}
+
 // A send that reopens the chat between its stop and the commit is stopped again, this many times.
 const STOP_ATTEMPTS = 3
 
@@ -85,10 +101,14 @@ type Commit = 'forgotten' | 'reopened' | 'refused' | 'worker'
 function commitChatDeletion(
   host: ChatHost,
   chatId: string,
-  records: readonly AgentSessionRecord[]
+  records: readonly AgentSessionRecord[],
+  options?: DeleteOrcaChatOptions
 ): Promise<Commit> {
   const sessionIds = records.map((record) => record.sessionId)
   return inLanes(host, sessionIds, async (): Promise<Commit> => {
+    if (isDeleteFencedOut(host, options)) {
+      return 'refused'
+    }
     if (sessionIds.some(host.hasSession)) {
       return 'reopened'
     }
@@ -145,14 +165,21 @@ function dropQueuedFollowUpsForDelete(host: ChatHost, sessionId: string): Promis
 async function stopChat(
   runtime: OrcaRuntimeService,
   host: ChatHost,
-  records: readonly AgentSessionRecord[]
+  records: readonly AgentSessionRecord[],
+  options?: DeleteOrcaChatOptions
 ): Promise<boolean> {
   for (const { sessionId } of records) {
+    if (isDeleteFencedOut(host, options)) {
+      return false
+    }
     if (host.hasSession(sessionId)) {
       await dropQueuedFollowUpsForDelete(host, sessionId)
     }
   }
   for (const record of records) {
+    if (isDeleteFencedOut(host, options)) {
+      return false
+    }
     const { sessionId } = record
     if (host.hasSession(sessionId) || host.isSessionTabVisible(sessionId)) {
       if (record.provider === 'codex') {
@@ -195,11 +222,28 @@ async function stopChat(
 /** Deletes the chat `sessionId` belongs to, stopping it first when it runs. */
 export async function deleteOrcaChat(
   runtime: OrcaRuntimeService,
-  sessionId: string
+  sessionId: string,
+  options?: DeleteOrcaChatOptions
 ): Promise<OrcaChatDeleteResult> {
-  await runtime.ensureStructuredAgentSessionHost()
+  if (options?.isDisposed?.()) {
+    return { outcome: 'refused', reason: 'unavailable' }
+  }
+  if (options?.expectedHost !== undefined) {
+    if (getStructuredAgentSessionHost() !== options.expectedHost) {
+      return { outcome: 'refused', reason: 'unavailable' }
+    }
+  } else {
+    await runtime.ensureStructuredAgentSessionHost()
+  }
+  if (options?.isDisposed?.()) {
+    return { outcome: 'refused', reason: 'unavailable' }
+  }
   const host = getStructuredAgentSessionHost()
-  if (!host || host.deps.store.readOnly) {
+  if (
+    !host ||
+    (options?.expectedHost !== undefined && host !== options.expectedHost) ||
+    host.deps.store.readOnly
+  ) {
     return { outcome: 'refused', reason: 'unavailable' }
   }
   const chat = chatLineage(host, sessionId)
@@ -221,10 +265,16 @@ export async function deleteOrcaChat(
   }
   let committed: Commit = 'reopened'
   for (let attempt = 0; attempt < STOP_ATTEMPTS && committed === 'reopened'; attempt++) {
-    if (!(await stopChat(runtime, host, chat.records))) {
+    if (isDeleteFencedOut(host, options)) {
       return { outcome: 'refused', reason: 'unavailable' }
     }
-    committed = await commitChatDeletion(host, chat.root, chat.records)
+    if (!(await stopChat(runtime, host, chat.records, options))) {
+      return { outcome: 'refused', reason: 'unavailable' }
+    }
+    if (isDeleteFencedOut(host, options)) {
+      return { outcome: 'refused', reason: 'unavailable' }
+    }
+    committed = await commitChatDeletion(host, chat.root, chat.records, options)
   }
   if (committed !== 'forgotten') {
     return { outcome: 'refused', reason: committed === 'worker' ? 'workers' : 'unavailable' }

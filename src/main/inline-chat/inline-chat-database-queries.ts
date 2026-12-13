@@ -208,6 +208,26 @@ export function selectTrackingForAnchor(
     .map(decodeTrackingRow)
 }
 
+export function selectTrackingForAnchors(
+  db: SyncDatabase,
+  anchorIds: readonly string[],
+  repoCommonDirKey: string
+): InlineChatAnchorTrackingRecord[] {
+  if (anchorIds.length === 0) {
+    return []
+  }
+  return db
+    .prepare(
+      `SELECT ${INLINE_CHAT_TRACKING_COLUMNS}
+       FROM inline_chat_anchor_tracking
+       WHERE repo_common_dir_key = ?
+         AND anchor_id IN (SELECT value FROM json_each(?))
+       ORDER BY anchor_id ASC, updated_at DESC, branch_ref ASC`
+    )
+    .all(repoCommonDirKey, JSON.stringify(anchorIds))
+    .map(decodeTrackingRow)
+}
+
 export function selectThreadsForAnchor(
   db: SyncDatabase,
   anchorId: string

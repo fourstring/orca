@@ -6,6 +6,7 @@ import {
   type ClassifiedInlineChatAnchor
 } from './inline-chat-anchor-resolver'
 import { InlineChatAnchorNotFoundError, InlineChatRepoUnavailableError } from './inline-chat-errors'
+import { throwIfInlineChatAborted } from './inline-chat-git-error-classification'
 import type { InlineChatServiceMutationContext } from './inline-chat-service-create'
 import { projectAnchorWithThreadsResult } from './inline-chat-service-projections'
 import {
@@ -32,6 +33,7 @@ export async function classifyInlineChatWorktreeSelection(
   params: InlineChatSelectionClassifyParams,
   signal?: AbortSignal
 ): Promise<{ classified: ClassifiedInlineChatAnchor; repoRoot: string }> {
+  throwIfInlineChatAborted(signal)
   const repoIdentity = await ctx.repoIdentityResolver.resolve(
     worktree.workspaceRoot,
     params.filePath,
@@ -42,6 +44,7 @@ export async function classifyInlineChatWorktreeSelection(
       ...(signal ? { signal } : {})
     }
   )
+  throwIfInlineChatAborted(signal)
   if (repoIdentity.kind === 'unavailable') {
     throw new InlineChatRepoUnavailableError(repoIdentity.reason)
   }
@@ -66,6 +69,7 @@ export async function classifyInlineChatWorktreeSelection(
       ...(signal ? { signal } : {})
     }
   )
+  throwIfInlineChatAborted(signal)
   return { classified, repoRoot: repoIdentity.repoRoot }
 }
 
@@ -74,14 +78,20 @@ export async function reanchorInlineChatServiceAnchor(
   params: z.output<typeof InlineChatReanchorParams>,
   signal?: AbortSignal
 ): Promise<InlineChatReanchorResult> {
+  throwIfInlineChatAborted(signal)
   const db = await ctx.requireWritableDb({ createIfMissing: false })
+  throwIfInlineChatAborted(signal)
   const previousAnchor = db ? await db.getAnchorById(params.anchorId) : null
+  throwIfInlineChatAborted(signal)
   if (!db || !previousAnchor) {
     throw new InlineChatAnchorNotFoundError(params.anchorId)
   }
   const preThreads = await db.listThreadsForAnchor(params.anchorId)
+  throwIfInlineChatAborted(signal)
   const worktree = await resolveInlineChatWorktreeContext(ctx.runtime, params.worktree)
+  throwIfInlineChatAborted(signal)
   const { classified } = await classifyInlineChatWorktreeSelection(ctx, worktree, params, signal)
+  throwIfInlineChatAborted(signal)
   const mutated = await db.reanchorAnchor({
     anchorId: params.anchorId,
     repoCommonDirKey: classified.repoCommonDirKey,

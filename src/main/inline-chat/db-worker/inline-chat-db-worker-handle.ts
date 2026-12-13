@@ -1,55 +1,56 @@
-import type {
-  AdvanceUncommittedAnchorBaseInput,
-  AnchorMutationResult,
-  CreateAnchorAndThreadResult,
-  CreateInlineChatAnchorInput,
-  CreateInlineChatThreadInput,
-  CreateThreadOnAnchorResult,
-  DeleteAnchorResult,
-  DeleteThreadResult,
-  InlineChatAnchorRecord,
-  InlineChatAnchorTrackingRecord,
-  InlineChatAnchorWithDetails,
-  InlineChatThreadRecord,
-  PromoteUncommittedAnchorInput,
-  ReanchorAnchorInput,
-  TrunkTrackingAnchorGuard,
-  TrunkTrackingEvictionPredicates,
-  UncommittedAnchorGuard,
-  UpsertTrunkTrackingInput,
-  UpsertTrunkTrackingResult
+import {
+  InlineChatDatabaseReadOnlyError,
+  InlineChatDatabaseReplacedError
 } from '../inline-chat-database-types'
+import type * as DbTypes from '../inline-chat-database-types'
 import type {
   InlineChatDatabaseClient,
+  InlineChatDbGenerationFence,
   InlineChatDbMethodOp
 } from './inline-chat-db-client-interface'
-import type { InlineChatDbStoreName } from './inline-chat-db-worker-protocol'
+import type {
+  InlineChatDbOpenState,
+  InlineChatDbWorkerCaller,
+  InlineChatDbWorkerCallOptions
+} from './inline-chat-db-worker-protocol'
 
-export type InlineChatDbWorkerCaller = {
-  call: (
-    store: InlineChatDbStoreName,
-    path: string,
-    op: string,
-    args: unknown[],
-    nowMs?: number,
-    options?: { onlyExistingWorker?: boolean }
-  ) => Promise<unknown>
-}
+export type { InlineChatDbWorkerCaller, InlineChatDbWorkerCallOptions }
 
 export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
   private closed = false
+  private _openState: InlineChatDbOpenState
+  private readonly initialFileIdentity: string | null
+  private readonly initialDbCreatedAt: number | null
+  private _fileReplaced = false
 
   constructor(
     private readonly client: InlineChatDbWorkerCaller,
     readonly dbPath: string,
     private readonly workerPathKey: string,
-    readonly readOnly: boolean,
+    initialOpenState: InlineChatDbOpenState,
     private readonly now: () => number
-  ) {}
-
-  isOpen(): boolean {
-    return !this.closed
+  ) {
+    this._openState = initialOpenState
+    this.initialFileIdentity = initialOpenState.fileIdentity
+    this.initialDbCreatedAt = initialOpenState.dbCreatedAt
   }
+
+  get readOnly(): boolean {
+    return this._openState.readOnly
+  }
+  get openGeneration(): string {
+    return this._openState.openGeneration
+  }
+  get fileIdentity(): string | null {
+    return this._openState.fileIdentity
+  }
+  get fileReplaced(): boolean {
+    return this._fileReplaced
+  }
+  isOpen = (): boolean => !this.closed
+  isWorkerRetiring = (): boolean => this.client.isRetiring?.() ?? false
+  waitForWorkerRetirement = (timeoutMs?: number): Promise<boolean> =>
+    this.client.waitForRetirement ? this.client.waitForRetirement(timeoutMs) : Promise.resolve(true)
 
   async close(): Promise<void> {
     if (this.closed) {
@@ -61,224 +62,265 @@ export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
     })
   }
 
-  getDbCreatedAt(): Promise<number | null> {
-    return this.invoke<number | null>('getDbCreatedAt', [])
-  }
-
-  checkIntegrity(): Promise<boolean> {
+  async refreshOpenState(fence?: InlineChatDbGenerationFence): Promise<InlineChatDbOpenState> {
     if (this.closed) {
-      return Promise.resolve(false)
+      throw new Error('InlineChatDatabase is closed')
     }
-    return this.invoke<boolean>('checkIntegrity', []).catch(() => false)
+    if (this._fileReplaced) {
+      throw new InlineChatDatabaseReplacedError()
+    }
+    const refreshed = await this.client.call(
+      'inlineChat',
+      this.workerPathKey,
+      'refreshOpenState',
+      [],
+      this.now(),
+      this.buildCallOptions(fence)
+    )
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: worker `inlineChat.refreshOpenState` returns InlineChatDbOpenState.
+    this.syncOpenState(refreshed as InlineChatDbOpenState)
+    if (this._fileReplaced) {
+      throw new InlineChatDatabaseReplacedError()
+    }
+    return this._openState
   }
 
-  countAnchorsForRepo(repoCommonDirKey: string, remoteKeys: readonly string[]): Promise<number> {
-    return this.invoke<number>('countAnchorsForRepo', [repoCommonDirKey, [...remoteKeys]])
+  async verifyWritable(fence?: InlineChatDbGenerationFence): Promise<InlineChatDbOpenState> {
+    const state = await this.refreshOpenState(fence)
+    if (state.readOnly) {
+      throw new InlineChatDatabaseReadOnlyError()
+    }
+    return state
   }
 
-  listAnchorsForRepo(
+  getDbCreatedAt = (fence?: InlineChatDbGenerationFence): Promise<number | null> =>
+    this.invoke<number | null>('getDbCreatedAt', [], false, fence)
+
+  async checkIntegrity(fence?: InlineChatDbGenerationFence): Promise<boolean> {
+    if (this.closed || this._fileReplaced) {
+      return false
+    }
+    try {
+      const ok = await this.invoke<boolean>('checkIntegrity', [], false, fence)
+      return (
+        ok &&
+        !this.closed &&
+        !this._fileReplaced &&
+        (fence?.expectedOpenGeneration === undefined ||
+          this._openState.openGeneration === fence.expectedOpenGeneration)
+      )
+    } catch {
+      return false
+    }
+  }
+
+  countAnchorsForRepo = (
     repoCommonDirKey: string,
     remoteKeys: readonly string[]
-  ): Promise<InlineChatAnchorWithDetails[]> {
-    return this.invoke<InlineChatAnchorWithDetails[]>('listAnchorsForRepo', [
-      repoCommonDirKey,
-      [...remoteKeys]
-    ])
-  }
+  ): Promise<number> =>
+    this.invoke<number>('countAnchorsForRepo', [repoCommonDirKey, [...remoteKeys]])
 
-  backfillAnchorRemotes(
+  listAnchorsForRepo = (
+    repoCommonDirKey: string,
+    remoteKeys: readonly string[]
+  ): Promise<DbTypes.InlineChatAnchorWithDetails[]> =>
+    this.invoke('listAnchorsForRepo', [repoCommonDirKey, [...remoteKeys]])
+
+  backfillAnchorRemotes = (
     anchorIds: readonly string[],
     remoteKeys: readonly string[]
-  ): Promise<number> {
-    return this.invoke<number>('backfillAnchorRemotes', [[...anchorIds], [...remoteKeys]])
-  }
+  ): Promise<number> => this.invoke('backfillAnchorRemotes', [[...anchorIds], [...remoteKeys]])
 
-  listActiveUncommittedAnchorsForWorktree(
+  listActiveUncommittedAnchorsForWorktree = (
     ownerWorktreeKey: string
-  ): Promise<InlineChatAnchorRecord[]> {
-    return this.invoke<InlineChatAnchorRecord[]>('listActiveUncommittedAnchorsForWorktree', [
-      ownerWorktreeKey
-    ])
-  }
+  ): Promise<DbTypes.InlineChatAnchorRecord[]> =>
+    this.invoke('listActiveUncommittedAnchorsForWorktree', [ownerWorktreeKey])
 
-  listTrunkTrackingForAnchor(
+  listTrunkTrackingForAnchor = (
     anchorId: string,
     repoCommonDirKey: string
-  ): Promise<InlineChatAnchorTrackingRecord[]> {
-    return this.invoke<InlineChatAnchorTrackingRecord[]>('listTrunkTrackingForAnchor', [
-      anchorId,
-      repoCommonDirKey
-    ])
-  }
+  ): Promise<DbTypes.InlineChatAnchorTrackingRecord[]> =>
+    this.invoke('listTrunkTrackingForAnchor', [anchorId, repoCommonDirKey])
 
-  getAnchorById(anchorId: string): Promise<InlineChatAnchorRecord | null> {
-    return this.invoke<InlineChatAnchorRecord | null>('getAnchorById', [anchorId])
-  }
+  listTrunkTrackingForAnchors = (
+    anchorIds: readonly string[],
+    repoCommonDirKey: string
+  ): Promise<DbTypes.InlineChatAnchorTrackingRecord[]> =>
+    this.invoke('listTrunkTrackingForAnchors', [[...anchorIds], repoCommonDirKey])
 
-  getAnchorRemotes(anchorId: string): Promise<string[]> {
-    return this.invoke<string[]>('getAnchorRemotes', [anchorId])
-  }
+  getAnchorById = (anchorId: string): Promise<DbTypes.InlineChatAnchorRecord | null> =>
+    this.invoke('getAnchorById', [anchorId])
 
-  getAnchorWithDetails(
+  getAnchorRemotes = (anchorId: string): Promise<string[]> =>
+    this.invoke('getAnchorRemotes', [anchorId])
+
+  getAnchorWithDetails = (
     anchorId: string,
     repoCommonDirKey?: string
-  ): Promise<InlineChatAnchorWithDetails | null> {
-    return this.invoke<InlineChatAnchorWithDetails | null>('getAnchorWithDetails', [
-      anchorId,
-      repoCommonDirKey
-    ])
-  }
+  ): Promise<DbTypes.InlineChatAnchorWithDetails | null> =>
+    this.invoke('getAnchorWithDetails', [anchorId, repoCommonDirKey])
 
-  getThreadById(threadId: string): Promise<InlineChatThreadRecord | null> {
-    return this.invoke<InlineChatThreadRecord | null>('getThreadById', [threadId])
-  }
+  getThreadById = (threadId: string): Promise<DbTypes.InlineChatThreadRecord | null> =>
+    this.invoke('getThreadById', [threadId])
 
-  getThreadBySessionId(sessionId: string): Promise<InlineChatThreadRecord | null> {
-    return this.invoke<InlineChatThreadRecord | null>('getThreadBySessionId', [sessionId])
-  }
+  getThreadBySessionId = (
+    sessionId: string,
+    fence?: InlineChatDbGenerationFence
+  ): Promise<DbTypes.InlineChatThreadRecord | null> =>
+    this.invoke('getThreadBySessionId', [sessionId], false, fence)
 
-  listThreadsForAnchor(anchorId: string): Promise<InlineChatThreadRecord[]> {
-    return this.invoke<InlineChatThreadRecord[]>('listThreadsForAnchor', [anchorId])
-  }
+  listThreadsForAnchor = (anchorId: string): Promise<DbTypes.InlineChatThreadRecord[]> =>
+    this.invoke('listThreadsForAnchor', [anchorId])
 
-  listAllThreadSessionIds(): Promise<string[]> {
-    return this.invoke<string[]>('listAllThreadSessionIds', [])
-  }
+  listAllThreadSessionIds = (fence?: InlineChatDbGenerationFence): Promise<string[]> =>
+    this.invoke('listAllThreadSessionIds', [], false, fence)
 
-  createAnchorAndThread(
-    anchorInput: CreateInlineChatAnchorInput,
-    threadInput: CreateInlineChatThreadInput
-  ): Promise<CreateAnchorAndThreadResult> {
-    return this.invoke<CreateAnchorAndThreadResult>(
-      'createAnchorAndThread',
-      [anchorInput, threadInput],
-      true
-    )
-  }
+  createAnchorAndThread = (
+    anchorInput: DbTypes.CreateInlineChatAnchorInput,
+    threadInput: DbTypes.CreateInlineChatThreadInput
+  ): Promise<DbTypes.CreateAnchorAndThreadResult> =>
+    this.invoke('createAnchorAndThread', [anchorInput, threadInput], true)
 
-  createThreadOnAnchor(
+  createThreadOnAnchor = (
     anchorId: string,
-    threadInput: CreateInlineChatThreadInput,
+    threadInput: DbTypes.CreateInlineChatThreadInput,
     remoteKeys: readonly string[] = []
-  ): Promise<CreateThreadOnAnchorResult> {
-    return this.invoke<CreateThreadOnAnchorResult>(
-      'createThreadOnAnchor',
-      [anchorId, threadInput, [...remoteKeys]],
-      true
-    )
-  }
+  ): Promise<DbTypes.CreateThreadOnAnchorResult> =>
+    this.invoke('createThreadOnAnchor', [anchorId, threadInput, [...remoteKeys]], true)
 
-  promoteUncommittedAnchor(
-    input: PromoteUncommittedAnchorInput
-  ): Promise<AnchorMutationResult | null> {
-    return this.invoke<AnchorMutationResult | null>('promoteUncommittedAnchor', [input], true)
-  }
+  promoteUncommittedAnchor = (
+    input: DbTypes.PromoteUncommittedAnchorInput
+  ): Promise<DbTypes.AnchorMutationResult | null> =>
+    this.invoke('promoteUncommittedAnchor', [input], true)
 
-  advanceUncommittedAnchorBase(
-    input: AdvanceUncommittedAnchorBaseInput
-  ): Promise<AnchorMutationResult | null> {
-    return this.invoke<AnchorMutationResult | null>('advanceUncommittedAnchorBase', [input], true)
-  }
+  advanceUncommittedAnchorBase = (
+    input: DbTypes.AdvanceUncommittedAnchorBaseInput
+  ): Promise<DbTypes.AnchorMutationResult | null> =>
+    this.invoke('advanceUncommittedAnchorBase', [input], true)
 
-  markUncommittedAnchorOrphaned(
+  markUncommittedAnchorOrphaned = (
     anchorId: string,
     updatedAt?: number,
-    guard?: UncommittedAnchorGuard
-  ): Promise<boolean> {
-    const args =
+    guard?: DbTypes.UncommittedAnchorGuard
+  ): Promise<boolean> =>
+    this.invoke(
+      'markUncommittedAnchorOrphaned',
       guard !== undefined
         ? [anchorId, updatedAt ?? this.now(), guard]
         : updatedAt === undefined
           ? [anchorId]
-          : [anchorId, updatedAt]
-    return this.invoke<boolean>(
-      'markUncommittedAnchorOrphaned',
-      args,
+          : [anchorId, updatedAt],
       guard === undefined && updatedAt === undefined
     )
-  }
 
-  reanchorAnchor(input: ReanchorAnchorInput): Promise<AnchorMutationResult | null> {
-    return this.invoke<AnchorMutationResult | null>('reanchorAnchor', [input], true)
-  }
+  reanchorAnchor = (
+    input: DbTypes.ReanchorAnchorInput
+  ): Promise<DbTypes.AnchorMutationResult | null> => this.invoke('reanchorAnchor', [input], true)
 
-  upsertTrunkTracking(
-    input: UpsertTrunkTrackingInput,
-    predicates: TrunkTrackingEvictionPredicates
-  ): Promise<UpsertTrunkTrackingResult> {
-    return this.invoke<UpsertTrunkTrackingResult>('upsertTrunkTracking', [input, predicates], true)
-  }
+  upsertTrunkTracking = (
+    input: DbTypes.UpsertTrunkTrackingInput,
+    predicates: DbTypes.TrunkTrackingEvictionPredicates
+  ): Promise<DbTypes.UpsertTrunkTrackingResult> =>
+    this.invoke('upsertTrunkTracking', [input, predicates], true)
 
-  touchTrunkTracking(
+  touchTrunkTracking = (
     anchorId: string,
     repoCommonDirKey: string,
     branchRef: string,
     updatedAt?: number,
-    guard?: TrunkTrackingAnchorGuard
-  ): Promise<boolean> {
-    const args =
+    guard?: DbTypes.TrunkTrackingAnchorGuard
+  ): Promise<boolean> =>
+    this.invoke(
+      'touchTrunkTracking',
       guard !== undefined
         ? [anchorId, repoCommonDirKey, branchRef, updatedAt ?? this.now(), guard]
         : updatedAt === undefined
           ? [anchorId, repoCommonDirKey, branchRef]
-          : [anchorId, repoCommonDirKey, branchRef, updatedAt]
-    return this.invoke<boolean>(
-      'touchTrunkTracking',
-      args,
+          : [anchorId, repoCommonDirKey, branchRef, updatedAt],
       guard === undefined && updatedAt === undefined
     )
-  }
 
-  renameThread(
+  renameThread = (
     threadId: string,
     title: string,
     updatedAt?: number,
     options?: { onlyIfBlank?: boolean }
-  ): Promise<InlineChatThreadRecord | null> {
-    const args =
+  ): Promise<DbTypes.InlineChatThreadRecord | null> =>
+    this.invoke(
+      'renameThread',
       options !== undefined
         ? [threadId, title, updatedAt ?? this.now(), options]
         : updatedAt === undefined
           ? [threadId, title]
-          : [threadId, title, updatedAt]
-    return this.invoke<InlineChatThreadRecord | null>(
-      'renameThread',
-      args,
+          : [threadId, title, updatedAt],
       options === undefined && updatedAt === undefined
     )
-  }
 
-  updateThreadDeliveredInstructions(
+  updateThreadDeliveredInstructions = (
     threadId: string,
     deliveredInstructionsKey: string | null,
     deliveredInstructionsContext: string | null,
     updatedAt?: number
-  ): Promise<boolean> {
-    const args =
+  ): Promise<boolean> =>
+    this.invoke(
+      'updateThreadDeliveredInstructions',
       updatedAt === undefined
         ? [threadId, deliveredInstructionsKey, deliveredInstructionsContext]
-        : [threadId, deliveredInstructionsKey, deliveredInstructionsContext, updatedAt]
-    return this.invoke<boolean>('updateThreadDeliveredInstructions', args, updatedAt === undefined)
+        : [threadId, deliveredInstructionsKey, deliveredInstructionsContext, updatedAt],
+      updatedAt === undefined
+    )
+
+  deleteThread = (threadId: string): Promise<DbTypes.DeleteThreadResult> =>
+    this.invoke('deleteThread', [threadId])
+
+  deleteThreadBySessionId = (sessionId: string): Promise<DbTypes.DeleteThreadResult> =>
+    this.invoke('deleteThreadBySessionId', [sessionId])
+
+  deleteAnchor = (anchorId: string): Promise<DbTypes.DeleteAnchorResult> =>
+    this.invoke('deleteAnchor', [anchorId])
+
+  private buildCallOptions(fence?: InlineChatDbGenerationFence): InlineChatDbWorkerCallOptions {
+    return {
+      expectedFileIdentity: this.initialFileIdentity,
+      ...(fence?.expectedOpenGeneration !== undefined
+        ? { expectedOpenGeneration: fence.expectedOpenGeneration }
+        : {}),
+      onOpenState: (openState) => this.syncOpenState(openState)
+    }
   }
 
-  deleteThread(threadId: string): Promise<DeleteThreadResult> {
-    return this.invoke<DeleteThreadResult>('deleteThread', [threadId])
+  private syncOpenState(next: InlineChatDbOpenState): void {
+    if (
+      (this.initialFileIdentity !== null && next.fileIdentity !== this.initialFileIdentity) ||
+      (this.initialDbCreatedAt !== null &&
+        next.dbCreatedAt !== null &&
+        next.dbCreatedAt !== this.initialDbCreatedAt)
+    ) {
+      this._fileReplaced = true
+    }
+    this._openState = next
   }
 
-  deleteThreadBySessionId(sessionId: string): Promise<DeleteThreadResult> {
-    return this.invoke<DeleteThreadResult>('deleteThreadBySessionId', [sessionId])
-  }
-
-  deleteAnchor(anchorId: string): Promise<DeleteAnchorResult> {
-    return this.invoke<DeleteAnchorResult>('deleteAnchor', [anchorId])
-  }
-
-  private invoke<T>(op: InlineChatDbMethodOp, args: unknown[], passNow = false): Promise<T> {
+  private invoke<T>(
+    op: InlineChatDbMethodOp,
+    args: unknown[],
+    passNow = false,
+    fence?: InlineChatDbGenerationFence
+  ): Promise<T> {
     if (this.closed) {
       return Promise.reject(new Error('InlineChatDatabase is closed'))
     }
-    const nowMs = passNow ? this.now() : undefined
+    if (this._fileReplaced) {
+      return Promise.reject(new InlineChatDatabaseReplacedError())
+    }
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: worker method returns the exact contract type for `op`.
-    return this.client.call('inlineChat', this.workerPathKey, op, args, nowMs) as Promise<T>
+    return this.client.call(
+      'inlineChat',
+      this.workerPathKey,
+      op,
+      args,
+      passNow ? this.now() : undefined,
+      this.buildCallOptions(fence)
+    ) as Promise<T>
   }
 }

@@ -12,6 +12,7 @@ import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import { resolveGitHeadSha } from './inline-chat-anchor-git-exec'
 import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 import { InlineChatAnchorNotFoundError } from './inline-chat-errors'
+import { isAbortError, throwIfInlineChatAborted } from './inline-chat-git-error-classification'
 import type { InlineChatEventBus } from './inline-chat-event-bus'
 import type { InlineChatRepoIdentityResolver } from './inline-chat-repo-identity'
 import type { InlineChatSessionBridge } from './inline-chat-session-bridge'
@@ -73,12 +74,18 @@ async function resolveBestEffortCommitHeadSha(
   wslDistro: string | undefined,
   signal: AbortSignal | undefined
 ): Promise<string | null> {
+  throwIfInlineChatAborted(signal)
   try {
-    return await resolveGitHeadSha(repoRoot, {
+    const sha = await resolveGitHeadSha(repoRoot, {
       ...(wslDistro ? { wslDistro } : {}),
       ...(signal ? { signal } : {})
     })
-  } catch {
+    throwIfInlineChatAborted(signal)
+    return sha
+  } catch (error) {
+    if (isAbortError(error, signal)) {
+      throw error
+    }
     return null
   }
 }
@@ -92,6 +99,7 @@ export async function readBestEffortWorktreeRemoteKeys(
   anchorFilePath: string,
   signal?: AbortSignal
 ): Promise<string[]> {
+  throwIfInlineChatAborted(signal)
   try {
     const identity = await ctx.repoIdentityResolver.resolve(
       worktree.workspaceRoot,
@@ -103,8 +111,12 @@ export async function readBestEffortWorktreeRemoteKeys(
         ...(signal ? { signal } : {})
       }
     )
+    throwIfInlineChatAborted(signal)
     return identity.kind === 'git' ? identity.remoteKeys : []
-  } catch {
+  } catch (error) {
+    if (isAbortError(error, signal)) {
+      throw error
+    }
     return []
   }
 }
@@ -115,12 +127,15 @@ export async function createInlineChatAnchorOrThread(
   caller?: StructuredAgentSessionCaller,
   signal?: AbortSignal
 ): Promise<InlineChatCreateResult> {
+  throwIfInlineChatAborted(signal)
   const isOnExistingAnchor = 'anchorId' in params
   const db = await ctx.requireWritableDb({ createIfMissing: !isOnExistingAnchor })
+  throwIfInlineChatAborted(signal)
   if (!db) {
     throw new InlineChatAnchorNotFoundError(isOnExistingAnchor ? params.anchorId : '')
   }
   const worktree = await resolveInlineChatWorktreeContext(ctx.runtime, params.worktree)
+  throwIfInlineChatAborted(signal)
   const firstMessage = params.firstMessage
     ? {
         clientMessageId: params.firstMessage.clientMessageId,
@@ -135,6 +150,7 @@ export async function createInlineChatAnchorOrThread(
   const alreadyExistsInDb = Boolean(
     params.clientOperationId && (await db.getThreadBySessionId(sessionId))
   )
+  throwIfInlineChatAborted(signal)
   const bridge = ctx.ensureSessionBridge(db)
 
   let target: Parameters<InlineChatSessionBridge['createRootThread']>[0]['target']
@@ -143,6 +159,7 @@ export async function createInlineChatAnchorOrThread(
 
   if (isOnExistingAnchor) {
     const existing = await db.getAnchorById(params.anchorId)
+    throwIfInlineChatAborted(signal)
     if (!existing) {
       throw new InlineChatAnchorNotFoundError(params.anchorId)
     }
@@ -152,6 +169,7 @@ export async function createInlineChatAnchorOrThread(
       existing.anchorFilePath,
       signal
     )
+    throwIfInlineChatAborted(signal)
     target = { kind: 'existing-anchor', anchorId: params.anchorId, remoteKeys }
     resolution = defaultInlineChatAnchorResolution(existing)
   } else {
@@ -174,6 +192,7 @@ export async function createInlineChatAnchorOrThread(
         : params.viewTarget.kind === 'index' || params.viewTarget.kind === 'working-tree'
           ? params.viewTarget.headSha
           : null
+    throwIfInlineChatAborted(signal)
     const promptIsFromHistoricalCommit =
       params.viewTarget.kind === 'commit'
         ? currentHeadSha !== null
@@ -195,6 +214,8 @@ export async function createInlineChatAnchorOrThread(
     }
     target = { kind: 'new-anchor', anchor: classified }
   }
+
+  throwIfInlineChatAborted(signal)
 
   let created: Awaited<ReturnType<InlineChatSessionBridge['createRootThread']>>
   try {

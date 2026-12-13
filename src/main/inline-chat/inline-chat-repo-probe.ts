@@ -5,7 +5,8 @@ import {
   isAbortError,
   isGenuineNotGitRepoError,
   isGitTimeoutError,
-  isWslSkippedError
+  isWslSkippedError,
+  throwIfInlineChatAborted
 } from './inline-chat-git-error-classification'
 import {
   hasLocalDotGitMarker,
@@ -86,6 +87,7 @@ export async function probeInlineChatRepository(params: {
   platform: NodeJS.Platform
 }): Promise<InlineChatRepoProbeOutcome> {
   const { exec, workspaceRoot, initialTarget, options, effectiveWslDistro, platform } = params
+  throwIfInlineChatAborted(options.signal)
   const probeResult = await probeRevParseWithWslWalkUp(
     exec,
     workspaceRoot,
@@ -96,6 +98,10 @@ export async function probeInlineChatRepository(params: {
 
   if (!probeResult.ok) {
     const { error, target } = probeResult
+    if (isAbortError(error, options.signal)) {
+      throw error
+    }
+    throwIfInlineChatAborted(options.signal)
     if (isWslSkippedError(error) || isGitTimeoutError(error, options.signal)) {
       return {
         kind: 'unavailable',
@@ -122,6 +128,7 @@ export async function probeInlineChatRepository(params: {
         resolveHostExecutablePath(workspaceRoot, platform),
         normalizeInlineChatIdentityPath(workspaceRoot, { platform })
       ])
+      throwIfInlineChatAborted(options.signal)
       const lexicalWorkspace = normalizeInlineChatLexicalPath(workspaceRoot, { platform })
       const folderEntry: CachedInlineChatIdentityEntry = {
         kind: 'folder',
@@ -146,10 +153,12 @@ export async function probeInlineChatRepository(params: {
     return { kind: 'unavailable', identity: { kind: 'unavailable', reason: 'git-error' } }
   }
 
+  throwIfInlineChatAborted(options.signal)
   const { stdout: revParseStdout, target } = probeResult
   const resolvedCwd = canUseHostRealPath(target.probeDir, process.platform)
     ? ((await resolveRealPathAsync(target.probeDir)) ?? target.probeDir)
     : target.probeDir
+  throwIfInlineChatAborted(options.signal)
   const parsed = parseGitRevParsePaths(revParseStdout, target.probeDir, {
     wslDistro: effectiveWslDistro,
     resolvedCwd
@@ -237,6 +246,7 @@ export async function probeInlineChatRepository(params: {
     ),
     isWslUncPath(scopeRoot) ? Promise.resolve(false) : hasLocalDotGitMarker(scopeRoot)
   ])
+  throwIfInlineChatAborted(options.signal)
   const lexicalWorkspace = normalizeInlineChatLexicalPath(workspaceRoot, {
     platform,
     wslDistro: effectiveWslDistro

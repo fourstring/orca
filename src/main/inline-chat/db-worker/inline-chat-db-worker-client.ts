@@ -12,16 +12,21 @@ import type {
 } from '../../worker-threads/worker-thread-transport'
 import {
   InlineChatDatabaseReadOnlyError,
+  InlineChatDatabaseReplacedError,
   type InlineChatDatabaseOpenOptions
 } from '../inline-chat-database-types'
-import { InlineChatDatabaseHandle } from './inline-chat-db-worker-handle'
+import {
+  InlineChatDatabaseHandle,
+  type InlineChatDbWorkerCallOptions
+} from './inline-chat-db-worker-handle'
 import {
   INLINE_CHAT_DB_READ_ONLY_ERROR_CODE,
+  INLINE_CHAT_DB_REPLACED_ERROR_CODE,
   type DomainForgottenChatTombstonesReadResult,
   type DomainProviderHandleReadResult,
   type DomainReadOp,
   type DomainSessionMetadataReadResult,
-  type InlineChatDbOpenResult,
+  type InlineChatDbOpenState,
   type InlineChatDbStoreName,
   type InlineChatDbWorkerRequest,
   type InlineChatDbWorkerResponse
@@ -33,6 +38,7 @@ const WORKER_ENTRY_FILENAME = 'inline-chat-db-worker-entry.js'
 const OPERATION_TIMEOUT_MS = 10_000
 const IDLE_TEARDOWN_MS = 60_000
 const MAX_QUEUED_CALLS = 500
+const DEFAULT_RETIREMENT_WAIT_MS = 2_000
 
 let memoryHandleSeq = 0
 
@@ -44,6 +50,7 @@ function spawnInlineChatDbWorker(): WorkerRequestTransport {
 }
 
 export class InlineChatDbWorkerClient {
+  private disposed = false
   private readonly queue: WorkerThreadRequestQueue<
     InlineChatDbWorkerRequest,
     InlineChatDbWorkerResponse
@@ -79,16 +86,29 @@ export class InlineChatDbWorkerClient {
     op: string,
     args: unknown[],
     nowMs?: number,
-    options?: { onlyExistingWorker?: boolean }
+    options?: InlineChatDbWorkerCallOptions
   ): Promise<unknown> {
     const onlyExistingWorker = options?.onlyExistingWorker === true
     let response: InlineChatDbWorkerResponse
     try {
       response = await this.queue.dispatch(
-        (id) =>
-          nowMs === undefined
-            ? { id, store, path, op, args }
-            : { id, store, path, op, args, nowMs },
+        (id) => ({
+          id,
+          store,
+          path,
+          op,
+          args,
+          ...(nowMs !== undefined ? { nowMs } : {}),
+          ...(options?.createIfMissing !== undefined
+            ? { createIfMissing: options.createIfMissing }
+            : {}),
+          ...(options?.expectedFileIdentity !== undefined
+            ? { expectedFileIdentity: options.expectedFileIdentity }
+            : {}),
+          ...(options?.expectedOpenGeneration !== undefined
+            ? { expectedOpenGeneration: options.expectedOpenGeneration }
+            : {})
+        }),
         this.timeoutMs,
         undefined,
         undefined,
@@ -105,11 +125,17 @@ export class InlineChatDbWorkerClient {
       }
       throw new Error(`The inline-chat DB worker didn't answer ${store}.${op}: ${message}`)
     }
+    if (response.openState) {
+      options?.onOpenState?.(response.openState)
+    }
     if (response.ok) {
       return response.value
     }
     if (response.code === INLINE_CHAT_DB_READ_ONLY_ERROR_CODE) {
       throw new InlineChatDatabaseReadOnlyError(response.error)
+    }
+    if (response.code === INLINE_CHAT_DB_REPLACED_ERROR_CODE) {
+      throw new InlineChatDatabaseReplacedError(response.error)
     }
     throw new Error(response.error)
   }
@@ -120,10 +146,30 @@ export class InlineChatDbWorkerClient {
   ): Promise<InlineChatDatabaseHandle> {
     const now = options.now ?? Date.now
     const workerPathKey = dbPath === ':memory:' ? `:memory:#${++memoryHandleSeq}` : dbPath
-    const opened = await this.call('inlineChat', workerPathKey, 'open', [], now())
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: worker `inlineChat.open` returns InlineChatDbOpenResult.
-    const { readOnly } = opened as InlineChatDbOpenResult
-    return new InlineChatDatabaseHandle(this, dbPath, workerPathKey, readOnly, now)
+    const opened = await this.call('inlineChat', workerPathKey, 'open', [], now(), {
+      createIfMissing: true
+    })
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: worker `inlineChat.open` with createIfMissing=true returns InlineChatDbOpenState.
+    const openState = opened as InlineChatDbOpenState
+    return new InlineChatDatabaseHandle(this, dbPath, workerPathKey, openState, now)
+  }
+
+  /** Opens an existing DB without creating a new file; returns null ONLY on confirmed ENOENT. */
+  async openDatabaseIfExists(
+    dbPath: string,
+    options: InlineChatDatabaseOpenOptions = {}
+  ): Promise<InlineChatDatabaseHandle | null> {
+    const now = options.now ?? Date.now
+    const workerPathKey = dbPath === ':memory:' ? `:memory:#${++memoryHandleSeq}` : dbPath
+    const opened = await this.call('inlineChat', workerPathKey, 'open', [], now(), {
+      createIfMissing: false
+    })
+    if (opened === null) {
+      return null
+    }
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: worker `inlineChat.open` returns InlineChatDbOpenState | null.
+    const openState = opened as InlineChatDbOpenState
+    return new InlineChatDatabaseHandle(this, dbPath, workerPathKey, openState, now)
   }
 
   readDomainSessionMetadata(
@@ -157,11 +203,42 @@ export class InlineChatDbWorkerClient {
     )
   }
 
+  isRetiring(): boolean {
+    return this.queue.isRetiring
+  }
+
+  async waitForRetirement(timeoutMs = DEFAULT_RETIREMENT_WAIT_MS): Promise<boolean> {
+    if (this.disposed) {
+      return false
+    }
+    if (!this.queue.isRetiring) {
+      return true
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        this.queue.retired().then(
+          () => !this.disposed,
+          () => false
+        ),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs))
+          timer.unref?.()
+        })
+      ])
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+      }
+    }
+  }
+
   retired(): Promise<void> {
     return this.queue.retired()
   }
 
   dispose(): void {
+    this.disposed = true
     this.queue.dispose()
   }
 
@@ -173,25 +250,54 @@ export class InlineChatDbWorkerClient {
 
 let sharedWorkerFactory: WorkerThreadFactory | null = null
 let sharedClient: InlineChatDbWorkerClient | null = null
+let sharedClientDisposed = false
+let sharedDisposalPromise: Promise<void> | null = null
+
+export function isSharedInlineChatDbWorkerClientDisposed(): boolean {
+  return sharedClientDisposed
+}
 
 export function getSharedInlineChatDbWorkerClient(): InlineChatDbWorkerClient {
+  if (sharedClientDisposed) {
+    throw new Error('Shared inline-chat DB worker client is disposed')
+  }
   sharedClient ??= new InlineChatDbWorkerClient(sharedWorkerFactory ?? spawnInlineChatDbWorker)
   return sharedClient
 }
 
-/** Replaces the shared worker transport factory (used by tests to plug in an in-process worker). */
-export function setSharedInlineChatDbWorkerFactory(factory: WorkerThreadFactory | null): void {
+/** Explicit re-initialization seam for tests or controlled host restarts after disposal. */
+export function resetSharedInlineChatDbWorkerClient(): void {
   sharedClient?.dispose()
   sharedClient = null
+  sharedClientDisposed = false
+  sharedDisposalPromise = null
+}
+
+/** Replaces the shared worker transport factory (used by tests to plug in an in-process worker). */
+export function setSharedInlineChatDbWorkerFactory(factory: WorkerThreadFactory | null): void {
+  resetSharedInlineChatDbWorkerClient()
   sharedWorkerFactory = factory
 }
 
-export async function disposeSharedInlineChatDbWorkerClient(): Promise<void> {
+export function disposeSharedInlineChatDbWorkerClient(): Promise<void> {
+  sharedClientDisposed = true
+  if (sharedDisposalPromise) {
+    return sharedDisposalPromise
+  }
   const client = sharedClient
   sharedClient = null
   if (!client) {
-    return
+    return Promise.resolve()
   }
   client.dispose()
-  await client.retired().catch(() => {})
+  const retiring = client
+    .retired()
+    .catch(() => {})
+    .finally(() => {
+      if (sharedDisposalPromise === retiring) {
+        sharedDisposalPromise = null
+      }
+    })
+  sharedDisposalPromise = retiring
+  return retiring
 }

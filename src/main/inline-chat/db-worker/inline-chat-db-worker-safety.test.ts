@@ -1,0 +1,577 @@
+// @orca-isolated-worker -- Suite hooks own the temporary esbuild worker bundle and real Worker thread.
+import { build } from 'esbuild'
+import { EventEmitter } from 'node:events'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { codexProviderHandle } from '../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
+import { encodeAgentSessionRecord } from '../../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
+import {
+  agentSessionLeaseFixture,
+  agentSessionRecordFixture
+} from '../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
+import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../native-chat/agent-session-journal/database/journal-domain-schema-001'
+import type { StructuredAgentSessionHost } from '../../native-chat/agent-session-wire/host/structured-agent-session-host'
+import SyncDatabase from '../../sqlite/sync-database'
+import { inProcessWorker } from '../../worker-threads/in-process-worker.test-fixture'
+import { spawnWorkerThread } from '../../worker-threads/worker-thread-spawn'
+import type { WorkerRequestTransport } from '../../worker-threads/worker-thread-transport'
+import { InlineChatDatabaseLifecycle } from '../inline-chat-database-lifecycle'
+import {
+  InlineChatDatabaseReadOnlyError,
+  InlineChatDatabaseReplacedError,
+  type InlineChatAnchorRecord
+} from '../inline-chat-database-types'
+import type { InlineChatKeepAliveCandidate } from '../inline-chat-git-commit-candidates'
+import {
+  DB_CREATED_AT,
+  makeInlineRecord,
+  QUIET_LOGGER
+} from '../inline-chat-lifecycle-maintenance.test-fixture'
+import { sweepOrphanedInlineChatSessions } from '../inline-chat-orphan-sweep'
+import {
+  isInlineChatTranscriptProtected,
+  readInlineChatProviderHandleIndex,
+  resetInlineChatProviderHandleIndexForTests
+} from '../inline-chat-provider-handle-index'
+import {
+  deleteInlineChatAnchorAcrossDbs,
+  deleteInlineChatThreadAcrossDbs
+} from '../inline-chat-session-deletion'
+import { persistInlineChatOrRollback } from '../inline-chat-session-rollback'
+import { createInlineChatTrunkKeepAliveHook } from '../inline-chat-trunk-keep-alive'
+import {
+  cleanupKeepAliveTempDirs,
+  cleanupKeepAliveTestCase,
+  commitFiles,
+  GIT_AVAILABLE,
+  initRepo,
+  resolveGitIdentity,
+  runGit
+} from '../inline-chat-trunk-keep-alive.test-fixture'
+import {
+  InlineChatDbWorkerClient,
+  resetSharedInlineChatDbWorkerClient,
+  setSharedInlineChatDbWorkerFactory
+} from './inline-chat-db-worker-client'
+import { handleInlineChatDbRequest } from './inline-chat-db-worker-entry'
+import type {
+  InlineChatDbWorkerRequest,
+  InlineChatDbWorkerResponse
+} from './inline-chat-db-worker-protocol'
+
+const COMMIT_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+const LINES_SHA = '1111111111111111111111111111111111111111111111111111111111111111'
+
+let bundleRoot = ''
+let workerBundlePath = ''
+const tempDirs: string[] = []
+const activeClients: InlineChatDbWorkerClient[] = []
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+function makeAnchorInput(anchorFilePath = 'src/old.ts') {
+  return {
+    repoCommonDirKey: '/repos/demo/.git',
+    remoteKeys: ['git-remote:github.com/org/demo'],
+    anchorKind: 'commit' as const,
+    originCommitSha: COMMIT_A,
+    originCommitSubject: 'feat: baseline',
+    originCommitTimestamp: 1_700_000_000,
+    anchorFilePath,
+    startLine: 1,
+    startCol: 1,
+    endLine: 2,
+    endCol: 10,
+    selectedRawText: 'const x = 1',
+    selectedLinesSha256: LINES_SHA
+  }
+}
+
+function makeSyntheticKeepAliveCandidate(
+  index: number,
+  repoCommonDirKey: string,
+  originCommitSha: string
+): InlineChatKeepAliveCandidate {
+  const anchor: InlineChatAnchorRecord = {
+    id: `synthetic-anchor-${index}`,
+    dedupKey: `dedup-${index}`,
+    repoCommonDirKey,
+    anchorKind: 'commit',
+    uncommittedState: 'active',
+    uncommittedSource: null,
+    originCommitSha,
+    originCommitSubject: 'feat: synthetic',
+    originCommitTimestamp: 1_700_000_000,
+    baseCommitSha: null,
+    ownerWorktreeKey: null,
+    anchorFilePath: 'src/app.ts',
+    startLine: 1,
+    startCol: 1,
+    endLine: 1,
+    endCol: 6,
+    selectedRawText: 'line1',
+    selectedVisibleText: null,
+    visibleTextOccurrence: null,
+    mdBlockStartLine: null,
+    mdBlockEndLine: null,
+    selectedLinesSha256: '1'.repeat(64),
+    contextBefore: '',
+    contextAfter: '',
+    reanchoredHistoryJson: '[]',
+    reanchoredHistory: [],
+    createdAt: 1_000,
+    updatedAt: 1_000
+  }
+  return {
+    anchor,
+    existingTracking: [],
+    resolvedFilePath: 'src/app.ts',
+    resolvedStartLine: 1,
+    resolvedEndLine: 1,
+    selectedReference: {
+      source: 'origin',
+      branchRef: null,
+      commitSha: originCommitSha,
+      filePath: 'src/app.ts',
+      startLine: 1,
+      endLine: 1,
+      updatedAt: 1_000
+    }
+  }
+}
+
+beforeAll(async () => {
+  bundleRoot = mkdtempSync(join(tmpdir(), 'orca-ic-worker-safety-bundle-'))
+  await build({
+    entryPoints: [resolve('src/main/inline-chat/db-worker/inline-chat-db-worker-entry.ts')],
+    outdir: bundleRoot,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    logLevel: 'silent'
+  })
+  workerBundlePath = join(bundleRoot, 'inline-chat-db-worker-entry.js')
+})
+
+afterEach(async () => {
+  resetSharedInlineChatDbWorkerClient()
+  setSharedInlineChatDbWorkerFactory(null)
+  resetInlineChatProviderHandleIndexForTests()
+  await cleanupKeepAliveTestCase()
+  for (const client of activeClients.splice(0)) {
+    client.dispose()
+    await client.retired().catch(() => {})
+  }
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+afterAll(() => {
+  cleanupKeepAliveTempDirs()
+  if (bundleRoot) {
+    rmSync(bundleRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+describe('InlineChatDbWorker safety regressions (real worker_threads)', () => {
+  it('re-checks authoritative schema access and file replacement across idle worker reopens before destructive deletes or sweeps', async () => {
+    const dir = makeTempDir('orca-ic-reopen-ro-')
+    const dbPath = join(dir, 'inline-chats.db')
+    const idleResolvers: (() => void)[] = []
+    let idleCount = 0
+    const waitForIdleTeardown = (targetCount: number): Promise<void> =>
+      idleCount >= targetCount
+        ? Promise.resolve()
+        : new Promise<void>((resolveWait) => {
+            idleResolvers.push(() => {
+              if (idleCount >= targetCount) {
+                resolveWait()
+              }
+            })
+          })
+
+    const client = new InlineChatDbWorkerClient(
+      () => {
+        const worker = spawnWorkerThread(workerBundlePath, { name: 'orca-inline-chat-db' })
+        const origTerminate = worker.terminate.bind(worker)
+        worker.terminate = async () => {
+          const code = await origTerminate()
+          idleCount += 1
+          for (const notify of idleResolvers) {
+            notify()
+          }
+          return code
+        }
+        return worker
+      },
+      10_000,
+      40
+    )
+    activeClients.push(client)
+
+    const lifecycle = new InlineChatDatabaseLifecycle({
+      isSqliteAvailable: () => true,
+      resolveDbPath: () => dbPath,
+      dbWorkerClient: client,
+      now: () => DB_CREATED_AT,
+      onOpened: () => {}
+    })
+
+    const openedDb = (await lifecycle.requireWritable({ createIfMissing: true }))!
+    const created = await openedDb.createAnchorAndThread(makeAnchorInput(), {
+      sessionId: 'sess-reopen-ro',
+      forkKind: 'root',
+      originWorkspaceId: 'ws-1',
+      originWorktreeIdentityKey: 'wt2:local:ws-1'
+    })
+    const initialGen = openedDb.openGeneration
+
+    await waitForIdleTeardown(1)
+    await client.retired()
+
+    const bump = new SyncDatabase(dbPath)
+    try {
+      bump.exec('PRAGMA user_version = 100')
+      bump.prepare("UPDATE schema_meta SET value = '100' WHERE key = 'write_floor'").run()
+    } finally {
+      bump.close()
+    }
+
+    const deleteSession = vi.fn(async () => ({ outcome: 'deleted' as const }))
+    await expect(lifecycle.requireWritable({ createIfMissing: false })).rejects.toBeInstanceOf(
+      InlineChatDatabaseReadOnlyError
+    )
+    expect(openedDb.readOnly).toBe(true)
+    expect(openedDb.openGeneration).not.toBe(initialGen)
+
+    await expect(
+      deleteInlineChatThreadAcrossDbs(
+        { db: openedDb, deleteSession, invalidateIndex: () => {}, logger: QUIET_LOGGER },
+        created.thread.id
+      )
+    ).rejects.toBeInstanceOf(InlineChatDatabaseReadOnlyError)
+    await expect(
+      deleteInlineChatAnchorAcrossDbs(
+        { db: openedDb, deleteSession, invalidateIndex: () => {}, logger: QUIET_LOGGER },
+        created.anchor.id
+      )
+    ).rejects.toBeInstanceOf(InlineChatDatabaseReadOnlyError)
+    expect(deleteSession).not.toHaveBeenCalled()
+    expect(await openedDb.getThreadById(created.thread.id)).not.toBeNull()
+
+    const orphan = makeInlineRecord('sess-orphan-ro')
+    const makeHostStub = () =>
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal host stub for orphan sweep check.
+      ({
+        deps: {
+          store: {
+            listRecords: () => [orphan],
+            getRecord: (id: string) => (id === orphan.sessionId ? orphan : null)
+          }
+        },
+        collaboratorsForTests: () => ({ subscriptions: { subscriberCount: () => 0 } }),
+        isSessionWindingDown: () => false
+      }) as never
+
+    const sweepReadOnly = await sweepOrphanedInlineChatSessions({
+      inlineChatDb: openedDb,
+      getHost: makeHostStub,
+      deleteSession,
+      now: () => DB_CREATED_AT + 180_000,
+      logger: QUIET_LOGGER
+    })
+    expect(sweepReadOnly.skippedReason).toBe('inline-db-read-only')
+    expect(sweepReadOnly.sweptSessionIds).toEqual([])
+    expect(deleteSession).not.toHaveBeenCalled()
+
+    await waitForIdleTeardown(2)
+    await client.retired()
+    const restoreFloor = new SyncDatabase(dbPath)
+    try {
+      restoreFloor.exec('PRAGMA user_version = 1')
+      restoreFloor.prepare("UPDATE schema_meta SET value = '1' WHERE key = 'write_floor'").run()
+    } finally {
+      restoreFloor.close()
+    }
+    expect(await lifecycle.requireWritable({ createIfMissing: false })).toBe(openedDb)
+    expect(openedDb.readOnly).toBe(false)
+
+    await waitForIdleTeardown(3)
+    await client.retired()
+    for (const suffix of ['', '-wal', '-shm']) {
+      rmSync(`${dbPath}${suffix}`, { force: true })
+    }
+    const replacementClient = new InlineChatDbWorkerClient(() =>
+      spawnWorkerThread(workerBundlePath, { name: 'orca-inline-chat-db' })
+    )
+    activeClients.push(replacementClient)
+    const replacementDb = await replacementClient.openDatabase(dbPath, {
+      now: () => DB_CREATED_AT + 50_000
+    })
+    await replacementDb.close()
+
+    await expect(
+      deleteInlineChatThreadAcrossDbs(
+        { db: openedDb, deleteSession, invalidateIndex: () => {}, logger: QUIET_LOGGER },
+        created.thread.id
+      )
+    ).rejects.toBeInstanceOf(InlineChatDatabaseReplacedError)
+    expect(openedDb.fileReplaced).toBe(true)
+    expect(deleteSession).not.toHaveBeenCalled()
+
+    const sweepReplaced = await sweepOrphanedInlineChatSessions({
+      inlineChatDb: openedDb,
+      getHost: makeHostStub,
+      deleteSession,
+      now: () => DB_CREATED_AT + 180_000,
+      logger: QUIET_LOGGER
+    })
+    expect(sweepReplaced.skippedReason).toBe('inline-db-read-failed')
+    expect(sweepReplaced.sweptSessionIds).toEqual([])
+    expect(deleteSession).not.toHaveBeenCalled()
+
+    await lifecycle.dispose()
+  })
+
+  it('preserves a committed thread when its commit ack is lost, rolls back only on confirmed absence, and preserves on unknown DB state', async () => {
+    const dir = makeTempDir('orca-ic-lost-ack-')
+    const dbPath = join(dir, 'inline-chats.db')
+    let spawnCount = 0
+    let dropAckId: number | null = null
+
+    const client = new InlineChatDbWorkerClient(() => {
+      spawnCount += 1
+      const real = spawnWorkerThread(workerBundlePath, { name: 'orca-inline-chat-db' })
+      if (spawnCount !== 1) {
+        return real
+      }
+      const emitter = new EventEmitter()
+      real.on('message', (msg: InlineChatDbWorkerResponse) => {
+        if (dropAckId !== null && msg.id === dropAckId) {
+          dropAckId = null
+          void real.terminate().then(() => {
+            emitter.emit('exit', 1)
+          })
+          return
+        }
+        emitter.emit('message', msg)
+      })
+      real.on('error', (err) => emitter.emit('error', err))
+      real.on('exit', (code) => {
+        if (dropAckId === null) {
+          emitter.emit('exit', code)
+        }
+      })
+      const transport: WorkerRequestTransport = {
+        unref: () => real.unref(),
+        postMessage: (value: unknown) => {
+          // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: worker transport carries InlineChatDbWorkerRequest messages.
+          const req = value as InlineChatDbWorkerRequest
+          if (req.store === 'inlineChat' && req.op === 'createAnchorAndThread') {
+            dropAckId = req.id
+          }
+          real.postMessage(value)
+        },
+        terminate: () => real.terminate(),
+        on: (...args) => emitter.on(...args),
+        off: (...args) => emitter.off(...args),
+        removeAllListeners: () => emitter.removeAllListeners()
+      }
+      return transport
+    })
+    activeClients.push(client)
+
+    const db = await client.openDatabase(dbPath, { now: () => DB_CREATED_AT })
+    const deleteSession = vi.fn(async () => ({ outcome: 'deleted' as const }))
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: rollback only inspects host identity and journal stateDirectory when present.
+    const fakeHost = {
+      deps: { journalDatabase: { stateDirectory: dir } }
+    } as unknown as StructuredAgentSessionHost
+
+    await expect(
+      persistInlineChatOrRollback(
+        { db, deleteSession, domainDbPath: join(dir, 'domain.db'), logger: QUIET_LOGGER },
+        'sess-lost-ack',
+        fakeHost,
+        false,
+        () =>
+          db.createAnchorAndThread(makeAnchorInput('src/committed.ts'), {
+            sessionId: 'sess-lost-ack',
+            forkKind: 'root',
+            originWorkspaceId: 'ws-1',
+            originWorktreeIdentityKey: 'wt2:local:ws-1'
+          })
+      )
+    ).rejects.toThrow()
+    expect(deleteSession).not.toHaveBeenCalled()
+    expect(spawnCount).toBe(2)
+    expect((await db.getThreadBySessionId('sess-lost-ack'))?.sessionId).toBe('sess-lost-ack')
+
+    await expect(
+      persistInlineChatOrRollback(
+        { db, deleteSession, domainDbPath: join(dir, 'domain.db'), logger: QUIET_LOGGER },
+        'sess-confirmed-absent',
+        fakeHost,
+        false,
+        async () => {
+          throw new Error('pre-commit failure')
+        }
+      )
+    ).rejects.toThrow('pre-commit failure')
+    expect(deleteSession).toHaveBeenCalledTimes(1)
+    expect(deleteSession).toHaveBeenCalledWith('sess-confirmed-absent', { expectedHost: fakeHost })
+
+    deleteSession.mockClear()
+    await db.close()
+    await expect(
+      persistInlineChatOrRollback(
+        { db, deleteSession, domainDbPath: join(dir, 'domain.db'), logger: QUIET_LOGGER },
+        'sess-unknown-closed',
+        fakeHost,
+        false,
+        async () => {
+          throw new Error('closed during write')
+        }
+      )
+    ).rejects.toThrow('closed during write')
+    expect(deleteSession).not.toHaveBeenCalled()
+  })
+
+  it.skipIf(!GIT_AVAILABLE)(
+    'batches 502 trunk keep-alive tracking reads without exhausting the 500-waiter worker queue or starving foreground reads',
+    async () => {
+      const dir = makeTempDir('orca-ic-keep-alive-pressure-')
+      const dbPath = join(dir, 'inline-chats.db')
+      const client = new InlineChatDbWorkerClient(() =>
+        spawnWorkerThread(workerBundlePath, { name: 'orca-inline-chat-db' })
+      )
+      activeClients.push(client)
+      const db = await client.openDatabase(dbPath, { now: () => 2_000 })
+
+      const repoDir = initRepo({ 'src/app.ts': 'line1\nline2\n' })
+      runGit(['checkout', '-b', 'feat-pressure'], repoDir)
+      const featureSha = commitFiles(
+        repoDir,
+        { 'src/app.ts': 'line1\nfeat\nline2\n' },
+        'feat: work'
+      )
+      runGit(['checkout', 'main'], repoDir)
+      const mainSha = commitFiles(repoDir, { 'src/app.ts': 'line1\nmain\nline2\n' }, 'chore: main')
+      const repoIdentity = await resolveGitIdentity(repoDir, 'src/app.ts')
+
+      const listBatchedSpy = vi.spyOn(db, 'listTrunkTrackingForAnchors')
+      const listSingleSpy = vi.spyOn(db, 'listTrunkTrackingForAnchor')
+      const hook = createInlineChatTrunkKeepAliveHook({ now: () => 2_000 })
+
+      const candidates = Array.from({ length: 502 }, (_, index) =>
+        makeSyntheticKeepAliveCandidate(index, repoIdentity.repoCommonDirKey, featureSha)
+      )
+      const keepAlivePromise = hook({
+        db,
+        repoIdentity,
+        targetCommitSha: mainSha,
+        currentBranchRef: 'refs/heads/main',
+        candidates,
+        gitOptions: {}
+      })
+      const foregroundRead = db.getThreadById('nonexistent-foreground-thread')
+
+      await expect(keepAlivePromise).resolves.toBeUndefined()
+      await expect(foregroundRead).resolves.toBeNull()
+      expect(listSingleSpy).not.toHaveBeenCalled()
+      expect(listBatchedSpy).toHaveBeenCalledTimes(6)
+
+      listBatchedSpy.mockClear()
+      const directHeadCandidates = Array.from({ length: 502 }, (_, index) =>
+        makeSyntheticKeepAliveCandidate(index, repoIdentity.repoCommonDirKey, mainSha)
+      )
+      await hook({
+        db,
+        repoIdentity,
+        targetCommitSha: mainSha,
+        currentBranchRef: 'refs/heads/main',
+        candidates: directHeadCandidates,
+        gitOptions: {}
+      })
+      expect(listBatchedSpy).not.toHaveBeenCalled()
+      await db.close()
+    }
+  )
+
+  it('fails closed transcript protection on missing explicit DB, post-stat disappearance, missing table, malformed JSON, and undecodable handle chains', async () => {
+    const dir = makeTempDir('orca-ic-ownership-corrupt-')
+    const codexId = '019fd532-7c11-7a90-b6de-4e1a2c3d8001'
+    const claudeId = '019fd532-7c11-7a90-b6de-4e1a2c3d8002'
+    const codexTarget = { agent: 'codex', filePath: `/sessions/rollout-${codexId}.jsonl` }
+    const claudeTarget = { agent: 'claude', filePath: `/claude/projects/-repo/${claudeId}.jsonl` }
+
+    setSharedInlineChatDbWorkerFactory(() =>
+      spawnWorkerThread(workerBundlePath, { name: 'orca-inline-chat-db' })
+    )
+    expect((await readInlineChatProviderHandleIndex(join(dir, 'missing.db'))).readable).toBe(false)
+    expect(await isInlineChatTranscriptProtected(codexTarget, join(dir, 'missing.db'))).toBe(true)
+
+    const seedRaw = (name: string, sql: string, row?: [string, string]) => {
+      const p = join(dir, name)
+      const d = new SyncDatabase(p)
+      try {
+        d.exec(sql)
+        if (row) {
+          d.prepare(
+            'INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)'
+          ).run(...row)
+        }
+      } finally {
+        d.close()
+      }
+      return p
+    }
+    const noTablePath = seedRaw('no-table.db', 'CREATE TABLE unrelated (id TEXT PRIMARY KEY)')
+    expect((await readInlineChatProviderHandleIndex(noTablePath)).readable).toBe(false)
+    expect(await isInlineChatTranscriptProtected(codexTarget, noTablePath)).toBe(true)
+
+    const badJsonPath = seedRaw('bad-json.db', JOURNAL_DOMAIN_SCHEMA_001, [
+      'bad-json',
+      '{"purpose":"inline-chat", broken'
+    ])
+    expect((await readInlineChatProviderHandleIndex(badJsonPath)).readable).toBe(false)
+    expect(await isInlineChatTranscriptProtected(codexTarget, badJsonPath)).toBe(true)
+
+    const base = agentSessionRecordFixture(agentSessionLeaseFixture({ sessionId: 'bad-chain' }))
+    const encoded = encodeAgentSessionRecord({
+      ...base,
+      sessionId: 'bad-chain',
+      provider: 'codex',
+      purpose: 'inline-chat',
+      providerHandleChain: [
+        { ...base.providerHandleChain[0]!, handle: codexProviderHandle(codexId) }
+      ]
+    })
+    const badChainPath = seedRaw('bad-chain.db', JOURNAL_DOMAIN_SCHEMA_001, [
+      'bad-chain',
+      JSON.stringify({ ...encoded, providerHandleChain: 'corrupt-not-an-array' })
+    ])
+    expect(await isInlineChatTranscriptProtected(codexTarget, badChainPath)).toBe(true)
+    expect(await isInlineChatTranscriptProtected(claudeTarget, badChainPath)).toBe(false)
+
+    // Post-stat disappearance between main-thread stat and worker open must fail closed.
+    const vanishPath = seedRaw('vanish.db', JOURNAL_DOMAIN_SCHEMA_001)
+    setSharedInlineChatDbWorkerFactory(
+      inProcessWorker<InlineChatDbWorkerRequest>((request) => {
+        if (request.store === 'domainRead' && request.op === 'readProviderHandleRows') {
+          rmSync(vanishPath, { force: true })
+        }
+        return handleInlineChatDbRequest(request)
+      }).factory
+    )
+    expect((await readInlineChatProviderHandleIndex(vanishPath)).readable).toBe(false)
+    expect(await isInlineChatTranscriptProtected(codexTarget, vanishPath)).toBe(true)
+  })
+})
