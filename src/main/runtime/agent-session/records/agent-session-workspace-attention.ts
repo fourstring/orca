@@ -7,8 +7,12 @@ import {
   type AgentSessionExecutionLocation
 } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import {
+  canonicalExecutionHostId,
+  LOCAL_EXECUTION_HOST_ID,
   parseRoutableExecutionHostId,
-  type ExecutionHostId
+  UNRESOLVED_OWNER_HOST_ID,
+  type ExecutionHostId,
+  type ParsedExecutionHost
 } from '../../../../shared/execution-host/execution-host'
 import { splitWorktreeId } from '../../../../shared/worktree/id'
 import type { JournalSqlDatabase } from '../../../native-chat/agent-session-journal/database/journal-sql-database'
@@ -70,6 +74,48 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) {
+      return true
+    }
+  }
+  return false
+}
+
+const isTrimmedNonBlank = (value: string): boolean =>
+  value.trim().length > 0 && value === value.trim()
+
+const isCleanHostTarget = (value: string): boolean =>
+  isTrimmedNonBlank(value) && !hasAsciiControlChar(value)
+
+/** Validates persisted executionHostId strictly so encoded unresolved, blank, or control-char targets fail closed. */
+export function parseTrustedPersistedExecutionHostId(
+  rawHostId: unknown
+): ParsedExecutionHost | null {
+  if (typeof rawHostId !== 'string' || !isTrimmedNonBlank(rawHostId)) {
+    return null
+  }
+  const parsed = parseRoutableExecutionHostId(rawHostId)
+  if (parsed === null) {
+    return null
+  }
+  if (parsed.kind === 'local') {
+    return rawHostId === LOCAL_EXECUTION_HOST_ID ? parsed : null
+  }
+  if (parsed.kind === 'ssh') {
+    return isCleanHostTarget(parsed.targetId) ? parsed : null
+  }
+  if (
+    !isCleanHostTarget(parsed.environmentId) ||
+    canonicalExecutionHostId(rawHostId) === UNRESOLVED_OWNER_HOST_ID
+  ) {
+    return null
+  }
+  return parsed
+}
+
 /** Validates canonical routable host, non-blank workspace attribution, and clean optional WSL distro. */
 export function parseTrustedAgentSessionLocation(location: unknown):
   | {
@@ -81,24 +127,20 @@ export function parseTrustedAgentSessionLocation(location: unknown):
   if (!isPlainObject(location)) {
     return { kind: 'untrusted' }
   }
-  const rawHostId = location.executionHostId
-  if (typeof rawHostId !== 'string' || rawHostId.length === 0 || rawHostId !== rawHostId.trim()) {
-    return { kind: 'untrusted' }
-  }
-  const parsedHost = parseRoutableExecutionHostId(rawHostId)
+  const parsedHost = parseTrustedPersistedExecutionHostId(location.executionHostId)
   if (!parsedHost) {
     return { kind: 'untrusted' }
   }
   const workspaceId = location.workspaceId
-  if (typeof workspaceId !== 'string' || workspaceId.trim().length === 0) {
+  if (typeof workspaceId !== 'string' || !isTrimmedNonBlank(workspaceId)) {
     return { kind: 'untrusted' }
   }
   if (workspaceId.includes('::')) {
     const parsedWorktree = splitWorktreeId(workspaceId)
     if (
       !parsedWorktree ||
-      parsedWorktree.repoId.trim().length === 0 ||
-      parsedWorktree.worktreePath.trim().length === 0
+      !isTrimmedNonBlank(parsedWorktree.repoId) ||
+      !isTrimmedNonBlank(parsedWorktree.worktreePath)
     ) {
       return { kind: 'untrusted' }
     }
@@ -107,9 +149,7 @@ export function parseTrustedAgentSessionLocation(location: unknown):
   if (
     rawDistro !== undefined &&
     rawDistro !== null &&
-    (typeof rawDistro !== 'string' ||
-      rawDistro.trim().length === 0 ||
-      rawDistro !== rawDistro.trim())
+    (typeof rawDistro !== 'string' || !isTrimmedNonBlank(rawDistro))
   ) {
     return { kind: 'untrusted' }
   }

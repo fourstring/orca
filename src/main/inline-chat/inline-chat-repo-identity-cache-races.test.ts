@@ -554,6 +554,28 @@ describe('Stage 2 R3 inline-chat & DB worker safety regressions', () => {
     expect((await readInlineChatProviderHandleIndex(brokenWholePath)).readable).toBe(true)
     expect(await isInlineChatTranscriptProtected(codexTarget, brokenWholePath)).toBe(true)
     expect(await isInlineChatTranscriptProtected(claudeTarget, brokenWholePath)).toBe(false)
+
+    for (const [index, badHost] of [
+      'runtime:unresolved%2Downer',
+      'ssh:%20',
+      'runtime:%20',
+      'ssh:server%20',
+      'runtime:%00'
+    ].entries()) {
+      const badHostPath = seed(`bad-encoded-host-${index}`, {
+        location: { ...validEncoded.location, executionHostId: badHost }
+      })
+      expect((await readInlineChatProviderHandleIndex(badHostPath)).readable).toBe(false)
+      expect(await isInlineChatTranscriptProtected(codexTarget, badHostPath)).toBe(true)
+    }
+
+    for (const [index, validRemoteHost] of ['runtime:wsl:x', 'runtime:wsl%3Ax'].entries()) {
+      const remotePath = seed(`valid-runtime-host-${index}`, {
+        location: { ...validEncoded.location, executionHostId: validRemoteHost }
+      })
+      expect((await readInlineChatProviderHandleIndex(remotePath)).readable).toBe(true)
+      expect(await isInlineChatTranscriptProtected(codexTarget, remotePath)).toBe(false)
+    }
   })
 
   it('P2-9, P2-10, Nit-12: blocks final-open race on Node & Bun, enforces typed worker open options on fresh & cached opens, and applies clock on refresh migration', async () => {

@@ -693,7 +693,16 @@ describe('inline-chat purpose and background founding', () => {
       }
     }
 
-    for (const badHost of ['not-a-host', 'LOCAL', 'runtime:unresolved-owner']) {
+    for (const badHost of [
+      'not-a-host',
+      'LOCAL',
+      'runtime:unresolved-owner',
+      'runtime:unresolved%2Downer',
+      'ssh:%20',
+      'runtime:%20',
+      'ssh:server%20',
+      'runtime:%00'
+    ]) {
       const h = openSeeded({
         name: badHost.replace(/[^a-z0-9]/gi, '_'),
         openInTab: true,
@@ -731,21 +740,52 @@ describe('inline-chat purpose and background founding', () => {
       blankWs.close()
     }
 
-    const sshControl = openSeeded({
-      name: 'ssh-control',
-      openInTab: true,
-      mutate: (rec) => ({
-        ...rec,
-        location: Object.assign({}, rec.location, { executionHostId: 'ssh:server' })
+    for (const [index, paddedWorkspaceId] of [
+      ' repo::C:/Repo/X',
+      'repo:: C:/Repo/X',
+      'repo::C:/Repo/X ',
+      'repo ::C:/Repo/X'
+    ].entries()) {
+      const padded = openSeeded({
+        name: `padded-ws-${index}`,
+        openInTab: true,
+        mutate: (rec) => ({
+          ...rec,
+          location: Object.assign({}, rec.location, { workspaceId: paddedWorkspaceId })
+        })
       })
-    })
-    try {
-      expect(await sshControl.checkAll()).toEqual({
-        outcomes: ['none', 'none', 'none'],
-        other: 'none'
+      try {
+        expect(padded.store.getRecord(padded.sessionId)).not.toBeNull()
+        expect(await padded.checkAll()).toEqual({
+          outcomes: ['unverified', 'unverified', 'unverified'],
+          other: 'unverified'
+        })
+      } finally {
+        padded.close()
+      }
+    }
+
+    for (const [index, validRemoteHost] of [
+      'ssh:server',
+      'runtime:wsl:x',
+      'runtime:wsl%3Ax'
+    ].entries()) {
+      const remoteControl = openSeeded({
+        name: `remote-control-${index}`,
+        openInTab: true,
+        mutate: (rec) => ({
+          ...rec,
+          location: Object.assign({}, rec.location, { executionHostId: validRemoteHost })
+        })
       })
-    } finally {
-      sshControl.close()
+      try {
+        expect(await remoteControl.checkAll()).toEqual({
+          outcomes: ['none', 'none', 'none'],
+          other: 'none'
+        })
+      } finally {
+        remoteControl.close()
+      }
     }
 
     const nonWritable = openSeeded({

@@ -8,8 +8,8 @@ import {
   isStructuredAgentId
 } from '../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
 import { splitOrcaJournalSessionPath } from '../../shared/ai-vault/session-display/orca-journal-session-path'
-import { parseRoutableExecutionHostId } from '../../shared/execution-host/execution-host'
 import { parseWslUncPath } from '../../shared/file-access/wsl-paths'
+import { parseTrustedPersistedExecutionHostId } from '../runtime/agent-session/records/agent-session-workspace-attention'
 import { asRecord } from '../ai-vault/parsing/session-record-fields'
 import {
   historyRowOwners,
@@ -174,12 +174,9 @@ function readInlineChatEntries(rows: readonly DomainProviderHandleRow[]):
       typeof location?.executionHostId === 'string' ? location.executionHostId : null
     let isRemoteHost = false
     if (rawHostId !== null) {
-      if (rawHostId !== rawHostId.trim()) {
-        return { readable: false }
-      }
-      const parsedHost = parseRoutableExecutionHostId(rawHostId)
+      const parsedHost = parseTrustedPersistedExecutionHostId(rawHostId)
       if (parsedHost === null) {
-        // Noncanonical or unparseable executionHostId (e.g. 'not-a-host') must fail closed, never skip as remote.
+        // Noncanonical, encoded-unresolved, blank, or control-char executionHostId must fail closed, never skip as remote.
         return { readable: false }
       }
       isRemoteHost = parsedHost.kind !== 'local'
