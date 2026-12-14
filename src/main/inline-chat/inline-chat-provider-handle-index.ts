@@ -27,10 +27,14 @@ const MAX_CACHED_DB_PATHS = 64
 const MAX_INDEX_READ_ATTEMPTS = 4
 const INLINE_CHAT_DB_FILENAME = 'inline-chats.db'
 
-const indexCache = new Map<
-  string,
-  { stamp: string; generation: number; index: InlineChatProviderHandleIndex }
->()
+type CachedHandleIndex = {
+  stamp: string
+  snapshotStamp?: string
+  generation: number
+  index: InlineChatProviderHandleIndex
+}
+
+const indexCache = new Map<string, CachedHandleIndex>()
 const observedPresentDbKeys = new Set<string>()
 let invalidationGeneration = 0
 
@@ -68,13 +72,8 @@ type DbFileStampResult =
   | { readonly kind: 'changed' }
   | { readonly kind: 'present'; readonly stamp: string }
 
-function isMissingPathError(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    'code' in error &&
-    (error.code === 'ENOENT' || error.code === 'ENOTDIR')
-  )
-}
+const isMissingPathError = (error: unknown): boolean =>
+  error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')
 
 async function statOptionalBigInt(
   filePath: string
@@ -118,59 +117,92 @@ async function readDbFileStamp(domainDbPath: string): Promise<DbFileStampResult>
 
 /** Positive evidence that a default profile has never created domain or inline-chat databases. */
 async function isVerifiedFreshProfileWithoutDomainDb(domainDbPath: string): Promise<boolean> {
-  const profileDir = dirname(domainDbPath)
-  const siblingPaths = [
+  const inlinePath = join(dirname(domainDbPath), INLINE_CHAT_DB_FILENAME)
+  const paths = [
     `${domainDbPath}-wal`,
     `${domainDbPath}-shm`,
     `${domainDbPath}-journal`,
-    join(profileDir, INLINE_CHAT_DB_FILENAME),
-    join(profileDir, `${INLINE_CHAT_DB_FILENAME}-wal`),
-    join(profileDir, `${INLINE_CHAT_DB_FILENAME}-shm`)
+    inlinePath,
+    `${inlinePath}-wal`,
+    `${inlinePath}-shm`
   ]
-  const probes = await Promise.all(siblingPaths.map((filePath) => statOptionalBigInt(filePath)))
-  if (probes.some((probe) => probe.kind !== 'missing')) {
-    return false
-  }
-  return (await statOptionalBigInt(domainDbPath)).kind === 'missing'
+  const probes = await Promise.all(paths.map(statOptionalBigInt))
+  return (
+    probes.every((probe) => probe.kind === 'missing') &&
+    (await statOptionalBigInt(domainDbPath)).kind === 'missing'
+  )
 }
 
-type ReadProviderHandleIndexResult = {
-  index: InlineChatProviderHandleIndex
-  fromCache: boolean
+const UNREADABLE_RESULT: ReadProviderHandleIndexResult = {
+  index: UNREADABLE_INDEX,
+  fromCache: false
 }
+
+type ReadProviderHandleIndexResult = { index: InlineChatProviderHandleIndex; fromCache: boolean }
 
 async function readInlineChatProviderHandleIndexInternal(
   domainDbPath: string | undefined,
   options: { bypassCache?: boolean } = {}
 ): Promise<ReadProviderHandleIndexResult> {
-  if (!isSqliteAvailable()) {
-    return { index: UNREADABLE_INDEX, fromCache: false }
+  const dbPath = isSqliteAvailable() ? (domainDbPath ?? defaultInlineChatDomainDbPath()) : null
+  if (!dbPath) {
+    return UNREADABLE_RESULT
   }
   const explicitPath = domainDbPath !== undefined
-  const dbPath = domainDbPath ?? defaultInlineChatDomainDbPath()
-  if (!dbPath) {
-    return { index: UNREADABLE_INDEX, fromCache: false }
-  }
   const key = cacheKey(dbPath)
+  const failUnreadable = (): ReadProviderHandleIndexResult => {
+    indexCache.delete(key)
+    return UNREADABLE_RESULT
+  }
+  const confirmSnapshot = async (
+    stamp: string,
+    snapshotStamp: string | undefined,
+    startGeneration: number
+  ): Promise<'matched' | 'retry' | 'unreadable'> => {
+    if (isSharedInlineChatDbWorkerClientDisposed()) {
+      indexCache.delete(key)
+      return 'unreadable'
+    }
+    let confirmed: DomainDbStampConfirmResult
+    try {
+      confirmed = await getSharedInlineChatDbWorkerClient().confirmDomainDbStamp(
+        dbPath,
+        stamp,
+        snapshotStamp
+      )
+    } catch (error) {
+      indexCache.delete(key)
+      if (
+        !isSharedInlineChatDbWorkerClientDisposed() &&
+        invalidationGeneration !== startGeneration
+      ) {
+        return 'retry'
+      }
+      console.warn('[inline-chat] Failed to confirm inline-chat provider handle index:', error)
+      return 'unreadable'
+    }
+    if (confirmed.kind === 'matched' && invalidationGeneration === startGeneration) {
+      return 'matched'
+    }
+    indexCache.delete(key)
+    return invalidationGeneration !== startGeneration || confirmed.kind === 'changed'
+      ? 'retry'
+      : 'unreadable'
+  }
   for (let attempt = 0; attempt < MAX_INDEX_READ_ATTEMPTS; attempt += 1) {
     const startGeneration = invalidationGeneration
     const stampResult = await readDbFileStamp(dbPath)
-    if (invalidationGeneration !== startGeneration) {
-      indexCache.delete(key)
-      continue
-    }
-    if (stampResult.kind === 'changed') {
+    if (invalidationGeneration !== startGeneration || stampResult.kind === 'changed') {
       indexCache.delete(key)
       continue
     }
     if (stampResult.kind === 'unreadable') {
-      indexCache.delete(key)
-      return { index: UNREADABLE_INDEX, fromCache: false }
+      return failUnreadable()
     }
     if (stampResult.kind === 'missing') {
       indexCache.delete(key)
       if (explicitPath || observedPresentDbKeys.has(key)) {
-        return { index: UNREADABLE_INDEX, fromCache: false }
+        return UNREADABLE_RESULT
       }
       const verifiedFresh = await isVerifiedFreshProfileWithoutDomainDb(dbPath)
       if (invalidationGeneration !== startGeneration) {
@@ -181,17 +213,15 @@ async function readInlineChatProviderHandleIndexInternal(
     observedPresentDbKeys.add(key)
     const { stamp } = stampResult
     const cached = !options.bypassCache ? indexCache.get(key) : undefined
-    if (
-      cached &&
-      cached.stamp === stamp &&
-      cached.generation === startGeneration &&
-      invalidationGeneration === startGeneration
-    ) {
-      return { index: cached.index, fromCache: true }
+    if (cached && cached.stamp === stamp && cached.generation === startGeneration) {
+      const confirmed = await confirmSnapshot(cached.stamp, cached.snapshotStamp, startGeneration)
+      if (confirmed === 'retry') {
+        continue
+      }
+      return confirmed === 'matched' ? { index: cached.index, fromCache: true } : UNREADABLE_RESULT
     }
     if (isSharedInlineChatDbWorkerClientDisposed()) {
-      indexCache.delete(key)
-      return { index: UNREADABLE_INDEX, fromCache: false }
+      return failUnreadable()
     }
     let result: DomainProviderHandleReadResult
     try {
@@ -202,7 +232,7 @@ async function readInlineChatProviderHandleIndexInternal(
         continue
       }
       console.warn('[inline-chat] Failed to read inline-chat provider handle index:', error)
-      return { index: UNREADABLE_INDEX, fromCache: false }
+      return UNREADABLE_RESULT
     }
     if (invalidationGeneration !== startGeneration) {
       indexCache.delete(key)
@@ -219,63 +249,34 @@ async function readInlineChatProviderHandleIndexInternal(
           result.warning
         )
       }
-      return { index: UNREADABLE_INDEX, fromCache: false }
+      return UNREADABLE_RESULT
     }
     if (result.fileStamp !== undefined && result.fileStamp !== stamp) {
       indexCache.delete(key)
       continue
     }
     const postStamp = await readDbFileStamp(dbPath)
-    if (invalidationGeneration !== startGeneration) {
-      indexCache.delete(key)
-      continue
-    }
-    if (postStamp.kind === 'changed') {
+    if (
+      invalidationGeneration !== startGeneration ||
+      postStamp.kind === 'changed' ||
+      (postStamp.kind === 'present' && postStamp.stamp !== stamp)
+    ) {
       indexCache.delete(key)
       continue
     }
     if (postStamp.kind !== 'present') {
-      indexCache.delete(key)
-      return { index: UNREADABLE_INDEX, fromCache: false }
+      return failUnreadable()
     }
-    if (postStamp.stamp !== stamp) {
-      indexCache.delete(key)
+    const confirmed = await confirmSnapshot(stamp, result.snapshotStamp, startGeneration)
+    if (confirmed === 'retry') {
       continue
     }
-    if (isSharedInlineChatDbWorkerClientDisposed()) {
-      indexCache.delete(key)
-      return { index: UNREADABLE_INDEX, fromCache: false }
-    }
-    let confirmed: DomainDbStampConfirmResult
-    try {
-      confirmed = await getSharedInlineChatDbWorkerClient().confirmDomainDbStamp(
-        dbPath,
-        stamp,
-        result.snapshotStamp
-      )
-    } catch (error) {
-      indexCache.delete(key)
-      if (
-        !isSharedInlineChatDbWorkerClientDisposed() &&
-        invalidationGeneration !== startGeneration
-      ) {
-        continue
-      }
-      console.warn('[inline-chat] Failed to confirm inline-chat provider handle index:', error)
-      return { index: UNREADABLE_INDEX, fromCache: false }
-    }
-    if (invalidationGeneration !== startGeneration || confirmed.kind === 'changed') {
-      indexCache.delete(key)
-      continue
-    }
-    if (confirmed.kind !== 'matched') {
-      indexCache.delete(key)
-      return { index: UNREADABLE_INDEX, fromCache: false }
+    if (confirmed !== 'matched') {
+      return UNREADABLE_RESULT
     }
     const index = buildInlineChatIndexFromRows(result.rows)
     if (!index.readable) {
-      indexCache.delete(key)
-      return { index: UNREADABLE_INDEX, fromCache: false }
+      return failUnreadable()
     }
     if (invalidationGeneration !== startGeneration) {
       indexCache.delete(key)
@@ -284,19 +285,22 @@ async function readInlineChatProviderHandleIndexInternal(
     if (indexCache.size >= MAX_CACHED_DB_PATHS) {
       indexCache.delete(indexCache.keys().next().value!)
     }
-    indexCache.set(key, { stamp, generation: startGeneration, index })
+    indexCache.set(key, {
+      stamp,
+      snapshotStamp: result.snapshotStamp,
+      generation: startGeneration,
+      index
+    })
     return { index, fromCache: false }
   }
-  indexCache.delete(key)
-  return { index: UNREADABLE_INDEX, fromCache: false }
+  return failUnreadable()
 }
 
 /** Read-only, host-independent index of inline-chat handles from `agent-session-domain.db`. */
-export async function readInlineChatProviderHandleIndex(
+export const readInlineChatProviderHandleIndex = async (
   domainDbPath?: string
-): Promise<InlineChatProviderHandleIndex> {
-  return (await readInlineChatProviderHandleIndexInternal(domainDbPath)).index
-}
+): Promise<InlineChatProviderHandleIndex> =>
+  (await readInlineChatProviderHandleIndexInternal(domainDbPath)).index
 
 export const readInlineChatProviderHandleIds = async (
   domainDbPath?: string

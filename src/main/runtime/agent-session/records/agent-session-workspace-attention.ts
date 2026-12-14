@@ -62,17 +62,11 @@ export type UnreadableWorkspaceKeyFn = (workspaceId: string) => string
 export type UnreadableOpenHoldQuery = {
   executionHostId: ExecutionHostId
   workspaceKey: string
-  queryWslDistro: string | null
-}
-
-type IndexedScopedHold = {
-  readonly executionHostId: ExecutionHostId
-  readonly wslDistro: string | null
 }
 
 type BuiltUnreadableHoldIndex = {
   readonly hasUnscopedHold: boolean
-  readonly byWorkspaceKey: Map<string, IndexedScopedHold[]>
+  readonly byWorkspaceKey: Map<string, Set<ExecutionHostId>>
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -96,6 +90,25 @@ export const isCleanPersistedLocationToken = (value: string): boolean =>
   isTrimmedNonBlank(value) && !hasAsciiControlChar(value)
 
 const WSL_DISTRO_NAME_PATTERN = /^[A-Za-z0-9._-]+$/
+const CANONICAL_FOLDER_INSTANCE_UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+/** Canonical lowercase 8-4-4-4-12 UUID check for persisted folder-workspace instance suffixes. */
+export const isCanonicalFolderWorkspaceInstanceUuid = (instanceId: string): boolean =>
+  CANONICAL_FOLDER_INSTANCE_UUID_PATTERN.test(instanceId)
+
+function hasCanonicalFolderWorkspaceInstanceSuffix(worktreeId: string): boolean {
+  if (!isFolderWorkspaceInstanceId(worktreeId)) {
+    return false
+  }
+  const suffixAt = worktreeId.lastIndexOf(FOLDER_WORKSPACE_INSTANCE_SEPARATOR)
+  return (
+    suffixAt > 0 &&
+    isCanonicalFolderWorkspaceInstanceUuid(
+      worktreeId.slice(suffixAt + FOLDER_WORKSPACE_INSTANCE_SEPARATOR.length)
+    )
+  )
+}
 
 /** Matches `WslDistroNameSchema` (`wsl --import` / UNC distro component) and rejects dot traversal segments. */
 export const isValidPersistedWslDistroName = (value: string): boolean =>
@@ -164,7 +177,7 @@ export function parseTrustedAgentSessionLocation(location: unknown):
     if (
       workspaceId.includes(FOLDER_WORKSPACE_INSTANCE_SEPARATOR) &&
       (!rawWorktree.worktreePath.includes(FOLDER_WORKSPACE_INSTANCE_SEPARATOR) ||
-        !isFolderWorkspaceInstanceId(workspaceId) ||
+        !hasCanonicalFolderWorkspaceInstanceSuffix(workspaceId) ||
         parsedWorktree.worktreePath.includes(FOLDER_WORKSPACE_INSTANCE_SEPARATOR))
     ) {
       return { kind: 'untrusted' }
@@ -236,7 +249,7 @@ function buildUnreadableHoldIndex(
   workspaceKeyOf: UnreadableWorkspaceKeyFn
 ): BuiltUnreadableHoldIndex {
   let hasUnscopedHold = false
-  const byWorkspaceKey = new Map<string, IndexedScopedHold[]>()
+  const byWorkspaceKey = new Map<string, Set<ExecutionHostId>>()
   for (const [sessionId, entry] of state.unreadableRecords) {
     if (!isUnreadableRecordPotentiallyOpen(state, sessionId)) {
       continue
@@ -247,28 +260,14 @@ function buildUnreadableHoldIndex(
       break
     }
     const key = workspaceKeyOf(attributed.location.workspaceId)
-    const item: IndexedScopedHold = {
-      executionHostId: attributed.hostId,
-      wslDistro: attributed.location.wslDistro
+    let hosts = byWorkspaceKey.get(key)
+    if (!hosts) {
+      hosts = new Set<ExecutionHostId>()
+      byWorkspaceKey.set(key, hosts)
     }
-    const bucket = byWorkspaceKey.get(key)
-    if (bucket) {
-      bucket.push(item)
-    } else {
-      byWorkspaceKey.set(key, [item])
-    }
+    hosts.add(attributed.hostId)
   }
   return { hasUnscopedHold, byWorkspaceKey }
-}
-
-function matchesWslDistroBoundary(
-  queryWslDistro: string | null,
-  recordWslDistro: string | null
-): boolean {
-  if (!queryWslDistro || !recordWslDistro) {
-    return true
-  }
-  return queryWslDistro.toLowerCase() === recordWslDistro.toLowerCase()
 }
 
 /** Per-store lazy cache of unreadable-open workspace holds, automatically invalidated on unreadableRecords/sessionTabs changes. */
@@ -301,14 +300,6 @@ export class AgentSessionUnreadableOpenHoldIndex {
     if (built.hasUnscopedHold) {
       return true
     }
-    const entries = built.byWorkspaceKey.get(query.workspaceKey)
-    return (
-      entries !== undefined &&
-      entries.some(
-        (entry) =>
-          entry.executionHostId === query.executionHostId &&
-          matchesWslDistroBoundary(query.queryWslDistro, entry.wslDistro)
-      )
-    )
+    return built.byWorkspaceKey.get(query.workspaceKey)?.has(query.executionHostId) ?? false
   }
 }

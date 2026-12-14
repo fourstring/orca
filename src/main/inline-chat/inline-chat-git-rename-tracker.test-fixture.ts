@@ -234,7 +234,8 @@ export function cleanupRenameTrackerAfterAll(): void {
 
 export async function runRealCodexSweepShouldDelete(
   dir: string,
-  domainDbPath: string
+  domainDbPath: string,
+  codexId = R4_CODEX_ID
 ): Promise<boolean | null> {
   const written = new Date('2026-01-01T10:00:00.000Z')
   const repoDir = join(dir, 'repos', 'app')
@@ -248,12 +249,12 @@ export async function runRealCodexSweepShouldDelete(
     '2026',
     '01',
     '01',
-    `rollout-2026-01-01T10-00-00-${R4_CODEX_ID}.jsonl`
+    `rollout-2026-01-01T10-00-00-${codexId}.jsonl`
   )
   mkdirSync(dirname(rolloutPath), { recursive: true })
   writeFileSync(
     rolloutPath,
-    `${JSON.stringify({ type: 'session_meta', payload: { session_id: 's', id: R4_CODEX_ID, timestamp: written.toISOString(), cwd: goneDir, originator: 'codex_cli_rs', cli_version: '0.172.0' } })}\n`
+    `${JSON.stringify({ type: 'session_meta', payload: { session_id: 's', id: codexId, timestamp: written.toISOString(), cwd: goneDir, originator: 'codex_cli_rs', cli_version: '0.172.0' } })}\n`
   )
   utimesSync(rolloutPath, written, written)
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: sweep reads only these RuntimeStore methods.

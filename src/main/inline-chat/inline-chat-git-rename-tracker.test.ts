@@ -1,10 +1,31 @@
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
+import {
+  agentSessionProviderHandleKey,
+  codexProviderHandle
+} from '../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
 import { GitCommandTimeoutError } from '../../shared/git/commands/git-command-timeout'
 import { gitExecFileAsync, gitExecFileAsyncBuffer } from '../git/command-runner/git-exec-file'
 import { invalidateGitStatusReads } from '../git/source-control/git-read-cache-invalidation'
+import SyncDatabase from '../sqlite/sync-database'
+import { disposeSharedInlineChatDbWorkerClient } from './db-worker/inline-chat-db-worker-client'
+import {
+  buildInlineChatDbWorkerBundle,
+  resetBundledSharedInlineChatWorker,
+  spawnBundledInlineChatDbWorkerClient
+} from './db-worker/inline-chat-db-worker.test-fixture'
+import {
+  makeEncodedCodexInlineOwner,
+  R4_CODEX_ID,
+  seedDomainDb
+} from './inline-chat-lifecycle-maintenance.test-fixture'
 import type { InlineChatGitCommandOptions } from './inline-chat-anchor-resolver'
+import {
+  isInlineChatTranscriptProtected,
+  readInlineChatProviderHandleIndex
+} from './inline-chat-provider-handle-index'
 import {
   extractPass1Lineage,
   hasGitRenameLimitWarning,
@@ -25,6 +46,7 @@ import {
   GIT_AVAILABLE,
   makeDb,
   runGit,
+  runRealCodexSweepShouldDelete,
   setupRepo
 } from './inline-chat-git-rename-tracker.test-fixture'
 
@@ -683,5 +705,147 @@ describeWithGit('Timeout fail-open, rename-limit detection, and cache invalidati
       ).toBe(true)
     }
     expect(hasGitRenameLimitWarning('warning: nothing to report')).toBe(false)
+  })
+})
+
+describe('Stage 2 R5 domain DB worker regressions', () => {
+  it('Stage 2 R5 P1-3: fails closed on duplicate nested threadId, executionHostId, and NUL-escaped keys while protecting valid multi-link chains', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-r5-p1-3-'))
+    const { bundleRoot, workerBundlePath } = await buildInlineChatDbWorkerBundle('orca-r5-p1-3-w-')
+    const idB = '22222222-2222-4222-8222-222222222222'
+    const base = makeEncodedCodexInlineOwner('sess-r5-p1-3')
+    const baseJson = JSON.stringify(base)
+    const targetA = { agent: 'codex', filePath: `/sessions/rollout-${R4_CODEX_ID}.jsonl` }
+    const targetB = { agent: 'codex', filePath: `/sessions/rollout-${idB}.jsonl` }
+    const ambiguousCases = [
+      {
+        name: 'dup-thread-ab',
+        json: baseJson.replace(
+          `"threadId":"${R4_CODEX_ID}"`,
+          `"threadId":"${R4_CODEX_ID}","threadId":"${idB}"`
+        )
+      },
+      {
+        name: 'dup-thread-ba',
+        json: baseJson.replace(
+          `"threadId":"${R4_CODEX_ID}"`,
+          `"threadId":"${idB}","threadId":"${R4_CODEX_ID}"`
+        )
+      },
+      {
+        name: 'dup-host-local-ssh',
+        json: baseJson.replace(
+          '"executionHostId":"local"',
+          '"executionHostId":"local","executionHostId":"ssh:server"'
+        )
+      },
+      {
+        name: 'dup-host-ssh-local',
+        json: baseJson.replace(
+          '"executionHostId":"local"',
+          '"executionHostId":"ssh:server","executionHostId":"local"'
+        )
+      },
+      {
+        name: 'nul-escaped-thread-key',
+        json: baseJson.replace(
+          `"threadId":"${R4_CODEX_ID}"`,
+          `"threadId\\u0000x":"${R4_CODEX_ID}","threadId":"${idB}"`
+        )
+      }
+    ]
+    try {
+      resetBundledSharedInlineChatWorker(workerBundlePath)
+      for (const entry of ambiguousCases) {
+        expect(entry.json).not.toBe(baseJson)
+        const dbPath = join(dir, `${entry.name}.db`)
+        seedDomainDb(dbPath, [['sess-r5-p1-3', entry.json]])
+        expect({
+          case: entry.name,
+          readable: (await readInlineChatProviderHandleIndex(dbPath)).readable,
+          protectedA: await isInlineChatTranscriptProtected(targetA, dbPath),
+          shouldDeleteA: await runRealCodexSweepShouldDelete(join(dir, `sw-${entry.name}`), dbPath)
+        }).toEqual({ case: entry.name, readable: false, protectedA: true, shouldDeleteA: false })
+      }
+      const firstLink =
+        Array.isArray(base.providerHandleChain) &&
+        typeof base.providerHandleChain[0] === 'object' &&
+        base.providerHandleChain[0] !== null
+          ? base.providerHandleChain[0]
+          : null
+      expect(firstLink).not.toBeNull()
+      const firstHandle =
+        firstLink && 'handle' in firstLink && typeof firstLink.handle === 'object'
+          ? firstLink.handle
+          : null
+      const multiLink = {
+        ...base,
+        providerHandleChain: [
+          firstLink,
+          {
+            ...firstLink,
+            linkId: 'link-r4-2',
+            origin: 'forked' as const,
+            forkedFromKey: agentSessionProviderHandleKey(codexProviderHandle(R4_CODEX_ID)),
+            handle: { ...firstHandle, threadId: idB }
+          }
+        ]
+      }
+      const multiPath = join(dir, 'valid-multi-link.db')
+      seedDomainDb(multiPath, [['sess-r5-p1-3', JSON.stringify(multiLink)]])
+      expect({
+        readable: (await readInlineChatProviderHandleIndex(multiPath)).readable,
+        protectedA: await isInlineChatTranscriptProtected(targetA, multiPath),
+        protectedB: await isInlineChatTranscriptProtected(targetB, multiPath),
+        shouldDeleteA: await runRealCodexSweepShouldDelete(join(dir, 'sw-multi-a'), multiPath),
+        shouldDeleteB: await runRealCodexSweepShouldDelete(join(dir, 'sw-multi-b'), multiPath, idB)
+      }).toEqual({
+        readable: true,
+        protectedA: true,
+        protectedB: true,
+        shouldDeleteA: false,
+        shouldDeleteB: false
+      })
+    } finally {
+      await disposeSharedInlineChatDbWorkerClient()
+      rmSync(bundleRoot, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('Stage 2 R5 P2-4: closes read-only domain DB handles after repeated failing queries without retiring the long-lived worker', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-r5-p2-4-'))
+    const { bundleRoot, workerBundlePath } = await buildInlineChatDbWorkerBundle('orca-r5-p2-4-w-')
+    const dbPath = join(dir, 'bad-schema.db')
+    const renamedPath = join(dir, 'renamed-while-worker-alive.db')
+    const setup = new SyncDatabase(dbPath)
+    try {
+      setup.exec(
+        'CREATE TABLE agent_session_records(session_id TEXT); CREATE TABLE agent_session_store_meta(unknown TEXT);'
+      )
+    } finally {
+      setup.close()
+    }
+    const { client } = spawnBundledInlineChatDbWorkerClient(workerBundlePath)
+    try {
+      for (let i = 0; i < 12; i += 1) {
+        const meta = await client.readDomainSessionMetadata(dbPath, ['s'], ['s'])
+        expect(meta.warning).toMatch(/no such column/i)
+      }
+      for (let i = 0; i < 12; i += 1) {
+        const tomb = await client.readDomainForgottenChatTombstones(dbPath, ['s'])
+        expect(tomb.tombstones).toEqual([])
+        expect(tomb.warning).toMatch(/no such column/i)
+      }
+      // Must succeed immediately without retiring or disposing the worker (no leaked SQLite handles / EBUSY).
+      renameSync(dbPath, renamedPath)
+      expect(existsSync(dbPath)).toBe(false)
+      expect(existsSync(renamedPath)).toBe(true)
+    } finally {
+      client.dispose()
+      await client.retired()
+      rmSync(bundleRoot, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

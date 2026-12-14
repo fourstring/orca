@@ -1,7 +1,12 @@
+import { rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  searchHit,
+  searchResults
+} from '../../../../shared/ai-vault/search/ai-vault-search-test-fixture'
 import {
   aiVaultSessionLogFilePath,
   kiroV3TranscriptPathForManifest
@@ -18,9 +23,25 @@ import { registerSessionSearchIndexConsumer } from '../../../ai-vault-search/ind
 import { runSessionSearchPass } from '../../../ai-vault-search/indexing/session-search-pass'
 import { SessionSearchEngine } from '../../../ai-vault-search/query/session-search-engine'
 import { SessionSearchStore } from '../../../ai-vault-search/storage/session-search-store'
+import { disposeSharedInlineChatDbWorkerClient } from '../../../inline-chat/db-worker/inline-chat-db-worker-client'
+import {
+  buildInlineChatDbWorkerBundle,
+  resetBundledSharedInlineChatWorker
+} from '../../../inline-chat/db-worker/inline-chat-db-worker.test-fixture'
+import {
+  makeEncodedCodexInlineOwner,
+  seedDomainDb
+} from '../../../inline-chat/inline-chat-lifecycle-maintenance.test-fixture'
+import {
+  readInlineChatProviderHandleIndex,
+  resetInlineChatProviderHandleIndexForTests
+} from '../../../inline-chat/inline-chat-provider-handle-index'
+import { journalDomainDatabasePath } from '../../../native-chat/agent-session-journal/database/journal-host-database'
 import { setStructuredAgentSessionHost } from '../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
+import { getProfileUserDataPath } from '../../../orca-profiles/profile-storage-paths'
 import {
   isolatedScanRoots,
+  openPreallocatedWalDomainDb,
   writeJsonlFile
 } from '../../scanner-fixtures/session-scanner-test-fixtures'
 import { AI_VAULT_SCOPE_CWD_SOURCES } from '../../scope/session-scope-cwd'
@@ -29,11 +50,16 @@ import type { FileWithMtime } from '../../session-scanner-types'
 import {
   assertLegacyAiVaultResumeAllowed,
   assertLegacyAiVaultResumeCommandAllowed,
+  finalizeUnprojectedSearchResponse,
   findResumeOwnership,
   OPENS_EVERY_STRUCTURED_CHAT,
   projectStructuredAiVaultSessions
 } from '../../structured-sessions/structured-session-ownership'
-import { installOwnership } from '../../structured-sessions/structured-session-ownership.test-support'
+import {
+  historySession,
+  installOwnership,
+  listResult
+} from '../../structured-sessions/structured-session-ownership.test-support'
 import { resetTranscriptConsumersForTests } from '../../transcripts/session-transcript-consumers'
 import { MAX_SESSION_TRANSCRIPT_RECORD_BYTES } from '../../transcripts/session-transcript-record-budget'
 import { KIRO_AGENT_SOURCE } from './session-scanner-kiro-sources'
@@ -535,5 +561,89 @@ describe('Kiro V3 end-to-end discovery, search indexing, dedup, and native chat 
       providerSessionId: V3_SESSION_ID,
       wslDistro: 'Ubuntu'
     })
+  })
+
+  it('Stage 2 R5 P2-5: revalidates warm index snapshotStamp for hostless list/search across equal-mtime preallocated WAL commit and truncated 32-byte -shm', async () => {
+    const domainDbPath = journalDomainDatabasePath(getProfileUserDataPath())
+    const ownedId = '019fd532-7c11-7a90-b6de-4e1a2c3d9999'
+    const remId = '019fd532-7c11-7a90-b6de-4e1a2c3d9502'
+    const { bundleRoot, workerBundlePath } = await buildInlineChatDbWorkerBundle('orca-r5-p2-5-')
+    const clearDomainFiles = () => {
+      for (const suffix of ['', '-wal', '-shm', '-journal']) {
+        rmSync(`${domainDbPath}${suffix}`, { force: true })
+      }
+    }
+    const probe = async () => {
+      const listed = await projectStructuredAiVaultSessions(
+        {
+          ...listResult(),
+          sessions: [
+            historySession({ id: `local:codex:${ownedId}`, sessionId: ownedId }),
+            historySession({
+              id: `remote:${remId}`,
+              executionHostId: 'runtime:remote',
+              sessionId: remId
+            })
+          ]
+        },
+        OPENS_EVERY_STRUCTURED_CHAT
+      )
+      const searched = await finalizeUnprojectedSearchResponse({
+        ...searchResults(),
+        hits: [
+          { ...searchHit(), executionHostId: 'local' as const, sessionId: ownedId },
+          { ...searchHit(), executionHostId: 'runtime:remote' as const, sessionId: remId }
+        ]
+      })
+      return [
+        listed.sessions.map((s) => s.sessionId),
+        searched.kind === 'results' ? searched.hits.map((h) => h.sessionId) : []
+      ]
+    }
+    try {
+      setStructuredAgentSessionHost(null)
+      clearDomainFiles()
+      resetBundledSharedInlineChatWorker(workerBundlePath)
+      const walDb = openPreallocatedWalDomainDb(domainDbPath)
+      const pinned = new Date('2026-08-12T00:00:00.000Z')
+      try {
+        utimesSync(`${domainDbPath}-wal`, pinned, pinned)
+        const walBefore = statSync(`${domainDbPath}-wal`, { bigint: true })
+        // Warm cache while empty: both hostless list and search see local + remote.
+        expect(await probe()).toEqual([
+          [ownedId, remId],
+          [ownedId, remId]
+        ])
+        // Commit valid inline Codex owner with equal WAL mtime and NO invalidation notification.
+        const encoded = makeEncodedCodexInlineOwner('inline-r5-p2-5')
+        walDb
+          .prepare('INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)')
+          .run('inline-r5-p2-5', JSON.stringify(encoded))
+        utimesSync(`${domainDbPath}-wal`, pinned, pinned)
+        const walAfter = statSync(`${domainDbPath}-wal`, { bigint: true })
+        expect([walAfter.size, walAfter.mtimeNs]).toEqual([walBefore.size, walBefore.mtimeNs])
+        // Warm cache revalidates snapshotStamp, re-reads fresh owner, and hides owned local row/hit.
+        expect(await probe()).toEqual([[remId], [remId]])
+      } finally {
+        walDb.close()
+      }
+      // Control 2: warm DELETE-mode empty DB, then add truncated 32-byte -shm (no clock manipulation).
+      clearDomainFiles()
+      resetBundledSharedInlineChatWorker(workerBundlePath)
+      seedDomainDb(domainDbPath, [])
+      expect(await probe()).toEqual([
+        [ownedId, remId],
+        [ownedId, remId]
+      ])
+      writeFileSync(`${domainDbPath}-shm`, Buffer.alloc(32, 1))
+      expect((await readInlineChatProviderHandleIndex(domainDbPath)).readable).toBe(false)
+      expect(await probe()).toEqual([[remId], [remId]])
+    } finally {
+      setStructuredAgentSessionHost(null)
+      await disposeSharedInlineChatDbWorkerClient()
+      clearDomainFiles()
+      resetInlineChatProviderHandleIndexForTests()
+      rmSync(bundleRoot, { recursive: true, force: true })
+    }
   })
 })

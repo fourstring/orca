@@ -8,6 +8,7 @@ import {
 } from '../../../shared/execution-host/execution-host'
 import { normalizeRuntimePathSeparators } from '../../../shared/file-access/cross-platform-path'
 import { FOLDER_WORKSPACE_INSTANCE_SEPARATOR, splitWorktreeId } from '../../../shared/worktree/id'
+import { isCanonicalFolderWorkspaceInstanceUuid } from '../../runtime/agent-session/records/agent-session-workspace-attention'
 
 export type WorkspaceCleanupCheckoutIdentityOptions = {
   hostId?: ExecutionHostId
@@ -28,15 +29,13 @@ export type WorkspaceCleanupCheckoutIndex<T> = {
 
 type CheckoutAliasNamespace = 'remote' | 'wsl' | 'unc' | 'drive' | 'posix'
 
-const FOLDER_INSTANCE_UUID_PATTERN = /^[0-9a-f-]{36}$/
-
 function splitFolderSuffix(worktreePath: string): { path: string; suffix: string } {
   const suffixAt = worktreePath.lastIndexOf(FOLDER_WORKSPACE_INSTANCE_SEPARATOR)
   if (suffixAt <= 0) {
     return { path: worktreePath, suffix: '' }
   }
   const instanceId = worktreePath.slice(suffixAt + FOLDER_WORKSPACE_INSTANCE_SEPARATOR.length)
-  return FOLDER_INSTANCE_UUID_PATTERN.test(instanceId)
+  return isCanonicalFolderWorkspaceInstanceUuid(instanceId)
     ? { path: worktreePath.slice(0, suffixAt), suffix: worktreePath.slice(suffixAt) }
     : { path: worktreePath, suffix: '' }
 }

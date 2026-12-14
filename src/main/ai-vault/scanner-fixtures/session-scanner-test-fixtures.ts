@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../native-chat/agent-session-journal/database/journal-domain-schema-001'
 import Database from '../../sqlite/sync-database'
 
 export async function writeOpenCode2SqliteFixture(root: string): Promise<string> {
@@ -283,4 +284,19 @@ export async function writeJcodeSessionFixture(
       ]
     })
   )
+}
+
+export function openPreallocatedWalDomainDb(dbPath: string): Database {
+  const db = new Database(dbPath)
+  db.exec(JOURNAL_DOMAIN_SCHEMA_001)
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0')
+  const insert = db.prepare(
+    'INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)'
+  )
+  for (let i = 0; i < 40; i += 1) {
+    insert.run(`prealloc-${i}`, JSON.stringify({ pad: 'x'.repeat(1_500), i }))
+  }
+  db.exec('PRAGMA wal_checkpoint(PASSIVE)')
+  db.exec('DELETE FROM agent_session_records')
+  return db
 }

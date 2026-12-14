@@ -9,8 +9,15 @@ import {
   agentSessionLeaseFixture,
   agentSessionRecordFixture
 } from '../../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
+import {
+  buildInlineChatDbWorkerBundle,
+  makeLocalFolderInlineChatRuntime,
+  spawnBundledInlineChatDbWorkerClient
+} from '../../../inline-chat/db-worker/inline-chat-db-worker.test-fixture'
 import { openInlineChatDatabase } from '../../../inline-chat/inline-chat-database'
+import { InlineChatDatabaseReplacedError } from '../../../inline-chat/inline-chat-database-types'
 import { sweepOrphanedInlineChatSessions } from '../../../inline-chat/inline-chat-orphan-sweep'
+import { InlineChatService } from '../../../inline-chat/inline-chat-service'
 import {
   forgetKeptProviderRelay,
   keptProviderRelay,
@@ -544,6 +551,202 @@ describe('deleteOrcaChat orphan lineage & post-commit relay fencing (Stage 2 R3 
       forgetKeptProviderRelay(sessionA, newRelay)
       setStructuredAgentSessionHost(null)
       harness.close()
+    }
+  })
+
+  it('Stage 2 R5 P1-2: rejects leading UTF-8 BOM db_created_at across live/retired rename, deleteThread, deleteAnchor, and real deleteOrcaChat orphan sweeps', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-r5-p1-2-'))
+    tempDirs.push(dir)
+    const { bundleRoot, workerBundlePath } = await buildInlineChatDbWorkerBundle('orca-r5-p1-2-w-')
+    tempDirs.push(bundleRoot)
+    const bomValue = '\uFEFF10000'
+    const expectedHex = 'EFBBBF3130303030'
+    const anchorInput = {
+      repoCommonDirKey: 'repo-bom',
+      remoteKeys: [],
+      anchorKind: 'folder' as const,
+      anchorFilePath: 'src/bom.ts',
+      startLine: 1,
+      startCol: 1,
+      endLine: 1,
+      endCol: 5,
+      selectedRawText: 'const',
+      selectedLinesSha256: 'hash-bom'
+    }
+    // 1. All 12 combinations: live/retired × original/swapped × renameThread/deleteThread/deleteAnchor.
+    for (const retireWorker of [false, true]) {
+      for (const swapSession of [false, true]) {
+        for (const op of ['renameThread', 'deleteThread', 'deleteAnchor'] as const) {
+          const dbPath = join(dir, `svc-${retireWorker}-${swapSession}-${op}.db`)
+          const seeded = openInlineChatDatabase(dbPath, { now: () => 10_000 })
+          const created = seeded.createAnchorAndThread(anchorInput, {
+            sessionId: 'sess-b',
+            forkKind: 'root',
+            originWorkspaceId: 'ws-1',
+            originWorktreeIdentityKey: 'wt2:local:ws-1',
+            title: 'init'
+          })
+          seeded.close()
+          const { client, getWorker } = spawnBundledInlineChatDbWorkerClient(workerBundlePath)
+          let nativeDeletes = 0
+          const service = new InlineChatService({
+            runtime: makeLocalFolderInlineChatRuntime(dir),
+            dbPath,
+            domainDbPath: null,
+            dbWorkerClient: client,
+            deleteOrcaChat: async () => {
+              nativeDeletes += 1
+              return { outcome: 'deleted' }
+            },
+            now: () => 10_000,
+            logger: { warn: () => {} }
+          })
+          try {
+            await service.renameThread({ threadId: created.thread.id, title: 'warm' })
+            const ext = new SyncDatabase(dbPath)
+            try {
+              ext
+                .prepare("UPDATE schema_meta SET value = ? WHERE key = 'db_created_at'")
+                .run(bomValue)
+              if (swapSession) {
+                ext
+                  .prepare('UPDATE inline_chat_threads SET session_id = ? WHERE id = ?')
+                  .run('sess-a', created.thread.id)
+              }
+            } finally {
+              ext.close()
+            }
+            if (retireWorker) {
+              await getWorker()!.terminate()
+              await client.retired()
+            }
+            const opPromise =
+              op === 'renameThread'
+                ? service.renameThread({ threadId: created.thread.id, title: 'mutated' })
+                : op === 'deleteThread'
+                  ? service.deleteThread({ threadId: created.thread.id })
+                  : service.deleteAnchor({ anchorId: created.anchor.id })
+            await expect(opPromise).rejects.toBeInstanceOf(InlineChatDatabaseReplacedError)
+            const verify = new SyncDatabase(dbPath, { readonly: true, fileMustExist: true })
+            try {
+              const metaRow = verify
+                .prepare(
+                  "SELECT typeof(value) AS t, hex(CAST(value AS BLOB)) AS h FROM schema_meta WHERE key = 'db_created_at'"
+                )
+                .get()
+              const threadRow = verify
+                .prepare('SELECT title FROM inline_chat_threads WHERE id = ?')
+                .get(created.thread.id)
+              expect([metaRow?.t, metaRow?.h, threadRow?.title, nativeDeletes]).toEqual([
+                'text',
+                expectedHex,
+                'warm',
+                0
+              ])
+            } finally {
+              verify.close()
+            }
+          } finally {
+            await service.dispose()
+            client.dispose()
+            await client.retired()
+          }
+        }
+      }
+    }
+    // 2. Real live & retired-worker orphan sweeps wired to real deleteOrcaChat refuse (0 forgets, SQL & store stay 2).
+    const [sessionA, sessionB] = [
+      '44444444-4444-4444-8444-444444444444',
+      '55555555-5555-4555-8555-555555555555'
+    ]
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: deleteOrcaChat reads only these runtime fields.
+    const runtime = {
+      ensureStructuredAgentSessionHost: async () => {},
+      bots: { list: () => [] },
+      getOrchestrationDb: () => {
+        throw new Error('no orchestration db')
+      }
+    } as unknown as OrcaRuntimeService
+    for (const retireWorker of [false, true]) {
+      const harness = openRealChatDeleteStoreHarness({
+        records: [
+          makeReleasedInlineUuidRecord(sessionA, 20_000),
+          makeReleasedInlineUuidRecord(sessionB, 30_000)
+        ]
+      })
+      const dbPath = join(harness.dir, 'inline-chats.db')
+      const { client, getWorker } = spawnBundledInlineChatDbWorkerClient(workerBundlePath)
+      let deleteCalls = 0
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: real-store host adapter exercising deleteOrcaChat during BOM orphan sweep.
+      const host = {
+        deps: { store: harness.store, adapter: {} },
+        hasSession: () => false,
+        isSessionTabVisible: () => false,
+        getSessionSubscriberCount: (id: string) => (id === sessionB ? 1 : 0),
+        mutations: { removeStatus: vi.fn() },
+        serialize: async (_id: string, work: () => Promise<unknown>) => work()
+      } as unknown as StructuredAgentSessionHost
+      try {
+        setStructuredAgentSessionHost(host)
+        const handle = await client.openDatabase(dbPath, { now: () => 10_000 })
+        await handle.createAnchorAndThread(anchorInput, {
+          sessionId: sessionB,
+          forkKind: 'root',
+          originWorkspaceId: 'ws-1',
+          originWorktreeIdentityKey: 'wt2:local:ws-1'
+        })
+        const ext = new SyncDatabase(dbPath)
+        try {
+          ext.prepare("UPDATE schema_meta SET value = ? WHERE key = 'db_created_at'").run(bomValue)
+        } finally {
+          ext.close()
+        }
+        if (retireWorker) {
+          await getWorker()!.terminate()
+          await client.retired()
+        }
+        const sweep = await sweepOrphanedInlineChatSessions({
+          inlineChatDb: handle,
+          getHost: () => host,
+          deleteSession: (id, fence) => {
+            deleteCalls += 1
+            return deleteOrcaChat(runtime, id, fence)
+          },
+          now: () => 200_000,
+          logger: { warn: () => {} }
+        })
+        const verify = new SyncDatabase(dbPath, { readonly: true, fileMustExist: true })
+        try {
+          const hex = verify
+            .prepare(
+              "SELECT hex(CAST(value AS BLOB)) AS h FROM schema_meta WHERE key = 'db_created_at'"
+            )
+            .get()?.h
+          expect({
+            swept: sweep.sweptSessionIds,
+            skippedReason: sweep.skippedReason,
+            deleteCalls,
+            storeCount: harness.store.listRecords().length,
+            sqlCount: harness.countSqlRecords(),
+            hex
+          }).toEqual({
+            swept: [],
+            skippedReason: 'inline-db-read-failed',
+            deleteCalls: 0,
+            storeCount: 2,
+            sqlCount: 2,
+            hex: expectedHex
+          })
+        } finally {
+          verify.close()
+          await handle.close()
+        }
+      } finally {
+        setStructuredAgentSessionHost(null)
+        client.dispose()
+        await client.retired()
+        harness.close()
+      }
     }
   })
 })

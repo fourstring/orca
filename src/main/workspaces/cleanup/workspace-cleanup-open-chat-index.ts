@@ -1,11 +1,9 @@
 // Incremental open-chat workspace index for bot usage-limit holds.
 import { LOCAL_EXECUTION_HOST_ID } from '../../../shared/execution-host/execution-host'
-import { splitWorktreeIdForFilesystem } from '../../../shared/worktree/id'
 import type { AgentSessionConversationKeys } from '../../runtime/agent-session/records/agent-session-conversation-key-index'
 import { parseTrustedAgentSessionLocation } from '../../runtime/agent-session/records/agent-session-workspace-attention'
 import type { StructuredAgentSessionHost } from '../../native-chat/agent-session-wire/host/structured-agent-session-host'
 import { isUsageLimitChatOpen } from '../../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition'
-import { wslDistroForPath } from '../../wsl/filesystem/wsl-unc-access-gate'
 import { workspaceCleanupCheckoutAliasKey } from './workspace-cleanup-checkout-identity'
 
 const listRawOpenChatIds = (recordStore: OpenChatIndexStore): Set<string> =>
@@ -16,19 +14,6 @@ const isRawChatOpen = (recordStore: OpenChatIndexStore, sessionId: string): bool
 
 export const localWorkspaceCleanupCheckoutKey = (workspaceId: string): string =>
   workspaceCleanupCheckoutAliasKey(workspaceId, { hostId: LOCAL_EXECUTION_HOST_ID })
-
-export function queryWorktreeWslDistro(worktreeId: string): string | null {
-  const worktreePath = splitWorktreeIdForFilesystem(worktreeId)?.worktreePath
-  return worktreePath ? wslDistroForPath(worktreePath) : null
-}
-
-function matchesWslBoundary(worktreeId: string, recordWslDistro: string | null): boolean {
-  const pathDistro = queryWorktreeWslDistro(worktreeId)
-  if (!pathDistro || !recordWslDistro) {
-    return true
-  }
-  return pathDistro.toLowerCase() === recordWslDistro.toLowerCase()
-}
 
 export type OpenChatIndexStore = Pick<
   StructuredAgentSessionHost['deps']['store'],
@@ -76,15 +61,13 @@ function isSessionPotentiallyOpenForHold(
 
 export function hasStoreUnreadableOpenHold(
   recordStore: OpenChatIndexStore,
-  worktreeId: string,
-  queryWslDistro: string | null = queryWorktreeWslDistro(worktreeId)
+  worktreeId: string
 ): boolean {
   if (typeof recordStore.hasUnreadableOpenHoldForWorkspace === 'function') {
     return recordStore.hasUnreadableOpenHoldForWorkspace(
       {
         executionHostId: LOCAL_EXECUTION_HOST_ID,
-        workspaceKey: localWorkspaceCleanupCheckoutKey(worktreeId),
-        queryWslDistro
+        workspaceKey: localWorkspaceCleanupCheckoutKey(worktreeId)
       },
       localWorkspaceCleanupCheckoutKey
     )
@@ -246,11 +229,7 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
       ) {
         return { status: 'unverified' }
       }
-      const matched = [...(openByWorkspaceKey.get(lookupKey) ?? [])].filter((sessionId) => {
-        const record = recordStore.getRecord(sessionId)
-        return !record || matchesWslBoundary(worktreeId, record.location.wslDistro)
-      })
-      return { status: 'ok', sessionIds: matched }
+      return { status: 'ok', sessionIds: openByWorkspaceKey.get(lookupKey) ?? [] }
     }
     const matched: string[] = []
     for (const sessionId of listRawOpenChatIds(recordStore)) {
@@ -265,7 +244,7 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
       if (key === UNTRUSTED_LOCATION_KEY) {
         return { status: 'unverified' }
       }
-      if (key === lookupKey && matchesWslBoundary(worktreeId, record.location.wslDistro)) {
+      if (key === lookupKey) {
         matched.push(sessionId)
       }
     }
@@ -292,9 +271,6 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
           localWorkspaceConversationKeys,
           lookupKey
         )) {
-          if (!matchesWslBoundary(worktreeId, conversation.location.wslDistro)) {
-            continue
-          }
           if (recordStore.isSessionUnreadable?.(conversation.sessionId)) {
             if (isSessionPotentiallyOpenForHold(recordStore, conversation.sessionId)) {
               return 'unverified'

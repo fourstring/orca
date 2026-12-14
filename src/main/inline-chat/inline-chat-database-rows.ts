@@ -175,15 +175,26 @@ export type InlineChatDbCreatedAtReadResult =
   | { readonly kind: 'invalid' }
   | { readonly kind: 'valid'; readonly value: number }
 
-const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true })
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const STRICT_INTEGER_TEXT_PATTERN = /^[1-9][0-9]*$/
 const LEGACY_DECIMAL_TEXT_PATTERN = /^([1-9][0-9]*)(?:\.0+)?$/
+
+function hasOnlyAsciiWatermarkBytes(bytes: Uint8Array, allowDot: boolean): boolean {
+  for (let i = 0; i < bytes.length; i += 1) {
+    const byte = bytes[i]!
+    const isDigit = byte >= 0x30 && byte <= 0x39
+    if (!isDigit && !(allowDot && byte === 0x2e)) {
+      return false
+    }
+  }
+  return true
+}
 
 function parsePositiveSafeIntegerBytes(
   bytes: Uint8Array,
   allowLegacyDecimalSuffix: boolean
 ): InlineChatDbCreatedAtReadResult {
-  if (bytes.length === 0 || bytes.includes(0)) {
+  if (bytes.length === 0 || !hasOnlyAsciiWatermarkBytes(bytes, allowLegacyDecimalSuffix)) {
     return { kind: 'invalid' }
   }
   let decoded: string

@@ -333,8 +333,8 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
   expect(updatedStat.size).toBe(pinnedStat.size)
   expect(updatedStat.mtimeNs).toBe(pinnedStat.mtimeNs)
 
-  // Before store-commit invalidation, the cached index still serves the pre-update snapshot.
-  const staleBeforeInvalidation = await projectStructuredAiVaultSessions(
+  // Even before store-commit invalidation, snapshotStamp detects the equal-mtime SQLite header change and hides inlineCodexB immediately.
+  const freshBeforeInvalidation = await projectStructuredAiVaultSessions(
     {
       ...listResult(),
       sessions: [
@@ -346,10 +346,10 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
     },
     OPENS_EVERY_STRUCTURED_CHAT
   )
-  expect(staleBeforeInvalidation.sessions.map((session) => session.sessionId)).toEqual([
-    inlineCodexB,
+  expect(freshBeforeInvalidation.sessions.map((session) => session.sessionId)).toEqual([
     ordinaryCodex
   ])
+  expect(freshBeforeInvalidation.hiddenRowCount).toBe(3)
 
   // Store commit notification invalidates the cached index immediately for the next list & search.
   const recordsChanged = new AgentSessionRecordsChanged()

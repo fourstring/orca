@@ -11,6 +11,7 @@ import {
   agentSessionRecordFixture
 } from '../../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
+import type { Project } from '../../../../shared/project/project-types'
 import type { Repo } from '../../../../shared/repository/repo-types'
 import { withTestAgentSessionDatabase } from './agent-session-record-store-persistence.test-fixture'
 import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../../native-chat/agent-session-journal/database/journal-domain-schema-001'
@@ -28,6 +29,7 @@ import {
 import SyncDatabase from '../../../sqlite/sync-database'
 import {
   createBotUsageLimitHoldChecker,
+  type BotUsageLimitHoldChecker,
   type BotUsageLimitHoldHost,
   type BotUsageLimitHoldOutcome
 } from '../../../workspaces/cleanup/workspace-cleanup-bot-usage-limit'
@@ -158,12 +160,16 @@ export async function withSeededCleanupHold<T>(
     name: string
     openInTab: boolean
     backfilled?: boolean
+    projects?: readonly Project[]
     variants?: readonly { worktreeId: string; path: string }[]
     mutate: (encoded: Record<string, unknown>) => Record<string, unknown>
   },
   run: (ctx: {
     sessionId: string
     store: AgentSessionRecordStore
+    checker: BotUsageLimitHoldChecker
+    runtimeStore: RuntimeStore
+    repo: Repo
     checkAll: () => Promise<{
       outcomes: BotUsageLimitHoldOutcome[]
       other: BotUsageLimitHoldOutcome
@@ -235,7 +241,7 @@ export async function withSeededCleanupHold<T>(
   const runtimeStore = {
     getRepos: () => [CLEANUP_HOLD_REPO],
     getSettings: () => ({}),
-    getProjects: () => []
+    getProjects: () => opts.projects ?? []
   } as unknown as RuntimeStore
   const usageHost: BotUsageLimitHoldHost = {
     deps: { store },
@@ -262,7 +268,7 @@ export async function withSeededCleanupHold<T>(
     return { outcomes, other }
   }
   try {
-    return await run({ sessionId, store, checkAll })
+    return await run({ sessionId, store, checker, runtimeStore, repo: CLEANUP_HOLD_REPO, checkAll })
   } finally {
     checker.dispose()
     db.close()

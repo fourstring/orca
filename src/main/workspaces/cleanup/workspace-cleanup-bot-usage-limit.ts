@@ -127,7 +127,7 @@ export function createBotUsageLimitHoldChecker(args: {
           if (
             listed.hasUnreadable &&
             (typeof recordStore.hasUnreadableOpenHoldForWorkspace !== 'function' ||
-              hasStoreUnreadableOpenHold(recordStore, worktreeId, wslDistro))
+              hasStoreUnreadableOpenHold(recordStore, worktreeId))
           ) {
             return 'unverified'
           }
