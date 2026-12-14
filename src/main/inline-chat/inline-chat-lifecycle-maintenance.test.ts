@@ -1,3 +1,4 @@
+import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type {
@@ -29,6 +30,11 @@ import {
 } from '../runtime/agent-session/records/agent-session-record-store-test-harness'
 import SyncDatabase from '../sqlite/sync-database'
 import { installInProcessInlineChatDbWorker } from './db-worker/inline-chat-db-worker.test-fixture'
+import {
+  confirmDomainDbStamp,
+  readCoherentDomainFileStampSync,
+  readDomainProviderHandleRows
+} from './db-worker/inline-chat-domain-db-reader'
 import { InlineChatEventBus } from './inline-chat-event-bus'
 import {
   buildInlineChatWatchdogCancelEnvelope,
@@ -50,6 +56,7 @@ import {
   openRealReadOnlyAgentSessionRecordStore,
   openTrackedInlineDb,
   QUIET_LOGGER,
+  seedDomainDb,
   seedRootThread,
   type CleanupRegistry
 } from './inline-chat-lifecycle-maintenance.test-fixture'
@@ -790,5 +797,60 @@ describe('inline-chat tab visibility defense-in-depth hardening', () => {
     expect(disposeSettled).toBe(true)
     expect(qOutcome.sweptSessionIds).toEqual([])
     expect(deleteSpy).not.toHaveBeenCalled()
+  })
+
+  it('Stage 1 R9 P2-3: detects every same-tick pre-allocated WAL commit via -shm header, rejects torn/uninit -shm, and allows cleanly closed DBs', () => {
+    const dbPath = join(makeTempDir(cleanupCallbacks, 'orca-r9-p2-3-'), 'prealloc-wal.db')
+    seedDomainDb(dbPath, [])
+    const matchStamp = (s: ReturnType<typeof readCoherentDomainFileStampSync>) =>
+      s.kind === 'present'
+        ? confirmDomainDbStamp(dbPath, s.fileStamp, s.snapshotStamp).kind
+        : s.kind
+    const writer = new SyncDatabase(dbPath)
+    try {
+      writer.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0')
+      const insert = writer.prepare('INSERT INTO agent_session_records VALUES (?, ?)')
+      for (let i = 0; i < 60; i += 1) {
+        insert.run(`seed-${i}`, JSON.stringify({ pad: 'x'.repeat(1_500), i }))
+      }
+      writer.exec('PRAGMA wal_checkpoint(PASSIVE)')
+      insert.run('dummy-cycle', '{}')
+      let prev = readCoherentDomainFileStampSync(dbPath)
+      expect(matchStamp(prev)).toBe('matched')
+      let [collisions, missedConfirm] = [0, 0]
+      for (let i = 0; i < 100; i += 1) {
+        insert.run(`burst-${i}`, `{"i":${i}}`)
+        missedConfirm += matchStamp(prev) === 'changed' ? 0 : 1
+        const next = readCoherentDomainFileStampSync(dbPath)
+        if (prev.kind === 'present' && next.kind === 'present') {
+          collisions += next.snapshotStamp === prev.snapshotStamp ? 1 : 0
+        } else {
+          missedConfirm += 1
+        }
+        prev = next
+      }
+      expect([collisions, missedConfirm, matchStamp(prev)]).toEqual([0, 0, 'matched'])
+      expect(readDomainProviderHandleRows(dbPath).readable).toBe(true)
+    } finally {
+      writer.close()
+    }
+    expect([
+      existsSync(`${dbPath}-shm`),
+      matchStamp(readCoherentDomainFileStampSync(dbPath))
+    ]).toEqual([false, 'matched'])
+    const shmPath = `${dbPath}-shm`
+    const validHdr = Buffer.alloc(96, 0)
+    validHdr[12] = validHdr[60] = 1
+    writeFileSync(shmPath, validHdr)
+    expect(readCoherentDomainFileStampSync(dbPath).kind).toBe('present')
+    const tornHdr = Buffer.from(validHdr)
+    tornHdr[56] = 0xff
+    for (const badShm of [tornHdr, Buffer.alloc(32, 1), Buffer.alloc(96, 0)]) {
+      writeFileSync(shmPath, badShm)
+      expect([
+        readCoherentDomainFileStampSync(dbPath).kind,
+        confirmDomainDbStamp(dbPath, 'a', 'b').kind
+      ]).toEqual(['changed', 'changed'])
+    }
   })
 })

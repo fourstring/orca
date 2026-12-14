@@ -291,10 +291,13 @@ export function openFreshInlineChatEntry(
 export function reopenExistingInlineChatEntry(
   pathKey: string,
   nowMs?: number,
-  fences: Pick<InlineChatDbWorkerRequest, 'expectedFileIdentity' | 'expectedDbCreatedAt'> = {}
+  fences: InlineChatEntryFences = {}
 ): OpenInlineChatEntry {
   if (pathKey.startsWith(':memory:')) {
     throw new Error('InlineChatDatabase is closed')
+  }
+  if (fences.expectedOpenGeneration !== undefined) {
+    throw new InlineChatDatabaseReplacedError('Inline chat database open generation changed')
   }
   const fileState = readInlineChatFileIdentity(physicalInlineChatDbPath(pathKey))
   if (!fileState.exists) {

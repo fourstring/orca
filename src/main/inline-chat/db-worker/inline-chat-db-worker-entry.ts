@@ -91,6 +91,9 @@ function handleInlineChatStoreRequest(
       const openState = snapshotInlineChatOpenState(existing)
       return { value: openState, openState }
     }
+    if (request.expectedOpenGeneration !== undefined) {
+      throw new InlineChatDatabaseReplacedError('Inline chat database open generation changed')
+    }
     const physicalPath = physicalInlineChatDbPath(request.path)
     if (
       physicalPath !== ':memory:' &&

@@ -269,7 +269,11 @@ export class InlineChatDbHandleSession {
         options
       )) as T
     } catch (error) {
-      if (error instanceof InlineChatDatabaseReplacedError && !sawOpenState) {
+      if (
+        error instanceof InlineChatDatabaseReplacedError &&
+        !sawOpenState &&
+        fence?.expectedOpenGeneration === undefined
+      ) {
         this._fileReplaced = true
       }
       throw error

@@ -706,4 +706,126 @@ describe('Stage 2 R3 P2-11 inline-chat pre-commit cancellation preservation', ()
     await upgraded?.close()
     await cachedRo.close()
   })
+
+  it('Stage 1 R9 P2-1: refuses uncached expectedOpenGeneration-fenced requests before mutating journal_mode or schema_meta', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-r9-p2-1-'))
+    tempDirs.push(dir)
+    const dbPath = join(dir, 'p2-1-uncached-gen.db')
+    const seed = new SyncDatabase(dbPath)
+    try {
+      seed.exec(
+        "PRAGMA journal_mode = DELETE; CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO schema_meta (key, value) VALUES ('write_floor', '100'); PRAGMA user_version = 100;"
+      )
+    } finally {
+      seed.close()
+    }
+    const { client, getWorker } = spawnBundledInlineChatDbWorkerClient(workerBundlePath)
+    clients.push(client)
+    const roHandle = await client.openDatabase(dbPath, { now: () => 10_000 })
+    const gen1 = roHandle.openGeneration
+    expect(roHandle.readOnly).toBe(true)
+    await getWorker()!.terminate()
+    await client.retired()
+    const lower = new SyncDatabase(dbPath)
+    try {
+      lower.exec(
+        "PRAGMA user_version = 1; UPDATE schema_meta SET value = '1' WHERE key = 'write_floor';"
+      )
+    } finally {
+      lower.close()
+    }
+    await expect(
+      roHandle.refreshOpenState({ expectedOpenGeneration: gen1 })
+    ).rejects.toBeInstanceOf(InlineChatDatabaseReplacedError)
+    expect(roHandle.fileReplaced).toBe(false)
+    await expect(
+      roHandle.getThreadBySessionId('any-sess', {
+        expectedOpenGeneration: gen1,
+        requireWritable: true
+      })
+    ).rejects.toBeInstanceOf(InlineChatDatabaseReplacedError)
+    expect(roHandle.fileReplaced).toBe(false)
+    const inspect = new SyncDatabase(dbPath, { readonly: true, fileMustExist: true })
+    try {
+      expect(String(inspect.pragma('journal_mode', { simple: true })).toLowerCase()).toBe('delete')
+      expect(inspect.prepare('SELECT key, value FROM schema_meta ORDER BY key').all()).toEqual([
+        { key: 'write_floor', value: '1' }
+      ])
+    } finally {
+      inspect.close()
+    }
+    const unfenced = await roHandle.refreshOpenState()
+    expect({ readOnly: unfenced.readOnly, dbCreatedAt: unfenced.dbCreatedAt }).toEqual({
+      readOnly: false,
+      dbCreatedAt: 10_000
+    })
+    await roHandle.close()
+  })
+
+  it('Stage 1 R9 P2-2: preserves openState.dbCreatedAt and fileReplaced=false across transient SQLITE_BUSY in WAL and DELETE modes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-r9-p2-2-'))
+    tempDirs.push(dir)
+    const runBusyCase = async (mode: 'wal' | 'delete') => {
+      const dbPath = join(dir, `p2-2-${mode}.db`)
+      openInlineChatDatabase(dbPath, { now: () => 10_000 }).close()
+      const setup = new SyncDatabase(dbPath)
+      try {
+        setup.exec(
+          `${mode === 'delete' ? 'PRAGMA journal_mode = DELETE;' : ''} PRAGMA user_version = 100; UPDATE schema_meta SET value = '100' WHERE key = 'write_floor';`
+        )
+      } finally {
+        setup.close()
+      }
+      const { client } = spawnBundledInlineChatDbWorkerClient(workerBundlePath)
+      clients.push(client)
+      const handle = await client.openDatabase(dbPath, { now: () => 10_000 })
+      const blocker = new SyncDatabase(dbPath)
+      try {
+        blocker.exec(
+          mode === 'wal'
+            ? "PRAGMA user_version = 0; UPDATE schema_meta SET value = '0' WHERE key = 'write_floor'; BEGIN IMMEDIATE; UPDATE schema_meta SET value = '0' WHERE key = 'write_floor';"
+            : 'BEGIN EXCLUSIVE'
+        )
+        const busyErr = await handle.refreshOpenState().then(
+          () => null,
+          (error: unknown) => error
+        )
+        blocker.exec('ROLLBACK')
+        const fileReplacedAfterBusy = handle.fileReplaced
+        const recovered = await handle.refreshOpenState()
+        return {
+          busyMatched: busyErr instanceof Error && /locked|busy/i.test(busyErr.message),
+          busyIsReplaced: busyErr instanceof InlineChatDatabaseReplacedError,
+          fileReplacedAfterBusy,
+          fileReplacedAfterRecover: handle.fileReplaced,
+          recoveredReadOnly: recovered.readOnly,
+          recoveredCreatedAt: recovered.dbCreatedAt
+        }
+      } finally {
+        if (blocker.isTransaction) {
+          blocker.exec('ROLLBACK')
+        }
+        blocker.close()
+        await handle.close()
+      }
+    }
+    expect(await Promise.all([runBusyCase('wal'), runBusyCase('delete')])).toEqual([
+      {
+        busyMatched: true,
+        busyIsReplaced: false,
+        fileReplacedAfterBusy: false,
+        fileReplacedAfterRecover: false,
+        recoveredReadOnly: false,
+        recoveredCreatedAt: 10_000
+      },
+      {
+        busyMatched: true,
+        busyIsReplaced: false,
+        fileReplacedAfterBusy: false,
+        fileReplacedAfterRecover: false,
+        recoveredReadOnly: true,
+        recoveredCreatedAt: 10_000
+      }
+    ])
+  })
 })

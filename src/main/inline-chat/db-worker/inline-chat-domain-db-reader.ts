@@ -17,9 +17,7 @@ const QUERY_CHUNK_SIZE = 200
 
 const hasSqliteTable = (db: SyncDatabase, tableName: string): boolean =>
   Boolean(
-    db
-      .prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?")
-      .get(tableName)
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName)
   )
 
 const errorText = (error: unknown): string =>
@@ -46,6 +44,13 @@ function forEachChunk(
 }
 
 function closeDbWarning(db: SyncDatabase | null): string | undefined {
+  if (db?.isTransaction) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      // Best-effort read transaction rollback before closing.
+    }
+  }
   try {
     db?.close()
     return undefined
@@ -53,6 +58,31 @@ function closeDbWarning(db: SyncDatabase | null): string | undefined {
     return errorText(closeError)
   }
 }
+
+function runReadOnlyDomainQuery(
+  domainDbPath: string,
+  query: (db: SyncDatabase) => void
+): { ok: boolean; warning?: string } {
+  let db: SyncDatabase | null = null
+  let ok = true
+  let warning: string | undefined
+  try {
+    db = openReadOnlyDomainDb(domainDbPath)
+    query(db)
+  } catch (error) {
+    ok = false
+    warning = errorText(error)
+  } finally {
+    warning ??= closeDbWarning(db)
+  }
+  return warning ? { ok, warning } : { ok }
+}
+
+const MESSAGE_COUNT_SQL = (placeholders: string): string =>
+  `SELECT c.session_id AS session_id, COUNT(i.item_id) AS message_count FROM journal_chat_state AS c
+   LEFT JOIN journal_items AS i ON i.session_id = c.session_id AND i.epoch = c.epoch
+    AND i.hidden = 0 AND i.root = 1 AND i.kind = 'message' AND i.message_role IN ('user', 'assistant')
+   WHERE c.session_id IN (${placeholders}) GROUP BY c.session_id`
 
 export function readDomainSessionMetadata(
   domainDbPath: string,
@@ -64,19 +94,11 @@ export function readDomainSessionMetadata(
   if (sessionIds.length === 0 || !isSqliteAvailable() || !existsSync(domainDbPath)) {
     return { providers, messageCounts }
   }
-  let db: SyncDatabase | null = null
-  let warning: string | undefined
-  try {
-    db = openReadOnlyDomainDb(domainDbPath)
+  const { warning } = runReadOnlyDomainQuery(domainDbPath, (db) => {
     if (missingProviders.length > 0 && hasSqliteTable(db, 'agent_session_records')) {
       forEachChunk(missingProviders, (chunk, placeholders) => {
-        for (const row of db!
-          .prepare(
-            `SELECT session_id, json_extract(record_json, '$.provider') AS provider
-             FROM agent_session_records
-             WHERE session_id IN (${placeholders}) AND json_valid(record_json)`
-          )
-          .all(...chunk)) {
+        const sql = `SELECT session_id, json_extract(record_json, '$.provider') AS provider FROM agent_session_records WHERE session_id IN (${placeholders}) AND json_valid(record_json)`
+        for (const row of db.prepare(sql).all(...chunk)) {
           if (typeof row.session_id === 'string' && typeof row.provider === 'string') {
             providers.push([row.session_id, row.provider])
           }
@@ -85,18 +107,7 @@ export function readDomainSessionMetadata(
     }
     if (hasSqliteTable(db, 'journal_chat_state') && hasSqliteTable(db, 'journal_items')) {
       forEachChunk(sessionIds, (chunk, placeholders) => {
-        for (const row of db!
-          .prepare(
-            `SELECT c.session_id AS session_id, COUNT(i.item_id) AS message_count
-             FROM journal_chat_state AS c
-             LEFT JOIN journal_items AS i
-               ON i.session_id = c.session_id AND i.epoch = c.epoch
-              AND i.hidden = 0 AND i.root = 1 AND i.kind = 'message'
-              AND i.message_role IN ('user', 'assistant')
-             WHERE c.session_id IN (${placeholders})
-             GROUP BY c.session_id`
-          )
-          .all(...chunk)) {
+        for (const row of db.prepare(MESSAGE_COUNT_SQL(placeholders)).all(...chunk)) {
           if (typeof row.session_id === 'string') {
             const count = Number(row.message_count ?? 0)
             messageCounts.push([row.session_id, Number.isFinite(count) ? Math.max(0, count) : 0])
@@ -104,11 +115,7 @@ export function readDomainSessionMetadata(
         }
       })
     }
-  } catch (error) {
-    warning = errorText(error)
-  } finally {
-    warning ??= closeDbWarning(db)
-  }
+  })
   return warning ? { providers, messageCounts, warning } : { providers, messageCounts }
 }
 
@@ -121,16 +128,13 @@ export function readDomainForgottenChatTombstones(
     return { tombstones: [] }
   }
   const tombstones = new Set<string>()
-  let db: SyncDatabase | null = null
-  let warning: string | undefined
-  try {
-    db = openReadOnlyDomainDb(domainDbPath)
+  const { ok, warning } = runReadOnlyDomainQuery(domainDbPath, (db) => {
     if (!hasSqliteTable(db, 'agent_session_store_meta')) {
-      return { tombstones: [] }
+      return
     }
     forEachChunk(sessionIds, (chunk, placeholders) => {
       const keys = chunk.map((id) => `${FORGOTTEN_CHAT_META_PREFIX}${id}`)
-      for (const row of db!
+      for (const row of db
         .prepare(`SELECT key FROM agent_session_store_meta WHERE key IN (${placeholders})`)
         .all(...keys)) {
         if (typeof row.key === 'string' && row.key.startsWith(FORGOTTEN_CHAT_META_PREFIX)) {
@@ -138,42 +142,40 @@ export function readDomainForgottenChatTombstones(
         }
       }
     })
-  } catch (error) {
-    return { tombstones: [], warning: errorText(error) }
-  } finally {
-    warning ??= closeDbWarning(db)
-  }
-  return warning ? { tombstones: [...tombstones], warning } : { tombstones: [...tombstones] }
+  })
+  const list = ok ? [...tombstones] : []
+  return warning ? { tombstones: list, warning } : { tombstones: list }
 }
 
 const isMissingPathError = (error: unknown): boolean =>
   error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')
 
-function statOptionalSync(
-  filePath: string
-): { kind: 'missing' } | { kind: 'unreadable' } | { kind: 'present'; token: string } {
+type InspectedFile =
+  | { kind: 'missing' }
+  | { kind: 'changed' }
+  | { kind: 'unreadable' }
+  | { kind: 'present'; token: string; hex: string }
+
+function inspectFileSync(filePath: string, maxBytes: number, includeMtime = true): InspectedFile {
+  let token: string
   try {
     const info = statSync(filePath, { bigint: true })
-    return { kind: 'present', token: `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}` }
+    const base = `${info.dev}:${info.ino}:${info.size}`
+    token = includeMtime ? `${base}:${info.mtimeNs}` : base
   } catch (error) {
     return isMissingPathError(error) ? { kind: 'missing' } : { kind: 'unreadable' }
   }
-}
-
-function readHeaderHexSync(
-  filePath: string,
-  maxBytes: number
-): { kind: 'missing' } | { kind: 'unreadable' } | { kind: 'present'; hex: string } {
   let fd: number | undefined
   try {
     fd = openSync(filePath, 'r')
     const buf = Buffer.alloc(maxBytes)
     return {
       kind: 'present',
+      token,
       hex: buf.subarray(0, readSync(fd, buf, 0, maxBytes, 0)).toString('hex')
     }
   } catch (error) {
-    return isMissingPathError(error) ? { kind: 'missing' } : { kind: 'unreadable' }
+    return isMissingPathError(error) ? { kind: 'changed' } : { kind: 'unreadable' }
   } finally {
     if (fd !== undefined) {
       try {
@@ -191,30 +193,40 @@ type DomainStampPassResult =
   | { kind: 'unreadable'; reason: string }
 
 function readStampPassSync(domainDbPath: string): DomainStampPassResult {
-  const walPath = `${domainDbPath}-wal`
-  const main = statOptionalSync(domainDbPath)
-  const wal = statOptionalSync(walPath)
-  if (main.kind !== 'present' || wal.kind === 'unreadable') {
+  const main = inspectFileSync(domainDbPath, 100)
+  const wal = inspectFileSync(`${domainDbPath}-wal`, 32)
+  // Omit -shm mtimeNs: read-only WAL recovery rewrites identical header bytes while bumping mtimeNs.
+  const shm = inspectFileSync(`${domainDbPath}-shm`, 96, false)
+  if (
+    main.kind === 'missing' ||
+    main.kind === 'unreadable' ||
+    wal.kind === 'unreadable' ||
+    shm.kind === 'unreadable'
+  ) {
     return { kind: 'unreadable', reason: 'Domain database file or WAL could not be inspected' }
   }
-  const mainHdr = readHeaderHexSync(domainDbPath, 100)
-  const walHdr =
-    wal.kind === 'present' ? readHeaderHexSync(walPath, 32) : { kind: 'missing' as const }
-  if (mainHdr.kind !== 'present' || walHdr.kind === 'unreadable') {
-    return { kind: 'unreadable', reason: 'Domain database header could not be read' }
+  if (main.kind === 'changed' || wal.kind === 'changed' || shm.kind === 'changed') {
+    return { kind: 'changed' }
   }
-  if (wal.kind === 'present' && walHdr.kind === 'missing') {
+  if (
+    shm.kind === 'present' &&
+    (shm.hex.length < 192 ||
+      shm.hex.slice(0, 96) !== shm.hex.slice(96, 192) ||
+      shm.hex.slice(24, 26) === '00')
+  ) {
     return { kind: 'changed' }
   }
   const fileStamp = `${main.token}|${wal.kind === 'present' ? wal.token : ''}`
+  const walHex = wal.kind === 'present' ? wal.hex : ''
+  const shmPart = shm.kind === 'present' ? `${shm.token}|${shm.hex}` : '|'
   return {
     kind: 'present',
     fileStamp,
-    snapshotStamp: `${fileStamp}|${mainHdr.hex}|${walHdr.kind === 'present' ? walHdr.hex : ''}`
+    snapshotStamp: `${fileStamp}|${main.hex}|${walHex}|${shmPart}`
   }
 }
 
-function readCoherentDomainFileStampSync(domainDbPath: string): DomainStampPassResult {
+export function readCoherentDomainFileStampSync(domainDbPath: string): DomainStampPassResult {
   const before = readStampPassSync(domainDbPath)
   if (before.kind !== 'present') {
     return before
@@ -227,7 +239,7 @@ function readCoherentDomainFileStampSync(domainDbPath: string): DomainStampPassR
       : { kind: 'changed' }
 }
 
-/** Synchronously verifies that both main and `-wal` still match the expected snapshot stamp. */
+/** Synchronously verifies that main, `-wal`, and `-shm` still match the expected snapshot stamp. */
 export function confirmDomainDbStamp(
   domainDbPath: string,
   expectedFileStamp: string,
@@ -294,14 +306,11 @@ export function readDomainProviderHandleRows(domainDbPath: string): DomainProvid
       rows.push({ sessionId: row.session_id, recordJson: row.record_json })
     }
     const afterStamp = readCoherentDomainFileStampSync(domainDbPath)
-    if (
-      afterStamp.kind === 'changed' ||
-      (afterStamp.kind === 'present' && afterStamp.snapshotStamp !== beforeStamp.snapshotStamp)
-    ) {
-      return fail('Domain database file changed during read', true)
-    }
     if (afterStamp.kind === 'unreadable') {
       return fail(afterStamp.reason)
+    }
+    if (afterStamp.kind === 'changed' || afterStamp.snapshotStamp !== beforeStamp.snapshotStamp) {
+      return fail('Domain database file changed during read', true)
     }
     return {
       readable: true,
@@ -312,13 +321,6 @@ export function readDomainProviderHandleRows(domainDbPath: string): DomainProvid
   } catch (error) {
     return fail(errorText(error))
   } finally {
-    if (db?.isTransaction) {
-      try {
-        db.exec('ROLLBACK')
-      } catch {
-        // Best-effort read transaction rollback before closing.
-      }
-    }
     closeDbWarning(db)
   }
 }

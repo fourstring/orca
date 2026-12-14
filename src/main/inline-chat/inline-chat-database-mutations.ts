@@ -165,7 +165,28 @@ function readLiveWatermarkForState(
   try {
     return readDbCreatedAt(db)
   } catch (error) {
-    state.dbCreatedAt = null
+    if (error instanceof InlineChatDatabaseReplacedError) {
+      state.dbCreatedAt = null
+    }
+    throw error
+  }
+}
+
+function refreshSchemaAccessForState(
+  db: SyncDatabase,
+  state: InlineChatDatabaseOpenSnapshot,
+  now: () => number,
+  options?: { allowWriteMigration?: boolean }
+): void {
+  try {
+    Object.assign(
+      state,
+      refreshInlineChatDatabaseSchemaAccess(db, state.schemaAccess, state.dbCreatedAt, now, options)
+    )
+  } catch (error) {
+    if (error instanceof InlineChatDatabaseReplacedError) {
+      state.dbCreatedAt = null
+    }
     throw error
   }
 }
@@ -196,14 +217,7 @@ export function runInlineChatWriteTransaction<T>(params: {
 }): T {
   const { db, state, now, expectedDbCreatedAt, write } = params
   assertLiveWatermarkMatchesState(db, state, expectedDbCreatedAt)
-  const refreshed = refreshInlineChatDatabaseSchemaAccess(
-    db,
-    state.schemaAccess,
-    state.dbCreatedAt,
-    now
-  )
-  state.schemaAccess = refreshed.schemaAccess
-  state.dbCreatedAt = refreshed.dbCreatedAt
+  refreshSchemaAccessForState(db, state, now)
   assertExpectedWatermark(state.dbCreatedAt, expectedDbCreatedAt)
   if (state.schemaAccess === 'read-only') {
     throw new InlineChatDatabaseReadOnlyError()
@@ -241,15 +255,7 @@ export function readThreadBySessionIdWritableInSnapshot(params: {
   // Transition read-only -> writable (query_only = OFF + migrations) before starting the snapshot transaction.
   if (state.schemaAccess === 'read-only') {
     assertLiveWatermarkMatchesState(db, state, expectedDbCreatedAt)
-    const refreshed = refreshInlineChatDatabaseSchemaAccess(
-      db,
-      state.schemaAccess,
-      state.dbCreatedAt,
-      now,
-      { allowWriteMigration: true }
-    )
-    state.schemaAccess = refreshed.schemaAccess
-    state.dbCreatedAt = refreshed.dbCreatedAt
+    refreshSchemaAccessForState(db, state, now, { allowWriteMigration: true })
     assertExpectedWatermark(state.dbCreatedAt, expectedDbCreatedAt)
     if (state.schemaAccess === 'read-only') {
       throw new InlineChatDatabaseReadOnlyError()

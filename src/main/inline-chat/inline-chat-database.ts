@@ -19,7 +19,10 @@ import {
   type InlineChatDatabaseOpenSnapshot
 } from './inline-chat-database-schema'
 import { touchTrunkTrackingInTx, upsertTrunkTrackingInTx } from './inline-chat-database-tracking'
-import { InlineChatDatabaseReadOnlyError } from './inline-chat-database-types'
+import {
+  InlineChatDatabaseReadOnlyError,
+  InlineChatDatabaseReplacedError
+} from './inline-chat-database-types'
 import type * as DbTypes from './inline-chat-database-types'
 import * as writes from './inline-chat-database-writes'
 
@@ -122,7 +125,9 @@ export class InlineChatDatabase {
     try {
       return action()
     } catch (error) {
-      this.openState.dbCreatedAt = null
+      if (error instanceof InlineChatDatabaseReplacedError) {
+        this.openState.dbCreatedAt = null
+      }
       throw error
     }
   }
