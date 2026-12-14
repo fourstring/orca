@@ -8,7 +8,12 @@ import {
   selectThreadsForAnchor,
   selectTrackingForAnchor
 } from './inline-chat-database-queries'
-import { decodeAnchorRow, decodeThreadRow, decodeTrackingRow } from './inline-chat-database-rows'
+import {
+  decodeAnchorRow,
+  decodeThreadRow,
+  decodeTrackingRow,
+  readStrictIdentityColumn
+} from './inline-chat-database-rows'
 import {
   INLINE_CHAT_ANCHOR_COLUMNS,
   INLINE_CHAT_THREAD_COLUMNS,
@@ -85,16 +90,16 @@ function batchLoadAnchorRelations(
 
     const remoteRows = db
       .prepare(
-        `SELECT anchor_id, remote_key
+        `SELECT CAST(anchor_id AS BLOB) AS anchor_id, typeof(anchor_id) AS anchor_id_type, remote_key
          FROM inline_chat_anchor_remotes
          WHERE anchor_id IN (${inClause})
          ORDER BY remote_key ASC`
       )
       .all(...chunk)
     for (const row of remoteRows) {
-      const anchorId = String(row.anchor_id ?? '')
+      const anchorId = readStrictIdentityColumn(row, 'anchor_id', 'anchor_id_type')
       const remoteKey = String(row.remote_key ?? '')
-      if (anchorId.length > 0 && remoteKey.length > 0) {
+      if (remoteKey.length > 0) {
         const list = remotesByAnchor.get(anchorId) ?? []
         list.push(remoteKey)
         remotesByAnchor.set(anchorId, list)

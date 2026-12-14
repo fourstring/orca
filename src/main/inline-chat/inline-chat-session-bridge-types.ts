@@ -10,6 +10,7 @@ import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wi
 import type { StructuredAgentSessionCaller } from '../native-chat/agent-session-wire/host/structured-agent-session-host-types'
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
+import type { InlineChatObservedHost } from './inline-chat-host-observer'
 import type { InlineChatSessionDeleteFence } from './inline-chat-session-rollback'
 
 import type {
@@ -24,6 +25,8 @@ export type InlineChatSessionBridgeDeps = {
   db: InlineChatDatabaseClient
   runtime: OrcaRuntimeService
   ensureHost: () => Promise<StructuredAgentSessionHost>
+  getHost?: () => InlineChatObservedHost | null
+  isDisposed?: () => boolean
   deleteOrcaChat?: (
     sessionId: string,
     fence?: InlineChatSessionDeleteFence

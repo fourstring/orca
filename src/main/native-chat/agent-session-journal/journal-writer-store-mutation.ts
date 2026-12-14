@@ -1,13 +1,17 @@
 import { journalForkAttachmentHeld, journalForkStageHeld } from './journal-fork-stage-state'
 import { journalChatBusy } from './journal-forgotten-chats'
 import { clearSuccessor } from '../../runtime/agent-session/records/agent-session-sender-identity-revision'
-import { pruneJournalWriterOperations } from './journal-writer-operation-expiry'
+import {
+  loadJournalWriterOperations,
+  pruneJournalWriterOperations
+} from './journal-writer-operation-expiry'
 import { copyAgentSessionStoreCache } from '../../runtime/agent-session/records/agent-session-store-cache'
 import { journalDomainPublicCursor } from './journal-domain-context-replacement'
 import {
-  decodeSqliteOperationKey,
+  AGENT_SESSION_RECORD_SELECT_COLUMNS,
+  AMBIGUOUS_AGENT_SESSION_RECORD_SQL,
   loadAgentSessionStoreTabs,
-  loadAgentSessionStoreRecordRow
+  loadSelectedAgentSessionRecordRow
 } from '../../runtime/agent-session/records/agent-session-record-rows'
 import type Database from '../../sqlite/sync-database'
 import { agentSessionTabIndexMayHold } from '../../runtime/agent-session/records/agent-session-tab-index-holds'
@@ -22,7 +26,6 @@ import {
   type AgentSessionStoreRowWrites
 } from './journal-writer-store-row-changes'
 import type { AgentSessionStoreState } from '../../runtime/agent-session/records/agent-session-store-state'
-import { isReadableAgentSessionStoreOperation } from '../../runtime/agent-session/records/agent-session-store-row-rules'
 import { JournalSqlScope } from './journal-sql-scope'
 import { JournalSqlStatusContext } from './journal-sql-status-context'
 import { readJournalSqlUsageLimitStopWithdrawal } from './journal-sql-status-cuts'
@@ -87,27 +90,28 @@ export function resolveJournalWriterStoreMutation(
     extraPredicates.push('adopted_native_id = ?')
   }
   if (identity.missingPermission) {
-    extraPredicates.push(`CASE WHEN json_valid(record_json)
+    extraPredicates.push(`CASE WHEN NOT (${AMBIGUOUS_AGENT_SESSION_RECORD_SQL})
       THEN json_type(record_json,'$.permissionMode') IS NULL ELSE 0 END`)
   }
   for (const row of db
-    .prepare(`SELECT session_id,record_json FROM agent_session_records
+    .prepare(`SELECT ${AGENT_SESSION_RECORD_SELECT_COLUMNS} FROM agent_session_records
       WHERE session_id IN (SELECT value FROM json_each(?))
         ${extraPredicates.map((predicate) => `OR (${predicate})`).join(' ')} ORDER BY rowid`)
     .all(
       JSON.stringify(recordIds),
       ...(identity.adoptedNativeId !== undefined ? [identity.adoptedNativeId] : [])
     )) {
-    loadAgentSessionStoreRecordRow(state, String(row.session_id), String(row.record_json), false)
+    loadSelectedAgentSessionRecordRow(state, row, false)
   }
   const loadRecord = (id: string) => {
     const row = db
-      .prepare('SELECT record_json FROM agent_session_records WHERE session_id=?')
+      .prepare(
+        `SELECT ${AGENT_SESSION_RECORD_SELECT_COLUMNS} FROM agent_session_records WHERE session_id=?`
+      )
       .get(id)
-    if (!row) {
-      return
+    if (row) {
+      loadSelectedAgentSessionRecordRow(state, row, false)
     }
-    loadAgentSessionStoreRecordRow(state, id, String(row.record_json), false)
   }
   if (mutation.kind === 'command' && mutation.command.kind === 'forget-idle') {
     // Read only: a surviving /clear continuation keeps the chat it came from.
@@ -127,29 +131,8 @@ export function resolveJournalWriterStoreMutation(
   if (identity.pruneAt !== undefined) {
     touched.operations.remove.push(...pruneJournalWriterOperations(db, identity.pruneAt))
   }
-  const operationKeys =
-    identity.allCallers && identity.operationId !== undefined
-      ? db
-          .prepare(
-            'SELECT CAST(operation_key AS BLOB) AS operation_key FROM agent_session_operations WHERE operation_id=?'
-          )
-          .all(identity.operationId)
-          .map((row) => decodeSqliteOperationKey(row.operation_key) ?? String(row.operation_key))
-      : []
-  if (identity.operationKey && !operationKeys.includes(identity.operationKey)) {
-    operationKeys.push(identity.operationKey)
-  }
-  for (const key of operationKeys) {
-    const row = db
-      .prepare('SELECT row_json FROM agent_session_operations WHERE operation_key=?')
-      .get(key)
-    if (!row) {
-      continue
-    }
-    const saved: unknown = JSON.parse(String(row.row_json))
-    if (!isReadableAgentSessionStoreOperation(key, saved)) {
-      throw new Error('agent_session_store_operation_unreadable')
-    }
+  const { operationKeys, operations } = loadJournalWriterOperations(db, identity)
+  for (const [key, saved] of operations) {
     state.operations.set(key, saved)
     if (
       mutation.kind === 'command' &&

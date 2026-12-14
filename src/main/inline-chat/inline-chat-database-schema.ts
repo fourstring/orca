@@ -28,7 +28,8 @@ export {
 }
 
 export const INLINE_CHAT_ANCHOR_COLUMNS = `
-  id, dedup_key, repo_common_dir_key, anchor_kind, uncommitted_state, uncommitted_source,
+  CAST(id AS BLOB) AS id, typeof(id) AS id_type,
+  dedup_key, repo_common_dir_key, anchor_kind, uncommitted_state, uncommitted_source,
   origin_commit_sha, origin_commit_subject, origin_commit_timestamp,
   base_commit_sha, owner_worktree_key, anchor_file_path,
   start_line, start_col, end_line, end_col,
@@ -39,12 +40,17 @@ export const INLINE_CHAT_ANCHOR_COLUMNS = `
 `
 
 export const INLINE_CHAT_TRACKING_COLUMNS = `
-  anchor_id, repo_common_dir_key, branch_ref, tracking_commit_sha,
+  CAST(anchor_id AS BLOB) AS anchor_id, typeof(anchor_id) AS anchor_id_type,
+  repo_common_dir_key, branch_ref, tracking_commit_sha,
   tracking_file_path, tracking_start_line, tracking_end_line, updated_at
 `
 
 export const INLINE_CHAT_THREAD_COLUMNS = `
-  id, anchor_id, session_id, parent_thread_id, fork_source_item_id, fork_kind,
+  CAST(id AS BLOB) AS id, typeof(id) AS id_type,
+  CAST(anchor_id AS BLOB) AS anchor_id, typeof(anchor_id) AS anchor_id_type,
+  CAST(session_id AS BLOB) AS session_id, typeof(session_id) AS session_id_type,
+  CAST(parent_thread_id AS BLOB) AS parent_thread_id, typeof(parent_thread_id) AS parent_thread_id_type,
+  fork_source_item_id, fork_kind,
   origin_workspace_id, origin_worktree_identity_key, title,
   seed_context_json, delivered_instructions_key, delivered_instructions_context,
   created_at, updated_at

@@ -4,7 +4,12 @@ import type {
 } from '../../shared/inline-chat/inline-chat-types'
 import type SyncDatabase from '../sqlite/sync-database'
 import type { SqliteBindings } from '../sqlite/sqlite-statement'
-import { decodeAnchorRow, decodeThreadRow, decodeTrackingRow } from './inline-chat-database-rows'
+import {
+  decodeAnchorRow,
+  decodeThreadRow,
+  decodeTrackingRow,
+  readStrictIdentityColumn
+} from './inline-chat-database-rows'
 import {
   INLINE_CHAT_ANCHOR_COLUMNS,
   INLINE_CHAT_THREAD_COLUMNS,
@@ -265,8 +270,9 @@ export function selectThreadBySessionId(
 
 export function selectAllThreadSessionIds(db: SyncDatabase): string[] {
   return db
-    .prepare('SELECT session_id FROM inline_chat_threads ORDER BY created_at ASC, id ASC')
+    .prepare(
+      'SELECT CAST(session_id AS BLOB) AS session_id, typeof(session_id) AS session_id_type FROM inline_chat_threads ORDER BY created_at ASC, id ASC'
+    )
     .all()
-    .map((row) => String(row.session_id ?? ''))
-    .filter((sessionId) => sessionId.length > 0)
+    .map((row) => readStrictIdentityColumn(row, 'session_id', 'session_id_type'))
 }

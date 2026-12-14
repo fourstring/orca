@@ -143,8 +143,13 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
     byWorkspaceKey: Map<string, Set<string>>,
     bySession: Map<string, string | null>,
     recordStore: OpenChatIndexStore,
-    sessionId: string
+    sessionId: string,
+    hasScopedUnreadableHoldApi: boolean
   ): void => {
+    if (hasScopedUnreadableHoldApi && recordStore.isSessionUnreadable?.(sessionId)) {
+      bySession.set(sessionId, null)
+      return
+    }
     const record = recordStore.getRecord(sessionId)
     const workspaceKey = record ? cleanupLocationKey(record.location, record.purpose) : null
     bySession.set(sessionId, workspaceKey)
@@ -182,13 +187,21 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
     recordStore: OpenChatIndexStore,
     worktreeId: string
   ): { status: 'ok'; sessionIds: Iterable<string> } | { status: 'unverified' } => {
+    const hasScopedUnreadableHoldApi =
+      typeof recordStore.hasUnreadableOpenHoldForWorkspace === 'function'
     const lookupKey = localWorkspaceCleanupCheckoutKey(worktreeId)
     if (ensureStoreSubscription(recordStore)) {
       if (!openByWorkspaceKey || !workspaceKeyBySession) {
         const nextByWorkspaceKey = new Map<string, Set<string>>()
         const nextBySession = new Map<string, string | null>()
         for (const sessionId of listRawOpenChatIds(recordStore)) {
-          upsertIndexedSession(nextByWorkspaceKey, nextBySession, recordStore, sessionId)
+          upsertIndexedSession(
+            nextByWorkspaceKey,
+            nextBySession,
+            recordStore,
+            sessionId,
+            hasScopedUnreadableHoldApi
+          )
         }
         pendingChangedIds.clear()
         pendingTabsReconcile = false
@@ -198,7 +211,13 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
         for (const sessionId of pendingChangedIds) {
           removeIndexedSession(sessionId)
           if (isRawChatOpen(recordStore, sessionId)) {
-            upsertIndexedSession(openByWorkspaceKey, workspaceKeyBySession, recordStore, sessionId)
+            upsertIndexedSession(
+              openByWorkspaceKey,
+              workspaceKeyBySession,
+              recordStore,
+              sessionId,
+              hasScopedUnreadableHoldApi
+            )
           }
           pendingChangedIds.delete(sessionId)
         }
@@ -215,7 +234,8 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
                 openByWorkspaceKey,
                 workspaceKeyBySession,
                 recordStore,
-                sessionId
+                sessionId,
+                hasScopedUnreadableHoldApi
               )
             }
           }
@@ -224,7 +244,8 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
       }
       if (
         (openByWorkspaceKey.get(UNTRUSTED_LOCATION_KEY)?.size ?? 0) > 0 ||
-        (recordStore.isSessionUnreadable &&
+        (!hasScopedUnreadableHoldApi &&
+          recordStore.isSessionUnreadable &&
           [...workspaceKeyBySession.keys()].some((id) => recordStore.isSessionUnreadable!(id)))
       ) {
         return { status: 'unverified' }
@@ -234,6 +255,9 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
     const matched: string[] = []
     for (const sessionId of listRawOpenChatIds(recordStore)) {
       if (recordStore.isSessionUnreadable?.(sessionId)) {
+        if (hasScopedUnreadableHoldApi) {
+          continue
+        }
         return { status: 'unverified' }
       }
       const record = recordStore.getRecord(sessionId)

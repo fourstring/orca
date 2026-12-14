@@ -14,6 +14,46 @@ import {
   type InlineChatThreadRecord
 } from './inline-chat-database-types'
 
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+export function readStrictIdentityColumn(
+  row: SqliteRow,
+  column: string,
+  typeColumn: string
+): string {
+  const valueType = row[typeColumn]
+  if (valueType !== undefined && valueType !== 'text') {
+    throw new Error(`Inline chat database identity column ${column} has invalid type`)
+  }
+  const raw = row[column]
+  if (raw instanceof Uint8Array) {
+    if (raw.length === 0 || raw.includes(0)) {
+      throw new Error(`Inline chat database identity column ${column} is malformed`)
+    }
+    try {
+      return STRICT_UTF8_DECODER.decode(raw)
+    } catch {
+      throw new Error(`Inline chat database identity column ${column} contains invalid UTF-8`)
+    }
+  }
+  if (typeof raw === 'string' && raw.length > 0 && !raw.includes('\0')) {
+    return raw
+  }
+  throw new Error(`Inline chat database identity column ${column} is malformed`)
+}
+
+function readOptionalStrictIdentityColumn(
+  row: SqliteRow,
+  column: string,
+  typeColumn: string
+): string | null {
+  const valueType = row[typeColumn]
+  if (valueType === 'null' || (valueType === undefined && row[column] === null)) {
+    return null
+  }
+  return readStrictIdentityColumn(row, column, typeColumn)
+}
+
 function readText(row: SqliteRow, column: string): string {
   const value = row[column]
   return typeof value === 'string' ? value : String(value ?? '')
@@ -106,7 +146,7 @@ export function decodeAnchorRow(row: SqliteRow): InlineChatAnchorRecord {
   const rawSource = row.uncommitted_source
   const reanchoredHistoryJson = readText(row, 'reanchored_history_json')
   return {
-    id: readText(row, 'id'),
+    id: readStrictIdentityColumn(row, 'id', 'id_type'),
     dedupKey: readText(row, 'dedup_key'),
     repoCommonDirKey: readText(row, 'repo_common_dir_key'),
     anchorKind: isAnchorKind(rawKind) ? rawKind : 'commit',
@@ -139,7 +179,7 @@ export function decodeAnchorRow(row: SqliteRow): InlineChatAnchorRecord {
 
 export function decodeTrackingRow(row: SqliteRow): InlineChatAnchorTrackingRecord {
   return {
-    anchorId: readText(row, 'anchor_id'),
+    anchorId: readStrictIdentityColumn(row, 'anchor_id', 'anchor_id_type'),
     repoCommonDirKey: readText(row, 'repo_common_dir_key'),
     branchRef: readText(row, 'branch_ref'),
     trackingCommitSha: readText(row, 'tracking_commit_sha'),
@@ -153,10 +193,14 @@ export function decodeTrackingRow(row: SqliteRow): InlineChatAnchorTrackingRecor
 export function decodeThreadRow(row: SqliteRow): InlineChatThreadRecord {
   const rawForkKind = row.fork_kind
   return {
-    id: readText(row, 'id'),
-    anchorId: readText(row, 'anchor_id'),
-    sessionId: readText(row, 'session_id'),
-    parentThreadId: readOptionalText(row, 'parent_thread_id'),
+    id: readStrictIdentityColumn(row, 'id', 'id_type'),
+    anchorId: readStrictIdentityColumn(row, 'anchor_id', 'anchor_id_type'),
+    sessionId: readStrictIdentityColumn(row, 'session_id', 'session_id_type'),
+    parentThreadId: readOptionalStrictIdentityColumn(
+      row,
+      'parent_thread_id',
+      'parent_thread_id_type'
+    ),
     forkSourceItemId: readOptionalText(row, 'fork_source_item_id'),
     forkKind: isForkKind(rawForkKind) ? rawForkKind : 'root',
     originWorkspaceId: readText(row, 'origin_workspace_id'),
@@ -175,7 +219,6 @@ export type InlineChatDbCreatedAtReadResult =
   | { readonly kind: 'invalid' }
   | { readonly kind: 'valid'; readonly value: number }
 
-const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const STRICT_INTEGER_TEXT_PATTERN = /^[1-9][0-9]*$/
 const LEGACY_DECIMAL_TEXT_PATTERN = /^([1-9][0-9]*)(?:\.0+)?$/
 

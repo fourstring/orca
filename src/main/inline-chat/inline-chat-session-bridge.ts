@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { OrcaChatDeleteResult } from '../../shared/agent-session/chat-deletion/orca-chat-delete'
 import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
 import type { StructuredAgentSessionCaller } from '../native-chat/agent-session-wire/host/structured-agent-session-host-types'
+import { getStructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import { deleteOrcaChat } from '../native-chat/chat-deletion/orca-chat-delete'
 import { mintAgentSessionOperationId } from '../runtime/orchestration/mailbox/structured-pointer/structured-pointer-operation-id'
 import { InlineChatBranchSourceItemNotFoundError } from './inline-chat-branch-seed'
@@ -274,9 +275,24 @@ export class InlineChatSessionBridge {
   }
 
   private deletionDeps() {
+    const getHost = () =>
+      this.deps.getHost ? this.deps.getHost() : getStructuredAgentSessionHost()
+    const requireHost = this.deps.deleteOrcaChat === undefined
     return {
       db: this.deps.db,
-      deleteSession: (sessionId: string) => this.deleteSession(sessionId),
+      deleteSession: (sessionId: string, fence?: InlineChatSessionDeleteFence) =>
+        this.deleteSession(sessionId, fence),
+      getHost,
+      resolveHost: async () => {
+        const current = getHost()
+        if (current || !requireHost) {
+          return current
+        }
+        await this.deps.runtime.ensureStructuredAgentSessionHost()
+        return getHost()
+      },
+      requireHost,
+      isDisposed: this.deps.isDisposed,
       invalidateIndex: () => invalidateInlineChatBridgeIndex(this.deps.domainDbPath),
       logger: this.logger
     }

@@ -300,14 +300,20 @@ export class InlineChatDatabase {
       )
     )
 
-  deleteThread = (threadId: string): DbTypes.DeleteThreadResult =>
-    this.transaction(() => mutations.deleteThreadInTx(this.db, threadId))
+  deleteThread = (
+    threadId: string,
+    expected?: DbTypes.DeleteThreadExpected
+  ): DbTypes.DeleteThreadResult =>
+    this.transaction(() => mutations.deleteThreadInTx(this.db, threadId, expected))
 
   deleteThreadBySessionId = (sessionId: string): DbTypes.DeleteThreadResult =>
     this.transaction(() => mutations.deleteThreadBySessionIdInTx(this.db, sessionId))
 
-  deleteAnchor = (anchorId: string): DbTypes.DeleteAnchorResult =>
-    this.transaction(() => mutations.deleteAnchorInTx(this.db, anchorId))
+  deleteAnchor = (
+    anchorId: string,
+    expectedThreads?: readonly DbTypes.DeleteAnchorExpectedThread[]
+  ): DbTypes.DeleteAnchorResult =>
+    this.transaction(() => mutations.deleteAnchorInTx(this.db, anchorId, expectedThreads))
 
   private read<T>(query: () => T): T {
     this.assertOpen()

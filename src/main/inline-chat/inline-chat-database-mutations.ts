@@ -16,7 +16,9 @@ import {
 import {
   InlineChatDatabaseReadOnlyError,
   InlineChatDatabaseReplacedError,
+  type DeleteAnchorExpectedThread,
   type DeleteAnchorResult,
+  type DeleteThreadExpected,
   type DeleteThreadResult,
   type InlineChatThreadRecord
 } from './inline-chat-database-types'
@@ -68,48 +70,65 @@ export function updateThreadDeliveredInstructionsInTx(
   return Number(result.changes) > 0
 }
 
+function deleteAnchorIfEmptyInTx(db: SyncDatabase, anchorId: string): boolean {
+  const row = db
+    .prepare('SELECT COUNT(*) AS count FROM inline_chat_threads WHERE anchor_id = ?')
+    .get(anchorId)
+  if (Number(row?.count ?? 0) !== 0) {
+    return false
+  }
+  return (
+    Number(db.prepare('DELETE FROM inline_chat_anchors WHERE id = ?').run(anchorId).changes) > 0
+  )
+}
+
+const NOT_DELETED_THREAD: DeleteThreadResult = {
+  deleted: false,
+  anchorId: null,
+  sessionId: null,
+  anchorDeleted: false,
+  anchorFilePath: null,
+  repoCommonDirKey: null,
+  remoteKeys: []
+}
+
 function deleteLoadedThreadInTx(
   db: SyncDatabase,
   thread: InlineChatThreadRecord | null
 ): DeleteThreadResult {
   if (!thread) {
-    return {
-      deleted: false,
-      anchorId: null,
-      sessionId: null,
-      anchorDeleted: false,
-      anchorFilePath: null,
-      repoCommonDirKey: null,
-      remoteKeys: []
-    }
+    return { ...NOT_DELETED_THREAD, remoteKeys: [] }
   }
   const anchor = selectAnchorById(db, thread.anchorId)
   const remoteKeys = anchor ? selectRemotesForAnchor(db, anchor.id) : []
-  db.prepare('DELETE FROM inline_chat_threads WHERE id = ?').run(thread.id)
-  const countRow = db
-    .prepare('SELECT COUNT(*) AS count FROM inline_chat_threads WHERE anchor_id = ?')
-    .get(thread.anchorId)
-  const remainingCount = Number(countRow?.count ?? 0)
-  let anchorDeleted = false
-  if (remainingCount === 0) {
-    const deleteAnchorResult = db
-      .prepare('DELETE FROM inline_chat_anchors WHERE id = ?')
-      .run(thread.anchorId)
-    anchorDeleted = Number(deleteAnchorResult.changes) > 0
+  const deletedThread = db
+    .prepare('DELETE FROM inline_chat_threads WHERE id = ? AND anchor_id = ? AND session_id = ?')
+    .run(thread.id, thread.anchorId, thread.sessionId)
+  if (Number(deletedThread.changes) === 0) {
+    return { ...NOT_DELETED_THREAD, remoteKeys: [] }
   }
   return {
     deleted: true,
     anchorId: thread.anchorId,
     sessionId: thread.sessionId,
-    anchorDeleted,
+    anchorDeleted: deleteAnchorIfEmptyInTx(db, thread.anchorId),
     anchorFilePath: anchor?.anchorFilePath ?? null,
     repoCommonDirKey: anchor?.repoCommonDirKey ?? null,
     remoteKeys
   }
 }
 
-export function deleteThreadInTx(db: SyncDatabase, threadId: string): DeleteThreadResult {
-  return deleteLoadedThreadInTx(db, selectThreadById(db, threadId))
+export function deleteThreadInTx(
+  db: SyncDatabase,
+  threadId: string,
+  expected?: DeleteThreadExpected
+): DeleteThreadResult {
+  const thread = selectThreadById(db, threadId)
+  const matches =
+    thread !== null &&
+    (expected?.anchorId === undefined || thread.anchorId === expected.anchorId) &&
+    (expected?.sessionId === undefined || thread.sessionId === expected.sessionId)
+  return deleteLoadedThreadInTx(db, matches ? thread : null)
 }
 
 export function deleteThreadBySessionIdInTx(
@@ -119,8 +138,12 @@ export function deleteThreadBySessionIdInTx(
   return deleteLoadedThreadInTx(db, selectThreadBySessionId(db, sessionId))
 }
 
-// T2.3b diffs returned deletedSessionIds to roll back any threads inserted after pre-delete deleteOrcaChat.
-export function deleteAnchorInTx(db: SyncDatabase, anchorId: string): DeleteAnchorResult {
+/** Removes the anchor directly when unfenced, or only the authorized `(id, sessionId)` threads and the anchor iff empty. */
+export function deleteAnchorInTx(
+  db: SyncDatabase,
+  anchorId: string,
+  expectedThreads?: readonly DeleteAnchorExpectedThread[]
+): DeleteAnchorResult {
   const anchor = selectAnchorById(db, anchorId)
   if (!anchor) {
     return {
@@ -134,14 +157,29 @@ export function deleteAnchorInTx(db: SyncDatabase, anchorId: string): DeleteAnch
   }
   const remoteKeys = selectRemotesForAnchor(db, anchorId)
   const threads = selectThreadsForAnchor(db, anchorId)
-  db.prepare('DELETE FROM inline_chat_anchors WHERE id = ?').run(anchorId)
+  let removedThreads = threads
+  let deleted = false
+  if (expectedThreads === undefined) {
+    db.prepare('DELETE FROM inline_chat_anchors WHERE id = ?').run(anchorId)
+    deleted = true
+  } else {
+    const expectedById = new Map(expectedThreads.map((entry) => [entry.id, entry.sessionId]))
+    removedThreads = threads.filter((thread) => expectedById.get(thread.id) === thread.sessionId)
+    const removeThread = db.prepare(
+      'DELETE FROM inline_chat_threads WHERE id = ? AND anchor_id = ? AND session_id = ?'
+    )
+    for (const thread of removedThreads) {
+      removeThread.run(thread.id, anchorId, thread.sessionId)
+    }
+    deleted = removedThreads.length === threads.length && deleteAnchorIfEmptyInTx(db, anchorId)
+  }
   return {
-    deleted: true,
+    deleted,
     anchorFilePath: anchor.anchorFilePath,
     repoCommonDirKey: anchor.repoCommonDirKey,
     remoteKeys,
-    deletedThreadIds: threads.map((thread) => thread.id),
-    deletedSessionIds: threads.map((thread) => thread.sessionId)
+    deletedThreadIds: removedThreads.map((thread) => thread.id),
+    deletedSessionIds: removedThreads.map((thread) => thread.sessionId)
   }
 }
 
@@ -158,12 +196,9 @@ function assertExpectedWatermark(
   }
 }
 
-function readLiveWatermarkForState(
-  db: SyncDatabase,
-  state: InlineChatDatabaseOpenSnapshot
-): number | null {
+function withWatermarkGuard<T>(state: InlineChatDatabaseOpenSnapshot, action: () => T): T {
   try {
-    return readDbCreatedAt(db)
+    return action()
   } catch (error) {
     if (error instanceof InlineChatDatabaseReplacedError) {
       state.dbCreatedAt = null
@@ -172,24 +207,21 @@ function readLiveWatermarkForState(
   }
 }
 
-function refreshSchemaAccessForState(
+const readLiveWatermarkForState = (db: SyncDatabase, state: InlineChatDatabaseOpenSnapshot) =>
+  withWatermarkGuard(state, () => readDbCreatedAt(db))
+
+const refreshSchemaAccessForState = (
   db: SyncDatabase,
   state: InlineChatDatabaseOpenSnapshot,
   now: () => number,
   options?: { allowWriteMigration?: boolean }
-): void {
-  try {
+) =>
+  withWatermarkGuard(state, () => {
     Object.assign(
       state,
       refreshInlineChatDatabaseSchemaAccess(db, state.schemaAccess, state.dbCreatedAt, now, options)
     )
-  } catch (error) {
-    if (error instanceof InlineChatDatabaseReplacedError) {
-      state.dbCreatedAt = null
-    }
-    throw error
-  }
-}
+  })
 
 function assertLiveWatermarkMatchesState(
   db: SyncDatabase,
@@ -197,11 +229,7 @@ function assertLiveWatermarkMatchesState(
   expectedDbCreatedAt: number | null | undefined
 ): void {
   const liveDbCreatedAt = readLiveWatermarkForState(db, state)
-  if (
-    expectedDbCreatedAt !== undefined &&
-    expectedDbCreatedAt !== null &&
-    liveDbCreatedAt !== expectedDbCreatedAt
-  ) {
+  if (expectedDbCreatedAt != null && liveDbCreatedAt !== expectedDbCreatedAt) {
     state.dbCreatedAt = liveDbCreatedAt
     throw new InlineChatDatabaseReplacedError('Inline chat database logical identity changed')
   }

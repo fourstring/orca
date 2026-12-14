@@ -15,7 +15,10 @@ import type { Project } from '../../../../shared/project/project-types'
 import type { Repo } from '../../../../shared/repository/repo-types'
 import { withTestAgentSessionDatabase } from './agent-session-record-store-persistence.test-fixture'
 import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../../native-chat/agent-session-journal/database/journal-domain-schema-001'
-import { JOURNAL_DOMAIN_SCHEMA_VERSION } from '../../../native-chat/agent-session-journal/database/journal-domain-migrations'
+import {
+  JOURNAL_DOMAIN_SCHEMA_VERSION,
+  migrateJournalDomainSchema
+} from '../../../native-chat/agent-session-journal/database/journal-domain-migrations'
 import { JournalSqlDatabase } from '../../../native-chat/agent-session-journal/database/journal-sql-database'
 import { applyJournalWriterStoreEffect } from '../../../native-chat/agent-session-journal/journal-writer-store-effect'
 import type {
@@ -155,6 +158,33 @@ const DEFAULT_CLEANUP_HOLD_VARIANTS = [
   { worktreeId: 'repo::c:\\repo\\x', path: 'c:\\repo\\x' }
 ] as const
 
+function makeSqliteEffectsJournalDatabase(
+  stateDirectory: string,
+  db: SyncDatabase
+): JournalSqlDatabase {
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: real SQLite transaction adapter for AgentSessionRecordStore.open.
+  return {
+    stateDirectory,
+    readOnly: false,
+    forgetChat: async (_sessionId: string, work: () => Promise<boolean>) => work(),
+    effects: async (effects: readonly JournalWriterEffect[]) => {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const res: JournalWriterStoreResult[] = effects.flatMap((effect) =>
+          effect.kind === 'store' ? [applyJournalWriterStoreEffect(db, effect)] : []
+        )
+        db.exec('COMMIT')
+        return res
+      } catch (error) {
+        if (db.isTransaction) {
+          db.exec('ROLLBACK')
+        }
+        throw error
+      }
+    }
+  } as unknown as JournalSqlDatabase
+}
+
 export async function withSeededCleanupHold<T>(
   opts: {
     name: string
@@ -163,6 +193,7 @@ export async function withSeededCleanupHold<T>(
     projects?: readonly Project[]
     variants?: readonly { worktreeId: string; path: string }[]
     mutate: (encoded: Record<string, unknown>) => Record<string, unknown>
+    rawJson?: (mutated: Record<string, unknown>) => string
   },
   run: (ctx: {
     sessionId: string
@@ -193,9 +224,10 @@ export async function withSeededCleanupHold<T>(
   db.pragma('synchronous = OFF')
   db.exec('BEGIN')
   db.exec(JOURNAL_DOMAIN_SCHEMA_001)
+  const mutated = opts.mutate({ ...encoded })
   db.prepare('INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)').run(
     sessionId,
-    JSON.stringify(opts.mutate({ ...encoded }))
+    opts.rawJson ? opts.rawJson(mutated) : JSON.stringify(mutated)
   )
   if (opts.openInTab) {
     db.prepare(
@@ -211,26 +243,7 @@ export async function withSeededCleanupHold<T>(
     ).run()
   }
   db.exec('COMMIT')
-  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: real SQLite transaction adapter for AgentSessionRecordStore.open.
-  const journalDatabase = {
-    stateDirectory: dir,
-    readOnly: false,
-    effects: async (effects: readonly JournalWriterEffect[]) => {
-      db.exec('BEGIN IMMEDIATE')
-      try {
-        const results: JournalWriterStoreResult[] = effects.flatMap((effect) =>
-          effect.kind === 'store' ? [applyJournalWriterStoreEffect(db, effect)] : []
-        )
-        db.exec('COMMIT')
-        return results
-      } catch (error) {
-        if (db.isTransaction) {
-          db.exec('ROLLBACK')
-        }
-        throw error
-      }
-    }
-  } as unknown as JournalSqlDatabase
+  const journalDatabase = makeSqliteEffectsJournalDatabase(dir, db)
   const store = AgentSessionRecordStore.open({
     journalDatabase,
     records: loadAgentSessionStoreRows(db),
@@ -274,4 +287,29 @@ export async function withSeededCleanupHold<T>(
     db.close()
     rmSync(dir, { recursive: true, force: true })
   }
+}
+
+export function openRawJournalDomainStore(
+  rows: readonly [string, string][] = [],
+  prefix = 'orca-raw-domain-'
+) {
+  const root = mkdtempSync(join(tmpdir(), prefix))
+  const db = new SyncDatabase(join(root, 'agent-session-domain.db'))
+  migrateJournalDomainSchema(db)
+  const ins = db.prepare(
+    'INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)'
+  )
+  rows.forEach(([id, json]) => ins.run(id, json))
+  const journalDatabase = makeSqliteEffectsJournalDatabase(root, db)
+  const openStore = () =>
+    AgentSessionRecordStore.open({
+      journalDatabase,
+      records: loadAgentSessionStoreRows(db),
+      hostId: 'local',
+      legacySessionTabIds: []
+    })
+  const countSql = () =>
+    Number(db.prepare('SELECT COUNT(*) AS c FROM agent_session_records').get()?.c ?? 0)
+  const close = () => (db.close(), rmSync(root, { recursive: true, force: true }))
+  return { root, db, store: openStore(), openStore, countSql, close }
 }

@@ -241,14 +241,27 @@ export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
       updatedAt
     )
 
-  deleteThread = (threadId: string): Promise<DbTypes.DeleteThreadResult> =>
-    this.invoke('deleteThread', [threadId])
+  deleteThread = (
+    threadId: string,
+    expected?: DbTypes.DeleteThreadExpected,
+    fence?: InlineChatDbGenerationFence
+  ): Promise<DbTypes.DeleteThreadResult> =>
+    this.invoke('deleteThread', expected ? [threadId, expected] : [threadId], false, fence)
 
   deleteThreadBySessionId = (sessionId: string): Promise<DbTypes.DeleteThreadResult> =>
     this.invoke('deleteThreadBySessionId', [sessionId])
 
-  deleteAnchor = (anchorId: string): Promise<DbTypes.DeleteAnchorResult> =>
-    this.invoke('deleteAnchor', [anchorId])
+  deleteAnchor = (
+    anchorId: string,
+    expectedThreads?: readonly DbTypes.DeleteAnchorExpectedThread[],
+    fence?: InlineChatDbGenerationFence
+  ): Promise<DbTypes.DeleteAnchorResult> =>
+    this.invoke(
+      'deleteAnchor',
+      expectedThreads ? [anchorId, [...expectedThreads]] : [anchorId],
+      false,
+      fence
+    )
 
   private invokeWithTimestamp<T>(
     op: InlineChatDbMethodOp,

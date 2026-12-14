@@ -165,3 +165,97 @@ export async function persistInlineChatOrRollback<T>(
     throw error
   }
 }
+
+export type InlineChatSessionLinkageReservation = { release: () => void }
+
+export type InlineChatOrphanDeleteGuard = {
+  isValid: () => boolean
+  release: () => void
+}
+
+type ActiveOrphanDeleteEntry = {
+  linkageObserved: boolean
+  done: Promise<void>
+  resolveDone: () => void
+}
+
+const activeLinkages = new Map<string, number>()
+const activeOrphanDeletes = new Map<string, ActiveOrphanDeleteEntry>()
+
+export function isInlineChatSessionLinkageActive(sessionId: string): boolean {
+  return (activeLinkages.get(sessionId) ?? 0) > 0
+}
+
+/** Synchronously marks `sessionId` as linking and invalidates any concurrent orphan-delete guard. */
+export function markInlineChatSessionLinkageSync(
+  sessionId: string
+): InlineChatSessionLinkageReservation {
+  const activeDelete = activeOrphanDeletes.get(sessionId)
+  if (activeDelete) {
+    activeDelete.linkageObserved = true
+  }
+  activeLinkages.set(sessionId, (activeLinkages.get(sessionId) ?? 0) + 1)
+  let released = false
+  return {
+    release: () => {
+      if (released) {
+        return
+      }
+      released = true
+      const next = (activeLinkages.get(sessionId) ?? 0) - 1
+      if (next <= 0) {
+        activeLinkages.delete(sessionId)
+      } else {
+        activeLinkages.set(sessionId, next)
+      }
+    }
+  }
+}
+
+/** Reserves `sessionId` for create/fork/branch/replay linkage after any active orphan-delete settles. */
+export async function reserveInlineChatSessionLinkage(
+  sessionId: string,
+  checkAborted?: () => void
+): Promise<InlineChatSessionLinkageReservation> {
+  checkAborted?.()
+  while (true) {
+    const activeDelete = activeOrphanDeletes.get(sessionId)
+    if (!activeDelete) {
+      break
+    }
+    activeDelete.linkageObserved = true
+    await activeDelete.done
+    checkAborted?.()
+  }
+  return markInlineChatSessionLinkageSync(sessionId)
+}
+
+/** Enters an exclusive orphan-delete guard for `sessionId`, returning `null` if linkage or deletion is active. */
+export function beginInlineChatOrphanDeleteGuard(
+  sessionId: string
+): InlineChatOrphanDeleteGuard | null {
+  if (isInlineChatSessionLinkageActive(sessionId) || activeOrphanDeletes.has(sessionId)) {
+    return null
+  }
+  let resolveDone: () => void = () => {}
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve
+  })
+  const entry: ActiveOrphanDeleteEntry = { linkageObserved: false, done, resolveDone }
+  activeOrphanDeletes.set(sessionId, entry)
+  let released = false
+  return {
+    isValid: () =>
+      !released && !entry.linkageObserved && !isInlineChatSessionLinkageActive(sessionId),
+    release: () => {
+      if (released) {
+        return
+      }
+      released = true
+      if (activeOrphanDeletes.get(sessionId) === entry) {
+        activeOrphanDeletes.delete(sessionId)
+      }
+      entry.resolveDone()
+    }
+  }
+}

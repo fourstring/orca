@@ -7,7 +7,9 @@ import type {
   CreateInlineChatAnchorInput,
   CreateInlineChatThreadInput,
   CreateThreadOnAnchorResult,
+  DeleteAnchorExpectedThread,
   DeleteAnchorResult,
+  DeleteThreadExpected,
   DeleteThreadResult,
   InlineChatAnchorRecord,
   InlineChatAnchorTrackingRecord,
@@ -157,7 +159,15 @@ export type InlineChatDatabaseClient = {
     deliveredInstructionsContext: string | null,
     updatedAt?: number
   ): Promise<boolean>
-  deleteThread(threadId: string): Promise<DeleteThreadResult>
+  deleteThread(
+    threadId: string,
+    expected?: DeleteThreadExpected,
+    fence?: InlineChatDbGenerationFence
+  ): Promise<DeleteThreadResult>
   deleteThreadBySessionId(sessionId: string): Promise<DeleteThreadResult>
-  deleteAnchor(anchorId: string): Promise<DeleteAnchorResult>
+  deleteAnchor(
+    anchorId: string,
+    expectedThreads?: readonly DeleteAnchorExpectedThread[],
+    fence?: InlineChatDbGenerationFence
+  ): Promise<DeleteAnchorResult>
 }

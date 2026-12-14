@@ -1,6 +1,7 @@
 // Worker-only read-only SQLite queries against agent-session-domain.db for inline-chat metadata,
 // forgotten-chat tombstones, and provider-handle indexing.
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
+import { AMBIGUOUS_AGENT_SESSION_RECORD_SQL } from '../../runtime/agent-session/records/agent-session-record-rows'
 import { isSqliteAvailable } from '../../sqlite/sqlite-availability'
 import SyncDatabase from '../../sqlite/sync-database'
 import {
@@ -257,13 +258,7 @@ export function confirmDomainDbStamp(
 }
 
 const CORRUPT_AGENT_RECORD_SQL = `SELECT 1 AS corrupt FROM agent_session_records
- WHERE typeof(session_id) != 'text' OR length(session_id) = 0 OR instr(CAST(session_id AS BLOB), X'00') > 0
-    OR typeof(record_json) != 'text' OR instr(CAST(record_json AS BLOB), X'00') > 0
-    OR NOT json_valid(record_json) OR json_type(record_json) != 'object'
-    OR EXISTS (SELECT 1 FROM json_tree(record_json)
-      WHERE typeof(key) = 'text'
-      GROUP BY parent, key
-      HAVING COUNT(*) > 1 OR MAX(instr(CAST(key AS BLOB), X'00')) > 0)
+ WHERE (${AMBIGUOUS_AGENT_SESSION_RECORD_SQL})
     OR EXISTS (SELECT 1 FROM json_each(record_json)
       WHERE key = 'purpose' AND (type NOT IN ('null', 'text') OR (type = 'text' AND instr(CAST(value AS BLOB), X'00') > 0)))
  LIMIT 1`

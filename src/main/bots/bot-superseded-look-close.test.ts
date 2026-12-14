@@ -29,6 +29,11 @@ import {
   retireStructuredSessionTabsForWorktree
 } from '../runtime/workspaces/removal/structured-session-worktree-teardown'
 import { workspaceCleanupCheckoutAliasKey } from '../workspaces/cleanup/workspace-cleanup-checkout-identity'
+import {
+  createBotUsageLimitHoldChecker,
+  type BotUsageLimitHoldOutcome
+} from '../workspaces/cleanup/workspace-cleanup-bot-usage-limit'
+import type { OpenChatIndexStore } from '../workspaces/cleanup/workspace-cleanup-open-chat-index'
 import { decideWorkspaceCleanups } from '../workspaces/cleanup/workspace-cleanup-removal-step'
 import type { WorkspaceCleanupWorkspace } from '../workspaces/cleanup/workspace-cleanup-run-evidence'
 import { supersededLimitedLooks } from './bot-look-around-failures'
@@ -361,6 +366,340 @@ it('Stage 2 R5 P2-6: rejects non-UUID 36-char folder suffixes (36 hyphens, 36 a)
         'none',
         'none'
       ])
+    }
+  )
+})
+
+const R6_UBUNTU_SPELLINGS = [
+  '\\\\wsl$\\Ubuntu\\home\\user\\repo',
+  '\\\\wsl.localhost\\Ubuntu\\home\\user\\repo',
+  '//wsl.localhost/ubuntu/home/user/repo',
+  '\\\\?\\UNC\\wsl$\\Ubuntu\\home\\user\\repo'
+].map((path) => ({ worktreeId: `repo::${path}`, path }))
+const R6_DEBIAN_CONTROL = {
+  worktreeId: 'repo::\\\\wsl$\\Debian\\home\\user\\repo',
+  path: '\\\\wsl$\\Debian\\home\\user\\repo'
+}
+const R6_OTHER_CONTROL = { worktreeId: 'repo::C:/Repo/Other', path: 'C:/Repo/Other' }
+// oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: idle runtime stub for decideWorkspaceCleanups.
+const R6_CLEANUP_RUNTIME = {
+  listTerminals: async () => ({ terminals: [], truncated: false }),
+  getLocalProvider: () => ({ listProcesses: async () => [] })
+} as unknown as OrcaRuntimeService
+
+function r6CleanupCandidate(
+  variant: { worktreeId: string; path: string },
+  repo: WorkspaceCleanupWorkspace['repo']
+): WorkspaceCleanupWorkspace {
+  return {
+    ref: {
+      worktreeId: variant.worktreeId,
+      path: variant.path,
+      repoId: repo.id,
+      repoName: repo.displayName,
+      displayName: 'feat',
+      branch: 'feat'
+    },
+    repo,
+    policy: {
+      source: 'global',
+      inactiveActionSupported: false,
+      rules: {
+        botWorkspaces: { enabled: false },
+        merged: { enabled: true },
+        unchanged: { enabled: false, afterDays: 14 },
+        inactive: { enabled: false, afterDays: 30, action: 'delete' },
+        automationRuns: { enabled: false },
+        orchestrationWorkers: { enabled: false },
+        keepWhen: 'uncommitted'
+      }
+    },
+    input: {
+      reasons: ['merged'],
+      blockers: [],
+      lastActivityAt: 0,
+      git: { clean: true, upstreamAhead: 0, upstreamBehind: 0, checkedAt: 10_000_000_000 }
+    },
+    paneAgentStates: new Map(),
+    removing: false,
+    identity: `id:${variant.worktreeId}`,
+    folderSiblings: [],
+    localFolderKey: null,
+    findPairedHeldFolders: async () => new Set(),
+    readPairedFolderChildren: async () => ({ complete: true, children: [] })
+  }
+}
+
+it('Stage 2 R6 P1-1: duplicate executionHostId or workspaceId in raw record_json produces unscoped unverified/keep holds across healthy, broken-chain, and bad-fence shapes', async () => {
+  const shapes = [
+    { name: 'healthy', patch: (r: Record<string, unknown>) => r },
+    {
+      name: 'broken-chain',
+      patch: (r: Record<string, unknown>) => ({ ...r, providerHandleChain: 'broken' })
+    },
+    {
+      name: 'bad-fence',
+      patch: (r: Record<string, unknown>) => ({
+        ...r,
+        lease: Object.assign({}, r.lease, { minimumNextFence: -1 })
+      })
+    }
+  ]
+  const duplicates = [
+    {
+      name: 'dup-host',
+      rewrite: (json: string) =>
+        json.replace(
+          '"executionHostId":"local"',
+          '"executionHostId":"local","executionHostId":"ssh:server"'
+        )
+    },
+    {
+      name: 'dup-workspace',
+      rewrite: (json: string) =>
+        json.replace(
+          '"workspaceId":"repo::\\\\\\\\wsl$\\\\Ubuntu\\\\home\\\\user\\\\repo"',
+          '"workspaceId":"repo::\\\\\\\\wsl$\\\\Ubuntu\\\\home\\\\user\\\\repo","workspaceId":"repo::C:/Repo/Other"'
+        )
+    }
+  ]
+  const allTargets = [...R6_UBUNTU_SPELLINGS, R6_DEBIAN_CONTROL, R6_OTHER_CONTROL]
+  for (const dup of duplicates) {
+    for (const shape of shapes) {
+      await withSeededCleanupHold(
+        {
+          name: `r6-p1-1-${dup.name}-${shape.name}`,
+          openInTab: true,
+          variants: [...R6_UBUNTU_SPELLINGS, R6_DEBIAN_CONTROL],
+          mutate: (r) =>
+            shape.patch({
+              ...r,
+              location: Object.assign({}, r.location, {
+                workspaceId: 'repo::\\\\wsl$\\Ubuntu\\home\\user\\repo',
+                workspaceKind: 'git-worktree',
+                wslDistro: 'Ubuntu'
+              })
+            }),
+          rawJson: (mutated) => {
+            const base = JSON.stringify(mutated)
+            const rewritten = dup.rewrite(base)
+            expect(rewritten).not.toBe(base)
+            return rewritten
+          }
+        },
+        async ({ sessionId, store, checker, runtimeStore, repo, checkAll }) => {
+          expect(store.isSessionUnreadable(sessionId)).toBe(true)
+          expect(store.getRecord(sessionId)).toBeNull()
+          expect(store.getConversation(sessionId)).toBeNull()
+          expect(await checkAll()).toEqual({
+            outcomes: ['unverified', 'unverified', 'unverified', 'unverified', 'unverified'],
+            other: 'unverified'
+          })
+          const verdicts = await decideWorkspaceCleanups(
+            R6_CLEANUP_RUNTIME,
+            allTargets.map((v) => r6CleanupCandidate(v, repo)),
+            10_000_000_000,
+            { store: runtimeStore, usageLimitChecker: checker }
+          )
+          expect(verdicts).toEqual(
+            allTargets.map(() => ({
+              action: 'keep',
+              cause: 'bot-storage-unverified',
+              reason: 'merged'
+            }))
+          )
+        }
+      )
+    }
+  }
+})
+
+it('Stage 2 R6 P2-1: subscribed and raw scan fallback store views preserve scoped unreadable holds without global over-hold while keeping untrusted and stub fallbacks conservative', async () => {
+  const makeFallbackView = (
+    store: OpenChatIndexStore,
+    mode: 'subscribed' | 'scan',
+    withScopedApi: boolean
+  ): OpenChatIndexStore => ({
+    getRecord: (id) => store.getRecord(id),
+    listVisibleSessionIds: () => store.listVisibleSessionIds(),
+    listBackgroundSessionIds: () => store.listBackgroundSessionIds(),
+    isSessionTabVisible: (id) => store.isSessionTabVisible(id),
+    isSessionInBackground: (id) => store.isSessionInBackground(id),
+    listWorkspaceSessions: (loc) => store.listWorkspaceSessions(loc),
+    isSessionUnreadable: (id) => store.isSessionUnreadable?.(id) ?? false,
+    ...(withScopedApi && store.hasUnreadableOpenHoldForWorkspace
+      ? {
+          hasUnreadableOpenHoldForWorkspace: (query, keyFn) =>
+            store.hasUnreadableOpenHoldForWorkspace!(query, keyFn)
+        }
+      : {}),
+    ...(mode === 'subscribed' && store.onRecordsChanged
+      ? { onRecordsChanged: (listener) => store.onRecordsChanged!(listener) }
+      : {})
+  })
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: project fixture carrying localWindowsRuntimePreference override.
+  const debianProject = {
+    id: 'proj-wsl-debian-r6',
+    displayName: 'repo',
+    sourceRepoIds: ['repo'],
+    localWindowsRuntimePreference: { kind: 'wsl', distro: 'Debian' },
+    createdAt: 0,
+    updatedAt: 0
+  } as unknown as Project
+  const wslTargets = [...R6_UBUNTU_SPELLINGS, R6_DEBIAN_CONTROL, R6_OTHER_CONTROL]
+  for (const withOverride of [true, false]) {
+    await withSeededCleanupHold(
+      {
+        name: `r6-p2-1-wsl-${withOverride ? 'ovr' : 'noovr'}`,
+        openInTab: true,
+        projects: withOverride ? [debianProject] : [],
+        variants: [...R6_UBUNTU_SPELLINGS, R6_DEBIAN_CONTROL],
+        mutate: (r) => ({
+          ...r,
+          lease: Object.assign({}, r.lease, { minimumNextFence: -1 }),
+          location: Object.assign({}, r.location, {
+            workspaceId: 'repo::\\\\wsl$\\Ubuntu\\home\\user\\repo',
+            workspaceKind: 'git-worktree',
+            wslDistro: 'Debian'
+          })
+        })
+      },
+      async ({ store, runtimeStore, repo }) => {
+        for (const mode of ['subscribed', 'scan'] as const) {
+          const fallbackChecker = createBotUsageLimitHoldChecker({
+            store: runtimeStore,
+            getHost: () => ({
+              deps: { store: makeFallbackView(store, mode, true) },
+              usageLimitContinue: { readCleanupUsageLimitWait: async () => 'waiting' }
+            })
+          })
+          try {
+            const outcomes: BotUsageLimitHoldOutcome[] = []
+            for (const target of wslTargets) {
+              outcomes.push(await fallbackChecker.checkWorkspace({ ...target, repo }))
+            }
+            expect(outcomes).toEqual([
+              'unverified',
+              'unverified',
+              'unverified',
+              'unverified',
+              'none',
+              'none'
+            ])
+            const verdicts = await decideWorkspaceCleanups(
+              R6_CLEANUP_RUNTIME,
+              wslTargets.map((v) => r6CleanupCandidate(v, repo)),
+              10_000_000_000,
+              { store: runtimeStore, usageLimitChecker: fallbackChecker }
+            )
+            expect(verdicts).toEqual([
+              { action: 'keep', cause: 'bot-storage-unverified', reason: 'merged' },
+              { action: 'keep', cause: 'bot-storage-unverified', reason: 'merged' },
+              { action: 'keep', cause: 'bot-storage-unverified', reason: 'merged' },
+              { action: 'keep', cause: 'bot-storage-unverified', reason: 'merged' },
+              { action: 'delete', reason: 'merged' },
+              { action: 'delete', reason: 'merged' }
+            ])
+          } finally {
+            fallbackChecker.dispose()
+          }
+          // Without hasUnreadableOpenHoldForWorkspace, both fallbacks remain conservative ('unverified').
+          const stubChecker = createBotUsageLimitHoldChecker({
+            store: runtimeStore,
+            getHost: () => ({
+              deps: { store: makeFallbackView(store, mode, false) },
+              usageLimitContinue: { readCleanupUsageLimitWait: async () => 'waiting' }
+            })
+          })
+          try {
+            expect(await stubChecker.checkWorkspace({ ...R6_OTHER_CONTROL, repo })).toBe(
+              'unverified'
+            )
+          } finally {
+            stubChecker.dispose()
+          }
+        }
+      }
+    )
+  }
+
+  // Canonical drive/folder instance with bad fence: scoped to own UUID, releasing sibling UUID and unrelated path.
+  const ownUuid = '12345678-1234-1234-1234-1234567890ab'
+  const siblingUuid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+  const folderTargets = [
+    ...['C:/Repo/X', 'C:\\Repo\\X', 'c:\\repo\\x'].map((path) => ({
+      worktreeId: `repo::${path}::workspace:${ownUuid}`,
+      path
+    })),
+    { worktreeId: `repo::C:/Repo/X::workspace:${siblingUuid}`, path: 'C:/Repo/X' },
+    R6_OTHER_CONTROL
+  ]
+  await withSeededCleanupHold(
+    {
+      name: 'r6-p2-1-folder-scoped',
+      openInTab: true,
+      variants: folderTargets.slice(0, 4),
+      mutate: (r) => ({
+        ...r,
+        lease: Object.assign({}, r.lease, { minimumNextFence: -1 }),
+        location: Object.assign({}, r.location, {
+          workspaceId: `repo::C:/Repo/X::workspace:${ownUuid}`,
+          workspaceKind: 'folder',
+          wslDistro: null
+        })
+      })
+    },
+    async ({ store, runtimeStore, repo }) => {
+      for (const mode of ['subscribed', 'scan'] as const) {
+        const checker = createBotUsageLimitHoldChecker({
+          store: runtimeStore,
+          getHost: () => ({
+            deps: { store: makeFallbackView(store, mode, true) },
+            usageLimitContinue: { readCleanupUsageLimitWait: async () => 'waiting' }
+          })
+        })
+        try {
+          const outcomes: BotUsageLimitHoldOutcome[] = []
+          for (const target of folderTargets) {
+            outcomes.push(await checker.checkWorkspace({ ...target, repo }))
+          }
+          expect(outcomes).toEqual(['unverified', 'unverified', 'unverified', 'none', 'none'])
+        } finally {
+          checker.dispose()
+        }
+      }
+    }
+  )
+
+  // Readable record with untrusted location still returns global 'unverified' in both fallbacks.
+  await withSeededCleanupHold(
+    {
+      name: 'r6-p2-1-untrusted-readable',
+      openInTab: true,
+      mutate: (r) => ({
+        ...r,
+        location: Object.assign({}, r.location, {
+          workspaceId: 'repo::\\\\wsl$\\Ubuntu\\home\\user\\repo',
+          workspaceKind: 'git-worktree',
+          wslDistro: 'Ubuntu/subdir'
+        })
+      })
+    },
+    async ({ store, runtimeStore, repo }) => {
+      for (const mode of ['subscribed', 'scan'] as const) {
+        const checker = createBotUsageLimitHoldChecker({
+          store: runtimeStore,
+          getHost: () => ({
+            deps: { store: makeFallbackView(store, mode, true) },
+            usageLimitContinue: { readCleanupUsageLimitWait: async () => 'waiting' }
+          })
+        })
+        try {
+          expect(await checker.checkWorkspace({ ...R6_OTHER_CONTROL, repo })).toBe('unverified')
+        } finally {
+          checker.dispose()
+        }
+      }
     }
   )
 })

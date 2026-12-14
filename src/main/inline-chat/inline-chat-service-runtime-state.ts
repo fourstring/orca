@@ -178,6 +178,8 @@ export class InlineChatServiceRuntimeState {
       db,
       runtime: this.deps.runtime,
       ensureHost: () => this.ensureHost(),
+      getHost: () => this.getSameRuntimeHost(),
+      isDisposed: () => this.disposed,
       deleteOrcaChat: this.deps.deleteOrcaChat,
       domainDbPath: domainDbPath ?? undefined,
       now: this.deps.now,

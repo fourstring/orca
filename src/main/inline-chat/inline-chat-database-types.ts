@@ -305,6 +305,10 @@ export type UpsertTrunkTrackingResult = {
   evictedBranchRefs: string[]
 }
 
+export type DeleteThreadExpected = { anchorId?: string; sessionId?: string }
+
+export type DeleteAnchorExpectedThread = { id: string; sessionId: string }
+
 export type DeleteThreadResult = {
   deleted: boolean
   anchorId: string | null
