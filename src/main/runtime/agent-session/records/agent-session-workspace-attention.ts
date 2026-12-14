@@ -232,18 +232,24 @@ function extractTrustedUnreadableLocation(
 /** Durable open/background membership derived directly from tab/background tables, independent of conversation decoding. */
 function isUnreadableRecordPotentiallyOpen(
   state: AgentSessionStoreState,
-  sessionId: string
+  sessionId: string,
+  entry: { reason: string; raw: unknown }
 ): boolean {
   const tabs = state.sessionTabs
-  if (tabs === null) {
+  if (
+    tabs === null ||
+    !tabs.backgroundBackfilled ||
+    hasUnreadableSessionTabsState(state) ||
+    sessionId.length === 0 ||
+    sessionId.includes('\0') ||
+    entry.reason === 'ambiguous_raw_record'
+  ) {
     return true
   }
-  return (
-    hasUnreadableSessionTabsState(state) ||
-    tabs.tabIdFor(sessionId) !== undefined ||
-    tabs.isInBackground(sessionId) ||
-    !tabs.backgroundBackfilled
-  )
+  const isOpen = (id: string) => tabs.tabIdFor(id) !== undefined || tabs.isInBackground(id)
+  const rawId =
+    isPlainObject(entry.raw) && typeof entry.raw.sessionId === 'string' ? entry.raw.sessionId : null
+  return isOpen(sessionId) || (rawId !== null && rawId !== sessionId && isOpen(rawId))
 }
 
 function buildUnreadableHoldIndex(
@@ -253,7 +259,7 @@ function buildUnreadableHoldIndex(
   let hasUnscopedHold = false
   const byWorkspaceKey = new Map<string, Set<ExecutionHostId>>()
   for (const [sessionId, entry] of state.unreadableRecords) {
-    if (!isUnreadableRecordPotentiallyOpen(state, sessionId)) {
+    if (!isUnreadableRecordPotentiallyOpen(state, sessionId, entry)) {
       continue
     }
     const attributed = extractTrustedUnreadableLocation(sessionId, entry)
@@ -283,6 +289,9 @@ export class AgentSessionUnreadableOpenHoldIndex {
     query: UnreadableOpenHoldQuery,
     workspaceKeyOf: UnreadableWorkspaceKeyFn
   ): boolean {
+    if (hasUnreadableSessionTabsState(state)) {
+      return true
+    }
     if (state.unreadableRecords.size === 0) {
       return false
     }

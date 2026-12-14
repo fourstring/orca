@@ -18,6 +18,10 @@ import { openInlineChatDatabase } from '../../../inline-chat/inline-chat-databas
 import { InlineChatDatabaseReplacedError } from '../../../inline-chat/inline-chat-database-types'
 import { sweepOrphanedInlineChatSessions } from '../../../inline-chat/inline-chat-orphan-sweep'
 import { InlineChatService } from '../../../inline-chat/inline-chat-service'
+import { assertAllCleanupViewsUnverified } from '../../../inline-chat/inline-chat-uncommitted-promoter.test-fixture'
+import { encodeCleanupHoldRecord } from '../host/testing/structured-agent-session-rest-test-rig.test-fixture'
+import { openRawJournalDomainStore } from '../../../runtime/agent-session/records/agent-session-record-store-test-harness'
+import { agentSessionTabIndexMayHold } from '../../../runtime/agent-session/records/agent-session-tab-index-holds'
 import {
   forgetKeptProviderRelay,
   keptProviderRelay,
@@ -747,6 +751,78 @@ describe('deleteOrcaChat orphan lineage & post-commit relay fencing (Stage 2 R3 
         await client.retired()
         harness.close()
       }
+    }
+  })
+
+  it('Stage 1 R13 P1-1: corrupt tab/background metadata fails closed with zero or trusted-location unreadable records and duplicate session_id tabs', async () => {
+    const chatA = '11111111-1111-4111-8111-111111111111'
+    const chatB = '22222222-2222-4222-8222-222222222222'
+    const ubuntuA = encodeCleanupHoldRecord(
+      chatA,
+      'repo::\\\\wsl$\\Ubuntu\\home\\user\\repo',
+      'Ubuntu'
+    )
+    const metaSql =
+      "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
+    const tabSql = 'INSERT INTO agent_session_tabs VALUES '
+    const bgSql = "INSERT INTO agent_session_store_meta VALUES ('background_sessions',"
+    const bgRaw = `["${chatA}","bad\\u0000id"]`
+    const cases: ((db: SyncDatabase) => void)[] = [
+      (db) => db.prepare(`${tabSql}(X'FFFE',?,0)`).run(chatA),
+      (db) => db.prepare(`${tabSql}(CAST(X'FFFE' AS TEXT),?,0)`).run(chatA),
+      (db) => db.prepare(`${tabSql}(CAST('tab-1' AS BLOB),?,0)`).run(chatA),
+      (db) => db.prepare(`${tabSql}(?,?,0)`).run('tab-1\0bad', chatA),
+      (db) => db.prepare(`${tabSql}('tab-1',CAST(? AS BLOB),0)`).run(chatA),
+      (db) => db.exec(`${tabSql}('tab-1',X'FFFE',0)`),
+      (db) => db.exec(`${tabSql}('tab-1',CAST(X'FFFE' AS TEXT),0)`),
+      (db) => db.prepare(`${tabSql}(?,?,0)`).run('tab-1', `${chatA}\0bad`),
+      (db) => {
+        db.prepare(`${tabSql}(?,?,0)`).run('tab-1', chatA)
+        db.prepare(`${tabSql}(?,?,1)`).run('tab-2', chatA)
+      },
+      (db) => db.exec(`${bgSql}'{broken')`),
+      (db) => db.exec(`${bgSql}'{"a":1,"a":2}')`),
+      (db) => db.prepare(`${bgSql}?)`).run(bgRaw),
+      (db) => db.exec(`${bgSql}CAST(X'5B22FFFE225D' AS TEXT))`),
+      (db) => db.prepare(`${bgSql}CAST(? AS BLOB))`).run(`["${chatA}"]`),
+      (db) => {
+        db.exec(`${bgSql}'[]')`)
+        db.prepare(
+          "INSERT INTO agent_session_store_meta VALUES (CAST('background_sessions' AS BLOB),?)"
+        ).run(`["${chatA}"]`)
+      }
+    ]
+    for (const seed of cases) {
+      const env = openRawJournalDomainStore([[chatA, ubuntuA]], 'orca-r13-p1-1-')
+      try {
+        env.db.exec(metaSql)
+        seed(env.db)
+        const store = env.openStore()
+        expect([
+          agentSessionTabIndexMayHold(env.db, chatA),
+          agentSessionTabIndexMayHold(env.db, chatB),
+          store.isSessionExplicitlyClosed(chatA)
+        ]).toEqual([true, true, false])
+        await assertAllCleanupViewsUnverified(store)
+      } finally {
+        env.close()
+      }
+    }
+    const trustedEnv = openRawJournalDomainStore(
+      [
+        [chatA, ubuntuA],
+        [chatB, encodeCleanupHoldRecord(chatB, 'repo::C:/Repo/Other', null, true)]
+      ],
+      'orca-r13-p1-1-trusted-'
+    )
+    try {
+      trustedEnv.db.exec(metaSql)
+      trustedEnv.db
+        .prepare("INSERT INTO agent_session_store_meta VALUES ('background_sessions',?)")
+        .run(bgRaw)
+      await assertAllCleanupViewsUnverified(trustedEnv.openStore())
+    } finally {
+      trustedEnv.close()
     }
   })
 })

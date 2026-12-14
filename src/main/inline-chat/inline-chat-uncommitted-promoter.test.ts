@@ -16,6 +16,7 @@ import {
 } from './inline-chat-uncommitted-promoter'
 import {
   anchoredRange,
+  assertAllCleanupViewsUnverified,
   cleanupPromoterTestAfterAll,
   cleanupPromoterTestAfterEach,
   createPromoterTestRepo,
@@ -23,6 +24,13 @@ import {
   makeThreadInput,
   r
 } from './inline-chat-uncommitted-promoter.test-fixture'
+import { encodeCleanupHoldRecord } from '../native-chat/agent-session-wire/host/testing/structured-agent-session-rest-test-rig.test-fixture'
+import { openRawJournalDomainStore } from '../runtime/agent-session/records/agent-session-record-store-test-harness'
+import { tabTableHasUnreadableEntries } from '../runtime/agent-session/records/agent-session-records-changed'
+import {
+  agentSessionTabIndexMayHold,
+  loadAgentSessionStoreTabs
+} from '../runtime/agent-session/records/agent-session-tab-index-holds'
 
 const describeWithGit = GIT_AVAILABLE ? describe : describe.skip
 
@@ -796,4 +804,45 @@ describeWithGit('InlineChat uncommitted auto-promoter (Spec §4.7)', () => {
     await runCountingResolve()
     expect(gitCalls.some((args) => args[0] === 'merge-base')).toBe(true)
   })
+})
+
+it('Stage 1 R13 P1-3: unrelated background tab writes preserve malformed background_sessions on disk and retain live and reopened unreadable holds', async () => {
+  const chatA = '11111111-1111-4111-8111-111111111111'
+  const chatC = '33333333-3333-4333-8333-333333333333'
+  const bgRaw = `["${chatA}","bad\\u0000id"]`
+  const env = openRawJournalDomainStore(
+    [
+      [chatA, encodeCleanupHoldRecord(chatA, 'repo::\\\\wsl$\\Ubuntu\\home\\user\\repo', 'Ubuntu')],
+      [chatC, encodeCleanupHoldRecord(chatC, 'repo::C:/Repo/Other', null)]
+    ],
+    'orca-r13-p1-3-'
+  )
+  try {
+    env.db.prepare('INSERT INTO agent_session_tabs VALUES (?,?,0)').run('tab-c', chatC)
+    env.db.exec(
+      "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
+    )
+    env.db
+      .prepare("INSERT INTO agent_session_store_meta VALUES ('background_sessions',?)")
+      .run(bgRaw)
+    expect(tabTableHasUnreadableEntries(loadAgentSessionStoreTabs(env.db)?.clone() ?? null)).toBe(
+      true
+    )
+    const liveStore = env.openStore()
+    await liveStore.setSessionTabVisibility(chatC, false, undefined, { background: true })
+    const diskBg = env.db
+      .prepare("SELECT value FROM agent_session_store_meta WHERE key = 'background_sessions'")
+      .get()?.value
+    expect([
+      diskBg,
+      agentSessionTabIndexMayHold(env.db, chatA),
+      liveStore.isSessionExplicitlyClosed(chatA)
+    ]).toEqual([bgRaw, true, false])
+    await assertAllCleanupViewsUnverified(liveStore)
+    const reopened = env.openStore()
+    expect(reopened.isSessionExplicitlyClosed(chatA)).toBe(false)
+    await assertAllCleanupViewsUnverified(reopened)
+  } finally {
+    env.close()
+  }
 })

@@ -10,11 +10,14 @@ import { journalDomainPublicCursor } from './journal-domain-context-replacement'
 import {
   AGENT_SESSION_RECORD_SELECT_COLUMNS,
   AMBIGUOUS_AGENT_SESSION_RECORD_SQL,
-  loadAgentSessionStoreTabs,
   loadSelectedAgentSessionRecordRow
 } from '../../runtime/agent-session/records/agent-session-record-rows'
 import type Database from '../../sqlite/sync-database'
-import { agentSessionTabIndexMayHold } from '../../runtime/agent-session/records/agent-session-tab-index-holds'
+import { markStoreStateSessionTabsUnreadable } from '../../runtime/agent-session/records/agent-session-records-changed'
+import {
+  agentSessionTabIndexMayHold,
+  loadAgentSessionStoreTabsWithStatus
+} from '../../runtime/agent-session/records/agent-session-tab-index-holds'
 import { encodeAgentSessionRecord } from '../../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
 import {
   applyAgentSessionStoreMutation,
@@ -79,7 +82,11 @@ export function resolveJournalWriterStoreMutation(
       mutation.command.kind === 'forget-idle' &&
       agentSessionTabIndexMayHold(db, mutation.command.sessionId))
   ) {
-    state.sessionTabs = loadAgentSessionStoreTabs(db)
+    const tabsLoad = loadAgentSessionStoreTabsWithStatus(db)
+    state.sessionTabs = tabsLoad.sessionTabs
+    if (tabsLoad.hasUnreadableEntries) {
+      markStoreStateSessionTabsUnreadable(state)
+    }
   }
   const recordIds = [
     ...identity.recordIds,

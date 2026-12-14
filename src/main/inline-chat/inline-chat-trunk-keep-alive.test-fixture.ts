@@ -19,6 +19,9 @@ import {
   type InlineChatGitRepoIdentity
 } from './inline-chat-repo-identity'
 import { keepAliveInlineChatAnchorsOnTrunk } from './inline-chat-trunk-keep-alive'
+import type { Repo } from '../../shared/repository/repo-types'
+import { getDefaultWorkspaceCleanupRules } from '../../shared/workspace-cleanup/workspace-cleanup-policy'
+import type { WorkspaceCleanupWorkspace } from '../workspaces/cleanup/workspace-cleanup-run-evidence'
 
 export const GIT_AVAILABLE = (() => {
   try {
@@ -269,3 +272,39 @@ export const anchored = (sL: number, sC: number, eL: number, eC: number) => ({
 
 export const gitExitError = (code: number, message: string): Error & { code: number } =>
   Object.assign(new Error(message), { code })
+
+export function buildCleanupHoldSuite(): {
+  repo: Repo
+  targets: { worktreeId: string; path: string }[]
+  candidates: WorkspaceCleanupWorkspace[]
+} {
+  const repo: Repo = { id: 'repo', path: 'C:/Repo', displayName: 'r', badgeColor: '#0', addedAt: 0 }
+  const targets = [
+    '\\\\wsl$\\Ubuntu\\home\\user\\repo',
+    '\\\\wsl.localhost\\Ubuntu\\home\\user\\repo',
+    '//wsl.localhost/ubuntu/home/user/repo',
+    '\\\\?\\UNC\\wsl$\\Ubuntu\\home\\user\\repo',
+    '\\\\wsl$\\Debian\\home\\user\\repo',
+    'C:/Repo/Other'
+  ].map((path) => ({ worktreeId: `repo::${path}`, path }))
+  const rules = { ...getDefaultWorkspaceCleanupRules(), merged: { enabled: true } }
+  const candidates: WorkspaceCleanupWorkspace[] = targets.map((t) => ({
+    ref: { ...t, repoId: 'repo', repoName: 'r', displayName: 'f', branch: 'f' },
+    repo,
+    policy: { source: 'global', inactiveActionSupported: false, rules },
+    input: {
+      reasons: ['merged'],
+      blockers: [],
+      lastActivityAt: 0,
+      git: { clean: true, upstreamAhead: 0, upstreamBehind: 0, checkedAt: 1e10 }
+    },
+    paneAgentStates: new Map(),
+    removing: false,
+    identity: `id:${t.worktreeId}`,
+    folderSiblings: [],
+    localFolderKey: null,
+    findPairedHeldFolders: async () => new Set(),
+    readPairedFolderChildren: async () => ({ complete: true, children: [] })
+  }))
+  return { repo, targets, candidates }
+}

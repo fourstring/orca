@@ -23,8 +23,7 @@ import {
   AMBIGUOUS_AGENT_SESSION_OPERATION_JSON_SQL,
   AMBIGUOUS_AGENT_SESSION_RECORD_SQL,
   decodeSqliteOperationKey,
-  markStoreStateSessionTabsUnreadable,
-  tabTableHasUnreadableEntries
+  markStoreStateSessionTabsUnreadable
 } from './agent-session-records-changed'
 import {
   isReadableAgentSessionStoreOperation,
@@ -34,6 +33,7 @@ import {
 import {
   AGENT_SESSION_TABS_RECORDED,
   loadAgentSessionStoreTabs,
+  loadAgentSessionStoreTabsWithStatus,
   writeAgentSessionStoreTabs
 } from './agent-session-tab-index-holds'
 
@@ -197,8 +197,9 @@ export function loadAgentSessionStoreRows(
       state.retiredClaimKeys.push(entry)
     }
   }
-  state.sessionTabs = loadAgentSessionStoreTabs(db)
-  if (tabTableHasUnreadableEntries(state.sessionTabs)) {
+  const tabsLoad = loadAgentSessionStoreTabsWithStatus(db)
+  state.sessionTabs = tabsLoad.sessionTabs
+  if (tabsLoad.hasUnreadableEntries) {
     markStoreStateSessionTabsUnreadable(state)
   }
   return { ...state, clearPredecessors: clearPredecessors.finish() }

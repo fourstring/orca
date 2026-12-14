@@ -36,6 +36,12 @@ import {
 
 import { createStructuredAgentSessionLogger } from '../structured-agent-session-logger'
 import { codexProviderHandle } from '../../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
+import { encodeAgentSessionRecord } from '../../../../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
+import {
+  agentSessionLeaseFixture,
+  agentSessionRecordFixture
+} from '../../../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
+import { LOCAL_EXECUTION_HOST_ID } from '../../../../../shared/execution-host/execution-host'
 
 export const REST_TEST_CALLER = { callerKey: 'client-1' }
 
@@ -275,3 +281,24 @@ export function sweepOnce(host: StructuredAgentSessionHost): Promise<void> {
 export function sweepTicks(count = 6): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, SWEEP_INTERVAL_MS * count))
 }
+
+export const encodeCleanupHoldRecord = (
+  id: string,
+  workspaceId: string,
+  wslDistro: string | null,
+  badFence = false
+): string =>
+  JSON.stringify(
+    encodeAgentSessionRecord({
+      ...agentSessionRecordFixture(
+        agentSessionLeaseFixture({ sessionId: id, ...(badFence ? { minimumNextFence: -1 } : {}) })
+      ),
+      sessionId: id,
+      location: {
+        executionHostId: LOCAL_EXECUTION_HOST_ID,
+        wslDistro,
+        workspaceId,
+        workspaceKind: 'git-worktree'
+      }
+    })
+  )

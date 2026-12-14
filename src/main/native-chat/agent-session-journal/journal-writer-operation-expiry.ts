@@ -91,7 +91,10 @@ export function pruneJournalWriterOperations(db: Database.Database, now: number)
                   THEN CAST(row_json AS BLOB) ELSE NULL END AS row_json,
                 expires_at
          FROM agent_session_operations
-         WHERE expires_at <= ?
+         WHERE typeof(expires_at) IN ('integer', 'real')
+           AND expires_at >= -9007199254740991
+           AND expires_at <= 9007199254740991
+           AND expires_at <= ?
            AND operation_key IS NOT NULL
            ${after ? 'AND (expires_at, CAST(operation_key AS BLOB), rowid) > (?, ?, ?)' : ''}
          ORDER BY expires_at, CAST(operation_key AS BLOB), rowid

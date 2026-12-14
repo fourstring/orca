@@ -839,3 +839,31 @@ it('Stage 2 R6 P1-4: preserves leading UTF-8 BOM in operation keys across reload
     sibEnv.close()
   }
 })
+
+it('Stage 1 R13 P2-1: out-of-safe-integer expiresAt rows do not crash pruneJournalWriterOperations or block global operation admissions', async () => {
+  const now = 1_800_000_000_000
+  const badOp = `${now}-${'b'.repeat(32)}`
+  const goodOp = `${now}-${'c'.repeat(32)}`
+  const env = openRawJournalDomainStore([], 'orca-r13-p2-1-unsafe-int-')
+  try {
+    env.db
+      .prepare('INSERT INTO agent_session_operations (operation_key, row_json) VALUES (?, ?)')
+      .run(
+        agentSessionOperationKey('bad', badOp),
+        `{"callerKey":"bad","operationId":"${badOp}","fingerprint":"fp","operationTimestamp":${now},"recordedAt":${now},"expiresAt":-9007199254740995,"outcome":{"status":"pending"}}`
+      )
+    expect(pruneJournalWriterOperations(env.db, now)).toEqual([])
+    const count = () =>
+      Number(env.db.prepare('SELECT COUNT(*) AS c FROM agent_session_operations').get()?.c ?? 0)
+    expect(count()).toBe(1)
+    const decision = await env.openStore().admitGlobalOperation({
+      callerKey: 'good',
+      operationId: goodOp,
+      fingerprint: 'fp',
+      now
+    })
+    expect([decision.decision, count()]).toEqual(['admit', 2])
+  } finally {
+    env.close()
+  }
+})

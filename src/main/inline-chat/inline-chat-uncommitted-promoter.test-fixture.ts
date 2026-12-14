@@ -3,6 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect } from 'vitest'
+import type { AgentSessionRecordStore } from '../runtime/agent-session/records/agent-session-record-store'
+import type { RuntimeStore } from '../runtime/construction/runtime-store-contract'
+import type { OrcaRuntimeService } from '../runtime/orca-runtime'
+import { createBotUsageLimitHoldChecker } from '../workspaces/cleanup/workspace-cleanup-bot-usage-limit'
+import type { OpenChatIndexStore } from '../workspaces/cleanup/workspace-cleanup-open-chat-index'
+import { decideWorkspaceCleanups } from '../workspaces/cleanup/workspace-cleanup-removal-step'
+import { buildCleanupHoldSuite } from './inline-chat-trunk-keep-alive.test-fixture'
 import {
   classifyInlineChatAnchorForCreate,
   invalidateInlineChatAnchorResolverCaches,
@@ -249,5 +256,61 @@ export async function createPromoterTestRepo(
         currentWorktreeKey: extra.worktreeKey ?? defaultWt,
         hooks: { promoteUncommitted: extra.promoter ?? promoteUncommittedInlineChatAnchors }
       })
+  }
+}
+
+export async function assertAllCleanupViewsUnverified(
+  store: AgentSessionRecordStore
+): Promise<void> {
+  const { repo, targets, candidates } = buildCleanupHoldSuite()
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal RuntimeStore for usage-limit checker.
+  const runtimeStore = {
+    getRepos: () => [repo],
+    getSettings: () => ({}),
+    getProjects: () => []
+  } as unknown as RuntimeStore
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: idle runtime stub for decideWorkspaceCleanups.
+  const runtime = {
+    listTerminals: async () => ({ terminals: [], truncated: false }),
+    getLocalProvider: () => ({ listProcesses: async () => [] })
+  } as unknown as OrcaRuntimeService
+  const base = {
+    getRecord: store.getRecord,
+    listVisibleSessionIds: store.listVisibleSessionIds,
+    listBackgroundSessionIds: store.listBackgroundSessionIds,
+    isSessionTabVisible: store.isSessionTabVisible,
+    isSessionInBackground: store.isSessionInBackground,
+    listWorkspaceSessions: store.listWorkspaceSessions,
+    isSessionUnreadable: store.isSessionUnreadable,
+    hasUnreadableOpenHoldForWorkspace: store.hasUnreadableOpenHoldForWorkspace
+  }
+  const views: OpenChatIndexStore[] = [
+    store,
+    { ...base, onRecordsChanged: store.onRecordsChanged },
+    base
+  ]
+  for (const [i, view] of views.entries()) {
+    const checker = createBotUsageLimitHoldChecker({
+      store: runtimeStore,
+      getHost: () => ({
+        deps: { store: view },
+        usageLimitContinue: { readCleanupUsageLimitWait: async () => 'waiting' }
+      })
+    })
+    try {
+      const checks = await Promise.all(targets.map((t) => checker.checkWorkspace({ ...t, repo })))
+      expect(checks).toEqual(targets.map(() => 'unverified'))
+      if (i === 0) {
+        const res = await decideWorkspaceCleanups(runtime, candidates, 1e10, {
+          store: runtimeStore,
+          usageLimitChecker: checker
+        })
+        expect(res).toEqual(
+          targets.map(() => ({ action: 'keep', cause: 'bot-storage-unverified', reason: 'merged' }))
+        )
+      }
+    } finally {
+      checker.dispose()
+    }
   }
 }

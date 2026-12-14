@@ -23,7 +23,10 @@ import { selectScannedWorkspaceCleanupWorktrees } from '../../../ipc/workspace-c
 import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../../native-chat/agent-session-journal/database/journal-domain-schema-001'
 import type { JournalSqlDatabase } from '../../../native-chat/agent-session-journal/database/journal-sql-database'
 import { loadAgentSessionStoreRows } from '../../../runtime/agent-session/records/agent-session-record-rows'
+import { openRawJournalDomainStore } from '../../../runtime/agent-session/records/agent-session-record-store-test-harness'
 import { AgentSessionRecordStore } from '../../../runtime/agent-session/records/agent-session-record-store'
+import { assertAllCleanupViewsUnverified } from '../../../inline-chat/inline-chat-uncommitted-promoter.test-fixture'
+import { encodeCleanupHoldRecord } from '../../../native-chat/agent-session-wire/host/testing/structured-agent-session-rest-test-rig.test-fixture'
 import type { RuntimeStore } from '../../../runtime/construction/runtime-store-contract'
 import type { OrcaRuntimeService } from '../../../runtime/orca-runtime'
 import SyncDatabase from '../../../sqlite/sync-database'
@@ -811,5 +814,39 @@ describe('Workspace cleanup identity, 1-to-1 evidence join, and unreadable-open 
       outcome: 'removed',
       reason: 'merged'
     })
+  })
+
+  it('Stage 1 R13 P1-2: invalid UTF-8 or NULL session_id rows fail closed on recorded and backfilled tab DBs with or without a dangling tab', async () => {
+    const innerId = '11111111-1111-4111-8111-111111111111'
+    const ubuntuRec = encodeCleanupHoldRecord(
+      innerId,
+      'repo::\\\\wsl$\\Ubuntu\\home\\user\\repo',
+      'Ubuntu'
+    )
+    for (const expr of ["X'FFFE'", "CAST(X'FFFE' AS TEXT)", 'NULL']) {
+      for (const danglingTab of [false, true]) {
+        const env = openRawJournalDomainStore([], 'orca-r13-p1-2-')
+        try {
+          env.db
+            .prepare(
+              `INSERT INTO agent_session_records (session_id, record_json) VALUES (${expr}, ?)`
+            )
+            .run(ubuntuRec)
+          if (danglingTab) {
+            env.db
+              .prepare(
+                'INSERT INTO agent_session_tabs (tab_id, session_id, position) VALUES (?,?,0)'
+              )
+              .run('tab-1', innerId)
+          }
+          env.db.exec(
+            "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
+          )
+          await assertAllCleanupViewsUnverified(env.openStore())
+        } finally {
+          env.close()
+        }
+      }
+    }
   })
 })
