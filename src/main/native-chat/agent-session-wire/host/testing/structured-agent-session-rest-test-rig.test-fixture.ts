@@ -41,6 +41,7 @@ import {
   agentSessionLeaseFixture,
   agentSessionRecordFixture
 } from '../../../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
+import { isAgentSessionRefusalError } from '../../../../../shared/agent-session/failures/agent-session-wire-refusals'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../../shared/execution-host/execution-host'
 
 export const REST_TEST_CALLER = { callerKey: 'client-1' }
@@ -302,3 +303,16 @@ export const encodeCleanupHoldRecord = (
       }
     })
   )
+
+export const TAB_ID_TAKEN = 'agent_session_conflict:tabIdTaken'
+
+export const tabRefusalOf = async (run: () => unknown): Promise<string | null> => {
+  try {
+    await run()
+    return null
+  } catch (error) {
+    return isAgentSessionRefusalError(error)
+      ? `${error.refusal.code}:${String(error.refusal.details?.reason)}`
+      : String(error)
+  }
+}

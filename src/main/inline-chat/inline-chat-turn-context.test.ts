@@ -3,6 +3,7 @@ import type { AgentJournalSubmission } from '../../shared/agent-session/journal/
 import { AGENT_JOURNAL_THREAD_SCOPE } from '../../shared/agent-session/journal/agent-session-journal-types'
 import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
 import type { AgentSessionProviderHandleLink } from '../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
+import { withR14TabStore } from './inline-chat-git-rename-tracker.test-fixture'
 import { agentSessionInstructionsContext } from '../runtime/agent-session/records/agent-session-instructions-receipt'
 import { structuredAgentSessionRideAlong } from '../native-chat/agent-session-wire/structured-agent-session-ride-along'
 import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
@@ -850,5 +851,28 @@ describe('createInlineChatTurnContext and routeStructuredAgentSessionTurnContext
     expect(botHandedOver).toEqual(['sess_look_bot'])
     expect(botEnded).toEqual(['sess_look_bot'])
     expect(botReplied).toEqual(['sess_look_bot:t-bot'])
+  })
+
+  it('Stage 1 R14 P1-1c: duplicate session_id across two tab_ids protects both rows from overwrite/deletion while allowing unrelated writes', async () => {
+    await withR14TabStore(
+      undefined,
+      async ({ db, openStore, chats: { a, c, e }, req, refusal, taken, mayHold, unverified }) => {
+        db.exec(`INSERT INTO agent_session_tabs VALUES ('tab-1','${a}',0),('tab-2','${a}',1)`)
+        const store = openStore()
+        for (const t of ['tab-2', 'tab-1']) {
+          const r1 = await refusal(() => store.setSessionTabVisibility(c, true, t))
+          const r2 = await refusal(() => store.reserveOwner(req(e, t, t)))
+          expect([r1, r2]).toEqual([taken, taken])
+        }
+        await store.setSessionTabVisibility(a, false)
+        await store.setSessionTabVisibility(c, true, 'tab-c')
+        const rows = db
+          .prepare("SELECT tab_id||':'||session_id AS s FROM agent_session_tabs ORDER BY tab_id")
+          .all()
+          .map((r) => r.s)
+        expect([rows, mayHold(db, a)]).toEqual([[`tab-1:${a}`, `tab-2:${a}`, `tab-c:${c}`], true])
+        await unverified(openStore())
+      }
+    )
   })
 })

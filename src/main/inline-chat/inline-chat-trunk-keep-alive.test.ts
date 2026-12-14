@@ -14,6 +14,13 @@ import {
 } from './inline-chat-trunk-keep-alive'
 import { extractLocalTrunkBranchRef } from './inline-chat-trunk-worktree-guard'
 import {
+  TAB_ID_TAKEN,
+  tabRefusalOf
+} from '../native-chat/agent-session-wire/host/testing/structured-agent-session-rest-test-rig.test-fixture'
+import { agentSessionTabIndexMayHold } from '../runtime/agent-session/records/agent-session-tab-index-holds'
+import { withR14TabStore } from './inline-chat-git-rename-tracker.test-fixture'
+import { makeTabReserveRequest } from './inline-chat-turn-context.test-fixture'
+import {
   anchored,
   cleanupKeepAliveTempDirs,
   cleanupKeepAliveTestCase,
@@ -27,6 +34,7 @@ import {
   makeDb,
   makeTempDir,
   pruneUnreachableObjects,
+  R14_TAB_CHATS,
   resolveGitIdentity,
   resolveWt,
   runGit,
@@ -833,3 +841,36 @@ describeWithGit(
     })
   }
 )
+
+it('Stage 1 R14 P2-1: out-of-safe-integer tab positions avoid RangeError, protect unsafe rows, and compact MAX_SAFE_INTEGER', async () => {
+  const { a, c, d, e } = R14_TAB_CHATS
+  const posSql = "SELECT CAST(position AS TEXT) AS p FROM agent_session_tabs WHERE tab_id='tab-a'"
+  const listSql = 'SELECT tab_id, session_id, position FROM agent_session_tabs ORDER BY position'
+  for (const pos of ['-9007199254740995', '9007199254740995']) {
+    await withR14TabStore(
+      (db) => db.exec(`INSERT INTO agent_session_tabs VALUES ('tab-a','${a}',${pos})`),
+      async ({ db, store }) => {
+        await store.setSessionTabVisibility(c, true, 'tab-c')
+        expect([
+          agentSessionTabIndexMayHold(db, a),
+          agentSessionTabIndexMayHold(db, c),
+          db.prepare(posSql).get()?.p,
+          await tabRefusalOf(() => store.setSessionTabVisibility(d, true, 'tab-a')),
+          await tabRefusalOf(() => store.reserveOwner(makeTabReserveRequest(e, 'unsafe', 'tab-a')))
+        ]).toEqual([true, true, pos, TAB_ID_TAKEN, TAB_ID_TAKEN])
+      }
+    )
+  }
+  await withR14TabStore(
+    (db) => db.exec(`INSERT INTO agent_session_tabs VALUES ('tab-a','${a}',9007199254740991)`),
+    async ({ db, store }) => {
+      await store.setSessionTabVisibility(c, true, 'tab-c')
+      expect(db.prepare(listSql).all()).toEqual([
+        { tab_id: 'tab-a', session_id: a, position: 0 },
+        { tab_id: 'tab-c', session_id: c, position: 1 }
+      ])
+      await store.setSessionTabVisibility(c, false)
+      expect(db.prepare(listSql).all()).toEqual([{ tab_id: 'tab-a', session_id: a, position: 0 }])
+    }
+  )
+})

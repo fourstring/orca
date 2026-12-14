@@ -312,3 +312,10 @@ export async function runR4WslAndFolderSuffixHoldMatrix(
   )
   return { badDistroResults, badFolderResults, validDistroScoped, validFolderSibling }
 }
+
+const BF = "'background_sessions_backfilled'"
+export const R14_BACKFILL_CASES: readonly [string, boolean][] = [
+  [`(${BF},'1'),(CAST(${BF} AS BLOB),'1')`, true],
+  [`(CAST(${BF} AS BLOB),'1')`, true],
+  [`(${BF},'1')`, false]
+]

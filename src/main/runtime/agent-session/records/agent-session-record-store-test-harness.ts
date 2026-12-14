@@ -313,3 +313,12 @@ export function openRawJournalDomainStore(
   const close = () => (db.close(), rmSync(root, { recursive: true, force: true }))
   return { root, db, store: openStore(), openStore, countSql, close }
 }
+
+export const r14CorruptTabExprs = (a: string): readonly string[] => [
+  `'${a}'||char(0)||'bad'`,
+  "X'FFFE'",
+  `CAST('${a}' AS BLOB)`,
+  "CAST(X'FFFE' AS TEXT)",
+  "''",
+  "'bad'"
+]

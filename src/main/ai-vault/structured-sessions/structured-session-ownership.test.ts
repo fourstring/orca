@@ -30,6 +30,15 @@ import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../native-chat/agent-session-journ
 import { journalDomainDatabasePath } from '../../native-chat/agent-session-journal/database/journal-host-database'
 import { setStructuredAgentSessionHost } from '../../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import { getProfileUserDataPath } from '../../orca-profiles/profile-storage-paths'
+import { withR14TabStore } from '../../inline-chat/inline-chat-git-rename-tracker.test-fixture'
+import { R14_TAB_CHATS } from '../../inline-chat/inline-chat-trunk-keep-alive.test-fixture'
+import { makeTabReserveRequest } from '../../inline-chat/inline-chat-turn-context.test-fixture'
+import { assertAllCleanupViewsUnverified } from '../../inline-chat/inline-chat-uncommitted-promoter.test-fixture'
+import {
+  TAB_ID_TAKEN,
+  tabRefusalOf
+} from '../../native-chat/agent-session-wire/host/testing/structured-agent-session-rest-test-rig.test-fixture'
+import { agentSessionTabIndexMayHold } from '../../runtime/agent-session/records/agent-session-tab-index-holds'
 import { AgentSessionRecordsChanged } from '../../runtime/agent-session/records/agent-session-records-changed'
 import type { AgentSessionStoreState } from '../../runtime/agent-session/records/agent-session-store-state'
 import SyncDatabase from '../../sqlite/sync-database'
@@ -815,4 +824,36 @@ it('retries mid-read invalidation so the first caller asking about newly committ
   const restored = await listNow()
   expect(restored.sessions.map((s) => s.sessionId)).toEqual([ordId, remId])
   expect(restored.hiddenRowCount).toBe(1)
+})
+
+it('Stage 1 R14 P1-1b: enforces explicit protected tab_id refusals across recorded/unrecorded stores before and after unrelated writes', async () => {
+  const { a, c, d, e } = R14_TAB_CHATS
+  const req = (k: string) => makeTabReserveRequest(e, k, 'tab-1')
+  const hex =
+    "SELECT hex(CAST(session_id AS BLOB)) AS h FROM agent_session_tabs WHERE tab_id='tab-1'"
+  for (const recorded of [true, false]) {
+    await withR14TabStore(
+      (db) => db.exec("INSERT INTO agent_session_tabs VALUES ('tab-1',X'FFFE',0)"),
+      async ({ db, store, openStore }) => {
+        for (const s of ['before', 'after'] as const) {
+          if (s === 'after') {
+            await store.setSessionTabVisibility(d, true, 'tab-d')
+          }
+          const got = [
+            await tabRefusalOf(() => store.setSessionTabVisibility(c, true, 'tab-1')),
+            await tabRefusalOf(() => store.founding.prepare(req(`fp-${s}`))),
+            await tabRefusalOf(() => store.founding.commit(req(`fc-${s}`))),
+            await tabRefusalOf(() => store.reserveOwner(req(`ro-${s}`)))
+          ]
+          expect(got).toEqual([TAB_ID_TAKEN, TAB_ID_TAKEN, TAB_ID_TAKEN, TAB_ID_TAKEN])
+        }
+        expect([db.prepare(hex).get()?.h, agentSessionTabIndexMayHold(db, a)]).toEqual([
+          'FFFE',
+          true
+        ])
+        await assertAllCleanupViewsUnverified(openStore())
+      },
+      recorded
+    )
+  }
 })

@@ -19,6 +19,7 @@ import type {
   TurnEndedRows,
   TurnEndedVerdict
 } from '../native-chat/agent-session-wire/structured-agent-session-turn-context'
+import type { AgentSessionReserveRequest } from '../runtime/agent-session/ownership/agent-session-reservation-admission'
 import {
   closeTestAgentSessionDatabase,
   openTestAgentSessionDatabase
@@ -289,4 +290,27 @@ export function makeBotWiringHostHarness(
     })
   }
   return { hostDeps, botHandedOver, botEnded, botReplied }
+}
+
+let tabReserveOpSeq = 0
+export const makeTabReserveRequest = (
+  sessionId: string,
+  opTag: string,
+  surfaceTabId?: string,
+  purpose?: AgentSessionReserveRequest['purpose']
+): AgentSessionReserveRequest => {
+  const now = 1_800_000_000_000
+  const opId = `${now}-${(++tabReserveOpSeq).toString(16).padStart(32, '0')}`
+  return {
+    ...agentSessionRecordFixture(agentSessionLeaseFixture({ sessionId })),
+    ...(surfaceTabId !== undefined ? { surfaceTabId } : {}),
+    ...(purpose !== undefined ? { purpose } : {}),
+    expectedFence: null,
+    spawnToken: `spawn-${opTag}`,
+    claimKeyId: 'claim-1',
+    handoffOperationId: null,
+    probe: { outcome: 'pid-absent' },
+    operation: { callerKey: 'caller', operationId: opId, fingerprint: `fp:${opTag}:${opId}` },
+    now
+  }
 }

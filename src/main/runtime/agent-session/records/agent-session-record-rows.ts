@@ -199,8 +199,8 @@ export function loadAgentSessionStoreRows(
   }
   const tabsLoad = loadAgentSessionStoreTabsWithStatus(db)
   state.sessionTabs = tabsLoad.sessionTabs
-  if (tabsLoad.hasUnreadableEntries) {
-    markStoreStateSessionTabsUnreadable(state)
+  if (tabsLoad.hasUnreadableEntries || tabsLoad.protectedTabIds.size > 0) {
+    markStoreStateSessionTabsUnreadable(state, tabsLoad.protectedTabIds)
   }
   return { ...state, clearPredecessors: clearPredecessors.finish() }
 }

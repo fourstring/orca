@@ -27,9 +27,12 @@ import {
 import { encodeCleanupHoldRecord } from '../native-chat/agent-session-wire/host/testing/structured-agent-session-rest-test-rig.test-fixture'
 import { openRawJournalDomainStore } from '../runtime/agent-session/records/agent-session-record-store-test-harness'
 import { tabTableHasUnreadableEntries } from '../runtime/agent-session/records/agent-session-records-changed'
+import { R14_BACKFILL_CASES } from '../runtime/agent-session/records/agent-session-record-store-persistence.test-fixture'
+import { withR14TabStore } from './inline-chat-git-rename-tracker.test-fixture'
 import {
   agentSessionTabIndexMayHold,
-  loadAgentSessionStoreTabs
+  loadAgentSessionStoreTabs,
+  loadAgentSessionStoreTabsWithStatus
 } from '../runtime/agent-session/records/agent-session-tab-index-holds'
 
 const describeWithGit = GIT_AVAILABLE ? describe : describe.skip
@@ -844,5 +847,24 @@ it('Stage 1 R13 P1-3: unrelated background tab writes preserve malformed backgro
     await assertAllCleanupViewsUnverified(reopened)
   } finally {
     env.close()
+  }
+})
+
+it('Stage 1 R14 P2-2: malformed background_sessions_backfilled meta keys match loadAgentSessionStoreTabsWithStatus', async () => {
+  const m = "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),"
+  for (const [vals, bad] of R14_BACKFILL_CASES) {
+    await withR14TabStore(
+      `${m}${vals}`,
+      async ({ db, store, chats: { a } }) => {
+        const u = loadAgentSessionStoreTabsWithStatus(db).hasUnreadableEntries
+        expect([agentSessionTabIndexMayHold(db, a), u, store.isSessionExplicitlyClosed(a)]).toEqual(
+          [bad, bad, !bad]
+        )
+        if (bad) {
+          await assertAllCleanupViewsUnverified(store)
+        }
+      },
+      false
+    )
   }
 })

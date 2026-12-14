@@ -32,6 +32,7 @@ import { closeStructuredAgentSessionChild } from '../runtime/agent-session/lifec
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import type * as StructuredSessionCreateModule from '../runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create'
 import { spawnWorkerThread } from '../worker-threads/worker-thread-spawn'
+import { withR14TabStore } from './inline-chat-git-rename-tracker.test-fixture'
 import { InlineChatDbWorkerClient } from './db-worker/inline-chat-db-worker-client'
 import { InlineChatEventBus } from './inline-chat-event-bus'
 import {
@@ -836,5 +837,27 @@ describe('InlineChatApprovalWatchdog (15-minute unviewed pending-approval timeou
     // 4. Shared DB worker stays healthy for subsequent operations.
     expect((await db.renameThread(seeded.thread.id, 'Still Healthy'))?.title).toBe('Still Healthy')
     await db.close()
+  })
+
+  it('Stage 1 R14 P1-1d: derived protected tab blocks ordinary founding while allowing inline-chat background founding', async () => {
+    await withR14TabStore(
+      undefined,
+      async ({ db, openStore, chats: { e }, derivedTab, req, refusal, taken }) => {
+        const tabE = derivedTab(e)
+        db.exec(`INSERT INTO agent_session_tabs VALUES ('${tabE}',X'FFFE',0)`)
+        const store = openStore()
+        const sql = `SELECT hex(CAST(session_id AS BLOB)) AS h FROM agent_session_tabs WHERE tab_id='${tabE}'`
+        const r1 = await refusal(() => store.founding.prepare(req(e, 'ord-p')))
+        const r2 = await refusal(() => store.founding.commit(req(e, 'ord-c')))
+        const ok = await store.founding.commit(req(e, 'inl-c', undefined, 'inline-chat'))
+        expect([
+          r1,
+          r2,
+          ok.disposition,
+          store.isSessionInBackground(e),
+          db.prepare(sql).get()?.h
+        ]).toEqual([taken, taken, 'created', true, 'FFFE'])
+      }
+    )
   })
 })

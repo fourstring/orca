@@ -4,6 +4,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect } from 'vitest'
 import type { AiVaultSession } from '../../shared/ai-vault/contracts/ai-vault-types'
+import { R14_TAB_FIXTURE } from '../ai-vault/scanner-fixtures/session-scanner-test-fixtures'
+import { openRawJournalDomainStore } from '../runtime/agent-session/records/agent-session-record-store-test-harness'
+import type SyncDatabase from '../sqlite/sync-database'
+import { R14_TAB_CHATS, r14TabRows } from './inline-chat-trunk-keep-alive.test-fixture'
 import type { RuntimeStore } from '../runtime/construction/runtime-store-contract'
 import { sweepDeletedWorkspaceChatHistory } from '../workspaces/cleanup/chat-history/deleted-workspace-chat-history'
 import { R4_CODEX_ID } from './inline-chat-lifecycle-maintenance.test-fixture'
@@ -291,4 +295,25 @@ export async function runRealCodexSweepShouldDelete(
     }
   })
   return shouldDelete
+}
+
+export async function withR14TabStore(
+  seed: string | ((db: SyncDatabase) => void) | undefined,
+  run: (
+    env: ReturnType<typeof openRawJournalDomainStore> &
+      typeof R14_TAB_FIXTURE & { chats: typeof R14_TAB_CHATS }
+  ) => Promise<void>,
+  recorded = true
+): Promise<void> {
+  const env = openRawJournalDomainStore(r14TabRows(R14_TAB_FIXTURE.encodeHold), 'orca-r14-')
+  try {
+    const meta = recorded
+      ? "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
+      : ''
+    env.db.exec(meta)
+    ;(typeof seed === 'string' ? () => env.db.exec(seed) : () => seed?.(env.db))()
+    await run({ ...env, store: env.openStore(), ...R14_TAB_FIXTURE, chats: R14_TAB_CHATS })
+  } finally {
+    env.close()
+  }
 }

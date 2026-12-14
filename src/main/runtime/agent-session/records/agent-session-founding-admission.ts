@@ -13,6 +13,11 @@ import {
   type AgentSessionReserveRequest,
   type AgentSessionReserveResult
 } from '../ownership/agent-session-reservation-admission'
+import { structuredAgentSessionTabId } from '../../../../shared/agent-session/view/structured-agent-session-projection'
+import {
+  assertNoProtectedSessionTabsClaimed,
+  assertProtectedSessionTabUnheld
+} from './agent-session-records-changed'
 import { assertReservedTabUnheld, setAgentSessionTabVisibility } from './agent-session-tab-table'
 import {
   selectWritableAgentSessionRecord,
@@ -62,6 +67,13 @@ export function commitAgentSessionFounding(
     throw error
   }
   assertReservedTabUnheld(state, request, legacyIds)
+  assertProtectedSessionTabUnheld(
+    state,
+    request.surfaceTabId ??
+      (request.purpose === 'inline-chat'
+        ? undefined
+        : structuredAgentSessionTabId(request.sessionId))
+  )
   const founded = foundAgentSessionRecord(request, request)
   const record = request.adoptedHandleLink
     ? { ...founded, providerHandleChain: [request.adoptedHandleLink] }
@@ -80,5 +92,6 @@ export function commitAgentSessionFounding(
   } else {
     setAgentSessionTabVisibility(state, request.sessionId, true, request.surfaceTabId, legacyIds)
   }
+  assertNoProtectedSessionTabsClaimed(state, state.sessionTabs)
   return { record, disposition: 'created', operationRow }
 }

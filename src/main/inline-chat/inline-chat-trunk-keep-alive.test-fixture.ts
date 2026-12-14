@@ -308,3 +308,15 @@ export function buildCleanupHoldSuite(): {
   }))
   return { repo, targets, candidates }
 }
+
+const [r14A, r14C, r14D, r14E, r14F] = ['1', '3', '4', '5', '6'].map(
+  (n) => `${n.repeat(8)}-${n.repeat(4)}-4${n.repeat(3)}-8${n.repeat(3)}-${n.repeat(12)}`
+)
+export const R14_TAB_CHATS = { a: r14A, c: r14C, d: r14D, e: r14E, f: r14F }
+export const r14TabRows = (
+  enc: (id: string, ws: string, distro: string | null) => string
+): [string, string][] => [
+  [r14A, enc(r14A, 'repo::\\\\wsl$\\Ubuntu\\home\\user\\repo', 'Ubuntu')],
+  [r14C, enc(r14C, 'repo::C:/Repo/Other', null)],
+  [r14D, enc(r14D, 'repo::C:/Repo/Other', null)]
+]

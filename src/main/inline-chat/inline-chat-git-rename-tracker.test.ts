@@ -6,6 +6,7 @@ import {
   agentSessionProviderHandleKey,
   codexProviderHandle
 } from '../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
+import { r14CorruptTabExprs } from '../runtime/agent-session/records/agent-session-record-store-test-harness'
 import { GitCommandTimeoutError } from '../../shared/git/commands/git-command-timeout'
 import { gitExecFileAsync, gitExecFileAsyncBuffer } from '../git/command-runner/git-exec-file'
 import { invalidateGitStatusReads } from '../git/source-control/git-read-cache-invalidation'
@@ -47,7 +48,8 @@ import {
   makeDb,
   runGit,
   runRealCodexSweepShouldDelete,
-  setupRepo
+  setupRepo,
+  withR14TabStore
 } from './inline-chat-git-rename-tracker.test-fixture'
 
 const describeWithGit = GIT_AVAILABLE ? describe : describe.skip
@@ -846,6 +848,24 @@ describe('Stage 2 R5 domain DB worker regressions', () => {
       await client.retired()
       rmSync(bundleRoot, { recursive: true, force: true })
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('Stage 1 R14 P1-1a: protects all 6 corrupt session_id shapes on derived tab_id across setSessionTabVisibility and showSessionTabs', async () => {
+    for (let i = 0; i < 6; i += 1) {
+      await withR14TabStore(undefined, async (x) => {
+        const { a, c } = x.chats
+        const tab = x.derivedTab(c)
+        x.db.exec(`INSERT INTO agent_session_tabs VALUES ('${tab}',${r14CorruptTabExprs(a)[i]},0)`)
+        const snap = `SELECT typeof(session_id)||':'||hex(CAST(session_id AS BLOB)) AS v FROM agent_session_tabs WHERE tab_id='${tab}'`
+        const before = x.db.prepare(snap).get()?.v
+        const store = x.openStore()
+        const r1 = await x.refusal(() => store.setSessionTabVisibility(c, true))
+        const r2 = await x.refusal(() => store.showSessionTabs([c]))
+        const got = [r1, r2, x.db.prepare(snap).get()?.v, x.mayHold(x.db, a)]
+        expect(got).toEqual([x.taken, x.taken, before, true])
+        await x.unverified(x.openStore())
+      })
     }
   })
 })

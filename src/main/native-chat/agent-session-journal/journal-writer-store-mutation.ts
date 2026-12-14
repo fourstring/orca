@@ -13,7 +13,10 @@ import {
   loadSelectedAgentSessionRecordRow
 } from '../../runtime/agent-session/records/agent-session-record-rows'
 import type Database from '../../sqlite/sync-database'
-import { markStoreStateSessionTabsUnreadable } from '../../runtime/agent-session/records/agent-session-records-changed'
+import {
+  assertNoProtectedSessionTabsClaimed,
+  markStoreStateSessionTabsUnreadable
+} from '../../runtime/agent-session/records/agent-session-records-changed'
 import {
   agentSessionTabIndexMayHold,
   loadAgentSessionStoreTabsWithStatus
@@ -84,8 +87,8 @@ export function resolveJournalWriterStoreMutation(
   ) {
     const tabsLoad = loadAgentSessionStoreTabsWithStatus(db)
     state.sessionTabs = tabsLoad.sessionTabs
-    if (tabsLoad.hasUnreadableEntries) {
-      markStoreStateSessionTabsUnreadable(state)
+    if (tabsLoad.hasUnreadableEntries || tabsLoad.protectedTabIds.size > 0) {
+      markStoreStateSessionTabsUnreadable(state, tabsLoad.protectedTabIds)
     }
   }
   const recordIds = [
@@ -214,6 +217,7 @@ export function resolveJournalWriterStoreMutation(
                 )
               : undefined
         })
+  assertNoProtectedSessionTabsClaimed(state, draft.sessionTabs)
   if (runtime) {
     for (const [id, after] of draft.records) {
       const before = state.records.get(id)

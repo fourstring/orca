@@ -19,6 +19,9 @@ import {
 import { kiroHomeFromSessionFilePath } from '../../../../shared/ai-vault/resume/ai-vault-resume-path'
 import { buildAiVaultLocalResumeStartup } from '../../../../shared/ai-vault/resume/ai-vault-resume-startup'
 import { createAiVaultScopeCwdMatcher } from '../../../../shared/ai-vault/scanning/ai-vault-scope-cwd-match'
+import { withR14TabStore } from '../../../inline-chat/inline-chat-git-rename-tracker.test-fixture'
+import { R14_TAB_CHATS } from '../../../inline-chat/inline-chat-trunk-keep-alive.test-fixture'
+import { makeTabReserveRequest } from '../../../inline-chat/inline-chat-turn-context.test-fixture'
 import { SessionSearchDirectoryListings } from '../../../ai-vault-search/discovery/session-search-directory-listings'
 import {
   discoverSessionSearchCandidates,
@@ -835,5 +838,20 @@ describe('Kiro V3 end-to-end discovery, search indexing, dedup, and native chat 
     } finally {
       rmSync(bundleRoot, { recursive: true, force: true })
     }
+  })
+
+  it('Stage 1 R14 P1-1e: clean store allows non-colliding tab writes, reserveOwner, and founding.commit', async () => {
+    const { c, e, f } = R14_TAB_CHATS
+    await withR14TabStore(undefined, async ({ store }) => {
+      await store.setSessionTabVisibility(c, true, 'tab-c')
+      const r = await store.reserveOwner(makeTabReserveRequest(e, 'ok-r', 'tab-e'))
+      const d = await store.founding.commit(makeTabReserveRequest(f, 'ok-f', 'tab-f'))
+      expect([
+        r.disposition,
+        d.disposition,
+        store.getSessionTabId(c),
+        store.getSessionTabId(f)
+      ]).toEqual(['created', 'created', 'tab-c', 'tab-f'])
+    })
   })
 })

@@ -49,6 +49,7 @@ import {
   agentSessionAccountHomesEqual,
   type AgentSessionAccountHome
 } from '../../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
+import { assertProtectedSessionTabUnheld } from '../records/agent-session-records-changed'
 import {
   assertReservedTabUnheld,
   setAgentSessionTabVisibility
@@ -190,6 +191,7 @@ export function applyAgentSessionReservation(
       throw agentSessionRefusalError('agent_session_checkpoint_stale', { reason: 'recordMissing' })
     }
     assertReservedTabUnheld(state, request, legacyIds)
+    assertProtectedSessionTabUnheld(state, request.surfaceTabId)
     return { record: createAgentSessionRecord(request, reservation), disposition: 'created' }
   }
   const existing = selected.record
@@ -210,6 +212,7 @@ export function applyAgentSessionReservation(
     throw agentSessionRefusalError('agent_session_conflict', { reason: 'sessionExists' })
   }
   assertReservedTabUnheld(state, request, legacyIds)
+  assertProtectedSessionTabUnheld(state, request.surfaceTabId)
   const pinned =
     !existing.launchArgs && request.launchArgs
       ? { ...existing, launchArgs: [...request.launchArgs], updatedAt: request.now }
@@ -235,19 +238,17 @@ export function assertAdoptedConversationUnowned(
   }
   const root = agentSessionProviderHandleRoot(adopted.handle)
   for (const record of listAgentSessionConversations(state)) {
-    if (record.sessionId === request.sessionId) {
-      continue
-    }
     // Only the conversation a chat continues now: an earlier link no longer holds anything.
     const head = record.providerHandleChain.at(-1)
-    const holdsSameConversation =
-      !!head &&
+    if (
+      record.sessionId !== request.sessionId &&
+      head &&
       (agentSessionProviderHandleRoot(head.handle) === root ||
         // One id from two chat agents that open the same conversations (`opencode`, `opencode2`).
         (head.handle.transport === adopted.handle.transport &&
           head.handle.nativeId === adopted.handle.nativeId &&
           chatAgentsShareConversations(head.handle.agent, adopted.handle.agent)))
-    if (holdsSameConversation) {
+    ) {
       throw agentSessionRefusalError('agent_session_conflict', {
         reason: 'conversationHeldElsewhere',
         owner: { sessionId: record.sessionId, workspaceId: record.location.workspaceId }
