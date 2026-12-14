@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import fs from 'node:fs'
 import { basename, resolve } from 'node:path'
 import type { backup, BackupOptions, DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
@@ -128,14 +128,17 @@ class SyncDatabase {
   constructor(path: SqlitePath, options: SyncDatabaseOptions = {}) {
     this.label = basename(String(path))
     this.readOnly = options.readonly === true
-    if (options.fileMustExist && path !== ':memory:' && !existsSync(path)) {
+    if (options.fileMustExist && path !== ':memory:' && !fs.existsSync(path)) {
       throw new Error(`SQLite database does not exist: ${String(path)}`)
     }
     const DatabaseSync = loadDatabaseSync()
     const existingWritableUri =
-      options.fileMustExist && !options.readonly && !('bun' in process.versions)
+      options.fileMustExist || ('bun' in process.versions && options.readonly === true)
         ? toSqliteExistingWritableUri(path)
         : null
+    if (options.fileMustExist && !options.readonly && path !== ':memory:' && !existingWritableUri) {
+      throw new Error(`Cannot open existing SQLite database safely: ${String(path)}`)
+    }
     const openDb = (readOnly: boolean | undefined): DatabaseSync =>
       new DatabaseSync(!readOnly && existingWritableUri ? existingWritableUri : path, {
         readOnly,
@@ -149,7 +152,7 @@ class SyncDatabase {
       'bun' in process.versions &&
       options.readonly === true &&
       this.isWalIndexMissing() &&
-      existsSync(path)
+      fs.existsSync(path)
     ) {
       let bootstrap: DatabaseSync | undefined
       try {

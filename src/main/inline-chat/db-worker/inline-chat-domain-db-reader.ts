@@ -26,6 +26,16 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function openReadOnlyDomainDb(domainDbPath: string): SyncDatabase {
+  const db = new SyncDatabase(domainDbPath, {
+    readonly: true,
+    fileMustExist: true,
+    timeout: DOMAIN_READ_TIMEOUT_MS
+  })
+  db.pragma('query_only = ON')
+  return db
+}
+
 export function readDomainSessionMetadata(
   domainDbPath: string,
   sessionIds: readonly string[],
@@ -39,12 +49,7 @@ export function readDomainSessionMetadata(
   let db: SyncDatabase | null = null
   let warning: string | undefined
   try {
-    db = new SyncDatabase(domainDbPath, {
-      readonly: true,
-      fileMustExist: true,
-      timeout: DOMAIN_READ_TIMEOUT_MS
-    })
-    db.pragma('query_only = ON')
+    db = openReadOnlyDomainDb(domainDbPath)
     const hasRecords = missingProviders.length > 0 && hasSqliteTable(db, 'agent_session_records')
     const hasJournal =
       hasSqliteTable(db, 'journal_chat_state') && hasSqliteTable(db, 'journal_items')
@@ -119,12 +124,7 @@ export function readDomainForgottenChatTombstones(
   let db: SyncDatabase | null = null
   let warning: string | undefined
   try {
-    db = new SyncDatabase(domainDbPath, {
-      readonly: true,
-      fileMustExist: true,
-      timeout: DOMAIN_READ_TIMEOUT_MS
-    })
-    db.pragma('query_only = ON')
+    db = openReadOnlyDomainDb(domainDbPath)
     if (!hasSqliteTable(db, 'agent_session_store_meta')) {
       return { tombstones: [] }
     }
@@ -172,7 +172,7 @@ function statOptionalSync(
   }
 }
 
-/** Captures a coherent main + `-wal` + main-recheck file identity stamp synchronously inside the worker. */
+/** Captures a coherent main + `-wal` + main + `-wal` file identity stamp synchronously inside the worker. */
 function readCoherentDomainFileStampSync(
   domainDbPath: string
 ):
@@ -186,8 +186,8 @@ function readCoherentDomainFileStampSync(
   if (mainBefore.kind === 'unreadable') {
     return { kind: 'unreadable', reason: 'Domain database file could not be inspected' }
   }
-  const wal = statOptionalSync(`${domainDbPath}-wal`)
-  if (wal.kind === 'unreadable') {
+  const walBefore = statOptionalSync(`${domainDbPath}-wal`)
+  if (walBefore.kind === 'unreadable') {
     return { kind: 'unreadable', reason: 'Domain database WAL file could not be inspected' }
   }
   const mainAfter = statOptionalSync(domainDbPath)
@@ -197,47 +197,42 @@ function readCoherentDomainFileStampSync(
   if (mainAfter.token !== mainBefore.token) {
     return { kind: 'changed' }
   }
-  return {
-    kind: 'present',
-    stamp: `${mainBefore.token}|${wal.kind === 'present' ? wal.token : ''}`
+  const walAfter = statOptionalSync(`${domainDbPath}-wal`)
+  if (walAfter.kind === 'unreadable') {
+    return { kind: 'unreadable', reason: 'Domain database WAL file could not be inspected' }
   }
+  const walBeforeToken = walBefore.kind === 'present' ? walBefore.token : ''
+  const walAfterToken = walAfter.kind === 'present' ? walAfter.token : ''
+  if (walAfterToken !== walBeforeToken) {
+    return { kind: 'changed' }
+  }
+  return { kind: 'present', stamp: `${mainBefore.token}|${walBeforeToken}` }
 }
 
 /** Reads raw `purpose = 'inline-chat'` rows from agent-session-domain.db; fails closed (`readable: false`) on any missing/corrupt/unreadable evidence or mid-read file change. */
 export function readDomainProviderHandleRows(domainDbPath: string): DomainProviderHandleReadResult {
+  const fail = (warning: string, changed?: boolean): DomainProviderHandleReadResult => ({
+    readable: false,
+    rows: [],
+    ...(changed ? { changed: true } : {}),
+    warning
+  })
   if (!isSqliteAvailable()) {
-    return { readable: false, rows: [], warning: 'SQLite is unavailable' }
+    return fail('SQLite is unavailable')
   }
   const beforeStamp = readCoherentDomainFileStampSync(domainDbPath)
   if (beforeStamp.kind === 'changed') {
-    return {
-      readable: false,
-      rows: [],
-      changed: true,
-      warning: 'Domain database file changed before read'
-    }
+    return fail('Domain database file changed before read', true)
   }
   if (beforeStamp.kind === 'unreadable') {
-    return {
-      readable: false,
-      rows: [],
-      warning: beforeStamp.reason
-    }
+    return fail(beforeStamp.reason)
   }
   let db: SyncDatabase | null = null
   try {
-    db = new SyncDatabase(domainDbPath, {
-      readonly: true,
-      fileMustExist: true,
-      timeout: DOMAIN_READ_TIMEOUT_MS
-    })
-    db.pragma('query_only = ON')
+    db = openReadOnlyDomainDb(domainDbPath)
+    db.exec('BEGIN DEFERRED')
     if (!hasSqliteTable(db, 'agent_session_records')) {
-      return {
-        readable: false,
-        rows: [],
-        warning: 'Domain database is missing agent_session_records table'
-      }
+      return fail('Domain database is missing agent_session_records table')
     }
     // Fail closed if any row cannot be parsed as a JSON object or has a non-text purpose field,
     // so corrupt inline-chat records can never silently drop out of the protected set.
@@ -257,11 +252,7 @@ export function readDomainProviderHandleRows(domainDbPath: string): DomainProvid
       )
       .get()
     if (corruptRow) {
-      return {
-        readable: false,
-        rows: [],
-        warning: 'Domain database contains malformed agent_session_records row'
-      }
+      return fail('Domain database contains malformed agent_session_records row')
     }
     const rawRows = db
       .prepare(
@@ -269,14 +260,11 @@ export function readDomainProviderHandleRows(domainDbPath: string): DomainProvid
          WHERE json_extract(record_json, '$.purpose') = 'inline-chat'`
       )
       .all()
+    db.exec('COMMIT')
     const rows: DomainProviderHandleRow[] = []
     for (const row of rawRows) {
       if (typeof row.session_id !== 'string' || typeof row.record_json !== 'string') {
-        return {
-          readable: false,
-          rows: [],
-          warning: 'Domain database returned unexpected inline-chat row column types'
-        }
+        return fail('Domain database returned unexpected inline-chat row column types')
       }
       rows.push({ sessionId: row.session_id, recordJson: row.record_json })
     }
@@ -285,24 +273,22 @@ export function readDomainProviderHandleRows(domainDbPath: string): DomainProvid
       afterStamp.kind === 'changed' ||
       (afterStamp.kind === 'present' && afterStamp.stamp !== beforeStamp.stamp)
     ) {
-      return {
-        readable: false,
-        rows: [],
-        changed: true,
-        warning: 'Domain database file changed during read'
-      }
+      return fail('Domain database file changed during read', true)
     }
     if (afterStamp.kind === 'unreadable') {
-      return {
-        readable: false,
-        rows: [],
-        warning: afterStamp.reason
-      }
+      return fail(afterStamp.reason)
     }
     return { readable: true, rows, fileStamp: beforeStamp.stamp }
   } catch (error) {
-    return { readable: false, rows: [], warning: errorText(error) }
+    return fail(errorText(error))
   } finally {
+    if (db?.isTransaction) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        // Best-effort read transaction rollback before closing.
+      }
+    }
     try {
       db?.close()
     } catch {

@@ -27,6 +27,7 @@ export class InlineChatDatabaseLifecycle {
       dbWorkerClient?: InlineChatDbWorkerClient
       now: () => number
       onOpened: (db: InlineChatDatabaseClient) => void
+      onDropped?: (stale: InlineChatDatabaseClient) => void
     }
   ) {}
 
@@ -91,10 +92,10 @@ export class InlineChatDatabaseLifecycle {
         }
         return cached
       } catch (error) {
-        if (!(error instanceof InlineChatDatabaseReplacedError)) {
-          throw error
+        if (error instanceof InlineChatDatabaseReplacedError) {
+          await this.dropStaleHandle(cached)
         }
-        await this.dropStaleHandle(cached)
+        throw error
       }
     }
     const dbPath = this.deps.resolveDbPath()
@@ -139,9 +140,17 @@ export class InlineChatDatabaseLifecycle {
     return this.disposePromise
   }
 
+  async dropIfReplaced(handle?: InlineChatDatabaseClient): Promise<void> {
+    const target = handle ?? this.db
+    if (target?.fileReplaced) {
+      await this.dropStaleHandle(target)
+    }
+  }
+
   private async dropStaleHandle(stale: InlineChatDatabaseClient): Promise<void> {
     if (this.db === stale) {
       this.db = null
+      this.deps.onDropped?.(stale)
     }
     await stale.close().catch(() => {})
   }

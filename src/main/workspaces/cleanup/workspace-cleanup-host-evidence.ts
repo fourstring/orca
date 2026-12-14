@@ -1,7 +1,10 @@
 // Host-level workspace filtering, Git-scan gating, and local editor/activity blockers for cleanup.
 import type { RuntimeStore } from '../../runtime/construction/runtime-store-contract'
 import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
-import { workspaceCleanupCheckoutAliasKey } from './workspace-cleanup-checkout-identity'
+import {
+  assignWorkspaceCleanupCandidatesToTargets,
+  workspaceCleanupCheckoutAliasKey
+} from './workspace-cleanup-checkout-identity'
 import { summaryHostId } from './workspace-cleanup-folder-membership'
 import { listClientUnsavedEditorWorktreeIds } from './workspace-cleanup-client-unsaved-editors'
 import { runtimeVisibleRepos } from '../../runtime/workspaces/catalog/runtime-visible-catalog'
@@ -9,15 +12,21 @@ import { isFolderRepo } from '../../../shared/repository/repo-kind'
 import type { Repo } from '../../../shared/repository/repo-types'
 import {
   isRepoOnCatalogHost,
-  LOCAL_EXECUTION_HOST_ID
+  LOCAL_EXECUTION_HOST_ID,
+  normalizeExecutionHostId
 } from '../../../shared/execution-host/execution-host'
 import type { RuntimeWorktreePsSummary } from '../../../shared/worktree/catalog/runtime-worktree-contracts'
 import {
   getPersistedWorkspaceCleanupActivityAt,
-  type WorkspaceCleanupBlocker
+  WORKSPACE_CLEANUP_TARGET_BATCH_LIMIT,
+  type WorkspaceCleanupBlocker,
+  type WorkspaceCleanupCandidate
 } from '../../../shared/workspace-cleanup/workspace-cleanup'
 import type { WorkspaceCleanupRules } from '../../../shared/workspace-cleanup/workspace-cleanup-policy'
 import type { WorkspaceCleanupEvaluationInput } from '../../../shared/workspace-cleanup/workspace-cleanup-evaluation'
+import { scanWorkspaceCleanup } from '../../ipc/workspace-cleanup/workspace-cleanup-scan'
+import type { WorkspaceCleanupGitEvidencePass } from '../../ipc/workspace-cleanup/workspace-cleanup-git-evidence-reuse'
+import type { BotAutomationIndex } from './workspace-cleanup-bot-automation-index'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -41,6 +50,125 @@ export function isOwnedCleanupSummary(
     summaryHostId(summary) === LOCAL_EXECUTION_HOST_ID &&
     summary.workspaceKind !== 'folder-workspace'
   )
+}
+
+/** Reads complete owned worktree ID multiplicity from an unfiltered listing to prove alias uniqueness on narrowed rechecks. */
+export async function readCompleteOwnedCleanupSummaryIdCounts(
+  runtime: OrcaRuntimeService,
+  repos: Map<string, Repo>,
+  limit: number,
+  requiredIds: ReadonlySet<string>
+): Promise<Map<string, number> | null> {
+  try {
+    const fullPs = await runtime.getWorktreePs(limit, true, false)
+    if (fullPs.truncated) {
+      return null
+    }
+    const counts = new Map<string, number>()
+    for (const summary of fullPs.worktrees) {
+      if (isOwnedCleanupSummary(summary, repos)) {
+        counts.set(summary.worktreeId, (counts.get(summary.worktreeId) ?? 0) + 1)
+      }
+    }
+    for (const id of requiredIds) {
+      if (!counts.has(id)) {
+        return null
+      }
+    }
+    return counts
+  } catch {
+    return null
+  }
+}
+
+/** Scans Git candidates in bounded batches and assigns each candidate 1-to-1 with complete alias-uniqueness proof on narrowed rechecks. */
+export async function scanWorkspaceCleanupTargets(args: {
+  store: RuntimeStore
+  runtime: OrcaRuntimeService
+  repos: Map<string, Repo>
+  worktreeIds: string[]
+  summaryIdCounts: Map<string, number>
+  isNarrowedListing: boolean
+  worktreePsLimit: number
+  signal: AbortSignal | undefined
+  readAutomationIndex: () => BotAutomationIndex
+  gitEvidenceReuse: WorkspaceCleanupGitEvidencePass | undefined
+}): Promise<{
+  candidatesByTargetId: Map<string, WorkspaceCleanupCandidate>
+  summaryIdCounts: Map<string, number>
+}> {
+  const { store, runtime, repos, worktreeIds, summaryIdCounts, isNarrowedListing } = args
+  if (worktreeIds.length === 0) {
+    return { candidatesByTargetId: new Map(), summaryIdCounts }
+  }
+  const localById = new Map<string, WorkspaceCleanupCandidate>()
+  const duplicateInBatch = new Set<string>()
+  for (let start = 0; start < worktreeIds.length; start += WORKSPACE_CLEANUP_TARGET_BATCH_LIMIT) {
+    const batch = worktreeIds.slice(start, start + WORKSPACE_CLEANUP_TARGET_BATCH_LIMIT)
+    const result = await scanWorkspaceCleanup(
+      store,
+      { worktreeIds: batch, refreshActivity: true },
+      {
+        signal: args.signal,
+        getOrchestrationDb: () => runtime.getExistingOrchestrationDb(),
+        findAutomationRun: (runId) => args.readAutomationIndex().getRun(runId),
+        gitEvidenceReuse: args.gitEvidenceReuse
+      }
+    )
+    const seenInBatch = new Set<string>()
+    for (const candidate of result.candidates) {
+      if (normalizeExecutionHostId(candidate.executionHostId) !== LOCAL_EXECUTION_HOST_ID) {
+        continue
+      }
+      if (seenInBatch.has(candidate.worktreeId)) {
+        duplicateInBatch.add(candidate.worktreeId)
+      } else {
+        seenInBatch.add(candidate.worktreeId)
+        if (!localById.has(candidate.worktreeId)) {
+          localById.set(candidate.worktreeId, candidate)
+        }
+      }
+    }
+  }
+  const uniqueCandidates = [...localById.entries()]
+    .filter(([id]) => !duplicateInBatch.has(id))
+    .map(([id, value]) => ({ id, value }))
+  let effectiveCounts = summaryIdCounts
+  let allowAliasFallback = true
+  const needsAliasFallback =
+    isNarrowedListing &&
+    uniqueCandidates.length > 0 &&
+    worktreeIds.some((id) => !localById.has(id) || duplicateInBatch.has(id))
+  if (needsAliasFallback) {
+    const completeCounts = await readCompleteOwnedCleanupSummaryIdCounts(
+      runtime,
+      repos,
+      args.worktreePsLimit,
+      new Set(summaryIdCounts.keys())
+    )
+    if (completeCounts) {
+      effectiveCounts = completeCounts
+    } else {
+      allowAliasFallback = false
+    }
+  }
+  if (!allowAliasFallback) {
+    const exactOnly = new Map<string, WorkspaceCleanupCandidate>()
+    for (const entry of uniqueCandidates) {
+      if (effectiveCounts.has(entry.id)) {
+        exactOnly.set(entry.id, entry.value)
+      }
+    }
+    return { candidatesByTargetId: exactOnly, summaryIdCounts: effectiveCounts }
+  }
+  return {
+    candidatesByTargetId: assignWorkspaceCleanupCandidatesToTargets(
+      uniqueCandidates,
+      new Set(effectiveCounts.keys()),
+      { hostId: LOCAL_EXECUTION_HOST_ID }
+    ),
+    summaryIdCounts: effectiveCounts
+  }
 }
 
 function summaryActivityAt(summary: RuntimeWorktreePsSummary): number {

@@ -15,6 +15,7 @@ import { hasPersistedStructuredAgentSessionDatabaseFile } from '../../runtime/ag
 import { getProfileUserDataPath } from '../../orca-profiles/profile-storage-paths'
 import {
   createOpenWorkspaceChatIndex,
+  hasStoreUnreadableOpenHold,
   type OpenChatIndexStore
 } from './workspace-cleanup-open-chat-index'
 
@@ -123,7 +124,11 @@ export function createBotUsageLimitHoldChecker(args: {
             workspaceId: worktreeId,
             wslDistro
           })
-          if (listed.hasUnreadable) {
+          if (
+            listed.hasUnreadable &&
+            (typeof recordStore.hasUnreadableOpenHoldForWorkspace !== 'function' ||
+              hasStoreUnreadableOpenHold(recordStore, worktreeId, wslDistro))
+          ) {
             return 'unverified'
           }
           for (const sessionId of listed.sessionIds) {

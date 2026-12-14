@@ -30,6 +30,7 @@ import {
   loadReplayedInlineChatThread,
   persistInlineChatOrRollback,
   rollbackNewlyCreatedSession,
+  runInlineChatPreCommit,
   type InlineChatSessionCreationContext,
   type InlineChatSessionDeleteFence
 } from './inline-chat-session-creation'
@@ -102,7 +103,7 @@ export class InlineChatSessionBridge {
       throwIfInlineChatAborted(input.signal)
     )
     try {
-      const host = await this.deps.ensureHost()
+      const host = await runInlineChatPreCommit(input.signal, () => this.deps.ensureHost())
       throwIfInlineChatAborted(input.signal)
       const envelope = buildInlineChatCreateEnvelope({
         sessionId,

@@ -2,6 +2,7 @@
 import { LOCAL_EXECUTION_HOST_ID } from '../../../shared/execution-host/execution-host'
 import { splitWorktreeIdForFilesystem } from '../../../shared/worktree/id'
 import type { AgentSessionConversationKeys } from '../../runtime/agent-session/records/agent-session-conversation-key-index'
+import { parseTrustedAgentSessionLocation } from '../../runtime/agent-session/records/agent-session-workspace-attention'
 import type { StructuredAgentSessionHost } from '../../native-chat/agent-session-wire/host/structured-agent-session-host'
 import { isUsageLimitChatOpen } from '../../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-disposition'
 import { wslDistroForPath } from '../../wsl/filesystem/wsl-unc-access-gate'
@@ -40,27 +41,50 @@ export type OpenChatIndexStore = Pick<
 > & {
   conversationsKeyedBy?: StructuredAgentSessionHost['deps']['store']['conversationsKeyedBy']
   isSessionUnreadable?: StructuredAgentSessionHost['deps']['store']['isSessionUnreadable']
+  isSessionExplicitlyClosed?: StructuredAgentSessionHost['deps']['store']['isSessionExplicitlyClosed']
   hasUnreadableOpenHoldForWorkspace?: StructuredAgentSessionHost['deps']['store']['hasUnreadableOpenHoldForWorkspace']
   listHeldSessionIds?: StructuredAgentSessionHost['deps']['store']['listHeldSessionIds']
   onRecordsChanged?: StructuredAgentSessionHost['deps']['store']['onRecordsChanged']
 }
 
+const UNTRUSTED_LOCATION_KEY = '__untrusted_cleanup_location__'
+
+function cleanupLocationKey(location: unknown, purpose?: string): string | null {
+  const parsed = parseTrustedAgentSessionLocation(location)
+  if (parsed.kind === 'untrusted') {
+    return UNTRUSTED_LOCATION_KEY
+  }
+  return purpose !== 'inline-chat' && parsed.hostId === LOCAL_EXECUTION_HOST_ID
+    ? localWorkspaceCleanupCheckoutKey(parsed.location.workspaceId)
+    : null
+}
+
 /** Module-level key function so AgentSessionConversationKeyIndexes keeps one store-lifetime incremental index. */
-const localWorkspaceConversationKeys: AgentSessionConversationKeys = (inputs) =>
-  inputs.location.executionHostId === LOCAL_EXECUTION_HOST_ID
-    ? [localWorkspaceCleanupCheckoutKey(inputs.location.workspaceId)]
-    : []
+const localWorkspaceConversationKeys: AgentSessionConversationKeys = (inputs) => {
+  const key = cleanupLocationKey(inputs.location)
+  return key === null ? [] : [key]
+}
+
+function isSessionPotentiallyOpenForHold(
+  recordStore: OpenChatIndexStore,
+  sessionId: string
+): boolean {
+  return typeof recordStore.isSessionExplicitlyClosed === 'function'
+    ? !recordStore.isSessionExplicitlyClosed(sessionId)
+    : isRawChatOpen(recordStore, sessionId)
+}
 
 export function hasStoreUnreadableOpenHold(
   recordStore: OpenChatIndexStore,
-  worktreeId: string
+  worktreeId: string,
+  queryWslDistro: string | null = queryWorktreeWslDistro(worktreeId)
 ): boolean {
   if (typeof recordStore.hasUnreadableOpenHoldForWorkspace === 'function') {
     return recordStore.hasUnreadableOpenHoldForWorkspace(
       {
         executionHostId: LOCAL_EXECUTION_HOST_ID,
         workspaceKey: localWorkspaceCleanupCheckoutKey(worktreeId),
-        queryWslDistro: queryWorktreeWslDistro(worktreeId)
+        queryWslDistro
       },
       localWorkspaceCleanupCheckoutKey
     )
@@ -101,10 +125,7 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
 
   const clearSubscription = (): void => {
     unsubscribeStore?.()
-    unsubscribeStore = null
-    subscribedStore = null
-    openByWorkspaceKey = null
-    workspaceKeyBySession = null
+    unsubscribeStore = subscribedStore = openByWorkspaceKey = workspaceKeyBySession = null
     pendingChangedIds.clear()
     pendingTabsReconcile = false
   }
@@ -114,13 +135,10 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
     signal?.removeEventListener('abort', dispose)
     clearSubscription()
   }
-
-  if (signal) {
-    if (signal.aborted) {
-      disposed = true
-    } else {
-      signal.addEventListener('abort', dispose, { once: true })
-    }
+  if (signal?.aborted) {
+    disposed = true
+  } else {
+    signal?.addEventListener('abort', dispose, { once: true })
   }
 
   const removeIndexedSession = (sessionId: string): void => {
@@ -145,20 +163,12 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
     sessionId: string
   ): void => {
     const record = recordStore.getRecord(sessionId)
-    const workspaceKey =
-      record &&
-      record.purpose !== 'inline-chat' &&
-      record.location.executionHostId === LOCAL_EXECUTION_HOST_ID
-        ? localWorkspaceCleanupCheckoutKey(record.location.workspaceId)
-        : null
+    const workspaceKey = record ? cleanupLocationKey(record.location, record.purpose) : null
     bySession.set(sessionId, workspaceKey)
     if (workspaceKey !== null) {
-      const bucket = byWorkspaceKey.get(workspaceKey)
-      if (bucket) {
-        bucket.add(sessionId)
-      } else {
-        byWorkspaceKey.set(workspaceKey, new Set([sessionId]))
-      }
+      const bucket = byWorkspaceKey.get(workspaceKey) ?? new Set<string>()
+      bucket.add(sessionId)
+      byWorkspaceKey.set(workspaceKey, bucket)
     }
   }
 
@@ -229,20 +239,17 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
           pendingTabsReconcile = false
         }
       }
-      if (recordStore.isSessionUnreadable) {
-        for (const sessionId of workspaceKeyBySession.keys()) {
-          if (recordStore.isSessionUnreadable(sessionId)) {
-            return { status: 'unverified' }
-          }
-        }
+      if (
+        (openByWorkspaceKey.get(UNTRUSTED_LOCATION_KEY)?.size ?? 0) > 0 ||
+        (recordStore.isSessionUnreadable &&
+          [...workspaceKeyBySession.keys()].some((id) => recordStore.isSessionUnreadable!(id)))
+      ) {
+        return { status: 'unverified' }
       }
-      const matched: string[] = []
-      for (const sessionId of openByWorkspaceKey.get(lookupKey) ?? []) {
+      const matched = [...(openByWorkspaceKey.get(lookupKey) ?? [])].filter((sessionId) => {
         const record = recordStore.getRecord(sessionId)
-        if (!record || matchesWslBoundary(worktreeId, record.location.wslDistro)) {
-          matched.push(sessionId)
-        }
-      }
+        return !record || matchesWslBoundary(worktreeId, record.location.wslDistro)
+      })
       return { status: 'ok', sessionIds: matched }
     }
     const matched: string[] = []
@@ -251,13 +258,14 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
         return { status: 'unverified' }
       }
       const record = recordStore.getRecord(sessionId)
-      if (
-        record &&
-        record.purpose !== 'inline-chat' &&
-        record.location.executionHostId === LOCAL_EXECUTION_HOST_ID &&
-        localWorkspaceCleanupCheckoutKey(record.location.workspaceId) === lookupKey &&
-        matchesWslBoundary(worktreeId, record.location.wslDistro)
-      ) {
+      if (!record) {
+        continue
+      }
+      const key = cleanupLocationKey(record.location, record.purpose)
+      if (key === UNTRUSTED_LOCATION_KEY) {
+        return { status: 'unverified' }
+      }
+      if (key === lookupKey && matchesWslBoundary(worktreeId, record.location.wslDistro)) {
         matched.push(sessionId)
       }
     }
@@ -271,6 +279,14 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
         return 'unverified'
       }
       if (typeof recordStore.conversationsKeyedBy === 'function') {
+        for (const conversation of recordStore.conversationsKeyedBy(
+          localWorkspaceConversationKeys,
+          UNTRUSTED_LOCATION_KEY
+        )) {
+          if (isSessionPotentiallyOpenForHold(recordStore, conversation.sessionId)) {
+            return 'unverified'
+          }
+        }
         const lookupKey = localWorkspaceCleanupCheckoutKey(worktreeId)
         for (const conversation of recordStore.conversationsKeyedBy(
           localWorkspaceConversationKeys,
@@ -280,7 +296,10 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
             continue
           }
           if (recordStore.isSessionUnreadable?.(conversation.sessionId)) {
-            return 'unverified'
+            if (isSessionPotentiallyOpenForHold(recordStore, conversation.sessionId)) {
+              return 'unverified'
+            }
+            continue
           }
           if (
             conversation.purpose !== 'inline-chat' &&

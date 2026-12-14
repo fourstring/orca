@@ -84,14 +84,14 @@ async function statOptionalBigInt(
   }
 }
 
-/** Revalidates the main DB file after async `-wal` probing so in-flight unlinks or replacements never assemble a stale stamp. */
+/** Revalidates both the main DB file and `-wal` across trailing awaits so neither replacement nor WAL-only commits assemble a stale stamp. */
 async function readDbFileStamp(domainDbPath: string): Promise<DbFileStampResult> {
   const mainBefore = await statOptionalBigInt(domainDbPath)
   if (mainBefore.kind !== 'present') {
     return mainBefore
   }
-  const wal = await statOptionalBigInt(`${domainDbPath}-wal`)
-  if (wal.kind === 'unreadable') {
+  const walBefore = await statOptionalBigInt(`${domainDbPath}-wal`)
+  if (walBefore.kind === 'unreadable') {
     return { kind: 'unreadable' }
   }
   const mainAfter = await statOptionalBigInt(domainDbPath)
@@ -101,10 +101,16 @@ async function readDbFileStamp(domainDbPath: string): Promise<DbFileStampResult>
   if (mainAfter.token !== mainBefore.token) {
     return { kind: 'changed' }
   }
-  return {
-    kind: 'present',
-    stamp: `${mainBefore.token}|${wal.kind === 'present' ? wal.token : ''}`
+  const walAfter = await statOptionalBigInt(`${domainDbPath}-wal`)
+  if (walAfter.kind === 'unreadable') {
+    return { kind: 'unreadable' }
   }
+  const walBeforeToken = walBefore.kind === 'present' ? walBefore.token : ''
+  const walAfterToken = walAfter.kind === 'present' ? walAfter.token : ''
+  if (walAfterToken !== walBeforeToken) {
+    return { kind: 'changed' }
+  }
+  return { kind: 'present', stamp: `${mainBefore.token}|${walBeforeToken}` }
 }
 
 /** Positive evidence that a default profile has never created domain or inline-chat databases. */

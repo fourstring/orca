@@ -57,7 +57,9 @@ export class InlineChatServiceRuntimeState {
   private readonly dbLifecycle: InlineChatDatabaseLifecycle
   private readonly orphanSweep: InlineChatOrphanSweepScheduler
   private sessionBridge: InlineChatSessionBridge | null = null
+  private sessionBridgeDb: InlineChatDatabaseClient | null = null
   private maintenance: InlineChatLifecycleMaintenance | null = null
+  private maintenanceDb: InlineChatDatabaseClient | null = null
   private disposePromise: Promise<void> | null = null
   private disposed = false
 
@@ -77,11 +79,11 @@ export class InlineChatServiceRuntimeState {
       dbWorkerClient: deps.dbWorkerClient,
       now: deps.now,
       onOpened: (opened) => {
-        this.sessionBridge = null
-        this.maintenance?.dispose()
-        this.maintenance = null
-        this.orphanSweep.resetHost()
+        this.resetDatabaseScopedState()
         this.orphanSweep.scheduleWithDbIfHostReady(opened)
+      },
+      onDropped: () => {
+        this.resetDatabaseScopedState()
       }
     })
     this.hostObserver = new InlineChatHostObserver({
@@ -147,6 +149,10 @@ export class InlineChatServiceRuntimeState {
     return this.dbLifecycle.requireWritable(options)
   }
 
+  dropReplacedDatabase(): Promise<void> {
+    return this.dbLifecycle.dropIfReplaced()
+  }
+
   async ensureHost(): Promise<StructuredAgentSessionHost> {
     if (this.deps.ensureHost) {
       return this.deps.ensureHost()
@@ -164,7 +170,7 @@ export class InlineChatServiceRuntimeState {
   }
 
   ensureSessionBridge(db: InlineChatDatabaseClient): InlineChatSessionBridge {
-    if (this.sessionBridge) {
+    if (this.sessionBridge && this.sessionBridgeDb === db) {
       return this.sessionBridge
     }
     const domainDbPath = this.resolveDomainDbPath()
@@ -177,13 +183,15 @@ export class InlineChatServiceRuntimeState {
       now: this.deps.now,
       logger: this.deps.logger
     })
+    this.sessionBridgeDb = db
     return this.sessionBridge
   }
 
   ensureMaintenance(db: InlineChatDatabaseClient): InlineChatLifecycleMaintenance {
-    if (this.maintenance) {
+    if (this.maintenance && this.maintenanceDb === db) {
       return this.maintenance
     }
+    this.maintenance?.dispose()
     const bridge = this.ensureSessionBridge(db)
     this.maintenance = createInlineChatLifecycleMaintenance({
       inlineChatDb: db,
@@ -197,6 +205,7 @@ export class InlineChatServiceRuntimeState {
         this.hostObserver.isPromptStillPending(sessionId, prompt),
       logger: this.deps.logger
     })
+    this.maintenanceDb = db
     return this.maintenance
   }
 
@@ -249,11 +258,21 @@ export class InlineChatServiceRuntimeState {
     const maintenance = this.maintenance
     maintenance?.dispose()
     this.maintenance = this.sessionBridge = null
+    this.maintenanceDb = this.sessionBridgeDb = null
     this.disposePromise = Promise.all([
       maintenance?.quiesce() ?? Promise.resolve(),
       this.dbLifecycle.dispose()
     ]).then(() => undefined)
     return this.disposePromise
+  }
+
+  private resetDatabaseScopedState(): void {
+    this.sessionBridge = null
+    this.sessionBridgeDb = null
+    this.maintenance?.dispose()
+    this.maintenance = null
+    this.maintenanceDb = null
+    this.orphanSweep.resetHost()
   }
 
   private withExistingDb(

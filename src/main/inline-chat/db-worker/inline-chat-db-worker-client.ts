@@ -13,7 +13,8 @@ import type {
 import {
   InlineChatDatabaseReadOnlyError,
   InlineChatDatabaseReplacedError,
-  type InlineChatDatabaseOpenOptions
+  type InlineChatDbWorkerOpenIfExistsOptions,
+  type InlineChatDbWorkerOpenOptions
 } from '../inline-chat-database-types'
 import {
   InlineChatDatabaseHandle,
@@ -146,14 +147,20 @@ export class InlineChatDbWorkerClient {
 
   async openDatabase(
     dbPath: string,
-    options: InlineChatDatabaseOpenOptions = {}
+    options: InlineChatDbWorkerOpenOptions = {}
   ): Promise<InlineChatDatabaseHandle> {
     const now = options.now ?? Date.now
     const workerPathKey = dbPath === ':memory:' ? `:memory:#${++memoryHandleSeq}` : dbPath
     const opened = await this.call('inlineChat', workerPathKey, 'open', [], now(), {
-      createIfMissing: true
+      createIfMissing: options.fileMustExist !== true,
+      ...(options.expectedDbCreatedAt !== undefined
+        ? { expectedDbCreatedAt: options.expectedDbCreatedAt }
+        : {})
     })
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: worker `inlineChat.open` with createIfMissing=true returns InlineChatDbOpenState.
+    if (opened === null) {
+      throw new InlineChatDatabaseReplacedError('Inline chat database file does not exist')
+    }
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: worker `inlineChat.open` returns InlineChatDbOpenState | null.
     const openState = opened as InlineChatDbOpenState
     return new InlineChatDatabaseHandle(this, dbPath, workerPathKey, openState, now)
   }
@@ -161,7 +168,7 @@ export class InlineChatDbWorkerClient {
   /** Opens an existing DB without creating a new file; returns null ONLY on confirmed ENOENT. */
   async openDatabaseIfExists(
     dbPath: string,
-    options: InlineChatDatabaseOpenOptions & { expectedFileIdentity?: string } = {}
+    options: InlineChatDbWorkerOpenIfExistsOptions = {}
   ): Promise<InlineChatDatabaseHandle | null> {
     const now = options.now ?? Date.now
     const workerPathKey = dbPath === ':memory:' ? `:memory:#${++memoryHandleSeq}` : dbPath
@@ -169,6 +176,9 @@ export class InlineChatDbWorkerClient {
       createIfMissing: false,
       ...(options.expectedFileIdentity !== undefined
         ? { expectedFileIdentity: options.expectedFileIdentity }
+        : {}),
+      ...(options.expectedDbCreatedAt !== undefined
+        ? { expectedDbCreatedAt: options.expectedDbCreatedAt }
         : {})
     })
     if (opened === null) {

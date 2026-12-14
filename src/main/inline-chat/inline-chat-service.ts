@@ -36,6 +36,7 @@ import {
 import { reanchorInlineChatServiceAnchor } from './inline-chat-service-reanchor'
 import { resolveInlineChatServiceForFile } from './inline-chat-service-resolve'
 import type { InlineChatDbWorkerClient } from './db-worker/inline-chat-db-worker-client'
+import { InlineChatDatabaseReplacedError } from './inline-chat-database-types'
 import {
   INLINE_CHAT_DATABASE_FILENAME,
   InlineChatServiceRuntimeState
@@ -171,7 +172,9 @@ export class InlineChatService {
     caller?: StructuredAgentSessionCaller,
     options: InlineChatOperationOptions = {}
   ): Promise<Types.InlineChatCreateResult> {
-    return createInlineChatAnchorOrThread(this.mutationContext(), params, caller, options.signal)
+    return this.runMutation(() =>
+      createInlineChatAnchorOrThread(this.mutationContext(), params, caller, options.signal)
+    )
   }
 
   fork(
@@ -179,12 +182,14 @@ export class InlineChatService {
     caller?: StructuredAgentSessionCaller,
     options: InlineChatOperationOptions = {}
   ): Promise<Types.InlineChatForkResult> {
-    return forkInlineChatServiceThread(
-      this.mutationContext(),
-      params,
-      caller,
-      options.signal,
-      options.assertAgentAllowed
+    return this.runMutation(() =>
+      forkInlineChatServiceThread(
+        this.mutationContext(),
+        params,
+        caller,
+        options.signal,
+        options.assertAgentAllowed
+      )
     )
   }
 
@@ -193,12 +198,14 @@ export class InlineChatService {
     caller?: StructuredAgentSessionCaller,
     options: InlineChatOperationOptions = {}
   ): Promise<Types.InlineChatForkResult> {
-    return branchInlineChatServiceThread(
-      this.mutationContext(),
-      params,
-      caller,
-      options.signal,
-      options.assertAgentAllowed
+    return this.runMutation(() =>
+      branchInlineChatServiceThread(
+        this.mutationContext(),
+        params,
+        caller,
+        options.signal,
+        options.assertAgentAllowed
+      )
     )
   }
 
@@ -206,25 +213,27 @@ export class InlineChatService {
     params: z.output<typeof RpcParams.InlineChatReanchorParams>,
     options: InlineChatOperationOptions = {}
   ): Promise<Types.InlineChatReanchorResult> {
-    return reanchorInlineChatServiceAnchor(this.mutationContext(), params, options.signal)
+    return this.runMutation(() =>
+      reanchorInlineChatServiceAnchor(this.mutationContext(), params, options.signal)
+    )
   }
 
   renameThread(params: z.output<typeof RpcParams.InlineChatRenameThreadParams>): Promise<{
     thread: Types.ResolvedInlineChatThread
   }> {
-    return renameInlineChatServiceThread(this.mutationContext(), params)
+    return this.runMutation(() => renameInlineChatServiceThread(this.mutationContext(), params))
   }
 
   deleteThread(
     params: z.output<typeof RpcParams.InlineChatDeleteThreadParams>
   ): Promise<Types.InlineChatDeleteResult> {
-    return deleteInlineChatServiceThread(this.mutationContext(), params)
+    return this.runMutation(() => deleteInlineChatServiceThread(this.mutationContext(), params))
   }
 
   deleteAnchor(
     params: z.output<typeof RpcParams.InlineChatDeleteAnchorParams>
   ): Promise<Types.InlineChatDeleteResult> {
-    return deleteInlineChatServiceAnchor(this.mutationContext(), params)
+    return this.runMutation(() => deleteInlineChatServiceAnchor(this.mutationContext(), params))
   }
 
   dispose(): Promise<void> {
@@ -235,6 +244,17 @@ export class InlineChatService {
     this.repoIdentityResolver.invalidate()
     this.eventBus.clear()
     return disposed
+  }
+
+  private async runMutation<T>(action: () => Promise<T>): Promise<T> {
+    try {
+      return await action()
+    } catch (error) {
+      if (error instanceof InlineChatDatabaseReplacedError) {
+        await this.runtimeState.dropReplacedDatabase()
+      }
+      throw error
+    }
   }
 
   private forgetSession(sessionId: string): void {

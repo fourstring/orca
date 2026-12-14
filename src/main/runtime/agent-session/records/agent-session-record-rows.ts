@@ -53,21 +53,22 @@ export function withoutRetiredLeaseLatches(lease: AgentSessionLease): AgentSessi
   return current
 }
 
-import { decodeSqliteOperationKey } from './agent-session-operation-key-codec'
+const UTF8_DECODER = new TextDecoder()
 
-export { decodeSqliteOperationKey }
+/** Node's node:sqlite truncates TEXT at embedded NUL bytes; read CAST(operation_key AS BLOB) as UTF-8. */
+export const decodeSqliteOperationKey = (value: unknown): string | null =>
+  value instanceof Uint8Array
+    ? UTF8_DECODER.decode(value)
+    : typeof value === 'string'
+      ? value
+      : null
 
-function text(row: SqliteRow, column: string): string | null {
-  const value = row[column]
-  return typeof value === 'string' ? value : null
-}
+const text = (row: SqliteRow, column: string): string | null =>
+  typeof row[column] === 'string' ? row[column] : null
 
 function parseJson(json: string | null): { ok: true; value: unknown } | { ok: false } {
-  if (json === null) {
-    return { ok: false }
-  }
   try {
-    return { ok: true, value: JSON.parse(json) }
+    return json === null ? { ok: false } : { ok: true, value: JSON.parse(json) }
   } catch {
     return { ok: false }
   }

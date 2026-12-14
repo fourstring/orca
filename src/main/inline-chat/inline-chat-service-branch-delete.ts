@@ -15,6 +15,7 @@ import type { StructuredAgentSessionCaller } from '../native-chat/agent-session-
 import type { DeleteThreadResult } from './inline-chat-database-types'
 import { throwIfInlineChatAborted } from './inline-chat-git-error-classification'
 import { InlineChatThreadNotFoundError } from './inline-chat-session-bridge'
+import { runInlineChatPreCommit } from './inline-chat-session-creation'
 import {
   deriveInlineChatOperationSessionId,
   readBestEffortWorktreeRemoteKeys,
@@ -41,7 +42,7 @@ async function assertSourceThreadAgentAllowed(
     assertAgentAllowed(explicitAgent)
     return
   }
-  const host = await ctx.ensureHost()
+  const host = await runInlineChatPreCommit(signal, () => ctx.ensureHost())
   throwIfInlineChatAborted(signal)
   const sourceAgent =
     host.deps.store.getRecord(sourceSessionId)?.provider ??

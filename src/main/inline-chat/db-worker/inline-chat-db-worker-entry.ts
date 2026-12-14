@@ -70,17 +70,32 @@ function handleInlineChatStoreRequest(
 ): InlineChatStoreReply {
   if (request.op === 'open') {
     const createIfMissing = request.createIfMissing !== false
+    const hasExpectedWatermark =
+      request.expectedDbCreatedAt !== undefined && request.expectedDbCreatedAt !== null
     const existing = getOpenedInlineChatEntry(request.path)
-    if (existing && syncEntryIdentityAndAccess(request.path, existing, true, onEvictedOpenState)) {
+    if (
+      existing &&
+      syncEntryIdentityAndAccess(
+        request.path,
+        existing,
+        true,
+        onEvictedOpenState,
+        request.nowMs,
+        request.expectedDbCreatedAt
+      )
+    ) {
       assertInlineChatRequestFences(request, existing, onEvictedOpenState)
       const openState = snapshotInlineChatOpenState(existing)
       return { value: openState, openState }
     }
     const physicalPath = physicalInlineChatDbPath(request.path)
-    if (physicalPath !== ':memory:' && !createIfMissing) {
+    if (physicalPath !== ':memory:' && (!createIfMissing || hasExpectedWatermark)) {
       const preStat = readInlineChatFileIdentity(physicalPath)
       if (!preStat.exists) {
-        if (request.expectedFileIdentity !== undefined && request.expectedFileIdentity !== null) {
+        if (
+          (request.expectedFileIdentity !== undefined && request.expectedFileIdentity !== null) ||
+          hasExpectedWatermark
+        ) {
           throw new InlineChatDatabaseReplacedError(
             'Inline chat database file vanished before open'
           )
@@ -98,12 +113,15 @@ function handleInlineChatStoreRequest(
       }
       const entry = openFreshInlineChatEntry(request.path, request.nowMs, {
         fileMustExist: true,
-        expectedPreOpenIdentity: preStat.identity
+        expectedPreOpenIdentity: preStat.identity,
+        expectedDbCreatedAt: request.expectedDbCreatedAt
       })
       const openState = snapshotInlineChatOpenState(entry)
       return { value: openState, openState }
     }
-    const entry = openFreshInlineChatEntry(request.path, request.nowMs)
+    const entry = openFreshInlineChatEntry(request.path, request.nowMs, {
+      expectedDbCreatedAt: request.expectedDbCreatedAt
+    })
     const openState = snapshotInlineChatOpenState(entry)
     return { value: openState, openState }
   }
@@ -113,7 +131,17 @@ function handleInlineChatStoreRequest(
   }
   if (request.op === 'refreshOpenState') {
     let entry = getOpenedInlineChatEntry(request.path)
-    if (!entry || !syncEntryIdentityAndAccess(request.path, entry, true, onEvictedOpenState)) {
+    if (
+      !entry ||
+      !syncEntryIdentityAndAccess(
+        request.path,
+        entry,
+        true,
+        onEvictedOpenState,
+        request.nowMs,
+        request.expectedDbCreatedAt
+      )
+    ) {
       entry = reopenExistingInlineChatEntry(request.path, request.nowMs, request)
     }
     assertInlineChatRequestFences(request, entry, onEvictedOpenState)

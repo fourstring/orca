@@ -1,6 +1,12 @@
 import { AGENT_SESSION_RECORD_SCHEMA_VERSION } from '../../shared/agent-session/lifecycle/agent-session-record'
-import { decodePersistedAgentSessionProviderHandleChain } from '../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
-import { isStructuredAgentId } from '../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
+import {
+  decodePersistedAgentSessionProviderHandleChain,
+  type AgentSessionProviderHandleLink
+} from '../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
+import {
+  decodePersistedAgentSessionProviderHandle,
+  isStructuredAgentId
+} from '../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
 import { splitOrcaJournalSessionPath } from '../../shared/ai-vault/session-display/orca-journal-session-path'
 import { parseRoutableExecutionHostId } from '../../shared/execution-host/execution-host'
 import { parseWslUncPath } from '../../shared/file-access/wsl-paths'
@@ -51,6 +57,63 @@ const transcriptLookupKey = (provider: string, distroLower: string, idLower: str
 const ownerProviders = (agent: string): readonly string[] => {
   const owners = historyRowOwners(agent)
   return owners.length > 0 ? owners : [agent]
+}
+
+type InspectedProviderHandleChain =
+  | { readonly kind: 'valid'; readonly chain: AgentSessionProviderHandleLink[] }
+  | { readonly kind: 'hold-provider' }
+  | { readonly kind: 'unreadable' }
+
+function rawHandleContradictsProvider(
+  rawHandle: Record<string, unknown>,
+  provider: string
+): boolean {
+  const decoded = decodePersistedAgentSessionProviderHandle(rawHandle)
+  if (decoded) {
+    return decoded.agent !== provider
+  }
+  return (
+    (typeof rawHandle.provider === 'string' &&
+      rawHandle.provider.length > 0 &&
+      rawHandle.provider !== provider) ||
+    (typeof rawHandle.agent === 'string' &&
+      rawHandle.agent.length > 0 &&
+      rawHandle.agent !== provider)
+  )
+}
+
+function inspectProviderHandleChain(
+  rawChain: unknown,
+  provider: string
+): InspectedProviderHandleChain {
+  const chain = decodePersistedAgentSessionProviderHandleChain(rawChain)
+  if (chain !== null) {
+    return chain.some((link) => link.handle.agent !== provider)
+      ? { kind: 'unreadable' }
+      : { kind: 'valid', chain }
+  }
+  if (Array.isArray(rawChain)) {
+    for (const entry of rawChain) {
+      const rawHandle = asRecord(asRecord(entry)?.handle)
+      if (rawHandle && rawHandleContradictsProvider(rawHandle, provider)) {
+        return { kind: 'unreadable' }
+      }
+    }
+    // A partially decodable or corrupt array cannot prove all elements belong solely to `provider`.
+    if (rawChain.length > 0) {
+      return { kind: 'unreadable' }
+    }
+  } else {
+    const rawObj = asRecord(rawChain)
+    const nestedHandle = asRecord(rawObj?.handle)
+    if (
+      (rawObj && rawHandleContradictsProvider(rawObj, provider)) ||
+      (nestedHandle && rawHandleContradictsProvider(nestedHandle, provider))
+    ) {
+      return { kind: 'unreadable' }
+    }
+  }
+  return { kind: 'hold-provider' }
 }
 
 function parseInlineChatRecord(rawJson: string): Record<string, unknown> | null {
@@ -109,6 +172,7 @@ function readInlineChatEntries(rows: readonly DomainProviderHandleRow[]):
     }
     const rawHostId =
       typeof location?.executionHostId === 'string' ? location.executionHostId : null
+    let isRemoteHost = false
     if (rawHostId !== null) {
       if (rawHostId !== rawHostId.trim()) {
         return { readable: false }
@@ -118,50 +182,42 @@ function readInlineChatEntries(rows: readonly DomainProviderHandleRow[]):
         // Noncanonical or unparseable executionHostId (e.g. 'not-a-host') must fail closed, never skip as remote.
         return { readable: false }
       }
-      if (parsedHost.kind !== 'local') {
-        const remoteChain = decodePersistedAgentSessionProviderHandleChain(
-          parsed.providerHandleChain
-        )
-        if (remoteChain !== null && remoteChain.some((link) => link.handle.agent !== provider)) {
-          return { readable: false }
-        }
-        continue
-      }
+      isRemoteHost = parsedHost.kind !== 'local'
     }
+    // Verify provider/chain consistency BEFORE remote exclusion or invalid-distro provider-only holds.
+    const inspectedChain = inspectProviderHandleChain(parsed.providerHandleChain, provider)
+    if (inspectedChain.kind === 'unreadable') {
+      return { readable: false }
+    }
+    if (isRemoteHost) {
+      continue
+    }
+    const rowSessionIds =
+      inspectedChain.kind === 'valid'
+        ? providerHandleChainRowSessionIds(provider, inspectedChain.chain)
+        : null
     if (
+      inspectedChain.kind === 'valid' &&
+      inspectedChain.chain.length > 0 &&
+      (rowSessionIds!.length !== inspectedChain.chain.length || rowSessionIds!.some((id) => !id))
+    ) {
+      return { readable: false }
+    }
+    const hasInvalidWslDistro =
       location?.wslDistro !== undefined &&
       location.wslDistro !== null &&
       (typeof location.wslDistro !== 'string' ||
         location.wslDistro.trim().length === 0 ||
         location.wslDistro !== location.wslDistro.trim())
-    ) {
+    orcaSessionIds.add(row.sessionId)
+    orcaSessionProviders.set(row.sessionId, provider)
+    if (hasInvalidWslDistro || inspectedChain.kind === 'hold-provider') {
       heldProviders.add(provider)
-      orcaSessionIds.add(row.sessionId)
-      orcaSessionProviders.set(row.sessionId, provider)
       continue
     }
     const wslDistro = typeof location?.wslDistro === 'string' ? location.wslDistro : null
     const distroLower = wslDistro?.toLowerCase() ?? ''
-    orcaSessionIds.add(row.sessionId)
-    orcaSessionProviders.set(row.sessionId, provider)
-    const chain = decodePersistedAgentSessionProviderHandleChain(parsed.providerHandleChain)
-    if (chain === null) {
-      // Conservative per-provider hold: an undecodable handle chain must never drop ownership protection.
-      heldProviders.add(provider)
-      continue
-    }
-    if (chain.some((link) => link.handle.agent !== provider)) {
-      // Provider slug and decoded handle-chain namespace disagree; fail closed rather than trusting corrupt ownership.
-      return { readable: false }
-    }
-    const rowSessionIds = providerHandleChainRowSessionIds(provider, chain)
-    if (
-      chain.length > 0 &&
-      (rowSessionIds.length !== chain.length || rowSessionIds.some((id) => !id))
-    ) {
-      return { readable: false }
-    }
-    for (const providerSessionId of rowSessionIds) {
+    for (const providerSessionId of rowSessionIds!) {
       providerHandleKeys.add(providerHistoryOwnershipKey({ provider, providerSessionId }))
       transcriptLookupKeys.add(
         transcriptLookupKey(provider, distroLower, providerSessionId.toLowerCase())

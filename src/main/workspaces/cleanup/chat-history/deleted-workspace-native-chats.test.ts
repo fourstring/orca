@@ -35,6 +35,9 @@ import {
   matchWorkspaceCleanupWorktreesToTargets,
   workspaceCleanupCheckoutAliasKey
 } from '../workspace-cleanup-checkout-identity'
+import type { ResolvedWorktree } from '../../../runtime/workspaces/catalog/runtime-worktree-path-identity'
+import { buildRuntimeWorktreePsSummaries } from '../../../runtime/workspaces/process-listing/runtime-worktree-ps-summaries'
+import { removeWorkspacesForCleanup } from '../workspace-cleanup-removal-step'
 import { collectWorkspaceCleanupWorkspaces } from '../workspace-cleanup-run-evidence'
 import {
   forgetHostNativeChats,
@@ -77,6 +80,13 @@ const host = vi.hoisted(() => ({
     store: {
       readOnly: false,
       listRecords: () => [...recordsById.values()],
+      listConversations: () => [],
+      listWorkspaceSessions: () => ({ sessionIds: [], hasUnreadable: false }),
+      listVisibleSessionIds: () => [],
+      listBackgroundSessionIds: () => [],
+      isSessionTabVisible: () => false,
+      isSessionInBackground: () => false,
+      isSessionExplicitlyClosed: () => true,
       getRecord: (sessionId: string) => recordsById.get(sessionId) ?? null,
       forgetIdleChat: async (forget: { sessionId: string }) => {
         forgottenIds.push(forget.sessionId)
@@ -674,5 +684,132 @@ describe('Workspace cleanup identity, 1-to-1 evidence join, and unreadable-open 
     )
     expect(closedBrokenChain.outcomes).toEqual(['none', 'none', 'none'])
     expect(closedBrokenChain.otherWorkspace).toBe('none')
+  })
+
+  it('P1-6: single-workspace removal recheck preserves competing pinned, unpinned, and exact summaries from buildRuntimeWorktreePsSummaries', async () => {
+    const repo = makeRepo('repo')
+    const gitWorktree = makeGitWorktree('C:/Repo/X')
+    const rules = { ...getDefaultWorkspaceCleanupRules(), merged: { enabled: true } }
+    const makeResolved = (id: string, worktreePath: string): ResolvedWorktree =>
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: resolved worktree fixture fields read by buildRuntimeWorktreePsSummaries.
+      ({
+        id,
+        repoId: repo.id,
+        path: worktreePath,
+        branch: 'refs/heads/feat',
+        head: 'abc123',
+        isBare: false,
+        isMainWorktree: false,
+        displayName: 'feat',
+        comment: '',
+        linkedIssue: null,
+        linkedPR: null,
+        isArchived: false,
+        isUnread: false,
+        isPinned: false,
+        sortOrder: 0,
+        lastActivityAt: OLD,
+        parentWorktreeId: null,
+        childWorktreeIds: [],
+        lineage: null
+      }) as unknown as ResolvedWorktree
+
+    const runVariant = async (
+      competitor: { id: string; path: string; isPinned: boolean } | null
+    ) => {
+      const resolvedWorktrees: ResolvedWorktree[] = [
+        makeResolved('repo::c:\\repo\\x', 'c:\\repo\\x')
+      ]
+      const metaById: Record<string, { worktreeId: string; isPinned?: boolean }> = {}
+      const removeManagedWorktree = vi.fn(async () => ({ removed: true }))
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal RuntimeStore for buildRuntimeWorktreePsSummaries + removeWorkspacesForCleanup.
+      const store = {
+        getRepos: () => [repo],
+        getRepo: (id: string) => (id === repo.id ? repo : undefined),
+        getSettings: () => ({}),
+        getGitHubCache: () => ({ pr: {} }),
+        getWorktreeMeta: (id: string) => metaById[id],
+        getAllWorktreeMeta: () => metaById,
+        getFolderWorkspaces: () => [],
+        getProjectGroups: () => [],
+        getBots: () => [],
+        getAllWorkspaceLineage: () => ({}),
+        getAllWorktreeLineage: () => ({}),
+        getAllCrossStoreWorkspaceLineage: () => ({}),
+        getWorkspaceSession: () => ({ openFilesByWorktree: {} }),
+        listAutomations: () => [],
+        listAutomationRuns: () => []
+      } as unknown as RuntimeStore
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: runtime stub invoking real buildRuntimeWorktreePsSummaries.
+      const runtime = {
+        getExistingOrchestrationDb: () => null,
+        getWorktreePs: async (_limit: number, _a: boolean, _b: boolean, worktreeId?: string) => {
+          const map = buildRuntimeWorktreePsSummaries({
+            store,
+            resolvedWorktrees,
+            platformByRepoId: new Map([[repo.id, 'win32']]),
+            worktreeId
+          })
+          return { worktrees: [...map.values()], totalCount: map.size, truncated: false }
+        },
+        getConnectedPairedServers: () => [],
+        listConnectedClientSessions: () => [],
+        listTerminals: async () => ({ terminals: [], truncated: false }),
+        getLocalProvider: () => ({ listProcesses: async () => [] }),
+        workspaceLifecycle: null,
+        removeManagedWorktree
+      } as unknown as OrcaRuntimeService
+
+      listGitWorktreesMock.mockResolvedValue({
+        route: { kind: 'local', hostId: LOCAL_EXECUTION_HOST_ID },
+        gitWorktrees: [gitWorktree]
+      })
+      readGitEvidenceMock.mockResolvedValue(mergedGitEvidence)
+      const initial = await collectWorkspaceCleanupWorkspaces({
+        store,
+        runtime,
+        globalRules: rules,
+        now: NOW,
+        readPairedFolderChildren: async () => ({ complete: true, children: [] })
+      })
+      if (competitor) {
+        resolvedWorktrees.push(makeResolved(competitor.id, competitor.path))
+        if (competitor.isPinned) {
+          metaById[competitor.id] = { worktreeId: competitor.id, isPinned: true }
+        }
+      }
+      const results = await removeWorkspacesForCleanup({
+        runtime,
+        store,
+        globalRules: () => rules,
+        removals: [{ workspace: initial[0]!, ref: initial[0]!.ref.worktreeId, reason: 'merged' }],
+        now: () => NOW
+      })
+      return { initial, results, removeCalls: removeManagedWorktree.mock.calls.length }
+    }
+
+    for (const competitor of [
+      { id: 'repo::C:/Repo/x', path: 'C:/Repo/x', isPinned: true },
+      { id: 'repo::C:/Repo/x', path: 'C:/Repo/x', isPinned: false },
+      { id: 'repo::C:/Repo/X', path: 'C:/Repo/X', isPinned: false }
+    ]) {
+      const res = await runVariant(competitor)
+      expect(
+        evaluateWorkspaceCleanup(res.initial[0]!.input, res.initial[0]!.policy, NOW).action
+      ).toBe('delete')
+      expect(res.removeCalls).toBe(0)
+      expect(res.results[0]?.outcome).toMatchObject({
+        outcome: 'kept',
+        keepCause: 'no-rule-matched',
+        keptOnRecheck: true
+      })
+    }
+
+    const uniqueControl = await runVariant(null)
+    expect(uniqueControl.removeCalls).toBe(1)
+    expect(uniqueControl.results[0]?.outcome).toMatchObject({
+      outcome: 'removed',
+      reason: 'merged'
+    })
   })
 })

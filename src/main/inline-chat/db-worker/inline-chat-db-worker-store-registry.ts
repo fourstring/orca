@@ -92,7 +92,9 @@ export function syncEntryIdentityAndAccess(
   pathKey: string,
   entry: OpenInlineChatEntry,
   refreshSchema: boolean,
-  onEvictedOpenState?: (openState: InlineChatDbOpenState) => void
+  onEvictedOpenState?: (openState: InlineChatDbOpenState) => void,
+  nowMs?: number,
+  expectedDbCreatedAt?: number | null
 ): boolean {
   if (!entry.db.isOpen()) {
     opened.delete(pathKey)
@@ -108,7 +110,21 @@ export function syncEntryIdentityAndAccess(
     }
   }
   if (refreshSchema) {
-    entry.db.refreshSchemaAccess()
+    if (
+      expectedDbCreatedAt !== undefined &&
+      expectedDbCreatedAt !== null &&
+      entry.db.readLiveDbCreatedAt() !== expectedDbCreatedAt
+    ) {
+      syncEntryAccessOrEvict(pathKey, entry, onEvictedOpenState)
+      throw new InlineChatDatabaseReplacedError('Inline chat database logical identity changed')
+    }
+    const previousNowMs = entry.nowMs
+    entry.nowMs = nowMs
+    try {
+      entry.db.refreshSchemaAccess()
+    } finally {
+      entry.nowMs = previousNowMs
+    }
     if (syncEntryAccessOrEvict(pathKey, entry, onEvictedOpenState) !== null) {
       return false
     }
@@ -175,11 +191,16 @@ export function openFreshInlineChatEntry(
           }
         }
       : undefined
+  const requireExistingFile =
+    options.fileMustExist === true ||
+    (physicalPath !== ':memory:' &&
+      options.expectedDbCreatedAt !== undefined &&
+      options.expectedDbCreatedAt !== null)
   let db: InlineChatDatabase
   try {
     db = InlineChatDatabase.open(physicalPath, {
       now: () => clock.nowMs ?? Date.now(),
-      ...(options.fileMustExist ? { fileMustExist: true } : {}),
+      ...(requireExistingFile ? { fileMustExist: true } : {}),
       ...(options.expectedDbCreatedAt !== undefined
         ? { expectedDbCreatedAt: options.expectedDbCreatedAt }
         : {}),

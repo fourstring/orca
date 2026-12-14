@@ -10,6 +10,7 @@ import {
   parseRoutableExecutionHostId,
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
+import { splitWorktreeId } from '../../../../shared/worktree/id'
 import type { JournalSqlDatabase } from '../../../native-chat/agent-session-journal/database/journal-sql-database'
 import type { AgentSessionStoreState } from './agent-session-store-state'
 
@@ -69,6 +70,65 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** Validates canonical routable host, non-blank workspace attribution, and clean optional WSL distro. */
+export function parseTrustedAgentSessionLocation(location: unknown):
+  | {
+      readonly kind: 'trusted'
+      readonly location: AgentSessionExecutionLocation
+      readonly hostId: ExecutionHostId
+    }
+  | { readonly kind: 'untrusted' } {
+  if (!isPlainObject(location)) {
+    return { kind: 'untrusted' }
+  }
+  const rawHostId = location.executionHostId
+  if (typeof rawHostId !== 'string' || rawHostId.length === 0 || rawHostId !== rawHostId.trim()) {
+    return { kind: 'untrusted' }
+  }
+  const parsedHost = parseRoutableExecutionHostId(rawHostId)
+  if (!parsedHost) {
+    return { kind: 'untrusted' }
+  }
+  const workspaceId = location.workspaceId
+  if (typeof workspaceId !== 'string' || workspaceId.trim().length === 0) {
+    return { kind: 'untrusted' }
+  }
+  if (workspaceId.includes('::')) {
+    const parsedWorktree = splitWorktreeId(workspaceId)
+    if (
+      !parsedWorktree ||
+      parsedWorktree.repoId.trim().length === 0 ||
+      parsedWorktree.worktreePath.trim().length === 0
+    ) {
+      return { kind: 'untrusted' }
+    }
+  }
+  const rawDistro = location.wslDistro
+  if (
+    rawDistro !== undefined &&
+    rawDistro !== null &&
+    (typeof rawDistro !== 'string' ||
+      rawDistro.trim().length === 0 ||
+      rawDistro !== rawDistro.trim())
+  ) {
+    return { kind: 'untrusted' }
+  }
+  const rawKind = location.workspaceKind
+  if (rawKind !== undefined && rawKind !== 'git-worktree' && rawKind !== 'folder') {
+    return { kind: 'untrusted' }
+  }
+  return {
+    kind: 'trusted',
+    location: {
+      executionHostId: parsedHost.id,
+      workspaceId,
+      wslDistro: rawDistro ?? null,
+      workspaceKind: rawKind ?? 'git-worktree'
+    },
+    hostId: parsedHost.id
+  }
+}
+
 function extractTrustedUnreadableLocation(
   sessionId: string,
   entry: { raw: unknown; conversation?: { location: AgentSessionExecutionLocation } }
@@ -76,12 +136,7 @@ function extractTrustedUnreadableLocation(
   | { kind: 'trusted'; location: AgentSessionExecutionLocation; hostId: ExecutionHostId }
   | { kind: 'untrusted' } {
   if (entry.conversation) {
-    const { location } = entry.conversation
-    if (location.executionHostId !== location.executionHostId.trim()) {
-      return { kind: 'untrusted' }
-    }
-    const parsedHost = parseRoutableExecutionHostId(location.executionHostId)
-    return parsedHost ? { kind: 'trusted', location, hostId: parsedHost.id } : { kind: 'untrusted' }
+    return parseTrustedAgentSessionLocation(entry.conversation.location)
   }
   const { raw } = entry
   if (
@@ -92,14 +147,7 @@ function extractTrustedUnreadableLocation(
   ) {
     return { kind: 'untrusted' }
   }
-  const rawHostId = raw.location.executionHostId
-  if (rawHostId !== rawHostId.trim()) {
-    return { kind: 'untrusted' }
-  }
-  const parsedHost = parseRoutableExecutionHostId(rawHostId)
-  return parsedHost
-    ? { kind: 'trusted', location: raw.location, hostId: parsedHost.id }
-    : { kind: 'untrusted' }
+  return parseTrustedAgentSessionLocation(raw.location)
 }
 
 /** Durable open/background membership derived directly from tab/background tables, independent of conversation decoding. */

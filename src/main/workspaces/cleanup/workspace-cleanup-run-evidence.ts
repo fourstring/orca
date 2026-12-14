@@ -1,9 +1,6 @@
 import type { RuntimeStore } from '../../runtime/construction/runtime-store-contract'
 import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
-import {
-  assignWorkspaceCleanupCandidatesToTargets,
-  workspaceCleanupCheckoutAliasKey
-} from './workspace-cleanup-checkout-identity'
+import { workspaceCleanupCheckoutAliasKey } from './workspace-cleanup-checkout-identity'
 import {
   buildFolderMembership,
   folderGroupByKey,
@@ -15,17 +12,9 @@ import {
   pairedFolderChildrenOnce,
   type PairedFolderChildren
 } from './workspace-cleanup-paired-folder-children'
-import { scanWorkspaceCleanup } from '../../ipc/workspace-cleanup/workspace-cleanup-scan'
 import { backfillWorkspaceCleanupPRCache } from '../../ipc/workspace-cleanup/workspace-cleanup-pr-backfill'
 import type { Repo } from '../../../shared/repository/repo-types'
-import {
-  LOCAL_EXECUTION_HOST_ID,
-  normalizeExecutionHostId
-} from '../../../shared/execution-host/execution-host'
-import {
-  WORKSPACE_CLEANUP_TARGET_BATCH_LIMIT,
-  type WorkspaceCleanupCandidate
-} from '../../../shared/workspace-cleanup/workspace-cleanup'
+import { LOCAL_EXECUTION_HOST_ID } from '../../../shared/execution-host/execution-host'
 import type {
   ResolvedWorkspaceCleanupPolicy,
   WorkspaceCleanupRules
@@ -52,6 +41,7 @@ import {
   isOwnedCleanupSummary,
   listWorkspaceCleanupOwnedRepos,
   needsCleanupGitEvidence,
+  scanWorkspaceCleanupTargets,
   withCleanupHostBlockers
 } from './workspace-cleanup-host-evidence'
 
@@ -75,55 +65,6 @@ export type WorkspaceCleanupWorkspace = {
   localFolderKey: string | null
   findPairedHeldFolders: FolderMembershipIndex['findPairedHeldFolders']
   readPairedFolderChildren: () => Promise<PairedFolderChildren>
-}
-
-async function scanTargets(
-  store: RuntimeStore,
-  runtime: OrcaRuntimeService,
-  worktreeIds: string[],
-  allSummaryIds: ReadonlySet<string>,
-  signal: AbortSignal | undefined,
-  readAutomationIndex: () => BotAutomationIndex,
-  gitEvidenceReuse: WorkspaceCleanupGitEvidencePass | undefined
-): Promise<Map<string, WorkspaceCleanupCandidate>> {
-  if (worktreeIds.length === 0) {
-    return new Map()
-  }
-  const localById = new Map<string, WorkspaceCleanupCandidate>()
-  const duplicateInBatch = new Set<string>()
-  for (let start = 0; start < worktreeIds.length; start += WORKSPACE_CLEANUP_TARGET_BATCH_LIMIT) {
-    const batch = worktreeIds.slice(start, start + WORKSPACE_CLEANUP_TARGET_BATCH_LIMIT)
-    const result = await scanWorkspaceCleanup(
-      store,
-      { worktreeIds: batch, refreshActivity: true },
-      {
-        signal,
-        getOrchestrationDb: () => runtime.getExistingOrchestrationDb(),
-        findAutomationRun: (runId) => readAutomationIndex().getRun(runId),
-        gitEvidenceReuse
-      }
-    )
-    const seenInBatch = new Set<string>()
-    for (const candidate of result.candidates) {
-      if (normalizeExecutionHostId(candidate.executionHostId) !== LOCAL_EXECUTION_HOST_ID) {
-        continue
-      }
-      if (seenInBatch.has(candidate.worktreeId)) {
-        duplicateInBatch.add(candidate.worktreeId)
-      } else {
-        seenInBatch.add(candidate.worktreeId)
-        if (!localById.has(candidate.worktreeId)) {
-          localById.set(candidate.worktreeId, candidate)
-        }
-      }
-    }
-  }
-  const uniqueCandidates = [...localById.entries()]
-    .filter(([id]) => !duplicateInBatch.has(id))
-    .map(([id, value]) => ({ id, value }))
-  return assignWorkspaceCleanupCandidatesToTargets(uniqueCandidates, allSummaryIds, {
-    hostId: LOCAL_EXECUTION_HOST_ID
-  })
 }
 
 /** Every workspace this process owns, with the evidence the evaluator reads; one id narrows it for a
@@ -233,19 +174,25 @@ export async function collectWorkspaceCleanupWorkspaces(args: {
           .map((summary) => summary.worktreeId)
       )
     ]
-    const summaryIdCounts = new Map<string, number>()
+    const initialSummaryIdCounts = new Map<string, number>()
     for (const summary of owned) {
-      summaryIdCounts.set(summary.worktreeId, (summaryIdCounts.get(summary.worktreeId) ?? 0) + 1)
+      initialSummaryIdCounts.set(
+        summary.worktreeId,
+        (initialSummaryIdCounts.get(summary.worktreeId) ?? 0) + 1
+      )
     }
-    const candidatesByTargetId = await scanTargets(
+    const { candidatesByTargetId, summaryIdCounts } = await scanWorkspaceCleanupTargets({
       store,
       runtime,
-      gitTargets,
-      new Set(summaryIdCounts.keys()),
+      repos,
+      worktreeIds: gitTargets,
+      summaryIdCounts: initialSummaryIdCounts,
+      isNarrowedListing: scopedWorktreeId !== undefined,
+      worktreePsLimit: WORKTREE_PS_LIMIT,
       signal,
       readAutomationIndex,
-      args.gitEvidenceReuse
-    )
+      gitEvidenceReuse: args.gitEvidenceReuse
+    })
     const botCtx = await collectBotCleanupPostGitContext({
       store,
       runtime,

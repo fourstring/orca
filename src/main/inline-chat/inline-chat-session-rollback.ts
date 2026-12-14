@@ -11,6 +11,7 @@ export type InlineChatSessionDeleteFence = {
   isDisposed?: () => boolean
   admitDelete?: () => boolean | Promise<boolean>
   isStillEligibleSync?: () => boolean
+  singleSessionOnly?: boolean
 }
 
 export type InlineChatRollbackContext = {

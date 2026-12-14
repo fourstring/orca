@@ -49,6 +49,7 @@ export type InlineChatOrphanDeleteFence = {
   isDisposed: () => boolean
   admitDelete?: () => boolean | Promise<boolean>
   isStillEligibleSync?: () => boolean
+  singleSessionOnly?: boolean
 }
 
 export type InlineChatOrphanSweepSkipReason =

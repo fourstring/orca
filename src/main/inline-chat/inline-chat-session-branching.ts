@@ -21,6 +21,7 @@ import {
   createTablessInlineChatSession,
   loadReplayedInlineChatThread,
   persistInlineChatOrRollback,
+  runInlineChatPreCommit,
   type InlineChatSessionCreationContext
 } from './inline-chat-session-creation'
 import {
@@ -56,7 +57,7 @@ export async function forkInlineChatThread(
       input.currentWorktreeIdentityKey
     )
   }
-  const host = await ctx.ensureHost()
+  const host = await runInlineChatPreCommit(input.signal, () => ctx.ensureHost())
   throwIfInlineChatAborted(input.signal)
   const sourceRecord = host.deps.store.getRecord(sourceThread.sessionId)
   if (!sourceRecord) {
@@ -167,7 +168,7 @@ export async function branchInlineChatInWorkspace(
   if (!sourceThread) {
     throw new InlineChatThreadNotFoundError(input.sourceThreadId)
   }
-  const host = await ctx.ensureHost()
+  const host = await runInlineChatPreCommit(input.signal, () => ctx.ensureHost())
   throwIfInlineChatAborted(input.signal)
   const agent =
     input.agent ??
@@ -205,13 +206,15 @@ export async function branchInlineChatInWorkspace(
   try {
     return await host.serializeCreateIntent(caller.callerKey, envelope, async () => {
       throwIfInlineChatAborted(input.signal)
-      const seed = await readInlineChatBranchSeed({
-        host,
-        sourceThread,
-        throughItemId: input.throughItemId,
-        maxBytes: input.maxPriorConversationBytes,
-        ...(input.signal ? { signal: input.signal } : {})
-      })
+      const seed = await runInlineChatPreCommit(input.signal, () =>
+        readInlineChatBranchSeed({
+          host,
+          sourceThread,
+          throughItemId: input.throughItemId,
+          maxBytes: input.maxPriorConversationBytes,
+          ...(input.signal ? { signal: input.signal } : {})
+        })
+      )
       throwIfInlineChatAborted(input.signal)
       const { replayed } = await createTablessInlineChatSession(ctx, {
         host,

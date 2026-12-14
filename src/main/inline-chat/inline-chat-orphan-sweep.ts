@@ -244,7 +244,8 @@ export async function sweepOrphanedInlineChatSessions(
           expectedHost: activeHost,
           isDisposed: () => aborted || isSweepFenceValid() === null || !sessionGuard.isValid(),
           admitDelete: admitOrphanDelete,
-          isStillEligibleSync: isCandidateEligibleSync
+          isStillEligibleSync: isCandidateEligibleSync,
+          singleSessionOnly: true
         })
         if (outcome.outcome === 'deleted') {
           sweptSessionIds.push(candidate.sessionId)

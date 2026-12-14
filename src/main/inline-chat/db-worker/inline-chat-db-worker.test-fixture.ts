@@ -1,8 +1,13 @@
 // Runs the inline-chat DB worker's real request handler behind the same async worker-queue
 // boundary so unit tests execute real SQLite without building out/main/inline-chat-db-worker-entry.js.
-import { join } from 'node:path'
+import { build } from 'esbuild'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
 import SyncDatabase from '../../sqlite/sync-database'
 import { inProcessWorker } from '../../worker-threads/in-process-worker.test-fixture'
+import { spawnWorkerThread } from '../../worker-threads/worker-thread-spawn'
 import {
   InlineChatDatabaseReplacedError,
   type InlineChatDatabaseOpenOptions
@@ -151,6 +156,60 @@ export async function runReadOnlyToWritableReproB(client: InlineChatDbWorkerClie
     directSessionId: directCreated.thread.sessionId,
     roDirectRejectedReplaced: roDirectErr instanceof InlineChatDatabaseReplacedError
   }
+}
+
+export async function buildInlineChatDbWorkerBundle(prefix: string): Promise<{
+  bundleRoot: string
+  workerBundlePath: string
+}> {
+  const bundleRoot = mkdtempSync(join(tmpdir(), prefix))
+  await build({
+    entryPoints: [resolve('src/main/inline-chat/db-worker/inline-chat-db-worker-entry.ts')],
+    outdir: bundleRoot,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    logLevel: 'silent'
+  })
+  return { bundleRoot, workerBundlePath: join(bundleRoot, 'inline-chat-db-worker-entry.js') }
+}
+
+export function spawnBundledInlineChatDbWorkerClient(workerBundlePath: string): {
+  client: InlineChatDbWorkerClient
+  getWorker: () => ReturnType<typeof spawnWorkerThread> | null
+} {
+  let activeWorker: ReturnType<typeof spawnWorkerThread> | null = null
+  const client = new InlineChatDbWorkerClient(() => {
+    activeWorker = spawnWorkerThread(workerBundlePath, { name: 'orca-inline-chat-db' })
+    return activeWorker
+  })
+  return { client, getWorker: () => activeWorker }
+}
+
+export function makeLocalFolderInlineChatRuntime(dir: string): OrcaRuntimeService {
+  const worktreeId = `folder::${dir}`
+  const folderRepo = { id: 'folder', path: dir, kind: 'folder' }
+  const storeStub = {
+    getRepos: () => [folderRepo],
+    getRepo: (id: string) => (id === 'folder' ? folderRepo : undefined),
+    getWorktreeMeta: () => undefined,
+    getSettings: () => ({})
+  }
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: local folder runtime fixture for real InlineChatService regressions.
+  return {
+    resolveRuntimeFileTarget: async () => ({
+      route: { kind: 'local' },
+      executionHostId: 'local',
+      worktree: {
+        id: worktreeId,
+        repoId: 'folder',
+        path: dir,
+        identity: { key: 'wt2:local:folder-1' }
+      }
+    }),
+    requireStore: () => storeStub,
+    store: storeStub
+  } as unknown as OrcaRuntimeService
 }
 
 export { closeInlineChatDbStores }

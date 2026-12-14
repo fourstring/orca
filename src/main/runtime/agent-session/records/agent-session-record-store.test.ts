@@ -1,3 +1,4 @@
+import { mkdtempSync, rmSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,7 +10,29 @@ import type {
   AgentSessionRecord
 } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import type { AgentSessionProviderHandleLink } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
-import type { AgentSessionRecordStore } from './agent-session-record-store'
+import { encodeAgentSessionRecord } from '../../../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
+import {
+  agentSessionLeaseFixture,
+  agentSessionRecordFixture
+} from '../../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
+import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
+import type { Repo } from '../../../../shared/repository/repo-types'
+import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../../native-chat/agent-session-journal/database/journal-domain-schema-001'
+import type { JournalSqlDatabase } from '../../../native-chat/agent-session-journal/database/journal-sql-database'
+import { applyJournalWriterStoreEffect } from '../../../native-chat/agent-session-journal/journal-writer-store-effect'
+import type {
+  JournalWriterEffect,
+  JournalWriterStoreResult
+} from '../../../native-chat/agent-session-journal/journal-writer-effects'
+import SyncDatabase from '../../../sqlite/sync-database'
+import {
+  createBotUsageLimitHoldChecker,
+  type BotUsageLimitHoldHost,
+  type BotUsageLimitHoldOutcome
+} from '../../../workspaces/cleanup/workspace-cleanup-bot-usage-limit'
+import type { RuntimeStore } from '../../construction/runtime-store-contract'
+import { loadAgentSessionStoreRows } from './agent-session-record-rows'
+import { AgentSessionRecordStore } from './agent-session-record-store'
 import {
   closeTestAgentSessionRecordStores,
   closeTestAgentSessionDatabase,
@@ -543,5 +566,222 @@ describe('inline-chat purpose and background founding', () => {
       'inline-founded-1',
       'inline-reserved-1'
     ])
+  })
+
+  it('P1-7 & P2-8: holds untrustworthy open locations unscoped while releasing explicitly closed non-writable records with views', async () => {
+    const repo: Repo = {
+      id: 'repo',
+      path: 'C:/Repo',
+      displayName: 'repo',
+      badgeColor: '#000',
+      addedAt: 0
+    }
+    const variants = [
+      { worktreeId: 'repo::C:/Repo/X', path: 'C:/Repo/X' },
+      { worktreeId: 'repo::C:\\Repo\\X', path: 'C:\\Repo\\X' },
+      { worktreeId: 'repo::c:\\repo\\x', path: 'c:\\repo\\x' }
+    ]
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal RuntimeStore for usage-limit checker.
+    const runtimeStore = {
+      getRepos: () => [repo],
+      getSettings: () => ({}),
+      getProjects: () => []
+    } as unknown as RuntimeStore
+
+    const openSeeded = (opts: {
+      name: string
+      openInTab: boolean
+      backfilled?: boolean
+      mutate: (encoded: Record<string, unknown>) => Record<string, unknown>
+    }) => {
+      const dir = mkdtempSync(join(tmpdir(), `orca-p1-7-p2-8-${opts.name}-`))
+      const dbPath = join(dir, 'agent-sessions.db')
+      const sessionId = 'session-r3-1'
+      const lease = agentSessionLeaseFixture({ sessionId })
+      const base = agentSessionRecordFixture(lease)
+      const encoded = encodeAgentSessionRecord({
+        ...base,
+        sessionId,
+        location: {
+          executionHostId: LOCAL_EXECUTION_HOST_ID,
+          wslDistro: null,
+          workspaceId: 'repo::C:/Repo/X',
+          workspaceKind: 'git-worktree'
+        }
+      })
+      const db = new SyncDatabase(dbPath)
+      db.exec(JOURNAL_DOMAIN_SCHEMA_001)
+      db.prepare('INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)').run(
+        sessionId,
+        JSON.stringify(opts.mutate({ ...encoded }))
+      )
+      if (opts.openInTab) {
+        db.prepare(
+          'INSERT INTO agent_session_tabs (tab_id, session_id, position) VALUES (?, ?, 0)'
+        ).run('tab-1', sessionId)
+      }
+      db.prepare(
+        "INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES ('session_tabs_recorded', '1')"
+      ).run()
+      if (opts.backfilled !== false) {
+        db.prepare(
+          "INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES ('background_sessions_backfilled', '1')"
+        ).run()
+      }
+      const loaded = loadAgentSessionStoreRows(db)
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: real SQLite transaction adapter for AgentSessionRecordStore.open.
+      const journalDatabase = {
+        stateDirectory: dir,
+        readOnly: false,
+        effects: async (effects: readonly JournalWriterEffect[]) => {
+          db.exec('BEGIN IMMEDIATE')
+          const results: JournalWriterStoreResult[] = []
+          try {
+            for (const effect of effects) {
+              if (effect.kind === 'store') {
+                results.push(applyJournalWriterStoreEffect(db, effect))
+              }
+            }
+            db.exec('COMMIT')
+          } catch (error) {
+            if (db.isTransaction) {
+              db.exec('ROLLBACK')
+            }
+            throw error
+          }
+          return results
+        }
+      } as unknown as JournalSqlDatabase
+      const store = AgentSessionRecordStore.open({
+        journalDatabase,
+        records: loaded,
+        hostId: 'host-1',
+        legacySessionTabIds: []
+      })
+      const usageHost: BotUsageLimitHoldHost = {
+        deps: { store },
+        usageLimitContinue: {
+          isSessionCachedOrLoaded: () => true,
+          readCleanupUsageLimitWait: async () => 'waiting'
+        }
+      }
+      const checker = createBotUsageLimitHoldChecker({
+        store: runtimeStore,
+        getHost: () => usageHost
+      })
+      const checkAll = async () => {
+        const outcomes: BotUsageLimitHoldOutcome[] = []
+        for (const variant of variants) {
+          outcomes.push(await checker.checkWorkspace({ ...variant, repo }))
+        }
+        const other = await checker.checkWorkspace({
+          worktreeId: 'repo::C:/Repo/Other',
+          path: 'C:/Repo/Other',
+          repo
+        })
+        return { outcomes, other }
+      }
+      return {
+        sessionId,
+        store,
+        checkAll,
+        close: () => {
+          checker.dispose()
+          db.close()
+          rmSync(dir, { recursive: true, force: true })
+        }
+      }
+    }
+
+    for (const badHost of ['not-a-host', 'LOCAL', 'runtime:unresolved-owner']) {
+      const h = openSeeded({
+        name: badHost.replace(/[^a-z0-9]/gi, '_'),
+        openInTab: true,
+        mutate: (rec) => ({
+          ...rec,
+          location: Object.assign({}, rec.location, { executionHostId: badHost })
+        })
+      })
+      try {
+        expect(h.store.getRecord(h.sessionId)).not.toBeNull()
+        expect(await h.checkAll()).toEqual({
+          outcomes: ['unverified', 'unverified', 'unverified'],
+          other: 'unverified'
+        })
+      } finally {
+        h.close()
+      }
+    }
+
+    const blankWs = openSeeded({
+      name: 'blank-ws',
+      openInTab: true,
+      mutate: (rec) => ({
+        ...rec,
+        providerHandleChain: 'broken',
+        location: Object.assign({}, rec.location, { workspaceId: ' ' })
+      })
+    })
+    try {
+      expect(await blankWs.checkAll()).toEqual({
+        outcomes: ['unverified', 'unverified', 'unverified'],
+        other: 'unverified'
+      })
+    } finally {
+      blankWs.close()
+    }
+
+    const sshControl = openSeeded({
+      name: 'ssh-control',
+      openInTab: true,
+      mutate: (rec) => ({
+        ...rec,
+        location: Object.assign({}, rec.location, { executionHostId: 'ssh:server' })
+      })
+    })
+    try {
+      expect(await sshControl.checkAll()).toEqual({
+        outcomes: ['none', 'none', 'none'],
+        other: 'none'
+      })
+    } finally {
+      sshControl.close()
+    }
+
+    const nonWritable = openSeeded({
+      name: 'non-writable-view',
+      openInTab: true,
+      backfilled: true,
+      mutate: (rec) => ({ ...rec, lease: Object.assign({}, rec.lease, { minimumNextFence: -1 }) })
+    })
+    try {
+      expect(await nonWritable.checkAll()).toEqual({
+        outcomes: ['unverified', 'unverified', 'unverified'],
+        other: 'none'
+      })
+      await nonWritable.store.setSessionTabVisibility(nonWritable.sessionId, false)
+      expect(nonWritable.store.isSessionExplicitlyClosed(nonWritable.sessionId)).toBe(true)
+      expect(await nonWritable.checkAll()).toEqual({
+        outcomes: ['none', 'none', 'none'],
+        other: 'none'
+      })
+    } finally {
+      nonWritable.close()
+    }
+
+    const unbackfilled = openSeeded({
+      name: 'non-writable-unbackfilled',
+      openInTab: false,
+      backfilled: false,
+      mutate: (rec) => ({ ...rec, lease: Object.assign({}, rec.lease, { minimumNextFence: -1 }) })
+    })
+    try {
+      expect(await unbackfilled.checkAll()).toEqual({
+        outcomes: ['unverified', 'unverified', 'unverified'],
+        other: 'none'
+      })
+    } finally {
+      unbackfilled.close()
+    }
   })
 })

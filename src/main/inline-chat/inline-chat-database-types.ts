@@ -20,12 +20,24 @@ export class InlineChatDatabaseReplacedError extends Error {
   }
 }
 
-export type InlineChatDatabaseOpenOptions = {
+/** Serializable worker-client open options (never carries worker-internal executable hooks). */
+export type InlineChatDbWorkerOpenOptions = {
   now?: () => number
   /** When true, refuse to create a missing database file at the physical SQLite open boundary. */
   fileMustExist?: boolean
   /** When provided, verify `schema_meta.db_created_at` matches before running any write PRAGMA or migration. */
   expectedDbCreatedAt?: number | null
+}
+
+/** Existing-only worker-client open options. */
+export type InlineChatDbWorkerOpenIfExistsOptions = Omit<
+  InlineChatDbWorkerOpenOptions,
+  'fileMustExist'
+> & {
+  expectedFileIdentity?: string
+}
+
+export type InlineChatDatabaseOpenOptions = InlineChatDbWorkerOpenOptions & {
   /** Optional worker hook invoked after physical SQLite open and before any bootstrap PRAGMA/DDL. */
   beforeBootstrap?: () => void
 }
