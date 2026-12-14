@@ -578,6 +578,71 @@ describe('Stage 2 R3 inline-chat & DB worker safety regressions', () => {
     }
   })
 
+  it('P2-2: holds Codex provider when inline-chat wslDistro contains ASCII control or NUL characters', async () => {
+    const dir = makeTempDir('orca-r7-p2-2-')
+    const codexId = '019fd532-7c11-7a90-b6de-4e1a2c3d9999'
+    const otherCodexId = '019fd532-7c11-7a90-b6de-4e1a2c3d0000'
+    const claudeId = '019fd532-7c11-7a90-b6de-4e1a2c3d8888'
+    const wslCodexTarget = {
+      agent: 'codex',
+      filePath: `\\\\wsl$\\Ubuntu\\home\\user\\.codex\\sessions\\2026\\04\\18\\rollout-2026-04-18T12-00-00-${codexId}.jsonl`
+    }
+    const otherWslCodexTarget = {
+      agent: 'codex',
+      filePath: `\\\\wsl$\\Ubuntu\\home\\user\\.codex\\sessions\\2026\\04\\18\\rollout-2026-04-18T12-00-00-${otherCodexId}.jsonl`
+    }
+    const claudeTarget = { agent: 'claude', filePath: `/claude/projects/-repo/${claudeId}.jsonl` }
+
+    const lease = agentSessionLeaseFixture({ sessionId: 'sess-p2-2' })
+    const base = agentSessionRecordFixture(lease)
+    const validEncoded = encodeAgentSessionRecord({
+      ...base,
+      sessionId: 'sess-p2-2',
+      provider: 'codex',
+      purpose: 'inline-chat',
+      accountHome: { variable: 'CODEX_HOME', path: '/home/user/.codex' },
+      providerHandleChain: [
+        { ...base.providerHandleChain[0]!, linkId: 'link-1', handle: codexProviderHandle(codexId) }
+      ],
+      lease: { ...lease, claimStatus: 'released', ownerProcess: null, provenHandleLinkId: 'link-1' }
+    })
+
+    const seed = (name: string, wslDistro: string) => {
+      const dbPath = join(dir, `${name}.db`)
+      const db = new SyncDatabase(dbPath)
+      try {
+        db.exec(JOURNAL_DOMAIN_SCHEMA_001)
+        db.prepare('INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)').run(
+          'sess-p2-2',
+          JSON.stringify({
+            ...validEncoded,
+            location: { ...validEncoded.location, wslDistro }
+          })
+        )
+      } finally {
+        db.close()
+      }
+      return dbPath
+    }
+
+    setSharedInlineChatDbWorkerFactory(() =>
+      spawnWorkerThread(workerBundlePath, { name: 'orca-inline-chat-db' })
+    )
+
+    for (const [index, badDistro] of ['Ubuntu\0', 'Ubuntu\x1f', 'Ubuntu\x7f'].entries()) {
+      const badPath = seed(`bad-ctrl-distro-${index}`, badDistro)
+      expect((await readInlineChatProviderHandleIndex(badPath)).readable).toBe(true)
+      expect(await isInlineChatTranscriptProtected(wslCodexTarget, badPath)).toBe(true)
+      expect(await isInlineChatTranscriptProtected(otherWslCodexTarget, badPath)).toBe(true)
+      expect(await isInlineChatTranscriptProtected(claudeTarget, badPath)).toBe(false)
+    }
+
+    const validWslPath = seed('valid-wsl-distro', 'Ubuntu')
+    expect((await readInlineChatProviderHandleIndex(validWslPath)).readable).toBe(true)
+    expect(await isInlineChatTranscriptProtected(wslCodexTarget, validWslPath)).toBe(true)
+    expect(await isInlineChatTranscriptProtected(otherWslCodexTarget, validWslPath)).toBe(false)
+  })
+
   it('P2-9, P2-10, Nit-12: blocks final-open race on Node & Bun, enforces typed worker open options on fresh & cached opens, and applies clock on refresh migration', async () => {
     const dir = makeTempDir('orca-r3-p2-9-10-12-')
 

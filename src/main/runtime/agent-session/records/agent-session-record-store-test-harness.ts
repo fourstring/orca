@@ -2,14 +2,37 @@
 import { afterAll } from 'vitest'
 /** Centralize store fixtures in the worker-owned journal DB; closeTestAgentSessionRecordStores owns their cleanup. */
 
-import { resolve } from 'node:path'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { encodeAgentSessionRecord } from '../../../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
+import {
+  agentSessionLeaseFixture,
+  agentSessionRecordFixture
+} from '../../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
+import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
+import type { Repo } from '../../../../shared/repository/repo-types'
 import { withTestAgentSessionDatabase } from './agent-session-record-store-persistence.test-fixture'
+import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../../native-chat/agent-session-journal/database/journal-domain-schema-001'
 import { JOURNAL_DOMAIN_SCHEMA_VERSION } from '../../../native-chat/agent-session-journal/database/journal-domain-migrations'
 import { JournalSqlDatabase } from '../../../native-chat/agent-session-journal/database/journal-sql-database'
+import { applyJournalWriterStoreEffect } from '../../../native-chat/agent-session-journal/journal-writer-store-effect'
+import type {
+  JournalWriterEffect,
+  JournalWriterStoreResult
+} from '../../../native-chat/agent-session-journal/journal-writer-effects'
 import {
   journalSqlReaderPath,
   journalSqlWorkerPath
 } from '../../../native-chat/agent-session-journal/journal-sql-worker-bundle.test-fixture'
+import SyncDatabase from '../../../sqlite/sync-database'
+import {
+  createBotUsageLimitHoldChecker,
+  type BotUsageLimitHoldHost,
+  type BotUsageLimitHoldOutcome
+} from '../../../workspaces/cleanup/workspace-cleanup-bot-usage-limit'
+import type { RuntimeStore } from '../../construction/runtime-store-contract'
+import { loadAgentSessionStoreRows } from './agent-session-record-rows'
 import { AgentSessionRecordStore } from './agent-session-record-store'
 import { readDeletedChats } from './agent-session-record-forgets'
 import { openAgentSessionRecordStoreOnce } from './agent-session-record-store-slot'
@@ -114,4 +137,135 @@ export async function seedTestAgentSessionStoreFromNewerBuild(
   await withTestAgentSessionDatabase(stateDirectory, (db) =>
     db.pragma(`user_version = ${JOURNAL_DOMAIN_SCHEMA_VERSION + 1}`)
   )
+}
+
+const CLEANUP_HOLD_REPO: Repo = {
+  id: 'repo',
+  path: 'C:/Repo',
+  displayName: 'repo',
+  badgeColor: '#000',
+  addedAt: 0
+}
+
+const DEFAULT_CLEANUP_HOLD_VARIANTS = [
+  { worktreeId: 'repo::C:/Repo/X', path: 'C:/Repo/X' },
+  { worktreeId: 'repo::C:\\Repo\\X', path: 'C:\\Repo\\X' },
+  { worktreeId: 'repo::c:\\repo\\x', path: 'c:\\repo\\x' }
+] as const
+
+export async function withSeededCleanupHold<T>(
+  opts: {
+    name: string
+    openInTab: boolean
+    backfilled?: boolean
+    variants?: readonly { worktreeId: string; path: string }[]
+    mutate: (encoded: Record<string, unknown>) => Record<string, unknown>
+  },
+  run: (ctx: {
+    sessionId: string
+    store: AgentSessionRecordStore
+    checkAll: () => Promise<{
+      outcomes: BotUsageLimitHoldOutcome[]
+      other: BotUsageLimitHoldOutcome
+    }>
+  }) => Promise<T>
+): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), `orca-p1-7-p2-8-${opts.name}-`))
+  const sessionId = 'session-r3-1'
+  const lease = agentSessionLeaseFixture({ sessionId })
+  const encoded = encodeAgentSessionRecord({
+    ...agentSessionRecordFixture(lease),
+    sessionId,
+    location: {
+      executionHostId: LOCAL_EXECUTION_HOST_ID,
+      wslDistro: null,
+      workspaceId: 'repo::C:/Repo/X',
+      workspaceKind: 'git-worktree'
+    }
+  })
+  const db = new SyncDatabase(join(dir, 'agent-sessions.db'))
+  db.pragma('synchronous = OFF')
+  db.exec('BEGIN')
+  db.exec(JOURNAL_DOMAIN_SCHEMA_001)
+  db.prepare('INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)').run(
+    sessionId,
+    JSON.stringify(opts.mutate({ ...encoded }))
+  )
+  if (opts.openInTab) {
+    db.prepare(
+      'INSERT INTO agent_session_tabs (tab_id, session_id, position) VALUES (?, ?, 0)'
+    ).run('tab-1', sessionId)
+  }
+  db.prepare(
+    "INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES ('session_tabs_recorded', '1')"
+  ).run()
+  if (opts.backfilled !== false) {
+    db.prepare(
+      "INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES ('background_sessions_backfilled', '1')"
+    ).run()
+  }
+  db.exec('COMMIT')
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: real SQLite transaction adapter for AgentSessionRecordStore.open.
+  const journalDatabase = {
+    stateDirectory: dir,
+    readOnly: false,
+    effects: async (effects: readonly JournalWriterEffect[]) => {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const results: JournalWriterStoreResult[] = effects.flatMap((effect) =>
+          effect.kind === 'store' ? [applyJournalWriterStoreEffect(db, effect)] : []
+        )
+        db.exec('COMMIT')
+        return results
+      } catch (error) {
+        if (db.isTransaction) {
+          db.exec('ROLLBACK')
+        }
+        throw error
+      }
+    }
+  } as unknown as JournalSqlDatabase
+  const store = AgentSessionRecordStore.open({
+    journalDatabase,
+    records: loadAgentSessionStoreRows(db),
+    hostId: 'host-1',
+    legacySessionTabIds: []
+  })
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal RuntimeStore for usage-limit checker.
+  const runtimeStore = {
+    getRepos: () => [CLEANUP_HOLD_REPO],
+    getSettings: () => ({}),
+    getProjects: () => []
+  } as unknown as RuntimeStore
+  const usageHost: BotUsageLimitHoldHost = {
+    deps: { store },
+    usageLimitContinue: {
+      isSessionCachedOrLoaded: () => true,
+      readCleanupUsageLimitWait: async () => 'waiting'
+    }
+  }
+  const checker = createBotUsageLimitHoldChecker({
+    store: runtimeStore,
+    getHost: () => usageHost
+  })
+  const queryVariants = opts.variants ?? DEFAULT_CLEANUP_HOLD_VARIANTS
+  const checkAll = async () => {
+    const outcomes: BotUsageLimitHoldOutcome[] = []
+    for (const variant of queryVariants) {
+      outcomes.push(await checker.checkWorkspace({ ...variant, repo: CLEANUP_HOLD_REPO }))
+    }
+    const other = await checker.checkWorkspace({
+      worktreeId: 'repo::C:/Repo/Other',
+      path: 'C:/Repo/Other',
+      repo: CLEANUP_HOLD_REPO
+    })
+    return { outcomes, other }
+  }
+  try {
+    return await run({ sessionId, store, checkAll })
+  } finally {
+    checker.dispose()
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 }

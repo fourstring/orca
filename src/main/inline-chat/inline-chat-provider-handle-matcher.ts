@@ -9,7 +9,10 @@ import {
 } from '../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
 import { splitOrcaJournalSessionPath } from '../../shared/ai-vault/session-display/orca-journal-session-path'
 import { parseWslUncPath } from '../../shared/file-access/wsl-paths'
-import { parseTrustedPersistedExecutionHostId } from '../runtime/agent-session/records/agent-session-workspace-attention'
+import {
+  isCleanPersistedLocationToken,
+  parseTrustedPersistedExecutionHostId
+} from '../runtime/agent-session/records/agent-session-workspace-attention'
 import { asRecord } from '../ai-vault/parsing/session-record-fields'
 import {
   historyRowOwners,
@@ -203,9 +206,7 @@ function readInlineChatEntries(rows: readonly DomainProviderHandleRow[]):
     const hasInvalidWslDistro =
       location?.wslDistro !== undefined &&
       location.wslDistro !== null &&
-      (typeof location.wslDistro !== 'string' ||
-        location.wslDistro.trim().length === 0 ||
-        location.wslDistro !== location.wslDistro.trim())
+      (typeof location.wslDistro !== 'string' || !isCleanPersistedLocationToken(location.wslDistro))
     orcaSessionIds.add(row.sessionId)
     orcaSessionProviders.set(row.sessionId, provider)
     if (hasInvalidWslDistro || inspectedChain.kind === 'hold-provider') {

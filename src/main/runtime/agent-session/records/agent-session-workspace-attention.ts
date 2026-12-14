@@ -14,7 +14,11 @@ import {
   type ExecutionHostId,
   type ParsedExecutionHost
 } from '../../../../shared/execution-host/execution-host'
-import { splitWorktreeId } from '../../../../shared/worktree/id'
+import {
+  FOLDER_WORKSPACE_INSTANCE_SEPARATOR,
+  splitWorktreeId,
+  splitWorktreeIdForFilesystem
+} from '../../../../shared/worktree/id'
 import type { JournalSqlDatabase } from '../../../native-chat/agent-session-journal/database/journal-sql-database'
 import type { AgentSessionStoreState } from './agent-session-store-state'
 
@@ -87,14 +91,14 @@ function hasAsciiControlChar(value: string): boolean {
 const isTrimmedNonBlank = (value: string): boolean =>
   value.trim().length > 0 && value === value.trim()
 
-const isCleanHostTarget = (value: string): boolean =>
+export const isCleanPersistedLocationToken = (value: string): boolean =>
   isTrimmedNonBlank(value) && !hasAsciiControlChar(value)
 
 /** Validates persisted executionHostId strictly so encoded unresolved, blank, or control-char targets fail closed. */
 export function parseTrustedPersistedExecutionHostId(
   rawHostId: unknown
 ): ParsedExecutionHost | null {
-  if (typeof rawHostId !== 'string' || !isTrimmedNonBlank(rawHostId)) {
+  if (typeof rawHostId !== 'string' || !isCleanPersistedLocationToken(rawHostId)) {
     return null
   }
   const parsed = parseRoutableExecutionHostId(rawHostId)
@@ -105,10 +109,10 @@ export function parseTrustedPersistedExecutionHostId(
     return rawHostId === LOCAL_EXECUTION_HOST_ID ? parsed : null
   }
   if (parsed.kind === 'ssh') {
-    return isCleanHostTarget(parsed.targetId) ? parsed : null
+    return isCleanPersistedLocationToken(parsed.targetId) ? parsed : null
   }
   if (
-    !isCleanHostTarget(parsed.environmentId) ||
+    !isCleanPersistedLocationToken(parsed.environmentId) ||
     canonicalExecutionHostId(rawHostId) === UNRESOLVED_OWNER_HOST_ID
   ) {
     return null
@@ -132,24 +136,40 @@ export function parseTrustedAgentSessionLocation(location: unknown):
     return { kind: 'untrusted' }
   }
   const workspaceId = location.workspaceId
-  if (typeof workspaceId !== 'string' || !isTrimmedNonBlank(workspaceId)) {
+  if (typeof workspaceId !== 'string' || !isCleanPersistedLocationToken(workspaceId)) {
     return { kind: 'untrusted' }
   }
   if (workspaceId.includes('::')) {
-    const parsedWorktree = splitWorktreeId(workspaceId)
+    const rawWorktree = splitWorktreeId(workspaceId)
+    const parsedWorktree = splitWorktreeIdForFilesystem(workspaceId)
     if (
+      !rawWorktree ||
       !parsedWorktree ||
-      !isTrimmedNonBlank(parsedWorktree.repoId) ||
-      !isTrimmedNonBlank(parsedWorktree.worktreePath)
+      !isCleanPersistedLocationToken(parsedWorktree.repoId) ||
+      !isCleanPersistedLocationToken(parsedWorktree.worktreePath)
     ) {
       return { kind: 'untrusted' }
+    }
+    const suffixIdx = rawWorktree.worktreePath.lastIndexOf(FOLDER_WORKSPACE_INSTANCE_SEPARATOR)
+    if (suffixIdx !== -1) {
+      const basePath = rawWorktree.worktreePath.slice(0, suffixIdx)
+      const suffixId = rawWorktree.worktreePath.slice(
+        suffixIdx + FOLDER_WORKSPACE_INSTANCE_SEPARATOR.length
+      )
+      if (
+        !isCleanPersistedLocationToken(basePath) ||
+        !isCleanPersistedLocationToken(suffixId) ||
+        basePath.includes(FOLDER_WORKSPACE_INSTANCE_SEPARATOR)
+      ) {
+        return { kind: 'untrusted' }
+      }
     }
   }
   const rawDistro = location.wslDistro
   if (
     rawDistro !== undefined &&
     rawDistro !== null &&
-    (typeof rawDistro !== 'string' || !isTrimmedNonBlank(rawDistro))
+    (typeof rawDistro !== 'string' || !isCleanPersistedLocationToken(rawDistro))
   ) {
     return { kind: 'untrusted' }
   }
