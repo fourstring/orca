@@ -16,11 +16,16 @@ import { testOrcaSessionId } from '../../shared/agent-session/identity/orca-sess
 import { chatPaneKey } from '../../shared/agent-session/view/structured-agent-session-projection'
 import { folderWorkspaceKey } from '../../shared/workspace/identity/workspace-scope'
 import type { ExternalConversationLink } from '../../shared/connectors/external-conversation-link'
+import { LOCAL_EXECUTION_HOST_ID } from '../../shared/execution-host/execution-host'
+import { agentSessionOperationKey } from '../../shared/agent-session/lifecycle/operations/agent-session-operation-ledger'
+import { readDomainProviderHandleRows } from '../inline-chat/db-worker/inline-chat-domain-db-reader'
 import {
   buildInlineChatDbWorkerBundle,
   makeLocalFolderInlineChatRuntime,
   spawnBundledInlineChatDbWorkerClient
 } from '../inline-chat/db-worker/inline-chat-db-worker.test-fixture'
+import { pruneJournalWriterOperations } from '../native-chat/agent-session-journal/journal-writer-operation-expiry'
+import { agentSessionTabIndexMayHold } from '../runtime/agent-session/records/agent-session-tab-index-holds'
 import { openInlineChatDatabase } from '../inline-chat/inline-chat-database'
 import { sweepOrphanedInlineChatSessions } from '../inline-chat/inline-chat-orphan-sweep'
 import { InlineChatService } from '../inline-chat/inline-chat-service'
@@ -737,5 +742,114 @@ it('Stage 2 R6 P1-2: embedded NUL in inline_chat_threads.session_id and ordinary
     }
   } finally {
     rmSync(bundleRoot, { recursive: true, force: true })
+  }
+})
+
+it('Stage 1 R12 P1-1: BLOB-before-TEXT session_id collision stays unreadable, deduplicated, non-writable, and non-forgettable across store and targeted writer reloads', async () => {
+  const sessionA = '66666666-6666-4666-8666-666666666666'
+  const sessionB = '77777777-7777-4777-8777-777777777777'
+  const baseA = r6EncodedRecord(sessionA, { purpose: 'inline-chat', createdAt: 20_000 })
+  const baseB = r6EncodedRecord(sessionB, { purpose: 'inline-chat', createdAt: 30_000 })
+  const env = openRawJournalDomainStore([], 'orca-r12-p1-1-blob-')
+  try {
+    env.db
+      .prepare(
+        'INSERT INTO agent_session_records (session_id, record_json) VALUES (CAST(? AS BLOB), ?)'
+      )
+      .run(sessionA, baseA)
+    env.db
+      .prepare('INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)')
+      .run(sessionA, baseA)
+    env.db
+      .prepare('INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)')
+      .run(sessionB, baseB)
+    expect(env.countSql()).toBe(3)
+    expect(readDomainProviderHandleRows(join(env.root, 'agent-session-domain.db')).readable).toBe(
+      false
+    )
+    const store = env.openStore()
+    expect(store.isSessionUnreadable(sessionA)).toBe(true)
+    expect(store.getRecord(sessionA)).toBeNull()
+    const held = store.listHeldSessionIds()
+    expect(new Set(held).size).toBe(held.length)
+    expect(held.toSorted()).toEqual([sessionA, sessionB].toSorted())
+    expect(store.selectWritableRecord(sessionA).kind).toBe('unreadable')
+    await expect(store.setConversationName(sessionA, 'renamed')).rejects.toThrow()
+    expect(
+      await store.forgetChat({ chatId: sessionA, sessionIds: [sessionA], conversations: [] })
+    ).toBe(false)
+    expect(env.countSql()).toBe(3)
+    // Invalid UTF-8 in record_json and malformed background_sessions meta both fail closed.
+    env.db
+      .prepare(
+        "INSERT INTO agent_session_records (session_id, record_json) VALUES (?, CAST(X'7B2278223A22FFFE227D' AS TEXT))"
+      )
+      .run('99999999-9999-4999-8999-999999999999')
+    env.db.exec(
+      "INSERT OR REPLACE INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1'),('background_sessions','[\"bad\\u0000id\"]')"
+    )
+    const reopened = env.openStore()
+    expect(reopened.isSessionUnreadable('99999999-9999-4999-8999-999999999999')).toBe(true)
+    expect(agentSessionTabIndexMayHold(env.db, sessionB)).toBe(true)
+    expect(
+      reopened.hasUnreadableOpenHoldForWorkspace(
+        { executionHostId: LOCAL_EXECUTION_HOST_ID, workspaceKey: 'other' },
+        (id) => id
+      )
+    ).toBe(true)
+  } finally {
+    env.close()
+  }
+})
+
+it('Stage 1 R12 P1-3: duplicate operationId or expiresAt keys in agent_session_operations.row_json block pruning and duplicate global admission', async () => {
+  const opNow = 1_800_000_000_000
+  const realOpId = `${opNow}-${'a'.repeat(32)}`
+  const fakeOpId = `${opNow}-${'f'.repeat(32)}`
+  const opCount = (env: ReturnType<typeof openRawJournalDomainStore>) =>
+    Number(env.db.prepare('SELECT COUNT(*) AS c FROM agent_session_operations').get()?.c ?? 0)
+
+  const dupIdEnv = openRawJournalDomainStore([], 'orca-r12-p1-3-dupid-')
+  try {
+    const dupIdJson = `{"callerKey":"client-A","operationId":"${fakeOpId}","operationId":"${realOpId}","fingerprint":"fp","operationTimestamp":${opNow},"recordedAt":${opNow},"expiresAt":1800086700000,"outcome":{"status":"pending"}}`
+    dupIdEnv.db
+      .prepare('INSERT INTO agent_session_operations (operation_key, row_json) VALUES (?, ?)')
+      .run(agentSessionOperationKey('client-A', realOpId), dupIdJson)
+    const store = dupIdEnv.openStore()
+    expect(store.getOperationRow('client-A', realOpId)).toBeNull()
+    await expect(
+      store.admitGlobalOperation({
+        callerKey: 'client-B',
+        operationId: realOpId,
+        fingerprint: 'identity',
+        now: opNow
+      })
+    ).rejects.toThrow(/agent_session_store_operation_unreadable/)
+    expect(opCount(dupIdEnv)).toBe(1)
+  } finally {
+    dupIdEnv.close()
+  }
+
+  const dupExpEnv = openRawJournalDomainStore([], 'orca-r12-p1-3-dupexp-')
+  try {
+    const dupExpJson = `{"callerKey":"client-A","operationId":"${realOpId}","fingerprint":"fp","operationTimestamp":${opNow},"recordedAt":${opNow},"expiresAt":1799999999999,"expiresAt":1800086700000,"outcome":{"status":"pending"}}`
+    dupExpEnv.db
+      .prepare('INSERT INTO agent_session_operations (operation_key, row_json) VALUES (?, ?)')
+      .run(agentSessionOperationKey('client-A', realOpId), dupExpJson)
+    const store = dupExpEnv.openStore()
+    expect(store.getOperationRow('client-A', realOpId)).toBeNull()
+    expect(pruneJournalWriterOperations(dupExpEnv.db, opNow)).toEqual([])
+    expect(opCount(dupExpEnv)).toBe(1)
+    await expect(
+      store.admitGlobalOperation({
+        callerKey: 'client-B',
+        operationId: realOpId,
+        fingerprint: 'identity',
+        now: opNow
+      })
+    ).rejects.toThrow(/agent_session_store_operation_unreadable/)
+    expect(opCount(dupExpEnv)).toBe(1)
+  } finally {
+    dupExpEnv.close()
   }
 })

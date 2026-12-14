@@ -21,6 +21,7 @@ import {
   splitWorktreeIdForFilesystem
 } from '../../../../shared/worktree/id'
 import type { JournalSqlDatabase } from '../../../native-chat/agent-session-journal/database/journal-sql-database'
+import { hasUnreadableSessionTabsState } from './agent-session-records-changed'
 import type { AgentSessionStoreState } from './agent-session-store-state'
 
 /** Each saved chat in this workspace reports its committed cursor without opening it. */
@@ -238,6 +239,7 @@ function isUnreadableRecordPotentiallyOpen(
     return true
   }
   return (
+    hasUnreadableSessionTabsState(state) ||
     tabs.tabIdFor(sessionId) !== undefined ||
     tabs.isInBackground(sessionId) ||
     !tabs.backgroundBackfilled

@@ -93,23 +93,29 @@ export function resolveJournalWriterStoreMutation(
     extraPredicates.push(`CASE WHEN NOT (${AMBIGUOUS_AGENT_SESSION_RECORD_SQL})
       THEN json_type(record_json,'$.permissionMode') IS NULL ELSE 0 END`)
   }
+  if (extraPredicates.length > 0) {
+    extraPredicates.push("typeof(session_id) != 'text'")
+  }
+  const recordIdsJson = JSON.stringify(recordIds)
   for (const row of db
     .prepare(`SELECT ${AGENT_SESSION_RECORD_SELECT_COLUMNS} FROM agent_session_records
       WHERE session_id IN (SELECT value FROM json_each(?))
+        OR CAST(session_id AS BLOB) IN (SELECT CAST(value AS BLOB) FROM json_each(?))
         ${extraPredicates.map((predicate) => `OR (${predicate})`).join(' ')} ORDER BY rowid`)
     .all(
-      JSON.stringify(recordIds),
+      recordIdsJson,
+      recordIdsJson,
       ...(identity.adoptedNativeId !== undefined ? [identity.adoptedNativeId] : [])
     )) {
     loadSelectedAgentSessionRecordRow(state, row, false)
   }
   const loadRecord = (id: string) => {
-    const row = db
+    for (const row of db
       .prepare(
-        `SELECT ${AGENT_SESSION_RECORD_SELECT_COLUMNS} FROM agent_session_records WHERE session_id=?`
+        `SELECT ${AGENT_SESSION_RECORD_SELECT_COLUMNS} FROM agent_session_records
+         WHERE session_id = ? OR CAST(session_id AS BLOB) = CAST(? AS BLOB) ORDER BY rowid`
       )
-      .get(id)
-    if (row) {
+      .all(id, id)) {
       loadSelectedAgentSessionRecordRow(state, row, false)
     }
   }

@@ -1,7 +1,10 @@
 // Worker-only read-only SQLite queries against agent-session-domain.db for inline-chat metadata,
 // forgotten-chat tombstones, and provider-handle indexing.
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
-import { AMBIGUOUS_AGENT_SESSION_RECORD_SQL } from '../../runtime/agent-session/records/agent-session-record-rows'
+import {
+  AMBIGUOUS_AGENT_SESSION_RECORD_SQL,
+  decodeSqliteOperationKey
+} from '../../runtime/agent-session/records/agent-session-record-rows'
 import { isSqliteAvailable } from '../../sqlite/sqlite-availability'
 import SyncDatabase from '../../sqlite/sync-database'
 import {
@@ -171,11 +174,8 @@ function inspectFileSync(filePath: string, maxBytes: number, includeMtime = true
   try {
     fd = openSync(filePath, 'r')
     const buf = Buffer.alloc(maxBytes)
-    return {
-      kind: 'present',
-      token,
-      hex: buf.subarray(0, readSync(fd, buf, 0, maxBytes, 0)).toString('hex')
-    }
+    const hex = buf.subarray(0, readSync(fd, buf, 0, maxBytes, 0)).toString('hex')
+    return { kind: 'present', token, hex }
   } catch (error) {
     return isMissingPathError(error) ? { kind: 'changed' } : { kind: 'unreadable' }
   } finally {
@@ -183,7 +183,7 @@ function inspectFileSync(filePath: string, maxBytes: number, includeMtime = true
       try {
         closeSync(fd)
       } catch {
-        // Best-effort descriptor close.
+        /* Best-effort descriptor close. */
       }
     }
   }
@@ -263,8 +263,13 @@ const CORRUPT_AGENT_RECORD_SQL = `SELECT 1 AS corrupt FROM agent_session_records
       WHERE key = 'purpose' AND (type NOT IN ('null', 'text') OR (type = 'text' AND instr(CAST(value AS BLOB), X'00') > 0)))
  LIMIT 1`
 
-const INLINE_CHAT_ROWS_SQL = `SELECT session_id, record_json FROM agent_session_records
- WHERE EXISTS (SELECT 1 FROM json_each(record_json) WHERE key = 'purpose' AND type = 'text' AND value = 'inline-chat')`
+const DOMAIN_AGENT_ROWS_SQL = `SELECT CAST(session_id AS BLOB) AS session_id,
+  CAST(record_json AS BLOB) AS record_json,
+  EXISTS (SELECT 1 FROM json_each(record_json) WHERE key = 'purpose' AND type = 'text' AND value = 'inline-chat') AS is_inline
+ FROM agent_session_records`
+
+const decodeUtf8Blob = (value: unknown): string | null =>
+  value instanceof Uint8Array ? decodeSqliteOperationKey(value) : null
 
 /** Reads raw `purpose = 'inline-chat'` rows from agent-session-domain.db; fails closed (`readable: false`) on any missing/corrupt/unreadable evidence or mid-read file change. */
 export function readDomainProviderHandleRows(domainDbPath: string): DomainProviderHandleReadResult {
@@ -293,28 +298,27 @@ export function readDomainProviderHandleRows(domainDbPath: string): DomainProvid
     if (db.prepare(CORRUPT_AGENT_RECORD_SQL).get()) {
       return fail('Domain database contains malformed agent_session_records row')
     }
-    const rawRows = db.prepare(INLINE_CHAT_ROWS_SQL).all()
+    const rawRows = db.prepare(DOMAIN_AGENT_ROWS_SQL).all()
     db.exec('COMMIT')
     const rows: DomainProviderHandleRow[] = []
     for (const row of rawRows) {
-      if (typeof row.session_id !== 'string' || typeof row.record_json !== 'string') {
-        return fail('Domain database returned unexpected inline-chat row column types')
+      const sessionId = decodeUtf8Blob(row.session_id)
+      const recordJson = decodeUtf8Blob(row.record_json)
+      if (sessionId === null || recordJson === null) {
+        return fail('Domain database contains invalid UTF-8 in agent_session_records row')
       }
-      rows.push({ sessionId: row.session_id, recordJson: row.record_json })
+      if (Number(row.is_inline) === 1) {
+        rows.push({ sessionId, recordJson })
+      }
     }
     const afterStamp = readCoherentDomainFileStampSync(domainDbPath)
-    if (afterStamp.kind === 'unreadable') {
-      return fail(afterStamp.reason)
+    if (afterStamp.kind !== 'present' || afterStamp.snapshotStamp !== beforeStamp.snapshotStamp) {
+      return afterStamp.kind === 'unreadable'
+        ? fail(afterStamp.reason)
+        : fail('Domain database file changed during read', true)
     }
-    if (afterStamp.kind === 'changed' || afterStamp.snapshotStamp !== beforeStamp.snapshotStamp) {
-      return fail('Domain database file changed during read', true)
-    }
-    return {
-      readable: true,
-      rows,
-      fileStamp: beforeStamp.fileStamp,
-      snapshotStamp: beforeStamp.snapshotStamp
-    }
+    const { fileStamp, snapshotStamp } = beforeStamp
+    return { readable: true, rows, fileStamp, snapshotStamp }
   } catch (error) {
     return fail(errorText(error))
   } finally {

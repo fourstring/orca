@@ -61,6 +61,7 @@ import type { JournalSqlDatabase } from '../../../native-chat/agent-session-jour
 import type { JournalOperationReceipt } from '../../../native-chat/agent-session-journal/writing/journal-row-writer'
 import { agentSessionOperationOutcomeReceipt } from './agent-session-operation-receipt'
 import type { JournalFirstSubmittedPrompt } from '../../../native-chat/agent-session-journal/journal-domain-first-submitted-prompt'
+import { hasUnreadableSessionTabsState } from './agent-session-records-changed'
 import { AgentSessionStoreTransactions } from './agent-session-store-transactions'
 import { createAgentSessionFoundingStore } from './agent-session-founding-store'
 import type {
@@ -161,10 +162,15 @@ export class AgentSessionRecordStore extends AgentSessionRecordForgets {
   lineageRevision = (): object => this.transactions.lineageRevision()
   providerAliasOwner = (nativeId: string): string | null =>
     this.transactions.keyIndexes.providerAliasOwner(this.state, nativeId)
-  selectWritableRecord = (sessionId: string) =>
-    selectWritableAgentSessionRecord(this.state, sessionId)
-  requireWritableRecord = (sessionId: string) =>
-    requireWritableAgentSessionRecord(this.state, sessionId)
+  selectWritableRecord = (id: string) =>
+    this.state.unreadableRecords.has(id)
+      ? { kind: 'unreadable' as const }
+      : selectWritableAgentSessionRecord(this.state, id)
+  requireWritableRecord = (id: string) => requireWritableAgentSessionRecord(this.state, id)
+  isSessionExplicitlyClosed = (id: string): boolean =>
+    this.state.sessionTabs?.backgroundBackfilled === true &&
+    !hasUnreadableSessionTabsState(this.state) &&
+    !(this.isSessionTabVisible(id) || this.isSessionInBackground(id))
 
   listRecords = (): AgentSessionRecord[] => [...this.state.records.values()]
 
@@ -175,7 +181,7 @@ export class AgentSessionRecordStore extends AgentSessionRecordForgets {
   replacedRuntime = (sessionId: string) => this.transactions.replacedRuntimes.get(sessionId)
 
   /** Include unreadable records in presence queries. */
-  listHeldSessionIds = (): string[] => heldAgentSessionIds(this.state)
+  listHeldSessionIds = (): string[] => [...new Set(heldAgentSessionIds(this.state))]
 
   /** Includes unreadable rows; workspace cleanup can delete the last chat. */
   holdsRecords = (): boolean => this.state.records.size > 0 || this.state.unreadableRecords.size > 0
@@ -281,22 +287,15 @@ export class AgentSessionRecordStore extends AgentSessionRecordForgets {
   renewLease = (args: AgentSessionLeaseRenewal): Promise<AgentSessionRecord> =>
     this.renewLeases([args]).then(([renewed]) => renewed)
 
-  async renewLeases(renewals: readonly AgentSessionLeaseRenewal[]): Promise<AgentSessionRecord[]> {
-    return this.commitStoreCommand({
-      kind: 'renew',
-      renewals,
-      leaseTtlMs: AGENT_SESSION_LEASE_TTL_MS
-    })
-  }
+  renewLeases = (renewals: readonly AgentSessionLeaseRenewal[]): Promise<AgentSessionRecord[]> =>
+    this.commitStoreCommand({ kind: 'renew', renewals, leaseTtlMs: AGENT_SESSION_LEASE_TTL_MS })
 
-  async evictProvenDeadOwner(args: {
+  evictProvenDeadOwner = (args: {
     sessionId: string
     expectedFence: number
     probe: AgentSessionOwnerProbe
     now: number
-  }): Promise<AgentSessionRecord> {
-    return this.updateRecord(args.sessionId, { kind: 'evict', args })
-  }
+  }): Promise<AgentSessionRecord> => this.updateRecord(args.sessionId, { kind: 'evict', args })
 
   cancelUsageLimitContinue = (id: string, cut: usageLimitContinue.UsageLimitContinueIdentity) =>
     this.updateRecord(id, { kind: 'cancel-continue', cut })
@@ -322,36 +321,28 @@ export class AgentSessionRecordStore extends AgentSessionRecordForgets {
   admitMutationOperation = (args: AgentSessionMutationOperationAdmission) =>
     this.commitStoreCommand({ kind: 'admit-mutation', args })
 
-  /** Replay evaluation writes nothing; admitMutationOperation owns the transaction. */
   evaluateMutationOperation = (args: AgentSessionMutationOperationAdmission) =>
     evaluateAgentSessionMutationOperation(this.state, args)
 
-  /** Durable CAS decides which pending replay may run its effect; reading pending alone cannot grant it. */
   claimOperation = (args: Parameters<typeof claimAgentSessionOperationInto>[1]) =>
     this.commitStoreCommand({ kind: 'claim', args })
 
   admitAndClaimOperation = (args: Parameters<typeof admitAndClaimAgentSessionOperationInto>[1]) =>
     this.commitStoreCommand({ kind: 'admit-launch', args })
 
-  recordOperationOutcome = (
-    args: Parameters<typeof settleAgentSessionOperationInto>[1]
-  ): Promise<void> =>
+  recordOperationOutcome = (args: Parameters<typeof settleAgentSessionOperationInto>[1]) =>
     this.transactions.commitReceipt(
       this.transactions.mutationReceipt({ kind: 'operation', operation: args })
     )
 
-  /** Commit settlement with the journal write, including any action-owned record transformation;
-   *  new submissions also clear Sleep in that draft. */
   operationOutcomeReceipt = (args: Parameters<typeof agentSessionOperationOutcomeReceipt>[1]) =>
     agentSessionOperationOutcomeReceipt(this.transactions, args)
 
-  /** The journal commit revealing a stopped cut co-writes its withdrawal; a saved one needs none. */
   usageLimitContinueCancelReceipt = (
     id: string,
     cut: usageLimitContinue.UsageLimitContinueIdentity
-  ): JournalOperationReceipt | undefined => {
-    return this.transactions.mutationReceipt({ kind: 'cancel-continue', sessionId: id, cut })
-  }
+  ): JournalOperationReceipt | undefined =>
+    this.transactions.mutationReceipt({ kind: 'cancel-continue', sessionId: id, cut })
 
   /** Automatic queue admission uses the same record transition as a client's send receipt. */
   submissionReceipt = (sessionId: string) =>

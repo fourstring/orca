@@ -1,6 +1,9 @@
 import type { AgentSessionOperationRow } from '../../../shared/agent-session/lifecycle/operations/agent-session-operation-ledger'
 import type Database from '../../sqlite/sync-database'
-import { decodeSqliteOperationKey } from '../../runtime/agent-session/records/agent-session-record-rows'
+import {
+  AMBIGUOUS_AGENT_SESSION_OPERATION_JSON_SQL,
+  decodeSqliteOperationKey
+} from '../../runtime/agent-session/records/agent-session-records-changed'
 import { isReadableAgentSessionStoreOperation } from '../../runtime/agent-session/records/agent-session-store-row-rules'
 
 const PRUNE_BATCH_SIZE = 128
@@ -26,16 +29,24 @@ export function loadJournalWriterOperations(
 ): { operationKeys: string[]; operations: Map<string, AgentSessionOperationRow> } {
   const operationKeys: string[] = []
   if (identity.allCallers && identity.operationId !== undefined) {
+    const suffixBytes = Buffer.from(`\u0000${identity.operationId}`, 'utf8')
+    const suffixLen = suffixBytes.byteLength
     for (const row of db
       .prepare(
-        'SELECT typeof(operation_key) AS key_type, CAST(operation_key AS BLOB) AS operation_key FROM agent_session_operations WHERE operation_id=?'
+        `SELECT typeof(operation_key) AS key_type, CAST(operation_key AS BLOB) AS operation_key
+         FROM agent_session_operations
+         WHERE operation_id = ?
+            OR (length(CAST(operation_key AS BLOB)) >= ?
+                AND substr(CAST(operation_key AS BLOB), length(CAST(operation_key AS BLOB)) - ? + 1) = ?)`
       )
-      .all(identity.operationId)) {
+      .all(identity.operationId, suffixLen, suffixLen, suffixBytes)) {
       const decoded = row.key_type === 'text' ? decodeSqliteOperationKey(row.operation_key) : null
       if (decoded === null) {
         throw new Error('agent_session_store_operation_unreadable')
       }
-      operationKeys.push(decoded)
+      if (!operationKeys.includes(decoded)) {
+        operationKeys.push(decoded)
+      }
     }
   }
   if (identity.operationKey && !operationKeys.includes(identity.operationKey)) {
@@ -43,16 +54,21 @@ export function loadJournalWriterOperations(
   }
   const operations = new Map<string, AgentSessionOperationRow>()
   const selectRow = db.prepare(
-    `SELECT CASE WHEN typeof(row_json)='text' AND instr(CAST(row_json AS BLOB),X'00')=0 THEN row_json ELSE NULL END AS row_json
+    `SELECT typeof(operation_key) AS key_type,
+            CASE WHEN NOT (${AMBIGUOUS_AGENT_SESSION_OPERATION_JSON_SQL})
+              THEN CAST(row_json AS BLOB) ELSE NULL END AS row_json
      FROM agent_session_operations
-     WHERE operation_key=? AND typeof(operation_key)='text' AND CAST(operation_key AS BLOB)=CAST(? AS BLOB)`
+     WHERE operation_key = ?1 OR CAST(operation_key AS BLOB) = CAST(?1 AS BLOB)`
   )
   for (const key of operationKeys) {
-    const row = selectRow.get(key, key)
-    if (!row) {
+    const rows = selectRow.all(key)
+    if (rows.length === 0) {
       continue
     }
-    const saved = parseOperationRowJson(row.row_json)
+    if (rows.length > 1 || rows[0].key_type !== 'text') {
+      throw new Error('agent_session_store_operation_unreadable')
+    }
+    const saved = parseOperationRowJson(decodeSqliteOperationKey(rows[0].row_json))
     if (!isReadableAgentSessionStoreOperation(key, saved)) {
       throw new Error('agent_session_store_operation_unreadable')
     }
@@ -71,8 +87,8 @@ export function pruneJournalWriterOperations(db: Database.Database, now: number)
         `SELECT rowid,
                 typeof(operation_key) AS key_type,
                 CAST(operation_key AS BLOB) AS operation_key,
-                CASE WHEN typeof(row_json) = 'text' AND instr(CAST(row_json AS BLOB), X'00') = 0
-                  THEN row_json ELSE NULL END AS row_json,
+                CASE WHEN NOT (${AMBIGUOUS_AGENT_SESSION_OPERATION_JSON_SQL})
+                  THEN CAST(row_json AS BLOB) ELSE NULL END AS row_json,
                 expires_at
          FROM agent_session_operations
          WHERE expires_at <= ?
@@ -96,8 +112,12 @@ export function pruneJournalWriterOperations(db: Database.Database, now: number)
       if (key === null) {
         continue
       }
-      const parsed = parseOperationRowJson(row.row_json)
-      if (parsed !== null && isReadableAgentSessionStoreOperation(key, parsed)) {
+      const parsed = parseOperationRowJson(decodeSqliteOperationKey(row.row_json))
+      if (
+        parsed !== null &&
+        isReadableAgentSessionStoreOperation(key, parsed) &&
+        parsed.expiresAt <= now
+      ) {
         matched.push({ rowid, keyBytes: row.operation_key, key })
         if (matched.length === PRUNE_BATCH_SIZE) {
           break

@@ -1,5 +1,6 @@
 import type { AgentSessionStoreRowWrites } from '../../../native-chat/agent-session-journal/journal-writer-store-row-changes'
 import type { AgentSessionStoreState } from './agent-session-store-state'
+import type { AgentSessionTabTable } from './agent-session-tab-table'
 
 type RecordsChangedListener = (sessionIds: readonly string[], tabsChanged: boolean) => void
 type InlineChatRecordWriteListener = (stateDirectory: string) => void
@@ -68,4 +69,54 @@ export class AgentSessionRecordsChanged {
       }
     }
   }
+}
+
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+export const AMBIGUOUS_AGENT_SESSION_RECORD_SQL = `typeof(session_id) != 'text' OR length(session_id) = 0 OR instr(CAST(session_id AS BLOB), X'00') > 0 OR typeof(record_json) != 'text' OR instr(CAST(record_json AS BLOB), X'00') > 0 OR NOT json_valid(record_json) OR json_type(record_json) != 'object' OR EXISTS (SELECT 1 FROM json_tree(record_json) WHERE typeof(key) = 'text' GROUP BY parent, key HAVING COUNT(*) > 1 OR MAX(instr(CAST(key AS BLOB), X'00')) > 0)`
+
+export const AMBIGUOUS_AGENT_SESSION_OPERATION_JSON_SQL = `typeof(row_json) != 'text' OR instr(CAST(row_json AS BLOB), X'00') > 0 OR NOT json_valid(row_json) OR json_type(row_json) != 'object' OR EXISTS (SELECT 1 FROM json_tree(row_json) WHERE typeof(key) = 'text' GROUP BY parent, key HAVING COUNT(*) > 1 OR MAX(instr(CAST(key AS BLOB), X'00')) > 0)`
+
+/** Node's node:sqlite truncates TEXT at embedded NUL bytes; read CAST(... AS BLOB) as strict UTF-8 without stripping BOM. */
+export function decodeSqliteOperationKey(value: unknown): string | null {
+  if (!(value instanceof Uint8Array)) {
+    return typeof value === 'string' ? value : null
+  }
+  try {
+    return UTF8_DECODER.decode(value)
+  } catch {
+    return null
+  }
+}
+
+export function decodeStrictSqliteText(type: unknown, blob: unknown): string | null {
+  if (type !== 'text' || !(blob instanceof Uint8Array) || blob.length === 0 || blob.includes(0)) {
+    return null
+  }
+  return decodeSqliteOperationKey(blob)
+}
+
+const UNREADABLE_TAB_ENTRIES_PROP = 'hasUnreadableEntries'
+const UNREADABLE_STATE_TABS_PROP = 'hasUnreadableSessionTabs'
+
+export function markTabTableUnreadable(table: AgentSessionTabTable): void {
+  Object.assign(table, { [UNREADABLE_TAB_ENTRIES_PROP]: true })
+}
+
+export function tabTableHasUnreadableEntries(table: AgentSessionTabTable | null): boolean {
+  return (
+    table !== null &&
+    Object.getOwnPropertyDescriptor(table, UNREADABLE_TAB_ENTRIES_PROP)?.value === true
+  )
+}
+
+export function markStoreStateSessionTabsUnreadable(state: AgentSessionStoreState): void {
+  Object.assign(state, { [UNREADABLE_STATE_TABS_PROP]: true })
+}
+
+export function hasUnreadableSessionTabsState(state: AgentSessionStoreState): boolean {
+  return (
+    Object.getOwnPropertyDescriptor(state, UNREADABLE_STATE_TABS_PROP)?.value === true ||
+    tabTableHasUnreadableEntries(state.sessionTabs)
+  )
 }

@@ -1,4 +1,14 @@
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import { encodeAgentSessionRecord } from '../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
+import {
+  agentSessionLeaseFixture,
+  agentSessionRecordFixture
+} from '../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
+import { readDomainProviderHandleRows } from '../inline-chat/db-worker/inline-chat-domain-db-reader'
+import { agentSessionTabIndexMayHold } from '../runtime/agent-session/records/agent-session-tab-index-holds'
+import type { Repo } from '../../shared/repository/repo-types'
+import type { RuntimeStore } from '../runtime/construction/runtime-store-contract'
 import { applyAgentSessionStatusEvent } from '../../shared/agent-session/view/agent-session-status-snapshot-fold'
 import type { AgentSessionStatusSummary } from '../../shared/agent-session/agent-session-wire'
 import { LOCAL_EXECUTION_HOST_ID } from '../../shared/execution-host/execution-host'
@@ -20,7 +30,10 @@ import {
   captureStructuredSessionSurface,
   retireCapturedStructuredSessionSurface
 } from '../runtime/agent-session/lifecycle/structured-agent-session-close'
-import { withSeededCleanupHold } from '../runtime/agent-session/records/agent-session-record-store-test-harness'
+import {
+  openRawJournalDomainStore,
+  withSeededCleanupHold
+} from '../runtime/agent-session/records/agent-session-record-store-test-harness'
 import { parseTrustedAgentSessionLocation } from '../runtime/agent-session/records/agent-session-workspace-attention'
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import {
@@ -702,4 +715,120 @@ it('Stage 2 R6 P2-1: subscribed and raw scan fallback store views preserve scope
       }
     }
   )
+})
+
+it('Stage 1 R12 P1-1 & P1-2: invalid UTF-8 session_ids and NUL-corrupted tab rows hold unscoped unverified/keep without hijacking tabs onto other chats', async () => {
+  const repo: Repo = {
+    id: 'repo',
+    path: 'C:/Repo',
+    displayName: 'repo',
+    badgeColor: '#000',
+    addedAt: 0
+  }
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal RuntimeStore for usage-limit checker.
+  const runtimeStore = {
+    getRepos: () => [repo],
+    getSettings: () => ({}),
+    getProjects: () => []
+  } as unknown as RuntimeStore
+  const allTargets = [...R6_UBUNTU_SPELLINGS, R6_DEBIAN_CONTROL, R6_OTHER_CONTROL]
+  const keepAll = allTargets.map(() => ({
+    action: 'keep',
+    cause: 'bot-storage-unverified',
+    reason: 'merged'
+  }))
+  const encodedFor = (sessionId: string, workspaceId: string, wslDistro: string | null) =>
+    JSON.stringify(
+      encodeAgentSessionRecord({
+        ...agentSessionRecordFixture(agentSessionLeaseFixture({ sessionId })),
+        sessionId,
+        location: {
+          executionHostId: LOCAL_EXECUTION_HOST_ID,
+          wslDistro,
+          workspaceId,
+          workspaceKind: 'git-worktree'
+        }
+      })
+    )
+  const expectAllHeld = async (
+    store: ReturnType<ReturnType<typeof openRawJournalDomainStore>['openStore']>
+  ) => {
+    const checker = createBotUsageLimitHoldChecker({
+      store: runtimeStore,
+      getHost: () => ({
+        deps: { store },
+        usageLimitContinue: {
+          isSessionCachedOrLoaded: () => true,
+          readCleanupUsageLimitWait: async () => 'waiting'
+        }
+      })
+    })
+    try {
+      const outcomes: BotUsageLimitHoldOutcome[] = []
+      for (const t of allTargets) {
+        outcomes.push(await checker.checkWorkspace({ ...t, repo }))
+      }
+      expect(outcomes).toEqual(allTargets.map(() => 'unverified'))
+      const verdicts = await decideWorkspaceCleanups(
+        R6_CLEANUP_RUNTIME,
+        allTargets.map((v) => r6CleanupCandidate(v, repo)),
+        10_000_000_000,
+        { store: runtimeStore, usageLimitChecker: checker }
+      )
+      expect(verdicts).toEqual(keepAll)
+    } finally {
+      checker.dispose()
+    }
+  }
+
+  const ubuntuRec = encodedFor(
+    '11111111-1111-4111-8111-111111111111',
+    'repo::\\\\wsl$\\Ubuntu\\home\\user\\repo',
+    'Ubuntu'
+  )
+  // P1-1: Invalid UTF-8 session_id (X'FFFE' and CAST(X'FFFE' AS TEXT)) fails closed everywhere.
+  for (const expr of ["X'FFFE'", "CAST(X'FFFE' AS TEXT)"]) {
+    const env = openRawJournalDomainStore([], 'orca-r12-p1-1-utf8-')
+    try {
+      const sql = `INSERT INTO agent_session_records (session_id, record_json) VALUES (${expr}, ?)`
+      env.db.prepare(sql).run(ubuntuRec)
+      const domainPath = join(env.root, 'agent-session-domain.db')
+      expect(readDomainProviderHandleRows(domainPath).readable).toBe(false)
+      const store = env.openStore()
+      expect([store.holdsRecords(), store.listHeldSessionIds().length]).toEqual([true, 1])
+      await expectAllHeld(store)
+    } finally {
+      env.close()
+    }
+  }
+
+  // P1-2: Open tab-visible NUL-corrupted session_id holds unscoped and never hijacks closed chat A.
+  const chatA = '22222222-2222-4222-8222-222222222222'
+  const nulId = `${chatA}\0bad`
+  for (const withClosedControl of [false, true]) {
+    const env = openRawJournalDomainStore([], 'orca-r12-p1-2-tab-')
+    try {
+      const ins = env.db.prepare(
+        'INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)'
+      )
+      if (withClosedControl) {
+        ins.run(chatA, encodedFor(chatA, 'repo::C:/Repo/Other', null))
+      }
+      ins.run(nulId, encodedFor(chatA, 'repo::\\\\wsl$\\Ubuntu\\home\\user\\repo', 'Ubuntu'))
+      const insTab = 'INSERT INTO agent_session_tabs (tab_id, session_id, position) VALUES (?,?,0)'
+      env.db.prepare(insTab).run('tab-1', nulId)
+      env.db.exec(
+        "INSERT OR REPLACE INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
+      )
+      const store = env.openStore()
+      expect([
+        store.isSessionUnreadable(nulId),
+        store.isSessionTabVisible(chatA),
+        agentSessionTabIndexMayHold(env.db, 'unrelated-chat-1')
+      ]).toEqual([true, false, true])
+      await expectAllHeld(store)
+    } finally {
+      env.close()
+    }
+  }
 })
