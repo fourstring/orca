@@ -77,7 +77,8 @@ export function needsCleanupGitEvidence(
 }
 
 export function cleanupInputWithoutGit(
-  summary: RuntimeWorktreePsSummary
+  summary: RuntimeWorktreePsSummary,
+  missingGit = false
 ): WorkspaceCleanupEvaluationInput {
   const blockers: WorkspaceCleanupBlocker[] = []
   if (summary.isMainWorktree) {
@@ -85,6 +86,9 @@ export function cleanupInputWithoutGit(
   }
   if (summary.isPinned) {
     blockers.push('pinned')
+  }
+  if (missingGit) {
+    blockers.push('git-status-error')
   }
   return {
     reasons: [],

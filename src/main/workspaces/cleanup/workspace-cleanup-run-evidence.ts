@@ -81,10 +81,14 @@ async function scanTargets(
   store: RuntimeStore,
   runtime: OrcaRuntimeService,
   worktreeIds: string[],
+  allSummaryIds: ReadonlySet<string>,
   signal: AbortSignal | undefined,
   readAutomationIndex: () => BotAutomationIndex,
   gitEvidenceReuse: WorkspaceCleanupGitEvidencePass | undefined
 ): Promise<Map<string, WorkspaceCleanupCandidate>> {
+  if (worktreeIds.length === 0) {
+    return new Map()
+  }
   const localById = new Map<string, WorkspaceCleanupCandidate>()
   const duplicateInBatch = new Set<string>()
   for (let start = 0; start < worktreeIds.length; start += WORKSPACE_CLEANUP_TARGET_BATCH_LIMIT) {
@@ -117,7 +121,7 @@ async function scanTargets(
   const uniqueCandidates = [...localById.entries()]
     .filter(([id]) => !duplicateInBatch.has(id))
     .map(([id, value]) => ({ id, value }))
-  return assignWorkspaceCleanupCandidatesToTargets(uniqueCandidates, new Set(worktreeIds), {
+  return assignWorkspaceCleanupCandidatesToTargets(uniqueCandidates, allSummaryIds, {
     hostId: LOCAL_EXECUTION_HOST_ID
   })
 }
@@ -182,9 +186,9 @@ export async function collectWorkspaceCleanupWorkspaces(args: {
           : args.withFolderSiblings && worktreeId !== undefined
             ? folderGroupOf(owned, worktreeId, membership.siblingsOf)
             : owned
-      return { membership, summaries }
+      return { membership, owned, summaries }
     }
-    let { membership, summaries } = await loadSummaries()
+    let { membership, owned, summaries } = await loadSummaries()
     let preGit = await collectBotCleanupPreGitContext({
       store,
       runtime,
@@ -202,7 +206,7 @@ export async function collectWorkspaceCleanupWorkspaces(args: {
       })
       if (backfillIds.length > 0) {
         await backfillWorkspaceCleanupPRCache({ store, runtime, worktreeIds: backfillIds, signal })
-        ;({ membership, summaries } = await loadSummaries())
+        ;({ membership, owned, summaries } = await loadSummaries())
         // Refresh orchestration snapshot and read current automation index so work started during PR backfill is never missed.
         preGit = await collectBotCleanupPreGitContext({
           store,
@@ -214,24 +218,30 @@ export async function collectWorkspaceCleanupWorkspaces(args: {
       }
     }
 
-    const gitTargets = summaries
-      .filter((summary) =>
-        needsCleanupGitEvidence(
-          summary,
-          policies.get(summary.repoId)!.rules,
-          now,
-          preGit.potentialBotIds.has(summary.worktreeId)
-        )
+    const needsGitBySummary = summaries.map((summary) =>
+      needsCleanupGitEvidence(
+        summary,
+        policies.get(summary.repoId)!.rules,
+        now,
+        preGit.potentialBotIds.has(summary.worktreeId)
       )
-      .map((summary) => summary.worktreeId)
-    const gitTargetCounts = new Map<string, number>()
-    for (const id of gitTargets) {
-      gitTargetCounts.set(id, (gitTargetCounts.get(id) ?? 0) + 1)
+    )
+    const gitTargets = [
+      ...new Set(
+        summaries
+          .filter((_, index) => needsGitBySummary[index])
+          .map((summary) => summary.worktreeId)
+      )
+    ]
+    const summaryIdCounts = new Map<string, number>()
+    for (const summary of owned) {
+      summaryIdCounts.set(summary.worktreeId, (summaryIdCounts.get(summary.worktreeId) ?? 0) + 1)
     }
     const candidatesByTargetId = await scanTargets(
       store,
       runtime,
       gitTargets,
+      new Set(summaryIdCounts.keys()),
       signal,
       readAutomationIndex,
       args.gitEvidenceReuse
@@ -247,32 +257,22 @@ export async function collectWorkspaceCleanupWorkspaces(args: {
 
     const dirtyEditors = dirtyEditorWorktreeIds(store, runtime)
     const reviewAt = args.reviewNow ? args.reviewNow() : now
-    return summaries.map((summary) => {
+    return summaries.map((summary, index) => {
       const repo = repos.get(summary.repoId)!
-      const targetCount = gitTargetCounts.get(summary.worktreeId) ?? 0
-      const requestedGit = targetCount > 0
-      // Consume each scanned candidate at most once and never attach evidence to excluded (e.g. pinned/main) or duplicate summaries.
-      let candidate: WorkspaceCleanupCandidate | undefined
-      if (targetCount === 1) {
-        candidate = candidatesByTargetId.get(summary.worktreeId)
-        if (candidate !== undefined) {
-          candidatesByTargetId.delete(summary.worktreeId)
-        }
+      const requestedGit = needsGitBySummary[index]!
+      // Consume each scanned candidate at most once and never attach evidence to excluded or duplicate summaries.
+      const candidate =
+        requestedGit && summaryIdCounts.get(summary.worktreeId) === 1
+          ? candidatesByTargetId.get(summary.worktreeId)
+          : undefined
+      if (candidate !== undefined) {
+        candidatesByTargetId.delete(summary.worktreeId)
       }
       const agentLive = summary.agents.some((agent) => LIVE_AGENT_STATES.has(agent.state))
       const paneAgentStates = new Map(summary.agents.map((agent) => [agent.paneKey, agent.state]))
       // A target Git no longer lists (or that matches ambiguously/duplicately) carries no evidence, so it is held.
-      const withoutGit = cleanupInputWithoutGit(summary)
-      const baseInput: WorkspaceCleanupEvaluationInput = candidate
-        ? candidate
-        : requestedGit
-          ? {
-              ...withoutGit,
-              blockers: withoutGit.blockers.includes('git-status-error')
-                ? withoutGit.blockers
-                : [...withoutGit.blockers, 'git-status-error']
-            }
-          : withoutGit
+      const baseInput: WorkspaceCleanupEvaluationInput =
+        candidate ?? cleanupInputWithoutGit(summary, requestedGit)
       const hostInput = withCleanupHostBlockers(
         baseInput,
         summary,

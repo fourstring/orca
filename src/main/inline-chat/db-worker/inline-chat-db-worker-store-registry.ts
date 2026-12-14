@@ -91,7 +91,8 @@ export function closeAllOpenedInlineChatEntries(): void {
 export function syncEntryIdentityAndAccess(
   pathKey: string,
   entry: OpenInlineChatEntry,
-  refreshSchema: boolean
+  refreshSchema: boolean,
+  onEvictedOpenState?: (openState: InlineChatDbOpenState) => void
 ): boolean {
   if (!entry.db.isOpen()) {
     opened.delete(pathKey)
@@ -108,7 +109,9 @@ export function syncEntryIdentityAndAccess(
   }
   if (refreshSchema) {
     entry.db.refreshSchemaAccess()
-    recordEntryAccessChange(entry)
+    if (syncEntryAccessOrEvict(pathKey, entry, onEvictedOpenState) !== null) {
+      return false
+    }
   }
   return true
 }
@@ -121,6 +124,29 @@ export function recordEntryAccessChange(entry: OpenInlineChatEntry): void {
     entry.lastDbCreatedAt = nextCreatedAt
     entry.openGeneration = nextInlineChatOpenGeneration()
   }
+}
+
+/** Evicts a file-backed entry when its logical db_created_at watermark changes so fresh opens bootstrap cleanly. */
+export function syncEntryAccessOrEvict(
+  pathKey: string,
+  entry: OpenInlineChatEntry,
+  onEvictedOpenState?: (openState: InlineChatDbOpenState) => void
+): InlineChatDbOpenState | null {
+  const prevDbCreatedAt = entry.lastDbCreatedAt
+  const nextDbCreatedAt = entry.db.getDbCreatedAt()
+  recordEntryAccessChange(entry)
+  if (
+    physicalInlineChatDbPath(pathKey) !== ':memory:' &&
+    prevDbCreatedAt !== null &&
+    nextDbCreatedAt !== prevDbCreatedAt
+  ) {
+    const evictedState = snapshotInlineChatOpenState(entry)
+    entry.db.close()
+    opened.delete(pathKey)
+    onEvictedOpenState?.(evictedState)
+    return evictedState
+  }
+  return null
 }
 
 export type OpenFreshInlineChatOptions = {
@@ -235,7 +261,8 @@ export function reopenExistingInlineChatEntry(
 
 export function assertInlineChatRequestFences(
   request: InlineChatDbWorkerRequest,
-  entry: OpenInlineChatEntry
+  entry: OpenInlineChatEntry,
+  onEvictedOpenState?: (openState: InlineChatDbOpenState) => void
 ): void {
   if (
     request.expectedFileIdentity !== undefined &&
@@ -246,7 +273,7 @@ export function assertInlineChatRequestFences(
   }
   if (request.expectedDbCreatedAt !== undefined && request.expectedDbCreatedAt !== null) {
     const liveDbCreatedAt = entry.db.readLiveDbCreatedAt()
-    recordEntryAccessChange(entry)
+    syncEntryAccessOrEvict(request.path, entry, onEvictedOpenState)
     if (liveDbCreatedAt !== request.expectedDbCreatedAt) {
       throw new InlineChatDatabaseReplacedError('Inline chat database logical identity changed')
     }

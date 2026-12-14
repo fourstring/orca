@@ -248,24 +248,33 @@ export function refreshInlineChatDatabaseSchemaAccess(
     return { schemaAccess: 'read-only', dbCreatedAt: readDbCreatedAt(db) }
   }
   if (currentAccess === 'read-only') {
-    if (options.allowWriteMigration === false) {
-      return { schemaAccess: probed, dbCreatedAt: readDbCreatedAt(db) }
-    }
     const liveBeforeMigrate = readDbCreatedAt(db)
-    if (currentDbCreatedAt !== null && liveBeforeMigrate !== currentDbCreatedAt) {
-      return { schemaAccess: probed, dbCreatedAt: liveBeforeMigrate }
+    if (
+      options.allowWriteMigration === false ||
+      (currentDbCreatedAt !== null && liveBeforeMigrate !== currentDbCreatedAt)
+    ) {
+      return { schemaAccess: 'read-only', dbCreatedAt: liveBeforeMigrate }
     }
     db.pragma('query_only = OFF')
-    const migrated = migrateInlineChatDatabase(db)
-    if (migrated === 'read-only') {
-      db.pragma('query_only = ON')
-      return { schemaAccess: 'read-only', dbCreatedAt: readDbCreatedAt(db) }
+    try {
+      const migrated = migrateInlineChatDatabase(db)
+      if (migrated === 'read-only') {
+        db.pragma('query_only = ON')
+        return { schemaAccess: 'read-only', dbCreatedAt: readDbCreatedAt(db) }
+      }
+      const dbCreatedAt =
+        currentDbCreatedAt === null
+          ? ensureInlineChatDbCreatedAt(db, now(), migrated)
+          : readDbCreatedAt(db)
+      return { schemaAccess: migrated, dbCreatedAt }
+    } catch (error) {
+      try {
+        db.pragma('query_only = ON')
+      } catch {
+        // Best-effort restore of read-only guard before rethrowing.
+      }
+      throw error
     }
-    const dbCreatedAt =
-      currentDbCreatedAt === null
-        ? ensureInlineChatDbCreatedAt(db, now(), migrated)
-        : readDbCreatedAt(db)
-    return { schemaAccess: migrated, dbCreatedAt }
   }
   return { schemaAccess: probed, dbCreatedAt: readDbCreatedAt(db) }
 }

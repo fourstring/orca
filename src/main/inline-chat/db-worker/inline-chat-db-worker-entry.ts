@@ -29,9 +29,9 @@ import {
   openFreshInlineChatEntry,
   physicalInlineChatDbPath,
   readInlineChatFileIdentity,
-  recordEntryAccessChange,
   reopenExistingInlineChatEntry,
   snapshotInlineChatOpenState,
+  syncEntryAccessOrEvict,
   syncEntryIdentityAndAccess
 } from './inline-chat-db-worker-store-registry'
 import {
@@ -64,12 +64,15 @@ type InlineChatStoreReply = {
   openState?: InlineChatDbOpenState
 }
 
-function handleInlineChatStoreRequest(request: InlineChatDbWorkerRequest): InlineChatStoreReply {
+function handleInlineChatStoreRequest(
+  request: InlineChatDbWorkerRequest,
+  onEvictedOpenState: (openState: InlineChatDbOpenState) => void
+): InlineChatStoreReply {
   if (request.op === 'open') {
     const createIfMissing = request.createIfMissing !== false
     const existing = getOpenedInlineChatEntry(request.path)
-    if (existing && syncEntryIdentityAndAccess(request.path, existing, true)) {
-      assertInlineChatRequestFences(request, existing)
+    if (existing && syncEntryIdentityAndAccess(request.path, existing, true, onEvictedOpenState)) {
+      assertInlineChatRequestFences(request, existing, onEvictedOpenState)
       const openState = snapshotInlineChatOpenState(existing)
       return { value: openState, openState }
     }
@@ -110,10 +113,10 @@ function handleInlineChatStoreRequest(request: InlineChatDbWorkerRequest): Inlin
   }
   if (request.op === 'refreshOpenState') {
     let entry = getOpenedInlineChatEntry(request.path)
-    if (!entry || !syncEntryIdentityAndAccess(request.path, entry, true)) {
+    if (!entry || !syncEntryIdentityAndAccess(request.path, entry, true, onEvictedOpenState)) {
       entry = reopenExistingInlineChatEntry(request.path, request.nowMs, request)
     }
-    assertInlineChatRequestFences(request, entry)
+    assertInlineChatRequestFences(request, entry, onEvictedOpenState)
     const openState = snapshotInlineChatOpenState(entry)
     return { value: openState, openState }
   }
@@ -123,7 +126,7 @@ function handleInlineChatStoreRequest(request: InlineChatDbWorkerRequest): Inlin
     if (!entry || !syncEntryIdentityAndAccess(request.path, entry, false)) {
       entry = reopenExistingInlineChatEntry(request.path, request.nowMs, request)
     }
-    assertInlineChatRequestFences(request, entry)
+    assertInlineChatRequestFences(request, entry, onEvictedOpenState)
     entry.nowMs = request.nowMs
     let thread: unknown
     try {
@@ -131,7 +134,7 @@ function handleInlineChatStoreRequest(request: InlineChatDbWorkerRequest): Inlin
     } finally {
       entry.nowMs = undefined
       if (entry.db.isOpen()) {
-        recordEntryAccessChange(entry)
+        syncEntryAccessOrEvict(request.path, entry, onEvictedOpenState)
       }
     }
     if (!syncEntryIdentityAndAccess(request.path, entry, false)) {
@@ -139,7 +142,7 @@ function handleInlineChatStoreRequest(request: InlineChatDbWorkerRequest): Inlin
         'Inline chat database file vanished or changed during writable lookup'
       )
     }
-    assertInlineChatRequestFences(request, entry)
+    assertInlineChatRequestFences(request, entry, onEvictedOpenState)
     return { value: thread, openState: snapshotInlineChatOpenState(entry) }
   }
   if (!isInlineChatDbMethodOp(request.op)) {
@@ -149,18 +152,20 @@ function handleInlineChatStoreRequest(request: InlineChatDbWorkerRequest): Inlin
   if (!entry || !syncEntryIdentityAndAccess(request.path, entry, false)) {
     entry = reopenExistingInlineChatEntry(request.path, request.nowMs, request)
   }
-  assertInlineChatRequestFences(request, entry)
+  assertInlineChatRequestFences(request, entry, onEvictedOpenState)
   entry.nowMs = request.nowMs
   entry.db.setRequestExpectedDbCreatedAt(request.expectedDbCreatedAt)
   try {
     const value = callInlineChatDbMethod(entry.db, request.op, request.args)
-    recordEntryAccessChange(entry)
-    return { value, openState: snapshotInlineChatOpenState(entry) }
+    const openState =
+      syncEntryAccessOrEvict(request.path, entry, onEvictedOpenState) ??
+      snapshotInlineChatOpenState(entry)
+    return { value, openState }
   } finally {
     entry.nowMs = undefined
     if (entry.db.isOpen()) {
       entry.db.setRequestExpectedDbCreatedAt(undefined)
-      recordEntryAccessChange(entry)
+      syncEntryAccessOrEvict(request.path, entry, onEvictedOpenState)
     }
   }
 }
@@ -192,9 +197,13 @@ function handleDomainReadRequest(request: InlineChatDbWorkerRequest): unknown {
 export function handleInlineChatDbRequest(
   request: InlineChatDbWorkerRequest
 ): InlineChatDbWorkerResponse {
+  let evictedOpenState: InlineChatDbOpenState | undefined
+  const captureEvictedOpenState = (openState: InlineChatDbOpenState) => {
+    evictedOpenState = openState
+  }
   try {
     if (request.store === 'inlineChat') {
-      const reply = handleInlineChatStoreRequest(request)
+      const reply = handleInlineChatStoreRequest(request, captureEvictedOpenState)
       return reply.openState
         ? { id: request.id, ok: true, value: reply.value, openState: reply.openState }
         : { id: request.id, ok: true, value: reply.value }
@@ -205,7 +214,9 @@ export function handleInlineChatDbRequest(
     throw new Error(`The inline-chat DB worker has no ${String(request.store)} store.`)
   } catch (error) {
     const openState =
-      request.store === 'inlineChat' ? currentInlineChatOpenState(request.path) : undefined
+      request.store === 'inlineChat'
+        ? (currentInlineChatOpenState(request.path) ?? evictedOpenState)
+        : undefined
     if (error instanceof InlineChatDatabaseReadOnlyError) {
       return {
         id: request.id,

@@ -47,6 +47,10 @@ import {
   setSharedInlineChatDbWorkerFactory
 } from './inline-chat-db-worker-client'
 import { handleInlineChatDbRequest } from './inline-chat-db-worker-entry'
+import {
+  runReadOnlyToWritableReproA,
+  runReadOnlyToWritableReproB
+} from './inline-chat-db-worker.test-fixture'
 import type {
   InlineChatDbWorkerRequest,
   InlineChatDbWorkerResponse
@@ -819,5 +823,33 @@ describe('InlineChatDbWorkerClient (real worker_threads)', () => {
     } finally {
       verify.close()
     }
+  })
+
+  it('P1-1 read-only -> writable: unlocks query_only on requireWritable lookup and evicts watermark-changed entries', async () => {
+    const dir = makeTempDir('orca-ic-ro-to-rw-')
+    const client = spawnRealClient()
+    expect(await runReadOnlyToWritableReproA(client, dir)).toEqual({
+      initialReadOnly: true,
+      lookup: null,
+      afterLookupReadOnly: false,
+      addedSessionId: 'sess-after-unlock',
+      deleteOutcome: 'deleted',
+      deletedSessions: ['sess-split-brain'],
+      seededAfterDelete: null,
+      addedStillPresent: true
+    })
+    expect(await runReadOnlyToWritableReproB(client, dir)).toEqual({
+      refreshRejectedReplaced: true,
+      siblingRejectedReplaced: true,
+      ro2FileReplaced: true,
+      ro2ReadOnly: true,
+      ro2GenerationChanged: true,
+      freshReadOnly: false,
+      freshDbCreatedAt: 90_000,
+      createdSessionId: 'sess-fresh-2',
+      directReadOnly: false,
+      directSessionId: 'sess-direct-2',
+      roDirectRejectedReplaced: true
+    })
   })
 })

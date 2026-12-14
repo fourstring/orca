@@ -328,6 +328,104 @@ describe('Workspace cleanup identity, 1-to-1 evidence join, and unreadable-open 
     expect(
       evaluateWorkspaceCleanup(pinnedCollected[1]!.input, pinnedCollected[1]!.policy, NOW)
     ).toEqual({ action: 'keep', cause: 'pinned' })
+
+    // Repro A (P1-2): pinned exact summary reserves Git candidate so an unpinned alias cannot steal it.
+    const pinnedExactEnv = makeStoreAndRuntime(repo, [
+      makeSummary('repo::C:/Repo/X', 'C:/Repo/X', { isPinned: true }),
+      makeSummary('repo::c:\\repo\\x', 'c:\\repo\\x', { isPinned: false })
+    ])
+    const pinnedExactCollected = await collectWorkspaceCleanupWorkspaces({
+      store: pinnedExactEnv.store,
+      runtime: pinnedExactEnv.runtime,
+      globalRules: rules,
+      now: NOW,
+      readPairedFolderChildren: async () => ({ complete: true, children: [] })
+    })
+    expect(pinnedExactCollected).toHaveLength(2)
+    expect(pinnedExactCollected[0]!.input.blockers).toContain('pinned')
+    expect(
+      evaluateWorkspaceCleanup(pinnedExactCollected[0]!.input, pinnedExactCollected[0]!.policy, NOW)
+    ).toEqual({ action: 'keep', cause: 'pinned' })
+    expect(pinnedExactCollected[1]!.input.blockers).toContain('git-status-error')
+    expect(
+      evaluateWorkspaceCleanup(pinnedExactCollected[1]!.input, pinnedExactCollected[1]!.policy, NOW)
+        .action
+    ).toBe('keep')
+
+    // Repro B (P1-2): recent exact summary excluded from inactive-only gitTargets still reserves its candidate.
+    const defaultRules = getDefaultWorkspaceCleanupRules()
+    const inactiveOnlyRules = {
+      ...defaultRules,
+      merged: { enabled: false },
+      unchanged: { ...defaultRules.unchanged, enabled: false },
+      automationRuns: { enabled: false },
+      orchestrationWorkers: { enabled: false },
+      botWorkspaces: { enabled: false },
+      inactive: { enabled: true, afterDays: 7, action: 'archive' as const }
+    }
+    const recentExactEnv = makeStoreAndRuntime(repo, [
+      makeSummary('repo::C:/Repo/X', 'C:/Repo/X', {
+        lastActivityAt: NOW - 1_000,
+        createdAt: NOW - 1_000
+      }),
+      makeSummary('repo::c:\\repo\\x', 'c:\\repo\\x', { lastActivityAt: OLD, createdAt: OLD })
+    ])
+    const recentExactCollected = await collectWorkspaceCleanupWorkspaces({
+      store: recentExactEnv.store,
+      runtime: recentExactEnv.runtime,
+      globalRules: inactiveOnlyRules,
+      now: NOW,
+      readPairedFolderChildren: async () => ({ complete: true, children: [] })
+    })
+    expect(recentExactCollected).toHaveLength(2)
+    expect(
+      evaluateWorkspaceCleanup(
+        recentExactCollected[0]!.input,
+        { ...recentExactCollected[0]!.policy, inactiveActionSupported: true },
+        NOW
+      )
+    ).toEqual({ action: 'keep', cause: 'waiting', waiting: { elapsedDays: 0, afterDays: 7 } })
+    expect(recentExactCollected[1]!.input.blockers).toContain('git-status-error')
+    expect(
+      evaluateWorkspaceCleanup(
+        recentExactCollected[1]!.input,
+        { ...recentExactCollected[1]!.policy, inactiveActionSupported: true },
+        NOW
+      )
+    ).toEqual({ action: 'keep', cause: 'git-unknown', reason: 'inactive' })
+
+    // Repro C (P1-2): duplicate exact summaries [pinned, unpinned] and [unpinned, pinned] never steal evidence.
+    for (const order of [
+      [true, false],
+      [false, true]
+    ] as const) {
+      const dupEnv = makeStoreAndRuntime(repo, [
+        makeSummary('repo::C:/Repo/X', 'C:/Repo/X', { isPinned: order[0] }),
+        makeSummary('repo::C:/Repo/X', 'C:/Repo/X', { isPinned: order[1] })
+      ])
+      const dupCollected = await collectWorkspaceCleanupWorkspaces({
+        store: dupEnv.store,
+        runtime: dupEnv.runtime,
+        globalRules: rules,
+        now: NOW,
+        readPairedFolderChildren: async () => ({ complete: true, children: [] })
+      })
+      expect(dupCollected).toHaveLength(2)
+      for (let i = 0; i < 2; i += 1) {
+        const decision = evaluateWorkspaceCleanup(
+          dupCollected[i]!.input,
+          dupCollected[i]!.policy,
+          NOW
+        )
+        if (order[i]) {
+          expect(dupCollected[i]!.input.blockers).toContain('pinned')
+          expect(decision).toEqual({ action: 'keep', cause: 'pinned' })
+        } else {
+          expect(dupCollected[i]!.input.blockers).toContain('git-status-error')
+          expect(decision.action).toBe('keep')
+        }
+      }
+    }
   })
 
   it('P1-7: separates WSL UNC aliases from unrelated Windows SMB UNC shares named wsl across selector, collector, and evaluator', async () => {
@@ -351,6 +449,41 @@ describe('Workspace cleanup identity, 1-to-1 evidence join, and unreadable-open 
     expect(
       workspaceCleanupCheckoutAliasKey('repo::\\\\wsl$\\Ubuntu\\home\\\u00e9', winOpts)
     ).not.toBe(workspaceCleanupCheckoutAliasKey('repo::\\\\wsl$\\Ubuntu\\home\\e\u0301', winOpts))
+
+    // Nit-2: extended-length Windows UNC/drive prefixes and mixed-slash SMB UNC stay in their proper namespaces.
+    expect(
+      workspaceCleanupCheckoutAliasKey('repo::\\\\?\\UNC\\wsl$\\Ubuntu\\home\\wt', winOpts)
+    ).toBe(workspaceCleanupCheckoutAliasKey(wslTarget, winOpts))
+    expect(
+      workspaceCleanupCheckoutAliasKey('repo::\\\\?\\UNC\\wsl.localhost\\ubuntu\\home\\wt', winOpts)
+    ).toBe(workspaceCleanupCheckoutAliasKey(wslTarget, winOpts))
+    expect(
+      workspaceCleanupCheckoutAliasKey('repo::\\\\?\\UNC\\wsl$\\Ubuntu\\home\\Wt', winOpts)
+    ).not.toBe(workspaceCleanupCheckoutAliasKey(wslTarget, winOpts))
+    expect(
+      workspaceCleanupCheckoutAliasKey('repo::\\\\?\\UNC\\wsl\\ubuntu\\home\\wt', winOpts)
+    ).toBe(workspaceCleanupCheckoutAliasKey(smbShare, winOpts))
+    expect(
+      workspaceCleanupCheckoutAliasKey('repo::\\\\?\\UNC\\wsl\\ubuntu\\home\\wt', winOpts)
+    ).not.toBe(workspaceCleanupCheckoutAliasKey(wslTarget, winOpts))
+    expect(workspaceCleanupCheckoutAliasKey('repo::\\\\?\\C:\\Repo\\X', winOpts)).toBe(
+      workspaceCleanupCheckoutAliasKey('repo::C:/Repo/X', winOpts)
+    )
+    expect(workspaceCleanupCheckoutAliasKey('repo::\\\\server/share/wt', winOpts)).toBe(
+      workspaceCleanupCheckoutAliasKey('repo::\\\\server\\share\\wt', winOpts)
+    )
+    expect(workspaceCleanupCheckoutAliasKey('repo::\\\\server/share/wt', winOpts)).toBe(
+      workspaceCleanupCheckoutAliasKey('repo::\\\\?\\UNC\\server\\share\\wt', winOpts)
+    )
+    expect(workspaceCleanupCheckoutAliasKey('repo::\\\\server/share/wt', winOpts)).toBe(
+      workspaceCleanupCheckoutAliasKey('repo:://server/share/wt', winOpts)
+    )
+    expect(workspaceCleanupCheckoutAliasKey('repo::\\\\wsl/ubuntu/home/wt', winOpts)).toBe(
+      workspaceCleanupCheckoutAliasKey(smbShare, winOpts)
+    )
+    expect(workspaceCleanupCheckoutAliasKey('repo::\\\\wsl/ubuntu/home/wt', winOpts)).not.toBe(
+      workspaceCleanupCheckoutAliasKey(wslTarget, winOpts)
+    )
 
     expect([
       ...matchWorkspaceCleanupWorktreesToTargets(
@@ -422,8 +555,10 @@ describe('Workspace cleanup identity, 1-to-1 evidence join, and unreadable-open 
 
     const runWithSeededRecord = async (
       name: string,
-      mutateRecord: (encoded: Record<string, unknown>) => Record<string, unknown>
+      mutateRecord: (encoded: Record<string, unknown>) => Record<string, unknown>,
+      options: { openInTab?: boolean } = {}
     ) => {
+      const openInTab = options.openInTab ?? true
       const dir = makeTempDir(`orca-p1-8-${name}-`)
       const dbPath = join(dir, 'agent-sessions.db')
       const sessionId = 'session-alpha-1'
@@ -448,14 +583,16 @@ describe('Workspace cleanup identity, 1-to-1 evidence join, and unreadable-open 
           sessionId,
           JSON.stringify(mutated)
         )
-        db.prepare(
-          'INSERT INTO agent_session_tabs (tab_id, session_id, position) VALUES (?, ?, 0)'
-        ).run('tab-1', sessionId)
+        if (openInTab) {
+          db.prepare(
+            'INSERT INTO agent_session_tabs (tab_id, session_id, position) VALUES (?, ?, 0)'
+          ).run('tab-1', sessionId)
+        }
         db.prepare(
           "INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES ('session_tabs_recorded', '1')"
         ).run()
         db.prepare(
-          "INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES ('session_background_backfilled', '1')"
+          "INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES ('background_sessions_backfilled', '1')"
         ).run()
         loaded = loadAgentSessionStoreRows(db)
       } finally {
@@ -528,5 +665,14 @@ describe('Workspace cleanup identity, 1-to-1 evidence join, and unreadable-open 
     }))
     expect(badLocation.outcomes).toEqual(['unverified', 'unverified', 'unverified'])
     expect(badLocation.otherWorkspace).toBe('unverified')
+
+    // Nit-1 control: legitimately closed and backfilled unreadable records release cleanly to 'none'.
+    const closedBrokenChain = await runWithSeededRecord(
+      'closed-broken-chain',
+      (rec) => ({ ...rec, providerHandleChain: 'broken' }),
+      { openInTab: false }
+    )
+    expect(closedBrokenChain.outcomes).toEqual(['none', 'none', 'none'])
+    expect(closedBrokenChain.otherWorkspace).toBe('none')
   })
 })

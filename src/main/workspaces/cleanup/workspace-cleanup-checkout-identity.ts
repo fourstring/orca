@@ -52,6 +52,16 @@ function collapsePosixSlashes(value: string): string {
   return value.includes('//') ? value.replace(/\/+/g, '/') : value
 }
 
+function stripWindowsExtendedPrefix(rawPath: string): string {
+  if (/^\\\\\?\\UNC\\/i.test(rawPath)) {
+    return `\\\\${rawPath.slice(8)}`
+  }
+  if (/^\\\\\?\\[A-Za-z]:[\\/]/.test(rawPath)) {
+    return rawPath.slice(4)
+  }
+  return rawPath
+}
+
 function classifyCheckoutPath(
   rawPath: string,
   hostId: ExecutionHostId,
@@ -62,33 +72,34 @@ function classifyCheckoutPath(
   if (normalizedHostId !== LOCAL_EXECUTION_HOST_ID) {
     return { namespace: 'remote', components: [normalizedHostId ?? hostId, rawPath] }
   }
+  const localPath = stripWindowsExtendedPrefix(rawPath)
   // Proven WSL UNC aliases: fold host + distro name only, keeping the Linux tail byte-exact and case-sensitive.
-  if (/^(?:\\\\|\/\/)(?:wsl\.localhost|wsl\$)[\\/][^\\/]+/i.test(rawPath)) {
-    const normalized = trimTrailingSlash(normalizeRuntimePathSeparators(rawPath))
+  if (/^(?:\\\\|\/\/)(?:wsl\.localhost|wsl\$)[\\/][^\\/]+/i.test(localPath)) {
+    const normalized = trimTrailingSlash(normalizeRuntimePathSeparators(localPath))
     const match = normalized.match(/^\/\/(?:wsl\.localhost|wsl\$)\/([^/]+)(\/[\s\S]*)?$/i)
     if (match) {
       return { namespace: 'wsl', components: [match[1].toLowerCase(), match[2] ?? ''] }
     }
   }
   // Proven Windows drive path: fold separators and ASCII/case, without Unicode NFC folding.
-  if (/^[A-Za-z]:[\\/]/.test(rawPath)) {
+  if (/^[A-Za-z]:[\\/]/.test(localPath)) {
     return {
       namespace: 'drive',
-      components: [trimTrailingSlash(normalizeRuntimePathSeparators(rawPath)).toLowerCase()]
+      components: [trimTrailingSlash(normalizeRuntimePathSeparators(localPath)).toLowerCase()]
     }
   }
-  // Proven Windows SMB UNC path (`\\server\share\...`): kept in a distinct `unc` namespace so
-  // an SMB server named `wsl` can never collide with a `\\wsl$\` / `\\wsl.localhost\` mount.
-  const isBackslashUnc = /^\\\\[^\\/]+\\[^\\/]+/.test(rawPath)
-  const isLocalWinForwardUnc = platform === 'win32' && /^\/\/[^/]+\/[^/]+/.test(rawPath)
+  // Proven Windows SMB UNC path (`\\server\share\...` or mixed-slash `\\server/share/...`): kept in a
+  // distinct `unc` namespace so an SMB server named `wsl` can never collide with a `\\wsl$\` mount.
+  const isBackslashUnc = /^\\\\[^\\/]+[\\/][^\\/]+/.test(localPath)
+  const isLocalWinForwardUnc = platform === 'win32' && /^\/\/[^\\/]+[\\/][^\\/]+/.test(localPath)
   if (isBackslashUnc || isLocalWinForwardUnc) {
     return {
       namespace: 'unc',
-      components: [trimTrailingSlash(normalizeRuntimePathSeparators(rawPath)).toLowerCase()]
+      components: [trimTrailingSlash(normalizeRuntimePathSeparators(localPath)).toLowerCase()]
     }
   }
   // Local POSIX path: NFC only on macOS (HFS+/APFS); Linux and POSIX paths on other platforms stay byte-exact.
-  const posixPath = platform === 'darwin' ? rawPath.normalize('NFC') : rawPath
+  const posixPath = platform === 'darwin' ? localPath.normalize('NFC') : localPath
   return { namespace: 'posix', components: [trimTrailingSlash(collapsePosixSlashes(posixPath))] }
 }
 

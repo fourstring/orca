@@ -158,6 +158,21 @@ function assertExpectedWatermark(
   }
 }
 
+function assertLiveWatermarkMatchesState(
+  db: SyncDatabase,
+  state: InlineChatDatabaseOpenSnapshot,
+  expectedDbCreatedAt: number | null | undefined
+): void {
+  if (expectedDbCreatedAt === undefined || expectedDbCreatedAt === null) {
+    return
+  }
+  const liveDbCreatedAt = readDbCreatedAt(db)
+  if (liveDbCreatedAt !== expectedDbCreatedAt) {
+    state.dbCreatedAt = liveDbCreatedAt
+    throw new InlineChatDatabaseReplacedError('Inline chat database logical identity changed')
+  }
+}
+
 /** Executes a write inside BEGIN IMMEDIATE after verifying live write-floor and logical watermark inside the transaction. */
 export function runInlineChatWriteTransaction<T>(params: {
   db: SyncDatabase
@@ -167,6 +182,7 @@ export function runInlineChatWriteTransaction<T>(params: {
   write: () => T
 }): T {
   const { db, state, now, expectedDbCreatedAt, write } = params
+  assertLiveWatermarkMatchesState(db, state, expectedDbCreatedAt)
   const refreshed = refreshInlineChatDatabaseSchemaAccess(
     db,
     state.schemaAccess,
@@ -175,10 +191,10 @@ export function runInlineChatWriteTransaction<T>(params: {
   )
   state.schemaAccess = refreshed.schemaAccess
   state.dbCreatedAt = refreshed.dbCreatedAt
+  assertExpectedWatermark(state.dbCreatedAt, expectedDbCreatedAt)
   if (state.schemaAccess === 'read-only') {
     throw new InlineChatDatabaseReadOnlyError()
   }
-  assertExpectedWatermark(state.dbCreatedAt, expectedDbCreatedAt)
   db.exec('BEGIN IMMEDIATE')
   try {
     if (sqliteSchemaAccess(db, INLINE_CHAT_MIGRATIONS.length) === 'read-only') {
@@ -209,23 +225,35 @@ export function readThreadBySessionIdWritableInSnapshot(params: {
   expectedDbCreatedAt: number | null | undefined
 }): InlineChatThreadRecord | null {
   const { db, state, now, sessionId, expectedDbCreatedAt } = params
-  db.exec('BEGIN DEFERRED')
-  try {
-    const next = refreshInlineChatDatabaseSchemaAccess(
+  // Transition read-only -> writable (query_only = OFF + migrations) before starting the snapshot transaction.
+  if (state.schemaAccess === 'read-only') {
+    assertLiveWatermarkMatchesState(db, state, expectedDbCreatedAt)
+    const refreshed = refreshInlineChatDatabaseSchemaAccess(
       db,
       state.schemaAccess,
       state.dbCreatedAt,
       now,
-      { allowWriteMigration: false }
+      { allowWriteMigration: true }
     )
-    state.schemaAccess = next.schemaAccess
-    state.dbCreatedAt = next.dbCreatedAt
-    if (next.schemaAccess === 'read-only') {
+    state.schemaAccess = refreshed.schemaAccess
+    state.dbCreatedAt = refreshed.dbCreatedAt
+    assertExpectedWatermark(state.dbCreatedAt, expectedDbCreatedAt)
+    if (state.schemaAccess === 'read-only') {
+      throw new InlineChatDatabaseReadOnlyError()
+    }
+  }
+  db.exec('BEGIN DEFERRED')
+  try {
+    const liveAccess = sqliteSchemaAccess(db, INLINE_CHAT_MIGRATIONS.length)
+    const liveDbCreatedAt = readDbCreatedAt(db)
+    state.schemaAccess = liveAccess
+    state.dbCreatedAt = liveDbCreatedAt
+    if (liveAccess === 'read-only') {
       db.exec('COMMIT')
       db.pragma('query_only = ON')
       throw new InlineChatDatabaseReadOnlyError()
     }
-    assertExpectedWatermark(next.dbCreatedAt, expectedDbCreatedAt)
+    assertExpectedWatermark(liveDbCreatedAt, expectedDbCreatedAt)
     const thread = selectThreadBySessionId(db, sessionId)
     db.exec('COMMIT')
     return thread
