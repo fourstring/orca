@@ -64,6 +64,8 @@ import type { InlineChatDbWorkerRequest } from './db-worker/inline-chat-db-worke
 import {
   buildInlineChatDbWorkerBundle,
   makeLocalFolderInlineChatRuntime,
+  resetBundledSharedInlineChatWorker,
+  runMwmwDirectRaces,
   spawnBundledInlineChatDbWorkerClient
 } from './db-worker/inline-chat-db-worker.test-fixture'
 import { openInlineChatDatabase } from './inline-chat-database'
@@ -72,7 +74,13 @@ import {
   type InlineChatDbWorkerOpenIfExistsOptions,
   type InlineChatDbWorkerOpenOptions
 } from './inline-chat-database-types'
-import { makeAnchorInput, QUIET_LOGGER } from './inline-chat-lifecycle-maintenance.test-fixture'
+import { runRealCodexSweepShouldDelete } from './inline-chat-git-rename-tracker.test-fixture'
+import {
+  makeAnchorInput,
+  makeEncodedCodexInlineOwner,
+  openSweepRaceDb,
+  QUIET_LOGGER
+} from './inline-chat-lifecycle-maintenance.test-fixture'
 import {
   isInlineChatTranscriptProtected,
   readInlineChatProviderHandleIndex,
@@ -791,6 +799,73 @@ describe('Stage 2 R3 inline-chat & DB worker safety regressions', () => {
       ).toBe(10_000)
     } finally {
       verifyClock.close()
+    }
+  })
+
+  it('Stage 2 R4 P1-1: confirms snapshot synchronously inside worker across MWM!W main swaps, rollback inserts, and real sweep rechecks', async () => {
+    const dir = makeTempDir('orca-r4-p1-1-')
+    const direct = await runMwmwDirectRaces({
+      dir,
+      workerBundlePath,
+      setPostStatHook: (hook) => {
+        activePostStatHook = hook
+      }
+    })
+    expect(direct).toEqual({
+      noWalSwap: { warmSame: true, injected: true, outcomes: [true, true, true] },
+      rollbackInsert: {
+        warmSame: true,
+        injected: true,
+        sameInode: true,
+        outcomes: [true, true, true]
+      },
+      walModeSwap: { warmSame: true, injected: true, outcomes: [true, true, true] }
+    })
+    const ownerRow: [string, string] = [
+      'sess-mwmw',
+      JSON.stringify(makeEncodedCodexInlineOwner('sess-mwmw'))
+    ]
+    for (const mode of ['wal-only', 'mwmw-no-wal', 'mwmw-wal'] as const) {
+      resetBundledSharedInlineChatWorker(workerBundlePath)
+      const subDir = join(dir, `sweep-${mode}`)
+      mkdirSync(subDir, { recursive: true })
+      const dbPath = join(subDir, 'agent-session-domain.db')
+      const stagedPath = join(subDir, 'staged.db')
+      const walWriter = openSweepRaceDb(dbPath, stagedPath, mode, ownerRow)
+      await readInlineChatProviderHandleIndex(dbPath)
+      await readInlineChatProviderHandleIndex(dbPath)
+      const client = getSharedInlineChatDbWorkerClient()
+      const origRead = client.readDomainProviderHandleRows.bind(client)
+      let [replies, postMainStats, injected] = [0, 0, false]
+      const spy = vi.spyOn(client, 'readDomainProviderHandleRows').mockImplementation(async (p) => {
+        const res = await origRead(p)
+        replies += 1
+        postMainStats = 0
+        return res
+      })
+      activePostStatHook = (filePath) => {
+        if (injected || replies !== 2) {
+          return
+        }
+        if (mode === 'wal-only' && filePath === `${dbPath}-wal`) {
+          injected = true
+          walWriter!
+            .prepare('INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)')
+            .run(...ownerRow)
+        } else if (mode !== 'wal-only' && filePath === dbPath && ++postMainStats === 2) {
+          injected = true
+          renameSync(dbPath, `${dbPath}.park`)
+          renameSync(stagedPath, dbPath)
+        }
+      }
+      try {
+        const shouldDelete = await runRealCodexSweepShouldDelete(subDir, dbPath)
+        expect([mode, injected, shouldDelete]).toEqual([mode, true, false])
+      } finally {
+        activePostStatHook = null
+        spy.mockRestore()
+        walWriter?.close()
+      }
     }
   })
 })

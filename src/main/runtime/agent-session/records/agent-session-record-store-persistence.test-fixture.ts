@@ -15,6 +15,7 @@ import {
   writeAgentSessionBackgroundMeta
 } from './agent-session-background-meta'
 import { decodeSqliteOperationKey } from './agent-session-record-rows'
+import type { BotUsageLimitHoldOutcome } from '../../../workspaces/cleanup/workspace-cleanup-bot-usage-limit'
 import type { RetiredAgentSessionClaimKey } from './agent-session-store-state'
 
 export type PersistedTestAgentSessionStore = {
@@ -211,4 +212,103 @@ export async function editPersistedTestAgentSessionStore(
   const persisted = await readPersistedTestAgentSessionStore(stateDirectory)
   edit(persisted)
   await withTestAgentSessionDatabase(stateDirectory, (db) => writePersisted(db, persisted))
+}
+
+export async function runR4WslAndFolderSuffixHoldMatrix(
+  seedHold: <T>(
+    opts: {
+      name: string
+      openInTab: boolean
+      variants?: readonly { worktreeId: string; path: string }[]
+      mutate: (encoded: Record<string, unknown>) => Record<string, unknown>
+    },
+    run: (ctx: {
+      checkAll: () => Promise<{
+        outcomes: BotUsageLimitHoldOutcome[]
+        other: BotUsageLimitHoldOutcome
+      }>
+    }) => Promise<T>
+  ) => Promise<T>
+) {
+  const uuid = '12345678-1234-1234-1234-1234567890ab'
+  const folderVars = ['C:/Repo/X', 'C:\\Repo\\X', 'c:\\repo\\x'].map((p) => ({
+    worktreeId: `repo::${p}::workspace:${uuid}`,
+    path: p
+  }))
+  const wslVars = [
+    '\\\\wsl$\\Ubuntu\\home\\user\\repo',
+    '\\\\wsl.localhost\\Ubuntu\\home\\user\\repo',
+    '//wsl.localhost/ubuntu/home/user/repo'
+  ].map((p) => ({ worktreeId: `repo::${p}`, path: p }))
+  const shapes = [
+    (r: Record<string, unknown>) => r,
+    (r: Record<string, unknown>) => ({ ...r, providerHandleChain: 'broken' }),
+    (r: Record<string, unknown>) => ({
+      ...r,
+      lease: Object.assign({}, r.lease, { minimumNextFence: -1 })
+    })
+  ]
+  const run = (
+    name: string,
+    variants: readonly { worktreeId: string; path: string }[],
+    loc: Record<string, unknown>,
+    patch = shapes[0]!
+  ) =>
+    seedHold(
+      {
+        name,
+        openInTab: true,
+        variants,
+        mutate: (r) => patch({ ...r, location: Object.assign({}, r.location, loc) })
+      },
+      async (h) => {
+        const res = await h.checkAll()
+        return [...res.outcomes, res.other]
+      }
+    )
+  const badDistroResults: BotUsageLimitHoldOutcome[][] = []
+  const badFolderResults: BotUsageLimitHoldOutcome[][] = []
+  for (const [si, patch] of shapes.entries()) {
+    for (const [i, wslDistro] of ['Ubuntu/subdir', 'Ubuntu\\bad', '.', '..'].entries()) {
+      badDistroResults.push(
+        await run(
+          `r4-d-${si}-${i}`,
+          wslVars,
+          { workspaceId: 'repo::\\\\wsl$\\Ubuntu\\home\\user\\repo', wslDistro },
+          patch
+        )
+      )
+    }
+    for (const [i, workspaceId] of [
+      'repo::C:/Repo/X::workspace:nonsense',
+      'repo::C:/Repo/X::workspace:12345678-1234-1234-1234-1234567890AB'
+    ].entries()) {
+      badFolderResults.push(
+        await run(`r4-f-${si}-${i}`, folderVars, { workspaceId, workspaceKind: 'folder' }, patch)
+      )
+    }
+  }
+  const validDistroScoped = await run(
+    'r4-valid-u',
+    [
+      ...wslVars,
+      {
+        worktreeId: 'repo::\\\\wsl$\\Debian\\home\\user\\repo',
+        path: '\\\\wsl$\\Debian\\home\\user\\repo'
+      }
+    ],
+    { workspaceId: 'repo::\\\\wsl$\\Ubuntu\\home\\user\\repo', wslDistro: 'Ubuntu' }
+  )
+  const validFolderSibling = await run(
+    'r4-valid-f',
+    [
+      ...folderVars,
+      {
+        worktreeId: 'repo::C:/Repo/X::workspace:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+        path: 'C:/Repo/X'
+      }
+    ],
+    { workspaceId: `repo::C:/Repo/X::workspace:${uuid}`, workspaceKind: 'folder' }
+  )
+  return { badDistroResults, badFolderResults, validDistroScoped, validFolderSibling }
 }

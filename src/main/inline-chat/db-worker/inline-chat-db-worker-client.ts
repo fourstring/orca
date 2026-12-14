@@ -21,8 +21,10 @@ import {
   type InlineChatDbWorkerCallOptions
 } from './inline-chat-db-worker-handle'
 import {
+  createInlineChatDbWorkerRequest,
   INLINE_CHAT_DB_READ_ONLY_ERROR_CODE,
   INLINE_CHAT_DB_REPLACED_ERROR_CODE,
+  type DomainDbStampConfirmResult,
   type DomainForgottenChatTombstonesReadResult,
   type DomainProviderHandleReadResult,
   type DomainReadOp,
@@ -93,27 +95,7 @@ export class InlineChatDbWorkerClient {
     let response: InlineChatDbWorkerResponse
     try {
       response = await this.queue.dispatch(
-        (id) => ({
-          id,
-          store,
-          path,
-          op,
-          args,
-          ...(nowMs !== undefined ? { nowMs } : {}),
-          ...(options?.createIfMissing !== undefined
-            ? { createIfMissing: options.createIfMissing }
-            : {}),
-          ...(options?.expectedFileIdentity !== undefined
-            ? { expectedFileIdentity: options.expectedFileIdentity }
-            : {}),
-          ...(options?.expectedDbCreatedAt !== undefined
-            ? { expectedDbCreatedAt: options.expectedDbCreatedAt }
-            : {}),
-          ...(options?.expectedOpenGeneration !== undefined
-            ? { expectedOpenGeneration: options.expectedOpenGeneration }
-            : {}),
-          ...(options?.requireWritable === true ? { requireWritable: true } : {})
-        }),
+        (id) => createInlineChatDbWorkerRequest(id, store, path, op, args, nowMs, options),
         this.timeoutMs,
         undefined,
         undefined,
@@ -149,30 +131,24 @@ export class InlineChatDbWorkerClient {
     dbPath: string,
     options: InlineChatDbWorkerOpenOptions = {}
   ): Promise<InlineChatDatabaseHandle> {
-    const now = options.now ?? Date.now
-    const workerPathKey = dbPath === ':memory:' ? `:memory:#${++memoryHandleSeq}` : dbPath
-    const opened = await this.call('inlineChat', workerPathKey, 'open', [], now(), {
+    const handle = await this.openHandle(dbPath, options.now ?? Date.now, {
       createIfMissing: options.fileMustExist !== true,
       ...(options.expectedDbCreatedAt !== undefined
         ? { expectedDbCreatedAt: options.expectedDbCreatedAt }
         : {})
     })
-    if (opened === null) {
+    if (handle === null) {
       throw new InlineChatDatabaseReplacedError('Inline chat database file does not exist')
     }
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: worker `inlineChat.open` returns InlineChatDbOpenState | null.
-    const openState = opened as InlineChatDbOpenState
-    return new InlineChatDatabaseHandle(this, dbPath, workerPathKey, openState, now)
+    return handle
   }
 
   /** Opens an existing DB without creating a new file; returns null ONLY on confirmed ENOENT. */
-  async openDatabaseIfExists(
+  openDatabaseIfExists(
     dbPath: string,
     options: InlineChatDbWorkerOpenIfExistsOptions = {}
   ): Promise<InlineChatDatabaseHandle | null> {
-    const now = options.now ?? Date.now
-    const workerPathKey = dbPath === ':memory:' ? `:memory:#${++memoryHandleSeq}` : dbPath
-    const opened = await this.call('inlineChat', workerPathKey, 'open', [], now(), {
+    return this.openHandle(dbPath, options.now ?? Date.now, {
       createIfMissing: false,
       ...(options.expectedFileIdentity !== undefined
         ? { expectedFileIdentity: options.expectedFileIdentity }
@@ -181,6 +157,15 @@ export class InlineChatDbWorkerClient {
         ? { expectedDbCreatedAt: options.expectedDbCreatedAt }
         : {})
     })
+  }
+
+  private async openHandle(
+    dbPath: string,
+    now: () => number,
+    options: InlineChatDbWorkerCallOptions
+  ): Promise<InlineChatDatabaseHandle | null> {
+    const workerPathKey = dbPath === ':memory:' ? `:memory:#${++memoryHandleSeq}` : dbPath
+    const opened = await this.call('inlineChat', workerPathKey, 'open', [], now(), options)
     if (opened === null) {
       return null
     }
@@ -217,6 +202,20 @@ export class InlineChatDbWorkerClient {
       domainDbPath,
       'readProviderHandleRows',
       []
+    )
+  }
+
+  confirmDomainDbStamp(
+    domainDbPath: string,
+    expectedFileStamp: string,
+    expectedSnapshotStamp?: string
+  ): Promise<DomainDbStampConfirmResult> {
+    return this.callDomainRead<DomainDbStampConfirmResult>(
+      domainDbPath,
+      'confirmDomainDbStamp',
+      expectedSnapshotStamp !== undefined
+        ? [expectedFileStamp, expectedSnapshotStamp]
+        : [expectedFileStamp]
     )
   }
 

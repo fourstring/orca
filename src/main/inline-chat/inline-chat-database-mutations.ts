@@ -158,16 +158,29 @@ function assertExpectedWatermark(
   }
 }
 
+function readLiveWatermarkForState(
+  db: SyncDatabase,
+  state: InlineChatDatabaseOpenSnapshot
+): number | null {
+  try {
+    return readDbCreatedAt(db)
+  } catch (error) {
+    state.dbCreatedAt = null
+    throw error
+  }
+}
+
 function assertLiveWatermarkMatchesState(
   db: SyncDatabase,
   state: InlineChatDatabaseOpenSnapshot,
   expectedDbCreatedAt: number | null | undefined
 ): void {
-  if (expectedDbCreatedAt === undefined || expectedDbCreatedAt === null) {
-    return
-  }
-  const liveDbCreatedAt = readDbCreatedAt(db)
-  if (liveDbCreatedAt !== expectedDbCreatedAt) {
+  const liveDbCreatedAt = readLiveWatermarkForState(db, state)
+  if (
+    expectedDbCreatedAt !== undefined &&
+    expectedDbCreatedAt !== null &&
+    liveDbCreatedAt !== expectedDbCreatedAt
+  ) {
     state.dbCreatedAt = liveDbCreatedAt
     throw new InlineChatDatabaseReplacedError('Inline chat database logical identity changed')
   }
@@ -203,7 +216,7 @@ export function runInlineChatWriteTransaction<T>(params: {
       db.pragma('query_only = ON')
       throw new InlineChatDatabaseReadOnlyError()
     }
-    state.dbCreatedAt = readDbCreatedAt(db)
+    state.dbCreatedAt = readLiveWatermarkForState(db, state)
     assertExpectedWatermark(state.dbCreatedAt, expectedDbCreatedAt)
     const result = write()
     db.exec('COMMIT')
@@ -245,7 +258,7 @@ export function readThreadBySessionIdWritableInSnapshot(params: {
   db.exec('BEGIN DEFERRED')
   try {
     const liveAccess = sqliteSchemaAccess(db, INLINE_CHAT_MIGRATIONS.length)
-    const liveDbCreatedAt = readDbCreatedAt(db)
+    const liveDbCreatedAt = readLiveWatermarkForState(db, state)
     state.schemaAccess = liveAccess
     state.dbCreatedAt = liveDbCreatedAt
     if (liveAccess === 'read-only') {

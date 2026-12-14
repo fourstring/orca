@@ -11,6 +11,7 @@ import { splitOrcaJournalSessionPath } from '../../shared/ai-vault/session-displ
 import { parseWslUncPath } from '../../shared/file-access/wsl-paths'
 import {
   isCleanPersistedLocationToken,
+  isValidPersistedWslDistroName,
   parseTrustedPersistedExecutionHostId
 } from '../runtime/agent-session/records/agent-session-workspace-attention'
 import { asRecord } from '../ai-vault/parsing/session-record-fields'
@@ -91,7 +92,10 @@ function inspectProviderHandleChain(
 ): InspectedProviderHandleChain {
   const chain = decodePersistedAgentSessionProviderHandleChain(rawChain)
   if (chain !== null) {
-    return chain.some((link) => link.handle.agent !== provider)
+    return chain.some(
+      (link) =>
+        link.handle.agent !== provider || !isCleanPersistedLocationToken(link.handle.nativeId)
+    )
       ? { kind: 'unreadable' }
       : { kind: 'valid', chain }
   }
@@ -149,7 +153,7 @@ function readInlineChatEntries(rows: readonly DomainProviderHandleRow[]):
     const parsed = parseInlineChatRecord(row.recordJson)
     if (
       !parsed ||
-      !row.sessionId ||
+      !isCleanPersistedLocationToken(row.sessionId) ||
       (parsed.sessionId !== undefined && parsed.sessionId !== row.sessionId) ||
       !isStructuredAgentId(parsed.provider)
     ) {
@@ -199,14 +203,15 @@ function readInlineChatEntries(rows: readonly DomainProviderHandleRow[]):
     if (
       inspectedChain.kind === 'valid' &&
       inspectedChain.chain.length > 0 &&
-      (rowSessionIds!.length !== inspectedChain.chain.length || rowSessionIds!.some((id) => !id))
+      (rowSessionIds!.length !== inspectedChain.chain.length ||
+        rowSessionIds!.some((id) => !isCleanPersistedLocationToken(id)))
     ) {
       return { readable: false }
     }
     const hasInvalidWslDistro =
       location?.wslDistro !== undefined &&
       location.wslDistro !== null &&
-      (typeof location.wslDistro !== 'string' || !isCleanPersistedLocationToken(location.wslDistro))
+      (typeof location.wslDistro !== 'string' || !isValidPersistedWslDistroName(location.wslDistro))
     orcaSessionIds.add(row.sessionId)
     orcaSessionProviders.set(row.sessionId, provider)
     if (hasInvalidWslDistro || inspectedChain.kind === 'hold-provider') {

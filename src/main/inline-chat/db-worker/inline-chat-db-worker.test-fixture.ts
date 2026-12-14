@@ -1,9 +1,10 @@
 // Runs the inline-chat DB worker's real request handler behind the same async worker-queue
 // boundary so unit tests execute real SQLite without building out/main/inline-chat-db-worker-entry.js.
 import { build } from 'esbuild'
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { vi } from 'vitest'
 import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
 import SyncDatabase from '../../sqlite/sync-database'
 import { inProcessWorker } from '../../worker-threads/in-process-worker.test-fixture'
@@ -14,12 +15,22 @@ import {
 } from '../inline-chat-database-types'
 import {
   DB_CREATED_AT,
+  makeEncodedCodexInlineOwner,
   QUIET_LOGGER,
+  R4_CODEX_ID,
+  seedDomainDb,
   seedRootThread
 } from '../inline-chat-lifecycle-maintenance.test-fixture'
+import {
+  isInlineChatTranscriptProtected,
+  readInlineChatProviderHandleIndex,
+  resetInlineChatProviderHandleIndexForTests
+} from '../inline-chat-provider-handle-index'
 import { deleteInlineChatThreadAcrossDbs } from '../inline-chat-session-deletion'
 import {
+  getSharedInlineChatDbWorkerClient,
   InlineChatDbWorkerClient,
+  resetSharedInlineChatDbWorkerClient,
   setSharedInlineChatDbWorkerFactory,
   type InlineChatDatabaseHandle
 } from './inline-chat-db-worker-client'
@@ -210,6 +221,96 @@ export function makeLocalFolderInlineChatRuntime(dir: string): OrcaRuntimeServic
     requireStore: () => storeStub,
     store: storeStub
   } as unknown as OrcaRuntimeService
+}
+
+export function resetBundledSharedInlineChatWorker(workerBundlePath: string): void {
+  resetSharedInlineChatDbWorkerClient()
+  resetInlineChatProviderHandleIndexForTests()
+  setSharedInlineChatDbWorkerFactory(() =>
+    spawnWorkerThread(workerBundlePath, { name: 'orca-inline-chat-db' })
+  )
+}
+
+export async function runMwmwDirectRaces(params: {
+  dir: string
+  workerBundlePath: string
+  setPostStatHook: (hook: ((filePath: string) => void) | null) => void
+}) {
+  const { dir, workerBundlePath, setPostStatHook } = params
+  const ownerRow: [string, string] = [
+    'sess-mwmw',
+    JSON.stringify(makeEncodedCodexInlineOwner('sess-mwmw'))
+  ]
+  const codexTarget = { agent: 'codex', filePath: `/sessions/rollout-${R4_CODEX_ID}.jsonl` }
+  const swapFiles = (dbPath: string, stagedPath: string) => {
+    renameSync(dbPath, `${dbPath}.park`)
+    renameSync(stagedPath, dbPath)
+  }
+  const runDirectRace = async (
+    name: string,
+    walTruncated: boolean,
+    concurrent: boolean,
+    mutate: (dbPath: string, stagedPath: string) => void
+  ) => {
+    const outcomes: boolean[] = []
+    let [warmSame, allInjected] = [true, true]
+    for (let trial = 0; trial < (concurrent ? 1 : 3); trial += 1) {
+      resetBundledSharedInlineChatWorker(workerBundlePath)
+      const subDir = join(dir, `${name}-${trial}`)
+      mkdirSync(subDir, { recursive: true })
+      const dbPath = join(subDir, 'agent-session-domain.db')
+      const stagedPath = join(subDir, 'staged.db')
+      seedDomainDb(dbPath, [], { walTruncated })
+      if (name !== 'rollback-insert') {
+        seedDomainDb(stagedPath, [ownerRow])
+      }
+      const warm1 = await readInlineChatProviderHandleIndex(dbPath)
+      warmSame &&= warm1 === (await readInlineChatProviderHandleIndex(dbPath))
+      const client = getSharedInlineChatDbWorkerClient()
+      const origRead = client.readDomainProviderHandleRows.bind(client)
+      let [replies, postMainStats, injected] = [0, 0, false]
+      const spy = vi.spyOn(client, 'readDomainProviderHandleRows').mockImplementation(async (p) => {
+        const res = await origRead(p)
+        replies += 1
+        return res
+      })
+      setPostStatHook((filePath) => {
+        if (!injected && replies >= 1 && filePath === dbPath && ++postMainStats === 2) {
+          injected = true
+          mutate(dbPath, stagedPath)
+        }
+      })
+      try {
+        const calls = Array.from({ length: concurrent ? 3 : 1 }, () =>
+          isInlineChatTranscriptProtected(codexTarget, dbPath)
+        )
+        outcomes.push(...(await Promise.all(calls)))
+        allInjected &&= injected
+      } finally {
+        setPostStatHook(null)
+        spy.mockRestore()
+      }
+    }
+    return { warmSame, injected: allInjected, outcomes }
+  }
+  let sameInode = true
+  const rollbackInsert = await runDirectRace('rollback-insert', false, false, (dbPath) => {
+    const before = statSync(dbPath, { bigint: true }).ino
+    const ext = new SyncDatabase(dbPath)
+    try {
+      ext
+        .prepare('INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)')
+        .run(...ownerRow)
+    } finally {
+      ext.close()
+    }
+    sameInode &&= statSync(dbPath, { bigint: true }).ino === before
+  })
+  return {
+    noWalSwap: await runDirectRace('no-wal-swap', false, false, swapFiles),
+    rollbackInsert: { ...rollbackInsert, sameInode },
+    walModeSwap: await runDirectRace('wal-mode-swap', true, true, swapFiles)
+  }
 }
 
 export { closeInlineChatDbStores }

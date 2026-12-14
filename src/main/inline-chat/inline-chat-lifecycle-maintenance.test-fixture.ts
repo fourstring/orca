@@ -1,8 +1,15 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
+import { codexProviderHandle } from '../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
+import { encodeAgentSessionRecord } from '../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
+import {
+  agentSessionLeaseFixture,
+  agentSessionRecordFixture as sharedAgentSessionRecordFixture
+} from '../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
 import { CLAUDE_STRUCTURED_AGENT } from '../claude/structured/claude-structured-agent-definition'
+import { JOURNAL_DOMAIN_SCHEMA_001 } from '../native-chat/agent-session-journal/database/journal-domain-schema-001'
 import { JOURNAL_DOMAIN_SCHEMA_VERSION } from '../native-chat/agent-session-journal/database/journal-domain-migrations'
 import { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 import { createStructuredAgentSessionLogger } from '../native-chat/agent-session-wire/host/structured-agent-session-logger'
@@ -237,4 +244,75 @@ export async function createRealHostAndRuntime(
     await host.flushAllStreamedEvents()
   })
   return { host, store, runtime }
+}
+
+export const R4_CODEX_ID = '019fd532-7c11-7a90-b6de-4e1a2c3d9999'
+
+export function makeEncodedCodexInlineOwner(
+  sessionId = 'sess-r4-owner',
+  threadId = R4_CODEX_ID,
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> {
+  const lease = agentSessionLeaseFixture({ sessionId })
+  const base = sharedAgentSessionRecordFixture(lease)
+  const encoded = encodeAgentSessionRecord({
+    ...base,
+    sessionId,
+    provider: 'codex',
+    purpose: 'inline-chat',
+    accountHome: { variable: 'CODEX_HOME', path: '/home/user/.codex' },
+    providerHandleChain: [
+      { ...base.providerHandleChain[0]!, linkId: 'link-1', handle: codexProviderHandle(threadId) }
+    ],
+    lease: { ...lease, claimStatus: 'released', ownerProcess: null, provenHandleLinkId: 'link-1' }
+  })
+  return { ...encoded, ...overrides }
+}
+
+export function seedDomainDb(
+  dbPath: string,
+  rows: readonly [string, string][] = [],
+  options: { walTruncated?: boolean } = {}
+): void {
+  const db = new SyncDatabase(dbPath)
+  try {
+    if (options.walTruncated) {
+      db.pragma('journal_mode = WAL')
+      db.pragma('wal_autocheckpoint = 0')
+    }
+    db.exec(JOURNAL_DOMAIN_SCHEMA_001)
+    const stmt = db.prepare(
+      'INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)'
+    )
+    for (const [id, json] of rows) {
+      stmt.run(id, json)
+    }
+    if (options.walTruncated) {
+      db.pragma('wal_checkpoint(TRUNCATE)')
+    }
+  } finally {
+    db.close()
+  }
+  if (options.walTruncated) {
+    writeFileSync(`${dbPath}-wal`, '')
+  }
+}
+
+export function openSweepRaceDb(
+  dbPath: string,
+  stagedPath: string,
+  mode: 'wal-only' | 'mwmw-no-wal' | 'mwmw-wal',
+  ownerRow: [string, string]
+): SyncDatabase | null {
+  if (mode === 'wal-only') {
+    const walWriter = new SyncDatabase(dbPath)
+    walWriter.pragma('journal_mode = WAL')
+    walWriter.pragma('wal_autocheckpoint = 0')
+    walWriter.exec(JOURNAL_DOMAIN_SCHEMA_001)
+    walWriter.pragma('wal_checkpoint(TRUNCATE)')
+    return walWriter
+  }
+  seedDomainDb(dbPath, [], { walTruncated: mode === 'mwmw-wal' })
+  seedDomainDb(stagedPath, [ownerRow])
+  return null
 }

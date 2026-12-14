@@ -20,6 +20,7 @@ import {
 } from './agent-session-record-store-test-harness'
 import {
   readPersistedTestAgentSessionStore,
+  runR4WslAndFolderSuffixHoldMatrix,
   withTestAgentSessionDatabase
 } from './agent-session-record-store-persistence.test-fixture'
 import type { AgentSessionReserveRequest } from '../ownership/agent-session-reservation-admission'
@@ -833,5 +834,14 @@ describe('inline-chat purpose and background founding', () => {
         }
       )
     }
+  })
+
+  it('Stage 2 R4 P1-4 & P2-6: rejects separator/dot WSL distros and unrecognized folder suffixes across healthy, broken-chain, and bad-fence records', async () => {
+    const res = await runR4WslAndFolderSuffixHoldMatrix(withSeededCleanupHold)
+    const fourUnverified = ['unverified', 'unverified', 'unverified', 'unverified']
+    expect(res.badDistroResults).toEqual(Array.from({ length: 12 }, () => fourUnverified))
+    expect(res.badFolderResults).toEqual(Array.from({ length: 6 }, () => fourUnverified))
+    expect(res.validDistroScoped).toEqual(['waiting', 'waiting', 'waiting', 'none', 'none'])
+    expect(res.validFolderSibling).toEqual(['waiting', 'waiting', 'waiting', 'none', 'none'])
   })
 })

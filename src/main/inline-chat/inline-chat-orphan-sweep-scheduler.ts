@@ -123,7 +123,12 @@ export function isEligibleOrphanRecord(params: {
   if (record.purpose !== 'inline-chat' || host.deps.store.isSessionUnreadable(record.sessionId)) {
     return false
   }
-  if (!Number.isFinite(record.createdAt) || record.createdAt < dbCreatedAt) {
+  if (
+    !Number.isSafeInteger(dbCreatedAt) ||
+    dbCreatedAt <= 0 ||
+    !Number.isFinite(record.createdAt) ||
+    record.createdAt < dbCreatedAt
+  ) {
     return false
   }
   if (nowMs - record.createdAt <= minAgeMs) {

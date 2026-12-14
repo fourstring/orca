@@ -48,15 +48,23 @@ export type DomainProviderHandleReadResult = {
   rows: DomainProviderHandleRow[]
   /** Stable pre/post `(dev, ino, size, mtimeNs)` stamp verified inside the worker around the SQLite read. */
   fileStamp?: string
+  /** Worker-verified file stamp plus SQLite main/WAL header snapshot for synchronous post-read confirmation. */
+  snapshotStamp?: string
   /** True when the backing file or WAL changed mid-read so the caller may retry boundedly. */
   changed?: boolean
   warning?: string
 }
 
+export type DomainDbStampConfirmResult =
+  | { readonly kind: 'matched' }
+  | { readonly kind: 'changed' }
+  | { readonly kind: 'unreadable' }
+
 export type DomainReadOp =
   | 'readSessionMetadata'
   | 'readForgottenChatTombstones'
   | 'readProviderHandleRows'
+  | 'confirmDomainDbStamp'
 
 export type InlineChatDbWorkerRequest = {
   id: number
@@ -99,6 +107,36 @@ export type InlineChatDbWorkerCallOptions = {
   onOpenState?: (openState: InlineChatDbOpenState) => void
 }
 
+export function createInlineChatDbWorkerRequest(
+  id: number,
+  store: InlineChatDbStoreName,
+  path: string,
+  op: string,
+  args: unknown[],
+  nowMs?: number,
+  options?: InlineChatDbWorkerCallOptions
+): InlineChatDbWorkerRequest {
+  return {
+    id,
+    store,
+    path,
+    op,
+    args,
+    ...(nowMs !== undefined ? { nowMs } : {}),
+    ...(options?.createIfMissing !== undefined ? { createIfMissing: options.createIfMissing } : {}),
+    ...(options?.expectedFileIdentity !== undefined
+      ? { expectedFileIdentity: options.expectedFileIdentity }
+      : {}),
+    ...(options?.expectedDbCreatedAt !== undefined
+      ? { expectedDbCreatedAt: options.expectedDbCreatedAt }
+      : {}),
+    ...(options?.expectedOpenGeneration !== undefined
+      ? { expectedOpenGeneration: options.expectedOpenGeneration }
+      : {}),
+    ...(options?.requireWritable === true ? { requireWritable: true } : {})
+  }
+}
+
 export type InlineChatDbWorkerCaller = {
   call: (
     store: InlineChatDbStoreName,
@@ -110,6 +148,33 @@ export type InlineChatDbWorkerCaller = {
   ) => Promise<unknown>
   isRetiring?: () => boolean
   waitForRetirement?: (timeoutMs?: number) => Promise<boolean>
+}
+
+export function assertExpectedInlineChatFileIdentity(
+  actual: string | null,
+  expected: string | null | undefined
+): void {
+  if (expected !== undefined && expected !== null && actual !== expected) {
+    throw new InlineChatDatabaseReplacedError('Inline chat database file identity changed')
+  }
+}
+
+export function assertExpectedInlineChatDbCreatedAt(
+  actual: number | null,
+  expected: number | null | undefined
+): void {
+  if (expected !== undefined && expected !== null && actual !== expected) {
+    throw new InlineChatDatabaseReplacedError('Inline chat database logical identity changed')
+  }
+}
+
+export function assertExpectedInlineChatOpenGeneration(
+  actual: string,
+  expected: string | undefined
+): void {
+  if (expected !== undefined && actual !== expected) {
+    throw new InlineChatDatabaseReplacedError('Inline chat database open generation changed')
+  }
 }
 
 /** Tracks a handle's open state, physical/logical identity fences, and replacement state. */

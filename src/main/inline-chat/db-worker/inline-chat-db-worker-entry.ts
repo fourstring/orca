@@ -35,6 +35,7 @@ import {
   syncEntryIdentityAndAccess
 } from './inline-chat-db-worker-store-registry'
 import {
+  confirmDomainDbStamp,
   readDomainForgottenChatTombstones,
   readDomainProviderHandleRows,
   readDomainSessionMetadata
@@ -72,6 +73,8 @@ function handleInlineChatStoreRequest(
     const createIfMissing = request.createIfMissing !== false
     const hasExpectedWatermark =
       request.expectedDbCreatedAt !== undefined && request.expectedDbCreatedAt !== null
+    const hasExpectedFileIdentity =
+      request.expectedFileIdentity !== undefined && request.expectedFileIdentity !== null
     const existing = getOpenedInlineChatEntry(request.path)
     if (
       existing &&
@@ -81,7 +84,7 @@ function handleInlineChatStoreRequest(
         true,
         onEvictedOpenState,
         request.nowMs,
-        request.expectedDbCreatedAt
+        request
       )
     ) {
       assertInlineChatRequestFences(request, existing, onEvictedOpenState)
@@ -89,24 +92,20 @@ function handleInlineChatStoreRequest(
       return { value: openState, openState }
     }
     const physicalPath = physicalInlineChatDbPath(request.path)
-    if (physicalPath !== ':memory:' && (!createIfMissing || hasExpectedWatermark)) {
+    if (
+      physicalPath !== ':memory:' &&
+      (!createIfMissing || hasExpectedWatermark || hasExpectedFileIdentity)
+    ) {
       const preStat = readInlineChatFileIdentity(physicalPath)
       if (!preStat.exists) {
-        if (
-          (request.expectedFileIdentity !== undefined && request.expectedFileIdentity !== null) ||
-          hasExpectedWatermark
-        ) {
+        if (hasExpectedFileIdentity || hasExpectedWatermark) {
           throw new InlineChatDatabaseReplacedError(
             'Inline chat database file vanished before open'
           )
         }
         return { value: null }
       }
-      if (
-        request.expectedFileIdentity !== undefined &&
-        request.expectedFileIdentity !== null &&
-        preStat.identity !== request.expectedFileIdentity
-      ) {
+      if (hasExpectedFileIdentity && preStat.identity !== request.expectedFileIdentity) {
         throw new InlineChatDatabaseReplacedError(
           'Inline chat database file identity changed before open'
         )
@@ -139,7 +138,7 @@ function handleInlineChatStoreRequest(
         true,
         onEvictedOpenState,
         request.nowMs,
-        request.expectedDbCreatedAt
+        request
       )
     ) {
       entry = reopenExistingInlineChatEntry(request.path, request.nowMs, request)
@@ -216,6 +215,12 @@ function handleDomainReadRequest(request: InlineChatDbWorkerRequest): unknown {
       return readDomainForgottenChatTombstones(request.path, asStringArray(request.args[0]))
     case 'readProviderHandleRows':
       return readDomainProviderHandleRows(request.path)
+    case 'confirmDomainDbStamp':
+      return confirmDomainDbStamp(
+        request.path,
+        typeof request.args[0] === 'string' ? request.args[0] : '',
+        typeof request.args[1] === 'string' ? request.args[1] : undefined
+      )
     default:
       throw new Error(`The inline-chat DB worker has no domainRead.${request.op}.`)
   }

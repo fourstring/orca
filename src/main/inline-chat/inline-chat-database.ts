@@ -36,17 +36,14 @@ export type * from './inline-chat-database-types'
 
 export class InlineChatDatabase {
   private closed = false
-  private readonly openState: InlineChatDatabaseOpenSnapshot
   private requestExpectedDbCreatedAt: number | null | undefined
 
   private constructor(
     private readonly db: SyncDatabase,
     readonly dbPath: string,
-    openState: InlineChatDatabaseOpenSnapshot,
+    private readonly openState: InlineChatDatabaseOpenSnapshot,
     private readonly now: () => number
-  ) {
-    this.openState = openState
-  }
+  ) {}
 
   get schemaAccess(): SqliteSchemaAccess {
     return this.openState.schemaAccess
@@ -77,9 +74,7 @@ export class InlineChatDatabase {
     }
   }
 
-  isOpen(): boolean {
-    return !this.closed
-  }
+  isOpen = (): boolean => !this.closed
 
   close(): void {
     if (this.closed) {
@@ -99,32 +94,37 @@ export class InlineChatDatabase {
     }
   }
 
-  getDbCreatedAt(): number | null {
-    this.assertOpen()
-    return this.openState.dbCreatedAt
-  }
+  getDbCreatedAt = (): number | null => this.read(() => this.openState.dbCreatedAt)
 
-  readLiveDbCreatedAt(): number | null {
-    this.assertOpen()
-    this.openState.dbCreatedAt = readDbCreatedAt(this.db)
-    return this.openState.dbCreatedAt
-  }
+  readLiveDbCreatedAt = (): number | null =>
+    this.runWatermarkSensitive(() => (this.openState.dbCreatedAt = readDbCreatedAt(this.db)))
 
   setRequestExpectedDbCreatedAt(expectedDbCreatedAt: number | null | undefined): void {
     this.requestExpectedDbCreatedAt = expectedDbCreatedAt
   }
 
-  refreshSchemaAccess(): SqliteSchemaAccess {
+  refreshSchemaAccess = (): SqliteSchemaAccess =>
+    this.runWatermarkSensitive(() => {
+      Object.assign(
+        this.openState,
+        refreshInlineChatDatabaseSchemaAccess(
+          this.db,
+          this.openState.schemaAccess,
+          this.openState.dbCreatedAt,
+          this.now
+        )
+      )
+      return this.openState.schemaAccess
+    })
+
+  private runWatermarkSensitive<T>(action: () => T): T {
     this.assertOpen()
-    const next = refreshInlineChatDatabaseSchemaAccess(
-      this.db,
-      this.openState.schemaAccess,
-      this.openState.dbCreatedAt,
-      this.now
-    )
-    this.openState.schemaAccess = next.schemaAccess
-    this.openState.dbCreatedAt = next.dbCreatedAt
-    return this.openState.schemaAccess
+    try {
+      return action()
+    } catch (error) {
+      this.openState.dbCreatedAt = null
+      throw error
+    }
   }
 
   getThreadBySessionIdWritable(
@@ -141,9 +141,7 @@ export class InlineChatDatabase {
     })
   }
 
-  checkIntegrity(): boolean {
-    return !this.closed && checkInlineChatDatabaseIntegrity(this.db)
-  }
+  checkIntegrity = (): boolean => !this.closed && checkInlineChatDatabaseIntegrity(this.db)
 
   countAnchorsForRepo(repoCommonDirKey: string, remoteKeys: readonly string[]): number {
     return this.read(() =>

@@ -9,7 +9,10 @@ import {
   getSharedInlineChatDbWorkerClient,
   isSharedInlineChatDbWorkerClientDisposed
 } from './db-worker/inline-chat-db-worker-client'
-import type { DomainProviderHandleReadResult } from './db-worker/inline-chat-db-worker-protocol'
+import type {
+  DomainDbStampConfirmResult,
+  DomainProviderHandleReadResult
+} from './db-worker/inline-chat-db-worker-protocol'
 import {
   buildInlineChatIndexFromRows,
   EMPTY_READABLE_INDEX,
@@ -238,6 +241,36 @@ async function readInlineChatProviderHandleIndexInternal(
     if (postStamp.stamp !== stamp) {
       indexCache.delete(key)
       continue
+    }
+    if (isSharedInlineChatDbWorkerClientDisposed()) {
+      indexCache.delete(key)
+      return { index: UNREADABLE_INDEX, fromCache: false }
+    }
+    let confirmed: DomainDbStampConfirmResult
+    try {
+      confirmed = await getSharedInlineChatDbWorkerClient().confirmDomainDbStamp(
+        dbPath,
+        stamp,
+        result.snapshotStamp
+      )
+    } catch (error) {
+      indexCache.delete(key)
+      if (
+        !isSharedInlineChatDbWorkerClientDisposed() &&
+        invalidationGeneration !== startGeneration
+      ) {
+        continue
+      }
+      console.warn('[inline-chat] Failed to confirm inline-chat provider handle index:', error)
+      return { index: UNREADABLE_INDEX, fromCache: false }
+    }
+    if (invalidationGeneration !== startGeneration || confirmed.kind === 'changed') {
+      indexCache.delete(key)
+      continue
+    }
+    if (confirmed.kind !== 'matched') {
+      indexCache.delete(key)
+      return { index: UNREADABLE_INDEX, fromCache: false }
     }
     const index = buildInlineChatIndexFromRows(result.rows)
     if (!index.readable) {

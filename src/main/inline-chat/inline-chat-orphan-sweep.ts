@@ -88,7 +88,7 @@ export async function sweepOrphanedInlineChatSessions(
   const sweepOpenGeneration = openState.openGeneration
   const generationFence = { expectedOpenGeneration: sweepOpenGeneration }
   const dbCreatedAt = openState.dbCreatedAt
-  if (dbCreatedAt === null || !Number.isFinite(dbCreatedAt) || dbCreatedAt <= 0) {
+  if (dbCreatedAt === null || !Number.isSafeInteger(dbCreatedAt) || dbCreatedAt <= 0) {
     return skip('missing-db-created-at')
   }
   if (!(await inlineChatDb.checkIntegrity(generationFence))) {

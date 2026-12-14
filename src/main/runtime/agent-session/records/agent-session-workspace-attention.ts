@@ -16,6 +16,7 @@ import {
 } from '../../../../shared/execution-host/execution-host'
 import {
   FOLDER_WORKSPACE_INSTANCE_SEPARATOR,
+  isFolderWorkspaceInstanceId,
   splitWorktreeId,
   splitWorktreeIdForFilesystem
 } from '../../../../shared/worktree/id'
@@ -94,6 +95,16 @@ const isTrimmedNonBlank = (value: string): boolean =>
 export const isCleanPersistedLocationToken = (value: string): boolean =>
   isTrimmedNonBlank(value) && !hasAsciiControlChar(value)
 
+const WSL_DISTRO_NAME_PATTERN = /^[A-Za-z0-9._-]+$/
+
+/** Matches `WslDistroNameSchema` (`wsl --import` / UNC distro component) and rejects dot traversal segments. */
+export const isValidPersistedWslDistroName = (value: string): boolean =>
+  value.length > 0 &&
+  value.length <= 255 &&
+  value !== '.' &&
+  value !== '..' &&
+  WSL_DISTRO_NAME_PATTERN.test(value)
+
 /** Validates persisted executionHostId strictly so encoded unresolved, blank, or control-char targets fail closed. */
 export function parseTrustedPersistedExecutionHostId(
   rawHostId: unknown
@@ -150,26 +161,20 @@ export function parseTrustedAgentSessionLocation(location: unknown):
     ) {
       return { kind: 'untrusted' }
     }
-    const suffixIdx = rawWorktree.worktreePath.lastIndexOf(FOLDER_WORKSPACE_INSTANCE_SEPARATOR)
-    if (suffixIdx !== -1) {
-      const basePath = rawWorktree.worktreePath.slice(0, suffixIdx)
-      const suffixId = rawWorktree.worktreePath.slice(
-        suffixIdx + FOLDER_WORKSPACE_INSTANCE_SEPARATOR.length
-      )
-      if (
-        !isCleanPersistedLocationToken(basePath) ||
-        !isCleanPersistedLocationToken(suffixId) ||
-        basePath.includes(FOLDER_WORKSPACE_INSTANCE_SEPARATOR)
-      ) {
-        return { kind: 'untrusted' }
-      }
+    if (
+      workspaceId.includes(FOLDER_WORKSPACE_INSTANCE_SEPARATOR) &&
+      (!rawWorktree.worktreePath.includes(FOLDER_WORKSPACE_INSTANCE_SEPARATOR) ||
+        !isFolderWorkspaceInstanceId(workspaceId) ||
+        parsedWorktree.worktreePath.includes(FOLDER_WORKSPACE_INSTANCE_SEPARATOR))
+    ) {
+      return { kind: 'untrusted' }
     }
   }
   const rawDistro = location.wslDistro
   if (
     rawDistro !== undefined &&
     rawDistro !== null &&
-    (typeof rawDistro !== 'string' || !isCleanPersistedLocationToken(rawDistro))
+    (typeof rawDistro !== 'string' || !isValidPersistedWslDistroName(rawDistro))
   ) {
     return { kind: 'untrusted' }
   }

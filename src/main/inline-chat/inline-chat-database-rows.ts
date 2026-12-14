@@ -5,11 +5,13 @@ import type {
   InlineChatUncommittedSource,
   InlineChatUncommittedState
 } from '../../shared/inline-chat/inline-chat-types'
+import type SyncDatabase from '../sqlite/sync-database'
 import type { SqliteRow } from '../sqlite/sqlite-statement'
-import type {
-  InlineChatAnchorRecord,
-  InlineChatAnchorTrackingRecord,
-  InlineChatThreadRecord
+import {
+  InlineChatDatabaseReplacedError,
+  type InlineChatAnchorRecord,
+  type InlineChatAnchorTrackingRecord,
+  type InlineChatThreadRecord
 } from './inline-chat-database-types'
 
 function readText(row: SqliteRow, column: string): string {
@@ -166,4 +168,82 @@ export function decodeThreadRow(row: SqliteRow): InlineChatThreadRecord {
     createdAt: readInteger(row, 'created_at'),
     updatedAt: readInteger(row, 'updated_at')
   }
+}
+
+export type InlineChatDbCreatedAtReadResult =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'invalid' }
+  | { readonly kind: 'valid'; readonly value: number }
+
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true })
+const STRICT_INTEGER_TEXT_PATTERN = /^[1-9][0-9]*$/
+const LEGACY_DECIMAL_TEXT_PATTERN = /^([1-9][0-9]*)(?:\.0+)?$/
+
+function parsePositiveSafeIntegerBytes(
+  bytes: Uint8Array,
+  allowLegacyDecimalSuffix: boolean
+): InlineChatDbCreatedAtReadResult {
+  if (bytes.length === 0 || bytes.includes(0)) {
+    return { kind: 'invalid' }
+  }
+  let decoded: string
+  try {
+    decoded = STRICT_UTF8_DECODER.decode(bytes)
+  } catch {
+    return { kind: 'invalid' }
+  }
+  const match = (
+    allowLegacyDecimalSuffix ? LEGACY_DECIMAL_TEXT_PATTERN : STRICT_INTEGER_TEXT_PATTERN
+  ).exec(decoded)
+  if (!match) {
+    return { kind: 'invalid' }
+  }
+  const integerDigits = allowLegacyDecimalSuffix ? match[1]! : match[0]
+  const parsed = Number(integerDigits)
+  return Number.isSafeInteger(parsed) && parsed > 0 && BigInt(integerDigits) === BigInt(parsed)
+    ? { kind: 'valid', value: parsed }
+    : { kind: 'invalid' }
+}
+
+export function readDbCreatedAtResult(db: SyncDatabase): InlineChatDbCreatedAtReadResult {
+  if (
+    !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'").get()
+  ) {
+    return { kind: 'missing' }
+  }
+  const row = db
+    .prepare(
+      `SELECT typeof(value) AS valueType,
+              CAST(value AS BLOB) AS valueBytes,
+              CASE WHEN typeof(value) = 'real' THEN value END AS realValue
+       FROM schema_meta
+       WHERE key = 'db_created_at'`
+    )
+    .get()
+  if (!row) {
+    return { kind: 'missing' }
+  }
+  if (row.valueType === 'integer' || row.valueType === 'text') {
+    return row.valueBytes instanceof Uint8Array
+      ? parsePositiveSafeIntegerBytes(row.valueBytes, row.valueType === 'text')
+      : { kind: 'invalid' }
+  }
+  if (row.valueType === 'real') {
+    return typeof row.realValue === 'number' &&
+      Number.isFinite(row.realValue) &&
+      Number.isSafeInteger(row.realValue) &&
+      row.realValue > 0
+      ? { kind: 'valid', value: row.realValue }
+      : { kind: 'invalid' }
+  }
+  return { kind: 'invalid' }
+}
+
+/** Returns the positive safe integer watermark, `null` only when absent, and throws on any invalid value. */
+export function readValidDbCreatedAtOrThrow(db: SyncDatabase): number | null {
+  const result = readDbCreatedAtResult(db)
+  if (result.kind === 'invalid') {
+    throw new InlineChatDatabaseReplacedError('Inline chat database logical identity is invalid')
+  }
+  return result.kind === 'valid' ? result.value : null
 }

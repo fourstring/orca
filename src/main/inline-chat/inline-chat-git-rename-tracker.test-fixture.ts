@@ -1,8 +1,12 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { expect } from 'vitest'
+import type { AiVaultSession } from '../../shared/ai-vault/contracts/ai-vault-types'
+import type { RuntimeStore } from '../runtime/construction/runtime-store-contract'
+import { sweepDeletedWorkspaceChatHistory } from '../workspaces/cleanup/chat-history/deleted-workspace-chat-history'
+import { R4_CODEX_ID } from './inline-chat-lifecycle-maintenance.test-fixture'
 import {
   classifyInlineChatAnchorForCreate,
   invalidateInlineChatAnchorResolverCaches,
@@ -226,4 +230,64 @@ export function cleanupRenameTrackerAfterAll(): void {
   for (const root of tempRoots) {
     rmSync(root, { recursive: true, force: true })
   }
+}
+
+export async function runRealCodexSweepShouldDelete(
+  dir: string,
+  domainDbPath: string
+): Promise<boolean | null> {
+  const written = new Date('2026-01-01T10:00:00.000Z')
+  const repoDir = join(dir, 'repos', 'app')
+  const goneDir = join(dir, 'workspaces', 'app', 'gone')
+  mkdirSync(repoDir, { recursive: true })
+  mkdirSync(join(dir, 'workspaces', 'app', 'live'), { recursive: true })
+  const rolloutPath = join(
+    dir,
+    'codex',
+    'sessions',
+    '2026',
+    '01',
+    '01',
+    `rollout-2026-01-01T10-00-00-${R4_CODEX_ID}.jsonl`
+  )
+  mkdirSync(dirname(rolloutPath), { recursive: true })
+  writeFileSync(
+    rolloutPath,
+    `${JSON.stringify({ type: 'session_meta', payload: { session_id: 's', id: R4_CODEX_ID, timestamp: written.toISOString(), cwd: goneDir, originator: 'codex_cli_rs', cli_version: '0.172.0' } })}\n`
+  )
+  utimesSync(rolloutPath, written, written)
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: sweep reads only these RuntimeStore methods.
+  const store = {
+    getSettings: () => ({
+      workspaceDir: join(dir, 'workspaces'),
+      nestWorkspaces: true,
+      workspaceDirHistory: []
+    }),
+    getRepos: () => [{ id: 'app', path: repoDir, displayName: 'app', badgeColor: '', addedAt: 0 }],
+    getAllWorktreeMeta: () => ({}),
+    getFolderWorkspaces: () => []
+  } as unknown as RuntimeStore
+  let shouldDelete: boolean | null = null
+  await sweepDeletedWorkspaceChatHistory({
+    store,
+    now: Date.parse('2026-01-02T12:00:00.000Z'),
+    domainDbPath,
+    isEnabled: () => true,
+    listSessions: async () => [
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: synthetic listed Codex rollout for real sweep authorization check.
+      {
+        executionHostId: 'local',
+        agent: 'codex',
+        sessionId: rolloutPath,
+        cwd: goneDir,
+        filePath: rolloutPath,
+        modifiedAt: written.toISOString()
+      } as AiVaultSession
+    ],
+    deleteSessions: async (targets, checkShouldDelete) => {
+      shouldDelete = await checkShouldDelete(targets[0]!)
+      return { deleted: 0, failed: 0, freedBytes: 0 }
+    }
+  })
+  return shouldDelete
 }

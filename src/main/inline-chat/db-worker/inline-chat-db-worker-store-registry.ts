@@ -5,17 +5,19 @@ import fs from 'node:fs'
 import type { SqliteSchemaAccess } from '../../sqlite/sqlite-schema-write-floor'
 import { InlineChatDatabase } from '../inline-chat-database'
 import { InlineChatDatabaseReplacedError } from '../inline-chat-database-types'
-import type {
-  InlineChatDbOpenState,
-  InlineChatDbWorkerRequest
+import {
+  assertExpectedInlineChatDbCreatedAt,
+  assertExpectedInlineChatFileIdentity,
+  assertExpectedInlineChatOpenGeneration,
+  type InlineChatDbOpenState,
+  type InlineChatDbWorkerRequest
 } from './inline-chat-db-worker-protocol'
 
 const workerInstanceId = randomUUID()
 let openGenerationSeq = 0
 
-export function nextInlineChatOpenGeneration(): string {
-  return `${workerInstanceId}:${++openGenerationSeq}`
-}
+export const nextInlineChatOpenGeneration = (): string =>
+  `${workerInstanceId}:${++openGenerationSeq}`
 
 export type OpenInlineChatEntry = {
   db: InlineChatDatabase
@@ -28,13 +30,11 @@ export type OpenInlineChatEntry = {
 
 const opened = new Map<string, OpenInlineChatEntry>()
 
-export function physicalInlineChatDbPath(pathKey: string): string {
-  return pathKey.startsWith(':memory:') ? ':memory:' : pathKey
-}
+export const physicalInlineChatDbPath = (pathKey: string): string =>
+  pathKey.startsWith(':memory:') ? ':memory:' : pathKey
 
-function isEnoent(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT'
-}
+const isEnoent = (error: unknown): boolean =>
+  typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT'
 
 export function readInlineChatFileIdentity(
   physicalPath: string
@@ -50,27 +50,23 @@ export function readInlineChatFileIdentity(
   }
 }
 
-export function snapshotInlineChatOpenState(entry: OpenInlineChatEntry): InlineChatDbOpenState {
-  return {
-    openGeneration: entry.openGeneration,
-    fileIdentity: entry.fileIdentity,
-    schemaAccess: entry.db.schemaAccess,
-    readOnly: entry.db.readOnly,
-    dbCreatedAt: entry.db.getDbCreatedAt()
-  }
-}
+export const snapshotInlineChatOpenState = (entry: OpenInlineChatEntry): InlineChatDbOpenState => ({
+  openGeneration: entry.openGeneration,
+  fileIdentity: entry.fileIdentity,
+  schemaAccess: entry.db.schemaAccess,
+  readOnly: entry.db.readOnly,
+  dbCreatedAt: entry.db.getDbCreatedAt()
+})
 
-export function getOpenedInlineChatEntry(pathKey: string): OpenInlineChatEntry | undefined {
-  return opened.get(pathKey)
-}
+export const getOpenedInlineChatEntry = (pathKey: string): OpenInlineChatEntry | undefined =>
+  opened.get(pathKey)
 
-export function getOpenedInlineChatEntries(): IterableIterator<OpenInlineChatEntry> {
-  return opened.values()
-}
+export const getOpenedInlineChatEntries = (): IterableIterator<OpenInlineChatEntry> =>
+  opened.values()
 
 export function currentInlineChatOpenState(pathKey: string): InlineChatDbOpenState | undefined {
   const entry = opened.get(pathKey)
-  return entry && entry.db.isOpen() ? snapshotInlineChatOpenState(entry) : undefined
+  return entry?.db.isOpen() ? snapshotInlineChatOpenState(entry) : undefined
 }
 
 export function closeOpenedInlineChatEntry(pathKey: string): void {
@@ -86,50 +82,6 @@ export function closeAllOpenedInlineChatEntries(): void {
     entry.db.close()
   }
   opened.clear()
-}
-
-export function syncEntryIdentityAndAccess(
-  pathKey: string,
-  entry: OpenInlineChatEntry,
-  refreshSchema: boolean,
-  onEvictedOpenState?: (openState: InlineChatDbOpenState) => void,
-  nowMs?: number,
-  expectedDbCreatedAt?: number | null
-): boolean {
-  if (!entry.db.isOpen()) {
-    opened.delete(pathKey)
-    return false
-  }
-  const physicalPath = physicalInlineChatDbPath(pathKey)
-  if (physicalPath !== ':memory:') {
-    const fileState = readInlineChatFileIdentity(physicalPath)
-    if (!fileState.exists || fileState.identity !== entry.fileIdentity) {
-      entry.db.close()
-      opened.delete(pathKey)
-      return false
-    }
-  }
-  if (refreshSchema) {
-    if (
-      expectedDbCreatedAt !== undefined &&
-      expectedDbCreatedAt !== null &&
-      entry.db.readLiveDbCreatedAt() !== expectedDbCreatedAt
-    ) {
-      syncEntryAccessOrEvict(pathKey, entry, onEvictedOpenState)
-      throw new InlineChatDatabaseReplacedError('Inline chat database logical identity changed')
-    }
-    const previousNowMs = entry.nowMs
-    entry.nowMs = nowMs
-    try {
-      entry.db.refreshSchemaAccess()
-    } finally {
-      entry.nowMs = previousNowMs
-    }
-    if (syncEntryAccessOrEvict(pathKey, entry, onEvictedOpenState) !== null) {
-      return false
-    }
-  }
-  return true
 }
 
 export function recordEntryAccessChange(entry: OpenInlineChatEntry): void {
@@ -165,10 +117,100 @@ export function syncEntryAccessOrEvict(
   return null
 }
 
+function runOrEvictInvalidWatermark<T>(
+  pathKey: string,
+  entry: OpenInlineChatEntry,
+  onEvictedOpenState: ((openState: InlineChatDbOpenState) => void) | undefined,
+  action: () => T
+): T {
+  try {
+    return action()
+  } catch (error) {
+    if (error instanceof InlineChatDatabaseReplacedError) {
+      if (syncEntryAccessOrEvict(pathKey, entry, onEvictedOpenState) === null) {
+        entry.db.close()
+        opened.delete(pathKey)
+      }
+    }
+    throw error
+  }
+}
+
+type InlineChatEntryFences = Pick<
+  InlineChatDbWorkerRequest,
+  'expectedFileIdentity' | 'expectedDbCreatedAt' | 'expectedOpenGeneration'
+>
+
+export function syncEntryIdentityAndAccess(
+  pathKey: string,
+  entry: OpenInlineChatEntry,
+  refreshSchema: boolean,
+  onEvictedOpenState?: (openState: InlineChatDbOpenState) => void,
+  nowMs?: number,
+  fences: InlineChatEntryFences = {}
+): boolean {
+  if (!entry.db.isOpen()) {
+    opened.delete(pathKey)
+    return false
+  }
+  const physicalPath = physicalInlineChatDbPath(pathKey)
+  if (physicalPath !== ':memory:') {
+    const fileState = readInlineChatFileIdentity(physicalPath)
+    if (!fileState.exists || fileState.identity !== entry.fileIdentity) {
+      entry.db.close()
+      opened.delete(pathKey)
+      return false
+    }
+  }
+  // Verify caller physical identity before any write-capable schema refresh or watermark write.
+  assertExpectedInlineChatFileIdentity(entry.fileIdentity, fences.expectedFileIdentity)
+  if (!refreshSchema) {
+    return true
+  }
+  assertExpectedInlineChatOpenGeneration(entry.openGeneration, fences.expectedOpenGeneration)
+  const liveDbCreatedAt = runOrEvictInvalidWatermark(pathKey, entry, onEvictedOpenState, () =>
+    entry.db.readLiveDbCreatedAt()
+  )
+  if (fences.expectedDbCreatedAt != null && liveDbCreatedAt !== fences.expectedDbCreatedAt) {
+    syncEntryAccessOrEvict(pathKey, entry, onEvictedOpenState)
+    throw new InlineChatDatabaseReplacedError('Inline chat database logical identity changed')
+  }
+  if (
+    physicalPath !== ':memory:' &&
+    entry.lastDbCreatedAt !== null &&
+    liveDbCreatedAt !== entry.lastDbCreatedAt
+  ) {
+    syncEntryAccessOrEvict(pathKey, entry, onEvictedOpenState)
+    return false
+  }
+  const previousNowMs = entry.nowMs
+  entry.nowMs = nowMs
+  try {
+    runOrEvictInvalidWatermark(pathKey, entry, onEvictedOpenState, () =>
+      entry.db.refreshSchemaAccess()
+    )
+  } finally {
+    entry.nowMs = previousNowMs
+  }
+  return syncEntryAccessOrEvict(pathKey, entry, onEvictedOpenState) === null
+}
+
 export type OpenFreshInlineChatOptions = {
   fileMustExist?: boolean
   expectedPreOpenIdentity?: string | null
   expectedDbCreatedAt?: number | null
+}
+
+function assertDiskIdentityMatches(
+  physicalPath: string,
+  expectedId: string | null | undefined,
+  message: string
+): string {
+  const current = readInlineChatFileIdentity(physicalPath)
+  if (!current.exists || (expectedId != null && current.identity !== expectedId)) {
+    throw new InlineChatDatabaseReplacedError(message)
+  }
+  return current.identity
 }
 
 export function openFreshInlineChatEntry(
@@ -178,18 +220,15 @@ export function openFreshInlineChatEntry(
 ): OpenInlineChatEntry {
   const physicalPath = physicalInlineChatDbPath(pathKey)
   const clock: { nowMs: number | undefined } = { nowMs }
+  const expectedPreId = options.expectedPreOpenIdentity
   const verifyPreOpenIdentity =
-    physicalPath !== ':memory:' &&
-    options.expectedPreOpenIdentity !== undefined &&
-    options.expectedPreOpenIdentity !== null
-      ? () => {
-          const current = readInlineChatFileIdentity(physicalPath)
-          if (!current.exists || current.identity !== options.expectedPreOpenIdentity) {
-            throw new InlineChatDatabaseReplacedError(
-              'Inline chat database file vanished or changed before initialization'
-            )
-          }
-        }
+    physicalPath !== ':memory:' && expectedPreId !== undefined && expectedPreId !== null
+      ? () =>
+          void assertDiskIdentityMatches(
+            physicalPath,
+            expectedPreId,
+            'Inline chat database file vanished or changed before initialization'
+          )
       : undefined
   const requireExistingFile =
     options.fileMustExist === true ||
@@ -207,33 +246,28 @@ export function openFreshInlineChatEntry(
       ...(verifyPreOpenIdentity ? { beforeBootstrap: verifyPreOpenIdentity } : {})
     })
   } catch (error) {
-    if (error instanceof InlineChatDatabaseReplacedError) {
-      throw error
-    }
-    if (verifyPreOpenIdentity) {
-      const after = readInlineChatFileIdentity(physicalPath)
-      if (!after.exists || after.identity !== options.expectedPreOpenIdentity) {
-        throw new InlineChatDatabaseReplacedError(
-          'Inline chat database file vanished or changed during open'
-        )
-      }
+    if (!(error instanceof InlineChatDatabaseReplacedError) && verifyPreOpenIdentity) {
+      assertDiskIdentityMatches(
+        physicalPath,
+        expectedPreId,
+        'Inline chat database file vanished or changed during open'
+      )
     }
     throw error
   }
   clock.nowMs = undefined
   let fileIdentity: string | null = null
   if (physicalPath !== ':memory:') {
-    const fileState = readInlineChatFileIdentity(physicalPath)
-    if (
-      !fileState.exists ||
-      (options.expectedPreOpenIdentity !== undefined &&
-        options.expectedPreOpenIdentity !== null &&
-        fileState.identity !== options.expectedPreOpenIdentity)
-    ) {
+    try {
+      fileIdentity = assertDiskIdentityMatches(
+        physicalPath,
+        expectedPreId,
+        'Inline chat database file vanished during open'
+      )
+    } catch (error) {
       db.close()
-      throw new InlineChatDatabaseReplacedError('Inline chat database file vanished during open')
+      throw error
     }
-    fileIdentity = fileState.identity
   }
   const entry: OpenInlineChatEntry = {
     db,
@@ -266,13 +300,7 @@ export function reopenExistingInlineChatEntry(
   if (!fileState.exists) {
     throw new InlineChatDatabaseReplacedError('Inline chat database file no longer exists')
   }
-  if (
-    fences.expectedFileIdentity !== undefined &&
-    fences.expectedFileIdentity !== null &&
-    fileState.identity !== fences.expectedFileIdentity
-  ) {
-    throw new InlineChatDatabaseReplacedError('Inline chat database file identity changed')
-  }
+  assertExpectedInlineChatFileIdentity(fileState.identity, fences.expectedFileIdentity)
   return openFreshInlineChatEntry(pathKey, nowMs, {
     fileMustExist: true,
     expectedPreOpenIdentity: fileState.identity,
@@ -285,24 +313,11 @@ export function assertInlineChatRequestFences(
   entry: OpenInlineChatEntry,
   onEvictedOpenState?: (openState: InlineChatDbOpenState) => void
 ): void {
-  if (
-    request.expectedFileIdentity !== undefined &&
-    request.expectedFileIdentity !== null &&
-    entry.fileIdentity !== request.expectedFileIdentity
-  ) {
-    throw new InlineChatDatabaseReplacedError('Inline chat database file identity changed')
-  }
-  if (request.expectedDbCreatedAt !== undefined && request.expectedDbCreatedAt !== null) {
-    const liveDbCreatedAt = entry.db.readLiveDbCreatedAt()
-    syncEntryAccessOrEvict(request.path, entry, onEvictedOpenState)
-    if (liveDbCreatedAt !== request.expectedDbCreatedAt) {
-      throw new InlineChatDatabaseReplacedError('Inline chat database logical identity changed')
-    }
-  }
-  if (
-    request.expectedOpenGeneration !== undefined &&
-    entry.openGeneration !== request.expectedOpenGeneration
-  ) {
-    throw new InlineChatDatabaseReplacedError('Inline chat database open generation changed')
-  }
+  assertExpectedInlineChatFileIdentity(entry.fileIdentity, request.expectedFileIdentity)
+  const liveDbCreatedAt = runOrEvictInvalidWatermark(request.path, entry, onEvictedOpenState, () =>
+    entry.db.readLiveDbCreatedAt()
+  )
+  syncEntryAccessOrEvict(request.path, entry, onEvictedOpenState)
+  assertExpectedInlineChatDbCreatedAt(liveDbCreatedAt, request.expectedDbCreatedAt)
+  assertExpectedInlineChatOpenGeneration(entry.openGeneration, request.expectedOpenGeneration)
 }

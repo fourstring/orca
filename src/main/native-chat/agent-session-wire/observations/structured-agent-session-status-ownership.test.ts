@@ -1,5 +1,5 @@
 // @orca-isolated-worker -- Owns temporary esbuild bundle and real worker_threads for inline-chat pre-commit cancellation regressions.
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -10,21 +10,39 @@ import {
 } from '../../../../shared/agent-session/failures/agent-session-wire-refusals'
 import type { AgentSessionConversationView } from '../../../../shared/agent-session/lifecycle/leases/agent-session-conversation-view'
 import type { AgentChildWorkEvidence } from '../../../../shared/agent-status/child-work/agent-status-child-work-evidence'
-import type { InlineChatDbWorkerClient } from '../../../inline-chat/db-worker/inline-chat-db-worker-client'
+import {
+  type InlineChatDbWorkerClient,
+  resetSharedInlineChatDbWorkerClient,
+  setSharedInlineChatDbWorkerFactory
+} from '../../../inline-chat/db-worker/inline-chat-db-worker-client'
 import {
   buildInlineChatDbWorkerBundle,
   makeLocalFolderInlineChatRuntime,
   spawnBundledInlineChatDbWorkerClient
 } from '../../../inline-chat/db-worker/inline-chat-db-worker.test-fixture'
 import { openInlineChatDatabase } from '../../../inline-chat/inline-chat-database'
+import { ensureInlineChatDbCreatedAt } from '../../../inline-chat/inline-chat-database-schema'
+import { InlineChatDatabaseReplacedError } from '../../../inline-chat/inline-chat-database-types'
+import { runRealCodexSweepShouldDelete } from '../../../inline-chat/inline-chat-git-rename-tracker.test-fixture'
 import {
   makeAnchorInput,
+  makeEncodedCodexInlineOwner,
   makeInlineRecord,
-  QUIET_LOGGER
+  QUIET_LOGGER,
+  R4_CODEX_ID,
+  seedDomainDb
 } from '../../../inline-chat/inline-chat-lifecycle-maintenance.test-fixture'
+import { sweepOrphanedInlineChatSessions } from '../../../inline-chat/inline-chat-orphan-sweep'
+import {
+  isInlineChatTranscriptProtected,
+  readInlineChatProviderHandleIndex,
+  resetInlineChatProviderHandleIndexForTests
+} from '../../../inline-chat/inline-chat-provider-handle-index'
 import { InlineChatService } from '../../../inline-chat/inline-chat-service'
 import { isInlineChatSessionLinkageActive } from '../../../inline-chat/inline-chat-session-deletion'
 import type * as StructuredSessionCreateModule from '../../../runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create'
+import SyncDatabase from '../../../sqlite/sync-database'
+import { spawnWorkerThread } from '../../../worker-threads/worker-thread-spawn'
 import { JournalSqlForkCopy } from '../../agent-session-journal/journal-sql-fork-copy'
 import type { JournalSqlReaderPool } from '../../agent-session-journal/journal-sql-reader-pool'
 import { JournalSqlForkReader } from '../../agent-session-journal/journal-sql-reader-reservations'
@@ -206,14 +224,17 @@ describe('Stage 2 R3 P2-11 inline-chat pre-commit cancellation preservation', ()
       client.dispose()
       await client.retired()
     }
+    resetSharedInlineChatDbWorkerClient()
+    setSharedInlineChatDbWorkerFactory(null)
+    resetInlineChatProviderHandleIndexForTests()
     for (const dir of tempDirs.splice(0)) {
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
   afterAll(() => {
     if (bundleRoot) {
-      rmSync(bundleRoot, { recursive: true, force: true })
+      rmSync(bundleRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -375,5 +396,314 @@ describe('Stage 2 R3 P2-11 inline-chat pre-commit cancellation preservation', ()
     expect(isInlineChatSessionLinkageActive('source-p11')).toBe(false)
     const renamed = await service.renameThread({ threadId: seeded.thread.id, title: 'Healthy' })
     expect(renamed.thread.title).toBe('Healthy')
+  })
+
+  it('Stage 2 R4 P1-2, P1-4, P2-5: fails closed on duplicate purpose keys, impossible WSL distros, and NUL/control provider IDs in real worker and sweep', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-r4-p1-2-4-5-'))
+    tempDirs.push(dir)
+    setSharedInlineChatDbWorkerFactory(() =>
+      spawnWorkerThread(workerBundlePath, { name: 'orca-inline-chat-db' })
+    )
+    const localTarget = { agent: 'codex', filePath: `/sessions/rollout-${R4_CODEX_ID}.jsonl` }
+    const wslUbuntu = {
+      agent: 'codex',
+      filePath: `\\\\wsl$\\Ubuntu\\sessions\\rollout-${R4_CODEX_ID}.jsonl`
+    }
+    const wslDebian = {
+      agent: 'codex',
+      filePath: `\\\\wsl$\\Debian\\sessions\\rollout-${R4_CODEX_ID}.jsonl`
+    }
+    const encodedStr = JSON.stringify(makeEncodedCodexInlineOwner('sess-dup'))
+    const dupPath = join(dir, 'dup-purpose.db')
+    seedDomainDb(dupPath, [['sess-dup', `{"purpose":null,${encodedStr.slice(1)}`]])
+    expect({
+      readable: (await readInlineChatProviderHandleIndex(dupPath)).readable,
+      protected: await isInlineChatTranscriptProtected(localTarget, dupPath),
+      shouldDelete: await runRealCodexSweepShouldDelete(join(dir, 'sw-dup'), dupPath)
+    }).toEqual({ readable: false, protected: true, shouldDelete: false })
+
+    const nonInline = makeEncodedCodexInlineOwner('sess-normal')
+    delete nonInline.purpose
+    const normalPath = join(dir, 'normal-non-inline.db')
+    seedDomainDb(normalPath, [['sess-normal', JSON.stringify(nonInline)]])
+    expect({
+      readable: (await readInlineChatProviderHandleIndex(normalPath)).readable,
+      protected: await isInlineChatTranscriptProtected(localTarget, normalPath),
+      shouldDelete: await runRealCodexSweepShouldDelete(join(dir, 'sw-norm'), normalPath)
+    }).toEqual({ readable: true, protected: false, shouldDelete: true })
+
+    for (const [i, badDistro] of ['Ubuntu/subdir', 'Ubuntu\\bad', '.', '..'].entries()) {
+      const p = join(dir, `bad-distro-${i}.db`)
+      const base = makeEncodedCodexInlineOwner('sess-distro')
+      seedDomainDb(p, [
+        [
+          'sess-distro',
+          JSON.stringify({ ...base, location: { ...Object(base.location), wslDistro: badDistro } })
+        ]
+      ])
+      expect({
+        local: await isInlineChatTranscriptProtected(localTarget, p),
+        wsl: await isInlineChatTranscriptProtected(wslUbuntu, p),
+        shouldDelete: await runRealCodexSweepShouldDelete(join(dir, `sw-d-${i}`), p)
+      }).toEqual({ local: true, wsl: true, shouldDelete: false })
+    }
+    const ubuntuPath = join(dir, 'ubuntu-only.db')
+    const ubuntuOwner = makeEncodedCodexInlineOwner('sess-ubuntu')
+    seedDomainDb(ubuntuPath, [
+      [
+        'sess-ubuntu',
+        JSON.stringify({
+          ...ubuntuOwner,
+          location: { ...Object(ubuntuOwner.location), wslDistro: 'Ubuntu' }
+        })
+      ]
+    ])
+    expect({
+      ubuntu: await isInlineChatTranscriptProtected(wslUbuntu, ubuntuPath),
+      debian: await isInlineChatTranscriptProtected(wslDebian, ubuntuPath)
+    }).toEqual({ ubuntu: true, debian: false })
+
+    for (const [i, poisonedId] of [`${R4_CODEX_ID}\u0000`, `${R4_CODEX_ID}\x1f`].entries()) {
+      const p = join(dir, `poison-id-${i}.db`)
+      seedDomainDb(p, [
+        ['sess-poison', JSON.stringify(makeEncodedCodexInlineOwner('sess-poison', poisonedId))]
+      ])
+      expect({
+        readable: (await readInlineChatProviderHandleIndex(p)).readable,
+        protected: await isInlineChatTranscriptProtected(localTarget, p),
+        shouldDelete: await runRealCodexSweepShouldDelete(join(dir, `sw-p-${i}`), p)
+      }).toEqual({ readable: false, protected: true, shouldDelete: false })
+    }
+  })
+
+  it('Stage 2 R4 P1-3: rejects NUL-truncated and fractional db_created_at watermarks across deleteThread, orphan sweep, open, and ensure without overwriting', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-r4-p1-3-'))
+    tempDirs.push(dir)
+    const shapes = [
+      { name: 'hex-nul-int', textSchema: false, value: '0x2710\u000090000' },
+      { name: 'dec-nul-text', textSchema: true, value: '10000\u000090000' },
+      { name: 'fractional-real', textSchema: false, value: 0.01 }
+    ] as const
+    for (const shape of shapes) {
+      for (const retireWorker of [false, true]) {
+        for (const swapSession of [false, true]) {
+          const dbPath = join(dir, `${shape.name}-${retireWorker}-${swapSession}.db`)
+          const seeded = openInlineChatDatabase(dbPath, { now: () => 10_000 })
+          const created = seeded.createAnchorAndThread(makeAnchorInput(1), {
+            sessionId: 'source',
+            forkKind: 'root',
+            originWorkspaceId: 'ws-1',
+            originWorktreeIdentityKey: 'wt2:local:ws-1',
+            title: 'keep'
+          })
+          seeded.close()
+          if (shape.textSchema) {
+            const convert = new SyncDatabase(dbPath)
+            try {
+              convert.exec(
+                'DROP TABLE schema_meta; CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);'
+              )
+              convert
+                .prepare(
+                  "INSERT INTO schema_meta (key, value) VALUES ('write_floor', '1'), ('db_created_at', '10000')"
+                )
+                .run()
+            } finally {
+              convert.close()
+            }
+          }
+          const { client, getWorker } = spawnBundledInlineChatDbWorkerClient(workerBundlePath)
+          const liveSweepClient = spawnBundledInlineChatDbWorkerClient(workerBundlePath).client
+          let nativeDeletes = 0
+          const service = new InlineChatService({
+            runtime: makeLocalFolderInlineChatRuntime(dir),
+            dbPath,
+            domainDbPath: null,
+            dbWorkerClient: client,
+            deleteOrcaChat: async () => {
+              nativeDeletes += 1
+              return { outcome: 'deleted' }
+            },
+            now: () => 10_000,
+            logger: QUIET_LOGGER
+          })
+          try {
+            await service.renameThread({ threadId: created.thread.id, title: 'warm' })
+            const liveSweepHandle = await liveSweepClient.openDatabase(dbPath, {
+              now: () => 10_000
+            })
+            const ext = new SyncDatabase(dbPath)
+            let hexBefore = ''
+            try {
+              ext
+                .prepare("UPDATE schema_meta SET value = ? WHERE key = 'db_created_at'")
+                .run(shape.value)
+              if (swapSession) {
+                ext
+                  .prepare('UPDATE inline_chat_threads SET session_id = ? WHERE id = ?')
+                  .run('other-session', created.thread.id)
+              }
+              hexBefore = String(
+                ext
+                  .prepare(
+                    "SELECT hex(CAST(value AS BLOB)) AS h FROM schema_meta WHERE key = 'db_created_at'"
+                  )
+                  .get()?.h ?? ''
+              )
+            } finally {
+              ext.close()
+            }
+            if (retireWorker) {
+              await getWorker()!.terminate()
+              await client.retired()
+            }
+            const deleteErr = await service.deleteThread({ threadId: created.thread.id }).then(
+              () => null,
+              (error: unknown) => error
+            )
+            const orphan = makeInlineRecord('orphan-p1-3', { createdAt: 20_000, updatedAt: 20_000 })
+            let liveSweepDeletes = 0
+            const liveSweepRes = await sweepOrphanedInlineChatSessions({
+              inlineChatDb: liveSweepHandle,
+              deleteSession: async () => {
+                liveSweepDeletes += 1
+                return { outcome: 'deleted' }
+              },
+              getHost: () => ({
+                deps: {
+                  store: {
+                    readOnly: false,
+                    listRecords: () => [orphan],
+                    getRecord: (id: string) => (id === orphan.sessionId ? orphan : null),
+                    isSessionUnreadable: () => false
+                  }
+                },
+                getSessionSubscriberCount: () => 0
+              }),
+              now: () => 200_000,
+              logger: QUIET_LOGGER
+            })
+            await liveSweepHandle.close()
+            const freshClient = spawnBundledInlineChatDbWorkerClient(workerBundlePath).client
+            let freshOpenRejected = false
+            try {
+              const openErr = await freshClient.openDatabase(dbPath, { now: () => 200_000 }).then(
+                async (h) => {
+                  await h.close()
+                  return null
+                },
+                (error: unknown) => error
+              )
+              freshOpenRejected = openErr instanceof InlineChatDatabaseReplacedError
+            } finally {
+              freshClient.dispose()
+              await freshClient.retired()
+            }
+            const rawCheck = new SyncDatabase(dbPath)
+            let ensureRejected = false
+            let threadPreserved = false
+            let rawUnchanged = false
+            try {
+              try {
+                ensureInlineChatDbCreatedAt(rawCheck, 55_555, 'current')
+              } catch (error) {
+                ensureRejected = error instanceof InlineChatDatabaseReplacedError
+              }
+              threadPreserved = Boolean(
+                rawCheck
+                  .prepare('SELECT 1 FROM inline_chat_threads WHERE id = ?')
+                  .get(created.thread.id)
+              )
+              const hexAfter = String(
+                rawCheck
+                  .prepare(
+                    "SELECT hex(CAST(value AS BLOB)) AS h FROM schema_meta WHERE key = 'db_created_at'"
+                  )
+                  .get()?.h ?? ''
+              )
+              rawUnchanged = hexBefore.length > 0 && hexAfter === hexBefore
+            } finally {
+              rawCheck.close()
+            }
+            expect({
+              rejectedReplaced: deleteErr instanceof InlineChatDatabaseReplacedError,
+              nativeDeletes,
+              threadPreserved,
+              liveSweepSkipped: liveSweepRes.skippedReason,
+              liveSweepDeletes,
+              freshOpenRejected,
+              ensureRejected,
+              rawUnchanged
+            }).toEqual({
+              rejectedReplaced: true,
+              nativeDeletes: 0,
+              threadPreserved: true,
+              liveSweepSkipped: 'inline-db-read-failed',
+              liveSweepDeletes: 0,
+              freshOpenRejected: true,
+              ensureRejected: true,
+              rawUnchanged: true
+            })
+          } finally {
+            await service.dispose()
+            client.dispose()
+            await client.retired()
+            liveSweepClient.dispose()
+            await liveSweepClient.retired()
+          }
+        }
+      }
+    }
+  })
+
+  it('Stage 2 R4 P2-7: refuses cached read-only entry on mismatched expectedFileIdentity before write-capable refresh can write db_created_at', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-r4-p2-7-'))
+    tempDirs.push(dir)
+    const p27Path = join(dir, 'p2-7-cached-ro.db')
+    const otherPath = join(dir, 'p2-7-other.db')
+    const seedRo = new SyncDatabase(p27Path)
+    try {
+      seedRo.exec('CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+      seedRo.prepare("INSERT INTO schema_meta (key, value) VALUES ('write_floor', '100')").run()
+      seedRo.exec('PRAGMA user_version = 100')
+    } finally {
+      seedRo.close()
+    }
+    const seedOther = new SyncDatabase(otherPath)
+    seedOther.close()
+    const otherStat = statSync(otherPath, { bigint: true })
+    const otherDevIno = `${otherStat.dev.toString()}:${otherStat.ino.toString()}`
+    const actualStat = statSync(p27Path, { bigint: true })
+    const actualDevIno = `${actualStat.dev.toString()}:${actualStat.ino.toString()}`
+
+    const { client } = spawnBundledInlineChatDbWorkerClient(workerBundlePath)
+    clients.push(client)
+    const cachedRo = await client.openDatabase(p27Path, { now: () => 10_000 })
+    const lower = new SyncDatabase(p27Path)
+    try {
+      lower.exec('PRAGMA user_version = 1')
+      lower.prepare("UPDATE schema_meta SET value = '1' WHERE key = 'write_floor'").run()
+    } finally {
+      lower.close()
+    }
+    await expect(
+      client.openDatabaseIfExists(p27Path, { expectedFileIdentity: otherDevIno, now: () => 77_111 })
+    ).rejects.toBeInstanceOf(InlineChatDatabaseReplacedError)
+    const verifyMeta = new SyncDatabase(p27Path, { readonly: true, fileMustExist: true })
+    try {
+      expect(verifyMeta.prepare('SELECT key, value FROM schema_meta ORDER BY key').all()).toEqual([
+        { key: 'write_floor', value: '1' }
+      ])
+    } finally {
+      verifyMeta.close()
+    }
+    const upgraded = await client.openDatabaseIfExists(p27Path, {
+      expectedFileIdentity: actualDevIno,
+      now: () => 10_000
+    })
+    expect(upgraded?.readOnly).toBe(false)
+    expect(await upgraded?.getDbCreatedAt()).toBe(10_000)
+    await upgraded?.close()
+    await cachedRo.close()
   })
 })
