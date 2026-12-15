@@ -138,7 +138,7 @@ export function parseMarkdownPreviewDocument(content: string): {
     .use(remarkRehype, { allowDangerousHtml: true })
     .use(containsHtml ? [rehypeRaw] : [])
     .use(MARKDOWN_REHYPE_NORMALIZATION_PLUGINS)
-    .runSync(transformed)
+    .runSync(transformed, { data: { markdownSource: content } })
   assertDocumentBudget(tree)
   tree.children = tree.children.filter(
     (node) => node.type !== 'text' || node.value.trim().length > 0

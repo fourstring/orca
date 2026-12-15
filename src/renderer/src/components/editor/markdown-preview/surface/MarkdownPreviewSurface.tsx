@@ -69,6 +69,13 @@ export function mountedPreviewSourceBlocks(body: HTMLElement) {
     '[data-source-line],[data-preview-block-loaded]'
   )) {
     const data = element.dataset
+    if (
+      data.inlineChatStructuralContainer ||
+      (element.classList.contains('markdown-annotation-list-block') &&
+        element.parentElement?.dataset.inlineChatStructuralContainer)
+    ) {
+      continue
+    }
     if (!data.sourceLine && data.previewBlockSourceExact !== 'true') {
       continue
     }
