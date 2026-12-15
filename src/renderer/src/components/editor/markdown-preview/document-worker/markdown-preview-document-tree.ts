@@ -14,7 +14,8 @@ import { unified } from 'unified'
 import {
   MARKDOWN_REMARK_PLUGINS,
   MARKDOWN_REHYPE_NORMALIZATION_PLUGINS,
-  MARKDOWN_REHYPE_EXPANSION_PLUGINS
+  MARKDOWN_REHYPE_EXPANSION_PLUGINS,
+  renderedPreviewSourceSpan
 } from '../render-tree/markdown-preview-plugins'
 import {
   MARKDOWN_PREVIEW_DOCUMENT_MAX_NODES,
@@ -92,12 +93,13 @@ function sourceBounds(
   }
   const spans: SourceSpan[] = []
   function collect(child: Nodes): void {
-    if (child.type === 'comment' || (child.type === 'text' && !child.value.trim())) {
+    if (child.type !== 'element') {
       return
     }
-    if (child.position) {
-      spans.push([child.position.start.line, child.position.end.line])
-    } else if ('children' in child) {
+    const span = renderedPreviewSourceSpan(child)
+    if (span) {
+      spans.push(span)
+    } else {
       child.children.forEach(collect)
     }
   }

@@ -66,16 +66,36 @@ const markdownPreviewSanitizeSchema = {
 
 type MarkdownPluginList = NonNullable<ReactMarkdownOptions['remarkPlugins']>
 
-const listBlocks = new Set(['p', 'pre', 'table', 'blockquote', 'ul', 'ol'])
+const sourceBlocks = new Set(['p', 'pre', 'table', 'blockquote'])
+const listBlocks = new Set([...sourceBlocks, 'ul', 'ol'])
+
+function firstNestedBlock(item: Element) {
+  return item.children.findIndex(
+    (child) =>
+      child.type === 'element' &&
+      (listBlocks.has(child.tagName) || typeof child.properties['data-source-line'] === 'number')
+  )
+}
+
+export function renderedPreviewSourceSpan(node: Element): readonly [number, number] | null {
+  const start = node.properties['data-source-line']
+  const end = node.properties['data-source-end-line']
+  if (typeof start === 'number' && typeof end === 'number') {
+    return [start, end]
+  }
+  const leafItem = node.tagName === 'li' && firstNestedBlock(node) === -1
+  return node.position &&
+    (leafItem || sourceBlocks.has(node.tagName) || /^h[1-6]$/.test(node.tagName))
+    ? [node.position.start.line, node.position.end.line]
+    : null
+}
 
 function sourceBounds(start: number, end: number) {
   return { 'data-source-line': start, 'data-source-end-line': end }
 }
 
 function scopeListPrefix(item: Element, start: number) {
-  const index = item.children.findIndex(
-    (child) => child.type === 'element' && listBlocks.has(child.tagName)
-  )
+  const index = firstNestedBlock(item)
   const next = item.children[index]?.position?.start.line
   if (index < 1 || !next || next <= start) {
     return

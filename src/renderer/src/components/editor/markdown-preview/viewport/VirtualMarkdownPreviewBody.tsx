@@ -58,6 +58,7 @@ export type PreviewAnchorTarget = { element: HTMLElement; inline: Range | null }
 type PreviewOwner = { line: number; index?: number }
 export type PreviewChatNavigation = VirtualMarkdownPreviewNavigation & {
   document?: PreviewSourceDocument
+  renderedOffset?: number
   inlineChatLine?: (line: number, index?: number) => boolean
 }
 
@@ -68,26 +69,33 @@ export function createMarkdownPreviewBlockReveal() {
         coordinates: string
         root: HTMLElement
         navigating: boolean
+        acquire: () => void
         finish: (found: boolean) => void
       }
     | undefined
   let frame: number | undefined
   const cancel = () => pending?.finish(false)
-  const schedule = (target?: PreviewAnchorTarget) => {
+  const cancelFrame = () => {
     if (frame !== undefined) {
       cancelAnimationFrame(frame)
       frame = undefined
     }
+  }
+  const schedule = (target?: PreviewAnchorTarget) => {
+    cancelFrame()
     const request = pending
     if (!request || !target || !request.root.contains(target.element)) {
-      return
+      return request?.acquire()
     }
     const { element, inline } = target
     revealMarkdownNavigationDetails(element)
     frame = requestAnimationFrame(() => {
       frame = undefined
       const { root } = request
-      if (!root.contains(element) || element.closest('[data-preview-block-settled="false"]')) {
+      if (pending !== request || !root.contains(element)) {
+        return request.acquire()
+      }
+      if (element.closest('[data-preview-block-settled="false"]')) {
         return
       }
       if (inline) {
@@ -96,7 +104,9 @@ export function createMarkdownPreviewBlockReveal() {
         element.scrollIntoView({ block: 'center', inline: 'nearest' })
       }
       root.dispatchEvent(new Event(VIRTUALIZED_SCROLL_ANCHOR_RECORD_EVENT))
-      request.finish(true)
+      if (pending === request) {
+        request.finish(true)
+      }
     })
   }
   return {
@@ -126,7 +136,8 @@ export function createMarkdownPreviewBlockReveal() {
       navigation: PreviewChatNavigation | null
     ) {
       const mounted = target && root.contains(target.element)
-      const navigating = !mounted || !!pending?.navigating
+      const stale = Math.abs((navigation?.renderedOffset ?? root.scrollTop) - root.scrollTop) > 1
+      const navigating = !mounted || !!pending?.navigating || stale
       cancel()
       return new Promise<boolean>((resolve) => {
         const timer = window.setTimeout(cancel, 5000)
@@ -134,23 +145,28 @@ export function createMarkdownPreviewBlockReveal() {
           id: anchor.anchorId,
           coordinates: JSON.stringify(getInlineChatRevealRange(anchor)),
           root,
-          navigating,
-          finish(found) {
-            if (frame !== undefined) {
-              cancelAnimationFrame(frame)
-              frame = undefined
+          navigating: false,
+          acquire() {
+            if (pending !== this || this.navigating) {
+              return
             }
+            this.navigating = true
+            const navigate = navigation?.inlineChatLine ?? navigation?.sourceLine
+            if (!navigate?.(owner.line, owner.index)) {
+              cancel()
+            }
+          },
+          finish(found) {
+            cancelFrame()
             window.clearTimeout(timer)
             pending = undefined
             resolve(found)
           }
         }
-        const navigate = navigation?.inlineChatLine ?? navigation?.sourceLine
-        if (navigating && !navigate?.(owner.line, owner.index)) {
-          cancel()
-        } else if (mounted) {
-          schedule(target)
+        if (navigating) {
+          pending.acquire()
         }
+        schedule(target)
       })
     }
   }
@@ -174,8 +190,7 @@ export function previewSourceOwner(
     for (const [from, to] of spans) {
       const line = Math.max(start, from)
       if (
-        line <= end &&
-        line <= to &&
+        line <= Math.min(end, to) &&
         (!first || line < first.line || (line === first.line && sourceColumn !== undefined))
       ) {
         first = { line, index }
@@ -246,12 +261,7 @@ export function VirtualMarkdownPreviewBody({
   const activeMatch = matches[activeMatchIndex]
   const annotationLine = Number(activeAnnotationBlockKey?.split(':')[1]?.split('-')[0])
   const pinnedAnnotationIndex = Number.isInteger(annotationLine)
-    ? document.blocks.findIndex(
-        (block) =>
-          block.sourceLine !== null &&
-          block.sourceLine <= annotationLine &&
-          (block.sourceEndLine ?? block.sourceLine) >= annotationLine
-      )
+    ? previewSourceRow(document, annotationLine)
     : -1
   const getItemKey = useCallback(
     (index: number) => markdownPreviewScrollAnchorKey(document.blocks[index]),
@@ -306,45 +316,39 @@ export function VirtualMarkdownPreviewBody({
     }
   }, [client, indicesKey])
   const viewportReady = rendered?.client === client && rendered.indicesKey === indicesKey
+  const viewport = { rootRef, virtualizer, scrollMarks, viewportReady }
+  const renderedBlocks = rendered?.client === client ? rendered.blocks : null
   useMarkdownPreviewScrollAnchor({
+    ...viewport,
     blocks: document.blocks,
-    rootRef,
-    virtualizer,
     scrollCacheKey,
-    revision,
-    scrollMarks,
-    viewportReady
+    revision
   })
   const revealSearchMatch = useMarkdownPreviewSearchReveal({
+    ...viewport,
     client,
     query,
     activeMatch,
-    blocks: rendered?.client === client ? rendered.blocks : null,
+    blocks: renderedBlocks,
     components,
-    viewportReady,
-    rootRef,
     bodyRef,
-    virtualizer,
-    searchInstance,
-    scrollMarks
+    searchInstance
   })
   const standardNavigation = useRef<VirtualMarkdownPreviewNavigation | null>(null)
   useMarkdownPreviewNavigation({
+    ...viewport,
     document,
-    rootRef,
     bodyRef,
-    virtualizer,
     navigationRef: standardNavigation,
     revealSearchMatch,
-    renderedBlocks: rendered?.client === client ? rendered.blocks : null,
-    viewportReady,
+    renderedBlocks,
     anchor,
-    setAnchor,
-    scrollMarks
+    setAnchor
   })
   useImperativeHandle(navigationRef, (): PreviewChatNavigation => ({
     ...standardNavigation.current!,
     document,
+    renderedOffset: virtualizer.scrollOffset ?? 0,
     inlineChatLine(line, index = previewSourceRow(document, line)) {
       if (index === -1) {
         return false
@@ -356,9 +360,7 @@ export function VirtualMarkdownPreviewBody({
     }
   }))
 
-  const available = new Map(
-    rendered?.client === client ? rendered.blocks.map((block) => [block.index, block] as const) : []
-  )
+  const available = new Map(renderedBlocks?.map((block) => [block.index, block] as const))
   return (
     <div
       ref={virtualBodyRef}
