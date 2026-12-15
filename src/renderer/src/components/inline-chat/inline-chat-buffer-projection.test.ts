@@ -20,7 +20,7 @@ import {
   resolveInlineChatDiffBaselineText,
   resolveInlineChatFileBaselineText
 } from './inline-chat-buffer-projection'
-import { mergeInlineChatDiffSideResolutions } from './inline-chat-diff-side-merge'
+import { mergeInlineChatDiffSideResolutions } from './inline-chat-diff-limit-registry'
 import {
   computeBrowserSelectedLinesFingerprint,
   sha256HexUtf8

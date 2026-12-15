@@ -1,7 +1,6 @@
 import { createNonSecureContextUuid } from '../../../../../shared/identifiers/non-secure-context-uuid'
 import type { AppState } from '../../types'
-import { appendInlineChatRecovery } from './inline-chat-composer-images'
-import { areFloatingWindowsEqual } from './inline-chat-state-equality'
+import { appendInlineChatRecovery, areFloatingWindowsEqual } from './inline-chat-state-equality'
 import { detachInlineChatDraft, parkInlineChatThread } from './inline-chat-thread-owner'
 import type {
   InlineChatComposerState,

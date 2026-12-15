@@ -14,7 +14,7 @@ import type {
   ResolveInlineChatFileInput,
   ResolveInlineChatFileOptions
 } from '@/store/slices/inline-chat/inline-chat-store-types'
-import type { InlineChatDiffSide } from './inline-chat-diff-side-merge'
+import type { InlineChatDiffSide } from './inline-chat-diff-limit-registry'
 import type { InlineChatRevealAnchorHandler } from './inline-chat-reveal-contract'
 import type { VerifiedInlineChatSelectionTarget } from './inline-chat-surface-registry'
 

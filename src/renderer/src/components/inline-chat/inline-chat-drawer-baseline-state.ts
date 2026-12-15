@@ -1,7 +1,10 @@
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { getWrittenContentDiskSignature } from '../../../../shared/file-write/disk-baseline-signature'
 import type { InlineChatViewTarget } from '../../../../shared/inline-chat/inline-chat-types'
-import type { ResolveInlineChatFileInput } from '@/store/slices/inline-chat/inline-chat-store-types'
+import type {
+  InlineChatFileResolutionEntry,
+  ResolveInlineChatFileInput
+} from '@/store/slices/inline-chat/inline-chat-store-types'
 import type { SharedInlineChatLoadOutcome } from './inline-chat-drawer-types'
 
 const BASELINE_SEPARATOR = '\x1f'
@@ -12,8 +15,23 @@ type ResolvedBaselineRecord = {
   readonly descriptor: string
 }
 
+type FailedBaselineRecord = {
+  readonly effective: string
+  readonly failedGeneration?: number
+}
+
 const resolvedBaselineByKey = new Map<string, ResolvedBaselineRecord>()
-const failedBaselineByKey = new Map<string, string>()
+const failedBaselineByKey = new Map<string, FailedBaselineRecord>()
+
+export function readReadyInlineChatEntryGeneration(
+  entry:
+    | Pick<InlineChatFileResolutionEntry, 'status' | 'result' | 'stale' | 'generation'>
+    | undefined
+): number | undefined {
+  return entry?.status === 'ready' && entry.result !== null && !entry.stale
+    ? entry.generation
+    : undefined
+}
 
 function setBoundedEntry<V>(map: Map<string, V>, key: string, value: V): void {
   if (map.has(key)) {
@@ -180,20 +198,25 @@ export function recordResolvedInlineChatBaseline(
 export function recordFailedInlineChatBaseline(
   key: string,
   descriptor: string | null,
-  reference?: InlineChatBaselineReference
+  reference?: InlineChatBaselineReference,
+  failedGeneration?: number
 ): void {
   const effective = resolveEffectiveInlineChatBaseline(key, descriptor, reference)
   if (!effective) {
     return
   }
-  setBoundedEntry(failedBaselineByKey, key, effective)
+  setBoundedEntry(failedBaselineByKey, key, {
+    effective,
+    ...(failedGeneration !== undefined ? { failedGeneration } : {})
+  })
 }
 
 export function inspectInlineChatBaselineWithInFlight(
   key: string,
   descriptor: string | null,
   inFlight: InlineChatInFlightBaselineSnapshot | null,
-  hasStoredResult = false
+  hasStoredResult = false,
+  currentGeneration?: number
 ): InlineChatBaselineInspection {
   const effective = resolveEffectiveInlineChatBaseline(
     key,
@@ -219,7 +242,12 @@ export function inspectInlineChatBaselineWithInFlight(
     inFlight !== null && inFlight.startingEffectiveBaseline === effective
   const inFlightReconcilingCurrent =
     inFlight !== null && inFlight.origin === 'baseline' && inFlightMatchesEffective
-  const hasFailedCurrent = failedBaselineByKey.get(key) === effective
+  const failedRecord = failedBaselineByKey.get(key)
+  const recoveredByNewerGeneration =
+    failedRecord?.failedGeneration !== undefined &&
+    currentGeneration !== undefined &&
+    currentGeneration > failedRecord.failedGeneration
+  const hasFailedCurrent = failedRecord?.effective === effective && !recoveredByNewerGeneration
   const mismatch =
     recordedMismatch || inFlightMismatch || inFlightReconcilingCurrent || hasFailedCurrent
   const failed = mismatch && !inFlightMatchesEffective && hasFailedCurrent

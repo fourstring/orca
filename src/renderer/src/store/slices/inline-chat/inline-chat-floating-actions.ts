@@ -2,10 +2,6 @@ import type { StateCreator } from 'zustand'
 import { createNonSecureContextUuid } from '../../../../../shared/identifiers/non-secure-context-uuid'
 import { normalizeInlineChatWorktreeSelector } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import type { AppState } from '../../types'
-import {
-  clampInlineChatFloatingGeometry,
-  persistInlineChatFloatingSize
-} from './inline-chat-floating-geometry'
 import { rememberInlineChatWindow, resolveInlineChatStoreHostId } from './inline-chat-slice-commit'
 import { moveInlineChatComposer } from './inline-chat-composer-lifetime'
 import { admitInlineChatWindow } from './inline-chat-draft-source'
@@ -16,7 +12,9 @@ import {
 } from './inline-chat-state-equality'
 import {
   buildInlineChatFileResolutionKey,
-  normalizeInlineChatFileKeyPath
+  clampInlineChatFloatingGeometry,
+  normalizeInlineChatFileKeyPath,
+  persistInlineChatFloatingSize
 } from './inline-chat-store-keys'
 import type {
   InlineChatFloatingWindowState,

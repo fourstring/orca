@@ -5,7 +5,7 @@ import { getInlineChatCapabilities } from '@/runtime/inline-chat/inline-chat-rpc
 import { resolveInlineChatRpcTarget } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import type { AppState } from '../../types'
 import { createInlineChatFloatingActions } from './inline-chat-floating-actions'
-import { readInitialInlineChatFloatingGeometry } from './inline-chat-floating-geometry'
+import { readInitialInlineChatFloatingGeometry } from './inline-chat-store-keys'
 import { createInlineChatMutationActions } from './inline-chat-mutation-actions'
 import { InlineChatRepoSubscriptions } from './inline-chat-repo-subscriptions'
 import { createInlineChatResolutionActions } from './inline-chat-resolution-actions'

@@ -26,7 +26,7 @@ import type {
 import type {
   InlineChatFloatingGeometry,
   InlineChatFloatingViewport
-} from './inline-chat-floating-geometry'
+} from './inline-chat-store-keys'
 import type { InlineChatReanchors } from './inline-chat-reanchor-lifetime'
 
 export type { InlineChatFloatingGeometry, InlineChatFloatingViewport }

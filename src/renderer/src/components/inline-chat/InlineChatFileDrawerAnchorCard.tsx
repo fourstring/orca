@@ -12,7 +12,7 @@ import {
   getInlineChatAnchorOriginInfo,
   getInlineChatUnanchoredReasonCopy
 } from './inline-chat-thread-tree'
-import { pickPreferredInlineChatThreadTitle } from './inline-chat-drawer-thread-selection'
+import { pickPreferredInlineChatThreadTitle } from './inline-chat-reveal-contract'
 import { InlineChatLiveStateIndicator } from './InlineChatWindowHeaderTreeRow'
 import type {
   InlineChatDrawerAnchorItem,

@@ -1,13 +1,17 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
+import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import type { InlineChatRepoIdentitySummary } from '../../../../shared/inline-chat/inline-chat-types'
 import { useAppStore } from '@/store/index'
 import type {
   InlineChatFileResolutionEntry,
   ResolveInlineChatFileInput
 } from '@/store/slices/inline-chat/inline-chat-store-types'
+import { findCachedWorktreeRepoIdentity } from './inline-chat-drawer-anchor-groups'
 import {
   awaitFinalSharedInlineChatOutcome,
   claimSharedInlineChatConsumer,
   inspectResolvedInlineChatBaseline,
+  readReadyInlineChatEntryGeneration,
   shouldAcquireDrawerResolutionEntry,
   type SharedInlineChatKeyConsumer,
   type SharedInlineChatLoadOrigin,
@@ -105,6 +109,7 @@ export function useInlineChatDrawerSideSync(args: InlineChatDrawerSideSyncParams
   const hasEntry = entry !== undefined
   const entryHasResult = entry?.result !== null && entry?.result !== undefined
   const entryStatus = entry?.status
+  const entryGeneration = entry?.generation
   const entryNeedsStaleRefresh = entry?.stale === true && entry.status !== 'error'
 
   useEffect(() => {
@@ -127,7 +132,8 @@ export function useInlineChatDrawerSideSync(args: InlineChatDrawerSideSyncParams
       baselineKey,
       resolveInlineChatFile,
       undefined,
-      latestHasResult
+      latestHasResult,
+      readReadyInlineChatEntryGeneration(latestEntry)
     )
     const needsBaselineLaunch = baselineInspection.needsReconcile
     const shouldForce = needsRefreshLaunch || needsBaselineLaunch
@@ -207,6 +213,7 @@ export function useInlineChatDrawerSideSync(args: InlineChatDrawerSideSyncParams
   }, [
     baselineKey,
     canQueryHost,
+    entryGeneration,
     entryHasResult,
     entryNeedsStaleRefresh,
     entryStatus,
@@ -217,4 +224,33 @@ export function useInlineChatDrawerSideSync(args: InlineChatDrawerSideSyncParams
     resolveInlineChatFile,
     side
   ])
+}
+
+export function useInlineChatRepoSubscription(args: {
+  readonly enabled: boolean
+  readonly hostId: ExecutionHostId
+  readonly worktree: string | null
+  readonly entryRepoIdentity: InlineChatRepoIdentitySummary | null
+}): void {
+  const { enabled, hostId, worktree, entryRepoIdentity } = args
+  const ensureInlineChatRepoSubscribed = useAppStore((s) => s.ensureInlineChatRepoSubscribed)
+  const cachedRepoIdentity = useAppStore((s) =>
+    entryRepoIdentity || !enabled || !worktree
+      ? null
+      : findCachedWorktreeRepoIdentity(s.inlineChatFileResolutions, hostId, worktree)
+  )
+  const identity = entryRepoIdentity ?? cachedRepoIdentity
+  const repoCommonDirKey =
+    identity && identity.kind !== 'unavailable' ? identity.repoCommonDirKey : null
+  const remoteKeysJoined = identity?.kind === 'git' ? identity.remoteKeys.join('\0') : ''
+  useEffect(() => {
+    if (!enabled || !repoCommonDirKey) {
+      return undefined
+    }
+    return ensureInlineChatRepoSubscribed(
+      hostId,
+      repoCommonDirKey,
+      remoteKeysJoined.length > 0 ? remoteKeysJoined.split('\0') : []
+    )
+  }, [enabled, ensureInlineChatRepoSubscribed, hostId, remoteKeysJoined, repoCommonDirKey])
 }

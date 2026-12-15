@@ -41,12 +41,11 @@ let nextLoadGeneration = 1
 const recordsByResolver = new WeakMap<SharedInlineChatResolveFn, Map<string, SharedKeyRecord>>()
 
 function getKeyMap(resolveFn: SharedInlineChatResolveFn): Map<string, SharedKeyRecord> {
-  const existing = recordsByResolver.get(resolveFn)
-  if (existing) {
-    return existing
+  let map = recordsByResolver.get(resolveFn)
+  if (!map) {
+    map = new Map()
+    recordsByResolver.set(resolveFn, map)
   }
-  const map = new Map<string, SharedKeyRecord>()
-  recordsByResolver.set(resolveFn, map)
   return map
 }
 
@@ -93,7 +92,8 @@ export const inspectResolvedInlineChatBaseline = (
   descriptor: string | null,
   resolveFn?: SharedInlineChatResolveFn,
   revision?: number,
-  hasStoredResult = false
+  hasStoredResult = false,
+  currentGeneration?: number
 ): InlineChatBaselineInspection =>
   revision === -1
     ? { effective: null, mismatch: false, failed: false, needsReconcile: false }
@@ -101,7 +101,8 @@ export const inspectResolvedInlineChatBaseline = (
         key,
         descriptor,
         getInFlightForKey(resolveFn, key),
-        hasStoredResult
+        hasStoredResult,
+        currentGeneration
       )
 
 export const doesResolvedInlineChatBaselineMismatch = (
@@ -110,9 +111,7 @@ export const doesResolvedInlineChatBaselineMismatch = (
   resolveFn?: SharedInlineChatResolveFn
 ): boolean => inspectResolvedInlineChatBaseline(key, descriptor, resolveFn).mismatch
 
-export const clearInlineChatLoadCoordinatorForTests = (): void => {
-  clearInlineChatBaselineStateForTests()
-}
+export const clearInlineChatLoadCoordinatorForTests = clearInlineChatBaselineStateForTests
 
 function launchSharedLoad(args: {
   readonly keyMap: Map<string, SharedKeyRecord>
@@ -122,15 +121,8 @@ function launchSharedLoad(args: {
   readonly ensureArgs: EnsureInFlightArgs
 }): SharedInFlightLoad {
   const { keyMap, key, resolveFn, currentRecord, ensureArgs } = args
-  const {
-    request,
-    force = false,
-    forceKey = null,
-    origin = force ? 'refresh' : 'initial',
-    baselineDescriptor = null,
-    getStoreEntry,
-    subscribeStoreEntry
-  } = ensureArgs
+  const { request, force = false, forceKey = null, baselineDescriptor = null } = ensureArgs
+  const { origin = force ? 'refresh' : 'initial', getStoreEntry, subscribeStoreEntry } = ensureArgs
   const existing = currentRecord.inFlight
   const nextEffective = resolveEffectiveInlineChatBaseline(
     key,
@@ -187,6 +179,9 @@ function launchSharedLoad(args: {
       return
     }
     finalized = true
+    const storeGen =
+      getStoreEntry?.()?.generation ??
+      getInlineChatStoreResolutionState(resolveFn, key)?.latestGeneration
     finalizeSharedLoadRecord({
       keyMap,
       key,
@@ -195,6 +190,7 @@ function launchSharedLoad(args: {
       status,
       finalResult,
       recordBaseline,
+      failedGeneration: status === 'failed' ? storeGen : undefined,
       resolveOutcome
     })
   }

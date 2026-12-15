@@ -2,7 +2,7 @@ import type { InlineChatDirtyBufferPayload } from '../../../../shared/inline-cha
 import type { CapturedInlineChatSelection } from '@/components/editor/agent-selection/inline-chat-monaco-selection-reader'
 import type { ResolvedInlineChatSelectionEligibility } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
 import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/inline-chat-store-types'
-import type { InlineChatDiffSide } from './inline-chat-diff-side-merge'
+import type { InlineChatDiffSide } from './inline-chat-diff-limit-registry'
 import {
   normalizeInlineChatRevealOutcome,
   type InlineChatRevealAnchorHandler,

@@ -11,7 +11,7 @@ import type {
   ResolvedInlineAnchor,
   ResolveInlineChatsForFileResult
 } from '../../../../shared/inline-chat/inline-chat-types'
-import type { InlineChatDiffSide } from './inline-chat-diff-side-merge'
+import type { InlineChatDiffSide } from './inline-chat-diff-limit-registry'
 import {
   buildInlineChatDirtyBufferPayload,
   type BuildInlineChatDirtyBufferPayloadInput

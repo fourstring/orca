@@ -13,7 +13,7 @@ import {
   recoverInlineChatEdit,
   settleInlineChatComposer
 } from './inline-chat-composer-lifetime'
-import { appendInlineChatRecovery, changeInlineChatPaths } from './inline-chat-composer-images'
+import { appendInlineChatRecovery, changeInlineChatPaths } from './inline-chat-state-equality'
 import { rememberInlineChatWindow, transitionRememberedWindows } from './inline-chat-slice-commit'
 import {
   syncWindowAfterAnchorDeletion,
@@ -369,7 +369,7 @@ it('keeps overlapping recovered image occurrences when adding only a file', () =
 
 it('keeps distinct uploaded snapshots of the same path and refuses partial delivery', async () => {
   const { orderedInlineChatUploadPaths } =
-    await import('@/components/inline-chat/inline-chat-attachments')
+    await import('@/components/inline-chat/inline-chat-submit-selection')
   const paths = ['same.png', 'same.png', 'later.png', 'info.md']
   const uploaded = paths.map((sourcePath, index) => ({
     sourcePath,

@@ -3,13 +3,25 @@ import type { ExecutionHostId } from '../../../../shared/execution-host/executio
 import type {
   InlineChatCapabilities,
   InlineChatRepoIdentitySummary,
+  InlineChatThreadLiveState,
   InlineChatViewTarget,
   ResolvedInlineAnchor,
+  ResolvedInlineChatThread,
   ResolveInlineChatsForFileResult
 } from '../../../../shared/inline-chat/inline-chat-types'
-import type { InlineChatFileResolutionEntry } from '@/store/slices/inline-chat/inline-chat-store-types'
-import { mergeInlineChatDiffSideResolutions } from './inline-chat-diff-side-merge'
+import type {
+  InlineChatFileResolutionEntry,
+  InlineChatFloatingWindowState
+} from '@/store/slices/inline-chat/inline-chat-store-types'
+import { mergeInlineChatDiffSideResolutions } from './inline-chat-diff-limit-registry'
 import type { InlineChatDrawerAnchorItem } from './inline-chat-drawer-types'
+import { pickPreferredInlineChatThreadForAnchor } from './inline-chat-reveal-contract'
+
+const LIVE_STATE_PRIORITY: Record<InlineChatThreadLiveState, number> = {
+  idle: 0,
+  working: 1,
+  'waiting-approval': 2
+}
 
 const DIRTY_PROJECTION_DEBOUNCE_MS = 150
 
@@ -242,4 +254,39 @@ export function deriveDrawerResolutionStatus(args: {
     showIncludeOtherBranchesToggle:
       primaryViewTarget.kind !== 'folder' && repoIdentity?.kind !== 'folder'
   }
+}
+
+export function pickMonacoLineAnchorTarget(
+  anchors: readonly ResolvedInlineAnchor[],
+  hostId: ExecutionHostId,
+  floatingWindow: InlineChatFloatingWindowState | null
+): { readonly anchor: ResolvedInlineAnchor; readonly thread: ResolvedInlineChatThread } | null {
+  if (floatingWindow?.mode === 'thread' && floatingWindow.hostId === hostId) {
+    const activeAnchor = anchors.find((anchor) => anchor.anchorId === floatingWindow.anchorId)
+    const activeThread = activeAnchor
+      ? pickPreferredInlineChatThreadForAnchor(activeAnchor, hostId, floatingWindow)
+      : null
+    if (activeAnchor && activeThread) {
+      return { anchor: activeAnchor, thread: activeThread }
+    }
+  }
+  let best: {
+    readonly anchor: ResolvedInlineAnchor
+    readonly thread: ResolvedInlineChatThread
+  } | null = null
+  for (const anchor of anchors) {
+    const thread = pickPreferredInlineChatThreadForAnchor(anchor, hostId, floatingWindow)
+    if (!thread) {
+      continue
+    }
+    const isBetter =
+      !best ||
+      (LIVE_STATE_PRIORITY[thread.liveState] - LIVE_STATE_PRIORITY[best.thread.liveState] ||
+        thread.updatedAt - best.thread.updatedAt ||
+        thread.createdAt - best.thread.createdAt) > 0
+    if (isBetter) {
+      best = { anchor, thread }
+    }
+  }
+  return best
 }

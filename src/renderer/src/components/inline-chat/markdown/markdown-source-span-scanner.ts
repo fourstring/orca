@@ -3,7 +3,6 @@ import {
   type GitHubCalloutKind
 } from '../../../../../shared/github/markdown/github-callouts'
 import { parseMarkdownDocLinkHref } from '../../editor/markdown/documents/markdown-doc-links'
-import { appendMatchedCodeLines, appendMatchedInlineCode } from './markdown-source-code-spans'
 import {
   lineColToOffset,
   offsetToLineCol,
@@ -14,6 +13,8 @@ import {
 import {
   appendInlineHtmlBreak,
   appendMatchedBreak,
+  appendMatchedCodeLines,
+  appendMatchedInlineCode,
   delimiterLengthForNode,
   hasOnlyEmptyQuoteLinesBefore,
   skipAtxHeadingPrefix,

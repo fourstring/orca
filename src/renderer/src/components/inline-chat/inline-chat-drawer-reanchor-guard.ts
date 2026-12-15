@@ -14,9 +14,9 @@ import type {
   ResolveInlineChatFileInput
 } from '@/store/slices/inline-chat/inline-chat-store-types'
 import type { InlineChatDrawerAnchorItem } from './inline-chat-drawer-types'
-import { pickPreferredInlineChatThreadForAnchor } from './inline-chat-drawer-thread-selection'
 import {
   buildInlineChatRevealAnchorRequest,
+  pickPreferredInlineChatThreadForAnchor,
   revealOrdinaryEditorInlineChatAnchor,
   type InlineChatRevealAnchorHandler,
   type InlineChatRevealAnchorRequest

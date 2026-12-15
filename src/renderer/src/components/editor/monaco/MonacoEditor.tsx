@@ -41,6 +41,7 @@ import { useUnownedEditorModelDisposal } from '../model-lifetime/retention/use-u
 import { useNewModelLineEnding } from '../model-lifetime/buffer-text/editor-new-model-line-ending'
 import { useMonacoLspAttachment } from './use-monaco-lsp-attachment'
 import { useMonacoEditorSelectionAgentActions } from '../agent-selection/install-editor-selection-agent-actions'
+import { useMonacoInlineChatAnchors } from '../../inline-chat/surfaces/use-monaco-inline-chat-anchors'
 
 type MonacoEditorProps = {
   fileId: string
@@ -254,8 +255,18 @@ export default function MonacoEditor({
         ? { runtimeEnvironmentId: noteSource.runtimeEnvironmentId }
         : {}),
       ...(inlineChatBaselineText !== undefined ? { baselineText: inlineChatBaselineText } : {}),
-      ...(inlineChatDisabled || liveTail ? { disabled: true } : {})
+      ...(inlineChatDisabled || liveTail || passiveMirror ? { disabled: true } : {})
     }
+  })
+  useMonacoInlineChatAnchors({
+    editor: mountedEditor,
+    relativePath,
+    fileId,
+    worktreeId,
+    runtimeEnvironmentId: noteSource.runtimeEnvironmentId,
+    baselineText: inlineChatBaselineText,
+    liveText: content,
+    disabled: inlineChatDisabled || liveTail || passiveMirror
   })
 
   const decorations = useMonacoEditorDecorations({

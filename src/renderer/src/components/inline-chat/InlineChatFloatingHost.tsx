@@ -12,7 +12,7 @@ import { getInlineChatCopy } from '@/i18n/inline-chat-copy'
 import { useTranslate } from '@/i18n/use-translate'
 import { requireInlineChatRpcTarget } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import { useAppStore } from '@/store'
-import { buildInlineChatFileResolutionKey } from '@/store/slices/inline-chat/inline-chat-store-keys'
+import { resolveFloatingWindowResolutionTarget } from '@/store/slices/inline-chat/inline-chat-store-keys'
 import type { InlineChatFloatingWindowState } from '@/store/slices/inline-chat/inline-chat-store-types'
 import { InlineChatFloatingWindow } from './InlineChatFloatingWindow'
 import { InlineChatWindowHeader } from './InlineChatWindowHeader'
@@ -43,20 +43,14 @@ function useFloatingResolution(win: InlineChatFloatingWindowState) {
     () => ({ hostId, worktree, filePath, viewTarget }),
     [hostId, worktree, filePath, viewTarget]
   )
-  const defaultKey = buildInlineChatFileResolutionKey(base)
   const savedRequest = useAppStore((state) =>
     resolutionKey ? state.inlineChatFileResolutions[resolutionKey]?.request : undefined
   )
-  const saved =
-    savedRequest && buildInlineChatFileResolutionKey({ ...savedRequest, ...base }) === resolutionKey
-      ? savedRequest
-      : null
-  const oldPath = saved?.workingTreeOldPath
-  const includeOther =
-    saved?.includeNonAncestorUnanchored ??
-    resolutionKey ===
-      buildInlineChatFileResolutionKey({ ...base, includeNonAncestorUnanchored: true })
-  const key = saved || includeOther ? (resolutionKey ?? defaultKey) : defaultKey
+  const {
+    key,
+    workingTreeOldPath: oldPath,
+    includeNonAncestorUnanchored: includeOther
+  } = resolveFloatingWindowResolutionTarget(base, resolutionKey, savedRequest)
   const entry = useAppStore((state) => state.inlineChatFileResolutions[key])
   const identity = entry?.result?.repoIdentity
   const repo = identity?.kind !== 'unavailable' ? identity?.repoCommonDirKey : undefined

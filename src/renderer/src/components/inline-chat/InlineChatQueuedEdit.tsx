@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { createNonSecureContextUuid } from '../../../../shared/identifiers/non-secure-context-uuid'
-import { remapInlineChatImageMarkers } from '@/store/slices/inline-chat/inline-chat-composer-images'
+import { remapInlineChatImageMarkers } from '@/store/slices/inline-chat/inline-chat-state-equality'
 import { NativeChatAttachButton } from '@/components/native-chat/composer/controls/NativeChatAttachButton'
 import {
   readNativeChatComposerDraft,
@@ -13,7 +13,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { getInlineChatCopy } from '@/i18n/inline-chat-copy'
 import { useTranslate } from '@/i18n/use-translate'
 import type { InlineChatFloatingThreadWindowState } from '@/store/slices/inline-chat/inline-chat-store-types'
-import { inlineChatAttachmentPaths, inlineChatMessage } from './inline-chat-attachments'
+import { inlineChatAttachmentPaths, inlineChatMessage } from './inline-chat-submit-selection'
 import { isInlineChatCurrent } from './inline-chat-floating-owner'
 import { inlineChatCommandError } from './inline-chat-send'
 import { useInlineChatCommandSupport } from './inline-chat-floating-workspace-path'

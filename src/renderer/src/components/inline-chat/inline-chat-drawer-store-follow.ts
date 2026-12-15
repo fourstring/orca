@@ -25,33 +25,30 @@ export function finalizeSharedLoadRecord(args: {
   readonly status: SharedInlineChatLoadStatus
   readonly finalResult: ResolveInlineChatsForFileResult | null
   readonly recordBaseline: boolean
+  readonly failedGeneration?: number
   readonly resolveOutcome: (outcome: SharedInlineChatLoadOutcome) => void
 }): void {
-  const {
-    keyMap,
-    key,
-    currentRecord,
-    inFlight,
-    status,
-    finalResult,
-    recordBaseline,
-    resolveOutcome
-  } = args
+  const { keyMap, key, currentRecord, inFlight, status, finalResult, resolveOutcome } = args
   inFlight.cancelFollow = null
   const startingRef = {
     descriptor: inFlight.startingBaselineDescriptor,
     effective: inFlight.startingEffectiveBaseline
   }
   const baselineUpdated =
-    recordBaseline &&
+    args.recordBaseline &&
     inFlight.startingBaselineDescriptor !== null &&
     (status === 'succeeded' || status === 'failed')
   if (baselineUpdated) {
-    ;(status === 'succeeded' ? recordResolvedInlineChatBaseline : recordFailedInlineChatBaseline)(
-      key,
-      inFlight.startingBaselineDescriptor,
-      startingRef
-    )
+    if (status === 'succeeded') {
+      recordResolvedInlineChatBaseline(key, inFlight.startingBaselineDescriptor, startingRef)
+    } else {
+      recordFailedInlineChatBaseline(
+        key,
+        inFlight.startingBaselineDescriptor,
+        startingRef,
+        args.failedGeneration
+      )
+    }
   }
   const clearedInFlight = currentRecord.inFlight?.generation === inFlight.generation
   if (clearedInFlight) {

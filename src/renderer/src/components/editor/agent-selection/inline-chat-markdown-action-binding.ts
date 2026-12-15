@@ -6,7 +6,7 @@ import type { FloatingInlineChatOffer } from './editor-selection-agent-menu-stat
 import {
   canOfferDomMarkdownPreviewInlineChatSelection,
   readDomMarkdownPreviewInlineChatSelection
-} from './inline-chat-markdown-preview-selection-reader'
+} from './markdown-surface-selection-readers'
 import {
   resolveInlineChatSelectionEligibility,
   type InlineChatSelectionContext

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState } from 'react'
 import { addViewportSizeChangeListener } from '@/lib/window-activity/viewport-size-change-listener'
-import type { InlineChatFloatingViewport } from '@/store/slices/inline-chat/inline-chat-floating-geometry'
+import type { InlineChatFloatingViewport } from '@/store/slices/inline-chat/inline-chat-store-keys'
 import { readInlineChatViewport } from './inline-chat-floating-window-interaction'
 import type { InlineChatFloatingBounds } from './inline-chat-floating-window-layout'
 
