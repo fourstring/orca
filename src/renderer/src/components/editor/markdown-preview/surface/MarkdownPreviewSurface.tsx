@@ -14,7 +14,10 @@ import {
   measureHoveredLinkBubblePosition,
   useMarkdownLinkHoverBubble
 } from '../../rich-markdown/links/use-markdown-link-hover-bubble'
-import { VirtualMarkdownPreviewBody } from '../viewport/VirtualMarkdownPreviewBody'
+import {
+  previewSourceOwner,
+  VirtualMarkdownPreviewBody
+} from '../viewport/VirtualMarkdownPreviewBody'
 import type { VirtualMarkdownPreviewNavigation } from '../viewport/use-markdown-preview-navigation'
 import type { useMarkdownPreviewDocument } from '../document-worker/use-markdown-preview-document'
 import type { useMarkdownPreviewDocumentSearch } from '../search/use-markdown-preview-document-search'
@@ -30,35 +33,34 @@ import type { MarkdownPreviewViewport } from '../viewport/use-markdown-preview-v
 import { parsePreviewSourceLineRange } from '../../agent-selection/inline-chat-markdown-preview-dom-chrome'
 import type { DomBlockBounds } from '../../agent-selection/inline-chat-markdown-preview-dom-inspection'
 import type { InlineChatLineRange } from '../../../../../../shared/inline-chat/inline-chat-types'
-import type { MarkdownPreviewDocument } from '../document-worker/markdown-preview-document-types'
+import type { PreviewSourceDocument } from '../document-worker/markdown-preview-document-tree'
 import { contentRange } from '@/components/inline-chat/markdown/markdown-source-coordinates'
 
 export function previewAnchorRange(
   lines: string[],
   selection: InlineChatLineRange,
-  document?: MarkdownPreviewDocument
+  document?: PreviewSourceDocument
 ) {
   const range = contentRange(lines, selection)
-  if (!range || !document || range.startLine === range.endLine) {
-    return range
+  if (!range) {
+    return null
   }
-  let first = Infinity
-  for (const row of document.blocks) {
-    if (
-      row.sourceLine === null ||
-      row.sourceLine > range.endLine ||
-      (row.sourceEndLine ?? row.sourceLine) < range.startLine
-    ) {
-      continue
-    }
-    if (row.sourceColumn !== undefined || row.sourceLine >= range.startLine) {
-      first = Math.min(first, Math.max(range.startLine, row.sourceLine))
-    }
-    if (first === range.startLine) {
-      return range
-    }
+  const owner = document
+    ? previewSourceOwner(document, range.startLine, range.endLine)
+    : { line: range.startLine }
+  if (!owner) {
+    return null
   }
-  return first <= range.endLine ? { ...range, startLine: first, startCol: 1 } : range
+  const ownsBadge = (block: DomBlockBounds) => {
+    if (owner.line < block.startLine || owner.line > block.endLine) {
+      return false
+    }
+    return (
+      owner.index === undefined ||
+      !!block.element.closest(`[data-preview-block-index="${owner.index}"]`)
+    )
+  }
+  return { ...range, owner, ownsBadge }
 }
 
 export function mountedPreviewSourceBlocks(body: HTMLElement) {

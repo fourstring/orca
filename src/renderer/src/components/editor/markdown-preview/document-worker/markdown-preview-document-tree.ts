@@ -19,6 +19,7 @@ import {
 import {
   MARKDOWN_PREVIEW_DOCUMENT_MAX_NODES,
   MARKDOWN_PREVIEW_BLOCK_MAX_NODES,
+  type MarkdownPreviewBlock,
   type MarkdownPreviewDocument,
   type MarkdownPreviewRenderedBlock
 } from './markdown-preview-document-types'
@@ -77,28 +78,49 @@ function nestHeadings(headings: MarkdownTocItem[]): MarkdownTocItem[] {
   return roots
 }
 
-function sourceBounds(node: Nodes): { sourceLine: number | null; sourceEndLine: number | null } {
+type SourceSpan = readonly [start: number, end: number]
+type SourceRow = MarkdownPreviewBlock & { readonly sourceSpans?: readonly SourceSpan[] }
+export type PreviewSourceDocument = Omit<MarkdownPreviewDocument, 'blocks'> & {
+  blocks: SourceRow[]
+}
+
+function sourceBounds(
+  node: Nodes
+): Pick<SourceRow, 'sourceLine' | 'sourceEndLine' | 'sourceSpans'> {
   if (node.position) {
     return { sourceLine: node.position.start.line, sourceEndLine: node.position.end.line }
   }
-  const children = 'children' in node ? node.children.map(sourceBounds) : []
-  const starts = children.flatMap((child) => (child.sourceLine === null ? [] : [child.sourceLine]))
-  const ends = children.flatMap((child) =>
-    child.sourceEndLine === null ? [] : [child.sourceEndLine]
-  )
+  const spans: SourceSpan[] = []
+  function collect(child: Nodes): void {
+    if (child.type === 'comment' || (child.type === 'text' && !child.value.trim())) {
+      return
+    }
+    if (child.position) {
+      spans.push([child.position.start.line, child.position.end.line])
+    } else if ('children' in child) {
+      child.children.forEach(collect)
+    }
+  }
+  collect(node)
+  const sourceSpans: SourceSpan[] = []
+  for (const [start, end] of spans.sort((left, right) => left[0] - right[0])) {
+    const last = sourceSpans.at(-1)
+    if (last && start <= last[1]) {
+      sourceSpans[sourceSpans.length - 1] = [last[0], Math.max(end, last[1])]
+    } else {
+      sourceSpans.push([start, end])
+    }
+  }
   return {
-    sourceLine: starts.length
-      ? starts.reduce((minimum, line) => Math.min(minimum, line), Infinity)
-      : null,
-    sourceEndLine: ends.length
-      ? ends.reduce((maximum, line) => Math.max(maximum, line), -Infinity)
-      : null
+    sourceLine: sourceSpans[0]?.[0] ?? null,
+    sourceEndLine: sourceSpans.at(-1)?.[1] ?? null,
+    sourceSpans
   }
 }
 
 export function parseMarkdownPreviewDocument(content: string): {
   tree: Root
-  document: MarkdownPreviewDocument
+  document: PreviewSourceDocument
 } {
   const parser = unified().use(remarkParse).use(MARKDOWN_REMARK_PLUGINS)
   const parsed = parser.parse(content)

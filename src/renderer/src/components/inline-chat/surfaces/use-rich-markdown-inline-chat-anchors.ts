@@ -2,7 +2,7 @@ import { useEffect, useRef, type RefObject } from 'react'
 import type { Editor } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
-import type { RichMarkdownEditorProps } from '../../editor/rich-markdown/instance/rich-markdown-editor-props'
+import type { RichMarkdownEditorProps as EditorProps } from '../../editor/rich-markdown/instance/rich-markdown-editor-props'
 import { getRichMarkdownSerializationDocument } from '../../editor/rich-markdown/schema/rich-markdown-trailing-paragraph'
 import {
   createRichMarkdownVisibleTextMap,
@@ -24,9 +24,40 @@ import {
   mountMarkdownBadges,
   registerMarkdownReveal,
   useMarkdownRail,
+  type MarkdownChatProps,
   type MarkdownRail,
   type MarkdownBadgeGroups
 } from '../markdown/rail'
+
+export type RichMarkdownEditorProps = EditorProps & MarkdownChatProps & { baselineContent?: string }
+
+export function buildRichMarkdownAgentSelectionOptions(
+  props: RichMarkdownEditorProps,
+  review: { readonly markdownSourceLineOffsetRef: { readonly current: number } },
+  markdownSource: string,
+  pending: {
+    readonly flushPendingSerialization: () => boolean
+    readonly serializeTimerRef: { readonly current: number | null }
+  }
+) {
+  return {
+    filePath: props.filePath,
+    worktreeId: props.worktreeId,
+    viewStateId: props.viewStateId,
+    markdownAnnotationFilePath: props.markdownAnnotationFilePath,
+    review,
+    markdownSource,
+    flushPendingEdit: () => !pending.flushPendingSerialization(),
+    hasPendingEdit: () => pending.serializeTimerRef.current !== null,
+    requireProvenLiveDraft: props.inlineChatRequireProvenLiveDraft,
+    inlineChat: {
+      fileId: props.fileId,
+      runtimeEnvironmentId: props.runtimeEnvironmentId,
+      baselineText: props.baselineContent ?? null,
+      disabled: props.inlineChatDisabled === true
+    }
+  }
+}
 
 function mapSourceAnchorToRichMarkdown(
   doc: Editor['state']['doc'],

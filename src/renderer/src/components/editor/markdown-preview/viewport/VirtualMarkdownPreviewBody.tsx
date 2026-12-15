@@ -23,10 +23,10 @@ import { VIRTUALIZED_SCROLL_ANCHOR_RECORD_EVENT } from '@/lib/list-interaction/v
 import type { MarkdownPreviewSearchInstance } from '../search/markdown-preview-search'
 import { useMarkdownPreviewSearchReveal } from '../search/use-markdown-preview-search-reveal'
 import type {
-  MarkdownPreviewDocument,
   MarkdownPreviewDocumentMatch,
   MarkdownPreviewRenderedBlock
 } from '../document-worker/markdown-preview-document-types'
+import type { PreviewSourceDocument } from '../document-worker/markdown-preview-document-tree'
 import {
   MARKDOWN_PREVIEW_OVERSCAN,
   markdownPreviewMinimumRowHeight,
@@ -55,14 +55,21 @@ import type { ResolvedInlineAnchor } from '../../../../../../shared/inline-chat/
 import { getInlineChatRevealRange } from '@/components/inline-chat/inline-chat-reveal-contract'
 
 export type PreviewAnchorTarget = { element: HTMLElement; inline: Range | null }
+type PreviewOwner = { line: number; index?: number }
 export type PreviewChatNavigation = VirtualMarkdownPreviewNavigation & {
-  document?: MarkdownPreviewDocument
-  inlineChatLine?: (line: number) => boolean
+  document?: PreviewSourceDocument
+  inlineChatLine?: (line: number, index?: number) => boolean
 }
 
 export function createMarkdownPreviewBlockReveal() {
   let pending:
-    | { id: string; coordinates: string; root: HTMLElement; finish: (found: boolean) => void }
+    | {
+        id: string
+        coordinates: string
+        root: HTMLElement
+        navigating: boolean
+        finish: (found: boolean) => void
+      }
     | undefined
   let frame: number | undefined
   const cancel = () => pending?.finish(false)
@@ -115,9 +122,11 @@ export function createMarkdownPreviewBlockReveal() {
       root: HTMLElement,
       anchor: ResolvedInlineAnchor,
       target: PreviewAnchorTarget | undefined,
-      line: number,
+      owner: PreviewOwner,
       navigation: PreviewChatNavigation | null
     ) {
+      const mounted = target && root.contains(target.element)
+      const navigating = !mounted || !!pending?.navigating
       cancel()
       return new Promise<boolean>((resolve) => {
         const timer = window.setTimeout(cancel, 5000)
@@ -125,6 +134,7 @@ export function createMarkdownPreviewBlockReveal() {
           id: anchor.anchorId,
           coordinates: JSON.stringify(getInlineChatRevealRange(anchor)),
           root,
+          navigating,
           finish(found) {
             if (frame !== undefined) {
               cancelAnimationFrame(frame)
@@ -135,32 +145,51 @@ export function createMarkdownPreviewBlockReveal() {
             resolve(found)
           }
         }
-        if (target && root.contains(target.element)) {
-          schedule(target)
-        } else if (!(navigation?.inlineChatLine ?? navigation?.sourceLine)?.(line)) {
+        const navigate = navigation?.inlineChatLine ?? navigation?.sourceLine
+        if (navigating && !navigate?.(owner.line, owner.index)) {
           cancel()
+        } else if (mounted) {
+          schedule(target)
         }
       })
     }
   }
 }
 
-export function previewSourceRow(document: MarkdownPreviewDocument, line: number) {
-  let enclosing = -1
+export function previewSourceOwner(
+  document: PreviewSourceDocument,
+  start: number,
+  end: number
+): PreviewOwner | null {
+  let first: PreviewOwner | null = null
   for (const block of document.blocks) {
-    if (
-      block.sourceLine === null ||
-      block.sourceLine > line ||
-      (block.sourceEndLine ?? block.sourceLine) < line
-    ) {
+    const { sourceLine, sourceColumn, sourceEndLine, index } = block
+    if (sourceLine === null || sourceLine > end || (sourceEndLine ?? sourceLine) < start) {
       continue
     }
-    if (block.sourceColumn !== undefined) {
-      return block.index
+    const spans =
+      sourceColumn === undefined
+        ? (block.sourceSpans ?? [])
+        : [[sourceLine, sourceEndLine ?? sourceLine]]
+    for (const [from, to] of spans) {
+      const line = Math.max(start, from)
+      if (
+        line <= end &&
+        line <= to &&
+        (!first || line < first.line || (line === first.line && sourceColumn !== undefined))
+      ) {
+        first = { line, index }
+        if (line === start && sourceColumn !== undefined) {
+          return first
+        }
+      }
     }
-    enclosing = block.index
   }
-  return enclosing
+  return first
+}
+
+export function previewSourceRow(document: PreviewSourceDocument, line: number) {
+  return previewSourceOwner(document, line, line)?.index ?? -1
 }
 
 const RenderedBlock = memo(function RenderedBlock({
@@ -192,7 +221,7 @@ export function VirtualMarkdownPreviewBody({
 }: {
   inert: boolean
   revision: number
-  document: MarkdownPreviewDocument
+  document: PreviewSourceDocument
   client: MarkdownPreviewDocumentClient
   components: Components
   rootRef: RefObject<HTMLDivElement | null>
@@ -316,8 +345,7 @@ export function VirtualMarkdownPreviewBody({
   useImperativeHandle(navigationRef, (): PreviewChatNavigation => ({
     ...standardNavigation.current!,
     document,
-    inlineChatLine(line) {
-      const index = previewSourceRow(document, line)
+    inlineChatLine(line, index = previewSourceRow(document, line)) {
       if (index === -1) {
         return false
       }

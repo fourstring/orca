@@ -42,12 +42,15 @@ import {
 } from '../surfaces/monaco-inline-chat-anchor-geometry'
 import type { MonacoInlineChatBadgeClickPayload } from '../surfaces/monaco-inline-chat-anchor-overlay'
 
-export type MarkdownPreviewChatProps = {
+export type MarkdownChatProps = {
+  inlineChatDisabled?: boolean
+  inlineChatRequireProvenLiveDraft?: boolean
+}
+
+export type MarkdownPreviewChatProps = MarkdownChatProps & {
   inlineChatFileId?: string | null
   inlineChatViewStateId?: string | null
   inlineChatBaselineText?: string | null
-  inlineChatDisabled?: boolean
-  inlineChatRequireProvenLiveDraft?: boolean
 }
 
 type Scope = {
@@ -164,19 +167,19 @@ export function useMarkdownRail(
 }
 
 export function registerMarkdownReveal(
-  rail: MarkdownRail,
+  { fileId, viewStateId, surfaceKind, anchors }: MarkdownRail,
   revealAnchor: InlineChatRevealAnchorHandler
 ) {
   return registerInlineChatSurface({
-    fileId: rail.fileId,
-    viewStateId: rail.viewStateId,
-    surfaceKind: rail.surfaceKind,
+    fileId,
+    viewStateId,
+    surfaceKind,
     side: null,
     hasLiveSelection: () => false,
     captureVerifiedSelection: () => null,
     revealAnchor: (request) =>
       request.anchor.resolution.kind === 'anchored' &&
-      rail.anchors.some((anchor) => anchor.anchorId === request.anchor.anchorId) &&
+      anchors.some((anchor) => anchor.anchorId === request.anchor.anchorId) &&
       revealAnchor(request)
   }).dispose
 }
@@ -205,10 +208,8 @@ export function mountMarkdownBadges(root: HTMLElement) {
   const layout = () => {
     frame = undefined
     const origin = layer.getBoundingClientRect().top
-    const rows = Array.from(buttons, ([block, { button }]) => ({
-      button,
-      top: block.getBoundingClientRect().top - origin
-    }))
+    const topOf = (block: HTMLElement) => block.getBoundingClientRect().top - origin
+    const rows = Array.from(buttons, ([block, { button }]) => ({ button, top: topOf(block) }))
     let next = 0
     for (const row of rows.sort((left, right) => left.top - right.top)) {
       const top = Math.max(next, row.top)

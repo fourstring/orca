@@ -45,12 +45,17 @@ import {
 import { useMarkdownRail, type MarkdownRail } from './rail'
 
 const initial = useAppStore.getState()
+const pane = { fileId: 'file', surfaceKind: 'markdown-preview' } as const
+const paths = { filePath: '/repo/book.md', relativePath: 'book.md', worktreeId: 'wt-hook' }
+const hostId = LOCAL_EXECUTION_HOST_ID
+const target = { kind: 'working-tree', headSha: null } as const
 const resources: (() => void)[] = []
 afterEach(() => {
   cleanup()
-  for (const dispose of resources.splice(0).toReversed()) {
-    dispose()
-  }
+  resources
+    .splice(0)
+    .toReversed()
+    .forEach((dispose) => dispose())
   clearInlineChatLoadCoordinatorForTests()
   useAppStore.setState(initial, true)
   vi.unstubAllGlobals()
@@ -73,27 +78,13 @@ function anchor(anchorId: string, line: number, start: number, end: number, endL
 }
 
 function railFor(viewStateId: string, anchors: ResolvedInlineAnchor[]): MarkdownRail {
-  return {
-    fileId: 'file',
-    viewStateId,
-    surfaceKind: 'markdown-preview',
-    anchors,
-    activeAnchorId: anchors[0].anchorId,
-    open: vi.fn()
-  }
+  const activeAnchorId = anchors[0].anchorId
+  return { ...pane, viewStateId, anchors, activeAnchorId, open: vi.fn() }
 }
 
 function reveal(rail: MarkdownRail, anchor: ResolvedInlineAnchor) {
-  return revealInlineChatAnchorViaRegisteredSurface(
-    buildInlineChatRevealAnchorRequest({
-      ...rail,
-      anchor,
-      side: null,
-      viewTarget: { kind: 'working-tree', headSha: null },
-      filePath: '/repo/book.md',
-      relativePath: 'book.md'
-    })
-  )
+  const request = { ...paths, ...rail, anchor, side: null, viewTarget: target }
+  return revealInlineChatAnchorViaRegisteredSurface(buildInlineChatRevealAnchorRequest(request))
 }
 
 function highlightRegistry() {
@@ -109,15 +100,7 @@ function preview() {
   return { root, body }
 }
 const noNav = { current: null }
-const file = {
-  id: 'file',
-  filePath: '/repo/book.md',
-  relativePath: 'book.md',
-  worktreeId: 'wt-hook',
-  language: 'markdown',
-  mode: 'edit',
-  isDirty: true
-} as const
+const file = { ...paths, id: 'file', language: 'markdown', mode: 'edit', isDirty: true } as const
 const tail = Array.from({ length: 120 }, (_, index) => `target${index}`).join('\n\n')
 const prefix = `---\ntitle: ${'z'.repeat(615000)}\n---\n\n`
 
@@ -138,17 +121,11 @@ const inserted = 'new paragraph\n\n'
 const liveText = baseline.replace('> [!NOTE]', `${inserted}> [!NOTE]`)
 
 function seed(source: string, anchored: ResolvedInlineAnchor[]) {
-  const hostId = LOCAL_EXECUTION_HOST_ID
-  const worktreeId = 'wt-hook'
+  const { worktreeId } = paths
   const worktree = makeWorktree({ id: worktreeId, path: '/repo', repoId: 'repo-1' })
   const viewTarget = { kind: 'working-tree', headSha: 'a'.repeat(40) } as const
-  const request = {
-    hostId,
-    worktree: 'id:wt-hook',
-    filePath: 'book.md',
-    viewTarget,
-    includeNonAncestorUnanchored: false
-  } as const
+  const query = { worktree: 'id:wt-hook', filePath: 'book.md', viewTarget }
+  const request = { ...query, hostId, includeNonAncestorUnanchored: false } as const
   const key = buildInlineChatFileResolutionKey(request)
   const result: ResolveInlineChatsForFileResult = {
     repoIdentity: { kind: 'git', repoCommonDirKey: 'repo:md', remoteKeys: [] },
@@ -184,15 +161,13 @@ it('shares a reconciled file resolution, projects dirty lines into the live rich
     anchor('first', 6, 3, 5),
     anchor('diagram', 9, 1, 6)
   ])
+  const owner = { ...paths, fileId: 'file', viewStateId: 'rich', worktreeId }
   const props = {
-    fileId: 'file',
-    viewStateId: 'rich',
-    surfaceKind: 'rich-markdown' as const,
-    relativePath: 'book.md',
-    worktreeId,
+    ...owner,
+    surfaceKind: 'rich-markdown',
     baselineText: baseline,
     liveText
-  }
+  } as const
   const hook = renderHook((disabled: boolean) => useMarkdownRail({ ...props, disabled }), {
     initialProps: false
   })
@@ -338,13 +313,8 @@ it('uses block borders for generated math, mermaid and footnotes and for browser
 
 function renderedPreview(content: string, anchors: ResolvedInlineAnchor[]) {
   const rail = railFor('rendered', anchors)
-  const { container } = render(
-    createElement(MarkdownPreview, {
-      content,
-      filePath: '/repo/book.md',
-      scrollCacheKey: 'rendered'
-    })
-  )
+  const props = { content, filePath: paths.filePath, scrollCacheKey: 'rendered' }
+  const { container } = render(createElement(MarkdownPreview, props))
   const root = container.querySelector<HTMLElement>('.markdown-preview')!
   const body = root.querySelector<HTMLElement>('.markdown-body')!
   resources.push(installPreview(root, body, content, rail, noNav))
@@ -356,6 +326,10 @@ it('rejects an unowned gap in a generated virtual footnote section and routes pa
   const source = `---\ntitle: test\n---\n\nfirst[^n] second[^m]\n\n[^n]: One\n\nnot a footnote\n\n[^m]: Two\n\n${tail}`
   const parsed = parseMarkdownPreviewDocument(source).document
   expect(parsed.blocks[122]).toMatchObject({ sourceLine: 7, sourceEndLine: 11 })
+  expect(parsed.blocks[122].sourceSpans).toEqual([
+    [7, 7],
+    [11, 11]
+  ])
   expect(parsed.blocks[1]).toMatchObject({ sourceLine: 9, sourceEndLine: 9 })
   const { root, body } = preview()
   const aggregate =
@@ -365,17 +339,12 @@ it('rejects an unowned gap in a generated virtual footnote section and routes pa
   const acrossBlank = anchor('span', 8, 1, 15, 9)
   const rail = railFor('virtual', [ordinary, acrossBlank])
   const routes: number[] = []
-  const navigation = {
-    current: {
-      anchor: () => false,
-      search: () => {},
-      sourceLine: (line: number) => {
-        const row = previewSourceRow(parsed, line)
-        routes.push(row)
-        return row === 1
-      }
-    }
+  function sourceLine(line: number) {
+    const row = previewSourceRow(parsed, line)
+    routes.push(row)
+    return row === 1
   }
+  const navigation = { current: { anchor: () => false, search: () => {}, sourceLine } }
   resources.push(installPreview(root, body, source, rail, navigation))
   expect(root.querySelector('button,[data-inline-chat-block-anchor]')).toBeNull()
   expect(ranges('-active')).toHaveLength(0)
@@ -458,9 +427,7 @@ async function virtualPreview(content: string, items: ResolvedInlineAnchor[]) {
       }
     }
   })
-  await act(async () => {
-    await nextFrame()
-  })
+  await act(nextFrame)
   await nextFrame()
   return root
 }
@@ -520,35 +487,27 @@ it('separates a standalone display formula from a nested formula', () => {
 
 function activatePanels(worktreeId: string) {
   const panes = ['left', 'right']
+  const groups = panes.map((id) =>
+    makeTabGroup({ id, worktreeId, activeTabId: id, tabOrder: [id] })
+  )
+  const tab = { worktreeId, entityId: 'file', contentType: 'editor' } as const
+  const tabs = panes.map((id) => makeUnifiedTab({ ...tab, id, groupId: id }))
   useAppStore.setState({
     activeView: 'terminal',
     activeWorkspaceKey: null,
     activeWorktreeId: worktreeId,
     activeGroupIdByWorktree: { [worktreeId]: 'left' },
-    groupsByWorktree: {
-      [worktreeId]: panes.map((id) =>
-        makeTabGroup({ id, worktreeId, activeTabId: id, tabOrder: [id] })
-      )
-    },
-    unifiedTabsByWorktree: {
-      [worktreeId]: panes.map((id) =>
-        makeUnifiedTab({ id, worktreeId, groupId: id, entityId: 'file', contentType: 'editor' })
-      )
-    }
+    groupsByWorktree: { [worktreeId]: groups },
+    unifiedTabsByWorktree: { [worktreeId]: tabs }
   })
 }
 
 function changeThread(liveState: 'working' | 'idle') {
   const threadId = FIXTURE_ANCHORED_COMMIT.threads[1].threadId
-  act(() =>
-    useAppStore.setState((state) => ({
-      inlineChatFileResolutions: patchThreadLiveStateInResolutions(
-        state.inlineChatFileResolutions,
-        LOCAL_EXECUTION_HOST_ID,
-        { anchorId: 'text', threadId, liveState }
-      )
-    }))
-  )
+  const patch = { anchorId: 'text', threadId, liveState }
+  const entries = useAppStore.getState().inlineChatFileResolutions
+  const inlineChatFileResolutions = patchThreadLiveStateInResolutions(entries, hostId, patch)
+  act(() => useAppStore.setState({ inlineChatFileResolutions }))
 }
 
 function mountPane(viewStateId: string, fileId = 'file') {
@@ -556,24 +515,9 @@ function mountPane(viewStateId: string, fileId = 'file') {
   body.innerHTML = '<img><p data-source-line="1">text</p>'
   const rootRef = { current: root }
   const bodyRef = { current: body }
-  const navigation = { current: null }
+  const props = { ...pane, ...paths, fileId, viewStateId, baselineText: 'text', liveText: 'text' }
   root.addEventListener('focusin', () => useAppStore.getState().focusGroup('wt-hook', viewStateId))
-  renderHook(() =>
-    useMarkdownPreviewInlineChatAnchors(
-      {
-        fileId,
-        viewStateId,
-        surfaceKind: 'markdown-preview',
-        relativePath: 'book.md',
-        worktreeId: 'wt-hook',
-        baselineText: 'text',
-        liveText: 'text'
-      },
-      rootRef,
-      bodyRef,
-      navigation
-    )
-  )
+  renderHook(() => useMarkdownPreviewInlineChatAnchors(props, rootRef, bodyRef, noNav))
   return { root, body, button: root.querySelector('button')! }
 }
 
@@ -827,4 +771,65 @@ it('keeps a mounted reveal through a live patch but cancels on target eviction',
   })
   expect(await removed).toMatchObject({ handled: false })
   expect(root.querySelector('[data-inline-chat-anchor-ids="text"]')).toBeNull()
+})
+
+function notes(gap: string) {
+  return `${prefix}first[^n] second[^m]\n\n[^n]: One\n\n${gap}\n\n[^m]: Two\n\n${tail}`
+}
+
+it.each([
+  ['not a footnote', 11, 13],
+  [definition, 9, 11],
+  [definition, 9, 13],
+  [comment, 9, 13]
+] as const)('routes across %s from %i to %i to the second definition', async (gap, start, end) => {
+  const ranges = highlightRegistry()
+  const item = anchor(`note-${gap}-${end}`, start, start === 11 ? 7 : 1, end === 11 ? 10 : 8, end)
+  const root = await virtualPreview(notes(gap), [item])
+  const open = () => reveal(railFor('long', [item]), item)
+  expect(root.querySelector('[data-inline-chat-glyph-badge]')).toBeNull()
+  expect(ranges('').map(String)).toEqual(end === 13 ? ['target0'] : [])
+  expect(await open()).toEqual({ handled: true })
+  expect(
+    root.querySelector('p[data-source-line="11"][data-inline-chat-block-anchor]')?.textContent
+  ).toContain('Two')
+  expect(root.querySelector('button')?.dataset.inlineChatAnchorIds).toBe(item.anchorId)
+  expect(await open()).toEqual({ handled: true })
+})
+
+it('does not navigate to the footnotes for an uncovered comment', async () => {
+  const item = anchor('unowned', 9, 1, comment.length + 1)
+  const root = await virtualPreview(notes(comment), [item])
+  expect(await reveal(railFor('long', [item]), item)).toMatchObject({ handled: false })
+  expect(root.scrollTop).toBe(0)
+})
+
+it.each([
+  [false, 0],
+  [true, 0],
+  [false, 30]
+] as const)('retargets a virtual scroll (delayed %s, row %i)', async (delayed, row) => {
+  highlightRegistry()
+  const items = [
+    anchor(`away-${delayed}-${row}`, 155, 1, 9),
+    anchor('back', 5 + row * 2, 1, row ? 9 : 8)
+  ]
+  const root = await virtualPreview(`${prefix}${tail}`, items)
+  vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 18, 100, 20))
+  const rail = railFor('long', items)
+  const first = reveal(rail, items[0])
+  expect(root.scrollTop).toBe(4108)
+  if (delayed) {
+    await act(async () => {
+      await Promise.resolve()
+    })
+  }
+  expect(!!root.querySelector('[data-preview-block-index="0"]')).toBe(!delayed)
+  const second = reveal(rail, items[1])
+  expect(await first).toEqual({ handled: false, reason: 'unavailable' })
+  expect(await second).toEqual({ handled: true })
+  expect(root.scrollTop).toBe(row ? 1588 : 0)
+  expect(root.querySelector(`[data-preview-block-index="${row}"]`)?.textContent).toBe(
+    `target${row}`
+  )
 })

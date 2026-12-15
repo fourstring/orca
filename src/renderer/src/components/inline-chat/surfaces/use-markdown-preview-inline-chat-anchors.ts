@@ -203,7 +203,7 @@ export function installMarkdownPreviewAnchors(
           }
           borders.add(element)
         }
-        if (!targets.has(anchor.anchorId) && (doc || block.startLine <= range.startLine)) {
+        if (!targets.has(anchor.anchorId) && (doc || range.ownsBadge(block))) {
           targets.set(anchor.anchorId, { element, inline })
           const group = groups.get(element) ?? []
           group.push(anchor)
@@ -240,7 +240,7 @@ export function installMarkdownPreviewAnchors(
         root,
         current.anchor,
         targets.get(anchor.anchorId),
-        current.range.startLine,
+        current.range.owner,
         navigation.current
       )
     )
