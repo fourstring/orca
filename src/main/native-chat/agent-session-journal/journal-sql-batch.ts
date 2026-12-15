@@ -5,6 +5,7 @@ import * as snapshots from '../../runtime/agent-session/records/agent-session-ba
 import * as deletion from '../../runtime/agent-session/records/agent-session-record-forget'
 import type { JournalCheckpointOwner } from './database/journal-checkpoint-owner'
 import { commitAgentSessionPublicationFence } from '../../runtime/agent-session/agent-session-publication-fence'
+import { acknowledgeJournalForkStages, rollbackJournalForkStages } from './journal-fork-stage-state'
 import { settleJournalLazyOutputs } from './journal-stored-output'
 
 export type JournalSqlBatchOutcome<Value> = { committed: true; value: Value } | FailedCommand
@@ -48,9 +49,8 @@ export function registerJournalBatchPublicationFence(domain: Database, fence?: I
   if (Atomics.load(fence, 0) !== 1) {
     throw targetChanged()
   }
-  if (!batch.publicationFence) {
-    batch.publicationFence = fence
-  } else if (batch.publicationFence !== fence) {
+  batch.publicationFence ??= fence
+  if (batch.publicationFence !== fence) {
     throw batch.commandOwnsPublicationFence ? targetChanged() : new SplitBatch()
   }
   return true
@@ -71,12 +71,10 @@ function maintenanceKind(request: unknown) {
     value !== null && typeof value === 'object'
   const command = isRecord(request) && request.command
   const maintenance = isRecord(command) && command.type === 'maintenance' && command
-  const operation =
-    maintenance && ('operation' in maintenance ? maintenance.operation : maintenance)
-  const kind = isRecord(operation) && operation.kind
+  const op = maintenance && ('operation' in maintenance ? maintenance.operation : maintenance)
+  const kind = isRecord(op) && op.kind
   return typeof kind === 'string' ? kind : undefined
 }
-const isForkMaintenance = (req: unknown) => maintenanceKind(req)?.startsWith('fork-') ?? false
 const isRecordsInstall = (request: unknown) => maintenanceKind(request) === 'records-install'
 
 function releaseReservation(connection: Database): void {
@@ -239,7 +237,7 @@ export class JournalSqlBatch {
         const chunk: JournalSqlBatchOutcome<Value>[] = []
         for (let index = outcomes.length; index < limit; index++) {
           const request = drain[index]!
-          const fork = isForkMaintenance(request)
+          const fork = maintenanceKind(request)?.startsWith('fork-') ?? false
           if (batch.postSplit && fork && (guards.length || batch.publicationFence)) {
             break
           }
@@ -254,6 +252,7 @@ export class JournalSqlBatch {
         if (admitted && (!batch.publicationFence || publish(batch.publicationFence))) {
           committing = true
           this.db.exec('COMMIT')
+          acknowledgeJournalForkStages(this.db)
           batch.settle(DeleteAdmission.committed)
           outcomes.push(...chunk)
           limit = drain.length
@@ -292,7 +291,8 @@ export class JournalSqlBatch {
       failed = new JournalSqlBatchError(outcome, cause, rollback)
       if (indeterminate) {
         this.failure = failed
-      } else if (outcomes.length && !batch.chunkHasFork) {
+      } else if (outcomes.length > 0) {
+        rollbackJournalForkStages(this.db)
         while (outcomes.length < drain.length) {
           outcomes.push({ committed: false, error: failed })
         }

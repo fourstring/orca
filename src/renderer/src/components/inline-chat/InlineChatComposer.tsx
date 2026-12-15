@@ -21,7 +21,7 @@ import {
 } from '@/components/native-chat/session/options/controls/NativeChatPermissionModePicker'
 import { NativeChatSessionOptionPickers } from '@/components/native-chat/session/options/controls/NativeChatSessionOptionPickers'
 import type { useStructuredAgentSession } from '@/components/native-chat/session/structured/use-structured-agent-session'
-import { InlineChatAttachmentChips } from './InlineChatAttachmentChips'
+import { InlineChatAttachmentChips } from './InlineChatQueuedEdit'
 import {
   Select,
   SelectContent,

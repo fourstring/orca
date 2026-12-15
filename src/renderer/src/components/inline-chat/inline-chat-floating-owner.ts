@@ -21,7 +21,7 @@ import {
   focusedInlineChatEditor,
   hasInlineChatFile,
   isInlineChatFrontOwner
-} from './inline-chat-editor-owner'
+} from './inline-chat-drawer-floating-guard'
 import {
   inlineChatBoundaryKey,
   inlineChatWorkspacePath

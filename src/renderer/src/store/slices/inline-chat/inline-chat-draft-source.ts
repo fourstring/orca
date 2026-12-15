@@ -7,7 +7,7 @@ import { resolveInlineChatRpcTarget } from '@/runtime/inline-chat/inline-chat-rp
 import {
   focusedInlineChatEditor,
   isInlineChatFrontOwner
-} from '@/components/inline-chat/inline-chat-editor-owner'
+} from '@/components/inline-chat/inline-chat-drawer-floating-guard'
 import {
   EMPTY_EDITOR_BUFFER_VIEW_INDEX,
   editorBufferSiblingViewIds,
