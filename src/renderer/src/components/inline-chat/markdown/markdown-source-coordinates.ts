@@ -56,44 +56,26 @@ export function normalizeInlineChatLineRange(
   lineIndex: MarkdownSourceLineIndex,
   range: InlineChatLineRange
 ): InlineChatLineRange | null {
-  const lineCount = lineIndex.lines.length
-  if (
-    lineCount === 0 ||
-    !Number.isInteger(range.startLine) ||
-    !Number.isInteger(range.endLine) ||
-    !Number.isInteger(range.startCol) ||
-    !Number.isInteger(range.endCol) ||
-    range.startLine < 1 ||
-    range.endLine < range.startLine ||
-    range.startCol < 1 ||
-    range.endCol < 1
-  ) {
+  const { lines } = lineIndex
+  const { startLine } = range
+  let { endLine, startCol, endCol } = range
+  const valid = [startLine, endLine, startCol, endCol].every(
+    (value) => Number.isInteger(value) && value >= 1
+  )
+  if (!valid || startLine > lines.length || endLine < startLine) {
     return null
   }
   // Spec §3.4: Monaco whole-line drag ending at (L+1, col 1) normalizes to end of line L.
-  let endLine = range.endLine
-  let endCol = range.endCol
-  if (endLine > range.startLine && endCol === 1 && endLine - 1 <= lineCount) {
+  if (endLine > startLine && endCol === 1 && endLine - 1 <= lines.length) {
     endLine -= 1
-    endCol = (lineIndex.lines[endLine - 1]?.length ?? 0) + 1
+    endCol = lines[endLine - 1].length + 1
   }
-  if (range.startLine > lineCount) {
-    return null
-  }
-  const clampedEndLine = Math.min(endLine, lineCount)
-  const startLineLength = lineIndex.lines[range.startLine - 1]?.length ?? 0
-  const endLineLength = lineIndex.lines[clampedEndLine - 1]?.length ?? 0
-  const startCol = Math.min(range.startCol, startLineLength + 1)
-  const clampedEndCol = Math.min(endCol, endLineLength + 1)
-  if (clampedEndLine === range.startLine && clampedEndCol <= startCol) {
-    return null
-  }
-  return {
-    startLine: range.startLine,
-    startCol,
-    endLine: clampedEndLine,
-    endCol: clampedEndCol
-  }
+  endLine = Math.min(endLine, lines.length)
+  startCol = Math.min(startCol, lines[startLine - 1].length + 1)
+  endCol = Math.min(endCol, lines[endLine - 1].length + 1)
+  return startLine === endLine && endCol <= startCol
+    ? null
+    : { startLine, startCol, endLine, endCol }
 }
 
 export function lineColToOffset(
@@ -148,45 +130,24 @@ export function sourceOffsetsToLineRange(
 }
 
 export function isMarkdownWhitespaceCode(code: number): boolean {
-  return (
-    code === 32 ||
-    (code >= 9 && code <= 13) ||
-    code === 160 ||
-    code === 5760 ||
-    (code >= 8192 && code <= 8202) ||
-    code === 8232 ||
-    code === 8233 ||
-    code === 8239 ||
-    code === 8287 ||
-    code === 12288 ||
-    code === 65279
-  )
+  return /\s/.test(String.fromCharCode(code))
 }
 
 export function normalizeMarkdownVisibleText(value: string): string {
-  const parts: string[] = []
-  let previousWasWhitespace = false
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index)
-    if (isMarkdownWhitespaceCode(code)) {
-      if (parts.length > 0 && !previousWasWhitespace) {
-        parts.push(' ')
-      }
-      previousWasWhitespace = true
-      continue
-    }
-    parts.push(value.charAt(index))
-    previousWasWhitespace = false
-  }
-  if (parts.at(-1) === ' ') {
-    parts.pop()
-  }
-  return parts.join('')
+  return value.trim().replace(/\s+/g, ' ')
 }
 
 export function buildNormalizedVisibleTextMap(
   visibleText: string,
-  segments: readonly MarkdownVisibleSegment[]
+  segments: readonly MarkdownVisibleSegment[] = [
+    {
+      visibleStart: 0,
+      visibleEnd: visibleText.length,
+      sourceStart: 0,
+      sourceEnd: visibleText.length,
+      kind: 'text'
+    }
+  ]
 ): NormalizedVisibleTextMap {
   const chars: NormalizedVisibleTextCharSource[] = []
   const output: string[] = []
@@ -243,4 +204,102 @@ export function buildNormalizedVisibleTextMap(
   }
 
   return { text: output.join(''), chars }
+}
+
+const entities: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' '
+}
+const entityPattern = /&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([a-zA-Z]+));/g
+
+export function isNonRenderedHtmlComment(value: string): boolean {
+  let index = 0
+  while (index < value.length) {
+    if (isMarkdownWhitespaceCode(value.charCodeAt(index))) {
+      index++
+      continue
+    }
+    if (!value.startsWith('<!--', index)) {
+      return false
+    }
+    const close = value.indexOf('-->', index + 4)
+    if (close === -1) {
+      return true
+    }
+    index = close + 3
+  }
+  return true
+}
+
+function* htmlTags(html: string) {
+  let cursor = 0
+  while (cursor < html.length) {
+    const start = html.indexOf('<', cursor)
+    if (start === -1) {
+      break
+    }
+    const comment = html.startsWith('<!--', start)
+    const closing = comment ? '-->' : '>'
+    const end = html.indexOf(closing, start + (comment ? 4 : 1))
+    if (end === -1 && !comment) {
+      break
+    }
+    cursor = end === -1 ? html.length : end + closing.length
+    yield { start, end: cursor, comment }
+  }
+}
+
+export function extractHtmlBlockVisibleText(html: string): string {
+  const parts: string[] = []
+  let cursor = 0
+  for (const tag of htmlTags(html)) {
+    parts.push(html.slice(cursor, tag.start))
+    cursor = tag.end
+  }
+  parts.push(html.slice(cursor))
+  const text = parts.join(' ').replace(entityPattern, (full, hex, decimal, name) => {
+    if (name) {
+      return entities[name.toLowerCase()] ?? full
+    }
+    const code = Number.parseInt(hex ?? decimal, hex ? 16 : 10)
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full
+  })
+  return normalizeMarkdownVisibleText(text)
+}
+
+function detailsDepth(html: string): number {
+  let depth = 0
+  for (const tag of htmlTags(html)) {
+    if (tag.comment) {
+      continue
+    }
+    const head = html.slice(tag.start, Math.min(tag.end, tag.start + 12))
+    if (/^<details[\s/>]/i.test(head)) {
+      depth++
+    }
+    if (/^<\/details[\s/>]/i.test(head)) {
+      depth--
+    }
+  }
+  return depth
+}
+
+export function findClosingDetailsNodeIndex(
+  children: readonly { readonly type: string; readonly value?: string }[],
+  openIndex: number
+): number {
+  let depth = detailsDepth(children[openIndex].value ?? '')
+  for (let index = openIndex + 1; depth > 0 && index < children.length; index++) {
+    if (children[index].type === 'html') {
+      depth += detailsDepth(children[index].value ?? '')
+      if (depth <= 0) {
+        return index
+      }
+    }
+  }
+  return -1
 }

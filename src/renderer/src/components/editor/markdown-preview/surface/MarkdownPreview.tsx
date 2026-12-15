@@ -15,6 +15,7 @@ import { useMarkdownPreviewDocumentSearch } from '../search/use-markdown-preview
 import type { VirtualMarkdownPreviewNavigation } from '../viewport/use-markdown-preview-navigation'
 import { useMarkdownPreviewViewport } from '../viewport/use-markdown-preview-viewport'
 import { useMarkdownPreviewSelectionAgentActions } from '../../agent-selection/install-editor-selection-agent-actions'
+import { useMarkdownPreviewInlineChatAnchors } from '@/components/inline-chat/surfaces/use-markdown-preview-inline-chat-anchors'
 
 const EMPTY_MARKDOWN_DOCUMENTS: MarkdownDocument[] = []
 
@@ -95,7 +96,7 @@ export default function MarkdownPreview({
   // The open file's own workspace and path, so folder workspaces get the action too.
   const chatWorktreeId = sourceWorktreeId
   const chatRelativePath = sourceRelativePath
-  useMarkdownPreviewSelectionAgentActions({
+  const selection = {
     rootRef: foundation.rootRef,
     content: displayedContent,
     relativePath: chatRelativePath,
@@ -111,7 +112,26 @@ export default function MarkdownPreview({
       ...(inlineChatBaselineText !== undefined ? { baselineText: inlineChatBaselineText } : {}),
       ...(documentState.refreshing || inlineChatDisabled ? { disabled: true } : {})
     }
-  })
+  }
+  useMarkdownPreviewSelectionAgentActions(selection)
+  useMarkdownPreviewInlineChatAnchors(
+    {
+      ...selection.inlineChat,
+      fileId: inlineChatFileId ?? sourceFileId,
+      viewStateId: inlineChatViewStateId,
+      relativePath: chatRelativePath ?? '',
+      worktreeId: chatWorktreeId,
+      surfaceKind: 'markdown-preview',
+      liveText: displayedContent,
+      disabled:
+        selection.inlineChat.disabled ||
+        displayedContent !== content ||
+        (largePreview && !largeDocument)
+    },
+    rootRef,
+    foundation.bodyRef,
+    largeNavigationRef
+  )
 
   return (
     <MarkdownPreviewAnnotationContext value={annotationRenderers}>

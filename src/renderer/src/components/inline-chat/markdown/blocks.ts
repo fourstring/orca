@@ -1,4 +1,8 @@
 import remarkParse from 'remark-parse'
+import type { Editor } from '@tiptap/core'
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { forEachRichMarkdownVisibleTextSegment } from '../../editor/rich-markdown/review/rich-markdown-visible-text-map'
+import { getRichMarkdownSerializationDocument } from '../../editor/rich-markdown/schema/rich-markdown-trailing-paragraph'
 import { unified } from 'unified'
 import {
   readGitHubCalloutKind,
@@ -6,23 +10,16 @@ import {
 } from '../../../../../shared/github/markdown/github-callouts'
 import { MARKDOWN_REMARK_PLUGINS } from '../../editor/markdown-preview/render-tree/markdown-preview-plugins'
 import {
-  countDetailsTagNestingDelta,
   extractHtmlBlockVisibleText,
   findClosingDetailsNodeIndex,
-  isNonRenderedHtmlComment
-} from './markdown-html-block-text'
-import {
+  isNonRenderedHtmlComment,
   createMarkdownSourceLineIndex,
   normalizeMarkdownVisibleText,
   offsetToLineCol,
   type MarkdownSourceLineIndex,
   type MarkdownVisibleSegment
 } from './markdown-source-coordinates'
-import {
-  extractBlockVisibleSegments,
-  getAstNodeOffsets,
-  type MarkdownAstNode
-} from './markdown-source-span-scanner'
+import { extractBlockVisibleSegments, getAstNodeOffsets, type MarkdownAstNode } from './ast-spans'
 
 export type MarkdownBlockKind =
   | 'heading'
@@ -81,27 +78,18 @@ const markdownAstProcessor = unified().use(remarkParse).use(MARKDOWN_REMARK_PLUG
 const parsedDocumentCache = new Map<string, ParsedMarkdownSourceDocument>()
 
 function isNonRenderedTopLevelNode(node: MarkdownAstNode): boolean {
-  if (NON_RENDERED_TOP_LEVEL_NODE_TYPES.has(node.type)) {
-    return true
-  }
-  return node.type === 'html' ? isNonRenderedHtmlComment(node.value ?? '') : false
+  return (
+    NON_RENDERED_TOP_LEVEL_NODE_TYPES.has(node.type) ||
+    (node.type === 'html' && isNonRenderedHtmlComment(node.value ?? ''))
+  )
 }
 
-function classifyListKind(node: MarkdownAstNode): MarkdownBlockKind {
-  if (node.ordered) {
-    return 'ordered-list'
-  }
-  const hasTaskItem = (node.children ?? []).some((item) => typeof item.checked === 'boolean')
-  return hasTaskItem ? 'task-list' : 'bullet-list'
-}
+type Classification = Pick<
+  MarkdownSourceBlock,
+  'kind' | 'specialBlockKind' | 'headingLevel' | 'calloutKind' | 'codeLanguage'
+>
 
-function classifyBlock(node: MarkdownAstNode): {
-  kind: MarkdownBlockKind
-  specialBlockKind: MarkdownSpecialBlockKind | null
-  headingLevel?: number
-  calloutKind?: GitHubCalloutKind
-  codeLanguage?: string | null
-} | null {
+function classifyBlock(node: MarkdownAstNode): Classification | null {
   switch (node.type) {
     case 'heading':
       return {
@@ -110,7 +98,8 @@ function classifyBlock(node: MarkdownAstNode): {
         ...(typeof node.depth === 'number' ? { headingLevel: node.depth } : {})
       }
     case 'paragraph':
-      return { kind: 'paragraph', specialBlockKind: null }
+    case 'table':
+      return { kind: node.type, specialBlockKind: null }
     case 'blockquote': {
       const calloutKind = readGitHubCalloutKind(node.data?.hProperties?.dataCallout)
       return {
@@ -119,26 +108,22 @@ function classifyBlock(node: MarkdownAstNode): {
         ...(calloutKind ? { calloutKind } : {})
       }
     }
-    case 'list':
-      return { kind: classifyListKind(node), specialBlockKind: null }
-    case 'code': {
-      const normalizedLang = node.lang?.trim().toLowerCase() ?? null
-      let specialBlockKind: MarkdownSpecialBlockKind | null = null
-      if (normalizedLang === 'mermaid') {
-        specialBlockKind = 'mermaid'
-      } else if (normalizedLang === 'carousel') {
-        specialBlockKind = 'carousel'
-      }
-      return { kind: 'code', specialBlockKind, codeLanguage: normalizedLang }
+    case 'list': {
+      const task = node.children?.some((item) => typeof item.checked === 'boolean')
+      const kind = node.ordered ? 'ordered-list' : task ? 'task-list' : 'bullet-list'
+      return { kind, specialBlockKind: null }
     }
-    case 'table':
-      return { kind: 'table', specialBlockKind: null }
+    case 'code': {
+      const codeLanguage = node.lang?.trim().toLowerCase() ?? null
+      const specialBlockKind =
+        codeLanguage === 'mermaid' || codeLanguage === 'carousel' ? codeLanguage : null
+      return { kind: 'code', specialBlockKind, codeLanguage }
+    }
     case 'thematicBreak':
       return { kind: 'thematic-break', specialBlockKind: 'thematic-break' }
     case 'math':
-      return { kind: 'math', specialBlockKind: 'math' }
     case 'html':
-      return { kind: 'html', specialBlockKind: 'html' }
+      return { kind: node.type, specialBlockKind: node.type }
     case 'footnoteDefinition':
       return { kind: 'footnote-definition', specialBlockKind: 'footnote' }
     default:
@@ -164,19 +149,6 @@ function extractNodeVisibleText(node: MarkdownAstNode, lineIndex: MarkdownSource
     return ''
   }
   return extractBlockVisibleSegments(node, lineIndex, offsets.start, offsets.end).visibleText
-}
-
-function lineSpanFromOffsets(
-  lineIndex: MarkdownSourceLineIndex,
-  sourceStart: number,
-  sourceEnd: number
-): { startLine: number; endLine: number } {
-  const startLine = Math.max(1, offsetToLineCol(lineIndex, sourceStart).line)
-  const endLine = Math.max(
-    startLine,
-    offsetToLineCol(lineIndex, Math.max(sourceStart, sourceEnd - 1)).line
-  )
-  return { startLine, endLine }
 }
 
 function buildParsedMarkdownSourceDocument(markdownSource: string): ParsedMarkdownSourceDocument {
@@ -208,77 +180,43 @@ function extractParsedDocumentBlocks(
     if (isNonRenderedTopLevelNode(child)) {
       continue
     }
-    // Coalesce Orca `<details>...\n\nBody\n\n</details>` runs split by CommonMark HTML Type 6.
-    if (child.type === 'html') {
-      const openDelta = countDetailsTagNestingDelta(child.value ?? '')
-      if (openDelta > 0) {
-        const closeIdx = findClosingDetailsNodeIndex(children, childIdx, openDelta)
-        if (closeIdx !== -1) {
-          const startOffsets = getAstNodeOffsets(child, lineIndex)
-          const endOffsets = getAstNodeOffsets(children[closeIdx], lineIndex)
-          if (startOffsets && endOffsets) {
-            const visibleParts: string[] = []
-            for (let innerIdx = childIdx; innerIdx <= closeIdx; innerIdx += 1) {
-              const part = extractNodeVisibleText(children[innerIdx], lineIndex).trim()
-              if (part.length > 0) {
-                visibleParts.push(part)
-              }
-            }
-            const visibleText = visibleParts.join('\n')
-            const { startLine, endLine } = lineSpanFromOffsets(
-              lineIndex,
-              startOffsets.start,
-              endOffsets.end
-            )
-            blocks.push({
-              index: blocks.length,
-              kind: 'html',
-              startLine,
-              endLine,
-              sourceStartOffset: startOffsets.start,
-              sourceEndOffset: endOffsets.end,
-              specialBlockKind: 'html',
-              isSpecialRenderedBlock: true,
-              visibleText,
-              normalizedVisibleText: normalizeMarkdownVisibleText(visibleText),
-              segments: []
-            })
-            childIdx = closeIdx
-            continue
-          }
-        }
-      }
-    }
-
     const classification = classifyBlock(child)
     const offsets = getAstNodeOffsets(child, lineIndex)
     if (!classification || !offsets) {
       continue
     }
-    const { startLine, endLine } = lineSpanFromOffsets(lineIndex, offsets.start, offsets.end)
-    const extracted =
-      classification.kind === 'html'
-        ? { visibleText: extractHtmlBlockVisibleText(child.value ?? ''), segments: [] }
-        : extractBlockVisibleSegments(child, lineIndex, offsets.start, offsets.end)
+    const { start } = offsets
+    let { end } = offsets
+    let visibleText: string
+    let segments: readonly MarkdownVisibleSegment[] = []
+    if (classification.kind === 'html') {
+      const close = findClosingDetailsNodeIndex(children, childIdx)
+      const last = close < 0 ? null : getAstNodeOffsets(children[close], lineIndex)
+      if (last) {
+        visibleText = children
+          .slice(childIdx, close + 1)
+          .map((node) => extractNodeVisibleText(node, lineIndex).trim())
+          .filter(Boolean)
+          .join('\n')
+        childIdx = close
+        end = last.end
+      } else {
+        visibleText = extractHtmlBlockVisibleText(child.value ?? '')
+      }
+    } else {
+      ;({ visibleText, segments } = extractBlockVisibleSegments(child, lineIndex, start, end))
+    }
     blocks.push({
+      ...classification,
       index: blocks.length,
-      kind: classification.kind,
-      startLine,
-      endLine,
-      sourceStartOffset: offsets.start,
-      sourceEndOffset: offsets.end,
-      ...(classification.headingLevel !== undefined
-        ? { headingLevel: classification.headingLevel }
-        : {}),
-      ...(classification.calloutKind ? { calloutKind: classification.calloutKind } : {}),
-      ...(classification.codeLanguage !== undefined
-        ? { codeLanguage: classification.codeLanguage }
-        : {}),
-      specialBlockKind: classification.specialBlockKind,
+      startLine: offsetToLineCol(lineIndex, start).line,
+      endLine: offsetToLineCol(lineIndex, Math.max(start, end - 1)).line,
+      sourceStartOffset: start,
+      sourceEndOffset: end,
       isSpecialRenderedBlock: classification.specialBlockKind !== null,
-      visibleText: extracted.visibleText,
-      normalizedVisibleText: normalizeMarkdownVisibleText(extracted.visibleText),
-      segments: extracted.segments
+      visibleText,
+      normalizedVisibleText: normalizeMarkdownVisibleText(visibleText),
+      segments
     })
   }
 
@@ -312,4 +250,76 @@ export function parseMarkdownSourceDocument(
 
 export function extractMarkdownSourceBlocks(source: MarkdownSourceInput): MarkdownSourceBlock[] {
   return [...parseMarkdownSourceDocument(source).blocks]
+}
+
+export type ProseMirrorBlockDescriptor = {
+  readonly kind: string
+  readonly visibleText: string
+  readonly headingLevel?: number
+  readonly isEmpty?: boolean
+  readonly isSyntheticTrailingParagraph?: boolean
+}
+
+const BLOCK_HTML_OPEN_TAG_RE =
+  /^<(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:\s|\/?>|$)/i
+
+function describeBlock(block: ProseMirrorNode): ProseMirrorBlockDescriptor {
+  const kind = block.type.name
+  const { latex, value, level } = block.attrs
+  if (kind === 'blockMath') {
+    return { kind, visibleText: typeof latex === 'string' ? latex : '', isEmpty: false }
+  }
+  if (kind === 'rawMarkdownHtmlBlock') {
+    const raw = typeof value === 'string' ? value : ''
+    const isEmpty = isNonRenderedHtmlComment(raw)
+    return { kind, visibleText: isEmpty ? '' : extractHtmlBlockVisibleText(raw), isEmpty }
+  }
+  const parts: string[] = []
+  forEachRichMarkdownVisibleTextSegment(block, 0, block.content.size, (segment) => {
+    const atom = segment.kind === 'read-only-atom' ? block.nodeAt(segment.from) : null
+    if (atom?.type.name === 'rawMarkdownHtmlInline') {
+      if (/^<br\s*\/?>$/i.test(String(atom.attrs.value).trim())) {
+        parts.push('\n')
+      }
+    } else {
+      parts.push(segment.text)
+    }
+    return true
+  })
+  const visibleText = parts.join('')
+  if (kind !== 'paragraph') {
+    return { kind, visibleText, ...(typeof level === 'number' ? { headingLevel: level } : {}) }
+  }
+  const first = block.firstChild
+  if (
+    first?.type.name === 'rawMarkdownHtmlInline' &&
+    BLOCK_HTML_OPEN_TAG_RE.test(String(first.attrs.value).trim())
+  ) {
+    return { kind: 'html', visibleText, isEmpty: false }
+  }
+  let isEmpty = !visibleText.trim()
+  if (isEmpty) {
+    block.descendants((node) => {
+      if (
+        node.isLeaf &&
+        !node.isText &&
+        !['hardBreak', 'rawMarkdownHtmlInline'].includes(node.type.name)
+      ) {
+        isEmpty = false
+      }
+    })
+  }
+  return { kind, visibleText, isEmpty }
+}
+
+export function readProseMirrorTopLevelBlockDescriptors(
+  editor: Editor
+): ProseMirrorBlockDescriptor[] {
+  const { childCount } = getRichMarkdownSerializationDocument(editor)
+  const blocks: ProseMirrorBlockDescriptor[] = []
+  editor.state.doc.forEach((child, _offset, index) => {
+    const block = describeBlock(child)
+    blocks.push(index < childCount ? block : { ...block, isSyntheticTrailingParagraph: true })
+  })
+  return blocks
 }

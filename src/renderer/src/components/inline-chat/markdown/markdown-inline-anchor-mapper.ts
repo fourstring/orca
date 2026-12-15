@@ -2,20 +2,20 @@ import type { InlineChatLineRange } from '../../../../../shared/inline-chat/inli
 import {
   alignMarkdownBlocksWithProseMirror,
   normalizeProseMirrorBlockKind,
-  readProseMirrorTopLevelBlockDescriptors,
   type MarkdownBlockAlignmentPair,
-  type MarkdownProseMirrorBlockAlignment,
-  type ProseMirrorBlockDescriptor
-} from './markdown-block-alignment'
+  type MarkdownProseMirrorBlockAlignment
+} from './alignment'
 import {
   extractMarkdownSourceBlocks,
+  readProseMirrorTopLevelBlockDescriptors,
   parseMarkdownSourceDocument,
   type MarkdownBlockKind,
   type MarkdownSourceBlock,
   type MarkdownSourceInput,
   type MarkdownSpecialBlockKind,
-  type ParsedMarkdownSourceDocument
-} from './markdown-source-ast-blocks'
+  type ParsedMarkdownSourceDocument,
+  type ProseMirrorBlockDescriptor
+} from './blocks'
 import {
   buildNormalizedVisibleTextMap,
   lineColToOffset,
@@ -24,7 +24,7 @@ import {
   type MarkdownSpecialInlineKind,
   type MarkdownVisibleSegment
 } from './markdown-source-coordinates'
-import { findCalloutHeaderLine } from './markdown-source-line-prefixes'
+import { findCalloutHeaderLine } from './prefixes'
 import {
   combineBlockStreams,
   filterSegmentsToLineRange,

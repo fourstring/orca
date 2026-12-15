@@ -5148,6 +5148,17 @@ body[data-tab-create-menu-open] [data-contextual-tour-overlay='workspace-agent-s
   pointer-events: none;
 }
 
+.orca-markdown-chat-rail {
+  position: absolute;
+  inset: 0 6px auto auto;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.orca-markdown-chat-rail .orca-inline-chat-glyph-badge {
+  right: 0;
+}
+
 .orca-inline-chat-glyph-layer {
   position: absolute;
   inset: 0;

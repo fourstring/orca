@@ -1,8 +1,5 @@
 import type { InlineChatLineRange } from '../../../../../shared/inline-chat/inline-chat-types'
-import type {
-  MarkdownSourceBlock,
-  ParsedMarkdownSourceDocument
-} from './markdown-source-ast-blocks'
+import type { MarkdownSourceBlock, ParsedMarkdownSourceDocument } from './blocks'
 import {
   buildNormalizedVisibleTextMap,
   isMarkdownWhitespaceCode,
@@ -181,7 +178,7 @@ export function findNormalizedOccurrenceIndex(
   return fallbackMatch ?? 0
 }
 
-function findNthNormalizedOccurrence(
+export function findNthNormalizedOccurrence(
   haystack: string,
   needle: string,
   targetOccurrence: number
@@ -216,6 +213,36 @@ export function filterSegmentsToLineRange(
     (seg) => seg.sourceEnd > scopeStartOffset && seg.sourceStart < scopeEndOffset
   )
   return { visibleText: stream.visibleText, segments }
+}
+
+export function scopeVisibleOccurrence(
+  doc: ParsedMarkdownSourceDocument,
+  startLine: number,
+  endLine: number,
+  range: InlineChatLineRange,
+  needle: string
+) {
+  const blocks = doc.blocks.filter(
+    (block) => block.startLine <= endLine && block.endLine >= startLine
+  )
+  const stream = filterSegmentsToLineRange(
+    doc.lineIndex,
+    combineBlockStreams(blocks),
+    startLine,
+    endLine
+  )
+  const { text, chars } = buildNormalizedVisibleTextMap(stream.visibleText, stream.segments)
+  const start = lineColToOffset(doc.lineIndex, range.startLine, range.startCol)
+  const end = lineColToOffset(doc.lineIndex, range.endLine, range.endCol)
+  const slice = sliceStreamToSourceOffsets(stream, start, end)
+  const occurrence = findNormalizedOccurrenceIndex(
+    text,
+    needle,
+    slice.firstContentSourceStart ?? start,
+    slice.lastContentSourceEnd ?? end,
+    chars
+  )
+  return { text, occurrence }
 }
 
 export function resolveNeedleInBlockStream(

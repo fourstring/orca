@@ -45,6 +45,54 @@ import {
 } from './use-markdown-preview-navigation'
 
 import type { MarkdownPreviewDocumentClient } from '../document-worker/markdown-preview-document-client'
+import { revealMarkdownNavigationDetails } from '../../markdown/navigation/markdown-navigation-details'
+
+export function createMarkdownPreviewBlockReveal() {
+  let pending: { id: string; finish: (found: boolean) => void } | undefined
+  const cancel = () => pending?.finish(false)
+  const scroll = (element: HTMLElement) => {
+    revealMarkdownNavigationDetails(element)
+    element.scrollIntoView({ block: 'center', inline: 'nearest' })
+    return true
+  }
+  return {
+    cancel,
+    mounted(targets: Map<string, HTMLElement>) {
+      const target = pending && targets.get(pending.id)
+      if (target && pending) {
+        pending.finish(scroll(target))
+      }
+    },
+    reveal(
+      id: string,
+      element: HTMLElement | undefined,
+      line: number,
+      navigation: VirtualMarkdownPreviewNavigation | null
+    ) {
+      cancel()
+      if (element?.isConnected) {
+        return scroll(element)
+      }
+      if (!navigation) {
+        return false
+      }
+      return new Promise<boolean>((resolve) => {
+        const timer = window.setTimeout(cancel, 5000)
+        pending = {
+          id,
+          finish(found) {
+            window.clearTimeout(timer)
+            pending = undefined
+            resolve(found)
+          }
+        }
+        if (!navigation.sourceLine(line)) {
+          cancel()
+        }
+      })
+    }
+  }
+}
 
 const RenderedBlock = memo(function RenderedBlock({
   block,
