@@ -251,6 +251,7 @@ export function useInlineChatFloatingProjection(
           range: range ?? null,
           selectedRawText: raw,
           dirtyBuffer: snapshot,
+          section: win.section,
           indexBaselineKey
         },
         checkedSource,
@@ -261,6 +262,7 @@ export function useInlineChatFloatingProjection(
       raw,
       range,
       snapshot,
+      win.section,
       indexBaselineKey,
       viewTarget,
       checkedSource,

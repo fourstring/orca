@@ -7,8 +7,10 @@ import { formatNativeChatFileReference } from '../../../../shared/native-chat/in
 import { isAgentInlineImagePath } from '../../../../shared/native-chat/input/composer/agent-inline-image-types'
 import { resolveInlineChatSelectionEligibility } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
 import { deriveCombinedSectionTarget } from '@/components/editor/agent-selection/inline-chat-view-target-derivation'
-import { publishedIndexOid } from '@/components/editor/loading/editor-panel-content-types'
-import { flushInlineChatDirtySourceIfRegistered } from '@/components/editor/agent-selection/inline-chat-selection-verification'
+import {
+  flushInlineChatDirtySourceIfRegistered,
+  verifiedIndexSelectionOid
+} from '@/components/editor/agent-selection/inline-chat-selection-verification'
 import {
   prepareNativeChatSessionAttachmentUpload,
   uploadNativeChatSessionAttachmentPaths
@@ -23,7 +25,6 @@ import {
   readInlineChatDraftSource,
   type InlineChatDraftSource
 } from '@/store/slices/inline-chat/inline-chat-draft-source'
-import { normalizeInlineChatFileKeyPath } from '@/store/slices/inline-chat/inline-chat-store-keys'
 import {
   areFloatingWindowsEqual,
   areInlineChatViewTargetsEqual
@@ -36,11 +37,11 @@ import { isInlineChatCurrent } from './inline-chat-floating-owner'
 
 type DraftSelection = Pick<
   InlineChatFloatingDraftWindowState,
-  'range' | 'selectedRawText' | 'dirtyBuffer' | 'indexBaselineKey' | 'viewTarget'
+  'range' | 'selectedRawText' | 'dirtyBuffer' | 'indexBaselineKey' | 'viewTarget' | 'section'
 >
 
 export function matchesInlineChatDraftSource(
-  { range, selectedRawText, dirtyBuffer, indexBaselineKey, viewTarget }: DraftSelection,
+  { range, selectedRawText, dirtyBuffer, indexBaselineKey, viewTarget, section }: DraftSelection,
   source: InlineChatDraftSource | undefined,
   live?: { isDirty: boolean; liveText?: string },
   diskSignature?: string
@@ -61,7 +62,7 @@ export function matchesInlineChatDraftSource(
       source.liveText === undefined ||
       (dirtyBuffer.kind === 'full'
         ? source.liveText !== dirtyBuffer.content
-        : !doesInlineChatSelectionMatchBufferText(source.liveText, range, selectedRawText)))
+        : !section?.liveRevision || section.liveRevision !== source.section.liveRevision))
   ) {
     return false
   }
@@ -109,6 +110,17 @@ export function canSubmitInlineChatDraft(win: InlineChatFloatingDraftWindowState
   if (win.existingAnchorId || win.viewTarget.kind === 'commit') {
     return stillCurrent()
   }
+  if (win.viewTarget.kind === 'index') {
+    const state = useAppStore.getState()
+    const owner = inlineChatDraftOwner(state, win)
+    return Boolean(
+      stillCurrent() &&
+      owner &&
+      win.expectedIndexOid &&
+      verifiedIndexSelectionOid(state, win, owner.viewStateId) === win.expectedIndexOid &&
+      matchesInlineChatDraftSource(win, readInlineChatDraftSource(state, win))
+    )
+  }
   const side = win.isDiffOriginalSide
     ? 'original'
     : win.surfaceKind === 'monaco-diff-modified'
@@ -127,21 +139,6 @@ export function canSubmitInlineChatDraft(win: InlineChatFloatingDraftWindowState
       (combined && (!area || !readInlineChatDraftSource(state, win)?.section))
     ) {
       return null
-    }
-    if (win.viewTarget.kind === 'index') {
-      const path = combined ? win.section?.path : file?.relativePath
-      const oid = win.expectedIndexOid
-      const capable = state.inlineChatCapabilitiesByHost[win.hostId]?.supportsIndexProof
-      if (
-        !file ||
-        !path ||
-        !oid ||
-        !(capable ?? win.hostId === 'local') ||
-        normalizeInlineChatFileKeyPath(path) !== normalizeInlineChatFileKeyPath(win.filePath) ||
-        publishedIndexOid(state, file, path) !== oid
-      ) {
-        return null
-      }
     }
     const viewTarget =
       combined && file ? deriveCombinedSectionTarget(state, file, side, area) : undefined

@@ -148,6 +148,10 @@ function buildAnchorSelectionFields() {
   return {
     filePath: InlineChatRelativePathSchema,
     viewTarget: InlineChatViewTargetSchema,
+    expectedIndexOid: z
+      .string()
+      .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+      .optional(),
     range: InlineChatLineRangeSchema,
     selectedRawText: selectedText('Selected text exceeds 1 MiB limit'),
     selectedVisibleText: selectedText('Selected visible text exceeds 1 MiB limit')
@@ -190,6 +194,8 @@ function validateOptionsOrSelection(
 
 function validateAnchorSelectionInvariants(
   params: {
+    viewTarget: { kind: string }
+    expectedIndexOid?: string
     range: { startLine: number; endLine: number }
     mdBlockStartLine?: number | null
     mdBlockEndLine?: number | null
@@ -197,6 +203,9 @@ function validateAnchorSelectionInvariants(
   },
   ctx: z.RefinementCtx
 ): void {
+  if (params.expectedIndexOid !== undefined && params.viewTarget.kind !== 'index') {
+    ctx.addIssue({ code: 'custom', message: 'Index proof requires an index target' })
+  }
   if (
     params.mdBlockStartLine != null &&
     params.mdBlockEndLine != null &&
@@ -237,18 +246,11 @@ export const InlineChatCreateNewAnchorParams = lazyZodSchema(() =>
     .strictObject({
       ...buildSharedCreateThreadFields(),
       ...buildAnchorSelectionFields(),
-      expectedIndexOid: z
-        .string()
-        .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
-        .optional(),
       languageId: z.string().max(128).nullable().optional(),
       isDiffOriginalSide: z.boolean().optional()
     })
     .superRefine((params, ctx) => {
       validateAnchorSelectionInvariants(params, ctx)
-      if (params.expectedIndexOid !== undefined && params.viewTarget.kind !== 'index') {
-        ctx.addIssue({ code: 'custom', message: 'Index proof requires an index target' })
-      }
       validateOptionsOrSelection(params, ctx)
     })
 )

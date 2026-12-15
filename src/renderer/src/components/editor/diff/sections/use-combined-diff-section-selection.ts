@@ -1,4 +1,4 @@
-import { useContext, useId, type RefObject } from 'react'
+import { useContext, useId, useMemo, type RefObject } from 'react'
 import type { editor as monacoEditor } from 'monaco-editor'
 import { useAppStore } from '@/store/index'
 import { editorPlacementIndex } from '@/store/slices/editor/tabs/workspace-editor-files'
@@ -103,6 +103,10 @@ function resolveCombinedDiffSectionTarget(
   }
 }
 
+function captureSectionText(text: string, baselineText: string | null) {
+  return { text, baselineText, revision: Symbol('section-text') }
+}
+
 function canResolveDiffSection(section: DiffSection, visible: boolean): boolean {
   return (
     visible &&
@@ -153,22 +157,27 @@ export function useCombinedDiffSectionSelection(
       )
     : null
   const generation = loaded?.generation
+  const baselineText =
+    section.diffResult?.kind === 'text' && !isLargeDiffLimited
+      ? section.diffResult.modifiedContent
+      : null
+  const live = useMemo(
+    () => captureSectionText(section.modifiedContent, baselineText),
+    [section.modifiedContent, baselineText]
+  )
   const { key, area, contentGeneration = 0 } = section
   const owner = generation
     ? {
         key,
         area,
         generation,
+        liveRevision: live.revision,
         modelGeneration: contentGeneration,
         viewStateId,
         path: section.path,
         indexOid: loaded.indexOid
       }
     : undefined
-  const baselineText =
-    section.diffResult?.kind === 'text' && !isLargeDiffLimited
-      ? section.diffResult.modifiedContent
-      : null
   const resolve = (side: 'original' | 'modified') => {
     const sha = side === 'original' ? pr?.baseSha : pr?.headSha
     const viewTarget = isPR && sha ? { kind: 'commit' as const, commitSha: sha } : loaded?.[side]
@@ -218,8 +227,8 @@ export function useCombinedDiffSectionSelection(
       resolutionKey: primary?.defaultKey,
       workingTreeOldPath: primary?.request.workingTreeOldPath ?? null,
       disabled: !primary || isLargeDiffLimited || loaded?.stale === true,
-      baselineText,
-      liveText: section.modifiedContent,
+      baselineText: live.baselineText,
+      liveText: live.text,
       isDirty: section.dirty
     }
   }
@@ -271,7 +280,7 @@ export function useCombinedDiffSectionSelection(
     primarySurfaceKind: 'monaco-diff-modified',
     originalSurfaceKind: 'monaco-diff-original',
     baselineText,
-    liveText: section.modifiedContent,
+    liveText: live.text,
     primaryBaselineKey: computeMemoizedMutableInlineChatBaselineKey({
       viewTarget: primary.request.viewTarget,
       baselineText: loaded?.stale ? null : baselineText,

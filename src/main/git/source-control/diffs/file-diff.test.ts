@@ -6,11 +6,20 @@ import { removeTree } from '../../../../shared/file-write/windows-transient-lock
 import { installRealWorkerThreadChildProcesses } from '../../../worker-thread-child-process/worker-thread-child-process-real.test-fixtures'
 import { gitExecFileAsync } from '../../command-runner/git-exec-file'
 import { getDiff } from './file-diff'
+import { computeConservativeLineDiffHunks } from '../../../../shared/inline-chat/git-hunk-line-mapper'
 import { getStatus } from '../status/status-read'
 import { validateLocalDiffOldPath } from '../../../ipc/filesystem/source-control/filesystem-git-status-handlers'
 import { validateGitRelativeFilePath } from '../../../filesystem/local-file-io/filesystem-path-containment'
 import { validateRuntimeDiffOldPath } from '../../../runtime/integrations/git/runtime-git-diff-commands'
-import { InlineChatCreateParams } from '../../../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
+import {
+  InlineChatCreateParams,
+  InlineChatReanchorParams
+} from '../../../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
+import { InlineChatService } from '../../../inline-chat/inline-chat-service'
+import {
+  createInProcessInlineChatDbWorkerClient,
+  makeLocalInlineChatRuntime
+} from '../../../inline-chat/db-worker/inline-chat-db-worker.test-fixture'
 import { createInlineChatRepoIdentityResolver } from '../../../inline-chat/inline-chat-repo-identity'
 import { classifyInlineChatWorktreeSelection } from '../../../inline-chat/inline-chat-service-reanchor'
 
@@ -60,6 +69,214 @@ async function selectionRepo() {
   }
   return { repo, git, run, classify, init }
 }
+
+it('leaves SQLite history and the root session intact on stale HEAD or stale stage-zero reanchor', async () => {
+  const { repo, git, run, classify, init } = await selectionRepo()
+  const dbPath = join(repo, '.git', 'selection.db')
+  const client = createInProcessInlineChatDbWorkerClient()
+  const service = () =>
+    new InlineChatService({
+      runtime: makeLocalInlineChatRuntime(repo, 'git'),
+      dbPath,
+      dbWorkerClient: client,
+      domainDbPath: null,
+      getHost: () => null,
+      subscribeHostChanged: () => () => {}
+    })
+  let active: InlineChatService | undefined
+  try {
+    const headSha = await init('app.ts', 'old\n')
+    const prior = { kind: 'commit', commitSha: headSha }
+    const clean = { kind: 'working-tree', headSha }
+    const previous = await classify({ viewTarget: prior, selectedRawText: 'old' })
+    const seed = await client.openDatabase(dbPath)
+    const created = await seed.createAnchorAndThread(previous, {
+      sessionId: 'selection-session',
+      forkKind: 'root',
+      originWorkspaceId: `git::${repo}`,
+      originWorktreeIdentityKey: 'wt2:local:git-1'
+    })
+    const anchorId = created.anchor.id
+    const before = await seed.getAnchorWithDetails(anchorId)
+    expect(before?.threads).toEqual([created.thread])
+    expect(before?.anchor.reanchoredHistory).toEqual([])
+    await seed.close()
+    const blob = (text: string) => run(['hash-object', '-w', '--stdin'], text)
+    const stage = (oid: string) => git('update-index', '--cacheinfo', `100644,${oid},app.ts`)
+    const first = await blob('foo first\n')
+    const other = await blob('foo other\n')
+    await stage(first)
+    const disk = { viewTarget: clean, selectedRawText: 'old' }
+    expect(await classify(disk)).toMatchObject({ anchorKind: 'commit', originCommitSha: headSha })
+    const zip = await blob('zip\n')
+    const tree = await run(['mktree'], `100644 blob ${zip}\tapp.ts\n`)
+    const child = await git('commit-tree', tree, '-p', headSha, '-m', 'next')
+    await git('update-ref', 'HEAD', child)
+    const params = (selection: object) =>
+      InlineChatReanchorParams.parse({
+        anchorId,
+        worktree: `git::${repo}`,
+        filePath: 'app.ts',
+        range: { startLine: 1, startCol: 1, endLine: 1, endCol: 4 },
+        ...selection
+      })
+    active = service()
+    await expect(active.reanchor(params(disk))).rejects.toThrow(/HEAD has changed/)
+    await expect(
+      active.create(
+        InlineChatCreateParams.parse({
+          agent: 'codex',
+          worktree: `git::${repo}`,
+          filePath: 'app.ts',
+          range: params(disk).range,
+          ...disk
+        })
+      )
+    ).rejects.toThrow(/HEAD has changed/)
+    await expect(classify(disk)).rejects.toThrow(/HEAD has changed/)
+    await expect(classify({ viewTarget: { kind: 'index', headSha } })).rejects.toThrow(
+      /HEAD has changed/
+    )
+    expect(await classify({ viewTarget: prior, selectedRawText: 'old' })).toMatchObject({
+      originCommitSha: headSha
+    })
+    expect(await classify({ ...disk, viewTarget: { ...clean, headSha: child } })).toMatchObject({
+      anchorKind: 'uncommitted',
+      baseCommitSha: child
+    })
+    const request = params({
+      viewTarget: { kind: 'index', headSha: child },
+      selectedRawText: 'foo',
+      expectedIndexOid: first
+    })
+    const unchanged = async () => {
+      await active?.dispose()
+      const db = await client.openDatabase(dbPath, { fileMustExist: true })
+      expect(await db.getAnchorWithDetails(anchorId)).toEqual(before)
+      expect(await db.getThreadBySessionId('selection-session')).toEqual(created.thread)
+      await db.close()
+      active = service()
+    }
+    await unchanged()
+    for (const staged of [true, false]) {
+      await stage(first)
+      const shown = await getDiff(repo, 'app.ts', staged)
+      expect(staged ? shown.modifiedContent : shown.originalContent).toBe('foo first\n')
+      expect(shown.indexOid).toBe(first)
+      await stage(other)
+      await expect(active.reanchor(request)).rejects.toThrow(/index has changed/)
+      await unchanged()
+    }
+    await git('update-index', '--force-remove', '--', 'app.ts')
+    await expect(active.reanchor(request)).rejects.toThrow(/index has changed/)
+    await run(
+      ['update-index', '--index-info'],
+      `100644 ${first} 2\tapp.ts\n100644 ${other} 3\tapp.ts\n`
+    )
+    await expect(active.reanchor(request)).rejects.toThrow(/index has changed/)
+    await unchanged()
+    await stage(first)
+    await active.reanchor(request)
+    await active.dispose()
+    active = undefined
+    const verify = await client.openDatabase(dbPath, { fileMustExist: true })
+    const updated = await verify.getAnchorWithDetails(anchorId)
+    expect(updated?.anchor).toMatchObject({
+      anchorKind: 'uncommitted',
+      uncommittedSource: 'index',
+      baseCommitSha: child,
+      selectedLinesSha256: '3ed2dc893eb51fa2989cf4127c8a26345812a8f8793204e613214e9e5ca762c7'
+    })
+    expect(updated?.anchor.reanchoredHistory).toHaveLength(1)
+    expect(updated?.threads).toMatchObject([
+      { id: created.thread.id, sessionId: 'selection-session', anchorId }
+    ])
+    await verify.close()
+  } finally {
+    await active?.dispose()
+    client.dispose()
+    await removeTree(repo)
+  }
+})
+
+it('distinguishes compact selections with the same substring but different selected lines', async () => {
+  const { repo, git, run, init, classify } = await selectionRepo()
+  try {
+    const disk = `foo first\n${'ctx\n'.repeat(4)}`
+    const headSha = await init('app.ts', disk)
+    const stage = await run(['hash-object', '-w', '--stdin'], 'stage\n')
+    await git('update-index', '--cacheinfo', `100644,${stage},app.ts`)
+    const select = (line: string) => {
+      const suffix = `${'x'.repeat(1050)}\n`.repeat(1000)
+      const content = `${line}\n${'ctx\n'.repeat(4)}${suffix}`
+      return classify({
+        viewTarget: { kind: 'working-tree', headSha },
+        dirtyBuffer: {
+          kind: 'hunks',
+          hunks: computeConservativeLineDiffHunks(disk, content),
+          selectedLines: [line],
+          contextBefore: '',
+          contextAfter: 'ctx\nctx\nctx'
+        }
+      })
+    }
+    expect(await select('foo first')).toMatchObject({
+      anchorKind: 'commit',
+      originCommitSha: headSha
+    })
+    expect(await select('foo other')).toMatchObject({
+      anchorKind: 'uncommitted',
+      baseCommitSha: headSha,
+      originCommitSha: null,
+      selectedLinesSha256: '560f380bd4e8d41b5bfba8233f7bf2938c6fa36b6437947deed6195f870e9b3e'
+    })
+  } finally {
+    await removeTree(repo)
+  }
+})
+
+it('allows a null mutable HEAD for an unborn checkout and restricts reanchor proofs to index selections', async () => {
+  const { repo, git, classify } = await selectionRepo()
+  try {
+    await git('init', '-q')
+    await writeFile(join(repo, 'app.ts'), 'foo\n')
+    await git('add', '--', 'app.ts')
+    const oid = await git('rev-parse', ':0:app.ts')
+    const viewTarget = { kind: 'index', headSha: null }
+    expect(await classify({ viewTarget, expectedIndexOid: oid })).toMatchObject({
+      anchorKind: 'uncommitted',
+      baseCommitSha: null
+    })
+    const request = {
+      worktree: 'fixture',
+      anchorId: 'first',
+      filePath: 'app.ts',
+      viewTarget,
+      range: { startLine: 1, startCol: 1, endLine: 1, endCol: 4 },
+      selectedRawText: 'foo'
+    }
+    expect(InlineChatReanchorParams.parse(request)).toEqual(request)
+    for (const proof of [oid, 'a'.repeat(64)]) {
+      expect(
+        InlineChatReanchorParams.parse({ ...request, expectedIndexOid: proof }).expectedIndexOid
+      ).toBe(proof)
+    }
+    for (const proof of [null, '', 'f'.repeat(41), 'Z'.repeat(40)]) {
+      expect(
+        InlineChatReanchorParams.safeParse({ ...request, expectedIndexOid: proof }).success
+      ).toBe(false)
+    }
+    expect(
+      InlineChatReanchorParams.safeParse({
+        ...request,
+        viewTarget: { kind: 'working-tree', headSha: null },
+        expectedIndexOid: oid
+      }).success
+    ).toBe(false)
+  } finally {
+    await removeTree(repo)
+  }
+})
 
 it('classifies the index at the destination of RM even after the original path is staged again', async () => {
   const { repo, git, classify, init } = await selectionRepo()

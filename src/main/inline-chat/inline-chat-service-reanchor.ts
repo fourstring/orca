@@ -53,7 +53,8 @@ export type InlineChatSelectionClassifyParams = Pick<
   | 'mdBlockStartLine'
   | 'mdBlockEndLine'
   | 'dirtyBuffer'
-> & { expectedIndexOid?: string }
+  | 'expectedIndexOid'
+>
 
 export async function classifyInlineChatWorktreeSelection(
   ctx: Pick<InlineChatServiceMutationContext, 'repoIdentityResolver' | 'platform'>,
@@ -79,13 +80,12 @@ export async function classifyInlineChatWorktreeSelection(
   const { viewTarget } = params
   if (
     repoIdentity.kind === 'git' &&
-    (params.expectedIndexOid || params.dirtyBuffer) &&
     (viewTarget.kind === 'index' || viewTarget.kind === 'working-tree') &&
-    viewTarget.headSha &&
+    viewTarget.headSha !== null &&
     viewTarget.headSha !==
       (await resolveGitHeadSha(repoIdentity.repoRoot, {
         signal,
-        wslDistro: repoIdentity.wslDistro
+        wslDistro: repoIdentity.wslDistro ?? worktree.wslDistro
       }))
   ) {
     throw new Error('HEAD has changed. Select the text again and reopen Inline chat.')

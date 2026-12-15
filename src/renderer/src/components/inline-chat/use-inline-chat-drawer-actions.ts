@@ -171,6 +171,7 @@ export function useInlineChatDrawerActions(
       const captured = captureDrawerLiveSelection(p)
       const payload = buildVerifiedDrawerReanchorPayload({
         ...p,
+        state: useAppStore.getState(),
         anchorId: item.anchor.anchorId,
         captured
       })

@@ -14,17 +14,112 @@ import {
 import { getRuntimeEnvironmentRevision } from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
 import { resolveInlineChatRpcTarget } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import { publishedIndexOid } from '../loading/editor-panel-content-types'
-import { sameSectionOwner } from '@/store/slices/inline-chat/inline-chat-store-keys'
+import {
+  normalizeInlineChatFileKeyPath,
+  sameSectionOwner
+} from '@/store/slices/inline-chat/inline-chat-store-keys'
+import type { AppState } from '@/store/types'
 import {
   EMPTY_EDITOR_BUFFER_VIEW_INDEX,
   type EditorBufferViewIndex
 } from '@/store/slices/editor/buffers/editor-buffer-views'
 import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/inline-chat-store-types'
-import type { ResolvedInlineChatSelectionEligibility } from './inline-chat-selection-eligibility'
+import {
+  resolveInlineChatSelectionEligibility,
+  type ResolvedInlineChatSelectionEligibility
+} from './inline-chat-selection-eligibility'
 
 export type BuildInlineChatDirtyBufferResult =
   | { readonly ok: true; readonly dirtyBuffer: InlineChatDirtyBufferPayload | undefined }
   | { readonly ok: false }
+
+type IndexSelection = Pick<
+  ResolvedInlineChatSelectionEligibility,
+  | 'hostId'
+  | 'worktree'
+  | 'worktreeId'
+  | 'fileId'
+  | 'filePath'
+  | 'viewTarget'
+  | 'section'
+  | 'surfaceKind'
+  | 'isDiffOriginalSide'
+>
+
+export function verifiedIndexSelectionOid(
+  state: AppState,
+  owner: IndexSelection,
+  viewStateId: string | null | undefined
+): string | null {
+  const {
+    hostId,
+    worktreeId,
+    fileId,
+    filePath,
+    section,
+    surfaceKind,
+    viewTarget,
+    isDiffOriginalSide
+  } = owner
+  const file = state.openFiles.find(
+    (entry) => entry.id === fileId && entry.worktreeId === worktreeId
+  )
+  const target = resolveInlineChatRpcTarget(hostId)
+  const capabilities = state.inlineChatCapabilitiesByHost[hostId]
+  const path = section ? section.path : file?.relativePath
+  if (
+    !file ||
+    !path ||
+    !target ||
+    !viewStateId ||
+    viewTarget.kind !== 'index' ||
+    capabilities?.supported === false ||
+    !(capabilities?.supportsIndexProof ?? target.kind === 'local') ||
+    normalizeInlineChatFileKeyPath(filePath) !== normalizeInlineChatFileKeyPath(path) ||
+    surfaceKind !== (isDiffOriginalSide ? 'monaco-diff-original' : 'monaco-diff-modified') ||
+    Boolean(section) !== Boolean(file.diffSource?.startsWith('combined-')) ||
+    (section && section.viewStateId !== viewStateId) ||
+    !isCurrentInlineChatSection(state, owner)
+  ) {
+    return null
+  }
+  const current = resolveInlineChatSelectionEligibility({
+    state,
+    worktreeId,
+    relativePath: filePath,
+    side: isDiffOriginalSide ? 'original' : 'modified',
+    context: { fileId, surfaceKind, viewTarget: section ? viewTarget : undefined }
+  })
+  if (
+    !current ||
+    current.hostId !== hostId ||
+    current.worktree !== owner.worktree ||
+    current.viewTarget.kind !== 'index' ||
+    current.viewTarget.headSha !== viewTarget.headSha
+  ) {
+    return null
+  }
+  const revision =
+    target.kind === 'environment' ? getRuntimeEnvironmentRevision(target.environmentId) : undefined
+  if (target.kind === 'environment' && revision === undefined) {
+    return null
+  }
+  const source = findInlineChatSource(
+    inlineChatSourceKey(owner),
+    file.filePath,
+    viewStateId,
+    revision,
+    section
+  )
+  const oid = source?.section?.indexOid ?? source?.indexOid
+  return source?.baselineKey &&
+    source.surfaceKind === surfaceKind &&
+    sameSectionOwner(section, source.section) &&
+    oid &&
+    oid === publishedIndexOid(state, file, path)
+    ? oid
+    : null
+}
 
 export function isCurrentSectionSelection(eligible: ResolvedInlineChatSelectionEligibility) {
   const { section, viewTarget, hostId, openFile, liveText } = eligible
@@ -32,6 +127,9 @@ export function isCurrentSectionSelection(eligible: ResolvedInlineChatSelectionE
     return true
   }
   const state = useAppStore.getState()
+  if (viewTarget.kind === 'index') {
+    return verifiedIndexSelectionOid(state, eligible, section.viewStateId) !== null
+  }
   if (!openFile || !isCurrentInlineChatSection(state, eligible)) {
     return false
   }
@@ -45,13 +143,7 @@ export function isCurrentSectionSelection(eligible: ResolvedInlineChatSelectionE
     revision,
     section
   )
-  return (
-    !!source?.baselineKey &&
-    (viewTarget.kind === 'index'
-      ? !!section.indexOid &&
-        section.indexOid === publishedIndexOid(state, openFile, eligible.filePath)
-      : liveText === source.liveText)
-  )
+  return !!source?.baselineKey && liveText === source.liveText
 }
 
 export type InlineChatOfferOwnerSnapshot = {
