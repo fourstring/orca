@@ -221,31 +221,29 @@ export function resolveMonacoInlineChatTarget(
   const effectiveIsChangesMode =
     input.isChangesMode ?? (resolvedOpenFile?.mode === 'edit' && input.side !== undefined)
   let effectiveFilePath = normalizeInlineChatFileKeyPath(eligible.filePath)
-  let effectiveOldPath = input.workingTreeOldPath
-    ? normalizeInlineChatFileKeyPath(input.workingTreeOldPath)
+  const renamePaths = resolvedOpenFile
+    ? resolveEditorPanelInlineChatRenamePaths({
+        state,
+        activeFile: resolvedOpenFile,
+        gitStatusEntries,
+        hostId: eligible.hostId,
+        worktreeId: eligible.worktreeId,
+        filePath: effectiveFilePath,
+        primaryViewTarget: eligible.viewTarget,
+        isChangesMode: effectiveIsChangesMode
+      })
     : null
-  if (resolvedOpenFile) {
-    const renamePaths = resolveEditorPanelInlineChatRenamePaths({
-      state,
-      activeFile: resolvedOpenFile,
-      gitStatusEntries,
-      hostId: eligible.hostId,
-      worktreeId: eligible.worktreeId,
-      filePath: effectiveFilePath,
-      primaryViewTarget: eligible.viewTarget,
-      isChangesMode: effectiveIsChangesMode
-    })
-    if (input.side === 'original' && renamePaths.originalFilePath) {
-      effectiveFilePath = normalizeInlineChatFileKeyPath(renamePaths.originalFilePath)
-    }
-    if (input.workingTreeOldPath === undefined) {
-      const rawOldPath =
-        input.side === 'original'
-          ? renamePaths.originalWorkingTreeOldPath
-          : renamePaths.workingTreeOldPath
-      effectiveOldPath = rawOldPath ? normalizeInlineChatFileKeyPath(rawOldPath) : null
-    }
+  if (input.side === 'original' && renamePaths?.originalFilePath) {
+    effectiveFilePath = normalizeInlineChatFileKeyPath(renamePaths.originalFilePath)
   }
+  const effectiveOldPath = validateDistinctOldPath(
+    input.workingTreeOldPath !== undefined
+      ? input.workingTreeOldPath
+      : input.side === 'original'
+        ? renamePaths?.originalWorkingTreeOldPath
+        : renamePaths?.workingTreeOldPath,
+    effectiveFilePath
+  )
   const request: ResolveInlineChatFileInput = {
     hostId: eligible.hostId,
     worktree: eligible.worktree,

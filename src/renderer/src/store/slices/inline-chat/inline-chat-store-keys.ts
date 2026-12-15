@@ -3,6 +3,7 @@ import {
   canonicalExecutionHostId,
   type ExecutionHostId
 } from '../../../../../shared/execution-host/execution-host'
+import { validateInlineChatRelativePath } from '../../../../../shared/inline-chat/inline-chat-path-validation'
 import type { InlineChatViewTarget } from '../../../../../shared/inline-chat/inline-chat-types'
 import { getRuntimeTargetForFileOwner } from '@/lib/files/access/file-owner-runtime-target'
 import { resolveOwner } from '@/lib/workspace/ownership/resolve-owner'
@@ -55,6 +56,85 @@ export function buildInlineChatFileResolutionKey(input: InlineChatFileResolution
     : ''
   const includeOther = input.includeNonAncestorUnanchored === true ? '1' : '0'
   return `${hostId}\0${worktree}\0${filePath}\0${viewKey}\0${oldPath}\0${includeOther}`
+}
+
+export type InlineChatFileResolutionBaseInput = Omit<
+  InlineChatFileResolutionKeyInput,
+  'workingTreeOldPath' | 'includeNonAncestorUnanchored'
+>
+
+export type ParsedInlineChatFileResolutionKeyOptions = {
+  readonly workingTreeOldPath?: string
+  readonly includeNonAncestorUnanchored: boolean
+}
+
+export function parseInlineChatFileResolutionKeyOptions(
+  base: InlineChatFileResolutionBaseInput,
+  resolutionKey: string | null | undefined
+): ParsedInlineChatFileResolutionKeyOptions | null {
+  if (!resolutionKey || resolutionKey.length < 2) {
+    return null
+  }
+  const tailFlag = resolutionKey.at(-1)
+  if (resolutionKey.at(-2) !== '\0' || (tailFlag !== '0' && tailFlag !== '1')) {
+    return null
+  }
+  const canonicalBase: InlineChatFileResolutionBaseInput = {
+    hostId: base.hostId,
+    worktree: base.worktree,
+    filePath: base.filePath,
+    viewTarget: base.viewTarget
+  }
+  const prefix = buildInlineChatFileResolutionKey(canonicalBase).slice(0, -2)
+  if (!resolutionKey.startsWith(prefix) || resolutionKey.length < prefix.length + 2) {
+    return null
+  }
+  const rawOldPath = resolutionKey.slice(prefix.length, -2)
+  let workingTreeOldPath: string | undefined
+  if (rawOldPath.length > 0) {
+    const validated = validateInlineChatRelativePath(rawOldPath)
+    if (!validated.ok || validated.path === normalizeInlineChatFileKeyPath(base.filePath)) {
+      return null
+    }
+    workingTreeOldPath = validated.path
+  }
+  const includeNonAncestorUnanchored = tailFlag === '1'
+  const rebuilt = buildInlineChatFileResolutionKey({
+    ...canonicalBase,
+    workingTreeOldPath,
+    includeNonAncestorUnanchored
+  })
+  if (rebuilt !== resolutionKey) {
+    return null
+  }
+  return {
+    ...(workingTreeOldPath ? { workingTreeOldPath } : {}),
+    includeNonAncestorUnanchored
+  }
+}
+
+export function resolveFloatingWindowResolutionTarget(
+  base: InlineChatFileResolutionBaseInput,
+  resolutionKey: string | null | undefined,
+  savedRequest:
+    | Pick<InlineChatFileResolutionKeyInput, 'workingTreeOldPath' | 'includeNonAncestorUnanchored'>
+    | undefined
+): {
+  readonly key: string
+  readonly workingTreeOldPath: string | undefined
+  readonly includeNonAncestorUnanchored: boolean
+} {
+  const defaultKey = buildInlineChatFileResolutionKey(base)
+  const saved =
+    savedRequest && buildInlineChatFileResolutionKey({ ...savedRequest, ...base }) === resolutionKey
+      ? savedRequest
+      : null
+  const resolvedOptions = saved ?? parseInlineChatFileResolutionKeyOptions(base, resolutionKey)
+  return {
+    key: resolvedOptions ? (resolutionKey ?? defaultKey) : defaultKey,
+    workingTreeOldPath: resolvedOptions?.workingTreeOldPath,
+    includeNonAncestorUnanchored: resolvedOptions?.includeNonAncestorUnanchored ?? false
+  }
 }
 
 export function buildInlineChatRepoSubscriptionKey(

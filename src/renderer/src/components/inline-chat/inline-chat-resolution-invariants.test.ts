@@ -11,7 +11,11 @@ import type { InlineChatEligibilityStoreState } from '@/components/editor/agent-
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import { createInlineChatResolutionActions } from '@/store/slices/inline-chat/inline-chat-resolution-actions'
 import { InlineChatResolutionQueue } from '@/store/slices/inline-chat/inline-chat-resolution-queue'
-import { buildInlineChatFileResolutionKey } from '@/store/slices/inline-chat/inline-chat-store-keys'
+import {
+  buildInlineChatFileResolutionKey,
+  parseInlineChatFileResolutionKeyOptions,
+  resolveFloatingWindowResolutionTarget
+} from '@/store/slices/inline-chat/inline-chat-store-keys'
 import type {
   InlineChatFileResolutionEntry,
   InlineChatFileResolutionRequest,
@@ -48,15 +52,26 @@ function createDeferred<T>(): Deferred<T> {
 
 type PendingTransportCall = {
   readonly filePath: string
+  readonly workingTreeOldPath?: string
+  readonly includeNonAncestorUnanchored?: boolean
   readonly deferred: Deferred<ResolveInlineChatsForFileResult>
 }
 
 const pendingCalls: PendingTransportCall[] = []
 
 vi.mock('@/runtime/inline-chat/inline-chat-rpc-client', () => ({
-  resolveInlineChatsForFile: (params: { filePath: string }) => {
+  resolveInlineChatsForFile: (params: {
+    filePath: string
+    workingTreeOldPath?: string
+    includeNonAncestorUnanchored?: boolean
+  }) => {
     const deferred = createDeferred<ResolveInlineChatsForFileResult>()
-    pendingCalls.push({ filePath: params.filePath, deferred })
+    pendingCalls.push({
+      filePath: params.filePath,
+      workingTreeOldPath: params.workingTreeOldPath,
+      includeNonAncestorUnanchored: params.includeNonAncestorUnanchored,
+      deferred
+    })
     return deferred.promise
   }
 }))
@@ -142,6 +157,10 @@ function createRealResolutionHarness() {
     actions,
     getEntry: (key: string): InlineChatFileResolutionEntry | undefined =>
       state.inlineChatFileResolutions[key],
+    getFloatingWindow: () => state.inlineChatFloatingWindow,
+    setFloatingWindow: (win: AppState['inlineChatFloatingWindow']) => {
+      state.inlineChatFloatingWindow = win
+    },
     subscribeKey: (key: string, listener: () => void): (() => void) => {
       let prev = state.inlineChatFileResolutions[key]
       const onChange = (): void => {
@@ -471,6 +490,34 @@ describe('inline-chat production queue, actions, and coordinator invariants', ()
     )
     expect(changesModifiedCachedFallback?.eligible.resolutionKey).toBe(modifiedIncludeOtherKey)
 
+    // Explicit workingTreeOldPath is validated via validateDistinctOldPath after effectiveFilePath finalization.
+    const resolveExplicit = (
+      workingTreeOldPath: string,
+      side: 'original' | 'modified' = 'modified'
+    ) =>
+      resolveMonacoInlineChatTarget(
+        makeEligibilityState([editRenamed]),
+        editRenamed,
+        renameEntries,
+        {
+          relativePath: 'src/new.ts',
+          worktreeId: 'wt-1',
+          fileId: 'f-edit',
+          side,
+          workingTreeOldPath
+        }
+      )
+    expect(resolveExplicit('src/new.ts')?.request.workingTreeOldPath).toBeUndefined()
+    const sameAsOriginal = resolveExplicit('src/old.ts', 'original')
+    expect(sameAsOriginal?.request.filePath).toBe('src/old.ts')
+    expect(sameAsOriginal?.request.workingTreeOldPath).toBeUndefined()
+    for (const invalidOldPath of ['../escape.ts', '/abs/old.ts', 'src\\old.ts', '']) {
+      expect(resolveExplicit(invalidOldPath)?.request.workingTreeOldPath).toBeUndefined()
+    }
+    expect(resolveExplicit('src/custom-old.ts')?.request.workingTreeOldPath).toBe(
+      'src/custom-old.ts'
+    )
+
     // 2) CombinedDiffViewer forwards combinedSectionArea ('staged' -> index, 'unstaged' -> working-tree).
     const makeCombinedTab = (combinedAreaFilter: 'staged' | 'unstaged'): OpenFile => ({
       id: `f-combined-${combinedAreaFilter}`,
@@ -671,5 +718,155 @@ describe('inline-chat production queue, actions, and coordinator invariants', ()
       )
     ).toBe('a1')
     expect(readControlledMonacoActiveAnchorId(win, { relativePath: '' }, anchors)).toBe('a1')
+  })
+
+  it('recovers workingTreeOldPath and includeNonAncestorUnanchored from uncached resolutionKey and syncs floating snapshot', async () => {
+    const hostId: ExecutionHostId = LOCAL_EXECUTION_HOST_ID
+    const base = {
+      hostId,
+      worktree: 'id:wt-1',
+      filePath: 'src/new.ts',
+      viewTarget: { kind: 'working-tree' as const, headSha: HEAD_SHA }
+    }
+    const keyOf = (workingTreeOldPath?: string, includeNonAncestorUnanchored = false) =>
+      buildInlineChatFileResolutionKey({
+        ...base,
+        ...(workingTreeOldPath ? { workingTreeOldPath } : {}),
+        includeNonAncestorUnanchored
+      })
+    const keyWithOldFalse = keyOf('src/old.ts', false)
+    const keyWithOldTrue = keyOf('src/old.ts', true)
+    const keyEmptyFalse = keyOf(undefined, false)
+    const keyEmptyTrue = keyOf(undefined, true)
+
+    expect(parseInlineChatFileResolutionKeyOptions(base, keyWithOldFalse)).toEqual({
+      workingTreeOldPath: 'src/old.ts',
+      includeNonAncestorUnanchored: false
+    })
+    expect(parseInlineChatFileResolutionKeyOptions(base, keyWithOldTrue)).toEqual({
+      workingTreeOldPath: 'src/old.ts',
+      includeNonAncestorUnanchored: true
+    })
+    expect(parseInlineChatFileResolutionKeyOptions(base, keyEmptyFalse)).toEqual({
+      includeNonAncestorUnanchored: false
+    })
+    expect(parseInlineChatFileResolutionKeyOptions(base, keyEmptyTrue)).toEqual({
+      includeNonAncestorUnanchored: true
+    })
+
+    // Reject null/empty, same-as-filePath, invalid relative paths, malformed tails, and mismatched bases.
+    const prefix = keyEmptyFalse.slice(0, -2)
+    for (const badKey of [
+      null,
+      '',
+      `${prefix}src/new.ts\0` + '0',
+      `${prefix}../escape.ts\0` + '0',
+      `${prefix}/abs.ts\0` + '0',
+      `${prefix}src\\old.ts\0` + '0',
+      `${prefix}src/old.ts\0` + '2',
+      `${prefix}0`
+    ]) {
+      expect(parseInlineChatFileResolutionKeyOptions(base, badKey)).toBeNull()
+    }
+    expect(
+      parseInlineChatFileResolutionKeyOptions(
+        { ...base, filePath: 'src/other.ts' },
+        keyWithOldFalse
+      )
+    ).toBeNull()
+
+    // Uncached controlled badge click / post-eviction restore on renamed file preserves workingTreeOldPath & syncs snapshot.
+    const harness = createRealResolutionHarness()
+    const win: InlineChatFloatingThreadWindowState = {
+      mode: 'thread',
+      hostId: LOCAL_EXECUTION_HOST_ID,
+      worktree: 'id:wt-1',
+      worktreeId: 'wt-1',
+      fileId: 'f-1',
+      filePath: 'src/new.ts',
+      viewTarget: { kind: 'working-tree', headSha: HEAD_SHA },
+      resolutionKey: keyWithOldFalse,
+      surfaceKind: 'monaco-diff-modified',
+      anchorId: 'a1',
+      threadId: 't1',
+      sessionId: 's1',
+      anchorSnapshot: null,
+      anchorRect: null
+    }
+    harness.setFloatingWindow(win)
+    expect(harness.getEntry(keyWithOldFalse)).toBeUndefined()
+
+    const resolvedTarget = resolveFloatingWindowResolutionTarget(
+      base,
+      win.resolutionKey,
+      harness.getEntry(win.resolutionKey ?? '')?.request
+    )
+    expect(resolvedTarget).toEqual({
+      key: keyWithOldFalse,
+      workingTreeOldPath: 'src/old.ts',
+      includeNonAncestorUnanchored: false
+    })
+
+    const resolvePromise = harness.actions.resolveInlineChatFile({
+      ...base,
+      workingTreeOldPath: resolvedTarget.workingTreeOldPath,
+      includeNonAncestorUnanchored: resolvedTarget.includeNonAncestorUnanchored
+    })
+    const rpc = pendingCalls.shift()
+    expect(rpc?.filePath).toBe('src/new.ts')
+    expect(rpc?.workingTreeOldPath).toBe('src/old.ts')
+    expect(rpc?.includeNonAncestorUnanchored).toBeUndefined()
+
+    const baseResult = makeResult(['a1'], 12)
+    const syncedResult: ResolveInlineChatsForFileResult = {
+      ...baseResult,
+      anchored: baseResult.anchored.map((anchor) => ({
+        ...anchor,
+        anchorFilePath: 'src/new.ts',
+        threads: [
+          {
+            threadId: 't1',
+            anchorId: 'a1',
+            sessionId: 's1',
+            parentThreadId: null,
+            forkSourceItemId: null,
+            forkKind: 'root',
+            originWorkspaceId: 'wt-1',
+            originWorktreeIdentityKey: 'id:wt-1',
+            isForeignWorktree: false,
+            agentId: 'claude',
+            supportsPermissionMode: true,
+            liveState: 'idle',
+            title: 'Renamed thread',
+            messageCount: 1,
+            createdAt: 1_760_000_000_000,
+            updatedAt: 1_760_000_000_000
+          }
+        ]
+      }))
+    }
+    rpc?.deferred.resolve(syncedResult)
+    await resolvePromise
+
+    expect(harness.getEntry(keyWithOldFalse)?.status).toBe('ready')
+    const updatedWin = harness.getFloatingWindow()
+    expect(updatedWin?.mode).toBe('thread')
+    if (updatedWin?.mode === 'thread') {
+      expect(updatedWin.anchorSnapshot?.anchorId).toBe('a1')
+      expect(updatedWin.anchorSnapshot?.resolution).toEqual({
+        kind: 'anchored',
+        currentStartLine: 12,
+        currentStartCol: 1,
+        currentEndLine: 12,
+        currentEndCol: 7
+      })
+    }
+
+    // Uncached key with includeNonAncestorUnanchored=true recovers both options.
+    expect(resolveFloatingWindowResolutionTarget(base, keyWithOldTrue, undefined)).toEqual({
+      key: keyWithOldTrue,
+      workingTreeOldPath: 'src/old.ts',
+      includeNonAncestorUnanchored: true
+    })
   })
 })
