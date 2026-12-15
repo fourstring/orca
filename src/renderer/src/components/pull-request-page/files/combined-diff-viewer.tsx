@@ -17,6 +17,10 @@ import type { editor as monacoEditor } from 'monaco-editor'
 import { useTranslate } from '@/i18n/use-translate'
 import { useDocumentDarkTheme } from '@/hooks/theme/use-document-dark-theme'
 import { DiffSectionItem } from '@/components/editor/diff/sections/DiffSectionItem'
+import {
+  PRDiffInlineChatContext,
+  usePRDiffInlineChat
+} from '@/components/editor/diff/sections/diff-section-item-props'
 import { CombinedDiffFileTree } from '../../editor/combined-diff/browse-files/combined-diff-file-tree'
 import { useCombinedDiffSectionIndexMap } from '../../editor/combined-diff/resolve-changes/use-combined-diff-section-index-map'
 import { handleCombinedDiffFileTreeNavigation } from '../../editor/combined-diff/browse-files/combined-diff-file-tree-navigation'
@@ -44,21 +48,11 @@ import { usePRFileSectionHeights } from './section-heights'
 import { usePRFileActiveSection } from './active-section'
 import { openPullRequestFileOnGitHub } from './github-file-link'
 
-export function PRFilesCombinedDiffViewer({
-  files,
-  comments,
-  repoPath,
-  repoId,
-  sourceContext,
-  prNumber,
-  prRepo,
-  prUrl,
-  headSha,
-  baseSha,
-  pendingViewedPaths,
-  onCommentAdded,
-  onViewedChange
-}: PRFilesCombinedDiffViewerProps): React.JSX.Element {
+export function PRFilesCombinedDiffViewer(
+  props: PRFilesCombinedDiffViewerProps
+): React.JSX.Element {
+  const { repoPath, repoId, sourceContext, prNumber, prRepo, prUrl, headSha, baseSha } = props
+  const { files, comments, pendingViewedPaths, onCommentAdded, onViewedChange } = props
   const t = useTranslate()
   const isDark = useDocumentDarkTheme()
   const openSectionTitle = t(
@@ -124,6 +118,7 @@ export function PRFilesCombinedDiffViewer({
   ].join('\0')
   const [sections, setSections] = useState<DiffSection[]>([])
   const [sideBySide, setSideBySide] = useState(false)
+  const chat = usePRDiffInlineChat(props, setSideBySide)
   const [fileTreeCollapsed, setFileTreeCollapsed] = useState(false)
   const treeToggle = useUserFileTreeToggle(fileTreeCollapsed, setFileTreeCollapsed)
   const [sectionHeights, setSectionHeights] = usePRFileSectionHeights(entrySignature)
@@ -329,7 +324,9 @@ export function PRFilesCombinedDiffViewer({
     [headSha, onCommentAdded, prNumber, prRepo, repoId, repoPath, sourceContext]
   )
 
-  return (
+  const imageUploadAddress = () =>
+    githubCommentImageUploadAddress({ repoPath, repoId, sourceContext, type: 'pr', prRepo })
+  const body = (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <PRFilesDiffToolbar
         files={files}
@@ -392,15 +389,7 @@ export function PRFilesCombinedDiffViewer({
                     openSection={openFileOnGitHub}
                     openSectionTitle={openSectionTitle}
                     renderHeaderTrailingContent={renderViewedCheckbox}
-                    imageUploadAddress={() =>
-                      githubCommentImageUploadAddress({
-                        repoPath,
-                        repoId,
-                        sourceContext,
-                        type: 'pr',
-                        prRepo
-                      })
-                    }
+                    imageUploadAddress={imageUploadAddress}
                     onAddLineComment={handleAddLineComment}
                     addLineCommentLabel={addLineCommentLabel}
                     addLineCommentPlaceholder={addLineCommentPlaceholder}
@@ -418,4 +407,5 @@ export function PRFilesCombinedDiffViewer({
       </div>
     </div>
   )
+  return <PRDiffInlineChatContext value={chat}>{body}</PRDiffInlineChatContext>
 }

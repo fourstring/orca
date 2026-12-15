@@ -27,7 +27,7 @@ import type {
   InlineChatFloatingGeometry,
   InlineChatFloatingViewport
 } from './inline-chat-store-keys'
-import type { InlineChatReanchors } from './inline-chat-reanchor-lifetime'
+import type { InlineChatReanchors } from './inline-chat-slice-commit'
 
 export type { InlineChatFloatingGeometry, InlineChatFloatingViewport }
 

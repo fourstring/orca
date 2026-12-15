@@ -21,7 +21,8 @@ import { useDiffSectionLayoutMetrics } from './useDiffSectionLayoutMetrics'
 import { getLiveDiffSectionRenderLimit } from './diff-section-live-render-limit'
 import { useDiffSectionFallbackCleanup } from './useDiffSectionFallbackCleanup'
 import { submitDiffSectionComment } from './diff-section-comment-submit'
-import type { DiffSectionItemProps } from './diff-section-item-props'
+import { useDiffSectionVisibility, type DiffSectionItemProps } from './diff-section-item-props'
+import { InlineChatSectionDrawer } from '../../../inline-chat/InlineChatSectionDrawer'
 import { useDiffSectionModelLifecycle } from './use-diff-section-model-lifecycle'
 import { hasLayoutBox } from '@/lib/list-interaction/virtualized-hidden-row-measurement'
 import { DiffSectionSaveConflictBar } from './DiffSectionSaveConflictBar'
@@ -36,6 +37,8 @@ export function DiffSectionItem({
   sectionHeight,
   worktreeId,
   combinedDiffFileId,
+  viewStateId,
+  toggleSideBySide,
   workspaceRootPath,
   isSurfaceVisible = true,
   noteSource = NO_RESOURCE_EVIDENCE,
@@ -103,7 +106,8 @@ export function DiffSectionItem({
     [resolvedFilePath, resolvedOriginalFilePath, section.contentGeneration, section.key, worktreeId]
   )
 
-  const [modifiedEditor, setModifiedEditor] = useState<monacoEditor.ICodeEditor | null>(null)
+  const [mountedDiff, setMountedDiff] = useState<monacoEditor.IStandaloneDiffEditor | null>(null)
+  const modifiedEditor = mountedDiff?.getModifiedEditor() ?? null
   const diffEditorRef = useRef<monacoEditor.IStandaloneDiffEditor | null>(null)
   const lineNumberOptionsSubRef = useRef<{ dispose: () => void } | null>(null)
   const notifyLspSaveRef = useRef<
@@ -216,11 +220,23 @@ export function DiffSectionItem({
     isLargeDiffLimited,
     setSectionHeights
   })
-  useCombinedDiffSectionSelection(diffEditorRef, modifiedEditor, section, language, worktreeId, {
-    fileId: combinedDiffFileId,
-    runtimeEnvironmentId: noteSource.runtimeEnvironmentId,
-    isLargeDiffLimited
-  })
+  const { ref, inViewport } = useDiffSectionVisibility(setSectionRootNode)
+  const drawer = useCombinedDiffSectionSelection(
+    diffEditorRef,
+    mountedDiff,
+    section,
+    language,
+    worktreeId,
+    {
+      fileId: combinedDiffFileId,
+      viewStateId,
+      toggleSideBySide,
+      runtimeEnvironmentId: noteSource.runtimeEnvironmentId,
+      isLargeDiffLimited,
+      sideBySide,
+      visible: isSurfaceVisible && inViewport
+    }
+  )
 
   const handleMount: DiffOnMount = (editor, _monaco) => {
     diffEditorRef.current = editor
@@ -267,7 +283,7 @@ export function DiffSectionItem({
       markDiffLayoutReady()
     }
 
-    setModifiedEditor(modified)
+    setMountedDiff(editor)
     // Monaco disposes inner editors on unmount; clear state so decorators and drafts cannot retain a disposed instance.
     modified.onDidDispose(() => {
       contentSizeSub.dispose()
@@ -282,7 +298,7 @@ export function DiffSectionItem({
       if (modifiedEditorsRef.current.get(index) === modified) {
         modifiedEditorsRef.current.delete(index)
       }
-      setModifiedEditor(null)
+      setMountedDiff(null)
     })
 
     if (!isEditable) {
@@ -343,7 +359,7 @@ export function DiffSectionItem({
   const sectionPreviewTarget = previewTarget?.(section) ?? null
 
   return (
-    <div ref={setSectionRootNode} className="border-b border-border">
+    <div ref={ref} className="border-b border-border">
       <DiffSectionHeader
         path={section.path}
         dirty={section.dirty}
@@ -361,7 +377,12 @@ export function DiffSectionItem({
             ? { target: sectionPreviewTarget, onOpen: () => onOpenPreview(section, index) }
             : undefined
         }
-        trailingContent={renderHeaderTrailingContent?.(section, index)}
+        trailingContent={
+          <>
+            {drawer && <InlineChatSectionDrawer {...drawer} triggerDensity="section" />}
+            {renderHeaderTrailingContent?.(section, index)}
+          </>
+        }
       />
 
       {section.saveConflict && (

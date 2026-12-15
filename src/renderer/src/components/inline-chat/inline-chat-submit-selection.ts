@@ -6,6 +6,7 @@ import {
 import { formatNativeChatFileReference } from '../../../../shared/native-chat/input/composer/agent-image-paste'
 import { isAgentInlineImagePath } from '../../../../shared/native-chat/input/composer/agent-inline-image-types'
 import { resolveInlineChatSelectionEligibility } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
+import { deriveCombinedSectionTarget } from '@/components/editor/agent-selection/inline-chat-view-target-derivation'
 import { flushInlineChatDirtySourceIfRegistered } from '@/components/editor/agent-selection/inline-chat-selection-verification'
 import {
   prepareNativeChatSessionAttachmentUpload,
@@ -103,14 +104,24 @@ export function canSubmitInlineChatDraft(win: InlineChatFloatingDraftWindowState
     : win.surfaceKind === 'monaco-diff-modified'
       ? 'modified'
       : undefined
-  const eligible = () =>
-    resolveInlineChatSelectionEligibility({
-      state: useAppStore.getState(),
+  const eligible = () => {
+    const state = useAppStore.getState()
+    const file = state.openFiles.find((entry) => entry.id === win.fileId)
+    const combined = side && file?.diffSource?.startsWith('combined-')
+    const area = win.viewTarget.kind === 'index' && side === 'modified' ? 'staged' : 'unstaged'
+    const viewTarget =
+      combined && file ? deriveCombinedSectionTarget(state, file, side, area) : undefined
+    if (combined && !viewTarget) {
+      return null
+    }
+    return resolveInlineChatSelectionEligibility({
+      state,
       relativePath: win.filePath,
       worktreeId: win.worktreeId,
       side,
-      context: { fileId: win.fileId, surfaceKind: win.surfaceKind }
+      context: { fileId: win.fileId, surfaceKind: win.surfaceKind, viewTarget }
     })
+  }
   const initial = eligible()
   if (!initial || initial.hostId !== win.hostId || !win.fileId || initial.fileId !== win.fileId) {
     return false

@@ -48,6 +48,7 @@ import { useDiffViewerSelection } from '../../agent-selection/install-editor-sel
 import {
   buildDiffViewerInlineChatSelectionMeta,
   useDiffEditorEffectiveSideBySide,
+  useDiffInlineChatAnchors,
   useDiffViewerRenderLimit
 } from './diff-viewer-inline-chat-state'
 
@@ -106,7 +107,7 @@ export default function DiffViewer({
   useLayoutEffect(() => {
     diffWordWrapRef.current = diffWordWrap
   }, [diffWordWrap])
-  const [modifiedEditor, setModifiedEditor] = useState<editor.ICodeEditor | null>(null)
+  const modifiedEditor = mountedDiffEditor?.getModifiedEditor() ?? null
   useEffect(() => {
     const models = diffEditorRef.current?.getModel()
     applyModelLanguage([models?.original, models?.modified], language)
@@ -133,7 +134,6 @@ export default function DiffViewer({
       unregisterDiffEditor(fallenBackEditor)
     }
     setMountedDiffEditor(null)
-    setModifiedEditor(null)
   }, [unregisterDiffEditor])
 
   const currentDiffModelPaths = useDiffViewerLargeDiffLifecycle({
@@ -233,13 +233,14 @@ export default function DiffViewer({
     modelOwnerKey,
     runtimeEnvironmentId: noteSource.runtimeEnvironmentId,
     effectiveSideBySide,
-    baseDisabled: inlineChatDisabled || renderLimit.limited,
+    baseDisabled: inlineChatDisabled || renderLimit.limited || !modelOwnerKey,
     originalDisabled: inlineChatOriginalDisabled,
     modifiedDisabled: inlineChatModifiedDisabled,
     modifiedRequireProvenLiveDraft: inlineChatModifiedRequireLiveDraft,
     baselineText: inlineChatBaselineText
   })
   useDiffViewerSelection(diffEditorRef, modifiedEditor, sel)
+  useDiffInlineChatAnchors(mountedDiffEditor, sel, originalContent, modifiedContent)
 
   const handleMount: DiffOnMount = useCallback(
     (diffEditor, monaco) => {
@@ -274,7 +275,6 @@ export default function DiffViewer({
         unregisterDiffEditor(diffEditor)
         diffEditorRef.current = null
         setMountedDiffEditor(null)
-        setModifiedEditor(null)
       })
       diffEditor.onDidDispose(preserveDiffViewStateAcrossModelSwaps(diffEditor).dispose)
       // Before the content listener attaches, so reconciling never reads as a user edit.
@@ -283,7 +283,6 @@ export default function DiffViewer({
       setupCopy(originalEditor, monaco, filePath, propsRef)
       setupCopy(modifiedEditor, monaco, filePath, propsRef)
       setMountedDiffEditor(diffEditor)
-      setModifiedEditor(modifiedEditor)
 
       // Restore cursor and selection across both panes alongside scroll.
       const savedViewState = diffViewStateCache.get(modelKey)

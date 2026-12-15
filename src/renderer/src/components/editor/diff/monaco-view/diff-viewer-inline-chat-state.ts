@@ -5,6 +5,13 @@ import {
   type LargeDiffRenderLimit
 } from '../../../../../../shared/source-control/diff/large-diff-render-limit'
 import type { InlineChatEligibilityStoreState } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
+import type { DiffViewerSelectionMeta } from '../../agent-selection/install-editor-selection-agent-actions'
+import { useInlineChatEligibilityStoreState } from '@/components/inline-chat/inline-chat-floating-workspace-path'
+import {
+  useMonacoInlineChatAnchors,
+  type MonacoInlineChatAnchorEditor
+} from '@/components/inline-chat/surfaces/use-monaco-inline-chat-anchors'
+import { registerInlineChatSurface } from '@/components/inline-chat/inline-chat-surface-registry'
 import type {
   DiffContent,
   FileContent
@@ -16,12 +23,9 @@ import {
 import { useAppStore } from '@/store/index'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import {
-  selectDetectedWorktreesByRepo,
-  selectFolderWorkspaces,
-  selectWorktreesByRepo
-} from '@/store/workspaces/catalog/workspace-record-fields'
-import {
   buildDiffViewerInlineChatSelectionMeta,
+  revealDiffInlineChatAnchor,
+  type DiffRevealEditor,
   isStaleLiveDraftWithinByteLimit,
   readEffectiveDraftTextForOpenFile,
   resolveFileContentTargetFreshness,
@@ -94,7 +98,7 @@ export function useDiffEditorEffectiveSideBySide(
     readonly effective: boolean
   }>({ editor: null, requested: requestedSideBySide, effective: requestedSideBySide })
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const diffEditor = mountedDiffEditor ? diffEditorRef.current : null
     if (!diffEditor) {
       return undefined
@@ -133,16 +137,70 @@ export function useDiffEditorEffectiveSideBySide(
     observed.editor === mountedDiffEditor &&
     observed.requested === requestedSideBySide
     ? observed.effective
-    : requestedSideBySide
+    : false
+}
+
+type DiffAnchorEditor = DiffRevealEditor & MonacoInlineChatAnchorEditor
+
+export function useDiffInlineChatAnchors(
+  diff: { getOriginalEditor(): DiffAnchorEditor; getModifiedEditor(): DiffAnchorEditor } | null,
+  meta: DiffViewerSelectionMeta,
+  originalContent: string,
+  modifiedContent: string
+): void {
+  const {
+    worktreeId,
+    relativePath,
+    viewStateId,
+    sectionKey,
+    originalInlineChat: original,
+    modifiedInlineChat: modified
+  } = meta
+  const sideBySide = meta.effectiveDiffLayout === 'side-by-side'
+  const originalDisabled = !sideBySide || original?.disabled === true
+  const modifiedDisabled = modified?.disabled === true
+  const fileId = modified?.fileId ?? null
+  useMonacoInlineChatAnchors({
+    ...original,
+    worktreeId,
+    relativePath: sectionKey ? (meta.originalRelativePath ?? relativePath) : relativePath,
+    side: 'original',
+    editor: diff && !originalDisabled ? diff.getOriginalEditor() : null,
+    baselineText: originalContent
+  })
+  useMonacoInlineChatAnchors({
+    ...modified,
+    worktreeId,
+    relativePath,
+    side: 'modified',
+    editor: diff && !modifiedDisabled ? diff.getModifiedEditor() : null,
+    liveText: modifiedContent
+  })
+  useEffect(() => {
+    if (!diff || !fileId || sectionKey) {
+      return
+    }
+    const handles = (['original', 'modified'] as const).map((side) => {
+      const disabled = side === 'original' ? originalDisabled : modifiedDisabled
+      return registerInlineChatSurface({
+        fileId,
+        viewStateId: viewStateId ?? null,
+        side,
+        surfaceKind: side === 'original' ? 'monaco-diff-original' : 'monaco-diff-modified',
+        hasLiveSelection: () => false,
+        captureVerifiedSelection: () => null,
+        revealAnchor: (request) =>
+          revealDiffInlineChatAnchor(disabled ? null : diff, request, sideBySide)
+      })
+    })
+    return () => handles.forEach((handle) => handle.dispose())
+  }, [diff, fileId, modifiedDisabled, originalDisabled, sectionKey, sideBySide, viewStateId])
 }
 
 const EMPTY_DRAFT_STORE_STATE: Pick<
   InlineChatEligibilityStoreState,
   'editorDrafts' | 'editorBufferIdOf' | 'editorBufferViews'
 > = {}
-
-const EMPTY_INLINE_CHAT_FILE_RESOLUTIONS: InlineChatEligibilityStoreState['inlineChatFileResolutions'] =
-  {}
 
 export function useDiffContentTargetFreshness(
   openFile: OpenFile,
@@ -154,22 +212,11 @@ export function useDiffContentTargetFreshness(
   }
 ): DiffContentTargetFreshness {
   const [draftLimitCache] = useState<StaleDraftByteLimitCache>(() => ({}))
-  const gitStatusHead = useAppStore((s) => s.gitStatusHeadByWorktree[openFile.worktreeId])
-  const gitBranchSummary = useAppStore(
-    (s) => s.gitBranchCompareSummaryByWorktree[openFile.worktreeId]
-  )
-  const repos = useAppStore((s) => s.repos)
-  const worktreesByRepo = useAppStore(selectWorktreesByRepo)
-  const detectedWorktreesByRepo = useAppStore(selectDetectedWorktreesByRepo)
-  const folderWorkspaces = useAppStore(selectFolderWorkspaces)
-  const projectGroups = useAppStore((s) => s.projectGroups)
-  const runtimeEnvironments = useAppStore((s) => s.runtimeEnvironments)
-  const runtimeEnvironmentCatalogHydrated = useAppStore((s) => s.runtimeEnvironmentCatalogHydrated)
-  const removedRuntimeEnvironmentIds = useAppStore((s) => s.removedRuntimeEnvironmentIds)
-  const openFiles = useAppStore((s) => s.openFiles)
-  const activeFileId = useAppStore((s) => s.activeFileId)
-  const getKnownWorktreeById = useAppStore((s) => s.getKnownWorktreeById)
-  const inlineChatCapabilitiesByHost = useAppStore((s) => s.inlineChatCapabilitiesByHost)
+  const { state, gitStatusEntries } = useInlineChatEligibilityStoreState({
+    enabled: true,
+    worktreeId: openFile.worktreeId,
+    fileId: openFile.id
+  })
   const trackLiveDraft =
     diffContent?.isStale === true ||
     options?.fileContent?.isStale === true ||
@@ -177,27 +224,11 @@ export function useDiffContentTargetFreshness(
   const staleLiveDraft = useAppStore((s) =>
     trackLiveDraft ? readEffectiveDraftTextForOpenFile(s, openFile) : undefined
   )
-  const state: InlineChatEligibilityStoreState = {
-    repos,
-    worktreesByRepo,
-    detectedWorktreesByRepo,
-    folderWorkspaces,
-    projectGroups,
-    runtimeEnvironments,
-    runtimeEnvironmentCatalogHydrated,
-    removedRuntimeEnvironmentIds,
-    openFiles,
-    activeFileId,
-    getKnownWorktreeById,
-    inlineChatCapabilitiesByHost,
-    inlineChatFileResolutions: EMPTY_INLINE_CHAT_FILE_RESOLUTIONS,
-    gitStatusHeadByWorktree:
-      gitStatusHead !== undefined ? { [openFile.worktreeId]: gitStatusHead } : {},
-    gitBranchCompareSummaryByWorktree:
-      gitBranchSummary !== undefined ? { [openFile.worktreeId]: gitBranchSummary } : {}
-  }
   return resolveDiffContentTargetFreshness({
-    state,
+    state: {
+      ...state,
+      gitStatusByWorktree: gitStatusEntries ? { [openFile.worktreeId]: gitStatusEntries } : {}
+    },
     openFile,
     diffContent,
     fileContent: options?.fileContent,

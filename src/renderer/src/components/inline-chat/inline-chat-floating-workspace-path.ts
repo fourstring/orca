@@ -278,6 +278,8 @@ export function useInlineChatEligibilityStoreState(args: {
   const removedRuntimeEnvironmentIds = useAppStore((s) => s.removedRuntimeEnvironmentIds)
   const getKnownWorktreeById = useAppStore((s) => s.getKnownWorktreeById)
   const capabilitiesByHost = useAppStore((s) => s.inlineChatCapabilitiesByHost)
+  const openFiles = fileId ? (openFile ? [openFile] : EMPTY_OPEN_FILES) : scopedOpenFiles
+  const activeFileId = openFile?.id ?? null
 
   return {
     openFile,
@@ -289,8 +291,8 @@ export function useInlineChatEligibilityStoreState(args: {
         worktreeId && gitBranchCompareSummary !== undefined
           ? { [worktreeId]: gitBranchCompareSummary }
           : {},
-      openFiles: fileId ? (openFile ? [openFile] : EMPTY_OPEN_FILES) : scopedOpenFiles,
-      activeFileId: openFile?.id ?? null,
+      openFiles,
+      activeFileId,
       ...(draftOwnerFile ? { editorDrafts, editorBufferIdOf, editorBufferViews } : {}),
       repos,
       worktreesByRepo,

@@ -1,4 +1,10 @@
 import type { WorkspaceResource } from '@/lib/workspace/ownership/workspace-copy-owner'
+import type { editor } from 'monaco-editor'
+import type {
+  InlineChatRevealAnchorRequest,
+  InlineChatRevealAnchorOutcome
+} from '@/components/inline-chat/inline-chat-reveal-contract'
+import { COMBINED_DIFF_VIEWPORT_SELECTOR } from '../../combined-diff/scroll-viewport/combined-diff-viewport'
 import type { InlineChatEligibilityStoreState } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
 import type { FileContent } from '@/components/editor/loading/editor-panel-content-types'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
@@ -172,6 +178,70 @@ export function buildDiffViewerInlineChatSelectionMeta(args: {
       ...(args.baselineText !== undefined ? { baselineText: args.baselineText } : {})
     }
   }
+}
+
+export type DiffRevealEditor = Pick<
+  editor.ICodeEditor,
+  | 'setSelection'
+  | 'revealLineInCenter'
+  | 'focus'
+  | 'getTopForLineNumber'
+  | 'getContainerDomNode'
+  | 'getScrollTop'
+> & { getModel(): Pick<editor.ITextModel, 'getLineCount'> | null }
+
+export function revealDiffInlineChatAnchor(
+  diff: { getOriginalEditor(): DiffRevealEditor; getModifiedEditor(): DiffRevealEditor } | null,
+  request: InlineChatRevealAnchorRequest,
+  sideBySide: boolean
+): InlineChatRevealAnchorOutcome {
+  if (request.isUnifiedOriginalOnly || (request.side === 'original' && !sideBySide)) {
+    return { handled: false, reason: 'requires-side-by-side' }
+  }
+  if (request.anchor.resolution.kind !== 'anchored') {
+    return { handled: false, reason: 'unanchored' }
+  }
+  const target = request.side === 'original' ? diff?.getOriginalEditor() : diff?.getModifiedEditor()
+  const model = target?.getModel()
+  const { startLine, startCol, endLine, endCol } = request.range
+  if (!target || !model || startLine < 1 || endLine > model.getLineCount()) {
+    return { handled: false, reason: 'unavailable' }
+  }
+  target.setSelection({
+    startLineNumber: startLine,
+    startColumn: startCol,
+    endLineNumber: endLine,
+    endColumn: endCol
+  })
+  if (
+    request.expandHiddenRegions &&
+    diff &&
+    'showAllUnchangedRegions' in diff &&
+    typeof diff.showAllUnchangedRegions === 'function' &&
+    startLine > 1 &&
+    target.getTopForLineNumber(startLine) === target.getTopForLineNumber(startLine - 1)
+  ) {
+    diff.showAllUnchangedRegions()
+  }
+  target.revealLineInCenter(startLine)
+  target.focus()
+  if (request.sectionKey) {
+    const node = target.getContainerDomNode()
+    const viewport = node.closest(COMBINED_DIFF_VIEWPORT_SELECTOR)
+    const center = (): void => {
+      if (!viewport || !node.isConnected || target.getModel() !== model) {
+        return
+      }
+      const offset = node.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+      viewport.scrollTop +=
+        offset +
+        target.getTopForLineNumber(startLine) -
+        target.getScrollTop() -
+        viewport.clientHeight / 2
+    }
+    window.requestAnimationFrame(() => window.requestAnimationFrame(center))
+  }
+  return { handled: true }
 }
 
 export type DiffViewerProps = {

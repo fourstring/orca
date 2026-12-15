@@ -117,6 +117,14 @@ export function doesFloatingWindowBelongToSameDrawerOwner(
   if (owner.worktreeId.length === 0 && win.worktree !== owner.normalizedWorktree) {
     return false
   }
+  if (
+    state.openFiles.some(
+      (file) => file.id === owner.fileId && file.diffSource?.startsWith('combined-')
+    ) &&
+    matchFloatingWindowTargetSide(win, owner) === null
+  ) {
+    return false
+  }
   if (owner.viewStateId !== null) {
     if (win.rememberedOwner?.editorTabId && win.rememberedOwner.editorTabId !== owner.viewStateId) {
       return false

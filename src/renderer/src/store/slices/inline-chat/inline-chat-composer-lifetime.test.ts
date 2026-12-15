@@ -4,7 +4,7 @@ import type {
   InlineChatReanchorResult
 } from '../../../../../shared/inline-chat/inline-chat-types'
 import * as rpc from '@/runtime/inline-chat/inline-chat-rpc-client'
-import { applyInlineChatSubscriptionEvent } from './inline-chat-subscription-event-apply'
+import { applyInlineChatSubscriptionEvent } from './inline-chat-store'
 import { buildInlineChatFileResolutionKey } from './inline-chat-store-keys'
 import { resolveInlineChatCreation, settleCreatedInlineChat } from './inline-chat-created-window'
 import {

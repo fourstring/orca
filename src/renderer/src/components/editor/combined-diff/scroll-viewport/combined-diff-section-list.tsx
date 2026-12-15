@@ -1,20 +1,84 @@
 import { combinedDiffViewportAttributes, combinedDiffRowAttributes } from './combined-diff-viewport'
 import type React from 'react'
-import { useMemo } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Virtualizer } from '@tanstack/react-virtual'
 import { joinPath } from '@/lib/path'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import type { DiffComment } from '../../../../../../shared/file-review/diff-comment-types'
 import type { DiffCommentOwner } from '@/store/slices/diff-comments/diff-comment-owner'
 import { DiffSectionItem } from '../../diff/sections/DiffSectionItem'
-import type { DiffSectionItemProps } from '../../diff/sections/diff-section-item-props'
+import {
+  CombinedDiffRevealContext,
+  type DiffSectionItemProps
+} from '../../diff/sections/diff-section-item-props'
+import type { InlineChatRevealAnchorRequest } from '@/components/inline-chat/inline-chat-reveal-contract'
 import { DiffNotesSendMenu } from '../../diff/review/DiffNotesSendMenu'
 import { diffSectionPreviewTarget } from '../../diff/sections/diff-section-preview'
 import type { DiffSection } from '../../diff/sections/diff-section-types'
 import type { CombinedDiffScrollThumb } from './use-combined-diff-scrollbar'
 import { useTranslate } from '@/i18n/use-translate'
 
+function useSectionNavigation(
+  sections: readonly DiffSection[],
+  virtualizer: Virtualizer<HTMLDivElement, Element>,
+  toggleSection: (index: number) => void,
+  visible: boolean
+) {
+  const active = useRef<{
+    request: InlineChatRevealAnchorRequest
+    resolve: (handled: boolean) => void
+  } | null>(null)
+  const [pending, setPending] = useState<InlineChatRevealAnchorRequest | null>(null)
+  const finish = useCallback((request: InlineChatRevealAnchorRequest, handled: boolean) => {
+    if (active.current?.request === request) {
+      active.current.resolve(handled)
+      active.current = null
+      setPending(null)
+    }
+  }, [])
+  const navigate = useCallback((request: InlineChatRevealAnchorRequest) => {
+    active.current?.resolve(false)
+    return new Promise<boolean>((resolve) => {
+      active.current = { request, resolve }
+      setPending(request)
+    })
+  }, [])
+  useLayoutEffect(() => {
+    if (!pending) {
+      return
+    }
+    const index = sections.findIndex((section) => section.key === pending.sectionKey)
+    const section = sections[index]
+    if (
+      !visible ||
+      !section ||
+      section.error ||
+      section.largeDiffRenderLimit?.limited ||
+      section.diffResult?.kind === 'binary' ||
+      section.loadOnDemand
+    ) {
+      finish(pending, false)
+      return
+    }
+    if (section.collapsed) {
+      toggleSection(index)
+    }
+    virtualizer.scrollToIndex(index, { align: 'start' })
+  }, [finish, pending, sections, toggleSection, virtualizer, visible])
+  useLayoutEffect(() => {
+    if (!pending) {
+      return
+    }
+    const timeout = window.setTimeout(() => finish(pending, false), 15000)
+    return () => window.clearTimeout(timeout)
+  }, [finish, pending])
+  useLayoutEffect(() => () => active.current?.resolve(false), [])
+  return useMemo(() => ({ navigate, pending, finish }), [finish, navigate, pending])
+}
+
 export function CombinedDiffSectionList({
+  viewStateId,
+  toggleSideBySide,
   activeGroupId,
   canOpenWorkspaceFileBrowserForPath,
   commentOwner,
@@ -45,6 +109,8 @@ export function CombinedDiffSectionList({
   toggleSection,
   virtualizer
 }: {
+  viewStateId: string
+  toggleSideBySide: () => void
   activeGroupId: string | undefined
   canOpenWorkspaceFileBrowserForPath: (path: string) => boolean
   commentOwner: DiffCommentOwner | null
@@ -76,6 +142,7 @@ export function CombinedDiffSectionList({
   virtualizer: Virtualizer<HTMLDivElement, Element>
 }): React.JSX.Element {
   const t = useTranslate()
+  const navigation = useSectionNavigation(sections, virtualizer, toggleSection, isSurfaceVisible)
   // Index comments once by file instead of rescanning all worktree comments per visible row.
   const commentCountByFilePath = useMemo(() => {
     const counts = new Map<string, number>()
@@ -94,83 +161,87 @@ export function CombinedDiffSectionList({
         onTouchMove={markDirectScrollInput}
       >
         {skippedConflictNotice}
-        <div className="relative w-full" style={{ height: `${virtualizer.getTotalSize()}px` }}>
-          {virtualizer.getVirtualItems().map((virtualItem) => {
-            const section = sections[virtualItem.index]
-            if (!section) {
-              return null
-            }
+        <CombinedDiffRevealContext value={navigation}>
+          <div className="relative w-full" style={{ height: `${virtualizer.getTotalSize()}px` }}>
+            {virtualizer.getVirtualItems().map((virtualItem) => {
+              const section = sections[virtualItem.index]
+              if (!section) {
+                return null
+              }
 
-            return (
-              <div
-                key={virtualItem.key}
-                data-index={virtualItem.index}
-                {...combinedDiffRowAttributes}
-                data-combined-diff-section-key={section.key}
-                ref={virtualizer.measureElement}
-                className="absolute left-0 top-0 w-full"
-                // Position with top: transforms create containing blocks that make sticky headers jump.
-                style={{ top: `${virtualItem.start}px` }}
-              >
-                <DiffSectionItem
-                  section={section}
-                  index={virtualItem.index}
-                  isBranchMode={isBranchMode}
-                  sideBySide={sideBySide}
-                  isDark={isDark}
-                  sectionHeight={sectionHeights[virtualItem.index]}
-                  worktreeId={file.worktreeId}
-                  combinedDiffFileId={file.id}
-                  workspaceRootPath={file.filePath}
-                  isSurfaceVisible={isSurfaceVisible}
-                  noteSource={file}
-                  loadSection={loadSection}
-                  loadDeferredSection={loadDeferredSection}
-                  retrySection={retrySection}
-                  toggleSection={toggleSection}
-                  openSection={openSection}
-                  openSectionTitle={
-                    isAllMode || isBranchMode || isCommitMode
-                      ? t('auto.components.editor.CombinedDiffViewer.openDiff', 'Open diff')
-                      : t(
-                          'auto.components.editor.CombinedDiffViewer.openInEditor',
-                          'Open in editor'
+              return (
+                <div
+                  key={virtualItem.key}
+                  data-index={virtualItem.index}
+                  {...combinedDiffRowAttributes}
+                  data-combined-diff-section-key={section.key}
+                  ref={virtualizer.measureElement}
+                  className="absolute left-0 top-0 w-full"
+                  // Position with top: transforms create containing blocks that make sticky headers jump.
+                  style={{ top: `${virtualItem.start}px` }}
+                >
+                  <DiffSectionItem
+                    section={section}
+                    index={virtualItem.index}
+                    isBranchMode={isBranchMode}
+                    sideBySide={sideBySide}
+                    isDark={isDark}
+                    sectionHeight={sectionHeights[virtualItem.index]}
+                    worktreeId={file.worktreeId}
+                    combinedDiffFileId={file.id}
+                    viewStateId={viewStateId}
+                    toggleSideBySide={toggleSideBySide}
+                    workspaceRootPath={file.filePath}
+                    isSurfaceVisible={isSurfaceVisible}
+                    noteSource={file}
+                    loadSection={loadSection}
+                    loadDeferredSection={loadDeferredSection}
+                    retrySection={retrySection}
+                    toggleSection={toggleSection}
+                    openSection={openSection}
+                    openSectionTitle={
+                      isAllMode || isBranchMode || isCommitMode
+                        ? t('auto.components.editor.CombinedDiffViewer.openDiff', 'Open diff')
+                        : t(
+                            'auto.components.editor.CombinedDiffViewer.openInEditor',
+                            'Open in editor'
+                          )
+                    }
+                    onOpenPreview={openSectionPreview}
+                    previewTarget={(section) =>
+                      diffSectionPreviewTarget({
+                        path: section.path,
+                        status: section.status,
+                        isCommitSurface: isCommitMode,
+                        canOpenWorkspaceFileBrowser: canOpenWorkspaceFileBrowserForPath(
+                          joinPath(file.filePath, section.path)
                         )
-                  }
-                  onOpenPreview={openSectionPreview}
-                  previewTarget={(section) =>
-                    diffSectionPreviewTarget({
-                      path: section.path,
-                      status: section.status,
-                      isCommitSurface: isCommitMode,
-                      canOpenWorkspaceFileBrowser: canOpenWorkspaceFileBrowserForPath(
-                        joinPath(file.filePath, section.path)
-                      )
-                    })
-                  }
-                  setSectionHeights={setSectionHeights}
-                  setSections={setSections}
-                  modifiedEditorsRef={modifiedEditorsRef}
-                  handleSectionSaveRef={handleSectionSaveRef}
-                  renderHeaderTrailingContent={(section) => {
-                    const fileNoteCount = commentCountByFilePath.get(section.path) ?? 0
-                    return fileNoteCount > 0 ? (
-                      <DiffNotesSendMenu
-                        owner={commentOwner}
-                        worktreeId={file.worktreeId}
-                        groupId={activeGroupId ?? file.worktreeId}
-                        comments={diffCommentsForWorktree}
-                        filePath={section.path}
-                        showFileScope
-                        triggerClassName="p-0.5 can-hover:opacity-0 group-hover:opacity-100"
-                      />
-                    ) : null
-                  }}
-                />
-              </div>
-            )
-          })}
-        </div>
+                      })
+                    }
+                    setSectionHeights={setSectionHeights}
+                    setSections={setSections}
+                    modifiedEditorsRef={modifiedEditorsRef}
+                    handleSectionSaveRef={handleSectionSaveRef}
+                    renderHeaderTrailingContent={(section) => {
+                      const fileNoteCount = commentCountByFilePath.get(section.path) ?? 0
+                      return fileNoteCount > 0 ? (
+                        <DiffNotesSendMenu
+                          owner={commentOwner}
+                          worktreeId={file.worktreeId}
+                          groupId={activeGroupId ?? file.worktreeId}
+                          comments={diffCommentsForWorktree}
+                          filePath={section.path}
+                          showFileScope
+                          triggerClassName="p-0.5 can-hover:opacity-0 group-hover:opacity-100"
+                        />
+                      ) : null
+                    }}
+                  />
+                </div>
+              )
+            })}
+          </div>
+        </CombinedDiffRevealContext>
       </div>
       {scrollThumb.visible && (
         <div

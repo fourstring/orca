@@ -1,5 +1,5 @@
 import { useId } from 'react'
-import { AlertCircle, Columns2, Loader2, RefreshCw } from 'lucide-react'
+import { AlertCircle, AlertTriangle, Columns2, Loader2, RefreshCw, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import type { InlineChatCopy } from '@/i18n/inline-chat-copy'
@@ -42,6 +42,101 @@ export type InlineChatFileDrawerBodyProps = {
   readonly onReanchorItem?: (item: InlineChatDrawerAnchorItem) => void
   readonly onDeleteItem?: (item: InlineChatDrawerAnchorItem) => void
   readonly onSwitchToSideBySide?: () => void
+}
+
+type DrawerBannersProps = Pick<
+  InlineChatFileDrawerBodyProps,
+  'copy' | 't' | 'status' | 'formattedLoadError' | 'onRetry'
+> & {
+  readonly isLargeDiffLimited: boolean
+  readonly renameLookupTimedOut: boolean
+  readonly renameLimitExceeded: boolean
+  readonly unavailableLabel: string | null
+  readonly actionError: string | null
+  readonly onDismissActionError?: () => void
+}
+
+export function InlineChatFileDrawerBanners(props: DrawerBannersProps): React.JSX.Element {
+  const { copy, t, unavailableLabel, actionError, onRetry, onDismissActionError } = props
+  const warnings = [
+    ['large-diff', props.isLargeDiffLimited, copy.largeDiffDisabled],
+    ['rename-timeout', props.renameLookupTimedOut, copy.renameLookupTimedOut],
+    ['rename-limit', props.renameLimitExceeded, copy.renameLimitExceeded]
+  ] as const
+  const retry = onRetry ? (
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      onMouseDown={preventSelectionLossOnMouseDown}
+      onClick={onRetry}
+    >
+      <RefreshCw className="size-3" aria-hidden="true" />
+      {t('auto.components.editor.EditorContent.2a512bb46a', 'Retry')}
+    </Button>
+  ) : null
+  return (
+    <>
+      {warnings.map(([key, show, message]) =>
+        show ? (
+          <div
+            key={key}
+            data-inline-chat-drawer-banner={key}
+            className="flex items-start gap-2 border-b border-status-warning-border bg-status-warning-background px-3 py-2 text-2xs text-status-warning-text"
+          >
+            <AlertTriangle
+              className="mt-0.5 size-3.5 shrink-0 text-status-warning-foreground"
+              aria-hidden="true"
+            />
+            <p className="min-w-0 flex-1 leading-snug">{message}</p>
+          </div>
+        ) : null
+      )}
+      {unavailableLabel !== null ? (
+        <div
+          data-inline-chat-drawer-banner="repo-unavailable"
+          className="flex items-center gap-2 border-b border-border bg-muted px-3 py-2 text-2xs text-muted-foreground"
+        >
+          <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1 leading-snug">{unavailableLabel}</span>
+          {retry}
+        </div>
+      ) : null}
+      {actionError !== null ? (
+        <div
+          role="alert"
+          data-inline-chat-drawer-banner="action-error"
+          className="flex items-start gap-2 border-b border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+        >
+          <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <p className="min-w-0 flex-1 leading-snug">{actionError}</p>
+          {onDismissActionError ? (
+            <Button
+              type="button"
+              variant="ghost-muted"
+              size="icon-xs"
+              aria-label={copy.close}
+              onMouseDown={preventSelectionLossOnMouseDown}
+              onClick={onDismissActionError}
+            >
+              <X className="size-3.5" aria-hidden="true" />
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {props.status === 'ready' && props.formattedLoadError !== null ? (
+        <div
+          role="alert"
+          data-inline-chat-drawer-banner="refresh-error"
+          className="flex items-center gap-2 border-b border-destructive/30 bg-destructive/10 px-3 py-2 text-2xs text-destructive"
+        >
+          <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">{props.formattedLoadError}</span>
+          {retry}
+        </div>
+      ) : null}
+    </>
+  )
 }
 
 export function InlineChatFileDrawerBody({
@@ -146,6 +241,17 @@ export function InlineChatFileDrawerBody({
     )
   }
 
+  const cardProps = (item: InlineChatDrawerAnchorItem) => ({
+    item,
+    currentFilePath,
+    busyAction,
+    copy,
+    t,
+    isCurrent: activeAnchorId === item.anchor.anchorId,
+    activeThreadId: activeAnchorId === item.anchor.anchorId ? activeThreadId : null,
+    onOpen: onOpenItem,
+    onDelete: onDeleteItem
+  })
   return (
     <div className="space-y-3">
       {anchored.length > 0 ? (
@@ -164,18 +270,10 @@ export function InlineChatFileDrawerBody({
             {anchored.map((item) => (
               <InlineChatFileDrawerAnchorCard
                 key={item.anchor.anchorId}
-                item={item}
+                {...cardProps(item)}
                 groupKind="anchored"
-                currentFilePath={currentFilePath}
-                isCurrent={activeAnchorId === item.anchor.anchorId}
-                activeThreadId={activeAnchorId === item.anchor.anchorId ? activeThreadId : null}
                 canReanchor={false}
                 hasLiveSelection={null}
-                busyAction={busyAction}
-                copy={copy}
-                t={t}
-                onOpen={onOpenItem}
-                onDelete={onDeleteItem}
               />
             ))}
           </div>
@@ -226,18 +324,10 @@ export function InlineChatFileDrawerBody({
             {originalOnlyAnchored.map((item) => (
               <InlineChatFileDrawerAnchorCard
                 key={item.anchor.anchorId}
-                item={item}
+                {...cardProps(item)}
                 groupKind="original-deleted"
-                currentFilePath={currentFilePath}
-                isCurrent={activeAnchorId === item.anchor.anchorId}
-                activeThreadId={activeAnchorId === item.anchor.anchorId ? activeThreadId : null}
                 canReanchor={false}
                 hasLiveSelection={null}
-                busyAction={busyAction}
-                copy={copy}
-                t={t}
-                onOpen={onOpenItem}
-                onDelete={onDeleteItem}
               />
             ))}
           </div>
@@ -294,19 +384,11 @@ export function InlineChatFileDrawerBody({
               {unanchored.map((item) => (
                 <InlineChatFileDrawerAnchorCard
                   key={item.anchor.anchorId}
-                  item={item}
+                  {...cardProps(item)}
                   groupKind="unanchored"
-                  currentFilePath={currentFilePath}
-                  isCurrent={activeAnchorId === item.anchor.anchorId}
-                  activeThreadId={activeAnchorId === item.anchor.anchorId ? activeThreadId : null}
                   canReanchor={canReanchor}
                   hasLiveSelection={hasLiveSelection}
-                  busyAction={busyAction}
-                  copy={copy}
-                  t={t}
-                  onOpen={onOpenItem}
                   onReanchor={onReanchorItem}
-                  onDelete={onDeleteItem}
                 />
               ))}
             </div>

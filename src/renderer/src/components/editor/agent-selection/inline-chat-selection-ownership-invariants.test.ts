@@ -198,6 +198,32 @@ function makeBaseState(
 }
 
 describe('inline-chat Spec §1 eligibility, host ownership, and viewTarget invariants', () => {
+  it('keeps the edit-tab owner while using the renamed HEAD path and matching working-tree key', () => {
+    const file = makeOpenFile()
+    const state = makeBaseState({
+      openFiles: [file],
+      gitStatusByWorktree: {
+        [LOCAL_WT_ID]: [
+          { path: file.relativePath, area: 'staged', status: 'renamed', oldPath: 'src/old.ts' }
+        ]
+      }
+    })
+    const resolve = (side: 'original' | 'modified') =>
+      resolveInlineChatSelectionEligibility({
+        state,
+        worktreeId: LOCAL_WT_ID,
+        side,
+        relativePath: file.relativePath,
+        context: { fileId: file.id }
+      })
+    expect(resolve('original')).toMatchObject({
+      fileId: file.id,
+      filePath: 'src/old.ts',
+      viewTarget: { kind: 'commit', commitSha: HEAD_SHA }
+    })
+    expect(resolve('modified')?.resolutionKey).toContain('src/old.ts')
+  })
+
   it('fails closed on direct SSH, nested SSH, ambiguous twins, unresolved owners, and invalid PR/selector inputs', () => {
     const state = makeBaseState()
     const check = (

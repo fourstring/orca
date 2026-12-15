@@ -1,7 +1,9 @@
 import {
   resolveInlineChatSelectionEligibility,
+  resolveVerifiedInlineChatHostId,
   type InlineChatEligibilityStoreState
 } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
+import { resolveStatusRenameOldPaths } from '../../agent-selection/inline-chat-view-target-derivation'
 import type {
   DiffContent,
   FileContent
@@ -93,6 +95,17 @@ function resolveDiffSideEligibility(
   })
 }
 
+export function diffOriginalOldPath(state: InlineChatEligibilityStoreState, file: OpenFile) {
+  if (file.mode !== 'edit') {
+    return file.branchOldPath ?? null
+  }
+  const host = resolveVerifiedInlineChatHostId(state, file.worktreeId, file)
+  return host
+    ? resolveStatusRenameOldPaths(state, file.worktreeId, host, file.relativePath)
+        .workingTreeOldPath
+    : null
+}
+
 export function readHostVerifiedHeadShaForOpenFile(
   state: InlineChatEligibilityStoreState,
   openFile: OpenFile
@@ -169,7 +182,7 @@ export function resolveDiffContentTargetFreshness(args: {
     (diffContent.loadedRelativePath !== undefined &&
       diffContent.loadedRelativePath !== openFile.relativePath) ||
     (diffContent.loadedOldPath !== undefined &&
-      diffContent.loadedOldPath !== (openFile.branchOldPath ?? null))
+      diffContent.loadedOldPath !== diffOriginalOldPath(state, openFile))
   const loadedHeadMismatch =
     usesDynamicHead &&
     diffContent.loadedHeadSha !== undefined &&
