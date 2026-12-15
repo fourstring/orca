@@ -1,4 +1,5 @@
 import { isAgentSessionId } from '../../../../shared/agent-session/lifecycle/agent-session-record'
+import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import { onSyncDatabaseRollback, type default as Database } from '../../../sqlite/sync-database'
 import type { AgentSessionStoreState } from './agent-session-store-state'
 import type { AgentSessionStoreRowWrites } from '../../../native-chat/agent-session-journal/journal-writer-store-row-changes'
@@ -16,11 +17,11 @@ export const BACKGROUND_SESSIONS_OVERLAY_META = 'background_sessions_overlay'
 /** TEMPORARY: marks the one-time background backfill done; delete with it after the next release. */
 export const BACKGROUND_BACKFILLED_META = 'background_sessions_backfilled'
 
-const readMeta = (db: Database.Database, key: string): unknown =>
+const readMeta = (db: Database, key: string): unknown =>
   db.prepare('SELECT value FROM agent_session_store_meta WHERE key = ?').get(key)?.value
 
 /** Sets or, with null, removes one store meta key. */
-function writeMeta(db: Database.Database, key: string, value: string | null): void {
+function writeMeta(db: Database, key: string, value: string | null): void {
   const sql =
     value === null
       ? 'DELETE FROM agent_session_store_meta WHERE key = ?1'
@@ -28,7 +29,7 @@ function writeMeta(db: Database.Database, key: string, value: string | null): vo
   db.prepare(sql).run(...(value === null ? [key] : [key, value]))
 }
 
-function readBackgroundSessionIds(db: Database.Database): string[] {
+function readBackgroundSessionIds(db: Database): string[] {
   const value = readMeta(db, BACKGROUND_SESSIONS_META)
   try {
     const ids: unknown = typeof value === 'string' ? JSON.parse(value) : []
@@ -38,24 +39,19 @@ function readBackgroundSessionIds(db: Database.Database): string[] {
   }
 }
 
-export const readAgentSessionBackgroundMeta = (
-  db: Database.Database
-): StoredAgentSessionBackground => ({
+export const readAgentSessionBackgroundMeta = (db: Database): StoredAgentSessionBackground => ({
   ids: readBackgroundSessionIds(db),
   backfilled: readMeta(db, BACKGROUND_BACKFILLED_META) !== undefined
 })
 
 /** Most tab writes keep the background list (`background: null`); those writes skip it. */
 export function writeAgentSessionBackgroundMeta(
-  db: Database.Database,
+  db: Database,
   write: { background: string[] | null; backgroundBackfilled: boolean }
 ): void {
   if (write.background) {
-    writeMeta(
-      db,
-      BACKGROUND_SESSIONS_META,
-      write.background.length > 0 ? JSON.stringify(write.background) : null
-    )
+    const ids = write.background
+    writeMeta(db, BACKGROUND_SESSIONS_META, ids.length ? JSON.stringify(ids) : null)
   }
   if (write.backgroundBackfilled) {
     writeMeta(db, BACKGROUND_BACKFILLED_META, '1')
@@ -75,34 +71,29 @@ const SQLITE_REV_TABLES: Record<SqliteTableRevGroup, readonly string[]> = {
   records: ['agent_session_records'],
   operations: ['agent_session_operations']
 }
-const dbRollbackEpochs = new WeakMap<Database.Database, number>()
-const rollbackCacheClearers = new Set<(db: Database.Database) => void>()
+const dbRollbackEpochs = new WeakMap<Database, number>()
+const rollbackCacheClearers = new Set<(db: Database) => void>()
 
-export const registerSqliteRollbackCacheClearer = (
-  clearer: (db: Database.Database) => void
-): void => {
+export const registerSqliteRollbackCacheClearer = (clearer: (db: Database) => void): void => {
   rollbackCacheClearers.add(clearer)
 }
 
-export function invalidateSqliteTableSnapshotsOnRollback(db: Database.Database): void {
+export function invalidateSqliteTableSnapshotsOnRollback(db: Database): void {
   dbRollbackEpochs.set(db, (dbRollbackEpochs.get(db) ?? 0) + 1)
   recordCorruptionSnapshots.delete(db)
-  publishedRecordReconciliation.delete(db)
+  clearPublishedRecordReconciliation(db)
   rollbackCacheClearers.forEach((clearer) => clearer(db))
 }
 
 onSyncDatabaseRollback(invalidateSqliteTableSnapshotsOnRollback)
 
-export const sameSqliteDbSnapshotStamp = (
-  a: SqliteDbSnapshotStamp,
-  b: SqliteDbSnapshotStamp
-): boolean =>
+export const sameSqliteDbSnapshotStamp = (a: SqliteDbSnapshotStamp, b: SqliteDbSnapshotStamp) =>
   a.tracked === b.tracked &&
   a.dataVersion === b.dataVersion &&
   a.rev === b.rev &&
   a.rollbackEpoch === b.rollbackEpoch
 
-function readTrackedTableRev(db: Database.Database, group: SqliteTableRevGroup): number | null {
+function readTrackedTableRev(db: Database, group: SqliteTableRevGroup): number | null {
   try {
     const row = db.prepare('SELECT rev FROM temp._orca_table_revs WHERE tbl = ?').get(group)
     return row !== undefined ? Number(row.rev ?? 0) : null
@@ -111,7 +102,7 @@ function readTrackedTableRev(db: Database.Database, group: SqliteTableRevGroup):
   }
 }
 
-function installSqliteTableRevGroup(db: Database.Database, group: SqliteTableRevGroup): boolean {
+function installSqliteTableRevGroup(db: Database, group: SqliteTableRevGroup): boolean {
   try {
     const triggers = SQLITE_REV_TABLES[group].flatMap((table) =>
       ['INSERT', 'UPDATE', 'DELETE'].map(
@@ -129,7 +120,7 @@ function installSqliteTableRevGroup(db: Database.Database, group: SqliteTableRev
 }
 
 export function readSqliteTableSnapshotStamp(
-  db: Database.Database,
+  db: Database,
   group: SqliteTableRevGroup
 ): SqliteDbSnapshotStamp {
   const dataVersion = Number(db.prepare('PRAGMA data_version').get()?.data_version ?? 0)
@@ -137,14 +128,12 @@ export function readSqliteTableSnapshotStamp(
   const rev =
     readTrackedTableRev(db, group) ??
     (installSqliteTableRevGroup(db, group) ? readTrackedTableRev(db, group) : null)
-  return rev !== null
-    ? { dataVersion, rev, tracked: true, rollbackEpoch }
-    : {
-        dataVersion,
-        rev: Number(db.prepare('SELECT total_changes() AS tc').get()?.tc ?? 0),
-        tracked: false,
-        rollbackEpoch
-      }
+  return {
+    dataVersion,
+    rollbackEpoch,
+    tracked: rev !== null,
+    rev: rev ?? Number(db.prepare('SELECT total_changes() AS tc').get()?.tc ?? 0)
+  }
 }
 
 const EXACT_META_SQL =
@@ -158,22 +147,16 @@ const MALFORMED_BACKGROUND_META_SQL = `typeof(key) != 'text' OR typeof(value) !=
   OR EXISTS (SELECT 1 FROM json_tree(value) WHERE typeof(key) = 'text' GROUP BY parent, key HAVING COUNT(*) > 1 OR MAX(instr(CAST(key AS BLOB), X'00')) > 0)
   OR EXISTS (SELECT 1 FROM json_each(value) WHERE type != 'text' OR instr(CAST(value AS BLOB), X'00') > 0)`
 
-export const hasExactAgentSessionStoreMetaKey = (db: Database.Database, key: string): boolean =>
+export const hasExactAgentSessionStoreMetaKey = (db: Database, key: string): boolean =>
   db.prepare(EXACT_META_SQL).get(key) !== undefined
 
-export const hasMalformedAgentSessionStoreMetaKey = (db: Database.Database, key: string): boolean =>
+export const hasMalformedAgentSessionStoreMetaKey = (db: Database, key: string): boolean =>
   db.prepare(MALFORMED_META_SQL).get(key, Buffer.from(key, 'utf8')) !== undefined
 
-export function readStrictBackgroundArrayKey(
-  db: Database.Database,
-  key: string
-): { present: boolean; ids: string[]; unreadable: boolean } {
-  const rows = db
-    .prepare(
-      `SELECT CAST(value AS BLOB) AS value_blob, CASE WHEN (${MALFORMED_BACKGROUND_META_SQL}) THEN 1 ELSE 0 END AS malformed
+export function readStrictBackgroundArrayKey(db: Database, key: string) {
+  const sql = `SELECT CAST(value AS BLOB) AS value_blob, CASE WHEN (${MALFORMED_BACKGROUND_META_SQL}) THEN 1 ELSE 0 END AS malformed
        FROM agent_session_store_meta WHERE key IN (?, ?)`
-    )
-    .all(key, Buffer.from(key, 'utf8'))
+  const rows = db.prepare(sql).all(key, Buffer.from(key, 'utf8'))
   if (rows.length === 0) {
     return { present: false, ids: [], unreadable: false }
   }
@@ -184,7 +167,7 @@ export function readStrictBackgroundArrayKey(
       : null
   try {
     const parsed: unknown = raw !== null ? JSON.parse(raw) : null
-    return Array.isArray(parsed) && parsed.every((id): id is string => isAgentSessionId(id))
+    return Array.isArray(parsed) && parsed.every(isAgentSessionId)
       ? { present: true, ids: parsed, unreadable: false }
       : unreadable
   } catch {
@@ -193,16 +176,14 @@ export function readStrictBackgroundArrayKey(
 }
 
 export function readStrictAgentSessionBackgroundMeta(
-  db: Database.Database
+  db: Database
 ): StoredAgentSessionBackground & { hasUnreadableEntries: boolean } {
   const backfilled = hasExactAgentSessionStoreMetaKey(db, BACKGROUND_BACKFILLED_META)
   const primary = readStrictBackgroundArrayKey(db, BACKGROUND_SESSIONS_META)
   const overlay = readStrictBackgroundArrayKey(db, BACKGROUND_SESSIONS_OVERLAY_META)
   const ids = primary.unreadable
-    ? overlay.unreadable
-      ? []
-      : overlay.ids
-    : !overlay.unreadable && overlay.ids.length > 0
+    ? overlay.ids
+    : overlay.ids.length
       ? [...new Set([...primary.ids, ...overlay.ids])]
       : primary.ids
   return { ids, backfilled, hasUnreadableEntries: primary.unreadable || overlay.unreadable }
@@ -220,34 +201,64 @@ export function inspectConservativeRowClearSuccessors(db: Database, row: SqliteR
 export function classifyAgentSessionRecordKey(sessionIdType: unknown, sessionIdBlob: unknown) {
   const nonText = sessionIdType !== 'text'
   const decoded = decodeSqliteOperationKey(sessionIdBlob)
-  return {
-    decoded,
-    nonText,
-    unparseable: decoded === null,
-    invalidKey: nonText || !decoded || decoded.includes('\0')
-  }
+  const invalidKey = nonText || !decoded || decoded.includes('\0')
+  return { decoded, nonText, unparseable: decoded === null, invalidKey }
 }
 
-type Publication = { stamp: SqliteDbSnapshotStamp; unreadableIds: Set<string> }
-const publishedRecordReconciliation = new WeakMap<Database, Publication>()
+const recordInstallationRetryPending = new WeakSet<Database>()
+export function markRecordInstallationRetryPending(db: Database): void {
+  recordInstallationRetryPending.add(db)
+}
+export const consumeRecordInstallationRetryPending = (db: Database): boolean =>
+  recordInstallationRetryPending.delete(db)
+
+type Records = AgentSessionStoreState['records']
+type RecordChanges = { draft: AgentSessionStoreState; writes: AgentSessionStoreRowWrites }
+type Publication = { stamp: SqliteDbSnapshotStamp; records: Records; unreadableIds: Set<string> }
+const publications = new WeakMap<Database, Publication>()
 const recordStamp = (db: Database) => readSqliteTableSnapshotStamp(db, 'records')
 
 export function needsPublishedRecordReconciliation(db: Database, stamp: SqliteDbSnapshotStamp) {
-  const entry = publishedRecordReconciliation.get(db)
+  const entry = publications.get(db)
   return !entry || !sameSqliteDbSnapshotStamp(entry.stamp, stamp)
 }
 
-export const readPublishedUnreadableIds = (db: Database): ReadonlySet<string> | undefined =>
-  publishedRecordReconciliation.get(db)?.unreadableIds
+type PublishedRecords = {
+  readonly records: ReadonlyMap<string, AgentSessionRecord>
+  readonly unreadableIds: ReadonlySet<string>
+}
+export const readPublishedRecordReconciliation = (db: Database): PublishedRecords | undefined =>
+  publications.get(db)
 
-export function markPublishedRecordReconciliation(db: Database, ids: Iterable<string>): void {
-  publishedRecordReconciliation.set(db, { stamp: recordStamp(db), unreadableIds: new Set(ids) })
+export function clearPublishedRecordReconciliation(db: Database): void {
+  publications.delete(db)
 }
 
-export function advancePublishedRecordReconciliation(db: Database, prior: SqliteDbSnapshotStamp) {
-  const entry = publishedRecordReconciliation.get(db)
+export function markPublishedRecordReconciliation(
+  db: Database,
+  records: Records,
+  ids: Iterable<string>
+): void {
+  const stamp = recordStamp(db)
+  publications.set(db, { stamp, records: new Map(records), unreadableIds: new Set(ids) })
+}
+
+function applyRecordChanges(records: Records, { draft, writes }: RecordChanges) {
+  for (const [id] of writes.records.upsert) {
+    records.set(id, draft.records.get(id)!)
+  }
+  writes.records.remove.forEach((id) => records.delete(id))
+}
+
+export function advancePublishedRecordReconciliation(
+  db: Database,
+  prior: SqliteDbSnapshotStamp,
+  changes: RecordChanges
+) {
+  const entry = publications.get(db)
   if (entry && sameSqliteDbSnapshotStamp(entry.stamp, prior)) {
     entry.stamp = recordStamp(db)
+    applyRecordChanges(entry.records, changes)
   }
 }
 
@@ -279,7 +290,7 @@ export function currentRecordSnapshot(db: Database, stamp = recordStamp(db)) {
 export function advanceCleanRecordSnapshotStamp(
   db: Database,
   prior: SqliteDbSnapshotStamp,
-  changes?: { draft: AgentSessionStoreState; writes: AgentSessionStoreRowWrites }
+  changes?: RecordChanges
 ) {
   const cached = currentRecordSnapshot(db, prior)
   if (!cached) {
@@ -289,12 +300,8 @@ export function advanceCleanRecordSnapshotStamp(
   if (!sameSqliteDbSnapshotStamp({ ...next, rev: prior.rev }, prior)) {
     return undefined
   }
-  const records = cached.decodedRecords
-  if (changes && records) {
-    for (const [id] of changes.writes.records.upsert) {
-      records.set(id, changes.draft.records.get(id)!)
-    }
-    changes.writes.records.remove.forEach((id) => records.delete(id))
+  if (changes && cached.decodedRecords) {
+    applyRecordChanges(cached.decodedRecords, changes)
   }
   cached.stamp = next
   return cached
@@ -320,7 +327,7 @@ export function collectRecordCorruption(db: Database) {
   return { metadata, inspect }
 }
 
-export function getRecordCorruptionSnapshot(db: Database.Database) {
+export function getRecordCorruptionSnapshot(db: Database) {
   const cached = currentRecordSnapshot(db)
   if (cached) {
     return cached

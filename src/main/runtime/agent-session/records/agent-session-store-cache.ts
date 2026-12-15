@@ -56,6 +56,9 @@ export function applyAgentSessionStoreCacheRows(
   draft: AgentSessionStoreState,
   writes: AgentSessionStoreRowWrites
 ): void {
+  if (writes.records.authoritativeRecords) {
+    draft.records.clear()
+  }
   for (const [id, json] of writes.records.upsert) {
     const saved: unknown = JSON.parse(json)
     if (!isReadableAgentSessionStoreRecord(id, saved)) {
@@ -82,20 +85,16 @@ export function applyAgentSessionStoreCacheRows(
   }
   if (writes.sessionTabs !== null) {
     const prior = draft.sessionTabs
-    const background = writes.sessionTabs.authoritativeBackground
-      ? {
-          ids: writes.sessionTabs.background ?? [],
-          backfilled: writes.sessionTabs.backgroundBackfilled
-        }
-      : {
-          ids: writes.sessionTabs.background ?? prior?.backgroundSessionIds() ?? [],
-          backfilled:
-            writes.sessionTabs.backgroundBackfilled || (prior?.backgroundBackfilled ?? false)
-        }
+    const { authoritativeBackground, background, backgroundBackfilled } = writes.sessionTabs
+    const fallback = authoritativeBackground ? null : prior
+    const stored = {
+      ids: background ?? fallback?.backgroundSessionIds() ?? [],
+      backfilled: backgroundBackfilled || (fallback?.backgroundBackfilled ?? false)
+    }
     draft.sessionTabs = writes.sessionTabs.recorded
       ? agentSessionTabTableFromStored(
           writes.sessionTabs.tabs.map(({ tabId, sessionId }) => [tabId, sessionId]),
-          background
+          stored
         )
       : null
     if (writes.sessionTabs.protection !== undefined) {
@@ -125,6 +124,9 @@ export function prepareAgentSessionStoreCachePatch(
   const recordIds = new Set<string>()
   const operationKeys = new Set<string>()
   for (const rows of acknowledgements) {
+    if (rows.records.authoritativeRecords) {
+      published.records.forEach((_entry, id) => recordIds.add(id))
+    }
     if (rows.records.replaceUnreadable) {
       published.unreadableRecords.forEach((_entry, id) => recordIds.add(id))
       rows.records.replaceUnreadable.forEach(([id]) => recordIds.add(id))

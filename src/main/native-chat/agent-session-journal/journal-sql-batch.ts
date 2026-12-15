@@ -1,60 +1,62 @@
 import type Database from '../../sqlite/sync-database'
 import { storageCapacityErrorCode } from '../../../shared/errors/storage-capacity-error'
 import { isSqliteDriverError } from '../../sqlite/sqlite-read-failure'
-import { invalidateSqliteTableSnapshotsOnRollback } from '../../runtime/agent-session/records/agent-session-background-meta'
-import {
-  DeleteAdmission,
-  DeleteAdmissionBatch
-} from '../../runtime/agent-session/records/agent-session-record-forget'
+import * as snapshots from '../../runtime/agent-session/records/agent-session-background-meta'
+import * as deletion from '../../runtime/agent-session/records/agent-session-record-forget'
+import type { JournalCheckpointOwner } from './database/journal-checkpoint-owner'
 import { commitAgentSessionPublicationFence } from '../../runtime/agent-session/agent-session-publication-fence'
 import { settleJournalLazyOutputs } from './journal-stored-output'
 
-export type JournalSqlBatchOutcome<Value> =
-  | { committed: true; value: Value }
-  | { committed: false; error: unknown }
+export type JournalSqlBatchOutcome<Value> = { committed: true; value: Value } | FailedCommand
+type FailedCommand = { committed: false; error: unknown }
 
 export type JournalSqlBatchResult<Value> = { outcomes: JournalSqlBatchOutcome<Value>[] }
 
-class BatchState extends DeleteAdmissionBatch {
+const { DeleteAdmission } = deletion
+class BatchState extends deletion.DeleteAdmissionBatch {
   readonly held = new Map<string, Database>()
   publicationFence: Int32Array | null = null
   commandOwnsPublicationFence = false
+  postSplit = false
+  chunkHasFork = false
 }
-class SplitBatchForPublicationFence extends Error {}
-const batches = new WeakMap<Database.Database, BatchState>()
+export class SplitBatch extends Error {}
+const batches = new WeakMap<Database, BatchState>()
+
+function fenceBatch(domain: Database) {
+  const batch = domain.isTransaction ? batches.get(domain) : undefined
+  if (batch?.postSplit && batch.chunkHasFork) {
+    throw new SplitBatch()
+  }
+  return batch
+}
 
 export function registerJournalBatchAdmissionFence(domain: Database, fence: Int32Array) {
-  const batch = batches.get(domain)
-  if (!batch || !domain.isTransaction || Atomics.load(fence, 0) !== DeleteAdmission.open) {
-    return false
+  const batch = fenceBatch(domain)
+  if (batch && Atomics.load(fence, 0) === DeleteAdmission.open) {
+    batch.guards.push(fence)
+    return true
   }
-  batch.guards.push(fence)
-  return true
+  return false
 }
 
 export function registerJournalBatchPublicationFence(domain: Database, fence?: Int32Array) {
-  if (!fence) {
-    return true
-  }
-  const batch = batches.get(domain)
-  if (!batch || !domain.isTransaction) {
-    return false
+  const batch = fence && fenceBatch(domain)
+  if (!fence || !batch) {
+    return !fence
   }
   if (Atomics.load(fence, 0) !== 1) {
-    throw new Error('bot_link_target_changed')
+    throw targetChanged()
   }
   if (!batch.publicationFence) {
     batch.publicationFence = fence
-    batch.commandOwnsPublicationFence = true
   } else if (batch.publicationFence !== fence) {
-    if (batch.commandOwnsPublicationFence) {
-      throw new Error('bot_link_target_changed')
-    }
-    throw new SplitBatchForPublicationFence()
+    throw batch.commandOwnsPublicationFence ? targetChanged() : new SplitBatch()
   }
   return true
 }
 
+const targetChanged = () => new Error('bot_link_target_changed')
 function publish(fence: Int32Array): boolean {
   try {
     commitAgentSessionPublicationFence(fence)
@@ -64,19 +66,20 @@ function publish(fence: Int32Array): boolean {
   }
 }
 
-function isForkMaintenance(request: unknown): boolean {
+function maintenanceKind(request: unknown) {
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === 'object'
-  const command = isRecord(request) ? request.command : null
-  if (!isRecord(command) || command.type !== 'maintenance') {
-    return false
-  }
-  const operation = 'operation' in command ? command.operation : command
-  const kind = isRecord(operation) ? operation.kind : null
-  return typeof kind === 'string' && kind.startsWith('fork-')
+  const command = isRecord(request) && request.command
+  const maintenance = isRecord(command) && command.type === 'maintenance' && command
+  const operation =
+    maintenance && ('operation' in maintenance ? maintenance.operation : maintenance)
+  const kind = isRecord(operation) && operation.kind
+  return typeof kind === 'string' ? kind : undefined
 }
+const isForkMaintenance = (req: unknown) => maintenanceKind(req)?.startsWith('fork-') ?? false
+const isRecordsInstall = (request: unknown) => maintenanceKind(request) === 'records-install'
 
-function releaseReservation(connection: Database.Database): void {
+function releaseReservation(connection: Database): void {
   try {
     if (connection.isTransaction) {
       connection.exec('ROLLBACK')
@@ -86,11 +89,8 @@ function releaseReservation(connection: Database.Database): void {
   }
 }
 
-function releaseSince(held: Map<string, Database.Database>, start: number): void {
-  if (held.size === start) {
-    return
-  }
-  for (const [path, connection] of [...held].slice(start)) {
+function releaseSince(held: Map<string, Database>, start = 0): void {
+  for (const [path, connection] of start ? [...held].slice(start) : held) {
     held.delete(path)
     try {
       releaseReservation(connection)
@@ -101,10 +101,10 @@ function releaseSince(held: Map<string, Database.Database>, start: number): void
 }
 
 export function reserveJournalBatchDatabase(
-  domain: Database.Database,
+  domain: Database,
   path: string,
-  open: () => Database.Database,
-  validate: (connection: Database.Database) => boolean
+  open: () => Database,
+  validate: (connection: Database) => boolean
 ): boolean {
   const held = batches.get(domain)?.held
   if (!held || !domain.isTransaction) {
@@ -148,11 +148,8 @@ export class JournalSqlBatch {
   private failure: unknown
 
   constructor(
-    private readonly db: Database.Database,
-    private readonly checkpoint?: {
-      beforeWrite(urgent?: boolean): Promise<void>
-      afterCommit(): void
-    }
+    private readonly db: Database,
+    private readonly checkpoint?: Pick<JournalCheckpointOwner, 'beforeWrite' | 'afterCommit'>
   ) {}
 
   get fault(): unknown {
@@ -184,28 +181,73 @@ export class JournalSqlBatch {
     let failed: JournalSqlBatchError | undefined
     const batch = new BatchState()
     const { held, guards } = batch
+    const runCommand = async (request: Command) => {
+      const { publicationFence } = batch
+      const priorReservations = held.size
+      const priorGuards = guards.length
+      let previousCount = Infinity
+      for (;;) {
+        batch.commandOwnsPublicationFence = publicationFence === null
+        this.db.exec('SAVEPOINT journal_command')
+        let failure: FailedCommand | { split: true } | undefined
+        try {
+          const value = await apply(request)
+          // Restored from this command's state: a later write in the batch may bump its revision.
+          settleJournalLazyOutputs(value)
+          const current = guards.slice(priorGuards)
+          if (current.every((fence) => Atomics.load(fence, 0) === DeleteAdmission.open)) {
+            this.db.exec('RELEASE journal_command')
+            return { committed: true as const, value }
+          }
+          if (current.length >= previousCount) {
+            throw new Error('guarded command admission revoked')
+          }
+          previousCount = current.length
+        } catch (error) {
+          if (isRecordsInstall(request)) {
+            snapshots.markRecordInstallationRetryPending(this.db)
+          }
+          if (!this.db.isTransaction) {
+            throw error
+          }
+          failure = error instanceof SplitBatch ? { split: true } : { committed: false, error }
+        }
+        this.db.exec('ROLLBACK TO journal_command; RELEASE journal_command')
+        releaseSince(held, priorReservations)
+        guards.length = priorGuards
+        batch.publicationFence = publicationFence
+        if (failure) {
+          return failure
+        }
+      }
+    }
     try {
       await this.checkpoint?.beforeWrite(urgent)
       if (durability !== 'normal') {
         this.db.pragma('synchronous=FULL')
         if (retirement) {
-          this.db.pragma('busy_timeout=0')
-          this.db.pragma('fullfsync=ON')
-          this.db.pragma('checkpoint_fullfsync=ON')
+          this.db.exec('PRAGMA busy_timeout=0; PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON')
         }
       }
       batches.set(this.db, batch)
-      let cursor = 0
       let limit = drain.length
-      while (cursor < drain.length) {
+      while (outcomes.length < drain.length) {
+        batch.postSplit = outcomes.length > 0
+        batch.chunkHasFork = false
         this.db.exec('BEGIN IMMEDIATE')
         began = true
         const chunk: JournalSqlBatchOutcome<Value>[] = []
-        for (let index = cursor; index < limit; index++) {
-          const result = await this.runCommand(() => apply(drain[index]!), batch)
+        for (let index = outcomes.length; index < limit; index++) {
+          const request = drain[index]!
+          const fork = isForkMaintenance(request)
+          if (batch.postSplit && fork && (guards.length || batch.publicationFence)) {
+            break
+          }
+          const result = await runCommand(request)
           if ('split' in result) {
             break
           }
+          batch.chunkHasFork ||= fork && result.committed
           chunk.push(result)
         }
         const admitted = !guards.length || batch.seal()
@@ -214,24 +256,24 @@ export class JournalSqlBatch {
           this.db.exec('COMMIT')
           batch.settle(DeleteAdmission.committed)
           outcomes.push(...chunk)
-          cursor += chunk.length
           limit = drain.length
         } else {
           this.db.exec('ROLLBACK')
-          limit = cursor + chunk.length
-          const hasFork = drain.slice(cursor, limit).some(isForkMaintenance)
-          batch.settle(hasFork ? DeleteAdmission.aborted : DeleteAdmission.open)
-          if (hasFork) {
-            const reason = admitted ? 'bot_link_target_changed' : 'guarded commit admission revoked'
-            throw new Error(reason)
+          limit = outcomes.length + chunk.length
+          batch.settle(batch.chunkHasFork ? DeleteAdmission.aborted : DeleteAdmission.open)
+          if (batch.chunkHasFork) {
+            throw admitted ? targetChanged() : new Error('guarded commit admission revoked')
           }
         }
-        releaseSince(held, 0)
+        releaseSince(held)
         guards.length = 0
         batch.publicationFence = null
         began = committing = false
       }
     } catch (cause) {
+      if (drain.some(isRecordsInstall)) {
+        snapshots.markRecordInstallationRetryPending(this.db)
+      }
       let rollback: unknown
       let rolledBack = !this.db.isTransaction && storageCapacityErrorCode(cause) === 'SQLITE_FULL'
       if (this.db.isTransaction) {
@@ -242,21 +284,23 @@ export class JournalSqlBatch {
           rollback = error
         }
       }
-      invalidateSqliteTableSnapshotsOnRollback(this.db)
+      snapshots.invalidateSqliteTableSnapshotsOnRollback(this.db)
       // A COMMIT is settled only when SQLite itself rejected it and the rollback is confirmed.
       const indeterminate = rollback || (committing && !(rolledBack && isSqliteDriverError(cause)))
       batch.settle(indeterminate ? DeleteAdmission.committed : DeleteAdmission.aborted)
-      failed = new JournalSqlBatchError(
-        indeterminate ? 'indeterminate' : began ? 'rolled-back' : 'not-dispatched',
-        cause,
-        rollback
-      )
+      const outcome = indeterminate ? 'indeterminate' : began ? 'rolled-back' : 'not-dispatched'
+      failed = new JournalSqlBatchError(outcome, cause, rollback)
       if (indeterminate) {
         this.failure = failed
+      } else if (outcomes.length && !batch.chunkHasFork) {
+        while (outcomes.length < drain.length) {
+          outcomes.push({ committed: false, error: failed })
+        }
+        failed = undefined
       }
     } finally {
       batches.delete(this.db)
-      releaseSince(held, 0)
+      releaseSince(held)
       if (durability !== 'normal' && !this.db.isTransaction) {
         try {
           for (const [name, value] of pragmas) {
@@ -273,47 +317,5 @@ export class JournalSqlBatch {
       throw failed
     }
     return { outcomes }
-  }
-
-  private async runCommand<Value>(
-    apply: () => Value | Promise<Value>,
-    batch: BatchState
-  ): Promise<JournalSqlBatchOutcome<Value> | { split: true }> {
-    const { held, guards, publicationFence } = batch
-    const priorReservations = held.size
-    const priorGuards = guards.length
-    let previousCount = Infinity
-    for (;;) {
-      batch.commandOwnsPublicationFence = false
-      this.db.exec('SAVEPOINT journal_command')
-      let failure: JournalSqlBatchOutcome<Value> | { split: true } | undefined
-      try {
-        const value = await apply()
-        // Restored from this command's state: a later write in the batch may bump its revision.
-        settleJournalLazyOutputs(value)
-        const current = guards.slice(priorGuards)
-        if (current.every((fence) => Atomics.load(fence, 0) === DeleteAdmission.open)) {
-          this.db.exec('RELEASE journal_command')
-          return { committed: true, value }
-        }
-        if (current.length >= previousCount) {
-          throw new Error('guarded command admission revoked')
-        }
-        previousCount = current.length
-      } catch (error) {
-        if (!this.db.isTransaction) {
-          throw error
-        }
-        const split = error instanceof SplitBatchForPublicationFence
-        failure = split ? { split: true } : { committed: false, error }
-      }
-      this.db.exec('ROLLBACK TO journal_command; RELEASE journal_command')
-      releaseSince(held, priorReservations)
-      guards.length = priorGuards
-      batch.publicationFence = publicationFence
-      if (failure) {
-        return failure
-      }
-    }
   }
 }

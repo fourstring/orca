@@ -60,18 +60,15 @@ import { appendUsageLimitedTurn } from '../agent-session-wire/host/testing/struc
 import { deleteOrcaChat } from './orca-chat-delete'
 
 let rig: QueuedMessageTestRig | undefined
-let workerBundleRoot = ''
-let workerBundlePath = ''
+let bundle: Awaited<ReturnType<typeof buildInlineChatDbWorkerBundle>>
 
 beforeAll(async () => {
-  const built = await buildInlineChatDbWorkerBundle('orca-r7-chat-del-w-')
-  workerBundleRoot = built.bundleRoot
-  workerBundlePath = built.workerBundlePath
+  bundle = await buildInlineChatDbWorkerBundle('orca-r7-chat-del-w-')
 })
 
 afterAll(() => {
-  if (workerBundleRoot) {
-    rmSync(workerBundleRoot, { recursive: true, force: true })
+  if (bundle?.bundleRoot) {
+    rmSync(bundle.bundleRoot, { recursive: true, force: true })
   }
 })
 
@@ -164,6 +161,8 @@ const QUIET_LOG = { warn: () => {} }
 const META_OK =
   "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
 const TEST_LOC = { workspaceKind: 'git-worktree' as const, workspaceId: 'repo::C:/Repo/X' }
+const OTHER_LOC = { ...TEST_LOC, workspaceId: 'repo::C:/Repo/Y' }
+const inline = { purpose: 'inline-chat' } as const
 type InlineDb = Awaited<ReturnType<InlineChatDbWorkerClient['openDatabase']>>
 
 type Overrides = Partial<AgentSessionRecord>
@@ -173,24 +172,14 @@ function makeRecordJson(sessionId: string, overrides: Overrides = {}, location =
   return JSON.stringify(encodeAgentSessionRecord(record))
 }
 
-function makeClearJson(sessionId: string, replacementSessionId: string, operationId = 'op-clear') {
-  return makeRecordJson(sessionId, {
-    purpose: 'inline-chat',
-    conversationCommand: {
-      command: 'clear',
-      phase: 'committed',
-      state: 'completed',
-      replacementSessionId,
-      operationId,
-      callerKey: 'test'
-    }
-  })
+function makeClearJson(sessionId: string, replacementSessionId: string) {
+  const clear = { command: 'clear', phase: 'committed', state: 'completed' } as const
+  const identity = { operationId: 'op-clear', callerKey: 'test' }
+  const conversationCommand = { ...clear, replacementSessionId, ...identity }
+  return makeRecordJson(sessionId, { ...inline, conversationCommand })
 }
 
-const inlineRow = (id: string): [string, string] => [
-  id,
-  makeRecordJson(id, { purpose: 'inline-chat' })
-]
+const inlineRow = (id: string): [string, string] => [id, makeRecordJson(id, inline)]
 const inlineRows = [inlineRow(ID_A), inlineRow(ID_B)]
 const rebind = 'UPDATE inline_chat_threads SET session_id = ? WHERE id = ?'
 const changeRecord = 'UPDATE agent_session_records SET record_json = ? WHERE session_id = ?'
@@ -212,14 +201,12 @@ function makeMinimalRuntime(): OrcaRuntimeService {
   } as unknown as OrcaRuntimeService
 }
 
-function makeInlineThreadInput(sessionId: string) {
-  return {
-    sessionId,
-    forkKind: 'root' as const,
-    originWorkspaceId: 'repo::C:/Repo/X',
-    originWorktreeIdentityKey: 'wt2:local:repo::C:/Repo/X',
-    title: 'thread'
-  }
+const missingAnchorThread = {
+  sessionId: ID_A,
+  forkKind: 'root' as const,
+  title: 'thread',
+  originWorkspaceId: TEST_LOC.workspaceId,
+  originWorktreeIdentityKey: `wt2:local:${TEST_LOC.workspaceId}`
 }
 
 const createRoot = (db: InlineDb, id = ID_A) => seedRootThread(db, 1, id)
@@ -245,26 +232,19 @@ const makeDeleteDeps = (db: InlineDb, host: Host, invalidateIndex = () => {}) =>
 })
 
 type Host = StructuredAgentSessionHost
-const runSweep = (inlineChatDb: InlineDb, host: Host) =>
-  sweepOrphanedInlineChatSessions({
-    ...makeDeleteDeps(inlineChatDb, host),
-    inlineChatDb,
-    now: () => 200_000
-  })
+const runSweep = (inlineChatDb: InlineDb, host: Host) => {
+  const deps = makeDeleteDeps(inlineChatDb, host)
+  return sweepOrphanedInlineChatSessions({ ...deps, inlineChatDb, now: () => 200_000 })
+}
 
 const runMissingAnchorRollback = (
   db: InlineDb,
   host: Host,
   owner?: Parameters<typeof persistInlineChatOrRollback>[5]
-) =>
-  persistInlineChatOrRollback(
-    makeDeleteDeps(db, host),
-    ID_A,
-    host,
-    false,
-    () => db.createThreadOnAnchor('missing-anchor', makeInlineThreadInput(ID_A), []),
-    owner
-  )
+) => {
+  const create = () => db.createThreadOnAnchor('missing-anchor', missingAnchorThread, [])
+  return persistInlineChatOrRollback(makeDeleteDeps(db, host), ID_A, host, false, create, owner)
+}
 
 type Domain = ReturnType<typeof openRawJournalDomainStore>
 function installHost(
@@ -294,7 +274,7 @@ function installHost(
 type Run = (env: Domain, db: InlineDb, path: string, open: () => InlineChatService) => Promise<void>
 async function withInlineEnv(rows: [string, string][], run: Run) {
   const env = openRawJournalDomainStore(rows)
-  const { client: dbWorkerClient } = spawnBundledInlineChatDbWorkerClient(workerBundlePath)
+  const { client: dbWorkerClient } = spawnBundledInlineChatDbWorkerClient(bundle.workerBundlePath)
   const dbPath = join(env.root, 'inline-chats.db')
   const options = { runtime, dbPath, dbWorkerClient, now: () => 30_000, logger: QUIET_LOG }
   let service: InlineChatService | undefined
@@ -314,15 +294,18 @@ async function withInlineEnv(rows: [string, string][], run: Run) {
 
 const corruptPaths = ['immediate', 'tab', 'rename', 'install']
 const repairs = ['plain', 'clear'].flatMap((kind) => [kind, `cold-${kind}`, `reload-${kind}`])
-it.each([...corruptPaths, ...repairs, 'removed'])(
+const secondChanges = ['drop-plain', 'reload-drop-plain', 'add-clear', 'delete', 'move']
+it.each([...corruptPaths, ...repairs, 'removed', ...secondChanges])(
   'reconciles inline deletion after %s',
   async (mode) => {
     const corrupt = corruptPaths.includes(mode)
     const clear = mode.endsWith('clear')
     const plain = mode.endsWith('plain')
-    const json = clear ? makeClearJson(ID_C, ID_B) : inlineRow(ID_C)[1]
-    const other = (id: string) =>
-      makeRecordJson(id, {}, { ...TEST_LOC, workspaceId: 'repo::C:/Repo/Y' })
+    const second = secondChanges.includes(mode)
+    const initialClear = second ? plain || mode === 'delete' : clear
+    const edge = makeClearJson(ID_C, ID_B)
+    const json = initialClear ? edge : inlineRow(ID_C)[1]
+    const other = (id: string) => makeRecordJson(id, {}, OTHER_LOC)
     const rows: [string, string][] = [
       [ID_B, other(ID_B)],
       [ID_C, json]
@@ -368,15 +351,37 @@ it.each([...corruptPaths, ...repairs, 'removed'])(
         await store.setSessionTabVisibility(ID_B, true, 'tab-b')
       } else if (!corrupt || mode === 'rename') {
         await rename(40001)
+        if (second) {
+          expect(store.getRecord(ID_C)?.sessionId).toBe(ID_C)
+          expect(store.listClearedFrom(ID_B)).toEqual(initialClear ? [ID_C] : [])
+          execSqlFile(journalDomainDatabasePath(root), (ext) => {
+            if (mode === 'delete') {
+              ext.prepare('DELETE FROM agent_session_records WHERE session_id=?').run(ID_C)
+            } else {
+              const moved = makeRecordJson(ID_C, inline, OTHER_LOC)
+              const next = mode === 'move' ? moved : clear ? edge : inlineRow(ID_C)[1]
+              ext.prepare(changeRecord).run(next, ID_C)
+            }
+          })
+        }
         await rename(40002)
+        if (second) {
+          const fresh = env.openStore()
+          expect(store.getRecord(ID_C)).toEqual(fresh.getRecord(ID_C))
+          expect(store.listClearedFrom(ID_B)).toEqual(fresh.listClearedFrom(ID_B))
+          const before = scans()
+          await rename(40003)
+          expect(scans()).toBe(before)
+        }
       }
       if (!corrupt) {
+        const removed = mode === 'removed' || mode === 'delete'
         for (const view of [store, env.openStore()]) {
           expect(view.isSessionUnreadable(ID_C)).toBe(false)
-          expect(view.getRecord(ID_C)?.sessionId ?? null).toBe(mode === 'removed' ? null : ID_C)
+          expect(view.getRecord(ID_C)?.sessionId ?? null).toBe(removed ? null : ID_C)
           expect(view.listClearedFrom(ID_B)).toEqual(clear ? [ID_C] : [])
         }
-        if (mode === 'removed') {
+        if (removed || mode === 'move') {
           return
         }
       }
@@ -421,22 +426,16 @@ describe('Stage 2 R7 P1-1, P1-2, P1-3, P2-4 regressions', () => {
         const guard = observer.guard(inlineDb, await inlineDb.verifyWritable())
         const admission = guard.admissionFence!
         const { fence, release } = holdAgentSessionPublicationFence(['workspace'])
+        const chat = { chatId: ID_A, sessionIds: [ID_A], conversations: [] }
         const forget = {
           kind: 'forget-chat' as const,
-          chatId: ID_A,
-          sessionIds: [ID_A],
-          conversations: [],
+          ...chat,
           singleSessionOnly: true,
           legacyTabIds: [],
           inlineChatGuard: guard
         }
-        const show = {
-          kind: 'tab-visibility' as const,
-          visible: true,
-          sessionId: ID_B,
-          legacyTabIds: [],
-          writerFence: fence
-        }
+        const tab = { visible: true, sessionId: ID_B, legacyTabIds: [], writerFence: fence }
+        const show = { kind: 'tab-visibility' as const, ...tab }
         const linkage = stage === 'linkage'
         let competing: ReturnType<typeof createRoot> | undefined
         const unlocks: number[] = []

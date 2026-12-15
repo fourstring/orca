@@ -19,7 +19,9 @@ import type {
 import {
   advanceCleanRecordSnapshotStamp,
   classifyAgentSessionRecordKey,
+  clearPublishedRecordReconciliation,
   collectRecordCorruption,
+  consumeRecordInstallationRetryPending,
   currentRecordSnapshot,
   markPublishedRecordReconciliation,
   readSqliteTableSnapshotStamp,
@@ -231,18 +233,11 @@ export function loadAgentSessionStoreRows(
       state.retiredClaimKeys.push(entry)
     }
   }
-  const tabsLoad = loadAgentSessionStoreTabsWithStatus(db)
-  state.sessionTabs = tabsLoad.sessionTabs
-  if (
-    tabsLoad.hasUnreadableEntries ||
-    tabsLoad.protectedTabIds.size > 0 ||
-    tabsLoad.protectedSessionIds.size > 0
-  ) {
-    markStoreStateSessionTabsUnreadable(
-      state,
-      tabsLoad.protectedTabIds,
-      tabsLoad.protectedSessionIds
-    )
+  const { sessionTabs, hasUnreadableEntries, protectedTabIds, protectedSessionIds } =
+    loadAgentSessionStoreTabsWithStatus(db)
+  state.sessionTabs = sessionTabs
+  if (hasUnreadableEntries || protectedTabIds.size || protectedSessionIds.size) {
+    markStoreStateSessionTabsUnreadable(state, protectedTabIds, protectedSessionIds)
   }
   return { ...state, clearPredecessors: clearPredecessors.finish() }
 }
@@ -273,7 +268,11 @@ export function installAgentSessionStoreRows(db: Database.Database): LoadedAgent
       advanceCleanOperationSnapshotStamp(db, priorStamp)
     }
   }
-  markPublishedRecordReconciliation(db, state.unreadableRecords.keys())
+  if (consumeRecordInstallationRetryPending(db)) {
+    clearPublishedRecordReconciliation(db)
+  } else {
+    markPublishedRecordReconciliation(db, state.records, state.unreadableRecords.keys())
+  }
   return state
 }
 

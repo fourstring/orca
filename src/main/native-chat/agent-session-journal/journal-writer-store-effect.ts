@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { writeDeletedChat } from './journal-deleted-chats'
 import Database from '../../sqlite/sync-database'
 import { sqliteSchemaAccess } from '../../sqlite/sqlite-schema-write-floor'
@@ -13,21 +14,9 @@ import {
   type AgentSessionChatForget,
   type AgentSessionInlineChatCommitGuard
 } from '../../runtime/agent-session/records/agent-session-record-forget'
-import {
-  registerJournalBatchAdmissionFence,
-  registerJournalBatchPublicationFence,
-  reserveJournalBatchDatabase
-} from './journal-sql-batch'
+import * as batch from './journal-sql-batch'
 import type { SqliteRow } from '../../sqlite/sqlite-statement'
-import {
-  advanceCleanRecordSnapshotStamp,
-  advancePublishedRecordReconciliation,
-  inspectConservativeRowClearSuccessors,
-  markPublishedRecordReconciliation,
-  needsPublishedRecordReconciliation,
-  readPublishedUnreadableIds,
-  readSqliteTableSnapshotStamp
-} from '../../runtime/agent-session/records/agent-session-background-meta'
+import * as snapshots from '../../runtime/agent-session/records/agent-session-background-meta'
 import {
   AGENT_SESSION_RECORD_SELECT_COLUMNS,
   ensureDecodedRecordCorruptionSnapshot,
@@ -100,7 +89,7 @@ function loadTargetedAgentSessionRecordRows(
   const collectLineage = collectUnreadableLineage()
   for (const row of ordered) {
     const id = loadSelectedAgentSessionRecordRow(state, row, false)
-    collectLineage(state, id, inspectConservativeRowClearSuccessors(db, row))
+    collectLineage(state, id, snapshots.inspectConservativeRowClearSuccessors(db, row))
   }
   if (snapshot?.hasNonTextSessionIds) {
     for (const [id, entry] of snapshot.decodedUnreadable) {
@@ -138,19 +127,19 @@ function reserveInlineChatDeletion(
   guard: AgentSessionInlineChatCommitGuard,
   forget: AgentSessionChatForget
 ): boolean {
-  const { admissionFence, dbPath, expectedFileIdentity, targetSessionId } = guard
+  const { admissionFence: fence, dbPath, expectedFileIdentity, targetSessionId } = guard
   if (
     !matchesInlineChatTarget(guard, forget) ||
     typeof dbPath !== 'string' ||
     !dbPath.trim() ||
     dbPath.includes('\0') ||
     dbPath.startsWith(':memory:') ||
-    (admissionFence && Atomics.load(admissionFence, 0) !== DeleteAdmission.open)
+    (fence && Atomics.load(fence, 0) !== DeleteAdmission.open)
   ) {
     return false
   }
   try {
-    return reserveJournalBatchDatabase(
+    return batch.reserveJournalBatchDatabase(
       domain,
       dbPath,
       () => new Database(dbPath, { timeout: 250, fileMustExist: true }),
@@ -180,12 +169,13 @@ function reserveInlineChatDeletion(
               thread.id === guard.expectedThreadId &&
               thread.anchorId === guard.expectedAnchorId &&
               thread.sessionId === targetSessionId
-        return (
-          matches && (!admissionFence || registerJournalBatchAdmissionFence(domain, admissionFence))
-        )
+        return matches && (!fence || batch.registerJournalBatchAdmissionFence(domain, fence))
       }
     )
-  } catch {
+  } catch (error) {
+    if (error instanceof batch.SplitBatch) {
+      throw error
+    }
     return false
   }
 }
@@ -215,14 +205,30 @@ function acknowledge(db: Database, ack: Acknowledgement, reconcile: boolean) {
   const snapshot = ensureDecodedRecordCorruptionSnapshot(db)
   draft.records = snapshot.decodedRecords
   draft.unreadableRecords = snapshot.decodedUnreadable
-  for (const id of readPublishedUnreadableIds(db) ?? draft.records.keys()) {
-    ids.add(id)
+  const previous = snapshots.readPublishedRecordReconciliation(db)
+  for (const [id, record] of draft.records) {
+    if (!previous || !isDeepStrictEqual(previous.records.get(id), record)) {
+      ids.add(id)
+    }
+  }
+  for (const id of previous?.records.keys() ?? []) {
+    if (!draft.records.has(id)) {
+      ids.add(id)
+    }
+  }
+  for (const id of previous?.unreadableIds ?? []) {
+    if (!draft.unreadableRecords.has(id)) {
+      ids.add(id)
+    }
   }
   const writes = buildAcknowledgedStoreRows({ ...ack, recordIds: [...ids] })
+  if (!previous) {
+    writes.records.authoritativeRecords = true
+  }
   writes.records.invalidRecordKeys = snapshot.hasInvalidRecordKeys
   writes.records.replaceUnreadable = writes.records.unreadableUpsert ?? []
   delete writes.records.unreadableUpsert
-  markPublishedRecordReconciliation(db, draft.unreadableRecords.keys())
+  snapshots.markPublishedRecordReconciliation(db, draft.records, draft.unreadableRecords.keys())
   return writes
 }
 
@@ -231,10 +237,11 @@ export function applyJournalWriterStoreEffect(
   effect: Extract<JournalWriterEffect, { kind: 'store' }>,
   rows: readonly (JournalRow | JournalWriterCoordinate)[] = []
 ): JournalWriterStoreResult {
+  const { readSqliteTableSnapshotStamp } = snapshots
   const priorTabs = readSqliteTableSnapshotStamp(db, 'tabs')
   const priorRecords = readSqliteTableSnapshotStamp(db, 'records')
   const priorOps = readSqliteTableSnapshotStamp(db, 'operations')
-  const needsReconcile = needsPublishedRecordReconciliation(db, priorRecords)
+  const needsReconcile = snapshots.needsPublishedRecordReconciliation(db, priorRecords)
   const input = effect.mutation.input
   const command = input.kind === 'command' ? input.command : null
   const resolved = resolveJournalWriterStoreMutation(
@@ -263,7 +270,7 @@ export function applyJournalWriterStoreEffect(
   }
   if (
     command?.kind === 'tab-visibility' &&
-    !registerJournalBatchPublicationFence(db, command.writerFence)
+    !batch.registerJournalBatchPublicationFence(db, command.writerFence)
   ) {
     commitAgentSessionPublicationFence(command.writerFence)
   }
@@ -289,16 +296,12 @@ export function applyJournalWriterStoreEffect(
     }
   }
   advanceNonTabSnapshotTotalChanges(db, tabStampBase)
-  advanceCleanRecordSnapshotStamp(db, priorRecords, acknowledgement)
+  snapshots.advanceCleanRecordSnapshotStamp(db, priorRecords, acknowledgement)
   if (!needsReconcile) {
-    advancePublishedRecordReconciliation(db, priorRecords)
+    snapshots.advancePublishedRecordReconciliation(db, priorRecords, acknowledgement)
   }
   advanceCleanOperationSnapshotStamp(db, priorOps)
   const writes = acknowledge(db, acknowledgement, needsReconcile)
-  return {
-    kind: 'store',
-    disposition: resolved.changed ? 'applied' : 'noop',
-    writes,
-    value
-  }
+  const disposition = resolved.changed ? 'applied' : 'noop'
+  return { kind: 'store', disposition, writes, value }
 }
