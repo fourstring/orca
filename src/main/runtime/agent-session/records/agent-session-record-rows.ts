@@ -37,7 +37,8 @@ import {
   AMBIGUOUS_AGENT_SESSION_OPERATION_JSON_SQL,
   AMBIGUOUS_AGENT_SESSION_RECORD_SQL,
   decodeSqliteOperationKey,
-  markStoreStateSessionTabsUnreadable
+  markStoreStateSessionTabsUnreadable,
+  setInvalidRecordKeysState
 } from './agent-session-records-changed'
 import {
   isReadableAgentSessionStoreRecord,
@@ -189,19 +190,17 @@ export function loadAgentSessionStoreRows(
   const collectLineage = collectUnreadableLineage()
   let hasUnparseableRecords = false
   let hasNonTextSessionIds = false
+  let hasInvalidRecordKeys = false
   const hiddenClearSuccessors = new Set<string>()
   const recordSql = `SELECT ${AGENT_SESSION_RECORD_SELECT_COLUMNS} FROM agent_session_records ORDER BY rowid`
   for (const row of db.prepare(recordSql).all()) {
-    if (row.session_id_type !== 'text') {
-      hasNonTextSessionIds = true
-    }
+    hasNonTextSessionIds ||= row.session_id_type !== 'text'
     const sessionId = loadSelectedAgentSessionRecordRow(state, row, unreconciled)
+    hasInvalidRecordKeys ||= hasNonTextSessionIds || !sessionId || sessionId.includes('\0')
     clearPredecessors.add(state, sessionId)
     const inspected = inspectConservativeRowClearSuccessors(db, row)
     collectLineage(state, sessionId, inspected)
-    if (inspected.unparseable) {
-      hasUnparseableRecords = true
-    }
+    hasUnparseableRecords ||= inspected.unparseable
     for (const successor of inspected.successors) {
       clearPredecessors.addEdge(sessionId, successor)
       if (Number(row.ambiguous) === 1) {
@@ -212,7 +211,9 @@ export function loadAgentSessionStoreRows(
   if (hasUnparseableRecords) {
     markStoreStateUnparseableClearPredecessors(state)
   }
+  setInvalidRecordKeysState(state, hasInvalidRecordKeys)
   seedRecordCorruptionSnapshot(db, {
+    hasInvalidRecordKeys,
     hasUnparseableRecords,
     hiddenClearSuccessors,
     hasNonTextSessionIds

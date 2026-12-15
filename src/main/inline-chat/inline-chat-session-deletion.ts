@@ -80,61 +80,62 @@ async function deleteThreadSessionFenced(
   openState: InlineChatDbOpenState,
   expectedHost: InlineChatDeleteHost | null
 ): Promise<OrcaChatDeleteResult> {
-  const requireHost = deps.requireHost === true
-  const isLifetimeValid = (): boolean =>
-    deps.isDisposed?.() !== true &&
-    deps.db.isOpen() &&
-    !deps.db.readOnly &&
-    !deps.db.fileReplaced &&
-    deps.db.openGeneration === openState.openGeneration &&
-    (!expectedHost ||
-      ((!deps.getHost || deps.getHost() === expectedHost) && !expectedHost.deps.store.readOnly))
-  const isStillEligibleSync = (): boolean =>
-    isLifetimeValid() &&
-    isHostSessionAllowedForInlineDelete(expectedHost, requireHost, thread.sessionId)
-  if (!isStillEligibleSync()) {
-    return { outcome: 'refused', reason: 'unavailable' }
-  }
-  let capturedDbError: unknown = null
-  const admitDelete = async (): Promise<boolean> => {
-    if (!isStillEligibleSync()) {
-      return false
-    }
-    try {
-      const verified = await deps.db.getThreadBySessionId(thread.sessionId, {
-        expectedOpenGeneration: openState.openGeneration,
-        requireWritable: true
-      })
-      return (
-        isStillEligibleSync() &&
-        verified !== null &&
-        verified.id === thread.id &&
-        verified.anchorId === thread.anchorId &&
-        verified.sessionId === thread.sessionId
-      )
-    } catch (error) {
-      if (
-        error instanceof InlineChatDatabaseReplacedError ||
-        error instanceof InlineChatDatabaseReadOnlyError
-      ) {
-        capturedDbError = error
-      }
-      return false
-    }
-  }
-  const preAdmitted = await admitDelete()
-  if (capturedDbError !== null) {
-    throw capturedDbError
-  }
-  if (!preAdmitted) {
-    return { outcome: 'refused', reason: 'unavailable' }
-  }
   const observer = observeInlineChatDeletion(thread.sessionId, expectedHost)
   try {
+    const requireHost = deps.requireHost === true
+    const isCurrent = (): boolean =>
+      deps.isDisposed?.() !== true &&
+      deps.db.isOpen() &&
+      !deps.db.readOnly &&
+      !deps.db.fileReplaced &&
+      deps.db.openGeneration === openState.openGeneration &&
+      (!expectedHost ||
+        ((!deps.getHost || deps.getHost() === expectedHost) && !expectedHost.deps.store.readOnly))
+    const isLifetimeValid = () => observer.isValid() && isCurrent()
+    const isStillEligibleSync = (): boolean =>
+      isLifetimeValid() &&
+      isHostSessionAllowedForInlineDelete(expectedHost, requireHost, thread.sessionId)
+    if (!isStillEligibleSync()) {
+      return { outcome: 'refused', reason: 'unavailable' }
+    }
+    let capturedDbError: unknown = null
+    const admitDelete = async (): Promise<boolean> => {
+      if (!isStillEligibleSync()) {
+        return false
+      }
+      try {
+        const verified = await deps.db.getThreadBySessionId(thread.sessionId, {
+          expectedOpenGeneration: openState.openGeneration,
+          requireWritable: true
+        })
+        return (
+          isStillEligibleSync() &&
+          verified !== null &&
+          verified.id === thread.id &&
+          verified.anchorId === thread.anchorId &&
+          verified.sessionId === thread.sessionId
+        )
+      } catch (error) {
+        if (
+          error instanceof InlineChatDatabaseReplacedError ||
+          error instanceof InlineChatDatabaseReadOnlyError
+        ) {
+          capturedDbError = error
+        }
+        return false
+      }
+    }
+    const preAdmitted = await admitDelete()
+    if (capturedDbError !== null) {
+      throw capturedDbError
+    }
+    if (!preAdmitted) {
+      return { outcome: 'refused', reason: 'unavailable' }
+    }
     const result = await deps.deleteSession(thread.sessionId, {
       expectedHost: expectedHost ?? undefined,
       inlineChatGuard: observer.guard(deps.db, openState, thread),
-      isDisposed: () => !isLifetimeValid(),
+      isDisposed: () => !isCurrent(),
       isStillEligibleSync,
       admitDelete,
       singleSessionOnly: true,

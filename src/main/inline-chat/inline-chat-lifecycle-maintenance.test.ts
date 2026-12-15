@@ -147,22 +147,15 @@ describe('sweepOrphanedInlineChatSessions (startup idle orphan sweep)', () => {
     })
     expect(host.getSessionSubscriberCount(subscribedOrphan.sessionId)).toBe(1)
 
-    const hostWithWindingDown = {
-      deps: host.deps,
-      agentRunning: host.agentRunning,
-      reads: {
-        agentRunning: host.reads.agentRunning,
-        agentStarting: host.reads.agentStarting,
-        startWindingDown: (id: string) =>
-          id === windingDownOrphan.sessionId || host.reads.startWindingDown(id)
-      },
-      getSessionSubscriberCount: host.getSessionSubscriberCount
-    }
+    const windingDown = host.reads.startWindingDown.bind(host.reads)
+    vi.spyOn(host.reads, 'startWindingDown').mockImplementation(
+      (id) => id === windingDownOrphan.sessionId || windingDown(id)
+    )
 
     const result = await sweepOrphanedInlineChatSessions({
       inlineChatDb,
       deleteSession: (sessionId) => deleteOrcaChat(runtime, sessionId),
-      getHost: () => hostWithWindingDown,
+      getHost: () => host,
       now: () => nowMs,
       logger: QUIET_LOGGER
     })

@@ -21,7 +21,10 @@ import {
   splitWorktreeIdForFilesystem
 } from '../../../../shared/worktree/id'
 import type { JournalSqlDatabase } from '../../../native-chat/agent-session-journal/database/journal-sql-database'
-import { hasUnreadableSessionTabsState } from './agent-session-records-changed'
+import {
+  hasInvalidRecordKeysState,
+  hasUnreadableSessionTabsState
+} from './agent-session-records-changed'
 import type { AgentSessionStoreState } from './agent-session-store-state'
 
 /** Each saved chat in this workspace reports its committed cursor without opening it. */
@@ -239,7 +242,6 @@ function isUnreadableRecordPotentiallyOpen(
   if (
     tabs === null ||
     !tabs.backgroundBackfilled ||
-    hasUnreadableSessionTabsState(state) ||
     sessionId.length === 0 ||
     sessionId.includes('\0') ||
     entry.reason === 'ambiguous_raw_record'
@@ -256,7 +258,6 @@ function buildUnreadableHoldIndex(
   state: AgentSessionStoreState,
   workspaceKeyOf: UnreadableWorkspaceKeyFn
 ): BuiltUnreadableHoldIndex {
-  let hasUnscopedHold = false
   const byWorkspaceKey = new Map<string, Set<ExecutionHostId>>()
   for (const [sessionId, entry] of state.unreadableRecords) {
     if (!isUnreadableRecordPotentiallyOpen(state, sessionId, entry)) {
@@ -264,38 +265,40 @@ function buildUnreadableHoldIndex(
     }
     const attributed = extractTrustedUnreadableLocation(sessionId, entry)
     if (attributed.kind === 'untrusted') {
-      hasUnscopedHold = true
-      break
+      return { hasUnscopedHold: true, byWorkspaceKey }
     }
     const key = workspaceKeyOf(attributed.location.workspaceId)
-    let hosts = byWorkspaceKey.get(key)
-    if (!hosts) {
-      hosts = new Set<ExecutionHostId>()
-      byWorkspaceKey.set(key, hosts)
-    }
-    hosts.add(attributed.hostId)
+    const hosts = byWorkspaceKey.get(key) ?? new Set<ExecutionHostId>()
+    byWorkspaceKey.set(key, hosts.add(attributed.hostId))
   }
-  return { hasUnscopedHold, byWorkspaceKey }
+  return { hasUnscopedHold: false, byWorkspaceKey }
 }
+
+export function hasUnresolvedDurableTabOwners(state: AgentSessionStoreState): boolean {
+  const tabs = state.sessionTabs
+  const missing = (id: string) => !state.records.has(id) && !state.unreadableRecords.has(id)
+  return (
+    tabs !== null && (tabs.sessionIds().some(missing) || tabs.backgroundSessionIds().some(missing))
+  )
+}
+
+export const hasUnscopedOpenHold = (state: AgentSessionStoreState): boolean =>
+  hasInvalidRecordKeysState(state) ||
+  hasUnreadableSessionTabsState(state) ||
+  hasUnresolvedDurableTabOwners(state)
 
 /** Per-store lazy cache of unreadable-open workspace holds, automatically invalidated on unreadableRecords/sessionTabs changes. */
 export class AgentSessionUnreadableOpenHoldIndex {
   private readonly builtByKeyFn = new Map<UnreadableWorkspaceKeyFn, BuiltUnreadableHoldIndex>()
   private lastUnreadableRecords: AgentSessionStoreState['unreadableRecords'] | null = null
   private lastSessionTabs: AgentSessionStoreState['sessionTabs'] | undefined = undefined
-  private lastTabsUnreadable = false
 
   hasHold(
     state: AgentSessionStoreState,
     query: UnreadableOpenHoldQuery,
     workspaceKeyOf: UnreadableWorkspaceKeyFn
   ): boolean {
-    const tabsUnreadable = hasUnreadableSessionTabsState(state)
-    if (tabsUnreadable) {
-      if (!this.lastTabsUnreadable) {
-        this.builtByKeyFn.clear()
-        this.lastTabsUnreadable = true
-      }
+    if (hasUnscopedOpenHold(state)) {
       return true
     }
     if (state.unreadableRecords.size === 0) {
@@ -303,13 +306,11 @@ export class AgentSessionUnreadableOpenHoldIndex {
     }
     if (
       this.lastUnreadableRecords !== state.unreadableRecords ||
-      this.lastSessionTabs !== state.sessionTabs ||
-      this.lastTabsUnreadable !== tabsUnreadable
+      this.lastSessionTabs !== state.sessionTabs
     ) {
       this.builtByKeyFn.clear()
       this.lastUnreadableRecords = state.unreadableRecords
       this.lastSessionTabs = state.sessionTabs
-      this.lastTabsUnreadable = tabsUnreadable
     }
     let built = this.builtByKeyFn.get(workspaceKeyOf)
     if (!built) {

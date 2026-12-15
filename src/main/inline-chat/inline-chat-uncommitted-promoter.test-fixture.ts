@@ -27,14 +27,7 @@ import {
 } from './inline-chat-repo-identity'
 import { promoteUncommittedInlineChatAnchors } from './inline-chat-uncommitted-promoter'
 
-export const GIT_AVAILABLE = (() => {
-  try {
-    execFileSync('git', ['--version'], { stdio: 'ignore' })
-    return true
-  } catch {
-    return false
-  }
-})()
+export { GIT_AVAILABLE } from './inline-chat-trunk-keep-alive.test-fixture'
 
 const GIT_CONFIG_ARGS = [
   '-c',
@@ -264,10 +257,13 @@ export const assertAllCleanupViewsUnverified = (store: AgentSessionRecordStore) 
 export async function assertCleanupViews(
   store: AgentSessionRecordStore,
   expected: 'waiting' | 'none' | 'unverified',
-  change?: () => Promise<void>
+  change?: () => Promise<void>,
+  includeUnscoped = false
 ) {
   const { repo, targets, candidates } =
-    expected === 'unverified' ? buildCleanupHoldSuite() : buildCleanupHoldSuite('c:\\repo\\x')
+    expected === 'unverified' && !includeUnscoped
+      ? buildCleanupHoldSuite()
+      : buildCleanupHoldSuite('c:\\repo\\x')
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal RuntimeStore for usage-limit checker.
   const runtimeStore = {
     getRepos: () => [repo],
@@ -290,7 +286,12 @@ export async function assertCleanupViews(
     hasUnreadableOpenHoldForWorkspace: store.hasUnreadableOpenHoldForWorkspace
   }
   const subscribed = { ...base, onRecordsChanged: store.onRecordsChanged }
-  for (const view of [subscribed, store, base]) {
+  const views = [subscribed, store, base]
+  const unscoped = { ...base, hasUnreadableOpenHoldForWorkspace: undefined }
+  const fallback = { ...unscoped, onRecordsChanged: store.onRecordsChanged }
+  const keyed = { ...fallback, conversationsKeyedBy: store.conversationsKeyedBy }
+  const extra = [unscoped, fallback, keyed]
+  for (const view of includeUnscoped ? [...views, ...extra] : views) {
     const checker = createBotUsageLimitHoldChecker({
       store: runtimeStore,
       getHost: () => ({

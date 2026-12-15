@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { UnreadableWithLineage } from '../../runtime/agent-session/records/agent-session-record-lineage'
 import { encodeAgentSessionRecord } from '../../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
 import {
+  hasInvalidRecordKeysState,
   hasUnreadableSessionTabsState,
   protectedSessionIds,
   protectedSessionTabIds
@@ -26,6 +27,7 @@ import type {
 type KeyedRowWrites = { upsert: [key: string, json: string][]; remove: string[] }
 export type AgentSessionUnreadableRecord = UnreadableWithLineage
 export type RecordRowWrites = KeyedRowWrites & {
+  invalidRecordKeys?: boolean
   unreadableUpsert?: [key: string, entry: AgentSessionUnreadableRecord][]
   unreadableRemove?: string[]
 }
@@ -156,7 +158,11 @@ export function agentSessionStoreRowChanges(
   if (unreadableKeys.size > 0 && records.remove.length > 0) {
     records.remove = records.remove.filter((key) => !unreadableKeys.has(key))
   }
+  if (hasInvalidRecordKeysState(published) !== hasInvalidRecordKeysState(draft)) {
+    records.invalidRecordKeys = hasInvalidRecordKeysState(draft)
+  }
   const changed =
+    records.invalidRecordKeys !== undefined ||
     records.upsert.length > 0 ||
     records.remove.length > 0 ||
     records.unreadableRemove !== undefined ||
@@ -197,17 +203,8 @@ function changedBackground(
     : after
 }
 
-function setsEqual(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
-  if (left.size !== right.size) {
-    return false
-  }
-  for (const item of left) {
-    if (!right.has(item)) {
-      return false
-    }
-  }
-  return true
-}
+const setsEqual = (left: ReadonlySet<string>, right: ReadonlySet<string>): boolean =>
+  left.size === right.size && left.isSubsetOf(right)
 
 export function readSessionTabProtectionSnapshot(
   state: AgentSessionStoreState

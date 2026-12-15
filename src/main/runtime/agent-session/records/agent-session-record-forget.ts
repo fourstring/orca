@@ -69,7 +69,16 @@ export function forgetIdleAgentSessionRecord(
   return true
 }
 
+export const DeleteAdmission = {
+  revoked: 0,
+  open: 1,
+  committing: 2,
+  committed: 3,
+  aborted: 4
+} as const
+
 export type AgentSessionInlineChatCommitGuard = {
+  readonly targetSessionId: string
   readonly dbPath: string
   readonly expectedDbCreatedAt: number
   readonly expectedFileIdentity?: string | null
@@ -85,6 +94,7 @@ export type AgentSessionChatForgetGuards = {
   readonly inlineChatGuard?: AgentSessionInlineChatCommitGuard
   readonly orphanGuard?: {
     readonly expectedCreatedAt: number
+    readonly expectedUpdatedAt: number
     readonly minCreatedAtExclusive: number
     readonly maxLastUsedAtInclusive: number
   }
@@ -93,6 +103,19 @@ export type AgentSessionChatForgetGuards = {
 /** A whole chat to delete for good: every session of its /clear lineage, and the agent
  *  conversations it held, which Orca then never lists or adopts again. */
 export type AgentSessionChatForget = Readonly<DeletedChat> & AgentSessionChatForgetGuards
+
+export function matchesInlineChatTarget(
+  guard: AgentSessionInlineChatCommitGuard,
+  { sessionIds, chatId }: Pick<AgentSessionChatForget, 'sessionIds' | 'chatId'>
+): boolean {
+  return (
+    typeof guard.targetSessionId === 'string' &&
+    guard.targetSessionId.length > 0 &&
+    sessionIds.length === 1 &&
+    sessionIds[0] === guard.targetSessionId &&
+    chatId === guard.targetSessionId
+  )
+}
 
 /** Deletes every record of the chat and its tabs, or none: each lease must be released, and a /clear
  *  continuation outside the set keeps the chat it came from. A saved open turn doesn't refuse: a
@@ -104,7 +127,10 @@ export function forgetAgentSessionChat(
 ): boolean {
   const ids = new Set(forget.sessionIds)
   const { orphanGuard } = forget
-  if (forget.singleSessionOnly === true && ids.size !== 1) {
+  if (
+    (forget.singleSessionOnly === true && ids.size !== 1) ||
+    (forget.inlineChatGuard && !matchesInlineChatTarget(forget.inlineChatGuard, forget))
+  ) {
     return false
   }
   for (const sessionId of ids) {
@@ -117,6 +143,7 @@ export function forgetAgentSessionChat(
       (orphanGuard &&
         !(
           record.createdAt === orphanGuard.expectedCreatedAt &&
+          record.updatedAt === orphanGuard.expectedUpdatedAt &&
           record.createdAt > orphanGuard.minCreatedAtExclusive &&
           agentSessionRecordLastUsedAt(record) <= orphanGuard.maxLastUsedAtInclusive &&
           record.lastTurn?.state !== 'open'

@@ -258,6 +258,7 @@ export type AgentSessionRecordCorruptionSnapshot = {
   hasUnparseableRecords: boolean
   hiddenClearSuccessors: Set<string>
   hasNonTextSessionIds: boolean
+  hasInvalidRecordKeys: boolean
 }
 
 const recordCorruptionSnapshots = new WeakMap<
@@ -295,27 +296,37 @@ export function advanceCleanRecordSnapshotStamp(
 }
 
 export function getRecordCorruptionSnapshot(
-  db: Database.Database
+  db: Database.Database,
+  cleanWriteBase?: SqliteDbSnapshotStamp
 ): AgentSessionRecordCorruptionSnapshot {
-  const stamp = readSqliteTableSnapshotStamp(db, 'records')
   const cached = recordCorruptionSnapshots.get(db)
+  const stamp = cleanWriteBase ?? readSqliteTableSnapshotStamp(db, 'records')
   if (cached && sameSqliteDbSnapshotStamp(cached.stamp, stamp)) {
     return cached
   }
   let hasUnparseableRecords = false
   let hasNonTextSessionIds = false
+  let hasInvalidRecordKeys = false
   const hiddenClearSuccessors = new Set<string>()
   const sql = `SELECT typeof(session_id) AS session_id_type, CAST(session_id AS BLOB) AS session_id_blob, CAST(record_json AS BLOB) AS record_json, CASE WHEN (${AMBIGUOUS_AGENT_SESSION_RECORD_SQL}) THEN 1 ELSE 0 END AS ambiguous FROM agent_session_records`
   for (const row of db.prepare(sql).all()) {
     hasNonTextSessionIds ||= row.session_id_type !== 'text'
-    hasUnparseableRecords ||= decodeSqliteOperationKey(row.session_id_blob) === null
+    const key = decodeSqliteOperationKey(row.session_id_blob)
+    hasUnparseableRecords ||= key === null
+    hasInvalidRecordKeys ||= hasNonTextSessionIds || !key || key.includes('\0')
     const inspected = inspectConservativeRowClearSuccessors(db, row)
     hasUnparseableRecords ||= inspected.unparseable
     if (Number(row.ambiguous) === 1) {
       inspected.successors.forEach((successor) => hiddenClearSuccessors.add(successor))
     }
   }
-  const fresh = { stamp, hasUnparseableRecords, hiddenClearSuccessors, hasNonTextSessionIds }
+  const fresh = {
+    stamp: cleanWriteBase ? readSqliteTableSnapshotStamp(db, 'records') : stamp,
+    hasUnparseableRecords,
+    hiddenClearSuccessors,
+    hasNonTextSessionIds,
+    hasInvalidRecordKeys
+  }
   recordCorruptionSnapshots.set(db, fresh)
   return fresh
 }

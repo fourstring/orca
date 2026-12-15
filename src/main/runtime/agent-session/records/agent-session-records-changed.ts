@@ -10,14 +10,23 @@ import type { AgentSessionTabTable } from './agent-session-tab-table'
 type RecordsChangedListener = (sessionIds: readonly string[], tabsChanged: boolean) => void
 type InlineChatRecordWriteListener = (stateDirectory: string) => void
 
+export const hasInvalidRecordKeysState = (state: AgentSessionStoreState): boolean =>
+  Object.getOwnPropertyDescriptor(state, 'hasInvalidRecordKeys')?.value === true
+export const setInvalidRecordKeysState = (
+  state: AgentSessionStoreState,
+  hasInvalidRecordKeys: boolean
+) => Object.assign(state, { hasInvalidRecordKeys })
+export const preserveInvalidRecordKeysState = (
+  from: AgentSessionStoreState,
+  to: AgentSessionStoreState
+) => setInvalidRecordKeysState(to, hasInvalidRecordKeysState(from))
+
 const inlineChatRecordWriteListeners = new Set<InlineChatRecordWriteListener>()
 
 /** Subscribe to committed inline-chat record writes across record stores without import cycles. */
 export function onInlineChatRecordWrite(listener: InlineChatRecordWriteListener): () => void {
   inlineChatRecordWriteListeners.add(listener)
-  return () => {
-    inlineChatRecordWriteListeners.delete(listener)
-  }
+  return () => inlineChatRecordWriteListeners.delete(listener)
 }
 
 function inlineChatRecordsAffected(
@@ -76,12 +85,14 @@ export class AgentSessionRecordsChanged {
         ...(writes.records.unreadableUpsert?.map(([id]) => id) ?? [])
       ])
     ]
-    if (changedIds.length === 0 && writes.sessionTabs === null) {
+    const reconcileTabs =
+      writes.sessionTabs !== null || writes.records.invalidRecordKeys !== undefined
+    if (changedIds.length === 0 && !reconcileTabs) {
       return
     }
     for (const listener of this.listeners) {
       try {
-        listener(changedIds, writes.sessionTabs !== null)
+        listener(changedIds, reconcileTabs)
       } catch (error) {
         // The commit is already published; a throw here would fail a write that succeeded.
         console.warn('[agent-session] records-changed listener failed', error)

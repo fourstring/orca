@@ -12,6 +12,7 @@ import {
 import {
   buildInlineChatDbWorkerBundle,
   makeLocalFolderInlineChatRuntime,
+  openInProcessInlineChatDatabase,
   spawnBundledInlineChatDbWorkerClient
 } from '../../../inline-chat/db-worker/inline-chat-db-worker.test-fixture'
 import { openInlineChatDatabase } from '../../../inline-chat/inline-chat-database'
@@ -406,12 +407,16 @@ describe('deleteOrcaChat orphan lineage & post-commit relay fencing (Stage 2 R3 
           : {}
       )
       const recB = makeReleasedInlineUuidRecord(sessionB, 30_000)
-      const harness = openRealChatDeleteStoreHarness({ records: [recA, recB] })
-      const inlineDb = openInlineChatDatabase(join(harness.dir, 'inline-chats.db'), {
-        now: () => 10_000
-      })
+      const harness = openRawJournalDomainStore([
+        [sessionA, JSON.stringify(recA)],
+        [sessionB, JSON.stringify(recB)]
+      ])
+      const { db: inlineChatDb, client } = await openInProcessInlineChatDatabase(
+        join(harness.root, 'inline-chats.db'),
+        { now: () => 10_000 }
+      )
       try {
-        inlineDb.createAnchorAndThread(
+        await inlineChatDb.createAnchorAndThread(
           {
             repoCommonDirKey: 'repo-1',
             remoteKeys: [],
@@ -441,26 +446,8 @@ describe('deleteOrcaChat orphan lineage & post-commit relay fencing (Stage 2 R3 
           serialize: async (_id: string, work: () => Promise<unknown>) => work()
         } as unknown as StructuredAgentSessionHost
         setStructuredAgentSessionHost(host)
-        const maintenanceDb = {
-          isOpen: () => inlineDb.isOpen(),
-          readOnly: inlineDb.readOnly,
-          openGeneration: 'gen-1',
-          fileReplaced: false,
-          refreshOpenState: async () => ({
-            openGeneration: 'gen-1',
-            fileIdentity: null,
-            schemaAccess: inlineDb.schemaAccess,
-            readOnly: inlineDb.readOnly,
-            dbCreatedAt: inlineDb.getDbCreatedAt()
-          }),
-          checkIntegrity: async () => inlineDb.checkIntegrity(),
-          getDbCreatedAt: async () => inlineDb.getDbCreatedAt(),
-          listAllThreadSessionIds: async () => inlineDb.listAllThreadSessionIds(),
-          getThreadBySessionId: async (id: string) => inlineDb.getThreadBySessionId(id),
-          deleteThreadBySessionId: async (id: string) => inlineDb.deleteThreadBySessionId(id)
-        }
         const sweep = await sweepOrphanedInlineChatSessions({
-          inlineChatDb: maintenanceDb,
+          inlineChatDb,
           getHost: () => host,
           deleteSession: (id, fence) => deleteOrcaChat(runtime, id, fence),
           now: () => 200_000,
@@ -469,13 +456,14 @@ describe('deleteOrcaChat orphan lineage & post-commit relay fencing (Stage 2 R3 
         return {
           swept: sweep.sweptSessionIds,
           storeCount: harness.store.listRecords().length,
-          sqlCount: harness.countSqlRecords(),
+          sqlCount: harness.countSql(),
           hasA: harness.store.getRecord(sessionA) !== null,
           hasB: harness.store.getRecord(sessionB) !== null
         }
       } finally {
         setStructuredAgentSessionHost(null)
-        inlineDb.close()
+        await inlineChatDb.close()
+        client.dispose()
         harness.close()
       }
     }

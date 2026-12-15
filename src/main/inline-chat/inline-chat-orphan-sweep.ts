@@ -201,6 +201,8 @@ export async function sweepOrphanedInlineChatSessions(
         const freshRecord = activeHost.deps.store.getRecord(candidate.sessionId)
         return (
           freshRecord !== null &&
+          freshRecord.createdAt === candidate.createdAt &&
+          freshRecord.updatedAt === candidate.updatedAt &&
           isEligibleOrphanRecord({
             record: freshRecord,
             host: activeHost,
@@ -246,10 +248,11 @@ export async function sweepOrphanedInlineChatSessions(
           inlineChatGuard: sessionGuard.guard(inlineChatDb, openState),
           orphanGuard: {
             expectedCreatedAt: candidate.createdAt,
+            expectedUpdatedAt: candidate.updatedAt,
             minCreatedAtExclusive: dbCreatedAt,
             maxLastUsedAtInclusive: now() - minAgeMs
           },
-          isDisposed: () => aborted || isSweepFenceValid() === null || !sessionGuard.isValid(),
+          isDisposed: () => aborted || isSweepFenceValid() === null,
           admitDelete: admitOrphanDelete,
           isStillEligibleSync: isCandidateEligibleSync,
           singleSessionOnly: true,

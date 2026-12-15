@@ -16,6 +16,7 @@ import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../native-chat/agent-session-journ
 import type { StructuredAgentSessionHost } from '../../native-chat/agent-session-wire/host/structured-agent-session-host'
 import { setStructuredAgentSessionHost } from '../../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import { deleteOrcaChat } from '../../native-chat/chat-deletion/orca-chat-delete'
+import { seedTestAgentSessionRecordStore } from '../../runtime/agent-session/records/agent-session-record-store-persistence.test-fixture'
 import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
 import SyncDatabase from '../../sqlite/sync-database'
 import { inProcessWorker } from '../../worker-threads/in-process-worker.test-fixture'
@@ -29,9 +30,13 @@ import {
 } from '../inline-chat-database-types'
 import type { InlineChatKeepAliveCandidate } from '../inline-chat-git-commit-candidates'
 import {
+  createRealHostAndRuntime,
   DB_CREATED_AT,
+  makeEncodedCodexInlineOwner,
   makeInlineRecord,
-  QUIET_LOGGER
+  QUIET_LOGGER,
+  seedDomainDb as seedDomain,
+  type CleanupRegistry
 } from '../inline-chat-lifecycle-maintenance.test-fixture'
 import { sweepOrphanedInlineChatSessions } from '../inline-chat-orphan-sweep'
 import {
@@ -46,6 +51,7 @@ import {
 import {
   inlineChatLinkageCount,
   markInlineChatSessionLinkageSync,
+  observeInlineChatDeletion,
   persistInlineChatOrRollback
 } from '../inline-chat-session-rollback'
 import { createInlineChatTrunkKeepAliveHook } from '../inline-chat-trunk-keep-alive'
@@ -76,6 +82,7 @@ let bundleRoot = ''
 let workerBundlePath = ''
 const tempDirs: string[] = []
 const activeClients: InlineChatDbWorkerClient[] = []
+const cleanups: CleanupRegistry = []
 
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -169,6 +176,9 @@ beforeAll(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks()
+  for (const cleanup of cleanups.splice(0).toReversed()) {
+    await cleanup()
+  }
   setStructuredAgentSessionHost(null)
   resetSharedInlineChatDbWorkerClient()
   setSharedInlineChatDbWorkerFactory(null)
@@ -196,6 +206,44 @@ describe('InlineChatDbWorker safety regressions (real worker_threads)', () => {
       markInlineChatSessionLinkageSync(`link-${index}`).release()
     }
     expect(inlineChatLinkageCount()).toBe(0)
+  })
+
+  it('rejects guards for another chat or an unreservable inline database', async () => {
+    const dir = makeTempDir('orca-guard-target-')
+    const target = 'session-a'
+    const other = 'session-b'
+    await seedTestAgentSessionRecordStore(dir, {
+      records: [makeInlineRecord(target), makeInlineRecord(other)]
+    })
+    const { host, store } = await createRealHostAndRuntime(cleanups, dir, DB_CREATED_AT + 120_000)
+    const client = new InlineChatDbWorkerClient(() =>
+      spawnWorkerThread(workerBundlePath, { name: 'orca-inline-chat-db' })
+    )
+    activeClients.push(client)
+    const db = await client.openDatabase(join(dir, 'inline-chats.db'))
+    const state = await db.verifyWritable()
+    const observer = observeInlineChatDeletion(target, host)
+    try {
+      const guard = observer.guard(db, state)
+      const forget = (chatId: string, id: string, inlineChatGuard = guard) =>
+        store.forgetChat({ chatId, sessionIds: [id], conversations: [], inlineChatGuard })
+      expect(await forget(target, other)).toBe(false)
+      expect(await forget(other, other)).toBe(false)
+      for (const path of [{}, { dbPath: ':memory:' }]) {
+        expect(await forget(target, target, observer.guard(path, state))).toBe(false)
+      }
+      for (const id of [target, other]) {
+        expect(store.getRecord(id)).not.toBeNull()
+        expect(store.deletedChats.hasSession(id)).toBe(false)
+      }
+      expect(await host.deps.journalDatabase.readers.database({ kind: 'deleted-chats' })).toEqual({
+        kind: 'deleted-chats',
+        chats: []
+      })
+    } finally {
+      observer.release()
+      await db.close()
+    }
   })
 
   it('re-checks authoritative schema access and file replacement across idle worker reopens before destructive deletes or sweeps', async () => {
@@ -262,24 +310,19 @@ describe('InlineChatDbWorker safety regressions (real worker_threads)', () => {
     }
 
     const deleteSession = vi.fn(async () => ({ outcome: 'deleted' as const }))
+    const deps = { db: openedDb, deleteSession, invalidateIndex: () => {}, logger: QUIET_LOGGER }
     await expect(lifecycle.requireWritable({ createIfMissing: false })).rejects.toBeInstanceOf(
       InlineChatDatabaseReadOnlyError
     )
     expect(openedDb.readOnly).toBe(true)
     expect(openedDb.openGeneration).not.toBe(initialGen)
 
-    await expect(
-      deleteInlineChatThreadAcrossDbs(
-        { db: openedDb, deleteSession, invalidateIndex: () => {}, logger: QUIET_LOGGER },
-        created.thread.id
-      )
-    ).rejects.toBeInstanceOf(InlineChatDatabaseReadOnlyError)
-    await expect(
-      deleteInlineChatAnchorAcrossDbs(
-        { db: openedDb, deleteSession, invalidateIndex: () => {}, logger: QUIET_LOGGER },
-        created.anchor.id
-      )
-    ).rejects.toBeInstanceOf(InlineChatDatabaseReadOnlyError)
+    await expect(deleteInlineChatThreadAcrossDbs(deps, created.thread.id)).rejects.toBeInstanceOf(
+      InlineChatDatabaseReadOnlyError
+    )
+    await expect(deleteInlineChatAnchorAcrossDbs(deps, created.anchor.id)).rejects.toBeInstanceOf(
+      InlineChatDatabaseReadOnlyError
+    )
     expect(deleteSession).not.toHaveBeenCalled()
     expect(await openedDb.getThreadById(created.thread.id)).not.toBeNull()
 
@@ -334,12 +377,9 @@ describe('InlineChatDbWorker safety regressions (real worker_threads)', () => {
     })
     await replacementDb.close()
 
-    await expect(
-      deleteInlineChatThreadAcrossDbs(
-        { db: openedDb, deleteSession, invalidateIndex: () => {}, logger: QUIET_LOGGER },
-        created.thread.id
-      )
-    ).rejects.toBeInstanceOf(InlineChatDatabaseReplacedError)
+    await expect(deleteInlineChatThreadAcrossDbs(deps, created.thread.id)).rejects.toBeInstanceOf(
+      InlineChatDatabaseReplacedError
+    )
     expect(openedDb.fileReplaced).toBe(true)
     expect(deleteSession).not.toHaveBeenCalled()
 
@@ -595,47 +635,11 @@ describe('InlineChatDbWorker safety regressions (real worker_threads)', () => {
     const claudeId = '019fd532-7c11-7a90-b6de-4e1a2c3d8002'
     const codexTarget = { agent: 'codex', filePath: `/sessions/rollout-${codexId}.jsonl` }
     const claudeTarget = { agent: 'claude', filePath: `/claude/projects/-repo/${claudeId}.jsonl` }
-    const seedDomain = (dbPath: string, rows: readonly [string, string][] = []) => {
-      const db = new SyncDatabase(dbPath)
-      try {
-        db.exec(JOURNAL_DOMAIN_SCHEMA_001)
-        const stmt = db.prepare(
-          'INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)'
-        )
-        for (const [id, json] of rows) {
-          stmt.run(id, json)
-        }
-      } finally {
-        db.close()
-      }
-    }
     const encodedRow = (
       sessionId: string,
       overrides: Record<string, unknown> = {}
     ): [string, string] => {
-      const lease = agentSessionLeaseFixture({ sessionId })
-      const base = agentSessionRecordFixture(lease)
-      const encoded = encodeAgentSessionRecord({
-        ...base,
-        sessionId,
-        provider: 'codex',
-        purpose: 'inline-chat',
-        accountHome: { variable: 'CODEX_HOME', path: '/home/user/.codex' },
-        providerHandleChain: [
-          {
-            ...base.providerHandleChain[0]!,
-            linkId: 'link-1',
-            handle: codexProviderHandle(codexId)
-          }
-        ],
-        lease: {
-          ...lease,
-          claimStatus: 'released',
-          ownerProcess: null,
-          provenHandleLinkId: 'link-1'
-        }
-      })
-      return [sessionId, JSON.stringify({ ...encoded, ...overrides })]
+      return [sessionId, JSON.stringify(makeEncodedCodexInlineOwner(sessionId, codexId, overrides))]
     }
     setSharedInlineChatDbWorkerFactory(() =>
       spawnWorkerThread(workerBundlePath, { name: 'orca-inline-chat-db' })
@@ -749,17 +753,8 @@ describe('InlineChatDbWorker safety regressions (real worker_threads)', () => {
       return pending
     }
     const deleteA = vi.fn(async () => ({ outcome: 'deleted' as const }))
-    const hostA = {
-      deps: {
-        store: {
-          readOnly: false,
-          listRecords: () => [recA],
-          getRecord: (id: string) => (id === recA.sessionId ? recA : null),
-          isSessionUnreadable: () => false
-        }
-      },
-      getSessionSubscriberCount: () => 0
-    }
+    await seedTestAgentSessionRecordStore(dir, { records: [recA] })
+    const { host: hostA } = await createRealHostAndRuntime(cleanups, dir, nowMs)
     const resA = await sweepOrphanedInlineChatSessions({
       inlineChatDb: dbA,
       deleteSession: deleteA,

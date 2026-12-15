@@ -158,29 +158,39 @@ export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
   listAllThreadSessionIds = (fence?: InlineChatDbGenerationFence): Promise<string[]> =>
     this.invoke('listAllThreadSessionIds', [], false, fence)
 
-  createAnchorAndThread = (
+  createAnchorAndThread = async (
     anchorInput: DbTypes.CreateInlineChatAnchorInput,
     threadInput: DbTypes.CreateInlineChatThreadInput
   ): Promise<DbTypes.CreateAnchorAndThreadResult> => {
     const reservation = markInlineChatSessionLinkageSync(threadInput.sessionId)
-    return this.invoke<DbTypes.CreateAnchorAndThreadResult>(
-      'createAnchorAndThread',
-      [anchorInput, threadInput],
-      true
-    ).finally(() => reservation.release())
+    try {
+      await reservation.ensureNotDeleted()
+      return await this.invoke<DbTypes.CreateAnchorAndThreadResult>(
+        'createAnchorAndThread',
+        [anchorInput, threadInput],
+        true
+      )
+    } finally {
+      reservation.release()
+    }
   }
 
-  createThreadOnAnchor = (
+  createThreadOnAnchor = async (
     anchorId: string,
     threadInput: DbTypes.CreateInlineChatThreadInput,
     remoteKeys: readonly string[] = []
   ): Promise<DbTypes.CreateThreadOnAnchorResult> => {
     const reservation = markInlineChatSessionLinkageSync(threadInput.sessionId)
-    return this.invoke<DbTypes.CreateThreadOnAnchorResult>(
-      'createThreadOnAnchor',
-      [anchorId, threadInput, [...remoteKeys]],
-      true
-    ).finally(() => reservation.release())
+    try {
+      await reservation.ensureNotDeleted()
+      return await this.invoke<DbTypes.CreateThreadOnAnchorResult>(
+        'createThreadOnAnchor',
+        [anchorId, threadInput, [...remoteKeys]],
+        true
+      )
+    } finally {
+      reservation.release()
+    }
   }
 
   promoteUncommittedAnchor = (

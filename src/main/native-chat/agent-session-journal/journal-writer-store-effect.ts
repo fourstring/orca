@@ -7,8 +7,16 @@ import {
   readDbCreatedAt
 } from '../../inline-chat/inline-chat-database-schema'
 import { selectThreadBySessionId } from '../../inline-chat/inline-chat-database-queries'
-import type { AgentSessionInlineChatCommitGuard } from '../../runtime/agent-session/records/agent-session-record-forget'
-import { reserveJournalBatchDatabase } from './journal-sql-batch'
+import {
+  DeleteAdmission,
+  matchesInlineChatTarget,
+  type AgentSessionChatForget,
+  type AgentSessionInlineChatCommitGuard
+} from '../../runtime/agent-session/records/agent-session-record-forget'
+import {
+  registerJournalBatchAdmissionFence,
+  reserveJournalBatchDatabase
+} from './journal-sql-batch'
 import type { SqliteRow } from '../../sqlite/sqlite-statement'
 import {
   advanceCleanRecordSnapshotStamp,
@@ -142,15 +150,18 @@ function hasSingleSessionClearConflict(
 function reserveInlineChatDeletion(
   domain: Database.Database,
   guard: AgentSessionInlineChatCommitGuard,
-  sessionIds: readonly string[]
+  forget: AgentSessionChatForget
 ): boolean {
-  const { admissionFence, dbPath, expectedFileIdentity } = guard
-  const admitted = () => !admissionFence || Atomics.load(admissionFence, 0) === 1
-  if (sessionIds.length !== 1 || !admitted()) {
+  const { admissionFence, dbPath, expectedFileIdentity, targetSessionId } = guard
+  if (
+    !matchesInlineChatTarget(guard, forget) ||
+    typeof dbPath !== 'string' ||
+    !dbPath.trim() ||
+    dbPath.includes('\0') ||
+    dbPath.startsWith(':memory:') ||
+    (admissionFence && Atomics.load(admissionFence, 0) !== DeleteAdmission.open)
+  ) {
     return false
-  }
-  if (!dbPath || dbPath === ':memory:') {
-    return admitted()
   }
   try {
     return reserveJournalBatchDatabase(
@@ -174,15 +185,18 @@ function reserveInlineChatDeletion(
         ) {
           return false
         }
-        const thread = selectThreadBySessionId(inlineDb, sessionIds[0]!)
+        inlineDb.prepare('UPDATE schema_meta SET value = value WHERE 0').run()
+        const thread = selectThreadBySessionId(inlineDb, targetSessionId)
         const matches =
           guard.mode === 'absent'
             ? thread === null
             : thread !== null &&
               thread.id === guard.expectedThreadId &&
               thread.anchorId === guard.expectedAnchorId &&
-              thread.sessionId === sessionIds[0]
-        return matches && admitted()
+              thread.sessionId === targetSessionId
+        return (
+          matches && (!admissionFence || registerJournalBatchAdmissionFence(domain, admissionFence))
+        )
       }
     )
   } catch {
@@ -214,14 +228,10 @@ export function applyJournalWriterStoreEffect(
     input.command.kind === 'forget-chat' &&
     input.command.inlineChatGuard &&
     resolved.value === true &&
-    !reserveInlineChatDeletion(db, input.command.inlineChatGuard, input.command.sessionIds)
+    !reserveInlineChatDeletion(db, input.command.inlineChatGuard, input.command)
   ) {
-    return {
-      kind: 'store',
-      disposition: 'noop',
-      writes: emptyJournalWriterStoreRows(),
-      value: false
-    }
+    const writes = emptyJournalWriterStoreRows()
+    return { kind: 'store', disposition: 'noop', writes, value: false }
   }
   const priorTabs = readSqliteTableSnapshotStamp(db, 'tabs')
   const priorRecords = readSqliteTableSnapshotStamp(db, 'records')
@@ -275,12 +285,18 @@ export function applyJournalWriterStoreEffect(
     writeDeletedChat(db, { chatId, sessionIds: [...sessionIds], conversations: [...conversations] })
   }
   advanceNonTabSnapshotTotalChanges(db, tabStampBase)
+  const writes = buildAcknowledgedStoreRows(acknowledgement)
+  const { upsert, remove, unreadableUpsert } = writes.records
+  if (tabs || recordIds.length || upsert.length || remove.length || unreadableUpsert?.length) {
+    const snapshot = getRecordCorruptionSnapshot(db, priorRecords)
+    writes.records.invalidRecordKeys = snapshot.hasInvalidRecordKeys
+  }
   advanceCleanRecordSnapshotStamp(db, priorRecords)
   advanceCleanOperationSnapshotStamp(db, priorOps)
   return {
     kind: 'store',
     disposition: resolved.changed ? 'applied' : 'noop',
-    writes: buildAcknowledgedStoreRows(acknowledgement),
+    writes,
     value: resolved.value
   }
 }

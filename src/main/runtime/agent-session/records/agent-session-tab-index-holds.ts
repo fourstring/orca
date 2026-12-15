@@ -154,7 +154,10 @@ export function loadAgentSessionStoreTabsWithStatus(db: Database.Database) {
   const scan = scanAgentSessionStoreTabs(db, true)
   cacheTabScan(db, scan.hasUnreadableEntries)
   const table = agentSessionTabTableFromStored([], background)
-  const unrecordedDurableRows = !recorded && scan.readable.length > 0
+  const unrecordedDurableRows = !recorded && (scan.readable.length > 0 || background.ids.length > 0)
+  if (!recorded) {
+    background.ids.forEach((id) => scan.protectedSessionIds.add(id))
+  }
   scan.readable.forEach((e) =>
     recorded
       ? table.show(e.sessionId, e.tabId)
@@ -241,10 +244,8 @@ export function writeAgentSessionStoreTabs(
   db: Database.Database,
   index: NonNullable<AgentSessionStoreRowWrites['sessionTabs']>
 ): void {
-  const { scan, primaryBg, overlayBg, hasExactRecorded } = validateAgentSessionStoreTabsWrite(
-    db,
-    index
-  )
+  const validated = validateAgentSessionStoreTabsWrite(db, index)
+  const { scan, primaryBg, overlayBg, hasExactRecorded } = validated
   const saved = new Map(hasExactRecorded ? scan.readable.map((row) => [row.tabId, row]) : [])
   const nextIds = new Set(index.tabs.map((tab) => tab.tabId))
   const deleteTab = db.prepare(

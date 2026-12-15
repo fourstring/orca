@@ -19,6 +19,7 @@ export function agentSessionRecordPredecessorIds(
 }
 
 type PredecessorNode = { prev: string | null; next: string | null }
+const compareIds = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0)
 type PredecessorBucket = {
   head: string | null
   tail: string | null
@@ -32,7 +33,7 @@ export class AgentSessionClearIndex {
 
   constructor(predecessors: ReadonlyMap<string, ReadonlySet<string>>) {
     for (const [successor, ids] of predecessors) {
-      for (const id of ids) {
+      for (const id of ids.size > 1 ? [...ids].sort(compareIds) : ids) {
         this.append(successor, id)
         addClearPredecessor(this.successorsByOwner, successor, id)
       }
@@ -105,14 +106,23 @@ export class AgentSessionClearIndex {
     if (bucket.nodes.has(sessionId)) {
       return
     }
-    const prev = bucket.tail
-    bucket.nodes.set(sessionId, { prev, next: null })
+    let prev = bucket.tail
+    let next: string | null = null
+    while (prev !== null && compareIds(prev, sessionId) > 0) {
+      next = prev
+      prev = bucket.nodes.get(prev)!.prev
+    }
+    bucket.nodes.set(sessionId, { prev, next })
     if (prev !== null) {
       bucket.nodes.get(prev)!.next = sessionId
     } else {
       bucket.head = sessionId
     }
-    bucket.tail = sessionId
+    if (next !== null) {
+      bucket.nodes.get(next)!.prev = sessionId
+    } else {
+      bucket.tail = sessionId
+    }
   }
 
   private unlink(successor: string, sessionId: string): void {
@@ -202,6 +212,11 @@ export function collectClearPredecessors() {
       for (const [successor, ids] of unreadable) {
         for (const id of ids) {
           addClearPredecessor(readable, id, successor)
+        }
+      }
+      for (const [successor, ids] of readable) {
+        if (ids.size > 1) {
+          readable.set(successor, new Set([...ids].sort(compareIds)))
         }
       }
       return readable

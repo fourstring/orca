@@ -27,6 +27,7 @@ import type {
 } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import {
   AgentSessionUnreadableOpenHoldIndex,
+  hasUnscopedOpenHold,
   readAgentSessionWorkspaceAttention,
   type UnreadableOpenHoldQuery,
   type UnreadableWorkspaceKeyFn
@@ -123,12 +124,8 @@ export class AgentSessionRecordStore extends AgentSessionRecordForgets {
       args.legacySessionTabIds,
       new AgentSessionClearIndex(clearPredecessors)
     )
-    return new AgentSessionRecordStore(
-      transactions,
-      args.hostId,
-      args.journalDatabase,
-      args.deletedChats ?? []
-    )
+    const { hostId, journalDatabase, deletedChats = [] } = args
+    return new AgentSessionRecordStore(transactions, hostId, journalDatabase, deletedChats)
   }
 
   private get state(): AgentSessionStoreState {
@@ -206,8 +203,10 @@ export class AgentSessionRecordStore extends AgentSessionRecordForgets {
   }
 
   /** Readable chats of exactly this workspace, and whether one this build cannot validate is also there. */
-  listWorkspaceSessions = (location: AgentSessionExecutionLocation) =>
-    listAgentSessionWorkspaceSessions(this.state, this.inScope(location), location)
+  listWorkspaceSessions = (location: AgentSessionExecutionLocation) => {
+    const listed = listAgentSessionWorkspaceSessions(this.state, this.inScope(location), location)
+    return hasUnscopedOpenHold(this.state) ? { ...listed, hasUnreadable: true } : listed
+  }
 
   updateRecord = <C extends AgentSessionRecordCommand>(
     sessionId: string,

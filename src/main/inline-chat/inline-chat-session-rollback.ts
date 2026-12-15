@@ -1,4 +1,3 @@
-import type { OrcaChatDeleteResult } from '../../shared/agent-session/chat-deletion/orca-chat-delete'
 import { journalDomainDatabasePath } from '../native-chat/agent-session-journal/database/journal-host-database'
 import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 import {
@@ -6,26 +5,23 @@ import {
   onStructuredAgentSessionHostChanged
 } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import type { DeleteOrcaChatOptions } from '../native-chat/chat-deletion/orca-chat-delete'
-import type { AgentSessionInlineChatCommitGuard } from '../runtime/agent-session/records/agent-session-record-forget'
 import {
-  lookupInlineChatThreadBySessionStrict,
-  type InlineChatDatabaseClient
-} from './db-worker/inline-chat-db-client-interface'
+  DeleteAdmission,
+  type AgentSessionInlineChatCommitGuard
+} from '../runtime/agent-session/records/agent-session-record-forget'
+import { lookupInlineChatThreadBySessionStrict } from './db-worker/inline-chat-db-client-interface'
 import type { InlineChatDbOpenState } from './db-worker/inline-chat-db-worker-protocol'
 import type { InlineChatThreadRecord } from './inline-chat-database-types'
-import type { InlineChatDeleteHost } from './inline-chat-session-deletion'
+import type { InlineChatDeleteHost, InlineChatDeletionDeps } from './inline-chat-session-deletion'
 import { invalidateInlineChatProviderHandleIndex } from './inline-chat-provider-handle-index'
 
 export type InlineChatSessionDeleteFence = DeleteOrcaChatOptions
 
-export type InlineChatRollbackContext = {
-  db: InlineChatDatabaseClient
-  deleteSession: (
-    sessionId: string,
-    fence?: InlineChatSessionDeleteFence
-  ) => Promise<OrcaChatDeleteResult>
+export type InlineChatRollbackContext = Pick<
+  InlineChatDeletionDeps,
+  'db' | 'deleteSession' | 'logger'
+> & {
   domainDbPath?: string
-  logger: Pick<Console, 'warn'>
 }
 
 export {
@@ -39,12 +35,8 @@ export function invalidateInlineChatBridgeIndex(
   host?: StructuredAgentSessionHost
 ): void {
   const activeHost = host ?? getStructuredAgentSessionHost()
-  const resolvedPath =
-    domainDbPath ??
-    (activeHost
-      ? journalDomainDatabasePath(activeHost.deps.journalDatabase.stateDirectory)
-      : undefined)
-  invalidateInlineChatProviderHandleIndex(resolvedPath)
+  const dir = activeHost?.deps.journalDatabase?.stateDirectory
+  invalidateInlineChatProviderHandleIndex(domainDbPath ?? (dir && journalDomainDatabasePath(dir)))
 }
 
 /** Roll back a newly created Orca session ONLY when `inline-chats.db` confirms writability and absence inside the native lane. */
@@ -55,14 +47,16 @@ export async function rollbackNewlyCreatedSession(
   ownerLinkage?: InlineChatSessionLinkageReservation
 ): Promise<void> {
   const observer = observeInlineChatDeletion(sessionId, host, ownerLinkage)
+  const { db, logger } = ctx
+  const writable = () => db.isOpen() && !db.readOnly && !db.fileReplaced
   try {
     if (!observer.isValid()) {
       return
     }
-    const lookup = await lookupInlineChatThreadBySessionStrict(ctx.db, sessionId)
+    const lookup = await lookupInlineChatThreadBySessionStrict(db, sessionId)
     if (lookup.kind !== 'absent') {
       if (lookup.kind === 'unknown') {
-        ctx.logger.warn(
+        logger.warn(
           `[inline-chat] Preserving session ${sessionId} after write failure because thread persistence could not be verified:`,
           lookup.error
         )
@@ -71,29 +65,25 @@ export async function rollbackNewlyCreatedSession(
     }
     let openState: InlineChatDbOpenState
     try {
-      if (!ctx.db.isOpen() || ctx.db.readOnly || ctx.db.fileReplaced) {
+      if (!writable()) {
         return
       }
-      openState = await ctx.db.verifyWritable()
-      if (openState.readOnly || ctx.db.readOnly || ctx.db.fileReplaced) {
-        return
-      }
+      openState = await db.verifyWritable()
     } catch (verifyError) {
-      ctx.logger.warn(
+      logger.warn(
         `[inline-chat] Preserving session ${sessionId} after write failure because DB writability could not be verified:`,
         verifyError
       )
       return
     }
     const isLifetimeValid = (): boolean =>
-      ctx.db.isOpen() &&
-      !ctx.db.readOnly &&
-      !ctx.db.fileReplaced &&
-      ctx.db.openGeneration === openState.openGeneration &&
+      writable() &&
+      !openState.readOnly &&
+      db.openGeneration === openState.openGeneration &&
       getStructuredAgentSessionHost() === host &&
-      !host.deps.store.readOnly &&
-      observer.isValid()
+      !host.deps.store.readOnly
     const isStillEligibleSync = (): boolean =>
+      observer.isValid() &&
       isLifetimeValid() &&
       !host.deps.store.isSessionUnreadable(sessionId) &&
       host.deps.store.getRecord(sessionId)?.purpose === 'inline-chat'
@@ -102,7 +92,7 @@ export async function rollbackNewlyCreatedSession(
         return false
       }
       try {
-        const existing = await ctx.db.getThreadBySessionId(sessionId, {
+        const existing = await db.getThreadBySessionId(sessionId, {
           expectedOpenGeneration: openState.openGeneration,
           requireWritable: true
         })
@@ -117,7 +107,7 @@ export async function rollbackNewlyCreatedSession(
     try {
       const outcome = await ctx.deleteSession(sessionId, {
         expectedHost: host,
-        inlineChatGuard: observer.guard(ctx.db, openState),
+        inlineChatGuard: observer.guard(db, openState),
         isDisposed: () => !isLifetimeValid(),
         isStillEligibleSync,
         admitDelete,
@@ -125,15 +115,12 @@ export async function rollbackNewlyCreatedSession(
         purposePolicy: 'inline-chat-only'
       })
       if (outcome.outcome === 'refused' && outcome.reason !== 'not-found') {
-        ctx.logger.warn(
+        logger.warn(
           `[inline-chat] Rollback deleteOrcaChat refused for orphan session ${sessionId}: ${outcome.reason}`
         )
       }
     } catch (rollbackError) {
-      ctx.logger.warn(
-        `[inline-chat] Rollback deleteOrcaChat threw for orphan session ${sessionId}:`,
-        rollbackError
-      )
+      logger.warn(`[inline-chat] Rollback deleteOrcaChat threw for ${sessionId}:`, rollbackError)
     }
   } finally {
     observer.release()
@@ -160,14 +147,17 @@ export async function persistInlineChatOrRollback<T>(
   }
 }
 
-export type InlineChatSessionLinkageReservation = { readonly token: symbol; release: () => void }
+export type InlineChatSessionLinkageReservation = ReturnType<
+  typeof markInlineChatSessionLinkageSync
+>
 export type InlineChatOrphanDeleteGuard = ReturnType<typeof observeInlineChatDeletion>
 
+type PendingDelete = { fence: Int32Array; done: Promise<void> }
+const revokeOpen = (fence: Int32Array) =>
+  Atomics.compareExchange(fence, 0, DeleteAdmission.open, DeleteAdmission.revoked)
 type Linkages = {
   tokens: Set<symbol>
-  observers: number
-  generation: symbol
-  fences: Set<Int32Array>
+  fences: Set<PendingDelete>
   orphanDelete?: Promise<void>
 }
 const sessionLinkages = new Map<string, Linkages>()
@@ -176,14 +166,14 @@ export const inlineChatLinkageCount = () => sessionLinkages.size
 function linkages(sessionId: string): Linkages {
   let entry = sessionLinkages.get(sessionId)
   if (!entry) {
-    entry = { tokens: new Set(), observers: 0, generation: Symbol(), fences: new Set() }
+    entry = { tokens: new Set(), fences: new Set() }
     sessionLinkages.set(sessionId, entry)
   }
   return entry
 }
 
 function evictIdle(sessionId: string, entry: Linkages): void {
-  if (!entry.tokens.size && !entry.observers) {
+  if (!entry.tokens.size && !entry.fences.size) {
     sessionLinkages.delete(sessionId)
   }
 }
@@ -195,12 +185,18 @@ export function observeInlineChatDeletion(
   signal?: AbortSignal
 ) {
   const entry = linkages(sessionId)
-  entry.observers++
-  const { generation, tokens, fences } = entry
+  const { tokens, fences } = entry
+  const initialValid =
+    ![...tokens].some((token) => token !== owner?.token) &&
+    !(host && getStructuredAgentSessionHost() !== host) &&
+    !signal?.aborted
   const admissionFence = new Int32Array(new SharedArrayBuffer(4))
-  Atomics.store(admissionFence, 0, 1)
-  fences.add(admissionFence)
-  const revoke = () => Atomics.store(admissionFence, 0, 0)
+  Atomics.store(admissionFence, 0, initialValid ? DeleteAdmission.open : DeleteAdmission.revoked)
+  const { promise: done, resolve } = Promise.withResolvers<void>()
+  const pending = { fence: admissionFence, done }
+  fences.add(pending)
+  const revoke = () => revokeOpen(admissionFence)
+  signal?.addEventListener('abort', revoke, { once: true })
   const unsubscribe = onStructuredAgentSessionHostChanged(() => {
     if (host && getStructuredAgentSessionHost() !== host) {
       revoke()
@@ -208,24 +204,21 @@ export function observeInlineChatDeletion(
   })
   let invalidated: AbortSignal | undefined
   return {
-    isValid: () =>
-      entry.generation === generation &&
-      Atomics.load(admissionFence, 0) === 1 &&
-      ![...tokens].some((token) => token !== owner?.token),
+    done,
+    isValid: () => Atomics.load(admissionFence, 0) === DeleteAdmission.open,
     guard(
       db: { dbPath?: string; invalidationSignal?: AbortSignal },
       state: InlineChatDbOpenState,
       thread?: InlineChatThreadRecord
     ): AgentSessionInlineChatCommitGuard {
       invalidated = db.invalidationSignal
-      for (const source of [signal, invalidated]) {
-        if (source?.aborted) {
-          revoke()
-        } else {
-          source?.addEventListener('abort', revoke, { once: true })
-        }
+      if (invalidated?.aborted) {
+        revoke()
+      } else {
+        invalidated?.addEventListener('abort', revoke, { once: true })
       }
       return {
+        targetSessionId: sessionId,
         dbPath: db.dbPath ?? '',
         expectedDbCreatedAt: state.dbCreatedAt ?? 0,
         expectedFileIdentity: state.fileIdentity,
@@ -236,15 +229,18 @@ export function observeInlineChatDeletion(
       }
     },
     release() {
-      if (!fences.delete(admissionFence)) {
+      if (!fences.delete(pending)) {
         return
       }
       unsubscribe()
       signal?.removeEventListener('abort', revoke)
       invalidated?.removeEventListener('abort', revoke)
       revoke()
-      entry.observers--
+      if (entry.orphanDelete === done) {
+        delete entry.orphanDelete
+      }
       evictIdle(sessionId, entry)
+      resolve()
     }
   }
 }
@@ -253,24 +249,34 @@ export const isInlineChatSessionLinkageActive = (sessionId: string): boolean =>
   (sessionLinkages.get(sessionId)?.tokens.size ?? 0) > 0
 
 /** Synchronously marks `sessionId` as linking and invalidates any concurrent orphan-delete guard. */
-export function markInlineChatSessionLinkageSync(
-  sessionId: string
-): InlineChatSessionLinkageReservation {
+export function markInlineChatSessionLinkageSync(sessionId: string) {
   const entry = linkages(sessionId)
-  entry.generation = Symbol()
-  for (const fence of entry.fences) {
-    Atomics.store(fence, 0, 0)
-  }
-  const token = Symbol(sessionId)
+  const sealedDeletes = [...entry.fences].filter(({ fence }) => {
+    const prev = revokeOpen(fence)
+    return prev === DeleteAdmission.committing || prev === DeleteAdmission.committed
+  })
+  const token: symbol = Symbol(sessionId)
   entry.tokens.add(token)
   return {
     token,
+    async ensureNotDeleted() {
+      if (!sealedDeletes.length) {
+        return
+      }
+      await Promise.all(sealedDeletes.map((pending) => pending.done))
+      for (const { fence } of sealedDeletes) {
+        const state = Atomics.load(fence, 0)
+        if (state !== DeleteAdmission.revoked && state !== DeleteAdmission.aborted) {
+          throw new Error('Inline chat session was deleted before thread linkage')
+        }
+      }
+    },
     release: () => {
       if (entry.tokens.delete(token)) {
         evictIdle(sessionId, entry)
       }
     }
-  }
+  } as const
 }
 
 /** Reserves `sessionId` for create/fork/branch/replay linkage after any active orphan-delete settles. */
@@ -284,8 +290,9 @@ export async function reserveInlineChatSessionLinkage(
   try {
     if (active) {
       await active
-      checkAborted?.()
     }
+    await reservation.ensureNotDeleted()
+    checkAborted?.()
     return reservation
   } catch (error) {
     reservation.release()
@@ -304,16 +311,6 @@ export function beginInlineChatOrphanDeleteGuard(
     return null
   }
   const observer = observeInlineChatDeletion(sessionId, host, undefined, signal)
-  const { promise, resolve } = Promise.withResolvers<void>()
-  entry.orphanDelete = promise
-  return {
-    ...observer,
-    release: () => {
-      if (entry.orphanDelete === promise) {
-        delete entry.orphanDelete
-      }
-      observer.release()
-      resolve()
-    }
-  }
+  entry.orphanDelete = observer.done
+  return observer
 }

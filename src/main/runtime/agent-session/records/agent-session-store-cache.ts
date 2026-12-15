@@ -11,8 +11,10 @@ import type { AgentSessionStoreState } from './agent-session-store-state'
 import { changesAgentSenderIdentity } from './agent-session-sender-identity-revision'
 import { markStoreStateUnparseableClearPredecessors } from './agent-session-record-lineage'
 import {
+  preserveInvalidRecordKeysState,
   preserveUnreadableSessionTabsState,
-  replaceSessionTabProtectionState
+  replaceSessionTabProtectionState,
+  setInvalidRecordKeysState
 } from './agent-session-records-changed'
 import {
   isReadableAgentSessionStoreOperation,
@@ -23,6 +25,9 @@ function applyUnreadableRows(
   state: AgentSessionStoreState,
   records: AgentSessionStoreRowWrites['records']
 ): void {
+  if (records.invalidRecordKeys !== undefined) {
+    setInvalidRecordKeysState(state, records.invalidRecordKeys)
+  }
   let next: AgentSessionStoreState['unreadableRecords'] | undefined
   for (const id of [
     ...records.remove,
@@ -102,13 +107,13 @@ export function applyAgentSessionStoreCacheRows(
 
 /** Unreadable rows are derived at load and never written, so the draft shares them. */
 export function copyAgentSessionStoreCache(state: AgentSessionStoreState): AgentSessionStoreState {
-  return {
+  return preserveInvalidRecordKeysState(state, {
     ...state,
     records: new Map(state.records),
     operations: new Map(state.operations),
     retiredClaimKeys: [...state.retiredClaimKeys],
     sessionTabs: state.sessionTabs?.clone() ?? null
-  }
+  })
 }
 
 /** Decode every acknowledgement before atomically adopting only its keys. */

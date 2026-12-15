@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { chmodSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
@@ -13,12 +13,15 @@ import {
 } from '../../inline-chat/db-worker/inline-chat-db-worker.test-fixture'
 import type { InlineChatDbWorkerClient } from '../../inline-chat/db-worker/inline-chat-db-worker-client'
 import { sweepOrphanedInlineChatSessions } from '../../inline-chat/inline-chat-orphan-sweep'
+import { InlineChatService } from '../../inline-chat/inline-chat-service'
+import { seedRootThread } from '../../inline-chat/inline-chat-lifecycle-maintenance.test-fixture'
 import {
   deleteInlineChatAnchorAcrossDbs,
   deleteInlineChatThreadAcrossDbs
 } from '../../inline-chat/inline-chat-session-deletion'
 import {
   markInlineChatSessionLinkageSync,
+  observeInlineChatDeletion,
   persistInlineChatOrRollback,
   reserveInlineChatSessionLinkage
 } from '../../inline-chat/inline-chat-session-rollback'
@@ -231,21 +234,6 @@ function makeMinimalRuntime(): OrcaRuntimeService {
   } as unknown as OrcaRuntimeService
 }
 
-function makeInlineAnchorInput(filePath = 'src/a.ts') {
-  return {
-    repoCommonDirKey: 'folder:C:/Repo/X',
-    remoteKeys: [] satisfies string[],
-    anchorKind: 'folder' as const,
-    anchorFilePath: filePath,
-    startLine: 1,
-    startCol: 1,
-    endLine: 1,
-    endCol: 5,
-    selectedRawText: 'const',
-    selectedLinesSha256: 'hash-a'
-  }
-}
-
 function makeInlineThreadInput(sessionId: string) {
   return {
     sessionId,
@@ -255,6 +243,8 @@ function makeInlineThreadInput(sessionId: string) {
     title: 'thread'
   }
 }
+
+const createRoot = (db: InlineDb, id = ID_A) => seedRootThread(db, 1, id)
 
 function execSqlFile<T>(dbPath: string, fn: (db: SyncDatabase) => T): T {
   const ext = new SyncDatabase(dbPath)
@@ -322,6 +312,8 @@ function makeAdapterHost(args: {
       adapter: {}
     },
     hasSession: () => false,
+    subscribeStatus: () => () => {},
+    subscribeTurnCompletions: () => () => {},
     isSessionTabVisible: () => false,
     setSessionTabVisibility: async () => null,
     mutations: {
@@ -368,10 +360,7 @@ describe('Stage 2 R7 P1-1, P1-2, P1-3, P2-4 regressions', () => {
     for (const mode of ['thread', 'anchor'] as const) {
       await withInlineEnv(inlineRows, `orca-r7-p1-1-${mode}-`, async ({ env, inlineDb }) => {
         const store = env.openStore()
-        const created = await inlineDb.createAnchorAndThread(
-          makeInlineAnchorInput(),
-          makeInlineThreadInput(ID_A)
-        )
+        const created = await createRoot(inlineDb)
         let flipped = false
         const host = makeAdapterHost({
           store,
@@ -493,18 +482,14 @@ describe('Stage 2 R7 P1-1, P1-2, P1-3, P2-4 regressions', () => {
         expect(env.countSql(), name).toBe(initialCount)
       })
     }
-    await withInlineEnv(
-      [[ID_A, makeRecordJson(ID_A, { purpose: 'inline-chat' })]],
-      'orca-r7-p1-2-clean-',
-      async ({ env, inlineDb }) => {
-        const store = env.openStore()
-        const host = makeAdapterHost({ store, stateDirectory: env.root })
-        setStructuredAgentSessionHost(host)
-        const swept = await runSweep(runtime, inlineDb, host)
-        expect(swept.sweptSessionIds).toEqual([ID_A])
-        expect(env.countSql()).toBe(0)
-      }
-    )
+    await withInlineEnv([inlineRow(ID_A)], 'orca-r7-p1-2-clean-', async ({ env, inlineDb }) => {
+      const store = env.openStore()
+      const host = makeAdapterHost({ store, stateDirectory: env.root })
+      setStructuredAgentSessionHost(host)
+      const swept = await runSweep(runtime, inlineDb, host)
+      expect(swept.sweptSessionIds).toEqual([ID_A])
+      expect(env.countSql()).toBe(0)
+    })
   })
 
   it('P1-3: fences failed-create rollback inside the native lane against competing thread linkage and read-only schema bumps', async () => {
@@ -533,10 +518,7 @@ describe('Stage 2 R7 P1-1, P1-2, P1-3, P2-4 regressions', () => {
                 }
                 injected = true
                 if (scenario === 'concurrent-link') {
-                  await inlineDb.createAnchorAndThread(
-                    makeInlineAnchorInput(),
-                    makeInlineThreadInput(ID_A)
-                  )
+                  await createRoot(inlineDb)
                 } else if (scenario === 'competing-epoch') {
                   competingRelease = markInlineChatSessionLinkageSync(ID_A).release
                 } else if (scenario === 'schema-readonly') {
@@ -571,10 +553,7 @@ describe('Stage 2 R7 P1-1, P1-2, P1-3, P2-4 regressions', () => {
     const runtime = makeMinimalRuntime()
     await withInlineEnv(inlineRows, 'orca-r7-p2-4-', async ({ env, inlineDb, execInlineSql }) => {
       const store = env.openStore()
-      const created = await inlineDb.createAnchorAndThread(
-        makeInlineAnchorInput(),
-        makeInlineThreadInput(ID_A)
-      )
+      const created = await createRoot(inlineDb)
       const host = makeAdapterHost({
         store,
         stateDirectory: env.root,
@@ -605,6 +584,8 @@ describe('Stage 2 R7 P1-1, P1-2, P1-3, P2-4 regressions', () => {
     'queued:thread-rebind',
     'queued:sweep-fresh',
     'queued:sweep-old',
+    'queued:sweep-updated',
+    'queued:sweep-backdated',
     'queued:sweep-clean',
     'posted:rollback-link',
     'posted:rollback-transient',
@@ -613,11 +594,13 @@ describe('Stage 2 R7 P1-1, P1-2, P1-3, P2-4 regressions', () => {
     'posted:thread-rebind',
     'posted:sweep-readonly',
     'posted:thread-readonly',
+    'posted:sweep-chmod',
+    'posted:thread-chmod',
     'posted:sweep-clean',
     'posted:thread-clean',
     'posted:thread-host',
     'posted:sweep-close'
-  ])('Stage 2 R8/R9: rechecks inline admission at %s', async (scenario) => {
+  ])('rechecks inline admission at %s', async (scenario) => {
     const runtime = makeMinimalRuntime()
     const [stage, mode = ''] = scenario.split(':')
     const posted = stage === 'posted'
@@ -639,6 +622,16 @@ describe('Stage 2 R7 P1-1, P1-2, P1-3, P2-4 regressions', () => {
     activeWorkerClients.push(client)
     const inlineDbPath = join(dir, 'inline-chats.db')
     const inlineDb = await client.openDatabase(inlineDbPath, { now: () => 10_000 })
+    const service =
+      mode === 'thread-chmod'
+        ? new InlineChatService({
+            runtime,
+            dbPath: inlineDbPath,
+            dbWorkerClient: client,
+            now: () => 30_000,
+            logger: QUIET_LOG
+          })
+        : null
     const gate = Promise.withResolvers<void>()
     const queued = Promise.withResolvers<void>()
     const domain = new SyncDatabase(domainPath)
@@ -662,20 +655,33 @@ describe('Stage 2 R7 P1-1, P1-2, P1-3, P2-4 regressions', () => {
     const link1 = rollback ? await reserveInlineChatSessionLinkage(ID_A) : null
     let link2: ReturnType<typeof markInlineChatSessionLinkageSync> | null = null
     try {
-      const created = rollback
-        ? null
-        : await inlineDb.createAnchorAndThread(
-            makeInlineAnchorInput(),
-            makeInlineThreadInput(sweep ? ID_B : ID_A)
-          )
+      const created = rollback ? null : await createRoot(inlineDb, sweep ? ID_B : ID_A)
+      if (service && created) {
+        const active = await reserveInlineChatSessionLinkage(ID_A)
+        const observer = observeInlineChatDeletion(ID_A, host)
+        try {
+          const guard = observer.guard(inlineDb, await inlineDb.verifyWritable())
+          expect(Atomics.load(guard.admissionFence!, 0)).toBe(0)
+          const refused = { outcome: 'refused', reason: 'unavailable' }
+          expect(await service.deleteThread({ threadId: created.thread.id })).toEqual(refused)
+          expect(await service.deleteAnchor({ anchorId: created.anchor.id })).toEqual(refused)
+          expect(store.getRecord(ID_A)).not.toBeNull()
+          expect(domain.prepare(tombstoneSql).get()?.c).toBe(0)
+        } finally {
+          observer.release()
+          active.release()
+        }
+      }
       const op = rollback
         ? runMissingAnchorRollback(runtime, inlineDb, host, link1!).catch(() => 'threw')
         : sweep
           ? runSweep(runtime, inlineDb, host)
-          : deleteInlineChatThreadAcrossDbs(
-              makeDeleteDeps(runtime, inlineDb, host),
-              created!.thread.id
-            )
+          : service
+            ? service.deleteThread({ threadId: created!.thread.id })
+            : deleteInlineChatThreadAcrossDbs(
+                makeDeleteDeps(runtime, inlineDb, host),
+                created!.thread.id
+              )
       await Promise.race([
         queued.promise,
         op.then(() => {
@@ -687,13 +693,21 @@ describe('Stage 2 R7 P1-1, P1-2, P1-3, P2-4 regressions', () => {
         if (!posted) {
           link2 = markInlineChatSessionLinkageSync(ID_A)
         }
-        await inlineDb.createAnchorAndThread(makeInlineAnchorInput(), makeInlineThreadInput(ID_A))
+        await createRoot(inlineDb)
       } else if (mode === 'rollback-transient') {
         markInlineChatSessionLinkageSync(ID_A).release()
       } else if (mode === 'thread-host') {
         setStructuredAgentSessionHost(null)
       } else if (mode === 'sweep-close') {
         await inlineDb.close()
+      } else if (mode.endsWith('chmod')) {
+        chmodSync(inlineDbPath, 0o444)
+      } else if (mode === 'sweep-updated' || mode === 'sweep-backdated') {
+        domain
+          .prepare(
+            "UPDATE agent_session_records SET record_json=json_set(record_json,'$.updatedAt',?) WHERE session_id=?"
+          )
+          .run(mode === 'sweep-updated' ? 199999 : 29999, ID_A)
       } else if (mode === 'sweep-fresh' || mode === 'sweep-old') {
         const at = mode === 'sweep-fresh' ? 199999 : 5000
         domain
@@ -729,12 +743,22 @@ describe('Stage 2 R7 P1-1, P1-2, P1-3, P2-4 regressions', () => {
       } else {
         expect(store.getRecord(ID_A), mode).not.toBeNull()
       }
+      if (mode.endsWith('chmod')) {
+        await store.setSessionTabVisibility(ID_B, false)
+        expect((await inlineDb.getThreadById(created!.thread.id))?.sessionId).toBe(
+          sweep ? ID_B : ID_A
+        )
+      }
     } finally {
+      if (mode.endsWith('chmod')) {
+        chmodSync(inlineDbPath, 0o666)
+      }
       gate.resolve()
       spy.mockRestore()
       domain.close()
       link2?.release()
       link1?.release()
+      await service?.dispose()
       await inlineDb.close()
     }
   })
@@ -743,7 +767,7 @@ describe('Stage 2 R7 P1-1, P1-2, P1-3, P2-4 regressions', () => {
     const runtime = makeMinimalRuntime()
     for (const twoOwners of [true, false]) {
       await withInlineEnv(
-        [[ID_A, makeRecordJson(ID_A, { purpose: 'inline-chat' })]],
+        [inlineRow(ID_A)],
         `orca-r8-p1-1-owners-${twoOwners ? '2' : '1'}-`,
         async ({ env, inlineDb }) => {
           const ownerA = await reserveInlineChatSessionLinkage(ID_A)
@@ -769,13 +793,10 @@ describe('Stage 2 R7 P1-1, P1-2, P1-3, P2-4 regressions', () => {
     const runtime = makeMinimalRuntime()
     for (const variant of ['rollback', 'sweep'] as const) {
       await withInlineEnv(
-        [[ID_A, makeRecordJson(ID_A, { purpose: 'inline-chat' })]],
+        [inlineRow(ID_A)],
         `orca-r8-p1-2-${variant}-`,
         async ({ env, inlineDb, execInlineSql }) => {
-          const { thread } = await inlineDb.createAnchorAndThread(
-            makeInlineAnchorInput(),
-            makeInlineThreadInput(variant === 'rollback' ? ID_A : ID_B)
-          )
+          const { thread } = await createRoot(inlineDb, variant === 'rollback' ? ID_A : ID_B)
           const setBlob = () =>
             execInlineSql((ext) =>
               ext
@@ -801,23 +822,19 @@ describe('Stage 2 R7 P1-1, P1-2, P1-3, P2-4 regressions', () => {
       )
     }
 
-    await withInlineEnv(
-      [[ID_A, makeRecordJson(ID_A, { purpose: 'inline-chat' })]],
-      'orca-r8-p1-3-',
-      async ({ env, inlineDb }) => {
-        const store = env.openStore()
-        execSqlFile(join(env.root, 'agent-session-domain.db'), (ext) =>
-          ext
-            .prepare(
-              "INSERT INTO agent_session_records VALUES (?, CAST(X'7B2261223A22FF227D' AS TEXT))"
-            )
-            .run(ID_B)
-        )
-        const host = makeAdapterHost({ store, stateDirectory: env.root })
-        setStructuredAgentSessionHost(host)
-        expect((await runSweep(runtime, inlineDb, host)).sweptSessionIds).toEqual([])
-        expect(env.countSql()).toBe(2)
-      }
-    )
+    await withInlineEnv([inlineRow(ID_A)], 'orca-r8-p1-3-', async ({ env, inlineDb }) => {
+      const store = env.openStore()
+      execSqlFile(join(env.root, 'agent-session-domain.db'), (ext) =>
+        ext
+          .prepare(
+            "INSERT INTO agent_session_records VALUES (?, CAST(X'7B2261223A22FF227D' AS TEXT))"
+          )
+          .run(ID_B)
+      )
+      const host = makeAdapterHost({ store, stateDirectory: env.root })
+      setStructuredAgentSessionHost(host)
+      expect((await runSweep(runtime, inlineDb, host)).sweptSessionIds).toEqual([])
+      expect(env.countSql()).toBe(2)
+    })
   })
 })
