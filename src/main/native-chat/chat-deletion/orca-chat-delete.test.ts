@@ -1,4 +1,5 @@
-import { rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { AgentSessionRecord } from '../../../shared/agent-session/lifecycle/agent-session-record'
@@ -20,13 +21,20 @@ import {
   persistInlineChatOrRollback,
   reserveInlineChatSessionLinkage
 } from '../../inline-chat/inline-chat-session-rollback'
-import { openRawJournalDomainStore } from '../../runtime/agent-session/records/agent-session-record-store-test-harness'
+import { AgentSessionRecordStore } from '../../runtime/agent-session/records/agent-session-record-store'
+import {
+  closeTestAgentSessionDatabase,
+  openRawJournalDomainStore,
+  openTestAgentSessionDatabase
+} from '../../runtime/agent-session/records/agent-session-record-store-test-harness'
 import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
 import SyncDatabase from '../../sqlite/sync-database'
 import {
   forgetHostNativeChats,
   listHostNativeChats
 } from '../../workspaces/cleanup/chat-history/deleted-workspace-native-chats'
+import { journalDomainDatabasePath } from '../agent-session-journal/database/journal-host-database'
+import { migrateJournalDomainSchema } from '../agent-session-journal/database/journal-domain-migrations'
 import type { StructuredAgentSessionHost } from '../agent-session-wire/host/structured-agent-session-host'
 import { setStructuredAgentSessionHost } from '../agent-session-wire/host/structured-agent-session-registry'
 import { agentSessionRecordFixture } from '../testing/agent-session-record-test-fixture'
@@ -69,6 +77,7 @@ afterEach(async () => {
     await client.retired().catch(() => {})
   }
   for (const dir of tempDirs.splice(0)) {
+    await closeTestAgentSessionDatabase(dir)
     rmSync(dir, { recursive: true, force: true })
   }
 })
@@ -110,14 +119,7 @@ it('drops a deleted chat from status readers subscribed, offline at the delete, 
   host.subscribeStatus({ id: 'phone', emit: (event) => offline.push(event) })()
   const kept = fold(offline)
   expect(kept.has(SESSION)).toBe(true)
-  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: deleteOrcaChat reads only these runtime members; its orchestration-db steps catch this throw.
-  const runtime = {
-    ensureStructuredAgentSessionHost: async () => {},
-    bots: { list: () => [] },
-    getOrchestrationDb: () => {
-      throw new Error('no orchestration db in this test')
-    }
-  } as unknown as OrcaRuntimeService
+  const runtime = makeMinimalRuntime()
 
   expect(await deleteOrcaChat(runtime, SESSION)).toEqual({ outcome: 'deleted' })
 
@@ -157,14 +159,7 @@ it('drops Orca queued follow-ups before stopping the provider when deleting a ch
     return originalClose ? originalClose(...args) : true
   })
 
-  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: deleteOrcaChat reads only these runtime members; its orchestration-db steps catch this throw.
-  const runtime = {
-    ensureStructuredAgentSessionHost: async () => {},
-    bots: { list: () => [] },
-    getOrchestrationDb: () => {
-      throw new Error('no orchestration db in this test')
-    }
-  } as unknown as OrcaRuntimeService
+  const runtime = makeMinimalRuntime()
 
   expect(await deleteOrcaChat(runtime, SESSION)).toEqual({ outcome: 'deleted' })
   expect(waitingAtClose).toBe(0)
@@ -174,12 +169,15 @@ it('drops Orca queued follow-ups before stopping the provider when deleting a ch
 const ID_A = '11111111-1111-4111-8111-111111111111'
 const ID_B = '22222222-2222-4222-8222-222222222222'
 const QUIET_LOG = { warn: () => {} }
+const META_OK =
+  "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
 const TEST_LOC = {
   executionHostId: 'local' as const,
   workspaceKind: 'git-worktree' as const,
   workspaceId: 'repo::C:/Repo/X',
   wslDistro: null
 }
+type InlineDb = Awaited<ReturnType<InlineChatDbWorkerClient['openDatabase']>>
 
 function makeRecordJson(sessionId: string, overrides: Partial<AgentSessionRecord> = {}): string {
   return JSON.stringify(
@@ -195,6 +193,20 @@ function makeRecordJson(sessionId: string, overrides: Partial<AgentSessionRecord
   )
 }
 
+function makeClearJson(sessionId: string, replacementSessionId: string, operationId = 'op-clear') {
+  return makeRecordJson(sessionId, {
+    purpose: 'inline-chat',
+    conversationCommand: {
+      command: 'clear',
+      phase: 'committed',
+      state: 'completed',
+      replacementSessionId,
+      operationId,
+      callerKey: 'test'
+    }
+  })
+}
+
 function makeMinimalRuntime(): OrcaRuntimeService {
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: deleteOrcaChat reads only these runtime members in isolated tests.
   return {
@@ -207,10 +219,9 @@ function makeMinimalRuntime(): OrcaRuntimeService {
 }
 
 function makeInlineAnchorInput(filePath = 'src/a.ts') {
-  const remoteKeys: string[] = []
   return {
     repoCommonDirKey: 'folder:C:/Repo/X',
-    remoteKeys,
+    remoteKeys: [] satisfies string[],
     anchorKind: 'folder' as const,
     anchorFilePath: filePath,
     startLine: 1,
@@ -232,6 +243,58 @@ function makeInlineThreadInput(sessionId: string) {
   }
 }
 
+function execSqlFile<T>(dbPath: string, fn: (db: SyncDatabase) => T): T {
+  const ext = new SyncDatabase(dbPath)
+  try {
+    return fn(ext)
+  } finally {
+    ext.close()
+  }
+}
+
+const makeDeleteDeps = (
+  runtime: OrcaRuntimeService,
+  db: InlineDb,
+  host: StructuredAgentSessionHost,
+  invalidateIndex = () => {}
+) => ({
+  db,
+  deleteSession: (id: string, fence?: Parameters<typeof deleteOrcaChat>[2]) =>
+    deleteOrcaChat(runtime, id, fence),
+  getHost: () => host,
+  requireHost: true as const,
+  invalidateIndex,
+  logger: QUIET_LOG
+})
+
+const runSweep = (
+  r: OrcaRuntimeService,
+  inlineChatDb: InlineDb,
+  host: StructuredAgentSessionHost
+) =>
+  sweepOrphanedInlineChatSessions({
+    inlineChatDb,
+    getHost: () => host,
+    deleteSession: (id, fence) => deleteOrcaChat(r, id, fence),
+    now: () => 200_000,
+    logger: QUIET_LOG
+  })
+
+const runMissingAnchorRollback = (
+  r: OrcaRuntimeService,
+  db: InlineDb,
+  host: StructuredAgentSessionHost,
+  owner?: Parameters<typeof persistInlineChatOrRollback>[5]
+) =>
+  persistInlineChatOrRollback(
+    { db, deleteSession: (id, fence) => deleteOrcaChat(r, id, fence), logger: QUIET_LOG },
+    ID_A,
+    host,
+    false,
+    () => db.createThreadOnAnchor('missing-anchor', makeInlineThreadInput(ID_A), []),
+    owner
+  )
+
 function makeAdapterHost(args: {
   store: ReturnType<typeof openRawJournalDomainStore>['store']
   stateDirectory: string
@@ -249,9 +312,8 @@ function makeAdapterHost(args: {
     isSessionTabVisible: () => false,
     setSessionTabVisibility: async () => null,
     mutations: {
-      removeStatus: (items: readonly { sessionId: string; agent: string }[]) => {
+      removeStatus: (items: readonly { sessionId: string; agent: string }[]) =>
         args.onRemoveStatus?.(items)
-      }
     },
     serialize: async <T>(sessionId: string, work: () => Promise<T>): Promise<T> => {
       await args.beforeSerialize?.(sessionId)
@@ -260,420 +322,511 @@ function makeAdapterHost(args: {
   } as unknown as StructuredAgentSessionHost
 }
 
+async function withInlineEnv<T>(
+  rows: readonly [string, string][],
+  prefix: string,
+  run: (ctx: {
+    env: ReturnType<typeof openRawJournalDomainStore>
+    inlineDb: InlineDb
+    execInlineSql: (fn: (db: SyncDatabase) => void) => void
+  }) => Promise<T>
+): Promise<T> {
+  const env = openRawJournalDomainStore(rows, prefix)
+  const { client } = spawnBundledInlineChatDbWorkerClient(workerBundlePath)
+  activeWorkerClients.push(client)
+  const inlineDbPath = join(env.root, 'inline-chats.db')
+  const inlineDb = await client.openDatabase(inlineDbPath, { now: () => 10_000 })
+  env.db.exec(META_OK)
+  try {
+    return await run({
+      env,
+      inlineDb,
+      execInlineSql: (fn) => execSqlFile(inlineDbPath, fn)
+    })
+  } finally {
+    await inlineDb.close()
+    env.close()
+  }
+}
+
 describe('Stage 2 R7 P1-1, P1-2, P1-3, P2-4 regressions', () => {
   it('P1-1: verifies purpose policy inside the journal forget transaction in both inline and deleted-workspace directions while preserving ordinary delete', async () => {
     const runtime = makeMinimalRuntime()
-    // Direction 1: inline deleteThread and deleteAnchor refuse when A flips to ordinary in SQL on lane entry.
     for (const mode of ['thread', 'anchor'] as const) {
-      const env = openRawJournalDomainStore(
+      await withInlineEnv(
         [
           [ID_A, makeRecordJson(ID_A, { purpose: 'inline-chat' })],
           [ID_B, makeRecordJson(ID_B, { purpose: 'inline-chat' })]
         ],
-        `orca-r7-p1-1-${mode}-`
+        `orca-r7-p1-1-${mode}-`,
+        async ({ env, inlineDb }) => {
+          const store = env.openStore()
+          const created = await inlineDb.createAnchorAndThread(
+            makeInlineAnchorInput(),
+            makeInlineThreadInput(ID_A)
+          )
+          let flipped = false
+          const host = makeAdapterHost({
+            store,
+            stateDirectory: env.root,
+            beforeSerialize: (id) => {
+              if (!flipped && id === ID_A) {
+                flipped = true
+                env.db
+                  .prepare('UPDATE agent_session_records SET record_json = ? WHERE session_id = ?')
+                  .run(makeRecordJson(ID_A, { purpose: undefined }), ID_A)
+              }
+            }
+          })
+          setStructuredAgentSessionHost(host)
+          const deps = makeDeleteDeps(runtime, inlineDb, host)
+          const outcome =
+            mode === 'thread'
+              ? await deleteInlineChatThreadAcrossDbs(deps, created.thread.id)
+              : await deleteInlineChatAnchorAcrossDbs(deps, created.anchor.id)
+          expect(outcome.outcome).toBe('refused')
+          expect(env.countSql()).toBe(2)
+          expect(await inlineDb.getThreadById(created.thread.id)).not.toBeNull()
+          expect(
+            env.db
+              .prepare(
+                "SELECT COUNT(*) AS c FROM agent_session_store_meta WHERE key LIKE 'chat.deleted:%'"
+              )
+              .get()?.c
+          ).toBe(0)
+          expect(await deleteOrcaChat(runtime, ID_A)).toEqual({ outcome: 'deleted' })
+          expect(env.countSql()).toBe(1)
+        }
       )
-      const { client } = spawnBundledInlineChatDbWorkerClient(workerBundlePath)
-      activeWorkerClients.push(client)
-      const inlineDb = await client.openDatabase(join(env.root, 'inline-chats.db'), {
-        now: () => 10_000
-      })
+    }
+
+    // Direction 2 (P2-3): deleted-workspace native chat forget refuses when A flips to inline-chat, and deletes unchanged ordinary control with failed === 0.
+    for (const flipped of [true, false]) {
+      const goneEnv = openRawJournalDomainStore(
+        [[ID_A, makeRecordJson(ID_A, { createdAt: 1_000, updatedAt: 1_000 })]],
+        `orca-r7-p1-1-rev-${flipped ? 'flip' : 'ctrl'}-`
+      )
       try {
-        env.db.exec(
-          "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
-        )
-        const store = env.openStore()
-        const created = await inlineDb.createAnchorAndThread(
-          makeInlineAnchorInput(),
-          makeInlineThreadInput(ID_A)
-        )
-        let flipped = false
+        goneEnv.db.exec(META_OK)
+        const store = goneEnv.openStore()
+        const flippedJson = makeRecordJson(ID_A, {
+          createdAt: 1_000,
+          updatedAt: 1_000,
+          purpose: 'inline-chat'
+        })
         const host = makeAdapterHost({
           store,
-          stateDirectory: env.root,
+          stateDirectory: goneEnv.root,
           beforeSerialize: (id) => {
-            if (!flipped && id === ID_A) {
-              flipped = true
-              env.db
+            if (flipped && id === ID_A) {
+              goneEnv.db
                 .prepare('UPDATE agent_session_records SET record_json = ? WHERE session_id = ?')
-                .run(makeRecordJson(ID_A, { purpose: undefined }), ID_A)
+                .run(flippedJson, ID_A)
             }
           }
         })
         setStructuredAgentSessionHost(host)
-        const deps = {
-          db: inlineDb,
-          deleteSession: (id: string, fence?: Parameters<typeof deleteOrcaChat>[2]) =>
-            deleteOrcaChat(runtime, id, fence),
-          getHost: () => host,
-          requireHost: true,
-          invalidateIndex: () => {},
-          logger: QUIET_LOG
-        }
-        const outcome =
-          mode === 'thread'
-            ? await deleteInlineChatThreadAcrossDbs(deps, created.thread.id)
-            : await deleteInlineChatAnchorAcrossDbs(deps, created.anchor.id)
-        expect(outcome.outcome).toBe('refused')
-        expect(env.countSql()).toBe(2)
-        expect(await inlineDb.getThreadById(created.thread.id)).not.toBeNull()
-        expect(
-          env.db
-            .prepare(
-              "SELECT COUNT(*) AS c FROM agent_session_store_meta WHERE key LIKE 'chat.deleted:%'"
-            )
-            .get()?.c
-        ).toBe(0)
-
-        // Control: ordinary user deleteOrcaChat (no purposePolicy) still deletes the ordinary record.
-        const ordinaryDelete = await deleteOrcaChat(runtime, ID_A)
-        expect(ordinaryDelete).toEqual({ outcome: 'deleted' })
-        expect(env.countSql()).toBe(1)
+        const chats = listHostNativeChats()
+        expect(chats.map((chat) => chat.sessionId)).toEqual([ID_A])
+        const sweep = await forgetHostNativeChats(chats, async () => true)
+        expect(sweep.failed).toBe(0)
+        expect(sweep.deleted).toBe(flipped ? 0 : 1)
+        expect(goneEnv.countSql()).toBe(flipped ? 1 : 0)
       } finally {
-        await inlineDb.close()
-        env.close()
+        goneEnv.close()
       }
-    }
-
-    // Direction 2: deleted-workspace native chat forget refuses when A flips to inline-chat in SQL on lane entry.
-    const goneEnv = openRawJournalDomainStore(
-      [[ID_A, makeRecordJson(ID_A, { createdAt: 1_000, updatedAt: 1_000 })]],
-      'orca-r7-p1-1-rev-'
-    )
-    try {
-      goneEnv.db.exec(
-        "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
-      )
-      const store = goneEnv.openStore()
-      const host = makeAdapterHost({
-        store,
-        stateDirectory: goneEnv.root,
-        beforeSerialize: (id) => {
-          if (id === ID_A) {
-            goneEnv.db
-              .prepare('UPDATE agent_session_records SET record_json = ? WHERE session_id = ?')
-              .run(
-                makeRecordJson(ID_A, {
-                  createdAt: 1_000,
-                  updatedAt: 1_000,
-                  purpose: 'inline-chat'
-                }),
-                ID_A
-              )
-          }
-        }
-      })
-      setStructuredAgentSessionHost(host)
-      const chats = listHostNativeChats()
-      expect(chats.map((chat) => chat.sessionId)).toEqual([ID_A])
-      const sweep = await forgetHostNativeChats(chats, async () => true)
-      expect(sweep.deleted).toBe(0)
-      expect(goneEnv.countSql()).toBe(1)
-    } finally {
-      goneEnv.close()
     }
   })
 
   it('P1-2: preserves conservative /clear lineage regardless of BLOB/TEXT order, duplicate keys, or unparseable rows and revalidates on writer', async () => {
     const runtime = makeMinimalRuntime()
-    const clearCmd = {
-      command: 'clear' as const,
-      phase: 'committed' as const,
-      state: 'completed' as const,
-      replacementSessionId: ID_A,
-      operationId: 'op-clear',
-      callerKey: 'test'
-    }
-    const bClearJson = makeRecordJson(ID_B, {
-      purpose: 'inline-chat',
-      conversationCommand: clearCmd
-    })
-    const dupPurposeJson = bClearJson.replace(
-      '"purpose":"inline-chat"',
-      '"purpose":"inline-chat","purpose":"inline-chat"'
-    )
-    const dupCmdJson = bClearJson.replace(
-      '"conversationCommand":{',
-      '"conversationCommand":null,"conversationCommand":{'
-    )
-    const variants: {
-      name: string
-      expectListed: boolean
-      seedB: (db: SyncDatabase) => void
-    }[] = [
-      {
-        name: 'BLOB-before-TEXT',
-        expectListed: true,
-        seedB: (db) => {
+    const bClearJson = makeClearJson(ID_B, ID_A)
+    const variants: [string, boolean, (db: SyncDatabase) => void][] = [
+      [
+        'BLOB-before-TEXT',
+        true,
+        (db) => {
           const ins = db.prepare('INSERT INTO agent_session_records VALUES(?, ?)')
           ins.run(Buffer.from(ID_B, 'utf8'), bClearJson)
           ins.run(ID_B, bClearJson)
         }
-      },
-      {
-        name: 'TEXT-before-BLOB',
-        expectListed: true,
-        seedB: (db) => {
+      ],
+      [
+        'TEXT-before-BLOB',
+        true,
+        (db) => {
           const ins = db.prepare('INSERT INTO agent_session_records VALUES(?, ?)')
           ins.run(ID_B, bClearJson)
           ins.run(Buffer.from(ID_B, 'utf8'), bClearJson)
         }
-      },
-      {
-        name: 'sole duplicate purpose',
-        expectListed: true,
-        seedB: (db) => {
-          db.prepare('INSERT INTO agent_session_records VALUES(?, ?)').run(ID_B, dupPurposeJson)
-        }
-      },
-      {
-        name: 'sole shadowed duplicate conversationCommand',
-        expectListed: true,
-        seedB: (db) => {
-          db.prepare('INSERT INTO agent_session_records VALUES(?, ?)').run(ID_B, dupCmdJson)
-        }
-      },
-      {
-        name: 'unparseable broken JSON',
-        expectListed: false,
-        seedB: (db) => {
-          db.prepare('INSERT INTO agent_session_records VALUES(?, ?)').run(
-            ID_B,
-            '{"purpose":"inline-chat", broken'
-          )
-        }
-      }
+      ],
+      [
+        'sole duplicate purpose',
+        true,
+        (db) =>
+          void db
+            .prepare('INSERT INTO agent_session_records VALUES(?, ?)')
+            .run(
+              ID_B,
+              bClearJson.replace(
+                '"purpose":"inline-chat"',
+                '"purpose":"inline-chat","purpose":"inline-chat"'
+              )
+            )
+      ],
+      [
+        'sole shadowed duplicate conversationCommand',
+        true,
+        (db) =>
+          void db
+            .prepare('INSERT INTO agent_session_records VALUES(?, ?)')
+            .run(
+              ID_B,
+              bClearJson.replace(
+                '"conversationCommand":{',
+                '"conversationCommand":null,"conversationCommand":{'
+              )
+            )
+      ],
+      [
+        'unparseable broken JSON',
+        false,
+        (db) =>
+          void db
+            .prepare('INSERT INTO agent_session_records VALUES(?, ?)')
+            .run(ID_B, '{"purpose":"inline-chat", broken')
+      ]
     ]
-
-    for (const variant of variants) {
-      const env = openRawJournalDomainStore(
+    for (const [name, expectListed, seedB] of variants) {
+      await withInlineEnv(
         [[ID_A, makeRecordJson(ID_A, { purpose: 'inline-chat' })]],
-        'orca-r7-p1-2-'
-      )
-      const { client } = spawnBundledInlineChatDbWorkerClient(workerBundlePath)
-      activeWorkerClients.push(client)
-      const inlineDb = await client.openDatabase(join(env.root, 'inline-chats.db'), {
-        now: () => 10_000
-      })
-      try {
-        env.db.exec(
-          "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
-        )
-        variant.seedB(env.db)
-        const initialCount = env.countSql()
-        const store = env.openStore()
-        expect(store.isSessionUnreadable(ID_B), variant.name).toBe(true)
-        expect(store.selectWritableRecord(ID_B).kind, variant.name).toBe('unreadable')
-        if (variant.expectListed) {
-          expect(store.listClearedFrom(ID_A), variant.name).toContain(ID_B)
+        'orca-r7-p1-2-',
+        async ({ env, inlineDb }) => {
+          seedB(env.db)
+          const initialCount = env.countSql()
+          const store = env.openStore()
+          expect(store.isSessionUnreadable(ID_B), name).toBe(true)
+          expect(store.selectWritableRecord(ID_B).kind, name).toBe('unreadable')
+          if (expectListed) {
+            expect(store.listClearedFrom(ID_A), name).toContain(ID_B)
+          }
+          const host = makeAdapterHost({ store, stateDirectory: env.root })
+          setStructuredAgentSessionHost(host)
+          const swept = await runSweep(runtime, inlineDb, host)
+          expect(swept.sweptSessionIds, name).toEqual([])
+          expect(env.countSql(), name).toBe(initialCount)
+          expect(store.getRecord(ID_A), name).not.toBeNull()
+          const directForget = await store.forgetChat({
+            chatId: ID_A,
+            sessionIds: [ID_A],
+            conversations: [],
+            singleSessionOnly: true,
+            purposePolicy: 'inline-chat-only'
+          })
+          expect(directForget, name).toBe(false)
+          expect(env.countSql(), name).toBe(initialCount)
         }
+      )
+    }
+    await withInlineEnv(
+      [[ID_A, makeRecordJson(ID_A, { purpose: 'inline-chat' })]],
+      'orca-r7-p1-2-clean-',
+      async ({ env, inlineDb }) => {
+        const store = env.openStore()
         const host = makeAdapterHost({ store, stateDirectory: env.root })
         setStructuredAgentSessionHost(host)
-
-        const swept = await sweepOrphanedInlineChatSessions({
-          inlineChatDb: inlineDb,
-          getHost: () => host,
-          deleteSession: (id, fence) => deleteOrcaChat(runtime, id, fence),
-          now: () => 200_000,
-          logger: QUIET_LOG
-        })
-        expect(swept.sweptSessionIds, variant.name).toEqual([])
-        expect(env.countSql(), variant.name).toBe(initialCount)
-        expect(store.getRecord(ID_A), variant.name).not.toBeNull()
-
-        // Direct writer revalidation refuses even if caller bypasses store cache.
-        const directForget = await store.forgetChat({
-          chatId: ID_A,
-          sessionIds: [ID_A],
-          conversations: [],
-          singleSessionOnly: true,
-          purposePolicy: 'inline-chat-only'
-        })
-        expect(directForget, variant.name).toBe(false)
-        expect(env.countSql(), variant.name).toBe(initialCount)
-      } finally {
-        await inlineDb.close()
-        env.close()
+        const swept = await runSweep(runtime, inlineDb, host)
+        expect(swept.sweptSessionIds).toEqual([ID_A])
+        expect(env.countSql()).toBe(0)
       }
-    }
-
-    // Clean orphan control without any predecessor or unparseable record sweeps A cleanly.
-    const cleanEnv = openRawJournalDomainStore(
-      [[ID_A, makeRecordJson(ID_A, { purpose: 'inline-chat' })]],
-      'orca-r7-p1-2-clean-'
     )
-    const { client: cleanClient } = spawnBundledInlineChatDbWorkerClient(workerBundlePath)
-    activeWorkerClients.push(cleanClient)
-    const cleanDb = await cleanClient.openDatabase(join(cleanEnv.root, 'inline-chats.db'), {
-      now: () => 10_000
-    })
-    try {
-      cleanEnv.db.exec(
-        "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
-      )
-      const store = cleanEnv.openStore()
-      const host = makeAdapterHost({ store, stateDirectory: cleanEnv.root })
-      setStructuredAgentSessionHost(host)
-      const swept = await sweepOrphanedInlineChatSessions({
-        inlineChatDb: cleanDb,
-        getHost: () => host,
-        deleteSession: (id, fence) => deleteOrcaChat(runtime, id, fence),
-        now: () => 200_000,
-        logger: QUIET_LOG
-      })
-      expect(swept.sweptSessionIds).toEqual([ID_A])
-      expect(cleanEnv.countSql()).toBe(0)
-    } finally {
-      await cleanDb.close()
-      cleanEnv.close()
-    }
   })
 
   it('P1-3: fences failed-create rollback inside the native lane against competing thread linkage and read-only schema bumps', async () => {
     const runtime = makeMinimalRuntime()
-    const scenarios = [
+    for (const scenario of [
       'concurrent-link',
       'competing-epoch',
       'schema-readonly',
       'clean-rollback'
-    ] as const
-    for (const scenario of scenarios) {
-      const env = openRawJournalDomainStore(
+    ] as const) {
+      await withInlineEnv(
         [
           [ID_A, makeRecordJson(ID_A, { purpose: 'inline-chat' })],
           [ID_B, makeRecordJson(ID_B, { purpose: 'inline-chat' })]
         ],
-        `orca-r7-p1-3-${scenario}-`
-      )
-      const { client } = spawnBundledInlineChatDbWorkerClient(workerBundlePath)
-      activeWorkerClients.push(client)
-      const inlineDbPath = join(env.root, 'inline-chats.db')
-      const inlineDb = await client.openDatabase(inlineDbPath, { now: () => 10_000 })
-      let competingRelease: (() => void) | undefined
-      const linkage = await reserveInlineChatSessionLinkage(ID_A)
-      try {
-        env.db.exec(
-          "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
-        )
-        const store = env.openStore()
-        let injected = false
-        const host = makeAdapterHost({
-          store,
-          stateDirectory: env.root,
-          beforeSerialize: async (id) => {
-            if (injected || id !== ID_A) {
-              return
-            }
-            injected = true
-            if (scenario === 'concurrent-link') {
-              await inlineDb.createAnchorAndThread(
-                makeInlineAnchorInput(),
-                makeInlineThreadInput(ID_A)
-              )
-            } else if (scenario === 'competing-epoch') {
-              competingRelease = markInlineChatSessionLinkageSync(ID_A).release
-            } else if (scenario === 'schema-readonly') {
-              const ext = new SyncDatabase(inlineDbPath)
-              try {
-                ext.pragma('user_version = 100')
-                ext
-                  .prepare("INSERT OR REPLACE INTO schema_meta VALUES ('write_floor', '100')")
-                  .run()
-              } finally {
-                ext.close()
+        `orca-r7-p1-3-${scenario}-`,
+        async ({ env, inlineDb, execInlineSql }) => {
+          let competingRelease: (() => void) | undefined
+          const linkage = await reserveInlineChatSessionLinkage(ID_A)
+          try {
+            const store = env.openStore()
+            let injected = false
+            const host = makeAdapterHost({
+              store,
+              stateDirectory: env.root,
+              beforeSerialize: async (id) => {
+                if (injected || id !== ID_A) {
+                  return
+                }
+                injected = true
+                if (scenario === 'concurrent-link') {
+                  await inlineDb.createAnchorAndThread(
+                    makeInlineAnchorInput(),
+                    makeInlineThreadInput(ID_A)
+                  )
+                } else if (scenario === 'competing-epoch') {
+                  competingRelease = markInlineChatSessionLinkageSync(ID_A).release
+                } else if (scenario === 'schema-readonly') {
+                  execInlineSql((ext) => {
+                    ext.pragma('user_version = 100')
+                    ext
+                      .prepare("INSERT OR REPLACE INTO schema_meta VALUES ('write_floor', '100')")
+                      .run()
+                  })
+                }
+              }
+            })
+            setStructuredAgentSessionHost(host)
+            await expect(runMissingAnchorRollback(runtime, inlineDb, host)).rejects.toThrow()
+            if (scenario === 'clean-rollback') {
+              expect(env.countSql(), scenario).toBe(1)
+              expect(store.getRecord(ID_A), scenario).toBeNull()
+            } else {
+              expect(env.countSql(), scenario).toBe(2)
+              expect(store.getRecord(ID_A), scenario).not.toBeNull()
+              if (scenario === 'concurrent-link') {
+                expect((await inlineDb.getThreadBySessionId(ID_A))?.sessionId).toBe(ID_A)
               }
             }
-          }
-        })
-        setStructuredAgentSessionHost(host)
-        await expect(
-          persistInlineChatOrRollback(
-            {
-              db: inlineDb,
-              deleteSession: (id, fence) => deleteOrcaChat(runtime, id, fence),
-              logger: QUIET_LOG
-            },
-            ID_A,
-            host,
-            false,
-            () => inlineDb.createThreadOnAnchor('missing-anchor', makeInlineThreadInput(ID_A), [])
-          )
-        ).rejects.toThrow()
-
-        if (scenario === 'clean-rollback') {
-          expect(env.countSql(), scenario).toBe(1)
-          expect(store.getRecord(ID_A), scenario).toBeNull()
-        } else {
-          expect(env.countSql(), scenario).toBe(2)
-          expect(store.getRecord(ID_A), scenario).not.toBeNull()
-          if (scenario === 'concurrent-link') {
-            expect((await inlineDb.getThreadBySessionId(ID_A))?.sessionId).toBe(ID_A)
+          } finally {
+            competingRelease?.()
+            linkage.release()
           }
         }
-      } finally {
-        competingRelease?.()
-        linkage.release()
-        await inlineDb.close()
-        env.close()
-      }
+      )
     }
   })
 
   it('P2-4: returns refused conflict and invalidates index when deleteThread sees a rebound thread after journal commit', async () => {
     const runtime = makeMinimalRuntime()
-    const env = openRawJournalDomainStore(
+    await withInlineEnv(
       [
         [ID_A, makeRecordJson(ID_A, { purpose: 'inline-chat' })],
         [ID_B, makeRecordJson(ID_B, { purpose: 'inline-chat' })]
       ],
-      'orca-r7-p2-4-'
+      'orca-r7-p2-4-',
+      async ({ env, inlineDb, execInlineSql }) => {
+        const store = env.openStore()
+        const created = await inlineDb.createAnchorAndThread(
+          makeInlineAnchorInput(),
+          makeInlineThreadInput(ID_A)
+        )
+        const host = makeAdapterHost({
+          store,
+          stateDirectory: env.root,
+          onRemoveStatus: () =>
+            execInlineSql((ext) => {
+              ext
+                .prepare('UPDATE inline_chat_threads SET session_id = ? WHERE id = ?')
+                .run(ID_B, created.thread.id)
+            })
+        })
+        setStructuredAgentSessionHost(host)
+        const invalidateIndex = vi.fn()
+        const result = await deleteInlineChatThreadAcrossDbs(
+          makeDeleteDeps(runtime, inlineDb, host, invalidateIndex),
+          created.thread.id
+        )
+        expect(result).toEqual({ outcome: 'refused', reason: 'unavailable' })
+        expect(invalidateIndex).toHaveBeenCalledTimes(1)
+        expect((await inlineDb.getThreadById(created.thread.id))?.sessionId).toBe(ID_B)
+        expect(store.getRecord(ID_B)).not.toBeNull()
+      }
     )
-    const { client } = spawnBundledInlineChatDbWorkerClient(workerBundlePath)
-    activeWorkerClients.push(client)
-    const inlineDbPath = join(env.root, 'inline-chats.db')
-    const inlineDb = await client.openDatabase(inlineDbPath, { now: () => 10_000 })
-    try {
-      env.db.exec(
-        "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
-      )
-      const store = env.openStore()
-      const created = await inlineDb.createAnchorAndThread(
-        makeInlineAnchorInput(),
-        makeInlineThreadInput(ID_A)
-      )
-      const host = makeAdapterHost({
-        store,
-        stateDirectory: env.root,
-        onRemoveStatus: () => {
-          const ext = new SyncDatabase(inlineDbPath)
+  })
+
+  it('Stage 2 R8 P1-1: rechecks inline admission after journal.serialize gate and distinguishes competing linkage owners', async () => {
+    const runtime = makeMinimalRuntime()
+    const deferred = () => {
+      let resolve = () => {}
+      const promise = new Promise<void>((r) => (resolve = r))
+      return { promise, resolve }
+    }
+    for (const mode of [
+      'rollback-link',
+      'rollback-readonly',
+      'sweep-rebind',
+      'thread-rebind'
+    ] as const) {
+      const dir = mkdtempSync(join(tmpdir(), `orca-r8-p1-1-${mode}-`))
+      tempDirs.push(dir)
+      const domainPath = journalDomainDatabasePath(dir)
+      execSqlFile(domainPath, (seed) => {
+        migrateJournalDomainSchema(seed)
+        seed.exec(META_OK)
+        const ins = seed.prepare('INSERT INTO agent_session_records VALUES (?, ?)')
+        ins.run(ID_A, makeRecordJson(ID_A, { purpose: 'inline-chat' }))
+        ins.run(ID_B, makeRecordJson(ID_B, { purpose: 'inline-chat' }))
+      })
+      const journal = await openTestAgentSessionDatabase(dir)
+      const store = AgentSessionRecordStore.open({
+        journalDatabase: journal,
+        records: await journal.installRecords(),
+        hostId: 'local',
+        legacySessionTabIds: []
+      })
+      const { client } = spawnBundledInlineChatDbWorkerClient(workerBundlePath)
+      activeWorkerClients.push(client)
+      const inlineDbPath = join(dir, 'inline-chats.db')
+      const inlineDb = await client.openDatabase(inlineDbPath, { now: () => 10_000 })
+      const gate = deferred()
+      const queued = deferred()
+      const origForget = journal.forgetChat.bind(journal)
+      journal.forgetChat = (id, work) => (queued.resolve(), origForget(id, work))
+      const holder = journal.serialize(ID_A, () => gate.promise)
+      const host = makeAdapterHost({ store, stateDirectory: dir })
+      setStructuredAgentSessionHost(host)
+      const link1 = mode.startsWith('rollback') ? await reserveInlineChatSessionLinkage(ID_A) : null
+      let link2: ReturnType<typeof markInlineChatSessionLinkageSync> | null = null
+      try {
+        const created =
+          mode === 'sweep-rebind' || mode === 'thread-rebind'
+            ? await inlineDb.createAnchorAndThread(
+                makeInlineAnchorInput(),
+                makeInlineThreadInput(mode === 'sweep-rebind' ? ID_B : ID_A)
+              )
+            : null
+        const op = mode.startsWith('rollback')
+          ? runMissingAnchorRollback(runtime, inlineDb, host, link1!).catch(() => 'threw')
+          : mode === 'sweep-rebind'
+            ? runSweep(runtime, inlineDb, host)
+            : deleteInlineChatThreadAcrossDbs(
+                makeDeleteDeps(runtime, inlineDb, host),
+                created!.thread.id
+              )
+        await queued.promise
+        if (mode === 'rollback-link') {
+          link2 = markInlineChatSessionLinkageSync(ID_A)
+          await inlineDb.createAnchorAndThread(makeInlineAnchorInput(), makeInlineThreadInput(ID_A))
+        } else {
+          execSqlFile(inlineDbPath, (ext) =>
+            mode === 'rollback-readonly'
+              ? (ext.pragma('user_version = 100'),
+                ext
+                  .prepare("INSERT OR REPLACE INTO schema_meta VALUES ('write_floor', '100')")
+                  .run())
+              : ext
+                  .prepare('UPDATE inline_chat_threads SET session_id = ? WHERE id = ?')
+                  .run(mode === 'sweep-rebind' ? ID_A : ID_B, created!.thread.id)
+          )
+        }
+        gate.resolve()
+        await holder
+        const res = await op
+        if (mode === 'sweep-rebind') {
+          expect(res).toMatchObject({ sweptSessionIds: [] })
+        } else if (mode === 'thread-rebind') {
+          expect(res).toEqual({ outcome: 'refused', reason: 'unavailable' })
+        }
+        const [records, tombstones] = execSqlFile(domainPath, (db) => [
+          Number(db.prepare('SELECT COUNT(*) AS c FROM agent_session_records').get()?.c),
+          Number(
+            db
+              .prepare(
+                "SELECT COUNT(*) AS c FROM agent_session_store_meta WHERE key LIKE 'chat.deleted:%'"
+              )
+              .get()?.c
+          )
+        ])
+        expect(records, mode).toBe(2)
+        expect(tombstones, mode).toBe(0)
+        expect(store.getRecord(ID_A), mode).not.toBeNull()
+      } finally {
+        gate.resolve()
+        link2?.release()
+        link1?.release()
+        await inlineDb.close()
+      }
+    }
+
+    for (const twoOwners of [true, false]) {
+      await withInlineEnv(
+        [[ID_A, makeRecordJson(ID_A, { purpose: 'inline-chat' })]],
+        `orca-r8-p1-1-owners-${twoOwners ? '2' : '1'}-`,
+        async ({ env, inlineDb }) => {
+          const ownerA = await reserveInlineChatSessionLinkage(ID_A)
+          const ownerB = twoOwners ? await reserveInlineChatSessionLinkage(ID_A) : null
           try {
-            ext
-              .prepare('UPDATE inline_chat_threads SET session_id = ? WHERE id = ?')
-              .run(ID_B, created.thread.id)
+            const store = env.openStore()
+            const host = makeAdapterHost({ store, stateDirectory: env.root })
+            setStructuredAgentSessionHost(host)
+            await expect(
+              runMissingAnchorRollback(runtime, inlineDb, host, ownerA)
+            ).rejects.toThrow()
+            expect(env.countSql()).toBe(twoOwners ? 1 : 0)
           } finally {
-            ext.close()
+            ownerB?.release()
+            ownerA.release()
           }
         }
-      })
-      setStructuredAgentSessionHost(host)
-      const invalidateIndex = vi.fn()
-      const result = await deleteInlineChatThreadAcrossDbs(
-        {
-          db: inlineDb,
-          deleteSession: (id, fence) => deleteOrcaChat(runtime, id, fence),
-          getHost: () => host,
-          requireHost: true,
-          invalidateIndex,
-          logger: QUIET_LOG
-        },
-        created.thread.id
       )
-      expect(result).toEqual({ outcome: 'refused', reason: 'unavailable' })
-      expect(invalidateIndex).toHaveBeenCalledTimes(1)
-      expect((await inlineDb.getThreadById(created.thread.id))?.sessionId).toBe(ID_B)
-      expect(store.getRecord(ID_B)).not.toBeNull()
-    } finally {
-      await inlineDb.close()
-      env.close()
     }
+  })
+
+  it('Stage 2 R8 P1-2 & P1-3: protects BLOB thread IDs and invalid-UTF8 SQL-valid records', async () => {
+    const runtime = makeMinimalRuntime()
+    for (const variant of ['rollback', 'sweep'] as const) {
+      await withInlineEnv(
+        [[ID_A, makeRecordJson(ID_A, { purpose: 'inline-chat' })]],
+        `orca-r8-p1-2-${variant}-`,
+        async ({ env, inlineDb, execInlineSql }) => {
+          const { thread } = await inlineDb.createAnchorAndThread(
+            makeInlineAnchorInput(),
+            makeInlineThreadInput(variant === 'rollback' ? ID_A : ID_B)
+          )
+          const setBlob = () =>
+            execInlineSql((ext) =>
+              ext
+                .prepare('UPDATE inline_chat_threads SET session_id = ? WHERE id = ?')
+                .run(Buffer.from(ID_A, 'utf8'), thread.id)
+            )
+          if (variant === 'rollback') {
+            setBlob()
+          }
+          const host = makeAdapterHost({
+            store: env.openStore(),
+            stateDirectory: env.root,
+            beforeSerialize: (id) => (variant === 'sweep' && id === ID_A ? setBlob() : undefined)
+          })
+          setStructuredAgentSessionHost(host)
+          if (variant === 'rollback') {
+            await expect(runMissingAnchorRollback(runtime, inlineDb, host)).rejects.toThrow()
+          } else {
+            expect((await runSweep(runtime, inlineDb, host)).sweptSessionIds).toEqual([])
+          }
+          expect(env.countSql(), variant).toBe(1)
+        }
+      )
+    }
+
+    await withInlineEnv(
+      [[ID_A, makeRecordJson(ID_A, { purpose: 'inline-chat' })]],
+      'orca-r8-p1-3-',
+      async ({ env, inlineDb }) => {
+        const store = env.openStore()
+        execSqlFile(join(env.root, 'agent-session-domain.db'), (ext) =>
+          ext
+            .prepare(
+              "INSERT INTO agent_session_records VALUES (?, CAST(X'7B2261223A22FF227D' AS TEXT))"
+            )
+            .run(ID_B)
+        )
+        const host = makeAdapterHost({ store, stateDirectory: env.root })
+        setStructuredAgentSessionHost(host)
+        expect((await runSweep(runtime, inlineDb, host)).sweptSessionIds).toEqual([])
+        expect(env.countSql()).toBe(2)
+      }
+    )
   })
 })

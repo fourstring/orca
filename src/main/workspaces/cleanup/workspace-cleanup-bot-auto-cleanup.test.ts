@@ -35,7 +35,7 @@ import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
 import { WorkspaceLifecycleQueue } from '../../runtime/workspaces/lifecycle/workspace-lifecycle-queue'
 import { workspaceLifecycleKey } from '../../runtime/workspaces/lifecycle/workspace-lifecycle-commands'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../shared/execution-host/execution-host'
-import { selectScannedWorkspaceCleanupWorktrees } from '../../ipc/workspace-cleanup/workspace-cleanup-worktree-matching'
+import { selectScannedWorkspaceCleanupWorktrees } from './workspace-cleanup-bot-usage-limit'
 import {
   createWorkspaceCleanupCheckoutIndex,
   matchWorkspaceCleanupWorktreesToTargets,

@@ -33,7 +33,7 @@ import {
   buildRepoProbeGitOptions,
   probeRevParseWithWslWalkUp,
   type InlineChatRepoProbeOptions
-} from './inline-chat-repo-rev-parse'
+} from './inline-chat-repo-identity-cache-entry'
 import {
   buildConfiguredBaseRefCandidates,
   resolveTrunkRef,

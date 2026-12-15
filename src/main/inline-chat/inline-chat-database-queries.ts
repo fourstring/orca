@@ -4,7 +4,7 @@ import type {
   InlineChatUncommittedSource
 } from '../../shared/inline-chat/inline-chat-types'
 import type SyncDatabase from '../sqlite/sync-database'
-import type { SqliteBindings } from '../sqlite/sqlite-statement'
+import type { SqliteBindings, SqliteRow } from '../sqlite/sqlite-statement'
 import {
   decodeAnchorRow,
   decodeThreadRow,
@@ -42,19 +42,11 @@ export type CrossCloneAnchorLookupCriteria = {
   excludeAnchorId?: string
 }
 
-export function normalizeRemoteKeys(remoteKeys: readonly string[]): string[] {
-  const unique = new Set<string>()
-  for (const key of remoteKeys) {
-    if (key.length > 0) {
-      unique.add(key)
-    }
-  }
-  return [...unique].sort()
-}
+export const normalizeRemoteKeys = (remoteKeys: readonly string[]): string[] =>
+  [...new Set(remoteKeys.filter((key) => key.length > 0))].sort()
 
-export function placeholders(count: number): string {
-  return Array.from({ length: count }, () => '?').join(', ')
-}
+export const placeholders = (count: number): string =>
+  Array.from({ length: count }, () => '?').join(', ')
 
 export function buildSymmetricalRepoWhereClause(
   alias: string,
@@ -95,32 +87,48 @@ export function insertAnchorRemotes(
   return inserted
 }
 
-export function selectAnchorById(
+function selectSingleIdentityRow<T>(
   db: SyncDatabase,
-  anchorId: string
-): InlineChatAnchorRecord | null {
-  const row = db
-    .prepare(`SELECT ${INLINE_CHAT_ANCHOR_COLUMNS} FROM inline_chat_anchors WHERE id = ?`)
-    .get(anchorId)
-  return row ? decodeAnchorRow(row) : null
+  sql: string,
+  column: string,
+  id: string,
+  decode: (row: SqliteRow) => T
+): T | null {
+  const rows = db.prepare(sql).all(id, Buffer.from(id, 'utf8'))
+  if (rows.length === 0) {
+    return null
+  }
+  if (rows.length > 1) {
+    throw new Error(`Inline chat database identity column ${column} is ambiguous`)
+  }
+  return decode(rows[0]!)
 }
+
+export const selectAnchorById = (db: SyncDatabase, anchorId: string) =>
+  selectSingleIdentityRow(
+    db,
+    `SELECT ${INLINE_CHAT_ANCHOR_COLUMNS} FROM inline_chat_anchors WHERE id IN (?, ?)`,
+    'id',
+    anchorId,
+    decodeAnchorRow
+  )
 
 export function findAnchorByDedupKey(
   db: SyncDatabase,
   dedupKey: string,
   excludeAnchorId?: string
 ): InlineChatAnchorRecord | null {
-  if (excludeAnchorId) {
-    const row = db
-      .prepare(
-        `SELECT ${INLINE_CHAT_ANCHOR_COLUMNS} FROM inline_chat_anchors WHERE dedup_key = ? AND id != ?`
-      )
-      .get(dedupKey, excludeAnchorId)
-    return row ? decodeAnchorRow(row) : null
-  }
-  const row = db
-    .prepare(`SELECT ${INLINE_CHAT_ANCHOR_COLUMNS} FROM inline_chat_anchors WHERE dedup_key = ?`)
-    .get(dedupKey)
+  const row = excludeAnchorId
+    ? db
+        .prepare(
+          `SELECT ${INLINE_CHAT_ANCHOR_COLUMNS} FROM inline_chat_anchors WHERE dedup_key = ? AND id != ?`
+        )
+        .get(dedupKey, excludeAnchorId)
+    : db
+        .prepare(
+          `SELECT ${INLINE_CHAT_ANCHOR_COLUMNS} FROM inline_chat_anchors WHERE dedup_key = ?`
+        )
+        .get(dedupKey)
   return row ? decodeAnchorRow(row) : null
 }
 
@@ -157,13 +165,7 @@ export function findMatchingAnchorAcrossClones(
   }
 
   conditions.push(
-    'a.anchor_file_path = ?',
-    'a.start_line = ?',
-    'a.start_col = ?',
-    'a.end_line = ?',
-    'a.end_col = ?',
-    'a.selected_visible_text IS ?',
-    'a.visible_text_occurrence IS ?'
+    'a.anchor_file_path = ? AND a.start_line = ? AND a.start_col = ? AND a.end_line = ? AND a.end_col = ? AND a.selected_visible_text IS ? AND a.visible_text_occurrence IS ?'
   )
   bindings.push(
     criteria.anchorFilePath,
@@ -250,25 +252,23 @@ export function selectThreadsForAnchor(
     .map(decodeThreadRow)
 }
 
-export function selectThreadById(
-  db: SyncDatabase,
-  threadId: string
-): InlineChatThreadRecord | null {
-  const row = db
-    .prepare(`SELECT ${INLINE_CHAT_THREAD_COLUMNS} FROM inline_chat_threads WHERE id = ?`)
-    .get(threadId)
-  return row ? decodeThreadRow(row) : null
-}
+export const selectThreadById = (db: SyncDatabase, threadId: string) =>
+  selectSingleIdentityRow(
+    db,
+    `SELECT ${INLINE_CHAT_THREAD_COLUMNS} FROM inline_chat_threads WHERE id IN (?, ?)`,
+    'id',
+    threadId,
+    decodeThreadRow
+  )
 
-export function selectThreadBySessionId(
-  db: SyncDatabase,
-  sessionId: string
-): InlineChatThreadRecord | null {
-  const row = db
-    .prepare(`SELECT ${INLINE_CHAT_THREAD_COLUMNS} FROM inline_chat_threads WHERE session_id = ?`)
-    .get(sessionId)
-  return row ? decodeThreadRow(row) : null
-}
+export const selectThreadBySessionId = (db: SyncDatabase, sessionId: string) =>
+  selectSingleIdentityRow(
+    db,
+    `SELECT ${INLINE_CHAT_THREAD_COLUMNS} FROM inline_chat_threads WHERE session_id IN (?, ?)`,
+    'session_id',
+    sessionId,
+    decodeThreadRow
+  )
 
 export function selectAllThreadSessionIds(db: SyncDatabase): string[] {
   return db

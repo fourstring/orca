@@ -4,7 +4,12 @@ import {
   isAgentSessionRefusalError
 } from '../../../../shared/agent-session/failures/agent-session-wire-refusals'
 import { agentSessionOperationKey } from '../../../../shared/agent-session/lifecycle/operations/agent-session-operation-ledger'
-import { foundAgentSessionRecord } from './agent-session-record-founding'
+import { isAgentSessionSurfaceTabId } from '../../../../shared/agent-session/view/agent-session-surface-tab-id'
+import {
+  assertNoProtectedSessionTabsClaimed,
+  assertReservedSessionTabUnheld,
+  foundAgentSessionRecord
+} from './agent-session-record-founding'
 import {
   assertAdoptedConversationUnowned,
   evaluateAgentSessionReserveOperation,
@@ -13,10 +18,6 @@ import {
   type AgentSessionReserveRequest,
   type AgentSessionReserveResult
 } from '../ownership/agent-session-reservation-admission'
-import {
-  assertNoProtectedSessionTabsClaimed,
-  assertReservedSessionTabUnheld
-} from './agent-session-records-changed'
 import { assertReservedTabUnheld, setAgentSessionTabVisibility } from './agent-session-tab-table'
 import {
   selectWritableAgentSessionRecord,
@@ -30,6 +31,11 @@ export function commitAgentSessionFounding(
   request: AgentSessionReserveRequest,
   legacyIds: readonly string[] = []
 ): AgentSessionReserveResult {
+  if (request.surfaceTabId !== undefined && !isAgentSessionSurfaceTabId(request.surfaceTabId)) {
+    throw agentSessionRefusalError('agent_session_operation_invalid', {
+      reason: 'requestMalformed'
+    })
+  }
   const decision = evaluateAgentSessionReserveOperation(state, request)
   if (decision.decision === 'refused') {
     throw agentSessionRefusalError(decision.code, decision.details)

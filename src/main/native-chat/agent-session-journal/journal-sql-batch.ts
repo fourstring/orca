@@ -1,6 +1,7 @@
 import type Database from '../../sqlite/sync-database'
 import { storageCapacityErrorCode } from '../../../shared/errors/storage-capacity-error'
 import { isSqliteDriverError } from '../../sqlite/sqlite-read-failure'
+import { invalidateSqliteTableSnapshotsOnRollback } from '../../runtime/agent-session/records/agent-session-background-meta'
 import { settleJournalLazyOutputs } from './journal-stored-output'
 
 export type JournalSqlBatchOutcome<Value> =
@@ -96,10 +97,12 @@ export class JournalSqlBatch {
         } catch (error) {
           // An error such as SQLITE_FULL can roll back the whole transaction, SAVEPOINT included.
           if (!this.db.isTransaction) {
+            invalidateSqliteTableSnapshotsOnRollback(this.db)
             throw error
           }
           // Failure here escapes to the outer rollback; no earlier success is then acknowledged.
           this.db.exec('ROLLBACK TO journal_command; RELEASE journal_command')
+          invalidateSqliteTableSnapshotsOnRollback(this.db)
           outcomes.push({ committed: false, error })
         }
       }
@@ -116,6 +119,7 @@ export class JournalSqlBatch {
           rollback = error
         }
       }
+      invalidateSqliteTableSnapshotsOnRollback(this.db)
       // A COMMIT is settled only when SQLite itself rejected it and the rollback is confirmed.
       const indeterminate = rollback || (committing && !(rolledBack && isSqliteDriverError(cause)))
       failed = new JournalSqlBatchError(

@@ -11,9 +11,10 @@ import {
   readSqliteTableSnapshotStamp,
   readStrictAgentSessionBackgroundMeta,
   readStrictBackgroundArrayKey,
+  registerSqliteRollbackCacheClearer,
   sameSqliteDbSnapshotStamp,
-  writeAgentSessionBackgroundMeta,
-  type SqliteDbSnapshotStamp
+  type SqliteDbSnapshotStamp,
+  writeAgentSessionBackgroundMeta
 } from './agent-session-background-meta'
 import {
   decodeSqliteOperationKey,
@@ -35,35 +36,26 @@ const tabScanSnapshots = new WeakMap<
   Database.Database,
   { stamp: SqliteDbSnapshotStamp; hasUnreadable: boolean }
 >()
-
-function seedTabScanSnapshot(db: Database.Database, hasUnreadable: boolean): void {
+registerSqliteRollbackCacheClearer((db) => tabScanSnapshots.delete(db))
+const cacheTabScan = (db: Database.Database, hasUnreadable: boolean) =>
   tabScanSnapshots.set(db, { stamp: readSqliteTableSnapshotStamp(db, 'tabs'), hasUnreadable })
-}
 
 export function advanceNonTabSnapshotTotalChanges(
   db: Database.Database,
-  priorStamp: SqliteDbSnapshotStamp
+  prior: SqliteDbSnapshotStamp
 ): void {
   const cached = tabScanSnapshots.get(db)
-  if (!cached || !sameSqliteDbSnapshotStamp(cached.stamp, priorStamp)) {
+  if (!cached || !sameSqliteDbSnapshotStamp(cached.stamp, prior)) {
     return
   }
   const next = readSqliteTableSnapshotStamp(db, 'tabs')
-  if (next.dataVersion === cached.stamp.dataVersion && next.tracked === cached.stamp.tracked) {
+  if (
+    next.dataVersion === cached.stamp.dataVersion &&
+    next.tracked === cached.stamp.tracked &&
+    next.rollbackEpoch === cached.stamp.rollbackEpoch
+  ) {
     cached.stamp = next
   }
-}
-
-export const areBothBackgroundListsUnreadable = (db: Database.Database): boolean =>
-  readStrictBackgroundArrayKey(db, BACKGROUND_SESSIONS_META).unreadable &&
-  readStrictBackgroundArrayKey(db, BACKGROUND_SESSIONS_OVERLAY_META).unreadable
-
-function writeStoreMeta(db: Database.Database, key: string, value: string | null): void {
-  const sql =
-    value !== null
-      ? 'INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES (?, ?)'
-      : 'DELETE FROM agent_session_store_meta WHERE key = ?'
-  db.prepare(sql).run(...(value !== null ? [key, value] : [key]))
 }
 
 function scanAgentSessionStoreTabs(db: Database.Database, ordered: boolean) {
@@ -74,28 +66,25 @@ function scanAgentSessionStoreTabs(db: Database.Database, ordered: boolean) {
     .all()
   const tabCounts = new Map<string, number>()
   const sessionCounts = new Map<string, number>()
-  const bump = (map: Map<string, number>, key: string | null) => {
-    if (key !== null) {
-      map.set(key, (map.get(key) ?? 0) + 1)
-    }
-  }
+  const bump = (map: Map<string, number>, key: string | null) =>
+    key !== null && map.set(key, (map.get(key) ?? 0) + 1)
+  const add = (set: Set<string>, value: string | null) => value !== null && set.add(value)
   const parsed = rows.map((row) => {
     const rawTabId = decodeSqliteOperationKey(row.tab_id_blob)
     const rawSessionId = decodeSqliteOperationKey(row.session_id_blob)
     bump(tabCounts, rawTabId)
     bump(sessionCounts, rawSessionId)
-    const position =
-      typeof row.safe_position === 'number' && Number.isSafeInteger(row.safe_position)
-        ? row.safe_position || 0
-        : null
     return {
       rawTabId,
+      rawSessionId,
+      pos:
+        typeof row.safe_position === 'number' && Number.isSafeInteger(row.safe_position)
+          ? row.safe_position || 0
+          : null,
       tabIdHex:
         row.tab_id_blob instanceof Uint8Array ? Buffer.from(row.tab_id_blob).toString('hex') : null,
-      rawSessionId,
       tabId: decodeStrictSqliteText(row.tab_id_type, row.tab_id_blob),
-      sessionId: decodeStrictSqliteText(row.session_id_type, row.session_id_blob),
-      position
+      sessionId: decodeStrictSqliteText(row.session_id_type, row.session_id_blob)
     }
   })
   const readable: { tabId: string; sessionId: string; position: number }[] = []
@@ -104,27 +93,22 @@ function scanAgentSessionStoreTabs(db: Database.Database, ordered: boolean) {
   const protectedSessionIds = new Set<string>()
   let tail = -1
   let hasUnreadableEntries = false
-  const protect = (set: Set<string>, value: string | null) => {
-    if (value !== null) {
-      set.add(value)
-    }
-  }
-  for (const entry of parsed) {
+  for (const e of parsed) {
     if (
-      entry.tabId !== null &&
-      entry.sessionId !== null &&
-      entry.position !== null &&
-      isReadableAgentSessionStoreTab({ tabId: entry.tabId, sessionId: entry.sessionId }) &&
-      tabCounts.get(entry.tabId) === 1 &&
-      sessionCounts.get(entry.sessionId) === 1
+      e.tabId !== null &&
+      e.sessionId !== null &&
+      e.pos !== null &&
+      isReadableAgentSessionStoreTab({ tabId: e.tabId, sessionId: e.sessionId }) &&
+      tabCounts.get(e.tabId) === 1 &&
+      sessionCounts.get(e.sessionId) === 1
     ) {
-      readable.push({ tabId: entry.tabId, sessionId: entry.sessionId, position: entry.position })
-      tail = Math.max(tail, entry.position)
+      readable.push({ tabId: e.tabId, sessionId: e.sessionId, position: e.pos })
+      tail = Math.max(tail, e.pos)
     } else {
       hasUnreadableEntries = true
-      protect(protectedTabIds, entry.rawTabId)
-      protect(protectedTabIdHexes, entry.tabIdHex)
-      protect(protectedSessionIds, entry.rawSessionId)
+      add(protectedTabIds, e.rawTabId)
+      add(protectedTabIdHexes, e.tabIdHex)
+      add(protectedSessionIds, e.rawSessionId)
     }
   }
   return {
@@ -148,6 +132,19 @@ function hasUnreadableTabRowsCached(db: Database.Database): boolean {
   return hasUnreadable
 }
 
+export const areBothBackgroundListsUnreadable = (db: Database.Database): boolean =>
+  readStrictBackgroundArrayKey(db, BACKGROUND_SESSIONS_META).unreadable &&
+  readStrictBackgroundArrayKey(db, BACKGROUND_SESSIONS_OVERLAY_META).unreadable
+
+const writeStoreMeta = (db: Database.Database, key: string, value: string | null) =>
+  db
+    .prepare(
+      value !== null
+        ? 'INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES (?, ?)'
+        : 'DELETE FROM agent_session_store_meta WHERE key = ?'
+    )
+    .run(...(value !== null ? [key, value] : [key]))
+
 export function loadAgentSessionStoreTabsWithStatus(db: Database.Database) {
   const recorded = hasExactAgentSessionStoreMetaKey(db, AGENT_SESSION_TABS_RECORDED)
   const metaMalformed =
@@ -155,16 +152,25 @@ export function loadAgentSessionStoreTabsWithStatus(db: Database.Database) {
     hasMalformedAgentSessionStoreMetaKey(db, BACKGROUND_BACKFILLED_META)
   const background = readStrictAgentSessionBackgroundMeta(db)
   const scan = scanAgentSessionStoreTabs(db, true)
-  seedTabScanSnapshot(db, scan.hasUnreadableEntries)
+  cacheTabScan(db, scan.hasUnreadableEntries)
   const table = agentSessionTabTableFromStored([], background)
-  scan.readable.forEach((entry) => table.show(entry.sessionId, entry.tabId))
+  const unrecordedDurableRows = !recorded && scan.readable.length > 0
+  scan.readable.forEach((e) =>
+    recorded
+      ? table.show(e.sessionId, e.tabId)
+      : (scan.protectedTabIds.add(e.tabId), scan.protectedSessionIds.add(e.sessionId))
+  )
   const hasUnreadableEntries =
-    metaMalformed || background.hasUnreadableEntries || scan.hasUnreadableEntries
+    metaMalformed ||
+    background.hasUnreadableEntries ||
+    scan.hasUnreadableEntries ||
+    unrecordedDurableRows
   if (hasUnreadableEntries) {
     markTabTableUnreadable(table, scan.protectedTabIds, scan.protectedSessionIds)
   }
   return {
     sessionTabs: recorded ? table : null,
+    background,
     hasUnreadableEntries,
     protectedTabIds: scan.protectedTabIds,
     protectedSessionIds: scan.protectedSessionIds
@@ -179,6 +185,19 @@ export function validateAgentSessionStoreTabsWrite(
   index: NonNullable<AgentSessionStoreRowWrites['sessionTabs']>
 ) {
   const scan = scanAgentSessionStoreTabs(db, true)
+  const hasExactRecorded = hasExactAgentSessionStoreMetaKey(db, AGENT_SESSION_TABS_RECORDED)
+  if (!hasExactRecorded) {
+    scan.readable.forEach((row) => {
+      scan.protectedTabIds.add(row.tabId)
+      scan.protectedTabIdHexes.add(Buffer.from(row.tabId, 'utf8').toString('hex'))
+      scan.protectedSessionIds.add(row.sessionId)
+    })
+  }
+  const failMalformed = (): never => {
+    throw agentSessionRefusalError('agent_session_operation_invalid', {
+      reason: 'requestMalformed'
+    })
+  }
   const seenTabs = new Set<string>()
   const seenSessions = new Set<string>()
   for (const { tabId, sessionId } of index.tabs) {
@@ -189,9 +208,7 @@ export function validateAgentSessionStoreTabsWrite(
       seenTabs.has(tabId) ||
       seenSessions.has(sessionId)
     ) {
-      throw agentSessionRefusalError('agent_session_operation_invalid', {
-        reason: 'requestMalformed'
-      })
+      failMalformed()
     }
     seenTabs.add(tabId)
     seenSessions.add(sessionId)
@@ -204,11 +221,8 @@ export function validateAgentSessionStoreTabsWrite(
     }
   }
   if (index.background !== null && !index.background.every((id) => isAgentSessionId(id))) {
-    throw agentSessionRefusalError('agent_session_operation_invalid', {
-      reason: 'requestMalformed'
-    })
+    failMalformed()
   }
-  const hasExactRecorded = hasExactAgentSessionStoreMetaKey(db, AGENT_SESSION_TABS_RECORDED)
   const malformedRecorded = hasMalformedAgentSessionStoreMetaKey(db, AGENT_SESSION_TABS_RECORDED)
   const malformedBackfilled = hasMalformedAgentSessionStoreMetaKey(db, BACKGROUND_BACKFILLED_META)
   const primaryBg = readStrictBackgroundArrayKey(db, BACKGROUND_SESSIONS_META)
@@ -227,34 +241,28 @@ export function writeAgentSessionStoreTabs(
   db: Database.Database,
   index: NonNullable<AgentSessionStoreRowWrites['sessionTabs']>
 ): void {
-  const validated = validateAgentSessionStoreTabsWrite(db, index)
-  const { scan, primaryBg, overlayBg, hasExactRecorded } = validated
-  const saved = new Map(scan.readable.map((row) => [row.tabId, row]))
+  const { scan, primaryBg, overlayBg, hasExactRecorded } = validateAgentSessionStoreTabsWrite(
+    db,
+    index
+  )
+  const saved = new Map(hasExactRecorded ? scan.readable.map((row) => [row.tabId, row]) : [])
   const nextIds = new Set(index.tabs.map((tab) => tab.tabId))
   const deleteTab = db.prepare(
     "DELETE FROM agent_session_tabs WHERE tab_id = ?1 AND typeof(tab_id) = 'text' AND CAST(tab_id AS BLOB) = CAST(?1 AS BLOB)"
   )
-  for (const tabId of saved.keys()) {
-    if (!nextIds.has(tabId)) {
-      deleteTab.run(tabId)
-    }
-  }
+  saved.forEach((_, tabId) => !nextIds.has(tabId) && deleteTab.run(tabId))
   const upsert = db.prepare(`INSERT INTO agent_session_tabs (tab_id,session_id,position)
     VALUES (?,?,?) ON CONFLICT(tab_id) DO UPDATE
     SET session_id=excluded.session_id,position=excluded.position`)
   if (index.tabs.length > 0 && scan.tail > Number.MAX_SAFE_INTEGER - index.tabs.length) {
-    for (let i = 0; i < index.tabs.length; i++) {
-      upsert.run(index.tabs[i].tabId, index.tabs[i].sessionId, i)
-    }
+    index.tabs.forEach((tab, i) => upsert.run(tab.tabId, tab.sessionId, i))
   } else {
     let tail = scan.tail
     let previous = -1
     for (const { tabId, sessionId } of index.tabs) {
       const row = saved.get(tabId)
-      if (row?.sessionId === sessionId && row.position > previous) {
-        previous = row.position
-      } else {
-        previous = ++tail
+      previous = row?.sessionId === sessionId && row.position > previous ? row.position : ++tail
+      if (!(row?.sessionId === sessionId && row.position === previous)) {
         upsert.run(tabId, sessionId, previous)
       }
     }
@@ -262,10 +270,10 @@ export function writeAgentSessionStoreTabs(
   if (!(index.recorded && hasExactRecorded)) {
     writeStoreMeta(db, AGENT_SESSION_TABS_RECORDED, index.recorded ? '1' : null)
   }
+  const bgVal = (ids: readonly string[]) => (ids.length > 0 ? JSON.stringify(ids) : null)
   if (index.background !== null && primaryBg.unreadable) {
     // Preserve corrupt `background_sessions` untouched; persist live updates in the durable overlay.
-    const nextOverlay = index.background.length > 0 ? JSON.stringify(index.background) : null
-    writeStoreMeta(db, BACKGROUND_SESSIONS_OVERLAY_META, nextOverlay)
+    writeStoreMeta(db, BACKGROUND_SESSIONS_OVERLAY_META, bgVal(index.background))
     writeAgentSessionBackgroundMeta(db, {
       background: null,
       backgroundBackfilled: index.backgroundBackfilled
@@ -274,9 +282,19 @@ export function writeAgentSessionStoreTabs(
     writeAgentSessionBackgroundMeta(db, index)
     if (index.background !== null && !overlayBg.unreadable && overlayBg.present) {
       writeStoreMeta(db, BACKGROUND_SESSIONS_OVERLAY_META, null)
+    } else if (index.background === null) {
+      const fg = new Set(scan.readable.map((row) => row.sessionId))
+      for (const [key, bg] of [
+        [BACKGROUND_SESSIONS_META, primaryBg],
+        [BACKGROUND_SESSIONS_OVERLAY_META, overlayBg]
+      ] as const) {
+        if (!bg.unreadable && bg.present && bg.ids.some((id) => fg.has(id))) {
+          writeStoreMeta(db, key, bgVal(bg.ids.filter((id) => !fg.has(id))))
+        }
+      }
     }
   }
-  seedTabScanSnapshot(db, scan.hasUnreadableEntries)
+  cacheTabScan(db, scan.hasUnreadableEntries)
 }
 
 const SESSION_TAB_PRESENT_SQL =
@@ -292,10 +310,6 @@ export function agentSessionTabIndexMayHold(db: Database.Database, sessionId: st
   ) {
     return true
   }
-  const background = readStrictAgentSessionBackgroundMeta(db)
-  return (
-    background.hasUnreadableEntries ||
-    background.ids.includes(sessionId) ||
-    hasUnreadableTabRowsCached(db)
-  )
+  const bg = readStrictAgentSessionBackgroundMeta(db)
+  return bg.hasUnreadableEntries || bg.ids.includes(sessionId) || hasUnreadableTabRowsCached(db)
 }

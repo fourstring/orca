@@ -19,7 +19,6 @@ import type { RuntimeWorktreePsSummary } from '../../../../shared/worktree/catal
 import type { GitWorktreeInfo } from '../../../../shared/worktree/types'
 import type * as WorkspaceCleanupActivityModule from '../../../ipc/workspace-cleanup/workspace-cleanup-activity'
 import type * as WorkspaceCleanupGitEvidenceModule from '../../../ipc/workspace-cleanup/workspace-cleanup-git-evidence'
-import { selectScannedWorkspaceCleanupWorktrees } from '../../../ipc/workspace-cleanup/workspace-cleanup-worktree-matching'
 import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../../native-chat/agent-session-journal/database/journal-domain-schema-001'
 import type { JournalSqlDatabase } from '../../../native-chat/agent-session-journal/database/journal-sql-database'
 import { loadAgentSessionStoreRows } from '../../../runtime/agent-session/records/agent-session-record-rows'
@@ -32,6 +31,7 @@ import type { OrcaRuntimeService } from '../../../runtime/orca-runtime'
 import SyncDatabase from '../../../sqlite/sync-database'
 import {
   createBotUsageLimitHoldChecker,
+  selectScannedWorkspaceCleanupWorktrees,
   type BotUsageLimitHoldHost
 } from '../workspace-cleanup-bot-usage-limit'
 import {

@@ -170,7 +170,7 @@ export class InlineChatSessionBridge {
         })
         if (hasBeforeDeliveryError) {
           if (!replayed) {
-            await rollbackNewlyCreatedSession(ctx, sessionId, host)
+            await rollbackNewlyCreatedSession(ctx, sessionId, host, linkage)
           }
           throw beforeDeliveryError
         }
@@ -203,7 +203,8 @@ export class InlineChatSessionBridge {
           sessionId,
           host,
           replayed,
-          writeRootThread
+          writeRootThread,
+          linkage
         )
         return {
           ...persisted,

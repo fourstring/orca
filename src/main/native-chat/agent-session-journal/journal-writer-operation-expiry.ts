@@ -3,6 +3,7 @@ import type Database from '../../sqlite/sync-database'
 import {
   advanceCleanRecordSnapshotStamp,
   readSqliteTableSnapshotStamp,
+  registerSqliteRollbackCacheClearer,
   sameSqliteDbSnapshotStamp,
   type SqliteDbSnapshotStamp
 } from '../../runtime/agent-session/records/agent-session-background-meta'
@@ -28,6 +29,7 @@ const operationCorruptionSnapshots = new WeakMap<
   Database.Database,
   { stamp: SqliteDbSnapshotStamp; nonCanonical: NonCanonicalOperationEntry[] }
 >()
+registerSqliteRollbackCacheClearer((db) => operationCorruptionSnapshots.delete(db))
 
 function parseOperationRowJson(value: unknown): unknown {
   if (typeof value !== 'string') {
@@ -81,7 +83,11 @@ export function advanceCleanOperationSnapshotStamp(
     return
   }
   const next = readSqliteTableSnapshotStamp(db, 'operations')
-  if (next.dataVersion === cached.stamp.dataVersion && next.tracked === cached.stamp.tracked) {
+  if (
+    next.dataVersion === cached.stamp.dataVersion &&
+    next.tracked === cached.stamp.tracked &&
+    next.rollbackEpoch === cached.stamp.rollbackEpoch
+  ) {
     cached.stamp = next
   }
 }

@@ -27,6 +27,15 @@ const STATEMENT_CACHE_LIMIT = 256
 const AGGREGATE_STAR = /\(\s*\*\s*\)/g
 const PRAGMA_STATEMENT = /^\s*PRAGMA\b/i
 const SCHEMA_CHANGING_SQL = /\b(?:ALTER|CREATE|DROP|REINDEX|VACUUM|ATTACH|DETACH)\b/i
+const ROLLBACK_SQL = /\bROLLBACK\b/i
+const rollbackListeners = new Set<(db: SyncDatabase) => void>()
+
+export function onSyncDatabaseRollback(listener: (db: SyncDatabase) => void): () => void {
+  rollbackListeners.add(listener)
+  return () => {
+    rollbackListeners.delete(listener)
+  }
+}
 
 // Reused wildcard rows can retain stale column names after DDL; PRAGMAs are one-shot settings.
 function isStatementCacheable(sql: string): boolean {
@@ -192,11 +201,20 @@ class SyncDatabase {
       this.lastPreparedSql = undefined
       this.lastPreparedStmt = undefined
     }
+    const wasInTransaction = this.db.isTransaction
+    const isRollback = ROLLBACK_SQL.test(sql)
+    let threw = false
     const call = enterSyncCall(this.label, sql)
     try {
       this.db.exec(sql)
+    } catch (error) {
+      threw = true
+      throw error
     } finally {
       exitSyncCall(call, this.label, sql)
+      if (isRollback || (threw && wasInTransaction && !this.db.isTransaction)) {
+        rollbackListeners.forEach((listener) => listener(this))
+      }
     }
   }
 

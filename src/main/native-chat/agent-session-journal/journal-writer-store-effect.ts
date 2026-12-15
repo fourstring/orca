@@ -8,7 +8,13 @@ import {
 } from '../../runtime/agent-session/records/agent-session-background-meta'
 import { AMBIGUOUS_AGENT_SESSION_RECORD_SQL } from '../../runtime/agent-session/records/agent-session-records-changed'
 import { writeAgentSessionStoreRows } from '../../runtime/agent-session/records/agent-session-record-rows'
-import { advanceNonTabSnapshotTotalChanges } from '../../runtime/agent-session/records/agent-session-tab-index-holds'
+import { clearSuccessor } from '../../runtime/agent-session/records/agent-session-sender-identity-revision'
+import type { AgentSessionStoreState } from '../../runtime/agent-session/records/agent-session-store-state'
+import {
+  advanceNonTabSnapshotTotalChanges,
+  loadAgentSessionStoreTabsWithStatus
+} from '../../runtime/agent-session/records/agent-session-tab-index-holds'
+import { authoritativeSessionTabsAck } from './journal-writer-store-row-changes'
 import type {
   JournalWriterEffect,
   JournalWriterStoreResult,
@@ -89,6 +95,29 @@ function loadTargetedAgentSessionRecordRows(
   }
 }
 
+const SINGLE_SESSION_CLEAR_PREDECESSOR_SQL = `SELECT 1 FROM agent_session_records
+  WHERE CASE WHEN json_valid(record_json) THEN json_extract(record_json, '$.conversationCommand.replacementSessionId') END = ?1
+  AND NOT (session_id = ?1 AND typeof(session_id) = 'text' AND CAST(session_id AS BLOB) = CAST(?1 AS BLOB)) LIMIT 1`
+
+function hasSingleSessionClearConflict(
+  db: Database.Database,
+  state: AgentSessionStoreState,
+  sessionIds: readonly string[]
+): boolean {
+  if (sessionIds.length !== 1) {
+    return true
+  }
+  const targetId = sessionIds[0]!
+  if (
+    clearSuccessor(state.records.get(targetId)) !== null ||
+    db.prepare(SINGLE_SESSION_CLEAR_PREDECESSOR_SQL).get(targetId) !== undefined
+  ) {
+    return true
+  }
+  const snapshot = getRecordCorruptionSnapshot(db)
+  return snapshot.hasUnparseableRecords || snapshot.hiddenClearSuccessors.has(targetId)
+}
+
 export function applyJournalWriterStoreEffect(
   db: Database.Database,
   effect: Extract<JournalWriterEffect, { kind: 'store' }>,
@@ -104,7 +133,8 @@ export function applyJournalWriterStoreEffect(
       )
       .at(-1),
     effect.mutation.runtime,
-    loadTargetedAgentSessionRecordRows
+    loadTargetedAgentSessionRecordRows,
+    hasSingleSessionClearConflict
   )
   const input = effect.mutation.input
   const priorTabs = readSqliteTableSnapshotStamp(db, 'tabs')
@@ -114,6 +144,11 @@ export function applyJournalWriterStoreEffect(
     commitAgentSessionPublicationFence(input.command.writerFence)
   }
   writeAgentSessionStoreRows(db, resolved.writes)
+  if (resolved.writes.sessionTabs !== null) {
+    resolved.acknowledged.sessionTabs = authoritativeSessionTabsAck(
+      loadAgentSessionStoreTabsWithStatus(db)
+    )
+  }
   const tabStampBase =
     resolved.writes.sessionTabs === null ? priorTabs : readSqliteTableSnapshotStamp(db, 'tabs')
   const forgotten =

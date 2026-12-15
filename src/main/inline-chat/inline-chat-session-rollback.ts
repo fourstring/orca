@@ -68,11 +68,13 @@ export async function lookupInlineChatThreadBySessionStrict(
   sessionId: string,
   options: { retirementWaitMs?: number } = {}
 ): Promise<InlineChatThreadLookupResult> {
-  if (!db.isOpen()) {
-    return { kind: 'unknown', error: new Error('InlineChatDatabase is closed') }
-  }
-  if (db.fileReplaced) {
-    return { kind: 'unknown', error: new Error('InlineChatDatabase file was replaced') }
+  if (!db.isOpen() || db.fileReplaced) {
+    return {
+      kind: 'unknown',
+      error: new Error(
+        db.fileReplaced ? 'InlineChatDatabase file was replaced' : 'InlineChatDatabase is closed'
+      )
+    }
   }
   const retirementWaitMs = options.retirementWaitMs ?? ROLLBACK_RETIREMENT_WAIT_MS
   const readOnce = async (): Promise<InlineChatThreadLookupResult> => {
@@ -82,13 +84,10 @@ export async function lookupInlineChatThreadBySessionStrict(
     }
     return thread ? { kind: 'present', thread } : { kind: 'absent' }
   }
-  if (db.isWorkerRetiring?.()) {
+  const waitAndRead = async (fallbackError: unknown): Promise<InlineChatThreadLookupResult> => {
     const retired = (await db.waitForWorkerRetirement?.(retirementWaitMs)) ?? false
     if (!retired || !db.isOpen() || db.fileReplaced) {
-      return {
-        kind: 'unknown',
-        error: new Error('InlineChatDatabase worker did not retire within rollback recovery budget')
-      }
+      return { kind: 'unknown', error: fallbackError }
     }
     try {
       return await readOnce()
@@ -96,21 +95,17 @@ export async function lookupInlineChatThreadBySessionStrict(
       return { kind: 'unknown', error }
     }
   }
+  if (db.isWorkerRetiring?.()) {
+    return waitAndRead(
+      new Error('InlineChatDatabase worker did not retire within rollback recovery budget')
+    )
+  }
   try {
     return await readOnce()
   } catch (firstError) {
-    if (!db.isOpen() || db.fileReplaced || !db.waitForWorkerRetirement) {
-      return { kind: 'unknown', error: firstError }
-    }
-    const retired = await db.waitForWorkerRetirement(retirementWaitMs)
-    if (!retired || !db.isOpen() || db.fileReplaced) {
-      return { kind: 'unknown', error: firstError }
-    }
-    try {
-      return await readOnce()
-    } catch (retryError) {
-      return { kind: 'unknown', error: retryError }
-    }
+    return !db.isOpen() || db.fileReplaced || !db.waitForWorkerRetirement
+      ? { kind: 'unknown', error: firstError }
+      : waitAndRead(firstError)
   }
 }
 
@@ -118,93 +113,99 @@ export async function lookupInlineChatThreadBySessionStrict(
 export async function rollbackNewlyCreatedSession(
   ctx: InlineChatRollbackContext,
   sessionId: string,
-  host: StructuredAgentSessionHost
+  host: StructuredAgentSessionHost,
+  ownerLinkage?: InlineChatSessionLinkageReservation
 ): Promise<void> {
   const startEpoch = linkageEpochs.get(sessionId) ?? 0
-  const startLinkageCount = activeLinkages.get(sessionId) ?? 0
-  const lookup = await lookupInlineChatThreadBySessionStrict(ctx.db, sessionId)
-  if (lookup.kind === 'present') {
-    invalidateInlineChatBridgeIndex(ctx.domainDbPath, host)
-    return
+  const hasCompetingLinkage = (): boolean => {
+    const tokens = activeLinkageTokens.get(sessionId)
+    return tokens && tokens.size > 0
+      ? ownerLinkage
+        ? [...tokens].some((t) => t !== ownerLinkage.token)
+        : tokens.size > 1
+      : false
   }
-  if (lookup.kind === 'unknown') {
-    ctx.logger.warn(
-      `[inline-chat] Preserving session ${sessionId} after write failure because thread persistence could not be verified:`,
-      lookup.error
-    )
-    invalidateInlineChatBridgeIndex(ctx.domainDbPath, host)
-    return
-  }
-  let rollbackOpenGeneration: string
   try {
-    if (!ctx.db.isOpen() || ctx.db.readOnly || ctx.db.fileReplaced) {
-      invalidateInlineChatBridgeIndex(ctx.domainDbPath, host)
+    if (hasCompetingLinkage()) {
       return
     }
-    const openState = await ctx.db.verifyWritable()
-    if (openState.readOnly || ctx.db.readOnly || ctx.db.fileReplaced) {
-      invalidateInlineChatBridgeIndex(ctx.domainDbPath, host)
+    const lookup = await lookupInlineChatThreadBySessionStrict(ctx.db, sessionId)
+    if (lookup.kind !== 'absent') {
+      if (lookup.kind === 'unknown') {
+        ctx.logger.warn(
+          `[inline-chat] Preserving session ${sessionId} after write failure because thread persistence could not be verified:`,
+          lookup.error
+        )
+      }
       return
     }
-    rollbackOpenGeneration = openState.openGeneration
-  } catch (verifyError) {
-    ctx.logger.warn(
-      `[inline-chat] Preserving session ${sessionId} after write failure because DB writability could not be verified:`,
-      verifyError
-    )
-    invalidateInlineChatBridgeIndex(ctx.domainDbPath, host)
-    return
-  }
-  const isLifetimeValid = (): boolean =>
-    ctx.db.isOpen() &&
-    !ctx.db.readOnly &&
-    !ctx.db.fileReplaced &&
-    ctx.db.openGeneration === rollbackOpenGeneration &&
-    getStructuredAgentSessionHost() === host &&
-    !host.deps.store.readOnly &&
-    (linkageEpochs.get(sessionId) ?? 0) === startEpoch &&
-    (activeLinkages.get(sessionId) ?? 0) <= startLinkageCount
-  const isStillEligibleSync = (): boolean =>
-    isLifetimeValid() &&
-    !host.deps.store.isSessionUnreadable(sessionId) &&
-    host.deps.store.getRecord(sessionId)?.purpose === 'inline-chat'
-  const admitDelete = async (): Promise<boolean> => {
-    if (!isStillEligibleSync()) {
-      return false
+    let rollbackOpenGeneration: string
+    try {
+      if (!ctx.db.isOpen() || ctx.db.readOnly || ctx.db.fileReplaced) {
+        return
+      }
+      const openState = await ctx.db.verifyWritable()
+      if (openState.readOnly || ctx.db.readOnly || ctx.db.fileReplaced) {
+        return
+      }
+      rollbackOpenGeneration = openState.openGeneration
+    } catch (verifyError) {
+      ctx.logger.warn(
+        `[inline-chat] Preserving session ${sessionId} after write failure because DB writability could not be verified:`,
+        verifyError
+      )
+      return
+    }
+    const isLifetimeValid = (): boolean =>
+      ctx.db.isOpen() &&
+      !ctx.db.readOnly &&
+      !ctx.db.fileReplaced &&
+      ctx.db.openGeneration === rollbackOpenGeneration &&
+      getStructuredAgentSessionHost() === host &&
+      !host.deps.store.readOnly &&
+      !hasCompetingLinkage() &&
+      (linkageEpochs.get(sessionId) ?? 0) === startEpoch
+    const isStillEligibleSync = (): boolean =>
+      isLifetimeValid() &&
+      !host.deps.store.isSessionUnreadable(sessionId) &&
+      host.deps.store.getRecord(sessionId)?.purpose === 'inline-chat'
+    const admitDelete = async (): Promise<boolean> => {
+      if (!isStillEligibleSync()) {
+        return false
+      }
+      try {
+        const existing = await ctx.db.getThreadBySessionId(sessionId, {
+          expectedOpenGeneration: rollbackOpenGeneration,
+          requireWritable: true
+        })
+        return existing === null && isStillEligibleSync()
+      } catch {
+        return false
+      }
+    }
+    if (!(await admitDelete())) {
+      return
     }
     try {
-      const existing = await ctx.db.getThreadBySessionId(sessionId, {
-        expectedOpenGeneration: rollbackOpenGeneration,
-        requireWritable: true
+      const outcome = await ctx.deleteSession(sessionId, {
+        expectedHost: host,
+        isDisposed: () => !isLifetimeValid(),
+        isStillEligibleSync,
+        admitDelete,
+        singleSessionOnly: true,
+        purposePolicy: 'inline-chat-only'
       })
-      return existing === null && isStillEligibleSync()
-    } catch {
-      return false
-    }
-  }
-  if (!(await admitDelete())) {
-    invalidateInlineChatBridgeIndex(ctx.domainDbPath, host)
-    return
-  }
-  try {
-    const outcome = await ctx.deleteSession(sessionId, {
-      expectedHost: host,
-      isDisposed: () => !isLifetimeValid(),
-      isStillEligibleSync,
-      admitDelete,
-      singleSessionOnly: true,
-      purposePolicy: 'inline-chat-only'
-    })
-    if (outcome.outcome === 'refused' && outcome.reason !== 'not-found') {
+      if (outcome.outcome === 'refused' && outcome.reason !== 'not-found') {
+        ctx.logger.warn(
+          `[inline-chat] Rollback deleteOrcaChat refused for orphan session ${sessionId}: ${outcome.reason}`
+        )
+      }
+    } catch (rollbackError) {
       ctx.logger.warn(
-        `[inline-chat] Rollback deleteOrcaChat refused for orphan session ${sessionId}: ${outcome.reason}`
+        `[inline-chat] Rollback deleteOrcaChat threw for orphan session ${sessionId}:`,
+        rollbackError
       )
     }
-  } catch (rollbackError) {
-    ctx.logger.warn(
-      `[inline-chat] Rollback deleteOrcaChat threw for orphan session ${sessionId}:`,
-      rollbackError
-    )
   } finally {
     invalidateInlineChatBridgeIndex(ctx.domainDbPath, host)
   }
@@ -216,38 +217,31 @@ export async function persistInlineChatOrRollback<T>(
   sessionId: string,
   host: StructuredAgentSessionHost,
   replayed: boolean,
-  write: () => Promise<T>
+  write: () => Promise<T>,
+  ownerLinkage?: InlineChatSessionLinkageReservation
 ): Promise<T> {
   try {
     return await write()
   } catch (error) {
     if (!replayed) {
-      await rollbackNewlyCreatedSession(ctx, sessionId, host)
+      await rollbackNewlyCreatedSession(ctx, sessionId, host, ownerLinkage)
     }
     throw error
   }
 }
 
-export type InlineChatSessionLinkageReservation = { release: () => void }
+export type InlineChatSessionLinkageReservation = { readonly token: symbol; release: () => void }
+export type InlineChatOrphanDeleteGuard = { isValid: () => boolean; release: () => void }
 
-export type InlineChatOrphanDeleteGuard = {
-  isValid: () => boolean
-  release: () => void
-}
-
-type ActiveOrphanDeleteEntry = {
-  linkageObserved: boolean
-  done: Promise<void>
-  resolveDone: () => void
-}
-
-const activeLinkages = new Map<string, number>()
+const activeLinkageTokens = new Map<string, Set<symbol>>()
 const linkageEpochs = new Map<string, number>()
-const activeOrphanDeletes = new Map<string, ActiveOrphanDeleteEntry>()
+const activeOrphanDeletes = new Map<
+  string,
+  { linkageObserved: boolean; done: Promise<void>; resolveDone: () => void }
+>()
 
-export function isInlineChatSessionLinkageActive(sessionId: string): boolean {
-  return (activeLinkages.get(sessionId) ?? 0) > 0
-}
+export const isInlineChatSessionLinkageActive = (sessionId: string): boolean =>
+  (activeLinkageTokens.get(sessionId)?.size ?? 0) > 0
 
 /** Synchronously marks `sessionId` as linking and invalidates any concurrent orphan-delete guard. */
 export function markInlineChatSessionLinkageSync(
@@ -258,19 +252,22 @@ export function markInlineChatSessionLinkageSync(
     activeDelete.linkageObserved = true
   }
   linkageEpochs.set(sessionId, (linkageEpochs.get(sessionId) ?? 0) + 1)
-  activeLinkages.set(sessionId, (activeLinkages.get(sessionId) ?? 0) + 1)
+  const token = Symbol(sessionId)
+  const tokens = activeLinkageTokens.get(sessionId) ?? new Set<symbol>()
+  tokens.add(token)
+  activeLinkageTokens.set(sessionId, tokens)
   let released = false
   return {
+    token,
     release: () => {
       if (released) {
         return
       }
       released = true
-      const next = (activeLinkages.get(sessionId) ?? 0) - 1
-      if (next <= 0) {
-        activeLinkages.delete(sessionId)
-      } else {
-        activeLinkages.set(sessionId, next)
+      const current = activeLinkageTokens.get(sessionId)
+      current?.delete(token)
+      if (current?.size === 0) {
+        activeLinkageTokens.delete(sessionId)
       }
     }
   }
@@ -301,11 +298,11 @@ export function beginInlineChatOrphanDeleteGuard(
   if (isInlineChatSessionLinkageActive(sessionId) || activeOrphanDeletes.has(sessionId)) {
     return null
   }
-  let resolveDone: () => void = () => {}
+  let resolveDone = () => {}
   const done = new Promise<void>((resolve) => {
     resolveDone = resolve
   })
-  const entry: ActiveOrphanDeleteEntry = { linkageObserved: false, done, resolveDone }
+  const entry = { linkageObserved: false, done, resolveDone }
   activeOrphanDeletes.set(sessionId, entry)
   let released = false
   return {

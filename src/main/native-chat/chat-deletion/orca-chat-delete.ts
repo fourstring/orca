@@ -109,22 +109,18 @@ const dropQueuedFollowUps = (host: Host, id: string, fenced: () => boolean): Pro
       return !fenced()
     }
     const { journal } = await host.conversation(id)
-    if (fenced()) {
-      return false
+    if (!fenced()) {
+      await holdClosedStructuredAgentSessionSends(host.deps, id, journal, { mark: 'always' })
     }
-    await holdClosedStructuredAgentSessionSends(host.deps, id, journal, { mark: 'always' })
     const queued = fenced() ? null : await unsettledQueuedMessages(journal)
-    if (queued === null || fenced()) {
-      return false
-    }
-    if (queued.length > 0) {
+    if (queued && queued.length > 0 && !fenced()) {
       await journal.queuedMessages.withdraw(
         queued.map((row) => row.messageId),
         undefined,
         true
       )
     }
-    return !fenced()
+    return queued !== null && !fenced()
   })
 
 async function stopKeptCodexRun(host: Host, record: AgentSessionRecord, fenced: () => boolean) {
@@ -217,11 +213,10 @@ export async function deleteOrcaChat(
       if (host.hasSession(id) || host.isSessionTabVisible(id)) {
         if (record.provider === 'codex') {
           const prepared = await host.serialize(id, async () => {
-            if (fenced()) {
-              return false
+            if (!fenced()) {
+              const ids = codexRootThreadIds(host.deps.store.getRecord(id) ?? record)
+              await host.deps.adapter.prepareChatDelete?.(id, ids)
             }
-            const ids = codexRootThreadIds(host.deps.store.getRecord(id) ?? record)
-            await host.deps.adapter.prepareChatDelete?.(id, ids)
             return !fenced()
           })
           if (!prepared || fenced()) {
@@ -264,13 +259,23 @@ export async function deleteOrcaChat(
       }
       capturedRelays = new Map(sessionIds.map((id) => [id, keptProviderRelay(id)]))
       const forgotten = await host.deps.store
-        .forgetChat({
-          chatId: chat.root,
-          sessionIds,
-          conversations: chatConversations(current),
-          purposePolicy: options?.purposePolicy,
-          singleSessionOnly: options?.singleSessionOnly
-        })
+        .forgetChat(
+          {
+            chatId: chat.root,
+            sessionIds,
+            conversations: chatConversations(current),
+            purposePolicy: options?.purposePolicy,
+            singleSessionOnly: options?.singleSessionOnly
+          },
+          async () =>
+            !fenced() &&
+            !sessionIds.some(host.hasSession) &&
+            !hasOpenDispatch(sessionIds.flatMap((id) => host.deps.store.getRecord(id) ?? [])) &&
+            (await admitStep()) &&
+            !fenced() &&
+            !sessionIds.some(host.hasSession) &&
+            allowsLineage(chatLineage(host, chat.root))
+        )
         .catch((error: unknown) => {
           console.warn('[chat-delete] the chat store refused the delete', error)
           return false
@@ -310,12 +315,9 @@ export async function deleteOrcaChat(
       if (sameKeptRelay(keptProviderRelay(id), capturedRelays.get(id))) {
         dropListedProviderRelay(id)
       }
-    }
-    for (const id of bot ? sessionIds : []) {
-      if (!postCommitCurrent()) {
-        return { outcome: 'deleted' }
+      if (bot) {
+        await dropUnreadBotRequests(runtime, bot.id, 'chat-deleted', id)
       }
-      await dropUnreadBotRequests(runtime, bot!.id, 'chat-deleted', id)
     }
   }
   return { outcome: 'deleted' }

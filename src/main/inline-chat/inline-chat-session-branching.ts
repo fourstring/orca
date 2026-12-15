@@ -125,24 +125,30 @@ export async function forkInlineChatThread(
       const deliveredInstructionsContext = shouldInherit
         ? ctx.formatDeliveredInstructionsContext(forkedRecord)
         : null
-      const persisted = await persistInlineChatOrRollback(ctx, sessionId, host, replayed, () =>
-        ctx.db.createThreadOnAnchor(
-          sourceThread.anchorId,
-          {
-            id: input.threadId,
-            sessionId,
-            parentThreadId: sourceThread.id,
-            forkSourceItemId: input.throughItemId,
-            forkKind: 'native-fork',
-            originWorkspaceId: input.currentWorkspaceId,
-            originWorktreeIdentityKey: input.currentWorktreeIdentityKey,
-            title,
-            seedContextJson: null,
-            deliveredInstructionsKey,
-            deliveredInstructionsContext
-          },
-          input.remoteKeys ?? []
-        )
+      const persisted = await persistInlineChatOrRollback(
+        ctx,
+        sessionId,
+        host,
+        replayed,
+        () =>
+          ctx.db.createThreadOnAnchor(
+            sourceThread.anchorId,
+            {
+              id: input.threadId,
+              sessionId,
+              parentThreadId: sourceThread.id,
+              forkSourceItemId: input.throughItemId,
+              forkKind: 'native-fork',
+              originWorkspaceId: input.currentWorkspaceId,
+              originWorktreeIdentityKey: input.currentWorktreeIdentityKey,
+              title,
+              seedContextJson: null,
+              deliveredInstructionsKey,
+              deliveredInstructionsContext
+            },
+            input.remoteKeys ?? []
+          ),
+        linkage
       )
       return {
         ...persisted,
@@ -245,24 +251,30 @@ export async function branchInlineChatInWorkspace(
           }
         }
       }
-      const persisted = await persistInlineChatOrRollback(ctx, sessionId, host, replayed, () =>
-        ctx.db.createThreadOnAnchor(
-          sourceThread.anchorId,
-          {
-            id: input.threadId,
-            sessionId,
-            parentThreadId: sourceThread.id,
-            forkSourceItemId: input.throughItemId ?? null,
-            forkKind: 'cross-worktree-branch',
-            originWorkspaceId: input.currentWorkspaceId,
-            originWorktreeIdentityKey: input.currentWorktreeIdentityKey,
-            title,
-            seedContextJson: seed.seedContextJson,
-            deliveredInstructionsKey: null,
-            deliveredInstructionsContext: null
-          },
-          input.remoteKeys ?? []
-        )
+      const persisted = await persistInlineChatOrRollback(
+        ctx,
+        sessionId,
+        host,
+        replayed,
+        () =>
+          ctx.db.createThreadOnAnchor(
+            sourceThread.anchorId,
+            {
+              id: input.threadId,
+              sessionId,
+              parentThreadId: sourceThread.id,
+              forkSourceItemId: input.throughItemId ?? null,
+              forkKind: 'cross-worktree-branch',
+              originWorkspaceId: input.currentWorkspaceId,
+              originWorktreeIdentityKey: input.currentWorktreeIdentityKey,
+              title,
+              seedContextJson: seed.seedContextJson,
+              deliveredInstructionsKey: null,
+              deliveredInstructionsContext: null
+            },
+            input.remoteKeys ?? []
+          ),
+        linkage
       )
       return {
         ...persisted,

@@ -1,12 +1,10 @@
 import { isAgentSessionId } from '../../../../shared/agent-session/lifecycle/agent-session-record'
-import type Database from '../../../sqlite/sync-database'
+import { onSyncDatabaseRollback, type default as Database } from '../../../sqlite/sync-database'
 import type { SqliteRow } from '../../../sqlite/sqlite-statement'
 import {
   AMBIGUOUS_AGENT_SESSION_RECORD_SQL,
   decodeSqliteOperationKey
 } from './agent-session-records-changed'
-import { clearSuccessor } from './agent-session-sender-identity-revision'
-import type { AgentSessionStoreState } from './agent-session-store-state'
 import type { StoredAgentSessionBackground } from './agent-session-tab-table'
 
 /** A JSON list of open chats with no tab; older builds ignore it. */
@@ -15,17 +13,16 @@ export const BACKGROUND_SESSIONS_OVERLAY_META = 'background_sessions_overlay'
 /** TEMPORARY: marks the one-time background backfill done; delete with it after the next release. */
 export const BACKGROUND_BACKFILLED_META = 'background_sessions_backfilled'
 
-function readMeta(db: Database.Database, key: string): unknown {
-  return db.prepare('SELECT value FROM agent_session_store_meta WHERE key = ?').get(key)?.value
-}
+const readMeta = (db: Database.Database, key: string): unknown =>
+  db.prepare('SELECT value FROM agent_session_store_meta WHERE key = ?').get(key)?.value
 
 /** Sets or, with null, removes one store meta key. */
 function writeMeta(db: Database.Database, key: string, value: string | null): void {
-  db.prepare(
+  const sql =
     value === null
       ? 'DELETE FROM agent_session_store_meta WHERE key = ?1'
       : 'INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES (?1, ?2)'
-  ).run(...(value === null ? [key] : [key, value]))
+  db.prepare(sql).run(...(value === null ? [key] : [key, value]))
 }
 
 function readBackgroundSessionIds(db: Database.Database): string[] {
@@ -34,7 +31,6 @@ function readBackgroundSessionIds(db: Database.Database): string[] {
     const ids: unknown = typeof value === 'string' ? JSON.parse(value) : []
     return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []
   } catch {
-    // An unreadable list only costs those chats their open state: their mail waits.
     return []
   }
 }
@@ -64,18 +60,43 @@ export function writeAgentSessionBackgroundMeta(
 }
 
 export type SqliteTableRevGroup = 'tabs' | 'records' | 'operations'
-export type SqliteDbSnapshotStamp = { dataVersion: number; rev: number; tracked: boolean }
+export type SqliteDbSnapshotStamp = {
+  dataVersion: number
+  rev: number
+  tracked: boolean
+  rollbackEpoch: number
+}
 
 const SQLITE_REV_TABLES: Record<SqliteTableRevGroup, readonly string[]> = {
   tabs: ['agent_session_tabs', 'agent_session_store_meta'],
   records: ['agent_session_records'],
   operations: ['agent_session_operations']
 }
+const dbRollbackEpochs = new WeakMap<Database.Database, number>()
+const rollbackCacheClearers = new Set<(db: Database.Database) => void>()
+
+export const registerSqliteRollbackCacheClearer = (
+  clearer: (db: Database.Database) => void
+): void => {
+  rollbackCacheClearers.add(clearer)
+}
+
+export function invalidateSqliteTableSnapshotsOnRollback(db: Database.Database): void {
+  dbRollbackEpochs.set(db, (dbRollbackEpochs.get(db) ?? 0) + 1)
+  recordCorruptionSnapshots.delete(db)
+  rollbackCacheClearers.forEach((clearer) => clearer(db))
+}
+
+onSyncDatabaseRollback(invalidateSqliteTableSnapshotsOnRollback)
 
 export const sameSqliteDbSnapshotStamp = (
   a: SqliteDbSnapshotStamp,
   b: SqliteDbSnapshotStamp
-): boolean => a.tracked === b.tracked && a.dataVersion === b.dataVersion && a.rev === b.rev
+): boolean =>
+  a.tracked === b.tracked &&
+  a.dataVersion === b.dataVersion &&
+  a.rev === b.rev &&
+  a.rollbackEpoch === b.rollbackEpoch
 
 function readTrackedTableRev(db: Database.Database, group: SqliteTableRevGroup): number | null {
   try {
@@ -108,14 +129,18 @@ export function readSqliteTableSnapshotStamp(
   group: SqliteTableRevGroup
 ): SqliteDbSnapshotStamp {
   const dataVersion = Number(db.prepare('PRAGMA data_version').get()?.data_version ?? 0)
+  const rollbackEpoch = dbRollbackEpochs.get(db) ?? 0
   const rev =
     readTrackedTableRev(db, group) ??
     (installSqliteTableRevGroup(db, group) ? readTrackedTableRev(db, group) : null)
-  if (rev !== null) {
-    return { dataVersion, rev, tracked: true }
-  }
-  const tc = Number(db.prepare('SELECT total_changes() AS tc').get()?.tc ?? 0)
-  return { dataVersion, rev: tc, tracked: false }
+  return rev !== null
+    ? { dataVersion, rev, tracked: true, rollbackEpoch }
+    : {
+        dataVersion,
+        rev: Number(db.prepare('SELECT total_changes() AS tc').get()?.tc ?? 0),
+        tracked: false,
+        rollbackEpoch
+      }
 }
 
 const EXACT_META_SQL =
@@ -153,11 +178,8 @@ export function readStrictBackgroundArrayKey(
     rows.length === 1 && Number(rows[0].malformed) !== 1
       ? decodeSqliteOperationKey(rows[0].value_blob)
       : null
-  if (raw === null) {
-    return unreadable
-  }
   try {
-    const parsed: unknown = JSON.parse(raw)
+    const parsed: unknown = raw !== null ? JSON.parse(raw) : null
     return Array.isArray(parsed) && parsed.every((id): id is string => isAgentSessionId(id))
       ? { present: true, ids: parsed, unreadable: false }
       : unreadable
@@ -212,23 +234,23 @@ export function inspectConservativeRowClearSuccessors(
   ) {
     successors.add(cmd.replacementSessionId)
   }
-  if (Number(row.ambiguous) === 1) {
-    if (rawJson.includes('\0')) {
-      return { unparseable: true, successors: [...successors] }
-    }
-    try {
-      const q =
-        "SELECT value FROM json_tree(?) WHERE key = 'replacementSessionId' AND type = 'text'"
-      for (const hit of db.prepare(q).all(rawJson)) {
-        if (typeof hit.value === 'string' && hit.value.length > 0) {
-          successors.add(hit.value)
-        }
-      }
-    } catch {
-      return { unparseable: true, successors: [...successors] }
-    }
+  if (Number(row.ambiguous) !== 1) {
+    return { unparseable: false, successors: [...successors] }
   }
-  return { unparseable: false, successors: [...successors] }
+  if (rawJson.includes('\0')) {
+    return { unparseable: true, successors: [...successors] }
+  }
+  try {
+    const q = "SELECT value FROM json_tree(?) WHERE key = 'replacementSessionId' AND type = 'text'"
+    for (const hit of db.prepare(q).all(rawJson)) {
+      if (typeof hit.value === 'string' && hit.value.length > 0) {
+        successors.add(hit.value)
+      }
+    }
+    return { unparseable: false, successors: [...successors] }
+  } catch {
+    return { unparseable: true, successors: [...successors] }
+  }
 }
 
 export type AgentSessionRecordCorruptionSnapshot = {
@@ -243,15 +265,14 @@ const recordCorruptionSnapshots = new WeakMap<
   AgentSessionRecordCorruptionSnapshot
 >()
 
-export function seedRecordCorruptionSnapshot(
+export const seedRecordCorruptionSnapshot = (
   db: Database.Database,
   snapshot: Omit<AgentSessionRecordCorruptionSnapshot, 'stamp'>
-): void {
+): void => {
   recordCorruptionSnapshots.set(db, {
+    ...snapshot,
     stamp: readSqliteTableSnapshotStamp(db, 'records'),
-    hasUnparseableRecords: snapshot.hasUnparseableRecords,
-    hiddenClearSuccessors: new Set(snapshot.hiddenClearSuccessors),
-    hasNonTextSessionIds: snapshot.hasNonTextSessionIds
+    hiddenClearSuccessors: new Set(snapshot.hiddenClearSuccessors)
   })
 }
 
@@ -264,7 +285,11 @@ export function advanceCleanRecordSnapshotStamp(
     return
   }
   const next = readSqliteTableSnapshotStamp(db, 'records')
-  if (next.dataVersion === cached.stamp.dataVersion && next.tracked === cached.stamp.tracked) {
+  if (
+    next.dataVersion === cached.stamp.dataVersion &&
+    next.tracked === cached.stamp.tracked &&
+    next.rollbackEpoch === cached.stamp.rollbackEpoch
+  ) {
     cached.stamp = next
   }
 }
@@ -280,43 +305,17 @@ export function getRecordCorruptionSnapshot(
   let hasUnparseableRecords = false
   let hasNonTextSessionIds = false
   const hiddenClearSuccessors = new Set<string>()
-  const sql = `SELECT typeof(session_id) AS session_id_type, CAST(record_json AS BLOB) AS record_json, 1 AS ambiguous
-    FROM agent_session_records WHERE (${AMBIGUOUS_AGENT_SESSION_RECORD_SQL})`
+  const sql = `SELECT typeof(session_id) AS session_id_type, CAST(session_id AS BLOB) AS session_id_blob, CAST(record_json AS BLOB) AS record_json, CASE WHEN (${AMBIGUOUS_AGENT_SESSION_RECORD_SQL}) THEN 1 ELSE 0 END AS ambiguous FROM agent_session_records`
   for (const row of db.prepare(sql).all()) {
-    if (row.session_id_type !== 'text') {
-      hasNonTextSessionIds = true
-    }
+    hasNonTextSessionIds ||= row.session_id_type !== 'text'
+    hasUnparseableRecords ||= decodeSqliteOperationKey(row.session_id_blob) === null
     const inspected = inspectConservativeRowClearSuccessors(db, row)
-    if (inspected.unparseable) {
-      hasUnparseableRecords = true
+    hasUnparseableRecords ||= inspected.unparseable
+    if (Number(row.ambiguous) === 1) {
+      inspected.successors.forEach((successor) => hiddenClearSuccessors.add(successor))
     }
-    inspected.successors.forEach((successor) => hiddenClearSuccessors.add(successor))
   }
   const fresh = { stamp, hasUnparseableRecords, hiddenClearSuccessors, hasNonTextSessionIds }
   recordCorruptionSnapshots.set(db, fresh)
   return fresh
-}
-
-const SINGLE_SESSION_CLEAR_PREDECESSOR_SQL = `SELECT 1 FROM agent_session_records
-  WHERE CASE WHEN json_valid(record_json) THEN json_extract(record_json, '$.conversationCommand.replacementSessionId') END = ?1
-  AND NOT (session_id = ?1 AND typeof(session_id) = 'text' AND CAST(session_id AS BLOB) = CAST(?1 AS BLOB)) LIMIT 1`
-
-/** Authoritative writer-side negative check: refuses single-session delete if any predecessor or unparseable row exists. */
-export function hasSingleSessionClearConflict(
-  db: Database.Database,
-  state: AgentSessionStoreState,
-  sessionIds: readonly string[]
-): boolean {
-  if (sessionIds.length !== 1) {
-    return true
-  }
-  const targetId = sessionIds[0]!
-  if (
-    clearSuccessor(state.records.get(targetId)) !== null ||
-    db.prepare(SINGLE_SESSION_CLEAR_PREDECESSOR_SQL).get(targetId) !== undefined
-  ) {
-    return true
-  }
-  const snapshot = getRecordCorruptionSnapshot(db)
-  return snapshot.hasUnparseableRecords || snapshot.hiddenClearSuccessors.has(targetId)
 }

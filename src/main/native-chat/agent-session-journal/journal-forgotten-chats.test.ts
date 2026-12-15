@@ -9,13 +9,19 @@ import { applyJournalSqlMaintenance } from './journal-sql-maintenance'
 import { readJournalSqlDatabase } from './journal-sql-database-read'
 import { JournalSqlBackgroundMaintenance } from './journal-sql-background-maintenance'
 import { JournalSqlActivity } from './journal-sql-activity'
-import { pruneJournalWriterOperations } from './journal-writer-operation-expiry'
+import { JournalSqlBatch } from './journal-sql-batch'
+import {
+  loadJournalWriterOperations,
+  pruneJournalWriterOperations
+} from './journal-writer-operation-expiry'
+import { applyJournalWriterStoreEffect } from './journal-writer-store-effect'
 import { encodeAgentSessionRecord } from '../../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
 import type { AgentSessionRecord } from '../../../shared/agent-session/lifecycle/agent-session-record'
 import {
   installAgentSessionStoreRows,
   loadAgentSessionStoreRows
 } from '../../runtime/agent-session/records/agent-session-record-rows'
+import { openRawJournalDomainStore } from '../../runtime/agent-session/records/agent-session-record-store-test-harness'
 import { agentSessionTabIndexMayHold } from '../../runtime/agent-session/records/agent-session-tab-index-holds'
 import { getRecordCorruptionSnapshot } from '../../runtime/agent-session/records/agent-session-background-meta'
 import { agentSessionRecordFixture } from '../testing/agent-session-record-test-fixture'
@@ -396,222 +402,8 @@ it('Stage 2 R7 P2-5: handles full 64-bit SQLite rowid > MAX_SAFE_INTEGER on reco
   ).toBe(0)
 })
 
-it('Stage 2 R7 P2-6: executes zero full-table scans on tabless forgets, renames, single-session deletes, and operation lookups while invalidating on same-conn and external writes', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'orca-r7-p2-6-'))
-  tempDirs.push(dir)
-  const dbPath = join(dir, 'agent-session-domain.db')
-  const db = new Database(dbPath)
-  databases.push(db)
-  migrateJournalDomainSchema(db)
-  db.exec(
-    "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
-  )
-  const insRecord = db.prepare(
-    'INSERT INTO agent_session_records(session_id, record_json) VALUES(?, ?)'
-  )
-  const insTab = db.prepare('INSERT INTO agent_session_tabs VALUES(?, ?, ?)')
-  for (let i = 0; i < 512; i += 1) {
-    const id = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
-    insTab.run(`tab-${i}`, id, i)
-  }
-  const tablessIds = [
-    '11111111-1111-4111-8111-111111111111',
-    '22222222-2222-4222-8222-222222222222',
-    '33333333-3333-4333-8333-333333333333'
-  ]
-  const keptId = '44444444-4444-4444-8444-444444444444'
-  const singleDeleteId = '55555555-5555-4555-8555-555555555555'
-  for (const id of [...tablessIds, keptId, singleDeleteId]) {
-    const base = agentSessionRecordFixture({ sessionId: id, createdAt: 5_000, location: LOCATION })
-    insRecord.run(
-      id,
-      JSON.stringify(
-        encodeAgentSessionRecord({
-          ...base,
-          updatedAt: 20_000,
-          lease: { ...base.lease, lastRenewedAt: 20_000 }
-        })
-      )
-    )
-  }
-  const opBaseTs = 1_700_000_000_000
-  const opNow = opBaseTs + 30_000
-  const insOp = db.prepare(
-    'INSERT INTO agent_session_operations(operation_key, row_json) VALUES(?, ?)'
-  )
-  for (let i = 0; i < 16; i += 1) {
-    const opId = `${opBaseTs}-${String(i).padStart(32, '0')}`
-    insOp.run(
-      `caller-${i}\u0000${opId}`,
-      JSON.stringify({
-        callerKey: `caller-${i}`,
-        operationId: opId,
-        fingerprint: `fp-${i}`,
-        operationTimestamp: opBaseTs,
-        recordedAt: opBaseTs,
-        expiresAt: opBaseTs + 86_400_000,
-        outcome: { status: 'succeeded', sessionId: keptId }
-      })
-    )
-  }
-  // Normal startup install seeds all snapshot caches.
-  installAgentSessionStoreRows(db)
-
-  const rawPrepare = db.prepare.bind(db)
-  const plans: string[] = []
-  const inspectStmt = (sql: string, args: Parameters<ReturnType<typeof rawPrepare>['all']>) => {
-    if (/^\s*SELECT\b/i.test(sql)) {
-      const detail = rawPrepare(`EXPLAIN QUERY PLAN ${sql}`)
-        .all(...args)
-        .map((row) => String(row.detail))
-        .join(' | ')
-      plans.push(detail)
-    }
-  }
-  db.prepare = (sql: string) => {
-    const stmt = rawPrepare(sql)
-    return {
-      get: (...args) => {
-        inspectStmt(sql, args)
-        return stmt.get(...args)
-      },
-      all: (...args) => {
-        inspectStmt(sql, args)
-        return stmt.all(...args)
-      },
-      run: (...args) => stmt.run(...args),
-      iterate: (...args) => stmt.iterate(...args),
-      setReadBigInts: (enabled) => stmt.setReadBigInts(enabled)
-    }
-  }
-
-  for (const sessionId of tablessIds) {
-    const res = inTransaction(db, () =>
-      applyJournalWriterEffect(db, '/state', {
-        kind: 'store',
-        mutation: {
-          input: {
-            kind: 'command',
-            command: {
-              kind: 'forget-idle',
-              sessionId,
-              location: LOCATION,
-              idleBefore: IDLE_BEFORE,
-              legacyTabIds: [],
-              tabless: true
-            }
-          }
-        }
-      })
-    )
-    expect(res).toMatchObject({ kind: 'store', value: true })
-  }
-  // Plain rename, per-key operation lookup, global operation admission, and single-session forget-chat.
-  inTransaction(db, () =>
-    applyJournalWriterEffect(db, '/state', {
-      kind: 'store',
-      mutation: {
-        input: {
-          kind: 'record',
-          sessionId: keptId,
-          command: { kind: 'name', name: 'Renamed', now: 30_000 }
-        }
-      }
-    })
-  )
-  const replayed = inTransaction(db, () =>
-    applyJournalWriterEffect(db, '/state', {
-      kind: 'store',
-      mutation: {
-        input: {
-          kind: 'command',
-          command: {
-            kind: 'admit',
-            args: {
-              callerKey: 'caller-0',
-              operationId: `${opBaseTs}-${'0'.repeat(32)}`,
-              fingerprint: 'fp-0',
-              now: opNow
-            }
-          }
-        }
-      }
-    })
-  )
-  expect(replayed).toMatchObject({ kind: 'store', value: { decision: 'replay' } })
-  const admittedGlobal = inTransaction(db, () =>
-    applyJournalWriterEffect(db, '/state', {
-      kind: 'store',
-      mutation: {
-        input: {
-          kind: 'command',
-          command: {
-            kind: 'global-admit',
-            args: {
-              callerKey: 'caller-new',
-              operationId: `${opNow}-${'f'.repeat(32)}`,
-              fingerprint: 'fp-new',
-              now: opNow
-            }
-          }
-        }
-      }
-    })
-  )
-  expect(admittedGlobal).toMatchObject({ kind: 'store', value: { decision: 'admit' } })
-  expect(
-    plans.filter((detail) =>
-      /SCAN (?:agent_session_tabs|agent_session_records|agent_session_operations)\b/.test(detail)
-    )
-  ).toEqual([])
-
-  const beforeSingleDelete = plans.length
-  const deletedSingle = inTransaction(db, () =>
-    applyJournalWriterEffect(db, '/state', {
-      kind: 'store',
-      mutation: {
-        input: {
-          kind: 'command',
-          command: {
-            kind: 'forget-chat',
-            chatId: singleDeleteId,
-            sessionIds: [singleDeleteId],
-            conversations: [],
-            legacyTabIds: [],
-            singleSessionOnly: true
-          }
-        }
-      }
-    })
-  )
-  expect(deletedSingle).toMatchObject({ kind: 'store', value: true })
-
-  db.prepare = rawPrepare
-  const singleDeletePlans = plans.slice(beforeSingleDelete)
-  expect(
-    singleDeletePlans.filter((detail) =>
-      /SCAN (?:agent_session_records|agent_session_operations)\b/.test(detail)
-    )
-  ).toEqual([])
-  expect(
-    singleDeletePlans.some((detail) => detail.includes('idx_agent_session_clear_successor'))
-  ).toBe(true)
-
-  // External connection mutation bumps PRAGMA data_version and immediately invalidates all snapshot caches.
-  const ext = new Database(dbPath)
-  databases.push(ext)
-  ext.prepare("INSERT INTO agent_session_tabs VALUES ('ext-corrupt', ?, 1.5)").run(keptId)
-  expect(agentSessionTabIndexMayHold(db, '66666666-6666-4666-8666-666666666666')).toBe(true)
-  ext.prepare("DELETE FROM agent_session_tabs WHERE tab_id = 'ext-corrupt'").run()
-  expect(agentSessionTabIndexMayHold(db, '66666666-6666-4666-8666-666666666666')).toBe(false)
-
-  // Same-connection raw SQL mutation bumps table rev and immediately invalidates snapshot cache.
-  db.prepare("INSERT INTO agent_session_tabs VALUES ('local-corrupt', ?, 1.5)").run(keptId)
-  expect(agentSessionTabIndexMayHold(db, '66666666-6666-4666-8666-666666666666')).toBe(true)
-})
-
-it('Stage 1 R16 P2-3: per-table TEMP triggers keep all 3 snapshot caches hot across interleaved non-store journal writes', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'orca-r16-p2-3-'))
+function seedHotScanDb(prefix: string, opCount: number) {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
   tempDirs.push(dir)
   const dbPath = join(dir, 'agent-session-domain.db')
   const db = new Database(dbPath)
@@ -652,7 +444,7 @@ it('Stage 1 R16 P2-3: per-table TEMP triggers keep all 3 snapshot caches hot acr
   const insOp = db.prepare(
     'INSERT INTO agent_session_operations(operation_key, row_json) VALUES(?, ?)'
   )
-  for (let i = 0; i < 200; i += 1) {
+  for (let i = 0; i < opCount; i += 1) {
     const opId = `${opBaseTs}-${String(i).padStart(32, '0')}`
     insOp.run(
       `caller-${i}\u0000${opId}`,
@@ -667,26 +459,21 @@ it('Stage 1 R16 P2-3: per-table TEMP triggers keep all 3 snapshot caches hot acr
       })
     )
   }
-  const mainTriggersBefore = db
-    .prepare("SELECT name FROM main.sqlite_master WHERE type = 'trigger' ORDER BY name")
-    .all()
-  installAgentSessionStoreRows(db)
-  expect(
-    db.prepare("SELECT name FROM main.sqlite_master WHERE type = 'trigger' ORDER BY name").all()
-  ).toEqual(mainTriggersBefore)
+  const runStore = (
+    input: Extract<
+      Parameters<typeof applyJournalWriterEffect>[2],
+      { kind: 'store' }
+    >['mutation']['input']
+  ) =>
+    inTransaction(db, () =>
+      applyJournalWriterEffect(db, '/state', { kind: 'store', mutation: { input } })
+    )
+  return { db, dbPath, tablessIds, keptId, singleDeleteId, opBaseTs, opNow, runStore }
+}
 
+function spySelectPlans(db: Database.Database) {
   const rawPrepare = db.prepare.bind(db)
   const plans: string[] = []
-  let seq = 0
-  const writeNonStoreJournalNoise = () => {
-    seq += 1
-    rawPrepare(
-      "INSERT INTO journal_chat_state(session_id, workspace_id, epoch, last_sequence) VALUES(?, ?, 'ep-1', ?) ON CONFLICT(session_id) DO UPDATE SET last_sequence = excluded.last_sequence"
-    ).run(keptId, LOCATION.workspaceId, seq)
-    rawPrepare(
-      "INSERT INTO journal_events(session_id, epoch, sequence, saved_at, changes_json) VALUES(?, 'ep-1', ?, 1000, '[]')"
-    ).run(keptId, seq)
-  }
   const inspectStmt = (sql: string, args: Parameters<ReturnType<typeof rawPrepare>['all']>) => {
     if (/^\s*SELECT\b/i.test(sql)) {
       plans.push(
@@ -700,29 +487,133 @@ it('Stage 1 R16 P2-3: per-table TEMP triggers keep all 3 snapshot caches hot acr
   db.prepare = (sql: string) => {
     const stmt = rawPrepare(sql)
     return {
-      get: (...args) => {
-        inspectStmt(sql, args)
-        return stmt.get(...args)
-      },
-      all: (...args) => {
-        inspectStmt(sql, args)
-        return stmt.all(...args)
-      },
+      get: (...args) => (inspectStmt(sql, args), stmt.get(...args)),
+      all: (...args) => (inspectStmt(sql, args), stmt.all(...args)),
       run: (...args) => stmt.run(...args),
       iterate: (...args) => stmt.iterate(...args),
       setReadBigInts: (enabled) => stmt.setReadBigInts(enabled)
     }
   }
+  return { rawPrepare, plans }
+}
 
-  const runStore = (
-    input: Extract<
-      Parameters<typeof applyJournalWriterEffect>[2],
-      { kind: 'store' }
-    >['mutation']['input']
-  ) =>
-    inTransaction(db, () =>
-      applyJournalWriterEffect(db, '/state', { kind: 'store', mutation: { input } })
+it('Stage 2 R7 P2-6: executes zero full-table scans on tabless forgets, renames, single-session deletes, and operation lookups while invalidating on same-conn and external writes', () => {
+  const { db, dbPath, tablessIds, keptId, singleDeleteId, opBaseTs, opNow, runStore } =
+    seedHotScanDb('orca-r7-p2-6-', 16)
+  installAgentSessionStoreRows(db)
+  const { rawPrepare, plans } = spySelectPlans(db)
+
+  for (const sessionId of tablessIds) {
+    const res = runStore({
+      kind: 'command',
+      command: {
+        kind: 'forget-idle',
+        sessionId,
+        location: LOCATION,
+        idleBefore: IDLE_BEFORE,
+        legacyTabIds: [],
+        tabless: true
+      }
+    })
+    expect(res).toMatchObject({ kind: 'store', value: true })
+  }
+  runStore({
+    kind: 'record',
+    sessionId: keptId,
+    command: { kind: 'name', name: 'Renamed', now: 30_000 }
+  })
+  const replayed = runStore({
+    kind: 'command',
+    command: {
+      kind: 'admit',
+      args: {
+        callerKey: 'caller-0',
+        operationId: `${opBaseTs}-${'0'.repeat(32)}`,
+        fingerprint: 'fp-0',
+        now: opNow
+      }
+    }
+  })
+  expect(replayed).toMatchObject({ kind: 'store', value: { decision: 'replay' } })
+  const admittedGlobal = runStore({
+    kind: 'command',
+    command: {
+      kind: 'global-admit',
+      args: {
+        callerKey: 'caller-new',
+        operationId: `${opNow}-${'f'.repeat(32)}`,
+        fingerprint: 'fp-new',
+        now: opNow
+      }
+    }
+  })
+  expect(admittedGlobal).toMatchObject({ kind: 'store', value: { decision: 'admit' } })
+  expect(
+    plans.filter((detail) =>
+      /SCAN (?:agent_session_tabs|agent_session_records|agent_session_operations)\b/.test(detail)
     )
+  ).toEqual([])
+
+  const beforeSingleDelete = plans.length
+  const deletedSingle = runStore({
+    kind: 'command',
+    command: {
+      kind: 'forget-chat',
+      chatId: singleDeleteId,
+      sessionIds: [singleDeleteId],
+      conversations: [],
+      legacyTabIds: [],
+      singleSessionOnly: true
+    }
+  })
+  expect(deletedSingle).toMatchObject({ kind: 'store', value: true })
+
+  db.prepare = rawPrepare
+  const singleDeletePlans = plans.slice(beforeSingleDelete)
+  expect(
+    singleDeletePlans.filter((detail) =>
+      /SCAN (?:agent_session_records|agent_session_operations)\b/.test(detail)
+    )
+  ).toEqual([])
+  expect(
+    singleDeletePlans.some((detail) => detail.includes('idx_agent_session_clear_successor'))
+  ).toBe(true)
+
+  const ext = new Database(dbPath)
+  databases.push(ext)
+  ext.prepare("INSERT INTO agent_session_tabs VALUES ('ext-corrupt', ?, 1.5)").run(keptId)
+  expect(agentSessionTabIndexMayHold(db, '66666666-6666-4666-8666-666666666666')).toBe(true)
+  ext.prepare("DELETE FROM agent_session_tabs WHERE tab_id = 'ext-corrupt'").run()
+  expect(agentSessionTabIndexMayHold(db, '66666666-6666-4666-8666-666666666666')).toBe(false)
+
+  db.prepare("INSERT INTO agent_session_tabs VALUES ('local-corrupt', ?, 1.5)").run(keptId)
+  expect(agentSessionTabIndexMayHold(db, '66666666-6666-4666-8666-666666666666')).toBe(true)
+})
+
+it('Stage 1 R16 P2-3: per-table TEMP triggers keep all 3 snapshot caches hot across interleaved non-store journal writes', () => {
+  const { db, dbPath, tablessIds, keptId, singleDeleteId, opNow, runStore } = seedHotScanDb(
+    'orca-r16-p2-3-',
+    200
+  )
+  const mainTriggersBefore = db
+    .prepare("SELECT name FROM main.sqlite_master WHERE type = 'trigger' ORDER BY name")
+    .all()
+  installAgentSessionStoreRows(db)
+  expect(
+    db.prepare("SELECT name FROM main.sqlite_master WHERE type = 'trigger' ORDER BY name").all()
+  ).toEqual(mainTriggersBefore)
+
+  const { rawPrepare, plans } = spySelectPlans(db)
+  let seq = 0
+  const writeNonStoreJournalNoise = () => {
+    seq += 1
+    rawPrepare(
+      "INSERT INTO journal_chat_state(session_id, workspace_id, epoch, last_sequence) VALUES(?, ?, 'ep-1', ?) ON CONFLICT(session_id) DO UPDATE SET last_sequence = excluded.last_sequence"
+    ).run(keptId, LOCATION.workspaceId, seq)
+    rawPrepare(
+      "INSERT INTO journal_events(session_id, epoch, sequence, saved_at, changes_json) VALUES(?, 'ep-1', ?, 1000, '[]')"
+    ).run(keptId, seq)
+  }
 
   writeNonStoreJournalNoise()
   expect(
@@ -839,4 +730,94 @@ it('Stage 1 R16 P2-3: per-table TEMP triggers keep all 3 snapshot caches hot acr
   expect(agentSessionTabIndexMayHold(db, '66666666-6666-4666-8666-666666666666')).toBe(true)
   ext.prepare("DELETE FROM agent_session_tabs WHERE tab_id = 'ext-bad-tab'").run()
   expect(agentSessionTabIndexMayHold(db, '66666666-6666-4666-8666-666666666666')).toBe(false)
+})
+
+it('Stage 2 R8 P1-4: JournalSqlBatch savepoint rollback invalidates tab, record, and operation corruption caches even when TEMP revs repeat', async () => {
+  const idA = '11111111-1111-4111-8111-111111111111'
+  const idB = '22222222-2222-4222-8222-222222222222'
+  const idD = '44444444-4444-4444-8444-444444444444'
+  const idF = '66666666-6666-4666-8666-666666666666'
+  const opTs = 1_700_000_000_000
+  const opId = `${opTs}-${'b'.repeat(32)}`
+  const recJson = (sessionId: string, overrides: Partial<AgentSessionRecord> = {}) =>
+    JSON.stringify(
+      encodeAgentSessionRecord(
+        agentSessionRecordFixture({ sessionId, createdAt: 5_000, location: LOCATION, ...overrides })
+      )
+    )
+  const env = openRawJournalDomainStore(
+    [
+      [idA, recJson(idA, { purpose: 'inline-chat' })],
+      [idD, recJson(idD)]
+    ],
+    'orca-r8-p1-4-'
+  )
+  try {
+    env.db.exec(
+      "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
+    )
+    const store = env.openStore()
+    const clearJson = recJson(idB, {
+      purpose: 'inline-chat',
+      conversationCommand: {
+        command: 'clear',
+        phase: 'committed',
+        state: 'completed',
+        replacementSessionId: idA,
+        operationId: 'op-clr',
+        callerKey: 'test'
+      }
+    }).replace('"conversationCommand":{', '"conversationCommand":null,"conversationCommand":{')
+    const opJson = JSON.stringify({
+      callerKey: 'caller',
+      operationId: opId,
+      fingerprint: 'fp',
+      outcome: { status: 'pending' },
+      expiresAt: opTs + 60_000
+    })
+    const res = await new JournalSqlBatch(env.db).run(['first', 'second'] as const, (cmd) => {
+      if (cmd === 'first') {
+        applyJournalWriterStoreEffect(env.db, {
+          kind: 'store',
+          mutation: {
+            input: {
+              kind: 'record',
+              sessionId: idD,
+              command: { kind: 'name', name: 'tmp', now: 40_000 }
+            }
+          }
+        })
+        env.db.prepare('INSERT INTO agent_session_tabs VALUES (?, ?, 0)').run('tab-d', idD)
+        env.db
+          .prepare('INSERT INTO agent_session_operations VALUES (?, ?)')
+          .run(`caller\0${opId}`, opJson)
+        expect(agentSessionTabIndexMayHold(env.db, idF)).toBe(false)
+        loadJournalWriterOperations(env.db, { allCallers: true, operationId: opId })
+        throw new Error('force-savepoint-rollback')
+      }
+      env.db.prepare('INSERT INTO agent_session_records VALUES (?, ?)').run(idB, clearJson)
+      env.db.prepare('INSERT INTO agent_session_tabs VALUES (?, ?, 1.25)').run('tab-d', idD)
+      env.db
+        .prepare('INSERT INTO agent_session_operations VALUES (?, ?)')
+        .run(Buffer.from(`different\0${opId}`, 'utf8'), '{')
+      return 'ok'
+    })
+    expect(res.outcomes.map((o) => o.committed)).toEqual([false, true])
+    expect(agentSessionTabIndexMayHold(env.db, idF)).toBe(true)
+    expect(getRecordCorruptionSnapshot(env.db).hiddenClearSuccessors.has(idA)).toBe(true)
+    expect(() =>
+      loadJournalWriterOperations(env.db, { allCallers: true, operationId: opId })
+    ).toThrow('agent_session_store_operation_unreadable')
+    expect(
+      await store.forgetChat({
+        chatId: idA,
+        sessionIds: [idA],
+        conversations: [],
+        singleSessionOnly: true,
+        purposePolicy: 'inline-chat-only'
+      })
+    ).toBe(false)
+  } finally {
+    env.close()
+  }
 })

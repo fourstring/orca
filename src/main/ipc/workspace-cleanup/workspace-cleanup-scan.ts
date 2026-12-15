@@ -5,7 +5,7 @@ import type { PRCacheView } from '../../../shared/sidebar-list/feed-facts/worksp
 import type { Repo } from '../../../shared/repository/repo-types'
 import type { GitWorktreeInfo } from '../../../shared/worktree/types'
 import { createWorkspaceCleanupCheckoutIndex } from '../../workspaces/cleanup/workspace-cleanup-checkout-identity'
-import { selectScannedWorkspaceCleanupWorktrees } from './workspace-cleanup-worktree-matching'
+import { selectScannedWorkspaceCleanupWorktrees } from '../../workspaces/cleanup/workspace-cleanup-bot-usage-limit'
 import type {
   WorkspaceCleanupAutomationRunLookup,
   WorkspaceCleanupCandidate,

@@ -20,6 +20,10 @@ import {
   migrateJournalDomainSchema
 } from '../../../native-chat/agent-session-journal/database/journal-domain-migrations'
 import { JournalSqlDatabase } from '../../../native-chat/agent-session-journal/database/journal-sql-database'
+import {
+  readJournalSqlDatabase,
+  type JournalSqlDatabaseRead
+} from '../../../native-chat/agent-session-journal/journal-sql-database-read'
 import { applyJournalWriterStoreEffect } from '../../../native-chat/agent-session-journal/journal-writer-store-effect'
 import type {
   JournalWriterEffect,
@@ -107,11 +111,7 @@ export async function closeTestAgentSessionRecordStores(): Promise<void> {
 
 export async function openTestAgentSessionRecordStore(
   stateDirectory: string,
-  options: {
-    hostId?: string
-    legacySessionTabIds?: readonly string[]
-    mode?: 'observe'
-  } = {}
+  options: { hostId?: string; legacySessionTabIds?: readonly string[]; mode?: 'observe' } = {}
 ): Promise<AgentSessionRecordStore> {
   const journalDatabase = await openTestAgentSessionDatabase(stateDirectory)
   return AgentSessionRecordStore.open({
@@ -166,6 +166,9 @@ function makeSqliteEffectsJournalDatabase(
   return {
     stateDirectory,
     readOnly: false,
+    readers: {
+      database: async (operation: JournalSqlDatabaseRead) => readJournalSqlDatabase(db, operation)
+    },
     forgetChat: async (_sessionId: string, work: () => Promise<boolean>) => work(),
     effects: async (effects: readonly JournalWriterEffect[]) => {
       db.exec('BEGIN IMMEDIATE')
@@ -209,9 +212,8 @@ export async function withSeededCleanupHold<T>(
 ): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), `orca-p1-7-p2-8-${opts.name}-`))
   const sessionId = 'session-r3-1'
-  const lease = agentSessionLeaseFixture({ sessionId })
   const encoded = encodeAgentSessionRecord({
-    ...agentSessionRecordFixture(lease),
+    ...agentSessionRecordFixture(agentSessionLeaseFixture({ sessionId })),
     sessionId,
     location: {
       executionHostId: LOCAL_EXECUTION_HOST_ID,
@@ -222,8 +224,7 @@ export async function withSeededCleanupHold<T>(
   })
   const db = new SyncDatabase(join(dir, 'agent-sessions.db'))
   db.pragma('synchronous = OFF')
-  db.exec('BEGIN')
-  db.exec(JOURNAL_DOMAIN_SCHEMA_001)
+  db.exec(`BEGIN;${JOURNAL_DOMAIN_SCHEMA_001}`)
   const mutated = opts.mutate({ ...encoded })
   db.prepare('INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)').run(
     sessionId,
@@ -234,15 +235,9 @@ export async function withSeededCleanupHold<T>(
       'INSERT INTO agent_session_tabs (tab_id, session_id, position) VALUES (?, ?, 0)'
     ).run('tab-1', sessionId)
   }
-  db.prepare(
-    "INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES ('session_tabs_recorded', '1')"
-  ).run()
-  if (opts.backfilled !== false) {
-    db.prepare(
-      "INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES ('background_sessions_backfilled', '1')"
-    ).run()
-  }
-  db.exec('COMMIT')
+  db.exec(
+    `INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES ('session_tabs_recorded', '1')${opts.backfilled !== false ? ",('background_sessions_backfilled', '1')" : ''};COMMIT`
+  )
   const journalDatabase = makeSqliteEffectsJournalDatabase(dir, db)
   const store = AgentSessionRecordStore.open({
     journalDatabase,
