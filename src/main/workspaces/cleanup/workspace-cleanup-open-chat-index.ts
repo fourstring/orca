@@ -174,7 +174,7 @@ export function createOpenWorkspaceChatIndex(signal?: AbortSignal): OpenWorkspac
         for (const id of sessionIds) {
           pendingChangedIds.add(id)
         }
-        if (tabsChanged && sessionIds.length === 0) {
+        if (tabsChanged) {
           pendingTabsReconcile = true
         }
       })

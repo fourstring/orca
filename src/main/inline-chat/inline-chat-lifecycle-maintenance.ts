@@ -93,6 +93,7 @@ export type InlineChatLifecycleMaintenanceDeps = {
 export class InlineChatLifecycleMaintenance {
   readonly watchdog: InlineChatApprovalWatchdog
   private activeSweep: Promise<SweepOrphanedInlineChatSessionsResult> | null = null
+  private readonly lifetime = new AbortController()
   private disposed = false
 
   constructor(private readonly deps: InlineChatLifecycleMaintenanceDeps) {
@@ -124,6 +125,7 @@ export class InlineChatLifecycleMaintenance {
       deleteSession: this.deps.deleteSession,
       getHost: this.deps.getHost,
       isDisposed: () => this.disposed,
+      signal: this.lifetime.signal,
       isSessionActive: this.deps.isSessionActive,
       minAgeMs: this.deps.orphanMinAgeMs,
       now: this.deps.now ?? this.deps.clock?.now,
@@ -178,6 +180,7 @@ export class InlineChatLifecycleMaintenance {
       return
     }
     this.disposed = true
+    this.lifetime.abort()
     this.watchdog.dispose()
   }
 }

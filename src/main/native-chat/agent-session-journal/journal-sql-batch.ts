@@ -12,6 +12,61 @@ export type JournalSqlBatchResult<Value> = {
   outcomes: JournalSqlBatchOutcome<Value>[]
 }
 
+const reservations = new WeakMap<Database.Database, Map<string, Database.Database>>()
+
+function releaseReservation(connection: Database.Database): void {
+  try {
+    if (connection.isTransaction) {
+      connection.exec('ROLLBACK')
+    }
+  } finally {
+    connection.close()
+  }
+}
+
+function releaseSince(held: Map<string, Database.Database>, start: number): void {
+  if (held.size === start) {
+    return
+  }
+  for (const [path, connection] of [...held].slice(start)) {
+    held.delete(path)
+    try {
+      releaseReservation(connection)
+    } catch (error) {
+      console.warn('[journal] releasing a database reservation failed', error)
+    }
+  }
+}
+
+export function reserveJournalBatchDatabase(
+  domain: Database.Database,
+  path: string,
+  open: () => Database.Database,
+  validate: (connection: Database.Database) => boolean
+): boolean {
+  const held = reservations.get(domain)
+  if (!held || !domain.isTransaction) {
+    return false
+  }
+  const existing = held.get(path)
+  if (existing) {
+    return existing.isTransaction && validate(existing)
+  }
+  const connection = open()
+  try {
+    connection.exec('BEGIN IMMEDIATE')
+    if (!validate(connection)) {
+      return false
+    }
+    held.set(path, connection)
+    return true
+  } finally {
+    if (!held.has(path)) {
+      releaseReservation(connection)
+    }
+  }
+}
+
 export class JournalSqlBatchError extends Error {
   override readonly name = 'JournalSqlBatchError'
 
@@ -74,6 +129,7 @@ export class JournalSqlBatch {
     let began = false
     let committing = false
     let failed: JournalSqlBatchError | undefined
+    const held = new Map<string, Database.Database>()
     try {
       await this.checkpoint?.beforeWrite(urgent)
       if (durability !== 'normal') {
@@ -86,7 +142,9 @@ export class JournalSqlBatch {
       }
       this.db.exec('BEGIN IMMEDIATE')
       began = true
+      reservations.set(this.db, held)
       for (const command of drain) {
+        const priorReservations = held.size
         this.db.exec('SAVEPOINT journal_command')
         try {
           const value = await apply(command)
@@ -102,6 +160,7 @@ export class JournalSqlBatch {
           }
           // Failure here escapes to the outer rollback; no earlier success is then acknowledged.
           this.db.exec('ROLLBACK TO journal_command; RELEASE journal_command')
+          releaseSince(held, priorReservations)
           invalidateSqliteTableSnapshotsOnRollback(this.db)
           outcomes.push({ committed: false, error })
         }
@@ -131,6 +190,8 @@ export class JournalSqlBatch {
         this.failure = failed
       }
     } finally {
+      reservations.delete(this.db)
+      releaseSince(held, 0)
       if (durability !== 'normal' && !this.db.isTransaction) {
         try {
           if (durability === 'retirement') {

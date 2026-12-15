@@ -69,9 +69,12 @@ export class AgentSessionRecordsChanged {
       }
     }
     const changedIds = [
-      ...writes.records.upsert.map(([id]) => id),
-      ...writes.records.remove,
-      ...(writes.records.unreadableUpsert?.map(([id]) => id) ?? [])
+      ...new Set([
+        ...writes.records.upsert.map(([id]) => id),
+        ...writes.records.remove,
+        ...(writes.records.unreadableRemove ?? []),
+        ...(writes.records.unreadableUpsert?.map(([id]) => id) ?? [])
+      ])
     ]
     if (changedIds.length === 0 && writes.sessionTabs === null) {
       return

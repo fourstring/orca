@@ -69,12 +69,30 @@ export function forgetIdleAgentSessionRecord(
   return true
 }
 
-/** A whole chat to delete for good: every session of its /clear lineage, and the agent
- *  conversations it held, which Orca then never lists or adopts again. */
-export type AgentSessionChatForget = Readonly<DeletedChat> & {
+export type AgentSessionInlineChatCommitGuard = {
+  readonly dbPath: string
+  readonly expectedDbCreatedAt: number
+  readonly expectedFileIdentity?: string | null
+  readonly mode: 'absent' | 'exact-thread'
+  readonly expectedThreadId?: string
+  readonly expectedAnchorId?: string
+  readonly admissionFence?: Int32Array
+}
+
+export type AgentSessionChatForgetGuards = {
   readonly purposePolicy?: AgentSessionForgetPurposePolicy
   readonly singleSessionOnly?: boolean
+  readonly inlineChatGuard?: AgentSessionInlineChatCommitGuard
+  readonly orphanGuard?: {
+    readonly expectedCreatedAt: number
+    readonly minCreatedAtExclusive: number
+    readonly maxLastUsedAtInclusive: number
+  }
 }
+
+/** A whole chat to delete for good: every session of its /clear lineage, and the agent
+ *  conversations it held, which Orca then never lists or adopts again. */
+export type AgentSessionChatForget = Readonly<DeletedChat> & AgentSessionChatForgetGuards
 
 /** Deletes every record of the chat and its tabs, or none: each lease must be released, and a /clear
  *  continuation outside the set keeps the chat it came from. A saved open turn doesn't refuse: a
@@ -85,6 +103,7 @@ export function forgetAgentSessionChat(
   legacyTabIds: readonly string[]
 ): boolean {
   const ids = new Set(forget.sessionIds)
+  const { orphanGuard } = forget
   if (forget.singleSessionOnly === true && ids.size !== 1) {
     return false
   }
@@ -95,6 +114,13 @@ export function forgetAgentSessionChat(
       !record ||
       !matchesForgetPurposePolicy(record.purpose, forget.purposePolicy) ||
       !agentSessionLeaseIsReleased(record.lease) ||
+      (orphanGuard &&
+        !(
+          record.createdAt === orphanGuard.expectedCreatedAt &&
+          record.createdAt > orphanGuard.minCreatedAtExclusive &&
+          agentSessionRecordLastUsedAt(record) <= orphanGuard.maxLastUsedAtInclusive &&
+          record.lastTurn?.state !== 'open'
+        )) ||
       (forget.singleSessionOnly === true && successor !== null) ||
       (successor !== null &&
         !ids.has(successor) &&

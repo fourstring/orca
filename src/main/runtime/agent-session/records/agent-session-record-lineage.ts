@@ -1,6 +1,7 @@
 import type Database from '../../../sqlite/sync-database'
 import { clearSuccessor } from './agent-session-sender-identity-revision'
 import type { AgentSessionStoreState } from './agent-session-store-state'
+import type { RecordRowWrites } from '../../../native-chat/agent-session-journal/journal-writer-store-row-changes'
 
 export const AGENT_SESSION_PREDECESSOR_IDS = `SELECT session_id FROM agent_session_records
     WHERE CASE WHEN json_valid(record_json) THEN json_extract(record_json, '$.conversationCommand.replacementSessionId') END = ?`
@@ -27,11 +28,13 @@ type PredecessorBucket = {
 /** Reverse /clear edges, loaded once and kept by committed record changes with O(1) tail updates. */
 export class AgentSessionClearIndex {
   private readonly buckets = new Map<string, PredecessorBucket>()
+  private readonly successorsByOwner = new Map<string, Set<string>>()
 
   constructor(predecessors: ReadonlyMap<string, ReadonlySet<string>>) {
     for (const [successor, ids] of predecessors) {
       for (const id of ids) {
         this.append(successor, id)
+        addClearPredecessor(this.successorsByOwner, successor, id)
       }
     }
   }
@@ -55,25 +58,40 @@ export class AgentSessionClearIndex {
   }
 
   applyCommitted(
-    before: AgentSessionStoreState,
+    _before: AgentSessionStoreState,
     after: AgentSessionStoreState,
-    records: { upsert: readonly (readonly [string, string])[]; remove: readonly string[] }
+    records: RecordRowWrites
   ): void {
-    for (const sessionId of [...records.upsert.map(([id]) => id), ...records.remove]) {
-      const oldSuccessor = clearSuccessor(
-        before.records.get(sessionId) ?? before.unreadableRecords.get(sessionId)?.conversation
-      )
-      const newSuccessor = clearSuccessor(
-        after.records.get(sessionId) ?? after.unreadableRecords.get(sessionId)?.conversation
-      )
-      if (oldSuccessor === newSuccessor) {
-        continue
+    const affected = new Set([
+      ...records.upsert.map(([id]) => id),
+      ...records.remove,
+      ...(records.unreadableUpsert?.map(([id]) => id) ?? []),
+      ...(records.unreadableRemove ?? [])
+    ])
+    for (const sessionId of affected) {
+      const prior = this.successorsByOwner.get(sessionId)
+      const unreadable: UnreadableWithLineage | undefined = after.unreadableRecords.get(sessionId)
+      const next = new Set(unreadable?.conservativeSuccessors)
+      for (const record of [after.records.get(sessionId), unreadable?.conversation]) {
+        const successor = clearSuccessor(record)
+        if (successor !== null) {
+          next.add(successor)
+        }
       }
-      if (oldSuccessor !== null) {
-        this.unlink(oldSuccessor, sessionId)
+      for (const successor of prior ?? []) {
+        if (!next.has(successor)) {
+          this.unlink(successor, sessionId)
+        }
       }
-      if (newSuccessor !== null) {
-        this.append(newSuccessor, sessionId)
+      for (const successor of next) {
+        if (!prior?.has(successor)) {
+          this.append(successor, sessionId)
+        }
+      }
+      if (next.size) {
+        this.successorsByOwner.set(sessionId, next)
+      } else {
+        this.successorsByOwner.delete(sessionId)
       }
     }
   }
@@ -132,6 +150,39 @@ function addClearPredecessor(
   }
 }
 
+type UnreadableEntry =
+  AgentSessionStoreState['unreadableRecords'] extends Map<string, infer Entry> ? Entry : never
+export type UnreadableWithLineage = UnreadableEntry & {
+  conservativeSuccessors?: string[]
+  unparseableClearPredecessors?: boolean
+}
+
+export function collectUnreadableLineage() {
+  const byOwner = new Map<string, Set<string>>()
+  const unparseable = new Set<string>()
+  return (
+    state: AgentSessionStoreState,
+    id: string,
+    evidence: { unparseable: boolean; successors: string[] }
+  ) => {
+    for (const successor of evidence.successors) {
+      addClearPredecessor(byOwner, successor, id)
+    }
+    if (evidence.unparseable) {
+      unparseable.add(id)
+    }
+    const entry: UnreadableWithLineage | undefined = state.unreadableRecords.get(id)
+    if (entry) {
+      if (byOwner.has(id)) {
+        entry.conservativeSuccessors = [...byOwner.get(id)!]
+      }
+      if (unparseable.has(id)) {
+        entry.unparseableClearPredecessors = true
+      }
+    }
+  }
+}
+
 /** Collect as journal rows are decoded, with conservative unreadable edges preserved regardless of row order. */
 export function collectClearPredecessors() {
   const readable = new Map<string, Set<string>>()
@@ -161,7 +212,10 @@ export function collectClearPredecessors() {
 const UNPARSEABLE_CLEAR_PREDECESSORS_PROP = 'hasUnparseableClearPredecessors'
 
 export function markStoreStateUnparseableClearPredecessors(state: AgentSessionStoreState): void {
-  Object.assign(state, { [UNPARSEABLE_CLEAR_PREDECESSORS_PROP]: true })
+  const marked = [...state.unreadableRecords.values()].some(
+    (entry: UnreadableWithLineage) => entry.unparseableClearPredecessors
+  )
+  Object.assign(state, { [UNPARSEABLE_CLEAR_PREDECESSORS_PROP]: marked })
 }
 
 export function hasUnparseableClearPredecessorsState(state: AgentSessionStoreState): boolean {

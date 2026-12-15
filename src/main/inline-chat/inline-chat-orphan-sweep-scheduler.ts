@@ -1,6 +1,6 @@
 import type { OrcaChatDeleteResult } from '../../shared/agent-session/chat-deletion/orca-chat-delete'
 import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
-import type { AgentSessionForgetPurposePolicy } from '../runtime/agent-session/records/agent-session-record-forget'
+import type { InlineChatSessionDeleteFence } from './inline-chat-session-rollback'
 import type { AgentSessionRecordStore } from '../runtime/agent-session/records/agent-session-record-store'
 import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 import {
@@ -24,7 +24,8 @@ export type InlineChatMaintenanceDb = Pick<
   | 'listAllThreadSessionIds'
   | 'getThreadBySessionId'
   | 'deleteThreadBySessionId'
->
+> &
+  Partial<Pick<InlineChatDatabaseClient, 'dbPath' | 'invalidationSignal'>>
 
 export type InlineChatOrphanSweepHost = {
   deps: {
@@ -45,13 +46,9 @@ export type InlineChatOrphanSweepHost = {
   getSessionSubscriberCount?: (sessionId: string) => number
 }
 
-export type InlineChatOrphanDeleteFence = {
+export type InlineChatOrphanDeleteFence = InlineChatSessionDeleteFence & {
   expectedHost: InlineChatOrphanSweepHost
   isDisposed: () => boolean
-  admitDelete?: () => boolean | Promise<boolean>
-  isStillEligibleSync?: () => boolean
-  singleSessionOnly?: boolean
-  purposePolicy?: AgentSessionForgetPurposePolicy
 }
 
 export type InlineChatOrphanSweepSkipReason =
@@ -72,6 +69,7 @@ export type SweepOrphanedInlineChatSessionsDeps = {
   ) => Promise<OrcaChatDeleteResult>
   getHost?: () => InlineChatOrphanSweepHost | null
   isDisposed?: () => boolean
+  signal?: AbortSignal
   isSessionActive?: (sessionId: string, record: AgentSessionRecord) => boolean
   minAgeMs?: number
   now?: () => number

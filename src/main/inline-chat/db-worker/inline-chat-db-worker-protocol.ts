@@ -138,6 +138,7 @@ export function createInlineChatDbWorkerRequest(
 }
 
 export type InlineChatDbWorkerCaller = {
+  readonly disposalSignal?: AbortSignal
   call: (
     store: InlineChatDbStoreName,
     path: string,
@@ -179,6 +180,7 @@ export function assertExpectedInlineChatOpenGeneration(
 
 /** Tracks a handle's open state, physical/logical identity fences, and replacement state. */
 export class InlineChatDbHandleSession {
+  private lifetime = new AbortController()
   private closed = false
   private _openState: InlineChatDbOpenState
   private readonly initialFileIdentity: string | null
@@ -200,6 +202,11 @@ export class InlineChatDbHandleSession {
     return this._openState
   }
 
+  get invalidationSignal(): AbortSignal {
+    const disposed = this.client.disposalSignal
+    return disposed ? AbortSignal.any([disposed, this.lifetime.signal]) : this.lifetime.signal
+  }
+
   get fileReplaced(): boolean {
     return this._fileReplaced
   }
@@ -213,6 +220,7 @@ export class InlineChatDbHandleSession {
       return
     }
     this.closed = true
+    this.lifetime.abort()
     await this.client.call('inlineChat', this.workerPathKey, 'close', [], undefined, {
       onlyExistingWorker: true
     })
@@ -227,6 +235,16 @@ export class InlineChatDbHandleSession {
       (this.expectedDbCreatedAt !== null && next.dbCreatedAt !== this.expectedDbCreatedAt)
     ) {
       this._fileReplaced = true
+    }
+    if (
+      this._fileReplaced ||
+      next.readOnly ||
+      next.openGeneration !== this._openState.openGeneration
+    ) {
+      this.lifetime.abort()
+      if (!this.closed && !this._fileReplaced) {
+        this.lifetime = new AbortController()
+      }
     }
     this._openState = next
   }
@@ -275,6 +293,7 @@ export class InlineChatDbHandleSession {
         fence?.expectedOpenGeneration === undefined
       ) {
         this._fileReplaced = true
+        this.lifetime.abort()
       }
       throw error
     }

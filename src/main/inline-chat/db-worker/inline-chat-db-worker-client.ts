@@ -54,6 +54,8 @@ function spawnInlineChatDbWorker(): WorkerRequestTransport {
 
 export class InlineChatDbWorkerClient {
   private disposed = false
+  private readonly lifetime = new AbortController()
+  readonly disposalSignal = this.lifetime.signal
   private readonly queue: WorkerThreadRequestQueue<
     InlineChatDbWorkerRequest,
     InlineChatDbWorkerResponse
@@ -255,6 +257,7 @@ export class InlineChatDbWorkerClient {
 
   dispose(): void {
     this.disposed = true
+    this.lifetime.abort()
     this.queue.dispose()
   }
 

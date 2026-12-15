@@ -1,20 +1,39 @@
 import { writeDeletedChat } from './journal-deleted-chats'
-import type Database from '../../sqlite/sync-database'
+import Database from '../../sqlite/sync-database'
+import { sqliteSchemaAccess } from '../../sqlite/sqlite-schema-write-floor'
+import { readInlineChatFileIdentity } from '../../inline-chat/db-worker/inline-chat-db-worker-store-registry'
+import {
+  INLINE_CHAT_MIGRATIONS,
+  readDbCreatedAt
+} from '../../inline-chat/inline-chat-database-schema'
+import { selectThreadBySessionId } from '../../inline-chat/inline-chat-database-queries'
+import type { AgentSessionInlineChatCommitGuard } from '../../runtime/agent-session/records/agent-session-record-forget'
+import { reserveJournalBatchDatabase } from './journal-sql-batch'
 import type { SqliteRow } from '../../sqlite/sqlite-statement'
 import {
   advanceCleanRecordSnapshotStamp,
   getRecordCorruptionSnapshot,
+  inspectConservativeRowClearSuccessors,
   readSqliteTableSnapshotStamp
 } from '../../runtime/agent-session/records/agent-session-background-meta'
 import { AMBIGUOUS_AGENT_SESSION_RECORD_SQL } from '../../runtime/agent-session/records/agent-session-records-changed'
-import { writeAgentSessionStoreRows } from '../../runtime/agent-session/records/agent-session-record-rows'
+import {
+  AGENT_SESSION_RECORD_SELECT_COLUMNS,
+  loadSelectedAgentSessionRecordRow,
+  writeAgentSessionStoreRows
+} from '../../runtime/agent-session/records/agent-session-record-rows'
+import { collectUnreadableLineage } from '../../runtime/agent-session/records/agent-session-record-lineage'
 import { clearSuccessor } from '../../runtime/agent-session/records/agent-session-sender-identity-revision'
 import type { AgentSessionStoreState } from '../../runtime/agent-session/records/agent-session-store-state'
 import {
   advanceNonTabSnapshotTotalChanges,
   loadAgentSessionStoreTabsWithStatus
 } from '../../runtime/agent-session/records/agent-session-tab-index-holds'
-import { authoritativeSessionTabsAck } from './journal-writer-store-row-changes'
+import {
+  authoritativeSessionTabsAck,
+  buildAcknowledgedStoreRows,
+  emptyJournalWriterStoreRows
+} from './journal-writer-store-row-changes'
 import type {
   JournalWriterEffect,
   JournalWriterStoreResult,
@@ -31,11 +50,11 @@ import { forgetJournalConnectorReplies } from './connector-replies/journal-conne
 /** Loads only the targeted record rows using indexed TEXT+BLOB key seeks without scanning the table. */
 function loadTargetedAgentSessionRecordRows(
   db: Database.Database,
-  selectColumns: string,
-  onRow: (row: SqliteRow) => void,
+  state: AgentSessionStoreState,
   recordIds: readonly string[],
-  identity: { adoptedNativeId?: string; missingPermission?: boolean }
+  identity: { adoptedNativeId?: string; missingPermission?: boolean } = {}
 ): void {
+  const selectColumns = AGENT_SESSION_RECORD_SELECT_COLUMNS
   const seenRowids = new Set<string>()
   const collected: SqliteRow[] = []
   const addRows = (rows: readonly SqliteRow[]) => {
@@ -90,8 +109,10 @@ function loadTargetedAgentSessionRecordRows(
     const b = BigInt(String(right.rowid ?? '0'))
     return a < b ? -1 : a > b ? 1 : 0
   })
+  const collectLineage = collectUnreadableLineage()
   for (const row of collected) {
-    onRow(row)
+    const id = loadSelectedAgentSessionRecordRow(state, row, false)
+    collectLineage(state, id, inspectConservativeRowClearSuccessors(db, row))
   }
 }
 
@@ -118,6 +139,57 @@ function hasSingleSessionClearConflict(
   return snapshot.hasUnparseableRecords || snapshot.hiddenClearSuccessors.has(targetId)
 }
 
+function reserveInlineChatDeletion(
+  domain: Database.Database,
+  guard: AgentSessionInlineChatCommitGuard,
+  sessionIds: readonly string[]
+): boolean {
+  const { admissionFence, dbPath, expectedFileIdentity } = guard
+  const admitted = () => !admissionFence || Atomics.load(admissionFence, 0) === 1
+  if (sessionIds.length !== 1 || !admitted()) {
+    return false
+  }
+  if (!dbPath || dbPath === ':memory:') {
+    return admitted()
+  }
+  try {
+    return reserveJournalBatchDatabase(
+      domain,
+      dbPath,
+      () => new Database(dbPath, { timeout: 250, fileMustExist: true }),
+      (inlineDb) => {
+        if (expectedFileIdentity) {
+          const file = readInlineChatFileIdentity(dbPath)
+          if (!file.exists || file.identity !== expectedFileIdentity) {
+            return false
+          }
+        }
+        const version = INLINE_CHAT_MIGRATIONS.length
+        if (
+          sqliteSchemaAccess(inlineDb, version) !== 'current' ||
+          inlineDb
+            .prepare("SELECT 1 FROM schema_meta WHERE key='write_floor' AND value > ?")
+            .get(version) ||
+          readDbCreatedAt(inlineDb) !== guard.expectedDbCreatedAt
+        ) {
+          return false
+        }
+        const thread = selectThreadBySessionId(inlineDb, sessionIds[0]!)
+        const matches =
+          guard.mode === 'absent'
+            ? thread === null
+            : thread !== null &&
+              thread.id === guard.expectedThreadId &&
+              thread.anchorId === guard.expectedAnchorId &&
+              thread.sessionId === sessionIds[0]
+        return matches && admitted()
+      }
+    )
+  } catch {
+    return false
+  }
+}
+
 export function applyJournalWriterStoreEffect(
   db: Database.Database,
   effect: Extract<JournalWriterEffect, { kind: 'store' }>,
@@ -137,6 +209,20 @@ export function applyJournalWriterStoreEffect(
     hasSingleSessionClearConflict
   )
   const input = effect.mutation.input
+  if (
+    input.kind === 'command' &&
+    input.command.kind === 'forget-chat' &&
+    input.command.inlineChatGuard &&
+    resolved.value === true &&
+    !reserveInlineChatDeletion(db, input.command.inlineChatGuard, input.command.sessionIds)
+  ) {
+    return {
+      kind: 'store',
+      disposition: 'noop',
+      writes: emptyJournalWriterStoreRows(),
+      value: false
+    }
+  }
   const priorTabs = readSqliteTableSnapshotStamp(db, 'tabs')
   const priorRecords = readSqliteTableSnapshotStamp(db, 'records')
   const priorOps = readSqliteTableSnapshotStamp(db, 'operations')
@@ -144,10 +230,28 @@ export function applyJournalWriterStoreEffect(
     commitAgentSessionPublicationFence(input.command.writerFence)
   }
   writeAgentSessionStoreRows(db, resolved.writes)
+  const acknowledgement = resolved.acknowledgement
   if (resolved.writes.sessionTabs !== null) {
-    resolved.acknowledged.sessionTabs = authoritativeSessionTabsAck(
+    acknowledgement.authoritativeSessionTabs = authoritativeSessionTabsAck(
       loadAgentSessionStoreTabsWithStatus(db)
     )
+  }
+  const { authoritativeSessionTabs: tabs, draft, recordIds } = acknowledgement
+  if (tabs) {
+    const targeted = new Set(recordIds)
+    const owners = new Set([...tabs.tabs.map((tab) => tab.sessionId), ...(tabs.background ?? [])])
+    const missing: string[] = []
+    for (const id of owners) {
+      if (!targeted.has(id)) {
+        recordIds.push(id)
+        if (!draft.records.has(id) && !draft.unreadableRecords.has(id)) {
+          missing.push(id)
+        }
+      }
+    }
+    if (missing.length) {
+      loadTargetedAgentSessionRecordRows(db, draft, missing)
+    }
   }
   const tabStampBase =
     resolved.writes.sessionTabs === null ? priorTabs : readSqliteTableSnapshotStamp(db, 'tabs')
@@ -176,7 +280,7 @@ export function applyJournalWriterStoreEffect(
   return {
     kind: 'store',
     disposition: resolved.changed ? 'applied' : 'noop',
-    writes: resolved.acknowledged,
+    writes: buildAcknowledgedStoreRows(acknowledgement),
     value: resolved.value
   }
 }

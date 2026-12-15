@@ -3,7 +3,7 @@
 // its journal rows page out in the background. Workers it started, memory, items, connector threads
 // and the agent's own transcript stay.
 import type { AgentSessionRecord } from '../../../shared/agent-session/lifecycle/agent-session-record'
-import type { AgentSessionForgetPurposePolicy } from '../../runtime/agent-session/records/agent-session-record-forget'
+import type { AgentSessionChatForgetGuards } from '../../runtime/agent-session/records/agent-session-record-forget'
 import { isOrcaSessionId } from '../../../shared/agent-session/identity/orca-session-address'
 import { isBotGroupMemberSession } from '../../../shared/bots/bot-group'
 import type { OrcaChatDeleteResult } from '../../../shared/agent-session/chat-deletion/orca-chat-delete'
@@ -37,14 +37,11 @@ const STOP_ATTEMPTS = 3
 type Host = NonNullable<ReturnType<typeof getStructuredAgentSessionHost>>
 type Commit = 'forgotten' | 'reopened' | 'refused' | 'worker'
 
-export type DeleteOrcaChatOptions = {
+export type DeleteOrcaChatOptions = AgentSessionChatForgetGuards & {
   expectedHost?: object
   isDisposed?: () => boolean
   admitDelete?: () => boolean | Promise<boolean>
   isStillEligibleSync?: () => boolean
-  /** Refuse any `/clear` lineage expansion beyond the single proven session (used by orphan deletion). */
-  singleSessionOnly?: boolean
-  purposePolicy?: AgentSessionForgetPurposePolicy
 }
 
 const isFencedBeforeHost = (options?: DeleteOrcaChatOptions): boolean =>
@@ -196,9 +193,7 @@ export async function deleteOrcaChat(
     return { outcome: 'refused', reason: earlyRefusal }
   }
 
-  const hasFence = Boolean(
-    options?.expectedHost || options?.isDisposed || options?.isStillEligibleSync
-  )
+  const hasFence = options?.expectedHost || options?.isDisposed || options?.isStillEligibleSync
   const stopChat = async () => {
     for (const { sessionId: id } of chat.records) {
       if (fenced() || (host.hasSession(id) && !(await dropQueuedFollowUps(host, id, fenced)))) {
@@ -264,6 +259,8 @@ export async function deleteOrcaChat(
             chatId: chat.root,
             sessionIds,
             conversations: chatConversations(current),
+            inlineChatGuard: options?.inlineChatGuard,
+            orphanGuard: options?.orphanGuard,
             purposePolicy: options?.purposePolicy,
             singleSessionOnly: options?.singleSessionOnly
           },

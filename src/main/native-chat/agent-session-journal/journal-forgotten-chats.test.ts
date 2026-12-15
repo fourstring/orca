@@ -9,7 +9,7 @@ import { applyJournalSqlMaintenance } from './journal-sql-maintenance'
 import { readJournalSqlDatabase } from './journal-sql-database-read'
 import { JournalSqlBackgroundMaintenance } from './journal-sql-background-maintenance'
 import { JournalSqlActivity } from './journal-sql-activity'
-import { JournalSqlBatch } from './journal-sql-batch'
+import { JournalSqlBatch, reserveJournalBatchDatabase } from './journal-sql-batch'
 import {
   loadJournalWriterOperations,
   pruneJournalWriterOperations
@@ -27,6 +27,8 @@ import { getRecordCorruptionSnapshot } from '../../runtime/agent-session/records
 import { agentSessionRecordFixture } from '../testing/agent-session-record-test-fixture'
 
 const IDLE_BEFORE = 10_000
+const RECORDED_TABS =
+  "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
 const LOCATION = {
   executionHostId: 'local',
   wslDistro: null,
@@ -134,6 +136,32 @@ function forget(
 
 const count = (db: Database.Database, sql: string): number =>
   Number(db.prepare(`SELECT COUNT(*) AS count FROM ${sql}`).get()?.count)
+
+it('holds the second write reservation through the batch but releases failed savepoints', async () => {
+  const domain = journal()
+  const dir = mkdtempSync(join(tmpdir(), 'orca-batch-reserve-'))
+  tempDirs.push(dir)
+  const path = join(dir, 'inline-chats.db')
+  const open = () => new Database(path, { timeout: 0 })
+  const competing = open()
+  databases.push(competing)
+  const write = () => competing.exec('BEGIN IMMEDIATE; ROLLBACK')
+  const reserve = () => reserveJournalBatchDatabase(domain, path, open, () => true)
+  const result = await new JournalSqlBatch(domain).run(['fail', 'retry', 'held'], (step) => {
+    if (step === 'retry') {
+      write()
+    }
+    if (step === 'held') {
+      expect(write).toThrow(/locked/)
+    }
+    expect(reserve()).toBe(true)
+    if (step === 'fail') {
+      throw new Error('abort')
+    }
+  })
+  expect(result.outcomes.map((entry) => entry.committed)).toEqual([false, true, true])
+  write()
+})
 
 it('deletes an idle chat with its tab, then every journal row in background pages, keeping its legacy revision', async () => {
   const db = journal()
@@ -409,9 +437,7 @@ function seedHotScanDb(prefix: string, opCount: number) {
   const db = new Database(dbPath)
   databases.push(db)
   migrateJournalDomainSchema(db)
-  db.exec(
-    "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
-  )
+  db.exec(RECORDED_TABS)
   const insRecord = db.prepare(
     'INSERT INTO agent_session_records(session_id, record_json) VALUES(?, ?)'
   )
@@ -753,9 +779,7 @@ it('Stage 2 R8 P1-4: JournalSqlBatch savepoint rollback invalidates tab, record,
     'orca-r8-p1-4-'
   )
   try {
-    env.db.exec(
-      "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
-    )
+    env.db.exec(RECORDED_TABS)
     const store = env.openStore()
     const clearJson = recJson(idB, {
       purpose: 'inline-chat',

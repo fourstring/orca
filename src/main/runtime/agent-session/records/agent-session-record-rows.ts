@@ -24,6 +24,7 @@ import {
 } from './agent-session-background-meta'
 import {
   collectClearPredecessors,
+  collectUnreadableLineage,
   markStoreStateUnparseableClearPredecessors
 } from './agent-session-record-lineage'
 import {
@@ -79,7 +80,7 @@ export function loadSelectedAgentSessionRecordRow(
   state: AgentSessionStoreState,
   row: SqliteRow,
   unreconciled: boolean
-): string | null {
+): string {
   const id = decodeSqliteOperationKey(row.session_id)
   if (id === null) {
     const sentinel = unreadableSessionIdSentinel(row)
@@ -185,6 +186,7 @@ export function loadAgentSessionStoreRows(
     return { ...state, clearPredecessors: new Map() }
   }
   const clearPredecessors = collectClearPredecessors()
+  const collectLineage = collectUnreadableLineage()
   let hasUnparseableRecords = false
   let hasNonTextSessionIds = false
   const hiddenClearSuccessors = new Set<string>()
@@ -194,16 +196,14 @@ export function loadAgentSessionStoreRows(
       hasNonTextSessionIds = true
     }
     const sessionId = loadSelectedAgentSessionRecordRow(state, row, unreconciled)
-    if (sessionId !== null) {
-      clearPredecessors.add(state, sessionId)
-    }
+    clearPredecessors.add(state, sessionId)
     const inspected = inspectConservativeRowClearSuccessors(db, row)
+    collectLineage(state, sessionId, inspected)
     if (inspected.unparseable) {
       hasUnparseableRecords = true
     }
-    const edgeOwner = sessionId ?? unreadableSessionIdSentinel(row)
     for (const successor of inspected.successors) {
-      clearPredecessors.addEdge(edgeOwner, successor)
+      clearPredecessors.addEdge(sessionId, successor)
       if (Number(row.ambiguous) === 1) {
         hiddenClearSuccessors.add(successor)
       }

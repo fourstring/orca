@@ -43,7 +43,11 @@ import {
   deleteInlineChatAnchorAcrossDbs,
   deleteInlineChatThreadAcrossDbs
 } from '../inline-chat-session-deletion'
-import { persistInlineChatOrRollback } from '../inline-chat-session-rollback'
+import {
+  inlineChatLinkageCount,
+  markInlineChatSessionLinkageSync,
+  persistInlineChatOrRollback
+} from '../inline-chat-session-rollback'
 import { createInlineChatTrunkKeepAliveHook } from '../inline-chat-trunk-keep-alive'
 import {
   cleanupKeepAliveTempDirs,
@@ -187,6 +191,13 @@ afterAll(() => {
 })
 
 describe('InlineChatDbWorker safety regressions (real worker_threads)', () => {
+  it('evicts every released linkage once observers exit', () => {
+    for (let index = 0; index < 10_000; index++) {
+      markInlineChatSessionLinkageSync(`link-${index}`).release()
+    }
+    expect(inlineChatLinkageCount()).toBe(0)
+  })
+
   it('re-checks authoritative schema access and file replacement across idle worker reopens before destructive deletes or sweeps', async () => {
     const dir = makeTempDir('orca-ic-reopen-ro-')
     const dbPath = join(dir, 'inline-chats.db')

@@ -34,6 +34,9 @@ export class InlineChatDatabaseHandle implements InlineChatDatabaseClient {
   get readOnly(): boolean {
     return this.session.openState.readOnly
   }
+  get invalidationSignal(): AbortSignal {
+    return this.session.invalidationSignal
+  }
   get openGeneration(): string {
     return this.session.openState.openGeneration
   }

@@ -9,6 +9,7 @@ import {
 } from '../../../native-chat/agent-session-journal/journal-writer-store-row-changes'
 import type { AgentSessionStoreState } from './agent-session-store-state'
 import { changesAgentSenderIdentity } from './agent-session-sender-identity-revision'
+import { markStoreStateUnparseableClearPredecessors } from './agent-session-record-lineage'
 import {
   preserveUnreadableSessionTabsState,
   replaceSessionTabProtectionState
@@ -17,6 +18,32 @@ import {
   isReadableAgentSessionStoreOperation,
   isReadableAgentSessionStoreRecord
 } from './agent-session-store-row-rules'
+
+function applyUnreadableRows(
+  state: AgentSessionStoreState,
+  records: AgentSessionStoreRowWrites['records']
+): void {
+  let next: AgentSessionStoreState['unreadableRecords'] | undefined
+  for (const id of [
+    ...records.remove,
+    ...(records.unreadableRemove ?? []),
+    ...records.upsert.map(([key]) => key)
+  ]) {
+    if (state.unreadableRecords.has(id)) {
+      next ??= new Map(state.unreadableRecords)
+      next.delete(id)
+    }
+  }
+  for (const [id, entry] of records.unreadableUpsert ?? []) {
+    next ??= new Map(state.unreadableRecords)
+    state.records.delete(id)
+    next.set(id, entry)
+  }
+  if (next) {
+    state.unreadableRecords = next
+    markStoreStateUnparseableClearPredecessors(state)
+  }
+}
 
 /** Acknowledgements preserve the writer's installed lease and explicit recovery verdicts. */
 export function applyAgentSessionStoreCacheRows(
@@ -29,21 +56,11 @@ export function applyAgentSessionStoreCacheRows(
       throw new Error('the writer returned an unreadable record')
     }
     draft.records.set(id, decodePersistedAgentSessionRecord(saved).record)
-    if (draft.unreadableRecords.has(id)) {
-      draft.unreadableRecords = new Map(draft.unreadableRecords)
-      draft.unreadableRecords.delete(id)
-    }
   }
   for (const id of writes.records.remove) {
     draft.records.delete(id)
   }
-  if (writes.records.unreadableUpsert?.length) {
-    draft.unreadableRecords = new Map(draft.unreadableRecords)
-    for (const [id, entry] of writes.records.unreadableUpsert) {
-      draft.records.delete(id)
-      draft.unreadableRecords.set(id, entry)
-    }
-  }
+  applyUnreadableRows(draft, writes.records)
   for (const [key, json] of writes.operations.upsert) {
     const saved: unknown = JSON.parse(json)
     if (!isReadableAgentSessionStoreOperation(key, saved)) {
@@ -104,6 +121,7 @@ export function prepareAgentSessionStoreCachePatch(
   for (const rows of acknowledgements) {
     rows.records.upsert.forEach(([id]) => recordIds.add(id))
     rows.records.remove.forEach((id) => recordIds.add(id))
+    rows.records.unreadableRemove?.forEach((id) => recordIds.add(id))
     rows.records.unreadableUpsert?.forEach(([id]) => recordIds.add(id))
     rows.operations.upsert.forEach(([key]) => operationKeys.add(key))
     rows.operations.remove.forEach((key) => operationKeys.add(key))
@@ -165,27 +183,13 @@ export function adoptAgentSessionStoreCachePatch(
   next: AgentSessionStoreState,
   writes: AgentSessionStoreRowWrites
 ): void {
-  let nextUnreadable: AgentSessionStoreState['unreadableRecords'] | null = null
   for (const [id] of writes.records.upsert) {
     published.records.set(id, next.records.get(id)!)
-    if (published.unreadableRecords.has(id)) {
-      nextUnreadable ??= new Map(published.unreadableRecords)
-      nextUnreadable.delete(id)
-    }
   }
   for (const id of writes.records.remove) {
     published.records.delete(id)
   }
-  if (writes.records.unreadableUpsert?.length) {
-    nextUnreadable ??= new Map(published.unreadableRecords)
-    for (const [id, entry] of writes.records.unreadableUpsert) {
-      published.records.delete(id)
-      nextUnreadable.set(id, entry)
-    }
-  }
-  if (nextUnreadable !== null) {
-    published.unreadableRecords = nextUnreadable
-  }
+  applyUnreadableRows(published, writes.records)
   for (const [key] of writes.operations.upsert) {
     published.operations.set(key, next.operations.get(key)!)
   }
@@ -210,7 +214,10 @@ export function notifyAgentSessionStoreCacheChanges(
   if (!sessionCrewChanges.hasListeners()) {
     return
   }
-  const unreadableIds = writes.records.unreadableUpsert?.map(([id]) => id) ?? []
+  const unreadableIds = [
+    ...(writes.records.unreadableUpsert?.map(([id]) => id) ?? []),
+    ...(writes.records.unreadableRemove ?? [])
+  ]
   const topologyChanged =
     writes.sessionTabs !== null ||
     writes.records.remove.length > 0 ||
@@ -270,12 +277,12 @@ export function agentSessionStoreCacheChanges(
   after: AgentSessionStoreState,
   writes: AgentSessionStoreRowWrites
 ) {
-  const hasUnreadableUpsert = (writes.records.unreadableUpsert?.length ?? 0) > 0
+  const unreadableChanged = before.unreadableRecords !== after.unreadableRecords
   return {
-    senderIdentity: hasUnreadableUpsert || changesAgentSenderIdentity(before, after, writes),
+    senderIdentity: unreadableChanged || changesAgentSenderIdentity(before, after, writes),
     lineage:
       writes.records.remove.length > 0 ||
-      hasUnreadableUpsert ||
+      unreadableChanged ||
       writes.records.upsert.some(
         ([id]) =>
           !isDeepStrictEqual(

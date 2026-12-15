@@ -3,10 +3,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { isAgentSessionRefusalError } from '../../../../shared/agent-session/failures/agent-session-wire-refusals'
+import { createOrcaSessionId } from '../../../../shared/agent-session/identity/orca-session-address'
+import { canonicalOrcaSessionId } from '../../orchestration/addressing/session-lineage/canonical-orca-session-id'
+import { conversationRecordReader } from '../../orchestration/addressing/session-lineage/structured-session-lineage'
 import { encodeAgentSessionRecord } from '../../../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
 import { structuredAgentSessionTabId } from '../../../../shared/agent-session/view/structured-agent-session-projection'
 import { CREATE_TAB_FIELDS } from '../../../../shared/rpc-contract/structured-agent-session/structured-agent-session-create-tab-params'
-import { assertAllCleanupViewsUnverified } from '../../../inline-chat/inline-chat-uncommitted-promoter.test-fixture'
+import {
+  assertAllCleanupViewsUnverified,
+  assertCleanupViews
+} from '../../../inline-chat/inline-chat-uncommitted-promoter.test-fixture'
 import { makeTabReserveRequest } from '../../../inline-chat/inline-chat-turn-context.test-fixture'
 import { journalDomainDatabasePath } from '../../../native-chat/agent-session-journal/database/journal-host-database'
 import { migrateJournalDomainSchema } from '../../../native-chat/agent-session-journal/database/journal-domain-migrations'
@@ -27,18 +33,15 @@ import {
 } from './agent-session-tab-index-holds'
 
 const A = '11111111-1111-4111-8111-111111111111'
-const B = '22222222-2222-4222-8222-222222222222'
+const B = createOrcaSessionId(() => '22222222-2222-4222-8222-222222222222')
 const C = '33333333-3333-4333-8333-333333333333'
 const D = '44444444-4444-4444-8444-444444444444'
 const E = '55555555-5555-4555-8555-555555555555'
 
 const cleanupDirs: string[] = []
-const cleanupDbs: string[] = []
 afterEach(async () => {
-  for (const dir of cleanupDbs.splice(0)) {
-    await closeTestAgentSessionDatabase(dir)
-  }
   for (const dir of cleanupDirs.splice(0)) {
+    await closeTestAgentSessionDatabase(dir)
     rmSync(dir, { recursive: true, force: true })
   }
 })
@@ -61,13 +64,15 @@ function encodeReleased(sessionId: string, workspaceId = 'repo::C:/Repo/X') {
   )
 }
 
-function refusalOf(error: unknown) {
-  return isAgentSessionRefusalError(error) ? error.refusal : null
-}
-
 const META_OK =
   "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
-const catchRefusal = (fn: () => Promise<unknown>) => catchError(fn).then(refusalOf)
+const catchRefusal = (fn: () => Promise<unknown>) =>
+  Promise.resolve()
+    .then(fn)
+    .then(
+      () => null,
+      (error: unknown) => (isAgentSessionRefusalError(error) ? error.refusal : null)
+    )
 const setMeta = (db: SyncDatabase, key: string, value: string | Uint8Array) =>
   db.prepare('INSERT OR REPLACE INTO agent_session_store_meta VALUES (?, ?)').run(key, value)
 
@@ -79,7 +84,6 @@ async function seedWorkerStore(
 ) {
   const dir = mkdtempSync(join(tmpdir(), prefix))
   cleanupDirs.push(dir)
-  cleanupDbs.push(dir)
   const dbPath = journalDomainDatabasePath(dir)
   const seed = new SyncDatabase(dbPath)
   migrateJournalDomainSchema(seed)
@@ -112,16 +116,7 @@ async function seedWorkerStore(
       ext.close()
     }
   }
-  return { dir, dbPath, journal, store, openFresh, execExt }
-}
-
-async function catchError(fn: () => Promise<unknown>): Promise<unknown> {
-  try {
-    await fn()
-    return null
-  } catch (error) {
-    return error
-  }
+  return { dir, dbPath, journal, store, openFresh, openWith, execExt }
 }
 
 function clearedRecord(sessionId: string, replacementSessionId: string) {
@@ -194,17 +189,13 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
 
     const env = openRawJournalDomainStore([[A, encodeReleased(A)]], 'orca-r7-p1-4-')
     try {
-      env.db.exec(
-        "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
-      )
+      env.db.exec(META_OK)
       env.db.prepare("INSERT INTO agent_session_tabs VALUES ('tab-'||char(65533), X'FF', 0)").run()
       const store = env.openStore()
       const fence = makeFence()
       expect(
-        refusalOf(
-          await catchError(() =>
-            store.setSessionTabVisibility(A, true, 'tab-\ud800', { writerFence: fence })
-          )
+        await catchRefusal(() =>
+          store.setSessionTabVisibility(A, true, 'tab-\ud800', { writerFence: fence })
         )
       ).toMatchObject({
         code: 'agent_session_operation_invalid',
@@ -221,18 +212,14 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
 
       const clean = openRawJournalDomainStore([[A, encodeReleased(A)]], 'orca-r7-p1-4-clean-')
       try {
-        clean.db.exec(
-          "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
-        )
+        clean.db.exec(META_OK)
         const cleanStore = clean.openStore()
         const cleanFence = makeFence()
         expect(
-          refusalOf(
-            await catchError(() =>
-              cleanStore.setSessionTabVisibility(A, true, 'tab\u0000bad', {
-                writerFence: cleanFence
-              })
-            )
+          await catchRefusal(() =>
+            cleanStore.setSessionTabVisibility(A, true, 'tab\u0000bad', {
+              writerFence: cleanFence
+            })
           )
         ).toMatchObject({
           code: 'agent_session_operation_invalid',
@@ -272,42 +259,26 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
 
     const reloaded = await ctx.journal.loadRecords()
     expect(hasUnreadableSessionTabsState(reloaded)).toBe(true)
-    const freshStore = AgentSessionRecordStore.open({
-      journalDatabase: ctx.journal,
-      records: reloaded,
-      hostId: 'local',
-      legacySessionTabIds: []
-    })
+    const freshStore = ctx.openWith(reloaded)
     expect(freshStore.isSessionExplicitlyClosed(A)).toBe(false)
     await assertAllCleanupViewsUnverified(freshStore)
   })
 
   it('P1-6: rejects invalid background session IDs and non-canonical meta flag encodings as unreadable', async () => {
+    const recorded = (value: string) =>
+      META_OK.replace("'session_tabs_recorded','1'", `'session_tabs_recorded',${value}`)
+    const backfilled = (value: string) =>
+      META_OK.replace(
+        "'background_sessions_backfilled','1'",
+        `'background_sessions_backfilled',${value}`
+      )
     const cases: [string, string][] = [
-      [
-        'trailing space session id',
-        `INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1'),('background_sessions','["${A} "]')`
-      ],
-      [
-        'invalid non-session-id token',
-        "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1'),('background_sessions','[\"bad\"]')"
-      ],
-      [
-        'session_tabs_recorded with X FF value',
-        "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded', X'FF'),('background_sessions_backfilled','1')"
-      ],
-      [
-        'background_sessions_backfilled with X FF value',
-        "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled', X'FF')"
-      ],
-      [
-        'background_sessions_backfilled with 0 value',
-        "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','0')"
-      ],
-      [
-        'session_tabs_recorded with BLOB 1 value',
-        "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded', CAST('1' AS BLOB)),('background_sessions_backfilled','1')"
-      ]
+      ['trailing space session id', `${META_OK},('background_sessions','["${A} "]')`],
+      ['invalid non-session-id token', `${META_OK},('background_sessions','["bad"]')`],
+      ['session_tabs_recorded with X FF value', recorded("X'FF'")],
+      ['background_sessions_backfilled with X FF value', backfilled("X'FF'")],
+      ['background_sessions_backfilled with 0 value', backfilled("'0'")],
+      ['session_tabs_recorded with BLOB 1 value', recorded("CAST('1' AS BLOB)")]
     ]
     for (const [name, sql] of cases) {
       const env = openRawJournalDomainStore([[A, encodeReleased(A)]], 'orca-r7-p1-6-')
@@ -338,17 +309,13 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
     for (const sql of corruptTabInserts) {
       const env = openRawJournalDomainStore([[A, encodeReleased(A)]], 'orca-r7-p2-1-')
       try {
-        env.db.exec(
-          "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
-        )
+        env.db.exec(META_OK)
         env.db.exec(sql)
         const store = env.openStore()
         const fence = makeFence()
         expect(
-          refusalOf(
-            await catchError(() =>
-              store.setSessionTabVisibility(A, true, 'new', { writerFence: fence })
-            )
+          await catchRefusal(() =>
+            store.setSessionTabVisibility(A, true, 'new', { writerFence: fence })
           )
         ).toMatchObject({ code: 'agent_session_conflict', details: { reason: 'tabIdTaken' } })
         expect(Atomics.load(fence, 0)).toBe(1)
@@ -370,12 +337,8 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
       'orca-r7-p2-2-'
     )
     try {
-      env.db.exec(
-        "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
-      )
-      env.db
-        .prepare("INSERT INTO agent_session_store_meta VALUES ('background_sessions', ?)")
-        .run(rawCorrupt)
+      env.db.exec(META_OK)
+      setMeta(env.db, 'background_sessions', rawCorrupt)
       const store = env.openStore()
       await store.setSessionTabVisibility(B, true, 'tab-b')
       await store.setSessionTabVisibility(B, false, undefined, { background: true })
@@ -399,20 +362,14 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
       expect(reopened.isSessionExplicitlyClosed(A)).toBe(false)
       await assertAllCleanupViewsUnverified(reopened)
 
-      env.db
-        .prepare(
-          "INSERT OR REPLACE INTO agent_session_store_meta VALUES ('background_sessions_overlay', '{corrupt')"
-        )
-        .run()
+      setMeta(env.db, 'background_sessions_overlay', '{corrupt')
       const fence = makeFence()
       expect(
-        refusalOf(
-          await catchError(() =>
-            store.setSessionTabVisibility(B, false, undefined, {
-              background: true,
-              writerFence: fence
-            })
-          )
+        await catchRefusal(() =>
+          store.setSessionTabVisibility(B, false, undefined, {
+            background: true,
+            writerFence: fence
+          })
         )
       ).toMatchObject({
         code: 'agent_session_journal_unreadable',
@@ -481,18 +438,8 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
     }
 
     for (const rawValue of malformedValues) {
-      const rec = await seedWorkerStore(
-        'orca-r16-p1-1-rec-',
-        [A, B],
-        (db) => {
-          db.prepare(
-            "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded', ?)"
-          ).run(rawValue)
-          db.exec(
-            "INSERT INTO agent_session_store_meta VALUES ('background_sessions_backfilled','1')"
-          )
-        },
-        false
+      const rec = await seedWorkerStore('orca-r16-p1-1-rec-', [A, B], (db) =>
+        setMeta(db, 'session_tabs_recorded', rawValue)
       )
       const beforeRec = readMetaRaw(rec.dbPath, 'session_tabs_recorded')
       const fence = makeFence()
@@ -512,16 +459,8 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
       expect(freshRec.isSessionExplicitlyClosed(A)).toBe(false)
       await assertAllCleanupViewsUnverified(freshRec)
 
-      const bg = await seedWorkerStore(
-        'orca-r16-p1-1-bg-',
-        [A],
-        (db) => {
-          db.exec("INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1')")
-          db.prepare(
-            "INSERT INTO agent_session_store_meta VALUES ('background_sessions_backfilled', ?)"
-          ).run(rawValue)
-        },
-        false
+      const bg = await seedWorkerStore('orca-r16-p1-1-bg-', [A], (db) =>
+        setMeta(db, 'background_sessions_backfilled', rawValue)
       )
       const beforeBg = readMetaRaw(bg.dbPath, 'background_sessions_backfilled')
       expect(
@@ -699,6 +638,45 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
     }
   })
 
+  it.each(['tab', 'background', 'mixed', 'missing'])(
+    'reconciles externally committed %s owners in every cleanup view',
+    async (kind) => {
+      const ctx = await seedWorkerStore('orca-r9-owner-', kind === 'mixed' ? [A, B] : [B], (db) =>
+        db.prepare("INSERT INTO agent_session_tabs VALUES ('tab-b',?,0)").run(B)
+      )
+      await assertCleanupViews(ctx.store, 'waiting', async () => {
+        ctx.execExt((db) => {
+          db.exec('BEGIN IMMEDIATE')
+          if (kind === 'mixed') {
+            db.prepare(
+              "UPDATE agent_session_records SET record_json=json_set(record_json,'$.updatedAt',30000) WHERE session_id=?"
+            ).run(B)
+          } else {
+            db.prepare('INSERT INTO agent_session_records VALUES (?,?)').run(A, encodeReleased(A))
+          }
+          if (kind === 'missing') {
+            db.exec(
+              "DELETE FROM agent_session_store_meta WHERE key='session_tabs_recorded'; DELETE FROM agent_session_tabs"
+            )
+          }
+          if (kind === 'background') {
+            setMeta(db, 'background_sessions', JSON.stringify([A]))
+          } else {
+            db.prepare("INSERT INTO agent_session_tabs VALUES ('tab-a',?,1)").run(A)
+          }
+          db.exec('COMMIT')
+        })
+        await ctx.store.setSessionTabVisibility(B, true, 'tab-b')
+      })
+      const fresh = await ctx.openFresh()
+      for (const store of [ctx.store, fresh]) {
+        expect(store.isSessionInBackground(A)).toBe(kind === 'background')
+        expect(store.isSessionTabVisible(A)).toBe(kind !== 'background')
+      }
+      await assertCleanupViews(fresh, 'waiting')
+    }
+  )
+
   it('Stage 2 R8 P1-6, P1-7 & P1-8: protects unrecorded rows, removes fg/bg overlap atomically, and propagates targeted unreadable records', async () => {
     for (const marker of ['missing', '0'] as const) {
       const ctx = await seedWorkerStore(
@@ -738,6 +716,15 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
       ).toMatchObject({ code: 'agent_session_conflict', details: { reason: 'tabIdTaken' } })
       expect(Atomics.load(fenceE, 0)).toBe(1)
       if (marker === 'missing') {
+        for (const background of [false, true]) {
+          const writerFence = makeFence()
+          expect(
+            await catchRefusal(() =>
+              ctx.store.setSessionTabVisibility(A, false, undefined, { background, writerFence })
+            )
+          ).toMatchObject({ code: 'agent_session_journal_unreadable' })
+          expect(Atomics.load(writerFence, 0)).toBe(1)
+        }
         await ctx.store.setSessionTabVisibility(B, true, 'tab-b')
         const fresh = await ctx.openFresh()
         expect(ctx.store.isSessionTabVisible(A)).toBe(true)
@@ -777,6 +764,36 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
         2
       )
     })
+    twinRec.execExt((db) => db.exec('DELETE FROM agent_session_records'))
+    await twinRec.store.setSessionTabVisibility(A, false)
+    for (const store of [twinRec.store, await twinRec.openFresh()]) {
+      expect(store.isSessionUnreadable(A)).toBe(false)
+      expect(store.selectWritableRecord(A).kind).toBe('missing')
+      await assertCleanupViews(store, 'none')
+    }
+  })
+
+  it('keeps targeted ambiguous clear edges and unparseable evidence in sync with reload', async () => {
+    const ctx = await seedWorkerStore('orca-r9-clear-', [A, B])
+    ctx.execExt((db) =>
+      db
+        .prepare('INSERT INTO agent_session_records VALUES (?,?)')
+        .run(Buffer.from(A), JSON.stringify(encodeAgentSessionRecord(clearedRecord(A, B))))
+    )
+    await ctx.store.setSessionTabVisibility(A, false)
+    for (const store of [ctx.store, await ctx.openFresh()]) {
+      expect(store.listClearedFrom(B)).toEqual([A])
+      expect(canonicalOrcaSessionId(B, conversationRecordReader(store))).toBe(A)
+    }
+    ctx.execExt((db) => {
+      db.prepare('DELETE FROM agent_session_records WHERE session_id=?').run(Buffer.from(A))
+      db.prepare("UPDATE agent_session_records SET record_json='{' WHERE session_id=?").run(A)
+    })
+    await ctx.store.setSessionTabVisibility(A, false)
+    for (const store of [ctx.store, await ctx.openFresh()]) {
+      expect(store.listClearedFrom(B)).toEqual([])
+      expect(store.hasUnparseableClearPredecessors()).toBe(true)
+    }
   })
 
   it('Stage 2 R8 P2-2: rejects malformed bulk showSessionTabs IDs atomically and validates surfaceTabId before replay', async () => {

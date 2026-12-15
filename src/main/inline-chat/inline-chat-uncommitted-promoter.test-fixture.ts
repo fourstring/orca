@@ -7,7 +7,6 @@ import type { AgentSessionRecordStore } from '../runtime/agent-session/records/a
 import type { RuntimeStore } from '../runtime/construction/runtime-store-contract'
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import { createBotUsageLimitHoldChecker } from '../workspaces/cleanup/workspace-cleanup-bot-usage-limit'
-import type { OpenChatIndexStore } from '../workspaces/cleanup/workspace-cleanup-open-chat-index'
 import { decideWorkspaceCleanups } from '../workspaces/cleanup/workspace-cleanup-removal-step'
 import { buildCleanupHoldSuite } from './inline-chat-trunk-keep-alive.test-fixture'
 import {
@@ -259,10 +258,16 @@ export async function createPromoterTestRepo(
   }
 }
 
-export async function assertAllCleanupViewsUnverified(
-  store: AgentSessionRecordStore
-): Promise<void> {
-  const { repo, targets, candidates } = buildCleanupHoldSuite()
+export const assertAllCleanupViewsUnverified = (store: AgentSessionRecordStore) =>
+  assertCleanupViews(store, 'unverified')
+
+export async function assertCleanupViews(
+  store: AgentSessionRecordStore,
+  expected: 'waiting' | 'none' | 'unverified',
+  change?: () => Promise<void>
+) {
+  const { repo, targets, candidates } =
+    expected === 'unverified' ? buildCleanupHoldSuite() : buildCleanupHoldSuite('c:\\repo\\x')
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal RuntimeStore for usage-limit checker.
   const runtimeStore = {
     getRepos: () => [repo],
@@ -284,12 +289,8 @@ export async function assertAllCleanupViewsUnverified(
     isSessionUnreadable: store.isSessionUnreadable,
     hasUnreadableOpenHoldForWorkspace: store.hasUnreadableOpenHoldForWorkspace
   }
-  const views: OpenChatIndexStore[] = [
-    store,
-    { ...base, onRecordsChanged: store.onRecordsChanged },
-    base
-  ]
-  for (const [i, view] of views.entries()) {
+  const subscribed = { ...base, onRecordsChanged: store.onRecordsChanged }
+  for (const view of [subscribed, store, base]) {
     const checker = createBotUsageLimitHoldChecker({
       store: runtimeStore,
       getHost: () => ({
@@ -298,17 +299,17 @@ export async function assertAllCleanupViewsUnverified(
       })
     })
     try {
-      const checks = await Promise.all(targets.map((t) => checker.checkWorkspace({ ...t, repo })))
-      expect(checks).toEqual(targets.map(() => 'unverified'))
-      if (i === 0) {
-        const res = await decideWorkspaceCleanups(runtime, candidates, 1e10, {
-          store: runtimeStore,
-          usageLimitChecker: checker
-        })
-        expect(res).toEqual(
-          targets.map(() => ({ action: 'keep', cause: 'bot-storage-unverified', reason: 'merged' }))
-        )
+      if (view === subscribed && change) {
+        expect(await checker.checkWorkspace({ ...targets[0]!, repo })).toBe('none')
+        await change()
       }
+      const checks = await Promise.all(targets.map((t) => checker.checkWorkspace({ ...t, repo })))
+      expect(checks).toEqual(targets.map(() => expected))
+      const options = { store: runtimeStore, usageLimitChecker: checker }
+      const res = await decideWorkspaceCleanups(runtime, candidates, 1e10, options)
+      const cause = expected === 'waiting' ? 'bot-work-active' : 'bot-storage-unverified'
+      const decision = expected === 'none' ? { action: 'delete' } : { action: 'keep', cause }
+      expect(res).toEqual(targets.map(() => ({ ...decision, reason: 'merged' })))
     } finally {
       checker.dispose()
     }

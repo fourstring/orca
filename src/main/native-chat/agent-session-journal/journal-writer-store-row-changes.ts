@@ -1,6 +1,7 @@
 // Publish drafts only after row commit so readers never see changes that can roll back.
 
 import { isDeepStrictEqual } from 'node:util'
+import type { UnreadableWithLineage } from '../../runtime/agent-session/records/agent-session-record-lineage'
 import { encodeAgentSessionRecord } from '../../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
 import {
   hasUnreadableSessionTabsState,
@@ -23,10 +24,10 @@ import type {
 } from '../../runtime/agent-session/records/agent-session-tab-table'
 
 type KeyedRowWrites = { upsert: [key: string, json: string][]; remove: string[] }
-export type AgentSessionUnreadableRecord =
-  AgentSessionStoreState['unreadableRecords'] extends Map<string, infer Entry> ? Entry : never
+export type AgentSessionUnreadableRecord = UnreadableWithLineage
 export type RecordRowWrites = KeyedRowWrites & {
   unreadableUpsert?: [key: string, entry: AgentSessionUnreadableRecord][]
+  unreadableRemove?: string[]
 }
 
 export type AgentSessionTabProtectionSnapshot = {
@@ -99,7 +100,7 @@ export function agentSessionStoreRowChanges(
   published: AgentSessionStoreState,
   draft: AgentSessionStoreState
 ): AgentSessionStoreRowWrites | null {
-  const records = serializeChangedRows(
+  const records: RecordRowWrites = serializeChangedRows(
     published.records,
     draft.records,
     (sessionId, written) => isReadableAgentSessionStoreRecord(sessionId, written),
@@ -138,6 +139,12 @@ export function agentSessionStoreRowChanges(
   }
   const unreadableUpsert: [string, AgentSessionUnreadableRecord][] = []
   if (published.unreadableRecords !== draft.unreadableRecords) {
+    const removed = [...published.unreadableRecords.keys()].filter(
+      (id) => !draft.unreadableRecords.has(id)
+    )
+    if (removed.length) {
+      records.unreadableRemove = removed
+    }
     for (const [key, entry] of draft.unreadableRecords) {
       const prior = published.unreadableRecords.get(key)
       if (prior !== entry && !isDeepStrictEqual(prior, entry)) {
@@ -152,6 +159,7 @@ export function agentSessionStoreRowChanges(
   const changed =
     records.upsert.length > 0 ||
     records.remove.length > 0 ||
+    records.unreadableRemove !== undefined ||
     unreadableUpsert.length > 0 ||
     operations.upsert.length > 0 ||
     operations.remove.length > 0 ||
@@ -266,23 +274,13 @@ export function buildAcknowledgedStoreRows(args: {
   operationKeys: readonly string[]
   authoritativeSessionTabs: AgentSessionStoreRowWrites['sessionTabs']
 }): AgentSessionStoreRowWrites {
-  const {
-    writes,
-    draft,
-    touchedOperationsRemove,
-    recordIds,
-    operationKeys,
-    authoritativeSessionTabs
-  } = args
-  const unreadableUpsert: [string, AgentSessionUnreadableRecord][] = [
-    ...draft.unreadableRecords.entries()
-  ]
+  const { writes, draft, touchedOperationsRemove, recordIds, operationKeys } = args
   const acknowledged: AgentSessionStoreRowWrites = {
     ...writes,
     records: {
       upsert: [...writes.records.upsert],
       remove: [...writes.records.remove],
-      ...(unreadableUpsert.length > 0 ? { unreadableUpsert } : {})
+      ...(draft.unreadableRecords.size ? { unreadableUpsert: [...draft.unreadableRecords] } : {})
     },
     operations: {
       upsert: [...writes.operations.upsert],
@@ -290,10 +288,14 @@ export function buildAcknowledgedStoreRows(args: {
         (key) => !writes.operations.upsert.some(([id]) => id === key)
       )
     },
-    sessionTabs: authoritativeSessionTabs
+    sessionTabs: args.authoritativeSessionTabs
   }
+  const alreadyWritten = new Set([
+    ...writes.records.upsert.map(([id]) => id),
+    ...writes.records.remove
+  ])
   for (const id of recordIds) {
-    if (acknowledged.records.upsert.some(([key]) => key === id)) {
+    if (alreadyWritten.has(id)) {
       continue
     }
     const record = draft.records.get(id)

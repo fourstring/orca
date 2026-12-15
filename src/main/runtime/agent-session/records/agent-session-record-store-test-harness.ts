@@ -25,6 +25,7 @@ import {
   type JournalSqlDatabaseRead
 } from '../../../native-chat/agent-session-journal/journal-sql-database-read'
 import { applyJournalWriterStoreEffect } from '../../../native-chat/agent-session-journal/journal-writer-store-effect'
+import { JournalSqlBatch } from '../../../native-chat/agent-session-journal/journal-sql-batch'
 import type {
   JournalWriterEffect,
   JournalWriterStoreResult
@@ -171,19 +172,16 @@ function makeSqliteEffectsJournalDatabase(
     },
     forgetChat: async (_sessionId: string, work: () => Promise<boolean>) => work(),
     effects: async (effects: readonly JournalWriterEffect[]) => {
-      db.exec('BEGIN IMMEDIATE')
-      try {
-        const res: JournalWriterStoreResult[] = effects.flatMap((effect) =>
+      const { outcomes } = await new JournalSqlBatch(db).run([effects], (group) =>
+        group.flatMap((effect): JournalWriterStoreResult[] =>
           effect.kind === 'store' ? [applyJournalWriterStoreEffect(db, effect)] : []
         )
-        db.exec('COMMIT')
-        return res
-      } catch (error) {
-        if (db.isTransaction) {
-          db.exec('ROLLBACK')
-        }
-        throw error
+      )
+      const outcome = outcomes[0]!
+      if (!outcome.committed) {
+        throw outcome.error
       }
+      return outcome.value
     }
   } as unknown as JournalSqlDatabase
 }

@@ -273,20 +273,20 @@ export const anchored = (sL: number, sC: number, eL: number, eC: number) => ({
 export const gitExitError = (code: number, message: string): Error & { code: number } =>
   Object.assign(new Error(message), { code })
 
-export function buildCleanupHoldSuite(): {
-  repo: Repo
-  targets: { worktreeId: string; path: string }[]
-  candidates: WorkspaceCleanupWorkspace[]
-} {
+export function buildCleanupHoldSuite(...paths: string[]) {
   const repo: Repo = { id: 'repo', path: 'C:/Repo', displayName: 'r', badgeColor: '#0', addedAt: 0 }
-  const targets = [
-    '\\\\wsl$\\Ubuntu\\home\\user\\repo',
-    '\\\\wsl.localhost\\Ubuntu\\home\\user\\repo',
-    '//wsl.localhost/ubuntu/home/user/repo',
-    '\\\\?\\UNC\\wsl$\\Ubuntu\\home\\user\\repo',
-    '\\\\wsl$\\Debian\\home\\user\\repo',
-    'C:/Repo/Other'
-  ].map((path) => ({ worktreeId: `repo::${path}`, path }))
+  const targets = (
+    paths.length
+      ? paths
+      : [
+          '\\\\wsl$\\Ubuntu\\home\\user\\repo',
+          '\\\\wsl.localhost\\Ubuntu\\home\\user\\repo',
+          '//wsl.localhost/ubuntu/home/user/repo',
+          '\\\\?\\UNC\\wsl$\\Ubuntu\\home\\user\\repo',
+          '\\\\wsl$\\Debian\\home\\user\\repo',
+          'C:/Repo/Other'
+        ]
+  ).map((path) => ({ worktreeId: `repo::${path}`, path }))
   const rules = { ...getDefaultWorkspaceCleanupRules(), merged: { enabled: true } }
   const candidates: WorkspaceCleanupWorkspace[] = targets.map((t) => ({
     ref: { ...t, repoId: 'repo', repoName: 'r', displayName: 'f', branch: 'f' },

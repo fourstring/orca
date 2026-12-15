@@ -43,6 +43,7 @@ export async function sweepOrphanedInlineChatSessions(
   deps: SweepOrphanedInlineChatSessionsDeps
 ): Promise<SweepOrphanedInlineChatSessionsResult> {
   const logger = deps.logger ?? console
+  const disposed = () => deps.signal?.aborted || deps.isDisposed?.()
   const skip = (
     skippedReason: InlineChatOrphanSweepSkipReason
   ): SweepOrphanedInlineChatSessionsResult => ({
@@ -50,7 +51,7 @@ export async function sweepOrphanedInlineChatSessions(
     skippedReason,
     inspectedCount: 0
   })
-  if (deps.isDisposed?.()) {
+  if (disposed()) {
     return skip('disposed')
   }
   const { inlineChatDb } = deps
@@ -73,7 +74,7 @@ export async function sweepOrphanedInlineChatSessions(
     )
     return skip('inline-db-read-failed')
   }
-  if (deps.isDisposed?.()) {
+  if (disposed()) {
     return skip('disposed')
   }
   if (!inlineChatDb.isOpen()) {
@@ -94,7 +95,7 @@ export async function sweepOrphanedInlineChatSessions(
   if (!(await inlineChatDb.checkIntegrity(generationFence))) {
     return skip('inline-db-integrity-failed')
   }
-  if (deps.isDisposed?.()) {
+  if (disposed()) {
     return skip('disposed')
   }
   if (
@@ -128,7 +129,7 @@ export async function sweepOrphanedInlineChatSessions(
 
   const isSweepFenceValid = (): InlineChatOrphanSweepHost | null => {
     if (
-      deps.isDisposed?.() ||
+      disposed() ||
       !inlineChatDb.isOpen() ||
       inlineChatDb.readOnly ||
       inlineChatDb.fileReplaced ||
@@ -147,7 +148,7 @@ export async function sweepOrphanedInlineChatSessions(
 
   if (!isSweepFenceValid()) {
     return skip(
-      deps.isDisposed?.()
+      disposed()
         ? 'disposed'
         : !inlineChatDb.isOpen()
           ? 'inline-db-closed'
@@ -184,7 +185,7 @@ export async function sweepOrphanedInlineChatSessions(
       aborted = true
       return
     }
-    const sessionGuard = beginInlineChatOrphanDeleteGuard(candidate.sessionId)
+    const sessionGuard = beginInlineChatOrphanDeleteGuard(candidate.sessionId, host, deps.signal)
     if (!sessionGuard) {
       return
     }
@@ -242,6 +243,12 @@ export async function sweepOrphanedInlineChatSessions(
       try {
         const outcome = await deps.deleteSession(candidate.sessionId, {
           expectedHost: activeHost,
+          inlineChatGuard: sessionGuard.guard(inlineChatDb, openState),
+          orphanGuard: {
+            expectedCreatedAt: candidate.createdAt,
+            minCreatedAtExclusive: dbCreatedAt,
+            maxLastUsedAtInclusive: now() - minAgeMs
+          },
           isDisposed: () => aborted || isSweepFenceValid() === null || !sessionGuard.isValid(),
           admitDelete: admitOrphanDelete,
           isStillEligibleSync: isCandidateEligibleSync,

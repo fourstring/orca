@@ -13,7 +13,10 @@ import type {
   InlineChatBridgeDeleteAnchorResult,
   InlineChatBridgeDeleteThreadResult
 } from './inline-chat-session-bridge-types'
-import type { InlineChatSessionDeleteFence } from './inline-chat-session-rollback'
+import {
+  observeInlineChatDeletion,
+  type InlineChatSessionDeleteFence
+} from './inline-chat-session-rollback'
 
 export type InlineChatDeleteHost = {
   deps: {
@@ -74,7 +77,7 @@ async function resolveExpectedDeleteHost(
 async function deleteThreadSessionFenced(
   deps: InlineChatDeletionDeps,
   thread: InlineChatThreadRecord,
-  deleteOpenGeneration: string,
+  openState: InlineChatDbOpenState,
   expectedHost: InlineChatDeleteHost | null
 ): Promise<OrcaChatDeleteResult> {
   const requireHost = deps.requireHost === true
@@ -83,7 +86,7 @@ async function deleteThreadSessionFenced(
     deps.db.isOpen() &&
     !deps.db.readOnly &&
     !deps.db.fileReplaced &&
-    deps.db.openGeneration === deleteOpenGeneration &&
+    deps.db.openGeneration === openState.openGeneration &&
     (!expectedHost ||
       ((!deps.getHost || deps.getHost() === expectedHost) && !expectedHost.deps.store.readOnly))
   const isStillEligibleSync = (): boolean =>
@@ -99,7 +102,7 @@ async function deleteThreadSessionFenced(
     }
     try {
       const verified = await deps.db.getThreadBySessionId(thread.sessionId, {
-        expectedOpenGeneration: deleteOpenGeneration,
+        expectedOpenGeneration: openState.openGeneration,
         requireWritable: true
       })
       return (
@@ -126,24 +129,30 @@ async function deleteThreadSessionFenced(
   if (!preAdmitted) {
     return { outcome: 'refused', reason: 'unavailable' }
   }
-  const result = await deps.deleteSession(thread.sessionId, {
-    ...(expectedHost ? { expectedHost } : {}),
-    isDisposed: () => !isLifetimeValid(),
-    isStillEligibleSync,
-    admitDelete,
-    singleSessionOnly: true,
-    purposePolicy: 'inline-chat-only'
-  })
-  if (capturedDbError !== null) {
-    throw capturedDbError
+  const observer = observeInlineChatDeletion(thread.sessionId, expectedHost)
+  try {
+    const result = await deps.deleteSession(thread.sessionId, {
+      expectedHost: expectedHost ?? undefined,
+      inlineChatGuard: observer.guard(deps.db, openState, thread),
+      isDisposed: () => !isLifetimeValid(),
+      isStillEligibleSync,
+      admitDelete,
+      singleSessionOnly: true,
+      purposePolicy: 'inline-chat-only'
+    })
+    if (capturedDbError !== null) {
+      throw capturedDbError
+    }
+    return result
+  } finally {
+    observer.release()
   }
-  return result
 }
 
 async function deleteAnchorSessionsSequentially(
   deps: InlineChatDeletionDeps,
   threads: readonly InlineChatThreadRecord[],
-  deleteOpenGeneration: string,
+  openState: InlineChatDbOpenState,
   expectedHost: InlineChatDeleteHost | null,
   index = 0,
   deletedThreads: InlineChatThreadRecord[] = []
@@ -155,7 +164,7 @@ async function deleteAnchorSessionsSequentially(
     return { deletedThreads, refusedReason: null }
   }
   const thread = threads[index]!
-  const outcome = await deleteThreadSessionFenced(deps, thread, deleteOpenGeneration, expectedHost)
+  const outcome = await deleteThreadSessionFenced(deps, thread, openState, expectedHost)
   if (outcome.outcome === 'refused' && outcome.reason !== 'not-found') {
     return { deletedThreads, refusedReason: outcome.reason }
   }
@@ -163,7 +172,7 @@ async function deleteAnchorSessionsSequentially(
   return deleteAnchorSessionsSequentially(
     deps,
     threads,
-    deleteOpenGeneration,
+    openState,
     expectedHost,
     index + 1,
     deletedThreads
@@ -186,12 +195,7 @@ export async function deleteInlineChatThreadAcrossDbs(
   if (deps.requireHost && !expectedHost) {
     return { outcome: 'refused', reason: 'unavailable' }
   }
-  const deleteResult = await deleteThreadSessionFenced(
-    deps,
-    thread,
-    openState.openGeneration,
-    expectedHost
-  )
+  const deleteResult = await deleteThreadSessionFenced(deps, thread, openState, expectedHost)
   if (deleteResult.outcome === 'refused' && deleteResult.reason !== 'not-found') {
     return { outcome: 'refused', reason: deleteResult.reason }
   }
@@ -234,7 +238,7 @@ export async function deleteInlineChatAnchorAcrossDbs(
   const { deletedThreads, refusedReason } = await deleteAnchorSessionsSequentially(
     deps,
     threads,
-    openState.openGeneration,
+    openState,
     expectedHost
   )
   if (refusedReason !== null) {

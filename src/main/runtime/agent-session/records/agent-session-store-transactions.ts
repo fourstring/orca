@@ -285,11 +285,15 @@ export class AgentSessionStoreTransactions {
       return
     }
     const heldBefore = this.published.records.size > 0 || this.published.unreadableRecords.size > 0
-    const unreadableIds = writes.records.unreadableUpsert?.map(([id]) => id) ?? []
-    const effectiveRecords =
-      unreadableIds.length > 0
-        ? { upsert: writes.records.upsert, remove: [...writes.records.remove, ...unreadableIds] }
-        : writes.records
+    const { upsert, remove, unreadableUpsert, unreadableRemove } = writes.records
+    const effectiveRecords = {
+      upsert,
+      remove: [
+        ...remove,
+        ...(unreadableUpsert?.map(([id]) => id) ?? []),
+        ...(unreadableRemove?.filter((id) => !draft.records.has(id)) ?? [])
+      ]
+    }
     const changes = agentSessionStoreCacheChanges(published, draft, writes)
     if (changes.senderIdentity) {
       this.senderIdentityRevision++
@@ -304,12 +308,8 @@ export class AgentSessionStoreTransactions {
       this.published = draft
     }
     this.leaseHolders.applyCommitted(this.published, effectiveRecords)
-    this.keyIndexes.applyCommitted(
-      published,
-      this.published,
-      effectiveRecords,
-      published.unreadableRecords !== draft.unreadableRecords || unreadableIds.length > 0
-    )
+    const unreadableChanged = published.unreadableRecords !== draft.unreadableRecords
+    this.keyIndexes.applyCommitted(published, this.published, effectiveRecords, unreadableChanged)
     notifyAgentSessionStoreCacheChanges(published, draft, writes)
     changes.deaths.forEach((id) => this.deathEvidenceListeners.forEach((l) => l(id)))
     const heldNow = this.published.records.size > 0 || this.published.unreadableRecords.size > 0
