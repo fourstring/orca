@@ -2,6 +2,47 @@ import type {
   ResolvedInlineAnchor,
   ResolveInlineChatsForFileResult
 } from '../../../../shared/inline-chat/inline-chat-types'
+import type { InlineChatRevealAnchorOutcome } from './inline-chat-reveal-contract'
+
+const runningReveals = new WeakMap<object, () => void>()
+
+export function settleDiffReveal(
+  diff: object,
+  signal: AbortSignal | undefined,
+  observe: () => boolean | null
+): Promise<InlineChatRevealAnchorOutcome> {
+  runningReveals.get(diff)?.()
+  return new Promise((resolve) => {
+    let frame = 0
+    const finish = (handled: boolean) => {
+      if (runningReveals.get(diff) !== cancel) {
+        return
+      }
+      runningReveals.delete(diff)
+      window.cancelAnimationFrame(frame)
+      window.clearTimeout(timeout)
+      signal?.removeEventListener('abort', cancel)
+      resolve(handled ? { handled: true } : { handled: false, reason: 'unavailable' })
+    }
+    const cancel = () => finish(false)
+    const timeout = window.setTimeout(cancel, 5000)
+    runningReveals.set(diff, cancel)
+    signal?.addEventListener('abort', cancel, { once: true })
+    const check = () => {
+      try {
+        const status = signal?.aborted ? false : observe()
+        if (status === null && runningReveals.get(diff) === cancel) {
+          frame = window.requestAnimationFrame(check)
+        } else {
+          finish(status === true)
+        }
+      } catch {
+        cancel()
+      }
+    }
+    check()
+  })
+}
 
 export type RenderedDiffLimitState = 'limited' | 'unrestricted'
 
@@ -139,6 +180,33 @@ export function lookupRenderedDiffLimitState(args: {
 }
 
 export type InlineChatDiffSide = 'original' | 'modified'
+
+export type InlineChatFileBaselineLike = { content: string; isBinary: boolean }
+export type InlineChatDiffBaselineLike = {
+  originalContent: string
+  modifiedContent: string
+  originalIsBinary: boolean
+  modifiedIsBinary: boolean
+}
+
+export function resolveInlineChatFileBaselineText(
+  fileContent: InlineChatFileBaselineLike | null | undefined
+): string | null {
+  return fileContent && !fileContent.isBinary ? fileContent.content : null
+}
+
+export function resolveInlineChatDiffBaselineText(
+  diffContent: InlineChatDiffBaselineLike | null | undefined,
+  side: InlineChatDiffSide
+): string | null {
+  if (!diffContent) {
+    return null
+  }
+  if (side === 'original') {
+    return diffContent.originalIsBinary ? null : diffContent.originalContent
+  }
+  return diffContent.modifiedIsBinary ? null : diffContent.modifiedContent
+}
 
 export type MergedDiffInlineAnchor = {
   anchor: ResolvedInlineAnchor

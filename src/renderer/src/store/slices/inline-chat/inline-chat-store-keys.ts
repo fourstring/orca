@@ -5,6 +5,26 @@ import {
 } from '../../../../../shared/execution-host/execution-host'
 import { validateInlineChatRelativePath } from '../../../../../shared/inline-chat/inline-chat-path-validation'
 import type { InlineChatViewTarget } from '../../../../../shared/inline-chat/inline-chat-types'
+import type { GitStagingArea } from '../../../../../shared/git/status/git-status-types'
+
+export type InlineChatSectionOwner = {
+  key: string
+  area?: GitStagingArea
+  generation: symbol
+  modelGeneration: number
+  viewStateId: string
+}
+
+export function sameSectionOwner(left?: InlineChatSectionOwner, right?: InlineChatSectionOwner) {
+  return (
+    left === right ||
+    (left?.key === right?.key &&
+      left?.area === right?.area &&
+      left?.generation === right?.generation &&
+      left?.modelGeneration === right?.modelGeneration &&
+      left?.viewStateId === right?.viewStateId)
+  )
+}
 import { getRuntimeTargetForFileOwner } from '@/lib/files/access/file-owner-runtime-target'
 import { resolveOwner } from '@/lib/workspace/ownership/resolve-owner'
 import type { WorktreeOperationRouteState } from '@/lib/workspace/ownership/worktree-operation-route'

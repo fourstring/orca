@@ -141,11 +141,10 @@ export function useInlineChatDrawerController(
   })
 
   const clearActionErrorRef = useRef<() => void>(() => {})
-  const resetActionError = useCallback(() => {
-    clearActionErrorRef.current()
-  }, [])
+  const resetActionError = useCallback(() => clearActionErrorRef.current(), [])
 
   const resolution = useInlineChatDrawerResolution({
+    sectionStale: Boolean(sectionKey && primaryTargetStale),
     scopeKey: ownerKey,
     hostId,
     worktree,
@@ -181,6 +180,7 @@ export function useInlineChatDrawerController(
       return
     }
     guardMatchingFloatingWindowForLargeDiffLimit(useAppStore.getState(), {
+      sectionKey,
       hostId,
       normalizedWorktree: resolution.normalizedWorktree,
       worktreeId,
@@ -206,6 +206,7 @@ export function useInlineChatDrawerController(
     resolution.primaryRequest,
     resolution.primaryViewTargetKey,
     shouldGuardDiffLimit,
+    sectionKey,
     viewStateId,
     worktreeId
   ])
@@ -230,6 +231,7 @@ export function useInlineChatDrawerController(
   })
 
   const actions = useInlineChatDrawerActions({
+    section: params.section,
     ...resolution,
     ownerEpoch,
     targetGenerationKey,

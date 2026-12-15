@@ -1,7 +1,15 @@
 // @vitest-environment happy-dom
 
 import { Editor } from '@tiptap/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { act, renderHook } from '@testing-library/react'
+import { useState } from 'react'
+import { FIXTURE_ANCHORED_COMMIT } from '@/components/inline-chat/inline-chat-drawer-data.test-fixture'
+import { buildInlineChatRevealAnchorRequest } from '@/components/inline-chat/inline-chat-reveal-contract'
+import { revealInlineChatAnchorViaRegisteredSurface } from '@/components/inline-chat/inline-chat-surface-registry'
+import { useSectionNavigation } from '../combined-diff/scroll-viewport/combined-diff-section-list'
+import { usePendingSectionReveal } from '../diff/sections/diff-section-item-props'
+import { revealDiffInlineChatAnchor } from '../diff/monaco-view/diff-viewer-props'
 import { resolveMarkdownVisibleSelectionToSourceRange } from '@/components/inline-chat/markdown/markdown-inline-anchor-mapper'
 import { extractFrontMatter } from '../markdown/source-scanning/markdown-frontmatter'
 import { createRichMarkdownEditorCodec } from '../rich-markdown/document/rich-markdown-source-transport'
@@ -22,6 +30,156 @@ import { buildInlineChatDirtyBufferSafely } from './inline-chat-selection-opener
 
 const HEAD_SHA = '1111111111111111111111111111111111111111'
 const COMMIT_SHA = '3333333333333333333333333333333333333333'
+
+vi.mock('../diff/sections/DiffSectionItem', () => ({}))
+
+describe('combined diff reveal lifecycle', () => {
+  const sectionKey = 'staged:app.ts'
+  const request = buildInlineChatRevealAnchorRequest({
+    anchor: FIXTURE_ANCHORED_COMMIT,
+    fileId: 'tab',
+    viewStateId: 'pane',
+    filePath: '/repo/app.ts',
+    relativePath: 'app.ts',
+    surfaceKind: 'monaco-diff-original',
+    viewTarget: { kind: 'commit', commitSha: HEAD_SHA },
+    sectionKey,
+    side: 'original'
+  })
+
+  it.each([true, false])(
+    'retains offscreen original across collapse and unresolved layout, then returns the effective result (%s)',
+    async (sideBySide) => {
+      const editor = { getModel: () => row }
+      const row = {
+        key: sectionKey,
+        path: 'app.ts',
+        status: 'modified',
+        originalContent: '',
+        modifiedContent: '',
+        dirty: false,
+        loading: false,
+        diffResult: null,
+        largeDiffRenderLimit: null
+      }
+      const positions: number[] = []
+      const initialProps: { mounted: boolean; layout: boolean | null } = {
+        mounted: false,
+        layout: null
+      }
+      const hook = renderHook(
+        ({ mounted, layout }) => {
+          const [collapsed, setCollapsed] = useState(true)
+          const navigation = useSectionNavigation(
+            [{ ...row, collapsed }],
+            { scrollToIndex: (index) => positions.push(index) },
+            () => setCollapsed(false),
+            true,
+            'tab',
+            'pane'
+          )
+          usePendingSectionReveal(
+            navigation,
+            sectionKey,
+            mounted ? editor : null,
+            layout,
+            undefined,
+            false,
+            () => (layout ? { handled: true } : { handled: false, reason: 'requires-side-by-side' })
+          )
+          return { pending: navigation.pending, collapsed }
+        },
+        { initialProps }
+      )
+      try {
+        let outcome: ReturnType<typeof revealInlineChatAnchorViaRegisteredSurface> | undefined
+        act(() => {
+          outcome = revealInlineChatAnchorViaRegisteredSurface(request)
+        })
+        expect(hook.result.current).toMatchObject({ pending: request, collapsed: false })
+        expect(positions).toEqual([0])
+        hook.rerender({ mounted: true, layout: null })
+        expect(hook.result.current.pending).toBe(request)
+        await act(async () => hook.rerender({ mounted: true, layout: sideBySide }))
+        expect(await outcome).toEqual(
+          sideBySide ? { handled: true } : { handled: false, reason: 'requires-side-by-side' }
+        )
+      } finally {
+        hook.unmount()
+      }
+    }
+  )
+
+  it('waits for the first diff, visible range and measured row height; cancels on replacement, disposal or timeout', async () => {
+    vi.useFakeTimers()
+    const viewport = document.createElement('div')
+    viewport.dataset.combinedDiffViewport = ''
+    const node = document.createElement('div')
+    viewport.append(node)
+    document.body.append(viewport)
+    let measured = 200
+    Object.defineProperty(viewport, 'clientHeight', { value: 500 })
+    Object.defineProperty(node, 'clientHeight', { get: () => measured })
+    node.getBoundingClientRect = () =>
+      DOMRect.fromRect({ y: -viewport.scrollTop, height: measured })
+    let model = { getLineCount: () => 100 }
+    let ready = false
+    let unfolded = false
+    let visible = false
+    let focused = false
+    const pane = {
+      getContainerDomNode: () => node,
+      getModel: () => model,
+      getContentHeight: () => 4000,
+      getScrollTop: () => 0,
+      getTopForLineNumber: () => 2000,
+      getVisibleRanges: () => (visible ? [{ startLineNumber: 10, endLineNumber: 30 }] : []),
+      setSelection: () => {
+        unfolded = true
+      },
+      revealLineInCenter: () => {},
+      focus: () => {
+        focused = true
+      }
+    }
+    const diff = {
+      getLineChanges: () => (ready ? [] : null),
+      getOriginalEditor: () => pane,
+      getModifiedEditor: () => pane
+    }
+    const reveal = () => revealDiffInlineChatAnchor(diff, request, true)
+    try {
+      const superseded = reveal()
+      const active = reveal()
+      await expect(superseded).resolves.toEqual({ handled: false, reason: 'unavailable' })
+      expect(unfolded).toBe(false)
+      ready = true
+      vi.advanceTimersByTime(200)
+      expect(unfolded).toBe(true)
+      expect(focused).toBe(false)
+      measured = 4000
+      vi.advanceTimersByTime(200)
+      expect(focused).toBe(false)
+      visible = true
+      vi.advanceTimersToNextFrame()
+      await expect(active).resolves.toEqual({ handled: true })
+      expect(viewport.scrollTop).toBe(1750)
+      visible = false
+      const swapped = reveal()
+      model = { getLineCount: () => 100 }
+      vi.advanceTimersToNextFrame()
+      await expect(swapped).resolves.toEqual({ handled: false, reason: 'unavailable' })
+      const timedOut = reveal()
+      vi.advanceTimersByTime(5100)
+      await expect(timedOut).resolves.toEqual({ handled: false, reason: 'unavailable' })
+      viewport.remove()
+      await expect(reveal()).resolves.toEqual({ handled: false, reason: 'unavailable' })
+    } finally {
+      viewport.remove()
+      vi.useRealTimers()
+    }
+  })
+})
 
 function rangeTextFromLines(
   lines: readonly string[],

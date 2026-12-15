@@ -63,18 +63,19 @@ export function InlineChatFileDrawerBanners(props: DrawerBannersProps): React.JS
     ['rename-timeout', props.renameLookupTimedOut, copy.renameLookupTimedOut],
     ['rename-limit', props.renameLimitExceeded, copy.renameLimitExceeded]
   ] as const
-  const retry = onRetry ? (
-    <Button
-      type="button"
-      variant="outline"
-      size="xs"
-      onMouseDown={preventSelectionLossOnMouseDown}
-      onClick={onRetry}
-    >
-      <RefreshCw className="size-3" aria-hidden="true" />
-      {t('auto.components.editor.EditorContent.2a512bb46a', 'Retry')}
-    </Button>
-  ) : null
+  const retry = (withIcon: boolean) =>
+    onRetry ? (
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        onMouseDown={preventSelectionLossOnMouseDown}
+        onClick={onRetry}
+      >
+        {withIcon && <RefreshCw className="size-3" aria-hidden="true" />}
+        {t('auto.components.editor.EditorContent.2a512bb46a', 'Retry')}
+      </Button>
+    ) : null
   return (
     <>
       {warnings.map(([key, show, message]) =>
@@ -99,7 +100,7 @@ export function InlineChatFileDrawerBanners(props: DrawerBannersProps): React.JS
         >
           <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="min-w-0 flex-1 leading-snug">{unavailableLabel}</span>
-          {retry}
+          {retry(true)}
         </div>
       ) : null}
       {actionError !== null ? (
@@ -132,7 +133,7 @@ export function InlineChatFileDrawerBanners(props: DrawerBannersProps): React.JS
         >
           <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate">{props.formattedLoadError}</span>
-          {retry}
+          {retry(false)}
         </div>
       ) : null}
     </>

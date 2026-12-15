@@ -46,7 +46,7 @@ export async function getDiff(
     filePath,
     staged,
     compareAgainstHead,
-    staged ? (options.oldPath ?? null) : null,
+    staged || compareAgainstHead ? (options.oldPath ?? null) : null,
     gitDiffEncodingKey(options),
     ...gitRuntimeOptionsKey(options)
   ])
@@ -165,8 +165,8 @@ async function loadDiff(
     staged ? 'textconv' : 'checkout'
   )
   const leftConversion =
-    staged && options.oldPath !== undefined
-      ? blobConversion(worktreePath, options.oldPath, options)
+    (staged || compareAgainstHead) && options.oldPath !== undefined
+      ? blobConversion(worktreePath, options.oldPath, options, staged ? 'textconv' : 'checkout')
       : conversion
 
   try {
@@ -195,7 +195,13 @@ async function loadDiff(
       const hostWorktreePath = resolveWorktreeHostPath(worktreePath, options)
       const [leftBlob, workingTreeBlob] = await Promise.all([
         compareAgainstHead
-          ? readGitBlobAtOidPath(worktreePath, 'HEAD', filePath, options, conversion)
+          ? readGitBlobAtOidPath(
+              worktreePath,
+              'HEAD',
+              options.oldPath ?? filePath,
+              options,
+              leftConversion
+            )
           : readUnstagedLeftBlob(worktreePath, filePath, options, conversion),
         hostWorktreePath
           ? readWorkingTreeFile(path.join(hostWorktreePath, filePath), options)

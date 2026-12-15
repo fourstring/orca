@@ -1,4 +1,4 @@
-import { useContext, useId, useLayoutEffect, type RefObject } from 'react'
+import { useContext, useId, type RefObject } from 'react'
 import type { editor as monacoEditor } from 'monaco-editor'
 import { useAppStore } from '@/store/index'
 import { editorPlacementIndex } from '@/store/slices/editor/tabs/workspace-editor-files'
@@ -6,7 +6,10 @@ import {
   normalizeRelativePath,
   relativePathInsideRoot
 } from '../../../../../../shared/file-access/cross-platform-path'
-import { deriveCombinedSectionTarget } from '../../agent-selection/inline-chat-view-target-derivation'
+import {
+  captureCombinedSectionSource,
+  readCombinedSectionSource
+} from '../../loading/editor-panel-content-types'
 import { useInlineChatEligibilityStoreState } from '@/components/inline-chat/inline-chat-floating-workspace-path'
 import { resolveMonacoInlineChatTarget } from '@/components/inline-chat/inline-chat-drawer-rename-paths'
 import { computeMemoizedMutableInlineChatBaselineKey } from '@/components/inline-chat/inline-chat-drawer-baseline-cache'
@@ -16,8 +19,11 @@ import {
   useDiffInlineChatAnchors
 } from '../monaco-view/diff-viewer-inline-chat-state'
 import { revealDiffInlineChatAnchor } from '../monaco-view/diff-viewer-props'
-import { CombinedDiffRevealContext, PRDiffInlineChatContext } from './diff-section-item-props'
-import { registerInlineChatSurface } from '@/components/inline-chat/inline-chat-surface-registry'
+import {
+  CombinedDiffRevealContext,
+  PRDiffInlineChatContext,
+  usePendingSectionReveal
+} from './diff-section-item-props'
 import type { InlineChatRevealAnchorRequest } from '@/components/inline-chat/inline-chat-reveal-contract'
 import { areInlineChatViewTargetsEqual } from '@/store/slices/inline-chat/inline-chat-state-equality'
 import { useDiffViewerSelection } from '../../agent-selection/install-editor-selection-agent-actions'
@@ -139,18 +145,24 @@ export function useCombinedDiffSectionSelection(
     fileId
   })
   const effective = useDiffEditorEffectiveSideBySide(diffEditorRef, diff, sideBySide)
+  const loaded = openFile
+    ? readCombinedSectionSource(
+        section,
+        captureCombinedSectionSource(state, openFile, section, gitStatusEntries)
+      )
+    : null
+  const generation = loaded?.generation
+  const { key, area, contentGeneration = 0 } = section
+  const owner = generation
+    ? { key, area, generation, modelGeneration: contentGeneration, viewStateId }
+    : undefined
   const baselineText =
     section.diffResult?.kind === 'text' && !isLargeDiffLimited
       ? section.diffResult.modifiedContent
       : null
   const resolve = (side: 'original' | 'modified') => {
     const sha = side === 'original' ? pr?.baseSha : pr?.headSha
-    const viewTarget =
-      isPR && sha
-        ? { kind: 'commit' as const, commitSha: sha }
-        : openFile
-          ? deriveCombinedSectionTarget(state, openFile, side, section.area)
-          : null
+    const viewTarget = isPR && sha ? { kind: 'commit' as const, commitSha: sha } : loaded?.[side]
     if (!enabled || !viewTarget) {
       return null
     }
@@ -171,6 +183,7 @@ export function useCombinedDiffSectionSelection(
   const primary = resolve('modified')
   const original = resolve('original')
   const shared = {
+    section: owner,
     fileId,
     combinedSectionArea: section.area ?? null,
     runtimeEnvironmentId: isPR ? pr?.runtimeEnvironmentId : options.runtimeEnvironmentId,
@@ -196,7 +209,7 @@ export function useCombinedDiffSectionSelection(
       viewTarget: primary?.request.viewTarget,
       resolutionKey: primary?.defaultKey,
       workingTreeOldPath: primary?.request.workingTreeOldPath ?? null,
-      disabled: !primary || isLargeDiffLimited,
+      disabled: !primary || isLargeDiffLimited || loaded?.stale === true,
       baselineText,
       liveText: section.modifiedContent,
       isDirty: section.dirty
@@ -204,55 +217,39 @@ export function useCombinedDiffSectionSelection(
   }
   useDiffViewerSelection(diffEditorRef, diff?.getModifiedEditor() ?? null, meta)
   useDiffInlineChatAnchors(diff, meta, section.originalContent, section.modifiedContent)
-  const reveal = (request: InlineChatRevealAnchorRequest) => {
+  const reveal = (request: InlineChatRevealAnchorRequest, signal?: AbortSignal) => {
     const target = request.side === 'original' ? original : primary
     if (
       !target ||
+      (loaded?.stale && target === primary) ||
       target.request.filePath !== request.relativePath ||
       !areInlineChatViewTargetsEqual(target.request.viewTarget, request.viewTarget)
     ) {
       return { handled: false as const, reason: 'unavailable' as const }
     }
-    return revealDiffInlineChatAnchor(diffEditorRef.current, request, effective)
+    return revealDiffInlineChatAnchor(diffEditorRef.current, request, effective, signal)
   }
-  useLayoutEffect(() => {
-    const request = navigation?.pending
-    if (
-      navigation &&
-      request?.sectionKey === section.key &&
-      options.visible &&
-      !section.collapsed &&
-      diff
-    ) {
-      navigation.finish(request, reveal(request).handled)
-    }
-  })
-  useLayoutEffect(() => {
-    if (!navigation || !fileId || isLargeDiffLimited) {
-      return
-    }
-    const handles = (['original', 'modified'] as const).map((side) =>
-      registerInlineChatSurface({
-        fileId,
-        viewStateId,
-        sectionKey: section.key,
-        side,
-        surfaceKind: side === 'original' ? 'monaco-diff-original' : 'monaco-diff-modified',
-        hasLiveSelection: () => false,
-        captureVerifiedSelection: () => null,
-        revealAnchor: navigation.navigate
-      })
-    )
-    return () => handles.forEach((handle) => handle.dispose())
-  }, [fileId, isLargeDiffLimited, navigation, section.key, viewStateId])
-  if (!primary) {
+  usePendingSectionReveal(
+    navigation,
+    section.key,
+    options.visible && !section.collapsed ? diff : null,
+    effective,
+    generation,
+    loaded?.stale,
+    reveal
+  )
+  if (!primary || (loaded?.stale && !original && !isLargeDiffLimited)) {
     return null
   }
-  const { hostId, worktree, worktreeId: owner } = primary.eligible
+  const { hostId, worktree, worktreeId: ownerId } = primary.eligible
   return {
     hostId,
     worktree,
-    worktreeId: owner,
+    worktreeId: ownerId,
+    section: owner,
+    sectionDirty: section.dirty,
+    primaryTargetStale: loaded?.stale && !isLargeDiffLimited,
+    primaryTargetLoadFailed: loaded?.stale,
     absoluteFilePath: openFile?.filePath,
     fileId,
     viewStateId,
@@ -269,7 +266,7 @@ export function useCombinedDiffSectionSelection(
     liveText: section.modifiedContent,
     primaryBaselineKey: computeMemoizedMutableInlineChatBaselineKey({
       viewTarget: primary.request.viewTarget,
-      baselineText,
+      baselineText: loaded?.stale ? null : baselineText,
       diskSignature: openFile?.lastKnownDiskSignature,
       sourceObject: section.diffResult ?? undefined,
       slot: 'primary'
@@ -286,7 +283,6 @@ export function useCombinedDiffSectionSelection(
     isUnifiedDiff: !sideBySide,
     isLargeDiffLimited,
     onSwitchToSideBySide: sideBySide ? undefined : (pr?.switchLayout ?? options.toggleSideBySide),
-    onRevealAnchor: (request) =>
-      diffEditorRef.current || !navigation ? reveal(request) : navigation.navigate(request)
+    onRevealAnchor: navigation?.navigate ?? reveal
   }
 }

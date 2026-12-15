@@ -66,6 +66,9 @@ export function matchesInlineChatDraftSource(
     )
   }
   const baseline = source?.baselineText
+  if (source?.section && (source.dirty || source.liveText !== baseline)) {
+    return false
+  }
   return (
     baseline !== undefined &&
     (!diskSignature || diskSignature === source?.baselineKey) &&
@@ -108,7 +111,10 @@ export function canSubmitInlineChatDraft(win: InlineChatFloatingDraftWindowState
     const state = useAppStore.getState()
     const file = state.openFiles.find((entry) => entry.id === win.fileId)
     const combined = side && file?.diffSource?.startsWith('combined-')
-    const area = win.viewTarget.kind === 'index' && side === 'modified' ? 'staged' : 'unstaged'
+    const area = win.section?.area
+    if (combined && (!area || !readInlineChatDraftSource(state, win)?.section)) {
+      return null
+    }
     const viewTarget =
       combined && file ? deriveCombinedSectionTarget(state, file, side, area) : undefined
     if (combined && !viewTarget) {
@@ -137,8 +143,8 @@ export function canSubmitInlineChatDraft(win: InlineChatFloatingDraftWindowState
     matchesInlineChatDraftSource(
       win,
       readInlineChatDraftSource(state, win),
-      live,
-      live.openFile?.lastKnownDiskSignature
+      win.section ? undefined : live,
+      win.section ? undefined : live.openFile?.lastKnownDiskSignature
     )
   )
 }

@@ -7,6 +7,7 @@ import type {
 import { getInlineChatCapabilities } from '@/runtime/inline-chat/inline-chat-rpc-client'
 import { resolveInlineChatRpcTarget } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import type { AppState } from '../../types'
+import { guardLimitedSectionWindow } from '@/components/inline-chat/inline-chat-drawer-floating-guard'
 import { createInlineChatFloatingActions } from './inline-chat-floating-actions'
 import { readInitialInlineChatFloatingGeometry } from './inline-chat-store-keys'
 import { createInlineChatMutationActions } from './inline-chat-mutation-actions'
@@ -210,6 +211,12 @@ export const createInlineChatSlice: StateCreator<AppState, [], [], InlineChatSli
     inlineChatFloatingWindow: null,
     inlineChatFloatingGeometry: readInitialInlineChatFloatingGeometry(),
     inlineChatHiddenByFileId: {},
+    guardInlineChatSection: (owner) =>
+      set((state) =>
+        transitionInlineChatWindows(state, state.inlineChatFileResolutions, (win, active) =>
+          win.fileId === owner.fileId ? guardLimitedSectionWindow(state, owner, win, active) : win
+        )
+      ),
 
     loadInlineChatCapabilities: async (hostId, options) => {
       const canonicalHostId = resolveInlineChatStoreHostId(hostId)

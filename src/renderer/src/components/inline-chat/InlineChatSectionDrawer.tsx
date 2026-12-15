@@ -54,10 +54,11 @@ export type InlineChatSectionDrawerProps = InlineChatDrawerControllerParams & {
   className?: string
 }
 
-function useSectionDraftSources(params: InlineChatDrawerControllerParams): void {
+export function useSectionDraftSources(params: InlineChatDrawerControllerParams): void {
   const { hostId, worktree, fileId, viewStateId, sectionKey, absoluteFilePath } = params
   const { primaryViewTarget, originalViewTarget, filePath, isLargeDiffLimited } = params
   const { primaryBaselineKey, originalBaselineKey, baselineText } = params
+  const { section, sectionDirty, liveText } = params
   const pairingRevision = useInlineChatProjectionPairing(hostId, sectionKey ? fileId : null)
   const owner = { fileId: fileId ?? null, hostId, worktree }
   const primaryKey = inlineChatSourceKey({
@@ -75,16 +76,23 @@ function useSectionDraftSources(params: InlineChatDrawerControllerParams): void 
           surfaceKind: 'monaco-diff-original'
         })
       : null
-  const enabled = sectionKey && fileId && !isLargeDiffLimited && primaryViewTarget.kind !== 'commit'
+  const enabled =
+    sectionKey &&
+    fileId &&
+    !isLargeDiffLimited &&
+    !params.primaryTargetStale &&
+    primaryViewTarget.kind !== 'commit'
   useLayoutEffect(() => {
     if (!enabled || !viewStateId || !absoluteFilePath || pairingRevision === null) {
       return
     }
-    const scope = { viewStateId, absolutePath: absoluteFilePath, pairingRevision }
+    const scope = { viewStateId, absolutePath: absoluteFilePath, pairingRevision, section }
     return registerInlineChatSources([
       {
         ...scope,
         key: primaryKey,
+        liveText: liveText ?? undefined,
+        dirty: sectionDirty,
         surfaceKind: 'monaco-diff-modified',
         baselineKey: primaryBaselineKey,
         baselineText: baselineText ?? undefined
@@ -101,6 +109,9 @@ function useSectionDraftSources(params: InlineChatDrawerControllerParams): void 
         : [])
     ])
   }, [
+    section,
+    sectionDirty,
+    liveText,
     absoluteFilePath,
     baselineText,
     enabled,

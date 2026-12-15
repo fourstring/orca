@@ -49,6 +49,7 @@ export function parkInlineChatThread(
     viewTarget: win.viewTarget,
     resolutionKey: win.resolutionKey,
     surfaceKind: win.surfaceKind,
+    section: win.section,
     historyOnly: win.historyOnly,
     anchorRect: win.anchorRect,
     anchorSnapshot: verifiedInlineChatSnapshot(win, win.anchorSnapshot)

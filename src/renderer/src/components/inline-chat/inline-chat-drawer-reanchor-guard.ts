@@ -185,6 +185,7 @@ export function buildVerifiedDrawerReanchorPayload(args: {
 }
 
 export function buildDrawerOpenAnchorDispatch(args: {
+  readonly section?: OpenInlineChatFloatingWindowInput['section']
   readonly item: InlineChatDrawerAnchorItem
   readonly anchorRect: InlineChatAnchorRect | null
   readonly floatingWindow: InlineChatFloatingWindowState | null
@@ -234,6 +235,7 @@ export function buildDrawerOpenAnchorDispatch(args: {
     (!isOriginalSide && args.primaryAwaitingInitialBody === true)
   return {
     openInput: {
+      section: args.section,
       hostId,
       worktree: args.normalizedWorktree,
       worktreeId: args.worktreeId,

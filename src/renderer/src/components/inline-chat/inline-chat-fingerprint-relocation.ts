@@ -1,7 +1,55 @@
 import { sha256 } from '../../../../shared/hashing/sha256'
-import type { InlineChatLineRange } from '../../../../shared/inline-chat/inline-chat-types'
+import type {
+  InlineChatLineRange,
+  InlineChatUnanchoredReason,
+  ResolvedInlineAnchor
+} from '../../../../shared/inline-chat/inline-chat-types'
 
 export const INLINE_CHAT_CONTEXT_LINE_COUNT = 3
+
+export function unanchoredReasonForAnchorKind(
+  anchorKind: ResolvedInlineAnchor['anchorKind']
+): InlineChatUnanchoredReason {
+  if (anchorKind === 'folder') {
+    return 'folder-content-changed'
+  }
+  return anchorKind === 'uncommitted' ? 'uncommitted-modified' : 'modified-in-working-tree'
+}
+
+export function withProjectedAnchoredRange(
+  anchor: ResolvedInlineAnchor,
+  range: InlineChatLineRange
+): ResolvedInlineAnchor {
+  if (
+    anchor.resolution.kind === 'anchored' &&
+    anchor.resolution.currentStartLine === range.startLine &&
+    anchor.resolution.currentStartCol === range.startCol &&
+    anchor.resolution.currentEndLine === range.endLine &&
+    anchor.resolution.currentEndCol === range.endCol
+  ) {
+    return anchor
+  }
+  return {
+    ...anchor,
+    resolution: {
+      kind: 'anchored',
+      currentStartLine: range.startLine,
+      currentStartCol: range.startCol,
+      currentEndLine: range.endLine,
+      currentEndCol: range.endCol
+    }
+  }
+}
+
+export function withProjectedUnanchored(
+  anchor: ResolvedInlineAnchor,
+  reason: InlineChatUnanchoredReason
+): ResolvedInlineAnchor {
+  if (anchor.resolution.kind === 'unanchored' && anchor.resolution.reason === reason) {
+    return anchor
+  }
+  return { ...anchor, resolution: { kind: 'unanchored', reason } }
+}
 
 const UTF8_ENCODER = new TextEncoder()
 const HEX_TABLE: readonly string[] = Array.from({ length: 256 }, (_, value) =>

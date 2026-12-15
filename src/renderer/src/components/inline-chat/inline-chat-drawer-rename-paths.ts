@@ -116,6 +116,7 @@ export type ResolvedMonacoInlineChatTarget = {
 }
 
 export type MonacoInlineChatTargetInput = {
+  readonly section?: ResolvedInlineChatSelectionEligibility['section']
   readonly relativePath: string
   readonly worktreeId?: string | null
   readonly fileId?: string | null
@@ -146,6 +147,7 @@ export function resolveMonacoInlineChatTarget(
     defaultSurfaceKind: input.surfaceKind,
     context: {
       fileId: input.fileId ?? null,
+      section: input.section,
       openFile,
       viewTarget: input.viewTarget,
       surfaceKind: input.surfaceKind,

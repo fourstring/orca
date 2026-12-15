@@ -105,13 +105,14 @@ export function useInlineChatDrawerResolution(
   const isReconcilingBaseline =
     primaryAwaitingInitialBody ||
     (canQueryHost &&
-      ((primaryBaseline.mismatch && !primaryBaseline.failed) ||
+      ((!params.sectionStale && primaryBaseline.mismatch && !primaryBaseline.failed) ||
         (originalBaseline.mismatch && !originalBaseline.failed) ||
         (primaryTargetStale &&
+          !params.sectionStale &&
           (liveText === null || liveText === undefined || liveText === baselineText))))
   const isBaselineReconciliationFailed =
     canQueryHost &&
-    ((primaryBaseline.mismatch && primaryBaseline.failed) ||
+    ((!params.sectionStale && primaryBaseline.mismatch && primaryBaseline.failed) ||
       (originalBaseline.mismatch && originalBaseline.failed))
 
   const activeRefresh =
@@ -156,6 +157,7 @@ export function useInlineChatDrawerResolution(
 
   useInlineChatDrawerLeaseSync({
     ...req,
+    skipPrimary: params.sectionStale,
     canQueryHost,
     primaryEntry,
     originalEntry,
@@ -224,7 +226,7 @@ export function useInlineChatDrawerResolution(
 
   const suppressRows =
     !enabled || hideCachedResults || isReconcilingBaseline || isBaselineReconciliationFailed
-  const effectivePrimaryResult = suppressRows ? null : filteredPrimaryResult
+  const effectivePrimaryResult = suppressRows || params.sectionStale ? null : filteredPrimaryResult
   const effectiveOriginalResult = suppressRows ? null : filteredOriginalResult
 
   const grouped = useMemo(

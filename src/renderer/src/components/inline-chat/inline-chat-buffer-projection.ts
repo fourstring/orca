@@ -7,36 +7,40 @@ import {
 import type {
   InlineChatLineDiffHunk,
   InlineChatLineRange,
-  InlineChatUnanchoredReason,
+  InlineChatDirtyBufferPayload,
   ResolvedInlineAnchor,
   ResolveInlineChatsForFileResult
 } from '../../../../shared/inline-chat/inline-chat-types'
-import type { InlineChatDiffSide } from './inline-chat-diff-limit-registry'
 import {
-  buildInlineChatDirtyBufferPayload,
-  type BuildInlineChatDirtyBufferPayloadInput
-} from './inline-chat-dirty-buffer-payload'
+  MAX_INLINE_CHAT_CONTEXT_BYTES,
+  MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES,
+  MAX_INLINE_CHAT_DIRTY_HUNKS,
+  MAX_INLINE_CHAT_SELECTED_LINES
+} from '../../../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
 import {
+  clampUtf8TextPrefix,
+  clampUtf8TextTail,
+  isUtf8ByteLengthWithinLimit,
+  measureUtf8ByteLength
+} from '../../../../shared/text/utf8-byte-limits'
+import {
+  INLINE_CHAT_CONTEXT_LINE_COUNT,
+  unanchoredReasonForAnchorKind,
+  withProjectedAnchoredRange,
+  withProjectedUnanchored,
   relocateAnchorByHashAndContextInBrowser,
   type InlineChatBrowserWindowHashCache
 } from './inline-chat-fingerprint-relocation'
 
-export { buildInlineChatDirtyBufferPayload, type BuildInlineChatDirtyBufferPayloadInput }
+export {
+  resolveInlineChatFileBaselineText,
+  resolveInlineChatDiffBaselineText,
+  type InlineChatFileBaselineLike,
+  type InlineChatDiffBaselineLike
+} from './inline-chat-diff-limit-registry'
 
 const DEFAULT_RELOCATION_BUDGET_MS = 50
 const REPLACEMENT_CHAR = '\uFFFD'
-
-export type InlineChatFileBaselineLike = {
-  content: string
-  isBinary: boolean
-}
-
-export type InlineChatDiffBaselineLike = {
-  originalContent: string
-  modifiedContent: string
-  originalIsBinary: boolean
-  modifiedIsBinary: boolean
-}
 
 export type ProjectInlineChatAnchorsInput = {
   resolution: ResolveInlineChatsForFileResult
@@ -45,67 +49,74 @@ export type ProjectInlineChatAnchorsInput = {
   diffOptions?: ConservativeLineDiffOptions
 }
 
-export function resolveInlineChatFileBaselineText(
-  fileContent: InlineChatFileBaselineLike | null | undefined
-): string | null {
-  return fileContent && !fileContent.isBinary ? fileContent.content : null
-}
+export type BuildInlineChatDirtyBufferPayloadInput = Omit<
+  ProjectInlineChatAnchorsInput,
+  'resolution'
+> & { range: InlineChatLineRange }
 
-export function resolveInlineChatDiffBaselineText(
-  diffContent: InlineChatDiffBaselineLike | null | undefined,
-  side: InlineChatDiffSide
-): string | null {
-  if (!diffContent) {
-    return null
-  }
-  if (side === 'original') {
-    return diffContent.originalIsBinary ? null : diffContent.originalContent
-  }
-  return diffContent.modifiedIsBinary ? null : diffContent.modifiedContent
-}
-
-function unanchoredReasonForAnchorKind(
-  anchorKind: ResolvedInlineAnchor['anchorKind']
-): InlineChatUnanchoredReason {
-  if (anchorKind === 'folder') {
-    return 'folder-content-changed'
-  }
-  return anchorKind === 'uncommitted' ? 'uncommitted-modified' : 'modified-in-working-tree'
-}
-
-function withProjectedAnchoredRange(
-  anchor: ResolvedInlineAnchor,
-  range: InlineChatLineRange
-): ResolvedInlineAnchor {
-  if (
-    anchor.resolution.kind === 'anchored' &&
-    anchor.resolution.currentStartLine === range.startLine &&
-    anchor.resolution.currentStartCol === range.startCol &&
-    anchor.resolution.currentEndLine === range.endLine &&
-    anchor.resolution.currentEndCol === range.endCol
-  ) {
-    return anchor
-  }
-  return {
-    ...anchor,
-    resolution: {
-      kind: 'anchored',
-      currentStartLine: range.startLine,
-      currentStartCol: range.startCol,
-      currentEndLine: range.endLine,
-      currentEndCol: range.endCol
+function areSelectedLinesWithinUtf8Limit(lines: readonly string[], maxBytes: number): boolean {
+  let remaining = maxBytes - (lines.length - 1)
+  for (const line of lines) {
+    const measured = measureUtf8ByteLength(line, { stopAfterBytes: remaining })
+    if (measured.exceededLimit) {
+      return false
     }
+    remaining -= measured.byteLength
   }
+  return true
 }
 
-function withProjectedUnanchored(
-  anchor: ResolvedInlineAnchor,
-  reason: InlineChatUnanchoredReason
-): ResolvedInlineAnchor {
-  if (anchor.resolution.kind === 'unanchored' && anchor.resolution.reason === reason) {
-    return anchor
+export function buildInlineChatDirtyBufferPayload(
+  input: BuildInlineChatDirtyBufferPayloadInput
+): InlineChatDirtyBufferPayload | undefined {
+  const { baselineText, liveText, range, diffOptions } = input
+  if (liveText == null || liveText === baselineText) {
+    return undefined
   }
-  return { ...anchor, resolution: { kind: 'unanchored', reason } }
+  if (isUtf8ByteLengthWithinLimit(liveText, MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES)) {
+    return { kind: 'full', content: liveText }
+  }
+  if (baselineText == null) {
+    throw new Error(
+      'Baseline text is required to build compact hunks for a dirty buffer exceeding 1 MiB'
+    )
+  }
+  const liveLines = splitNormalizedLines(liveText)
+  if (
+    !Number.isInteger(range.startLine) ||
+    !Number.isInteger(range.endLine) ||
+    range.startLine < 1 ||
+    range.endLine < range.startLine ||
+    range.endLine > liveLines.length
+  ) {
+    throw new Error(
+      `Selection range ${range.startLine}-${range.endLine} exceeds buffer line count (${liveLines.length})`
+    )
+  }
+  const selectedLines = liveLines.slice(range.startLine - 1, range.endLine)
+  if (
+    selectedLines.length > MAX_INLINE_CHAT_SELECTED_LINES ||
+    !areSelectedLinesWithinUtf8Limit(selectedLines, MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES)
+  ) {
+    throw new Error('Selected lines exceed the 1 MiB inline chat dirty buffer limit')
+  }
+  const beforeStart = Math.max(0, range.startLine - 1 - INLINE_CHAT_CONTEXT_LINE_COUNT)
+  const afterEnd = Math.min(liveLines.length, range.endLine + INLINE_CHAT_CONTEXT_LINE_COUNT)
+  const rawBefore = liveLines.slice(beforeStart, range.startLine - 1).join('\n')
+  const rawAfter = liveLines.slice(range.endLine, afterEnd).join('\n')
+  const contextBefore = isUtf8ByteLengthWithinLimit(rawBefore, MAX_INLINE_CHAT_CONTEXT_BYTES)
+    ? rawBefore
+    : clampUtf8TextTail(rawBefore, MAX_INLINE_CHAT_CONTEXT_BYTES).text
+  const contextAfter = isUtf8ByteLengthWithinLimit(rawAfter, MAX_INLINE_CHAT_CONTEXT_BYTES)
+    ? rawAfter
+    : clampUtf8TextPrefix(rawAfter, MAX_INLINE_CHAT_CONTEXT_BYTES)
+  let hunks = computeConservativeLineDiffHunks(baselineText, liveText, diffOptions)
+  if (hunks.length > MAX_INLINE_CHAT_DIRTY_HUNKS) {
+    const oldCount = splitNormalizedLines(baselineText).length
+    const newCount = liveLines.length
+    hunks = [{ oldStart: oldCount > 0 ? 1 : 0, oldCount, newStart: newCount > 0 ? 1 : 0, newCount }]
+  }
+  return { kind: 'hunks', hunks, selectedLines, contextBefore, contextAfter }
 }
 
 type BufferProjectionContext = {

@@ -13,7 +13,12 @@ import {
   useDiffInlineChatAnchors
 } from '../editor/diff/monaco-view/diff-viewer-inline-chat-state'
 import { useEditorPanelDiffContentLoader } from '../editor/loading/useEditorPanelDiffContentLoader'
-import type { DiffContent } from '../editor/loading/editor-panel-content-types'
+import {
+  captureCombinedSectionSource,
+  stampCombinedDiffResult,
+  type DiffContent
+} from '../editor/loading/editor-panel-content-types'
+import { FIXTURE_ANCHORED_COMMIT } from './inline-chat-drawer-data.test-fixture'
 import { useInlineChatDrawerController } from './use-inline-chat-drawer-controller'
 import { resolveEditorPanelInlineChatDrawerTarget } from './inline-chat-file-drawer-targets'
 import { buildInlineChatRevealAnchorRequest } from './inline-chat-reveal-contract'
@@ -62,22 +67,11 @@ const EMPTY_RESULT: ResolveInlineChatsForFileResult = {
 
 function makeLineResult(anchorId: string, line: number): ResolveInlineChatsForFileResult {
   const anchor: ResolvedInlineAnchor = {
+    ...FIXTURE_ANCHORED_COMMIT,
     anchorId,
-    anchorKind: 'commit',
-    uncommittedSource: null,
-    originCommitSha: 'a'.repeat(40),
-    originCommitSubject: 'seed',
-    originCommitTimestamp: 1_760_000_000_000,
-    baseCommitSha: null,
     anchorFilePath: 'src/app.ts',
     originalRange: { startLine: line, startCol: 1, endLine: line, endCol: 8 },
     selectedRawText: `line-${line}`,
-    selectedVisibleText: null,
-    visibleTextOccurrence: null,
-    mdBlockStartLine: null,
-    mdBlockEndLine: null,
-    isFromHistoricalCommit: false,
-    isAncestorCommit: true,
     resolution: {
       kind: 'anchored',
       currentStartLine: line,
@@ -147,6 +141,7 @@ describe('Diff surface ownership and shared drawer resolution', () => {
     const pane = (name: string) => {
       const subscribe = () => ({ dispose: () => {} })
       const node = document.createElement('div')
+      document.body.append(node)
       const model = { getLineCount: () => 20, getLineMaxColumn: () => 12 }
       return {
         getContainerDomNode: () => node,
@@ -155,7 +150,7 @@ describe('Diff surface ownership and shared drawer resolution', () => {
         getOption: () => 19,
         getScrollTop: () => 0,
         getTopForLineNumber: () => 0,
-        getVisibleRanges: () => [],
+        getVisibleRanges: () => (events.includes('expand') ? [visible] : []),
         getLayoutInfo: () => ({ glyphMarginLeft: 0, glyphMarginWidth: 38, height: 200 }),
         updateOptions: () => {},
         onDidDispose: subscribe,
@@ -173,6 +168,7 @@ describe('Diff surface ownership and shared drawer resolution', () => {
         focus: () => events.push(`${name}:focus`)
       }
     }
+    const visible = { startLineNumber: 8, endLineNumber: 8, startColumn: 1, endColumn: 12 }
     const original = pane('original')
     const modified = pane('modified')
     const diff = {
@@ -266,12 +262,19 @@ describe('Diff surface ownership and shared drawer resolution', () => {
       diffResult: text,
       largeDiffRenderLimit: null
     }
+    const stamped = (staged: boolean) => {
+      const state = useAppStore.getState()
+      const area = staged ? ('staged' as const) : ('unstaged' as const)
+      const entry = { ...row, collapsed: false, area }
+      const source = captureCombinedSectionSource(state, state.openFiles[0], entry)
+      return { ...entry, diffResult: stampCombinedDiffResult(text, source, source) }
+    }
     const hook = renderHook(
       ({ visible, collapsed, staged }) =>
         useCombinedDiffSectionSelection(
           { current: null },
           null,
-          { ...row, collapsed, area: staged ? 'staged' : 'unstaged' },
+          { ...stamped(staged), collapsed },
           'typescript',
           worktreeId,
           {
@@ -316,14 +319,9 @@ describe('Diff surface ownership and shared drawer resolution', () => {
       oldPath: 'src/old.ts'
     }
     useAppStore.setState({ openFiles: [edit], gitStatusByWorktree: { [worktreeId]: [rename] } })
-    vi.stubGlobal('api', {
-      git: {
-        diff: async (input: { oldPath?: string }) =>
-          input.oldPath === rename.oldPath
-            ? { ...text, modifiedContent: 'index' }
-            : { ...text, originalContent: '' }
-      }
-    })
+    const diff = async (input: { oldPath?: string; staged: boolean }) =>
+      input.oldPath === rename.oldPath && !input.staged ? text : { ...text, originalContent: '' }
+    vi.stubGlobal('api', { git: { diff } })
     let contents: Record<string, DiffContent> = {}
     const hook = renderHook(() =>
       useEditorPanelDiffContentLoader({

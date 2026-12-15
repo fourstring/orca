@@ -91,7 +91,7 @@ export function useDiffEditorEffectiveSideBySide(
   diffEditorRef: RefObject<editor.IStandaloneDiffEditor | null>,
   mountedDiffEditor: editor.IStandaloneDiffEditor | null,
   requestedSideBySide: boolean
-): boolean {
+): boolean | null {
   const [observed, setObserved] = useState<{
     readonly editor: editor.IStandaloneDiffEditor | null
     readonly requested: boolean
@@ -137,7 +137,7 @@ export function useDiffEditorEffectiveSideBySide(
     observed.editor === mountedDiffEditor &&
     observed.requested === requestedSideBySide
     ? observed.effective
-    : false
+    : null
 }
 
 type DiffAnchorEditor = DiffRevealEditor & MonacoInlineChatAnchorEditor

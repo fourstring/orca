@@ -15,7 +15,11 @@ import {
 } from '../editor/buffers/editor-buffer-views'
 import type { OpenFile } from '../editor/types/open-file'
 import type { AppState } from '../../types'
-import { buildInlineChatFileResolutionKey } from './inline-chat-store-keys'
+import {
+  buildInlineChatFileResolutionKey,
+  sameSectionOwner,
+  type InlineChatSectionOwner
+} from './inline-chat-store-keys'
 import type {
   InlineChatFloatingDraftWindowState,
   InlineChatFloatingWindowState,
@@ -28,6 +32,9 @@ type SourceTarget = Pick<
 >
 
 export type InlineChatDraftSource = {
+  section?: InlineChatSectionOwner
+  liveText?: string
+  dirty?: boolean
   key: string
   surfaceKind: InlineChatSurfaceKind
   viewStateId: string
@@ -67,12 +74,14 @@ export function findInlineChatSource(
   key: string,
   absolutePath: string | undefined,
   viewStateId: string | null,
-  pairingRevision?: number
+  pairingRevision?: number,
+  section?: InlineChatSectionOwner
 ) {
   let found: InlineChatDraftSource | undefined
   for (const source of sources) {
     if (
       source.key !== key ||
+      (section && !sameSectionOwner(section, source.section)) ||
       source.absolutePath !== absolutePath ||
       source.pairingRevision !== pairingRevision ||
       source.viewStateId !== viewStateId
@@ -124,7 +133,8 @@ export function readInlineChatDraftSource(
     inlineChatSourceKey(draft),
     file?.filePath,
     owner.viewStateId,
-    owner.revision
+    owner.revision,
+    draft.section
   )
 }
 
@@ -177,8 +187,14 @@ export function admitInlineChatWindow(
       }
     }
   }
-  if (next.mode === 'draft' && !next.existingAnchorId && next.viewTarget.kind === 'index') {
-    return { ...next, indexBaselineKey: readInlineChatDraftSource(state, next)?.baselineKey }
+  if (next.mode === 'draft' && !next.existingAnchorId && next.viewTarget.kind !== 'commit') {
+    const source = readInlineChatDraftSource(state, next)
+    if (source?.section && !next.section) {
+      next = { ...next, section: source.section }
+    }
+    if (next.viewTarget.kind === 'index') {
+      return { ...next, indexBaselineKey: source?.baselineKey }
+    }
   }
   return next
 }

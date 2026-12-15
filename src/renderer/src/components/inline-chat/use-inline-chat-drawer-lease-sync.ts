@@ -10,6 +10,7 @@ import {
 } from './use-inline-chat-drawer-side-sync'
 
 export type DrawerLeaseSyncParams = {
+  readonly skipPrimary?: boolean
   readonly canQueryHost: boolean
   readonly primaryKey: string
   readonly originalKey: string | null
@@ -33,6 +34,7 @@ export type DrawerLeaseSyncParams = {
 }
 
 type RefreshRunTracker = {
+  readonly skipPrimary: boolean
   readonly token: number
   readonly combinedKeys: string
   readonly hideCached: boolean
@@ -49,6 +51,7 @@ type RefreshRunTracker = {
  */
 export function useInlineChatDrawerLeaseSync(params: DrawerLeaseSyncParams): void {
   const {
+    skipPrimary = false,
     canQueryHost,
     primaryKey,
     originalKey,
@@ -81,21 +84,24 @@ export function useInlineChatDrawerLeaseSync(params: DrawerLeaseSyncParams): voi
     const existing = refreshTrackerRef.current
     if (
       !existing ||
+      existing.skipPrimary !== skipPrimary ||
       existing.token !== pendingRefreshToken ||
       existing.combinedKeys !== combinedKeys ||
       existing.expectsOriginal !== expectsOriginal
     ) {
       refreshTrackerRef.current = {
+        skipPrimary,
         token: pendingRefreshToken,
         combinedKeys,
         hideCached: pendingRefreshHideCached,
         expectsOriginal,
-        primary: null,
+        primary: skipPrimary ? true : null,
         original: null,
         reported: false
       }
     }
   }, [
+    skipPrimary,
     canQueryHost,
     combinedKeys,
     onRefreshSettled,
@@ -142,7 +148,7 @@ export function useInlineChatDrawerLeaseSync(params: DrawerLeaseSyncParams): voi
 
   useInlineChatDrawerSideSync({
     side: 'primary',
-    canQueryHost,
+    canQueryHost: canQueryHost && !skipPrimary,
     key: primaryKey,
     request: primaryRequest,
     entry: primaryEntry,

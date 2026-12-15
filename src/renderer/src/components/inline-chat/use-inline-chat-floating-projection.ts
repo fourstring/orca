@@ -172,10 +172,10 @@ export function useInlineChatFloatingProjection(
   const bufferIds = useAppStore((state) => state.editorBufferIdOf)
   const viewIndex = useAppStore((state) => state.editorBufferViews)
   const currentSource = useSyncExternalStore(subscribeInlineChatSources, () =>
-    findInlineChatSource(key, file?.filePath, editorTabId ?? fileId, pairingRevision)
+    findInlineChatSource(key, file?.filePath, editorTabId ?? fileId, pairingRevision, win.section)
   )
   const baselineText = currentSource?.baselineText
-  const dirty = useMemo(
+  const tabDirty = useMemo(
     () =>
       resolveEffectiveDirtySource({
         state: {
@@ -217,6 +217,10 @@ export function useInlineChatFloatingProjection(
       worktreesByRepo
     ]
   )
+  const dirty =
+    win.section && viewTarget.kind === 'working-tree'
+      ? { isDirty: currentSource?.dirty ?? true, liveText: currentSource?.liveText }
+      : tabDirty
   const liveText = useDebouncedLiveBufferText(dirty.liveText, baselineText, key)
   const draft = win.mode === 'draft' && !win.existingAnchorId ? win : null
   const range = draft?.range
@@ -224,7 +228,7 @@ export function useInlineChatFloatingProjection(
   const snapshot = draft?.dirtyBuffer
   const indexBaselineKey = draft?.indexBaselineKey
   const checkedSource = snapshot ? undefined : currentSource
-  const diskSignature = snapshot ? undefined : file?.lastKnownDiskSignature
+  const diskSignature = snapshot || win.section ? undefined : file?.lastKnownDiskSignature
   const isDirty = !snapshot && dirty.isDirty
   const currentText = isDirty ? dirty.liveText : undefined
   const needsSelection = useMemo(

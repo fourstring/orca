@@ -29,6 +29,7 @@ export type InlineChatSurfaceRegistrationDescriptor = {
   readonly hasLiveSelection: () => boolean
   readonly captureVerifiedSelection: () => VerifiedInlineChatSelectionTarget | null
   readonly revealAnchor?: InlineChatRevealAnchorHandler
+  readonly revealSection?: InlineChatRevealAnchorHandler
 }
 
 export type InlineChatSurfaceSyncOptions = {
@@ -124,26 +125,18 @@ function collectScopedEntries(filter: InlineChatSurfaceLookupFilter): Registered
   const filterViewStateId = normalizeScopeId(filter.viewStateId)
   const filterSection = normalizeScopeId(filter.sectionKey)
 
-  let hasExactViewStatePeer = false
-  if (filterViewStateId !== null) {
-    for (const entry of entries.values()) {
-      if (
-        filterSection === normalizeScopeId(entry.descriptor.sectionKey) &&
-        (filterFileId === null || normalizeScopeId(entry.descriptor.fileId) === filterFileId) &&
-        normalizeScopeId(entry.descriptor.viewStateId) !== null
-      ) {
-        hasExactViewStatePeer = true
-        break
-      }
-    }
-  }
-
-  const matched: RegisteredSurfaceEntry[] = []
-  for (const entry of entries.values()) {
-    if (matchesScope(entry.descriptor, filter, hasExactViewStatePeer)) {
-      matched.push(entry)
-    }
-  }
+  const candidates = Array.from(entries.values())
+  const hasExactViewStatePeer =
+    filterViewStateId !== null &&
+    candidates.some(
+      ({ descriptor }) =>
+        filterSection === normalizeScopeId(descriptor.sectionKey) &&
+        (filterFileId === null || normalizeScopeId(descriptor.fileId) === filterFileId) &&
+        normalizeScopeId(descriptor.viewStateId) !== null
+    )
+  const matched = candidates.filter(({ descriptor }) =>
+    matchesScope(descriptor, filter, hasExactViewStatePeer)
+  )
   matched.sort((left, right) => {
     if (right.lastActiveSeq !== left.lastActiveSeq) {
       return right.lastActiveSeq - left.lastActiveSeq
@@ -323,11 +316,17 @@ export async function revealInlineChatAnchorViaRegisteredSurface(
   request: InlineChatRevealAnchorRequest
 ): Promise<InlineChatRevealAnchorOutcome | null> {
   const matched = collectMatchingEntries({
-    fileId: request.fileId,
-    viewStateId: request.viewStateId,
-    sectionKey: request.sectionKey,
+    ...request,
     ...(request.side !== null ? { allowedSides: [request.side], preferredSide: request.side } : {})
   })
-  const handler = matched.find((entry) => entry.descriptor.revealAnchor)?.descriptor.revealAnchor
+  const list =
+    request.sectionKey && request.fileId
+      ? collectScopedEntries({ ...request, sectionKey: null }).find(
+          (entry) => entry.descriptor.revealSection
+        )
+      : null
+  const handler =
+    list?.descriptor.revealSection ??
+    matched.find((entry) => entry.descriptor.revealAnchor)?.descriptor.revealAnchor
   return handler ? normalizeInlineChatRevealOutcome(await handler(request)) : null
 }

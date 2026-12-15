@@ -4,8 +4,9 @@ import type {
   InlineChatViewTarget
 } from '../../../../../shared/inline-chat/inline-chat-types'
 import { flushPendingEditorBuffer } from '@/components/editor/save/flush/editor-pending-flush'
-import { buildInlineChatDirtyBufferPayload } from '@/components/inline-chat/inline-chat-dirty-buffer-payload'
+import { buildInlineChatDirtyBufferPayload } from '@/components/inline-chat/inline-chat-buffer-projection'
 import { useAppStore } from '@/store/index'
+import { sameSectionOwner } from '@/store/slices/inline-chat/inline-chat-store-keys'
 import {
   EMPTY_EDITOR_BUFFER_VIEW_INDEX,
   type EditorBufferViewIndex
@@ -18,6 +19,7 @@ export type BuildInlineChatDirtyBufferResult =
   | { readonly ok: false }
 
 export type InlineChatOfferOwnerSnapshot = {
+  readonly section?: ResolvedInlineChatSelectionEligibility['section']
   readonly hostId: ResolvedInlineChatSelectionEligibility['hostId']
   readonly worktree: string
   readonly fileId: string | null
@@ -47,6 +49,7 @@ export function doesInlineChatOwnerMatchSnapshot(
 ): boolean {
   return (
     eligible.hostId === snapshot.hostId &&
+    sameSectionOwner(eligible.section, snapshot.section) &&
     eligible.worktree === snapshot.worktree &&
     eligible.fileId === snapshot.fileId &&
     eligible.filePath === snapshot.filePath &&

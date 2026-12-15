@@ -25,9 +25,12 @@ import type {
 } from '@/runtime/inline-chat/inline-chat-rpc-client'
 import type {
   InlineChatFloatingGeometry,
+  InlineChatFileResolutionKeyInput,
+  InlineChatSectionOwner,
   InlineChatFloatingViewport
 } from './inline-chat-store-keys'
 import type { InlineChatReanchors } from './inline-chat-slice-commit'
+import type { InlineChatDrawerFloatingOwnerMatcher } from '@/components/inline-chat/inline-chat-drawer-floating-guard'
 
 export type { InlineChatFloatingGeometry, InlineChatFloatingViewport }
 
@@ -76,12 +79,14 @@ export type InlineChatParkedComposer = Pick<
   | 'viewTarget'
   | 'resolutionKey'
   | 'surfaceKind'
+  | 'section'
   | 'anchorRect'
   | 'historyOnly'
   | 'anchorSnapshot'
 > & { composerId: string }
 
 type InlineChatFloatingWindowBase = {
+  section?: InlineChatSectionOwner
   hostId: ExecutionHostId
   worktree: string
   worktreeId: string
@@ -155,14 +160,7 @@ export type InlineChatFileResolutionEntry = {
   updatedAt: number
 }
 
-export type ResolveInlineChatFileInput = {
-  hostId?: ExecutionHostId | null
-  worktree: string
-  filePath: string
-  viewTarget: InlineChatViewTarget
-  workingTreeOldPath?: string
-  includeNonAncestorUnanchored?: boolean
-}
+export type ResolveInlineChatFileInput = InlineChatFileResolutionKeyInput
 
 export type ResolveInlineChatFileOptions = {
   signal?: AbortSignal
@@ -246,6 +244,7 @@ export type InlineChatInvalidateRepoOptions = {
 }
 
 export type InlineChatSlice = {
+  guardInlineChatSection: (owner: InlineChatDrawerFloatingOwnerMatcher) => void
   observeInlineChatAnchorChange: InlineChatReanchors['observe']
   inlineChatCapabilitiesByHost: Record<string, InlineChatCapabilities>
   inlineChatFileResolutions: Record<string, InlineChatFileResolutionEntry>

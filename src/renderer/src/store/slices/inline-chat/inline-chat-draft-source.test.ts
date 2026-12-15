@@ -1,4 +1,28 @@
-import { expect, it } from 'vitest'
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { useAppStore } from '@/store/index'
+import { replaceRuntimeEnvironmentRevisions } from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
+import * as git from '@/runtime/source-control/git/runtime-git-diff-client'
+import { usePRDiffInlineChat } from '@/components/editor/diff/sections/diff-section-item-props'
+import { useCombinedDiffSectionSelection } from '@/components/editor/diff/sections/use-combined-diff-section-selection'
+import {
+  captureCombinedSectionSource,
+  stampCombinedDiffResult,
+  readCombinedSectionSource,
+  type DiffContent
+} from '@/components/editor/loading/editor-panel-content-types'
+import { useEditorPanelDiffContentLoader } from '@/components/editor/loading/useEditorPanelDiffContentLoader'
+import { resolveCombinedUncommittedSnapshotEntries } from '@/components/editor/combined-diff/resolve-changes/combined-diff-entries'
+import { useSectionDraftSources } from '@/components/inline-chat/InlineChatSectionDrawer'
+import { useInlineChatFloatingProjection } from '@/components/inline-chat/use-inline-chat-floating-projection'
+import { useInlineChatDrawerController } from '@/components/inline-chat/use-inline-chat-drawer-controller'
+import { canSubmitInlineChatDraft } from '@/components/inline-chat/inline-chat-submit-selection'
+import type { TaskSourceContext } from '../../../../../shared/work-items/task-source-context'
+import type { GitStagingArea } from '../../../../../shared/git/status/git-status-types'
+import type { WorktreeOperationRouteState } from '@/lib/workspace/ownership/worktree-operation-route'
+import { resolveInlineChatMutationHost } from './inline-chat-slice-commit'
+import { resolveInlineChatHostIdForFileOwner } from './inline-chat-store-keys'
 import { shallow } from 'zustand/shallow'
 import { composeWorktreeId } from '../../../../../shared/worktree/id'
 import type { OpenFile } from '../editor/types/open-file'
@@ -10,6 +34,477 @@ import {
   type ScopedEditorDraftsStoreState
 } from './inline-chat-draft-source'
 import type { InlineChatComposerState, OpenInlineChatDraftInput } from './inline-chat-store-types'
+
+describe('combined diff revision, owner and live source invariants', () => {
+  const initial = useAppStore.getState()
+  const repoId = 'repo'
+  const repoPath = '/repo'
+  const worktreeId = composeWorktreeId(repoId, repoPath)
+  const headSha = 'a'.repeat(40)
+  const baseSha = 'b'.repeat(40)
+  const local = makeWorktree({
+    id: worktreeId,
+    repoId,
+    path: repoPath,
+    hostId: 'local',
+    head: headSha
+  })
+  const repo = { id: repoId, path: repoPath, displayName: 'repo', addedAt: 0, badgeColor: '#000' }
+  const file = makeScopedOpenFile({
+    id: 'all',
+    relativePath: '',
+    filePath: repoPath,
+    worktreeId,
+    mode: 'diff',
+    diffSource: 'combined-uncommitted'
+  })
+  const body = {
+    kind: 'text' as const,
+    originalContent: 'old',
+    modifiedContent: 'new',
+    originalIsBinary: false as const,
+    modifiedIsBinary: false as const
+  }
+  const scope = {
+    fileId: file.id,
+    viewStateId: file.id,
+    visible: true,
+    sideBySide: true,
+    isLargeDiffLimited: false
+  }
+  const source = (area: GitStagingArea, path = 'app.ts') => {
+    const state = useAppStore.getState()
+    const entry = { path, area, status: 'modified' as const }
+    const proof = captureCombinedSectionSource(state, state.openFiles[0], entry)
+    return {
+      ...body,
+      ...entry,
+      key: `${area}:${path}`,
+      loading: false,
+      collapsed: false,
+      dirty: false,
+      largeDiffRenderLimit: null,
+      diffResult: stampCombinedDiffResult(body, proof, proof)
+    }
+  }
+  const useRow = (row: ReturnType<typeof source>) =>
+    useCombinedDiffSectionSelection({ current: null }, null, row, 'typescript', worktreeId, scope)!
+  beforeEach(() => {
+    useAppStore.setState({
+      repos: [repo],
+      openFiles: [file],
+      activeFileId: file.id,
+      activeTabType: 'editor',
+      activeView: 'terminal',
+      activeWorktreeId: worktreeId,
+      worktreesByRepo: { [repoId]: [local] },
+      inlineChatCapabilitiesByHost: { local: { supported: true } },
+      resolveInlineChatFile: () => new Promise(() => {}),
+      ensureInlineChatRepoSubscribed: () => () => {}
+    })
+  })
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+    replaceRuntimeEnvironmentRevisions([])
+    useAppStore.setState(initial, true)
+  })
+
+  it('rejects ambiguous PR twins before any Git request and fences paired results by registration', async () => {
+    const remote = { ...local, hostId: 'runtime:pair' as const, runtimeOwnerEnvironmentId: 'pair' }
+    const calls: string[] = []
+    vi.spyOn(git, 'getRuntimeGitCommitCompare').mockImplementation(
+      async ({ target }, commitOid) => {
+        calls.push(target.kind)
+        return {
+          entries: [],
+          summary: {
+            status: 'ready',
+            commitOid,
+            parentOid: null,
+            compareRef: 'head',
+            baseRef: 'base',
+            changedFiles: 1
+          }
+        }
+      }
+    )
+    const pr = { repoId, repoPath, headSha, baseSha }
+    const context = (hostId: TaskSourceContext['hostId']): TaskSourceContext => ({
+      kind: 'task-source',
+      provider: 'github',
+      hostId,
+      repoId,
+      projectId: 'p'
+    })
+    replaceRuntimeEnvironmentRevisions([{ id: 'pair', createdAt: 1 }])
+    useAppStore.setState({
+      repos: [repo, { ...repo, executionHostId: 'runtime:pair' }],
+      worktreesByRepo: { [repoId]: [local, remote] }
+    })
+    const hook = renderHook((sourceContext?: TaskSourceContext) =>
+      usePRDiffInlineChat({ ...pr, sourceContext }, () => {})
+    )
+    expect(hook.result.current).toBeNull()
+    expect(calls).toEqual([])
+    await act(async () => hook.rerender(context('local')))
+    expect(hook.result.current?.runtimeEnvironmentId).toBeNull()
+    await act(async () => hook.rerender(context('runtime:pair')))
+    expect(hook.result.current?.runtimeEnvironmentId).toBe('pair')
+    expect(calls).toEqual(['local', 'local', 'environment', 'environment'])
+    act(() => replaceRuntimeEnvironmentRevisions([]))
+    expect(hook.result.current).toBeNull()
+    act(() =>
+      useAppStore.setState({
+        worktreesByRepo: { [repoId]: [local] },
+        detectedWorktreesByRepo: {
+          [repoId]: {
+            repoId,
+            authoritative: true,
+            source: 'git',
+            worktrees: [
+              { ...remote, ownership: 'external', selectedCheckout: false, visible: true }
+            ]
+          }
+        }
+      })
+    )
+    hook.rerender(undefined)
+    expect(hook.result.current).toBeNull()
+    expect(calls).toHaveLength(4)
+  })
+
+  it('pins retained staged originals and refuses new mutable identity after HEAD drift or a racing load', () => {
+    const row = source('staged')
+    const before = captureCombinedSectionSource(useAppStore.getState(), file, row)
+    const hook = renderHook(() => useRow(row))
+    expect(hook.result.current.primaryTargetStale).toBe(false)
+    act(() => useAppStore.setState({ gitStatusHeadByWorktree: { [worktreeId]: baseSha } }))
+    expect(resolveCombinedUncommittedSnapshotEntries([row], [], [row])).toHaveLength(1)
+    expect(hook.result.current).toMatchObject({
+      originalViewTarget: { kind: 'commit', commitSha: headSha },
+      primaryTargetStale: true,
+      primaryViewTarget: { kind: 'index', headSha }
+    })
+    const after = captureCombinedSectionSource(useAppStore.getState(), file, row)
+    const raced = stampCombinedDiffResult(body, before, after)
+    expect(readCombinedSectionSource({ ...row, diffResult: raced }, after)).toBeNull()
+    expect(
+      readCombinedSectionSource({ ...row, dirty: true, modifiedContent: 'draft' }, after)?.stale
+    ).toBe(true)
+    expect(readCombinedSectionSource(source('staged'), after)?.stale).toBe(false)
+  })
+
+  it.each(['unstaged', 'untracked'] as const)(
+    'projects clean → edited → undo, retaining exact untracked area under %s',
+    (combinedAreaFilter) => {
+      useAppStore.setState({ openFiles: [{ ...file, combinedAreaFilter }] })
+      const row = source('untracked')
+      const neighbor = source('untracked', 'other.ts')
+      const mount = renderHook(
+        (current) => {
+          const drawer = useRow(current)
+          useSectionDraftSources(drawer)
+          useSectionDraftSources(useRow(neighbor))
+          return drawer
+        },
+        { initialProps: row }
+      )
+      const drawer = mount.result.current
+      expect(drawer.primaryViewTarget).toEqual({ kind: 'working-tree', headSha })
+      act(() =>
+        useAppStore.getState().openInlineChatDraft(
+          {
+            ...drawer,
+            surfaceKind: 'monaco-diff-modified',
+            fileId: file.id,
+            viewTarget: drawer.primaryViewTarget,
+            selectedRawText: 'new',
+            range: { startLine: 1, endLine: 1, startCol: 1, endCol: 4 }
+          },
+          file.id
+        )
+      )
+      const draft = useAppStore.getState().inlineChatFloatingWindow
+      if (draft?.mode !== 'draft') {
+        throw new Error('missing draft')
+      }
+      const projection = renderHook(() => useInlineChatFloatingProjection(draft))
+      expect(draft.section?.area).toBe('untracked')
+      expect(canSubmitInlineChatDraft(draft)).toBe(true)
+      mount.rerender({ ...row, dirty: true, modifiedContent: 'edited' })
+      expect(canSubmitInlineChatDraft(draft)).toBe(false)
+      expect(projection.result.current).toMatchObject({ dirty: true, needsSelection: true })
+      mount.rerender(row)
+      expect(canSubmitInlineChatDraft(draft)).toBe(true)
+      expect(projection.result.current).toMatchObject({ dirty: false, needsSelection: false })
+      mount.rerender(source('untracked'))
+      expect(canSubmitInlineChatDraft(draft)).toBe(false)
+    }
+  )
+
+  it.each(['staged', 'unstaged'] as const)(
+    'limits only the actual %s index owner, including hidden and parked drafts',
+    (area) => {
+      const own = source(area)
+      const other = source(area === 'staged' ? 'unstaged' : 'staged')
+      const hook = renderHook(() => [useRow(own), useRow(other)])
+      const [drawer, neighbor] = hook.result.current
+      const limit = (target: typeof drawer) =>
+        renderHook(() => useInlineChatDrawerController({ ...target, isLargeDiffLimited: true }))
+      const original = area === 'unstaged'
+      const input: OpenInlineChatDraftInput = {
+        hostId: 'local',
+        worktreeId,
+        worktree: drawer.worktree,
+        fileId: file.id,
+        filePath: own.path,
+        section: drawer.section,
+        viewTarget: { kind: 'index', headSha },
+        isDiffOriginalSide: original,
+        surfaceKind: original ? 'monaco-diff-original' : 'monaco-diff-modified',
+        range: { startLine: 1, startCol: 1, endLine: 1, endCol: 4 },
+        selectedRawText: original ? 'old' : 'new',
+        composer: { text: 'keep', paths: [], agent: 'codex', permission: 'ask' }
+      }
+      const store = useAppStore.getState()
+      act(() => store.openInlineChatDraft(input, file.id))
+      const draft = useAppStore.getState().inlineChatFloatingWindow
+      expect(draft?.mode).toBe('draft')
+      const limited = limit(neighbor)
+      expect(useAppStore.getState().inlineChatFloatingWindow).toBe(draft)
+      act(() => store.hideInlineChatFloatingWindowForFile(file.id))
+      expect(useAppStore.getState().inlineChatHiddenByFileId[file.id]).toMatchObject({
+        composer: { text: 'keep' }
+      })
+      act(() => store.restoreInlineChatFloatingWindowForFile(file.id))
+      limited.unmount()
+      act(() =>
+        store.openInlineChatFloatingWindow({
+          hostId: 'local',
+          worktreeId,
+          worktree: neighbor.worktree,
+          fileId: file.id,
+          filePath: own.path,
+          section: neighbor.section,
+          viewTarget: neighbor.primaryViewTarget,
+          surfaceKind: 'monaco-diff-modified',
+          sessionId: 's',
+          threadId: 't',
+          anchorId: 'a'
+        })
+      )
+      const neighborLimit = limit(neighbor)
+      expect(useAppStore.getState().inlineChatFloatingWindow).toMatchObject({
+        historyOnly: true,
+        parkedDraft: { composer: { text: 'keep' } }
+      })
+      neighborLimit.unmount()
+      const ownLimit = limit({ ...drawer, primaryViewTarget: { kind: 'index', headSha: baseSha } })
+      expect(useAppStore.getState().inlineChatFloatingWindow).toMatchObject({
+        parkedDraft: undefined
+      })
+      ownLimit.unmount()
+      act(() => store.closeInlineChatFloatingWindow())
+      act(() => store.openInlineChatDraft(input, file.id))
+      limit(drawer)
+      expect(useAppStore.getState().inlineChatFloatingWindow).toBeNull()
+    }
+  )
+
+  it('replaces a cold read once when rename authority arrives and ignores an older generation', async () => {
+    const edit = {
+      ...file,
+      mode: 'edit' as const,
+      diffSource: undefined,
+      relativePath: 'new.ts',
+      filePath: '/repo/new.ts'
+    }
+    useAppStore.setState({ openFiles: [edit] })
+    const pending = Promise.withResolvers<typeof body>()
+    const stale = Promise.withResolvers<typeof body>()
+    const calls: (string | undefined)[] = []
+    vi.spyOn(git, 'getRuntimeGitDiff').mockImplementation(async (_context, args) => {
+      calls.push(args.oldPath)
+      if (calls.length === 1) {
+        return pending.promise
+      }
+      if (calls.length === 3) {
+        return stale.promise
+      }
+      return { ...body, originalContent: args.oldPath ?? '' }
+    })
+    const rename = (oldPath: string) =>
+      useAppStore.setState({
+        gitStatusByWorktree: {
+          [worktreeId]: [{ path: 'new.ts', area: 'staged', status: 'renamed', oldPath }]
+        }
+      })
+    let contents: Record<string, DiffContent> = {}
+    const { result } = renderHook(() =>
+      useEditorPanelDiffContentLoader({
+        diffReadGenerationCounterRef: { current: 0 },
+        diffReadGenerationRef: { current: {} },
+        outstandingDiffReadsRef: { current: {} },
+        setDiffContents: (next) => {
+          contents = typeof next === 'function' ? next(contents) : next
+        }
+      })
+    )
+    const first = result.current(edit)
+    rename('old.ts')
+    pending.resolve(body)
+    await first
+    expect(calls).toEqual([undefined, 'old.ts'])
+    expect(contents[edit.id]).toMatchObject({ originalContent: 'old.ts', loadedOldPath: 'old.ts' })
+    const obsolete = result.current(edit, { force: true })
+    rename('older.ts')
+    await result.current(edit, { force: true })
+    stale.resolve(body)
+    await obsolete
+    expect(calls).toHaveLength(4)
+    expect(contents[edit.id]).toMatchObject({
+      originalContent: 'older.ts',
+      loadedOldPath: 'older.ts'
+    })
+  })
+})
+
+describe('inline-chat host routing security boundary', () => {
+  it('refuses direct-SSH and nested-SSH worktrees instead of collapsing to local or paired daemon', () => {
+    const directSshWorktreeId = composeWorktreeId('repo-direct-ssh', '/srv/app')
+    const nestedSshWorktreeId = composeWorktreeId('repo-nested-ssh', '/srv/nested')
+    const nestedRepoSshWorktreeId = composeWorktreeId('repo-nested-repo', '/srv/nested-repo')
+    const state: WorktreeOperationRouteState = {
+      repos: [
+        {
+          id: 'repo-direct-ssh',
+          path: '/srv/app',
+          connectionId: 'prod-box',
+          executionHostId: 'ssh:prod-box'
+        },
+        {
+          id: 'repo-nested-ssh',
+          path: '/srv/nested',
+          executionHostId: 'runtime:env-1'
+        },
+        {
+          id: 'repo-nested-repo',
+          path: '/srv/nested-repo',
+          connectionId: 'inner-box',
+          executionHostId: 'runtime:env-1'
+        }
+      ],
+      worktreesByRepo: {
+        'repo-direct-ssh': [
+          { id: directSshWorktreeId, repoId: 'repo-direct-ssh', hostId: 'ssh:prod-box' }
+        ],
+        'repo-nested-ssh': [
+          {
+            id: nestedSshWorktreeId,
+            repoId: 'repo-nested-ssh',
+            hostId: 'ssh:inner-box',
+            runtimeOwnerEnvironmentId: 'env-1'
+          }
+        ],
+        'repo-nested-repo': [
+          {
+            id: nestedRepoSshWorktreeId,
+            repoId: 'repo-nested-repo',
+            hostId: 'local',
+            runtimeOwnerEnvironmentId: 'env-1'
+          }
+        ]
+      }
+    }
+
+    expect(resolveInlineChatHostIdForFileOwner(state, directSshWorktreeId)).toBeNull()
+    expect(resolveInlineChatHostIdForFileOwner(state, directSshWorktreeId, null)).toBeNull()
+    expect(resolveInlineChatHostIdForFileOwner(state, nestedSshWorktreeId)).toBeNull()
+    expect(resolveInlineChatHostIdForFileOwner(state, nestedSshWorktreeId, 'env-1')).toBeNull()
+    expect(resolveInlineChatHostIdForFileOwner(state, nestedRepoSshWorktreeId)).toBeNull()
+    expect(resolveInlineChatHostIdForFileOwner(state, nestedRepoSshWorktreeId, 'env-1')).toBeNull()
+  })
+
+  it('refuses unresolved-owner sentinels and ambiguous twin worktrees', () => {
+    const twinWorktreeId = composeWorktreeId('repo-twin', '/code/twin')
+    const state: WorktreeOperationRouteState = {
+      repos: [
+        { id: 'repo-twin', path: '/code/twin', executionHostId: 'local' },
+        { id: 'repo-twin', path: '/code/twin', executionHostId: 'runtime:env-1' }
+      ],
+      worktreesByRepo: {
+        'repo-twin': [
+          { id: twinWorktreeId, repoId: 'repo-twin', hostId: 'local' },
+          {
+            id: twinWorktreeId,
+            repoId: 'repo-twin',
+            hostId: 'local',
+            runtimeOwnerEnvironmentId: 'env-1'
+          }
+        ]
+      }
+    }
+
+    expect(resolveInlineChatHostIdForFileOwner(state, twinWorktreeId)).toBeNull()
+    expect(
+      resolveInlineChatHostIdForFileOwner(state, twinWorktreeId, 'unresolved-owner')
+    ).toBeNull()
+    expect(resolveInlineChatHostIdForFileOwner(state, twinWorktreeId, '   ')).toBeNull()
+  })
+
+  it('routes local, managed WSL daemon, and paired remote orcad worktrees to canonical host IDs', () => {
+    const localWorktreeId = composeWorktreeId('repo-local', 'C:\\code\\app')
+    const wslWorktreeId = composeWorktreeId('repo-wsl', '/home/dev/app')
+    const remoteWorktreeId = composeWorktreeId('repo-remote', '/home/orca/app')
+    const state: WorktreeOperationRouteState = {
+      repos: [
+        { id: 'repo-local', path: 'C:\\code\\app', executionHostId: 'local' },
+        { id: 'repo-wsl', path: '/home/dev/app', executionHostId: 'runtime:wsl%3AUbuntu' },
+        { id: 'repo-remote', path: '/home/orca/app', executionHostId: 'runtime:env-1' }
+      ],
+      worktreesByRepo: {
+        'repo-local': [{ id: localWorktreeId, repoId: 'repo-local', hostId: 'local' }],
+        'repo-wsl': [
+          {
+            id: wslWorktreeId,
+            repoId: 'repo-wsl',
+            hostId: 'local',
+            runtimeOwnerEnvironmentId: 'wsl:Ubuntu'
+          }
+        ],
+        'repo-remote': [
+          {
+            id: remoteWorktreeId,
+            repoId: 'repo-remote',
+            hostId: 'local',
+            runtimeOwnerEnvironmentId: 'env-1'
+          }
+        ]
+      }
+    }
+
+    expect(resolveInlineChatHostIdForFileOwner(state, localWorktreeId)).toBe('local')
+    expect(resolveInlineChatHostIdForFileOwner(state, localWorktreeId, null)).toBe('local')
+    expect(resolveInlineChatHostIdForFileOwner(state, wslWorktreeId)).toBe('runtime:wsl%3AUbuntu')
+    expect(resolveInlineChatHostIdForFileOwner(state, wslWorktreeId, 'wsl:Ubuntu')).toBe(
+      'runtime:wsl%3AUbuntu'
+    )
+    expect(resolveInlineChatHostIdForFileOwner(state, remoteWorktreeId)).toBe('runtime:env-1')
+    expect(resolveInlineChatHostIdForFileOwner(state, remoteWorktreeId, 'env-1')).toBe(
+      'runtime:env-1'
+    )
+  })
+
+  it('requires explicit routable host or null in mutation host resolution', () => {
+    expect(resolveInlineChatMutationHost(null)).toBe('local')
+    expect(resolveInlineChatMutationHost('local')).toBe('local')
+    expect(resolveInlineChatMutationHost('runtime:wsl:Ubuntu')).toBe('runtime:wsl%3AUbuntu')
+    expect(resolveInlineChatMutationHost('runtime:env-1')).toBe('runtime:env-1')
+    expect(() => resolveInlineChatMutationHost('ssh:prod-box')).toThrow(/unavailable/i)
+    expect(() => resolveInlineChatMutationHost('runtime:unresolved-owner')).toThrow(/unavailable/i)
+  })
+})
 
 it('keeps a visible or hidden retry bound to its own selection across two views of one file', () => {
   const store = createTestStore()

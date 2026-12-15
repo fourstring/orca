@@ -71,7 +71,7 @@ function isNonGitFolderWorkspace(
   return repo !== undefined && isFolderRepo(repo)
 }
 
-function isSoleOwnerWorktreeForHost(
+export function isSoleOwnerWorktreeForHost(
   state: InlineChatViewTargetState,
   worktreeId: string,
   hostId: ExecutionHostId
@@ -261,7 +261,10 @@ export function deriveCombinedSectionTarget(
   }
   if (
     diffSource === 'combined-uncommitted' &&
-    (!area || (combinedAreaFilter && combinedAreaFilter !== area))
+    (!area ||
+      (combinedAreaFilter &&
+        combinedAreaFilter !== area &&
+        !(combinedAreaFilter === 'unstaged' && area === 'untracked')))
   ) {
     return null
   }

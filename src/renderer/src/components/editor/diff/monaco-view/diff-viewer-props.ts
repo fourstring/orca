@@ -1,5 +1,7 @@
 import type { WorkspaceResource } from '@/lib/workspace/ownership/workspace-copy-owner'
 import type { editor } from 'monaco-editor'
+import { ScrollType } from 'monaco-editor/esm/vs/editor/common/standalone/standaloneEnums.js'
+import { settleDiffReveal } from '@/components/inline-chat/inline-chat-diff-limit-registry'
 import type {
   InlineChatRevealAnchorRequest,
   InlineChatRevealAnchorOutcome
@@ -115,26 +117,12 @@ export function readEffectiveDraftTextForOpenFile(
   if (!drafts) {
     return undefined
   }
-  if (Object.hasOwn(drafts, openFile.id)) {
-    return drafts[openFile.id]
-  }
-  if (
-    openFile.mode === 'markdown-preview' &&
-    openFile.markdownPreviewSourceFileId &&
-    Object.hasOwn(drafts, openFile.markdownPreviewSourceFileId)
-  ) {
-    return drafts[openFile.markdownPreviewSourceFileId]
-  }
+  const preview = openFile.mode === 'markdown-preview' && openFile.markdownPreviewSourceFileId
   const bufferId = state.editorBufferIdOf?.[openFile.id]
-  const siblings = bufferId ? state.editorBufferViews?.[bufferId] : undefined
-  if (siblings) {
-    for (const siblingId of siblings) {
-      if (Object.hasOwn(drafts, siblingId)) {
-        return drafts[siblingId]
-      }
-    }
-  }
-  return undefined
+  const siblings = bufferId ? state.editorBufferViews?.[bufferId] : null
+  const ids = [openFile.id, ...(preview ? [preview] : []), ...(siblings ?? [])]
+  const id = ids.find((candidate) => Object.hasOwn(drafts, candidate))
+  return id === undefined ? undefined : drafts[id]
 }
 
 export function buildDiffViewerInlineChatSelectionMeta(args: {
@@ -145,7 +133,7 @@ export function buildDiffViewerInlineChatSelectionMeta(args: {
   readonly viewStateId?: string | null
   readonly modelOwnerKey?: string
   readonly runtimeEnvironmentId?: string | null
-  readonly effectiveSideBySide: boolean
+  readonly effectiveSideBySide: boolean | null
   readonly baseDisabled: boolean
   readonly originalDisabled: boolean
   readonly modifiedDisabled: boolean
@@ -188,60 +176,99 @@ export type DiffRevealEditor = Pick<
   | 'getTopForLineNumber'
   | 'getContainerDomNode'
   | 'getScrollTop'
-> & { getModel(): Pick<editor.ITextModel, 'getLineCount'> | null }
+> & {
+  getModel(): Pick<editor.ITextModel, 'getLineCount'> | null
+  getContentHeight?(): number
+  getVisibleRanges(): readonly { startLineNumber: number; endLineNumber: number }[]
+}
 
-export function revealDiffInlineChatAnchor(
-  diff: { getOriginalEditor(): DiffRevealEditor; getModifiedEditor(): DiffRevealEditor } | null,
+export async function revealDiffInlineChatAnchor(
+  diff: {
+    getOriginalEditor(): DiffRevealEditor
+    getModifiedEditor(): DiffRevealEditor
+    getLineChanges?(): unknown
+  } | null,
   request: InlineChatRevealAnchorRequest,
-  sideBySide: boolean
-): InlineChatRevealAnchorOutcome {
-  if (request.isUnifiedOriginalOnly || (request.side === 'original' && !sideBySide)) {
+  sideBySide: boolean | null,
+  signal?: AbortSignal
+): Promise<InlineChatRevealAnchorOutcome> {
+  if (request.isUnifiedOriginalOnly || (request.side === 'original' && sideBySide === false)) {
     return { handled: false, reason: 'requires-side-by-side' }
+  }
+  if (!diff || sideBySide === null || signal?.aborted) {
+    return { handled: false, reason: 'unavailable' }
   }
   if (request.anchor.resolution.kind !== 'anchored') {
     return { handled: false, reason: 'unanchored' }
   }
-  const target = request.side === 'original' ? diff?.getOriginalEditor() : diff?.getModifiedEditor()
-  const model = target?.getModel()
+  const modified = diff.getModifiedEditor()
+  const target = request.side === 'original' ? diff.getOriginalEditor() : modified
+  const model = target.getModel()
+  const peer = request.side === 'original' ? modified : diff.getOriginalEditor()
+  const peerModel = peer.getModel()
   const { startLine, startCol, endLine, endCol } = request.range
-  if (!target || !model || startLine < 1 || endLine > model.getLineCount()) {
+  if (!model || startLine < 1 || endLine > model.getLineCount()) {
     return { handled: false, reason: 'unavailable' }
   }
-  target.setSelection({
-    startLineNumber: startLine,
-    startColumn: startCol,
-    endLineNumber: endLine,
-    endColumn: endCol
-  })
-  if (
-    request.expandHiddenRegions &&
-    diff &&
-    'showAllUnchangedRegions' in diff &&
-    typeof diff.showAllUnchangedRegions === 'function' &&
-    startLine > 1 &&
-    target.getTopForLineNumber(startLine) === target.getTopForLineNumber(startLine - 1)
-  ) {
-    diff.showAllUnchangedRegions()
-  }
-  target.revealLineInCenter(startLine)
-  target.focus()
-  if (request.sectionKey) {
-    const node = target.getContainerDomNode()
-    const viewport = node.closest(COMBINED_DIFF_VIEWPORT_SELECTOR)
-    const center = (): void => {
-      if (!viewport || !node.isConnected || target.getModel() !== model) {
-        return
-      }
-      const offset = node.getBoundingClientRect().top - viewport.getBoundingClientRect().top
-      viewport.scrollTop +=
-        offset +
-        target.getTopForLineNumber(startLine) -
-        target.getScrollTop() -
-        viewport.clientHeight / 2
+  const node = target.getContainerDomNode()
+  const viewport = request.sectionKey ? node.closest(COMBINED_DIFF_VIEWPORT_SELECTOR) : null
+  let selected = false
+  let expanded = false
+  return settleDiffReveal(diff, signal, () => {
+    if (!node.isConnected || target.getModel() !== model || peer.getModel() !== peerModel) {
+      return false
     }
-    window.requestAnimationFrame(() => window.requestAnimationFrame(center))
-  }
-  return { handled: true }
+    if (diff.getLineChanges?.() === null) {
+      return null
+    }
+    if (!selected) {
+      selected = true
+      target.setSelection({
+        startLineNumber: startLine,
+        startColumn: startCol,
+        endLineNumber: endLine,
+        endColumn: endCol
+      })
+    }
+    if (
+      !expanded &&
+      request.expandHiddenRegions &&
+      'showAllUnchangedRegions' in diff &&
+      typeof diff.showAllUnchangedRegions === 'function' &&
+      startLine > 1 &&
+      target.getTopForLineNumber(startLine) === target.getTopForLineNumber(startLine - 1)
+    ) {
+      expanded = true
+      diff.showAllUnchangedRegions()
+    }
+    if (
+      viewport &&
+      modified.getContainerDomNode().clientHeight + 1 < (modified.getContentHeight?.() ?? 0)
+    ) {
+      return null
+    }
+    target.revealLineInCenter(startLine, ScrollType.Immediate)
+    if (
+      !target
+        .getVisibleRanges()
+        .some((range) => range.startLineNumber <= startLine && startLine <= range.endLineNumber)
+    ) {
+      return null
+    }
+    if (viewport) {
+      const offset = () =>
+        node.getBoundingClientRect().top -
+        viewport.getBoundingClientRect().top +
+        target.getTopForLineNumber(startLine) -
+        target.getScrollTop()
+      viewport.scrollTop += offset() - viewport.clientHeight / 2
+      if (offset() < 0 || offset() >= viewport.clientHeight) {
+        return null
+      }
+    }
+    target.focus()
+    return true
+  })
 }
 
 export type DiffViewerProps = {

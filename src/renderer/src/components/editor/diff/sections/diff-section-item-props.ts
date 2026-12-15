@@ -5,7 +5,20 @@ import type { Dispatch, MutableRefObject, ReactNode, SetStateAction } from 'reac
 import type { editor as monacoEditor } from 'monaco-editor'
 import type { DecoratedDiffComment } from '../../../diff-comments/decorated-diff-comment'
 import type { DiffSection } from './diff-section-types'
-import { createContext, useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  createContext,
+  useCallback,
+  useEffectEvent,
+  useLayoutEffect,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore
+} from 'react'
+import {
+  getRuntimeEnvironmentRegistration,
+  onRuntimeEnvironmentRevisionsPublished
+} from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
 import {
   LOCAL_EXECUTION_HOST_ID,
   getRepoExecutionHostId
@@ -13,7 +26,10 @@ import {
 import { composeWorktreeId } from '../../../../../../shared/worktree/id'
 import { isWorktreeRetiredByRemoval } from '../../../../../../shared/worktree/removal/removal-visibility'
 import type { PRFilesCombinedDiffViewerProps } from '@/components/github/pr-file-diff-mapping'
-import { normalizeValidGitCommitSha } from '../../agent-selection/inline-chat-view-target-derivation'
+import {
+  isSoleOwnerWorktreeForHost,
+  normalizeValidGitCommitSha
+} from '../../agent-selection/inline-chat-view-target-derivation'
 import {
   canonicalHostIdForKnownWorktree,
   normalizeWorktreePathForComparison,
@@ -29,6 +45,7 @@ import { getRuntimeGitCommitCompare } from '@/runtime/source-control/git/runtime
 import { isGitRepoKind } from '../../../../../../shared/repository/repo-kind'
 import type {
   InlineChatRevealAnchorHandler,
+  InlineChatRevealAnchorOutcome,
   InlineChatRevealAnchorRequest
 } from '@/components/inline-chat/inline-chat-reveal-contract'
 import { COMBINED_DIFF_VIEWPORT_SELECTOR } from '../../combined-diff/scroll-viewport/combined-diff-viewport'
@@ -50,9 +67,17 @@ function resolvePRDiffBacking(state: AppState, source: PRSource) {
   ) {
     return null
   }
-  const hostId = sourceContext?.hostId ?? LOCAL_EXECUTION_HOST_ID
-  const target = resolveInlineChatRpcTarget(hostId)
   const worktreeId = composeWorktreeId(repoId, repoPath)
+  const hostId = sourceContext?.hostId ?? resolveVerifiedInlineChatHostId(state, worktreeId)
+  if (
+    !hostId ||
+    (!sourceContext &&
+      (hostId !== LOCAL_EXECUTION_HOST_ID ||
+        !isSoleOwnerWorktreeForHost(state, worktreeId, hostId)))
+  ) {
+    return null
+  }
+  const target = resolveInlineChatRpcTarget(hostId)
   const workspace = state.getKnownWorktreeById(worktreeId, hostId)
   const repo = state.repos.find(
     (row) => row.id === repoId && getRepoExecutionHostId(row) === hostId
@@ -75,7 +100,7 @@ function resolvePRDiffBacking(state: AppState, source: PRSource) {
   if (resolveVerifiedInlineChatHostId(state, worktreeId, { runtimeEnvironmentId }) !== hostId) {
     return null
   }
-  return workspace.id
+  return hostId
 }
 
 type PRDiffScope = {
@@ -92,8 +117,53 @@ export const PRDiffInlineChatContext = createContext<PRDiffScope | null>(null)
 export const CombinedDiffRevealContext = createContext<{
   navigate: InlineChatRevealAnchorHandler
   pending: InlineChatRevealAnchorRequest | null
-  finish: (request: InlineChatRevealAnchorRequest, handled: boolean) => void
+  finish: (request: InlineChatRevealAnchorRequest, outcome: InlineChatRevealAnchorOutcome) => void
 } | null>(null)
+
+export function usePendingSectionReveal(
+  navigation: React.ContextType<typeof CombinedDiffRevealContext>,
+  sectionKey: string,
+  editor: { getModel(): unknown } | null,
+  effective: boolean | null,
+  generation: symbol | undefined,
+  stale: boolean | undefined,
+  run: (
+    request: InlineChatRevealAnchorRequest,
+    signal: AbortSignal
+  ) => InlineChatRevealAnchorOutcome | Promise<InlineChatRevealAnchorOutcome>
+) {
+  const pendingReveal = useEffectEvent(run)
+  useLayoutEffect(() => {
+    const request = navigation?.pending
+    if (
+      !navigation ||
+      !request ||
+      request.sectionKey !== sectionKey ||
+      !editor ||
+      effective === null
+    ) {
+      return
+    }
+    const cancel = new AbortController()
+    let frame = 0
+    const start = () => {
+      if (!editor.getModel()) {
+        frame = window.requestAnimationFrame(start)
+        return
+      }
+      void Promise.resolve(pendingReveal(request, cancel.signal)).then((outcome) => {
+        if (!cancel.signal.aborted) {
+          navigation.finish(request, outcome)
+        }
+      })
+    }
+    start()
+    return () => {
+      cancel.abort()
+      window.cancelAnimationFrame(frame)
+    }
+  }, [navigation, sectionKey, editor, effective, generation, stale])
+}
 
 export function useDiffSectionVisibility(
   setSectionRootNode: (node: HTMLDivElement | null) => void
@@ -123,17 +193,23 @@ export function usePRDiffInlineChat(
   source: PRSource,
   setSideBySide: (next: boolean) => void
 ): PRDiffScope | null {
-  const worktreeId = useAppStore((state) => resolvePRDiffBacking(state, source))
-  const hostId = source.sourceContext?.hostId ?? LOCAL_EXECUTION_HOST_ID
+  const hostId = useAppStore((state) => resolvePRDiffBacking(state, source))
+  const worktreeId = composeWorktreeId(source.repoId, source.repoPath)
+  const registration = useSyncExternalStore(onRuntimeEnvironmentRevisionsPublished, () => {
+    const target = hostId && resolveInlineChatRpcTarget(hostId)
+    return target?.kind === 'environment'
+      ? getRuntimeEnvironmentRegistration(target.environmentId)
+      : null
+  })
   const worktreePath = source.repoPath
   const headSha = normalizeValidGitCommitSha(source.headSha)
   const baseSha = normalizeValidGitCommitSha(source.baseSha)
   const context = useMemo(() => {
-    const target = resolveInlineChatRpcTarget(hostId)
-    return target && worktreeId && headSha && baseSha
-      ? { target, worktreeId, worktreePath, headSha, baseSha }
+    const target = hostId && resolveInlineChatRpcTarget(hostId)
+    return target && registration !== undefined && headSha && baseSha
+      ? { target, worktreeId, worktreePath, headSha, baseSha, registration }
       : null
-  }, [hostId, worktreeId, worktreePath, headSha, baseSha])
+  }, [hostId, worktreeId, worktreePath, headSha, baseSha, registration])
   const [verified, setVerified] = useState<{ context: typeof context; base: boolean } | null>(null)
   useEffect(() => {
     if (!context) {

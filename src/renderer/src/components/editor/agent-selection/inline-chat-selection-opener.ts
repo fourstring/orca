@@ -209,6 +209,7 @@ export function openVerifiedInlineChatSelection(
     worktreeId: eligible.worktreeId,
     fileId: eligible.fileId,
     filePath: eligible.filePath,
+    section: eligible.section,
     viewTarget: eligible.viewTarget,
     resolutionKey: eligible.resolutionKey,
     surfaceKind: eligible.surfaceKind,
@@ -288,6 +289,7 @@ export function buildInlineChatFloatingOffer(
     worktree: eligible.worktree,
     fileId: eligible.fileId,
     filePath: eligible.filePath,
+    section: eligible.section,
     surfaceKind: eligible.surfaceKind,
     viewTargetKey: serializeInlineChatSelectionViewTargetKey(eligible.viewTarget)
   }

@@ -25,7 +25,6 @@ import {
 } from '../../../../../shared/git/diff/git-diff-encoding'
 import { readHostVerifiedHeadShaForOpenFile } from '../diff/monaco-view/diff-viewer-inline-chat-state'
 import { diffOriginalOldPath } from '../diff/monaco-view/diff-viewer-target-freshness'
-import { getLargeDiffRenderLimit } from '../../../../../shared/source-control/diff/large-diff-render-limit'
 
 const inFlightDiffReads = new Map<string, InFlightContentRead<DiffContent>>()
 
@@ -54,7 +53,17 @@ function inFlightDiffKey(
     file.diffSource === 'commit' && file.commitCompare
       ? `${file.commitCompare.parentOid ?? 'empty-tree'}..${file.commitCompare.commitOid}::${file.branchOldPath ?? ''}`
       : ''
-  return `${connectionId ?? ''}::${file.diffSource ?? ''}::${compareAgainstHead ? 'head' : 'default'}::${file.filePath}::${file.branchOldPath ?? ''}::${branch}::${commit}`
+  return JSON.stringify([
+    connectionId,
+    file.worktreeId,
+    file.diffSource,
+    compareAgainstHead,
+    file.filePath,
+    file.relativePath,
+    file.branchOldPath,
+    branch,
+    commit
+  ])
 }
 
 export function useEditorPanelDiffContentLoader({
@@ -64,7 +73,10 @@ export function useEditorPanelDiffContentLoader({
   setDiffContents
 }: UseEditorPanelDiffContentLoaderParams): EditorPanelDiffContentLoader {
   return useCallback(
-    async (file: OpenFile | null, options?: EditorPanelContentLoadOptions): Promise<void> => {
+    async function load(
+      file: OpenFile | null,
+      options?: EditorPanelContentLoadOptions
+    ): Promise<void> {
       if (!file || (file.mode === 'edit' && !canUseChangesModeForFile(file))) {
         return
       }
@@ -77,7 +89,28 @@ export function useEditorPanelDiffContentLoader({
       const generation = diffReadGenerationCounterRef.current + 1
       diffReadGenerationCounterRef.current = generation
       diffReadGenerationRef.current[file.id] = generation
-      outstandingDiffReadsRef.current[file.id] = { generation, encodingKey }
+      const oldPath = diffOriginalOldPath(useAppStore.getState(), file)
+      outstandingDiffReadsRef.current[file.id] = {
+        generation,
+        encodingKey,
+        relativePath: file.relativePath,
+        oldPath
+      }
+      const replacement = () => {
+        if (file.mode !== 'edit') {
+          return null
+        }
+        const state = useAppStore.getState()
+        const current = state.openFiles.find((item) => item.id === file.id) ?? file
+        return current.mode === 'edit' &&
+          (current.relativePath !== file.relativePath ||
+            current.filePath !== file.filePath ||
+            current.worktreeId !== file.worktreeId ||
+            current.runtimeEnvironmentId !== file.runtimeEnvironmentId ||
+            diffOriginalOldPath(state, current) !== oldPath)
+          ? current
+          : null
+      }
       const isCurrentRead = (): boolean => {
         const current = useAppStore.getState().settings
         return (
@@ -111,7 +144,6 @@ export function useEditorPanelDiffContentLoader({
             const effectiveDiffSource: typeof file.diffSource =
               file.mode === 'edit' ? 'unstaged' : file.diffSource
             const compareAgainstHead = file.mode === 'edit'
-            const oldPath = diffOriginalOldPath(state, file)
             const context = {
               target: fileTarget,
               worktreeId: file.worktreeId,
@@ -172,37 +204,13 @@ export function useEditorPanelDiffContentLoader({
                           filePath: file.relativePath,
                           staged: effectiveDiffSource === 'staged',
                           compareAgainstHead,
-                          ...(effectiveDiffSource === 'staged' && file.branchOldPath
-                            ? { oldPath: file.branchOldPath }
+                          ...((compareAgainstHead || effectiveDiffSource === 'staged') && oldPath
+                            ? { oldPath }
                             : {})
                         },
                         readOptions
                       )
-              const read =
-                compareAgainstHead && oldPath
-                  ? Promise.all([
-                      promise,
-                      getRuntimeGitDiff(
-                        context,
-                        { filePath: file.relativePath, staged: true, oldPath },
-                        readOptions
-                      )
-                    ]).then(([live, staged]): DiffContent => {
-                      if (live.kind !== 'text' || live.largeDiffRenderLimit?.limited) {
-                        return live
-                      }
-                      if (staged.kind !== 'text') {
-                        return staged
-                      }
-                      if (staged.largeDiffRenderLimit?.limited) {
-                        return { ...live, largeDiffRenderLimit: staged.largeDiffRenderLimit }
-                      }
-                      const renamed = { ...live, originalContent: staged.originalContent }
-                      const limit = getLargeDiffRenderLimit(renamed)
-                      return limit.limited ? { ...renamed, largeDiffRenderLimit: limit } : renamed
-                    })
-                  : promise
-              pending = { externalEventGeneration: options?.externalEventGeneration, promise: read }
+              pending = { externalEventGeneration: options?.externalEventGeneration, promise }
               inFlightDiffReads.set(key, pending)
               queueMicrotask(() => {
                 if (inFlightDiffReads.get(key) === pending) {
@@ -220,6 +228,10 @@ export function useEditorPanelDiffContentLoader({
             const result = await pending.promise
             if (!isCurrentRead()) {
               return
+            }
+            const newerFile = replacement()
+            if (newerFile) {
+              return await load(newerFile, options)
             }
             const headShaAtEnd = usesDynamicHead
               ? readHostVerifiedHeadShaForOpenFile(useAppStore.getState(), file)
@@ -252,6 +264,10 @@ export function useEditorPanelDiffContentLoader({
           } catch (err) {
             if (!isCurrentRead()) {
               return
+            }
+            const newerFile = replacement()
+            if (newerFile) {
+              return load(newerFile, options)
             }
             setDiffContents((prev) => {
               // A poll's reload refused for a stopped WSL distro keeps the diff already shown.

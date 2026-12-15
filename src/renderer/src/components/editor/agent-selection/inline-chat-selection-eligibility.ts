@@ -13,7 +13,10 @@ import {
   resolveInlineChatCanonicalHostId
 } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
-import { buildInlineChatFileResolutionKey } from '@/store/slices/inline-chat/inline-chat-store-keys'
+import {
+  buildInlineChatFileResolutionKey,
+  type InlineChatSectionOwner
+} from '@/store/slices/inline-chat/inline-chat-store-keys'
 import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/inline-chat-store-types'
 import type { AppState } from '@/store/types'
 import { resolveEffectiveDirtySource } from './inline-chat-effective-dirty-source'
@@ -39,6 +42,7 @@ import {
 export { isOpenFileEligibleForInlineChat, resolveVerifiedInlineChatHostId }
 
 export type InlineChatSelectionContext = {
+  readonly section?: InlineChatSectionOwner
   readonly fileId?: string | null
   readonly sourceFileId?: string | null
   readonly openFile?: OpenFile | null
@@ -77,6 +81,7 @@ export type ResolveInlineChatEligibilityInput = {
 }
 
 export type ResolvedInlineChatSelectionEligibility = {
+  readonly section?: InlineChatSectionOwner
   readonly hostId: ExecutionHostId
   readonly worktree: string
   readonly worktreeId: string
@@ -293,6 +298,7 @@ export function resolveInlineChatSelectionEligibility(
     hostId,
     worktree,
     worktreeId: hostLookupWorktreeId,
+    section: context?.section,
     worktreePath: knownWorktreePath,
     fileId: openFile?.id ?? null,
     openFile,
