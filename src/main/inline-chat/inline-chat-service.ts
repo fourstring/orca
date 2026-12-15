@@ -137,7 +137,7 @@ export class InlineChatService {
 
   capabilities(): Types.InlineChatCapabilities {
     return this.runtimeState.isSqliteAvailable()
-      ? { supported: true }
+      ? { supported: true, supportsIndexProof: true }
       : { supported: false, reason: 'sqlite-unavailable' }
   }
 

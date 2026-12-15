@@ -229,6 +229,15 @@ export function readCombinedSectionSource(section: DiffSection, current: Capture
     return null
   }
   const indexStale = !loaded.indexOid || loaded.indexOid !== current.statusOid
+  const original =
+    loaded.original?.kind === 'index'
+      ? indexStale || current.original?.kind !== 'index'
+        ? null
+        : current.original
+      : loaded.original
+  if (loaded.modified.kind !== current.modified.kind) {
+    return null
+  }
   const stale =
     loaded.modified.kind === 'index'
       ? indexStale ||
@@ -238,7 +247,8 @@ export function readCombinedSectionSource(section: DiffSection, current: Capture
   return {
     ...loaded,
     stale,
-    original: indexStale && loaded.original?.kind === 'index' ? null : loaded.original
+    original,
+    modified: loaded.modified.kind === 'working-tree' ? current.modified : loaded.modified
   }
 }
 

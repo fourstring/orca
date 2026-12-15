@@ -37,7 +37,7 @@ export const INLINE_CHAT_METHODS = [
         return existing.capabilities()
       }
       return isSqliteAvailable()
-        ? { supported: true }
+        ? { supported: true, supportsIndexProof: true }
         : { supported: false, reason: 'sqlite-unavailable' as const }
     }
   }),

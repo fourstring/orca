@@ -11,6 +11,7 @@ import {
 import {
   findInlineChatSource,
   inlineChatSourceKey,
+  isCurrentInlineChatSection,
   registerInlineChatSources,
   subscribeInlineChatSources,
   type InlineChatDraftSource
@@ -236,7 +237,8 @@ export function useInlineChatFloatingProjection(
   const raw = draft?.selectedRawText
   const snapshot = draft?.dirtyBuffer
   const indexBaselineKey = draft?.indexBaselineKey
-  const checkedSource = snapshot ? undefined : currentSource
+  const sectionCurrent = useAppStore((state) => isCurrentInlineChatSection(state, win))
+  const checkedSource = snapshot && !win.section ? undefined : currentSource
   const diskSignature = snapshot || win.section ? undefined : file?.lastKnownDiskSignature
   const isDirty = !snapshot && dirty.isDirty
   const currentText = isDirty ? dirty.liveText : undefined
@@ -279,7 +281,11 @@ export function useInlineChatFloatingProjection(
     [disk, baselineText, liveText, pending]
   )
   return {
-    needsSelection,
+    needsSelection:
+      needsSelection ||
+      Boolean(
+        draft?.section && viewTarget.kind !== 'commit' && (!sectionCurrent || !currentSource)
+      ),
     projection,
     dirty: dirty.isDirty,
     surfaceKind: currentSource?.surfaceKind ?? surfaceKind

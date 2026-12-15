@@ -34,6 +34,7 @@ import {
 } from './inline-chat-anchor-resolver'
 import { InlineChatAnchorNotFoundError, InlineChatRepoUnavailableError } from './inline-chat-errors'
 import { throwIfInlineChatAborted } from './inline-chat-git-error-classification'
+import { resolveGitHeadSha } from './inline-chat-anchor-git-exec'
 import type { InlineChatServiceMutationContext } from './inline-chat-service-create'
 import {
   createInlineChatWorktreeBaseRefResolver,
@@ -52,10 +53,10 @@ export type InlineChatSelectionClassifyParams = Pick<
   | 'mdBlockStartLine'
   | 'mdBlockEndLine'
   | 'dirtyBuffer'
->
+> & { expectedIndexOid?: string }
 
 export async function classifyInlineChatWorktreeSelection(
-  ctx: InlineChatServiceMutationContext,
+  ctx: Pick<InlineChatServiceMutationContext, 'repoIdentityResolver' | 'platform'>,
   worktree: ResolvedInlineChatWorktreeContext,
   params: InlineChatSelectionClassifyParams,
   signal?: AbortSignal
@@ -75,6 +76,20 @@ export async function classifyInlineChatWorktreeSelection(
   if (repoIdentity.kind === 'unavailable') {
     throw new InlineChatRepoUnavailableError(repoIdentity.reason)
   }
+  const { viewTarget } = params
+  if (
+    repoIdentity.kind === 'git' &&
+    (params.expectedIndexOid || params.dirtyBuffer) &&
+    (viewTarget.kind === 'index' || viewTarget.kind === 'working-tree') &&
+    viewTarget.headSha &&
+    viewTarget.headSha !==
+      (await resolveGitHeadSha(repoIdentity.repoRoot, {
+        signal,
+        wslDistro: repoIdentity.wslDistro
+      }))
+  ) {
+    throw new Error('HEAD has changed. Select the text again and reopen Inline chat.')
+  }
   const classified = await classifyInlineChatAnchorForCreate(
     {
       repoIdentity,
@@ -88,6 +103,7 @@ export async function classifyInlineChatWorktreeSelection(
       mdBlockStartLine: params.mdBlockStartLine,
       mdBlockEndLine: params.mdBlockEndLine,
       dirtyBuffer: params.dirtyBuffer,
+      expectedIndexOid: params.expectedIndexOid,
       ownerWorktreeKey: worktree.worktreeIdentityKey,
       platform: ctx.platform
     },

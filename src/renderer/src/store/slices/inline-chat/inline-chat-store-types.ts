@@ -120,6 +120,7 @@ export type InlineChatFloatingDraftWindowState = InlineChatFloatingWindowBase & 
   draftId: string
   existingAnchorId: string | null
   indexBaselineKey?: string | null
+  expectedIndexOid?: string
   reanchor?: { from: string; path: string; phase: 'event' | 'reply' | 'confirmed' }
   range: InlineChatLineRange | null
   selectedRawText: string

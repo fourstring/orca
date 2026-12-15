@@ -8,6 +8,7 @@ import {
   gitReadOptionsForWorktree
 } from '../../command-runner/git-runtime-options'
 import { gitExecFileAsyncBuffer } from '../../command-runner/git-exec-file'
+import type { GitBufferExecOptions } from '../../command-runner/git-exec-options'
 import { isMaxBufferOverflowError } from '../../command-runner/process-capture/max-buffer-overflow'
 import { MAX_GIT_SHOW_BYTES } from '../git-show-max-bytes'
 import { literalPathspec } from '../git-pathspec'
@@ -68,6 +69,27 @@ export async function readUnstagedLeftBlob(
   return readGitBlobAtOidPath(worktreePath, 'HEAD', filePath, options, conversion)
 }
 
+export async function readStageZeroOid(
+  gitPath: string,
+  options: GitBufferExecOptions,
+  exec: (
+    args: string[],
+    options: GitBufferExecOptions
+  ) => Promise<{ stdout: Buffer }> = gitExecFileAsyncBuffer
+): Promise<string | null | undefined> {
+  const { stdout } = await exec(
+    ['ls-files', '--stage', '-z', '--', literalPathspec(gitPath, options.cwd, options)],
+    { ...options, maxBuffer: MAX_GIT_SHOW_BYTES }
+  )
+  if (!stdout.length) {
+    return null
+  }
+  const record = /^\d+ ([0-9a-f]{40}|[0-9a-f]{64}) 0\t([^\0]+)\0$/.exec(stdout.toString('utf8'))
+  return record && record[2] === gitPath && stdout.equals(Buffer.from(record[0]))
+    ? record[1]
+    : undefined
+}
+
 /** Omitting `conversion` looks up the path's driver and applies textconv. */
 export async function readGitBlobAtIndexPath(
   worktreePath: string,
@@ -77,24 +99,23 @@ export async function readGitBlobAtIndexPath(
 ): Promise<GitBlobReadResult> {
   const gitPath = filePath.replaceAll('\\', '/')
   try {
-    const { stdout } = await gitExecFileAsyncBuffer(
-      ['ls-files', '--stage', '-z', '--', literalPathspec(gitPath, worktreePath, options)],
-      { ...gitReadOptionsForWorktree(worktreePath, options), maxBuffer: MAX_GIT_SHOW_BYTES }
+    const indexOid = await readStageZeroOid(
+      gitPath,
+      gitReadOptionsForWorktree(worktreePath, options)
     )
-    if (!stdout.length) {
+    if (indexOid === null) {
       return { content: '', isBinary: false, exists: false, indexOid: null }
     }
-    const record = /^\d+ ([0-9a-f]{40}|[0-9a-f]{64}) 0\t([^\0]+)\0$/.exec(stdout.toString('utf8'))
-    if (record && record[2] === gitPath) {
+    if (indexOid) {
       const blob = await readGitBlob(
         worktreePath,
         undefined,
         filePath,
         options,
         conversion,
-        record[1]
+        indexOid
       )
-      return blob.failed ? blob : { ...blob, indexOid: record[1] }
+      return blob.failed ? blob : { ...blob, indexOid }
     }
   } catch {
     if (options.signal?.aborted) {

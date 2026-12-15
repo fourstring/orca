@@ -143,20 +143,14 @@ export const InlineChatDirtyBufferPayloadSchema = lazyZodSchema(() =>
 )
 
 function buildAnchorSelectionFields() {
+  const selectedText = (message: string) =>
+    utf8BoundedString(MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES, message, 1)
   return {
     filePath: InlineChatRelativePathSchema,
     viewTarget: InlineChatViewTargetSchema,
     range: InlineChatLineRangeSchema,
-    selectedRawText: utf8BoundedString(
-      MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES,
-      'Selected text exceeds 1 MiB limit',
-      1
-    ),
-    selectedVisibleText: utf8BoundedString(
-      MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES,
-      'Selected visible text exceeds 1 MiB limit',
-      1
-    )
+    selectedRawText: selectedText('Selected text exceeds 1 MiB limit'),
+    selectedVisibleText: selectedText('Selected visible text exceeds 1 MiB limit')
       .nullable()
       .optional(),
     visibleTextOccurrence: z.number().int().nonnegative().nullable().optional(),
@@ -243,11 +237,18 @@ export const InlineChatCreateNewAnchorParams = lazyZodSchema(() =>
     .strictObject({
       ...buildSharedCreateThreadFields(),
       ...buildAnchorSelectionFields(),
+      expectedIndexOid: z
+        .string()
+        .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+        .optional(),
       languageId: z.string().max(128).nullable().optional(),
       isDiffOriginalSide: z.boolean().optional()
     })
     .superRefine((params, ctx) => {
       validateAnchorSelectionInvariants(params, ctx)
+      if (params.expectedIndexOid !== undefined && params.viewTarget.kind !== 'index') {
+        ctx.addIssue({ code: 'custom', message: 'Index proof requires an index target' })
+      }
       validateOptionsOrSelection(params, ctx)
     })
 )

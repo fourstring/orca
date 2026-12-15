@@ -14,6 +14,7 @@ import {
   type RefreshRunTracker,
   type InlineChatDrawerSelectionReadinessParams
 } from './use-inline-chat-drawer-side-sync'
+export type { DrawerLeaseSyncParams }
 import type { InlineChatDiffSide } from './inline-chat-diff-limit-registry'
 import {
   getEffectiveInlineChatDiffLayout,

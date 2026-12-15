@@ -115,6 +115,7 @@ describe('Diff surface ownership and shared drawer resolution', () => {
   const loads: ResolveInlineChatFileInput[] = []
   const status = {
     path: file.relativePath,
+    oldPath: 'src/old.ts',
     status: 'renamed',
     area: 'staged',
     indexOid: baseSha
@@ -264,7 +265,6 @@ describe('Diff surface ownership and shared drawer resolution', () => {
     const row = {
       key: 'staged:src/app.ts',
       ...status,
-      oldPath: 'src/old.ts',
       ...text,
       dirty: false,
       loading: false,

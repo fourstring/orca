@@ -181,10 +181,12 @@ export function resolveMonacoInlineChatTarget(
   if (input.side === 'original' && renamePaths?.originalFilePath) {
     effectiveFilePath = normalizeInlineChatFileKeyPath(renamePaths.originalFilePath)
   }
+  const indexSection =
+    eligible.viewTarget.kind === 'index' && resolvedOpenFile?.diffSource?.startsWith('combined-')
   const effectiveOldPath = validateDistinctOldPath(
     input.workingTreeOldPath !== undefined
       ? input.workingTreeOldPath
-      : input.side === 'original'
+      : input.side === 'original' || indexSection
         ? renamePaths?.originalWorkingTreeOldPath
         : renamePaths?.workingTreeOldPath,
     effectiveFilePath

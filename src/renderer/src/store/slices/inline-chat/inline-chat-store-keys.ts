@@ -22,6 +22,8 @@ export function sameSectionOwner(left?: InlineChatSectionOwner, right?: InlineCh
     left === right ||
     (left?.key === right?.key &&
       left?.area === right?.area &&
+      left?.path === right?.path &&
+      left?.indexOid === right?.indexOid &&
       left?.generation === right?.generation &&
       left?.modelGeneration === right?.modelGeneration &&
       left?.viewStateId === right?.viewStateId)

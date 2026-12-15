@@ -43,7 +43,8 @@ function resolveCombinedDiffSectionTarget(
   originalRelativePath: string
   sourceWorktreeId: string | null
 } {
-  const rawOriginal = section.oldPath || section.path
+  const readsOldPath = !section.area || (section.area === 'staged' && section.status === 'renamed')
+  const rawOriginal = (readsOldPath && section.oldPath) || section.path
   if (!worktreeId || worktreeId.startsWith('github-pr:')) {
     return {
       relativePath: section.path,
@@ -181,8 +182,7 @@ export function useCombinedDiffSectionSelection(
       viewTarget,
       relativePath: side === 'original' ? resolved.originalRelativePath : resolved.relativePath,
       combinedSectionArea: section.area ?? null,
-      workingTreeOldPath:
-        viewTarget.kind === 'commit' ? null : side === 'modified' ? section.oldPath : undefined,
+      workingTreeOldPath: viewTarget.kind === 'commit' ? null : undefined,
       runtimeEnvironmentId: isPR ? pr?.runtimeEnvironmentId : options.runtimeEnvironmentId,
       worktreePath: pr?.worktreePath,
       worktreeSelector: pr?.worktreeSelector

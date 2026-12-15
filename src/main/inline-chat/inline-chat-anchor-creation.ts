@@ -39,6 +39,8 @@ import {
 } from './inline-chat-anchor-git-commands'
 import { throwIfInlineChatAborted } from './inline-chat-git-error-classification'
 import type { InlineChatGitRepoIdentity } from './inline-chat-repo-identity'
+import { readStageZeroOid } from '../git/source-control/diffs/git-blob-read'
+import { buildInlineChatGitBufferOptions } from './inline-chat-anchor-git-exec'
 
 export type { ClassifiedInlineChatAnchor, ClassifyInlineChatAnchorInput }
 
@@ -140,6 +142,17 @@ async function classifyLiveSourceAnchor(
   if (providedHeadSha !== null && !isValidGitCommitSha(providedHeadSha)) {
     throw new Error(`Invalid HEAD commit SHA: ${providedHeadSha}`)
   }
+  const { expectedIndexOid } = input
+  if (expectedIndexOid !== undefined) {
+    const oid = await readStageZeroOid(
+      anchorFilePath,
+      buildInlineChatGitBufferOptions(repoIdentity.repoRoot, gitOptions),
+      gitOptions.gitExecBuffer
+    )
+    if (!oid || oid !== expectedIndexOid) {
+      throw new Error('The index has changed. Select the text again and reopen Inline chat.')
+    }
+  }
   const headSha = providedHeadSha ?? (await resolveGitHeadSha(repoIdentity.repoRoot, gitOptions))
   throwIfInlineChatAborted(gitOptions.signal)
   if (source === 'working-tree' && input.dirtyBuffer?.kind === 'hunks') {
@@ -163,7 +176,11 @@ async function classifyLiveSourceAnchor(
         )
   const currentPromise: Promise<InlineChatTextReadResult> =
     source === 'index'
-      ? readGitBlobText(repoIdentity.repoRoot, buildGitIndexBlobSpec(anchorFilePath), gitOptions)
+      ? readGitBlobText(
+          repoIdentity.repoRoot,
+          expectedIndexOid ?? buildGitIndexBlobSpec(anchorFilePath),
+          gitOptions
+        )
       : input.dirtyBuffer?.kind === 'full'
         ? Promise.resolve(
             hasLossyReplacementChar(input.dirtyBuffer.content)
@@ -253,6 +270,12 @@ export async function classifyInlineChatAnchorForCreate(
     }
   }
 
+  if (
+    input.expectedIndexOid !== undefined &&
+    (input.repoIdentity.kind !== 'git' || input.viewTarget.kind !== 'index')
+  ) {
+    throw new Error('An index proof requires a Git index target.')
+  }
   if (input.repoIdentity.kind === 'folder' || input.viewTarget.kind === 'folder') {
     return classifyFolderAnchor(input, anchorFilePath, options.signal)
   }
@@ -274,20 +297,12 @@ export async function classifyInlineChatAnchorForCreate(
         gitOptions
       )
     case 'index':
-      return classifyLiveSourceAnchor(
-        input,
-        input.repoIdentity,
-        anchorFilePath,
-        'index',
-        input.viewTarget.headSha,
-        gitOptions
-      )
     case 'working-tree':
       return classifyLiveSourceAnchor(
         input,
         input.repoIdentity,
         anchorFilePath,
-        'working-tree',
+        input.viewTarget.kind,
         input.viewTarget.headSha,
         gitOptions
       )

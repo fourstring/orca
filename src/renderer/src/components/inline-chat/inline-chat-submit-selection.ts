@@ -19,9 +19,11 @@ import { getRuntimeEnvironmentRevision } from '@/runtime/rpc/environment-revisio
 import { useAppStore } from '@/store'
 import {
   inlineChatDraftOwner,
+  isCurrentInlineChatSection,
   readInlineChatDraftSource,
   type InlineChatDraftSource
 } from '@/store/slices/inline-chat/inline-chat-draft-source'
+import { normalizeInlineChatFileKeyPath } from '@/store/slices/inline-chat/inline-chat-store-keys'
 import {
   areFloatingWindowsEqual,
   areInlineChatViewTargetsEqual
@@ -51,6 +53,17 @@ export function matchesInlineChatDraftSource(
   }
   if (viewTarget.kind === 'index') {
     return Boolean(indexBaselineKey && source?.baselineKey === indexBaselineKey)
+  }
+  if (
+    dirtyBuffer &&
+    source?.section &&
+    (!source.baselineKey ||
+      source.liveText === undefined ||
+      (dirtyBuffer.kind === 'full'
+        ? source.liveText !== dirtyBuffer.content
+        : !doesInlineChatSelectionMatchBufferText(source.liveText, range, selectedRawText)))
+  ) {
+    return false
   }
   if (dirtyBuffer?.kind === 'full') {
     return doesInlineChatSelectionMatchBufferText(dirtyBuffer.content, range, selectedRawText)
@@ -96,13 +109,6 @@ export function canSubmitInlineChatDraft(win: InlineChatFloatingDraftWindowState
   if (win.existingAnchorId || win.viewTarget.kind === 'commit') {
     return stillCurrent()
   }
-  if (win.dirtyBuffer && win.viewTarget.kind !== 'index') {
-    return (
-      stillCurrent() &&
-      Boolean(inlineChatDraftOwner(useAppStore.getState(), win)) &&
-      matchesInlineChatDraftSource(win, undefined)
-    )
-  }
   const side = win.isDiffOriginalSide
     ? 'original'
     : win.surfaceKind === 'monaco-diff-modified'
@@ -113,13 +119,27 @@ export function canSubmitInlineChatDraft(win: InlineChatFloatingDraftWindowState
     const file = state.openFiles.find((entry) => entry.id === win.fileId)
     const combined = side && file?.diffSource?.startsWith('combined-')
     const area = win.section?.area
-    if (combined && (!area || !readInlineChatDraftSource(state, win)?.section)) {
+    if (win.dirtyBuffer && !inlineChatDraftOwner(state, win)) {
+      return null
+    }
+    if (
+      !isCurrentInlineChatSection(state, win) ||
+      (combined && (!area || !readInlineChatDraftSource(state, win)?.section))
+    ) {
       return null
     }
     if (win.viewTarget.kind === 'index') {
       const path = combined ? win.section?.path : file?.relativePath
-      const oid = combined ? win.section?.indexOid : readInlineChatDraftSource(state, win)?.indexOid
-      if (!file || !path || !oid || publishedIndexOid(state, file, path) !== oid) {
+      const oid = win.expectedIndexOid
+      const capable = state.inlineChatCapabilitiesByHost[win.hostId]?.supportsIndexProof
+      if (
+        !file ||
+        !path ||
+        !oid ||
+        !(capable ?? win.hostId === 'local') ||
+        normalizeInlineChatFileKeyPath(path) !== normalizeInlineChatFileKeyPath(win.filePath) ||
+        publishedIndexOid(state, file, path) !== oid
+      ) {
         return null
       }
     }

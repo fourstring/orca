@@ -1,5 +1,6 @@
 import { toast } from 'sonner'
 import { resolveVerifiedInlineChatHostId } from '@/components/editor/agent-selection/inline-chat-selection-host-verification'
+import { deriveCombinedSectionTarget } from '@/components/editor/agent-selection/inline-chat-view-target-derivation'
 import { translate } from '@/i18n/i18n'
 import type { WorktreeOperationRouteState } from '@/lib/workspace/ownership/worktree-operation-route'
 import { getRuntimeEnvironmentRevision } from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
@@ -17,6 +18,8 @@ import type { OpenFile } from '../editor/types/open-file'
 import type { AppState } from '../../types'
 import {
   buildInlineChatFileResolutionKey,
+  normalizeInlineChatFileKeyPath,
+  serializeInlineChatViewTargetKey,
   sameSectionOwner,
   type InlineChatSectionOwner
 } from './inline-chat-store-keys'
@@ -51,6 +54,32 @@ const listeners = new Set<() => void>()
 export function inlineChatSourceKey(target: SourceTarget) {
   const surface = target.surfaceKind === 'monaco-diff-modified' ? 'monaco-file' : target.surfaceKind
   return `${target.fileId}\0${surface}\0${buildInlineChatFileResolutionKey(target)}`
+}
+
+export function isCurrentInlineChatSection(
+  state: AppState,
+  owner: SourceTarget & { section?: InlineChatSectionOwner; worktreeId: string }
+) {
+  const { section, viewTarget, worktreeId, hostId, fileId, filePath } = owner
+  if (!section || viewTarget.kind === 'commit') {
+    return true
+  }
+  const file = state.openFiles.find((item) => item.id === fileId && item.worktreeId === worktreeId)
+  if (
+    !file ||
+    !section.area ||
+    !section.path ||
+    normalizeInlineChatFileKeyPath(section.path) !== normalizeInlineChatFileKeyPath(filePath) ||
+    resolveVerifiedInlineChatHostId(state, worktreeId, file) !== hostId
+  ) {
+    return false
+  }
+  const side = owner.surfaceKind === 'monaco-diff-original' ? 'original' : 'modified'
+  const current = deriveCombinedSectionTarget(state, file, side, section.area)
+  return (
+    !!current &&
+    serializeInlineChatViewTargetKey(current) === serializeInlineChatViewTargetKey(viewTarget)
+  )
 }
 
 export function subscribeInlineChatSources(listener: () => void) {
@@ -194,7 +223,8 @@ export function admitInlineChatWindow(
       next = { ...next, section: source.section }
     }
     if (next.viewTarget.kind === 'index') {
-      return { ...next, indexBaselineKey: source?.baselineKey }
+      const expectedIndexOid = source?.section?.indexOid ?? source?.indexOid ?? undefined
+      return { ...next, indexBaselineKey: source?.baselineKey, expectedIndexOid }
     }
   }
   return next

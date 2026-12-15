@@ -10,8 +10,180 @@ import { getStatus } from '../status/status-read'
 import { validateLocalDiffOldPath } from '../../../ipc/filesystem/source-control/filesystem-git-status-handlers'
 import { validateGitRelativeFilePath } from '../../../filesystem/local-file-io/filesystem-path-containment'
 import { validateRuntimeDiffOldPath } from '../../../runtime/integrations/git/runtime-git-diff-commands'
+import { InlineChatCreateParams } from '../../../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
+import { createInlineChatRepoIdentityResolver } from '../../../inline-chat/inline-chat-repo-identity'
+import { classifyInlineChatWorktreeSelection } from '../../../inline-chat/inline-chat-service-reanchor'
 
 installRealWorkerThreadChildProcesses()
+
+async function selectionRepo() {
+  const repo = await mkdtemp(join(tmpdir(), 'orca-selection-proof-'))
+  const run = async (args: string[], stdin?: string) =>
+    (await gitExecFileAsync(args, { cwd: repo, stdin })).stdout.trim()
+  const git = (...args: string[]) => run(args)
+  const workspace = {
+    workspaceId: 'fixture',
+    workspaceRoot: repo,
+    workspaceKind: 'git',
+    executionHostId: 'local',
+    worktreeIdentityKey: 'wt2:local:fixture',
+    worktreeBaseRef: null
+  } as const
+  const context = {
+    platform: process.platform,
+    repoIdentityResolver: createInlineChatRepoIdentityResolver()
+  }
+  const classify = async (request: object) => {
+    const params = InlineChatCreateParams.parse({
+      worktree: 'fixture',
+      agent: 'codex',
+      filePath: 'app.ts',
+      range: { startLine: 1, startCol: 1, endLine: 1, endCol: 4 },
+      selectedRawText: 'foo',
+      ...request
+    })
+    if ('anchorId' in params) {
+      throw new Error('expected new anchor')
+    }
+    return (await classifyInlineChatWorktreeSelection(context, workspace, params)).classified
+  }
+  const init = async (path: string, content: string) => {
+    await git('init', '-q')
+    await git('config', 'core.autocrlf', 'false')
+    await git('config', 'user.name', 'Fixture')
+    await git('config', 'user.email', 'fixture@example.invalid')
+    await git('config', 'commit.gpgsign', 'false')
+    await writeFile(join(repo, path), content)
+    await git('add', '--', path)
+    await git('-c', 'core.hooksPath=.git/hooks', 'commit', '-qm', 'base')
+    return git('rev-parse', 'HEAD')
+  }
+  return { repo, git, run, classify, init }
+}
+
+it('classifies the index at the destination of RM even after the original path is staged again', async () => {
+  const { repo, git, classify, init } = await selectionRepo()
+  try {
+    const headSha = await init('old.ts', 'foo\n')
+    await git('mv', 'old.ts', 'new.ts')
+    await writeFile(join(repo, 'new.ts'), 'bar\n')
+    const status = await getStatus(repo)
+    for (const area of ['staged', 'unstaged']) {
+      expect(status.entries.find((entry) => entry.area === area)).toMatchObject({
+        path: 'new.ts',
+        oldPath: 'old.ts'
+      })
+    }
+    const diff = await getDiff(repo, 'new.ts', false)
+    const expectedIndexOid = await git('rev-parse', ':0:new.ts')
+    expect(diff).toMatchObject({ originalContent: 'foo\n', indexOid: expectedIndexOid })
+    const selection = {
+      filePath: 'new.ts',
+      expectedIndexOid,
+      viewTarget: { kind: 'index', headSha },
+      isDiffOriginalSide: true
+    }
+    const original = await classify(selection)
+    expect(original).toMatchObject({ anchorFilePath: 'new.ts', anchorKind: 'uncommitted' })
+    await writeFile(join(repo, 'old.ts'), 'foo different file\n')
+    await git('add', '--', 'old.ts')
+    expect(await classify(selection)).toEqual(original)
+    await expect(classify({ ...selection, filePath: 'old.ts' })).rejects.toThrow(
+      /index has changed/
+    )
+  } finally {
+    await removeTree(repo)
+  }
+})
+
+it('rechecks stage zero rather than accepting an overlapping selection on a different blob', async () => {
+  const { repo, git, run, classify, init } = await selectionRepo()
+  try {
+    const headSha = await init('app.ts', 'old\n')
+    const blob = (text: string) => run(['hash-object', '-w', '--stdin'], text)
+    const stage = (oid: string) => git('update-index', '--cacheinfo', `100644,${oid},app.ts`)
+    const first = await blob('foo first\n')
+    const other = await blob('foo other\n')
+    await stage(first)
+    await writeFile(join(repo, 'app.ts'), 'bar\n')
+    const target = { viewTarget: { kind: 'index', headSha } }
+    const selected = { ...target, expectedIndexOid: first }
+    for (const isDiffOriginalSide of [false, true]) {
+      expect(await getDiff(repo, 'app.ts', !isDiffOriginalSide)).toMatchObject({ indexOid: first })
+      expect(await classify({ ...selected, isDiffOriginalSide })).toMatchObject({
+        selectedLinesSha256: '3ed2dc893eb51fa2989cf4127c8a26345812a8f8793204e613214e9e5ca762c7'
+      })
+    }
+    await stage(other)
+    for (const isDiffOriginalSide of [false, true]) {
+      await expect(classify({ ...selected, isDiffOriginalSide })).rejects.toThrow(
+        /index has changed/
+      )
+      expect(
+        await classify({ ...target, expectedIndexOid: other, isDiffOriginalSide })
+      ).toMatchObject({
+        selectedLinesSha256: '560f380bd4e8d41b5bfba8233f7bf2938c6fa36b6437947deed6195f870e9b3e'
+      })
+    }
+    expect(await classify(target)).toMatchObject({ uncommittedSource: 'index' })
+    await git('update-index', '--force-remove', '--', 'app.ts')
+    await expect(classify(selected)).rejects.toThrow(/index has changed/)
+    await run(
+      ['update-index', '--index-info'],
+      `100644 ${first} 2\tapp.ts\n100644 ${other} 3\tapp.ts\n`
+    )
+    await expect(classify(selected)).rejects.toThrow(/index has changed/)
+  } finally {
+    await removeTree(repo)
+  }
+})
+
+it('classifies a dirty selection against the new HEAD even with unchanged index and disk', async () => {
+  const { repo, git, run, classify, init } = await selectionRepo()
+  try {
+    const headSha = await init('app.ts', 'old\n')
+    await writeFile(join(repo, 'app.ts'), 'foo\n')
+    await git('add', '--', 'app.ts')
+    await writeFile(join(repo, 'app.ts'), 'bar\n')
+    const row = await getDiff(repo, 'app.ts', false)
+    const index = (sha: string) =>
+      classify({
+        viewTarget: { kind: 'index', headSha: sha },
+        expectedIndexOid: row.indexOid,
+        isDiffOriginalSide: true
+      })
+    const dirty = (sha: string) =>
+      classify({
+        viewTarget: { kind: 'working-tree', headSha: sha },
+        dirtyBuffer: { kind: 'full', content: 'old\n' },
+        selectedRawText: 'old'
+      })
+    expect(await dirty(headSha)).toMatchObject({ anchorKind: 'commit', originCommitSha: headSha })
+    const move = async (tree: string) => {
+      const child = await git('commit-tree', tree, '-p', 'HEAD', '-m', 'child')
+      await git('update-ref', 'HEAD', child)
+      return child
+    }
+    const empty = await move(await git('rev-parse', 'HEAD^{tree}'))
+    await expect(index(headSha)).rejects.toThrow(/HEAD has changed/)
+    expect(await index(empty)).toMatchObject({ baseCommitSha: empty })
+    const zip = await run(['hash-object', '-w', '--stdin'], 'zip\n')
+    const child = await move(await run(['mktree'], `100644 blob ${zip}\tapp.ts\n`))
+    expect(await getDiff(repo, 'app.ts', false)).toMatchObject({
+      originalContent: 'foo\n',
+      modifiedContent: 'bar\n',
+      indexOid: row.indexOid
+    })
+    await expect(dirty(headSha)).rejects.toThrow(/HEAD has changed/)
+    expect(await dirty(child)).toMatchObject({
+      anchorKind: 'uncommitted',
+      baseCommitSha: child,
+      originCommitSha: null
+    })
+  } finally {
+    await removeTree(repo)
+  }
+})
 
 it('rejects unsafe raw rename components before normalization at both ingresses and in the reader', async () => {
   const local = (oldPath: string) =>

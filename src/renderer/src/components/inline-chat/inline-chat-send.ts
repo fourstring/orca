@@ -151,6 +151,7 @@ function createRequest(
       ? { anchorId: win.existingAnchorId }
       : {
           filePath: win.filePath,
+          ...(win.expectedIndexOid ? { expectedIndexOid: win.expectedIndexOid } : {}),
           viewTarget: win.viewTarget,
           range: win.range!,
           selectedRawText: win.selectedRawText,

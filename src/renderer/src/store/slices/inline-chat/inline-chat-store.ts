@@ -135,7 +135,12 @@ function capabilitiesEqual(
   left: InlineChatCapabilities | undefined,
   right: InlineChatCapabilities
 ): boolean {
-  return left !== undefined && left.supported === right.supported && left.reason === right.reason
+  return (
+    left !== undefined &&
+    left.supported === right.supported &&
+    left.reason === right.reason &&
+    left.supportsIndexProof === right.supportsIndexProof
+  )
 }
 
 function collectKnownRemoteKeys(

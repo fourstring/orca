@@ -77,7 +77,10 @@ function resolveDiffSideEligibility(
   side: 'original' | 'modified'
 ) {
   const surfaceKind = side === 'original' ? 'monaco-diff-original' : 'monaco-diff-modified'
-  const originalPath = openFile.branchOldPath ?? openFile.relativePath
+  const originalPath =
+    openFile.diffSource === 'unstaged'
+      ? openFile.relativePath
+      : (openFile.branchOldPath ?? openFile.relativePath)
   return resolveInlineChatSelectionEligibility({
     state,
     relativePath:
@@ -186,7 +189,18 @@ export function resolveDiffContentTargetFreshness(args: {
 
   let initial = initialTargetsByDiffContent.get(diffContent)
   if (!initial || initial.fileId !== openFile.id) {
-    initial = { fileId: openFile.id, origKey: currentOrigKey, modKey: currentModKey }
+    const headSha = diffContent.loadedHeadSha
+    const provenHead = headSha && (openFile.mode === 'edit' || openFile.diffSource === 'staged')
+    initial = {
+      fileId: openFile.id,
+      origKey: provenHead
+        ? serializeInlineChatViewTargetKey({ kind: 'commit', commitSha: headSha })
+        : currentOrigKey,
+      modKey:
+        provenHead && openFile.diffSource === 'staged'
+          ? serializeInlineChatViewTargetKey({ kind: 'index', headSha })
+          : currentModKey
+    }
     initialTargetsByDiffContent.set(diffContent, initial)
   }
 

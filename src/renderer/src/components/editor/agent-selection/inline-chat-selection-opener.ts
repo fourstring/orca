@@ -15,6 +15,7 @@ import {
   doesInlineChatOwnerMatchSnapshot,
   doesInlineChatSelectionMatchBufferText,
   flushInlineChatDirtySourceIfRegistered,
+  isCurrentSectionSelection,
   serializeInlineChatSelectionViewTargetKey,
   type BuildInlineChatDirtyBufferResult,
   type InlineChatOfferOwnerSnapshot
@@ -117,6 +118,9 @@ export function resolveVerifiedInlineChatSelectionPayload(
       (eligible.viewTarget.kind === 'working-tree' || eligible.viewTarget.kind === 'folder')
   }
 
+  if (!isCurrentSectionSelection(eligible)) {
+    return null
+  }
   const fallbackLiveText =
     !args.requireProvenLiveDraft &&
     isWritableTarget &&
@@ -200,6 +204,9 @@ export function openVerifiedInlineChatSelection(
   viewStateId?: string | null
 ): boolean {
   const { eligible, selection, dirtyBuffer } = verified
+  if (!isCurrentSectionSelection(eligible)) {
+    return false
+  }
   const state = useAppStore.getState()
   const draftId = createNonSecureContextUuid()
   const draft = {

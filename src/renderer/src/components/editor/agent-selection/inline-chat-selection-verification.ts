@@ -6,6 +6,14 @@ import type {
 import { flushPendingEditorBuffer } from '@/components/editor/save/flush/editor-pending-flush'
 import { buildInlineChatDirtyBufferPayload } from '@/components/inline-chat/inline-chat-buffer-projection'
 import { useAppStore } from '@/store/index'
+import {
+  findInlineChatSource,
+  inlineChatSourceKey,
+  isCurrentInlineChatSection
+} from '@/store/slices/inline-chat/inline-chat-draft-source'
+import { getRuntimeEnvironmentRevision } from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
+import { resolveInlineChatRpcTarget } from '@/runtime/inline-chat/inline-chat-rpc-target'
+import { publishedIndexOid } from '../loading/editor-panel-content-types'
 import { sameSectionOwner } from '@/store/slices/inline-chat/inline-chat-store-keys'
 import {
   EMPTY_EDITOR_BUFFER_VIEW_INDEX,
@@ -17,6 +25,34 @@ import type { ResolvedInlineChatSelectionEligibility } from './inline-chat-selec
 export type BuildInlineChatDirtyBufferResult =
   | { readonly ok: true; readonly dirtyBuffer: InlineChatDirtyBufferPayload | undefined }
   | { readonly ok: false }
+
+export function isCurrentSectionSelection(eligible: ResolvedInlineChatSelectionEligibility) {
+  const { section, viewTarget, hostId, openFile, liveText } = eligible
+  if (!section || viewTarget.kind === 'commit') {
+    return true
+  }
+  const state = useAppStore.getState()
+  if (!openFile || !isCurrentInlineChatSection(state, eligible)) {
+    return false
+  }
+  const target = resolveInlineChatRpcTarget(hostId)
+  const revision =
+    target?.kind === 'environment' ? getRuntimeEnvironmentRevision(target.environmentId) : undefined
+  const source = findInlineChatSource(
+    inlineChatSourceKey(eligible),
+    openFile.filePath,
+    section.viewStateId,
+    revision,
+    section
+  )
+  return (
+    !!source?.baselineKey &&
+    (viewTarget.kind === 'index'
+      ? !!section.indexOid &&
+        section.indexOid === publishedIndexOid(state, openFile, eligible.filePath)
+      : liveText === source.liveText)
+  )
+}
 
 export type InlineChatOfferOwnerSnapshot = {
   readonly section?: ResolvedInlineChatSelectionEligibility['section']

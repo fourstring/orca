@@ -180,7 +180,9 @@ export function EditorDiffFileSurface({
       language={resolvedLanguage}
       filePath={activeFile.filePath}
       relativePath={activeFile.relativePath}
-      originalRelativePath={activeFile.branchOldPath}
+      originalRelativePath={
+        activeFile.diffSource === 'unstaged' ? activeFile.relativePath : activeFile.branchOldPath
+      }
       sideBySide={sideBySide}
       editable={isEditable}
       worktreeId={activeFile.worktreeId}
