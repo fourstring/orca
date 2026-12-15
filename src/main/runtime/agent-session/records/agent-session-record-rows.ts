@@ -18,7 +18,10 @@ import type {
 } from './agent-session-store-state'
 import {
   advanceCleanRecordSnapshotStamp,
-  inspectConservativeRowClearSuccessors,
+  classifyAgentSessionRecordKey,
+  collectRecordCorruption,
+  currentRecordSnapshot,
+  markPublishedRecordReconciliation,
   readSqliteTableSnapshotStamp,
   seedRecordCorruptionSnapshot
 } from './agent-session-background-meta'
@@ -80,9 +83,9 @@ function unreadableSessionIdSentinel(row: SqliteRow): string {
 export function loadSelectedAgentSessionRecordRow(
   state: AgentSessionStoreState,
   row: SqliteRow,
-  unreconciled: boolean
+  unreconciled: boolean,
+  id = decodeSqliteOperationKey(row.session_id)
 ): string {
-  const id = decodeSqliteOperationKey(row.session_id)
   if (id === null) {
     const sentinel = unreadableSessionIdSentinel(row)
     state.records.delete(sentinel)
@@ -175,41 +178,35 @@ function scanRecordRows(
   clearPredecessors?: ReturnType<typeof collectClearPredecessors>
 ) {
   const collectLineage = collectUnreadableLineage()
-  let hasUnparseableRecords = false
-  let hasNonTextSessionIds = false
-  let hasInvalidRecordKeys = false
-  const hiddenClearSuccessors = new Set<string>()
+  const { metadata, inspect } = collectRecordCorruption(db)
   const recordSql = `SELECT ${AGENT_SESSION_RECORD_SELECT_COLUMNS} FROM agent_session_records ORDER BY rowid`
   for (const row of db.prepare(recordSql).all()) {
-    hasNonTextSessionIds ||= row.session_id_type !== 'text'
-    const sessionId = loadSelectedAgentSessionRecordRow(state, row, unreconciled)
-    hasInvalidRecordKeys ||= hasNonTextSessionIds || !sessionId || sessionId.includes('\0')
+    const key = classifyAgentSessionRecordKey(row.session_id_type, row.session_id)
+    const sessionId = loadSelectedAgentSessionRecordRow(state, row, unreconciled, key.decoded)
     clearPredecessors?.add(state, sessionId)
-    const inspected = inspectConservativeRowClearSuccessors(db, row)
+    const inspected = inspect(row, key)
     collectLineage(state, sessionId, inspected)
-    hasUnparseableRecords ||= inspected.unparseable
-    for (const successor of inspected.successors) {
-      clearPredecessors?.addEdge(sessionId, successor)
-      if (Number(row.ambiguous) === 1) {
-        hiddenClearSuccessors.add(successor)
-      }
-    }
+    inspected.successors.forEach((successor) => clearPredecessors?.addEdge(sessionId, successor))
   }
-  if (hasUnparseableRecords) {
-    markStoreStateUnparseableClearPredecessors(state)
-  }
-  setInvalidRecordKeysState(state, hasInvalidRecordKeys)
-  seedRecordCorruptionSnapshot(db, {
-    hasInvalidRecordKeys,
-    hasUnparseableRecords,
-    hiddenClearSuccessors,
-    hasNonTextSessionIds
+  markStoreStateUnparseableClearPredecessors(state)
+  setInvalidRecordKeysState(state, metadata.hasInvalidRecordKeys)
+  return seedRecordCorruptionSnapshot(db, {
+    ...metadata,
+    decodedRecords: clearPredecessors ? new Map(state.records) : state.records,
+    decodedUnreadable: state.unreadableRecords
   })
-  return { hasInvalidRecordKeys, unreadableRecords: state.unreadableRecords }
 }
 
 export const refreshRecordCorruptionSnapshot = (db: Database) =>
   scanRecordRows(db, emptyStore(), false)
+
+export function ensureDecodedRecordCorruptionSnapshot(db: Database) {
+  const cached = currentRecordSnapshot(db)
+  const { decodedRecords, decodedUnreadable } = cached ?? {}
+  return cached && decodedRecords && decodedUnreadable
+    ? { ...cached, decodedRecords, decodedUnreadable }
+    : refreshRecordCorruptionSnapshot(db)
+}
 
 /** Observers read writer state; read-only or failed installations conservatively invalidate authority.
  * Unreadable operation/key/tab rows are skipped; unreadable records are set aside intact. */
@@ -267,12 +264,16 @@ export function installAgentSessionStoreRows(db: Database.Database): LoadedAgent
     }
   }
   if (updated) {
-    advanceCleanRecordSnapshotStamp(db, priorStamp)
+    const cached = advanceCleanRecordSnapshotStamp(db, priorStamp)
+    if (cached) {
+      cached.decodedRecords = new Map(state.records)
+    }
     if (!priorStamp.tracked) {
       advanceNonTabSnapshotTotalChanges(db, priorStamp)
       advanceCleanOperationSnapshotStamp(db, priorStamp)
     }
   }
+  markPublishedRecordReconciliation(db, state.unreadableRecords.keys())
   return state
 }
 

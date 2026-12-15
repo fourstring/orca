@@ -167,6 +167,54 @@ export type UnreadableWithLineage = UnreadableEntry & {
   unparseableClearPredecessors?: boolean
 }
 
+/** Extracts all conservative `/clear` successor targets from a raw record row (including duplicate-key JSON). */
+export function inspectRawClearSuccessors(
+  rawJson: string | null,
+  ambiguous: boolean,
+  readAllTargets: (json: string) => readonly { value?: unknown }[]
+): { unparseable: boolean; successors: string[] } {
+  let parsed: unknown
+  try {
+    parsed = rawJson === null ? null : JSON.parse(rawJson)
+  } catch {
+    return { unparseable: true, successors: [] }
+  }
+  if (rawJson === null || typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { unparseable: true, successors: [] }
+  }
+  const successors = new Set<string>()
+  const cmd = 'conversationCommand' in parsed ? parsed.conversationCommand : undefined
+  if (
+    typeof cmd === 'object' &&
+    cmd !== null &&
+    'command' in cmd &&
+    cmd.command === 'clear' &&
+    'phase' in cmd &&
+    cmd.phase === 'committed' &&
+    'replacementSessionId' in cmd &&
+    typeof cmd.replacementSessionId === 'string' &&
+    cmd.replacementSessionId.length > 0
+  ) {
+    successors.add(cmd.replacementSessionId)
+  }
+  if (!ambiguous) {
+    return { unparseable: false, successors: [...successors] }
+  }
+  if (rawJson.includes('\0')) {
+    return { unparseable: true, successors: [...successors] }
+  }
+  try {
+    for (const hit of readAllTargets(rawJson)) {
+      if (typeof hit.value === 'string' && hit.value.length > 0) {
+        successors.add(hit.value)
+      }
+    }
+    return { unparseable: false, successors: [...successors] }
+  } catch {
+    return { unparseable: true, successors: [...successors] }
+  }
+}
+
 export function collectUnreadableLineage() {
   const byOwner = new Map<string, Set<string>>()
   const unparseable = new Set<string>()

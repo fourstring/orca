@@ -47,17 +47,9 @@ afterEach(async () => {
 })
 
 function encodeReleased(sessionId: string, workspaceId = 'repo::C:/Repo/X') {
-  const record = agentSessionRecordFixture({
-    sessionId,
-    createdAt: 20_000,
-    updatedAt: 20_000,
-    location: {
-      executionHostId: 'local',
-      workspaceKind: 'git-worktree',
-      workspaceId,
-      wslDistro: null
-    }
-  })
+  const location = { workspaceKind: 'git-worktree' as const, workspaceId }
+  const times = { createdAt: 20_000, updatedAt: 20_000 }
+  const record = agentSessionRecordFixture({ sessionId, location, ...times })
   return JSON.stringify(encodeAgentSessionRecord(record))
 }
 
@@ -84,6 +76,8 @@ const putRecord = (db: SyncDatabase, id: string | Buffer, json: string) =>
   db.prepare('INSERT INTO agent_session_records VALUES (?,?)').run(id, json)
 const tabB = (db: SyncDatabase) =>
   db.prepare("INSERT INTO agent_session_tabs VALUES ('tab-b',?,0)").run(B)
+const tabA = (db: SyncDatabase) =>
+  db.prepare("INSERT INTO agent_session_tabs VALUES ('tab-a',?,0)").run(A)
 const ownerA = (db: SyncDatabase, kind: string) =>
   kind === 'background'
     ? setMeta(db, 'background_sessions', JSON.stringify([A]))
@@ -161,12 +155,9 @@ describe('AgentSessionClearIndex', () => {
     expect(index.list('succ')).toEqual(['p1', 'p2', 'p3'])
     expect(index.latest('succ')).toBe('p3')
 
-    const s1 = stateWith([
-      clearedRecord('p1', 'succ'),
-      clearedRecord('p2', 'succ'),
-      clearedRecord('p3', 'succ')
-    ])
-    const s2 = stateWith([clearedRecord('p1', 'succ'), clearedRecord('p2', 'succ')])
+    const predecessors = ['p1', 'p2', 'p3'].map((id) => clearedRecord(id, 'succ'))
+    const s1 = stateWith(predecessors)
+    const s2 = stateWith(predecessors.slice(0, 2))
     index.applyCommitted(s1, s2, { upsert: [], remove: ['p3'] })
     expect(index.list('succ')).toEqual(['p1', 'p2'])
     expect(index.latest('succ')).toBe('p2')
@@ -234,9 +225,7 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
   })
 
   it('P1-5: propagates freshly detected external tab corruption from worker acknowledgements into live cache and cleanup views atomically', async () => {
-    const ctx = await seedWorkerStore('orca-r7-p1-5-', [A, B], (db) => {
-      db.prepare('INSERT INTO agent_session_tabs VALUES(?, ?, ?)').run('tab-a', A, 0)
-    })
+    const ctx = await seedWorkerStore('orca-r7-p1-5-', [A, B], tabA)
     expect(ctx.store.getSessionTabId(A)).toBe('tab-a')
     ctx.execExt((ext) =>
       ext.prepare("UPDATE agent_session_tabs SET position = 1.25 WHERE tab_id = 'tab-a'").run()
@@ -325,13 +314,8 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
 
   it('P2-2: persists background updates durably via overlay when background_sessions is corrupt and refuses when both are corrupt', async () => {
     const rawCorrupt = `["${A}","bad\\u0000id"]`
-    const env = openRawJournalDomainStore(
-      [
-        [A, encodeReleased(A)],
-        [B, encodeReleased(B)]
-      ],
-      'orca-r7-p2-2-'
-    )
+    const rows = [A, B].map((id): [string, string] => [id, encodeReleased(id)])
+    const env = openRawJournalDomainStore(rows, 'orca-r7-p2-2-')
     try {
       env.db.exec(META_OK)
       setMeta(env.db, 'background_sessions', rawCorrupt)
@@ -394,12 +378,7 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
   )
 
   it('Stage 1 R16 P1-1: refuses overwriting malformed session_tabs_recorded or background_sessions_backfilled flags before fence', async () => {
-    const malformedValues: (string | Buffer)[] = [
-      '0',
-      '',
-      Buffer.from('1', 'utf8'),
-      Buffer.from([0xff])
-    ]
+    const malformedValues = ['0', '', Buffer.from('1', 'utf8'), Buffer.from([0xff])]
     const readMetaSql =
       'SELECT typeof(value) AS vt, hex(CAST(value AS BLOB)) AS vh FROM agent_session_store_meta WHERE key = ?'
 
@@ -471,9 +450,7 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
 
   it('Stage 2 R8 P1-5 & P2-1: syncs authoritative clean tab snapshots on no-ops and replaces stale protection on repair or replacement', async () => {
     for (const kind of ['bg', 'tab', 'unbackfill'] as const) {
-      const ctx = await seedWorkerStore(`orca-r8-p1-5-${kind}-`, [A, B], (db) => {
-        db.prepare('INSERT INTO agent_session_tabs VALUES (?, ?, 0)').run('tab-b', B)
-      })
+      const ctx = await seedWorkerStore(`orca-r8-p1-5-${kind}-`, [A, B], tabB)
       expect(ctx.store.isSessionExplicitlyClosed(A)).toBe(true)
       ctx.execExt((ext) => {
         if (kind === 'bg') {
@@ -613,9 +590,7 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
       }
     }
 
-    const fgBg = await seedWorkerStore('orca-r8-p1-7-', [A], (db) => {
-      db.prepare('INSERT INTO agent_session_tabs VALUES (?, ?, 0)').run('tab-a', A)
-    })
+    const fgBg = await seedWorkerStore('orca-r8-p1-7-', [A], tabA)
     fgBg.execExt((ext) => setMeta(ext, 'background_sessions', JSON.stringify([A])))
     await fgBg.store.setSessionTabVisibility(A, false)
     const freshFgBg = await fgBg.openFresh()
@@ -624,9 +599,7 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
     expect(fgBg.store.listBackgroundSessionIds()).toEqual([])
     expect(freshFgBg.listBackgroundSessionIds()).toEqual([])
 
-    const twinRec = await seedWorkerStore('orca-r8-p1-8-', [A], (db) => {
-      db.prepare('INSERT INTO agent_session_tabs VALUES (?, ?, 0)').run('tab-a', A)
-    })
+    const twinRec = await seedWorkerStore('orca-r8-p1-8-', [A], tabA)
     twinRec.execExt((ext) => putRecord(ext, Buffer.from(A), encodeReleased(A)))
     await twinRec.store.setSessionTabVisibility(A, false)
     const freshTwinRec = await twinRec.openFresh()
@@ -664,14 +637,8 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
       ctx.execExt((db) => db.exec(retireA))
       await check('none')
       ctx.execExt(addOwner)
-      const keys = [
-        "CAST(X'FF' AS TEXT)",
-        "X'FF'",
-        'NULL',
-        "''",
-        "'id'||char(0)",
-        "'id'||char(0)||'end'"
-      ]
+      const invalid = ["CAST(X'FF' AS TEXT)", "X'FF'", 'NULL', "''"]
+      const keys = [...invalid, "'id'||char(0)", "'id'||char(0)||'end'"]
       for (const key of keys) {
         const insert = `INSERT INTO agent_session_records VALUES (${key},?)`
         ctx.execExt((db) =>
@@ -767,6 +734,41 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
           await assertCleanupViews(view, verdict, undefined, true)
         }
       }
+    }
+  )
+
+  it.each(['waiting', 'unverified', 'guard'] as const)(
+    'backfill or refused guard publishes external owners: %s',
+    async (mode) => {
+      const expected = mode === 'guard' ? 'waiting' : mode
+      const { store, openFresh, execExt } = await seedWorkerStore('orca-backfill-', [B], tabB)
+      const change = async () => {
+        execExt((db) => {
+          db.exec('BEGIN IMMEDIATE')
+          putRecord(db, A, encodeReleased(A))
+          ownerA(db, 'tab')
+          if (expected === 'unverified') {
+            db.exec("INSERT INTO agent_session_records VALUES (CAST(X'FF' AS TEXT), '{}')")
+          }
+          db.exec('COMMIT')
+        })
+        if (mode === 'guard') {
+          const guard = { targetSessionId: B, dbPath: ':memory:', expectedDbCreatedAt: 1 }
+          const inlineChatGuard = { ...guard, mode: 'absent' as const }
+          const chat = { chatId: B, sessionIds: [B], conversations: [], inlineChatGuard }
+          expect(await store.forgetChat({ ...chat, singleSessionOnly: true })).toBe(false)
+        } else {
+          await store.backfillChatPermissionModes(() => false)
+        }
+      }
+      await assertCleanupViews(store, expected, change, true)
+      for (const now of [40001, 40002]) {
+        await store.updateRecord(B, { kind: 'name', name: `updated${now}`, now })
+        await assertCleanupViews(store, expected, undefined, true)
+      }
+      const fresh = await openFresh()
+      expect(store.getRecord(A)).toEqual(fresh.getRecord(A))
+      await assertCleanupViews(fresh, expected, undefined, true)
     }
   )
 

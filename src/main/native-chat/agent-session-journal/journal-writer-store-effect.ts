@@ -21,16 +21,17 @@ import {
 import type { SqliteRow } from '../../sqlite/sqlite-statement'
 import {
   advanceCleanRecordSnapshotStamp,
-  getRecordCorruptionSnapshot,
+  advancePublishedRecordReconciliation,
   inspectConservativeRowClearSuccessors,
-  isRecordCorruptionSnapshotStale,
+  markPublishedRecordReconciliation,
+  needsPublishedRecordReconciliation,
+  readPublishedUnreadableIds,
   readSqliteTableSnapshotStamp
 } from '../../runtime/agent-session/records/agent-session-background-meta'
-import { AMBIGUOUS_AGENT_SESSION_RECORD_SQL } from '../../runtime/agent-session/records/agent-session-records-changed'
 import {
   AGENT_SESSION_RECORD_SELECT_COLUMNS,
+  ensureDecodedRecordCorruptionSnapshot,
   loadSelectedAgentSessionRecordRow,
-  refreshRecordCorruptionSnapshot,
   writeAgentSessionStoreRows
 } from '../../runtime/agent-session/records/agent-session-record-rows'
 import { collectUnreadableLineage } from '../../runtime/agent-session/records/agent-session-record-lineage'
@@ -58,14 +59,24 @@ import { markJournalChatForgotten } from './journal-forgotten-chats'
 import { absorbForgottenJournalLegacyChat } from './database/journal-legacy-compare'
 import { forgetJournalConnectorReplies } from './connector-replies/journal-connector-replies'
 
-/** Loads only the targeted record rows using indexed TEXT+BLOB key seeks without scanning the table. */
 function loadTargetedAgentSessionRecordRows(
   db: Database.Database,
   state: AgentSessionStoreState,
   recordIds: readonly string[],
   identity: { adoptedNativeId?: string; missingPermission?: boolean } = {}
 ): void {
-  const selectColumns = AGENT_SESSION_RECORD_SELECT_COLUMNS
+  const snapshot =
+    identity.missingPermission || identity.adoptedNativeId !== undefined
+      ? ensureDecodedRecordCorruptionSnapshot(db)
+      : undefined
+  if (identity.missingPermission && snapshot) {
+    for (const [id, record] of snapshot.decodedRecords) {
+      if (record.permissionMode === undefined) {
+        state.records.set(id, record)
+      }
+    }
+  }
+  const select = `SELECT ${AGENT_SESSION_RECORD_SELECT_COLUMNS} FROM agent_session_records WHERE`
   const collected = new Map<string, SqliteRow>()
   const addRows = (rows: readonly SqliteRow[]) =>
     rows.forEach((row) => collected.set(String(row.rowid), row))
@@ -74,38 +85,12 @@ function loadTargetedAgentSessionRecordRows(
     const params = uniqueIds
       .slice(start, start + 200)
       .flatMap((id) => [id, Buffer.from(id, 'utf8')])
-    addRows(
-      db
-        .prepare(
-          `SELECT ${selectColumns} FROM agent_session_records WHERE session_id IN (${params.map(() => '?').join(',')}) ORDER BY rowid`
-        )
-        .all(...params)
-    )
+    const sql = `${select} session_id IN (${params.map(() => '?').join(',')}) ORDER BY rowid`
+    addRows(db.prepare(sql).all(...params))
   }
   if (identity.adoptedNativeId !== undefined) {
-    addRows(
-      db
-        .prepare(
-          `SELECT ${selectColumns} FROM agent_session_records WHERE adopted_native_id = ? ORDER BY rowid`
-        )
-        .all(identity.adoptedNativeId)
-    )
-  }
-  if (identity.missingPermission) {
-    const sql = `SELECT ${selectColumns} FROM agent_session_records WHERE CASE WHEN NOT (${AMBIGUOUS_AGENT_SESSION_RECORD_SQL}) THEN json_type(record_json,'$.permissionMode') IS NULL ELSE 0 END ORDER BY rowid`
-    addRows(db.prepare(sql).all())
-  }
-  if (
-    (identity.adoptedNativeId !== undefined || identity.missingPermission) &&
-    getRecordCorruptionSnapshot(db).hasNonTextSessionIds
-  ) {
-    addRows(
-      db
-        .prepare(
-          `SELECT ${selectColumns} FROM agent_session_records WHERE typeof(session_id) != 'text' ORDER BY rowid`
-        )
-        .all()
-    )
+    const sql = `${select} adopted_native_id = ? ORDER BY rowid`
+    addRows(db.prepare(sql).all(identity.adoptedNativeId))
   }
   const ordered = [...collected.values()].sort((left, right) => {
     const a = BigInt(String(left.rowid ?? '0'))
@@ -116,6 +101,12 @@ function loadTargetedAgentSessionRecordRows(
   for (const row of ordered) {
     const id = loadSelectedAgentSessionRecordRow(state, row, false)
     collectLineage(state, id, inspectConservativeRowClearSuccessors(db, row))
+  }
+  if (snapshot?.hasNonTextSessionIds) {
+    for (const [id, entry] of snapshot.decodedUnreadable) {
+      state.records.delete(id)
+      state.unreadableRecords.set(id, entry)
+    }
   }
 }
 
@@ -138,7 +129,7 @@ function hasSingleSessionClearConflict(
   ) {
     return true
   }
-  const snapshot = getRecordCorruptionSnapshot(db)
+  const snapshot = ensureDecodedRecordCorruptionSnapshot(db)
   return snapshot.hasUnparseableRecords || snapshot.hiddenClearSuccessors.has(targetId)
 }
 
@@ -199,14 +190,56 @@ function reserveInlineChatDeletion(
   }
 }
 
+type Acknowledgement = ReturnType<typeof resolveJournalWriterStoreMutation>['acknowledgement']
+
+function acknowledge(db: Database, ack: Acknowledgement, reconcile: boolean) {
+  if (ack.writes.sessionTabs !== null || (reconcile && !ack.authoritativeSessionTabs)) {
+    ack.authoritativeSessionTabs = authoritativeSessionTabsAck(
+      loadAgentSessionStoreTabsWithStatus(db)
+    )
+  }
+  const { authoritativeSessionTabs: tabs, draft, recordIds } = ack
+  const ids = new Set(recordIds)
+  const targeted = ids.size
+  tabs?.tabs.forEach(({ sessionId }) => ids.add(sessionId))
+  tabs?.background?.forEach((id) => ids.add(id))
+  if (!reconcile) {
+    const missing = [...ids]
+      .slice(targeted)
+      .filter((id) => !draft.records.has(id) && !draft.unreadableRecords.has(id))
+    if (missing.length) {
+      loadTargetedAgentSessionRecordRows(db, draft, missing)
+    }
+    return buildAcknowledgedStoreRows({ ...ack, recordIds: [...ids] })
+  }
+  const snapshot = ensureDecodedRecordCorruptionSnapshot(db)
+  draft.records = snapshot.decodedRecords
+  draft.unreadableRecords = snapshot.decodedUnreadable
+  for (const id of readPublishedUnreadableIds(db) ?? draft.records.keys()) {
+    ids.add(id)
+  }
+  const writes = buildAcknowledgedStoreRows({ ...ack, recordIds: [...ids] })
+  writes.records.invalidRecordKeys = snapshot.hasInvalidRecordKeys
+  writes.records.replaceUnreadable = writes.records.unreadableUpsert ?? []
+  delete writes.records.unreadableUpsert
+  markPublishedRecordReconciliation(db, draft.unreadableRecords.keys())
+  return writes
+}
+
 export function applyJournalWriterStoreEffect(
   db: Database.Database,
   effect: Extract<JournalWriterEffect, { kind: 'store' }>,
   rows: readonly (JournalRow | JournalWriterCoordinate)[] = []
 ): JournalWriterStoreResult {
+  const priorTabs = readSqliteTableSnapshotStamp(db, 'tabs')
+  const priorRecords = readSqliteTableSnapshotStamp(db, 'records')
+  const priorOps = readSqliteTableSnapshotStamp(db, 'operations')
+  const needsReconcile = needsPublishedRecordReconciliation(db, priorRecords)
+  const input = effect.mutation.input
+  const command = input.kind === 'command' ? input.command : null
   const resolved = resolveJournalWriterStoreMutation(
     db,
-    effect.mutation.input,
+    input,
     effect.mutation.at,
     rows
       .flatMap((row) =>
@@ -217,84 +250,55 @@ export function applyJournalWriterStoreEffect(
     loadTargetedAgentSessionRecordRows,
     hasSingleSessionClearConflict
   )
-  const input = effect.mutation.input
+  const { acknowledgement, value } = resolved
   if (
-    input.kind === 'command' &&
-    input.command.kind === 'forget-chat' &&
-    input.command.inlineChatGuard &&
-    resolved.value === true &&
-    !reserveInlineChatDeletion(db, input.command.inlineChatGuard, input.command)
+    command?.kind === 'forget-chat' &&
+    command.inlineChatGuard &&
+    value === true &&
+    !reserveInlineChatDeletion(db, command.inlineChatGuard, command)
   ) {
-    const writes = emptyJournalWriterStoreRows()
+    acknowledgement.writes = emptyJournalWriterStoreRows()
+    const writes = needsReconcile ? acknowledge(db, acknowledgement, true) : acknowledgement.writes
     return { kind: 'store', disposition: 'noop', writes, value: false }
   }
-  const priorTabs = readSqliteTableSnapshotStamp(db, 'tabs')
-  const priorRecords = readSqliteTableSnapshotStamp(db, 'records')
-  const recordsStale = isRecordCorruptionSnapshotStale(db, priorRecords)
-  const priorOps = readSqliteTableSnapshotStamp(db, 'operations')
   if (
-    input.kind === 'command' &&
-    input.command.kind === 'tab-visibility' &&
-    !registerJournalBatchPublicationFence(db, input.command.writerFence)
+    command?.kind === 'tab-visibility' &&
+    !registerJournalBatchPublicationFence(db, command.writerFence)
   ) {
-    commitAgentSessionPublicationFence(input.command.writerFence)
+    commitAgentSessionPublicationFence(command.writerFence)
   }
   writeAgentSessionStoreRows(db, resolved.writes)
-  const acknowledgement = resolved.acknowledgement
-  if (
-    resolved.writes.sessionTabs !== null ||
-    (recordsStale && acknowledgement.authoritativeSessionTabs === null)
-  ) {
-    acknowledgement.authoritativeSessionTabs = authoritativeSessionTabsAck(
-      loadAgentSessionStoreTabsWithStatus(db)
-    )
-  }
-  const { authoritativeSessionTabs: tabs, draft, recordIds } = acknowledgement
-  if (tabs) {
-    const targeted = new Set(recordIds)
-    const owners = new Set([...tabs.tabs.map((tab) => tab.sessionId), ...(tabs.background ?? [])])
-    const additional = [...owners].filter((id) => !targeted.has(id))
-    const missing = additional.filter(
-      (id) => !draft.records.has(id) && !draft.unreadableRecords.has(id)
-    )
-    additional.forEach((id) => recordIds.push(id))
-    loadTargetedAgentSessionRecordRows(db, draft, missing)
-  }
   const tabStampBase =
     resolved.writes.sessionTabs === null ? priorTabs : readSqliteTableSnapshotStamp(db, 'tabs')
-  const forgotten =
-    input.kind === 'command' && resolved.value === true
-      ? input.command.kind === 'forget-idle'
-        ? [input.command.sessionId]
-        : input.command.kind === 'forget-chat'
-          ? input.command.sessionIds
-          : []
-      : []
-  for (const sessionId of forgotten) {
-    markJournalChatForgotten(db, sessionId)
-    absorbForgottenJournalLegacyChat(db, sessionId)
-    // Its connector requests are owed an outcome still: the chat no longer has them.
-    forgetJournalConnectorReplies(db, sessionId, Date.now())
-  }
-  if (input.kind === 'command' && input.command.kind === 'forget-chat' && resolved.value === true) {
-    // In the deletion's own transaction: nothing can see the records gone without the tombstone.
-    const { chatId, sessionIds, conversations } = input.command
-    writeDeletedChat(db, { chatId, sessionIds: [...sessionIds], conversations: [...conversations] })
+  if (value === true && (command?.kind === 'forget-chat' || command?.kind === 'forget-idle')) {
+    const forgotten = command.kind === 'forget-chat' ? command.sessionIds : [command.sessionId]
+    for (const sessionId of forgotten) {
+      markJournalChatForgotten(db, sessionId)
+      absorbForgottenJournalLegacyChat(db, sessionId)
+      // Its connector requests are owed an outcome still: the chat no longer has them.
+      forgetJournalConnectorReplies(db, sessionId, Date.now())
+    }
+    if (command.kind === 'forget-chat') {
+      // In the deletion's own transaction: nothing can see the records gone without the tombstone.
+      const { chatId, sessionIds, conversations } = command
+      writeDeletedChat(db, {
+        chatId,
+        sessionIds: [...sessionIds],
+        conversations: [...conversations]
+      })
+    }
   }
   advanceNonTabSnapshotTotalChanges(db, tabStampBase)
-  const writes = buildAcknowledgedStoreRows(acknowledgement)
-  if (recordsStale) {
-    const refreshed = refreshRecordCorruptionSnapshot(db)
-    writes.records.invalidRecordKeys = refreshed.hasInvalidRecordKeys
-    writes.records.replaceUnreadable = [...refreshed.unreadableRecords]
-  } else {
-    advanceCleanRecordSnapshotStamp(db, priorRecords)
+  advanceCleanRecordSnapshotStamp(db, priorRecords, acknowledgement)
+  if (!needsReconcile) {
+    advancePublishedRecordReconciliation(db, priorRecords)
   }
   advanceCleanOperationSnapshotStamp(db, priorOps)
+  const writes = acknowledge(db, acknowledgement, needsReconcile)
   return {
     kind: 'store',
     disposition: resolved.changed ? 'applied' : 'noop',
     writes,
-    value: resolved.value
+    value
   }
 }

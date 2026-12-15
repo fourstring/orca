@@ -24,13 +24,11 @@ import {
   type InlineChatPromoteUncommittedHook
 } from './inline-chat-anchor-resolver'
 import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
-import {
-  resolveInlineChatRepoIdentity,
-  type InlineChatGitRepoIdentity
-} from './inline-chat-repo-identity'
+import { resolveInlineChatRepoIdentity } from './inline-chat-repo-identity'
 import { promoteUncommittedInlineChatAnchors } from './inline-chat-uncommitted-promoter'
 
 export {
+  anchored as anchoredRange,
   GIT_AVAILABLE,
   cleanupKeepAliveTestCase as cleanupPromoterTestAfterEach,
   cleanupKeepAliveTempDirs as cleanupPromoterTestAfterAll,
@@ -44,11 +42,8 @@ export function writeRepoFile(repoDir: string, relPath: string, content: string 
   writeFileSync(absPath, content)
 }
 
-export function commitFiles(
-  repoDir: string,
-  files: Record<string, string | Buffer>,
-  msg: string
-): string {
+type RepoFiles = Record<string, string | Buffer>
+export function commitFiles(repoDir: string, files: RepoFiles, msg: string): string {
   for (const [relPath, content] of Object.entries(files)) {
     writeRepoFile(repoDir, relPath, content)
   }
@@ -62,19 +57,6 @@ export const r = (startLine: number, startCol: number, endLine: number, endCol: 
   startCol,
   endLine,
   endCol
-})
-
-export const anchoredRange = (
-  currentStartLine: number,
-  currentStartCol: number,
-  currentEndLine: number,
-  currentEndCol: number
-) => ({
-  kind: 'anchored' as const,
-  currentStartLine,
-  currentStartCol,
-  currentEndLine,
-  currentEndCol
 })
 
 export function makeThreadInput(
@@ -92,10 +74,7 @@ export function makeThreadInput(
   }
 }
 
-export async function resolveGitIdentity(
-  repoDir: string,
-  filePath: string
-): Promise<InlineChatGitRepoIdentity> {
+export async function resolveGitIdentity(repoDir: string, filePath: string) {
   const identity = await resolveInlineChatRepoIdentity(repoDir, filePath)
   if (identity.kind !== 'git') {
     throw new Error(`Expected git identity, got ${identity.kind}`)
@@ -120,8 +99,7 @@ export async function createPromoterTestRepo(
     headSha,
     git: (args: string[]) => runGit(args, repoDir),
     write: (relPath: string, content: string | Buffer) => writeRepoFile(repoDir, relPath, content),
-    commit: (nextFiles: Record<string, string | Buffer>, msg: string) =>
-      commitFiles(repoDir, nextFiles, msg),
+    commit: (nextFiles: RepoFiles, msg: string) => commitFiles(repoDir, nextFiles, msg),
     amend: (relPath: string, content: string, msg: string) => {
       writeRepoFile(repoDir, relPath, content)
       runGit(['add', relPath], repoDir)
@@ -180,10 +158,7 @@ export async function createPromoterTestRepo(
         baseCommitSha: baseSha,
         ownerWorktreeKey: defaultWt,
         anchorFilePath: filePath,
-        startLine: line,
-        startCol: 1,
-        endLine: line,
-        endCol: text.length + 1,
+        ...r(line, 1, line, text.length + 1),
         selectedRawText: text,
         selectedLinesSha256: classified.selectedLinesSha256,
         contextBefore: classified.contextBefore,
@@ -214,6 +189,29 @@ export async function createPromoterTestRepo(
 
 export const assertAllCleanupViewsUnverified = (store: AgentSessionRecordStore) =>
   assertCleanupViews(store, 'unverified')
+
+export function spySelectPlans(db: Database) {
+  const rawPrepare = db.prepare.bind(db)
+  const plans: string[] = []
+  db.prepare = (sql) => {
+    const stmt = rawPrepare(sql)
+    if (!/^\s*SELECT\b/i.test(sql)) {
+      return stmt
+    }
+    const inspect = (args: Parameters<typeof stmt.all>) => {
+      const rows = rawPrepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args)
+      plans.push(rows.map((row) => String(row.detail)).join(' | '))
+    }
+    return {
+      get: (...args) => (inspect(args), stmt.get(...args)),
+      all: (...args) => (inspect(args), stmt.all(...args)),
+      run: (...args) => stmt.run(...args),
+      iterate: (...args) => stmt.iterate(...args),
+      setReadBigInts: (enabled) => stmt.setReadBigInts(enabled)
+    }
+  }
+  return { rawPrepare, plans }
+}
 
 export async function runGuardedEffects(
   database: Database,
