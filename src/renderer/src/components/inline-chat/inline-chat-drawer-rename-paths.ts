@@ -246,26 +246,33 @@ export function resolveMonacoInlineChatTarget(
       effectiveOldPath = rawOldPath ? normalizeInlineChatFileKeyPath(rawOldPath) : null
     }
   }
-  const adjustedEligible =
-    effectiveFilePath !== eligible.filePath
-      ? { ...eligible, filePath: effectiveFilePath }
-      : eligible
   const request: ResolveInlineChatFileInput = {
-    hostId: adjustedEligible.hostId,
-    worktree: adjustedEligible.worktree,
+    hostId: eligible.hostId,
+    worktree: eligible.worktree,
     filePath: effectiveFilePath,
-    viewTarget: adjustedEligible.viewTarget,
+    viewTarget: eligible.viewTarget,
     ...(effectiveOldPath ? { workingTreeOldPath: effectiveOldPath } : {}),
     includeNonAncestorUnanchored: false
   }
+  const defaultKey = buildInlineChatFileResolutionKey(request)
+  const includeOtherKey = buildInlineChatFileResolutionKey({
+    ...request,
+    includeNonAncestorUnanchored: true
+  })
+  const adjustedResolutionKey = Object.hasOwn(state.inlineChatFileResolutions, defaultKey)
+    ? defaultKey
+    : Object.hasOwn(state.inlineChatFileResolutions, includeOtherKey)
+      ? includeOtherKey
+      : defaultKey
+  const adjustedEligible =
+    effectiveFilePath !== eligible.filePath || adjustedResolutionKey !== eligible.resolutionKey
+      ? { ...eligible, filePath: effectiveFilePath, resolutionKey: adjustedResolutionKey }
+      : eligible
   return {
     eligible: adjustedEligible,
     request,
-    defaultKey: buildInlineChatFileResolutionKey(request),
-    includeOtherKey: buildInlineChatFileResolutionKey({
-      ...request,
-      includeNonAncestorUnanchored: true
-    })
+    defaultKey,
+    includeOtherKey
   }
 }
 

@@ -95,6 +95,15 @@ function makeAnchor(args: {
         updatedAt: BASE_TIME + index
       })
     )
+  const resolution: ResolvedInlineAnchor['resolution'] = args.unanchored
+    ? { kind: 'unanchored', reason: 'modified-in-working-tree' }
+    : {
+        kind: 'anchored',
+        currentStartLine: startLine,
+        currentStartCol: startCol,
+        currentEndLine: endLine,
+        currentEndCol: endCol
+      }
   return {
     anchorId,
     anchorKind: 'commit',
@@ -112,15 +121,7 @@ function makeAnchor(args: {
     mdBlockEndLine: null,
     isFromHistoricalCommit: false,
     isAncestorCommit: true,
-    resolution: args.unanchored
-      ? { kind: 'unanchored', reason: 'modified-in-working-tree' }
-      : {
-          kind: 'anchored',
-          currentStartLine: startLine,
-          currentStartCol: startCol,
-          currentEndLine: endLine,
-          currentEndCol: endCol
-        },
+    resolution,
     threads
   }
 }
@@ -148,14 +149,24 @@ function makeFloatingWindow(
   }
 }
 
+const range = (sL: number, sC: number, eL: number, eC: number): IRange => ({
+  startLineNumber: sL,
+  startColumn: sC,
+  endLineNumber: eL,
+  endColumn: eC
+})
+
+const installOverlay = (
+  editor: MonacoInlineChatAnchorEditor,
+  onBadgeClick: (payload: MonacoInlineChatBadgeClickPayload) => void = vi.fn()
+) => installMonacoInlineChatAnchorOverlay({ editor, onBadgeClick })
+
 function createFakeModel(lines: string[]) {
   let current = [...lines]
   return {
     getLineCount: () => current.length,
     getLineMaxColumn: (lineNumber: number) => (current[lineNumber - 1]?.length ?? 0) + 1,
-    setLines: (nextLines: string[]) => {
-      current = [...nextLines]
-    }
+    setLines: (nextLines: string[]) => void (current = [...nextLines])
   }
 }
 
@@ -186,9 +197,7 @@ function createFakeMonacoEditor(opts?: {
   let lineHeight = opts?.lineHeight ?? 19
   const viewportHeight = opts?.viewportHeight ?? 400
   let scrollTop = 0
-  let visibleRanges: IRange[] = opts?.visibleRanges ?? [
-    { startLineNumber: 1, startColumn: 1, endLineNumber: 20, endColumn: 1 }
-  ]
+  let visibleRanges: IRange[] = opts?.visibleRanges ?? [range(1, 1, 20, 1)]
   let currentDecorations: monacoEditor.IModelDeltaDecoration[] = []
   let laneCount = 1
   const updateOptionsCalls: monacoEditor.IEditorOptions[] = []
@@ -204,14 +213,10 @@ function createFakeMonacoEditor(opts?: {
   const updateLanes = (next: readonly monacoEditor.IModelDeltaDecoration[]): void => {
     const prev = laneCount
     currentDecorations = [...next]
-    laneCount = Math.max(
-      1,
-      new Set(
-        next
-          .map((d) => d.options.glyphMargin?.position)
-          .filter((p): p is number => typeof p === 'number')
-      ).size
-    )
+    const lanes = next
+      .map((d) => d.options.glyphMargin?.position)
+      .filter((p): p is number => typeof p === 'number')
+    laneCount = Math.max(1, new Set(lanes).size)
     if (laneCount !== prev) {
       ev.layout.fire()
     }
@@ -302,16 +307,10 @@ describe('Monaco inline-chat anchor geometry & overlay', () => {
         reason: 'modified-in-working-tree'
       })
     ).toBeNull()
-    const r = (sL: number, sC: number, eL: number, eC: number): IRange => ({
-      startLineNumber: sL,
-      startColumn: sC,
-      endLineNumber: eL,
-      endColumn: eC
-    })
-    expect(clamp(-4, Number.NaN, 99, 500)).toEqual(r(1, 1, 3, 6))
+    expect(clamp(-4, Number.NaN, 99, 500)).toEqual(range(1, 1, 3, 6))
     // Collapsed single-line range expands to 1 character when non-empty, stays [1,1) on empty line.
-    expect(clamp(1, 4, 1, 2)).toEqual(r(1, 3, 1, 4))
-    expect(clamp(2, 5, 2, 5)).toEqual(r(2, 1, 2, 1))
+    expect(clamp(1, 4, 1, 2)).toEqual(range(1, 3, 1, 4))
+    expect(clamp(2, 5, 2, 5)).toEqual(range(2, 1, 2, 1))
 
     const decos = buildMonacoInlineChatDecorations({
       model,
@@ -329,15 +328,9 @@ describe('Monaco inline-chat anchor geometry & overlay', () => {
 
   it('filters badges via getVisibleRanges for hideUnchangedRegions and re-syncs on hidden area, scroll, and content changes', () => {
     const fake = createFakeMonacoEditor({
-      visibleRanges: [
-        { startLineNumber: 1, startColumn: 1, endLineNumber: 3, endColumn: 1 },
-        { startLineNumber: 15, startColumn: 1, endLineNumber: 18, endColumn: 1 }
-      ]
+      visibleRanges: [range(1, 1, 3, 1), range(15, 1, 18, 1)]
     })
-    const handle = installMonacoInlineChatAnchorOverlay({
-      editor: fake.editor,
-      onBadgeClick: vi.fn()
-    })
+    const handle = installOverlay(fake.editor)
     const anchors = [
       makeAnchor({ anchorId: 'a-top', startLine: 2 }),
       makeAnchor({ anchorId: 'a-hidden', startLine: 8 }),
@@ -347,7 +340,7 @@ describe('Monaco inline-chat anchor geometry & overlay', () => {
     expect(badgeLinesOf(fake.domNode)).toEqual(['2', '16'])
 
     // Expanding the hidden region reveals line 8 immediately.
-    fake.setVisibleRanges([{ startLineNumber: 1, startColumn: 1, endLineNumber: 18, endColumn: 1 }])
+    fake.setVisibleRanges([range(1, 1, 18, 1)])
     expect(badgeLinesOf(fake.domNode)).toEqual(['2', '8', '16'])
 
     // Scrolling past line 2 hides it from viewport.
@@ -365,10 +358,7 @@ describe('Monaco inline-chat anchor geometry & overlay', () => {
 
   it('groups same-line anchors into one badge with summed thread count, 99+ cap, and pending-dot priority', () => {
     const fake = createFakeMonacoEditor()
-    const handle = installMonacoInlineChatAnchorOverlay({
-      editor: fake.editor,
-      onBadgeClick: vi.fn()
-    })
+    const handle = installOverlay(fake.editor)
     const manyThreads = Array.from({ length: 100 }, (_, i) => makeThread('a-many', `t-${i}`))
     handle.update({
       enabled: true,
@@ -387,21 +377,9 @@ describe('Monaco inline-chat anchor geometry & overlay', () => {
           endCol: 5,
           liveStates: ['idle', 'waiting-approval']
         }),
-        makeAnchor({
-          anchorId: 'a-working',
-          startLine: 6,
-          liveStates: ['working']
-        }),
-        makeAnchor({
-          anchorId: 'a-idle',
-          startLine: 8,
-          liveStates: ['idle']
-        }),
-        makeAnchor({
-          anchorId: 'a-many',
-          startLine: 10,
-          threads: manyThreads
-        })
+        makeAnchor({ anchorId: 'a-working', startLine: 6, liveStates: ['working'] }),
+        makeAnchor({ anchorId: 'a-idle', startLine: 8, liveStates: ['idle'] }),
+        makeAnchor({ anchorId: 'a-many', startLine: 10, threads: manyThreads })
       ],
       activeAnchorId: 'a-right'
     })
@@ -450,10 +428,7 @@ describe('Monaco inline-chat anchor geometry & overlay', () => {
     plusButton.style.width = '18px'
     fake.domNode.appendChild(plusButton)
 
-    const handle = installMonacoInlineChatAnchorOverlay({
-      editor: fake.editor,
-      onBadgeClick: vi.fn()
-    })
+    const handle = installOverlay(fake.editor)
     handle.update({
       enabled: true,
       anchors: [makeAnchor({ anchorId: 'a1', startLine: 3 })],
@@ -495,10 +470,7 @@ describe('Monaco inline-chat anchor geometry & overlay', () => {
   it('isolates pointerdown/mousedown events from editor drag handlers and picks the right target thread on click', () => {
     const fake = createFakeMonacoEditor()
     const clicks: MonacoInlineChatBadgeClickPayload[] = []
-    const handle = installMonacoInlineChatAnchorOverlay({
-      editor: fake.editor,
-      onBadgeClick: (payload) => clicks.push(payload)
-    })
+    const handle = installOverlay(fake.editor, (payload) => clicks.push(payload))
     const parentPointerDown = vi.fn()
     const parentMouseDown = vi.fn()
     const parentClick = vi.fn()
@@ -559,10 +531,7 @@ describe('Monaco inline-chat anchor geometry & overlay', () => {
 
   it('toggles glyphMargin on demand, defends against external clobbering, and restores prior value cleanly', () => {
     const fake = createFakeMonacoEditor({ glyphMargin: false })
-    const handle = installMonacoInlineChatAnchorOverlay({
-      editor: fake.editor,
-      onBadgeClick: vi.fn()
-    })
+    const handle = installOverlay(fake.editor)
     const anchored = [makeAnchor({ anchorId: 'a1', startLine: 2 })]
     const unanchored = [makeAnchor({ anchorId: 'a-unanchored', startLine: 2, unanchored: true })]
 
@@ -595,10 +564,7 @@ describe('Monaco inline-chat anchor geometry & overlay', () => {
 
     // When editor already started with glyphMargin: true, clearing anchors leaves it true.
     const preEnabled = createFakeMonacoEditor({ glyphMargin: true })
-    const preHandle = installMonacoInlineChatAnchorOverlay({
-      editor: preEnabled.editor,
-      onBadgeClick: vi.fn()
-    })
+    const preHandle = installOverlay(preEnabled.editor)
     preHandle.update({ enabled: true, anchors: anchored, activeAnchorId: null })
     preHandle.update({ enabled: true, anchors: [], activeAnchorId: null })
     expect(preEnabled.getGlyphMargin()).toBe(true)
@@ -701,11 +667,12 @@ describe('useMonacoInlineChatAnchors baseline reconciliation and controlled acti
       viewTarget: { kind: 'working-tree', headSha: HEAD_SHA },
       includeNonAncestorUnanchored: false
     }
-    const defaultKey = buildInlineChatFileResolutionKey(baseReq)
-    const includeOtherKey = buildInlineChatFileResolutionKey({
+    const includeOtherReq: InlineChatFileResolutionRequest = {
       ...baseReq,
       includeNonAncestorUnanchored: true
-    })
+    }
+    const defaultKey = buildInlineChatFileResolutionKey(baseReq)
+    const includeOtherKey = buildInlineChatFileResolutionKey(includeOtherReq)
     const makeResult = (line: number): ResolveInlineChatsForFileResult => ({
       repoIdentity: { kind: 'git', repoCommonDirKey: 'repo:hook', remoteKeys: [] },
       anchored: [makeAnchor({ anchorId: 'a1', startLine: line })],
@@ -805,19 +772,18 @@ describe('useMonacoInlineChatAnchors baseline reconciliation and controlled acti
     await flushResolve(15)
     expect(badgeLines()).toEqual(['15'])
 
+    const setStore = (patch: Partial<ReturnType<typeof useAppStore.getState>>) =>
+      act(async () => {
+        useAppStore.setState(patch)
+        await Promise.resolve()
+      })
+
     // 4) Fallback cache hit (includeOtherKey) reconciles when baseline advances to 'v3' instead of freezing.
     recordResolvedInlineChatBaseline(includeOtherKey, baselineKeyOf('v2'))
-    await act(async () => {
-      useAppStore.setState({
-        inlineChatFileResolutions: {
-          [includeOtherKey]: makeReadyEntry(
-            includeOtherKey,
-            { ...baseReq, includeNonAncestorUnanchored: true },
-            makeResult(15)
-          )
-        }
-      })
-      await Promise.resolve()
+    await setStore({
+      inlineChatFileResolutions: {
+        [includeOtherKey]: makeReadyEntry(includeOtherKey, includeOtherReq, makeResult(15))
+      }
     })
     expect(badgeLines()).toEqual(['15'])
     expect(pending).toHaveLength(0)
@@ -833,48 +799,94 @@ describe('useMonacoInlineChatAnchors baseline reconciliation and controlled acti
     const callsBeforeControlled = resolveSpy.mock.calls.length
     useAppStore.setState({ openInlineChatFloatingWindow: openWindowSpy })
     const explicitAnchor = makeAnchor({ anchorId: 'a-ctrl', startLine: 4 })
+    hook.rerender({ ...baseProps, runtimeEnvironmentId: null, anchors: [explicitAnchor] })
+    expect(resolveSpy).toHaveBeenCalledTimes(callsBeforeControlled)
+    const ctrlBadge = () =>
+      fake.domNode.querySelector<HTMLButtonElement>('.orca-inline-chat-glyph-badge')
+    const clickCtrlBadge = () =>
+      ctrlBadge()?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    const expectCtrlOpen = (resolutionKey: string) =>
+      expect(openWindowSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          worktreeId: 'wt-hook',
+          filePath: 'src/demo.ts',
+          anchorId: 'a-ctrl',
+          resolutionKey
+        })
+      )
+    clickCtrlBadge()
+    expectCtrlOpen(defaultKey)
+
+    // Controlled click falls back to cached includeOtherKey when defaultKey is absent, else defaultKey (0 RPCs).
+    useAppStore.setState({
+      inlineChatFileResolutions: {
+        [includeOtherKey]: makeReadyEntry(includeOtherKey, includeOtherReq, makeResult(4))
+      }
+    })
+    openWindowSpy.mockClear()
+    clickCtrlBadge()
+    expectCtrlOpen(includeOtherKey)
+    useAppStore.setState({ inlineChatFileResolutions: {} })
+    openWindowSpy.mockClear()
+    clickCtrlBadge()
+    expectCtrlOpen(defaultKey)
+    expect(resolveSpy).toHaveBeenCalledTimes(callsBeforeControlled)
+
+    const ctrlWin = (
+      extra: Partial<Extract<InlineChatFloatingWindowState, { mode: 'thread' }>> = {}
+    ) =>
+      makeFloatingWindow({
+        worktree: 'id:wt-hook',
+        worktreeId: 'wt-hook',
+        fileId: 'file-hook',
+        viewTarget: { kind: 'working-tree', headSha: HEAD_SHA },
+        anchorId: 'a-ctrl',
+        anchorSnapshot: explicitAnchor,
+        ...extra
+      })
+    const activeAttr = () => ctrlBadge()?.dataset.inlineChatActive
+    await setStore({ inlineChatFloatingWindow: ctrlWin() })
+    expect(activeAttr()).toBe('true')
+
+    await setStore({
+      inlineChatFloatingWindow: ctrlWin({ worktreeId: 'wt-other', worktree: 'id:wt-other' })
+    })
+    expect(activeAttr()).toBeUndefined()
+
+    // Workspace-scoped controlled mode fails closed on ambiguous cross-host SSH twin and blocked views.
+    const twinRemote = makeWorktree({
+      id: 'wt-hook',
+      path: '/remote/wt-hook',
+      repoId: 'repo-1',
+      hostId: 'ssh:prod'
+    })
+    await setStore({
+      worktreesByRepo: { 'repo-1': [wt, twinRemote] },
+      inlineChatCapabilitiesByHost: {
+        [LOCAL_EXECUTION_HOST_ID]: { supported: true },
+        'ssh:prod': { supported: true }
+      },
+      inlineChatFloatingWindow: ctrlWin({ hostId: 'ssh:prod' })
+    })
     hook.rerender({
       editor: fake.editor,
       relativePath: 'src/demo.ts',
-      fileId: 'file-hook',
       worktreeId: 'wt-hook',
-      runtimeEnvironmentId: null,
       anchors: [explicitAnchor]
     })
-    expect(resolveSpy).toHaveBeenCalledTimes(callsBeforeControlled)
-    const ctrlBadge = fake.domNode.querySelector<HTMLButtonElement>('.orca-inline-chat-glyph-badge')
-    ctrlBadge?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    expect(openWindowSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        worktreeId: 'wt-hook',
-        filePath: 'src/demo.ts',
-        anchorId: 'a-ctrl',
-        resolutionKey: defaultKey
-      })
-    )
-    const activeAttr = () => ctrlBadge?.dataset.inlineChatActive
-    await act(async () => {
-      useAppStore.setState({
-        inlineChatFloatingWindow: makeFloatingWindow({
-          worktree: 'id:wt-hook',
-          worktreeId: 'wt-hook',
-          fileId: 'file-hook',
-          viewTarget: { kind: 'working-tree', headSha: HEAD_SHA },
-          anchorId: 'a-ctrl',
-          anchorSnapshot: explicitAnchor
-        })
-      })
-    })
-    expect(activeAttr()).toBe('true')
-
-    await act(async () => {
-      useAppStore.setState((s) => ({
-        inlineChatFloatingWindow: s.inlineChatFloatingWindow
-          ? { ...s.inlineChatFloatingWindow, worktreeId: 'wt-other', worktree: 'id:wt-other' }
-          : null
-      }))
-    })
     expect(activeAttr()).toBeUndefined()
+
+    await setStore({
+      worktreesByRepo: { 'repo-1': [wt] },
+      openFiles: [{ ...openFile, isUntitled: true }],
+      inlineChatFloatingWindow: ctrlWin({ hostId: LOCAL_EXECUTION_HOST_ID })
+    })
+    hook.rerender({ ...baseProps, runtimeEnvironmentId: null, anchors: [explicitAnchor] })
+    expect(activeAttr()).toBeUndefined()
+
+    // Workspace-less controlled mode still matches via readControlledMonacoActiveAnchorId.
+    hook.rerender({ editor: fake.editor, relativePath: 'src/demo.ts', anchors: [explicitAnchor] })
+    expect(activeAttr()).toBe('true')
 
     hook.unmount()
     fake.cleanupDom()

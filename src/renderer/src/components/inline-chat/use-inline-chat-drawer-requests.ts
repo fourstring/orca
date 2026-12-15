@@ -274,12 +274,20 @@ export function dispatchMonacoBadgeClick(args: {
     return
   }
   const { eligible } = target
-  const rawWin = useAppStore.getState().inlineChatFloatingWindow
+  const storeState = useAppStore.getState()
+  const rawWin = storeState.inlineChatFloatingWindow
   const matchingWin = doesFloatingWindowMatchMonacoTarget(rawWin, target) ? rawWin : null
   const picked = pickMonacoLineAnchorTarget(payload.anchors, eligible.hostId, matchingWin)
   if (!picked) {
     return
   }
+  const effectiveResolutionKey =
+    resolutionKey ??
+    (Object.hasOwn(storeState.inlineChatFileResolutions, target.defaultKey)
+      ? target.defaultKey
+      : Object.hasOwn(storeState.inlineChatFileResolutions, target.includeOtherKey)
+        ? target.includeOtherKey
+        : target.defaultKey)
   openInlineChatFloatingWindow({
     hostId: eligible.hostId,
     worktree: eligible.worktree,
@@ -287,7 +295,7 @@ export function dispatchMonacoBadgeClick(args: {
     fileId: eligible.fileId,
     filePath: eligible.filePath,
     viewTarget: eligible.viewTarget,
-    resolutionKey,
+    resolutionKey: effectiveResolutionKey,
     surfaceKind: eligible.surfaceKind,
     anchorId: picked.anchor.anchorId,
     threadId: picked.thread.threadId,

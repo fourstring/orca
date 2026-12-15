@@ -423,6 +423,53 @@ describe('inline-chat production queue, actions, and coordinator invariants', ()
         viewTarget: { kind: 'commit', commitSha: HEAD_SHA }
       })
     )
+    expect(changesOriginal?.eligible.resolutionKey).toBe(changesOriginal?.defaultKey)
+
+    const changesModified = resolveMonacoInlineChatTarget(
+      makeEligibilityState([editRenamed]),
+      editRenamed,
+      renameEntries,
+      { relativePath: 'src/new.ts', worktreeId: 'wt-1', fileId: 'f-edit', side: 'modified' }
+    )
+    const expectedModifiedDefaultKey = buildInlineChatFileResolutionKey({
+      hostId: LOCAL_EXECUTION_HOST_ID,
+      worktree: 'id:wt-1',
+      filePath: 'src/new.ts',
+      viewTarget: { kind: 'working-tree', headSha: HEAD_SHA },
+      workingTreeOldPath: 'src/old.ts'
+    })
+    expect(changesModified?.request.workingTreeOldPath).toBe('src/old.ts')
+    expect(changesModified?.defaultKey).toBe(expectedModifiedDefaultKey)
+    expect(changesModified?.eligible.resolutionKey).toBe(expectedModifiedDefaultKey)
+
+    const modifiedIncludeOtherKey = changesModified?.includeOtherKey ?? ''
+    const changesModifiedCachedFallback = resolveMonacoInlineChatTarget(
+      makeEligibilityState([editRenamed], {
+        inlineChatFileResolutions: {
+          [modifiedIncludeOtherKey]: {
+            key: modifiedIncludeOtherKey,
+            request: {
+              hostId: LOCAL_EXECUTION_HOST_ID,
+              worktree: 'id:wt-1',
+              filePath: 'src/new.ts',
+              viewTarget: { kind: 'working-tree', headSha: HEAD_SHA },
+              workingTreeOldPath: 'src/old.ts',
+              includeNonAncestorUnanchored: true
+            },
+            status: 'ready',
+            stale: false,
+            result: makeResult(['a1']),
+            error: null,
+            generation: 1,
+            updatedAt: 1
+          }
+        }
+      }),
+      editRenamed,
+      renameEntries,
+      { relativePath: 'src/new.ts', worktreeId: 'wt-1', fileId: 'f-edit', side: 'modified' }
+    )
+    expect(changesModifiedCachedFallback?.eligible.resolutionKey).toBe(modifiedIncludeOtherKey)
 
     // 2) CombinedDiffViewer forwards combinedSectionArea ('staged' -> index, 'unstaged' -> working-tree).
     const makeCombinedTab = (combinedAreaFilter: 'staged' | 'unstaged'): OpenFile => ({

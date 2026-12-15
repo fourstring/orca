@@ -177,7 +177,7 @@ export function useMonacoInlineChatAnchors(params: UseMonacoInlineChatAnchorsPar
     ? useFallback
       ? includeOtherKey
       : defaultKey
-    : (target?.eligible.resolutionKey ?? target?.defaultKey ?? null)
+    : null
   const activeBaselineMismatch = useFallback ? fallbackMismatch : defaultMismatch
 
   useInlineChatDrawerSideSync({
@@ -250,8 +250,11 @@ export function useMonacoInlineChatAnchors(params: UseMonacoInlineChatAnchorsPar
         ? floatingWindow.anchorId
         : floatingWindow.existingAnchorId
       : null
+  const hasWorkspaceIdentity = Boolean(
+    params.worktreeId?.trim() || params.fileId?.trim() || params.worktreeSelector?.trim()
+  )
   const controlledCandidateId =
-    !hasExplicitActiveAnchorId && hasExplicitAnchors && target === null
+    !hasExplicitActiveAnchorId && hasExplicitAnchors && !hasWorkspaceIdentity && target === null
       ? readControlledMonacoActiveAnchorId(floatingWindow, {
           relativePath: params.relativePath,
           worktreeId: params.worktreeId,
