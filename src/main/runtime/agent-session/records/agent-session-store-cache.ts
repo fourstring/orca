@@ -28,13 +28,14 @@ function applyUnreadableRows(
   if (records.invalidRecordKeys !== undefined) {
     setInvalidRecordKeysState(state, records.invalidRecordKeys)
   }
-  let next: AgentSessionStoreState['unreadableRecords'] | undefined
+  let next = records.replaceUnreadable && new Map(records.replaceUnreadable)
+  next?.forEach((_entry, id) => state.records.delete(id))
   for (const id of [
     ...records.remove,
     ...(records.unreadableRemove ?? []),
     ...records.upsert.map(([key]) => key)
   ]) {
-    if (state.unreadableRecords.has(id)) {
+    if ((next ?? state.unreadableRecords).has(id)) {
       next ??= new Map(state.unreadableRecords)
       next.delete(id)
     }
@@ -124,6 +125,10 @@ export function prepareAgentSessionStoreCachePatch(
   const recordIds = new Set<string>()
   const operationKeys = new Set<string>()
   for (const rows of acknowledgements) {
+    if (rows.records.replaceUnreadable) {
+      published.unreadableRecords.forEach((_entry, id) => recordIds.add(id))
+      rows.records.replaceUnreadable.forEach(([id]) => recordIds.add(id))
+    }
     rows.records.upsert.forEach(([id]) => recordIds.add(id))
     rows.records.remove.forEach((id) => recordIds.add(id))
     rows.records.unreadableRemove?.forEach((id) => recordIds.add(id))

@@ -2,18 +2,24 @@ import type Database from '../../sqlite/sync-database'
 import { storageCapacityErrorCode } from '../../../shared/errors/storage-capacity-error'
 import { isSqliteDriverError } from '../../sqlite/sqlite-read-failure'
 import { invalidateSqliteTableSnapshotsOnRollback } from '../../runtime/agent-session/records/agent-session-background-meta'
-import { DeleteAdmission } from '../../runtime/agent-session/records/agent-session-record-forget'
+import {
+  DeleteAdmission,
+  DeleteAdmissionBatch
+} from '../../runtime/agent-session/records/agent-session-record-forget'
+import { commitAgentSessionPublicationFence } from '../../runtime/agent-session/agent-session-publication-fence'
 import { settleJournalLazyOutputs } from './journal-stored-output'
 
 export type JournalSqlBatchOutcome<Value> =
   | { committed: true; value: Value }
   | { committed: false; error: unknown }
 
-export type JournalSqlBatchResult<Value> = {
-  outcomes: JournalSqlBatchOutcome<Value>[]
-}
+export type JournalSqlBatchResult<Value> = { outcomes: JournalSqlBatchOutcome<Value>[] }
 
-type BatchState = { held: Map<string, Database.Database>; guards: Int32Array[] }
+type BatchState = {
+  held: Map<string, Database>
+  guards: Int32Array[]
+  publicationFences: Int32Array[]
+}
 const batches = new WeakMap<Database.Database, BatchState>()
 
 export function registerJournalBatchAdmissionFence(
@@ -28,27 +34,48 @@ export function registerJournalBatchAdmissionFence(
   return true
 }
 
-function isForkMaintenance(request: unknown): boolean {
-  if (!request || typeof request !== 'object' || !('command' in request)) {
+export function registerJournalBatchPublicationFence(
+  domain: Database,
+  fence?: Int32Array
+): boolean {
+  if (!fence) {
+    return true
+  }
+  const batch = batches.get(domain)
+  if (!batch || !domain.isTransaction) {
     return false
   }
-  const { command } = request
-  if (
-    !command ||
-    typeof command !== 'object' ||
-    !('type' in command) ||
-    command.type !== 'maintenance'
-  ) {
+  if (Atomics.load(fence, 0) !== 1) {
+    throw new Error('bot_link_target_changed')
+  }
+  batch.publicationFences.push(fence)
+  return true
+}
+
+function publish(fences: Int32Array[]): boolean {
+  const [first, ...remaining] = new Set(fences)
+  if (fences.some((fence) => Atomics.load(fence, 0) !== 1)) {
+    return false
+  }
+  try {
+    commitAgentSessionPublicationFence(first)
+  } catch {
+    return false
+  }
+  remaining.forEach(commitAgentSessionPublicationFence)
+  return true
+}
+
+function isForkMaintenance(request: unknown): boolean {
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === 'object'
+  const command = isRecord(request) ? request.command : null
+  if (!isRecord(command) || command.type !== 'maintenance') {
     return false
   }
   const operation = 'operation' in command ? command.operation : command
-  return (
-    typeof operation === 'object' &&
-    operation !== null &&
-    'kind' in operation &&
-    typeof operation.kind === 'string' &&
-    operation.kind.startsWith('fork-')
-  )
+  const kind = isRecord(operation) ? operation.kind : null
+  return typeof kind === 'string' && kind.startsWith('fork-')
 }
 
 function releaseReservation(connection: Database.Database): void {
@@ -166,15 +193,9 @@ export class JournalSqlBatch {
     let began = false
     let committing = false
     let failed: JournalSqlBatchError | undefined
-    const held = new Map<string, Database.Database>()
-    const guards: Int32Array[] = []
-    const sealed: Int32Array[] = []
-    const settleSealed = (state: number) => {
-      for (const fence of sealed) {
-        Atomics.store(fence, 0, state)
-      }
-      sealed.length = 0
-    }
+    const admissions = new DeleteAdmissionBatch()
+    const batch: BatchState = { held: new Map(), guards: admissions.guards, publicationFences: [] }
+    const { held, guards, publicationFences } = batch
     try {
       await this.checkpoint?.beforeWrite(urgent)
       if (durability !== 'normal') {
@@ -185,47 +206,29 @@ export class JournalSqlBatch {
           this.db.pragma('checkpoint_fullfsync=ON')
         }
       }
-      batches.set(this.db, { held, guards })
+      batches.set(this.db, batch)
       for (;;) {
         this.db.exec('BEGIN IMMEDIATE')
         began = true
         for (const command of drain) {
-          outcomes.push(await this.runCommand(() => apply(command), held, guards))
+          outcomes.push(await this.runCommand(() => apply(command), batch))
         }
-        let revoked = false
-        if (guards.length) {
-          for (const fence of new Set(guards)) {
-            if (
-              Atomics.compareExchange(
-                fence,
-                0,
-                DeleteAdmission.open,
-                DeleteAdmission.committing
-              ) === DeleteAdmission.open
-            ) {
-              sealed.push(fence)
-            } else {
-              revoked = true
-            }
-          }
-        }
-        if (!revoked) {
+        const admitted = !guards.length || admissions.seal()
+        if (admitted && (!publicationFences.length || publish(publicationFences))) {
           committing = true
           this.db.exec('COMMIT')
-          settleSealed(DeleteAdmission.committed)
+          admissions.settle(DeleteAdmission.committed)
           break
         }
         this.db.exec('ROLLBACK')
         invalidateSqliteTableSnapshotsOnRollback(this.db)
+        const hasFork = drain.some(isForkMaintenance)
+        admissions.settle(hasFork ? DeleteAdmission.aborted : DeleteAdmission.open)
         releaseSince(held, 0)
-        settleSealed(DeleteAdmission.aborted)
-        if (drain.some(isForkMaintenance)) {
-          throw new JournalSqlBatchError(
-            'rolled-back',
-            new Error('guarded commit admission revoked')
-          )
+        if (hasFork) {
+          throw new Error(admitted ? 'bot_link_target_changed' : 'guarded commit admission revoked')
         }
-        outcomes.length = guards.length = 0
+        outcomes.length = guards.length = publicationFences.length = 0
         began = false
       }
     } catch (cause) {
@@ -242,7 +245,7 @@ export class JournalSqlBatch {
       invalidateSqliteTableSnapshotsOnRollback(this.db)
       // A COMMIT is settled only when SQLite itself rejected it and the rollback is confirmed.
       const indeterminate = rollback || (committing && !(rolledBack && isSqliteDriverError(cause)))
-      settleSealed(indeterminate ? DeleteAdmission.committed : DeleteAdmission.aborted)
+      admissions.settle(indeterminate ? DeleteAdmission.committed : DeleteAdmission.aborted)
       failed = new JournalSqlBatchError(
         indeterminate ? 'indeterminate' : began ? 'rolled-back' : 'not-dispatched',
         cause,
@@ -278,30 +281,28 @@ export class JournalSqlBatch {
 
   private async runCommand<Value>(
     apply: () => Value | Promise<Value>,
-    held: BatchState['held'],
-    guards: Int32Array[]
+    { held, guards, publicationFences }: BatchState
   ): Promise<JournalSqlBatchOutcome<Value>> {
     const priorReservations = held.size
     const priorGuards = guards.length
-    for (let attempt = 0; ; attempt++) {
+    const priorPubFences = publicationFences.length
+    let previousCount = Infinity
+    for (;;) {
       this.db.exec('SAVEPOINT journal_command')
       let failure: JournalSqlBatchOutcome<Value> | undefined
       try {
         const value = await apply()
         // Restored from this command's state: a later write in the batch may bump its revision.
         settleJournalLazyOutputs(value)
-        if (
-          guards.length === priorGuards ||
-          guards
-            .slice(priorGuards)
-            .every((fence) => Atomics.load(fence, 0) === DeleteAdmission.open)
-        ) {
+        const current = guards.slice(priorGuards)
+        if (current.every((fence) => Atomics.load(fence, 0) === DeleteAdmission.open)) {
           this.db.exec('RELEASE journal_command')
           return { committed: true, value }
         }
-        if (attempt > 0) {
+        if (current.length >= previousCount) {
           throw new Error('guarded command admission revoked')
         }
+        previousCount = current.length
       } catch (error) {
         if (!this.db.isTransaction) {
           throw error
@@ -311,6 +312,7 @@ export class JournalSqlBatch {
       this.db.exec('ROLLBACK TO journal_command; RELEASE journal_command')
       releaseSince(held, priorReservations)
       guards.length = priorGuards
+      publicationFences.length = priorPubFences
       invalidateSqliteTableSnapshotsOnRollback(this.db)
       if (failure) {
         return failure

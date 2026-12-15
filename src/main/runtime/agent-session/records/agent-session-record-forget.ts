@@ -74,8 +74,46 @@ export const DeleteAdmission = {
   open: 1,
   committing: 2,
   committed: 3,
-  aborted: 4
+  aborted: 4,
+  committingRevoked: 5
 } as const
+
+export class DeleteAdmissionBatch {
+  readonly guards: Int32Array[] = []
+  private readonly sealed: Int32Array[] = []
+
+  seal(): boolean {
+    const uniqueFences = [...new Set(this.guards)]
+    const { open, committing } = DeleteAdmission
+    if (uniqueFences.some((fence) => Atomics.load(fence, 0) !== open)) {
+      return false
+    }
+    for (const fence of uniqueFences) {
+      if (Atomics.compareExchange(fence, 0, open, committing) !== open) {
+        return false
+      }
+      this.sealed.push(fence)
+    }
+    return true
+  }
+
+  settle(
+    state:
+      | typeof DeleteAdmission.open
+      | typeof DeleteAdmission.committed
+      | typeof DeleteAdmission.aborted
+  ): void {
+    const { open, committing, aborted } = DeleteAdmission
+    for (const fence of this.sealed) {
+      if (state !== open) {
+        Atomics.store(fence, 0, state)
+      } else if (Atomics.compareExchange(fence, 0, committing, open) !== committing) {
+        Atomics.store(fence, 0, aborted)
+      }
+    }
+    this.sealed.length = 0
+  }
+}
 
 export type AgentSessionInlineChatCommitGuard = {
   readonly targetSessionId: string

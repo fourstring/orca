@@ -261,20 +261,19 @@ export type AgentSessionRecordCorruptionSnapshot = {
   hasInvalidRecordKeys: boolean
 }
 
-const recordCorruptionSnapshots = new WeakMap<
-  Database.Database,
-  AgentSessionRecordCorruptionSnapshot
->()
+const recordCorruptionSnapshots = new WeakMap<Database, AgentSessionRecordCorruptionSnapshot>()
 
 export const seedRecordCorruptionSnapshot = (
   db: Database.Database,
   snapshot: Omit<AgentSessionRecordCorruptionSnapshot, 'stamp'>
-): void => {
-  recordCorruptionSnapshots.set(db, {
+): AgentSessionRecordCorruptionSnapshot => {
+  const fresh = {
     ...snapshot,
     stamp: readSqliteTableSnapshotStamp(db, 'records'),
     hiddenClearSuccessors: new Set(snapshot.hiddenClearSuccessors)
-  })
+  }
+  recordCorruptionSnapshots.set(db, fresh)
+  return fresh
 }
 
 export function advanceCleanRecordSnapshotStamp(
@@ -295,13 +294,17 @@ export function advanceCleanRecordSnapshotStamp(
   }
 }
 
-export function getRecordCorruptionSnapshot(
+export function isRecordCorruptionSnapshotStale(
   db: Database.Database,
-  cleanWriteBase?: SqliteDbSnapshotStamp
-): AgentSessionRecordCorruptionSnapshot {
+  cleanWriteBase = readSqliteTableSnapshotStamp(db, 'records')
+): boolean {
   const cached = recordCorruptionSnapshots.get(db)
-  const stamp = cleanWriteBase ?? readSqliteTableSnapshotStamp(db, 'records')
-  if (cached && sameSqliteDbSnapshotStamp(cached.stamp, stamp)) {
+  return !cached || !sameSqliteDbSnapshotStamp(cached.stamp, cleanWriteBase)
+}
+
+export function getRecordCorruptionSnapshot(db: Database.Database) {
+  const cached = recordCorruptionSnapshots.get(db)
+  if (cached && !isRecordCorruptionSnapshotStale(db)) {
     return cached
   }
   let hasUnparseableRecords = false
@@ -320,13 +323,10 @@ export function getRecordCorruptionSnapshot(
       inspected.successors.forEach((successor) => hiddenClearSuccessors.add(successor))
     }
   }
-  const fresh = {
-    stamp: cleanWriteBase ? readSqliteTableSnapshotStamp(db, 'records') : stamp,
+  return seedRecordCorruptionSnapshot(db, {
     hasUnparseableRecords,
     hiddenClearSuccessors,
     hasNonTextSessionIds,
     hasInvalidRecordKeys
-  }
-  recordCorruptionSnapshots.set(db, fresh)
-  return fresh
+  })
 }

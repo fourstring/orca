@@ -89,16 +89,8 @@ export function loadSelectedAgentSessionRecordRow(
     state.unreadableRecords.set(sentinel, { reason: 'ambiguous_raw_record', raw: null })
     return sentinel
   }
-  const amb = Number(row.ambiguous) === 1
-  const recordJson = amb ? null : decodeSqliteOperationKey(row.record_json)
-  const isAmbiguous = amb || recordJson === null
-  loadAgentSessionStoreRecordRow(
-    state,
-    id,
-    isAmbiguous ? null : recordJson,
-    unreconciled,
-    isAmbiguous
-  )
+  const json = Number(row.ambiguous) === 1 ? null : decodeSqliteOperationKey(row.record_json)
+  loadAgentSessionStoreRecordRow(state, id, json, unreconciled, json === null)
   return id
 }
 
@@ -132,7 +124,7 @@ export function loadAgentSessionStoreRecordRow(
 ): void {
   if (ambiguous || state.unreadableRecords.has(sessionId)) {
     state.records.delete(sessionId)
-    if (ambiguous || !state.unreadableRecords.has(sessionId)) {
+    if (ambiguous) {
       state.unreadableRecords.set(sessionId, { reason: 'ambiguous_raw_record', raw: null })
     }
     return
@@ -168,25 +160,20 @@ export function loadAgentSessionStoreRecordRow(
   })
 }
 
-/** Observers read writer state; read-only or failed installations conservatively invalidate authority.
- * Unreadable operation/key/tab rows are skipped; unreadable records are set aside intact. */
-export function loadAgentSessionStoreRows(
-  db: Database.Database,
-  unreconciled = false
-): LoadedAgentSessionStoreState {
-  const state: AgentSessionStoreState = {
-    records: new Map(),
-    operations: new Map(),
-    retiredClaimKeys: [],
-    unreadableRecords: new Map(),
-    sessionTabs: null
-  }
-  // Read-only newer databases may lack tables; report no chats without creating them.
-  const tableCheck = "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?"
-  if (!db.prepare(tableCheck).get('agent_session_records')) {
-    return { ...state, clearPredecessors: new Map() }
-  }
-  const clearPredecessors = collectClearPredecessors()
+const emptyStore = (): AgentSessionStoreState => ({
+  records: new Map(),
+  operations: new Map(),
+  retiredClaimKeys: [],
+  unreadableRecords: new Map(),
+  sessionTabs: null
+})
+
+function scanRecordRows(
+  db: Database,
+  state: AgentSessionStoreState,
+  unreconciled: boolean,
+  clearPredecessors?: ReturnType<typeof collectClearPredecessors>
+) {
   const collectLineage = collectUnreadableLineage()
   let hasUnparseableRecords = false
   let hasNonTextSessionIds = false
@@ -197,12 +184,12 @@ export function loadAgentSessionStoreRows(
     hasNonTextSessionIds ||= row.session_id_type !== 'text'
     const sessionId = loadSelectedAgentSessionRecordRow(state, row, unreconciled)
     hasInvalidRecordKeys ||= hasNonTextSessionIds || !sessionId || sessionId.includes('\0')
-    clearPredecessors.add(state, sessionId)
+    clearPredecessors?.add(state, sessionId)
     const inspected = inspectConservativeRowClearSuccessors(db, row)
     collectLineage(state, sessionId, inspected)
     hasUnparseableRecords ||= inspected.unparseable
     for (const successor of inspected.successors) {
-      clearPredecessors.addEdge(sessionId, successor)
+      clearPredecessors?.addEdge(sessionId, successor)
       if (Number(row.ambiguous) === 1) {
         hiddenClearSuccessors.add(successor)
       }
@@ -218,6 +205,26 @@ export function loadAgentSessionStoreRows(
     hiddenClearSuccessors,
     hasNonTextSessionIds
   })
+  return { hasInvalidRecordKeys, unreadableRecords: state.unreadableRecords }
+}
+
+export const refreshRecordCorruptionSnapshot = (db: Database) =>
+  scanRecordRows(db, emptyStore(), false)
+
+/** Observers read writer state; read-only or failed installations conservatively invalidate authority.
+ * Unreadable operation/key/tab rows are skipped; unreadable records are set aside intact. */
+export function loadAgentSessionStoreRows(
+  db: Database,
+  unreconciled = false
+): LoadedAgentSessionStoreState {
+  const state = emptyStore()
+  // Read-only newer databases may lack tables; report no chats without creating them.
+  const tableCheck = "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?"
+  if (!db.prepare(tableCheck).get('agent_session_records')) {
+    return { ...state, clearPredecessors: new Map() }
+  }
+  const clearPredecessors = collectClearPredecessors()
+  scanRecordRows(db, state, unreconciled, clearPredecessors)
   loadAllOperationsForStoreLoad(db, state.operations)
   const retiredSql =
     'SELECT key_id AS keyId, retired_at AS retiredAt FROM agent_session_retired_claim_keys ORDER BY rowid'

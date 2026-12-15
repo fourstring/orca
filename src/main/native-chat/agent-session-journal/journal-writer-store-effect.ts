@@ -15,6 +15,7 @@ import {
 } from '../../runtime/agent-session/records/agent-session-record-forget'
 import {
   registerJournalBatchAdmissionFence,
+  registerJournalBatchPublicationFence,
   reserveJournalBatchDatabase
 } from './journal-sql-batch'
 import type { SqliteRow } from '../../sqlite/sqlite-statement'
@@ -22,12 +23,14 @@ import {
   advanceCleanRecordSnapshotStamp,
   getRecordCorruptionSnapshot,
   inspectConservativeRowClearSuccessors,
+  isRecordCorruptionSnapshotStale,
   readSqliteTableSnapshotStamp
 } from '../../runtime/agent-session/records/agent-session-background-meta'
 import { AMBIGUOUS_AGENT_SESSION_RECORD_SQL } from '../../runtime/agent-session/records/agent-session-records-changed'
 import {
   AGENT_SESSION_RECORD_SELECT_COLUMNS,
   loadSelectedAgentSessionRecordRow,
+  refreshRecordCorruptionSnapshot,
   writeAgentSessionStoreRows
 } from '../../runtime/agent-session/records/agent-session-record-rows'
 import { collectUnreadableLineage } from '../../runtime/agent-session/records/agent-session-record-lineage'
@@ -63,17 +66,9 @@ function loadTargetedAgentSessionRecordRows(
   identity: { adoptedNativeId?: string; missingPermission?: boolean } = {}
 ): void {
   const selectColumns = AGENT_SESSION_RECORD_SELECT_COLUMNS
-  const seenRowids = new Set<string>()
-  const collected: SqliteRow[] = []
-  const addRows = (rows: readonly SqliteRow[]) => {
-    for (const row of rows) {
-      const key = String(row.rowid ?? '')
-      if (!seenRowids.has(key)) {
-        seenRowids.add(key)
-        collected.push(row)
-      }
-    }
-  }
+  const collected = new Map<string, SqliteRow>()
+  const addRows = (rows: readonly SqliteRow[]) =>
+    rows.forEach((row) => collected.set(String(row.rowid), row))
   const uniqueIds = [...new Set(recordIds)]
   for (let start = 0; start < uniqueIds.length; start += 200) {
     const params = uniqueIds
@@ -112,13 +107,13 @@ function loadTargetedAgentSessionRecordRows(
         .all()
     )
   }
-  collected.sort((left, right) => {
+  const ordered = [...collected.values()].sort((left, right) => {
     const a = BigInt(String(left.rowid ?? '0'))
     const b = BigInt(String(right.rowid ?? '0'))
     return a < b ? -1 : a > b ? 1 : 0
   })
   const collectLineage = collectUnreadableLineage()
-  for (const row of collected) {
+  for (const row of ordered) {
     const id = loadSelectedAgentSessionRecordRow(state, row, false)
     collectLineage(state, id, inspectConservativeRowClearSuccessors(db, row))
   }
@@ -235,13 +230,21 @@ export function applyJournalWriterStoreEffect(
   }
   const priorTabs = readSqliteTableSnapshotStamp(db, 'tabs')
   const priorRecords = readSqliteTableSnapshotStamp(db, 'records')
+  const recordsStale = isRecordCorruptionSnapshotStale(db, priorRecords)
   const priorOps = readSqliteTableSnapshotStamp(db, 'operations')
-  if (input.kind === 'command' && input.command.kind === 'tab-visibility') {
+  if (
+    input.kind === 'command' &&
+    input.command.kind === 'tab-visibility' &&
+    !registerJournalBatchPublicationFence(db, input.command.writerFence)
+  ) {
     commitAgentSessionPublicationFence(input.command.writerFence)
   }
   writeAgentSessionStoreRows(db, resolved.writes)
   const acknowledgement = resolved.acknowledgement
-  if (resolved.writes.sessionTabs !== null) {
+  if (
+    resolved.writes.sessionTabs !== null ||
+    (recordsStale && acknowledgement.authoritativeSessionTabs === null)
+  ) {
     acknowledgement.authoritativeSessionTabs = authoritativeSessionTabsAck(
       loadAgentSessionStoreTabsWithStatus(db)
     )
@@ -250,18 +253,12 @@ export function applyJournalWriterStoreEffect(
   if (tabs) {
     const targeted = new Set(recordIds)
     const owners = new Set([...tabs.tabs.map((tab) => tab.sessionId), ...(tabs.background ?? [])])
-    const missing: string[] = []
-    for (const id of owners) {
-      if (!targeted.has(id)) {
-        recordIds.push(id)
-        if (!draft.records.has(id) && !draft.unreadableRecords.has(id)) {
-          missing.push(id)
-        }
-      }
-    }
-    if (missing.length) {
-      loadTargetedAgentSessionRecordRows(db, draft, missing)
-    }
+    const additional = [...owners].filter((id) => !targeted.has(id))
+    const missing = additional.filter(
+      (id) => !draft.records.has(id) && !draft.unreadableRecords.has(id)
+    )
+    additional.forEach((id) => recordIds.push(id))
+    loadTargetedAgentSessionRecordRows(db, draft, missing)
   }
   const tabStampBase =
     resolved.writes.sessionTabs === null ? priorTabs : readSqliteTableSnapshotStamp(db, 'tabs')
@@ -286,12 +283,13 @@ export function applyJournalWriterStoreEffect(
   }
   advanceNonTabSnapshotTotalChanges(db, tabStampBase)
   const writes = buildAcknowledgedStoreRows(acknowledgement)
-  const { upsert, remove, unreadableUpsert } = writes.records
-  if (tabs || recordIds.length || upsert.length || remove.length || unreadableUpsert?.length) {
-    const snapshot = getRecordCorruptionSnapshot(db, priorRecords)
-    writes.records.invalidRecordKeys = snapshot.hasInvalidRecordKeys
+  if (recordsStale) {
+    const refreshed = refreshRecordCorruptionSnapshot(db)
+    writes.records.invalidRecordKeys = refreshed.hasInvalidRecordKeys
+    writes.records.replaceUnreadable = [...refreshed.unreadableRecords]
+  } else {
+    advanceCleanRecordSnapshotStamp(db, priorRecords)
   }
-  advanceCleanRecordSnapshotStamp(db, priorRecords)
   advanceCleanOperationSnapshotStamp(db, priorOps)
   return {
     kind: 'store',

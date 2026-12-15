@@ -17,12 +17,8 @@ import { invalidateInlineChatProviderHandleIndex } from './inline-chat-provider-
 
 export type InlineChatSessionDeleteFence = DeleteOrcaChatOptions
 
-export type InlineChatRollbackContext = Pick<
-  InlineChatDeletionDeps,
-  'db' | 'deleteSession' | 'logger'
-> & {
-  domainDbPath?: string
-}
+type RollbackDeps = Pick<InlineChatDeletionDeps, 'db' | 'deleteSession' | 'logger'>
+export type InlineChatRollbackContext = RollbackDeps & { domainDbPath?: string }
 
 export {
   lookupInlineChatThreadBySessionStrict,
@@ -153,8 +149,18 @@ export type InlineChatSessionLinkageReservation = ReturnType<
 export type InlineChatOrphanDeleteGuard = ReturnType<typeof observeInlineChatDeletion>
 
 type PendingDelete = { fence: Int32Array; done: Promise<void> }
-const revokeOpen = (fence: Int32Array) =>
-  Atomics.compareExchange(fence, 0, DeleteAdmission.open, DeleteAdmission.revoked)
+function revokeAdmissionFence(fence: Int32Array): number {
+  const { open, revoked, committing, committingRevoked } = DeleteAdmission
+  for (;;) {
+    const prev = Atomics.compareExchange(fence, 0, open, revoked)
+    if (prev !== committing) {
+      return prev
+    }
+    if (Atomics.compareExchange(fence, 0, committing, committingRevoked) !== open) {
+      return prev
+    }
+  }
+}
 type Linkages = {
   tokens: Set<symbol>
   fences: Set<PendingDelete>
@@ -195,7 +201,7 @@ export function observeInlineChatDeletion(
   const { promise: done, resolve } = Promise.withResolvers<void>()
   const pending = { fence: admissionFence, done }
   fences.add(pending)
-  const revoke = () => revokeOpen(admissionFence)
+  const revoke = () => revokeAdmissionFence(admissionFence)
   signal?.addEventListener('abort', revoke, { once: true })
   const unsubscribe = onStructuredAgentSessionHostChanged(() => {
     if (host && getStructuredAgentSessionHost() !== host) {
@@ -252,17 +258,15 @@ export const isInlineChatSessionLinkageActive = (sessionId: string): boolean =>
 export function markInlineChatSessionLinkageSync(sessionId: string) {
   const entry = linkages(sessionId)
   const sealedDeletes = [...entry.fences].filter(({ fence }) => {
-    const prev = revokeOpen(fence)
-    return prev === DeleteAdmission.committing || prev === DeleteAdmission.committed
+    const { committing, committed, committingRevoked } = DeleteAdmission
+    const prev = revokeAdmissionFence(fence)
+    return prev === committing || prev === committed || prev === committingRevoked
   })
   const token: symbol = Symbol(sessionId)
   entry.tokens.add(token)
   return {
     token,
     async ensureNotDeleted() {
-      if (!sealedDeletes.length) {
-        return
-      }
       await Promise.all(sealedDeletes.map((pending) => pending.done))
       for (const { fence } of sealedDeletes) {
         const state = Atomics.load(fence, 0)

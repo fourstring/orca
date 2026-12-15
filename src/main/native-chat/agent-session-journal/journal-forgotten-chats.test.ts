@@ -1,5 +1,7 @@
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
+import { runGuardedEffects } from '../../inline-chat/inline-chat-uncommitted-promoter.test-fixture'
+import { holdAgentSessionPublicationFence } from '../../runtime/agent-session/agent-session-publication-fence'
 import type { AgentSessionStoreCommand } from '../../runtime/agent-session/records/agent-session-store-command'
 import {
   createRealHostAndRuntime,
@@ -40,6 +42,7 @@ import { getRecordCorruptionSnapshot } from '../../runtime/agent-session/records
 import { agentSessionRecordFixture } from '../testing/agent-session-record-test-fixture'
 
 const IDLE_BEFORE = 10_000
+const UNKNOWN_SESSION = '66666666-6666-4666-8666-666666666666'
 const RECORDED_TABS =
   "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
 const LOCATION = {
@@ -48,7 +51,7 @@ const LOCATION = {
   workspaceId: 'repo::/workspaces/repo/gone',
   workspaceKind: 'git-worktree'
 } as const
-
+const initial = { createdAt: 5_000, location: LOCATION }
 const RELEASED_LEASE = agentSessionRecordFixture({ sessionId: 'gone-chat' }).lease
 
 const databases: Database.Database[] = []
@@ -81,35 +84,24 @@ function journal(gone: Partial<AgentSessionRecord> = {}) {
   migrateJournalDomainSchema(db)
   const records = [
     {
-      ...agentSessionRecordFixture({
-        sessionId: 'gone-chat',
-        createdAt: 5_000,
-        location: LOCATION
-      }),
+      ...agentSessionRecordFixture({ ...initial, sessionId: 'gone-chat' }),
       // Every launch's lease reconciliation stamps both; the user did nothing.
       updatedAt: 20_000,
       lease: { ...RELEASED_LEASE, lastRenewedAt: 20_000 },
       ...gone
     },
-    agentSessionRecordFixture({ sessionId: 'kept-chat', createdAt: 5_000, location: LOCATION })
+    agentSessionRecordFixture({ ...initial, sessionId: 'kept-chat' })
   ]
   records.forEach((record, position) => {
-    db.prepare('INSERT INTO agent_session_records(session_id,record_json) VALUES(?,?)').run(
-      record.sessionId,
-      JSON.stringify(encodeAgentSessionRecord(record))
-    )
-    db.prepare('INSERT INTO agent_session_tabs VALUES(?,?,?)').run(
-      `tab-${record.sessionId}`,
-      record.sessionId,
-      position
-    )
+    const id = record.sessionId
+    const json = JSON.stringify(encodeAgentSessionRecord(record))
+    db.prepare('INSERT INTO agent_session_records VALUES(?,?)').run(id, json)
+    db.prepare('INSERT INTO agent_session_tabs VALUES(?,?,?)').run(`tab-${id}`, id, position)
     db.prepare(`INSERT INTO journal_chat_state(session_id,workspace_id,epoch,last_activity_at)
       VALUES(?,?,'current',5000)`).run(record.sessionId, LOCATION.workspaceId)
   })
-  db.prepare("INSERT INTO agent_session_store_meta VALUES('session_tabs_recorded','1')").run()
-  db.prepare(
-    "INSERT INTO agent_session_store_meta VALUES('journal.legacy-revision:gone-chat','[\"legacy\",3]')"
-  ).run()
+  db.exec(`INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),
+    ('journal.legacy-revision:gone-chat','["legacy",3]')`)
   const item = db.prepare(`INSERT INTO journal_items(session_id,epoch,item_id,ordinal,revision,
     sequence,sequence_index,owner_fence,payload_json) VALUES(?,?,?,?,1,?,0,1,'{"text":"saved"}')`)
   for (let index = 0; index < 70; index++) {
@@ -122,19 +114,11 @@ function journal(gone: Partial<AgentSessionRecord> = {}) {
 }
 
 const commandInput = (command: AgentSessionStoreCommand) => ({ kind: 'command' as const, command })
-const idle = (
-  sessionId: string,
-  location: AgentSessionRecord['location'] = LOCATION,
-  tabless = true
-) =>
-  commandInput({
-    kind: 'forget-idle',
-    sessionId,
-    location,
-    idleBefore: IDLE_BEFORE,
-    legacyTabIds: [],
-    tabless
-  })
+type Location = AgentSessionRecord['location']
+const idle = (sessionId: string, location: Location = LOCATION, tabless = true) => {
+  const defaults = { legacyTabIds: [], idleBefore: IDLE_BEFORE }
+  return commandInput({ kind: 'forget-idle', sessionId, location, tabless, ...defaults })
+}
 const singleForget = (chatId: string, inlineChatGuard?: AgentSessionInlineChatCommitGuard) =>
   commandInput({
     kind: 'forget-chat',
@@ -153,11 +137,7 @@ const admission = (
   now: number
 ) => commandInput({ kind, args: { callerKey, operationId, fingerprint, now } })
 
-function forget(
-  db: Database.Database,
-  location: AgentSessionRecord['location'] = LOCATION,
-  tabless = false
-) {
+function forget(db: Database, location: Location = LOCATION, tabless = false) {
   const input = idle('gone-chat', location, tabless)
   const result = runStoreMutation(db, input)
   return typeof result === 'object' && result !== null && 'value' in result ? result.value : null
@@ -165,6 +145,77 @@ function forget(
 
 const count = (db: Database.Database, sql: string): number =>
   Number(db.prepare(`SELECT COUNT(*) AS count FROM ${sql}`).get()?.count)
+
+it.each(['effects', 'batch', 'show-first', 'show-last'])(
+  'preserves sibling authority across %s retries',
+  async (mode) => {
+    const dir = makeTempDir(cleanups, 'orca-replay-')
+    const inline = await openTrackedInlineDb(cleanups, join(dir, 'inline-chats.db'))
+    const state = await inline.verifyWritable()
+    const show = mode.startsWith('show')
+    const stages = ['check', 'release', 'seal', ...(mode === 'effects' ? ['sequential'] : [])]
+    for (const stage of stages) {
+      const db = journal()
+      db.exec('DELETE FROM agent_session_tabs')
+      const first = observeInlineChatDeletion('gone-chat', null)
+      const second = observeInlineChatDeletion('kept-chat', null)
+      const publication = holdAgentSessionPublicationFence(['workspace'])
+      const guard = first.guard(inline, state)
+      const other = second.guard(inline, state)
+      const forget = singleForget('gone-chat', guard).command
+      const sibling: AgentSessionStoreCommand = show
+        ? {
+            kind: 'tab-visibility',
+            visible: true,
+            sessionId: 'kept-chat',
+            tabId: 'tab-b',
+            legacyTabIds: [],
+            writerFence: publication.fence
+          }
+        : singleForget('kept-chat', other).command
+      const commands = mode === 'show-first' ? [sibling, forget] : [forget, sibling]
+      const groups = mode === 'batch' ? commands.map((command) => [command]) : [commands]
+      let attempts = 0
+      const revoke = () => markInlineChatSessionLinkageSync('gone-chat').release()
+      const exec = db.exec.bind(db)
+      db.exec = (sql) => {
+        if (stage === 'release' && sql === 'RELEASE journal_command') {
+          revoke()
+        }
+        exec(sql)
+        if (stage === 'seal' && sql === 'RELEASE journal_command' && attempts === groups.length) {
+          revoke()
+        }
+      }
+      try {
+        const result = await runGuardedEffects(db, groups, () => {
+          attempts++
+          if (stage === 'check' || stage === 'sequential') {
+            revoke()
+            if (stage === 'sequential' && attempts === 2) {
+              markInlineChatSessionLinkageSync('kept-chat').release()
+            }
+          }
+        })
+        const deleted = !show && stage !== 'sequential'
+        const values = [false, show ? 'tab-b' : deleted]
+        const ordered = mode === 'show-first' ? values.toReversed() : values
+        expect(result, stage).toMatchObject(ordered.map((value) => ({ kind: 'store', value })))
+        expect(guard.admissionFence![0]).toBe(0)
+        const final = show ? publication.fence : other.admissionFence!
+        expect(final[0]).toBe(show ? 2 : deleted ? 3 : 0)
+        expect(count(db, "agent_session_records WHERE session_id='gone-chat'")).toBe(1)
+        expect(count(db, "agent_session_records WHERE session_id='kept-chat'")).toBe(+!deleted)
+        expect(count(db, 'agent_session_tabs')).toBe(+show)
+        expect(count(db, "agent_session_store_meta WHERE key LIKE 'chat.deleted:%'")).toBe(+deleted)
+      } finally {
+        publication.release()
+        first.release()
+        second.release()
+      }
+    }
+  }
+)
 
 it.each(['savepoint', 'outer', 'transient', 'host', 'commit', 'rollback', 'lost'])(
   'arbitrates linkage at %s',
@@ -322,13 +373,7 @@ it('deletes an idle chat with its tab, then every journal row in background page
   expect(count(db, "journal_provider_activity WHERE session_id='gone-chat'")).toBe(0)
   expect(count(db, "journal_chat_state WHERE session_id='gone-chat'")).toBe(0)
   expect(count(db, "agent_session_store_meta WHERE key LIKE 'journal.forgotten-chat:%'")).toBe(0)
-  expect(
-    db
-      .prepare(
-        "SELECT value FROM agent_session_store_meta WHERE key='journal.legacy-revision:gone-chat'"
-      )
-      .get()?.value
-  ).toBe('["legacy",3]')
+  expect(legacyRevision(db)).toBe('["legacy",3]')
   expect(count(db, "agent_session_records WHERE session_id='kept-chat'")).toBe(1)
   expect(count(db, "agent_session_tabs WHERE session_id='kept-chat'")).toBe(1)
   expect(count(db, "journal_items WHERE session_id='kept-chat'")).toBe(1)
@@ -372,23 +417,18 @@ it('deletes a tabless chat without loading the tab index, and never takes a tab 
   expect(count(stale, "agent_session_tabs WHERE session_id='kept-chat'")).toBe(1)
 })
 
+const legacyRevision = (db: Database) =>
+  db
+    .prepare('SELECT value FROM agent_session_store_meta WHERE key=?')
+    .get('journal.legacy-revision:gone-chat')?.value
+
 it('takes the revision a chat awaiting its older-Orca compare waited on, so no copy brings it back', () => {
   const db = journal()
-  db.prepare(
-    `DELETE FROM agent_session_store_meta WHERE key='journal.legacy-revision:gone-chat'`
-  ).run()
-  db.prepare(
-    `INSERT INTO agent_session_store_meta VALUES('journal.legacy-compare:gone-chat','["legacy",4]')`
-  ).run()
+  db.exec(`DELETE FROM agent_session_store_meta WHERE key='journal.legacy-revision:gone-chat';
+    INSERT INTO agent_session_store_meta VALUES('journal.legacy-compare:gone-chat','["legacy",4]')`)
   expect(forget(db)).toBe(true)
   expect(count(db, "agent_session_store_meta WHERE key LIKE 'journal.legacy-compare:%'")).toBe(0)
-  expect(
-    db
-      .prepare(
-        "SELECT value FROM agent_session_store_meta WHERE key='journal.legacy-revision:gone-chat'"
-      )
-      .get()?.value
-  ).toBe('["legacy",4]')
+  expect(legacyRevision(db)).toBe('["legacy",4]')
 })
 
 it("drops a forgotten copy's mapping and failure, so none of its keys outlive it", () => {
@@ -401,19 +441,18 @@ it("drops a forgotten copy's mapping and failure, so none of its keys outlive it
     db.prepare('INSERT INTO agent_session_store_meta VALUES(?,?)').run(key, value)
   }
   expect(forget(db)).toBe(true)
-  expect(
-    count(
-      db,
-      "agent_session_store_meta WHERE key LIKE 'journal.legacy-copy-source:%' OR key LIKE 'journal.legacy-failed:%' OR key LIKE 'journal.legacy-pending-copy:%'"
-    )
-  ).toBe(0)
+  const stale = `agent_session_store_meta WHERE key LIKE 'journal.legacy-copy-source:%'
+    OR key LIKE 'journal.legacy-failed:%' OR key LIKE 'journal.legacy-pending-copy:%'`
+  expect(count(db, stale)).toBe(0)
 })
 
+const submission = `INSERT INTO journal_submission_attempts(session_id,epoch,message_id,attempt_sequence,
+  attempt_index,current,item_id,ordinal,submitted_at,fingerprint,dispatch_state,payload_json)`
 const refusals: {
   name: string
   gone?: Partial<AgentSessionRecord>
-  arrange?: (db: Database.Database) => void
-  location?: AgentSessionRecord['location']
+  sql?: string
+  location?: Location
 }[] = [
   {
     name: 'an owner reserved it',
@@ -427,12 +466,7 @@ const refusals: {
   { name: 'a turn ended since the cutoff', gone: { lastTurn: { state: 'settled', at: 20_000 } } },
   {
     name: 'the user sent since the cutoff',
-    arrange: (db) =>
-      db
-        .prepare(`INSERT INTO journal_submission_attempts(session_id,epoch,message_id,attempt_sequence,
-        attempt_index,current,item_id,ordinal,submitted_at,fingerprint,dispatch_state,payload_json)
-        VALUES('gone-chat','current','sent',1,0,1,'item-69',69,20000,'fingerprint','accepted','body')`)
-        .run()
+    sql: `${submission} VALUES('gone-chat','current','sent',1,0,1,'item-69',69,20000,'fingerprint','accepted','body')`
   },
   {
     name: 'its /clear continuation is still saved',
@@ -450,28 +484,15 @@ const refusals: {
   { name: 'its last turn is still open', gone: { lastTurn: { state: 'open', at: 5_000 } } },
   {
     name: 'the agent ran since the cutoff',
-    arrange: (db) =>
-      db
-        .prepare(`INSERT INTO journal_provider_activity VALUES('gone-chat','current',2,20000)`)
-        .run()
+    sql: `INSERT INTO journal_provider_activity VALUES('gone-chat','current',2,20000)`
   },
   {
     name: 'input waits to be sent',
-    arrange: (db) =>
-      db
-        .prepare(`INSERT INTO journal_submission_attempts(session_id,epoch,message_id,attempt_sequence,
-        attempt_index,current,item_id,ordinal,submitted_at,fingerprint,dispatch_state,payload_json)
-        VALUES('gone-chat','current','send',1,0,1,'item-69',69,1,'fingerprint','pending','body')`)
-        .run()
+    sql: `${submission} VALUES('gone-chat','current','send',1,0,1,'item-69',69,1,'fingerprint','pending','body')`
   },
   {
     name: 'queued text waits to be sent',
-    arrange: (db) =>
-      db
-        .prepare(
-          `INSERT INTO journal_queue_cards(session_id,epoch,message_id,revision,state,position,command_turn_item_id,payload_json) VALUES('gone-chat','current','queued',1,'waiting',1,NULL,'body')`
-        )
-        .run()
+    sql: `INSERT INTO journal_queue_cards(session_id,epoch,message_id,revision,state,position,command_turn_item_id,payload_json) VALUES('gone-chat','current','queued',1,'waiting',1,NULL,'body')`
   },
   {
     name: 'it is recorded somewhere other than where the sweep saw it',
@@ -479,9 +500,11 @@ const refusals: {
   }
 ]
 
-it.each(refusals)('keeps a chat when $name', ({ gone, arrange, location }) => {
+it.each(refusals)('keeps a chat when $name', ({ gone, sql, location }) => {
   const db = journal(gone)
-  arrange?.(db)
+  if (sql) {
+    db.exec(sql)
+  }
   expect(forget(db, location)).toBe(false)
   expect(count(db, "agent_session_records WHERE session_id='gone-chat'")).toBe(1)
   expect(count(db, "agent_session_tabs WHERE session_id='gone-chat'")).toBe(1)
@@ -493,11 +516,7 @@ it('Stage 2 R7 P2-5: handles full 64-bit SQLite rowid > MAX_SAFE_INTEGER on reco
   databases.push(db)
   migrateJournalDomainSchema(db)
   const bigRecordId = '11111111-1111-4111-8111-111111111111'
-  const record = agentSessionRecordFixture({
-    sessionId: bigRecordId,
-    createdAt: 5_000,
-    location: LOCATION
-  })
+  const record = agentSessionRecordFixture({ ...initial, sessionId: bigRecordId })
   db.prepare(
     'INSERT INTO agent_session_records(rowid, session_id, record_json) VALUES(9007199254740993, ?, ?)'
   ).run(bigRecordId, JSON.stringify(encodeAgentSessionRecord(record)))
@@ -513,9 +532,10 @@ it('Stage 2 R7 P2-5: handles full 64-bit SQLite rowid > MAX_SAFE_INTEGER on reco
     expiresAt: expiredTs + 1_000,
     outcome: { status: 'succeeded', sessionId: bigRecordId }
   }
-  db.prepare(
+  const insertExpired = db.prepare(
     'INSERT INTO agent_session_operations(rowid, operation_key, row_json) VALUES(9007199254740993, ?, ?)'
-  ).run(expiredKey, JSON.stringify(expiredRow))
+  )
+  insertExpired.run(expiredKey, JSON.stringify(expiredRow))
 
   const loaded = loadAgentSessionStoreRows(db)
   expect(loaded.records.get(bigRecordId)?.sessionId).toBe(bigRecordId)
@@ -525,18 +545,15 @@ it('Stage 2 R7 P2-5: handles full 64-bit SQLite rowid > MAX_SAFE_INTEGER on reco
   expect(count(db, 'agent_session_operations')).toBe(0)
 
   // Re-insert expired row at int64 rowid and run unrelated global admission through writer effect.
-  db.prepare(
-    'INSERT INTO agent_session_operations(rowid, operation_key, row_json) VALUES(9007199254740993, ?, ?)'
-  ).run(expiredKey, JSON.stringify(expiredRow))
+  insertExpired.run(expiredKey, JSON.stringify(expiredRow))
   const freshOpId = `${pruneNow}-${'b'.repeat(32)}`
   const input = admission('global-admit', 'caller-2', freshOpId, 'fp-fresh', pruneNow)
   const admitted = runStoreMutation(db, input)
   expect(admitted).toMatchObject({ kind: 'store', value: { decision: 'admit' } })
-  expect(
-    db
-      .prepare('SELECT COUNT(*) AS c FROM agent_session_operations WHERE operation_key = ?')
-      .get(expiredKey)?.c
-  ).toBe(0)
+  const remaining = db.prepare(
+    'SELECT COUNT(*) AS c FROM agent_session_operations WHERE operation_key = ?'
+  )
+  expect(remaining.get(expiredKey)?.c).toBe(0)
 })
 
 type StoreInput = Parameters<typeof applyJournalWriterStoreEffect>[1]['mutation']['input']
@@ -546,6 +563,11 @@ const runStoreMutation = (db: Database.Database, input: StoreInput) =>
   )
 const storeScan = /SCAN (?:agent_session_tabs|agent_session_records|agent_session_operations)\b/
 const recordScan = /SCAN (?:agent_session_records|agent_session_operations)\b/
+const rename = (sessionId: string, name: string, now = 30_000): StoreInput => ({
+  kind: 'record',
+  sessionId,
+  command: { kind: 'name', name, now }
+})
 
 function seedHotScanDb(prefix: string, opCount: number) {
   const dir = makeTempDir(cleanups, prefix)
@@ -554,9 +576,7 @@ function seedHotScanDb(prefix: string, opCount: number) {
   databases.push(db)
   migrateJournalDomainSchema(db)
   db.exec(RECORDED_TABS)
-  const insRecord = db.prepare(
-    'INSERT INTO agent_session_records(session_id, record_json) VALUES(?, ?)'
-  )
+  const insRecord = db.prepare('INSERT INTO agent_session_records VALUES(?, ?)')
   const insTab = db.prepare('INSERT INTO agent_session_tabs VALUES(?, ?, ?)')
   for (let i = 0; i < 512; i += 1) {
     insTab.run(`tab-${i}`, `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, i)
@@ -569,30 +589,26 @@ function seedHotScanDb(prefix: string, opCount: number) {
   const keptId = '44444444-4444-4444-8444-444444444444'
   const singleDeleteId = '55555555-5555-4555-8555-555555555555'
   for (const id of [...tablessIds, keptId, singleDeleteId]) {
-    const base = agentSessionRecordFixture({ sessionId: id, createdAt: 5_000, location: LOCATION })
+    const base = agentSessionRecordFixture({ ...initial, sessionId: id })
     const lease = { ...base.lease, lastRenewedAt: 20_000 }
     const saved = encodeAgentSessionRecord({ ...base, updatedAt: 20_000, lease })
     insRecord.run(id, JSON.stringify(saved))
   }
   const opBaseTs = 1_700_000_000_000
   const opNow = opBaseTs + 30_000
-  const insOp = db.prepare(
-    'INSERT INTO agent_session_operations(operation_key, row_json) VALUES(?, ?)'
-  )
+  const insOp = db.prepare('INSERT INTO agent_session_operations VALUES(?, ?)')
   for (let i = 0; i < opCount; i += 1) {
     const opId = `${opBaseTs}-${String(i).padStart(32, '0')}`
-    insOp.run(
-      `caller-${i}\u0000${opId}`,
-      JSON.stringify({
-        callerKey: `caller-${i}`,
-        operationId: opId,
-        fingerprint: `fp-${i}`,
-        operationTimestamp: opBaseTs,
-        recordedAt: opBaseTs,
-        expiresAt: opBaseTs + 86_400_000,
-        outcome: { status: 'succeeded', sessionId: keptId }
-      })
-    )
+    const op = {
+      callerKey: `caller-${i}`,
+      operationId: opId,
+      fingerprint: `fp-${i}`,
+      operationTimestamp: opBaseTs,
+      recordedAt: opBaseTs,
+      expiresAt: opBaseTs + 86_400_000,
+      outcome: { status: 'succeeded', sessionId: keptId }
+    }
+    insOp.run(`${op.callerKey}\0${opId}`, JSON.stringify(op))
   }
   const runStore = (input: StoreInput) => runStoreMutation(db, input)
   return { db, dbPath, tablessIds, keptId, singleDeleteId, opBaseTs, opNow, runStore }
@@ -603,12 +619,8 @@ function spySelectPlans(db: Database.Database) {
   const plans: string[] = []
   const inspectStmt = (sql: string, args: Parameters<ReturnType<typeof rawPrepare>['all']>) => {
     if (/^\s*SELECT\b/i.test(sql)) {
-      plans.push(
-        rawPrepare(`EXPLAIN QUERY PLAN ${sql}`)
-          .all(...args)
-          .map((row) => String(row.detail))
-          .join(' | ')
-      )
+      const rows = rawPrepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args)
+      plans.push(rows.map((row) => String(row.detail)).join(' | '))
     }
   }
   db.prepare = (sql: string) => {
@@ -634,11 +646,7 @@ it('Stage 2 R7 P2-6: executes zero full-table scans on tabless forgets, renames,
     const res = runStore(idle(sessionId))
     expect(res).toMatchObject({ kind: 'store', value: true })
   }
-  runStore({
-    kind: 'record',
-    sessionId: keptId,
-    command: { kind: 'name', name: 'Renamed', now: 30_000 }
-  })
+  runStore(rename(keptId, 'Renamed'))
   const replayed = runStore(
     admission('admit', 'caller-0', `${opBaseTs}-${'0'.repeat(32)}`, 'fp-0', opNow)
   )
@@ -663,12 +671,24 @@ it('Stage 2 R7 P2-6: executes zero full-table scans on tabless forgets, renames,
   const ext = new Database(dbPath)
   databases.push(ext)
   ext.prepare("INSERT INTO agent_session_tabs VALUES ('ext-corrupt', ?, 1.5)").run(keptId)
-  expect(agentSessionTabIndexMayHold(db, '66666666-6666-4666-8666-666666666666')).toBe(true)
+  expect(agentSessionTabIndexMayHold(db, UNKNOWN_SESSION)).toBe(true)
   ext.prepare("DELETE FROM agent_session_tabs WHERE tab_id = 'ext-corrupt'").run()
-  expect(agentSessionTabIndexMayHold(db, '66666666-6666-4666-8666-666666666666')).toBe(false)
+  expect(agentSessionTabIndexMayHold(db, UNKNOWN_SESSION)).toBe(false)
+
+  ext.exec("INSERT INTO agent_session_records VALUES (CAST(X'FF' AS TEXT), '{}')")
+  const scans = spySelectPlans(db).plans
+  const tab = { sessionId: keptId, visible: false, legacyTabIds: [] }
+  const hide = commandInput({ kind: 'tab-visibility', ...tab })
+  for (const now of [40001, 40002, 40003]) {
+    const result = runStore(rename(keptId, `other${now}`, now))
+    expect(result).toMatchObject({ kind: 'store', disposition: 'applied' })
+    expect(runStore(hide)).toMatchObject({ kind: 'store', disposition: 'noop' })
+    expect(scans.filter((plan) => /SCAN agent_session_records\b/.test(plan))).toHaveLength(1)
+  }
+  db.prepare = rawPrepare
 
   db.prepare("INSERT INTO agent_session_tabs VALUES ('local-corrupt', ?, 1.5)").run(keptId)
-  expect(agentSessionTabIndexMayHold(db, '66666666-6666-4666-8666-666666666666')).toBe(true)
+  expect(agentSessionTabIndexMayHold(db, UNKNOWN_SESSION)).toBe(true)
 })
 
 it('Stage 1 R16 P2-3: per-table TEMP triggers keep all 3 snapshot caches hot across interleaved non-store journal writes', () => {
@@ -704,11 +724,7 @@ it('Stage 1 R16 P2-3: per-table TEMP triggers keep all 3 snapshot caches hot acr
   }
 
   writeNonStoreJournalNoise()
-  runStore({
-    kind: 'record',
-    sessionId: keptId,
-    command: { kind: 'name', name: 'Renamed After Noise', now: 30_000 }
-  })
+  runStore(rename(keptId, 'Renamed After Noise'))
   expect(plans.filter((detail) => storeScan.test(detail))).toEqual([])
 
   const beforeSingleDelete = plans.length
@@ -721,12 +737,12 @@ it('Stage 1 R16 P2-3: per-table TEMP triggers keep all 3 snapshot caches hot acr
   db.prepare = rawPrepare
   const deletes = plans.slice(beforeSingleDelete)
   expect(deletes.filter((detail) => recordScan.test(detail))).toEqual([])
-  expect(plans.slice(afterSingleDelete).filter((d) => /SCAN agent_session_tabs\b/.test(d))).toEqual(
-    []
-  )
-  expect(db.prepare("SELECT name FROM main.sqlite_master WHERE name LIKE '_orca_%'").all()).toEqual(
-    []
-  )
+  const tabReads = plans
+    .slice(afterSingleDelete)
+    .filter((plan) => /SCAN agent_session_tabs\b/.test(plan))
+  expect(tabReads).toEqual([])
+  const schema = db.prepare("SELECT name FROM main.sqlite_master WHERE name LIKE '_orca_%'")
+  expect(schema.all()).toEqual([])
 
   // Same-connection raw SQL writes to each store table still invalidate their cache immediately.
   db.prepare("INSERT INTO agent_session_tabs VALUES ('local-bad-tab', ?, 1.5)").run(keptId)
@@ -761,22 +777,18 @@ it('Stage 2 R8 P1-4: JournalSqlBatch savepoint rollback invalidates tab, record,
   const idA = '11111111-1111-4111-8111-111111111111'
   const idB = '22222222-2222-4222-8222-222222222222'
   const idD = '44444444-4444-4444-8444-444444444444'
-  const idF = '66666666-6666-4666-8666-666666666666'
   const opTs = 1_700_000_000_000
   const opId = `${opTs}-${'b'.repeat(32)}`
-  const recJson = (sessionId: string, overrides: Partial<AgentSessionRecord> = {}) =>
-    JSON.stringify(
-      encodeAgentSessionRecord(
-        agentSessionRecordFixture({ sessionId, createdAt: 5_000, location: LOCATION, ...overrides })
-      )
-    )
-  const env = openRawJournalDomainStore(
-    [
-      [idA, recJson(idA, { purpose: 'inline-chat' })],
-      [idD, recJson(idD)]
-    ],
-    'orca-r8-p1-4-'
-  )
+  const recJson = (sessionId: string, overrides: Partial<AgentSessionRecord> = {}) => {
+    const args = { sessionId, ...initial, ...overrides }
+    return JSON.stringify(encodeAgentSessionRecord(agentSessionRecordFixture(args)))
+  }
+  const inline = recJson(idA, { purpose: 'inline-chat' })
+  const rows: [string, string][] = [
+    [idA, inline],
+    [idD, recJson(idD)]
+  ]
+  const env = openRawJournalDomainStore(rows, 'orca-r8-p1-4-')
   try {
     env.db.exec(RECORDED_TABS)
     const store = env.openStore()
@@ -800,14 +812,13 @@ it('Stage 2 R8 P1-4: JournalSqlBatch savepoint rollback invalidates tab, record,
     })
     const res = await new JournalSqlBatch(env.db).run(['first', 'second'] as const, (cmd) => {
       if (cmd === 'first') {
-        const command = { kind: 'name' as const, name: 'tmp', now: 40_000 }
-        const input = { kind: 'record' as const, sessionId: idD, command }
+        const input = rename(idD, 'tmp', 40_000)
         applyJournalWriterStoreEffect(env.db, { kind: 'store', mutation: { input } })
         env.db.prepare('INSERT INTO agent_session_tabs VALUES (?, ?, 0)').run('tab-d', idD)
         env.db
           .prepare('INSERT INTO agent_session_operations VALUES (?, ?)')
           .run(`caller\0${opId}`, opJson)
-        expect(agentSessionTabIndexMayHold(env.db, idF)).toBe(false)
+        expect(agentSessionTabIndexMayHold(env.db, UNKNOWN_SESSION)).toBe(false)
         loadJournalWriterOperations(env.db, { allCallers: true, operationId: opId })
         throw new Error('force-savepoint-rollback')
       }
@@ -819,7 +830,7 @@ it('Stage 2 R8 P1-4: JournalSqlBatch savepoint rollback invalidates tab, record,
       return 'ok'
     })
     expect(res.outcomes.map((o) => o.committed)).toEqual([false, true])
-    expect(agentSessionTabIndexMayHold(env.db, idF)).toBe(true)
+    expect(agentSessionTabIndexMayHold(env.db, UNKNOWN_SESSION)).toBe(true)
     expect(getRecordCorruptionSnapshot(env.db).hiddenClearSuccessors.has(idA)).toBe(true)
     expect(() =>
       loadJournalWriterOperations(env.db, { allCallers: true, operationId: opId })

@@ -28,6 +28,7 @@ type KeyedRowWrites = { upsert: [key: string, json: string][]; remove: string[] 
 export type AgentSessionUnreadableRecord = UnreadableWithLineage
 export type RecordRowWrites = KeyedRowWrites & {
   invalidRecordKeys?: boolean
+  replaceUnreadable?: [key: string, entry: AgentSessionUnreadableRecord][]
   unreadableUpsert?: [key: string, entry: AgentSessionUnreadableRecord][]
   unreadableRemove?: string[]
 }

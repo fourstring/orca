@@ -32,16 +32,15 @@ const TAB_RAW_COLUMNS = `typeof(tab_id) AS tab_id_type, CAST(tab_id AS BLOB) AS 
   CASE WHEN typeof(position) IN ('integer', 'real') AND position BETWEEN -9007199254740991 AND 9007199254740991
   THEN position ELSE NULL END AS safe_position`
 
-const tabScanSnapshots = new WeakMap<
-  Database.Database,
-  { stamp: SqliteDbSnapshotStamp; hasUnreadable: boolean }
->()
+type TabScan = ReturnType<typeof scanAgentSessionStoreTabs>
+type Snapshot = { stamp: SqliteDbSnapshotStamp; hasUnreadable: boolean; scan?: TabScan }
+const tabScanSnapshots = new WeakMap<Database, Snapshot>()
 registerSqliteRollbackCacheClearer((db) => tabScanSnapshots.delete(db))
 const cacheTabScan = (db: Database.Database, hasUnreadable: boolean) =>
   tabScanSnapshots.set(db, { stamp: readSqliteTableSnapshotStamp(db, 'tabs'), hasUnreadable })
 
 export function advanceNonTabSnapshotTotalChanges(
-  db: Database.Database,
+  db: Database,
   prior: SqliteDbSnapshotStamp
 ): void {
   const cached = tabScanSnapshots.get(db)
@@ -49,20 +48,15 @@ export function advanceNonTabSnapshotTotalChanges(
     return
   }
   const next = readSqliteTableSnapshotStamp(db, 'tabs')
-  if (
-    next.dataVersion === cached.stamp.dataVersion &&
-    next.tracked === cached.stamp.tracked &&
-    next.rollbackEpoch === cached.stamp.rollbackEpoch
-  ) {
+  if (sameSqliteDbSnapshotStamp({ ...next, rev: prior.rev }, prior)) {
     cached.stamp = next
   }
 }
 
 function scanAgentSessionStoreTabs(db: Database.Database, ordered: boolean) {
+  const order = ordered ? 'position' : 'rowid'
   const rows = db
-    .prepare(
-      `SELECT ${TAB_RAW_COLUMNS} FROM agent_session_tabs${ordered ? ' ORDER BY position' : ''}`
-    )
+    .prepare(`SELECT ${TAB_RAW_COLUMNS} FROM agent_session_tabs ORDER BY ${order}`)
     .all()
   const tabCounts = new Map<string, number>()
   const sessionCounts = new Map<string, number>()
@@ -127,9 +121,9 @@ function hasUnreadableTabRowsCached(db: Database.Database): boolean {
   if (cached && sameSqliteDbSnapshotStamp(cached.stamp, stamp)) {
     return cached.hasUnreadable
   }
-  const hasUnreadable = scanAgentSessionStoreTabs(db, false).hasUnreadableEntries
-  tabScanSnapshots.set(db, { stamp, hasUnreadable })
-  return hasUnreadable
+  const scan = scanAgentSessionStoreTabs(db, false)
+  tabScanSnapshots.set(db, { stamp, hasUnreadable: scan.hasUnreadableEntries, scan })
+  return scan.hasUnreadableEntries
 }
 
 export const areBothBackgroundListsUnreadable = (db: Database.Database): boolean =>
@@ -151,7 +145,14 @@ export function loadAgentSessionStoreTabsWithStatus(db: Database.Database) {
     hasMalformedAgentSessionStoreMetaKey(db, AGENT_SESSION_TABS_RECORDED) ||
     hasMalformedAgentSessionStoreMetaKey(db, BACKGROUND_BACKFILLED_META)
   const background = readStrictAgentSessionBackgroundMeta(db)
-  const scan = scanAgentSessionStoreTabs(db, true)
+  const cached = tabScanSnapshots.get(db)
+  const prior =
+    cached?.scan &&
+    sameSqliteDbSnapshotStamp(cached.stamp, readSqliteTableSnapshotStamp(db, 'tabs'))
+      ? cached.scan
+      : undefined
+  prior?.readable.sort((left, right) => left.position - right.position)
+  const scan = prior ?? scanAgentSessionStoreTabs(db, true)
   cacheTabScan(db, scan.hasUnreadableEntries)
   const table = agentSessionTabTableFromStored([], background)
   const unrecordedDurableRows = !recorded && (scan.readable.length > 0 || background.ids.length > 0)
