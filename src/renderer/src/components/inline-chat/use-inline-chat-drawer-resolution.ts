@@ -13,7 +13,10 @@ import {
   groupDrawerResolutionAnchors,
   useDebouncedLiveBufferText
 } from './inline-chat-drawer-anchor-groups'
-import { inspectResolvedInlineChatBaseline } from './inline-chat-drawer-load-coordinator'
+import {
+  inspectResolvedInlineChatBaseline,
+  readReadyInlineChatEntryGeneration
+} from './inline-chat-drawer-load-coordinator'
 import type {
   InlineChatDrawerResolutionParams,
   InlineChatDrawerResolutionState
@@ -86,7 +89,8 @@ export function useInlineChatDrawerResolution(
     primaryBaselineKey,
     resolveInlineChatFile,
     baselineVersion,
-    primaryEntry?.result !== null && primaryEntry?.result !== undefined
+    primaryEntry?.result !== null && primaryEntry?.result !== undefined,
+    readReadyInlineChatEntryGeneration(primaryEntry)
   )
   const originalBaseline = req.originalKey
     ? inspectResolvedInlineChatBaseline(
@@ -94,7 +98,8 @@ export function useInlineChatDrawerResolution(
         originalBaselineKey,
         resolveInlineChatFile,
         baselineVersion,
-        originalEntry?.result !== null && originalEntry?.result !== undefined
+        originalEntry?.result !== null && originalEntry?.result !== undefined,
+        readReadyInlineChatEntryGeneration(originalEntry)
       )
     : { mismatch: false, failed: false, needsReconcile: false }
   const isReconcilingBaseline =

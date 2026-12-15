@@ -192,45 +192,40 @@ function createFakeMonacoEditor(opts?: {
   let currentDecorations: monacoEditor.IModelDeltaDecoration[] = []
   let laneCount = 1
   const updateOptionsCalls: monacoEditor.IEditorOptions[] = []
-  const scrollEmitter = createEmitter()
-  const layoutEmitter = createEmitter()
-  const modelEmitter = createEmitter()
-  const contentEmitter = createEmitter()
-  const configEmitter = createEmitter()
-  const hiddenAreasEmitter = createEmitter()
-  const disposeEmitter = createEmitter()
-
-  const laneCountOf = (decos: readonly monacoEditor.IModelDeltaDecoration[]): number =>
-    Math.max(
+  const ev = {
+    scroll: createEmitter(),
+    layout: createEmitter(),
+    model: createEmitter(),
+    content: createEmitter(),
+    config: createEmitter(),
+    hidden: createEmitter(),
+    dispose: createEmitter()
+  }
+  const updateLanes = (next: readonly monacoEditor.IModelDeltaDecoration[]): void => {
+    const prev = laneCount
+    currentDecorations = [...next]
+    laneCount = Math.max(
       1,
       new Set(
-        decos
+        next
           .map((d) => d.options.glyphMargin?.position)
           .filter((p): p is number => typeof p === 'number')
       ).size
     )
+    if (laneCount !== prev) {
+      ev.layout.fire()
+    }
+  }
 
   const editor: MonacoInlineChatAnchorEditor = {
     createDecorationsCollection: (initial) => {
       currentDecorations = initial ? [...initial] : []
       return {
         set: (next) => {
-          const prev = laneCount
-          currentDecorations = [...next]
-          laneCount = laneCountOf(currentDecorations)
-          if (laneCount !== prev) {
-            layoutEmitter.fire()
-          }
+          updateLanes(next)
           return currentDecorations.map((_, idx) => `d-${idx}`)
         },
-        clear: () => {
-          const prev = laneCount
-          currentDecorations = []
-          laneCount = 1
-          if (prev !== laneCount) {
-            layoutEmitter.fire()
-          }
-        }
+        clear: () => updateLanes([])
       }
     },
     getDomNode: () => domNode,
@@ -248,17 +243,17 @@ function createFakeMonacoEditor(opts?: {
       updateOptionsCalls.push(next)
       if (typeof next.glyphMargin === 'boolean' && next.glyphMargin !== glyphMargin) {
         glyphMargin = next.glyphMargin
-        configEmitter.fire()
-        layoutEmitter.fire()
+        ev.config.fire()
+        ev.layout.fire()
       }
     },
-    onDidChangeConfiguration: configEmitter.subscribe,
-    onDidChangeModel: modelEmitter.subscribe,
-    onDidChangeModelContent: contentEmitter.subscribe,
-    onDidDispose: disposeEmitter.subscribe,
-    onDidLayoutChange: layoutEmitter.subscribe,
-    onDidScrollChange: scrollEmitter.subscribe,
-    onDidChangeHiddenAreas: hiddenAreasEmitter.subscribe
+    onDidChangeConfiguration: ev.config.subscribe,
+    onDidChangeModel: ev.model.subscribe,
+    onDidChangeModelContent: ev.content.subscribe,
+    onDidDispose: ev.dispose.subscribe,
+    onDidLayoutChange: ev.layout.subscribe,
+    onDidScrollChange: ev.scroll.subscribe,
+    onDidChangeHiddenAreas: ev.hidden.subscribe
   }
 
   return {
@@ -270,21 +265,21 @@ function createFakeMonacoEditor(opts?: {
     setLineHeight: (next: number) => {
       if (next !== lineHeight) {
         lineHeight = next
-        configEmitter.fire()
-        layoutEmitter.fire()
+        ev.config.fire()
+        ev.layout.fire()
       }
     },
     setScrollTop: (next: number) => {
       scrollTop = next
-      scrollEmitter.fire()
+      ev.scroll.fire()
     },
     setVisibleRanges: (next: IRange[]) => {
       visibleRanges = next
-      hiddenAreasEmitter.fire()
+      ev.hidden.fire()
     },
     editLines: (nextLines: string[]) => {
       model.setLines(nextLines)
-      contentEmitter.fire()
+      ev.content.fire()
     },
     cleanupDom: () => domNode.remove()
   }
@@ -293,40 +288,30 @@ function createFakeMonacoEditor(opts?: {
 describe('Monaco inline-chat anchor geometry & overlay', () => {
   it('clamps stale/out-of-bounds ranges safely and applies active vs inactive highlight classes', () => {
     const model = createFakeModel(['abc', '', 'defgh'])
+    const clamp = (sL: number, sC: number, eL: number, eC: number) =>
+      clampInlineChatAnchorRangeToModel(model, {
+        kind: 'anchored',
+        currentStartLine: sL,
+        currentStartCol: sC,
+        currentEndLine: eL,
+        currentEndCol: eC
+      })
     expect(
       clampInlineChatAnchorRangeToModel(model, {
         kind: 'unanchored',
         reason: 'modified-in-working-tree'
       })
     ).toBeNull()
-    expect(
-      clampInlineChatAnchorRangeToModel(model, {
-        kind: 'anchored',
-        currentStartLine: -4,
-        currentStartCol: Number.NaN,
-        currentEndLine: 99,
-        currentEndCol: 500
-      })
-    ).toEqual({ startLineNumber: 1, startColumn: 1, endLineNumber: 3, endColumn: 6 })
+    const r = (sL: number, sC: number, eL: number, eC: number): IRange => ({
+      startLineNumber: sL,
+      startColumn: sC,
+      endLineNumber: eL,
+      endColumn: eC
+    })
+    expect(clamp(-4, Number.NaN, 99, 500)).toEqual(r(1, 1, 3, 6))
     // Collapsed single-line range expands to 1 character when non-empty, stays [1,1) on empty line.
-    expect(
-      clampInlineChatAnchorRangeToModel(model, {
-        kind: 'anchored',
-        currentStartLine: 1,
-        currentStartCol: 4,
-        currentEndLine: 1,
-        currentEndCol: 2
-      })
-    ).toEqual({ startLineNumber: 1, startColumn: 3, endLineNumber: 1, endColumn: 4 })
-    expect(
-      clampInlineChatAnchorRangeToModel(model, {
-        kind: 'anchored',
-        currentStartLine: 2,
-        currentStartCol: 5,
-        currentEndLine: 2,
-        currentEndCol: 5
-      })
-    ).toEqual({ startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 1 })
+    expect(clamp(1, 4, 1, 2)).toEqual(r(1, 3, 1, 4))
+    expect(clamp(2, 5, 2, 5)).toEqual(r(2, 1, 2, 1))
 
     const decos = buildMonacoInlineChatDecorations({
       model,
@@ -622,7 +607,7 @@ describe('Monaco inline-chat anchor geometry & overlay', () => {
     preEnabled.cleanupDom()
   })
 
-  it('focuses badge on primary pointerdown/click for split-pane capture without leaking and preserves focus across redraws', () => {
+  it('focuses badge on primary pointerdown/click without leaking and reuses the DOM button in place across updates and scroll', () => {
     const fake = createFakeMonacoEditor()
     const paneHost = document.createElement('div')
     document.body.appendChild(paneHost)
@@ -633,17 +618,21 @@ describe('Monaco inline-chat anchor geometry & overlay', () => {
     fake.domNode.addEventListener('pointerdown', bubblePointerDown)
 
     let focusedOnClick = false
+    let lastClickedState: InlineChatThreadLiveState | null = null
     const handle = installMonacoInlineChatAnchorOverlay({
       editor: fake.editor,
-      onBadgeClick: () => {
+      onBadgeClick: (payload) => {
         focusedOnClick =
           document.activeElement?.classList.contains('orca-inline-chat-glyph-badge') === true
+        lastClickedState = payload.anchors[0]?.threads[0]?.liveState ?? null
       }
     })
     const anchor = makeAnchor({ anchorId: 'a1', startLine: 4, liveStates: ['idle'] })
     handle.update({ enabled: true, anchors: [anchor], activeAnchorId: null })
     const badge = fake.domNode.querySelector<HTMLButtonElement>('.orca-inline-chat-glyph-badge')
     expect(badge).not.toBeNull()
+    const onBlur = vi.fn()
+    badge?.addEventListener('blur', onBlur)
 
     // Primary pointerdown synchronously focuses badge (triggering pane onFocusCapture) while blocking bubble drag.
     badge?.dispatchEvent(
@@ -653,28 +642,29 @@ describe('Monaco inline-chat anchor geometry & overlay', () => {
     expect(captureFocus).toHaveBeenCalledTimes(1)
     expect(bubblePointerDown).not.toHaveBeenCalled()
 
-    // Secondary pointerdown does not steal focus.
+    // Mid-press activeAnchorId flip, liveState change, and scroll reuse the exact same button with zero blur/focus churn.
+    const nextAnchor = makeAnchor({ anchorId: 'a1', startLine: 4, liveStates: ['working'] })
+    handle.update({ enabled: true, anchors: [nextAnchor], activeAnchorId: 'a1' })
+    fake.setScrollTop(10)
+    const reused = fake.domNode.querySelector<HTMLButtonElement>('.orca-inline-chat-glyph-badge')
+    expect(reused).toBe(badge)
+    expect(badge?.isConnected).toBe(true)
+    expect(document.activeElement).toBe(badge)
+    expect(onBlur).not.toHaveBeenCalled()
+    expect(captureFocus).toHaveBeenCalledTimes(1)
+    expect(reused?.dataset.inlineChatPending).toBe('working')
+    expect(reused?.dataset.inlineChatActive).toBe('true')
+
+    // Secondary pointerdown does not steal focus; click defensively refocuses and reads updated entry.badge dynamically.
     badge?.blur()
     badge?.dispatchEvent(
       new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 2 })
     )
     expect(document.activeElement).not.toBe(badge)
-
-    // Programmatic click defensively focuses badge before invoking onBadgeClick.
     badge?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
     expect(focusedOnClick).toBe(true)
+    expect(lastClickedState).toBe('working')
     expect(document.activeElement).toBe(badge)
-
-    // Background liveState redraw replaces the DOM node yet preserves keyboard focus on the same line.
-    const nextAnchor = makeAnchor({ anchorId: 'a1', startLine: 4, liveStates: ['working'] })
-    handle.update({ enabled: true, anchors: [nextAnchor], activeAnchorId: null })
-    const replacement = fake.domNode.querySelector<HTMLButtonElement>(
-      '.orca-inline-chat-glyph-badge'
-    )
-    expect(replacement).not.toBeNull()
-    expect(replacement).not.toBe(badge)
-    expect(document.activeElement).toBe(replacement)
-    expect(replacement?.dataset.inlineChatPending).toBe('working')
 
     handle.dispose()
     paneHost.remove()
@@ -838,18 +828,31 @@ describe('useMonacoInlineChatAnchors baseline reconciliation and controlled acti
     await flushResolve(18)
     expect(badgeLines()).toEqual(['18'])
 
-    // 5) Controlled params.anchors mode resolves store active state and isolates cross-worktree windows.
+    // 5) Controlled params.anchors mode opens floating window without onOpenLineAnchors (0 RPCs) and scopes active state.
+    const openWindowSpy = vi.fn()
+    const callsBeforeControlled = resolveSpy.mock.calls.length
+    useAppStore.setState({ openInlineChatFloatingWindow: openWindowSpy })
     const explicitAnchor = makeAnchor({ anchorId: 'a-ctrl', startLine: 4 })
     hook.rerender({
       editor: fake.editor,
       relativePath: 'src/demo.ts',
+      fileId: 'file-hook',
       worktreeId: 'wt-hook',
       runtimeEnvironmentId: null,
       anchors: [explicitAnchor]
     })
-    const activeAttr = () =>
-      fake.domNode.querySelector<HTMLButtonElement>('.orca-inline-chat-glyph-badge')?.dataset
-        .inlineChatActive
+    expect(resolveSpy).toHaveBeenCalledTimes(callsBeforeControlled)
+    const ctrlBadge = fake.domNode.querySelector<HTMLButtonElement>('.orca-inline-chat-glyph-badge')
+    ctrlBadge?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    expect(openWindowSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        worktreeId: 'wt-hook',
+        filePath: 'src/demo.ts',
+        anchorId: 'a-ctrl',
+        resolutionKey: defaultKey
+      })
+    )
+    const activeAttr = () => ctrlBadge?.dataset.inlineChatActive
     await act(async () => {
       useAppStore.setState({
         inlineChatFloatingWindow: makeFloatingWindow({

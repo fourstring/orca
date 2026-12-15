@@ -17,6 +17,7 @@ import {
   encodeInlineChatBaselineDescriptor,
   hasSharedInlineChatInFlight,
   inspectResolvedInlineChatBaseline,
+  readReadyInlineChatEntryGeneration,
   recordFailedInlineChatBaseline,
   recordResolvedInlineChatBaseline,
   shouldAcquireDrawerResolutionEntry
@@ -419,5 +420,122 @@ describe('inline-chat-drawer-load-coordinator concurrency invariants', () => {
     expect(baselineNotifications).toContain(2)
 
     pane2.release()
+  })
+
+  it('keeps failed baseline latch loop-free at failedGeneration and unwedges when a newer store generation resolves ready', async () => {
+    const key = 'local:wt-1:src/recover.ts:working-tree'
+    recordResolvedInlineChatBaseline(key, 'sig-v1')
+    let storeEntry: InlineChatFileResolutionEntry = {
+      key,
+      request: REQUEST,
+      status: 'ready',
+      stale: false,
+      result: makeLineResult('a1', 10),
+      error: null,
+      generation: 1,
+      updatedAt: 1
+    }
+    let nextCallFails = true
+    const resolveFn = async () => {
+      const nextGen = storeEntry.generation + 1
+      if (nextCallFails) {
+        storeEntry = {
+          ...storeEntry,
+          status: 'error',
+          stale: true,
+          error: 'offline',
+          generation: nextGen
+        }
+        throw new Error('offline')
+      }
+      const fresh = makeLineResult('a1', 15)
+      storeEntry = {
+        ...storeEntry,
+        status: 'ready',
+        stale: false,
+        error: null,
+        result: fresh,
+        generation: nextGen
+      }
+      return fresh
+    }
+
+    const consumer = claimSharedInlineChatConsumer({ key, resolveFn })
+    const failedOutcome = await consumer.ensureInFlightOutcome({
+      request: REQUEST,
+      force: true,
+      forceKey: 'baseline:sig-v2',
+      origin: 'baseline',
+      baselineDescriptor: 'sig-v2',
+      getStoreEntry: () => storeEntry
+    })
+    expect(failedOutcome.status).toBe('failed')
+    expect(storeEntry.generation).toBe(2)
+
+    // While entry stays failed at gen 2 (or a newer gen 3 is still loading/error), latch stays active with no retry loop.
+    expect(
+      inspectResolvedInlineChatBaseline(
+        key,
+        'sig-v2',
+        resolveFn,
+        undefined,
+        true,
+        readReadyInlineChatEntryGeneration(storeEntry)
+      )
+    ).toEqual({ effective: 'sig-v2', mismatch: true, failed: true, needsReconcile: false })
+    expect(
+      inspectResolvedInlineChatBaseline(
+        key,
+        'sig-v2',
+        resolveFn,
+        undefined,
+        true,
+        readReadyInlineChatEntryGeneration({ ...storeEntry, status: 'loading', generation: 3 })
+      )
+    ).toEqual({ effective: 'sig-v2', mismatch: true, failed: true, needsReconcile: false })
+
+    // Once a store-owned refresh succeeds at generation 3 (ready & !stale), latch unwedges to needsReconcile: true.
+    storeEntry = {
+      ...storeEntry,
+      status: 'ready',
+      stale: false,
+      error: null,
+      result: makeLineResult('a1', 15),
+      generation: 3
+    }
+    expect(
+      inspectResolvedInlineChatBaseline(
+        key,
+        'sig-v2',
+        resolveFn,
+        undefined,
+        true,
+        readReadyInlineChatEntryGeneration(storeEntry)
+      )
+    ).toEqual({ effective: 'sig-v2', mismatch: true, failed: false, needsReconcile: true })
+
+    // Coordinator reconciles once, clears the failure latch, and records sig-v2 cleanly.
+    nextCallFails = false
+    const recoveredOutcome = await consumer.ensureInFlightOutcome({
+      request: REQUEST,
+      force: true,
+      forceKey: 'baseline:sig-v2',
+      origin: 'baseline',
+      baselineDescriptor: 'sig-v2',
+      getStoreEntry: () => storeEntry
+    })
+    expect(recoveredOutcome.status).toBe('succeeded')
+    expect(
+      inspectResolvedInlineChatBaseline(
+        key,
+        'sig-v2',
+        resolveFn,
+        undefined,
+        true,
+        readReadyInlineChatEntryGeneration(storeEntry)
+      )
+    ).toEqual({ effective: 'sig-v2', mismatch: false, failed: false, needsReconcile: false })
+
+    consumer.release()
   })
 })

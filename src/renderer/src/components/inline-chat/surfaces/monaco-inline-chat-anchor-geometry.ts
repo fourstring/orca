@@ -1,28 +1,14 @@
 import type { editor as monacoEditor, IRange } from 'monaco-editor'
-import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
-import type {
-  InlineChatThreadLiveState,
-  ResolvedInlineAnchor,
-  ResolvedInlineChatThread
-} from '../../../../../shared/inline-chat/inline-chat-types'
-import type { InlineChatFloatingWindowState } from '@/store/slices/inline-chat/inline-chat-store-types'
-import { pickPreferredInlineChatThreadForAnchor } from '../inline-chat-reveal-contract'
+import type { ResolvedInlineAnchor } from '../../../../../shared/inline-chat/inline-chat-types'
+import { getInlineChatCopy } from '@/i18n/inline-chat-copy'
+import { translate } from '@/i18n/i18n'
+
+export { pickMonacoLineAnchorTarget } from '../inline-chat-drawer-anchor-groups'
 
 export const FALLBACK_MONACO_LINE_HEIGHT_PX = 19
-const BADGE_BOUNDS = {
-  reviewLeft: 4,
-  reviewWidth: 18,
-  minWidth: 12,
-  targetWidth: 15,
-  maxWidth: 18,
-  minHeight: 14,
-  maxHeight: 18
-} as const
-const LIVE_STATE_PRIORITY: Record<InlineChatThreadLiveState, number> = {
-  idle: 0,
-  working: 1,
-  'waiting-approval': 2
-}
+const [REVIEW_LEFT, REVIEW_WIDTH, MIN_W, TARGET_W, MAX_W, MIN_H, MAX_H] = [
+  4, 18, 12, 15, 18, 14, 18
+]
 
 export type MonacoInlineChatAnchorModel = Pick<
   monacoEditor.ITextModel,
@@ -64,8 +50,8 @@ export function readReviewPlusBounds(
   const pick = (a: string, b: string | undefined, fallback: number): number =>
     parsePositivePx(a) ?? parsePositivePx(b) ?? fallback
   return {
-    left: pick(plus.style.left, computed?.left, BADGE_BOUNDS.reviewLeft),
-    width: pick(plus.style.width, computed?.width, BADGE_BOUNDS.reviewWidth)
+    left: pick(plus.style.left, computed?.left, REVIEW_LEFT),
+    width: pick(plus.style.width, computed?.width, REVIEW_WIDTH)
   }
 }
 
@@ -137,7 +123,7 @@ export function buildMonacoInlineChatDecorations(args: {
       endColumn: 1
     }
     const lanes: monacoEditor.GlyphMarginLane[] =
-      lineHeight * 2 < reviewRight + 1 + BADGE_BOUNDS.targetWidth ? [1, 2, 3] : [1, 3]
+      lineHeight * 2 < reviewRight + 1 + TARGET_W ? [1, 2, 3] : [1, 3]
     for (const position of lanes) {
       decorations.push({
         range: spacerRange,
@@ -222,36 +208,23 @@ export function computeInlineChatGlyphBadgeGeometry(args: {
   readonly viewportHeight: number
   readonly reviewPlusBounds: InlineChatReviewPlusBounds | null
 }): MonacoInlineChatGlyphBadgeGeometry | null {
-  const {
-    glyphMarginLeft,
-    glyphMarginWidth,
-    lineTop,
-    lineHeight,
-    viewportHeight,
-    reviewPlusBounds
-  } = args
+  const { glyphMarginLeft, glyphMarginWidth, lineTop, lineHeight, viewportHeight } = args
   if (!Number.isFinite(glyphMarginWidth) || glyphMarginWidth <= 0) {
     return null
   }
-  const height = Math.max(
-    BADGE_BOUNDS.minHeight,
-    Math.min(BADGE_BOUNDS.maxHeight, Math.round(lineHeight - 2))
-  )
+  const height = Math.max(MIN_H, Math.min(MAX_H, Math.round(lineHeight - 2)))
   const top = Math.round(lineTop + (lineHeight - height) / 2)
   if (viewportHeight > 0 && (top + height <= 0 || top >= viewportHeight)) {
     return null
   }
   const slotLeft = glyphMarginLeft
   const slotRight = glyphMarginLeft + glyphMarginWidth
-  if (reviewPlusBounds === null) {
+  if (args.reviewPlusBounds === null) {
     const width = Math.min(
       glyphMarginWidth,
-      Math.min(
-        BADGE_BOUNDS.maxWidth,
-        Math.max(BADGE_BOUNDS.minWidth, Math.floor(glyphMarginWidth - 2))
-      )
+      Math.min(MAX_W, Math.max(MIN_W, Math.floor(glyphMarginWidth - 2)))
     )
-    return width < BADGE_BOUNDS.minWidth
+    return width < MIN_W
       ? null
       : {
           left: Math.round(slotLeft + Math.floor((glyphMarginWidth - width) / 2)),
@@ -260,51 +233,83 @@ export function computeInlineChatGlyphBadgeGeometry(args: {
           height
         }
   }
-  const reviewRight = reviewPlusBounds.left + reviewPlusBounds.width
+  const reviewRight = args.reviewPlusBounds.left + args.reviewPlusBounds.width
   const rightStart = Math.max(slotLeft, reviewRight + (slotRight - reviewRight >= 18 ? 2 : 1))
   const rightAvail = slotRight - rightStart
-  const leftAvail = Math.min(slotRight, reviewPlusBounds.left - 2) - slotLeft
-  const useRight = rightAvail >= leftAvail && rightAvail >= BADGE_BOUNDS.minWidth
+  const leftAvail = Math.min(slotRight, args.reviewPlusBounds.left - 2) - slotLeft
+  const useRight = rightAvail >= leftAvail && rightAvail >= MIN_W
   const avail = useRight ? rightAvail : leftAvail
-  if (avail < BADGE_BOUNDS.minWidth) {
+  if (avail < MIN_W) {
     return null
   }
-  const width = Math.min(BADGE_BOUNDS.maxWidth, Math.floor(avail))
+  const width = Math.min(MAX_W, Math.floor(avail))
   const baseLeft = useRight ? rightStart : slotLeft
   return { left: Math.round(baseLeft + Math.floor((avail - width) / 2)), top, width, height }
 }
 
-export function pickMonacoLineAnchorTarget(
-  anchors: readonly ResolvedInlineAnchor[],
-  hostId: ExecutionHostId,
-  floatingWindow: InlineChatFloatingWindowState | null
-): { readonly anchor: ResolvedInlineAnchor; readonly thread: ResolvedInlineChatThread } | null {
-  if (floatingWindow?.mode === 'thread' && floatingWindow.hostId === hostId) {
-    const activeAnchor = anchors.find((anchor) => anchor.anchorId === floatingWindow.anchorId)
-    const activeThread = activeAnchor
-      ? pickPreferredInlineChatThreadForAnchor(activeAnchor, hostId, floatingWindow)
-      : null
-    if (activeAnchor && activeThread) {
-      return { anchor: activeAnchor, thread: activeThread }
+export type MountedGlyphBadgeEntry = {
+  readonly button: HTMLButtonElement
+  readonly textNode: Text
+  dot: HTMLSpanElement | null
+  badge: MonacoInlineChatLineBadge
+  contentKey: string
+}
+
+export function syncGlyphBadgeEntry(
+  entry: MountedGlyphBadgeEntry,
+  badge: MonacoInlineChatLineBadge,
+  geom: MonacoInlineChatGlyphBadgeGeometry
+): void {
+  entry.badge = badge
+  const { button, textNode } = entry
+  for (const prop of ['left', 'top', 'width', 'height'] as const) {
+    const val = `${geom[prop]}px`
+    if (button.style[prop] !== val) {
+      button.style[prop] = val
     }
   }
-  let best: {
-    readonly anchor: ResolvedInlineAnchor
-    readonly thread: ResolvedInlineChatThread
-  } | null = null
-  for (const anchor of anchors) {
-    const thread = pickPreferredInlineChatThreadForAnchor(anchor, hostId, floatingWindow)
-    if (!thread) {
-      continue
-    }
-    const isBetter =
-      !best ||
-      (LIVE_STATE_PRIORITY[thread.liveState] - LIVE_STATE_PRIORITY[best.thread.liveState] ||
-        thread.updatedAt - best.thread.updatedAt ||
-        thread.createdAt - best.thread.createdAt) > 0
-    if (isBetter) {
-      best = { anchor, thread }
+  const anchorIds = badge.anchors.map((a) => a.anchorId).join(',')
+  const nextKey = `${badge.threadCount}\0${badge.pendingState ?? ''}\0${badge.isActive ? 1 : 0}\0${anchorIds}`
+  if (entry.contentKey === nextKey) {
+    return
+  }
+  entry.contentKey = nextKey
+  const copy = getInlineChatCopy(translate)
+  const suffix = badge.pendingState
+    ? ` (${badge.pendingState === 'waiting-approval' ? copy.state.waitingApproval : copy.state.working})`
+    : ''
+  const label = `${copy.drawerTitle}: ${copy.threadCount(badge.threadCount)}${suffix}`
+  button.className = `orca-inline-chat-glyph-badge${badge.isActive ? ' orca-inline-chat-glyph-badge-active' : ''}`
+  Object.assign(button.dataset, {
+    inlineChatGlyphBadge: 'true',
+    inlineChatLine: String(badge.lineNumber),
+    inlineChatThreadCount: String(badge.threadCount),
+    inlineChatAnchorIds: anchorIds
+  })
+  const setOpt = (key: 'inlineChatPending' | 'inlineChatActive', value: string | null): void => {
+    if (value) {
+      button.dataset[key] = value
+    } else {
+      delete button.dataset[key]
     }
   }
-  return best
+  setOpt('inlineChatPending', badge.pendingState)
+  setOpt('inlineChatActive', badge.isActive ? 'true' : null)
+  button.title = label
+  button.setAttribute('aria-label', label)
+  const countText = badge.threadCount > 99 ? '99+' : String(badge.threadCount)
+  if (textNode.data !== countText) {
+    textNode.data = countText
+  }
+  if (badge.pendingState && !entry.dot) {
+    const dot = Object.assign(document.createElement('span'), {
+      className: 'orca-inline-chat-glyph-badge-dot'
+    })
+    dot.setAttribute('aria-hidden', 'true')
+    button.appendChild(dot)
+    entry.dot = dot
+  } else if (!badge.pendingState && entry.dot) {
+    entry.dot.remove()
+    entry.dot = null
+  }
 }

@@ -215,8 +215,10 @@ export function readControlledMonacoActiveAnchorId(
   if (!win || !winAnchorId) {
     return null
   }
+  const skipPrWorktreeIdCheck =
+    Boolean(params.worktreeId?.startsWith('github-pr:')) && Boolean(params.worktreeSelector)
   if (
-    (params.worktreeId && win.worktreeId !== params.worktreeId) ||
+    (!skipPrWorktreeIdCheck && params.worktreeId && win.worktreeId !== params.worktreeId) ||
     (params.worktreeSelector &&
       win.worktree !== normalizeInlineChatWorktreeSelector(params.worktreeSelector))
   ) {

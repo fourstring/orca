@@ -11,6 +11,7 @@ import {
   awaitFinalSharedInlineChatOutcome,
   claimSharedInlineChatConsumer,
   inspectResolvedInlineChatBaseline,
+  readReadyInlineChatEntryGeneration,
   shouldAcquireDrawerResolutionEntry,
   type SharedInlineChatKeyConsumer,
   type SharedInlineChatLoadOrigin,
@@ -108,6 +109,7 @@ export function useInlineChatDrawerSideSync(args: InlineChatDrawerSideSyncParams
   const hasEntry = entry !== undefined
   const entryHasResult = entry?.result !== null && entry?.result !== undefined
   const entryStatus = entry?.status
+  const entryGeneration = entry?.generation
   const entryNeedsStaleRefresh = entry?.stale === true && entry.status !== 'error'
 
   useEffect(() => {
@@ -130,7 +132,8 @@ export function useInlineChatDrawerSideSync(args: InlineChatDrawerSideSyncParams
       baselineKey,
       resolveInlineChatFile,
       undefined,
-      latestHasResult
+      latestHasResult,
+      readReadyInlineChatEntryGeneration(latestEntry)
     )
     const needsBaselineLaunch = baselineInspection.needsReconcile
     const shouldForce = needsRefreshLaunch || needsBaselineLaunch
@@ -210,6 +213,7 @@ export function useInlineChatDrawerSideSync(args: InlineChatDrawerSideSyncParams
   }, [
     baselineKey,
     canQueryHost,
+    entryGeneration,
     entryHasResult,
     entryNeedsStaleRefresh,
     entryStatus,

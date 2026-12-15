@@ -6,7 +6,10 @@ import type { ResolveInlineChatFileInput } from '@/store/slices/inline-chat/inli
 import { projectInlineChatAnchorsForBuffer } from '../inline-chat-buffer-projection'
 import { useDebouncedLiveBufferText } from '../inline-chat-drawer-anchor-groups'
 import { computeMutableInlineChatBaselineKey } from '../inline-chat-drawer-baseline-state'
-import { inspectResolvedInlineChatBaseline } from '../inline-chat-drawer-load-coordinator'
+import {
+  inspectResolvedInlineChatBaseline,
+  readReadyInlineChatEntryGeneration
+} from '../inline-chat-drawer-load-coordinator'
 import {
   buildInlineChatViewTargetFromParts,
   resolveMonacoInlineChatTarget,
@@ -73,23 +76,29 @@ export function useMonacoInlineChatAnchors(params: UseMonacoInlineChatAnchorsPar
   const hasExplicitAnchors = explicitAnchors !== undefined && explicitAnchors !== null
   const enabled =
     !disabled && editor !== null && (hasExplicitAnchors || params.relativePath.trim().length > 0)
+  const shouldResolveTarget = enabled && params.relativePath.trim().length > 0
   const shouldResolveFromStore = enabled && !hasExplicitAnchors
 
   const [baselineVersion, setBaselineVersion] = useState(0)
   const handleBaselineSettled = useCallback(() => setBaselineVersion((v) => v + 1), [])
 
-  const { openFile, target } = useResolvedMonacoTarget(shouldResolveFromStore, params)
+  const { openFile, target } = useResolvedMonacoTarget(shouldResolveTarget, params)
   const resolveInlineChatFile = useAppStore((s) => s.resolveInlineChatFile)
   const openInlineChatFloatingWindow = useAppStore((s) => s.openInlineChatFloatingWindow)
   const hostId = target?.eligible.hostId ?? LOCAL_EXECUTION_HOST_ID
-  const { canQueryHost } = useInlineChatHostSupport(hostId, target !== null)
+  const { canQueryHost } = useInlineChatHostSupport(
+    hostId,
+    shouldResolveFromStore && target !== null
+  )
   const defaultKey = target?.defaultKey ?? null
   const includeOtherKey = target?.includeOtherKey ?? null
   const defaultEntry = useAppStore((s) =>
-    defaultKey ? s.inlineChatFileResolutions[defaultKey] : undefined
+    shouldResolveFromStore && defaultKey ? s.inlineChatFileResolutions[defaultKey] : undefined
   )
   const fallbackEntry = useAppStore((s) =>
-    !defaultEntry && includeOtherKey ? s.inlineChatFileResolutions[includeOtherKey] : undefined
+    shouldResolveFromStore && !defaultEntry && includeOtherKey
+      ? s.inlineChatFileResolutions[includeOtherKey]
+      : undefined
   )
 
   const reqHostId = target?.request.hostId ?? null
@@ -136,23 +145,26 @@ export function useMonacoInlineChatAnchors(params: UseMonacoInlineChatAnchorsPar
     [diskSignature, effectiveBaselineText, requestForSync]
   )
 
-  const defaultMismatch = defaultKey
-    ? inspectResolvedInlineChatBaseline(
-        defaultKey,
-        baselineKey,
-        resolveInlineChatFile,
-        baselineVersion,
-        Boolean(defaultEntry?.result)
-      ).mismatch
-    : false
+  const defaultMismatch =
+    shouldResolveFromStore && defaultKey
+      ? inspectResolvedInlineChatBaseline(
+          defaultKey,
+          baselineKey,
+          resolveInlineChatFile,
+          baselineVersion,
+          Boolean(defaultEntry?.result),
+          readReadyInlineChatEntryGeneration(defaultEntry)
+        ).mismatch
+      : false
   const fallbackMismatch =
-    !defaultEntry && includeOtherKey !== null
+    shouldResolveFromStore && !defaultEntry && includeOtherKey !== null
       ? inspectResolvedInlineChatBaseline(
           includeOtherKey,
           baselineKey,
           resolveInlineChatFile,
           baselineVersion,
-          Boolean(fallbackEntry?.result)
+          Boolean(fallbackEntry?.result),
+          readReadyInlineChatEntryGeneration(fallbackEntry)
         ).mismatch
       : false
   const hasUsableFallback =
@@ -161,12 +173,16 @@ export function useMonacoInlineChatAnchors(params: UseMonacoInlineChatAnchorsPar
     !fallbackMismatch
   const useFallback = !defaultEntry && hasUsableFallback
   const activeEntry = useFallback ? fallbackEntry : defaultEntry
-  const activeResolutionKey = useFallback ? includeOtherKey : defaultKey
+  const activeResolutionKey = shouldResolveFromStore
+    ? useFallback
+      ? includeOtherKey
+      : defaultKey
+    : (target?.eligible.resolutionKey ?? target?.defaultKey ?? null)
   const activeBaselineMismatch = useFallback ? fallbackMismatch : defaultMismatch
 
   useInlineChatDrawerSideSync({
     side: 'primary',
-    canQueryHost: canQueryHost && !hasUsableFallback,
+    canQueryHost: shouldResolveFromStore && canQueryHost && !hasUsableFallback,
     key: defaultKey,
     request: requestForSync,
     entry: defaultEntry,
@@ -178,7 +194,7 @@ export function useMonacoInlineChatAnchors(params: UseMonacoInlineChatAnchorsPar
   })
 
   useInlineChatRepoSubscription({
-    enabled: canQueryHost && target !== null,
+    enabled: shouldResolveFromStore && canQueryHost && target !== null,
     hostId,
     worktree: target?.eligible.worktree ?? null,
     entryRepoIdentity: activeEntry?.result?.repoIdentity ?? null
@@ -226,8 +242,16 @@ export function useMonacoInlineChatAnchors(params: UseMonacoInlineChatAnchorsPar
   const floatingWindow = useAppStore((s) =>
     hasExplicitActiveAnchorId ? null : s.inlineChatFloatingWindow
   )
+  const targetMatchAnchorId =
+    !hasExplicitActiveAnchorId &&
+    target !== null &&
+    doesFloatingWindowMatchMonacoTarget(floatingWindow, target)
+      ? floatingWindow.mode === 'thread'
+        ? floatingWindow.anchorId
+        : floatingWindow.existingAnchorId
+      : null
   const controlledCandidateId =
-    !hasExplicitActiveAnchorId && hasExplicitAnchors
+    !hasExplicitActiveAnchorId && hasExplicitAnchors && target === null
       ? readControlledMonacoActiveAnchorId(floatingWindow, {
           relativePath: params.relativePath,
           worktreeId: params.worktreeId,
@@ -238,17 +262,12 @@ export function useMonacoInlineChatAnchors(params: UseMonacoInlineChatAnchorsPar
           surfaceKind: params.surfaceKind
         })
       : null
-  const storeActiveAnchorId = hasExplicitActiveAnchorId
-    ? null
-    : hasExplicitAnchors
-      ? controlledCandidateId && anchors.some((a) => a.anchorId === controlledCandidateId)
-        ? controlledCandidateId
-        : null
-      : doesFloatingWindowMatchMonacoTarget(floatingWindow, target)
-        ? floatingWindow.mode === 'thread'
-          ? floatingWindow.anchorId
-          : floatingWindow.existingAnchorId
-        : null
+  const rawMatchedAnchorId = target !== null ? targetMatchAnchorId : controlledCandidateId
+  const storeActiveAnchorId =
+    rawMatchedAnchorId !== null &&
+    (!hasExplicitAnchors || anchors.some((a) => a.anchorId === rawMatchedAnchorId))
+      ? rawMatchedAnchorId
+      : null
   const activeAnchorId = hasExplicitActiveAnchorId ? params.activeAnchorId : storeActiveAnchorId
   const overlayState = useMemo<MonacoInlineChatOverlayState>(
     () => ({ enabled, anchors, activeAnchorId }),

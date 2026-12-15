@@ -610,6 +610,19 @@ describe('inline-chat production queue, actions, and coordinator invariants', ()
         anchors
       )
     ).toBeNull()
+    // PR Diff synthetic worktreeId delegates worktree matching to worktreeSelector.
+    expect(
+      readControlledMonacoActiveAnchorId(
+        win,
+        {
+          relativePath: 'src/demo.ts',
+          worktreeId: 'github-pr:acme/orca#42',
+          worktreeSelector: 'id:wt-1',
+          side: 'original'
+        },
+        anchors
+      )
+    ).toBe('a1')
     expect(readControlledMonacoActiveAnchorId(win, { relativePath: '' }, anchors)).toBe('a1')
   })
 })

@@ -3,8 +3,6 @@ import type { editor as monacoEditor, IDisposable, IRange } from 'monaco-editor'
 // the enum module carries no localized labels.
 import { EditorOption } from 'monaco-editor/esm/vs/editor/common/standalone/standaloneEnums.js'
 import type { ResolvedInlineAnchor } from '../../../../../shared/inline-chat/inline-chat-types'
-import { getInlineChatCopy } from '@/i18n/inline-chat-copy'
-import { translate } from '@/i18n/i18n'
 import type { InlineChatAnchorRect } from '@/store/slices/inline-chat/inline-chat-store-types'
 import {
   buildMonacoInlineChatDecorations,
@@ -13,9 +11,10 @@ import {
   FALLBACK_MONACO_LINE_HEIGHT_PX,
   readReviewPlusBounds,
   recordsTouchReviewPlus,
+  syncGlyphBadgeEntry,
   type MonacoInlineChatAnchorModel,
-  type MonacoInlineChatGlyphBadgeGeometry,
-  type MonacoInlineChatLineBadge
+  type MonacoInlineChatLineBadge,
+  type MountedGlyphBadgeEntry
 } from './monaco-inline-chat-anchor-geometry'
 
 type EditorEvent = (listener: () => void) => IDisposable
@@ -42,7 +41,6 @@ export type MonacoInlineChatAnchorEditor = {
   onDidScrollChange: EditorEvent
   readonly onDidChangeHiddenAreas?: EditorEvent
 }
-
 export type MonacoInlineChatBadgeClickPayload = {
   readonly lineNumber: number
   readonly anchors: readonly ResolvedInlineAnchor[]
@@ -71,37 +69,15 @@ function stopBadgeEvent(event: Event): void {
   event.stopPropagation()
 }
 
-function createGlyphBadgeButton(
+function createGlyphBadgeEntry(
   badge: MonacoInlineChatLineBadge,
-  geom: MonacoInlineChatGlyphBadgeGeometry,
   onBadgeClick: (payload: MonacoInlineChatBadgeClickPayload) => void
-): HTMLButtonElement {
-  const copy = getInlineChatCopy(translate)
-  const pendingText = badge.pendingState
-    ? ` (${badge.pendingState === 'waiting-approval' ? copy.state.waitingApproval : copy.state.working})`
-    : ''
-  const label = `${copy.drawerTitle}: ${copy.threadCount(badge.threadCount)}${pendingText}`
+): MountedGlyphBadgeEntry {
   const button = document.createElement('button')
   button.type = 'button'
-  button.className = `orca-inline-chat-glyph-badge${badge.isActive ? ' orca-inline-chat-glyph-badge-active' : ''}`
-  button.style.cssText = `left:${geom.left}px;top:${geom.top}px;width:${geom.width}px;height:${geom.height}px;`
-  Object.assign(button.dataset, {
-    inlineChatGlyphBadge: 'true',
-    inlineChatLine: String(badge.lineNumber),
-    inlineChatThreadCount: String(badge.threadCount),
-    inlineChatAnchorIds: badge.anchors.map((a) => a.anchorId).join(','),
-    ...(badge.pendingState ? { inlineChatPending: badge.pendingState } : {}),
-    ...(badge.isActive ? { inlineChatActive: 'true' } : {})
-  })
-  button.title = label
-  button.setAttribute('aria-label', label)
-  button.textContent = badge.threadCount > 99 ? '99+' : String(badge.threadCount)
-  if (badge.pendingState) {
-    const dot = document.createElement('span')
-    dot.className = 'orca-inline-chat-glyph-badge-dot'
-    dot.setAttribute('aria-hidden', 'true')
-    button.appendChild(dot)
-  }
+  const textNode = document.createTextNode('')
+  button.appendChild(textNode)
+  const entry: MountedGlyphBadgeEntry = { button, textNode, dot: null, badge, contentKey: '' }
   button.addEventListener('pointerdown', (event) => {
     if (!(event instanceof MouseEvent) || event.button === 0) {
       button.focus({ preventScroll: true })
@@ -116,12 +92,24 @@ function createGlyphBadgeButton(
     stopBadgeEvent(event)
     const { top, left, width, height } = button.getBoundingClientRect()
     onBadgeClick({
-      lineNumber: badge.lineNumber,
-      anchors: badge.anchors,
+      lineNumber: entry.badge.lineNumber,
+      anchors: entry.badge.anchors,
       anchorRect: { top, left, width, height }
     })
   })
-  return button
+  return entry
+}
+
+function insertBadgeInLineOrder(
+  layerEl: HTMLDivElement,
+  button: HTMLButtonElement,
+  lineNumber: number
+): void {
+  const before = Array.from(layerEl.children).find(
+    (child) =>
+      child instanceof HTMLElement && Number(child.dataset.inlineChatLine ?? '0') > lineNumber
+  )
+  layerEl.insertBefore(button, before ?? null)
 }
 
 export function installMonacoInlineChatAnchorOverlay(args: {
@@ -130,14 +118,19 @@ export function installMonacoInlineChatAnchorOverlay(args: {
 }): MonacoInlineChatOverlayHandle {
   const { editor, onBadgeClick } = args
   const decorations = editor.createDecorationsCollection()
+  const mountedBadges = new Map<number, MountedGlyphBadgeEntry>()
   let layer: HTMLDivElement | null = null
   let observer: MutationObserver | null = null
   let observedDomNode: HTMLElement | null = null
   let state: MonacoInlineChatOverlayState = { enabled: false, anchors: [], activeAnchorId: null }
   let restoreGlyphMargin: boolean | null = null
   const flags = { disposed: false, editorDisposed: false, active: false, updatingGlyph: false }
-
   const isDead = (): boolean => flags.disposed || flags.editorDisposed
+
+  const clearBadges = (): void => {
+    mountedBadges.forEach((entry) => entry.button.remove())
+    mountedBadges.clear()
+  }
 
   const setGlyphMargin = (glyphMargin: boolean): void => {
     flags.updatingGlyph = true
@@ -193,7 +186,7 @@ export function installMonacoInlineChatAnchorOverlay(args: {
   const renderBadges = (): void => {
     const model = editor.getModel()
     if (isDead() || !state.enabled || !model || state.anchors.length === 0) {
-      layer?.replaceChildren()
+      clearBadges()
       return
     }
     const mounted = ensureLayer()
@@ -206,37 +199,42 @@ export function installMonacoInlineChatAnchorOverlay(args: {
       anchors: state.anchors,
       activeAnchorId: state.activeAnchorId
     })
-    const fragment = document.createDocumentFragment()
+    const nextVisibleLines = new Set<number>()
     if (visibleBadges.length > 0) {
       const { glyphMarginLeft, glyphMarginWidth, height: viewportHeight } = editor.getLayoutInfo()
       const lineHeight = readLineHeight(editor)
       const reviewPlusBounds = readReviewPlusBounds(mounted.domNode)
       const scrollTop = editor.getScrollTop()
       for (const badge of visibleBadges) {
-        const lineTop = editor.getTopForLineNumber(badge.lineNumber) - scrollTop
         const geom = computeInlineChatGlyphBadgeGeometry({
           glyphMarginLeft,
           glyphMarginWidth,
-          lineTop,
+          lineTop: editor.getTopForLineNumber(badge.lineNumber) - scrollTop,
           lineHeight,
           viewportHeight,
           reviewPlusBounds
         })
-        if (geom) {
-          fragment.appendChild(createGlyphBadgeButton(badge, geom, onBadgeClick))
+        if (!geom) {
+          continue
+        }
+        nextVisibleLines.add(badge.lineNumber)
+        let entry = mountedBadges.get(badge.lineNumber)
+        if (!entry) {
+          entry = createGlyphBadgeEntry(badge, onBadgeClick)
+          mountedBadges.set(badge.lineNumber, entry)
+        }
+        syncGlyphBadgeEntry(entry, badge, geom)
+        if (entry.button.parentNode !== mounted.layerEl) {
+          insertBadgeInLineOrder(mounted.layerEl, entry.button, badge.lineNumber)
         }
       }
     }
-    const activeEl = document.activeElement
-    const focusedLine =
-      activeEl instanceof HTMLElement && mounted.layerEl.contains(activeEl)
-        ? activeEl.dataset.inlineChatLine
-        : undefined
-    mounted.layerEl.replaceChildren(fragment)
-    if (focusedLine) {
-      const sel = `button[data-inline-chat-line="${focusedLine}"]`
-      mounted.layerEl.querySelector<HTMLButtonElement>(sel)?.focus({ preventScroll: true })
-    }
+    mountedBadges.forEach((entry, lineNumber) => {
+      if (!nextVisibleLines.has(lineNumber)) {
+        entry.button.remove()
+        mountedBadges.delete(lineNumber)
+      }
+    })
   }
 
   const syncAll = (): void => {
@@ -258,7 +256,7 @@ export function installMonacoInlineChatAnchorOverlay(args: {
     flags.active = nextDecorations.length > 0
     if (!flags.active) {
       decorations.clear()
-      layer?.replaceChildren()
+      clearBadges()
       syncGlyphMargin(false)
       return
     }
@@ -276,6 +274,7 @@ export function installMonacoInlineChatAnchorOverlay(args: {
     disposables.forEach((d) => d.dispose())
     observer?.disconnect()
     observer = observedDomNode = null
+    clearBadges()
     if (!flags.editorDisposed) {
       decorations.clear()
       syncGlyphMargin(false)
