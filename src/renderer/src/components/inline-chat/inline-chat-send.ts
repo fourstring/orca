@@ -28,7 +28,7 @@ import type {
 } from '@/store/slices/inline-chat/inline-chat-store-types'
 import { inlineChatOperationId, isInlineChatCurrent } from './inline-chat-floating-owner'
 import { canSubmitInlineChatDraft, isCurrentInlineChatDraft } from './inline-chat-submit-selection'
-import { extractInlineChatActionError } from './inline-chat-window-header-errors'
+import { extractInlineChatActionError } from './inline-chat-floating-fork-mutation'
 
 export function updateInlineChatComposer(
   win: InlineChatFloatingWindowState,

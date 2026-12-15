@@ -396,24 +396,27 @@ describe('InlineChatDbWorker safety regressions (real worker_threads)', () => {
 
     const db = await client.openDatabase(dbPath, { now: () => DB_CREATED_AT })
     const deleteSession = vi.fn(async () => ({ outcome: 'deleted' as const }))
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: rollback only inspects host identity and journal stateDirectory when present.
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: rollback inspects host registry identity, store writability/purpose, and stateDirectory.
     const fakeHost = {
-      deps: { journalDatabase: { stateDirectory: dir } }
+      deps: {
+        journalDatabase: { stateDirectory: dir },
+        store: {
+          readOnly: false,
+          isSessionUnreadable: () => false,
+          getRecord: () => ({ purpose: 'inline-chat' })
+        }
+      }
     } as unknown as StructuredAgentSessionHost
-
+    setStructuredAgentSessionHost(fakeHost)
+    const ctx = { db, deleteSession, domainDbPath: join(dir, 'domain.db'), logger: QUIET_LOGGER }
     await expect(
-      persistInlineChatOrRollback(
-        { db, deleteSession, domainDbPath: join(dir, 'domain.db'), logger: QUIET_LOGGER },
-        'sess-lost-ack',
-        fakeHost,
-        false,
-        () =>
-          db.createAnchorAndThread(makeAnchorInput('src/committed.ts'), {
-            sessionId: 'sess-lost-ack',
-            forkKind: 'root',
-            originWorkspaceId: 'ws-1',
-            originWorktreeIdentityKey: 'wt2:local:ws-1'
-          })
+      persistInlineChatOrRollback(ctx, 'sess-lost-ack', fakeHost, false, () =>
+        db.createAnchorAndThread(makeAnchorInput('src/committed.ts'), {
+          sessionId: 'sess-lost-ack',
+          forkKind: 'root',
+          originWorkspaceId: 'ws-1',
+          originWorktreeIdentityKey: 'wt2:local:ws-1'
+        })
       )
     ).rejects.toThrow()
     expect(deleteSession).not.toHaveBeenCalled()
@@ -421,31 +424,25 @@ describe('InlineChatDbWorker safety regressions (real worker_threads)', () => {
     expect((await db.getThreadBySessionId('sess-lost-ack'))?.sessionId).toBe('sess-lost-ack')
 
     await expect(
-      persistInlineChatOrRollback(
-        { db, deleteSession, domainDbPath: join(dir, 'domain.db'), logger: QUIET_LOGGER },
-        'sess-confirmed-absent',
-        fakeHost,
-        false,
-        async () => {
-          throw new Error('pre-commit failure')
-        }
-      )
+      persistInlineChatOrRollback(ctx, 'sess-confirmed-absent', fakeHost, false, async () => {
+        throw new Error('pre-commit failure')
+      })
     ).rejects.toThrow('pre-commit failure')
     expect(deleteSession).toHaveBeenCalledTimes(1)
-    expect(deleteSession).toHaveBeenCalledWith('sess-confirmed-absent', { expectedHost: fakeHost })
-
+    expect(deleteSession).toHaveBeenCalledWith(
+      'sess-confirmed-absent',
+      expect.objectContaining({
+        expectedHost: fakeHost,
+        singleSessionOnly: true,
+        purposePolicy: 'inline-chat-only'
+      })
+    )
     deleteSession.mockClear()
     await db.close()
     await expect(
-      persistInlineChatOrRollback(
-        { db, deleteSession, domainDbPath: join(dir, 'domain.db'), logger: QUIET_LOGGER },
-        'sess-unknown-closed',
-        fakeHost,
-        false,
-        async () => {
-          throw new Error('closed during write')
-        }
-      )
+      persistInlineChatOrRollback(ctx, 'sess-unknown-closed', fakeHost, false, async () => {
+        throw new Error('closed during write')
+      })
     ).rejects.toThrow('closed during write')
     expect(deleteSession).not.toHaveBeenCalled()
   })

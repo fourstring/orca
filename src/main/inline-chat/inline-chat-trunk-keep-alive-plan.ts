@@ -7,7 +7,7 @@ import {
   isGitCommitAncestor,
   type InlineChatGitCommandOptions
 } from './inline-chat-anchor-git-commands'
-import { MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE } from './inline-chat-dedup-key'
+import { MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE } from './inline-chat-errors'
 import type { InlineChatAnchorTrackingRecord } from './inline-chat-database-types'
 import type { InlineChatKeepAliveCandidate } from './inline-chat-git-commit-candidates'
 import { KEEP_ALIVE_GIT_CONCURRENCY } from './inline-chat-trunk-eviction-predicates'

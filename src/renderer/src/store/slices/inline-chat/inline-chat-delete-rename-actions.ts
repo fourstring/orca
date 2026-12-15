@@ -6,7 +6,6 @@ import {
   renameInlineChatThread as rpcRenameInlineChatThread
 } from '@/runtime/inline-chat/inline-chat-rpc-client'
 import type { AppState } from '../../types'
-import { transitionInlineChatWindows } from './inline-chat-window-transitions'
 import {
   patchThreadMetadataInResolutions,
   removeAnchorFromResolutions,
@@ -15,7 +14,8 @@ import {
 import {
   commitInlineChatSlicePatch,
   inlineChatSignalCallOptions,
-  resolveInlineChatMutationHost
+  resolveInlineChatMutationHost,
+  transitionInlineChatWindows
 } from './inline-chat-slice-commit'
 import type { InlineChatSlice } from './inline-chat-store-types'
 import {

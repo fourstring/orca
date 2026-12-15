@@ -311,6 +311,7 @@ export type DeleteAnchorExpectedThread = { id: string; sessionId: string }
 
 export type DeleteThreadResult = {
   deleted: boolean
+  conflict?: boolean
   anchorId: string | null
   sessionId: string | null
   anchorDeleted: boolean

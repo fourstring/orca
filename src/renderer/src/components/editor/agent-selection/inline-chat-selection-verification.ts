@@ -98,4 +98,4 @@ export function flushInlineChatDirtySourceIfRegistered(fileId: string | null): v
   flushPendingEditorBuffer(viewIndex, fileId)
 }
 
-export { doesInlineChatSelectionMatchBufferText } from '../../../../../shared/inline-chat/inline-chat-selection-match'
+export { doesInlineChatSelectionMatchBufferText } from '../../../../../shared/inline-chat/inline-chat-path-validation'

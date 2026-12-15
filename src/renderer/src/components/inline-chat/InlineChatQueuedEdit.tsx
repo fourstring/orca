@@ -16,7 +16,7 @@ import type { InlineChatFloatingThreadWindowState } from '@/store/slices/inline-
 import { inlineChatAttachmentPaths, inlineChatMessage } from './inline-chat-attachments'
 import { isInlineChatCurrent } from './inline-chat-floating-owner'
 import { inlineChatCommandError } from './inline-chat-send'
-import { useInlineChatCommandSupport } from './use-inline-chat-command-support'
+import { useInlineChatCommandSupport } from './inline-chat-floating-workspace-path'
 import type { RuntimeClientTarget } from '../../../../shared/remote-runtime/host-catalog/runtime-client-target'
 import type { NativeChatAgent } from '../../../../shared/agent-launch/permissions/agent-chat-permission-support'
 import type { useStructuredAgentSession } from '@/components/native-chat/session/structured/use-structured-agent-session'

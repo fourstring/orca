@@ -1,6 +1,11 @@
 // Publish drafts only after row commit so readers never see changes that can roll back.
 
 import { encodeAgentSessionRecord } from '../../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
+import {
+  hasUnreadableSessionTabsState,
+  protectedSessionIds,
+  protectedSessionTabIds
+} from '../../runtime/agent-session/records/agent-session-records-changed'
 import type {
   AgentSessionStoreState,
   RetiredAgentSessionClaimKey
@@ -18,6 +23,12 @@ import type {
 
 type KeyedRowWrites = { upsert: [key: string, json: string][]; remove: string[] }
 
+export type AgentSessionTabProtectionSnapshot = {
+  unreadable: boolean
+  protectedTabIds: string[]
+  protectedSessionIds: string[]
+}
+
 export type AgentSessionStoreRowWrites = {
   records: KeyedRowWrites
   operations: KeyedRowWrites
@@ -31,6 +42,8 @@ export type AgentSessionStoreRowWrites = {
     background: string[] | null
     /** The one-time background backfill finished in this write. */
     backgroundBackfilled: boolean
+    /** Authoritative unreadable/protected tab metadata observed by the writer. */
+    protection?: AgentSessionTabProtectionSnapshot
   } | null
 }
 
@@ -104,10 +117,11 @@ export function agentSessionStoreRowChanges(
   }
   // The same table object is unchanged: comparing it would walk every tab on each write.
   const tabsChanged =
-    published.sessionTabs && draft.sessionTabs
+    (published.sessionTabs && draft.sessionTabs
       ? published.sessionTabs !== draft.sessionTabs &&
         !published.sessionTabs.equals(draft.sessionTabs)
-      : published.sessionTabs !== draft.sessionTabs
+      : published.sessionTabs !== draft.sessionTabs) ||
+    sessionTabProtectionDiffers(published, draft)
   const tabs = tabsChanged
     ? (draft.sessionTabs?.entries() ?? []).map(([tabId, sessionId]) => ({ tabId, sessionId }))
     : []
@@ -124,6 +138,7 @@ export function agentSessionStoreRowChanges(
   if (!changed) {
     return null
   }
+  const protection = tabsChanged ? readSessionTabProtectionSnapshot(draft) : undefined
   return {
     records,
     operations,
@@ -135,7 +150,8 @@ export function agentSessionStoreRowChanges(
           background: changedBackground(published.sessionTabs, draft.sessionTabs),
           backgroundBackfilled:
             (draft.sessionTabs?.backgroundBackfilled ?? false) &&
-            !(published.sessionTabs?.backgroundBackfilled ?? false)
+            !(published.sessionTabs?.backgroundBackfilled ?? false),
+          ...(protection ? { protection } : {})
         }
       : null
   }
@@ -150,4 +166,110 @@ function changedBackground(
   return before.length === after.length && before.every((id, index) => id === after[index])
     ? null
     : after
+}
+
+function setsEqual(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left.size !== right.size) {
+    return false
+  }
+  for (const item of left) {
+    if (!right.has(item)) {
+      return false
+    }
+  }
+  return true
+}
+
+export function readSessionTabProtectionSnapshot(
+  state: AgentSessionStoreState
+): AgentSessionTabProtectionSnapshot | undefined {
+  const unreadable = hasUnreadableSessionTabsState(state)
+  const tabs = protectedSessionTabIds(state)
+  const sessions = protectedSessionIds(state)
+  if (!unreadable && tabs.size === 0 && sessions.size === 0) {
+    return undefined
+  }
+  return {
+    unreadable,
+    protectedTabIds: [...tabs].sort(),
+    protectedSessionIds: [...sessions].sort()
+  }
+}
+
+export function sessionTabProtectionDiffers(
+  before: AgentSessionStoreState,
+  after: AgentSessionStoreState
+): boolean {
+  return (
+    hasUnreadableSessionTabsState(before) !== hasUnreadableSessionTabsState(after) ||
+    !setsEqual(protectedSessionTabIds(before), protectedSessionTabIds(after)) ||
+    !setsEqual(protectedSessionIds(before), protectedSessionIds(after))
+  )
+}
+
+export function emptyJournalWriterStoreRows(): AgentSessionStoreRowWrites {
+  return {
+    records: { upsert: [], remove: [] },
+    operations: { upsert: [], remove: [] },
+    retiredClaimKeys: null,
+    sessionTabs: null
+  }
+}
+
+export function buildAcknowledgedStoreRows(args: {
+  writes: AgentSessionStoreRowWrites
+  draft: AgentSessionStoreState
+  touchedOperationsRemove: readonly string[]
+  recordIds: readonly string[]
+  operationKeys: readonly string[]
+  tabProtection: AgentSessionTabProtectionSnapshot | undefined
+}): AgentSessionStoreRowWrites {
+  const { writes, draft, touchedOperationsRemove, recordIds, operationKeys, tabProtection } = args
+  const acknowledged: AgentSessionStoreRowWrites = {
+    ...writes,
+    records: { upsert: [...writes.records.upsert], remove: [...writes.records.remove] },
+    operations: {
+      upsert: [...writes.operations.upsert],
+      remove: [...writes.operations.remove, ...touchedOperationsRemove].filter(
+        (key) => !writes.operations.upsert.some(([id]) => id === key)
+      )
+    }
+  }
+  if (tabProtection) {
+    acknowledged.sessionTabs = acknowledged.sessionTabs
+      ? { ...acknowledged.sessionTabs, protection: tabProtection }
+      : {
+          recorded: draft.sessionTabs !== null,
+          tabs: (draft.sessionTabs?.entries() ?? []).map(([tabId, sessionId]) => ({
+            tabId,
+            sessionId
+          })),
+          background: null,
+          backgroundBackfilled: false,
+          protection: tabProtection
+        }
+  }
+  for (const id of recordIds) {
+    if (acknowledged.records.upsert.some(([key]) => key === id)) {
+      continue
+    }
+    const record = draft.records.get(id)
+    if (record) {
+      acknowledged.records.upsert.push([id, JSON.stringify(encodeAgentSessionRecord(record))])
+    } else if (!draft.unreadableRecords.has(id)) {
+      acknowledged.records.remove.push(id)
+    }
+  }
+  for (const key of operationKeys) {
+    if (acknowledged.operations.upsert.some(([id]) => id === key)) {
+      continue
+    }
+    const row = draft.operations.get(key)
+    if (row) {
+      acknowledged.operations.upsert.push([key, JSON.stringify(row)])
+    } else {
+      acknowledged.operations.remove.push(key)
+    }
+  }
+  return acknowledged
 }

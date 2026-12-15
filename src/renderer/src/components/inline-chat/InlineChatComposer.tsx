@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUp, Loader2, Square } from 'lucide-react'
-import { useInlineChatCommandSupport } from './use-inline-chat-command-support'
+import { useInlineChatCommandSupport } from './inline-chat-floating-workspace-path'
 import { isMacPlatform } from '@/components/native-chat/pane/routing/native-chat-shortcut'
 import {
   agentChatPermissionModes,

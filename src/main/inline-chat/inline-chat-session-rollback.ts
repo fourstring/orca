@@ -2,6 +2,7 @@ import type { OrcaChatDeleteResult } from '../../shared/agent-session/chat-delet
 import { journalDomainDatabasePath } from '../native-chat/agent-session-journal/database/journal-host-database'
 import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 import { getStructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
+import type { AgentSessionForgetPurposePolicy } from '../runtime/agent-session/records/agent-session-record-forget'
 import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 import type { InlineChatThreadRecord } from './inline-chat-database-types'
 import { invalidateInlineChatProviderHandleIndex } from './inline-chat-provider-handle-index'
@@ -12,6 +13,7 @@ export type InlineChatSessionDeleteFence = {
   admitDelete?: () => boolean | Promise<boolean>
   isStillEligibleSync?: () => boolean
   singleSessionOnly?: boolean
+  purposePolicy?: AgentSessionForgetPurposePolicy
 }
 
 export type InlineChatRollbackContext = {
@@ -112,12 +114,14 @@ export async function lookupInlineChatThreadBySessionStrict(
   }
 }
 
-/** Roll back a newly created Orca session ONLY when `inline-chats.db` confirms the thread is absent. */
+/** Roll back a newly created Orca session ONLY when `inline-chats.db` confirms writability and absence inside the native lane. */
 export async function rollbackNewlyCreatedSession(
   ctx: InlineChatRollbackContext,
   sessionId: string,
   host: StructuredAgentSessionHost
 ): Promise<void> {
+  const startEpoch = linkageEpochs.get(sessionId) ?? 0
+  const startLinkageCount = activeLinkages.get(sessionId) ?? 0
   const lookup = await lookupInlineChatThreadBySessionStrict(ctx.db, sessionId)
   if (lookup.kind === 'present') {
     invalidateInlineChatBridgeIndex(ctx.domainDbPath, host)
@@ -131,8 +135,66 @@ export async function rollbackNewlyCreatedSession(
     invalidateInlineChatBridgeIndex(ctx.domainDbPath, host)
     return
   }
+  let rollbackOpenGeneration: string
   try {
-    const outcome = await ctx.deleteSession(sessionId, { expectedHost: host })
+    if (!ctx.db.isOpen() || ctx.db.readOnly || ctx.db.fileReplaced) {
+      invalidateInlineChatBridgeIndex(ctx.domainDbPath, host)
+      return
+    }
+    const openState = await ctx.db.verifyWritable()
+    if (openState.readOnly || ctx.db.readOnly || ctx.db.fileReplaced) {
+      invalidateInlineChatBridgeIndex(ctx.domainDbPath, host)
+      return
+    }
+    rollbackOpenGeneration = openState.openGeneration
+  } catch (verifyError) {
+    ctx.logger.warn(
+      `[inline-chat] Preserving session ${sessionId} after write failure because DB writability could not be verified:`,
+      verifyError
+    )
+    invalidateInlineChatBridgeIndex(ctx.domainDbPath, host)
+    return
+  }
+  const isLifetimeValid = (): boolean =>
+    ctx.db.isOpen() &&
+    !ctx.db.readOnly &&
+    !ctx.db.fileReplaced &&
+    ctx.db.openGeneration === rollbackOpenGeneration &&
+    getStructuredAgentSessionHost() === host &&
+    !host.deps.store.readOnly &&
+    (linkageEpochs.get(sessionId) ?? 0) === startEpoch &&
+    (activeLinkages.get(sessionId) ?? 0) <= startLinkageCount
+  const isStillEligibleSync = (): boolean =>
+    isLifetimeValid() &&
+    !host.deps.store.isSessionUnreadable(sessionId) &&
+    host.deps.store.getRecord(sessionId)?.purpose === 'inline-chat'
+  const admitDelete = async (): Promise<boolean> => {
+    if (!isStillEligibleSync()) {
+      return false
+    }
+    try {
+      const existing = await ctx.db.getThreadBySessionId(sessionId, {
+        expectedOpenGeneration: rollbackOpenGeneration,
+        requireWritable: true
+      })
+      return existing === null && isStillEligibleSync()
+    } catch {
+      return false
+    }
+  }
+  if (!(await admitDelete())) {
+    invalidateInlineChatBridgeIndex(ctx.domainDbPath, host)
+    return
+  }
+  try {
+    const outcome = await ctx.deleteSession(sessionId, {
+      expectedHost: host,
+      isDisposed: () => !isLifetimeValid(),
+      isStillEligibleSync,
+      admitDelete,
+      singleSessionOnly: true,
+      purposePolicy: 'inline-chat-only'
+    })
     if (outcome.outcome === 'refused' && outcome.reason !== 'not-found') {
       ctx.logger.warn(
         `[inline-chat] Rollback deleteOrcaChat refused for orphan session ${sessionId}: ${outcome.reason}`
@@ -180,6 +242,7 @@ type ActiveOrphanDeleteEntry = {
 }
 
 const activeLinkages = new Map<string, number>()
+const linkageEpochs = new Map<string, number>()
 const activeOrphanDeletes = new Map<string, ActiveOrphanDeleteEntry>()
 
 export function isInlineChatSessionLinkageActive(sessionId: string): boolean {
@@ -194,6 +257,7 @@ export function markInlineChatSessionLinkageSync(
   if (activeDelete) {
     activeDelete.linkageObserved = true
   }
+  linkageEpochs.set(sessionId, (linkageEpochs.get(sessionId) ?? 0) + 1)
   activeLinkages.set(sessionId, (activeLinkages.get(sessionId) ?? 0) + 1)
   let released = false
   return {

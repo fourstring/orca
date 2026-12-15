@@ -1,3 +1,5 @@
+import { agentSessionRefusalError } from '../../../shared/agent-session/failures/agent-session-wire-refusals'
+import { isAgentSessionSurfaceTabId } from '../../../shared/agent-session/view/agent-session-surface-tab-id'
 import { journalForkAttachmentHeld, journalForkStageHeld } from './journal-fork-stage-state'
 import { journalChatBusy } from './journal-forgotten-chats'
 import { clearSuccessor } from '../../runtime/agent-session/records/agent-session-sender-identity-revision'
@@ -7,9 +9,10 @@ import {
 } from './journal-writer-operation-expiry'
 import { copyAgentSessionStoreCache } from '../../runtime/agent-session/records/agent-session-store-cache'
 import { journalDomainPublicCursor } from './journal-domain-context-replacement'
+import type { SqliteRow } from '../../sqlite/sqlite-statement'
+import { hasSingleSessionClearConflict } from '../../runtime/agent-session/records/agent-session-background-meta'
 import {
   AGENT_SESSION_RECORD_SELECT_COLUMNS,
-  AMBIGUOUS_AGENT_SESSION_RECORD_SQL,
   loadSelectedAgentSessionRecordRow
 } from '../../runtime/agent-session/records/agent-session-record-rows'
 import type Database from '../../sqlite/sync-database'
@@ -19,9 +22,9 @@ import {
 } from '../../runtime/agent-session/records/agent-session-records-changed'
 import {
   agentSessionTabIndexMayHold,
-  loadAgentSessionStoreTabsWithStatus
+  loadAgentSessionStoreTabsWithStatus,
+  validateAgentSessionStoreTabsWrite
 } from '../../runtime/agent-session/records/agent-session-tab-index-holds'
-import { encodeAgentSessionRecord } from '../../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
 import {
   applyAgentSessionStoreMutation,
   agentSessionStoreMutationKeys,
@@ -29,7 +32,10 @@ import {
 } from '../../runtime/agent-session/records/agent-session-store-mutation'
 import {
   agentSessionStoreRowChanges,
-  type AgentSessionStoreRowWrites
+  buildAcknowledgedStoreRows,
+  emptyJournalWriterStoreRows,
+  type AgentSessionStoreRowWrites,
+  type AgentSessionTabProtectionSnapshot
 } from './journal-writer-store-row-changes'
 import type { AgentSessionStoreState } from '../../runtime/agent-session/records/agent-session-store-state'
 import { JournalSqlScope } from './journal-sql-scope'
@@ -40,22 +46,24 @@ import {
   type AgentSessionRuntimeFacts
 } from '../../runtime/agent-session/records/agent-session-runtime-attribution'
 
-export function emptyJournalWriterStoreRows(): AgentSessionStoreRowWrites {
-  return {
-    records: { upsert: [], remove: [] },
-    operations: { upsert: [], remove: [] },
-    retiredClaimKeys: null,
-    sessionTabs: null
-  }
-}
+export { emptyJournalWriterStoreRows }
+
+export type TargetedRecordRowLoader = (
+  db: Database.Database,
+  selectColumns: string,
+  onRow: (row: SqliteRow) => void,
+  recordIds: readonly string[],
+  identity: { adoptedNativeId?: string; missingPermission?: boolean }
+) => void
 
 /** No row draft survives this source group; SQLite owns composition and rollback. */
 export function resolveJournalWriterStoreMutation(
   db: Database.Database,
   mutation: AgentSessionStoreMutation,
   at: number | undefined,
-  planMode?: 'default' | 'plan',
-  runtime?: AgentSessionRuntimeFacts
+  planMode: 'default' | 'plan' | undefined,
+  runtime: AgentSessionRuntimeFacts | undefined,
+  loadTargetedRows: TargetedRecordRowLoader
 ): {
   writes: AgentSessionStoreRowWrites
   acknowledged: AgentSessionStoreRowWrites
@@ -69,6 +77,16 @@ export function resolveJournalWriterStoreMutation(
   ) {
     throw new Error('fork stage owns this child founding')
   }
+  if (
+    mutation.kind === 'command' &&
+    mutation.command.kind === 'tab-visibility' &&
+    mutation.command.tabId !== undefined &&
+    !isAgentSessionSurfaceTabId(mutation.command.tabId)
+  ) {
+    throw agentSessionRefusalError('agent_session_operation_invalid', {
+      reason: 'requestMalformed'
+    })
+  }
   const state: AgentSessionStoreState = {
     records: new Map(),
     operations: new Map(),
@@ -78,6 +96,7 @@ export function resolveJournalWriterStoreMutation(
   }
   const touched = emptyJournalWriterStoreRows()
   const identity = agentSessionStoreMutationKeys(mutation)
+  let tabProtection: AgentSessionTabProtectionSnapshot | undefined
   // Main's word that a forgotten chat holds no tab is checked here; any doubt loads the index.
   if (
     identity.tabs ||
@@ -87,45 +106,43 @@ export function resolveJournalWriterStoreMutation(
   ) {
     const tabsLoad = loadAgentSessionStoreTabsWithStatus(db)
     state.sessionTabs = tabsLoad.sessionTabs
-    if (tabsLoad.hasUnreadableEntries || tabsLoad.protectedTabIds.size > 0) {
-      markStoreStateSessionTabsUnreadable(state, tabsLoad.protectedTabIds)
+    if (
+      tabsLoad.hasUnreadableEntries ||
+      tabsLoad.protectedTabIds.size > 0 ||
+      tabsLoad.protectedSessionIds.size > 0
+    ) {
+      markStoreStateSessionTabsUnreadable(
+        state,
+        tabsLoad.protectedTabIds,
+        tabsLoad.protectedSessionIds
+      )
+      tabProtection = {
+        unreadable: tabsLoad.hasUnreadableEntries,
+        protectedTabIds: [...tabsLoad.protectedTabIds].sort(),
+        protectedSessionIds: [...tabsLoad.protectedSessionIds].sort()
+      }
     }
   }
   const recordIds = [
     ...identity.recordIds,
     ...(state.sessionTabs === null ? (identity.legacyRecordIds ?? []) : [])
   ]
-  const extraPredicates: string[] = []
-  if (identity.adoptedNativeId !== undefined) {
-    extraPredicates.push('adopted_native_id = ?')
-  }
-  if (identity.missingPermission) {
-    extraPredicates.push(`CASE WHEN NOT (${AMBIGUOUS_AGENT_SESSION_RECORD_SQL})
-      THEN json_type(record_json,'$.permissionMode') IS NULL ELSE 0 END`)
-  }
-  if (extraPredicates.length > 0) {
-    extraPredicates.push("typeof(session_id) != 'text'")
-  }
-  const recordIdsJson = JSON.stringify(recordIds)
-  for (const row of db
-    .prepare(`SELECT ${AGENT_SESSION_RECORD_SELECT_COLUMNS} FROM agent_session_records
-      WHERE session_id IN (SELECT value FROM json_each(?))
-        OR CAST(session_id AS BLOB) IN (SELECT CAST(value AS BLOB) FROM json_each(?))
-        ${extraPredicates.map((predicate) => `OR (${predicate})`).join(' ')} ORDER BY rowid`)
-    .all(
-      recordIdsJson,
-      recordIdsJson,
-      ...(identity.adoptedNativeId !== undefined ? [identity.adoptedNativeId] : [])
-    )) {
-    loadSelectedAgentSessionRecordRow(state, row, false)
-  }
+  loadTargetedRows(
+    db,
+    AGENT_SESSION_RECORD_SELECT_COLUMNS,
+    (row) => {
+      loadSelectedAgentSessionRecordRow(state, row, false)
+    },
+    recordIds,
+    identity
+  )
   const loadRecord = (id: string) => {
     for (const row of db
       .prepare(
         `SELECT ${AGENT_SESSION_RECORD_SELECT_COLUMNS} FROM agent_session_records
-         WHERE session_id = ? OR CAST(session_id AS BLOB) = CAST(? AS BLOB) ORDER BY rowid`
+         WHERE session_id IN (?, ?) ORDER BY rowid`
       )
-      .all(id, id)) {
+      .all(id, Buffer.from(id, 'utf8'))) {
       loadSelectedAgentSessionRecordRow(state, row, false)
     }
   }
@@ -197,10 +214,12 @@ export function resolveJournalWriterStoreMutation(
       journalChatBusy(db, mutation.command.sessionId, mutation.command.idleBefore)) ||
       (mutation.command.kind === 'forget-chat' &&
         // Only a fork reading it holds a stopped chat; its queued text goes with it.
-        mutation.command.sessionIds.some(
+        (mutation.command.sessionIds.some(
           (sessionId) =>
             journalForkStageHeld(db, sessionId) || journalForkAttachmentHeld(db, sessionId)
-        )))
+        ) ||
+          (mutation.command.singleSessionOnly === true &&
+            hasSingleSessionClearConflict(db, state, mutation.command.sessionIds)))))
   let value = sleepingWithPendingInput
     ? null
     : forgetRefused
@@ -248,38 +267,17 @@ export function resolveJournalWriterStoreMutation(
   }
   const changed = agentSessionStoreRowChanges(state, draft)
   const writes = changed ?? emptyJournalWriterStoreRows()
-  const acknowledged = {
-    ...writes,
-    records: { upsert: [...writes.records.upsert], remove: [...writes.records.remove] },
-    operations: {
-      upsert: [...writes.operations.upsert],
-      remove: [...writes.operations.remove, ...touched.operations.remove].filter(
-        (key) => !writes.operations.upsert.some(([id]) => id === key)
-      )
-    }
+  if (writes.sessionTabs !== null) {
+    validateAgentSessionStoreTabsWrite(db, writes.sessionTabs)
   }
-  for (const id of identity.recordIds) {
-    if (acknowledged.records.upsert.some(([key]) => key === id)) {
-      continue
-    }
-    const record = draft.records.get(id)
-    if (record) {
-      acknowledged.records.upsert.push([id, JSON.stringify(encodeAgentSessionRecord(record))])
-    } else if (!draft.unreadableRecords.has(id)) {
-      acknowledged.records.remove.push(id)
-    }
-  }
-  for (const key of operationKeys) {
-    if (acknowledged.operations.upsert.some(([id]) => id === key)) {
-      continue
-    }
-    const row = draft.operations.get(key)
-    if (row) {
-      acknowledged.operations.upsert.push([key, JSON.stringify(row)])
-    } else {
-      acknowledged.operations.remove.push(key)
-    }
-  }
+  const acknowledged = buildAcknowledgedStoreRows({
+    writes,
+    draft,
+    touchedOperationsRemove: touched.operations.remove,
+    recordIds: identity.recordIds,
+    operationKeys,
+    tabProtection
+  })
   return {
     writes,
     acknowledged,

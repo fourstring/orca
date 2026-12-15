@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import Database from '../../sqlite/sync-database'
 import { migrateJournalDomainSchema } from './journal-domain-schema'
@@ -6,8 +9,14 @@ import { applyJournalSqlMaintenance } from './journal-sql-maintenance'
 import { readJournalSqlDatabase } from './journal-sql-database-read'
 import { JournalSqlBackgroundMaintenance } from './journal-sql-background-maintenance'
 import { JournalSqlActivity } from './journal-sql-activity'
+import { pruneJournalWriterOperations } from './journal-writer-operation-expiry'
 import { encodeAgentSessionRecord } from '../../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
 import type { AgentSessionRecord } from '../../../shared/agent-session/lifecycle/agent-session-record'
+import {
+  installAgentSessionStoreRows,
+  loadAgentSessionStoreRows
+} from '../../runtime/agent-session/records/agent-session-record-rows'
+import { agentSessionTabIndexMayHold } from '../../runtime/agent-session/records/agent-session-tab-index-holds'
 import { agentSessionRecordFixture } from '../testing/agent-session-record-test-fixture'
 
 const IDLE_BEFORE = 10_000
@@ -21,9 +30,13 @@ const LOCATION = {
 const RELEASED_LEASE = agentSessionRecordFixture({ sessionId: 'gone-chat' }).lease
 
 const databases: Database.Database[] = []
+const tempDirs: string[] = []
 afterEach(() => {
   for (const db of databases.splice(0)) {
     db.close()
+  }
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 
@@ -312,4 +325,286 @@ it.each(refusals)('keeps a chat when $name', ({ gone, arrange, location }) => {
   expect(count(db, "agent_session_records WHERE session_id='gone-chat'")).toBe(1)
   expect(count(db, "agent_session_tabs WHERE session_id='gone-chat'")).toBe(1)
   expect(count(db, "agent_session_store_meta WHERE key LIKE 'journal.forgotten-chat:%'")).toBe(0)
+})
+
+it('Stage 2 R7 P2-5: handles full 64-bit SQLite rowid > MAX_SAFE_INTEGER on records and expired operations without RangeError', () => {
+  const db = new Database(':memory:')
+  databases.push(db)
+  migrateJournalDomainSchema(db)
+  const bigRecordId = '11111111-1111-4111-8111-111111111111'
+  const record = agentSessionRecordFixture({
+    sessionId: bigRecordId,
+    createdAt: 5_000,
+    location: LOCATION
+  })
+  db.prepare(
+    'INSERT INTO agent_session_records(rowid, session_id, record_json) VALUES(9007199254740993, ?, ?)'
+  ).run(bigRecordId, JSON.stringify(encodeAgentSessionRecord(record)))
+  const expiredTs = 1_700_000_001_000
+  const expiredOpId = `${expiredTs}-${'a'.repeat(32)}`
+  const expiredKey = `caller-1\u0000${expiredOpId}`
+  const expiredRow = {
+    callerKey: 'caller-1',
+    operationId: expiredOpId,
+    fingerprint: 'fp-1',
+    operationTimestamp: expiredTs,
+    recordedAt: expiredTs,
+    expiresAt: expiredTs + 1_000,
+    outcome: { status: 'succeeded', sessionId: bigRecordId }
+  }
+  db.prepare(
+    'INSERT INTO agent_session_operations(rowid, operation_key, row_json) VALUES(9007199254740993, ?, ?)'
+  ).run(expiredKey, JSON.stringify(expiredRow))
+
+  const loaded = loadAgentSessionStoreRows(db)
+  expect(loaded.records.get(bigRecordId)?.sessionId).toBe(bigRecordId)
+  expect(loaded.unreadableRecords.size).toBe(0)
+  const pruneNow = expiredTs + 10_000
+  expect(pruneJournalWriterOperations(db, pruneNow)).toEqual([expiredKey])
+  expect(count(db, 'agent_session_operations')).toBe(0)
+
+  // Re-insert expired row at int64 rowid and run unrelated global admission through writer effect.
+  db.prepare(
+    'INSERT INTO agent_session_operations(rowid, operation_key, row_json) VALUES(9007199254740993, ?, ?)'
+  ).run(expiredKey, JSON.stringify(expiredRow))
+  const freshOpId = `${pruneNow}-${'b'.repeat(32)}`
+  const admitted = inTransaction(db, () =>
+    applyJournalWriterEffect(db, '/state', {
+      kind: 'store',
+      mutation: {
+        input: {
+          kind: 'command',
+          command: {
+            kind: 'global-admit',
+            args: {
+              callerKey: 'caller-2',
+              operationId: freshOpId,
+              fingerprint: 'fp-fresh',
+              now: pruneNow
+            }
+          }
+        }
+      }
+    })
+  )
+  expect(admitted).toMatchObject({ kind: 'store', value: { decision: 'admit' } })
+  expect(
+    db
+      .prepare('SELECT COUNT(*) AS c FROM agent_session_operations WHERE operation_key = ?')
+      .get(expiredKey)?.c
+  ).toBe(0)
+})
+
+it('Stage 2 R7 P2-6: executes zero full-table scans on tabless forgets, renames, single-session deletes, and operation lookups while invalidating on same-conn and external writes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orca-r7-p2-6-'))
+  tempDirs.push(dir)
+  const dbPath = join(dir, 'agent-session-domain.db')
+  const db = new Database(dbPath)
+  databases.push(db)
+  migrateJournalDomainSchema(db)
+  db.exec(
+    "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
+  )
+  const insRecord = db.prepare(
+    'INSERT INTO agent_session_records(session_id, record_json) VALUES(?, ?)'
+  )
+  const insTab = db.prepare('INSERT INTO agent_session_tabs VALUES(?, ?, ?)')
+  for (let i = 0; i < 512; i += 1) {
+    const id = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
+    insTab.run(`tab-${i}`, id, i)
+  }
+  const tablessIds = [
+    '11111111-1111-4111-8111-111111111111',
+    '22222222-2222-4222-8222-222222222222',
+    '33333333-3333-4333-8333-333333333333'
+  ]
+  const keptId = '44444444-4444-4444-8444-444444444444'
+  const singleDeleteId = '55555555-5555-4555-8555-555555555555'
+  for (const id of [...tablessIds, keptId, singleDeleteId]) {
+    const base = agentSessionRecordFixture({ sessionId: id, createdAt: 5_000, location: LOCATION })
+    insRecord.run(
+      id,
+      JSON.stringify(
+        encodeAgentSessionRecord({
+          ...base,
+          updatedAt: 20_000,
+          lease: { ...base.lease, lastRenewedAt: 20_000 }
+        })
+      )
+    )
+  }
+  const opBaseTs = 1_700_000_000_000
+  const opNow = opBaseTs + 30_000
+  const insOp = db.prepare(
+    'INSERT INTO agent_session_operations(operation_key, row_json) VALUES(?, ?)'
+  )
+  for (let i = 0; i < 16; i += 1) {
+    const opId = `${opBaseTs}-${String(i).padStart(32, '0')}`
+    insOp.run(
+      `caller-${i}\u0000${opId}`,
+      JSON.stringify({
+        callerKey: `caller-${i}`,
+        operationId: opId,
+        fingerprint: `fp-${i}`,
+        operationTimestamp: opBaseTs,
+        recordedAt: opBaseTs,
+        expiresAt: opBaseTs + 86_400_000,
+        outcome: { status: 'succeeded', sessionId: keptId }
+      })
+    )
+  }
+  // Normal startup install seeds all snapshot caches.
+  installAgentSessionStoreRows(db)
+
+  const rawPrepare = db.prepare.bind(db)
+  const plans: string[] = []
+  const inspectStmt = (sql: string, args: Parameters<ReturnType<typeof rawPrepare>['all']>) => {
+    if (/^\s*SELECT\b/i.test(sql)) {
+      const detail = rawPrepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...args)
+        .map((row) => String(row.detail))
+        .join(' | ')
+      plans.push(detail)
+    }
+  }
+  db.prepare = (sql: string) => {
+    const stmt = rawPrepare(sql)
+    return {
+      get: (...args) => {
+        inspectStmt(sql, args)
+        return stmt.get(...args)
+      },
+      all: (...args) => {
+        inspectStmt(sql, args)
+        return stmt.all(...args)
+      },
+      run: (...args) => stmt.run(...args),
+      iterate: (...args) => stmt.iterate(...args),
+      setReadBigInts: (enabled) => stmt.setReadBigInts(enabled)
+    }
+  }
+
+  for (const sessionId of tablessIds) {
+    const res = inTransaction(db, () =>
+      applyJournalWriterEffect(db, '/state', {
+        kind: 'store',
+        mutation: {
+          input: {
+            kind: 'command',
+            command: {
+              kind: 'forget-idle',
+              sessionId,
+              location: LOCATION,
+              idleBefore: IDLE_BEFORE,
+              legacyTabIds: [],
+              tabless: true
+            }
+          }
+        }
+      })
+    )
+    expect(res).toMatchObject({ kind: 'store', value: true })
+  }
+  // Plain rename, per-key operation lookup, global operation admission, and single-session forget-chat.
+  inTransaction(db, () =>
+    applyJournalWriterEffect(db, '/state', {
+      kind: 'store',
+      mutation: {
+        input: {
+          kind: 'record',
+          sessionId: keptId,
+          command: { kind: 'name', name: 'Renamed', now: 30_000 }
+        }
+      }
+    })
+  )
+  const replayed = inTransaction(db, () =>
+    applyJournalWriterEffect(db, '/state', {
+      kind: 'store',
+      mutation: {
+        input: {
+          kind: 'command',
+          command: {
+            kind: 'admit',
+            args: {
+              callerKey: 'caller-0',
+              operationId: `${opBaseTs}-${'0'.repeat(32)}`,
+              fingerprint: 'fp-0',
+              now: opNow
+            }
+          }
+        }
+      }
+    })
+  )
+  expect(replayed).toMatchObject({ kind: 'store', value: { decision: 'replay' } })
+  const admittedGlobal = inTransaction(db, () =>
+    applyJournalWriterEffect(db, '/state', {
+      kind: 'store',
+      mutation: {
+        input: {
+          kind: 'command',
+          command: {
+            kind: 'global-admit',
+            args: {
+              callerKey: 'caller-new',
+              operationId: `${opNow}-${'f'.repeat(32)}`,
+              fingerprint: 'fp-new',
+              now: opNow
+            }
+          }
+        }
+      }
+    })
+  )
+  expect(admittedGlobal).toMatchObject({ kind: 'store', value: { decision: 'admit' } })
+  expect(
+    plans.filter((detail) =>
+      /SCAN (?:agent_session_tabs|agent_session_records|agent_session_operations)\b/.test(detail)
+    )
+  ).toEqual([])
+
+  const beforeSingleDelete = plans.length
+  const deletedSingle = inTransaction(db, () =>
+    applyJournalWriterEffect(db, '/state', {
+      kind: 'store',
+      mutation: {
+        input: {
+          kind: 'command',
+          command: {
+            kind: 'forget-chat',
+            chatId: singleDeleteId,
+            sessionIds: [singleDeleteId],
+            conversations: [],
+            legacyTabIds: [],
+            singleSessionOnly: true
+          }
+        }
+      }
+    })
+  )
+  expect(deletedSingle).toMatchObject({ kind: 'store', value: true })
+
+  db.prepare = rawPrepare
+  const singleDeletePlans = plans.slice(beforeSingleDelete)
+  expect(
+    singleDeletePlans.filter((detail) =>
+      /SCAN (?:agent_session_records|agent_session_operations)\b/.test(detail)
+    )
+  ).toEqual([])
+  expect(
+    singleDeletePlans.some((detail) => detail.includes('idx_agent_session_clear_successor'))
+  ).toBe(true)
+
+  // External connection mutation bumps PRAGMA data_version and immediately invalidates all snapshot caches.
+  const ext = new Database(dbPath)
+  databases.push(ext)
+  ext.prepare("INSERT INTO agent_session_tabs VALUES ('ext-corrupt', ?, 1.5)").run(keptId)
+  expect(agentSessionTabIndexMayHold(db, '66666666-6666-4666-8666-666666666666')).toBe(true)
+  ext.prepare("DELETE FROM agent_session_tabs WHERE tab_id = 'ext-corrupt'").run()
+  expect(agentSessionTabIndexMayHold(db, '66666666-6666-4666-8666-666666666666')).toBe(false)
+
+  // Same-connection raw SQL mutation bumps total_changes() and immediately invalidates snapshot cache.
+  db.prepare("INSERT INTO agent_session_tabs VALUES ('local-corrupt', ?, 1.5)").run(keptId)
+  expect(agentSessionTabIndexMayHold(db, '66666666-6666-4666-8666-666666666666')).toBe(true)
 })

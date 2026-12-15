@@ -3,6 +3,7 @@
 // its journal rows page out in the background. Workers it started, memory, items, connector threads
 // and the agent's own transcript stay.
 import type { AgentSessionRecord } from '../../../shared/agent-session/lifecycle/agent-session-record'
+import type { AgentSessionForgetPurposePolicy } from '../../runtime/agent-session/records/agent-session-record-forget'
 import { isOrcaSessionId } from '../../../shared/agent-session/identity/orca-session-address'
 import { isBotGroupMemberSession } from '../../../shared/bots/bot-group'
 import type { OrcaChatDeleteResult } from '../../../shared/agent-session/chat-deletion/orca-chat-delete'
@@ -43,6 +44,7 @@ export type DeleteOrcaChatOptions = {
   isStillEligibleSync?: () => boolean
   /** Refuse any `/clear` lineage expansion beyond the single proven session (used by orphan deletion). */
   singleSessionOnly?: boolean
+  purposePolicy?: AgentSessionForgetPurposePolicy
 }
 
 const isFencedBeforeHost = (options?: DeleteOrcaChatOptions): boolean =>
@@ -51,11 +53,7 @@ const isFencedBeforeHost = (options?: DeleteOrcaChatOptions): boolean =>
   (options?.expectedHost !== undefined && getStructuredAgentSessionHost() !== options.expectedHost)
 
 const sameKeptRelay = (a?: KeptProviderRelay, b?: KeptProviderRelay): boolean =>
-  a === b ||
-  (a !== undefined &&
-    b !== undefined &&
-    a.info.relayId === b.info.relayId &&
-    a.channel === b.channel)
+  a === b || (Boolean(a && b) && a!.info.relayId === b!.info.relayId && a!.channel === b!.channel)
 
 function chatLineage(host: Host, sessionId: string) {
   const { store } = host.deps
@@ -81,6 +79,7 @@ const isSingleSessionLineage = (host: Host, id: string, chat: ReturnType<typeof 
   chat.records[0]?.sessionId === id &&
   clearReplacementId(chat.records[0]) === null &&
   (host.deps.store.listClearedFrom?.(id).length ?? 0) === 0 &&
+  host.deps.store.hasUnparseableClearPredecessors?.() !== true &&
   !host.deps.store.listRecords().some((record) => clearReplacementId(record) === id)
 
 function chatConversations(records: readonly AgentSessionRecord[]): DeletedChatConversation[] {
@@ -167,7 +166,6 @@ export async function deleteOrcaChat(
   if (!host || fenced()) {
     return unavailable
   }
-  // Post-commit lifetime fence: never re-runs deleted-record eligibility after `forgetChat` succeeds.
   const postCommitCurrent = () =>
     options?.isDisposed?.() !== true &&
     getStructuredAgentSessionHost() === host &&
@@ -181,7 +179,6 @@ export async function deleteOrcaChat(
   }
   const hasOpenDispatch = (recs: readonly AgentSessionRecord[]) =>
     recs.some((record) => host.deps.hasOpenDispatch?.(record) === true)
-
   const chat = chatLineage(host, sessionId)
   if (!chat) {
     return { outcome: 'refused', reason: 'not-found' }
@@ -267,7 +264,13 @@ export async function deleteOrcaChat(
       }
       capturedRelays = new Map(sessionIds.map((id) => [id, keptProviderRelay(id)]))
       const forgotten = await host.deps.store
-        .forgetChat({ chatId: chat.root, sessionIds, conversations: chatConversations(current) })
+        .forgetChat({
+          chatId: chat.root,
+          sessionIds,
+          conversations: chatConversations(current),
+          purposePolicy: options?.purposePolicy,
+          singleSessionOnly: options?.singleSessionOnly
+        })
         .catch((error: unknown) => {
           console.warn('[chat-delete] the chat store refused the delete', error)
           return false
@@ -277,7 +280,7 @@ export async function deleteOrcaChat(
       }
       if (postCommitCurrent()) {
         host.mutations.removeStatus(
-          chat.records.map(({ sessionId: id, provider }) => ({ sessionId: id, agent: provider }))
+          chat.records.map(({ sessionId: id, provider: agent }) => ({ sessionId: id, agent }))
         )
       }
       return 'forgotten'
@@ -285,12 +288,8 @@ export async function deleteOrcaChat(
 
   let committed: Commit = 'reopened'
   for (let attempt = 0; attempt < STOP_ATTEMPTS && committed === 'reopened'; attempt++) {
-    if (
-      (attempt > 0 && !allowsLineage(chatLineage(host, sessionId))) ||
-      !(await admitStep()) ||
-      !(await stopChat()) ||
-      fenced()
-    ) {
+    const allowed = attempt === 0 || allowsLineage(chatLineage(host, sessionId))
+    if (!allowed || !(await admitStep()) || !(await stopChat()) || fenced()) {
       return unavailable
     }
     committed = await commit()

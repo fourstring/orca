@@ -21,7 +21,7 @@ import {
   providerHistoryOwnershipKey
 } from '../ai-vault/structured-sessions/history-row-ownership-lookup'
 import type { DomainProviderHandleRow } from './db-worker/inline-chat-db-worker-protocol'
-import { extractInlineChatTranscriptCandidateIds } from './inline-chat-transcript-candidate-ids'
+import { extractInlineChatTranscriptCandidateIds } from './inline-chat-runtime-db-paths'
 
 export type InlineChatProviderHandleEntry = {
   readonly sessionId: string

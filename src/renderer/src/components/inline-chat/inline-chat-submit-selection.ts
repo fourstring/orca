@@ -1,7 +1,7 @@
 import {
   doesInlineChatSelectionMatchBufferText,
   doesInlineChatSelectionMatchLines
-} from '../../../../shared/inline-chat/inline-chat-selection-match'
+} from '../../../../shared/inline-chat/inline-chat-path-validation'
 import { resolveInlineChatSelectionEligibility } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
 import { flushInlineChatDirtySourceIfRegistered } from '@/components/editor/agent-selection/inline-chat-selection-verification'
 import { useAppStore } from '@/store'

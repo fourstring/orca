@@ -17,7 +17,7 @@ import {
 import {
   routeStructuredAgentSessionTurnContext,
   type RouteStructuredAgentSessionTurnContextDeps
-} from './inline-chat-turn-context-router'
+} from './inline-chat-errors'
 import {
   buildInlineChatDeliveredInstructionsContext,
   evaluateInlineChatInstructionsDelivery,

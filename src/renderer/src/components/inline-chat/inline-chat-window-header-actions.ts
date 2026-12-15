@@ -12,7 +12,7 @@ import {
   extractInlineChatActionError,
   formatInlineChatDeleteError,
   isInlineChatDeleteRefusedResult
-} from './inline-chat-window-header-errors'
+} from './inline-chat-floating-fork-mutation'
 import type { InlineChatWindowHeaderBusyAction } from './InlineChatWindowHeaderSwitcher'
 
 type InFlightAction = InlineChatWindowHeaderBusyAction & { token: number }

@@ -1,6 +1,7 @@
 import { agentSessionRefusalError } from '../../../../shared/agent-session/failures/agent-session-wire-refusals'
 import { structuredAgentSessionTabId } from '../../../../shared/agent-session/view/structured-agent-session-projection'
 import type { AgentSessionStoreRowWrites } from '../../../native-chat/agent-session-journal/journal-writer-store-row-changes'
+import { isReadableAgentSessionStoreTab } from './agent-session-store-row-rules'
 import type { AgentSessionStoreState } from './agent-session-store-state'
 import type { AgentSessionTabTable } from './agent-session-tab-table'
 
@@ -105,10 +106,12 @@ const UNREADABLE_TAB_ENTRIES_PROP = 'hasUnreadableEntries'
 const UNREADABLE_STATE_TABS_PROP = 'hasUnreadableSessionTabs'
 const PROTECTED_TAB_IDS_PROP = 'protectedTabIds'
 const PROTECTED_STATE_TABS_PROP = 'protectedSessionTabIds'
+const PROTECTED_SESSION_IDS_PROP = 'protectedSessionIds'
 
 const tableProtectedTabIds = new WeakMap<AgentSessionTabTable, Set<string>>()
+const tableProtectedSessionIds = new WeakMap<AgentSessionTabTable, Set<string>>()
 
-function readTabIdSet(
+function readIdSet(
   target: AgentSessionStoreState | AgentSessionTabTable | null,
   prop: string
 ): Set<string> | null {
@@ -128,69 +131,78 @@ function readTabIdSet(
   return ids
 }
 
-function mergeTabIdSets(
-  existing: ReadonlySet<string> | null,
-  added?: Iterable<string>
-): Set<string> {
+function mergeIdSets(existing: ReadonlySet<string> | null, added?: Iterable<string>): Set<string> {
   const merged = new Set<string>(existing ?? [])
   if (added) {
-    for (const tabId of added) {
-      merged.add(tabId)
+    for (const id of added) {
+      merged.add(id)
     }
   }
   return merged
 }
 
 export function protectedSessionTabIds(state: AgentSessionStoreState): Set<string> {
-  const merged = mergeTabIdSets(readTabIdSet(state, PROTECTED_STATE_TABS_PROP))
   const fromTable = state.sessionTabs
     ? (tableProtectedTabIds.get(state.sessionTabs) ??
-      readTabIdSet(state.sessionTabs, PROTECTED_TAB_IDS_PROP))
+      readIdSet(state.sessionTabs, PROTECTED_TAB_IDS_PROP))
     : null
-  if (fromTable) {
-    for (const tabId of fromTable) {
-      merged.add(tabId)
-    }
-  }
-  return merged
+  return mergeIdSets(readIdSet(state, PROTECTED_STATE_TABS_PROP), fromTable ?? undefined)
+}
+
+export function protectedSessionIds(state: AgentSessionStoreState): Set<string> {
+  const fromTable = state.sessionTabs
+    ? (tableProtectedSessionIds.get(state.sessionTabs) ??
+      readIdSet(state.sessionTabs, PROTECTED_SESSION_IDS_PROP))
+    : null
+  return mergeIdSets(readIdSet(state, PROTECTED_SESSION_IDS_PROP), fromTable ?? undefined)
 }
 
 export function markTabTableUnreadable(
   table: AgentSessionTabTable,
-  protectedTabIds?: Iterable<string>
+  protectedTabIds?: Iterable<string>,
+  protectedSessions?: Iterable<string>
 ): void {
-  const existing = tableProtectedTabIds.get(table) ?? readTabIdSet(table, PROTECTED_TAB_IDS_PROP)
+  const existingTabs = tableProtectedTabIds.get(table) ?? readIdSet(table, PROTECTED_TAB_IDS_PROP)
+  const existingSessions =
+    tableProtectedSessionIds.get(table) ?? readIdSet(table, PROTECTED_SESSION_IDS_PROP)
   if (tabTableHasUnreadableEntries(table)) {
     if (protectedTabIds) {
-      const target = existing ?? new Set<string>()
+      const target = existingTabs ?? new Set<string>()
       for (const tabId of protectedTabIds) {
         target.add(tabId)
       }
-      if (!tableProtectedTabIds.has(table)) {
-        tableProtectedTabIds.set(table, target)
+      tableProtectedTabIds.set(table, target)
+      Object.assign(table, { [PROTECTED_TAB_IDS_PROP]: target })
+    }
+    if (protectedSessions) {
+      const target = existingSessions ?? new Set<string>()
+      for (const sessionId of protectedSessions) {
+        target.add(sessionId)
       }
-      if (!existing) {
-        Object.assign(table, { [PROTECTED_TAB_IDS_PROP]: target })
-      }
+      tableProtectedSessionIds.set(table, target)
+      Object.assign(table, { [PROTECTED_SESSION_IDS_PROP]: target })
     }
     return
   }
-  const protectedIds = mergeTabIdSets(existing, protectedTabIds)
-  tableProtectedTabIds.set(table, protectedIds)
+  const protectedTabs = mergeIdSets(existingTabs, protectedTabIds)
+  const protectedSessionSet = mergeIdSets(existingSessions, protectedSessions)
+  tableProtectedTabIds.set(table, protectedTabs)
+  tableProtectedSessionIds.set(table, protectedSessionSet)
   const baseClone = table.clone
   const baseShow = table.show
   Object.assign(table, {
     [UNREADABLE_TAB_ENTRIES_PROP]: true,
-    [PROTECTED_TAB_IDS_PROP]: protectedIds,
+    [PROTECTED_TAB_IDS_PROP]: protectedTabs,
+    [PROTECTED_SESSION_IDS_PROP]: protectedSessionSet,
     clone(this: AgentSessionTabTable): AgentSessionTabTable {
       const copy = baseClone.call(this)
-      markTabTableUnreadable(copy, protectedIds)
+      markTabTableUnreadable(copy, protectedTabs, protectedSessionSet)
       return copy
     },
     show(this: AgentSessionTabTable, sessionId: string, tabId?: string): void {
       if (this.tabIdFor(sessionId) === undefined) {
         const target = tabId ?? structuredAgentSessionTabId(sessionId)
-        if (protectedIds.has(target)) {
+        if (protectedTabs.has(target) || protectedSessionSet.has(sessionId)) {
           throw agentSessionRefusalError('agent_session_conflict', { reason: 'tabIdTaken' })
         }
       }
@@ -208,12 +220,19 @@ export function tabTableHasUnreadableEntries(table: AgentSessionTabTable | null)
 
 export function markStoreStateSessionTabsUnreadable(
   state: AgentSessionStoreState,
-  protectedTabIds?: Iterable<string>
+  protectedTabIds?: Iterable<string>,
+  protectedSessions?: Iterable<string>
 ): void {
-  const merged = mergeTabIdSets(readTabIdSet(state, PROTECTED_STATE_TABS_PROP), protectedTabIds)
   Object.assign(state, {
     [UNREADABLE_STATE_TABS_PROP]: true,
-    [PROTECTED_STATE_TABS_PROP]: merged
+    [PROTECTED_STATE_TABS_PROP]: mergeIdSets(
+      readIdSet(state, PROTECTED_STATE_TABS_PROP),
+      protectedTabIds
+    ),
+    [PROTECTED_SESSION_IDS_PROP]: mergeIdSets(
+      readIdSet(state, PROTECTED_SESSION_IDS_PROP),
+      protectedSessions
+    )
   })
 }
 
@@ -221,13 +240,14 @@ export function preserveUnreadableSessionTabsState(
   from: AgentSessionStoreState,
   to: AgentSessionStoreState
 ): void {
-  const protectedIds = protectedSessionTabIds(from)
-  if (!hasUnreadableSessionTabsState(from) && protectedIds.size === 0) {
+  const tabs = protectedSessionTabIds(from)
+  const sessions = protectedSessionIds(from)
+  if (!hasUnreadableSessionTabsState(from) && tabs.size === 0 && sessions.size === 0) {
     return
   }
-  markStoreStateSessionTabsUnreadable(to, protectedIds)
+  markStoreStateSessionTabsUnreadable(to, tabs, sessions)
   if (to.sessionTabs) {
-    markTabTableUnreadable(to.sessionTabs, protectedIds)
+    markTabTableUnreadable(to.sessionTabs, tabs, sessions)
   }
 }
 
@@ -240,10 +260,33 @@ export function hasUnreadableSessionTabsState(state: AgentSessionStoreState): bo
 
 export function assertProtectedSessionTabUnheld(
   state: AgentSessionStoreState,
-  tabId: string | undefined
+  tabId: string | undefined,
+  sessionId?: string
 ): void {
-  if (tabId !== undefined && protectedSessionTabIds(state).has(tabId)) {
+  if (
+    (tabId !== undefined && protectedSessionTabIds(state).has(tabId)) ||
+    (sessionId !== undefined && protectedSessionIds(state).has(sessionId))
+  ) {
     throw agentSessionRefusalError('agent_session_conflict', { reason: 'tabIdTaken' })
+  }
+}
+
+export function assertReservedSessionTabUnheld(
+  state: AgentSessionStoreState,
+  request: {
+    sessionId: string
+    surfaceTabId?: string
+    expectedFence: number | null
+    purpose?: string
+  }
+): void {
+  const tabId =
+    request.surfaceTabId ??
+    (request.expectedFence === null && request.purpose !== 'inline-chat'
+      ? structuredAgentSessionTabId(request.sessionId)
+      : undefined)
+  if (tabId !== undefined) {
+    assertProtectedSessionTabUnheld(state, tabId, request.sessionId)
   }
 }
 
@@ -254,12 +297,15 @@ export function assertNoProtectedSessionTabsClaimed(
   if (!table) {
     return
   }
-  const protectedIds = protectedSessionTabIds(state)
-  if (protectedIds.size === 0) {
-    return
-  }
-  for (const [tabId] of table.entries()) {
-    if (protectedIds.has(tabId)) {
+  const protectedTabs = protectedSessionTabIds(state)
+  const protectedSessions = protectedSessionIds(state)
+  for (const [tabId, sessionId] of table.entries()) {
+    if (!isReadableAgentSessionStoreTab({ tabId, sessionId })) {
+      throw agentSessionRefusalError('agent_session_operation_invalid', {
+        reason: 'requestMalformed'
+      })
+    }
+    if (protectedTabs.has(tabId) || protectedSessions.has(sessionId)) {
       throw agentSessionRefusalError('agent_session_conflict', { reason: 'tabIdTaken' })
     }
   }

@@ -1,5 +1,8 @@
 import type * as usageLimitContinue from '../../../../shared/agent-session/lifecycle/stopping/agent-session-usage-limit-continue'
-import { AgentSessionClearIndex } from './agent-session-record-lineage'
+import {
+  AgentSessionClearIndex,
+  hasUnparseableClearPredecessorsState
+} from './agent-session-record-lineage'
 import type { createAgentSessionOwnerProof } from '../ownership/agent-session-owner-proof'
 import { backfillAgentSessionPermissionModes } from '../ownership/agent-session-permission-backfill'
 import { createAgentSessionConversationReceipts } from './agent-session-conversation-receipts'
@@ -156,6 +159,7 @@ export class AgentSessionRecordStore extends AgentSessionRecordForgets {
   connectorReplies = () => new JournalSqlConnectorReplies(this.journalDatabase)
   /** Sessions a committed /clear continued into this one. */
   listClearedFrom = (sessionId: string): string[] => this.transactions.clearIndex.list(sessionId)
+  hasUnparseableClearPredecessors = (): boolean => hasUnparseableClearPredecessorsState(this.state)
   /** The latest committed /clear predecessor of this session, without copying the bucket. */
   latestClearedFrom = (sessionId: string): string | null =>
     this.transactions.clearIndex.latest(sessionId)

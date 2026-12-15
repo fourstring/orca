@@ -131,7 +131,8 @@ async function deleteThreadSessionFenced(
     isDisposed: () => !isLifetimeValid(),
     isStillEligibleSync,
     admitDelete,
-    singleSessionOnly: true
+    singleSessionOnly: true,
+    purposePolicy: 'inline-chat-only'
   })
   if (capturedDbError !== null) {
     throw capturedDbError
@@ -200,6 +201,9 @@ export async function deleteInlineChatThreadAcrossDbs(
     { expectedOpenGeneration: openState.openGeneration }
   )
   deps.invalidateIndex()
+  if (deletedThread.conflict === true) {
+    return { outcome: 'refused', reason: 'unavailable' }
+  }
   return {
     outcome: 'deleted',
     ...(deletedThread.anchorDeleted && deletedThread.anchorId

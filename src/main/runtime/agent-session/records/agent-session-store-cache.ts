@@ -7,6 +7,11 @@ import type { AgentSessionStoreState } from './agent-session-store-state'
 import { agentSessionStoreRowChanges } from '../../../native-chat/agent-session-journal/journal-writer-store-row-changes'
 import { changesAgentSenderIdentity } from './agent-session-sender-identity-revision'
 import {
+  markStoreStateSessionTabsUnreadable,
+  markTabTableUnreadable,
+  preserveUnreadableSessionTabsState
+} from './agent-session-records-changed'
+import {
   isReadableAgentSessionStoreOperation,
   isReadableAgentSessionStoreRecord
 } from './agent-session-store-row-rules'
@@ -51,6 +56,26 @@ export function applyAgentSessionStoreCacheRows(
           }
         )
       : null
+    if (
+      writes.sessionTabs.protection &&
+      (writes.sessionTabs.protection.unreadable ||
+        writes.sessionTabs.protection.protectedTabIds.length > 0 ||
+        writes.sessionTabs.protection.protectedSessionIds.length > 0)
+    ) {
+      markStoreStateSessionTabsUnreadable(
+        draft,
+        writes.sessionTabs.protection.protectedTabIds,
+        writes.sessionTabs.protection.protectedSessionIds
+      )
+      if (draft.sessionTabs) {
+        markTabTableUnreadable(
+          draft.sessionTabs,
+          writes.sessionTabs.protection.protectedTabIds,
+          writes.sessionTabs.protection.protectedSessionIds
+        )
+      }
+    }
+    preserveUnreadableSessionTabsState(draft, draft)
   }
 }
 
@@ -135,6 +160,7 @@ export function adoptAgentSessionStoreCachePatch(
   }
   if (writes.sessionTabs !== null) {
     published.sessionTabs = next.sessionTabs
+    preserveUnreadableSessionTabsState(next, published)
   }
   if (writes.retiredClaimKeys !== null) {
     published.retiredClaimKeys = next.retiredClaimKeys

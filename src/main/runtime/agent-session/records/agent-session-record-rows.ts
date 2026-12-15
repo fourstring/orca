@@ -16,7 +16,20 @@ import type {
   AgentSessionStoreState,
   LoadedAgentSessionStoreState
 } from './agent-session-store-state'
-import { collectClearPredecessors } from './agent-session-record-lineage'
+import {
+  advanceCleanRecordSnapshotStamp,
+  inspectConservativeRowClearSuccessors,
+  readSqliteDbSnapshotStamp,
+  seedRecordCorruptionSnapshot
+} from './agent-session-background-meta'
+import {
+  collectClearPredecessors,
+  markStoreStateUnparseableClearPredecessors
+} from './agent-session-record-lineage'
+import {
+  advanceCleanOperationSnapshotStamp,
+  loadAllOperationsForStoreLoad
+} from '../../../native-chat/agent-session-journal/journal-writer-operation-expiry'
 import type { AgentSessionStoreRowWrites } from '../../../native-chat/agent-session-journal/journal-writer-store-row-changes'
 import { agentSessionRefusalError } from '../../../../shared/agent-session/failures/agent-session-wire-refusals'
 import {
@@ -26,12 +39,12 @@ import {
   markStoreStateSessionTabsUnreadable
 } from './agent-session-records-changed'
 import {
-  isReadableAgentSessionStoreOperation,
   isReadableAgentSessionStoreRecord,
   isReadableRetiredAgentSessionClaimKey
 } from './agent-session-store-row-rules'
 import {
   AGENT_SESSION_TABS_RECORDED,
+  advanceNonTabSnapshotTotalChanges,
   loadAgentSessionStoreTabs,
   loadAgentSessionStoreTabsWithStatus,
   writeAgentSessionStoreTabs
@@ -54,7 +67,7 @@ export function withoutRetiredLeaseLatches(lease: AgentSessionLease): AgentSessi
   return current
 }
 
-export const AGENT_SESSION_RECORD_SELECT_COLUMNS = `rowid, CAST(session_id AS BLOB) AS session_id, CAST(record_json AS BLOB) AS record_json, CASE WHEN (${AMBIGUOUS_AGENT_SESSION_RECORD_SQL}) THEN 1 ELSE 0 END AS ambiguous`
+export const AGENT_SESSION_RECORD_SELECT_COLUMNS = `CAST(rowid AS TEXT) AS rowid, typeof(session_id) AS session_id_type, CAST(session_id AS BLOB) AS session_id, CAST(record_json AS BLOB) AS record_json, CASE WHEN (${AMBIGUOUS_AGENT_SESSION_RECORD_SQL}) THEN 1 ELSE 0 END AS ambiguous`
 
 function unreadableSessionIdSentinel(row: SqliteRow): string {
   return row.session_id instanceof Uint8Array
@@ -172,23 +185,39 @@ export function loadAgentSessionStoreRows(
     return { ...state, clearPredecessors: new Map() }
   }
   const clearPredecessors = collectClearPredecessors()
+  let hasUnparseableRecords = false
+  let hasNonTextSessionIds = false
+  const hiddenClearSuccessors = new Set<string>()
   const recordSql = `SELECT ${AGENT_SESSION_RECORD_SELECT_COLUMNS} FROM agent_session_records ORDER BY rowid`
   for (const row of db.prepare(recordSql).all()) {
+    if (row.session_id_type !== 'text') {
+      hasNonTextSessionIds = true
+    }
     const sessionId = loadSelectedAgentSessionRecordRow(state, row, unreconciled)
     if (sessionId !== null) {
       clearPredecessors.add(state, sessionId)
     }
-  }
-  const opSql = `SELECT CASE WHEN typeof(operation_key) = 'text' THEN CAST(operation_key AS BLOB) ELSE NULL END AS operation_key,
-    CASE WHEN NOT (${AMBIGUOUS_AGENT_SESSION_OPERATION_JSON_SQL}) THEN CAST(row_json AS BLOB) ELSE NULL END AS row_json
-    FROM agent_session_operations ORDER BY rowid`
-  for (const row of db.prepare(opSql).all()) {
-    const key = decodeSqliteOperationKey(row.operation_key)
-    const parsed = parseJson(decodeSqliteOperationKey(row.row_json))
-    if (key !== null && parsed.ok && isReadableAgentSessionStoreOperation(key, parsed.value)) {
-      state.operations.set(key, parsed.value)
+    const inspected = inspectConservativeRowClearSuccessors(db, row)
+    if (inspected.unparseable) {
+      hasUnparseableRecords = true
+    }
+    const edgeOwner = sessionId ?? unreadableSessionIdSentinel(row)
+    for (const successor of inspected.successors) {
+      clearPredecessors.addEdge(edgeOwner, successor)
+      if (Number(row.ambiguous) === 1) {
+        hiddenClearSuccessors.add(successor)
+      }
     }
   }
+  if (hasUnparseableRecords) {
+    markStoreStateUnparseableClearPredecessors(state)
+  }
+  seedRecordCorruptionSnapshot(db, {
+    hasUnparseableRecords,
+    hiddenClearSuccessors,
+    hasNonTextSessionIds
+  })
+  loadAllOperationsForStoreLoad(db, state.operations)
   const retiredSql =
     'SELECT key_id AS keyId, retired_at AS retiredAt FROM agent_session_retired_claim_keys ORDER BY rowid'
   for (const row of db.prepare(retiredSql).all()) {
@@ -199,8 +228,16 @@ export function loadAgentSessionStoreRows(
   }
   const tabsLoad = loadAgentSessionStoreTabsWithStatus(db)
   state.sessionTabs = tabsLoad.sessionTabs
-  if (tabsLoad.hasUnreadableEntries || tabsLoad.protectedTabIds.size > 0) {
-    markStoreStateSessionTabsUnreadable(state, tabsLoad.protectedTabIds)
+  if (
+    tabsLoad.hasUnreadableEntries ||
+    tabsLoad.protectedTabIds.size > 0 ||
+    tabsLoad.protectedSessionIds.size > 0
+  ) {
+    markStoreStateSessionTabsUnreadable(
+      state,
+      tabsLoad.protectedTabIds,
+      tabsLoad.protectedSessionIds
+    )
   }
   return { ...state, clearPredecessors: clearPredecessors.finish() }
 }
@@ -210,13 +247,21 @@ export function loadAgentSessionStoreRows(
  *  build marks all leases itself when it opens. */
 export function installAgentSessionStoreRows(db: Database.Database): LoadedAgentSessionStoreState {
   const state = loadAgentSessionStoreRows(db)
+  const priorStamp = readSqliteDbSnapshotStamp(db)
+  let updated = false
   const mark = db.prepare(`UPDATE agent_session_records
     SET record_json=json_set(record_json,'$.lease.unreconciled',json('true')) WHERE session_id=?`)
   for (const [id, record] of state.records) {
     if (!record.lease.unreconciled && agentSessionLeaseMayBeHeld(record.lease)) {
       mark.run(id)
+      updated = true
       state.records.set(id, { ...record, lease: { ...record.lease, unreconciled: true } })
     }
+  }
+  if (updated) {
+    advanceNonTabSnapshotTotalChanges(db, priorStamp)
+    advanceCleanRecordSnapshotStamp(db, priorStamp)
+    advanceCleanOperationSnapshotStamp(db, priorStamp)
   }
   return state
 }

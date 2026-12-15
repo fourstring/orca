@@ -24,9 +24,9 @@ import {
 } from './inline-chat-floating-owner'
 import { formatInlineChatLineRange } from './inline-chat-thread-tree'
 import { canSubmitInlineChatDraft, isCurrentInlineChatDraft } from './inline-chat-submit-selection'
-import { extractInlineChatActionError } from './inline-chat-window-header-errors'
 import {
   buildInlineChatBranchAgentFields,
+  extractInlineChatActionError,
   runInlineChatForkMutation
 } from './inline-chat-floating-fork-mutation'
 import { useInlineChatFloatingProjection } from './use-inline-chat-floating-projection'

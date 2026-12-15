@@ -283,13 +283,19 @@ export class AgentSessionUnreadableOpenHoldIndex {
   private readonly builtByKeyFn = new Map<UnreadableWorkspaceKeyFn, BuiltUnreadableHoldIndex>()
   private lastUnreadableRecords: AgentSessionStoreState['unreadableRecords'] | null = null
   private lastSessionTabs: AgentSessionStoreState['sessionTabs'] | undefined = undefined
+  private lastTabsUnreadable = false
 
   hasHold(
     state: AgentSessionStoreState,
     query: UnreadableOpenHoldQuery,
     workspaceKeyOf: UnreadableWorkspaceKeyFn
   ): boolean {
-    if (hasUnreadableSessionTabsState(state)) {
+    const tabsUnreadable = hasUnreadableSessionTabsState(state)
+    if (tabsUnreadable) {
+      if (!this.lastTabsUnreadable) {
+        this.builtByKeyFn.clear()
+        this.lastTabsUnreadable = true
+      }
       return true
     }
     if (state.unreadableRecords.size === 0) {
@@ -297,11 +303,13 @@ export class AgentSessionUnreadableOpenHoldIndex {
     }
     if (
       this.lastUnreadableRecords !== state.unreadableRecords ||
-      this.lastSessionTabs !== state.sessionTabs
+      this.lastSessionTabs !== state.sessionTabs ||
+      this.lastTabsUnreadable !== tabsUnreadable
     ) {
       this.builtByKeyFn.clear()
       this.lastUnreadableRecords = state.unreadableRecords
       this.lastSessionTabs = state.sessionTabs
+      this.lastTabsUnreadable = tabsUnreadable
     }
     let built = this.builtByKeyFn.get(workspaceKeyOf)
     if (!built) {

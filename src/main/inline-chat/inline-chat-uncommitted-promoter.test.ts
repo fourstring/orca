@@ -7,7 +7,7 @@ import {
   invalidateInlineChatAnchorResolverCaches,
   resolveInlineChatAnchorsForFile
 } from './inline-chat-anchor-resolver'
-import { computeInlineChatDedupKey } from './inline-chat-dedup-key'
+import { computeInlineChatDedupKey } from './inline-chat-database-queries'
 import {
   createUncommittedInlineChatPromoter,
   promoteUncommittedInlineChatAnchors,

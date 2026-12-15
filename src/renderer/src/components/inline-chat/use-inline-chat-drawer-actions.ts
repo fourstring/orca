@@ -22,12 +22,10 @@ import type {
 } from './inline-chat-drawer-types'
 import {
   captureDrawerLiveSelection,
-  runDrawerMutationWithFinally
-} from './inline-chat-drawer-mutation-runner'
-import {
   extractInlineChatActionError,
-  isInlineChatDeleteRefusedResult
-} from './inline-chat-window-header-errors'
+  isInlineChatDeleteRefusedResult,
+  runDrawerMutationWithFinally
+} from './inline-chat-floating-fork-mutation'
 
 export function useInlineChatDrawerActions(
   params: InlineChatDrawerActionsParams

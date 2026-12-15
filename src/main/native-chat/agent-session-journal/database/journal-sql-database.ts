@@ -3,6 +3,7 @@ import type { JournalForkPreparationInput } from '../journal-fork-preparation'
 import { randomUUID } from 'node:crypto'
 import type { AgentSessionJournalIdentity } from '../../../../shared/agent-session/journal/agent-session-journal-identity'
 import { agentSessionTabTableFromStored } from '../../../runtime/agent-session/records/agent-session-tab-table'
+import { preserveUnreadableSessionTabsState } from '../../../runtime/agent-session/records/agent-session-records-changed'
 import type { LoadedAgentSessionStoreState } from '../../../runtime/agent-session/records/agent-session-store-state'
 import { JournalSqlOwner } from '../journal-sql-owner'
 import { JournalSqlReaderPool } from '../journal-sql-reader-pool'
@@ -165,10 +166,9 @@ export class JournalSqlDatabase {
 
   private async observeRecords(unreconciled: boolean): Promise<LoadedAgentSessionStoreState> {
     this.assertOpen()
-    const result = await this.readers.database({
-      kind: 'records',
-      ...(unreconciled ? { unreconciled: true } : {})
-    })
+    const result = await this.readers.database(
+      unreconciled ? { kind: 'records', unreconciled: true } : { kind: 'records' }
+    )
     if (result.kind !== 'records') {
       throw new Error('journal reader returned no records')
     }
@@ -177,10 +177,12 @@ export class JournalSqlDatabase {
 
   private restoreRecordTabs(stored: JournalSqlStoredRecords): LoadedAgentSessionStoreState {
     const { backgroundSessions, sessionTabs, ...records } = stored
-    return {
+    const restored: LoadedAgentSessionStoreState = {
       ...records,
       sessionTabs: sessionTabs && agentSessionTabTableFromStored(sessionTabs, backgroundSessions)
     }
+    preserveUnreadableSessionTabsState(restored, restored)
+    return restored
   }
 
   async readCommandReceipt(

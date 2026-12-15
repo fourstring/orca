@@ -23,10 +23,7 @@ import {
   normalizeInlineChatLexicalPath
 } from './inline-chat-repo-identity-paths'
 
-export {
-  snapshotGitMetadataStamps,
-  type GitMetadataFileStamp
-} from './inline-chat-git-metadata-stamps'
+export { snapshotGitMetadataStamps, type GitMetadataFileStamp } from './inline-chat-repo-rev-parse'
 export { materializeCachedIdentity }
 export type {
   CachedInlineChatFolderIdentity,

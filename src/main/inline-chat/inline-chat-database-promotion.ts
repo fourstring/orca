@@ -1,6 +1,8 @@
 import { normalizeInlineChatRelativePath } from '../../shared/inline-chat/inline-chat-path-validation'
 import type SyncDatabase from '../sqlite/sync-database'
 import {
+  computeInlineChatDedupKey,
+  computeOrphanedAnchorDedupKey,
   findAnchorByDedupKey,
   findMatchingAnchorAcrossClones,
   insertAnchorRemotes,
@@ -9,10 +11,6 @@ import {
   selectRemotesForAnchor
 } from './inline-chat-database-queries'
 import { mergeAnchorIntoTargetInTx } from './inline-chat-database-reanchor'
-import {
-  computeInlineChatDedupKey,
-  computeOrphanedAnchorDedupKey
-} from './inline-chat-database-schema'
 import type {
   AdvanceUncommittedAnchorBaseInput,
   AnchorMutationResult,

@@ -2,6 +2,7 @@ import { normalizeInlineChatRelativePath } from '../../shared/inline-chat/inline
 import type { InlineChatReanchorHistoryEntry } from '../../shared/inline-chat/inline-chat-types'
 import type SyncDatabase from '../sqlite/sync-database'
 import {
+  computeInlineChatDedupKey,
   findAnchorByDedupKey,
   findMatchingAnchorAcrossClones,
   insertAnchorRemotes,
@@ -9,7 +10,6 @@ import {
   selectAnchorById,
   selectRemotesForAnchor
 } from './inline-chat-database-queries'
-import { computeInlineChatDedupKey } from './inline-chat-database-schema'
 import type {
   AnchorMutationResult,
   InlineChatAnchorRecord,

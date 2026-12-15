@@ -132,23 +132,38 @@ function addClearPredecessor(
   }
 }
 
-/** Collect as journal rows are decoded, with unreadable observations after readable rows. */
+/** Collect as journal rows are decoded, with conservative unreadable edges preserved regardless of row order. */
 export function collectClearPredecessors() {
   const readable = new Map<string, Set<string>>()
-  const unreadable = new Map<string, string>()
+  const unreadable = new Map<string, Set<string>>()
   return {
     add(state: AgentSessionStoreState, id: string) {
       addClearPredecessor(readable, id, clearSuccessor(state.records.get(id)))
       const successor = clearSuccessor(state.unreadableRecords.get(id)?.conversation)
       if (successor !== null) {
-        unreadable.set(id, successor)
+        addClearPredecessor(unreadable, id, successor)
       }
     },
+    addEdge(sessionId: string, successor: string) {
+      addClearPredecessor(unreadable, sessionId, successor)
+    },
     finish() {
-      for (const [id, successor] of unreadable) {
-        addClearPredecessor(readable, id, successor)
+      for (const [successor, ids] of unreadable) {
+        for (const id of ids) {
+          addClearPredecessor(readable, id, successor)
+        }
       }
       return readable
     }
   }
+}
+
+const UNPARSEABLE_CLEAR_PREDECESSORS_PROP = 'hasUnparseableClearPredecessors'
+
+export function markStoreStateUnparseableClearPredecessors(state: AgentSessionStoreState): void {
+  Object.assign(state, { [UNPARSEABLE_CLEAR_PREDECESSORS_PROP]: true })
+}
+
+export function hasUnparseableClearPredecessorsState(state: AgentSessionStoreState): boolean {
+  return Object.getOwnPropertyDescriptor(state, UNPARSEABLE_CLEAR_PREDECESSORS_PROP)?.value === true
 }

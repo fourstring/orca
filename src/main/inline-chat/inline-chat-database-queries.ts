@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type {
   InlineChatAnchorKind,
   InlineChatUncommittedSource
@@ -18,6 +19,7 @@ import {
 import type {
   InlineChatAnchorRecord,
   InlineChatAnchorTrackingRecord,
+  InlineChatDedupKeyInput,
   InlineChatThreadRecord
 } from './inline-chat-database-types'
 
@@ -275,4 +277,38 @@ export function selectAllThreadSessionIds(db: SyncDatabase): string[] {
     )
     .all()
     .map((row) => readStrictIdentityColumn(row, 'session_id', 'session_id_type'))
+}
+
+export { MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE } from './inline-chat-errors'
+
+const sha256Hex = (value: string): string =>
+  createHash('sha256').update(value, 'utf8').digest('hex')
+
+/** Unique non-colliding dedup_key assigned to orphaned uncommitted anchors so active creates never attach onto them. */
+export const computeOrphanedAnchorDedupKey = (anchorId: string): string =>
+  sha256Hex(JSON.stringify(['orphaned', anchorId]))
+
+export function computeInlineChatDedupKey(input: InlineChatDedupKeyInput): string {
+  const commitOrBase =
+    input.anchorKind === 'commit'
+      ? input.originCommitSha
+      : input.anchorKind === 'uncommitted'
+        ? input.baseCommitSha
+        : null
+  const fields: (string | number | null)[] = [
+    input.repoCommonDirKey,
+    input.anchorKind,
+    commitOrBase,
+    input.ownerWorktreeKey,
+    input.anchorFilePath,
+    `${input.startLine}:${input.startCol}-${input.endLine}:${input.endCol}`,
+    input.selectedVisibleText === null ? null : sha256Hex(input.selectedVisibleText),
+    input.visibleTextOccurrence
+  ]
+  if (input.anchorKind === 'uncommitted') {
+    fields.push(input.uncommittedSource ?? null, input.selectedLinesSha256 ?? '')
+  } else if (input.anchorKind === 'folder') {
+    fields.push(input.selectedLinesSha256 ?? '')
+  }
+  return sha256Hex(JSON.stringify(fields))
 }

@@ -31,9 +31,9 @@ export { parseInlineChatReanchorHistory } from './inline-chat-database-rows'
 export {
   computeInlineChatDedupKey,
   computeOrphanedAnchorDedupKey,
-  INLINE_CHAT_MIGRATIONS,
   MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE
-} from './inline-chat-database-schema'
+} from './inline-chat-database-queries'
+export { INLINE_CHAT_MIGRATIONS } from './inline-chat-database-schema'
 export { InlineChatDatabaseReadOnlyError }
 export type * from './inline-chat-database-types'
 

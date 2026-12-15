@@ -20,12 +20,12 @@ import {
 import {
   commitInlineChatSlicePatch,
   inlineChatSignalCallOptions,
-  resolveInlineChatMutationHost
+  resolveInlineChatMutationHost,
+  transitionInlineChatWindows
 } from './inline-chat-slice-commit'
 import { resolveInlineChatCreation, settleCreatedInlineChat } from './inline-chat-created-window'
 import { moveInlineChatComposer } from './inline-chat-composer-lifetime'
 import { InlineChatReanchors } from './inline-chat-reanchor-lifetime'
-import { transitionInlineChatWindows } from './inline-chat-window-transitions'
 import {
   buildInlineChatFileResolutionKey,
   normalizeInlineChatFileKeyPath

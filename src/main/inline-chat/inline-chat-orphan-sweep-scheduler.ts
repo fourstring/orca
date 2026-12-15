@@ -1,5 +1,6 @@
 import type { OrcaChatDeleteResult } from '../../shared/agent-session/chat-deletion/orca-chat-delete'
 import type { AgentSessionRecord } from '../../shared/agent-session/lifecycle/agent-session-record'
+import type { AgentSessionForgetPurposePolicy } from '../runtime/agent-session/records/agent-session-record-forget'
 import type { AgentSessionRecordStore } from '../runtime/agent-session/records/agent-session-record-store'
 import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 import {
@@ -50,6 +51,7 @@ export type InlineChatOrphanDeleteFence = {
   admitDelete?: () => boolean | Promise<boolean>
   isStillEligibleSync?: () => boolean
   singleSessionOnly?: boolean
+  purposePolicy?: AgentSessionForgetPurposePolicy
 }
 
 export type InlineChatOrphanSweepSkipReason =

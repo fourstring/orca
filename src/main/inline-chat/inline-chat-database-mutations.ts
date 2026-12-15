@@ -82,22 +82,23 @@ function deleteAnchorIfEmptyInTx(db: SyncDatabase, anchorId: string): boolean {
   )
 }
 
-const NOT_DELETED_THREAD: DeleteThreadResult = {
+const notDeletedThread = (conflict?: true): DeleteThreadResult => ({
   deleted: false,
+  ...(conflict ? { conflict } : {}),
   anchorId: null,
   sessionId: null,
   anchorDeleted: false,
   anchorFilePath: null,
   repoCommonDirKey: null,
   remoteKeys: []
-}
+})
 
 function deleteLoadedThreadInTx(
   db: SyncDatabase,
   thread: InlineChatThreadRecord | null
 ): DeleteThreadResult {
   if (!thread) {
-    return { ...NOT_DELETED_THREAD, remoteKeys: [] }
+    return notDeletedThread()
   }
   const anchor = selectAnchorById(db, thread.anchorId)
   const remoteKeys = anchor ? selectRemotesForAnchor(db, anchor.id) : []
@@ -105,7 +106,7 @@ function deleteLoadedThreadInTx(
     .prepare('DELETE FROM inline_chat_threads WHERE id = ? AND anchor_id = ? AND session_id = ?')
     .run(thread.id, thread.anchorId, thread.sessionId)
   if (Number(deletedThread.changes) === 0) {
-    return { ...NOT_DELETED_THREAD, remoteKeys: [] }
+    return notDeletedThread()
   }
   return {
     deleted: true,
@@ -124,19 +125,25 @@ export function deleteThreadInTx(
   expected?: DeleteThreadExpected
 ): DeleteThreadResult {
   const thread = selectThreadById(db, threadId)
+  if (!thread) {
+    return notDeletedThread()
+  }
   const matches =
-    thread !== null &&
     (expected?.anchorId === undefined || thread.anchorId === expected.anchorId) &&
     (expected?.sessionId === undefined || thread.sessionId === expected.sessionId)
-  return deleteLoadedThreadInTx(db, matches ? thread : null)
+  if (!matches) {
+    return notDeletedThread(true)
+  }
+  const result = deleteLoadedThreadInTx(db, thread)
+  return !result.deleted && selectThreadById(db, threadId) !== null
+    ? { ...result, conflict: true }
+    : result
 }
 
-export function deleteThreadBySessionIdInTx(
+export const deleteThreadBySessionIdInTx = (
   db: SyncDatabase,
   sessionId: string
-): DeleteThreadResult {
-  return deleteLoadedThreadInTx(db, selectThreadBySessionId(db, sessionId))
-}
+): DeleteThreadResult => deleteLoadedThreadInTx(db, selectThreadBySessionId(db, sessionId))
 
 /** Removes the anchor directly when unfenced, or only the authorized `(id, sessionId)` threads and the anchor iff empty. */
 export function deleteAnchorInTx(
@@ -207,28 +214,25 @@ function withWatermarkGuard<T>(state: InlineChatDatabaseOpenSnapshot, action: ()
   }
 }
 
-const readLiveWatermarkForState = (db: SyncDatabase, state: InlineChatDatabaseOpenSnapshot) =>
-  withWatermarkGuard(state, () => readDbCreatedAt(db))
-
 const refreshSchemaAccessForState = (
   db: SyncDatabase,
   state: InlineChatDatabaseOpenSnapshot,
   now: () => number,
   options?: { allowWriteMigration?: boolean }
 ) =>
-  withWatermarkGuard(state, () => {
+  withWatermarkGuard(state, () =>
     Object.assign(
       state,
       refreshInlineChatDatabaseSchemaAccess(db, state.schemaAccess, state.dbCreatedAt, now, options)
     )
-  })
+  )
 
 function assertLiveWatermarkMatchesState(
   db: SyncDatabase,
   state: InlineChatDatabaseOpenSnapshot,
   expectedDbCreatedAt: number | null | undefined
 ): void {
-  const liveDbCreatedAt = readLiveWatermarkForState(db, state)
+  const liveDbCreatedAt = withWatermarkGuard(state, () => readDbCreatedAt(db))
   if (expectedDbCreatedAt != null && liveDbCreatedAt !== expectedDbCreatedAt) {
     state.dbCreatedAt = liveDbCreatedAt
     throw new InlineChatDatabaseReplacedError('Inline chat database logical identity changed')
@@ -258,7 +262,7 @@ export function runInlineChatWriteTransaction<T>(params: {
       db.pragma('query_only = ON')
       throw new InlineChatDatabaseReadOnlyError()
     }
-    state.dbCreatedAt = readLiveWatermarkForState(db, state)
+    state.dbCreatedAt = withWatermarkGuard(state, () => readDbCreatedAt(db))
     assertExpectedWatermark(state.dbCreatedAt, expectedDbCreatedAt)
     const result = write()
     db.exec('COMMIT')
@@ -292,7 +296,7 @@ export function readThreadBySessionIdWritableInSnapshot(params: {
   db.exec('BEGIN DEFERRED')
   try {
     const liveAccess = sqliteSchemaAccess(db, INLINE_CHAT_MIGRATIONS.length)
-    const liveDbCreatedAt = readLiveWatermarkForState(db, state)
+    const liveDbCreatedAt = withWatermarkGuard(state, () => readDbCreatedAt(db))
     state.schemaAccess = liveAccess
     state.dbCreatedAt = liveDbCreatedAt
     if (liveAccess === 'read-only') {

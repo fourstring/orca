@@ -1,10 +1,14 @@
-import { ancestryKey, resolveAncestryPairsBounded } from './inline-chat-git-rename-ancestry'
 import {
   readSingleCommitRenames,
   runPass1FollowHistory,
   type RenameCommandContext
 } from './inline-chat-git-rename-commands'
-import { mapWithConcurrency, RENAME_HELPER_CONCURRENCY } from './inline-chat-git-rename-concurrency'
+import {
+  ancestryKey,
+  mapWithConcurrency,
+  RENAME_HELPER_CONCURRENCY,
+  resolveAncestryPairsBounded
+} from './inline-chat-git-rename-concurrency'
 import type { AncestryPair } from './inline-chat-git-rename-dag'
 import { runSafeIsCommitAncestor } from './inline-chat-git-rename-exec'
 import type { Pass1RenameStep } from './inline-chat-git-rename-parsing'

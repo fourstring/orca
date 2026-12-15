@@ -49,7 +49,7 @@ import {
   agentSessionAccountHomesEqual,
   type AgentSessionAccountHome
 } from '../../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
-import { assertProtectedSessionTabUnheld } from '../records/agent-session-records-changed'
+import { assertReservedSessionTabUnheld } from '../records/agent-session-records-changed'
 import {
   assertReservedTabUnheld,
   setAgentSessionTabVisibility
@@ -191,7 +191,7 @@ export function applyAgentSessionReservation(
       throw agentSessionRefusalError('agent_session_checkpoint_stale', { reason: 'recordMissing' })
     }
     assertReservedTabUnheld(state, request, legacyIds)
-    assertProtectedSessionTabUnheld(state, request.surfaceTabId)
+    assertReservedSessionTabUnheld(state, request)
     return { record: createAgentSessionRecord(request, reservation), disposition: 'created' }
   }
   const existing = selected.record
@@ -212,7 +212,7 @@ export function applyAgentSessionReservation(
     throw agentSessionRefusalError('agent_session_conflict', { reason: 'sessionExists' })
   }
   assertReservedTabUnheld(state, request, legacyIds)
-  assertProtectedSessionTabUnheld(state, request.surfaceTabId)
+  assertReservedSessionTabUnheld(state, request)
   const pinned =
     !existing.launchArgs && request.launchArgs
       ? { ...existing, launchArgs: [...request.launchArgs], updatedAt: request.now }

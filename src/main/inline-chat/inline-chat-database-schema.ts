@@ -12,20 +12,8 @@ import {
   readValidDbCreatedAtOrThrow,
   type InlineChatDbCreatedAtReadResult
 } from './inline-chat-database-rows'
-import {
-  computeInlineChatDedupKey,
-  computeOrphanedAnchorDedupKey,
-  MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE
-} from './inline-chat-dedup-key'
 
-export {
-  computeInlineChatDedupKey,
-  computeOrphanedAnchorDedupKey,
-  MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE,
-  readDbCreatedAtResult,
-  readValidDbCreatedAtOrThrow,
-  type InlineChatDbCreatedAtReadResult
-}
+export { readDbCreatedAtResult, readValidDbCreatedAtOrThrow, type InlineChatDbCreatedAtReadResult }
 
 export const INLINE_CHAT_ANCHOR_COLUMNS = `
   CAST(id AS BLOB) AS id, typeof(id) AS id_type,

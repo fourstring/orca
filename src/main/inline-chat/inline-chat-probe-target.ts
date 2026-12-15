@@ -9,7 +9,7 @@ import {
   relativeInsideCaseInsensitivePosixRoot,
   relativeInsideWslUncRoot,
   splitParentAndBase
-} from './inline-chat-probe-path-matching'
+} from './inline-chat-runtime-db-paths'
 import {
   canUseHostRealPath,
   isAbsoluteAnyFlavor,

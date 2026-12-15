@@ -6,7 +6,7 @@ import {
   invalidateInlineChatAnchorResolverCaches,
   resolveInlineChatAnchorsForFile
 } from './inline-chat-anchor-resolver'
-import { MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE } from './inline-chat-dedup-key'
+import { MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE } from './inline-chat-database-queries'
 import { invalidateInlineChatRepoIdentityCache } from './inline-chat-repo-identity'
 import {
   createInlineChatTrunkKeepAliveHook,

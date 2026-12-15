@@ -1,11 +1,12 @@
 import { normalizeInlineChatRelativePath } from '../../shared/inline-chat/inline-chat-path-validation'
 import type SyncDatabase from '../sqlite/sync-database'
-import { selectAnchorById, selectTrackingForAnchor } from './inline-chat-database-queries'
-import { decodeTrackingRow } from './inline-chat-database-rows'
 import {
-  INLINE_CHAT_TRACKING_COLUMNS,
-  MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE
-} from './inline-chat-database-schema'
+  MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE,
+  selectAnchorById,
+  selectTrackingForAnchor
+} from './inline-chat-database-queries'
+import { decodeTrackingRow } from './inline-chat-database-rows'
+import { INLINE_CHAT_TRACKING_COLUMNS } from './inline-chat-database-schema'
 import type {
   TrunkTrackingAnchorGuard,
   TrunkTrackingEvictionPredicates,

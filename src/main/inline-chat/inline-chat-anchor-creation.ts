@@ -3,11 +3,11 @@ import {
   splitNormalizedLines
 } from '../../shared/inline-chat/git-hunk-line-mapper'
 import {
+  doesInlineChatSelectionMatchLines,
   isValidGitCommitSha,
   normalizeInlineChatRelativePath
 } from '../../shared/inline-chat/inline-chat-path-validation'
 import type { InlineChatUncommittedSource } from '../../shared/inline-chat/inline-chat-types'
-import { doesInlineChatSelectionMatchLines } from '../../shared/inline-chat/inline-chat-selection-match'
 import {
   buildAnchorSharedFields,
   buildCommitClassification,

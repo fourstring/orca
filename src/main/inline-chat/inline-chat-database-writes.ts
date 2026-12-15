@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { normalizeInlineChatRelativePath } from '../../shared/inline-chat/inline-chat-path-validation'
 import type SyncDatabase from '../sqlite/sync-database'
 import {
+  computeInlineChatDedupKey,
+  computeOrphanedAnchorDedupKey,
   findAnchorByDedupKey,
   findMatchingAnchorAcrossClones,
   insertAnchorRemotes,
@@ -12,10 +14,6 @@ import {
   selectThreadById
 } from './inline-chat-database-queries'
 import { readStrictIdentityColumn } from './inline-chat-database-rows'
-import {
-  computeInlineChatDedupKey,
-  computeOrphanedAnchorDedupKey
-} from './inline-chat-database-schema'
 import type {
   CreateAnchorAndThreadResult,
   CreateInlineChatAnchorInput,

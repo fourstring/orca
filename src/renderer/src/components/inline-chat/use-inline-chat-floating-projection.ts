@@ -24,7 +24,7 @@ import { projectInlineChatAnchorsForBuffer } from './inline-chat-buffer-projecti
 import { useDebouncedLiveBufferText } from './inline-chat-drawer-anchor-groups'
 import type { InlineChatDrawerControllerParams } from './inline-chat-drawer-types'
 import { matchesInlineChatDraftSource } from './inline-chat-submit-selection'
-import { useInlineChatProjectionPairing } from './use-inline-chat-projection-pairing'
+import { useInlineChatProjectionPairing } from './inline-chat-floating-workspace-path'
 
 export function useInlineChatProjectionSource({
   enabled = true,

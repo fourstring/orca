@@ -1,9 +1,6 @@
 import { isPathInsideOrEqual } from '../../shared/file-access/cross-platform-path'
 import { isWslUncPath } from '../../shared/file-access/wsl-paths'
-import {
-  areGitMetadataStampsFresh,
-  type GitMetadataFileStamp
-} from './inline-chat-git-metadata-stamps'
+import { areGitMetadataStampsFresh, type GitMetadataFileStamp } from './inline-chat-repo-rev-parse'
 import {
   computeAnchorFilePath,
   hasLocalDotGitMarker,

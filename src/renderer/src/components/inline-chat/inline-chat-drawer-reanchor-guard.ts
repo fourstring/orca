@@ -25,7 +25,7 @@ import {
   revealInlineChatAnchorViaRegisteredSurface,
   type VerifiedInlineChatSelectionTarget
 } from './inline-chat-surface-registry'
-import { extractInlineChatActionError } from './inline-chat-window-header-errors'
+import { extractInlineChatActionError } from './inline-chat-floating-fork-mutation'
 
 const DELETE_REFUSED_REASONS = new Set<string>(['unavailable', 'group', 'home', 'workers'])
 

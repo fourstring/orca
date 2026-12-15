@@ -6,11 +6,10 @@ import {
   clampInlineChatFloatingGeometry,
   persistInlineChatFloatingSize
 } from './inline-chat-floating-geometry'
-import { resolveInlineChatStoreHostId } from './inline-chat-slice-commit'
+import { rememberInlineChatWindow, resolveInlineChatStoreHostId } from './inline-chat-slice-commit'
 import { moveInlineChatComposer } from './inline-chat-composer-lifetime'
 import { admitInlineChatWindow } from './inline-chat-draft-source'
 import { verifiedInlineChatSnapshot } from './inline-chat-thread-owner'
-import { rememberInlineChatWindow } from './inline-chat-window-transitions'
 import {
   areFloatingWindowsEqual,
   areInlineChatAnchorRectsEqual

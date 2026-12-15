@@ -1,4 +1,4 @@
-import { ancestryKey, resolveAncestryPairsBounded } from './inline-chat-git-rename-ancestry'
+import { ancestryKey, resolveAncestryPairsBounded } from './inline-chat-git-rename-concurrency'
 import {
   readSingleCommitRenames,
   runPass1FollowHistory,
