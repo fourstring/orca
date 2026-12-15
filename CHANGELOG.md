@@ -2,6 +2,13 @@
 
 All notable changes to this custom build of Orca (`fourstring/orca`) are documented in this file.
 
+## [1.4.214-custom.0.5.2] - 2026-12-16
+
+### Bug Fixes
+
+- **editor**: Replace Monaco's built-in Python Monarch tokenizer with VS Code's MagicPython TextMate grammar (`shiki/langs/python.mjs` via the shared Oniguruma engine) and map its scopes to Orca/Monaco theme tokens, fixing syntax desynchronization after multiline triple-quoted f-strings where subsequent keywords and operators fell back to stuck string coloring under BasedPyright semantic highlighting.
+- **editor**: Remove the redundant Monarch override in `MonacoCodeExcerpt` so Python notebook cells and PR code excerpts share the registered TextMate tokenizer instead of clobbering it back to Monarch.
+
 ## [1.4.214-custom.0.5.1] - 2026-12-11
 
 ### Features
