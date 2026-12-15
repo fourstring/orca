@@ -61,16 +61,23 @@ export function readReviewPlusBounds(
     return null
   }
   const computed = typeof window !== 'undefined' ? window.getComputedStyle(plus) : null
+  const pick = (a: string, b: string | undefined, fallback: number): number =>
+    parsePositivePx(a) ?? parsePositivePx(b) ?? fallback
   return {
-    left:
-      parsePositivePx(plus.style.left) ??
-      parsePositivePx(computed?.left) ??
-      BADGE_BOUNDS.reviewLeft,
-    width:
-      parsePositivePx(plus.style.width) ??
-      parsePositivePx(computed?.width) ??
-      BADGE_BOUNDS.reviewWidth
+    left: pick(plus.style.left, computed?.left, BADGE_BOUNDS.reviewLeft),
+    width: pick(plus.style.width, computed?.width, BADGE_BOUNDS.reviewWidth)
   }
+}
+
+export function recordsTouchReviewPlus(records: readonly MutationRecord[]): boolean {
+  const hit = (nodes: NodeList): boolean =>
+    Array.from(nodes).some(
+      (n) =>
+        n instanceof HTMLElement &&
+        (n.classList.contains('orca-diff-comment-add-btn') ||
+          n.querySelector('.orca-diff-comment-add-btn') !== null)
+    )
+  return records.some((r) => hit(r.addedNodes) || hit(r.removedNodes))
 }
 
 /** Clamp a 1-based anchored range against live model bounds so dirty/stale coordinates never throw. */

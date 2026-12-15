@@ -255,7 +255,7 @@ export default function MonacoEditor({
         ? { runtimeEnvironmentId: noteSource.runtimeEnvironmentId }
         : {}),
       ...(inlineChatBaselineText !== undefined ? { baselineText: inlineChatBaselineText } : {}),
-      ...(inlineChatDisabled || liveTail ? { disabled: true } : {})
+      ...(inlineChatDisabled || liveTail || passiveMirror ? { disabled: true } : {})
     }
   })
   useMonacoInlineChatAnchors({
@@ -266,7 +266,7 @@ export default function MonacoEditor({
     runtimeEnvironmentId: noteSource.runtimeEnvironmentId,
     baselineText: inlineChatBaselineText,
     liveText: content,
-    disabled: inlineChatDisabled || liveTail
+    disabled: inlineChatDisabled || liveTail || passiveMirror
   })
 
   const decorations = useMonacoEditorDecorations({

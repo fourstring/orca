@@ -6,14 +6,12 @@ import {
   useState,
   useSyncExternalStore
 } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { AGENT_SESSION_MCP_RUNTIME_CAPABILITY } from '../../../../shared/agent-session/capabilities/agent-session-runtime-capabilities'
 import { createStructuredAgentSessionOperationId } from '../../../../shared/agent-session/lifecycle/operations/structured-agent-session-mutation'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { createNonSecureContextUuid } from '../../../../shared/identifiers/non-secure-context-uuid'
-import type {
-  InlineChatCapabilities,
-  InlineChatRepoIdentitySummary
-} from '../../../../shared/inline-chat/inline-chat-types'
+import type { InlineChatCapabilities } from '../../../../shared/inline-chat/inline-chat-types'
 import type { RuntimeClientTarget } from '../../../../shared/remote-runtime/host-catalog/runtime-client-target'
 import { isWorktreeRetiredByRemoval } from '../../../../shared/worktree/removal/removal-visibility'
 import {
@@ -39,13 +37,13 @@ import {
   selectWorktreesByRepo
 } from '@/store/workspaces/catalog/workspace-record-fields'
 import type { InlineChatEligibilityStoreState } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
+import { selectScopedEditorDraftsForOpenFile } from '@/store/slices/inline-chat/inline-chat-draft-source'
 import type {
   InlineChatFloatingWindowState,
   InlineChatRememberedFileWindow
 } from '@/store/slices/inline-chat/inline-chat-store-types'
 import type { AppState } from '@/store/types'
 import type { InlineChatDrawerControllerParams } from './inline-chat-drawer-types'
-import { findCachedWorktreeRepoIdentity } from './inline-chat-drawer-anchor-groups'
 
 export function inlineChatOperationId(): string {
   return createStructuredAgentSessionOperationId(createNonSecureContextUuid)
@@ -214,20 +212,52 @@ export function useInlineChatHostSupport(
 
 const EMPTY_OPEN_FILES: InlineChatEligibilityStoreState['openFiles'] = []
 const EMPTY_RESOLUTIONS: InlineChatEligibilityStoreState['inlineChatFileResolutions'] = {}
+const EMPTY_DRAFTS: Record<string, string> = {}
 
 /** Shared host/workspace store snapshot for inline-chat eligibility checks without whole hot-map subscriptions. */
 export function useInlineChatEligibilityStoreState(args: {
   readonly enabled: boolean
   readonly worktreeId?: string | null
   readonly fileId?: string | null
+  readonly relativePath?: string | null
 }): {
   readonly state: InlineChatEligibilityStoreState
   readonly openFile: InlineChatEligibilityStoreState['openFiles'][number] | null
   readonly gitStatusEntries: AppState['gitStatusByWorktree'][string] | undefined
 } {
-  const { enabled, worktreeId, fileId } = args
+  const { enabled, worktreeId, fileId, relativePath } = args
   const openFile = useAppStore((s) =>
     enabled && fileId ? (s.openFiles.find((f) => f.id === fileId) ?? null) : null
+  )
+  const scopedOpenFiles = useAppStore(
+    useShallow((s) => {
+      if (!enabled || fileId) {
+        return EMPTY_OPEN_FILES
+      }
+      if (!worktreeId) {
+        return s.openFiles
+      }
+      const matched = s.openFiles.filter((f) => f.worktreeId === worktreeId)
+      return matched.length > 0 ? matched : EMPTY_OPEN_FILES
+    })
+  )
+  const draftOwnerFile =
+    openFile ??
+    (enabled && !fileId && relativePath
+      ? (scopedOpenFiles.find((f) => f.relativePath === relativePath) ?? null)
+      : null)
+  const editorDrafts = useAppStore(
+    useShallow((s) =>
+      enabled && draftOwnerFile
+        ? selectScopedEditorDraftsForOpenFile(s, draftOwnerFile)
+        : EMPTY_DRAFTS
+    )
+  )
+  const editorBufferIdOf = useAppStore((s) =>
+    enabled && draftOwnerFile ? s.editorBufferIdOf : undefined
+  )
+  const editorBufferViews = useAppStore((s) =>
+    enabled && draftOwnerFile ? s.editorBufferViews : undefined
   )
   const gitStatusEntries = useAppStore((s) =>
     enabled && worktreeId ? s.gitStatusByWorktree[worktreeId] : undefined
@@ -259,8 +289,9 @@ export function useInlineChatEligibilityStoreState(args: {
         worktreeId && gitBranchCompareSummary !== undefined
           ? { [worktreeId]: gitBranchCompareSummary }
           : {},
-      openFiles: openFile ? [openFile] : EMPTY_OPEN_FILES,
+      openFiles: fileId ? (openFile ? [openFile] : EMPTY_OPEN_FILES) : scopedOpenFiles,
       activeFileId: openFile?.id ?? null,
+      ...(draftOwnerFile ? { editorDrafts, editorBufferIdOf, editorBufferViews } : {}),
       repos,
       worktreesByRepo,
       detectedWorktreesByRepo,
@@ -274,33 +305,4 @@ export function useInlineChatEligibilityStoreState(args: {
       inlineChatFileResolutions: EMPTY_RESOLUTIONS
     }
   }
-}
-
-export function useInlineChatRepoSubscription(args: {
-  readonly enabled: boolean
-  readonly hostId: ExecutionHostId
-  readonly worktree: string | null
-  readonly entryRepoIdentity: InlineChatRepoIdentitySummary | null
-}): void {
-  const { enabled, hostId, worktree, entryRepoIdentity } = args
-  const ensureInlineChatRepoSubscribed = useAppStore((s) => s.ensureInlineChatRepoSubscribed)
-  const cachedRepoIdentity = useAppStore((s) =>
-    entryRepoIdentity || !enabled || !worktree
-      ? null
-      : findCachedWorktreeRepoIdentity(s.inlineChatFileResolutions, hostId, worktree)
-  )
-  const identity = entryRepoIdentity ?? cachedRepoIdentity
-  const repoCommonDirKey =
-    identity && identity.kind !== 'unavailable' ? identity.repoCommonDirKey : null
-  const remoteKeysJoined = identity?.kind === 'git' ? identity.remoteKeys.join('\0') : ''
-  useEffect(() => {
-    if (!enabled || !repoCommonDirKey) {
-      return undefined
-    }
-    return ensureInlineChatRepoSubscribed(
-      hostId,
-      repoCommonDirKey,
-      remoteKeysJoined.length > 0 ? remoteKeysJoined.split('\0') : []
-    )
-  }, [enabled, ensureInlineChatRepoSubscribed, hostId, remoteKeysJoined, repoCommonDirKey])
 }

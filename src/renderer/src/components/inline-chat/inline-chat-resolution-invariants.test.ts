@@ -1,21 +1,34 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  LOCAL_EXECUTION_HOST_ID,
+  type ExecutionHostId
+} from '../../../../shared/execution-host/execution-host'
 import type {
   ResolvedInlineAnchor,
   ResolveInlineChatsForFileResult
 } from '../../../../shared/inline-chat/inline-chat-types'
+import type { InlineChatEligibilityStoreState } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
+import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import { createInlineChatResolutionActions } from '@/store/slices/inline-chat/inline-chat-resolution-actions'
 import { InlineChatResolutionQueue } from '@/store/slices/inline-chat/inline-chat-resolution-queue'
 import { buildInlineChatFileResolutionKey } from '@/store/slices/inline-chat/inline-chat-store-keys'
 import type {
   InlineChatFileResolutionEntry,
-  InlineChatFileResolutionRequest
+  InlineChatFileResolutionRequest,
+  InlineChatFloatingThreadWindowState
 } from '@/store/slices/inline-chat/inline-chat-store-types'
+import { makeWorktree } from '@/store/slices/worktrees/worktree.test-fixture'
 import type { AppState } from '@/store/types'
 import {
   awaitFinalSharedInlineChatOutcome,
   claimSharedInlineChatConsumer,
   clearInlineChatLoadCoordinatorForTests
 } from './inline-chat-drawer-load-coordinator'
+import { resolveMonacoInlineChatTarget } from './inline-chat-drawer-rename-paths'
+import {
+  doesFloatingWindowMatchMonacoTarget,
+  readControlledMonacoActiveAnchorId
+} from './use-inline-chat-drawer-requests'
 
 type Deferred<T> = {
   readonly promise: Promise<T>
@@ -347,5 +360,256 @@ describe('inline-chat production queue, actions, and coordinator invariants', ()
     expect(harness.getEntry(key)?.error).toBe('daemon offline')
 
     consumer.release()
+  })
+
+  it('resolves ChangesModeView renames, CombinedDiffViewer areas, conflict-review exclusion, and shared drafts for T4.1 reuse', () => {
+    const wt = makeWorktree({ id: 'wt-1', path: '/repo/wt-1', repoId: 'repo-1' })
+    const makeEligibilityState = (
+      openFiles: OpenFile[],
+      extra: Partial<InlineChatEligibilityStoreState> = {}
+    ): InlineChatEligibilityStoreState => ({
+      gitStatusHeadByWorktree: { 'wt-1': HEAD_SHA },
+      gitBranchCompareSummaryByWorktree: {},
+      openFiles,
+      activeFileId: openFiles[0]?.id ?? null,
+      repos: [],
+      worktreesByRepo: { 'repo-1': [wt] },
+      detectedWorktreesByRepo: {},
+      projectGroups: [],
+      folderWorkspaces: [],
+      runtimeEnvironments: [],
+      runtimeEnvironmentCatalogHydrated: true,
+      removedRuntimeEnvironmentIds: new Set<string>(),
+      getKnownWorktreeById: (id) => (id === 'wt-1' ? wt : undefined),
+      inlineChatCapabilitiesByHost: {
+        [LOCAL_EXECUTION_HOST_ID]: { supported: true }
+      },
+      inlineChatFileResolutions: {},
+      ...extra
+    })
+
+    // 1) ChangesModeView (edit tab + side: 'original') on uncommitted rename resolves originalFilePath 'src/old.ts'.
+    const editRenamed: OpenFile = {
+      id: 'f-edit',
+      filePath: '/repo/wt-1/src/new.ts',
+      relativePath: 'src/new.ts',
+      worktreeId: 'wt-1',
+      language: 'typescript',
+      isDirty: false,
+      mode: 'edit'
+    }
+    const renameEntries = [
+      {
+        path: 'src/new.ts',
+        oldPath: 'src/old.ts',
+        status: 'renamed' as const,
+        area: 'unstaged' as const
+      }
+    ]
+    const changesOriginal = resolveMonacoInlineChatTarget(
+      makeEligibilityState([editRenamed]),
+      editRenamed,
+      renameEntries,
+      { relativePath: 'src/new.ts', worktreeId: 'wt-1', fileId: 'f-edit', side: 'original' }
+    )
+    expect(changesOriginal?.request.filePath).toBe('src/old.ts')
+    expect(changesOriginal?.eligible.filePath).toBe('src/old.ts')
+    expect(changesOriginal?.request.viewTarget).toEqual({ kind: 'commit', commitSha: HEAD_SHA })
+    expect(changesOriginal?.defaultKey).toBe(
+      buildInlineChatFileResolutionKey({
+        hostId: LOCAL_EXECUTION_HOST_ID,
+        worktree: 'id:wt-1',
+        filePath: 'src/old.ts',
+        viewTarget: { kind: 'commit', commitSha: HEAD_SHA }
+      })
+    )
+
+    // 2) CombinedDiffViewer forwards combinedSectionArea ('staged' -> index, 'unstaged' -> working-tree).
+    const makeCombinedTab = (combinedAreaFilter: 'staged' | 'unstaged'): OpenFile => ({
+      id: `f-combined-${combinedAreaFilter}`,
+      filePath: '/repo/wt-1',
+      relativePath: '',
+      worktreeId: 'wt-1',
+      language: 'plaintext',
+      isDirty: false,
+      mode: 'diff',
+      diffSource: 'combined-uncommitted',
+      combinedAreaFilter
+    })
+    const stagedTab = makeCombinedTab('staged')
+    const unstagedTab = makeCombinedTab('unstaged')
+    const stagedTarget = resolveMonacoInlineChatTarget(
+      makeEligibilityState([stagedTab]),
+      stagedTab,
+      undefined,
+      {
+        relativePath: 'src/app.ts',
+        worktreeId: 'wt-1',
+        fileId: stagedTab.id,
+        side: 'modified',
+        combinedSectionArea: 'staged'
+      }
+    )
+    const missingAreaTarget = resolveMonacoInlineChatTarget(
+      makeEligibilityState([stagedTab]),
+      stagedTab,
+      undefined,
+      { relativePath: 'src/app.ts', worktreeId: 'wt-1', fileId: stagedTab.id, side: 'modified' }
+    )
+    const unstagedTarget = resolveMonacoInlineChatTarget(
+      makeEligibilityState([unstagedTab]),
+      unstagedTab,
+      undefined,
+      {
+        relativePath: 'src/app.ts',
+        worktreeId: 'wt-1',
+        fileId: unstagedTab.id,
+        side: 'modified',
+        combinedSectionArea: 'unstaged'
+      }
+    )
+    expect(stagedTarget?.request.viewTarget).toEqual({ kind: 'index', headSha: HEAD_SHA })
+    expect(missingAreaTarget).toBeNull()
+    expect(unstagedTarget?.request.viewTarget).toEqual({ kind: 'working-tree', headSha: HEAD_SHA })
+
+    // 3) Unqualified DiffViewer (no fileId) honors conflict-review exclusion and projects shared buffer drafts.
+    const conflictTab: OpenFile = {
+      id: 'f-conflict',
+      filePath: '/repo/wt-1',
+      relativePath: '',
+      worktreeId: 'wt-1',
+      language: 'plaintext',
+      isDirty: false,
+      mode: 'conflict-review',
+      conflictReview: {
+        source: 'live-summary',
+        snapshotTimestamp: 1_760_000_000_000,
+        entries: [{ path: 'src/app.ts', conflictKind: 'both_modified' }]
+      }
+    }
+    expect(
+      resolveMonacoInlineChatTarget(makeEligibilityState([conflictTab]), null, undefined, {
+        relativePath: 'src/app.ts',
+        worktreeId: 'wt-1',
+        side: 'modified'
+      })
+    ).toBeNull()
+
+    const primaryEdit: OpenFile = {
+      id: 'f-primary',
+      filePath: '/repo/wt-1/src/app.ts',
+      relativePath: 'src/app.ts',
+      worktreeId: 'wt-1',
+      language: 'typescript',
+      isDirty: true,
+      mode: 'edit'
+    }
+    const draftTarget = resolveMonacoInlineChatTarget(
+      makeEligibilityState([primaryEdit], {
+        editorDrafts: { 'f-sibling': 'shared-draft-text' },
+        editorBufferIdOf: { 'f-primary': 'buf-1', 'f-sibling': 'buf-1' },
+        editorBufferViews: { 'buf-1': ['f-primary', 'f-sibling'] }
+      }),
+      primaryEdit,
+      undefined,
+      {
+        relativePath: 'src/app.ts',
+        worktreeId: 'wt-1',
+        fileId: 'f-primary',
+        baselineText: 'disk-text'
+      }
+    )
+    expect(draftTarget?.eligible.liveText).toBe('shared-draft-text')
+  })
+
+  it('isolates active floating windows across worktrees and diff sides and matches controlled anchors', () => {
+    const win: InlineChatFloatingThreadWindowState = {
+      mode: 'thread',
+      hostId: LOCAL_EXECUTION_HOST_ID,
+      worktree: 'id:wt-1',
+      worktreeId: 'wt-1',
+      fileId: 'f-1',
+      filePath: 'src/demo.ts',
+      viewTarget: { kind: 'commit', commitSha: HEAD_SHA },
+      resolutionKey: null,
+      surfaceKind: 'monaco-diff-original',
+      anchorId: 'a1',
+      threadId: 't1',
+      sessionId: 's1',
+      anchorSnapshot: null,
+      anchorRect: null
+    }
+    const hostId: ExecutionHostId = LOCAL_EXECUTION_HOST_ID
+    const baseTarget = {
+      eligible: {
+        hostId,
+        worktree: 'id:wt-1',
+        surfaceKind: 'monaco-diff-original' as const
+      },
+      request: {
+        filePath: 'src/demo.ts',
+        viewTarget: { kind: 'commit' as const, commitSha: HEAD_SHA }
+      }
+    }
+    expect(doesFloatingWindowMatchMonacoTarget(win, baseTarget)).toBe(true)
+    // Different worktree on same host must not bleed active highlight.
+    expect(
+      doesFloatingWindowMatchMonacoTarget(win, {
+        ...baseTarget,
+        eligible: { ...baseTarget.eligible, worktree: 'id:wt-2' }
+      })
+    ).toBe(false)
+    // Opposite diff side on identical commit anchor must not bleed active highlight.
+    expect(
+      doesFloatingWindowMatchMonacoTarget(win, {
+        ...baseTarget,
+        eligible: { ...baseTarget.eligible, surfaceKind: 'monaco-diff-modified' }
+      })
+    ).toBe(false)
+    // Different viewTarget must not match.
+    expect(
+      doesFloatingWindowMatchMonacoTarget(win, {
+        ...baseTarget,
+        request: {
+          filePath: 'src/demo.ts',
+          viewTarget: { kind: 'working-tree', headSha: HEAD_SHA }
+        }
+      })
+    ).toBe(false)
+
+    const anchors = makeResult(['a1']).anchored
+    // Controlled mode respects worktreeId, runtimeEnvironmentId, side, and fallback matching.
+    expect(
+      readControlledMonacoActiveAnchorId(
+        win,
+        {
+          relativePath: 'src/demo.ts',
+          worktreeId: 'wt-1',
+          runtimeEnvironmentId: null,
+          side: 'original'
+        },
+        anchors
+      )
+    ).toBe('a1')
+    expect(
+      readControlledMonacoActiveAnchorId(
+        win,
+        {
+          relativePath: 'src/demo.ts',
+          worktreeId: 'wt-1',
+          runtimeEnvironmentId: null,
+          side: 'modified'
+        },
+        anchors
+      )
+    ).toBeNull()
+    expect(
+      readControlledMonacoActiveAnchorId(
+        win,
+        { relativePath: 'src/demo.ts', worktreeId: 'wt-2', runtimeEnvironmentId: null },
+        anchors
+      )
+    ).toBeNull()
+    expect(readControlledMonacoActiveAnchorId(win, { relativePath: '' }, anchors)).toBe('a1')
   })
 })

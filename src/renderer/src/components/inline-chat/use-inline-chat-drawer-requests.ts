@@ -1,13 +1,33 @@
 import { useMemo } from 'react'
-import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
-import type { InlineChatViewTarget } from '../../../../shared/inline-chat/inline-chat-types'
-import { normalizeInlineChatWorktreeSelector } from '@/runtime/inline-chat/inline-chat-rpc-target'
+import {
+  LOCAL_EXECUTION_HOST_ID,
+  type ExecutionHostId
+} from '../../../../shared/execution-host/execution-host'
+import type {
+  InlineChatViewTarget,
+  ResolvedInlineAnchor
+} from '../../../../shared/inline-chat/inline-chat-types'
+import {
+  normalizeInlineChatWorktreeSelector,
+  resolveInlineChatCanonicalHostId
+} from '@/runtime/inline-chat/inline-chat-rpc-target'
+import { useAppStore } from '@/store/index'
+import { areInlineChatViewTargetsEqual } from '@/store/slices/inline-chat/inline-chat-state-equality'
 import {
   buildInlineChatFileResolutionKey,
   normalizeInlineChatFileKeyPath,
   serializeInlineChatViewTargetKey
 } from '@/store/slices/inline-chat/inline-chat-store-keys'
+import type {
+  InlineChatFloatingWindowState,
+  InlineChatSurfaceKind,
+  OpenInlineChatFloatingWindowInput,
+  ResolveInlineChatFileInput
+} from '@/store/slices/inline-chat/inline-chat-store-types'
 import { buildDrawerResolutionRequest } from './inline-chat-drawer-load-coordinator'
+import type { ResolvedMonacoInlineChatTarget } from './inline-chat-drawer-rename-paths'
+import { pickMonacoLineAnchorTarget } from './surfaces/monaco-inline-chat-anchor-geometry'
+import type { MonacoInlineChatBadgeClickPayload } from './surfaces/monaco-inline-chat-anchor-overlay'
 
 function rebuildViewTarget(
   kind: InlineChatViewTarget['kind'],
@@ -144,4 +164,133 @@ export function useInlineChatDrawerResolutionRequests(args: {
     originalKey,
     combinedKeys: `${primaryKey}\n${originalKey ?? ''}`
   }
+}
+
+function isConflictingDiffSide(left: InlineChatSurfaceKind, right: InlineChatSurfaceKind): boolean {
+  return (
+    (left === 'monaco-diff-original' || left === 'monaco-diff-modified') &&
+    (right === 'monaco-diff-original' || right === 'monaco-diff-modified') &&
+    left !== right
+  )
+}
+
+export function doesFloatingWindowMatchMonacoTarget(
+  win: InlineChatFloatingWindowState | null,
+  target: {
+    readonly eligible: {
+      readonly hostId: ExecutionHostId
+      readonly worktree: string
+      readonly surfaceKind: InlineChatSurfaceKind
+    }
+    readonly request: Pick<ResolveInlineChatFileInput, 'filePath' | 'viewTarget'>
+  } | null
+): win is InlineChatFloatingWindowState {
+  if (!win || !target) {
+    return false
+  }
+  const { eligible, request } = target
+  return (
+    win.hostId === eligible.hostId &&
+    win.worktree === eligible.worktree &&
+    normalizeInlineChatFileKeyPath(win.filePath) === request.filePath &&
+    areInlineChatViewTargetsEqual(win.viewTarget, request.viewTarget) &&
+    !isConflictingDiffSide(win.surfaceKind, eligible.surfaceKind)
+  )
+}
+
+export function readControlledMonacoActiveAnchorId(
+  win: InlineChatFloatingWindowState | null,
+  params: {
+    readonly relativePath: string
+    readonly worktreeId?: string | null
+    readonly worktreeSelector?: string | null
+    readonly runtimeEnvironmentId?: string | null
+    readonly viewTarget?: InlineChatViewTarget | null
+    readonly side?: 'original' | 'modified'
+    readonly surfaceKind?: InlineChatSurfaceKind
+  },
+  anchors?: readonly ResolvedInlineAnchor[]
+): string | null {
+  const winAnchorId = win ? (win.mode === 'thread' ? win.anchorId : win.existingAnchorId) : null
+  if (!win || !winAnchorId) {
+    return null
+  }
+  if (
+    (params.worktreeId && win.worktreeId !== params.worktreeId) ||
+    (params.worktreeSelector &&
+      win.worktree !== normalizeInlineChatWorktreeSelector(params.worktreeSelector))
+  ) {
+    return null
+  }
+  if (params.runtimeEnvironmentId !== undefined) {
+    const expectedHost =
+      params.runtimeEnvironmentId === null
+        ? LOCAL_EXECUTION_HOST_ID
+        : resolveInlineChatCanonicalHostId({
+            kind: 'environment',
+            environmentId: params.runtimeEnvironmentId
+          })
+    if (!expectedHost || win.hostId !== expectedHost) {
+      return null
+    }
+  }
+  const trimmedPath = params.relativePath.trim()
+  if (
+    (trimmedPath.length > 0 &&
+      normalizeInlineChatFileKeyPath(win.filePath) !==
+        normalizeInlineChatFileKeyPath(trimmedPath)) ||
+    (params.viewTarget && !areInlineChatViewTargetsEqual(win.viewTarget, params.viewTarget))
+  ) {
+    return null
+  }
+  const effectiveSurfaceKind =
+    params.surfaceKind ??
+    (params.side === 'original'
+      ? 'monaco-diff-original'
+      : params.side === 'modified'
+        ? 'monaco-diff-modified'
+        : undefined)
+  if (effectiveSurfaceKind && isConflictingDiffSide(win.surfaceKind, effectiveSurfaceKind)) {
+    return null
+  }
+  return !anchors || anchors.some((a) => a.anchorId === winAnchorId) ? winAnchorId : null
+}
+
+export function dispatchMonacoBadgeClick(args: {
+  readonly payload: MonacoInlineChatBadgeClickPayload
+  readonly target: ResolvedMonacoInlineChatTarget | null
+  readonly resolutionKey: string | null
+  readonly onOpenLineAnchors?: (payload: MonacoInlineChatBadgeClickPayload) => void
+  readonly openInlineChatFloatingWindow: (input: OpenInlineChatFloatingWindowInput) => void
+}): void {
+  const { payload, target, resolutionKey, onOpenLineAnchors, openInlineChatFloatingWindow } = args
+  if (onOpenLineAnchors) {
+    onOpenLineAnchors(payload)
+    return
+  }
+  if (!target) {
+    return
+  }
+  const { eligible } = target
+  const rawWin = useAppStore.getState().inlineChatFloatingWindow
+  const matchingWin = doesFloatingWindowMatchMonacoTarget(rawWin, target) ? rawWin : null
+  const picked = pickMonacoLineAnchorTarget(payload.anchors, eligible.hostId, matchingWin)
+  if (!picked) {
+    return
+  }
+  openInlineChatFloatingWindow({
+    hostId: eligible.hostId,
+    worktree: eligible.worktree,
+    worktreeId: eligible.worktreeId,
+    fileId: eligible.fileId,
+    filePath: eligible.filePath,
+    viewTarget: eligible.viewTarget,
+    resolutionKey,
+    surfaceKind: eligible.surfaceKind,
+    anchorId: picked.anchor.anchorId,
+    threadId: picked.thread.threadId,
+    sessionId: picked.thread.sessionId,
+    anchorSnapshot: picked.anchor,
+    anchorRect: payload.anchorRect
+  })
 }

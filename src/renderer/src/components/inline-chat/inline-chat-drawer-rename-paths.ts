@@ -1,5 +1,5 @@
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
-import type { GitStatusEntry } from '../../../../shared/git/status/git-status-types'
+import type { GitStagingArea, GitStatusEntry } from '../../../../shared/git/status/git-status-types'
 import { validateInlineChatRelativePath } from '../../../../shared/inline-chat/inline-chat-path-validation'
 import type { InlineChatViewTarget } from '../../../../shared/inline-chat/inline-chat-types'
 import {
@@ -7,7 +7,10 @@ import {
   type InlineChatEligibilityStoreState,
   type ResolvedInlineChatSelectionEligibility
 } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
-import { buildInlineChatFileResolutionKey } from '@/store/slices/inline-chat/inline-chat-store-keys'
+import {
+  buildInlineChatFileResolutionKey,
+  normalizeInlineChatFileKeyPath
+} from '@/store/slices/inline-chat/inline-chat-store-keys'
 import type {
   InlineChatSurfaceKind,
   ResolveInlineChatFileInput
@@ -175,6 +178,8 @@ export type MonacoInlineChatTargetInput = {
   readonly fileId?: string | null
   readonly side?: 'original' | 'modified'
   readonly surfaceKind?: InlineChatSurfaceKind
+  readonly isChangesMode?: boolean
+  readonly combinedSectionArea?: GitStagingArea | null
   readonly runtimeEnvironmentId?: string | null
   readonly viewTarget?: InlineChatViewTarget | null
   readonly workingTreeOldPath?: string | null
@@ -201,6 +206,7 @@ export function resolveMonacoInlineChatTarget(
       openFile,
       viewTarget: input.viewTarget,
       surfaceKind: input.surfaceKind,
+      combinedSectionArea: input.combinedSectionArea,
       baselineText: input.baselineText,
       liveText: input.liveText,
       worktreePath: input.worktreePath,
@@ -211,33 +217,49 @@ export function resolveMonacoInlineChatTarget(
   if (!eligible) {
     return null
   }
-  let effectiveOldPath = input.workingTreeOldPath ?? null
-  if (input.workingTreeOldPath === undefined && openFile) {
+  const resolvedOpenFile = openFile ?? eligible.openFile
+  const effectiveIsChangesMode =
+    input.isChangesMode ?? (resolvedOpenFile?.mode === 'edit' && input.side !== undefined)
+  let effectiveFilePath = normalizeInlineChatFileKeyPath(eligible.filePath)
+  let effectiveOldPath = input.workingTreeOldPath
+    ? normalizeInlineChatFileKeyPath(input.workingTreeOldPath)
+    : null
+  if (resolvedOpenFile) {
     const renamePaths = resolveEditorPanelInlineChatRenamePaths({
       state,
-      activeFile: openFile,
+      activeFile: resolvedOpenFile,
       gitStatusEntries,
       hostId: eligible.hostId,
       worktreeId: eligible.worktreeId,
-      filePath: eligible.filePath,
+      filePath: effectiveFilePath,
       primaryViewTarget: eligible.viewTarget,
-      isChangesMode: false
+      isChangesMode: effectiveIsChangesMode
     })
-    effectiveOldPath =
-      input.side === 'original'
-        ? renamePaths.originalWorkingTreeOldPath
-        : renamePaths.workingTreeOldPath
+    if (input.side === 'original' && renamePaths.originalFilePath) {
+      effectiveFilePath = normalizeInlineChatFileKeyPath(renamePaths.originalFilePath)
+    }
+    if (input.workingTreeOldPath === undefined) {
+      const rawOldPath =
+        input.side === 'original'
+          ? renamePaths.originalWorkingTreeOldPath
+          : renamePaths.workingTreeOldPath
+      effectiveOldPath = rawOldPath ? normalizeInlineChatFileKeyPath(rawOldPath) : null
+    }
   }
+  const adjustedEligible =
+    effectiveFilePath !== eligible.filePath
+      ? { ...eligible, filePath: effectiveFilePath }
+      : eligible
   const request: ResolveInlineChatFileInput = {
-    hostId: eligible.hostId,
-    worktree: eligible.worktree,
-    filePath: eligible.filePath,
-    viewTarget: eligible.viewTarget,
+    hostId: adjustedEligible.hostId,
+    worktree: adjustedEligible.worktree,
+    filePath: effectiveFilePath,
+    viewTarget: adjustedEligible.viewTarget,
     ...(effectiveOldPath ? { workingTreeOldPath: effectiveOldPath } : {}),
     includeNonAncestorUnanchored: false
   }
   return {
-    eligible,
+    eligible: adjustedEligible,
     request,
     defaultKey: buildInlineChatFileResolutionKey(request),
     includeOtherKey: buildInlineChatFileResolutionKey({

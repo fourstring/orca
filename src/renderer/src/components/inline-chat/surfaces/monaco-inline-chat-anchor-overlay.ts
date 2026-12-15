@@ -12,6 +12,7 @@ import {
   computeInlineChatGlyphBadgeGeometry,
   FALLBACK_MONACO_LINE_HEIGHT_PX,
   readReviewPlusBounds,
+  recordsTouchReviewPlus,
   type MonacoInlineChatAnchorModel,
   type MonacoInlineChatGlyphBadgeGeometry,
   type MonacoInlineChatLineBadge
@@ -70,15 +71,6 @@ function stopBadgeEvent(event: Event): void {
   event.stopPropagation()
 }
 
-function listTouchesReviewPlus(nodes: NodeList): boolean {
-  return Array.from(nodes).some(
-    (node) =>
-      node instanceof HTMLElement &&
-      (node.classList.contains('orca-diff-comment-add-btn') ||
-        node.querySelector('.orca-diff-comment-add-btn') !== null)
-  )
-}
-
 function createGlyphBadgeButton(
   badge: MonacoInlineChatLineBadge,
   geom: MonacoInlineChatGlyphBadgeGeometry,
@@ -110,9 +102,17 @@ function createGlyphBadgeButton(
     dot.setAttribute('aria-hidden', 'true')
     button.appendChild(dot)
   }
-  button.addEventListener('pointerdown', stopBadgeEvent)
+  button.addEventListener('pointerdown', (event) => {
+    if (!(event instanceof MouseEvent) || event.button === 0) {
+      button.focus({ preventScroll: true })
+    }
+    stopBadgeEvent(event)
+  })
   button.addEventListener('mousedown', stopBadgeEvent)
   button.addEventListener('click', (event) => {
+    if (document.activeElement !== button) {
+      button.focus({ preventScroll: true })
+    }
     stopBadgeEvent(event)
     const { top, left, width, height } = button.getBoundingClientRect()
     onBadgeClick({
@@ -135,22 +135,21 @@ export function installMonacoInlineChatAnchorOverlay(args: {
   let observedDomNode: HTMLElement | null = null
   let state: MonacoInlineChatOverlayState = { enabled: false, anchors: [], activeAnchorId: null }
   let restoreGlyphMargin: boolean | null = null
-  let disposed = false
-  let editorDisposed = false
-  let activeDecorations = false
-  let updatingGlyph = false
+  const flags = { disposed: false, editorDisposed: false, active: false, updatingGlyph: false }
+
+  const isDead = (): boolean => flags.disposed || flags.editorDisposed
 
   const setGlyphMargin = (glyphMargin: boolean): void => {
-    updatingGlyph = true
+    flags.updatingGlyph = true
     try {
       editor.updateOptions({ glyphMargin })
     } finally {
-      updatingGlyph = false
+      flags.updatingGlyph = false
     }
   }
 
   const syncGlyphMargin = (shouldEnable: boolean): void => {
-    if (editorDisposed) {
+    if (flags.editorDisposed) {
       return
     }
     if (!shouldEnable) {
@@ -172,10 +171,9 @@ export function installMonacoInlineChatAnchorOverlay(args: {
     if (!domNode) {
       return null
     }
-    if (!layer) {
-      layer = document.createElement('div')
-      layer.className = 'orca-inline-chat-glyph-layer'
-    }
+    layer ??= Object.assign(document.createElement('div'), {
+      className: 'orca-inline-chat-glyph-layer'
+    })
     if (layer.parentNode !== domNode) {
       domNode.appendChild(layer)
     }
@@ -183,11 +181,7 @@ export function installMonacoInlineChatAnchorOverlay(args: {
       observer?.disconnect()
       observedDomNode = domNode
       observer = new MutationObserver((records) => {
-        if (
-          records.some(
-            (r) => listTouchesReviewPlus(r.addedNodes) || listTouchesReviewPlus(r.removedNodes)
-          )
-        ) {
+        if (recordsTouchReviewPlus(records)) {
           syncAll()
         }
       })
@@ -198,7 +192,7 @@ export function installMonacoInlineChatAnchorOverlay(args: {
 
   const renderBadges = (): void => {
     const model = editor.getModel()
-    if (disposed || editorDisposed || !state.enabled || !model || state.anchors.length === 0) {
+    if (isDead() || !state.enabled || !model || state.anchors.length === 0) {
       layer?.replaceChildren()
       return
     }
@@ -215,14 +209,15 @@ export function installMonacoInlineChatAnchorOverlay(args: {
     const fragment = document.createDocumentFragment()
     if (visibleBadges.length > 0) {
       const { glyphMarginLeft, glyphMarginWidth, height: viewportHeight } = editor.getLayoutInfo()
-      const scrollTop = editor.getScrollTop()
       const lineHeight = readLineHeight(editor)
       const reviewPlusBounds = readReviewPlusBounds(mounted.domNode)
+      const scrollTop = editor.getScrollTop()
       for (const badge of visibleBadges) {
+        const lineTop = editor.getTopForLineNumber(badge.lineNumber) - scrollTop
         const geom = computeInlineChatGlyphBadgeGeometry({
           glyphMarginLeft,
           glyphMarginWidth,
-          lineTop: editor.getTopForLineNumber(badge.lineNumber) - scrollTop,
+          lineTop,
           lineHeight,
           viewportHeight,
           reviewPlusBounds
@@ -232,11 +227,20 @@ export function installMonacoInlineChatAnchorOverlay(args: {
         }
       }
     }
+    const activeEl = document.activeElement
+    const focusedLine =
+      activeEl instanceof HTMLElement && mounted.layerEl.contains(activeEl)
+        ? activeEl.dataset.inlineChatLine
+        : undefined
     mounted.layerEl.replaceChildren(fragment)
+    if (focusedLine) {
+      const sel = `button[data-inline-chat-line="${focusedLine}"]`
+      mounted.layerEl.querySelector<HTMLButtonElement>(sel)?.focus({ preventScroll: true })
+    }
   }
 
   const syncAll = (): void => {
-    if (disposed || editorDisposed) {
+    if (isDead()) {
       return
     }
     const model = editor.getModel()
@@ -251,8 +255,8 @@ export function installMonacoInlineChatAnchorOverlay(args: {
             lineHeight: readLineHeight(editor)
           })
         : []
-    activeDecorations = nextDecorations.length > 0
-    if (!activeDecorations) {
+    flags.active = nextDecorations.length > 0
+    if (!flags.active) {
       decorations.clear()
       layer?.replaceChildren()
       syncGlyphMargin(false)
@@ -264,16 +268,15 @@ export function installMonacoInlineChatAnchorOverlay(args: {
   }
 
   const dispose = (): void => {
-    if (disposed) {
+    if (flags.disposed) {
       return
     }
-    disposed = true
-    activeDecorations = false
+    flags.disposed = true
+    flags.active = false
     disposables.forEach((d) => d.dispose())
     observer?.disconnect()
-    observer = null
-    observedDomNode = null
-    if (!editorDisposed) {
+    observer = observedDomNode = null
+    if (!flags.editorDisposed) {
       decorations.clear()
       syncGlyphMargin(false)
     }
@@ -286,24 +289,22 @@ export function installMonacoInlineChatAnchorOverlay(args: {
     editor.onDidLayoutChange(renderBadges),
     editor.onDidChangeModel(syncAll),
     editor.onDidChangeModelContent(syncAll),
+    ...(editor.onDidChangeHiddenAreas ? [editor.onDidChangeHiddenAreas(renderBadges)] : []),
     editor.onDidChangeConfiguration(() => {
-      if (updatingGlyph || disposed || editorDisposed) {
+      if (flags.updatingGlyph || isDead()) {
         return
       }
-      if (activeDecorations && !editor.getOption(EditorOption.glyphMargin)) {
+      if (flags.active && !editor.getOption(EditorOption.glyphMargin)) {
         restoreGlyphMargin = false
         setGlyphMargin(true)
       }
       syncAll()
     }),
     editor.onDidDispose(() => {
-      editorDisposed = true
+      flags.editorDisposed = true
       dispose()
     })
   ]
-  if (typeof editor.onDidChangeHiddenAreas === 'function') {
-    disposables.push(editor.onDidChangeHiddenAreas(renderBadges))
-  }
 
   return {
     update: (next) => {

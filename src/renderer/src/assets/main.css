@@ -5189,7 +5189,8 @@ body[data-tab-create-menu-open] [data-contextual-tour-overlay='workspace-agent-s
   outline-offset: 1px;
 }
 
-.orca-inline-chat-glyph-badge-active {
+.orca-inline-chat-glyph-badge.orca-inline-chat-glyph-badge-active,
+.orca-inline-chat-glyph-badge.orca-inline-chat-glyph-badge-active:hover {
   background: var(--inline-chat-highlight-active);
   border-color: var(--inline-chat-block-border);
 }
@@ -5204,4 +5205,9 @@ body[data-tab-create-menu-open] [data-contextual-tour-overlay='workspace-agent-s
   background: var(--inline-chat-pending-dot);
   box-shadow: 0 0 0 1.5px var(--editor-surface);
   pointer-events: none;
+}
+
+.orca-inline-chat-glyph-badge[data-inline-chat-pending='working']
+  .orca-inline-chat-glyph-badge-dot {
+  background: var(--ai-action-accent);
 }
