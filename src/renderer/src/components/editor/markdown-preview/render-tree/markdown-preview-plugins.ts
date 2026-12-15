@@ -1,4 +1,5 @@
 import type { Options as ReactMarkdownOptions } from 'react-markdown'
+import type { Element, Root } from 'hast'
 import rehypeHighlight from 'rehype-highlight'
 import rehypeKatex from 'rehype-katex'
 import rehypeRaw from 'rehype-raw'
@@ -64,6 +65,78 @@ const markdownPreviewSanitizeSchema = {
 }
 
 type MarkdownPluginList = NonNullable<ReactMarkdownOptions['remarkPlugins']>
+
+const listBlocks = new Set(['p', 'pre', 'table', 'blockquote', 'ul', 'ol'])
+
+function sourceBounds(start: number, end: number) {
+  return { 'data-source-line': start, 'data-source-end-line': end }
+}
+
+function scopeListPrefix(item: Element, start: number) {
+  const index = item.children.findIndex(
+    (child) => child.type === 'element' && listBlocks.has(child.tagName)
+  )
+  const next = item.children[index]?.position?.start.line
+  if (index < 1 || !next || next <= start) {
+    return
+  }
+  const prefix = item.children.slice(0, index)
+  if (
+    prefix.some(
+      (child) => child.type === 'element' || (child.type === 'text' && child.value.trim())
+    )
+  ) {
+    item.children.splice(0, index, {
+      type: 'element',
+      tagName: 'span',
+      properties: sourceBounds(start, next - 1),
+      children: prefix
+    })
+  }
+}
+
+function rehypePreviewSourceScopes() {
+  function visit(parent: Root | Element) {
+    parent.children.forEach((node, index) => {
+      if (node.type !== 'element') {
+        return
+      }
+      const { position, tagName } = node
+      if (position) {
+        const bounds = sourceBounds(position.start.line, position.end.line)
+        if (tagName === 'li') {
+          scopeListPrefix(node, position.start.line)
+        } else if (tagName === 'summary' || tagName === 'hr') {
+          Object.assign(node.properties, bounds)
+        } else if (tagName === 'pre') {
+          const code = node.children.find(
+            (child) => child.type === 'element' && child.tagName === 'code'
+          )
+          const classes = code?.type === 'element' ? code.properties.className : null
+          if (
+            Array.isArray(classes) &&
+            classes.some((name) =>
+              ['language-math', 'math-display', 'language-mermaid', 'language-carousel'].includes(
+                String(name)
+              )
+            )
+          ) {
+            parent.children[index] = {
+              type: 'element',
+              tagName: 'div',
+              properties: bounds,
+              position,
+              children: [node]
+            }
+          }
+        }
+      }
+      visit(node)
+    })
+  }
+  return (tree: Root) => visit(tree)
+}
+
 export const MARKDOWN_REMARK_PLUGINS: MarkdownPluginList = [
   remarkGfm,
   remarkAutolinkLiteralProseBoundary,
@@ -76,6 +149,7 @@ export const MARKDOWN_REMARK_PLUGINS: MarkdownPluginList = [
 ]
 export const MARKDOWN_REHYPE_NORMALIZATION_PLUGINS: MarkdownPluginList = [
   [rehypeSanitize, markdownPreviewSanitizeSchema],
+  rehypePreviewSourceScopes,
   rehypeSlug
 ]
 export const MARKDOWN_REHYPE_EXPANSION_PLUGINS: MarkdownPluginList = [

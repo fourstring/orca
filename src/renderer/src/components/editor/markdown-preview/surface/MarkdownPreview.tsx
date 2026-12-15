@@ -3,6 +3,7 @@ import { VIRTUALIZED_SCROLL_ANCHOR_RECORD_EVENT } from '@/lib/list-interaction/v
 import type { MarkdownDocument } from '../../../../../../shared/file-listing/file-document'
 import { MarkdownPreviewSurface } from './MarkdownPreviewSurface'
 import type { MarkdownPreviewProps } from '../render-tree/markdown-preview-types'
+import type { MarkdownPreviewChatProps } from '@/components/inline-chat/markdown/rail'
 import { useMarkdownPreviewAnnotationRenderers } from '../review/use-markdown-preview-annotation-renderers'
 import { MarkdownPreviewAnnotationContext } from '../review/markdown-preview-annotation-context'
 import { useMarkdownPreviewComponents } from '../render-tree/use-markdown-preview-components'
@@ -38,7 +39,7 @@ export default function MarkdownPreview({
   markdownDocuments = EMPTY_MARKDOWN_DOCUMENTS,
   onOpenDocument,
   markdownAnnotationsEnabled = false
-}: MarkdownPreviewProps): React.JSX.Element {
+}: MarkdownPreviewProps & MarkdownPreviewChatProps): React.JSX.Element {
   const incomingLargePreview = exceedsMarkdownRichModeSizeLimit(content)
   const largeNavigationRef = useRef<VirtualMarkdownPreviewNavigation | null>(null)
   const foundation = useMarkdownPreviewFoundation({

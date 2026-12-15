@@ -51,14 +51,19 @@ import {
 
 import type { MarkdownPreviewDocumentClient } from '../document-worker/markdown-preview-document-client'
 import { revealMarkdownNavigationDetails } from '../../markdown/navigation/markdown-navigation-details'
+import type { ResolvedInlineAnchor } from '../../../../../../shared/inline-chat/inline-chat-types'
+import { getInlineChatRevealRange } from '@/components/inline-chat/inline-chat-reveal-contract'
 
 export type PreviewAnchorTarget = { element: HTMLElement; inline: Range | null }
-type PreviewChatNavigation = VirtualMarkdownPreviewNavigation & {
+export type PreviewChatNavigation = VirtualMarkdownPreviewNavigation & {
+  document?: MarkdownPreviewDocument
   inlineChatLine?: (line: number) => boolean
 }
 
 export function createMarkdownPreviewBlockReveal() {
-  let pending: { id: string; root: HTMLElement; finish: (found: boolean) => void } | undefined
+  let pending:
+    | { id: string; coordinates: string; root: HTMLElement; finish: (found: boolean) => void }
+    | undefined
   let frame: number | undefined
   const cancel = () => pending?.finish(false)
   const schedule = (target?: PreviewAnchorTarget) => {
@@ -89,6 +94,18 @@ export function createMarkdownPreviewBlockReveal() {
   }
   return {
     cancel,
+    reconcile(root: HTMLElement | null, anchors: readonly ResolvedInlineAnchor[]) {
+      if (pending) {
+        const current = anchors.find((anchor) => anchor.anchorId === pending?.id)
+        if (
+          root !== pending.root ||
+          current?.resolution.kind !== 'anchored' ||
+          JSON.stringify(getInlineChatRevealRange(current)) !== pending.coordinates
+        ) {
+          cancel()
+        }
+      }
+    },
     mounted(targets: Map<string, PreviewAnchorTarget>) {
       if (pending) {
         schedule(targets.get(pending.id))
@@ -96,7 +113,7 @@ export function createMarkdownPreviewBlockReveal() {
     },
     reveal(
       root: HTMLElement,
-      id: string,
+      anchor: ResolvedInlineAnchor,
       target: PreviewAnchorTarget | undefined,
       line: number,
       navigation: PreviewChatNavigation | null
@@ -105,7 +122,8 @@ export function createMarkdownPreviewBlockReveal() {
       return new Promise<boolean>((resolve) => {
         const timer = window.setTimeout(cancel, 5000)
         pending = {
-          id,
+          id: anchor.anchorId,
+          coordinates: JSON.stringify(getInlineChatRevealRange(anchor)),
           root,
           finish(found) {
             if (frame !== undefined) {
@@ -297,6 +315,7 @@ export function VirtualMarkdownPreviewBody({
   })
   useImperativeHandle(navigationRef, (): PreviewChatNavigation => ({
     ...standardNavigation.current!,
+    document,
     inlineChatLine(line) {
       const index = previewSourceRow(document, line)
       if (index === -1) {

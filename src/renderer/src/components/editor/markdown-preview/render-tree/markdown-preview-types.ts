@@ -5,11 +5,6 @@ export type MarkdownPreviewProps = {
   content: string
   filePath: string
   sourceFileId?: string | null
-  inlineChatFileId?: string | null
-  inlineChatViewStateId?: string | null
-  inlineChatBaselineText?: string | null
-  inlineChatDisabled?: boolean
-  inlineChatRequireProvenLiveDraft?: boolean
   sourceWorktreeId?: string | null
   /** Workspace-relative path of the previewed file, as the editor names it. */
   sourceRelativePath?: string | null

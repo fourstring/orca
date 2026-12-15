@@ -22,6 +22,7 @@ import { parseMarkdownPreviewDocument } from '../../editor/markdown-preview/docu
 import { MarkdownPreviewDocumentEngine } from '../../editor/markdown-preview/document-worker/markdown-preview-document-engine'
 import type { MarkdownPreviewWorkerRequest } from '../../editor/markdown-preview/document-worker/markdown-preview-document-types'
 import MarkdownPreview from '../../editor/markdown-preview/surface/MarkdownPreview'
+import { readDomMarkdownPreviewInlineChatSelection } from '../../editor/agent-selection/markdown-surface-selection-readers'
 import { useRichMarkdownPendingSerialization } from '../../editor/rich-markdown/document/useRichMarkdownPendingSerialization'
 import { encodeRawMarkdownHtmlForRichEditor } from '../../editor/rich-markdown/raw-source/raw-markdown-html'
 import { createRichMarkdownExtensions } from '../../editor/rich-markdown/schema/rich-markdown-extensions'
@@ -34,7 +35,7 @@ import {
 import { buildInlineChatRevealAnchorRequest } from '../inline-chat-reveal-contract'
 import { revealInlineChatAnchorViaRegisteredSurface } from '../inline-chat-surface-registry'
 import {
-  installMarkdownPreviewAnchors,
+  installMarkdownPreviewAnchors as installPreview,
   useMarkdownPreviewInlineChatAnchors
 } from '../surfaces/use-markdown-preview-inline-chat-anchors'
 import {
@@ -57,14 +58,14 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-function anchor(anchorId: string, line: number, start: number, end: number): ResolvedInlineAnchor {
+function anchor(anchorId: string, line: number, start: number, end: number, endLine = line) {
   return {
     ...FIXTURE_ANCHORED_COMMIT,
     anchorId,
     resolution: {
-      kind: 'anchored',
+      kind: 'anchored' as const,
       currentStartLine: line,
-      currentEndLine: line,
+      currentEndLine: endLine,
       currentStartCol: start,
       currentEndCol: end
     }
@@ -107,6 +108,30 @@ function preview() {
   const body = root.appendChild(document.createElement('div'))
   return { root, body }
 }
+const noNav = { current: null }
+const file = {
+  id: 'file',
+  filePath: '/repo/book.md',
+  relativePath: 'book.md',
+  worktreeId: 'wt-hook',
+  language: 'markdown',
+  mode: 'edit',
+  isDirty: true
+} as const
+const tail = Array.from({ length: 120 }, (_, index) => `target${index}`).join('\n\n')
+const prefix = `---\ntitle: ${'z'.repeat(615000)}\n---\n\n`
+
+function rich(body: HTMLElement, source: string) {
+  const codec = createRichMarkdownEditorCodec()
+  const editor = new Editor({
+    element: body,
+    extensions: createRichMarkdownExtensions({ codec }),
+    content: encodeRawMarkdownHtmlForRichEditor(source, codec),
+    contentType: 'markdown'
+  })
+  resources.push(() => editor.destroy())
+  return editor
+}
 
 const baseline = '---\ntitle: test\n---\n\n> [!NOTE]\n> 你好 **你好**\n\n```mermaid\ngraph TD\n```'
 const inserted = 'new paragraph\n\n'
@@ -134,41 +159,16 @@ function seed(source: string, anchored: ResolvedInlineAnchor[]) {
     renameLookupTimedOut: false
   }
   const calls: string[] = []
-  recordResolvedInlineChatBaseline(
-    key,
-    computeMutableInlineChatBaselineKey({
-      viewTarget,
-      baselineText: source,
-      diskSignature: undefined
-    })
-  )
+  const disk = { viewTarget, baselineText: source, diskSignature: undefined }
+  recordResolvedInlineChatBaseline(key, computeMutableInlineChatBaselineKey(disk))
+  const ready = { status: 'ready', stale: false, generation: 1, error: null, updatedAt: 1 } as const
+  const cached = { key, request, result, ...ready }
   useAppStore.setState({
     worktreesByRepo: { 'repo-1': [worktree] },
     gitStatusHeadByWorktree: { [worktreeId]: viewTarget.headSha },
-    openFiles: [
-      {
-        id: 'file',
-        filePath: '/repo/book.md',
-        relativePath: 'book.md',
-        worktreeId,
-        language: 'markdown',
-        isDirty: true,
-        mode: 'edit'
-      }
-    ],
+    openFiles: [file],
     inlineChatCapabilitiesByHost: { [hostId]: { supported: true } },
-    inlineChatFileResolutions: {
-      [key]: {
-        key,
-        request,
-        result,
-        status: 'ready',
-        stale: false,
-        generation: 1,
-        error: null,
-        updatedAt: 1
-      }
-    },
+    inlineChatFileResolutions: { [key]: cached },
     resolveInlineChatFile: async (input) => {
       calls.push(input.filePath)
       return result
@@ -203,14 +203,7 @@ it('shares a reconciled file resolution, projects dirty lines into the live rich
     { currentStartLine: 11 }
   ])
   const { root, body } = preview()
-  const codec = createRichMarkdownEditorCodec()
-  const editor = new Editor({
-    element: body,
-    extensions: createRichMarkdownExtensions({ codec }),
-    content: liveText.split('---\n').at(-1)!.trim(),
-    contentType: 'markdown'
-  })
-  resources.push(() => editor.destroy())
+  const editor = rich(body, liveText.split('---\n').at(-1)!.trim())
   editor.commands.setTextSelection({ from: 2, to: 6 })
   const selection = editor.state.selection.toJSON()
   resources.push(installRichMarkdownAnchors(editor, root, liveText, rail, { current: null }))
@@ -245,14 +238,7 @@ it('shares a reconciled file resolution, projects dirty lines into the live rich
 it('maps document link atoms and display math without decorating the synthetic tail', () => {
   const source = 'See [[target|Alias]]\n\n$$\nx + y\n$$'
   const { root, body } = preview()
-  const codec = createRichMarkdownEditorCodec()
-  const editor = new Editor({
-    element: body,
-    extensions: createRichMarkdownExtensions({ codec }),
-    content: encodeRawMarkdownHtmlForRichEditor(source, codec),
-    contentType: 'markdown'
-  })
-  resources.push(() => editor.destroy())
+  const editor = rich(body, source)
   const rail = railFor('atoms', [anchor('link', 1, 5, 21), anchor('formula', 4, 1, 6)])
   resources.push(installRichMarkdownAnchors(editor, root, source, rail, { current: null }))
   expect(body.querySelector('.inline-chat-anchor-highlight-active')?.textContent).toContain('Alias')
@@ -272,12 +258,8 @@ it('retains the other pane’s exact cross-node ranges and active occurrence on 
   const anchors = [anchor('second', 1, 5, 8), anchor('span', 1, 1, 13)]
   const left = railFor('left', anchors)
   const right = railFor('right', anchors)
-  const dispose = installMarkdownPreviewAnchors(first.root, first.body, source, left, {
-    current: null
-  })
-  resources.push(
-    installMarkdownPreviewAnchors(second.root, second.body, source, right, { current: null })
-  )
+  const dispose = installPreview(first.root, first.body, source, left, noNav)
+  resources.push(installPreview(second.root, second.body, source, right, noNav))
   expect(ranges('').map(String)).toEqual(['abc abc 中文', 'abc abc 中文'])
   expect(ranges('-active').map((range) => range.startOffset)).toEqual([4, 4])
   expect(first.body.innerHTML).toBe(markup)
@@ -300,19 +282,13 @@ it('awaits virtual mount, replaces detached ranges on remount and removes them o
     current: { anchor: () => false, search: () => {}, sourceLine: (line: number) => line === 3 }
   }
   const shared = createMarkdownPreviewBlockReveal()
-  const before = installMarkdownPreviewAnchors(
-    root,
-    body,
-    'first\n\ntarget',
-    { ...rail, activeAnchorId: null },
-    navigation,
-    shared
-  )
+  const inactive = { ...rail, activeAnchorId: null }
+  const before = installPreview(root, body, 'first\n\ntarget', inactive, navigation, shared)
   const pending = reveal(rail, rail.anchors[0])
   before()
   resources.push(
     shared.cancel,
-    installMarkdownPreviewAnchors(root, body, 'first\n\ntarget', rail, navigation, shared)
+    installPreview(root, body, 'first\n\ntarget', rail, navigation, shared)
   )
   body.innerHTML = row
   expect(await pending).toEqual({ handled: true })
@@ -338,14 +314,14 @@ it('uses block borders for generated math, mermaid and footnotes and for browser
   const ranges = highlightRegistry()
   const { root, body } = preview()
   body.innerHTML =
-    '<span class="katex-display">x</span><div class="code-block-wrapper-diagram"><svg></svg></div><p data-source-line="9" data-source-end-line="9">text<sup>1</sup></p>'
+    '<span data-source-line="1" data-source-end-line="3" class="katex-display">x</span><div data-source-line="5" data-source-end-line="7" class="code-block-wrapper-diagram"><svg></svg></div><p data-source-line="9" data-source-end-line="9">text<sup>1</sup></p>'
   const source = '$$\nx\n$$\n\n```mermaid\ngraph TD\n```\n\ntext[^1]\n\n[^1]: footnote'
   const rail = railFor('preview', [
     anchor('math', 2, 1, 2),
     anchor('diagram', 6, 1, 6),
     anchor('ref', 9, 5, 9)
   ])
-  const dispose = installMarkdownPreviewAnchors(root, body, source, rail, { current: null })
+  const dispose = installPreview(root, body, source, rail, noNav)
   expect(
     [...body.children].map((node) => node.getAttribute('data-inline-chat-block-anchor'))
   ).toEqual(['active', 'anchored', 'anchored'])
@@ -355,15 +331,8 @@ it('uses block borders for generated math, mermaid and footnotes and for browser
   expect(body.querySelector('[data-inline-chat-block-anchor]')).toBeNull()
   vi.stubGlobal('Highlight', undefined)
   body.innerHTML = '<p data-source-line="1">text</p>'
-  resources.push(
-    installMarkdownPreviewAnchors(
-      root,
-      body,
-      'text',
-      railFor('fallback', [anchor('one', 1, 1, 5)]),
-      { current: null }
-    )
-  )
+  const fallback = railFor('fallback', [anchor('one', 1, 1, 5)])
+  resources.push(installPreview(root, body, 'text', fallback, noNav))
   expect(body.firstElementChild?.getAttribute('data-inline-chat-block-anchor')).toBe('active')
 })
 
@@ -378,31 +347,12 @@ function renderedPreview(content: string, anchors: ResolvedInlineAnchor[]) {
   )
   const root = container.querySelector<HTMLElement>('.markdown-preview')!
   const body = root.querySelector<HTMLElement>('.markdown-body')!
-  resources.push(installMarkdownPreviewAnchors(root, body, content, rail, { current: null }))
+  resources.push(installPreview(root, body, content, rail, noNav))
   return { root, body, rail }
-}
-
-function span(
-  startLine: number,
-  startCol: number,
-  endLine: number,
-  endCol: number
-): ResolvedInlineAnchor {
-  return {
-    ...anchor('span', startLine, startCol, endCol),
-    resolution: {
-      kind: 'anchored',
-      currentStartLine: startLine,
-      currentStartCol: startCol,
-      currentEndLine: endLine,
-      currentEndCol: endCol
-    }
-  }
 }
 
 it('rejects an unowned gap in a generated virtual footnote section and routes past blank boundaries', async () => {
   const ranges = highlightRegistry()
-  const tail = Array.from({ length: 120 }, (_, index) => `target${index}`).join('\n\n')
   const source = `---\ntitle: test\n---\n\nfirst[^n] second[^m]\n\n[^n]: One\n\nnot a footnote\n\n[^m]: Two\n\n${tail}`
   const parsed = parseMarkdownPreviewDocument(source).document
   expect(parsed.blocks[122]).toMatchObject({ sourceLine: 7, sourceEndLine: 11 })
@@ -412,7 +362,7 @@ it('rejects an unowned gap in a generated virtual footnote section and routes pa
     '<div data-preview-block-loaded="true" data-preview-block-source-line="7" data-preview-block-source-end-line="11" data-preview-block-source-exact="false"><section data-footnotes><p data-source-line="7">One</p><p data-source-line="11">Two</p></section></div>'
   body.innerHTML = aggregate
   const ordinary = anchor('paragraph', 9, 1, 15)
-  const acrossBlank = span(8, 1, 9, 15)
+  const acrossBlank = anchor('span', 8, 1, 15, 9)
   const rail = railFor('virtual', [ordinary, acrossBlank])
   const routes: number[] = []
   const navigation = {
@@ -426,7 +376,7 @@ it('rejects an unowned gap in a generated virtual footnote section and routes pa
       }
     }
   }
-  resources.push(installMarkdownPreviewAnchors(root, body, source, rail, navigation))
+  resources.push(installPreview(root, body, source, rail, navigation))
   expect(root.querySelector('button,[data-inline-chat-block-anchor]')).toBeNull()
   expect(ranges('-active')).toHaveLength(0)
   const first = reveal(rail, ordinary)
@@ -443,7 +393,7 @@ it('rejects an unowned gap in a generated virtual footnote section and routes pa
 
 it('does not attribute the empty EOL boundary to the preceding paragraph', async () => {
   const ranges = highlightRegistry()
-  const selected = span(1, 6, 3, 5)
+  const selected = anchor('span', 1, 6, 5, 3)
   const { root, body, rail } = renderedPreview('first\n\nlast', [selected])
   expect(body.querySelector('[data-inline-chat-block-anchor]')).toBeNull()
   expect(ranges('-active').map(String)).toEqual(['last'])
@@ -451,12 +401,24 @@ it('does not attribute the empty EOL boundary to the preceding paragraph', async
   expect(await reveal(rail, selected)).toEqual({ handled: true })
 })
 
-it('routes a real virtual preview from the final footnotes to the intervening paragraph', async () => {
-  const ranges = highlightRegistry()
-  const tail = Array.from({ length: 120 }, (_, index) => `target${index}`).join('\n\n')
-  const content = `---\ntitle: ${'z'.repeat(615000)}\n---\n\nfirst[^n] second[^m]\n\n[^n]: One\n\nnot a footnote\n\n[^m]: Two\n\n${tail}`
-  const item = anchor('gap', 9, 1, 15)
-  const { worktreeId } = seed(content, [item])
+function connectedPreview(content: string, items: ResolvedInlineAnchor[]) {
+  const { worktreeId } = seed(content, items)
+  const { container } = render(
+    createElement(MarkdownPreview, {
+      content,
+      filePath: file.filePath,
+      scrollCacheKey: items[0].anchorId,
+      sourceFileId: 'file',
+      sourceWorktreeId: worktreeId,
+      sourceRelativePath: 'book.md',
+      inlineChatViewStateId: 'long',
+      inlineChatBaselineText: content
+    })
+  )
+  return container.querySelector<HTMLElement>('.markdown-preview')!
+}
+
+async function virtualPreview(content: string, items: ResolvedInlineAnchor[]) {
   const engine = new MarkdownPreviewDocumentEngine()
   vi.stubGlobal(
     'Worker',
@@ -479,36 +441,18 @@ it('routes a real virtual preview from the final footnotes to the intervening pa
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
     new DOMRect(0, 0, 800, 56)
   )
-  const { container } = render(
-    createElement(MarkdownPreview, {
-      content,
-      filePath: '/repo/book.md',
-      scrollCacheKey: 'long',
-      sourceFileId: 'file',
-      sourceWorktreeId: worktreeId,
-      sourceRelativePath: 'book.md',
-      inlineChatViewStateId: 'long',
-      inlineChatBaselineText: content
-    })
-  )
-  const root = container.querySelector<HTMLElement>('.markdown-preview')!
-  let offset = 0
+  const root = connectedPreview(content, items)
   Object.defineProperties(root, {
     clientHeight: { value: 240 },
     offsetHeight: { value: 240 },
     offsetWidth: { value: 800 },
     clientWidth: { value: 800 },
     scrollHeight: { value: 6888 },
-    scrollTop: {
-      get: () => offset,
-      set: (value: number) => {
-        offset = value
-      }
-    },
+    scrollTop: { value: 0, writable: true },
     scrollTo: {
       value: ({ top }: ScrollToOptions) => {
-        if (top !== undefined && offset !== top) {
-          offset = top
+        if (top !== undefined && root.scrollTop !== top) {
+          root.scrollTop = top
           queueMicrotask(() => root.dispatchEvent(new Event('scroll')))
         }
       }
@@ -518,6 +462,14 @@ it('routes a real virtual preview from the final footnotes to the intervening pa
     await nextFrame()
   })
   await nextFrame()
+  return root
+}
+
+it('routes a real virtual preview from the final footnotes to the intervening paragraph', async () => {
+  const ranges = highlightRegistry()
+  const content = `${prefix}first[^n] second[^m]\n\n[^n]: One\n\nnot a footnote\n\n[^m]: Two\n\n${tail}`
+  const item = anchor('gap', 9, 1, 15)
+  const root = await virtualPreview(content, [item])
   expect(ranges('').map(String)).toEqual(['not a footnote'])
   await act(async () => {
     root.scrollTo({ top: 6648 })
@@ -666,11 +618,8 @@ it('repositions an unchanged-size block on upstream media load and expansion wit
   body.innerHTML = '<details><img></details><p data-source-line="1">text</p>'
   let top = 60
   body.querySelector('p')!.getBoundingClientRect = () => new DOMRect(0, top, 160, 20)
-  resources.push(
-    installMarkdownPreviewAnchors(root, body, 'text', railFor('flow', [anchor('text', 1, 1, 5)]), {
-      current: null
-    })
-  )
+  const rail = railFor('flow', [anchor('text', 1, 1, 5)])
+  resources.push(installPreview(root, body, 'text', rail, noNav))
   const badge = root.querySelector('button')!
   badge.focus()
   expect(badge.style.top).toBe('60px')
@@ -690,13 +639,7 @@ it('uses the last verified PM document across pending live updates and a same-so
   const { worktreeId } = seed('text', [item])
   activatePanels(worktreeId)
   const { root, body } = preview()
-  const editor = new Editor({
-    element: body,
-    extensions: createRichMarkdownExtensions({ codec: createRichMarkdownEditorCodec() }),
-    content: 'text',
-    contentType: 'markdown'
-  })
-  resources.push(() => editor.destroy())
+  const editor = rich(body, 'text')
   const rootRef = { current: root }
   const commits: string[] = []
   const props = {
@@ -758,7 +701,7 @@ it('centers a tall code block’s inline range only after expansion and virtual 
   const item = anchor('last', 201, 1, 8)
   const rail = railFor('tall', [item])
   resources.push(
-    installMarkdownPreviewAnchors(root, body, source, rail, {
+    installPreview(root, body, source, rail, {
       current: { anchor: () => false, sourceLine: () => false, search: () => {} }
     })
   )
@@ -771,4 +714,117 @@ it('centers a tall code block’s inline range only after expansion and virtual 
   details.dataset.previewBlockSettled = 'true'
   expect(await outcome).toEqual({ handled: true })
   expect(root.scrollTop).toBe(3890)
+})
+
+it('keeps invalid, quoted and details display math associated with their own threads', async () => {
+  const content =
+    '$$\n\\frac{\n$$\n\n> $$\n> z\n> $$\n\n<details>\n<summary>Top</summary>\n\n$$\ny\n$$\n\n</details>'
+  const items = [anchor('bad', 2, 1, 7), anchor('quote', 6, 3, 4), anchor('inside', 13, 1, 2)]
+  const root = connectedPreview(content, items)
+  const formulas = root.querySelectorAll('.katex-error,.katex-display')
+  expect(formulas).toHaveLength(3)
+  const seen: HTMLElement[] = []
+  vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function (
+    this: HTMLElement
+  ) {
+    seen.push(this)
+  })
+  for (const [index, item] of items.entries()) {
+    expect(await reveal(railFor('long', items), item)).toEqual({ handled: true })
+    expect(seen.at(-1)).toBe(formulas[index].closest('[data-inline-chat-block-anchor]'))
+    expect(root.querySelector('details')!.open).toBe(index === 2)
+    const badge = root.querySelector<HTMLButtonElement>(
+      `[data-inline-chat-anchor-ids="${item.anchorId}"]`
+    )!
+    act(() => badge.click())
+    expect(useAppStore.getState().inlineChatFloatingWindow).toMatchObject({
+      anchorId: item.anchorId
+    })
+  }
+})
+
+it.each(['> child', '```js\n  child\n  ```', '- child'])(
+  'round-trips a prefix before %s without including the child',
+  (child) => {
+    const ranges = highlightRegistry()
+    const content = `- parent\n  ${child}`
+    const { root } = renderedPreview(content, [anchor('parent', 1, 3, 9)])
+    const [range] = ranges('-active')
+    expect(String(range)).toBe('parent')
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    const selection = readDomMarkdownPreviewInlineChatSelection({ root, content, ...file })
+    expect(selection?.range).toEqual({ startLine: 1, startCol: 3, endLine: 1, endCol: 9 })
+  }
+)
+
+it('does not assign an unpositioned nested display to a missing top formula', async () => {
+  const { root, body } = preview()
+  body.innerHTML =
+    '<span class="katex-error"></span><details><span class="katex-display">y</span></details>'
+  const rail = railFor('unverified', [anchor('bad', 2, 1, 7)])
+  const source = '$$\n\\frac{\n$$\n\n<details>\n\n$$\ny\n$$\n\n</details>'
+  resources.push(installPreview(root, body, source, rail, noNav))
+  expect(root.querySelector('button,[data-inline-chat-block-anchor]')).toBeNull()
+  expect(await reveal(rail, rail.anchors[0])).toMatchObject({ handled: false })
+  expect(body.querySelector('details')!.open).toBe(false)
+})
+
+const definition = '[doc]: https://example.org'
+const comment = '<!-- comment -->'
+it.each([
+  [definition, comment],
+  [comment, definition]
+])(
+  'uses the first rendered row after %s and rebinds an offscreen live reveal',
+  async (before, after) => {
+    const ranges = highlightRegistry()
+    const content = `${prefix}${before}\n\nselected\n\n${tail}\n\n${after}\n\nending`
+    const items = [
+      anchor(before === definition ? 'definition' : 'comment', 5, 1, 9, 7),
+      anchor('text', 249, 1, 7, 251)
+    ]
+    const root = await virtualPreview(content, items)
+    const rail = railFor('long', items)
+    expect(ranges('').map(String)).toEqual(['selected'])
+    expect(
+      root.querySelector(`[data-inline-chat-anchor-ids="${items[0].anchorId}"]`)
+    ).not.toBeNull()
+    expect(await reveal(rail, items[0])).toEqual({ handled: true })
+    const pending = reveal(rail, items[1])
+    changeThread('working')
+    expect(await pending).toEqual({ handled: true })
+    expect(ranges('').map(String)).toEqual(['ending'])
+    expect(root.querySelector('[data-source-line="251"]')?.textContent).toBe('ending')
+    expect(
+      root.querySelector<HTMLElement>('[data-inline-chat-anchor-ids="text"]')?.dataset
+        .inlineChatPending
+    ).toBe('working')
+  }
+)
+
+it('retains exact row fallback outside the positioned child', async () => {
+  const content = `${prefix}<div>\nbody\n\nparagraph\n\n</div>\n\n${tail}`
+  const item = anchor('html', 6, 1, 5)
+  const root = await virtualPreview(content, [item])
+  const row = root.querySelector('[data-preview-block-index="0"]')!
+  expect(row.querySelector('[data-source-line="8"]')).not.toBeNull()
+  expect(row.getAttribute('data-inline-chat-block-anchor')).toBe('anchored')
+  expect(await reveal(railFor('long', [item]), item)).toEqual({ handled: true })
+})
+
+it('keeps a mounted reveal through a live patch but cancels on target eviction', async () => {
+  highlightRegistry()
+  const item = anchor('text', 1, 1, 5)
+  const root = connectedPreview('text', [item])
+  const rail = railFor('long', [item])
+  const pending = reveal(rail, item)
+  changeThread('working')
+  expect(await pending).toEqual({ handled: true })
+  const removed = reveal(rail, item)
+  act(() => {
+    seed('text', [anchor('other', 1, 1, 5)])
+  })
+  expect(await removed).toMatchObject({ handled: false })
+  expect(root.querySelector('[data-inline-chat-anchor-ids="text"]')).toBeNull()
 })

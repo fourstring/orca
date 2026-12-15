@@ -8,12 +8,16 @@ import {
 } from '@/lib/text-search/dom-text-search-highlights'
 import { isPreviewChromeElement } from '../../editor/agent-selection/inline-chat-markdown-preview-dom-chrome'
 import type { DomBlockBounds } from '../../editor/agent-selection/inline-chat-markdown-preview-dom-inspection'
-import { mountedPreviewSourceBlocks } from '../../editor/markdown-preview/surface/MarkdownPreviewSurface'
+import {
+  mountedPreviewSourceBlocks,
+  owningPreviewBlocks,
+  previewAnchorRange
+} from '../../editor/markdown-preview/surface/MarkdownPreviewSurface'
 import {
   createMarkdownPreviewBlockReveal,
-  type PreviewAnchorTarget
+  type PreviewAnchorTarget,
+  type PreviewChatNavigation
 } from '../../editor/markdown-preview/viewport/VirtualMarkdownPreviewBody'
-import type { VirtualMarkdownPreviewNavigation } from '../../editor/markdown-preview/viewport/use-markdown-preview-navigation'
 import { getInlineChatRevealRange } from '../inline-chat-reveal-contract'
 import {
   normalizeMarkdownVisibleText,
@@ -21,10 +25,7 @@ import {
   projectSourceRangeToMarkdownAnchor,
   type ParsedMarkdownSourceDocument
 } from '../markdown/markdown-inline-anchor-mapper'
-import {
-  buildNormalizedVisibleTextMap,
-  contentRange
-} from '../markdown/markdown-source-coordinates'
+import { buildNormalizedVisibleTextMap } from '../markdown/markdown-source-coordinates'
 import {
   scopeVisibleOccurrence,
   findNthNormalizedOccurrence
@@ -62,7 +63,7 @@ function domRange(block: HTMLElement, expected: string, needle: string, occurren
       nodes.push({ node, start: text.length })
       text += node.data
     } else if (node instanceof HTMLElement && !isPreviewChromeElement(block, true, node)) {
-      if (block.tagName === 'LI' && node.matches('ol,ul')) {
+      if (block.tagName === 'LI' && node.matches('p,pre,table,blockquote,ol,ul')) {
         return
       }
       const boundary = node.matches('br,p,li,tr,th,td,div,pre,blockquote')
@@ -148,7 +149,7 @@ export function installMarkdownPreviewAnchors(
   body: HTMLElement,
   source: string,
   rail: MarkdownRail,
-  navigation: RefObject<VirtualMarkdownPreviewNavigation | null>,
+  navigation: RefObject<PreviewChatNavigation | null>,
   sharedReveal?: ReturnType<typeof createMarkdownPreviewBlockReveal>,
   sharedBadges?: ReturnType<typeof mountMarkdownBadges> | null
 ) {
@@ -162,7 +163,7 @@ export function installMarkdownPreviewAnchors(
   const targets = new Map<string, PreviewAnchorTarget>()
   const projections = rail.anchors.map((anchor) => ({
     anchor,
-    range: contentRange(lines, getInlineChatRevealRange(anchor))
+    range: previewAnchorRange(lines, getInlineChatRevealRange(anchor), navigation.current?.document)
   }))
   const clear = () => {
     for (const element of borders) {
@@ -177,7 +178,7 @@ export function installMarkdownPreviewAnchors(
   }
   const paint = () => {
     clear()
-    const blocks = mountedPreviewSourceBlocks(body, doc)
+    const blocks = mountedPreviewSourceBlocks(body)
     const groups: MarkdownBadgeGroups = new Map()
     const ranges: Range[] = []
     for (const { anchor, range } of projections) {
@@ -185,19 +186,8 @@ export function installMarkdownPreviewAnchors(
         continue
       }
       const active = anchor.anchorId === rail.activeAnchorId
-      const overlaps = blocks.filter(
-        (block) => block.startLine <= range.endLine && block.endLine >= range.startLine
-      )
-      for (const block of overlaps) {
+      for (const block of owningPreviewBlocks(blocks, range)) {
         const { element } = block
-        if (
-          overlaps.some(
-            (other) =>
-              other !== block && other.startLine <= block.endLine && element.contains(other.element)
-          )
-        ) {
-          continue
-        }
         const inline = projectBlock(lines, doc, block, range, anchor.selectedVisibleText)
         if (inline) {
           if (active) {
@@ -243,14 +233,14 @@ export function installMarkdownPreviewAnchors(
   })
   paint()
   const dispose = registerMarkdownReveal(rail, ({ anchor }) => {
-    const range = projections.find((item) => item.anchor.anchorId === anchor.anchorId)?.range
+    const current = projections.find((item) => item.anchor.anchorId === anchor.anchorId)
     return (
-      !!range &&
+      !!current?.range &&
       reveal.reveal(
         root,
-        anchor.anchorId,
+        current.anchor,
         targets.get(anchor.anchorId),
-        range.startLine,
+        current.range.startLine,
         navigation.current
       )
     )
@@ -273,7 +263,7 @@ export function useMarkdownPreviewInlineChatAnchors(
   input: Parameters<typeof useMarkdownRail>[0],
   rootRef: RefObject<HTMLElement | null>,
   bodyRef: RefObject<HTMLElement | null>,
-  navigation: RefObject<VirtualMarkdownPreviewNavigation | null>
+  navigation: RefObject<PreviewChatNavigation | null>
 ) {
   const rail = useMarkdownRail(input)
   const badges = useMarkdownBadges(rootRef, rail.anchors.length > 0)
@@ -281,11 +271,20 @@ export function useMarkdownPreviewInlineChatAnchors(
   const [reveal] = useState(createMarkdownPreviewBlockReveal)
   useLayoutEffect(
     () => reveal.cancel,
-    [reveal, liveText, rail.fileId, rail.viewStateId, rail.anchors]
+    [
+      reveal,
+      liveText,
+      rail.fileId,
+      rail.viewStateId,
+      input.relativePath,
+      input.worktreeId,
+      input.runtimeEnvironmentId
+    ]
   )
   useLayoutEffect(() => {
     const root = rootRef.current
     const body = bodyRef.current
+    reveal.reconcile(root, rail.anchors)
     if (!root || !body || !rail.anchors.length) {
       return
     }

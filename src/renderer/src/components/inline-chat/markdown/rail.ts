@@ -42,6 +42,14 @@ import {
 } from '../surfaces/monaco-inline-chat-anchor-geometry'
 import type { MonacoInlineChatBadgeClickPayload } from '../surfaces/monaco-inline-chat-anchor-overlay'
 
+export type MarkdownPreviewChatProps = {
+  inlineChatFileId?: string | null
+  inlineChatViewStateId?: string | null
+  inlineChatBaselineText?: string | null
+  inlineChatDisabled?: boolean
+  inlineChatRequireProvenLiveDraft?: boolean
+}
+
 type Scope = {
   fileId: string | null
   viewStateId: string | null
@@ -76,7 +84,7 @@ export function useMarkdownRail(
     !primary && target ? store.inlineChatFileResolutions[target.includeOtherKey] : undefined
   )
   const resolveInlineChatFile = useAppStore((store) => store.resolveInlineChatFile)
-  const openInlineChatFloatingWindow = useAppStore((store) => store.openInlineChatFloatingWindow)
+  const openWindow = useAppStore((store) => store.openInlineChatFloatingWindow)
   const baselineKey =
     target && openFile
       ? computeMemoizedMutableInlineChatBaselineKey({
@@ -137,22 +145,16 @@ export function useMarkdownRail(
     }
     const front = focusedInlineChatEditor(store)
     const owner = win.rememberedOwner?.editorTabId ?? front?.tabId ?? fileId
-    if (
-      (front && !isInlineChatFrontOwner(front, win, fileId)) ||
-      (viewStateId ?? fileId) !== owner
-    ) {
+    const wrongPane = (viewStateId ?? fileId) !== owner
+    if (wrongPane || (front && !isInlineChatFrontOwner(front, win, fileId))) {
       return null
     }
     return win.mode === 'thread' ? win.anchorId : win.existingAnchorId
   })
   const open = useLatestHandler((payload: MonacoInlineChatBadgeClickPayload) => {
     if (payload.anchors.every((anchor) => anchors.includes(anchor))) {
-      dispatchMonacoBadgeClick({
-        payload,
-        target,
-        resolutionKey: key,
-        openInlineChatFloatingWindow
-      })
+      const context = { target, resolutionKey: key, openInlineChatFloatingWindow: openWindow }
+      dispatchMonacoBadgeClick({ payload, ...context })
     }
   })
   return useMemo(
@@ -216,6 +218,11 @@ export function mountMarkdownBadges(root: HTMLElement) {
   }
   const schedule = () => {
     frame ??= requestAnimationFrame(layout)
+  }
+  const cancelLayout = () => {
+    if (frame !== undefined) {
+      cancelAnimationFrame(frame)
+    }
   }
   const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
   const mutations = new MutationObserver(schedule)
@@ -283,20 +290,14 @@ export function mountMarkdownBadges(root: HTMLElement) {
         rail.open({ lineNumber, anchors, anchorRect: { top, left, width: buttonWidth, height } })
       }
     }
-    for (const entry of old.values()) {
-      entry.button.remove()
-    }
-    if (frame !== undefined) {
-      cancelAnimationFrame(frame)
-    }
+    old.forEach((entry) => entry.button.remove())
+    cancelLayout()
     layout()
   }
   return {
     sync,
     dispose() {
-      if (frame !== undefined) {
-        cancelAnimationFrame(frame)
-      }
+      cancelLayout()
       events.forEach((event) => root.removeEventListener(event, schedule, true))
       mutations.disconnect()
       resize?.disconnect()
