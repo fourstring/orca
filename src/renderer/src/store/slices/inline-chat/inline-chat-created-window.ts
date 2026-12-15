@@ -6,11 +6,11 @@ import type {
 import { getInlineChatCopy } from '@/i18n/inline-chat-copy'
 import type { InlineChatCreateRequest } from '@/runtime/inline-chat/inline-chat-rpc-client'
 import {
+  appendInlineChatRecovery,
   areInlineChatRangesEqual,
   areInlineChatViewTargetsEqual
 } from './inline-chat-state-equality'
 import { normalizeInlineChatFileKeyPath } from './inline-chat-store-keys'
-import { appendInlineChatRecovery } from './inline-chat-composer-images'
 import { boundedInlineChatSlots } from './inline-chat-composer-lifetime'
 import { parkInlineChatThread, retargetInlineChatThread } from './inline-chat-thread-owner'
 import { insertThreadIntoWindow } from './inline-chat-window-sync'

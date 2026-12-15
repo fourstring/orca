@@ -10,7 +10,10 @@ import { AGENT_SESSION_MCP_RUNTIME_CAPABILITY } from '../../../../shared/agent-s
 import { createStructuredAgentSessionOperationId } from '../../../../shared/agent-session/lifecycle/operations/structured-agent-session-mutation'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { createNonSecureContextUuid } from '../../../../shared/identifiers/non-secure-context-uuid'
-import type { InlineChatCapabilities } from '../../../../shared/inline-chat/inline-chat-types'
+import type {
+  InlineChatCapabilities,
+  InlineChatRepoIdentitySummary
+} from '../../../../shared/inline-chat/inline-chat-types'
 import type { RuntimeClientTarget } from '../../../../shared/remote-runtime/host-catalog/runtime-client-target'
 import { isWorktreeRetiredByRemoval } from '../../../../shared/worktree/removal/removal-visibility'
 import {
@@ -30,12 +33,19 @@ import {
   type RuntimeEnvironmentRegistration
 } from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
 import { useAppStore } from '@/store'
+import {
+  selectDetectedWorktreesByRepo,
+  selectFolderWorkspaces,
+  selectWorktreesByRepo
+} from '@/store/workspaces/catalog/workspace-record-fields'
+import type { InlineChatEligibilityStoreState } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
 import type {
   InlineChatFloatingWindowState,
   InlineChatRememberedFileWindow
 } from '@/store/slices/inline-chat/inline-chat-store-types'
 import type { AppState } from '@/store/types'
 import type { InlineChatDrawerControllerParams } from './inline-chat-drawer-types'
+import { findCachedWorktreeRepoIdentity } from './inline-chat-drawer-anchor-groups'
 
 export function inlineChatOperationId(): string {
   return createStructuredAgentSessionOperationId(createNonSecureContextUuid)
@@ -200,4 +210,97 @@ export function useInlineChatHostSupport(
     canQueryHost: enabled && capabilities?.supported === true,
     retryCapabilities
   }
+}
+
+const EMPTY_OPEN_FILES: InlineChatEligibilityStoreState['openFiles'] = []
+const EMPTY_RESOLUTIONS: InlineChatEligibilityStoreState['inlineChatFileResolutions'] = {}
+
+/** Shared host/workspace store snapshot for inline-chat eligibility checks without whole hot-map subscriptions. */
+export function useInlineChatEligibilityStoreState(args: {
+  readonly enabled: boolean
+  readonly worktreeId?: string | null
+  readonly fileId?: string | null
+}): {
+  readonly state: InlineChatEligibilityStoreState
+  readonly openFile: InlineChatEligibilityStoreState['openFiles'][number] | null
+  readonly gitStatusEntries: AppState['gitStatusByWorktree'][string] | undefined
+} {
+  const { enabled, worktreeId, fileId } = args
+  const openFile = useAppStore((s) =>
+    enabled && fileId ? (s.openFiles.find((f) => f.id === fileId) ?? null) : null
+  )
+  const gitStatusEntries = useAppStore((s) =>
+    enabled && worktreeId ? s.gitStatusByWorktree[worktreeId] : undefined
+  )
+  const gitStatusHead = useAppStore((s) =>
+    enabled && worktreeId ? s.gitStatusHeadByWorktree[worktreeId] : undefined
+  )
+  const gitBranchCompareSummary = useAppStore((s) =>
+    enabled && worktreeId ? s.gitBranchCompareSummaryByWorktree[worktreeId] : undefined
+  )
+  const repos = useAppStore((s) => s.repos)
+  const worktreesByRepo = useAppStore(selectWorktreesByRepo)
+  const detectedWorktreesByRepo = useAppStore(selectDetectedWorktreesByRepo)
+  const folderWorkspaces = useAppStore(selectFolderWorkspaces)
+  const projectGroups = useAppStore((s) => s.projectGroups)
+  const runtimeEnvironments = useAppStore((s) => s.runtimeEnvironments)
+  const runtimeEnvironmentCatalogHydrated = useAppStore((s) => s.runtimeEnvironmentCatalogHydrated)
+  const removedRuntimeEnvironmentIds = useAppStore((s) => s.removedRuntimeEnvironmentIds)
+  const getKnownWorktreeById = useAppStore((s) => s.getKnownWorktreeById)
+  const capabilitiesByHost = useAppStore((s) => s.inlineChatCapabilitiesByHost)
+
+  return {
+    openFile,
+    gitStatusEntries,
+    state: {
+      gitStatusHeadByWorktree:
+        worktreeId && gitStatusHead !== undefined ? { [worktreeId]: gitStatusHead } : {},
+      gitBranchCompareSummaryByWorktree:
+        worktreeId && gitBranchCompareSummary !== undefined
+          ? { [worktreeId]: gitBranchCompareSummary }
+          : {},
+      openFiles: openFile ? [openFile] : EMPTY_OPEN_FILES,
+      activeFileId: openFile?.id ?? null,
+      repos,
+      worktreesByRepo,
+      detectedWorktreesByRepo,
+      projectGroups,
+      folderWorkspaces,
+      runtimeEnvironments,
+      runtimeEnvironmentCatalogHydrated,
+      removedRuntimeEnvironmentIds,
+      getKnownWorktreeById,
+      inlineChatCapabilitiesByHost: capabilitiesByHost,
+      inlineChatFileResolutions: EMPTY_RESOLUTIONS
+    }
+  }
+}
+
+export function useInlineChatRepoSubscription(args: {
+  readonly enabled: boolean
+  readonly hostId: ExecutionHostId
+  readonly worktree: string | null
+  readonly entryRepoIdentity: InlineChatRepoIdentitySummary | null
+}): void {
+  const { enabled, hostId, worktree, entryRepoIdentity } = args
+  const ensureInlineChatRepoSubscribed = useAppStore((s) => s.ensureInlineChatRepoSubscribed)
+  const cachedRepoIdentity = useAppStore((s) =>
+    entryRepoIdentity || !enabled || !worktree
+      ? null
+      : findCachedWorktreeRepoIdentity(s.inlineChatFileResolutions, hostId, worktree)
+  )
+  const identity = entryRepoIdentity ?? cachedRepoIdentity
+  const repoCommonDirKey =
+    identity && identity.kind !== 'unavailable' ? identity.repoCommonDirKey : null
+  const remoteKeysJoined = identity?.kind === 'git' ? identity.remoteKeys.join('\0') : ''
+  useEffect(() => {
+    if (!enabled || !repoCommonDirKey) {
+      return undefined
+    }
+    return ensureInlineChatRepoSubscribed(
+      hostId,
+      repoCommonDirKey,
+      remoteKeysJoined.length > 0 ? remoteKeysJoined.split('\0') : []
+    )
+  }, [enabled, ensureInlineChatRepoSubscribed, hostId, remoteKeysJoined, repoCommonDirKey])
 }

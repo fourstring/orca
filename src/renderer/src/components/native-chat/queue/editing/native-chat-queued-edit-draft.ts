@@ -1,5 +1,5 @@
 import { createContext } from 'react'
-import { remapInlineChatImageMarkers } from '@/store/slices/inline-chat/inline-chat-composer-images'
+import { remapInlineChatImageMarkers } from '@/store/slices/inline-chat/inline-chat-state-equality'
 import {
   nativeChatReplyTargetFromSentText,
   readNativeChatReplyTarget,

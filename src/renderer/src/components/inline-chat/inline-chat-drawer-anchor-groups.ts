@@ -8,7 +8,7 @@ import type {
   ResolveInlineChatsForFileResult
 } from '../../../../shared/inline-chat/inline-chat-types'
 import type { InlineChatFileResolutionEntry } from '@/store/slices/inline-chat/inline-chat-store-types'
-import { mergeInlineChatDiffSideResolutions } from './inline-chat-diff-side-merge'
+import { mergeInlineChatDiffSideResolutions } from './inline-chat-diff-limit-registry'
 import type { InlineChatDrawerAnchorItem } from './inline-chat-drawer-types'
 
 const DIRTY_PROJECTION_DEBOUNCE_MS = 150

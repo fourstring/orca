@@ -43,7 +43,7 @@ import { structuredAgentAcceptsImages } from '@/runtime/native-chat/agent-catalo
 import { readModelMenuCatalog } from '@/runtime/native-chat/model-catalogs/model-menu-catalog-read'
 import { readRuntimeStatuses } from '@/store/slices/runtime-status/views/runtime-status-owner'
 import { useAppStore } from '@/store'
-import { changeInlineChatPaths } from '@/store/slices/inline-chat/inline-chat-composer-images'
+import { changeInlineChatPaths } from '@/store/slices/inline-chat/inline-chat-state-equality'
 import { useRuntimeHostStatusViewSelector } from '@/store/slices/runtime-status/views/use-runtime-status-view'
 import type {
   InlineChatComposerState,

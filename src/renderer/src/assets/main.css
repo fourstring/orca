@@ -5143,3 +5143,65 @@ body[data-tab-create-menu-open] [data-contextual-tour-overlay='workspace-agent-s
   background-color: var(--inline-chat-highlight-active);
   box-shadow: 0 0 0 2px var(--inline-chat-highlight-active);
 }
+
+.monaco-editor .orca-inline-chat-glyph-lane-spacer {
+  pointer-events: none;
+}
+
+.orca-inline-chat-glyph-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+  overflow: hidden;
+}
+
+.orca-inline-chat-glyph-badge {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--ai-action-accent) 42%, var(--border));
+  background: color-mix(in srgb, var(--ai-action-accent) 16%, var(--editor-surface));
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+  user-select: none;
+  transition:
+    background-color 100ms ease,
+    border-color 100ms ease;
+}
+
+.orca-inline-chat-glyph-badge:hover {
+  background: color-mix(in srgb, var(--ai-action-accent) 26%, var(--editor-surface));
+  border-color: color-mix(in srgb, var(--ai-action-accent) 62%, var(--border));
+}
+
+.orca-inline-chat-glyph-badge:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.orca-inline-chat-glyph-badge-active {
+  background: var(--inline-chat-highlight-active);
+  border-color: var(--inline-chat-block-border);
+}
+
+.orca-inline-chat-glyph-badge-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--inline-chat-pending-dot);
+  box-shadow: 0 0 0 1.5px var(--editor-surface);
+  pointer-events: none;
+}

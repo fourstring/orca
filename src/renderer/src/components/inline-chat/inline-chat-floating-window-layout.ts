@@ -6,7 +6,7 @@ import {
   MIN_INLINE_CHAT_FLOATING_WIDTH,
   type InlineChatFloatingGeometry,
   type InlineChatFloatingViewport
-} from '@/store/slices/inline-chat/inline-chat-floating-geometry'
+} from '@/store/slices/inline-chat/inline-chat-store-keys'
 import type { InlineChatAnchorRect } from '@/store/slices/inline-chat/inline-chat-store-types'
 
 export type InlineChatResizeDirection = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'

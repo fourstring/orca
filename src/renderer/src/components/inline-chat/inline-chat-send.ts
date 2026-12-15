@@ -13,7 +13,6 @@ import type { useStructuredAgentSession } from '@/components/native-chat/session
 import { getInlineChatCopy } from '@/i18n/inline-chat-copy'
 import type { InlineChatCreateRequest } from '@/runtime/inline-chat/inline-chat-rpc-client'
 import { requireInlineChatRpcTarget } from '@/runtime/inline-chat/inline-chat-rpc-target'
-import { inlineChatAttachmentPaths, inlineChatMessage as message } from './inline-chat-attachments'
 import { useAppStore } from '@/store'
 import {
   changeInlineChatComposer,
@@ -27,7 +26,7 @@ import type {
   InlineChatFloatingWindowState
 } from '@/store/slices/inline-chat/inline-chat-store-types'
 import { inlineChatOperationId, isInlineChatCurrent } from './inline-chat-floating-owner'
-import { canSubmitInlineChatDraft, isCurrentInlineChatDraft } from './inline-chat-submit-selection'
+import * as submitSelection from './inline-chat-submit-selection'
 import { extractInlineChatActionError } from './inline-chat-floating-fork-mutation'
 
 export function updateInlineChatComposer(
@@ -130,7 +129,7 @@ function createRequest(
 ): InlineChatCreateRequest {
   const modes = agentChatPermissionModes(input.agent)
   const selection = input.model ? { model: input.model } : undefined
-  const { text, attachments } = message(input.text, input.paths)
+  const { text, attachments } = submitSelection.inlineChatMessage(input.text, input.paths)
   return {
     clientOperationId: attempt.clientOperationId,
     worktree: win.worktree,
@@ -175,12 +174,12 @@ function sendToThread(
 ): void {
   const target = requireInlineChatRpcTarget(win.hostId)
   const compose = (paths: string[]) =>
-    message(input.text, [...paths, ...(input.uploadedPaths ?? [])])
+    submitSelection.inlineChatMessage(input.text, [...paths, ...(input.uploadedPaths ?? [])])
   const { text, attachments } = compose(input.paths)
   const prepareAttachments =
     target.kind === 'environment' && input.paths.length
       ? async (_input: unknown, active: () => boolean) => {
-          const paths = await inlineChatAttachmentPaths(win, input.paths, active)
+          const paths = await submitSelection.inlineChatAttachmentPaths(win, input.paths, active)
           return compose(paths)
         }
       : undefined
@@ -233,7 +232,7 @@ export async function submitInlineChat(
   const current = state.inlineChatFloatingWindow
   if (
     !isInlineChatCurrent(win) ||
-    (win.mode === 'draft' && !isCurrentInlineChatDraft(win)) ||
+    (win.mode === 'draft' && !submitSelection.isCurrentInlineChatDraft(win)) ||
     (win.mode === 'thread' && win.historyOnly) ||
     current?.composer?.attempt?.pending ||
     inlineChatCommandError(input.text, input.agent, support, opensMcpPanel) ||
@@ -250,7 +249,7 @@ export async function submitInlineChat(
   let destination = win
   try {
     if (win.mode === 'draft') {
-      if (!canSubmitInlineChatDraft(win)) {
+      if (!submitSelection.canSubmitInlineChatDraft(win)) {
         return updateInlineChatComposer(win, input, attempt.clientOperationId)
       }
       const defer =

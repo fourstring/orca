@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type * as React from 'react'
-import type { InlineChatFloatingViewport } from '@/store/slices/inline-chat/inline-chat-floating-geometry'
+import type { InlineChatFloatingViewport } from '@/store/slices/inline-chat/inline-chat-store-keys'
 import {
   isInlineChatResizeDirection,
   isInlineChatWindowDragTarget,

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { InlineChatDiffSide } from './inline-chat-diff-side-merge'
+import type { InlineChatDiffSide } from './inline-chat-diff-limit-registry'
 import {
   getEffectiveInlineChatDiffLayout,
   hasFastInlineChatSurfaceSelection,

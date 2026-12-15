@@ -17,7 +17,6 @@ import {
 } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
 import type { MarkdownViewMode, OpenFile } from '@/store/slices/editor/types/open-file'
 import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/inline-chat-store-types'
-import type { InlineChatDiffSide } from './inline-chat-diff-side-merge'
 import {
   buildNonDiffContentTargetFreshness,
   resolveDrawerPrimarySurfaceKind,
@@ -28,10 +27,10 @@ import {
   resolveEffectiveDrawerDiffLimitState,
   type InlineChatDrawerDraftLimitCache
 } from './inline-chat-drawer-diff-limit'
-import type { RenderedDiffLimitState } from './inline-chat-diff-limit-registry'
+import type { InlineChatDiffSide, RenderedDiffLimitState } from './inline-chat-diff-limit-registry'
 import { resolveEditorPanelInlineChatRenamePaths } from './inline-chat-drawer-rename-paths'
 
-export { pickPreferredInlineChatThreadForAnchor } from './inline-chat-drawer-thread-selection'
+export { pickPreferredInlineChatThreadForAnchor } from './inline-chat-reveal-contract'
 export type { InlineChatDrawerBaselineKeyCache, InlineChatDrawerDraftLimitCache }
 
 export type EditorPanelInlineChatDrawerTargetInput = {

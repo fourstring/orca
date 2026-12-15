@@ -23,19 +23,17 @@ export {
   type MonacoInlineChatSelectionMeta
 } from './inline-chat-monaco-selection-reader'
 export {
-  canOfferDomMarkdownPreviewInlineChatSelection,
-  readDomMarkdownPreviewInlineChatSelection,
-  type ReadDomMarkdownPreviewInlineChatSelectionArgs
-} from './inline-chat-markdown-preview-selection-reader'
-export {
   canOfferRichMarkdownInlineChatSelection,
   readRichMarkdownInlineChatSelection,
   type ReadRichMarkdownInlineChatSelectionArgs
 } from './inline-chat-rich-markdown-selection-reader'
 export {
+  canOfferDomMarkdownPreviewInlineChatSelection,
+  readDomMarkdownPreviewInlineChatSelection,
   readDomMarkdownPreviewSelection,
   readRichMarkdownEditorSelection,
-  resolveRichMarkdownRelativePath
+  resolveRichMarkdownRelativePath,
+  type ReadDomMarkdownPreviewInlineChatSelectionArgs
 } from './markdown-surface-selection-readers'
 
 // Prevent a floating bar from intercepting the third click of a triple-click selection.

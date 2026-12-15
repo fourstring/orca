@@ -2,7 +2,16 @@ import type { ExecutionHostId } from '../../../../shared/execution-host/executio
 import type { GitStatusEntry } from '../../../../shared/git/status/git-status-types'
 import { validateInlineChatRelativePath } from '../../../../shared/inline-chat/inline-chat-path-validation'
 import type { InlineChatViewTarget } from '../../../../shared/inline-chat/inline-chat-types'
-import type { InlineChatEligibilityStoreState } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
+import {
+  resolveInlineChatSelectionEligibility,
+  type InlineChatEligibilityStoreState,
+  type ResolvedInlineChatSelectionEligibility
+} from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
+import { buildInlineChatFileResolutionKey } from '@/store/slices/inline-chat/inline-chat-store-keys'
+import type {
+  InlineChatSurfaceKind,
+  ResolveInlineChatFileInput
+} from '@/store/slices/inline-chat/inline-chat-store-types'
 import { canonicalHostIdForKnownWorktree } from '@/components/editor/agent-selection/inline-chat-selection-host-verification'
 import {
   findIndexedDetectedWorktrees,
@@ -151,4 +160,102 @@ export function resolveEditorPanelInlineChatRenamePaths(args: {
     originalWorkingTreeOldPath: null,
     originalFilePath: null
   }
+}
+
+export type ResolvedMonacoInlineChatTarget = {
+  readonly eligible: ResolvedInlineChatSelectionEligibility
+  readonly request: ResolveInlineChatFileInput
+  readonly defaultKey: string
+  readonly includeOtherKey: string
+}
+
+export type MonacoInlineChatTargetInput = {
+  readonly relativePath: string
+  readonly worktreeId?: string | null
+  readonly fileId?: string | null
+  readonly side?: 'original' | 'modified'
+  readonly surfaceKind?: InlineChatSurfaceKind
+  readonly runtimeEnvironmentId?: string | null
+  readonly viewTarget?: InlineChatViewTarget | null
+  readonly workingTreeOldPath?: string | null
+  readonly worktreePath?: string | null
+  readonly worktreeSelector?: string | null
+  readonly baselineText?: string | null
+  readonly liveText?: string | null
+}
+
+export function resolveMonacoInlineChatTarget(
+  state: InlineChatEligibilityStoreState,
+  openFile: OpenFile | null,
+  gitStatusEntries: readonly GitStatusEntry[] | undefined,
+  input: MonacoInlineChatTargetInput
+): ResolvedMonacoInlineChatTarget | null {
+  const eligible = resolveInlineChatSelectionEligibility({
+    state,
+    relativePath: input.relativePath,
+    worktreeId: input.worktreeId,
+    side: input.side,
+    defaultSurfaceKind: input.surfaceKind,
+    context: {
+      fileId: input.fileId ?? null,
+      openFile,
+      viewTarget: input.viewTarget,
+      surfaceKind: input.surfaceKind,
+      baselineText: input.baselineText,
+      liveText: input.liveText,
+      worktreePath: input.worktreePath,
+      worktreeSelector: input.worktreeSelector,
+      runtimeEnvironmentId: input.runtimeEnvironmentId
+    }
+  })
+  if (!eligible) {
+    return null
+  }
+  let effectiveOldPath = input.workingTreeOldPath ?? null
+  if (input.workingTreeOldPath === undefined && openFile) {
+    const renamePaths = resolveEditorPanelInlineChatRenamePaths({
+      state,
+      activeFile: openFile,
+      gitStatusEntries,
+      hostId: eligible.hostId,
+      worktreeId: eligible.worktreeId,
+      filePath: eligible.filePath,
+      primaryViewTarget: eligible.viewTarget,
+      isChangesMode: false
+    })
+    effectiveOldPath =
+      input.side === 'original'
+        ? renamePaths.originalWorkingTreeOldPath
+        : renamePaths.workingTreeOldPath
+  }
+  const request: ResolveInlineChatFileInput = {
+    hostId: eligible.hostId,
+    worktree: eligible.worktree,
+    filePath: eligible.filePath,
+    viewTarget: eligible.viewTarget,
+    ...(effectiveOldPath ? { workingTreeOldPath: effectiveOldPath } : {}),
+    includeNonAncestorUnanchored: false
+  }
+  return {
+    eligible,
+    request,
+    defaultKey: buildInlineChatFileResolutionKey(request),
+    includeOtherKey: buildInlineChatFileResolutionKey({
+      ...request,
+      includeNonAncestorUnanchored: true
+    })
+  }
+}
+
+export function buildInlineChatViewTargetFromParts(
+  kind: InlineChatViewTarget['kind'],
+  sha: string | null
+): InlineChatViewTarget {
+  if (kind === 'commit') {
+    return { kind: 'commit', commitSha: sha ?? '' }
+  }
+  if (kind === 'index') {
+    return { kind: 'index', headSha: sha }
+  }
+  return kind === 'working-tree' ? { kind: 'working-tree', headSha: sha } : { kind: 'folder' }
 }

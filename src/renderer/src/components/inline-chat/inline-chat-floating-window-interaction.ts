@@ -1,5 +1,5 @@
 import { isImeOwnedKeyboardEvent } from '@/lib/text-input/ime/ime-composition-keyboard-event'
-import type { InlineChatFloatingViewport } from '@/store/slices/inline-chat/inline-chat-floating-geometry'
+import type { InlineChatFloatingViewport } from '@/store/slices/inline-chat/inline-chat-store-keys'
 import type { InlineChatResizeDirection } from './inline-chat-floating-window-layout'
 
 export const INLINE_CHAT_DRAG_HANDLE_SELECTOR = '[data-inline-chat-drag-handle="true"]'

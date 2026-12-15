@@ -13,7 +13,7 @@ import {
   clampInlineChatFloatingGeometry,
   type InlineChatFloatingGeometry,
   type InlineChatFloatingViewport
-} from '@/store/slices/inline-chat/inline-chat-floating-geometry'
+} from '@/store/slices/inline-chat/inline-chat-store-keys'
 import type { InlineChatAnchorRect } from '@/store/slices/inline-chat/inline-chat-store-types'
 import { InlineChatFloatingWindow } from './InlineChatFloatingWindow'
 
