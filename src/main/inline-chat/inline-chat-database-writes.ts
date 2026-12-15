@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { normalizeInlineChatRelativePath } from '../../shared/inline-chat/inline-chat-path-validation'
 import type SyncDatabase from '../sqlite/sync-database'
 import {
+  computeInlineChatDedupKey,
+  computeOrphanedAnchorDedupKey,
   findAnchorByDedupKey,
   findMatchingAnchorAcrossClones,
   insertAnchorRemotes,
@@ -11,10 +13,7 @@ import {
   selectRemotesForAnchor,
   selectThreadById
 } from './inline-chat-database-queries'
-import {
-  computeInlineChatDedupKey,
-  computeOrphanedAnchorDedupKey
-} from './inline-chat-database-schema'
+import { readStrictIdentityColumn } from './inline-chat-database-rows'
 import type {
   CreateAnchorAndThreadResult,
   CreateInlineChatAnchorInput,
@@ -256,15 +255,13 @@ export function backfillAnchorRemotesInTx(
     const chunk = uniqueAnchorIds.slice(offset, offset + 400)
     const eligibleRows = db
       .prepare(
-        `SELECT id FROM inline_chat_anchors
+        `SELECT CAST(id AS BLOB) AS id, typeof(id) AS id_type FROM inline_chat_anchors
          WHERE id IN (${placeholders(chunk.length)}) AND anchor_kind != 'folder'`
       )
       .all(...chunk)
     for (const row of eligibleRows) {
-      const anchorId = String(row.id ?? '')
-      if (anchorId.length > 0) {
-        inserted += insertAnchorRemotes(db, anchorId, normalizedRemotes)
-      }
+      const anchorId = readStrictIdentityColumn(row, 'id', 'id_type')
+      inserted += insertAnchorRemotes(db, anchorId, normalizedRemotes)
     }
   }
   return inserted

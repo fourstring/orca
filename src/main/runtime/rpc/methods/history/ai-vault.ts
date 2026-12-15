@@ -129,7 +129,7 @@ export const AI_VAULT_METHODS = [
         throw new Error(describeAiVaultScanError(String(error)))
       }
       // Web clients have no parent retagging, so stamp sessions with the runtime host they addressed.
-      const projected = projectStructuredAiVaultSessions(
+      const projected = await projectStructuredAiVaultSessions(
         result,
         (agent) => clientOpensStructuredChatFromHistory({ clientKind, clientCapabilities }, agent),
         // Others keep a row per conversation: old Show more counts rows; plugin resume guards match by id.

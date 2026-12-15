@@ -6,16 +6,20 @@ import {
   invalidateInlineChatAnchorResolverCaches,
   resolveInlineChatAnchorsForFile
 } from './inline-chat-anchor-resolver'
-import {
-  MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE,
-  openInlineChatDatabase
-} from './inline-chat-database'
+import { MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE } from './inline-chat-database-queries'
 import { invalidateInlineChatRepoIdentityCache } from './inline-chat-repo-identity'
 import {
   createInlineChatTrunkKeepAliveHook,
   keepAliveInlineChatAnchorsOnTrunk
 } from './inline-chat-trunk-keep-alive'
 import { extractLocalTrunkBranchRef } from './inline-chat-trunk-worktree-guard'
+import {
+  TAB_ID_TAKEN,
+  tabRefusalOf
+} from '../native-chat/agent-session-wire/host/testing/structured-agent-session-rest-test-rig.test-fixture'
+import { agentSessionTabIndexMayHold } from '../runtime/agent-session/records/agent-session-tab-index-holds'
+import { withR14TabStore } from './inline-chat-git-rename-tracker.test-fixture'
+import { makeTabReserveRequest } from './inline-chat-turn-context.test-fixture'
 import {
   anchored,
   cleanupKeepAliveTempDirs,
@@ -30,6 +34,7 @@ import {
   makeDb,
   makeTempDir,
   pruneUnreachableObjects,
+  R14_TAB_CHATS,
   resolveGitIdentity,
   resolveWt,
   runGit,
@@ -46,7 +51,7 @@ afterAll(cleanupKeepAliveTempDirs)
 describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)', () => {
   it('keeps a squash-merged feature anchor alive on local main after GC and short-circuits steady-state re-opens', async () => {
     let clock = 1_000
-    const db = makeDb(() => clock)
+    const db = await makeDb(() => clock)
     const repoDir = initRepo({ 'src/app.ts': 'line1\nline2\nline3\nline4\n' })
     const mainOriginAnchor = await createAnchor(db, repoDir, 'src/app.ts', [1, 1, 1, 6], 'line1')
 
@@ -63,7 +68,7 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
       [3, 1, 4, 8],
       'featA()\nfeatB()'
     )
-    const beforeAnchor = db.getAnchorById(featAnchor.anchorId)
+    const beforeAnchor = await db.getAnchorById(featAnchor.anchorId)
 
     runGit(['checkout', 'main'], repoDir)
     commitFiles(repoDir, { 'src/app.ts': 'header0\nline1\nline2\nline3\nline4\n' }, 'chore: header')
@@ -78,8 +83,8 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
     expect(
       firstResolve.anchored.find((item) => item.anchorId === featAnchor.anchorId)?.resolution
     ).toEqual(anchored(4, 1, 5, 8))
-    expect(db.listTrunkTrackingForAnchor(mainOriginAnchor.anchorId, repoKey)).toEqual([])
-    expect(db.listTrunkTrackingForAnchor(featAnchor.anchorId, repoKey)).toEqual([
+    expect(await db.listTrunkTrackingForAnchor(mainOriginAnchor.anchorId, repoKey)).toEqual([])
+    expect(await db.listTrunkTrackingForAnchor(featAnchor.anchorId, repoKey)).toEqual([
       {
         anchorId: featAnchor.anchorId,
         repoCommonDirKey: repoKey,
@@ -92,7 +97,7 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
       }
     ])
 
-    const afterAnchor = db.getAnchorById(featAnchor.anchorId)
+    const afterAnchor = await db.getAnchorById(featAnchor.anchorId)
     expect(afterAnchor?.dedupKey).toBe(beforeAnchor?.dedupKey)
     expect(afterAnchor?.originCommitSha).toBe(featureSha)
     expect(afterAnchor?.startLine).toBe(beforeAnchor?.startLine)
@@ -105,7 +110,9 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
     // Re-opening on the exact same commit must be a zero-write no-op (updatedAt stays 2_000).
     clock = 3_000
     await resolveWt(db, repoDir, 'src/app.ts', squashSha)
-    expect(db.listTrunkTrackingForAnchor(featAnchor.anchorId, repoKey)[0]?.updatedAt).toBe(2_000)
+    expect((await db.listTrunkTrackingForAnchor(featAnchor.anchorId, repoKey))[0]?.updatedAt).toBe(
+      2_000
+    )
 
     // Advance main +2 lines, clear caches, and verify anchor survives via trunk tracking + touch refresh.
     const nextMainSha = commitFiles(
@@ -123,7 +130,7 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
       isAncestorCommit: true,
       resolution: anchored(6, 1, 7, 8)
     })
-    expect(db.listTrunkTrackingForAnchor(featAnchor.anchorId, repoKey)).toEqual([
+    expect(await db.listTrunkTrackingForAnchor(featAnchor.anchorId, repoKey)).toEqual([
       expect.objectContaining({
         branchRef: 'refs/heads/main',
         trackingCommitSha: squashSha,
@@ -133,7 +140,7 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
   })
 
   it('tracks under refs/remotes/origin/main at merge-base with exact lines, handles renamed-file collision fallback, no-downgrade, and local main ahead of origin/HEAD', async () => {
-    const db = makeDb()
+    const db = await makeDb()
     const originDir = makeTempDir('orca-ic-origin-')
     runGit(['init', '--bare'], originDir)
     runGit(['symbolic-ref', 'HEAD', 'refs/heads/main'], originDir)
@@ -219,7 +226,7 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
     expect(
       resolvedOnFeatB.anchored.find((item) => item.anchorId === squashAnchor.anchorId)?.resolution
     ).toEqual(anchored(5, 1, 7, 2))
-    expect(db.listTrunkTrackingForAnchor(squashAnchor.anchorId, repoKey)).toEqual([
+    expect(await db.listTrunkTrackingForAnchor(squashAnchor.anchorId, repoKey)).toEqual([
       expect.objectContaining({
         branchRef: 'refs/remotes/origin/main',
         trackingCommitSha: originMainT1,
@@ -228,7 +235,7 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
         trackingEndLine: 4
       })
     ])
-    expect(db.listTrunkTrackingForAnchor(featOnlyAnchor.anchorId, repoKey)).toEqual([])
+    expect(await db.listTrunkTrackingForAnchor(featOnlyAnchor.anchorId, repoKey)).toEqual([])
 
     // P2-3: At mergeBaseSha (T1), BOTH src/new.ts (unrelated) and src/old.ts (real origin) exist.
     await resolveWt(db, featWtDir, 'src/new.ts', featBSha, keepAliveInlineChatAnchorsOnTrunk, {
@@ -243,7 +250,7 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
         keepAliveOnTrunk: keepAliveInlineChatAnchorsOnTrunk
       }
     })
-    expect(db.listTrunkTrackingForAnchor(renameAnchor.anchorId, repoKey)).toEqual([
+    expect(await db.listTrunkTrackingForAnchor(renameAnchor.anchorId, repoKey)).toEqual([
       expect.objectContaining({
         branchRef: 'refs/remotes/origin/main',
         trackingCommitSha: originMainT1,
@@ -265,7 +272,7 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
     ).toEqual(anchored(5, 1, 7, 2))
 
     // No-downgrade guard: newer T2 on refs/remotes/origin/main must NOT be downgraded to T1.
-    seedTracking(
+    await seedTracking(
       db,
       squashAnchor.anchorId,
       repoKey,
@@ -276,7 +283,7 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
       9_999
     )
     await resolveWt(db, featWtDir, 'src/service.ts', featBSha)
-    expect(db.listTrunkTrackingForAnchor(squashAnchor.anchorId, repoKey)).toEqual([
+    expect(await db.listTrunkTrackingForAnchor(squashAnchor.anchorId, repoKey)).toEqual([
       expect.objectContaining({ trackingCommitSha: originMainT2, updatedAt: 9_999 })
     ])
 
@@ -284,7 +291,7 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
     let localClock = 12_000
     const coveringHook = createInlineChatTrunkKeepAliveHook({ now: () => localClock })
     runGit(['checkout', '-b', 'main', originMainT2], cloneDir)
-    seedTracking(
+    await seedTracking(
       db,
       squashAnchor.anchorId,
       repoKey,
@@ -296,7 +303,7 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
     )
     invalidateInlineChatRepoIdentityCache()
     await resolveWt(db, cloneDir, 'src/service.ts', originMainT2, coveringHook)
-    expect(db.listTrunkTrackingForAnchor(squashAnchor.anchorId, repoKey)).toEqual([
+    expect(await db.listTrunkTrackingForAnchor(squashAnchor.anchorId, repoKey)).toEqual([
       expect.objectContaining({
         branchRef: 'refs/remotes/origin/main',
         trackingCommitSha: originMainT1,
@@ -322,7 +329,7 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
     runGit(['commit', '-m', 'squash local unpushed'], cloneDir)
     const localMainAheadSha = runGit(['rev-parse', 'HEAD'], cloneDir)
     await resolveWt(db, cloneDir, 'src/service.ts', localMainAheadSha, coveringHook)
-    expect(db.listTrunkTrackingForAnchor(localUnpushed.anchorId, repoKey)).toEqual([
+    expect(await db.listTrunkTrackingForAnchor(localUnpushed.anchorId, repoKey)).toEqual([
       expect.objectContaining({
         branchRef: 'refs/heads/main',
         trackingCommitSha: localMainAheadSha,
@@ -333,7 +340,7 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
   })
 
   it('respects custom worktreeBaseRef via factory, skips when no trunk ref exists, and filters malformed candidates', async () => {
-    const db = makeDb()
+    const db = await makeDb()
     const repoDir = initRepo({ 'src/app.ts': 'alpha\nbeta\n' }, 'release')
     runGit(['checkout', '-b', 'feat-x'], repoDir)
     commitFiles(repoDir, { 'src/app.ts': 'alpha\ngamma\nbeta\n' }, 'feat-x')
@@ -346,10 +353,10 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
     const releaseSha = runGit(['rev-parse', 'HEAD'], repoDir)
 
     await resolveWt(db, repoDir, 'src/app.ts', releaseSha)
-    expect(db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey)).toEqual([])
+    expect(await db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey)).toEqual([])
 
     const customHook = createInlineChatTrunkKeepAliveHook({ getWorktreeBaseRef: () => 'release' })
-    const liveAnchor = db.getAnchorById(anchor.anchorId)
+    const liveAnchor = await db.getAnchorById(anchor.anchorId)
     if (!liveAnchor) {
       throw new Error('Expected anchor')
     }
@@ -387,7 +394,7 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
       ],
       gitOptions: {}
     })
-    expect(db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey)).toEqual([
+    expect(await db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey)).toEqual([
       expect.objectContaining({
         branchRef: 'refs/heads/release',
         trackingCommitSha: releaseSha,
@@ -409,7 +416,7 @@ describeWithGit('T1.6c silent trunk keep-alive (local & remote-tracking trunk)',
 
 describeWithGit('T1.6c hard guards, mid-async races, and graceful degradation', () => {
   it('writes ZERO tracking rows during detached HEAD, all 7 mid-operation markers, historical diff, and closed DB', async () => {
-    const db = makeDb()
+    const db = await makeDb()
     const repoDir = initRepo({ 'src/a.ts': 'keep1\nkeep2\n', 'src/conflict.txt': 'base\n' })
     runGit(['checkout', '-b', 'feat-ok'], repoDir)
     commitFiles(repoDir, { 'src/a.ts': 'keep1\nanchoredLine\nkeep2\n' }, 'feat-ok')
@@ -428,7 +435,7 @@ describeWithGit('T1.6c hard guards, mid-async races, and graceful degradation', 
 
     const assertZero = async (headSha: string | null = mainHeadSha): Promise<void> => {
       await resolveWt(db, repoDir, 'src/a.ts', headSha)
-      expect(db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey)).toEqual([])
+      expect(await db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey)).toEqual([])
     }
 
     await resolveInlineChatAnchorsForFile({
@@ -438,7 +445,7 @@ describeWithGit('T1.6c hard guards, mid-async races, and graceful degradation', 
       viewTarget: { kind: 'commit', commitSha: mainHeadSha },
       hooks: { keepAliveOnTrunk: keepAliveInlineChatAnchorsOnTrunk }
     })
-    expect(db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey)).toEqual([])
+    expect(await db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey)).toEqual([])
     await assertZero(revertTargetSha)
 
     runGit(['checkout', '--detach', 'HEAD'], repoDir)
@@ -483,11 +490,11 @@ describeWithGit('T1.6c hard guards, mid-async races, and graceful degradation', 
     const linkedGitDir = runGit(['rev-parse', '--git-dir'], linkedWtDir)
     writeFileSync(join(linkedGitDir, 'MERGE_HEAD'), `${conflictBranchSha}\n`)
     await resolveWt(db, linkedWtDir, 'src/a.ts', mainHeadSha)
-    expect(db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey)).toEqual([])
+    expect(await db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey)).toEqual([])
     rmSync(join(linkedGitDir, 'MERGE_HEAD'))
 
-    const closedDb = openInlineChatDatabase(':memory:')
-    closedDb.close()
+    const closedDb = await makeDb()
+    await closedDb.close()
     await expect(
       keepAliveInlineChatAnchorsOnTrunk({
         db: closedDb,
@@ -500,7 +507,7 @@ describeWithGit('T1.6c hard guards, mid-async races, and graceful degradation', 
     ).resolves.toBeUndefined()
 
     await resolveWt(db, repoDir, 'src/a.ts', mainHeadSha)
-    expect(db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey)).toEqual([
+    expect(await db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey)).toEqual([
       expect.objectContaining({
         branchRef: 'refs/heads/main',
         trackingCommitSha: mainHeadSha,
@@ -511,7 +518,7 @@ describeWithGit('T1.6c hard guards, mid-async races, and graceful degradation', 
   })
 
   it('guards against mid-async reanchorAnchor poisoning, concurrent newer upsert downgrade, and degrades cleanly on transient errors while rethrowing AbortError', async () => {
-    const db = makeDb()
+    const db = await makeDb()
     const { repoDir, anchor, repoKey } = await setupSquashMergedMain(
       db,
       'src/race.ts',
@@ -537,7 +544,7 @@ describeWithGit('T1.6c hard guards, mid-async races, and graceful degradation', 
             batchCheckCount1 += 1
             if (batchCheckCount1 === 2) {
               triggeredReanchor = true
-              db.reanchorAnchor({
+              await db.reanchorAnchor({
                 anchorId: anchor.anchorId,
                 remoteKeys: [],
                 anchorKind: 'commit',
@@ -559,10 +566,10 @@ describeWithGit('T1.6c hard guards, mid-async races, and graceful degradation', 
       }
     })
     expect(triggeredReanchor).toBe(true)
-    expect(db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey)).toEqual([])
+    expect(await db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey)).toEqual([])
 
     // P1-1b: Concurrent newer upsert on refs/heads/main AFTER snapshot read must NOT be downgraded.
-    const db2 = makeDb()
+    const db2 = await makeDb()
     const setup2 = await setupSquashMergedMain(
       db2,
       'src/race2.ts',
@@ -597,7 +604,7 @@ describeWithGit('T1.6c hard guards, mid-async races, and graceful degradation', 
               batchCheckCount2 += 1
               if (batchCheckCount2 === 2) {
                 injectedConcurrentWrite = true
-                seedTracking(
+                await seedTracking(
                   db2,
                   setup2.anchor.anchorId,
                   setup2.repoKey,
@@ -615,12 +622,12 @@ describeWithGit('T1.6c hard guards, mid-async races, and graceful degradation', 
       }
     )
     expect(injectedConcurrentWrite).toBe(true)
-    expect(db2.listTrunkTrackingForAnchor(setup2.anchor.anchorId, setup2.repoKey)).toEqual([
+    expect(await db2.listTrunkTrackingForAnchor(setup2.anchor.anchorId, setup2.repoKey)).toEqual([
       expect.objectContaining({ trackingCommitSha: concurrentNewerSha, updatedAt: 8_888 })
     ])
 
     // P2-1: Transient errors degrade cleanly without breaking resolveForFile; AbortError still rethrows.
-    const db3 = makeDb()
+    const db3 = await makeDb()
     const setup3 = await setupSquashMergedMain(
       db3,
       'src/degrade.ts',
@@ -639,11 +646,11 @@ describeWithGit('T1.6c hard guards, mid-async races, and graceful degradation', 
       })
     )
     expect(degraded.anchored).toHaveLength(1)
-    expect(db3.listTrunkTrackingForAnchor(setup3.anchor.anchorId, setup3.repoKey)).toEqual([])
+    expect(await db3.listTrunkTrackingForAnchor(setup3.anchor.anchorId, setup3.repoKey)).toEqual([])
 
     const ac = new AbortController()
     ac.abort()
-    const live3 = db3.getAnchorById(setup3.anchor.anchorId)
+    const live3 = await db3.getAnchorById(setup3.anchor.anchorId)
     if (!live3) {
       throw new Error('Expected anchor 3')
     }
@@ -684,7 +691,7 @@ describeWithGit(
   'T1.6c pre-tx eviction predicates, 8-row cap, and exit-128 TOCTOU fail-safe',
   () => {
     it('preserves HEAD-ancestor and branch-reachable rows while evicting oldest unreachable rows within <= 8 cap', async () => {
-      const db = makeDb()
+      const db = await makeDb()
       const {
         repoDir,
         mainSha: trunkSha,
@@ -698,7 +705,7 @@ describeWithGit(
         [2, 1, 2, 9],
         'target()'
       )
-      const beforeAnchor = db.getAnchorById(anchor.anchorId)
+      const beforeAnchor = await db.getAnchorById(anchor.anchorId)
 
       runGit(['checkout', '-b', 'side-live', trunkSha], repoDir)
       const sideLiveSha = commitFiles(repoDir, { 'side.txt': 'side\n' }, 'side live commit')
@@ -710,7 +717,7 @@ describeWithGit(
       pruneUnreachableObjects(repoDir)
       expect(commitExists(repoDir, unreachableShas[0])).toBe(false)
 
-      seedTracking(
+      await seedTracking(
         db,
         anchor.anchorId,
         repoKey,
@@ -720,7 +727,7 @@ describeWithGit(
         [2, 2],
         10
       )
-      seedTracking(
+      await seedTracking(
         db,
         anchor.anchorId,
         repoKey,
@@ -731,7 +738,7 @@ describeWithGit(
         20
       )
       for (let i = 0; i < unreachableShas.length; i += 1) {
-        seedTracking(
+        await seedTracking(
           db,
           anchor.anchorId,
           repoKey,
@@ -745,7 +752,7 @@ describeWithGit(
 
       await resolveWt(db, repoDir, 'src/core.ts', headSha)
       const remainingRefs = new Set(
-        db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey).map((row) => row.branchRef)
+        (await db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey)).map((row) => row.branchRef)
       )
       expect(remainingRefs.size).toBe(MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE)
       expect(remainingRefs.has('refs/heads/main')).toBe(true)
@@ -755,11 +762,11 @@ describeWithGit(
       for (let i = 2; i <= 6; i += 1) {
         expect(remainingRefs.has(`refs/heads/stale-${i}`)).toBe(true)
       }
-      expect(db.getAnchorById(anchor.anchorId)?.dedupKey).toBe(beforeAnchor?.dedupKey)
+      expect((await db.getAnchorById(anchor.anchorId))?.dedupKey).toBe(beforeAnchor?.dedupKey)
     })
 
     it('omits rows whose merge-base --is-ancestor or for-each-ref fails with exit 128 from evaluatedTrackingShas (P1-2 TOCTOU fail-safe)', async () => {
-      const db = makeDb()
+      const db = await makeDb()
       const {
         repoDir,
         mainSha: trunkSha,
@@ -779,7 +786,7 @@ describeWithGit(
       const headSha = commitFiles(repoDir, { 'w2.txt': '2\n' }, 'w2')
       const danglingShas = createDanglingCommits(repoDir, trunkSha, 7, 'feat-work')
 
-      seedTracking(
+      await seedTracking(
         db,
         anchor.anchorId,
         repoKey,
@@ -790,7 +797,7 @@ describeWithGit(
         5
       )
       for (let i = 0; i < danglingShas.length; i += 1) {
-        seedTracking(
+        await seedTracking(
           db,
           anchor.anchorId,
           repoKey,
@@ -824,7 +831,7 @@ describeWithGit(
       })
 
       const remainingRefs = new Set(
-        db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey).map((row) => row.branchRef)
+        (await db.listTrunkTrackingForAnchor(anchor.anchorId, repoKey)).map((row) => row.branchRef)
       )
       expect(remainingRefs.size).toBe(MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE)
       expect(remainingRefs.has('refs/heads/main')).toBe(true)
@@ -834,3 +841,36 @@ describeWithGit(
     })
   }
 )
+
+it('Stage 1 R14 P2-1: out-of-safe-integer tab positions avoid RangeError, protect unsafe rows, and compact MAX_SAFE_INTEGER', async () => {
+  const { a, c, d, e } = R14_TAB_CHATS
+  const posSql = "SELECT CAST(position AS TEXT) AS p FROM agent_session_tabs WHERE tab_id='tab-a'"
+  const listSql = 'SELECT tab_id, session_id, position FROM agent_session_tabs ORDER BY position'
+  for (const pos of ['-9007199254740995', '9007199254740995']) {
+    await withR14TabStore(
+      (db) => db.exec(`INSERT INTO agent_session_tabs VALUES ('tab-a','${a}',${pos})`),
+      async ({ db, store }) => {
+        await store.setSessionTabVisibility(c, true, 'tab-c')
+        expect([
+          agentSessionTabIndexMayHold(db, a),
+          agentSessionTabIndexMayHold(db, c),
+          db.prepare(posSql).get()?.p,
+          await tabRefusalOf(() => store.setSessionTabVisibility(d, true, 'tab-a')),
+          await tabRefusalOf(() => store.reserveOwner(makeTabReserveRequest(e, 'unsafe', 'tab-a')))
+        ]).toEqual([true, true, pos, TAB_ID_TAKEN, TAB_ID_TAKEN])
+      }
+    )
+  }
+  await withR14TabStore(
+    (db) => db.exec(`INSERT INTO agent_session_tabs VALUES ('tab-a','${a}',9007199254740991)`),
+    async ({ db, store }) => {
+      await store.setSessionTabVisibility(c, true, 'tab-c')
+      expect(db.prepare(listSql).all()).toEqual([
+        { tab_id: 'tab-a', session_id: a, position: 0 },
+        { tab_id: 'tab-c', session_id: c, position: 1 }
+      ])
+      await store.setSessionTabVisibility(c, false)
+      expect(db.prepare(listSql).all()).toEqual([{ tab_id: 'tab-a', session_id: a, position: 0 }])
+    }
+  )
+})

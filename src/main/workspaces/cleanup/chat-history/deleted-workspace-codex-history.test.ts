@@ -16,7 +16,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { AiVaultSession } from '../../../../shared/ai-vault/contracts/ai-vault-types'
 import {
   claudeProviderHandle,
@@ -27,6 +27,7 @@ import {
   agentSessionLeaseFixture,
   agentSessionRecordFixture
 } from '../../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
+import { installInProcessInlineChatDbWorker } from '../../../inline-chat/db-worker/inline-chat-db-worker.test-fixture'
 import { invalidateInlineChatProviderHandleIndex } from '../../../inline-chat/inline-chat-provider-handle-index'
 import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../../native-chat/agent-session-journal/database/journal-domain-schema-001'
 import { setStructuredAgentSessionHost } from '../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
@@ -48,6 +49,16 @@ import {
 } from './deleted-workspace-chat-history'
 
 // Fixed and long past: the sweep's idle check reads the clock, and these files are older than any run.
+let restoreInlineChatWorker: (() => void) | null = null
+
+beforeAll(() => {
+  restoreInlineChatWorker = installInProcessInlineChatDbWorker()
+})
+
+afterAll(() => {
+  restoreInlineChatWorker?.()
+  restoreInlineChatWorker = null
+})
 const WRITTEN = new Date('2026-01-01T12:00:00.000Z')
 const RECENT = new Date('2026-01-02T11:59:50.000Z')
 const NOW = Date.parse('2026-01-02T12:00:00.000Z')
@@ -772,11 +783,9 @@ it('keeps inline-chat Codex rollouts and Claude JSONLs on worktree deletion with
   const gone = join(root, 'workspaces', 'app', 'gone')
   const codexHome = join(root, 'work#1', 'codex')
   vi.stubEnv('ORCA_USER_DATA_PATH', userData)
-  for (const dir of [
-    join(root, 'workspaces', 'app', 'live'),
-    join(codexHome, 'thread-writer-locks'),
-    userData
-  ]) {
+  const liveDir = join(root, 'workspaces', 'app', 'live')
+  const lockDir = join(codexHome, 'thread-writer-locks')
+  for (const dir of [liveDir, lockDir, userData]) {
     mkdirSync(dir, { recursive: true })
   }
 

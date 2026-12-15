@@ -1,6 +1,7 @@
 /** Evaluate reservation identity/replay/CAS without I/O; commit applies the winning record and operation row in one store transaction. */
 
 import { agentSessionRefusalError } from '../../../../shared/agent-session/failures/agent-session-wire-refusals'
+import { isAgentSessionSurfaceTabId } from '../../../../shared/agent-session/view/agent-session-surface-tab-id'
 import type { AgentSessionAdmissionModels } from '../records/agent-session-record-options'
 import { chatAgentsShareConversations } from '../../../../shared/agent-session/view/structured-agent-cli-conversation-adoption'
 import {
@@ -19,16 +20,12 @@ import {
 } from '../../../../shared/agent-session/lifecycle/leases/agent-session-lease-adjudication'
 import {
   agentSessionExecutionLocationsEqual,
-  isAgentSessionLaunchEnv,
-  isAgentSessionOptions,
-  isAgentSessionPurpose,
   type AgentSessionExecutionLocation,
   type AgentSessionLaunchArgs,
   type AgentSessionLaunchEnv,
   type AgentSessionPurpose,
   type AgentSessionRecord
 } from '../../../../shared/agent-session/lifecycle/agent-session-record'
-import { isAgentSessionLaunchArgs } from '../../../../shared/agent-session/lifecycle/records/agent-session-launch-args'
 import { agentSessionProviderHandleRoot } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
 import type {
   StructuredAgentId,
@@ -44,7 +41,12 @@ import {
   requireWritableAgentSessionRecord,
   type AgentSessionStoreState
 } from '../records/agent-session-store-state'
-import { agentSessionRecordIdentityFields } from '../records/agent-session-record-founding'
+import {
+  agentSessionRecordIdentityFields,
+  assertReservedSessionTabUnheld,
+  validateAgentSessionReservationInput
+} from '../records/agent-session-record-founding'
+export { validateAgentSessionReservationInput }
 import {
   agentSessionAccountHomesEqual,
   type AgentSessionAccountHome
@@ -138,27 +140,11 @@ export function admitPendingAgentSessionReservationReplay(
     throw agentSessionRefusalError(decision.code, decision.details)
   }
   if (decision.decision !== 'retry-reservation') {
-    // A replay may continue only its still-present reservation.
     throw agentSessionRefusalError('agent_session_ownership_unknown', {
       reason: 'replaySuperseded'
     })
   }
   return record
-}
-
-export function validateAgentSessionReservationInput(request: AgentSessionReserveRequest): void {
-  if (request.launchEnv && !isAgentSessionLaunchEnv(request.launchEnv)) {
-    throw new Error('agent_session_launch_env_invalid')
-  }
-  if (request.launchArgs && !isAgentSessionLaunchArgs(request.launchArgs)) {
-    throw new Error('agent_session_launch_args_invalid')
-  }
-  if (request.options && !isAgentSessionOptions(request.options)) {
-    throw new Error('agent_session_options_invalid')
-  }
-  if (request.purpose !== undefined && !isAgentSessionPurpose(request.purpose)) {
-    throw new Error('agent_session_purpose_invalid')
-  }
 }
 
 export function applyAgentSessionReservation(
@@ -190,6 +176,7 @@ export function applyAgentSessionReservation(
       throw agentSessionRefusalError('agent_session_checkpoint_stale', { reason: 'recordMissing' })
     }
     assertReservedTabUnheld(state, request, legacyIds)
+    assertReservedSessionTabUnheld(state, request)
     return { record: createAgentSessionRecord(request, reservation), disposition: 'created' }
   }
   const existing = selected.record
@@ -210,6 +197,7 @@ export function applyAgentSessionReservation(
     throw agentSessionRefusalError('agent_session_conflict', { reason: 'sessionExists' })
   }
   assertReservedTabUnheld(state, request, legacyIds)
+  assertReservedSessionTabUnheld(state, request)
   const pinned =
     !existing.launchArgs && request.launchArgs
       ? { ...existing, launchArgs: [...request.launchArgs], updatedAt: request.now }
@@ -235,19 +223,17 @@ export function assertAdoptedConversationUnowned(
   }
   const root = agentSessionProviderHandleRoot(adopted.handle)
   for (const record of listAgentSessionConversations(state)) {
-    if (record.sessionId === request.sessionId) {
-      continue
-    }
     // Only the conversation a chat continues now: an earlier link no longer holds anything.
     const head = record.providerHandleChain.at(-1)
-    const holdsSameConversation =
-      !!head &&
+    if (
+      record.sessionId !== request.sessionId &&
+      head &&
       (agentSessionProviderHandleRoot(head.handle) === root ||
         // One id from two chat agents that open the same conversations (`opencode`, `opencode2`).
         (head.handle.transport === adopted.handle.transport &&
           head.handle.nativeId === adopted.handle.nativeId &&
           chatAgentsShareConversations(head.handle.agent, adopted.handle.agent)))
-    if (holdsSameConversation) {
+    ) {
       throw agentSessionRefusalError('agent_session_conflict', {
         reason: 'conversationHeldElsewhere',
         owner: { sessionId: record.sessionId, workspaceId: record.location.workspaceId }
@@ -291,6 +277,11 @@ export function commitAgentSessionReservation(
   leaseTtlMs: number,
   legacyIds: readonly string[] = []
 ): AgentSessionReserveResult {
+  if (request.surfaceTabId !== undefined && !isAgentSessionSurfaceTabId(request.surfaceTabId)) {
+    throw agentSessionRefusalError('agent_session_operation_invalid', {
+      reason: 'requestMalformed'
+    })
+  }
   const decision = evaluateAgentSessionReserveOperation(state, request)
   const existing = state.records.get(request.sessionId)
   // Released unfinished operations may continue at the next fence, blocking old spawns from committing.
@@ -299,23 +290,29 @@ export function commitAgentSessionReservation(
       ? { ...request, expectedFence: existing.lease.runtimeFence }
       : null
   if (decision.decision === 'refused') {
-    // Expired rows add no effect authority to a released reservation.
     if (decision.code !== 'agent_session_operation_expired' || !continued) {
       throw agentSessionRefusalError(decision.code, decision.details)
     }
-    const row = pendingAgentSessionOperationRow({ ...request.operation, now: request.now })
-    return reserveWithOperationRow(state, continued, row, leaseTtlMs, legacyIds)
+    return reserveWithOperationRow(
+      state,
+      continued,
+      pendingAgentSessionOperationRow({ ...request.operation, now: request.now }),
+      leaseTtlMs,
+      legacyIds
+    )
   }
   if (decision.decision === 'replay') {
     const record = requireAgentSessionRecordForReplay(state, decision.row, request.sessionId)
     if (decision.row.outcome.status !== 'pending' || request.handoffOperationId === null) {
       return { record, disposition: 'replayed', operationRow: decision.row }
     }
-    if (continued) {
-      return reserveWithOperationRow(state, continued, decision.row, leaseTtlMs, legacyIds)
-    }
-    const retried = admitPendingAgentSessionReservationReplay(record, request)
-    return { record: retried, disposition: 'replayed', operationRow: decision.row }
+    return continued
+      ? reserveWithOperationRow(state, continued, decision.row, leaseTtlMs, legacyIds)
+      : {
+          record: admitPendingAgentSessionReservationReplay(record, request),
+          disposition: 'replayed',
+          operationRow: decision.row
+        }
   }
   return reserveWithOperationRow(state, request, decision.row, leaseTtlMs, legacyIds)
 }

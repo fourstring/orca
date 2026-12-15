@@ -1,3 +1,4 @@
+import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import type { BackendCoreHost } from './core-runtime'
 import { dropUnhostedClientBrowserTabs } from '../runtime/browser/client-pages/client-hosted-browser-tab-records'
 import type { OrcadHandle } from '../orcad/serve-startup/orcad-start-contract'
@@ -37,6 +38,7 @@ import {
 import { installOrcadConnectorHost } from '../orcad/orcad-orca-account'
 import {
   attachOrcadRuntimeServices,
+  disposeOrcadInlineChat,
   publishOrcadRuntimeGraph,
   registerOrcadRuntimeShutdownSteps,
   repairOrcadDuplicatePtyPanes,
@@ -100,6 +102,9 @@ export async function activateBackendRuntime(
   registerCleanup(() => uninstallHookStatusRepublish())
   registerCleanup(() => uninstallObservedStatusIdentity())
   registerCleanup(profileShutdown.finalize)
+  // Registered before stopOrcadStructuredAgentSessions so LIFO teardown stops RPC and sessions first.
+  let inlineChatRuntime: OrcaRuntimeService | undefined
+  registerCleanup(() => disposeOrcadInlineChat(inlineChatRuntime))
   registerCleanup(stopOrcadStructuredAgentSessions)
   registerCleanup(() => disposeWatcherProcessAndWait())
   const { startOrcadDesktopPushService } = await import('../orcad/host-runtime/orcad-desktop-push')
@@ -213,6 +218,7 @@ export async function activateBackendRuntime(
     }
   })
   bindOrcadStopTerminalAdmission(runtime.terminalUpdateAdmission)
+  inlineChatRuntime = runtime
   profileShutdown.paneGrids = runtime
   profileShutdown.paintLedger = runtime
   runtime.beginStructuredAgentSessionStartupOpen(chatJournal.maintenanceAfter, chatJournal.open)

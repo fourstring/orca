@@ -30,6 +30,7 @@ import {
   DEFAULT_INLINE_CHAT_ORPHAN_MIN_AGE_MS,
   sweepOrphanedInlineChatSessions,
   type InlineChatMaintenanceDb,
+  type InlineChatOrphanDeleteFence,
   type InlineChatOrphanSweepHost,
   type InlineChatOrphanSweepSkipReason,
   type SweepOrphanedInlineChatSessionsDeps,
@@ -72,7 +73,10 @@ export type InlineChatLifecycleHost = InlineChatOrphanSweepHost &
 
 export type InlineChatLifecycleMaintenanceDeps = {
   inlineChatDb: InlineChatMaintenanceDb
-  deleteSession: (sessionId: string) => Promise<OrcaChatDeleteResult>
+  deleteSession: (
+    sessionId: string,
+    fence?: InlineChatOrphanDeleteFence
+  ) => Promise<OrcaChatDeleteResult>
   getHost?: () => InlineChatLifecycleHost | StructuredAgentSessionHost | null
   domainDbPath?: string | null
   isSessionActive?: (sessionId: string, record: AgentSessionRecord) => boolean
@@ -89,6 +93,7 @@ export type InlineChatLifecycleMaintenanceDeps = {
 export class InlineChatLifecycleMaintenance {
   readonly watchdog: InlineChatApprovalWatchdog
   private activeSweep: Promise<SweepOrphanedInlineChatSessionsResult> | null = null
+  private readonly lifetime = new AbortController()
   private disposed = false
 
   constructor(private readonly deps: InlineChatLifecycleMaintenanceDeps) {
@@ -120,6 +125,7 @@ export class InlineChatLifecycleMaintenance {
       deleteSession: this.deps.deleteSession,
       getHost: this.deps.getHost,
       isDisposed: () => this.disposed,
+      signal: this.lifetime.signal,
       isSessionActive: this.deps.isSessionActive,
       minAgeMs: this.deps.orphanMinAgeMs,
       now: this.deps.now ?? this.deps.clock?.now,
@@ -133,9 +139,11 @@ export class InlineChatLifecycleMaintenance {
     return run
   }
 
-  reconcileMissingThreads(sessionIds: readonly string[]): ReconcileMissingInlineChatThreadsResult {
+  reconcileMissingThreads(
+    sessionIds: readonly string[]
+  ): Promise<ReconcileMissingInlineChatThreadsResult> {
     if (this.disposed) {
-      return { prunedSessionIds: [], deletedAnchorIds: [] }
+      return Promise.resolve({ prunedSessionIds: [], deletedAnchorIds: [] })
     }
     return reconcileMissingInlineChatThreads(
       {
@@ -160,11 +168,19 @@ export class InlineChatLifecycleMaintenance {
     this.watchdog.onSubscriberCountChanged(sessionId, subscriberCount)
   }
 
+  quiesce(): Promise<void> {
+    return (this.activeSweep ?? Promise.resolve()).then(
+      () => undefined,
+      () => undefined
+    )
+  }
+
   dispose(): void {
     if (this.disposed) {
       return
     }
     this.disposed = true
+    this.lifetime.abort()
     this.watchdog.dispose()
   }
 }

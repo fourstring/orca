@@ -13,7 +13,7 @@ import {
   resolveGitHeadSha,
   type InlineChatGitCommandOptions
 } from './inline-chat-anchor-git-commands'
-import type { InlineChatDatabase } from './inline-chat-database'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 import type { InlineChatAnchorRecord } from './inline-chat-database-types'
 import type { ResolveInlineChatThreadProjector } from './inline-chat-folder-anchor'
 import {
@@ -30,7 +30,7 @@ import type {
 } from './inline-chat-repo-identity'
 
 export type InlineChatPromoteUncommittedContext = {
-  db: InlineChatDatabase
+  db: InlineChatDatabaseClient
   repoIdentity: InlineChatGitRepoIdentity
   currentWorktreeKey: string
   headSha: string | null
@@ -65,7 +65,7 @@ export type InlineChatDiscoverRenamedPathsHook = (
 ) => Promise<InlineChatDiscoverRenamedPathsResult>
 
 export type InlineChatKeepAliveOnTrunkContext = {
-  db: InlineChatDatabase
+  db: InlineChatDatabaseClient
   repoIdentity: InlineChatGitRepoIdentity
   targetCommitSha: string
   currentBranchRef: string | null
@@ -84,7 +84,7 @@ export type InlineChatAnchorResolverHooks = {
 }
 
 export type ResolveInlineChatAnchorsInput = {
-  db: InlineChatDatabase
+  db: InlineChatDatabaseClient
   workspaceRoot: string
   filePath: string
   viewTarget: InlineChatViewTarget
@@ -111,17 +111,17 @@ export function buildEmptyAnchorResolutionResult(
   }
 }
 
-export function resolveRepoRelativeOldPath(
+export async function resolveRepoRelativeOldPath(
   workspaceRoot: string,
   repoIdentity: InlineChatGitRepoIdentity,
   workingTreeOldPath: string | null | undefined,
   platform: NodeJS.Platform
-): string | null {
+): Promise<string | null> {
   if (!workingTreeOldPath) {
     return null
   }
   const normalizedOld = normalizeInlineChatRelativePath(workingTreeOldPath)
-  const probe = resolveProbeTarget(workspaceRoot, normalizedOld, platform)
+  const probe = await resolveProbeTarget(workspaceRoot, normalizedOld, platform)
   return computeAnchorFilePath(probe, repoIdentity.repoRoot, { platform })
 }
 
@@ -181,9 +181,9 @@ export async function runPromoteUncommittedIfNeeded(params: {
   if (!promote || !params.currentWorktreeKey || params.input.db.readOnly) {
     return
   }
-  const activeUncommitted = params.input.db
-    .listActiveUncommittedAnchorsForWorktree(params.currentWorktreeKey)
-    .filter((anchor) => anchor.repoCommonDirKey === params.repoIdentity.repoCommonDirKey)
+  const activeUncommitted = (
+    await params.input.db.listActiveUncommittedAnchorsForWorktree(params.currentWorktreeKey)
+  ).filter((anchor) => anchor.repoCommonDirKey === params.repoIdentity.repoCommonDirKey)
   if (activeUncommitted.length === 0) {
     return
   }

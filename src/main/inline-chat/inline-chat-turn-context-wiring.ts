@@ -6,7 +6,7 @@ import type {
   ResolvedInlineAnchorStatus
 } from '../../shared/inline-chat/inline-chat-types'
 import type { StructuredAgentSessionTurnContext } from '../native-chat/agent-session-wire/structured-agent-session-turn-context'
-import type { InlineChatDatabase } from './inline-chat-database'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 import type { InlineChatAnchorRecord } from './inline-chat-database-types'
 import { deriveInlineChatTitleFromJournalMessage } from './inline-chat-session-metadata'
 import {
@@ -76,7 +76,8 @@ function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: 
 
 export type InlineChatTurnContextControllerDeps = {
   getRecord: (sessionId: string) => AgentSessionRecord | null | undefined
-  getDatabaseIfAvailable: () => InlineChatDatabase | null
+  getDatabaseIfAvailable: () => Promise<InlineChatDatabaseClient | null>
+  peekDatabase?: () => InlineChatDatabaseClient | null
   emitEvent: (event: InlineChatSubscriptionEvent) => void
   onTurnEnded?: (sessionId: string, turnId: string) => void
   logger?: Pick<Console, 'warn'>
@@ -97,6 +98,7 @@ export class InlineChatTurnContextController {
     this.turnContext = createInlineChatTurnContext({
       getRecord: deps.getRecord,
       getDatabase: deps.getDatabaseIfAvailable,
+      peekDatabase: deps.peekDatabase,
       resolveAnchorState: ({ sessionId, anchor, clientMessageId }) =>
         this.resolveAnchorState(sessionId, anchor, clientMessageId),
       onHandedOver: (sessionId, message) => this.handleHandedOver(sessionId, message),
@@ -169,31 +171,37 @@ export class InlineChatTurnContextController {
   }
 
   private handleHandedOver(sessionId: string, message: AgentJournalMessageItem): void {
-    const db = this.deps.getDatabaseIfAvailable()
-    if (!db || !db.isOpen() || db.readOnly) {
+    const derivedTitle = deriveInlineChatTitleFromJournalMessage(message)
+    if (!derivedTitle) {
       return
     }
+    void this.persistDerivedTitle(sessionId, derivedTitle)
+  }
+
+  private async persistDerivedTitle(sessionId: string, derivedTitle: string): Promise<void> {
     try {
-      const thread = db.getThreadBySessionId(sessionId)
+      const db = this.deps.peekDatabase?.() ?? (await this.deps.getDatabaseIfAvailable())
+      if (!db || !db.isOpen() || db.readOnly) {
+        return
+      }
+      const thread = await db.getThreadBySessionId(sessionId)
       if (!thread || thread.title.trim().length > 0) {
         return
       }
-      const derivedTitle = deriveInlineChatTitleFromJournalMessage(message)
-      if (!derivedTitle) {
-        return
-      }
-      const updated = db.renameThread(thread.id, derivedTitle)
+      const updated = await db.renameThread(thread.id, derivedTitle, undefined, {
+        onlyIfBlank: true
+      })
       if (!updated) {
         return
       }
-      const anchor = db.getAnchorById(updated.anchorId)
+      const anchor = await db.getAnchorById(updated.anchorId)
       if (!anchor) {
         return
       }
       this.deps.emitEvent({
         type: 'threadUpdated',
         repoCommonDirKey: anchor.repoCommonDirKey,
-        remoteKeys: db.getAnchorRemotes(anchor.id),
+        remoteKeys: await db.getAnchorRemotes(anchor.id),
         anchorId: updated.anchorId,
         threadId: updated.id,
         sessionId: updated.sessionId,

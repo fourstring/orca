@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { hardenSqliteDatabaseFiles } from '../sqlite/harden-database-files'
 import type SyncDatabase from '../sqlite/sync-database'
 import {
@@ -7,12 +6,18 @@ import {
   type SqliteMigration,
   type SqliteSchemaAccess
 } from '../sqlite/sqlite-schema-write-floor'
-import type { InlineChatDedupKeyInput } from './inline-chat-database-types'
+import { InlineChatDatabaseReplacedError } from './inline-chat-database-types'
+import {
+  readDbCreatedAtResult,
+  readValidDbCreatedAtOrThrow,
+  type InlineChatDbCreatedAtReadResult
+} from './inline-chat-database-rows'
 
-export const MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE = 8
+export { readDbCreatedAtResult, readValidDbCreatedAtOrThrow, type InlineChatDbCreatedAtReadResult }
 
 export const INLINE_CHAT_ANCHOR_COLUMNS = `
-  id, dedup_key, repo_common_dir_key, anchor_kind, uncommitted_state, uncommitted_source,
+  CAST(id AS BLOB) AS id, typeof(id) AS id_type,
+  dedup_key, repo_common_dir_key, anchor_kind, uncommitted_state, uncommitted_source,
   origin_commit_sha, origin_commit_subject, origin_commit_timestamp,
   base_commit_sha, owner_worktree_key, anchor_file_path,
   start_line, start_col, end_line, end_col,
@@ -23,12 +28,17 @@ export const INLINE_CHAT_ANCHOR_COLUMNS = `
 `
 
 export const INLINE_CHAT_TRACKING_COLUMNS = `
-  anchor_id, repo_common_dir_key, branch_ref, tracking_commit_sha,
+  CAST(anchor_id AS BLOB) AS anchor_id, typeof(anchor_id) AS anchor_id_type,
+  repo_common_dir_key, branch_ref, tracking_commit_sha,
   tracking_file_path, tracking_start_line, tracking_end_line, updated_at
 `
 
 export const INLINE_CHAT_THREAD_COLUMNS = `
-  id, anchor_id, session_id, parent_thread_id, fork_source_item_id, fork_kind,
+  CAST(id AS BLOB) AS id, typeof(id) AS id_type,
+  CAST(anchor_id AS BLOB) AS anchor_id, typeof(anchor_id) AS anchor_id_type,
+  CAST(session_id AS BLOB) AS session_id, typeof(session_id) AS session_id_type,
+  CAST(parent_thread_id AS BLOB) AS parent_thread_id, typeof(parent_thread_id) AS parent_thread_id_type,
+  fork_source_item_id, fork_kind,
   origin_workspace_id, origin_worktree_identity_key, title,
   seed_context_json, delivered_instructions_key, delivered_instructions_context,
   created_at, updated_at
@@ -129,76 +139,42 @@ export function migrateInlineChatDatabase(db: SyncDatabase): SqliteSchemaAccess 
   return migrateSqliteSchema(db, INLINE_CHAT_MIGRATIONS)
 }
 
-/** Probes write-floor before any write pragma so newer read-only databases are never modified on open. */
-export function bootstrapInlineChatDatabase(
-  db: SyncDatabase,
-  dbPath: string,
-  now: () => number
-): { schemaAccess: SqliteSchemaAccess; dbCreatedAt: number | null } {
-  db.pragma('busy_timeout = 5000')
-  db.pragma('foreign_keys = ON')
-  const probedAccess = sqliteSchemaAccess(db, INLINE_CHAT_MIGRATIONS.length)
-  if (probedAccess === 'read-only') {
-    db.pragma('query_only = ON')
-    return { schemaAccess: 'read-only', dbCreatedAt: readDbCreatedAt(db) }
-  }
-  db.pragma('journal_mode = WAL')
-  const schemaAccess = migrateInlineChatDatabase(db)
-  if (schemaAccess === 'read-only') {
-    db.pragma('query_only = ON')
-    return { schemaAccess: 'read-only', dbCreatedAt: readDbCreatedAt(db) }
-  }
-  const dbCreatedAt = ensureInlineChatDbCreatedAt(db, now(), schemaAccess)
-  if (dbPath !== ':memory:') {
-    hardenSqliteDatabaseFiles(dbPath)
-  }
-  return { schemaAccess, dbCreatedAt }
+export type InlineChatDatabaseOpenSnapshot = {
+  schemaAccess: SqliteSchemaAccess
+  dbCreatedAt: number | null
 }
 
 export function readDbCreatedAt(db: SyncDatabase): number | null {
-  const hasMeta = db
-    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'")
-    .get()
-  if (!hasMeta) {
-    return null
-  }
-  const row = db.prepare("SELECT value FROM schema_meta WHERE key = 'db_created_at'").get()
-  const raw = row?.value
-  if (typeof raw === 'number' && Number.isFinite(raw)) {
-    return raw
-  }
-  if (typeof raw === 'bigint') {
-    return Number(raw)
-  }
-  if (typeof raw === 'string' && raw.length > 0) {
-    const parsed = Number(raw)
-    if (Number.isFinite(parsed)) {
-      return parsed
-    }
-  }
-  return null
+  return readValidDbCreatedAtOrThrow(db)
 }
 
-/** Writes immutable db_created_at into standard schema_meta on initial creation without overwriting existing watermarks. */
+/** Writes immutable db_created_at into standard schema_meta on initial creation without overwriting existing or invalid watermarks. */
 export function ensureInlineChatDbCreatedAt(
   db: SyncDatabase,
   nowMs: number,
   access: SqliteSchemaAccess
 ): number | null {
-  const existing = readDbCreatedAt(db)
-  if (existing !== null) {
+  const existing = readValidDbCreatedAtOrThrow(db)
+  if (existing !== null || access === 'read-only') {
     return existing
   }
-  if (access === 'read-only') {
-    return null
-  }
   const watermark = Math.trunc(nowMs)
+  if (!Number.isSafeInteger(watermark) || watermark <= 0) {
+    throw new InlineChatDatabaseReplacedError(
+      'Inline chat database logical identity clock is invalid'
+    )
+  }
   db.exec('BEGIN IMMEDIATE')
   try {
+    const insideTx = readValidDbCreatedAtOrThrow(db)
+    if (insideTx !== null) {
+      db.exec('COMMIT')
+      return insideTx
+    }
     db.prepare("INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('db_created_at', ?)").run(
       watermark
     )
-    const committed = readDbCreatedAt(db) ?? watermark
+    const committed = readValidDbCreatedAtOrThrow(db) ?? watermark
     db.exec('COMMIT')
     return committed
   } catch (error) {
@@ -207,6 +183,94 @@ export function ensureInlineChatDbCreatedAt(
     }
     throw error
   }
+}
+
+/** Probes write-floor and optional logical watermark before any write pragma so newer, invalid, or replaced databases are never modified on open. */
+export function bootstrapInlineChatDatabase(
+  db: SyncDatabase,
+  dbPath: string,
+  now: () => number,
+  options: { expectedDbCreatedAt?: number | null } = {}
+): InlineChatDatabaseOpenSnapshot {
+  db.pragma('busy_timeout = 5000')
+  db.pragma('foreign_keys = ON')
+  const preOpenCreatedAt = readValidDbCreatedAtOrThrow(db)
+  if (
+    options.expectedDbCreatedAt !== undefined &&
+    options.expectedDbCreatedAt !== null &&
+    preOpenCreatedAt !== options.expectedDbCreatedAt
+  ) {
+    throw new InlineChatDatabaseReplacedError('Inline chat database logical identity changed')
+  }
+  const probedAccess = sqliteSchemaAccess(db, INLINE_CHAT_MIGRATIONS.length)
+  if (probedAccess === 'read-only') {
+    db.pragma('query_only = ON')
+    return { schemaAccess: 'read-only', dbCreatedAt: readValidDbCreatedAtOrThrow(db) }
+  }
+  db.pragma('journal_mode = WAL')
+  const schemaAccess = migrateInlineChatDatabase(db)
+  if (schemaAccess === 'read-only') {
+    db.pragma('query_only = ON')
+    return { schemaAccess: 'read-only', dbCreatedAt: readValidDbCreatedAtOrThrow(db) }
+  }
+  const dbCreatedAt = ensureInlineChatDbCreatedAt(db, now(), schemaAccess)
+  if (
+    options.expectedDbCreatedAt !== undefined &&
+    options.expectedDbCreatedAt !== null &&
+    dbCreatedAt !== options.expectedDbCreatedAt
+  ) {
+    throw new InlineChatDatabaseReplacedError('Inline chat database logical identity changed')
+  }
+  if (dbPath !== ':memory:') {
+    hardenSqliteDatabaseFiles(dbPath)
+  }
+  return { schemaAccess, dbCreatedAt }
+}
+
+export function refreshInlineChatDatabaseSchemaAccess(
+  db: SyncDatabase,
+  currentAccess: SqliteSchemaAccess,
+  currentDbCreatedAt: number | null,
+  now: () => number,
+  options: { allowWriteMigration?: boolean } = {}
+): InlineChatDatabaseOpenSnapshot {
+  const liveBeforeRefresh = readValidDbCreatedAtOrThrow(db)
+  const probed = sqliteSchemaAccess(db, INLINE_CHAT_MIGRATIONS.length)
+  if (probed === 'read-only') {
+    if (currentAccess !== 'read-only' && !db.isTransaction) {
+      db.pragma('query_only = ON')
+    }
+    return { schemaAccess: 'read-only', dbCreatedAt: liveBeforeRefresh }
+  }
+  if (currentAccess === 'read-only') {
+    if (
+      options.allowWriteMigration === false ||
+      (currentDbCreatedAt !== null && liveBeforeRefresh !== currentDbCreatedAt)
+    ) {
+      return { schemaAccess: 'read-only', dbCreatedAt: liveBeforeRefresh }
+    }
+    db.pragma('query_only = OFF')
+    try {
+      const migrated = migrateInlineChatDatabase(db)
+      if (migrated === 'read-only') {
+        db.pragma('query_only = ON')
+        return { schemaAccess: 'read-only', dbCreatedAt: readValidDbCreatedAtOrThrow(db) }
+      }
+      const dbCreatedAt =
+        currentDbCreatedAt === null
+          ? ensureInlineChatDbCreatedAt(db, now(), migrated)
+          : readValidDbCreatedAtOrThrow(db)
+      return { schemaAccess: migrated, dbCreatedAt }
+    } catch (error) {
+      try {
+        db.pragma('query_only = ON')
+      } catch {
+        // Best-effort restore of read-only guard before rethrowing.
+      }
+      throw error
+    }
+  }
+  return { schemaAccess: probed, dbCreatedAt: liveBeforeRefresh }
 }
 
 export function checkInlineChatDatabaseIntegrity(db: SyncDatabase): boolean {
@@ -222,43 +286,4 @@ export function checkInlineChatDatabaseIntegrity(db: SyncDatabase): boolean {
   } catch {
     return false
   }
-}
-
-function sha256Hex(value: string): string {
-  return createHash('sha256').update(value, 'utf8').digest('hex')
-}
-
-/** Unique non-colliding dedup_key assigned to orphaned uncommitted anchors so active creates never attach onto them. */
-export function computeOrphanedAnchorDedupKey(anchorId: string): string {
-  return sha256Hex(JSON.stringify(['orphaned', anchorId]))
-}
-
-export function computeInlineChatDedupKey(input: InlineChatDedupKeyInput): string {
-  const commitOrBase =
-    input.anchorKind === 'commit'
-      ? input.originCommitSha
-      : input.anchorKind === 'uncommitted'
-        ? input.baseCommitSha
-        : null
-  const visibleTextHash =
-    input.selectedVisibleText === null ? null : sha256Hex(input.selectedVisibleText)
-  const rangeKey = `${input.startLine}:${input.startCol}-${input.endLine}:${input.endCol}`
-  // JSON array serialization prevents delimiter collisions when paths or keys contain '|'.
-  // Commit anchors stay exact 8-tuple (Spec §3.3); uncommitted/folder anchors include content/source discriminators.
-  const fields: (string | number | null)[] = [
-    input.repoCommonDirKey,
-    input.anchorKind,
-    commitOrBase,
-    input.ownerWorktreeKey,
-    input.anchorFilePath,
-    rangeKey,
-    visibleTextHash,
-    input.visibleTextOccurrence
-  ]
-  if (input.anchorKind === 'uncommitted') {
-    fields.push(input.uncommittedSource ?? null, input.selectedLinesSha256 ?? '')
-  } else if (input.anchorKind === 'folder') {
-    fields.push(input.selectedLinesSha256 ?? '')
-  }
-  return sha256Hex(JSON.stringify(fields))
 }

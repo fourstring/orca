@@ -43,12 +43,12 @@ export function bindInlineChatServiceIfSessionsPresent(runtime: OrcaRuntimeServi
   }
 }
 
-export function disposeInlineChatService(runtime: OrcaRuntimeService): void {
+export function disposeInlineChatService(runtime: OrcaRuntimeService): Promise<void> {
   disposedRuntimes.add(runtime)
   const existing = servicesByRuntime.get(runtime)
   if (!existing) {
-    return
+    return Promise.resolve()
   }
   servicesByRuntime.delete(runtime)
-  existing.dispose()
+  return existing.dispose()
 }

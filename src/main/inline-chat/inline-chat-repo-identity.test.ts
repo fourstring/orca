@@ -228,40 +228,43 @@ describe('normalizeInlineChatRemoteKey & extractInlineChatRemoteKeys', () => {
 })
 
 describe('normalizeInlineChatIdentityPath platform, Unicode, and WSL edge cases', () => {
-  it('folds case on Windows and macOS (with NFC), preserves Linux/WSL ext4, and collapses WSL dots', () => {
+  it('folds case on Windows and macOS (with NFC), preserves Linux/WSL ext4, and collapses WSL dots', async () => {
     expect(
-      normalizeInlineChatIdentityPath('C:\\Users\\Alice\\Repo\\.git\\', {
+      await normalizeInlineChatIdentityPath('C:\\Users\\Alice\\Repo\\.git\\', {
         platform: 'win32',
         resolveRealPath: false
       })
     ).toBe('c:/users/alice/repo/.git')
 
     expect(
-      normalizeInlineChatIdentityPath('/Users/Alice/Cafe\u0301/Repo/.git/', {
+      await normalizeInlineChatIdentityPath('/Users/Alice/Cafe\u0301/Repo/.git/', {
         platform: 'darwin',
         resolveRealPath: false
       })
     ).toBe('/users/alice/caf\u00e9/repo/.git')
 
     expect(
-      normalizeInlineChatIdentityPath('/home/Alice/Repo/.git/', {
+      await normalizeInlineChatIdentityPath('/home/Alice/Repo/.git/', {
         platform: 'linux',
         resolveRealPath: false
       })
     ).toBe('/home/Alice/Repo/.git')
 
     expect(
-      normalizeInlineChatIdentityPath('\\\\wsl$\\Ubuntu\\home\\Alice\\tmp\\..\\Repo//', {
+      await normalizeInlineChatIdentityPath('\\\\wsl$\\Ubuntu\\home\\Alice\\tmp\\..\\Repo//', {
         platform: 'win32',
         resolveRealPath: false
       })
     ).toBe('//wsl.localhost/ubuntu/home/Alice/Repo')
 
     expect(
-      normalizeInlineChatIdentityPath('\\\\wsl.localhost\\Ubuntu\\mnt\\C\\Users\\Alice\\Repo', {
-        platform: 'win32',
-        resolveRealPath: false
-      })
+      await normalizeInlineChatIdentityPath(
+        '\\\\wsl.localhost\\Ubuntu\\mnt\\C\\Users\\Alice\\Repo',
+        {
+          platform: 'win32',
+          resolveRealPath: false
+        }
+      )
     ).toBe('//wsl.localhost/ubuntu/mnt/c/users/alice/repo')
   })
 
@@ -482,24 +485,32 @@ describe('transient failure safety, WSL routing/caching, and in-flight coalescin
   it('coalesces concurrent cold-cache probes for files in the same directory', async () => {
     const dir = makeTempDir('ic-t1-5-coalesce-')
     let revParseCalls = 0
+    let markRevParseStarted!: () => void
+    const revParseStarted = new Promise<void>((resolve) => {
+      markRevParseStarted = resolve
+    })
+    let releaseRevParse!: () => void
+    const revParseGate = new Promise<void>((resolve) => {
+      releaseRevParse = resolve
+    })
     const gitExec: InlineChatGitExec = (args) => {
       if (args[0] === 'rev-parse') {
         revParseCalls += 1
-        return new Promise((resolve) => {
-          setTimeout(
-            () => resolve({ stdout: `${dir.replace(/\\/g, '/')}\n.git\n\n`, stderr: '' }),
-            25
-          )
-        })
+        markRevParseStarted()
+        return revParseGate.then(() => ({
+          stdout: `${dir.replace(/\\/g, '/')}\n.git\n\n`,
+          stderr: ''
+        }))
       }
       return Promise.resolve({ stdout: '', stderr: '' })
     }
 
     const resolver = createInlineChatRepoIdentityResolver({ gitExec })
-    const [first, second] = await Promise.all([
-      resolver.resolve(dir, 'src/a.ts'),
-      resolver.resolve(dir, 'src/b.ts')
-    ])
+    const firstPromise = resolver.resolve(dir, 'src/a.ts')
+    const secondPromise = resolver.resolve(dir, 'src/b.ts')
+    await revParseStarted
+    releaseRevParse()
+    const [first, second] = await Promise.all([firstPromise, secondPromise])
 
     expect(revParseCalls).toBe(1)
     expect(first.kind).toBe('git')
@@ -507,6 +518,49 @@ describe('transient failure safety, WSL routing/caching, and in-flight coalescin
     if (first.kind === 'git' && second.kind === 'git') {
       expect(first.anchorFilePath).toBe('src/a.ts')
       expect(second.anchorFilePath).toBe('src/b.ts')
+    }
+  })
+
+  it('does not coalesce concurrent nested folder workspaces sharing the same probeDir', async () => {
+    const parentDir = makeTempDir('ic-nested-folder-')
+    const subDir = join(parentDir, 'sub')
+    mkdirSync(subDir, { recursive: true })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let calls = 0
+    const gitExec: InlineChatGitExec = async () => {
+      calls += 1
+      await gate
+      throw Object.assign(
+        new Error('fatal: not a git repository (or any of the parent directories): .git'),
+        { stderr: 'fatal: not a git repository (or any of the parent directories): .git\n' }
+      )
+    }
+
+    const resolver = createInlineChatRepoIdentityResolver({ gitExec })
+    const parentPromise = resolver.resolve(parentDir, 'sub/a.ts', { useCache: true })
+    const subPromise = resolver.resolve(subDir, 'a.ts', { useCache: true })
+    release()
+    const [parentIdentity, subIdentity] = await Promise.all([parentPromise, subPromise])
+
+    expect(calls).toBe(2)
+    expect(parentIdentity.kind).toBe('folder')
+    expect(subIdentity.kind).toBe('folder')
+    if (parentIdentity.kind === 'folder' && subIdentity.kind === 'folder') {
+      expect(parentIdentity.repoCommonDirKey).not.toBe(subIdentity.repoCommonDirKey)
+      expect(parentIdentity.anchorFilePath).toBe('sub/a.ts')
+      expect(subIdentity.anchorFilePath).toBe('a.ts')
+
+      // Subsequent cached lookup under parentDir must not hit subDir's cached folder entry.
+      const parentCached = await resolver.resolve(parentDir, 'sub/b.ts', { useCache: true })
+      expect(calls).toBe(2)
+      expect(parentCached.kind).toBe('folder')
+      if (parentCached.kind === 'folder') {
+        expect(parentCached.repoCommonDirKey).toBe(parentIdentity.repoCommonDirKey)
+        expect(parentCached.anchorFilePath).toBe('sub/b.ts')
+      }
     }
   })
 
@@ -603,11 +657,11 @@ describeWithGit(
       expect(localIdentity.kind).toBe('git')
       if (extIdentity.kind === 'git' && localIdentity.kind === 'git') {
         expect(extIdentity.repoCommonDirKey).toBe(
-          `git:${normalizeInlineChatIdentityPath(join(externalDir, '.git'))}`
+          `git:${await normalizeInlineChatIdentityPath(join(externalDir, '.git'))}`
         )
         expect(extIdentity.anchorFilePath).toBe('pkg/ext.ts')
         expect(localIdentity.repoCommonDirKey).toBe(
-          `git:${normalizeInlineChatIdentityPath(join(wsDir, '.git'))}`
+          `git:${await normalizeInlineChatIdentityPath(join(wsDir, '.git'))}`
         )
         expect(localIdentity.anchorFilePath).toBe('src/local.ts')
       }
@@ -710,7 +764,7 @@ describeWithGit(
       const folderIdentity = await resolveInlineChatRepoIdentity(folderDir, 'docs/notes.md', {
         workspaceKind: 'folder'
       })
-      const expectedNormalized = normalizeInlineChatIdentityPath(folderDir)
+      const expectedNormalized = await normalizeInlineChatIdentityPath(folderDir)
       const expectedHostRoot = resolveRealPathSync(folderDir) ?? folderDir
       expect(folderIdentity).toEqual({
         kind: 'folder',
@@ -730,7 +784,7 @@ describeWithGit(
       if (nestedIdentity.kind === 'git') {
         expect(nestedIdentity.anchorFilePath).toBe('pkg/mod.ts')
         expect(nestedIdentity.repoCommonDirKey).toBe(
-          `git:${normalizeInlineChatIdentityPath(join(nestedGitDir, '.git'))}`
+          `git:${await normalizeInlineChatIdentityPath(join(nestedGitDir, '.git'))}`
         )
       }
 

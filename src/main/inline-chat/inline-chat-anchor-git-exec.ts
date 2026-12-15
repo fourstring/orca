@@ -127,15 +127,15 @@ export function buildGitIndexBlobSpec(anchorFilePath: string): string {
 }
 
 /** Translate a workspace-relative POSIX path to a path relative to `repoRoot` (handling submodules/nested repos). */
-export function resolveRepoRelativeAnchorPath(
+export async function resolveRepoRelativeAnchorPath(
   workspaceRoot: string,
   filePath: string,
   repoRoot: string,
   platform: NodeJS.Platform = process.platform
-): string {
+): Promise<string> {
   const normalized = normalizeInlineChatRelativePath(filePath)
-  const probe = resolveProbeTarget(workspaceRoot, normalized, platform)
-  const computed = computeAnchorFilePath(probe, repoRoot, { platform })
+  const probe = await resolveProbeTarget(workspaceRoot, normalized, platform)
+  const computed = await computeAnchorFilePath(probe, repoRoot, { platform })
   if (!computed) {
     throw new Error(`File path ${normalized} is outside repository root ${repoRoot}`)
   }

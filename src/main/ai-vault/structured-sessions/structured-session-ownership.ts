@@ -61,22 +61,22 @@ function withProjectedSessions(
     : { ...result, sessions, hiddenRowCount: (result.hiddenRowCount ?? 0) + hidden }
 }
 
-export function projectStructuredAiVaultSessions(
+export async function projectStructuredAiVaultSessions(
   result: AiVaultListResult,
   opensChat: StructuredChatOpener,
   // Older clients size Show more by row count alone, so they keep a row per conversation.
   listsChatOnce = true
-): AiVaultListResult {
+): Promise<AiVaultListResult> {
   const owner = historyRowOwnershipLookup()
   const deleted = historyRowOfDeletedChat()
   if (!owner) {
-    const inlineChat = readInlineChatProviderHandleIndex()
+    const inlineChat = await readInlineChatProviderHandleIndex()
     return withProjectedSessions(
       result,
       result.sessions.filter(
         (session) =>
           session.executionHostId !== LOCAL_EXECUTION_HOST_ID ||
-          !inlineChat.matchesHistoryRow(session)
+          (inlineChat.readable && !inlineChat.matchesHistoryRow(session))
       )
     )
   }
@@ -111,40 +111,39 @@ export function projectStructuredAiVaultSessions(
   return withProjectedSessions(result, sessions)
 }
 
-/** Drop unverified Orca journal hits and apply transport redaction when ownership projection cannot run. */
-export function finalizeUnprojectedSearchResponse(
+/** Drop unverified Orca journal hits, suppress unverified local hits when inline ownership is unreadable, and apply transport redaction. */
+export async function finalizeUnprojectedSearchResponse(
   response: AiVaultSearchResponse,
   transport: SessionSearchTransport = 'ipc'
-): AiVaultSearchResponse {
+): Promise<AiVaultSearchResponse> {
   if (response.kind !== 'results') {
     return response
   }
-  const inlineChat = readInlineChatProviderHandleIndex()
+  const inlineChat = await readInlineChatProviderHandleIndex()
   return {
     ...response,
     hits: response.hits
       .filter(
         (hit) =>
           !(hit.source.filePath && isOrcaJournalSessionPath(hit.source.filePath)) &&
-          !(
-            (!hit.executionHostId || hit.executionHostId === LOCAL_EXECUTION_HOST_ID) &&
-            inlineChat.matchesHistoryRow({
-              agent: hit.agent,
-              sessionId: hit.sessionId,
-              filePath: hit.source.filePath
-            })
-          )
+          ((Boolean(hit.executionHostId) && hit.executionHostId !== LOCAL_EXECUTION_HOST_ID) ||
+            (inlineChat.readable &&
+              !inlineChat.matchesHistoryRow({
+                agent: hit.agent,
+                sessionId: hit.sessionId,
+                filePath: hit.source.filePath
+              })))
       )
       .map((hit) => redactForTransport(hit, transport))
   }
 }
 
 /** Owned search hits open their chat and omit terminal resume commands, matching history rows. */
-export function projectStructuredAiVaultSearchResponse(
+export async function projectStructuredAiVaultSearchResponse(
   response: AiVaultSearchResponse,
   opensChat: StructuredChatOpener,
   transport: SessionSearchTransport = 'ipc'
-): AiVaultSearchResponse {
+): Promise<AiVaultSearchResponse> {
   if (response.kind !== 'results') {
     return response
   }

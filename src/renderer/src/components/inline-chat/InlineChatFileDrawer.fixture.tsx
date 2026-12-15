@@ -12,7 +12,7 @@ import {
   FIXTURE_UNTITLED_WAITING_ITEMS,
   NARROW_HEADER_FILE,
   NARROW_HEADER_FIXTURE_STORE
-} from './inline-chat-drawer-data-fixture'
+} from './inline-chat-drawer-data.test-fixture'
 import { formatInlineChatDrawerDeleteRefusal } from './inline-chat-drawer-reanchor-guard'
 import { InlineChatFileDrawer, type InlineChatDrawerAnchorItem } from './InlineChatFileDrawer'
 

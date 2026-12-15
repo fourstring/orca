@@ -1,78 +1,59 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { SqliteSchemaAccess } from '../sqlite/sqlite-schema-write-floor'
-import SyncDatabase, { isSqliteAvailable } from '../sqlite/sync-database'
+import SyncDatabase from '../sqlite/sync-database'
+import * as mutations from './inline-chat-database-mutations'
 import {
-  deleteAnchorInTx,
-  deleteThreadBySessionIdInTx,
-  deleteThreadInTx,
-  renameThreadInTx,
-  updateThreadDeliveredInstructionsInTx
+  readThreadBySessionIdWritableInSnapshot,
+  runInlineChatWriteTransaction
 } from './inline-chat-database-mutations'
-import {
-  advanceUncommittedAnchorBaseInTx,
-  markUncommittedAnchorOrphanedInTx,
-  promoteUncommittedAnchorInTx
-} from './inline-chat-database-promotion'
-import {
-  normalizeRemoteKeys,
-  selectAllThreadSessionIds,
-  selectAnchorById,
-  selectRemotesForAnchor,
-  selectThreadById,
-  selectThreadBySessionId,
-  selectThreadsForAnchor,
-  selectTrackingForAnchor
-} from './inline-chat-database-queries'
+import * as promotion from './inline-chat-database-promotion'
+import * as queries from './inline-chat-database-queries'
 import { reanchorAnchorInTx } from './inline-chat-database-reanchor'
-import {
-  collectMissingRemoteAnchorIds,
-  countAnchorsForRepoQuery,
-  listActiveUncommittedAnchorsForWorktreeQuery,
-  selectAnchorsForRepoWithDetails,
-  selectAnchorWithDetails
-} from './inline-chat-database-repo-queries'
-import { parseInlineChatReanchorHistory } from './inline-chat-database-rows'
+import * as repoQueries from './inline-chat-database-repo-queries'
 import {
   bootstrapInlineChatDatabase,
   checkInlineChatDatabaseIntegrity,
-  computeInlineChatDedupKey,
-  computeOrphanedAnchorDedupKey,
-  INLINE_CHAT_MIGRATIONS,
-  MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE
+  readDbCreatedAt,
+  refreshInlineChatDatabaseSchemaAccess,
+  type InlineChatDatabaseOpenSnapshot
 } from './inline-chat-database-schema'
 import { touchTrunkTrackingInTx, upsertTrunkTrackingInTx } from './inline-chat-database-tracking'
-import { InlineChatDatabaseReadOnlyError } from './inline-chat-database-types'
-import type * as DbTypes from './inline-chat-database-types'
 import {
-  backfillAnchorRemotesInTx,
-  createAnchorAndThreadInTx,
-  createThreadOnAnchorInTx
-} from './inline-chat-database-writes'
+  InlineChatDatabaseReadOnlyError,
+  InlineChatDatabaseReplacedError
+} from './inline-chat-database-types'
+import type * as DbTypes from './inline-chat-database-types'
+import * as writes from './inline-chat-database-writes'
 
+export { isSqliteAvailable } from '../sqlite/sqlite-availability'
+export { parseInlineChatReanchorHistory } from './inline-chat-database-rows'
 export {
   computeInlineChatDedupKey,
   computeOrphanedAnchorDedupKey,
-  INLINE_CHAT_MIGRATIONS,
-  InlineChatDatabaseReadOnlyError,
-  isSqliteAvailable,
-  MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE,
-  parseInlineChatReanchorHistory
-}
+  MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE
+} from './inline-chat-database-queries'
+export { INLINE_CHAT_MIGRATIONS } from './inline-chat-database-schema'
+export { InlineChatDatabaseReadOnlyError }
 export type * from './inline-chat-database-types'
 
 export class InlineChatDatabase {
   private closed = false
-  readonly readOnly: boolean
+  private requestExpectedDbCreatedAt: number | null | undefined
 
   private constructor(
     private readonly db: SyncDatabase,
     readonly dbPath: string,
-    readonly schemaAccess: SqliteSchemaAccess,
-    private readonly dbCreatedAt: number | null,
+    private readonly openState: InlineChatDatabaseOpenSnapshot,
     private readonly now: () => number
-  ) {
-    this.readOnly = schemaAccess === 'read-only'
+  ) {}
+
+  get schemaAccess(): SqliteSchemaAccess {
+    return this.openState.schemaAccess
+  }
+
+  get readOnly(): boolean {
+    return this.openState.schemaAccess === 'read-only'
   }
 
   static open(
@@ -80,22 +61,23 @@ export class InlineChatDatabase {
     options: DbTypes.InlineChatDatabaseOpenOptions = {}
   ): InlineChatDatabase {
     const now = options.now ?? Date.now
-    if (dbPath !== ':memory:') {
+    if (dbPath !== ':memory:' && !options.fileMustExist) {
       mkdirSync(dirname(dbPath), { recursive: true })
     }
-    const db = new SyncDatabase(dbPath)
+    const db = new SyncDatabase(dbPath, options.fileMustExist ? { fileMustExist: true } : undefined)
     try {
-      const { schemaAccess, dbCreatedAt } = bootstrapInlineChatDatabase(db, dbPath, now)
-      return new InlineChatDatabase(db, dbPath, schemaAccess, dbCreatedAt, now)
+      options.beforeBootstrap?.()
+      const snapshot = bootstrapInlineChatDatabase(db, dbPath, now, {
+        expectedDbCreatedAt: options.expectedDbCreatedAt
+      })
+      return new InlineChatDatabase(db, dbPath, snapshot, now)
     } catch (error) {
       db.close()
       throw error
     }
   }
 
-  isOpen(): boolean {
-    return !this.closed
-  }
+  isOpen = (): boolean => !this.closed
 
   close(): void {
     if (this.closed) {
@@ -105,18 +87,71 @@ export class InlineChatDatabase {
     this.db.close()
   }
 
-  getDbCreatedAt(): number | null {
-    this.assertOpen()
-    return this.dbCreatedAt
+  shrinkMemory(): void {
+    if (!this.closed && !this.db.isTransaction) {
+      try {
+        this.db.pragma('shrink_memory')
+      } catch {
+        // Best-effort release of idle SQLite page cache.
+      }
+    }
   }
 
-  checkIntegrity(): boolean {
-    return !this.closed && checkInlineChatDatabaseIntegrity(this.db)
+  getDbCreatedAt = (): number | null => this.read(() => this.openState.dbCreatedAt)
+
+  readLiveDbCreatedAt = (): number | null =>
+    this.runWatermarkSensitive(() => (this.openState.dbCreatedAt = readDbCreatedAt(this.db)))
+
+  setRequestExpectedDbCreatedAt(expectedDbCreatedAt: number | null | undefined): void {
+    this.requestExpectedDbCreatedAt = expectedDbCreatedAt
   }
+
+  refreshSchemaAccess = (): SqliteSchemaAccess =>
+    this.runWatermarkSensitive(() => {
+      Object.assign(
+        this.openState,
+        refreshInlineChatDatabaseSchemaAccess(
+          this.db,
+          this.openState.schemaAccess,
+          this.openState.dbCreatedAt,
+          this.now
+        )
+      )
+      return this.openState.schemaAccess
+    })
+
+  private runWatermarkSensitive<T>(action: () => T): T {
+    this.assertOpen()
+    try {
+      return action()
+    } catch (error) {
+      if (error instanceof InlineChatDatabaseReplacedError) {
+        this.openState.dbCreatedAt = null
+      }
+      throw error
+    }
+  }
+
+  getThreadBySessionIdWritable(
+    sessionId: string,
+    expectedDbCreatedAt?: number | null
+  ): DbTypes.InlineChatThreadRecord | null {
+    this.assertOpen()
+    return readThreadBySessionIdWritableInSnapshot({
+      db: this.db,
+      state: this.openState,
+      now: this.now,
+      sessionId,
+      expectedDbCreatedAt
+    })
+  }
+
+  checkIntegrity = (): boolean => !this.closed && checkInlineChatDatabaseIntegrity(this.db)
 
   countAnchorsForRepo(repoCommonDirKey: string, remoteKeys: readonly string[]): number {
-    this.assertOpen()
-    return countAnchorsForRepoQuery(this.db, repoCommonDirKey, remoteKeys)
+    return this.read(() =>
+      repoQueries.countAnchorsForRepoQuery(this.db, repoCommonDirKey, remoteKeys)
+    )
   }
 
   listAnchorsForRepo(
@@ -124,159 +159,139 @@ export class InlineChatDatabase {
     remoteKeys: readonly string[]
   ): DbTypes.InlineChatAnchorWithDetails[] {
     this.assertOpen()
-    const normalizedRemotes = normalizeRemoteKeys(remoteKeys)
-    const items = selectAnchorsForRepoWithDetails(this.db, repoCommonDirKey, normalizedRemotes)
-    if (this.readOnly || normalizedRemotes.length === 0 || items.length === 0) {
-      return items
-    }
-    const missingAnchorIds = collectMissingRemoteAnchorIds(
-      items,
+    return repoQueries.listAnchorsForRepoWithBackfill({
+      db: this.db,
       repoCommonDirKey,
-      normalizedRemotes
-    )
-    if (missingAnchorIds.length === 0) {
-      return items
-    }
-    this.transaction(() => backfillAnchorRemotesInTx(this.db, missingAnchorIds, normalizedRemotes))
-    const backfilled = new Set(missingAnchorIds)
-    for (const item of items) {
-      if (backfilled.has(item.anchor.id)) {
-        item.remoteKeys = normalizeRemoteKeys([...item.remoteKeys, ...normalizedRemotes])
+      remoteKeys,
+      isWritable: () => this.refreshSchemaAccess() !== 'read-only',
+      backfill: (missingAnchorIds, normalizedRemotes) => {
+        this.transaction(() =>
+          writes.backfillAnchorRemotesInTx(this.db, missingAnchorIds, normalizedRemotes)
+        )
       }
-    }
-    return items
+    })
   }
 
-  backfillAnchorRemotes(anchorIds: readonly string[], remoteKeys: readonly string[]): number {
-    return this.transaction(() => backfillAnchorRemotesInTx(this.db, anchorIds, remoteKeys))
-  }
+  backfillAnchorRemotes = (anchorIds: readonly string[], remoteKeys: readonly string[]): number =>
+    this.transaction(() => writes.backfillAnchorRemotesInTx(this.db, anchorIds, remoteKeys))
 
-  listActiveUncommittedAnchorsForWorktree(
+  listActiveUncommittedAnchorsForWorktree = (
     ownerWorktreeKey: string
-  ): DbTypes.InlineChatAnchorRecord[] {
-    this.assertOpen()
-    return listActiveUncommittedAnchorsForWorktreeQuery(this.db, ownerWorktreeKey)
-  }
+  ): DbTypes.InlineChatAnchorRecord[] =>
+    this.read(() =>
+      repoQueries.listActiveUncommittedAnchorsForWorktreeQuery(this.db, ownerWorktreeKey)
+    )
 
-  listTrunkTrackingForAnchor(
+  listTrunkTrackingForAnchor = (
     anchorId: string,
     repoCommonDirKey: string
-  ): DbTypes.InlineChatAnchorTrackingRecord[] {
-    this.assertOpen()
-    return selectTrackingForAnchor(this.db, anchorId, repoCommonDirKey)
-  }
+  ): DbTypes.InlineChatAnchorTrackingRecord[] =>
+    this.read(() => queries.selectTrackingForAnchor(this.db, anchorId, repoCommonDirKey))
 
-  getAnchorById(anchorId: string): DbTypes.InlineChatAnchorRecord | null {
-    this.assertOpen()
-    return selectAnchorById(this.db, anchorId)
-  }
+  listTrunkTrackingForAnchors = (
+    anchorIds: readonly string[],
+    repoCommonDirKey: string
+  ): DbTypes.InlineChatAnchorTrackingRecord[] =>
+    this.read(() => queries.selectTrackingForAnchors(this.db, anchorIds, repoCommonDirKey))
 
-  getAnchorRemotes(anchorId: string): string[] {
-    this.assertOpen()
-    return selectRemotesForAnchor(this.db, anchorId)
-  }
+  getAnchorById = (anchorId: string): DbTypes.InlineChatAnchorRecord | null =>
+    this.read(() => queries.selectAnchorById(this.db, anchorId))
 
-  getAnchorWithDetails(
+  getAnchorRemotes = (anchorId: string): string[] =>
+    this.read(() => queries.selectRemotesForAnchor(this.db, anchorId))
+
+  getAnchorWithDetails = (
     anchorId: string,
     repoCommonDirKey?: string
-  ): DbTypes.InlineChatAnchorWithDetails | null {
-    this.assertOpen()
-    return selectAnchorWithDetails(this.db, anchorId, repoCommonDirKey)
-  }
+  ): DbTypes.InlineChatAnchorWithDetails | null =>
+    this.read(() => repoQueries.selectAnchorWithDetails(this.db, anchorId, repoCommonDirKey))
 
-  getThreadById(threadId: string): DbTypes.InlineChatThreadRecord | null {
-    this.assertOpen()
-    return selectThreadById(this.db, threadId)
-  }
+  getThreadById = (threadId: string): DbTypes.InlineChatThreadRecord | null =>
+    this.read(() => queries.selectThreadById(this.db, threadId))
 
-  getThreadBySessionId(sessionId: string): DbTypes.InlineChatThreadRecord | null {
-    this.assertOpen()
-    return selectThreadBySessionId(this.db, sessionId)
-  }
+  getThreadBySessionId = (sessionId: string): DbTypes.InlineChatThreadRecord | null =>
+    this.read(() => queries.selectThreadBySessionId(this.db, sessionId))
 
-  listThreadsForAnchor(anchorId: string): DbTypes.InlineChatThreadRecord[] {
-    this.assertOpen()
-    return selectThreadsForAnchor(this.db, anchorId)
-  }
+  listThreadsForAnchor = (anchorId: string): DbTypes.InlineChatThreadRecord[] =>
+    this.read(() => queries.selectThreadsForAnchor(this.db, anchorId))
 
-  listAllThreadSessionIds(): string[] {
-    this.assertOpen()
-    return selectAllThreadSessionIds(this.db)
-  }
+  listAllThreadSessionIds = (): string[] =>
+    this.read(() => queries.selectAllThreadSessionIds(this.db))
 
-  createAnchorAndThread(
+  createAnchorAndThread = (
     anchorInput: DbTypes.CreateInlineChatAnchorInput,
     threadInput: DbTypes.CreateInlineChatThreadInput
-  ): DbTypes.CreateAnchorAndThreadResult {
-    return this.transaction(() =>
-      createAnchorAndThreadInTx(this.db, anchorInput, threadInput, this.now())
+  ): DbTypes.CreateAnchorAndThreadResult =>
+    this.transaction(() =>
+      writes.createAnchorAndThreadInTx(this.db, anchorInput, threadInput, this.now())
     )
-  }
 
-  createThreadOnAnchor(
+  createThreadOnAnchor = (
     anchorId: string,
     threadInput: DbTypes.CreateInlineChatThreadInput,
     remoteKeys: readonly string[] = []
-  ): DbTypes.CreateThreadOnAnchorResult {
-    return this.transaction(() =>
-      createThreadOnAnchorInTx(this.db, anchorId, threadInput, remoteKeys, this.now())
+  ): DbTypes.CreateThreadOnAnchorResult =>
+    this.transaction(() =>
+      writes.createThreadOnAnchorInTx(this.db, anchorId, threadInput, remoteKeys, this.now())
     )
-  }
 
-  promoteUncommittedAnchor(
+  promoteUncommittedAnchor = (
     input: DbTypes.PromoteUncommittedAnchorInput
-  ): DbTypes.AnchorMutationResult | null {
-    return this.transaction(() => promoteUncommittedAnchorInTx(this.db, input, this.now()))
-  }
+  ): DbTypes.AnchorMutationResult | null =>
+    this.transaction(() => promotion.promoteUncommittedAnchorInTx(this.db, input, this.now()))
 
-  advanceUncommittedAnchorBase(
+  advanceUncommittedAnchorBase = (
     input: DbTypes.AdvanceUncommittedAnchorBaseInput
-  ): DbTypes.AnchorMutationResult | null {
-    return this.transaction(() => advanceUncommittedAnchorBaseInTx(this.db, input, this.now()))
-  }
+  ): DbTypes.AnchorMutationResult | null =>
+    this.transaction(() => promotion.advanceUncommittedAnchorBaseInTx(this.db, input, this.now()))
 
-  markUncommittedAnchorOrphaned(anchorId: string, updatedAt = this.now()): boolean {
-    return this.transaction(() => markUncommittedAnchorOrphanedInTx(this.db, anchorId, updatedAt))
-  }
+  markUncommittedAnchorOrphaned = (
+    anchorId: string,
+    updatedAt = this.now(),
+    guard?: DbTypes.UncommittedAnchorGuard
+  ): boolean =>
+    this.transaction(() =>
+      promotion.markUncommittedAnchorOrphanedInTx(this.db, anchorId, updatedAt, guard)
+    )
 
-  reanchorAnchor(input: DbTypes.ReanchorAnchorInput): DbTypes.AnchorMutationResult | null {
-    return this.transaction(() => reanchorAnchorInTx(this.db, input, this.now()))
-  }
+  reanchorAnchor = (input: DbTypes.ReanchorAnchorInput): DbTypes.AnchorMutationResult | null =>
+    this.transaction(() => reanchorAnchorInTx(this.db, input, this.now()))
 
-  upsertTrunkTracking(
+  upsertTrunkTracking = (
     input: DbTypes.UpsertTrunkTrackingInput,
     predicates: DbTypes.TrunkTrackingEvictionPredicates
-  ): DbTypes.UpsertTrunkTrackingResult {
-    return this.transaction(() => upsertTrunkTrackingInTx(this.db, input, predicates, this.now()))
-  }
+  ): DbTypes.UpsertTrunkTrackingResult =>
+    this.transaction(() => upsertTrunkTrackingInTx(this.db, input, predicates, this.now()))
 
-  touchTrunkTracking(
+  touchTrunkTracking = (
     anchorId: string,
     repoCommonDirKey: string,
     branchRef: string,
-    updatedAt = this.now()
-  ): boolean {
-    return this.transaction(() =>
-      touchTrunkTrackingInTx(this.db, anchorId, repoCommonDirKey, branchRef, updatedAt)
+    updatedAt = this.now(),
+    guard?: DbTypes.TrunkTrackingAnchorGuard
+  ): boolean =>
+    this.transaction(() =>
+      touchTrunkTrackingInTx(this.db, anchorId, repoCommonDirKey, branchRef, updatedAt, guard)
     )
-  }
 
-  renameThread(
+  renameThread = (
     threadId: string,
     title: string,
-    updatedAt = this.now()
-  ): DbTypes.InlineChatThreadRecord | null {
-    return this.transaction(() => renameThreadInTx(this.db, threadId, title, updatedAt))
-  }
+    updatedAt = this.now(),
+    options?: { onlyIfBlank?: boolean }
+  ): DbTypes.InlineChatThreadRecord | null =>
+    this.transaction(() =>
+      mutations.renameThreadInTx(this.db, threadId, title, updatedAt, options?.onlyIfBlank === true)
+    )
 
-  updateThreadDeliveredInstructions(
+  updateThreadDeliveredInstructions = (
     threadId: string,
     deliveredInstructionsKey: string | null,
     deliveredInstructionsContext: string | null,
     updatedAt = this.now()
-  ): boolean {
-    return this.transaction(() =>
-      updateThreadDeliveredInstructionsInTx(
+  ): boolean =>
+    this.transaction(() =>
+      mutations.updateThreadDeliveredInstructionsInTx(
         this.db,
         threadId,
         deliveredInstructionsKey,
@@ -284,18 +299,25 @@ export class InlineChatDatabase {
         updatedAt
       )
     )
-  }
 
-  deleteThread(threadId: string): DbTypes.DeleteThreadResult {
-    return this.transaction(() => deleteThreadInTx(this.db, threadId))
-  }
+  deleteThread = (
+    threadId: string,
+    expected?: DbTypes.DeleteThreadExpected
+  ): DbTypes.DeleteThreadResult =>
+    this.transaction(() => mutations.deleteThreadInTx(this.db, threadId, expected))
 
-  deleteThreadBySessionId(sessionId: string): DbTypes.DeleteThreadResult {
-    return this.transaction(() => deleteThreadBySessionIdInTx(this.db, sessionId))
-  }
+  deleteThreadBySessionId = (sessionId: string): DbTypes.DeleteThreadResult =>
+    this.transaction(() => mutations.deleteThreadBySessionIdInTx(this.db, sessionId))
 
-  deleteAnchor(anchorId: string): DbTypes.DeleteAnchorResult {
-    return this.transaction(() => deleteAnchorInTx(this.db, anchorId))
+  deleteAnchor = (
+    anchorId: string,
+    expectedThreads?: readonly DbTypes.DeleteAnchorExpectedThread[]
+  ): DbTypes.DeleteAnchorResult =>
+    this.transaction(() => mutations.deleteAnchorInTx(this.db, anchorId, expectedThreads))
+
+  private read<T>(query: () => T): T {
+    this.assertOpen()
+    return query()
   }
 
   private assertOpen(): void {
@@ -306,20 +328,13 @@ export class InlineChatDatabase {
 
   private transaction<T>(write: () => T): T {
     this.assertOpen()
-    if (this.readOnly) {
-      throw new InlineChatDatabaseReadOnlyError()
-    }
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
-      const result = write()
-      this.db.exec('COMMIT')
-      return result
-    } catch (error) {
-      if (this.db.isTransaction) {
-        this.db.exec('ROLLBACK')
-      }
-      throw error
-    }
+    return runInlineChatWriteTransaction({
+      db: this.db,
+      state: this.openState,
+      now: this.now,
+      expectedDbCreatedAt: this.requestExpectedDbCreatedAt,
+      write
+    })
   }
 }
 

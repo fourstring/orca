@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { InlineChatAttachmentChips } from './InlineChatAttachmentChips'
+import { X } from 'lucide-react'
 import { createNonSecureContextUuid } from '../../../../shared/identifiers/non-secure-context-uuid'
 import { remapInlineChatImageMarkers } from '@/store/slices/inline-chat/inline-chat-composer-images'
 import { NativeChatAttachButton } from '@/components/native-chat/composer/controls/NativeChatAttachButton'
@@ -16,10 +16,61 @@ import type { InlineChatFloatingThreadWindowState } from '@/store/slices/inline-
 import { inlineChatAttachmentPaths, inlineChatMessage } from './inline-chat-attachments'
 import { isInlineChatCurrent } from './inline-chat-floating-owner'
 import { inlineChatCommandError } from './inline-chat-send'
-import { useInlineChatCommandSupport } from './use-inline-chat-command-support'
+import { useInlineChatCommandSupport } from './inline-chat-floating-workspace-path'
 import type { RuntimeClientTarget } from '../../../../shared/remote-runtime/host-catalog/runtime-client-target'
 import type { NativeChatAgent } from '../../../../shared/agent-launch/permissions/agent-chat-permission-support'
 import type { useStructuredAgentSession } from '@/components/native-chat/session/structured/use-structured-agent-session'
+
+export function InlineChatAttachmentChips({
+  paths,
+  disabled,
+  onRemove
+}: {
+  paths: readonly string[]
+  disabled: boolean
+  onRemove: (index: number) => void
+}): React.JSX.Element | null {
+  if (!paths.length) {
+    return null
+  }
+  const occurrences = new Map<string, number>()
+  const chips = paths.map((path) => {
+    const occurrence = occurrences.get(path) ?? 0
+    occurrences.set(path, occurrence + 1)
+    return { path, key: `${path}:${occurrence}` }
+  })
+  return (
+    <div className="scrollbar-sleek flex gap-1 overflow-x-auto">
+      {chips.map(({ path, key }, index) => (
+        <Button
+          key={key}
+          variant="secondary"
+          size="xs"
+          className="max-w-40"
+          disabled={disabled}
+          onClick={() => onRemove(index)}
+        >
+          <span className="truncate font-mono">{path.split(/[\\/]/).at(-1)}</span>
+          <X className="size-3" />
+        </Button>
+      ))}
+    </div>
+  )
+}
+
+async function runQueuedEditAttachmentPick(args: {
+  readonly run: () => Promise<void>
+  readonly onError: () => void
+  readonly onFinally: () => void
+}): Promise<void> {
+  try {
+    await args.run()
+  } catch {
+    args.onError()
+  } finally {
+    args.onFinally()
+  }
+}
 
 export function InlineChatQueuedEdit({
   editor,
@@ -74,37 +125,40 @@ export function InlineChatQueuedEdit({
     setAttaching(true)
     setFailed(false)
     const active = () => Boolean(field.current?.isConnected && isInlineChatCurrent(win))
-    try {
-      const paths = await window.api.shell.pickAttachments()
-      if (!active() || !paths.length) {
-        return
-      }
-      const stored = await inlineChatAttachmentPaths(win, paths, active)
-      if (!active()) {
-        return
-      }
-      const message = inlineChatMessage(editor.text, stored)
-      if (message.attachments.length && (!editor.imagesCapable || !acceptsImages)) {
-        setFailed(true)
-        return
-      }
-      updateNativeChatComposerDraft(
-        scope,
-        {
-          text: message.text,
-          document: undefined,
-          images: [
-            ...images,
-            ...message.attachments.map(({ path }) => ({ id: createNonSecureContextUuid(), path }))
-          ]
-        },
-        'immediate'
-      )
-    } catch {
-      setFailed(true)
-    } finally {
-      setAttaching(false)
-    }
+    await runQueuedEditAttachmentPick({
+      run: async () => {
+        const paths = await window.api.shell.pickAttachments()
+        if (!active() || !paths.length) {
+          return
+        }
+        const stored = await inlineChatAttachmentPaths(win, paths, active)
+        if (!active()) {
+          return
+        }
+        const message = inlineChatMessage(editor.text, stored)
+        if (message.attachments.length && (!editor.imagesCapable || !acceptsImages)) {
+          setFailed(true)
+          return
+        }
+        updateNativeChatComposerDraft(
+          scope,
+          {
+            text: message.text,
+            document: undefined,
+            images: [
+              ...images,
+              ...message.attachments.map(({ path }) => ({
+                id: createNonSecureContextUuid(),
+                path
+              }))
+            ]
+          },
+          'immediate'
+        )
+      },
+      onError: () => setFailed(true),
+      onFinally: () => setAttaching(false)
+    })
   }
   return (
     <>

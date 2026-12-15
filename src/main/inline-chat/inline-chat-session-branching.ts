@@ -8,6 +8,7 @@ import {
   parseInlineChatSeedContext,
   readInlineChatBranchSeed
 } from './inline-chat-branch-seed'
+import { throwIfInlineChatAborted } from './inline-chat-git-error-classification'
 import type {
   BranchInlineChatInWorkspaceInput,
   ForkInlineChatThreadInput,
@@ -20,6 +21,7 @@ import {
   createTablessInlineChatSession,
   loadReplayedInlineChatThread,
   persistInlineChatOrRollback,
+  runInlineChatPreCommit,
   type InlineChatSessionCreationContext
 } from './inline-chat-session-creation'
 import {
@@ -29,6 +31,7 @@ import {
   isDeliveredInstructionsContextFreshForRecord,
   supportsInlineChatPermissionMode
 } from './inline-chat-session-policy'
+import { reserveInlineChatSessionLinkage } from './inline-chat-session-deletion'
 
 export type InlineChatBranchingContext = InlineChatSessionCreationContext & {
   defaultCaller: StructuredAgentSessionCaller
@@ -41,7 +44,9 @@ export async function forkInlineChatThread(
   ctx: InlineChatBranchingContext,
   input: ForkInlineChatThreadInput
 ): Promise<InlineChatForkedThreadResult> {
-  const sourceThread = ctx.db.getThreadById(input.sourceThreadId)
+  throwIfInlineChatAborted(input.signal)
+  const sourceThread = await ctx.db.getThreadById(input.sourceThreadId)
+  throwIfInlineChatAborted(input.signal)
   if (!sourceThread) {
     throw new InlineChatThreadNotFoundError(input.sourceThreadId)
   }
@@ -52,7 +57,8 @@ export async function forkInlineChatThread(
       input.currentWorktreeIdentityKey
     )
   }
-  const host = await ctx.ensureHost()
+  const host = await runInlineChatPreCommit(input.signal, () => ctx.ensureHost())
+  throwIfInlineChatAborted(input.signal)
   const sourceRecord = host.deps.store.getRecord(sourceThread.sessionId)
   if (!sourceRecord) {
     throw agentSessionRefusalError(
@@ -75,71 +81,86 @@ export async function forkInlineChatThread(
     forkFrom,
     ...(title ? { userConversationName: title } : {})
   })
-  return host.serializeCreateIntent(caller.callerKey, envelope, async () => {
-    const { replayed } = await commitTablessInlineChatFork(ctx, {
-      host,
-      envelope,
-      worktree: input.worktree,
-      agent,
-      caller,
-      forkFrom,
-      userConversationName: title || undefined
-    })
-    if (replayed) {
-      const existing = loadReplayedInlineChatThread(ctx.db, sessionId)
-      if (existing) {
-        return {
-          ...existing,
-          sessionId,
-          agentId: agent,
-          supportsPermissionMode: supportsInlineChatPermissionMode(agent),
-          replayed: true
+  const linkage = await reserveInlineChatSessionLinkage(sessionId, () =>
+    throwIfInlineChatAborted(input.signal)
+  )
+  try {
+    return await host.serializeCreateIntent(caller.callerKey, envelope, async () => {
+      throwIfInlineChatAborted(input.signal)
+      const { replayed } = await commitTablessInlineChatFork(ctx, {
+        host,
+        envelope,
+        worktree: input.worktree,
+        agent,
+        caller,
+        forkFrom,
+        userConversationName: title || undefined,
+        ...(input.signal ? { signal: input.signal } : {})
+      })
+      if (replayed) {
+        const existing = await loadReplayedInlineChatThread(ctx.db, sessionId)
+        if (existing) {
+          return {
+            ...existing,
+            sessionId,
+            agentId: agent,
+            supportsPermissionMode: supportsInlineChatPermissionMode(agent),
+            replayed: true
+          }
         }
       }
-    }
-    const latestSourceRecord = host.deps.store.getRecord(sourceThread.sessionId) ?? sourceRecord
-    const forkedRecord = host.deps.store.getRecord(sessionId)
-    const shouldInherit =
-      input.inheritDeliveredInstructions !== false &&
-      sourceThread.deliveredInstructionsKey !== null &&
-      (input.expectedInstructionsKey === undefined ||
-        sourceThread.deliveredInstructionsKey === input.expectedInstructionsKey) &&
-      isDeliveredInstructionsContextFreshForRecord(
-        sourceThread.deliveredInstructionsContext,
-        latestSourceRecord
-      ) &&
-      forkedRecord !== null
-    const deliveredInstructionsKey = shouldInherit ? sourceThread.deliveredInstructionsKey : null
-    const deliveredInstructionsContext = shouldInherit
-      ? ctx.formatDeliveredInstructionsContext(forkedRecord)
-      : null
-    const persisted = await persistInlineChatOrRollback(ctx, sessionId, host, replayed, () =>
-      ctx.db.createThreadOnAnchor(
-        sourceThread.anchorId,
-        {
-          id: input.threadId,
-          sessionId,
-          parentThreadId: sourceThread.id,
-          forkSourceItemId: input.throughItemId,
-          forkKind: 'native-fork',
-          originWorkspaceId: input.currentWorkspaceId,
-          originWorktreeIdentityKey: input.currentWorktreeIdentityKey,
-          title,
-          seedContextJson: null,
-          deliveredInstructionsKey,
-          deliveredInstructionsContext
-        },
-        input.remoteKeys ?? []
+      const latestSourceRecord = host.deps.store.getRecord(sourceThread.sessionId) ?? sourceRecord
+      const forkedRecord = host.deps.store.getRecord(sessionId)
+      const shouldInherit =
+        input.inheritDeliveredInstructions !== false &&
+        sourceThread.deliveredInstructionsKey !== null &&
+        (input.expectedInstructionsKey === undefined ||
+          sourceThread.deliveredInstructionsKey === input.expectedInstructionsKey) &&
+        isDeliveredInstructionsContextFreshForRecord(
+          sourceThread.deliveredInstructionsContext,
+          latestSourceRecord
+        ) &&
+        forkedRecord !== null
+      const deliveredInstructionsKey = shouldInherit ? sourceThread.deliveredInstructionsKey : null
+      const deliveredInstructionsContext = shouldInherit
+        ? ctx.formatDeliveredInstructionsContext(forkedRecord)
+        : null
+      const persisted = await persistInlineChatOrRollback(
+        ctx,
+        sessionId,
+        host,
+        replayed,
+        () =>
+          ctx.db.createThreadOnAnchor(
+            sourceThread.anchorId,
+            {
+              id: input.threadId,
+              sessionId,
+              parentThreadId: sourceThread.id,
+              forkSourceItemId: input.throughItemId,
+              forkKind: 'native-fork',
+              originWorkspaceId: input.currentWorkspaceId,
+              originWorktreeIdentityKey: input.currentWorktreeIdentityKey,
+              title,
+              seedContextJson: null,
+              deliveredInstructionsKey,
+              deliveredInstructionsContext
+            },
+            input.remoteKeys ?? []
+          ),
+        linkage
       )
-    )
-    return {
-      ...persisted,
-      sessionId,
-      agentId: agent,
-      supportsPermissionMode: supportsInlineChatPermissionMode(agent),
-      replayed
-    }
-  })
+      return {
+        ...persisted,
+        sessionId,
+        agentId: agent,
+        supportsPermissionMode: supportsInlineChatPermissionMode(agent),
+        replayed
+      }
+    })
+  } finally {
+    linkage.release()
+  }
 }
 
 /** Cross-worktree branch/continuation: reads source transcript through `throughItemId` and opens a fresh `tab: null` session. */
@@ -147,11 +168,14 @@ export async function branchInlineChatInWorkspace(
   ctx: InlineChatBranchingContext,
   input: BranchInlineChatInWorkspaceInput
 ): Promise<InlineChatBranchedThreadResult> {
-  const sourceThread = ctx.db.getThreadById(input.sourceThreadId)
+  throwIfInlineChatAborted(input.signal)
+  const sourceThread = await ctx.db.getThreadById(input.sourceThreadId)
+  throwIfInlineChatAborted(input.signal)
   if (!sourceThread) {
     throw new InlineChatThreadNotFoundError(input.sourceThreadId)
   }
-  const host = await ctx.ensureHost()
+  const host = await runInlineChatPreCommit(input.signal, () => ctx.ensureHost())
+  throwIfInlineChatAborted(input.signal)
   const agent =
     input.agent ??
     host.deps.store.getRecord(sourceThread.sessionId)?.provider ??
@@ -182,69 +206,88 @@ export async function branchInlineChatInWorkspace(
     optionsMode: input.optionsMode,
     ...(title ? { userConversationName: title } : {})
   })
-  return host.serializeCreateIntent(caller.callerKey, envelope, async () => {
-    const seed = await readInlineChatBranchSeed({
-      host,
-      sourceThread,
-      throughItemId: input.throughItemId,
-      maxBytes: input.maxPriorConversationBytes
-    })
-    const { replayed } = await createTablessInlineChatSession(ctx, {
-      host,
-      envelope,
-      worktree: input.worktree,
-      agent,
-      caller,
-      options: optionConfig.options,
-      optionsMode: input.optionsMode,
-      userConversationName: title || undefined
-    })
-    if (replayed) {
-      const existing = loadReplayedInlineChatThread(ctx.db, sessionId)
-      if (existing) {
-        const persistedSeed = parseInlineChatSeedContext(existing.thread.seedContextJson)
-        return {
-          ...existing,
-          sessionId,
-          agentId: agent,
-          supportsPermissionMode: optionConfig.supportsPermissionMode,
-          permissionMode: optionConfig.permissionMode,
-          seedContext: persistedSeed ?? seed.seedContext,
-          seedTruncated: persistedSeed
-            ? hasPriorTruncationNotice(persistedSeed.turns)
-            : seed.truncated,
-          replayed: true
+  const linkage = await reserveInlineChatSessionLinkage(sessionId, () =>
+    throwIfInlineChatAborted(input.signal)
+  )
+  try {
+    return await host.serializeCreateIntent(caller.callerKey, envelope, async () => {
+      throwIfInlineChatAborted(input.signal)
+      const seed = await runInlineChatPreCommit(input.signal, () =>
+        readInlineChatBranchSeed({
+          host,
+          sourceThread,
+          throughItemId: input.throughItemId,
+          maxBytes: input.maxPriorConversationBytes,
+          ...(input.signal ? { signal: input.signal } : {})
+        })
+      )
+      throwIfInlineChatAborted(input.signal)
+      const { replayed } = await createTablessInlineChatSession(ctx, {
+        host,
+        envelope,
+        worktree: input.worktree,
+        agent,
+        caller,
+        options: optionConfig.options,
+        optionsMode: input.optionsMode,
+        userConversationName: title || undefined,
+        ...(input.signal ? { signal: input.signal } : {})
+      })
+      if (replayed) {
+        const existing = await loadReplayedInlineChatThread(ctx.db, sessionId)
+        if (existing) {
+          const persistedSeed = parseInlineChatSeedContext(existing.thread.seedContextJson)
+          return {
+            ...existing,
+            sessionId,
+            agentId: agent,
+            supportsPermissionMode: optionConfig.supportsPermissionMode,
+            permissionMode: optionConfig.permissionMode,
+            seedContext: persistedSeed ?? seed.seedContext,
+            seedTruncated: persistedSeed
+              ? hasPriorTruncationNotice(persistedSeed.turns)
+              : seed.truncated,
+            replayed: true
+          }
         }
       }
-    }
-    const persisted = await persistInlineChatOrRollback(ctx, sessionId, host, replayed, () =>
-      ctx.db.createThreadOnAnchor(
-        sourceThread.anchorId,
-        {
-          id: input.threadId,
-          sessionId,
-          parentThreadId: sourceThread.id,
-          forkSourceItemId: input.throughItemId ?? null,
-          forkKind: 'cross-worktree-branch',
-          originWorkspaceId: input.currentWorkspaceId,
-          originWorktreeIdentityKey: input.currentWorktreeIdentityKey,
-          title,
-          seedContextJson: seed.seedContextJson,
-          deliveredInstructionsKey: null,
-          deliveredInstructionsContext: null
-        },
-        input.remoteKeys ?? []
+      const persisted = await persistInlineChatOrRollback(
+        ctx,
+        sessionId,
+        host,
+        replayed,
+        () =>
+          ctx.db.createThreadOnAnchor(
+            sourceThread.anchorId,
+            {
+              id: input.threadId,
+              sessionId,
+              parentThreadId: sourceThread.id,
+              forkSourceItemId: input.throughItemId ?? null,
+              forkKind: 'cross-worktree-branch',
+              originWorkspaceId: input.currentWorkspaceId,
+              originWorktreeIdentityKey: input.currentWorktreeIdentityKey,
+              title,
+              seedContextJson: seed.seedContextJson,
+              deliveredInstructionsKey: null,
+              deliveredInstructionsContext: null
+            },
+            input.remoteKeys ?? []
+          ),
+        linkage
       )
-    )
-    return {
-      ...persisted,
-      sessionId,
-      agentId: agent,
-      supportsPermissionMode: optionConfig.supportsPermissionMode,
-      permissionMode: optionConfig.permissionMode,
-      seedContext: seed.seedContext,
-      seedTruncated: seed.truncated,
-      replayed
-    }
-  })
+      return {
+        ...persisted,
+        sessionId,
+        agentId: agent,
+        supportsPermissionMode: optionConfig.supportsPermissionMode,
+        permissionMode: optionConfig.permissionMode,
+        seedContext: seed.seedContext,
+        seedTruncated: seed.truncated,
+        replayed
+      }
+    })
+  } finally {
+    linkage.release()
+  }
 }

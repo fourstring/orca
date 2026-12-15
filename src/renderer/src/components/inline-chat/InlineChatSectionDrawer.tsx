@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { readEffectiveDraftTextForOpenFile } from '@/components/editor/diff/monaco-view/diff-viewer-inline-chat-state'
 import type {
   DiffContent,
@@ -8,10 +9,17 @@ import type { MarkdownRenderState } from '@/components/editor/markdown/render-mo
 import { useAppStore } from '@/store/index'
 import type { MarkdownViewMode, OpenFile } from '@/store/slices/editor/types/open-file'
 import {
+  selectDetectedWorktreesByRepo,
+  selectFolderWorkspaces,
+  selectWorktreesByRepo
+} from '@/store/workspaces/catalog/workspace-record-fields'
+import type { InlineChatEligibilityStoreState } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
+import {
   resolveEditorPanelInlineChatDrawerTarget,
   type InlineChatDrawerBaselineKeyCache,
   type InlineChatDrawerDraftLimitCache
 } from './inline-chat-file-drawer-targets'
+import { selectScopedEditorDraftsForOpenFile } from '@/store/slices/inline-chat/inline-chat-draft-source'
 import { selectEffectiveDiffModifiedContent } from './inline-chat-drawer-diff-limit'
 import {
   lookupRenderedDiffLimitState,
@@ -24,6 +32,8 @@ import { useInlineChatDrawerController } from './use-inline-chat-drawer-controll
 import { useInlineChatProjectionSource } from './use-inline-chat-floating-projection'
 
 const DIFF_LIMIT_DRAFT_SETTLE_MS = 150
+const EMPTY_INLINE_CHAT_FILE_RESOLUTIONS: InlineChatEligibilityStoreState['inlineChatFileResolutions'] =
+  {}
 
 export type InlineChatSectionDrawerProps = InlineChatDrawerControllerParams & {
   onSwitchToSideBySide?: () => void
@@ -157,7 +167,15 @@ export function EditorPanelInlineChatDrawer({
   const gitBranchCompareSummary = useAppStore(
     (s) => s.gitBranchCompareSummaryByWorktree[activeFile.worktreeId]
   )
-  const effectiveDraftText = useAppStore((s) => readEffectiveDraftTextForOpenFile(s, activeFile))
+  const editorDrafts = useAppStore(
+    useShallow((s) => selectScopedEditorDraftsForOpenFile(s, activeFile))
+  )
+  const editorBufferIdOf = useAppStore((s) => s.editorBufferIdOf)
+  const editorBufferViews = useAppStore((s) => s.editorBufferViews)
+  const effectiveDraftText = readEffectiveDraftTextForOpenFile(
+    { editorDrafts, editorBufferIdOf, editorBufferViews },
+    activeFile
+  )
   const subscribeDiffLimit = useCallback(
     (listener: () => void) =>
       isDiffSurface ? subscribeRenderedDiffLimit(activeFile.id, listener) : () => {},
@@ -188,13 +206,16 @@ export function EditorPanelInlineChatDrawer({
       : null
   )
   const openFiles = useAppStore((s) => s.openFiles)
+  const activeFileId = useAppStore((s) => s.activeFileId)
   const repos = useAppStore((s) => s.repos)
-  const worktreesByRepo = useAppStore((s) => s.worktreesByRepo)
-  const detectedWorktreesByRepo = useAppStore((s) => s.detectedWorktreesByRepo)
+  const worktreesByRepo = useAppStore(selectWorktreesByRepo)
+  const detectedWorktreesByRepo = useAppStore(selectDetectedWorktreesByRepo)
   const projectGroups = useAppStore((s) => s.projectGroups)
-  const folderWorkspaces = useAppStore((s) => s.folderWorkspaces)
-  const editorBufferIdOf = useAppStore((s) => s.editorBufferIdOf)
-  const editorBufferViews = useAppStore((s) => s.editorBufferViews)
+  const folderWorkspaces = useAppStore(selectFolderWorkspaces)
+  const runtimeEnvironments = useAppStore((s) => s.runtimeEnvironments)
+  const runtimeEnvironmentCatalogHydrated = useAppStore((s) => s.runtimeEnvironmentCatalogHydrated)
+  const removedRuntimeEnvironmentIds = useAppStore((s) => s.removedRuntimeEnvironmentIds)
+  const getKnownWorktreeById = useAppStore((s) => s.getKnownWorktreeById)
   const capabilitiesByHost = useAppStore((s) => s.inlineChatCapabilitiesByHost)
 
   const target = useMemo(() => {
@@ -202,33 +223,29 @@ export function EditorPanelInlineChatDrawer({
       settledDraftScan !== null && settledDraftScan.fileId === activeFile.id
         ? settledDraftScan.text
         : undefined
-    const baseState = useAppStore.getState()
-    const state = {
-      ...baseState,
+    const state: InlineChatEligibilityStoreState = {
       gitStatusHeadByWorktree:
-        gitStatusHead !== undefined
-          ? { ...baseState.gitStatusHeadByWorktree, [activeFile.worktreeId]: gitStatusHead }
-          : baseState.gitStatusHeadByWorktree,
+        gitStatusHead !== undefined ? { [activeFile.worktreeId]: gitStatusHead } : {},
       gitBranchCompareSummaryByWorktree:
         gitBranchCompareSummary !== undefined
-          ? {
-              ...baseState.gitBranchCompareSummaryByWorktree,
-              [activeFile.worktreeId]: gitBranchCompareSummary
-            }
-          : baseState.gitBranchCompareSummaryByWorktree,
-      editorDrafts:
-        effectiveDraftText !== undefined
-          ? { ...baseState.editorDrafts, [activeFile.id]: effectiveDraftText }
-          : baseState.editorDrafts,
+          ? { [activeFile.worktreeId]: gitBranchCompareSummary }
+          : {},
+      editorDrafts,
       openFiles,
+      activeFileId,
       repos,
       worktreesByRepo,
       detectedWorktreesByRepo,
       projectGroups,
       folderWorkspaces,
+      runtimeEnvironments,
+      runtimeEnvironmentCatalogHydrated,
+      removedRuntimeEnvironmentIds,
+      getKnownWorktreeById,
       editorBufferIdOf,
       editorBufferViews,
-      inlineChatCapabilitiesByHost: capabilitiesByHost
+      inlineChatCapabilitiesByHost: capabilitiesByHost,
+      inlineChatFileResolutions: EMPTY_INLINE_CHAT_FILE_RESOLUTIONS
     }
     return resolveEditorPanelInlineChatDrawerTarget({
       state,
@@ -252,15 +269,17 @@ export function EditorPanelInlineChatDrawer({
     })
   }, [
     activeFile,
+    activeFileId,
     capabilitiesByHost,
     detectedWorktreesByRepo,
     diffContent,
     drawerCaches,
     editorBufferIdOf,
     editorBufferViews,
-    effectiveDraftText,
+    editorDrafts,
     fileContent,
     folderWorkspaces,
+    getKnownWorktreeById,
     gitBranchCompareSummary,
     gitStatusEntries,
     gitStatusHead,
@@ -273,7 +292,10 @@ export function EditorPanelInlineChatDrawer({
     mdViewMode,
     openFiles,
     projectGroups,
+    removedRuntimeEnvironmentIds,
     repos,
+    runtimeEnvironmentCatalogHydrated,
+    runtimeEnvironments,
     settledDraftScan,
     sideBySide,
     viewerDiffLimitState,

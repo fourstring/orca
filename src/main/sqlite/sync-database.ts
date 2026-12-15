@@ -1,7 +1,8 @@
-import { existsSync } from 'node:fs'
-import { basename } from 'node:path'
+import fs from 'node:fs'
+import { basename, resolve } from 'node:path'
 import type { backup, BackupOptions, DatabaseSync, SQLInputValue } from 'node:sqlite'
-import { hasNodeSqliteReaderApi } from './node-sqlite-reader-api'
+import { fileURLToPath } from 'node:url'
+import { isSqliteAvailable } from './sqlite-availability'
 import { classifySqliteReadFailure } from './sqlite-read-failure'
 import { NodeSqliteStatement } from './node-sqlite-statement'
 import type { SqliteStatement } from './sqlite-statement'
@@ -26,10 +27,70 @@ const STATEMENT_CACHE_LIMIT = 256
 const AGGREGATE_STAR = /\(\s*\*\s*\)/g
 const PRAGMA_STATEMENT = /^\s*PRAGMA\b/i
 const SCHEMA_CHANGING_SQL = /\b(?:ALTER|CREATE|DROP|REINDEX|VACUUM|ATTACH|DETACH)\b/i
+const ROLLBACK_SQL = /\bROLLBACK\b/i
+const rollbackListeners = new Set<(db: SyncDatabase) => void>()
+
+export function onSyncDatabaseRollback(listener: (db: SyncDatabase) => void): () => void {
+  rollbackListeners.add(listener)
+  return () => {
+    rollbackListeners.delete(listener)
+  }
+}
 
 // Reused wildcard rows can retain stale column names after DDL; PRAGMAs are one-shot settings.
 function isStatementCacheable(sql: string): boolean {
   return !PRAGMA_STATEMENT.test(sql) && !sql.replace(AGGREGATE_STAR, '').includes('*')
+}
+
+function sqlitePathToString(path: SqlitePath): string | null {
+  if (typeof path === 'string') {
+    return path
+  }
+  if (path instanceof URL) {
+    return fileURLToPath(path)
+  }
+  return Buffer.isBuffer(path) ? path.toString('utf8') : null
+}
+
+/** Encodes a filesystem path as a SQLite URI (`mode=rw`) so sqlite3_open_v2 never creates a missing file. */
+function toSqliteExistingWritableUri(path: SqlitePath): string | null {
+  const raw = sqlitePathToString(path)
+  if (!raw || raw === ':memory:') {
+    return null
+  }
+  const abs = resolve(raw)
+  const encodeSegment = (segment: string, index: number, isDrive: boolean): string =>
+    isDrive && index === 0 && /^[A-Za-z]:$/.test(segment) ? segment : encodeURIComponent(segment)
+  if (process.platform === 'win32') {
+    let normalized = abs
+    if (normalized.startsWith('\\\\?\\UNC\\')) {
+      normalized = `\\\\${normalized.slice(8)}`
+    } else if (normalized.startsWith('\\\\?\\')) {
+      normalized = normalized.slice(4)
+    }
+    normalized = normalized.replace(/\\/g, '/')
+    if (normalized.startsWith('//')) {
+      const rest = normalized
+        .slice(2)
+        .split('/')
+        .map((segment, index) => encodeSegment(segment, index, false))
+        .join('/')
+      return `file:////${rest}?mode=rw`
+    }
+    const isDrive = /^[A-Za-z]:\//.test(normalized)
+    const trimmed = normalized.startsWith('/') ? normalized.slice(1) : normalized
+    const encoded = trimmed
+      .split('/')
+      .map((segment, index) => encodeSegment(segment, index, isDrive))
+      .join('/')
+    return `file:///${encoded}?mode=rw`
+  }
+  const trimmed = abs.startsWith('/') ? abs.slice(1) : abs
+  const encoded = trimmed
+    .split('/')
+    .map((segment, index) => encodeSegment(segment, index, false))
+    .join('/')
+  return `file:///${encoded}?mode=rw`
 }
 
 // Node 18 SSH companions import this module without opening SQLite; load the builtin lazily.
@@ -62,14 +123,7 @@ function hasBackup(value: unknown): value is { backup: typeof backup } {
   )
 }
 
-export function isSqliteAvailable(): boolean {
-  try {
-    const sqlite: unknown = process.getBuiltinModule?.('node:sqlite')
-    return hasNodeSqliteReaderApi(sqlite)
-  } catch {
-    return false
-  }
-}
+export { isSqliteAvailable }
 
 class SyncDatabase {
   private readonly db: DatabaseSync
@@ -83,12 +137,22 @@ class SyncDatabase {
   constructor(path: SqlitePath, options: SyncDatabaseOptions = {}) {
     this.label = basename(String(path))
     this.readOnly = options.readonly === true
-    if (options.fileMustExist && path !== ':memory:' && !existsSync(path)) {
+    if (options.fileMustExist && path !== ':memory:' && !fs.existsSync(path)) {
       throw new Error(`SQLite database does not exist: ${String(path)}`)
     }
     const DatabaseSync = loadDatabaseSync()
+    const existingWritableUri =
+      options.fileMustExist || ('bun' in process.versions && options.readonly === true)
+        ? toSqliteExistingWritableUri(path)
+        : null
+    if (options.fileMustExist && !options.readonly && path !== ':memory:' && !existingWritableUri) {
+      throw new Error(`Cannot open existing SQLite database safely: ${String(path)}`)
+    }
     const openDb = (readOnly: boolean | undefined): DatabaseSync =>
-      new DatabaseSync(path, { readOnly, timeout: options.timeout })
+      new DatabaseSync(!readOnly && existingWritableUri ? existingWritableUri : path, {
+        readOnly,
+        timeout: options.timeout
+      })
     this.db = openDb(options.readonly)
     // Bun's read-only handle cannot create a WAL database's missing -shm. A brief writable handle
     // creates it, so this connection stays truly read-only (TEMP tables still work). existsSync:
@@ -97,7 +161,7 @@ class SyncDatabase {
       'bun' in process.versions &&
       options.readonly === true &&
       this.isWalIndexMissing() &&
-      existsSync(path)
+      fs.existsSync(path)
     ) {
       let bootstrap: DatabaseSync | undefined
       try {
@@ -137,11 +201,20 @@ class SyncDatabase {
       this.lastPreparedSql = undefined
       this.lastPreparedStmt = undefined
     }
+    const wasInTransaction = this.db.isTransaction
+    const isRollback = ROLLBACK_SQL.test(sql)
+    let threw = false
     const call = enterSyncCall(this.label, sql)
     try {
       this.db.exec(sql)
+    } catch (error) {
+      threw = true
+      throw error
     } finally {
       exitSyncCall(call, this.label, sql)
+      if (isRollback || (threw && wasInTransaction && !this.db.isTransaction)) {
+        rollbackListeners.forEach((listener) => listener(this))
+      }
     }
   }
 

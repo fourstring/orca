@@ -3,7 +3,11 @@ import type {
   InlineChatKeepAliveOnTrunkContext,
   InlineChatKeepAliveOnTrunkHook
 } from './inline-chat-anchor-resolver-hooks'
-import type { InlineChatAnchorRecord } from './inline-chat-database-types'
+import type {
+  InlineChatAnchorRecord,
+  InlineChatAnchorTrackingRecord,
+  TrunkTrackingAnchorGuard
+} from './inline-chat-database-types'
 import { isAbortError } from './inline-chat-git-error-classification'
 import {
   buildAnchorEvictionPredicates,
@@ -34,21 +38,22 @@ export type KeepAliveInlineChatAnchorsOptions = {
   now?: () => number
 }
 
-function isAnchorUnchangedForKeepAlive(
-  liveAnchor: InlineChatAnchorRecord | null,
-  original: InlineChatAnchorRecord
-): boolean {
-  return (
-    liveAnchor !== null &&
-    liveAnchor.anchorKind === 'commit' &&
-    liveAnchor.dedupKey === original.dedupKey &&
-    liveAnchor.reanchoredHistoryJson === original.reanchoredHistoryJson &&
-    liveAnchor.originCommitSha === original.originCommitSha &&
-    liveAnchor.anchorFilePath === original.anchorFilePath &&
-    liveAnchor.startLine === original.startLine &&
-    liveAnchor.endLine === original.endLine
-  )
+function buildTrunkTrackingGuard(
+  anchor: InlineChatAnchorRecord,
+  expectedSameBranchCommitSha: string | null
+): TrunkTrackingAnchorGuard {
+  return {
+    expectedDedupKey: anchor.dedupKey,
+    expectedReanchoredHistoryJson: anchor.reanchoredHistoryJson,
+    expectedOriginCommitSha: anchor.originCommitSha,
+    expectedAnchorFilePath: anchor.anchorFilePath,
+    expectedStartLine: anchor.startLine,
+    expectedEndLine: anchor.endLine,
+    expectedSameBranchCommitSha
+  }
 }
+
+const KEEP_ALIVE_TRACKING_BATCH_SIZE = 100
 
 async function runKeepAliveOnTrunk(
   context: InlineChatKeepAliveOnTrunkContext,
@@ -91,11 +96,42 @@ async function runKeepAliveOnTrunk(
     return
   }
 
-  const snapshots: CandidateTrackingSnapshot[] = validCandidates.map((candidate) => {
-    const existingRows = db.listTrunkTrackingForAnchor(
-      candidate.anchor.id,
+  // Candidates already anchored on `trunkTarget.commitSha` are always steady-state no-ops.
+  const candidatesToQuery = validCandidates.filter(
+    (candidate) => candidate.anchor.originCommitSha !== trunkTarget.commitSha
+  )
+  if (candidatesToQuery.length === 0) {
+    return
+  }
+
+  // Sequential batched reads keep background fan-out to at most 1 queued worker call regardless of candidate count.
+  const rowsByAnchorId = new Map<string, InlineChatAnchorTrackingRecord[]>()
+  for (let start = 0; start < candidatesToQuery.length; start += KEEP_ALIVE_TRACKING_BATCH_SIZE) {
+    if (!db.isOpen() || db.readOnly) {
+      return
+    }
+    if (gitOptions.signal?.aborted) {
+      throw gitOptions.signal.reason ?? new Error('Aborted')
+    }
+    const batchAnchorIds = candidatesToQuery
+      .slice(start, start + KEEP_ALIVE_TRACKING_BATCH_SIZE)
+      .map((candidate) => candidate.anchor.id)
+    const batchRows = await db.listTrunkTrackingForAnchors(
+      batchAnchorIds,
       repoIdentity.repoCommonDirKey
     )
+    for (const row of batchRows) {
+      const list = rowsByAnchorId.get(row.anchorId)
+      if (list) {
+        list.push(row)
+      } else {
+        rowsByAnchorId.set(row.anchorId, [row])
+      }
+    }
+  }
+
+  const snapshots: CandidateTrackingSnapshot[] = candidatesToQuery.map((candidate) => {
+    const existingRows = rowsByAnchorId.get(candidate.anchor.id) ?? []
     const sameBranchRow =
       existingRows.find((row) => row.branchRef === trunkTarget.branchRef) ?? null
     return { candidate, existingRows, sameBranchRow }
@@ -153,37 +189,27 @@ async function runKeepAliveOnTrunk(
   }
   const timestamp = options.now?.()
 
-  // Synchronous write phase (zero intervening awaits): re-validate anchor identity and tracking row
-  // so mid-async reanchors or concurrent newer worktree writes are never poisoned or downgraded.
+  // Guarded atomic write phase inside SQLite BEGIN IMMEDIATE: re-validates anchor identity and
+  // tracking row atomically so mid-async reanchors or concurrent newer worktree writes are never poisoned.
   for (const touch of touches) {
+    if (!db.isOpen() || db.readOnly) {
+      return
+    }
     const anchor = touch.snapshot.candidate.anchor
-    if (!isAnchorUnchangedForKeepAlive(db.getAnchorById(anchor.id), anchor)) {
-      continue
-    }
-    const liveCovering = db
-      .listTrunkTrackingForAnchor(anchor.id, repoIdentity.repoCommonDirKey)
-      .find((row) => row.branchRef === touch.branchRef)
-    if (!liveCovering || liveCovering.trackingCommitSha !== touch.expectedCommitSha) {
-      continue
-    }
-    db.touchTrunkTracking(anchor.id, repoIdentity.repoCommonDirKey, touch.branchRef, timestamp)
+    await db.touchTrunkTracking(
+      anchor.id,
+      repoIdentity.repoCommonDirKey,
+      touch.branchRef,
+      timestamp,
+      buildTrunkTrackingGuard(anchor, touch.expectedCommitSha)
+    )
   }
 
   for (const upsert of pendingUpserts) {
+    if (!db.isOpen() || db.readOnly) {
+      return
+    }
     const anchor = upsert.snapshot.candidate.anchor
-    if (!isAnchorUnchangedForKeepAlive(db.getAnchorById(anchor.id), anchor)) {
-      continue
-    }
-    const liveSameBranchRow =
-      db
-        .listTrunkTrackingForAnchor(anchor.id, repoIdentity.repoCommonDirKey)
-        .find((row) => row.branchRef === trunkTarget.branchRef) ?? null
-    if (
-      (liveSameBranchRow?.trackingCommitSha ?? null) !==
-      (upsert.snapshot.sameBranchRow?.trackingCommitSha ?? null)
-    ) {
-      continue
-    }
     const predicates =
       upsert.needsEvictionPredicates && evaluatedEviction
         ? buildAnchorEvictionPredicates(
@@ -192,7 +218,7 @@ async function runKeepAliveOnTrunk(
             evaluatedEviction
           )
         : EMPTY_EVICTION_PREDICATES
-    db.upsertTrunkTracking(
+    await db.upsertTrunkTracking(
       {
         anchorId: anchor.id,
         repoCommonDirKey: repoIdentity.repoCommonDirKey,
@@ -201,6 +227,10 @@ async function runKeepAliveOnTrunk(
         trackingFilePath: upsert.mapped.filePath,
         trackingStartLine: upsert.mapped.startLine,
         trackingEndLine: upsert.mapped.endLine,
+        guard: buildTrunkTrackingGuard(
+          anchor,
+          upsert.snapshot.sameBranchRow?.trackingCommitSha ?? null
+        ),
         ...(timestamp !== undefined ? { updatedAt: timestamp } : {})
       },
       predicates

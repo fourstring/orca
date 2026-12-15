@@ -75,7 +75,12 @@ export async function forgetHostNativeChats(
         }
         const tabShown = host.isSessionTabVisible(sessionId)
         const deleted = await host.deps.store.forgetIdleChat(
-          { sessionId, location, idleBefore: Date.now() - WORKSPACE_CLEANUP_RULE_GRACE_MS },
+          {
+            sessionId,
+            location,
+            idleBefore: Date.now() - WORKSPACE_CLEANUP_RULE_GRACE_MS,
+            purposePolicy: 'exclude-inline-chat'
+          },
           () => shouldForget(chat)
         )
         if (deleted === true && tabShown) {

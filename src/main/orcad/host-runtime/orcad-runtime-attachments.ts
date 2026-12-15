@@ -118,6 +118,23 @@ export async function startOrcadManagedRuntimeReleases(runtime: OrcaRuntimeServi
   startManagedRuntimeAutoUpdates()
 }
 
+export async function disposeOrcadInlineChat(
+  runtime: OrcaRuntimeService | undefined
+): Promise<void> {
+  const [{ disposeInlineChatService }, { disposeSharedInlineChatDbWorkerClient }] =
+    await Promise.all([
+      import('../../inline-chat/inline-chat-service-registry'),
+      import('../../inline-chat/db-worker/inline-chat-db-worker-client')
+    ])
+  try {
+    if (runtime) {
+      await disposeInlineChatService(runtime)
+    }
+  } finally {
+    await disposeSharedInlineChatDbWorkerClient()
+  }
+}
+
 export function registerOrcadRuntimeShutdownSteps(
   runtime: OrcaRuntimeService,
   registerCleanup: (cleanup: BackendServiceCleanup) => void
@@ -128,9 +145,4 @@ export function registerOrcadRuntimeShutdownSteps(
   registerCleanup(() => runtime.stopRestoredMailRedrive())
   registerCleanup(() => runtime.stopLegacyWorkerTerminalRecovery())
   registerCleanup(() => disposeRuntimeLspSupervisor(runtime))
-  registerCleanup(() =>
-    import('../../inline-chat/inline-chat-service-registry').then(({ disposeInlineChatService }) =>
-      disposeInlineChatService(runtime)
-    )
-  )
 }

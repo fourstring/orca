@@ -13,8 +13,33 @@ export class InlineChatDatabaseReadOnlyError extends Error {
   }
 }
 
-export type InlineChatDatabaseOpenOptions = {
+export class InlineChatDatabaseReplacedError extends Error {
+  constructor(message = 'Inline chat database file was removed or replaced') {
+    super(message)
+    this.name = 'InlineChatDatabaseReplacedError'
+  }
+}
+
+/** Serializable worker-client open options (never carries worker-internal executable hooks). */
+export type InlineChatDbWorkerOpenOptions = {
   now?: () => number
+  /** When true, refuse to create a missing database file at the physical SQLite open boundary. */
+  fileMustExist?: boolean
+  /** When provided, verify `schema_meta.db_created_at` matches before running any write PRAGMA or migration. */
+  expectedDbCreatedAt?: number | null
+}
+
+/** Existing-only worker-client open options. */
+export type InlineChatDbWorkerOpenIfExistsOptions = Omit<
+  InlineChatDbWorkerOpenOptions,
+  'fileMustExist'
+> & {
+  expectedFileIdentity?: string
+}
+
+export type InlineChatDatabaseOpenOptions = InlineChatDbWorkerOpenOptions & {
+  /** Optional worker hook invoked after physical SQLite open and before any bootstrap PRAGMA/DDL. */
+  beforeBootstrap?: () => void
 }
 
 export type InlineChatDedupKeyInput = {
@@ -159,6 +184,21 @@ export type CreateThreadOnAnchorResult = {
   thread: InlineChatThreadRecord
 }
 
+export type UncommittedAnchorGuard = {
+  expectedBaseCommitSha?: string | null
+  expectedDedupKey?: string
+}
+
+export type TrunkTrackingAnchorGuard = {
+  expectedDedupKey: string
+  expectedReanchoredHistoryJson: string
+  expectedOriginCommitSha: string | null
+  expectedAnchorFilePath: string
+  expectedStartLine: number
+  expectedEndLine: number
+  expectedSameBranchCommitSha: string | null
+}
+
 export type PromoteUncommittedAnchorInput = {
   anchorId: string
   originCommitSha: string
@@ -178,6 +218,8 @@ export type PromoteUncommittedAnchorInput = {
   contextBefore?: string
   contextAfter?: string
   remoteKeys: readonly string[]
+  expectedBaseCommitSha?: string | null
+  expectedDedupKey?: string
   updatedAt?: number
 }
 
@@ -198,6 +240,8 @@ export type AdvanceUncommittedAnchorBaseInput = {
   contextBefore?: string
   contextAfter?: string
   remoteKeys?: readonly string[]
+  expectedBaseCommitSha?: string | null
+  expectedDedupKey?: string
   updatedAt?: number
 }
 
@@ -242,6 +286,7 @@ export type UpsertTrunkTrackingInput = {
   trackingFilePath: string
   trackingStartLine: number
   trackingEndLine: number
+  guard?: TrunkTrackingAnchorGuard
   updatedAt?: number
 }
 
@@ -260,8 +305,13 @@ export type UpsertTrunkTrackingResult = {
   evictedBranchRefs: string[]
 }
 
+export type DeleteThreadExpected = { anchorId?: string; sessionId?: string }
+
+export type DeleteAnchorExpectedThread = { id: string; sessionId: string }
+
 export type DeleteThreadResult = {
   deleted: boolean
+  conflict?: boolean
   anchorId: string | null
   sessionId: string | null
   anchorDeleted: boolean

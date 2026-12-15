@@ -14,10 +14,7 @@ import {
   settleInlineChatComposer
 } from './inline-chat-composer-lifetime'
 import { appendInlineChatRecovery, changeInlineChatPaths } from './inline-chat-composer-images'
-import {
-  rememberInlineChatWindow,
-  transitionRememberedWindows
-} from './inline-chat-window-transitions'
+import { rememberInlineChatWindow, transitionRememberedWindows } from './inline-chat-slice-commit'
 import {
   syncWindowAfterAnchorDeletion,
   syncWindowAfterAnchorMerge,

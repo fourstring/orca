@@ -20,7 +20,7 @@ import type {
 } from './inline-chat-drawer-types'
 import { useInlineChatDrawerLeaseSync } from './use-inline-chat-drawer-lease-sync'
 import { useInlineChatDrawerResolutionRequests } from './use-inline-chat-drawer-requests'
-import { useInlineChatHostSupport } from './use-inline-chat-host-support'
+import { useInlineChatHostSupport } from './inline-chat-floating-workspace-path'
 
 export function useInlineChatDrawerResolution(
   params: InlineChatDrawerResolutionParams
@@ -165,15 +165,13 @@ export function useInlineChatDrawerResolution(
 
   const entryRepoIdentity =
     primaryEntry?.result?.repoIdentity ?? originalEntry?.result?.repoIdentity ?? null
+  const cachedWorktreeRepoIdentity = useAppStore((s) =>
+    entryRepoIdentity || !canQueryHost
+      ? null
+      : findCachedWorktreeRepoIdentity(s.inlineChatFileResolutions, hostId, req.normalizedWorktree)
+  )
   const worktreeRepoIdentity: InlineChatRepoIdentitySummary | null =
-    entryRepoIdentity ??
-    (canQueryHost
-      ? findCachedWorktreeRepoIdentity(
-          useAppStore.getState().inlineChatFileResolutions,
-          hostId,
-          req.normalizedWorktree
-        )
-      : null)
+    entryRepoIdentity ?? cachedWorktreeRepoIdentity
   const repoCommonDirKey =
     worktreeRepoIdentity && worktreeRepoIdentity.kind !== 'unavailable'
       ? worktreeRepoIdentity.repoCommonDirKey

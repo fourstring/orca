@@ -1,10 +1,16 @@
+import { createHash } from 'node:crypto'
 import type {
   InlineChatAnchorKind,
   InlineChatUncommittedSource
 } from '../../shared/inline-chat/inline-chat-types'
 import type SyncDatabase from '../sqlite/sync-database'
-import type { SqliteBindings } from '../sqlite/sqlite-statement'
-import { decodeAnchorRow, decodeThreadRow, decodeTrackingRow } from './inline-chat-database-rows'
+import type { SqliteBindings, SqliteRow } from '../sqlite/sqlite-statement'
+import {
+  decodeAnchorRow,
+  decodeThreadRow,
+  decodeTrackingRow,
+  readStrictIdentityColumn
+} from './inline-chat-database-rows'
 import {
   INLINE_CHAT_ANCHOR_COLUMNS,
   INLINE_CHAT_THREAD_COLUMNS,
@@ -13,6 +19,7 @@ import {
 import type {
   InlineChatAnchorRecord,
   InlineChatAnchorTrackingRecord,
+  InlineChatDedupKeyInput,
   InlineChatThreadRecord
 } from './inline-chat-database-types'
 
@@ -35,19 +42,11 @@ export type CrossCloneAnchorLookupCriteria = {
   excludeAnchorId?: string
 }
 
-export function normalizeRemoteKeys(remoteKeys: readonly string[]): string[] {
-  const unique = new Set<string>()
-  for (const key of remoteKeys) {
-    if (key.length > 0) {
-      unique.add(key)
-    }
-  }
-  return [...unique].sort()
-}
+export const normalizeRemoteKeys = (remoteKeys: readonly string[]): string[] =>
+  [...new Set(remoteKeys.filter((key) => key.length > 0))].sort()
 
-export function placeholders(count: number): string {
-  return Array.from({ length: count }, () => '?').join(', ')
-}
+export const placeholders = (count: number): string =>
+  Array.from({ length: count }, () => '?').join(', ')
 
 export function buildSymmetricalRepoWhereClause(
   alias: string,
@@ -88,32 +87,48 @@ export function insertAnchorRemotes(
   return inserted
 }
 
-export function selectAnchorById(
+function selectSingleIdentityRow<T>(
   db: SyncDatabase,
-  anchorId: string
-): InlineChatAnchorRecord | null {
-  const row = db
-    .prepare(`SELECT ${INLINE_CHAT_ANCHOR_COLUMNS} FROM inline_chat_anchors WHERE id = ?`)
-    .get(anchorId)
-  return row ? decodeAnchorRow(row) : null
+  sql: string,
+  column: string,
+  id: string,
+  decode: (row: SqliteRow) => T
+): T | null {
+  const rows = db.prepare(sql).all(id, Buffer.from(id, 'utf8'))
+  if (rows.length === 0) {
+    return null
+  }
+  if (rows.length > 1) {
+    throw new Error(`Inline chat database identity column ${column} is ambiguous`)
+  }
+  return decode(rows[0]!)
 }
+
+export const selectAnchorById = (db: SyncDatabase, anchorId: string) =>
+  selectSingleIdentityRow(
+    db,
+    `SELECT ${INLINE_CHAT_ANCHOR_COLUMNS} FROM inline_chat_anchors WHERE id IN (?, ?)`,
+    'id',
+    anchorId,
+    decodeAnchorRow
+  )
 
 export function findAnchorByDedupKey(
   db: SyncDatabase,
   dedupKey: string,
   excludeAnchorId?: string
 ): InlineChatAnchorRecord | null {
-  if (excludeAnchorId) {
-    const row = db
-      .prepare(
-        `SELECT ${INLINE_CHAT_ANCHOR_COLUMNS} FROM inline_chat_anchors WHERE dedup_key = ? AND id != ?`
-      )
-      .get(dedupKey, excludeAnchorId)
-    return row ? decodeAnchorRow(row) : null
-  }
-  const row = db
-    .prepare(`SELECT ${INLINE_CHAT_ANCHOR_COLUMNS} FROM inline_chat_anchors WHERE dedup_key = ?`)
-    .get(dedupKey)
+  const row = excludeAnchorId
+    ? db
+        .prepare(
+          `SELECT ${INLINE_CHAT_ANCHOR_COLUMNS} FROM inline_chat_anchors WHERE dedup_key = ? AND id != ?`
+        )
+        .get(dedupKey, excludeAnchorId)
+    : db
+        .prepare(
+          `SELECT ${INLINE_CHAT_ANCHOR_COLUMNS} FROM inline_chat_anchors WHERE dedup_key = ?`
+        )
+        .get(dedupKey)
   return row ? decodeAnchorRow(row) : null
 }
 
@@ -150,13 +165,7 @@ export function findMatchingAnchorAcrossClones(
   }
 
   conditions.push(
-    'a.anchor_file_path = ?',
-    'a.start_line = ?',
-    'a.start_col = ?',
-    'a.end_line = ?',
-    'a.end_col = ?',
-    'a.selected_visible_text IS ?',
-    'a.visible_text_occurrence IS ?'
+    'a.anchor_file_path = ? AND a.start_line = ? AND a.start_col = ? AND a.end_line = ? AND a.end_col = ? AND a.selected_visible_text IS ? AND a.visible_text_occurrence IS ?'
   )
   bindings.push(
     criteria.anchorFilePath,
@@ -208,6 +217,26 @@ export function selectTrackingForAnchor(
     .map(decodeTrackingRow)
 }
 
+export function selectTrackingForAnchors(
+  db: SyncDatabase,
+  anchorIds: readonly string[],
+  repoCommonDirKey: string
+): InlineChatAnchorTrackingRecord[] {
+  if (anchorIds.length === 0) {
+    return []
+  }
+  return db
+    .prepare(
+      `SELECT ${INLINE_CHAT_TRACKING_COLUMNS}
+       FROM inline_chat_anchor_tracking
+       WHERE repo_common_dir_key = ?
+         AND anchor_id IN (SELECT value FROM json_each(?))
+       ORDER BY anchor_id ASC, updated_at DESC, branch_ref ASC`
+    )
+    .all(repoCommonDirKey, JSON.stringify(anchorIds))
+    .map(decodeTrackingRow)
+}
+
 export function selectThreadsForAnchor(
   db: SyncDatabase,
   anchorId: string
@@ -223,30 +252,63 @@ export function selectThreadsForAnchor(
     .map(decodeThreadRow)
 }
 
-export function selectThreadById(
-  db: SyncDatabase,
-  threadId: string
-): InlineChatThreadRecord | null {
-  const row = db
-    .prepare(`SELECT ${INLINE_CHAT_THREAD_COLUMNS} FROM inline_chat_threads WHERE id = ?`)
-    .get(threadId)
-  return row ? decodeThreadRow(row) : null
-}
+export const selectThreadById = (db: SyncDatabase, threadId: string) =>
+  selectSingleIdentityRow(
+    db,
+    `SELECT ${INLINE_CHAT_THREAD_COLUMNS} FROM inline_chat_threads WHERE id IN (?, ?)`,
+    'id',
+    threadId,
+    decodeThreadRow
+  )
 
-export function selectThreadBySessionId(
-  db: SyncDatabase,
-  sessionId: string
-): InlineChatThreadRecord | null {
-  const row = db
-    .prepare(`SELECT ${INLINE_CHAT_THREAD_COLUMNS} FROM inline_chat_threads WHERE session_id = ?`)
-    .get(sessionId)
-  return row ? decodeThreadRow(row) : null
-}
+export const selectThreadBySessionId = (db: SyncDatabase, sessionId: string) =>
+  selectSingleIdentityRow(
+    db,
+    `SELECT ${INLINE_CHAT_THREAD_COLUMNS} FROM inline_chat_threads WHERE session_id IN (?, ?)`,
+    'session_id',
+    sessionId,
+    decodeThreadRow
+  )
 
 export function selectAllThreadSessionIds(db: SyncDatabase): string[] {
   return db
-    .prepare('SELECT session_id FROM inline_chat_threads ORDER BY created_at ASC, id ASC')
+    .prepare(
+      'SELECT CAST(session_id AS BLOB) AS session_id, typeof(session_id) AS session_id_type FROM inline_chat_threads ORDER BY created_at ASC, id ASC'
+    )
     .all()
-    .map((row) => String(row.session_id ?? ''))
-    .filter((sessionId) => sessionId.length > 0)
+    .map((row) => readStrictIdentityColumn(row, 'session_id', 'session_id_type'))
+}
+
+export { MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE } from './inline-chat-errors'
+
+const sha256Hex = (value: string): string =>
+  createHash('sha256').update(value, 'utf8').digest('hex')
+
+/** Unique non-colliding dedup_key assigned to orphaned uncommitted anchors so active creates never attach onto them. */
+export const computeOrphanedAnchorDedupKey = (anchorId: string): string =>
+  sha256Hex(JSON.stringify(['orphaned', anchorId]))
+
+export function computeInlineChatDedupKey(input: InlineChatDedupKeyInput): string {
+  const commitOrBase =
+    input.anchorKind === 'commit'
+      ? input.originCommitSha
+      : input.anchorKind === 'uncommitted'
+        ? input.baseCommitSha
+        : null
+  const fields: (string | number | null)[] = [
+    input.repoCommonDirKey,
+    input.anchorKind,
+    commitOrBase,
+    input.ownerWorktreeKey,
+    input.anchorFilePath,
+    `${input.startLine}:${input.startCol}-${input.endLine}:${input.endCol}`,
+    input.selectedVisibleText === null ? null : sha256Hex(input.selectedVisibleText),
+    input.visibleTextOccurrence
+  ]
+  if (input.anchorKind === 'uncommitted') {
+    fields.push(input.uncommittedSource ?? null, input.selectedLinesSha256 ?? '')
+  } else if (input.anchorKind === 'folder') {
+    fields.push(input.selectedLinesSha256 ?? '')
+  }
+  return sha256Hex(JSON.stringify(fields))
 }

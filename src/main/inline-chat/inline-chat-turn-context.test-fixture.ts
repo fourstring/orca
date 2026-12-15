@@ -19,11 +19,13 @@ import type {
   TurnEndedRows,
   TurnEndedVerdict
 } from '../native-chat/agent-session-wire/structured-agent-session-turn-context'
+import type { AgentSessionReserveRequest } from '../runtime/agent-session/ownership/agent-session-reservation-admission'
 import {
   closeTestAgentSessionDatabase,
   openTestAgentSessionDatabase
 } from '../runtime/agent-session/records/agent-session-record-store-test-harness'
-import type { CreateInlineChatAnchorInput, InlineChatDatabase } from './inline-chat-database'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
+import type { CreateInlineChatAnchorInput } from './inline-chat-database-types'
 import {
   parseInlineChatDeliveredInstructionsContext,
   routeStructuredAgentSessionTurnContext,
@@ -75,9 +77,9 @@ export function makeRecord(
 export const emptyReadItems = (): Promise<TurnEndedRows> =>
   Promise.resolve({ items: [], openerIds: new Map() })
 
-export function readPersistedContext(db: InlineChatDatabase, sessionId: string) {
+export async function readPersistedContext(db: InlineChatDatabaseClient, sessionId: string) {
   return parseInlineChatDeliveredInstructionsContext(
-    db.getThreadBySessionId(sessionId)!.deliveredInstructionsContext
+    (await db.getThreadBySessionId(sessionId))!.deliveredInstructionsContext
   )
 }
 
@@ -136,7 +138,7 @@ export function makeAnchorInput(
 }
 
 export function createRootThread(
-  db: InlineChatDatabase,
+  db: InlineChatDatabaseClient,
   sessionId: string,
   anchorOverrides: Partial<CreateInlineChatAnchorInput> = {},
   seedContextJson: string | null = null
@@ -206,15 +208,14 @@ export function makeBotStubTurnContext(): {
   return { botEvents, botContext }
 }
 
-export function makeReadOnlyDbView(db: InlineChatDatabase): InlineChatTurnContextDatabase {
+export function makeReadOnlyDbView(db: InlineChatDatabaseClient): InlineChatTurnContextDatabase {
   return {
     isOpen: () => db.isOpen(),
     readOnly: true,
     getThreadBySessionId: (id) => db.getThreadBySessionId(id),
     getAnchorById: (id) => db.getAnchorById(id),
-    updateThreadDeliveredInstructions: () => {
-      throw new Error('read-only db must not be written')
-    }
+    updateThreadDeliveredInstructions: () =>
+      Promise.reject(new Error('read-only db must not be written'))
   }
 }
 
@@ -222,11 +223,9 @@ export function makeBusyDbView(): InlineChatTurnContextDatabase {
   return {
     isOpen: () => true,
     readOnly: false,
-    getThreadBySessionId: () => {
-      throw new Error('SQLITE_BUSY')
-    },
-    getAnchorById: () => null,
-    updateThreadDeliveredInstructions: () => false
+    getThreadBySessionId: () => Promise.reject(new Error('SQLITE_BUSY')),
+    getAnchorById: () => Promise.resolve(null),
+    updateThreadDeliveredInstructions: () => Promise.resolve(false)
   }
 }
 
@@ -291,4 +290,27 @@ export function makeBotWiringHostHarness(
     })
   }
   return { hostDeps, botHandedOver, botEnded, botReplied }
+}
+
+let tabReserveOpSeq = 0
+export const makeTabReserveRequest = (
+  sessionId: string,
+  opTag: string,
+  surfaceTabId?: string,
+  purpose?: AgentSessionReserveRequest['purpose']
+): AgentSessionReserveRequest => {
+  const now = 1_800_000_000_000
+  const opId = `${now}-${(++tabReserveOpSeq).toString(16).padStart(32, '0')}`
+  return {
+    ...agentSessionRecordFixture(agentSessionLeaseFixture({ sessionId })),
+    ...(surfaceTabId !== undefined ? { surfaceTabId } : {}),
+    ...(purpose !== undefined ? { purpose } : {}),
+    expectedFence: null,
+    spawnToken: `spawn-${opTag}`,
+    claimKeyId: 'claim-1',
+    handoffOperationId: null,
+    probe: { outcome: 'pid-absent' },
+    operation: { callerKey: 'caller', operationId: opId, fingerprint: `fp:${opTag}:${opId}` },
+    now
+  }
 }

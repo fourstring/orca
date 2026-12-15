@@ -72,6 +72,7 @@ type WorktreeStructuredAgentSessionCreateBase = {
   firstMessage?: StructuredAgentSessionFirstMessage
   userConversationName?: string
   beforeFirstMessage?: () => void | Promise<void>
+  prepareBeforeDelivery?: () => void | Promise<void>
   beforeDelivery?: () => boolean
 }
 
@@ -176,6 +177,7 @@ export async function prepareStructuredAgentSessionCreateForWorktree(
             firstMessage: args.firstMessage,
             userConversationName: args.userConversationName,
             beforeFirstMessage: args.beforeFirstMessage,
+            prepareBeforeDelivery: args.prepareBeforeDelivery,
             beforeDelivery: args.beforeDelivery
           }
         }

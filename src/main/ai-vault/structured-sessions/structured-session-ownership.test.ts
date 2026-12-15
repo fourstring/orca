@@ -1,5 +1,5 @@
-import { rmSync, statSync, utimesSync } from 'node:fs'
-import { afterEach, expect, it } from 'vitest'
+import { rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { afterAll, afterEach, beforeAll, expect, it } from 'vitest'
 import type { AgentSessionRecord } from '../../../shared/agent-session/lifecycle/agent-session-record'
 import {
   agentSessionProviderHandleKey,
@@ -15,14 +15,30 @@ import {
   searchHit,
   searchResults
 } from '../../../shared/ai-vault/search/ai-vault-search-test-fixture'
+import { buildOrcaJournalSessionPath } from '../../../shared/ai-vault/session-display/orca-journal-session-path'
+import { setSharedInlineChatDbWorkerFactory } from '../../inline-chat/db-worker/inline-chat-db-worker-client'
+import { handleInlineChatDbRequest } from '../../inline-chat/db-worker/inline-chat-db-worker-entry'
+import type { InlineChatDbWorkerRequest } from '../../inline-chat/db-worker/inline-chat-db-worker-protocol'
+import { installInProcessInlineChatDbWorker } from '../../inline-chat/db-worker/inline-chat-db-worker.test-fixture'
 import {
   invalidateInlineChatProviderHandleIndex,
-  isInlineChatTranscriptProtected
+  isInlineChatTranscriptProtected,
+  resetInlineChatProviderHandleIndexForTests
 } from '../../inline-chat/inline-chat-provider-handle-index'
+import { inProcessWorker } from '../../worker-threads/in-process-worker.test-fixture'
 import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../native-chat/agent-session-journal/database/journal-domain-schema-001'
 import { journalDomainDatabasePath } from '../../native-chat/agent-session-journal/database/journal-host-database'
 import { setStructuredAgentSessionHost } from '../../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import { getProfileUserDataPath } from '../../orca-profiles/profile-storage-paths'
+import { withR14TabStore } from '../../inline-chat/inline-chat-git-rename-tracker.test-fixture'
+import { R14_TAB_CHATS } from '../../inline-chat/inline-chat-trunk-keep-alive.test-fixture'
+import { makeTabReserveRequest } from '../../inline-chat/inline-chat-turn-context.test-fixture'
+import { assertAllCleanupViewsUnverified } from '../../inline-chat/inline-chat-uncommitted-promoter.test-fixture'
+import {
+  TAB_ID_TAKEN,
+  tabRefusalOf
+} from '../../native-chat/agent-session-wire/host/testing/structured-agent-session-rest-test-rig.test-fixture'
+import { agentSessionTabIndexMayHold } from '../../runtime/agent-session/records/agent-session-tab-index-holds'
 import { AgentSessionRecordsChanged } from '../../runtime/agent-session/records/agent-session-records-changed'
 import type { AgentSessionStoreState } from '../../runtime/agent-session/records/agent-session-store-state'
 import SyncDatabase from '../../sqlite/sync-database'
@@ -32,6 +48,7 @@ import { cursorChatAcpSessions } from './cursor-chat-acp-sessions'
 import { historyRowOwnershipLookup } from './history-row-ownership-lookup'
 import {
   assertLegacyAiVaultResumeCommandAllowed,
+  finalizeUnprojectedSearchResponse,
   OPENS_EVERY_STRUCTURED_CHAT,
   projectStructuredAiVaultSearchResponse,
   projectStructuredAiVaultSessions
@@ -45,14 +62,25 @@ import {
   PROVIDER_SESSION
 } from './structured-session-ownership.test-support'
 
+let restoreInlineChatWorker: (() => void) | null = null
+
+beforeAll(() => {
+  restoreInlineChatWorker = installInProcessInlineChatDbWorker()
+})
+
+afterAll(() => {
+  restoreInlineChatWorker?.()
+  restoreInlineChatWorker = null
+})
+
 // The host is process-wide: a shared test runner must not hand this partial one to the next file.
 afterEach(() => {
   setStructuredAgentSessionHost(null)
   const dbPath = journalDomainDatabasePath(getProfileUserDataPath())
-  for (const suffix of ['', '-wal', '-shm']) {
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
     rmSync(`${dbPath}${suffix}`, { force: true })
   }
-  invalidateInlineChatProviderHandleIndex()
+  resetInlineChatProviderHandleIndexForTests()
 })
 
 it.each([
@@ -67,7 +95,7 @@ it.each([
   ).rejects.toThrow('agent_session_conflict')
 })
 
-it('lists a Cursor ACP session only as its owning chat, previewed from the last turn', () => {
+it('lists a Cursor ACP session only as its owning chat, previewed from the last turn', async () => {
   const owned = '6f1c2a54-0d4e-4c55-9a7e-2b8f0c1d3e4a'
   installOwnership({
     handle: { transport: 'acp', agent: 'cursor', nativeId: owned },
@@ -88,7 +116,7 @@ it('lists a Cursor ACP session only as its owning chat, previewed from the last 
       messageCount: 0,
       resumeCommand: ''
     })
-  const result = projectStructuredAiVaultSessions(
+  const result = await projectStructuredAiVaultSessions(
     {
       ...listResult(),
       sessions: [
@@ -119,7 +147,7 @@ it('lists a Cursor ACP session only as its owning chat, previewed from the last 
   ])
 })
 
-it('lists a chat that holds a rewound-away conversation once, as its head', () => {
+it('lists a chat that holds a rewound-away conversation once, as its head', async () => {
   const original = '019fd532-7c11-7a90-b6de-4e1a2c3d5f61'
   const rewound = '019fd532-7c11-7a90-b6de-4e1a2c3d5f62'
   installChats([codexChatHolding('chat-1', [original, rewound])])
@@ -130,7 +158,7 @@ it('lists a chat that holds a rewound-away conversation once, as its head', () =
       filePath: `/sessions/rollout-${sessionId}.jsonl`
     })
 
-  const result = projectStructuredAiVaultSessions(
+  const result = await projectStructuredAiVaultSessions(
     { ...listResult(), sessions: [row(original), row(rewound)] },
     OPENS_EVERY_STRUCTURED_CHAT
   )
@@ -201,7 +229,7 @@ function emptyStoreState(records: readonly AgentSessionRecord[]): AgentSessionSt
   }
 }
 
-it('excludes inline-chat sessions from AI Vault list and search without an installed host and invalidates immediately on new handle links', () => {
+it('excludes inline-chat sessions from AI Vault list and search without an installed host and invalidates immediately on new handle links', async () => {
   setStructuredAgentSessionHost(null)
   expect(historyRowOwnershipLookup()).toBeNull()
 
@@ -261,7 +289,7 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
   })
 
   // Initial read populates the host-independent index cache.
-  const firstList = projectStructuredAiVaultSessions(
+  const firstList = await projectStructuredAiVaultSessions(
     {
       ...listResult(),
       sessions: [
@@ -279,7 +307,7 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
   ])
   expect(firstList.hiddenRowCount).toBe(2)
 
-  const firstSearch = projectStructuredAiVaultSearchResponse(
+  const firstSearch = await projectStructuredAiVaultSearchResponse(
     makeSearch([
       { agent: 'codex', sessionId: inlineCodexA },
       { agent: 'codex', sessionId: inlineCodexB },
@@ -314,8 +342,8 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
   expect(updatedStat.size).toBe(pinnedStat.size)
   expect(updatedStat.mtimeNs).toBe(pinnedStat.mtimeNs)
 
-  // Before store-commit invalidation, the cached index still serves the pre-update snapshot.
-  const staleBeforeInvalidation = projectStructuredAiVaultSessions(
+  // Even before store-commit invalidation, snapshotStamp detects the equal-mtime SQLite header change and hides inlineCodexB immediately.
+  const freshBeforeInvalidation = await projectStructuredAiVaultSessions(
     {
       ...listResult(),
       sessions: [
@@ -327,10 +355,10 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
     },
     OPENS_EVERY_STRUCTURED_CHAT
   )
-  expect(staleBeforeInvalidation.sessions.map((session) => session.sessionId)).toEqual([
-    inlineCodexB,
+  expect(freshBeforeInvalidation.sessions.map((session) => session.sessionId)).toEqual([
     ordinaryCodex
   ])
+  expect(freshBeforeInvalidation.hiddenRowCount).toBe(3)
 
   // Store commit notification invalidates the cached index immediately for the next list & search.
   const recordsChanged = new AgentSessionRecordsChanged()
@@ -354,7 +382,7 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
     userDataPath
   )
 
-  const afterList = projectStructuredAiVaultSessions(
+  const afterList = await projectStructuredAiVaultSessions(
     {
       ...listResult(),
       sessions: [
@@ -369,7 +397,7 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
   expect(afterList.sessions.map((session) => session.sessionId)).toEqual([ordinaryCodex])
   expect(afterList.hiddenRowCount).toBe(3)
 
-  const afterSearch = projectStructuredAiVaultSearchResponse(
+  const afterSearch = await projectStructuredAiVaultSearchResponse(
     makeSearch([
       { agent: 'codex', sessionId: inlineCodexA },
       { agent: 'codex', sessionId: inlineCodexB },
@@ -384,7 +412,7 @@ it('excludes inline-chat sessions from AI Vault list and search without an insta
   }
 })
 
-it('excludes inline-chat sessions from AI Vault list and search when the host is installed', () => {
+it('excludes inline-chat sessions from AI Vault list and search when the host is installed', async () => {
   const inlineThread = '019fd532-7c11-7a90-b6de-4e1a2c3d5f81'
   const ordinaryThread = '019fd532-7c11-7a90-b6de-4e1a2c3d5f82'
   const inlineChat = {
@@ -401,7 +429,7 @@ it('excludes inline-chat sessions from AI Vault list and search when the host is
       filePath: `/sessions/rollout-${sessionId}.jsonl`
     })
 
-  const listed = projectStructuredAiVaultSessions(
+  const listed = await projectStructuredAiVaultSessions(
     { ...listResult(), sessions: [row(inlineThread), row(ordinaryThread)] },
     OPENS_EVERY_STRUCTURED_CHAT
   )
@@ -413,7 +441,7 @@ it('excludes inline-chat sessions from AI Vault list and search when the host is
   ])
   expect(listed.hiddenRowCount).toBe(1)
 
-  const searched = projectStructuredAiVaultSearchResponse(
+  const searched = await projectStructuredAiVaultSearchResponse(
     {
       ...searchResults(),
       hits: [
@@ -501,7 +529,7 @@ it('excludes purpose=inline-chat rows from Orca journal SQL discovery and parsin
   ).not.toBeNull()
 })
 
-it('skips purpose=inline-chat sessions in cursorChatAcpSessions and protects transcripts under # ancestor directories', () => {
+it('skips purpose=inline-chat sessions in cursorChatAcpSessions and protects transcripts under # ancestor directories', async () => {
   const inlineCursorId = '11111111-1111-4111-8111-111111111111'
   const ordinaryCursorId = '22222222-2222-4222-8222-222222222222'
   const makeCursorRecord = (
@@ -565,7 +593,7 @@ it('skips purpose=inline-chat sessions in cursorChatAcpSessions and protects tra
   ])
 
   expect(
-    isInlineChatTranscriptProtected(
+    await isInlineChatTranscriptProtected(
       {
         agent: 'codex',
         filePath: `C:\\Users\\dev#1\\.codex\\sessions\\2026\\11\\01\\rollout-2026-11-01T10-00-00-${inlineCodexId}.jsonl`
@@ -574,7 +602,7 @@ it('skips purpose=inline-chat sessions in cursorChatAcpSessions and protects tra
     )
   ).toBe(true)
   expect(
-    isInlineChatTranscriptProtected(
+    await isInlineChatTranscriptProtected(
       {
         agent: 'claude',
         filePath: `/home/dev#1/.claude/projects/-work-c#app/${inlineClaudeId}.jsonl`
@@ -583,7 +611,7 @@ it('skips purpose=inline-chat sessions in cursorChatAcpSessions and protects tra
     )
   ).toBe(true)
   expect(
-    isInlineChatTranscriptProtected(
+    await isInlineChatTranscriptProtected(
       {
         agent: 'opencode',
         filePath: `/home/dev#1/.local/share/opencode/opencode.db#${inlineOpenCodeId}`
@@ -591,4 +619,241 @@ it('skips purpose=inline-chat sessions in cursorChatAcpSessions and protects tra
       domainDbPath
     )
   ).toBe(true)
+})
+
+it('does not resurrect a stale provider handle index cache entry when invalidated mid-read on an unchanged file stamp', async () => {
+  const domainDbPath = journalDomainDatabasePath(getProfileUserDataPath())
+  const handleA = '019fd532-7c11-7a90-b6de-4e1a2c3d6a01'
+  const handleB = '019fd532-7c11-7a90-b6de-4e1a2c3d6b02'
+  writeDomainRecords(domainDbPath, [
+    persistedRecord('inline-race-1', 'codex', [handleA], 'inline-chat')
+  ])
+  const pinnedTime = new Date('2026-08-12T00:00:00.000Z')
+  utimesSync(domainDbPath, pinnedTime, pinnedTime)
+  const pinnedStat = statSync(domainDbPath, { bigint: true })
+
+  let releaseFirstReply!: () => void
+  const firstReplyGate = new Promise<void>((resolve) => {
+    releaseFirstReply = resolve
+  })
+  let markFirstReadSnapshotted!: () => void
+  const firstReadSnapshotted = new Promise<void>((resolve) => {
+    markFirstReadSnapshotted = resolve
+  })
+  let providerReadCount = 0
+
+  setSharedInlineChatDbWorkerFactory(
+    inProcessWorker<InlineChatDbWorkerRequest>(async (request) => {
+      const response = handleInlineChatDbRequest(request)
+      if (request.store === 'domainRead' && request.op === 'readProviderHandleRows') {
+        providerReadCount += 1
+        if (providerReadCount === 1) {
+          markFirstReadSnapshotted()
+          await firstReplyGate
+        }
+      }
+      return response
+    }).factory
+  )
+
+  try {
+    invalidateInlineChatProviderHandleIndex(domainDbPath)
+    const firstCheck = isInlineChatTranscriptProtected(
+      { agent: 'codex', filePath: `/sessions/rollout-${handleA}.jsonl` },
+      domainDbPath
+    )
+    await firstReadSnapshotted
+
+    // Mutate agent_session_records in place while read 1 is paused, preserving the exact file stamp.
+    const updated = persistedRecord('inline-race-1', 'codex', [handleA, handleB], 'inline-chat')
+    const db = new SyncDatabase(domainDbPath)
+    try {
+      db.prepare('UPDATE agent_session_records SET record_json = ? WHERE session_id = ?').run(
+        JSON.stringify(encodeAgentSessionRecord(updated)),
+        updated.sessionId
+      )
+    } finally {
+      db.close()
+    }
+    utimesSync(domainDbPath, pinnedTime, pinnedTime)
+    const updatedStat = statSync(domainDbPath, { bigint: true })
+    expect(updatedStat.size).toBe(pinnedStat.size)
+    expect(updatedStat.mtimeNs).toBe(pinnedStat.mtimeNs)
+
+    invalidateInlineChatProviderHandleIndex(domainDbPath)
+    releaseFirstReply()
+    expect(await firstCheck).toBe(true)
+
+    // Subsequent check must re-read rather than serve the stale invalidated V1 snapshot.
+    expect(
+      await isInlineChatTranscriptProtected(
+        { agent: 'codex', filePath: `/sessions/rollout-${handleB}.jsonl` },
+        domainDbPath
+      )
+    ).toBe(true)
+    expect(providerReadCount).toBe(2)
+  } finally {
+    releaseFirstReply()
+    restoreInlineChatWorker = installInProcessInlineChatDbWorker()
+  }
+})
+
+it('retries mid-read invalidation so the first caller asking about newly committed B gets protected=true, and fails closed on missing/corrupt DBs and hostless AI Vault', async () => {
+  const userDataPath = getProfileUserDataPath()
+  const domainDbPath = journalDomainDatabasePath(userDataPath)
+  const handleA = '019fd532-7c11-7a90-b6de-4e1a2c3d7a01'
+  const handleB = '019fd532-7c11-7a90-b6de-4e1a2c3d7b02'
+  const initialA = persistedRecord('inline-bfirst-1', 'codex', [handleA], 'inline-chat')
+  writeDomainRecords(domainDbPath, [initialA])
+
+  let releaseReply!: () => void
+  let markSnap!: () => void
+  const replyGate = new Promise<void>((r) => void (releaseReply = r))
+  const snapReady = new Promise<void>((r) => void (markSnap = r))
+  let reads = 0
+  setSharedInlineChatDbWorkerFactory(
+    inProcessWorker<InlineChatDbWorkerRequest>(async (request) => {
+      const response = handleInlineChatDbRequest(request)
+      if (
+        request.store === 'domainRead' &&
+        request.op === 'readProviderHandleRows' &&
+        ++reads === 1
+      ) {
+        markSnap()
+        await replyGate
+      }
+      return response
+    }).factory
+  )
+  try {
+    invalidateInlineChatProviderHandleIndex(domainDbPath)
+    const firstB = isInlineChatTranscriptProtected(
+      { agent: 'codex', filePath: `/sessions/rollout-${handleB}.jsonl` },
+      domainDbPath
+    )
+    await snapReady
+    const recordB = persistedRecord('inline-bfirst-2', 'codex', [handleB], 'inline-chat')
+    const writer = new SyncDatabase(domainDbPath)
+    writer
+      .prepare('INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?)')
+      .run(recordB.sessionId, JSON.stringify(encodeAgentSessionRecord(recordB)))
+    writer.close()
+    new AgentSessionRecordsChanged().notify(
+      {
+        records: {
+          upsert: [[recordB.sessionId, JSON.stringify(encodeAgentSessionRecord(recordB))]],
+          remove: []
+        },
+        operations: { upsert: [], remove: [] },
+        retiredClaimKeys: null,
+        sessionTabs: null
+      },
+      emptyStoreState([initialA]),
+      emptyStoreState([initialA, recordB]),
+      userDataPath
+    )
+    releaseReply()
+    expect(await firstB).toBe(true)
+    expect(reads).toBe(2)
+  } finally {
+    releaseReply()
+    restoreInlineChatWorker = installInProcessInlineChatDbWorker()
+  }
+
+  // Hostless AI Vault suppresses unverified local rows/hits on corrupt or locked DB while keeping remote rows and journal/relay rules.
+  setStructuredAgentSessionHost(null)
+  const ordId = '019fd532-7c11-7a90-b6de-4e1a2c3d9002'
+  const remId = '019fd532-7c11-7a90-b6de-4e1a2c3d9003'
+  const jId = '019fd532-7c11-7a90-b6de-4e1a2c3d9004'
+  const rows = [
+    historySession({ id: `local:codex:${handleA}`, sessionId: handleA }),
+    historySession({ id: `local:codex:${ordId}`, sessionId: ordId }),
+    historySession({ id: `remote:${remId}`, executionHostId: 'runtime:remote', sessionId: remId })
+  ]
+  const listNow = () =>
+    projectStructuredAiVaultSessions(
+      { ...listResult(), sessions: rows },
+      OPENS_EVERY_STRUCTURED_CHAT
+    )
+
+  writeFileSync(domainDbPath, 'not-a-sqlite-db')
+  invalidateInlineChatProviderHandleIndex(domainDbPath)
+  const corruptList = await listNow()
+  expect(corruptList.sessions.map((s) => s.sessionId)).toEqual([remId])
+  expect(corruptList.hiddenRowCount).toBe(2)
+  const corruptSearch = await finalizeUnprojectedSearchResponse(
+    {
+      ...searchResults(),
+      hits: [
+        { ...searchHit(), executionHostId: 'local' as const, sessionId: handleA },
+        { ...searchHit(), executionHostId: undefined, sessionId: ordId },
+        { ...searchHit(), executionHostId: 'runtime:remote' as const, sessionId: remId },
+        {
+          ...searchHit(),
+          executionHostId: 'runtime:remote' as const,
+          sessionId: jId,
+          source: {
+            presence: 'present' as const,
+            filePath: buildOrcaJournalSessionPath(domainDbPath, jId)
+          }
+        }
+      ]
+    },
+    'relay'
+  )
+  expect(
+    corruptSearch.kind === 'results'
+      ? corruptSearch.hits.map((h) => [h.sessionId, h.source.filePath])
+      : []
+  ).toEqual([[remId, undefined]])
+
+  rmSync(domainDbPath, { force: true })
+  writeDomainRecords(domainDbPath, [initialA])
+  const locker = new SyncDatabase(domainDbPath)
+  try {
+    locker.exec('PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE')
+    invalidateInlineChatProviderHandleIndex(domainDbPath)
+    const lockedList = await listNow()
+    expect(lockedList.sessions.map((s) => s.sessionId)).toEqual([remId])
+    expect(lockedList.hiddenRowCount).toBe(2)
+    locker.exec('COMMIT')
+  } finally {
+    locker.close()
+  }
+  invalidateInlineChatProviderHandleIndex(domainDbPath)
+  const restored = await listNow()
+  expect(restored.sessions.map((s) => s.sessionId)).toEqual([ordId, remId])
+  expect(restored.hiddenRowCount).toBe(1)
+})
+
+it('Stage 1 R14 P1-1b: enforces explicit protected tab_id refusals across recorded/unrecorded stores before and after unrelated writes', async () => {
+  const { a, c, d, e } = R14_TAB_CHATS
+  const req = (k: string) => makeTabReserveRequest(e, k, 'tab-1')
+  const hex =
+    "SELECT hex(CAST(session_id AS BLOB)) AS h FROM agent_session_tabs WHERE tab_id='tab-1'"
+  for (const recorded of [true, false]) {
+    await withR14TabStore(
+      (db) => db.exec("INSERT INTO agent_session_tabs VALUES ('tab-1',X'FFFE',0)"),
+      async ({ db, store, openStore }) => {
+        for (const s of ['before', 'after'] as const) {
+          if (s === 'after') {
+            await store.setSessionTabVisibility(d, true, 'tab-d')
+          }
+          const got = [
+            await tabRefusalOf(() => store.setSessionTabVisibility(c, true, 'tab-1')),
+            await tabRefusalOf(() => store.founding.prepare(req(`fp-${s}`))),
+            await tabRefusalOf(() => store.founding.commit(req(`fc-${s}`))),
+            await tabRefusalOf(() => store.reserveOwner(req(`ro-${s}`)))
+          ]
+          expect(got).toEqual([TAB_ID_TAKEN, TAB_ID_TAKEN, TAB_ID_TAKEN, TAB_ID_TAKEN])
+        }
+        expect([db.prepare(hex).get()?.h, agentSessionTabIndexMayHold(db, a)]).toEqual([
+          'FFFE',
+          true
+        ])
+        await assertAllCleanupViewsUnverified(openStore())
+      },
+      recorded
+    )
+  }
 })

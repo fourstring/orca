@@ -167,13 +167,15 @@ export async function closeStructuredSessionsForWorktree(
     runtime?: StructuredWorktreeSweepRuntime
     /** Restore tabs after unproven close only if removal can refuse; force/folder paths discard the workspace regardless. */
     mayRefuse?: boolean
+    /** Clock source for comparing against `deadline`; defaults to `Date.now`. */
+    now?: () => number
   } = {}
 ): Promise<void> {
-  const { runtime } = options
+  const { runtime, now = Date.now } = options
   // Omit afterClose: dispatch redrive/registry entries survive until separate settlement; resolving dispatch ids here would spend the sweep budget.
   for (const session of progress.sessions) {
     // Stop issuing at the deadline; in-flight provider round trips cannot be cancelled.
-    if (Date.now() >= deadline) {
+    if (now() >= deadline) {
       return
     }
     const host = getStructuredAgentSessionHost()

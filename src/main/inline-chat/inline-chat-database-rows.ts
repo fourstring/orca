@@ -5,12 +5,54 @@ import type {
   InlineChatUncommittedSource,
   InlineChatUncommittedState
 } from '../../shared/inline-chat/inline-chat-types'
+import type SyncDatabase from '../sqlite/sync-database'
 import type { SqliteRow } from '../sqlite/sqlite-statement'
-import type {
-  InlineChatAnchorRecord,
-  InlineChatAnchorTrackingRecord,
-  InlineChatThreadRecord
+import {
+  InlineChatDatabaseReplacedError,
+  type InlineChatAnchorRecord,
+  type InlineChatAnchorTrackingRecord,
+  type InlineChatThreadRecord
 } from './inline-chat-database-types'
+
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+export function readStrictIdentityColumn(
+  row: SqliteRow,
+  column: string,
+  typeColumn: string
+): string {
+  const valueType = row[typeColumn]
+  if (valueType !== undefined && valueType !== 'text') {
+    throw new Error(`Inline chat database identity column ${column} has invalid type`)
+  }
+  const raw = row[column]
+  if (raw instanceof Uint8Array) {
+    if (raw.length === 0 || raw.includes(0)) {
+      throw new Error(`Inline chat database identity column ${column} is malformed`)
+    }
+    try {
+      return STRICT_UTF8_DECODER.decode(raw)
+    } catch {
+      throw new Error(`Inline chat database identity column ${column} contains invalid UTF-8`)
+    }
+  }
+  if (typeof raw === 'string' && raw.length > 0 && !raw.includes('\0')) {
+    return raw
+  }
+  throw new Error(`Inline chat database identity column ${column} is malformed`)
+}
+
+function readOptionalStrictIdentityColumn(
+  row: SqliteRow,
+  column: string,
+  typeColumn: string
+): string | null {
+  const valueType = row[typeColumn]
+  if (valueType === 'null' || (valueType === undefined && row[column] === null)) {
+    return null
+  }
+  return readStrictIdentityColumn(row, column, typeColumn)
+}
 
 function readText(row: SqliteRow, column: string): string {
   const value = row[column]
@@ -52,24 +94,37 @@ function isReanchorHistoryEntry(value: unknown): value is InlineChatReanchorHist
   if (typeof value !== 'object' || value === null) {
     return false
   }
-  const candidate = value as Record<string, unknown>
-  const range = candidate.previousRange
-  if (typeof range !== 'object' || range === null) {
+  if (
+    !('previousRange' in value) ||
+    !('previousAnchorKind' in value) ||
+    !('previousOriginCommitSha' in value) ||
+    !('previousBaseCommitSha' in value) ||
+    !('previousAnchorFilePath' in value) ||
+    !('reanchoredAt' in value)
+  ) {
     return false
   }
-  const rangeObj = range as Record<string, unknown>
+  const range = value.previousRange
+  if (
+    typeof range !== 'object' ||
+    range === null ||
+    !('startLine' in range) ||
+    !('startCol' in range) ||
+    !('endLine' in range) ||
+    !('endCol' in range)
+  ) {
+    return false
+  }
   return (
-    isAnchorKind(candidate.previousAnchorKind) &&
-    (candidate.previousOriginCommitSha === null ||
-      typeof candidate.previousOriginCommitSha === 'string') &&
-    (candidate.previousBaseCommitSha === null ||
-      typeof candidate.previousBaseCommitSha === 'string') &&
-    typeof candidate.previousAnchorFilePath === 'string' &&
-    typeof rangeObj.startLine === 'number' &&
-    typeof rangeObj.startCol === 'number' &&
-    typeof rangeObj.endLine === 'number' &&
-    typeof rangeObj.endCol === 'number' &&
-    typeof candidate.reanchoredAt === 'number'
+    isAnchorKind(value.previousAnchorKind) &&
+    (value.previousOriginCommitSha === null || typeof value.previousOriginCommitSha === 'string') &&
+    (value.previousBaseCommitSha === null || typeof value.previousBaseCommitSha === 'string') &&
+    typeof value.previousAnchorFilePath === 'string' &&
+    typeof range.startLine === 'number' &&
+    typeof range.startCol === 'number' &&
+    typeof range.endLine === 'number' &&
+    typeof range.endCol === 'number' &&
+    typeof value.reanchoredAt === 'number'
   )
 }
 
@@ -91,7 +146,7 @@ export function decodeAnchorRow(row: SqliteRow): InlineChatAnchorRecord {
   const rawSource = row.uncommitted_source
   const reanchoredHistoryJson = readText(row, 'reanchored_history_json')
   return {
-    id: readText(row, 'id'),
+    id: readStrictIdentityColumn(row, 'id', 'id_type'),
     dedupKey: readText(row, 'dedup_key'),
     repoCommonDirKey: readText(row, 'repo_common_dir_key'),
     anchorKind: isAnchorKind(rawKind) ? rawKind : 'commit',
@@ -124,7 +179,7 @@ export function decodeAnchorRow(row: SqliteRow): InlineChatAnchorRecord {
 
 export function decodeTrackingRow(row: SqliteRow): InlineChatAnchorTrackingRecord {
   return {
-    anchorId: readText(row, 'anchor_id'),
+    anchorId: readStrictIdentityColumn(row, 'anchor_id', 'anchor_id_type'),
     repoCommonDirKey: readText(row, 'repo_common_dir_key'),
     branchRef: readText(row, 'branch_ref'),
     trackingCommitSha: readText(row, 'tracking_commit_sha'),
@@ -138,10 +193,14 @@ export function decodeTrackingRow(row: SqliteRow): InlineChatAnchorTrackingRecor
 export function decodeThreadRow(row: SqliteRow): InlineChatThreadRecord {
   const rawForkKind = row.fork_kind
   return {
-    id: readText(row, 'id'),
-    anchorId: readText(row, 'anchor_id'),
-    sessionId: readText(row, 'session_id'),
-    parentThreadId: readOptionalText(row, 'parent_thread_id'),
+    id: readStrictIdentityColumn(row, 'id', 'id_type'),
+    anchorId: readStrictIdentityColumn(row, 'anchor_id', 'anchor_id_type'),
+    sessionId: readStrictIdentityColumn(row, 'session_id', 'session_id_type'),
+    parentThreadId: readOptionalStrictIdentityColumn(
+      row,
+      'parent_thread_id',
+      'parent_thread_id_type'
+    ),
     forkSourceItemId: readOptionalText(row, 'fork_source_item_id'),
     forkKind: isForkKind(rawForkKind) ? rawForkKind : 'root',
     originWorkspaceId: readText(row, 'origin_workspace_id'),
@@ -153,4 +212,92 @@ export function decodeThreadRow(row: SqliteRow): InlineChatThreadRecord {
     createdAt: readInteger(row, 'created_at'),
     updatedAt: readInteger(row, 'updated_at')
   }
+}
+
+export type InlineChatDbCreatedAtReadResult =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'invalid' }
+  | { readonly kind: 'valid'; readonly value: number }
+
+const STRICT_INTEGER_TEXT_PATTERN = /^[1-9][0-9]*$/
+const LEGACY_DECIMAL_TEXT_PATTERN = /^([1-9][0-9]*)(?:\.0+)?$/
+
+function hasOnlyAsciiWatermarkBytes(bytes: Uint8Array, allowDot: boolean): boolean {
+  for (let i = 0; i < bytes.length; i += 1) {
+    const byte = bytes[i]!
+    const isDigit = byte >= 0x30 && byte <= 0x39
+    if (!isDigit && !(allowDot && byte === 0x2e)) {
+      return false
+    }
+  }
+  return true
+}
+
+function parsePositiveSafeIntegerBytes(
+  bytes: Uint8Array,
+  allowLegacyDecimalSuffix: boolean
+): InlineChatDbCreatedAtReadResult {
+  if (bytes.length === 0 || !hasOnlyAsciiWatermarkBytes(bytes, allowLegacyDecimalSuffix)) {
+    return { kind: 'invalid' }
+  }
+  let decoded: string
+  try {
+    decoded = STRICT_UTF8_DECODER.decode(bytes)
+  } catch {
+    return { kind: 'invalid' }
+  }
+  const match = (
+    allowLegacyDecimalSuffix ? LEGACY_DECIMAL_TEXT_PATTERN : STRICT_INTEGER_TEXT_PATTERN
+  ).exec(decoded)
+  if (!match) {
+    return { kind: 'invalid' }
+  }
+  const integerDigits = allowLegacyDecimalSuffix ? match[1]! : match[0]
+  const parsed = Number(integerDigits)
+  return Number.isSafeInteger(parsed) && parsed > 0 && BigInt(integerDigits) === BigInt(parsed)
+    ? { kind: 'valid', value: parsed }
+    : { kind: 'invalid' }
+}
+
+export function readDbCreatedAtResult(db: SyncDatabase): InlineChatDbCreatedAtReadResult {
+  if (
+    !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'").get()
+  ) {
+    return { kind: 'missing' }
+  }
+  const row = db
+    .prepare(
+      `SELECT typeof(value) AS valueType,
+              CAST(value AS BLOB) AS valueBytes,
+              CASE WHEN typeof(value) = 'real' THEN value END AS realValue
+       FROM schema_meta
+       WHERE key = 'db_created_at'`
+    )
+    .get()
+  if (!row) {
+    return { kind: 'missing' }
+  }
+  if (row.valueType === 'integer' || row.valueType === 'text') {
+    return row.valueBytes instanceof Uint8Array
+      ? parsePositiveSafeIntegerBytes(row.valueBytes, row.valueType === 'text')
+      : { kind: 'invalid' }
+  }
+  if (row.valueType === 'real') {
+    return typeof row.realValue === 'number' &&
+      Number.isFinite(row.realValue) &&
+      Number.isSafeInteger(row.realValue) &&
+      row.realValue > 0
+      ? { kind: 'valid', value: row.realValue }
+      : { kind: 'invalid' }
+  }
+  return { kind: 'invalid' }
+}
+
+/** Returns the positive safe integer watermark, `null` only when absent, and throws on any invalid value. */
+export function readValidDbCreatedAtOrThrow(db: SyncDatabase): number | null {
+  const result = readDbCreatedAtResult(db)
+  if (result.kind === 'invalid') {
+    throw new InlineChatDatabaseReplacedError('Inline chat database logical identity is invalid')
+  }
+  return result.kind === 'valid' ? result.value : null
 }

@@ -16,6 +16,11 @@ import {
 import { useAppStore } from '@/store/index'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import {
+  selectDetectedWorktreesByRepo,
+  selectFolderWorkspaces,
+  selectWorktreesByRepo
+} from '@/store/workspaces/catalog/workspace-record-fields'
+import {
   buildDiffViewerInlineChatSelectionMeta,
   isStaleLiveDraftWithinByteLimit,
   readEffectiveDraftTextForOpenFile,
@@ -131,6 +136,14 @@ export function useDiffEditorEffectiveSideBySide(
     : requestedSideBySide
 }
 
+const EMPTY_DRAFT_STORE_STATE: Pick<
+  InlineChatEligibilityStoreState,
+  'editorDrafts' | 'editorBufferIdOf' | 'editorBufferViews'
+> = {}
+
+const EMPTY_INLINE_CHAT_FILE_RESOLUTIONS: InlineChatEligibilityStoreState['inlineChatFileResolutions'] =
+  {}
+
 export function useDiffContentTargetFreshness(
   openFile: OpenFile,
   diffContent: DiffContent | undefined,
@@ -145,9 +158,18 @@ export function useDiffContentTargetFreshness(
   const gitBranchSummary = useAppStore(
     (s) => s.gitBranchCompareSummaryByWorktree[openFile.worktreeId]
   )
-  const worktreesByRepo = useAppStore((s) => s.worktreesByRepo)
-  const detectedWorktreesByRepo = useAppStore((s) => s.detectedWorktreesByRepo)
+  const repos = useAppStore((s) => s.repos)
+  const worktreesByRepo = useAppStore(selectWorktreesByRepo)
+  const detectedWorktreesByRepo = useAppStore(selectDetectedWorktreesByRepo)
+  const folderWorkspaces = useAppStore(selectFolderWorkspaces)
+  const projectGroups = useAppStore((s) => s.projectGroups)
+  const runtimeEnvironments = useAppStore((s) => s.runtimeEnvironments)
+  const runtimeEnvironmentCatalogHydrated = useAppStore((s) => s.runtimeEnvironmentCatalogHydrated)
+  const removedRuntimeEnvironmentIds = useAppStore((s) => s.removedRuntimeEnvironmentIds)
   const openFiles = useAppStore((s) => s.openFiles)
+  const activeFileId = useAppStore((s) => s.activeFileId)
+  const getKnownWorktreeById = useAppStore((s) => s.getKnownWorktreeById)
+  const inlineChatCapabilitiesByHost = useAppStore((s) => s.inlineChatCapabilitiesByHost)
   const trackLiveDraft =
     diffContent?.isStale === true ||
     options?.fileContent?.isStale === true ||
@@ -155,20 +177,24 @@ export function useDiffContentTargetFreshness(
   const staleLiveDraft = useAppStore((s) =>
     trackLiveDraft ? readEffectiveDraftTextForOpenFile(s, openFile) : undefined
   )
-  const baseState = useAppStore.getState()
   const state: InlineChatEligibilityStoreState = {
-    ...baseState,
-    gitStatusHeadByWorktree: {
-      ...baseState.gitStatusHeadByWorktree,
-      ...(gitStatusHead !== undefined ? { [openFile.worktreeId]: gitStatusHead } : {})
-    },
-    gitBranchCompareSummaryByWorktree: {
-      ...baseState.gitBranchCompareSummaryByWorktree,
-      ...(gitBranchSummary !== undefined ? { [openFile.worktreeId]: gitBranchSummary } : {})
-    },
+    repos,
     worktreesByRepo,
     detectedWorktreesByRepo,
-    openFiles
+    folderWorkspaces,
+    projectGroups,
+    runtimeEnvironments,
+    runtimeEnvironmentCatalogHydrated,
+    removedRuntimeEnvironmentIds,
+    openFiles,
+    activeFileId,
+    getKnownWorktreeById,
+    inlineChatCapabilitiesByHost,
+    inlineChatFileResolutions: EMPTY_INLINE_CHAT_FILE_RESOLUTIONS,
+    gitStatusHeadByWorktree:
+      gitStatusHead !== undefined ? { [openFile.worktreeId]: gitStatusHead } : {},
+    gitBranchCompareSummaryByWorktree:
+      gitBranchSummary !== undefined ? { [openFile.worktreeId]: gitBranchSummary } : {}
   }
   return resolveDiffContentTargetFreshness({
     state,
@@ -191,7 +217,7 @@ export function useFileContentTargetFreshness(
     fileContent?.isStale === true ? readEffectiveDraftTextForOpenFile(s, openFile) : undefined
   )
   return resolveFileContentTargetFreshness({
-    state: useAppStore.getState(),
+    state: EMPTY_DRAFT_STORE_STATE,
     openFile,
     fileContent,
     staleLiveDraft,

@@ -1,18 +1,20 @@
-import { lstatSync, statSync } from 'node:fs'
+import { lstat, stat } from 'node:fs/promises'
 import { posix, win32 } from 'node:path'
 import { relativePathInsideRoot } from '../../shared/file-access/cross-platform-path'
-import { resolveRealPathSync } from '../../shared/file-access/real-path-sync'
-import {
-  foldWslUncPathCaseInsensitiveParts,
-  isWslUncPath
-} from '../../shared/file-access/wsl-paths'
+import { isWslUncPath } from '../../shared/file-access/wsl-paths'
 import { normalizeInlineChatRelativePath } from '../../shared/inline-chat/inline-chat-path-validation'
-import { looksLikePosixAbsolutePath } from '../git/worktrees/catalog/worktree-path-comparison'
+import {
+  containsControlChar,
+  joinWithPathFlavor,
+  relativeInsideCaseInsensitivePosixRoot,
+  relativeInsideWslUncRoot,
+  splitParentAndBase
+} from './inline-chat-runtime-db-paths'
 import {
   canUseHostRealPath,
   isAbsoluteAnyFlavor,
   isWindowsFlavor,
-  stripTrailingSlash,
+  resolveRealPathAsync,
   type InlineChatPathNormalizeOptions
 } from './inline-chat-repo-identity-paths'
 
@@ -22,131 +24,53 @@ export type ResolvedProbeTarget = {
   tailFromProbe: string | null
 }
 
-function containsControlChar(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index)
-    if (code <= 0x1f || code === 0x7f) {
-      return true
-    }
-  }
-  return false
-}
-
-function splitParentAndBase(pathValue: string): { parent: string; base: string } | null {
-  const pathApi = isWindowsFlavor(pathValue) ? win32 : posix
-  const normalized = pathApi.normalize(pathValue)
-  const parent = pathApi.dirname(normalized)
-  return parent === normalized ? null : { parent, base: pathApi.basename(normalized) }
-}
-
-function joinWithPathFlavor(baseDir: string, posixRelative: string): string {
-  const segments = posixRelative.split('/').filter(Boolean)
-  if (segments.length === 0) {
-    return baseDir
-  }
-  return (isWindowsFlavor(baseDir) ? win32 : posix).join(baseDir, ...segments)
-}
-
-function isExistingDirectory(dirPath: string): boolean {
+async function isExistingDirectory(dirPath: string): Promise<boolean> {
   try {
-    return statSync(dirPath, { throwIfNoEntry: false })?.isDirectory() === true
+    return (await stat(dirPath)).isDirectory()
   } catch {
     return false
   }
 }
 
-export function hasLocalDotGitMarker(dirPath: string): boolean {
+export async function hasLocalDotGitMarker(dirPath: string): Promise<boolean> {
   if (isWslUncPath(dirPath)) {
     return false
   }
   try {
     const markerPath = (isWindowsFlavor(dirPath) ? win32 : posix).join(dirPath, '.git')
-    return lstatSync(markerPath, { throwIfNoEntry: false }) !== undefined
+    await lstat(markerPath)
+    return true
   } catch {
     return false
   }
 }
 
-export function isLocalSymlinkBoundary(dirPath: string): boolean {
+export async function isLocalSymlinkBoundary(dirPath: string): Promise<boolean> {
   if (isWslUncPath(dirPath)) {
     return false
   }
   try {
-    return lstatSync(dirPath, { throwIfNoEntry: false })?.isSymbolicLink() === true
+    return (await lstat(dirPath)).isSymbolicLink()
   } catch {
     return false
   }
 }
 
-function sliceTailPastSegments(
-  rootSegments: readonly string[],
-  candidateCompareSegments: readonly string[],
-  candidateOriginalSegments: readonly string[]
-): string | null {
-  if (candidateCompareSegments.length < rootSegments.length) {
-    return null
-  }
-  for (let index = 0; index < rootSegments.length; index += 1) {
-    if (candidateCompareSegments[index] !== rootSegments[index]) {
-      return null
-    }
-  }
-  return candidateOriginalSegments.slice(rootSegments.length).join('/')
-}
-
-/** Compare by path segments so Unicode case-folding length changes (e.g. U+0130 -> i+U+0307) never corrupt tails. */
-function relativeInsideCaseInsensitivePosixRoot(
-  rootPath: string,
-  candidatePath: string
-): string | null {
-  if (!looksLikePosixAbsolutePath(rootPath) || !looksLikePosixAbsolutePath(candidatePath)) {
-    return null
-  }
-  const rootSegments = stripTrailingSlash(posix.normalize(rootPath))
-    .normalize('NFC')
-    .split('/')
-    .filter(Boolean)
-    .map((segment) => segment.toLowerCase())
-  const originalSegments = stripTrailingSlash(posix.normalize(candidatePath))
-    .normalize('NFC')
-    .split('/')
-    .filter(Boolean)
-  const compareSegments = originalSegments.map((segment) => segment.toLowerCase())
-  return sliceTailPastSegments(rootSegments, compareSegments, originalSegments)
-}
-
-/** Compare WSL UNC paths folding share/distro/drvfs segments while preserving original tail casing. */
-function relativeInsideWslUncRoot(rootPath: string, candidatePath: string): string | null {
-  const foldedRoot = foldWslUncPathCaseInsensitiveParts(win32.normalize(rootPath))
-  const foldedCandidate = foldWslUncPathCaseInsensitiveParts(win32.normalize(candidatePath))
-  if (!foldedRoot || !foldedCandidate) {
-    return null
-  }
-  const rootSegments = foldedRoot.split('/').filter(Boolean)
-  const compareSegments = foldedCandidate.split('/').filter(Boolean)
-  const originalSegments = win32
-    .normalize(candidatePath)
-    .replace(/\\/g, '/')
-    .split('/')
-    .filter(Boolean)
-  return sliceTailPastSegments(rootSegments, compareSegments, originalSegments)
-}
-
-function resolveExistingParentWithTail(
+async function resolveExistingParentWithTail(
   targetPath: string,
   platform: NodeJS.Platform
-): string | null {
+): Promise<string | null> {
   if (!canUseHostRealPath(targetPath, platform)) {
     return null
   }
   const initialSplit = splitParentAndBase(targetPath)
   if (!initialSplit) {
-    return resolveRealPathSync(targetPath)
+    return resolveRealPathAsync(targetPath)
   }
   let current = initialSplit.parent
   const tailSegments = [initialSplit.base]
   while (true) {
-    const real = resolveRealPathSync(current)
+    const real = await resolveRealPathAsync(current)
     if (real) {
       return joinWithPathFlavor(real, tailSegments.toReversed().join('/'))
     }
@@ -159,18 +83,20 @@ function resolveExistingParentWithTail(
   }
 }
 
-function relativeInsideWorkspace(
+async function relativeInsideWorkspace(
   workspaceRoot: string,
   targetPath: string,
   platform: NodeJS.Platform
-): string | null {
+): Promise<string | null> {
   const direct = relativePathInsideRoot(workspaceRoot, targetPath)
   if (direct !== null) {
     return direct
   }
   if (canUseHostRealPath(workspaceRoot, platform)) {
-    const realRoot = resolveRealPathSync(workspaceRoot)
-    const realTarget = resolveExistingParentWithTail(targetPath, platform)
+    const [realRoot, realTarget] = await Promise.all([
+      resolveRealPathAsync(workspaceRoot),
+      resolveExistingParentWithTail(targetPath, platform)
+    ])
     if (realRoot && realTarget) {
       const fromReal = relativePathInsideRoot(realRoot, realTarget)
       if (fromReal !== null) {
@@ -186,12 +112,45 @@ function relativeInsideWorkspace(
     : null
 }
 
+/**
+ * Synchronously compute the lexical parent directory for in-flight coalescing without FS I/O.
+ * Returns null when an absolute path needs async realpath checks to verify workspace containment.
+ */
+export function computeLexicalProbeDir(
+  workspaceRoot: string,
+  targetFilePath?: string | null
+): string | null {
+  if (!targetFilePath) {
+    return workspaceRoot
+  }
+  if (containsControlChar(targetFilePath)) {
+    throw new Error('Target file path must not contain control characters')
+  }
+  let relativeFromWorkspace: string
+  if (isAbsoluteAnyFlavor(targetFilePath)) {
+    const direct = relativePathInsideRoot(workspaceRoot, targetFilePath)
+    if (direct === null) {
+      return null
+    }
+    if (direct === '') {
+      return workspaceRoot
+    }
+    relativeFromWorkspace = normalizeInlineChatRelativePath(direct)
+  } else {
+    relativeFromWorkspace = normalizeInlineChatRelativePath(targetFilePath)
+  }
+  const dirSegments = relativeFromWorkspace.split('/').slice(0, -1)
+  return dirSegments.length > 0
+    ? joinWithPathFlavor(workspaceRoot, dirSegments.join('/'))
+    : workspaceRoot
+}
+
 /** Resolve the probe directory inside workspaceRoot, walking up when a target file or its directory is deleted. */
-export function resolveProbeTarget(
+export async function resolveProbeTarget(
   workspaceRoot: string,
   targetFilePath?: string | null,
   platform: NodeJS.Platform = process.platform
-): ResolvedProbeTarget {
+): Promise<ResolvedProbeTarget> {
   if (!targetFilePath) {
     return { probeDir: workspaceRoot, absFilePath: null, tailFromProbe: null }
   }
@@ -201,7 +160,7 @@ export function resolveProbeTarget(
 
   let relativeFromWorkspace: string
   if (isAbsoluteAnyFlavor(targetFilePath)) {
-    const rel = relativeInsideWorkspace(workspaceRoot, targetFilePath, platform)
+    const rel = await relativeInsideWorkspace(workspaceRoot, targetFilePath, platform)
     if (rel === null) {
       throw new Error('Target file path must be inside workspaceRoot')
     }
@@ -218,10 +177,10 @@ export function resolveProbeTarget(
   const dirSegments = segments.slice(0, -1)
   const tailSegments = [segments.at(-1)!]
 
-  if (canUseHostRealPath(workspaceRoot, platform) && isExistingDirectory(workspaceRoot)) {
+  if (canUseHostRealPath(workspaceRoot, platform) && (await isExistingDirectory(workspaceRoot))) {
     while (dirSegments.length > 0) {
       const candidateDir = joinWithPathFlavor(workspaceRoot, dirSegments.join('/'))
-      if (isExistingDirectory(candidateDir)) {
+      if (await isExistingDirectory(candidateDir)) {
         return {
           probeDir: candidateDir,
           absFilePath,
@@ -267,11 +226,11 @@ export function stepProbeTargetUp(
 }
 
 /** Compute the validated POSIX anchorFilePath relative to `rootPath` without dereferencing file symlinks. */
-export function computeAnchorFilePath(
+export async function computeAnchorFilePath(
   target: ResolvedProbeTarget,
   rootPath: string,
   options: InlineChatPathNormalizeOptions = {}
-): string | null {
+): Promise<string | null> {
   if (!target.absFilePath || !target.tailFromProbe) {
     return null
   }
@@ -279,10 +238,12 @@ export function computeAnchorFilePath(
   const canRealProbe =
     options.resolveRealPath !== false && canUseHostRealPath(target.probeDir, platform)
   const canRealRoot = options.resolveRealPath !== false && canUseHostRealPath(rootPath, platform)
-  const canonicalProbeDir = canRealProbe
-    ? (resolveRealPathSync(target.probeDir) ?? target.probeDir)
-    : target.probeDir
-  const canonicalRoot = canRealRoot ? (resolveRealPathSync(rootPath) ?? rootPath) : rootPath
+  const [resolvedProbe, resolvedRoot] = await Promise.all([
+    canRealProbe ? resolveRealPathAsync(target.probeDir) : Promise.resolve(null),
+    canRealRoot ? resolveRealPathAsync(rootPath) : Promise.resolve(null)
+  ])
+  const canonicalProbeDir = resolvedProbe ?? target.probeDir
+  const canonicalRoot = resolvedRoot ?? rootPath
   const canonicalFilePath = joinWithPathFlavor(canonicalProbeDir, target.tailFromProbe)
 
   const relative =

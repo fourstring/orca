@@ -2,9 +2,13 @@ import type {
   InlineChatAnchorRefCandidate,
   InlineChatCommitAnchorWithCandidates
 } from './inline-chat-git-commit-candidates'
-import { ancestryKey, resolveAncestryPairsBounded } from './inline-chat-git-rename-ancestry'
 import type { Pass1CommandResult, RenameCommandContext } from './inline-chat-git-rename-commands'
-import { mapWithConcurrency, RENAME_HELPER_CONCURRENCY } from './inline-chat-git-rename-concurrency'
+import {
+  ancestryKey,
+  mapWithConcurrency,
+  RENAME_HELPER_CONCURRENCY,
+  resolveAncestryPairsBounded
+} from './inline-chat-git-rename-concurrency'
 import {
   buildRenamedAwayCommitMap,
   buildRenamedIntoCommitMap,

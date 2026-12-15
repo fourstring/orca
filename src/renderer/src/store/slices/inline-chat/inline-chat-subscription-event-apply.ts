@@ -2,14 +2,13 @@ import type { StateCreator } from 'zustand'
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 import type { InlineChatSubscriptionEvent } from '../../../../../shared/inline-chat/inline-chat-types'
 import type { AppState } from '../../types'
-import { transitionInlineChatWindows } from './inline-chat-window-transitions'
 import {
   patchThreadLiveStateInResolutions,
   patchThreadMetadataInResolutions,
   removeAnchorFromResolutions,
   removeThreadFromResolutions
 } from './inline-chat-resolution-patches'
-import { commitInlineChatSlicePatch } from './inline-chat-slice-commit'
+import { commitInlineChatSlicePatch, transitionInlineChatWindows } from './inline-chat-slice-commit'
 import type { InlineChatSlice } from './inline-chat-store-types'
 import {
   patchThreadLiveStateInWindow,

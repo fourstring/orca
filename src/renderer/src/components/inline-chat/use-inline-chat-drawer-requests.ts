@@ -9,6 +9,23 @@ import {
 } from '@/store/slices/inline-chat/inline-chat-store-keys'
 import { buildDrawerResolutionRequest } from './inline-chat-drawer-load-coordinator'
 
+function rebuildViewTarget(
+  kind: InlineChatViewTarget['kind'],
+  commitSha: string | null,
+  headSha: string | null
+): InlineChatViewTarget {
+  if (kind === 'commit') {
+    return { kind: 'commit', commitSha: commitSha ?? '' }
+  }
+  if (kind === 'index') {
+    return { kind: 'index', headSha }
+  }
+  if (kind === 'working-tree') {
+    return { kind: 'working-tree', headSha }
+  }
+  return { kind: 'folder' }
+}
+
 export function useInlineChatDrawerResolutionRequests(args: {
   readonly hostId: ExecutionHostId
   readonly worktree: string
@@ -46,6 +63,19 @@ export function useInlineChatDrawerResolutionRequests(args: {
   const originalViewTargetKey = originalViewTarget
     ? serializeInlineChatViewTargetKey(originalViewTarget)
     : null
+  const primaryKind = primaryViewTarget.kind
+  const primaryCommitSha = primaryViewTarget.kind === 'commit' ? primaryViewTarget.commitSha : null
+  const primaryHeadSha =
+    primaryViewTarget.kind === 'index' || primaryViewTarget.kind === 'working-tree'
+      ? primaryViewTarget.headSha
+      : null
+  const originalKind = originalViewTarget?.kind ?? null
+  const originalCommitSha =
+    originalViewTarget?.kind === 'commit' ? originalViewTarget.commitSha : null
+  const originalHeadSha =
+    originalViewTarget?.kind === 'index' || originalViewTarget?.kind === 'working-tree'
+      ? originalViewTarget.headSha
+      : null
 
   const primaryRequest = useMemo(
     () =>
@@ -53,33 +83,33 @@ export function useInlineChatDrawerResolutionRequests(args: {
         hostId,
         worktree: normalizedWorktree,
         filePath: normalizedFilePath,
-        viewTarget: primaryViewTarget,
+        viewTarget: rebuildViewTarget(primaryKind, primaryCommitSha, primaryHeadSha),
         workingTreeOldPath: normalizedWorkingTreeOldPath,
         includeNonAncestorUnanchored: includeOtherBranches
       }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- primaryViewTargetKey captures structural value equality
     [
       hostId,
       includeOtherBranches,
       normalizedFilePath,
       normalizedWorkingTreeOldPath,
       normalizedWorktree,
-      primaryViewTargetKey
+      primaryCommitSha,
+      primaryHeadSha,
+      primaryKind
     ]
   )
   const originalRequest = useMemo(
     () =>
-      originalViewTarget
+      originalKind !== null
         ? buildDrawerResolutionRequest({
             hostId,
             worktree: normalizedWorktree,
             filePath: normalizedOriginalFilePath ?? normalizedFilePath,
-            viewTarget: originalViewTarget,
+            viewTarget: rebuildViewTarget(originalKind, originalCommitSha, originalHeadSha),
             workingTreeOldPath: normalizedOriginalWorkingTreeOldPath,
             includeNonAncestorUnanchored: includeOtherBranches
           })
         : null,
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- originalViewTargetKey captures structural value equality
     [
       hostId,
       includeOtherBranches,
@@ -87,7 +117,9 @@ export function useInlineChatDrawerResolutionRequests(args: {
       normalizedOriginalFilePath,
       normalizedOriginalWorkingTreeOldPath,
       normalizedWorktree,
-      originalViewTargetKey
+      originalCommitSha,
+      originalHeadSha,
+      originalKind
     ]
   )
   const primaryKey = useMemo(

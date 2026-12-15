@@ -1,12 +1,9 @@
 import type { AgentSessionMutationEnvelope } from '../../shared/agent-session/agent-session-wire'
-import type { OrcaChatDeleteResult } from '../../shared/agent-session/chat-deletion/orca-chat-delete'
 import { AgentSessionRefusalError } from '../../shared/agent-session/failures/agent-session-wire-refusals'
 import type { StructuredAgentSessionFirstMessage } from '../../shared/agent-session/lifecycle/operations/structured-agent-session-create'
 import type { StructuredAgentId } from '../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
-import { journalDomainDatabasePath } from '../native-chat/agent-session-journal/database/journal-host-database'
 import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 import type { StructuredAgentSessionCaller } from '../native-chat/agent-session-wire/host/structured-agent-session-host-types'
-import { getStructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import {
   commitStructuredAgentSessionCreate,
@@ -14,20 +11,32 @@ import {
   structuredAgentSessionCreateIntentFingerprint
 } from '../runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create'
 import { resolveUncommittedStructuredCreate } from '../runtime/rpc/methods/structured-sessions/creation/structured-agent-session-precommit-refusal'
-import type {
-  InlineChatAnchorRecord,
-  InlineChatDatabase,
-  InlineChatThreadRecord
-} from './inline-chat-database'
-import { invalidateInlineChatProviderHandleIndex } from './inline-chat-provider-handle-index'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
+import type { InlineChatAnchorRecord, InlineChatThreadRecord } from './inline-chat-database-types'
+import { throwIfInlineChatAborted } from './inline-chat-git-error-classification'
+import {
+  invalidateInlineChatBridgeIndex,
+  lookupInlineChatThreadBySessionStrict,
+  persistInlineChatOrRollback,
+  rollbackNewlyCreatedSession,
+  safeReadInlineChatThreadBySession,
+  type InlineChatRollbackContext,
+  type InlineChatSessionDeleteFence,
+  type InlineChatThreadLookupResult
+} from './inline-chat-session-rollback'
 
-export type InlineChatSessionCreationContext = {
-  db: InlineChatDatabase
+export {
+  invalidateInlineChatBridgeIndex,
+  lookupInlineChatThreadBySessionStrict,
+  persistInlineChatOrRollback,
+  rollbackNewlyCreatedSession,
+  safeReadInlineChatThreadBySession
+}
+export type { InlineChatSessionDeleteFence, InlineChatThreadLookupResult }
+
+export type InlineChatSessionCreationContext = InlineChatRollbackContext & {
   runtime: OrcaRuntimeService
   ensureHost: () => Promise<StructuredAgentSessionHost>
-  deleteSession: (sessionId: string) => Promise<OrcaChatDeleteResult>
-  domainDbPath?: string
-  logger: Pick<Console, 'warn'>
 }
 
 export function buildInlineChatCreateEnvelope(params: {
@@ -63,43 +72,51 @@ export function buildInlineChatCreateEnvelope(params: {
   }
 }
 
-export function invalidateInlineChatBridgeIndex(
-  domainDbPath: string | undefined,
-  host?: StructuredAgentSessionHost
-): void {
-  const activeHost = host ?? getStructuredAgentSessionHost()
-  const resolvedPath =
-    domainDbPath ??
-    (activeHost
-      ? journalDomainDatabasePath(activeHost.deps.journalDatabase.stateDirectory)
-      : undefined)
-  invalidateInlineChatProviderHandleIndex(resolvedPath)
-}
-
-export function safeReadInlineChatThreadBySession(
-  db: InlineChatDatabase,
+export async function loadReplayedInlineChatThread(
+  db: InlineChatDatabaseClient,
   sessionId: string
-): InlineChatThreadRecord | null {
-  try {
-    return db.isOpen() ? db.getThreadBySessionId(sessionId) : null
-  } catch {
-    return null
-  }
-}
-
-export function loadReplayedInlineChatThread(
-  db: InlineChatDatabase,
-  sessionId: string
-): { anchor: InlineChatAnchorRecord; remoteKeys: string[]; thread: InlineChatThreadRecord } | null {
-  const thread = db.getThreadBySessionId(sessionId)
+): Promise<{
+  anchor: InlineChatAnchorRecord
+  remoteKeys: string[]
+  thread: InlineChatThreadRecord
+} | null> {
+  const thread = await db.getThreadBySessionId(sessionId)
   if (!thread) {
     return null
   }
-  const anchor = db.getAnchorById(thread.anchorId)
+  const anchor = await db.getAnchorById(thread.anchorId)
   if (!anchor) {
     return null
   }
-  return { anchor, remoteKeys: db.getAnchorRemotes(anchor.id), thread }
+  return { anchor, remoteKeys: await db.getAnchorRemotes(anchor.id), thread }
+}
+
+async function closePreparedForkSafely(
+  preparedFork: { close: () => Promise<void> } | undefined,
+  logger: Pick<Console, 'warn'>
+): Promise<void> {
+  if (!preparedFork) {
+    return
+  }
+  try {
+    await preparedFork.close()
+  } catch (cleanupError) {
+    logger.warn('[inline-chat] Failed to close prepared fork resources:', cleanupError)
+  }
+}
+
+/** Runs a pre-commit step so cancellation always wins over a concurrent pre-commit refusal or error. */
+export async function runInlineChatPreCommit<T>(
+  signal: AbortSignal | undefined,
+  work: () => Promise<T>
+): Promise<T> {
+  throwIfInlineChatAborted(signal)
+  try {
+    return await work()
+  } catch (error) {
+    throwIfInlineChatAborted(signal)
+    throw error
+  }
 }
 
 /** Create an at-rest `purpose: 'inline-chat'` session in the background set with `tab: null`. */
@@ -115,39 +132,57 @@ export async function createTablessInlineChatSession(
     optionsMode?: 'replace-model-selection'
     firstMessage?: StructuredAgentSessionFirstMessage
     userConversationName?: string
+    prepareBeforeDelivery?: () => void | Promise<void>
     beforeDelivery?: () => boolean
+    signal?: AbortSignal
   }
 ): Promise<{ replayed: boolean }> {
-  const prepared = await resolveUncommittedStructuredCreate(
-    () =>
-      prepareStructuredAgentSessionCreateForWorktree({
-        runtime: ctx.runtime,
-        ensureHost: () => Promise.resolve(params.host),
-        envelope: params.envelope,
-        worktree: params.worktree,
-        agent: params.agent,
-        caller: params.caller,
-        purpose: 'inline-chat',
-        atRest: true,
-        ...(params.options ? { options: params.options } : {}),
-        ...(params.optionsMode ? { optionsMode: params.optionsMode } : {}),
-        ...(params.firstMessage ? { firstMessage: params.firstMessage } : {}),
-        ...(params.userConversationName
-          ? { userConversationName: params.userConversationName }
-          : {}),
-        ...(params.beforeDelivery ? { beforeDelivery: params.beforeDelivery } : {})
-      }),
-    params.agent
+  const prepared = await runInlineChatPreCommit(params.signal, () =>
+    resolveUncommittedStructuredCreate(
+      () =>
+        prepareStructuredAgentSessionCreateForWorktree({
+          runtime: ctx.runtime,
+          ensureHost: () => Promise.resolve(params.host),
+          envelope: params.envelope,
+          worktree: params.worktree,
+          agent: params.agent,
+          caller: params.caller,
+          purpose: 'inline-chat',
+          atRest: true,
+          ...(params.options ? { options: params.options } : {}),
+          ...(params.optionsMode ? { optionsMode: params.optionsMode } : {}),
+          ...(params.firstMessage ? { firstMessage: params.firstMessage } : {}),
+          ...(params.userConversationName
+            ? { userConversationName: params.userConversationName }
+            : {}),
+          ...(params.prepareBeforeDelivery
+            ? { prepareBeforeDelivery: params.prepareBeforeDelivery }
+            : {}),
+          ...(params.beforeDelivery ? { beforeDelivery: params.beforeDelivery } : {})
+        }),
+      params.agent
+    )
   )
   if ('refusal' in prepared) {
+    throwIfInlineChatAborted(params.signal)
     throw new AgentSessionRefusalError(prepared.refusal)
   }
-  const commitResult = await commitStructuredAgentSessionCreate({
-    runtime: ctx.runtime,
-    caller: params.caller,
-    prepared: { ...prepared, tab: null },
-    activate: false
-  })
+  // Last pre-commit abort check: release prepared resources safely without masking AbortError.
+  if (params.signal?.aborted) {
+    await closePreparedForkSafely(prepared.attachParams.fork?.prepared, ctx.logger)
+    throwIfInlineChatAborted(params.signal)
+  }
+  let commitResult: Awaited<ReturnType<typeof commitStructuredAgentSessionCreate>>
+  try {
+    commitResult = await commitStructuredAgentSessionCreate({
+      runtime: ctx.runtime,
+      caller: params.caller,
+      prepared: { ...prepared, tab: null },
+      activate: false
+    })
+  } finally {
+    await closePreparedForkSafely(prepared.attachParams.fork?.prepared, ctx.logger)
+  }
   if (!commitResult.ok) {
     throw new AgentSessionRefusalError(commitResult.refusal)
   }
@@ -166,28 +201,36 @@ export async function commitTablessInlineChatFork(
     caller: StructuredAgentSessionCaller
     forkFrom: { sessionId: string; throughItemId: string }
     userConversationName?: string
+    signal?: AbortSignal
   }
 ): Promise<{ replayed: boolean }> {
-  const prepared = await resolveUncommittedStructuredCreate(
-    () =>
-      prepareStructuredAgentSessionCreateForWorktree({
-        runtime: ctx.runtime,
-        ensureHost: () => Promise.resolve(params.host),
-        envelope: params.envelope,
-        worktree: params.worktree,
-        agent: params.agent,
-        caller: params.caller,
-        forkFrom: params.forkFrom,
-        purpose: 'inline-chat',
-        atRest: true,
-        ...(params.userConversationName
-          ? { userConversationName: params.userConversationName }
-          : {})
-      }),
-    params.agent
+  const prepared = await runInlineChatPreCommit(params.signal, () =>
+    resolveUncommittedStructuredCreate(
+      () =>
+        prepareStructuredAgentSessionCreateForWorktree({
+          runtime: ctx.runtime,
+          ensureHost: () => Promise.resolve(params.host),
+          envelope: params.envelope,
+          worktree: params.worktree,
+          agent: params.agent,
+          caller: params.caller,
+          forkFrom: params.forkFrom,
+          purpose: 'inline-chat',
+          atRest: true,
+          ...(params.userConversationName
+            ? { userConversationName: params.userConversationName }
+            : {})
+        }),
+      params.agent
+    )
   )
   if ('refusal' in prepared) {
+    throwIfInlineChatAborted(params.signal)
     throw new AgentSessionRefusalError(prepared.refusal)
+  }
+  if (params.signal?.aborted) {
+    await closePreparedForkSafely(prepared.attachParams.fork?.prepared, ctx.logger)
+    throwIfInlineChatAborted(params.signal)
   }
   let commitResult: Awaited<ReturnType<typeof commitStructuredAgentSessionCreate>>
   try {
@@ -198,55 +241,11 @@ export async function commitTablessInlineChatFork(
       activate: false
     })
   } finally {
-    await prepared.attachParams.fork?.prepared.close()
+    await closePreparedForkSafely(prepared.attachParams.fork?.prepared, ctx.logger)
   }
   if (!commitResult.ok) {
     throw new AgentSessionRefusalError(commitResult.refusal)
   }
   invalidateInlineChatBridgeIndex(ctx.domainDbPath, params.host)
   return { replayed: commitResult.replayed }
-}
-
-/** Roll back a newly created Orca session when `inline-chats.db` failed to record it. */
-export async function rollbackNewlyCreatedSession(
-  ctx: InlineChatSessionCreationContext,
-  sessionId: string,
-  host: StructuredAgentSessionHost
-): Promise<void> {
-  if (safeReadInlineChatThreadBySession(ctx.db, sessionId)) {
-    return
-  }
-  try {
-    const outcome = await ctx.deleteSession(sessionId)
-    if (outcome.outcome === 'refused' && outcome.reason !== 'not-found') {
-      ctx.logger.warn(
-        `[inline-chat] Rollback deleteOrcaChat refused for orphan session ${sessionId}: ${outcome.reason}`
-      )
-    }
-  } catch (rollbackError) {
-    ctx.logger.warn(
-      `[inline-chat] Rollback deleteOrcaChat threw for orphan session ${sessionId}:`,
-      rollbackError
-    )
-  } finally {
-    invalidateInlineChatBridgeIndex(ctx.domainDbPath, host)
-  }
-}
-
-/** Persist to `inline-chats.db` or immediately roll back a newly created (non-replayed) Orca session via `deleteOrcaChat`. */
-export async function persistInlineChatOrRollback<T>(
-  ctx: InlineChatSessionCreationContext,
-  sessionId: string,
-  host: StructuredAgentSessionHost,
-  replayed: boolean,
-  write: () => T
-): Promise<T> {
-  try {
-    return write()
-  } catch (error) {
-    if (!replayed) {
-      await rollbackNewlyCreatedSession(ctx, sessionId, host)
-    }
-    throw error
-  }
 }

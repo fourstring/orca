@@ -116,14 +116,14 @@ export class AgentSessionStoreTransactions {
   record<C extends AgentSessionRecordCommand>(
     sessionId: string,
     command: C,
-    check?: () => void
+    check?: () => void | Promise<void>
   ): Promise<AgentSessionRecordCommandResult<C>> {
     return this.executeMutation({ kind: 'record', sessionId, command }, check)
   }
 
   command<C extends AgentSessionStoreCommand>(
     command: C,
-    check?: () => void
+    check?: () => void | Promise<void>
   ): Promise<AgentSessionStoreCommandResult<C>> {
     return this.executeMutation({ kind: 'command', command }, check)
   }
@@ -132,17 +132,21 @@ export class AgentSessionStoreTransactions {
     return { incarnation: agentSessionRuntimeIncarnation(), ends: this.published.runtimeEnds }
   }
 
-  private executeMutation<T>(input: AgentSessionStoreMutation, check?: () => void): Promise<T> {
+  private executeMutation<T>(
+    input: AgentSessionStoreMutation,
+    check?: () => void | Promise<void>
+  ): Promise<T> {
     const run = this.queue.then(async () => {
-      check?.()
+      const pending = check?.()
+      if (pending) {
+        await pending
+      }
       if (this.readOnly && input.kind === 'command' && input.command.kind === 'restart') {
         const next = copyAgentSessionStoreCache(this.published)
         const result = applyAgentSessionStoreCommand(next, input.command)
         attributeAgentSessionRuntime(this.published, next)
         if (result instanceof Map) {
-          for (const id of result.keys()) {
-            result.set(id, next.records.get(id))
-          }
+          result.forEach((_v, id) => result.set(id, next.records.get(id)))
         }
         this.publish(next, this.published, agentSessionStoreRowChanges(this.published, next))
         // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: executeMutation preserves the command/result correlation enforced by its typed public entry points.
@@ -150,10 +154,7 @@ export class AgentSessionStoreTransactions {
       }
       assertJournalChatReadable(this.readOnly)
       const [result] = await this.journalDatabase.effects([
-        {
-          kind: 'store',
-          mutation: { input, runtime: this.runtimeStamp() }
-        }
+        { kind: 'store', mutation: { input, runtime: this.runtimeStamp() } }
       ])
       const [store] = this.publishResults([result])
       // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the store effect returns the result of this exact typed mutation.
@@ -213,11 +214,7 @@ export class AgentSessionStoreTransactions {
           effects: [
             {
               kind: 'store',
-              mutation: {
-                input: effective,
-                at: context.savedAt,
-                runtime: this.runtimeStamp()
-              }
+              mutation: { input: effective, at: context.savedAt, runtime: this.runtimeStamp() }
             }
           ],
           adopt,
@@ -284,39 +281,41 @@ export class AgentSessionStoreTransactions {
     writes: AgentSessionStoreRowWrites | null,
     adopt?: () => void
   ): void {
-    if (writes) {
-      const heldBefore =
-        this.published.records.size > 0 || this.published.unreadableRecords.size > 0
-      const changes = agentSessionStoreCacheChanges(published, draft, writes)
-      if (changes.senderIdentity) {
-        this.senderIdentityRevision++
-      }
-      if (changes.lineage) {
-        this.lineage = {}
-        this.clearIndex.applyCommitted(published, draft, writes.records)
-      }
-      if (adopt) {
-        adopt()
-      } else {
-        this.published = draft
-      }
-      this.leaseHolders.applyCommitted(this.published, writes.records)
-      this.keyIndexes.applyCommitted(
-        published,
-        this.published,
-        writes.records,
-        published.unreadableRecords !== draft.unreadableRecords
-      )
-      notifyAgentSessionStoreCacheChanges(published, draft, writes)
-      for (const id of changes.deaths) {
-        this.deathEvidenceListeners.forEach((listener) => listener(id))
-      }
-      // Cleanup can delete the last chat, so held flips both ways.
-      const heldNow = this.published.records.size > 0 || this.published.unreadableRecords.size > 0
-      if (heldBefore !== heldNow) {
-        this.heldChangeListeners.forEach((listener) => listener())
-      }
-      this.recordsChanged.notify(writes, published, draft, this.journalDatabase.stateDirectory)
+    if (!writes) {
+      return
     }
+    const heldBefore = this.published.records.size > 0 || this.published.unreadableRecords.size > 0
+    const { upsert, remove, unreadableUpsert, unreadableRemove } = writes.records
+    const effectiveRecords = {
+      upsert,
+      remove: [
+        ...remove,
+        ...(unreadableUpsert?.map(([id]) => id) ?? []),
+        ...(unreadableRemove?.filter((id) => !draft.records.has(id)) ?? [])
+      ]
+    }
+    const changes = agentSessionStoreCacheChanges(published, draft, writes)
+    if (changes.senderIdentity) {
+      this.senderIdentityRevision++
+    }
+    if (changes.lineage) {
+      this.lineage = {}
+      this.clearIndex.applyCommitted(published, draft, writes.records)
+    }
+    if (adopt) {
+      adopt()
+    } else {
+      this.published = draft
+    }
+    this.leaseHolders.applyCommitted(this.published, effectiveRecords)
+    const unreadableChanged = published.unreadableRecords !== draft.unreadableRecords
+    this.keyIndexes.applyCommitted(published, this.published, effectiveRecords, unreadableChanged)
+    notifyAgentSessionStoreCacheChanges(published, draft, writes)
+    changes.deaths.forEach((id) => this.deathEvidenceListeners.forEach((l) => l(id)))
+    const heldNow = this.published.records.size > 0 || this.published.unreadableRecords.size > 0
+    if (heldBefore !== heldNow) {
+      this.heldChangeListeners.forEach((listener) => listener())
+    }
+    this.recordsChanged.notify(writes, published, draft, this.journalDatabase.stateDirectory)
   }
 }

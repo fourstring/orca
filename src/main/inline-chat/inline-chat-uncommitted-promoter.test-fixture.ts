@@ -1,67 +1,40 @@
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect } from 'vitest'
+import type Database from '../sqlite/sync-database'
+import type { AgentSessionStoreCommand } from '../runtime/agent-session/records/agent-session-store-command'
+import { JournalForkStages } from '../native-chat/agent-session-journal/journal-fork-stages'
+import { JournalSqlBatch } from '../native-chat/agent-session-journal/journal-sql-batch'
+import { JournalSqlCommand } from '../native-chat/agent-session-journal/journal-sql-command'
+import { applyJournalSqlWriteRequest } from '../native-chat/agent-session-journal/journal-sql-write-request'
+import type { AgentSessionRecordStore } from '../runtime/agent-session/records/agent-session-record-store'
+import type { RuntimeStore } from '../runtime/construction/runtime-store-contract'
+import type { OrcaRuntimeService } from '../runtime/orca-runtime'
+import { createBotUsageLimitHoldChecker } from '../workspaces/cleanup/workspace-cleanup-bot-usage-limit'
+import { decideWorkspaceCleanups } from '../workspaces/cleanup/workspace-cleanup-removal-step'
+import {
+  buildCleanupHoldSuite,
+  makeDb,
+  makeTempDir,
+  runGit
+} from './inline-chat-trunk-keep-alive.test-fixture'
 import {
   classifyInlineChatAnchorForCreate,
-  invalidateInlineChatAnchorResolverCaches,
   resolveInlineChatAnchorsForFile,
   type InlineChatPromoteUncommittedHook
 } from './inline-chat-anchor-resolver'
-import { openInlineChatDatabase, type InlineChatDatabase } from './inline-chat-database'
-import {
-  invalidateInlineChatRepoIdentityCache,
-  resolveInlineChatRepoIdentity,
-  type InlineChatGitRepoIdentity
-} from './inline-chat-repo-identity'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
+import { resolveInlineChatRepoIdentity } from './inline-chat-repo-identity'
 import { promoteUncommittedInlineChatAnchors } from './inline-chat-uncommitted-promoter'
 
-export const GIT_AVAILABLE = (() => {
-  try {
-    execFileSync('git', ['--version'], { stdio: 'ignore' })
-    return true
-  } catch {
-    return false
-  }
-})()
-
-const GIT_CONFIG_ARGS = [
-  '-c',
-  'user.name=Test User',
-  '-c',
-  'user.email=test@example.com',
-  '-c',
-  'commit.gpgsign=false',
-  '-c',
-  'core.autocrlf=false'
-]
-
-const tempRoots: string[] = []
-const openDatabases: InlineChatDatabase[] = []
+export {
+  anchored as anchoredRange,
+  GIT_AVAILABLE,
+  cleanupKeepAliveTestCase as cleanupPromoterTestAfterEach,
+  cleanupKeepAliveTempDirs as cleanupPromoterTestAfterAll,
+  runGit
+} from './inline-chat-trunk-keep-alive.test-fixture'
 let sessionCounter = 0
-
-export function cleanupPromoterTestAfterEach(): void {
-  for (const db of openDatabases.splice(0)) {
-    db.close()
-  }
-  invalidateInlineChatRepoIdentityCache()
-  invalidateInlineChatAnchorResolverCaches(null, { clearImmutable: true })
-}
-
-export function cleanupPromoterTestAfterAll(): void {
-  for (const root of tempRoots) {
-    rmSync(root, { recursive: true, force: true })
-  }
-}
-
-export function runGit(args: string[], cwd: string): string {
-  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C', LANGUAGE: 'en' }
-  delete env.GIT_DIR
-  delete env.GIT_WORK_TREE
-  delete env.GIT_INDEX_FILE
-  return execFileSync('git', [...GIT_CONFIG_ARGS, ...args], { cwd, encoding: 'utf8', env }).trim()
-}
 
 export function writeRepoFile(repoDir: string, relPath: string, content: string | Buffer): void {
   const absPath = join(repoDir, ...relPath.split('/'))
@@ -69,11 +42,8 @@ export function writeRepoFile(repoDir: string, relPath: string, content: string 
   writeFileSync(absPath, content)
 }
 
-export function commitFiles(
-  repoDir: string,
-  files: Record<string, string | Buffer>,
-  msg: string
-): string {
+type RepoFiles = Record<string, string | Buffer>
+export function commitFiles(repoDir: string, files: RepoFiles, msg: string): string {
   for (const [relPath, content] of Object.entries(files)) {
     writeRepoFile(repoDir, relPath, content)
   }
@@ -87,19 +57,6 @@ export const r = (startLine: number, startCol: number, endLine: number, endCol: 
   startCol,
   endLine,
   endCol
-})
-
-export const anchoredRange = (
-  currentStartLine: number,
-  currentStartCol: number,
-  currentEndLine: number,
-  currentEndCol: number
-) => ({
-  kind: 'anchored' as const,
-  currentStartLine,
-  currentStartCol,
-  currentEndLine,
-  currentEndCol
 })
 
 export function makeThreadInput(
@@ -117,10 +74,7 @@ export function makeThreadInput(
   }
 }
 
-export async function resolveGitIdentity(
-  repoDir: string,
-  filePath: string
-): Promise<InlineChatGitRepoIdentity> {
+export async function resolveGitIdentity(repoDir: string, filePath: string) {
   const identity = await resolveInlineChatRepoIdentity(repoDir, filePath)
   if (identity.kind !== 'git') {
     throw new Error(`Expected git identity, got ${identity.kind}`)
@@ -128,22 +82,15 @@ export async function resolveGitIdentity(
   return identity
 }
 
-export function createPromoterTestRepo(
+export async function createPromoterTestRepo(
   files?: Record<string, string>,
-  options: { message?: string; db?: InlineChatDatabase; worktreeKey?: string } = {}
+  options: { message?: string; db?: InlineChatDatabaseClient; worktreeKey?: string } = {}
 ) {
-  const repoDir = mkdtempSync(join(tmpdir(), 'orca-ic-promoter-'))
-  tempRoots.push(repoDir)
+  const repoDir = makeTempDir('orca-ic-promoter-')
   runGit(['init'], repoDir)
   runGit(['symbolic-ref', 'HEAD', 'refs/heads/main'], repoDir)
   const headSha = files ? commitFiles(repoDir, files, options.message ?? 'initial commit') : null
-  const db =
-    options.db ??
-    (() => {
-      const created = openInlineChatDatabase(':memory:')
-      openDatabases.push(created)
-      return created
-    })()
+  const db = options.db ?? (await makeDb())
   const defaultWt = options.worktreeKey ?? 'wt2:main'
 
   return {
@@ -152,8 +99,7 @@ export function createPromoterTestRepo(
     headSha,
     git: (args: string[]) => runGit(args, repoDir),
     write: (relPath: string, content: string | Buffer) => writeRepoFile(repoDir, relPath, content),
-    commit: (nextFiles: Record<string, string | Buffer>, msg: string) =>
-      commitFiles(repoDir, nextFiles, msg),
+    commit: (nextFiles: RepoFiles, msg: string) => commitFiles(repoDir, nextFiles, msg),
     amend: (relPath: string, content: string, msg: string) => {
       writeRepoFile(repoDir, relPath, content)
       runGit(['add', relPath], repoDir)
@@ -204,7 +150,7 @@ export function createPromoterTestRepo(
         selectedRawText: text,
         ownerWorktreeKey: defaultWt
       })
-      return db.reanchorAnchor({
+      const mutated = await db.reanchorAnchor({
         anchorId,
         remoteKeys: classified.remoteKeys,
         anchorKind: 'uncommitted',
@@ -212,16 +158,14 @@ export function createPromoterTestRepo(
         baseCommitSha: baseSha,
         ownerWorktreeKey: defaultWt,
         anchorFilePath: filePath,
-        startLine: line,
-        startCol: 1,
-        endLine: line,
-        endCol: text.length + 1,
+        ...r(line, 1, line, text.length + 1),
         selectedRawText: text,
         selectedLinesSha256: classified.selectedLinesSha256,
         contextBefore: classified.contextBefore,
         contextAfter: classified.contextAfter,
         ...(updatedAt !== undefined ? { updatedAt } : {})
-      })!.anchor
+      })
+      return mutated!.anchor
     },
     resolve: (
       filePath: string,
@@ -240,5 +184,129 @@ export function createPromoterTestRepo(
         currentWorktreeKey: extra.worktreeKey ?? defaultWt,
         hooks: { promoteUncommitted: extra.promoter ?? promoteUncommittedInlineChatAnchors }
       })
+  }
+}
+
+export const assertAllCleanupViewsUnverified = (store: AgentSessionRecordStore) =>
+  assertCleanupViews(store, 'unverified')
+
+export function spySelectPlans(db: Database) {
+  const rawPrepare = db.prepare.bind(db)
+  const plans: string[] = []
+  db.prepare = (sql) => {
+    const stmt = rawPrepare(sql)
+    if (!/^\s*SELECT\b/i.test(sql)) {
+      return stmt
+    }
+    const inspect = (args: Parameters<typeof stmt.all>) => {
+      const rows = rawPrepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args)
+      plans.push(rows.map((row) => String(row.detail)).join(' | '))
+    }
+    return {
+      get: (...args) => (inspect(args), stmt.get(...args)),
+      all: (...args) => (inspect(args), stmt.all(...args)),
+      run: (...args) => stmt.run(...args),
+      iterate: (...args) => stmt.iterate(...args),
+      setReadBigInts: (enabled) => stmt.setReadBigInts(enabled)
+    }
+  }
+  return { rawPrepare, plans }
+}
+
+export async function runGuardedEffects(
+  database: Database,
+  groups: AgentSessionStoreCommand[][],
+  afterApply?: (id: number) => void
+) {
+  const stateDirectory = '/state'
+  const forks = new JournalForkStages(database, stateDirectory)
+  const context = {
+    database,
+    forks,
+    stateDirectory,
+    executor: new JournalSqlCommand(database, stateDirectory, forks),
+    legacyCustody: undefined,
+    destinationCurrent: () => true
+  }
+  const requests = groups.map((commands, id) => {
+    const effects = commands.map((command) => ({
+      kind: 'store' as const,
+      mutation: { input: { kind: 'command' as const, command } }
+    }))
+    return { id, command: { type: 'effects' as const, effects } }
+  })
+  const { outcomes } = await new JournalSqlBatch(database).run(requests, async (request) => {
+    const result = await applyJournalSqlWriteRequest(context, request)
+    afterApply?.(request.id)
+    return result.type === 'effects' ? result.results : []
+  })
+  return outcomes.flatMap((outcome) => (outcome.committed ? outcome.value : [outcome.error]))
+}
+
+export async function assertCleanupViews(
+  store: AgentSessionRecordStore,
+  expected: 'waiting' | 'none' | 'unverified',
+  change?: () => Promise<void>,
+  includeUnscoped = false,
+  initial: 'none' | 'unverified' = 'none'
+) {
+  const { repo, targets, candidates } =
+    expected === 'unverified' && !includeUnscoped
+      ? buildCleanupHoldSuite()
+      : buildCleanupHoldSuite('c:\\repo\\x')
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal RuntimeStore for usage-limit checker.
+  const runtimeStore = {
+    getRepos: () => [repo],
+    getSettings: () => ({}),
+    getProjects: () => []
+  } as unknown as RuntimeStore
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: idle runtime stub for decideWorkspaceCleanups.
+  const runtime = {
+    listTerminals: async () => ({ terminals: [], truncated: false }),
+    getLocalProvider: () => ({ listProcesses: async () => [] })
+  } as unknown as OrcaRuntimeService
+  const base = {
+    getRecord: store.getRecord,
+    listVisibleSessionIds: store.listVisibleSessionIds,
+    listBackgroundSessionIds: store.listBackgroundSessionIds,
+    isSessionTabVisible: store.isSessionTabVisible,
+    isSessionInBackground: store.isSessionInBackground,
+    listWorkspaceSessions: store.listWorkspaceSessions,
+    isSessionUnreadable: store.isSessionUnreadable,
+    hasUnreadableOpenHoldForWorkspace: store.hasUnreadableOpenHoldForWorkspace
+  }
+  const subscribed = { ...base, onRecordsChanged: store.onRecordsChanged }
+  const views = [subscribed, store, base]
+  const unscoped = { ...base, hasUnreadableOpenHoldForWorkspace: undefined }
+  const fallback = { ...unscoped, onRecordsChanged: store.onRecordsChanged }
+  const keyed = { ...fallback, conversationsKeyedBy: store.conversationsKeyedBy }
+  const extra = [unscoped, fallback, keyed]
+  const checkers = (includeUnscoped ? [...views, ...extra] : views).map((view) =>
+    createBotUsageLimitHoldChecker({
+      store: runtimeStore,
+      getHost: () => ({
+        deps: { store: view },
+        usageLimitContinue: { readCleanupUsageLimitWait: async () => 'waiting' }
+      })
+    })
+  )
+  try {
+    if (change) {
+      for (const checker of checkers) {
+        expect(await checker.checkWorkspace({ ...targets[0]!, repo })).toBe(initial)
+      }
+      await change()
+    }
+    for (const checker of checkers) {
+      const checks = await Promise.all(targets.map((t) => checker.checkWorkspace({ ...t, repo })))
+      expect(checks).toEqual(targets.map(() => expected))
+      const options = { store: runtimeStore, usageLimitChecker: checker }
+      const res = await decideWorkspaceCleanups(runtime, candidates, 1e10, options)
+      const cause = expected === 'waiting' ? 'bot-work-active' : 'bot-storage-unverified'
+      const decision = expected === 'none' ? { action: 'delete' } : { action: 'keep', cause }
+      expect(res).toEqual(targets.map(() => ({ ...decision, reason: 'merged' })))
+    }
+  } finally {
+    checkers.forEach((checker) => checker.dispose())
   }
 }

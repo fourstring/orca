@@ -8,13 +8,20 @@ import {
   resolveInlineChatAnchorsForFile,
   type InlineChatKeepAliveOnTrunkHook
 } from './inline-chat-anchor-resolver'
-import { openInlineChatDatabase, type InlineChatDatabase } from './inline-chat-database'
+import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
+import {
+  closeInlineChatDbStores,
+  openInProcessInlineChatDatabase
+} from './db-worker/inline-chat-db-worker.test-fixture'
 import {
   invalidateInlineChatRepoIdentityCache,
   resolveInlineChatRepoIdentity,
   type InlineChatGitRepoIdentity
 } from './inline-chat-repo-identity'
 import { keepAliveInlineChatAnchorsOnTrunk } from './inline-chat-trunk-keep-alive'
+import type { Repo } from '../../shared/repository/repo-types'
+import { getDefaultWorkspaceCleanupRules } from '../../shared/workspace-cleanup/workspace-cleanup-policy'
+import type { WorkspaceCleanupWorkspace } from '../workspaces/cleanup/workspace-cleanup-run-evidence'
 
 export const GIT_AVAILABLE = (() => {
   try {
@@ -43,7 +50,7 @@ export const EMPTY_PREDICATES = {
 }
 
 const tempRoots: string[] = []
-const openDatabases: InlineChatDatabase[] = []
+const openDatabases: { dispose: () => Promise<void> }[] = []
 let sessionCounter = 0
 
 export function makeTempDir(prefix: string): string {
@@ -52,16 +59,20 @@ export function makeTempDir(prefix: string): string {
   return dir
 }
 
-export function makeDb(now?: () => number): InlineChatDatabase {
-  const db = openInlineChatDatabase(':memory:', now ? { now } : {})
-  openDatabases.push(db)
+export async function makeDb(now?: () => number): Promise<InlineChatDatabaseClient> {
+  const { client, db } = await openInProcessInlineChatDatabase(':memory:', now ? { now } : {})
+  openDatabases.push({
+    dispose: async () => {
+      await db.close()
+      client.dispose()
+    }
+  })
   return db
 }
 
-export function cleanupKeepAliveTestCase(): void {
-  for (const db of openDatabases.splice(0)) {
-    db.close()
-  }
+export async function cleanupKeepAliveTestCase(): Promise<void> {
+  await Promise.all(openDatabases.splice(0).map((entry) => entry.dispose()))
+  closeInlineChatDbStores()
   invalidateInlineChatRepoIdentityCache()
   invalidateInlineChatAnchorResolverCaches(null, { clearImmutable: true })
 }
@@ -137,7 +148,7 @@ export async function resolveGitIdentity(
 }
 
 export async function createAnchor(
-  db: InlineChatDatabase,
+  db: InlineChatDatabaseClient,
   repoDir: string,
   filePath: string,
   range: [number, number, number, number],
@@ -156,7 +167,7 @@ export async function createAnchor(
     ownerWorktreeKey: worktreeKey
   })
   sessionCounter += 1
-  const created = db.createAnchorAndThread(classified, {
+  const created = await db.createAnchorAndThread(classified, {
     sessionId: `session-ka-${sessionCounter}`,
     forkKind: 'root',
     originWorkspaceId: 'ws-ka',
@@ -167,7 +178,7 @@ export async function createAnchor(
 }
 
 export async function setupSquashMergedMain(
-  db: InlineChatDatabase,
+  db: InlineChatDatabaseClient,
   filePath: string,
   baseContent: string,
   featContent: string,
@@ -191,7 +202,7 @@ export async function setupSquashMergedMain(
 }
 
 export const resolveWt = (
-  db: InlineChatDatabase,
+  db: InlineChatDatabaseClient,
   workspaceRoot: string,
   filePath: string,
   headSha: string | null,
@@ -207,8 +218,8 @@ export const resolveWt = (
     ...extra
   })
 
-export function seedTracking(
-  db: InlineChatDatabase,
+export async function seedTracking(
+  db: InlineChatDatabaseClient,
   anchorId: string,
   repoCommonDirKey: string,
   branchRef: string,
@@ -216,8 +227,8 @@ export function seedTracking(
   trackingFilePath: string,
   lines: [number, number],
   updatedAt: number
-): void {
-  db.upsertTrunkTracking(
+): Promise<void> {
+  await db.upsertTrunkTracking(
     {
       anchorId,
       repoCommonDirKey,
@@ -261,3 +272,51 @@ export const anchored = (sL: number, sC: number, eL: number, eC: number) => ({
 
 export const gitExitError = (code: number, message: string): Error & { code: number } =>
   Object.assign(new Error(message), { code })
+
+export function buildCleanupHoldSuite(...paths: string[]) {
+  const repo: Repo = { id: 'repo', path: 'C:/Repo', displayName: 'r', badgeColor: '#0', addedAt: 0 }
+  const targets = (
+    paths.length
+      ? paths
+      : [
+          '\\\\wsl$\\Ubuntu\\home\\user\\repo',
+          '\\\\wsl.localhost\\Ubuntu\\home\\user\\repo',
+          '//wsl.localhost/ubuntu/home/user/repo',
+          '\\\\?\\UNC\\wsl$\\Ubuntu\\home\\user\\repo',
+          '\\\\wsl$\\Debian\\home\\user\\repo',
+          'C:/Repo/Other'
+        ]
+  ).map((path) => ({ worktreeId: `repo::${path}`, path }))
+  const rules = { ...getDefaultWorkspaceCleanupRules(), merged: { enabled: true } }
+  const candidates: WorkspaceCleanupWorkspace[] = targets.map((t) => ({
+    ref: { ...t, repoId: 'repo', repoName: 'r', displayName: 'f', branch: 'f' },
+    repo,
+    policy: { source: 'global', inactiveActionSupported: false, rules },
+    input: {
+      reasons: ['merged'],
+      blockers: [],
+      lastActivityAt: 0,
+      git: { clean: true, upstreamAhead: 0, upstreamBehind: 0, checkedAt: 1e10 }
+    },
+    paneAgentStates: new Map(),
+    removing: false,
+    identity: `id:${t.worktreeId}`,
+    folderSiblings: [],
+    localFolderKey: null,
+    findPairedHeldFolders: async () => new Set(),
+    readPairedFolderChildren: async () => ({ complete: true, children: [] })
+  }))
+  return { repo, targets, candidates }
+}
+
+const [r14A, r14C, r14D, r14E, r14F] = ['1', '3', '4', '5', '6'].map(
+  (n) => `${n.repeat(8)}-${n.repeat(4)}-4${n.repeat(3)}-8${n.repeat(3)}-${n.repeat(12)}`
+)
+export const R14_TAB_CHATS = { a: r14A, c: r14C, d: r14D, e: r14E, f: r14F }
+export const r14TabRows = (
+  enc: (id: string, ws: string, distro: string | null) => string
+): [string, string][] => [
+  [r14A, enc(r14A, 'repo::\\\\wsl$\\Ubuntu\\home\\user\\repo', 'Ubuntu')],
+  [r14C, enc(r14C, 'repo::C:/Repo/Other', null)],
+  [r14D, enc(r14D, 'repo::C:/Repo/Other', null)]
+]

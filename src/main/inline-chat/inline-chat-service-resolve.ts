@@ -60,18 +60,21 @@ export async function resolveInlineChatServiceForFile(
   if (repoIdentity.kind === 'unavailable') {
     return buildEmptyAnchorResolutionResult(identitySummary)
   }
-  const db = ctx.runtimeState.openDatabaseIfExists()
+  const db = await ctx.runtimeState.openDatabaseIfExists()
   if (!db) {
     return buildEmptyAnchorResolutionResult(identitySummary)
   }
-  const initialItems = db.listAnchorsForRepo(repoIdentity.repoCommonDirKey, repoIdentity.remoteKeys)
+  const initialItems = await db.listAnchorsForRepo(
+    repoIdentity.repoCommonDirKey,
+    repoIdentity.remoteKeys
+  )
   if (initialItems.length === 0) {
     return buildEmptyAnchorResolutionResult(identitySummary)
   }
 
   const sameRuntimeHost = ctx.runtimeState.getSameRuntimeHost()
   ctx.runtimeState.scheduleOrphanSweepIfReady(sameRuntimeHost)
-  const prunedCount = reconcileRepoThreadsSafely({
+  const prunedCount = await reconcileRepoThreadsSafely({
     items: initialItems,
     sameRuntimeHost,
     maintenance: ctx.runtimeState.ensureMaintenance(db),
@@ -81,14 +84,14 @@ export async function resolveInlineChatServiceForFile(
   })
   const activeItems =
     prunedCount > 0
-      ? db.listAnchorsForRepo(repoIdentity.repoCommonDirKey, repoIdentity.remoteKeys)
+      ? await db.listAnchorsForRepo(repoIdentity.repoCommonDirKey, repoIdentity.remoteKeys)
       : initialItems
   if (activeItems.length === 0) {
     return buildEmptyAnchorResolutionResult(identitySummary)
   }
 
   const remainingThreads = activeItems.flatMap((item) => item.threads)
-  const metadataBySession = readInlineChatSessionMetadataBatch(
+  const metadataBySession = await readInlineChatSessionMetadataBatch(
     remainingThreads.map((thread) => thread.sessionId),
     ctx.runtimeState.metadataContext()
   )

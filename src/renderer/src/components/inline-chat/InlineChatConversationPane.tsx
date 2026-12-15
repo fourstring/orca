@@ -65,7 +65,7 @@ import { getRuntimeEnvironmentRevision } from '@/runtime/rpc/environment-revisio
 import type { InlineChatFloatingWindowState } from '@/store/slices/inline-chat/inline-chat-store-types'
 import { InlineChatComposer } from './InlineChatComposer'
 import { inlineChatBoundaryKey } from './inline-chat-floating-owner'
-import { useInlineChatForkSurface } from './inline-chat-fork-surface'
+import { useInlineChatForkSurface } from './inline-chat-floating-fork-mutation'
 import { updateInlineChatComposer } from './inline-chat-send'
 import { InlineChatQueuedEdit } from './InlineChatQueuedEdit'
 

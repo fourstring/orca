@@ -139,18 +139,20 @@ export function createInlineChatWorktreeBaseRefResolver(
   worktreeContext: Pick<ResolvedInlineChatWorktreeContext, 'workspaceRoot' | 'worktreeBaseRef'>,
   platform: NodeJS.Platform = process.platform
 ): WorktreeBaseRefResolver {
-  return (repoIdentity: InlineChatGitRepoIdentity): string | null => {
+  return async (repoIdentity: InlineChatGitRepoIdentity): Promise<string | null> => {
     if (!worktreeContext.worktreeBaseRef) {
       return null
     }
-    const normalizedWorkspace = normalizeInlineChatIdentityPath(worktreeContext.workspaceRoot, {
-      platform,
-      wslDistro: repoIdentity.wslDistro
-    })
-    const normalizedRepoRoot = normalizeInlineChatIdentityPath(repoIdentity.repoRoot, {
-      platform,
-      wslDistro: repoIdentity.wslDistro
-    })
+    const [normalizedWorkspace, normalizedRepoRoot] = await Promise.all([
+      normalizeInlineChatIdentityPath(worktreeContext.workspaceRoot, {
+        platform,
+        wslDistro: repoIdentity.wslDistro
+      }),
+      normalizeInlineChatIdentityPath(repoIdentity.repoRoot, {
+        platform,
+        wslDistro: repoIdentity.wslDistro
+      })
+    ])
     return normalizedWorkspace === normalizedRepoRoot ? worktreeContext.worktreeBaseRef : null
   }
 }

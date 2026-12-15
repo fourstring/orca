@@ -1,8 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   chatAsksNoApprovals,
-  isNativeChatAgent,
-  type NativeChatAgent
+  isNativeChatAgent
 } from '../../../../shared/agent-launch/permissions/agent-chat-permission-support'
 import { createNonSecureContextUuid } from '../../../../shared/identifiers/non-secure-context-uuid'
 import type {
@@ -25,7 +24,11 @@ import {
 } from './inline-chat-floating-owner'
 import { formatInlineChatLineRange } from './inline-chat-thread-tree'
 import { canSubmitInlineChatDraft, isCurrentInlineChatDraft } from './inline-chat-submit-selection'
-import { extractInlineChatActionError } from './inline-chat-window-header-errors'
+import {
+  buildInlineChatBranchAgentFields,
+  extractInlineChatActionError,
+  runInlineChatForkMutation
+} from './inline-chat-floating-fork-mutation'
 import { useInlineChatFloatingProjection } from './use-inline-chat-floating-projection'
 
 const Conversation = lazy(async () => ({
@@ -242,26 +245,26 @@ function FloatingChat({
       clientOperationId: operation
     }
     const options = { hostId: win.hostId, selectForkIf: canWrite }
-    try {
-      const state = useAppStore.getState()
-      if (thread.isForeignWorktree) {
-        await state.branchInlineChatInWorkspace(
-          { ...params, throughItemId, ...branchAgent(agent) },
-          options
-        )
-      } else if (throughItemId) {
-        await state.forkInlineChat({ ...params, throughItemId }, options)
+    await runInlineChatForkMutation({
+      isForeignWorktree: thread.isForeignWorktree,
+      throughItemId,
+      params,
+      branchAgentFields: buildInlineChatBranchAgentFields(agent),
+      options,
+      onError: (cause) => {
+        if (current()) {
+          setError(extractInlineChatActionError(cause) ?? copy.sendFailed)
+        }
+      },
+      onFinally: () => {
+        if (forkIntent.current) {
+          forkIntent.current.busy = false
+        }
+        if (mounted.current) {
+          setPending(null)
+        }
       }
-    } catch (cause) {
-      if (current()) {
-        setError(extractInlineChatActionError(cause) ?? copy.sendFailed)
-      }
-    } finally {
-      forkIntent.current.busy = false
-      if (mounted.current) {
-        setPending(null)
-      }
-    }
+    })
   }
   const parkedDraft = win.mode === 'thread' && !historyOnly ? win.parkedDraft : undefined
   const parkedError =
@@ -365,12 +368,6 @@ function FloatingChat({
       </Suspense>
     </InlineChatFloatingWindow>
   )
-}
-
-function branchAgent(agent: NativeChatAgent | null) {
-  return agent && !chatAsksNoApprovals(agent)
-    ? { agent, permissionMode: 'ask' as const }
-    : { agent: agent ?? undefined }
 }
 
 export function InlineChatFloatingHost(): React.JSX.Element | null {

@@ -27,19 +27,17 @@ export function isGitTimeoutError(error: unknown, signal?: AbortSignal): boolean
   if (!error || typeof error !== 'object') {
     return false
   }
-  const candidate = error as {
-    code?: unknown
-    killed?: unknown
-    timedOut?: unknown
-    signal?: unknown
-  }
-  if (candidate.code === 'ETIMEDOUT' || candidate.timedOut === true) {
+  const code = 'code' in error ? error.code : undefined
+  const timedOut = 'timedOut' in error ? error.timedOut : undefined
+  const errSignal = 'signal' in error ? error.signal : undefined
+  const killed = 'killed' in error ? error.killed : undefined
+  if (code === 'ETIMEDOUT' || timedOut === true) {
     return true
   }
-  if (candidate.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || candidate.signal === 'SIGKILL') {
+  if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || errSignal === 'SIGKILL') {
     return false
   }
-  return candidate.killed === true && !signal?.aborted
+  return killed === true && !signal?.aborted
 }
 
 export function isAbortError(error: unknown, signal?: AbortSignal): boolean {
@@ -47,6 +45,27 @@ export function isAbortError(error: unknown, signal?: AbortSignal): boolean {
     return false
   }
   return Boolean(signal?.aborted) || (error instanceof Error && error.name === 'AbortError')
+}
+
+export function createInlineChatAbortError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error && signal.reason.name === 'AbortError') {
+    return signal.reason
+  }
+  const message =
+    signal?.reason instanceof Error
+      ? signal.reason.message
+      : typeof signal?.reason === 'string' && signal.reason.length > 0
+        ? signal.reason
+        : 'Inline chat operation aborted'
+  const error = new Error(message)
+  error.name = 'AbortError'
+  return error
+}
+
+export function throwIfInlineChatAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw createInlineChatAbortError(signal)
+  }
 }
 
 export function isGenuineNotGitRepoError(error: unknown): boolean {
@@ -61,7 +80,7 @@ export function isMissingDirectoryError(error: unknown): boolean {
   if (isMissingCommandBinaryError(error)) {
     return false
   }
-  if (error && typeof error === 'object' && (error as { code?: unknown }).code === 'ENOENT') {
+  if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
     return true
   }
   return MISSING_DIR_TEXT_RE.test(readGitCommandFailureText(error))

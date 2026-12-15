@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs'
 import type { AgentSessionStatusSummary } from '../../shared/agent-session/agent-session-wire'
 import type { AgentJournalMessageItem } from '../../shared/agent-session/journal/agent-session-journal-types'
 import type { StructuredAgentSessionFirstMessage } from '../../shared/agent-session/lifecycle/operations/structured-agent-session-create'
@@ -10,12 +9,10 @@ import type {
 } from '../../shared/inline-chat/inline-chat-types'
 import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 import type { AgentSessionRecordStore } from '../runtime/agent-session/records/agent-session-record-store'
-import SyncDatabase from '../sqlite/sync-database'
+import { getSharedInlineChatDbWorkerClient } from './db-worker/inline-chat-db-worker-client'
 import type { InlineChatThreadRecord } from './inline-chat-database-types'
 import { supportsInlineChatPermissionMode } from './inline-chat-session-policy'
 
-const DOMAIN_READ_TIMEOUT_MS = 1_500
-const METADATA_QUERY_CHUNK_SIZE = 200
 export const INLINE_CHAT_TITLE_MAX_CHARS = 60
 
 export type InlineChatSessionMetadata = {
@@ -35,7 +32,7 @@ export type ReadInlineChatSessionMetadataBatchOptions = {
   logger?: Pick<Console, 'warn'>
 }
 
-const FIRST_SENTENCE_BOUNDARY_RE = /^(.+?(?:[.!?](?=\s|$)|[。！？]))(?:\s|$)/u
+const FIRST_SENTENCE_BOUNDARY_RE = /^(.+?(?:[.!?](?=\s|$)|[\u3002\uFF01\uFF1F]))(?:\s|$)/u
 
 /** Extract a sanitized first sentence truncated to at most `maxChars` Unicode codepoints. */
 export function deriveInlineChatFirstSentenceTitle(
@@ -98,107 +95,42 @@ export function projectInlineChatLiveState(
   return agentRunning ? 'working' : 'idle'
 }
 
-function hasSqliteTable(db: SyncDatabase, tableName: string): boolean {
-  return Boolean(
-    db
-      .prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?")
-      .get(tableName)
-  )
-}
-
-function queryDomainDbMetadata(
+async function queryDomainDbMetadataOffMain(
   domainDbPath: string,
   sessionIds: readonly string[],
   missingProviders: ReadonlySet<string>,
   logger: Pick<Console, 'warn'>
-): { providers: Map<string, string>; messageCounts: Map<string, number> } {
-  const providers = new Map<string, string>()
-  const messageCounts = new Map<string, number>()
-  if (sessionIds.length === 0 || !existsSync(domainDbPath)) {
-    return { providers, messageCounts }
-  }
-  let db: SyncDatabase | null = null
+): Promise<{ providers: Map<string, string>; messageCounts: Map<string, number> }> {
   try {
-    db = new SyncDatabase(domainDbPath, {
-      readonly: true,
-      fileMustExist: true,
-      timeout: DOMAIN_READ_TIMEOUT_MS
-    })
-    db.pragma('query_only = ON')
-    const hasRecords = missingProviders.size > 0 && hasSqliteTable(db, 'agent_session_records')
-    const hasJournal =
-      hasSqliteTable(db, 'journal_chat_state') && hasSqliteTable(db, 'journal_items')
-
-    if (hasRecords) {
-      const providerTargets = [...missingProviders]
-      for (let offset = 0; offset < providerTargets.length; offset += METADATA_QUERY_CHUNK_SIZE) {
-        const chunk = providerTargets.slice(offset, offset + METADATA_QUERY_CHUNK_SIZE)
-        const placeholders = chunk.map(() => '?').join(', ')
-        const rows = db
-          .prepare(
-            `SELECT session_id, json_extract(record_json, '$.provider') AS provider
-             FROM agent_session_records
-             WHERE session_id IN (${placeholders}) AND json_valid(record_json)`
-          )
-          .all(...chunk)
-        for (const row of rows) {
-          if (typeof row.session_id === 'string' && typeof row.provider === 'string') {
-            providers.set(row.session_id, row.provider)
-          }
-        }
-      }
+    const result = await getSharedInlineChatDbWorkerClient().readDomainSessionMetadata(
+      domainDbPath,
+      sessionIds,
+      [...missingProviders]
+    )
+    if (result.warning) {
+      logger.warn(
+        '[inline-chat] Failed to read session metadata from agent-session-domain.db:',
+        result.warning
+      )
     }
-
-    if (hasJournal) {
-      for (let offset = 0; offset < sessionIds.length; offset += METADATA_QUERY_CHUNK_SIZE) {
-        const chunk = sessionIds.slice(offset, offset + METADATA_QUERY_CHUNK_SIZE)
-        const placeholders = chunk.map(() => '?').join(', ')
-        const rows = db
-          .prepare(
-            `SELECT c.session_id AS session_id, COUNT(i.item_id) AS message_count
-             FROM journal_chat_state AS c
-             LEFT JOIN journal_items AS i
-               ON i.session_id = c.session_id
-              AND i.epoch = c.epoch
-              AND i.hidden = 0
-              AND i.root = 1
-              AND i.kind = 'message'
-              AND i.message_role IN ('user', 'assistant')
-             WHERE c.session_id IN (${placeholders})
-             GROUP BY c.session_id`
-          )
-          .all(...chunk)
-        for (const row of rows) {
-          if (typeof row.session_id === 'string') {
-            const count = Number(row.message_count ?? 0)
-            messageCounts.set(row.session_id, Number.isFinite(count) ? Math.max(0, count) : 0)
-          }
-        }
-      }
+    return {
+      providers: new Map(result.providers),
+      messageCounts: new Map(result.messageCounts)
     }
   } catch (error) {
     logger.warn(
       '[inline-chat] Failed to read session metadata from agent-session-domain.db:',
       error
     )
-  } finally {
-    try {
-      db?.close()
-    } catch (closeError) {
-      logger.warn(
-        '[inline-chat] Failed to close agent-session-domain.db metadata handle:',
-        closeError
-      )
-    }
+    return { providers: new Map<string, string>(), messageCounts: new Map<string, number>() }
   }
-  return { providers, messageCounts }
 }
 
 /** Batch-read live state, provider (`agentId`), permission support, and message counts for inline-chat sessions. */
-export function readInlineChatSessionMetadataBatch(
+export async function readInlineChatSessionMetadataBatch(
   sessionIds: readonly string[],
   options: ReadInlineChatSessionMetadataBatchOptions
-): Map<string, InlineChatSessionMetadata> {
+): Promise<Map<string, InlineChatSessionMetadata>> {
   const uniqueIds = [...new Set(sessionIds.filter((id) => id.length > 0))]
   const result = new Map<string, InlineChatSessionMetadata>()
   if (uniqueIds.length === 0) {
@@ -224,7 +156,7 @@ export function readInlineChatSessionMetadataBatch(
 
   const dbMeta =
     options.sqliteAvailable && options.domainDbPath
-      ? queryDomainDbMetadata(
+      ? await queryDomainDbMetadataOffMain(
           options.domainDbPath,
           uniqueIds,
           missingProviders,

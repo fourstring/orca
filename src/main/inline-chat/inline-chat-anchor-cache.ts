@@ -1,7 +1,7 @@
 import { isPathInsideOrEqual } from '../../shared/file-access/cross-platform-path'
 import { isWslUncPath } from '../../shared/file-access/wsl-paths'
 import type { ParsedUnifiedZeroDiff } from '../../shared/inline-chat/git-hunk-line-mapper'
-import { normalizeInlineChatIdentityPath } from './inline-chat-repo-identity-paths'
+import { normalizeInlineChatLexicalPath } from './inline-chat-repo-identity-paths'
 
 export type InlineChatCommitMetadata = {
   sha: string
@@ -77,7 +77,7 @@ function pathsOverlap(left: string, right: string): boolean {
 function buildPathCandidates(rawPath: string): string[] {
   const candidates = [rawPath]
   if (!isWslUncPath(rawPath)) {
-    const normalized = normalizeInlineChatIdentityPath(rawPath)
+    const normalized = normalizeInlineChatLexicalPath(rawPath)
     if (normalized !== rawPath) {
       candidates.push(normalized)
     }

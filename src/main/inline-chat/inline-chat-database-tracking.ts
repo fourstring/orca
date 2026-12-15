@@ -1,16 +1,45 @@
 import { normalizeInlineChatRelativePath } from '../../shared/inline-chat/inline-chat-path-validation'
 import type SyncDatabase from '../sqlite/sync-database'
-import { selectTrackingForAnchor } from './inline-chat-database-queries'
-import { decodeTrackingRow } from './inline-chat-database-rows'
 import {
-  INLINE_CHAT_TRACKING_COLUMNS,
-  MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE
-} from './inline-chat-database-schema'
+  MAX_TRUNK_TRACKING_ROWS_PER_ANCHOR_STORE,
+  selectAnchorById,
+  selectTrackingForAnchor
+} from './inline-chat-database-queries'
+import { decodeTrackingRow } from './inline-chat-database-rows'
+import { INLINE_CHAT_TRACKING_COLUMNS } from './inline-chat-database-schema'
 import type {
+  TrunkTrackingAnchorGuard,
   TrunkTrackingEvictionPredicates,
   UpsertTrunkTrackingInput,
   UpsertTrunkTrackingResult
 } from './inline-chat-database-types'
+
+function matchesTrunkTrackingGuard(
+  db: SyncDatabase,
+  anchorId: string,
+  repoCommonDirKey: string,
+  branchRef: string,
+  guard: TrunkTrackingAnchorGuard
+): boolean {
+  const liveAnchor = selectAnchorById(db, anchorId)
+  if (
+    !liveAnchor ||
+    liveAnchor.anchorKind !== 'commit' ||
+    liveAnchor.dedupKey !== guard.expectedDedupKey ||
+    liveAnchor.reanchoredHistoryJson !== guard.expectedReanchoredHistoryJson ||
+    liveAnchor.originCommitSha !== guard.expectedOriginCommitSha ||
+    liveAnchor.anchorFilePath !== guard.expectedAnchorFilePath ||
+    liveAnchor.startLine !== guard.expectedStartLine ||
+    liveAnchor.endLine !== guard.expectedEndLine
+  ) {
+    return false
+  }
+  const liveSameBranch =
+    selectTrackingForAnchor(db, anchorId, repoCommonDirKey).find(
+      (row) => row.branchRef === branchRef
+    ) ?? null
+  return (liveSameBranch?.trackingCommitSha ?? null) === guard.expectedSameBranchCommitSha
+}
 
 /**
  * Silent keep-alive upsert: writes only to inline_chat_anchor_tracking and never modifies
@@ -24,6 +53,19 @@ export function upsertTrunkTrackingInTx(
   nowMs: number
 ): UpsertTrunkTrackingResult {
   if (!input.branchRef.startsWith('refs/heads/') && !input.branchRef.startsWith('refs/remotes/')) {
+    return { upserted: false, tracking: null, evictedBranchRefs: [] }
+  }
+
+  if (
+    input.guard &&
+    !matchesTrunkTrackingGuard(
+      db,
+      input.anchorId,
+      input.repoCommonDirKey,
+      input.branchRef,
+      input.guard
+    )
+  ) {
     return { upserted: false, tracking: null, evictedBranchRefs: [] }
   }
 
@@ -119,8 +161,12 @@ export function touchTrunkTrackingInTx(
   anchorId: string,
   repoCommonDirKey: string,
   branchRef: string,
-  updatedAt: number
+  updatedAt: number,
+  guard?: TrunkTrackingAnchorGuard
 ): boolean {
+  if (guard && !matchesTrunkTrackingGuard(db, anchorId, repoCommonDirKey, branchRef, guard)) {
+    return false
+  }
   const result = db
     .prepare(
       `UPDATE inline_chat_anchor_tracking
