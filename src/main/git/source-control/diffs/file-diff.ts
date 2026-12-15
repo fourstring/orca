@@ -1,5 +1,9 @@
 import * as path from 'node:path'
 import type { GitDiffResult } from '../../../../shared/git/diff/git-diff-compare-types'
+import type { GitDiffReadProof } from '../../../../shared/git/status/git-status-types'
+import { normalizeInlineChatRelativePath } from '../../../../shared/inline-chat/inline-chat-path-validation'
+import { gitExecFileAsync } from '../../command-runner/git-exec-file'
+import { gitReadOptionsForWorktree } from '../../command-runner/git-runtime-options'
 import { gitDiffEncodingKey } from '../../../../shared/git/diff/git-diff-encoding'
 import { resolveWorktreeHostPath } from '../../../../shared/git/metadata/git-metadata-path'
 import { stableInFlightKey } from '../../../../shared/concurrency/in-flight-promise-dedupe'
@@ -33,13 +37,29 @@ import {
 
 type FileDiffOptions = GitDiffReadOptions & { oldPath?: string }
 
+export function validateDiffOldPath(value: string): string {
+  return normalizeInlineChatRelativePath(value.replaceAll('\\', '/'))
+}
+
+async function resolveHeadSha(worktreePath: string, options: GitDiffReadOptions) {
+  const result = await gitExecFileAsync(
+    ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'],
+    gitReadOptionsForWorktree(worktreePath, options)
+  ).catch(() => null)
+  const sha = result?.stdout.trim()
+  return sha && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha) ? sha : undefined
+}
+
 export async function getDiff(
   worktreePath: string,
   filePath: string,
   staged: boolean,
   compareAgainstHead = false,
   options: FileDiffOptions = {}
-): Promise<GitDiffResult> {
+): Promise<GitDiffResult & GitDiffReadProof> {
+  if (options.oldPath !== undefined) {
+    validateDiffOldPath(options.oldPath)
+  }
   const readKey = stableInFlightKey([
     'diff',
     worktreePath,
@@ -157,6 +177,7 @@ async function loadDiff(
   let readFailed = false
   let tooLarge = false
   let modifiedUtf8DiskSignature: GitBlobReadResult['utf8DiskSignature']
+  const proof: GitDiffReadProof = {}
   const conversion = blobConversion(
     worktreePath,
     filePath,
@@ -170,21 +191,35 @@ async function loadDiff(
       : conversion
 
   try {
+    const readHead = async (): Promise<GitBlobReadResult> => {
+      const sha = await resolveHeadSha(worktreePath, options)
+      if (!sha) {
+        return { content: '', isBinary: false, exists: false, failed: true }
+      }
+      const blob = await readGitBlobAtOidPath(
+        worktreePath,
+        sha,
+        options.oldPath ?? filePath,
+        options,
+        leftConversion
+      )
+      if (!blob.failed) {
+        proof.headSha = sha
+      }
+      return blob
+    }
     if (staged) {
       // HEAD and index blobs are independent; read them concurrently.
       const [leftBlob, rightBlob] = await Promise.all([
-        readGitBlobAtOidPath(
-          worktreePath,
-          'HEAD',
-          options.oldPath ?? filePath,
-          options,
-          leftConversion
-        ),
+        readHead(),
         readGitBlobAtIndexPath(worktreePath, filePath, options, conversion)
       ])
       originalContent = leftBlob.content
       originalIsBinary = leftBlob.isBinary
       modifiedContent = rightBlob.content
+      if (rightBlob.indexOid !== undefined) {
+        proof.indexOid = rightBlob.indexOid
+      }
       modifiedIsBinary = rightBlob.isBinary
       modifiedDeleted = !rightBlob.exists && !rightBlob.failed
       readFailed = leftBlob.failed === true || rightBlob.failed === true
@@ -195,13 +230,7 @@ async function loadDiff(
       const hostWorktreePath = resolveWorktreeHostPath(worktreePath, options)
       const [leftBlob, workingTreeBlob] = await Promise.all([
         compareAgainstHead
-          ? readGitBlobAtOidPath(
-              worktreePath,
-              'HEAD',
-              options.oldPath ?? filePath,
-              options,
-              leftConversion
-            )
+          ? readHead()
           : readUnstagedLeftBlob(worktreePath, filePath, options, conversion),
         hostWorktreePath
           ? readWorkingTreeFile(path.join(hostWorktreePath, filePath), options)
@@ -210,6 +239,9 @@ async function loadDiff(
       originalContent = leftBlob.content
       originalIsBinary = leftBlob.isBinary
       modifiedContent = workingTreeBlob.content
+      if (leftBlob.indexOid !== undefined) {
+        proof.indexOid = leftBlob.indexOid
+      }
       modifiedIsBinary = workingTreeBlob.isBinary
       modifiedDeleted = !workingTreeBlob.exists
       readFailed = leftBlob.failed === true || workingTreeBlob.failed === true
@@ -237,7 +269,7 @@ async function loadDiff(
   if (result.kind === 'text' && !result.largeDiffRenderLimit && modifiedUtf8DiskSignature) {
     result.modifiedUtf8DiskSignature = await modifiedUtf8DiskSignature()
   }
-  return { result, reusable }
+  return { result: { ...result, ...proof }, reusable }
 }
 
 /** A worktree path with no host spelling is a read failure, never a proven deletion. */

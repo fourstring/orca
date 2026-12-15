@@ -46,6 +46,7 @@ export function useInlineChatProjectionSource({
   originalTargetLoadFailed,
   originalTargetStale,
   primaryBaselineKey,
+  indexOid,
   originalBaselineKey,
   isLargeDiffLimited,
   isDiffLimitUnknown,
@@ -102,15 +103,22 @@ export function useInlineChatProjectionSource({
     const owner = {
       viewStateId: viewStateId ?? fileId,
       absolutePath: file.filePath,
+      indexOid,
       pairingRevision
     }
+    const indexKey = (baseline?: string | null) =>
+      indexOid && baseline ? JSON.stringify([indexOid, baseline]) : undefined
     const mounted: InlineChatDraftSource[] = [
       {
         ...owner,
         key,
         surfaceKind: primarySurfaceKind,
         baselineText: ready ? (baselineText ?? undefined) : undefined,
-        baselineKey: ready ? primaryBaselineKey : undefined
+        baselineKey: !ready
+          ? undefined
+          : primaryViewTarget.kind === 'index'
+            ? indexKey(primaryBaselineKey)
+            : primaryBaselineKey
       }
     ]
     if (originalKey) {
@@ -118,7 +126,7 @@ export function useInlineChatProjectionSource({
         ...owner,
         key: originalKey,
         surfaceKind: originalSurfaceKind,
-        baselineKey: originalReady ? originalBaselineKey : undefined
+        baselineKey: originalReady ? indexKey(originalBaselineKey) : undefined
       })
     }
     return registerInlineChatSources(mounted)
@@ -136,6 +144,7 @@ export function useInlineChatProjectionSource({
     originalBaselineKey,
     originalSurfaceKind,
     primaryBaselineKey,
+    indexOid,
     primaryViewTarget.kind,
     isLargeDiffLimited,
     isDiffLimitUnknown,

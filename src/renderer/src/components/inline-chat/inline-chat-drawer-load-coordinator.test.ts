@@ -103,6 +103,8 @@ describe('Diff surface ownership and shared drawer resolution', () => {
     diffSource: 'unstaged'
   })
   const text = {
+    headSha,
+    indexOid: baseSha,
     kind: 'text' as const,
     originalContent: 'before',
     modifiedContent: 'after',
@@ -111,6 +113,12 @@ describe('Diff surface ownership and shared drawer resolution', () => {
   }
   const limit = getLargeDiffRenderLimit({ ...text, originalContent: '\n'.repeat(121000) })
   const loads: ResolveInlineChatFileInput[] = []
+  const status = {
+    path: file.relativePath,
+    status: 'renamed',
+    area: 'staged',
+    indexOid: baseSha
+  } as const
 
   beforeEach(() => {
     clearInlineChatLoadCoordinatorForTests()
@@ -126,6 +134,7 @@ describe('Diff surface ownership and shared drawer resolution', () => {
         [repoId]: [makeWorktree({ id: worktreeId, path: repoPath, repoId, head: headSha })]
       },
       openFiles: [file],
+      gitStatusByWorktree: { [worktreeId]: [{ ...status, status: 'modified', area: 'unstaged' }] },
       inlineChatCapabilitiesByHost: { local: { supported: true } },
       ensureInlineChatRepoSubscribed: () => () => {}
     })
@@ -249,13 +258,13 @@ describe('Diff surface ownership and shared drawer resolution', () => {
 
   it('does not resolve virtual overscan or collapsed rows and keeps both mixed areas distinct', async () => {
     useAppStore.setState({
+      gitStatusByWorktree: { [worktreeId]: [status] },
       openFiles: [{ ...file, relativePath: '', filePath: repoPath, diffSource: 'combined-all' }]
     })
     const row = {
       key: 'staged:src/app.ts',
-      path: file.relativePath,
+      ...status,
       oldPath: 'src/old.ts',
-      status: 'renamed',
       ...text,
       dirty: false,
       loading: false,
@@ -269,6 +278,7 @@ describe('Diff surface ownership and shared drawer resolution', () => {
       const source = captureCombinedSectionSource(state, state.openFiles[0], entry)
       return { ...entry, diffResult: stampCombinedDiffResult(text, source, source) }
     }
+    const scope = { fileId: file.id, viewStateId: 'pane' }
     const hook = renderHook(
       ({ visible, collapsed, staged }) =>
         useCombinedDiffSectionSelection(
@@ -277,13 +287,7 @@ describe('Diff surface ownership and shared drawer resolution', () => {
           { ...stamped(staged), collapsed },
           'typescript',
           worktreeId,
-          {
-            fileId: file.id,
-            viewStateId: 'pane',
-            sideBySide: true,
-            visible,
-            isLargeDiffLimited: false
-          }
+          { ...scope, visible, sideBySide: true, isLargeDiffLimited: false }
         ),
       { initialProps: { visible: false, collapsed: false, staged: true } }
     )

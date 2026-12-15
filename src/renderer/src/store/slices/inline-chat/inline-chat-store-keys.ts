@@ -12,6 +12,8 @@ export type InlineChatSectionOwner = {
   area?: GitStagingArea
   generation: symbol
   modelGeneration: number
+  indexOid?: string | null
+  path?: string
   viewStateId: string
 }
 

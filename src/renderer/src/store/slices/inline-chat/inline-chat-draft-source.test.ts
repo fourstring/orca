@@ -13,6 +13,8 @@ import {
   type DiffContent
 } from '@/components/editor/loading/editor-panel-content-types'
 import { useEditorPanelDiffContentLoader } from '@/components/editor/loading/useEditorPanelDiffContentLoader'
+import { useEditorPanelActiveTabContentLoad } from '@/components/editor/loading/useEditorPanelActiveTabContentLoad'
+import { useState } from 'react'
 import { resolveCombinedUncommittedSnapshotEntries } from '@/components/editor/combined-diff/resolve-changes/combined-diff-entries'
 import { useSectionDraftSources } from '@/components/inline-chat/InlineChatSectionDrawer'
 import { useInlineChatFloatingProjection } from '@/components/inline-chat/use-inline-chat-floating-projection'
@@ -50,6 +52,16 @@ describe('combined diff revision, owner and live source invariants', () => {
     head: headSha
   })
   const repo = { id: repoId, path: repoPath, displayName: 'repo', addedAt: 0, badgeColor: '#000' }
+  const remote = { ...local, hostId: 'runtime:pair' as const, runtimeOwnerEnvironmentId: 'pair' }
+  const detected = {
+    ...remote,
+    ownership: 'external' as const,
+    selectedCheckout: false,
+    visible: true
+  }
+  const listing = {
+    [repoId]: { repoId, source: 'git' as const, authoritative: true, worktrees: [detected] }
+  }
   const file = makeScopedOpenFile({
     id: 'all',
     relativePath: '',
@@ -65,6 +77,16 @@ describe('combined diff revision, owner and live source invariants', () => {
     originalIsBinary: false as const,
     modifiedIsBinary: false as const
   }
+  const indexOid = 'c'.repeat(40)
+  const publish = (oid: string, added = 1) =>
+    useAppStore.getState().setGitStatus(worktreeId, {
+      head: headSha,
+      conflictOperation: 'unknown',
+      entries: [
+        { path: 'app.ts', area: 'staged', status: 'modified', indexOid: oid, added: 1, removed: 1 },
+        { path: 'app.ts', area: 'unstaged', status: 'modified', indexOid: oid, added, removed: 1 }
+      ]
+    })
   const scope = {
     fileId: file.id,
     viewStateId: file.id,
@@ -76,6 +98,7 @@ describe('combined diff revision, owner and live source invariants', () => {
     const state = useAppStore.getState()
     const entry = { path, area, status: 'modified' as const }
     const proof = captureCombinedSectionSource(state, state.openFiles[0], entry)
+    const result = { ...body, headSha: state.gitStatusHeadByWorktree[worktreeId], indexOid }
     return {
       ...body,
       ...entry,
@@ -84,7 +107,7 @@ describe('combined diff revision, owner and live source invariants', () => {
       collapsed: false,
       dirty: false,
       largeDiffRenderLimit: null,
-      diffResult: stampCombinedDiffResult(body, proof, proof)
+      diffResult: stampCombinedDiffResult(result, proof, proof)
     }
   }
   const useRow = (row: ReturnType<typeof source>) =>
@@ -102,6 +125,7 @@ describe('combined diff revision, owner and live source invariants', () => {
       resolveInlineChatFile: () => new Promise(() => {}),
       ensureInlineChatRepoSubscribed: () => () => {}
     })
+    publish(indexOid)
   })
   afterEach(() => {
     cleanup()
@@ -111,7 +135,6 @@ describe('combined diff revision, owner and live source invariants', () => {
   })
 
   it('rejects ambiguous PR twins before any Git request and fences paired results by registration', async () => {
-    const remote = { ...local, hostId: 'runtime:pair' as const, runtimeOwnerEnvironmentId: 'pair' }
     const calls: string[] = []
     vi.spyOn(git, 'getRuntimeGitCommitCompare').mockImplementation(
       async ({ target }, commitOid) => {
@@ -157,16 +180,7 @@ describe('combined diff revision, owner and live source invariants', () => {
     act(() =>
       useAppStore.setState({
         worktreesByRepo: { [repoId]: [local] },
-        detectedWorktreesByRepo: {
-          [repoId]: {
-            repoId,
-            authoritative: true,
-            source: 'git',
-            worktrees: [
-              { ...remote, ownership: 'external', selectedCheckout: false, visible: true }
-            ]
-          }
-        }
+        detectedWorktreesByRepo: listing
       })
     )
     hook.rerender(undefined)
@@ -177,6 +191,14 @@ describe('combined diff revision, owner and live source invariants', () => {
   it('pins retained staged originals and refuses new mutable identity after HEAD drift or a racing load', () => {
     const row = source('staged')
     const before = captureCombinedSectionSource(useAppStore.getState(), file, row)
+    const late = stampCombinedDiffResult({ ...body, headSha: baseSha, indexOid }, before, before)
+    const delayed = { ...row, diffResult: late }
+    expect(readCombinedSectionSource(delayed, before)?.original).toEqual({
+      kind: 'commit',
+      commitSha: baseSha
+    })
+    const unproved = stampCombinedDiffResult(body, before, before)
+    expect(readCombinedSectionSource({ ...row, diffResult: unproved }, before)?.original).toBeNull()
     const hook = renderHook(() => useRow(row))
     expect(hook.result.current.primaryTargetStale).toBe(false)
     act(() => useAppStore.setState({ gitStatusHeadByWorktree: { [worktreeId]: baseSha } }))
@@ -187,6 +209,10 @@ describe('combined diff revision, owner and live source invariants', () => {
       primaryViewTarget: { kind: 'index', headSha }
     })
     const after = captureCombinedSectionSource(useAppStore.getState(), file, row)
+    expect(readCombinedSectionSource(delayed, after)).toMatchObject({
+      loadedHeadSha: baseSha,
+      stale: false
+    })
     const raced = stampCombinedDiffResult(body, before, after)
     expect(readCombinedSectionSource({ ...row, diffResult: raced }, after)).toBeNull()
     expect(
@@ -248,7 +274,11 @@ describe('combined diff revision, owner and live source invariants', () => {
     (area) => {
       const own = source(area)
       const other = source(area === 'staged' ? 'unstaged' : 'staged')
-      const hook = renderHook(() => [useRow(own), useRow(other)])
+      const hook = renderHook(() => {
+        const target = useRow(own)
+        useSectionDraftSources(target)
+        return [target, useRow(other)]
+      })
       const [drawer, neighbor] = hook.result.current
       const limit = (target: typeof drawer) =>
         renderHook(() => useInlineChatDrawerController({ ...target, isLargeDiffLimited: true }))
@@ -271,13 +301,34 @@ describe('combined diff revision, owner and live source invariants', () => {
       act(() => store.openInlineChatDraft(input, file.id))
       const draft = useAppStore.getState().inlineChatFloatingWindow
       expect(draft?.mode).toBe('draft')
+      if (draft?.mode !== 'draft') {
+        throw new Error('missing index draft')
+      }
+      expect(canSubmitInlineChatDraft(draft)).toBe(true)
       const limited = limit(neighbor)
+      if (!original) {
+        act(() => publish(indexOid, 121000))
+        expect(hook.result.current[0].primaryTargetStale).toBe(false)
+        expect(canSubmitInlineChatDraft(draft)).toBe(true)
+      }
       expect(useAppStore.getState().inlineChatFloatingWindow).toBe(draft)
       act(() => store.hideInlineChatFloatingWindowForFile(file.id))
       expect(useAppStore.getState().inlineChatHiddenByFileId[file.id]).toMatchObject({
         composer: { text: 'keep' }
       })
       act(() => store.restoreInlineChatFloatingWindowForFile(file.id))
+      act(() => publish(indexOid))
+      act(() => {
+        publish('e'.repeat(40))
+        expect(canSubmitInlineChatDraft(draft)).toBe(false)
+      })
+      expect(canSubmitInlineChatDraft(draft)).toBe(false)
+      if (original) {
+        expect(hook.result.current[0].originalViewTarget).toBeUndefined()
+      } else {
+        expect(hook.result.current[0].primaryTargetStale).toBe(true)
+      }
+      act(() => publish(indexOid))
       limited.unmount()
       act(() =>
         store.openInlineChatFloatingWindow({
@@ -311,6 +362,65 @@ describe('combined diff revision, owner and live source invariants', () => {
       expect(useAppStore.getState().inlineChatFloatingWindow).toBeNull()
     }
   )
+
+  it('reconciles pending and cached Changes reads when only the detected twin changes', async () => {
+    const edit = makeScopedOpenFile({
+      id: 'edit',
+      relativePath: 'new.ts',
+      worktreeId,
+      runtimeEnvironmentId: null
+    })
+    const rename = { path: 'new.ts', area: 'staged', status: 'renamed', oldPath: 'old.ts' } as const
+    const status = [rename]
+    const twin = (show: boolean) =>
+      useAppStore.setState({ detectedWorktreesByRepo: show ? listing : {} })
+    useAppStore.setState({
+      openFiles: [edit],
+      activeFileId: edit.id,
+      activeWorkspaceExecutionHostId: 'local',
+      gitStatusByWorktree: { [worktreeId]: status }
+    })
+    twin(true)
+    const obsolete = Promise.withResolvers<typeof body>()
+    const calls: (string | undefined)[] = []
+    vi.spyOn(git, 'getRuntimeGitDiff').mockImplementation(async (_, args) => {
+      calls.push(args.oldPath)
+      return calls.length === 1 ? obsolete.promise : body
+    })
+    const refs = {
+      diffReadGenerationCounterRef: { current: 0 },
+      diffReadGenerationRef: { current: {} },
+      outstandingDiffReadsRef: { current: {} }
+    }
+    const hook = renderHook(() => {
+      const [diffContents, setDiffContents] = useState<Record<string, DiffContent>>({})
+      const loadDiffContent = useEditorPanelDiffContentLoader({ ...refs, setDiffContents })
+      useEditorPanelActiveTabContentLoad({
+        ...refs,
+        loadDiffContent,
+        diffContents,
+        activeFile: edit,
+        selectedConflictReviewFile: null,
+        isVisible: true,
+        isChangesMode: true,
+        gitStatusEntries: status,
+        fileContents: {},
+        fileReadGenerationRef: { current: {} },
+        outstandingFileReadsRef: { current: {} },
+        loadFileContent: async () => {}
+      })
+      return diffContents.edit
+    })
+    await act(async () => twin(false))
+    expect(calls).toEqual([undefined, 'old.ts'])
+    expect(hook.result.current).toMatchObject({ loadedOldPath: 'old.ts' })
+    expect(hook.result.current?.loadedHeadSha).toBeNull()
+    await act(async () => obsolete.resolve(body))
+    await act(async () => twin(true))
+    expect(hook.result.current?.loadedOldPath).toBeNull()
+    await act(async () => twin(false))
+    expect(calls).toEqual([undefined, 'old.ts', undefined, 'old.ts'])
+  })
 
   it('replaces a cold read once when rename authority arrives and ignores an older generation', async () => {
     const edit = {

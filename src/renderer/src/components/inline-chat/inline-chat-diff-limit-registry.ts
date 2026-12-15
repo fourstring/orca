@@ -6,12 +6,17 @@ import type { InlineChatRevealAnchorOutcome } from './inline-chat-reveal-contrac
 
 const runningReveals = new WeakMap<object, () => void>()
 
+export function cancelDiffReveal(diff: object | null): void {
+  if (diff) {
+    runningReveals.get(diff)?.()
+  }
+}
+
 export function settleDiffReveal(
   diff: object,
   signal: AbortSignal | undefined,
   observe: () => boolean | null
 ): Promise<InlineChatRevealAnchorOutcome> {
-  runningReveals.get(diff)?.()
   return new Promise((resolve) => {
     let frame = 0
     const finish = (handled: boolean) => {

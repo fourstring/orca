@@ -166,6 +166,10 @@ export class StatusPorcelainParser {
     const xy = parts[1]
     const indexStatus = xy[0]
     const worktreeStatus = xy[1]
+    const hash = parts[7]
+    const index = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(hash)
+      ? { indexOid: /^0+$/.test(hash) ? null : hash }
+      : {}
 
     if (line.startsWith('2 ')) {
       // Type-2 paths follow nine fixed fields, with oldPath after TAB; retain spaces for row actions and numstat keys.
@@ -177,6 +181,7 @@ export class StatusPorcelainParser {
           path,
           status: parseStatusChar(indexStatus),
           area: 'staged',
+          ...index,
           oldPath,
           ...submoduleStatusField(parts[2], indexStatus)
         })
@@ -186,6 +191,7 @@ export class StatusPorcelainParser {
           path,
           status: parseStatusChar(worktreeStatus),
           area: 'unstaged',
+          ...index,
           oldPath,
           ...submoduleStatusField(parts[2], worktreeStatus)
         })
@@ -199,6 +205,7 @@ export class StatusPorcelainParser {
         path,
         status: parseStatusChar(indexStatus),
         area: 'staged',
+        ...index,
         ...submoduleStatusField(parts[2], indexStatus)
       })
     }
@@ -207,6 +214,7 @@ export class StatusPorcelainParser {
         path,
         status: parseStatusChar(worktreeStatus),
         area: 'unstaged',
+        ...index,
         ...submoduleStatusField(parts[2], worktreeStatus)
       })
     }

@@ -33,8 +33,10 @@ import {
   createInlineChatAnchorOrThread,
   type InlineChatServiceMutationContext
 } from './inline-chat-service-create'
-import { reanchorInlineChatServiceAnchor } from './inline-chat-service-reanchor'
-import { resolveInlineChatServiceForFile } from './inline-chat-service-resolve'
+import {
+  reanchorInlineChatServiceAnchor,
+  resolveInlineChatServiceForFile
+} from './inline-chat-service-reanchor'
 import type { InlineChatDbWorkerClient } from './db-worker/inline-chat-db-worker-client'
 import { InlineChatDatabaseReplacedError } from './inline-chat-database-types'
 import {

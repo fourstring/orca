@@ -19,6 +19,7 @@ import { decodeGitDiffUtf16Text, decodeLegacyGitDiffText } from './git-diff-text
 export type GitDiffReadOptions = GitRuntimeOptions & GitDiffEncodingOptions
 
 export type GitBlobReadResult = {
+  indexOid?: string | null
   content: string
   isBinary: boolean
   exists: boolean
@@ -68,12 +69,38 @@ export async function readUnstagedLeftBlob(
 }
 
 /** Omitting `conversion` looks up the path's driver and applies textconv. */
-export function readGitBlobAtIndexPath(
+export async function readGitBlobAtIndexPath(
   worktreePath: string,
   filePath: string,
   options: GitDiffReadOptions = {},
   conversion?: BlobConversion
 ): Promise<GitBlobReadResult> {
+  const gitPath = filePath.replaceAll('\\', '/')
+  try {
+    const { stdout } = await gitExecFileAsyncBuffer(
+      ['ls-files', '--stage', '-z', '--', literalPathspec(gitPath, worktreePath, options)],
+      { ...gitReadOptionsForWorktree(worktreePath, options), maxBuffer: MAX_GIT_SHOW_BYTES }
+    )
+    if (!stdout.length) {
+      return { content: '', isBinary: false, exists: false, indexOid: null }
+    }
+    const record = /^\d+ ([0-9a-f]{40}|[0-9a-f]{64}) 0\t([^\0]+)\0$/.exec(stdout.toString('utf8'))
+    if (record && record[2] === gitPath) {
+      const blob = await readGitBlob(
+        worktreePath,
+        undefined,
+        filePath,
+        options,
+        conversion,
+        record[1]
+      )
+      return blob.failed ? blob : { ...blob, indexOid: record[1] }
+    }
+  } catch {
+    if (options.signal?.aborted) {
+      throw options.signal.reason
+    }
+  }
   return readGitBlob(worktreePath, undefined, filePath, options, conversion)
 }
 
@@ -92,11 +119,12 @@ async function readGitBlob(
   oid: string | undefined,
   filePath: string,
   options: GitDiffReadOptions,
-  conversion: GitBlobConversion | undefined
+  conversion: GitBlobConversion | undefined,
+  indexOid?: string
 ): Promise<GitBlobReadResult> {
   // Git blob syntax requires forward slashes, including on Windows.
   const gitPath = filePath.replace(/\\/g, '/')
-  const spec = `${oid ?? ''}:${gitPath}`
+  const spec = indexOid ?? `${oid ?? ''}:${gitPath}`
   const readOptions = {
     ...gitReadOptionsForWorktree(worktreePath, options),
     maxBuffer: MAX_GIT_SHOW_BYTES
@@ -114,7 +142,8 @@ async function readGitBlob(
       content: '',
       isBinary: false,
       exists: false,
-      failed: !(await verifyMissingBlobPath(error, worktreePath, gitPath, options, oid))
+      failed:
+        !!indexOid || !(await verifyMissingBlobPath(error, worktreePath, gitPath, options, oid))
     }
   }
   if (selectedConversion.mode === 'raw') {
@@ -127,7 +156,13 @@ async function readGitBlob(
   }
   try {
     const { stdout } = await gitExecFileAsyncBuffer(
-      ['cat-file', mode === 'checkout' ? '--filters' : '--textconv', '--', spec],
+      [
+        'cat-file',
+        mode === 'checkout' ? '--filters' : '--textconv',
+        ...(indexOid ? [`--path=${gitPath}`] : []),
+        '--',
+        spec
+      ],
       readOptions
     )
     return await bufferToBlob(stdout, filePath, options, retainUtf8DiskSignature)

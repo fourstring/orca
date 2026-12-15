@@ -4,18 +4,24 @@ import type { EditorPanelContentLoadOptions } from '../external-changes/useEdito
 import type { GitDiffResult } from '../../../../../shared/git/diff/git-diff-compare-types'
 import type { CsvFilePreview } from '../csv/preview/csv-file-content'
 import type { RuntimeFileReadArgs } from '@/runtime/files/runtime-file-client-types'
-import type { GitStatusEntry } from '../../../../../shared/git/status/git-status-types'
+import type {
+  GitStatusEntry,
+  GitDiffReadProof
+} from '../../../../../shared/git/status/git-status-types'
 import type { GitBranchChangeEntry } from '../../../../../shared/git/diff/git-diff-compare-types'
 import type { DiffSection } from '../diff/sections/diff-section-types'
 import {
   resolveVerifiedInlineChatHostId,
   type InlineChatEligibilityStoreState
 } from '../agent-selection/inline-chat-selection-eligibility'
-import { deriveCombinedSectionTarget } from '../agent-selection/inline-chat-view-target-derivation'
+import {
+  deriveCombinedSectionTarget,
+  isSoleOwnerWorktreeForHost,
+  normalizeValidGitCommitSha
+} from '../agent-selection/inline-chat-view-target-derivation'
 import { buildCombinedGitStatusSnapshot } from '../combined-diff/resolve-changes/combined-diff-git-status-signature'
 import { getRuntimeEnvironmentRegistration } from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
 import { resolveInlineChatRpcTarget } from '@/runtime/inline-chat/inline-chat-rpc-target'
-import { getWrittenContentDiskSignature } from '../../../../../shared/file-write/disk-baseline-signature'
 
 /** Transient owner hydration/connection failure; retry instead of reading remote paths locally and latching access errors. */
 export const WORKTREE_OWNER_NOT_READY_ERROR =
@@ -68,22 +74,25 @@ export type FileContent = {
   byteSource?: RuntimeFileReadArgs
 }
 
-export type DiffContent = GitDiffResult & {
-  combinedSource?: CombinedSectionSource
-  encodingKey?: string
-  /** Set when the diff read failed; the cache must not keep it. */
-  loadError?: string
-  /** Superseded by an external change; still rendered until the lazy reload lands. */
-  isStale?: boolean
-  /** Host-verified HEAD SHA observed when this diff snapshot was loaded (for inline-chat freshness). */
-  loadedHeadSha?: string | null
-  /** Repo-relative path and optional old path captured when this diff snapshot was loaded. */
-  loadedRelativePath?: string
-  loadedOldPath?: string | null
-}
+export type DiffContent = GitDiffResult &
+  GitDiffReadProof & {
+    combinedSource?: CombinedSectionSource
+    encodingKey?: string
+    /** Set when the diff read failed; the cache must not keep it. */
+    loadError?: string
+    /** Superseded by an external change; still rendered until the lazy reload lands. */
+    isStale?: boolean
+    /** Host-verified HEAD SHA observed when this diff snapshot was loaded (for inline-chat freshness). */
+    loadedHeadSha?: string | null
+    /** Repo-relative path and optional old path captured when this diff snapshot was loaded. */
+    loadedRelativePath?: string
+    loadedOldPath?: string | null
+    loadedSourceKey?: string
+  }
 
 type CombinedSectionSource = NonNullable<ReturnType<typeof captureCombinedSectionSource>> & {
-  indexSignature: string | null
+  indexOid: string | null
+  loadedHeadSha: string | null
   generation: symbol
 }
 
@@ -95,10 +104,38 @@ function statusForPath(status: readonly GitStatusEntry[] | undefined, path: stri
   }
   let signatures = statusSignatures.get(status)
   if (!signatures) {
-    signatures = buildCombinedGitStatusSnapshot(status, status).pathSignatures
+    const diskEntries = status.filter((entry) => entry.area !== 'staged')
+    signatures = buildCombinedGitStatusSnapshot(diskEntries, diskEntries).pathSignatures
     statusSignatures.set(status, signatures)
   }
   return signatures.get(path) ?? null
+}
+
+const indexByStatus = new WeakMap<readonly GitStatusEntry[], Map<string, string | null>>()
+
+export function publishedIndexOid(
+  state: InlineChatEligibilityStoreState,
+  file: OpenFile,
+  path: string,
+  status = state.gitStatusByWorktree?.[file.worktreeId]
+): string | null {
+  const host = resolveVerifiedInlineChatHostId(state, file.worktreeId, file)
+  if (!status || !host || !isSoleOwnerWorktreeForHost(state, file.worktreeId, host)) {
+    return null
+  }
+  let index = indexByStatus.get(status)
+  if (!index) {
+    index = new Map()
+    for (const entry of status) {
+      if (entry.area === 'untracked') {
+        continue
+      }
+      const oid = normalizeValidGitCommitSha(entry.indexOid)
+      index.set(entry.path, index.has(entry.path) && index.get(entry.path) !== oid ? null : oid)
+    }
+    indexByStatus.set(status, index)
+  }
+  return index.get(path) ?? null
 }
 
 export function captureCombinedSectionSource(
@@ -117,8 +154,6 @@ export function captureCombinedSectionSource(
   if (!hostId || !modified || pairing === undefined) {
     return null
   }
-  const loadedHeadSha =
-    modified.kind === 'index' || modified.kind === 'working-tree' ? modified.headSha : null
   const identity = JSON.stringify([
     hostId,
     file.worktreeId,
@@ -127,8 +162,9 @@ export function captureCombinedSectionSource(
     entry.path,
     entry.oldPath
   ])
-  const mutable = area ? statusForPath(status, entry.path) : null
-  const revision = JSON.stringify([identity, original, modified, mutable])
+  const disk = area && area !== 'staged' ? statusForPath(status, entry.path) : null
+  const statusOid = area ? publishedIndexOid(state, file, entry.path, status) : null
+  const revision = JSON.stringify([identity, original, modified, disk, statusOid])
   return {
     hostId,
     pairing,
@@ -136,7 +172,8 @@ export function captureCombinedSectionSource(
     revision,
     original,
     modified,
-    loadedHeadSha,
+    statusOid,
+    disk,
     area,
     path: entry.path,
     oldPath: entry.oldPath
@@ -146,7 +183,7 @@ export function captureCombinedSectionSource(
 type CapturedSource = ReturnType<typeof captureCombinedSectionSource>
 
 export function stampCombinedDiffResult(
-  result: GitDiffResult,
+  result: GitDiffResult & GitDiffReadProof,
   before: CapturedSource,
   after: CapturedSource
 ): DiffContent {
@@ -158,14 +195,26 @@ export function stampCombinedDiffResult(
   ) {
     return result
   }
-  const indexText =
-    before.original?.kind === 'index'
-      ? result.originalContent
-      : before.modified.kind === 'index'
-        ? result.modifiedContent
-        : null
-  const indexSignature = indexText === null ? null : getWrittenContentDiskSignature(indexText)
-  return { ...result, combinedSource: { ...before, indexSignature, generation: Symbol('section') } }
+  const loadedHeadSha = normalizeValidGitCommitSha(result.headSha)
+  const indexOid = normalizeValidGitCommitSha(result.indexOid)
+  const staged = before.area === 'staged'
+  const original = staged
+    ? loadedHeadSha
+      ? { kind: 'commit' as const, commitSha: loadedHeadSha }
+      : null
+    : before.original
+  const modified = staged ? { kind: 'index' as const, headSha: loadedHeadSha } : before.modified
+  return {
+    ...result,
+    combinedSource: {
+      ...before,
+      original,
+      modified,
+      loadedHeadSha,
+      indexOid,
+      generation: Symbol('section')
+    }
+  }
 }
 
 export function readCombinedSectionSource(section: DiffSection, current: CapturedSource) {
@@ -179,11 +228,17 @@ export function readCombinedSectionSource(section: DiffSection, current: Capture
   ) {
     return null
   }
-  const stale = loaded.revision !== current.revision || section.saveConflict === true
+  const indexStale = !loaded.indexOid || loaded.indexOid !== current.statusOid
+  const stale =
+    loaded.modified.kind === 'index'
+      ? indexStale ||
+        current.modified.kind !== 'index' ||
+        loaded.loadedHeadSha !== current.modified.headSha
+      : loaded.disk !== current.disk || section.saveConflict === true
   return {
     ...loaded,
     stale,
-    original: stale && loaded.original?.kind !== 'commit' ? null : loaded.original
+    original: indexStale && loaded.original?.kind === 'index' ? null : loaded.original
   }
 }
 
@@ -193,15 +248,15 @@ export function sameCombinedSectionSource(previous: DiffContent | null, next: Di
   return (
     left?.revision === right?.revision &&
     left?.pairing === right?.pairing &&
-    left?.indexSignature === right?.indexSignature
+    left?.loadedHeadSha === right?.loadedHeadSha &&
+    left?.indexOid === right?.indexOid
   )
 }
 
 export type OutstandingDiffRead = {
+  sourceKey?: string
   generation: number
   encodingKey?: string
-  relativePath?: string
-  oldPath?: string | null
 }
 
 export type InFlightContentRead<T> = {

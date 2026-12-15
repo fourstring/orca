@@ -1,7 +1,10 @@
 import type { WorkspaceResource } from '@/lib/workspace/ownership/workspace-copy-owner'
 import type { editor } from 'monaco-editor'
 import { ScrollType } from 'monaco-editor/esm/vs/editor/common/standalone/standaloneEnums.js'
-import { settleDiffReveal } from '@/components/inline-chat/inline-chat-diff-limit-registry'
+import {
+  cancelDiffReveal,
+  settleDiffReveal
+} from '@/components/inline-chat/inline-chat-diff-limit-registry'
 import type {
   InlineChatRevealAnchorRequest,
   InlineChatRevealAnchorOutcome
@@ -140,12 +143,7 @@ export function buildDiffViewerInlineChatSelectionMeta(args: {
   readonly modifiedRequireProvenLiveDraft?: boolean
   readonly baselineText?: string | null
 }) {
-  const shared = {
-    ...(args.modelOwnerKey ? { fileId: args.modelOwnerKey } : {}),
-    ...(args.runtimeEnvironmentId !== undefined
-      ? { runtimeEnvironmentId: args.runtimeEnvironmentId }
-      : {})
-  }
+  const shared = { fileId: args.modelOwnerKey, runtimeEnvironmentId: args.runtimeEnvironmentId }
   return {
     relativePath: args.relativePath,
     originalRelativePath: args.originalRelativePath,
@@ -192,6 +190,7 @@ export async function revealDiffInlineChatAnchor(
   sideBySide: boolean | null,
   signal?: AbortSignal
 ): Promise<InlineChatRevealAnchorOutcome> {
+  cancelDiffReveal(diff)
   if (request.isUnifiedOriginalOnly || (request.side === 'original' && sideBySide === false)) {
     return { handled: false, reason: 'requires-side-by-side' }
   }

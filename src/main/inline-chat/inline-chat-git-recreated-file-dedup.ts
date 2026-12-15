@@ -17,11 +17,11 @@ import {
   type CutoffCommit
 } from './inline-chat-git-rename-dag'
 import type { Pass1RenameStep } from './inline-chat-git-rename-parsing'
-import { resolvePathAddCutoff } from './inline-chat-git-rename-path-cutoff'
 import {
+  resolvePathAddCutoff,
   provePathRenamedAwayBeforeAdd,
   type RenameAwayProofOutcome
-} from './inline-chat-git-rename-proof'
+} from './inline-chat-git-rename-path-cutoff'
 
 export type RecreatedFileDeduplicationInput = {
   cmdCtx: RenameCommandContext

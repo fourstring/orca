@@ -56,6 +56,7 @@ export type InlineChatDrawerControllerParams = {
   readonly baselineText?: string | null
   readonly liveText?: string | null
   readonly primaryBaselineKey?: string | null
+  readonly indexOid?: string | null
   readonly originalBaselineKey?: string | null
   readonly primaryTargetStale?: boolean
   readonly originalTargetStale?: boolean

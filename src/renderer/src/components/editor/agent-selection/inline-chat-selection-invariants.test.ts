@@ -149,6 +149,19 @@ describe('combined diff reveal lifecycle', () => {
     }
     const reveal = () => revealDiffInlineChatAnchor(diff, request, true)
     try {
+      const canceled = { handled: false, reason: 'unavailable' }
+      const pendingModified = () =>
+        revealDiffInlineChatAnchor(diff, { ...request, side: 'modified' }, false)
+      const first = pendingModified()
+      await expect(revealDiffInlineChatAnchor(diff, request, false)).resolves.toEqual({
+        handled: false,
+        reason: 'requires-side-by-side'
+      })
+      await expect(first).resolves.toEqual(canceled)
+      const second = pendingModified()
+      const invalid = { ...request, range: { ...request.range, endLine: 470 } }
+      await expect(revealDiffInlineChatAnchor(diff, invalid, true)).resolves.toEqual(canceled)
+      await expect(second).resolves.toEqual(canceled)
       const superseded = reveal()
       const active = reveal()
       await expect(superseded).resolves.toEqual({ handled: false, reason: 'unavailable' })

@@ -8,6 +8,7 @@ import type {
   DiffContent,
   FileContent
 } from '@/components/editor/loading/editor-panel-content-types'
+import { publishedIndexOid } from '@/components/editor/loading/editor-panel-content-types'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import { serializeInlineChatViewTargetKey } from '@/store/slices/inline-chat/inline-chat-store-keys'
 import {
@@ -106,6 +107,21 @@ export function diffOriginalOldPath(state: InlineChatEligibilityStoreState, file
     : null
 }
 
+export function diffReadSourceKey(
+  state: InlineChatEligibilityStoreState,
+  file: OpenFile,
+  oldPath = diffOriginalOldPath(state, file)
+) {
+  return JSON.stringify([
+    file.worktreeId,
+    resolveVerifiedInlineChatHostId(state, file.worktreeId, file),
+    file.runtimeEnvironmentId,
+    file.filePath,
+    file.relativePath,
+    oldPath
+  ])
+}
+
 export function readHostVerifiedHeadShaForOpenFile(
   state: InlineChatEligibilityStoreState,
   openFile: OpenFile
@@ -179,6 +195,8 @@ export function resolveDiffContentTargetFreshness(args: {
     openFile.diffSource === 'staged' ||
     openFile.diffSource === 'unstaged'
   const pathMismatch =
+    (diffContent.loadedSourceKey !== undefined &&
+      diffContent.loadedSourceKey !== diffReadSourceKey(state, openFile)) ||
     (diffContent.loadedRelativePath !== undefined &&
       diffContent.loadedRelativePath !== openFile.relativePath) ||
     (diffContent.loadedOldPath !== undefined &&
@@ -194,7 +212,15 @@ export function resolveDiffContentTargetFreshness(args: {
     initial.modKey !== null && currentModKey !== null && initial.modKey !== currentModKey
 
   const isStaleFlag = diffContent.isStale === true
-  const originalStale = isStaleFlag || pathMismatch || loadedHeadMismatch || origKeyDrifted
+  const indexStale =
+    !diffContent.indexOid ||
+    diffContent.indexOid !== publishedIndexOid(state, openFile, openFile.relativePath)
+  const originalStale =
+    isStaleFlag ||
+    pathMismatch ||
+    loadedHeadMismatch ||
+    origKeyDrifted ||
+    (origTarget?.kind === 'index' && indexStale)
   const isWritableModified =
     modElig !== null &&
     (modElig.viewTarget.kind === 'working-tree' || modElig.viewTarget.kind === 'folder')
@@ -249,7 +275,9 @@ export function resolveDiffContentTargetFreshness(args: {
     openFile.diffSource === 'branch'
   ) {
     modifiedStale =
-      isStaleFlag || modKeyDrifted || (openFile.diffSource === 'staged' && loadedHeadMismatch)
+      isStaleFlag ||
+      modKeyDrifted ||
+      (openFile.diffSource === 'staged' && (loadedHeadMismatch || indexStale))
     modifiedBaselineTrusted = !modifiedStale
     if (!modifiedBaselineTrusted) {
       chosenModifiedBaselineText = null

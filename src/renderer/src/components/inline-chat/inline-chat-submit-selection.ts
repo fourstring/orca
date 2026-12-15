@@ -7,6 +7,7 @@ import { formatNativeChatFileReference } from '../../../../shared/native-chat/in
 import { isAgentInlineImagePath } from '../../../../shared/native-chat/input/composer/agent-inline-image-types'
 import { resolveInlineChatSelectionEligibility } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
 import { deriveCombinedSectionTarget } from '@/components/editor/agent-selection/inline-chat-view-target-derivation'
+import { publishedIndexOid } from '@/components/editor/loading/editor-panel-content-types'
 import { flushInlineChatDirtySourceIfRegistered } from '@/components/editor/agent-selection/inline-chat-selection-verification'
 import {
   prepareNativeChatSessionAttachmentUpload,
@@ -114,6 +115,13 @@ export function canSubmitInlineChatDraft(win: InlineChatFloatingDraftWindowState
     const area = win.section?.area
     if (combined && (!area || !readInlineChatDraftSource(state, win)?.section)) {
       return null
+    }
+    if (win.viewTarget.kind === 'index') {
+      const path = combined ? win.section?.path : file?.relativePath
+      const oid = combined ? win.section?.indexOid : readInlineChatDraftSource(state, win)?.indexOid
+      if (!file || !path || !oid || publishedIndexOid(state, file, path) !== oid) {
+        return null
+      }
     }
     const viewTarget =
       combined && file ? deriveCombinedSectionTarget(state, file, side, area) : undefined

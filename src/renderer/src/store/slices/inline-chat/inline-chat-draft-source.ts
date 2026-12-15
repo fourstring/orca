@@ -33,6 +33,7 @@ type SourceTarget = Pick<
 
 export type InlineChatDraftSource = {
   section?: InlineChatSectionOwner
+  indexOid?: string | null
   liveText?: string
   dirty?: boolean
   key: string

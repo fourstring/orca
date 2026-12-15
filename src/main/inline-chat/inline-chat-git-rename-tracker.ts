@@ -14,10 +14,10 @@ import {
 } from './inline-chat-git-rename-commands'
 import {
   createRenameConcurrencyLimiter,
+  refineMergeRenameSteps,
   RENAME_HELPER_CONCURRENCY
 } from './inline-chat-git-rename-concurrency'
 import { createRenameDeadlineBudget, withRenameBudget } from './inline-chat-git-rename-exec'
-import { refineMergeRenameSteps } from './inline-chat-git-rename-merge-refinement'
 import type { Pass1RenameStep } from './inline-chat-git-rename-parsing'
 import { discoverPass2RenamedPaths } from './inline-chat-git-rename-pass2'
 

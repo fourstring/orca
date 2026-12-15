@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { editor } from 'monaco-editor'
 import {
   getLargeDiffRenderLimit,
@@ -18,6 +18,7 @@ import type {
 } from '@/components/editor/loading/editor-panel-content-types'
 import {
   publishRenderedDiffLimit,
+  cancelDiffReveal,
   unpublishRenderedDiffLimit
 } from '@/components/inline-chat/inline-chat-diff-limit-registry'
 import { useAppStore } from '@/store/index'
@@ -55,8 +56,7 @@ export {
 }
 
 function getDiffEditorRoot(diffEditor: editor.IStandaloneDiffEditor): HTMLElement | null {
-  const container =
-    typeof diffEditor.getContainerDomNode === 'function' ? diffEditor.getContainerDomNode() : null
+  const container = diffEditor.getContainerDomNode?.()
   if (!container) {
     return null
   }
@@ -76,14 +76,8 @@ function readEffectiveSideBySideFromDiffEditor(
   if (root) {
     return root.classList.contains('side-by-side')
   }
-  const originalEditor = diffEditor.getOriginalEditor()
-  if (typeof originalEditor.getLayoutInfo === 'function') {
-    const layoutInfo = originalEditor.getLayoutInfo()
-    if (layoutInfo && typeof layoutInfo.width === 'number') {
-      return layoutInfo.width > 0
-    }
-  }
-  return requestedSideBySide
+  const width = diffEditor.getOriginalEditor().getLayoutInfo?.()?.width
+  return typeof width === 'number' ? width > 0 : requestedSideBySide
 }
 
 /** Track Monaco DiffEditor's rendered layout (including automatic narrow-width inline collapse). */
@@ -148,14 +142,8 @@ export function useDiffInlineChatAnchors(
   originalContent: string,
   modifiedContent: string
 ): void {
-  const {
-    worktreeId,
-    relativePath,
-    viewStateId,
-    sectionKey,
-    originalInlineChat: original,
-    modifiedInlineChat: modified
-  } = meta
+  const { worktreeId, relativePath, viewStateId, sectionKey } = meta
+  const { originalInlineChat: original, modifiedInlineChat: modified } = meta
   const sideBySide = meta.effectiveDiffLayout === 'side-by-side'
   const originalDisabled = !sideBySide || original?.disabled === true
   const modifiedDisabled = modified?.disabled === true
@@ -176,7 +164,7 @@ export function useDiffInlineChatAnchors(
     editor: diff && !modifiedDisabled ? diff.getModifiedEditor() : null,
     liveText: modifiedContent
   })
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!diff || !fileId || sectionKey) {
       return
     }
@@ -189,12 +177,27 @@ export function useDiffInlineChatAnchors(
         surfaceKind: side === 'original' ? 'monaco-diff-original' : 'monaco-diff-modified',
         hasLiveSelection: () => false,
         captureVerifiedSelection: () => null,
-        revealAnchor: (request) =>
-          revealDiffInlineChatAnchor(disabled ? null : diff, request, sideBySide)
+        revealAnchor: (request) => {
+          cancelDiffReveal(diff)
+          return revealDiffInlineChatAnchor(disabled ? null : diff, request, sideBySide)
+        }
       })
     })
-    return () => handles.forEach((handle) => handle.dispose())
-  }, [diff, fileId, modifiedDisabled, originalDisabled, sectionKey, sideBySide, viewStateId])
+    return () => {
+      cancelDiffReveal(diff)
+      handles.forEach((handle) => handle.dispose())
+    }
+  }, [
+    diff,
+    fileId,
+    modifiedDisabled,
+    originalDisabled,
+    sectionKey,
+    sideBySide,
+    viewStateId,
+    worktreeId,
+    relativePath
+  ])
 }
 
 const EMPTY_DRAFT_STORE_STATE: Pick<

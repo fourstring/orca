@@ -154,7 +154,15 @@ export function useCombinedDiffSectionSelection(
   const generation = loaded?.generation
   const { key, area, contentGeneration = 0 } = section
   const owner = generation
-    ? { key, area, generation, modelGeneration: contentGeneration, viewStateId }
+    ? {
+        key,
+        area,
+        generation,
+        modelGeneration: contentGeneration,
+        viewStateId,
+        path: section.path,
+        indexOid: loaded.indexOid
+      }
     : undefined
   const baselineText =
     section.diffResult?.kind === 'text' && !isLargeDiffLimited

@@ -80,7 +80,7 @@ export function useSectionDraftSources(params: InlineChatDrawerControllerParams)
     sectionKey &&
     fileId &&
     !isLargeDiffLimited &&
-    !params.primaryTargetStale &&
+    (!params.primaryTargetStale || originalKey) &&
     primaryViewTarget.kind !== 'commit'
   useLayoutEffect(() => {
     if (!enabled || !viewStateId || !absoluteFilePath || pairingRevision === null) {
@@ -94,8 +94,8 @@ export function useSectionDraftSources(params: InlineChatDrawerControllerParams)
         liveText: liveText ?? undefined,
         dirty: sectionDirty,
         surfaceKind: 'monaco-diff-modified',
-        baselineKey: primaryBaselineKey,
-        baselineText: baselineText ?? undefined
+        baselineKey: params.primaryTargetStale ? null : primaryBaselineKey,
+        baselineText: params.primaryTargetStale ? undefined : (baselineText ?? undefined)
       },
       ...(originalKey
         ? [
@@ -109,6 +109,7 @@ export function useSectionDraftSources(params: InlineChatDrawerControllerParams)
         : [])
     ])
   }, [
+    params.primaryTargetStale,
     section,
     sectionDirty,
     liveText,
@@ -409,6 +410,7 @@ export function EditorPanelInlineChatDrawer({
   return (
     <InlineChatSectionDrawer
       {...target}
+      indexOid={diffContent?.indexOid}
       viewStateId={viewStateId}
       enabled={isVisible}
       onRevealAnchor={onRevealAnchor}

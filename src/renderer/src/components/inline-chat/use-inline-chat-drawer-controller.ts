@@ -13,7 +13,7 @@ import type {
 } from './inline-chat-drawer-types'
 import { useInlineChatDrawerActions } from './use-inline-chat-drawer-actions'
 import { useInlineChatDrawerResolution } from './use-inline-chat-drawer-resolution'
-import { useInlineChatDrawerSelectionReadiness } from './use-inline-chat-drawer-selection-readiness'
+import { useInlineChatDrawerSelectionReadiness } from './use-inline-chat-drawer-lease-sync'
 
 export type {
   InlineChatDrawerAnchorItem,
