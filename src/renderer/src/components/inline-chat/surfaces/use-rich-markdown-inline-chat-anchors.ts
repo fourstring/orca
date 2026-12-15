@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react'
+import { useEffect, useRef, type RefObject } from 'react'
 import type { Editor } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
@@ -20,7 +20,7 @@ import {
 import { buildNormalizedVisibleTextMap } from '../markdown/markdown-source-coordinates'
 import { findNthNormalizedOccurrence } from '../markdown/markdown-visible-stream-matching'
 import {
-  addMarkdownBadge,
+  useMarkdownBadges,
   mountMarkdownBadges,
   registerMarkdownReveal,
   useMarkdownRail,
@@ -29,7 +29,7 @@ import {
 } from '../markdown/rail'
 
 function mapSourceAnchorToRichMarkdown(
-  editor: Editor,
+  doc: Editor['state']['doc'],
   from: number,
   to: number,
   projection: MarkdownSourceAnchorProjection,
@@ -38,7 +38,6 @@ function mapSourceAnchorToRichMarkdown(
   if (!projection.selectedVisibleText || projection.requiresBlockBorderFallback) {
     return null
   }
-  const { doc } = editor.state
   const { text, segments } = createRichMarkdownVisibleTextMap(doc, from, to)
   const visible = buildNormalizedVisibleTextMap(
     text,
@@ -69,11 +68,22 @@ function mapSourceAnchorToRichMarkdown(
     : null
 }
 
-function decorationsForDocument(editor: Editor, source: string, rail: MarkdownRail) {
+function snapshotDocument(editor: Editor, source: string) {
+  return {
+    editor,
+    source,
+    doc: editor.state.doc,
+    serialized: getRichMarkdownSerializationDocument(editor)
+  }
+}
+
+function decorationsForDocument(
+  { editor, source, doc, serialized }: ReturnType<typeof snapshotDocument>,
+  rail: MarkdownRail
+) {
   const parsed = parseMarkdownSourceDocument(source)
-  const descriptors = readProseMirrorTopLevelBlockDescriptors(editor)
+  const descriptors = readProseMirrorTopLevelBlockDescriptors(editor, doc, serialized)
   const { sourceToPm } = alignMarkdownBlocksWithProseMirror(parsed.blocks, descriptors)
-  const { doc } = editor.state
   const offsets: number[] = []
   doc.forEach((_block, offset) => offsets.push(offset))
   const decorations: Decoration[] = []
@@ -114,7 +124,7 @@ function decorationsForDocument(editor: Editor, source: string, rail: MarkdownRa
       const inline =
         !mismatch &&
         part &&
-        mapSourceAnchorToRichMarkdown(editor, from, to, part, block.normalizedVisibleText)
+        mapSourceAnchorToRichMarkdown(doc, from, to, part, block.normalizedVisibleText)
       if (inline) {
         decorations.push(
           Decoration.inline(inline.from, inline.to, {
@@ -140,7 +150,6 @@ function decorationsForDocument(editor: Editor, source: string, rail: MarkdownRa
       })
     )
   }
-  const serialized = getRichMarkdownSerializationDocument(editor)
   const matches = (current: typeof doc) =>
     current.eq(doc) ||
     current.eq(serialized) ||
@@ -158,36 +167,38 @@ export function installRichMarkdownAnchors(
   root: HTMLElement,
   source: string,
   rail: MarkdownRail,
-  pending: RefObject<number | null>
+  pending: RefObject<number | null>,
+  sharedBadges?: ReturnType<typeof mountMarkdownBadges> | null,
+  verified?: ReturnType<typeof snapshotDocument> | null
 ) {
   const key = new PluginKey('inline-chat-anchors')
-  const mapped = pending.current === null ? decorationsForDocument(editor, source, rail) : null
+  const badges = sharedBadges ?? mountMarkdownBadges(root)
+  const snapshot = pending.current === null ? snapshotDocument(editor, source) : verified
+  const mapped =
+    snapshot?.editor === editor && snapshot.source === source
+      ? decorationsForDocument(snapshot, rail)
+      : null
   const plugin = new Plugin({
     key,
     props: { decorations: (state) => (mapped?.matches(state.doc) ? mapped.set : null) }
   })
   editor.registerPlugin(plugin)
-  let removeBadges: (() => void) | undefined
   let previous: Editor['state']['doc'] | undefined
   const refresh = () => {
     if (previous === editor.state.doc) {
       return
     }
     previous = editor.state.doc
-    removeBadges?.()
-    if (!mapped?.matches(previous)) {
-      return
-    }
     const targets: MarkdownBadgeGroups = new Map()
-    for (const [position, anchors] of mapped.groups) {
-      const block = editor.view.nodeDOM(position)
-      if (block instanceof HTMLElement) {
-        for (const anchor of anchors) {
-          addMarkdownBadge(targets, block, anchor)
+    if (mapped?.matches(previous)) {
+      for (const [position, anchors] of mapped.groups) {
+        const block = editor.view.nodeDOM(position)
+        if (block instanceof HTMLElement) {
+          targets.set(block, anchors)
         }
       }
     }
-    removeBadges = mountMarkdownBadges(root, targets, rail)
+    badges.sync(editor.view.dom, targets, rail)
   }
   refresh()
   editor.on('transaction', refresh)
@@ -203,7 +214,9 @@ export function installRichMarkdownAnchors(
   })
   return () => {
     dispose()
-    removeBadges?.()
+    if (!sharedBadges) {
+      badges.dispose()
+    }
     editor.off('transaction', refresh)
     if (!editor.isDestroyed) {
       editor.unregisterPlugin(key)
@@ -218,6 +231,7 @@ export function useRichMarkdownInlineChatAnchors(
   pending: RefObject<number | null>
 ) {
   const source = props.markdownReviewContent ?? props.content
+  const verified = useRef<ReturnType<typeof snapshotDocument> | null>(null)
   const rail = useMarkdownRail({
     fileId: props.fileId,
     viewStateId: props.viewStateId,
@@ -229,11 +243,26 @@ export function useRichMarkdownInlineChatAnchors(
     baselineText: props.baselineContent,
     liveText: source
   })
+  const badges = useMarkdownBadges(rootRef, rail.anchors.length > 0)
   useEffect(() => {
     const root = rootRef.current
-    if (!editor || editor.isDestroyed || !root || !rail.anchors.length) {
+    if (!editor || editor.isDestroyed || !root) {
       return
     }
-    return installRichMarkdownAnchors(editor, root, source, rail, pending)
-  }, [editor, rootRef, source, rail, pending])
+    if (pending.current === null) {
+      verified.current = snapshotDocument(editor, source)
+    }
+    if (rail.anchors.length) {
+      return installRichMarkdownAnchors(
+        editor,
+        root,
+        source,
+        rail,
+        pending,
+        badges.current,
+        verified.current
+      )
+    }
+    return undefined
+  }, [editor, rootRef, source, rail, pending, badges])
 }

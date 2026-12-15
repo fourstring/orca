@@ -27,6 +27,95 @@ import { MarkdownPreviewSearchBar } from '../search/MarkdownPreviewSearchBar'
 import type { MarkdownPreviewFoundation } from './use-markdown-preview-foundation'
 import type { MarkdownPreviewReviewActions } from '../review/use-markdown-preview-review-actions'
 import type { MarkdownPreviewViewport } from '../viewport/use-markdown-preview-viewport'
+import { getMarkdownPreviewBlockRange } from '../review/markdown-preview-block-model'
+import { parsePreviewSourceLineRange } from '../../agent-selection/inline-chat-markdown-preview-dom-chrome'
+import type { DomBlockBounds } from '../../agent-selection/inline-chat-markdown-preview-dom-inspection'
+import type { ParsedMarkdownSourceDocument } from '@/components/inline-chat/markdown/markdown-inline-anchor-mapper'
+
+function withPreviewSourceBounds(components: Components): Components {
+  const ListItem = components.li
+  return {
+    ...components,
+    li: function PreviewListItem({ node, ...props }) {
+      const start = node?.position?.start.line
+      const nested = node?.children.find(
+        (child) => child.type === 'element' && (child.tagName === 'ul' || child.tagName === 'ol')
+      )
+      const childLine = nested?.position?.start.line
+      const bounds =
+        start && childLine && childLine > start
+          ? { 'data-source-line': start, 'data-source-end-line': childLine - 1 }
+          : {}
+      return ListItem && typeof ListItem !== 'string' ? (
+        <ListItem node={node} {...props} {...bounds} />
+      ) : (
+        <li {...props} {...bounds} />
+      )
+    },
+    summary: function PreviewSummary({ node, ...props }) {
+      const range = getMarkdownPreviewBlockRange(node)
+      return (
+        <summary
+          {...props}
+          data-source-line={range?.startLine}
+          data-source-end-line={range?.endLine}
+        />
+      )
+    }
+  }
+}
+
+export function mountedPreviewSourceBlocks(
+  body: HTMLElement,
+  doc: ParsedMarkdownSourceDocument | null
+) {
+  const blocks: DomBlockBounds[] = []
+  for (const element of body.querySelectorAll<HTMLElement>(
+    '[data-source-line],[data-preview-block-loaded]'
+  )) {
+    const data = element.dataset
+    if (
+      !data.sourceLine &&
+      (data.previewBlockSourceExact !== 'true' || element.querySelector('[data-source-line]'))
+    ) {
+      continue
+    }
+    const bounds = parsePreviewSourceLineRange(
+      data.sourceLine ?? data.previewBlockSourceLine,
+      data.sourceEndLine ?? data.previewBlockSourceEndLine ?? data.sourceLine
+    )
+    if (bounds) {
+      blocks.push({ element, ...bounds })
+    }
+  }
+  if (doc) {
+    for (const [kind, selector] of [
+      ['math', '.katex-display'],
+      ['mermaid', '.code-block-wrapper-diagram'],
+      ['thematic-break', 'hr']
+    ] as const) {
+      const source = doc.blocks.filter(
+        (block) =>
+          block.specialBlockKind === kind &&
+          !blocks.some(
+            (owner) => owner.startLine <= block.startLine && owner.endLine >= block.endLine
+          )
+      )
+      const rendered = Array.from(body.querySelectorAll<HTMLElement>(selector)).filter(
+        (element) => !element.closest('[data-source-line]')
+      )
+      if (source.length === rendered.length) {
+        rendered.forEach((element, index) => {
+          const { startLine, endLine } = source[index]
+          blocks.push({ element, startLine, endLine })
+        })
+      }
+    }
+  }
+  return blocks.sort(
+    (left, right) => left.startLine - right.startLine || left.endLine - right.endLine
+  )
+}
 
 export function MarkdownPreviewSurface({
   largePreview,
@@ -37,7 +126,7 @@ export function MarkdownPreviewSurface({
   foundation,
   viewport,
   reviewActions,
-  components,
+  components: baseComponents,
   filePath,
   showTableOfContents,
   onCloseTableOfContents
@@ -56,6 +145,7 @@ export function MarkdownPreviewSurface({
   onCloseTableOfContents?: () => void
 }): React.JSX.Element {
   const t = useTranslate()
+  const components = useMemo(() => withPreviewSourceBounds(baseComponents), [baseComponents])
   const {
     isSearchOpen,
     canShowReviewTools,

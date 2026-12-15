@@ -78,6 +78,24 @@ export function normalizeInlineChatLineRange(
     : { startLine, startCol, endLine, endCol }
 }
 
+export function contentRange(lines: string[], range: InlineChatLineRange) {
+  let { startLine, endLine, startCol, endCol } = range
+  if (startLine < 1 || endLine > lines.length || endLine < startLine) {
+    return null
+  }
+  while (startLine < endLine && !lines[startLine - 1].slice(startCol - 1).trim()) {
+    startLine++
+    startCol = 1
+  }
+  while (endLine > startLine && !lines[endLine - 1].slice(0, endCol - 1).trim()) {
+    endLine--
+    endCol = lines[endLine - 1].length + 1
+  }
+  return startLine === endLine && !lines[startLine - 1].slice(startCol - 1, endCol - 1).trim()
+    ? null
+    : { startLine, endLine, startCol, endCol }
+}
+
 export function lineColToOffset(
   lineIndex: MarkdownSourceLineIndex,
   line: number,

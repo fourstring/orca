@@ -313,11 +313,12 @@ function describeBlock(block: ProseMirrorNode): ProseMirrorBlockDescriptor {
 }
 
 export function readProseMirrorTopLevelBlockDescriptors(
-  editor: Editor
+  editor: Editor,
+  doc = editor.state.doc,
+  { childCount } = getRichMarkdownSerializationDocument(editor)
 ): ProseMirrorBlockDescriptor[] {
-  const { childCount } = getRichMarkdownSerializationDocument(editor)
   const blocks: ProseMirrorBlockDescriptor[] = []
-  editor.state.doc.forEach((child, _offset, index) => {
+  doc.forEach((child, _offset, index) => {
     const block = describeBlock(child)
     blocks.push(index < childCount ? block : { ...block, isSyntheticTrailingParagraph: true })
   })

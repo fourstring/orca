@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -14,7 +15,11 @@ import { useTranslate } from '@/i18n/use-translate'
 import { useUiLanguageRevision } from '@/i18n/use-ui-language-revision'
 import { scrollTopCache } from '@/components/editor/model-lifetime/retention/editor-view-state-cache'
 import { renderMarkdownPreviewTree } from '../render-tree/markdown-preview-render-tree'
-import { scrollMarkdownPreviewVirtualizer } from './markdown-preview-anchor-navigation'
+import {
+  getMarkdownPreviewAnchorScrollTop,
+  scrollMarkdownPreviewVirtualizer
+} from './markdown-preview-anchor-navigation'
+import { VIRTUALIZED_SCROLL_ANCHOR_RECORD_EVENT } from '@/lib/list-interaction/virtualized-scrolling/useVirtualizedScrollAnchor'
 import type { MarkdownPreviewSearchInstance } from '../search/markdown-preview-search'
 import { useMarkdownPreviewSearchReveal } from '../search/use-markdown-preview-search-reveal'
 import type {
@@ -47,51 +52,97 @@ import {
 import type { MarkdownPreviewDocumentClient } from '../document-worker/markdown-preview-document-client'
 import { revealMarkdownNavigationDetails } from '../../markdown/navigation/markdown-navigation-details'
 
+export type PreviewAnchorTarget = { element: HTMLElement; inline: Range | null }
+type PreviewChatNavigation = VirtualMarkdownPreviewNavigation & {
+  inlineChatLine?: (line: number) => boolean
+}
+
 export function createMarkdownPreviewBlockReveal() {
-  let pending: { id: string; finish: (found: boolean) => void } | undefined
+  let pending: { id: string; root: HTMLElement; finish: (found: boolean) => void } | undefined
+  let frame: number | undefined
   const cancel = () => pending?.finish(false)
-  const scroll = (element: HTMLElement) => {
+  const schedule = (target?: PreviewAnchorTarget) => {
+    if (frame !== undefined) {
+      cancelAnimationFrame(frame)
+      frame = undefined
+    }
+    const request = pending
+    if (!request || !target || !request.root.contains(target.element)) {
+      return
+    }
+    const { element, inline } = target
     revealMarkdownNavigationDetails(element)
-    element.scrollIntoView({ block: 'center', inline: 'nearest' })
-    return true
+    frame = requestAnimationFrame(() => {
+      frame = undefined
+      const { root } = request
+      if (!root.contains(element) || element.closest('[data-preview-block-settled="false"]')) {
+        return
+      }
+      if (inline) {
+        root.scrollTop = getMarkdownPreviewAnchorScrollTop(root, inline, 'center')
+      } else {
+        element.scrollIntoView({ block: 'center', inline: 'nearest' })
+      }
+      root.dispatchEvent(new Event(VIRTUALIZED_SCROLL_ANCHOR_RECORD_EVENT))
+      request.finish(true)
+    })
   }
   return {
     cancel,
-    mounted(targets: Map<string, HTMLElement>) {
-      const target = pending && targets.get(pending.id)
-      if (target && pending) {
-        pending.finish(scroll(target))
+    mounted(targets: Map<string, PreviewAnchorTarget>) {
+      if (pending) {
+        schedule(targets.get(pending.id))
       }
     },
     reveal(
+      root: HTMLElement,
       id: string,
-      element: HTMLElement | undefined,
+      target: PreviewAnchorTarget | undefined,
       line: number,
-      navigation: VirtualMarkdownPreviewNavigation | null
+      navigation: PreviewChatNavigation | null
     ) {
       cancel()
-      if (element?.isConnected) {
-        return scroll(element)
-      }
-      if (!navigation) {
-        return false
-      }
       return new Promise<boolean>((resolve) => {
         const timer = window.setTimeout(cancel, 5000)
         pending = {
           id,
+          root,
           finish(found) {
+            if (frame !== undefined) {
+              cancelAnimationFrame(frame)
+              frame = undefined
+            }
             window.clearTimeout(timer)
             pending = undefined
             resolve(found)
           }
         }
-        if (!navigation.sourceLine(line)) {
+        if (target && root.contains(target.element)) {
+          schedule(target)
+        } else if (!(navigation?.inlineChatLine ?? navigation?.sourceLine)?.(line)) {
           cancel()
         }
       })
     }
   }
+}
+
+export function previewSourceRow(document: MarkdownPreviewDocument, line: number) {
+  let enclosing = -1
+  for (const block of document.blocks) {
+    if (
+      block.sourceLine === null ||
+      block.sourceLine > line ||
+      (block.sourceEndLine ?? block.sourceLine) < line
+    ) {
+      continue
+    }
+    if (block.sourceColumn !== undefined) {
+      return block.index
+    }
+    enclosing = block.index
+  }
+  return enclosing
 }
 
 const RenderedBlock = memo(function RenderedBlock({
@@ -230,12 +281,13 @@ export function VirtualMarkdownPreviewBody({
     searchInstance,
     scrollMarks
   })
+  const standardNavigation = useRef<VirtualMarkdownPreviewNavigation | null>(null)
   useMarkdownPreviewNavigation({
     document,
     rootRef,
     bodyRef,
     virtualizer,
-    navigationRef,
+    navigationRef: standardNavigation,
     revealSearchMatch,
     renderedBlocks: rendered?.client === client ? rendered.blocks : null,
     viewportReady,
@@ -243,6 +295,19 @@ export function VirtualMarkdownPreviewBody({
     setAnchor,
     scrollMarks
   })
+  useImperativeHandle(navigationRef, (): PreviewChatNavigation => ({
+    ...standardNavigation.current!,
+    inlineChatLine(line) {
+      const index = previewSourceRow(document, line)
+      if (index === -1) {
+        return false
+      }
+      setAnchor(null)
+      rootRef.current?.dispatchEvent(new Event(VIRTUALIZED_SCROLL_ANCHOR_RECORD_EVENT))
+      virtualizer.scrollToIndex(index, { align: 'center' })
+      return true
+    }
+  }))
 
   const available = new Map(
     rendered?.client === client ? rendered.blocks.map((block) => [block.index, block] as const) : []
@@ -266,6 +331,8 @@ export function VirtualMarkdownPreviewBody({
             data-preview-block-key={markdownPreviewScrollAnchorKey(blockMeta)}
             data-preview-block-source-line={blockMeta?.sourceLine ?? undefined}
             data-preview-block-source-end-line={blockMeta?.sourceEndLine ?? undefined}
+            data-preview-block-source-exact={blockMeta?.sourceColumn !== undefined}
+            data-preview-block-settled={viewportReady && !virtualizer.isScrolling}
             data-preview-block-loaded={block ? true : undefined}
             ref={block ? virtualizer.measureElement : undefined}
             className="absolute left-0 top-0 w-full flow-root"

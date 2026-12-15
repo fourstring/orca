@@ -6,12 +6,13 @@ import {
   findDomTextSearchRanges,
   type DomTextSearchInstance
 } from '@/lib/text-search/dom-text-search-highlights'
-import {
-  isPreviewChromeElement,
-  parsePreviewSourceLineRange
-} from '../../editor/agent-selection/inline-chat-markdown-preview-dom-chrome'
+import { isPreviewChromeElement } from '../../editor/agent-selection/inline-chat-markdown-preview-dom-chrome'
 import type { DomBlockBounds } from '../../editor/agent-selection/inline-chat-markdown-preview-dom-inspection'
-import { createMarkdownPreviewBlockReveal } from '../../editor/markdown-preview/viewport/VirtualMarkdownPreviewBody'
+import { mountedPreviewSourceBlocks } from '../../editor/markdown-preview/surface/MarkdownPreviewSurface'
+import {
+  createMarkdownPreviewBlockReveal,
+  type PreviewAnchorTarget
+} from '../../editor/markdown-preview/viewport/VirtualMarkdownPreviewBody'
 import type { VirtualMarkdownPreviewNavigation } from '../../editor/markdown-preview/viewport/use-markdown-preview-navigation'
 import { getInlineChatRevealRange } from '../inline-chat-reveal-contract'
 import {
@@ -20,13 +21,16 @@ import {
   projectSourceRangeToMarkdownAnchor,
   type ParsedMarkdownSourceDocument
 } from '../markdown/markdown-inline-anchor-mapper'
-import { buildNormalizedVisibleTextMap } from '../markdown/markdown-source-coordinates'
+import {
+  buildNormalizedVisibleTextMap,
+  contentRange
+} from '../markdown/markdown-source-coordinates'
 import {
   scopeVisibleOccurrence,
   findNthNormalizedOccurrence
 } from '../markdown/markdown-visible-stream-matching'
 import {
-  addMarkdownBadge,
+  useMarkdownBadges,
   mountMarkdownBadges,
   registerMarkdownReveal,
   useMarkdownRail,
@@ -38,43 +42,6 @@ const highlights = createDomTextSearchHighlights({
   match: 'orca-inline-chat',
   active: 'orca-inline-chat-active'
 })
-
-function blocksIn(body: HTMLElement, doc: ParsedMarkdownSourceDocument | null) {
-  const blocks: DomBlockBounds[] = []
-  for (const element of body.querySelectorAll<HTMLElement>(
-    '[data-source-line],[data-preview-block-loaded]'
-  )) {
-    const data = element.dataset
-    const bounds = parsePreviewSourceLineRange(
-      data.sourceLine ?? data.previewBlockSourceLine,
-      data.sourceEndLine ?? data.previewBlockSourceEndLine ?? data.sourceLine
-    )
-    if (bounds) {
-      blocks.push({ element, ...bounds })
-    }
-  }
-  if (doc) {
-    for (const [kind, selector] of [
-      ['math', '.katex-display'],
-      ['mermaid', '.code-block-wrapper-diagram'],
-      ['thematic-break', 'hr']
-    ] as const) {
-      const source = doc.blocks.filter((block) => block.specialBlockKind === kind)
-      const rendered = body.querySelectorAll<HTMLElement>(selector)
-      if (source.length === rendered.length) {
-        rendered.forEach((element, index) => {
-          const { startLine, endLine } = source[index]
-          if (!element.closest('[data-source-line]')) {
-            blocks.push({ element, startLine, endLine })
-          }
-        })
-      }
-    }
-  }
-  return blocks.sort(
-    (left, right) => left.startLine - right.startLine || left.endLine - right.endLine
-  )
-}
 
 function domRange(block: HTMLElement, expected: string, needle: string, occurrence: number) {
   if (
@@ -95,6 +62,9 @@ function domRange(block: HTMLElement, expected: string, needle: string, occurren
       nodes.push({ node, start: text.length })
       text += node.data
     } else if (node instanceof HTMLElement && !isPreviewChromeElement(block, true, node)) {
+      if (block.tagName === 'LI' && node.matches('ol,ul')) {
+        return
+      }
       const boundary = node.matches('br,p,li,tr,th,td,div,pre,blockquote')
       text += boundary ? '\n' : ''
       node.childNodes.forEach(visit)
@@ -179,18 +149,22 @@ export function installMarkdownPreviewAnchors(
   source: string,
   rail: MarkdownRail,
   navigation: RefObject<VirtualMarkdownPreviewNavigation | null>,
-  sharedReveal?: ReturnType<typeof createMarkdownPreviewBlockReveal>
+  sharedReveal?: ReturnType<typeof createMarkdownPreviewBlockReveal>,
+  sharedBadges?: ReturnType<typeof mountMarkdownBadges> | null
 ) {
+  const badges = sharedBadges ?? mountMarkdownBadges(root)
   const reveal = sharedReveal ?? createMarkdownPreviewBlockReveal()
   const lines = splitNormalizedLines(source)
   const doc = navigation.current ? null : parseMarkdownSourceDocument(source)
   const instance: DomTextSearchInstance = {}
   const activeInstances: DomTextSearchInstance[] = []
   const borders = new Set<HTMLElement>()
-  let removeBadges: (() => void) | undefined
-  const targets = new Map<string, HTMLElement>()
+  const targets = new Map<string, PreviewAnchorTarget>()
+  const projections = rail.anchors.map((anchor) => ({
+    anchor,
+    range: contentRange(lines, getInlineChatRevealRange(anchor))
+  }))
   const clear = () => {
-    removeBadges?.()
     for (const element of borders) {
       delete element.dataset.inlineChatBlockAnchor
     }
@@ -203,18 +177,25 @@ export function installMarkdownPreviewAnchors(
   }
   const paint = () => {
     clear()
-    const blocks = blocksIn(body, doc)
+    const blocks = mountedPreviewSourceBlocks(body, doc)
     const groups: MarkdownBadgeGroups = new Map()
     const ranges: Range[] = []
-    for (const anchor of rail.anchors) {
-      const range = getInlineChatRevealRange(anchor)
+    for (const { anchor, range } of projections) {
+      if (!range) {
+        continue
+      }
       const active = anchor.anchorId === rail.activeAnchorId
       const overlaps = blocks.filter(
         (block) => block.startLine <= range.endLine && block.endLine >= range.startLine
       )
       for (const block of overlaps) {
         const { element } = block
-        if (overlaps.some((other) => other !== block && element.contains(other.element))) {
+        if (
+          overlaps.some(
+            (other) =>
+              other !== block && other.startLine <= block.endLine && element.contains(other.element)
+          )
+        ) {
           continue
         }
         const inline = projectBlock(lines, doc, block, range, anchor.selectedVisibleText)
@@ -232,14 +213,16 @@ export function installMarkdownPreviewAnchors(
           }
           borders.add(element)
         }
-        if (!targets.has(anchor.anchorId)) {
-          targets.set(anchor.anchorId, element)
-          addMarkdownBadge(groups, element, anchor)
+        if (!targets.has(anchor.anchorId) && (doc || block.startLine <= range.startLine)) {
+          targets.set(anchor.anchorId, { element, inline })
+          const group = groups.get(element) ?? []
+          group.push(anchor)
+          groups.set(element, group)
         }
       }
     }
     highlights.setMatches(instance, ranges)
-    removeBadges = mountMarkdownBadges(root, groups, rail)
+    badges.sync(body, groups, rail)
     reveal.mounted(targets)
   }
   const observer = new MutationObserver(paint)
@@ -254,19 +237,28 @@ export function installMarkdownPreviewAnchors(
       'data-preview-block-loaded',
       'data-preview-block-source-line',
       'data-preview-block-source-end-line',
-      'style'
+      'data-preview-block-settled',
+      'data-preview-block-source-exact'
     ]
   })
   paint()
-  const dispose = registerMarkdownReveal(rail, ({ anchor, range }) =>
-    reveal.reveal(
-      anchor.anchorId,
-      targets.get(anchor.anchorId),
-      range.startLine,
-      navigation.current
+  const dispose = registerMarkdownReveal(rail, ({ anchor }) => {
+    const range = projections.find((item) => item.anchor.anchorId === anchor.anchorId)?.range
+    return (
+      !!range &&
+      reveal.reveal(
+        root,
+        anchor.anchorId,
+        targets.get(anchor.anchorId),
+        range.startLine,
+        navigation.current
+      )
     )
-  )
+  })
   return () => {
+    if (!sharedBadges) {
+      badges.dispose()
+    }
     if (!sharedReveal) {
       reveal.cancel()
     }
@@ -284,6 +276,7 @@ export function useMarkdownPreviewInlineChatAnchors(
   navigation: RefObject<VirtualMarkdownPreviewNavigation | null>
 ) {
   const rail = useMarkdownRail(input)
+  const badges = useMarkdownBadges(rootRef, rail.anchors.length > 0)
   const { liveText } = input
   const [reveal] = useState(createMarkdownPreviewBlockReveal)
   useLayoutEffect(
@@ -296,6 +289,14 @@ export function useMarkdownPreviewInlineChatAnchors(
     if (!root || !body || !rail.anchors.length) {
       return
     }
-    return installMarkdownPreviewAnchors(root, body, liveText, rail, navigation, reveal)
-  }, [rootRef, bodyRef, navigation, rail, liveText, reveal])
+    return installMarkdownPreviewAnchors(
+      root,
+      body,
+      liveText,
+      rail,
+      navigation,
+      reveal,
+      badges.current
+    )
+  }, [rootRef, bodyRef, navigation, rail, liveText, reveal, badges])
 }

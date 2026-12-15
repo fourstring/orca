@@ -1,10 +1,14 @@
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../../shared/execution-host/execution-host'
 import type { ResolvedInlineAnchor } from '../../../../../shared/inline-chat/inline-chat-types'
 import { useLatestHandler } from '@/lib/use-latest-handler'
 import { useAppStore } from '@/store/index'
 import { projectInlineChatAnchorsForBuffer } from '../inline-chat-buffer-projection'
 import { useDebouncedLiveBufferText } from '../inline-chat-drawer-anchor-groups'
+import {
+  focusedInlineChatEditor,
+  isInlineChatFrontOwner
+} from '../inline-chat-drawer-floating-guard'
 import { computeMemoizedMutableInlineChatBaselineKey } from '../inline-chat-drawer-baseline-cache'
 import {
   inspectResolvedInlineChatBaseline,
@@ -33,6 +37,7 @@ import {
 } from '../use-inline-chat-drawer-side-sync'
 import {
   syncGlyphBadgeEntry,
+  type MountedGlyphBadgeEntry,
   type MonacoInlineChatLineBadge
 } from '../surfaces/monaco-inline-chat-anchor-geometry'
 import type { MonacoInlineChatBadgeClickPayload } from '../surfaces/monaco-inline-chat-anchor-overlay'
@@ -55,12 +60,8 @@ export function useMarkdownRail(
   const { fileId, viewStateId, surfaceKind, baselineText, liveText, relativePath, worktreeId } =
     input
   const enabled = Boolean(fileId && relativePath && !input.disabled && baselineText != null)
-  const { state, openFile, gitStatusEntries } = useInlineChatEligibilityStoreState({
-    enabled,
-    fileId,
-    relativePath,
-    worktreeId
-  })
+  const scope = { enabled, fileId, relativePath, worktreeId }
+  const { state, openFile, gitStatusEntries } = useInlineChatEligibilityStoreState(scope)
   const target =
     enabled && openFile
       ? resolveMonacoInlineChatTarget(state, openFile, gitStatusEntries, input)
@@ -87,31 +88,20 @@ export function useMarkdownRail(
         })
       : null
   const [version, setVersion] = useState(0)
-  const overrides =
-    fallback?.result &&
-    !fallback.stale &&
-    target &&
-    !inspectResolvedInlineChatBaseline(
-      target.includeOtherKey,
+  const mismatched = (key: string, value: typeof primary) =>
+    inspectResolvedInlineChatBaseline(
+      key,
       baselineKey,
       resolveInlineChatFile,
       version,
-      true,
-      readReadyInlineChatEntryGeneration(fallback)
+      !!value?.result,
+      readReadyInlineChatEntryGeneration(value)
     ).mismatch
+  const overrides =
+    fallback?.result && !fallback.stale && target && !mismatched(target.includeOtherKey, fallback)
   const entry = overrides ? fallback : primary
   const key = overrides ? target.includeOtherKey : defaultKey
-  const mismatch =
-    !overrides &&
-    defaultKey &&
-    inspectResolvedInlineChatBaseline(
-      defaultKey,
-      baselineKey,
-      resolveInlineChatFile,
-      version,
-      !!entry?.result,
-      readReadyInlineChatEntryGeneration(entry)
-    ).mismatch
+  const mismatch = !overrides && defaultKey && mismatched(defaultKey, primary)
   useInlineChatDrawerSideSync({
     side: 'primary',
     canQueryHost: canQueryHost && !overrides,
@@ -142,11 +132,18 @@ export function useMarkdownRail(
   )
   const activeAnchorId = useAppStore((store) => {
     const win = store.inlineChatFloatingWindow
-    return doesFloatingWindowMatchMonacoTarget(win, target)
-      ? win.mode === 'thread'
-        ? win.anchorId
-        : win.existingAnchorId
-      : null
+    if (!fileId || !doesFloatingWindowMatchMonacoTarget(win, target) || win.fileId !== fileId) {
+      return null
+    }
+    const front = focusedInlineChatEditor(store)
+    const owner = win.rememberedOwner?.editorTabId ?? front?.tabId ?? fileId
+    if (
+      (front && !isInlineChatFrontOwner(front, win, fileId)) ||
+      (viewStateId ?? fileId) !== owner
+    ) {
+      return null
+    }
+    return win.mode === 'thread' ? win.anchorId : win.existingAnchorId
   })
   const open = useLatestHandler((payload: MonacoInlineChatBadgeClickPayload) => {
     if (payload.anchors.every((anchor) => anchors.includes(anchor))) {
@@ -168,11 +165,10 @@ export function registerMarkdownReveal(
   rail: MarkdownRail,
   revealAnchor: InlineChatRevealAnchorHandler
 ) {
-  const { fileId, viewStateId, surfaceKind } = rail
   return registerInlineChatSurface({
-    fileId,
-    viewStateId,
-    surfaceKind,
+    fileId: rail.fileId,
+    viewStateId: rail.viewStateId,
+    surfaceKind: rail.surfaceKind,
     side: null,
     hasLiveSelection: () => false,
     captureVerifiedSelection: () => null,
@@ -185,73 +181,29 @@ export function registerMarkdownReveal(
 
 export type MarkdownBadgeGroups = Map<HTMLElement, ResolvedInlineAnchor[]>
 
-export function addMarkdownBadge(
-  groups: MarkdownBadgeGroups,
-  block: HTMLElement,
-  anchor: ResolvedInlineAnchor
-) {
-  const group = groups.get(block)
-  if (group) {
-    group.push(anchor)
-  } else {
-    groups.set(block, [anchor])
-  }
+export function useMarkdownBadges(root: RefObject<HTMLElement | null>, enabled: boolean) {
+  const badges = useRef<ReturnType<typeof mountMarkdownBadges> | null>(null)
+  useLayoutEffect(() => {
+    badges.current = enabled && root.current ? mountMarkdownBadges(root.current) : null
+    return () => {
+      badges.current?.dispose()
+      badges.current = null
+    }
+  }, [root, enabled])
+  return badges
 }
 
-export function mountMarkdownBadges(
-  root: HTMLElement,
-  groups: MarkdownBadgeGroups,
-  rail: MarkdownRail
-) {
+export function mountMarkdownBadges(root: HTMLElement) {
   const layer = document.createElement('div')
   layer.dataset.orcaExportHide = 'true'
   layer.className = 'orca-markdown-chat-rail'
-  const buttons = new Map<HTMLElement, HTMLButtonElement>()
-  for (const [block, anchors] of groups) {
-    const threads = anchors.flatMap((anchor) => anchor.threads)
-    if (!threads.length) {
-      continue
-    }
-    const lineNumber = getInlineChatRevealRange(anchors[0]).startLine
-    const badge: MonacoInlineChatLineBadge = {
-      anchors,
-      lineNumber,
-      threadCount: threads.length,
-      isActive: anchors.some((anchor) => anchor.anchorId === rail.activeAnchorId),
-      pendingState: threads.some((thread) => thread.liveState === 'waiting-approval')
-        ? 'waiting-approval'
-        : threads.some((thread) => thread.liveState === 'working')
-          ? 'working'
-          : null
-    }
-    const button = document.createElement('button')
-    button.type = 'button'
-    const textNode = button.appendChild(document.createTextNode(''))
-    syncGlyphBadgeEntry({ button, textNode, badge, dot: null, contentKey: '' }, badge, {
-      left: 0,
-      top: 0,
-      width: threads.length > 9 ? 24 : 18,
-      height: 18
-    })
-    button.style.removeProperty('left')
-    button.dataset.orcaExportHide = 'true'
-    button.onpointerdown = button.onmousedown = (event) => {
-      event.stopPropagation()
-      event.preventDefault()
-    }
-    button.onclick = (event) => {
-      event.stopPropagation()
-      button.focus({ preventScroll: true })
-      const { top, left, width, height } = button.getBoundingClientRect()
-      rail.open({ lineNumber, anchors, anchorRect: { top, left, width, height } })
-    }
-    layer.append(button)
-    buttons.set(block, button)
-  }
   root.append(layer)
+  const buttons = new Map<HTMLElement, MountedGlyphBadgeEntry>()
+  let frame: number | undefined
   const layout = () => {
+    frame = undefined
     const origin = layer.getBoundingClientRect().top
-    const rows = Array.from(buttons, ([block, button]) => ({
+    const rows = Array.from(buttons, ([block, { button }]) => ({
       button,
       top: block.getBoundingClientRect().top - origin
     }))
@@ -262,14 +214,93 @@ export function mountMarkdownBadges(
       next = top + 20
     }
   }
-  const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(layout)
-  resize?.observe(root)
-  for (const block of buttons.keys()) {
-    resize?.observe(block)
+  const schedule = () => {
+    frame ??= requestAnimationFrame(layout)
   }
-  layout()
-  return () => {
+  const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
+  const mutations = new MutationObserver(schedule)
+  const events = ['load', 'toggle', 'scroll']
+  events.forEach((event) => root.addEventListener(event, schedule, true))
+  function sync(flow: HTMLElement, groups: MarkdownBadgeGroups, rail: MarkdownRail) {
     resize?.disconnect()
-    layer.remove()
+    resize?.observe(root)
+    resize?.observe(flow)
+    mutations.disconnect()
+    mutations.observe(flow, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['style', 'open', 'class']
+    })
+    const old = new Map(buttons)
+    const previous = new Map(
+      Array.from(buttons, ([block, entry]) => [entry.badge.anchors[0].anchorId, block])
+    )
+    buttons.clear()
+    for (const [block, anchors] of groups) {
+      const threads = anchors.flatMap((anchor) => anchor.threads)
+      if (!threads.length) {
+        continue
+      }
+      const lineNumber = getInlineChatRevealRange(anchors[0]).startLine
+      const badge: MonacoInlineChatLineBadge = {
+        anchors,
+        lineNumber,
+        threadCount: threads.length,
+        isActive: anchors.some((anchor) => anchor.anchorId === rail.activeAnchorId),
+        pendingState: threads.some((thread) => thread.liveState === 'waiting-approval')
+          ? 'waiting-approval'
+          : threads.some((thread) => thread.liveState === 'working')
+            ? 'working'
+            : null
+      }
+      const prior = previous.get(anchors[0].anchorId)
+      const key = prior && !groups.has(prior) && !old.has(block) ? prior : block
+      let entry = old.get(key)
+      old.delete(key)
+      if (!entry) {
+        const button = document.createElement('button')
+        button.type = 'button'
+        const textNode = button.appendChild(document.createTextNode(''))
+        entry = { button, textNode, badge, dot: null, contentKey: '' }
+        button.dataset.orcaExportHide = 'true'
+        button.onpointerdown = button.onmousedown = (event) => {
+          event.stopPropagation()
+          event.preventDefault()
+        }
+        layer.append(button)
+      }
+      buttons.set(block, entry)
+      resize?.observe(block)
+      const width = threads.length > 9 ? 24 : 18
+      syncGlyphBadgeEntry(entry, badge, { left: 0, top: 0, width, height: 18 })
+      const { button } = entry
+      button.style.removeProperty('left')
+      button.onclick = (event) => {
+        event.stopPropagation()
+        button.focus({ preventScroll: true })
+        const { top, left, width: buttonWidth, height } = button.getBoundingClientRect()
+        rail.open({ lineNumber, anchors, anchorRect: { top, left, width: buttonWidth, height } })
+      }
+    }
+    for (const entry of old.values()) {
+      entry.button.remove()
+    }
+    if (frame !== undefined) {
+      cancelAnimationFrame(frame)
+    }
+    layout()
+  }
+  return {
+    sync,
+    dispose() {
+      if (frame !== undefined) {
+        cancelAnimationFrame(frame)
+      }
+      events.forEach((event) => root.removeEventListener(event, schedule, true))
+      mutations.disconnect()
+      resize?.disconnect()
+      layer.remove()
+    }
   }
 }
