@@ -2,7 +2,8 @@ import type { AgentSessionOperationRow } from '../../../shared/agent-session/lif
 import type Database from '../../sqlite/sync-database'
 import {
   advanceCleanRecordSnapshotStamp,
-  readSqliteDbSnapshotStamp,
+  readSqliteTableSnapshotStamp,
+  sameSqliteDbSnapshotStamp,
   type SqliteDbSnapshotStamp
 } from '../../runtime/agent-session/records/agent-session-background-meta'
 import {
@@ -66,7 +67,7 @@ export function seedOperationCorruptionSnapshot(
   nonCanonical: readonly NonCanonicalOperationEntry[]
 ): void {
   operationCorruptionSnapshots.set(db, {
-    stamp: readSqliteDbSnapshotStamp(db),
+    stamp: readSqliteTableSnapshotStamp(db, 'operations'),
     nonCanonical: [...nonCanonical]
   })
 }
@@ -76,27 +77,19 @@ export function advanceCleanOperationSnapshotStamp(
   priorStamp: SqliteDbSnapshotStamp
 ): void {
   const cached = operationCorruptionSnapshots.get(db)
-  if (
-    !cached ||
-    cached.stamp.dataVersion !== priorStamp.dataVersion ||
-    cached.stamp.totalChanges !== priorStamp.totalChanges
-  ) {
+  if (!cached || !sameSqliteDbSnapshotStamp(cached.stamp, priorStamp)) {
     return
   }
-  const next = readSqliteDbSnapshotStamp(db)
-  if (next.dataVersion === cached.stamp.dataVersion) {
+  const next = readSqliteTableSnapshotStamp(db, 'operations')
+  if (next.dataVersion === cached.stamp.dataVersion && next.tracked === cached.stamp.tracked) {
     cached.stamp = next
   }
 }
 
 function getOperationCorruptionSnapshot(db: Database.Database): NonCanonicalOperationEntry[] {
-  const stamp = readSqliteDbSnapshotStamp(db)
+  const stamp = readSqliteTableSnapshotStamp(db, 'operations')
   const cached = operationCorruptionSnapshots.get(db)
-  if (
-    cached &&
-    cached.stamp.dataVersion === stamp.dataVersion &&
-    cached.stamp.totalChanges === stamp.totalChanges
-  ) {
+  if (cached && sameSqliteDbSnapshotStamp(cached.stamp, stamp)) {
     return cached.nonCanonical
   }
   const nonCanonical: NonCanonicalOperationEntry[] = []
@@ -297,7 +290,7 @@ export function pruneJournalWriterOperations(db: Database.Database, now: number)
     }
   }
   if (matched.length > 0) {
-    const priorStamp = readSqliteDbSnapshotStamp(db)
+    const priorStamp = readSqliteTableSnapshotStamp(db, 'operations')
     const remove = db.prepare(
       "DELETE FROM agent_session_operations WHERE rowid = CAST(? AS INTEGER) AND typeof(operation_key) = 'text' AND CAST(operation_key AS BLOB) = ?"
     )
@@ -305,8 +298,10 @@ export function pruneJournalWriterOperations(db: Database.Database, now: number)
       remove.run(item.rowidText, item.keyBytes)
     }
     advanceCleanOperationSnapshotStamp(db, priorStamp)
-    advanceCleanRecordSnapshotStamp(db, priorStamp)
-    advanceNonTabSnapshotTotalChanges(db, priorStamp)
+    if (!priorStamp.tracked) {
+      advanceCleanRecordSnapshotStamp(db, priorStamp)
+      advanceNonTabSnapshotTotalChanges(db, priorStamp)
+    }
   }
   return matched.map((item) => item.key)
 }

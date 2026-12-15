@@ -475,4 +475,352 @@ describe('Stage 2 R7 tab protection, propagation, background validation, and res
       env.close()
     }
   })
+
+  it('Stage 1 R16 P1-1: refuses overwriting malformed session_tabs_recorded or background_sessions_backfilled flags before fence', async () => {
+    const malformedValues: (string | Buffer)[] = [
+      '0',
+      '',
+      Buffer.from('1', 'utf8'),
+      Buffer.from([0xff])
+    ]
+    const readMetaRaw = (dbPath: string, key: string) => {
+      const check = new SyncDatabase(dbPath)
+      try {
+        return check
+          .prepare(
+            'SELECT typeof(value) AS vt, hex(CAST(value AS BLOB)) AS vh FROM agent_session_store_meta WHERE key = ?'
+          )
+          .get(key)
+      } finally {
+        check.close()
+      }
+    }
+
+    for (const rawValue of malformedValues) {
+      // Malformed session_tabs_recorded + unrelated show B must refuse before fence and keep bytes intact.
+      const dirRec = mkdtempSync(join(tmpdir(), 'orca-r16-p1-1-rec-'))
+      cleanupDirs.push(dirRec)
+      cleanupDbs.push(dirRec)
+      const recDbPath = journalDomainDatabasePath(dirRec)
+      const seedRec = new SyncDatabase(recDbPath)
+      migrateJournalDomainSchema(seedRec)
+      seedRec
+        .prepare('INSERT INTO agent_session_records(session_id, record_json) VALUES(?, ?)')
+        .run(A, encodeReleased(A, 'repo::C:/Repo/X'))
+      seedRec
+        .prepare('INSERT INTO agent_session_records(session_id, record_json) VALUES(?, ?)')
+        .run(B, encodeReleased(B, 'repo::C:/Repo/Other'))
+      seedRec
+        .prepare("INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded', ?)")
+        .run(rawValue)
+      seedRec.exec(
+        "INSERT INTO agent_session_store_meta VALUES ('background_sessions_backfilled','1')"
+      )
+      seedRec.close()
+      const beforeRec = readMetaRaw(recDbPath, 'session_tabs_recorded')
+
+      const journalRec = await openTestAgentSessionDatabase(dirRec)
+      const storeRec = AgentSessionRecordStore.open({
+        journalDatabase: journalRec,
+        records: await journalRec.installRecords(),
+        hostId: 'local',
+        legacySessionTabIds: []
+      })
+      const fence = new Int32Array(new SharedArrayBuffer(4))
+      Atomics.store(fence, 0, 1)
+      let showErr: unknown
+      try {
+        await storeRec.setSessionTabVisibility(B, true, 'tab-b', { writerFence: fence })
+      } catch (caught) {
+        showErr = caught
+      }
+      expect(refusalOf(showErr)).toMatchObject({
+        code: 'agent_session_journal_unreadable',
+        details: { reason: 'journalCorrupt' }
+      })
+      expect(Atomics.load(fence, 0)).toBe(1)
+      expect(readMetaRaw(recDbPath, 'session_tabs_recorded')).toEqual(beforeRec)
+      expect(storeRec.isSessionExplicitlyClosed(A)).toBe(false)
+      await assertAllCleanupViewsUnverified(storeRec)
+      const freshRec = AgentSessionRecordStore.open({
+        journalDatabase: journalRec,
+        records: await journalRec.loadRecords(),
+        hostId: 'local',
+        legacySessionTabIds: []
+      })
+      expect(freshRec.isSessionExplicitlyClosed(A)).toBe(false)
+      await assertAllCleanupViewsUnverified(freshRec)
+
+      // Malformed background_sessions_backfilled + startup backfillBackgroundSessions must refuse and keep bytes intact.
+      const dirBg = mkdtempSync(join(tmpdir(), 'orca-r16-p1-1-bg-'))
+      cleanupDirs.push(dirBg)
+      cleanupDbs.push(dirBg)
+      const bgDbPath = journalDomainDatabasePath(dirBg)
+      const seedBg = new SyncDatabase(bgDbPath)
+      migrateJournalDomainSchema(seedBg)
+      seedBg
+        .prepare('INSERT INTO agent_session_records(session_id, record_json) VALUES(?, ?)')
+        .run(A, encodeReleased(A, 'repo::C:/Repo/X'))
+      seedBg.exec("INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1')")
+      seedBg
+        .prepare(
+          "INSERT INTO agent_session_store_meta VALUES ('background_sessions_backfilled', ?)"
+        )
+        .run(rawValue)
+      seedBg.close()
+      const beforeBg = readMetaRaw(bgDbPath, 'background_sessions_backfilled')
+
+      const journalBg = await openTestAgentSessionDatabase(dirBg)
+      const storeBg = AgentSessionRecordStore.open({
+        journalDatabase: journalBg,
+        records: await journalBg.installRecords(),
+        hostId: 'local',
+        legacySessionTabIds: []
+      })
+      let backfillErr: unknown
+      try {
+        await storeBg.backfillBackgroundSessions(() => false)
+      } catch (caught) {
+        backfillErr = caught
+      }
+      expect(refusalOf(backfillErr)).toMatchObject({
+        code: 'agent_session_journal_unreadable',
+        details: { reason: 'journalCorrupt' }
+      })
+      expect(readMetaRaw(bgDbPath, 'background_sessions_backfilled')).toEqual(beforeBg)
+      expect(storeBg.isSessionExplicitlyClosed(A)).toBe(false)
+      await assertAllCleanupViewsUnverified(storeBg)
+      const freshBg = AgentSessionRecordStore.open({
+        journalDatabase: journalBg,
+        records: await journalBg.loadRecords(),
+        hostId: 'local',
+        legacySessionTabIds: []
+      })
+      expect(freshBg.isSessionExplicitlyClosed(A)).toBe(false)
+      await assertAllCleanupViewsUnverified(freshBg)
+    }
+
+    // Colliding TEXT '1' + BLOB twin on session_tabs_recorded keeps the BLOB twin intact on tab show.
+    const dirTwin = mkdtempSync(join(tmpdir(), 'orca-r16-p1-1-twin-'))
+    cleanupDirs.push(dirTwin)
+    cleanupDbs.push(dirTwin)
+    const twinDbPath = journalDomainDatabasePath(dirTwin)
+    const seedTwin = new SyncDatabase(twinDbPath)
+    migrateJournalDomainSchema(seedTwin)
+    seedTwin
+      .prepare('INSERT INTO agent_session_records(session_id, record_json) VALUES(?, ?)')
+      .run(A, encodeReleased(A, 'repo::C:/Repo/X'))
+    seedTwin
+      .prepare('INSERT INTO agent_session_records(session_id, record_json) VALUES(?, ?)')
+      .run(B, encodeReleased(B, 'repo::C:/Repo/Other'))
+    seedTwin.exec(
+      "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),(CAST('session_tabs_recorded' AS BLOB), X'FF'),('background_sessions_backfilled','1')"
+    )
+    seedTwin.close()
+    const journalTwin = await openTestAgentSessionDatabase(dirTwin)
+    const storeTwin = AgentSessionRecordStore.open({
+      journalDatabase: journalTwin,
+      records: await journalTwin.installRecords(),
+      hostId: 'local',
+      legacySessionTabIds: []
+    })
+    await storeTwin.setSessionTabVisibility(B, true, 'tab-b')
+    const freshTwin = AgentSessionRecordStore.open({
+      journalDatabase: journalTwin,
+      records: await journalTwin.loadRecords(),
+      hostId: 'local',
+      legacySessionTabIds: []
+    })
+    expect(freshTwin.isSessionExplicitlyClosed(A)).toBe(false)
+    await assertAllCleanupViewsUnverified(freshTwin)
+  })
+
+  it('Stage 1 R16 P2-1: syncs authoritative background and backfill state on external corruption and refuses no-op close when both lists are corrupt', async () => {
+    // ADV-5A: external background_sessions corruption + show B clears stale live background list.
+    const dir5a = mkdtempSync(join(tmpdir(), 'orca-r16-p2-1-5a-'))
+    cleanupDirs.push(dir5a)
+    cleanupDbs.push(dir5a)
+    const db5aPath = journalDomainDatabasePath(dir5a)
+    const seed5a = new SyncDatabase(db5aPath)
+    migrateJournalDomainSchema(seed5a)
+    seed5a
+      .prepare('INSERT INTO agent_session_records(session_id, record_json) VALUES(?, ?)')
+      .run(A, encodeReleased(A, 'repo::C:/Repo/X'))
+    seed5a
+      .prepare('INSERT INTO agent_session_records(session_id, record_json) VALUES(?, ?)')
+      .run(B, encodeReleased(B, 'repo::C:/Repo/Other'))
+    seed5a.exec(
+      "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
+    )
+    seed5a
+      .prepare("INSERT INTO agent_session_store_meta VALUES ('background_sessions', ?)")
+      .run(JSON.stringify([A]))
+    seed5a.close()
+
+    const journal5a = await openTestAgentSessionDatabase(dir5a)
+    const store5a = AgentSessionRecordStore.open({
+      journalDatabase: journal5a,
+      records: await journal5a.installRecords(),
+      hostId: 'local',
+      legacySessionTabIds: []
+    })
+    expect(store5a.listBackgroundSessionIds()).toEqual([A])
+
+    const ext5a = new SyncDatabase(db5aPath)
+    try {
+      ext5a
+        .prepare(
+          "INSERT OR REPLACE INTO agent_session_store_meta VALUES ('background_sessions', ?)"
+        )
+        .run(`["${A}","bad\\u0000id"]`)
+    } finally {
+      ext5a.close()
+    }
+    await store5a.setSessionTabVisibility(B, true, 'tab-b')
+    expect(store5a.listBackgroundSessionIds()).toEqual([])
+    expect(
+      AgentSessionRecordStore.open({
+        journalDatabase: journal5a,
+        records: await journal5a.loadRecords(),
+        hostId: 'local',
+        legacySessionTabIds: []
+      }).listBackgroundSessionIds()
+    ).toEqual([])
+    await assertAllCleanupViewsUnverified(store5a)
+
+    // External background_sessions_backfilled flip '1' -> '0' clears live backgroundBackfilled too.
+    const dirBf = mkdtempSync(join(tmpdir(), 'orca-r16-p2-1-bf-'))
+    cleanupDirs.push(dirBf)
+    cleanupDbs.push(dirBf)
+    const dbBfPath = journalDomainDatabasePath(dirBf)
+    const seedBf = new SyncDatabase(dbBfPath)
+    migrateJournalDomainSchema(seedBf)
+    seedBf
+      .prepare('INSERT INTO agent_session_records(session_id, record_json) VALUES(?, ?)')
+      .run(A, encodeReleased(A, 'repo::C:/Repo/X'))
+    seedBf
+      .prepare('INSERT INTO agent_session_records(session_id, record_json) VALUES(?, ?)')
+      .run(B, encodeReleased(B, 'repo::C:/Repo/Other'))
+    seedBf.exec(
+      "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
+    )
+    seedBf.close()
+    const journalBf = await openTestAgentSessionDatabase(dirBf)
+    const storeBf = AgentSessionRecordStore.open({
+      journalDatabase: journalBf,
+      records: await journalBf.installRecords(),
+      hostId: 'local',
+      legacySessionTabIds: []
+    })
+    expect(storeBf.isSessionExplicitlyClosed(A)).toBe(true)
+    const extBf = new SyncDatabase(dbBfPath)
+    try {
+      extBf.exec(
+        "INSERT OR REPLACE INTO agent_session_store_meta VALUES ('background_sessions_backfilled','0')"
+      )
+    } finally {
+      extBf.close()
+    }
+    await storeBf.setSessionTabVisibility(B, true, 'tab-b')
+    expect(storeBf.isSessionExplicitlyClosed(A)).toBe(false)
+    await assertAllCleanupViewsUnverified(storeBf)
+
+    // ADV-8A: external background_sessions_overlay corruption while primary is corrupt refuses close E before fence.
+    const dir8a = mkdtempSync(join(tmpdir(), 'orca-r16-p2-1-8a-'))
+    cleanupDirs.push(dir8a)
+    cleanupDbs.push(dir8a)
+    const db8aPath = journalDomainDatabasePath(dir8a)
+    const seed8a = new SyncDatabase(db8aPath)
+    migrateJournalDomainSchema(seed8a)
+    seed8a
+      .prepare('INSERT INTO agent_session_records(session_id, record_json) VALUES(?, ?)')
+      .run(A, encodeReleased(A, 'repo::C:/Repo/X'))
+    seed8a.exec(
+      "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
+    )
+    seed8a
+      .prepare("INSERT INTO agent_session_store_meta VALUES ('background_sessions', ?)")
+      .run(`["${A}","bad\\u0000id"]`)
+    seed8a.close()
+
+    const journal8a = await openTestAgentSessionDatabase(dir8a)
+    const store8a = AgentSessionRecordStore.open({
+      journalDatabase: journal8a,
+      records: await journal8a.installRecords(),
+      hostId: 'local',
+      legacySessionTabIds: []
+    })
+    const createdE = await store8a.founding.commit(
+      makeTabReserveRequest(E, 'r16-p2-1-8a-inline', undefined, 'inline-chat')
+    )
+    expect(createdE.disposition).toBe('created')
+    expect(store8a.listBackgroundSessionIds()).toEqual([E])
+
+    const ext8a = new SyncDatabase(db8aPath)
+    try {
+      ext8a
+        .prepare(
+          "INSERT OR REPLACE INTO agent_session_store_meta VALUES ('background_sessions_overlay', ?)"
+        )
+        .run('["bad"]')
+    } finally {
+      ext8a.close()
+    }
+    const fence8a = new Int32Array(new SharedArrayBuffer(4))
+    Atomics.store(fence8a, 0, 1)
+    let closeErr: unknown
+    try {
+      await store8a.setSessionTabVisibility(E, false, undefined, { writerFence: fence8a })
+    } catch (caught) {
+      closeErr = caught
+    }
+    expect(refusalOf(closeErr)).toMatchObject({
+      code: 'agent_session_journal_unreadable',
+      details: { reason: 'journalCorrupt' }
+    })
+    expect(Atomics.load(fence8a, 0)).toBe(1)
+  })
+
+  it('Stage 1 R16 P2-2: refuses implicit ordinary reserveOwner when another readable session holds structuredAgentSessionTabId(E)', async () => {
+    const env = openRawJournalDomainStore([[A, encodeReleased(A)]], 'orca-r16-p2-2-')
+    try {
+      env.db.exec(
+        "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1')"
+      )
+      env.db
+        .prepare('INSERT INTO agent_session_tabs VALUES (?, ?, 0)')
+        .run(structuredAgentSessionTabId(E), A)
+      const store = env.openStore()
+
+      // Ordinary reserveOwner with implicit derived tab ID must refuse pre-spawn without writing a record.
+      let ordErr: unknown
+      try {
+        await store.reserveOwner(makeTabReserveRequest(E, 'r16-p2-2-ord'))
+      } catch (caught) {
+        ordErr = caught
+      }
+      expect(refusalOf(ordErr)).toMatchObject({
+        code: 'agent_session_conflict',
+        details: { reason: 'tabIdTaken' }
+      })
+      expect(store.getRecord(E)).toBeNull()
+
+      // Inline-chat create (no surfaceTabId) and resume of A (expectedFence !== null) still succeed.
+      const inlineRes = await store.reserveOwner(
+        makeTabReserveRequest(E, 'r16-p2-2-inline', undefined, 'inline-chat')
+      )
+      expect(inlineRes.disposition).toBe('created')
+      const existingA = store.getRecord(A)!
+      const resumeRes = await store.reserveOwner({
+        ...makeTabReserveRequest(A, 'r16-p2-2-resume'),
+        location: existingA.location,
+        provider: existingA.provider,
+        accountHome: existingA.accountHome,
+        expectedFence: existingA.lease.runtimeFence
+      })
+      expect(resumeRes.disposition).toBe('reserved')
+    } finally {
+      env.close()
+    }
+  })
 })

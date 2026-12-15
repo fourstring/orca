@@ -46,14 +46,20 @@ export function applyAgentSessionStoreCacheRows(
   }
   if (writes.sessionTabs !== null) {
     const prior = draft.sessionTabs
+    const background = writes.sessionTabs.authoritativeBackground
+      ? {
+          ids: writes.sessionTabs.background ?? [],
+          backfilled: writes.sessionTabs.backgroundBackfilled
+        }
+      : {
+          ids: writes.sessionTabs.background ?? prior?.backgroundSessionIds() ?? [],
+          backfilled:
+            writes.sessionTabs.backgroundBackfilled || (prior?.backgroundBackfilled ?? false)
+        }
     draft.sessionTabs = writes.sessionTabs.recorded
       ? agentSessionTabTableFromStored(
           writes.sessionTabs.tabs.map(({ tabId, sessionId }) => [tabId, sessionId]),
-          {
-            ids: writes.sessionTabs.background ?? prior?.backgroundSessionIds() ?? [],
-            backfilled:
-              writes.sessionTabs.backgroundBackfilled || (prior?.backgroundBackfilled ?? false)
-          }
+          background
         )
       : null
     if (

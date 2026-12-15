@@ -54,8 +54,7 @@ export class AgentSessionTabTable {
     if (this.tabBySession.has(sessionId)) {
       return
     }
-    const derived = structuredAgentSessionTabId(sessionId)
-    this.put(tabId ?? derived, sessionId)
+    this.put(tabId ?? structuredAgentSessionTabId(sessionId), sessionId)
   }
 
   hide(sessionId: string): string | undefined {
@@ -96,10 +95,7 @@ export class AgentSessionTabTable {
       this.background.size === other.background.size &&
       [...this.background].every((sessionId) => other.background.has(sessionId)) &&
       left.length === right.length &&
-      left.every(([tabId, sessionId], index) => {
-        const [otherTabId, otherSessionId] = right[index]
-        return tabId === otherTabId && sessionId === otherSessionId
-      })
+      left.every(([tabId, sessionId], i) => tabId === right[i][0] && sessionId === right[i][1])
     )
   }
 
@@ -251,17 +247,20 @@ export function assertReservedTabUnheld(
   request: AgentSessionReserveRequest,
   legacyIds: readonly string[] = []
 ): void {
-  if (request.surfaceTabId === undefined) {
+  const tabId =
+    request.surfaceTabId ??
+    (request.expectedFence === null && request.purpose !== 'inline-chat'
+      ? structuredAgentSessionTabId(request.sessionId)
+      : undefined)
+  if (tabId === undefined) {
     return
   }
-  if (!isAgentSessionSurfaceTabId(request.surfaceTabId)) {
+  if (!isAgentSessionSurfaceTabId(tabId)) {
     throw agentSessionRefusalError('agent_session_operation_invalid', {
       reason: 'requestMalformed'
     })
   }
-  const holder = effectiveAgentSessionTabs(state, legacyIds, request.sessionId).sessionIdFor(
-    request.surfaceTabId
-  )
+  const holder = effectiveAgentSessionTabs(state, legacyIds, request.sessionId).sessionIdFor(tabId)
   if (holder !== undefined && holder !== request.sessionId) {
     throw agentSessionRefusalError('agent_session_conflict', { reason: 'tabIdTaken' })
   }

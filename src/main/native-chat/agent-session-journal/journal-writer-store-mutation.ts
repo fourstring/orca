@@ -22,6 +22,7 @@ import {
 } from '../../runtime/agent-session/records/agent-session-records-changed'
 import {
   agentSessionTabIndexMayHold,
+  areBothBackgroundListsUnreadable,
   loadAgentSessionStoreTabsWithStatus,
   validateAgentSessionStoreTabsWrite
 } from '../../runtime/agent-session/records/agent-session-tab-index-holds'
@@ -269,6 +270,15 @@ export function resolveJournalWriterStoreMutation(
   const writes = changed ?? emptyJournalWriterStoreRows()
   if (writes.sessionTabs !== null) {
     validateAgentSessionStoreTabsWrite(db, writes.sessionTabs)
+  }
+  if (
+    mutation.kind === 'command' &&
+    mutation.command.kind === 'tab-visibility' &&
+    !mutation.command.visible &&
+    state.sessionTabs?.tabIdFor(mutation.command.sessionId) === undefined &&
+    areBothBackgroundListsUnreadable(db)
+  ) {
+    throw agentSessionRefusalError('agent_session_journal_unreadable', { reason: 'journalCorrupt' })
   }
   const acknowledged = buildAcknowledgedStoreRows({
     writes,

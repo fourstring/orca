@@ -40,8 +40,10 @@ export type AgentSessionStoreRowWrites = {
     tabs: PersistedAgentSessionTab[]
     /** Open chats with no tab; null when unchanged. */
     background: string[] | null
-    /** The one-time background backfill finished in this write. */
+    /** The one-time background backfill finished in this write (or authoritative flag in acks). */
     backgroundBackfilled: boolean
+    /** When true, `background` and `backgroundBackfilled` replace cached state authoritatively. */
+    authoritativeBackground?: boolean
     /** Authoritative unreadable/protected tab metadata observed by the writer. */
     protection?: AgentSessionTabProtectionSnapshot
   } | null
@@ -235,19 +237,27 @@ export function buildAcknowledgedStoreRows(args: {
       )
     }
   }
-  if (tabProtection) {
-    acknowledged.sessionTabs = acknowledged.sessionTabs
-      ? { ...acknowledged.sessionTabs, protection: tabProtection }
-      : {
+  const baseSessionTabs =
+    acknowledged.sessionTabs ??
+    (tabProtection
+      ? {
           recorded: draft.sessionTabs !== null,
           tabs: (draft.sessionTabs?.entries() ?? []).map(([tabId, sessionId]) => ({
             tabId,
             sessionId
           })),
           background: null,
-          backgroundBackfilled: false,
-          protection: tabProtection
+          backgroundBackfilled: false
         }
+      : null)
+  if (baseSessionTabs !== null) {
+    acknowledged.sessionTabs = {
+      ...baseSessionTabs,
+      background: draft.sessionTabs?.backgroundSessionIds() ?? [],
+      backgroundBackfilled: draft.sessionTabs?.backgroundBackfilled ?? false,
+      authoritativeBackground: true,
+      ...(tabProtection ? { protection: tabProtection } : {})
+    }
   }
   for (const id of recordIds) {
     if (acknowledged.records.upsert.some(([key]) => key === id)) {

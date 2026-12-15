@@ -39,14 +39,12 @@ function readBackgroundSessionIds(db: Database.Database): string[] {
   }
 }
 
-export function readAgentSessionBackgroundMeta(
+export const readAgentSessionBackgroundMeta = (
   db: Database.Database
-): StoredAgentSessionBackground {
-  return {
-    ids: readBackgroundSessionIds(db),
-    backfilled: readMeta(db, BACKGROUND_BACKFILLED_META) !== undefined
-  }
-}
+): StoredAgentSessionBackground => ({
+  ids: readBackgroundSessionIds(db),
+  backfilled: readMeta(db, BACKGROUND_BACKFILLED_META) !== undefined
+})
 
 /** Most tab writes keep the background list (`background: null`); those writes skip it. */
 export function writeAgentSessionBackgroundMeta(
@@ -65,38 +63,77 @@ export function writeAgentSessionBackgroundMeta(
   }
 }
 
-export type SqliteDbSnapshotStamp = { dataVersion: number; totalChanges: number }
+export type SqliteTableRevGroup = 'tabs' | 'records' | 'operations'
+export type SqliteDbSnapshotStamp = { dataVersion: number; rev: number; tracked: boolean }
 
-export function readSqliteDbSnapshotStamp(db: Database.Database): SqliteDbSnapshotStamp {
-  const dv = db.prepare('PRAGMA data_version').get()
-  const tc = db.prepare('SELECT total_changes() AS tc').get()
-  return { dataVersion: Number(dv?.data_version ?? 0), totalChanges: Number(tc?.tc ?? 0) }
+const SQLITE_REV_TABLES: Record<SqliteTableRevGroup, readonly string[]> = {
+  tabs: ['agent_session_tabs', 'agent_session_store_meta'],
+  records: ['agent_session_records'],
+  operations: ['agent_session_operations']
 }
+
+export const sameSqliteDbSnapshotStamp = (
+  a: SqliteDbSnapshotStamp,
+  b: SqliteDbSnapshotStamp
+): boolean => a.tracked === b.tracked && a.dataVersion === b.dataVersion && a.rev === b.rev
+
+function readTrackedTableRev(db: Database.Database, group: SqliteTableRevGroup): number | null {
+  try {
+    const row = db.prepare('SELECT rev FROM temp._orca_table_revs WHERE tbl = ?').get(group)
+    return row !== undefined ? Number(row.rev ?? 0) : null
+  } catch {
+    return null
+  }
+}
+
+function installSqliteTableRevGroup(db: Database.Database, group: SqliteTableRevGroup): boolean {
+  try {
+    const triggers = SQLITE_REV_TABLES[group].flatMap((table) =>
+      ['INSERT', 'UPDATE', 'DELETE'].map(
+        (op) =>
+          `CREATE TEMP TRIGGER IF NOT EXISTS _orca_rev_${table}_${op[0]} AFTER ${op} ON main.${table} BEGIN UPDATE _orca_table_revs SET rev = rev + 1 WHERE tbl = '${group}'; END`
+      )
+    )
+    db.exec(
+      `CREATE TEMP TABLE IF NOT EXISTS _orca_table_revs (tbl TEXT PRIMARY KEY, rev INTEGER NOT NULL);${triggers.join(';')};INSERT OR IGNORE INTO temp._orca_table_revs (tbl, rev) VALUES ('${group}', 0);`
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function readSqliteTableSnapshotStamp(
+  db: Database.Database,
+  group: SqliteTableRevGroup
+): SqliteDbSnapshotStamp {
+  const dataVersion = Number(db.prepare('PRAGMA data_version').get()?.data_version ?? 0)
+  const rev =
+    readTrackedTableRev(db, group) ??
+    (installSqliteTableRevGroup(db, group) ? readTrackedTableRev(db, group) : null)
+  if (rev !== null) {
+    return { dataVersion, rev, tracked: true }
+  }
+  const tc = Number(db.prepare('SELECT total_changes() AS tc').get()?.tc ?? 0)
+  return { dataVersion, rev: tc, tracked: false }
+}
+
+const EXACT_META_SQL =
+  "SELECT 1 AS present FROM agent_session_store_meta WHERE key = ?1 AND typeof(key) = 'text' AND CAST(key AS BLOB) = CAST(?1 AS BLOB) AND typeof(value) = 'text' AND CAST(value AS BLOB) = CAST('1' AS BLOB)"
+
+const MALFORMED_META_SQL =
+  "SELECT 1 AS present FROM agent_session_store_meta WHERE key IN (?1, ?2) AND NOT (typeof(key) = 'text' AND CAST(key AS BLOB) = CAST(?1 AS BLOB) AND typeof(value) = 'text' AND CAST(value AS BLOB) = CAST('1' AS BLOB)) LIMIT 1"
 
 const MALFORMED_BACKGROUND_META_SQL = `typeof(key) != 'text' OR typeof(value) != 'text'
   OR instr(CAST(value AS BLOB), X'00') > 0 OR NOT json_valid(value) OR json_type(value) != 'array'
   OR EXISTS (SELECT 1 FROM json_tree(value) WHERE typeof(key) = 'text' GROUP BY parent, key HAVING COUNT(*) > 1 OR MAX(instr(CAST(key AS BLOB), X'00')) > 0)
   OR EXISTS (SELECT 1 FROM json_each(value) WHERE type != 'text' OR instr(CAST(value AS BLOB), X'00') > 0)`
 
-export function hasExactAgentSessionStoreMetaKey(db: Database.Database, key: string): boolean {
-  return (
-    db
-      .prepare(
-        "SELECT 1 AS present FROM agent_session_store_meta WHERE key = ?1 AND typeof(key) = 'text' AND CAST(key AS BLOB) = CAST(?1 AS BLOB) AND typeof(value) = 'text' AND CAST(value AS BLOB) = CAST('1' AS BLOB)"
-      )
-      .get(key) !== undefined
-  )
-}
+export const hasExactAgentSessionStoreMetaKey = (db: Database.Database, key: string): boolean =>
+  db.prepare(EXACT_META_SQL).get(key) !== undefined
 
-export function hasMalformedAgentSessionStoreMetaKey(db: Database.Database, key: string): boolean {
-  return (
-    db
-      .prepare(
-        "SELECT 1 AS present FROM agent_session_store_meta WHERE key IN (?1, ?2) AND NOT (typeof(key) = 'text' AND CAST(key AS BLOB) = CAST(?1 AS BLOB) AND typeof(value) = 'text' AND CAST(value AS BLOB) = CAST('1' AS BLOB)) LIMIT 1"
-      )
-      .get(key, Buffer.from(key, 'utf8')) !== undefined
-  )
-}
+export const hasMalformedAgentSessionStoreMetaKey = (db: Database.Database, key: string): boolean =>
+  db.prepare(MALFORMED_META_SQL).get(key, Buffer.from(key, 'utf8')) !== undefined
 
 export function readStrictBackgroundArrayKey(
   db: Database.Database,
@@ -111,21 +148,21 @@ export function readStrictBackgroundArrayKey(
   if (rows.length === 0) {
     return { present: false, ids: [], unreadable: false }
   }
-  if (rows.length > 1 || Number(rows[0].malformed) === 1) {
-    return { present: true, ids: [], unreadable: true }
-  }
-  const raw = decodeSqliteOperationKey(rows[0].value_blob)
+  const unreadable = { present: true, ids: [], unreadable: true }
+  const raw =
+    rows.length === 1 && Number(rows[0].malformed) !== 1
+      ? decodeSqliteOperationKey(rows[0].value_blob)
+      : null
   if (raw === null) {
-    return { present: true, ids: [], unreadable: true }
+    return unreadable
   }
   try {
     const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed) || !parsed.every((id): id is string => isAgentSessionId(id))) {
-      return { present: true, ids: [], unreadable: true }
-    }
-    return { present: true, ids: parsed, unreadable: false }
+    return Array.isArray(parsed) && parsed.every((id): id is string => isAgentSessionId(id))
+      ? { present: true, ids: parsed, unreadable: false }
+      : unreadable
   } catch {
-    return { present: true, ids: [], unreadable: true }
+    return unreadable
   }
 }
 
@@ -151,16 +188,13 @@ export function inspectConservativeRowClearSuccessors(
   row: SqliteRow
 ): { unparseable: boolean; successors: string[] } {
   const rawJson = decodeSqliteOperationKey(row.record_json)
-  if (rawJson === null) {
-    return { unparseable: true, successors: [] }
-  }
   let parsed: unknown
   try {
-    parsed = JSON.parse(rawJson)
+    parsed = rawJson === null ? null : JSON.parse(rawJson)
   } catch {
     return { unparseable: true, successors: [] }
   }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+  if (rawJson === null || typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     return { unparseable: true, successors: [] }
   }
   const successors = new Set<string>()
@@ -214,7 +248,7 @@ export function seedRecordCorruptionSnapshot(
   snapshot: Omit<AgentSessionRecordCorruptionSnapshot, 'stamp'>
 ): void {
   recordCorruptionSnapshots.set(db, {
-    stamp: readSqliteDbSnapshotStamp(db),
+    stamp: readSqliteTableSnapshotStamp(db, 'records'),
     hasUnparseableRecords: snapshot.hasUnparseableRecords,
     hiddenClearSuccessors: new Set(snapshot.hiddenClearSuccessors),
     hasNonTextSessionIds: snapshot.hasNonTextSessionIds
@@ -226,15 +260,11 @@ export function advanceCleanRecordSnapshotStamp(
   priorStamp: SqliteDbSnapshotStamp
 ): void {
   const cached = recordCorruptionSnapshots.get(db)
-  if (
-    !cached ||
-    cached.stamp.dataVersion !== priorStamp.dataVersion ||
-    cached.stamp.totalChanges !== priorStamp.totalChanges
-  ) {
+  if (!cached || !sameSqliteDbSnapshotStamp(cached.stamp, priorStamp)) {
     return
   }
-  const next = readSqliteDbSnapshotStamp(db)
-  if (next.dataVersion === cached.stamp.dataVersion) {
+  const next = readSqliteTableSnapshotStamp(db, 'records')
+  if (next.dataVersion === cached.stamp.dataVersion && next.tracked === cached.stamp.tracked) {
     cached.stamp = next
   }
 }
@@ -242,13 +272,9 @@ export function advanceCleanRecordSnapshotStamp(
 export function getRecordCorruptionSnapshot(
   db: Database.Database
 ): AgentSessionRecordCorruptionSnapshot {
-  const stamp = readSqliteDbSnapshotStamp(db)
+  const stamp = readSqliteTableSnapshotStamp(db, 'records')
   const cached = recordCorruptionSnapshots.get(db)
-  if (
-    cached &&
-    cached.stamp.dataVersion === stamp.dataVersion &&
-    cached.stamp.totalChanges === stamp.totalChanges
-  ) {
+  if (cached && sameSqliteDbSnapshotStamp(cached.stamp, stamp)) {
     return cached
   }
   let hasUnparseableRecords = false
@@ -264,9 +290,7 @@ export function getRecordCorruptionSnapshot(
     if (inspected.unparseable) {
       hasUnparseableRecords = true
     }
-    for (const successor of inspected.successors) {
-      hiddenClearSuccessors.add(successor)
-    }
+    inspected.successors.forEach((successor) => hiddenClearSuccessors.add(successor))
   }
   const fresh = { stamp, hasUnparseableRecords, hiddenClearSuccessors, hasNonTextSessionIds }
   recordCorruptionSnapshots.set(db, fresh)

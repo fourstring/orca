@@ -19,7 +19,7 @@ import type {
 import {
   advanceCleanRecordSnapshotStamp,
   inspectConservativeRowClearSuccessors,
-  readSqliteDbSnapshotStamp,
+  readSqliteTableSnapshotStamp,
   seedRecordCorruptionSnapshot
 } from './agent-session-background-meta'
 import {
@@ -247,7 +247,7 @@ export function loadAgentSessionStoreRows(
  *  build marks all leases itself when it opens. */
 export function installAgentSessionStoreRows(db: Database.Database): LoadedAgentSessionStoreState {
   const state = loadAgentSessionStoreRows(db)
-  const priorStamp = readSqliteDbSnapshotStamp(db)
+  const priorStamp = readSqliteTableSnapshotStamp(db, 'records')
   let updated = false
   const mark = db.prepare(`UPDATE agent_session_records
     SET record_json=json_set(record_json,'$.lease.unreconciled',json('true')) WHERE session_id=?`)
@@ -259,9 +259,11 @@ export function installAgentSessionStoreRows(db: Database.Database): LoadedAgent
     }
   }
   if (updated) {
-    advanceNonTabSnapshotTotalChanges(db, priorStamp)
     advanceCleanRecordSnapshotStamp(db, priorStamp)
-    advanceCleanOperationSnapshotStamp(db, priorStamp)
+    if (!priorStamp.tracked) {
+      advanceNonTabSnapshotTotalChanges(db, priorStamp)
+      advanceCleanOperationSnapshotStamp(db, priorStamp)
+    }
   }
   return state
 }
@@ -291,23 +293,15 @@ export function writeAgentSessionStoreRows(
   const upsertRecord = db.prepare(
     'INSERT INTO agent_session_records (session_id, record_json) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET record_json = excluded.record_json'
   )
-  for (const [sessionId, json] of writes.records.upsert) {
-    upsertRecord.run(sessionId, json)
-  }
+  writes.records.upsert.forEach(([sessionId, json]) => upsertRecord.run(sessionId, json))
   const deleteRecord = db.prepare('DELETE FROM agent_session_records WHERE session_id = ?')
-  for (const sessionId of writes.records.remove) {
-    deleteRecord.run(sessionId)
-  }
+  writes.records.remove.forEach((sessionId) => deleteRecord.run(sessionId))
   const upsertOp = db.prepare(
     'INSERT INTO agent_session_operations (operation_key, row_json) VALUES (?, ?) ON CONFLICT(operation_key) DO UPDATE SET row_json = excluded.row_json'
   )
-  for (const [key, json] of writes.operations.upsert) {
-    upsertOp.run(key, json)
-  }
+  writes.operations.upsert.forEach(([key, json]) => upsertOp.run(key, json))
   const deleteOp = db.prepare('DELETE FROM agent_session_operations WHERE operation_key = ?')
-  for (const key of writes.operations.remove) {
-    deleteOp.run(key)
-  }
+  writes.operations.remove.forEach((key) => deleteOp.run(key))
   if (writes.retiredClaimKeys) {
     db.prepare('DELETE FROM agent_session_retired_claim_keys').run()
     const insert = db.prepare(

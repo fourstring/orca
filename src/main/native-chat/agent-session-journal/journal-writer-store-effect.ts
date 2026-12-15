@@ -4,7 +4,7 @@ import type { SqliteRow } from '../../sqlite/sqlite-statement'
 import {
   advanceCleanRecordSnapshotStamp,
   getRecordCorruptionSnapshot,
-  readSqliteDbSnapshotStamp
+  readSqliteTableSnapshotStamp
 } from '../../runtime/agent-session/records/agent-session-background-meta'
 import { AMBIGUOUS_AGENT_SESSION_RECORD_SQL } from '../../runtime/agent-session/records/agent-session-records-changed'
 import { writeAgentSessionStoreRows } from '../../runtime/agent-session/records/agent-session-record-rows'
@@ -107,13 +107,15 @@ export function applyJournalWriterStoreEffect(
     loadTargetedAgentSessionRecordRows
   )
   const input = effect.mutation.input
-  const priorStamp = readSqliteDbSnapshotStamp(db)
+  const priorTabs = readSqliteTableSnapshotStamp(db, 'tabs')
+  const priorRecords = readSqliteTableSnapshotStamp(db, 'records')
+  const priorOps = readSqliteTableSnapshotStamp(db, 'operations')
   if (input.kind === 'command' && input.command.kind === 'tab-visibility') {
     commitAgentSessionPublicationFence(input.command.writerFence)
   }
   writeAgentSessionStoreRows(db, resolved.writes)
   const tabStampBase =
-    resolved.writes.sessionTabs === null ? priorStamp : readSqliteDbSnapshotStamp(db)
+    resolved.writes.sessionTabs === null ? priorTabs : readSqliteTableSnapshotStamp(db, 'tabs')
   const forgotten =
     input.kind === 'command' && resolved.value === true
       ? input.command.kind === 'forget-idle'
@@ -134,8 +136,8 @@ export function applyJournalWriterStoreEffect(
     writeDeletedChat(db, { chatId, sessionIds: [...sessionIds], conversations: [...conversations] })
   }
   advanceNonTabSnapshotTotalChanges(db, tabStampBase)
-  advanceCleanRecordSnapshotStamp(db, priorStamp)
-  advanceCleanOperationSnapshotStamp(db, priorStamp)
+  advanceCleanRecordSnapshotStamp(db, priorRecords)
+  advanceCleanOperationSnapshotStamp(db, priorOps)
   return {
     kind: 'store',
     disposition: resolved.changed ? 'applied' : 'noop',
