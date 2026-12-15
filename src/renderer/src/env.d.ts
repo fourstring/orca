@@ -118,6 +118,7 @@ declare module 'monaco-editor/esm/vs/editor/common/languages/supports/tokenizati
     getColorMap(): readonly unknown[]
     _match(token: string): { readonly metadata: number }
   }
+  export function toStandardTokenType(tokenType: string): number
 }
 
 declare module 'monaco-editor/esm/vs/base/common/async.js' {

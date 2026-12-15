@@ -38,8 +38,13 @@ const PYTHON_SAMPLE = [
   '    scale: float = MAX_WEIGHT',
   '',
   '    def compute(self, values: list[float]) -> float:',
+  '        note = f"""',
+  '        scale={self.scale:.2f}',
+  '        """',
   '        total = sum(values) * self.scale',
-  '        return legacy_round(math.sqrt(total))'
+  '        if total > 0 and note:',
+  '            return legacy_round(math.sqrt(total))',
+  '        return 0.0'
 ].join('\n')
 
 const TOKEN_TYPES = [
@@ -100,15 +105,20 @@ const SEMANTIC_DATA = encodeTokens([
   [10, 30, 4, 'builtinType'],
   [10, 35, 5, 'builtinType'],
   [10, 45, 5, 'builtinType'],
-  [11, 8, 5, 'variable', ['declaration']],
-  [11, 16, 3, 'function'],
-  [11, 20, 6, 'parameter'],
-  [11, 30, 4, 'selfParameter'],
-  [11, 35, 5, 'property'],
-  [12, 15, 12, 'function', ['deprecated']],
-  [12, 28, 4, 'namespace'],
-  [12, 33, 4, 'function'],
-  [12, 38, 5, 'variable']
+  [11, 8, 4, 'variable', ['declaration']],
+  [12, 15, 4, 'selfParameter'],
+  [12, 20, 5, 'property'],
+  [14, 8, 5, 'variable', ['declaration']],
+  [14, 16, 3, 'function'],
+  [14, 20, 6, 'parameter'],
+  [14, 30, 4, 'selfParameter'],
+  [14, 35, 5, 'property'],
+  [15, 11, 5, 'variable'],
+  [15, 25, 4, 'variable'],
+  [16, 19, 12, 'function', ['deprecated']],
+  [16, 32, 4, 'namespace'],
+  [16, 37, 4, 'function'],
+  [16, 42, 5, 'variable']
 ])
 
 const openFile: OpenFile = {
@@ -206,7 +216,7 @@ async function waitForSemanticTokens(frame: HTMLElement): Promise<void> {
 
 function SemanticEditorView(): React.JSX.Element {
   return (
-    <div className="h-[340px] w-full overflow-hidden border border-border bg-editor-surface">
+    <div className="h-[420px] w-full overflow-hidden border border-border bg-editor-surface">
       <MonacoEditor
         fileId={openFile.id}
         filePath={openFile.filePath}

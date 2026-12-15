@@ -18,6 +18,7 @@ import { registerJsonlLanguage } from '../../monaco-languages/register-jsonl'
 import { registerLeanLanguage } from '../../monaco-languages/register-lean'
 import { registerMarkdownLanguage } from '../../monaco-languages/register-markdown'
 import { registerNimLanguage } from '../../monaco-languages/register-nim'
+import { registerPythonLanguage } from '../../monaco-languages/register-python'
 import { registerQuartoLanguage } from '../../monaco-languages/register-quarto'
 import { registerShellMarkdownAliases } from '../../monaco-languages/register-shell-markdown-aliases'
 import { registerSvelteLanguage } from '../../monaco-languages/register-svelte'
@@ -114,6 +115,7 @@ runMonacoSetupSteps([
   ['dotenv language registration', () => registerDotenvLanguage(monaco)],
   ['Quarto language registration', () => registerQuartoLanguage(monaco)],
   ['Markdown language registration', () => registerMarkdownLanguage(monaco)],
+  ['Python language registration', () => registerPythonLanguage(monaco)],
   ['shell Markdown alias registration', () => registerShellMarkdownAliases(monaco)],
   ['delayer cancellation guard', installMonacoDelayerCancellationGuard],
   ['diff editor disposal guard', () => installMonacoDiffEditorDisposalGuard(monaco)],
