@@ -20,6 +20,7 @@ import {
   isCurrentSectionSelection,
   isInlineChatBufferCompatibleWithSource,
   readMonacoModelValue,
+  readMonacoModelValueWithBom,
   serializeInlineChatSelectionViewTargetKey,
   type BuildInlineChatDirtyBufferResult,
   type InlineChatOfferOwnerSnapshot
@@ -32,6 +33,7 @@ export {
   flushInlineChatDirtySourceIfRegistered,
   isInlineChatBufferCompatibleWithSource,
   readMonacoModelValue,
+  readMonacoModelValueWithBom,
   type BuildInlineChatDirtyBufferResult,
   type InlineChatOfferOwnerSnapshot
 }
@@ -78,6 +80,8 @@ export type OpenInlineChatFromSelectionArgs = {
   readonly expectedDirtyContent?: string
   /** Optional exact mounted model text verified at selection capture time (for commit/index or Monaco). */
   readonly expectedBufferText?: string
+  /** Optional BOM-preserving model text fallback for clean proof hashing when baselineText is absent. */
+  readonly expectedBufferWithBomText?: string
   /** When true, baseline is stale so selection must be backed by a proven <= 1 MiB live draft matching the mounted model. */
   readonly requireProvenLiveDraft?: boolean
   /** Optional owner snapshot captured when a floating offer was created. */
@@ -115,9 +119,10 @@ export function resolveVerifiedInlineChatSelectionPayload(
     return null
   }
 
-  let isWritableTarget =
-    !eligible.isDiffOriginalSide &&
-    (eligible.viewTarget.kind === 'working-tree' || eligible.viewTarget.kind === 'folder')
+  const isWritable = (e: NonNullable<typeof eligible>) =>
+    !e.isDiffOriginalSide &&
+    (e.viewTarget.kind === 'working-tree' || e.viewTarget.kind === 'folder')
+  let isWritableTarget = isWritable(eligible)
   if (isWritableTarget && eligible.dirtySourceFileId) {
     flushInlineChatDirtySourceIfRegistered(eligible.dirtySourceFileId)
     state = useAppStore.getState()
@@ -129,15 +134,13 @@ export function resolveVerifiedInlineChatSelectionPayload(
       defaultSurfaceKind: args.defaultSurfaceKind,
       context: args.context
     })
-    if (!eligible) {
+    if (
+      !eligible ||
+      (args.expectedOwner && !doesInlineChatOwnerMatchSnapshot(eligible, args.expectedOwner))
+    ) {
       return null
     }
-    if (args.expectedOwner && !doesInlineChatOwnerMatchSnapshot(eligible, args.expectedOwner)) {
-      return null
-    }
-    isWritableTarget =
-      !eligible.isDiffOriginalSide &&
-      (eligible.viewTarget.kind === 'working-tree' || eligible.viewTarget.kind === 'folder')
+    isWritableTarget = isWritable(eligible)
   }
 
   if (!isCurrentSectionSelection(eligible)) {
@@ -163,27 +166,26 @@ export function resolveVerifiedInlineChatSelectionPayload(
     }
   }
 
-  if (isWritableTarget && args.expectedDirtyContent !== undefined) {
-    if (eligible.isDirty && liveText !== args.expectedDirtyContent) {
-      return null
-    }
-    if (
-      !eligible.isDirty &&
-      typeof eligible.baselineText === 'string' &&
-      args.expectedDirtyContent !== eligible.baselineText
-    ) {
-      return null
-    }
+  if (
+    isWritableTarget &&
+    args.expectedDirtyContent !== undefined &&
+    (eligible.isDirty
+      ? liveText !== args.expectedDirtyContent
+      : typeof eligible.baselineText === 'string' &&
+        args.expectedDirtyContent !== eligible.baselineText)
+  ) {
+    return null
   }
 
   // Always verify selectedRawText against the verified buffer text post-flush so a pending flush
   // or stale model can never emit mismatched coordinates/rawText/fingerprint.
   const isDirtySelection = args.requireProvenLiveDraft === true || eligible.isDirty
+  const cleanBufferText = args.expectedBufferWithBomText ?? args.expectedBufferText
   const verifiedBufferText = isWritableTarget
     ? isDirtySelection
       ? liveText
-      : (liveText ?? eligible.baselineText ?? args.expectedBufferText)
-    : args.expectedBufferText
+      : (liveText ?? eligible.baselineText ?? cleanBufferText)
+    : (eligible.baselineText ?? cleanBufferText)
   if (
     !isInlineChatBufferCompatibleWithSource(
       args.expectedBufferText,
@@ -212,13 +214,16 @@ export function resolveVerifiedInlineChatSelectionPayload(
   if (!dirtyResult.ok) {
     return null
   }
-  const displayed = args.expectedBufferText ?? verifiedBufferText
+  const proofText =
+    typeof eligible.baselineText === 'string'
+      ? eligible.baselineText
+      : (cleanBufferText ?? verifiedBufferText)
   return {
     eligible,
     selection: args.selection,
     contentDigest:
-      !dirtyResult.dirtyBuffer && displayed !== undefined
-        ? digestInlineChatContent(displayed).catch(() => null)
+      !dirtyResult.dirtyBuffer && proofText !== undefined
+        ? digestInlineChatContent(proofText).catch(() => null)
         : undefined,
     dirtyBuffer: dirtyResult.dirtyBuffer
   }
@@ -263,16 +268,12 @@ export function openVerifiedInlineChatSelection(
     return false
   }
   if (eligible.capabilities === undefined) {
-    void state
-      .loadInlineChatCapabilities(eligible.hostId)
-      .then((capabilities) => {
-        if (!capabilities.supported) {
-          closeUnusableInlineChatDraft(draftId, eligible.fileId)
-        }
-      })
-      .catch(() => {
-        closeUnusableInlineChatDraft(draftId, eligible.fileId)
-      })
+    const close = () => closeUnusableInlineChatDraft(draftId, eligible.fileId)
+    void state.loadInlineChatCapabilities(eligible.hostId).then((capabilities) => {
+      if (!capabilities.supported) {
+        close()
+      }
+    }, close)
   }
   return true
 }

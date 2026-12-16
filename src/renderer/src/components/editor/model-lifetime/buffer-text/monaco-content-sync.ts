@@ -18,6 +18,16 @@ export function normalizeToModelEol(
   return content.replace(separators, eol)
 }
 
+function stripModelOwnedLeadingBom(model: editor.ITextModel, content: string): string {
+  if (content.charCodeAt(0) !== 0xfeff) {
+    return content
+  }
+  const withBom = model.getValue(undefined, true)
+  return withBom.charCodeAt(0) === 0xfeff && withBom.length === model.getValue().length + 1
+    ? content.slice(1)
+    : content
+}
+
 /** A model without line breaks takes the ending of incoming text that has them, as a fresh load would. */
 function adoptIncomingLineEnding(model: editor.ITextModel, content: string): void {
   const firstBreak = content.search(/\r\n|\n|\r/)
@@ -90,8 +100,10 @@ export function syncContentOnMount(
     return false
   }
   const modelContent = currentContentSnapshot ?? model.getValue()
-  adoptIncomingLineEnding(model, content)
-  const normalizedContent = normalizeToModelEol(content, model, modelContent)
+  const syncedContent =
+    mode === 'reset-history' ? content : stripModelOwnedLeadingBom(model, content)
+  adoptIncomingLineEnding(model, syncedContent)
+  const normalizedContent = normalizeToModelEol(syncedContent, model, modelContent)
   if (modelContent === normalizedContent) {
     return false
   }
@@ -111,8 +123,9 @@ export function syncContentUpdate(
     return
   }
   const currentContent = model.getValue()
-  adoptIncomingLineEnding(model, content)
-  const normalizedContent = normalizeToModelEol(content, model, currentContent)
+  const syncedContent = stripModelOwnedLeadingBom(model, content)
+  adoptIncomingLineEnding(model, syncedContent)
+  const normalizedContent = normalizeToModelEol(syncedContent, model, currentContent)
   if (currentContent.length === normalizedContent.length) {
     replaceModelContent(editorInstance, model, currentContent, normalizedContent, mode, true)
     return

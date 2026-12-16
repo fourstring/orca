@@ -10,7 +10,8 @@ import { useAppStore } from '@/store/index'
 import {
   doesInlineChatDisplayedContentMatchSource,
   hasBareCarriageReturn,
-  normalizeInlineChatContent
+  normalizeInlineChatContent,
+  stripLeadingUtf8Bom
 } from '../../../../../shared/inline-chat/inline-chat-path-validation'
 import {
   findInlineChatSource,
@@ -261,18 +262,20 @@ export function flushInlineChatDirtySourceIfRegistered(fileId: string | null): v
   flushPendingEditorBuffer(viewIndex, fileId)
 }
 
-export function readMonacoModelValue(
-  model: Pick<monacoEditor.ITextModel, 'getValue'> | null | undefined
-): string | undefined {
-  return model && typeof model.getValue === 'function' ? model.getValue(undefined, true) : undefined
-}
+type ReadableMonacoModel = Pick<monacoEditor.ITextModel, 'getValue'> | null | undefined
+
+export const readMonacoModelValue = (model: ReadableMonacoModel): string | undefined =>
+  model && typeof model.getValue === 'function' ? model.getValue() : undefined
+
+export const readMonacoModelValueWithBom = (model: ReadableMonacoModel): string | undefined =>
+  model && typeof model.getValue === 'function' ? model.getValue(undefined, true) : undefined
 
 export function isInlineChatBufferCompatibleWithSource(
   expectedBufferText: string | undefined,
   eligible: Pick<
     ResolvedInlineChatSelectionEligibility,
     'isDiffOriginalSide' | 'viewTarget' | 'isDirty' | 'baselineText' | 'liveText'
-  >,
+  > & { readonly surfaceKind?: InlineChatSurfaceKind },
   requireProvenLiveDraft = false,
   liveText = eligible.liveText
 ): boolean {
@@ -289,19 +292,23 @@ export function isInlineChatBufferCompatibleWithSource(
   if (requireProvenLiveDraft) {
     return typeof liveText === 'string' && expectedBufferText === liveText
   }
-  if (!dirty && typeof eligible.baselineText === 'string') {
-    if (
-      hasBareCarriageReturn(eligible.baselineText) ||
+  const base = eligible.baselineText
+  const keepBom =
+    eligible.surfaceKind === 'markdown-preview' || eligible.surfaceKind === 'rich-markdown'
+  const norm = (source: string) => (keepBom ? source : stripLeadingUtf8Bom(source))
+  if (
+    !dirty &&
+    typeof base === 'string' &&
+    (hasBareCarriageReturn(base) ||
       (expectedBufferText !== undefined &&
-        !doesInlineChatDisplayedContentMatchSource(expectedBufferText, eligible.baselineText))
-    ) {
-      return false
-    }
+        !doesInlineChatDisplayedContentMatchSource(expectedBufferText, norm(base))))
+  ) {
+    return false
   }
   if (writable && expectedBufferText !== undefined && typeof liveText === 'string') {
     return dirty
       ? liveText === expectedBufferText
-      : doesInlineChatDisplayedContentMatchSource(expectedBufferText, liveText)
+      : doesInlineChatDisplayedContentMatchSource(expectedBufferText, norm(liveText))
   }
   return true
 }

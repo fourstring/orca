@@ -9,6 +9,7 @@ import {
   MAX_INLINE_CHAT_RELATIVE_PATH_LENGTH,
   normalizeInlineChatContent,
   normalizeInlineChatRelativePath,
+  stripLeadingUtf8Bom,
   validateInlineChatRelativePath
 } from './inline-chat-path-validation'
 
@@ -201,5 +202,14 @@ describe('inline-chat content normalization, bare CR detection, and BOM selectio
         false
       )
     ).toBe(false)
+  })
+
+  it('strips at most one leading UTF-8 BOM without altering interior or trailing BOMs', () => {
+    expect(stripLeadingUtf8Bom('')).toBe('')
+    expect(stripLeadingUtf8Bom('header\n')).toBe('header\n')
+    expect(stripLeadingUtf8Bom('\uFEFFheader\n')).toBe('header\n')
+    expect(stripLeadingUtf8Bom('\uFEFF\uFEFFheader\n')).toBe('\uFEFFheader\n')
+    expect(stripLeadingUtf8Bom('\uFEFF\nfoo\n')).toBe('\nfoo\n')
+    expect(stripLeadingUtf8Bom('a\uFEFFb\n')).toBe('a\uFEFFb\n')
   })
 })

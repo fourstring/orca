@@ -118,8 +118,8 @@ export function normalizeInlineChatRelativePath(input: string): string {
   return result.path
 }
 
-function stripLeadingUtf8Bom(line: string): string {
-  return line.charCodeAt(0) === 0xfeff ? line.slice(1) : line
+export function stripLeadingUtf8Bom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
 }
 
 export function doesInlineChatSelectionMatchLines(

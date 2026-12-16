@@ -1,15 +1,15 @@
 // @vitest-environment happy-dom
+import React, { useLayoutEffect, useRef, useState } from 'react'
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js'
+import { loader } from '@monaco-editor/react'
 import { afterEach, describe, expect, it } from 'vitest'
-import { act, cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react'
 import type { Repo } from '../../../../../shared/repository/repo-types'
-import {
-  InlineChatCreateParams,
-  InlineChatReanchorParams
-} from '../../../../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
+import * as rpcParams from '../../../../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
 import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../../shared/workspace/identity/floating-workspace-id'
 import { composeWorktreeId } from '../../../../../shared/worktree/id'
 import type { Worktree } from '../../../../../shared/worktree/types'
+import { acquireEditorFileOperation } from '@/lib/editor/file-operations/editor-file-operation-owner'
 import { useAppStore } from '@/store/index'
 import { makeFolderWorkspace } from '@/store/folder-workspaces/folder-workspace.test-fixture'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
@@ -23,52 +23,49 @@ import { submitInlineChat } from '@/components/inline-chat/inline-chat-send'
 import { canSubmitInlineChatDraft } from '@/components/inline-chat/inline-chat-submit-selection'
 import { useInlineChatDrawerController } from '@/components/inline-chat/use-inline-chat-drawer-controller'
 import { useInlineChatProjectionSource } from '@/components/inline-chat/use-inline-chat-floating-projection'
+import { useCombinedDiffSectionSave } from '../combined-diff/review-controls/use-combined-diff-section-save'
+import DiffViewer from '../diff/monaco-view/DiffViewer'
 import { buildDiffViewerInlineChatSelectionMeta } from '../diff/monaco-view/diff-viewer-props'
+import { DiffSectionItem } from '../diff/sections/DiffSectionItem'
+import type { DiffSection } from '../diff/sections/diff-section-types'
 import { useCombinedDiffSectionSelection } from '../diff/sections/use-combined-diff-section-selection'
-import {
-  captureCombinedSectionSource,
-  stampCombinedDiffResult
-} from '../loading/editor-panel-content-types'
+import * as contentTypes from '../loading/editor-panel-content-types'
 import { installMonacoInlineChatActionBinding } from './inline-chat-monaco-action-binding'
-import {
-  resolveInlineChatSelectionEligibility,
-  type InlineChatEligibilityStoreState
-} from './inline-chat-selection-eligibility'
+import * as elig from './inline-chat-selection-eligibility'
 
 const [HEAD_SHA, BASE_SHA, COMMIT_SHA, PARENT_SHA, FRESH_SHA] = ['1', '2', '3', '4', '5'].map((c) =>
   c.repeat(40)
 )
 const LOCAL_WT_ID = composeWorktreeId('repo-local', '/code/app')
-
-const makeWorktree = (o: Partial<Worktree> & Pick<Worktree, 'id' | 'repoId' | 'path'>): Worktree =>
-  makeFixtureWorktree({ head: HEAD_SHA, branch: 'main', isMainWorktree: true, ...o })
+const cm = (commitSha: string) => ({ kind: 'commit' as const, commitSha })
 const BASE_REPO = { displayName: 'app', badgeColor: '#000', addedAt: 0 }
 const makeRepo = (o: Partial<Repo> & Pick<Repo, 'id' | 'path'>): Repo => ({ ...BASE_REPO, ...o })
 const LOCAL_REPO = makeRepo({ id: 'repo-local', path: '/code/app', executionHostId: 'local' })
-const wt = (r: string, p: string, hostId: Worktree['hostId'], env?: string, head = HEAD_SHA) =>
-  makeWorktree({
-    id: composeWorktreeId(r, p),
-    repoId: r,
-    path: p,
-    hostId,
-    head,
+const wt = (r: string, p: string, hostId: Worktree['hostId'], env?: string, head = HEAD_SHA) => {
+  const base = { id: composeWorktreeId(r, p), repoId: r, path: p, hostId, head, branch: 'main' }
+  return makeFixtureWorktree({
+    ...base,
+    isMainWorktree: true,
     ...(env ? { runtimeOwnerEnvironmentId: env } : {})
   })
+}
 const LOCAL_WT = wt('repo-local', '/code/app', 'local')
+const fBase = { id: 'file-1', filePath: '/code/app/src/index.ts', relativePath: 'src/index.ts' }
 const makeOpenFile = (o: Partial<OpenFile> = {}): OpenFile =>
-  makeFixtureFile({
-    id: 'file-1',
-    filePath: '/code/app/src/index.ts',
-    relativePath: 'src/index.ts',
-    worktreeId: LOCAL_WT_ID,
-    ...o
-  })
+  makeFixtureFile({ ...fBase, worktreeId: LOCAL_WT_ID, ...o })
+type EligState = elig.InlineChatEligibilityStoreState
+type EligInput = Parameters<typeof elig.resolveInlineChatSelectionEligibility>[0]
+const REPO_ROWS: readonly [string, string, Repo['executionHostId']][] = [
+  ['repo-nested-ssh', '/srv/nested', 'runtime:env-1'],
+  ['repo-twin', '/code/twin', 'local'],
+  ['repo-twin', '/code/twin', 'runtime:env-1'],
+  ['repo-wsl', '/home/dev/app', 'runtime:wsl%3AUbuntu'],
+  ['repo-remote', '/home/orca/app', 'runtime:env-1']
+]
 
 function makeBaseState(
-  overrides: Partial<InlineChatEligibilityStoreState> & {
-    readonly worktreesByRepo?: Record<string, Worktree[]>
-  } = {}
-): InlineChatEligibilityStoreState {
+  overrides: Partial<EligState> & { readonly worktreesByRepo?: Record<string, Worktree[]> } = {}
+): EligState {
   const worktreesByRepo: Record<string, Worktree[]> = overrides.worktreesByRepo ?? {
     'repo-local': [LOCAL_WT],
     'repo-direct-ssh': [wt('repo-direct-ssh', '/srv/app', 'ssh:prod-box')],
@@ -80,458 +77,287 @@ function makeBaseState(
     'repo-wsl': [wt('repo-wsl', '/home/dev/app', 'runtime:wsl%3AUbuntu', 'wsl:Ubuntu')],
     'repo-remote': [wt('repo-remote', '/home/orca/app', 'runtime:env-1', 'env-1')]
   }
-  const catalogState = {
-    repos: [
-      LOCAL_REPO,
-      makeRepo({ id: 'folder-repo', path: '/notes', kind: 'folder', executionHostId: 'local' }),
-      makeRepo({
-        id: 'repo-direct-ssh',
-        path: '/srv/app',
-        connectionId: 'prod-box',
-        executionHostId: 'ssh:prod-box'
-      }),
-      makeRepo({ id: 'repo-nested-ssh', path: '/srv/nested', executionHostId: 'runtime:env-1' }),
-      makeRepo({ id: 'repo-twin', path: '/code/twin', executionHostId: 'local' }),
-      makeRepo({ id: 'repo-twin', path: '/code/twin', executionHostId: 'runtime:env-1' }),
-      makeRepo({ id: 'repo-wsl', path: '/home/dev/app', executionHostId: 'runtime:wsl%3AUbuntu' }),
-      makeRepo({ id: 'repo-remote', path: '/home/orca/app', executionHostId: 'runtime:env-1' })
-    ],
-    projectGroups: [
-      {
-        id: 'group-local',
-        name: 'Local',
-        repoIds: ['repo-local', 'folder-repo'],
-        createdAt: 0,
-        executionHostId: 'local' as const
-      }
-    ],
-    folderWorkspaces: [
-      makeFolderWorkspace({
-        id: 'notes',
-        name: 'Notes',
-        folderPath: '/notes',
-        executionHostId: 'local',
-        projectGroupId: 'group-local'
-      })
-    ],
+  const pg = { id: 'group-local', name: 'Local', repoIds: ['repo-local', 'folder-repo'] }
+  const fw = { id: 'notes', name: 'Notes', folderPath: '/notes', projectGroupId: 'group-local' }
+  const ssh = { id: 'repo-direct-ssh', path: '/srv/app', connectionId: 'prod-box' }
+  const repos = [
+    LOCAL_REPO,
+    makeRepo({ id: 'folder-repo', path: '/notes', kind: 'folder', executionHostId: 'local' }),
+    makeRepo({ ...ssh, executionHostId: 'ssh:prod-box' }),
+    ...REPO_ROWS.map(([id, path, executionHostId]) => makeRepo({ id, path, executionHostId }))
+  ]
+  const cat = {
+    repos,
+    projectGroups: [{ ...pg, createdAt: 0, executionHostId: 'local' as const }],
+    folderWorkspaces: [makeFolderWorkspace({ ...fw, executionHostId: 'local' })],
     worktreesByRepo,
     detectedWorktreesByRepo: {},
     floatingWorkspacePath: '/home/user'
   }
-  return {
-    ...catalogState,
-    openFiles: [],
-    activeFileId: null,
-    inlineChatCapabilitiesByHost: {},
-    inlineChatFileResolutions: {},
-    editorDrafts: {},
-    gitStatusHeadByWorktree: {},
-    gitBranchCompareSummaryByWorktree: {},
-    ...overrides,
-    worktreesByRepo,
-    // Use the actual host-qualified production worktree resolver, never a host-ignorant test double.
-    getKnownWorktreeById: (id, executionHostId) =>
-      findKnownWorktreeById(catalogState, id, executionHostId)
-  }
+  const e1 = { openFiles: [], activeFileId: null, inlineChatCapabilitiesByHost: {} }
+  const e2 = { inlineChatFileResolutions: {}, editorDrafts: {}, gitStatusHeadByWorktree: {} }
+  const rest = { gitBranchCompareSummaryByWorktree: {}, ...overrides, worktreesByRepo }
+  // Use the actual host-qualified production worktree resolver, never a host-ignorant test double.
+  const getKnownWorktreeById: EligState['getKnownWorktreeById'] = (id, h) =>
+    findKnownWorktreeById(cat, id, h)
+  return { ...cat, ...e1, ...e2, ...rest, getKnownWorktreeById }
 }
 
-type EligInput = Parameters<typeof resolveInlineChatSelectionEligibility>[0]
-const resolveElig = (
-  state: InlineChatEligibilityStoreState,
-  o: Partial<Omit<EligInput, 'state'>> = {}
-) =>
-  resolveInlineChatSelectionEligibility({
-    state,
-    relativePath: 'src/index.ts',
-    worktreeId: LOCAL_WT_ID,
-    ...o
-  })
+const e = (state: EligState, o: Partial<Omit<EligInput, 'state'>> = {}) => {
+  const base = { state, relativePath: 'src/index.ts', worktreeId: LOCAL_WT_ID }
+  return elig.resolveInlineChatSelectionEligibility({ ...base, ...o })
+}
 
 describe('inline-chat Spec §1 eligibility, host ownership, and viewTarget invariants', () => {
   it('keeps the edit-tab owner while using the renamed HEAD path and matching working-tree key', () => {
     const file = makeOpenFile()
+    const ren = { path: file.relativePath, area: 'staged' as const, status: 'renamed' as const }
     const state = makeBaseState({
       openFiles: [file],
-      gitStatusByWorktree: {
-        [LOCAL_WT_ID]: [
-          { path: file.relativePath, area: 'staged', status: 'renamed', oldPath: 'src/old.ts' }
-        ]
-      }
+      gitStatusByWorktree: { [LOCAL_WT_ID]: [{ ...ren, oldPath: 'src/old.ts' }] }
     })
-    expect(resolveElig(state, { side: 'original', context: { fileId: file.id } })).toMatchObject({
-      fileId: file.id,
-      filePath: 'src/old.ts',
-      viewTarget: { kind: 'commit', commitSha: HEAD_SHA }
-    })
-    expect(
-      resolveElig(state, { side: 'modified', context: { fileId: file.id } })?.resolutionKey
-    ).toContain('src/old.ts')
+    const oA = { side: 'original' as const, context: { fileId: file.id } }
+    const mA = { side: 'modified' as const, context: { fileId: file.id } }
+    const oExp = { fileId: file.id, filePath: 'src/old.ts', viewTarget: cm(HEAD_SHA) }
+    expect(e(state, oA)).toMatchObject(oExp)
+    expect(e(state, mA)?.resolutionKey).toContain('src/old.ts')
   })
 
   it('fails closed on direct SSH, nested SSH, ambiguous twins, unresolved owners, and invalid PR/selector inputs', () => {
     const state = makeBaseState()
     const check = (
-      worktreeId: string | null,
-      context?: EligInput['context'],
-      customState = state,
+      w: string | null,
+      ctx?: EligInput['context'],
+      st = state,
       side?: 'original' | 'modified'
-    ) => resolveElig(customState, { worktreeId, side, context })
+    ) => e(st, { worktreeId: w, side, context: ctx })
 
     expect(check(composeWorktreeId('repo-direct-ssh', '/srv/app'))).toBeNull()
-    expect(
-      check(composeWorktreeId('repo-nested-ssh', '/srv/nested'), { runtimeEnvironmentId: 'env-1' })
-    ).toBeNull()
+    const nId = composeWorktreeId('repo-nested-ssh', '/srv/nested')
+    expect(check(nId, { runtimeEnvironmentId: 'env-1' })).toBeNull()
     expect(check(composeWorktreeId('repo-twin', '/code/twin'))).toBeNull()
-    expect(
-      check(LOCAL_WT_ID, { runtimeEnvironmentId: 'unresolved-owner', worktreePath: '/code/app' })
-    ).toBeNull()
+    const uCtx = { runtimeEnvironmentId: 'unresolved-owner', worktreePath: '/code/app' }
+    expect(check(LOCAL_WT_ID, uCtx)).toBeNull()
     expect(check('github-pr:org/repo#42')).toBeNull()
 
     // Null/empty worktreeId must never wildcard onto a sibling open file.
-    const siblingEdit = makeOpenFile({ id: 'sibling-edit', isDirty: true })
-    expect(
-      check(
-        null,
-        undefined,
-        makeBaseState({
-          openFiles: [siblingEdit],
-          activeFileId: siblingEdit.id,
-          editorDrafts: { 'sibling-edit': 'sibling draft' }
-        }),
-        'modified'
-      )
-    ).toBeNull()
+    const sib = makeOpenFile({ id: 'sibling-edit', isDirty: true })
+    const drafts = { 'sibling-edit': 'sibling draft' }
+    const sibSt = makeBaseState({ openFiles: [sib], activeFileId: sib.id, editorDrafts: drafts })
+    expect(check(null, undefined, sibSt, 'modified')).toBeNull()
 
     // PR diff rejects missing/empty/synthetic/unknown selectors, non-commit targets, and path mismatches.
-    const commitView = { kind: 'commit' as const, commitSha: COMMIT_SHA }
-    for (const [worktreePath, worktreeSelector, viewTarget] of [
-      ['/code/app', undefined, commitView],
-      ['/code/app', 'id:', commitView],
-      ['/code/app', 'id:not-owned', commitView],
-      ['/code/app', 'id:github-pr:org/repo#42', commitView],
-      ['/notes', 'id:folder:notes', commitView],
-      ['/home/user', `id:${FLOATING_TERMINAL_WORKTREE_ID}`, commitView],
-      ['/code/app', LOCAL_WT_ID, { kind: 'working-tree' as const, headSha: HEAD_SHA }],
-      ['/wrong/path', LOCAL_WT_ID, commitView]
-    ] as const) {
-      expect(
-        check('github-pr:org/repo#42', { worktreePath, worktreeSelector, viewTarget })
-      ).toBeNull()
+    const [cv, app, prId] = [cm(COMMIT_SHA), '/code/app', 'github-pr:org/repo#42']
+    const prBad = [
+      [app, undefined, cv],
+      [app, 'id:', cv],
+      [app, 'id:not-owned', cv],
+      [app, 'id:github-pr:org/repo#42', cv],
+      ['/notes', 'id:folder:notes', cv],
+      ['/home/user', `id:${FLOATING_TERMINAL_WORKTREE_ID}`, cv],
+      [app, LOCAL_WT_ID, { kind: 'working-tree' as const, headSha: HEAD_SHA }],
+      ['/wrong/path', LOCAL_WT_ID, cv]
+    ] as const
+    for (const [worktreePath, worktreeSelector, viewTarget] of prBad) {
+      expect(check(prId, { worktreePath, worktreeSelector, viewTarget })).toBeNull()
     }
-
     // Non-PR empty or unknown selectors must also fail closed even with supplied path.
     for (const worktreeSelector of ['', 'id:', 'id:not-owned']) {
-      expect(check(LOCAL_WT_ID, { worktreeSelector, worktreePath: '/code/app' })).toBeNull()
+      expect(check(LOCAL_WT_ID, { worktreeSelector, worktreePath: app })).toBeNull()
     }
-
     // PR diff WITH verified commit target + real matching host-qualified owner/path is allowed.
-    const prWithLocalCommit = check('github-pr:org/repo#42', {
-      worktreePath: '/code/app',
-      worktreeSelector: LOCAL_WT_ID,
-      viewTarget: { kind: 'commit', commitSha: COMMIT_SHA }
-    })
-    expect(prWithLocalCommit?.hostId).toBe('local')
-    expect(prWithLocalCommit?.worktree).toBe(`id:${LOCAL_WT_ID}`)
-    expect(prWithLocalCommit?.viewTarget).toEqual({ kind: 'commit', commitSha: COMMIT_SHA })
+    const pr = check(prId, { worktreePath: app, worktreeSelector: LOCAL_WT_ID, viewTarget: cv })
+    expect(pr?.hostId).toBe('local')
+    expect(pr?.worktree).toBe(`id:${LOCAL_WT_ID}`)
+    expect(pr?.viewTarget).toEqual(cv)
   })
 
   it('blocks every Spec §1 disabled view, unsupported host capability, and unsafe relative path', () => {
-    const blockedSpecs: Partial<OpenFile>[] = [
-      { mode: 'conflict-review' },
-      { mode: 'check-details' },
-      { mode: 'git-graph' },
-      { isUntitled: true },
-      { externalSshTargetId: 'ssh-1' },
+    const cf = { kind: 'conflict-editable' as const, conflictKind: 'both_modified' as const }
+    const modes: OpenFile['mode'][] = ['conflict-review', 'check-details', 'git-graph']
+    const b1: Partial<OpenFile>[] = [{ isUntitled: true }, { externalSshTargetId: 'ssh-1' }]
+    const b2: Partial<OpenFile>[] = [
       { terminalArtifactGrantId: 'grant-1' },
-      { lspExternalDefinitionToken: 'lsp-1' },
-      { csvPreviewOnly: true },
-      { liveTail: true },
-      {
-        conflict: {
-          kind: 'conflict-editable',
-          conflictKind: 'both_modified',
-          conflictStatus: 'unresolved',
-          conflictStatusSource: 'git'
-        }
-      }
+      { csvPreviewOnly: true }
     ]
-    for (const openFile of blockedSpecs.map(makeOpenFile)) {
-      const state = makeBaseState({ openFiles: [openFile], activeFileId: openFile.id })
-      expect(
-        resolveElig(state, { relativePath: openFile.relativePath, worktreeId: openFile.worktreeId })
-      ).toBeNull()
-    }
-
-    const baseState = makeBaseState({
-      inlineChatCapabilitiesByHost: {
-        'runtime:env-1': { supported: false, reason: 'sqlite-unavailable' }
+    const b3: Partial<OpenFile>[] = [{ lspExternalDefinitionToken: 'lsp-1' }, { liveTail: true }]
+    const cBlk = {
+      conflict: {
+        ...cf,
+        conflictStatus: 'unresolved' as const,
+        conflictStatusSource: 'git' as const
       }
-    })
-    expect(
-      resolveElig(baseState, { worktreeId: composeWorktreeId('repo-remote', '/home/orca/app') })
-    ).toBeNull()
-
-    for (const badPath of [
-      '',
-      '/etc/passwd',
-      '../secret.ts',
-      'src\\index.ts',
-      'C:\\code\\a.ts',
-      'image.png',
-      'manual.pdf'
-    ]) {
-      expect(resolveElig(baseState, { relativePath: badPath })).toBeNull()
     }
-
-    expect(resolveElig(baseState, { context: { disabled: true } })).toBeNull()
-
+    const blockedSpecs: Partial<OpenFile>[] = [
+      ...modes.map((mode) => ({ mode })),
+      ...b1,
+      ...b2,
+      ...b3,
+      cBlk
+    ]
+    for (const f of blockedSpecs.map(makeOpenFile)) {
+      const state = makeBaseState({ openFiles: [f], activeFileId: f.id })
+      expect(e(state, { relativePath: f.relativePath, worktreeId: f.worktreeId })).toBeNull()
+    }
+    const caps = { 'runtime:env-1': { supported: false, reason: 'sqlite-unavailable' as const } }
+    const baseState = makeBaseState({ inlineChatCapabilitiesByHost: caps })
+    const remWt = composeWorktreeId('repo-remote', '/home/orca/app')
+    expect(e(baseState, { worktreeId: remWt })).toBeNull()
+    const bad = ['', '/etc/passwd', '../secret.ts', 'src\\index.ts', 'C:\\code\\a.ts', 'image.png']
+    for (const badPath of [...bad, 'manual.pdf']) {
+      expect(e(baseState, { relativePath: badPath })).toBeNull()
+    }
+    expect(e(baseState, { context: { disabled: true } })).toBeNull()
     // Valid SVG markup and colon/dash filenames are allowed.
-    expect(resolveElig(baseState, { relativePath: 'icons/logo.svg' })?.filePath).toBe(
-      'icons/logo.svg'
-    )
-    expect(resolveElig(baseState, { relativePath: '-x/:foo.ts' })?.filePath).toBe('-x/:foo.ts')
+    expect(e(baseState, { relativePath: 'icons/logo.svg' })?.filePath).toBe('icons/logo.svg')
+    expect(e(baseState, { relativePath: '-x/:foo.ts' })?.filePath).toBe('-x/:foo.ts')
   })
 
   it('excludes conflict-review even when inactive, eliminates active/sibling guesses, and isolates twin hosts', () => {
-    const conflictReviewTab = makeOpenFile({
-      id: 'conflict-overview-1',
-      mode: 'conflict-review',
-      filePath: '/code/app',
-      relativePath: '',
-      conflictReview: {
-        source: 'live-summary',
-        snapshotTimestamp: 1,
-        entries: [{ path: 'src/conflicted.ts', conflictKind: 'both_modified' }]
-      }
-    })
-    const otherActiveTab = makeOpenFile({ id: 'other-active-1', relativePath: 'src/other.ts' })
-    const conflictState = makeBaseState({
-      openFiles: [conflictReviewTab, otherActiveTab],
-      activeFileId: otherActiveTab.id
-    })
-    expect(resolveElig(conflictState, { relativePath: 'src/conflicted.ts' })).toBeNull()
+    const cr = {
+      source: 'live-summary' as const,
+      snapshotTimestamp: 1,
+      entries: [{ path: 'src/conflicted.ts', conflictKind: 'both_modified' as const }]
+    }
+    const cf = { id: 'conflict-overview-1', mode: 'conflict-review' as const, relativePath: '' }
+    const crTab = makeOpenFile({ ...cf, filePath: '/code/app', conflictReview: cr })
+    const otherTab = makeOpenFile({ id: 'other-active-1', relativePath: 'src/other.ts' })
+    const conflictState = makeBaseState({ openFiles: [crTab, otherTab], activeFileId: otherTab.id })
+    expect(e(conflictState, { relativePath: 'src/conflicted.ts' })).toBeNull()
 
     const editTab = makeOpenFile({ id: 'edit-1', isDirty: true })
-    const commitCompare = {
-      commitOid: COMMIT_SHA,
-      parentOid: PARENT_SHA,
-      compareRef: COMMIT_SHA,
-      baseRef: PARENT_SHA,
-      compareVersion: '1'
-    }
-    const commitDiffTab = makeOpenFile({
-      id: 'diff-1',
-      mode: 'diff',
-      diffSource: 'commit',
-      commitCompare
-    })
+    const cc1 = { commitOid: COMMIT_SHA, parentOid: PARENT_SHA, compareRef: COMMIT_SHA }
+    const commitCompare = { ...cc1, baseRef: PARENT_SHA, compareVersion: '1' }
+    const cDiff = { mode: 'diff' as const, diffSource: 'commit' as const, commitCompare }
+    const commitDiffTab = makeOpenFile({ id: 'diff-1', ...cDiff })
+    const mdBase = { relativePath: 'docs/guide.md', filePath: '/code/app/docs/guide.md' }
     const mdFile = (id: string, extra: Partial<OpenFile>) =>
-      makeOpenFile({
-        id,
-        relativePath: 'docs/guide.md',
-        filePath: '/code/app/docs/guide.md',
-        ...extra
-      })
-    const previewTab = mdFile('preview-1', {
-      mode: 'markdown-preview',
-      isDirty: false,
-      markdownPreviewSourceFileId: 'edit-md-1'
-    })
+      makeOpenFile({ id, ...mdBase, ...extra })
+    const pv = { mode: 'markdown-preview' as const, isDirty: false }
+    const previewTab = mdFile('preview-1', { ...pv, markdownPreviewSourceFileId: 'edit-md-1' })
     const mdEditTab = mdFile('edit-md-1', { isDirty: true })
-    const mdCommitDiffTab = mdFile('diff-md-1', {
-      mode: 'diff',
-      diffSource: 'commit',
-      commitCompare
-    })
-
+    const mdCommitDiffTab = mdFile('diff-md-1', cDiff)
     const splitState = makeBaseState({
       openFiles: [editTab, commitDiffTab, previewTab, mdEditTab, mdCommitDiffTab],
       activeFileId: commitDiffTab.id,
       editorDrafts: { 'edit-1': 'unsaved edit' }
     })
 
-    const resolvedEdit = resolveElig(splitState)
+    const resolvedEdit = e(splitState)
     expect(resolvedEdit?.fileId).toBe('edit-1')
     expect(resolvedEdit?.viewTarget).toEqual({ kind: 'working-tree', headSha: HEAD_SHA })
     expect(resolvedEdit?.liveText).toBe('unsaved edit')
 
     // Unqualified diff side with BOTH editTab (ChangesModeView) and commitDiffTab is ambiguous -> fail closed.
-    expect(resolveElig(splitState, { side: 'original' })).toBeNull()
+    expect(e(splitState, { side: 'original' })).toBeNull()
 
     // Explicit fileId resolves ChangesModeView (HEAD) even while sibling commit diff is active.
-    const changesModeOriginal = resolveElig(splitState, {
-      side: 'original',
-      context: { fileId: editTab.id }
-    })
-    expect(changesModeOriginal?.fileId).toBe('edit-1')
-    expect(changesModeOriginal?.viewTarget).toEqual({ kind: 'commit', commitSha: HEAD_SHA })
+    const cOrig = e(splitState, { side: 'original', context: { fileId: editTab.id } })
+    expect(cOrig?.fileId).toBe('edit-1')
+    expect(cOrig?.viewTarget).toEqual(cm(HEAD_SHA))
 
     // Explicit fileId resolves commit diff even while editTab is active.
-    const commitDiffOriginal = resolveElig(
-      { ...splitState, activeFileId: editTab.id },
-      { side: 'original', context: { fileId: commitDiffTab.id } }
-    )
-    expect(commitDiffOriginal?.fileId).toBe('diff-1')
-    expect(commitDiffOriginal?.viewTarget).toEqual({ kind: 'commit', commitSha: PARENT_SHA })
+    const dArg = { side: 'original' as const, context: { fileId: commitDiffTab.id } }
+    const dOrig = e({ ...splitState, activeFileId: editTab.id }, dArg)
+    expect(dOrig?.fileId).toBe('diff-1')
+    expect(dOrig?.viewTarget).toEqual(cm(PARENT_SHA))
 
     // Unqualified markdown-preview never inherits an active sibling commit diff.
     const mdState = { ...splitState, activeFileId: mdCommitDiffTab.id }
-    expect(
-      resolveElig(mdState, {
-        relativePath: 'docs/guide.md',
-        defaultSurfaceKind: 'markdown-preview'
-      })
-    ).toBeNull()
+    const mdArg = { relativePath: 'docs/guide.md', defaultSurfaceKind: 'markdown-preview' as const }
+    expect(e(mdState, mdArg)).toBeNull()
 
     // Qualified markdown-preview resolves to working-tree and reflects dirty source even when preview.isDirty is false.
-    const qualifiedPreview = resolveElig(mdState, {
-      relativePath: 'docs/guide.md',
-      defaultSurfaceKind: 'markdown-preview',
-      context: { fileId: previewTab.id }
-    })
-    expect(qualifiedPreview?.fileId).toBe('preview-1')
-    expect(qualifiedPreview?.viewTarget).toEqual({ kind: 'working-tree', headSha: HEAD_SHA })
-    expect(qualifiedPreview?.isDirty).toBe(true)
-    expect(qualifiedPreview?.dirtySourceFileId).toBe('edit-md-1')
-    expect(qualifiedPreview?.liveText).toBeUndefined()
+    const qPrev = e(mdState, { ...mdArg, context: { fileId: previewTab.id } })
+    expect(qPrev?.fileId).toBe('preview-1')
+    expect(qPrev?.viewTarget).toEqual({ kind: 'working-tree', headSha: HEAD_SHA })
+    expect(qPrev?.isDirty).toBe(true)
+    expect(qPrev?.dirtySourceFileId).toBe('edit-md-1')
+    expect(qPrev?.liveText).toBeUndefined()
 
     // Stale/closed fileId or mismatched surface/path must fail closed.
-    expect(resolveElig(splitState, { context: { fileId: 'closed-tab-id' } })).toBeNull()
-    expect(
-      resolveElig(splitState, { relativePath: 'src/other.ts', context: { fileId: editTab.id } })
-    ).toBeNull()
-    expect(
-      resolveElig(splitState, {
-        relativePath: 'docs/guide.md',
-        side: 'original',
-        context: { fileId: previewTab.id }
-      })
-    ).toBeNull()
+    expect(e(splitState, { context: { fileId: 'closed-tab-id' } })).toBeNull()
+    const badPath = { relativePath: 'src/other.ts', context: { fileId: editTab.id } }
+    expect(e(splitState, badPath)).toBeNull()
+    const badSide = { relativePath: 'docs/guide.md', side: 'original' as const }
+    expect(e(splitState, { ...badSide, context: { fileId: previewTab.id } })).toBeNull()
 
     // Same-path local/remote twins never share drafts across hosts.
-    const twinWorktreeId = composeWorktreeId('repo-twin', '/code/twin')
-    const remoteTwinTab = makeOpenFile({
-      id: 'twin-remote',
-      isDirty: true,
-      filePath: '/code/twin/src/index.ts',
-      worktreeId: twinWorktreeId,
-      runtimeEnvironmentId: 'env-1'
-    })
+    const twinWtId = composeWorktreeId('repo-twin', '/code/twin')
+    const rt = { id: 'twin-remote', isDirty: true, filePath: '/code/twin/src/index.ts' }
+    const rt2 = { worktreeId: twinWtId, runtimeEnvironmentId: 'env-1' }
+    const remoteTwinTab = makeOpenFile({ ...rt, ...rt2 })
     const twinState = makeBaseState({
       openFiles: [remoteTwinTab],
       activeFileId: remoteTwinTab.id,
       editorDrafts: { 'twin-remote': 'remote dirty draft' }
     })
-    const localTwinSelection = resolveElig(twinState, {
-      worktreeId: twinWorktreeId,
-      context: { runtimeEnvironmentId: null }
-    })
-    expect(localTwinSelection?.hostId).toBe('local')
-    expect(localTwinSelection?.fileId).toBeNull()
-    expect(localTwinSelection?.isDirty).toBe(false)
-    expect(localTwinSelection?.liveText).toBeUndefined()
+    const lCtx = { worktreeId: twinWtId, context: { runtimeEnvironmentId: null } }
+    const localTwin = e(twinState, lCtx)
+    expect(localTwin?.hostId).toBe('local')
+    expect(localTwin?.fileId).toBeNull()
+    expect(localTwin?.isDirty).toBe(false)
+    expect(localTwin?.liveText).toBeUndefined()
 
-    const remoteTwinSelection = resolveElig(twinState, {
-      worktreeId: twinWorktreeId,
-      context: { fileId: remoteTwinTab.id, runtimeEnvironmentId: 'env-1' }
-    })
-    expect(remoteTwinSelection?.hostId).toBe('runtime:env-1')
-    expect(remoteTwinSelection?.liveText).toBe('remote dirty draft')
+    const rCtx = { fileId: remoteTwinTab.id, runtimeEnvironmentId: 'env-1' }
+    const remoteTwin = e(twinState, { worktreeId: twinWtId, context: rCtx })
+    expect(remoteTwin?.hostId).toBe('runtime:env-1')
+    expect(remoteTwin?.liveText).toBe('remote dirty draft')
 
     // Explicit liveText: null must not mask store draft or bypass dirty-source handling.
-    const nullLiveTextEligible = resolveElig(splitState, {
-      context: { fileId: editTab.id, liveText: null }
-    })
-    expect(nullLiveTextEligible?.isDirty).toBe(true)
-    expect(nullLiveTextEligible?.liveText).toBe('unsaved edit')
+    const nullLive = e(splitState, { context: { fileId: editTab.id, liveText: null } })
+    expect(nullLive?.isDirty).toBe(true)
+    expect(nullLive?.liveText).toBe('unsaved edit')
   })
 
   it('derives Spec §4.2 viewTarget for folder, working-tree, index, commit, branch, and rejects missing SHAs', () => {
     const state = makeBaseState()
-    expect(
-      resolveElig(state, { relativePath: 'note.md', worktreeId: 'folder:notes' })?.viewTarget
-    ).toEqual({ kind: 'folder' })
-    expect(
-      resolveElig(state, { worktreeId: composeWorktreeId('repo-wsl', '/home/dev/app') })
-    ).toMatchObject({
-      hostId: 'runtime:wsl%3AUbuntu',
-      viewTarget: { kind: 'working-tree', headSha: HEAD_SHA }
-    })
+    const fArg = { relativePath: 'note.md', worktreeId: 'folder:notes' }
+    expect(e(state, fArg)?.viewTarget).toEqual({ kind: 'folder' })
+    const wtHead = { kind: 'working-tree', headSha: HEAD_SHA }
+    const idxHead = { kind: 'index', headSha: HEAD_SHA }
+    const wslArg = { worktreeId: composeWorktreeId('repo-wsl', '/home/dev/app') }
+    expect(e(state, wslArg)).toMatchObject({ hostId: 'runtime:wsl%3AUbuntu', viewTarget: wtHead })
 
-    const targetOf = (
-      openFile: OpenFile,
-      side: 'original' | 'modified',
-      area?: 'staged' | 'unstaged'
-    ) =>
-      resolveElig(makeBaseState({ openFiles: [openFile], activeFileId: openFile.id }), {
+    const targetOf = (f: OpenFile, side: 'original' | 'modified', area?: 'staged' | 'unstaged') =>
+      e(makeBaseState({ openFiles: [f], activeFileId: f.id }), {
         side,
         ...(area ? { context: { combinedSectionArea: area } } : {})
       })?.viewTarget
 
     const unstagedDiff = makeOpenFile({ mode: 'diff', diffSource: 'unstaged' })
-    expect(targetOf(unstagedDiff, 'original')).toEqual({ kind: 'index', headSha: HEAD_SHA })
-    expect(targetOf(unstagedDiff, 'modified')).toEqual({ kind: 'working-tree', headSha: HEAD_SHA })
+    expect(targetOf(unstagedDiff, 'original')).toEqual(idxHead)
+    expect(targetOf(unstagedDiff, 'modified')).toEqual(wtHead)
 
     const stagedDiff = makeOpenFile({ mode: 'diff', diffSource: 'staged' })
-    expect(targetOf(stagedDiff, 'original')).toEqual({ kind: 'commit', commitSha: HEAD_SHA })
-    expect(targetOf(stagedDiff, 'modified')).toEqual({ kind: 'index', headSha: HEAD_SHA })
+    expect(targetOf(stagedDiff, 'original')).toEqual(cm(HEAD_SHA))
+    expect(targetOf(stagedDiff, 'modified')).toEqual(idxHead)
 
-    const rootCommitDiff = makeOpenFile({
-      mode: 'diff',
-      diffSource: 'commit',
-      commitCompare: {
-        commitOid: COMMIT_SHA,
-        parentOid: null,
-        compareRef: COMMIT_SHA,
-        baseRef: '',
-        compareVersion: '1'
-      }
-    })
+    const rc1 = { commitOid: COMMIT_SHA, parentOid: null, compareRef: COMMIT_SHA }
+    const rc = { ...rc1, baseRef: '', compareVersion: '1' }
+    const rootCommitDiff = makeOpenFile({ mode: 'diff', diffSource: 'commit', commitCompare: rc })
     expect(targetOf(rootCommitDiff, 'original')).toBeUndefined()
-    expect(targetOf(rootCommitDiff, 'modified')).toEqual({ kind: 'commit', commitSha: COMMIT_SHA })
+    expect(targetOf(rootCommitDiff, 'modified')).toEqual(cm(COMMIT_SHA))
 
-    const branchDiff = makeOpenFile({
-      mode: 'diff',
-      diffSource: 'branch',
-      branchCompare: {
-        baseRef: 'main',
-        baseOid: PARENT_SHA,
-        compareRef: 'HEAD',
-        headOid: COMMIT_SHA,
-        mergeBase: BASE_SHA,
-        compareVersion: '1'
-      }
-    })
-    expect(targetOf(branchDiff, 'original')).toEqual({ kind: 'commit', commitSha: BASE_SHA })
-    expect(targetOf(branchDiff, 'modified')).toEqual({ kind: 'commit', commitSha: COMMIT_SHA })
+    const bc1 = { baseRef: 'main', baseOid: PARENT_SHA, compareRef: 'HEAD' }
+    const bc = { ...bc1, headOid: COMMIT_SHA, mergeBase: BASE_SHA, compareVersion: '1' }
+    const branchDiff = makeOpenFile({ mode: 'diff', diffSource: 'branch', branchCompare: bc })
+    expect(targetOf(branchDiff, 'original')).toEqual(cm(BASE_SHA))
+    expect(targetOf(branchDiff, 'modified')).toEqual(cm(COMMIT_SHA))
 
-    const combinedOf = (
-      diffSource: OpenFile['diffSource'],
-      combinedAreaFilter?: OpenFile['combinedAreaFilter']
-    ) => makeOpenFile({ mode: 'diff', diffSource, combinedAreaFilter, relativePath: '' })
+    const combinedOf = (ds: OpenFile['diffSource'], f?: OpenFile['combinedAreaFilter']) =>
+      makeOpenFile({ mode: 'diff', diffSource: ds, combinedAreaFilter: f, relativePath: '' })
     const stagedCombined = combinedOf('combined-uncommitted', 'staged')
-    expect(targetOf(stagedCombined, 'original', 'staged')).toEqual({
-      kind: 'commit',
-      commitSha: HEAD_SHA
-    })
-    expect(targetOf(stagedCombined, 'modified', 'staged')).toEqual({
-      kind: 'index',
-      headSha: HEAD_SHA
-    })
+    expect(targetOf(stagedCombined, 'original', 'staged')).toEqual(cm(HEAD_SHA))
+    expect(targetOf(stagedCombined, 'modified', 'staged')).toEqual(idxHead)
     // Unstaged section inside a staged-filtered snapshot must refuse both sides (and omitted area).
     expect(targetOf(stagedCombined, 'original', 'unstaged')).toBeUndefined()
     expect(targetOf(stagedCombined, 'modified', 'unstaged')).toBeUndefined()
     expect(targetOf(stagedCombined, 'modified')).toBeUndefined()
 
     const unstagedCombined = combinedOf('combined-uncommitted', 'unstaged')
-    expect(targetOf(unstagedCombined, 'original', 'unstaged')).toEqual({
-      kind: 'index',
-      headSha: HEAD_SHA
-    })
-    expect(targetOf(unstagedCombined, 'modified', 'unstaged')).toEqual({
-      kind: 'working-tree',
-      headSha: HEAD_SHA
-    })
+    expect(targetOf(unstagedCombined, 'original', 'unstaged')).toEqual(idxHead)
+    expect(targetOf(unstagedCombined, 'modified', 'unstaged')).toEqual(wtHead)
     // Reverse transition: staged section inside an unstaged-filtered snapshot refuses both sides.
     expect(targetOf(unstagedCombined, 'original', 'staged')).toBeUndefined()
     expect(targetOf(unstagedCombined, 'modified', 'staged')).toBeUndefined()
@@ -541,81 +367,46 @@ describe('inline-chat Spec §1 eligibility, host ownership, and viewTarget invar
 
   it('uses only host-qualified HEAD for cross-host twins (real findKnownWorktreeById) and preserves fresh single-owner status', () => {
     const twinId = composeWorktreeId('repo-twin', '/code/twin')
-    const twinFile = (id: string, runtimeEnvironmentId: string | null) =>
-      makeOpenFile({
-        id,
-        filePath: '/code/twin/src/index.ts',
-        worktreeId: twinId,
-        runtimeEnvironmentId
-      })
+    const tf = { filePath: '/code/twin/src/index.ts', worktreeId: twinId }
+    const twinFile = (id: string, env: string | null) =>
+      makeOpenFile({ id, ...tf, runtimeEnvironmentId: env })
     const remoteTwinEdit = twinFile('twin-remote-edit', 'env-1')
     const localTwinEdit = twinFile('twin-local-edit', null)
+    const bs1 = { baseRef: 'main', baseOid: PARENT_SHA, compareRef: 'HEAD', headOid: BASE_SHA }
+    const bs2 = { mergeBase: PARENT_SHA, changedFiles: 0, status: 'ready' as const }
     const twinState = makeBaseState({
       openFiles: [remoteTwinEdit, localTwinEdit],
       activeFileId: remoteTwinEdit.id,
       // Local status poll overwrote the id-only status & branch summary slots with BASE_SHA (222...).
       gitStatusHeadByWorktree: { [twinId]: BASE_SHA, [LOCAL_WT_ID]: FRESH_SHA },
-      gitBranchCompareSummaryByWorktree: {
-        [twinId]: {
-          baseRef: 'main',
-          baseOid: PARENT_SHA,
-          compareRef: 'HEAD',
-          headOid: BASE_SHA,
-          mergeBase: PARENT_SHA,
-          changedFiles: 0,
-          status: 'ready'
-        }
-      }
+      gitBranchCompareSummaryByWorktree: { [twinId]: { ...bs1, ...bs2 } }
     })
     const remoteCtx = { fileId: remoteTwinEdit.id, runtimeEnvironmentId: 'env-1' }
     const localCtx = { fileId: localTwinEdit.id, runtimeEnvironmentId: null }
     // Remote twin (head = 333...) must NEVER borrow local's id-only status (222...).
-    expect(
-      resolveElig(twinState, { worktreeId: twinId, side: 'original', context: remoteCtx })
-        ?.viewTarget
-    ).toEqual({ kind: 'commit', commitSha: COMMIT_SHA })
-    expect(
-      resolveElig(twinState, { worktreeId: twinId, side: 'original', context: localCtx })
-        ?.viewTarget
-    ).toEqual({ kind: 'commit', commitSha: BASE_SHA })
+    const rOrig = { worktreeId: twinId, side: 'original' as const, context: remoteCtx }
+    const lOrig = { worktreeId: twinId, side: 'original' as const, context: localCtx }
+    expect(e(twinState, rOrig)?.viewTarget).toEqual(cm(COMMIT_SHA))
+    expect(e(twinState, lOrig)?.viewTarget).toEqual(cm(BASE_SHA))
 
     // Single-owner worktree still prefers fresher gitStatusHeadByWorktree (555... over 111...).
     const singleOwnerEdit = makeOpenFile({ id: 'single-edit', worktreeId: LOCAL_WT_ID })
-    expect(
-      resolveElig(
-        { ...twinState, openFiles: [singleOwnerEdit] },
-        { side: 'original', context: { fileId: singleOwnerEdit.id } }
-      )?.viewTarget
-    ).toEqual({ kind: 'commit', commitSha: FRESH_SHA })
+    const sArg = { side: 'original' as const, context: { fileId: singleOwnerEdit.id } }
+    const sRes = e({ ...twinState, openFiles: [singleOwnerEdit] }, sArg)?.viewTarget
+    expect(sRes).toEqual(cm(FRESH_SHA))
 
     // Remote twin with missing host-qualified HEAD fails closed instead of borrowing id-only 222....
-    const twinWt = (hostId: Worktree['hostId'], head: string, env?: string) =>
-      makeWorktree({
-        id: twinId,
-        repoId: 'repo-twin',
-        path: '/code/twin',
-        hostId,
-        head,
-        ...(env ? { runtimeOwnerEnvironmentId: env } : {})
-      })
-    const missingHeadRemoteState = makeBaseState({
-      worktreesByRepo: {
-        'repo-twin': [twinWt('local', BASE_SHA), twinWt('runtime:env-1', '', 'env-1')]
-      },
+    const twinWt = (h: Worktree['hostId'], head: string, env?: string) =>
+      wt('repo-twin', '/code/twin', h, env, head)
+    const twinList = [twinWt('local', BASE_SHA), twinWt('runtime:env-1', '', 'env-1')]
+    const missSt = makeBaseState({
+      worktreesByRepo: { 'repo-twin': twinList },
       openFiles: [remoteTwinEdit],
       gitStatusHeadByWorktree: { [twinId]: BASE_SHA },
       gitBranchCompareSummaryByWorktree: twinState.gitBranchCompareSummaryByWorktree
     })
-    expect(
-      resolveElig(missingHeadRemoteState, {
-        worktreeId: twinId,
-        side: 'original',
-        context: remoteCtx
-      })
-    ).toBeNull()
-    expect(
-      resolveElig(missingHeadRemoteState, { worktreeId: twinId, context: remoteCtx })
-    ).toBeNull()
+    expect(e(missSt, rOrig)).toBeNull()
+    expect(e(missSt, { worktreeId: twinId, context: remoteCtx })).toBeNull()
   })
 })
 
@@ -625,19 +416,165 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
   const [bomOriginal, bomBody] = ['\uFEFFheader\nfoo first\n', '\uFEFFheader\nfoo other\n']
   const bomSha = '6f8efea66b21fd36ee7c2df6c4d3c64bb02bdfdcda060574aa2a3312050b9a9d'
   const prompt = { agent: 'codex' as const, permission: 'ask' as const, paths: [], text: 'x' }
-  const models: monaco.editor.ITextModel[] = []
-  const diffResult = {
-    kind: 'text' as const,
-    originalContent: bomOriginal,
-    modifiedContent: bomBody,
-    originalIsBinary: false as const,
-    modifiedIsBinary: false as const,
-    headSha: HEAD_SHA,
-    indexOid
+  const noop = () => ({ dispose: () => {} })
+  const subSet = (s: Set<() => void>) => (cb: () => void) => (
+    s.add(cb),
+    { dispose: () => s.delete(cb) }
+  )
+  const b0 = { kind: 'text' as const, originalContent: bomOriginal, modifiedContent: bomBody }
+  const b1 = { originalIsBinary: false as const, modifiedIsBinary: false as const, indexOid }
+  const diffResult = { ...b0, ...b1, headSha: HEAD_SHA }
+  type HState = {
+    edits: number
+    diff: monaco.editor.IStandaloneDiffEditor | null
+    acts: WeakMap<object, Map<string, () => void>>
+    sel: monaco.Selection
   }
+  const h: HState = {
+    edits: 0,
+    diff: null,
+    acts: new WeakMap(),
+    sel: new monaco.Selection(2, 1, 2, 4)
+  }
+  const withProxy = <T extends Record<string, unknown>>(impl: T): T =>
+    new Proxy(impl, {
+      get: (t, k) =>
+        typeof k === 'string' && k in t ? t[k] : String(k).startsWith('on') ? noop : () => null
+    })
+  type M = monaco.editor.ITextModel
+  const makeRealPane = (initReadOnly: boolean, countEdits: boolean) => {
+    let [model, readOnly]: [M | null, boolean] = [null, initReadOnly]
+    const [onDisp, onCh] = [new Set<() => void>(), new Set<() => void>()]
+    const [dom, acts] = [document.createElement('div'), new Map<string, () => void>()]
+    const [gDom, gSel] = [() => dom, () => h.sel]
+    const uiA = { getContainerDomNode: gDom, getDomNode: gDom, getRawOptions: () => ({}) }
+    const uiB = { getSelection: gSel, getSelections: () => [gSel()], getContentHeight: () => 40 }
+    const uiC = { getScrollTop: () => 0, getLayoutInfo: () => ({ width: 400, height: 200 }) }
+    const uiD = { getScrolledVisiblePosition: () => ({ top: 1, left: 1, height: 18 }) }
+    const uiE = { getVisibleRanges: () => [{ startLineNumber: 1, endLineNumber: 10 }] }
+    const uiF = { createContextKey: () => ({ set: () => {} }), deltaDecorations: () => [] }
+    const uiG = { createDecorationsCollection: () => ({ clear: () => {}, set: () => [] }) }
+    const ui = Object.assign({}, uiA, uiB, uiC, uiD, uiE, uiF, uiG)
+    const RO = monaco.editor.EditorOption.readOnly
+    const pane = withProxy({
+      ...ui,
+      getModel: () => model,
+      setValue: (v: string) => model?.setValue(v),
+      setModel: (m: monaco.editor.ITextModel | null) => ((model = m), onCh.forEach((f) => f())),
+      getValue: (e?: monaco.editor.EndOfLinePreference, b?: boolean) => model?.getValue(e, b) ?? '',
+      getOption: (i: monaco.editor.EditorOption) => (i === RO ? readOnly : 0),
+      updateOptions: (o: { readOnly?: boolean }) =>
+        typeof o.readOnly === 'boolean' && void (readOnly = o.readOnly),
+      executeEdits: (_s: string, ed: monaco.editor.IIdentifiedSingleEditOperation[]) => {
+        h.edits += countEdits ? 1 : 0
+        return (model?.applyEdits(ed), true)
+      },
+      pushUndoStop: () => (model?.pushStackElement(), true),
+      onDidChangeModelContent: (cb: () => void) => model?.onDidChangeContent(cb) ?? noop(),
+      onDidChangeModel: subSet(onCh),
+      onDidDispose: subSet(onDisp),
+      dispose: () => onDisp.forEach((f) => f()),
+      addAction: (a: { id?: string; run?: () => void }) => (
+        a.id && a.run && acts.set(a.id, a.run),
+        { dispose: () => a.id && acts.delete(a.id) }
+      )
+    })
+    return (h.acts.set(pane, acts), pane)
+  }
+  const createRealDiffEditor = (opts: { readOnly?: boolean } = {}) => {
+    const [orig, mod] = [makeRealPane(true, false), makeRealPane(Boolean(opts.readOnly), true)]
+    const [onDisp, dom] = [new Set<() => void>(), document.createElement('div')]
+    const setModel = (m: { original: M; modified: M }) => (
+      orig.setModel(m.original),
+      mod.setModel(m.modified)
+    )
+    const d1 = { getOriginalEditor: () => orig, getModifiedEditor: () => mod }
+    const d2 = { getContainerDomNode: () => dom, getLineChanges: () => [], setModel }
+    const diff = withProxy({
+      ...d1,
+      ...d2,
+      getModel: () => ({ original: orig.getModel(), modified: mod.getModel() }),
+      updateOptions: (o: { readOnly?: boolean }) => mod.updateOptions(o),
+      onDidDispose: subSet(onDisp),
+      dispose: () => (orig.dispose(), mod.dispose(), onDisp.forEach((f) => f()))
+    })
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: delegates all model ops to real Monaco ITextModels.
+    const typed = diff as unknown as monaco.editor.IStandaloneDiffEditor
+    return ((h.diff = typed), typed)
+  }
+  const edApi = {
+    ...monaco.editor,
+    setTheme: () => {},
+    createDiffEditor: (_d: HTMLElement, o?: { readOnly?: boolean }) => createRealDiffEditor(o)
+  }
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: supplies real Monaco models + DiffEditor adapter to @monaco-editor/react.
+  loader.config({ monaco: { ...monaco, editor: edApi } as unknown as typeof monaco })
+  const seedStore = (activeFile: OpenFile, sent: unknown[]) => {
+    const rec = (parse: (v: unknown) => unknown) => async (req: unknown) => {
+      sent.push(parse(JSON.parse(JSON.stringify(req))))
+      throw new Error('file content has changed')
+    }
+    const nav = { activeWorktreeId: LOCAL_WT_ID, activeTabType: 'editor' as const }
+    const r1 = { resolveInlineChatFile: () => new Promise(() => {}) }
+    const r2 = { ensureInlineChatRepoSubscribed: () => () => {}, activeView: 'terminal' as const }
+    const r3 = {
+      createInlineChat: rec((v) => rpcParams.InlineChatCreateParams.parse(v)),
+      reanchorInlineChat: rec((v) => rpcParams.InlineChatReanchorParams.parse(v))
+    }
+    const ws = { repos: [LOCAL_REPO], worktreesByRepo: { 'repo-local': [LOCAL_WT] } }
+    const caps = { local: { supported: true, supportsIndexProof: true } }
+    const f1 = { openFiles: [activeFile], activeFileId: activeFile.id }
+    useAppStore.setState(
+      Object.assign({}, nav, r1, r2, r3, ws, f1, { inlineChatCapabilitiesByHost: caps })
+    )
+    const st = { path: rel, indexOid, added: 1, removed: 1, status: 'modified' as const }
+    const entries = (['staged', 'unstaged'] as const).map((a) => ({ ...st, area: a }))
+    const gs = { head: HEAD_SHA, conflictOperation: 'unknown' as const, entries }
+    useAppStore.getState().setGitStatus(LOCAL_WT_ID, gs)
+  }
+  const makeHost = (m: M, getSelection: () => monaco.Selection, onAvail: (v: boolean) => void) => {
+    const h1 = { getModel: () => m, getSelection, addAction: noop, onDidFocusEditorText: noop }
+    const gD = () => document.createElement('div')
+    const h2 = { onDidFocusEditorWidget: noop, getContainerDomNode: gD }
+    const h3 = { getScrolledVisiblePosition: () => ({ top: 1, left: 1, height: 18 }) }
+    const createContextKey = <T extends monaco.editor.ContextKeyValue>(_k: string, _v: T) => ({
+      set: (n: T | undefined) => void onAvail(Boolean(n))
+    })
+    return { ...h1, ...h2, ...h3, createContextKey }
+  }
+  const buildSingleDrawer = (af: OpenFile, dc: typeof diffResult & { loadedHeadSha: string }) => {
+    const state = useAppStore.getState()
+    const sf1 = { isSingleDiff: true, isChangesMode: false, isDiffSurface: true, isMarkdown: false }
+    const sf2 = { sideBySide: true, viewerDiffLimitState: 'unrestricted' as const, state }
+    const gse = state.gitStatusByWorktree[LOCAL_WT_ID]
+    const sf3 = { activeFile: af, gitStatusEntries: gse, diffContent: dc }
+    const t = resolveEditorPanelInlineChatDrawerTarget({ ...sf1, ...sf2, ...sf3 })!
+    return { ...t, indexOid, viewStateId: af.id }
+  }
+  const useCombSection = (sec: DiffSection, id: string) => {
+    const o1 = { fileId: id, viewStateId: id, visible: true, sideBySide: true }
+    const o = { ...o1, isLargeDiffLimited: false }
+    const ref = { current: null }
+    const d = useCombinedDiffSectionSelection(ref, null, sec, 'typescript', LOCAL_WT_ID, o)!
+    return (useSectionDraftSources(d), d)
+  }
+  type CombDrawer = NonNullable<ReturnType<typeof useCombinedDiffSectionSelection>>
+  const combinedMeta = (cd: CombDrawer, area: 'staged' | 'unstaged') => {
+    const ic1 = { fileId: cd.fileId, section: cd.section, viewTarget: cd.primaryViewTarget }
+    const ic2 = { combinedSectionArea: area, liveText: cd.liveText, baselineText: cd.baselineText }
+    const ic = { ...ic1, ...ic2, isDirty: cd.sectionDirty, disabled: cd.primaryTargetStale }
+    const m1 = { relativePath: cd.filePath, languageId: 'typescript', side: 'modified' as const }
+    const m2 = { worktreeId: LOCAL_WT_ID, viewStateId: cd.viewStateId, sectionKey: cd.sectionKey }
+    return { ...m1, ...m2, effectiveDiffLayout: 'side-by-side' as const, inlineChat: ic }
+  }
+  const origWindowApi = window.api
+  const setWinApi = (value: typeof window.api) =>
+    Object.defineProperty(window, 'api', { configurable: true, writable: true, value })
   afterEach(() => {
     cleanup()
-    models.splice(0).forEach((m) => m.dispose())
+    monaco.editor.getModels().forEach((m) => m.dispose())
+    Object.assign(h, { edits: 0, diff: null, sel: new monaco.Selection(2, 1, 2, 4) })
+    setWinApi(origWindowApi)
     useAppStore.setState(initial, true)
   })
   it.each(['single:staged', 'single:unstaged', 'combined:staged', 'combined:unstaged'] as const)(
@@ -646,150 +583,61 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
       const [isCombined, id] = [mode.startsWith('combined:'), 'combined']
       const area = mode.endsWith(':staged') ? ('staged' as const) : ('unstaged' as const)
       const sent: unknown[] = []
-      const record = (parse: (v: unknown) => unknown) => async (req: unknown) => {
-        sent.push(parse(JSON.parse(JSON.stringify(req))))
-        throw new Error('file content has changed')
-      }
-      const activeFile = makeOpenFile({
-        id,
-        mode: 'diff',
-        filePath: isCombined ? '/code/app' : '/code/app/new.ts',
-        relativePath: isCombined ? '' : rel,
-        diffSource: isCombined ? 'combined-uncommitted' : area
-      })
-      useAppStore.setState({
-        repos: [LOCAL_REPO],
-        worktreesByRepo: { 'repo-local': [LOCAL_WT] },
-        activeWorktreeId: LOCAL_WT_ID,
-        activeTabType: 'editor',
-        activeView: 'terminal',
-        openFiles: [activeFile],
-        activeFileId: id,
-        inlineChatCapabilitiesByHost: { local: { supported: true, supportsIndexProof: true } },
-        resolveInlineChatFile: () => new Promise(() => {}),
-        ensureInlineChatRepoSubscribed: () => () => {},
-        createInlineChat: record((v) => InlineChatCreateParams.parse(v)),
-        reanchorInlineChat: record((v) => InlineChatReanchorParams.parse(v))
-      })
-      const st = { path: rel, indexOid, added: 1, removed: 1, status: 'modified' as const }
+      const fp = isCombined ? '/code/app' : '/code/app/new.ts'
+      const af = { id, mode: 'diff' as const, filePath: fp, relativePath: isCombined ? '' : rel }
+      const ds = isCombined ? ('combined-uncommitted' as const) : area
+      const activeFile = makeOpenFile({ ...af, diffSource: ds })
+      seedStore(activeFile, sent)
       const getStore = () => useAppStore.getState()
-      getStore().setGitStatus(LOCAL_WT_ID, {
-        head: HEAD_SHA,
-        conflictOperation: 'unknown',
-        entries: (['staged', 'unstaged'] as const).map((a) => ({ ...st, area: a }))
-      })
       const state = getStore()
       const entry = { area, path: rel, status: 'modified' as const }
-      const src = isCombined ? captureCombinedSectionSource(state, activeFile, entry) : null
-      const row = {
-        ...entry,
-        ...diffResult,
-        key: `${area}:${rel}`,
-        dirty: false,
-        collapsed: false,
-        loading: false,
-        largeDiffRenderLimit: null,
-        diffResult: stampCombinedDiffResult(diffResult, src, src)
-      }
-      const opt = {
-        fileId: id,
-        viewStateId: id,
-        visible: true,
-        sideBySide: true,
-        isLargeDiffLimited: false
-      }
+      const cap = contentTypes.captureCombinedSectionSource
+      const src = isCombined ? cap(state, activeFile, entry) : null
+      const f = { key: `${area}:${rel}`, dirty: false, collapsed: false, loading: false }
+      const stamped = contentTypes.stampCombinedDiffResult(diffResult, src, src)
+      const row = { ...entry, ...diffResult, ...f, largeDiffRenderLimit: null, diffResult: stamped }
+      const cInit = { initialProps: bomBody }
       const combinedHook = isCombined
-        ? renderHook(
-            (modifiedContent: string) => {
-              const d = useCombinedDiffSectionSelection(
-                { current: null },
-                null,
-                { ...row, modifiedContent },
-                'typescript',
-                LOCAL_WT_ID,
-                opt
-              )!
-              useSectionDraftSources(d)
-              return d
-            },
-            { initialProps: bomBody }
-          )
+        ? renderHook((mc: string) => useCombSection({ ...row, modifiedContent: mc }, id), cInit)
         : null
       const singleDrawer = combinedHook
         ? null
-        : {
-            ...resolveEditorPanelInlineChatDrawerTarget({
-              state,
-              activeFile,
-              gitStatusEntries: state.gitStatusByWorktree[LOCAL_WT_ID],
-              isSingleDiff: true,
-              isChangesMode: false,
-              isDiffSurface: true,
-              isMarkdown: false,
-              sideBySide: true,
-              viewerDiffLimitState: 'unrestricted',
-              diffContent: { ...diffResult, loadedHeadSha: HEAD_SHA }
-            })!,
-            indexOid,
-            viewStateId: id
-          }
+        : buildSingleDrawer(activeFile, { ...diffResult, loadedHeadSha: HEAD_SHA })
       const drawer = () => combinedHook?.result.current ?? singleDrawer!
       const model = monaco.editor.createModel(bomBody, 'typescript')
-      models.push(model)
       let [selection, available] = [new monaco.Selection(2, 1, 2, 4), false]
-      const noop = () => ({ dispose: () => {} })
-      const host = {
-        getModel: () => model,
-        getSelection: () => selection,
-        getContainerDomNode: () => document.createElement('div'),
-        getScrolledVisiblePosition: () => ({ top: 1, left: 1, height: 18 }),
-        createContextKey: <T extends monaco.editor.ContextKeyValue>(_k: string, _v: T) => ({
-          set: (n: T | undefined) => void (available = Boolean(n))
-        }),
-        addAction: noop,
-        onDidFocusEditorText: noop,
-        onDidFocusEditorWidget: noop
-      }
-      const binding = installMonacoInlineChatActionBinding({
-        editor: host,
-        dismissOffer: () => {},
-        getMeta: () => {
-          const cd = combinedHook?.result.current
-          const d = cd ?? singleDrawer!
-          return {
-            relativePath: d.filePath,
-            languageId: 'typescript',
-            side: 'modified',
-            worktreeId: LOCAL_WT_ID,
-            viewStateId: d.viewStateId,
-            sectionKey: cd?.sectionKey,
-            effectiveDiffLayout: 'side-by-side',
-            inlineChat: cd
-              ? {
-                  fileId: cd.fileId,
-                  section: cd.section,
-                  viewTarget: cd.primaryViewTarget,
-                  combinedSectionArea: area,
-                  liveText: cd.liveText,
-                  baselineText: cd.baselineText,
-                  isDirty: cd.sectionDirty,
-                  disabled: cd.primaryTargetStale
-                }
-              : buildDiffViewerInlineChatSelectionMeta({
-                  relativePath: rel,
-                  modelOwnerKey: id,
-                  worktreeId: LOCAL_WT_ID,
-                  viewStateId: d.viewStateId,
-                  fileRepoHeadSha: HEAD_SHA,
-                  effectiveSideBySide: true,
-                  baseDisabled: false,
-                  originalDisabled: Boolean(singleDrawer!.originalTargetStale),
-                  modifiedDisabled: Boolean(singleDrawer!.primaryTargetStale),
-                  baselineText: singleDrawer!.primaryTargetStale ? null : bomBody
-                }).modifiedInlineChat
-          }
+      const onAv = (v: boolean) => void (available = v)
+      const host = makeHost(model, () => selection, onAv)
+      const getMeta = () => {
+        const cd = combinedHook?.result.current
+        if (cd) {
+          return combinedMeta(cd, area)
         }
-      })
+        const d = singleDrawer!
+        const d1 = { relativePath: rel, modelOwnerKey: id, worktreeId: LOCAL_WT_ID }
+        const d2 = { viewStateId: d.viewStateId, fileRepoHeadSha: HEAD_SHA }
+        const d3 = {
+          effectiveSideBySide: true,
+          baseDisabled: false,
+          originalDisabled: Boolean(d.originalTargetStale),
+          modifiedDisabled: Boolean(d.primaryTargetStale),
+          baselineText: d.primaryTargetStale ? null : bomBody
+        }
+        const sm1 = { relativePath: d.filePath, languageId: 'typescript' }
+        const sm2 = {
+          side: 'modified' as const,
+          worktreeId: LOCAL_WT_ID,
+          viewStateId: d.viewStateId
+        }
+        const ic = buildDiffViewerInlineChatSelectionMeta({
+          ...d1,
+          ...d2,
+          ...d3
+        }).modifiedInlineChat
+        return { ...sm1, ...sm2, effectiveDiffLayout: 'side-by-side' as const, inlineChat: ic }
+      }
+      const bArgs = { editor: host, dismissOffer: () => {}, getMeta }
+      const binding = installMonacoInlineChatActionBinding(bArgs)
       const openAt = (sL: number, sC: number, eL: number, eC: number) => {
         selection = new monaco.Selection(sL, sC, eL, eC)
         binding.syncAvailability({ exact: true })
@@ -821,11 +669,14 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
           expect(canSubmitInlineChatDraft(draft)).toBe(true)
           await act(async () => submitInlineChat(draft, prompt))
           expect((await reanchor()).outcome).toBe('forbidden')
+          const vt = { kind: area === 'staged' ? 'index' : 'working-tree', headSha: HEAD_SHA }
+          const range = { startLine: sL, startCol: sC, endLine: eL, endCol: eC }
+          const ex = area === 'staged' ? { expectedIndexOid: indexOid } : {}
           const m = {
             expectedContentSha256: bomSha,
-            viewTarget: { kind: area === 'staged' ? 'index' : 'working-tree', headSha: HEAD_SHA },
-            ...(area === 'staged' ? { expectedIndexOid: indexOid } : {}),
-            range: { startLine: sL, startCol: sC, endLine: eL, endCol: eC },
+            viewTarget: vt,
+            ...ex,
+            range,
             selectedRawText: raw
           }
           expect(sent.slice(-2)).toMatchObject([m, m])
@@ -854,4 +705,141 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
       }
     }
   )
+
+  it('prevents BOM echo loops in real DiffViewer/DiffSectionItem, keeps combined save/post-save clean, and survives kept remounts', async () => {
+    const [emitted, written, sent]: [string[], string[], unknown[]] = [[], [], []]
+    const typedBody = 'header\nfoo typed\n'
+    const typedSha = 'f047b63315a15ee9ecdb4e6464ea9104d043b890474aed7996545cd1301c9f81'
+    const [bomOld2, bomOther2] = ['\uFEFFheader\nfoo old2\n', '\uFEFFheader\nfoo other2\n']
+    const old2Sha = '1104cdac894864f96c67b81b78f78a9376f7560b61cbf32ad5f21c334c59f195'
+    const other2Sha = '4f63a014cfbaedf9f4b638c3b7a07179f2bd955f4306a74563e9eb60018f4f97'
+    // F1A: Real DiffViewer + real @monaco-editor/react <DiffEditor> + real ITextModel.
+    const sf = { id: 'single-f1', mode: 'diff' as const, filePath: '/code/app/new.ts' }
+    const singleFile = makeOpenFile({ ...sf, relativePath: rel, diffSource: 'unstaged' })
+    seedStore(singleFile, sent)
+    const v1 = { modelKey: 'f1-viewer', modelOwnerKey: 'single-f1', language: 'typescript' }
+    const v2 = { filePath: '/code/app/new.ts', relativePath: rel, sideBySide: true, editable: true }
+    const vBase = { ...v1, ...v2, worktreeId: LOCAL_WT_ID, workspaceRootPath: '/code/app' }
+    function ControlledDiffViewer(): React.JSX.Element {
+      const [mod, setMod] = useState(bomBody)
+      const p = { ...vBase, originalContent: bomOriginal, modifiedContent: mod }
+      const onC = (n: string) => (emitted.push(n), setMod(n))
+      return React.createElement(DiffViewer, { ...p, onContentChange: onC })
+    }
+    const vView = render(React.createElement(ControlledDiffViewer))
+    await waitFor(() => expect(h.diff?.getModifiedEditor().getModel()).toBeTruthy())
+    const vMod = h.diff!.getModifiedEditor().getModel()!
+    act(() => vMod.applyEdits([{ range: new monaco.Range(2, 5, 2, 10), text: 'typed' }]))
+    const vA = [emitted, h.edits, vMod.getLineContent(1), vMod.getValue()]
+    const vExp = [[typedBody], 0, 'header', typedBody, `\uFEFF${typedBody}`]
+    expect([...vA, vMod.getValue(undefined, true)]).toEqual(vExp)
+    vView.unmount()
+    Object.assign(h, { edits: 0, diff: null })
+
+    // F3: Remounting real DiffViewer on kept models wipes _buffer._bom via withoutBom; both diff sides still prove BOM baselines.
+    const f3C = { originalContent: bomOld2, modifiedContent: bomOther2, loadedHeadSha: HEAD_SHA }
+    const f3D = buildSingleDrawer(singleFile, { ...diffResult, ...f3C })
+    const f3Hook = renderHook(() => useInlineChatProjectionSource(f3D))
+    const r1 = { ...vBase, originalContent: bomOld2, modifiedContent: bomOther2 }
+    const r2 = { inlineChatBaselineText: bomOther2, inlineChatViewStateId: singleFile.id }
+    const rEl = React.createElement(DiffViewer, { ...r1, ...r2, fileRepoHeadSha: HEAD_SHA })
+    const vRemount = render(rEl)
+    await waitFor(() => expect(h.diff?.getModifiedEditor().getModel()).toBeTruthy())
+    const [kOrigEd, kModEd] = [h.diff!.getOriginalEditor(), h.diff!.getModifiedEditor()]
+    await waitFor(() => expect(h.acts.get(kModEd)?.has('orca.inlineChat.open')).toBe(true))
+    const kO = kOrigEd.getModel()!.getValue(undefined, true)
+    const kM = kModEd.getModel()!.getValue(undefined, true)
+    expect([kO, kM]).toEqual(['header\nfoo old2\n', 'header\nfoo other2\n'])
+    const f3Pairs = [
+      [kOrigEd, old2Sha],
+      [kModEd, other2Sha]
+    ] as const
+    for (const [pane, sha] of f3Pairs) {
+      act(() => useAppStore.getState().closeInlineChatFloatingWindow())
+      const openAction = h.acts.get(pane)?.get('orca.inlineChat.open')
+      expect(openAction).toBeTypeOf('function')
+      act(() => openAction!())
+      const d = useAppStore.getState().inlineChatFloatingWindow
+      expect(d?.mode === 'draft' && canSubmitInlineChatDraft(d)).toBe(true)
+      if (d?.mode === 'draft') {
+        await act(async () => submitInlineChat(d, prompt))
+      }
+      expect(sent.at(-1)).toMatchObject({ expectedContentSha256: sha, selectedRawText: 'foo' })
+    }
+    vRemount.unmount()
+    f3Hook.unmount()
+    Object.assign(h, { edits: 0, diff: null })
+
+    // F1B & F2: Real DiffSectionItem + DiffSectionBody + <DiffEditor> + useCombinedDiffSectionSave + post-save Inline Chat.
+    const cf = { id: 'comb-f2', mode: 'diff' as const, filePath: '/code/app', relativePath: '' }
+    const combFile = makeOpenFile({ ...cf, diffSource: 'combined-uncommitted' })
+    seedStore(combFile, sent)
+    const writeFile = async (req: { content: string }) => (
+      written.push(req.content),
+      { ok: true as const }
+    )
+    setWinApi({ ...origWindowApi, fs: { ...origWindowApi?.fs, writeFile } })
+    const entry = { area: 'unstaged' as const, path: rel, status: 'modified' as const }
+    const src = contentTypes.captureCombinedSectionSource(useAppStore.getState(), combFile, entry)
+    const opRes = { filePath: '/code/app/new.ts', worktreePath: '/code/app' }
+    const op = acquireEditorFileOperation(useAppStore.getState, combFile, opRes)
+    const sF = { key: `unstaged:${rel}`, dirty: false, collapsed: false, loading: false }
+    const stamped = contentTypes.stampCombinedDiffResult(diffResult, src, src)
+    const sRest = { largeDiffRenderLimit: null, operation: op, diffResult: stamped }
+    const initSec: DiffSection = { ...entry, ...diffResult, ...sF, ...sRest }
+    let [latestSec, runSave]: [DiffSection, (() => Promise<boolean>) | null] = [initSec, null]
+    const vf = () => {}
+    function CombinedHarness(): React.JSX.Element {
+      const [sections, setSections] = useState<DiffSection[]>([initSec])
+      const sectionsRef = useRef(sections)
+      const syncRef = () => void ((sectionsRef.current = sections), (latestSec = sections[0]))
+      useLayoutEffect(syncRef, [sections])
+      const [, setHeights] = useState<Record<number, number>>({})
+      const sArgs = { file: combFile, sectionsRef, setSectionHeights: setHeights, setSections }
+      const save = useCombinedDiffSectionSave(sArgs)
+      runSave = () => save.handleSectionSaveRef.current(0)
+      const p0 = { section: sections[0], index: 0, isBranchMode: false, sideBySide: true }
+      const p1 = { isDark: true, sectionHeight: 200, worktreeId: LOCAL_WT_ID }
+      const p2 = { combinedDiffFileId: combFile.id, viewStateId: combFile.id, toggleSideBySide: vf }
+      const p3 = { workspaceRootPath: '/code/app', loadSection: vf, retrySection: vf }
+      const p4 = { toggleSection: vf, openSection: vf, openSectionTitle: 'Open' }
+      const p5 = { setSectionHeights: setHeights, setSections, ...save }
+      return React.createElement(DiffSectionItem, { ...p0, ...p1, ...p2, ...p3, ...p4, ...p5 })
+    }
+    const cView = render(React.createElement(CombinedHarness))
+    await waitFor(() => expect(h.diff?.getModifiedEditor().getModel()).toBeTruthy())
+    const cMod = h.diff!.getModifiedEditor().getModel()!
+    act(() => cMod.applyEdits([{ range: new monaco.Range(2, 5, 2, 10), text: 'typed' }]))
+    await waitFor(() => expect(latestSec.dirty).toBe(true))
+    const eA = [h.edits, latestSec.modifiedContent, cMod.getLineContent(1)]
+    const eExp = [0, typedBody, 'header', `\uFEFF${typedBody}`]
+    expect([...eA, cMod.getValue(undefined, true)]).toEqual(eExp)
+    let saved = false
+    await act(async () => void (saved = await runSave!()))
+    await waitFor(() => expect(latestSec.dirty).toBe(false))
+    const sD = latestSec.diffResult?.kind === 'text' ? latestSec.diffResult.modifiedContent : null
+    const sSnap = [saved, written, latestSec.modifiedContent, sD, cMod.getValue(undefined, true)]
+    expect(sSnap).toEqual([true, [typedBody], typedBody, typedBody, `\uFEFF${typedBody}`])
+    // Post-save clean Inline Chat succeeds while mounted model still retains stale _buffer._bom in memory.
+    const postHook = renderHook(() => useCombSection(latestSec, combFile.id))
+    let [postAvail, postOk] = [false, false]
+    const pAv = (v: boolean) => void (postAvail = v)
+    const pHost = makeHost(cMod, () => new monaco.Selection(2, 1, 2, 4), pAv)
+    const pMeta = () => combinedMeta(postHook.result.current, 'unstaged')
+    const pArgs = { editor: pHost, dismissOffer: vf, getMeta: pMeta }
+    const postBind = installMonacoInlineChatActionBinding(pArgs)
+    act(() => useAppStore.getState().closeInlineChatFloatingWindow())
+    postBind.syncAvailability({ exact: true })
+    act(() => void (postOk = postBind.trigger()))
+    const postDraft = useAppStore.getState().inlineChatFloatingWindow
+    const postReady = postDraft?.mode === 'draft' && canSubmitInlineChatDraft(postDraft)
+    expect([postAvail, postOk, postReady]).toEqual([true, true, true])
+    if (postDraft?.mode === 'draft') {
+      await act(async () => submitInlineChat(postDraft, prompt))
+    }
+    expect(sent.at(-1)).toMatchObject({ expectedContentSha256: typedSha, selectedRawText: 'foo' })
+    postBind.dispose()
+    postHook.unmount()
+    cView.unmount()
+  })
 })

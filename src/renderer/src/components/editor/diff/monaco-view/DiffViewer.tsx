@@ -225,7 +225,7 @@ export default function DiffViewer({
     mountedDiffEditor,
     sideBySide
   )
-  const sel = buildDiffViewerInlineChatSelectionMeta({
+  const baseSel = buildDiffViewerInlineChatSelectionMeta({
     fileRepoHeadSha,
     relativePath,
     originalRelativePath,
@@ -241,6 +241,10 @@ export default function DiffViewer({
     modifiedRequireProvenLiveDraft: inlineChatModifiedRequireLiveDraft,
     baselineText: inlineChatBaselineText
   })
+  const sel = {
+    ...baseSel,
+    originalInlineChat: { ...baseSel.originalInlineChat, baselineText: originalContent }
+  }
   useDiffViewerSelection(diffEditorRef, modifiedEditor, sel)
   useDiffInlineChatAnchors(mountedDiffEditor, sel, originalContent, modifiedContent)
 
@@ -294,17 +298,15 @@ export default function DiffViewer({
       // Auto-scroll runs separately after decorator view zones mount.
 
       if (editable) {
-        const readValue = () =>
-          modifiedEditor.getModel()?.getValue(undefined, true) ?? modifiedEditor.getValue()
         const cleanupSaveShortcut = installEditorSaveShortcut(
           modifiedEditor.getContainerDomNode(),
-          () => onSaveRef.current?.(readValue())
+          () => onSaveRef.current?.(modifiedEditor.getValue())
         )
         const cleanupOriginalFindShortcut = installMonacoEditorFindShortcut(originalEditor)
         const cleanupModifiedFindShortcut = installMonacoEditorFindShortcut(modifiedEditor)
 
         const modelContentSub = modifiedEditor.onDidChangeModelContent(() =>
-          onContentChangeRef.current?.(readValue())
+          onContentChangeRef.current?.(modifiedEditor.getValue())
         )
         modifiedEditor.onDidDispose(() => {
           // Shortcut bridges and model subscriptions belong to this diff instance.
@@ -323,17 +325,15 @@ export default function DiffViewer({
   )
 
   // Snapshot on layout cleanup before unmount, avoiding scroll-time writes.
-  useLayoutEffect(() => {
-    return () => {
-      const de = diffEditorRef.current
-      if (de) {
-        const currentViewState = de.saveViewState()
-        if (currentViewState) {
-          setWithLRU(diffViewStateCache, modelKey, currentViewState)
-        }
+  useLayoutEffect(
+    () => () => {
+      const currentViewState = diffEditorRef.current?.saveViewState()
+      if (currentViewState) {
+        setWithLRU(diffViewStateCache, modelKey, currentViewState)
       }
-    }
-  }, [modelKey])
+    },
+    [modelKey]
+  )
 
   useEffect(() => {
     cancelAnimationFrame(wordWrapMountFrameRef.current)

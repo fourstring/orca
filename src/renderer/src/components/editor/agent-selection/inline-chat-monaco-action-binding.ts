@@ -23,6 +23,7 @@ import {
   isInlineChatBufferCompatibleWithSource,
   openVerifiedInlineChatSelection,
   readMonacoModelValue,
+  readMonacoModelValueWithBom,
   resolveVerifiedInlineChatSelectionPayload,
   type InlineChatOfferOwnerSnapshot,
   type MonacoInlineChatBindingEditor
@@ -139,6 +140,7 @@ export function installMonacoInlineChatActionBinding(args: {
       context: meta.inlineChat,
       ...(meta.requireProvenLiveDraft ? {} : { getFallbackLiveText: getModelLiveText }),
       expectedBufferText: readMonacoModelValue(modelAfter),
+      expectedBufferWithBomText: readMonacoModelValueWithBom(modelAfter),
       requireProvenLiveDraft: meta.requireProvenLiveDraft,
       expectedOwner
     })
