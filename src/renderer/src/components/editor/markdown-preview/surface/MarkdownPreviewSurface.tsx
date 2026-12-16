@@ -87,6 +87,7 @@ export function mountedPreviewSourceBlocks(body: HTMLElement) {
     const scope = scopeData(element)
     if (
       scope?.inlineChatStructuralContainer ||
+      Boolean(data.callout) ||
       data.annotationBlockKey?.startsWith('blockquote:')
     ) {
       continue

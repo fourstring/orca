@@ -21,8 +21,8 @@ import { createRichMarkdownExtensions } from '../../editor/rich-markdown/schema/
 import * as fixture from '../inline-chat-drawer-data.test-fixture'
 import { computeMutableInlineChatBaselineKey } from '../inline-chat-drawer-baseline-state'
 import * as loads from '../inline-chat-drawer-load-coordinator'
-import { buildInlineChatRevealAnchorRequest } from '../inline-chat-reveal-contract'
-import { revealInlineChatAnchorViaRegisteredSurface } from '../inline-chat-surface-registry'
+import { buildInlineChatRevealAnchorRequest as buildReq } from '../inline-chat-reveal-contract'
+import { revealInlineChatAnchorViaRegisteredSurface as revealSurface } from '../inline-chat-surface-registry'
 import * as previewChat from '../surfaces/use-markdown-preview-inline-chat-anchors'
 import * as richChat from '../surfaces/use-rich-markdown-inline-chat-anchors'
 import { useMarkdownRail, type MarkdownRail } from './rail'
@@ -34,58 +34,41 @@ const pane = { fileId: 'file', surfaceKind: 'markdown-preview' } as const
 const file = { ...fixture.NARROW_HEADER_FILE, id: 'file', isDirty: true }
 const { worktreeId, relativePath: path, id: sourceFileId } = file
 const [target, initial] = [{ kind: 'working-tree', headSha: null } as const, state()]
-const [ref, noNav, list] = [<V>(c: V) => ({ current: c }), { current: null }, <T>(...a: T[]) => a]
-const [highlights, resources] = [new Map<string, Set<Range>>(), list<() => void>()]
-const ranges = (name: string) => Array.from(highlights.get(`orca-inline-chat${name}`) ?? [])
+const [ref, noNav, run] = [<V>(c: V) => ({ current: c }), { current: null }, (...a: unknown[]) => a]
+const [hi, resources] = [new Map<string, Set<Range>>(), Array<() => void>()]
+const ranges = (name: string) => Array.from(hi.get(`orca-inline-chat${name}`) ?? [])
 const scrollSpy = () => vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mock.contexts
 const rectSpy = (y: number, w = 100) =>
   vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, y, w, 20))
+const hl = (v: boolean) => vi.stubGlobal('Highlight', v ? undefined : Set)
 afterEach(() => {
-  cleanup()
-  resources.splice(0).forEach((dispose) => dispose())
-  loads.clearInlineChatLoadCoordinatorForTests()
-  useAppStore.setState(initial, true)
-  vi.unstubAllGlobals()
-  vi.restoreAllMocks()
-  document.body.replaceChildren()
+  run(cleanup(), vi.unstubAllGlobals(), vi.restoreAllMocks(), document.body.replaceChildren())
+  resources.splice(0).forEach((d) => d())
+  run(loads.clearInlineChatLoadCoordinatorForTests(), useAppStore.setState(initial, true))
 })
-
-function anchor(anchorId: string, line: number, start: number, end: number, last = line) {
-  const lines = { kind: 'anchored' as const, currentStartLine: line, currentEndLine: last }
-  const resolution = { ...lines, currentStartCol: start, currentEndCol: end }
-  return { ...FIXTURE_ANCHORED_COMMIT, anchorId, resolution }
+function anchor(anchorId: string, l: number, s: number, e: number, last = l) {
+  const p = { currentStartLine: l, currentEndLine: last, currentStartCol: s, currentEndCol: e }
+  return { ...FIXTURE_ANCHORED_COMMIT, anchorId, resolution: { kind: 'anchored' as const, ...p } }
 }
-
 function railFor(viewStateId: string, anchors: Anchor[]): MarkdownRail {
   return { ...pane, viewStateId, anchors, activeAnchorId: anchors[0].anchorId, open: vi.fn() }
 }
-
-function reveal(rail: MarkdownRail, anchor: Anchor) {
-  const request = { ...file, ...rail, anchor, side: null, viewTarget: target }
-  return revealInlineChatAnchorViaRegisteredSurface(buildInlineChatRevealAnchorRequest(request))
-}
-
-beforeEach(() => {
-  highlights.clear()
-  vi.stubGlobal('Highlight', Set)
-  vi.stubGlobal('CSS', { ...CSS, highlights })
-})
-
+const reveal = (r: MarkdownRail, a: Anchor) =>
+  revealSurface(buildReq({ ...file, ...r, anchor: a, side: null, viewTarget: target }))
+beforeEach(() => void run(hi.clear(), hl(false), vi.stubGlobal('CSS', { ...CSS, highlights: hi })))
 function preview(markup = '') {
-  const root = Object.assign(document.createElement('div'), { innerHTML: `<div>${markup}</div>` })
-  return { root: document.body.appendChild(root), body: root.querySelector('div')! }
+  const el = Object.assign(document.createElement('div'), { innerHTML: `<div>${markup}</div>` })
+  return { root: document.body.appendChild(el), body: el.querySelector('div')! }
 }
 const nav = (f: (l: number) => boolean) => ref({ anchor: () => false, search() {}, sourceLine: f })
 const tail = Array.from({ length: 120 }, (_, index) => `target${index}`).join('\n\n')
 const prefix = `---\ntitle: ${'z'.repeat(615000)}\n---\n\n`
-
-function rich(body: HTMLElement, source: string) {
+function rich(element: HTMLElement, source: string) {
   const codec = createRichMarkdownEditorCodec()
   const extensions = createRichMarkdownExtensions({ codec })
   const content = encodeRawMarkdownHtmlForRichEditor(source, codec)
-  const editor = new Editor({ element: body, extensions, content, contentType: 'markdown' })
-  resources.push(() => editor.destroy())
-  return editor
+  const editor = new Editor({ element, extensions, content, contentType: 'markdown' })
+  return (resources.push(() => editor.destroy()), editor)
 }
 
 const baseline = '---\ntitle: test\n---\n\n> [!NOTE]\n> 你好 **你好**\n\n```mermaid\ngraph TD\n```'
@@ -96,13 +79,12 @@ function seed(source: string, anchored: Anchor[]) {
   const request = { ...ready.request, worktree: `id:${worktreeId}` }
   const key = buildInlineChatFileResolutionKey(request)
   const result = { ...ready.result, anchored, unanchored: [] }
-  const resolveInlineChatFile = vi.fn(async () => result)
+  const [res, fn] = [{ [key]: { ...ready, key, request, result } }, vi.fn(async () => result)]
   const disk = { viewTarget: request.viewTarget, baselineText: source, diskSignature: undefined }
   loads.recordResolvedInlineChatBaseline(key, computeMutableInlineChatBaselineKey(disk))
-  const inlineChatFileResolutions = { [key]: { ...ready, key, request, result } }
-  const seeded = { ...store, openFiles: [file], inlineChatFileResolutions, resolveInlineChatFile }
-  useAppStore.setState({ ...seeded, activeWorktreeId: null, activeFileId: null })
-  return { key, calls: resolveInlineChatFile.mock.calls }
+  const s = { openFiles: [file], inlineChatFileResolutions: res, resolveInlineChatFile: fn }
+  useAppStore.setState({ ...store, ...s, activeWorktreeId: null, activeFileId: null })
+  return { key, calls: fn.mock.calls }
 }
 
 it('shares a reconciled file resolution, projects dirty lines into the live rich document and opens the grouped thread without moving the selection', async () => {
@@ -159,9 +141,8 @@ it('maps document link atoms and display math without decorating the synthetic t
 })
 
 it('retains the other pane’s exact cross-node ranges and active occurrence on disposal', async () => {
-  const source = 'abc abc **中文**'
-  const markup =
-    '<p data-source-line="1" data-source-end-line="1">abc abc <strong>中文</strong></p>'
+  const [source, a1] = ['abc abc **中文**', 'data-source-line="1" data-source-end-line="1"']
+  const markup = `<p ${a1}>abc abc <strong>中文</strong></p>`
   const [first, second] = [preview(markup), preview(markup)]
   const anchors = [anchor('second', 1, 5, 8), anchor('span', 1, 1, 13)]
   const [left, right] = [railFor('left', anchors), railFor('right', anchors)]
@@ -183,20 +164,18 @@ it('awaits virtual mount, replaces detached ranges on remount and removes them o
   const [{ root, body }, rail] = [preview(), railFor('virtual', [anchor('last', 3, 1, 7)])]
   const row =
     '<div data-preview-block-loaded="true" data-preview-block-source-line="3" data-preview-block-source-end-line="3"><p data-source-line="3" data-source-end-line="3">target</p></div>'
-  const [navigation, shared] = [nav((l) => l === 3), viewport.createMarkdownPreviewBlockReveal()]
-  const [inactive, text] = [{ ...rail, activeAnchorId: null }, 'first\n\ntarget']
-  const before = installPreview(root, body, text, inactive, navigation, shared)
+  const [n0, sh] = [nav((l) => l === 3), viewport.createMarkdownPreviewBlockReveal()]
+  const [text, inactive] = ['first\n\ntarget', { ...rail, activeAnchorId: null }]
+  const before = installPreview(root, body, text, inactive, n0, sh)
   const [pending] = [reveal(rail, rail.anchors[0]), before()]
-  resources.push(shared.cancel, installPreview(root, body, text, rail, navigation, shared))
+  resources.push(sh.cancel, installPreview(root, body, text, rail, n0, sh))
   body.innerHTML = row
   expect(await pending).toEqual({ handled: true })
   const original = ranges('-active')[0].startContainer
-  body.innerHTML = row
-  await nextFrame()
+  run((body.innerHTML = row), await nextFrame())
   expect(ranges('-active')[0].startContainer).not.toBe(original)
   expect(ranges('-active').map(String)).toEqual(['target'])
-  body.replaceChildren()
-  await nextFrame()
+  run(body.replaceChildren(), await nextFrame())
   expect(ranges('-active')).toHaveLength(0)
   expect(root.querySelector('button')).toBeNull()
 })
@@ -215,8 +194,7 @@ it('uses block borders for generated math, mermaid and footnotes and for browser
   expect(ranges('')).toHaveLength(0)
   dispose()
   expect(body.querySelector('[data-inline-chat-block-anchor]')).toBeNull()
-  vi.stubGlobal('Highlight', undefined)
-  body.innerHTML = '<p data-source-line="1">text</p>'
+  run(vi.stubGlobal('Highlight', undefined), (body.innerHTML = '<p data-source-line="1">text</p>'))
   const fallback = railFor('fallback', [anchor('one', 1, 1, 5)])
   resources.push(installPreview(root, body, 'text', fallback, noNav))
   expect(body.firstElementChild?.getAttribute('data-inline-chat-block-anchor')).toBe('active')
@@ -241,9 +219,9 @@ it('rejects an unowned gap in a generated virtual footnote section and routes pa
     '<div data-preview-block-loaded="true" data-preview-block-source-line="7" data-preview-block-source-end-line="11" data-preview-block-source-exact="false"><section data-footnotes><p data-source-line="7">One</p><p data-source-line="11">Two</p></section></div>'
   const { root, body } = preview(aggregate)
   const [ordinary, acrossBlank] = [anchor('paragraph', 9, 1, 15), anchor('span', 8, 1, 15, 9)]
-  const [rail, routes] = [railFor('virtual', [ordinary, acrossBlank]), list<number>()]
-  const hit = (l: number) =>
-    !!routes.push(viewport.previewSourceRow(parsed, l)) && routes.at(-1) === 1
+  const [rail, routes] = [railFor('virtual', [ordinary, acrossBlank]), Array<number>()]
+  const rowOf = viewport.previewSourceRow
+  const hit = (l: number) => !!routes.push(rowOf(parsed, l)) && routes.at(-1) === 1
   resources.push(installPreview(root, body, source, rail, nav(hit)))
   expect(root.querySelector('button,[data-inline-chat-block-anchor]')).toBeNull()
   expect(ranges('-active')).toHaveLength(0)
@@ -273,20 +251,19 @@ function renderMd(content: string, scrollCacheKey: string, options = {}) {
   const { container } = render(createElement(MarkdownPreview, props), { wrapper: TooltipProvider })
   return container.querySelector<HTMLElement>('.markdown-preview')!
 }
+const meta = { sourceFileId, sourceWorktreeId: worktreeId, sourceRelativePath: path }
 function connectedPreview(content: string, items: Anchor[], markdownAnnotationsEnabled = false) {
+  const opts = { ...meta, inlineChatViewStateId: 'long', inlineChatBaselineText: content }
   seed(content, items)
-  const p = { sourceFileId, sourceWorktreeId: worktreeId, sourceRelativePath: path }
-  const opts = { ...p, inlineChatViewStateId: 'long', inlineChatBaselineText: content }
   return renderMd(content, items[0]?.anchorId ?? content, { ...opts, markdownAnnotationsEnabled })
 }
-const mount = (virtual: boolean, src: string, items: Anchor[], review = false) =>
-  virtual ? virtualPreview(src, items, undefined, review) : connectedPreview(src, items, review)
-async function scrollTo(root: HTMLElement, top: number) {
-  await act(async () => root.scrollTo({ top }))
-  await nextFrame()
-}
+const mount = (v: boolean, s: string, i: Anchor[], r = false) =>
+  v ? virtualPreview(s, i, undefined, r) : connectedPreview(s, i, r)
+const flush = async () => run(await act(nextFrame), await nextFrame())
+const scrollTo = async (root: HTMLElement, top: number) =>
+  run(await act(async () => root.scrollTo({ top })), await nextFrame())
 async function virtualPreview(content: string, items: Anchor[], writes?: number[], review = false) {
-  const engine = new MarkdownPreviewDocumentEngine()
+  const [engine, rect] = [new MarkdownPreviewDocumentEngine(), new DOMRect(0, 0, 800, 56)]
   let [height, offset] = [0, 0]
   class W {
     onmessage?: (e: MessageEvent) => void
@@ -299,27 +276,20 @@ async function virtualPreview(content: string, items: Anchor[], writes?: number[
       this.onmessage?.(new MessageEvent('message', { data: { id: r.id, ...m } }))
     }
   }
-  vi.stubGlobal('Worker', W)
-  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(56)
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
-    new DOMRect(0, 0, 800, 56)
-  )
+  const [proto, sp] = [HTMLElement.prototype, vi.spyOn]
+  run(vi.stubGlobal('Worker', W), sp(proto, 'offsetHeight', 'get').mockReturnValue(56))
+  sp(proto, 'getBoundingClientRect').mockReturnValue(rect)
   const root = connectedPreview(content, items, review)
-  const set = (value: number) => {
-    const next = Math.max(0, Math.min(value, height - 240))
-    if (next !== offset && !writes) {
-      queueMicrotask(() => root.dispatchEvent(new Event('scroll')))
-    }
-    offset = next
-    writes?.push(offset)
+  const fire = () => root.dispatchEvent(new Event('scroll'))
+  const set = (v: number) => {
+    const next = Math.max(0, Math.min(v, height - 240))
+    run(next !== offset && !writes && queueMicrotask(fire), (offset = next), writes?.push(offset))
   }
-  const box = { clientHeight: { value: 240 }, clientWidth: { value: 800 } }
-  const size = { ...box, offsetHeight: box.clientHeight, offsetWidth: box.clientWidth }
+  const [ch, cw] = [{ value: 240 }, { value: 800 }]
+  const size = { clientHeight: ch, offsetHeight: ch, clientWidth: cw, offsetWidth: cw }
   const scrollTop = { get: () => offset, set }
   Object.defineProperties(root, { ...size, scrollHeight: { get: () => height }, scrollTop })
-  await act(nextFrame)
-  await nextFrame()
-  return root
+  return (await flush(), root)
 }
 
 it('routes a real virtual preview from the final footnotes to the intervening paragraph', async () => {
@@ -361,8 +331,7 @@ it('separates a standalone display formula from a nested formula', () => {
 })
 
 function activatePanels(items: Anchor[]) {
-  seed('text', items)
-  const [panes, at] = [['left', 'right'], <Value>(value: Value) => ({ [worktreeId]: value })]
+  const [panes, at] = [['left', 'right'], <V>(v: V) => ({ [worktreeId]: v }), seed('text', items)]
   const group = (id: string) => makeTabGroup({ id, worktreeId, activeTabId: id, tabOrder: [id] })
   const tab = { worktreeId, entityId: 'file', contentType: 'editor' } as const
   const tabs = panes.map((id) => makeUnifiedTab({ ...tab, id, groupId: id }))
@@ -370,17 +339,14 @@ function activatePanels(items: Anchor[]) {
   const groups = { groupsByWorktree: at(panes.map(group)), unifiedTabsByWorktree: at(tabs) }
   useAppStore.setState({ ...active, ...groups, activeView: 'terminal', activeWorkspaceKey: null })
 }
-
 function changeThread(liveState: 'working' | 'idle') {
   const { threadId } = FIXTURE_ANCHORED_COMMIT.threads[1]
   const patch = { anchorId: 'text', threadId, liveState }
   setResolutions(patches.patchThreadLiveStateInResolutions(entries(), hostId, patch))
 }
-
 const entries = () => state().inlineChatFileResolutions
 const setResolutions = (r: typeof initial.inlineChatFileResolutions, ok = true) =>
   ok && act(() => useAppStore.setState({ inlineChatFileResolutions: r }))
-
 function mountPane(viewStateId: string, fileId = 'file') {
   const { root, body } = preview('<img><p data-source-line="1">text</p>')
   const [rootRef, bodyRef] = [ref(root), ref(body)]
@@ -399,8 +365,7 @@ it('retains the pressed badge through layout and state changes and activates onl
   const { button, body, root } = mountPane('right')
   expect(ranges('')).toHaveLength(3)
   button.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
-  body.querySelector('img')!.style.width = '40px'
-  await nextFrame()
+  run((body.querySelector('img')!.style.width = '40px'), await nextFrame())
   expect(button.isConnected).toBe(true)
   const [dot, count] = [button.querySelector('span'), button.firstChild]
   changeThread('working')
@@ -424,26 +389,23 @@ it('repositions an unchanged-size block on upstream media load and expansion wit
   const { root, body } = preview('<details><img></details><p data-source-line="1">text</p>')
   let top = 60
   body.querySelector('p')!.getBoundingClientRect = () => new DOMRect(0, top, 160, 20)
-  const rail = railFor('flow', [anchor('text', 1, 1, 5)])
-  resources.push(installPreview(root, body, 'text', rail, noNav))
+  resources.push(installPreview(root, body, 'text', railFor('f', [anchor('text', 1, 1, 5)]), noNav))
   const badge = root.querySelector('button')!
+  const bump = async (v: number, sel: string, ev: string) =>
+    run((top = v), body.querySelector(sel)!.dispatchEvent(new Event(ev)), await nextFrame())
   badge.focus()
   expect(badge.style.top).toBe('60px')
-  top = 260
-  body.querySelector('img')!.dispatchEvent(new Event('load'))
-  await nextFrame()
+  await bump(260, 'img', 'load')
   expect(badge.style.top).toBe('260px')
-  top = 390
-  body.querySelector('details')!.dispatchEvent(new Event('toggle'))
-  await nextFrame()
+  await bump(390, 'details', 'toggle')
   expect(badge.style.top).toBe('390px')
   expect(document.activeElement).toBe(badge)
 })
 
 it('uses the last verified PM document across pending live updates and a same-source undo flush', async () => {
-  const [item, { root, body }, commits] = [anchor('text', 1, 1, 5), preview(), list<string>()]
+  const [item, { root, body }, commits] = [anchor('text', 1, 1, 5), preview(), Array<string>()]
   const [editor, rootRef] = [rich(body, 'text'), ref(root), activatePanels([item])]
-  const onContentChange = (value: string) => commits.push(value)
+  const onContentChange = (v: string) => commits.push(v)
   const base = { ...file, fileId: file.id, viewStateId: 'left', scrollCacheKey: 'rich' }
   const text = { content: 'text', baselineContent: 'text', markdownAnnotationFilePath: path }
   const props = { ...base, ...text, onContentChange, onSave: vi.fn(), onDirtyStateHint: vi.fn() }
@@ -451,24 +413,23 @@ it('uses the last verified PM document across pending live updates and a same-so
   const c = { onContentChangeRef: ref(onContentChange), reconcileRoundTripRef: ref(String) }
   const refs = { ...r, ...c, baseCanonicalRef: ref('text'), lastCommittedMarkdownRef: ref('text') }
   const hook = renderHook(() => {
-    const pending = useRichMarkdownPendingSerialization(refs)
-    richChat.useRichMarkdownInlineChatAnchors(editor, rootRef, props, pending.serializeTimerRef)
-    return pending
+    const p = useRichMarkdownPendingSerialization(refs)
+    richChat.useRichMarkdownInlineChatAnchors(editor, rootRef, props, p.serializeTimerRef)
+    return p
   })
   const button = root.querySelector('button')!
   act(() => button.click())
   changeThread('working')
   expect(document.activeElement).toBe(button)
   expect(button.dataset.inlineChatPending).toBe('working')
-  editor.commands.insertContentAt(1, 'X')
-  hook.result.current.serializeTimerRef.current = 12345
+  const cur = hook.result.current
+  run(editor.commands.insertContentAt(1, 'X'), (cur.serializeTimerRef.current = 12345))
   changeThread('idle')
   expect(commits).toEqual([])
   expect(body.textContent).toBe('Xtext')
   expect(root.querySelector('button')).toBeNull()
   expect(body.querySelector('.inline-chat-anchor-highlight-active')).toBeNull()
-  editor.commands.undo()
-  hook.result.current.flushPendingSerialization()
+  run(editor.commands.undo(), cur.flushPendingSerialization())
   expect(commits).toEqual(['text'])
   expect(root.querySelector('button')?.dataset.inlineChatActive).toBe('true')
   expect(body.querySelector('.inline-chat-anchor-highlight-active')?.textContent).toBe('text')
@@ -512,23 +473,21 @@ it('keeps invalid, quoted and details display math associated with their own thr
   }
 })
 
-it.each(['> child', '```js\n  child\n  ```', '- child'])(
-  'round-trips a prefix before %s without including the child',
-  (child) => {
-    const content = `- parent\n  ${child}`
-    const { root } = renderedPreview(content, [anchor('parent', 1, 3, 9)])
-    const [range] = ranges('-active')
-    expect(String(range)).toBe('parent')
-    window.getSelection()!.removeAllRanges()
-    window.getSelection()!.addRange(range)
-    const selection = readDomMarkdownPreviewInlineChatSelection({ root, content, ...file })
-    expect(selection?.range).toEqual({ startLine: 1, startCol: 3, endLine: 1, endCol: 9 })
-  }
-)
+const pfx = ['> child', '```js\n  child\n  ```', '- child']
+it.each(pfx)('round-trips a prefix before %s without including the child', (child) => {
+  const content = `- parent\n  ${child}`
+  const { root } = renderedPreview(content, [anchor('parent', 1, 3, 9)])
+  const [range] = ranges('-active')
+  expect(String(range)).toBe('parent')
+  run(window.getSelection()!.removeAllRanges(), window.getSelection()!.addRange(range))
+  const selection = readDomMarkdownPreviewInlineChatSelection({ root, content, ...file })
+  expect(selection?.range).toEqual({ startLine: 1, startCol: 3, endLine: 1, endCol: 9 })
+})
 
 it('does not assign an unpositioned nested display to a missing top formula', async () => {
+  const k = 'class="katex-'
   const { root, body } = preview(
-    '<span class="katex-error"></span><details><span class="katex-display">y</span></details>'
+    `<span ${k}error"></span><details><span ${k}display">y</span></details>`
   )
   const rail = railFor('unverified', [anchor('bad', 2, 1, 7)])
   const source = '$$\n\\frac{\n$$\n\n<details>\n\n$$\ny\n$$\n\n</details>'
@@ -538,15 +497,12 @@ it('does not assign an unpositioned nested display to a missing top formula', as
   expect(body.querySelector('details')!.open).toBe(false)
 })
 
-const [definition, comment] = ['[doc]: https://example.org', '<!-- comment -->']
-it.each([
-  [definition, comment],
-  [comment, definition]
-])(
+const [def, comment] = ['[doc]: https://example.org', '<!-- comment -->']
+it.each([0, 1].map((i) => (i ? [comment, def] : [def, comment])))(
   'uses the first rendered row after %s and rebinds an offscreen live reveal',
   async (before, after) => {
     const content = `${prefix}${before}\n\nselected\n\n${tail}\n\n${after}\n\nending`
-    const id = before === definition ? 'definition' : 'comment'
+    const id = before === def ? 'definition' : 'comment'
     const items = [anchor(id, 5, 1, 9, 7), anchor('text', 249, 1, 7, 251)]
     const [root, rail] = [await virtualPreview(content, items), railFor('long', items)]
     expect(ranges('').map(String)).toEqual(['selected'])
@@ -579,23 +535,19 @@ it('keeps a mounted reveal through a live patch but cancels on target eviction',
   const [root, rail] = [connectedPreview('text', [item]), railFor('long', [item])]
   const [pending] = [reveal(rail, item), changeThread('working')]
   expect(await pending).toEqual({ handled: true })
-  const removed = reveal(rail, item)
-  act(() => void seed('text', [anchor('other', 1, 1, 5)]))
+  const [removed] = [reveal(rail, item), act(() => void seed('text', [anchor('other', 1, 1, 5)]))]
   expect(await removed).toMatchObject({ handled: false })
   expect(root.querySelector('[data-inline-chat-anchor-ids="text"]')).toBeNull()
 })
 
-const notes = (gap: string) =>
-  `${prefix}first[^n] second[^m]\n\n[^n]: One\n\n${gap}\n\n[^m]: Two\n\n${tail}`
-
-it.each([
-  ['not a footnote', 11, 13],
-  [definition, 9, 11],
-  [definition, 9, 13],
-  [comment, 9, 13]
-] as const)('routes across %s from %i to %i to the second definition', async (gap, start, end) => {
-  const item = anchor(`note-${gap}-${end}`, start, start === 11 ? 7 : 1, end === 11 ? 10 : 8, end)
-  const root = await virtualPreview(notes(gap), [item])
+const doc = (s: string) => `${prefix}${s}\n\n${tail}`
+const notes = (g: string) => doc(`first[^n] second[^m]\n\n[^n]: One\n\n${g}\n\n[^m]: Two`)
+const rc = ['not a footnote', def, def, comment].map(
+  (g, i) => [g, i ? 9 : 11, i === 1 ? 11 : 13] as const
+)
+it.each(rc)('routes across %s from %i to %i to the second definition', async (g, s, end) => {
+  const item = anchor(`note-${g}-${end}`, s, s === 11 ? 7 : 1, end === 11 ? 10 : 8, end)
+  const root = await virtualPreview(notes(g), [item])
   const open = () => reveal(railFor('long', [item]), item)
   expect(root.querySelector('[data-inline-chat-glyph-badge]')).toBeNull()
   expect(ranges('').map(String)).toEqual(end === 13 ? ['target0'] : [])
@@ -614,11 +566,8 @@ it('does not navigate to the footnotes for an uncovered comment', async () => {
   expect(root.scrollTop).toBe(0)
 })
 
-it.each([
-  [false, 0],
-  [true, 0],
-  [false, 30]
-] as const)('retargets a virtual scroll (delayed %s, row %i)', async (delayed, row) => {
+const rtCases = [0, 1, 2].map((i) => [i === 1, i === 2 ? 30 : 0] as const)
+it.each(rtCases)('retargets a virtual scroll (delayed %s, row %i)', async (delayed, row) => {
   const away = anchor(`away-${delayed}-${row}`, 155, 1, 9)
   const items = [away, anchor('back', 5 + row * 2, 1, row ? 9 : 8)]
   const [root, rail] = [await virtualPreview(`${prefix}${tail}`, items), railFor('long', items)]
@@ -637,31 +586,26 @@ it.each([
   )
 })
 
-const nested = (note: string) =>
-  `${prefix}first[^a] second[^b]\n\n[^a]: One\n\nreal\n\n[^b]:${note}\n\n${tail}`
-it.each([
-  [` Earlier\n\n    ${definition}`, 13, 15, 8, 'target0'],
-  [` Earlier\n\n    ${comment}`, 13, 15, 8, 'target0'],
-  ['\n    Two', 11, 12, 8, 'Two'],
-  ['\n    Two', 11, 14, 8, 'Two'],
-  [` Earlier\n\n    ${definition}\n\n    Later`, 13, 15, 10, 'Later'],
-  [` Earlier\n\n    ${comment}\n\n    Later`, 13, 15, 10, 'Later']
-] as const)(
-  'skips non-rendered lines inside a footnote %s [%i,%i]',
-  async (note, start, end, col, label) => {
-    const item = anchor(`${label}-${end}-${note.length}`, start, start === 11 ? 1 : 5, col, end)
-    const root = await virtualPreview(nested(note), [item])
-    const badge = () => root.querySelector('button')?.dataset.inlineChatAnchorIds
-    expect(badge()).toBe(label === 'target0' ? item.anchorId : undefined)
-    for (let attempt = 0; attempt < 2; attempt++) {
-      expect(await reveal(railFor('long', [item]), item)).toEqual({ handled: true })
-      expect(badge()).toBe(item.anchorId)
-      expect(ranges('').map(String)).toContain(label)
-      expect(root.scrollTop < 240).toBe(label === 'target0')
-      await nextFrame()
-    }
+const nested = (s: string) => doc(`first[^a] second[^b]\n\n[^a]: One\n\nreal\n\n[^b]:${s}`)
+const [ef, dc] = [(x: string) => ` Earlier\n\n    ${x}`, [def, comment]]
+const sc = [
+  ...dc.map((x) => [ef(x), 13, 15, 8, 'target0'] as const),
+  ...[12, 14].map((end) => ['\n    Two', 11, end, 8, 'Two'] as const),
+  ...dc.map((x) => [`${ef(x)}\n\n    Later`, 13, 15, 10, 'Later'] as const)
+]
+it.each(sc)('skips non-rendered lines inside a footnote %s [%i,%i]', async (n, s, e, c, label) => {
+  const item = anchor(`${label}-${e}-${n.length}`, s, s === 11 ? 1 : 5, c, e)
+  const root = await virtualPreview(nested(n), [item])
+  const badge = () => root.querySelector('button')?.dataset.inlineChatAnchorIds
+  expect(badge()).toBe(label === 'target0' ? item.anchorId : undefined)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect(await reveal(railFor('long', [item]), item)).toEqual({ handled: true })
+    expect(badge()).toBe(item.anchorId)
+    expect(ranges('').map(String)).toContain(label)
+    expect(root.scrollTop < 240).toBe(label === 'target0')
+    await nextFrame()
   }
-)
+})
 
 it('does not scroll to a comment inside a structural footnote item', async () => {
   const item = anchor('hole', 13, 5, 21)
@@ -671,7 +615,7 @@ it('does not scroll to a comment inside a structural footnote item', async () =>
 })
 
 it.each([7, 75])('retargets undelivered scroll from finished row %i', async (row) => {
-  const [writes, old] = [list<number>(), anchor(`old-${row}`, 5 + row * 2, 1, row === 7 ? 8 : 9)]
+  const [writes, old] = [Array<number>(), anchor(`old-${row}`, 5 + row * 2, 1, row === 7 ? 8 : 9)]
   const [items, badge] = [[old, anchor('text', 5, 1, 8)], '[data-inline-chat-anchor-ids="text"]']
   const [rail, rect] = [railFor('long', items), rectSpy(318)]
   const root = await virtualPreview(`${prefix}${tail}`, items, writes)
@@ -680,8 +624,7 @@ it.each([7, 75])('retargets undelivered scroll from finished row %i', async (row
   expect(await first).toMatchObject({ handled: row === 7 })
   expect(root.scrollTop).toBe(row === 7 ? 300 : 4108)
   expect(root.querySelector(badge)).not.toBeNull()
-  rect.mockReturnValue(new DOMRect(0, 18, 100, 20))
-  const second = reveal(rail, items[1])
+  const [, second] = [rect.mockReturnValue(new DOMRect(0, 18, 100, 20)), reveal(rail, items[1])]
   act(() => void root.dispatchEvent(new Event('scroll')))
   expect(await second).toEqual({ handled: true })
   expect(root.querySelector('[data-preview-block-index="0"]')).not.toBeNull()
@@ -696,23 +639,18 @@ it.each([7, 75])('retargets undelivered scroll from finished row %i', async (row
   }
 })
 
-const [quote, border] = [' Two\n\n    > quote\n', '[data-inline-chat-block-anchor]']
-const [siblings, heading] = [`${quote}    - child`, ` ## Heading\n\n    ${comment}`]
+const [q, border] = [' Two\n\n    > quote\n', '[data-inline-chat-block-anchor]']
+const [sib, heading] = [`${q}    - child`, ` ## Heading\n\n    ${comment}`]
 const interior = ` ## Earlier\n\n    ${comment}\n\n    ## Later`
-it.each([
-  [' - parent\n      ***', 11, 9, 15, 'span', [11, 11]],
-  [' - parent\n      <hr>', 11, 9, 15, 'span', [11, 11]],
-  [' Earlier\n\n    - parent\n      ***', 13, 7, 13, 'span', [13, 13]],
-  [' - parent\n      ***', 12, 7, 10, 'hr', [12, 12]],
-  [' - parent\n      <hr>', 12, 7, 11, 'hr', [12, 12]],
-  [interior, 13, 5, 13, 'h2', [15, 15]],
-  [siblings, 14, 7, 12, 'li', [14, 14]],
-  [`${siblings}\n\n[^c]: Three`, 14, 7, 12, 'li', [14, 14]],
-  [siblings, 13, 7, 12, 'p', [13, 13]],
-  [`${quote}    > - child`, 14, 9, 14, 'li', [13, 14]],
-  [`${quote}\n    - child`, 15, 7, 12, 'li', [15, 15]],
-  [`${quote}    > line2`, 14, 7, 12, 'p', [13, 14]]
-] as const)('isolates %s line %i', async (note, line, start, end, tag, span) => {
+const rows = (a: string[]) => a.flatMap((s) => s.split(';').map((x) => x.split('|')))
+const isoCases = rows([
+  ' - parent\n      ***|11|9|15|span|11|11; - parent\n      <hr>|11|9|15|span|11|11',
+  ' Earlier\n\n    - parent\n      ***|13|7|13|span|13|13; - parent\n      ***|12|7|10|hr|12|12',
+  ` - parent\n      <hr>|12|7|11|hr|12|12;${interior}|13|5|13|h2|15|15;${sib}|14|7|12|li|14|14`,
+  `${sib}\n\n[^c]: Three|14|7|12|li|14|14;${sib}|13|7|12|p|13|13;${q}    > line2|14|7|12|p|13|14`,
+  `${q}    > - child|14|9|14|li|13|14;${q}\n    - child|15|7|12|li|15|15`
+]).map(([n, l, s, e, t, a, b]) => [n, +l, +s, +e, t, [+a, +b]] as const)
+it.each(isoCases)('isolates %s line %i', async (note, line, start, end, tag, span) => {
   const [seen, source] = [scrollSpy(), nested(note), vi.stubGlobal('Highlight', undefined)]
   const item = anchor(`${tag}-${line}-${note.length}`, line, start, end, span[1])
   const content = note.includes('[^c]') ? source.replace('second', 'third[^c] second') : source
@@ -730,13 +668,11 @@ it.each([
   }
 })
 
-it.each([
-  [heading, 13, 15],
-  [` ## Heading\n\n    ${definition}`, 13, 15],
-  [` $$\n    y\n    $$\n\n    ${comment}`, 15, 17],
-  [heading, 13, 13],
-  [interior, 13, 13]
-] as const)('excludes structural holes in %s [%i,%i]', async (note, start, end) => {
+const holeCases = rows([
+  `${heading}|13|15; ## Heading\n\n    ${def}|13|15;${heading}|13|13`,
+  ` $$\n    y\n    $$\n\n    ${comment}|15|17;${interior}|13|13`
+]).map(([n, a, b]) => [n, +a, +b] as const)
+it.each(holeCases)('excludes structural holes in %s [%i,%i]', async (note, start, end) => {
   const visible = start !== end
   const item = anchor(`hole-${note.length}-${end}`, start, 5, visible ? 8 : 21, end)
   const [root] = [await virtualPreview(nested(note), [item]), rectSpy(38)]
@@ -752,25 +688,33 @@ it.each([
 })
 
 const [hidden, quoted] = [`- parent\n  ${comment}`, `> ## Earlier\n>\n> ${comment}\n>\n> ## Later`]
-const prefixes = ['## Heading', 'parent\n  ## Heading', 'parent\n  ***']
-const markers = ['> > quote\n> -', '- first\n-', '> - first\n> -', '1. first\n2.']
 const wrap = (raw: string) => nested(` ${raw.replaceAll('\n', '\n    ')}`)
-function caseAnchor(raw: string, text: string, virtual: boolean, hot = false) {
-  const source = virtual ? wrap(/first|quote/.test(raw) ? `Two\n\n${raw}` : raw) : raw
-  const [id, lines] = [`${raw}-${text}-${virtual}-${hot}`, source.split('\n')]
+function caseAnchor(raw: string, text: string, v: boolean, hot: boolean | string = false) {
+  const source = v ? wrap(/first|quote/.test(raw) ? `Two\n\n${raw}` : raw) : raw
+  const lines = source.split('\n')
   const last = lines.findLastIndex((line) => line.includes(text))
-  const start = lines.findIndex((line, index) => index === last || line.includes(comment))
-  const from = lines[start].indexOf(start === last ? text : comment) + 1
+  const s = lines.findIndex((line, i) => i === last || line.includes(comment))
+  const from = lines[s].indexOf(s === last ? text : comment) + 1
   const to = lines[last].indexOf(text) + text.length + 1
-  return { source, last, item: anchor(id, start + 1, from, to, last + 1) }
+  return { source, last, item: anchor(`${raw}-${text}-${v}-${hot}`, s + 1, from, to, last + 1) }
 }
 const rev = { worktreeId, filePath: path, source: 'markdown', side: 'modified' } as const
+const baseNote = { ...rev, id: 'saved', body: 'Note', selectedText: 'parent', createdAt: 1 }
 const d = `## Heading\n\n<div>body\n${comment}\n</div>\n\n## Later`
 const [rawM, card] = [d.replace('<div>body', '<div>\nbody'), '[data-markdown-review-note-id=saved]']
 const g = [d, rawM, ...['', `\n<div>${comment}</div>`].map((s) => d.replace('body', s))]
 const n = [`- <div>parent\n  ${comment}\n  </div>`, `> <div>body\n> ${comment}\n> </div>`]
 const cards = [hidden, `> parent\n>\n> ${comment}`, '> parent\n>']
 const reviewCases = cards.flatMap((r) => [false, true].map((c) => [r, c] as const))
+const wt0 = Object.values(store.worktreesByRepo).flat()[0]
+function setNotes(diffComments: typeof wt0.diffComments, add?: typeof initial.addDiffComment) {
+  const worktreesByRepo = { [worktreeId]: [{ ...wt0, diffComments }] }
+  act(() => useAppStore.setState({ ...(add && { addDiffComment: add }), worktreesByRepo }))
+}
+function openNote(block: Element) {
+  fireEvent.click(block.querySelector(':scope > .markdown-annotation-controls > button')!)
+  return block.querySelector('textarea')!
+}
 const r7 = (v: boolean) =>
   [
     ...['[x]', 'task'].map((t) => ['- [x] task\n  - sub', t, 'span'] as const),
@@ -778,22 +722,20 @@ const r7 = (v: boolean) =>
     ...[d, rawM, d].map((r, i) => [r, i < 2 ? 'body' : 'Later', i < 2 ? 'div' : 'h2'] as const),
     ...[...g, ...n, `<div><span>${comment}</span></div>`].map((r) => [r, comment, ''] as const)
   ].flatMap((e) => (v ? [false, true] : [false]).map((h) => [...e, h] as const))
+const hr = (r: string) => `${hidden}\n  ${r}`
+const vCases = rows([
+  '- ## Heading\n  after|after|span;- parent\n  ## Heading\n  after|after|span',
+  `- parent\n  ***\n  after|after|span;${hr('***')}|parent|span;${hr('<hr>')}|parent|span`,
+  `${hr('***')}|***|hr;${hr('<hr>')}|<hr>|hr;${hidden}|${comment}|;${hr('***')}|${comment}|`,
+  `${hr('<hr>')}|${comment}|;${quoted}|${comment}|;${hidden}\n  - child|child|li`,
+  `${quoted}|Later|h2;> > quote\n> - child|quote|p;- first\n- child|first|li`,
+  '> > quote\n> - child|child|li;- first\n- child|child|li;> - first\n> - child|child|li',
+  '1. first\n2. child|child|li;## Heading\n\n<div>body</div>|body|div'
+])
 for (const virtual of [false, true]) {
-  it.each([
-    ...prefixes.map((run) => [`- ${run}\n  after`, 'after', 'span']),
-    ...['***', '<hr>'].map((rule) => [`${hidden}\n  ${rule}`, 'parent', 'span']),
-    ...[hidden, `${hidden}\n  ***`, `${hidden}\n  <hr>`, quoted].map((raw) => [raw, comment, '']),
-    ...['***', '<hr>'].map((rule) => [`${hidden}\n  ${rule}`, rule, 'hr']),
-    [`${hidden}\n  - child`, 'child', 'li'],
-    [quoted, 'Later', 'h2'],
-    ['> > quote\n> - child', 'quote', 'p'],
-    ['- first\n- child', 'first', 'li'],
-    ...markers.map((run) => [`${run} child`, 'child', 'li']),
-    ['## Heading\n\n<div>body</div>', 'body', 'div']
-  ])(`virtual=${virtual}: %s selects %s`, async (raw, text, tag) => {
+  it.each(vCases)(`virtual=${virtual}: %s selects %s`, async (raw, text, tag) => {
     const [{ source, last, item }, seen] = [caseAnchor(raw, text, virtual), scrollSpy()]
-    vi.stubGlobal('Highlight', virtual ? undefined : Set)
-    const root = await mount(virtual, source, [item])
+    const [, root] = [hl(virtual), await mount(virtual, source, [item])]
     for (const hot of virtual ? [false, true] : [false]) {
       await (hot && !tag ? scrollTo(root, 6648) : null)
       expect(await reveal(railFor('long', [item]), item)).toMatchObject({ handled: !!tag })
@@ -808,20 +750,17 @@ for (const virtual of [false, true]) {
   it.each(reviewCases)(`review ${virtual}: %s (%s)`, async (raw, chat) => {
     const [startLine, col] = virtual ? [11, 9] : [1, 3]
     const expected = { ...rev, startLine, lineNumber: startLine + raw.split('\n').length - 1 }
-    const note = { ...expected, id: 'saved', body: 'Note', selectedText: 'parent', createdAt: 1 }
+    const note = { ...baseNote, ...expected }
     const addDiffComment = vi.fn<typeof initial.addDiffComment>().mockResolvedValue(note)
     const items = chat ? [anchor(`rev-${raw}-${virtual}`, startLine, col, col + 6)] : []
     const root = await mount(virtual, virtual ? wrap(raw) : raw, items, true)
-    const row = { ...Object.values(store.worktreesByRepo).flat()[0], diffComments: [note] }
-    act(() => useAppStore.setState({ addDiffComment, worktreesByRepo: { [worktreeId]: [row] } }))
+    setNotes([note], addDiffComment)
     for (const top of virtual ? [6648, 0, 6648] : [0]) {
       await scrollTo(root, top)
       expect(root.querySelectorAll(card)).toHaveLength(!virtual || top ? 1 : 0)
     }
     expect(!chat || (await reveal(railFor('long', items), items[0]))?.handled).toBe(true)
-    const block = root.querySelector(card)!.closest('[data-annotation-block-key]')!
-    fireEvent.click(block.querySelector(':scope > .markdown-annotation-controls > button')!)
-    const field = block.querySelector('textarea')!
+    const field = openNote(root.querySelector(card)!.closest('[data-annotation-block-key]')!)
     fireEvent.change(field, { target: { value: 'Note' } })
     await act(async () => void fireEvent.keyDown(field, { key: 'Enter' }))
     expect(addDiffComment.mock.calls[0][1]).toMatchObject({ ...expected, selectedText: 'parent' })
@@ -844,3 +783,51 @@ for (const virtual of [false, true]) {
     expect(open && 'anchorId' in open ? open.anchorId : '').toBe(tag ? item.anchorId : '')
   })
 }
+const unavail = { handled: false, reason: 'unavailable' }
+const rv = (i: Anchor) => reveal(railFor('long', [i]), i)
+const r8t = rows([
+  '- [x] task|[x]|task|[x] task;- [x] first\n- [ ] child|child|[ ];- **bold** tail|tail|bold',
+  '- head **bold**|head|bold;- `foo` does bar|does bar|foo;- **bold** tail\n  after|tail|after',
+  '- see [link](https://example.com) here|see|link|here;- **bold** tail\n  - sub|tail|sub',
+  `- \`foo\` does bar\n  - sub|does bar|sub;- [x] task\n  ${comment}|task|${comment}`
+]).flatMap(([r, ...t]) => [false, true].flatMap((v) => t.map((x) => [r, x, v] as const)))
+it.each(r8t)('R8 tight %s -> %s (v=%s)', async (raw, text, v) => {
+  const [{ source, item }, ok] = [caseAnchor(raw, text, v, 'r8'), text !== comment]
+  const [root, inline] = [await mount(v, source, [item]), ok && !v && !/^\[.\]$/.test(text)]
+  expect(await rv(item)).toEqual(ok ? { handled: true } : unavail)
+  expect(ranges('').map(String)).toEqual(inline ? [text.replace(/^\[.\] /, '')] : [])
+  expect(root.querySelectorAll(border)).toHaveLength(ok && !inline ? 1 : 0)
+  const id = root.querySelector('button')?.dataset.inlineChatAnchorIds
+  expect(id).toBe(ok ? item.anchorId : undefined)
+  expect(root.querySelector('[data-inline-chat-tight-span]')).toBeNull()
+})
+const bot = (raw: string) => `${prefix}${tail}\n\n${raw}`
+const vp = (s: string) => virtualPreview(s, [], undefined, true)
+it.each(reviewCases)('R8 jump %s (fn=%s)', async (raw, fn) => {
+  const [s, root] = [fn ? 11 : 245, await vp(fn ? wrap(raw) : bot(raw))]
+  setNotes([{ ...baseNote, startLine: s, lineNumber: s + raw.split('\n').length - 1 }])
+  run(fireEvent.click(root.querySelector('.markdown-review-toolbar-button')!), await flush())
+  expect([root.scrollTop > 0, root.querySelectorAll(card).length]).toEqual([true, 1])
+})
+it('R8 pins leading-comment blockquote composer across scroll', async () => {
+  const root = await vp(bot(`> ${comment}\n> parent`))
+  run(setNotes([]), await scrollTo(root, 6648))
+  const field = openNote(root.querySelector('[data-annotation-block-key="blockquote:245-246"]')!)
+  expect((await scrollTo(root, 0), field.isConnected)).toBe(true)
+})
+const [call, okRes] = [quoted.replace('## ', '[!NOTE]\n> '), { handled: true }]
+const r8c = [false, true].flatMap((v) => [false, true].map((r) => [v, r] as const))
+it.each(r8c)('R8 callout v=%s review=%s', async (v, r) => {
+  const [c, h] = [comment, 'Later'].map((t) => caseAnchor(call, t, v, r))
+  const [r1, b] = [await mount(v, c.source, [c.item], r), '[data-inline-chat-glyph-badge]']
+  for (const hot of v ? [false, true] : [false]) {
+    await (hot ? scrollTo(r1, 6648) : null)
+    expect([await rv(c.item), r1.scrollTop]).toEqual([unavail, hot ? 6648 : 0])
+    expect([r1.querySelector(`${border},${b}`), ranges('')]).toEqual([null, []])
+  }
+  const [, seen, r2] = [cleanup(), scrollSpy(), (hl(v), await mount(v, h.source, [h.item], r))]
+  const q = (s: string) => r2.querySelectorAll(s).length
+  expect([await rv(h.item), ranges('').map(String)]).toEqual([okRes, v ? [] : ['Later']])
+  expect([q(border), q(`[data-callout]${border}`)]).toEqual([v ? 1 : 0, 0])
+  expect(seen.at(-1) ?? null).toBe(v ? r2.querySelector('#later')?.closest(border) : null)
+})

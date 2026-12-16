@@ -172,11 +172,7 @@ export function createMarkdownPreviewBlockReveal() {
   }
 }
 
-export function previewSourceOwner(
-  document: PreviewSourceDocument,
-  start: number,
-  end: number
-): PreviewOwner | null {
+export function previewSourceOwner(document: PreviewSourceDocument, start: number, end: number) {
   let first: PreviewOwner | null = null
   for (const block of document.blocks) {
     const { sourceLine, sourceColumn, sourceEndLine, index } = block
@@ -261,7 +257,12 @@ export function VirtualMarkdownPreviewBody({
   const activeMatch = matches[activeMatchIndex]
   const annotationLine = Number(activeAnnotationBlockKey?.split(':')[1]?.split('-')[0])
   const pinnedAnnotationIndex = Number.isInteger(annotationLine)
-    ? previewSourceRow(document, annotationLine)
+    ? document.blocks.findIndex(
+        (block) =>
+          block.sourceLine !== null &&
+          block.sourceLine <= annotationLine &&
+          (block.sourceEndLine ?? block.sourceLine) >= annotationLine
+      )
     : -1
   const getItemKey = useCallback(
     (index: number) => markdownPreviewScrollAnchorKey(document.blocks[index]),
@@ -318,12 +319,7 @@ export function VirtualMarkdownPreviewBody({
   const viewportReady = rendered?.client === client && rendered.indicesKey === indicesKey
   const viewport = { rootRef, virtualizer, scrollMarks, viewportReady }
   const renderedBlocks = rendered?.client === client ? rendered.blocks : null
-  useMarkdownPreviewScrollAnchor({
-    ...viewport,
-    blocks: document.blocks,
-    scrollCacheKey,
-    revision
-  })
+  useMarkdownPreviewScrollAnchor({ ...viewport, blocks: document.blocks, scrollCacheKey, revision })
   const revealSearchMatch = useMarkdownPreviewSearchReveal({
     ...viewport,
     client,

@@ -93,6 +93,25 @@ function renderedPreviewSourceSpan(node: Nodes): SourceSpan | null {
   return typeof start === 'number' && typeof end === 'number' ? [start, end] : null
 }
 
+function envelopeBounds(node: Nodes): { sourceLine: number | null; sourceEndLine: number | null } {
+  if (node.position) {
+    return { sourceLine: node.position.start.line, sourceEndLine: node.position.end.line }
+  }
+  const children = 'children' in node ? node.children.map(envelopeBounds) : []
+  const starts = children.flatMap((child) => (child.sourceLine === null ? [] : [child.sourceLine]))
+  const ends = children.flatMap((child) =>
+    child.sourceEndLine === null ? [] : [child.sourceEndLine]
+  )
+  return {
+    sourceLine: starts.length
+      ? starts.reduce((minimum, line) => Math.min(minimum, line), Infinity)
+      : null,
+    sourceEndLine: ends.length
+      ? ends.reduce((maximum, line) => Math.max(maximum, line), -Infinity)
+      : null
+  }
+}
+
 function sourceBounds(
   node: Nodes
 ): Pick<SourceRow, 'sourceLine' | 'sourceEndLine' | 'sourceSpans'> {
@@ -102,8 +121,9 @@ function sourceBounds(
     node.type === 'element' &&
     (node.tagName === 'div' || node.tagName === 'section') &&
     renderedPreviewSourceSpan(node)
+  const envelope = envelopeBounds(node)
   if (node.position && !structural && !raw) {
-    return { sourceLine: node.position.start.line, sourceEndLine: node.position.end.line }
+    return envelope
   }
   const spans: SourceSpan[] = []
   function collect(child: Nodes, quoteStart?: number): void {
@@ -133,11 +153,7 @@ function sourceBounds(
       sourceSpans.push([start, end])
     }
   }
-  return {
-    sourceLine: sourceSpans[0]?.[0] ?? null,
-    sourceEndLine: sourceSpans.at(-1)?.[1] ?? null,
-    sourceSpans
-  }
+  return { ...envelope, sourceSpans }
 }
 
 export function parseMarkdownPreviewDocument(content: string): {
