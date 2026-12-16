@@ -81,6 +81,7 @@ function scopeData(element: HTMLElement): DOMStringMap | undefined {
   }
   if (
     (element.classList.contains('markdown-annotation-block') ||
+      element.classList.contains('code-block-wrapper') ||
       element.dataset.previewBlockSourceExact === 'true') &&
     element.firstElementChild instanceof HTMLElement
   ) {
@@ -128,8 +129,8 @@ export function mountedPreviewSourceBlocks(body: HTMLElement, lines?: readonly s
         const last = ranges.at(-1)!
         blocks.push({
           element,
-          startLine: ranges[0][0],
-          endLine: last[2],
+          startLine: bounds.startLine,
+          endLine: bounds.endLine,
           startCol: ranges[0][1],
           endCol: last[3],
           ranges
@@ -152,7 +153,7 @@ export function owningPreviewBlocks(blocks: PreviewBlock[], range: InlineChatLin
     )
   )
   return overlaps.filter((block) => {
-    const line = Math.max(block.startLine, range.startLine)
+    const line = Math.max(block.ranges[0][0], range.startLine)
     return !overlaps.some(
       (child) =>
         child !== block &&

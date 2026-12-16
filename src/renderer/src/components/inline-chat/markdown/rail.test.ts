@@ -28,7 +28,6 @@ import * as richChat from '../surfaces/use-rich-markdown-inline-chat-anchors'
 import { useMarkdownRail, type MarkdownRail } from './rail'
 
 const [inst, rowOf] = [previewChat.installMarkdownPreviewAnchors, viewport.previewSourceRow]
-const parseDoc = dt.parseMarkdownPreviewDocument
 const [state, usePrev] = [useAppStore.getState, previewChat.useMarkdownPreviewInlineChatAnchors]
 type Anchor = MarkdownRail['anchors'][number]
 const { FIXTURE_ANCHORED_COMMIT, NARROW_HEADER_FIXTURE_STORE: store } = fixture
@@ -65,6 +64,8 @@ function preview(markup = '') {
 const nav = (f: (l: number) => boolean) => ref({ anchor: () => false, search() {}, sourceLine: f })
 const tail = Array.from({ length: 120 }, (_, index) => `target${index}`).join('\n\n')
 const prefix = `---\ntitle: ${'z'.repeat(615000)}\n---\n\n`
+const [def, comment, cm] = ['[doc]: https://example.org', '<!-- comment -->', '<!-- comment -->']
+const [hidden, quoted] = [`- parent\n  ${comment}`, `> ## Earlier\n>\n> ${comment}\n>\n> ## Later`]
 function rich(element: HTMLElement, source: string) {
   const codec = richCodec()
   const [extensions, content] = [richExt({ codec }), encodeHtml(source, codec)]
@@ -332,7 +333,7 @@ function changeThread(liveState: 'working' | 'idle') {
   const p = { anchorId: 'text', threadId: FIXTURE_ANCHORED_COMMIT.threads[1].threadId, liveState }
   setResolutions(patches.patchThreadLiveStateInResolutions(entries(), hostId, p))
 }
-const entries = () => state().inlineChatFileResolutions
+const [entries, hr] = [() => state().inlineChatFileResolutions, (r: string) => `${hidden}\n  ${r}`]
 const setResolutions = (r: typeof initial.inlineChatFileResolutions, ok = true) =>
   ok && act(() => useAppStore.setState({ inlineChatFileResolutions: r }))
 function mountPane(viewStateId: string, fileId = 'file') {
@@ -482,7 +483,6 @@ it('does not assign an unpositioned nested display to a missing top formula', as
   expect(body.querySelector('details')!.open).toBe(false)
 })
 
-const [def, comment, cm] = ['[doc]: https://example.org', '<!-- comment -->', '<!-- comment -->']
 it.each([0, 1].map((i) => (i ? [comment, def] : [def, comment])))(
   'uses the first rendered row after %s and rebinds an offscreen live reveal',
   async (before, after) => {
@@ -506,7 +506,7 @@ it.each([0, 1].map((i) => (i ? [comment, def] : [def, comment])))(
   }
 )
 
-const doc = (s: string) => `${prefix}${s}\n\n${tail}`
+const [parseDoc, doc] = [dt.parseMarkdownPreviewDocument, (s: string) => `${prefix}${s}\n\n${tail}`]
 it('retains exact row fallback outside the positioned child', async () => {
   const [c, item] = [doc('<div>\nbody\n\nparagraph\n\n</div>'), anchor('html', 6, 1, 5)]
   const row = (await virtualPreview(c, [item])).querySelector('[data-preview-block-index="0"]')!
@@ -526,7 +526,7 @@ it('keeps a mounted reveal through a live patch but cancels on target eviction',
 })
 
 const notes = (g: string) => doc(`first[^n] second[^m]\n\n[^n]: One\n\n${g}\n\n[^m]: Two`)
-const rv = (i: Anchor) => reveal(railFor('long', [i]), i)
+const [tl, rv] = ['<!-- tail -->', (i: Anchor) => reveal(railFor('long', [i]), i)]
 const rc = ['not a footnote', def, def, cm].map((g, i) => [g, i ? 9 : 11, i - 1 ? 13 : 11] as const)
 it.each(rc)('routes across %s from %i to %i to the second definition', async (g, s, end) => {
   const item = anchor(`note-${g}-${end}`, s, s === 11 ? 7 : 1, end === 11 ? 10 : 8, end)
@@ -568,9 +568,9 @@ it.each(rtCases)('retargets a virtual scroll (delayed %s, row %i)', async (delay
   )
 })
 
+const [bot, ef] = [(r: string) => `${prefix}${tail}\n\n${r}`, (x: string) => ` Earlier\n\n    ${x}`]
 const rows = (s: string) => s.split(s.includes('~') ? '~' : ';').map((x) => x.split('|'))
 const nested = (s: string) => doc(`first[^a] second[^b]\n\n[^a]: One\n\nreal\n\n[^b]:${s}`)
-const ef = (x: string) => ` Earlier\n\n    ${x}`
 const sc0 = `${ef(def)}|13|15|8|target0~${ef(cm)}|13|15|8|target0~\n    Two|11|12|8|Two~\n    Two|11|14|8|Two~${ef(def)}\n\n    Later|13|15|10|Later~${ef(cm)}\n\n    Later|13|15|10|Later`
 const sc = rows(sc0).map(([a, b, c, d0, e]) => [a, +b, +c, +d0, e] as const)
 it.each(sc)('skips non-rendered lines inside a footnote %s [%i,%i]', async (n, s, e, c, label) => {
@@ -618,10 +618,8 @@ it.each([7, 75])('retargets undelivered scroll from finished row %i', async (row
   }
 })
 
-const [q, border] = [' Two\n\n    > quote\n', '[data-inline-chat-block-anchor]']
-const [sib, heading] = [`${q}    - child`, ` ## Heading\n\n    ${comment}`]
-const [interior, tl] = [` ## Earlier\n\n    ${comment}\n\n    ## Later`, '<!-- tail -->']
-const isoStr = ` - parent\n      ***|11|9|15|span|11|11; - parent\n      <hr>|11|9|15|span|11|11; Earlier\n\n    - parent\n      ***|13|7|13|span|13|13; - parent\n      ***|12|7|10|hr|12|12; - parent\n      <hr>|12|7|11|hr|12|12;${interior}|13|5|13|h2|15|15;${sib}|14|7|12|li|14|14;${sib}\n\n[^c]: Three|14|7|12|li|14|14;${sib}|13|7|12|p|13|13;${q}    > line2|14|7|12|p|13|14;${q}    > - child|14|9|14|li|13|14;${q}\n    - child|15|7|12|li|15|15`
+const [call, border] = [quoted.replace('## ', '[!NOTE]\n> '), '[data-inline-chat-block-anchor]']
+const isoStr = ` - parent\n      ***|11|9|15|span|11|11; - parent\n      <hr>|11|9|15|span|11|11; Earlier\n\n    - parent\n      ***|13|7|13|span|13|13; - parent\n      ***|12|7|10|hr|12|12; - parent\n      <hr>|12|7|11|hr|12|12; ## Earlier\n\n    ${comment}\n\n    ## Later|13|5|13|h2|15|15; Two\n\n    > quote\n    - child|14|7|12|li|14|14; Two\n\n    > quote\n    - child\n\n[^c]: Three|14|7|12|li|14|14; Two\n\n    > quote\n    - child|13|7|12|p|13|13; Two\n\n    > quote\n    > line2|14|7|12|p|13|14; Two\n\n    > quote\n    > - child|14|9|14|li|13|14; Two\n\n    > quote\n\n    - child|15|7|12|li|15|15`
 const isoCases = rows(isoStr).map(([n, l, s, e, t, a, b]) => [n, +l, +s, +e, t, [+a, +b]] as const)
 it.each(isoCases)('isolates %s line %i', async (note, line, start, end, tag, span) => {
   const [seen, source] = [scrollSpy(), nested(note), vi.stubGlobal('Highlight', undefined)]
@@ -641,7 +639,7 @@ it.each(isoCases)('isolates %s line %i', async (note, line, start, end, tag, spa
   }
 })
 
-const holeStr = `${heading}|13|15; ## Heading\n\n    ${def}|13|15;${heading}|13|13; $$\n    y\n    $$\n\n    ${comment}|15|17;${interior}|13|13`
+const holeStr = ` ## Heading\n\n    ${comment}|13|15; ## Heading\n\n    ${def}|13|15; ## Heading\n\n    ${comment}|13|13; $$\n    y\n    $$\n\n    ${comment}|15|17; ## Earlier\n\n    ${comment}\n\n    ## Later|13|13`
 const holeCases = rows(holeStr).map(([n, a, b]) => [n, +a, +b] as const)
 it.each(holeCases)('excludes structural holes in %s [%i,%i]', async (note, start, end) => {
   const visible = start !== end
@@ -658,13 +656,12 @@ it.each(holeCases)('excludes structural holes in %s [%i,%i]', async (note, start
   expect(await reveal(railFor('long', [item]), item)).toMatchObject({ handled: visible })
 })
 
-const [hidden, quoted] = [`- parent\n  ${comment}`, `> ## Earlier\n>\n> ${comment}\n>\n> ## Later`]
 const wrap = (raw: string) => nested(` ${raw.replaceAll('\n', '\n    ')}`)
 function caseAnchor(raw: string, text: string, v: boolean, hot: boolean | string = false) {
-  const body = hot === 'r9' ? bot(raw) : wrap(/first|quote/.test(raw) ? `Two\n\n${raw}` : raw)
-  const [source, ls] = [v ? body : raw, (v ? body : raw).split('\n')]
-  const e = ls.findLastIndex((line) => line.includes(text))
-  const s = hot === 'r9' ? e : ls.findIndex((l, i) => i === e || l.includes(cm))
+  const [b, w] = [`${hot}`.startsWith('r9'), /first|quote/.test(raw) ? `Two\n\n${raw}` : raw]
+  const source = v ? (b ? bot(raw) : wrap(w)) : raw
+  const [ls, e] = [source.split('\n'), source.split('\n').findLastIndex((l) => l.includes(text))]
+  const s = b ? e : ls.findIndex((l, i) => i === e || l.includes(cm))
   const [f, t] = [ls[s].indexOf(s === e ? text : cm) + 1, ls[e].indexOf(text) + text.length + 1]
   return { source, last: e, item: anchor(`${raw}-${text}-${v}-${hot}`, s + 1, f, t, e + 1) }
 }
@@ -674,7 +671,7 @@ const d = `## Heading\n\n<div>body\n${comment}\n</div>\n\n## Later`
 const [rawM, card] = [d.replace('<div>body', '<div>\nbody'), '[data-markdown-review-note-id=saved]']
 const cards = [hidden, `> parent\n>\n> ${comment}`, '> parent\n>']
 const reviewCases = cards.flatMap((r) => [false, true].map((c) => [r, c] as const))
-const wt0 = Object.values(store.worktreesByRepo).flat()[0]
+const [wt0, p12] = [Object.values(store.worktreesByRepo).flat()[0], `<pre>hello ${cm} world</pre>`]
 function setNotes(diffComments: typeof wt0.diffComments, add?: typeof initial.addDiffComment) {
   const worktreesByRepo = { [worktreeId]: [{ ...wt0, diffComments }] }
   act(() => useAppStore.setState({ ...(add && { addDiffComment: add }), worktreesByRepo }))
@@ -686,9 +683,12 @@ const openNote = (b: Element) => (
 const r7s = `- [x] task\n  - sub|[x]|span~- [x] task\n  - sub|task|span~- [ ] task\n  after|[ ]|li~- [x] task|[x]|li~${d}|body|div~${rawM}|body|div~${d}|Later|h2~${d}|${cm}|~${rawM}|${cm}|~${d.replace('body', '')}|${cm}|~${d.replace('body', `\n<div>${cm}</div>`)}|${cm}|~- <div>parent\n  ${cm}\n  </div>|${cm}|~> <div>body\n> ${cm}\n> </div>|${cm}|~<div><span>${cm}</span></div>|${cm}|`
 const r7 = (v: boolean) =>
   rows(r7s).flatMap(([a, b, c]) => (v ? [false, true] : [false]).map((h) => [a, b, c, h] as const))
-const hr = (r: string) => `${hidden}\n  ${r}`
+const both = (s: string) =>
+  rows(s).flatMap(([r, ...t]) => [false, true].flatMap((v) => t.map((x) => [r, x, v] as const)))
 const vStr = `- ## Heading\n  after|after|span;- parent\n  ## Heading\n  after|after|span;- first\n- child|first|li;- parent\n  ***\n  after|after|span;${hr('***')}|parent|span;${hr('<hr>')}|parent|span;${hr('***')}|***|hr;${hr('<hr>')}|<hr>|hr;${hidden}|${comment}|;${hr('***')}|${comment}|;${hr('<hr>')}|${comment}|;${quoted}|${comment}|;${hidden}\n  - child|child|li;${quoted}|Later|h2;> > quote\n> - child|quote|p;> > quote\n> - child|child|li;- first\n- child|child|li;> - first\n> - child|child|li;1. first\n2. child|child|li;## Heading\n\n<div>body</div>|body|div`
-const vCases = rows(vStr)
+const s8 = `- [x] task|[x]|task|[x] task;- [x] first\n- [ ] child|child|[ ];- **bold** tail|tail|bold;- head **bold**|head|bold;- \`foo\` does bar|does bar|foo;- **bold** tail\n  after|tail|after;- see [link](https://example.com) here|see|link|here;- **bold** tail\n  - sub|tail|sub;- \`foo\` does bar\n  - sub|does bar|sub;- [x] task\n  ${comment}|task|${comment}`
+const s9 = `<div>\n<span data-inline-chat-tight-span="2:1:4:8">hello\n${cm}\n</span>\n</div>|${cm}~<ul>\n<li data-inline-chat-tight-span="2:1:4:6">hello\n${cm}\n</li>\n</ul>|${cm}~- &lt; ${cm}|&lt;|${cm}~- &ast; **bold**|&ast;~> - first\n>   \\>|\\>~> - first\n>   &gt;|&gt;~> - **bold**\n>   &gt;|&gt;~> - **bold**\n>   \\>|\\>~> <div>\n> ${cm}\n> &gt;\n> </div>|&gt;|${cm}~- text ${cm}|${cm}~- **bold** ${cm}|${cm}~- [x] ${cm}|${cm}~- [x] task ${cm}|${cm}~<div>body ${cm}</div>|${cm}~- ${cm}|${cm}~- ${cm} suffix|${cm}|suffix~- ${cm} **bold**|${cm}|bold~> - ${cm} suffix|${cm}|suffix~- <!-- c1 --> <!-- c2 --> suffix|<!-- c1 -->|<!-- c2 -->|suffix`
+const [vCases, r8t, r9] = [rows(vStr), both(s8), both(s9)]
 for (const virtual of [false, true]) {
   it.each(vCases)(`virtual=${virtual}: %s selects %s`, async (raw, text, tag) => {
     const [{ source, last, item }, seen] = [caseAnchor(raw, text, virtual), scrollSpy()]
@@ -741,13 +741,6 @@ for (const virtual of [false, true]) {
   })
 }
 const [unavail, okRes] = [{ handled: false, reason: 'unavailable' }, { handled: true }]
-const both = (s: string) =>
-  rows(s).flatMap(([r, ...t]) => [false, true].flatMap((v) => t.map((x) => [r, x, v] as const)))
-const sp = (p: string, t: string, c: string) =>
-  `<${p}>\n<${t} data-inline-chat-tight-span="${c}">hello\n${cm}\n</${t}>\n</${p}>`
-const s8 = `- [x] task|[x]|task|[x] task;- [x] first\n- [ ] child|child|[ ];- **bold** tail|tail|bold;- head **bold**|head|bold;- \`foo\` does bar|does bar|foo;- **bold** tail\n  after|tail|after;- see [link](https://example.com) here|see|link|here;- **bold** tail\n  - sub|tail|sub;- \`foo\` does bar\n  - sub|does bar|sub;- [x] task\n  ${comment}|task|${comment}`
-const s9 = `${sp('div', 'span', '2:1:4:8')}|${cm}~${sp('ul', 'li', '2:1:4:6')}|${cm}~- &lt; ${cm}|&lt;|${cm}~- &ast; **bold**|&ast;~> - first\n>   \\>|\\>~> - first\n>   &gt;|&gt;~> - **bold**\n>   &gt;|&gt;~> - **bold**\n>   \\>|\\>~> <div>\n> ${cm}\n> &gt;\n> </div>|&gt;|${cm}~- text ${cm}|${cm}~- **bold** ${cm}|${cm}~- [x] ${cm}|${cm}~- [x] task ${cm}|${cm}~<div>body ${cm}</div>|${cm}~- ${cm}|${cm}~- ${cm} suffix|${cm}|suffix~- ${cm} **bold**|${cm}|bold~> - ${cm} suffix|${cm}|suffix~- <!-- c1 --> <!-- c2 --> suffix|<!-- c1 -->|<!-- c2 -->|suffix`
-const [r8t, r9] = [both(s8), both(s9)]
 it.each(r8t)('R8 tight %s -> %s (v=%s)', async (raw, text, v) => {
   const [{ source, item }, ok] = [caseAnchor(raw, text, v, 'r8'), text !== comment]
   const [root, inline] = [await mount(v, source, [item]), ok && !v && !/^\[.\]$/.test(text)]
@@ -758,7 +751,6 @@ it.each(r8t)('R8 tight %s -> %s (v=%s)', async (raw, text, v) => {
   expect(id).toBe(ok ? item.anchorId : undefined)
   expect(root.querySelector('[data-inline-chat-tight-span]')).toBeNull()
 })
-const bot = (raw: string) => `${prefix}${tail}\n\n${raw}`
 const vp = (s: string) => virtualPreview(s, [], undefined, true)
 it.each(reviewCases)('R8 jump %s (fn=%s)', async (raw, fn) => {
   const [s, root] = [fn ? 11 : 245, await vp(fn ? wrap(raw) : bot(raw))]
@@ -772,7 +764,6 @@ it('R8 pins leading-comment blockquote composer across scroll', async () => {
   const field = openNote(root.querySelector('[data-annotation-block-key="blockquote:245-246"]')!)
   expect((await scrollTo(root, 0), field.isConnected)).toBe(true)
 })
-const call = quoted.replace('## ', '[!NOTE]\n> ')
 const r8c = [false, true].flatMap((v) => [false, true].map((r) => [v, r] as const))
 it.each(r8c)('R8 callout v=%s review=%s', async (v, r) => {
   const [c, h] = [comment, 'Later'].map((t) => caseAnchor(call, t, v, r))
@@ -804,10 +795,10 @@ it('R9 fails fast on a settled virtual row with no owning target', async () => {
   resources.push(inst(root, body, src, rail, n))
   expect([await reveal(rail, item), root.scrollTop]).toEqual([unavail, 0])
 })
-const s10 = `> <div>\n> a ${tl}\n> </div>|a|${tl}~> <div>\n> ${cm}\n> a ${tl}\n> </div>|a|${cm}|${tl}~- <div>\n  ${cm}\n  a ${tl}\n  </div>|a|${cm}|${tl}~- <div>\n\ta ${tl}\n  </div>|a|${tl}~> > > <div>\n> > > hello ${tl}\n> > > </div>|hello|${tl}~> <div>\n> hello world ${tl}\n> </div>|ld|${tl}~> <div>\n> ${cm}\n> &gt; ${tl}\n> </div>|t;|${cm}|${tl}~> <div>\n> <span>hello</span>\n> </div>|lo~> > > <div>\n> > > <b>hi</b>\n> > > </div>|hi~> ${cm} suffix\n> ## Heading|suffix|${cm}~> ${cm} suffix\n>\n> paragraph|suffix|${cm}~> ${cm} suffix\n> - item|suffix|${cm}~- - sub\n  ${cm} suffix|suffix|${cm}~- <!-- c1 --> suffix\n  <!-- c2 -->\n  more|suffix|more|<!-- c2 -->~- <!-- comment --!> suffix|suffix|<!-- comment --!>~- text <!-- c --> more|<!-- c -->|text|more|text <!-- c --> more|text <!--~- [x] ${cm} suffix|${cm}|[x]|suffix~- [x] ${cm} suffix\n\n- second|${cm}|[x]|suffix~<div>\nhello ${cm}\nworld\n</div>|${cm}|hello|world~text <!-- c --> more|<!-- c -->|text|more|text <!-- c --> more~> text <!-- c1\n> c2 --> more|<!-- c1|c2 -->|text|more~- first\n\n- text ${cm}|${cm}|text~\`<!-- c -->\`|<!-- c -->~\`\`\`html\n<!-- c -->\n\`\`\`|<!-- c -->~<div data-inline-chat-comments="1:1:1:99">safe</div>|safe~<details>\n<summary>Title</summary>\n\nBody ${cm}\n\n</details>|${cm}|Body|Title~<details>\n<summary>Title ${cm}</summary>\n\nBody\n</details>|${cm}|Title|Body~<details>\n<summary>Title</summary>\n\n${cm}\n\nBody\n</details>|${cm}|Body~<details>\n<summary>Title</summary>\nBody ${cm}\n</details>|${cm}|Body~<details>\n<summary>Title</summary>\n\n$$\ny\n$$\n\n</details>|y~<div>\nbody\n\nparagraph ${cm}\n\n</div>|${cm}|body|paragraph~<div>\n<p>first</p>\n${cm}\ntail\n</div>|${cm}|tail|first~<section>\n<p>first</p>\n${cm}\ntail\n</section>|${cm}|tail|first~${cm} text|${cm}|text~<!-- c1 --> text <!-- c2 -->|<!-- c1 -->|<!-- c2 -->|text~<!-- c1 --> <b>hi</b> <!-- c2 -->|<!-- c1 -->|<!-- c2 -->|hi~<span>\n${cm}\n</span>|${cm}~- first\n  </span> second|second~- - sub\n  </span> suffix|suffix`
+const s10 = `> <div>\n> a ${tl}\n> </div>|a|${tl}~> <div>\n> ${cm}\n> a ${tl}\n> </div>|a|${cm}|${tl}~- <div>\n  ${cm}\n  a ${tl}\n  </div>|a|${cm}|${tl}~- <div>\n\ta ${tl}\n  </div>|a|${tl}~> > > <div>\n> > > hello ${tl}\n> > > </div>|hello|${tl}~> <div>\n> hello world ${tl}\n> </div>|ld|${tl}~> <div>\n> ${cm}\n> &gt; ${tl}\n> </div>|t;|${cm}|${tl}~> <div>\n> <span>hello</span>\n> </div>|lo~> > > <div>\n> > > <b>hi</b>\n> > > </div>|hi~> ${cm} suffix\n> ## Heading|suffix|${cm}~> ${cm} suffix\n>\n> paragraph|suffix|${cm}~> ${cm} suffix\n> - item|suffix|${cm}~- - sub\n  ${cm} suffix|suffix|${cm}~- <!-- c1 --> suffix\n  <!-- c2 -->\n  more|suffix|more|<!-- c2 -->~- <!-- comment --!> suffix|suffix|<!-- comment --!>~- text <!-- c --> more|<!-- c -->|text|more|text <!-- c --> more|text <!--~- [x] ${cm} suffix|${cm}|[x]|suffix~- [x] ${cm} suffix\n\n- second|${cm}|[x]|suffix~<div>\nhello ${cm}\nworld\n</div>|${cm}|hello|world~text <!-- c --> more|<!-- c -->|text|more|text <!-- c --> more~> text <!-- c1\n> c2 --> more|<!-- c1|c2 -->|text|more~- first\n\n- text ${cm}|${cm}|text~\`<!-- c -->\`|<!-- c -->~\`\`\`html\n<!-- c -->\n\`\`\`|<!-- c -->~<div data-inline-chat-comments="1:1:1:99">safe</div>|safe~<details>\n<summary>Title</summary>\n\nBody ${cm}\n\n</details>|${cm}|Body|Title~<details>\n<summary>Title ${cm}</summary>\n\nBody\n</details>|${cm}|Title|Body~<details>\n<summary>Title</summary>\n\n${cm}\n\nBody\n</details>|${cm}|Body~<details>\n<summary>Title</summary>\nBody ${cm}\n</details>|${cm}|Body~<details>\n<summary>Title</summary>\n\n$$\ny\n$$\n\n</details>|y~<div>\nbody\n\nparagraph ${cm}\n\n</div>|${cm}|body|paragraph~<div>\n<p>first</p>\n${cm}\ntail\n</div>|${cm}|tail|first~<section>\n<p>first</p>\n${cm}\ntail\n</section>|${cm}|tail|first~${cm} text|${cm}|text~<!-- c1 --> text <!-- c2 -->|<!-- c1 -->|<!-- c2 -->|text~<!-- c1 --> <b>hi</b> <!-- c2 -->|<!-- c1 -->|<!-- c2 -->|hi~<span>\n${cm}\n</span>|${cm}~- first\n  </span> second|second~- - sub\n  </span> suffix|suffix~<span>\n\nhello\n\n${cm}\n\n</span>|${cm}|hello~<ins>\nbody\n\nparagraph ${cm}\n\n</ins>|${cm}|body|paragraph~<del>\nbody\n\nparagraph ${cm}\n\n</del>|${cm}|body~<a href="https://example.com">\n\nhello\n\n${cm}\n\n</a>|${cm}|hello~<b>\n\nhello\n\n${cm}\n\n</b>|${cm}~<em>\n\nhello\n\n${cm}\n\n</em>|${cm}~<strong>\n\nhello\n\n${cm}\n\n</strong>|${cm}~<kbd>\n\nhello\n\n${cm}\n\n</kbd>|${cm}~- first\n  </span> second ${cm}|second|${cm}~- - sub\n  </span> suffix ${cm}|suffix|${cm}~- first\n  </span>\n  second|second~- first\n  </span> second ${cm}\n  - child|second|${cm}|child~- <!-- c -->\n  </span> second ${cm}|second|${cm}~<div>\nbody\n\n${def}\n\nparagraph\n\n</div>|${def}|body|paragraph~<section>\nbody\n\n${def}\n\nparagraph\n\n</section>|${def}|body|paragraph~<div>\nbody\n\nparagraph\n\n${def}\n\n</div>|${def}`
 it.each(both(s10))('R10 %s -> %s (v=%s)', async (raw, text, v) => {
   const { source, item } = caseAnchor(v ? raw.replace('1:1:1', '245:1:245') : raw, text, v, 'r9')
-  const ok = (!text.startsWith('<!--') && text !== 'c2 -->') || raw.includes('`')
+  const ok = (!text.startsWith('<!--') && text !== 'c2 -->' && text !== def) || raw.includes('`')
   const r = await mount(v, source, [item])
   const got = [await rv(item), r.querySelector('[data-inline-chat-tight-span]')]
   expect(got).toEqual([ok ? okRes : unavail, null])
@@ -832,4 +823,13 @@ it.each([false, true])('R11 splits large table (comment=%s)', async (c) => {
   const x = [c ? await rv(h0) : unavail, r.scrollTop, r.querySelector(`${border},button`)]
   const y = [x, await rv(v), !!r.querySelector('table'), !!r.textContent?.includes('too large')]
   expect(y).toEqual([[unavail, 0, null], okRes, true, false])
+})
+const s12 = `${p12}|${cm}|hello~<pre>\n${cm}\nhello\n</pre>|${cm}|hello~> ${p12}|${cm}~- ${p12}|${cm}~<details>\n<summary>T</summary>\n\n${p12}\n\n</details>|${cm}~<div>\n${p12}\n</div>|${cm}`
+const r12 = both(s12).flatMap((x) => [false, true].map((m) => [...x, m] as const))
+it.each(r12)('R12 %s -> %s (v=%s, rev=%s)', async (raw, text, v, rm) => {
+  const [{ source, item }, ok] = [caseAnchor(raw, text, v, `r9${rm}`), text !== cm]
+  const [r, q0] = [await mount(v, source, [item], rm), `${border},[data-inline-chat-glyph-badge]`]
+  const w = !rm || v || !!r.querySelector('.markdown-annotation-block>.code-block-wrapper>pre')
+  const ok0 = ok || (!r.scrollTop && !r.querySelector(`${q0},[data-index="120"]`))
+  expect([await rv(item), ok0, w]).toEqual([ok ? okRes : unavail, true, true])
 })
