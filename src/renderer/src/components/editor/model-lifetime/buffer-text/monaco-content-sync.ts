@@ -202,18 +202,14 @@ function applyModelEdit(
 function replaceModelContent(
   editorInstance: editor.IStandaloneCodeEditor,
   model: editor.ITextModel,
-  currentContent: string,
   content: string,
   mode: MonacoMountSyncMode,
   withUndoStops: boolean
 ): void {
-  if (currentContent === content) {
-    return
-  }
   if (mode === 'reset-history') {
     // setValue drops undo entries that describe replaced text, but re-detects the EOL from it.
     const eol = model.getEndOfLineSequence()
-    model.setValue(content)
+    model.setValue(encodeMonacoModelInitialContent(content, true))
     model.setEOL(eol)
     return
   }
@@ -241,11 +237,15 @@ export function syncContentOnMount(
     mode === 'reset-history' || mode === 'undoable-draft' ? content : stripLeadingUtf8Bom(content)
   adoptIncomingLineEnding(model, syncedContent)
   const normalizedContent = normalizeToModelEol(syncedContent, model, modelContent)
-  if (modelContent === normalizedContent) {
+  const needsResetBom =
+    mode === 'reset-history' &&
+    normalizedContent.charCodeAt(0) === 0xfeff &&
+    model.getValue(undefined, true) !== encodeMonacoModelInitialContent(normalizedContent, true)
+  if (modelContent === normalizedContent && !needsResetBom) {
     return false
   }
   // Avoid an undo stop on mount that would let Undo restore pre-remount text.
-  replaceModelContent(editorInstance, model, modelContent, normalizedContent, mode, false)
+  replaceModelContent(editorInstance, model, normalizedContent, mode, false)
   return true
 }
 
@@ -267,7 +267,7 @@ export function syncContentUpdate(
     return
   }
   if (currentContent.length === normalizedContent.length) {
-    replaceModelContent(editorInstance, model, currentContent, normalizedContent, mode, true)
+    replaceModelContent(editorInstance, model, normalizedContent, mode, true)
     return
   }
   if (
@@ -293,7 +293,7 @@ export function syncContentUpdate(
     )
     return
   }
-  replaceModelContent(editorInstance, model, currentContent, normalizedContent, mode, true)
+  replaceModelContent(editorInstance, model, normalizedContent, mode, true)
 }
 
 /** Reconcile a leading-U+FEFF string whose draft-vs-disk interpretation flipped without changing content. */

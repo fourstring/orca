@@ -34,10 +34,9 @@ import { installMonacoInlineChatActionBinding } from './inline-chat-monaco-actio
 import * as elig from './inline-chat-selection-eligibility'
 import { isInlineChatBufferCompatibleWithSource } from './inline-chat-selection-opener'
 
-const cW = composeWorktreeId
+const [cW, cm] = [composeWorktreeId, (s: string) => ({ kind: 'commit' as const, commitSha: s })]
 const shas = [1, 2, 3, 4, 5].map((n) => `${n}`.repeat(40))
 const [HEAD_SHA, BASE_SHA, COMMIT_SHA, PARENT_SHA, FRESH_SHA] = shas
-const cm = (commitSha: string) => ({ kind: 'commit' as const, commitSha })
 const BASE_REPO = { displayName: 'app', badgeColor: '#000', addedAt: 0 }
 const makeRepo = (o: Partial<Repo> & Pick<Repo, 'id' | 'path'>): Repo => ({ ...BASE_REPO, ...o })
 const LOCAL_REPO = makeRepo({ id: 'repo-local', path: '/code/app', executionHostId: 'local' })
@@ -97,11 +96,10 @@ const e = (state: EligState, o: Partial<Omit<EligInput, 'state'>> = {}) =>
 
 describe('inline-chat Spec §1 eligibility, host ownership, and viewTarget invariants', () => {
   it('keeps the edit-tab owner while using the renamed HEAD path and matching working-tree key', () => {
-    const file = mF()
+    const [file, ctx] = [mF(), { fileId: f0.id }]
     const ren = { path: file.relativePath, area: 'staged' as const, status: 'renamed' as const }
     const gW = { [L_WT]: [{ ...ren, oldPath: 'src/old.ts' }] }
     const state = mB({ openFiles: [file], gitStatusByWorktree: gW })
-    const ctx = { fileId: file.id }
     const oExp = { fileId: file.id, filePath: 'src/old.ts', viewTarget: cm(HEAD_SHA) }
     expect(e(state, { side: 'original', context: ctx })).toMatchObject(oExp)
     expect(e(state, { side: 'modified', context: ctx })?.resolutionKey).toContain('src/old.ts')
@@ -185,7 +183,7 @@ describe('inline-chat Spec §1 eligibility, host ownership, and viewTarget invar
     const cSt = mB({ openFiles: [crTab, otherTab], activeFileId: otherTab.id })
     expect(e(cSt, { relativePath: 'src/conflicted.ts' })).toBeNull()
 
-    const editTab = mF({ id: 'edit-1', isDirty: true })
+    const [editTab, eCtx] = [mF({ id: 'edit-1', isDirty: true }), { fileId: 'edit-1' }]
     const cc1 = { commitOid: COMMIT_SHA, parentOid: PARENT_SHA, compareRef: COMMIT_SHA }
     const commitCompare = { ...cc1, baseRef: PARENT_SHA, compareVersion: '1' }
     const cDiff = { mode: 'diff' as const, diffSource: 'commit' as const, commitCompare }
@@ -199,7 +197,6 @@ describe('inline-chat Spec §1 eligibility, host ownership, and viewTarget invar
     const tabs = [editTab, commitDiffTab, previewTab, mdEditTab, mdCommitDiffTab]
     const sE = { openFiles: tabs, activeFileId: commitDiffTab.id }
     const splitState = mB({ ...sE, editorDrafts: { 'edit-1': 'unsaved edit' } })
-    const eCtx = { fileId: editTab.id }
 
     const resolvedEdit = e(splitState)
     expect(resolvedEdit?.fileId).toBe('edit-1')
@@ -240,10 +237,9 @@ describe('inline-chat Spec §1 eligibility, host ownership, and viewTarget invar
     expect(e(splitState, { ...badSide, context: { fileId: previewTab.id } })).toBeNull()
 
     // Same-path local/remote twins never share drafts across hosts.
-    const twinWtId = cW('repo-twin', '/code/twin')
+    const [twinWtId, td] = [cW('repo-twin', '/code/twin'), { 'twin-remote': 'remote dirty draft' }]
     const rt = { id: 'twin-remote', isDirty: true, filePath: '/code/twin/src/index.ts' }
     const rTab = mF({ ...rt, worktreeId: twinWtId, runtimeEnvironmentId: 'env-1' })
-    const td = { 'twin-remote': 'remote dirty draft' }
     const twinState = mB({ openFiles: [rTab], activeFileId: rTab.id, editorDrafts: td })
     const lCtx = { worktreeId: twinWtId, context: { runtimeEnvironmentId: null } }
     const localTwin = e(twinState, lCtx)
@@ -264,8 +260,7 @@ describe('inline-chat Spec §1 eligibility, host ownership, and viewTarget invar
   })
 
   it('derives Spec §4.2 viewTarget for folder, working-tree, index, commit, branch, and rejects missing SHAs', () => {
-    const state = mB()
-    const fArg = { relativePath: 'note.md', worktreeId: 'folder:notes' }
+    const [state, fArg] = [mB(), { relativePath: 'note.md', worktreeId: 'folder:notes' }]
     expect(e(state, fArg)?.viewTarget).toEqual({ kind: 'folder' })
     const wtHead = { kind: 'working-tree', headSha: HEAD_SHA }
     const idxHead = { kind: 'index', headSha: HEAD_SHA }
@@ -326,12 +321,10 @@ describe('inline-chat Spec §1 eligibility, host ownership, and viewTarget invar
     const bs2 = { mergeBase: PARENT_SHA, changedFiles: 0, status: 'ready' as const }
     const tO = { openFiles: [rTab, lTab], activeFileId: rTab.id }
     // Local status poll overwrote the id-only status & branch summary slots with BASE_SHA (222...).
-    const tH = { [twinId]: BASE_SHA, [L_WT]: FRESH_SHA }
-    const tB = { [twinId]: { ...bs1, ...bs2 } }
+    const [tB, tH] = [{ [twinId]: { ...bs1, ...bs2 } }, { [twinId]: BASE_SHA, [L_WT]: FRESH_SHA }]
     const tA = { ...tO, gitStatusHeadByWorktree: tH, gitBranchCompareSummaryByWorktree: tB }
-    const twinState = mB(tA)
+    const [twinState, lCtx] = [mB(tA), { fileId: lTab.id, runtimeEnvironmentId: null }]
     const rCtx = { fileId: rTab.id, runtimeEnvironmentId: 'env-1' }
-    const lCtx = { fileId: lTab.id, runtimeEnvironmentId: null }
     // Remote twin (head = 333...) must NEVER borrow local's id-only status (222...).
     const rOrig = { worktreeId: twinId, side: 'original' as const, context: rCtx }
     const lOrig = { worktreeId: twinId, side: 'original' as const, context: lCtx }
@@ -368,11 +361,10 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
   const [div, pos] = [() => document.createElement('div'), () => ({ top: 1, left: 1, height: 18 })]
   const [cdc, lay] = [() => ({ clear: vf, set: eA }), 'side-by-side' as const]
   const [RO, Sel, Rng] = [monaco.editor.EditorOption.readOnly, monaco.Selection, monaco.Range]
-  const call = (f: Fn) => f()
+  const [call, gvb] = [(f: Fn) => f(), (m: M) => m.getValue(undefined, true)]
   const subSet = (s: Set<Fn>) => (cb: Fn) => (s.add(cb), { dispose: () => s.delete(cb) })
   const { captureCombinedSectionSource: capSrc, stampCombinedDiffResult: stamp } = contentTypes
-  const bindIC = installMonacoInlineChatActionBinding
-  const gvb = (m: M) => m.getValue(undefined, true)
+  const [bindIC, origWindowApi] = [installMonacoInlineChatActionBinding, window.api]
   const b0 = { kind: 'text' as const, originalContent: bomOriginal, modifiedContent: bomBody }
   const b1 = { originalIsBinary: false as const, modifiedIsBinary: false as const, indexOid }
   const diffResult = { ...b0, ...b1, headSha: HEAD_SHA }
@@ -416,9 +408,8 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
     const d2 = { getContainerDomNode: () => dom, getLineChanges: eA, getModel: gMod }
     const disp = () => (orig.dispose(), mod.dispose(), onDisp.forEach(call))
     const d3 = { onDidDispose: subSet(onDisp), dispose: disp, updateOptions: mod.updateOptions }
-    const diff = withProxy({ ...d1, ...d2, ...d3 })
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: delegates all model ops to real Monaco ITextModels.
-    return ((h.diff = diff as unknown as DiffEd), h.diff)
+    return ((h.diff = withProxy({ ...d1, ...d2, ...d3 }) as unknown as DiffEd), h.diff)
   }
   const edApi = { ...monaco.editor, setTheme: vf, createDiffEditor }
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: supplies real Monaco models + DiffEditor adapter to @monaco-editor/react.
@@ -449,10 +440,9 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
     return { ...h1, ...h2, getScrolledVisiblePosition: pos, createContextKey: () => ({ set }) }
   }
   const buildSingleDrawer = (af: OpenFile, ov: Partial<typeof diffResult> = {}) => {
-    const s = gSt()
+    const [s, diffContent] = [gSt(), { ...diffResult, ...ov, loadedHeadSha: HEAD_SHA }]
     const sf1 = { isSingleDiff: true, isChangesMode: false, isDiffSurface: true, isMarkdown: false }
     const sf2 = { sideBySide: true, viewerDiffLimitState: 'unrestricted' as const, state: s }
-    const diffContent = { ...diffResult, ...ov, loadedHeadSha: HEAD_SHA }
     const sf3 = { activeFile: af, gitStatusEntries: s.gitStatusByWorktree[L_WT], diffContent }
     const t = resolveEditorPanelInlineChatDrawerTarget({ ...sf1, ...sf2, ...sf3 })!
     return { ...t, indexOid, viewStateId: af.id }
@@ -472,13 +462,11 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
     const m2 = { worktreeId: L_WT, viewStateId: cd.viewStateId, sectionKey: cd.sectionKey }
     return { ...m1, ...m2, effectiveDiffLayout: lay, inlineChat: ic }
   }
-  const origWindowApi = window.api
   const setWinApi = (value: typeof window.api) =>
     Object.defineProperty(window, 'api', { configurable: true, writable: true, value })
   const runAll = (...fns: Fn[]) => fns.forEach((f) => f())
   afterEach(() => {
-    cleanup()
-    monaco.editor.getModels().forEach((m) => m.dispose())
+    runAll(cleanup, () => monaco.editor.getModels().forEach((m) => m.dispose()))
     Object.assign(h, { edits: 0, diff: null, sel: new Sel(2, 1, 2, 4) })
     setWinApi(origWindowApi)
     useAppStore.setState(initial, true)
@@ -492,8 +480,7 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
       const af = { id, mode: 'diff' as const, filePath: fp, relativePath: isCombined ? '' : rel }
       const ds = isCombined ? ('combined-uncommitted' as const) : area
       const activeFile = mF({ ...af, diffSource: ds })
-      seedStore(activeFile, sent)
-      const entry = { area, path: rel, status: 'modified' as const }
+      const entry = (seedStore(activeFile, sent), { area, path: rel, status: 'modified' as const })
       const src = isCombined ? capSrc(gSt(), activeFile, entry) : null
       const f = { key: `${area}:${rel}`, dirty: false, collapsed: false, loading: false }
       const stamped = stamp(diffResult, src, src)
@@ -505,7 +492,6 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
       const model = monaco.editor.createModel(bomBody, 'typescript')
       let [selection, available] = [new Sel(2, 1, 2, 4), false]
       const [gSel, onAv] = [() => selection, (v: boolean) => void (available = v)]
-      const host = makeHost(model, gSel, onAv)
       const getMeta = () => {
         const cd = combinedHook?.result.current
         if (cd) {
@@ -522,22 +508,20 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
         const sm2 = { side: 'modified' as const, viewStateId: d.viewStateId }
         return { ...sm1, ...sm2, effectiveDiffLayout: lay, inlineChat: ic.modifiedInlineChat }
       }
-      const binding = bindIC({ editor: host, dismissOffer: vf, getMeta })
+      const binding = bindIC({ editor: makeHost(model, gSel, onAv), dismissOffer: vf, getMeta })
       const openAt = (sL: number, sC: number, eL: number, eC: number) => {
         selection = new Sel(sL, sC, eL, eC)
-        binding.syncAvailability({ exact: true })
-        let ok = false
+        let ok = (binding.syncAvailability({ exact: true }), false)
         return (act(() => void (ok = binding.trigger())), [available, ok] as const)
       }
       try {
         expect(model.getValue()).toBe('header\nfoo other\n')
         expect(gvb(model)).toBe(bomBody)
         expect(model.getLineContent(1)).toBe('header')
-        const useCtrl = () => (
-          useInlineChatProjectionSource({ ...drawer(), enabled: !isCombined }),
-          useInlineChatDrawerController(drawer())
-        )
-        const ctrl = renderHook(useCtrl).result
+        const ctrl = renderHook(() => {
+          useInlineChatProjectionSource({ ...drawer(), enabled: !isCombined })
+          return useInlineChatDrawerController(drawer())
+        }).result
         act(() => ctrl.current.setOpen(true))
         const reanchor = () =>
           act(async () => ctrl.current.handleReanchorAnchor(FIXTURE_UNANCHORED_ITEMS[0]))
@@ -561,9 +545,8 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
           const m = { ...m1, range, selectedRawText: raw }
           expect(sent.slice(-2)).toMatchObject([m, m])
         }
-        const prior = gSt().inlineChatFloatingWindow
+        const [prior, edited] = [gSt().inlineChatFloatingWindow, '\uFEFFheader\nfoo edited\n']
         model.applyEdits([{ range: new Rng(2, 5, 2, 10), text: 'edited' }])
-        const edited = '\uFEFFheader\nfoo edited\n'
         expect(model.getValue(undefined, true)).toBe(edited)
         expect(openAt(2, 1, 2, 4)).toEqual([false, false])
         expect((await reanchor()).outcome).toBe('no-selection')
@@ -583,7 +566,7 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
   it('prevents BOM echo loops in real DiffViewer/DiffSectionItem, keeps combined save/post-save clean, and survives kept remounts', async () => {
     const [emitted, written, sent]: [string[], string[], unknown[]] = [[], [], []]
     const [typedBody, bomV2] = ['header\nfoo typed\n', '\uFEFFheader\nfoo v2\n']
-    const plain = 'header\nfoo other\n'
+    const [plain, dblV2V] = ['header\nfoo other\n', bomV2]
     const typedSha = 'f047b63315a15ee9ecdb4e6464ea9104d043b890474aed7996545cd1301c9f81'
     const [bomOld2, bomOther2] = ['\uFEFFheader\nfoo old2\n', '\uFEFFheader\nfoo other2\n']
     const old2Sha = '1104cdac894864f96c67b81b78f78a9376f7560b61cbf32ad5f21c334c59f195'
@@ -602,38 +585,36 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
       act(() => gSt().closeInlineChatFloatingWindow())
       const openAction = h.acts.get(pane)?.get('orca.inlineChat.open')
       expect(openAction).toBeTypeOf('function')
-      act(() => openAction!())
-      const d = gSt().inlineChatFloatingWindow
+      const d = (act(() => openAction!()), gSt().inlineChatFloatingWindow)
       expect(d?.mode === 'draft' && canSubmitInlineChatDraft(d)).toBe(true)
-      if (d?.mode === 'draft') {
-        await act(async () => submitInlineChat(d, prompt))
-      }
+      await act(async () => (d?.mode === 'draft' ? submitInlineChat(d, prompt) : undefined))
       const dBuf = { kind: 'full', content: dirtyContent }
       const eM = dirtyContent !== undefined ? { dirtyBuffer: dBuf } : { expectedContentSha256: sha }
       expect(sent.at(-1)).toMatchObject({ selectedRawText: raw, ...eM })
     }
-    type CtrlProps = { init?: string; b?: string; d?: boolean; mk?: string; oE?: string[] }
+    type CtrlP = { init?: string; b?: string; d?: boolean; mk?: string; oE?: string[] }
+    type CtrlProps = CtrlP & { orig?: string; ro?: boolean }
     function ControlledDiffViewer(cp: CtrlProps) {
-      const { init = bomBody, b = init, d, mk = 'f1-viewer', oE = emitted } = cp
+      const { init = bomBody, b = init, d, mk = 'f1-viewer', oE = emitted, orig, ro } = cp
       const [st, setSt] = useState({ m: init, b, d, k: '' })
       useInlineChatProjectionSource(buildSingleDrawer(singleFile, { modifiedContent: st.b }))
       const setP = (m: string, nb?: string, nd?: boolean, k?: string) =>
         setSt((p) => ({ m, b: nb ?? p.b, d: nd ?? p.d, k: k ?? p.k }))
       useLayoutEffect(() => void (pushCtrl = setP), [])
-      const p1 = { ...vBase, modelKey: mk, originalContent: bomOriginal, modifiedContent: st.m }
-      const dr = st.d !== undefined ? { modifiedContentIsDraft: st.d } : {}
-      const mkP = st.k ? { modifiedModelKey: st.k } : {}
-      const p2 = { inlineChatBaselineText: st.b, ...dr, ...mkP }
-      const nextD = (cur: boolean | undefined) => (d !== undefined ? true : cur)
-      const onC = (m: string) => (oE.push(m), setSt((p) => ({ ...p, m, d: nextD(p.d) })))
-      return React.createElement(DiffViewer, { ...p1, ...p2, onContentChange: onC })
+      const onC = (m: string) => (oE.push(m), setSt((p) => ({ ...p, m, d: d != null || p.d })))
+      const p1 = { ...vBase, modelKey: mk, editable: !ro, originalContent: orig ?? bomOriginal }
+      const p2 = { modifiedContent: st.m, inlineChatBaselineText: st.b, onContentChange: onC }
+      const p3 = { modifiedContentIsDraft: st.d, modifiedModelKey: st.k || undefined }
+      return React.createElement(DiffViewer, { ...p1, ...p2, ...p3 })
     }
     type PaneEd = monaco.editor.IStandaloneCodeEditor
-    const withCtrl = async (props: CtrlProps, fn: (ed: PaneEd, mod: M) => Promise<void>) => {
+    type CtrlFn = (ed: PaneEd, mod: M, orig: M) => unknown
+    const withCtrl = async (props: CtrlProps, fn: CtrlFn) => {
       const view = render(React.createElement(ControlledDiffViewer, props))
       try {
         await waitFor(() => expect(h.diff?.getModifiedEditor().getModel()).toBeTruthy())
-        await fn(h.diff!.getModifiedEditor(), h.diff!.getModifiedEditor().getModel()!)
+        const [oM, ed] = [h.diff!.getOriginalEditor().getModel()!, h.diff!.getModifiedEditor()]
+        return (await fn(ed, ed.getModel()!, oM), [oM, ed.getModel()!] as const)
       } finally {
         runAll(view.unmount, resetH)
       }
@@ -649,10 +630,8 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
       expect(r8A).toEqual([[typedBody], 'header', 'header\nfoo v2\n', bomV2])
       await waitFor(() => expect(h.acts.get(vModEd)?.has('orca.inlineChat.open')).toBe(true))
       await runOpen(vModEd, v2Sha, 'foo')
-      h.sel = new Sel(1, 1, 1, 7)
-      await runOpen(vModEd, v2Sha, 'header')
-      h.sel = new Sel(2, 1, 2, 4)
-      act(() => pushCtrl!(bomBody, bomBody))
+      await ((h.sel = new Sel(1, 1, 1, 7)), runOpen(vModEd, v2Sha, 'header'))
+      act(() => ((h.sel = new Sel(2, 1, 2, 4)), pushCtrl!(bomBody, bomBody)))
       const discExp = [[typedBody], 'header', plain]
       expect([emitted, vMod.getLineContent(1), vMod.getValue()]).toEqual(discExp)
       // Subsequent user edit + Undo back to clean after controlled reload still emits normally.
@@ -679,10 +658,9 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
     })
     // R9-F2: split-pane (2C), Edit -> Changes first & kept remount (2DFirst/2DKept), and Scenario Z Discard (2E).
     const [e2c, e2df, e2dk, e2e, e2f, e2i]: string[][] = [[], [], [], [], [], []]
-    const sid = singleFile.id
+    const [sid, sk] = [singleFile.id, 'monaco-diff-modified' as const]
     const setDraftSt = (d?: string) => {
-      const f = (s = gSt()) =>
-        d === undefined ? s.clearEditorDraft(sid) : s.setEditorDraft(sid, d)
+      const f = (s = gSt()) => (d == null ? s.clearEditorDraft(sid) : s.setEditorDraft(sid, d))
       act(() => void (f(), gSt().markFileDirty(sid, d !== undefined)))
     }
     const openR9 = async (ed: PaneEd, sha?: string, dirty?: string) => {
@@ -690,12 +668,11 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
       await runOpen(ed, sha, 'foo', dirty)
     }
     const wt = { kind: 'working-tree' as const, headSha: HEAD_SHA }
-    const sk = 'monaco-diff-modified' as const
     const compat = (m: M, liveText: string, baselineText: string) => {
       const a = { isDiffOriginalSide: false, viewTarget: wt, isDirty: true, liveText, baselineText }
       return isInlineChatBufferCompatibleWithSource(m.getValue(), { ...a, surfaceKind: sk })
     }
-    const c2 = (mk: string, oE: string[]) => ({ init: dblDisk, d: false, mk, oE })
+    const c2 = (mk: string, oE: string[], init = dblDisk) => ({ init, d: false, mk, oE })
     await withCtrl(c2('r9-2c', e2c), async (ed, mod) => {
       setDraftSt(dblDraft)
       act(() => pushCtrl!(dblDraft, undefined, true))
@@ -710,10 +687,8 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
         await openR9(ed, undefined, dblDraft)
       })
     await chk2d('r9-2df', e2df)
-    setDraftSt(undefined)
-    await withCtrl(c2('r9-2dk', e2dk), async () => {})
-    setDraftSt(dblDraft)
-    await chk2d('r9-2dk', e2dk)
+    await (setDraftSt(undefined), withCtrl(c2('r9-2dk', e2dk), vf))
+    await (setDraftSt(dblDraft), chk2d('r9-2dk', e2dk))
     setDraftSt(undefined)
     await withCtrl({ init: plain, d: false, mk: 'r9-2e', oE: e2e }, async (ed, mod) => {
       act(() => mod.applyEdits([{ range: new Rng(1, 1, 1, 1), text: '\uFEFF' }]))
@@ -727,7 +702,6 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
     })
     // R10-F1: modifiedModelKey rotation while mounted & editable (2F save typing & 2I clean Undo).
     const [dblT, dblV2] = ['\uFEFFheader\nfoo typed!\n', '\uFEFF\uFEFFheader\nfoo v2\n']
-    const dblV2V = '\uFEFFheader\nfoo v2\n'
     await withCtrl(c2('r10-2f', e2f), async (ed, mod) => {
       act(() => mod.applyEdits([{ range: new Rng(2, 5, 2, 10), text: 'typed!' }]))
       setDraftSt(dblT)
@@ -746,12 +720,43 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
       act(() => m.undo())
       expect([e2i, m.getLineContent(1), m.getValue()]).toEqual([[], '\uFEFFheader', dblV2V])
     })
+    // R11-F1 (2K-A/B/C/D): kept-model clean double-BOM remount, Undo, read-only orig/mod, CRLF.
+    const [e2k, e2kd, e2kr]: string[][] = [[], [], []]
+    const uEd = (m: M, range: monaco.Range, text: string) =>
+      act(() => (m.pushStackElement(), m.pushEditOperations([], [{ range, text }], () => null)))
+    type K2 = readonly [CtrlProps, M | null, string[], string, string, ((m: M) => void)?]
+    const chk2k = ([p, prev, expE, val, raw, after]: K2) =>
+      withCtrl(p, (_, m) => {
+        const a2k = [!prev || m === prev, h.edits, p.oE, m.getLineContent(1), m.getValue(), gvb(m)]
+        expect(a2k).toEqual([true, 0, expE, val.split(/\r?\n/)[0], val, raw])
+        act(() => m.undo())
+        expect([p.oE, m.getValue(), gvb(m)]).toEqual([expE, val, raw])
+        after?.(m)
+      })
+    const [p2k, cr2] = [c2('r11-2k', e2k, dblV2), '\uFEFF\uFEFFa\r\nb2\r\n']
+    const p2d = c2('r11-2kd', e2kd, plain)
+    const [, kM1] = await withCtrl(c2('r11-2k', e2k), vf)
+    await chk2k([p2k, kM1, [], dblV2V, dblV2, (m) => uEd(m, new Rng(2, 5, 2, 7), 'typed')])
+    const post2k = (m: M) => (uEd(m, new Rng(2, 5, 2, 7), 'next'), act(() => (m.undo(), m.undo())))
+    await chk2k([p2k, kM1, [dblDraft], dblV2V, dblV2, post2k])
+    expect(e2k).toEqual([dblDraft, '\uFEFFheader\nfoo next\n', dblV2V])
+    const [, kD1] = await withCtrl(p2d, vf)
+    await chk2k([{ ...p2d, init: dblV2 }, kD1, [], dblV2V, dblV2])
+    await withCtrl(p2d, (_, m) => uEd(m, new Rng(1, 1, 1, 1), '\uFEFF'))
+    await chk2k([{ ...p2d, init: dblDisk }, kD1, [bomBody], bomBody, dblDisk])
+    const rC = { init: bomBody, orig: bomOriginal, ro: true, mk: 'r11-2kc' }
+    const [kO1, kR1] = await withCtrl(rC, vf)
+    await withCtrl({ ...rC, init: dblV2, orig: dblDisk }, (_, m, oM) => {
+      const rA = [oM === kO1, m === kR1, oM.getLineContent(1), gvb(oM), m.getLineContent(1)]
+      expect([...rA, gvb(m)]).toEqual([true, true, '\uFEFFheader', dblDisk, '\uFEFFheader', dblV2])
+    })
+    await withCtrl(c2('r11-2kr', e2kr, '\uFEFF\uFEFFa\r\nb1\r\n'), vf)
+    await chk2k([c2('r11-2kr', e2kr, cr2), null, [], cr2.slice(1), cr2])
 
     // F3: Remounting real DiffViewer on kept models wipes _buffer._bom via withoutBom; both diff sides still prove BOM baselines.
     const f3O = { originalContent: bomOld2, modifiedContent: bomOther2 }
-    const f3D = buildSingleDrawer(singleFile, f3O)
+    const [f3D, r1] = [buildSingleDrawer(singleFile, f3O), { ...vBase, ...f3O }]
     const f3Hook = renderHook(() => useInlineChatProjectionSource(f3D))
-    const r1 = { ...vBase, originalContent: bomOld2, modifiedContent: bomOther2 }
     const r2 = { ...r1, inlineChatBaselineText: bomOther2 }
     const vRemount = render(React.createElement(DiffViewer, r2))
     await waitFor(() => expect(h.diff?.getModifiedEditor().getModel()).toBeTruthy())
@@ -766,11 +771,10 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
     // F1B & F2: Real DiffSectionItem + DiffSectionBody + <DiffEditor> + useCombinedDiffSectionSave + post-save Inline Chat.
     const cf = { id: 'comb-f2', mode: 'diff' as const, filePath: '/code/app', relativePath: '' }
     const combFile = mF({ ...cf, diffSource: 'combined-uncommitted' })
-    seedStore(combFile, sent)
     const wf = async (r: { content: string }) => (written.push(r.content), { ok: true as const })
     setWinApi({ ...origWindowApi, fs: { ...origWindowApi?.fs, writeFile: wf } })
     const entry = { area: 'unstaged' as const, path: rel, status: 'modified' as const }
-    const src = capSrc(gSt(), combFile, entry)
+    const src = (seedStore(combFile, sent), capSrc(gSt(), combFile, entry))
     const opRes = { filePath: '/code/app/new.ts', worktreePath: '/code/app' }
     const op = acquireEditorFileOperation(gSt, combFile, opRes)
     const sF = { key: `unstaged:${rel}`, dirty: false, collapsed: false, loading: false }
@@ -804,8 +808,7 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
     const eA = [h.edits, latestSec.modifiedContent, cMod.getLineContent(1)]
     const eExp = [0, typedBody, 'header', `\uFEFF${typedBody}`]
     expect([...eA, gvb(cMod)]).toEqual(eExp)
-    let saved = false
-    await act(async () => void (saved = await runSave!()))
+    const saved = await act(async () => runSave!())
     await waitFor(() => expect(latestSec.dirty).toBe(false))
     const sD = latestSec.diffResult?.kind === 'text' ? latestSec.diffResult.modifiedContent : null
     const sSnap = [saved, written, latestSec.modifiedContent, sD, gvb(cMod)]
@@ -816,13 +819,11 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
       const hook = renderHook(() => useCombSection(latestSec, combFile.id))
       let [avail, ok] = [false, false]
       const [gSel, onAv] = [() => sel, (v: boolean) => void (avail = v)]
-      const host = makeHost(m, gSel, onAv)
       const getMeta = () => combinedMeta(hook.result.current, 'unstaged')
-      const bind = bindIC({ editor: host, dismissOffer: vf, getMeta })
+      const bind = bindIC({ editor: makeHost(m, gSel, onAv), dismissOffer: vf, getMeta })
       try {
         act(() => (gSt().closeInlineChatFloatingWindow(), bind.syncAvailability({ exact: true })))
-        act(() => void (ok = bind.trigger()))
-        const dr = gSt().inlineChatFloatingWindow
+        const dr = (act(() => void (ok = bind.trigger())), gSt().inlineChatFloatingWindow)
         const ready = dr?.mode === 'draft' && canSubmitInlineChatDraft(dr)
         expect([avail, ok, ready]).toEqual([true, true, true])
         await act(async () => (dr?.mode === 'draft' ? submitInlineChat(dr, prompt) : undefined))
