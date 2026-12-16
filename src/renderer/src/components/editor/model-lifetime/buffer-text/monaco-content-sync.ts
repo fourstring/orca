@@ -46,10 +46,7 @@ function applyDiffModifiedUpdate(
 ): void {
   const ed = diffEd.getModifiedEditor()
   const mod = ed.getModel()
-  if (!mod) {
-    return
-  }
-  if (!editable) {
+  if (!mod || !editable) {
     syncDiffModifiedModelContent(mod, text, draft)
     return
   }
@@ -106,10 +103,14 @@ export function matchesPendingControlledModified(
 
 export type DiffModifiedSyncTarget = { readonly modifiedContent: string; readonly isDraft: boolean }
 
-function resetModelValueKeepingEol(model: TextModel, encoded: string): void {
-  const eol = model.getEndOfLineSequence()
-  model.setValue(encoded)
-  model.setEOL(eol)
+function detectLineEnding(content: string): '\r\n' | '\n' | null {
+  const firstBreak = content.search(/\r\n|\n|\r/)
+  return firstBreak === -1 ? null : content.startsWith('\r\n', firstBreak) ? '\r\n' : '\n'
+}
+
+function normalizeLineEndings(content: string, eol: '\r\n' | '\n'): string {
+  const sep = eol === '\r\n' ? /\r(?!\n)|(?<!\r)\n/g : /\r\n|\r|\n/g
+  return eol === '\n' && !content.includes('\r') ? content : content.replace(sep, eol)
 }
 
 function resolveModelTarget(m: TextModel, content: string, keepBom: boolean, cur: string): string {
@@ -128,12 +129,19 @@ export function syncDiffModifiedModelContent(
     return false
   }
   const hasDiskBom = !isDraft && modifiedContent.charCodeAt(0) === 0xfeff
-  const target = resolveModelTarget(model, modifiedContent, !hasDiskBom, model.getValue())
+  const raw = hasDiskBom ? modifiedContent.slice(1) : modifiedContent
+  const incomingEol = detectLineEnding(raw)
+  const target = incomingEol ? normalizeLineEndings(raw, incomingEol) : raw
   const encoded = hasDiskBom ? `\uFEFF${target}` : encodeMonacoModelInitialContent(target, isDraft)
-  if (model.getValue() === target && (!hasDiskBom || model.getValue(undefined, true) === encoded)) {
+  const eolMatches = incomingEol === null || model.getEOL() === incomingEol
+  const bomMatches = isDraft || model.getValue(undefined, true) === encoded
+  if (eolMatches && model.getValue() === target && bomMatches) {
     return false
   }
-  resetModelValueKeepingEol(model, encoded)
+  model.setValue(encoded)
+  if (incomingEol !== null) {
+    model.setEOL(incomingEol === '\r\n' ? 1 : 0)
+  }
   return true
 }
 
@@ -189,23 +197,15 @@ export function bindEditableDiffModifiedModelSync(args: {
 }
 
 export function normalizeToModelEol(content: string, model: TextModel, cur: string): string {
-  const eol = model.getEOL()
+  const eol = model.getEOL() === '\r\n' ? '\r\n' : '\n'
   // Compare normalized EOLs because Monaco cannot retain the filesystem’s raw line endings.
-  if ((eol === '\n' && !content.includes('\r')) || content === cur) {
-    return content
-  }
-  const separators = eol === '\r\n' ? /\r(?!\n)|(?<!\r)\n/g : /\r\n|\r|\n/g
-  return content.replace(separators, eol)
+  return content === cur ? content : normalizeLineEndings(content, eol)
 }
 
 /** A model without line breaks takes the ending of incoming text that has them, as a fresh load would. */
 function adoptIncomingLineEnding(model: TextModel, content: string): void {
-  const firstBreak = content.search(/\r\n|\n|\r/)
-  if (firstBreak === -1 || model.getLineCount() > 1) {
-    return
-  }
-  const eol = content.startsWith('\r\n', firstBreak) ? '\r\n' : '\n'
-  if (model.getEOL() !== eol) {
+  const eol = model.getLineCount() > 1 ? null : detectLineEnding(content)
+  if (eol !== null && model.getEOL() !== eol) {
     // Literal EndOfLineSequence values (LF = 0, CRLF = 1) keep this free of the Monaco runtime.
     model.setEOL(eol === '\r\n' ? 1 : 0)
   }
@@ -241,7 +241,9 @@ function replaceModelContent(
 ): void {
   if (mode === 'reset-history') {
     // setValue drops undo entries that describe replaced text, but re-detects the EOL from it.
-    resetModelValueKeepingEol(model, encodeMonacoModelInitialContent(content, true))
+    const eol = model.getEndOfLineSequence()
+    model.setValue(encodeMonacoModelInitialContent(content, true))
+    model.setEOL(eol)
     return
   }
   const fullRange = model.getFullModelRange()
