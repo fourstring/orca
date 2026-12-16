@@ -108,6 +108,7 @@ export function ChangesModeView({
           originalModelKey={originalModelKey}
           originalContent={dc.originalContent}
           modifiedContent={modifiedContent}
+          modifiedContentIsDraft={Boolean(hasEditBuffer)}
           inlineChatBaselineText={
             targetFreshness.modifiedBaselineTrusted
               ? (targetFreshness.chosenModifiedBaselineText ?? baselineContent ?? null)

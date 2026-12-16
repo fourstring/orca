@@ -1,9 +1,58 @@
 import type { editor } from 'monaco-editor'
 import { stripLeadingUtf8Bom } from '../../../../../../shared/inline-chat/inline-chat-path-validation'
+import {
+  beginProgrammaticContentSync,
+  endProgrammaticContentSync
+} from './monaco-programmatic-sync'
 
-export type MonacoContentSyncMode = 'undoable' | 'read-only-live-tail'
+export type MonacoContentSyncMode = 'undoable' | 'undoable-draft' | 'read-only-live-tail'
 /** Mount-only: a stale retained model's undo entries describe text that no longer exists. */
 type MonacoMountSyncMode = MonacoContentSyncMode | 'reset-history'
+
+/** Prefix a draft starting with literal U+FEFF so Monaco createModel/setValue absorbs only the synthetic BOM. */
+export function encodeMonacoModelInitialContent(content: string, isDraft: boolean): string {
+  return isDraft && content.charCodeAt(0) === 0xfeff ? `\uFEFF${content}` : content
+}
+
+export function resolveDiffControlledModified(
+  modifiedContent: string,
+  mountedAndEditable: boolean,
+  isDraft: boolean
+): string {
+  if (mountedAndEditable) {
+    return isDraft ? modifiedContent : stripLeadingUtf8Bom(modifiedContent)
+  }
+  return encodeMonacoModelInitialContent(modifiedContent, isDraft)
+}
+
+export function matchesPendingControlledModified(
+  pending: string | null,
+  model: editor.ITextModel | null,
+  currentContent: string
+): boolean {
+  if (pending === null) {
+    return false
+  }
+  return currentContent === (model ? normalizeToModelEol(pending, model, currentContent) : pending)
+}
+
+/** Restore a BOM-less draft onto a kept diff model after reset-history mount sync strips leading U+FEFF. */
+export function syncKeptDiffDraftOnMount(
+  model: editor.ITextModel | null,
+  draftContent: string,
+  isDraft: boolean
+): void {
+  if (!isDraft || !model) {
+    return
+  }
+  const draft = normalizeToModelEol(draftContent, model, model.getValue())
+  if (model.getValue() === draft) {
+    return
+  }
+  const eol = model.getEndOfLineSequence()
+  model.setValue(encodeMonacoModelInitialContent(draft, true))
+  model.setEOL(eol)
+}
 
 export function normalizeToModelEol(
   content: string,
@@ -72,7 +121,7 @@ function replaceModelContent(
     return
   }
   const fullRange = model.getFullModelRange()
-  const viewState = mode === 'undoable' ? editorInstance.saveViewState() : null
+  const viewState = mode !== 'read-only-live-tail' ? editorInstance.saveViewState() : null
   applyModelEdit(editorInstance, model, { range: fullRange, text: content }, mode, withUndoStops)
   if (viewState) {
     editorInstance.restoreViewState(viewState)
@@ -91,11 +140,8 @@ export function syncContentOnMount(
     return false
   }
   const modelContent = currentContentSnapshot ?? model.getValue()
-  // Match raw content before BOM stripping so BOM-less dirty drafts keep literal leading U+FEFF.
-  if (normalizeToModelEol(content, model, modelContent) === modelContent) {
-    return false
-  }
-  const syncedContent = mode === 'reset-history' ? content : stripLeadingUtf8Bom(content)
+  const syncedContent =
+    mode === 'reset-history' || mode === 'undoable-draft' ? content : stripLeadingUtf8Bom(content)
   adoptIncomingLineEnding(model, syncedContent)
   const normalizedContent = normalizeToModelEol(syncedContent, model, modelContent)
   if (modelContent === normalizedContent) {
@@ -117,10 +163,7 @@ export function syncContentUpdate(
     return
   }
   const currentContent = model.getValue()
-  if (normalizeToModelEol(content, model, currentContent) === currentContent) {
-    return
-  }
-  const syncedContent = stripLeadingUtf8Bom(content)
+  const syncedContent = mode === 'undoable-draft' ? content : stripLeadingUtf8Bom(content)
   adoptIncomingLineEnding(model, syncedContent)
   const normalizedContent = normalizeToModelEol(syncedContent, model, currentContent)
   if (currentContent === normalizedContent) {
@@ -154,4 +197,37 @@ export function syncContentUpdate(
     return
   }
   replaceModelContent(editorInstance, model, currentContent, normalizedContent, mode, true)
+}
+
+/** Reconcile a leading-U+FEFF string whose draft-vs-disk interpretation flipped without changing content. */
+export function syncContentOnModeChange(
+  editorInstance: editor.IStandaloneCodeEditor | null,
+  modelKey: string,
+  content: string,
+  mode: MonacoContentSyncMode,
+  prevModeRef: { current: MonacoContentSyncMode },
+  canPush: () => boolean,
+  lastSyncedContentRef: { current: string },
+  isApplyingProgrammaticContentRef: { current: boolean }
+): void {
+  const prev = prevModeRef.current
+  prevModeRef.current = mode
+  if (
+    prev === mode ||
+    content.charCodeAt(0) !== 0xfeff ||
+    !editorInstance ||
+    editorInstance.getModel()?.uri.toString() !== modelKey ||
+    !canPush()
+  ) {
+    return
+  }
+  beginProgrammaticContentSync(modelKey)
+  isApplyingProgrammaticContentRef.current = true
+  try {
+    syncContentUpdate(editorInstance, content, mode)
+    lastSyncedContentRef.current = content
+  } finally {
+    isApplyingProgrammaticContentRef.current = false
+    endProgrammaticContentSync(modelKey)
+  }
 }

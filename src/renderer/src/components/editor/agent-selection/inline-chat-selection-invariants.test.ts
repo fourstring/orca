@@ -18,10 +18,7 @@ import { revealInlineChatAnchorViaRegisteredSurface } from '@/components/inline-
 import { useInlineChatDrawerController } from '@/components/inline-chat/use-inline-chat-drawer-controller'
 import { useInlineChatProjectionSource } from '@/components/inline-chat/use-inline-chat-floating-projection'
 import { submitInlineChat } from '@/components/inline-chat/inline-chat-send'
-import {
-  canSubmitInlineChatDraft,
-  matchesInlineChatDraftSource
-} from '@/components/inline-chat/inline-chat-submit-selection'
+import * as submitSel from '@/components/inline-chat/inline-chat-submit-selection'
 import { useSectionNavigation } from '../combined-diff/scroll-viewport/combined-diff-section-list'
 import * as contentSync from '../model-lifetime/buffer-text/monaco-content-sync'
 import { useMonacoContentSyncBridge } from '../model-lifetime/buffer-text/use-monaco-content-sync-bridge'
@@ -114,22 +111,14 @@ describe('combined diff reveal lifecycle', () => {
     node.getBoundingClientRect = () =>
       DOMRect.fromRect({ y: -viewport.scrollTop, height: measured })
     let model = { getLineCount: () => 100 }
-    const pane = {
-      getContentHeight: () => 4000,
-      getScrollTop: () => 0,
-      getTopForLineNumber: () => 2000,
-      setSelection: () => void (unfolded = true),
-      revealLineInCenter: () => {},
-      focus: () => void (focused = true),
-      getContainerDomNode: () => node,
-      getModel: () => model,
-      getVisibleRanges: () => (visible ? [{ startLineNumber: 10, endLineNumber: 30 }] : [])
-    }
-    const diff = {
-      getLineChanges: () => (ready ? [] : N),
-      getOriginalEditor: () => pane,
-      getModifiedEditor: () => pane
-    }
+    const p1 = { getContentHeight: () => 4000, getScrollTop: () => 0 }
+    const p2 = { getTopForLineNumber: () => 2000, setSelection: () => void (unfolded = true) }
+    const p3 = { revealLineInCenter: () => {}, focus: () => void (focused = true) }
+    const p4 = { getContainerDomNode: () => node, getModel: () => model }
+    const vr = () => (visible ? [{ startLineNumber: 10, endLineNumber: 30 }] : [])
+    const pane = { ...p1, ...p2, ...p3, ...p4, getVisibleRanges: vr }
+    const [gP, gL] = [() => pane, () => (ready ? [] : N)]
+    const diff = { getLineChanges: gL, getOriginalEditor: gP, getModifiedEditor: gP }
     const rev = (r = request, sbs = true) => diffProps.revealDiffInlineChatAnchor(diff, r, sbs)
     try {
       const canceled = { handled: false, reason: 'unavailable' }
@@ -193,18 +182,19 @@ function makeMonacoEditor(
   lines: readonly string[],
   primary: PrimarySel | null,
   languageId = 'typescript'
-): monacoReader.MonacoPrimarySelectionEditorLike & { getSelections: () => PrimarySel[] } {
+) {
   const fullText = lines.join('\n')
   const secondary = sel(lines.length, 1, lines.length, (lines.at(-1)?.length ?? 0) + 1)
-  const model = {
+  const m1 = {
     getLineCount: () => lines.length,
-    getLineMaxColumn: (n: number) => (lines[n - 1]?.length ?? 0) + 1,
-    getValueLengthInRange: (r: Omit<PrimarySel, 'isEmpty'>) => rangeTextFromLines(lines, r).length,
-    getValueInRange: (r: Omit<PrimarySel, 'isEmpty'>) => rangeTextFromLines(lines, r),
-    getLanguageId: () => languageId,
-    getValue: () => fullText,
-    getValueLength: () => fullText.length
+    getLineMaxColumn: (n: number) => (lines[n - 1]?.length ?? 0) + 1
   }
+  const m2 = {
+    getValueLengthInRange: (r: Omit<PrimarySel, 'isEmpty'>) => rangeTextFromLines(lines, r).length
+  }
+  const m3 = { getValueInRange: (r: Omit<PrimarySel, 'isEmpty'>) => rangeTextFromLines(lines, r) }
+  const m4 = { getLanguageId: () => languageId, getValue: () => fullText }
+  const model = { ...m1, ...m2, ...m3, ...m4, getValueLength: () => fullText.length }
   const getPos = (p: { lineNumber: number; column: number }) => ({
     top: (p.lineNumber - 1) * 20,
     left: (p.column - 1) * 8,
@@ -222,16 +212,10 @@ const pb1 = { isVirtualizedPreview: false, isSingleBlock: true, isCodeBlock: fal
 const pb2 = { firstBlockLines: N, lastBlockLines: N, outerFirstLines: N, outerLastLines: N }
 const pb3 = { virtualFirstLines: N, virtualLastLines: N, mdBlockStartLine: N, mdBlockEndLine: N }
 const pb = { ...pb1, ...pb2, ...pb3, domLastBlockNormalized: N }
-const pc = (
-  content: string,
-  t: string,
-  occ: number,
-  domBeforeNormalized: string,
-  domFirstBlockNormalized: string | null,
-  extra: Partial<PreviewCoordsArg> = {}
-) => {
+type PcA = [string, string, number, string, string | null, Partial<PreviewCoordsArg>?]
+const pc = (...[content, t, occ, domB, domF, extra = {}]: PcA) => {
   const a = { content, selectedVisibleText: t, normalizedNeedle: t, occurrence: occ }
-  const d = { domBeforeNormalized, domFirstBlockNormalized }
+  const d = { domBeforeNormalized: domB, domFirstBlockNormalized: domF }
   return resolveMarkdownPreviewSourceCoordinates({ ...pb, ...a, ...d, ...extra })
 }
 
@@ -328,14 +312,11 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
 
   it('verifies Preview DOM-to-source alignment, rejects context-dependent ref slices, and preserves valid Markdown shapes', () => {
     const span = (startLine: number, endLine = startLine) => ({ startLine, endLine })
-    const block = (s: number, e = s, outer = span(s, e)) => ({
-      firstBlockLines: span(s, e),
-      lastBlockLines: span(s, e),
-      outerFirstLines: outer,
-      outerLastLines: outer,
-      mdBlockStartLine: s,
-      mdBlockEndLine: e
-    })
+    const block = (s: number, e = s, outer = span(s, e)) => {
+      const [sp, o] = [span(s, e), { outerFirstLines: outer, outerLastLines: outer }]
+      const b = { firstBlockLines: sp, lastBlockLines: sp, mdBlockStartLine: s, mdBlockEndLine: e }
+      return { ...b, ...o }
+    }
     // 1. Large virtualized doc with external ref def: isolated slice must refuse rather than anchoring hidden `[source]` cols 7-13.
     const fillerLine = 'Lorem ipsum dolor sit amet consectetur adipiscing elit 1234567890.\n\n'
     const hugeRefDoc = `[See][source] then source\n\n${fillerLine.repeat(15_100)}[source]: https://example.org\n`
@@ -385,11 +366,11 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
     const bodyOnly = extractFrontMatter(fullWithFrontmatter)?.body ?? fullWithFrontmatter
     const root = document.createElement('div')
     document.body.appendChild(root)
+    const exts = createRichMarkdownExtensions({ codec })
+    const e1 = { element: root, extensions: exts, contentType: 'markdown' as const }
     const editor = new Editor({
-      element: root,
-      extensions: createRichMarkdownExtensions({ codec }),
-      content: encodeRawMarkdownHtmlForRichEditor(bodyOnly, codec),
-      contentType: 'markdown'
+      ...e1,
+      content: encodeRawMarkdownHtmlForRichEditor(bodyOnly, codec)
     })
     try {
       let [bodyFrom, bodyTo] = [-1, -1]
@@ -425,16 +406,13 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
   })
 
   it('omits dirtyBuffer on read-only sides, refuses missing/oversized dirty text, and keeps compact hunks', () => {
+    const db1 = {
+      viewTarget: { kind: 'working-tree' as const, headSha: HEAD_SHA },
+      isDiffOriginalSide: false
+    }
+    const db2 = { isDirty: true, baselineText: 'old', liveText: null, range: rng(1, 1, 1, 5) }
     const dirtyBuf = (o: Partial<Parameters<typeof opener.buildInlineChatDirtyBufferSafely>[0]>) =>
-      opener.buildInlineChatDirtyBufferSafely({
-        viewTarget: { kind: 'working-tree', headSha: HEAD_SHA },
-        isDiffOriginalSide: false,
-        isDirty: true,
-        baselineText: 'old',
-        liveText: null,
-        range: rng(1, 1, 1, 5),
-        ...o
-      })
+      opener.buildInlineChatDirtyBufferSafely({ ...db1, ...db2, ...o })
     const empty = { ok: true, dirtyBuffer: undefined }
     expect(dirtyBuf({ viewTarget: { kind: 'commit', commitSha: COMMIT_SHA } })).toEqual(empty)
     expect(dirtyBuf({ isDiffOriginalSide: true })).toEqual(empty)
@@ -473,12 +451,9 @@ describe('real Monaco bare-CR inline-chat proof invariants', () => {
   const noop = () => ({ dispose: () => {} })
   const bH1 = { saveViewState: () => N, restoreViewState: () => {}, addAction: noop }
   const bH2 = { onDidFocusEditorText: noop, onDidFocusEditorWidget: noop }
-  const baseHost = {
-    ...bH1,
-    ...bH2,
-    getContainerDomNode: () => document.createElement('div'),
-    getScrolledVisiblePosition: () => ({ top: 1, left: 1, height: 18 })
-  }
+  const bH3 = { getContainerDomNode: () => document.createElement('div') }
+  const bH4 = { getScrolledVisiblePosition: () => ({ top: 1, left: 1, height: 18 }) }
+  const baseHost = { ...bH1, ...bH2, ...bH3, ...bH4 }
   type M = monaco.editor.ITextModel
   const mkHost = (m: M, getSelection: () => monaco.Selection, onAvail: (v: boolean) => void) => {
     const createContextKey = <T extends monaco.editor.ContextKeyValue>(_k: string, _v: T) => ({
@@ -497,12 +472,8 @@ describe('real Monaco bare-CR inline-chat proof invariants', () => {
     const view = { activeView: 'terminal' as const, openFiles: [f] }
     const repo = { id: repoId, path: repoPath, displayName: 'repo', addedAt: 0, badgeColor: '#000' }
     const caps = { local: { supported: true, supportsIndexProof: true } }
-    const hooks = {
-      resolveInlineChatFile: () => new Promise<never>(() => {}),
-      ensureInlineChatRepoSubscribed: () => () => {},
-      createInlineChat: fn,
-      reanchorInlineChat: fn
-    }
+    const h1 = { resolveInlineChatFile: () => new Promise<never>(() => {}), createInlineChat: fn }
+    const hooks = { ...h1, ensureInlineChatRepoSubscribed: () => () => {}, reanchorInlineChat: fn }
     const sA = { ...nav, ...view, ...hooks, repos: [repo], worktreesByRepo: { [repoId]: [wt] } }
     useAppStore.setState({ ...sA, inlineChatCapabilitiesByHost: caps })
   }
@@ -536,14 +507,9 @@ describe('real Monaco bare-CR inline-chat proof invariants', () => {
         .getState()
         .setGitStatus(wtId, { head: HEAD_SHA, conflictOperation: 'unknown', entries })
       const bins = { originalIsBinary: false as const, modifiedIsBinary: false as const }
-      const diff = {
-        kind: 'text' as const,
-        originalContent: original ? rawBody : 'foo first\n',
-        modifiedContent: original ? 'bar\n' : rawBody,
-        ...bins,
-        headSha: HEAD_SHA,
-        indexOid
-      }
+      const [oTxt, mTxt] = [original ? rawBody : 'foo first\n', original ? 'bar\n' : rawBody]
+      const dA = { kind: 'text' as const, originalContent: oTxt, modifiedContent: mTxt, ...bins }
+      const diff = { ...dA, headSha: HEAD_SHA, indexOid }
       const side = original ? ('original' as const) : ('modified' as const)
       const state = useAppStore.getState()
       let drawer
@@ -576,46 +542,27 @@ describe('real Monaco bare-CR inline-chat proof invariants', () => {
       expect(disabled).toBe(true)
       const model = mkModel(rawBody)
       let available = false
-      const editor = mkHost(
-        model,
-        () => new monaco.Selection(line, 1, line, 4),
-        (v) => (available = v)
-      )
+      const gS = () => new monaco.Selection(line, 1, line, 4)
+      const editor = mkHost(model, gS, (v) => (available = v))
       const viewTarget = original ? drawer.originalViewTarget : drawer.primaryViewTarget
       const d1 = { relativePath: rel, modelOwnerKey: baseFile.id, worktreeId: wtId }
       const d2 = { viewStateId: drawer.viewStateId, fileRepoHeadSha: HEAD_SHA }
       const d3 = { effectiveSideBySide: true, baseDisabled: false }
-      const d4 = {
-        originalDisabled: drawer.originalTargetStale,
-        modifiedDisabled: drawer.primaryTargetStale,
-        baselineText: drawer.primaryTargetStale ? N : rawBody
-      }
+      const [oSt, mSt] = [drawer.originalTargetStale, drawer.primaryTargetStale]
+      const d4 = { originalDisabled: oSt, modifiedDisabled: mSt, baselineText: mSt ? N : rawBody }
       const c1 = { fileId: drawer.fileId, section: drawer.section, viewTarget }
-      const c2 = {
-        combinedSectionArea: area,
-        liveText: original ? undefined : drawer.liveText,
-        baselineText: original ? rawBody : drawer.baselineText,
-        isDirty: !original && drawer.sectionDirty,
-        disabled
-      }
+      const cA = { combinedSectionArea: area, liveText: original ? undefined : drawer.liveText }
+      const c2 = { ...cA, baselineText: original ? rawBody : drawer.baselineText, disabled }
+      const c3 = { ...c1, ...c2, isDirty: !original && drawer.sectionDirty }
       const dMeta = diffProps.buildDiffViewerInlineChatSelectionMeta({ ...d1, ...d2, ...d3, ...d4 })
       const inlineChat =
-        scope === 'single'
-          ? dMeta[original ? 'originalInlineChat' : 'modifiedInlineChat']
-          : { ...c1, ...c2 }
+        scope === 'single' ? dMeta[original ? 'originalInlineChat' : 'modifiedInlineChat'] : c3
       const mBase = { relativePath: drawer.filePath, languageId: lang, side, worktreeId: wtId }
       const mExtra = { viewStateId: drawer.viewStateId, sectionKey: drawer.sectionKey }
-      const gMeta = () => ({
-        ...mBase,
-        ...mExtra,
-        effectiveDiffLayout: 'side-by-side' as const,
-        inlineChat
-      })
-      const binding = installMonacoInlineChatActionBinding({
-        editor,
-        dismissOffer: () => {},
-        getMeta: gMeta
-      })
+      const [eLay, noOp] = ['side-by-side' as const, () => {}]
+      const gMeta = () => ({ ...mBase, ...mExtra, effectiveDiffLayout: eLay, inlineChat })
+      const bCfg = { editor, dismissOffer: noOp, getMeta: gMeta }
+      const binding = installMonacoInlineChatActionBinding(bCfg)
       try {
         expect(model.getLineCount()).toBe(3)
         expect(model.getValue(undefined, true)).toBe(rawBody.replace('\r', '\n'))
@@ -631,17 +578,11 @@ describe('real Monaco bare-CR inline-chat proof invariants', () => {
         const outcome = await act(async () => ctrl.current.handleReanchorAnchor(rItem))
         expect(outcome.outcome).toBe(original ? 'no-selection' : 'forbidden')
         const captured = monacoReader.readMonacoPrimaryInlineChatSelection(editor, mBase)!
-        const ctx = {
-          fileId: drawer.fileId,
-          section: drawer.section,
-          viewTarget,
-          baselineText: rawBody
-        }
-        const pArg = { viewStateId: drawer.viewStateId, selection: captured, context: ctx }
-        const res = opener.resolveVerifiedInlineChatSelectionPayload({
-          ...pArg,
-          expectedBufferText: model.getValue(undefined, true)
-        })
+        const cB = { fileId: drawer.fileId, section: drawer.section, viewTarget }
+        const pA = { viewStateId: drawer.viewStateId, selection: captured }
+        const expT = model.getValue(undefined, true)
+        const pB = { ...pA, context: { ...cB, baselineText: rawBody }, expectedBufferText: expT }
+        const res = opener.resolveVerifiedInlineChatSelectionPayload(pB)
         expect(res).toBeNull()
         expect(sent).toEqual([])
       } finally {
@@ -655,11 +596,8 @@ describe('real Monaco bare-CR inline-chat proof invariants', () => {
     const bomSha = '6f8efea66b21fd36ee7c2df6c4d3c64bb02bdfdcda060574aa2a3312050b9a9d'
     const dblSha = '54e20815bbb06af79c814550590d56f464d8327106a7ff02ff29f2671ec1e7d3'
     const [model, dblModel] = [mkModel(bomBody), mkModel(dblBom)]
-    const [s2, s1, no] = [
-      new monaco.Selection(2, 1, 2, 4),
-      new monaco.Selection(1, 2, 1, 5),
-      () => {}
-    ]
+    const [s2, s1] = [new monaco.Selection(2, 1, 2, 4), new monaco.Selection(1, 2, 1, 5)]
+    const no = () => {}
     let [selection, avail, edits, content] = [s2, false, 0, bomBody]
     model.onDidChangeContent(() => void (edits += 1))
     const onAv = (v: boolean) => void (avail = v)
@@ -730,7 +668,7 @@ describe('real Monaco bare-CR inline-chat proof invariants', () => {
       let ok = false
       act(() => void (ok = binding.trigger()))
       const draft = useAppStore.getState().inlineChatFloatingWindow
-      const ready = draft?.mode === 'draft' && canSubmitInlineChatDraft(draft)
+      const ready = draft?.mode === 'draft' && submitSel.canSubmitInlineChatDraft(draft)
       expect([avail, ok, ready]).toEqual([true, true, true])
       if (draft?.mode === 'draft') {
         await act(async () => submitInlineChat(draft, prompt))
@@ -762,20 +700,17 @@ describe('real Monaco bare-CR inline-chat proof invariants', () => {
       const hunks = opener.buildInlineChatDirtyBufferSafely({ ...h1, ...h2 })
       const hDb = hunks.ok && hunks.dirtyBuffer?.kind === 'hunks' && hunks.dirtyBuffer
       expect(hDb && hDb.selectedLines[0]).toBe('foo typed')
-      const readM = (m: M, s: monaco.Selection, side?: 'original') => {
-        const hostM = mkHost(m, () => s, no)
-        return monacoReader.readMonacoPrimaryInlineChatSelection(
-          hostM,
+      const readM = (m: M, s: monaco.Selection, side?: 'original') =>
+        monacoReader.readMonacoPrimaryInlineChatSelection(
+          mkHost(m, () => s, no),
           side ? { ...meta, side } : meta
         )!
-      }
       type Ctx = opener.OpenInlineChatFromSelectionArgs['context']
       const payM = (m: M, selection: monacoReader.CapturedInlineChatSelection, context: Ctx) => {
-        const expectedBufferText = m.getValue()
+        const b1 = { viewStateId: id, selection, context, expectedBufferText: m.getValue() }
         const expectedBufferWithBomText = m.getValue(undefined, true)
-        const base = { viewStateId: id, selection, context, expectedBufferText }
         return opener.resolveVerifiedInlineChatSelectionPayload({
-          ...base,
+          ...b1,
           expectedBufferWithBomText
         })
       }
@@ -803,13 +738,69 @@ describe('real Monaco bare-CR inline-chat proof invariants', () => {
       mDbl.applyEdits([{ range: new monaco.Range(2, 5, 2, 10), text: 'typed' }])
       const eBuf = mDbl.getValue()
       const dEd2 = asEd(mkHost(mDbl, () => s2, no))
-      const dChg = contentSync.syncContentOnMount(dEd2, eBuf, 'undoable', eBuf)
+      const dChg = contentSync.syncContentOnMount(dEd2, eBuf, 'undoable-draft', eBuf)
       const dExp = [false, '\uFEFFheader', '\uFEFFheader\nfoo typed\n']
       expect([dChg, mDbl.getLineContent(1), eBuf]).toEqual(dExp)
       act(() => (st.setEditorDraft(id, eBuf), st.markFileDirty(id, true)))
       const dblCtx = { fileId: id, baselineText: '\uFEFF\uFEFFheader\nfoo other\n' }
       const dFull = { kind: 'full', content: eBuf }
       expect(payM(mDbl, readM(mDbl, s2), dblCtx)?.dirtyBuffer).toEqual(dFull)
+      // R9-F1: split-pane bridge undoable-draft (double-BOM & inserted U+FEFF), defaultValue, mode-flip & Scenario Z Discard.
+      type SyncM = contentSync.MonacoContentSyncMode
+      const m2B = mkModel('\uFEFF\uFEFFheader\nfoo other\n')
+      const ed2B = asEd(mkHost(m2B, () => s2, no))
+      const init2B: { text: string; mode: SyncM } = {
+        text: '\uFEFF\uFEFFheader\nfoo other\n',
+        mode: 'undoable'
+      }
+      const br2B = renderHook(
+        ({ text, mode }: { text: string; mode: SyncM }) => {
+          const [edR, cR, mR] = [useRef<typeof ed2B | null>(ed2B), useRef(text), useRef(mode)]
+          cR.current = text
+          mR.current = mode
+          const b1 = { editorRef: edR, mountedEditor: ed2B, content: text, contentRef: cR }
+          const b2 = { contentSyncModeRef: mR, modelKey: m2B.uri.toString(), fileId: id }
+          return useMonacoContentSyncBridge({ ...b1, ...b2, onContentChange: no })
+        },
+        { initialProps: init2B }
+      )
+      const dCompat = (m: M, live: string, base: string) => {
+        const el = { ...mElig, isDirty: true, liveText: live, baselineText: base }
+        return opener.isInlineChatBufferCompatibleWithSource(m.getValue(), el)
+      }
+      br2B.rerender({ text: eBuf, mode: 'undoable-draft' })
+      const c2B = dCompat(m2B, eBuf, '\uFEFF\uFEFFheader\nfoo other\n')
+      expect([m2B.getLineContent(1), m2B.getValue(), c2B]).toEqual(['\uFEFFheader', eBuf, true])
+      br2B.unmount()
+      const m2BI = mkModel('header\nfoo other\n')
+      const ed2BI = asEd(mkHost(m2BI, () => s2, no))
+      contentSync.syncContentUpdate(ed2BI, bomBody, 'undoable-draft')
+      const biAct = [
+        m2BI.getLineContent(1),
+        m2BI.getValue(),
+        dCompat(m2BI, bomBody, 'header\nfoo other\n')
+      ]
+      expect(biAct).toEqual(['\uFEFFheader', bomBody, true])
+      // Scenario Z Discard: raw disk BOM ('undoable') removes bogus literal U+FEFF on update & remount.
+      contentSync.syncContentUpdate(ed2BI, bomBody, 'undoable')
+      const mZ = mkModel(contentSync.encodeMonacoModelInitialContent(bomBody, true))
+      const zEd = asEd(mkHost(mZ, () => s2, no))
+      const zChg = contentSync.syncContentOnMount(zEd, bomBody, 'undoable', mZ.getValue())
+      const mFirst = mkModel(contentSync.encodeMonacoModelInitialContent(eBuf, true))
+      const mFlip = mkModel(bomBody)
+      const [fEd, fK, okT] = [asEd(mkHost(mFlip, () => s2, no)), mFlip.uri.toString(), () => true]
+      const pmR: { current: SyncM } = { current: 'undoable' }
+      const [lsR, apR] = [{ current: bomBody }, { current: false }]
+      const doFlip = (m: SyncM) =>
+        contentSync.syncContentOnModeChange(fEd, fK, bomBody, m, pmR, okT, lsR, apR)
+      doFlip('undoable-draft')
+      const flipDraft = mFlip.getValue()
+      doFlip('undoable')
+      const zA = [m2BI.getLineContent(1), m2BI.getValue(), zChg, mZ.getLineContent(1)]
+      const zB = [mFirst.getValue(), flipDraft, mFlip.getValue()]
+      const zE1 = ['header', 'header\nfoo other\n', true, 'header']
+      const zE2 = [eBuf, bomBody, 'header\nfoo other\n']
+      expect([...zA, ...zB]).toEqual([...zE1, ...zE2])
       // R8-F4: dirty double-BOM & literal U+FEFF line-1 1:2-1:5 capture + submit (full & >1 MiB hunks).
       const [f4B, bigB] = ['\uFEFF\uFEFFfoo bar\nline2\n', `\uFEFF\uFEFFfoo bar\nline2\n${filler}`]
       const [mF4, mIns, mBig] = [f4B, 'foo bar\nline2\n', bigB].map(mkModel)
@@ -829,8 +820,15 @@ describe('real Monaco bare-CR inline-chat proof invariants', () => {
         const dA = { range: s.range, selectedRawText: 'foo', dirtyBuffer: p.dirtyBuffer }
         const dS = { ...dA, viewTarget: wt, section: undefined, proof: prf, surfaceKind: sk }
         const src = { ...sBase, baselineText: base }
-        const okD = matchesInlineChatDraftSource(dS, src, { isDirty: true, liveText: live })
-        return [p.dirtyBuffer, w?.mode === 'draft' && canSubmitInlineChatDraft(w), okD] as const
+        const okD = submitSel.matchesInlineChatDraftSource(dS, src, {
+          isDirty: true,
+          liveText: live
+        })
+        return [
+          p.dirtyBuffer,
+          w?.mode === 'draft' && submitSel.canSubmitInlineChatDraft(w),
+          okD
+        ] as const
       }
       expect(chkL1(mF4, f4B)).toEqual([{ kind: 'full', content: mF4.getValue() }, true, true])
       const insExp = [{ kind: 'full', content: mIns.getValue() }, true, true]

@@ -42,8 +42,7 @@ import { useMonacoTheme } from '@/lib/editor/appearance/use-monaco-theme'
 import { cn } from '@/lib/class-names'
 import { wholeFileDiffTintClass } from './whole-file-diff-tint'
 import { syncKeptDiffModelsOnMount } from './diff-kept-model-content-sync'
-import { stripLeadingUtf8Bom } from '../../../../../../shared/inline-chat/inline-chat-path-validation'
-import { normalizeToModelEol } from '../../model-lifetime/buffer-text/monaco-content-sync'
+import * as contentSync from '../../model-lifetime/buffer-text/monaco-content-sync'
 import { useDiffViewerComments } from './use-diff-viewer-comments'
 import { useDiffViewerLspProjection } from './use-diff-viewer-lsp-projection'
 import { useDiffViewerSelection } from '../../agent-selection/install-editor-selection-agent-actions'
@@ -60,6 +59,7 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
   const { modelKey, modelOwnerKey, sideBySide, editable, filePath, relativePath } = props
   const { originalContent, modifiedContent, language: coreLanguage, worktreeId } = props
   const { onContentChange, onSave, noteSource = NO_RESOURCE_EVIDENCE } = props
+  const saveContentAvailable = props.largeDiffSaveContentAvailable
   const t = useTranslate()
   const diffWordWrap = useAppStore((s) => s.settings?.diffWordWrap)
   const diffShowWhitespace = useAppStore((s) => s.settings?.diffShowWhitespace)
@@ -72,21 +72,17 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
   const [mountedDiffEditor, setMountedDiffEditor] = useState<DiffEditorHandle | null>(null)
   const [lastEmittedModified, setLastEmittedModified] = useState<string | null>(null)
   const pendingControlledModifiedRef = useRef<string | null>(null)
-  // Keep raw BOM on initial mount (createModel populates _buffer._bom) and strip on controlled updates so executeEdits never injects literal U+FEFF.
-  const controlledModified =
-    mountedDiffEditor && editable && modifiedContent !== lastEmittedModified
-      ? stripLeadingUtf8Bom(modifiedContent)
-      : modifiedContent
+  const controlledModified = contentSync.resolveDiffControlledModified(
+    modifiedContent,
+    Boolean(mountedDiffEditor && editable),
+    props.modifiedContentIsDraft ?? modifiedContent === lastEmittedModified
+  )
   const prevControlledModifiedRef = useRef(controlledModified)
   useLayoutEffect(() => {
     const prev = prevControlledModifiedRef.current
     prevControlledModifiedRef.current = controlledModified
-    if (
-      mountedDiffEditor &&
-      editable &&
-      controlledModified !== prev &&
-      mountedDiffEditor.getModifiedEditor().getValue() !== controlledModified
-    ) {
+    const ed = mountedDiffEditor?.getModifiedEditor()
+    if (ed && editable && controlledModified !== prev && ed.getValue() !== controlledModified) {
       pendingControlledModifiedRef.current = controlledModified
     }
   }, [mountedDiffEditor, editable, controlledModified])
@@ -121,7 +117,7 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
     wordWrapOptionsSubRef.current = null
   }, [])
 
-  const resetMountedDiffEditor = useCallback(
+  const resetDiffEditor = useCallback(
     (expected?: DiffEditorHandle) => {
       const active = diffEditorRef.current
       if (expected && active !== expected) {
@@ -149,7 +145,7 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
     filePath,
     originalFilePath: props.originalFilePath,
     diffEditorRef,
-    onEnterFallback: resetMountedDiffEditor
+    onEnterFallback: resetDiffEditor
   })
 
   const { notifySave: notifyLspSave } = useDiffViewerLspProjection({
@@ -166,7 +162,15 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
   })
 
   // A draft keeps its captured owner across a same-tab rename but saves under the file's current path.
-  const propsRef = useRef({ relativePath, language, onSave, originalContent, modifiedContent })
+  const modifiedContentIsDraft = Boolean(props.modifiedContentIsDraft)
+  const propsRef = useRef({
+    relativePath,
+    language,
+    onSave,
+    originalContent,
+    modifiedContent,
+    modifiedContentIsDraft
+  })
   const onSaveRef = useRef(onSave)
   const onContentChangeRef = useRef(onContentChange)
   // Snapshot on layout cleanup before unmount, avoiding scroll-time writes.
@@ -190,7 +194,8 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
       language,
       onSave: wrappedSave,
       originalContent,
-      modifiedContent
+      modifiedContent,
+      modifiedContentIsDraft
     }
     onSaveRef.current = wrappedSave
     onContentChangeRef.current = onContentChange
@@ -272,12 +277,14 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
 
       const originalEditor = diffEditor.getOriginalEditor()
       const modifiedEditor = diffEditor.getModifiedEditor()
-      modifiedEditor.onDidDispose(() => resetMountedDiffEditor(diffEditor))
+      modifiedEditor.onDidDispose(() => resetDiffEditor(diffEditor))
       diffEditor.onDidDispose(preserveDiffViewStateAcrossModelSwaps(diffEditor).dispose)
       // Before the content listener attaches, so reconciling never reads as a user edit.
       syncKeptDiffModelsOnMount(diffEditor, propsRef)
-      if (editable && modifiedEditor.getValue() === propsRef.current.modifiedContent) {
-        setLastEmittedModified(propsRef.current.modifiedContent)
+      const { modifiedContent: modText, modifiedContentIsDraft: modDraft } = propsRef.current
+      contentSync.syncKeptDiffDraftOnMount(modifiedEditor.getModel(), modText, modDraft)
+      if (editable && modifiedEditor.getValue() === modText) {
+        setLastEmittedModified(modText)
       }
 
       setupCopy(originalEditor, monaco, filePath, propsRef)
@@ -295,14 +302,11 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
         const modelContentSub = modifiedEditor.onDidChangeModelContent(() => {
           const current = modifiedEditor.getValue()
           const pending = pendingControlledModifiedRef.current
-          if (pending !== null) {
-            const model = modifiedEditor.getModel()
-            const expected = model ? normalizeToModelEol(pending, model, current) : pending
-            if (current === expected) {
-              pendingControlledModifiedRef.current = null
-              setLastEmittedModified(null)
-              return
-            }
+          const mod = modifiedEditor.getModel()
+          if (contentSync.matchesPendingControlledModified(pending, mod, current)) {
+            pendingControlledModifiedRef.current = null
+            setLastEmittedModified(null)
+            return
           }
           setLastEmittedModified(current)
           onContentChangeRef.current?.(current)
@@ -322,15 +326,7 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
         diffEditor.focus()
       }
     },
-    [
-      editable,
-      setupCopy,
-      modelKey,
-      filePath,
-      sideBySide,
-      registerDiffEditor,
-      resetMountedDiffEditor
-    ]
+    [editable, setupCopy, modelKey, filePath, sideBySide, registerDiffEditor, resetDiffEditor]
   )
 
   // Snapshot on layout cleanup before unmount, avoiding scroll-time writes.
@@ -389,12 +385,7 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
     ]
   )
 
-  const saveProps = {
-    editable,
-    modifiedContent,
-    onSave,
-    saveContentAvailable: props.largeDiffSaveContentAvailable
-  }
+  const saveProps = { editable, modifiedContent, onSave, saveContentAvailable }
   const diffClass = cn(
     'code-editor-backdrop',
     wholeFileDiffTintClass(originalContent, modifiedContent)

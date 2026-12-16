@@ -168,6 +168,7 @@ export function EditorDiffFileSurface({
       modifiedModelKey={modifiedModelKey}
       originalContent={diffContent.originalContent}
       modifiedContent={modifiedDiffContent}
+      modifiedContentIsDraft={editBuffer !== undefined}
       inlineChatBaselineText={
         targetFreshness.modifiedBaselineTrusted ? diffContent.modifiedContent : null
       }
