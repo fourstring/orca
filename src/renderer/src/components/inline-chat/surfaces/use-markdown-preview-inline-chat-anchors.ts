@@ -178,7 +178,7 @@ export function installMarkdownPreviewAnchors(
   }
   const paint = () => {
     clear()
-    const blocks = mountedPreviewSourceBlocks(body)
+    const blocks = mountedPreviewSourceBlocks(body, lines)
     const groups: MarkdownBadgeGroups = new Map()
     const ranges: Range[] = []
     for (const { anchor, range } of projections) {
@@ -228,6 +228,7 @@ export function installMarkdownPreviewAnchors(
       'data-inline-chat-source-end-line',
       'data-inline-chat-start-col',
       'data-inline-chat-end-col',
+      'data-inline-chat-comments',
       'data-inline-chat-structural-container',
       'data-preview-block-loaded',
       'data-preview-block-source-line',

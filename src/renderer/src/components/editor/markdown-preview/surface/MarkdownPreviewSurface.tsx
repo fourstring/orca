@@ -33,7 +33,13 @@ import type { MarkdownPreviewViewport } from '../viewport/use-markdown-preview-v
 import { parsePreviewSourceLineRange } from '../../agent-selection/inline-chat-markdown-preview-dom-chrome'
 import type { DomBlockBounds } from '../../agent-selection/inline-chat-markdown-preview-dom-inspection'
 import type { InlineChatLineRange } from '../../../../../../shared/inline-chat/inline-chat-types'
-import type { PreviewSourceDocument } from '../document-worker/markdown-preview-document-tree'
+import {
+  parsePreviewSourceRanges,
+  previewSourceRangeOverlaps,
+  subtractPreviewComments,
+  type PreviewSourceDocument,
+  type PreviewSourceRange
+} from '../document-worker/markdown-preview-document-tree'
 import { contentRange } from '@/components/inline-chat/markdown/markdown-source-coordinates'
 
 export function previewAnchorRange(
@@ -63,7 +69,11 @@ export function previewAnchorRange(
   return { ...range, owner, ownsBadge }
 }
 
-type PreviewBlock = DomBlockBounds & { startCol: number; endCol: number }
+type PreviewBlock = DomBlockBounds & {
+  startCol: number
+  endCol: number
+  ranges: readonly PreviewSourceRange[]
+}
 
 function scopeData(element: HTMLElement) {
   if (element.classList.contains('markdown-annotation-list-block')) {
@@ -78,7 +88,7 @@ function scopeData(element: HTMLElement) {
   return element.dataset
 }
 
-export function mountedPreviewSourceBlocks(body: HTMLElement) {
+export function mountedPreviewSourceBlocks(body: HTMLElement, lines?: readonly string[]) {
   const blocks: PreviewBlock[] = []
   for (const element of body.querySelectorAll<HTMLElement>(
     '[data-source-line],[data-preview-block-loaded]'
@@ -105,7 +115,21 @@ export function mountedPreviewSourceBlocks(body: HTMLElement) {
     if (bounds) {
       const startCol = Number(scope?.inlineChatStartCol) || 1
       const endCol = Number(scope?.inlineChatEndCol) || Infinity
-      blocks.push({ element, ...bounds, startCol, endCol })
+      const base: PreviewSourceRange = [bounds.startLine, startCol, bounds.endLine, endCol]
+      const comments = parsePreviewSourceRanges(scope?.inlineChatComments)
+      const ranges =
+        comments.length && lines ? subtractPreviewComments(base, comments, lines) : [base]
+      if (ranges.length) {
+        const last = ranges.at(-1)!
+        blocks.push({
+          element,
+          startLine: ranges[0][0],
+          endLine: last[2],
+          startCol: ranges[0][1],
+          endCol: last[3],
+          ranges
+        })
+      }
     }
   }
   return blocks.sort(
@@ -117,12 +141,10 @@ export function mountedPreviewSourceBlocks(body: HTMLElement) {
 }
 
 export function owningPreviewBlocks(blocks: PreviewBlock[], range: InlineChatLineRange) {
-  const overlaps = blocks.filter(
-    (block) =>
-      (block.startLine < range.endLine ||
-        (block.startLine === range.endLine && block.startCol < range.endCol)) &&
-      (block.endLine > range.startLine ||
-        (block.endLine === range.startLine && block.endCol > range.startCol))
+  const overlaps = blocks.filter((block) =>
+    block.ranges.some((span) =>
+      previewSourceRangeOverlaps(span, range.startLine, range.endLine, range.startCol, range.endCol)
+    )
   )
   return overlaps.filter((block) => {
     const line = Math.max(block.startLine, range.startLine)

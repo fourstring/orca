@@ -25,46 +25,48 @@ const [tightKey, struct] = ['dataInlineChatTightSpan', 'data-inline-chat-structu
 const nonce = createNonSecureContextUuid().replaceAll('-', '')
 const tightPat = new RegExp(`^${nonce}:(\\d+):(\\d+):(\\d+):(\\d+)$`)
 type Attr = NonNullable<NonNullable<typeof defaultSchema.attributes>[string]>[number]
-const allow = (t: string, ...e: Attr[]) => [t, [...(defaultSchema.attributes?.[t] ?? []), ...e]]
-const langAttr: Attr = ['className', /^language-[\w-]+$/]
-const tightAttr: Attr = [tightKey, tightPat]
-const toggleAttr: Attr = ['dataOrcaToggle', ...[1, 2, 3, 4, 5].map((n) => `heading-${n}`)]
+const { attributes: da, protocols: dp, tagNames: dt } = defaultSchema
+const allow = (t: string, ...e: Attr[]) => [t, [...(da?.[t] ?? []), ...e]]
+const la: Attr = ['className', /^language-[\w-]+$/]
+const ta: Attr = [tightKey, tightPat]
+const tg: Attr = ['dataOrcaToggle', ...[1, 2, 3, 4, 5].map((n) => `heading-${n}`)]
+const ap = (k: 'href' | 'src', ...v: string[]) => [...(dp?.[k] ?? []), ...v]
 const sanitizeSchema = {
   ...defaultSchema,
   clobberPrefix: MARKDOWN_PREVIEW_HTML_ID_PREFIX,
-  tagNames: [...(defaultSchema.tagNames ?? []), 'details', 'summary', 'kbd', 'sub', 'sup', 'ins'],
-  protocols: {
-    ...defaultSchema.protocols,
-    // Why: keep file:// through sanitize so clicks open the target; attachment: is inert.
-    href: [...(defaultSchema.protocols?.href ?? []), 'file'],
-    src: [...(defaultSchema.protocols?.src ?? []), 'file', 'attachment']
-  },
+  tagNames: [...(dt ?? []), 'details', 'summary', 'kbd', 'sub', 'sup', 'ins'],
+  // Why: keep file:// through sanitize so clicks open the target; attachment: is inert.
+  protocols: { ...dp, href: ap('href', 'file'), src: ap('src', 'file', 'attachment') },
   attributes: {
-    ...defaultSchema.attributes,
+    ...da,
     ...Object.fromEntries([
       ...'*,id;h1,id;h2,id;h3,id;h4,id;h5,id;h6,id;a,href,title;td,align;th,align;img,src,alt,title,width,height;input,type,checked,disabled'
         .split(';')
         .map((s) => allow(s.split(',')[0], ...s.split(',').slice(1))),
       allow('blockquote', GITHUB_CALLOUT_SANITIZE_ATTRIBUTE),
       allow('code', ['className', /^language-[\w-]+$/, 'math-inline', 'math-display']),
-      allow('div', langAttr, 'align'),
-      allow('details', 'open', ['className', 'orca-details'], toggleAttr),
-      allow('li', tightAttr),
-      allow('pre', langAttr),
-      allow('span', ['className', /^hljs(?:-[\w-]+)?$/], tightAttr)
+      allow('div', la, 'align'),
+      allow('details', 'open', ['className', 'orca-details'], tg),
+      allow('li', ta),
+      allow('pre', la),
+      allow('span', ['className', /^hljs(?:-[\w-]+)?$/], ta)
     ])
   }
 }
 
-type MarkdownPluginList = NonNullable<ReactMarkdownOptions['remarkPlugins']>
+type Plugins = NonNullable<ReactMarkdownOptions['remarkPlugins']>
 type Pos = NonNullable<Element['position']>
 type Point = Pos['start']
+type RP = { start?: Partial<Point>; end?: Partial<Point> }
+type RN = { type: string; value?: unknown; position?: RP; children?: readonly RN[] }
 
 const blocks = new Set('p,pre,table,blockquote,li,ul,ol,h1,h2,h3,h4,h5,h6'.split(','))
 const [raws, voids] = [new Set(['div', 'section', 'details']), new Set(['img', 'hr', 'input'])]
-const listMarker = /^(?:[-*+]|\d{1,9}[.)])[ \t]+/
+const taskPre = /^((?:[-*+]|\d{1,9}[.)])[ \t]+)\[[ xX]\]/
 const pfx = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*/
 const specialCode = /^(?:language-(?:math|mermaid|carousel)|math-display)$/
+const rawComments = new WeakMap<object, Pos[]>()
+const runRaw = rehypeRaw()
 const pt = (line: number, column: number) => ({ line, column })
 const cmp = (a: Point, b: Point) => a.line - b.line || a.column - b.column
 const pick = (a: Point, b: Point, s: number) => (cmp(a, b) * s <= 0 ? a : b)
@@ -74,18 +76,76 @@ const joinAll = <T>(ns: T[], f: (x: T) => Pos | undefined) =>
   ns.reduce<Pos | undefined>((a, x) => join(a, f(x)), undefined)
 const splitLines = (v: unknown) => (typeof v === 'string' ? v : '').split(/\r\n?|\n/)
 const trimRange = (a: string[]) => [a.findIndex((x) => x.trim()), a.findLastIndex((x) => x.trim())]
-const fmt = ({ start: s, end: e }: Pos) => `${nonce}:${s.line}:${s.column}:${e.line}:${e.column}`
+const hasPt = (p?: Partial<Point>): p is Point =>
+  typeof p?.line === 'number' && typeof p.column === 'number'
+const fmtPos = ({ start: s, end: e }: Pos) => `${s.line}:${s.column}:${e.line}:${e.column}`
 const qDepth = (ls: readonly string[], p: Point) =>
   (pfx.exec((ls[p.line - 1] ?? '').slice(0, p.column - 1))?.[0].match(/>/g) ?? []).length
 const col0 = (l: string, q: number) => new RegExp(`^(?:[ \\t]*>){0,${q}}[ \\t]*`).exec(l)![0].length
 
-function takeTightSpan(node: Element): Pos | undefined {
-  const raw = node.properties[tightKey]
-  delete node.properties[tightKey]
-  const m = typeof raw === 'string' ? tightPat.exec(raw) : null
-  const [s, e, b] = m ? [pt(+m[1], +m[2]), pt(+m[3], +m[4]), node.position] : []
-  const ok = !!s && !!e && cmp(s, e) <= 0 && (!b || (cmp(s, b.start) >= 0 && cmp(e, b.end) <= 0))
-  return ok ? { start: s, end: e } : undefined
+export function rehypeMarkdownPreviewRaw() {
+  return (tree: Root, file: Parameters<typeof runRaw>[1]) => {
+    const ls = splitLines(file.data.markdownSource ?? file.value)
+    const [shifts, cs] = [new Map<number, [number, number]>(), Array<Pos>()]
+    const scan = (n: RN) => {
+      const p = n.position
+      if (n.type === 'raw' && typeof n.value === 'string' && hasPt(p?.start) && hasPt(p.end)) {
+        const [sl, el, ec] = [p.start.line, p.end.line, p.end.column]
+        splitLines(n.value).forEach((row, k) => {
+          const [line, last, doc] = [sl + k, sl + k === el, ls[sl + k - 1] ?? '']
+          const d = (last ? doc.slice(0, ec - 1) : doc).length - row.length
+          if (k && line <= el && (d > 0 || (d < 0 && (!last || ec > doc.length)))) {
+            shifts.set(line, [d, last ? row.length + 1 : Infinity])
+          }
+        })
+      }
+      n.children?.forEach((c, i, ch) => {
+        const end = ch[i - 1]?.type === 'raw' ? ch[i - 1].position?.end : undefined
+        // Anchor synthetic inter-block newlines so parse5 preserves raw trailing-text end positions.
+        if (c.type === 'text' && c.value === '\n' && !c.position && hasPt(end)) {
+          c.position = { start: { ...end }, end: { ...end } }
+        }
+        scan(c)
+      })
+    }
+    const shift = (p?: Partial<Point>) => {
+      const e = hasPt(p) ? shifts.get(p.line) : undefined
+      if (!e || !hasPt(p) || p.column > e[1]) {
+        return p
+      }
+      const lim = (ls[p.line - 1]?.length ?? 0) + 1
+      return { ...p, column: Math.max(1, Math.min(lim, p.column + e[0])) }
+    }
+    const fix = (n: RN) => {
+      const p = n.position
+      const [s, e] = p && shifts.size ? [shift(p.start), shift(p.end)] : [p?.start, p?.end]
+      n.position = p ? { start: s, end: e } : p
+      if (n.type === 'comment' && hasPt(s) && hasPt(e)) {
+        cs.push({ start: s, end: e })
+      }
+      n.children?.forEach(fix)
+    }
+    const out = (scan(tree), runRaw(tree, file))
+    return (fix(out), rawComments.set(file.data, cs), out)
+  }
+}
+
+function txtPos(text: string, pos: Pos, ls: readonly string[]) {
+  const parts = splitLines(text)
+  const [f, l] = trimRange(parts)
+  if (f === -1 || pos.start.line + l > pos.end.line) {
+    return f === -1 ? undefined : pos
+  }
+  const [sLine, eLine] = [pos.start.line + f, pos.start.line + l]
+  const [fLine, lLine, p0, p1] = [ls[sLine - 1] ?? '', ls[eLine - 1] ?? '', parts[f], parts[l]]
+  const [q, same] = [f || l < parts.length - 1 ? qDepth(ls, pos.start) : 0, sLine === eLine]
+  const sCol = f ? col0(fLine, q) + 1 : pos.start.column + p0.length - p0.trimStart().length
+  const lim = eLine === pos.end.line ? Math.max(0, pos.end.column - 1) : lLine.length
+  const end =
+    l === parts.length - 1
+      ? Math.max(same ? sCol : 1, pos.end.column - (p1.length - p1.trimEnd().length))
+      : Math.max(same ? sCol : col0(lLine, q) + 1, lLine.slice(0, lim).trimEnd().length + 1)
+  return { start: pt(sLine, sCol), end: pt(eLine, end) }
 }
 
 function mdastSpan(n: MarkdownNode, ls: readonly string[]): Pos | undefined {
@@ -100,7 +160,7 @@ function mdastSpan(n: MarkdownNode, ls: readonly string[]): Pos | undefined {
 }
 
 function remarkPreserveTightRuns() {
-  function visit(node: MarkdownNode, ls: readonly string[]) {
+  const visit = (node: MarkdownNode, ls: readonly string[]) => {
     if (node.type === 'list' && !node.spread && !node.children.some((i) => i.spread)) {
       for (const it of node.children) {
         for (const c of it.children.filter((x) => x.type === 'paragraph')) {
@@ -108,188 +168,133 @@ function remarkPreserveTightRuns() {
           const wrap = it.children.length > 1 || c.position?.start.line !== it.position?.end.line
           const t = wrap ? c : span ? it : null
           if (t) {
-            const d = t.data
-            const hp = span ? { ...d?.hProperties, [tightKey]: fmt(span) } : d?.hProperties
-            t.data = { ...d, ...(wrap && { hName: 'span' }), ...(hp && { hProperties: hp }) }
+            const k = span && `${nonce}:${fmtPos(span)}`
+            const hp = k ? { hProperties: { ...t.data?.hProperties, [tightKey]: k } } : {}
+            t.data = { ...t.data, ...(wrap && { hName: 'span' }), ...hp }
           }
         }
       }
     }
-    if ('children' in node) {
-      node.children.forEach((c) => visit(c, ls))
-    }
+    ;('children' in node ? node.children : []).forEach((c) => visit(c, ls))
   }
   return (tree: MarkdownNode, file: { value: unknown }) => visit(tree, splitLines(file.value))
 }
 
 const isBlock = (n: ElementContent): n is Element =>
   n.type === 'element' &&
-  (blocks.has(n.tagName) ||
-    typeof n.properties['data-source-line'] === 'number' ||
-    !!n.properties[struct])
-const isTaskCheckbox = (n: ElementContent | undefined) =>
+  (blocks.has(n.tagName) || !!n.properties['data-source-line'] || !!n.properties[struct])
+const isCb = (n?: ElementContent) =>
   n?.type === 'element' && n.tagName === 'input' && n.properties.type === 'checkbox'
-const bounds = ({ start: s, end: e }: Pos, src?: boolean) => ({
-  'data-inline-chat-source-line': s.line,
-  'data-inline-chat-source-end-line': e.line,
-  'data-inline-chat-start-col': s.column,
-  'data-inline-chat-end-col': e.column,
-  ...(src && { 'data-source-line': s.line, 'data-source-end-line': e.line })
-})
-const wrapEl = (tagName: string, position: Pos, children: ElementContent[]): Element => ({
-  type: 'element',
-  tagName,
-  position,
-  properties: bounds(position, true),
-  children
-})
 const hasText = (n: ElementContent): boolean =>
   n.type === 'text'
     ? !!n.value.trim()
     : n.type === 'element' && (voids.has(n.tagName) || n.children.some(hasText))
-const hasRaw = (c: ElementContent) => c.type === 'text' && !c.position && !!c.value.trim()
 
-function txtPos(text: string, pos: Pos, ls: readonly string[]) {
-  const parts = text.split(/\r\n?|\n/)
-  const [f, l] = trimRange(parts)
-  if (f === -1 || pos.start.line + l > pos.end.line) {
-    return f === -1 ? undefined : pos
-  }
-  const [sLine, eLine] = [pos.start.line + f, pos.start.line + l]
-  const [fLine, lLine, p0, p1] = [ls[sLine - 1] ?? '', ls[eLine - 1] ?? '', parts[f], parts[l]]
-  const q = f || l < parts.length - 1 ? qDepth(ls, pos.start) : 0
-  const sCol = f ? col0(fLine, q) + 1 : pos.start.column + p0.length - p0.trimStart().length
-  const same = sLine === eLine
-  const lim = eLine === pos.end.line ? Math.max(0, pos.end.column - 1) : lLine.length
-  const end =
-    l === parts.length - 1
-      ? Math.max(same ? sCol : 1, pos.end.column - (p1.length - p1.trimEnd().length))
-      : Math.max(same ? sCol : col0(lLine, q) + 1, lLine.slice(0, lim).trimEnd().length + 1)
-  return { start: pt(sLine, sCol), end: pt(eLine, end) }
-}
-
-function uncommentedSpan(s: Point, e: Point, ls: readonly string[], isLi: boolean) {
-  const [q, re] = [qDepth(ls, s), isLi ? listMarker : /^[ \t>]+/]
-  const clean = ls
-    .slice(s.line - 1, e.line)
-    .map((r, k) => {
-      const i = k ? col0(r, q) : s.column - 1 + (re.exec(r.slice(s.column - 1))?.[0].length ?? 0)
-      const lim = s.line + k === e.line ? Math.min(r.length, e.column - 1) : r.length
-      return ' '.repeat(i) + r.slice(i, lim)
-    })
-    .join('\n')
-    .replace(/<!--(?:>|->|[\s\S]*?(?:-->|$))/g, (m) => m.replace(/[^\n]/g, ' '))
-    .split('\n')
-  const [f, l] = trimRange(clean)
-  const [a, b] = f === -1 ? [] : [clean[f], clean[l]]
-  const [sc, ec] = a && b ? [a.length - a.trimStart().length + 1, b.trimEnd().length + 1] : [0, 0]
-  return sc ? { start: pt(s.line + f, sc), end: pt(s.line + l, ec) } : undefined
-}
-
-function visiblePos(c: ElementContent, ls: readonly string[]): Pos | undefined {
-  const pos = c.type === 'element' ? c.position : undefined
-  if (c.type !== 'element' || voids.has(c.tagName)) {
-    return c.type === 'text' ? c.position && txtPos(c.value, c.position, ls) : pos
-  }
-  const [tight, vis] = [takeTightSpan(c), hasText(c)]
-  const span = joinAll(c.children, (n) => visiblePos(n, ls))
-  return tight && vis ? join(span, tight) : (span ?? (vis ? pos : undefined))
-}
-
-function taskMarker(node: Element, ls: readonly string[]) {
-  const s = node.tagName === 'li' ? node.position?.start : undefined
-  const slice = s ? (ls[s.line - 1]?.slice(s.column - 1) ?? '') : ''
-  const pre = listMarker.exec(slice)?.[0]
-  const col = s && pre && /^\[[ xX]\]/.test(slice.slice(pre.length)) ? s.column + pre.length : 0
-  return col && s ? { start: pt(s.line, col), end: pt(s.line, col + 3) } : undefined
-}
-
-function scopeContainer(node: Element, ls: readonly string[]) {
-  const out: ElementContent[] = []
-  let [run, span]: [ElementContent[], Pos | undefined] = [[], undefined]
-  const [marker, tight] = [taskMarker(node, ls), takeTightSpan(node)]
-  const [isLi, np] = [node.tagName === 'li', node.position]
-  const flush = () => (
-    out.push(...(span ? [wrapEl('span', span, run)] : run)),
-    ([run, span] = [[], undefined])
-  )
-  const rawSpan = (end: Point) => (np ? uncommentedSpan(np.start, end, ls, isLi) : undefined)
-  for (const child of node.children) {
-    const leading = !out.length && !span ? marker : undefined
-    if (isBlock(child)) {
-      if (leading && child.tagName === 'p' && isTaskCheckbox(child.children[0])) {
-        const b = { start: leading.start, end: child.position?.end ?? leading.end }
-        Object.assign(child.properties, bounds(b, !child.position))
-      } else if (!out.length && !span && isLi && np && child.position && run.some(hasRaw)) {
-        const prev = child.position.start.line - 1
-        span = prev >= np.start.line ? rawSpan(pt(prev, (ls[prev - 1]?.length ?? 0) + 1)) : span
-      }
-      flush()
-      out.push(child)
-      continue
-    }
-    const pos = leading && isTaskCheckbox(child) ? leading : visiblePos(child, ls)
-    if (pos) {
-      if (span && pos.start.line > span.end.line + 1) {
-        flush()
-      }
-      span = join(span, pos)
-    }
-    run.push(child)
-  }
-  const [raw, vis] = [raws.has(node.tagName), run.some(hasText)]
-  span = !out.length && tight && vis ? join(span, tight) : span
-  const rawOk = !out.length && !tight && vis && !!np && (isLi || node.tagName === 'blockquote')
-  span = rawOk && (!span || run.some(hasRaw)) ? join(span, rawSpan(np.end)) : span
-  if (!out.length && ((raw && np && span) || (isLi && (span || vis)))) {
-    Object.assign(node.properties, span ? bounds(span, raw) : {})
-    return
-  }
-  flush()
-  node.children = out
-  node.properties[struct] = 'true'
+function takeTightSpan(node: Element): Pos | undefined {
+  const [raw] = [node.properties[tightKey], delete node.properties[tightKey]]
+  const m = typeof raw === 'string' ? tightPat.exec(raw) : null
+  const [s, e, b] = m ? [pt(+m[1], +m[2]), pt(+m[3], +m[4]), node.position] : []
+  const ok = !!s && !!e && cmp(s, e) <= 0 && (!b || (cmp(s, b.start) >= 0 && cmp(e, b.end) <= 0))
+  return ok ? { start: s, end: e } : undefined
 }
 
 function rehypePreviewSourceScopes() {
   const clearTight = (ns: Root['children']) =>
     ns.forEach((c) => c.type === 'element' && delete c.properties[tightKey])
-  function visit(parent: Root | Element, ls: readonly string[]) {
-    parent.children.forEach((node, index) => {
-      if (node.type !== 'element') {
+  return (tree: Root, file: { value: unknown; data: Record<string, unknown> }) => {
+    const ls = splitLines(file.data.markdownSource ?? file.value)
+    const cs = rawComments.get(file.data) ?? []
+    const bounds = ({ start: s, end: e }: Pos, src?: boolean) => {
+      const hit = (c: Pos) => cmp(c.start, e) < 0 && cmp(c.end, s) > 0
+      const cmt = cs.filter(hit).map(fmtPos).join(',')
+      return {
+        'data-inline-chat-source-line': s.line,
+        'data-inline-chat-source-end-line': e.line,
+        'data-inline-chat-start-col': s.column,
+        'data-inline-chat-end-col': e.column,
+        ...(src && { 'data-source-line': s.line, 'data-source-end-line': e.line }),
+        ...(cmt && { 'data-inline-chat-comments': cmt })
+      }
+    }
+    const wrapEl = (tagName: string, p: Pos, children: ElementContent[]): Element => {
+      return { type: 'element', tagName, position: p, properties: bounds(p, true), children }
+    }
+    const visiblePos = (c: ElementContent): Pos | undefined => {
+      const pos = c.type === 'element' ? c.position : undefined
+      if (c.type !== 'element' || voids.has(c.tagName)) {
+        return c.type === 'text' ? c.position && txtPos(c.value, c.position, ls) : pos
+      }
+      const [tight, vis, span] = [takeTightSpan(c), hasText(c), joinAll(c.children, visiblePos)]
+      return tight && vis ? join(span, tight) : (span ?? (vis ? pos : undefined))
+    }
+    const scope = (node: Element) => {
+      const out: ElementContent[] = []
+      let [run, span]: [ElementContent[], Pos | undefined] = [[], undefined]
+      const [isLi, np, tight] = [node.tagName === 'li', node.position, takeTightSpan(node)]
+      const s = isLi ? np?.start : undefined
+      const m = s ? taskPre.exec(ls[s.line - 1]?.slice(s.column - 1) ?? '') : null
+      const col = s && m ? s.column + m[1].length : 0
+      const marker = col && s ? { start: pt(s.line, col), end: pt(s.line, col + 3) } : undefined
+      const flush = () => (
+        out.push(...(span ? [wrapEl('span', span, run)] : run)),
+        ([run, span] = [[], undefined])
+      )
+      for (const child of node.children) {
+        const lead = !out.length && !span ? marker : undefined
+        if (isBlock(child)) {
+          if (lead && child.tagName === 'p' && isCb(child.children[0])) {
+            const end = child.position?.end ?? lead.end
+            Object.assign(child.properties, bounds({ start: lead.start, end }, !child.position))
+          }
+          flush()
+          out.push(child)
+          continue
+        }
+        const pos = lead && isCb(child) ? lead : visiblePos(child)
+        if (pos && span && pos.start.line > span.end.line + 1) {
+          flush()
+        }
+        span = join(span, pos)
+        run.push(child)
+      }
+      const [raw, vis] = [raws.has(node.tagName), run.some(hasText)]
+      span = !out.length && tight && vis ? join(span, tight) : span
+      if (!out.length && ((raw && np && span) || (isLi && (span || vis)))) {
+        const s = span ?? np
+        Object.assign(node.properties, s ? bounds(s, raw) : {})
         return
       }
-      visit(node, ls)
-      const { tagName: tag, position: pos, children: ch } = node
-      if (pos && isBlock(node)) {
-        Object.assign(node.properties, bounds(pos))
-      }
-      const rawOk =
-        raws.has(tag) &&
-        !!pos &&
-        (parent.type !== 'root' ||
-          (tag !== 'details' && !(ch.some(isBlock) && ch.some((c) => !isBlock(c) && hasText(c)))))
-      if (['li', 'blockquote', 'ul', 'ol'].includes(tag) || rawOk) {
-        scopeContainer(node, ls)
-      }
-      clearTight(ch)
-      if (pos && (tag === 'summary' || tag === 'hr')) {
-        Object.assign(node.properties, bounds(pos, true))
-      } else if (pos && tag === 'pre') {
-        const code = ch.find((c) => c.type === 'element' && c.tagName === 'code')
-        const cls = code?.type === 'element' ? code.properties.className : null
-        if (Array.isArray(cls) && cls.some((n) => specialCode.test(String(n)))) {
-          parent.children[index] = wrapEl('div', pos, [node])
+      flush()
+      node.children = out
+      node.properties[struct] = 'true'
+    }
+    const visit = (parent: Root | Element) =>
+      parent.children.forEach((node, index) => {
+        if (node.type === 'element') {
+          visit(node)
+          const { tagName: tag, position: pos, children: ch } = node
+          const mixed = ch.some(isBlock) && ch.some((c) => !isBlock(c) && hasText(c))
+          const rawOk =
+            raws.has(tag) && !!pos && (parent.type !== 'root' || (tag !== 'details' && !mixed))
+          if (['li', 'blockquote', 'ul', 'ol'].includes(tag) || rawOk) {
+            scope(node)
+          } else if (pos && (isBlock(node) || tag === 'summary' || tag === 'hr')) {
+            Object.assign(node.properties, bounds(pos, tag === 'summary' || tag === 'hr'))
+          }
+          clearTight(ch)
+          const code = ch.find((c) => c.type === 'element' && c.tagName === 'code')
+          const cls = tag === 'pre' && code?.type === 'element' ? code.properties.className : null
+          if (pos && Array.isArray(cls) && cls.some((n) => specialCode.test(String(n)))) {
+            parent.children[index] = wrapEl('div', pos, [node])
+          }
         }
-      }
-    })
-  }
-  return (tree: Root, file: { value: unknown; data: Record<string, unknown> }) => {
-    visit(tree, splitLines(file.data.markdownSource ?? file.value))
+      })
+    visit(tree)
     clearTight(tree.children)
   }
 }
 
-export const MARKDOWN_REMARK_PLUGINS: MarkdownPluginList = [
+export const MARKDOWN_REMARK_PLUGINS: Plugins = [
   remarkGfm,
   remarkPreserveTightRuns,
   remarkAutolinkLiteralProseBoundary,
@@ -300,18 +305,10 @@ export const MARKDOWN_REMARK_PLUGINS: MarkdownPluginList = [
   remarkMath,
   remarkMarkdownDocLinks
 ]
-export const MARKDOWN_REHYPE_NORMALIZATION_PLUGINS: MarkdownPluginList = [
-  [rehypeSanitize, sanitizeSchema],
-  rehypePreviewSourceScopes,
-  rehypeSlug
-]
-export const MARKDOWN_REHYPE_EXPANSION_PLUGINS: MarkdownPluginList = [
-  [rehypeHighlight, { languages: MARKDOWN_CODE_LANGUAGES, plainText: ['carousel'] }],
-  rehypeKatex
-]
+const norm: Plugins = [[rehypeSanitize, sanitizeSchema], rehypePreviewSourceScopes, rehypeSlug]
+const hlOpts = { languages: MARKDOWN_CODE_LANGUAGES, plainText: ['carousel'] }
+const exp: Plugins = [[rehypeHighlight, hlOpts], rehypeKatex]
+export const MARKDOWN_REHYPE_NORMALIZATION_PLUGINS = norm
+export const MARKDOWN_REHYPE_EXPANSION_PLUGINS = exp
 // Sanitize raw HTML before math and syntax expansion.
-export const MARKDOWN_REHYPE_PLUGINS: MarkdownPluginList = [
-  rehypeRaw,
-  ...MARKDOWN_REHYPE_NORMALIZATION_PLUGINS,
-  ...MARKDOWN_REHYPE_EXPANSION_PLUGINS
-]
+export const MARKDOWN_REHYPE_PLUGINS: Plugins = [rehypeMarkdownPreviewRaw, ...norm, ...exp]

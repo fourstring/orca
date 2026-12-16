@@ -623,15 +623,10 @@ it.each([7, 75])('retargets undelivered scroll from finished row %i', async (row
 
 const [q, border] = [' Two\n\n    > quote\n', '[data-inline-chat-block-anchor]']
 const [sib, heading] = [`${q}    - child`, ` ## Heading\n\n    ${comment}`]
-const interior = ` ## Earlier\n\n    ${comment}\n\n    ## Later`
-const rows = (a: string[]) =>
-  a.flatMap((s) => s.split(s.includes('~') ? '~' : ';').map((x) => x.split('|')))
-const isoCases = rows([
-  ' - parent\n      ***|11|9|15|span|11|11; - parent\n      <hr>|11|9|15|span|11|11; Earlier\n\n    - parent\n      ***|13|7|13|span|13|13',
-  ` - parent\n      ***|12|7|10|hr|12|12; - parent\n      <hr>|12|7|11|hr|12|12;${interior}|13|5|13|h2|15|15;${sib}|14|7|12|li|14|14`,
-  `${sib}\n\n[^c]: Three|14|7|12|li|14|14;${sib}|13|7|12|p|13|13;${q}    > line2|14|7|12|p|13|14`,
-  `${q}    > - child|14|9|14|li|13|14;${q}\n    - child|15|7|12|li|15|15`
-]).map(([n, l, s, e, t, a, b]) => [n, +l, +s, +e, t, [+a, +b]] as const)
+const [interior, tl] = [` ## Earlier\n\n    ${comment}\n\n    ## Later`, '<!-- tail -->']
+const rows = (s: string) => s.split(s.includes('~') ? '~' : ';').map((x) => x.split('|'))
+const isoStr = ` - parent\n      ***|11|9|15|span|11|11; - parent\n      <hr>|11|9|15|span|11|11; Earlier\n\n    - parent\n      ***|13|7|13|span|13|13; - parent\n      ***|12|7|10|hr|12|12; - parent\n      <hr>|12|7|11|hr|12|12;${interior}|13|5|13|h2|15|15;${sib}|14|7|12|li|14|14;${sib}\n\n[^c]: Three|14|7|12|li|14|14;${sib}|13|7|12|p|13|13;${q}    > line2|14|7|12|p|13|14;${q}    > - child|14|9|14|li|13|14;${q}\n    - child|15|7|12|li|15|15`
+const isoCases = rows(isoStr).map(([n, l, s, e, t, a, b]) => [n, +l, +s, +e, t, [+a, +b]] as const)
 it.each(isoCases)('isolates %s line %i', async (note, line, start, end, tag, span) => {
   const [seen, source] = [scrollSpy(), nested(note), vi.stubGlobal('Highlight', undefined)]
   const item = anchor(`${tag}-${line}-${note.length}`, line, start, end, span[1])
@@ -650,9 +645,8 @@ it.each(isoCases)('isolates %s line %i', async (note, line, start, end, tag, spa
   }
 })
 
-const holeCases = rows([
-  `${heading}|13|15; ## Heading\n\n    ${def}|13|15;${heading}|13|13; $$\n    y\n    $$\n\n    ${comment}|15|17;${interior}|13|13`
-]).map(([n, a, b]) => [n, +a, +b] as const)
+const holeStr = `${heading}|13|15; ## Heading\n\n    ${def}|13|15;${heading}|13|13; $$\n    y\n    $$\n\n    ${comment}|15|17;${interior}|13|13`
+const holeCases = rows(holeStr).map(([n, a, b]) => [n, +a, +b] as const)
 it.each(holeCases)('excludes structural holes in %s [%i,%i]', async (note, start, end) => {
   const visible = start !== end
   const item = anchor(`hole-${note.length}-${end}`, start, 5, visible ? 8 : 21, end)
@@ -704,14 +698,8 @@ const r7 = (v: boolean) =>
     ...[...g, ...n, `<div><span>${comment}</span></div>`].map((r) => [r, comment, ''] as const)
   ].flatMap((e) => (v ? [false, true] : [false]).map((h) => [...e, h] as const))
 const hr = (r: string) => `${hidden}\n  ${r}`
-const vCases = rows([
-  '- ## Heading\n  after|after|span;- parent\n  ## Heading\n  after|after|span;- first\n- child|first|li',
-  `- parent\n  ***\n  after|after|span;${hr('***')}|parent|span;${hr('<hr>')}|parent|span`,
-  `${hr('***')}|***|hr;${hr('<hr>')}|<hr>|hr;${hidden}|${comment}|;${hr('***')}|${comment}|`,
-  `${hr('<hr>')}|${comment}|;${quoted}|${comment}|;${hidden}\n  - child|child|li;${quoted}|Later|h2`,
-  '> > quote\n> - child|quote|p;> > quote\n> - child|child|li;- first\n- child|child|li',
-  '> - first\n> - child|child|li;1. first\n2. child|child|li;## Heading\n\n<div>body</div>|body|div'
-])
+const vStr = `- ## Heading\n  after|after|span;- parent\n  ## Heading\n  after|after|span;- first\n- child|first|li;- parent\n  ***\n  after|after|span;${hr('***')}|parent|span;${hr('<hr>')}|parent|span;${hr('***')}|***|hr;${hr('<hr>')}|<hr>|hr;${hidden}|${comment}|;${hr('***')}|${comment}|;${hr('<hr>')}|${comment}|;${quoted}|${comment}|;${hidden}\n  - child|child|li;${quoted}|Later|h2;> > quote\n> - child|quote|p;> > quote\n> - child|child|li;- first\n- child|child|li;> - first\n> - child|child|li;1. first\n2. child|child|li;## Heading\n\n<div>body</div>|body|div`
+const vCases = rows(vStr)
 for (const virtual of [false, true]) {
   it.each(vCases)(`virtual=${virtual}: %s selects %s`, async (raw, text, tag) => {
     const [{ source, last, item }, seen] = [caseAnchor(raw, text, virtual), scrollSpy()]
@@ -764,11 +752,13 @@ for (const virtual of [false, true]) {
   })
 }
 const [unavail, okRes] = [{ handled: false, reason: 'unavailable' }, { handled: true }]
-const r8t = rows([
-  '- [x] task|[x]|task|[x] task;- [x] first\n- [ ] child|child|[ ];- **bold** tail|tail|bold;- head **bold**|head|bold',
-  '- `foo` does bar|does bar|foo;- **bold** tail\n  after|tail|after;- see [link](https://example.com) here|see|link|here',
-  `- **bold** tail\n  - sub|tail|sub;- \`foo\` does bar\n  - sub|does bar|sub;- [x] task\n  ${comment}|task|${comment}`
-]).flatMap(([r, ...t]) => [false, true].flatMap((v) => t.map((x) => [r, x, v] as const)))
+const both = (s: string) =>
+  rows(s).flatMap(([r, ...t]) => [false, true].flatMap((v) => t.map((x) => [r, x, v] as const)))
+const sp = (p: string, t: string, c: string) =>
+  `<${p}>\n<${t} data-inline-chat-tight-span="${c}">hello\n${cm}\n</${t}>\n</${p}>`
+const s8 = `- [x] task|[x]|task|[x] task;- [x] first\n- [ ] child|child|[ ];- **bold** tail|tail|bold;- head **bold**|head|bold;- \`foo\` does bar|does bar|foo;- **bold** tail\n  after|tail|after;- see [link](https://example.com) here|see|link|here;- **bold** tail\n  - sub|tail|sub;- \`foo\` does bar\n  - sub|does bar|sub;- [x] task\n  ${comment}|task|${comment}`
+const s9 = `${sp('div', 'span', '2:1:4:8')}|${cm}~${sp('ul', 'li', '2:1:4:6')}|${cm}~- &lt; ${cm}|&lt;|${cm}~- &ast; **bold**|&ast;~> - first\n>   \\>|\\>~> - first\n>   &gt;|&gt;~> - **bold**\n>   &gt;|&gt;~> - **bold**\n>   \\>|\\>~> <div>\n> ${cm}\n> &gt;\n> </div>|&gt;|${cm}~- text ${cm}|${cm}~- **bold** ${cm}|${cm}~- [x] ${cm}|${cm}~- [x] task ${cm}|${cm}~<div>body ${cm}</div>|${cm}~- ${cm}|${cm}~- ${cm} suffix|${cm}|suffix~- ${cm} **bold**|${cm}|bold~> - ${cm} suffix|${cm}|suffix~- <!-- c1 --> <!-- c2 --> suffix|<!-- c1 -->|<!-- c2 -->|suffix`
+const [r8t, r9] = [both(s8), both(s9)]
 it.each(r8t)('R8 tight %s -> %s (v=%s)', async (raw, text, v) => {
   const [{ source, item }, ok] = [caseAnchor(raw, text, v, 'r8'), text !== comment]
   const [root, inline] = [await mount(v, source, [item]), ok && !v && !/^\[.\]$/.test(text)]
@@ -809,12 +799,6 @@ it.each(r8c)('R8 callout v=%s review=%s', async (v, r) => {
   expect([q(border), q(`[data-callout]${border}`)]).toEqual([v ? 1 : 0, 0])
   expect(seen.at(-1) ?? null).toBe(v ? r2.querySelector('#later')?.closest(border) : null)
 })
-const sp = (p: string, t: string, c: string) =>
-  `<${p}>\n<${t} data-inline-chat-tight-span="${c}">hello\n${cm}\n</${t}>\n</${p}>`
-const r9 = rows([
-  `${sp('div', 'span', '2:1:4:8')}|${cm}~${sp('ul', 'li', '2:1:4:6')}|${cm}~- &lt; ${cm}|&lt;|${cm}~- &ast; **bold**|&ast;~> - first\n>   \\>|\\>~> - first\n>   &gt;|&gt;~> - **bold**\n>   &gt;|&gt;~> - **bold**\n>   \\>|\\>~> <div>\n> ${cm}\n> &gt;\n> </div>|&gt;|${cm}`,
-  `- text ${cm}|${cm}~- **bold** ${cm}|${cm}~- [x] ${cm}|${cm}~- [x] task ${cm}|${cm}~<div>body ${cm}</div>|${cm}~- ${cm}|${cm}~- ${cm} suffix|${cm}|suffix~- ${cm} **bold**|${cm}|bold~> - ${cm} suffix|${cm}|suffix~- <!-- c1 --> <!-- c2 --> suffix|<!-- c1 -->|<!-- c2 -->|suffix`
-]).flatMap(([r, ...t]) => [false, true].flatMap((v) => t.map((x) => [r, x, v] as const)))
 it.each(r9)('R9 %s -> %s (v=%s)', async (raw, text, v) => {
   const sRaw = v ? raw.replace('="2:1:4:', '="246:1:248:') : raw
   const [{ source, item }, ok] = [caseAnchor(sRaw, text, v, 'r9'), !text.startsWith('<!--')]
@@ -830,4 +814,21 @@ it('R9 fails fast on a settled virtual row with no owning target', async () => {
   const n = ref({ ...nav(() => true).current, document: parseDoc(src).document })
   resources.push(inst(root, body, src, rail, n))
   expect([await reveal(rail, item), root.scrollTop]).toEqual([unavail, 0])
+})
+const s10 = `> <div>\n> a ${tl}\n> </div>|a|${tl}~> <div>\n> ${cm}\n> a ${tl}\n> </div>|a|${cm}|${tl}~- <div>\n  ${cm}\n  a ${tl}\n  </div>|a|${cm}|${tl}~- <div>\n\ta ${tl}\n  </div>|a|${tl}~> > > <div>\n> > > hello ${tl}\n> > > </div>|hello|${tl}~> <div>\n> hello world ${tl}\n> </div>|ld|${tl}~> <div>\n> ${cm}\n> &gt; ${tl}\n> </div>|t;|${cm}|${tl}~> <div>\n> <span>hello</span>\n> </div>|lo~> > > <div>\n> > > <b>hi</b>\n> > > </div>|hi~> ${cm} suffix\n> ## Heading|suffix|${cm}~> ${cm} suffix\n>\n> paragraph|suffix|${cm}~> ${cm} suffix\n> - item|suffix|${cm}~- - sub\n  ${cm} suffix|suffix|${cm}~- <!-- c1 --> suffix\n  <!-- c2 -->\n  more|suffix|more|<!-- c2 -->~- <!-- comment --!> suffix|suffix|<!-- comment --!>~- text <!-- c --> more|<!-- c -->|text|more|text <!-- c --> more|text <!--~- [x] ${cm} suffix|${cm}|[x]|suffix~- [x] ${cm} suffix\n\n- second|${cm}|[x]|suffix~<div>\nhello ${cm}\nworld\n</div>|${cm}|hello|world~text <!-- c --> more|<!-- c -->|text|more|text <!-- c --> more~> text <!-- c1\n> c2 --> more|<!-- c1|c2 -->|text|more~- first\n\n- text ${cm}|${cm}|text~\`<!-- c -->\`|<!-- c -->~\`\`\`html\n<!-- c -->\n\`\`\`|<!-- c -->~<div data-inline-chat-comments="1:1:1:99">safe</div>|safe`
+it.each(both(s10))('R10 %s -> %s (v=%s)', async (raw, text, v) => {
+  const { source, item } = caseAnchor(v ? raw.replace('1:1:1', '245:1:245') : raw, text, v, 'r9')
+  const ok = (!text.startsWith('<!--') && text !== 'c2 -->') || raw.includes('`')
+  const r = await mount(v, source, [item])
+  const got = [await rv(item), r.querySelector('[data-inline-chat-tight-span]')]
+  expect(got).toEqual([ok ? okRes : unavail, null])
+  expect(ok || (!r.scrollTop && !r.querySelector(`${border},button,[data-index="120"]`))).toBe(true)
+})
+it('R10 covers footnote-wrapped raw HTML and contiguous highlight across comments', async () => {
+  const [a, t, m] = [anchor('fa', 12, 5, 6), anchor('ft', 12, 7, 20), anchor('mid', 1, 3, 23)]
+  const r1 = await virtualPreview(wrap(`<div>\na ${tl}\n</div>`), [a, t])
+  expect([await rv(t), r1.scrollTop, await rv(a)]).toEqual([unavail, 0, okRes])
+  const r2 = (cleanup(), connectedPreview('- text <!-- c --> more', [m]))
+  const res = [await rv(m), ranges('').map(String), r2.querySelector('li>span')]
+  expect(res).toEqual([okRes, ['text  more'], null])
 })
