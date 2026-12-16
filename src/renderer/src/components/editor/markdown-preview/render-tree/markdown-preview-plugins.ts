@@ -69,6 +69,8 @@ type MarkdownPluginList = NonNullable<ReactMarkdownOptions['remarkPlugins']>
 
 const sourceBlocks = new Set(['p', 'pre', 'table', 'blockquote', 'li', 'ul', 'ol'])
 const rawBlocks = new Set(['div', 'section', 'details'])
+const voidMedia = new Set(['img', 'hr', 'input'])
+const specialCode = /^(?:language-(?:math|mermaid|carousel)|math-display)$/
 const structuralContainer = 'data-inline-chat-structural-container'
 type Position = NonNullable<Element['position']>
 
@@ -102,65 +104,95 @@ function isSourceBlock(node: Element) {
   )
 }
 
-export function renderedPreviewSourceSpan(node: Element): readonly [number, number] | null {
-  return node.position && isSourceBlock(node) && !node.properties[structuralContainer]
-    ? [node.position.start.line, node.position.end.line]
-    : null
-}
+const isBlock = (node: ElementContent): node is Element =>
+  node.type === 'element' && isSourceBlock(node)
 
-function columns({ start, end }: Position) {
-  return { 'data-source-start-col': start.column, 'data-source-end-col': end.column }
+const isTaskCheckbox = (node: ElementContent | undefined) =>
+  node?.type === 'element' && node.tagName === 'input' && node.properties.type === 'checkbox'
+
+function chatBounds({ start, end }: Position) {
+  return {
+    'data-inline-chat-source-line': start.line,
+    'data-inline-chat-source-end-line': end.line,
+    'data-inline-chat-start-col': start.column,
+    'data-inline-chat-end-col': end.column
+  }
 }
 
 function sourceBounds(position: Position) {
   return {
-    ...columns(position),
+    ...chatBounds(position),
     'data-source-line': position.start.line,
     'data-source-end-line': position.end.line
   }
 }
 
-function visiblePosition(child: ElementContent, source: string) {
-  const position = child.position
-  if (child.type === 'element') {
-    return position
-  }
-  if (child.type !== 'text' || !child.value.trim() || !position) {
-    return undefined
-  }
-  const { start, end } = position
-  if (start.offset === undefined || end.offset === undefined || end.offset > source.length) {
-    return position
-  }
-  const offset = start.offset
-  const raw = source.slice(offset, end.offset)
-  if (raw === raw.trim()) {
-    return position
-  }
-  const leading = raw.length - raw.trimStart().length
-  const last = raw.trimEnd().length
-  const point = (index: number) => {
-    const lines = raw.slice(0, index).split(/\r\n?|\n/)
-    const column = (lines.length === 1 ? start.column : 1) + (lines.at(-1)?.length ?? 0)
-    return { line: start.line + lines.length - 1, column, offset: offset + index }
-  }
-  return last > leading ? { start: point(leading), end: point(last) } : undefined
+function hasText(node: ElementContent): boolean {
+  return node.type === 'text'
+    ? node.value.trim().length > 0
+    : node.type === 'element' && (voidMedia.has(node.tagName) || node.children.some(hasText))
 }
 
-function scopeContainer(node: Element, source: string) {
+function textPosition(text: string, pos: Position, lines: readonly string[]) {
+  const parts = text.split(/\r\n?|\n/)
+  const first = parts.findIndex((line) => line.trim())
+  if (first === -1) {
+    return undefined
+  }
+  const last = parts.findLastIndex((line) => line.trim())
+  const [startLine, endLine] = [pos.start.line + first, pos.start.line + last]
+  const [head, tail] = [parts[first].trim(), parts[last].trimEnd()]
+  const lead = parts[first].length - parts[first].trimStart().length
+  const [firstLine, lastLine] = [lines[startLine - 1] ?? '', lines[endLine - 1] ?? '']
+  const startHit = firstLine.indexOf(head, first ? 0 : Math.max(0, pos.start.column + lead - 1))
+  const startCol = startHit !== -1 ? startHit + 1 : first ? 1 : pos.start.column + lead
+  const endText = tail.trimStart()
+  const endHit = lastLine.indexOf(endText, startLine === endLine ? Math.max(0, startCol - 1) : 0)
+  const fallback =
+    last === parts.length - 1 && tail === parts[last]
+      ? pos.end.column
+      : (lastLine.length ||
+          (startLine === endLine ? startCol + endText.length - 1 : endText.length)) + 1
+  const endCol = endHit !== -1 ? endHit + endText.length + 1 : fallback
+  return { start: { line: startLine, column: startCol }, end: { line: endLine, column: endCol } }
+}
+
+function visiblePosition(child: ElementContent, lines: readonly string[]): Position | undefined {
+  if (child.type === 'text') {
+    return child.position ? textPosition(child.value, child.position, lines) : undefined
+  }
+  if (child.type !== 'element' || voidMedia.has(child.tagName)) {
+    return child.type === 'element' ? child.position : undefined
+  }
+  let span: Position | undefined
+  for (const nested of child.children) {
+    const position = visiblePosition(nested, lines)
+    if (position) {
+      span = { start: span?.start ?? position.start, end: position.end }
+    }
+  }
+  return span ?? (hasText(child) ? child.position : undefined)
+}
+
+function taskMarker(node: Element, lines: readonly string[]) {
+  const start = node.position?.start
+  const slice = start ? (lines[start.line - 1]?.slice(start.column - 1) ?? '') : ''
+  const prefix =
+    node.tagName === 'li' && /^(?:[-*+]|\d{1,9}[.)])[ \t]+(?=\[[ xX]\])/.exec(slice)?.[0]
+  if (!start || !prefix) {
+    return undefined
+  }
+  const column = start.column + prefix.length
+  return { start: { line: start.line, column }, end: { line: start.line, column: column + 3 } }
+}
+
+function scopeContainer(node: Element, lines: readonly string[]) {
   const children: ElementContent[] = []
   let run: ElementContent[] = []
   let span: Position | undefined
-  let bounds: Position | undefined
+  const marker = taskMarker(node, lines)
   const flush = () => {
-    const single = run.find(
-      (child): child is Element =>
-        child.type === 'element' && child.tagName === 'span' && child.position === span
-    )
-    if (span && single) {
-      Object.assign(single.properties, sourceBounds(span))
-    }
-    if (span && !single) {
+    if (span) {
       children.push({
         type: 'element',
         tagName: 'span',
@@ -169,43 +201,39 @@ function scopeContainer(node: Element, source: string) {
         children: run
       })
     } else {
-      for (const child of run) {
-        children.push(child)
-      }
+      children.push(...run)
     }
     run = []
     span = undefined
   }
   for (const child of node.children) {
-    const position = visiblePosition(child, source)
-    if (position) {
-      bounds = { start: bounds?.start ?? position.start, end: position.end }
-    }
-    if (child.type === 'element' && isSourceBlock(child)) {
+    const leading = !children.length && !span ? marker : undefined
+    if (isBlock(child)) {
+      if (leading && child.tagName === 'p' && isTaskCheckbox(child.children[0])) {
+        const bounds = { start: leading.start, end: child.position?.end ?? leading.end }
+        Object.assign(child.properties, child.position ? chatBounds(bounds) : sourceBounds(bounds))
+      }
       flush()
       children.push(child)
       continue
     }
+    const position = leading && isTaskCheckbox(child) ? leading : visiblePosition(child, lines)
     if (position) {
       if (span && position.start.line > span.end.line + 1) {
         flush()
       }
-      span = span ? { start: span.start, end: position.end } : position
+      span = { start: span?.start ?? position.start, end: position.end }
     }
     run.push(child)
   }
-  if (rawBlocks.has(node.tagName) && !children.length && node.position) {
-    Object.assign(node.properties, sourceBounds(node.position))
-    return
-  }
-  if (bounds && node.position && !rawBlocks.has(node.tagName)) {
-    node.position = bounds
-  }
+  const raw = rawBlocks.has(node.tagName)
   if (
-    node.tagName === 'li' &&
     !children.length &&
-    (span || run.some((child) => child.type === 'text' && child.value.trim()))
+    ((raw && node.position && span) || (node.tagName === 'li' && (span || run.some(hasText))))
   ) {
+    if (span) {
+      Object.assign(node.properties, raw ? sourceBounds(span) : chatBounds(span))
+    }
     return
   }
   flush()
@@ -214,53 +242,43 @@ function scopeContainer(node: Element, source: string) {
 }
 
 function rehypePreviewSourceScopes() {
-  function visit(parent: Root | Element, source: string) {
+  function visit(parent: Root | Element, lines: readonly string[]) {
     parent.children.forEach((node, index) => {
       if (node.type !== 'element') {
         return
       }
-      visit(node, source)
-      const { tagName } = node
-      if (
-        parent.type === 'root' &&
-        tagName === 'div' &&
-        node.position &&
-        !node.children.some((child) => child.type === 'element' && isSourceBlock(child))
-      ) {
-        Object.assign(node.properties, sourceBounds(node.position))
-      } else if (
-        ['li', 'blockquote', 'ul', 'ol'].includes(tagName) ||
-        (parent.type !== 'root' && rawBlocks.has(tagName) && node.position)
-      ) {
-        scopeContainer(node, source)
+      visit(node, lines)
+      const { tagName, position } = node
+      if (position && isSourceBlock(node)) {
+        Object.assign(node.properties, chatBounds(position))
       }
-      const { position } = node
-      if (position) {
-        if (isSourceBlock(node)) {
-          Object.assign(node.properties, columns(position))
-        }
-        if (tagName === 'summary' || tagName === 'hr') {
-          Object.assign(node.properties, sourceBounds(position))
-        } else if (tagName === 'pre') {
-          const code = node.children.find(
-            (child) => child.type === 'element' && child.tagName === 'code'
-          )
-          const classes = code?.type === 'element' ? code.properties.className : null
-          if (
-            Array.isArray(classes) &&
-            classes.some((name) =>
-              ['language-math', 'math-display', 'language-mermaid', 'language-carousel'].includes(
-                String(name)
-              )
-            )
-          ) {
-            parent.children[index] = {
-              type: 'element',
-              tagName: 'div',
-              properties: sourceBounds(position),
-              position,
-              children: [node]
-            }
+      const scopedRaw =
+        rawBlocks.has(tagName) &&
+        !!position &&
+        (parent.type !== 'root' ||
+          (tagName !== 'details' &&
+            (!node.children.some(isBlock) ||
+              !node.children.some((child) => !isBlock(child) && hasText(child)))))
+      if (['li', 'blockquote', 'ul', 'ol'].includes(tagName) || scopedRaw) {
+        scopeContainer(node, lines)
+      }
+      if (!position) {
+        return
+      }
+      if (tagName === 'summary' || tagName === 'hr') {
+        Object.assign(node.properties, sourceBounds(position))
+      } else if (tagName === 'pre') {
+        const code = node.children.find(
+          (child) => child.type === 'element' && child.tagName === 'code'
+        )
+        const classes = code?.type === 'element' ? code.properties.className : null
+        if (Array.isArray(classes) && classes.some((name) => specialCode.test(String(name)))) {
+          parent.children[index] = {
+            type: 'element',
+            tagName: 'div',
+            properties: sourceBounds(position),
+            position,
+            children: [node]
           }
         }
       }
@@ -268,7 +286,7 @@ function rehypePreviewSourceScopes() {
   }
   return (tree: Root, file: { value: unknown; data: Record<string, unknown> }) => {
     const source = file.data.markdownSource ?? file.value
-    visit(tree, typeof source === 'string' ? source : '')
+    visit(tree, (typeof source === 'string' ? source : '').split(/\r\n?|\n/))
   }
 }
 

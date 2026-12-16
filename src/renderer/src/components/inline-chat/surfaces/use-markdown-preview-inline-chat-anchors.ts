@@ -224,8 +224,10 @@ export function installMarkdownPreviewAnchors(
     attributeFilter: [
       'data-source-line',
       'data-source-end-line',
-      'data-source-start-col',
-      'data-source-end-col',
+      'data-inline-chat-source-line',
+      'data-inline-chat-source-end-line',
+      'data-inline-chat-start-col',
+      'data-inline-chat-end-col',
       'data-inline-chat-structural-container',
       'data-preview-block-loaded',
       'data-preview-block-source-line',
@@ -237,16 +239,11 @@ export function installMarkdownPreviewAnchors(
   paint()
   const dispose = registerMarkdownReveal(rail, ({ anchor }) => {
     const current = projections.find((item) => item.anchor.anchorId === anchor.anchorId)
-    return (
-      !!current?.range &&
-      reveal.reveal(
-        root,
-        current.anchor,
-        targets.get(anchor.anchorId),
-        current.range.owner,
-        navigation.current
-      )
-    )
+    if (!current?.range) {
+      return false
+    }
+    const target = targets.get(anchor.anchorId)
+    return reveal.reveal(root, current.anchor, target, current.range.owner, navigation.current)
   })
   return () => {
     if (!sharedBadges) {

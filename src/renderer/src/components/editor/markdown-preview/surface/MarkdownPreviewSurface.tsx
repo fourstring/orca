@@ -95,12 +95,15 @@ export function mountedPreviewSourceBlocks(body: HTMLElement) {
       continue
     }
     const bounds = parsePreviewSourceLineRange(
-      data.sourceLine ?? data.previewBlockSourceLine,
-      data.sourceEndLine ?? data.previewBlockSourceEndLine ?? data.sourceLine
+      scope?.inlineChatSourceLine ?? data.sourceLine ?? data.previewBlockSourceLine,
+      scope?.inlineChatSourceEndLine ??
+        data.sourceEndLine ??
+        data.previewBlockSourceEndLine ??
+        data.sourceLine
     )
     if (bounds) {
-      const startCol = Number(scope?.sourceStartCol) || 1
-      const endCol = Number(scope?.sourceEndCol) || Infinity
+      const startCol = Number(scope?.inlineChatStartCol) || 1
+      const endCol = Number(scope?.inlineChatEndCol) || Infinity
       blocks.push({ element, ...bounds, startCol, endCol })
     }
   }

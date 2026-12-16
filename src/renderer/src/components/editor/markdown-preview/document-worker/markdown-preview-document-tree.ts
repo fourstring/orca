@@ -14,8 +14,7 @@ import { unified } from 'unified'
 import {
   MARKDOWN_REMARK_PLUGINS,
   MARKDOWN_REHYPE_NORMALIZATION_PLUGINS,
-  MARKDOWN_REHYPE_EXPANSION_PLUGINS,
-  renderedPreviewSourceSpan
+  MARKDOWN_REHYPE_EXPANSION_PLUGINS
 } from '../render-tree/markdown-preview-plugins'
 import {
   MARKDOWN_PREVIEW_DOCUMENT_MAX_NODES,
@@ -85,13 +84,25 @@ export type PreviewSourceDocument = Omit<MarkdownPreviewDocument, 'blocks'> & {
   blocks: SourceRow[]
 }
 
+function renderedPreviewSourceSpan(node: Nodes): SourceSpan | null {
+  if (node.type !== 'element' || node.properties['data-inline-chat-structural-container']) {
+    return null
+  }
+  const start = node.properties['data-inline-chat-source-line']
+  const end = node.properties['data-inline-chat-source-end-line']
+  return typeof start === 'number' && typeof end === 'number' ? [start, end] : null
+}
+
 function sourceBounds(
   node: Nodes
 ): Pick<SourceRow, 'sourceLine' | 'sourceEndLine' | 'sourceSpans'> {
-  if (
-    node.position &&
-    !(node.type === 'element' && node.properties['data-inline-chat-structural-container'])
-  ) {
+  const structural =
+    node.type === 'element' && node.properties['data-inline-chat-structural-container']
+  const raw =
+    node.type === 'element' &&
+    (node.tagName === 'div' || node.tagName === 'section') &&
+    renderedPreviewSourceSpan(node)
+  if (node.position && !structural && !raw) {
     return { sourceLine: node.position.start.line, sourceEndLine: node.position.end.line }
   }
   const spans: SourceSpan[] = []
