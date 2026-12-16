@@ -119,7 +119,8 @@ export function matchesInlineChatDraftSource(
       doesInlineChatSelectionMatchLines(
         dirtyBuffer.selectedLines,
         { ...range, startLine: 1, endLine: span },
-        selectedRawText
+        selectedRawText,
+        range.startLine === 1
       )
     )
   }

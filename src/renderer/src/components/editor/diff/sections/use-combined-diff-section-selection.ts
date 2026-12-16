@@ -220,6 +220,7 @@ export function useCombinedDiffSectionSelection(
       viewTarget: original?.request.viewTarget,
       resolutionKey: original?.defaultKey,
       workingTreeOldPath: original?.request.workingTreeOldPath ?? null,
+      baselineText: isLargeDiffLimited ? null : section.originalContent,
       disabled: !original || !effective || isLargeDiffLimited
     },
     modifiedInlineChat: {

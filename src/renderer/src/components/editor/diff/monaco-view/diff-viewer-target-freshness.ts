@@ -1,3 +1,4 @@
+import { hasBareCarriageReturn } from '../../../../../../shared/inline-chat/inline-chat-path-validation'
 import {
   resolveInlineChatSelectionEligibility,
   resolveVerifiedInlineChatHostId,
@@ -7,11 +8,11 @@ import {
   fileRepositoryHead,
   resolveStatusRenameOldPaths
 } from '../../agent-selection/inline-chat-view-target-derivation'
-import type {
-  DiffContent,
-  FileContent
+import {
+  publishedIndexOid,
+  type DiffContent,
+  type FileContent
 } from '@/components/editor/loading/editor-panel-content-types'
-import { publishedIndexOid } from '@/components/editor/loading/editor-panel-content-types'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import { serializeInlineChatViewTargetKey } from '@/store/slices/inline-chat/inline-chat-store-keys'
 import {
@@ -130,13 +131,10 @@ export function readHostVerifiedHeadShaForOpenFile(
   openFile: OpenFile
 ): string | null {
   const target = resolveDiffSideEligibility(state, openFile, 'original')?.viewTarget
-  if (!target) {
+  if (!target || target.kind === 'folder') {
     return null
   }
-  if (target.kind === 'commit') {
-    return target.commitSha
-  }
-  return target.kind === 'index' || target.kind === 'working-tree' ? target.headSha : null
+  return target.kind === 'commit' ? target.commitSha : target.headSha
 }
 
 /**
@@ -227,40 +225,50 @@ export function resolveDiffContentTargetFreshness(args: {
   const modKeyDrifted =
     initial.modKey !== null && currentModKey !== null && initial.modKey !== currentModKey
 
+  const isText = diffContent.kind === 'text'
+  const originalBareCr = isText && hasBareCarriageReturn(diffContent.originalContent)
+  const modifiedBareCr = isText && hasBareCarriageReturn(diffContent.modifiedContent)
   const isStaleFlag = diffContent.isStale === true
   const indexStale =
     !diffContent.indexOid ||
     diffContent.indexOid !== publishedIndexOid(state, openFile, openFile.relativePath)
   const originalStale =
     diffContent.originalTransformed === true ||
+    originalBareCr ||
     isStaleFlag ||
     pathMismatch ||
     loadedHeadMismatch ||
     origKeyDrifted ||
     (origTarget?.kind === 'index' && indexStale)
-  const isWritableModified =
-    modElig !== null &&
-    (modElig.viewTarget.kind === 'working-tree' || modElig.viewTarget.kind === 'folder')
   const liveDraft = staleLiveDraft ?? modElig?.liveText
   const checkProvenLiveDraft = (): boolean =>
-    isWritableModified && isStaleLiveDraftWithinByteLimit(liveDraft, draftLimitCache)
+    modElig !== null &&
+    (modElig.viewTarget.kind === 'working-tree' || modElig.viewTarget.kind === 'folder') &&
+    isStaleLiveDraftWithinByteLimit(liveDraft, draftLimitCache)
 
   let modifiedStale = false
   let modifiedBaselineTrusted = true
   let modifiedRequiresProvenLiveDraft = false
-  let chosenModifiedBaselineText: string | null =
-    diffContent.kind === 'text' ? diffContent.modifiedContent : null
+  let chosenModifiedBaselineText: string | null = isText ? diffContent.modifiedContent : null
+
+  const fallbackToProvenDraft = (): void => {
+    modifiedBaselineTrusted = false
+    chosenModifiedBaselineText = null
+    modifiedRequiresProvenLiveDraft = checkProvenLiveDraft()
+    modifiedStale = !modifiedRequiresProvenLiveDraft
+  }
 
   if (pathMismatch) {
     modifiedStale = true
     modifiedBaselineTrusted = false
     chosenModifiedBaselineText = null
-  } else if (isChangesMode && diffContent.kind === 'text') {
+  } else if (isChangesMode && isText) {
     const fileFresh =
       fileContent !== undefined &&
       !fileContent.isBinary &&
       !fileContent.loadError &&
-      fileContent.isStale !== true
+      fileContent.isStale !== true &&
+      !hasBareCarriageReturn(fileContent.content)
     const { source, isCurrentDecodedFile } = resolveChangesModeModifiedSource({
       activeFile: openFile,
       diffContent,
@@ -270,7 +278,8 @@ export function resolveDiffContentTargetFreshness(args: {
     if (
       (source.kind === 'diff-modified' ||
         (source.kind === 'edit-buffer' && isCurrentDecodedFile)) &&
-      !isStaleFlag
+      !isStaleFlag &&
+      !modifiedBareCr
     ) {
       chosenModifiedBaselineText = diffContent.modifiedContent
     } else if (
@@ -280,11 +289,7 @@ export function resolveDiffContentTargetFreshness(args: {
     ) {
       chosenModifiedBaselineText = fileContent.content
     } else {
-      modifiedBaselineTrusted = false
-      chosenModifiedBaselineText = null
-      const hasProvenLiveDraft = checkProvenLiveDraft()
-      modifiedStale = !hasProvenLiveDraft
-      modifiedRequiresProvenLiveDraft = hasProvenLiveDraft
+      fallbackToProvenDraft()
     }
   } else if (
     openFile.diffSource === 'staged' ||
@@ -294,17 +299,12 @@ export function resolveDiffContentTargetFreshness(args: {
     modifiedStale =
       isStaleFlag ||
       modKeyDrifted ||
+      modifiedBareCr ||
       (openFile.diffSource === 'staged' && (loadedHeadMismatch || indexStale))
     modifiedBaselineTrusted = !modifiedStale
-    if (!modifiedBaselineTrusted) {
-      chosenModifiedBaselineText = null
-    }
-  } else if (isStaleFlag) {
-    modifiedBaselineTrusted = false
-    chosenModifiedBaselineText = null
-    const hasProvenLiveDraft = checkProvenLiveDraft()
-    modifiedStale = !hasProvenLiveDraft
-    modifiedRequiresProvenLiveDraft = hasProvenLiveDraft
+    chosenModifiedBaselineText = modifiedBaselineTrusted ? chosenModifiedBaselineText : null
+  } else if (isStaleFlag || modifiedBareCr) {
+    fallbackToProvenDraft()
   }
 
   return {

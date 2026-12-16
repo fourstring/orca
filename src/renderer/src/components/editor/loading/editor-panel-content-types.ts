@@ -20,6 +20,7 @@ import {
   isSoleOwnerWorktreeForHost,
   normalizeValidGitCommitSha
 } from '../agent-selection/inline-chat-view-target-derivation'
+import { hasBareCarriageReturn } from '../../../../../shared/inline-chat/inline-chat-path-validation'
 import { buildCombinedGitStatusSnapshot } from '../combined-diff/resolve-changes/combined-diff-git-status-signature'
 import { getRuntimeEnvironmentRegistration } from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
 import { resolveInlineChatRpcTarget } from '@/runtime/inline-chat/inline-chat-rpc-target'
@@ -95,6 +96,7 @@ type CombinedSectionSource = NonNullable<ReturnType<typeof captureCombinedSectio
   fileRepoHeadSha?: string
   indexOid: string | null
   loadedHeadSha: string | null
+  modifiedUnmappable?: boolean
   generation: symbol
 }
 
@@ -197,15 +199,21 @@ export function stampCombinedDiffResult(
   ) {
     return result
   }
+  const originalUnmappable = hasBareCarriageReturn(result.originalContent)
+  const modifiedUnmappable = hasBareCarriageReturn(result.modifiedContent)
   const loadedHeadSha = normalizeValidGitCommitSha(result.headSha)
-  const indexOid = normalizeValidGitCommitSha(result.indexOid)
   const staged = before.area === 'staged'
+  const indexOid = (staged ? modifiedUnmappable : originalUnmappable)
+    ? null
+    : normalizeValidGitCommitSha(result.indexOid)
   const fileRepoHeadSha = fileRepositoryHead(result, before.path)
-  const original = staged
-    ? loadedHeadSha && !result.originalTransformed
-      ? { kind: 'commit' as const, commitSha: loadedHeadSha }
-      : null
-    : before.original
+  const original = originalUnmappable
+    ? null
+    : staged
+      ? loadedHeadSha && !result.originalTransformed
+        ? { kind: 'commit' as const, commitSha: loadedHeadSha }
+        : null
+      : before.original
   const modified = staged ? { kind: 'index' as const, headSha: loadedHeadSha } : before.modified
   return {
     ...result,
@@ -216,6 +224,7 @@ export function stampCombinedDiffResult(
       loadedHeadSha,
       fileRepoHeadSha,
       indexOid,
+      modifiedUnmappable,
       generation: Symbol('section')
     }
   }
@@ -243,11 +252,12 @@ export function readCombinedSectionSource(section: DiffSection, current: Capture
     return null
   }
   const stale =
-    loaded.modified.kind === 'index'
+    loaded.modifiedUnmappable === true ||
+    (loaded.modified.kind === 'index'
       ? indexStale ||
         current.modified.kind !== 'index' ||
         loaded.loadedHeadSha !== current.modified.headSha
-      : loaded.disk !== current.disk || section.saveConflict === true
+      : loaded.disk !== current.disk || section.saveConflict === true)
   return {
     ...loaded,
     stale,
@@ -268,7 +278,8 @@ export function sameCombinedSectionSource(previous: DiffContent | null, next: Di
     left?.revision === right?.revision &&
     left?.pairing === right?.pairing &&
     left?.loadedHeadSha === right?.loadedHeadSha &&
-    left?.indexOid === right?.indexOid
+    left?.indexOid === right?.indexOid &&
+    left?.modifiedUnmappable === right?.modifiedUnmappable
   )
 }
 

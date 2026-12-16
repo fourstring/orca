@@ -1,3 +1,4 @@
+import type { editor as monacoEditor } from 'monaco-editor'
 import { createNonSecureContextUuid } from '../../../../../shared/identifiers/non-secure-context-uuid'
 import { MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES } from '../../../../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
 import { isUtf8ByteLengthWithinLimit } from '../../../../../shared/text/utf8-byte-limits'
@@ -17,6 +18,8 @@ import {
   doesInlineChatSelectionMatchBufferText,
   flushInlineChatDirtySourceIfRegistered,
   isCurrentSectionSelection,
+  isInlineChatBufferCompatibleWithSource,
+  readMonacoModelValue,
   serializeInlineChatSelectionViewTargetKey,
   type BuildInlineChatDirtyBufferResult,
   type InlineChatOfferOwnerSnapshot
@@ -27,6 +30,8 @@ export {
   doesInlineChatOwnerMatchSnapshot,
   doesInlineChatSelectionMatchBufferText,
   flushInlineChatDirtySourceIfRegistered,
+  isInlineChatBufferCompatibleWithSource,
+  readMonacoModelValue,
   type BuildInlineChatDirtyBufferResult,
   type InlineChatOfferOwnerSnapshot
 }
@@ -45,6 +50,22 @@ function closeUnusableInlineChatDraft(draftId: string, fileId: string | null): v
     }
   }
 }
+
+export type MonacoInlineChatBindingEditor = Pick<
+  monacoEditor.IStandaloneCodeEditor,
+  | 'getModel'
+  | 'getSelection'
+  | 'getContainerDomNode'
+  | 'getScrolledVisiblePosition'
+  | 'addAction'
+  | 'onDidFocusEditorText'
+> &
+  Partial<Pick<monacoEditor.IStandaloneCodeEditor, 'onDidFocusEditorWidget'>> & {
+    createContextKey: <T extends monacoEditor.ContextKeyValue = boolean>(
+      key: string,
+      defaultValue: T
+    ) => Pick<monacoEditor.IContextKey<T>, 'set'>
+  }
 
 export type OpenInlineChatFromSelectionArgs = {
   readonly selection: CapturedInlineChatSelection
@@ -157,26 +178,25 @@ export function resolveVerifiedInlineChatSelectionPayload(
 
   // Always verify selectedRawText against the verified buffer text post-flush so a pending flush
   // or stale model can never emit mismatched coordinates/rawText/fingerprint.
+  const isDirtySelection = args.requireProvenLiveDraft === true || eligible.isDirty
   const verifiedBufferText = isWritableTarget
-    ? args.requireProvenLiveDraft || eligible.isDirty
+    ? isDirtySelection
       ? liveText
       : (liveText ?? eligible.baselineText ?? args.expectedBufferText)
     : args.expectedBufferText
   if (
-    typeof verifiedBufferText === 'string' &&
-    !doesInlineChatSelectionMatchBufferText(
-      verifiedBufferText,
-      args.selection.range,
-      args.selection.selectedRawText
-    )
-  ) {
-    return null
-  }
-  if (
-    isWritableTarget &&
-    args.expectedBufferText !== undefined &&
-    typeof liveText === 'string' &&
-    liveText !== args.expectedBufferText
+    !isInlineChatBufferCompatibleWithSource(
+      args.expectedBufferText,
+      eligible,
+      args.requireProvenLiveDraft === true,
+      liveText
+    ) ||
+    (typeof verifiedBufferText === 'string' &&
+      !doesInlineChatSelectionMatchBufferText(
+        verifiedBufferText,
+        args.selection.range,
+        args.selection.selectedRawText
+      ))
   ) {
     return null
   }

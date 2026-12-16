@@ -1,15 +1,35 @@
 // @vitest-environment happy-dom
 
 import { Editor } from '@tiptap/react'
-import { describe, expect, it, vi } from 'vitest'
-import { act, renderHook } from '@testing-library/react'
+import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { useState } from 'react'
-import { FIXTURE_ANCHORED_COMMIT } from '@/components/inline-chat/inline-chat-drawer-data.test-fixture'
+import { composeWorktreeId } from '../../../../../shared/worktree/id'
+import { useAppStore } from '@/store/index'
+import { makeOpenFile } from '@/store/slices/editor/types/open-file.test-fixture'
+import { makeWorktree } from '@/store/slices/worktrees/worktree.test-fixture'
+import {
+  FIXTURE_ANCHORED_COMMIT,
+  FIXTURE_UNANCHORED_ITEMS
+} from '@/components/inline-chat/inline-chat-drawer-data.test-fixture'
+import { useSectionDraftSources } from '@/components/inline-chat/InlineChatSectionDrawer'
+import { resolveEditorPanelInlineChatDrawerTarget } from '@/components/inline-chat/inline-chat-file-drawer-targets'
 import { buildInlineChatRevealAnchorRequest } from '@/components/inline-chat/inline-chat-reveal-contract'
 import { revealInlineChatAnchorViaRegisteredSurface } from '@/components/inline-chat/inline-chat-surface-registry'
+import { useInlineChatDrawerController } from '@/components/inline-chat/use-inline-chat-drawer-controller'
+import { useInlineChatProjectionSource } from '@/components/inline-chat/use-inline-chat-floating-projection'
 import { useSectionNavigation } from '../combined-diff/scroll-viewport/combined-diff-section-list'
 import { usePendingSectionReveal } from '../diff/sections/diff-section-item-props'
-import { revealDiffInlineChatAnchor } from '../diff/monaco-view/diff-viewer-props'
+import { useCombinedDiffSectionSelection } from '../diff/sections/use-combined-diff-section-selection'
+import {
+  buildDiffViewerInlineChatSelectionMeta,
+  revealDiffInlineChatAnchor
+} from '../diff/monaco-view/diff-viewer-props'
+import {
+  captureCombinedSectionSource,
+  stampCombinedDiffResult
+} from '../loading/editor-panel-content-types'
 import { resolveMarkdownVisibleSelectionToSourceRange } from '@/components/inline-chat/markdown/markdown-inline-anchor-mapper'
 import { extractFrontMatter } from '../markdown/source-scanning/markdown-frontmatter'
 import { createRichMarkdownEditorCodec } from '../rich-markdown/document/rich-markdown-source-transport'
@@ -17,6 +37,7 @@ import { encodeRawMarkdownHtmlForRichEditor } from '../rich-markdown/raw-source/
 import { createRichMarkdownExtensions } from '../rich-markdown/schema/rich-markdown-extensions'
 import { countNormalizedVisibleOccurrencesBefore } from './inline-chat-markdown-occurrence'
 import { resolveMarkdownPreviewSourceCoordinates } from './inline-chat-markdown-preview-source-alignment'
+import { installMonacoInlineChatActionBinding } from './inline-chat-monaco-action-binding'
 import {
   hasFastMonacoPrimaryInlineChatSelection,
   hasValidMonacoPrimaryInlineChatSelection,
@@ -26,7 +47,10 @@ import {
   type MonacoPrimarySelectionLike
 } from './inline-chat-monaco-selection-reader'
 import { readRichMarkdownInlineChatSelection } from './inline-chat-rich-markdown-selection-reader'
-import { buildInlineChatDirtyBufferSafely } from './inline-chat-selection-opener'
+import {
+  buildInlineChatDirtyBufferSafely,
+  resolveVerifiedInlineChatSelectionPayload
+} from './inline-chat-selection-opener'
 
 const HEAD_SHA = '1111111111111111111111111111111111111111'
 const COMMIT_SHA = '3333333333333333333333333333333333333333'
@@ -123,10 +147,7 @@ describe('combined diff reveal lifecycle', () => {
     node.getBoundingClientRect = () =>
       DOMRect.fromRect({ y: -viewport.scrollTop, height: measured })
     let model = { getLineCount: () => 100 }
-    let ready = false
-    let unfolded = false
-    let visible = false
-    let focused = false
+    let [ready, unfolded, visible, focused] = [false, false, false, false]
     const pane = {
       getContainerDomNode: () => node,
       getModel: () => model,
@@ -134,13 +155,9 @@ describe('combined diff reveal lifecycle', () => {
       getScrollTop: () => 0,
       getTopForLineNumber: () => 2000,
       getVisibleRanges: () => (visible ? [{ startLineNumber: 10, endLineNumber: 30 }] : []),
-      setSelection: () => {
-        unfolded = true
-      },
+      setSelection: () => void (unfolded = true),
       revealLineInCenter: () => {},
-      focus: () => {
-        focused = true
-      }
+      focus: () => void (focused = true)
     }
     const diff = {
       getLineChanges: () => (ready ? [] : null),
@@ -194,61 +211,30 @@ describe('combined diff reveal lifecycle', () => {
   })
 })
 
+const sel = (sL: number, sC: number, eL: number, eC: number): MonacoPrimarySelectionLike => ({
+  startLineNumber: sL,
+  startColumn: sC,
+  endLineNumber: eL,
+  endColumn: eC,
+  isEmpty: () => false
+})
+
 function rangeTextFromLines(
   lines: readonly string[],
-  range: {
-    readonly startLineNumber: number
-    readonly startColumn: number
-    readonly endLineNumber: number
-    readonly endColumn: number
-  }
+  {
+    startLineNumber: sL,
+    startColumn: sC,
+    endLineNumber: eL,
+    endColumn: eC
+  }: Omit<MonacoPrimarySelectionLike, 'isEmpty'>
 ): string {
-  if (range.startLineNumber === range.endLineNumber) {
-    const line = lines[range.startLineNumber - 1] ?? ''
-    return line.slice(range.startColumn - 1, range.endColumn - 1)
+  if (sL === eL) {
+    return (lines[sL - 1] ?? '').slice(sC - 1, eC - 1)
   }
-  const selected: string[] = []
-  for (let lineNum = range.startLineNumber; lineNum <= range.endLineNumber; lineNum += 1) {
-    const line = lines[lineNum - 1] ?? ''
-    if (lineNum === range.startLineNumber) {
-      selected.push(line.slice(range.startColumn - 1))
-    } else if (lineNum === range.endLineNumber) {
-      selected.push(line.slice(0, range.endColumn - 1))
-    } else {
-      selected.push(line)
-    }
-  }
-  return selected.join('\n')
-}
-
-function rangeLengthFromLines(
-  lines: readonly string[],
-  range: {
-    readonly startLineNumber: number
-    readonly startColumn: number
-    readonly endLineNumber: number
-    readonly endColumn: number
-  }
-): number {
-  if (range.startLineNumber === range.endLineNumber) {
-    const line = lines[range.startLineNumber - 1] ?? ''
-    return Math.max(0, Math.min(line.length, range.endColumn - 1) - (range.startColumn - 1))
-  }
-  let total = 0
-  for (let lineNum = range.startLineNumber; lineNum <= range.endLineNumber; lineNum += 1) {
-    const line = lines[lineNum - 1] ?? ''
-    if (lineNum > range.startLineNumber) {
-      total += 1
-    }
-    if (lineNum === range.startLineNumber) {
-      total += Math.max(0, line.length - (range.startColumn - 1))
-    } else if (lineNum === range.endLineNumber) {
-      total += Math.max(0, Math.min(line.length, range.endColumn - 1))
-    } else {
-      total += line.length
-    }
-  }
-  return total
+  return Array.from({ length: eL - sL + 1 }, (_, i) => {
+    const line = lines[sL + i - 1] ?? ''
+    return i === 0 ? line.slice(sC - 1) : sL + i === eL ? line.slice(0, eC - 1) : line
+  }).join('\n')
 }
 
 function makeMonacoEditor(
@@ -257,18 +243,12 @@ function makeMonacoEditor(
   languageId = 'typescript'
 ): MonacoPrimarySelectionEditorLike & { getSelections: () => MonacoPrimarySelectionLike[] } {
   const fullText = lines.join('\n')
-  const secondary: MonacoPrimarySelectionLike = {
-    startLineNumber: lines.length,
-    startColumn: 1,
-    endLineNumber: lines.length,
-    endColumn: (lines.at(-1)?.length ?? 0) + 1,
-    isEmpty: () => false
-  }
+  const secondary = sel(lines.length, 1, lines.length, (lines.at(-1)?.length ?? 0) + 1)
   return {
     getModel: () => ({
       getLineCount: () => lines.length,
       getLineMaxColumn: (lineNumber) => (lines[lineNumber - 1]?.length ?? 0) + 1,
-      getValueLengthInRange: (range) => rangeLengthFromLines(lines, range),
+      getValueLengthInRange: (range) => rangeTextFromLines(lines, range).length,
       getValueInRange: (range) => rangeTextFromLines(lines, range),
       getLanguageId: () => languageId,
       getValue: () => fullText,
@@ -277,9 +257,7 @@ function makeMonacoEditor(
     getSelection: () => primary,
     // Secondary cursor must NEVER be read or concatenated by the Inline Chat reader.
     getSelections: () => (primary ? [primary, secondary] : [secondary]),
-    getContainerDomNode: () => ({
-      getBoundingClientRect: () => ({ left: 100, top: 200 })
-    }),
+    getContainerDomNode: () => ({ getBoundingClientRect: () => ({ left: 100, top: 200 }) }),
     getScrolledVisiblePosition: (pos) => ({
       top: (pos.lineNumber - 1) * 20,
       left: (pos.column - 1) * 8,
@@ -288,15 +266,41 @@ function makeMonacoEditor(
   }
 }
 
+type PreviewCoordsArg = Parameters<typeof resolveMarkdownPreviewSourceCoordinates>[0]
+const previewCoords = (
+  overrides: Partial<PreviewCoordsArg> &
+    Pick<
+      PreviewCoordsArg,
+      | 'content'
+      | 'selectedVisibleText'
+      | 'occurrence'
+      | 'domBeforeNormalized'
+      | 'domFirstBlockNormalized'
+    >
+) =>
+  resolveMarkdownPreviewSourceCoordinates({
+    isVirtualizedPreview: false,
+    normalizedNeedle: overrides.selectedVisibleText,
+    firstBlockLines: null,
+    lastBlockLines: null,
+    isSingleBlock: true,
+    outerFirstLines: null,
+    outerLastLines: null,
+    virtualFirstLines: null,
+    virtualLastLines: null,
+    isCodeBlock: false,
+    mdBlockStartLine: null,
+    mdBlockEndLine: null,
+    domLastBlockNormalized: null,
+    ...overrides
+  })
+
 describe('inline-chat primary selection coordinate and dirty-buffer invariants', () => {
   it('reads only the primary Monaco selection and never concatenates secondary cursors', () => {
-    const editor = makeMonacoEditor(['const alpha = 1', 'const beta = 2', 'return alpha + beta'], {
-      startLineNumber: 1,
-      startColumn: 7,
-      endLineNumber: 1,
-      endColumn: 12,
-      isEmpty: () => false
-    })
+    const editor = makeMonacoEditor(
+      ['const alpha = 1', 'const beta = 2', 'return alpha + beta'],
+      sel(1, 7, 1, 12)
+    )
 
     const captured = readMonacoPrimaryInlineChatSelection(editor, {
       relativePath: 'src/math.ts',
@@ -310,13 +314,7 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
   })
 
   it('normalizes Monaco whole-line drag ending at (L+1, col 1) to (L, lineLength + 1) and rejects whitespace-only', () => {
-    const editor = makeMonacoEditor(['first line', 'second line', '   \t  '], {
-      startLineNumber: 1,
-      startColumn: 1,
-      endLineNumber: 2,
-      endColumn: 1,
-      isEmpty: () => false
-    })
+    const editor = makeMonacoEditor(['first line', 'second line', '   \t  '], sel(1, 1, 2, 1))
     const captured = readMonacoPrimaryInlineChatSelection(editor, { relativePath: 'src/a.ts' })
     expect(captured?.range).toEqual({ startLine: 1, startCol: 1, endLine: 1, endCol: 11 })
     expect(captured?.selectedRawText).toBe('first line')
@@ -331,29 +329,13 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
     ).toBeNull()
 
     // Whitespace-only selection is rejected.
-    const wsEditor = makeMonacoEditor(['first', '   \t  '], {
-      startLineNumber: 2,
-      startColumn: 1,
-      endLineNumber: 2,
-      endColumn: 7,
-      isEmpty: () => false
-    })
+    const wsEditor = makeMonacoEditor(['first', '   \t  '], sel(2, 1, 2, 7))
     expect(readMonacoPrimaryInlineChatSelection(wsEditor, { relativePath: 'src/a.ts' })).toBeNull()
   })
 
   it('projects Markdown source selections to round-trippable dual-anchor visible metadata', () => {
     const lines = ['# Title', '', 'Hello **world**, hello **world** again.']
-    const editor = makeMonacoEditor(
-      lines,
-      {
-        startLineNumber: 3,
-        startColumn: 24,
-        endLineNumber: 3,
-        endColumn: 33,
-        isEmpty: () => false
-      },
-      'markdown'
-    )
+    const editor = makeMonacoEditor(lines, sel(3, 24, 3, 33), 'markdown')
 
     const captured = readMonacoPrimaryInlineChatSelection(editor, {
       relativePath: 'docs/guide.md',
@@ -383,14 +365,8 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
   })
 
   it('enforces exact 1 MiB UTF-8 and Unicode whitespace boundaries across preflight and capture', () => {
-    const oversizedLine = 'a'.repeat(1024 * 1024 + 16)
-    const oversizedEditor = makeMonacoEditor([oversizedLine], {
-      startLineNumber: 1,
-      startColumn: 1,
-      endLineNumber: 1,
-      endColumn: oversizedLine.length + 1,
-      isEmpty: () => false
-    })
+    const one = (s: string) => makeMonacoEditor([s], sel(1, 1, 1, s.length + 1))
+    const oversizedEditor = one('a'.repeat(1024 * 1024 + 16))
     expect(hasFastMonacoPrimaryInlineChatSelection(oversizedEditor)).toBe(false)
     expect(hasValidMonacoPrimaryInlineChatSelection(oversizedEditor)).toBe(false)
     expect(
@@ -398,61 +374,24 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
     ).toBeNull()
 
     // 400k CJK chars = 400k UTF-16 code units (passes char cap) but 1.2 MB UTF-8 (> 1 MiB limit).
-    const cjkLine = '汉'.repeat(400_000)
-    const cjkEditor = makeMonacoEditor([cjkLine], {
-      startLineNumber: 1,
-      startColumn: 1,
-      endLineNumber: 1,
-      endColumn: cjkLine.length + 1,
-      isEmpty: () => false
-    })
+    const cjkEditor = one('汉'.repeat(400_000))
     expect(hasValidMonacoPrimaryInlineChatSelection(cjkEditor)).toBe(false)
     expect(
       readMonacoPrimaryInlineChatSelection(cjkEditor, { relativePath: 'src/cjk.ts' })
     ).toBeNull()
 
     // 300k CJK chars = 900 KB UTF-8 (within 1 MiB limit) and 400k ASCII chars remain valid.
-    const validCjkLine = '汉'.repeat(300_000)
-    const validCjkEditor = makeMonacoEditor([validCjkLine], {
-      startLineNumber: 1,
-      startColumn: 1,
-      endLineNumber: 1,
-      endColumn: validCjkLine.length + 1,
-      isEmpty: () => false
-    })
-    expect(hasValidMonacoPrimaryInlineChatSelection(validCjkEditor)).toBe(true)
-
-    const asciiLine = 'a'.repeat(400_000)
-    const asciiEditor = makeMonacoEditor([asciiLine], {
-      startLineNumber: 1,
-      startColumn: 1,
-      endLineNumber: 1,
-      endColumn: asciiLine.length + 1,
-      isEmpty: () => false
-    })
-    expect(hasValidMonacoPrimaryInlineChatSelection(asciiEditor)).toBe(true)
+    expect(hasValidMonacoPrimaryInlineChatSelection(one('汉'.repeat(300_000)))).toBe(true)
+    expect(hasValidMonacoPrimaryInlineChatSelection(one('a'.repeat(400_000)))).toBe(true)
 
     // ASCII and Unicode (U+3000 ideographic space) whitespace-only selections reject consistently.
-    const hugeWs = ' '.repeat(10_000)
-    const hugeWsEditor = makeMonacoEditor([hugeWs], {
-      startLineNumber: 1,
-      startColumn: 1,
-      endLineNumber: 1,
-      endColumn: hugeWs.length + 1,
-      isEmpty: () => false
-    })
+    const hugeWsEditor = one(' '.repeat(10_000))
     expect(hasValidMonacoPrimaryInlineChatSelection(hugeWsEditor)).toBe(false)
     expect(
       readMonacoPrimaryInlineChatSelection(hugeWsEditor, { relativePath: 'src/ws.ts' })
     ).toBeNull()
 
-    const ideographicWsEditor = makeMonacoEditor(['\u3000\u3000\u3000'], {
-      startLineNumber: 1,
-      startColumn: 1,
-      endLineNumber: 1,
-      endColumn: 4,
-      isEmpty: () => false
-    })
+    const ideographicWsEditor = one('\u3000\u3000\u3000')
     expect(hasFastMonacoPrimaryInlineChatSelection(ideographicWsEditor)).toBe(false)
     expect(hasValidMonacoPrimaryInlineChatSelection(ideographicWsEditor)).toBe(false)
     expect(
@@ -460,13 +399,7 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
     ).toBeNull()
 
     // Mixed valid CJK with surrounding U+3000 ideographic spaces stays valid and captures exact range.
-    const mixedCjkEditor = makeMonacoEditor(['\u3000汉\u3000'], {
-      startLineNumber: 1,
-      startColumn: 1,
-      endLineNumber: 1,
-      endColumn: 4,
-      isEmpty: () => false
-    })
+    const mixedCjkEditor = one('\u3000汉\u3000')
     expect(hasFastMonacoPrimaryInlineChatSelection(mixedCjkEditor)).toBe(true)
     expect(hasValidMonacoPrimaryInlineChatSelection(mixedCjkEditor)).toBe(true)
     const capturedMixedCjk = readMonacoPrimaryInlineChatSelection(mixedCjkEditor, {
@@ -477,57 +410,36 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
   })
 
   it('verifies Preview DOM-to-source alignment, rejects context-dependent ref slices, and preserves valid Markdown shapes', () => {
+    const span = (startLine: number, endLine = startLine) => ({ startLine, endLine })
+    const block = (s: number, e = s, outer = span(s, e)) => ({
+      firstBlockLines: span(s, e),
+      lastBlockLines: span(s, e),
+      outerFirstLines: outer,
+      outerLastLines: outer,
+      mdBlockStartLine: s,
+      mdBlockEndLine: e
+    })
     // 1. Large virtualized doc with external ref def: isolated slice must refuse rather than anchoring hidden `[source]` cols 7-13.
     const filler = 'Lorem ipsum dolor sit amet consectetur adipiscing elit 1234567890.\n\n'.repeat(
       15_100
     )
-    const refTargetLine = 1
     const hugeRefDoc = `[See][source] then source\n\n${filler}[source]: https://example.org\n`
+    const refArgs = {
+      selectedVisibleText: 'source',
+      occurrence: 0,
+      ...block(1),
+      domBeforeNormalized: 'See then',
+      domFirstBlockNormalized: 'See then source'
+    }
     expect(hugeRefDoc.length).toBeGreaterThan(1_025_000)
     expect(
-      resolveMarkdownPreviewSourceCoordinates({
-        content: hugeRefDoc,
-        isVirtualizedPreview: true,
-        selectedVisibleText: 'source',
-        normalizedNeedle: 'source',
-        occurrence: 0,
-        firstBlockLines: { startLine: refTargetLine, endLine: refTargetLine },
-        lastBlockLines: { startLine: refTargetLine, endLine: refTargetLine },
-        isSingleBlock: true,
-        outerFirstLines: { startLine: refTargetLine, endLine: refTargetLine },
-        outerLastLines: { startLine: refTargetLine, endLine: refTargetLine },
-        virtualFirstLines: null,
-        virtualLastLines: null,
-        isCodeBlock: false,
-        mdBlockStartLine: refTargetLine,
-        mdBlockEndLine: refTargetLine,
-        domBeforeNormalized: 'See then',
-        domFirstBlockNormalized: 'See then source',
-        domLastBlockNormalized: null
-      })
+      previewCoords({ content: hugeRefDoc, isVirtualizedPreview: true, ...refArgs })
     ).toBeNull()
 
     // 2. Ordinary small doc with external ref def resolves final visible `source` to exact cols 20-26.
-    const smallRefDoc = '[See][source] then source\n\n[source]: https://example.org\n'
-    const resolvedSmallRef = resolveMarkdownPreviewSourceCoordinates({
-      content: smallRefDoc,
-      isVirtualizedPreview: false,
-      selectedVisibleText: 'source',
-      normalizedNeedle: 'source',
-      occurrence: 0,
-      firstBlockLines: { startLine: 1, endLine: 1 },
-      lastBlockLines: { startLine: 1, endLine: 1 },
-      isSingleBlock: true,
-      outerFirstLines: { startLine: 1, endLine: 1 },
-      outerLastLines: { startLine: 1, endLine: 1 },
-      virtualFirstLines: null,
-      virtualLastLines: null,
-      isCodeBlock: false,
-      mdBlockStartLine: 1,
-      mdBlockEndLine: 1,
-      domBeforeNormalized: 'See then',
-      domFirstBlockNormalized: 'See then source',
-      domLastBlockNormalized: null
+    const resolvedSmallRef = previewCoords({
+      content: '[See][source] then source\n\n[source]: https://example.org\n',
+      ...refArgs
     })
     expect(resolvedSmallRef?.range).toEqual({ startLine: 1, startCol: 20, endLine: 1, endCol: 26 })
     expect(resolvedSmallRef?.selectedRawText).toBe('source')
@@ -535,47 +447,24 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
     // 3. Callout body (`> [!NOTE]\n> Another Note in body`) with frontmatter + repeated inline link text stay exact.
     const calloutWithFrontmatter =
       '---\ntitle: Demo\n---\n\n> [!NOTE]\n> Another Note in body\n\n[See](https://example.org) repeat and repeat\n'
-    const calloutBody = resolveMarkdownPreviewSourceCoordinates({
+    const calloutBody = previewCoords({
       content: calloutWithFrontmatter,
-      isVirtualizedPreview: false,
       selectedVisibleText: 'Note',
-      normalizedNeedle: 'Note',
       occurrence: 0,
-      firstBlockLines: { startLine: 6, endLine: 6 },
-      lastBlockLines: { startLine: 6, endLine: 6 },
-      isSingleBlock: true,
-      outerFirstLines: { startLine: 5, endLine: 6 },
-      outerLastLines: { startLine: 5, endLine: 6 },
-      virtualFirstLines: null,
-      virtualLastLines: null,
-      isCodeBlock: false,
-      mdBlockStartLine: 6,
-      mdBlockEndLine: 6,
+      ...block(6, 6, span(5, 6)),
       domBeforeNormalized: 'Another',
-      domFirstBlockNormalized: 'Another Note in body',
-      domLastBlockNormalized: null
+      domFirstBlockNormalized: 'Another Note in body'
     })
     expect(calloutBody?.range).toEqual({ startLine: 6, startCol: 11, endLine: 6, endCol: 15 })
 
-    const repeatedInlineLink = resolveMarkdownPreviewSourceCoordinates({
+    const repeatedInlineLink = previewCoords({
       content: calloutWithFrontmatter,
       isVirtualizedPreview: true,
       selectedVisibleText: 'repeat',
-      normalizedNeedle: 'repeat',
       occurrence: 1,
-      firstBlockLines: { startLine: 8, endLine: 8 },
-      lastBlockLines: { startLine: 8, endLine: 8 },
-      isSingleBlock: true,
-      outerFirstLines: { startLine: 8, endLine: 8 },
-      outerLastLines: { startLine: 8, endLine: 8 },
-      virtualFirstLines: null,
-      virtualLastLines: null,
-      isCodeBlock: false,
-      mdBlockStartLine: 8,
-      mdBlockEndLine: 8,
+      ...block(8),
       domBeforeNormalized: 'See repeat and',
-      domFirstBlockNormalized: 'See repeat and repeat',
-      domLastBlockNormalized: null
+      domFirstBlockNormalized: 'See repeat and repeat'
     })
     expect(repeatedInlineLink?.range).toEqual({
       startLine: 8,
@@ -589,103 +478,42 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
     //    verified display-math bounds resolve strictly to the math block and refuse stale/broad bounds.
     const mathAndProse = '$$\nx + 1\n$$\n\nother x x x x\n'
     expect(
-      resolveMarkdownPreviewSourceCoordinates({
+      previewCoords({
         content: mathAndProse,
-        isVirtualizedPreview: false,
         selectedVisibleText: 'x',
-        normalizedNeedle: 'x',
         occurrence: 2,
-        firstBlockLines: null,
-        lastBlockLines: null,
         isSingleBlock: false,
-        outerFirstLines: null,
-        outerLastLines: null,
-        virtualFirstLines: null,
-        virtualLastLines: null,
-        isCodeBlock: false,
-        mdBlockStartLine: null,
-        mdBlockEndLine: null,
         domBeforeNormalized: 'x+1 x + 1',
-        domFirstBlockNormalized: null,
-        domLastBlockNormalized: null
+        domFirstBlockNormalized: null
       })
     ).toBeNull()
 
-    const verifiedDisplayMath = resolveMarkdownPreviewSourceCoordinates({
+    const displayMath = {
       content: mathAndProse,
-      isVirtualizedPreview: false,
       isDisplayMathSelection: true,
       selectedVisibleText: 'x',
-      normalizedNeedle: 'x',
       occurrence: 0,
-      firstBlockLines: { startLine: 1, endLine: 3 },
-      lastBlockLines: { startLine: 1, endLine: 3 },
-      isSingleBlock: true,
-      outerFirstLines: { startLine: 1, endLine: 3 },
-      outerLastLines: { startLine: 1, endLine: 3 },
-      virtualFirstLines: null,
-      virtualLastLines: null,
-      isCodeBlock: false,
-      mdBlockStartLine: 1,
-      mdBlockEndLine: 3,
       domBeforeNormalized: '',
-      domFirstBlockNormalized: 'x+1',
-      domLastBlockNormalized: null
-    })
+      domFirstBlockNormalized: 'x+1'
+    }
+    const verifiedDisplayMath = previewCoords({ ...displayMath, ...block(1, 3) })
     expect(verifiedDisplayMath?.range).toEqual({ startLine: 1, startCol: 1, endLine: 3, endCol: 3 })
     expect(verifiedDisplayMath?.selectedRawText).toBe('$$\nx + 1\n$$')
     expect(verifiedDisplayMath?.selectedVisibleText).toBeNull()
 
     // Stale/broad display-math bounds (pointing to L5 prose or spanning L1..L5) must refuse.
-    for (const stale of [
-      { startLine: 5, endLine: 5 },
-      { startLine: 1, endLine: 5 }
-    ]) {
-      expect(
-        resolveMarkdownPreviewSourceCoordinates({
-          content: mathAndProse,
-          isVirtualizedPreview: false,
-          isDisplayMathSelection: true,
-          selectedVisibleText: 'x',
-          normalizedNeedle: 'x',
-          occurrence: 0,
-          firstBlockLines: stale,
-          lastBlockLines: stale,
-          isSingleBlock: true,
-          outerFirstLines: stale,
-          outerLastLines: stale,
-          virtualFirstLines: null,
-          virtualLastLines: null,
-          isCodeBlock: false,
-          mdBlockStartLine: stale.startLine,
-          mdBlockEndLine: stale.endLine,
-          domBeforeNormalized: '',
-          domFirstBlockNormalized: 'x+1',
-          domLastBlockNormalized: null
-        })
-      ).toBeNull()
+    for (const stale of [span(5), span(1, 5)]) {
+      expect(previewCoords({ ...displayMath, ...block(stale.startLine, stale.endLine) })).toBeNull()
     }
 
     // Ordinary repeated prose `x` after display math resolves to exact L5 columns.
-    const proseSecondX = resolveMarkdownPreviewSourceCoordinates({
+    const proseSecondX = previewCoords({
       content: mathAndProse,
-      isVirtualizedPreview: false,
       selectedVisibleText: 'x',
-      normalizedNeedle: 'x',
       occurrence: 1,
-      firstBlockLines: { startLine: 5, endLine: 5 },
-      lastBlockLines: { startLine: 5, endLine: 5 },
-      isSingleBlock: true,
-      outerFirstLines: { startLine: 5, endLine: 5 },
-      outerLastLines: { startLine: 5, endLine: 5 },
-      virtualFirstLines: null,
-      virtualLastLines: null,
-      isCodeBlock: false,
-      mdBlockStartLine: 5,
-      mdBlockEndLine: 5,
+      ...block(5),
       domBeforeNormalized: 'other x',
-      domFirstBlockNormalized: 'other x x x x',
-      domLastBlockNormalized: null
+      domFirstBlockNormalized: 'other x x x x'
     })
     expect(proseSecondX?.range).toEqual({ startLine: 5, startCol: 9, endLine: 5, endCol: 10 })
     expect(proseSecondX?.selectedRawText).toBe('x')
@@ -719,36 +547,24 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
       expect(bodyFrom).toBeGreaterThan(0)
       editor.commands.setTextSelection({ from: bodyFrom, to: bodyTo })
 
-      // Without verified source, must refuse rather than falling back to canonical `# Title\n\nBody` (line 3).
-      expect(
+      const readRich = (markdownSource: string | null) =>
         readRichMarkdownInlineChatSelection({
           editor,
           root,
           relativePath: 'docs/guide.md',
           worktreeId: 'wt-1',
-          markdownSource: null
+          markdownSource
         })
-      ).toBeNull()
+      // Without verified source, must refuse rather than falling back to canonical `# Title\n\nBody` (line 3).
+      expect(readRich(null)).toBeNull()
 
       // With verified Setext source, `Body` maps to exact line 4 (not canonical line 3).
-      const setextCaptured = readRichMarkdownInlineChatSelection({
-        editor,
-        root,
-        relativePath: 'docs/guide.md',
-        worktreeId: 'wt-1',
-        markdownSource: 'Title\n=====\n\nBody'
-      })
+      const setextCaptured = readRich('Title\n=====\n\nBody')
       expect(setextCaptured?.range).toEqual({ startLine: 4, startCol: 1, endLine: 4, endCol: 5 })
       expect(setextCaptured?.selectedRawText).toBe('Body')
 
       // With YAML frontmatter + Setext heading, `Body` maps to exact line 7.
-      const frontmatterCaptured = readRichMarkdownInlineChatSelection({
-        editor,
-        root,
-        relativePath: 'docs/guide.md',
-        worktreeId: 'wt-1',
-        markdownSource: fullWithFrontmatter
-      })
+      const frontmatterCaptured = readRich(fullWithFrontmatter)
       expect(frontmatterCaptured?.range).toEqual({
         startLine: 7,
         startCol: 1,
@@ -758,15 +574,7 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
       expect(frontmatterCaptured?.selectedRawText).toBe('Body')
 
       // Diverged/unaligned source must fail closed instead of guessing coordinates.
-      expect(
-        readRichMarkdownInlineChatSelection({
-          editor,
-          root,
-          relativePath: 'docs/guide.md',
-          worktreeId: 'wt-1',
-          markdownSource: 'Title\n=====\n\nCompletely different paragraph'
-        })
-      ).toBeNull()
+      expect(readRich('Title\n=====\n\nCompletely different paragraph')).toBeNull()
     } finally {
       editor.destroy()
       root.remove()
@@ -775,69 +583,33 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
 
   it('omits dirtyBuffer on read-only sides, refuses missing/oversized dirty text, and keeps compact hunks', () => {
     const range = { startLine: 1, startCol: 1, endLine: 1, endCol: 5 }
-    expect(
+    const dirtyBuf = (overrides: Partial<Parameters<typeof buildInlineChatDirtyBufferSafely>[0]>) =>
       buildInlineChatDirtyBufferSafely({
-        viewTarget: { kind: 'commit', commitSha: COMMIT_SHA },
+        viewTarget: { kind: 'working-tree', headSha: HEAD_SHA },
         isDiffOriginalSide: false,
         isDirty: true,
         baselineText: 'old',
         liveText: null,
-        range
+        range,
+        ...overrides
       })
-    ).toEqual({ ok: true, dirtyBuffer: undefined })
-
-    expect(
-      buildInlineChatDirtyBufferSafely({
-        viewTarget: { kind: 'working-tree', headSha: HEAD_SHA },
-        isDiffOriginalSide: true,
-        isDirty: true,
-        baselineText: 'old',
-        liveText: null,
-        range
-      })
-    ).toEqual({ ok: true, dirtyBuffer: undefined })
-
+    expect(dirtyBuf({ viewTarget: { kind: 'commit', commitSha: COMMIT_SHA } })).toEqual({
+      ok: true,
+      dirtyBuffer: undefined
+    })
+    expect(dirtyBuf({ isDiffOriginalSide: true })).toEqual({ ok: true, dirtyBuffer: undefined })
     // Dirty writable source with missing/null liveText must fail closed rather than anchoring to disk.
-    expect(
-      buildInlineChatDirtyBufferSafely({
-        viewTarget: { kind: 'working-tree', headSha: HEAD_SHA },
-        isDiffOriginalSide: false,
-        isDirty: true,
-        baselineText: 'old',
-        liveText: null,
-        range
-      })
-    ).toEqual({ ok: false })
-    expect(
-      buildInlineChatDirtyBufferSafely({
-        viewTarget: { kind: 'folder' },
-        isDiffOriginalSide: false,
-        isDirty: true,
-        baselineText: 'old',
-        liveText: undefined,
-        range
-      })
-    ).toEqual({ ok: false })
-
-    expect(
-      buildInlineChatDirtyBufferSafely({
-        viewTarget: { kind: 'working-tree', headSha: HEAD_SHA },
-        isDiffOriginalSide: false,
-        isDirty: true,
-        baselineText: 'old',
-        liveText: 'new',
-        range
-      })
-    ).toEqual({ ok: true, dirtyBuffer: { kind: 'full', content: 'new' } })
-
+    expect(dirtyBuf({})).toEqual({ ok: false })
+    expect(dirtyBuf({ viewTarget: { kind: 'folder' }, liveText: undefined })).toEqual({ ok: false })
+    expect(dirtyBuf({ liveText: 'new' })).toEqual({
+      ok: true,
+      dirtyBuffer: { kind: 'full', content: 'new' }
+    })
     // Large dirty files (> 1 MiB) retain compact hunk payloads when baselineText is provided.
     const filler = Array.from({ length: 22_000 }, (_, i) => `line-${i}-${'x'.repeat(45)}`).join(
       '\n'
     )
-    const compact = buildInlineChatDirtyBufferSafely({
-      viewTarget: { kind: 'working-tree', headSha: HEAD_SHA },
-      isDiffOriginalSide: false,
-      isDirty: true,
+    const compact = dirtyBuf({
       baselineText: `header\n${filler}`,
       liveText: `header-edited\n${filler}`,
       range: { startLine: 1, startCol: 1, endLine: 1, endCol: 14 }
@@ -846,17 +618,242 @@ describe('inline-chat primary selection coordinate and dirty-buffer invariants',
     if (compact.ok) {
       expect(compact.dirtyBuffer?.kind).toBe('hunks')
     }
-
     // > 1 MiB single selected line triggers buildInlineChatDirtyBufferPayload throw; must refuse ({ ok: false }).
     expect(
-      buildInlineChatDirtyBufferSafely({
-        viewTarget: { kind: 'working-tree', headSha: HEAD_SHA },
-        isDiffOriginalSide: false,
-        isDirty: true,
-        baselineText: 'old',
+      dirtyBuf({
         liveText: 'x'.repeat(1024 * 1024 + 32),
         range: { startLine: 1, startCol: 1, endLine: 1, endCol: 10 }
       })
     ).toEqual({ ok: false })
   })
+})
+
+describe('real Monaco bare-CR inline-chat proof invariants', () => {
+  const initial = useAppStore.getState()
+  const [repoId, repoPath, rel, indexOid] = ['repo', '/repo', 'new.ts', 'c'.repeat(40)]
+  const worktreeId = composeWorktreeId(repoId, repoPath)
+  const models: monaco.editor.ITextModel[] = []
+  const baseFile = makeOpenFile({
+    id: 'combined',
+    worktreeId,
+    mode: 'diff',
+    filePath: repoPath,
+    relativePath: '',
+    diffSource: 'combined-uncommitted'
+  })
+  afterEach(() => {
+    cleanup()
+    models.splice(0).forEach((m) => m.dispose())
+    useAppStore.setState(initial, true)
+  })
+  it.each([
+    ['single', 'staged', false, 'foo stable\rfoo other\n', 2],
+    ['single', 'unstaged', true, 'foo stable\rfoo other\n', 2],
+    ['combined', 'staged', false, 'foo stable\rfoo other\n', 2],
+    ['combined', 'unstaged', true, 'foo stable\rfoo other\n', 2],
+    ['single', 'unstaged', false, 'foo other\rbar\n', 1],
+    ['combined', 'unstaged', false, 'foo other\rbar\n', 1]
+  ] as const)(
+    'withholds bare-CR %s %s (original=%s) proof from real Monaco and fails closed',
+    async (scope, area, original, rawBody, line) => {
+      const sent: unknown[] = []
+      const deny = async (req: unknown) => {
+        sent.push(req)
+        throw new Error('unexpected')
+      }
+      const activeFile =
+        scope === 'combined'
+          ? baseFile
+          : { ...baseFile, filePath: '/repo/new.ts', relativePath: rel, diffSource: area }
+      const wt = makeWorktree({
+        id: worktreeId,
+        repoId,
+        path: repoPath,
+        hostId: 'local',
+        head: HEAD_SHA
+      })
+      useAppStore.setState({
+        repos: [
+          { id: repoId, path: repoPath, displayName: 'repo', addedAt: 0, badgeColor: '#000' }
+        ],
+        worktreesByRepo: { [repoId]: [wt] },
+        activeWorktreeId: worktreeId,
+        activeTabType: 'editor',
+        activeView: 'terminal',
+        openFiles: [activeFile],
+        activeFileId: activeFile.id,
+        inlineChatCapabilitiesByHost: { local: { supported: true, supportsIndexProof: true } },
+        resolveInlineChatFile: () => new Promise(() => {}),
+        ensureInlineChatRepoSubscribed: () => () => {},
+        createInlineChat: deny,
+        reanchorInlineChat: deny
+      })
+      const st = { path: rel, indexOid, added: 1, removed: 1, status: 'modified' as const }
+      useAppStore.getState().setGitStatus(worktreeId, {
+        head: HEAD_SHA,
+        conflictOperation: 'unknown',
+        entries: [
+          { ...st, area: 'staged' },
+          { ...st, area: 'unstaged' }
+        ]
+      })
+      const diff = {
+        kind: 'text' as const,
+        originalContent: original ? rawBody : 'foo first\n',
+        modifiedContent: original ? 'bar\n' : rawBody,
+        originalIsBinary: false as const,
+        modifiedIsBinary: false as const,
+        headSha: HEAD_SHA,
+        indexOid
+      }
+      const side = original ? ('original' as const) : ('modified' as const)
+      const state = useAppStore.getState()
+      let drawer
+      if (scope === 'combined') {
+        const entry = { area, path: rel, status: 'modified' as const }
+        const src = captureCombinedSectionSource(state, baseFile, entry)
+        const row = {
+          ...entry,
+          ...diff,
+          key: `${area}:${rel}`,
+          dirty: false,
+          collapsed: false,
+          loading: false,
+          largeDiffRenderLimit: null,
+          diffResult: stampCombinedDiffResult(diff, src, src)
+        }
+        const opt = {
+          fileId: baseFile.id,
+          viewStateId: baseFile.id,
+          visible: true,
+          sideBySide: true,
+          isLargeDiffLimited: false
+        }
+        drawer = renderHook(() => {
+          const d = useCombinedDiffSectionSelection(
+            { current: null },
+            null,
+            row,
+            'typescript',
+            worktreeId,
+            opt
+          )!
+          useSectionDraftSources(d)
+          return d
+        }).result.current
+      } else {
+        const t = resolveEditorPanelInlineChatDrawerTarget({
+          state,
+          activeFile,
+          gitStatusEntries: state.gitStatusByWorktree[worktreeId],
+          isSingleDiff: true,
+          isChangesMode: false,
+          isDiffSurface: true,
+          isMarkdown: false,
+          sideBySide: true,
+          viewerDiffLimitState: 'unrestricted',
+          diffContent: { ...diff, loadedHeadSha: HEAD_SHA }
+        })!
+        drawer = { ...t, indexOid, viewStateId: baseFile.id }
+        renderHook(() => useInlineChatProjectionSource(drawer))
+      }
+      const disabled = original
+        ? !drawer.originalViewTarget || drawer.originalTargetStale
+        : drawer.primaryTargetStale
+      expect(disabled).toBe(true)
+      const model = monaco.editor.createModel(rawBody, 'typescript')
+      models.push(model)
+      let available = false
+      const noop = () => ({ dispose: () => {} })
+      const editor = {
+        getModel: () => model,
+        getSelection: () => new monaco.Selection(line, 1, line, 4),
+        getContainerDomNode: () => document.createElement('div'),
+        getScrolledVisiblePosition: () => ({ top: 1, left: 1, height: 18 }),
+        createContextKey: <T extends monaco.editor.ContextKeyValue>(_k: string, _v: T) => ({
+          set: (n: T | undefined) => void (available = Boolean(n))
+        }),
+        addAction: noop,
+        onDidFocusEditorText: noop,
+        onDidFocusEditorWidget: noop
+      }
+      const viewTarget = original ? drawer.originalViewTarget : drawer.primaryViewTarget
+      const inlineChat =
+        scope === 'single'
+          ? buildDiffViewerInlineChatSelectionMeta({
+              relativePath: rel,
+              modelOwnerKey: baseFile.id,
+              worktreeId,
+              viewStateId: drawer.viewStateId,
+              fileRepoHeadSha: HEAD_SHA,
+              effectiveSideBySide: true,
+              baseDisabled: false,
+              originalDisabled: drawer.originalTargetStale,
+              modifiedDisabled: drawer.primaryTargetStale,
+              baselineText: drawer.primaryTargetStale ? null : rawBody
+            })[original ? 'originalInlineChat' : 'modifiedInlineChat']
+          : {
+              fileId: drawer.fileId,
+              section: drawer.section,
+              viewTarget,
+              combinedSectionArea: area,
+              liveText: original ? undefined : drawer.liveText,
+              baselineText: original ? rawBody : drawer.baselineText,
+              isDirty: !original && drawer.sectionDirty,
+              disabled
+            }
+      const binding = installMonacoInlineChatActionBinding({
+        editor,
+        dismissOffer: () => {},
+        getMeta: () => ({
+          relativePath: drawer.filePath,
+          languageId: 'typescript',
+          side,
+          worktreeId,
+          viewStateId: drawer.viewStateId,
+          sectionKey: drawer.sectionKey,
+          effectiveDiffLayout: 'side-by-side',
+          inlineChat
+        })
+      })
+      try {
+        expect(model.getLineCount()).toBe(3)
+        expect(model.getValue(undefined, true)).toBe(rawBody.replace('\r', '\n'))
+        binding.syncAvailability({ exact: true })
+        expect(available).toBe(false)
+        let opened = true
+        act(() => void (opened = binding.trigger()))
+        expect(opened).toBe(false)
+        expect(useAppStore.getState().inlineChatFloatingWindow).toBeNull()
+        const ctrl = renderHook(() => useInlineChatDrawerController(drawer)).result
+        act(() => ctrl.current.setOpen(true))
+        const outcome = await act(async () =>
+          ctrl.current.handleReanchorAnchor(FIXTURE_UNANCHORED_ITEMS[0])
+        )
+        expect(outcome.outcome).toBe(original ? 'no-selection' : 'forbidden')
+        const captured = readMonacoPrimaryInlineChatSelection(editor, {
+          relativePath: drawer.filePath,
+          side,
+          worktreeId,
+          languageId: 'typescript'
+        })!
+        expect(
+          resolveVerifiedInlineChatSelectionPayload({
+            viewStateId: drawer.viewStateId,
+            selection: captured,
+            context: {
+              fileId: drawer.fileId,
+              section: drawer.section,
+              viewTarget,
+              baselineText: rawBody
+            },
+            expectedBufferText: model.getValue(undefined, true)
+          })
+        ).toBeNull()
+        expect(sent).toEqual([])
+      } finally {
+        binding.dispose()
+      }
+    }
+  )
 })

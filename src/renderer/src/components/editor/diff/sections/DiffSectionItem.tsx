@@ -120,7 +120,9 @@ export function DiffSectionItem({
   const saveSectionAndNotifyLsp = useCallback(
     async (mode?: 'overwrite'): Promise<void> => {
       const { index: curIndex, modifiedContent } = latestSaveContextRef.current
-      const savedSnapshot = diffEditorRef.current?.getModifiedEditor().getValue() ?? modifiedContent
+      const mod = diffEditorRef.current?.getModifiedEditor()
+      const savedSnapshot =
+        mod?.getModel()?.getValue(undefined, true) ?? mod?.getValue() ?? modifiedContent
       const saved = await handleSectionSaveRef.current(curIndex, mode)
       if (saved !== false) {
         notifyLspSaveRef.current?.(savedSnapshot, { isAsyncSnapshot: true })
@@ -313,7 +315,7 @@ export function DiffSectionItem({
     const cleanupOriginalFindShortcut = installMonacoEditorFindShortcut(original)
     const cleanupModifiedFindShortcut = installMonacoEditorFindShortcut(modified)
     const modelContentSub = modified.onDidChangeModelContent(() => {
-      const current = modified.getValue()
+      const current = modified.getModel()?.getValue(undefined, true) ?? modified.getValue()
       setSections((prev) => {
         let changed = false
         const next = prev.map((s, i) => {

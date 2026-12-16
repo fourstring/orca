@@ -38,11 +38,10 @@ export function verifiedInlineChatContent(text: string, expected?: string): stri
   if (expected === undefined) {
     return text
   }
-  const normalized = normalizeInlineChatContent(text)
-  if (sha256Hex(normalized) !== expected) {
+  if (sha256Hex(normalizeInlineChatContent(text)) !== expected) {
     throw new Error('The file content has changed. Select the text again and reopen Inline chat.')
   }
-  return normalized
+  return text
 }
 
 function stripOneTrailingCr(line: string): string {

@@ -57,29 +57,38 @@ async function selectionRepo() {
     }
     return (await classifyInlineChatWorktreeSelection(context, workspace, params)).classified
   }
+  const commit = async (path: string, content: string, msg = 'next') => {
+    await writeFile(join(repo, path), content)
+    await git('add', '--', path)
+    await git('-c', 'core.hooksPath=.git/hooks', 'commit', '-qm', msg)
+    return git('rev-parse', 'HEAD')
+  }
+  const commitEmptyIn = (dir: string, msg: string) =>
+    git(
+      '-C',
+      dir,
+      ...'-c user.name=Fixture -c user.email=test@example.invalid -c commit.gpgsign=false commit --allow-empty -qm'.split(
+        ' '
+      ),
+      msg
+    )
   const init = async (path: string, content: string) => {
     await git('init', '-q')
     await git('config', 'core.autocrlf', 'false')
     await git('config', 'user.name', 'Fixture')
     await git('config', 'user.email', 'fixture@example.invalid')
     await git('config', 'commit.gpgsign', 'false')
-    await writeFile(join(repo, path), content)
-    await git('add', '--', path)
-    await git('-c', 'core.hooksPath=.git/hooks', 'commit', '-qm', 'base')
-    return git('rev-parse', 'HEAD')
+    return commit(path, content, 'base')
   }
-  return { repo, git, run, classify, init }
-}
-
-const otherDigest = 'c76d2cde1e2adde300f6a21a501a6cfbbdb7926a0bb1ab623ad151a2190b0304'
-
-it.each(['disk', 'textconv', 'smudge'] as const)(
-  'rejects unseen %s bytes before create or durable reanchor',
-  async (mode) => {
-    const { repo, git, init, run, classify } = await selectionRepo()
-    const dbPath = join(repo, '.git', 'content.db')
+  const stageBlob = async (path: string, content: string) => {
+    const oid = await run(['hash-object', '-w', '--stdin'], content)
+    await git('update-index', '--cacheinfo', `100644,${oid},${path}`)
+    return oid
+  }
+  const openServiceDb = async (name: string, commitSha: string, sessionId = 'old-session') => {
+    const dbPath = join(repo, '.git', name)
     const client = createInProcessInlineChatDbWorkerClient()
-    const service = () =>
+    const makeService = () =>
       new InlineChatService({
         runtime: makeLocalInlineChatRuntime(repo, 'git'),
         dbPath,
@@ -88,36 +97,64 @@ it.each(['disk', 'textconv', 'smudge'] as const)(
         getHost: () => null,
         subscribeHostChanged: () => () => {}
       })
-    let active: InlineChatService | undefined
+    const prior = await classify({
+      viewTarget: { kind: 'commit', commitSha },
+      selectedRawText: 'old'
+    })
+    const seed = await client.openDatabase(dbPath)
+    const created = await seed.createAnchorAndThread(prior, {
+      sessionId,
+      forkKind: 'root',
+      originWorkspaceId: `git::${repo}`,
+      originWorktreeIdentityKey: 'wt2:local:git-1'
+    })
+    const anchorId = created.anchor.id
+    const before = await seed.getAnchorWithDetails(anchorId)
+    await seed.close()
+    const readReopened = async () => {
+      const db = await client.openDatabase(dbPath, { fileMustExist: true })
+      const details = await db.getAnchorWithDetails(anchorId)
+      const thread = await db.getThreadBySessionId(sessionId)
+      await db.close()
+      return { details, thread }
+    }
+    const withService = async <T>(fn: (svc: InlineChatService) => Promise<T>) => {
+      const svc = makeService()
+      try {
+        return await fn(svc)
+      } finally {
+        await svc.dispose()
+      }
+    }
+    return { dbPath, client, makeService, withService, created, anchorId, before, readReopened }
+  }
+  return { repo, git, run, classify, init, commit, commitEmptyIn, stageBlob, openServiceDb }
+}
+
+const otherDigest = 'c76d2cde1e2adde300f6a21a501a6cfbbdb7926a0bb1ab623ad151a2190b0304'
+const fooHash = '560f380bd4e8d41b5bfba8233f7bf2938c6fa36b6437947deed6195f870e9b3e'
+const bomHeaderHash = 'b0de6f70df70c1654a88f9cc0c27f9c79d0ba8ae714860ff0ddf231cad0e1d00'
+const bomDigest = '6f8efea66b21fd36ee7c2df6c4d3c64bb02bdfdcda060574aa2a3312050b9a9d'
+const strippedBomDigest = 'efe0384e99ff2effe1c7d102ba4b0adc654c279b23e6d90c52cb149007ca6cf2'
+const crLinesDigest = '42c26c58a21f02e3b8fef77b6be78d60ecc8eef5cabaadce7ea3db68ffd31159'
+const lfLinesDigest = 'a99c0b97320aa58b46c14069ebe22ccb36f60bc7ea9ccef970cb8531b91d7e5b'
+
+it.each(['disk', 'textconv', 'smudge'] as const)(
+  'rejects unseen %s bytes before create or durable reanchor',
+  async (mode) => {
+    const { repo, git, init, commit, stageBlob, classify, openServiceDb } = await selectionRepo()
+    const filePath = 'app.ts'
+    const disk = join(repo, filePath)
+    let client: ReturnType<typeof createInProcessInlineChatDbWorkerClient> | undefined
     try {
-      const filePath = 'app.ts'
-      const disk = join(repo, filePath)
       const original = await init(filePath, 'old\n')
-      const prior = await classify({
-        viewTarget: { kind: 'commit', commitSha: original },
-        selectedRawText: 'old'
-      })
-      const seed = await client.openDatabase(dbPath)
-      const created = await seed.createAnchorAndThread(prior, {
-        sessionId: 'old-session',
-        forkKind: 'root',
-        originWorkspaceId: `git::${repo}`,
-        originWorktreeIdentityKey: 'wt2:local:git-1'
-      })
-      const anchorId = created.anchor.id
-      const before = await seed.getAnchorWithDetails(anchorId)
-      await seed.close()
+      const db = await openServiceDb('content.db', original)
+      client = db.client
+      const { created, anchorId, before } = db
       const transformed = mode !== 'disk'
       const headText = transformed ? 'foo stable\nfoo first\n' : 'foo first\n'
-      await writeFile(disk, headText)
-      await git('add', '--', filePath)
-      await git('-c', 'core.hooksPath=.git/hooks', 'commit', '-qm', 'next')
-      const headSha = await git('rev-parse', 'HEAD')
-      const oid = await run(
-        ['hash-object', '-w', '--stdin'],
-        transformed ? 'foo stable\nfoo other\n' : 'stage\n'
-      )
-      await git('update-index', '--cacheinfo', `100644,${oid},app.ts`)
+      const headSha = await commit(filePath, headText)
+      const oid = await stageBlob(filePath, transformed ? 'foo stable\nfoo other\n' : 'stage\n')
       await writeFile(disk, transformed ? 'bar\n' : 'foo other\n')
       if (transformed) {
         await git('config', 'diff.selection.textconv', 'sed 1d')
@@ -154,20 +191,19 @@ it.each(['disk', 'textconv', 'smudge'] as const)(
         ...(transformed ? { expectedIndexOid: oid } : {})
       }
       const reanchor = InlineChatReanchorParams.parse({ ...request, anchorId })
-      active = service()
-      await expect(
-        active.create(InlineChatCreateParams.parse({ ...request, agent: 'codex' }))
-      ).rejects.toThrow(/content has changed/)
-      await expect(active.reanchor(reanchor)).rejects.toThrow(/content has changed/)
-      await active.dispose()
-      const check = await client.openDatabase(dbPath, { fileMustExist: true })
-      expect(await check.getAnchorWithDetails(anchorId)).toEqual(before)
-      expect(await check.getThreadBySessionId('old-session')).toEqual(created.thread)
-      await check.close()
+      await db.withService(async (svc) => {
+        await expect(
+          svc.create(InlineChatCreateParams.parse({ ...request, agent: 'codex' }))
+        ).rejects.toThrow(/content has changed/)
+        await expect(svc.reanchor(reanchor)).rejects.toThrow(/content has changed/)
+      })
+      const check = await db.readReopened()
+      expect(check.details).toEqual(before)
+      expect(check.thread).toEqual(created.thread)
       if (transformed) {
         const raw = {
           ...request,
-          expectedContentSha256: '42c26c58a21f02e3b8fef77b6be78d60ecc8eef5cabaadce7ea3db68ffd31159'
+          expectedContentSha256: crLinesDigest
         }
         expect(await classify(raw)).toMatchObject({
           anchorKind: 'commit',
@@ -179,27 +215,147 @@ it.each(['disk', 'textconv', 'smudge'] as const)(
           anchorKind: 'uncommitted',
           baseCommitSha: headSha
         })
-        active = service()
-        await active.reanchor(reanchor)
-        await active.dispose()
-        const reopened = await client.openDatabase(dbPath, { fileMustExist: true })
-        const updated = await reopened.getAnchorWithDetails(anchorId)
+        await db.withService((svc) => svc.reanchor(reanchor))
+        const updated = (await db.readReopened()).details
         expect(updated?.anchor).toMatchObject({
           anchorKind: 'uncommitted',
           baseCommitSha: headSha,
-          selectedLinesSha256: '560f380bd4e8d41b5bfba8233f7bf2938c6fa36b6437947deed6195f870e9b3e'
+          selectedLinesSha256: fooHash
         })
         expect(updated?.anchor.reanchoredHistory).toHaveLength(1)
-        await reopened.close()
       }
-      active = undefined
     } finally {
-      await active?.dispose()
-      client.dispose()
+      client?.dispose()
       await removeTree(repo)
     }
   }
 )
+
+it('rejects bare-CR blobs, CR-to-LF drivers, and LF-to-CR swaps while preserving UTF-8 BOM proofs', async () => {
+  const { repo, git, init, commit, stageBlob, classify, openServiceDb } = await selectionRepo()
+  const disk = join(repo, 'app.ts')
+  let db: Awaited<ReturnType<typeof openServiceDb>> | undefined
+  try {
+    db = await openServiceDb('cr-bom-guard.db', await init('app.ts', 'old\n'))
+    const crHead = await commit('app.ts', 'foo stable\rfoo first\n', 'cr')
+    const crOid = await stageBlob('app.ts', 'foo stable\rfoo other\n')
+    await writeFile(disk, 'bar\n')
+    const readDiff = (staged: boolean) => getDiff(repo, 'app.ts', staged)
+    expect((await readDiff(true)).modifiedContent).toBe('foo stable\rfoo other\n')
+    expect((await readDiff(false)).originalContent).toBe('foo stable\rfoo other\n')
+    const base = { filePath: 'app.ts', worktree: `git::${repo}`, selectedRawText: 'foo' }
+    const [r1, r2, hdr] = [
+      { startLine: 1, startCol: 1, endLine: 1, endCol: 4 },
+      { startLine: 2, startCol: 1, endLine: 2, endCol: 4 },
+      { startLine: 1, startCol: 1, endLine: 1, endCol: 7 }
+    ]
+    const crReq = {
+      ...base,
+      range: r2,
+      viewTarget: { kind: 'index' as const, headSha: crHead },
+      expectedIndexOid: crOid,
+      expectedContentSha256: crLinesDigest
+    }
+    await db.withService(async (svc) => {
+      const refuse = async (req: Record<string, unknown>, pattern: RegExp) => {
+        const c = InlineChatCreateParams.parse({ ...req, agent: 'codex' })
+        const r = InlineChatReanchorParams.parse({ ...req, anchorId: db!.anchorId })
+        await expect(svc.create(c)).rejects.toThrow(pattern)
+        await expect(svc.reanchor(r)).rejects.toThrow(pattern)
+      }
+      await refuse(crReq, /content has changed/)
+      await refuse({ ...crReq, expectedContentSha256: undefined }, /exceeds file line count \(1\)/)
+      await git('config', 'diff.line.textconv', "sed 's/\\r/\\n/g'")
+      await git('config', 'filter.line.smudge', "sed 's/\\r/\\n/g'")
+      await writeFile(join(repo, '.git', 'info', 'attributes'), 'app.ts diff=line filter=line\n')
+      const [stagedCr, unstagedCr] = [await readDiff(true), await readDiff(false)]
+      expect(stagedCr).toMatchObject({
+        modifiedContent: 'foo stable\nfoo other\n',
+        originalTransformed: true
+      })
+      expect(unstagedCr.originalContent).toBe('foo stable\nfoo other\n')
+      expect([stagedCr.indexOid, unstagedCr.indexOid]).toEqual([undefined, undefined])
+      await refuse(crReq, /content has changed/)
+      await writeFile(join(repo, '.git', 'info', 'attributes'), '')
+      const lfHead = await commit('app.ts', 'foo other\nbar\n', 'lf')
+      await stageBlob('app.ts', 'stage\n')
+      await writeFile(disk, 'foo other\rbar\n')
+      const diskReq = {
+        ...base,
+        range: r1,
+        viewTarget: { kind: 'working-tree' as const, headSha: lfHead },
+        expectedContentSha256: lfLinesDigest
+      }
+      await refuse(diskReq, /content has changed/)
+      await writeFile(disk, 'foo other\r\nbar\r\n')
+      expect(await classify(diskReq)).toMatchObject({
+        anchorKind: 'commit',
+        originCommitSha: lfHead
+      })
+      const bomHead = await commit('app.ts', '\uFEFFheader\nfoo first\n', 'bom')
+      const bomBody = '\uFEFFheader\nfoo other\n'
+      const bomOid = await stageBlob('app.ts', bomBody)
+      await writeFile(disk, bomBody)
+      expect(await readDiff(true)).toMatchObject({
+        originalContent: '\uFEFFheader\nfoo first\n',
+        modifiedContent: bomBody,
+        indexOid: bomOid
+      })
+      const targets = [
+        { viewTarget: { kind: 'index' as const, headSha: bomHead }, expectedIndexOid: bomOid },
+        { viewTarget: { kind: 'working-tree' as const, headSha: bomHead } }
+      ]
+      for (const t of targets) {
+        await refuse(
+          { ...base, ...t, range: r2, expectedContentSha256: strippedBomDigest },
+          /content has changed/
+        )
+        expect(await classify({ ...t, range: r2, expectedContentSha256: bomDigest })).toMatchObject(
+          { anchorKind: 'uncommitted', startLine: 2, endLine: 2, selectedLinesSha256: fooHash }
+        )
+        const h1 = { ...t, range: hdr, selectedRawText: 'header', expectedContentSha256: bomDigest }
+        expect(await classify(h1)).toMatchObject({
+          anchorKind: 'commit',
+          originCommitSha: bomHead,
+          ...hdr,
+          selectedLinesSha256: bomHeaderHash
+        })
+        await expect(
+          classify({ ...h1, range: { startLine: 1, startCol: 2, endLine: 1, endCol: 8 } })
+        ).rejects.toThrow(/selection has changed/)
+      }
+    })
+    expect(await db.readReopened()).toEqual({ details: db.before, thread: db.created.thread })
+    const bomHead = await git('rev-parse', 'HEAD')
+    const bomWt = { viewTarget: { kind: 'working-tree' as const, headSha: bomHead }, range: r2 }
+    await db.withService((svc) =>
+      svc.reanchor(
+        InlineChatReanchorParams.parse({
+          ...base,
+          ...bomWt,
+          anchorId: db!.anchorId,
+          expectedContentSha256: bomDigest
+        })
+      )
+    )
+    const reopened = await db.readReopened()
+    expect(reopened.details?.anchor).toMatchObject({
+      anchorKind: 'uncommitted',
+      startLine: 2,
+      endLine: 2,
+      selectedLinesSha256: fooHash
+    })
+    expect(reopened.details?.anchor.reanchoredHistory).toHaveLength(1)
+    expect(reopened.thread).toEqual(db.created.thread)
+    await writeFile(disk, '\uFEFFheader\nfoo edited\n')
+    await expect(classify({ ...bomWt, expectedContentSha256: bomDigest })).rejects.toThrow(
+      /content has changed/
+    )
+  } finally {
+    db?.client.dispose()
+    await removeTree(repo)
+  }
+})
 
 it('qualifies the mutable file HEAD by the inner repository, then rejects actual submodule drift', async () => {
   const parent = await selectionRepo()
@@ -208,16 +364,8 @@ it('qualifies the mutable file HEAD by the inner repository, then rejects actual
     const child = await inner.init('app.ts', 'foo first\n')
     await parent.init('parent.ts', 'parent\n')
     const root = 'libs/sub'
-    await parent.git(
-      '-c',
-      'protocol.file.allow=always',
-      'submodule',
-      'add',
-      '-q',
-      '--',
-      inner.repo,
-      root
-    )
+    const add = ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', '--', inner.repo]
+    await parent.run([...add, root])
     await parent.git('-c', 'core.hooksPath=.git/hooks', 'commit', '-qm', 'submodule')
     const filePath = `${root}/app.ts`
     await writeFile(join(parent.repo, filePath), 'foo other\n')
@@ -241,20 +389,7 @@ it('qualifies the mutable file HEAD by the inner repository, then rejects actual
       anchorKind: 'uncommitted',
       baseCommitSha: child
     })
-    await parent.git(
-      '-C',
-      root,
-      '-c',
-      'user.name=Fixture',
-      '-c',
-      'user.email=test@example.invalid',
-      '-c',
-      'commit.gpgsign=false',
-      'commit',
-      '--allow-empty',
-      '-qm',
-      'advance child'
-    )
+    await parent.commitEmptyIn(root, 'advance child')
     await expect(parent.classify(request)).rejects.toThrow(/HEAD has changed/)
   } finally {
     await removeTree(parent.repo)
@@ -263,36 +398,18 @@ it('qualifies the mutable file HEAD by the inner repository, then rejects actual
 })
 
 it('leaves SQLite history and the root session intact on stale HEAD or stale stage-zero reanchor', async () => {
-  const { repo, git, run, classify, init } = await selectionRepo()
-  const dbPath = join(repo, '.git', 'selection.db')
-  const client = createInProcessInlineChatDbWorkerClient()
-  const service = () =>
-    new InlineChatService({
-      runtime: makeLocalInlineChatRuntime(repo, 'git'),
-      dbPath,
-      dbWorkerClient: client,
-      domainDbPath: null,
-      getHost: () => null,
-      subscribeHostChanged: () => () => {}
-    })
+  const { repo, git, run, classify, init, openServiceDb } = await selectionRepo()
   let active: InlineChatService | undefined
+  let client: ReturnType<typeof createInProcessInlineChatDbWorkerClient> | undefined
   try {
     const headSha = await init('app.ts', 'old\n')
     const prior = { kind: 'commit', commitSha: headSha }
     const clean = { kind: 'working-tree', headSha }
-    const previous = await classify({ viewTarget: prior, selectedRawText: 'old' })
-    const seed = await client.openDatabase(dbPath)
-    const created = await seed.createAnchorAndThread(previous, {
-      sessionId: 'selection-session',
-      forkKind: 'root',
-      originWorkspaceId: `git::${repo}`,
-      originWorktreeIdentityKey: 'wt2:local:git-1'
-    })
-    const anchorId = created.anchor.id
-    const before = await seed.getAnchorWithDetails(anchorId)
+    const db = await openServiceDb('selection.db', headSha, 'selection-session')
+    client = db.client
+    const { dbPath, makeService: service, created, anchorId, before } = db
     expect(before?.threads).toEqual([created.thread])
     expect(before?.anchor.reanchoredHistory).toEqual([])
-    await seed.close()
     const blob = (text: string) => run(['hash-object', '-w', '--stdin'], text)
     const stage = (oid: string) => git('update-index', '--cacheinfo', `100644,${oid},app.ts`)
     const first = await blob('foo first\n')
@@ -343,10 +460,9 @@ it('leaves SQLite history and the root session intact on stale HEAD or stale sta
     })
     const unchanged = async () => {
       await active?.dispose()
-      const db = await client.openDatabase(dbPath, { fileMustExist: true })
-      expect(await db.getAnchorWithDetails(anchorId)).toEqual(before)
-      expect(await db.getThreadBySessionId('selection-session')).toEqual(created.thread)
-      await db.close()
+      const reopened = await db.readReopened()
+      expect(reopened.details).toEqual(before)
+      expect(reopened.thread).toEqual(created.thread)
       active = service()
     }
     await unchanged()
@@ -386,18 +502,17 @@ it('leaves SQLite history and the root session intact on stale HEAD or stale sta
     await verify.close()
   } finally {
     await active?.dispose()
-    client.dispose()
+    client?.dispose()
     await removeTree(repo)
   }
 })
 
 it('distinguishes compact selections with the same substring but different selected lines', async () => {
-  const { repo, git, run, init, classify } = await selectionRepo()
+  const { repo, stageBlob, init, classify } = await selectionRepo()
   try {
     const disk = `foo first\n${'ctx\n'.repeat(4)}`
     const headSha = await init('app.ts', disk)
-    const stage = await run(['hash-object', '-w', '--stdin'], 'stage\n')
-    await git('update-index', '--cacheinfo', `100644,${stage},app.ts`)
+    await stageBlob('app.ts', 'stage\n')
     const select = (line: string) => {
       const suffix = `${'x'.repeat(1050)}\n`.repeat(1000)
       const content = `${line}\n${'ctx\n'.repeat(4)}${suffix}`
@@ -619,39 +734,14 @@ it('rejects unsafe raw rename components before normalization at both ingresses 
 })
 
 it('pins the HEAD actually read and distinguishes stage-0 replacements with unchanged line counts', async () => {
-  const repo = await mkdtemp(join(tmpdir(), 'orca-index-proof-'))
-  const git = async (...args: string[]) =>
-    (await gitExecFileAsync(args, { cwd: repo })).stdout.trim()
-  const commit = () =>
-    git(
-      '-c',
-      'user.name=Fixture',
-      '-c',
-      'user.email=test@example.invalid',
-      '-c',
-      'commit.gpgsign=false',
-      '-c',
-      'core.hooksPath=.git/hooks',
-      'commit',
-      '-qm',
-      'next'
-    )
+  const { repo, init, commit, stageBlob } = await selectionRepo()
   const file = join(repo, 'app.ts')
   try {
-    await git('init', '-q')
-    await git('config', 'core.autocrlf', 'false')
-    await writeFile(file, 'old\n')
-    await git('add', '--', 'app.ts')
-    await commit()
+    await init('app.ts', 'old\n')
     const first = await getStatus(repo)
-    await writeFile(file, 'next\n')
-    await git('add', '--', 'app.ts')
-    await commit()
-    const nextHead = await git('rev-parse', 'HEAD')
+    const nextHead = await commit('app.ts', 'next\n')
     expect(first.head).not.toBe(nextHead)
-    await writeFile(file, 'foo\n')
-    await git('add', '--', 'app.ts')
-    const foo = await git('rev-parse', ':0:app.ts')
+    const foo = await stageBlob('app.ts', 'foo\n')
     await writeFile(file, 'bar\n')
     const read = (staged: boolean) => getDiff(repo, 'app.ts', staged)
     expect(await read(true)).toMatchObject({
@@ -662,9 +752,7 @@ it('pins the HEAD actually read and distinguishes stage-0 replacements with unch
     })
     expect(await read(false)).toMatchObject({ originalContent: 'foo\n', indexOid: foo })
     const before = await getStatus(repo)
-    await writeFile(join(repo, 'blob'), 'baz\n')
-    const baz = await git('hash-object', '-w', 'blob')
-    await git('update-index', '--cacheinfo', `100644,${baz},app.ts`)
+    const baz = await stageBlob('app.ts', 'baz\n')
     const after = await getStatus(repo)
     for (const area of ['staged', 'unstaged']) {
       const identity = { area, path: 'app.ts', added: 1, removed: 1 }
@@ -692,26 +780,10 @@ it('pins the HEAD actually read and distinguishes stage-0 replacements with unch
 })
 
 it('classifies HEAD:old against disk:new independently of the staged body and cached HEAD:new', async () => {
-  const repo = await mkdtemp(join(tmpdir(), 'orca-changes-rename-'))
-  const git = (...args: string[]) => gitExecFileAsync(args, { cwd: repo })
+  const { repo, git, init } = await selectionRepo()
   const original = 'a'.repeat(3_100_000)
   try {
-    await git('init', '-q')
-    await writeFile(join(repo, 'old.ts'), original)
-    await git('add', '--', 'old.ts')
-    await git(
-      '-c',
-      'user.name=Diff Fixture',
-      '-c',
-      'user.email=test@example.invalid',
-      '-c',
-      'commit.gpgsign=false',
-      '-c',
-      'core.hooksPath=.git/hooks',
-      'commit',
-      '-qm',
-      'initial'
-    )
+    await init('old.ts', original)
     await git('mv', 'old.ts', 'new.ts')
     await writeFile(join(repo, 'new.ts'), 'small')
     const read = () => getDiff(repo, 'new.ts', false, true, { oldPath: 'old.ts' })

@@ -20,9 +20,12 @@ import {
   buildInlineChatFloatingOffer,
   doesInlineChatOwnerMatchSnapshot,
   flushInlineChatDirtySourceIfRegistered,
+  isInlineChatBufferCompatibleWithSource,
   openVerifiedInlineChatSelection,
+  readMonacoModelValue,
   resolveVerifiedInlineChatSelectionPayload,
-  type InlineChatOfferOwnerSnapshot
+  type InlineChatOfferOwnerSnapshot,
+  type MonacoInlineChatBindingEditor
 } from './inline-chat-selection-opener'
 
 const CAPABILITY_RETRY_COOLDOWN_MS = 10_000
@@ -44,7 +47,7 @@ const readModelVersion = (model: monacoEditor.ITextModel | null): number | null 
 
 /** Exclusively registers the Monaco `orca.inlineChat.open` action and reactive availability context key. */
 export function installMonacoInlineChatActionBinding(args: {
-  readonly editor: monacoEditor.IStandaloneCodeEditor
+  readonly editor: MonacoInlineChatBindingEditor
   readonly getMeta: () => MonacoInlineChatBindingMeta
   readonly dismissOffer: () => void
 }): MonacoInlineChatActionBinding {
@@ -56,7 +59,7 @@ export function installMonacoInlineChatActionBinding(args: {
   let disposed = false
   let trackedHostId: string | null = null
 
-  const getModelLiveText = (): string | null | undefined => editorInstance.getModel()?.getValue()
+  const getModelLiveText = () => readMonacoModelValue(editorInstance.getModel())
   const resolveMetaEligibility = (meta: MonacoInlineChatBindingMeta) =>
     resolveInlineChatSelectionEligibility({
       state: useAppStore.getState(),
@@ -89,8 +92,13 @@ export function installMonacoInlineChatActionBinding(args: {
     eligible !== null &&
     (!meta.requireProvenLiveDraft ||
       (typeof eligible.liveText === 'string' &&
-        isLiveDraftWithinLimit(eligible.liveText, verifyModelText) &&
-        (!verifyModelText || editorInstance.getModel()?.getValue() === eligible.liveText)))
+        isLiveDraftWithinLimit(eligible.liveText, verifyModelText))) &&
+    (!verifyModelText ||
+      isInlineChatBufferCompatibleWithSource(
+        readMonacoModelValue(editorInstance.getModel()),
+        eligible,
+        meta.requireProvenLiveDraft === true
+      ))
 
   const captureFreshSelection = (
     expectedOwner?: InlineChatOfferOwnerSnapshot
@@ -130,8 +138,7 @@ export function installMonacoInlineChatActionBinding(args: {
       selection: primary,
       context: meta.inlineChat,
       ...(meta.requireProvenLiveDraft ? {} : { getFallbackLiveText: getModelLiveText }),
-      expectedBufferText:
-        typeof modelAfter.getValue === 'function' ? modelAfter.getValue() : undefined,
+      expectedBufferText: readMonacoModelValue(modelAfter),
       requireProvenLiveDraft: meta.requireProvenLiveDraft,
       expectedOwner
     })
@@ -185,21 +192,18 @@ export function installMonacoInlineChatActionBinding(args: {
       return
     }
     const meta = getMeta()
-    const touchActivity = syncOptions?.touchActivity === true
-    const exact = syncOptions?.exact === true
+    const { exact = false, touchActivity = false } = syncOptions ?? {}
+    const descriptor = buildSurfaceDescriptor(meta)
     if (!hasSelection(exact)) {
       trackedHostId = null
       availableKey.set(false)
-      surfaceRegistration.sync(buildSurfaceDescriptor(meta), {
-        touchActivity,
-        selectionHint: false
-      })
+      surfaceRegistration.sync(descriptor, { touchActivity, selectionHint: false })
       return
     }
     const eligible = resolveMetaEligibility(meta)
     const draftQualified = satisfiesProvenLiveDraft(meta, eligible, exact)
     trackedHostId = draftQualified ? (eligible?.hostId ?? null) : null
-    surfaceRegistration.sync(buildSurfaceDescriptor(meta), {
+    surfaceRegistration.sync(descriptor, {
       touchActivity,
       selectionHint:
         draftQualified && eligible !== null && eligible.capabilities?.supported !== false
@@ -230,8 +234,8 @@ export function installMonacoInlineChatActionBinding(args: {
     void useAppStore
       .getState()
       .loadInlineChatCapabilities(hostId)
-      .then((capabilities) => {
-        if (!capabilities.supported) {
+      .then((c) => {
+        if (!c.supported) {
           markProbeFailed()
         }
       }, markProbeFailed)
@@ -275,25 +279,20 @@ export function installMonacoInlineChatActionBinding(args: {
     precondition: 'editorHasSelection && orcaInlineChatAvailable',
     contextMenuGroupId: '9_cutcopypaste',
     contextMenuOrder: 7,
-    run: () => {
-      trigger()
-    }
+    run: () => void trigger()
   })
   const touchFocusActivity = (): void => syncAvailability({ touchActivity: true })
   const focusTextSub = editorInstance.onDidFocusEditorText(touchFocusActivity)
   const focusWidgetSub = editorInstance.onDidFocusEditorWidget?.(touchFocusActivity) ?? null
   domNode.addEventListener('contextmenu', onContextMenu, true)
   const unsubscribeStore = useAppStore.subscribe((next, prev) => {
-    const watchDrafts = getMeta().requireProvenLiveDraft === true
     if (
-      next.inlineChatCapabilitiesByHost === prev.inlineChatCapabilitiesByHost &&
-      next.openFiles === prev.openFiles &&
-      next.activeFileId === prev.activeFileId &&
-      (!watchDrafts || next.editorDrafts === prev.editorDrafts)
+      (next.inlineChatCapabilitiesByHost !== prev.inlineChatCapabilitiesByHost ||
+        next.openFiles !== prev.openFiles ||
+        next.activeFileId !== prev.activeFileId ||
+        (getMeta().requireProvenLiveDraft === true && next.editorDrafts !== prev.editorDrafts)) &&
+      !editorInstance.getSelection()?.isEmpty()
     ) {
-      return
-    }
-    if (!editorInstance.getSelection()?.isEmpty()) {
       syncAvailability()
     }
   })

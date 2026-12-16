@@ -1,3 +1,4 @@
+import type { editor as monacoEditor } from 'monaco-editor'
 import type {
   InlineChatDirtyBufferPayload,
   InlineChatLineRange,
@@ -6,7 +7,11 @@ import type {
 import { flushPendingEditorBuffer } from '@/components/editor/save/flush/editor-pending-flush'
 import { buildInlineChatDirtyBufferPayload } from '@/components/inline-chat/inline-chat-buffer-projection'
 import { useAppStore } from '@/store/index'
-import { normalizeInlineChatContent } from '../../../../../shared/inline-chat/inline-chat-path-validation'
+import {
+  doesInlineChatDisplayedContentMatchSource,
+  hasBareCarriageReturn,
+  normalizeInlineChatContent
+} from '../../../../../shared/inline-chat/inline-chat-path-validation'
 import {
   findInlineChatSource,
   inlineChatSourceKey,
@@ -254,6 +259,51 @@ export function flushInlineChatDirtySourceIfRegistered(fileId: string | null): v
       ? { editorBufferIdOf: state.editorBufferIdOf, editorBufferViews: state.editorBufferViews }
       : EMPTY_EDITOR_BUFFER_VIEW_INDEX
   flushPendingEditorBuffer(viewIndex, fileId)
+}
+
+export function readMonacoModelValue(
+  model: Pick<monacoEditor.ITextModel, 'getValue'> | null | undefined
+): string | undefined {
+  return model && typeof model.getValue === 'function' ? model.getValue(undefined, true) : undefined
+}
+
+export function isInlineChatBufferCompatibleWithSource(
+  expectedBufferText: string | undefined,
+  eligible: Pick<
+    ResolvedInlineChatSelectionEligibility,
+    'isDiffOriginalSide' | 'viewTarget' | 'isDirty' | 'baselineText' | 'liveText'
+  >,
+  requireProvenLiveDraft = false,
+  liveText = eligible.liveText
+): boolean {
+  const dirty = requireProvenLiveDraft || eligible.isDirty
+  const writable =
+    !eligible.isDiffOriginalSide &&
+    (eligible.viewTarget.kind === 'working-tree' || eligible.viewTarget.kind === 'folder')
+  if (
+    (expectedBufferText !== undefined && hasBareCarriageReturn(expectedBufferText)) ||
+    (typeof liveText === 'string' && hasBareCarriageReturn(liveText))
+  ) {
+    return false
+  }
+  if (requireProvenLiveDraft) {
+    return typeof liveText === 'string' && expectedBufferText === liveText
+  }
+  if (!dirty && typeof eligible.baselineText === 'string') {
+    if (
+      hasBareCarriageReturn(eligible.baselineText) ||
+      (expectedBufferText !== undefined &&
+        !doesInlineChatDisplayedContentMatchSource(expectedBufferText, eligible.baselineText))
+    ) {
+      return false
+    }
+  }
+  if (writable && expectedBufferText !== undefined && typeof liveText === 'string') {
+    return dirty
+      ? liveText === expectedBufferText
+      : doesInlineChatDisplayedContentMatchSource(expectedBufferText, liveText)
+  }
+  return true
 }
 
 export { doesInlineChatSelectionMatchBufferText } from '../../../../../shared/inline-chat/inline-chat-path-validation'

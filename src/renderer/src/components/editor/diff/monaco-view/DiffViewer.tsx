@@ -294,18 +294,18 @@ export default function DiffViewer({
       // Auto-scroll runs separately after decorator view zones mount.
 
       if (editable) {
+        const readValue = () =>
+          modifiedEditor.getModel()?.getValue(undefined, true) ?? modifiedEditor.getValue()
         const cleanupSaveShortcut = installEditorSaveShortcut(
           modifiedEditor.getContainerDomNode(),
-          () => {
-            onSaveRef.current?.(modifiedEditor.getValue())
-          }
+          () => onSaveRef.current?.(readValue())
         )
         const cleanupOriginalFindShortcut = installMonacoEditorFindShortcut(originalEditor)
         const cleanupModifiedFindShortcut = installMonacoEditorFindShortcut(modifiedEditor)
 
-        const modelContentSub = modifiedEditor.onDidChangeModelContent(() => {
-          onContentChangeRef.current?.(modifiedEditor.getValue())
-        })
+        const modelContentSub = modifiedEditor.onDidChangeModelContent(() =>
+          onContentChangeRef.current?.(readValue())
+        )
         modifiedEditor.onDidDispose(() => {
           // Shortcut bridges and model subscriptions belong to this diff instance.
           cleanupSaveShortcut()

@@ -13,6 +13,7 @@ import { COMBINED_DIFF_VIEWPORT_SELECTOR } from '../../combined-diff/scroll-view
 import type { InlineChatEligibilityStoreState } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
 import type { FileContent } from '@/components/editor/loading/editor-panel-content-types'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
+import { hasBareCarriageReturn } from '../../../../../../shared/inline-chat/inline-chat-path-validation'
 import { MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES } from '../../../../../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
 import type { LargeDiffRenderLimit } from '../../../../../../shared/source-control/diff/large-diff-render-limit'
 import { isUtf8ByteLengthWithinLimit } from '../../../../../../shared/text/utf8-byte-limits'
@@ -45,7 +46,11 @@ export function isStaleLiveDraftWithinByteLimit(
   liveDraft: string | undefined,
   cache?: StaleDraftByteLimitCache
 ): boolean {
-  if (typeof liveDraft !== 'string' || liveDraft.length > MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES) {
+  if (
+    typeof liveDraft !== 'string' ||
+    liveDraft.length > MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES ||
+    hasBareCarriageReturn(liveDraft)
+  ) {
     return false
   }
   if (cache && cache.text === liveDraft && cache.withinLimit !== undefined) {
@@ -57,6 +62,14 @@ export function isStaleLiveDraftWithinByteLimit(
     cache.withinLimit = withinLimit
   }
   return withinLimit
+}
+
+const INVALID_FILE_FRESHNESS: FileContentTargetFreshness = {
+  loadFailed: false,
+  stale: false,
+  disabled: true,
+  baselineTrusted: false,
+  requiresProvenLiveDraft: false
 }
 
 export function resolveFileContentTargetFreshness(args: {
@@ -71,31 +84,18 @@ export function resolveFileContentTargetFreshness(args: {
 }): FileContentTargetFreshness {
   const { state, openFile, fileContent, staleLiveDraft, draftLimitCache } = args
   if (!fileContent || fileContent.loadError) {
-    return {
-      loadFailed: Boolean(fileContent?.loadError),
-      stale: false,
-      disabled: true,
-      baselineTrusted: false,
-      requiresProvenLiveDraft: false
-    }
+    return { ...INVALID_FILE_FRESHNESS, loadFailed: Boolean(fileContent?.loadError) }
   }
-  if (fileContent.isStale !== true) {
-    return {
-      loadFailed: false,
-      stale: false,
-      disabled: false,
-      baselineTrusted: true,
-      requiresProvenLiveDraft: false
-    }
+  if (fileContent.isStale !== true && !hasBareCarriageReturn(fileContent.content)) {
+    return { ...INVALID_FILE_FRESHNESS, disabled: false, baselineTrusted: true }
   }
   const liveDraft = staleLiveDraft ?? readEffectiveDraftTextForOpenFile(state, openFile)
   const hasProvenLiveDraft =
     openFile.readOnly !== true && isStaleLiveDraftWithinByteLimit(liveDraft, draftLimitCache)
   return {
-    loadFailed: false,
+    ...INVALID_FILE_FRESHNESS,
     stale: !hasProvenLiveDraft,
     disabled: !hasProvenLiveDraft,
-    baselineTrusted: false,
     requiresProvenLiveDraft: hasProvenLiveDraft
   }
 }
