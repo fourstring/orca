@@ -27,41 +27,18 @@ import { useDiffSectionModelLifecycle } from './use-diff-section-model-lifecycle
 import { hasLayoutBox } from '@/lib/list-interaction/virtualized-hidden-row-measurement'
 import { DiffSectionSaveConflictBar } from './DiffSectionSaveConflictBar'
 import { useCombinedDiffSectionSelection } from './use-combined-diff-section-selection'
+import * as contentSync from '../../model-lifetime/buffer-text/monaco-content-sync'
 
-export function DiffSectionItem({
-  section,
-  index,
-  isBranchMode,
-  sideBySide,
-  isDark,
-  sectionHeight,
-  worktreeId,
-  combinedDiffFileId,
-  viewStateId,
-  toggleSideBySide,
-  workspaceRootPath,
-  isSurfaceVisible = true,
-  noteSource = NO_RESOURCE_EVIDENCE,
-  loadSection,
-  loadDeferredSection,
-  retrySection,
-  toggleSection,
-  openSection,
-  openSectionTitle,
-  onOpenPreview,
-  previewTarget,
-  renderHeaderTrailingContent,
-  imageUploadAddress,
-  onAddLineComment,
-  addLineCommentLabel,
-  addLineCommentPlaceholder,
-  inlineComments,
-  getCommentableLineNumbers,
-  setSectionHeights,
-  setSections,
-  modifiedEditorsRef,
-  handleSectionSaveRef
-}: DiffSectionItemProps): React.JSX.Element {
+export function DiffSectionItem(props: DiffSectionItemProps): React.JSX.Element {
+  const { section, index, isBranchMode, sideBySide, isDark, sectionHeight, worktreeId } = props
+  const { combinedDiffFileId, viewStateId, toggleSideBySide, workspaceRootPath } = props
+  const { isSurfaceVisible = true, noteSource = NO_RESOURCE_EVIDENCE } = props
+  const { loadSection, loadDeferredSection, retrySection, toggleSection } = props
+  const { openSection, openSectionTitle, onOpenPreview, previewTarget } = props
+  const { renderHeaderTrailingContent, imageUploadAddress, onAddLineComment } = props
+  const { addLineCommentLabel, addLineCommentPlaceholder, inlineComments } = props
+  const { getCommentableLineNumbers, setSectionHeights, setSections } = props
+  const { modifiedEditorsRef, handleSectionSaveRef } = props
   const diffTypography = useEditorTypography('diff')
   const diffWordWrap = useAppStore((s) => s.settings?.diffWordWrap)
   const diffShowWhitespace = useAppStore((s) => s.settings?.diffShowWhitespace)
@@ -109,14 +86,34 @@ export function DiffSectionItem({
   const [mountedDiff, setMountedDiff] = useState<monacoEditor.IStandaloneDiffEditor | null>(null)
   const modifiedEditor = mountedDiff?.getModifiedEditor() ?? null
   const diffEditorRef = useRef<monacoEditor.IStandaloneDiffEditor | null>(null)
+  const pendingControlledModifiedRef = useRef<string | null>(null)
+  const controlledModified = contentSync.useDiffControlledModified(
+    mountedDiff,
+    isEditable,
+    section.modifiedContent,
+    section.dirty,
+    pendingControlledModifiedRef
+  )
+  const bodySection =
+    controlledModified === section.modifiedContent
+      ? section
+      : { ...section, modifiedContent: controlledModified }
   const lineNumberOptionsSubRef = useRef<{ dispose: () => void } | null>(null)
   const notifyLspSaveRef = useRef<
     ((text?: string, options?: { isAsyncSnapshot?: boolean }) => void) | null
   >(null)
-  const latestSaveContextRef = useRef({ index, modifiedContent: section.modifiedContent })
+  const latestSaveContextRef = useRef({
+    index,
+    modifiedContent: section.modifiedContent,
+    dirty: section.dirty
+  })
   useLayoutEffect(() => {
-    latestSaveContextRef.current = { index, modifiedContent: section.modifiedContent }
-  }, [index, section.modifiedContent])
+    latestSaveContextRef.current = {
+      index,
+      modifiedContent: section.modifiedContent,
+      dirty: section.dirty
+    }
+  }, [index, section.modifiedContent, section.dirty])
   const saveSectionAndNotifyLsp = useCallback(
     async (mode?: 'overwrite'): Promise<void> => {
       const { index: curIndex, modifiedContent } = latestSaveContextRef.current
@@ -134,20 +131,17 @@ export function DiffSectionItem({
     modelPaths: sectionModelPaths,
     collapsed: section.collapsed
   })
-
   const { lineStats, sectionBodyHeight, useIntrinsicImageHeight, isLargeDiffLimited } =
-    useDiffSectionLayoutMetrics({
-      section,
-      sectionHeight
-    })
+    useDiffSectionLayoutMetrics({ section, sectionHeight })
 
   // Forward only this section’s scroll target to avoid waking unrelated decorators.
-  const pendingScrollForThisSection = useMemo(() => {
-    if (!scrollToDiffCommentId) {
-      return null
-    }
-    return diffComments.some((c) => c.id === scrollToDiffCommentId) ? scrollToDiffCommentId : null
-  }, [scrollToDiffCommentId, diffComments])
+  const pendingScrollForThisSection = useMemo(
+    () =>
+      scrollToDiffCommentId && diffComments.some((c) => c.id === scrollToDiffCommentId)
+        ? scrollToDiffCommentId
+        : null,
+    [scrollToDiffCommentId, diffComments]
+  )
 
   const handleCreateComment = useCallback(
     async ({
@@ -214,12 +208,7 @@ export function DiffSectionItem({
     }
   }, [sideBySide])
 
-  useDiffSectionFallbackCleanup({
-    disposeDiffModels,
-    index,
-    isLargeDiffLimited,
-    setSectionHeights
-  })
+  useDiffSectionFallbackCleanup({ disposeDiffModels, index, isLargeDiffLimited, setSectionHeights })
   const { ref, inViewport } = useDiffSectionVisibility(setSectionRootNode)
   const drawer = useCombinedDiffSectionSelection(
     diffEditorRef,
@@ -295,6 +284,7 @@ export function DiffSectionItem({
       lineNumberOptionsSubRef.current?.dispose()
       lineNumberOptionsSubRef.current = null
       diffEditorRef.current = null
+      pendingControlledModifiedRef.current = null
       if (modifiedEditorsRef.current.get(index) === modified) {
         modifiedEditorsRef.current.delete(index)
       }
@@ -312,44 +302,52 @@ export function DiffSectionItem({
     )
     const cleanupOriginalFindShortcut = installMonacoEditorFindShortcut(original)
     const cleanupModifiedFindShortcut = installMonacoEditorFindShortcut(modified)
-    const modelContentSub = modified.onDidChangeModelContent(() => {
-      const current = modified.getValue()
-      setSections((prev) => {
-        let changed = false
-        const next = prev.map((s, i) => {
-          if (i !== index) {
-            return s
-          }
+    const disposeModelSync = contentSync.bindEditableDiffModifiedModelSync({
+      modifiedEditor: modified,
+      getTarget: () => ({
+        modifiedContent: latestSaveContextRef.current.modifiedContent,
+        isDraft: latestSaveContextRef.current.dirty
+      }),
+      pendingRef: pendingControlledModifiedRef,
+      syncOnMount: true,
+      onUserContentChange: (current) => {
+        setSections((prev) => {
+          let changed = false
+          const next = prev.map((s, i) => {
+            if (i !== index) {
+              return s
+            }
 
-          const savedModifiedContent =
-            s.diffResult?.kind === 'text' ? s.diffResult.modifiedContent : s.modifiedContent
-          const dirty = current !== savedModifiedContent
-          if (s.modifiedContent === current && s.dirty === dirty) {
-            return s
-          }
+            const savedModifiedContent =
+              s.diffResult?.kind === 'text' ? s.diffResult.modifiedContent : s.modifiedContent
+            const dirty = current !== savedModifiedContent
+            if (s.modifiedContent === current && s.dirty === dirty) {
+              return s
+            }
 
-          changed = true
-          // Virtualized rows unmount offscreen; retain drafts in section state beyond Monaco’s lifetime.
-          return {
-            ...s,
-            modifiedContent: current,
-            dirty,
-            largeDiffRenderLimit: getLiveDiffSectionRenderLimit({
-              section: s,
-              modifiedEditor: modified,
-              modifiedContent: current
-            })
-          }
+            changed = true
+            // Virtualized rows unmount offscreen; retain drafts in section state beyond Monaco’s lifetime.
+            return {
+              ...s,
+              modifiedContent: current,
+              dirty,
+              largeDiffRenderLimit: getLiveDiffSectionRenderLimit({
+                section: s,
+                modifiedEditor: modified,
+                modifiedContent: current
+              })
+            }
+          })
+          return changed ? next : prev
         })
-        return changed ? next : prev
-      })
+      }
     })
     modified.onDidDispose(() => {
       // Dispose shortcut bridges and model subscriptions with their owning diff instance.
       cleanupSaveShortcut()
       cleanupOriginalFindShortcut()
       cleanupModifiedFindShortcut()
-      modelContentSub.dispose()
+      disposeModelSync()
     })
   }
 
@@ -393,7 +391,7 @@ export function DiffSectionItem({
       )}
       {!section.collapsed && (
         <DiffSectionBody
-          section={section}
+          section={bodySection}
           index={index}
           sectionBodyHeight={sectionBodyHeight}
           useIntrinsicImageHeight={useIntrinsicImageHeight}

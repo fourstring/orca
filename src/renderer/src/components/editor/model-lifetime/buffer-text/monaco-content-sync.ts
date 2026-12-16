@@ -1,3 +1,4 @@
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { editor } from 'monaco-editor'
 import { stripLeadingUtf8Bom } from '../../../../../../shared/inline-chat/inline-chat-path-validation'
 import {
@@ -19,10 +20,39 @@ export function resolveDiffControlledModified(
   mountedAndEditable: boolean,
   isDraft: boolean
 ): string {
-  if (mountedAndEditable) {
-    return isDraft ? modifiedContent : stripLeadingUtf8Bom(modifiedContent)
-  }
-  return encodeMonacoModelInitialContent(modifiedContent, isDraft)
+  return mountedAndEditable
+    ? isDraft
+      ? modifiedContent
+      : stripLeadingUtf8Bom(modifiedContent)
+    : encodeMonacoModelInitialContent(modifiedContent, isDraft)
+}
+
+/** Compute controlled DiffEditor modified text and track programmatic updates to filter echoes. */
+export function useDiffControlledModified(
+  mountedDiffEditor: editor.IStandaloneDiffEditor | null,
+  editable: boolean,
+  modifiedContent: string,
+  isDraft: boolean,
+  pendingRef: { current: string | null }
+): string {
+  const controlled = resolveDiffControlledModified(
+    modifiedContent,
+    Boolean(mountedDiffEditor && editable),
+    isDraft
+  )
+  const prevRef = useRef(controlled)
+  useLayoutEffect(() => {
+    const prev = prevRef.current
+    prevRef.current = controlled
+    const ed = mountedDiffEditor?.getModifiedEditor()
+    if (ed && editable && controlled !== prev && ed.getValue() !== controlled) {
+      pendingRef.current = controlled
+    }
+  }, [mountedDiffEditor, editable, controlled, pendingRef])
+  useEffect(() => {
+    pendingRef.current = null
+  }, [mountedDiffEditor, editable, controlled, pendingRef])
+  return controlled
 }
 
 export function matchesPendingControlledModified(
@@ -30,28 +60,95 @@ export function matchesPendingControlledModified(
   model: editor.ITextModel | null,
   currentContent: string
 ): boolean {
-  if (pending === null) {
-    return false
-  }
-  return currentContent === (model ? normalizeToModelEol(pending, model, currentContent) : pending)
+  return (
+    pending !== null &&
+    currentContent === (model ? normalizeToModelEol(pending, model, currentContent) : pending)
+  )
 }
 
-/** Restore a BOM-less draft onto a kept diff model after reset-history mount sync strips leading U+FEFF. */
+export type DiffModifiedSyncTarget = { readonly modifiedContent: string; readonly isDraft: boolean }
+
+/** Reconcile a diff modified model's text, EOL, and leading UTF-8 BOM with reset undo history. */
+export function syncDiffModifiedModelContent(
+  model: editor.ITextModel | null | undefined,
+  modifiedContent: string,
+  isDraft: boolean
+): boolean {
+  if (!model) {
+    return false
+  }
+  const hasDiskBom = !isDraft && modifiedContent.charCodeAt(0) === 0xfeff
+  const rawTarget = hasDiskBom ? modifiedContent.slice(1) : modifiedContent
+  adoptIncomingLineEnding(model, rawTarget)
+  const target = normalizeToModelEol(rawTarget, model, model.getValue())
+  const encodedTarget = hasDiskBom
+    ? `\uFEFF${target}`
+    : encodeMonacoModelInitialContent(target, isDraft)
+  if (
+    model.getValue() === target &&
+    (!hasDiskBom || model.getValue(undefined, true) === encodedTarget)
+  ) {
+    return false
+  }
+  const eol = model.getEndOfLineSequence()
+  model.setValue(encodedTarget)
+  model.setEOL(eol)
+  return true
+}
+
 export function syncKeptDiffDraftOnMount(
   model: editor.ITextModel | null,
   draftContent: string,
   isDraft: boolean
 ): void {
-  if (!isDraft || !model) {
-    return
+  if (isDraft) {
+    syncDiffModifiedModelContent(model, draftContent, true)
   }
-  const draft = normalizeToModelEol(draftContent, model, model.getValue())
-  if (model.getValue() === draft) {
-    return
+}
+
+/** Reconcile swapped/kept diff modified models and filter programmatic controlled-edit echoes. */
+export function bindEditableDiffModifiedModelSync(args: {
+  readonly modifiedEditor: editor.IStandaloneCodeEditor
+  readonly getTarget: () => DiffModifiedSyncTarget
+  readonly pendingRef: { current: string | null }
+  readonly syncOnMount?: boolean
+  readonly onSuppressedControlledEdit?: () => void
+  readonly onUserContentChange: (content: string) => void
+}): () => void {
+  let syncingModifiedModel = false
+  const reconcileModel = (fromMount: boolean): void => {
+    syncingModifiedModel = true
+    try {
+      const { modifiedContent, isDraft } = args.getTarget()
+      syncDiffModifiedModelContent(args.modifiedEditor.getModel(), modifiedContent, isDraft)
+      if (!fromMount && !isDraft) {
+        args.onSuppressedControlledEdit?.()
+      }
+    } finally {
+      syncingModifiedModel = false
+    }
   }
-  const eol = model.getEndOfLineSequence()
-  model.setValue(encodeMonacoModelInitialContent(draft, true))
-  model.setEOL(eol)
+  if (args.syncOnMount) {
+    reconcileModel(true)
+  }
+  const modelSwapSub = args.modifiedEditor.onDidChangeModel(() => reconcileModel(false))
+  const modelContentSub = args.modifiedEditor.onDidChangeModelContent(() => {
+    if (syncingModifiedModel) {
+      return
+    }
+    const current = args.modifiedEditor.getValue()
+    const mod = args.modifiedEditor.getModel()
+    if (matchesPendingControlledModified(args.pendingRef.current, mod, current)) {
+      args.pendingRef.current = null
+      args.onSuppressedControlledEdit?.()
+      return
+    }
+    args.onUserContentChange(current)
+  })
+  return () => {
+    modelSwapSub.dispose()
+    modelContentSub.dispose()
+  }
 }
 
 export function normalizeToModelEol(

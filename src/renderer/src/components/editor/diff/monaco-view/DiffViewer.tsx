@@ -72,23 +72,14 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
   const [mountedDiffEditor, setMountedDiffEditor] = useState<DiffEditorHandle | null>(null)
   const [lastEmittedModified, setLastEmittedModified] = useState<string | null>(null)
   const pendingControlledModifiedRef = useRef<string | null>(null)
-  const controlledModified = contentSync.resolveDiffControlledModified(
+  const isDraftModified = props.modifiedContentIsDraft ?? modifiedContent === lastEmittedModified
+  const controlledModified = contentSync.useDiffControlledModified(
+    mountedDiffEditor,
+    Boolean(editable),
     modifiedContent,
-    Boolean(mountedDiffEditor && editable),
-    props.modifiedContentIsDraft ?? modifiedContent === lastEmittedModified
+    isDraftModified,
+    pendingControlledModifiedRef
   )
-  const prevControlledModifiedRef = useRef(controlledModified)
-  useLayoutEffect(() => {
-    const prev = prevControlledModifiedRef.current
-    prevControlledModifiedRef.current = controlledModified
-    const ed = mountedDiffEditor?.getModifiedEditor()
-    if (ed && editable && controlledModified !== prev && ed.getValue() !== controlledModified) {
-      pendingControlledModifiedRef.current = controlledModified
-    }
-  }, [mountedDiffEditor, editable, controlledModified])
-  useEffect(() => {
-    pendingControlledModifiedRef.current = null
-  }, [mountedDiffEditor, editable, controlledModified])
   const { registerDiffEditor, unregisterDiffEditor } = useDiffEditorRegistration()
   const lineNumberOptionsSubRef = useRef<{ dispose: () => void } | null>(null)
   const wordWrapOptionsSubRef = useRef<{ dispose: () => void } | null>(null)
@@ -162,14 +153,13 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
   })
 
   // A draft keeps its captured owner across a same-tab rename but saves under the file's current path.
-  const modifiedContentIsDraft = Boolean(props.modifiedContentIsDraft)
   const propsRef = useRef({
     relativePath,
     language,
     onSave,
     originalContent,
     modifiedContent,
-    modifiedContentIsDraft
+    isDraftModified
   })
   const onSaveRef = useRef(onSave)
   const onContentChangeRef = useRef(onContentChange)
@@ -195,7 +185,7 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
       onSave: wrappedSave,
       originalContent,
       modifiedContent,
-      modifiedContentIsDraft
+      isDraftModified
     }
     onSaveRef.current = wrappedSave
     onContentChangeRef.current = onContentChange
@@ -281,7 +271,7 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
       diffEditor.onDidDispose(preserveDiffViewStateAcrossModelSwaps(diffEditor).dispose)
       // Before the content listener attaches, so reconciling never reads as a user edit.
       syncKeptDiffModelsOnMount(diffEditor, propsRef)
-      const { modifiedContent: modText, modifiedContentIsDraft: modDraft } = propsRef.current
+      const { modifiedContent: modText, isDraftModified: modDraft } = propsRef.current
       contentSync.syncKeptDiffDraftOnMount(modifiedEditor.getModel(), modText, modDraft)
       if (editable && modifiedEditor.getValue() === modText) {
         setLastEmittedModified(modText)
@@ -299,17 +289,18 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
       // Auto-scroll runs separately after decorator view zones mount.
 
       if (editable) {
-        const modelContentSub = modifiedEditor.onDidChangeModelContent(() => {
-          const current = modifiedEditor.getValue()
-          const pending = pendingControlledModifiedRef.current
-          const mod = modifiedEditor.getModel()
-          if (contentSync.matchesPendingControlledModified(pending, mod, current)) {
-            pendingControlledModifiedRef.current = null
-            setLastEmittedModified(null)
-            return
+        const disposeModelSync = contentSync.bindEditableDiffModifiedModelSync({
+          modifiedEditor,
+          getTarget: () => ({
+            modifiedContent: propsRef.current.modifiedContent,
+            isDraft: propsRef.current.isDraftModified
+          }),
+          pendingRef: pendingControlledModifiedRef,
+          onSuppressedControlledEdit: () => setLastEmittedModified(null),
+          onUserContentChange: (current) => {
+            setLastEmittedModified(current)
+            onContentChangeRef.current?.(current)
           }
-          setLastEmittedModified(current)
-          onContentChangeRef.current?.(current)
         })
         const cleanups = [
           installEditorSaveShortcut(modifiedEditor.getContainerDomNode(), () =>
@@ -317,7 +308,7 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
           ),
           installMonacoEditorFindShortcut(originalEditor),
           installMonacoEditorFindShortcut(modifiedEditor),
-          () => modelContentSub.dispose()
+          disposeModelSync
         ]
         // Shortcut bridges and model subscriptions belong to this diff instance.
         modifiedEditor.onDidDispose(() => cleanups.forEach((cleanup) => cleanup()))
