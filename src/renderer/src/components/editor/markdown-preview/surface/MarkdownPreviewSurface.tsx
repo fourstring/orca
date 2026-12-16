@@ -75,15 +75,16 @@ type PreviewBlock = DomBlockBounds & {
   ranges: readonly PreviewSourceRange[]
 }
 
-function scopeData(element: HTMLElement) {
+function scopeData(element: HTMLElement): DOMStringMap | undefined {
   if (element.classList.contains('markdown-annotation-list-block')) {
     return element.parentElement?.dataset
   }
   if (
-    element.classList.contains('markdown-annotation-block') &&
+    (element.classList.contains('markdown-annotation-block') ||
+      element.dataset.previewBlockSourceExact === 'true') &&
     element.firstElementChild instanceof HTMLElement
   ) {
-    return element.firstElementChild.dataset
+    return scopeData(element.firstElementChild)
   }
   return element.dataset
 }
@@ -91,7 +92,7 @@ function scopeData(element: HTMLElement) {
 export function mountedPreviewSourceBlocks(body: HTMLElement, lines?: readonly string[]) {
   const blocks: PreviewBlock[] = []
   for (const element of body.querySelectorAll<HTMLElement>(
-    '[data-source-line],[data-preview-block-loaded]'
+    '[data-source-line],[data-preview-block-loaded],div[data-inline-chat-source-line],section[data-inline-chat-source-line]'
   )) {
     const data = element.dataset
     const scope = scopeData(element)
@@ -102,7 +103,11 @@ export function mountedPreviewSourceBlocks(body: HTMLElement, lines?: readonly s
     ) {
       continue
     }
-    if (!data.sourceLine && data.previewBlockSourceExact !== 'true') {
+    const rawExact =
+      !data.sourceLine &&
+      !!data.inlineChatSourceLine &&
+      element.parentElement?.dataset.previewBlockSourceExact !== 'true'
+    if (!data.sourceLine && data.previewBlockSourceExact !== 'true' && !rawExact) {
       continue
     }
     const bounds = parsePreviewSourceLineRange(

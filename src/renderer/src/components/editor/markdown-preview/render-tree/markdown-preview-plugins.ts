@@ -65,8 +65,7 @@ const [raws, voids] = [new Set(['div', 'section', 'details']), new Set(['img', '
 const taskPre = /^((?:[-*+]|\d{1,9}[.)])[ \t]+)\[[ xX]\]/
 const pfx = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*/
 const specialCode = /^(?:language-(?:math|mermaid|carousel)|math-display)$/
-const rawComments = new WeakMap<object, Pos[]>()
-const runRaw = rehypeRaw()
+const [rawComments, runRaw] = [new WeakMap<object, Pos[]>(), rehypeRaw()]
 const pt = (line: number, column: number) => ({ line, column })
 const cmp = (a: Point, b: Point) => a.line - b.line || a.column - b.column
 const pick = (a: Point, b: Point, s: number) => (cmp(a, b) * s <= 0 ? a : b)
@@ -100,7 +99,7 @@ export function rehypeMarkdownPreviewRaw() {
         })
       }
       n.children?.forEach((c, i, ch) => {
-        const end = ch[i - 1]?.type === 'raw' ? ch[i - 1].position?.end : undefined
+        const end = ch[i - 1]?.position?.end
         // Anchor synthetic inter-block newlines so parse5 preserves raw trailing-text end positions.
         if (c.type === 'text' && c.value === '\n' && !c.position && hasPt(end)) {
           c.position = { start: { ...end }, end: { ...end } }
@@ -110,20 +109,20 @@ export function rehypeMarkdownPreviewRaw() {
     }
     const shift = (p?: Partial<Point>) => {
       const e = hasPt(p) ? shifts.get(p.line) : undefined
-      if (!e || !hasPt(p) || p.column > e[1]) {
-        return p
-      }
-      const lim = (ls[p.line - 1]?.length ?? 0) + 1
-      return { ...p, column: Math.max(1, Math.min(lim, p.column + e[0])) }
+      const lim = hasPt(p) ? (ls[p.line - 1]?.length ?? 0) + 1 : 0
+      return e && hasPt(p) && p.column <= e[1]
+        ? { ...p, column: Math.max(1, Math.min(lim, p.column + e[0])) }
+        : p
     }
-    const fix = (n: RN) => {
-      const p = n.position
-      const [s, e] = p && shifts.size ? [shift(p.start), shift(p.end)] : [p?.start, p?.end]
+    const fix = (n: RN, prev?: RN) => {
+      const [p, pe] = [n.position, prev?.position?.end]
+      const [s0, e] = p && shifts.size ? [shift(p.start), shift(p.end)] : [p?.start, p?.end]
+      const s = !hasPt(s0) && hasPt(e) && hasPt(pe) && cmp(pe, e) <= 0 ? { ...pe } : s0
       n.position = p ? { start: s, end: e } : p
       if (n.type === 'comment' && hasPt(s) && hasPt(e)) {
         cs.push({ start: s, end: e })
       }
-      n.children?.forEach(fix)
+      n.children?.forEach((c, i, ch) => fix(c, ch[i - 1]))
     }
     const out = (scan(tree), runRaw(tree, file))
     return (fix(out), rawComments.set(file.data, cs), out)
@@ -152,7 +151,7 @@ function mdastSpan(n: MarkdownNode, ls: readonly string[]): Pos | undefined {
   if (n.type === 'html' || n.type === 'break') {
     return undefined
   }
-  if (n.type === 'text' || !('children' in n) || n.type === 'link' || n.type === 'linkReference') {
+  if (!('children' in n) || n.type === 'link' || n.type === 'linkReference') {
     return n.type === 'text' ? n.position && txtPos(n.value, n.position, ls) : n.position
   }
   const s = joinAll(n.children, (c) => mdastSpan(c, ls))
@@ -216,8 +215,8 @@ function rehypePreviewSourceScopes() {
         ...(cmt && { 'data-inline-chat-comments': cmt })
       }
     }
-    const wrapEl = (tagName: string, p: Pos, children: ElementContent[]): Element => {
-      return { type: 'element', tagName, position: p, properties: bounds(p, true), children }
+    const wrapEl = (tagName: string, p: Pos, ch: ElementContent[]): Element => {
+      return { type: 'element', tagName, position: p, properties: bounds(p, true), children: ch }
     }
     const visiblePos = (c: ElementContent): Pos | undefined => {
       const pos = c.type === 'element' ? c.position : undefined
@@ -246,51 +245,53 @@ function rehypePreviewSourceScopes() {
             const end = child.position?.end ?? lead.end
             Object.assign(child.properties, bounds({ start: lead.start, end }, !child.position))
           }
-          flush()
-          out.push(child)
+          out.push((flush(), child))
           continue
         }
         const pos = lead && isCb(child) ? lead : visiblePos(child)
         if (pos && span && pos.start.line > span.end.line + 1) {
           flush()
         }
-        span = join(span, pos)
-        run.push(child)
+        run.push(((span = join(span, pos)), child))
       }
       const [raw, vis] = [raws.has(node.tagName), run.some(hasText)]
       span = !out.length && tight && vis ? join(span, tight) : span
       if (!out.length && ((raw && np && span) || (isLi && (span || vis)))) {
         const s = span ?? np
-        Object.assign(node.properties, s ? bounds(s, raw) : {})
-        return
+        return void (s && Object.assign(node.properties, bounds(s, raw)))
       }
-      flush()
-      node.children = out
-      node.properties[struct] = 'true'
+      return void (flush(), (node.children = out), (node.properties[struct] = 'true'))
     }
     const visit = (parent: Root | Element) =>
       parent.children.forEach((node, index) => {
+        const isRoot = parent.type === 'root'
+        let vp: Pos | undefined = isRoot && node.type === 'text' ? visiblePos(node) : undefined
         if (node.type === 'element') {
           visit(node)
           const { tagName: tag, position: pos, children: ch } = node
+          const [leaf, isRaw] = [tag === 'summary' || tag === 'hr', raws.has(tag)]
           const mixed = ch.some(isBlock) && ch.some((c) => !isBlock(c) && hasText(c))
-          const rawOk =
-            raws.has(tag) && !!pos && (parent.type !== 'root' || (tag !== 'details' && !mixed))
+          const known = blocks.has(tag) || isRaw || leaf
+          const rawOk = isRaw && !!pos && (!isRoot || tag === 'details' || !mixed)
           if (['li', 'blockquote', 'ul', 'ol'].includes(tag) || rawOk) {
             scope(node)
-          } else if (pos && (isBlock(node) || tag === 'summary' || tag === 'hr')) {
-            Object.assign(node.properties, bounds(pos, tag === 'summary' || tag === 'hr'))
+          } else if (pos && known) {
+            Object.assign(node.properties, bounds(pos, leaf))
+          } else if (isRoot && !known && !ch.some(isBlock)) {
+            vp = visiblePos(node) ?? ((node.properties[struct] = 'true'), undefined)
           }
-          clearTight(ch)
-          const code = ch.find((c) => c.type === 'element' && c.tagName === 'code')
+          const code =
+            (clearTight(ch), ch.find((c) => c.type === 'element' && c.tagName === 'code'))
           const cls = tag === 'pre' && code?.type === 'element' ? code.properties.className : null
           if (pos && Array.isArray(cls) && cls.some((n) => specialCode.test(String(n)))) {
             parent.children[index] = wrapEl('div', pos, [node])
           }
         }
+        if (vp && (node.type === 'element' || node.type === 'text')) {
+          parent.children[index] = wrapEl('span', vp, [node])
+        }
       })
-    visit(tree)
-    clearTight(tree.children)
+    return (visit(tree), clearTight(tree.children))
   }
 }
 

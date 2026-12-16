@@ -27,9 +27,9 @@ import type {
   MarkdownTocLevel
 } from '../../markdown/navigation/markdown-table-of-contents'
 
+const [docMax, blkMax] = [MARKDOWN_PREVIEW_DOCUMENT_MAX_NODES, MARKDOWN_PREVIEW_BLOCK_MAX_NODES]
 function assertDocumentBudget(tree: MarkdownRoot | Root): void {
-  const limit = MARKDOWN_PREVIEW_DOCUMENT_MAX_NODES
-  if (countMarkdownPreviewNodes(tree, limit) > limit) {
+  if (countMarkdownPreviewNodes(tree, docMax) > docMax) {
     throw new Error('Document exceeds the preview complexity limit.')
   }
 }
@@ -40,10 +40,9 @@ function collectAnchors(node: RootContent, anchors: string[], headings: Markdown
   if (node.type !== 'element') {
     return
   }
-  const id = node.properties.id
+  const [id, level] = [node.properties.id, /^h[1-5]$/.test(node.tagName) ? +node.tagName[1] : 0]
   if (typeof id === 'string') {
     anchors.push(id)
-    const level = /^h[1-5]$/.test(node.tagName) ? Number(node.tagName.slice(1)) : 0
     if (isTocLevel(level)) {
       headings.push({ id, level, title: getMarkdownPreviewTreeText(node), children: [] })
     }
@@ -84,8 +83,9 @@ export const parsePreviewSourceRanges = (value: unknown): PreviewSourceRange[] =
       })
     : []
 
+type R = PreviewSourceRange
 export const previewSourceRangeOverlaps = (
-  [f, fc, t, tc]: PreviewSourceRange,
+  [f, fc, t, tc]: R,
   s: number,
   e: number,
   sc: number,
@@ -129,13 +129,17 @@ export function subtractPreviewComments(
   return (add(eL, eC), out)
 }
 
+const [icLine, icEnd, icSCol, icECol, icCmt, icStruct] =
+  'source-line,source-end-line,start-col,end-col,comments,structural-container'
+    .split(',')
+    .map((k) => `data-inline-chat-${k}`)
+
 function renderedPreviewSourceRange(node: Nodes): PreviewSourceRange | null {
   const p = node.type === 'element' ? node.properties : null
-  if (!p || p['data-inline-chat-structural-container']) {
+  if (!p || p[icStruct]) {
     return null
   }
-  const [s, e] = [p['data-inline-chat-source-line'], p['data-inline-chat-source-end-line']]
-  const [sc, ec] = [p['data-inline-chat-start-col'], p['data-inline-chat-end-col']]
+  const [s, e, sc, ec] = [p[icLine], p[icEnd], p[icSCol], p[icECol]]
   return typeof s === 'number' && typeof e === 'number'
     ? [s, typeof sc === 'number' ? sc : 1, e, typeof ec === 'number' ? ec : Infinity]
     : null
@@ -153,12 +157,8 @@ function envelopeBounds(node: Nodes): { sourceLine: number | null; sourceEndLine
 
 function sourceBounds(node: Nodes, lines: readonly string[]) {
   const p = node.type === 'element' ? node.properties : null
-  const isRawDiv = node.type === 'element' && (node.tagName === 'div' || node.tagName === 'section')
   const scoped =
-    !!p &&
-    (!!p['data-inline-chat-structural-container'] ||
-      typeof p['data-inline-chat-comments'] === 'string' ||
-      (isRawDiv && !!renderedPreviewSourceRange(node)))
+    !!p && (!!p[icStruct] || typeof p[icCmt] === 'string' || !!renderedPreviewSourceRange(node))
   const envelope = envelopeBounds(node)
   if (node.position && !scoped) {
     return envelope
@@ -175,7 +175,7 @@ function sourceBounds(node: Nodes, lines: readonly string[]) {
       child.children.forEach((nested) => collect(nested, start))
       return
     }
-    const comments = parsePreviewSourceRanges(child.properties['data-inline-chat-comments'])
+    const comments = parsePreviewSourceRanges(child.properties[icCmt])
     for (const r of comments.length ? subtractPreviewComments(base, comments, lines) : [base]) {
       ranges.push(r)
       const last = spans.at(-1)
@@ -194,10 +194,30 @@ function sourceBounds(node: Nodes, lines: readonly string[]) {
   return { ...envelope, sourceSpans, sourceRanges }
 }
 
-export function parseMarkdownPreviewDocument(content: string): {
-  tree: Root
-  document: PreviewSourceDocument
-} {
+function splitTable(node: RootContent): RootContent[] {
+  if (node.type !== 'element' || node.tagName !== 'table') {
+    return [node]
+  }
+  const cmts = parsePreviewSourceRanges(node.properties[icCmt])
+  const raw = Object.entries(node.properties).filter(([k]) => !k.startsWith('data-inline-chat-'))
+  const chunks = splitMarkdownPreviewTable({ ...node, properties: Object.fromEntries(raw) })
+  return chunks.length <= 1
+    ? [node]
+    : chunks.map((c) => {
+        if (c.type !== 'element' || !c.position) {
+          return c
+        }
+        const [{ start: s, end: e }, ov] = [c.position, previewSourceRangeOverlaps]
+        const cmt = cmts
+          .filter((r) => ov(r, s.line, e.line, s.column, e.column))
+          .map((r) => r.join(':'))
+          .join(',')
+        const ic = { [icLine]: s.line, [icEnd]: e.line, [icSCol]: s.column, [icECol]: e.column }
+        return { ...c, properties: { ...c.properties, ...ic, ...(cmt && { [icCmt]: cmt }) } }
+      })
+}
+
+export function parseMarkdownPreviewDocument(content: string) {
   const parser = unified().use(remarkParse).use(MARKDOWN_REMARK_PLUGINS)
   const parsed = parser.parse(content)
   assertDocumentBudget(parsed)
@@ -205,7 +225,7 @@ export function parseMarkdownPreviewDocument(content: string): {
   const containsHtml = hasHtml(parsed)
   // Only the remark pass gets the source; rehype-raw would compute positions from it.
   const transformed = parser.runSync(parsed, content)
-  if (!isMarkdownRoot(transformed)) {
+  if (!isRoot<MarkdownRoot>(transformed)) {
     throw new Error('Invalid preview document.')
   }
   const tree = unified()
@@ -216,21 +236,20 @@ export function parseMarkdownPreviewDocument(content: string): {
   assertDocumentBudget(tree)
   tree.children = tree.children
     .filter((n) => n.type !== 'text' || n.value.trim().length > 0)
-    .flatMap(splitMarkdownPreviewTable)
+    .flatMap(splitTable)
   assertDocumentBudget(tree)
   const [headings, lines] = [Array<MarkdownTocItem>(), content.split(/\r\n?|\n/)]
-  const blocks = tree.children.map((node, index) => {
-    const anchors: string[] = []
+  const blocks: SourceRow[] = tree.children.map((node, index) => {
+    const [anchors, bounds] = [Array<string>(), sourceBounds(node, lines)]
     collectAnchors(node, anchors, headings)
-    const bounds = sourceBounds(node, lines)
-    const estimate = Math.min(
-      1200,
-      Math.max(40, Math.ceil(getMarkdownPreviewTreeText(node).length / 90) * 24 + 32)
-    )
-    const sourceColumn = 'sourceSpans' in bounds ? undefined : node.position?.start.column
+    const len = getMarkdownPreviewTreeText(node).length
+    const estimate = Math.min(1200, Math.max(40, Math.ceil(len / 90) * 24 + 32))
+    const sourceColumn =
+      node.type === 'element' && node.properties[icStruct] ? undefined : node.position?.start.column
     return { index, anchors, sourceColumn, estimate, ...bounds }
   })
-  return { tree, document: { blocks, toc: nestHeadings(headings) } }
+  const document: PreviewSourceDocument = { blocks, toc: nestHeadings(headings) }
+  return { tree, document }
 }
 
 const hasHtml = (node: MarkdownNodes): boolean =>
@@ -254,17 +273,13 @@ export function renderMarkdownPreviewBlock(
   }
   const sourceTree: Root = { type: 'root', children: [node] }
   const expanded = expansion.runSync(structuredClone(sourceTree))
-  if (!isHastRoot(expanded)) {
+  if (!isRoot<Root>(expanded)) {
     throw new Error('Invalid rendered preview block.')
   }
-  const limit = MARKDOWN_PREVIEW_BLOCK_MAX_NODES
-  const oversized = countMarkdownPreviewNodes(expanded, limit) > limit
+  const oversized = countMarkdownPreviewNodes(expanded, blkMax) > blkMax
   const fallback = oversized && !markdownPreviewBlockHasMath(node)
-  return {
-    index,
-    tree: fallback ? structuredClone(sourceTree) : expanded,
-    oversized: fallback ? false : oversized
-  }
+  const tree = fallback ? structuredClone(sourceTree) : expanded
+  return { index, tree, oversized: !fallback && oversized }
 }
 
 export type PreviewOwner = { line: number; index?: number }
@@ -282,13 +297,11 @@ export function previewSourceOwner(
     if (sl === null || sl > end || (el ?? sl) < start) {
       continue
     }
-    const rowSpan: PreviewSourceRange[] = [[sl, 1, el ?? sl, Infinity]]
-    const spans =
-      sc !== undefined
-        ? rowSpan
-        : (b.sourceRanges ??
-          b.sourceSpans?.map(([f, t]): PreviewSourceRange => [f, 1, t, Infinity]) ??
-          [])
+    const spans: readonly PreviewSourceRange[] =
+      b.sourceRanges ??
+      (sc !== undefined
+        ? [[sl, sc, el ?? sl, Infinity]]
+        : (b.sourceSpans?.map(([f, t]): PreviewSourceRange => [f, 1, t, Infinity]) ?? []))
     for (const span of spans) {
       const line = Math.max(start, span[0])
       const worse = first && (line > first.line || (line === first.line && sc === undefined))
@@ -307,7 +320,5 @@ export function previewSourceOwner(
 export const previewSourceRow = (document: PreviewSourceDocument, line: number) =>
   previewSourceOwner(document, line, line)?.index ?? -1
 
-const isMarkdownRoot = (n: { type: string }): n is MarkdownRoot =>
-  n.type === 'root' && 'children' in n && Array.isArray(n.children)
-const isHastRoot = (n: { type: string }): n is Root =>
+const isRoot = <T extends { type: 'root'; children: unknown[] }>(n: { type: string }): n is T =>
   n.type === 'root' && 'children' in n && Array.isArray(n.children)
