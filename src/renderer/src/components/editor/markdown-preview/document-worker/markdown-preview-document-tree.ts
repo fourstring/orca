@@ -79,18 +79,32 @@ function nestHeadings(headings: MarkdownTocItem[]): MarkdownTocItem[] {
 }
 
 type SourceSpan = readonly [start: number, end: number]
-type SourceRow = MarkdownPreviewBlock & { readonly sourceSpans?: readonly SourceSpan[] }
+type SourceRange = readonly [startLine: number, startCol: number, endLine: number, endCol: number]
+type SourceRow = MarkdownPreviewBlock & {
+  readonly sourceSpans?: readonly SourceSpan[]
+  readonly sourceRanges?: readonly SourceRange[]
+}
 export type PreviewSourceDocument = Omit<MarkdownPreviewDocument, 'blocks'> & {
   blocks: SourceRow[]
 }
 
-function renderedPreviewSourceSpan(node: Nodes): SourceSpan | null {
+function renderedPreviewSourceRange(node: Nodes): SourceRange | null {
   if (node.type !== 'element' || node.properties['data-inline-chat-structural-container']) {
     return null
   }
   const start = node.properties['data-inline-chat-source-line']
   const end = node.properties['data-inline-chat-source-end-line']
-  return typeof start === 'number' && typeof end === 'number' ? [start, end] : null
+  if (typeof start !== 'number' || typeof end !== 'number') {
+    return null
+  }
+  const startCol = node.properties['data-inline-chat-start-col']
+  const endCol = node.properties['data-inline-chat-end-col']
+  return [
+    start,
+    typeof startCol === 'number' ? startCol : 1,
+    end,
+    typeof endCol === 'number' ? endCol : Infinity
+  ]
 }
 
 function envelopeBounds(node: Nodes): { sourceLine: number | null; sourceEndLine: number | null } {
@@ -114,28 +128,31 @@ function envelopeBounds(node: Nodes): { sourceLine: number | null; sourceEndLine
 
 function sourceBounds(
   node: Nodes
-): Pick<SourceRow, 'sourceLine' | 'sourceEndLine' | 'sourceSpans'> {
+): Pick<SourceRow, 'sourceLine' | 'sourceEndLine' | 'sourceSpans' | 'sourceRanges'> {
   const structural =
     node.type === 'element' && node.properties['data-inline-chat-structural-container']
   const raw =
     node.type === 'element' &&
     (node.tagName === 'div' || node.tagName === 'section') &&
-    renderedPreviewSourceSpan(node)
+    renderedPreviewSourceRange(node)
   const envelope = envelopeBounds(node)
   if (node.position && !structural && !raw) {
     return envelope
   }
   const spans: SourceSpan[] = []
+  const ranges: SourceRange[] = []
   function collect(child: Nodes, quoteStart?: number): void {
     if (child.type !== 'element') {
       return
     }
-    const span = renderedPreviewSourceSpan(child)
-    if (!span) {
+    const range = renderedPreviewSourceRange(child)
+    if (!range) {
       const start = quoteStart ?? (child.tagName === 'blockquote' ? spans.length : undefined)
       child.children.forEach((nested) => collect(nested, start))
       return
     }
+    ranges.push(range)
+    const span: SourceSpan = [range[0], range[2]]
     const last = spans.at(-1)
     if (quoteStart !== undefined && spans.length > quoteStart && last && last[1] + 1 === span[0]) {
       spans[spans.length - 1] = [last[0], span[1]]
@@ -153,7 +170,10 @@ function sourceBounds(
       sourceSpans.push([start, end])
     }
   }
-  return { ...envelope, sourceSpans }
+  const sourceRanges = ranges.sort(
+    (left, right) => left[0] - right[0] || left[1] - right[1] || left[2] - right[2]
+  )
+  return { ...envelope, sourceSpans, sourceRanges }
 }
 
 export function parseMarkdownPreviewDocument(content: string): {
@@ -240,6 +260,50 @@ export function renderMarkdownPreviewBlock(
     return { index, tree: structuredClone(sourceTree), oversized: false }
   }
   return { index, tree: expanded, oversized }
+}
+
+export type PreviewOwner = { line: number; index?: number }
+
+export function previewSourceOwner(
+  document: PreviewSourceDocument,
+  start: number,
+  end: number,
+  startCol = 1,
+  endCol = Infinity
+): PreviewOwner | null {
+  let first: PreviewOwner | null = null
+  for (const block of document.blocks) {
+    const { sourceLine, sourceColumn, sourceEndLine, index } = block
+    if (sourceLine === null || sourceLine > end || (sourceEndLine ?? sourceLine) < start) {
+      continue
+    }
+    const spans: readonly SourceRange[] =
+      sourceColumn === undefined
+        ? (block.sourceRanges ??
+          block.sourceSpans?.map(([from, to]): SourceRange => [from, 1, to, Infinity]) ??
+          [])
+        : [[sourceLine, 1, sourceEndLine ?? sourceLine, Infinity]]
+    for (const [from, fromCol, to, toCol] of spans) {
+      const overlaps =
+        (from < end || (from === end && fromCol < endCol)) &&
+        (to > start || (to === start && toCol > startCol))
+      const line = Math.max(start, from)
+      if (
+        overlaps &&
+        (!first || line < first.line || (line === first.line && sourceColumn !== undefined))
+      ) {
+        first = { line, index }
+        if (line === start && sourceColumn !== undefined) {
+          return first
+        }
+      }
+    }
+  }
+  return first
+}
+
+export function previewSourceRow(document: PreviewSourceDocument, line: number) {
+  return previewSourceOwner(document, line, line)?.index ?? -1
 }
 
 function isMarkdownRoot(node: { type: string }): node is MarkdownRoot {

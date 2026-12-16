@@ -26,7 +26,12 @@ import type {
   MarkdownPreviewDocumentMatch,
   MarkdownPreviewRenderedBlock
 } from '../document-worker/markdown-preview-document-types'
-import type { PreviewSourceDocument } from '../document-worker/markdown-preview-document-tree'
+import {
+  previewSourceOwner,
+  previewSourceRow,
+  type PreviewOwner,
+  type PreviewSourceDocument
+} from '../document-worker/markdown-preview-document-tree'
 import {
   MARKDOWN_PREVIEW_OVERSCAN,
   markdownPreviewMinimumRowHeight,
@@ -54,8 +59,8 @@ import { revealMarkdownNavigationDetails } from '../../markdown/navigation/markd
 import type { ResolvedInlineAnchor } from '../../../../../../shared/inline-chat/inline-chat-types'
 import { getInlineChatRevealRange } from '@/components/inline-chat/inline-chat-reveal-contract'
 
+export { previewSourceOwner, previewSourceRow }
 export type PreviewAnchorTarget = { element: HTMLElement; inline: Range | null }
-type PreviewOwner = { line: number; index?: number }
 export type PreviewChatNavigation = VirtualMarkdownPreviewNavigation & {
   document?: PreviewSourceDocument
   renderedOffset?: number
@@ -63,16 +68,16 @@ export type PreviewChatNavigation = VirtualMarkdownPreviewNavigation & {
 }
 
 export function createMarkdownPreviewBlockReveal() {
-  let pending:
-    | {
-        id: string
-        coordinates: string
-        root: HTMLElement
-        navigating: boolean
-        acquire: () => void
-        finish: (found: boolean) => void
-      }
-    | undefined
+  type Pending = {
+    id: string
+    coordinates: string
+    root: HTMLElement
+    index?: number
+    navigating: boolean
+    acquire: () => void
+    finish: (found: boolean) => void
+  }
+  let pending: Pending | undefined
   let frame: number | undefined
   const cancel = () => pending?.finish(false)
   const cancelFrame = () => {
@@ -81,6 +86,11 @@ export function createMarkdownPreviewBlockReveal() {
       frame = undefined
     }
   }
+  const settledRow = ({ index, root }: Pending) =>
+    index !== undefined &&
+    !!root.querySelector(
+      `[data-preview-block-index="${index}"][data-preview-block-loaded="true"][data-preview-block-settled="true"]`
+    )
   const schedule = (target?: PreviewAnchorTarget) => {
     cancelFrame()
     const request = pending
@@ -125,7 +135,12 @@ export function createMarkdownPreviewBlockReveal() {
     },
     mounted(targets: Map<string, PreviewAnchorTarget>) {
       if (pending) {
-        schedule(targets.get(pending.id))
+        const target = targets.get(pending.id)
+        if (!target && settledRow(pending)) {
+          cancel()
+          return
+        }
+        schedule(target)
       }
     },
     reveal(
@@ -141,10 +156,11 @@ export function createMarkdownPreviewBlockReveal() {
       cancel()
       return new Promise<boolean>((resolve) => {
         const timer = window.setTimeout(cancel, 5000)
-        pending = {
+        const request: Pending = {
           id: anchor.anchorId,
           coordinates: JSON.stringify(getInlineChatRevealRange(anchor)),
           root,
+          index: owner.index,
           navigating: false,
           acquire() {
             if (pending !== this || this.navigating) {
@@ -163,44 +179,23 @@ export function createMarkdownPreviewBlockReveal() {
             resolve(found)
           }
         }
+        pending = request
+        if (!mounted && !stale && settledRow(request)) {
+          frame = requestAnimationFrame(() => {
+            frame = undefined
+            if (pending === request && settledRow(request)) {
+              cancel()
+            }
+          })
+          return
+        }
         if (navigating) {
-          pending.acquire()
+          request.acquire()
         }
         schedule(target)
       })
     }
   }
-}
-
-export function previewSourceOwner(document: PreviewSourceDocument, start: number, end: number) {
-  let first: PreviewOwner | null = null
-  for (const block of document.blocks) {
-    const { sourceLine, sourceColumn, sourceEndLine, index } = block
-    if (sourceLine === null || sourceLine > end || (sourceEndLine ?? sourceLine) < start) {
-      continue
-    }
-    const spans =
-      sourceColumn === undefined
-        ? (block.sourceSpans ?? [])
-        : [[sourceLine, sourceEndLine ?? sourceLine]]
-    for (const [from, to] of spans) {
-      const line = Math.max(start, from)
-      if (
-        line <= Math.min(end, to) &&
-        (!first || line < first.line || (line === first.line && sourceColumn !== undefined))
-      ) {
-        first = { line, index }
-        if (line === start && sourceColumn !== undefined) {
-          return first
-        }
-      }
-    }
-  }
-  return first
-}
-
-export function previewSourceRow(document: PreviewSourceDocument, line: number) {
-  return previewSourceOwner(document, line, line)?.index ?? -1
 }
 
 const RenderedBlock = memo(function RenderedBlock({

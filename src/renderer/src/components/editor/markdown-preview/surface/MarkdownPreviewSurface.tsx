@@ -46,7 +46,7 @@ export function previewAnchorRange(
     return null
   }
   const owner = document
-    ? previewSourceOwner(document, range.startLine, range.endLine)
+    ? previewSourceOwner(document, range.startLine, range.endLine, range.startCol, range.endCol)
     : { line: range.startLine }
   if (!owner) {
     return null
