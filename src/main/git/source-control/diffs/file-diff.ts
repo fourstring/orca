@@ -147,25 +147,32 @@ async function loadDiff(
         : await readWorkingSubmoduleHead(submoduleWorktreePath, options)
       // A moved gitlink represents committed changes even when the submodule worktree is clean.
       if (fromOid && toOid && fromOid !== toOid) {
-        return notReusable(
-          await buildSubmoduleInnerCommitRangeDiff(
-            submoduleWorktreePath,
-            innerPath,
-            fromOid,
-            toOid,
-            options,
-            // The unstaged route is editable, so it shows checkout bytes.
-            staged ? 'textconv' : 'checkout'
-          )
+        const range = await buildSubmoduleInnerCommitRangeDiff(
+          submoduleWorktreePath,
+          innerPath,
+          fromOid,
+          toOid,
+          options,
+          // The unstaged route is editable, so it shows checkout bytes.
+          staged ? 'textconv' : 'checkout'
         )
+        return notReusable({
+          ...range,
+          headSha: staged ? fromOid : toOid,
+          submoduleRoot: matchedSubmodule
+        })
       }
       // The inner read stamps and caches against the submodule's own repo state.
-      return notReusable(
-        await getDiff(submoduleWorktreePath, innerPath, staged, compareAgainstHead, {
-          ...options,
-          oldPath: undefined
-        })
-      )
+      const inner = await getDiff(submoduleWorktreePath, innerPath, staged, compareAgainstHead, {
+        ...options,
+        oldPath: options.oldPath?.startsWith(`${matchedSubmodule}/`)
+          ? options.oldPath.slice(matchedSubmodule.length + 1)
+          : undefined
+      })
+      const submoduleRoot = inner.submoduleRoot
+        ? `${matchedSubmodule}/${inner.submoduleRoot}`
+        : matchedSubmodule
+      return notReusable({ ...inner, submoduleRoot })
     }
   }
 
@@ -205,6 +212,9 @@ async function loadDiff(
       )
       if (!blob.failed) {
         proof.headSha = sha
+        if (blob.transformed) {
+          proof.originalTransformed = true
+        }
       }
       return blob
     }
@@ -228,14 +238,18 @@ async function loadDiff(
       // The index-to-HEAD fallback is sequential internally, but independent of the working-tree read.
       // WSL Git can use a Linux cwd while Node needs its Win32 spelling.
       const hostWorktreePath = resolveWorktreeHostPath(worktreePath, options)
-      const [leftBlob, workingTreeBlob] = await Promise.all([
+      const [leftBlob, workingTreeBlob, currentHead] = await Promise.all([
         compareAgainstHead
           ? readHead()
           : readUnstagedLeftBlob(worktreePath, filePath, options, conversion),
         hostWorktreePath
           ? readWorkingTreeFile(path.join(hostWorktreePath, filePath), options)
-          : Promise.resolve(UNSPELLABLE_WORKING_TREE_READ)
+          : Promise.resolve(UNSPELLABLE_WORKING_TREE_READ),
+        compareAgainstHead ? undefined : resolveHeadSha(worktreePath, options)
       ])
+      if (currentHead) {
+        proof.headSha = currentHead
+      }
       originalContent = leftBlob.content
       originalIsBinary = leftBlob.isBinary
       modifiedContent = workingTreeBlob.content
@@ -280,6 +294,6 @@ const UNSPELLABLE_WORKING_TREE_READ: GitBlobReadResult = {
   failed: true
 }
 
-function notReusable(result: GitDiffResult): LoadedDiff {
+function notReusable(result: GitDiffResult & GitDiffReadProof): LoadedDiff {
   return { result, reusable: false }
 }

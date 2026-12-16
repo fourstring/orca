@@ -27,6 +27,7 @@ import type {
   InlineChatFloatingGeometry,
   InlineChatFileResolutionKeyInput,
   InlineChatSectionOwner,
+  InlineChatSelectionProof,
   InlineChatFloatingViewport
 } from './inline-chat-store-keys'
 import type { InlineChatReanchors } from './inline-chat-slice-commit'
@@ -116,6 +117,7 @@ export type InlineChatFloatingThreadWindowState = InlineChatFloatingWindowBase &
 }
 
 export type InlineChatFloatingDraftWindowState = InlineChatFloatingWindowBase & {
+  proof?: InlineChatSelectionProof
   mode: 'draft'
   draftId: string
   existingAnchorId: string | null
@@ -225,14 +227,11 @@ export type InlineChatCreateMutationOptions = InlineChatMutationOptions & {
   draftId?: string
   composerId?: string
   resolutionKey?: string | null
-  openInFloatingWindow?: {
-    worktreeId: string
-    fileId?: string | null
-    filePath: string
-    viewTarget: InlineChatViewTarget
-    surfaceKind: InlineChatSurfaceKind
-    anchorRect?: InlineChatAnchorRect | null
-  }
+  openInFloatingWindow?: Pick<
+    InlineChatFloatingWindowBase,
+    'worktreeId' | 'filePath' | 'viewTarget' | 'surfaceKind'
+  > &
+    Partial<Pick<InlineChatFloatingWindowBase, 'fileId' | 'anchorRect'>>
 }
 
 export type InlineChatReanchorMutationOptions = InlineChatMutationOptions &

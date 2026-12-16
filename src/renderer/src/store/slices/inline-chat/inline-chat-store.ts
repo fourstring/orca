@@ -139,7 +139,8 @@ function capabilitiesEqual(
     left !== undefined &&
     left.supported === right.supported &&
     left.reason === right.reason &&
-    left.supportsIndexProof === right.supportsIndexProof
+    left.supportsIndexProof === right.supportsIndexProof &&
+    left.supportsContentProof === right.supportsContentProof
   )
 }
 

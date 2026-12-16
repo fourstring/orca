@@ -1,7 +1,11 @@
 import { createNonSecureContextUuid } from '../../../../../shared/identifiers/non-secure-context-uuid'
 import type { AppState } from '../../types'
 import { appendInlineChatRecovery, areFloatingWindowsEqual } from './inline-chat-state-equality'
-import { detachInlineChatDraft, parkInlineChatThread } from './inline-chat-thread-owner'
+import {
+  canReselectDirtyDiff,
+  detachInlineChatDraft,
+  parkInlineChatThread
+} from './inline-chat-thread-owner'
 import type {
   InlineChatComposerState,
   InlineChatFloatingDraftWindowState,
@@ -89,12 +93,11 @@ export function moveInlineChatComposer(
     !next.existingAnchorId &&
     unbound &&
     (unbound.range === null ||
-      (unbound.range !== next.range &&
+      ((unbound.dirtyBuffer ? canReselectDirtyDiff(unbound, next) : unbound.range !== next.range) &&
         unbound.filePath === next.filePath &&
         unbound.isDiffOriginalSide === next.isDiffOriginalSide &&
         unbound.viewTarget.kind !== 'commit' &&
         next.viewTarget.kind !== 'commit' &&
-        !unbound.dirtyBuffer &&
         next.draftId !== unbound.draftId &&
         !next.composer)) &&
     !unbound.existingAnchorId &&
@@ -110,7 +113,7 @@ export function moveInlineChatComposer(
     return {
       ...next,
       composer:
-        unbound.composer?.attempt && !sameRequest
+        unbound.composer?.attempt && (!sameRequest || unbound.dirtyBuffer)
           ? { ...unbound.composer, attempt: undefined }
           : (unbound.composer ?? next.composer),
       composerId: createNonSecureContextUuid(),

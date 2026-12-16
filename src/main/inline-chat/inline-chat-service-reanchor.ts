@@ -42,18 +42,9 @@ import {
   type ResolvedInlineChatWorktreeContext
 } from './inline-chat-worktree-context'
 
-export type InlineChatSelectionClassifyParams = Pick<
+export type InlineChatSelectionClassifyParams = Omit<
   z.output<typeof InlineChatReanchorParams>,
-  | 'filePath'
-  | 'viewTarget'
-  | 'range'
-  | 'selectedRawText'
-  | 'selectedVisibleText'
-  | 'visibleTextOccurrence'
-  | 'mdBlockStartLine'
-  | 'mdBlockEndLine'
-  | 'dirtyBuffer'
-  | 'expectedIndexOid'
+  'anchorId' | 'worktree'
 >
 
 export async function classifyInlineChatWorktreeSelection(
@@ -104,6 +95,7 @@ export async function classifyInlineChatWorktreeSelection(
       mdBlockEndLine: params.mdBlockEndLine,
       dirtyBuffer: params.dirtyBuffer,
       expectedIndexOid: params.expectedIndexOid,
+      expectedContentSha256: params.expectedContentSha256,
       ownerWorktreeKey: worktree.worktreeIdentityKey,
       platform: ctx.platform
     },

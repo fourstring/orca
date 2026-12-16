@@ -1,6 +1,7 @@
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 import type {
   GitStagingArea,
+  GitDiffReadProof,
   GitStatusEntry
 } from '../../../../../shared/git/status/git-status-types'
 import {
@@ -40,6 +41,12 @@ export type InlineChatViewTargetState = Pick<AppState, 'repos'> &
 export function normalizeValidGitCommitSha(candidate: string | null | undefined): string | null {
   const trimmed = candidate?.trim().toLowerCase()
   return trimmed && isValidGitCommitSha(trimmed) ? trimmed : null
+}
+
+export function fileRepositoryHead(proof: GitDiffReadProof | undefined, path: string) {
+  return proof?.submoduleRoot && path.startsWith(`${proof.submoduleRoot}/`)
+    ? (normalizeValidGitCommitSha(proof.headSha) ?? undefined)
+    : undefined
 }
 
 export function isValidInlineChatViewTarget(viewTarget: InlineChatViewTarget): boolean {
@@ -214,11 +221,15 @@ export function deriveInlineChatViewTarget(
   knownWorktree: { readonly repoId?: string; readonly head?: string } | undefined,
   openFile: OpenFile | null,
   side: 'original' | 'modified' | undefined,
-  combinedSectionArea?: GitStagingArea | null
+  combinedSectionArea?: GitStagingArea | null,
+  fileRepoHeadSha?: string
 ): InlineChatViewTarget | null {
   const isFolder = isNonGitFolderWorkspace(state, worktreeId, knownWorktree)
   const soleOwner = !isFolder && isSoleOwnerWorktreeForHost(state, worktreeId, hostId)
-  const headSha = isFolder ? null : resolveKnownHeadSha(state, worktreeId, soleOwner, knownWorktree)
+  const headSha = isFolder
+    ? null
+    : (normalizeValidGitCommitSha(fileRepoHeadSha) ??
+      resolveKnownHeadSha(state, worktreeId, soleOwner, knownWorktree))
   const requireVerifiedHead = !isFolder && !soleOwner
 
   if (openFile?.mode === 'diff') {
@@ -252,7 +263,8 @@ export function deriveCombinedSectionTarget(
     Pick<AppState, 'getKnownWorktreeById'>,
   file: OpenFile,
   side: 'original' | 'modified',
-  area?: GitStagingArea
+  area?: GitStagingArea,
+  fileRepoHeadSha?: string
 ): InlineChatViewTarget | null {
   const { worktreeId, diffSource, combinedAreaFilter } = file
   const host = resolveVerifiedInlineChatHostId(state, worktreeId, file)
@@ -281,6 +293,7 @@ export function deriveCombinedSectionTarget(
     state.getKnownWorktreeById(worktreeId, host),
     { ...file, diffSource: source },
     side,
-    area
+    area,
+    fileRepoHeadSha
   )
 }

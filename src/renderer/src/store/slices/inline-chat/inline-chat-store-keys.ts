@@ -7,6 +7,13 @@ import { validateInlineChatRelativePath } from '../../../../../shared/inline-cha
 import type { InlineChatViewTarget } from '../../../../../shared/inline-chat/inline-chat-types'
 import type { GitStagingArea } from '../../../../../shared/git/status/git-status-types'
 
+export type InlineChatSelectionProof = {
+  contentDigest?: Promise<string | null>
+  viewStateId: string | null
+  baselineKey?: string | null
+  pairingRevision?: number
+}
+
 export type InlineChatSectionOwner = {
   key: string
   area?: GitStagingArea
@@ -14,6 +21,7 @@ export type InlineChatSectionOwner = {
   liveRevision?: symbol
   modelGeneration: number
   indexOid?: string | null
+  fileRepoHeadSha?: string
   path?: string
   viewStateId: string
 }
@@ -25,6 +33,7 @@ export function sameSectionOwner(left?: InlineChatSectionOwner, right?: InlineCh
       left?.area === right?.area &&
       left?.path === right?.path &&
       left?.indexOid === right?.indexOid &&
+      left?.fileRepoHeadSha === right?.fileRepoHeadSha &&
       left?.generation === right?.generation &&
       left?.modelGeneration === right?.modelGeneration &&
       left?.viewStateId === right?.viewStateId)

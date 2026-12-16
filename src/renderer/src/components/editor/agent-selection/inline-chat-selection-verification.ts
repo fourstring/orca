@@ -6,6 +6,7 @@ import type {
 import { flushPendingEditorBuffer } from '@/components/editor/save/flush/editor-pending-flush'
 import { buildInlineChatDirtyBufferPayload } from '@/components/inline-chat/inline-chat-buffer-projection'
 import { useAppStore } from '@/store/index'
+import { normalizeInlineChatContent } from '../../../../../shared/inline-chat/inline-chat-path-validation'
 import {
   findInlineChatSource,
   inlineChatSourceKey,
@@ -32,6 +33,32 @@ import {
 export type BuildInlineChatDirtyBufferResult =
   | { readonly ok: true; readonly dirtyBuffer: InlineChatDirtyBufferPayload | undefined }
   | { readonly ok: false }
+
+export async function digestInlineChatContent(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(normalizeInlineChatContent(text))
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+export async function resolveInlineChatContentProof(
+  digest: Promise<string | null> | undefined,
+  hostId: ResolvedInlineChatSelectionEligibility['hostId'],
+  message: string
+) {
+  if (!digest) {
+    return {}
+  }
+  const expectedContentSha256 = await digest
+  const capability = useAppStore.getState().inlineChatCapabilitiesByHost[hostId]
+  if (
+    !expectedContentSha256 ||
+    capability?.supported === false ||
+    !(capability?.supportsContentProof ?? hostId === 'local')
+  ) {
+    throw new Error(message)
+  }
+  return { expectedContentSha256 }
+}
 
 type IndexSelection = Pick<
   ResolvedInlineChatSelectionEligibility,

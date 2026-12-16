@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises'
 import { isBinaryBuffer } from '../../../../shared/file-preview/binary-buffer'
+import { normalizeInlineChatContent } from '../../../../shared/inline-chat/inline-chat-path-validation'
 import { isMissingGitBlobPath } from '../../../../shared/git/diff/git-blob-absence'
 import { readGitCommandFailureStderr } from '../../../../shared/git/commands/git-command-failure-text'
 
@@ -20,6 +21,7 @@ import { decodeGitDiffUtf16Text, decodeLegacyGitDiffText } from './git-diff-text
 export type GitDiffReadOptions = GitRuntimeOptions & GitDiffEncodingOptions
 
 export type GitBlobReadResult = {
+  transformed?: boolean
   indexOid?: string | null
   content: string
   isBinary: boolean
@@ -115,7 +117,7 @@ export async function readGitBlobAtIndexPath(
         conversion,
         indexOid
       )
-      return blob.failed ? blob : { ...blob, indexOid }
+      return blob.failed || blob.transformed ? blob : { ...blob, indexOid }
     }
   } catch {
     if (options.signal?.aborted) {
@@ -186,7 +188,15 @@ async function readGitBlob(
       ],
       readOptions
     )
-    return await bufferToBlob(stdout, filePath, options, retainUtf8DiskSignature)
+    const displayed = await bufferToBlob(stdout, filePath, options, retainUtf8DiskSignature)
+    if (
+      !displayed.isBinary &&
+      normalizeInlineChatContent(raw.toString('utf8')) !==
+        normalizeInlineChatContent(displayed.content)
+    ) {
+      return { ...displayed, transformed: true }
+    }
+    return displayed
   } catch (error) {
     if (isMaxBufferOverflowError(error)) {
       return TOO_LARGE_BLOB

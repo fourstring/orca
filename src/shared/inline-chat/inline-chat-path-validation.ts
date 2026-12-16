@@ -23,6 +23,10 @@ export function isValidGitCommitSha(value: string): boolean {
   return GIT_COMMIT_SHA_RE.test(value)
 }
 
+export function normalizeInlineChatContent(text: string): string {
+  return text.replace(/\r\n?/g, '\n')
+}
+
 function containsControlChar(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index)

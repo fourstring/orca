@@ -89,6 +89,8 @@ export type GitStatusEntry = GitUncommittedEntry
 
 export type GitDiffReadProof = {
   headSha?: string
+  submoduleRoot?: string
+  originalTransformed?: boolean
   indexOid?: string | null
 }
 

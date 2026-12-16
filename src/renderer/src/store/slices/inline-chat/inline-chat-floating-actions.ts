@@ -134,6 +134,7 @@ export function createInlineChatFloatingActions(set: InlineChatSet): FloatingWin
       set((state) => {
         const draftBody = {
           mode: 'draft' as const,
+          proof: input.proof,
           section: input.section,
           hostId,
           worktree: normalizeInlineChatWorktreeSelector(input.worktree),

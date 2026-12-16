@@ -24,6 +24,7 @@ import {
   normalizedLinesMatch,
   splitAndFingerprintText,
   validateInlineChatLineRange,
+  verifiedInlineChatContent,
   type InlineChatSelectedLinesFingerprint,
   type InlineChatTextReadResult
 } from './inline-chat-anchor-fingerprint'
@@ -46,18 +47,17 @@ export type { ClassifiedInlineChatAnchor, ClassifyInlineChatAnchorInput }
 
 function extractReadableText(
   result: InlineChatTextReadResult,
-  description: string
+  description: string,
+  expected?: string
 ): { text: string; lossless: boolean } {
   if (result.kind === 'missing') {
     throw new Error(`${description} not found`)
   }
-  if (result.kind === 'lossy-or-binary') {
-    if (result.invalidUtf8) {
-      throw new Error(`${description} is binary or not valid UTF-8`)
-    }
-    return { text: result.fallbackText, lossless: false }
+  if (result.kind === 'lossy-or-binary' && result.invalidUtf8) {
+    throw new Error(`${description} is binary or not valid UTF-8`)
   }
-  return { text: result.text, lossless: true }
+  const text = result.kind === 'text' ? result.text : result.fallbackText
+  return { text: verifiedInlineChatContent(text, expected), lossless: result.kind === 'text' }
 }
 
 function fingerprintMutableSelection(text: string, input: ClassifyInlineChatAnchorInput) {
@@ -91,7 +91,7 @@ async function classifyFolderAnchor(
       ...(input.platform ? { platform: input.platform } : {})
     })
     throwIfInlineChatAborted(signal)
-    const { text } = extractReadableText(disk, `Folder file ${anchorFilePath}`)
+    const { text } = extractReadableText(disk, anchorFilePath, input.expectedContentSha256)
     fingerprint = fingerprintMutableSelection(text, input)
   }
   return {
@@ -126,7 +126,7 @@ async function classifyCommitViewAnchor(
   if (!commitMeta) {
     throw new Error(`Commit not found: ${commitSha}`)
   }
-  const { text } = extractReadableText(blobResult, `Blob ${commitSha}:${anchorFilePath}`)
+  const { text } = extractReadableText(blobResult, anchorFilePath, input.expectedContentSha256)
   const { fingerprint } = splitAndFingerprintText(text, input.range)
   return buildCommitClassification(input, anchorFilePath, input.range, fingerprint, commitMeta)
 }
@@ -200,7 +200,8 @@ async function classifyLiveSourceAnchor(
   throwIfInlineChatAborted(gitOptions.signal)
   const currentReadable = extractReadableText(
     currentSource,
-    source === 'index' ? `Index blob :0:${anchorFilePath}` : `Working-tree file ${anchorFilePath}`
+    source === 'index' ? `Index blob :0:${anchorFilePath}` : `Working-tree file ${anchorFilePath}`,
+    input.expectedContentSha256
   )
   const currentFp =
     source === 'working-tree' && input.dirtyBuffer

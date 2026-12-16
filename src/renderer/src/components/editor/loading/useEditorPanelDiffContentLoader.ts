@@ -232,9 +232,9 @@ export function useEditorPanelDiffContentLoader({
               ? readHostVerifiedHeadShaForOpenFile(useAppStore.getState(), file)
               : null
             const headMovedMidFlight =
-              usesDynamicHead && headShaAtStart !== null && headShaAtEnd !== headShaAtStart
+              !result.submoduleRoot && headShaAtStart !== null && headShaAtEnd !== headShaAtStart
             const loadedHeadSha =
-              compareAgainstHead || effectiveDiffSource === 'staged'
+              compareAgainstHead || effectiveDiffSource === 'staged' || result.submoduleRoot
                 ? (result.headSha ?? null)
                 : headShaAtStart
             setDiffContents((prev) => ({

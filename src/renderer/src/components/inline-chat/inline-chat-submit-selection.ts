@@ -9,6 +9,8 @@ import { resolveInlineChatSelectionEligibility } from '@/components/editor/agent
 import { deriveCombinedSectionTarget } from '@/components/editor/agent-selection/inline-chat-view-target-derivation'
 import {
   flushInlineChatDirtySourceIfRegistered,
+  buildInlineChatDirtyBufferSafely,
+  resolveInlineChatContentProof,
   verifiedIndexSelectionOid
 } from '@/components/editor/agent-selection/inline-chat-selection-verification'
 import {
@@ -38,10 +40,20 @@ import { isInlineChatCurrent } from './inline-chat-floating-owner'
 type DraftSelection = Pick<
   InlineChatFloatingDraftWindowState,
   'range' | 'selectedRawText' | 'dirtyBuffer' | 'indexBaselineKey' | 'viewTarget' | 'section'
->
+> &
+  Partial<Pick<InlineChatFloatingDraftWindowState, 'proof' | 'surfaceKind'>>
 
 export function matchesInlineChatDraftSource(
-  { range, selectedRawText, dirtyBuffer, indexBaselineKey, viewTarget, section }: DraftSelection,
+  {
+    range,
+    selectedRawText,
+    dirtyBuffer,
+    indexBaselineKey,
+    viewTarget,
+    section,
+    proof,
+    surfaceKind
+  }: DraftSelection,
   source: InlineChatDraftSource | undefined,
   live?: { isDirty: boolean; liveText?: string },
   diskSignature?: string
@@ -54,6 +66,37 @@ export function matchesInlineChatDraftSource(
   }
   if (viewTarget.kind === 'index') {
     return Boolean(indexBaselineKey && source?.baselineKey === indexBaselineKey)
+  }
+  if (dirtyBuffer && !section && surfaceKind === 'monaco-diff-modified') {
+    if (
+      !source ||
+      source.section ||
+      source.surfaceKind !== surfaceKind ||
+      source.viewStateId !== proof?.viewStateId ||
+      source.pairingRevision !== proof.pairingRevision ||
+      source.baselineKey !== proof.baselineKey ||
+      !live?.isDirty ||
+      live.liveText === undefined
+    ) {
+      return false
+    }
+    if (dirtyBuffer.kind === 'full') {
+      return (
+        live.liveText === dirtyBuffer.content &&
+        doesInlineChatSelectionMatchBufferText(live.liveText, range, selectedRawText)
+      )
+    }
+    const rebuilt = buildInlineChatDirtyBufferSafely({
+      viewTarget,
+      isDiffOriginalSide: false,
+      isDirty: true,
+      liveText: live.liveText,
+      baselineText: source.baselineText,
+      range
+    })
+    if (!rebuilt.ok || JSON.stringify(rebuilt.dirtyBuffer) !== JSON.stringify(dirtyBuffer)) {
+      return false
+    }
   }
   if (
     dirtyBuffer &&
@@ -103,6 +146,14 @@ export function isCurrentInlineChatDraft(win: InlineChatFloatingDraftWindowState
   )
 }
 
+export function createContentProof(win: InlineChatFloatingDraftWindowState) {
+  return resolveInlineChatContentProof(
+    win.existingAnchorId ? undefined : win.proof?.contentDigest,
+    win.hostId,
+    getInlineChatCopy().sendFailed
+  )
+}
+
 export function canSubmitInlineChatDraft(win: InlineChatFloatingDraftWindowState) {
   const stillCurrent = () =>
     isInlineChatCurrent(win) &&
@@ -141,7 +192,9 @@ export function canSubmitInlineChatDraft(win: InlineChatFloatingDraftWindowState
       return null
     }
     const viewTarget =
-      combined && file ? deriveCombinedSectionTarget(state, file, side, area) : undefined
+      combined && file
+        ? deriveCombinedSectionTarget(state, file, side, area, win.section?.fileRepoHeadSha)
+        : undefined
     if (combined && !viewTarget) {
       return null
     }
@@ -150,7 +203,12 @@ export function canSubmitInlineChatDraft(win: InlineChatFloatingDraftWindowState
       relativePath: win.filePath,
       worktreeId: win.worktreeId,
       side,
-      context: { fileId: win.fileId, surfaceKind: win.surfaceKind, viewTarget }
+      context: {
+        fileId: win.fileId,
+        surfaceKind: win.surfaceKind,
+        viewTarget,
+        fileRepoHeadSha: readInlineChatDraftSource(state, win)?.fileRepoHeadSha
+      }
     })
   }
   const initial = eligible()

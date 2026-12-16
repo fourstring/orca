@@ -36,6 +36,7 @@ export type InlineChatDrawerReanchorOutcome =
   | { readonly outcome: 'forbidden' }
 
 export type InlineChatDrawerControllerParams = {
+  readonly fileRepoHeadSha?: string
   readonly section?: InlineChatSectionOwner
   readonly sectionDirty?: boolean
   readonly hostId: ExecutionHostId

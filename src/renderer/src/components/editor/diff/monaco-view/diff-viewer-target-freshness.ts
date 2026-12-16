@@ -3,7 +3,10 @@ import {
   resolveVerifiedInlineChatHostId,
   type InlineChatEligibilityStoreState
 } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
-import { resolveStatusRenameOldPaths } from '../../agent-selection/inline-chat-view-target-derivation'
+import {
+  fileRepositoryHead,
+  resolveStatusRenameOldPaths
+} from '../../agent-selection/inline-chat-view-target-derivation'
 import type {
   DiffContent,
   FileContent
@@ -74,26 +77,23 @@ export function resolveChangesModeModifiedSource(args: {
 function resolveDiffSideEligibility(
   state: InlineChatEligibilityStoreState,
   openFile: OpenFile,
-  side: 'original' | 'modified'
+  side: 'original' | 'modified',
+  fileRepoHeadSha?: string
 ) {
   const surfaceKind = side === 'original' ? 'monaco-diff-original' : 'monaco-diff-modified'
-  const originalPath =
-    openFile.diffSource === 'unstaged'
-      ? openFile.relativePath
-      : (openFile.branchOldPath ?? openFile.relativePath)
+  const oldPath = openFile.diffSource === 'unstaged' ? undefined : openFile.branchOldPath
+  const original = side === 'original' && openFile.mode === 'diff'
   return resolveInlineChatSelectionEligibility({
     state,
-    relativePath:
-      side === 'original' && openFile.mode === 'diff' ? originalPath : openFile.relativePath,
+    relativePath: (original && oldPath) || openFile.relativePath,
     worktreeId: openFile.worktreeId,
     side,
     defaultSurfaceKind: surfaceKind,
     context: {
       openFile,
+      fileRepoHeadSha,
       fileId: openFile.id,
-      ...(openFile.runtimeEnvironmentId !== undefined
-        ? { runtimeEnvironmentId: openFile.runtimeEnvironmentId }
-        : {}),
+      runtimeEnvironmentId: openFile.runtimeEnvironmentId,
       surfaceKind
     }
   })
@@ -175,8 +175,9 @@ export function resolveDiffContentTargetFreshness(args: {
   ) {
     return LOAD_FAILED_FRESHNESS
   }
-  const origElig = resolveDiffSideEligibility(state, openFile, 'original')
-  const modElig = resolveDiffSideEligibility(state, openFile, 'modified')
+  const innerHead = fileRepositoryHead(diffContent, openFile.relativePath)
+  const origElig = resolveDiffSideEligibility(state, openFile, 'original', innerHead)
+  const modElig = resolveDiffSideEligibility(state, openFile, 'modified', innerHead)
   const currentOrigKey = origElig ? serializeInlineChatViewTargetKey(origElig.viewTarget) : null
   const currentModKey = modElig ? serializeInlineChatViewTargetKey(modElig.viewTarget) : null
   const origTarget = origElig?.viewTarget
@@ -209,6 +210,7 @@ export function resolveDiffContentTargetFreshness(args: {
     openFile.diffSource === 'staged' ||
     openFile.diffSource === 'unstaged'
   const pathMismatch =
+    Boolean(diffContent.submoduleRoot && !innerHead) ||
     (diffContent.loadedSourceKey !== undefined &&
       diffContent.loadedSourceKey !== diffReadSourceKey(state, openFile)) ||
     (diffContent.loadedRelativePath !== undefined &&
@@ -230,6 +232,7 @@ export function resolveDiffContentTargetFreshness(args: {
     !diffContent.indexOid ||
     diffContent.indexOid !== publishedIndexOid(state, openFile, openFile.relativePath)
   const originalStale =
+    diffContent.originalTransformed === true ||
     isStaleFlag ||
     pathMismatch ||
     loadedHeadMismatch ||

@@ -3,6 +3,7 @@ import type { InlineChatDeleteResult } from '../../../../shared/inline-chat/inli
 import { getInlineChatCopy } from '@/i18n/inline-chat-copy'
 import { useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store/index'
+import { resolveInlineChatContentProof } from '../editor/agent-selection/inline-chat-selection-verification'
 import type { InlineChatAnchorRect } from '@/store/slices/inline-chat/inline-chat-store-types'
 import {
   buildDrawerOpenAnchorDispatch,
@@ -63,31 +64,22 @@ export function useInlineChatDrawerActions(
     }
   }, [])
 
-  const isCurrentActiveGeneration = useCallback(
-    (expectedOwnerEpoch: number, expectedGenerationKey: string): boolean => {
-      const live = paramsRef.current
-      return (
-        live.enabled &&
-        live.open &&
-        !live.isReconcilingBaseline &&
-        live.ownerEpoch === expectedOwnerEpoch &&
-        live.targetGenerationKey === expectedGenerationKey
-      )
-    },
-    []
-  )
+  const canApplySettledResult = useCallback((epoch: number, key: string) => {
+    const live = paramsRef.current
+    return (
+      isMountedRef.current &&
+      live.enabled &&
+      live.ownerEpoch === epoch &&
+      live.targetGenerationKey === key
+    )
+  }, [])
 
-  const canApplySettledResult = useCallback(
-    (capturedOwnerEpoch: number, capturedGenerationKey: string): boolean => {
+  const isCurrentActiveGeneration = useCallback(
+    (epoch: number, key: string) => {
       const live = paramsRef.current
-      return (
-        isMountedRef.current &&
-        live.enabled &&
-        live.ownerEpoch === capturedOwnerEpoch &&
-        live.targetGenerationKey === capturedGenerationKey
-      )
+      return live.open && !live.isReconcilingBaseline && canApplySettledResult(epoch, key)
     },
-    []
+    [canApplySettledResult]
   )
 
   const beginBusyAction = useCallback(
@@ -169,12 +161,14 @@ export function useInlineChatDrawerActions(
         return { outcome: 'forbidden' }
       }
       const captured = captureDrawerLiveSelection(p)
-      const payload = buildVerifiedDrawerReanchorPayload({
-        ...p,
-        state: useAppStore.getState(),
-        anchorId: item.anchor.anchorId,
-        captured
-      })
+      const verify = () =>
+        buildVerifiedDrawerReanchorPayload({
+          ...paramsRef.current,
+          state: useAppStore.getState(),
+          anchorId: item.anchor.anchorId,
+          captured
+        })
+      const payload = verify()
       if (!payload) {
         if (canApplySettledResult(ownerEpoch, targetGenerationKey)) {
           setActionErrorState({
@@ -192,11 +186,17 @@ export function useInlineChatDrawerActions(
       )
       return runDrawerMutationWithFinally<InlineChatDrawerReanchorOutcome>({
         run: async () => {
-          const result = await reanchorInlineChat(payload.params, {
-            hostId: payload.hostId,
-            surfaceKind: captured?.eligible.surfaceKind,
-            resolutionKey: payload.resolutionKey
-          })
+          const proof = await resolveInlineChatContentProof(
+            captured?.contentDigest,
+            p.hostId,
+            copy.reanchorNoSelectionHint
+          )
+          if (!verify() || !isCurrentActiveGeneration(ownerEpoch, targetGenerationKey)) {
+            return { outcome: 'forbidden' }
+          }
+          const { hostId, resolutionKey } = payload
+          const options = { hostId, resolutionKey, surfaceKind: captured?.eligible.surfaceKind }
+          const result = await reanchorInlineChat({ ...payload.params, ...proof }, options)
           return { outcome: 'reanchored', result }
         },
         onError: (error) => {

@@ -12,7 +12,18 @@ import { makeOpenFile } from '@/store/slices/editor/types/open-file.test-fixture
 import { makeWorktree } from '@/store/slices/worktrees/worktree.test-fixture'
 import { useSectionDraftSources } from '@/components/inline-chat/InlineChatSectionDrawer'
 import { canSubmitInlineChatDraft } from '@/components/inline-chat/inline-chat-submit-selection'
-import { submitInlineChat } from '@/components/inline-chat/inline-chat-send'
+import {
+  submitInlineChat,
+  updateInlineChatComposer
+} from '@/components/inline-chat/inline-chat-send'
+import { useInlineChatFloatingOwner } from '@/components/inline-chat/inline-chat-floating-owner'
+import { focusedInlineChatEditor } from '@/components/inline-chat/inline-chat-drawer-floating-guard'
+import { moveInlineChatComposer } from '@/store/slices/inline-chat/inline-chat-composer-lifetime'
+import { openUncommittedEntry } from '@/components/right-sidebar/source-control/listing/open-uncommitted-entry'
+import { buildSubmoduleChildEntry } from '@/components/right-sidebar/source-control/listing/submodule-expansion'
+import { useEditorContentChangeHandler } from '../model-lifetime/buffer-text/use-editor-content-change-handler'
+import { buildDiffViewerInlineChatSelectionMeta } from '../diff/monaco-view/diff-viewer-props'
+import { fileRepositoryHead } from './inline-chat-view-target-derivation'
 import {
   useInlineChatFloatingProjection,
   useInlineChatProjectionSource
@@ -110,7 +121,8 @@ describe('diff selection identity across the editor and floating chat window', (
   const mountRow = (
     area: 'staged' | 'unstaged',
     dirty = false,
-    baseline: string = text.modifiedContent
+    baseline: string = text.modifiedContent,
+    transformed = false
   ) => {
     const staged = area === 'staged'
     const entry = {
@@ -132,7 +144,11 @@ describe('diff selection identity across the editor and floating chat window', (
       loading: false,
       largeDiffRenderLimit: null,
       modifiedContent: dirty ? 'old\n' : result.modifiedContent,
-      diffResult: stampCombinedDiffResult(result, source, source)
+      diffResult: stampCombinedDiffResult(
+        transformed ? { ...result, indexOid: undefined } : result,
+        source,
+        source
+      )
     }
     return renderHook(
       (modifiedContent: string) => {
@@ -162,9 +178,9 @@ describe('diff selection identity across the editor and floating chat window', (
     original: boolean,
     selectedRawText: string
   ): OpenInlineChatFromSelectionArgs => ({
-    viewStateId: file.id,
+    viewStateId: drawer.viewStateId,
     selection: {
-      relativePath: original ? drawer.originalFilePath! : drawer.filePath,
+      relativePath: original ? (drawer.originalFilePath ?? drawer.filePath) : drawer.filePath,
       side: original ? 'original' : 'modified',
       worktreeId,
       range,
@@ -177,7 +193,7 @@ describe('diff selection identity across the editor and floating chat window', (
       languageId: 'typescript'
     },
     context: {
-      fileId: file.id,
+      fileId: drawer.fileId,
       section: drawer.section,
       viewTarget: original ? drawer.originalViewTarget : drawer.primaryViewTarget,
       liveText: original ? undefined : drawer.liveText,
@@ -195,7 +211,232 @@ describe('diff selection identity across the editor and floating chat window', (
     return draft
   }
 
-  const mountSingle = (area: 'staged' | 'unstaged', remote: boolean) => {
+  const loadPanel = async (activeFile: typeof file, result: DiffContent) => {
+    vi.stubGlobal('api', { git: { diff: async () => result } })
+    let contents: Record<string, DiffContent> = {}
+    const loader = renderHook(() =>
+      useEditorPanelDiffContentLoader({
+        diffReadGenerationCounterRef: { current: 0 },
+        diffReadGenerationRef: { current: {} },
+        outstandingDiffReadsRef: { current: {} },
+        setDiffContents: (update) => {
+          contents = typeof update === 'function' ? update(contents) : update
+        }
+      })
+    )
+    await loader.result.current(activeFile)
+    return contents
+  }
+
+  const loadedEditor = async (baseline: string, submoduleRoot?: string) => {
+    const entry = { path: relativePath, status: 'modified', area: 'unstaged', indexOid } as const
+    const row = submoduleRoot ? buildSubmoduleChildEntry(submoduleRoot, entry) : entry
+    openUncommittedEntry(useAppStore.getState(), worktreeId, path, row, { preview: false })
+    const state = useAppStore.getState()
+    const activeFile = state.openFiles.find((item) => item.relativePath === row.path)!
+    const viewStateId = focusedInlineChatEditor(state)?.tabId ?? activeFile.id
+    const contents = await loadPanel(activeFile, {
+      ...text,
+      modifiedContent: baseline,
+      headSha: submoduleRoot ? child : headSha,
+      submoduleRoot
+    })
+    const diffContent = contents[activeFile.id]
+    expect(diffContent.modifiedContent).toBe(baseline)
+    const current = useAppStore.getState()
+    const target = resolveEditorPanelInlineChatDrawerTarget({
+      state: current,
+      activeFile: current.openFiles.find((item) => item.id === activeFile.id)!,
+      gitStatusEntries: current.gitStatusByWorktree[worktreeId],
+      isSingleDiff: true,
+      isChangesMode: false,
+      isDiffSurface: true,
+      isMarkdown: false,
+      sideBySide: true,
+      diffContent,
+      viewerDiffLimitState: 'unrestricted'
+    })!
+    const drawer = { ...target, viewStateId, indexOid }
+    const handler = renderHook(() => {
+      useInlineChatProjectionSource(drawer)
+      return useEditorContentChangeHandler({ fileContents: {}, diffContents: contents })
+    }).result
+    const meta = buildDiffViewerInlineChatSelectionMeta({
+      relativePath: row.path,
+      modelOwnerKey: activeFile.id,
+      worktreeId,
+      viewStateId,
+      fileRepoHeadSha: fileRepositoryHead(diffContent, row.path),
+      effectiveSideBySide: true,
+      baseDisabled: false,
+      originalDisabled: target.originalTargetStale,
+      modifiedDisabled: target.primaryTargetStale,
+      baselineText: target.baselineText
+    })
+    const capture = (displayed: string) => ({
+      ...selectionArgs(drawer, false, 'foo'),
+      context: meta.modifiedInlineChat,
+      expectedBufferText: displayed
+    })
+    return {
+      drawer,
+      capture,
+      edit: (value: string) => act(() => handler.current(activeFile, value))
+    }
+  }
+
+  const question = {
+    agent: 'codex',
+    permission: 'ask',
+    paths: ['/notes.txt'],
+    text: 'Explain these notes'
+  } as const
+  const interceptMutations = () => {
+    const sent: unknown[] = []
+    useAppStore.setState({
+      createInlineChat: async (request) => {
+        sent.push(InlineChatCreateParams.parse(JSON.parse(JSON.stringify(request))))
+        throw new Error('file content has changed')
+      },
+      reanchorInlineChat: async (request) => {
+        sent.push(InlineChatReanchorParams.parse(request))
+        throw new Error('file content has changed')
+      }
+    })
+    return sent
+  }
+
+  it.each([
+    ['single', 'full'],
+    ['single', 'hunks'],
+    ['combined', 'full'],
+    ['combined', 'hunks']
+  ] as const)(
+    'rejects edits and recovers the %s %s question on verified reselection',
+    async (scope, kind) => {
+      const baseline = `foo first\n${'ctx\n'.repeat(4)}`
+      const first = baseline + (kind === 'full' ? 'extra\n' : `${'x'.repeat(1050)}\n`.repeat(1000))
+      const next = first.replace('first', 'other')
+      const single = scope === 'single' ? await loadedEditor(baseline) : null
+      const combined = single ? null : mountRow('unstaged', true, baseline)
+      const edit = single?.edit ?? combined!.rerender
+      const select = (value: string) =>
+        act(() => {
+          const args = single
+            ? single.capture(value)
+            : selectionArgs(combined!.result.current, false, 'foo')
+          expect(openInlineChatFromSelection(args)).toBe(true)
+        })
+      const owner = renderHook(() => useInlineChatFloatingOwner()).result
+      const sent = interceptMutations()
+      edit(first)
+      select(first)
+      act(() =>
+        updateInlineChatComposer(currentDraft(), {
+          ...question,
+          paths: [...question.paths],
+          attempt: { clientOperationId: 'old-op', clientMessageId: 'old-msg', pending: false }
+        })
+      )
+      const previous = currentDraft()
+      expect(owner.current?.win).toBe(previous)
+      const projection = renderHook(() =>
+        useInlineChatFloatingProjection(previous, undefined, owner.current?.editorTabId)
+      ).result
+      expect(previous.dirtyBuffer?.kind).toBe(kind)
+      expect(projection.current.needsSelection).toBe(false)
+      expect(canSubmitInlineChatDraft(previous)).toBe(true)
+      edit(next)
+      expect(projection.current.needsSelection).toBe(true)
+      expect(canSubmitInlineChatDraft(previous)).toBe(false)
+      await act(async () => submitInlineChat(previous, previous.composer!))
+      expect(sent).toEqual([])
+      select(next)
+      const fresh = currentDraft()
+      expect(fresh.draftId).not.toBe(previous.draftId)
+      expect(fresh.composer).toMatchObject(question)
+      expect(fresh.composer?.attempt).toBeUndefined()
+      expect(canSubmitInlineChatDraft(fresh)).toBe(true)
+      expect(fresh.dirtyBuffer).toMatchObject(
+        kind === 'full' ? { content: next } : { selectedLines: ['foo other'] }
+      )
+      await act(async () => submitInlineChat(fresh, fresh.composer!))
+      expect(sent).toMatchObject([
+        {
+          clientOperationId: expect.not.stringMatching(/^old-op$/),
+          firstMessage: { clientMessageId: expect.not.stringMatching(/^old-msg$/) },
+          dirtyBuffer: fresh.dirtyBuffer
+        }
+      ])
+      expect(JSON.stringify(sent)).toContain('/notes.txt')
+      expect(JSON.stringify(sent)).toContain(question.text)
+    }
+  )
+
+  it('never transfers dirty input across host, path, pane or section and preserves a pending request', () => {
+    const drawer = mount('unstaged', true)
+    expect(open(drawer.current, false, 'old')).toBe(true)
+    const previous = { ...currentDraft(), composer: { ...question, paths: [...question.paths] } }
+    const next = { ...currentDraft(), draftId: 'fresh' }
+    for (const foreign of [
+      { ...next, hostId: 'runtime:pair' as const },
+      { ...next, filePath: 'other.ts' },
+      { ...next, proof: { ...next.proof, viewStateId: 'other-pane' } },
+      { ...next, section: { ...next.section!, key: 'other' } },
+      { ...next, isDiffOriginalSide: true }
+    ]) {
+      expect(moveInlineChatComposer(previous, foreign).composer).toBeUndefined()
+    }
+    const pending = {
+      ...previous,
+      composer: {
+        ...previous.composer,
+        attempt: { pending: true, clientOperationId: 'op', clientMessageId: 'msg' }
+      }
+    }
+    expect(moveInlineChatComposer(pending, next)).toBe(pending)
+  })
+
+  const reanchorSelection = async (
+    drawer: InlineChatSectionDrawerProps,
+    args: OpenInlineChatFromSelectionArgs
+  ) => {
+    const captureLiveSelection = () => resolveVerifiedInlineChatSelectionPayload(args)
+    const controller = renderHook(() =>
+      useInlineChatDrawerController({ ...drawer, captureLiveSelection })
+    ).result
+    act(() => controller.current.setOpen(true))
+    return act(async () => controller.current.handleReanchorAnchor(FIXTURE_UNANCHORED_ITEMS[0]))
+  }
+
+  it.each(['single', 'combined', 'submodule'] as const)(
+    'sends normalized displayed bytes from %s for both clean mutations',
+    async (scope) => {
+      const displayed = 'foo other\r\n'
+      const single =
+        scope === 'combined'
+          ? null
+          : await loadedEditor(displayed, scope === 'submodule' ? 'libs/sub' : undefined)
+      const drawer = single?.drawer ?? mountRow('unstaged', false, displayed).result.current
+      const args = single?.capture(displayed) ?? selectionArgs(drawer, false, 'foo')
+      const sent = interceptMutations()
+      const expected = {
+        filePath: drawer.filePath,
+        expectedContentSha256: 'c76d2cde1e2adde300f6a21a501a6cfbbdb7926a0bb1ab623ad151a2190b0304',
+        viewTarget: { kind: 'working-tree', headSha: scope === 'submodule' ? child : headSha }
+      }
+      expect(openInlineChatFromSelection(args)).toBe(true)
+      expect(canSubmitInlineChatDraft(currentDraft())).toBe(true)
+      await submitInlineChat(currentDraft(), { ...question, paths: [] })
+      expect(sent).toMatchObject([expected])
+      expect(currentDraft().composer?.text).toBe(question.text)
+      const outcome = await reanchorSelection(drawer, args)
+      expect(outcome.outcome).toBe('forbidden')
+      expect(sent).toMatchObject([expected, expected])
+    }
+  )
+
+  const mountSingle = (area: 'staged' | 'unstaged', remote: boolean, transformed = false) => {
     const activeFile = {
       ...file,
       filePath: '/repo/new.ts',
@@ -236,6 +477,7 @@ describe('diff selection identity across the editor and floating chat window', (
       viewerDiffLimitState: 'unrestricted',
       diffContent: {
         ...text,
+        indexOid: transformed ? undefined : indexOid,
         loadedHeadSha: headSha,
         modifiedContent: area === 'staged' ? text.originalContent : text.modifiedContent
       }
@@ -243,10 +485,35 @@ describe('diff selection identity across the editor and floating chat window', (
     if (!drawer) {
       throw new Error('missing single drawer')
     }
-    const params = { ...drawer, indexOid, viewStateId: file.id }
+    const params = { ...drawer, indexOid: transformed ? undefined : indexOid, viewStateId: file.id }
     renderHook(() => useInlineChatProjectionSource(params))
     return params
   }
+
+  it.each(['staged', 'unstaged'] as const)(
+    'withdraws the transformed %s index on single and combined panes',
+    async (area) => {
+      const combined = mountRow(area, false, text.modifiedContent, true)
+      const original = area === 'unstaged'
+      const sent = interceptMutations()
+      const blocked = async (drawer: InlineChatSectionDrawerProps) => {
+        const args = selectionArgs(drawer, original, 'foo')
+        const disabled = original
+          ? !drawer.originalViewTarget || drawer.originalTargetStale
+          : drawer.primaryTargetStale
+        expect(disabled).toBe(true)
+        expect(
+          openInlineChatFromSelection({ ...args, context: { ...args.context, disabled } })
+        ).toBe(false)
+        const outcome = await reanchorSelection(drawer, args)
+        expect(outcome.outcome).not.toBe('reanchored')
+      }
+      await blocked(combined.result.current)
+      cleanup()
+      await blocked(mountSingle(area, false, true))
+      expect(sent).toEqual([])
+    }
+  )
 
   it.each([
     ['combined', 'staged'],
@@ -269,7 +536,10 @@ describe('diff selection identity across the editor and floating chat window', (
       })
       const drawer: InlineChatSectionDrawerProps =
         scope === 'combined' ? mount(area).current : mountSingle(area, paired)
-      const args = selectionArgs(drawer, original, 'foo')
+      const args = {
+        ...selectionArgs(drawer, original, 'foo'),
+        expectedBufferText: text.originalContent
+      }
       const captured = resolveVerifiedInlineChatSelectionPayload(args)
       expect(captured?.eligible.viewTarget).toEqual({ kind: 'index', headSha })
       const registration = registerInlineChatSurface({
@@ -295,12 +565,22 @@ describe('diff selection identity across the editor and floating chat window', (
           act(() =>
             useAppStore.setState({
               inlineChatCapabilitiesByHost: {
-                'runtime:pair': { supported: true, supportsIndexProof: true }
+                'runtime:pair': {
+                  supported: true,
+                  supportsIndexProof: true,
+                  supportsContentProof: true
+                }
               }
             })
           )
         }
         expect(await reanchor()).toBe('forbidden')
+        expect(requests).toMatchObject([
+          {
+            expectedContentSha256:
+              'b565b75c9a2282a6dce270745f4a1853229900e04da4125c79662ae7d54c7e20'
+          }
+        ])
         expect(requests).toMatchObject([
           {
             anchorId: item.anchor.anchorId,
@@ -453,19 +733,7 @@ describe('diff selection identity across the editor and floating chat window', (
         branchOldPath: changes ? undefined : oldPath
       })
       useAppStore.setState({ openFiles: [activeFile], activeFileId: activeFile.id })
-      let contents: Record<string, DiffContent> = {}
-      const loader = renderHook(() =>
-        useEditorPanelDiffContentLoader({
-          diffReadGenerationCounterRef: { current: 0 },
-          diffReadGenerationRef: { current: {} },
-          outstandingDiffReadsRef: { current: {} },
-          setDiffContents: (next) => {
-            contents = typeof next === 'function' ? next(contents) : next
-          }
-        })
-      )
-      vi.stubGlobal('api', { git: { diff: async () => ({ ...text, headSha: child }) } })
-      await loader.result.current(activeFile)
+      const contents = await loadPanel(activeFile, { ...text, headSha: child })
       const diffContent = contents.single
       expect(diffContent.loadedHeadSha).toBe(child)
       const drawer = () => {

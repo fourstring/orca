@@ -62,12 +62,10 @@ export function rememberInlineChatSelection(
   ) {
     return
   }
-  if (
-    !current ||
-    current.text !== field.value ||
-    current.attempt?.pending ||
-    !isInlineChatCurrent(win)
-  ) {
+  if (!current || current.text !== field.value || current.attempt?.pending) {
+    return
+  }
+  if (!isInlineChatCurrent(win)) {
     return
   }
   updateInlineChatComposer(win, {
@@ -250,12 +248,14 @@ export async function submitInlineChat(
   let destination = win
   try {
     if (win.mode === 'draft') {
+      const proof = await submitSelection.createContentProof(win)
       if (!submitSelection.canSubmitInlineChatDraft(win)) {
         return updateInlineChatComposer(win, input, attempt.clientOperationId)
       }
       const defer =
         input.paths.length > 0 && requireInlineChatRpcTarget(win.hostId).kind === 'environment'
-      const result = await state.createInlineChat(createRequest(win, input, attempt, defer), {
+      const request = { ...createRequest(win, input, attempt, defer), ...proof }
+      const result = await state.createInlineChat(request, {
         hostId: win.hostId,
         draftId: win.draftId,
         composerId: win.composerId,

@@ -35,6 +35,7 @@ type SourceTarget = Pick<
 >
 
 export type InlineChatDraftSource = {
+  fileRepoHeadSha?: string
   section?: InlineChatSectionOwner
   indexOid?: string | null
   liveText?: string
@@ -75,7 +76,8 @@ export function isCurrentInlineChatSection(
     return false
   }
   const side = owner.surfaceKind === 'monaco-diff-original' ? 'original' : 'modified'
-  const current = deriveCombinedSectionTarget(state, file, side, section.area)
+  const { area, fileRepoHeadSha } = section
+  const current = deriveCombinedSectionTarget(state, file, side, area, fileRepoHeadSha)
   return (
     !!current &&
     serializeInlineChatViewTargetKey(current) === serializeInlineChatViewTargetKey(viewTarget)
@@ -219,6 +221,10 @@ export function admitInlineChatWindow(
   }
   if (next.mode === 'draft' && !next.existingAnchorId && next.viewTarget.kind !== 'commit') {
     const source = readInlineChatDraftSource(state, next)
+    if (next.proof) {
+      const { baselineKey, pairingRevision } = source ?? {}
+      next = { ...next, proof: { ...next.proof, baselineKey, pairingRevision } }
+    }
     if (source?.section && !next.section) {
       next = { ...next, section: source.section }
     }

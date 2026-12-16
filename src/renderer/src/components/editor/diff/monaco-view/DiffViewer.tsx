@@ -79,6 +79,7 @@ export default function DiffViewer({
   largeDiffRenderLimit,
   largeDiffSaveContentAvailable,
   inlineChatBaselineText,
+  fileRepoHeadSha,
   inlineChatDisabled = false,
   inlineChatOriginalDisabled = false,
   inlineChatModifiedDisabled = false,
@@ -225,6 +226,7 @@ export default function DiffViewer({
     sideBySide
   )
   const sel = buildDiffViewerInlineChatSelectionMeta({
+    fileRepoHeadSha,
     relativePath,
     originalRelativePath,
     language,

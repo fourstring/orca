@@ -175,6 +175,7 @@ export function useCombinedDiffSectionSelection(
         modelGeneration: contentGeneration,
         viewStateId,
         path: section.path,
+        fileRepoHeadSha: loaded.fileRepoHeadSha,
         indexOid: loaded.indexOid
       }
     : undefined

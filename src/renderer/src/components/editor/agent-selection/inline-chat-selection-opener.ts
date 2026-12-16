@@ -12,6 +12,7 @@ import {
 } from './inline-chat-selection-eligibility'
 import {
   buildInlineChatDirtyBufferSafely,
+  digestInlineChatContent,
   doesInlineChatOwnerMatchSnapshot,
   doesInlineChatSelectionMatchBufferText,
   flushInlineChatDirtySourceIfRegistered,
@@ -191,10 +192,14 @@ export function resolveVerifiedInlineChatSelectionPayload(
   if (!dirtyResult.ok) {
     return null
   }
-
+  const displayed = args.expectedBufferText ?? verifiedBufferText
   return {
     eligible,
     selection: args.selection,
+    contentDigest:
+      !dirtyResult.dirtyBuffer && displayed !== undefined
+        ? digestInlineChatContent(displayed).catch(() => null)
+        : undefined,
     dirtyBuffer: dirtyResult.dirtyBuffer
   }
 }
@@ -211,6 +216,7 @@ export function openVerifiedInlineChatSelection(
   const draftId = createNonSecureContextUuid()
   const draft = {
     draftId,
+    proof: { contentDigest: verified.contentDigest, viewStateId: viewStateId ?? eligible.fileId },
     hostId: eligible.hostId,
     worktree: eligible.worktree,
     worktreeId: eligible.worktreeId,

@@ -70,18 +70,9 @@ export function resolveFileContentTargetFreshness(args: {
   readonly draftLimitCache?: StaleDraftByteLimitCache
 }): FileContentTargetFreshness {
   const { state, openFile, fileContent, staleLiveDraft, draftLimitCache } = args
-  if (!fileContent) {
+  if (!fileContent || fileContent.loadError) {
     return {
-      loadFailed: false,
-      stale: false,
-      disabled: true,
-      baselineTrusted: false,
-      requiresProvenLiveDraft: false
-    }
-  }
-  if (typeof fileContent.loadError === 'string' && fileContent.loadError.length > 0) {
-    return {
-      loadFailed: true,
+      loadFailed: Boolean(fileContent?.loadError),
       stale: false,
       disabled: true,
       baselineTrusted: false,
@@ -129,6 +120,7 @@ export function readEffectiveDraftTextForOpenFile(
 }
 
 export function buildDiffViewerInlineChatSelectionMeta(args: {
+  readonly fileRepoHeadSha?: string
   readonly relativePath: string
   readonly originalRelativePath?: string
   readonly language?: string | null
@@ -143,7 +135,11 @@ export function buildDiffViewerInlineChatSelectionMeta(args: {
   readonly modifiedRequireProvenLiveDraft?: boolean
   readonly baselineText?: string | null
 }) {
-  const shared = { fileId: args.modelOwnerKey, runtimeEnvironmentId: args.runtimeEnvironmentId }
+  const shared = {
+    fileId: args.modelOwnerKey,
+    runtimeEnvironmentId: args.runtimeEnvironmentId,
+    fileRepoHeadSha: args.fileRepoHeadSha
+  }
   return {
     relativePath: args.relativePath,
     originalRelativePath: args.originalRelativePath,
@@ -306,6 +302,7 @@ export type DiffViewerProps = {
   // Render-limited IPC bodies are blank placeholders, never saveable drafts.
   largeDiffSaveContentAvailable?: boolean
   inlineChatBaselineText?: string | null
+  fileRepoHeadSha?: string
   inlineChatDisabled?: boolean
   inlineChatOriginalDisabled?: boolean
   inlineChatModifiedDisabled?: boolean

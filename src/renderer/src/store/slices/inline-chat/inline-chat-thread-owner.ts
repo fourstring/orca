@@ -1,6 +1,7 @@
 import type { ResolvedInlineAnchor } from '../../../../../shared/inline-chat/inline-chat-types'
 import type { InlineChatReanchorRequest } from '@/runtime/inline-chat/inline-chat-rpc-client'
 import { areResolvedInlineAnchorsEqual } from './inline-chat-state-equality'
+import { sameSectionOwner } from './inline-chat-store-keys'
 import type {
   InlineChatFloatingDraftWindowState,
   InlineChatFloatingThreadWindowState,
@@ -17,6 +18,23 @@ export type InlineChatWindowReanchorTarget = Pick<
   }
 
 type ThreadOwner = Pick<InlineChatParkedComposer, 'anchorId' | 'threadId' | 'sessionId'>
+
+export function canReselectDirtyDiff(
+  previous: NonNullable<InlineChatFloatingThreadWindowState['parkedDraft']>,
+  next: InlineChatFloatingDraftWindowState
+) {
+  return Boolean(
+    previous.proof?.viewStateId &&
+    previous.proof.viewStateId === next.proof?.viewStateId &&
+    previous.proof.pairingRevision === next.proof.pairingRevision &&
+    previous.filePath === next.filePath &&
+    previous.surfaceKind === 'monaco-diff-modified' &&
+    previous.surfaceKind === next.surfaceKind &&
+    sameSectionOwner(previous.section, next.section) &&
+    previous.viewTarget.kind === 'working-tree' &&
+    next.viewTarget.kind === 'working-tree'
+  )
+}
 
 export function verifiedInlineChatSnapshot(
   owner: ThreadOwner,

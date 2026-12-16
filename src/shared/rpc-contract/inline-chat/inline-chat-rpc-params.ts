@@ -148,10 +148,8 @@ function buildAnchorSelectionFields() {
   return {
     filePath: InlineChatRelativePathSchema,
     viewTarget: InlineChatViewTargetSchema,
-    expectedIndexOid: z
-      .string()
-      .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
-      .optional(),
+    expectedIndexOid: z.string().regex(INDEX_OID).optional(),
+    expectedContentSha256: z.string().regex(SHA256).optional(),
     range: InlineChatLineRangeSchema,
     selectedRawText: selectedText('Selected text exceeds 1 MiB limit'),
     selectedVisibleText: selectedText('Selected visible text exceeds 1 MiB limit')
@@ -192,17 +190,16 @@ function validateOptionsOrSelection(
   }
 }
 
+const INDEX_OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+const SHA256 = /^[a-f0-9]{64}$/
+
 function validateAnchorSelectionInvariants(
-  params: {
-    viewTarget: { kind: string }
-    expectedIndexOid?: string
-    range: { startLine: number; endLine: number }
-    mdBlockStartLine?: number | null
-    mdBlockEndLine?: number | null
-    dirtyBuffer?: { kind: 'full' } | { kind: 'hunks'; selectedLines: string[] }
-  },
+  params: z.output<z.ZodObject<ReturnType<typeof buildAnchorSelectionFields>>>,
   ctx: z.RefinementCtx
 ): void {
+  if (params.expectedContentSha256 && params.dirtyBuffer) {
+    ctx.addIssue({ code: 'custom', message: 'Content proof requires a clean selection' })
+  }
   if (params.expectedIndexOid !== undefined && params.viewTarget.kind !== 'index') {
     ctx.addIssue({ code: 'custom', message: 'Index proof requires an index target' })
   }

@@ -16,6 +16,7 @@ import {
 } from '../agent-selection/inline-chat-selection-eligibility'
 import {
   deriveCombinedSectionTarget,
+  fileRepositoryHead,
   isSoleOwnerWorktreeForHost,
   normalizeValidGitCommitSha
 } from '../agent-selection/inline-chat-view-target-derivation'
@@ -91,6 +92,7 @@ export type DiffContent = GitDiffResult &
   }
 
 type CombinedSectionSource = NonNullable<ReturnType<typeof captureCombinedSectionSource>> & {
+  fileRepoHeadSha?: string
   indexOid: string | null
   loadedHeadSha: string | null
   generation: symbol
@@ -198,8 +200,9 @@ export function stampCombinedDiffResult(
   const loadedHeadSha = normalizeValidGitCommitSha(result.headSha)
   const indexOid = normalizeValidGitCommitSha(result.indexOid)
   const staged = before.area === 'staged'
+  const fileRepoHeadSha = fileRepositoryHead(result, before.path)
   const original = staged
-    ? loadedHeadSha
+    ? loadedHeadSha && !result.originalTransformed
       ? { kind: 'commit' as const, commitSha: loadedHeadSha }
       : null
     : before.original
@@ -211,6 +214,7 @@ export function stampCombinedDiffResult(
       original,
       modified,
       loadedHeadSha,
+      fileRepoHeadSha,
       indexOid,
       generation: Symbol('section')
     }
@@ -248,7 +252,12 @@ export function readCombinedSectionSource(section: DiffSection, current: Capture
     ...loaded,
     stale,
     original,
-    modified: loaded.modified.kind === 'working-tree' ? current.modified : loaded.modified
+    modified:
+      loaded.modified.kind === 'working-tree'
+        ? loaded.fileRepoHeadSha
+          ? { ...loaded.modified, headSha: loaded.fileRepoHeadSha }
+          : current.modified
+        : loaded.modified
   }
 }
 

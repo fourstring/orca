@@ -42,6 +42,7 @@ import {
 export { isOpenFileEligibleForInlineChat, resolveVerifiedInlineChatHostId }
 
 export type InlineChatSelectionContext = {
+  readonly fileRepoHeadSha?: string
   readonly section?: InlineChatSectionOwner
   readonly fileId?: string | null
   readonly sourceFileId?: string | null
@@ -250,7 +251,8 @@ export function resolveInlineChatSelectionEligibility(
         knownWorktree,
         openFile,
         side,
-        context?.combinedSectionArea
+        context?.combinedSectionArea,
+        context?.fileRepoHeadSha
       )
   if (!viewTarget) {
     return null

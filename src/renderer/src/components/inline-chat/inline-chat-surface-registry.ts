@@ -13,6 +13,7 @@ import {
 export type InlineChatDiffLayout = 'side-by-side' | 'inline'
 
 export type VerifiedInlineChatSelectionTarget = {
+  readonly contentDigest?: Promise<string | null>
   readonly eligible: ResolvedInlineChatSelectionEligibility
   readonly selection: CapturedInlineChatSelection
   readonly dirtyBuffer: InlineChatDirtyBufferPayload | undefined
