@@ -63,16 +63,31 @@ export function previewAnchorRange(
   return { ...range, owner, ownsBadge }
 }
 
+type PreviewBlock = DomBlockBounds & { startCol: number; endCol: number }
+
+function scopeData(element: HTMLElement) {
+  if (element.classList.contains('markdown-annotation-list-block')) {
+    return element.parentElement?.dataset
+  }
+  if (
+    element.classList.contains('markdown-annotation-block') &&
+    element.firstElementChild instanceof HTMLElement
+  ) {
+    return element.firstElementChild.dataset
+  }
+  return element.dataset
+}
+
 export function mountedPreviewSourceBlocks(body: HTMLElement) {
-  const blocks: DomBlockBounds[] = []
+  const blocks: PreviewBlock[] = []
   for (const element of body.querySelectorAll<HTMLElement>(
     '[data-source-line],[data-preview-block-loaded]'
   )) {
     const data = element.dataset
+    const scope = scopeData(element)
     if (
-      data.inlineChatStructuralContainer ||
-      (element.classList.contains('markdown-annotation-list-block') &&
-        element.parentElement?.dataset.inlineChatStructuralContainer)
+      scope?.inlineChatStructuralContainer ||
+      data.annotationBlockKey?.startsWith('blockquote:')
     ) {
       continue
     }
@@ -84,17 +99,26 @@ export function mountedPreviewSourceBlocks(body: HTMLElement) {
       data.sourceEndLine ?? data.previewBlockSourceEndLine ?? data.sourceLine
     )
     if (bounds) {
-      blocks.push({ element, ...bounds })
+      const startCol = Number(scope?.sourceStartCol) || 1
+      const endCol = Number(scope?.sourceEndCol) || Infinity
+      blocks.push({ element, ...bounds, startCol, endCol })
     }
   }
   return blocks.sort(
-    (left, right) => left.startLine - right.startLine || left.endLine - right.endLine
+    (left, right) =>
+      left.startLine - right.startLine ||
+      left.startCol - right.startCol ||
+      left.endLine - right.endLine
   )
 }
 
-export function owningPreviewBlocks(blocks: DomBlockBounds[], range: InlineChatLineRange) {
+export function owningPreviewBlocks(blocks: PreviewBlock[], range: InlineChatLineRange) {
   const overlaps = blocks.filter(
-    (block) => block.startLine <= range.endLine && block.endLine >= range.startLine
+    (block) =>
+      (block.startLine < range.endLine ||
+        (block.startLine === range.endLine && block.startCol < range.endCol)) &&
+      (block.endLine > range.startLine ||
+        (block.endLine === range.startLine && block.endCol > range.startCol))
   )
   return overlaps.filter((block) => {
     const line = Math.max(block.startLine, range.startLine)

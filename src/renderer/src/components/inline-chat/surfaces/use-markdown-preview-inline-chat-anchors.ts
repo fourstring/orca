@@ -224,6 +224,9 @@ export function installMarkdownPreviewAnchors(
     attributeFilter: [
       'data-source-line',
       'data-source-end-line',
+      'data-source-start-col',
+      'data-source-end-col',
+      'data-inline-chat-structural-container',
       'data-preview-block-loaded',
       'data-preview-block-source-line',
       'data-preview-block-source-end-line',

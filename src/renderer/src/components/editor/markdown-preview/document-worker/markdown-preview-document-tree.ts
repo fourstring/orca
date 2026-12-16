@@ -88,19 +88,28 @@ export type PreviewSourceDocument = Omit<MarkdownPreviewDocument, 'blocks'> & {
 function sourceBounds(
   node: Nodes
 ): Pick<SourceRow, 'sourceLine' | 'sourceEndLine' | 'sourceSpans'> {
-  if (node.position) {
+  if (
+    node.position &&
+    !(node.type === 'element' && node.properties['data-inline-chat-structural-container'])
+  ) {
     return { sourceLine: node.position.start.line, sourceEndLine: node.position.end.line }
   }
   const spans: SourceSpan[] = []
-  function collect(child: Nodes): void {
+  function collect(child: Nodes, quoteStart?: number): void {
     if (child.type !== 'element') {
       return
     }
     const span = renderedPreviewSourceSpan(child)
-    if (span) {
-      spans.push(span)
+    if (!span) {
+      const start = quoteStart ?? (child.tagName === 'blockquote' ? spans.length : undefined)
+      child.children.forEach((nested) => collect(nested, start))
+      return
+    }
+    const last = spans.at(-1)
+    if (quoteStart !== undefined && spans.length > quoteStart && last && last[1] + 1 === span[0]) {
+      spans[spans.length - 1] = [last[0], span[1]]
     } else {
-      child.children.forEach(collect)
+      spans.push(span)
     }
   }
   collect(node)
@@ -150,12 +159,13 @@ export function parseMarkdownPreviewDocument(content: string): {
     const anchors: string[] = []
     collectAnchors(node, anchors, headings)
     const textLength = getMarkdownPreviewTreeText(node).length
+    const bounds = sourceBounds(node)
     return {
       index,
       anchors,
-      sourceColumn: node.position?.start.column,
+      sourceColumn: bounds.sourceSpans ? undefined : node.position?.start.column,
       estimate: Math.min(1200, Math.max(40, Math.ceil(textLength / 90) * 24 + 32)),
-      ...sourceBounds(node)
+      ...bounds
     }
   })
   return { tree, document: { blocks, toc: nestHeadings(headings) } }
