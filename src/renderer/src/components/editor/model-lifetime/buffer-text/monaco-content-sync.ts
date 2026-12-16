@@ -1,4 +1,5 @@
 import type { editor } from 'monaco-editor'
+import { stripLeadingUtf8Bom } from '../../../../../../shared/inline-chat/inline-chat-path-validation'
 
 export type MonacoContentSyncMode = 'undoable' | 'read-only-live-tail'
 /** Mount-only: a stale retained model's undo entries describe text that no longer exists. */
@@ -16,16 +17,6 @@ export function normalizeToModelEol(
   }
   const separators = eol === '\r\n' ? /\r(?!\n)|(?<!\r)\n/g : /\r\n|\r|\n/g
   return content.replace(separators, eol)
-}
-
-function stripModelOwnedLeadingBom(model: editor.ITextModel, content: string): string {
-  if (content.charCodeAt(0) !== 0xfeff) {
-    return content
-  }
-  const withBom = model.getValue(undefined, true)
-  return withBom.charCodeAt(0) === 0xfeff && withBom.length === model.getValue().length + 1
-    ? content.slice(1)
-    : content
 }
 
 /** A model without line breaks takes the ending of incoming text that has them, as a fresh load would. */
@@ -100,8 +91,11 @@ export function syncContentOnMount(
     return false
   }
   const modelContent = currentContentSnapshot ?? model.getValue()
-  const syncedContent =
-    mode === 'reset-history' ? content : stripModelOwnedLeadingBom(model, content)
+  // Match raw content before BOM stripping so BOM-less dirty drafts keep literal leading U+FEFF.
+  if (normalizeToModelEol(content, model, modelContent) === modelContent) {
+    return false
+  }
+  const syncedContent = mode === 'reset-history' ? content : stripLeadingUtf8Bom(content)
   adoptIncomingLineEnding(model, syncedContent)
   const normalizedContent = normalizeToModelEol(syncedContent, model, modelContent)
   if (modelContent === normalizedContent) {
@@ -123,9 +117,15 @@ export function syncContentUpdate(
     return
   }
   const currentContent = model.getValue()
-  const syncedContent = stripModelOwnedLeadingBom(model, content)
+  if (normalizeToModelEol(content, model, currentContent) === currentContent) {
+    return
+  }
+  const syncedContent = stripLeadingUtf8Bom(content)
   adoptIncomingLineEnding(model, syncedContent)
   const normalizedContent = normalizeToModelEol(syncedContent, model, currentContent)
+  if (currentContent === normalizedContent) {
+    return
+  }
   if (currentContent.length === normalizedContent.length) {
     replaceModelContent(editorInstance, model, currentContent, normalizedContent, mode, true)
     return

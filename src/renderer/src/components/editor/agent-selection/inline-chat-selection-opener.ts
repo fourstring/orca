@@ -186,6 +186,10 @@ export function resolveVerifiedInlineChatSelectionPayload(
       ? liveText
       : (liveText ?? eligible.baselineText ?? cleanBufferText)
     : (eligible.baselineText ?? cleanBufferText)
+  const isMarkdownSurface =
+    eligible.surfaceKind === 'markdown-preview' || eligible.surfaceKind === 'rich-markdown'
+  const stripBom = !(isWritableTarget && isDirtySelection && !isMarkdownSurface)
+  const { range, selectedRawText } = args.selection
   if (
     !isInlineChatBufferCompatibleWithSource(
       args.expectedBufferText,
@@ -194,11 +198,7 @@ export function resolveVerifiedInlineChatSelectionPayload(
       liveText
     ) ||
     (typeof verifiedBufferText === 'string' &&
-      !doesInlineChatSelectionMatchBufferText(
-        verifiedBufferText,
-        args.selection.range,
-        args.selection.selectedRawText
-      ))
+      !doesInlineChatSelectionMatchBufferText(verifiedBufferText, range, selectedRawText, stripBom))
   ) {
     return null
   }

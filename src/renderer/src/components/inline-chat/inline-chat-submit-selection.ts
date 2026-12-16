@@ -67,6 +67,7 @@ export function matchesInlineChatDraftSource(
   if (viewTarget.kind === 'index') {
     return Boolean(indexBaselineKey && source?.baselineKey === indexBaselineKey)
   }
+  const stripDirtyBom = surfaceKind === 'markdown-preview' || surfaceKind === 'rich-markdown'
   if (dirtyBuffer && !section && surfaceKind === 'monaco-diff-modified') {
     if (
       !source ||
@@ -83,7 +84,7 @@ export function matchesInlineChatDraftSource(
     if (dirtyBuffer.kind === 'full') {
       return (
         live.liveText === dirtyBuffer.content &&
-        doesInlineChatSelectionMatchBufferText(live.liveText, range, selectedRawText)
+        doesInlineChatSelectionMatchBufferText(live.liveText, range, selectedRawText, false)
       )
     }
     const rebuilt = buildInlineChatDirtyBufferSafely({
@@ -110,7 +111,12 @@ export function matchesInlineChatDraftSource(
     return false
   }
   if (dirtyBuffer?.kind === 'full') {
-    return doesInlineChatSelectionMatchBufferText(dirtyBuffer.content, range, selectedRawText)
+    return doesInlineChatSelectionMatchBufferText(
+      dirtyBuffer.content,
+      range,
+      selectedRawText,
+      stripDirtyBom
+    )
   }
   if (dirtyBuffer?.kind === 'hunks') {
     const span = range.endLine - range.startLine + 1
@@ -120,7 +126,7 @@ export function matchesInlineChatDraftSource(
         dirtyBuffer.selectedLines,
         { ...range, startLine: 1, endLine: span },
         selectedRawText,
-        range.startLine === 1
+        range.startLine === 1 && stripDirtyBom
       )
     )
   }

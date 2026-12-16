@@ -212,4 +212,63 @@ describe('inline-chat content normalization, bare CR detection, and BOM selectio
     expect(stripLeadingUtf8Bom('\uFEFF\nfoo\n')).toBe('\nfoo\n')
     expect(stripLeadingUtf8Bom('a\uFEFFb\n')).toBe('a\uFEFFb\n')
   })
+
+  it('preserves literal line-1 U+FEFF on BOM-less Monaco dirty buffers when stripLeadingBom is false', () => {
+    const cleanDoubleBom = '\uFEFF\uFEFFfoo bar\nline2\n'
+    const dirtyDoubleBom = '\uFEFFfoo bar\nline2-edit\n'
+    expect(
+      doesInlineChatSelectionMatchBufferText(
+        cleanDoubleBom,
+        { startLine: 1, startCol: 2, endLine: 1, endCol: 5 },
+        'foo'
+      )
+    ).toBe(true)
+    expect(
+      doesInlineChatSelectionMatchBufferText(
+        cleanDoubleBom,
+        { startLine: 1, startCol: 1, endLine: 1, endCol: 4 },
+        'foo'
+      )
+    ).toBe(false)
+    expect(
+      doesInlineChatSelectionMatchBufferText(
+        dirtyDoubleBom,
+        { startLine: 1, startCol: 2, endLine: 1, endCol: 5 },
+        'foo',
+        false
+      )
+    ).toBe(true)
+    expect(
+      doesInlineChatSelectionMatchBufferText(
+        dirtyDoubleBom,
+        { startLine: 1, startCol: 1, endLine: 1, endCol: 5 },
+        '\uFEFFfoo',
+        false
+      )
+    ).toBe(true)
+    expect(
+      doesInlineChatSelectionMatchBufferText(
+        dirtyDoubleBom,
+        { startLine: 1, startCol: 1, endLine: 1, endCol: 4 },
+        'foo',
+        false
+      )
+    ).toBe(false)
+    expect(
+      doesInlineChatSelectionMatchLines(
+        ['\uFEFFfoo bar'],
+        { startLine: 1, startCol: 2, endLine: 1, endCol: 5 },
+        'foo',
+        false
+      )
+    ).toBe(true)
+    expect(
+      doesInlineChatSelectionMatchLines(
+        ['\uFEFFfoo bar'],
+        { startLine: 1, startCol: 1, endLine: 1, endCol: 4 },
+        'foo',
+        false
+      )
+    ).toBe(false)
+  })
 })

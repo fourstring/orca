@@ -42,6 +42,8 @@ import { useMonacoTheme } from '@/lib/editor/appearance/use-monaco-theme'
 import { cn } from '@/lib/class-names'
 import { wholeFileDiffTintClass } from './whole-file-diff-tint'
 import { syncKeptDiffModelsOnMount } from './diff-kept-model-content-sync'
+import { stripLeadingUtf8Bom } from '../../../../../../shared/inline-chat/inline-chat-path-validation'
+import { normalizeToModelEol } from '../../model-lifetime/buffer-text/monaco-content-sync'
 import { useDiffViewerComments } from './use-diff-viewer-comments'
 import { useDiffViewerLspProjection } from './use-diff-viewer-lsp-projection'
 import { useDiffViewerSelection } from '../../agent-selection/install-editor-selection-agent-actions'
@@ -52,40 +54,12 @@ import {
   useDiffViewerRenderLimit
 } from './diff-viewer-inline-chat-state'
 
-export default function DiffViewer({
-  modelKey,
-  modelOwnerKey,
-  originalModelKey,
-  modifiedModelKey,
-  originalContent,
-  modifiedContent,
-  language: coreLanguage,
-  filePath,
-  originalFilePath,
-  relativePath,
-  originalRelativePath,
-  sideBySide,
-  editable,
-  worktreeId,
-  workspaceRootPath,
-  noteSource = NO_RESOURCE_EVIDENCE,
-  lspScope,
-  onAddLineComment,
-  commentableLineNumbers,
-  addLineCommentLabel,
-  addLineCommentPlaceholder,
-  onContentChange,
-  onSave,
-  largeDiffRenderLimit,
-  largeDiffSaveContentAvailable,
-  inlineChatBaselineText,
-  fileRepoHeadSha,
-  inlineChatDisabled = false,
-  inlineChatOriginalDisabled = false,
-  inlineChatModifiedDisabled = false,
-  inlineChatModifiedRequireLiveDraft = false,
-  inlineChatViewStateId = null
-}: DiffViewerProps): React.JSX.Element {
+type DiffEditorHandle = editor.IStandaloneDiffEditor
+
+export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
+  const { modelKey, modelOwnerKey, sideBySide, editable, filePath, relativePath } = props
+  const { originalContent, modifiedContent, language: coreLanguage, worktreeId } = props
+  const { onContentChange, onSave, noteSource = NO_RESOURCE_EVIDENCE } = props
   const t = useTranslate()
   const diffWordWrap = useAppStore((s) => s.settings?.diffWordWrap)
   const diffShowWhitespace = useAppStore((s) => s.settings?.diffShowWhitespace)
@@ -94,20 +68,37 @@ export default function DiffViewer({
   const diffTypography = useEditorTypography('diff')
   const language = usePluginSyntaxLanguage(filePath, coreLanguage)
 
-  const diffEditorRef = useRef<editor.IStandaloneDiffEditor | null>(null)
-  const [mountedDiffEditor, setMountedDiffEditor] = useState<editor.IStandaloneDiffEditor | null>(
-    null
-  )
+  const diffEditorRef = useRef<DiffEditorHandle | null>(null)
+  const [mountedDiffEditor, setMountedDiffEditor] = useState<DiffEditorHandle | null>(null)
+  const [lastEmittedModified, setLastEmittedModified] = useState<string | null>(null)
+  const pendingControlledModifiedRef = useRef<string | null>(null)
+  // Keep raw BOM on initial mount (createModel populates _buffer._bom) and strip on controlled updates so executeEdits never injects literal U+FEFF.
+  const controlledModified =
+    mountedDiffEditor && editable && modifiedContent !== lastEmittedModified
+      ? stripLeadingUtf8Bom(modifiedContent)
+      : modifiedContent
+  const prevControlledModifiedRef = useRef(controlledModified)
+  useLayoutEffect(() => {
+    const prev = prevControlledModifiedRef.current
+    prevControlledModifiedRef.current = controlledModified
+    if (
+      mountedDiffEditor &&
+      editable &&
+      controlledModified !== prev &&
+      mountedDiffEditor.getModifiedEditor().getValue() !== controlledModified
+    ) {
+      pendingControlledModifiedRef.current = controlledModified
+    }
+  }, [mountedDiffEditor, editable, controlledModified])
+  useEffect(() => {
+    pendingControlledModifiedRef.current = null
+  }, [mountedDiffEditor, editable, controlledModified])
   const { registerDiffEditor, unregisterDiffEditor } = useDiffEditorRegistration()
   const lineNumberOptionsSubRef = useRef<{ dispose: () => void } | null>(null)
   const wordWrapOptionsSubRef = useRef<{ dispose: () => void } | null>(null)
   const viewStateRestoreRef = useRef<IDisposable | null>(null)
   const wordWrapMountFrameRef = useRef(0)
   const diffWordWrapRef = useRef(diffWordWrap)
-  // Snapshot on layout cleanup before unmount, avoiding scroll-time writes.
-  useLayoutEffect(() => {
-    diffWordWrapRef.current = diffWordWrap
-  }, [diffWordWrap])
   const modifiedEditor = mountedDiffEditor?.getModifiedEditor() ?? null
   useEffect(() => {
     const models = diffEditorRef.current?.getModel()
@@ -116,48 +107,60 @@ export default function DiffViewer({
 
   const renderLimit = useDiffViewerRenderLimit(
     modelOwnerKey,
-    inlineChatViewStateId,
-    largeDiffRenderLimit,
+    props.inlineChatViewStateId ?? null,
+    props.largeDiffRenderLimit,
     originalContent,
     modifiedContent
   )
 
-  const handleEnterLargeDiffFallback = useCallback(() => {
+  const disposeOptionSubs = useCallback(() => {
+    cancelAnimationFrame(wordWrapMountFrameRef.current)
     lineNumberOptionsSubRef.current?.dispose()
     lineNumberOptionsSubRef.current = null
-    cancelAnimationFrame(wordWrapMountFrameRef.current)
     wordWrapOptionsSubRef.current?.dispose()
     wordWrapOptionsSubRef.current = null
-    viewStateRestoreRef.current = null
-    const fallenBackEditor = diffEditorRef.current
-    diffEditorRef.current = null
-    if (fallenBackEditor) {
-      unregisterDiffEditor(fallenBackEditor)
-    }
-    setMountedDiffEditor(null)
-  }, [unregisterDiffEditor])
+  }, [])
+
+  const resetMountedDiffEditor = useCallback(
+    (expected?: DiffEditorHandle) => {
+      const active = diffEditorRef.current
+      if (expected && active !== expected) {
+        return
+      }
+      disposeOptionSubs()
+      viewStateRestoreRef.current = null
+      diffEditorRef.current = null
+      pendingControlledModifiedRef.current = null
+      if (active) {
+        unregisterDiffEditor(active)
+      }
+      setMountedDiffEditor(null)
+      setLastEmittedModified(null)
+    },
+    [disposeOptionSubs, unregisterDiffEditor]
+  )
 
   const currentDiffModelPaths = useDiffViewerLargeDiffLifecycle({
     limited: renderLimit.limited,
     modelKey,
     modelOwnerKey,
-    originalModelKey,
-    modifiedModelKey,
+    originalModelKey: props.originalModelKey,
+    modifiedModelKey: props.modifiedModelKey,
     filePath,
-    originalFilePath,
+    originalFilePath: props.originalFilePath,
     diffEditorRef,
-    onEnterFallback: handleEnterLargeDiffFallback
+    onEnterFallback: resetMountedDiffEditor
   })
 
   const { notifySave: notifyLspSave } = useDiffViewerLspProjection({
     mountedDiffEditor,
     filePath,
-    originalFilePath,
+    originalFilePath: props.originalFilePath,
     coreLanguage,
     editable,
-    worktreeId: lspScope?.worktreeId ?? worktreeId,
-    workspaceRootPath,
-    noteSource: lspScope?.noteSource ?? noteSource,
+    worktreeId: props.lspScope?.worktreeId ?? worktreeId,
+    workspaceRootPath: props.workspaceRootPath,
+    noteSource: props.lspScope?.noteSource ?? noteSource,
     originalModelPath: currentDiffModelPaths.originalModelPath,
     modifiedModelPath: currentDiffModelPaths.modifiedModelPath
   })
@@ -191,6 +194,7 @@ export default function DiffViewer({
     }
     onSaveRef.current = wrappedSave
     onContentChangeRef.current = onContentChange
+    diffWordWrapRef.current = diffWordWrap
   })
 
   const { pendingScrollForThisViewer } = useDiffViewerComments({
@@ -200,10 +204,10 @@ export default function DiffViewer({
     modifiedEditor,
     monacoModelIdentity: currentDiffModelPaths.modifiedModelPath,
     limited: renderLimit.limited,
-    onAddLineComment,
-    commentableLineNumbers,
-    addLineCommentLabel,
-    addLineCommentPlaceholder
+    onAddLineComment: props.onAddLineComment,
+    commentableLineNumbers: props.commentableLineNumbers,
+    addLineCommentLabel: props.addLineCommentLabel,
+    addLineCommentPlaceholder: props.addLineCommentPlaceholder
   })
 
   useEffect(() => {
@@ -226,20 +230,20 @@ export default function DiffViewer({
     sideBySide
   )
   const baseSel = buildDiffViewerInlineChatSelectionMeta({
-    fileRepoHeadSha,
+    fileRepoHeadSha: props.fileRepoHeadSha,
     relativePath,
-    originalRelativePath,
+    originalRelativePath: props.originalRelativePath,
     language,
     worktreeId,
-    viewStateId: inlineChatViewStateId,
+    viewStateId: props.inlineChatViewStateId ?? null,
     modelOwnerKey,
     runtimeEnvironmentId: noteSource.runtimeEnvironmentId,
     effectiveSideBySide,
-    baseDisabled: inlineChatDisabled || renderLimit.limited || !modelOwnerKey,
-    originalDisabled: inlineChatOriginalDisabled,
-    modifiedDisabled: inlineChatModifiedDisabled,
-    modifiedRequireProvenLiveDraft: inlineChatModifiedRequireLiveDraft,
-    baselineText: inlineChatBaselineText
+    baseDisabled: (props.inlineChatDisabled ?? false) || renderLimit.limited || !modelOwnerKey,
+    originalDisabled: props.inlineChatOriginalDisabled ?? false,
+    modifiedDisabled: props.inlineChatModifiedDisabled ?? false,
+    modifiedRequireProvenLiveDraft: props.inlineChatModifiedRequireLiveDraft ?? false,
+    baselineText: props.inlineChatBaselineText
   })
   const sel = {
     ...baseSel,
@@ -268,23 +272,13 @@ export default function DiffViewer({
 
       const originalEditor = diffEditor.getOriginalEditor()
       const modifiedEditor = diffEditor.getModifiedEditor()
-      modifiedEditor.onDidDispose(() => {
-        if (diffEditorRef.current !== diffEditor) {
-          return
-        }
-        cancelAnimationFrame(wordWrapMountFrameRef.current)
-        lineNumberOptionsSubRef.current?.dispose()
-        lineNumberOptionsSubRef.current = null
-        wordWrapOptionsSubRef.current?.dispose()
-        wordWrapOptionsSubRef.current = null
-        viewStateRestoreRef.current = null
-        unregisterDiffEditor(diffEditor)
-        diffEditorRef.current = null
-        setMountedDiffEditor(null)
-      })
+      modifiedEditor.onDidDispose(() => resetMountedDiffEditor(diffEditor))
       diffEditor.onDidDispose(preserveDiffViewStateAcrossModelSwaps(diffEditor).dispose)
       // Before the content listener attaches, so reconciling never reads as a user edit.
       syncKeptDiffModelsOnMount(diffEditor, propsRef)
+      if (editable && modifiedEditor.getValue() === propsRef.current.modifiedContent) {
+        setLastEmittedModified(propsRef.current.modifiedContent)
+      }
 
       setupCopy(originalEditor, monaco, filePath, propsRef)
       setupCopy(modifiedEditor, monaco, filePath, propsRef)
@@ -298,30 +292,45 @@ export default function DiffViewer({
       // Auto-scroll runs separately after decorator view zones mount.
 
       if (editable) {
-        const cleanupSaveShortcut = installEditorSaveShortcut(
-          modifiedEditor.getContainerDomNode(),
-          () => onSaveRef.current?.(modifiedEditor.getValue())
-        )
-        const cleanupOriginalFindShortcut = installMonacoEditorFindShortcut(originalEditor)
-        const cleanupModifiedFindShortcut = installMonacoEditorFindShortcut(modifiedEditor)
-
-        const modelContentSub = modifiedEditor.onDidChangeModelContent(() =>
-          onContentChangeRef.current?.(modifiedEditor.getValue())
-        )
-        modifiedEditor.onDidDispose(() => {
-          // Shortcut bridges and model subscriptions belong to this diff instance.
-          cleanupSaveShortcut()
-          cleanupOriginalFindShortcut()
-          cleanupModifiedFindShortcut()
-          modelContentSub.dispose()
+        const modelContentSub = modifiedEditor.onDidChangeModelContent(() => {
+          const current = modifiedEditor.getValue()
+          const pending = pendingControlledModifiedRef.current
+          if (pending !== null) {
+            const model = modifiedEditor.getModel()
+            const expected = model ? normalizeToModelEol(pending, model, current) : pending
+            if (current === expected) {
+              pendingControlledModifiedRef.current = null
+              setLastEmittedModified(null)
+              return
+            }
+          }
+          setLastEmittedModified(current)
+          onContentChangeRef.current?.(current)
         })
-
+        const cleanups = [
+          installEditorSaveShortcut(modifiedEditor.getContainerDomNode(), () =>
+            onSaveRef.current?.(modifiedEditor.getValue())
+          ),
+          installMonacoEditorFindShortcut(originalEditor),
+          installMonacoEditorFindShortcut(modifiedEditor),
+          () => modelContentSub.dispose()
+        ]
+        // Shortcut bridges and model subscriptions belong to this diff instance.
+        modifiedEditor.onDidDispose(() => cleanups.forEach((cleanup) => cleanup()))
         modifiedEditor.focus()
       } else {
         diffEditor.focus()
       }
     },
-    [editable, setupCopy, modelKey, filePath, sideBySide, registerDiffEditor, unregisterDiffEditor]
+    [
+      editable,
+      setupCopy,
+      modelKey,
+      filePath,
+      sideBySide,
+      registerDiffEditor,
+      resetMountedDiffEditor
+    ]
   )
 
   // Snapshot on layout cleanup before unmount, avoiding scroll-time writes.
@@ -338,23 +347,14 @@ export default function DiffViewer({
   useEffect(() => {
     cancelAnimationFrame(wordWrapMountFrameRef.current)
     const diffEditor = diffEditorRef.current
-    if (!diffEditor) {
-      return () => {
-        cancelAnimationFrame(wordWrapMountFrameRef.current)
-      }
-    }
-    lineNumberOptionsSubRef.current?.dispose()
-    lineNumberOptionsSubRef.current = applyDiffEditorLineNumberOptions(diffEditor, sideBySide)
-    wordWrapOptionsSubRef.current?.dispose()
-    wordWrapOptionsSubRef.current = syncDiffEditorOriginalWordWrap(diffEditor, diffWordWrap)
-    return () => {
-      cancelAnimationFrame(wordWrapMountFrameRef.current)
+    if (diffEditor) {
       lineNumberOptionsSubRef.current?.dispose()
-      lineNumberOptionsSubRef.current = null
+      lineNumberOptionsSubRef.current = applyDiffEditorLineNumberOptions(diffEditor, sideBySide)
       wordWrapOptionsSubRef.current?.dispose()
-      wordWrapOptionsSubRef.current = null
+      wordWrapOptionsSubRef.current = syncDiffEditorOriginalWordWrap(diffEditor, diffWordWrap)
     }
-  }, [diffWordWrap, sideBySide])
+    return disposeOptionSubs
+  }, [diffWordWrap, sideBySide, disposeOptionSubs])
 
   // Why: @monaco-editor/react calls updateOptions whenever this object's identity changes.
   const editorOptions = useMemo<editor.IDiffEditorConstructionOptions>(
@@ -389,6 +389,17 @@ export default function DiffViewer({
     ]
   )
 
+  const saveProps = {
+    editable,
+    modifiedContent,
+    onSave,
+    saveContentAvailable: props.largeDiffSaveContentAvailable
+  }
+  const diffClass = cn(
+    'code-editor-backdrop',
+    wholeFileDiffTintClass(originalContent, modifiedContent)
+  )
+
   return (
     <div className="flex flex-col flex-1 min-h-0">
       <div className="flex-1 min-h-0 relative">
@@ -396,27 +407,16 @@ export default function DiffViewer({
           <LargeDiffFallback
             filePath={relativePath}
             renderLimit={renderLimit}
-            action={getDiffViewerLargeDiffSaveAction(
-              {
-                editable,
-                modifiedContent,
-                onSave,
-                saveContentAvailable: largeDiffSaveContentAvailable
-              },
-              t
-            )}
+            action={getDiffViewerLargeDiffSaveAction(saveProps, t)}
           />
         ) : (
           <DiffEditor
             height="100%"
             // Why: the overview ruler column is unpainted; it shows this surface, not the app's.
-            className={cn(
-              'code-editor-backdrop',
-              wholeFileDiffTintClass(originalContent, modifiedContent)
-            )}
+            className={diffClass}
             language={language}
             original={originalContent}
-            modified={modifiedContent}
+            modified={controlledModified}
             theme={monacoTheme}
             onMount={handleMount}
             // Tab-owned models preserve modified undo across Changes-mode HEAD rotations.

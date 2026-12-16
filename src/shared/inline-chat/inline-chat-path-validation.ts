@@ -126,7 +126,7 @@ export function doesInlineChatSelectionMatchLines(
   lines: readonly string[],
   range: InlineChatLineRange,
   selectedRawText: string,
-  startsAtFileStart = true
+  stripLeadingBomOnLineOne = true
 ): boolean {
   const { startLine, startCol, endLine, endCol } = range
   if (
@@ -141,7 +141,7 @@ export function doesInlineChatSelectionMatchLines(
     return false
   }
   const lineAt = (line: number): string =>
-    startsAtFileStart && line === 1 ? stripLeadingUtf8Bom(lines[0]) : lines[line - 1]
+    stripLeadingBomOnLineOne && line === 1 ? stripLeadingUtf8Bom(lines[0]) : lines[line - 1]
   if (startCol - 1 > lineAt(startLine).length || endCol - 1 > lineAt(endLine).length) {
     return false
   }
@@ -164,7 +164,13 @@ export function doesInlineChatSelectionMatchLines(
 export function doesInlineChatSelectionMatchBufferText(
   bufferText: string,
   range: InlineChatLineRange,
-  selectedRawText: string
+  selectedRawText: string,
+  stripLeadingBom = true
 ): boolean {
-  return doesInlineChatSelectionMatchLines(splitNormalizedLines(bufferText), range, selectedRawText)
+  return doesInlineChatSelectionMatchLines(
+    splitNormalizedLines(bufferText),
+    range,
+    selectedRawText,
+    stripLeadingBom
+  )
 }
