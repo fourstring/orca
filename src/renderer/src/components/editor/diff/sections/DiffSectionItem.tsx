@@ -83,8 +83,8 @@ export function DiffSectionItem(props: DiffSectionItemProps): React.JSX.Element 
     [resolvedFilePath, resolvedOriginalFilePath, section.contentGeneration, section.key, worktreeId]
   )
 
-  const [mountedDiff, setMountedDiff] = useState<monacoEditor.IStandaloneDiffEditor | null>(null)
-  const modifiedEditor = mountedDiff?.getModifiedEditor() ?? null
+  const [mountedDiff, setMountedDiff] = useState<contentSync.MountedDiffEditorState | null>(null)
+  const modifiedEditor = mountedDiff?.editor.getModifiedEditor() ?? null
   const diffEditorRef = useRef<monacoEditor.IStandaloneDiffEditor | null>(null)
   const pendingControlledModifiedRef = useRef<string | null>(null)
   const controlledModified = contentSync.useDiffControlledModified(
@@ -92,7 +92,8 @@ export function DiffSectionItem(props: DiffSectionItemProps): React.JSX.Element 
     isEditable,
     section.modifiedContent,
     section.dirty,
-    pendingControlledModifiedRef
+    pendingControlledModifiedRef,
+    sectionModelPaths.modifiedModelPath
   )
   const bodySection =
     controlledModified === section.modifiedContent
@@ -212,7 +213,7 @@ export function DiffSectionItem(props: DiffSectionItemProps): React.JSX.Element 
   const { ref, inViewport } = useDiffSectionVisibility(setSectionRootNode)
   const drawer = useCombinedDiffSectionSelection(
     diffEditorRef,
-    mountedDiff,
+    mountedDiff?.editor ?? null,
     section,
     language,
     worktreeId,
@@ -272,7 +273,8 @@ export function DiffSectionItem(props: DiffSectionItemProps): React.JSX.Element 
       markDiffLayoutReady()
     }
 
-    setMountedDiff(editor)
+    const { modifiedContent: modText, dirty: modDraft } = latestSaveContextRef.current
+    setMountedDiff(contentSync.createMountedDiffState(editor, modText, modDraft))
     // Monaco disposes inner editors on unmount; clear state so decorators and drafts cannot retain a disposed instance.
     modified.onDidDispose(() => {
       contentSizeSub.dispose()

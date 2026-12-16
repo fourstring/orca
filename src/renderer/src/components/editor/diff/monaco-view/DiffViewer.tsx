@@ -69,17 +69,11 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
   const language = usePluginSyntaxLanguage(filePath, coreLanguage)
 
   const diffEditorRef = useRef<DiffEditorHandle | null>(null)
-  const [mountedDiffEditor, setMountedDiffEditor] = useState<DiffEditorHandle | null>(null)
+  const [mountedDiff, setMountedDiff] = useState<contentSync.MountedDiffEditorState | null>(null)
+  const mountedDiffEditor = mountedDiff?.editor ?? null
   const [lastEmittedModified, setLastEmittedModified] = useState<string | null>(null)
   const pendingControlledModifiedRef = useRef<string | null>(null)
   const isDraftModified = props.modifiedContentIsDraft ?? modifiedContent === lastEmittedModified
-  const controlledModified = contentSync.useDiffControlledModified(
-    mountedDiffEditor,
-    Boolean(editable),
-    modifiedContent,
-    isDraftModified,
-    pendingControlledModifiedRef
-  )
   const { registerDiffEditor, unregisterDiffEditor } = useDiffEditorRegistration()
   const lineNumberOptionsSubRef = useRef<{ dispose: () => void } | null>(null)
   const wordWrapOptionsSubRef = useRef<{ dispose: () => void } | null>(null)
@@ -121,7 +115,7 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
       if (active) {
         unregisterDiffEditor(active)
       }
-      setMountedDiffEditor(null)
+      setMountedDiff(null)
       setLastEmittedModified(null)
     },
     [disposeOptionSubs, unregisterDiffEditor]
@@ -138,6 +132,14 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
     diffEditorRef,
     onEnterFallback: resetDiffEditor
   })
+  const controlledModified = contentSync.useDiffControlledModified(
+    mountedDiff,
+    Boolean(editable),
+    modifiedContent,
+    isDraftModified,
+    pendingControlledModifiedRef,
+    currentDiffModelPaths.modifiedModelPath
+  )
 
   const { notifySave: notifyLspSave } = useDiffViewerLspProjection({
     mountedDiffEditor,
@@ -279,7 +281,7 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
 
       setupCopy(originalEditor, monaco, filePath, propsRef)
       setupCopy(modifiedEditor, monaco, filePath, propsRef)
-      setMountedDiffEditor(diffEditor)
+      setMountedDiff(contentSync.createMountedDiffState(diffEditor, modText, modDraft))
 
       // Restore cursor and selection across both panes alongside scroll.
       const savedViewState = diffViewStateCache.get(modelKey)
