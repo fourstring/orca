@@ -1,5 +1,5 @@
 import type { Options as ReactMarkdownOptions } from 'react-markdown'
-import type { Element, ElementContent as EC, Root } from 'hast'
+import type { Element, ElementContent as EC, Root, RootContent as RC } from 'hast'
 import type { Nodes as MD } from 'mdast'
 import rehypeHighlight from 'rehype-highlight'
 import rehypeKatex from 'rehype-katex'
@@ -65,7 +65,8 @@ const [raws, voids] = [new Set(['div', 'section', 'details']), new Set(['img', '
 const [noNest, ic] = [/^(?:d[dt]|t(?:head|body|foot|[drh]))$/, 'data-inline-chat-']
 const taskPre = /^((?:[-*+]|\d{1,9}[.)])[ \t]+)\[[ xX]\]/
 const pfx = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*/
-const specialCode = /^(?:language-(?:math|mermaid|carousel)|math-display)$/
+const rawTag = /^<(?:table|p|h[1-6]|summary)(?:[\s/>]|$)/i
+const specialCode = /^(?:language-(?:math|carousel)|math-display)$|language-mermaid/i
 const icKeys = 'source-line,source-end-line,start-col,end-col'.split(',').map((k) => ic + k)
 const [rawComments, runRaw] = [new WeakMap<object, Pos[]>(), rehypeRaw()]
 const pt = (line: number, column: number) => ({ line, column })
@@ -134,10 +135,9 @@ function txtPos(text: string, pos: Pos, ls: readonly string[]) {
   if (f === -1 || pos.start.line + l > pos.end.line) {
     return f === -1 ? undefined : pos
   }
-  const [sLine, eLine] = [pos.start.line + f, pos.start.line + l]
+  const [sLine, eLine, same] = [pos.start.line + f, pos.start.line + l, f === l]
   const [fLine, lLine, p0, p1] = [ls[sLine - 1] ?? '', ls[eLine - 1] ?? '', parts[f], parts[l]]
   const q = f || l < parts.length - 1 ? qd(ls[pos.start.line - 1] ?? '', pos.start.column) : 0
-  const same = sLine === eLine
   const sCol = f ? col0(fLine, q) + 1 : pos.start.column + p0.length - p0.trimStart().length
   const lim = eLine === pos.end.line ? Math.max(0, pos.end.column - 1) : lLine.length
   const end =
@@ -176,11 +176,11 @@ const markTight = (node: MD, ls: readonly string[]) => {
 }
 const tightRuns = () => (t: MD, f: { value: unknown }) => markTight(t, splitLines(f.value))
 
-const isBlock = (n: EC): n is Element =>
+const isBlock = (n: EC) =>
   n.type === 'element' &&
   (blocks.has(n.tagName) || !!n.properties['data-source-line'] || !!n.properties[struct])
-const isCb = (n?: EC) =>
-  n?.type === 'element' && n.tagName === 'input' && n.properties.type === 'checkbox'
+const nonVoid = (n: EC): n is Element => n.type === 'element' && !voids.has(n.tagName)
+const isCb = (n?: EC) => n?.type === 'element' && n.properties.type === 'checkbox'
 const hasText = (n: EC): boolean =>
   n.type === 'text'
     ? !!n.value.trim()
@@ -194,12 +194,12 @@ function takeTightSpan(node: Element, limit = node.position): Pos | undefined {
   return ok ? { start: s, end: e } : undefined
 }
 
+const unmark = (n: RC[]) => n.forEach((c) => c.type === 'element' && delete c.properties[tightKey])
 function rehypePreviewSourceScopes() {
-  const clearTight = (ns: Root['children']) =>
-    ns.forEach((c) => c.type === 'element' && delete c.properties[tightKey])
   return (tree: Root, file: { value: unknown; data: Record<string, unknown> }) => {
     const ls = splitLines(file.data.markdownSource ?? file.value)
-    const [cs, stamped] = [rawComments.get(file.data) ?? [], new WeakMap<Element, Pos>()]
+    const [cs, stamped] = [rawComments.get(file.data) ?? [], new WeakMap<EC, Pos[]>()]
+    const at = (p: Point) => (ls[p.line - 1] ?? '').slice(p.column - 1)
     const bounds = ({ start: s, end: e }: Pos, src?: boolean, ex: readonly Pos[] = []) => {
       const hit = (c: Pos) => cmp(c.start, e) < 0 && cmp(c.end, s) > 0
       const cmt = [...cs, ...ex].filter(hit).map(fmtPos).join(',')
@@ -209,47 +209,47 @@ function rehypePreviewSourceScopes() {
         ...(cmt && { [`${ic}comments`]: cmt })
       }
     }
-    const stamp = (el: Element, p: Pos, src?: boolean, ex?: readonly Pos[]) =>
-      Object.assign((stamped.set(el, p), el.properties), bounds(p, src, ex))
-    const wrapEl = (tagName: string, p: Pos, ch: EC[]): Element => {
-      return { type: 'element', tagName, position: p, properties: bounds(p, true), children: ch }
-    }
+    const stamp = (e: Element, p: Pos, s?: boolean, r?: Pos[]) =>
+      Object.assign((stamped.set(e, r ?? [p]), e.properties), bounds(p, s, r && gaps(p, r))) && e
+    const wrapEl = (tagName: string, p: Pos, children: EC[], rs?: Pos[]): Element =>
+      stamp({ type: 'element', tagName, position: p, properties: {}, children }, p, true, rs)
     const visiblePos = (c: EC, lim?: Pos): Pos | undefined => {
-      if (c.type !== 'element' || voids.has(c.tagName)) {
+      if (!nonVoid(c)) {
         return c.type === 'text' ? c.position && txtPos(c.value, c.position, ls) : c.position
       }
       const [tight, vis] = [takeTightSpan(c, lim), hasText(c)]
       const span = joinAll(c.children, (x) => visiblePos(x, lim))
       return tight && (vis || lim) ? join(span, tight) : (span ?? (vis ? c.position : undefined))
     }
-    const mixedGaps = (pos: Pos, ch: EC[]) => {
-      const sp = (ns: EC[]): Pos[] =>
-        ns.flatMap((c) => {
-          const r = isBlock(c) ? (stamped.get(c) ?? c.position) : visiblePos(c)
-          return c.type === 'element' && c.properties[struct] ? sp(c.children) : r ? [r] : []
-        })
+    const sp = (ns: EC[]): Pos[] =>
+      ns.flatMap((c) => {
+        const sub = nonVoid(c) && (c.properties[struct] || !isBlock(c)) ? sp(c.children) : null
+        const r = sub?.length ? sub : isBlock(c) ? (stamped.get(c) ?? c.position) : visiblePos(c)
+        return Array.isArray(r) ? r : r && (!nonVoid(c) || !c.properties[struct]) ? [r] : []
+      })
+    const spans = (ns: EC[], x?: Pos) =>
+      (x ? [x, ...sp(ns)] : sp(ns)).sort((a, b) => cmp(a.start, b.start) || cmp(a.end, b.end))
+    const gaps = (pos: Pos, rs: readonly Pos[]) => {
       let cur = pos.start
-      const rs = sp(ch).sort((a, b) => cmp(a.start, b.start) || cmp(a.end, b.end))
-      const gs = rs.flatMap((r) => {
+      return [...rs, { start: pos.end, end: pos.end }].flatMap((r) => {
         const g = cmp(cur, r.start) < 0 ? [{ start: cur, end: r.start }] : []
         return ((cur = pick(cur, r.end, -1)), g)
       })
-      return cmp(cur, pos.end) < 0 ? [...gs, { start: cur, end: pos.end }] : gs
     }
     const scope = (node: Element) => {
-      let [out, run, span]: [EC[], EC[], Pos | undefined] = [[], [], undefined]
+      let [out, run, span, rt]: [EC[], EC[], Pos | undefined, boolean] = [[], [], undefined, false]
       const [isLi, np, tight] = [node.tagName === 'li', node.position, takeTightSpan(node)]
-      const s = isLi ? np?.start : undefined
-      const m = s ? taskPre.exec(ls[s.line - 1]?.slice(s.column - 1) ?? '') : null
+      const [s, m] = [isLi ? np?.start : undefined, isLi && np ? taskPre.exec(at(np.start)) : null]
       const col = s && m ? s.column + m[1].length : 0
-      const marker = col && s ? { start: pt(s.line, col), end: pt(s.line, col + 3) } : undefined
+      const mk = col && s ? { start: pt(s.line, col), end: pt(s.line, col + 3) } : undefined
+      const rs = () => (rt || !run.some(nonVoid) ? undefined : spans(run, out[0] ? undefined : mk))
       const flush = () => (
-        out.push(...(span && run.some(hasText) ? [wrapEl('span', span, run)] : run)),
-        ([run, span] = [[], undefined])
+        out.push(...(span && run.some(hasText) ? [wrapEl('span', span, run, rs())] : run)),
+        ([run, span, rt] = [[], undefined, false])
       )
       for (const child of node.children) {
-        const lead = !out.length && !span ? marker : undefined
-        if (isBlock(child)) {
+        const lead = !out.length && !span ? mk : undefined
+        if (child.type === 'element' && isBlock(child)) {
           if (lead && child.tagName === 'p' && isCb(child.children[0])) {
             const b = { start: lead.start, end: child.position?.end ?? lead.end }
             stamp(child, b, !child.position)
@@ -257,16 +257,17 @@ function rehypePreviewSourceScopes() {
           out.push((flush(), child))
           continue
         }
+        const ht = nonVoid(child) && tightKey in child.properties
         const pos = lead && isCb(child) ? lead : visiblePos(child, np)
         if (pos && span && pos.start.line > span.end.line + 1) {
           flush()
         }
-        run.push(((span = join(span, pos)), child))
+        run.push(((span = join(span, pos)), (rt ||= ht), child))
       }
       const [raw, vis] = [raws.has(node.tagName), run.some(hasText)]
       const s0 = (span = vis ? (!out.length && tight ? join(span, tight) : span) : undefined) ?? np
       if (!out.length && s0 && ((raw && np && span) || (isLi && (span || vis)))) {
-        return void stamp(node, s0, raw)
+        return void stamp(node, s0, raw, tight ? undefined : rs())
       }
       return void (flush(), (node.children = out), (node.properties[struct] = 'true'))
     }
@@ -285,21 +286,22 @@ function rehypePreviewSourceScopes() {
           if (scoped || (!known && hasB && !noNest.test(tag))) {
             scope(node)
           } else if (pos && known) {
-            stamp(node, pos, leaf, isRaw && isRoot && mixed ? mixedGaps(pos, ch) : undefined)
+            const rawB = pos.end.line > pos.start.line + 1 && rawTag.test(at(pos.start))
+            stamp(node, pos, leaf, (isRaw && isRoot && mixed) || rawB ? spans(ch) : undefined)
           } else if (isRoot && !known) {
             vp = visiblePos(node) ?? ((node.properties[struct] = 'true'), undefined)
           }
-          const cd = (clearTight(ch), ch.find((c) => c.type === 'element' && c.tagName === 'code'))
+          const cd = (unmark(ch), ch.find((c) => c.type === 'element' && c.tagName === 'code'))
           const cls = tag === 'pre' && cd?.type === 'element' ? cd.properties.className : null
           if (pos && Array.isArray(cls) && cls.some((n) => specialCode.test(String(n)))) {
             parent.children[index] = wrapEl('div', pos, [node])
           }
         }
         if (vp && (node.type === 'element' || node.type === 'text')) {
-          parent.children[index] = wrapEl('span', vp, [node])
+          parent.children[index] = wrapEl('span', vp, [node], spans([node]))
         }
       })
-    return (visit(tree), clearTight(tree.children))
+    return (visit(tree), unmark(tree.children))
   }
 }
 
@@ -309,7 +311,6 @@ export const MARKDOWN_REMARK_PLUGINS: Plugins = [...rp1, ...rp2, remarkMath, rem
 const norm: Plugins = [[rehypeSanitize, sanitizeSchema], rehypePreviewSourceScopes, rehypeSlug]
 const hlOpts = { languages: MARKDOWN_CODE_LANGUAGES, plainText: ['carousel'] }
 const exp: Plugins = [[rehypeHighlight, hlOpts], rehypeKatex]
-export const MARKDOWN_REHYPE_NORMALIZATION_PLUGINS = norm
-export const MARKDOWN_REHYPE_EXPANSION_PLUGINS = exp
+export { norm as MARKDOWN_REHYPE_NORMALIZATION_PLUGINS, exp as MARKDOWN_REHYPE_EXPANSION_PLUGINS }
 // Sanitize raw HTML before math and syntax expansion.
 export const MARKDOWN_REHYPE_PLUGINS: Plugins = [rehypeMarkdownPreviewRaw, ...norm, ...exp]

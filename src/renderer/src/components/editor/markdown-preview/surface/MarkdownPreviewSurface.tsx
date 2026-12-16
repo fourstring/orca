@@ -85,7 +85,10 @@ function scopeData(element: HTMLElement): DOMStringMap | undefined {
       element.dataset.previewBlockSourceExact === 'true') &&
     element.firstElementChild instanceof HTMLElement
   ) {
-    return scopeData(element.firstElementChild)
+    const inner = scopeData(element.firstElementChild)
+    return inner?.inlineChatSourceLine || !element.dataset.annotationBlockKey?.startsWith('pre:')
+      ? inner
+      : (element.parentElement?.dataset ?? inner)
   }
   return element.dataset
 }
