@@ -58,14 +58,14 @@ type Plugins = NonNullable<ReactMarkdownOptions['remarkPlugins']>
 type Pos = NonNullable<Element['position']>
 type Point = Pos['start']
 type RP = { start?: Partial<Point>; end?: Partial<Point> }
-type RN = { type: string; value?: unknown; position?: RP; children?: readonly RN[] }
+type RN = { type: string; tagName?: string; value?: unknown; position?: RP; children?: RN[] }
 
 const blocks = new Set('p,pre,table,blockquote,li,ul,ol,h1,h2,h3,h4,h5,h6'.split(','))
 const [raws, voids] = [new Set(['div', 'section', 'details']), new Set(['img', 'hr', 'input'])]
 const [noNest, ic] = [/^(?:d[dt]|t(?:head|body|foot|[drh]))$/, 'data-inline-chat-']
 const taskPre = /^((?:[-*+]|\d{1,9}[.)])[ \t]+)\[[ xX]\]/
 const pfx = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*/
-const rawTag = /^<(?:table|p|h[1-6]|summary)(?:[\s/>]|$)/i
+const rawTag = /^<(?:table|p|pre|h[1-6]|summary)(?:[\s/>]|$)/i
 const specialCode = /^(?:language-(?:math|carousel)|math-display)$|language-mermaid/i
 const icKeys = 'source-line,source-end-line,start-col,end-col'.split(',').map((k) => ic + k)
 const [rawComments, runRaw] = [new WeakMap<object, Pos[]>(), rehypeRaw()]
@@ -94,18 +94,25 @@ export function rehypeMarkdownPreviewRaw() {
         splitLines(n.value).forEach((row, k) => {
           const [line, last, doc] = [sl + k, sl + k === el, ls[sl + k - 1] ?? '']
           const d = (last ? doc.slice(0, ec - 1) : doc).length - row.length
-          if (k && line <= el && (d > 0 || (d < 0 && (!last || ec > doc.length)))) {
-            shifts.set(line, [d, last ? row.length + 1 : Infinity])
-          }
+          const ok = k && line <= el && (d > 0 || (d < 0 && (!last || ec > doc.length)))
+          void (ok && shifts.set(line, [d, last ? row.length + 1 : Infinity]))
         })
       }
+      let cur = n.type === 'element' && hasPt(p?.start) ? p.start : undefined
       n.children?.forEach((c, i, ch) => {
-        const end = ch[i - 1]?.position?.end
-        // Anchor synthetic inter-block newlines so parse5 preserves raw trailing-text end positions.
-        if (c.type === 'text' && c.value === '\n' && !c.position && hasPt(end)) {
-          c.position = { start: { ...end }, end: { ...end } }
+        const [prev, pe, nx] = [ch[i - 1], ch[i - 1]?.position?.end, ch[i + 1]?.position?.start]
+        const [br, l, end] = [prev?.tagName === 'br' && !prev.position, cur?.line ?? 0, p?.end]
+        const seg =
+          br || (n.tagName !== 'code' && typeof c.value === 'string' && !c.value.includes('\n'))
+        if (c.type === 'text' && !c.position && cur && hasPt(end) && seg) {
+          const [nl, row] = [Math.min(l + 1, end.line), ls[l - 1] ?? '']
+          const r = hasPt(nx) && nx.line === l ? nx : pt(l, row.length + 1)
+          const b = pt(nl, col0(ls[nl - 1] ?? '', qd(row, cur.column)) + 1)
+          c.position = { start: { ...cur }, end: { ...(br ? b : pick(cur, pick(r, end, 1), -1)) } }
+        } else if (c.type === 'text' && !c.position && c.value === '\n' && hasPt(pe)) {
+          c.position = { start: { ...pe }, end: { ...pe } }
         }
-        scan(c)
+        scan(((cur = hasPt(c.position?.end) ? c.position.end : cur), c))
       })
     }
     const shift = (p?: Partial<Point>) => {
@@ -119,9 +126,7 @@ export function rehypeMarkdownPreviewRaw() {
       const [s0, e] = p && shifts.size ? [shift(p.start), shift(p.end)] : [p?.start, p?.end]
       const s = !hasPt(s0) && hasPt(e) && hasPt(pe) && cmp(pe, e) <= 0 ? { ...pe } : s0
       n.position = p ? { start: s, end: e } : p
-      if (n.type === 'comment' && hasPt(s) && hasPt(e)) {
-        cs.push({ start: s, end: e })
-      }
+      void (n.type === 'comment' && hasPt(s) && hasPt(e) && cs.push({ start: s, end: e }))
       n.children?.forEach((c, i, ch) => fix(c, ch[i - 1]))
     }
     const out = (scan(tree), runRaw(tree, file))
@@ -148,11 +153,9 @@ function txtPos(text: string, pos: Pos, ls: readonly string[]) {
 }
 
 function mdastSpan(n: MD, ls: readonly string[]): Pos | undefined {
-  if (n.type === 'html' || n.type === 'break') {
-    return undefined
-  }
   if (!('children' in n) || n.type === 'link' || n.type === 'linkReference') {
-    return n.type === 'text' ? n.position && txtPos(n.value, n.position, ls) : n.position
+    const p = n.type === 'html' || n.type === 'break' ? undefined : n.position
+    return n.type === 'text' ? p && txtPos(n.value, p, ls) : p
   }
   const s = joinAll(n.children, (c) => mdastSpan(c, ls))
   return s && (n.type === 'paragraph' ? s : (n.position ?? s))
@@ -247,29 +250,24 @@ function rehypePreviewSourceScopes() {
         out.push(...(span && run.some(hasText) ? [wrapEl('span', span, run, rs())] : run)),
         ([run, span, rt] = [[], undefined, false])
       )
-      for (const child of node.children) {
+      for (const c of node.children) {
         const lead = !out.length && !span ? mk : undefined
-        if (child.type === 'element' && isBlock(child)) {
-          if (lead && child.tagName === 'p' && isCb(child.children[0])) {
-            const b = { start: lead.start, end: child.position?.end ?? lead.end }
-            stamp(child, b, !child.position)
-          }
-          out.push((flush(), child))
+        if (c.type === 'element' && isBlock(c)) {
+          const b = lead && { start: lead.start, end: c.position?.end ?? lead.end }
+          void (b && c.tagName === 'p' && isCb(c.children[0]) && stamp(c, b, !c.position))
+          out.push((flush(), c))
           continue
         }
-        const ht = nonVoid(child) && tightKey in child.properties
-        const pos = lead && isCb(child) ? lead : visiblePos(child, np)
-        if (pos && span && pos.start.line > span.end.line + 1) {
-          flush()
-        }
-        run.push(((span = join(span, pos)), (rt ||= ht), child))
+        const ht = nonVoid(c) && tightKey in c.properties
+        const pos = lead && isCb(c) ? lead : visiblePos(c, np)
+        void (pos && span && pos.start.line > span.end.line + 1 && flush())
+        run.push(((span = join(span, pos)), (rt ||= ht), c))
       }
       const [raw, vis] = [raws.has(node.tagName), run.some(hasText)]
       const s0 = (span = vis ? (!out.length && tight ? join(span, tight) : span) : undefined) ?? np
-      if (!out.length && s0 && ((raw && np && span) || (isLi && (span || vis)))) {
-        return void stamp(node, s0, raw, tight ? undefined : rs())
-      }
-      return void (flush(), (node.children = out), (node.properties[struct] = 'true'))
+      return !out.length && s0 && ((raw && np && span) || (isLi && (span || vis)))
+        ? void stamp(node, s0, raw, tight ? undefined : rs())
+        : void (flush(), (node.children = out), (node.properties[struct] = 'true'))
     }
     const visit = (parent: Root | Element) =>
       parent.children.forEach((node, index) => {
@@ -294,7 +292,7 @@ function rehypePreviewSourceScopes() {
           const cd = (unmark(ch), ch.find((c) => c.type === 'element' && c.tagName === 'code'))
           const cls = tag === 'pre' && cd?.type === 'element' ? cd.properties.className : null
           if (pos && Array.isArray(cls) && cls.some((n) => specialCode.test(String(n)))) {
-            parent.children[index] = wrapEl('div', pos, [node])
+            parent.children[index] = wrapEl('div', pos, [node], stamped.get(node))
           }
         }
         if (vp && (node.type === 'element' || node.type === 'text')) {
