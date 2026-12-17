@@ -4,16 +4,21 @@ import type {
 } from '../../../../shared/inline-chat/inline-chat-types'
 import type { InlineChatRevealAnchorOutcome } from './reveal-contract'
 
-const runningReveals = new WeakMap<object, () => void>()
+export type DiffRevealOwner = {
+  getOriginalEditor(): unknown
+  getModifiedEditor(): unknown
+}
 
-export function cancelDiffReveal(diff: object | null): void {
+const runningReveals = new WeakMap<DiffRevealOwner, () => void>()
+
+export function cancelDiffReveal(diff: DiffRevealOwner | null): void {
   if (diff) {
     runningReveals.get(diff)?.()
   }
 }
 
 export function settleDiffReveal(
-  diff: object,
+  diff: DiffRevealOwner,
   signal: AbortSignal | undefined,
   observe: () => boolean | null
 ): Promise<InlineChatRevealAnchorOutcome> {

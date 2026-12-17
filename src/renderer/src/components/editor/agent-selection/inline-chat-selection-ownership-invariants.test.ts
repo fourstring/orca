@@ -553,7 +553,12 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
     const v3 = { worktreeId: L_WT, workspaceRootPath: '/code/app', fileRepoHeadSha: HEAD_SHA }
     const vB = (seedStore(singleFile, sent), { ...v1, ...v2, ...v3, inlineChatViewStateId: sf.id })
     let pushCtrl: ((m: string, b?: string, d?: boolean, k?: string) => void) | null = null
-    const runOpen = async (pane: object, sha?: string, raw = 'foo', dirty?: string) => {
+    const runOpen = async (
+      pane: monaco.editor.IStandaloneCodeEditor,
+      sha?: string,
+      raw = 'foo',
+      dirty?: string
+    ) => {
       const openAction = h.acts.get(pane)?.get('orca.inlineChat.open')
       expect((act(() => gSt().closeInlineChatFloatingWindow()), openAction)).toBeTypeOf('function')
       const d = (act(() => openAction!()), gSt().inlineChatFloatingWindow)

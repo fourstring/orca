@@ -465,7 +465,7 @@ describe('real Monaco bare-CR inline-chat proof invariants', () => {
     return { ...baseHost, ...mOps, ...eOps, ...sub, createContextKey }
   }
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: editor double delegates all model ops to a real Monaco ITextModel.
-  const asEd = (h: object) => h as unknown as monaco.editor.IStandaloneCodeEditor
+  const asEd = (h: ReturnType<typeof mkHost>) => h as unknown as monaco.editor.IStandaloneCodeEditor
   const seed = (f: ReturnType<typeof makeOpenFile>, fn: (req: unknown) => Promise<never>) => {
     const wt = makeWorktree({ id: wtId, repoId, path: repoPath, hostId: 'local', head: HEAD_SHA })
     const nav = { activeWorktreeId: wtId, activeTabType: 'editor' as const, activeFileId: f.id }

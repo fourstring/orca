@@ -43,7 +43,7 @@ async function selectionRepo() {
     platform: process.platform,
     repoIdentityResolver: createInlineChatRepoIdentityResolver()
   }
-  const classify = async (request: object) => {
+  const classify = async (request: Record<string, unknown>) => {
     const params = InlineChatCreateParams.parse({
       worktree: 'fixture',
       agent: 'codex',
@@ -421,7 +421,7 @@ it('leaves SQLite history and the root session intact on stale HEAD or stale sta
     const tree = await run(['mktree'], `100644 blob ${zip}\tapp.ts\n`)
     const child = await git('commit-tree', tree, '-p', headSha, '-m', 'next')
     await git('update-ref', 'HEAD', child)
-    const params = (selection: object) =>
+    const params = (selection: Record<string, unknown>) =>
       InlineChatReanchorParams.parse({
         anchorId,
         worktree: `git::${repo}`,
