@@ -23,6 +23,7 @@ import type {
   InlineChatReanchorRequest,
   InlineChatRenameThreadRequest
 } from '@/runtime/inline-chat/inline-chat-rpc-client'
+export type { InlineChatFloatingGeometry, InlineChatFloatingViewport } from './store-keys'
 import type {
   InlineChatFloatingGeometry,
   InlineChatFileResolutionKeyInput,
@@ -33,8 +34,6 @@ import type {
 import type { InlineChatReanchors } from './slice-commit'
 import type { InlineChatDrawerFloatingOwnerMatcher } from '@/components/inline-chat/drawer-floating-guard'
 
-export type { InlineChatFloatingGeometry, InlineChatFloatingViewport }
-
 export type InlineChatSurfaceKind =
   | 'monaco-file'
   | 'monaco-diff-original'
@@ -42,12 +41,7 @@ export type InlineChatSurfaceKind =
   | 'rich-markdown'
   | 'markdown-preview'
 
-export type InlineChatAnchorRect = {
-  top: number
-  left: number
-  width: number
-  height: number
-}
+export type InlineChatAnchorRect = { top: number; left: number; width: number; height: number }
 
 export type InlineChatRecovery = {
   text: string
@@ -61,6 +55,8 @@ export type InlineChatComposerState = InlineChatRecovery & {
   agent: NativeChatAgent
   permission: AgentChatPermissionMode
   model?: string
+  options?: Record<string, string>
+  delegated?: readonly string[]
   attempt?: {
     clientOperationId: string
     clientMessageId: string

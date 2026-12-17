@@ -27175,7 +27175,7 @@
       "botItemPrevious": "Élément précédent",
       "botItemNext": "Élément suivant",
       "pageSearch": "Rechercher dans cette page",
-      "editorOpenInlineChat": "Ouvrir le chat en ligne"
+      "editorOpenInlineChat": "Ouvrir le chat rapide"
     },
     "group": {
       "global": "Global",
@@ -31665,10 +31665,10 @@
     "toDo": "À faire"
   },
   "inlineChat": {
-    "openAction": "Chat en ligne",
+    "openAction": "Chat rapide",
     "openTooltip": "Interroger un agent sur cette sélection",
-    "shortcutTitle": "Ouvrir le chat en ligne",
-    "shortcutDescription": "Ouvrir un chat en ligne ancré à la sélection actuelle de l’éditeur",
+    "shortcutTitle": "Ouvrir le chat rapide",
+    "shortcutDescription": "Ouvrir un chat rapide ancré à la sélection actuelle de l’éditeur",
     "newThread": "Nouveau fil",
     "renameThread": "Renommer le fil",
     "renamePlaceholder": "Titre du fil",
@@ -31678,7 +31678,7 @@
     "threadCount_one": "{{count}} fil",
     "threadCount_other": "{{count}} fils",
     "threadCount_many": "{{count}} fils",
-    "noThreads": "Aucun chat en ligne pour le moment",
+    "noThreads": "Aucun chat rapide pour le moment",
     "fromCommit": "Depuis {{sha}}",
     "close": "Fermer",
     "minimize": "Réduire",
@@ -31686,11 +31686,11 @@
     "foreignWorktreeBanner": "Démarré dans un autre espace de travail. Les réponses incluent un contexte en lecture seule de la conversation d’origine.",
     "branchInWorkspaceAction": "Créer une branche dans cet espace de travail",
     "noApprovalSupportBadge": "Aucune approbation d’outil",
-    "noApprovalSupportWarning": "Cet agent fonctionne sans approbation interactive d’outils dans le chat en ligne.",
+    "noApprovalSupportWarning": "Cet agent fonctionne sans approbation interactive d’outils dans le chat rapide.",
     "renameLookupTimedOut": "La recherche de renommages a expiré. Certains déplacements de fichiers plus anciens peuvent ne pas apparaître.",
     "renameLimitExceeded": "Trop de fichiers modifiés pour retracer tous les renommages.",
-    "largeDiffDisabled": "Le chat en ligne est indisponible sur les diffs volumineux tronqués.",
-    "drawerTitle": "Chats en ligne",
+    "largeDiffDisabled": "Le chat rapide est indisponible sur les diffs volumineux tronqués.",
+    "drawerTitle": "Chats rapides",
     "anchoredGroup": "Ancrés",
     "unanchoredGroup": "Désancrés",
     "originalDeletedGroup": "Original / Lignes supprimées",

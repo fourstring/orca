@@ -63,22 +63,22 @@ export type InlineChatCopy = {
 
 export function getInlineChatCopy(t: Translate = translate): InlineChatCopy {
   return {
-    openAction: t('inlineChat.openAction', 'Inline chat'),
+    openAction: t('inlineChat.openAction', 'Quick chat'),
     openTooltip: t('inlineChat.openTooltip', 'Ask an agent about this selection'),
-    shortcutTitle: t('inlineChat.shortcutTitle', 'Open inline chat'),
+    shortcutTitle: t('inlineChat.shortcutTitle', 'Open quick chat'),
     shortcutDescription: t(
       'inlineChat.shortcutDescription',
-      'Open an inline chat anchored to the current editor selection'
+      'Open a quick chat anchored to the current editor selection'
     ),
     newThread: t('inlineChat.newThread', 'New thread'),
     commandDisabled: t(
       'inlineChat.commandDisabled',
-      'This chat command is unavailable in inline chat. Use the controls below for model and permission changes.'
+      'This chat command is unavailable in quick chat. Use the controls below for model and permission changes.'
     ),
     sending: t('inlineChat.sending', 'Sending…'),
     selectionRequired: t(
       'inlineChat.selectionRequired',
-      'Select text in this editor and open Inline chat again to send this draft.'
+      'Select text in this editor and open Quick chat again to send this draft.'
     ),
     resumeDraft: t(
       'inlineChat.resumeDraft',
@@ -88,10 +88,7 @@ export function getInlineChatCopy(t: Translate = translate): InlineChatCopy {
       'inlineChat.attachmentNotSent',
       'The chat was created but the message and attachments were not sent. Send again to retry.'
     ),
-    clearDisabled: t(
-      'inlineChat.clearDisabled',
-      'Use New thread instead of /clear in inline chat.'
-    ),
+    clearDisabled: t('inlineChat.clearDisabled', 'Use New thread instead of /clear in quick chat.'),
     sendFailed: t('inlineChat.sendFailed', 'Could not send the message. Try again.'),
     attachmentFailed: t('inlineChat.attachmentFailed', 'Could not attach files to this chat.'),
     agentUnavailable: t('inlineChat.agentUnavailable', 'This agent is unavailable on this host.'),
@@ -110,7 +107,7 @@ export function getInlineChatCopy(t: Translate = translate): InlineChatCopy {
         count,
         defaultValue_one: '{{count}} thread'
       }),
-    noThreads: t('inlineChat.noThreads', 'No inline chats yet'),
+    noThreads: t('inlineChat.noThreads', 'No quick chats yet'),
     fromCommit: (sha: string) => t('inlineChat.fromCommit', 'From {{sha}}', { sha }),
     close: t('inlineChat.close', 'Close'),
     minimize: t('inlineChat.minimize', 'Minimize'),
@@ -126,7 +123,7 @@ export function getInlineChatCopy(t: Translate = translate): InlineChatCopy {
     noApprovalSupportBadge: t('inlineChat.noApprovalSupportBadge', 'No tool approvals'),
     noApprovalSupportWarning: t(
       'inlineChat.noApprovalSupportWarning',
-      'This agent runs without interactive tool approvals in inline chat.'
+      'This agent runs without interactive tool approvals in quick chat.'
     ),
     renameLookupTimedOut: t(
       'inlineChat.renameLookupTimedOut',
@@ -138,9 +135,9 @@ export function getInlineChatCopy(t: Translate = translate): InlineChatCopy {
     ),
     largeDiffDisabled: t(
       'inlineChat.largeDiffDisabled',
-      'Inline chat is unavailable on truncated large diffs.'
+      'Quick chat is unavailable on truncated large diffs.'
     ),
-    drawerTitle: t('inlineChat.drawerTitle', 'Inline chats'),
+    drawerTitle: t('inlineChat.drawerTitle', 'Quick chats'),
     anchoredGroup: t('inlineChat.anchoredGroup', 'Anchored'),
     unanchoredGroup: t('inlineChat.unanchoredGroup', 'Unanchored'),
     originalDeletedGroup: t('inlineChat.originalDeletedGroup', 'Original / Deleted lines'),

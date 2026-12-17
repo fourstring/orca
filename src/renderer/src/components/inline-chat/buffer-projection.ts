@@ -98,7 +98,7 @@ export function buildInlineChatDirtyBufferPayload(
     selectedLines.length > MAX_INLINE_CHAT_SELECTED_LINES ||
     !areSelectedLinesWithinUtf8Limit(selectedLines, MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES)
   ) {
-    throw new Error('Selected lines exceed the 1 MiB inline chat dirty buffer limit')
+    throw new Error('Selected lines exceed the 1 MiB quick chat dirty buffer limit')
   }
   const beforeStart = Math.max(0, range.startLine - 1 - INLINE_CHAT_CONTEXT_LINE_COUNT)
   const afterEnd = Math.min(liveLines.length, range.endLine + INLINE_CHAT_CONTEXT_LINE_COUNT)

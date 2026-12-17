@@ -27697,7 +27697,7 @@
       "botItemPrevious": "Предыдущий элемент",
       "botItemNext": "Следующий элемент",
       "pageSearch": "Поиск по этой странице",
-      "editorOpenInlineChat": "Открыть встроенный чат"
+      "editorOpenInlineChat": "Открыть быстрый чат"
     },
     "group": {
       "browser": "Браузер",
@@ -32182,10 +32182,10 @@
     "toDo": "К действию"
   },
   "inlineChat": {
-    "openAction": "Встроенный чат",
+    "openAction": "Быстрый чат",
     "openTooltip": "Спросить агента об этом выделении",
-    "shortcutTitle": "Открыть встроенный чат",
-    "shortcutDescription": "Открыть встроенный чат, привязанный к текущему выделению в редакторе",
+    "shortcutTitle": "Открыть быстрый чат",
+    "shortcutDescription": "Открыть быстрый чат, привязанный к текущему выделению в редакторе",
     "newThread": "Новая цепочка",
     "renameThread": "Переименовать цепочку",
     "renamePlaceholder": "Название цепочки",
@@ -32196,7 +32196,7 @@
     "threadCount_few": "{{count}} цепочки",
     "threadCount_many": "{{count}} цепочек",
     "threadCount_other": "{{count}} цепочки",
-    "noThreads": "Встроенных чатов пока нет",
+    "noThreads": "Быстрых чатов пока нет",
     "fromCommit": "Из {{sha}}",
     "close": "Закрыть",
     "minimize": "Свернуть",
@@ -32204,11 +32204,11 @@
     "foreignWorktreeBanner": "Начат в другом рабочем пространстве. Ответы содержат контекст исходного диалога только для чтения.",
     "branchInWorkspaceAction": "Создать ветку в этом рабочем пространстве",
     "noApprovalSupportBadge": "Без подтверждений инструментов",
-    "noApprovalSupportWarning": "Этот агент работает во встроенном чате без интерактивных подтверждений инструментов.",
+    "noApprovalSupportWarning": "Этот агент работает в быстром чате без интерактивных подтверждений инструментов.",
     "renameLookupTimedOut": "Время поиска переименований истекло. Некоторые старые перемещения файлов могут не отображаться.",
     "renameLimitExceeded": "Слишком много изменённых файлов для отслеживания всех переименований.",
-    "largeDiffDisabled": "Встроенный чат недоступен для усечённых больших diff.",
-    "drawerTitle": "Встроенные чаты",
+    "largeDiffDisabled": "Быстрый чат недоступен для усечённых больших diff.",
+    "drawerTitle": "Быстрые чаты",
     "anchoredGroup": "Привязанные",
     "unanchoredGroup": "Отвязанные",
     "originalDeletedGroup": "Исходный / Удалённые строки",

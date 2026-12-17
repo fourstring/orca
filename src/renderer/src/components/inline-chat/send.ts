@@ -25,6 +25,7 @@ import type {
   InlineChatFloatingThreadWindowState,
   InlineChatFloatingWindowState
 } from '@/store/slices/inline-chat/store-types'
+import { inlineChatDraftSelection } from './InlineChatDraftAgentPicker'
 import { inlineChatOperationId, isInlineChatCurrent } from './floating-owner'
 import * as submitSelection from './submit-selection'
 import { extractInlineChatActionError } from './floating-fork-mutation'
@@ -68,14 +69,12 @@ export function rememberInlineChatSelection(
   if (!isInlineChatCurrent(win)) {
     return
   }
-  updateInlineChatComposer(win, {
-    ...current,
-    selection: {
-      start: field.selectionStart,
-      end: field.selectionEnd,
-      direction: field.selectionDirection
-    }
-  })
+  const nextSelection = {
+    start: field.selectionStart,
+    end: field.selectionEnd,
+    direction: field.selectionDirection
+  }
+  updateInlineChatComposer(win, { ...current, selection: nextSelection })
 }
 
 type CommandSupport = Pick<
@@ -126,7 +125,7 @@ function createRequest(
   defer: boolean
 ): InlineChatCreateRequest {
   const modes = agentChatPermissionModes(input.agent)
-  const selection = input.model ? { model: input.model } : undefined
+  const selection = inlineChatDraftSelection(input)
   const { text, attachments } = submitSelection.inlineChatMessage(input.text, input.paths)
   return {
     clientOperationId: attempt.clientOperationId,
@@ -183,17 +182,11 @@ function sendToThread(
         }
       : undefined
   const onSettled = (outcome: string): void => {
+    const failedAttempt = { ...attempt, pending: false, error: getInlineChatCopy().sendFailed }
     updateInlineChatComposer(
       win,
       outcome === 'returned' || outcome === 'dropped'
-        ? {
-            ...input,
-            attempt: {
-              ...attempt,
-              pending: false,
-              error: getInlineChatCopy().sendFailed
-            }
-          }
+        ? { ...input, attempt: failedAttempt }
         : undefined,
       attempt.clientOperationId
     )
@@ -205,13 +198,14 @@ function sendToThread(
     }
     return
   }
+  const selection = inlineChatDraftSelection(input)
   const sent = sendStructuredAgentSessionMessage({
     sessionId: win.sessionId,
     target,
     text,
     attachments,
     ...request,
-    ...(input.model ? { selection: { model: input.model } } : {})
+    ...(selection ? { selection } : {})
   })
   if (!sent) {
     throw new Error(getInlineChatCopy().sendFailed)

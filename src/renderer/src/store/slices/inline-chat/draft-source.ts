@@ -199,11 +199,11 @@ export function admitInlineChatWindow(
         previous
           ? translate(
               'inlineChat.paneConflict',
-              'Inline chat is open in another pane. Return to that pane to continue or close it there.'
+              'Quick chat is open in another pane. Return to that pane to continue or close it there.'
             )
           : translate(
               'inlineChat.focusPane',
-              'Focus the pane with your selection and open Inline chat again.'
+              'Focus the pane with your selection and open Quick chat again.'
             )
       )
       return null

@@ -63,7 +63,7 @@ function extractReadableText(
 function fingerprintMutableSelection(text: string, input: ClassifyInlineChatAnchorInput) {
   const { lines, fingerprint } = splitAndFingerprintText(text, input.range)
   if (!doesInlineChatSelectionMatchLines(lines, input.range, input.selectedRawText)) {
-    throw new Error('The selection has changed. Select the text again and reopen Inline chat.')
+    throw new Error('The selection has changed. Select the text again and reopen Quick chat.')
   }
   return fingerprint
 }
@@ -150,7 +150,7 @@ async function classifyLiveSourceAnchor(
       gitOptions.gitExecBuffer
     )
     if (!oid || oid !== expectedIndexOid) {
-      throw new Error('The index has changed. Select the text again and reopen Inline chat.')
+      throw new Error('The index has changed. Select the text again and reopen Quick chat.')
     }
   }
   const headSha = providedHeadSha ?? (await resolveGitHeadSha(repoIdentity.repoRoot, gitOptions))

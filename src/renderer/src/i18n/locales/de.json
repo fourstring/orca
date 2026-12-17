@@ -26959,7 +26959,7 @@
       "botItemPrevious": "Vorheriges Element",
       "botItemNext": "Nächstes Element",
       "pageSearch": "Diese Seite durchsuchen",
-      "editorOpenInlineChat": "Inline-Chat öffnen"
+      "editorOpenInlineChat": "Schnell-Chat öffnen"
     },
     "group": {
       "global": "Global",
@@ -31168,10 +31168,10 @@
     "toDo": "Offen"
   },
   "inlineChat": {
-    "openAction": "Inline-Chat",
+    "openAction": "Schnell-Chat",
     "openTooltip": "Einen Agenten zu dieser Auswahl fragen",
-    "shortcutTitle": "Inline-Chat öffnen",
-    "shortcutDescription": "Einen an der aktuellen Editorauswahl verankerten Inline-Chat öffnen",
+    "shortcutTitle": "Schnell-Chat öffnen",
+    "shortcutDescription": "Einen an der aktuellen Editorauswahl verankerten Schnell-Chat öffnen",
     "newThread": "Neuer Thread",
     "renameThread": "Thread umbenennen",
     "renamePlaceholder": "Thread-Titel",
@@ -31180,7 +31180,7 @@
     "deleteRefused": "Warten Sie, bis der aktive Durchlauf beendet ist, bevor Sie löschen.",
     "threadCount_one": "{{count}} Thread",
     "threadCount_other": "{{count}} Threads",
-    "noThreads": "Noch keine Inline-Chats",
+    "noThreads": "Noch keine Schnell-Chats",
     "fromCommit": "Von {{sha}}",
     "close": "Schließen",
     "minimize": "Minimieren",
@@ -31188,11 +31188,11 @@
     "foreignWorktreeBanner": "In einem anderen Arbeitsbereich gestartet. Antworten enthalten schreibgeschützten Kontext aus dem ursprünglichen Gespräch.",
     "branchInWorkspaceAction": "In diesem Arbeitsbereich verzweigen",
     "noApprovalSupportBadge": "Keine Tool-Genehmigungen",
-    "noApprovalSupportWarning": "Dieser Agent läuft im Inline-Chat ohne interaktive Tool-Genehmigungen.",
+    "noApprovalSupportWarning": "Dieser Agent läuft im Schnell-Chat ohne interaktive Tool-Genehmigungen.",
     "renameLookupTimedOut": "Zeitüberschreitung bei der Umbenennungssuche. Ältere Dateiverschiebungen werden möglicherweise nicht angezeigt.",
     "renameLimitExceeded": "Zu viele geänderte Dateien, um alle Umbenennungen nachzuverfolgen.",
-    "largeDiffDisabled": "Inline-Chat ist in gekürzten großen Diffs nicht verfügbar.",
-    "drawerTitle": "Inline-Chats",
+    "largeDiffDisabled": "Schnell-Chat ist in gekürzten großen Diffs nicht verfügbar.",
+    "drawerTitle": "Schnell-Chats",
     "anchoredGroup": "Verankert",
     "unanchoredGroup": "Nicht verankert",
     "originalDeletedGroup": "Original / Gelöschte Zeilen",

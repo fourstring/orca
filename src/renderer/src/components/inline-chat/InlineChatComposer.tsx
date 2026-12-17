@@ -8,7 +8,6 @@ import {
   isNativeChatAgent,
   type NativeChatAgent
 } from '../../../../shared/agent-launch/permissions/agent-chat-permission-support'
-import type { AgentSessionModelOption } from '../../../../shared/agent-session/options/model-catalog/agent-session-model-option'
 import { isAgentInlineImagePath } from '../../../../shared/native-chat/input/composer/agent-inline-image-types'
 import { lastVerifiedRuntimeStatus } from '../../../../shared/remote-runtime/host-status/runtime-host-status'
 import type { RuntimeClientTarget } from '../../../../shared/remote-runtime/host-catalog/runtime-client-target'
@@ -21,26 +20,19 @@ import {
 } from '@/components/native-chat/session/options/controls/NativeChatPermissionModePicker'
 import { NativeChatSessionOptionPickers } from '@/components/native-chat/session/options/controls/NativeChatSessionOptionPickers'
 import type { useStructuredAgentSession } from '@/components/native-chat/session/structured/use-structured-agent-session'
+import { InlineChatDraftAgentPicker } from './InlineChatDraftAgentPicker'
 import { InlineChatAttachmentChips } from './InlineChatQueuedEdit'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue
-} from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { getInlineChatCopy } from '@/i18n/inline-chat-copy'
 import { useTranslate } from '@/i18n/use-translate'
-import { structuredAgentLabel } from '@/lib/agent-session/launch/structured-agent-session-launch-label'
+import { recomputeOn } from '@/lib/recompute-on'
 import {
   chatProviderAgents,
   useHostStructuredAgentsVersion
 } from '@/runtime/native-chat/agent-catalogs/chat-provider-agents'
 import { relearnHostStructuredAgents } from '@/runtime/native-chat/agent-catalogs/host-structured-agents'
 import { structuredAgentAcceptsImages } from '@/runtime/native-chat/agent-catalogs/use-host-structured-agent'
-import { readModelMenuCatalog } from '@/runtime/native-chat/model-catalogs/model-menu-catalog-read'
 import { readRuntimeStatuses } from '@/store/slices/runtime-status/views/runtime-status-owner'
 import { useAppStore } from '@/store'
 import { changeInlineChatPaths } from '@/store/slices/inline-chat/state-equality'
@@ -64,71 +56,6 @@ type ComposerProps = {
   blocked?: string | null
   controller?: ReturnType<typeof useStructuredAgentSession>
   editorRef?: React.RefObject<HTMLTextAreaElement | null>
-}
-
-function DraftModel({
-  target,
-  worktree,
-  agent,
-  model,
-  disabled,
-  onSelect
-}: {
-  target: RuntimeClientTarget
-  worktree: string
-  agent: NativeChatAgent
-  model?: string
-  disabled: boolean
-  onSelect: (model?: string) => void
-}): React.JSX.Element {
-  const copy = getInlineChatCopy(useTranslate())
-  const [open, setOpen] = useState(false)
-  const [models, setModels] = useState<AgentSessionModelOption[]>([])
-  useEffect(() => {
-    if (!open) {
-      return
-    }
-    const abort = new AbortController()
-    const read = async () => {
-      const scope = { agent, worktree, target }
-      let result = await readModelMenuCatalog(scope, false, abort.signal)
-      if (result?.listingInProgress || result?.waitExpired) {
-        result = await readModelMenuCatalog(scope, true, abort.signal)
-      }
-      if (!abort.signal.aborted && result && result.origin !== 'unknown') {
-        setModels(result.models)
-      }
-    }
-    void read().catch(() => {
-      if (!abort.signal.aborted) {
-        setModels([])
-      }
-    })
-    return () => abort.abort()
-  }, [agent, open, target, worktree])
-  return (
-    <Select
-      open={open}
-      onOpenChange={setOpen}
-      disabled={disabled}
-      value={model ? `model:${model}` : 'default'}
-      onValueChange={(value) => onSelect(value === 'default' ? undefined : value.slice(6))}
-    >
-      <SelectTrigger size="xs" className="min-w-0 flex-1" aria-label={copy.modelDefault}>
-        <SelectValue>
-          {models.find((item) => item.id === model)?.label ?? model ?? copy.modelDefault}
-        </SelectValue>
-      </SelectTrigger>
-      <SelectContent position="popper" side="top">
-        <SelectItem value="default">{copy.modelDefault}</SelectItem>
-        {models.map((item) => (
-          <SelectItem key={item.id} value={`model:${item.id}`}>
-            {item.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  )
 }
 
 export function InlineChatComposer({
@@ -156,8 +83,10 @@ export function InlineChatComposer({
   const status = useRuntimeHostStatusViewSelector(environmentId, (entry) =>
     environmentId ? lastVerifiedRuntimeStatus(entry) : null
   )
-  useHostStructuredAgentsVersion()
-  const agents = chatProviderAgents(win.hostId, readRuntimeStatuses()).filter(isNativeChatAgent)
+  const agentsVersion = useHostStructuredAgentsVersion()
+  const agents = recomputeOn([agentsVersion, win.hostId, status], () =>
+    chatProviderAgents(win.hostId, readRuntimeStatuses()).filter(isNativeChatAgent)
+  )
   const { registered, opensMcp } = useInlineChatCommandSupport(target, agent)
   const acceptsImages = structuredAgentAcceptsImages(registered, agent, controller?.acceptsImages)
   const support = agentChatPermissionModes(agent)
@@ -298,40 +227,19 @@ export function InlineChatComposer({
           </>
         ) : (
           <>
-            <Select
-              value={agent}
-              disabled={pending}
-              onValueChange={(value) => {
-                if (isNativeChatAgent(value)) {
-                  change({ agent: value, model: undefined, permission: 'ask' })
-                }
-              }}
-            >
-              <SelectTrigger
-                size="xs"
-                className="min-w-0 flex-1"
-                aria-label={t('components.agentSessionContinuation.selectAgent', 'Select an Agent')}
-              >
-                <SelectValue>{structuredAgentLabel(agent)}</SelectValue>
-              </SelectTrigger>
-              <SelectContent position="popper" side="top">
-                {agents.map((item) => (
-                  <SelectItem key={item} value={item}>
-                    {structuredAgentLabel(item)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <DraftModel
-              key={agent}
-              target={target}
-              worktree={win.worktree}
-              agent={agent}
-              model={input.model}
-              disabled={pending}
-              onSelect={(model) => change({ model })}
-            />
-            {support && (
+            <div className="flex min-w-0 flex-1 overflow-hidden">
+              <InlineChatDraftAgentPicker
+                win={win}
+                agent={agent}
+                agents={agents}
+                target={target}
+                runtimeId={status?.runtimeId}
+                input={input}
+                disabled={pending}
+                onChange={change}
+              />
+            </div>
+            {support && !chatAsksNoApprovals(agent) && (
               <NativeChatPermissionModePicker
                 appearance="icon"
                 agent={agent}

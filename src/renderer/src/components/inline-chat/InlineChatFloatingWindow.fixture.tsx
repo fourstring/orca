@@ -14,8 +14,14 @@ import {
   type InlineChatFloatingGeometry,
   type InlineChatFloatingViewport
 } from '@/store/slices/inline-chat/store-keys'
-import type { InlineChatAnchorRect } from '@/store/slices/inline-chat/store-types'
+import type {
+  InlineChatAnchorRect,
+  InlineChatFloatingDraftWindowState
+} from '@/store/slices/inline-chat/store-types'
+import { useAppStore } from '@/store'
+import { InlineChatComposer } from './InlineChatComposer'
 import { InlineChatFloatingWindow } from './InlineChatFloatingWindow'
+import { InlineChatWindowHeader } from './InlineChatWindowHeader'
 
 const noop = (): void => {}
 
@@ -203,4 +209,110 @@ export const defaultPositioned = defineFixture({
 export const compactMinSize = defineFixture({
   width: 720,
   render: renderCompactMinSize
+})
+
+const DRAFT_FIXTURE_WINDOW: InlineChatFloatingDraftWindowState = {
+  mode: 'draft',
+  draftId: 'fixture-draft-1',
+  composerId: 'fixture-composer-1',
+  hostId: 'local',
+  worktree: 'id:ws-fixture',
+  worktreeId: 'ws-fixture',
+  fileId: null,
+  filePath: 'src/renderer/src/components/tab-bar/SortableTab.tsx',
+  viewTarget: { kind: 'working-tree', headSha: null },
+  resolutionKey: null,
+  surfaceKind: 'monaco-file',
+  anchorRect: null,
+  existingAnchorId: null,
+  range: { startLine: 14, startCol: 1, endLine: 18, endCol: 28 },
+  selectedRawText: 'if (!tab.visible) {\n  return null\n}',
+  selectedVisibleText: null,
+  visibleTextOccurrence: null,
+  mdBlockStartLine: null,
+  mdBlockEndLine: null,
+  languageId: 'typescript',
+  isDiffOriginalSide: false,
+  composer: {
+    text: '',
+    paths: [],
+    agent: 'claude',
+    permission: 'ask',
+    model: 'claude-sonnet-4-6',
+    options: { effort: 'high' }
+  }
+}
+
+const DETECTED_FIXTURE_AGENTS: ('claude' | 'codex')[] = ['claude', 'codex']
+
+const DRAFT_FIXTURE_STORE = {
+  detectedAgentIds: DETECTED_FIXTURE_AGENTS,
+  inlineChatFloatingWindow: DRAFT_FIXTURE_WINDOW
+}
+
+function DraftQuickChatComposerStage({ tall = false }: { tall?: boolean }): React.JSX.Element {
+  const win =
+    useAppStore((s) =>
+      s.inlineChatFloatingWindow?.mode === 'draft' ? s.inlineChatFloatingWindow : null
+    ) ?? DRAFT_FIXTURE_WINDOW
+  const agent = win.composer?.agent ?? 'claude'
+  return (
+    <div
+      className={cn(
+        'relative w-full overflow-hidden rounded-lg border border-border bg-editor-surface',
+        tall ? 'h-[620px]' : 'h-[340px]'
+      )}
+    >
+      <FixtureCodeBackdrop rows={tall ? 6 : 3} />
+      <InlineChatFloatingWindow
+        open
+        geometry={{ width: MIN_INLINE_CHAT_FLOATING_WIDTH, height: 260, x: 24, y: 24 }}
+        anchorRect={null}
+        sessionBoundaryKey="draft:fixture-draft-1"
+        header={
+          <InlineChatWindowHeader
+            mode="draft"
+            anchors={[]}
+            activeAnchor={null}
+            activeThread={null}
+            draftRangeLabel="L14–18"
+            draftSupportsPermissionMode
+            onSelectThread={noop}
+            onClose={noop}
+          />
+        }
+        onGeometryChange={noop}
+        onClose={noop}
+      >
+        <div className="flex min-h-0 flex-1 flex-col justify-between bg-card">
+          <div className="scrollbar-sleek min-h-0 flex-1 overflow-auto p-3">
+            <div className="truncate font-mono text-xs text-chat-foreground-faint">
+              {win.filePath}
+            </div>
+            <pre className="mt-2 font-mono text-chat-code break-words whitespace-pre-wrap text-chat-foreground">
+              {win.selectedRawText}
+            </pre>
+          </div>
+          <InlineChatComposer win={win} agent={agent} target={{ kind: 'local' }} />
+        </div>
+      </InlineChatFloatingWindow>
+    </div>
+  )
+}
+
+export const draftComposerCompact = defineFixture({
+  width: 440,
+  store: DRAFT_FIXTURE_STORE,
+  render: () => <DraftQuickChatComposerStage />
+})
+
+export const draftComposerPickerOpen = defineFixture({
+  width: 520,
+  store: DRAFT_FIXTURE_STORE,
+  render: () => <DraftQuickChatComposerStage tall />,
+  interact: async () => {
+    const trigger = document.querySelector<HTMLElement>('[data-agent-launch-picker-trigger="true"]')
+    trigger?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
 })

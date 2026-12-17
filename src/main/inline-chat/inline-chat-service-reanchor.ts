@@ -79,7 +79,7 @@ export async function classifyInlineChatWorktreeSelection(
         wslDistro: repoIdentity.wslDistro ?? worktree.wslDistro
       }))
   ) {
-    throw new Error('HEAD has changed. Select the text again and reopen Inline chat.')
+    throw new Error('HEAD has changed. Select the text again and reopen Quick chat.')
   }
   const classified = await classifyInlineChatAnchorForCreate(
     {

@@ -26357,7 +26357,7 @@
       "botItemPrevious": "前の項目",
       "botItemNext": "次の項目",
       "pageSearch": "このページを検索",
-      "editorOpenInlineChat": "インラインチャットを開く"
+      "editorOpenInlineChat": "クイックチャットを開く"
     },
     "group": {
       "global": "グローバル",
@@ -30755,10 +30755,10 @@
     "toDo": "要対応"
   },
   "inlineChat": {
-    "openAction": "インラインチャット",
+    "openAction": "クイックチャット",
     "openTooltip": "この選択範囲について Agent に質問する",
-    "shortcutTitle": "インラインチャットを開く",
-    "shortcutDescription": "現在のエディター選択範囲にアンカーされたインラインチャットを開く",
+    "shortcutTitle": "クイックチャットを開く",
+    "shortcutDescription": "現在のエディター選択範囲にアンカーされたクイックチャットを開く",
     "newThread": "新しいスレッド",
     "renameThread": "スレッド名を変更",
     "renamePlaceholder": "スレッドのタイトル",
@@ -30766,7 +30766,7 @@
     "deleteAnchor": "アンカーを削除",
     "deleteRefused": "削除する前にアクティブなターンの完了を待ってください。",
     "threadCount_other": "{{count}} 件のスレッド",
-    "noThreads": "インラインチャットはまだありません",
+    "noThreads": "クイックチャットはまだありません",
     "fromCommit": "{{sha}} から",
     "close": "閉じる",
     "minimize": "最小化",
@@ -30774,11 +30774,11 @@
     "foreignWorktreeBanner": "別のワークスペースで開始されました。返信では元の会話の読み取り専用コンテキストが使用されます。",
     "branchInWorkspaceAction": "このワークスペースでブランチを作成",
     "noApprovalSupportBadge": "ツール承認なし",
-    "noApprovalSupportWarning": "この Agent はインラインチャットで対話式のツール承認なしに実行されます。",
+    "noApprovalSupportWarning": "この Agent はクイックチャットで対話式のツール承認なしに実行されます。",
     "renameLookupTimedOut": "名前変更の追跡がタイムアウトしました。過去のファイル移動の一部が表示されない場合があります。",
     "renameLimitExceeded": "変更されたファイルが多すぎるため、すべての名前変更を追跡できません。",
-    "largeDiffDisabled": "省略された大きな Diff ではインラインチャットを利用できません。",
-    "drawerTitle": "インラインチャット",
+    "largeDiffDisabled": "省略された大きな Diff ではクイックチャットを利用できません。",
+    "drawerTitle": "クイックチャット",
     "anchoredGroup": "アンカー済み",
     "unanchoredGroup": "アンカー解除",
     "originalDeletedGroup": "元ファイル / 削除行",

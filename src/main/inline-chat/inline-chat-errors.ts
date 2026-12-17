@@ -23,9 +23,7 @@ export class InlineChatUnavailableError extends Error {
   readonly code = INLINE_CHAT_SQLITE_UNAVAILABLE_CODE
   readonly reason = 'sqlite-unavailable' as const
 
-  constructor(
-    message = 'Inline chat is unavailable on this host because SQLite is not available.'
-  ) {
+  constructor(message = 'Quick chat is unavailable on this host because SQLite is not available.') {
     super(message)
     this.name = 'InlineChatUnavailableError'
   }

@@ -36,10 +36,10 @@ const EDITOR_AGENT_SELECTION_KEYBINDING_DEFINITIONS: readonly KeybindingDefiniti
   },
   {
     id: 'editor.openInlineChat',
-    title: 'Open Inline Chat',
+    title: 'Open Quick Chat',
     group: 'Editors',
     scope: 'editor',
-    searchKeywords: ['shortcut', 'editor', 'selection', 'inline', 'chat', 'agent', 'ask'],
+    searchKeywords: ['shortcut', 'editor', 'selection', 'quick', 'inline', 'chat', 'agent', 'ask'],
     // Why: unbound by default to avoid conflicting with macOS Mod+Shift+I, Win/Linux DevTools, Monaco Mod+Shift+K, and Tiptap Mod+I.
     defaultBindings: platformBindings([])
   }

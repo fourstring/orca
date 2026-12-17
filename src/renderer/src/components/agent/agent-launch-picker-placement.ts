@@ -31,10 +31,23 @@ export function readAgentLaunchPickerPlacement(
   inline?: boolean,
   leadingRows = 0
 ): AgentLaunchPickerPlacement {
+  const view = trigger.ownerDocument.defaultView ?? window
   const boundary = inline ? trigger.closest<HTMLElement>('[data-slot="dialog-content"]') : null
   const rect = trigger.getBoundingClientRect()
-  // The inline switcher sits just above the form footer.
-  return boundary
-    ? { side: 'top', maxHeight: window.innerHeight, boundary }
-    : agentLaunchPickerPlacement(rect, window.innerHeight, gap, leadingRows)
+  if (boundary) {
+    const bounds = boundary.getBoundingClientRect()
+    // Floating windows inside an enclosing dialog can sit near its top or bottom edge.
+    if (bounds.height > 0 && trigger.closest('[data-slot="inline-chat-floating-window"]')) {
+      const placed = agentLaunchPickerPlacement(
+        { top: rect.top - bounds.top, bottom: rect.bottom - bounds.top },
+        bounds.height,
+        gap,
+        leadingRows
+      )
+      return { ...placed, boundary }
+    }
+    // The inline switcher sits just above the form footer.
+    return { side: 'top', maxHeight: view.innerHeight, boundary }
+  }
+  return agentLaunchPickerPlacement(rect, view.innerHeight, gap, leadingRows)
 }

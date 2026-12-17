@@ -39,7 +39,7 @@ export function verifiedInlineChatContent(text: string, expected?: string): stri
     return text
   }
   if (sha256Hex(normalizeInlineChatContent(text)) !== expected) {
-    throw new Error('The file content has changed. Select the text again and reopen Inline chat.')
+    throw new Error('The file content has changed. Select the text again and reopen Quick chat.')
   }
   return text
 }

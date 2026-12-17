@@ -27185,7 +27185,7 @@
       "botItemPrevious": "Elemento anterior",
       "botItemNext": "Elemento siguiente",
       "pageSearch": "Buscar en esta página",
-      "editorOpenInlineChat": "Abrir chat en línea"
+      "editorOpenInlineChat": "Abrir chat rápido"
     },
     "group": {
       "global": "Global",
@@ -31675,10 +31675,10 @@
     "toDo": "Pendiente"
   },
   "inlineChat": {
-    "openAction": "Chat en línea",
+    "openAction": "Chat rápido",
     "openTooltip": "Preguntar a un agente sobre esta selección",
-    "shortcutTitle": "Abrir chat en línea",
-    "shortcutDescription": "Abrir un chat en línea anclado a la selección actual del editor",
+    "shortcutTitle": "Abrir chat rápido",
+    "shortcutDescription": "Abrir un chat rápido anclado a la selección actual del editor",
     "newThread": "Nuevo hilo",
     "renameThread": "Renombrar hilo",
     "renamePlaceholder": "Título del hilo",
@@ -31688,7 +31688,7 @@
     "threadCount_one": "{{count}} hilo",
     "threadCount_other": "{{count}} hilos",
     "threadCount_many": "{{count}} hilos",
-    "noThreads": "Aún no hay chats en línea",
+    "noThreads": "Aún no hay chats rápidos",
     "fromCommit": "Desde {{sha}}",
     "close": "Cerrar",
     "minimize": "Minimizar",
@@ -31696,11 +31696,11 @@
     "foreignWorktreeBanner": "Iniciado en otro espacio de trabajo. Las respuestas son contexto de solo lectura de la conversación original.",
     "branchInWorkspaceAction": "Ramificar en este espacio de trabajo",
     "noApprovalSupportBadge": "Sin aprobaciones de herramientas",
-    "noApprovalSupportWarning": "Este agente se ejecuta sin aprobaciones interactivas de herramientas en el chat en línea.",
+    "noApprovalSupportWarning": "Este agente se ejecuta sin aprobaciones interactivas de herramientas en el chat rápido.",
     "renameLookupTimedOut": "Se agotó el tiempo de búsqueda de cambios de nombre. Es posible que no se muestren movimientos de archivos antiguos.",
     "renameLimitExceeded": "Demasiados archivos modificados para rastrear todos los cambios de nombre.",
-    "largeDiffDisabled": "El chat en línea no está disponible en diffs grandes truncados.",
-    "drawerTitle": "Chats en línea",
+    "largeDiffDisabled": "El chat rápido no está disponible en diffs grandes truncados.",
+    "drawerTitle": "Chats rápidos",
     "anchoredGroup": "Anclados",
     "unanchoredGroup": "Desanclados",
     "originalDeletedGroup": "Original / Líneas eliminadas",

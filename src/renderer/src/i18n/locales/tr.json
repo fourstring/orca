@@ -26791,7 +26791,7 @@
       "5468defe61": "Tüm projeleri daralt veya genişlet",
       "botItemBack": "Öğelere dön",
       "pageSearch": "Bu sayfada ara",
-      "editorOpenInlineChat": "Satır içi sohbeti aç"
+      "editorOpenInlineChat": "Hızlı sohbeti aç"
     },
     "group": {
       "global": "Genel",
@@ -31590,10 +31590,10 @@
     "toDo": "Yapılacak"
   },
   "inlineChat": {
-    "openAction": "Satır içi sohbet",
+    "openAction": "Hızlı sohbet",
     "openTooltip": "Bu seçim hakkında bir ajana sor",
-    "shortcutTitle": "Satır içi sohbeti aç",
-    "shortcutDescription": "Geçerli düzenleyici seçimine sabitlenmiş bir satır içi sohbet aç",
+    "shortcutTitle": "Hızlı sohbeti aç",
+    "shortcutDescription": "Geçerli düzenleyici seçimine sabitlenmiş bir hızlı sohbet aç",
     "newThread": "Yeni konu",
     "renameThread": "Konuyu yeniden adlandır",
     "renamePlaceholder": "Konu başlığı",
@@ -31602,7 +31602,7 @@
     "deleteRefused": "Silmeden önce etkin turun bitmesini bekleyin.",
     "threadCount_one": "{{count}} konu",
     "threadCount_other": "{{count}} konu",
-    "noThreads": "Henüz satır içi sohbet yok",
+    "noThreads": "Henüz hızlı sohbet yok",
     "fromCommit": "{{sha}} konumundan",
     "close": "Kapat",
     "minimize": "Küçült",
@@ -31610,11 +31610,11 @@
     "foreignWorktreeBanner": "Başka bir çalışma alanında başlatıldı. Yanıtlar, özgün konuşmadan salt okunur bağlam içerir.",
     "branchInWorkspaceAction": "Bu çalışma alanında dallandır",
     "noApprovalSupportBadge": "Araç onayı yok",
-    "noApprovalSupportWarning": "Bu ajan satır içi sohbette etkileşimli araç onayları olmadan çalışır.",
+    "noApprovalSupportWarning": "Bu ajan hızlı sohbette etkileşimli araç onayları olmadan çalışır.",
     "renameLookupTimedOut": "Yeniden adlandırma araması zaman aşımına uğradı. Bazı eski dosya taşımaları gösterilmeyebilir.",
     "renameLimitExceeded": "Tüm yeniden adlandırmaları izlemek için çok fazla değişen dosya var.",
-    "largeDiffDisabled": "Kesilmiş büyük diff görünümlerinde satır içi sohbet kullanılamaz.",
-    "drawerTitle": "Satır içi sohbetler",
+    "largeDiffDisabled": "Kesilmiş büyük diff görünümlerinde hızlı sohbet kullanılamaz.",
+    "drawerTitle": "Hızlı sohbetler",
     "anchoredGroup": "Sabitlenmiş",
     "unanchoredGroup": "Sabitlenmemiş",
     "originalDeletedGroup": "Özgün / Silinen satırlar",
