@@ -1,7 +1,7 @@
 import { filePreviewForPath } from '../../../../../shared/file-preview/file-preview-kind'
 import { isSvgFilePath } from '../../../../../shared/file-preview/svg-document'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
-import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/inline-chat-store-types'
+import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/store-types'
 
 const ALLOWED_INLINE_CHAT_OPEN_FILE_MODES = new Set<OpenFile['mode']>([
   'edit',

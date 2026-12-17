@@ -18,7 +18,7 @@ import {
 import type { WorktreeOperationRouteState } from '@/lib/workspace/ownership/worktree-operation-route'
 import { resolveInlineChatCanonicalHostId } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
-import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/inline-chat-store-types'
+import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/store-types'
 import { selectDetectedWorktreesByRepo } from '@/store/workspaces/catalog/workspace-record-fields'
 import {
   isOpenFileEligibleForInlineChat,

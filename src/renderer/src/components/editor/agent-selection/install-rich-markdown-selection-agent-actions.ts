@@ -17,7 +17,7 @@ import {
   registerInlineChatSurface,
   type InlineChatSurfaceRegistrationDescriptor,
   type InlineChatSurfaceRegistrationHandle
-} from '@/components/inline-chat/inline-chat-surface-registry'
+} from '@/components/inline-chat/surface-registry'
 import {
   buildRichMarkdownInlineChatOffer,
   captureVerifiedRichMarkdownInlineChatSelection,

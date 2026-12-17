@@ -5,7 +5,7 @@ import {
   registerInlineChatSurface,
   type InlineChatSurfaceRegistrationDescriptor,
   type VerifiedInlineChatSelectionTarget
-} from '@/components/inline-chat/inline-chat-surface-registry'
+} from '@/components/inline-chat/surface-registry'
 import { getInlineChatCopy } from '@/i18n/inline-chat-copy'
 import { useAppStore } from '@/store/index'
 import type { FloatingInlineChatOffer } from './editor-selection-agent-menu-state'

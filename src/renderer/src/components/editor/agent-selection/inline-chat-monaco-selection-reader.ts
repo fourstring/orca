@@ -1,7 +1,7 @@
 import type { InlineChatLineRange } from '../../../../../shared/inline-chat/inline-chat-types'
 import { MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES } from '../../../../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
 import { isUtf8ByteLengthWithinLimit } from '../../../../../shared/text/utf8-byte-limits'
-import type { InlineChatAnchorRect } from '@/store/slices/inline-chat/inline-chat-store-types'
+import type { InlineChatAnchorRect } from '@/store/slices/inline-chat/store-types'
 import { projectSourceRangeToMarkdownAnchor } from '@/components/inline-chat/markdown/markdown-inline-anchor-mapper'
 import {
   hasFastMonacoPrimaryInlineChatSelection,

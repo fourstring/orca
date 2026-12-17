@@ -3,8 +3,8 @@ import { createNonSecureContextUuid } from '../../../../../shared/identifiers/no
 import { MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES } from '../../../../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
 import { isUtf8ByteLengthWithinLimit } from '../../../../../shared/text/utf8-byte-limits'
 import { useAppStore } from '@/store/index'
-import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/inline-chat-store-types'
-import type { VerifiedInlineChatSelectionTarget } from '@/components/inline-chat/inline-chat-surface-registry'
+import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/store-types'
+import type { VerifiedInlineChatSelectionTarget } from '@/components/inline-chat/surface-registry'
 import type { FloatingInlineChatOffer } from './editor-selection-agent-menu-state'
 import type { CapturedInlineChatSelection } from './inline-chat-monaco-selection-reader'
 import {

@@ -1,7 +1,7 @@
 import type { Editor as TipTapEditor } from '@tiptap/react'
 import { MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES } from '../../../../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
 import { isUtf8ByteLengthWithinLimit } from '../../../../../shared/text/utf8-byte-limits'
-import type { VerifiedInlineChatSelectionTarget } from '@/components/inline-chat/inline-chat-surface-registry'
+import type { VerifiedInlineChatSelectionTarget } from '@/components/inline-chat/surface-registry'
 import { flushPendingEditorBuffer } from '@/components/editor/save/flush/editor-pending-flush'
 import { getRelativePathInsideRoot } from '@/lib/path'
 import {

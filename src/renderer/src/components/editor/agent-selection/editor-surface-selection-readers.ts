@@ -12,7 +12,7 @@ import {
   type SelectionAnchorRect
 } from './editor-selection-agent-menu-state'
 import { formatCrossWindowEditorSelection } from './format-cross-window-editor-selection'
-import type { InlineChatDiffLayout } from '@/components/inline-chat/inline-chat-surface-registry'
+import type { InlineChatDiffLayout } from '@/components/inline-chat/surface-registry'
 import type { InlineChatSelectionContext } from './inline-chat-selection-eligibility'
 
 export {

@@ -4,10 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import type { InlineChatCopy } from '@/i18n/inline-chat-copy'
 import type { Translate } from '@/i18n/use-translate'
-import type {
-  InlineChatDrawerAnchorItem,
-  InlineChatDrawerBusyAction
-} from './inline-chat-drawer-types'
+import type { InlineChatDrawerAnchorItem, InlineChatDrawerBusyAction } from './drawer-types'
 import { InlineChatFileDrawerAnchorCard } from './InlineChatFileDrawerAnchorCard'
 
 function preventSelectionLossOnMouseDown(event: React.MouseEvent): void {

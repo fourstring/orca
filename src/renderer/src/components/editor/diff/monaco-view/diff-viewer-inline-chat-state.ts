@@ -6,12 +6,12 @@ import {
 } from '../../../../../../shared/source-control/diff/large-diff-render-limit'
 import type { InlineChatEligibilityStoreState } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
 import type { DiffViewerSelectionMeta } from '../../agent-selection/install-editor-selection-agent-actions'
-import { useInlineChatEligibilityStoreState } from '@/components/inline-chat/inline-chat-floating-workspace-path'
+import { useInlineChatEligibilityStoreState } from '@/components/inline-chat/floating-workspace-path'
 import {
   useMonacoInlineChatAnchors,
   type MonacoInlineChatAnchorEditor
-} from '@/components/inline-chat/surfaces/use-monaco-inline-chat-anchors'
-import { registerInlineChatSurface } from '@/components/inline-chat/inline-chat-surface-registry'
+} from '@/components/inline-chat/surfaces/use-monaco-anchors'
+import { registerInlineChatSurface } from '@/components/inline-chat/surface-registry'
 import type {
   DiffContent,
   FileContent
@@ -20,7 +20,7 @@ import {
   publishRenderedDiffLimit,
   cancelDiffReveal,
   unpublishRenderedDiffLimit
-} from '@/components/inline-chat/inline-chat-diff-limit-registry'
+} from '@/components/inline-chat/diff-limit-registry'
 import { useAppStore } from '@/store/index'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import {

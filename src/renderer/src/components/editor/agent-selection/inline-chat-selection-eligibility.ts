@@ -16,8 +16,8 @@ import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import {
   buildInlineChatFileResolutionKey,
   type InlineChatSectionOwner
-} from '@/store/slices/inline-chat/inline-chat-store-keys'
-import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/inline-chat-store-types'
+} from '@/store/slices/inline-chat/store-keys'
+import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/store-types'
 import type { AppState } from '@/store/types'
 import { resolveEffectiveDirtySource } from './inline-chat-effective-dirty-source'
 import {

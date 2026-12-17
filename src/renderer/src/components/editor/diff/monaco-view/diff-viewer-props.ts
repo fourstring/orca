@@ -1,14 +1,11 @@
 import type { WorkspaceResource } from '@/lib/workspace/ownership/workspace-copy-owner'
 import type { editor } from 'monaco-editor'
 import { ScrollType } from 'monaco-editor/esm/vs/editor/common/standalone/standaloneEnums.js'
-import {
-  cancelDiffReveal,
-  settleDiffReveal
-} from '@/components/inline-chat/inline-chat-diff-limit-registry'
+import { cancelDiffReveal, settleDiffReveal } from '@/components/inline-chat/diff-limit-registry'
 import type {
   InlineChatRevealAnchorRequest,
   InlineChatRevealAnchorOutcome
-} from '@/components/inline-chat/inline-chat-reveal-contract'
+} from '@/components/inline-chat/reveal-contract'
 import { COMBINED_DIFF_VIEWPORT_SELECTOR } from '../../combined-diff/scroll-viewport/combined-diff-viewport'
 import type { InlineChatEligibilityStoreState } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
 import type { FileContent } from '@/components/editor/loading/editor-panel-content-types'

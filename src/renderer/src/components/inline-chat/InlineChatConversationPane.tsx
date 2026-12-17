@@ -43,7 +43,7 @@ import { useAppStore } from '@/store'
 import {
   changeInlineChatComposer,
   recoverInlineChatEdit
-} from '@/store/slices/inline-chat/inline-chat-composer-lifetime'
+} from '@/store/slices/inline-chat/composer-lifetime'
 import { useStructuredAgentSessionHostExecution } from '@/components/native-chat/session/status/structured-agent-session-status-hooks'
 import { useStructuredAgentSessionDeliveryNotices } from '@/components/native-chat/session/structured/delivery/use-structured-agent-session-delivery-notices'
 import { useStructuredAgentSession } from '@/components/native-chat/session/structured/use-structured-agent-session'
@@ -62,11 +62,11 @@ import { getInlineChatCopy } from '@/i18n/inline-chat-copy'
 import { structuredAgentLabel } from '@/lib/agent-session/launch/structured-agent-session-launch-label'
 import { useManagedRuntimeInstall } from '@/runtime/hosts/installation/use-managed-runtime-install'
 import { getRuntimeEnvironmentRevision } from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
-import type { InlineChatFloatingWindowState } from '@/store/slices/inline-chat/inline-chat-store-types'
+import type { InlineChatFloatingWindowState } from '@/store/slices/inline-chat/store-types'
 import { InlineChatComposer } from './InlineChatComposer'
-import { inlineChatBoundaryKey } from './inline-chat-floating-owner'
-import { useInlineChatForkSurface } from './inline-chat-floating-fork-mutation'
-import { updateInlineChatComposer } from './inline-chat-send'
+import { inlineChatBoundaryKey } from './floating-owner'
+import { useInlineChatForkSurface } from './floating-fork-mutation'
+import { updateInlineChatComposer } from './send'
 import { InlineChatQueuedEdit } from './InlineChatQueuedEdit'
 
 export type InlineChatConversationProps = {

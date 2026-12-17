@@ -47,7 +47,7 @@ import type {
   InlineChatRevealAnchorHandler,
   InlineChatRevealAnchorOutcome,
   InlineChatRevealAnchorRequest
-} from '@/components/inline-chat/inline-chat-reveal-contract'
+} from '@/components/inline-chat/reveal-contract'
 import { COMBINED_DIFF_VIEWPORT_SELECTOR } from '../../combined-diff/scroll-viewport/combined-diff-viewport'
 import { getCombinedDiffViewportMonitor } from '../../combined-diff/scroll-viewport/use-combined-diff-lsp-viewport-gate'
 

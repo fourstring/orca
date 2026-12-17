@@ -15,8 +15,8 @@ import {
   buildInlineChatThreadTree,
   getInlineChatAnchorOriginInfo,
   getInlineChatUnanchoredReasonCopy
-} from './inline-chat-thread-tree'
-import { useInlineChatWindowHeaderActions } from './inline-chat-window-header-actions'
+} from './thread-tree'
+import { useInlineChatWindowHeaderActions } from './window-header-actions'
 import {
   InlineChatWindowHeaderSwitcher,
   type InlineChatWindowHeaderBusyAction

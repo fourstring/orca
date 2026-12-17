@@ -14,7 +14,7 @@ import {
   type FileContent
 } from '@/components/editor/loading/editor-panel-content-types'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
-import { serializeInlineChatViewTargetKey } from '@/store/slices/inline-chat/inline-chat-store-keys'
+import { serializeInlineChatViewTargetKey } from '@/store/slices/inline-chat/store-keys'
 import {
   isStaleLiveDraftWithinByteLimit,
   type DiffContentTargetFreshness,

@@ -57,7 +57,7 @@ import { createStructuredChatSleptAtSlice } from '../slices/agent-status/structu
 import { createStructuredChatCompanionWritesSlice } from '../slices/agent-status/structured-sessions/structured-chat-companion-writes'
 import { createWorkspaceAttentionSlice } from '../slices/workspace-attention/workspace-attention-slice'
 import { createEphemeralVmLifecycleSlice } from '../slices/ephemeral-vm/ephemeral-vm-lifecycle'
-import { createInlineChatSlice } from '../slices/inline-chat/inline-chat-store'
+import { createInlineChatSlice } from '../slices/inline-chat/store'
 import '@/i18n/i18n'
 import { withEditorBufferRecords } from '../slices/editor/buffers/editor-buffer-record-lifecycle'
 import { withAgentConversationRetention } from '../slices/agent-status/conversation/agent-conversation-retention'

@@ -14,8 +14,8 @@ import {
 import type {
   InlineChatRevealAnchorRequest,
   InlineChatRevealAnchorOutcome
-} from '@/components/inline-chat/inline-chat-reveal-contract'
-import { registerInlineChatSurface } from '@/components/inline-chat/inline-chat-surface-registry'
+} from '@/components/inline-chat/reveal-contract'
+import { registerInlineChatSurface } from '@/components/inline-chat/surface-registry'
 import { DiffNotesSendMenu } from '../../diff/review/DiffNotesSendMenu'
 import { diffSectionPreviewTarget } from '../../diff/sections/diff-section-preview'
 import type { DiffSection } from '../../diff/sections/diff-section-types'

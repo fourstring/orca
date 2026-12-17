@@ -25,23 +25,20 @@ import {
   resolveEditorPanelInlineChatDrawerTarget,
   type InlineChatDrawerBaselineKeyCache,
   type InlineChatDrawerDraftLimitCache
-} from './inline-chat-file-drawer-targets'
+} from './file-drawer-targets'
 import {
   inlineChatSourceKey,
   registerInlineChatSources,
   selectScopedEditorDraftsForOpenFile
-} from '@/store/slices/inline-chat/inline-chat-draft-source'
-import { useInlineChatProjectionPairing } from './inline-chat-floating-workspace-path'
-import { selectEffectiveDiffModifiedContent } from './inline-chat-drawer-diff-limit'
-import {
-  lookupRenderedDiffLimitState,
-  subscribeRenderedDiffLimit
-} from './inline-chat-diff-limit-registry'
-import type { InlineChatRevealAnchorHandler } from './inline-chat-reveal-contract'
-import type { InlineChatDrawerControllerParams } from './inline-chat-drawer-types'
+} from '@/store/slices/inline-chat/draft-source'
+import { useInlineChatProjectionPairing } from './floating-workspace-path'
+import { selectEffectiveDiffModifiedContent } from './drawer-diff-limit'
+import { lookupRenderedDiffLimitState, subscribeRenderedDiffLimit } from './diff-limit-registry'
+import type { InlineChatRevealAnchorHandler } from './reveal-contract'
+import type { InlineChatDrawerControllerParams } from './drawer-types'
 import { InlineChatFileDrawer } from './InlineChatFileDrawer'
-import { useInlineChatDrawerController } from './use-inline-chat-drawer-controller'
-import { useInlineChatProjectionSource } from './use-inline-chat-floating-projection'
+import { useInlineChatDrawerController } from './use-drawer-controller'
+import { useInlineChatProjectionSource } from './use-floating-projection'
 
 const DIFF_LIMIT_DRAFT_SETTLE_MS = 150
 const EMPTY_INLINE_CHAT_FILE_RESOLUTIONS: InlineChatEligibilityStoreState['inlineChatFileResolutions'] =

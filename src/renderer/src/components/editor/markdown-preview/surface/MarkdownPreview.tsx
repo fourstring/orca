@@ -16,7 +16,7 @@ import { useMarkdownPreviewDocumentSearch } from '../search/use-markdown-preview
 import type { VirtualMarkdownPreviewNavigation } from '../viewport/use-markdown-preview-navigation'
 import { useMarkdownPreviewViewport } from '../viewport/use-markdown-preview-viewport'
 import { useMarkdownPreviewSelectionAgentActions } from '../../agent-selection/install-editor-selection-agent-actions'
-import { useMarkdownPreviewInlineChatAnchors } from '@/components/inline-chat/surfaces/use-markdown-preview-inline-chat-anchors'
+import { useMarkdownPreviewInlineChatAnchors } from '@/components/inline-chat/surfaces/use-markdown-preview-anchors'
 
 const EMPTY_MARKDOWN_DOCUMENTS: MarkdownDocument[] = []
 

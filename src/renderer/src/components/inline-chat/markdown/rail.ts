@@ -3,44 +3,35 @@ import { LOCAL_EXECUTION_HOST_ID } from '../../../../../shared/execution-host/ex
 import type { ResolvedInlineAnchor } from '../../../../../shared/inline-chat/inline-chat-types'
 import { useLatestHandler } from '@/lib/use-latest-handler'
 import { useAppStore } from '@/store/index'
-import { projectInlineChatAnchorsForBuffer } from '../inline-chat-buffer-projection'
-import { useDebouncedLiveBufferText } from '../inline-chat-drawer-anchor-groups'
-import {
-  focusedInlineChatEditor,
-  isInlineChatFrontOwner
-} from '../inline-chat-drawer-floating-guard'
-import { computeMemoizedMutableInlineChatBaselineKey } from '../inline-chat-drawer-baseline-cache'
+import { projectInlineChatAnchorsForBuffer } from '../buffer-projection'
+import { useDebouncedLiveBufferText } from '../drawer-anchor-groups'
+import { focusedInlineChatEditor, isInlineChatFrontOwner } from '../drawer-floating-guard'
+import { computeMemoizedMutableInlineChatBaselineKey } from '../drawer-baseline-cache'
 import {
   inspectResolvedInlineChatBaseline,
   readReadyInlineChatEntryGeneration
-} from '../inline-chat-drawer-load-coordinator'
+} from '../drawer-load-coordinator'
 import {
   resolveMonacoInlineChatTarget,
   type MonacoInlineChatTargetInput
-} from '../inline-chat-drawer-rename-paths'
+} from '../drawer-rename-paths'
 import {
   useInlineChatEligibilityStoreState,
   useInlineChatHostSupport
-} from '../inline-chat-floating-workspace-path'
-import {
-  getInlineChatRevealRange,
-  type InlineChatRevealAnchorHandler
-} from '../inline-chat-reveal-contract'
-import { registerInlineChatSurface } from '../inline-chat-surface-registry'
+} from '../floating-workspace-path'
+import { getInlineChatRevealRange, type InlineChatRevealAnchorHandler } from '../reveal-contract'
+import { registerInlineChatSurface } from '../surface-registry'
 import {
   dispatchMonacoBadgeClick,
   doesFloatingWindowMatchMonacoTarget
-} from '../use-inline-chat-drawer-requests'
-import {
-  useInlineChatDrawerSideSync,
-  useInlineChatRepoSubscription
-} from '../use-inline-chat-drawer-side-sync'
+} from '../use-drawer-requests'
+import { useInlineChatDrawerSideSync, useInlineChatRepoSubscription } from '../use-drawer-side-sync'
 import {
   syncGlyphBadgeEntry,
   type MountedGlyphBadgeEntry,
   type MonacoInlineChatLineBadge
-} from '../surfaces/monaco-inline-chat-anchor-geometry'
-import type { MonacoInlineChatBadgeClickPayload } from '../surfaces/monaco-inline-chat-anchor-overlay'
+} from '../surfaces/monaco-anchor-geometry'
+import type { MonacoInlineChatBadgeClickPayload } from '../surfaces/monaco-anchor-overlay'
 
 export type MarkdownChatProps = {
   inlineChatDisabled?: boolean

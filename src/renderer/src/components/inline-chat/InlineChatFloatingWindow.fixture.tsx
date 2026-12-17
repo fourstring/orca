@@ -13,8 +13,8 @@ import {
   clampInlineChatFloatingGeometry,
   type InlineChatFloatingGeometry,
   type InlineChatFloatingViewport
-} from '@/store/slices/inline-chat/inline-chat-store-keys'
-import type { InlineChatAnchorRect } from '@/store/slices/inline-chat/inline-chat-store-types'
+} from '@/store/slices/inline-chat/store-keys'
+import type { InlineChatAnchorRect } from '@/store/slices/inline-chat/store-types'
 import { InlineChatFloatingWindow } from './InlineChatFloatingWindow'
 
 const noop = (): void => {}

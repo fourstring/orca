@@ -57,7 +57,7 @@ import {
 import type { MarkdownPreviewDocumentClient } from '../document-worker/markdown-preview-document-client'
 import { revealMarkdownNavigationDetails } from '../../markdown/navigation/markdown-navigation-details'
 import type { ResolvedInlineAnchor } from '../../../../../../shared/inline-chat/inline-chat-types'
-import { getInlineChatRevealRange } from '@/components/inline-chat/inline-chat-reveal-contract'
+import { getInlineChatRevealRange } from '@/components/inline-chat/reveal-contract'
 
 export { previewSourceOwner, previewSourceRow }
 export type PreviewAnchorTarget = { element: HTMLElement; inline: Range | null }

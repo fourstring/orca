@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { InlineChatCopy } from '@/i18n/inline-chat-copy'
 import { cn } from '@/lib/class-names'
-import type { InlineChatThreadTreeRow } from './inline-chat-thread-tree'
+import type { InlineChatThreadTreeRow } from './thread-tree'
 
 const VISUAL_DEPTH_INDENT_CLASSES = ['pl-0.5', 'pl-3', 'pl-5.5', 'pl-8', 'pl-10.5'] as const
 

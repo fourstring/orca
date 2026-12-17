@@ -5,10 +5,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import type { InlineChatCopy } from '@/i18n/inline-chat-copy'
 import type { Translate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
-import type {
-  InlineChatAnchorOriginInfo,
-  InlineChatThreadTreeModel
-} from './inline-chat-thread-tree'
+import type { InlineChatAnchorOriginInfo, InlineChatThreadTreeModel } from './thread-tree'
 import {
   InlineChatLiveStateIndicator,
   InlineChatWindowHeaderTreeRow

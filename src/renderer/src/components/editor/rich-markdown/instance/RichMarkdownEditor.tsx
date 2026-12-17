@@ -35,7 +35,7 @@ import {
   buildRichMarkdownAgentSelectionOptions,
   useRichMarkdownInlineChatAnchors,
   type RichMarkdownEditorProps
-} from '@/components/inline-chat/surfaces/use-rich-markdown-inline-chat-anchors'
+} from '@/components/inline-chat/surfaces/use-rich-markdown-anchors'
 import { useRichMarkdownAgentSelection } from '../../agent-selection/install-editor-selection-agent-actions'
 import { useTranslate } from '@/i18n/use-translate'
 

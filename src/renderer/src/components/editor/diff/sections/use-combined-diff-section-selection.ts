@@ -10,9 +10,9 @@ import {
   captureCombinedSectionSource,
   readCombinedSectionSource
 } from '../../loading/editor-panel-content-types'
-import { useInlineChatEligibilityStoreState } from '@/components/inline-chat/inline-chat-floating-workspace-path'
-import { resolveMonacoInlineChatTarget } from '@/components/inline-chat/inline-chat-drawer-rename-paths'
-import { computeMemoizedMutableInlineChatBaselineKey } from '@/components/inline-chat/inline-chat-drawer-baseline-cache'
+import { useInlineChatEligibilityStoreState } from '@/components/inline-chat/floating-workspace-path'
+import { resolveMonacoInlineChatTarget } from '@/components/inline-chat/drawer-rename-paths'
+import { computeMemoizedMutableInlineChatBaselineKey } from '@/components/inline-chat/drawer-baseline-cache'
 import type { InlineChatSectionDrawerProps } from '@/components/inline-chat/InlineChatSectionDrawer'
 import {
   useDiffEditorEffectiveSideBySide,
@@ -24,8 +24,8 @@ import {
   PRDiffInlineChatContext,
   usePendingSectionReveal
 } from './diff-section-item-props'
-import type { InlineChatRevealAnchorRequest } from '@/components/inline-chat/inline-chat-reveal-contract'
-import { areInlineChatViewTargetsEqual } from '@/store/slices/inline-chat/inline-chat-state-equality'
+import type { InlineChatRevealAnchorRequest } from '@/components/inline-chat/reveal-contract'
+import { areInlineChatViewTargetsEqual } from '@/store/slices/inline-chat/state-equality'
 import { useDiffViewerSelection } from '../../agent-selection/install-editor-selection-agent-actions'
 import type { DiffSection } from './diff-section-types'
 

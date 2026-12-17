@@ -5,19 +5,19 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import type { InlineChatCopy } from '@/i18n/inline-chat-copy'
 import type { Translate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
-import { normalizeInlineChatFileKeyPath } from '@/store/slices/inline-chat/inline-chat-store-keys'
+import { normalizeInlineChatFileKeyPath } from '@/store/slices/inline-chat/store-keys'
 import {
   formatInlineChatAnchorLineRange,
   getHighestPriorityInlineChatLiveState,
   getInlineChatAnchorOriginInfo,
   getInlineChatUnanchoredReasonCopy
-} from './inline-chat-thread-tree'
-import { pickPreferredInlineChatThreadTitle } from './inline-chat-reveal-contract'
+} from './thread-tree'
+import { pickPreferredInlineChatThreadTitle } from './reveal-contract'
 import { InlineChatLiveStateIndicator } from './InlineChatWindowHeaderTreeRow'
 import type {
   InlineChatDrawerAnchorItem,
   InlineChatDrawerBusyAction
-} from './use-inline-chat-drawer-controller'
+} from './use-drawer-controller'
 
 const MAX_SNAPSHOT_LINES = 3
 const MAX_SNAPSHOT_CHARS = 320

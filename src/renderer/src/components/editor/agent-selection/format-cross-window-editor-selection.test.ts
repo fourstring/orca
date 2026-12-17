@@ -11,14 +11,11 @@ import { useAppStore } from '@/store/index'
 import { makeOpenFile } from '@/store/slices/editor/types/open-file.test-fixture'
 import { makeWorktree } from '@/store/slices/worktrees/worktree.test-fixture'
 import { useSectionDraftSources } from '@/components/inline-chat/InlineChatSectionDrawer'
-import { canSubmitInlineChatDraft } from '@/components/inline-chat/inline-chat-submit-selection'
-import {
-  submitInlineChat,
-  updateInlineChatComposer
-} from '@/components/inline-chat/inline-chat-send'
-import { useInlineChatFloatingOwner } from '@/components/inline-chat/inline-chat-floating-owner'
-import { focusedInlineChatEditor } from '@/components/inline-chat/inline-chat-drawer-floating-guard'
-import { moveInlineChatComposer } from '@/store/slices/inline-chat/inline-chat-composer-lifetime'
+import { canSubmitInlineChatDraft } from '@/components/inline-chat/submit-selection'
+import { submitInlineChat, updateInlineChatComposer } from '@/components/inline-chat/send'
+import { useInlineChatFloatingOwner } from '@/components/inline-chat/floating-owner'
+import { focusedInlineChatEditor } from '@/components/inline-chat/drawer-floating-guard'
+import { moveInlineChatComposer } from '@/store/slices/inline-chat/composer-lifetime'
 import { openUncommittedEntry } from '@/components/right-sidebar/source-control/listing/open-uncommitted-entry'
 import { buildSubmoduleChildEntry } from '@/components/right-sidebar/source-control/listing/submodule-expansion'
 import { useEditorContentChangeHandler } from '../model-lifetime/buffer-text/use-editor-content-change-handler'
@@ -27,13 +24,13 @@ import { fileRepositoryHead } from './inline-chat-view-target-derivation'
 import {
   useInlineChatFloatingProjection,
   useInlineChatProjectionSource
-} from '@/components/inline-chat/use-inline-chat-floating-projection'
-import { registerInlineChatSurface } from '@/components/inline-chat/inline-chat-surface-registry'
-import { FIXTURE_UNANCHORED_ITEMS } from '@/components/inline-chat/inline-chat-drawer-data.test-fixture'
-import { useInlineChatDrawerController } from '@/components/inline-chat/use-inline-chat-drawer-controller'
+} from '@/components/inline-chat/use-floating-projection'
+import { registerInlineChatSurface } from '@/components/inline-chat/surface-registry'
+import { FIXTURE_UNANCHORED_ITEMS } from '@/components/inline-chat/drawer-data.test-fixture'
+import { useInlineChatDrawerController } from '@/components/inline-chat/use-drawer-controller'
 import { replaceRuntimeEnvironmentRevisions } from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
 import type { InlineChatSectionDrawerProps } from '@/components/inline-chat/InlineChatSectionDrawer'
-import { resolveEditorPanelInlineChatDrawerTarget } from '@/components/inline-chat/inline-chat-file-drawer-targets'
+import { resolveEditorPanelInlineChatDrawerTarget } from '@/components/inline-chat/file-drawer-targets'
 import { useCombinedDiffSectionSelection } from '../diff/sections/use-combined-diff-section-selection'
 import {
   captureCombinedSectionSource,

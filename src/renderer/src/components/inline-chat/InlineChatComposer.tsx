@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUp, Loader2, Square } from 'lucide-react'
-import { useInlineChatCommandSupport } from './inline-chat-floating-workspace-path'
+import { useInlineChatCommandSupport } from './floating-workspace-path'
 import { isMacPlatform } from '@/components/native-chat/pane/routing/native-chat-shortcut'
 import {
   agentChatPermissionModes,
@@ -43,19 +43,19 @@ import { structuredAgentAcceptsImages } from '@/runtime/native-chat/agent-catalo
 import { readModelMenuCatalog } from '@/runtime/native-chat/model-catalogs/model-menu-catalog-read'
 import { readRuntimeStatuses } from '@/store/slices/runtime-status/views/runtime-status-owner'
 import { useAppStore } from '@/store'
-import { changeInlineChatPaths } from '@/store/slices/inline-chat/inline-chat-state-equality'
+import { changeInlineChatPaths } from '@/store/slices/inline-chat/state-equality'
 import { useRuntimeHostStatusViewSelector } from '@/store/slices/runtime-status/views/use-runtime-status-view'
 import type {
   InlineChatComposerState,
   InlineChatFloatingWindowState
-} from '@/store/slices/inline-chat/inline-chat-store-types'
+} from '@/store/slices/inline-chat/store-types'
 import {
   inlineChatCommandError,
   rememberInlineChatSelection,
   submitInlineChat,
   updateInlineChatComposer
-} from './inline-chat-send'
-import { isInlineChatCurrent } from './inline-chat-floating-owner'
+} from './send'
+import { isInlineChatCurrent } from './floating-owner'
 
 type ComposerProps = {
   win: InlineChatFloatingWindowState

@@ -11,16 +11,16 @@ import { getInlineChatCopy } from '@/i18n/inline-chat-copy'
 import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import { displayIpcErrorMessage } from '@/runtime/errors/ipc-error'
-import type { InlineChatAnchorRect } from '@/store/slices/inline-chat/inline-chat-store-types'
+import type { InlineChatAnchorRect } from '@/store/slices/inline-chat/store-types'
 import {
   countInlineChatThreads,
   getHighestPriorityInlineChatLiveStateForAnchors
-} from './inline-chat-thread-tree'
+} from './thread-tree'
 import type {
   InlineChatDrawerAnchorItem,
   InlineChatDrawerBusyAction,
   InlineChatDrawerReanchorOutcome
-} from './inline-chat-drawer-types'
+} from './drawer-types'
 import { InlineChatFileDrawerBanners, InlineChatFileDrawerBody } from './InlineChatFileDrawerBody'
 
 export type {

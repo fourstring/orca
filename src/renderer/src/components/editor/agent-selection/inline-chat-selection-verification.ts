@@ -5,7 +5,7 @@ import type {
   InlineChatViewTarget
 } from '../../../../../shared/inline-chat/inline-chat-types'
 import { flushPendingEditorBuffer } from '@/components/editor/save/flush/editor-pending-flush'
-import { buildInlineChatDirtyBufferPayload } from '@/components/inline-chat/inline-chat-buffer-projection'
+import { buildInlineChatDirtyBufferPayload } from '@/components/inline-chat/buffer-projection'
 import { useAppStore } from '@/store/index'
 import {
   doesInlineChatDisplayedContentMatchSource,
@@ -17,20 +17,20 @@ import {
   findInlineChatSource,
   inlineChatSourceKey,
   isCurrentInlineChatSection
-} from '@/store/slices/inline-chat/inline-chat-draft-source'
+} from '@/store/slices/inline-chat/draft-source'
 import { getRuntimeEnvironmentRevision } from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
 import { resolveInlineChatRpcTarget } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import { publishedIndexOid } from '../loading/editor-panel-content-types'
 import {
   normalizeInlineChatFileKeyPath,
   sameSectionOwner
-} from '@/store/slices/inline-chat/inline-chat-store-keys'
+} from '@/store/slices/inline-chat/store-keys'
 import type { AppState } from '@/store/types'
 import {
   EMPTY_EDITOR_BUFFER_VIEW_INDEX,
   type EditorBufferViewIndex
 } from '@/store/slices/editor/buffers/editor-buffer-views'
-import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/inline-chat-store-types'
+import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/store-types'
 import {
   resolveInlineChatSelectionEligibility,
   type ResolvedInlineChatSelectionEligibility

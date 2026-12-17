@@ -12,8 +12,8 @@ import { getInlineChatCopy } from '@/i18n/inline-chat-copy'
 import { useTranslate } from '@/i18n/use-translate'
 import { requireInlineChatRpcTarget } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import { useAppStore } from '@/store'
-import { resolveFloatingWindowResolutionTarget } from '@/store/slices/inline-chat/inline-chat-store-keys'
-import type { InlineChatFloatingWindowState } from '@/store/slices/inline-chat/inline-chat-store-types'
+import { resolveFloatingWindowResolutionTarget } from '@/store/slices/inline-chat/store-keys'
+import type { InlineChatFloatingWindowState } from '@/store/slices/inline-chat/store-types'
 import { InlineChatFloatingWindow } from './InlineChatFloatingWindow'
 import { InlineChatWindowHeader } from './InlineChatWindowHeader'
 import {
@@ -21,15 +21,15 @@ import {
   useInlineChatFloatingOwner,
   inlineChatOperationId,
   isInlineChatCurrent
-} from './inline-chat-floating-owner'
-import { formatInlineChatLineRange } from './inline-chat-thread-tree'
-import { canSubmitInlineChatDraft, isCurrentInlineChatDraft } from './inline-chat-submit-selection'
+} from './floating-owner'
+import { formatInlineChatLineRange } from './thread-tree'
+import { canSubmitInlineChatDraft, isCurrentInlineChatDraft } from './submit-selection'
 import {
   buildInlineChatBranchAgentFields,
   extractInlineChatActionError,
   runInlineChatForkMutation
-} from './inline-chat-floating-fork-mutation'
-import { useInlineChatFloatingProjection } from './use-inline-chat-floating-projection'
+} from './floating-fork-mutation'
+import { useInlineChatFloatingProjection } from './use-floating-projection'
 
 const Conversation = lazy(async () => ({
   default: (await import('./InlineChatConversationPane')).InlineChatConversationPane

@@ -17,31 +17,31 @@ import {
   MIN_INLINE_CHAT_FLOATING_WIDTH,
   type InlineChatFloatingGeometry,
   type InlineChatFloatingViewport
-} from '@/store/slices/inline-chat/inline-chat-store-keys'
-import type { InlineChatAnchorRect } from '@/store/slices/inline-chat/inline-chat-store-types'
+} from '@/store/slices/inline-chat/store-keys'
+import type { InlineChatAnchorRect } from '@/store/slices/inline-chat/store-types'
 import {
   measureInlineChatFloatingSurfaceMetrics,
   useInlineChatFloatingSurfaceMetrics
-} from './inline-chat-floating-window-container'
+} from './floating-window-container'
 import {
   useInlineChatEnclosingDialogClose,
   useInlineChatEnclosingDialogLatch,
   useInlineChatOverlayOwnership
-} from './inline-chat-floating-window-overlay-ownership'
+} from './floating-window-overlay-ownership'
 import {
   INLINE_CHAT_RESIZE_HANDLES,
   readInlineChatViewport,
   shouldCloseInlineChatOnEscape
-} from './inline-chat-floating-window-interaction'
+} from './floating-window-interaction'
 import {
   resolveInlineChatFloatingGeometry,
   resolveInlineChatSizeLimits,
   type InlineChatFloatingBounds
-} from './inline-chat-floating-window-layout'
+} from './floating-window-layout'
 import {
   useInlineChatFloatingPointerInteraction,
   type InlineChatPointerGeometryCommit
-} from './inline-chat-floating-window-pointer'
+} from './floating-window-pointer'
 
 export type InlineChatFloatingWindowProps = {
   open: boolean

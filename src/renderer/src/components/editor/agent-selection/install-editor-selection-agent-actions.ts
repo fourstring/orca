@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import type { editor as monacoEditor } from 'monaco-editor'
-import type { InlineChatDiffLayout } from '@/components/inline-chat/inline-chat-surface-registry'
+import type { InlineChatDiffLayout } from '@/components/inline-chat/surface-registry'
 import type { MonacoSelectionMeta } from './editor-surface-selection-readers'
 import type { InlineChatSelectionContext } from './inline-chat-selection-eligibility'
 import {
