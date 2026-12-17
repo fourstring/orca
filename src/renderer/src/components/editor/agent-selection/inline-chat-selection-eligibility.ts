@@ -13,7 +13,10 @@ import {
   resolveInlineChatCanonicalHostId
 } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
-import { buildInlineChatFileResolutionKey } from '@/store/slices/inline-chat/inline-chat-store-keys'
+import {
+  buildInlineChatFileResolutionKey,
+  type InlineChatSectionOwner
+} from '@/store/slices/inline-chat/inline-chat-store-keys'
 import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/inline-chat-store-types'
 import type { AppState } from '@/store/types'
 import { resolveEffectiveDirtySource } from './inline-chat-effective-dirty-source'
@@ -31,6 +34,7 @@ import {
 } from './inline-chat-selection-host-verification'
 import {
   deriveInlineChatViewTarget,
+  resolveStatusRenameOldPaths,
   isValidInlineChatViewTarget,
   type InlineChatViewTargetState
 } from './inline-chat-view-target-derivation'
@@ -38,6 +42,8 @@ import {
 export { isOpenFileEligibleForInlineChat, resolveVerifiedInlineChatHostId }
 
 export type InlineChatSelectionContext = {
+  readonly fileRepoHeadSha?: string
+  readonly section?: InlineChatSectionOwner
   readonly fileId?: string | null
   readonly sourceFileId?: string | null
   readonly openFile?: OpenFile | null
@@ -76,6 +82,7 @@ export type ResolveInlineChatEligibilityInput = {
 }
 
 export type ResolvedInlineChatSelectionEligibility = {
+  readonly section?: InlineChatSectionOwner
   readonly hostId: ExecutionHostId
   readonly worktree: string
   readonly worktreeId: string
@@ -101,26 +108,19 @@ function resolveInlineChatResolutionKey(
     readonly worktree: string
     readonly filePath: string
     readonly viewTarget: InlineChatViewTarget
+    readonly workingTreeOldPath?: string
     readonly explicitResolutionKey: string | null | undefined
   }
 ): string | null {
   if (args.explicitResolutionKey !== undefined) {
     return args.explicitResolutionKey
   }
-  const defaultKey = buildInlineChatFileResolutionKey({
-    hostId: args.hostId,
-    worktree: args.worktree,
-    filePath: args.filePath,
-    viewTarget: args.viewTarget
-  })
+  const defaultKey = buildInlineChatFileResolutionKey(args)
   if (Object.hasOwn(state.inlineChatFileResolutions, defaultKey)) {
     return defaultKey
   }
   const includeOtherKey = buildInlineChatFileResolutionKey({
-    hostId: args.hostId,
-    worktree: args.worktree,
-    filePath: args.filePath,
-    viewTarget: args.viewTarget,
+    ...args,
     includeNonAncestorUnanchored: true
   })
   return Object.hasOwn(state.inlineChatFileResolutions, includeOtherKey)
@@ -144,7 +144,7 @@ export function resolveInlineChatSelectionEligibility(
   if (!pathValidation.ok || isBinaryPreviewPathForInlineChat(pathValidation.path)) {
     return null
   }
-  const filePath = pathValidation.path
+  let filePath = pathValidation.path
 
   // Require valid source identity before any openFiles lookup (never wildcard null/empty).
   const rawInputWorktreeId = input.worktreeId?.trim() || null
@@ -251,7 +251,8 @@ export function resolveInlineChatSelectionEligibility(
         knownWorktree,
         openFile,
         side,
-        context?.combinedSectionArea
+        context?.combinedSectionArea,
+        context?.fileRepoHeadSha
       )
   if (!viewTarget) {
     return null
@@ -267,11 +268,23 @@ export function resolveInlineChatSelectionEligibility(
         ? 'monaco-diff-modified'
         : 'monaco-file')
   const isDiffOriginalSide = surfaceKind === 'monaco-diff-original' || side === 'original'
+  let workingTreeOldPath: string | undefined
+  if (side && openFile && !openFile.diffSource?.startsWith('combined-')) {
+    const paths = resolveStatusRenameOldPaths(state, hostLookupWorktreeId, hostId, filePath)
+    if (side === 'original' && openFile.mode === 'edit' && viewTarget.kind === 'commit') {
+      filePath = paths.workingTreeOldPath ?? filePath
+    } else if (viewTarget.kind === 'working-tree') {
+      workingTreeOldPath = paths.workingTreeOldPath ?? undefined
+    } else if (viewTarget.kind === 'index') {
+      workingTreeOldPath = paths.stagedOldPath ?? undefined
+    }
+  }
   const resolutionKey = resolveInlineChatResolutionKey(state, {
     hostId,
     worktree,
     filePath,
     viewTarget,
+    workingTreeOldPath,
     explicitResolutionKey: context?.resolutionKey
   })
   const dirtySource = resolveEffectiveDirtySource({
@@ -287,6 +300,7 @@ export function resolveInlineChatSelectionEligibility(
     hostId,
     worktree,
     worktreeId: hostLookupWorktreeId,
+    section: context?.section,
     worktreePath: knownWorktreePath,
     fileId: openFile?.id ?? null,
     openFile,

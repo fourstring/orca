@@ -270,6 +270,7 @@ export function createdThreadWindow(
     viewTarget: draft.viewTarget,
     resolutionKey: resolutionKey ?? draft.resolutionKey,
     surfaceKind: draft.surfaceKind,
+    section: draft.section,
     anchorId: result.anchor.anchorId,
     threadId: result.thread.threadId,
     sessionId: result.thread.sessionId,

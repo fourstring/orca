@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { normalizeInlineChatContent } from '../../shared/inline-chat/inline-chat-path-validation'
 import { splitNormalizedLines } from '../../shared/inline-chat/git-hunk-line-mapper'
 import type { InlineChatLineRange } from '../../shared/inline-chat/inline-chat-types'
 
@@ -29,8 +30,18 @@ export type RelocateAnchorFingerprintInput = {
   contextAfter: string
 }
 
-function sha256Hex(value: string): string {
+export function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex')
+}
+
+export function verifiedInlineChatContent(text: string, expected?: string): string {
+  if (expected === undefined) {
+    return text
+  }
+  if (sha256Hex(normalizeInlineChatContent(text)) !== expected) {
+    throw new Error('The file content has changed. Select the text again and reopen Inline chat.')
+  }
+  return text
 }
 
 function stripOneTrailingCr(line: string): string {

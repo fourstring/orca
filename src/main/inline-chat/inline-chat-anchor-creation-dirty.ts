@@ -34,6 +34,8 @@ import type {
 } from './inline-chat-repo-identity'
 
 export type ClassifyInlineChatAnchorInput = {
+  expectedContentSha256?: string
+  expectedIndexOid?: string
   repoIdentity: InlineChatGitRepoIdentity | InlineChatFolderRepoIdentity
   filePath: string
   workspaceRoot?: string

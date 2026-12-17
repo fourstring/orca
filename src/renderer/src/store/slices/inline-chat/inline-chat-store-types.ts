@@ -25,9 +25,13 @@ import type {
 } from '@/runtime/inline-chat/inline-chat-rpc-client'
 import type {
   InlineChatFloatingGeometry,
+  InlineChatFileResolutionKeyInput,
+  InlineChatSectionOwner,
+  InlineChatSelectionProof,
   InlineChatFloatingViewport
 } from './inline-chat-store-keys'
-import type { InlineChatReanchors } from './inline-chat-reanchor-lifetime'
+import type { InlineChatReanchors } from './inline-chat-slice-commit'
+import type { InlineChatDrawerFloatingOwnerMatcher } from '@/components/inline-chat/inline-chat-drawer-floating-guard'
 
 export type { InlineChatFloatingGeometry, InlineChatFloatingViewport }
 
@@ -76,12 +80,14 @@ export type InlineChatParkedComposer = Pick<
   | 'viewTarget'
   | 'resolutionKey'
   | 'surfaceKind'
+  | 'section'
   | 'anchorRect'
   | 'historyOnly'
   | 'anchorSnapshot'
 > & { composerId: string }
 
 type InlineChatFloatingWindowBase = {
+  section?: InlineChatSectionOwner
   hostId: ExecutionHostId
   worktree: string
   worktreeId: string
@@ -111,10 +117,12 @@ export type InlineChatFloatingThreadWindowState = InlineChatFloatingWindowBase &
 }
 
 export type InlineChatFloatingDraftWindowState = InlineChatFloatingWindowBase & {
+  proof?: InlineChatSelectionProof
   mode: 'draft'
   draftId: string
   existingAnchorId: string | null
   indexBaselineKey?: string | null
+  expectedIndexOid?: string
   reanchor?: { from: string; path: string; phase: 'event' | 'reply' | 'confirmed' }
   range: InlineChatLineRange | null
   selectedRawText: string
@@ -155,14 +163,7 @@ export type InlineChatFileResolutionEntry = {
   updatedAt: number
 }
 
-export type ResolveInlineChatFileInput = {
-  hostId?: ExecutionHostId | null
-  worktree: string
-  filePath: string
-  viewTarget: InlineChatViewTarget
-  workingTreeOldPath?: string
-  includeNonAncestorUnanchored?: boolean
-}
+export type ResolveInlineChatFileInput = InlineChatFileResolutionKeyInput
 
 export type ResolveInlineChatFileOptions = {
   signal?: AbortSignal
@@ -226,14 +227,11 @@ export type InlineChatCreateMutationOptions = InlineChatMutationOptions & {
   draftId?: string
   composerId?: string
   resolutionKey?: string | null
-  openInFloatingWindow?: {
-    worktreeId: string
-    fileId?: string | null
-    filePath: string
-    viewTarget: InlineChatViewTarget
-    surfaceKind: InlineChatSurfaceKind
-    anchorRect?: InlineChatAnchorRect | null
-  }
+  openInFloatingWindow?: Pick<
+    InlineChatFloatingWindowBase,
+    'worktreeId' | 'filePath' | 'viewTarget' | 'surfaceKind'
+  > &
+    Partial<Pick<InlineChatFloatingWindowBase, 'fileId' | 'anchorRect'>>
 }
 
 export type InlineChatReanchorMutationOptions = InlineChatMutationOptions &
@@ -246,6 +244,7 @@ export type InlineChatInvalidateRepoOptions = {
 }
 
 export type InlineChatSlice = {
+  guardInlineChatSection: (owner: InlineChatDrawerFloatingOwnerMatcher) => void
   observeInlineChatAnchorChange: InlineChatReanchors['observe']
   inlineChatCapabilitiesByHost: Record<string, InlineChatCapabilities>
   inlineChatFileResolutions: Record<string, InlineChatFileResolutionEntry>

@@ -6,7 +6,13 @@ import {
 import { formatNativeChatFileReference } from '../../../../shared/native-chat/input/composer/agent-image-paste'
 import { isAgentInlineImagePath } from '../../../../shared/native-chat/input/composer/agent-inline-image-types'
 import { resolveInlineChatSelectionEligibility } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
-import { flushInlineChatDirtySourceIfRegistered } from '@/components/editor/agent-selection/inline-chat-selection-verification'
+import { deriveCombinedSectionTarget } from '@/components/editor/agent-selection/inline-chat-view-target-derivation'
+import {
+  flushInlineChatDirtySourceIfRegistered,
+  buildInlineChatDirtyBufferSafely,
+  resolveInlineChatContentProof,
+  verifiedIndexSelectionOid
+} from '@/components/editor/agent-selection/inline-chat-selection-verification'
 import {
   prepareNativeChatSessionAttachmentUpload,
   uploadNativeChatSessionAttachmentPaths
@@ -17,6 +23,7 @@ import { getRuntimeEnvironmentRevision } from '@/runtime/rpc/environment-revisio
 import { useAppStore } from '@/store'
 import {
   inlineChatDraftOwner,
+  isCurrentInlineChatSection,
   readInlineChatDraftSource,
   type InlineChatDraftSource
 } from '@/store/slices/inline-chat/inline-chat-draft-source'
@@ -32,11 +39,21 @@ import { isInlineChatCurrent } from './inline-chat-floating-owner'
 
 type DraftSelection = Pick<
   InlineChatFloatingDraftWindowState,
-  'range' | 'selectedRawText' | 'dirtyBuffer' | 'indexBaselineKey' | 'viewTarget'
->
+  'range' | 'selectedRawText' | 'dirtyBuffer' | 'indexBaselineKey' | 'viewTarget' | 'section'
+> &
+  Partial<Pick<InlineChatFloatingDraftWindowState, 'proof' | 'surfaceKind'>>
 
 export function matchesInlineChatDraftSource(
-  { range, selectedRawText, dirtyBuffer, indexBaselineKey, viewTarget }: DraftSelection,
+  {
+    range,
+    selectedRawText,
+    dirtyBuffer,
+    indexBaselineKey,
+    viewTarget,
+    section,
+    proof,
+    surfaceKind
+  }: DraftSelection,
   source: InlineChatDraftSource | undefined,
   live?: { isDirty: boolean; liveText?: string },
   diskSignature?: string
@@ -50,8 +67,56 @@ export function matchesInlineChatDraftSource(
   if (viewTarget.kind === 'index') {
     return Boolean(indexBaselineKey && source?.baselineKey === indexBaselineKey)
   }
+  const stripDirtyBom = surfaceKind === 'markdown-preview' || surfaceKind === 'rich-markdown'
+  if (dirtyBuffer && !section && surfaceKind === 'monaco-diff-modified') {
+    if (
+      !source ||
+      source.section ||
+      source.surfaceKind !== surfaceKind ||
+      source.viewStateId !== proof?.viewStateId ||
+      source.pairingRevision !== proof.pairingRevision ||
+      source.baselineKey !== proof.baselineKey ||
+      !live?.isDirty ||
+      live.liveText === undefined
+    ) {
+      return false
+    }
+    if (dirtyBuffer.kind === 'full') {
+      return (
+        live.liveText === dirtyBuffer.content &&
+        doesInlineChatSelectionMatchBufferText(live.liveText, range, selectedRawText, false)
+      )
+    }
+    const rebuilt = buildInlineChatDirtyBufferSafely({
+      viewTarget,
+      isDiffOriginalSide: false,
+      isDirty: true,
+      liveText: live.liveText,
+      baselineText: source.baselineText,
+      range
+    })
+    if (!rebuilt.ok || JSON.stringify(rebuilt.dirtyBuffer) !== JSON.stringify(dirtyBuffer)) {
+      return false
+    }
+  }
+  if (
+    dirtyBuffer &&
+    source?.section &&
+    (!source.baselineKey ||
+      source.liveText === undefined ||
+      (dirtyBuffer.kind === 'full'
+        ? source.liveText !== dirtyBuffer.content
+        : !section?.liveRevision || section.liveRevision !== source.section.liveRevision))
+  ) {
+    return false
+  }
   if (dirtyBuffer?.kind === 'full') {
-    return doesInlineChatSelectionMatchBufferText(dirtyBuffer.content, range, selectedRawText)
+    return doesInlineChatSelectionMatchBufferText(
+      dirtyBuffer.content,
+      range,
+      selectedRawText,
+      stripDirtyBom
+    )
   }
   if (dirtyBuffer?.kind === 'hunks') {
     const span = range.endLine - range.startLine + 1
@@ -60,11 +125,15 @@ export function matchesInlineChatDraftSource(
       doesInlineChatSelectionMatchLines(
         dirtyBuffer.selectedLines,
         { ...range, startLine: 1, endLine: span },
-        selectedRawText
+        selectedRawText,
+        range.startLine === 1 && stripDirtyBom
       )
     )
   }
   const baseline = source?.baselineText
+  if (source?.section && (source.dirty || source.liveText !== baseline)) {
+    return false
+  }
   return (
     baseline !== undefined &&
     (!diskSignature || diskSignature === source?.baselineKey) &&
@@ -84,6 +153,14 @@ export function isCurrentInlineChatDraft(win: InlineChatFloatingDraftWindowState
   )
 }
 
+export function createContentProof(win: InlineChatFloatingDraftWindowState) {
+  return resolveInlineChatContentProof(
+    win.existingAnchorId ? undefined : win.proof?.contentDigest,
+    win.hostId,
+    getInlineChatCopy().sendFailed
+  )
+}
+
 export function canSubmitInlineChatDraft(win: InlineChatFloatingDraftWindowState) {
   const stillCurrent = () =>
     isInlineChatCurrent(win) &&
@@ -91,11 +168,15 @@ export function canSubmitInlineChatDraft(win: InlineChatFloatingDraftWindowState
   if (win.existingAnchorId || win.viewTarget.kind === 'commit') {
     return stillCurrent()
   }
-  if (win.dirtyBuffer && win.viewTarget.kind !== 'index') {
-    return (
+  if (win.viewTarget.kind === 'index') {
+    const state = useAppStore.getState()
+    const owner = inlineChatDraftOwner(state, win)
+    return Boolean(
       stillCurrent() &&
-      Boolean(inlineChatDraftOwner(useAppStore.getState(), win)) &&
-      matchesInlineChatDraftSource(win, undefined)
+      owner &&
+      win.expectedIndexOid &&
+      verifiedIndexSelectionOid(state, win, owner.viewStateId) === win.expectedIndexOid &&
+      matchesInlineChatDraftSource(win, readInlineChatDraftSource(state, win))
     )
   }
   const side = win.isDiffOriginalSide
@@ -103,14 +184,40 @@ export function canSubmitInlineChatDraft(win: InlineChatFloatingDraftWindowState
     : win.surfaceKind === 'monaco-diff-modified'
       ? 'modified'
       : undefined
-  const eligible = () =>
-    resolveInlineChatSelectionEligibility({
-      state: useAppStore.getState(),
+  const eligible = () => {
+    const state = useAppStore.getState()
+    const file = state.openFiles.find((entry) => entry.id === win.fileId)
+    const combined = side && file?.diffSource?.startsWith('combined-')
+    const area = win.section?.area
+    if (win.dirtyBuffer && !inlineChatDraftOwner(state, win)) {
+      return null
+    }
+    if (
+      !isCurrentInlineChatSection(state, win) ||
+      (combined && (!area || !readInlineChatDraftSource(state, win)?.section))
+    ) {
+      return null
+    }
+    const viewTarget =
+      combined && file
+        ? deriveCombinedSectionTarget(state, file, side, area, win.section?.fileRepoHeadSha)
+        : undefined
+    if (combined && !viewTarget) {
+      return null
+    }
+    return resolveInlineChatSelectionEligibility({
+      state,
       relativePath: win.filePath,
       worktreeId: win.worktreeId,
       side,
-      context: { fileId: win.fileId, surfaceKind: win.surfaceKind }
+      context: {
+        fileId: win.fileId,
+        surfaceKind: win.surfaceKind,
+        viewTarget,
+        fileRepoHeadSha: readInlineChatDraftSource(state, win)?.fileRepoHeadSha
+      }
     })
+  }
   const initial = eligible()
   if (!initial || initial.hostId !== win.hostId || !win.fileId || initial.fileId !== win.fileId) {
     return false
@@ -126,8 +233,8 @@ export function canSubmitInlineChatDraft(win: InlineChatFloatingDraftWindowState
     matchesInlineChatDraftSource(
       win,
       readInlineChatDraftSource(state, win),
-      live,
-      live.openFile?.lastKnownDiskSignature
+      win.section ? undefined : live,
+      win.section ? undefined : live.openFile?.lastKnownDiskSignature
     )
   )
 }

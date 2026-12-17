@@ -45,6 +45,8 @@ export type InlineChatDirtyBufferPayload =
 
 export type InlineChatCapabilities = {
   supported: boolean
+  supportsIndexProof?: boolean
+  supportsContentProof?: boolean
   reason?: 'sqlite-unavailable'
 }
 

@@ -1,4 +1,5 @@
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import { fileRepositoryHead } from '../editor/agent-selection/inline-chat-view-target-derivation'
 import type { GitStatusEntry } from '../../../../shared/git/status/git-status-types'
 import type { InlineChatViewTarget } from '../../../../shared/inline-chat/inline-chat-types'
 import type {
@@ -55,6 +56,7 @@ export type EditorPanelInlineChatDrawerTargetInput = {
 }
 
 export type ResolvedEditorPanelInlineChatDrawerTarget = {
+  readonly fileRepoHeadSha?: string
   readonly hostId: ExecutionHostId
   readonly worktree: string
   readonly worktreeId: string
@@ -141,10 +143,11 @@ export function resolveEditorPanelInlineChatDrawerTarget(
 
   const sharedContext = {
     openFile: activeFile,
+    fileRepoHeadSha: isDiffSurface
+      ? fileRepositoryHead(diffContent, activeFile.relativePath)
+      : undefined,
     fileId: activeFile.id,
-    ...(activeFile.runtimeEnvironmentId !== undefined
-      ? { runtimeEnvironmentId: activeFile.runtimeEnvironmentId }
-      : {})
+    runtimeEnvironmentId: activeFile.runtimeEnvironmentId
   }
   const primaryEligibility = resolveInlineChatSelectionEligibility({
     state,
@@ -154,9 +157,7 @@ export function resolveEditorPanelInlineChatDrawerTarget(
     defaultSurfaceKind: initialSurfaceKind,
     context: {
       ...sharedContext,
-      ...(activeFile.markdownPreviewSourceFileId
-        ? { sourceFileId: activeFile.markdownPreviewSourceFileId }
-        : {}),
+      sourceFileId: activeFile.markdownPreviewSourceFileId,
       surfaceKind: initialSurfaceKind
     }
   })
@@ -286,6 +287,7 @@ export function resolveEditorPanelInlineChatDrawerTarget(
 
   return {
     hostId: primaryEligibility.hostId,
+    fileRepoHeadSha: sharedContext.fileRepoHeadSha,
     worktree: primaryEligibility.worktree,
     worktreeId: primaryEligibility.worktreeId,
     fileId: activeFile.id,

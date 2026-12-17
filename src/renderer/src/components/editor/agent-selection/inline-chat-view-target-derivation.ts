@@ -1,6 +1,13 @@
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
-import type { GitStagingArea } from '../../../../../shared/git/status/git-status-types'
-import { isValidGitCommitSha } from '../../../../../shared/inline-chat/inline-chat-path-validation'
+import type {
+  GitStagingArea,
+  GitDiffReadProof,
+  GitStatusEntry
+} from '../../../../../shared/git/status/git-status-types'
+import {
+  isValidGitCommitSha,
+  validateInlineChatRelativePath
+} from '../../../../../shared/inline-chat/inline-chat-path-validation'
 import type { InlineChatViewTarget } from '../../../../../shared/inline-chat/inline-chat-types'
 import { isFolderRepo } from '../../../../../shared/repository/repo-kind'
 import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../../shared/workspace/identity/floating-workspace-id'
@@ -17,15 +24,29 @@ import {
   selectDetectedWorktreesByRepo,
   selectWorktreesByRepo
 } from '@/store/workspaces/catalog/workspace-record-fields'
-import { canonicalHostIdForKnownWorktree } from './inline-chat-selection-host-verification'
+import {
+  canonicalHostIdForKnownWorktree,
+  resolveVerifiedInlineChatHostId
+} from './inline-chat-selection-host-verification'
 
 export type InlineChatViewTargetState = Pick<AppState, 'repos'> &
   Partial<Pick<WorktreeOperationRouteState, 'worktreesByRepo' | 'detectedWorktreesByRepo'>> &
-  Partial<Pick<AppState, 'gitStatusHeadByWorktree' | 'gitBranchCompareSummaryByWorktree'>>
+  Partial<
+    Pick<
+      AppState,
+      'gitStatusHeadByWorktree' | 'gitBranchCompareSummaryByWorktree' | 'gitStatusByWorktree'
+    >
+  >
 
 export function normalizeValidGitCommitSha(candidate: string | null | undefined): string | null {
   const trimmed = candidate?.trim().toLowerCase()
   return trimmed && isValidGitCommitSha(trimmed) ? trimmed : null
+}
+
+export function fileRepositoryHead(proof: GitDiffReadProof | undefined, path: string) {
+  return proof?.submoduleRoot && path.startsWith(`${proof.submoduleRoot}/`)
+    ? (normalizeValidGitCommitSha(proof.headSha) ?? undefined)
+    : undefined
 }
 
 export function isValidInlineChatViewTarget(viewTarget: InlineChatViewTarget): boolean {
@@ -57,7 +78,7 @@ function isNonGitFolderWorkspace(
   return repo !== undefined && isFolderRepo(repo)
 }
 
-function isSoleOwnerWorktreeForHost(
+export function isSoleOwnerWorktreeForHost(
   state: InlineChatViewTargetState,
   worktreeId: string,
   hostId: ExecutionHostId
@@ -77,6 +98,34 @@ function isSoleOwnerWorktreeForHost(
     matchedOwnerHost = true
   }
   return matchedOwnerHost
+}
+
+export function resolveStatusRenameOldPaths(
+  state: InlineChatViewTargetState,
+  worktreeId: string,
+  hostId: ExecutionHostId,
+  currentPath: string,
+  entries: readonly GitStatusEntry[] | undefined = state.gitStatusByWorktree?.[worktreeId]
+) {
+  let stagedOldPath: string | null = null
+  let unstagedOldPath: string | null = null
+  if (entries?.length && isSoleOwnerWorktreeForHost(state, worktreeId, hostId)) {
+    for (const entry of entries) {
+      if (entry.path !== currentPath || entry.status !== 'renamed' || !entry.oldPath) {
+        continue
+      }
+      const valid = validateInlineChatRelativePath(entry.oldPath)
+      if (!valid.ok || valid.path === currentPath) {
+        continue
+      }
+      if (entry.area === 'staged') {
+        stagedOldPath ??= valid.path
+      } else {
+        unstagedOldPath ??= valid.path
+      }
+    }
+  }
+  return { stagedOldPath, workingTreeOldPath: unstagedOldPath ?? stagedOldPath }
 }
 
 function resolveKnownHeadSha(
@@ -172,11 +221,15 @@ export function deriveInlineChatViewTarget(
   knownWorktree: { readonly repoId?: string; readonly head?: string } | undefined,
   openFile: OpenFile | null,
   side: 'original' | 'modified' | undefined,
-  combinedSectionArea?: GitStagingArea | null
+  combinedSectionArea?: GitStagingArea | null,
+  fileRepoHeadSha?: string
 ): InlineChatViewTarget | null {
   const isFolder = isNonGitFolderWorkspace(state, worktreeId, knownWorktree)
   const soleOwner = !isFolder && isSoleOwnerWorktreeForHost(state, worktreeId, hostId)
-  const headSha = isFolder ? null : resolveKnownHeadSha(state, worktreeId, soleOwner, knownWorktree)
+  const headSha = isFolder
+    ? null
+    : (normalizeValidGitCommitSha(fileRepoHeadSha) ??
+      resolveKnownHeadSha(state, worktreeId, soleOwner, knownWorktree))
   const requireVerifiedHead = !isFolder && !soleOwner
 
   if (openFile?.mode === 'diff') {
@@ -202,4 +255,45 @@ export function deriveInlineChatViewTarget(
     return isFolder ? { kind: 'folder' } : { kind: 'working-tree', headSha }
   }
   return isFolder ? { kind: 'folder' } : { kind: 'working-tree', headSha }
+}
+
+export function deriveCombinedSectionTarget(
+  state: InlineChatViewTargetState &
+    WorktreeOperationRouteState &
+    Pick<AppState, 'getKnownWorktreeById'>,
+  file: OpenFile,
+  side: 'original' | 'modified',
+  area?: GitStagingArea,
+  fileRepoHeadSha?: string
+): InlineChatViewTarget | null {
+  const { worktreeId, diffSource, combinedAreaFilter } = file
+  const host = resolveVerifiedInlineChatHostId(state, worktreeId, file)
+  if (!host || !diffSource?.startsWith('combined-') || file.mode !== 'diff') {
+    return null
+  }
+  if (
+    diffSource === 'combined-uncommitted' &&
+    (!area ||
+      (combinedAreaFilter &&
+        combinedAreaFilter !== area &&
+        !(combinedAreaFilter === 'unstaged' && area === 'untracked')))
+  ) {
+    return null
+  }
+  const source =
+    diffSource === 'combined-all' || diffSource === 'combined-uncommitted'
+      ? area === 'untracked'
+        ? 'unstaged'
+        : (area ?? 'branch')
+      : diffSource
+  return deriveInlineChatViewTarget(
+    state,
+    worktreeId,
+    host,
+    state.getKnownWorktreeById(worktreeId, host),
+    { ...file, diffSource: source },
+    side,
+    area,
+    fileRepoHeadSha
+  )
 }

@@ -1,10 +1,17 @@
+import { hasBareCarriageReturn } from '../../../../../../shared/inline-chat/inline-chat-path-validation'
 import {
   resolveInlineChatSelectionEligibility,
+  resolveVerifiedInlineChatHostId,
   type InlineChatEligibilityStoreState
 } from '@/components/editor/agent-selection/inline-chat-selection-eligibility'
-import type {
-  DiffContent,
-  FileContent
+import {
+  fileRepositoryHead,
+  resolveStatusRenameOldPaths
+} from '../../agent-selection/inline-chat-view-target-derivation'
+import {
+  publishedIndexOid,
+  type DiffContent,
+  type FileContent
 } from '@/components/editor/loading/editor-panel-content-types'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import { serializeInlineChatViewTargetKey } from '@/store/slices/inline-chat/inline-chat-store-keys'
@@ -71,26 +78,52 @@ export function resolveChangesModeModifiedSource(args: {
 function resolveDiffSideEligibility(
   state: InlineChatEligibilityStoreState,
   openFile: OpenFile,
-  side: 'original' | 'modified'
+  side: 'original' | 'modified',
+  fileRepoHeadSha?: string
 ) {
   const surfaceKind = side === 'original' ? 'monaco-diff-original' : 'monaco-diff-modified'
-  const originalPath = openFile.branchOldPath ?? openFile.relativePath
+  const oldPath = openFile.diffSource === 'unstaged' ? undefined : openFile.branchOldPath
+  const original = side === 'original' && openFile.mode === 'diff'
   return resolveInlineChatSelectionEligibility({
     state,
-    relativePath:
-      side === 'original' && openFile.mode === 'diff' ? originalPath : openFile.relativePath,
+    relativePath: (original && oldPath) || openFile.relativePath,
     worktreeId: openFile.worktreeId,
     side,
     defaultSurfaceKind: surfaceKind,
     context: {
       openFile,
+      fileRepoHeadSha,
       fileId: openFile.id,
-      ...(openFile.runtimeEnvironmentId !== undefined
-        ? { runtimeEnvironmentId: openFile.runtimeEnvironmentId }
-        : {}),
+      runtimeEnvironmentId: openFile.runtimeEnvironmentId,
       surfaceKind
     }
   })
+}
+
+export function diffOriginalOldPath(state: InlineChatEligibilityStoreState, file: OpenFile) {
+  if (file.mode !== 'edit') {
+    return file.branchOldPath ?? null
+  }
+  const host = resolveVerifiedInlineChatHostId(state, file.worktreeId, file)
+  return host
+    ? resolveStatusRenameOldPaths(state, file.worktreeId, host, file.relativePath)
+        .workingTreeOldPath
+    : null
+}
+
+export function diffReadSourceKey(
+  state: InlineChatEligibilityStoreState,
+  file: OpenFile,
+  oldPath = diffOriginalOldPath(state, file)
+) {
+  return JSON.stringify([
+    file.worktreeId,
+    resolveVerifiedInlineChatHostId(state, file.worktreeId, file),
+    file.runtimeEnvironmentId,
+    file.filePath,
+    file.relativePath,
+    oldPath
+  ])
 }
 
 export function readHostVerifiedHeadShaForOpenFile(
@@ -98,13 +131,10 @@ export function readHostVerifiedHeadShaForOpenFile(
   openFile: OpenFile
 ): string | null {
   const target = resolveDiffSideEligibility(state, openFile, 'original')?.viewTarget
-  if (!target) {
+  if (!target || target.kind === 'folder') {
     return null
   }
-  if (target.kind === 'commit') {
-    return target.commitSha
-  }
-  return target.kind === 'index' || target.kind === 'working-tree' ? target.headSha : null
+  return target.kind === 'commit' ? target.commitSha : target.headSha
 }
 
 /**
@@ -143,8 +173,9 @@ export function resolveDiffContentTargetFreshness(args: {
   ) {
     return LOAD_FAILED_FRESHNESS
   }
-  const origElig = resolveDiffSideEligibility(state, openFile, 'original')
-  const modElig = resolveDiffSideEligibility(state, openFile, 'modified')
+  const innerHead = fileRepositoryHead(diffContent, openFile.relativePath)
+  const origElig = resolveDiffSideEligibility(state, openFile, 'original', innerHead)
+  const modElig = resolveDiffSideEligibility(state, openFile, 'modified', innerHead)
   const currentOrigKey = origElig ? serializeInlineChatViewTargetKey(origElig.viewTarget) : null
   const currentModKey = modElig ? serializeInlineChatViewTargetKey(modElig.viewTarget) : null
   const origTarget = origElig?.viewTarget
@@ -157,7 +188,18 @@ export function resolveDiffContentTargetFreshness(args: {
 
   let initial = initialTargetsByDiffContent.get(diffContent)
   if (!initial || initial.fileId !== openFile.id) {
-    initial = { fileId: openFile.id, origKey: currentOrigKey, modKey: currentModKey }
+    const headSha = diffContent.loadedHeadSha
+    const provenHead = headSha && (openFile.mode === 'edit' || openFile.diffSource === 'staged')
+    initial = {
+      fileId: openFile.id,
+      origKey: provenHead
+        ? serializeInlineChatViewTargetKey({ kind: 'commit', commitSha: headSha })
+        : currentOrigKey,
+      modKey:
+        provenHead && openFile.diffSource === 'staged'
+          ? serializeInlineChatViewTargetKey({ kind: 'index', headSha })
+          : currentModKey
+    }
     initialTargetsByDiffContent.set(diffContent, initial)
   }
 
@@ -166,10 +208,13 @@ export function resolveDiffContentTargetFreshness(args: {
     openFile.diffSource === 'staged' ||
     openFile.diffSource === 'unstaged'
   const pathMismatch =
+    Boolean(diffContent.submoduleRoot && !innerHead) ||
+    (diffContent.loadedSourceKey !== undefined &&
+      diffContent.loadedSourceKey !== diffReadSourceKey(state, openFile)) ||
     (diffContent.loadedRelativePath !== undefined &&
       diffContent.loadedRelativePath !== openFile.relativePath) ||
     (diffContent.loadedOldPath !== undefined &&
-      diffContent.loadedOldPath !== (openFile.branchOldPath ?? null))
+      diffContent.loadedOldPath !== diffOriginalOldPath(state, openFile))
   const loadedHeadMismatch =
     usesDynamicHead &&
     diffContent.loadedHeadSha !== undefined &&
@@ -180,31 +225,50 @@ export function resolveDiffContentTargetFreshness(args: {
   const modKeyDrifted =
     initial.modKey !== null && currentModKey !== null && initial.modKey !== currentModKey
 
+  const isText = diffContent.kind === 'text'
+  const originalBareCr = isText && hasBareCarriageReturn(diffContent.originalContent)
+  const modifiedBareCr = isText && hasBareCarriageReturn(diffContent.modifiedContent)
   const isStaleFlag = diffContent.isStale === true
-  const originalStale = isStaleFlag || pathMismatch || loadedHeadMismatch || origKeyDrifted
-  const isWritableModified =
-    modElig !== null &&
-    (modElig.viewTarget.kind === 'working-tree' || modElig.viewTarget.kind === 'folder')
+  const indexStale =
+    !diffContent.indexOid ||
+    diffContent.indexOid !== publishedIndexOid(state, openFile, openFile.relativePath)
+  const originalStale =
+    diffContent.originalTransformed === true ||
+    originalBareCr ||
+    isStaleFlag ||
+    pathMismatch ||
+    loadedHeadMismatch ||
+    origKeyDrifted ||
+    (origTarget?.kind === 'index' && indexStale)
   const liveDraft = staleLiveDraft ?? modElig?.liveText
   const checkProvenLiveDraft = (): boolean =>
-    isWritableModified && isStaleLiveDraftWithinByteLimit(liveDraft, draftLimitCache)
+    modElig !== null &&
+    (modElig.viewTarget.kind === 'working-tree' || modElig.viewTarget.kind === 'folder') &&
+    isStaleLiveDraftWithinByteLimit(liveDraft, draftLimitCache)
 
   let modifiedStale = false
   let modifiedBaselineTrusted = true
   let modifiedRequiresProvenLiveDraft = false
-  let chosenModifiedBaselineText: string | null =
-    diffContent.kind === 'text' ? diffContent.modifiedContent : null
+  let chosenModifiedBaselineText: string | null = isText ? diffContent.modifiedContent : null
+
+  const fallbackToProvenDraft = (): void => {
+    modifiedBaselineTrusted = false
+    chosenModifiedBaselineText = null
+    modifiedRequiresProvenLiveDraft = checkProvenLiveDraft()
+    modifiedStale = !modifiedRequiresProvenLiveDraft
+  }
 
   if (pathMismatch) {
     modifiedStale = true
     modifiedBaselineTrusted = false
     chosenModifiedBaselineText = null
-  } else if (isChangesMode && diffContent.kind === 'text') {
+  } else if (isChangesMode && isText) {
     const fileFresh =
       fileContent !== undefined &&
       !fileContent.isBinary &&
       !fileContent.loadError &&
-      fileContent.isStale !== true
+      fileContent.isStale !== true &&
+      !hasBareCarriageReturn(fileContent.content)
     const { source, isCurrentDecodedFile } = resolveChangesModeModifiedSource({
       activeFile: openFile,
       diffContent,
@@ -214,7 +278,8 @@ export function resolveDiffContentTargetFreshness(args: {
     if (
       (source.kind === 'diff-modified' ||
         (source.kind === 'edit-buffer' && isCurrentDecodedFile)) &&
-      !isStaleFlag
+      !isStaleFlag &&
+      !modifiedBareCr
     ) {
       chosenModifiedBaselineText = diffContent.modifiedContent
     } else if (
@@ -224,11 +289,7 @@ export function resolveDiffContentTargetFreshness(args: {
     ) {
       chosenModifiedBaselineText = fileContent.content
     } else {
-      modifiedBaselineTrusted = false
-      chosenModifiedBaselineText = null
-      const hasProvenLiveDraft = checkProvenLiveDraft()
-      modifiedStale = !hasProvenLiveDraft
-      modifiedRequiresProvenLiveDraft = hasProvenLiveDraft
+      fallbackToProvenDraft()
     }
   } else if (
     openFile.diffSource === 'staged' ||
@@ -236,17 +297,14 @@ export function resolveDiffContentTargetFreshness(args: {
     openFile.diffSource === 'branch'
   ) {
     modifiedStale =
-      isStaleFlag || modKeyDrifted || (openFile.diffSource === 'staged' && loadedHeadMismatch)
+      isStaleFlag ||
+      modKeyDrifted ||
+      modifiedBareCr ||
+      (openFile.diffSource === 'staged' && (loadedHeadMismatch || indexStale))
     modifiedBaselineTrusted = !modifiedStale
-    if (!modifiedBaselineTrusted) {
-      chosenModifiedBaselineText = null
-    }
-  } else if (isStaleFlag) {
-    modifiedBaselineTrusted = false
-    chosenModifiedBaselineText = null
-    const hasProvenLiveDraft = checkProvenLiveDraft()
-    modifiedStale = !hasProvenLiveDraft
-    modifiedRequiresProvenLiveDraft = hasProvenLiveDraft
+    chosenModifiedBaselineText = modifiedBaselineTrusted ? chosenModifiedBaselineText : null
+  } else if (isStaleFlag || modifiedBareCr) {
+    fallbackToProvenDraft()
   }
 
   return {

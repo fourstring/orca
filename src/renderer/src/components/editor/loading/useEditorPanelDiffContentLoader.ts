@@ -24,6 +24,10 @@ import {
   gitDiffEncodingKey
 } from '../../../../../shared/git/diff/git-diff-encoding'
 import { readHostVerifiedHeadShaForOpenFile } from '../diff/monaco-view/diff-viewer-inline-chat-state'
+import {
+  diffOriginalOldPath,
+  diffReadSourceKey
+} from '../diff/monaco-view/diff-viewer-target-freshness'
 
 const inFlightDiffReads = new Map<string, InFlightContentRead<DiffContent>>()
 
@@ -44,15 +48,20 @@ function inFlightDiffKey(
   connectionId: string | undefined,
   compareAgainstHead = false
 ): string {
-  const branch =
-    file.diffSource === 'branch' && file.branchCompare
-      ? `${file.branchCompare.baseOid ?? ''}..${file.branchCompare.headOid ?? ''}::${file.branchOldPath ?? ''}`
-      : ''
-  const commit =
-    file.diffSource === 'commit' && file.commitCompare
-      ? `${file.commitCompare.parentOid ?? 'empty-tree'}..${file.commitCompare.commitOid}::${file.branchOldPath ?? ''}`
-      : ''
-  return `${connectionId ?? ''}::${file.diffSource ?? ''}::${compareAgainstHead ? 'head' : 'default'}::${file.filePath}::${file.branchOldPath ?? ''}::${branch}::${commit}`
+  return JSON.stringify([
+    connectionId,
+    file.worktreeId,
+    file.diffSource,
+    compareAgainstHead,
+    file.filePath,
+    file.relativePath,
+    file.branchOldPath,
+    file.branchCompare?.baseOid,
+    file.branchCompare?.mergeBase,
+    file.branchCompare?.headOid,
+    file.commitCompare?.parentOid,
+    file.commitCompare?.commitOid
+  ])
 }
 
 export function useEditorPanelDiffContentLoader({
@@ -62,11 +71,15 @@ export function useEditorPanelDiffContentLoader({
   setDiffContents
 }: UseEditorPanelDiffContentLoaderParams): EditorPanelDiffContentLoader {
   return useCallback(
-    async (file: OpenFile | null, options?: EditorPanelContentLoadOptions): Promise<void> => {
+    async function load(
+      file: OpenFile | null,
+      options?: EditorPanelContentLoadOptions
+    ): Promise<void> {
       if (!file || (file.mode === 'edit' && !canUseChangesModeForFile(file))) {
         return
       }
-      const { settings } = useAppStore.getState()
+      const state = useAppStore.getState()
+      const { settings } = state
       const encoding = getGitDiffEncodingOptions(
         settings?.diffFileEncoding,
         settings?.diffGuessFileEncoding
@@ -75,7 +88,19 @@ export function useEditorPanelDiffContentLoader({
       const generation = diffReadGenerationCounterRef.current + 1
       diffReadGenerationCounterRef.current = generation
       diffReadGenerationRef.current[file.id] = generation
-      outstandingDiffReadsRef.current[file.id] = { generation, encodingKey }
+      const oldPath = diffOriginalOldPath(state, file)
+      const sourceKey = file.mode === 'edit' ? diffReadSourceKey(state, file, oldPath) : undefined
+      outstandingDiffReadsRef.current[file.id] = { sourceKey, generation, encodingKey }
+      const replacement = () => {
+        if (file.mode !== 'edit') {
+          return null
+        }
+        const latest = useAppStore.getState()
+        const current = latest.openFiles.find((item) => item.id === file.id) ?? file
+        return current.mode === 'edit' && diffReadSourceKey(latest, current) !== sourceKey
+          ? current
+          : null
+      }
       const isCurrentRead = (): boolean => {
         const current = useAppStore.getState().settings
         return (
@@ -100,7 +125,7 @@ export function useEditorPanelDiffContentLoader({
                 : null
             const commitCompare = file.commitCompare?.commitOid ? file.commitCompare : null
             const { connectionId, target: fileTarget } = getEditorFileReadContext(
-              useAppStore.getState(),
+              state,
               file,
               worktreePath
             )
@@ -108,17 +133,29 @@ export function useEditorPanelDiffContentLoader({
             const effectiveDiffSource: typeof file.diffSource =
               file.mode === 'edit' ? 'unstaged' : file.diffSource
             const compareAgainstHead = file.mode === 'edit'
+            const context = {
+              target: fileTarget,
+              worktreeId: file.worktreeId,
+              worktreePath,
+              connectionId
+            }
             const wake = options?.wakeWslDistro ? { wakeWslDistro: true } : undefined
             const readOptions = { ...wake, encoding }
             // A background reload must not join (and inherit the refusal of) a wake, or vice versa.
             const key = `${inFlightDiffKey(
-              { ...file, diffSource: effectiveDiffSource },
+              { ...file, diffSource: effectiveDiffSource, branchOldPath: oldPath ?? undefined },
               gitScope ?? undefined,
               compareAgainstHead
-            )}${wake ? '::wake' : ''}::${encodingKey}`
+            )}${wake ? '::wake' : ''}::${encodingKey}::${sourceKey ?? ''}`
             const registeredRead = inFlightDiffReads.get(key)
             if (
               options?.force &&
+              !(
+                sourceKey &&
+                registeredRead &&
+                options.externalEventGeneration === undefined &&
+                registeredRead.externalEventGeneration === undefined
+              ) &&
               (options.externalEventGeneration === undefined ||
                 registeredRead?.externalEventGeneration !== options.externalEventGeneration)
             ) {
@@ -131,12 +168,7 @@ export function useEditorPanelDiffContentLoader({
                 effectiveDiffSource === 'commit'
                   ? commitCompare
                     ? getRuntimeGitCommitDiff(
-                        {
-                          target: fileTarget,
-                          worktreeId: file.worktreeId,
-                          worktreePath,
-                          connectionId
-                        },
+                        context,
                         {
                           commitOid: commitCompare.commitOid,
                           parentOid: commitCompare.parentOid,
@@ -148,12 +180,7 @@ export function useEditorPanelDiffContentLoader({
                     : Promise.reject(new Error('Missing commit comparison for diff tab.'))
                   : effectiveDiffSource === 'branch' && branchCompare
                     ? getRuntimeGitBranchDiff(
-                        {
-                          target: fileTarget,
-                          worktreeId: file.worktreeId,
-                          worktreePath,
-                          connectionId
-                        },
+                        context,
                         {
                           compare: {
                             baseRef: branchCompare.baseRef,
@@ -167,18 +194,13 @@ export function useEditorPanelDiffContentLoader({
                         readOptions
                       )
                     : getRuntimeGitDiff(
-                        {
-                          target: fileTarget,
-                          worktreeId: file.worktreeId,
-                          worktreePath,
-                          connectionId
-                        },
+                        context,
                         {
                           filePath: file.relativePath,
                           staged: effectiveDiffSource === 'staged',
                           compareAgainstHead,
-                          ...(effectiveDiffSource === 'staged' && file.branchOldPath
-                            ? { oldPath: file.branchOldPath }
+                          ...((compareAgainstHead || effectiveDiffSource === 'staged') && oldPath
+                            ? { oldPath }
                             : {})
                         },
                         readOptions
@@ -202,19 +224,28 @@ export function useEditorPanelDiffContentLoader({
             if (!isCurrentRead()) {
               return
             }
+            const newerFile = replacement()
+            if (newerFile) {
+              return await load(newerFile, options)
+            }
             const headShaAtEnd = usesDynamicHead
               ? readHostVerifiedHeadShaForOpenFile(useAppStore.getState(), file)
               : null
             const headMovedMidFlight =
-              usesDynamicHead && headShaAtStart !== null && headShaAtEnd !== headShaAtStart
+              !result.submoduleRoot && headShaAtStart !== null && headShaAtEnd !== headShaAtStart
+            const loadedHeadSha =
+              compareAgainstHead || effectiveDiffSource === 'staged' || result.submoduleRoot
+                ? (result.headSha ?? null)
+                : headShaAtStart
             setDiffContents((prev) => ({
               ...prev,
               [file.id]: {
                 ...result,
                 encodingKey,
                 loadedRelativePath: file.relativePath,
-                loadedOldPath: file.branchOldPath ?? null,
-                ...(usesDynamicHead ? { loadedHeadSha: headShaAtStart } : {}),
+                loadedOldPath: oldPath,
+                loadedSourceKey: sourceKey,
+                ...(usesDynamicHead ? { loadedHeadSha } : {}),
                 ...(headMovedMidFlight ? { isStale: true } : {})
               }
             }))
@@ -233,6 +264,10 @@ export function useEditorPanelDiffContentLoader({
           } catch (err) {
             if (!isCurrentRead()) {
               return
+            }
+            const newerFile = replacement()
+            if (newerFile) {
+              return load(newerFile, options)
             }
             setDiffContents((prev) => {
               // A poll's reload refused for a stopped WSL distro keeps the diff already shown.
@@ -253,6 +288,7 @@ export function useEditorPanelDiffContentLoader({
                   originalContent: '',
                   modifiedContent: message,
                   loadError: message,
+                  loadedSourceKey: sourceKey,
                   originalIsBinary: false,
                   modifiedIsBinary: false
                 }

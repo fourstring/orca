@@ -197,12 +197,15 @@ export function spawnBundledInlineChatDbWorkerClient(workerBundlePath: string): 
   return { client, getWorker: () => activeWorker }
 }
 
-export function makeLocalFolderInlineChatRuntime(dir: string): OrcaRuntimeService {
-  const worktreeId = `folder::${dir}`
-  const folderRepo = { id: 'folder', path: dir, kind: 'folder' }
+export function makeLocalInlineChatRuntime(
+  dir: string,
+  kind: 'folder' | 'git' = 'folder'
+): OrcaRuntimeService {
+  const identity = { key: `wt2:local:${kind}-1` }
+  const repo = { id: kind, path: dir, kind }
   const storeStub = {
-    getRepos: () => [folderRepo],
-    getRepo: (id: string) => (id === 'folder' ? folderRepo : undefined),
+    getRepos: () => [repo],
+    getRepo: (id: string) => (id === kind ? repo : undefined),
     getWorktreeMeta: () => undefined,
     getSettings: () => ({})
   }
@@ -211,12 +214,7 @@ export function makeLocalFolderInlineChatRuntime(dir: string): OrcaRuntimeServic
     resolveRuntimeFileTarget: async () => ({
       route: { kind: 'local' },
       executionHostId: 'local',
-      worktree: {
-        id: worktreeId,
-        repoId: 'folder',
-        path: dir,
-        identity: { key: 'wt2:local:folder-1' }
-      }
+      worktree: { id: `${kind}::${dir}`, repoId: kind, path: dir, identity }
     }),
     requireStore: () => storeStub,
     store: storeStub
@@ -313,4 +311,4 @@ export async function runMwmwDirectRaces(params: {
   }
 }
 
-export { closeInlineChatDbStores }
+export { closeInlineChatDbStores, makeLocalInlineChatRuntime as makeLocalFolderInlineChatRuntime }

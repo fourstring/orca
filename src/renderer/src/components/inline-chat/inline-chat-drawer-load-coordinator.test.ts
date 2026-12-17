@@ -1,4 +1,29 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { composeWorktreeId } from '../../../../shared/worktree/id'
+import { getLargeDiffRenderLimit } from '../../../../shared/source-control/diff/large-diff-render-limit'
+import { useAppStore } from '@/store/index'
+import { makeWorktree } from '@/store/slices/worktrees/worktree.test-fixture'
+import { makeOpenFile } from '@/store/slices/editor/types/open-file.test-fixture'
+import { useCombinedDiffSectionSelection } from '../editor/diff/sections/use-combined-diff-section-selection'
+import { usePRDiffInlineChat } from '../editor/diff/sections/diff-section-item-props'
+import {
+  buildDiffViewerInlineChatSelectionMeta,
+  useDiffInlineChatAnchors
+} from '../editor/diff/monaco-view/diff-viewer-inline-chat-state'
+import { useEditorPanelDiffContentLoader } from '../editor/loading/useEditorPanelDiffContentLoader'
+import {
+  captureCombinedSectionSource,
+  stampCombinedDiffResult,
+  type DiffContent
+} from '../editor/loading/editor-panel-content-types'
+import { FIXTURE_ANCHORED_COMMIT } from './inline-chat-drawer-data.test-fixture'
+import { useInlineChatDrawerController } from './use-inline-chat-drawer-controller'
+import { resolveEditorPanelInlineChatDrawerTarget } from './inline-chat-file-drawer-targets'
+import { buildInlineChatRevealAnchorRequest } from './inline-chat-reveal-contract'
+import { revealInlineChatAnchorViaRegisteredSurface } from './inline-chat-surface-registry'
+import { resolveMonacoInlineChatTarget } from './inline-chat-drawer-rename-paths'
 import type {
   ResolvedInlineAnchor,
   ResolveInlineChatsForFileResult
@@ -42,22 +67,11 @@ const EMPTY_RESULT: ResolveInlineChatsForFileResult = {
 
 function makeLineResult(anchorId: string, line: number): ResolveInlineChatsForFileResult {
   const anchor: ResolvedInlineAnchor = {
+    ...FIXTURE_ANCHORED_COMMIT,
     anchorId,
-    anchorKind: 'commit',
-    uncommittedSource: null,
-    originCommitSha: 'a'.repeat(40),
-    originCommitSubject: 'seed',
-    originCommitTimestamp: 1_760_000_000_000,
-    baseCommitSha: null,
     anchorFilePath: 'src/app.ts',
     originalRange: { startLine: line, startCol: 1, endLine: line, endCol: 8 },
     selectedRawText: `line-${line}`,
-    selectedVisibleText: null,
-    visibleTextOccurrence: null,
-    mdBlockStartLine: null,
-    mdBlockEndLine: null,
-    isFromHistoricalCommit: false,
-    isAncestorCommit: true,
     resolution: {
       kind: 'anchored',
       currentStartLine: line,
@@ -70,21 +84,322 @@ function makeLineResult(anchorId: string, line: number): ResolveInlineChatsForFi
   return { ...EMPTY_RESULT, anchored: [anchor] }
 }
 
-type Deferred<T> = {
-  readonly promise: Promise<T>
-  readonly resolve: (value: T) => void
-  readonly reject: (reason?: unknown) => void
-}
+type Deferred<T> = PromiseWithResolvers<T>
+const createDeferred = <T>() => Promise.withResolvers<T>()
 
-function createDeferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
+describe('Diff surface ownership and shared drawer resolution', () => {
+  const initial = useAppStore.getState()
+  const headSha = 'a'.repeat(40)
+  const baseSha = 'b'.repeat(40)
+  const repoId = 'repo-1'
+  const repoPath = '/code/app'
+  const worktreeId = composeWorktreeId(repoId, repoPath)
+  const file = makeOpenFile({
+    id: 'diff-1',
+    filePath: '/code/app/src/app.ts',
+    relativePath: 'src/app.ts',
+    worktreeId,
+    mode: 'diff',
+    diffSource: 'unstaged'
   })
-  return { promise, resolve, reject }
-}
+  const text = {
+    headSha,
+    indexOid: baseSha,
+    kind: 'text' as const,
+    originalContent: 'before',
+    modifiedContent: 'after',
+    originalIsBinary: false as const,
+    modifiedIsBinary: false as const
+  }
+  const limit = getLargeDiffRenderLimit({ ...text, originalContent: '\n'.repeat(121000) })
+  const loads: ResolveInlineChatFileInput[] = []
+  const status = {
+    path: file.relativePath,
+    oldPath: 'src/old.ts',
+    status: 'renamed',
+    area: 'staged',
+    indexOid: baseSha
+  } as const
+
+  beforeEach(() => {
+    clearInlineChatLoadCoordinatorForTests()
+    loads.length = 0
+    const pending = createDeferred<ResolveInlineChatsForFileResult>()
+    useAppStore.setState({
+      resolveInlineChatFile: (input) => {
+        loads.push(input)
+        return pending.promise
+      },
+      repos: [{ id: repoId, path: repoPath, displayName: 'app', badgeColor: '#000', addedAt: 1 }],
+      worktreesByRepo: {
+        [repoId]: [makeWorktree({ id: worktreeId, path: repoPath, repoId, head: headSha })]
+      },
+      openFiles: [file],
+      gitStatusByWorktree: { [worktreeId]: [{ ...status, status: 'modified', area: 'unstaged' }] },
+      inlineChatCapabilitiesByHost: { local: { supported: true } },
+      ensureInlineChatRepoSubscribed: () => () => {}
+    })
+  })
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+    useAppStore.setState(initial, true)
+  })
+
+  it('leases each side once, detaches the unified original, and unfolds before centering on the registered side', async () => {
+    const events: string[] = []
+    const pane = (name: string) => {
+      const subscribe = () => ({ dispose: () => {} })
+      const node = document.createElement('div')
+      document.body.append(node)
+      const model = { getLineCount: () => 20, getLineMaxColumn: () => 12 }
+      return {
+        getContainerDomNode: () => node,
+        getDomNode: () => node,
+        getModel: () => model,
+        getOption: () => 19,
+        getScrollTop: () => 0,
+        getTopForLineNumber: () => 0,
+        getVisibleRanges: () => (events.includes('expand') ? [visible] : []),
+        getLayoutInfo: () => ({ glyphMarginLeft: 0, glyphMarginWidth: 38, height: 200 }),
+        updateOptions: () => {},
+        onDidDispose: subscribe,
+        onDidLayoutChange: subscribe,
+        onDidScrollChange: subscribe,
+        onDidChangeConfiguration: subscribe,
+        onDidChangeModel: subscribe,
+        onDidChangeModelContent: subscribe,
+        createDecorationsCollection: () => {
+          events.push(`${name}:attach`)
+          return { clear: () => {}, set: () => [] }
+        },
+        setSelection: () => events.push(`${name}:select`),
+        revealLineInCenter: (line: number) => events.push(`${name}:${line}`),
+        focus: () => events.push(`${name}:focus`)
+      }
+    }
+    const visible = { startLineNumber: 8, endLineNumber: 8, startColumn: 1, endColumn: 12 }
+    const original = pane('original')
+    const modified = pane('modified')
+    const diff = {
+      getOriginalEditor: () => original,
+      getModifiedEditor: () => modified,
+      showAllUnchangedRegions: () => events.push('expand')
+    }
+    const mount = renderHook(
+      ({ sideBySide, limited }) => {
+        const meta = buildDiffViewerInlineChatSelectionMeta({
+          modelOwnerKey: file.id,
+          worktreeId,
+          viewStateId: 'view',
+          relativePath: file.relativePath,
+          effectiveSideBySide: sideBySide,
+          baseDisabled: limited,
+          originalDisabled: false,
+          modifiedDisabled: false,
+          baselineText: text.modifiedContent
+        })
+        useDiffInlineChatAnchors(diff, meta, text.originalContent, text.modifiedContent)
+        const drawer = resolveEditorPanelInlineChatDrawerTarget({
+          state: useAppStore.getState(),
+          activeFile: file,
+          isSingleDiff: true,
+          isChangesMode: false,
+          isMarkdown: false,
+          isDiffSurface: true,
+          sideBySide,
+          gitStatusEntries: undefined,
+          diffContent: limited ? { ...text, largeDiffRenderLimit: limit } : text
+        })!
+        return { meta, drawer: useInlineChatDrawerController({ ...drawer, viewStateId: 'view' }) }
+      },
+      { initialProps: { sideBySide: false, limited: false } }
+    )
+    await act(async () => {})
+    expect(loads.map((load) => load.viewTarget)).toEqual(
+      expect.arrayContaining([
+        { kind: 'index', headSha },
+        { kind: 'working-tree', headSha }
+      ])
+    )
+    expect(loads).toHaveLength(2)
+    expect(events).toEqual(['modified:attach'])
+    const request = buildInlineChatRevealAnchorRequest({
+      anchor: makeLineResult('original', 8).anchored[0],
+      fileId: file.id,
+      viewStateId: 'view',
+      filePath: file.filePath,
+      relativePath: file.relativePath,
+      side: 'original',
+      surfaceKind: 'monaco-diff-original',
+      viewTarget: { kind: 'index', headSha }
+    })
+    expect(
+      await revealInlineChatAnchorViaRegisteredSurface({ ...request, isUnifiedOriginalOnly: true })
+    ).toEqual({ handled: false, reason: 'requires-side-by-side' })
+    mount.rerender({ sideBySide: true, limited: false })
+    expect(await revealInlineChatAnchorViaRegisteredSurface(request)).toEqual({ handled: true })
+    expect(events.join(' ')).toBe(
+      'modified:attach original:attach original:select expand original:8 original:focus'
+    )
+    expect(loads).toHaveLength(2)
+    mount.rerender({ sideBySide: true, limited: true })
+    expect(mount.result.current.meta.originalInlineChat.disabled).toBe(true)
+    expect(mount.result.current.meta.modifiedInlineChat.disabled).toBe(true)
+    expect(mount.result.current.drawer).toMatchObject({
+      supported: true,
+      isLargeDiffLimited: true,
+      canReanchor: false
+    })
+    expect(await revealInlineChatAnchorViaRegisteredSurface(request)).toEqual({
+      handled: false,
+      reason: 'unavailable'
+    })
+  })
+
+  it('does not resolve virtual overscan or collapsed rows and keeps both mixed areas distinct', async () => {
+    useAppStore.setState({
+      gitStatusByWorktree: { [worktreeId]: [status] },
+      openFiles: [{ ...file, relativePath: '', filePath: repoPath, diffSource: 'combined-all' }]
+    })
+    const row = {
+      key: 'staged:src/app.ts',
+      ...status,
+      ...text,
+      dirty: false,
+      loading: false,
+      diffResult: text,
+      largeDiffRenderLimit: null
+    }
+    const stamped = (staged: boolean) => {
+      const state = useAppStore.getState()
+      const area = staged ? ('staged' as const) : ('unstaged' as const)
+      const entry = { ...row, collapsed: false, area }
+      const source = captureCombinedSectionSource(state, state.openFiles[0], entry)
+      return { ...entry, diffResult: stampCombinedDiffResult(text, source, source) }
+    }
+    const scope = { fileId: file.id, viewStateId: 'pane' }
+    const hook = renderHook(
+      ({ visible, collapsed, staged }) =>
+        useCombinedDiffSectionSelection(
+          { current: null },
+          null,
+          { ...stamped(staged), collapsed },
+          'typescript',
+          worktreeId,
+          { ...scope, visible, sideBySide: true, isLargeDiffLimited: false }
+        ),
+      { initialProps: { visible: false, collapsed: false, staged: true } }
+    )
+    expect(hook.result.current).toBeNull()
+    hook.rerender({ visible: true, collapsed: true, staged: true })
+    expect(hook.result.current).toBeNull()
+    expect(loads).toEqual([])
+    hook.rerender({ visible: true, collapsed: false, staged: true })
+    expect(hook.result.current).toMatchObject({
+      sectionKey: row.key,
+      viewStateId: 'pane',
+      originalFilePath: 'src/old.ts',
+      workingTreeOldPath: 'src/old.ts',
+      originalViewTarget: { kind: 'commit', commitSha: headSha },
+      primaryViewTarget: { kind: 'index', headSha }
+    })
+    renderHook(() => useInlineChatDrawerController(hook.result.current!))
+    await act(async () => {})
+    expect(loads).toHaveLength(2)
+    hook.rerender({ visible: true, collapsed: false, staged: false })
+    expect(hook.result.current).toMatchObject({
+      originalViewTarget: { kind: 'index', headSha },
+      primaryViewTarget: { kind: 'working-tree', headSha }
+    })
+  })
+
+  it('reads the pre-rename HEAD without replacing working-tree text and shares the drawer target', async () => {
+    const edit = { ...file, mode: 'edit' as const, diffSource: undefined }
+    const rename = {
+      area: 'staged' as const,
+      status: 'renamed' as const,
+      path: file.relativePath,
+      oldPath: 'src/old.ts'
+    }
+    useAppStore.setState({ openFiles: [edit], gitStatusByWorktree: { [worktreeId]: [rename] } })
+    const diff = async (input: { oldPath?: string; staged: boolean }) =>
+      input.oldPath === rename.oldPath && !input.staged ? text : { ...text, originalContent: '' }
+    vi.stubGlobal('api', { git: { diff } })
+    let contents: Record<string, DiffContent> = {}
+    const hook = renderHook(() =>
+      useEditorPanelDiffContentLoader({
+        diffReadGenerationCounterRef: { current: 0 },
+        diffReadGenerationRef: { current: {} },
+        outstandingDiffReadsRef: { current: {} },
+        setDiffContents: (next) => {
+          contents = typeof next === 'function' ? next(contents) : next
+        }
+      })
+    )
+    await hook.result.current(edit)
+    expect(contents[edit.id]).toMatchObject({
+      originalContent: 'before',
+      modifiedContent: 'after',
+      loadedOldPath: rename.oldPath
+    })
+    const state = useAppStore.getState()
+    const target = resolveMonacoInlineChatTarget(state, edit, [rename], {
+      relativePath: file.relativePath,
+      worktreeId,
+      side: 'original',
+      fileId: file.id
+    })
+    const drawer = resolveEditorPanelInlineChatDrawerTarget({
+      state,
+      activeFile: edit,
+      gitStatusEntries: [rename],
+      isChangesMode: true,
+      isSingleDiff: false,
+      isDiffSurface: true,
+      isMarkdown: false,
+      sideBySide: true,
+      diffContent: contents[edit.id],
+      fileContent: { content: 'after', isBinary: false }
+    })
+    expect(target?.request).toMatchObject({
+      filePath: rename.oldPath,
+      viewTarget: { kind: 'commit', commitSha: headSha }
+    })
+    expect(drawer?.originalFilePath).toBe(target?.request.filePath)
+    expect(drawer?.originalViewTarget).toEqual(target?.request.viewTarget)
+    expect(drawer?.originalTargetStale).toBe(false)
+  })
+
+  it('requires both a matching checkout and a verified PR revision before granting a commit target', async () => {
+    vi.stubGlobal('api', {
+      git: {
+        commitCompare: async ({ commitId }: { commitId: string }) => ({
+          summary: {
+            status: commitId === 'c'.repeat(40) ? 'invalid-commit' : 'ready',
+            commitOid: commitId
+          }
+        })
+      }
+    })
+    const hook = renderHook((source) => usePRDiffInlineChat(source, () => {}), {
+      initialProps: { repoPath, repoId, headSha, baseSha }
+    })
+    await act(async () => {})
+    expect(hook.result.current).toMatchObject({
+      headSha,
+      baseSha,
+      worktreeSelector: `id:${worktreeId}`
+    })
+    hook.rerender({ repoPath, repoId, headSha: 'c'.repeat(40), baseSha })
+    expect(hook.result.current).toBeNull()
+    await act(async () => {})
+    expect(hook.result.current).toBeNull()
+    hook.rerender({ repoPath: '/wrong', repoId, headSha, baseSha })
+    await act(async () => {})
+    expect(hook.result.current).toBeNull()
+  })
+})
 
 describe('inline-chat-drawer-load-coordinator concurrency invariants', () => {
   beforeEach(() => {

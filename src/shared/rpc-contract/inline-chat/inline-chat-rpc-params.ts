@@ -143,20 +143,16 @@ export const InlineChatDirtyBufferPayloadSchema = lazyZodSchema(() =>
 )
 
 function buildAnchorSelectionFields() {
+  const selectedText = (message: string) =>
+    utf8BoundedString(MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES, message, 1)
   return {
     filePath: InlineChatRelativePathSchema,
     viewTarget: InlineChatViewTargetSchema,
+    expectedIndexOid: z.string().regex(INDEX_OID).optional(),
+    expectedContentSha256: z.string().regex(SHA256).optional(),
     range: InlineChatLineRangeSchema,
-    selectedRawText: utf8BoundedString(
-      MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES,
-      'Selected text exceeds 1 MiB limit',
-      1
-    ),
-    selectedVisibleText: utf8BoundedString(
-      MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES,
-      'Selected visible text exceeds 1 MiB limit',
-      1
-    )
+    selectedRawText: selectedText('Selected text exceeds 1 MiB limit'),
+    selectedVisibleText: selectedText('Selected visible text exceeds 1 MiB limit')
       .nullable()
       .optional(),
     visibleTextOccurrence: z.number().int().nonnegative().nullable().optional(),
@@ -194,15 +190,19 @@ function validateOptionsOrSelection(
   }
 }
 
+const INDEX_OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+const SHA256 = /^[a-f0-9]{64}$/
+
 function validateAnchorSelectionInvariants(
-  params: {
-    range: { startLine: number; endLine: number }
-    mdBlockStartLine?: number | null
-    mdBlockEndLine?: number | null
-    dirtyBuffer?: { kind: 'full' } | { kind: 'hunks'; selectedLines: string[] }
-  },
+  params: z.output<z.ZodObject<ReturnType<typeof buildAnchorSelectionFields>>>,
   ctx: z.RefinementCtx
 ): void {
+  if (params.expectedContentSha256 && params.dirtyBuffer) {
+    ctx.addIssue({ code: 'custom', message: 'Content proof requires a clean selection' })
+  }
+  if (params.expectedIndexOid !== undefined && params.viewTarget.kind !== 'index') {
+    ctx.addIssue({ code: 'custom', message: 'Index proof requires an index target' })
+  }
   if (
     params.mdBlockStartLine != null &&
     params.mdBlockEndLine != null &&

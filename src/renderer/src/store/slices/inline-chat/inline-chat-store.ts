@@ -1,27 +1,147 @@
 import type { StateCreator } from 'zustand'
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
-import type { InlineChatCapabilities } from '../../../../../shared/inline-chat/inline-chat-types'
+import type {
+  InlineChatCapabilities,
+  InlineChatSubscriptionEvent
+} from '../../../../../shared/inline-chat/inline-chat-types'
 import { getInlineChatCapabilities } from '@/runtime/inline-chat/inline-chat-rpc-client'
 import { resolveInlineChatRpcTarget } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import type { AppState } from '../../types'
+import { guardLimitedSectionWindow } from '@/components/inline-chat/inline-chat-drawer-floating-guard'
 import { createInlineChatFloatingActions } from './inline-chat-floating-actions'
 import { readInitialInlineChatFloatingGeometry } from './inline-chat-store-keys'
 import { createInlineChatMutationActions } from './inline-chat-mutation-actions'
 import { InlineChatRepoSubscriptions } from './inline-chat-repo-subscriptions'
 import { createInlineChatResolutionActions } from './inline-chat-resolution-actions'
 import { InlineChatResolutionQueue } from './inline-chat-resolution-queue'
-import { resolutionMatchesRepoScope } from './inline-chat-resolution-patches'
-import { resolveInlineChatStoreHostId } from './inline-chat-slice-commit'
+import {
+  patchThreadLiveStateInResolutions,
+  patchThreadMetadataInResolutions,
+  removeAnchorFromResolutions,
+  removeThreadFromResolutions,
+  resolutionMatchesRepoScope
+} from './inline-chat-resolution-patches'
+import {
+  commitInlineChatSlicePatch,
+  resolveInlineChatStoreHostId,
+  transitionInlineChatWindows
+} from './inline-chat-slice-commit'
 import type { InlineChatFileResolutionEntry, InlineChatSlice } from './inline-chat-store-types'
-import { applyInlineChatSubscriptionEvent } from './inline-chat-subscription-event-apply'
+import {
+  patchThreadLiveStateInWindow,
+  patchThreadMetadataInWindow,
+  syncWindowAfterAnchorDeletion,
+  syncWindowAfterAnchorMerge,
+  syncWindowAfterThreadDeletion
+} from './inline-chat-window-sync'
 
 export type { InlineChatSlice }
+
+export function applyInlineChatSubscriptionEvent(
+  set: Parameters<StateCreator<AppState, [], [], InlineChatSlice>>[0],
+  get: Parameters<StateCreator<AppState, [], [], InlineChatSlice>>[1],
+  hostId: ExecutionHostId,
+  event: InlineChatSubscriptionEvent
+): void {
+  if (event.type === 'threadLiveStateChanged') {
+    set((state) =>
+      commitInlineChatSlicePatch(
+        state,
+        patchThreadLiveStateInResolutions(state.inlineChatFileResolutions, hostId, event),
+        patchThreadLiveStateInWindow(state.inlineChatFloatingWindow, hostId, event)
+      )
+    )
+    return
+  }
+  if (event.type === 'threadUpdated') {
+    set((state) =>
+      commitInlineChatSlicePatch(
+        state,
+        patchThreadMetadataInResolutions(state.inlineChatFileResolutions, hostId, event),
+        patchThreadMetadataInWindow(state.inlineChatFloatingWindow, hostId, event)
+      )
+    )
+    return
+  }
+  if (event.type === 'anchorDeleted') {
+    get().observeInlineChatAnchorChange(hostId, event.anchorId)
+    set((state) =>
+      transitionInlineChatWindows(
+        state,
+        removeAnchorFromResolutions(state.inlineChatFileResolutions, hostId, event.anchorId),
+        (win) => syncWindowAfterAnchorDeletion(win, hostId, event.anchorId)
+      )
+    )
+  } else if (event.type === 'threadDeleted') {
+    get().observeInlineChatAnchorChange(hostId, event.anchorId)
+    set((state) =>
+      transitionInlineChatWindows(
+        state,
+        removeThreadFromResolutions(
+          state.inlineChatFileResolutions,
+          hostId,
+          event.anchorId,
+          event.threadId,
+          event.anchorDeleted
+        ),
+        (win) =>
+          syncWindowAfterThreadDeletion(
+            win,
+            hostId,
+            event.anchorId,
+            event.threadId,
+            event.anchorDeleted
+          )
+      )
+    )
+  } else if (event.type === 'anchorUpdated' || event.type === 'anchorPromoted') {
+    const mergedFromId = event.mergedFromAnchorId
+    if (event.type === 'anchorPromoted' && mergedFromId) {
+      get().observeInlineChatAnchorChange(hostId, mergedFromId)
+    }
+    get().observeInlineChatAnchorChange(
+      hostId,
+      event.anchorId,
+      event.type === 'anchorUpdated'
+        ? { from: mergedFromId ?? event.anchorId, path: event.anchorFilePath }
+        : undefined
+    )
+    set((state) =>
+      transitionInlineChatWindows(
+        state,
+        mergedFromId
+          ? removeAnchorFromResolutions(state.inlineChatFileResolutions, hostId, mergedFromId)
+          : state.inlineChatFileResolutions,
+        (win) =>
+          syncWindowAfterAnchorMerge(
+            win,
+            hostId,
+            mergedFromId ?? event.anchorId,
+            event.anchorId,
+            undefined,
+            undefined,
+            event.type === 'anchorUpdated' ? event.anchorFilePath : undefined
+          )
+      )
+    )
+  }
+  get().invalidateInlineChatRepo(hostId, event.repoCommonDirKey, {
+    remoteKeys: event.remoteKeys,
+    refreshLoaded: true
+  })
+}
 
 function capabilitiesEqual(
   left: InlineChatCapabilities | undefined,
   right: InlineChatCapabilities
 ): boolean {
-  return left !== undefined && left.supported === right.supported && left.reason === right.reason
+  return (
+    left !== undefined &&
+    left.supported === right.supported &&
+    left.reason === right.reason &&
+    left.supportsIndexProof === right.supportsIndexProof &&
+    left.supportsContentProof === right.supportsContentProof
+  )
 }
 
 function collectKnownRemoteKeys(
@@ -97,6 +217,12 @@ export const createInlineChatSlice: StateCreator<AppState, [], [], InlineChatSli
     inlineChatFloatingWindow: null,
     inlineChatFloatingGeometry: readInitialInlineChatFloatingGeometry(),
     inlineChatHiddenByFileId: {},
+    guardInlineChatSection: (owner) =>
+      set((state) =>
+        transitionInlineChatWindows(state, state.inlineChatFileResolutions, (win, active) =>
+          win.fileId === owner.fileId ? guardLimitedSectionWindow(state, owner, win, active) : win
+        )
+      ),
 
     loadInlineChatCapabilities: async (hostId, options) => {
       const canonicalHostId = resolveInlineChatStoreHostId(hostId)

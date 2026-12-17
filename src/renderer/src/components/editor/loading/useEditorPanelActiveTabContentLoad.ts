@@ -14,6 +14,7 @@ import type {
 } from './editor-panel-content-types'
 import { isReloadableSingleFileDiffTab } from './editor-panel-diff-reload'
 import type { EditorPanelDiffContentLoader } from './useEditorPanelDiffContentLoader'
+import { diffReadSourceKey } from '../diff/monaco-view/diff-viewer-target-freshness'
 import { useQuickOpenHistoryVisit } from '../panel/use-quick-open-history-visit'
 import {
   getGitDiffEncodingOptions,
@@ -94,6 +95,9 @@ export function useEditorPanelActiveTabContentLoad({
     )
   )
   const selectedDiff = diffContents[selectedConflictReviewFile?.id ?? activeFile?.id ?? '']
+  const sourceKey = useAppStore((state) =>
+    isChangesMode && activeFile?.mode === 'edit' ? diffReadSourceKey(state, activeFile) : undefined
+  )
   const hasSelectedDiff = selectedDiff !== undefined
   const needsFileRead = (fileId: string): boolean => {
     const cached = fileContents[fileId]
@@ -110,9 +114,12 @@ export function useEditorPanelActiveTabContentLoad({
     const pendingCurrentEncoding =
       pending !== undefined &&
       pending.generation === diffReadGenerationRef.current[fileId] &&
-      pending.encodingKey === encodingKey
+      pending.encodingKey === encodingKey &&
+      (!sourceKey || pending.sourceKey === sourceKey)
+    const sourceChanged = sourceKey && cached?.loadedSourceKey !== sourceKey
     return Boolean(
-      (!cached || cached.isStale === true || needsEncodingReload) && !pendingCurrentEncoding
+      (!cached || cached.isStale === true || needsEncodingReload || sourceChanged) &&
+      !pendingCurrentEncoding
     )
   }
 
@@ -198,6 +205,8 @@ export function useEditorPanelActiveTabContentLoad({
     encodingKey,
     overviewViewsKey,
     selectedDiff?.encodingKey,
+    selectedDiff?.loadedSourceKey,
+    sourceKey,
     hasSelectedDiff
   ])
 }

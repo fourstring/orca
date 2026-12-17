@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore
+} from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { readEffectiveDraftTextForOpenFile } from '@/components/editor/diff/monaco-view/diff-viewer-inline-chat-state'
 import type {
@@ -19,7 +26,12 @@ import {
   type InlineChatDrawerBaselineKeyCache,
   type InlineChatDrawerDraftLimitCache
 } from './inline-chat-file-drawer-targets'
-import { selectScopedEditorDraftsForOpenFile } from '@/store/slices/inline-chat/inline-chat-draft-source'
+import {
+  inlineChatSourceKey,
+  registerInlineChatSources,
+  selectScopedEditorDraftsForOpenFile
+} from '@/store/slices/inline-chat/inline-chat-draft-source'
+import { useInlineChatProjectionPairing } from './inline-chat-floating-workspace-path'
 import { selectEffectiveDiffModifiedContent } from './inline-chat-drawer-diff-limit'
 import {
   lookupRenderedDiffLimitState,
@@ -42,6 +54,77 @@ export type InlineChatSectionDrawerProps = InlineChatDrawerControllerParams & {
   className?: string
 }
 
+export function useSectionDraftSources(params: InlineChatDrawerControllerParams): void {
+  const { hostId, worktree, fileId, viewStateId, sectionKey, absoluteFilePath } = params
+  const { primaryViewTarget, originalViewTarget, filePath, isLargeDiffLimited } = params
+  const { primaryBaselineKey, originalBaselineKey, baselineText } = params
+  const { section, sectionDirty, liveText } = params
+  const pairingRevision = useInlineChatProjectionPairing(hostId, sectionKey ? fileId : null)
+  const owner = { fileId: fileId ?? null, hostId, worktree }
+  const primaryKey = inlineChatSourceKey({
+    ...owner,
+    filePath,
+    viewTarget: primaryViewTarget,
+    surfaceKind: 'monaco-diff-modified'
+  })
+  const originalKey =
+    originalViewTarget?.kind === 'index'
+      ? inlineChatSourceKey({
+          ...owner,
+          filePath: params.originalFilePath ?? filePath,
+          viewTarget: originalViewTarget,
+          surfaceKind: 'monaco-diff-original'
+        })
+      : null
+  const enabled =
+    sectionKey &&
+    fileId &&
+    !isLargeDiffLimited &&
+    (!params.primaryTargetStale || originalKey) &&
+    primaryViewTarget.kind !== 'commit'
+  useLayoutEffect(() => {
+    if (!enabled || !viewStateId || !absoluteFilePath || pairingRevision === null) {
+      return
+    }
+    const scope = { viewStateId, absolutePath: absoluteFilePath, pairingRevision, section }
+    return registerInlineChatSources([
+      {
+        ...scope,
+        key: primaryKey,
+        liveText: liveText ?? undefined,
+        dirty: sectionDirty,
+        surfaceKind: 'monaco-diff-modified',
+        baselineKey: params.primaryTargetStale ? null : primaryBaselineKey,
+        baselineText: params.primaryTargetStale ? undefined : (baselineText ?? undefined)
+      },
+      ...(originalKey
+        ? [
+            {
+              ...scope,
+              key: originalKey,
+              surfaceKind: 'monaco-diff-original' as const,
+              baselineKey: originalBaselineKey
+            }
+          ]
+        : [])
+    ])
+  }, [
+    params.primaryTargetStale,
+    section,
+    sectionDirty,
+    liveText,
+    absoluteFilePath,
+    baselineText,
+    enabled,
+    originalBaselineKey,
+    originalKey,
+    pairingRevision,
+    primaryBaselineKey,
+    primaryKey,
+    viewStateId
+  ])
+}
+
 function InlineChatSectionDrawerConnected({
   onSwitchToSideBySide,
   triggerDensity = 'section',
@@ -51,6 +134,7 @@ function InlineChatSectionDrawerConnected({
 }: InlineChatSectionDrawerProps): React.JSX.Element | null {
   const controller = useInlineChatDrawerController(controllerParams)
   useInlineChatProjectionSource(controllerParams)
+  useSectionDraftSources(controllerParams)
   if (!controller.supported) {
     return null
   }
@@ -224,6 +308,7 @@ export function EditorPanelInlineChatDrawer({
         ? settledDraftScan.text
         : undefined
     const state: InlineChatEligibilityStoreState = {
+      gitStatusByWorktree: gitStatusEntries ? { [activeFile.worktreeId]: gitStatusEntries } : {},
       gitStatusHeadByWorktree:
         gitStatusHead !== undefined ? { [activeFile.worktreeId]: gitStatusHead } : {},
       gitBranchCompareSummaryByWorktree:
@@ -324,35 +409,9 @@ export function EditorPanelInlineChatDrawer({
 
   return (
     <InlineChatSectionDrawer
-      hostId={target.hostId}
-      worktree={target.worktree}
-      worktreeId={target.worktreeId}
-      fileId={target.fileId}
+      {...target}
+      indexOid={diffContent?.indexOid}
       viewStateId={viewStateId}
-      absoluteFilePath={target.absoluteFilePath}
-      filePath={target.filePath}
-      originalFilePath={target.originalFilePath}
-      workingTreeOldPath={target.workingTreeOldPath}
-      originalWorkingTreeOldPath={target.originalWorkingTreeOldPath}
-      primaryViewTarget={target.primaryViewTarget}
-      originalViewTarget={target.originalViewTarget}
-      primarySurfaceKind={target.primarySurfaceKind}
-      originalSurfaceKind={target.originalSurfaceKind}
-      baselineText={target.baselineText}
-      liveText={target.liveText}
-      primaryBaselineKey={target.primaryBaselineKey}
-      originalBaselineKey={target.originalBaselineKey}
-      primaryTargetStale={target.primaryTargetStale}
-      originalTargetStale={target.originalTargetStale}
-      primaryTargetLoadFailed={target.primaryTargetLoadFailed}
-      originalTargetLoadFailed={target.originalTargetLoadFailed}
-      primaryAwaitingInitialBody={target.primaryAwaitingInitialBody}
-      isUnifiedDiff={target.isUnifiedDiff}
-      isLargeDiffLimited={target.isLargeDiffLimited}
-      isDiffLimitUnknown={target.isDiffLimitUnknown}
-      deferDiffLimitHostGuard={target.deferDiffLimitHostGuard}
-      canReanchor={target.canReanchor}
-      canDelete={target.canDelete}
       enabled={isVisible}
       onRevealAnchor={onRevealAnchor}
       onSwitchToSideBySide={isDiffSurface && !sideBySide ? onToggleSideBySide : undefined}

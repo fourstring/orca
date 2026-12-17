@@ -19,8 +19,29 @@ export type InlineChatPathValidationResult =
   | { ok: true; path: string }
   | { ok: false; code: InlineChatPathValidationErrorCode; message: string }
 
+const BARE_CARRIAGE_RETURN_RE = /\r(?!\n)/
+
 export function isValidGitCommitSha(value: string): boolean {
   return GIT_COMMIT_SHA_RE.test(value)
+}
+
+export function normalizeInlineChatContent(text: string): string {
+  return text.replaceAll('\r\n', '\n')
+}
+
+export function hasBareCarriageReturn(text: string): boolean {
+  return BARE_CARRIAGE_RETURN_RE.test(text)
+}
+
+export function doesInlineChatDisplayedContentMatchSource(
+  displayed: string,
+  source: string
+): boolean {
+  return (
+    !hasBareCarriageReturn(displayed) &&
+    !hasBareCarriageReturn(source) &&
+    normalizeInlineChatContent(displayed) === normalizeInlineChatContent(source)
+  )
 }
 
 function containsControlChar(value: string): boolean {
@@ -97,10 +118,15 @@ export function normalizeInlineChatRelativePath(input: string): string {
   return result.path
 }
 
+export function stripLeadingUtf8Bom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+}
+
 export function doesInlineChatSelectionMatchLines(
   lines: readonly string[],
   range: InlineChatLineRange,
-  selectedRawText: string
+  selectedRawText: string,
+  stripLeadingBomOnLineOne = true
 ): boolean {
   const { startLine, startCol, endLine, endCol } = range
   if (
@@ -110,10 +136,13 @@ export function doesInlineChatSelectionMatchLines(
     endLine > lines.length ||
     startCol < 1 ||
     endCol < 1 ||
-    (startLine === endLine && endCol <= startCol) ||
-    startCol - 1 > lines[startLine - 1].length ||
-    endCol - 1 > lines[endLine - 1].length
+    (startLine === endLine && endCol <= startCol)
   ) {
+    return false
+  }
+  const lineAt = (line: number): string =>
+    stripLeadingBomOnLineOne && line === 1 ? stripLeadingUtf8Bom(lines[0]) : lines[line - 1]
+  if (startCol - 1 > lineAt(startLine).length || endCol - 1 > lineAt(endLine).length) {
     return false
   }
   const selected = selectedRawText.replaceAll('\r\n', '\n').split('\n')
@@ -124,7 +153,7 @@ export function doesInlineChatSelectionMatchLines(
     const line = startLine + offset
     return (
       text ===
-      lines[line - 1].slice(
+      lineAt(line).slice(
         line === startLine ? startCol - 1 : 0,
         line === endLine ? endCol - 1 : undefined
       )
@@ -135,7 +164,13 @@ export function doesInlineChatSelectionMatchLines(
 export function doesInlineChatSelectionMatchBufferText(
   bufferText: string,
   range: InlineChatLineRange,
-  selectedRawText: string
+  selectedRawText: string,
+  stripLeadingBom = true
 ): boolean {
-  return doesInlineChatSelectionMatchLines(splitNormalizedLines(bufferText), range, selectedRawText)
+  return doesInlineChatSelectionMatchLines(
+    splitNormalizedLines(bufferText),
+    range,
+    selectedRawText,
+    stripLeadingBom
+  )
 }

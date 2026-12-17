@@ -1,4 +1,5 @@
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import type { InlineChatSectionOwner } from '@/store/slices/inline-chat/inline-chat-store-keys'
 import type {
   InlineChatDeleteResult,
   InlineChatReanchorResult,
@@ -35,6 +36,9 @@ export type InlineChatDrawerReanchorOutcome =
   | { readonly outcome: 'forbidden' }
 
 export type InlineChatDrawerControllerParams = {
+  readonly fileRepoHeadSha?: string
+  readonly section?: InlineChatSectionOwner
+  readonly sectionDirty?: boolean
   readonly hostId: ExecutionHostId
   readonly worktree: string
   readonly worktreeId: string
@@ -53,6 +57,7 @@ export type InlineChatDrawerControllerParams = {
   readonly baselineText?: string | null
   readonly liveText?: string | null
   readonly primaryBaselineKey?: string | null
+  readonly indexOid?: string | null
   readonly originalBaselineKey?: string | null
   readonly primaryTargetStale?: boolean
   readonly originalTargetStale?: boolean
@@ -152,6 +157,7 @@ export type InlineChatDrawerControllerResult = {
 }
 
 export type InlineChatDrawerResolutionParams = {
+  readonly sectionStale?: boolean
   readonly scopeKey: string
   readonly hostId: ExecutionHostId
   readonly worktree: string
@@ -174,6 +180,7 @@ export type InlineChatDrawerResolutionParams = {
 }
 
 export type InlineChatDrawerActionsParams = {
+  readonly section?: InlineChatSectionOwner
   readonly ownerEpoch: number
   readonly targetGenerationKey: string
   readonly enabled: boolean

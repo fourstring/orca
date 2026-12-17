@@ -11,6 +11,7 @@ import {
 import {
   findInlineChatSource,
   inlineChatSourceKey,
+  isCurrentInlineChatSection,
   registerInlineChatSources,
   subscribeInlineChatSources,
   type InlineChatDraftSource
@@ -27,6 +28,7 @@ import { matchesInlineChatDraftSource } from './inline-chat-submit-selection'
 import { useInlineChatProjectionPairing } from './inline-chat-floating-workspace-path'
 
 export function useInlineChatProjectionSource({
+  fileRepoHeadSha,
   enabled = true,
   fileId,
   viewStateId,
@@ -46,6 +48,7 @@ export function useInlineChatProjectionSource({
   originalTargetLoadFailed,
   originalTargetStale,
   primaryBaselineKey,
+  indexOid,
   originalBaselineKey,
   isLargeDiffLimited,
   isDiffLimitUnknown,
@@ -100,17 +103,25 @@ export function useInlineChatProjectionSource({
       return
     }
     const owner = {
+      fileRepoHeadSha,
       viewStateId: viewStateId ?? fileId,
       absolutePath: file.filePath,
+      indexOid,
       pairingRevision
     }
+    const indexKey = (baseline?: string | null) =>
+      indexOid && baseline ? JSON.stringify([indexOid, baseline]) : undefined
     const mounted: InlineChatDraftSource[] = [
       {
         ...owner,
         key,
         surfaceKind: primarySurfaceKind,
         baselineText: ready ? (baselineText ?? undefined) : undefined,
-        baselineKey: ready ? primaryBaselineKey : undefined
+        baselineKey: !ready
+          ? undefined
+          : primaryViewTarget.kind === 'index'
+            ? indexKey(primaryBaselineKey)
+            : primaryBaselineKey
       }
     ]
     if (originalKey) {
@@ -118,12 +129,13 @@ export function useInlineChatProjectionSource({
         ...owner,
         key: originalKey,
         surfaceKind: originalSurfaceKind,
-        baselineKey: originalReady ? originalBaselineKey : undefined
+        baselineKey: originalReady ? indexKey(originalBaselineKey) : undefined
       })
     }
     return registerInlineChatSources(mounted)
   }, [
     absoluteFilePath,
+    fileRepoHeadSha,
     baselineText,
     enabled,
     fileId,
@@ -136,6 +148,7 @@ export function useInlineChatProjectionSource({
     originalBaselineKey,
     originalSurfaceKind,
     primaryBaselineKey,
+    indexOid,
     primaryViewTarget.kind,
     isLargeDiffLimited,
     isDiffLimitUnknown,
@@ -172,10 +185,10 @@ export function useInlineChatFloatingProjection(
   const bufferIds = useAppStore((state) => state.editorBufferIdOf)
   const viewIndex = useAppStore((state) => state.editorBufferViews)
   const currentSource = useSyncExternalStore(subscribeInlineChatSources, () =>
-    findInlineChatSource(key, file?.filePath, editorTabId ?? fileId, pairingRevision)
+    findInlineChatSource(key, file?.filePath, editorTabId ?? fileId, pairingRevision, win.section)
   )
   const baselineText = currentSource?.baselineText
-  const dirty = useMemo(
+  const tabDirty = useMemo(
     () =>
       resolveEffectiveDirtySource({
         state: {
@@ -217,15 +230,19 @@ export function useInlineChatFloatingProjection(
       worktreesByRepo
     ]
   )
+  const dirty =
+    win.section && viewTarget.kind === 'working-tree'
+      ? { isDirty: currentSource?.dirty ?? true, liveText: currentSource?.liveText }
+      : tabDirty
   const liveText = useDebouncedLiveBufferText(dirty.liveText, baselineText, key)
   const draft = win.mode === 'draft' && !win.existingAnchorId ? win : null
   const range = draft?.range
   const raw = draft?.selectedRawText
   const snapshot = draft?.dirtyBuffer
   const indexBaselineKey = draft?.indexBaselineKey
-  const checkedSource = snapshot ? undefined : currentSource
-  const diskSignature = snapshot ? undefined : file?.lastKnownDiskSignature
-  const isDirty = !snapshot && dirty.isDirty
+  const sectionCurrent = useAppStore((state) => isCurrentInlineChatSection(state, win))
+  const diskSignature = snapshot || win.section ? undefined : file?.lastKnownDiskSignature
+  const isDirty = dirty.isDirty
   const currentText = isDirty ? dirty.liveText : undefined
   const needsSelection = useMemo(
     () =>
@@ -236,9 +253,12 @@ export function useInlineChatFloatingProjection(
           range: range ?? null,
           selectedRawText: raw,
           dirtyBuffer: snapshot,
+          section: win.section,
+          proof: draft?.proof,
+          surfaceKind,
           indexBaselineKey
         },
-        checkedSource,
+        currentSource,
         { isDirty, liveText: currentText },
         diskSignature
       ),
@@ -246,9 +266,12 @@ export function useInlineChatFloatingProjection(
       raw,
       range,
       snapshot,
+      win.section,
       indexBaselineKey,
       viewTarget,
-      checkedSource,
+      draft?.proof,
+      surfaceKind,
+      currentSource,
       isDirty,
       currentText,
       diskSignature
@@ -266,7 +289,11 @@ export function useInlineChatFloatingProjection(
     [disk, baselineText, liveText, pending]
   )
   return {
-    needsSelection,
+    needsSelection:
+      needsSelection ||
+      Boolean(
+        draft?.section && viewTarget.kind !== 'commit' && (!sectionCurrent || !currentSource)
+      ),
     projection,
     dirty: dirty.isDirty,
     surfaceKind: currentSource?.surfaceKind ?? surfaceKind

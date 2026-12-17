@@ -1,3 +1,4 @@
+import type { editor as monacoEditor } from 'monaco-editor'
 import { createNonSecureContextUuid } from '../../../../../shared/identifiers/non-secure-context-uuid'
 import { MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES } from '../../../../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
 import { isUtf8ByteLengthWithinLimit } from '../../../../../shared/text/utf8-byte-limits'
@@ -12,9 +13,14 @@ import {
 } from './inline-chat-selection-eligibility'
 import {
   buildInlineChatDirtyBufferSafely,
+  digestInlineChatContent,
   doesInlineChatOwnerMatchSnapshot,
   doesInlineChatSelectionMatchBufferText,
   flushInlineChatDirtySourceIfRegistered,
+  isCurrentSectionSelection,
+  isInlineChatBufferCompatibleWithSource,
+  readMonacoModelValue,
+  readMonacoModelValueWithBom,
   serializeInlineChatSelectionViewTargetKey,
   type BuildInlineChatDirtyBufferResult,
   type InlineChatOfferOwnerSnapshot
@@ -25,6 +31,9 @@ export {
   doesInlineChatOwnerMatchSnapshot,
   doesInlineChatSelectionMatchBufferText,
   flushInlineChatDirtySourceIfRegistered,
+  isInlineChatBufferCompatibleWithSource,
+  readMonacoModelValue,
+  readMonacoModelValueWithBom,
   type BuildInlineChatDirtyBufferResult,
   type InlineChatOfferOwnerSnapshot
 }
@@ -44,6 +53,22 @@ function closeUnusableInlineChatDraft(draftId: string, fileId: string | null): v
   }
 }
 
+export type MonacoInlineChatBindingEditor = Pick<
+  monacoEditor.IStandaloneCodeEditor,
+  | 'getModel'
+  | 'getSelection'
+  | 'getContainerDomNode'
+  | 'getScrolledVisiblePosition'
+  | 'addAction'
+  | 'onDidFocusEditorText'
+> &
+  Partial<Pick<monacoEditor.IStandaloneCodeEditor, 'onDidFocusEditorWidget'>> & {
+    createContextKey: <T extends monacoEditor.ContextKeyValue = boolean>(
+      key: string,
+      defaultValue: T
+    ) => Pick<monacoEditor.IContextKey<T>, 'set'>
+  }
+
 export type OpenInlineChatFromSelectionArgs = {
   readonly selection: CapturedInlineChatSelection
   readonly viewStateId?: string | null
@@ -55,6 +80,8 @@ export type OpenInlineChatFromSelectionArgs = {
   readonly expectedDirtyContent?: string
   /** Optional exact mounted model text verified at selection capture time (for commit/index or Monaco). */
   readonly expectedBufferText?: string
+  /** Optional BOM-preserving model text fallback for clean proof hashing when baselineText is absent. */
+  readonly expectedBufferWithBomText?: string
   /** When true, baseline is stale so selection must be backed by a proven <= 1 MiB live draft matching the mounted model. */
   readonly requireProvenLiveDraft?: boolean
   /** Optional owner snapshot captured when a floating offer was created. */
@@ -92,9 +119,10 @@ export function resolveVerifiedInlineChatSelectionPayload(
     return null
   }
 
-  let isWritableTarget =
-    !eligible.isDiffOriginalSide &&
-    (eligible.viewTarget.kind === 'working-tree' || eligible.viewTarget.kind === 'folder')
+  const isWritable = (e: NonNullable<typeof eligible>) =>
+    !e.isDiffOriginalSide &&
+    (e.viewTarget.kind === 'working-tree' || e.viewTarget.kind === 'folder')
+  let isWritableTarget = isWritable(eligible)
   if (isWritableTarget && eligible.dirtySourceFileId) {
     flushInlineChatDirtySourceIfRegistered(eligible.dirtySourceFileId)
     state = useAppStore.getState()
@@ -106,17 +134,18 @@ export function resolveVerifiedInlineChatSelectionPayload(
       defaultSurfaceKind: args.defaultSurfaceKind,
       context: args.context
     })
-    if (!eligible) {
+    if (
+      !eligible ||
+      (args.expectedOwner && !doesInlineChatOwnerMatchSnapshot(eligible, args.expectedOwner))
+    ) {
       return null
     }
-    if (args.expectedOwner && !doesInlineChatOwnerMatchSnapshot(eligible, args.expectedOwner)) {
-      return null
-    }
-    isWritableTarget =
-      !eligible.isDiffOriginalSide &&
-      (eligible.viewTarget.kind === 'working-tree' || eligible.viewTarget.kind === 'folder')
+    isWritableTarget = isWritable(eligible)
   }
 
+  if (!isCurrentSectionSelection(eligible)) {
+    return null
+  }
   const fallbackLiveText =
     !args.requireProvenLiveDraft &&
     isWritableTarget &&
@@ -137,41 +166,39 @@ export function resolveVerifiedInlineChatSelectionPayload(
     }
   }
 
-  if (isWritableTarget && args.expectedDirtyContent !== undefined) {
-    if (eligible.isDirty && liveText !== args.expectedDirtyContent) {
-      return null
-    }
-    if (
-      !eligible.isDirty &&
-      typeof eligible.baselineText === 'string' &&
-      args.expectedDirtyContent !== eligible.baselineText
-    ) {
-      return null
-    }
+  if (
+    isWritableTarget &&
+    args.expectedDirtyContent !== undefined &&
+    (eligible.isDirty
+      ? liveText !== args.expectedDirtyContent
+      : typeof eligible.baselineText === 'string' &&
+        args.expectedDirtyContent !== eligible.baselineText)
+  ) {
+    return null
   }
 
   // Always verify selectedRawText against the verified buffer text post-flush so a pending flush
   // or stale model can never emit mismatched coordinates/rawText/fingerprint.
+  const isDirtySelection = args.requireProvenLiveDraft === true || eligible.isDirty
+  const cleanBufferText = args.expectedBufferWithBomText ?? args.expectedBufferText
   const verifiedBufferText = isWritableTarget
-    ? args.requireProvenLiveDraft || eligible.isDirty
+    ? isDirtySelection
       ? liveText
-      : (liveText ?? eligible.baselineText ?? args.expectedBufferText)
-    : args.expectedBufferText
+      : (liveText ?? eligible.baselineText ?? cleanBufferText)
+    : (eligible.baselineText ?? cleanBufferText)
+  const isMarkdownSurface =
+    eligible.surfaceKind === 'markdown-preview' || eligible.surfaceKind === 'rich-markdown'
+  const stripBom = !(isWritableTarget && isDirtySelection && !isMarkdownSurface)
+  const { range, selectedRawText } = args.selection
   if (
-    typeof verifiedBufferText === 'string' &&
-    !doesInlineChatSelectionMatchBufferText(
-      verifiedBufferText,
-      args.selection.range,
-      args.selection.selectedRawText
-    )
-  ) {
-    return null
-  }
-  if (
-    isWritableTarget &&
-    args.expectedBufferText !== undefined &&
-    typeof liveText === 'string' &&
-    liveText !== args.expectedBufferText
+    !isInlineChatBufferCompatibleWithSource(
+      args.expectedBufferText,
+      eligible,
+      args.requireProvenLiveDraft === true,
+      liveText
+    ) ||
+    (typeof verifiedBufferText === 'string' &&
+      !doesInlineChatSelectionMatchBufferText(verifiedBufferText, range, selectedRawText, stripBom))
   ) {
     return null
   }
@@ -187,10 +214,17 @@ export function resolveVerifiedInlineChatSelectionPayload(
   if (!dirtyResult.ok) {
     return null
   }
-
+  const proofText =
+    typeof eligible.baselineText === 'string'
+      ? eligible.baselineText
+      : (cleanBufferText ?? verifiedBufferText)
   return {
     eligible,
     selection: args.selection,
+    contentDigest:
+      !dirtyResult.dirtyBuffer && proofText !== undefined
+        ? digestInlineChatContent(proofText).catch(() => null)
+        : undefined,
     dirtyBuffer: dirtyResult.dirtyBuffer
   }
 }
@@ -200,15 +234,20 @@ export function openVerifiedInlineChatSelection(
   viewStateId?: string | null
 ): boolean {
   const { eligible, selection, dirtyBuffer } = verified
+  if (!isCurrentSectionSelection(eligible)) {
+    return false
+  }
   const state = useAppStore.getState()
   const draftId = createNonSecureContextUuid()
   const draft = {
     draftId,
+    proof: { contentDigest: verified.contentDigest, viewStateId: viewStateId ?? eligible.fileId },
     hostId: eligible.hostId,
     worktree: eligible.worktree,
     worktreeId: eligible.worktreeId,
     fileId: eligible.fileId,
     filePath: eligible.filePath,
+    section: eligible.section,
     viewTarget: eligible.viewTarget,
     resolutionKey: eligible.resolutionKey,
     surfaceKind: eligible.surfaceKind,
@@ -229,16 +268,12 @@ export function openVerifiedInlineChatSelection(
     return false
   }
   if (eligible.capabilities === undefined) {
-    void state
-      .loadInlineChatCapabilities(eligible.hostId)
-      .then((capabilities) => {
-        if (!capabilities.supported) {
-          closeUnusableInlineChatDraft(draftId, eligible.fileId)
-        }
-      })
-      .catch(() => {
-        closeUnusableInlineChatDraft(draftId, eligible.fileId)
-      })
+    const close = () => closeUnusableInlineChatDraft(draftId, eligible.fileId)
+    void state.loadInlineChatCapabilities(eligible.hostId).then((capabilities) => {
+      if (!capabilities.supported) {
+        close()
+      }
+    }, close)
   }
   return true
 }
@@ -288,6 +323,7 @@ export function buildInlineChatFloatingOffer(
     worktree: eligible.worktree,
     fileId: eligible.fileId,
     filePath: eligible.filePath,
+    section: eligible.section,
     surfaceKind: eligible.surfaceKind,
     viewTargetKey: serializeInlineChatSelectionViewTargetKey(eligible.viewTarget)
   }

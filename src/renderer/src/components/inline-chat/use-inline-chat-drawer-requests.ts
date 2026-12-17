@@ -294,6 +294,7 @@ export function dispatchMonacoBadgeClick(args: {
     worktreeId: eligible.worktreeId,
     fileId: eligible.fileId,
     filePath: eligible.filePath,
+    section: eligible.section,
     viewTarget: eligible.viewTarget,
     resolutionKey: effectiveResolutionKey,
     surfaceKind: eligible.surfaceKind,

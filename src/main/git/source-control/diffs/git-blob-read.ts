@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises'
 import { isBinaryBuffer } from '../../../../shared/file-preview/binary-buffer'
+import { normalizeInlineChatContent } from '../../../../shared/inline-chat/inline-chat-path-validation'
 import { isMissingGitBlobPath } from '../../../../shared/git/diff/git-blob-absence'
 import { readGitCommandFailureStderr } from '../../../../shared/git/commands/git-command-failure-text'
 
@@ -8,6 +9,7 @@ import {
   gitReadOptionsForWorktree
 } from '../../command-runner/git-runtime-options'
 import { gitExecFileAsyncBuffer } from '../../command-runner/git-exec-file'
+import type { GitBufferExecOptions } from '../../command-runner/git-exec-options'
 import { isMaxBufferOverflowError } from '../../command-runner/process-capture/max-buffer-overflow'
 import { MAX_GIT_SHOW_BYTES } from '../git-show-max-bytes'
 import { literalPathspec } from '../git-pathspec'
@@ -19,6 +21,8 @@ import { decodeGitDiffUtf16Text, decodeLegacyGitDiffText } from './git-diff-text
 export type GitDiffReadOptions = GitRuntimeOptions & GitDiffEncodingOptions
 
 export type GitBlobReadResult = {
+  transformed?: boolean
+  indexOid?: string | null
   content: string
   isBinary: boolean
   exists: boolean
@@ -67,13 +71,59 @@ export async function readUnstagedLeftBlob(
   return readGitBlobAtOidPath(worktreePath, 'HEAD', filePath, options, conversion)
 }
 
+export async function readStageZeroOid(
+  gitPath: string,
+  options: GitBufferExecOptions,
+  exec: (
+    args: string[],
+    options: GitBufferExecOptions
+  ) => Promise<{ stdout: Buffer }> = gitExecFileAsyncBuffer
+): Promise<string | null | undefined> {
+  const { stdout } = await exec(
+    ['ls-files', '--stage', '-z', '--', literalPathspec(gitPath, options.cwd, options)],
+    { ...options, maxBuffer: MAX_GIT_SHOW_BYTES }
+  )
+  if (!stdout.length) {
+    return null
+  }
+  const record = /^\d+ ([0-9a-f]{40}|[0-9a-f]{64}) 0\t([^\0]+)\0$/.exec(stdout.toString('utf8'))
+  return record && record[2] === gitPath && stdout.equals(Buffer.from(record[0]))
+    ? record[1]
+    : undefined
+}
+
 /** Omitting `conversion` looks up the path's driver and applies textconv. */
-export function readGitBlobAtIndexPath(
+export async function readGitBlobAtIndexPath(
   worktreePath: string,
   filePath: string,
   options: GitDiffReadOptions = {},
   conversion?: BlobConversion
 ): Promise<GitBlobReadResult> {
+  const gitPath = filePath.replaceAll('\\', '/')
+  try {
+    const indexOid = await readStageZeroOid(
+      gitPath,
+      gitReadOptionsForWorktree(worktreePath, options)
+    )
+    if (indexOid === null) {
+      return { content: '', isBinary: false, exists: false, indexOid: null }
+    }
+    if (indexOid) {
+      const blob = await readGitBlob(
+        worktreePath,
+        undefined,
+        filePath,
+        options,
+        conversion,
+        indexOid
+      )
+      return blob.failed || blob.transformed ? blob : { ...blob, indexOid }
+    }
+  } catch {
+    if (options.signal?.aborted) {
+      throw options.signal.reason
+    }
+  }
   return readGitBlob(worktreePath, undefined, filePath, options, conversion)
 }
 
@@ -92,11 +142,12 @@ async function readGitBlob(
   oid: string | undefined,
   filePath: string,
   options: GitDiffReadOptions,
-  conversion: GitBlobConversion | undefined
+  conversion: GitBlobConversion | undefined,
+  indexOid?: string
 ): Promise<GitBlobReadResult> {
   // Git blob syntax requires forward slashes, including on Windows.
   const gitPath = filePath.replace(/\\/g, '/')
-  const spec = `${oid ?? ''}:${gitPath}`
+  const spec = indexOid ?? `${oid ?? ''}:${gitPath}`
   const readOptions = {
     ...gitReadOptionsForWorktree(worktreePath, options),
     maxBuffer: MAX_GIT_SHOW_BYTES
@@ -114,7 +165,8 @@ async function readGitBlob(
       content: '',
       isBinary: false,
       exists: false,
-      failed: !(await verifyMissingBlobPath(error, worktreePath, gitPath, options, oid))
+      failed:
+        !!indexOid || !(await verifyMissingBlobPath(error, worktreePath, gitPath, options, oid))
     }
   }
   if (selectedConversion.mode === 'raw') {
@@ -127,10 +179,24 @@ async function readGitBlob(
   }
   try {
     const { stdout } = await gitExecFileAsyncBuffer(
-      ['cat-file', mode === 'checkout' ? '--filters' : '--textconv', '--', spec],
+      [
+        'cat-file',
+        mode === 'checkout' ? '--filters' : '--textconv',
+        ...(indexOid ? [`--path=${gitPath}`] : []),
+        '--',
+        spec
+      ],
       readOptions
     )
-    return await bufferToBlob(stdout, filePath, options, retainUtf8DiskSignature)
+    const displayed = await bufferToBlob(stdout, filePath, options, retainUtf8DiskSignature)
+    if (
+      !displayed.isBinary &&
+      normalizeInlineChatContent(raw.toString('utf8')) !==
+        normalizeInlineChatContent(displayed.content)
+    ) {
+      return { ...displayed, transformed: true }
+    }
+    return displayed
   } catch (error) {
     if (isMaxBufferOverflowError(error)) {
       return TOO_LARGE_BLOB

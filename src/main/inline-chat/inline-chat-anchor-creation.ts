@@ -24,6 +24,7 @@ import {
   normalizedLinesMatch,
   splitAndFingerprintText,
   validateInlineChatLineRange,
+  verifiedInlineChatContent,
   type InlineChatSelectedLinesFingerprint,
   type InlineChatTextReadResult
 } from './inline-chat-anchor-fingerprint'
@@ -39,23 +40,24 @@ import {
 } from './inline-chat-anchor-git-commands'
 import { throwIfInlineChatAborted } from './inline-chat-git-error-classification'
 import type { InlineChatGitRepoIdentity } from './inline-chat-repo-identity'
+import { readStageZeroOid } from '../git/source-control/diffs/git-blob-read'
+import { buildInlineChatGitBufferOptions } from './inline-chat-anchor-git-exec'
 
 export type { ClassifiedInlineChatAnchor, ClassifyInlineChatAnchorInput }
 
 function extractReadableText(
   result: InlineChatTextReadResult,
-  description: string
+  description: string,
+  expected?: string
 ): { text: string; lossless: boolean } {
   if (result.kind === 'missing') {
     throw new Error(`${description} not found`)
   }
-  if (result.kind === 'lossy-or-binary') {
-    if (result.invalidUtf8) {
-      throw new Error(`${description} is binary or not valid UTF-8`)
-    }
-    return { text: result.fallbackText, lossless: false }
+  if (result.kind === 'lossy-or-binary' && result.invalidUtf8) {
+    throw new Error(`${description} is binary or not valid UTF-8`)
   }
-  return { text: result.text, lossless: true }
+  const text = result.kind === 'text' ? result.text : result.fallbackText
+  return { text: verifiedInlineChatContent(text, expected), lossless: result.kind === 'text' }
 }
 
 function fingerprintMutableSelection(text: string, input: ClassifyInlineChatAnchorInput) {
@@ -89,7 +91,7 @@ async function classifyFolderAnchor(
       ...(input.platform ? { platform: input.platform } : {})
     })
     throwIfInlineChatAborted(signal)
-    const { text } = extractReadableText(disk, `Folder file ${anchorFilePath}`)
+    const { text } = extractReadableText(disk, anchorFilePath, input.expectedContentSha256)
     fingerprint = fingerprintMutableSelection(text, input)
   }
   return {
@@ -124,7 +126,7 @@ async function classifyCommitViewAnchor(
   if (!commitMeta) {
     throw new Error(`Commit not found: ${commitSha}`)
   }
-  const { text } = extractReadableText(blobResult, `Blob ${commitSha}:${anchorFilePath}`)
+  const { text } = extractReadableText(blobResult, anchorFilePath, input.expectedContentSha256)
   const { fingerprint } = splitAndFingerprintText(text, input.range)
   return buildCommitClassification(input, anchorFilePath, input.range, fingerprint, commitMeta)
 }
@@ -139,6 +141,17 @@ async function classifyLiveSourceAnchor(
 ): Promise<ClassifiedInlineChatAnchor> {
   if (providedHeadSha !== null && !isValidGitCommitSha(providedHeadSha)) {
     throw new Error(`Invalid HEAD commit SHA: ${providedHeadSha}`)
+  }
+  const { expectedIndexOid } = input
+  if (expectedIndexOid !== undefined) {
+    const oid = await readStageZeroOid(
+      anchorFilePath,
+      buildInlineChatGitBufferOptions(repoIdentity.repoRoot, gitOptions),
+      gitOptions.gitExecBuffer
+    )
+    if (!oid || oid !== expectedIndexOid) {
+      throw new Error('The index has changed. Select the text again and reopen Inline chat.')
+    }
   }
   const headSha = providedHeadSha ?? (await resolveGitHeadSha(repoIdentity.repoRoot, gitOptions))
   throwIfInlineChatAborted(gitOptions.signal)
@@ -163,7 +176,11 @@ async function classifyLiveSourceAnchor(
         )
   const currentPromise: Promise<InlineChatTextReadResult> =
     source === 'index'
-      ? readGitBlobText(repoIdentity.repoRoot, buildGitIndexBlobSpec(anchorFilePath), gitOptions)
+      ? readGitBlobText(
+          repoIdentity.repoRoot,
+          expectedIndexOid ?? buildGitIndexBlobSpec(anchorFilePath),
+          gitOptions
+        )
       : input.dirtyBuffer?.kind === 'full'
         ? Promise.resolve(
             hasLossyReplacementChar(input.dirtyBuffer.content)
@@ -183,7 +200,8 @@ async function classifyLiveSourceAnchor(
   throwIfInlineChatAborted(gitOptions.signal)
   const currentReadable = extractReadableText(
     currentSource,
-    source === 'index' ? `Index blob :0:${anchorFilePath}` : `Working-tree file ${anchorFilePath}`
+    source === 'index' ? `Index blob :0:${anchorFilePath}` : `Working-tree file ${anchorFilePath}`,
+    input.expectedContentSha256
   )
   const currentFp =
     source === 'working-tree' && input.dirtyBuffer
@@ -253,6 +271,12 @@ export async function classifyInlineChatAnchorForCreate(
     }
   }
 
+  if (
+    input.expectedIndexOid !== undefined &&
+    (input.repoIdentity.kind !== 'git' || input.viewTarget.kind !== 'index')
+  ) {
+    throw new Error('An index proof requires a Git index target.')
+  }
   if (input.repoIdentity.kind === 'folder' || input.viewTarget.kind === 'folder') {
     return classifyFolderAnchor(input, anchorFilePath, options.signal)
   }
@@ -274,20 +298,12 @@ export async function classifyInlineChatAnchorForCreate(
         gitOptions
       )
     case 'index':
-      return classifyLiveSourceAnchor(
-        input,
-        input.repoIdentity,
-        anchorFilePath,
-        'index',
-        input.viewTarget.headSha,
-        gitOptions
-      )
     case 'working-tree':
       return classifyLiveSourceAnchor(
         input,
         input.repoIdentity,
         anchorFilePath,
-        'working-tree',
+        input.viewTarget.kind,
         input.viewTarget.headSha,
         gitOptions
       )

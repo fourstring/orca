@@ -107,6 +107,7 @@ export function createInlineChatFloatingActions(set: InlineChatSet): FloatingWin
             : findAnchorSnapshot(state, resolutionKey, input.anchorId)
         return openWindowClearingHidden(state, {
           mode: 'thread',
+          section: input.section,
           historyOnly: input.historyOnly,
           hostId,
           worktree: normalizeInlineChatWorktreeSelector(input.worktree),
@@ -133,6 +134,8 @@ export function createInlineChatFloatingActions(set: InlineChatSet): FloatingWin
       set((state) => {
         const draftBody = {
           mode: 'draft' as const,
+          proof: input.proof,
+          section: input.section,
           hostId,
           worktree: normalizeInlineChatWorktreeSelector(input.worktree),
           worktreeId: input.worktreeId,

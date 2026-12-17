@@ -21,8 +21,7 @@ import type {
   InlineChatDrawerBusyAction,
   InlineChatDrawerReanchorOutcome
 } from './inline-chat-drawer-types'
-import { InlineChatFileDrawerBanners } from './InlineChatFileDrawerBanners'
-import { InlineChatFileDrawerBody } from './InlineChatFileDrawerBody'
+import { InlineChatFileDrawerBanners, InlineChatFileDrawerBody } from './InlineChatFileDrawerBody'
 
 export type {
   InlineChatDrawerAnchorItem,
@@ -321,6 +320,7 @@ export function InlineChatFileDrawer({
           wheelScroll
           data-slot="inline-chat-file-drawer"
           data-inline-chat-file-drawer="true"
+          onClick={(event) => event.stopPropagation()}
           data-inline-chat-nested-overlay="true"
           className="w-96 max-w-[calc(100vw-1rem)]"
           onOpenAutoFocus={(event) => {

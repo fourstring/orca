@@ -1,4 +1,5 @@
 import { DiffTooLargeNotice } from '../diff/large-files/DiffTooLargeNotice'
+import { fileRepositoryHead } from '../agent-selection/inline-chat-view-target-derivation'
 import { useTranslate } from '@/i18n/use-translate'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import type { DiffContent } from '../loading/editor-panel-content-types'
@@ -162,10 +163,12 @@ export function EditorDiffFileSurface({
       key={`${viewStateScopeId}:${diffReloadNonce}`}
       modelKey={diffViewStateKey}
       modelOwnerKey={activeFile.id}
+      fileRepoHeadSha={fileRepositoryHead(diffContent, activeFile.relativePath)}
       originalModelKey={originalModelKey}
       modifiedModelKey={modifiedModelKey}
       originalContent={diffContent.originalContent}
       modifiedContent={modifiedDiffContent}
+      modifiedContentIsDraft={editBuffer !== undefined}
       inlineChatBaselineText={
         targetFreshness.modifiedBaselineTrusted ? diffContent.modifiedContent : null
       }
@@ -180,7 +183,9 @@ export function EditorDiffFileSurface({
       language={resolvedLanguage}
       filePath={activeFile.filePath}
       relativePath={activeFile.relativePath}
-      originalRelativePath={activeFile.branchOldPath}
+      originalRelativePath={
+        activeFile.diffSource === 'unstaged' ? activeFile.relativePath : activeFile.branchOldPath
+      }
       sideBySide={sideBySide}
       editable={isEditable}
       worktreeId={activeFile.worktreeId}

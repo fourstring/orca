@@ -58,6 +58,7 @@ export function isInlineChatFrontOwner(
 }
 
 export type InlineChatDrawerFloatingOwnerMatcher = {
+  readonly sectionKey?: string | null
   readonly hostId: ExecutionHostId
   readonly normalizedWorktree: string
   readonly worktreeId: string
@@ -117,6 +118,12 @@ export function doesFloatingWindowBelongToSameDrawerOwner(
   if (owner.worktreeId.length === 0 && win.worktree !== owner.normalizedWorktree) {
     return false
   }
+  if (
+    owner.sectionKey &&
+    (win.section?.key !== owner.sectionKey || win.section.viewStateId !== owner.viewStateId)
+  ) {
+    return false
+  }
   if (owner.viewStateId !== null) {
     if (win.rememberedOwner?.editorTabId && win.rememberedOwner.editorTabId !== owner.viewStateId) {
       return false
@@ -144,6 +151,10 @@ export function guardMatchingFloatingWindowForLargeDiffLimit(
   state: AppState,
   owner: InlineChatDrawerFloatingOwnerMatcher
 ): void {
+  if (owner.sectionKey && owner.fileId) {
+    state.guardInlineChatSection(owner)
+    return
+  }
   const activeWin = state.inlineChatFloatingWindow
   const activeMatches =
     activeWin !== null && doesFloatingWindowBelongToSameDrawerOwner(state, activeWin, owner, true)
@@ -193,6 +204,62 @@ export function guardMatchingFloatingWindowForLargeDiffLimit(
     ) {
       state.clearInlineChatFileMemory(owner.fileId)
     }
+  }
+}
+
+export function guardLimitedSectionWindow(
+  state: AppState,
+  owner: InlineChatDrawerFloatingOwnerMatcher,
+  win: InlineChatFloatingWindowState,
+  active: boolean
+): InlineChatFloatingWindowState | null {
+  const matches = (candidate: InlineChatFloatingWindowState) =>
+    doesFloatingWindowBelongToSameDrawerOwner(state, candidate, owner, active) &&
+    (candidate.surfaceKind === owner.originalSurfaceKind ||
+      candidate.surfaceKind === owner.primarySurfaceKind)
+  if (win.mode === 'draft') {
+    if (!matches(win)) {
+      return win
+    }
+    const survivor = win.parkedComposers?.findLast(
+      (slot) => slot.section?.key !== owner.sectionKey && slot.composer
+    )
+    if (!survivor) {
+      return null
+    }
+    const { hostId, fileId, worktree, worktreeId, rememberedOwner } = win
+    return {
+      hostId,
+      fileId,
+      worktree,
+      worktreeId,
+      rememberedOwner,
+      ...survivor,
+      mode: 'thread',
+      parkedComposers: win.parkedComposers?.filter(
+        (slot) => slot !== survivor && slot.section?.key !== owner.sectionKey
+      )
+    }
+  }
+  const parked = win.parkedDraft
+  const dropDraft =
+    parked && matches({ ...parked, fileId: win.fileId, rememberedOwner: win.rememberedOwner })
+  const limitThread = !win.historyOnly && matches(win)
+  const slots = win.parkedComposers?.map((slot) =>
+    !slot.historyOnly && matches({ ...win, ...slot }) ? { ...slot, historyOnly: true } : slot
+  )
+  if (
+    !dropDraft &&
+    !limitThread &&
+    !slots?.some((slot, index) => slot !== win.parkedComposers?.[index])
+  ) {
+    return win
+  }
+  return {
+    ...win,
+    parkedComposers: slots,
+    parkedDraft: dropDraft ? undefined : parked,
+    historyOnly: limitThread || win.historyOnly
   }
 }
 

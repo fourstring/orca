@@ -1,34 +1,54 @@
+import type { OrcaRuntimeService } from '../runtime/orca-runtime'
+import { buildEmptyAnchorResolutionResult } from './inline-chat-anchor-resolver-hooks'
+import type { InlineChatEventBus } from './inline-chat-event-bus'
+import type { InlineChatGitRenameTracker } from './inline-chat-git-rename-tracker'
+import {
+  toInlineChatRepoIdentitySummary,
+  type InlineChatRepoIdentityResolver
+} from './inline-chat-repo-identity'
+import {
+  projectResolvedInlineChatThread,
+  readInlineChatSessionMetadataBatch
+} from './inline-chat-session-metadata'
+import {
+  emitUncommittedMutationEvents,
+  reconcileRepoThreadsSafely,
+  projectAnchorWithThreadsResult
+} from './inline-chat-service-projections'
+import type { InlineChatServiceRuntimeState } from './inline-chat-service-runtime-state'
+import { createInlineChatTrunkKeepAliveHook } from './inline-chat-trunk-keep-alive'
+import { createUncommittedInlineChatPromoter } from './inline-chat-uncommitted-promoter'
 import type { z } from 'zod'
-import type { InlineChatReanchorResult } from '../../shared/inline-chat/inline-chat-types'
-import type { InlineChatReanchorParams } from '../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
+import type {
+  InlineChatReanchorResult,
+  ResolveInlineChatsForFileResult
+} from '../../shared/inline-chat/inline-chat-types'
+import type {
+  InlineChatReanchorParams,
+  InlineChatResolveForFileParams
+} from '../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
 import {
   classifyInlineChatAnchorForCreate,
+  resolveInlineChatAnchorsForFile,
   type ClassifiedInlineChatAnchor
 } from './inline-chat-anchor-resolver'
 import { InlineChatAnchorNotFoundError, InlineChatRepoUnavailableError } from './inline-chat-errors'
 import { throwIfInlineChatAborted } from './inline-chat-git-error-classification'
+import { resolveGitHeadSha } from './inline-chat-anchor-git-exec'
 import type { InlineChatServiceMutationContext } from './inline-chat-service-create'
-import { projectAnchorWithThreadsResult } from './inline-chat-service-projections'
 import {
+  createInlineChatWorktreeBaseRefResolver,
   resolveInlineChatWorktreeContext,
   type ResolvedInlineChatWorktreeContext
 } from './inline-chat-worktree-context'
 
-export type InlineChatSelectionClassifyParams = Pick<
+export type InlineChatSelectionClassifyParams = Omit<
   z.output<typeof InlineChatReanchorParams>,
-  | 'filePath'
-  | 'viewTarget'
-  | 'range'
-  | 'selectedRawText'
-  | 'selectedVisibleText'
-  | 'visibleTextOccurrence'
-  | 'mdBlockStartLine'
-  | 'mdBlockEndLine'
-  | 'dirtyBuffer'
+  'anchorId' | 'worktree'
 >
 
 export async function classifyInlineChatWorktreeSelection(
-  ctx: InlineChatServiceMutationContext,
+  ctx: Pick<InlineChatServiceMutationContext, 'repoIdentityResolver' | 'platform'>,
   worktree: ResolvedInlineChatWorktreeContext,
   params: InlineChatSelectionClassifyParams,
   signal?: AbortSignal
@@ -48,6 +68,19 @@ export async function classifyInlineChatWorktreeSelection(
   if (repoIdentity.kind === 'unavailable') {
     throw new InlineChatRepoUnavailableError(repoIdentity.reason)
   }
+  const { viewTarget } = params
+  if (
+    repoIdentity.kind === 'git' &&
+    (viewTarget.kind === 'index' || viewTarget.kind === 'working-tree') &&
+    viewTarget.headSha !== null &&
+    viewTarget.headSha !==
+      (await resolveGitHeadSha(repoIdentity.repoRoot, {
+        signal,
+        wslDistro: repoIdentity.wslDistro ?? worktree.wslDistro
+      }))
+  ) {
+    throw new Error('HEAD has changed. Select the text again and reopen Inline chat.')
+  }
   const classified = await classifyInlineChatAnchorForCreate(
     {
       repoIdentity,
@@ -61,6 +94,8 @@ export async function classifyInlineChatWorktreeSelection(
       mdBlockStartLine: params.mdBlockStartLine,
       mdBlockEndLine: params.mdBlockEndLine,
       dirtyBuffer: params.dirtyBuffer,
+      expectedIndexOid: params.expectedIndexOid,
+      expectedContentSha256: params.expectedContentSha256,
       ownerWorktreeKey: worktree.worktreeIdentityKey,
       platform: ctx.platform
     },
@@ -159,4 +194,105 @@ export async function reanchorInlineChatServiceAnchor(
     ctx: ctx.metadataContext()
   })
   return { anchor, mergedFromAnchorId: mutated.mergedFromAnchorId }
+}
+
+export type InlineChatServiceResolveContext = {
+  runtime: OrcaRuntimeService
+  platform: NodeJS.Platform
+  now: () => number
+  eventBus: InlineChatEventBus
+  repoIdentityResolver: InlineChatRepoIdentityResolver
+  renameTracker: InlineChatGitRenameTracker
+  runtimeState: InlineChatServiceRuntimeState
+  forgetSession: (sessionId: string) => void
+}
+
+export async function resolveInlineChatServiceForFile(
+  ctx: InlineChatServiceResolveContext,
+  params: z.output<typeof InlineChatResolveForFileParams>,
+  signal?: AbortSignal
+): Promise<ResolveInlineChatsForFileResult> {
+  if (!ctx.runtimeState.isSqliteAvailable()) {
+    return buildEmptyAnchorResolutionResult({ kind: 'unavailable', reason: 'git-error' })
+  }
+  const worktree = await resolveInlineChatWorktreeContext(ctx.runtime, params.worktree)
+  const repoIdentity = await ctx.repoIdentityResolver.resolve(
+    worktree.workspaceRoot,
+    params.filePath,
+    {
+      workspaceKind: worktree.workspaceKind,
+      worktreeBaseRef: worktree.worktreeBaseRef,
+      ...(worktree.wslDistro ? { wslDistro: worktree.wslDistro } : {}),
+      ...(signal ? { signal } : {})
+    }
+  )
+  const identitySummary = toInlineChatRepoIdentitySummary(repoIdentity)
+  if (repoIdentity.kind === 'unavailable') {
+    return buildEmptyAnchorResolutionResult(identitySummary)
+  }
+  const db = await ctx.runtimeState.openDatabaseIfExists()
+  if (!db) {
+    return buildEmptyAnchorResolutionResult(identitySummary)
+  }
+  const initialItems = await db.listAnchorsForRepo(
+    repoIdentity.repoCommonDirKey,
+    repoIdentity.remoteKeys
+  )
+  if (initialItems.length === 0) {
+    return buildEmptyAnchorResolutionResult(identitySummary)
+  }
+
+  const sameRuntimeHost = ctx.runtimeState.getSameRuntimeHost()
+  ctx.runtimeState.scheduleOrphanSweepIfReady(sameRuntimeHost)
+  const prunedCount = await reconcileRepoThreadsSafely({
+    items: initialItems,
+    sameRuntimeHost,
+    maintenance: ctx.runtimeState.ensureMaintenance(db),
+    eventBus: ctx.eventBus,
+    domainDbPath: ctx.runtimeState.resolveDomainDbPath(),
+    onSessionPruned: (sessionId) => ctx.forgetSession(sessionId)
+  })
+  const activeItems =
+    prunedCount > 0
+      ? await db.listAnchorsForRepo(repoIdentity.repoCommonDirKey, repoIdentity.remoteKeys)
+      : initialItems
+  if (activeItems.length === 0) {
+    return buildEmptyAnchorResolutionResult(identitySummary)
+  }
+
+  const remainingThreads = activeItems.flatMap((item) => item.threads)
+  const metadataBySession = await readInlineChatSessionMetadataBatch(
+    remainingThreads.map((thread) => thread.sessionId),
+    ctx.runtimeState.metadataContext()
+  )
+  return resolveInlineChatAnchorsForFile({
+    db,
+    workspaceRoot: worktree.workspaceRoot,
+    filePath: params.filePath,
+    viewTarget: params.viewTarget,
+    currentWorktreeKey: worktree.worktreeIdentityKey,
+    workingTreeOldPath: params.workingTreeOldPath,
+    includeNonAncestorUnanchored: params.includeNonAncestorUnanchored,
+    repoIdentity,
+    gitOptions: {
+      ...(worktree.wslDistro ? { wslDistro: worktree.wslDistro } : {}),
+      ...(signal ? { signal } : {})
+    },
+    hooks: {
+      discoverRenamedPaths: ctx.renameTracker.discoverRenamedPaths,
+      keepAliveOnTrunk: createInlineChatTrunkKeepAliveHook({
+        getWorktreeBaseRef: createInlineChatWorktreeBaseRefResolver(worktree, ctx.platform),
+        now: ctx.now
+      }),
+      promoteUncommitted: createUncommittedInlineChatPromoter({
+        onAnchorMutated: (event) => emitUncommittedMutationEvents(ctx.eventBus, event)
+      })
+    },
+    projectThread: ({ thread, currentWorktreeIdentityKey }) =>
+      projectResolvedInlineChatThread({
+        thread,
+        currentWorktreeIdentityKey,
+        metadata: metadataBySession.get(thread.sessionId)
+      })
+  })
 }

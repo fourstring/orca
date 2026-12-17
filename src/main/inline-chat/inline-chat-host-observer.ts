@@ -8,14 +8,14 @@ import {
   getStructuredAgentSessionHost,
   onStructuredAgentSessionHostChanged
 } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
-import type { InlineChatPendingApprovalPrompt } from './inline-chat-approval-watchdog-envelope'
 import {
+  type InlineChatPendingApprovalPrompt,
   isHostApprovalPromptStillPending,
   isHostInlineChatSession,
   resolveFirstPendingApprovalOnHost,
   toPendingApprovalPrompt,
   type InlineChatObservedHost
-} from './inline-chat-host-approval-probe'
+} from './inline-chat-approval-watchdog-envelope'
 import { projectInlineChatLiveState } from './inline-chat-session-metadata'
 
 export type { InlineChatObservedHost }

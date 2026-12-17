@@ -15,17 +15,8 @@ import type {
   InlineChatSurfaceKind,
   ResolveInlineChatFileInput
 } from '@/store/slices/inline-chat/inline-chat-store-types'
-import { canonicalHostIdForKnownWorktree } from '@/components/editor/agent-selection/inline-chat-selection-host-verification'
-import {
-  findIndexedDetectedWorktrees,
-  findIndexedWorktrees,
-  resolveIndexedWorktreeOwner
-} from '@/lib/workspace/ownership/worktree-runtime-owner-index'
+import { resolveStatusRenameOldPaths } from '@/components/editor/agent-selection/inline-chat-view-target-derivation'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
-import {
-  selectDetectedWorktreesByRepo,
-  selectWorktreesByRepo
-} from '@/store/workspaces/catalog/workspace-record-fields'
 
 export type ResolvedEditorPanelInlineChatRenamePaths = {
   readonly originalFilePath: string | null
@@ -45,57 +36,6 @@ function validateDistinctOldPath(
     return null
   }
   return validated.path
-}
-
-function isSoleOwnerWorktreeForHost(
-  state: InlineChatEligibilityStoreState,
-  worktreeId: string,
-  hostId: ExecutionHostId
-): boolean {
-  const worktreesByRepo = selectWorktreesByRepo(state)
-  if (resolveIndexedWorktreeOwner(worktreesByRepo, worktreeId).kind === 'ambiguous') {
-    return false
-  }
-  const listed = findIndexedWorktrees(worktreesByRepo, worktreeId)
-  const detected = findIndexedDetectedWorktrees(selectDetectedWorktreesByRepo(state), worktreeId)
-  let matchedOwnerHost = false
-  for (const row of [...listed, ...detected]) {
-    const rowHost = canonicalHostIdForKnownWorktree(row)
-    if (!rowHost || rowHost !== hostId) {
-      return false
-    }
-    matchedOwnerHost = true
-  }
-  return matchedOwnerHost
-}
-
-function resolveStatusRenameOldPaths(
-  entries: readonly GitStatusEntry[] | undefined,
-  currentPath: string
-): { readonly stagedOldPath: string | null; readonly workingTreeOldPath: string | null } {
-  if (!entries || entries.length === 0) {
-    return { stagedOldPath: null, workingTreeOldPath: null }
-  }
-  let stagedOldPath: string | null = null
-  let unstagedOldPath: string | null = null
-  for (const entry of entries) {
-    if (entry.path !== currentPath || entry.status !== 'renamed' || !entry.oldPath) {
-      continue
-    }
-    const valid = validateDistinctOldPath(entry.oldPath, currentPath)
-    if (!valid) {
-      continue
-    }
-    if (entry.area === 'staged' && stagedOldPath === null) {
-      stagedOldPath = valid
-    } else if (entry.area !== 'staged' && unstagedOldPath === null) {
-      unstagedOldPath = valid
-    }
-  }
-  return {
-    stagedOldPath,
-    workingTreeOldPath: unstagedOldPath ?? stagedOldPath
-  }
 }
 
 export function resolveEditorPanelInlineChatRenamePaths(args: {
@@ -119,11 +59,14 @@ export function resolveEditorPanelInlineChatRenamePaths(args: {
     isChangesMode
   } = args
 
-  const soleOwner = isSoleOwnerWorktreeForHost(state, worktreeId, hostId)
   const validatedBranchOldPath = validateDistinctOldPath(activeFile.branchOldPath, filePath)
-  const statusOldPaths = soleOwner
-    ? resolveStatusRenameOldPaths(gitStatusEntries, filePath)
-    : { stagedOldPath: null, workingTreeOldPath: null }
+  const statusOldPaths = resolveStatusRenameOldPaths(
+    state,
+    worktreeId,
+    hostId,
+    filePath,
+    gitStatusEntries
+  )
 
   if (activeFile.mode === 'diff') {
     if (activeFile.diffSource === 'commit' || activeFile.diffSource === 'branch') {
@@ -173,6 +116,8 @@ export type ResolvedMonacoInlineChatTarget = {
 }
 
 export type MonacoInlineChatTargetInput = {
+  readonly fileRepoHeadSha?: string
+  readonly section?: ResolvedInlineChatSelectionEligibility['section']
   readonly relativePath: string
   readonly worktreeId?: string | null
   readonly fileId?: string | null
@@ -203,6 +148,8 @@ export function resolveMonacoInlineChatTarget(
     defaultSurfaceKind: input.surfaceKind,
     context: {
       fileId: input.fileId ?? null,
+      fileRepoHeadSha: input.fileRepoHeadSha,
+      section: input.section,
       openFile,
       viewTarget: input.viewTarget,
       surfaceKind: input.surfaceKind,
@@ -220,7 +167,7 @@ export function resolveMonacoInlineChatTarget(
   const resolvedOpenFile = openFile ?? eligible.openFile
   const effectiveIsChangesMode =
     input.isChangesMode ?? (resolvedOpenFile?.mode === 'edit' && input.side !== undefined)
-  let effectiveFilePath = normalizeInlineChatFileKeyPath(eligible.filePath)
+  let effectiveFilePath = normalizeInlineChatFileKeyPath(input.relativePath)
   const renamePaths = resolvedOpenFile
     ? resolveEditorPanelInlineChatRenamePaths({
         state,
@@ -236,10 +183,12 @@ export function resolveMonacoInlineChatTarget(
   if (input.side === 'original' && renamePaths?.originalFilePath) {
     effectiveFilePath = normalizeInlineChatFileKeyPath(renamePaths.originalFilePath)
   }
+  const indexSection =
+    eligible.viewTarget.kind === 'index' && resolvedOpenFile?.diffSource?.startsWith('combined-')
   const effectiveOldPath = validateDistinctOldPath(
     input.workingTreeOldPath !== undefined
       ? input.workingTreeOldPath
-      : input.side === 'original'
+      : input.side === 'original' || indexSection
         ? renamePaths?.originalWorkingTreeOldPath
         : renamePaths?.workingTreeOldPath,
     effectiveFilePath

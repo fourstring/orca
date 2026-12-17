@@ -18,6 +18,58 @@ import {
   type SharedInlineChatResolveFn
 } from './inline-chat-drawer-load-coordinator'
 
+export type DrawerLeaseSyncParams = {
+  readonly skipPrimary?: boolean
+  readonly canQueryHost: boolean
+  readonly primaryKey: string
+  readonly originalKey: string | null
+  readonly combinedKeys: string
+  readonly primaryRequest: ResolveInlineChatFileInput
+  readonly originalRequest: ResolveInlineChatFileInput | null
+  readonly primaryEntry: InlineChatFileResolutionEntry | undefined
+  readonly originalEntry: InlineChatFileResolutionEntry | undefined
+  readonly primaryBaselineKey: string | null
+  readonly originalBaselineKey: string | null
+  readonly pendingRefreshToken: number | null
+  readonly pendingRefreshHideCached: boolean
+  readonly resolveInlineChatFile: SharedInlineChatResolveFn
+  readonly onBaselineSettled: () => void
+  readonly onRefreshSettled: (settled: {
+    readonly token: number
+    readonly combinedKeys: string
+    readonly hideCached: boolean
+    readonly succeeded: boolean
+  }) => void
+}
+
+export type RefreshRunTracker = {
+  readonly skipPrimary: boolean
+  readonly token: number
+  readonly combinedKeys: string
+  readonly hideCached: boolean
+  readonly expectsOriginal: boolean
+  primary: boolean | null
+  original: boolean | null
+  reported: boolean
+}
+
+export type InlineChatDrawerSelectionReadinessParams = {
+  readonly enabled: boolean
+  readonly open: boolean
+  readonly openSeq: number
+  readonly canReanchor: boolean
+  readonly fileId: string | null
+  readonly viewStateId: string | null
+  readonly sectionKey: string | null
+  readonly hasOriginalSide: boolean
+  readonly isUnifiedDiff: boolean
+  readonly primaryTargetStale: boolean
+  readonly originalTargetStale: boolean
+  readonly primaryTargetLoadFailed: boolean
+  readonly originalTargetLoadFailed: boolean
+  readonly hasLiveSelectionProp?: () => boolean
+}
+
 export type InlineChatDrawerSyncSide = 'primary' | 'original'
 
 export type InlineChatDrawerSideSyncParams = {

@@ -22,7 +22,8 @@ import { getMonacoAutoHeightForContent, isMonacoAutoHeightCapped } from './monac
 import { monacoFindOptions } from './monaco-find-options'
 import { buildEditorUnicodeHighlightOptions } from './editor-unicode-highlight-options'
 import { useMonacoRevealScheduler } from './use-monaco-reveal-scheduler'
-import type { MonacoContentSyncMode } from '../model-lifetime/buffer-text/monaco-content-sync'
+import * as contentSyncOps from '../model-lifetime/buffer-text/monaco-content-sync'
+import { mayPushTabTextIntoModel } from '../model-lifetime/buffer-text/editor-stale-mount-guard'
 import { useMonacoContentSyncBridge } from '../model-lifetime/buffer-text/use-monaco-content-sync-bridge'
 import { useMonacoMarkdownAnnotations } from '../markdown-source-tools/monaco/use-monaco-markdown-annotations'
 import { useMonacoEditorDecorations } from './use-monaco-editor-decorations'
@@ -51,6 +52,7 @@ type MonacoEditorProps = {
   viewStateId?: string
   relativePath: string
   content: string
+  contentIsDraft?: boolean
   language: string
   onContentChange: (content: string) => void
   onSave: (content: string) => void
@@ -73,32 +75,14 @@ type MonacoEditorProps = {
   inlineChatRequireProvenLiveDraft?: boolean
 }
 
-export default function MonacoEditor({
-  fileId,
-  filePath,
-  viewStateKey,
-  viewStateId,
-  relativePath,
-  content,
-  language: coreLanguage,
-  onContentChange,
-  onSave,
-  revealLine,
-  revealColumn,
-  revealMatchLength,
-  markdownDocuments,
-  worktreeId,
-  noteSource = NO_RESOURCE_EVIDENCE,
-  markdownAnnotationsEnabled = false,
-  conflictDecorationsEnabled = false,
-  readOnly = false,
-  passiveMirror = false,
-  liveTail = false,
-  autoHeight = false,
-  inlineChatBaselineText,
-  inlineChatDisabled = false,
-  inlineChatRequireProvenLiveDraft = false
-}: MonacoEditorProps): React.JSX.Element {
+export default function MonacoEditor(props: MonacoEditorProps): React.JSX.Element {
+  const { fileId, filePath, viewStateKey, viewStateId, relativePath, content } = props
+  const { language: coreLanguage, onContentChange, onSave, markdownDocuments, worktreeId } = props
+  const { revealLine, revealColumn, revealMatchLength, inlineChatBaselineText } = props
+  const { contentIsDraft = false, noteSource = NO_RESOURCE_EVIDENCE } = props
+  const { markdownAnnotationsEnabled = false, conflictDecorationsEnabled = false } = props
+  const { readOnly = false, passiveMirror = false, liveTail = false, autoHeight = false } = props
+  const { inlineChatDisabled = false, inlineChatRequireProvenLiveDraft = false } = props
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
   const editorContainerRef = useRef<HTMLDivElement | null>(null)
   const [mountedEditor, setMountedEditor] = useState<editor.IStandaloneCodeEditor | null>(null)
@@ -115,9 +99,10 @@ export default function MonacoEditor({
   const scrollThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const propsRef = useRef({ relativePath, language, onSave, onContentChange })
   const readOnlyRef = useRef(readOnly)
-  const contentSyncMode: MonacoContentSyncMode =
-    readOnly && liveTail ? 'read-only-live-tail' : 'undoable'
-  const contentSyncModeRef = useRef<MonacoContentSyncMode>(contentSyncMode)
+  const contentSyncMode: contentSyncOps.MonacoContentSyncMode =
+    readOnly && liveTail ? 'read-only-live-tail' : contentIsDraft ? 'undoable-draft' : 'undoable'
+  const contentSyncModeRef = useRef<contentSyncOps.MonacoContentSyncMode>(contentSyncMode)
+  const prevSyncModeRef = useRef(contentSyncMode)
 
   const settings = useAppStore((s) => s.settings)
   const setPendingEditorReveal = useAppStore((s) => s.setPendingEditorReveal)
@@ -142,12 +127,10 @@ export default function MonacoEditor({
   useEditorModelRekeyCarry(fileId, modelUri)
   useUnownedEditorModelDisposal(modelUri, modelOwnerKey === unownedModelOwnerKey)
   useNewModelLineEnding(mountedEditor, modelUri, fileId, language)
-  const estimatedAutoHeight = useMemo(() => {
-    if (!autoHeight) {
-      return null
-    }
-    return getMonacoAutoHeightForContent(content, autoHeightLineHeight)
-  }, [autoHeight, content, autoHeightLineHeight])
+  const estimatedAutoHeight = useMemo(
+    () => (autoHeight ? getMonacoAutoHeightForContent(content, autoHeightLineHeight) : null),
+    [autoHeight, content, autoHeightLineHeight]
+  )
   const renderedEditorHeight = autoHeight
     ? (autoHeightContentHeight ?? estimatedAutoHeight ?? 80)
     : null
@@ -198,6 +181,21 @@ export default function MonacoEditor({
     fileId,
     onContentChange
   })
+  const { isApplyingProgrammaticContentRef: applyingRef, lastSyncedContentRef: syncedRef } =
+    contentSync
+  useLayoutEffect(() => {
+    const canPush = () => mayPushTabTextIntoModel(fileId)
+    contentSyncOps.syncContentOnModeChange(
+      editorRef.current,
+      modelUri,
+      content,
+      contentSyncMode,
+      prevSyncModeRef,
+      canPush,
+      syncedRef,
+      applyingRef
+    )
+  }, [applyingRef, content, contentSyncMode, fileId, modelUri, syncedRef])
   const annotations = useMonacoMarkdownAnnotations({
     mountedEditor,
     editorContainerRef,
@@ -226,10 +224,7 @@ export default function MonacoEditor({
   }, [cancelScheduledReveal, clearTransientRevealHighlight, modelUri, viewStateKey])
 
   useEffect(() => {
-    if (!editorRef.current) {
-      return
-    }
-    editorRef.current.updateOptions({
+    editorRef.current?.updateOptions({
       ...typographyOptions,
       ...buildFileEditorWordWrapOptions(editorWordWrap),
       readOnly
@@ -365,7 +360,7 @@ export default function MonacoEditor({
         height={renderedEditorHeight === null ? '100%' : `${renderedEditorHeight}px`}
         language={language}
         // Use defaultValue because Orca owns later content sync; controlled values would duplicate setValue.
-        defaultValue={content}
+        defaultValue={contentSyncOps.encodeMonacoModelInitialContent(content, contentIsDraft)}
         theme={monacoTheme}
         onMount={handleMount}
         options={{

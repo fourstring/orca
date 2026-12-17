@@ -1,9 +1,12 @@
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import { verifiedIndexSelectionOid } from '@/components/editor/agent-selection/inline-chat-selection-verification'
+import type { AppState } from '@/store/types'
 import type { Translate } from '@/i18n/use-translate'
 import { displayIpcErrorMessage } from '@/runtime/errors/ipc-error'
 import type { InlineChatReanchorRequest } from '@/runtime/inline-chat/inline-chat-rpc-client'
 import {
   buildInlineChatFileResolutionKey,
+  sameSectionOwner,
   serializeInlineChatViewTargetKey
 } from '@/store/slices/inline-chat/inline-chat-store-keys'
 import type {
@@ -13,7 +16,10 @@ import type {
   OpenInlineChatFloatingWindowInput,
   ResolveInlineChatFileInput
 } from '@/store/slices/inline-chat/inline-chat-store-types'
-import type { InlineChatDrawerAnchorItem } from './inline-chat-drawer-types'
+import type {
+  InlineChatDrawerAnchorItem,
+  InlineChatDrawerActionsParams
+} from './inline-chat-drawer-types'
 import {
   buildInlineChatRevealAnchorRequest,
   pickPreferredInlineChatThreadForAnchor,
@@ -80,25 +86,13 @@ export type VerifiedDrawerReanchorPayload = {
   readonly params: InlineChatReanchorRequest
 }
 
-export function buildVerifiedDrawerReanchorPayload(args: {
-  readonly anchorId: string
-  readonly captured: VerifiedInlineChatSelectionTarget | null
-  readonly hostId: ExecutionHostId
-  readonly normalizedWorktree: string
-  readonly fileId: string | null
-  readonly primaryRequest: ResolveInlineChatFileInput
-  readonly originalRequest: ResolveInlineChatFileInput | null
-  readonly primaryViewTargetKey: string
-  readonly originalViewTargetKey: string | null
-  readonly normalizedWorkingTreeOldPath: string | null
-  readonly normalizedOriginalWorkingTreeOldPath: string | null
-  readonly includeOtherBranches: boolean
-  readonly isUnifiedDiff: boolean
-  readonly primaryTargetStale?: boolean
-  readonly originalTargetStale?: boolean
-  readonly primaryTargetLoadFailed?: boolean
-  readonly originalTargetLoadFailed?: boolean
-}): VerifiedDrawerReanchorPayload | null {
+export function buildVerifiedDrawerReanchorPayload(
+  args: InlineChatDrawerActionsParams & {
+    readonly state: AppState
+    readonly anchorId: string
+    readonly captured: VerifiedInlineChatSelectionTarget | null
+  }
+): VerifiedDrawerReanchorPayload | null {
   const {
     anchorId,
     captured,
@@ -151,6 +145,23 @@ export function buildVerifiedDrawerReanchorPayload(args: {
     return null
   }
 
+  const index = captured.eligible.viewTarget.kind === 'index'
+  const expectedIndexOid = index
+    ? verifiedIndexSelectionOid(args.state, captured.eligible, args.viewStateId ?? fileId)
+    : null
+  if (
+    index &&
+    (!expectedIndexOid ||
+      fileId !== captured.eligible.fileId ||
+      args.worktreeId !== captured.eligible.worktreeId ||
+      !sameSectionOwner(args.section, captured.eligible.section) ||
+      args.sectionKey !== (captured.eligible.section?.key ?? null) ||
+      captured.selection.relativePath !== captured.eligible.filePath ||
+      (args.absoluteFilePath && args.absoluteFilePath !== captured.eligible.openFile?.filePath))
+  ) {
+    return null
+  }
+
   const matchedOldPath =
     isOriginalSelection && originalRequest !== null
       ? normalizedOriginalWorkingTreeOldPath
@@ -171,6 +182,7 @@ export function buildVerifiedDrawerReanchorPayload(args: {
     params: {
       worktree: captured.eligible.worktree,
       anchorId,
+      ...(expectedIndexOid ? { expectedIndexOid } : {}),
       filePath: captured.eligible.filePath,
       viewTarget: captured.eligible.viewTarget,
       range: captured.selection.range,
@@ -185,6 +197,7 @@ export function buildVerifiedDrawerReanchorPayload(args: {
 }
 
 export function buildDrawerOpenAnchorDispatch(args: {
+  readonly section?: OpenInlineChatFloatingWindowInput['section']
   readonly item: InlineChatDrawerAnchorItem
   readonly anchorRect: InlineChatAnchorRect | null
   readonly floatingWindow: InlineChatFloatingWindowState | null
@@ -234,6 +247,7 @@ export function buildDrawerOpenAnchorDispatch(args: {
     (!isOriginalSide && args.primaryAwaitingInitialBody === true)
   return {
     openInput: {
+      section: args.section,
       hostId,
       worktree: args.normalizedWorktree,
       worktreeId: args.worktreeId,

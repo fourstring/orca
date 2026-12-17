@@ -284,6 +284,7 @@ export function EditorEditFileSurface({
         viewStateId={viewStateScopeId}
         relativePath={activeFile.relativePath}
         content={currentContent}
+        contentIsDraft={editBuffer !== undefined}
         {...monacoInlineChat}
         language={monacoLanguage}
         readOnly={activeFile.readOnly === true}

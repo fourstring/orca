@@ -1,4 +1,5 @@
 import React from 'react'
+import { fileRepositoryHead } from '../agent-selection/inline-chat-view-target-derivation'
 import { lazyWithRetry as lazy } from '@/app-shell/startup/lazy-with-retry'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import type { DiffContent, FileContent } from '../loading/editor-panel-content-types'
@@ -103,9 +104,11 @@ export function ChangesModeView({
           key={viewStateScopeId}
           modelKey={diffViewStateKey}
           modelOwnerKey={activeFile.id}
+          fileRepoHeadSha={fileRepositoryHead(dc, activeFile.relativePath)}
           originalModelKey={originalModelKey}
           originalContent={dc.originalContent}
           modifiedContent={modifiedContent}
+          modifiedContentIsDraft={Boolean(hasEditBuffer)}
           inlineChatBaselineText={
             targetFreshness.modifiedBaselineTrusted
               ? (targetFreshness.chosenModifiedBaselineText ?? baselineContent ?? null)

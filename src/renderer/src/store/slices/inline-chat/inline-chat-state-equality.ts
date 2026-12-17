@@ -1,3 +1,4 @@
+import { sameSectionOwner } from './inline-chat-store-keys'
 import type {
   InlineChatLineRange,
   InlineChatViewTarget,
@@ -172,6 +173,7 @@ export function areFloatingWindowsEqual(
     !areInlineChatViewTargetsEqual(left.viewTarget, right.viewTarget) ||
     left.resolutionKey !== right.resolutionKey ||
     left.surfaceKind !== right.surfaceKind ||
+    !sameSectionOwner(left.section, right.section) ||
     !areInlineChatAnchorRectsEqual(left.anchorRect, right.anchorRect)
   ) {
     return false

@@ -14,7 +14,10 @@ import {
   runPromoteUncommittedIfNeeded,
   type ResolveInlineChatAnchorsInput
 } from './inline-chat-anchor-resolver-hooks'
-import { resolveFolderAnchorsForFile } from './inline-chat-folder-anchor'
+import {
+  resolveFolderAnchorsForFile,
+  resolveUncommittedAnchorsForView
+} from './inline-chat-folder-anchor'
 import {
   buildCommitAnchorCandidates,
   type InlineChatCommitAnchorWithCandidates
@@ -30,7 +33,6 @@ import {
   resolveInlineChatRepoIdentity,
   toInlineChatRepoIdentitySummary
 } from './inline-chat-repo-identity'
-import { resolveUncommittedAnchorsForView } from './inline-chat-uncommitted-anchor'
 
 export {
   batchCheckGitObjects,
