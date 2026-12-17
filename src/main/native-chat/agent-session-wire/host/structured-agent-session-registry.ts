@@ -37,6 +37,13 @@ export function setStructuredAgentSessionHost(next: StructuredAgentSessionHost |
   stopWatchingHost = null
   const changed = host !== next
   host = next
+  // E2E builds only: read-only subscriber count probe, dead-code-eliminated in production builds.
+  if (import.meta.env !== undefined && import.meta.env.MODE === 'e2e') {
+    globalThis.__orcaE2eInlineChatProbe = {
+      getSessionSubscriberCount: (sessionId: string): number =>
+        getStructuredAgentSessionHost()?.getSessionSubscriberCount(sessionId) ?? 0
+    }
+  }
   if (changed) {
     sessionCrewChanges.notify()
   }
@@ -84,12 +91,4 @@ type OrcaE2eInlineChatProbe = {
 
 declare global {
   var __orcaE2eInlineChatProbe: OrcaE2eInlineChatProbe | undefined
-}
-
-// E2E builds only: read-only subscriber count probe, dead-code-eliminated in production builds.
-if (import.meta.env.MODE === 'e2e') {
-  globalThis.__orcaE2eInlineChatProbe = {
-    getSessionSubscriberCount: (sessionId: string): number =>
-      getStructuredAgentSessionHost()?.getSessionSubscriberCount(sessionId) ?? 0
-  }
 }

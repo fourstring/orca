@@ -841,7 +841,8 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
     const remountSec = async (m: M) => {
       const setC = (collapsed: boolean) => act(() => setCombSec!((p) => [{ ...p[0], collapsed }]))
       await (setC(true), waitFor(() => expect(m.isDisposed()).toBe(true)))
-      return (await (setC(false), waitFor(() => expect(gM()).toBeTruthy())), gM()!)
+      await (setC(false), waitFor(() => expect(gM() !== m && !gM()?.isDisposed()).toBe(true)))
+      return gM()!
     }
     const mH = await remountSec(mD)
     const a2h = [mH !== mD, mH.getLineContent(1), mH.getValue(), latestSec.dirty]
