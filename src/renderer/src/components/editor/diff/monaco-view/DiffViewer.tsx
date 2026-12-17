@@ -333,6 +333,19 @@ export default function DiffViewer(props: DiffViewerProps): React.JSX.Element {
     [modelKey]
   )
 
+  // Dispose Monaco's DiffEditorGutter menu before DiffEditor.dispose() tears down ContextKeyService (monaco-editor#4581).
+  useLayoutEffect(() => {
+    if (renderLimit.limited) {
+      return undefined
+    }
+    return () => {
+      diffEditorRef.current?.updateOptions({
+        renderGutterMenu: false,
+        renderMarginRevertIcon: false
+      })
+    }
+  }, [renderLimit.limited])
+
   useEffect(() => {
     cancelAnimationFrame(wordWrapMountFrameRef.current)
     const diffEditor = diffEditorRef.current
