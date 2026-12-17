@@ -14,7 +14,10 @@ import {
   measureHoveredLinkBubblePosition,
   useMarkdownLinkHoverBubble
 } from '../../rich-markdown/links/use-markdown-link-hover-bubble'
-import { VirtualMarkdownPreviewBody } from '../viewport/VirtualMarkdownPreviewBody'
+import {
+  previewSourceOwner,
+  VirtualMarkdownPreviewBody
+} from '../viewport/VirtualMarkdownPreviewBody'
 import type { VirtualMarkdownPreviewNavigation } from '../viewport/use-markdown-preview-navigation'
 import type { useMarkdownPreviewDocument } from '../document-worker/use-markdown-preview-document'
 import type { useMarkdownPreviewDocumentSearch } from '../search/use-markdown-preview-document-search'
@@ -27,6 +30,142 @@ import { MarkdownPreviewSearchBar } from '../search/MarkdownPreviewSearchBar'
 import type { MarkdownPreviewFoundation } from './use-markdown-preview-foundation'
 import type { MarkdownPreviewReviewActions } from '../review/use-markdown-preview-review-actions'
 import type { MarkdownPreviewViewport } from '../viewport/use-markdown-preview-viewport'
+import { parsePreviewSourceLineRange } from '../../agent-selection/inline-chat-markdown-preview-dom-chrome'
+import type { DomBlockBounds } from '../../agent-selection/inline-chat-markdown-preview-dom-inspection'
+import type { InlineChatLineRange } from '../../../../../../shared/inline-chat/inline-chat-types'
+import {
+  parsePreviewSourceRanges,
+  previewSourceRangeOverlaps,
+  subtractPreviewComments,
+  type PreviewSourceDocument,
+  type PreviewSourceRange
+} from '../document-worker/markdown-preview-document-tree'
+import { contentRange } from '@/components/inline-chat/markdown/markdown-source-coordinates'
+
+export function previewAnchorRange(
+  lines: string[],
+  selection: InlineChatLineRange,
+  document?: PreviewSourceDocument
+) {
+  const range = contentRange(lines, selection)
+  if (!range) {
+    return null
+  }
+  const owner = document
+    ? previewSourceOwner(document, range.startLine, range.endLine, range.startCol, range.endCol)
+    : { line: range.startLine }
+  if (!owner) {
+    return null
+  }
+  const ownsBadge = (block: DomBlockBounds) => {
+    if (owner.line < block.startLine || owner.line > block.endLine) {
+      return false
+    }
+    return (
+      owner.index === undefined ||
+      !!block.element.closest(`[data-preview-block-index="${owner.index}"]`)
+    )
+  }
+  return { ...range, owner, ownsBadge }
+}
+
+type PreviewBlock = DomBlockBounds & {
+  startCol: number
+  endCol: number
+  ranges: readonly PreviewSourceRange[]
+}
+
+function scopeData(element: HTMLElement): DOMStringMap | undefined {
+  if (element.classList.contains('markdown-annotation-list-block')) {
+    return element.parentElement?.dataset
+  }
+  if (
+    (element.classList.contains('markdown-annotation-block') ||
+      element.classList.contains('code-block-wrapper') ||
+      element.dataset.previewBlockSourceExact === 'true') &&
+    element.firstElementChild instanceof HTMLElement
+  ) {
+    const inner = scopeData(element.firstElementChild)
+    return inner?.inlineChatSourceLine || !element.dataset.annotationBlockKey?.startsWith('pre:')
+      ? inner
+      : (element.parentElement?.dataset ?? inner)
+  }
+  return element.dataset
+}
+
+export function mountedPreviewSourceBlocks(body: HTMLElement, lines?: readonly string[]) {
+  const blocks: PreviewBlock[] = []
+  for (const element of body.querySelectorAll<HTMLElement>(
+    '[data-source-line],[data-preview-block-loaded],div[data-inline-chat-source-line],section[data-inline-chat-source-line]'
+  )) {
+    const data = element.dataset
+    const scope = scopeData(element)
+    if (
+      scope?.inlineChatStructuralContainer ||
+      Boolean(data.callout) ||
+      data.annotationBlockKey?.startsWith('blockquote:')
+    ) {
+      continue
+    }
+    const rawExact =
+      !data.sourceLine &&
+      !!data.inlineChatSourceLine &&
+      element.parentElement?.dataset.previewBlockSourceExact !== 'true'
+    if (!data.sourceLine && data.previewBlockSourceExact !== 'true' && !rawExact) {
+      continue
+    }
+    const bounds = parsePreviewSourceLineRange(
+      scope?.inlineChatSourceLine ?? data.sourceLine ?? data.previewBlockSourceLine,
+      scope?.inlineChatSourceEndLine ??
+        data.sourceEndLine ??
+        data.previewBlockSourceEndLine ??
+        data.sourceLine
+    )
+    if (bounds) {
+      const startCol = Number(scope?.inlineChatStartCol) || 1
+      const endCol = Number(scope?.inlineChatEndCol) || Infinity
+      const base: PreviewSourceRange = [bounds.startLine, startCol, bounds.endLine, endCol]
+      const comments = parsePreviewSourceRanges(scope?.inlineChatComments)
+      const ranges =
+        comments.length && lines ? subtractPreviewComments(base, comments, lines) : [base]
+      if (ranges.length) {
+        const last = ranges.at(-1)!
+        blocks.push({
+          element,
+          startLine: bounds.startLine,
+          endLine: bounds.endLine,
+          startCol: ranges[0][1],
+          endCol: last[3],
+          ranges
+        })
+      }
+    }
+  }
+  return blocks.sort(
+    (left, right) =>
+      left.startLine - right.startLine ||
+      left.startCol - right.startCol ||
+      left.endLine - right.endLine
+  )
+}
+
+export function owningPreviewBlocks(blocks: PreviewBlock[], range: InlineChatLineRange) {
+  const overlaps = blocks.filter((block) =>
+    block.ranges.some((span) =>
+      previewSourceRangeOverlaps(span, range.startLine, range.endLine, range.startCol, range.endCol)
+    )
+  )
+  return overlaps.filter((block) => {
+    const line = Math.max(block.ranges[0][0], range.startLine)
+    return !overlaps.some(
+      (child) =>
+        child !== block &&
+        child.startLine <= line &&
+        child.endLine >= line &&
+        block.element.contains(child.element)
+    )
+  })
+}
 
 export function MarkdownPreviewSurface({
   largePreview,

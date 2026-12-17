@@ -20,14 +20,14 @@ import {
   skipAtxHeadingPrefix,
   skipCalloutHeaderPrefix,
   skipTableCellPrefix
-} from './markdown-source-line-prefixes'
+} from './prefixes'
 import {
   appendMatchedDocLink,
   appendMatchedTextNode,
   appendSpecialInlineMarker,
   appendVisibleSegment,
   type SpanBuilderContext
-} from './markdown-source-text-matcher'
+} from './text-match'
 
 export type MarkdownAstNode = {
   type: string

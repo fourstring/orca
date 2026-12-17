@@ -33,8 +33,9 @@ import {
 } from '../links/rich-markdown-selected-link-actions'
 import {
   buildRichMarkdownAgentSelectionOptions,
+  useRichMarkdownInlineChatAnchors,
   type RichMarkdownEditorProps
-} from './rich-markdown-editor-props'
+} from '@/components/inline-chat/surfaces/use-rich-markdown-inline-chat-anchors'
 import { useRichMarkdownAgentSelection } from '../../agent-selection/install-editor-selection-agent-actions'
 import { useTranslate } from '@/i18n/use-translate'
 
@@ -289,6 +290,7 @@ export default function RichMarkdownEditor(props: RichMarkdownEditorProps): Reac
     worktreeRoot
   })
 
+  useRichMarkdownInlineChatAnchors(editor, scrollContainerRef, props, pending.serializeTimerRef)
   const handleLocalImagePick = useLocalImagePick(editor, filePath, worktreeId, runtimeEnvironmentId)
   const lb = useLinkBubble(
     editor,

@@ -1,10 +1,6 @@
 import type { GitHubCalloutKind } from '../../../../../shared/github/markdown/github-callouts'
 import type { MarkdownSourceLineIndex } from './markdown-source-coordinates'
-import {
-  appendMatchedTextNode,
-  appendVisibleSegment,
-  type SpanBuilderContext
-} from './markdown-source-text-matcher'
+import { appendMatchedTextNode, appendVisibleSegment, type SpanBuilderContext } from './text-match'
 
 const EMPTY_QUOTE_LINE_RE = /^[ \t>]*$/
 const ATX_HEADING_PREFIX_RE = /^#{1,6}(?:[ \t]+|$)/
