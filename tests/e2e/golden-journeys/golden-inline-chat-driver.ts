@@ -2,18 +2,17 @@ import path from 'node:path'
 import { expect, type Page } from '@stablyai/playwright-test'
 import { buildOpenCode2StubSettings } from '../fixtures/structured-acp-stub/acp-stub-contract'
 import {
-  type GeometryRect,
   INLINE_CHAT_VIEWPORT,
   type InlineChatStubPaths,
-  rectsIntersect
+  rectFromBounds,
+  rectsIntersect,
+  waitForNextSelectionChange
 } from './golden-inline-chat-fixture'
 import { goldenWorktreePathsMatch } from './golden-source-control'
 
 export async function setViewportAndTheme(page: Page, theme: 'light' | 'dark'): Promise<void> {
   await page.setViewportSize(INLINE_CHAT_VIEWPORT)
-  await page.evaluate(async (t) => {
-    await window.__store?.getState().updateSettings({ theme: t })
-  }, theme)
+  await page.evaluate((t) => window.__store?.getState().updateSettings({ theme: t }), theme)
   await expect
     .poll(
       () =>
@@ -25,38 +24,27 @@ export async function setViewportAndTheme(page: Page, theme: 'light' | 'dark'): 
         })),
       { timeout: 10_000, message: `Viewport 1440x900 DPR 1 or theme=${theme} did not settle` }
     )
-    .toEqual({
-      isDark: theme === 'dark',
-      width: INLINE_CHAT_VIEWPORT.width,
-      height: INLINE_CHAT_VIEWPORT.height,
-      dpr: 1
-    })
+    .toEqual({ isDark: theme === 'dark', ...INLINE_CHAT_VIEWPORT, dpr: 1 })
 }
 
 export async function configureOpenCode2Stub(
   page: Page,
   stubPaths: InlineChatStubPaths
 ): Promise<void> {
-  const stubSettings = buildOpenCode2StubSettings(stubPaths)
   await page.evaluate(async (settings) => {
-    const store = window.__store
-    if (!store) {
+    const state = window.__store?.getState()
+    if (!state) {
       throw new Error('window.__store is not available')
     }
-    await store.getState().updateSettings({
+    const prev = state.settings
+    await state.updateSettings({
       defaultTuiAgent: 'opencode2',
       nativeChatProviders: { opencode2: true },
       customLspServers: [{ id: 'vtsls', enabled: false }],
-      agentCmdOverrides: {
-        ...store.getState().settings?.agentCmdOverrides,
-        ...settings.agentCmdOverrides
-      },
-      agentDefaultEnv: {
-        ...store.getState().settings?.agentDefaultEnv,
-        ...settings.agentDefaultEnv
-      }
+      agentCmdOverrides: { ...prev?.agentCmdOverrides, ...settings.agentCmdOverrides },
+      agentDefaultEnv: { ...prev?.agentDefaultEnv, ...settings.agentDefaultEnv }
     })
-  }, stubSettings)
+  }, buildOpenCode2StubSettings(stubPaths))
 }
 
 export async function attachAndActivateWorktree(
@@ -69,10 +57,9 @@ export async function attachAndActivateWorktree(
     if ('error' in result) {
       throw new Error(result.error)
     }
-    await window.__store?.getState().fetchRepos({ runtimeEnvironmentId: null, throwOnError: true })
-    await window.__store
-      ?.getState()
-      .updateRepo(result.repo.id, { externalWorktreeVisibility: 'show' })
+    const state = window.__store?.getState()
+    await state?.fetchRepos({ runtimeEnvironmentId: null, throwOnError: true })
+    await state?.updateRepo(result.repo.id, { externalWorktreeVisibility: 'show' })
   }, repoPath)
 
   let resolved: { repoId: string; worktreeId: string } | null = null
@@ -88,11 +75,12 @@ export async function attachAndActivateWorktree(
           const out: { id: string; path: string; worktrees: { id: string; path: string }[] }[] = []
           for (const repo of store.getState().repos) {
             await store.getState().fetchWorktrees(repo.id)
-            const wts = (store.getState().worktreesByRepo[repo.id] ?? []).map((wt) => ({
-              id: wt.id,
-              path: wt.path
-            }))
-            out.push({ id: repo.id, path: repo.path, worktrees: wts })
+            const wts = store.getState().worktreesByRepo[repo.id] ?? []
+            out.push({
+              id: repo.id,
+              path: repo.path,
+              worktrees: wts.map((w) => ({ id: w.id, path: w.path }))
+            })
           }
           return out
         })
@@ -121,23 +109,16 @@ export async function openWorkspaceFileInStore(
   relativePath: string,
   language: string
 ): Promise<string> {
-  const filePath = path.join(worktreePath, relativePath)
   const fileId = await page.evaluate(
-    ({ wtId, absPath, relPath, lang }) => {
-      const store = window.__store
-      if (!store) {
+    (p) => {
+      const state = window.__store?.getState()
+      if (!state) {
         throw new Error('window.__store is not available')
       }
-      store.getState().setActiveWorktree(wtId)
-      return store.getState().openFile({
-        filePath: absPath,
-        relativePath: relPath,
-        worktreeId: wtId,
-        language: lang,
-        mode: 'edit'
-      })
+      state.setActiveWorktree(p.worktreeId)
+      return state.openFile({ ...p, mode: 'edit' })
     },
-    { wtId: worktreeId, absPath: filePath, relPath: relativePath, lang: language }
+    { worktreeId, filePath: path.join(worktreePath, relativePath), relativePath, language }
   )
   await expect(page.locator('.editor-header-path').first()).toContainText(
     path.basename(relativePath),
@@ -153,8 +134,7 @@ export async function selectMonacoLines(
   endLine: number
 ): Promise<void> {
   const viewportSurface = page.locator(`${editorSelector} .editor-scrollable`).first()
-  await expect(viewportSurface).toBeVisible({ timeout: 20_000 })
-  await viewportSurface.click({ position: { x: 48, y: 28 } })
+  await viewportSurface.click({ position: { x: 48, y: 28 }, timeout: 20_000 })
   await page.keyboard.press('ControlOrMeta+Home')
   for (let i = 1; i < startLine; i += 1) {
     await page.keyboard.press('ArrowDown')
@@ -165,6 +145,48 @@ export async function selectMonacoLines(
   await page.keyboard.press('Shift+End')
 }
 
+export async function selectDomTextInContainer(
+  page: Page,
+  containerSelector: string,
+  targetText: string
+): Promise<void> {
+  const container = page.locator(containerSelector).first()
+  await expect(container).toContainText(targetText, { timeout: 20_000 })
+  const coords = await container.evaluate((root, needle) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const idx = (node.textContent ?? '').indexOf(needle)
+      if (idx === -1) {
+        continue
+      }
+      node.parentElement?.scrollIntoView({ block: 'center', inline: 'nearest' })
+      const range = document.createRange()
+      range.setStart(node, idx)
+      range.setEnd(node, idx + needle.length)
+      const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0)
+      const [first, last] = [rects[0], rects.at(-1)]
+      const b = root.getBoundingClientRect()
+      if (first && last) {
+        return [
+          Math.max(b.left + 1, first.left - 1),
+          first.top + first.height / 2,
+          Math.min(b.right - 1, last.right + 2),
+          last.top + last.height / 2
+        ] as const
+      }
+    }
+    return null
+  }, targetText)
+  expect(coords).not.toBeNull()
+  const [sx, sy, ex, ey] = coords!
+  await page.mouse.move(sx, sy)
+  await page.mouse.down()
+  const selDone = waitForNextSelectionChange(page)
+  await page.mouse.move(ex, ey, { steps: 6 })
+  await selDone
+  await page.mouse.up()
+}
+
 export async function submitInlineChatFromSelection(
   page: Page,
   promptText: string,
@@ -173,13 +195,10 @@ export async function submitInlineChatFromSelection(
   const btn = page
     .locator('[data-slot="editor-selection-agent-bar"] [data-agent-selection-action="inline-chat"]')
     .first()
-  await expect(btn).toBeVisible({ timeout: 15_000 })
-  await btn.click()
+  await btn.click({ timeout: 15_000 })
   const win = page.locator('[data-slot="inline-chat-floating-window"]')
-  await expect(win).toBeVisible({ timeout: 15_000 })
   const composer = win.locator('textarea[data-native-chat-prompt-editor="true"]')
-  await expect(composer).toBeVisible({ timeout: 15_000 })
-  await composer.fill(promptText)
+  await composer.fill(promptText, { timeout: 15_000 })
   await composer.press('Enter')
 
   let threadInfo: { sessionId: string; threadId: string; anchorId: string } | null = null
@@ -189,7 +208,7 @@ export async function submitInlineChatFromSelection(
         async () => {
           threadInfo = await page.evaluate(() => {
             const w = window.__store?.getState().inlineChatFloatingWindow
-            return w && w.mode === 'thread'
+            return w?.mode === 'thread'
               ? { sessionId: w.sessionId, threadId: w.threadId, anchorId: w.anchorId }
               : null
           })
@@ -264,32 +283,20 @@ export async function assertGlyphBadgeDisjointFromReviewPlus(
   expect(hoverPoint).not.toBeNull()
   await page.mouse.move(hoverPoint!.x, hoverPoint!.y)
 
-  let pair: { badgeRect: GeometryRect; plusRect: GeometryRect } | null = null
+  let pair: readonly [number, number, number, number, number, number, number, number] | null = null
   await expect
     .poll(
       async () => {
         pair = await editorRoot.evaluate((root, sel) => {
           const badgeEl = root.querySelector<HTMLElement>(sel)
           const plusEl = root.querySelector<HTMLElement>('.orca-diff-comment-add-btn')
-          if (!badgeEl || !plusEl) {
+          const st = plusEl ? window.getComputedStyle(plusEl) : null
+          if (!badgeEl || !plusEl || st?.display === 'none' || st?.visibility === 'hidden') {
             return null
           }
-          const st = window.getComputedStyle(plusEl)
-          if (st.display === 'none' || st.visibility === 'hidden') {
-            return null
-          }
-          const toRect = (r: DOMRect): GeometryRect => ({
-            left: r.left,
-            top: r.top,
-            right: r.right,
-            bottom: r.bottom,
-            width: r.width,
-            height: r.height
-          })
-          const b = badgeEl.getBoundingClientRect()
-          const p = plusEl.getBoundingClientRect()
+          const [b, p] = [badgeEl.getBoundingClientRect(), plusEl.getBoundingClientRect()]
           return b.width > 0 && b.height > 0 && p.width > 0 && p.height > 0
-            ? { badgeRect: toRect(b), plusRect: toRect(p) }
+            ? ([b.left, b.top, b.right, b.bottom, p.left, p.top, p.right, p.bottom] as const)
             : null
         }, badgeSel)
         return pair !== null
@@ -297,5 +304,6 @@ export async function assertGlyphBadgeDisjointFromReviewPlus(
       { timeout: 10_000, message: `Review "+" button did not appear on line ${lineNumber}` }
     )
     .toBe(true)
-  expect(rectsIntersect(pair!.badgeRect, pair!.plusRect)).toBe(false)
+  const [bl, bt, br, bb, pl, pt, pr, pb] = pair!
+  expect(rectsIntersect(rectFromBounds(bl, bt, br, bb), rectFromBounds(pl, pt, pr, pb))).toBe(false)
 }

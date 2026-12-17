@@ -1,7 +1,9 @@
 import { rmSync } from 'node:fs'
 import path from 'node:path'
 import { expect, type ElectronApplication, type Page } from '@stablyai/playwright-test'
+import { forceQuitElectronAppForE2E } from '../desktop/electron-fixtures/electron-process-shutdown'
 import {
+  stopHiddenFrameCapturesForApp,
   test as multiWindowTest,
   waitForAuxiliaryPage
 } from '../desktop/electron-fixtures/orca-multi-window'
@@ -16,12 +18,15 @@ import {
   attachAndActivateWorktree,
   configureOpenCode2Stub,
   openWorkspaceFileInStore,
+  selectDomTextInContainer,
   selectMonacoLines,
   setViewportAndTheme,
   submitInlineChatFromSelection
 } from './golden-inline-chat-driver'
 import {
   ANCHOR_LINE_A,
+  ANCHOR_LINE_B,
+  ANCHOR_LINE_C,
   ANCHOR_TARGET_PATH,
   blockReadyFileExists,
   COMMIT_SEED_SUBJECT,
@@ -29,7 +34,6 @@ import {
   createInlineChatFixtureRepo,
   createInlineChatStubPaths,
   DIFF_CASE_PATH,
-  hardKillElectronProcess,
   INLINE_CHAT_VIEWPORT,
   LARGE_DIFF_PATH,
   MD_CALLOUT_TARGET,
@@ -37,17 +41,32 @@ import {
   MD_VIRTUAL_TOP_TARGET,
   modifyAnchoredLineAndCommit,
   readMainSessionSubscriberCount,
+  readMonacoDecoratedLines,
   readPromptLedgerEntries,
   RICH_MARKDOWN_PATH,
   seedFourStateDiffs,
   STAGED_CASE_PATH,
-  VIRTUALIZED_MARKDOWN_PATH
+  VIRTUALIZED_MARKDOWN_PATH,
+  waitForNextSelectionChange
 } from './golden-inline-chat-fixture'
 
 multiWindowTest.use({ orcaAppExtraArgs: ['--force-device-scale-factor=1'] })
 
 const closeFileTabInStore = (page: Page, fileId: string) =>
   page.evaluate((id) => window.__store?.getState().closeFile(id), fileId)
+
+const setMdViewMode = (page: Page, fileId: string, mode: 'source' | 'rich') =>
+  page.evaluate(({ fid, m }) => window.__store?.getState().setMarkdownViewMode(fid, m), {
+    fid: fileId,
+    m: mode
+  })
+
+const openFileForWt = (
+  page: Page,
+  wt: { worktreeId: string; path: string },
+  rel: string,
+  lang: string
+) => openWorkspaceFileInStore(page, wt.worktreeId, wt.path, rel, lang)
 
 const closeFloatingWindow = (page: Page) =>
   page
@@ -168,7 +187,10 @@ multiWindowTest(
       await configureOpenCode2Stub(page, stubPaths)
       await installChimeSpy(page)
 
-      const wtA = await attachAndActivateWorktree(page, repo.repoPath, repo.worktreeAPath)
+      const wtA = {
+        ...(await attachAndActivateWorktree(page, repo.repoPath, repo.worktreeAPath)),
+        path: repo.worktreeAPath
+      }
       await dismissSetupScriptPrompts(page)
       const initialNonEditorTabs = await page.evaluate(
         (wtId) =>
@@ -179,13 +201,7 @@ multiWindowTest(
       )
 
       // 1. Core anchor creation & ACP stub ledger verification + zero leakage.
-      const targetFileId = await openWorkspaceFileInStore(
-        page,
-        wtA.worktreeId,
-        repo.worktreeAPath,
-        ANCHOR_TARGET_PATH,
-        'typescript'
-      )
+      const targetFileId = await openFileForWt(page, wtA, ANCHOR_TARGET_PATH, 'typescript')
       await selectMonacoLines(page, '.monaco-editor', 6, 8)
       const created = await submitInlineChatFromSelection(page, 'Explain anchor alpha-gamma', {
         waitForReplyText: 'context=present'
@@ -242,7 +258,12 @@ multiWindowTest(
       // Reopen via Monaco glyph badge, verify >0, then switch tab to README.md and verify ===0.
       const badgeLine6 = page.locator('.orca-inline-chat-glyph-badge[data-inline-chat-line="6"]')
       await expect(badgeLine6).toBeVisible({ timeout: 15_000 })
-      expect(await page.locator('.inline-chat-anchor-highlight').count()).toBeGreaterThan(0)
+      await expect
+        .poll(() => readMonacoDecoratedLines(page), {
+          timeout: 10_000,
+          message: 'Initial Monaco decoration did not cover exact lines 6-8'
+        })
+        .toEqual({ lines: [6, 7, 8], texts: [ANCHOR_LINE_A, ANCHOR_LINE_B, ANCHOR_LINE_C] })
       await badgeLine6.click()
       await expect(floatingWindow).toBeVisible({ timeout: 10_000 })
       await expect
@@ -251,13 +272,7 @@ multiWindowTest(
         })
         .toBeGreaterThan(0)
 
-      const readmeId = await openWorkspaceFileInStore(
-        page,
-        wtA.worktreeId,
-        repo.worktreeAPath,
-        'README.md',
-        'markdown'
-      )
+      const readmeId = await openFileForWt(page, wtA, 'README.md', 'markdown')
       await expect
         .poll(() => readMainSessionSubscriberCount(currentApp!, created.sessionId), {
           timeout: 10_000,
@@ -274,20 +289,19 @@ multiWindowTest(
         ['// Inserted line 1', '// Inserted line 2', '// Inserted line 3'],
         'chore(inline-chat): prepend three lines above anchor'
       )
-      const shiftedFileId = await openWorkspaceFileInStore(
-        page,
-        wtA.worktreeId,
-        repo.worktreeAPath,
-        ANCHOR_TARGET_PATH,
-        'typescript'
-      )
+      const shiftedFileId = await openFileForWt(page, wtA, ANCHOR_TARGET_PATH, 'typescript')
       await expect(
         page.locator('.orca-inline-chat-glyph-badge[data-inline-chat-line="9"]')
       ).toBeVisible({ timeout: 20_000 })
       await expect(
         page.locator('.orca-inline-chat-glyph-badge[data-inline-chat-line="6"]')
       ).toHaveCount(0)
-      expect(await page.locator('.inline-chat-anchor-highlight').count()).toBeGreaterThan(0)
+      await expect
+        .poll(() => readMonacoDecoratedLines(page), {
+          timeout: 15_000,
+          message: 'Shifted Monaco decoration did not move cleanly to lines 9-11'
+        })
+        .toEqual({ lines: [9, 10, 11], texts: [ANCHOR_LINE_A, ANCHOR_LINE_B, ANCHOR_LINE_C] })
       await closeFileTabInStore(page, shiftedFileId)
 
       // 5. Modify anchored line & commit -> reopen -> verify anchor moved into unanchored drawer section.
@@ -300,17 +314,15 @@ multiWindowTest(
         'export const inlineChatAnchorAlpha = "ANCHOR_ALPHA_MODIFIED"',
         unanchorCommitSubject
       )
-      const unanchoredFileId = await openWorkspaceFileInStore(
-        page,
-        wtA.worktreeId,
-        repo.worktreeAPath,
-        ANCHOR_TARGET_PATH,
-        'typescript'
-      )
+      const unanchoredFileId = await openFileForWt(page, wtA, ANCHOR_TARGET_PATH, 'typescript')
       const drawerTrigger = page.locator('[data-slot="inline-chat-drawer-trigger"]').first()
       await expect(drawerTrigger).toHaveAttribute('data-inline-chat-count', '1', {
         timeout: 20_000
       })
+      await expect(
+        page.locator('.inline-chat-anchor-highlight, .inline-chat-anchor-highlight-active')
+      ).toHaveCount(0)
+      await expect(page.locator('.orca-inline-chat-glyph-badge')).toHaveCount(0)
       await drawerTrigger.click()
       const unanchoredSection = page.locator('[data-inline-chat-drawer-section="unanchored"]')
       await expect(unanchoredSection).toBeVisible({ timeout: 10_000 })
@@ -321,13 +333,7 @@ multiWindowTest(
       await closeFileTabInStore(page, unanchoredFileId)
 
       // 6. Cross-worktree deletion protection: Worktree A committed chat -> delete Worktree A -> Worktree B.
-      const wtADiffFileId = await openWorkspaceFileInStore(
-        page,
-        wtA.worktreeId,
-        repo.worktreeAPath,
-        DIFF_CASE_PATH,
-        'typescript'
-      )
+      const wtADiffFileId = await openFileForWt(page, wtA, DIFF_CASE_PATH, 'typescript')
       await selectMonacoLines(page, '.monaco-editor', 2, 2)
       await submitInlineChatFromSelection(page, 'Cross-worktree survival check', {
         waitForReplyText: 'Cross-worktree survival check'
@@ -335,16 +341,13 @@ multiWindowTest(
       await closeFloatingWindow(page)
       await closeFileTabInStore(page, wtADiffFileId)
 
-      const wtB = await attachAndActivateWorktree(page, repo.repoPath, repo.worktreeBPath)
+      const wtB = {
+        ...(await attachAndActivateWorktree(page, repo.repoPath, repo.worktreeBPath)),
+        path: repo.worktreeBPath
+      }
       await removeWorktreeViaStore(page, wtA.worktreeId)
 
-      const wtBDiffFileId = await openWorkspaceFileInStore(
-        page,
-        wtB.worktreeId,
-        repo.worktreeBPath,
-        DIFF_CASE_PATH,
-        'typescript'
-      )
+      const wtBDiffFileId = await openFileForWt(page, wtB, DIFF_CASE_PATH, 'typescript')
       const wtBDiffBadge = page.locator('.orca-inline-chat-glyph-badge[data-inline-chat-line="2"]')
       await expect(wtBDiffBadge).toBeVisible({ timeout: 20_000 })
       await wtBDiffBadge.click()
@@ -363,13 +366,7 @@ multiWindowTest(
       await closeFileTabInStore(page, wtBDiffFileId)
 
       // 7. P0-1 Mid-turn [STUB_BLOCK] hard kill -> relaunch on same userDataDir -> 0 resurrected tabs/prompts.
-      await openWorkspaceFileInStore(
-        page,
-        wtB.worktreeId,
-        repo.worktreeBPath,
-        ANCHOR_TARGET_PATH,
-        'typescript'
-      )
+      await openFileForWt(page, wtB, ANCHOR_TARGET_PATH, 'typescript')
       await selectMonacoLines(page, '.monaco-editor', 6, 7)
       const blockedThread = await submitInlineChatFromSelection(
         page,
@@ -383,7 +380,8 @@ multiWindowTest(
         .toBe(true)
 
       session.assertClean(currentApp)
-      hardKillElectronProcess(currentApp)
+      await stopHiddenFrameCapturesForApp(currentApp)
+      await forceQuitElectronAppForE2E(currentApp)
       currentApp = undefined
 
       const secondLaunch = await session.launch({ extraArgs: ['--force-device-scale-factor=1'] })
@@ -447,7 +445,10 @@ multiWindowTest(
     await setViewportAndTheme(primaryPage, 'light')
     await configureOpenCode2Stub(primaryPage, stubPaths)
 
-    const wtA = await attachAndActivateWorktree(primaryPage, repo.repoPath, repo.worktreeAPath)
+    const wtA = {
+      ...(await attachAndActivateWorktree(primaryPage, repo.repoPath, repo.worktreeAPath)),
+      path: repo.worktreeAPath
+    }
     await dismissSetupScriptPrompts(primaryPage)
     await primaryPage.evaluate(async () => {
       window.__store?.getState().setRightSidebarOpen(false)
@@ -588,85 +589,55 @@ multiWindowTest(
     await primaryPage.keyboard.press('Escape')
     multiWindowTrap.assertClean()
 
-    // 2. Markdown 4-views (Source / Rich / Preview / Dedicated Split Preview) + Export hide + Virtualized remount.
-    const richMdId = await openWorkspaceFileInStore(
-      primaryPage,
-      wtA.worktreeId,
-      repo.worktreeAPath,
-      RICH_MARKDOWN_PATH,
-      'markdown'
-    )
-    await primaryPage.evaluate((fid) => {
-      window.__store?.getState().setMarkdownViewMode(fid, 'source')
-    }, richMdId)
-    await expect(primaryPage.locator('.monaco-editor .view-lines')).toBeVisible({ timeout: 20_000 })
+    // 2. Markdown 4-views (Rich / Preview / Source / Split Preview) + Export hide + Virtualized remount.
+    const richMdId = await openFileForWt(primaryPage, wtA, RICH_MARKDOWN_PATH, 'markdown')
+    await setMdViewMode(primaryPage, richMdId, 'rich')
+    const proseParagraph = primaryPage
+      .locator('.rich-markdown-editor p', { hasText: MD_PROSE_TARGET })
+      .first()
+    await expect(proseParagraph).toBeVisible({ timeout: 20_000 })
+    await proseParagraph.click({ position: { x: 4, y: 10 } })
+    await primaryPage.keyboard.press('Home')
+    await primaryPage.keyboard.down('Shift')
+    const richSelectionCommitted = waitForNextSelectionChange(primaryPage)
+    await primaryPage.keyboard.press('End')
+    await richSelectionCommitted
+    await primaryPage.keyboard.up('Shift')
+    await submitInlineChatFromSelection(primaryPage, 'Markdown prose anchor', {
+      waitForReplyText: 'context=present'
+    })
+    await closeFloatingWindow(primaryPage)
 
     const mdLines = await primaryPage.evaluate(
-      async ({ wtPath, relPath }) => {
-        const raw = await window.api.fs.readFile({ filePath: `${wtPath}/${relPath}` })
+      async (filePath) => {
+        const raw = await window.api.fs.readFile({ filePath })
         return ('content' in raw ? raw.content : '').split(/\r?\n/)
       },
-      { wtPath: repo.worktreeAPath, relPath: RICH_MARKDOWN_PATH }
+      path.join(repo.worktreeAPath, RICH_MARKDOWN_PATH)
     )
-    for (const [id, needle, msg] of [
-      ['e2e-md-prose', MD_PROSE_TARGET, 'Markdown prose anchor'],
-      ['e2e-md-callout', MD_CALLOUT_TARGET, 'Markdown callout anchor'],
-      ['e2e-md-katex', 'E = mc^2', 'Markdown KaTeX block anchor']
-    ] as const) {
-      const idx = mdLines.findIndex((l) => l.includes(needle))
-      await seedWorkingTreeChat(primaryPage, {
-        worktree: wtA.worktreeId,
-        filePath: RICH_MARKDOWN_PATH,
-        line: idx + 1,
-        rawText: mdLines[idx],
-        clientMessageId: id,
-        prompt: msg,
-        visibleText: needle
-      })
-    }
-    await expect(primaryPage.locator('.orca-inline-chat-glyph-badge')).toHaveCount(3, {
-      timeout: 20_000
+    const katexIdx = mdLines.findIndex((l) => l.includes('E = mc^2'))
+    await seedWorkingTreeChat(primaryPage, {
+      worktree: wtA.worktreeId,
+      filePath: RICH_MARKDOWN_PATH,
+      line: katexIdx + 1,
+      rawText: mdLines[katexIdx],
+      clientMessageId: 'e2e-md-katex',
+      prompt: 'Markdown KaTeX block anchor',
+      visibleText: 'E = mc^2'
     })
 
-    // Rich view (ProseMirror): verify prose + callout + KaTeX anchors render without drift.
-    await primaryPage.evaluate((fid) => {
-      window.__store?.getState().setMarkdownViewMode(fid, 'rich')
-    }, richMdId)
-    await expect(primaryPage.locator('.rich-markdown-editor')).toBeVisible({ timeout: 20_000 })
-    await expect
-      .poll(
-        () =>
-          primaryPage.evaluate(
-            ({ prose, callout }) => {
-              const hlNodes = Array.from(
-                document.querySelectorAll('.rich-markdown-editor .inline-chat-anchor-highlight')
-              )
-              const text = hlNodes.map((n) => n.textContent ?? '').join(' ')
-              return {
-                hasHighlights: hlNodes.length >= 2,
-                railBadges: document.querySelectorAll(
-                  '.orca-markdown-chat-rail .orca-inline-chat-glyph-badge'
-                ).length,
-                hasProse: text.includes(prose),
-                hasCallout: text.includes(callout)
-              }
-            },
-            { prose: MD_PROSE_TARGET, callout: MD_CALLOUT_TARGET }
-          ),
-        { timeout: 15_000, message: 'Rich markdown view highlights or rail badges did not settle' }
-      )
-      .toEqual({ hasHighlights: true, railBadges: 3, hasProse: true, hasCallout: true })
-
-    // Preview view (dedicated MarkdownPreview tab) + KaTeX/Mermaid + export hide check in dark & light.
+    // Preview view (dedicated MarkdownPreview tab): real DOM selection on callout + KaTeX fallback + export hide.
     const richPreviewId = `markdown-preview::${richMdId}`
-    await openMarkdownPreviewTab(
-      primaryPage,
-      wtA.worktreeId,
-      repo.worktreeAPath,
-      RICH_MARKDOWN_PATH,
-      richMdId
-    )
+    const openPreview = (rel: string, srcId: string, split = false) =>
+      openMarkdownPreviewTab(primaryPage, wtA.worktreeId, wtA.path, rel, srcId, split)
+    await openPreview(RICH_MARKDOWN_PATH, richMdId)
     await expect(primaryPage.locator('.markdown-body')).toBeVisible({ timeout: 20_000 })
+    await selectDomTextInContainer(primaryPage, '.markdown-body', MD_CALLOUT_TARGET)
+    await submitInlineChatFromSelection(primaryPage, 'Markdown callout anchor', {
+      waitForReplyText: 'context=present'
+    })
+    await closeFloatingWindow(primaryPage)
+
     await expect
       .poll(
         () =>
@@ -676,6 +647,9 @@ multiWindowTest(
             if (clone instanceof HTMLElement) {
               clone.querySelectorAll('[data-orca-export-hide]').forEach((el) => el.remove())
             }
+            const blocks = Array.from(
+              body?.querySelectorAll('[data-inline-chat-block-anchor="anchored"]') ?? []
+            )
             return {
               railExportHide:
                 document
@@ -686,6 +660,12 @@ multiWindowTest(
                 '.orca-markdown-chat-rail .orca-inline-chat-glyph-badge[data-orca-export-hide="true"]'
               ).length,
               hasKatex: Boolean(body?.querySelector('.katex')),
+              hasKatexBlockAnchor:
+                blocks.length === 1 &&
+                blocks.some(
+                  (el) =>
+                    el.matches('.katex, .katex-display') || Boolean(el.querySelector('.katex'))
+                ),
               hasMermaidSvg: Boolean(body?.querySelector('svg')),
               exportRailCount:
                 clone instanceof HTMLElement
@@ -697,7 +677,7 @@ multiWindowTest(
           }),
         {
           timeout: 15_000,
-          message: 'Markdown preview highlights, rail badges, or export hide failed'
+          message: 'Markdown preview anchors, KaTeX fallback, or export hide failed'
         }
       )
       .toEqual({
@@ -705,6 +685,7 @@ multiWindowTest(
         hasCssHighlights: true,
         railBadges: 3,
         hasKatex: true,
+        hasKatexBlockAnchor: true,
         hasMermaidSvg: true,
         exportRailCount: 0
       })
@@ -717,16 +698,60 @@ multiWindowTest(
     })
     await setViewportAndTheme(primaryPage, 'dark')
 
-    // 4th view: split Markdown Preview beside Source/Rich editor.
+    // Rich view (ProseMirror): verify prose + callout + KaTeX block-border fallback without drift.
     await closeFileTabInStore(primaryPage, richPreviewId)
-    await openMarkdownPreviewTab(
-      primaryPage,
-      wtA.worktreeId,
-      repo.worktreeAPath,
-      RICH_MARKDOWN_PATH,
-      richMdId,
-      true
-    )
+    await expect(primaryPage.locator('.rich-markdown-editor')).toBeVisible({ timeout: 20_000 })
+    await expect
+      .poll(
+        () =>
+          primaryPage.evaluate(
+            ({ prose, callout }) => {
+              const hlNodes = Array.from(
+                document.querySelectorAll('.rich-markdown-editor .inline-chat-anchor-highlight')
+              )
+              const text = hlNodes.map((n) => n.textContent ?? '').join(' ')
+              const blocks = Array.from(
+                document.querySelectorAll(
+                  '.rich-markdown-editor [data-inline-chat-block-anchor="anchored"]'
+                )
+              )
+              return {
+                hasHighlights: hlNodes.length >= 2,
+                railBadges: document.querySelectorAll(
+                  '.orca-markdown-chat-rail .orca-inline-chat-glyph-badge'
+                ).length,
+                hasProse: text.includes(prose),
+                hasCallout: text.includes(callout),
+                hasKatexBlockAnchor:
+                  blocks.length === 1 &&
+                  blocks.some(
+                    (el) =>
+                      el.matches('.katex, .katex-display') || Boolean(el.querySelector('.katex'))
+                  )
+              }
+            },
+            { prose: MD_PROSE_TARGET, callout: MD_CALLOUT_TARGET }
+          ),
+        { timeout: 15_000, message: 'Rich markdown anchors, KaTeX fallback, or rail badges failed' }
+      )
+      .toEqual({
+        hasHighlights: true,
+        railBadges: 3,
+        hasProse: true,
+        hasCallout: true,
+        hasKatexBlockAnchor: true
+      })
+
+    // Source view (Monaco): verify all 3 anchors (prose, callout, KaTeX) show badges, then split Preview.
+    await setMdViewMode(primaryPage, richMdId, 'source')
+    await expect(primaryPage.locator('.monaco-editor .view-lines')).toBeVisible({ timeout: 20_000 })
+    await expect(primaryPage.locator('.orca-inline-chat-glyph-badge')).toHaveCount(3, {
+      timeout: 20_000
+    })
+
+    // 4th view: split Markdown Preview beside Rich editor.
+    await setMdViewMode(primaryPage, richMdId, 'rich')
+    await openPreview(RICH_MARKDOWN_PATH, richMdId, true)
     await expect(primaryPage.locator('.rich-markdown-editor')).toBeVisible({ timeout: 15_000 })
     await expect(primaryPage.locator('.markdown-body')).toBeVisible({ timeout: 15_000 })
     await expect
@@ -738,13 +763,7 @@ multiWindowTest(
     await closeFileTabInStore(primaryPage, richMdId)
 
     // Virtualized long Markdown (> 600KB) in MarkdownPreview: scroll away to unmount, then reveal/remount.
-    const virtualMdId = await openWorkspaceFileInStore(
-      primaryPage,
-      wtA.worktreeId,
-      repo.worktreeAPath,
-      VIRTUALIZED_MARKDOWN_PATH,
-      'markdown'
-    )
+    const virtualMdId = await openFileForWt(primaryPage, wtA, VIRTUALIZED_MARKDOWN_PATH, 'markdown')
     const virtualPreviewId = `markdown-preview::${virtualMdId}`
     await seedWorkingTreeChat(primaryPage, {
       worktree: wtA.worktreeId,
@@ -755,13 +774,7 @@ multiWindowTest(
       prompt: 'Virtualized top anchor',
       visibleText: MD_VIRTUAL_TOP_TARGET
     })
-    await openMarkdownPreviewTab(
-      primaryPage,
-      wtA.worktreeId,
-      repo.worktreeAPath,
-      VIRTUALIZED_MARKDOWN_PATH,
-      virtualMdId
-    )
+    await openPreview(VIRTUALIZED_MARKDOWN_PATH, virtualMdId)
     await expect(primaryPage.locator('[data-preview-block-index]').first()).toBeVisible({
       timeout: 25_000
     })
@@ -810,13 +823,7 @@ multiWindowTest(
     multiWindowTrap.assertClean()
 
     // 3. Multi-window live sync between primary window and AuxiliaryWorkbenchRoot.
-    await openWorkspaceFileInStore(
-      primaryPage,
-      wtA.worktreeId,
-      repo.worktreeAPath,
-      ANCHOR_TARGET_PATH,
-      'typescript'
-    )
+    await openFileForWt(primaryPage, wtA, ANCHOR_TARGET_PATH, 'typescript')
     await primaryPage.evaluate(() => {
       window.__store?.getState().setRightSidebarTab('explorer')
       window.__store?.getState().setRightSidebarOpen(true)
@@ -828,13 +835,7 @@ multiWindowTest(
     })
     await auxPage.setViewportSize(INLINE_CHAT_VIEWPORT)
 
-    await openWorkspaceFileInStore(
-      auxPage,
-      wtA.worktreeId,
-      repo.worktreeAPath,
-      ANCHOR_TARGET_PATH,
-      'typescript'
-    )
+    await openFileForWt(auxPage, wtA, ANCHOR_TARGET_PATH, 'typescript')
     const primaryDrawerTrigger = primaryPage
       .locator('[data-slot="inline-chat-drawer-trigger"]')
       .first()

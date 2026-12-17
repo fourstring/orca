@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { ElectronApplication } from '@stablyai/playwright-test'
+import type { ElectronApplication, Page } from '@stablyai/playwright-test'
 import {
   readAcpStubLedger,
   type AcpStubPromptLedgerEntry
@@ -270,23 +270,58 @@ export const readPromptLedgerEntries = (logFile: string): AcpStubPromptLedgerEnt
     (entry): entry is AcpStubPromptLedgerEntry => entry.event === 'prompt_received'
   )
 
+export const rectFromBounds = (
+  left: number,
+  top: number,
+  right: number,
+  bottom: number
+): GeometryRect => ({ left, top, right, bottom, width: right - left, height: bottom - top })
+
 export const rectsIntersect = (a: GeometryRect, b: GeometryRect): boolean =>
   a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
 
-export function hardKillElectronProcess(app: ElectronApplication): void {
-  const pid = app.process().pid
-  if (!pid) {
-    return
-  }
-  try {
-    if (process.platform === 'win32') {
-      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' })
-    } else {
-      process.kill(pid, 'SIGKILL')
-    }
-  } catch {
-    // Process may already have exited before kill completes.
-  }
+export async function readMonacoDecoratedLines(
+  page: Page,
+  editorSelector = '.monaco-editor'
+): Promise<{ lines: number[]; texts: string[] }> {
+  return page
+    .locator(editorSelector)
+    .first()
+    .evaluate((root) => {
+      const nums = Array.from(root.querySelectorAll<HTMLElement>('.line-numbers'))
+        .map((el) => ({
+          line: Number(el.textContent?.trim()),
+          top: el.getBoundingClientRect().top
+        }))
+        .filter((entry) => Number.isInteger(entry.line) && entry.line > 0)
+      const rows: { line: number; text: string }[] = []
+      for (const viewLine of root.querySelectorAll<HTMLElement>('.view-lines .view-line')) {
+        const spans = Array.from(
+          viewLine.querySelectorAll<HTMLElement>(
+            '.inline-chat-anchor-highlight, .inline-chat-anchor-highlight-active'
+          )
+        )
+        if (spans.length === 0) {
+          continue
+        }
+        const top = viewLine.getBoundingClientRect().top
+        const matched = nums.find((entry) => Math.abs(entry.top - top) <= 2)
+        if (matched) {
+          const text = spans.map((s) => (s.textContent ?? '').replace(/\u00a0/g, ' ')).join('')
+          rows.push({ line: matched.line, text })
+        }
+      }
+      rows.sort((a, b) => a.line - b.line)
+      return { lines: rows.map((r) => r.line), texts: rows.map((r) => r.text) }
+    })
 }
+
+export const waitForNextSelectionChange = (page: Page): Promise<void> =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        document.addEventListener('selectionchange', () => resolve(), { once: true })
+      })
+  )
 
 export const blockReadyFileExists = (blockReadyFile: string): boolean => existsSync(blockReadyFile)
