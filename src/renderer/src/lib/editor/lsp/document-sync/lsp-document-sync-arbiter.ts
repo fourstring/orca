@@ -108,6 +108,7 @@ export class LspDocumentSyncArbiter {
           this.registry.reconcileCapabilities()
           if (isModelContentSynced()) {
             void this.registry.pullDiagnosticsForModel(model)
+            this.registry.refreshSemanticTokens()
           }
         }
       })
@@ -139,6 +140,8 @@ export class LspDocumentSyncArbiter {
       } else if (currentText === activeEntry.lastSyncedText) {
         this.registry.diagnosticsSync.hydrateModelFromCachedPushDiagnostics(model, liveContext)
         void this.registry.pullDiagnosticsForModel(model)
+        // Secondary views (e.g. Diff modified pane) miss Monaco's mount-time semantic fetch before attach runs.
+        this.registry.refreshSemanticTokens()
       } else {
         this.registry.diagnosticsSync.clearModelMarkers(modelUri)
       }
@@ -153,6 +156,7 @@ export class LspDocumentSyncArbiter {
       if (nextText === activeEntry.lastSyncedText) {
         this.registry.diagnosticsSync.hydrateModelFromCachedPushDiagnostics(model, liveContext)
         void this.registry.pullDiagnosticsForModel(model)
+        this.registry.refreshSemanticTokens()
         return
       }
       const changes = computeArbitratedContentChanges(event, activeEntry.lastSyncedText, nextText)
@@ -245,6 +249,7 @@ export class LspDocumentSyncArbiter {
         nextOwner.liveContext
       )
       void this.registry.pullDiagnosticsForModel(nextOwner.model)
+      this.registry.refreshSemanticTokens()
     }
   }
 
@@ -276,13 +281,20 @@ export class LspDocumentSyncArbiter {
         { getText: () => entry.lastSyncedText }
       )
       .then(() => {
+        let shouldRefreshSemanticTokens = false
         for (const candidate of entry.views.values()) {
           if (
             !candidate.model.isDisposed() &&
             candidate.model.getValue() === entry.lastSyncedText
           ) {
             void this.registry.pullDiagnosticsForModel(candidate.model)
+            if (candidate.viewId !== authoritativeViewId || !candidate.hasEdited) {
+              shouldRefreshSemanticTokens = true
+            }
           }
+        }
+        if (shouldRefreshSemanticTokens) {
+          this.registry.refreshSemanticTokens()
         }
       })
       .catch(() => undefined)

@@ -4,15 +4,11 @@ import {
   type LspRefreshPushEvent,
   type LspRuntimeClient
 } from '../../../../runtime/lsp/lsp-runtime-client'
-import { sessionMatchesLspDocument } from '../../../../runtime/lsp/lsp-session-state-store'
 import {
   defaultResolveOpenModelUri,
   type LspAdapterRuntimeDeps
 } from './lsp-adapter-request-dispatch'
-import {
-  buildLanguageCapabilityProfile,
-  isSessionActiveForCapabilities
-} from './lsp-capability-matcher'
+import { buildLanguageCapabilityProfile } from './lsp-capability-matcher'
 import { LspDiagnosticsMarkerSync } from './lsp-diagnostics-marker-sync'
 import {
   getLspExternalDefinitionAllowanceCache,
@@ -24,6 +20,7 @@ import {
   type LspWorkspaceEditApplier
 } from './lsp-model-context-store'
 import {
+  collectActiveLspLanguageTargets,
   syncLanguageCapabilityProviders,
   type ProviderRegistrationSlot
 } from './lsp-provider-registration-sync'
@@ -74,6 +71,7 @@ export class MonacoLspCapabilityRegistry {
 
   private workspaceEditApplier: LspWorkspaceEditApplier | null
   private readonly registrations = new Map<string, ProviderRegistrationSlot>()
+  private readonly semanticCapableSessionKeys = new Set<string>()
   private readonly semanticTokensRefresh = createVoidRefreshEmitter()
   private readonly inlayHintRefresh = createVoidRefreshEmitter()
   private readonly codeLensRefresh = createVoidRefreshEmitter()
@@ -173,27 +171,13 @@ export class MonacoLspCapabilityRegistry {
     }
     const sessions = this.client.getSessionsForScope()
     const allEntries = this.modelContexts.getAllEntries()
-    const activeLspLanguages = new Map<string, Set<string>>()
-    const ensureLanguage = (lang: string): Set<string> => {
-      const paths = activeLspLanguages.get(lang) ?? new Set<string>()
-      activeLspLanguages.set(lang, paths)
-      return paths
-    }
-    for (const session of sessions) {
-      if (!isSessionActiveForCapabilities(session)) {
-        continue
-      }
-      for (const languageId of session.languageIds) {
-        if (languageId.trim() !== '*') {
-          ensureLanguage(languageId)
-        }
-      }
-      for (const entry of allEntries) {
-        if (sessionMatchesLspDocument(session, entry.context.languageId, entry.context.filePath)) {
-          ensureLanguage(entry.context.languageId).add(entry.context.filePath)
-        }
-      }
-    }
+    const { activeLspLanguages, nextSemanticCapableKeys, shouldRefreshSemanticTokens } =
+      collectActiveLspLanguageTargets({
+        sessions,
+        modelContexts: this.modelContexts,
+        registrations: this.registrations,
+        previousSemanticCapableSessionKeys: this.semanticCapableSessionKeys
+      })
 
     const desiredKeys = new Set<string>()
     const deps = this.createAdapterDeps()
@@ -229,6 +213,14 @@ export class MonacoLspCapabilityRegistry {
         this.registrations.delete(key)
       }
     }
+
+    this.semanticCapableSessionKeys.clear()
+    for (const key of nextSemanticCapableKeys) {
+      this.semanticCapableSessionKeys.add(key)
+    }
+    if (shouldRefreshSemanticTokens) {
+      this.refreshSemanticTokens()
+    }
   }
 
   dispose(): void {
@@ -244,6 +236,7 @@ export class MonacoLspCapabilityRegistry {
       registration.disposable.dispose()
     }
     this.registrations.clear()
+    this.semanticCapableSessionKeys.clear()
     this.diagnosticsSync.dispose()
     this.semanticTokensRefresh.clear()
     this.inlayHintRefresh.clear()

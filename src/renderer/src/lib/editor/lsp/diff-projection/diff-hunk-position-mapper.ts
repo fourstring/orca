@@ -99,6 +99,10 @@ export class DiffHunkPositionMapper {
     }
   }
 
+  hasMapping(): boolean {
+    return this.resolveChanges() !== null
+  }
+
   mapPositionToLsp(position: Monaco.IPosition): LspPosition | null {
     const changes = this.resolveChanges()
     if (!changes) {

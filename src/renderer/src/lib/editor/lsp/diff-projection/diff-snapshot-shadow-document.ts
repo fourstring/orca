@@ -2,8 +2,7 @@ import type * as Monaco from 'monaco-editor'
 import { hostRouteKey } from '../../../../runtime/lsp/lsp-runtime-client'
 import {
   computeShadowRevisionHash,
-  encodeShadowSiblingUri,
-  normalizeLspUriForMatch
+  encodeShadowSiblingUri
 } from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
 import type { LspModelContext } from '../monaco-bridge/lsp-model-context-store'
 import {
@@ -13,7 +12,8 @@ import {
 import type { DiffHunkPositionMapper } from './diff-hunk-position-mapper'
 import {
   buildSnapshotSessionScope,
-  isInteractiveShadowMethodAllowed,
+  hasActiveSemanticTokensSupport,
+  resolveDiffSnapshotModelContext,
   selectActiveDiffSnapshotStrategy
 } from './diff-snapshot-strategy-selector'
 
@@ -22,6 +22,8 @@ export const SHADOW_DOCUMENT_IDLE_TTL_MS = 30_000
 export type DiffSnapshotShadowDocumentAttachment = {
   readonly isShadowOpen: () => boolean
   ensureWorkspaceSession: () => void
+  setSemanticTokensAllowed: (allowed: boolean) => void
+  notifyDiffUpdated: () => void
   dispose: () => void
 }
 
@@ -34,6 +36,7 @@ export type AttachDiffSnapshotModelParams = {
   hunkMapper?: DiffHunkPositionMapper | null
   isModelFocused?: () => boolean
   ensureSessionOnMount?: boolean
+  allowSemanticTokens?: boolean
   idleTtlMs?: number
   registry?: MonacoLspCapabilityRegistry
 }
@@ -60,6 +63,7 @@ export function attachDiffSnapshotModelToLsp(
 
   let disposed = false
   let sessionEnsured = false
+  let semanticTokensAllowed = params.allowSemanticTokens ?? true
   let shadowOpen = false
   let shadowVersion = 0
   let lastOpenedText = ''
@@ -101,6 +105,20 @@ export function attachDiffSnapshotModelToLsp(
     }
   }
 
+  const canRequestSemanticTokens = (): boolean =>
+    !disposed &&
+    !model.isDisposed() &&
+    semanticTokensAllowed &&
+    selectActiveDiffSnapshotStrategy(registry, sessionContext, Boolean(params.hunkMapper)) !==
+      'disabled' &&
+    hasActiveSemanticTokensSupport(registry, sessionContext)
+
+  const maybeRefreshSemanticTokens = (): void => {
+    if (canRequestSemanticTokens()) {
+      registry.refreshSemanticTokens()
+    }
+  }
+
   const ensureWorkspaceSession = (): void => {
     if (!disposed && !sessionEnsured) {
       sessionEnsured = true
@@ -110,6 +128,7 @@ export function attachDiffSnapshotModelToLsp(
         .then(() => {
           if (!disposed && !model.isDisposed()) {
             registry.reconcileCapabilities()
+            maybeRefreshSemanticTokens()
           }
         })
         .catch(() => undefined)
@@ -214,56 +233,56 @@ export function attachDiffSnapshotModelToLsp(
     if (disposed || candidate.uri.toString() !== modelUri) {
       return null
     }
-    const strategy = selectActiveDiffSnapshotStrategy(
+    return resolveDiffSnapshotModelContext({
       registry,
-      sessionContext,
-      Boolean(params.hunkMapper)
-    )
-    if (strategy === 'disabled') {
-      return { ...denyPlaceholder, monacoLanguageId: currentMonacoLanguageId }
-    }
-    const sameTarget = (lspUri: string, expected: string): Monaco.Uri | null =>
-      normalizeLspUriForMatch(lspUri) === normalizeLspUriForMatch(expected) ? model.uri : null
-    const focused = (): boolean => params.isModelFocused?.() === true
-    if (strategy === 'hunk-mapped' && params.hunkMapper) {
-      const mapper = params.hunkMapper
-      const liveTarget = params.liveWorkspaceContext ?? baseContext
-      const isTargetSynced = (): boolean =>
-        params.isLiveTargetSynced ? params.isLiveTargetSynced() : true
-      return {
-        ...liveTarget,
-        modelUri,
-        monacoLanguageId: currentMonacoLanguageId,
-        isShadowDocument: true,
-        mapPositionToLsp: (pos) => (isTargetSynced() ? mapper.mapPositionToLsp(pos) : null),
-        mapRangeToLsp: (range) => (isTargetSynced() ? mapper.mapRangeToLsp(range) : null),
-        mapRangeFromLsp: (range) => (isTargetSynced() ? mapper.mapRangeFromLsp(range) : null),
-        resolveTargetUri: (lspUri) => sameTarget(lspUri, liveTarget.documentUri),
-        beforeDispatchRequest: (method) =>
-          isTargetSynced() && isInteractiveShadowMethodAllowed(method, focused(), false)
-      }
-    }
-    return {
-      ...baseContext,
+      model,
       modelUri,
-      filePath: shadow.shadowFilePath,
-      documentUri: shadow.shadowUri,
       monacoLanguageId: currentMonacoLanguageId,
-      isShadowDocument: true,
-      resolveTargetUri: (lspUri) => sameTarget(lspUri, shadow.shadowUri),
-      beforeDispatchRequest: async (method, token) =>
-        isInteractiveShadowMethodAllowed(method, focused(), shadowOpen) &&
-        !token.isCancellationRequested
-          ? ensureShadowOpened()
-          : false
-    }
+      baseContext,
+      sessionContext,
+      liveWorkspaceContext: params.liveWorkspaceContext,
+      shadowFilePath: shadow.shadowFilePath,
+      shadowUri: shadow.shadowUri,
+      denyPlaceholder,
+      hunkMapper: params.hunkMapper,
+      isLiveTargetSynced: params.isLiveTargetSynced,
+      isFocused: () => params.isModelFocused?.() === true,
+      isShadowOpen: () => shadowOpen,
+      semanticTokensAllowed,
+      ensureShadowOpened
+    })
   })
+
+  // Monaco fetches semantic tokens on model creation before this resolver is registered.
+  maybeRefreshSemanticTokens()
+
+  const setSemanticTokensAllowed = (allowed: boolean): void => {
+    if (disposed || semanticTokensAllowed === allowed) {
+      return
+    }
+    semanticTokensAllowed = allowed
+    if (allowed) {
+      ensureWorkspaceSession()
+      maybeRefreshSemanticTokens()
+    }
+  }
+
+  const notifyDiffUpdated = (): void => {
+    if (
+      canRequestSemanticTokens() &&
+      selectActiveDiffSnapshotStrategy(registry, sessionContext, Boolean(params.hunkMapper)) ===
+        'hunk-mapped'
+    ) {
+      registry.refreshSemanticTokens()
+    }
+  }
 
   const languageSub = model.onDidChangeLanguage((event) => {
     if (!disposed) {
       currentMonacoLanguageId = event.newLanguage
       denyPlaceholder.monacoLanguageId = event.newLanguage
       registry.reconcileCapabilities()
+      maybeRefreshSemanticTokens()
     }
   })
 
@@ -281,5 +300,11 @@ export function attachDiffSnapshotModelToLsp(
 
   const willDisposeSub = model.onWillDispose(dispose)
 
-  return { isShadowOpen: () => shadowOpen, ensureWorkspaceSession, dispose }
+  return {
+    isShadowOpen: () => shadowOpen,
+    ensureWorkspaceSession,
+    setSemanticTokensAllowed,
+    notifyDiffUpdated,
+    dispose
+  }
 }

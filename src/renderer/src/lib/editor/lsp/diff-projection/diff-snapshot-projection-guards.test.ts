@@ -202,8 +202,19 @@ describe('Mode B shadow isolation, disabled strategy, and hunk-mapped rename gua
     })
 
     const pyHover = harness.getActiveProvider<Monaco.languages.HoverProvider>('hover', 'python')!
+    const pySemantic = harness.getActiveProvider<Monaco.languages.DocumentSemanticTokensProvider>(
+      'semanticTokensFull',
+      'python'
+    )!
     expect(
       await pyHover.provideHover(pyModel, new Position(1, 2), createFakeCancellationToken().token)
+    ).toBeNull()
+    expect(
+      await pySemantic.provideDocumentSemanticTokens(
+        pyModel,
+        null,
+        createFakeCancellationToken().token
+      )
     ).toBeNull()
     expect(fake.syncedCalls).toHaveLength(0)
     expect(fake.requestCalls).toHaveLength(0)

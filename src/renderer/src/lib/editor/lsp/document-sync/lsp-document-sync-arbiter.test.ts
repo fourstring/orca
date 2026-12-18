@@ -61,10 +61,27 @@ describe('LspDocumentSyncArbiter (Mode A)', () => {
   it('arbitrates multiple live views under one monotonic version and closes only on last detach', () => {
     const harness = createFakeMonacoHarness()
     const fake = createFakeLspClient()
-    fake.setSessions([makeTestLspSession('vtsls', ['typescript'], { hoverProvider: true })])
+    fake.setSessions([
+      makeTestLspSession('vtsls', ['typescript'], {
+        hoverProvider: true,
+        semanticTokensProvider: {
+          legend: { tokenTypes: ['variable'], tokenModifiers: [] },
+          full: true
+        }
+      })
+    ])
     const registry = new MonacoLspCapabilityRegistry({
       monaco: harness.monaco,
       client: fake.client
+    })
+    const semanticProvider =
+      harness.getActiveProvider<Monaco.languages.DocumentSemanticTokensProvider>(
+        'semanticTokensFull',
+        'typescript'
+      )!
+    let semanticRefreshCount = 0
+    semanticProvider.onDidChange?.(() => {
+      semanticRefreshCount += 1
     })
     const arbiter = new LspDocumentSyncArbiter(registry)
 
@@ -100,10 +117,13 @@ describe('LspDocumentSyncArbiter (Mode A)', () => {
 
     pushTsDiag(fake, '/repo/src/calc.ts', 5, 'Initial error')
 
-    // Attaching a second live view (Diff modified) reuses open session without duplicate didOpen
+    // Attaching a second live view (Diff modified) reuses open session without duplicate didOpen,
+    // triggers a semantic-token refresh so Monaco re-queries the late-attached model,
     // and immediately hydrates cached push diagnostics despite model.getVersionId() === 1.
+    const refreshesBeforeSecondary = semanticRefreshCount
     const diffAttach = arbiter.attachModeAModel({ model: diffModifiedModel, context })
     expect(fake.syncedCalls).toHaveLength(1)
+    expect(semanticRefreshCount).toBeGreaterThan(refreshesBeforeSecondary)
     expect(arbiter.getActiveViewCount(LOCAL_LSP_HOST_ROUTE, 'file:///repo/src/calc.ts')).toBe(2)
     expect(
       harness.markers.get(diffModifiedModel.uri.toString())?.get('lsp:vtsls')?.[0]?.message
@@ -243,10 +263,27 @@ describe('LspDocumentSyncArbiter (Mode A)', () => {
       ]
     }))
     vi.spyOn(fake.client, 'syncDocument').mockRejectedValueOnce(new Error('transient disconnect'))
-    fake.setSessions([makeTestLspSession('vtsls', ['typescript'], { hoverProvider: true })])
+    fake.setSessions([
+      makeTestLspSession('vtsls', ['typescript'], {
+        hoverProvider: true,
+        semanticTokensProvider: {
+          legend: { tokenTypes: ['variable'], tokenModifiers: [] },
+          full: true
+        }
+      })
+    ])
     const registry = new MonacoLspCapabilityRegistry({
       monaco: harness.monaco,
       client: fake.client
+    })
+    const semanticProvider =
+      harness.getActiveProvider<Monaco.languages.DocumentSemanticTokensProvider>(
+        'semanticTokensFull',
+        'typescript'
+      )!
+    let semanticRefreshCount = 0
+    semanticProvider.onDidChange?.(() => {
+      semanticRefreshCount += 1
     })
     const arbiter = new LspDocumentSyncArbiter(registry)
     const model = createFakeMonacoModel('file:///repo/src/ro.ts', 'typescript', 'const v = 1;\n', 1)

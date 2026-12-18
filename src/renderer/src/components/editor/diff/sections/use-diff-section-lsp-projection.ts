@@ -68,8 +68,7 @@ export function useDiffSectionLspProjection(params: {
     isViewportActiveRef.current = isViewportActive
   }, [isViewportActive])
 
-  // Mode B historical attachments (original side always; modified side when read-only snapshot).
-  // Never sends didOpen on mount; only opens shadow sibling lazily on interactive request!
+  // Mode B historical attachments; CombinedDiff gates shadow semantic tokens behind viewport activation.
   useEffect(() => {
     if (!mountedDiffEditor) {
       return
@@ -102,6 +101,7 @@ export function useDiffSectionLspProjection(params: {
     })
     const originalEditor = mountedDiffEditor.getOriginalEditor()
     const created: DiffSnapshotShadowDocumentAttachment[] = []
+    const extraDisposers: (() => void)[] = []
 
     if (originalContext) {
       const currentModified = (): editor.ITextModel | null =>
@@ -125,31 +125,37 @@ export function useDiffSectionLspProjection(params: {
             }
           })
         : null
-      created.push(
-        attachDiffSnapshotModelToLsp({
-          model: originalModel,
-          baseContext: originalContext,
-          liveWorkspaceContext: isEditable ? modifiedContext : null,
-          isLiveTargetSynced:
-            isEditable && modifiedContext
-              ? () => {
-                  const mod = currentModified()
-                  return Boolean(
-                    mod &&
-                    getLspDocumentSyncArbiter().isModelSynced(
-                      modifiedContext.route,
-                      modifiedContext.documentUri,
-                      mod
-                    )
+      const origAttachment = attachDiffSnapshotModelToLsp({
+        model: originalModel,
+        baseContext: originalContext,
+        liveWorkspaceContext: isEditable ? modifiedContext : null,
+        isLiveTargetSynced:
+          isEditable && modifiedContext
+            ? () => {
+                const mod = currentModified()
+                return Boolean(
+                  mod &&
+                  getLspDocumentSyncArbiter().isModelSynced(
+                    modifiedContext.route,
+                    modifiedContext.documentUri,
+                    mod
                   )
-                }
-              : undefined,
-          snapshotIdentity: originalModelPath,
-          hunkMapper,
-          ensureSessionOnMount: isViewportActiveRef.current,
-          isModelFocused: () => originalEditor.hasTextFocus() || originalEditor.hasWidgetFocus()
+                )
+              }
+            : undefined,
+        snapshotIdentity: originalModelPath,
+        hunkMapper,
+        ensureSessionOnMount: isViewportActiveRef.current,
+        allowSemanticTokens: isViewportActiveRef.current,
+        isModelFocused: () => originalEditor.hasTextFocus() || originalEditor.hasWidgetFocus()
+      })
+      created.push(origAttachment)
+      if (isEditable) {
+        const diffUpdateSub = mountedDiffEditor.onDidUpdateDiff(() => {
+          origAttachment.notifyDiffUpdated()
         })
-      )
+        extraDisposers.push(() => diffUpdateSub.dispose())
+      }
     }
 
     if (!isEditable && modifiedContext) {
@@ -161,6 +167,7 @@ export function useDiffSectionLspProjection(params: {
           snapshotIdentity: modifiedModelPath,
           hunkMapper: null,
           ensureSessionOnMount: isViewportActiveRef.current,
+          allowSemanticTokens: isViewportActiveRef.current,
           isModelFocused: () => modifiedEditor.hasTextFocus() || modifiedEditor.hasWidgetFocus()
         })
       )
@@ -169,6 +176,9 @@ export function useDiffSectionLspProjection(params: {
     snapshotAttachmentsRef.current = created
     return () => {
       snapshotAttachmentsRef.current = []
+      for (const dispose of extraDisposers) {
+        dispose()
+      }
       for (const item of created) {
         item.dispose()
       }
@@ -186,10 +196,11 @@ export function useDiffSectionLspProjection(params: {
     modifiedModelPath
   ])
 
-  // Gate Mode A live sync behind 150ms stationary viewport or editor focus; hand off cleanly across model generation updates.
+  // Gate Mode A live sync and Mode B semantic tokens behind 150ms stationary viewport or editor focus.
   useEffect(() => {
-    if (isViewportActive && mountedDiffEditor) {
-      for (const snapshot of snapshotAttachmentsRef.current) {
+    for (const snapshot of snapshotAttachmentsRef.current) {
+      snapshot.setSemanticTokensAllowed(isViewportActive)
+      if (isViewportActive && mountedDiffEditor) {
         snapshot.ensureWorkspaceSession()
       }
     }

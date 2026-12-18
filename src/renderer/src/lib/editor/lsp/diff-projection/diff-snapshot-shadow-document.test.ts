@@ -76,6 +76,20 @@ describe('attachDiffSnapshotModelToLsp (Mode B)', () => {
           ]
         }
       }
+      if (params.method === 'textDocument/semanticTokens/full') {
+        return {
+          responses: [
+            {
+              serverId: 'vtsls',
+              sessionKey: 'local|/repo|vtsls',
+              result: {
+                resultId: 'sem-1',
+                data: [0, 6, 10, 0, 0]
+              }
+            }
+          ]
+        }
+      }
       return { responses: [] }
     })
 
@@ -115,6 +129,7 @@ describe('attachDiffSnapshotModelToLsp (Mode B)', () => {
         documentUri: 'file:///repo/src/pricing.ts'
       },
       snapshotIdentity: 'head-sha-1',
+      allowSemanticTokens: false,
       registry
     })
 
@@ -124,11 +139,14 @@ describe('attachDiffSnapshotModelToLsp (Mode B)', () => {
         'semanticTokensFull',
         'typescript'
       )!
-    await semanticProvider.provideDocumentSemanticTokens(
-      originalModel,
-      null,
-      createFakeCancellationToken().token
-    )
+    // Offscreen / viewport-gated snapshot does not open shadow doc for semantic tokens.
+    expect(
+      await semanticProvider.provideDocumentSemanticTokens(
+        originalModel,
+        null,
+        createFakeCancellationToken().token
+      )
+    ).toBeNull()
     expect(fake.syncedCalls).toHaveLength(0)
     expect(attachment.isShadowOpen()).toBe(false)
 
@@ -206,9 +224,127 @@ describe('attachDiffSnapshotModelToLsp (Mode B)', () => {
     registry.dispose()
   })
 
-  it('uses hunk-mapped coordinate projection when active session diffSnapshotStrategy is hunk-mapped', async () => {
+  it('serves semantic tokens on active shadow-sibling snapshots without delta IDs and refreshes on viewport activation', async () => {
+    vi.useFakeTimers()
+    const harness = createFakeMonacoHarness()
+    const requestedMethods: string[] = []
+    const fake = createFakeLspClient(async (params) => {
+      requestedMethods.push(params.method)
+      if (params.method === 'textDocument/semanticTokens/full') {
+        return {
+          responses: [
+            {
+              serverId: 'basedpyright',
+              sessionKey: 'local|/repo|basedpyright',
+              result: {
+                resultId: 'py-sem-1',
+                data: [0, 4, 7, 0, 0]
+              }
+            }
+          ]
+        }
+      }
+      return { responses: [] }
+    })
+
+    fake.setSessions([
+      {
+        ...makeTestLspSession('basedpyright', ['python'], {
+          semanticTokensProvider: {
+            legend: { tokenTypes: ['function'], tokenModifiers: [] },
+            full: { delta: true }
+          }
+        }),
+        diffSnapshotStrategy: 'shadow-sibling'
+      }
+    ])
+
+    const registry = new MonacoLspCapabilityRegistry({
+      monaco: harness.monaco,
+      client: fake.client
+    })
+    const originalModel = createFakeMonacoModel(
+      'diff://original:tab-py:orig-v1:~-:local/repo/src/service.py',
+      'python',
+      'def compute() -> int:\n    return 1\n'
+    )
+    harness.models.set(originalModel.uri.toString(), originalModel)
+
+    const semanticProvider =
+      harness.getActiveProvider<Monaco.languages.DocumentSemanticTokensProvider>(
+        'semanticTokensFull',
+        'python'
+      )!
+    let refreshCount = 0
+    semanticProvider.onDidChange?.(() => {
+      refreshCount += 1
+    })
+
+    const attachment = attachDiffSnapshotModelToLsp({
+      model: originalModel,
+      baseContext: {
+        route: LOCAL_LSP_HOST_ROUTE,
+        worktree: 'id:wt-1',
+        filePath: '/repo/src/service.py',
+        languageId: 'python',
+        documentUri: 'file:///repo/src/service.py'
+      },
+      snapshotIdentity: 'py-head-1',
+      ensureSessionOnMount: false,
+      allowSemanticTokens: false,
+      registry
+    })
+
+    expect(refreshCount).toBe(0)
+    expect(
+      await semanticProvider.provideDocumentSemanticTokens(
+        originalModel,
+        null,
+        createFakeCancellationToken().token
+      )
+    ).toBeNull()
+    expect(fake.syncedCalls).toHaveLength(0)
+
+    attachment.setSemanticTokensAllowed(true)
+    expect(refreshCount).toBe(1)
+
+    // Even with lastResultId + delta capability, shadow snapshots always request full tokens.
+    const tokens = await semanticProvider.provideDocumentSemanticTokens(
+      originalModel,
+      'stale-result-id',
+      createFakeCancellationToken().token
+    )
+    expect(requestedMethods).toEqual(['textDocument/semanticTokens/full'])
+    expect(tokens && 'data' in tokens ? Array.from(tokens.data) : null).toEqual([0, 4, 7, 0, 0])
+    expect(fake.syncedCalls).toHaveLength(1)
+    expect(fake.syncedCalls[0]).toMatchObject({ syncKind: 'open', isShadowDocument: true })
+
+    await vi.advanceTimersByTimeAsync(SHADOW_DOCUMENT_IDLE_TTL_MS)
+    expect(attachment.isShadowOpen()).toBe(false)
+    expect(fake.syncedCalls.at(-1)).toMatchObject({ syncKind: 'close', isShadowDocument: true })
+
+    attachment.dispose()
+    registry.dispose()
+  })
+
+  it('uses hunk-mapped coordinate projection for hover and semantic tokens when active session diffSnapshotStrategy is hunk-mapped', async () => {
     const harness = createFakeMonacoHarness()
     const fake = createFakeLspClient(async (params) => {
+      if (params.method === 'textDocument/semanticTokens/full') {
+        return {
+          responses: [
+            {
+              serverId: 'rust-analyzer',
+              sessionKey: 'local|/repo|rust-analyzer',
+              result: {
+                resultId: 'rs-sem-1',
+                // Modified line 0 col 3 len 7 (`compute`), modified line 1 col 0 len 13 (`inserted_call`).
+                data: [0, 3, 7, 0, 0, 1, 0, 13, 0, 0]
+              }
+            }
+          ]
+        }
+      }
       const pos = isPlainRecord(params.lspParams) ? params.lspParams.position : null
       return {
         responses: [
@@ -222,7 +358,13 @@ describe('attachDiffSnapshotModelToLsp (Mode B)', () => {
     })
     fake.setSessions([
       {
-        ...makeTestLspSession('rust-analyzer', ['rust'], { hoverProvider: true }),
+        ...makeTestLspSession('rust-analyzer', ['rust'], {
+          hoverProvider: true,
+          semanticTokensProvider: {
+            legend: { tokenTypes: ['function'], tokenModifiers: [] },
+            full: { delta: true }
+          }
+        }),
         diffSnapshotStrategy: 'hunk-mapped'
       }
     ])
@@ -237,16 +379,19 @@ describe('attachDiffSnapshotModelToLsp (Mode B)', () => {
     )
     harness.models.set(originalRustModel.uri.toString(), originalRustModel)
 
+    let currentLineChanges: readonly Monaco.editor.ILineChange[] | null = null
     const mapper = new DiffHunkPositionMapper({
-      getLineChanges: () => [
-        {
-          originalStartLineNumber: 1,
-          originalEndLineNumber: 1,
-          modifiedStartLineNumber: 0,
-          modifiedEndLineNumber: 0,
-          charChanges: undefined
-        }
-      ]
+      getLineChanges: () => currentLineChanges
+    })
+
+    const semanticProvider =
+      harness.getActiveProvider<Monaco.languages.DocumentSemanticTokensProvider>(
+        'semanticTokensFull',
+        'rust'
+      )!
+    let refreshCount = 0
+    semanticProvider.onDidChange?.(() => {
+      refreshCount += 1
     })
 
     const attachment = attachDiffSnapshotModelToLsp({
@@ -263,6 +408,49 @@ describe('attachDiffSnapshotModelToLsp (Mode B)', () => {
       registry
     })
 
+    // Before Monaco computes lineChanges, hunk-mapped semantic tokens wait without dispatching RPC.
+    expect(
+      await semanticProvider.provideDocumentSemanticTokens(
+        originalRustModel,
+        null,
+        createFakeCancellationToken().token
+      )
+    ).toBeNull()
+    expect(fake.requestCalls).toHaveLength(0)
+
+    currentLineChanges = [
+      {
+        originalStartLineNumber: 1,
+        originalEndLineNumber: 1,
+        modifiedStartLineNumber: 0,
+        modifiedEndLineNumber: 0,
+        charChanges: undefined
+      },
+      {
+        originalStartLineNumber: 2,
+        originalEndLineNumber: 0,
+        modifiedStartLineNumber: 2,
+        modifiedEndLineNumber: 2,
+        charChanges: undefined
+      }
+    ]
+    const refreshesBeforeUpdate = refreshCount
+    attachment.notifyDiffUpdated()
+    expect(refreshCount).toBe(refreshesBeforeUpdate + 1)
+
+    const semTokens = await semanticProvider.provideDocumentSemanticTokens(
+      originalRustModel,
+      'prev-rs-id',
+      createFakeCancellationToken().token
+    )
+    expect(fake.requestCalls[0]?.params.method).toBe('textDocument/semanticTokens/full')
+    expect(fake.requestCalls[0]?.params.documentUri).toBe('file:///repo/src/lib.rs')
+    expect(semTokens && 'data' in semTokens ? Array.from(semTokens.data) : null).toEqual([
+      1, 3, 7, 0, 0
+    ])
+    expect(semTokens?.resultId).toBeUndefined()
+    expect(fake.syncedCalls).toHaveLength(0)
+
     const hoverProvider = harness.getActiveProvider<Monaco.languages.HoverProvider>(
       'hover',
       'rust'
@@ -274,7 +462,7 @@ describe('attachDiffSnapshotModelToLsp (Mode B)', () => {
         createFakeCancellationToken().token
       )
     ).toBeNull()
-    expect(fake.requestCalls).toHaveLength(0)
+    expect(fake.requestCalls).toHaveLength(1)
 
     const hover = await hoverProvider.provideHover(
       originalRustModel,
@@ -282,7 +470,7 @@ describe('attachDiffSnapshotModelToLsp (Mode B)', () => {
       createFakeCancellationToken().token
     )
     expect(hover?.contents[0]?.value).toBe('hover@{"line":0,"character":4}')
-    expect(fake.requestCalls[0]?.params.documentUri).toBe('file:///repo/src/lib.rs')
+    expect(fake.requestCalls[1]?.params.documentUri).toBe('file:///repo/src/lib.rs')
     expect(fake.syncedCalls).toHaveLength(0)
 
     attachment.dispose()

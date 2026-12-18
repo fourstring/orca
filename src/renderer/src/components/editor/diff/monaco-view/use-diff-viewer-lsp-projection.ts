@@ -128,6 +128,12 @@ export function useDiffViewerLspProjection(params: {
         isModelFocused: () => originalEditor.hasTextFocus() || originalEditor.hasWidgetFocus()
       })
       disposers.push(() => origAttachment.dispose())
+      if (editable) {
+        const diffUpdateSub = mountedDiffEditor.onDidUpdateDiff(() => {
+          origAttachment.notifyDiffUpdated()
+        })
+        disposers.push(() => diffUpdateSub.dispose())
+      }
     }
 
     if (modifiedContext && !editable) {
