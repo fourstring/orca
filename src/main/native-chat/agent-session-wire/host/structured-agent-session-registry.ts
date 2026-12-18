@@ -38,7 +38,7 @@ export function setStructuredAgentSessionHost(next: StructuredAgentSessionHost |
   const changed = host !== next
   host = next
   // E2E builds only: read-only subscriber count probe, dead-code-eliminated in production builds.
-  if (import.meta.env !== undefined && import.meta.env.MODE === 'e2e') {
+  if (import.meta.env.MODE === 'e2e') {
     globalThis.__orcaE2eInlineChatProbe = {
       getSessionSubscriberCount: (sessionId: string): number =>
         getStructuredAgentSessionHost()?.getSessionSubscriberCount(sessionId) ?? 0
