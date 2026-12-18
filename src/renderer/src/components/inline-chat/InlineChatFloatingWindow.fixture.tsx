@@ -18,9 +18,15 @@ import type {
   InlineChatAnchorRect,
   InlineChatFloatingDraftWindowState
 } from '@/store/slices/inline-chat/store-types'
+import { NATIVE_CHAT_APPEARANCE_ROOT_CLASS } from '@/components/native-chat/appearance/native-chat-appearance-style'
+import { useNativeChatStoreAppearanceStyle } from '@/components/native-chat/appearance/use-native-chat-store-appearance-style'
 import { useAppStore } from '@/store'
 import { InlineChatComposer } from './InlineChatComposer'
 import { InlineChatFloatingWindow } from './InlineChatFloatingWindow'
+import {
+  InlineChatSelectionPreview,
+  resolveInlineChatSelectionPreviewModel
+} from './InlineChatSelectionPreview'
 import { InlineChatWindowHeader } from './InlineChatWindowHeader'
 
 const noop = (): void => {}
@@ -80,9 +86,24 @@ function FixtureWindowHeader({
   )
 }
 
+const THREAD_FIXTURE_PREVIEW = {
+  key: 'fixture-thread-anchor',
+  filePath: 'src/renderer/src/components/tab-bar/SortableTab.tsx',
+  code: 'export function SortableTab({ tab }: Props) {\n  if (!tab.visible) {\n    return null\n  }\n  return <TabItem tab={tab} />\n}',
+  language: 'tsx',
+  rangeLabel: 'L14–19'
+}
+
 function FixtureConversationBody({ compact = false }: { compact?: boolean }): React.JSX.Element {
+  const appearance = useNativeChatStoreAppearanceStyle()
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-card">
+    <div
+      data-native-chat-root="true"
+      data-native-chat-scheme={appearance.colorScheme}
+      style={appearance}
+      className={`${NATIVE_CHAT_APPEARANCE_ROOT_CLASS} flex min-h-0 flex-1 flex-col bg-card [container-type:size]`}
+    >
+      <InlineChatSelectionPreview model={THREAD_FIXTURE_PREVIEW} variant="thread" />
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto scrollbar-sleek p-3 text-sm">
         <div className="ml-auto max-w-[85%] rounded-lg border border-border bg-muted px-3 py-2 text-xs text-foreground">
           Why does <code className="font-mono">SortableTab</code> bail out before rendering when{' '}
@@ -251,11 +272,17 @@ const DRAFT_FIXTURE_STORE = {
 }
 
 function DraftQuickChatComposerStage({ tall = false }: { tall?: boolean }): React.JSX.Element {
+  const appearance = useNativeChatStoreAppearanceStyle()
   const win =
     useAppStore((s) =>
       s.inlineChatFloatingWindow?.mode === 'draft' ? s.inlineChatFloatingWindow : null
     ) ?? DRAFT_FIXTURE_WINDOW
   const agent = win.composer?.agent ?? 'claude'
+  const selectionPreview = resolveInlineChatSelectionPreviewModel({
+    win,
+    anchor: null,
+    needsSelection: false
+  })
   return (
     <div
       className={cn(
@@ -284,14 +311,16 @@ function DraftQuickChatComposerStage({ tall = false }: { tall?: boolean }): Reac
         onGeometryChange={noop}
         onClose={noop}
       >
-        <div className="flex min-h-0 flex-1 flex-col justify-between bg-card">
-          <div className="scrollbar-sleek min-h-0 flex-1 overflow-auto p-3">
-            <div className="truncate font-mono text-xs text-chat-foreground-faint">
-              {win.filePath}
-            </div>
-            <pre className="mt-2 font-mono text-chat-code break-words whitespace-pre-wrap text-chat-foreground">
-              {win.selectedRawText}
-            </pre>
+        <div
+          data-native-chat-root="true"
+          data-native-chat-scheme={appearance.colorScheme}
+          style={appearance}
+          className={`${NATIVE_CHAT_APPEARANCE_ROOT_CLASS} flex min-h-0 flex-1 flex-col justify-between bg-card [container-type:size]`}
+        >
+          <div className="flex min-h-0 flex-1 flex-col p-2.5">
+            {selectionPreview ? (
+              <InlineChatSelectionPreview model={selectionPreview} variant="draft" />
+            ) : null}
           </div>
           <InlineChatComposer win={win} agent={agent} target={{ kind: 'local' }} />
         </div>

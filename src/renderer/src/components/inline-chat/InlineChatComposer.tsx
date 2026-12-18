@@ -18,15 +18,25 @@ import {
   NativeChatComposerPermissionPicker,
   NativeChatPermissionModePicker
 } from '@/components/native-chat/session/options/controls/NativeChatPermissionModePicker'
+import {
+  NativeChatInstallSlot,
+  nativeChatInstallSlotState
+} from '@/components/native-chat/host-access/NativeChatInstallSlot'
 import { NativeChatSessionOptionPickers } from '@/components/native-chat/session/options/controls/NativeChatSessionOptionPickers'
 import type { useStructuredAgentSession } from '@/components/native-chat/session/structured/use-structured-agent-session'
 import { InlineChatDraftAgentPicker } from './InlineChatDraftAgentPicker'
 import { InlineChatAttachmentChips } from './InlineChatQueuedEdit'
+import {
+  InlineChatSelectionPreview,
+  type InlineChatSelectionPreviewModel
+} from './InlineChatSelectionPreview'
 import { Textarea } from '@/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { getInlineChatCopy } from '@/i18n/inline-chat-copy'
 import { useTranslate } from '@/i18n/use-translate'
+import { structuredAgentLabel } from '@/lib/agent-session/launch/structured-agent-session-launch-label'
 import { recomputeOn } from '@/lib/recompute-on'
+import { useManagedRuntimeInstall } from '@/runtime/hosts/installation/use-managed-runtime-install'
 import {
   chatProviderAgents,
   useHostStructuredAgentsVersion
@@ -283,5 +293,56 @@ export function InlineChatComposer({
         </Tooltip>
       </div>
     </div>
+  )
+}
+
+export function InlineChatDraftPane({
+  win,
+  needsSelection,
+  agent,
+  target,
+  blocked,
+  selectionPreview
+}: {
+  win: InlineChatFloatingWindowState
+  needsSelection: boolean
+  agent: NativeChatAgent
+  target: RuntimeClientTarget
+  blocked: string | null
+  selectionPreview: InlineChatSelectionPreviewModel | null
+}): React.JSX.Element {
+  const copy = getInlineChatCopy(useTranslate())
+  const observation = useManagedRuntimeInstall(target, agent, true)
+  const slot = nativeChatInstallSlotState(observation, 'strip')
+  return (
+    <>
+      <div className="flex min-h-0 flex-1 flex-col p-2.5">
+        {selectionPreview ? (
+          <InlineChatSelectionPreview model={selectionPreview} variant="draft" />
+        ) : (
+          <div className="truncate font-mono text-xs text-chat-foreground-faint">
+            {win.filePath}
+          </div>
+        )}
+      </div>
+      <NativeChatInstallSlot
+        install={{ slot, signIn: null }}
+        agentLabel={structuredAgentLabel(agent)}
+      />
+      <InlineChatComposer
+        win={win}
+        agent={agent}
+        target={target}
+        blocked={
+          blocked ??
+          (needsSelection ? copy.selectionRequired : null) ??
+          (slot.kind === 'install'
+            ? copy.agentUnavailable
+            : slot.kind === 'reserved'
+              ? copy.state.working
+              : null)
+        }
+      />
+    </>
   )
 }

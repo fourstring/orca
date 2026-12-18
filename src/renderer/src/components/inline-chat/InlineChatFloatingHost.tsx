@@ -340,6 +340,7 @@ function FloatingChat({
         {agent && (win.mode === 'draft' || thread) ? (
           <Conversation
             win={win}
+            anchor={anchor}
             needsSelection={needsSelection}
             agent={agent}
             thread={thread}

@@ -2,7 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type { NativeChatReplySource } from '@/components/native-chat/composer/reply/native-chat-reply-context'
 import type { NativeChatAgent } from '../../../../shared/agent-launch/permissions/agent-chat-permission-support'
 import { pendingPromptsAllUnanswerableHere } from '../../../../shared/agent-session/requests/prompts/agent-session-approval-subject'
-import type { ResolvedInlineChatThread } from '../../../../shared/inline-chat/inline-chat-types'
+import type {
+  ResolvedInlineAnchor,
+  ResolvedInlineChatThread
+} from '../../../../shared/inline-chat/inline-chat-types'
 import type { RuntimeClientTarget } from '../../../../shared/remote-runtime/host-catalog/runtime-client-target'
 import { LinkActionPopover } from '@/components/link-actions/LinkActionPopover'
 import { NATIVE_CHAT_APPEARANCE_ROOT_CLASS } from '@/components/native-chat/appearance/native-chat-appearance-style'
@@ -15,7 +18,6 @@ import {
 import { NativeChatReplyActionContext } from '@/components/native-chat/messages/actions/NativeChatReplyAction'
 import {
   NativeChatInstallSlot,
-  nativeChatInstallSlotState,
   useNativeChatInstallSlot
 } from '@/components/native-chat/host-access/NativeChatInstallSlot'
 import { useNativeChatHostOutage } from '@/components/native-chat/host-access/use-native-chat-host-outage'
@@ -57,20 +59,23 @@ import {
   NativeChatWorkerChipHost,
   NativeChatWorkerChipSlot
 } from '@/components/native-chat/tools/tasks/dock/worker-chip-slot'
-import { useTranslate } from '@/i18n/use-translate'
-import { getInlineChatCopy } from '@/i18n/inline-chat-copy'
 import { structuredAgentLabel } from '@/lib/agent-session/launch/structured-agent-session-launch-label'
-import { useManagedRuntimeInstall } from '@/runtime/hosts/installation/use-managed-runtime-install'
 import { getRuntimeEnvironmentRevision } from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
 import type { InlineChatFloatingWindowState } from '@/store/slices/inline-chat/store-types'
-import { InlineChatComposer } from './InlineChatComposer'
+import { InlineChatComposer, InlineChatDraftPane } from './InlineChatComposer'
 import { inlineChatBoundaryKey } from './floating-owner'
 import { useInlineChatForkSurface } from './floating-fork-mutation'
 import { updateInlineChatComposer } from './send'
 import { InlineChatQueuedEdit } from './InlineChatQueuedEdit'
+import {
+  InlineChatSelectionPreview,
+  resolveInlineChatSelectionPreviewModel,
+  type InlineChatSelectionPreviewModel
+} from './InlineChatSelectionPreview'
 
 export type InlineChatConversationProps = {
   win: InlineChatFloatingWindowState
+  anchor: ResolvedInlineAnchor | null
   needsSelection: boolean
   agent: NativeChatAgent
   thread: ResolvedInlineChatThread | null
@@ -81,56 +86,15 @@ export type InlineChatConversationProps = {
   onSource: (sessionId: string) => void
 }
 
-function DraftPane({
-  win,
-  needsSelection,
-  agent,
-  target,
-  blocked
-}: InlineChatConversationProps & { blocked: string | null }): React.JSX.Element {
-  const copy = getInlineChatCopy(useTranslate())
-  const observation = useManagedRuntimeInstall(target, agent, true)
-  const slot = nativeChatInstallSlotState(observation, 'strip')
-  return (
-    <>
-      <div className="scrollbar-sleek min-h-0 flex-1 overflow-auto p-3">
-        <div className="truncate font-mono text-xs text-chat-foreground-faint">{win.filePath}</div>
-        {win.mode === 'draft' && (
-          <pre className="mt-2 font-mono text-chat-code break-words whitespace-pre-wrap text-chat-foreground">
-            {win.selectedVisibleText ?? win.selectedRawText}
-          </pre>
-        )}
-      </div>
-      <NativeChatInstallSlot
-        install={{ slot, signIn: null }}
-        agentLabel={structuredAgentLabel(agent)}
-      />
-      <InlineChatComposer
-        win={win}
-        agent={agent}
-        target={target}
-        blocked={
-          blocked ??
-          (needsSelection ? copy.selectionRequired : null) ??
-          (slot.kind === 'install'
-            ? copy.agentUnavailable
-            : slot.kind === 'reserved'
-              ? copy.state.working
-              : null)
-        }
-      />
-    </>
-  )
-}
-
 function ThreadPane(
   props: InlineChatConversationProps & {
     thread: ResolvedInlineChatThread
     blocked: string | null
     reachable: boolean
+    selectionPreview: InlineChatSelectionPreviewModel | null
   }
 ): React.JSX.Element {
-  const { agent, target, win, path, thread, onSource, blocked, reachable } = props
+  const { agent, target, win, path, thread, onSource, blocked, reachable, selectionPreview } = props
   const { sessionId, isForeignWorktree } = thread
   const readOnly = isForeignWorktree || (win.mode === 'thread' && win.historyOnly)
   const agentLabel = structuredAgentLabel(agent)
@@ -244,6 +208,9 @@ function ThreadPane(
       {...subagents.layer}
       stop={readOnly ? undefined : subagents.layer.stop}
     >
+      {selectionPreview ? (
+        <InlineChatSelectionPreview model={selectionPreview} variant="thread" />
+      ) : null}
       <NativeChatDockTranscript>
         <NativeChatWorkerChipHost chip={readOnly ? null : subagents.chip}>
           <NativeChatReplyActionContext
@@ -358,6 +325,11 @@ function ConversationContent(props: InlineChatConversationProps): React.JSX.Elem
   const notice = useNativeChatHostOutageNotice(outage)
   const gate = useNativeChatHostSendGate(target, agent, outage)
   const blocked = gate.sendBlockedReason ?? notice?.text ?? null
+  const selectionPreview = resolveInlineChatSelectionPreviewModel({
+    win,
+    anchor: props.anchor,
+    needsSelection: props.needsSelection
+  })
   return (
     <div
       ref={root}
@@ -370,9 +342,22 @@ function ConversationContent(props: InlineChatConversationProps): React.JSX.Elem
       <NativeChatLinkProviders links={links}>
         {notice && <NativeChatPromptSlotNotices notices={[notice]} />}
         {thread ? (
-          <ThreadPane {...props} thread={thread} blocked={blocked} reachable={!outage} />
+          <ThreadPane
+            {...props}
+            thread={thread}
+            blocked={blocked}
+            reachable={!outage}
+            selectionPreview={selectionPreview}
+          />
         ) : (
-          <DraftPane {...props} blocked={blocked} />
+          <InlineChatDraftPane
+            win={win}
+            needsSelection={props.needsSelection}
+            agent={agent}
+            target={target}
+            blocked={blocked}
+            selectionPreview={selectionPreview}
+          />
         )}
       </NativeChatLinkProviders>
       <LinkActionPopover request={links.linkActionRequest} onClose={links.closeLinkActions} />
