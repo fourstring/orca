@@ -37,7 +37,7 @@ export function createOfferedChatWatch(deps: {
       ? watched
       : [...change].filter((sessionId) => watched.has(sessionId))) {
       const summary = snapshot.get(sessionId)
-      if (!summary) {
+      if (!summary || summary.purpose === 'inline-chat') {
         continue
       }
       const key = activityKey(summary)
@@ -95,7 +95,7 @@ export function createOfferedChatWatch(deps: {
     // What the feed already holds is what this listing answered.
     for (const sessionId of offeredIds) {
       const summary = feed.getSnapshot().get(sessionId)
-      if (summary && !seen.has(sessionId)) {
+      if (summary && summary.purpose !== 'inline-chat' && !seen.has(sessionId)) {
         seen.set(sessionId, activityKey(summary))
       }
     }

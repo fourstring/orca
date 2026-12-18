@@ -26,7 +26,7 @@ import type {
   AgentJournalTurnLifecycle
 } from './journal/agent-session-journal-types'
 import type { AgentTurnOutcome } from '../agent-status/lifecycle/agent-turn-outcome'
-import type { AgentSessionRecord } from './lifecycle/agent-session-record'
+import type { AgentSessionPurpose, AgentSessionRecord } from './lifecycle/agent-session-record'
 import type {
   AgentSessionPendingProviderSwitchSummary,
   AgentSessionSwitchProviderResult
@@ -220,6 +220,8 @@ export type AgentSessionStatusSummary = {
   sessionId: string
   workspaceId: string
   agent: AgentSessionRecord['provider']
+  /** Why this session exists outside ordinary chat tabs; absent for ordinary chats and older hosts. */
+  purpose?: AgentSessionPurpose
   /** Target harness staged while the active turn finishes; absent when none is pending. */
   pendingProviderSwitch?: AgentSessionPendingProviderSwitchSummary
   /** Null until the journal holds a persisted user or assistant message. */

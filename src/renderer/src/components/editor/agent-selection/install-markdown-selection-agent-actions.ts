@@ -1,97 +1,44 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
-import type { Editor as TipTapEditor } from '@tiptap/react'
-import { useAppStore } from '@/store/index'
-import { addViewportSizeChangeListener } from '@/lib/window-activity/viewport-size-change-listener'
 import { isSelectionChangeFromCopyClamp } from '../../../../../shared/native-chat/input/quotes/native-chat-quote-selection'
 import './editor-selection-agent-portal-host'
 import {
-  clearFloatingSelectionOffer,
-  setFloatingSelectionOffer
-} from './editor-selection-agent-menu-state'
+  attachDomOfferEventListeners,
+  createDomSelectionOfferController,
+  dispatchDomSelectionAgentShortcut
+} from './dom-selection-offer-controller'
+import { clearFloatingSelectionOffer } from './editor-selection-agent-menu-state'
 import {
-  DOUBLE_CLICK_SETTLE_MS,
-  installAncestorScrollDismissListener,
-  matchSelectionAgentShortcut,
-  openMenuForCapturedSelection,
+  matchOpenInlineChatShortcut,
   readDomMarkdownPreviewSelection,
-  readRichMarkdownEditorSelection,
-  resolveEnclosingDialogContainer,
-  resolveRichMarkdownRelativePath,
   type CapturedEditorSelection
 } from './editor-surface-selection-readers'
+import {
+  registerInlineChatSurface,
+  type InlineChatSurfaceRegistrationDescriptor,
+  type InlineChatSurfaceRegistrationHandle
+} from '@/components/inline-chat/surface-registry'
+import {
+  buildMarkdownPreviewInlineChatOffer,
+  captureVerifiedMarkdownPreviewInlineChatSelection,
+  hasLiveMarkdownPreviewInlineChatSelection,
+  openMarkdownPreviewInlineChat,
+  type MarkdownPreviewInlineChatActionArgs
+} from './inline-chat-markdown-action-binding'
+import type { InlineChatSelectionContext } from './inline-chat-selection-eligibility'
+import { canDispatchMarkdownPreviewInlineChatShortcut } from './inline-chat-shortcut-focus'
+export {
+  useRichMarkdownAgentSelection,
+  type RichMarkdownAgentSelectionOptions
+} from './install-rich-markdown-selection-agent-actions'
 
-let nextMarkdownOwnerSequence = 0
-
-function createDomSelectionOfferController(args: {
-  surface: 'markdown-preview' | 'rich-markdown'
-  root: HTMLElement
-  readCurrent: (point: { x: number; y: number } | null) => CapturedEditorSelection | null
-  getWorktreeId: () => string | null
-}) {
-  nextMarkdownOwnerSequence += 1
-  const ownerId = `${args.surface}:${nextMarkdownOwnerSequence}`
-  let selectionChanged = false
-  let pointerDownInRoot = false
-  let timer: number | null = null
-
-  const dismiss = (): void => {
-    if (timer !== null) {
-      window.clearTimeout(timer)
-      timer = null
-    }
-    clearFloatingSelectionOffer(ownerId)
+function isDomSelectionInsideRoot(root: HTMLElement): boolean {
+  const selection = document.getSelection()
+  if (!selection || selection.rangeCount === 0) {
+    return false
   }
-
-  const offer = (point: { x: number; y: number } | null, delay = 0): void => {
-    if (!selectionChanged || pointerDownInRoot) {
-      return
-    }
-    selectionChanged = false
-    if (timer !== null) {
-      window.clearTimeout(timer)
-    }
-    timer = window.setTimeout(() => {
-      timer = null
-      const captured = args.readCurrent(point)
-      if (!captured) {
-        clearFloatingSelectionOffer(ownerId)
-        return
-      }
-      setFloatingSelectionOffer({
-        ownerId,
-        rect: captured.rect,
-        preferredSide: captured.preferredSide,
-        contextElement: args.root,
-        portalContainer: resolveEnclosingDialogContainer(args.root),
-        selection: captured.payload,
-        sourceWorktreeId: args.getWorktreeId()
-      })
-    }, delay)
-  }
-
-  return {
-    ownerId,
-    dismiss,
-    offer,
-    markSelectionChanged: (changed: boolean) => {
-      selectionChanged = changed
-    },
-    onPointerDown: () => {
-      pointerDownInRoot = true
-      dismiss()
-    },
-    onWindowMouseUp: (event: MouseEvent) => {
-      const wasInRoot = pointerDownInRoot
-      pointerDownInRoot = false
-      if (wasInRoot && event.button === 0) {
-        offer(
-          { x: event.clientX, y: event.clientY },
-          event.detail === 2 ? DOUBLE_CLICK_SETTLE_MS : 0
-        )
-      }
-    },
-    onKeyUp: () => offer(null)
-  }
+  const anchorInside = selection.anchorNode !== null && root.contains(selection.anchorNode)
+  const focusInside = selection.focusNode !== null && root.contains(selection.focusNode)
+  return anchorInside || focusInside
 }
 
 export function useMarkdownPreviewSelectionAgentActions(options: {
@@ -99,9 +46,22 @@ export function useMarkdownPreviewSelectionAgentActions(options: {
   content: string
   relativePath: string | null
   worktreeId: string | null
+  viewStateId?: string | null
+  requireProvenLiveDraft?: boolean
+  inlineChat?: InlineChatSelectionContext
 }): void {
-  const { rootRef, relativePath } = options
+  const {
+    rootRef,
+    content,
+    relativePath,
+    worktreeId,
+    viewStateId,
+    requireProvenLiveDraft,
+    inlineChat
+  } = options
   const latestRef = useRef(options)
+  const dismissRef = useRef<(() => void) | null>(null)
+  const surfaceRegRef = useRef<InlineChatSurfaceRegistrationHandle | null>(null)
   useLayoutEffect(() => {
     latestRef.current = options
   })
@@ -115,25 +75,75 @@ export function useMarkdownPreviewSelectionAgentActions(options: {
     const readCurrent = (
       point?: { x: number; y: number } | null
     ): CapturedEditorSelection | null => {
-      const { content, relativePath: relPath, worktreeId } = latestRef.current
+      const {
+        content: curContent,
+        relativePath: relPath,
+        worktreeId: curWorktreeId
+      } = latestRef.current
       return relPath
         ? readDomMarkdownPreviewSelection({
             root,
-            content,
+            content: curContent,
             relativePath: relPath,
-            worktreeId,
+            worktreeId: curWorktreeId,
             pointerPoint: point
           })
         : null
     }
+    const getPreviewInlineChatArgs = (): MarkdownPreviewInlineChatActionArgs => ({
+      root,
+      viewStateId: latestRef.current.viewStateId,
+      content: latestRef.current.content,
+      relativePath: latestRef.current.relativePath,
+      worktreeId: latestRef.current.worktreeId,
+      requireProvenLiveDraft: latestRef.current.requireProvenLiveDraft,
+      inlineChat: latestRef.current.inlineChat,
+      getFreshArgs: getPreviewInlineChatArgs
+    })
+    const buildSurfaceDescriptor = (): InlineChatSurfaceRegistrationDescriptor => ({
+      fileId:
+        latestRef.current.inlineChat?.fileId ?? latestRef.current.inlineChat?.openFile?.id ?? null,
+      viewStateId: latestRef.current.viewStateId ?? null,
+      sectionKey: null,
+      side: null,
+      surfaceKind: 'markdown-preview',
+      hasLiveSelection: () => hasLiveMarkdownPreviewInlineChatSelection(getPreviewInlineChatArgs()),
+      captureVerifiedSelection: () =>
+        captureVerifiedMarkdownPreviewInlineChatSelection(getPreviewInlineChatArgs())
+    })
+    const surfaceReg = registerInlineChatSurface(buildSurfaceDescriptor())
+    surfaceRegRef.current = surfaceReg
     const ctl = createDomSelectionOfferController({
       surface: 'markdown-preview',
       root,
       readCurrent,
+      readInlineChatOffer: (point) =>
+        buildMarkdownPreviewInlineChatOffer(getPreviewInlineChatArgs(), point),
       getWorktreeId: () => latestRef.current.worktreeId
     })
+    dismissRef.current = ctl.dismiss
 
+    let hadSelectionInsideRoot = isDomSelectionInsideRoot(root)
     const onSelectionChange = (event: Event): void => {
+      const insideRoot = isDomSelectionInsideRoot(root)
+      if (!insideRoot) {
+        if (hadSelectionInsideRoot) {
+          hadSelectionInsideRoot = false
+          surfaceReg.notifySelectionChanged(false, false)
+          ctl.markSelectionChanged(false)
+          clearFloatingSelectionOffer(ctl.ownerId)
+        }
+        return
+      }
+      hadSelectionInsideRoot = true
+      const selection = document.getSelection()
+      if (!selection || selection.isCollapsed) {
+        surfaceReg.notifySelectionChanged(true, false)
+        ctl.markSelectionChanged(false)
+        clearFloatingSelectionOffer(ctl.ownerId)
+        return
+      }
+      surfaceReg.notifySelectionChanged(true)
       if (isSelectionChangeFromCopyClamp(document, event)) {
         ctl.markSelectionChanged(false)
         return
@@ -145,149 +155,91 @@ export function useMarkdownPreviewSelectionAgentActions(options: {
       }
       ctl.markSelectionChanged(true)
     }
+    const onRootInteract = (): void => {
+      surfaceReg.notifySelectionChanged(true)
+    }
     const onKeyDown = (event: KeyboardEvent): void => {
       const targetInside = event.target instanceof Node && root.contains(event.target)
       const focusInside = document.activeElement !== null && root.contains(document.activeElement)
       if (!targetInside && !focusInside) {
         return
       }
-      const mode = matchSelectionAgentShortcut(event)
-      const captured = mode && !event.repeat ? readCurrent(null) : null
-      if (!mode || !captured) {
+      if (
+        matchOpenInlineChatShortcut(event) &&
+        canDispatchMarkdownPreviewInlineChatShortcut(root, event) &&
+        openMarkdownPreviewInlineChat(getPreviewInlineChatArgs())
+      ) {
+        ctl.dismiss()
+        event.preventDefault()
+        event.stopPropagation()
         return
       }
-      ctl.dismiss()
-      openMenuForCapturedSelection(
-        captured,
-        mode,
-        latestRef.current.worktreeId,
-        resolveEnclosingDialogContainer(root)
-      )
-      event.preventDefault()
-      event.stopPropagation()
+      dispatchDomSelectionAgentShortcut({
+        event,
+        root,
+        worktreeId: latestRef.current.worktreeId,
+        readCurrent: () => readCurrent(null),
+        dismiss: ctl.dismiss
+      })
     }
 
     document.addEventListener('selectionchange', onSelectionChange)
-    root.addEventListener('pointerdown', ctl.onPointerDown, true)
-    root.addEventListener('keyup', ctl.onKeyUp, true)
-    root.addEventListener('keydown', onKeyDown, true)
-    root.addEventListener('scroll', ctl.dismiss, true)
-    window.addEventListener('mouseup', ctl.onWindowMouseUp)
-    window.addEventListener('blur', ctl.dismiss)
-    const removeAncestorScrollListener = installAncestorScrollDismissListener(root, ctl.dismiss)
-    const removeResizeListener = addViewportSizeChangeListener(ctl.dismiss)
+    root.addEventListener('pointerdown', onRootInteract, true)
+    root.addEventListener('focusin', onRootInteract, true)
+    const detachDomListeners = attachDomOfferEventListeners(root, ctl, onKeyDown)
     return () => {
+      dismissRef.current = null
+      surfaceRegRef.current = null
+      surfaceReg.dispose()
       ctl.dismiss()
       document.removeEventListener('selectionchange', onSelectionChange)
-      root.removeEventListener('pointerdown', ctl.onPointerDown, true)
-      root.removeEventListener('keyup', ctl.onKeyUp, true)
-      root.removeEventListener('keydown', onKeyDown, true)
-      root.removeEventListener('scroll', ctl.dismiss, true)
-      window.removeEventListener('mouseup', ctl.onWindowMouseUp)
-      window.removeEventListener('blur', ctl.dismiss)
-      removeAncestorScrollListener()
-      removeResizeListener()
+      root.removeEventListener('pointerdown', onRootInteract, true)
+      root.removeEventListener('focusin', onRootInteract, true)
+      detachDomListeners()
     }
   }, [enabled, rootRef])
-}
 
-export type RichMarkdownAgentSelectionOptions = {
-  readonly filePath: string
-  readonly worktreeId: string
-  readonly markdownAnnotationFilePath?: string
-  readonly review: { readonly markdownSourceLineOffsetRef: { readonly current: number } }
-}
-
-export function useRichMarkdownAgentSelection(
-  editor: TipTapEditor | null,
-  rootElement: HTMLDivElement | null,
-  options: RichMarkdownAgentSelectionOptions
-): void {
-  const latestRef = useRef(options)
-  useLayoutEffect(() => {
-    latestRef.current = options
-  })
-
+  // Invalidate any stale floating offer when preview content or owner identity changes.
+  const ownerFileId = inlineChat?.fileId
+  const ownerSourceFileId = inlineChat?.sourceFileId
+  const ownerRuntimeEnvId = inlineChat?.runtimeEnvironmentId
+  const ownerDisabled = inlineChat?.disabled
   useEffect(() => {
-    if (!editor || !rootElement) {
-      return undefined
-    }
-    const readCurrent = (
-      point?: { x: number; y: number } | null
-    ): CapturedEditorSelection | null => {
-      const current = latestRef.current
-      const worktreeRoot =
-        useAppStore.getState().getKnownWorktreeById(current.worktreeId)?.path ?? null
-      return readRichMarkdownEditorSelection({
-        editor,
-        root: rootElement,
-        relativePath: resolveRichMarkdownRelativePath({
-          filePath: current.filePath,
-          worktreeRoot,
-          markdownAnnotationFilePath: current.markdownAnnotationFilePath
-        }),
-        sourceLineOffset: current.review.markdownSourceLineOffsetRef.current,
-        worktreeId: current.worktreeId,
-        pointerPoint: point
+    dismissRef.current?.()
+    if (surfaceRegRef.current && rootRef.current) {
+      const root = rootRef.current
+      const getPreviewInlineChatArgs = (): MarkdownPreviewInlineChatActionArgs => ({
+        root,
+        viewStateId: latestRef.current.viewStateId,
+        content: latestRef.current.content,
+        relativePath: latestRef.current.relativePath,
+        worktreeId: latestRef.current.worktreeId,
+        requireProvenLiveDraft: latestRef.current.requireProvenLiveDraft,
+        inlineChat: latestRef.current.inlineChat,
+        getFreshArgs: getPreviewInlineChatArgs
+      })
+      surfaceRegRef.current.update({
+        fileId: ownerFileId ?? latestRef.current.inlineChat?.openFile?.id ?? null,
+        viewStateId: viewStateId ?? null,
+        sectionKey: null,
+        side: null,
+        surfaceKind: 'markdown-preview',
+        hasLiveSelection: () =>
+          hasLiveMarkdownPreviewInlineChatSelection(getPreviewInlineChatArgs()),
+        captureVerifiedSelection: () =>
+          captureVerifiedMarkdownPreviewInlineChatSelection(getPreviewInlineChatArgs())
       })
     }
-    const ctl = createDomSelectionOfferController({
-      surface: 'rich-markdown',
-      root: rootElement,
-      readCurrent,
-      getWorktreeId: () => latestRef.current.worktreeId
-    })
-
-    const onSelectionUpdate = (): void => {
-      if (editor.state.selection.empty) {
-        ctl.markSelectionChanged(false)
-        ctl.dismiss()
-        return
-      }
-      ctl.markSelectionChanged(true)
-    }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      const mode = matchSelectionAgentShortcut(event)
-      const captured = mode && !event.repeat ? readCurrent(null) : null
-      if (!mode || !captured) {
-        return
-      }
-      ctl.dismiss()
-      openMenuForCapturedSelection(
-        captured,
-        mode,
-        latestRef.current.worktreeId,
-        resolveEnclosingDialogContainer(rootElement)
-      )
-      event.preventDefault()
-      event.stopPropagation()
-    }
-
-    editor.on('selectionUpdate', onSelectionUpdate)
-    editor.on('blur', ctl.dismiss)
-    rootElement.addEventListener('pointerdown', ctl.onPointerDown, true)
-    rootElement.addEventListener('keyup', ctl.onKeyUp, true)
-    rootElement.addEventListener('keydown', onKeyDown, true)
-    rootElement.addEventListener('scroll', ctl.dismiss, true)
-    window.addEventListener('mouseup', ctl.onWindowMouseUp)
-    window.addEventListener('blur', ctl.dismiss)
-    const removeAncestorScrollListener = installAncestorScrollDismissListener(
-      rootElement,
-      ctl.dismiss
-    )
-    const removeResizeListener = addViewportSizeChangeListener(ctl.dismiss)
-    return () => {
-      ctl.dismiss()
-      editor.off('selectionUpdate', onSelectionUpdate)
-      editor.off('blur', ctl.dismiss)
-      rootElement.removeEventListener('pointerdown', ctl.onPointerDown, true)
-      rootElement.removeEventListener('keyup', ctl.onKeyUp, true)
-      rootElement.removeEventListener('keydown', onKeyDown, true)
-      rootElement.removeEventListener('scroll', ctl.dismiss, true)
-      window.removeEventListener('mouseup', ctl.onWindowMouseUp)
-      window.removeEventListener('blur', ctl.dismiss)
-      removeAncestorScrollListener()
-      removeResizeListener()
-    }
-  }, [editor, rootElement])
+  }, [
+    content,
+    relativePath,
+    worktreeId,
+    viewStateId,
+    requireProvenLiveDraft,
+    ownerFileId,
+    ownerSourceFileId,
+    ownerRuntimeEnvId,
+    ownerDisabled,
+    rootRef
+  ])
 }

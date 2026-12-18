@@ -20,6 +20,11 @@ import type { CombinedDiffLoadRequest } from './combined-diff-load-scheduler'
 import { useAppStore } from '@/store'
 import { gitDiffEncodingKey } from '../../../../../../shared/git/diff/git-diff-encoding'
 import { gitDiffEncodingFromSettings } from '@/runtime/source-control/git/runtime-git-diff-client'
+import {
+  captureCombinedSectionSource,
+  sameCombinedSectionSource,
+  stampCombinedDiffResult
+} from '../../loading/editor-panel-content-types'
 
 export function useCombinedDiffSectionLoader({
   entrySet,
@@ -75,8 +80,8 @@ export function useCombinedDiffSectionLoader({
       }
       deferredLoadRequestsRef.current.delete(index)
       const section = sectionsRef.current[index]
-      const { settings } = useAppStore.getState()
-      const expectedEncoding = gitDiffEncodingFromSettings(settings)
+      const state = useAppStore.getState()
+      const expectedEncoding = gitDiffEncodingFromSettings(state.settings)
       const readEncodingKey = gitDiffEncodingKey(expectedEncoding)
       const encodingChanged = section?.encodingKey !== readEncodingKey
       if (
@@ -97,6 +102,7 @@ export function useCombinedDiffSectionLoader({
         return
       }
 
+      const source = captureCombinedSectionSource(state, file, entry)
       let result: GitDiffResult
       let operation: ReturnType<typeof acquireCombinedDiffSectionOperation> | undefined
       let error: string | undefined
@@ -131,8 +137,8 @@ export function useCombinedDiffSectionLoader({
         return
       }
       loadingIndicesRef.current.delete(index)
-      const nextSettings = useAppStore.getState().settings
-      if (readEncodingKey !== gitDiffEncodingKey(gitDiffEncodingFromSettings(nextSettings))) {
+      const next = useAppStore.getState()
+      if (readEncodingKey !== gitDiffEncodingKey(gitDiffEncodingFromSettings(next.settings))) {
         queueMicrotask(() => requestSectionReloadRef.current(index))
         return
       }
@@ -157,14 +163,16 @@ export function useCombinedDiffSectionLoader({
       }
       if (invalidatedMidFlight) {
         queueMicrotask(() => requestSectionReloadRef.current(index))
+      } else if (!error) {
+        result = stampCombinedDiffResult(
+          result,
+          source,
+          captureCombinedSectionSource(next, file, entry)
+        )
       }
       const largeDiffRenderLimit =
         !error && result.kind === 'text'
-          ? (result.largeDiffRenderLimit ??
-            getLargeDiffRenderLimit({
-              originalContent: result.originalContent,
-              modifiedContent: result.modifiedContent
-            }))
+          ? (result.largeDiffRenderLimit ?? getLargeDiffRenderLimit(result))
           : null
       const storedContent = getStoredTextDiffContent(result, largeDiffRenderLimit)
       const storedResult = getStoredTextDiffResult(result, largeDiffRenderLimit)
@@ -174,6 +182,7 @@ export function useCombinedDiffSectionLoader({
       const wasShowingContent = current !== undefined && !current.loading
       if (
         wasShowingContent &&
+        sameCombinedSectionSource(current.diffResult, storedResult) &&
         isUnchangedDiffSectionReload(current, {
           diffResult: storedResult,
           error,

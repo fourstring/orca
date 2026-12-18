@@ -20,7 +20,9 @@ export function createCrewPartyRegistry({
   ...identityInputs
 }: CrewReadDependencies) {
   // Closures must not capture the source reader: it is the previous generation's, and holding it chains every generation's maps.
-  const recordList = sourceRecords?.listRecords() ?? []
+  const recordList = (sourceRecords?.listRecords() ?? []).filter(
+    (record) => record.purpose !== 'inline-chat'
+  )
   const recordMap = new Map(recordList.map((record) => [record.sessionId, record]))
   const adjacent = new Map<string, Set<string>>()
   const incoming = new Map<string, number>()

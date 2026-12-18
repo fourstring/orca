@@ -246,7 +246,11 @@ export function botChatRecordRow(
   rootOf: (id: string) => string,
   homeRoot: string | null
 ): Omit<BotChatRow, 'self' | 'closed'> | null {
-  if (!isOrcaSessionId(record.sessionId) || clearedInto(record) !== null) {
+  if (
+    !isOrcaSessionId(record.sessionId) ||
+    record.purpose === 'inline-chat' ||
+    clearedInto(record) !== null
+  ) {
     return null
   }
   const id = rootOf(record.sessionId)

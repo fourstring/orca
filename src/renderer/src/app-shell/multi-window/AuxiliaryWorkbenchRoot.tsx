@@ -17,6 +17,7 @@ import { getRendererAppPlatform } from '@/app-shell/platform/renderer-app-platfo
 import { lazyWithRetry as lazy } from '@/app-shell/startup/lazy-with-retry'
 import { ConfirmationDialogProvider } from '@/components/dismiss/confirmation/confirmation-dialog'
 import { RecoverableRenderErrorBoundary } from '@/components/error-boundaries/RecoverableRenderErrorBoundary'
+import { InlineChatFloatingHost } from '@/components/inline-chat/InlineChatFloatingHost'
 import { LinkRoutingPreferenceDialogProvider } from '@/components/link-actions/link-routing-preference-dialog'
 import { AddToChatPointMenuHost } from '@/components/native-chat/selection-quotes/AddToChatPointMenuHost'
 import { ManagedSignInGate } from '@/components/orca-profiles/ManagedSignInGate'
@@ -366,6 +367,7 @@ export function AuxiliaryWorkbenchRoot({
                   ) : null}
                 </div>
               </div>
+              <InlineChatFloatingHost />
             </LinkRoutingPreferenceDialogProvider>
           </ConfirmationDialogProvider>
         )}

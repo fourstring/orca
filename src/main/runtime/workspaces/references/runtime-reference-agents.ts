@@ -71,6 +71,7 @@ export function createReferenceAgentIndex(
   }
   for (const record of sessions?.listRecords() ?? []) {
     if (
+      record.purpose === 'inline-chat' ||
       clearedInto(record) ||
       // Closed chat records outlive tabs and must not surface as workspace agents.
       (visible?.present && !visible.sessionIds.includes(record.sessionId)) ||

@@ -356,6 +356,8 @@ export default function CombinedDiffViewer({
           onNavigate={treeNavigation.handleTreeNavigate}
         />
         <CombinedDiffSectionList
+          viewStateId={viewStateScopeId ?? file.id}
+          toggleSideBySide={preferences.toggleSideBySide}
           activeGroupId={activeGroupId}
           canOpenWorkspaceFileBrowserForPath={canOpenWorkspaceFileBrowserForPath}
           commentOwner={notesView.owner}

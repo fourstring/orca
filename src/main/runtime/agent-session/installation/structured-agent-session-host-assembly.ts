@@ -147,9 +147,17 @@ export async function installOnJournal(
         }
         const sessionId =
           event.type === 'prompt' ? event.prompt.sessionId : event.completion.sessionId
+        if (store.getConversation(sessionId)?.purpose === 'inline-chat') {
+          return
+        }
         delivery.deliver(event, installed.readStatusSummary(sessionId))
       },
-      onState: delivery.reconcile
+      onState: (state) => {
+        if (store.getConversation(state.sessionId)?.purpose === 'inline-chat') {
+          return
+        }
+        delivery.reconcile(state)
+      }
     })
   }
   const turnEnded = deps.turnContext?.turnEnded

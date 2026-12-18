@@ -7,6 +7,7 @@ import type { GitBlameResult } from '../../../../shared/git/blame/git-blame-type
 import type { GitDiffEncodingOptions } from '../../../../shared/git/diff/git-diff-encoding'
 import { assertGitDiffWithinTransportBudget } from '../../../../shared/git/diff/git-diff-transport-budget'
 import { getBranchDiff } from '../../../git/source-control/comparisons/branch-diff'
+import { validateDiffOldPath } from '../../../git/source-control/diffs/file-diff'
 import type { GitAdmissionTier } from '../../../../shared/rpc-contract/source-control/git-admission-tier-params'
 import { normalizeRuntimeRelativePath } from '../../files/paths/runtime-relative-paths'
 import {
@@ -16,6 +17,10 @@ import {
   requireRuntimeGitProvider,
   type RuntimeGitCommandHost
 } from './runtime-git-command-target'
+
+export function validateRuntimeDiffOldPath(raw: string): string {
+  return normalizeRuntimeGitRelativePath(validateDiffOldPath(raw))
+}
 
 export class RuntimeGitDiffCommands {
   constructor(private readonly host: RuntimeGitCommandHost) {}
@@ -30,9 +35,9 @@ export class RuntimeGitDiffCommands {
     oldPath?: string,
     encoding?: GitDiffEncodingOptions
   ): Promise<GitDiffResult> {
+    const oldRelativePath = oldPath === undefined ? undefined : validateRuntimeDiffOldPath(oldPath)
     const target = await this.host.resolveRuntimeGitTarget(worktreeSelector)
     const relativePath = normalizeRuntimeGitRelativePath(filePath)
-    const oldRelativePath = oldPath ? normalizeRuntimeGitRelativePath(oldPath) : undefined
     return assertGitDiffWithinTransportBudget(
       await requireRuntimeGitProvider(target, { diffEncoding: encoding }).getDiff(
         target.worktree.path,

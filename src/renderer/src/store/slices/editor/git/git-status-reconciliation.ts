@@ -90,6 +90,7 @@ export function areGitStatusEntriesEqual(prev: GitStatusEntry[], next: GitStatus
         entry.path === next[index].path &&
         entry.status === next[index].status &&
         entry.area === next[index].area &&
+        entry.indexOid === next[index].indexOid &&
         entry.oldPath === next[index].oldPath &&
         entry.conflictKind === next[index].conflictKind &&
         entry.conflictStatus === next[index].conflictStatus &&

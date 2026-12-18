@@ -81,6 +81,8 @@ export function createStructuredAgentSessionRestartResume(
   const newerOrca = createNewerOrcaChats(() => deps.journalDatabase.readOnly)
   const isSessionClosed = (sessionId: string): boolean =>
     !deps.journalDatabase.readOnly && deps.store.isSessionExplicitlyClosed(sessionId)
+  const isInlineChat = (sessionId: string): boolean =>
+    deps.store.getConversation(sessionId)?.purpose === 'inline-chat'
   const { derive, deriveAtSend } = createStructuredAgentSessionRestartCandidateReaders({
     sessions,
     getRecord: deps.store.getRecord,
@@ -107,7 +109,9 @@ export function createStructuredAgentSessionRestartResume(
       readFailedMarkers: async () => (await failures.read()).map((failure) => failure.marker),
       hasSession: (sessionId) => sessions.has(sessionId),
       reveal: async (sessionId) => {
-        newerOrca.note(sessionId, await surfaces.revealSession(sessionId).catch(() => null))
+        if (!isInlineChat(sessionId)) {
+          newerOrca.note(sessionId, await surfaces.revealSession(sessionId).catch(() => null))
+        }
       },
       logger: deps.logger,
       now: surfaces.now,
@@ -154,7 +158,7 @@ export function createStructuredAgentSessionRestartResume(
     const markers = (await readActionMarkers(sessionIds)).filter(
       (marker) => !isSessionClosed(marker.sessionId)
     )
-    await revealMarkers(markers)
+    await revealMarkers(markers.filter((marker) => !isInlineChat(marker.sessionId)))
     const requested = new Set(sessionIds ?? markers.map((marker) => marker.sessionId))
     const derived = await derive(markers, 'may-be-held')
     retireSuperseded(derived.superseded)
@@ -209,12 +213,12 @@ export function createStructuredAgentSessionRestartResume(
       if (deps.recoveryCapsule) {
         await enqueueRecoveryOperation(() =>
           deps.recoveryCapsule!.rollbackResume(operationId, surfaces.now())
-        ).catch(() => {
+        ).catch(() =>
           deps.logger.warn('rolling back a restart offer reservation failed', {
             scope: 'restart-offer-rollback',
             operationId
           })
-        })
+        )
       }
       throw error
     }

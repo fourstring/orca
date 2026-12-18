@@ -61,7 +61,9 @@ export function createStructuredAgentSessionStatusReader(
     const record = deps.getConversation(sessionId)
     const turnEnd = record
       ? {
-          botSession: deps.isBotHome?.(record.location.workspaceId) === true,
+          botSession:
+            record.purpose !== 'inline-chat' &&
+            deps.isBotHome?.(record.location.workspaceId) === true,
           quietEnd: (outcome: 'success' | 'failure', usageLimited?: boolean) =>
             deps.quietTurnEnd?.(sessionId, outcome, usageLimited) === true
         }

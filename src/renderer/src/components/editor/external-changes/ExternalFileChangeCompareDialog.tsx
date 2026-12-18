@@ -172,6 +172,7 @@ export function ExternalFileChangeCompareDialog({
                   filePath={file.filePath}
                   relativePath={file.relativePath}
                   lspScope={{ worktreeId: file.worktreeId, noteSource: file }}
+                  inlineChatDisabled
                   sideBySide
                 />
               </div>

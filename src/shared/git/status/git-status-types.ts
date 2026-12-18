@@ -70,6 +70,7 @@ export type GitSubmoduleStatus = {
 // This applies outside Source Control too (explorer/tab badges). Renderer alone stamps conflictStatusSource: git for live u rows, session for resolved locally.
 export type GitUncommittedEntry = {
   path: string
+  indexOid?: string | null
   status: GitFileStatus
   area: GitStagingArea
   oldPath?: string
@@ -85,6 +86,13 @@ export type GitUncommittedEntry = {
 }
 
 export type GitStatusEntry = GitUncommittedEntry
+
+export type GitDiffReadProof = {
+  headSha?: string
+  submoduleRoot?: string
+  originalTransformed?: boolean
+  indexOid?: string | null
+}
 
 // Merge base → working tree, deduplicated, so committing doesn't move it.
 // Matches the per-file rows rather than git: binary and >2MB untracked count zero.

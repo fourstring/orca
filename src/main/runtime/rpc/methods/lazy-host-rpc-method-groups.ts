@@ -47,5 +47,15 @@ export const LAZY_HOST_RPC_METHOD_GROUPS: readonly LazyRpcMethodGroup[] = [
       ],
       streamingNames: ['workspaceCleanup.scanStream']
     }
+  ),
+  prefixRpcMethodGroup(
+    [],
+    async () => (await import('./host-management/recipe-vm-wake')).RECIPE_VM_WAKE_METHODS,
+    { exactNames: ['runtimeEnvironment.wakeRecipeVm'] }
+  ),
+  prefixRpcMethodGroup(
+    [],
+    async () => (await import('./host-management/environment-doctor')).ENVIRONMENT_DOCTOR_METHODS,
+    { exactNames: ['environment.doctor'] }
   )
 ]

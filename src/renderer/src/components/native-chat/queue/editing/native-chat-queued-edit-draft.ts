@@ -1,3 +1,5 @@
+import { createContext } from 'react'
+import { remapInlineChatImageMarkers } from '@/store/slices/inline-chat/state-equality'
 import {
   nativeChatReplyTargetFromSentText,
   readNativeChatReplyTarget,
@@ -55,7 +57,11 @@ import type {
   NativeChatComposerDraftImage
 } from '../../drafts/native-chat-composer-draft-storage'
 
+type QueuedEditHandBack = (text: string, images: readonly NativeChatComposerDraftImage[]) => boolean
+export const NativeChatQueuedEditHandBackContext = createContext<QueuedEditHandBack | null>(null)
+
 export type NativeChatQueuedEditDraft = {
+  handBack?: QueuedEditHandBack | null
   scopeKey: string
   destination: string
   body: AgentJournalMessageItem
@@ -68,7 +74,8 @@ export type NativeChatQueuedEditDraft = {
 
 export function createNativeChatQueuedEditDraft(
   body: AgentJournalMessageItem,
-  destination: string
+  destination: string,
+  handBack?: QueuedEditHandBack | null
 ): NativeChatQueuedEditDraft {
   const scopeKey = `queued-edit:${createUuidV4()}`
   const kept = queuedEditKeptImages(body)
@@ -79,10 +86,12 @@ export function createNativeChatQueuedEditDraft(
   if (reply) {
     setNativeChatReplyTarget(scopeKey, reply, { ephemeral: true })
   }
-  const text = promptMarkersToImageReferences(
-    rest,
-    kept.map(({ id }) => id)
-  )
+  const text = handBack
+    ? rest
+    : promptMarkersToImageReferences(
+        rest,
+        kept.map(({ id }) => id)
+      )
   const initial: NativeChatComposerDraft = {
     text,
     document: seedPromptSkillReferences(promptTextContent(text), body.skills),
@@ -91,6 +100,7 @@ export function createNativeChatQueuedEditDraft(
   openNativeChatEditDraft(scopeKey, initial)
   return {
     scopeKey,
+    handBack,
     destination,
     body,
     baseKey: nativeChatQueuedEditValueKey(scopeKey),
@@ -105,10 +115,12 @@ export function nativeChatQueuedEditInput(
   skillsCapable: boolean
 ): QueuedMessageEdit {
   const draft = readNativeChatComposerDraft(edit.scopeKey)
-  const words = imageReferencesToPromptMarkers(
-    resolveNativeChatPastedText(edit.scopeKey, draft.text),
-    draft.images.map(({ id }) => id)
-  )
+  const words = edit.handBack
+    ? draft.text
+    : imageReferencesToPromptMarkers(
+        resolveNativeChatPastedText(edit.scopeKey, draft.text),
+        draft.images.map(({ id }) => id)
+      )
   const reply = readNativeChatReplyTarget(edit.scopeKey)
   const text = withNativeChatReplyContext(words, reply, 'the agent')
   const images = draft.images.map(
@@ -155,12 +167,6 @@ export function handBackNativeChatQueuedEdit(
   const kept = edit.kept.filter((entry) =>
     draft.images.some((image) => sameQueuedEditImage(entry.image, image))
   )
-  for (const { id } of kept) {
-    text = withoutImageReference(text, id)
-    if (document) {
-      document = withoutImageReferenceNodes(document, id)
-    }
-  }
   const dirty = force || nativeChatQueuedEditDirty(edit)
   if (!dirty) {
     text = ''
@@ -172,6 +178,24 @@ export function handBackNativeChatQueuedEdit(
   // The edited words still answer the same message: the main box takes the reply, or the quote if
   // it already answers another.
   const reply = dirty ? readNativeChatReplyTarget(edit.scopeKey) : null
+  if (edit.handBack) {
+    releaseNativeChatReplyScope(edit.scopeKey)
+    const words = remapInlineChatImageMarkers(
+      text,
+      draft.images.map(({ id }) => id),
+      images.map(({ id }) => id)
+    )
+    return (
+      (dirty || images.length > 0) &&
+      edit.handBack(withNativeChatReplyContext(words, reply, 'the agent'), images)
+    )
+  }
+  for (const { id } of kept) {
+    text = withoutImageReference(text, id)
+    if (document) {
+      document = withoutImageReferenceNodes(document, id)
+    }
+  }
   if (reply && !restoreNativeChatReplyTarget(edit.destination, reply)) {
     // The editor shows the rich document, so the quote goes into both or typing would drop it.
     const quoted = withNativeChatReplyContext(text, reply, 'the agent')

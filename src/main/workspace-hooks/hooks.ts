@@ -10,7 +10,9 @@ import { applyHostHookOrcaCliEnv, wslHookOrcaCliEnv } from './hook-orca-cli-env'
 import { promptGuardShellEnv } from '../git/command-runner/git-environment/git-process-env'
 import { dropIncoherentCondaActivationEnv } from '../pty/shell-startup/conda-activation-env'
 import { toLinuxPath } from '../../shared/file-access/wsl-paths'
+import { peekWslInstallation } from '../wsl/discovery/wsl-installation'
 import { runWslProcess } from '../wsl/execution/wsl-runner'
+import { isWslPath } from '../wsl/filesystem/unc-path-access'
 import { windowsFsPath } from '../wsl/filesystem/wsl-unc-drive-fs-path'
 import type { HookRuntimeTarget } from './hook-runtime-target'
 import type { OrcaHooks } from '../../shared/workspace-setup/orca-yaml-hook-types'
@@ -106,9 +108,18 @@ export function orcaYamlPath(repoPath: string): string {
   return windowsFsPath(join(repoPath, 'orca.yaml'))
 }
 
+const EXTENDED_WSL_UNC_PREFIX = /^[\\/]{2}[.?][\\/]unc[\\/](?:wsl\.localhost|wsl\$)[\\/]/i
+
+function canProbeHookYamlPath(yamlPath: string): boolean {
+  // On Windows 11 24H2 without WSL, touching \\wsl$ or \\?\UNC\wsl$ invokes P9NP -> wsl.exe --update.
+  const isWslUnc =
+    isWslPath(yamlPath) || (process.platform === 'win32' && EXTENDED_WSL_UNC_PREFIX.test(yamlPath))
+  return !isWslUnc || peekWslInstallation() === 'present'
+}
+
 export function loadHooks(repoPath: string): OrcaHooks | null {
   const yamlPath = orcaYamlPath(repoPath)
-  if (!existsSync(yamlPath)) {
+  if (!canProbeHookYamlPath(yamlPath) || !existsSync(yamlPath)) {
     return null
   }
 
@@ -121,7 +132,8 @@ export function loadHooks(repoPath: string): OrcaHooks | null {
 }
 
 export function hasHooksFile(repoPath: string): boolean {
-  return existsSync(orcaYamlPath(repoPath))
+  const yamlPath = orcaYamlPath(repoPath)
+  return canProbeHookYamlPath(yamlPath) && existsSync(yamlPath)
 }
 
 export function getEffectiveHooks(

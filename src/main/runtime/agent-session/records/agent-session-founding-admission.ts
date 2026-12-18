@@ -4,7 +4,12 @@ import {
   isAgentSessionRefusalError
 } from '../../../../shared/agent-session/failures/agent-session-wire-refusals'
 import { agentSessionOperationKey } from '../../../../shared/agent-session/lifecycle/operations/agent-session-operation-ledger'
-import { foundAgentSessionRecord } from './agent-session-record-founding'
+import { isAgentSessionSurfaceTabId } from '../../../../shared/agent-session/view/agent-session-surface-tab-id'
+import {
+  assertNoProtectedSessionTabsClaimed,
+  assertReservedSessionTabUnheld,
+  foundAgentSessionRecord
+} from './agent-session-record-founding'
 import {
   assertAdoptedConversationUnowned,
   evaluateAgentSessionReserveOperation,
@@ -26,6 +31,11 @@ export function commitAgentSessionFounding(
   request: AgentSessionReserveRequest,
   legacyIds: readonly string[] = []
 ): AgentSessionReserveResult {
+  if (request.surfaceTabId !== undefined && !isAgentSessionSurfaceTabId(request.surfaceTabId)) {
+    throw agentSessionRefusalError('agent_session_operation_invalid', {
+      reason: 'requestMalformed'
+    })
+  }
   const decision = evaluateAgentSessionReserveOperation(state, request)
   if (decision.decision === 'refused') {
     throw agentSessionRefusalError(decision.code, decision.details)
@@ -62,6 +72,7 @@ export function commitAgentSessionFounding(
     throw error
   }
   assertReservedTabUnheld(state, request, legacyIds)
+  assertReservedSessionTabUnheld(state, request)
   const founded = foundAgentSessionRecord(request, request)
   const record = request.adoptedHandleLink
     ? { ...founded, providerHandleChain: [request.adoptedHandleLink] }
@@ -75,6 +86,11 @@ export function commitAgentSessionFounding(
     agentSessionOperationKey(operationRow.callerKey, operationRow.operationId),
     operationRow
   )
-  setAgentSessionTabVisibility(state, request.sessionId, true, request.surfaceTabId, legacyIds)
+  if (request.purpose === 'inline-chat') {
+    setAgentSessionTabVisibility(state, request.sessionId, false, undefined, legacyIds, true)
+  } else {
+    setAgentSessionTabVisibility(state, request.sessionId, true, request.surfaceTabId, legacyIds)
+  }
+  assertNoProtectedSessionTabsClaimed(state, state.sessionTabs)
   return { record, disposition: 'created', operationRow }
 }

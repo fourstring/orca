@@ -40,7 +40,7 @@ export function createStructuredAgentSessionRestartWitnesses(deps: {
     sessionId: string
   ) => Pick<
     AgentSessionRecord,
-    'provider' | 'providerHandleChain' | 'providerContextBoundary'
+    'provider' | 'providerHandleChain' | 'providerContextBoundary' | 'purpose'
   > | null
   childWork: WorkingAtStopInput['childWork']
   childWorkOpen: WorkingAtStopInput['childWorkOpen']
@@ -77,10 +77,13 @@ export function createStructuredAgentSessionRestartWitnesses(deps: {
     { sessionId, crashedRuntime }: { sessionId: string; crashedRuntime: string },
     settledSince: number
   ): Promise<AgentSessionResumeMarker | null> => {
+    if (deps.getRecord(sessionId)?.purpose === 'inline-chat') {
+      return null
+    }
     const readable = (await deps.open(sessionId)).readable
     const journal = deps.sessions.get(sessionId)?.journal
     const record = deps.getRecord(sessionId)
-    if (!readable || !journal || !record) {
+    if (!readable || !journal || !record || record.purpose === 'inline-chat') {
       return null
     }
     return crashCutResumeMarker({
@@ -113,7 +116,7 @@ export function createStructuredAgentSessionRestartWitnesses(deps: {
     },
     beforeStop: async (sessionId) => {
       stopping.delete(sessionId)
-      if (trigger === null) {
+      if (trigger === null || deps.getRecord(sessionId)?.purpose === 'inline-chat') {
         return
       }
       const marker = await structuredAgentSessionWorkingAtStop({
@@ -139,7 +142,10 @@ export function createStructuredAgentSessionRestartWitnesses(deps: {
     },
     record: async () => {
       await deps.enqueue(async () => {
-        await deps.capsule?.record([...confirmed.values()], deps.now())
+        const eligible = [...confirmed.values()].filter(
+          (marker) => deps.getRecord(marker.sessionId)?.purpose !== 'inline-chat'
+        )
+        await deps.capsule?.record(eligible, deps.now())
       })
     },
     recordCrashCuts: async (cuts, settledSince) => {

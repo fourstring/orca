@@ -37,6 +37,7 @@ import {
   createCodexWriterLockSession,
   prepareCodexRolloutWriterLocks
 } from '../../../codex/history/cleanup/codex-rollout-writer-lock'
+import { isInlineChatTranscriptProtected } from '../../../inline-chat/inline-chat-provider-handle-index'
 import {
   buildChatHistorySweepSummary,
   logChatHistorySweepSummary,
@@ -60,6 +61,7 @@ export type ChatHistorySweepDeps = {
   store: RuntimeStore
   now: number
   signal?: AbortSignal
+  domainDbPath?: string
   listSessions: (scopePaths: string[], signal?: AbortSignal) => Promise<AiVaultSession[]>
   deleteSessions: (
     targets: ChatHistoryTarget[],
@@ -164,6 +166,9 @@ export async function sweepDeletedWorkspaceChatHistory(
       deps.deleteSessions(
         targets,
         async (target) => {
+          if (await isInlineChatTranscriptProtected(target, deps.domainDbPath)) {
+            return false
+          }
           if (target.agent === 'codex') {
             const verdict = await checkCodexRolloutStillIdleInGoneFolder(
               target.filePath,
@@ -184,10 +189,12 @@ export async function sweepDeletedWorkspaceChatHistory(
               groupKept.stillAllowedFalse += 1
               return false
             }
-            return true
+            return !(await isInlineChatTranscriptProtected(target, deps.domainDbPath))
           }
           return (
-            (await isChatStillIdleInGoneFolder(target.filePath, key, Date.now())) && stillGone()
+            (await isChatStillIdleInGoneFolder(target.filePath, key, Date.now())) &&
+            (await stillGone()) &&
+            !(await isInlineChatTranscriptProtected(target, deps.domainDbPath))
           )
         },
         stillGone

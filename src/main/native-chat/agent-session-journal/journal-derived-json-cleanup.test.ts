@@ -46,7 +46,7 @@ const SMALL_OUTPUT = 'ok\n'
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
-  for (const cleanup of cleanups.splice(0)) {
+  for (const cleanup of cleanups.splice(0).toReversed()) {
     cleanup()
   }
   setJournalStoredOutputWrites(true)

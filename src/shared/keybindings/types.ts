@@ -107,6 +107,7 @@ export type KeybindingActionId =
   | 'editor.addReviewNote'
   | 'editor.addSelectionToAgent'
   | 'editor.sendSelectionToAgent'
+  | 'editor.openInlineChat'
   | 'sourceControl.sendReviewNotes'
   | 'fileExplorer.undo'
   | 'fileExplorer.redo'

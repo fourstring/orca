@@ -99,11 +99,14 @@ function lostTasks(items: readonly AgentJournalRenderItem[]): AgentSessionRestar
 export function crashCutResumeMarker(input: {
   sessionId: string
   cut: JournalRestartCut
-  record: Pick<AgentSessionRecord, 'providerHandleChain' | 'providerContextBoundary'>
+  record: Pick<AgentSessionRecord, 'providerHandleChain' | 'providerContextBoundary' | 'purpose'>
   crashedRuntime: string
   /** Only what settlement wrote since then counts: an older crash's rows were offered by its start. */
   settledSince: number
 }): AgentSessionResumeMarker | null {
+  if (input.record.purpose === 'inline-chat') {
+    return null
+  }
   const { turn: turnItem, movedOn, cursor } = input.cut
   const settled = input.cut.recovered.filter(
     (item) => (item.recoveredAt ?? -1) >= input.settledSince

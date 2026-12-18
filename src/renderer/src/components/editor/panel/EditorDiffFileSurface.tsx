@@ -1,7 +1,9 @@
 import { DiffTooLargeNotice } from '../diff/large-files/DiffTooLargeNotice'
+import { fileRepositoryHead } from '../agent-selection/inline-chat-view-target-derivation'
 import { useTranslate } from '@/i18n/use-translate'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
-import type { GitDiffResult } from '../../../../../shared/git/diff/git-diff-compare-types'
+import type { DiffContent } from '../loading/editor-panel-content-types'
+import { useDiffContentTargetFreshness } from '../diff/monaco-view/diff-viewer-inline-chat-state'
 import { getDiffContentSignature } from '../diff/sections/diff-content-signature'
 import { DiffViewer, ImageDiffViewer, MarkdownPreview } from '../editor-lazy-views'
 import { ExternalFileChangeBanner } from '../external-changes/ExternalFileChangeBanner'
@@ -29,7 +31,7 @@ export function EditorDiffFileSurface({
   reloadContent
 }: {
   activeFile: OpenFile
-  diffContent: GitDiffResult | undefined
+  diffContent: DiffContent | undefined
   editBuffer: string | undefined
   resolvedLanguage: string
   sideBySide: boolean
@@ -46,6 +48,7 @@ export function EditorDiffFileSurface({
   reloadContent: (file: OpenFile) => void
 }): React.JSX.Element {
   const t = useTranslate()
+  const targetFreshness = useDiffContentTargetFreshness(activeFile, diffContent)
   if (!diffContent) {
     return (
       <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
@@ -129,6 +132,13 @@ export function EditorDiffFileSurface({
               content={modifiedDiffContent}
               filePath={activeFile.filePath}
               sourceFileId={activeFile.id}
+              inlineChatFileId={activeFile.id}
+              inlineChatViewStateId={viewStateScopeId}
+              inlineChatBaselineText={
+                targetFreshness.modifiedBaselineTrusted ? diffContent.modifiedContent : null
+              }
+              inlineChatDisabled={targetFreshness.modifiedDisabled}
+              inlineChatRequireProvenLiveDraft={targetFreshness.modifiedRequiresProvenLiveDraft}
               sourceWorktreeId={activeFile.worktreeId}
               sourceRelativePath={activeFile.relativePath}
               sourceRuntimeEnvironmentId={activeFile.runtimeEnvironmentId}
@@ -153,16 +163,29 @@ export function EditorDiffFileSurface({
       key={`${viewStateScopeId}:${diffReloadNonce}`}
       modelKey={diffViewStateKey}
       modelOwnerKey={activeFile.id}
+      fileRepoHeadSha={fileRepositoryHead(diffContent, activeFile.relativePath)}
       originalModelKey={originalModelKey}
       modifiedModelKey={modifiedModelKey}
       originalContent={diffContent.originalContent}
       modifiedContent={modifiedDiffContent}
-      largeDiffRenderLimit={diffContent.largeDiffRenderLimit}
+      modifiedContentIsDraft={editBuffer !== undefined}
+      inlineChatBaselineText={
+        targetFreshness.modifiedBaselineTrusted ? diffContent.modifiedContent : null
+      }
+      inlineChatOriginalDisabled={targetFreshness.originalDisabled}
+      inlineChatModifiedDisabled={targetFreshness.modifiedDisabled}
+      inlineChatModifiedRequireLiveDraft={targetFreshness.modifiedRequiresProvenLiveDraft}
+      inlineChatViewStateId={viewStateScopeId}
+      largeDiffRenderLimit={
+        diffContent.largeDiffRenderLimit?.limited ? diffContent.largeDiffRenderLimit : undefined
+      }
       largeDiffSaveContentAvailable={largeDiffSaveContentAvailable}
       language={resolvedLanguage}
       filePath={activeFile.filePath}
       relativePath={activeFile.relativePath}
-      originalRelativePath={activeFile.branchOldPath}
+      originalRelativePath={
+        activeFile.diffSource === 'unstaged' ? activeFile.relativePath : activeFile.branchOldPath
+      }
       sideBySide={sideBySide}
       editable={isEditable}
       worktreeId={activeFile.worktreeId}

@@ -53,6 +53,10 @@ export const AGENT_SESSION_RECORD_SCHEMA_VERSION = 2 as const
 
 export type AgentSessionWorkspaceKind = 'git-worktree' | 'folder'
 
+export type AgentSessionPurpose = 'inline-chat'
+export const isAgentSessionPurpose = (value: unknown): value is AgentSessionPurpose =>
+  value === 'inline-chat'
+
 /** WSL shares the local host id but has a distinct filesystem, account root and process namespace; isolate sessions from native twins. */
 export type AgentSessionExecutionLocation = {
   executionHostId: ExecutionHostId
@@ -161,6 +165,8 @@ export type AgentSessionRecord = AgentSessionProviderSwitchFields & {
   forkedFrom?: AgentSessionForkedFrom
   /** Key of the host-owned instructions this provider context was confirmed to hold; absent: unknown. */
   instructionsKey?: string
+  /** Why this session exists outside ordinary chat tabs; absent means an ordinary chat. */
+  purpose?: AgentSessionPurpose
   lease: AgentSessionLease
   createdAt: number
   updatedAt: number
@@ -363,11 +369,9 @@ export function isPersistedAgentSessionObservationRecord(
 export function isPersistedAgentSessionRecord(
   value: unknown
 ): value is PersistedAgentSessionRecord {
-  if (!isPersistedAgentSessionObservationRecord(value)) {
-    return false
-  }
-  const floor = value.lease.minimumNextFence
   return (
-    floor === undefined || (typeof floor === 'number' && Number.isSafeInteger(floor) && floor >= 0)
+    isPersistedAgentSessionObservationRecord(value) &&
+    (value.lease.minimumNextFence === undefined ||
+      isNonNegativeSafeInteger(value.lease.minimumNextFence))
   )
 }

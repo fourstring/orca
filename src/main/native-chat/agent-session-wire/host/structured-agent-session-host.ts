@@ -185,7 +185,7 @@ export class StructuredAgentSessionHost {
   releaseIdleSession = (id: string, anyway?: boolean) => this.lifetime.idleSweep.release(id, anyway)
 
   /** Stop hidden children too, using one bounded host snapshot. */
-  sleepWorkspace = createStructuredAgentSessionWorkspaceSleeper(() => this.collaborators())
+  sleepWorkspace = createStructuredAgentSessionWorkspaceSleeper(() => this.collaboratorsForTests())
 
   serializeCreateIntent = this.tasks.serializeCreateIntent.bind(this.tasks)
 
@@ -328,6 +328,8 @@ export class StructuredAgentSessionHost {
 
   publishChildWorkEvidence = this.clientDelivery.publishChildWork
   unsubscribe = (id: string, key: string): void => this.clientDelivery.subscribers.close(id, key)
+  getSessionSubscriberCount = (id: string) => this.clientDelivery.subscribers.subscriberCount(id)
+  onSessionSubscriberCountChanged = this.clientDelivery.subscribers.onCountChanged
 
   subscribeStatus = this.clientDelivery.subscribeStatus
   publishConversationName = this.clientDelivery.publishConversationName
@@ -342,7 +344,7 @@ export class StructuredAgentSessionHost {
     this.usageLimitContinue.readState(id, await this.clientDelivery.readUsageLimitCut(id))
   publishedWork = this.clientDelivery.readPublishedWork
 
-  private collaborators = () => ({
+  collaboratorsForTests = () => ({
     deps: this.deps,
     tasks: this.tasks,
     lifetime: this.lifetime,
@@ -353,5 +355,4 @@ export class StructuredAgentSessionHost {
     subscribers: this.clientDelivery.subscribers,
     serialize: this.serialize
   })
-  collaboratorsForTests = this.collaborators
 }

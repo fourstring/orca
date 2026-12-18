@@ -1,23 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import type { editor as monacoEditor } from 'monaco-editor'
-import { translate } from '@/i18n/i18n'
-import { addViewportSizeChangeListener } from '@/lib/window-activity/viewport-size-change-listener'
-import type { CrossWindowSelectionDeliveryMode } from '../../../../../shared/multi-window/global-agent-directory-types'
-import './editor-selection-agent-portal-host'
+import type { InlineChatDiffLayout } from '@/components/inline-chat/surface-registry'
+import type { MonacoSelectionMeta } from './editor-surface-selection-readers'
+import type { InlineChatSelectionContext } from './inline-chat-selection-eligibility'
 import {
-  clearFloatingSelectionOffer,
-  setFloatingSelectionOffer
-} from './editor-selection-agent-menu-state'
-import {
-  DOUBLE_CLICK_SETTLE_MS,
-  installAncestorScrollDismissListener,
-  matchSelectionAgentShortcut,
-  openMenuForCapturedSelection,
-  readMonacoEditorSelection,
-  resolveEnclosingDialogContainer,
-  type CapturedEditorSelection,
-  type MonacoSelectionMeta
-} from './editor-surface-selection-readers'
+  installMonacoEditorSelectionAgentActions,
+  type MonacoSelectionAgentActionHandle
+} from './monaco-selection-agent-installer'
 
 export {
   AGENT_SELECTION_DELIVER_METHOD,
@@ -34,194 +23,7 @@ export {
   useMarkdownPreviewSelectionAgentActions,
   useRichMarkdownAgentSelection
 } from './install-markdown-selection-agent-actions'
-
-let nextMonacoOwnerSequence = 1
-// Monaco reveals the end of a keyboard selection on the next frame; re-anchor instead of dismissing.
-const SELECTION_REVEAL_SCROLL_GRACE_MS = 150
-
-export function installMonacoEditorSelectionAgentActions(options: {
-  editor: monacoEditor.IStandaloneCodeEditor
-  getMeta: () => MonacoSelectionMeta
-}): () => void {
-  const { editor: editorInstance, getMeta } = options
-  const ownerId = `monaco:${nextMonacoOwnerSequence++}`
-  const domNode = editorInstance.getContainerDomNode()
-  let timer: number | null = null
-  let selectionChanged = false
-  let pointerDownInEditor = false
-  let lastSelectionChangeAt = 0
-
-  const clearTimer = (): void => {
-    if (timer !== null) {
-      window.clearTimeout(timer)
-      timer = null
-    }
-  }
-  const dismissOffer = (): void => {
-    clearTimer()
-    clearFloatingSelectionOffer(ownerId)
-  }
-
-  const readCurrent = (): {
-    captured: CapturedEditorSelection
-    worktreeId: string | null
-  } | null => {
-    const meta = getMeta()
-    const captured = readMonacoEditorSelection(editorInstance, meta)
-    return captured ? { captured, worktreeId: meta.worktreeId ?? null } : null
-  }
-
-  const triggerMode = (mode: CrossWindowSelectionDeliveryMode): boolean => {
-    const current = readCurrent()
-    if (!current) {
-      return false
-    }
-    dismissOffer()
-    openMenuForCapturedSelection(
-      current.captured,
-      mode,
-      current.worktreeId,
-      resolveEnclosingDialogContainer(domNode)
-    )
-    return true
-  }
-
-  const offerIfSettled = (delayMs = 0): void => {
-    if (!selectionChanged || pointerDownInEditor) {
-      return
-    }
-    selectionChanged = false
-    clearTimer()
-    timer = window.setTimeout(() => {
-      timer = null
-      if (!editorInstance.hasTextFocus()) {
-        clearFloatingSelectionOffer(ownerId)
-        return
-      }
-      const current = readCurrent()
-      if (!current) {
-        clearFloatingSelectionOffer(ownerId)
-        return
-      }
-      setFloatingSelectionOffer({
-        ownerId,
-        rect: current.captured.rect,
-        preferredSide: current.captured.preferredSide,
-        contextElement: domNode,
-        portalContainer: resolveEnclosingDialogContainer(domNode),
-        selection: current.captured.payload,
-        sourceWorktreeId: current.worktreeId
-      })
-    }, delayMs)
-  }
-
-  const standaloneActions = [
-    editorInstance.addAction({
-      id: 'orca.agentSelection.addToChat',
-      label: translate('components.native-chat.addSelectionToChat', 'Add to chat'),
-      precondition: 'editorHasSelection',
-      contextMenuGroupId: '9_cutcopypaste',
-      contextMenuOrder: 5,
-      run: () => {
-        triggerMode('add-to-chat')
-      }
-    }),
-    editorInstance.addAction({
-      id: 'orca.agentSelection.sendToAgent',
-      label: translate('editor.agentSelection.sendToAgent', 'Send to agent'),
-      precondition: 'editorHasSelection',
-      contextMenuGroupId: '9_cutcopypaste',
-      contextMenuOrder: 6,
-      run: () => {
-        triggerMode('send')
-      }
-    })
-  ]
-
-  const selectionSub = editorInstance.onDidChangeCursorSelection((event) => {
-    if (event.source === 'restoreState') {
-      return
-    }
-    if (event.selection.isEmpty()) {
-      selectionChanged = false
-      lastSelectionChangeAt = 0
-      dismissOffer()
-      return
-    }
-    selectionChanged = true
-    lastSelectionChangeAt = performance.now()
-  })
-  const scrollSub = editorInstance.onDidScrollChange(() => {
-    if (
-      !pointerDownInEditor &&
-      lastSelectionChangeAt > 0 &&
-      performance.now() - lastSelectionChangeAt <= SELECTION_REVEAL_SCROLL_GRACE_MS
-    ) {
-      selectionChanged = true
-      offerIfSettled(0)
-      return
-    }
-    dismissOffer()
-  })
-  const blurSub = editorInstance.onDidBlurEditorText(dismissOffer)
-
-  const onKeyDown = (event: KeyboardEvent): void => {
-    if (!editorInstance.hasTextFocus()) {
-      return
-    }
-    const mode = matchSelectionAgentShortcut(event)
-    if (!mode || event.repeat || !triggerMode(mode)) {
-      return
-    }
-    event.preventDefault()
-    event.stopPropagation()
-  }
-  const onPointerDown = (): void => {
-    pointerDownInEditor = true
-    dismissOffer()
-  }
-  const onWindowMouseUp = (event: MouseEvent): void => {
-    const wasInEditor = pointerDownInEditor
-    pointerDownInEditor = false
-    if (wasInEditor && event.button === 0) {
-      offerIfSettled(event.detail === 2 ? DOUBLE_CLICK_SETTLE_MS : 0)
-    }
-  }
-  const onKeyUp = (): void => offerIfSettled(0)
-
-  domNode.addEventListener('keydown', onKeyDown, true)
-  domNode.addEventListener('pointerdown', onPointerDown, true)
-  domNode.addEventListener('keyup', onKeyUp, true)
-  window.addEventListener('mouseup', onWindowMouseUp)
-  window.addEventListener('blur', dismissOffer)
-  const removeAncestorScrollListener = installAncestorScrollDismissListener(domNode, dismissOffer)
-  const removeResizeListener = addViewportSizeChangeListener(dismissOffer)
-
-  let disposed = false
-  const dispose = (): void => {
-    if (disposed) {
-      return
-    }
-    disposed = true
-    dismissOffer()
-    selectionSub.dispose()
-    scrollSub.dispose()
-    blurSub.dispose()
-    disposeSub.dispose()
-    for (const action of standaloneActions) {
-      action.dispose()
-    }
-    domNode.removeEventListener('keydown', onKeyDown, true)
-    domNode.removeEventListener('pointerdown', onPointerDown, true)
-    domNode.removeEventListener('keyup', onKeyUp, true)
-    window.removeEventListener('mouseup', onWindowMouseUp)
-    window.removeEventListener('blur', dismissOffer)
-    removeAncestorScrollListener()
-    removeResizeListener()
-  }
-  const disposeSub = editorInstance.onDidDispose(dispose)
-  return dispose
-}
+export { installMonacoEditorSelectionAgentActions }
 
 export function useMonacoEditorSelectionAgentActions(options: {
   editor: monacoEditor.IStandaloneCodeEditor | null
@@ -229,27 +31,82 @@ export function useMonacoEditorSelectionAgentActions(options: {
   language?: string | null
   side?: 'original' | 'modified'
   worktreeId?: string | null
+  viewStateId?: string | null
+  sectionKey?: string | null
+  requireProvenLiveDraft?: boolean
+  inlineChat?: InlineChatSelectionContext
 }): void {
-  const { editor, relativePath, language, side, worktreeId } = options
+  const {
+    editor,
+    relativePath,
+    language,
+    side,
+    worktreeId,
+    viewStateId,
+    sectionKey,
+    requireProvenLiveDraft,
+    inlineChat
+  } = options
   const metaRef = useRef<MonacoSelectionMeta>({
     relativePath,
     languageId: language,
     side,
-    worktreeId
+    worktreeId,
+    viewStateId,
+    sectionKey,
+    requireProvenLiveDraft,
+    inlineChat
   })
+  const handleRef = useRef<MonacoSelectionAgentActionHandle | null>(null)
   useLayoutEffect(() => {
-    metaRef.current = { relativePath, languageId: language, side, worktreeId }
+    metaRef.current = {
+      relativePath,
+      languageId: language,
+      side,
+      worktreeId,
+      viewStateId,
+      sectionKey,
+      requireProvenLiveDraft,
+      inlineChat
+    }
   })
 
   useEffect(() => {
     if (!editor) {
       return undefined
     }
-    return installMonacoEditorSelectionAgentActions({
+    const dispose = installMonacoEditorSelectionAgentActions({
       editor,
-      getMeta: () => metaRef.current
+      getMeta: () => metaRef.current,
+      onHandle: (handle) => {
+        handleRef.current = handle
+      }
     })
+    return () => {
+      handleRef.current = null
+      dispose()
+    }
   }, [editor])
+
+  const ownerFileId = inlineChat?.fileId
+  const ownerRuntimeEnvId = inlineChat?.runtimeEnvironmentId
+  const ownerDisabled = inlineChat?.disabled
+  const ownerCombinedArea = inlineChat?.combinedSectionArea
+  useEffect(() => {
+    handleRef.current?.dismissOffer()
+    handleRef.current?.syncInlineChatAvailability()
+  }, [
+    relativePath,
+    side,
+    worktreeId,
+    viewStateId,
+    sectionKey,
+    requireProvenLiveDraft,
+    ownerFileId,
+    ownerRuntimeEnvId,
+    ownerDisabled,
+    ownerCombinedArea
+  ])
 }
 
 export type DiffViewerSelectionMeta = {
@@ -257,6 +114,13 @@ export type DiffViewerSelectionMeta = {
   readonly originalRelativePath?: string
   readonly language?: string | null
   readonly worktreeId?: string | null
+  readonly viewStateId?: string | null
+  readonly sectionKey?: string | null
+  readonly effectiveDiffLayout?: InlineChatDiffLayout | null
+  readonly modifiedRequireProvenLiveDraft?: boolean
+  readonly inlineChat?: InlineChatSelectionContext
+  readonly originalInlineChat?: InlineChatSelectionContext
+  readonly modifiedInlineChat?: InlineChatSelectionContext
 }
 
 export function useDiffViewerSelection(
@@ -268,14 +132,30 @@ export function useDiffViewerSelection(
     relativePath: meta.relativePath,
     originalRelativePath: meta.originalRelativePath ?? meta.relativePath,
     language: meta.language,
-    worktreeId: meta.worktreeId
+    worktreeId: meta.worktreeId,
+    viewStateId: meta.viewStateId,
+    sectionKey: meta.sectionKey,
+    effectiveDiffLayout: meta.effectiveDiffLayout,
+    modifiedRequireProvenLiveDraft: meta.modifiedRequireProvenLiveDraft,
+    inlineChat: meta.inlineChat,
+    originalInlineChat: meta.originalInlineChat,
+    modifiedInlineChat: meta.modifiedInlineChat
   })
+  const originalHandleRef = useRef<MonacoSelectionAgentActionHandle | null>(null)
+  const modifiedHandleRef = useRef<MonacoSelectionAgentActionHandle | null>(null)
   useLayoutEffect(() => {
     metaRef.current = {
       relativePath: meta.relativePath,
       originalRelativePath: meta.originalRelativePath ?? meta.relativePath,
       language: meta.language,
-      worktreeId: meta.worktreeId
+      worktreeId: meta.worktreeId,
+      viewStateId: meta.viewStateId,
+      sectionKey: meta.sectionKey,
+      effectiveDiffLayout: meta.effectiveDiffLayout,
+      modifiedRequireProvenLiveDraft: meta.modifiedRequireProvenLiveDraft,
+      inlineChat: meta.inlineChat,
+      originalInlineChat: meta.originalInlineChat,
+      modifiedInlineChat: meta.modifiedInlineChat
     }
   })
 
@@ -290,8 +170,15 @@ export function useDiffViewerSelection(
         relativePath: metaRef.current.originalRelativePath,
         languageId: metaRef.current.language,
         side: 'original',
-        worktreeId: metaRef.current.worktreeId
-      })
+        worktreeId: metaRef.current.worktreeId,
+        viewStateId: metaRef.current.viewStateId,
+        sectionKey: metaRef.current.sectionKey,
+        effectiveDiffLayout: metaRef.current.effectiveDiffLayout,
+        inlineChat: metaRef.current.originalInlineChat ?? metaRef.current.inlineChat
+      }),
+      onHandle: (handle) => {
+        originalHandleRef.current = handle
+      }
     })
     const disposeModified = installMonacoEditorSelectionAgentActions({
       editor: diffEditor.getModifiedEditor(),
@@ -299,12 +186,53 @@ export function useDiffViewerSelection(
         relativePath: metaRef.current.relativePath,
         languageId: metaRef.current.language,
         side: 'modified',
-        worktreeId: metaRef.current.worktreeId
-      })
+        worktreeId: metaRef.current.worktreeId,
+        viewStateId: metaRef.current.viewStateId,
+        sectionKey: metaRef.current.sectionKey,
+        effectiveDiffLayout: metaRef.current.effectiveDiffLayout,
+        requireProvenLiveDraft: metaRef.current.modifiedRequireProvenLiveDraft,
+        inlineChat: metaRef.current.modifiedInlineChat ?? metaRef.current.inlineChat
+      }),
+      onHandle: (handle) => {
+        modifiedHandleRef.current = handle
+      }
     })
     return () => {
+      originalHandleRef.current = null
+      modifiedHandleRef.current = null
       disposeOriginal()
       disposeModified()
     }
   }, [diffEditorRef, mountedEditor])
+
+  const originalFileId = (meta.originalInlineChat ?? meta.inlineChat)?.fileId
+  const modifiedFileId = (meta.modifiedInlineChat ?? meta.inlineChat)?.fileId
+  const originalRuntimeEnvId = (meta.originalInlineChat ?? meta.inlineChat)?.runtimeEnvironmentId
+  const modifiedRuntimeEnvId = (meta.modifiedInlineChat ?? meta.inlineChat)?.runtimeEnvironmentId
+  const originalDisabled = (meta.originalInlineChat ?? meta.inlineChat)?.disabled
+  const modifiedDisabled = (meta.modifiedInlineChat ?? meta.inlineChat)?.disabled
+  const originalCombinedArea = (meta.originalInlineChat ?? meta.inlineChat)?.combinedSectionArea
+  const modifiedCombinedArea = (meta.modifiedInlineChat ?? meta.inlineChat)?.combinedSectionArea
+  useEffect(() => {
+    originalHandleRef.current?.dismissOffer()
+    originalHandleRef.current?.syncInlineChatAvailability()
+    modifiedHandleRef.current?.dismissOffer()
+    modifiedHandleRef.current?.syncInlineChatAvailability()
+  }, [
+    meta.relativePath,
+    meta.originalRelativePath,
+    meta.worktreeId,
+    meta.viewStateId,
+    meta.sectionKey,
+    meta.effectiveDiffLayout,
+    meta.modifiedRequireProvenLiveDraft,
+    originalFileId,
+    modifiedFileId,
+    originalRuntimeEnvId,
+    modifiedRuntimeEnvId,
+    originalDisabled,
+    modifiedDisabled,
+    originalCombinedArea,
+    modifiedCombinedArea
+  ])
 }

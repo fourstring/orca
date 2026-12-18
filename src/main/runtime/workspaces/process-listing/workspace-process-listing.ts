@@ -1,4 +1,5 @@
 import type { StructuredAgentSessionHostRequest } from '../../agent-session/installation/structured-agent-session-runtime'
+import type { OrcaRuntimeService } from '../../orca-runtime'
 import { backfillInstalledBotBackgroundChats } from '../../../bots/bot-background-chat-backfill'
 import { getRepoHostIdentityForParts } from '../../../../shared/repository/repo-host-identity'
 import { createRepoRowExecutionHostLookup } from '../../../../shared/execution-host/worktree-execution-host-resolution'
@@ -217,8 +218,15 @@ export abstract class OrcaRuntimeWithGetWorktreePs extends RuntimeChatWorkerEven
   async ensureStructuredAgentSessionHost(
     request?: StructuredAgentSessionHostRequest
   ): Promise<void> {
-    const { ensureRuntimeStructuredAgentSessionHost } =
-      await import('../../agent-session/installation/runtime-structured-agent-session-bootstrap')
+    const [
+      { ensureRuntimeStructuredAgentSessionHost },
+      { getInlineChatService, bindInlineChatServiceIfSessionsPresent }
+    ] = await Promise.all([
+      import('../../agent-session/installation/runtime-structured-agent-session-bootstrap'),
+      import('../../../inline-chat/inline-chat-service-registry')
+    ])
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: OrcaRuntimeService is the sole concrete subclass of OrcaRuntimeWithGetWorktreePs.
+    const runtime = this as unknown as OrcaRuntimeService
     await ensureRuntimeStructuredAgentSessionHost(
       {
         legacySessionTabIds: this.legacyStructuredSessionTabIds,
@@ -275,10 +283,12 @@ export abstract class OrcaRuntimeWithGetWorktreePs extends RuntimeChatWorkerEven
         // Gives installed bots' older background chats their rows once the chat host is up.
         backfillBotBackgroundChats: () =>
           backfillInstalledBotBackgroundChats(() => this.wiredBots()),
-        redriveRestoredStructuredMail: () => this.redriveRestoredStructuredMail()
+        redriveRestoredStructuredMail: () => this.redriveRestoredStructuredMail(),
+        getInlineChatTurnContext: () => getInlineChatService(runtime).getTurnContext()
       },
       request
     )
+    bindInlineChatServiceIfSessionsPresent(runtime)
     // Starts watches not yet running once the host has served: a failed first start or a teardown retries here.
     this.startPullRequestWatches()
   }

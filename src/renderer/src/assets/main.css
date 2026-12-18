@@ -220,6 +220,10 @@
   --color-git-graph-lane-5: var(--git-graph-lane-5);
   --color-annotation-highlight: var(--annotation-highlight);
   --color-search-match: var(--markdown-search-match);
+  --color-inline-chat-highlight: var(--inline-chat-highlight);
+  --color-inline-chat-highlight-active: var(--inline-chat-highlight-active);
+  --color-inline-chat-pending-dot: var(--inline-chat-pending-dot);
+  --color-inline-chat-block-border: var(--inline-chat-block-border);
   --shadow-floating: 0 10px 24px rgb(0 0 0 / 0.18);
   --shadow-notice: var(--notice-shadow);
   --radius-sm: calc(var(--radius) * 0.6);
@@ -402,6 +406,10 @@
   --annotation-highlight: #f59e0b;
   --markdown-search-match: #facc15;
   --markdown-search-match-active: #fb923c;
+  --inline-chat-highlight: color-mix(in srgb, var(--ai-action-accent) 16%, transparent);
+  --inline-chat-highlight-active: color-mix(in srgb, var(--ai-action-accent) 30%, transparent);
+  --inline-chat-pending-dot: color-mix(in srgb, var(--agent-question) 92%, var(--foreground));
+  --inline-chat-block-border: color-mix(in srgb, var(--ai-action-accent) 45%, transparent);
   /* Split dividers must clear 3:1 against --card even before hover; --border is too faint. */
   --split-divider: #868690;
   --split-divider-hover: #71717a;
@@ -560,6 +568,10 @@
   --annotation-highlight: #fbbf24;
   --markdown-search-match: #facc15;
   --markdown-search-match-active: #fb923c;
+  --inline-chat-highlight: color-mix(in srgb, var(--ai-action-accent) 22%, transparent);
+  --inline-chat-highlight-active: color-mix(in srgb, var(--ai-action-accent) 36%, transparent);
+  --inline-chat-pending-dot: color-mix(in srgb, var(--agent-question) 95%, var(--foreground));
+  --inline-chat-block-border: color-mix(in srgb, var(--ai-action-accent) 52%, transparent);
   /* Brighter than terminal defaults so the always-visible line clears 3:1 on `--card`. */
   --split-divider: #71717a;
   --split-divider-hover: #a1a1aa;
@@ -5095,4 +5107,118 @@ body[data-tab-create-menu-open] [data-contextual-tour-overlay='workspace-agent-s
 /* Holding Alt fades the browser annotate palette so the page under it can be picked; its own tooltips go too. */
 :root[data-browser-annotate-see-through] [data-annotate-palette-tooltip] {
   display: none;
+}
+
+/* Inline Chat anchor highlights across Monaco, ProseMirror, CSS Custom Highlight API, and block fallbacks. */
+.monaco-editor .inline-chat-anchor-highlight,
+.inline-chat-anchor-highlight {
+  background: var(--inline-chat-highlight);
+  border-radius: 2px;
+}
+
+.monaco-editor .inline-chat-anchor-highlight-active,
+.inline-chat-anchor-highlight-active {
+  background: var(--inline-chat-highlight-active);
+  border-radius: 2px;
+}
+
+::highlight(orca-inline-chat) {
+  background-color: var(--inline-chat-highlight);
+  color: inherit;
+}
+
+::highlight(orca-inline-chat-active) {
+  background-color: var(--inline-chat-highlight-active);
+  color: inherit;
+}
+
+[data-inline-chat-block-anchor] {
+  outline: 1.5px solid var(--inline-chat-block-border);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+[data-inline-chat-block-anchor='active'] {
+  outline-color: var(--inline-chat-block-border);
+  background-color: var(--inline-chat-highlight-active);
+  box-shadow: 0 0 0 2px var(--inline-chat-highlight-active);
+}
+
+.monaco-editor .orca-inline-chat-glyph-lane-spacer {
+  pointer-events: none;
+}
+
+.orca-markdown-chat-rail {
+  position: absolute;
+  inset: 0 6px auto auto;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.orca-markdown-chat-rail .orca-inline-chat-glyph-badge {
+  right: 0;
+}
+
+.orca-inline-chat-glyph-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+  overflow: hidden;
+}
+
+.orca-inline-chat-glyph-badge {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--ai-action-accent) 42%, var(--border));
+  background: color-mix(in srgb, var(--ai-action-accent) 16%, var(--editor-surface));
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+  user-select: none;
+  transition:
+    background-color 100ms ease,
+    border-color 100ms ease;
+}
+
+.orca-inline-chat-glyph-badge:hover {
+  background: color-mix(in srgb, var(--ai-action-accent) 26%, var(--editor-surface));
+  border-color: color-mix(in srgb, var(--ai-action-accent) 62%, var(--border));
+}
+
+.orca-inline-chat-glyph-badge:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.orca-inline-chat-glyph-badge.orca-inline-chat-glyph-badge-active,
+.orca-inline-chat-glyph-badge.orca-inline-chat-glyph-badge-active:hover {
+  background: var(--inline-chat-highlight-active);
+  border-color: var(--inline-chat-block-border);
+}
+
+.orca-inline-chat-glyph-badge-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--inline-chat-pending-dot);
+  box-shadow: 0 0 0 1.5px var(--editor-surface);
+  pointer-events: none;
+}
+
+.orca-inline-chat-glyph-badge[data-inline-chat-pending='working']
+  .orca-inline-chat-glyph-badge-dot {
+  background: var(--ai-action-accent);
 }

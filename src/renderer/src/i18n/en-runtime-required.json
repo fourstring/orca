@@ -3595,6 +3595,10 @@
       "textMatchCount_other": "{{count}} text matches"
     }
   },
+  "inlineChat": {
+    "threadCount_one": "{{count}} thread",
+    "threadCount_other": "{{count}} threads"
+  },
   "jira": {
     "workspace": {
       "linkedCount_one": "{{count}} workspace linked to {{key}}",

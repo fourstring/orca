@@ -174,7 +174,10 @@ export async function structuredAgentSessionWorkingAtStop(input: {
   session: WorkingCandidateSession | undefined
   getRecord: (
     sessionId: string
-  ) => Pick<AgentSessionRecord, 'providerHandleChain' | 'providerContextBoundary'> | null
+  ) => Pick<
+    AgentSessionRecord,
+    'providerHandleChain' | 'providerContextBoundary' | 'purpose'
+  > | null
   childWork: (sessionId: string) => readonly AgentChildWorkView[] | undefined
   /** Include unrecorded live work rejected by bounded storage. */
   childWorkOpen: (sessionId: string) => boolean
@@ -183,7 +186,7 @@ export async function structuredAgentSessionWorkingAtStop(input: {
   now: number
 }): Promise<AgentSessionResumeMarker | null> {
   const { sessionId, session } = input
-  if (!session?.child) {
+  if (!session?.child || input.getRecord(sessionId)?.purpose === 'inline-chat') {
     return null
   }
   const child = session.child
@@ -201,6 +204,9 @@ export async function structuredAgentSessionWorkingAtStop(input: {
   )
   const childWork = input.childWork(sessionId)
   const record = input.getRecord(sessionId)
+  if (record?.purpose === 'inline-chat') {
+    return null
+  }
   // Trust the host’s own live child generation, never a restored lease.
   const itemsById = new Map(snapshot.items.map((item) => [item.itemId, item]))
   const fences = new Map(snapshot.itemFences)

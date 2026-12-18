@@ -26451,7 +26451,8 @@
       "botItemBack": "返回項目",
       "botItemPrevious": "上一個項目",
       "botItemNext": "下一個項目",
-      "pageSearch": "搜尋此頁面"
+      "pageSearch": "搜尋此頁面",
+      "editorOpenInlineChat": "開啟快捷聊天"
     },
     "group": {
       "global": "全域",
@@ -30813,6 +30814,54 @@
       "timedOut": "目標視窗回應逾時，請重試。",
       "sidebarWindowUnavailable": "獨立的側邊欄視窗已關閉。",
       "moveFailed": "無法將此分頁移動到另一個視窗。"
+    }
+  },
+  "inlineChat": {
+    "openAction": "快捷聊天",
+    "openTooltip": "針對此選取範圍向代理程式提問",
+    "shortcutTitle": "開啟快捷聊天",
+    "shortcutDescription": "開啟錨定至目前編輯器選取範圍的快捷聊天",
+    "newThread": "新增對話串",
+    "renameThread": "重新命名對話串",
+    "renamePlaceholder": "對話串標題",
+    "deleteThread": "刪除對話串",
+    "deleteAnchor": "刪除錨點",
+    "deleteRefused": "請等待目前回合完成後再刪除。",
+    "threadCount_other": "{{count}} 個對話串",
+    "noThreads": "尚無快捷聊天",
+    "fromCommit": "來自 {{sha}}",
+    "close": "關閉",
+    "minimize": "最小化",
+    "unanchoredBanner": "此錨點無法對應到目前的檔案。",
+    "foreignWorktreeBanner": "此對話建立於其他工作區，回覆將附帶原對話的唯讀內容。",
+    "branchInWorkspaceAction": "於此工作區建立分支對話",
+    "noApprovalSupportBadge": "無工具核准",
+    "noApprovalSupportWarning": "此代理程式在快捷聊天中不支援互動式工具核准。",
+    "renameLookupTimedOut": "重新命名追蹤逾時，部分較早的檔案移動可能未顯示。",
+    "renameLimitExceeded": "變更檔案過多，無法追蹤所有重新命名。",
+    "largeDiffDisabled": "快捷聊天無法在已截斷的大型 Diff 中使用。",
+    "drawerTitle": "快捷聊天",
+    "anchoredGroup": "已錨定",
+    "unanchoredGroup": "失錨聊天",
+    "originalDeletedGroup": "原版 / 已刪除行",
+    "includeOtherBranchesToggle": "包含其他分支",
+    "reanchorAction": "重新錨定至選取範圍",
+    "reanchorNoSelectionHint": "請在編輯器中選取程式碼行以重新錨定此聊天。",
+    "drawerOpenAction": "開啟",
+    "switchToSideBySideHint": "切換至並排 Diff 檢視以查看行內醒目提示",
+    "originalPathLabel": "原路徑 {{path}}",
+    "reason": {
+      "modifiedInCommit": "已在後續提交中修改",
+      "deletedInCommit": "已在後續提交中刪除",
+      "modifiedInWorkingTree": "已在工作樹中修改",
+      "commitMissing": "原提交在此儲存庫中無法取得",
+      "uncommittedModified": "自建立錨點後未提交的程式碼行已變更",
+      "folderContentChanged": "資料夾中已錨定的程式碼行內容已變更"
+    },
+    "state": {
+      "idle": "閒置",
+      "working": "處理中",
+      "waitingApproval": "等待核准"
     }
   }
 }

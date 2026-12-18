@@ -112,7 +112,15 @@ function createOwner(target: RuntimeClientTarget): OwnedStatusFeed {
     } else {
       return
     }
-    associations.observe(event)
+    // Exclude inline-chat from AI Vault association tracking while keeping `snapshot` intact.
+    if (event.type === 'snapshot') {
+      associations.observe({
+        ...event,
+        sessions: event.sessions.filter((session) => session.purpose !== 'inline-chat')
+      })
+    } else if (event.type !== 'status' || event.session.purpose !== 'inline-chat') {
+      associations.observe(event)
+    }
     // Mutate in place with a revision counter so a single rename never clones tens of thousands of entries.
     if (applyAgentSessionConversationNames(names, event)) {
       namingRevision += 1

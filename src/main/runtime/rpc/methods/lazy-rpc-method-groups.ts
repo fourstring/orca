@@ -57,16 +57,6 @@ export const DEFAULT_LAZY_RPC_METHOD_GROUPS: readonly LazyRpcMethodGroup[] = [
     { exactNames: ['network.portForward'], streamingNames: ['network.portForward'] }
   ),
   prefixRpcMethodGroup(
-    [],
-    async () => (await import('./host-management/recipe-vm-wake')).RECIPE_VM_WAKE_METHODS,
-    { exactNames: ['runtimeEnvironment.wakeRecipeVm'] }
-  ),
-  prefixRpcMethodGroup(
-    [],
-    async () => (await import('./host-management/environment-doctor')).ENVIRONMENT_DOCTOR_METHODS,
-    { exactNames: ['environment.doctor'] }
-  ),
-  prefixRpcMethodGroup(
     ['managedRuntime.'],
     async () =>
       (await import('./host-management/managed-runtime-install')).MANAGED_RUNTIME_INSTALL_METHODS,
@@ -190,6 +180,11 @@ export const DEFAULT_LAZY_RPC_METHOD_GROUPS: readonly LazyRpcMethodGroup[] = [
     ['nativeChat.'],
     async () => (await import('./native-chat/native-chat')).NATIVE_CHAT_METHODS,
     { streamingNames: ['nativeChat.subscribe'] }
+  ),
+  prefixRpcMethodGroup(
+    ['inlineChat.'],
+    async () => (await import('./inline-chat/inline-chat-methods')).INLINE_CHAT_METHODS,
+    { streamingNames: ['inlineChat.subscribe'] }
   ),
   prefixRpcMethodGroup(
     [],

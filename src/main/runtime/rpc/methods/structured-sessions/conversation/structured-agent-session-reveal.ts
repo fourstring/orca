@@ -7,6 +7,7 @@ import type { StructuredSessionWorkspaceRemovedDetails } from '../../../../../..
 // Unlike ensure, read workspace/provider from host state so callers cannot redirect publication.
 
 import {
+  agentSessionRefusalError,
   agentSessionRefusalFromReference,
   isAgentSessionRefusalError,
   isAgentSessionWireRefusalCode
@@ -55,6 +56,11 @@ export const STRUCTURED_AGENT_SESSION_REVEAL_METHODS = [
       let revealed: StructuredAgentSessionReveal
       try {
         const host = requireStructuredHost(ctx)
+        if (host.deps.store.getConversation(params.sessionId)?.purpose === 'inline-chat') {
+          throw agentSessionRefusalError('agent_session_identity_required', {
+            reason: 'recordMissing'
+          })
+        }
         requireStructuredAgentAudience(ctx, host.sessionAgent(params.sessionId) ?? '')
         revealed = await host.revealSession(params.sessionId)
       } catch (error) {
@@ -95,6 +101,7 @@ export const STRUCTURED_AGENT_SESSION_REVEAL_METHODS = [
         const record = host.deps.store.getConversation(revealed.sessionId)
         if (
           !record ||
+          record.purpose === 'inline-chat' ||
           record.location.workspaceId !== revealed.workspaceId ||
           record.provider !== revealed.agent
         ) {

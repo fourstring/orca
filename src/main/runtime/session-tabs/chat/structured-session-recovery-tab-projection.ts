@@ -114,7 +114,10 @@ export function collectVisibleLocalStructuredSessions(
     const record = host.isSessionTabVisible(sessionId)
       ? host.deps.store.getConversation(sessionId)
       : null
-    if (record?.location.executionHostId === LOCAL_EXECUTION_HOST_ID) {
+    if (
+      record?.purpose !== 'inline-chat' &&
+      record?.location.executionHostId === LOCAL_EXECUTION_HOST_ID
+    ) {
       rows.push({
         sessionId,
         workspaceId: record.location.workspaceId,

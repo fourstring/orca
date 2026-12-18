@@ -31,6 +31,9 @@ export function addBotChatTreeSessions(
   let place: ((sessionId: string) => SessionTabPlace) | undefined
   for (const sessionId of entry.addedSessions) {
     const record = reader.getRecord(sessionId)
+    if (record?.purpose === 'inline-chat') {
+      continue
+    }
     if (
       !record ||
       entry.stamps.has(sessionId) ||
@@ -121,10 +124,24 @@ export function markBotChatTreeRecordChanges(
   touched: Set<string>
 ): void {
   for (const { sessionId, before, after } of changes) {
+    let isInlineChat: boolean | undefined
     for (const workspace of new Set([before, after])) {
       const botId = workspace === undefined ? undefined : botOfHome.get(workspace)
-      const entry = botId ? entries.get(botId) : undefined
       if (!botId) {
+        continue
+      }
+      const entry = entries.get(botId)
+      if (isInlineChat === undefined) {
+        isInlineChat = reader?.getRecord(sessionId)?.purpose === 'inline-chat'
+      }
+      if (
+        (isInlineChat && !entry?.stamps.has(sessionId)) ||
+        (after === undefined &&
+          entry &&
+          !entry.full &&
+          !entry.stamps.has(sessionId) &&
+          !entry.addedSessions.has(sessionId))
+      ) {
         continue
       }
       if (entry && before !== after) {

@@ -26,36 +26,35 @@ import type {
   StructuredCommandDetailSlot
 } from '../command-details/structured-command-detail-slots'
 
+type Subject = AgentStatusStructuredSessionSubject
+type Deps = StructuredAgentSessionStatusFeedDeps
+
 export type StructuredCommandDetailRecord = {
   record: AgentChildWorkRecord
   slot: StructuredCommandDetailSlot | undefined
 }
 
 export type StructuredAgentSessionStatusPublisher = {
-  publish: (
-    summary: AgentSessionStatusSummary,
-    subject: AgentStatusStructuredSessionSubject
-  ) => void
-  forget: (subject: AgentStatusStructuredSessionSubject) => void
+  publish: (summary: AgentSessionStatusSummary, subject: Subject) => void
+  forget: (subject: Subject) => void
 }
 
 export type StructuredAgentSessionStatusSink = StructuredAgentSessionStatusPublisher & {
   withSavedStatusGroup?: (visit: (sink: StructuredAgentSessionStatusPublisher) => void) => void
-  /** Address evidence by the parent row’s landed subject. */
-  /** `authority`: only a current bound Codex producer at the conversation's owner fence. */
+  /** Address evidence by the parent row’s landed subject; `authority` requires a current bound Codex producer at the owner fence. */
   publishChildWork?: (
-    subject: AgentStatusStructuredSessionSubject,
+    subject: Subject,
     evidence: AgentChildWorkEvidence[],
     provider: AgentSessionRecord['provider'],
     authority?: StructuredChildWorkAuthority
   ) => AgentChildWorkReconcileOutcome | null | void
-  readChildWork?: (subject: AgentStatusStructuredSessionSubject) => AgentChildWorkView[]
+  readChildWork?: (subject: Subject) => AgentChildWorkView[]
   /** Includes host-only facts omitted from views. */
-  readChildWorkRecords?: (subject: AgentStatusStructuredSessionSubject) => AgentChildWorkRecord[]
-  readChildWorkHandles?: (subject: AgentStatusStructuredSessionSubject) => ReadonlySet<string>
+  readChildWorkRecords?: (subject: Subject) => AgentChildWorkRecord[]
+  readChildWorkHandles?: (subject: Subject) => ReadonlySet<string>
   /** One child of this exact parent by its indexed ID, with its private exact command if any. */
   readCommandDetail?: (
-    subject: AgentStatusStructuredSessionSubject,
+    subject: Subject,
     childWorkId: string
   ) => StructuredCommandDetailRecord | null
 }
@@ -67,7 +66,7 @@ export type CapturedChildWorkStops = {
 
 /** Retain addresses through record removal for final callbacks. */
 export class StructuredAgentSessionStatusOwnership {
-  private readonly subjects = new Map<string, AgentStatusStructuredSessionSubject>()
+  private readonly subjects = new Map<string, Subject>()
   // Retain failed-publish addresses for cleanup, but only returned publication proves landing.
   private readonly landed = new Set<string>()
   private readonly open = new StructuredAgentSessionOpenChildWork()
@@ -75,15 +74,13 @@ export class StructuredAgentSessionStatusOwnership {
   /** The producer authority of the delivery being admitted right now, in this same stack only. */
   private authority: StructuredChildWorkAuthority | undefined
 
-  constructor(
-    private readonly deps: () => Pick<
-      StructuredAgentSessionStatusFeedDeps,
-      'statusSink' | 'onSubjectForgotten'
-    >
-  ) {}
+  constructor(private readonly deps: () => Pick<Deps, 'statusSink' | 'onSubjectForgotten'>) {}
 
   private readonly sink = (): StructuredAgentSessionStatusSink | undefined =>
     this.deps().statusSink?.()
+
+  private readonly landedSubject = (sessionId: string): Subject | undefined =>
+    this.landed.has(sessionId) ? this.subjects.get(sessionId) : undefined
 
   matchesLocation(sessionId: string, location: AgentSessionExecutionLocation): boolean {
     const subject = this.subjects.get(sessionId)
@@ -101,7 +98,11 @@ export class StructuredAgentSessionStatusOwnership {
     location?: AgentSessionExecutionLocation,
     sink: StructuredAgentSessionStatusPublisher | undefined = this.sink()
   ): void {
-    if (!sink || (!location && !this.subjects.has(summary.sessionId))) {
+    if (
+      summary.purpose === 'inline-chat' ||
+      !sink ||
+      (!location && !this.subjects.has(summary.sessionId))
+    ) {
       return
     }
     const subject = location
@@ -147,22 +148,25 @@ export class StructuredAgentSessionStatusOwnership {
     sessionId: string,
     location: AgentSessionExecutionLocation,
     provider: AgentSessionRecord['provider'],
-    now: number
+    now: number,
+    purpose?: AgentSessionRecord['purpose']
   ): void {
-    if (!this.matchesLocation(sessionId, location)) {
-      this.publish(
-        {
-          sessionId,
-          workspaceId: location.workspaceId,
-          agent: provider,
-          status: null,
-          latestPrompt: '',
-          runtimePermission: null,
-          updatedAt: now
-        },
-        location
-      )
+    if (purpose === 'inline-chat' || this.matchesLocation(sessionId, location)) {
+      return
     }
+    this.publish(
+      {
+        sessionId,
+        workspaceId: location.workspaceId,
+        agent: provider,
+        ...(purpose ? { purpose } : {}),
+        status: null,
+        latestPrompt: '',
+        runtimePermission: null,
+        updatedAt: now
+      },
+      location
+    )
   }
 
   publishChildWorkAfterWrites(
@@ -178,9 +182,14 @@ export class StructuredAgentSessionStatusOwnership {
     }
     this.observeChildWork(sessionId, evidence)
     const apply = (boundFence?: number) => {
-      if (deps.sessions.get(sessionId) === session && !deps.rowRetired?.(sessionId)) {
+      if (deps.sessions.get(sessionId) !== session || deps.rowRetired?.(sessionId)) {
+        return
+      }
+      const { location, provider } = session.params
+      const conversation = deps.getConversation(sessionId)
+      if (conversation?.purpose !== 'inline-chat') {
         try {
-          this.establish(sessionId, session.params.location, session.params.provider, deps.now())
+          this.establish(sessionId, location, provider, deps.now(), conversation?.purpose)
         } catch (error) {
           deps.logger.warn('status sink publish failed', {
             scope: 'status-sink-publish',
@@ -188,22 +197,20 @@ export class StructuredAgentSessionStatusOwnership {
             error
           })
         }
-        // Never stamp a fence on an unfenced, synthetic, replaced or late producer callback.
-        const ownerFence = deps.getConversation(sessionId)?.currentFence
-        const authority =
-          boundFence !== undefined &&
-          boundFence > 0 &&
-          session.params.provider === 'codex' &&
-          ownerFence === boundFence &&
-          this.matchesLocation(sessionId, session.params.location)
-            ? { fence: boundFence }
-            : undefined
-        this.authority = authority
-        try {
-          publish(session)
-        } finally {
-          this.authority = undefined
-        }
+      }
+      // Never stamp a fence on an unfenced, synthetic, replaced or late producer callback.
+      this.authority =
+        boundFence !== undefined &&
+        boundFence > 0 &&
+        provider === 'codex' &&
+        conversation?.currentFence === boundFence &&
+        this.matchesLocation(sessionId, location)
+          ? { fence: boundFence }
+          : undefined
+      try {
+        publish(session)
+      } finally {
+        this.authority = undefined
       }
     }
     if (producer?.publishChildWork) {
@@ -222,11 +229,10 @@ export class StructuredAgentSessionStatusOwnership {
     evidence: AgentChildWorkEvidence[],
     provider: AgentSessionRecord['provider']
   ): void {
-    const subject = this.subjects.get(sessionId)
-    if (!subject || !this.landed.has(sessionId)) {
-      return
+    const subject = this.landedSubject(sessionId)
+    if (subject) {
+      this.sink()?.publishChildWork?.(subject, evidence, provider, this.authority)
     }
-    this.sink()?.publishChildWork?.(subject, evidence, provider, this.authority)
   }
 
   admitChildWork(
@@ -260,10 +266,9 @@ export class StructuredAgentSessionStatusOwnership {
 
   /** Capture lifetimes before provider awaits so Stop cannot close replacement runs. */
   captureChildWorkStops(sessionId: string, handleIds: readonly string[]): CapturedChildWorkStops {
-    const captured = new Map<string, ChildWorkLifetimeToken | undefined>()
-    for (const handleId of handleIds) {
-      captured.set(handleId, this.open.capture(sessionId, handleId))
-    }
+    const captured = new Map<string, ChildWorkLifetimeToken | undefined>(
+      handleIds.map((handleId) => [handleId, this.open.capture(sessionId, handleId)])
+    )
     return {
       current: (handleId) =>
         captured.has(handleId) && this.open.matches(sessionId, handleId, captured.get(handleId)),
@@ -294,31 +299,27 @@ export class StructuredAgentSessionStatusOwnership {
     if (!read) {
       return true
     }
-    const subject = this.subjects.get(sessionId)
-    const recorded = subject && this.landed.has(sessionId) ? read(subject) : new Set<string>()
+    const subject = this.landedSubject(sessionId)
+    const recorded = subject ? read(subject) : new Set<string>()
     return [...open].some((handleId) => !recorded.has(handleId))
   }
 
   /** No parent landing means no stored children to read. */
   readChildWork(sessionId: string): AgentChildWorkView[] | undefined {
-    const subject = this.subjects.get(sessionId)
-    return subject && this.landed.has(sessionId) ? this.sink()?.readChildWork?.(subject) : undefined
+    const subject = this.landedSubject(sessionId)
+    return subject ? this.sink()?.readChildWork?.(subject) : undefined
   }
 
   readChildWorkRecords(sessionId: string): AgentChildWorkRecord[] | undefined {
-    const subject = this.subjects.get(sessionId)
-    return subject && this.landed.has(sessionId)
-      ? this.sink()?.readChildWorkRecords?.(subject)
-      : undefined
+    const subject = this.landedSubject(sessionId)
+    return subject ? this.sink()?.readChildWorkRecords?.(subject) : undefined
   }
 
   /** No parent landing means no stored child to read. */
   readCommandDetail(sessionId: string, childWorkId: string): StructuredCommandDetailRecord | null {
-    const subject = this.subjects.get(sessionId)
+    const subject = this.landedSubject(sessionId)
     try {
-      return subject && this.landed.has(sessionId)
-        ? (this.sink()?.readCommandDetail?.(subject, childWorkId) ?? null)
-        : null
+      return subject ? (this.sink()?.readCommandDetail?.(subject, childWorkId) ?? null) : null
     } catch {
       // An unreadable store proves nothing: no exact command.
       return null

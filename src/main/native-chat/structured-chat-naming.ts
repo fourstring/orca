@@ -65,6 +65,9 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
     return !!record && contextId(record) === context
   }
   const applicable = (request: NamingRequest) => {
+    if (request.record.purpose === 'inline-chat') {
+      return false
+    }
     const store = deps.getStore()
     return (
       !!store &&
@@ -264,7 +267,7 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
     },
     regenerate: (sessionId) => {
       const record = deps.getStore()?.getRecord(sessionId)
-      if (!record) {
+      if (!record || record.purpose === 'inline-chat') {
         return false
       }
       work.run(record, false)
@@ -286,7 +289,12 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
         onApplied?.(record)
       }
       // A released name is earned back from the chat's content, as any chat's is.
-      if (applied && write === 'release' && deps.getSettings().nativeChatAutoName !== false) {
+      if (
+        applied &&
+        write === 'release' &&
+        record.purpose !== 'inline-chat' &&
+        deps.getSettings().nativeChatAutoName !== false
+      ) {
         work.run(record, false)
       }
       return { name: record.conversationName ?? null, applied }

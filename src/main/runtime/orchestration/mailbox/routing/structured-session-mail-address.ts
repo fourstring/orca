@@ -42,7 +42,7 @@ export function lookupOrcaAgentSession(
 ): OrcaAgentSessionLookup {
   const record = store.getRecord(id)
   if (record) {
-    return { kind: 'found', record }
+    return record.purpose === 'inline-chat' ? { kind: 'unknown' } : { kind: 'found', record }
   }
   // The store's commit-kept alias index answers without walking the history.
   const owner = store.providerAliasOwner
@@ -52,7 +52,9 @@ export function lookupOrcaAgentSession(
         .find((candidate) =>
           candidate.providerHandleChain.some(({ handle }) => handle.nativeId === id)
         )?.sessionId ?? null)
-  return owner ? { kind: 'provider-id', orcaSessionId: owner } : { kind: 'unknown' }
+  return owner && store.getRecord(owner)?.purpose !== 'inline-chat'
+    ? { kind: 'provider-id', orcaSessionId: owner }
+    : { kind: 'unknown' }
 }
 
 export type StructuredSessionMailReach =
@@ -93,13 +95,21 @@ export function sessionTabPlaceCheck(
 ): (id: string) => SessionTabPlace {
   const retired = store.isSessionTabRetired
   const visible = retired ? undefined : store.getVisibleSessionTabIndex?.()
+  const legacyAllTabbed = !retired && !visible?.present
   const tabbed = retired
     ? (id: string) => !retired(id)
     : visible?.present
       ? (id: string) => visible.sessionIds.includes(id)
       : () => true
-  return (id) =>
-    tabbed(id) ? 'tab' : store.isSessionInBackground?.(id) === true ? 'background' : 'closed'
+  return (id) => {
+    if (tabbed(id)) {
+      return legacyAllTabbed && store.getRecord(id)?.purpose === 'inline-chat' ? 'closed' : 'tab'
+    }
+    return store.isSessionInBackground?.(id) === true &&
+      store.getRecord(id)?.purpose !== 'inline-chat'
+      ? 'background'
+      : 'closed'
+  }
 }
 
 function sessionTabVisibility(
@@ -164,6 +174,9 @@ export function deriveStructuredSessionMailReach(
     return { kind: 'other-host' }
   }
   const live = running.record
+  if (live.purpose === 'inline-chat') {
+    return { kind: 'ended', reason: 'closed' }
+  }
   if (isOrcaSessionId(live.sessionId) && !addressable(live.sessionId)) {
     // Lost worker identity cannot act through the caller resolver and therefore cannot read mail.
     return { kind: 'ended', reason: 'worker-identity-lost' }

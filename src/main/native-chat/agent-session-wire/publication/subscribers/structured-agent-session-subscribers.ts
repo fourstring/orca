@@ -49,6 +49,7 @@ export class AgentSessionSubscribers {
     fail: (subscriber, error) => this.fail(subscriber, error)
   })
   private readonly bySession = new Map<string, Map<string, Subscriber>>()
+  private readonly countListeners = new Set<(sessionId: string, count: number) => void>()
   private readonly forkMarkers = new ForkMarkerSubscriptions(
     () => this.deliveryPort(),
     (id) => this.subscribers(id),
@@ -106,6 +107,11 @@ export class AgentSessionSubscribers {
     return this.bySession.get(sessionId)?.size ?? 0
   }
 
+  onCountChanged = (listener: (sessionId: string, count: number) => void): (() => void) => {
+    this.countListeners.add(listener)
+    return () => this.countListeners.delete(listener)
+  }
+
   open(
     input: AgentSessionSubscribeInput & { journal: AgentSessionJournal; fence: number }
   ): () => void {
@@ -127,6 +133,9 @@ export class AgentSessionSubscribers {
     }
     session.set(input.id, subscriber)
     this.bySession.set(input.sessionId, session)
+    if (!replaced) {
+      this.notifyCountChanged(input.sessionId, session.size)
+    }
     liveText.noteLiveTextReadersChanged(session)
     this.viewerShows.watch(subscriber, input.onLiveTextShown)
 
@@ -294,12 +303,28 @@ export class AgentSessionSubscribers {
   private drop(subscriber: Subscriber): void {
     this.lanes.clear(subscriber)
     const session = this.bySession.get(subscriber.sessionId)
-    session?.delete(subscriber.id)
+    const deleted = session?.delete(subscriber.id) ?? false
     liveText.noteLiveTextReadersChanged(session)
     if (session?.size === 0) {
       this.bySession.delete(subscriber.sessionId)
       this.forkMarkers.delete(subscriber)
     }
+    if (deleted) {
+      this.notifyCountChanged(subscriber.sessionId, this.subscriberCount(subscriber.sessionId))
+    }
     this.promptSuggestions.reconcile(subscriber.sessionId)
+  }
+
+  private notifyCountChanged(sessionId: string, count: number): void {
+    if (this.countListeners.size === 0) {
+      return
+    }
+    for (const listener of Array.from(this.countListeners)) {
+      try {
+        listener(sessionId, count)
+      } catch {
+        // Observer errors must not disrupt subscriber lifecycle.
+      }
+    }
   }
 }

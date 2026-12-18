@@ -27184,7 +27184,8 @@
       "botItemPrevious": "Item anterior",
       "botItemNext": "Próximo item",
       "pageSearch": "Buscar nesta página",
-      "botItemBack": "Voltar aos itens"
+      "botItemBack": "Voltar aos itens",
+      "editorOpenInlineChat": "Abrir chat rápido"
     },
     "group": {
       "global": "Global",
@@ -32094,5 +32095,55 @@
     "itemNeedsYou": "Precisa de você",
     "accessContextExpires": "Solicitação de acesso · {{source}} · Expira em {{left}}",
     "toDo": "A fazer"
+  },
+  "inlineChat": {
+    "openAction": "Chat rápido",
+    "openTooltip": "Perguntar a um agente sobre esta seleção",
+    "shortcutTitle": "Abrir chat rápido",
+    "shortcutDescription": "Abrir um chat rápido ancorado à seleção atual do editor",
+    "newThread": "Novo tópico",
+    "renameThread": "Renomear tópico",
+    "renamePlaceholder": "Título do tópico",
+    "deleteThread": "Excluir tópico",
+    "deleteAnchor": "Excluir âncora",
+    "deleteRefused": "Aguarde o término do turno ativo antes de excluir.",
+    "threadCount_one": "{{count}} tópico",
+    "threadCount_other": "{{count}} tópicos",
+    "threadCount_many": "{{count}} tópicos",
+    "noThreads": "Ainda não há chats rápidos",
+    "fromCommit": "De {{sha}}",
+    "close": "Fechar",
+    "minimize": "Minimizar",
+    "unanchoredBanner": "Não foi possível corresponder esta âncora ao arquivo atual.",
+    "foreignWorktreeBanner": "Iniciado em outro espaço de trabalho. As respostas são contexto somente leitura da conversa original.",
+    "branchInWorkspaceAction": "Ramificar neste espaço de trabalho",
+    "noApprovalSupportBadge": "Sem aprovações de ferramentas",
+    "noApprovalSupportWarning": "Este agente é executado sem aprovações interativas de ferramentas no chat rápido.",
+    "renameLookupTimedOut": "A busca por renomeações atingiu o tempo limite. Algumas movimentações antigas de arquivos podem não ser exibidas.",
+    "renameLimitExceeded": "Muitos arquivos alterados para rastrear todas as renomeações.",
+    "largeDiffDisabled": "O chat rápido não está disponível em diffs grandes truncados.",
+    "drawerTitle": "Chats rápidos",
+    "anchoredGroup": "Ancorados",
+    "unanchoredGroup": "Desancorados",
+    "originalDeletedGroup": "Original / Linhas removidas",
+    "includeOtherBranchesToggle": "Incluir outras branches",
+    "reanchorAction": "Reancorar à seleção",
+    "reanchorNoSelectionHint": "Selecione linhas no editor para reancorar este chat.",
+    "drawerOpenAction": "Abrir",
+    "switchToSideBySideHint": "Alterne para a visualização diff lado a lado para ver o destaque inline",
+    "originalPathLabel": "Originalmente {{path}}",
+    "reason": {
+      "modifiedInCommit": "Modificado em um commit posterior",
+      "deletedInCommit": "Excluído em um commit posterior",
+      "modifiedInWorkingTree": "Modificado na árvore de trabalho",
+      "commitMissing": "O commit original não está disponível neste repositório",
+      "uncommittedModified": "As linhas não confirmadas mudaram desde que a âncora foi criada",
+      "folderContentChanged": "As linhas ancoradas foram alteradas na pasta"
+    },
+    "state": {
+      "idle": "Inativo",
+      "working": "Trabalhando",
+      "waitingApproval": "Aguardando aprovação"
+    }
   }
 }

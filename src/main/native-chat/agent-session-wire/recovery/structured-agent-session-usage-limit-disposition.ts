@@ -10,6 +10,7 @@ import {
 import type { UsageLimitContinueDeps } from './structured-agent-session-usage-limit-continue-deps'
 import type { UsageLimitAccountHolds } from './structured-agent-session-usage-limit-account-hold'
 import type { UsageLimitColdCuts } from './structured-agent-session-usage-limit-cold-cuts'
+import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import type { AgentSessionStatusSummary } from '../../../../shared/agent-session/agent-session-wire'
 import { publishedUsageLimitContinue } from './structured-agent-session-usage-limit-published'
 
@@ -22,15 +23,25 @@ type OpenChats = {
   listBackgroundSessionIds(): string[]
   isSessionTabVisible(id: string): boolean
   isSessionInBackground(id: string): boolean
+  getRecord?: (id: string) => Pick<AgentSessionRecord, 'purpose'> | null
+  getConversation?: (id: string) => Pick<AgentSessionRecord, 'purpose'> | null
 }
+
+const isInlineChatSession = (store: OpenChats, id: string): boolean =>
+  (store.getRecord?.(id) ?? store.getConversation?.(id))?.purpose === 'inline-chat'
 
 /** Chats still open: those with a tab, and tabless ones nobody closed (bot and worker chats). */
 export const openUsageLimitChats = (store: OpenChats): string[] => [
-  ...new Set([...store.listVisibleSessionIds(), ...store.listBackgroundSessionIds()])
+  ...new Set(
+    [...store.listVisibleSessionIds(), ...store.listBackgroundSessionIds()].filter(
+      (id) => !isInlineChatSession(store, id)
+    )
+  )
 ]
 
 export const isUsageLimitChatOpen = (store: OpenChats, id: string): boolean =>
-  store.isSessionTabVisible(id) || store.isSessionInBackground(id)
+  (store.isSessionTabVisible(id) || store.isSessionInBackground(id)) &&
+  !isInlineChatSession(store, id)
 
 /** Everything but a reset to wait for: Orca would continue this cut once it has one. */
 export function usageLimitCutContinuable(

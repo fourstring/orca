@@ -41,3 +41,11 @@ export function journalForkStageEpochs(db: Database.Database, sessionId: string)
 export function registerJournalForkStages(db: Database.Database, owner: JournalForkStages): void {
   owners.set(db, owner)
 }
+
+export function acknowledgeJournalForkStages(db: Database.Database): void {
+  owners.get(db)?.acknowledge()
+}
+
+export function rollbackJournalForkStages(db: Database.Database): void {
+  owners.get(db)?.rollback()
+}
