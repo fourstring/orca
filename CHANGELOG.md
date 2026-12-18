@@ -2,6 +2,19 @@
 
 All notable changes to this custom build of Orca (`fourstring/orca`) are documented in this file.
 
+## [1.4.214-custom.0.6.0] - 2026-12-18
+
+### Features
+
+- **quick-chat**: Add selection-anchored Quick Chat (`快捷聊天`) across Monaco code editors, single-file and combined/Changes diff views (side-by-side and unified), Rich Markdown, Markdown Preview (standard and virtualized), and detached auxiliary windows, with gutter/inline badges, a per-file and per-section drawer, and a draggable floating conversation window.
+- **quick-chat**: Persist anchored threads in SQLite with automatic Git, working-tree, and folder-workspace re-anchoring across edits, renames, and commits (plus manual re-anchoring, cross-worktree read-only handoff/branching, and local/WSL/SSH routing).
+- **quick-chat**: Reuse Orca's native `AgentLaunchPicker` (including model, effort, and service-tier selection) when starting a Quick Chat thread, and display a collapsible, syntax-highlighted preview of the anchored selection by default in both draft and active thread views.
+
+### Bug Fixes
+
+- **lsp**: Enable semantic token highlighting across single-file and combined diff views via diff-snapshot shadow documents, hunk-mapped live workspace projection, and viewport-gated combined-diff activation.
+- **hooks**: Guard WSL UNC workspace hook YAML probes when WSL is not installed on Windows so background hook resolution no longer triggers spurious WSL console popups.
+
 ## [1.4.214-custom.0.5.2] - 2026-12-16
 
 ### Bug Fixes
