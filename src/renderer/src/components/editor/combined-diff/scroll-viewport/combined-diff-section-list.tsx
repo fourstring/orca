@@ -46,8 +46,7 @@ export function useSectionNavigation(
       if (active.current?.request === request) {
         active.current.resolve(outcome)
         active.current = null
-        // Settling a reveal request, not mirroring props: the request lives only in this hook.
-        // react-doctor-disable-next-line react-doctor/no-adjust-state-on-prop-change
+        // oxlint-disable-next-line react-doctor/no-adjust-state-on-prop-change -- Why: settles a hook-local reveal request; nothing mirrors props.
         setPending(null)
       }
     },

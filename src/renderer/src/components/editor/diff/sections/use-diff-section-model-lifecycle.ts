@@ -14,8 +14,7 @@ export function useDiffSectionModelLifecycle(params: {
 } {
   const { originalModelPath, modifiedModelPath } = params.modelPaths
   const disposeDiffModels = useCallback(() => {
-    // Must outlive unmount: Monaco detaches the models only after this commit.
-    // react-doctor-disable-next-line react-doctor/effect-needs-cleanup
+    // oxlint-disable-next-line react-doctor/effect-needs-cleanup -- Why: must outlive unmount; Monaco detaches the models only after this commit.
     window.setTimeout(() => {
       disposeUnattachedMonacoModelPaths(monaco, [originalModelPath, modifiedModelPath])
     }, 0)
