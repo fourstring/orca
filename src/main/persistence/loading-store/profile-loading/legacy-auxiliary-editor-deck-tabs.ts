@@ -38,7 +38,7 @@ export function findMatchingDeckTab(
 export function ensureOpenFilesBucket(
   session: Record<string, unknown>,
   workspaceKey: string
-): unknown[] {
+): { session: Record<string, unknown>; bucket: unknown[] } {
   const existingMap: Record<string, unknown> = isRecord(session.openFilesByWorktree)
     ? { ...session.openFilesByWorktree }
     : {}
@@ -47,8 +47,10 @@ export function ensureOpenFilesBucket(
     ? rawBucket.map((entry) => (isRecord(entry) ? { ...entry } : entry))
     : []
   existingMap[workspaceKey] = existingList
-  session.openFilesByWorktree = existingMap
-  return existingList
+  return {
+    session: { ...session, openFilesByWorktree: existingMap },
+    bucket: existingList
+  }
 }
 
 export function findExistingOpenFileIndex(
@@ -91,10 +93,10 @@ export function appendEditorTabForImportedFile(input: {
   deckTab: Tab | undefined
   slotKey: string
   hostId: ExecutionHostId
-}): void {
+}): Record<string, unknown> {
   const { session, targetWorkspaceKey, file, deckTab, slotKey, hostId } = input
   if (!isRecord(session.unifiedTabs) && !isRecord(session.tabGroups)) {
-    return
+    return session
   }
   const unifiedTabs: Record<string, unknown> = isRecord(session.unifiedTabs)
     ? { ...session.unifiedTabs }
@@ -123,7 +125,7 @@ export function appendEditorTabForImportedFile(input: {
       (tab.entityId === entityId || tab.entityId === file.filePath || tab.entityId === ownedId)
   )
   if (alreadyHasTab) {
-    return
+    return session
   }
   const usedTabIds = new Set(
     existingTabs
@@ -147,6 +149,7 @@ export function appendEditorTabForImportedFile(input: {
   const rawActiveGroupId = activeGroups[targetWorkspaceKey]
   const activeGroupId = typeof rawActiveGroupId === 'string' ? rawActiveGroupId : undefined
   let targetGroup = existingGroups.find((group) => group.id === activeGroupId) ?? existingGroups[0]
+  let createdGroupFields: Record<string, unknown> = {}
   if (!targetGroup) {
     const groupId = `aux-import-group:${targetWorkspaceKey}`
     targetGroup = {
@@ -160,9 +163,8 @@ export function appendEditorTabForImportedFile(input: {
       ? { ...session.tabGroupLayouts }
       : {}
     layouts[targetWorkspaceKey] = { type: 'leaf', groupId }
-    session.tabGroupLayouts = layouts
     activeGroups[targetWorkspaceKey] = groupId
-    session.activeGroupIdByWorktree = activeGroups
+    createdGroupFields = { tabGroupLayouts: layouts, activeGroupIdByWorktree: activeGroups }
   } else {
     targetGroup.tabOrder.push(tabId)
     if (!targetGroup.activeTabId) {
@@ -192,6 +194,10 @@ export function appendEditorTabForImportedFile(input: {
   existingTabs.push(importedTab)
   unifiedTabs[targetWorkspaceKey] = existingTabs
   tabGroups[targetWorkspaceKey] = existingGroups
-  session.unifiedTabs = unifiedTabs
-  session.tabGroups = tabGroups
+  return {
+    ...session,
+    ...createdGroupFields,
+    unifiedTabs,
+    tabGroups
+  }
 }

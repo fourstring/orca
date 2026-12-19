@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { endianness } from 'node:os'
 import {
   getProcessOutputFields,
   iterateProcessOutputLines
 } from '../../../../shared/process-observation/process-output-field-scanner'
-import { getPsProcessIdentity } from './daemon-process-identity-query'
+import { getPsProcessIdentity, getPsProcessIdentityAsync } from './daemon-process-identity-query'
 
 export const START_TIME_TOLERANCE_MS = 1_500
 
@@ -56,12 +57,49 @@ function getLinuxTicksPerSecond(): number | null {
   return cachedLinuxTicksPerSecond
 }
 
+async function getLinuxTicksPerSecondAsync(): Promise<number | null> {
+  if (cachedLinuxTicksPerSecond !== null) {
+    return cachedLinuxTicksPerSecond
+  }
+  try {
+    const ticksPerSecond = parseLinuxAuxvClkTck(await readFile('/proc/self/auxv'))
+    if (ticksPerSecond !== null) {
+      cachedLinuxTicksPerSecond = ticksPerSecond
+    }
+  } catch {
+    return null
+  }
+  return cachedLinuxTicksPerSecond
+}
+
 function getLinuxProcessStartedAtMs(pid: number): number | null {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
     const startTicks = parseLinuxProcStartTicks(stat)
     const bootTimeSeconds = parseLinuxBootTimeSeconds(readFileSync('/proc/stat', 'utf8'))
     const ticksPerSecond = getLinuxTicksPerSecond()
+    if (
+      !Number.isFinite(startTicks) ||
+      !Number.isFinite(bootTimeSeconds) ||
+      ticksPerSecond === null
+    ) {
+      return null
+    }
+    return bootTimeSeconds * 1000 + (startTicks / ticksPerSecond) * 1000
+  } catch {
+    return null
+  }
+}
+
+async function getLinuxProcessStartedAtMsAsync(pid: number): Promise<number | null> {
+  try {
+    const [stat, procStat, ticksPerSecond] = await Promise.all([
+      readFile(`/proc/${pid}/stat`, 'utf8'),
+      readFile('/proc/stat', 'utf8'),
+      getLinuxTicksPerSecondAsync()
+    ])
+    const startTicks = parseLinuxProcStartTicks(stat)
+    const bootTimeSeconds = parseLinuxBootTimeSeconds(procStat)
     if (
       !Number.isFinite(startTicks) ||
       !Number.isFinite(bootTimeSeconds) ||
@@ -106,6 +144,19 @@ export function getProcessStartedAtMs(pid: number): number | null {
   }
 
   return getPsProcessIdentity(pid)?.startedAtMs ?? null
+}
+
+export async function getProcessStartedAtMsAsync(pid: number): Promise<number | null> {
+  if (process.platform === 'linux') {
+    return getLinuxProcessStartedAtMsAsync(pid)
+  }
+
+  if (process.platform === 'win32') {
+    // Verify Windows self-reported readiness time against OS creation time asynchronously.
+    return null
+  }
+
+  return (await getPsProcessIdentityAsync(pid))?.startedAtMs ?? null
 }
 
 export function startTimeMatches(

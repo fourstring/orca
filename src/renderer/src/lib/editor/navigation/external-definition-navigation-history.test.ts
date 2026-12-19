@@ -25,6 +25,7 @@ const WORKSPACE_ROOT = '/repo'
 const SOURCE_PATH = '/repo/src/index.ts'
 const OTHER_WORKSPACE_PATH = '/repo/src/helper.ts'
 const EXTERNAL_PATH = '/usr/lib/node_modules/@types/pkg/index.d.ts'
+const FIXED_NOW_MS = 1_700_000_000_000
 
 const mockStore: { state: AppState | null } = vi.hoisted(() => ({
   state: null
@@ -61,6 +62,8 @@ describe('External read-only LSP definition navigation history (#22)', () => {
   let unregisterNavContext: (() => void) | null = null
 
   beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(FIXED_NOW_MS)
     editorNavigationHistory.clear()
     clearPendingNavigationRestore()
     resetLspExternalDefinitionAllowanceCacheForTesting()
@@ -121,6 +124,7 @@ describe('External read-only LSP definition navigation history (#22)', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     unregisterNavContext?.()
     unregisterNavContext = null
     editorNavigationHistory.clear()
@@ -151,7 +155,7 @@ describe('External read-only LSP definition navigation history (#22)', () => {
         executionHostId: LOCAL_EXECUTION_HOST_ID,
         filePath: EXTERNAL_PATH,
         token: 'ext-tok-live',
-        expiresAt: Date.now() + 60_000
+        expiresAt: FIXED_NOW_MS + 60_000
       }
     ])
 

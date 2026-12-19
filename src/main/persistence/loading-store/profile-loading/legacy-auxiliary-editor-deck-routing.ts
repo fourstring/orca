@@ -227,7 +227,7 @@ export function buildAuxiliaryHostRoutingIndex(
     }
   }
   const partitionHostByWorkspaceKey = new Map<string, ExecutionHostId>()
-  const typedHostSessions: Record<string, WorkspaceSessionState | undefined> = {}
+  const workspaceSessionsByHostId: Record<string, WorkspaceSessionState | undefined> = {}
   const rawHostSessions = isPlainRecord(rawProfile.workspaceSessionsByHostId)
     ? rawProfile.workspaceSessionsByHostId
     : {}
@@ -239,7 +239,7 @@ export function buildAuxiliaryHostRoutingIndex(
     }
     const salvaged = parseWorkspaceSessionSalvaging(session)
     if (salvaged.ok) {
-      typedHostSessions[hostId] = salvaged.value
+      workspaceSessionsByHostId[hostId] = salvaged.value
     }
     for (const key of collectSessionWorkspaceKeys(session)) {
       partitionHostByWorkspaceKey.set(key, parsedHost.id)
@@ -250,7 +250,7 @@ export function buildAuxiliaryHostRoutingIndex(
       rawProfile.orcadMigrationStagedCatalogs
     ),
     worktreeMeta: typedWorktreeMeta,
-    workspaceSessionsByHostId: typedHostSessions
+    workspaceSessionsByHostId
   })
 
   return {

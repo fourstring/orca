@@ -99,7 +99,7 @@ export function importLegacyAuxiliaryEditorDecks<T extends object>(
     return { state: rawProfile, changed: false, recoveryExports: [] }
   }
 
-  const nextLocalSession: Record<string, unknown> = isPlainRecord(rawProfile.workspaceSession)
+  let nextLocalSession: Record<string, unknown> = isPlainRecord(rawProfile.workspaceSession)
     ? stripAuxiliaryDecksField(rawProfile.workspaceSession)
     : emptySessionShell()
   const rawHostSessions = isPlainRecord(rawProfile.workspaceSessionsByHostId)
@@ -129,6 +129,14 @@ export function importLegacyAuxiliaryEditorDecks<T extends object>(
     return created
   }
 
+  const setTargetSession = (hostId: ExecutionHostId, session: Record<string, unknown>): void => {
+    if (hostId === LOCAL_EXECUTION_HOST_ID) {
+      nextLocalSession = session
+    } else {
+      nextHostSessions[hostId] = session
+    }
+  }
+
   const routing = buildAuxiliaryHostRoutingIndex(rawProfile)
   const recoveryExports: LegacyAuxiliaryDraftRecoveryExport[] = []
   const seenRecoveryPaths = new Set<string>()
@@ -147,11 +155,15 @@ export function importLegacyAuxiliaryEditorDecks<T extends object>(
     }
     seenRecoveryPaths.add(pair.exportRecord.recoveryFilePath)
     recoveryExports.push(pair.exportRecord)
-    const bucket = ensureOpenFilesBucket(nextLocalSession, params.placementWorkspaceKey)
+    const { session: withBucket, bucket } = ensureOpenFilesBucket(
+      nextLocalSession,
+      params.placementWorkspaceKey
+    )
+    nextLocalSession = withBucket
     if (findExistingOpenFileIndex(bucket, pair.openFile) === -1) {
       bucket.push(pair.openFile)
     }
-    appendEditorTabForImportedFile({
+    nextLocalSession = appendEditorTabForImportedFile({
       session: nextLocalSession,
       targetWorkspaceKey: params.placementWorkspaceKey,
       file: pair.openFile,
@@ -198,20 +210,26 @@ export function importLegacyAuxiliaryEditorDecks<T extends object>(
           }
           continue
         }
-        const targetSession = getOrCreateTargetSession(targetHostId)
-        const bucket = ensureOpenFilesBucket(targetSession, targetWorkspaceKey)
+        const { session: withBucket, bucket } = ensureOpenFilesBucket(
+          getOrCreateTargetSession(targetHostId),
+          targetWorkspaceKey
+        )
+        setTargetSession(targetHostId, withBucket)
         const normalizedFile: PersistedOpenFile = { ...auxFile, worktreeId: targetWorkspaceKey }
         const existingIndex = findExistingOpenFileIndex(bucket, normalizedFile)
         if (existingIndex === -1) {
           bucket.push(normalizedFile)
-          appendEditorTabForImportedFile({
-            session: targetSession,
-            targetWorkspaceKey,
-            file: normalizedFile,
-            deckTab: matchingTab,
-            slotKey,
-            hostId: targetHostId
-          })
+          setTargetSession(
+            targetHostId,
+            appendEditorTabForImportedFile({
+              session: withBucket,
+              targetWorkspaceKey,
+              file: normalizedFile,
+              deckTab: matchingTab,
+              slotKey,
+              hostId: targetHostId
+            })
+          )
           continue
         }
         if (!isDirty) {
@@ -263,11 +281,15 @@ export function importLegacyAuxiliaryEditorDecks<T extends object>(
     }
   }
 
+  const workspaceSession = nextLocalSession
+  const workspaceSessionsByHostId = nextHostSessions
   const nextState: T = { ...rawProfile }
-  Reflect.set(nextState, 'workspaceSession', nextLocalSession)
-  if (Object.keys(nextHostSessions).length > 0 || rawHostSessions !== undefined) {
-    Reflect.set(nextState, 'workspaceSessionsByHostId', nextHostSessions)
-  }
+  Object.assign(
+    nextState,
+    Object.keys(workspaceSessionsByHostId).length > 0 || rawHostSessions !== undefined
+      ? { workspaceSession, workspaceSessionsByHostId }
+      : { workspaceSession }
+  )
   return { state: nextState, changed: true, recoveryExports }
 }
 
