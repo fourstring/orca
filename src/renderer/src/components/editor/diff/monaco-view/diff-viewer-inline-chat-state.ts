@@ -110,8 +110,8 @@ export function useDiffEditorEffectiveSideBySide(
     }
 
     sync()
-    const origSub = diffEditor.getOriginalEditor().onDidLayoutChange(sync)
-    const modSub = diffEditor.getModifiedEditor().onDidLayoutChange(sync)
+    const origSub = diffEditor.getOriginalEditor()?.onDidLayoutChange?.(sync)
+    const modSub = diffEditor.getModifiedEditor()?.onDidLayoutChange?.(sync)
     const root = getDiffEditorRoot(diffEditor)
     let observer: MutationObserver | null = null
     if (root && typeof MutationObserver !== 'undefined') {
@@ -119,8 +119,8 @@ export function useDiffEditorEffectiveSideBySide(
       observer.observe(root, { attributes: true, attributeFilter: ['class'] })
     }
     return () => {
-      origSub.dispose()
-      modSub.dispose()
+      origSub?.dispose()
+      modSub?.dispose()
       observer?.disconnect()
     }
   }, [diffEditorRef, mountedDiffEditor, requestedSideBySide])

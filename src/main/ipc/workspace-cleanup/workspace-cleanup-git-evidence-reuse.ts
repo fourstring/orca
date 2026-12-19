@@ -9,6 +9,7 @@ import {
 } from '../../../shared/sidebar-list/feed-facts/workspace-review-facts'
 import type { Worktree } from '../../../shared/worktree/types'
 import { isWorkspaceCleanupHeadLanded } from '../../../shared/workspace-cleanup/workspace-cleanup'
+import { keepMatchedWorkspaceCleanupEntries } from '../../workspaces/cleanup/workspace-cleanup-checkout-identity'
 import { readLocalWorktreeGitDir } from './workspace-cleanup-activity'
 import {
   readWorkspaceCleanupRemoteRefs,
@@ -126,14 +127,7 @@ export class WorkspaceCleanupGitEvidenceReuse {
       commit: (keptWorktreeIds) => {
         this.servedAt = budget.servedAt()
         this.backlog = backlog.count
-        const kept = new Map<string, Entry>()
-        for (const id of keptWorktreeIds) {
-          const entry = next.get(id)
-          if (entry) {
-            kept.set(id, entry)
-          }
-        }
-        this.entries = kept
+        this.entries = keepMatchedWorkspaceCleanupEntries(next, keptWorktreeIds)
       }
     }
   }

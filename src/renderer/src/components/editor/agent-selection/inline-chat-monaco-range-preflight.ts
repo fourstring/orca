@@ -98,7 +98,7 @@ export function resolvePrimaryRangeWithPreflight(
   if (!model) {
     return null
   }
-  const selection = editorInstance.getSelection()
+  const selection = editorInstance.getSelection?.()
   if (!selection || selection.isEmpty()) {
     return null
   }

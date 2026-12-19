@@ -269,3 +269,24 @@ export function assignWorkspaceCleanupCandidatesToTargets<T>(
   }
   return assignedByTargetId
 }
+
+/** Retains entries whose canonical key matches a kept target ID directly or via a unique safe alias. */
+export function keepMatchedWorkspaceCleanupEntries<T>(
+  entries: ReadonlyMap<string, T>,
+  keptIds: Iterable<string>,
+  options: WorkspaceCleanupCheckoutIdentityOptions = {}
+): Map<string, T> {
+  const matched = matchWorkspaceCleanupWorktreesToTargets(
+    [...entries.keys()],
+    new Set(keptIds),
+    options
+  )
+  const kept = new Map<string, T>()
+  for (const entryId of matched.keys()) {
+    const entry = entries.get(entryId)
+    if (entry !== undefined) {
+      kept.set(entryId, entry)
+    }
+  }
+  return kept
+}

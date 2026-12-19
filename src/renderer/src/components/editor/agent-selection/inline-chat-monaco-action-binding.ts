@@ -55,7 +55,7 @@ export function installMonacoInlineChatActionBinding(args: {
 }): MonacoInlineChatActionBinding {
   const { editor: editorInstance, getMeta, dismissOffer } = args
   const domNode = editorInstance.getContainerDomNode()
-  const availableKey = editorInstance.createContextKey<boolean>('orcaInlineChatAvailable', false)
+  const availableKey = editorInstance.createContextKey?.<boolean>('orcaInlineChatAvailable', false)
   const failedProbeTimestamps = new Map<string, number>()
   let cachedDraftLimitCheck: { readonly text: string; readonly withinLimit: boolean } | null = null
   let disposed = false
@@ -206,7 +206,7 @@ export function installMonacoInlineChatActionBinding(args: {
     const descriptor = buildSurfaceDescriptor(meta)
     if (!hasSelection(exact)) {
       trackedHostId = null
-      availableKey.set(false)
+      availableKey?.set(false)
       surfaceRegistration.sync(descriptor, { touchActivity, selectionHint: false })
       return
     }
@@ -219,23 +219,23 @@ export function installMonacoInlineChatActionBinding(args: {
         draftQualified && eligible !== null && eligible.capabilities?.supported !== false
     })
     if (!eligible || !draftQualified) {
-      return void availableKey.set(false)
+      return void availableKey?.set(false)
     }
     if (eligible.capabilities !== undefined) {
       failedProbeTimestamps.delete(eligible.hostId)
-      return void availableKey.set(eligible.capabilities.supported)
+      return void availableKey?.set(eligible.capabilities.supported)
     }
     const failedAt = failedProbeTimestamps.get(eligible.hostId)
     if (failedAt !== undefined && Date.now() - failedAt < CAPABILITY_RETRY_COOLDOWN_MS) {
-      return void availableKey.set(false)
+      return void availableKey?.set(false)
     }
     failedProbeTimestamps.delete(eligible.hostId)
-    availableKey.set(true)
+    availableKey?.set(true)
     const hostId = eligible.hostId
     const markProbeFailed = (): void => {
       failedProbeTimestamps.set(hostId, Date.now())
       if (!disposed && trackedHostId === hostId) {
-        availableKey.set(false)
+        availableKey?.set(false)
       }
     }
     void useAppStore
@@ -276,7 +276,7 @@ export function installMonacoInlineChatActionBinding(args: {
       openFresh: (expected) => openFromFreshSelection(meta.viewStateId, expected)
     })
 
-  const actionSub = editorInstance.addAction({
+  const actionSub = editorInstance.addAction?.({
     id: 'orca.inlineChat.open',
     label: getInlineChatCopy().openAction,
     precondition: 'editorHasSelection && orcaInlineChatAvailable',
@@ -285,7 +285,7 @@ export function installMonacoInlineChatActionBinding(args: {
     run: () => void trigger()
   })
   const touchFocusActivity = (): void => syncAvailability({ touchActivity: true })
-  const focusTextSub = editorInstance.onDidFocusEditorText(touchFocusActivity)
+  const focusTextSub = editorInstance.onDidFocusEditorText?.(touchFocusActivity)
   const focusWidgetSub = editorInstance.onDidFocusEditorWidget?.(touchFocusActivity) ?? null
   domNode.addEventListener('contextmenu', onContextMenu, true)
   let prev = useAppStore.getState()
@@ -299,7 +299,7 @@ export function installMonacoInlineChatActionBinding(args: {
         next.activeFileId !== prev.activeFileId ||
         (getMeta().requireProvenLiveDraft === true && next.editorDrafts !== prev.editorDrafts)
       prev = next
-      if (changed && !editorInstance.getSelection()?.isEmpty()) {
+      if (changed && !editorInstance.getSelection?.()?.isEmpty()) {
         syncAvailability()
       }
     }

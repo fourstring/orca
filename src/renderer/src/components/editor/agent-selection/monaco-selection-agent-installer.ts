@@ -87,7 +87,7 @@ export function installMonacoEditorSelectionAgentActions(options: {
     }, delayMs)
   }
 
-  const selectionSub = editorInstance.onDidChangeCursorSelection((event) => {
+  const selectionSub = editorInstance.onDidChangeCursorSelection?.((event) => {
     inlineChatBinding.syncAvailability({ touchActivity: event.source !== 'restoreState' })
     if (event.source === 'restoreState') {
       return
@@ -101,17 +101,17 @@ export function installMonacoEditorSelectionAgentActions(options: {
     selectionChanged = true
     lastSelectionChangeAt = performance.now()
   })
-  const contentSub = editorInstance.onDidChangeModelContent(() => {
+  const contentSub = editorInstance.onDidChangeModelContent?.(() => {
     dismissOffer()
-    if (!editorInstance.getSelection()?.isEmpty()) {
+    if (!editorInstance.getSelection?.()?.isEmpty()) {
       inlineChatBinding.syncAvailability()
     }
   })
-  const modelSub = editorInstance.onDidChangeModel(() => {
+  const modelSub = editorInstance.onDidChangeModel?.(() => {
     dismissOffer()
     inlineChatBinding.syncAvailability()
   })
-  const scrollSub = editorInstance.onDidScrollChange(() => {
+  const scrollSub = editorInstance.onDidScrollChange?.(() => {
     if (
       !pointerDownInEditor &&
       lastSelectionChangeAt > 0 &&
@@ -123,7 +123,7 @@ export function installMonacoEditorSelectionAgentActions(options: {
     }
     dismissOffer()
   })
-  const blurSub = editorInstance.onDidBlurEditorText(dismissOffer)
+  const blurSub = editorInstance.onDidBlurEditorText?.(dismissOffer)
 
   const onKeyDown = (event: KeyboardEvent): void => {
     if (
@@ -164,12 +164,12 @@ export function installMonacoEditorSelectionAgentActions(options: {
     disposed = true
     dismissOffer()
     inlineChatBinding.dispose()
-    selectionSub.dispose()
-    contentSub.dispose()
-    modelSub.dispose()
-    scrollSub.dispose()
-    blurSub.dispose()
-    disposeSub.dispose()
+    selectionSub?.dispose()
+    contentSub?.dispose()
+    modelSub?.dispose()
+    scrollSub?.dispose()
+    blurSub?.dispose()
+    disposeSub?.dispose()
     domNode.removeEventListener('keydown', onKeyDown, true)
     domNode.removeEventListener('pointerdown', onPointerDown, true)
     domNode.removeEventListener('keyup', onKeyUp, true)
@@ -178,7 +178,7 @@ export function installMonacoEditorSelectionAgentActions(options: {
     removeAncestorScrollListener()
     removeResizeListener()
   }
-  const disposeSub = editorInstance.onDidDispose(dispose)
+  const disposeSub = editorInstance.onDidDispose?.(dispose)
   onHandle?.({
     dismissOffer,
     syncInlineChatAvailability: inlineChatBinding.syncAvailability,

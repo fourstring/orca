@@ -277,7 +277,14 @@ function registerPassiveCallHandler(
       }
       // Un-scope before answerSharedHostFirst and main-side observers so held sends and records stay raw.
       const rawParams = prepareSharedHostOutboundParams(args.selector, args.method, args.params)
-      const lspLeaseSender = isFullTrustRendererSender(event.sender) ? event.sender : undefined
+      const sender = event?.sender
+      const lspLeaseSender =
+        sender &&
+        typeof sender.isDestroyed === 'function' &&
+        typeof sender.getType === 'function' &&
+        isFullTrustRendererSender(sender)
+          ? sender
+          : undefined
       // A shared agent's share answers first, before its host is resolved (an ended one isn't).
       const response = await answerSharedHostFirst(
         args.selector,
