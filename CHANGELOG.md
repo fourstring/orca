@@ -2,6 +2,24 @@
 
 All notable changes to this custom build of Orca (`fourstring/orca`) are documented in this file.
 
+## [1.4.314-custom.0.7.0] - 2026-12-19
+
+### Features
+
+- **upstream**: Catch up custom fork base from upstream Orca `v1.4.214` to `v1.4.314` (6,068 upstream commits, including native multi-window with full renderer parity and ownership claims, main-owned layout, chunked store, zero-daemon tree-sitter code navigation, `@pierre/highlights` syntax highlighting, daemon protocol v75, detached `pty-host` v2, and Bun Canary AOT).
+- **multi-window**: Replace custom detached-sidebar multi-window infrastructure with upstream Orca's native multi-window architecture while preserving per-WebContents LSP client lease isolation and Quick Chat across all full-trust windows.
+- **quick-chat**: Re-integrate selection-anchored Quick Chat (`快捷聊天`) cleanly onto `v1.4.314` (decoupled from dropped custom multi-window code, adapted to BOM-preserving Monaco/diff editors, chunked store selectors, lazy `inlineChat.*` RPC with `teammate-method-classes` classification, and `orcad` CJS bundling).
+- **lsp**: Re-integrate full Editor & Diff LSP + semantic highlighting + multi-client leases alongside upstream's zero-daemon tree-sitter code navigation (yielding tree-sitter providers when live LSP covers a capability and chaining cross-file editor openers) and `@pierre/highlights` overlays.
+- **antigravity**: Re-integrate mid-conversation Antigravity checkpoint forks & ACP tip fork onto `v1.4.314`'s isolated per-chat Antigravity session/copy slots and lazy `foreign-sqlite-readers` lanes.
+- **terminal**: Re-integrate xterm.js `onBinary` / VT200 8-bit `latin1` mouse reporting onto daemon protocol v75, shared MessagePort PTY transport, and window-ownership held input segments; preserve `Add to current chat` quick action in Native Chat and Terminal context menus.
+- **editor**: Preserve inline code editor line review comments in regular Monaco editors alongside diff editors.
+- **remote-servers & updater**: Re-integrate 2D composite versioning, GitHub release mirror support, in-app GitHub Release changelogs, Windows/Linux custom release CI, and Settings batch manual `orcad` upgrades cleanly coordinated with `v1.4.314`'s Update Dialog SSH updates and Windows signing-bridge hops.
+
+### Bug Fixes
+
+- **wsl**: Preserve and extend Windows 11 24H2 WSL-absent UNC path guards (`\\wsl$`, `\\wsl.localhost`, `\\?\UNC\wsl*`) across sync/async workspace hook reads, Settings hook inspection, Git directory resolution, and diff input stamps so hosts without WSL never trigger spurious Windows "Install WSL" popups.
+- **daemon**: Update `suspended-emulator-checkpoint.test.ts` OSC 7 URI to `file://localhost/workspace/repo` to match `v1.4.314`'s tightened Windows UNC authority checks.
+
 ## [1.4.214-custom.0.6.0] - 2026-12-18
 
 ### Features
