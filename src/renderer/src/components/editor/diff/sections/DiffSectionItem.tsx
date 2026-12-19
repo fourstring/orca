@@ -14,7 +14,7 @@ import { applyDiffEditorLineNumberOptions } from '../monaco-view/diff-editor-lin
 import { getDiffSectionMonacoModelPaths } from '../monaco-view/diff-monaco-model-disposal'
 import { DiffSectionHeader } from './DiffSectionHeader'
 import { isDiffComment } from '@/lib/source-control/review/comments/diff-comment-compat'
-import { DiffSectionBody } from './DiffSectionBody'
+import { DiffSectionBody, type DiffSectionLspSaveBridge } from './DiffSectionBody'
 import { useDiffSectionLayoutMetrics } from './useDiffSectionLayoutMetrics'
 import { useDiffSectionFallbackCleanup } from './useDiffSectionFallbackCleanup'
 import { submitDiffSectionComment } from './diff-section-comment-submit'
@@ -114,19 +114,25 @@ export const DiffSectionItem = memo(function DiffSectionItem({
   useDiffModelLineEnding(isEditable ? modifiedEditor : null, newModelLineEnding, language)
   const diffEditorRef = useRef<monacoEditor.IStandaloneDiffEditor | null>(null)
   const lineNumberOptionsSubRef = useRef<{ dispose: () => void } | null>(null)
-  const notifyLspSaveRef = useRef<
-    ((text?: string, options?: { isAsyncSnapshot?: boolean }) => void) | null
-  >(null)
-  const latestSaveContextRef = useRef({ index, modifiedContent: section.modifiedContent })
+  const lspSaveBridgeRef = useRef<DiffSectionLspSaveBridge | null>(null)
+  const latestSaveContextRef = useRef({ index })
   useLayoutEffect(() => {
-    latestSaveContextRef.current = { index, modifiedContent: section.modifiedContent }
-  }, [index, section.modifiedContent])
+    latestSaveContextRef.current = { index }
+  }, [index])
   const saveSectionAndNotifyLsp = useCallback(
     async (mode?: 'overwrite'): Promise<void> => {
-      const { index: curIndex, modifiedContent } = latestSaveContextRef.current
-      const snapshot = diffEditorRef.current?.getModifiedEditor().getValue() ?? modifiedContent
+      const { index: curIndex } = latestSaveContextRef.current
+      const lspSnapshot = lspSaveBridgeRef.current?.captureSaveSnapshot() ?? null
+      const fallbackModelText = diffEditorRef.current?.getModifiedEditor().getModel()?.getValue()
       if ((await handleSectionSaveRef.current(curIndex, mode)) !== false) {
-        notifyLspSaveRef.current?.(snapshot, { isAsyncSnapshot: true })
+        if (lspSnapshot) {
+          lspSaveBridgeRef.current?.notifySave(lspSnapshot.text, {
+            isAsyncSnapshot: true,
+            savedVersion: lspSnapshot.version
+          })
+        } else if (fallbackModelText !== undefined) {
+          lspSaveBridgeRef.current?.notifySave(fallbackModelText, { isAsyncSnapshot: true })
+        }
       }
     },
     [handleSectionSaveRef]
@@ -337,7 +343,7 @@ export const DiffSectionItem = memo(function DiffSectionItem({
           onRetrySection={retrySection}
           onLoadDeferredSection={loadDeferredSection ?? loadSection}
           onSaveLimitedDiff={() => void saveSectionAndNotifyLsp()}
-          notifyLspSaveRef={notifyLspSaveRef}
+          lspSaveBridgeRef={lspSaveBridgeRef}
           onMount={handleMount}
         />
       </Collapse>

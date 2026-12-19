@@ -674,4 +674,112 @@ describe('triggerMonacoReferencesOrCodebaseSearch', () => {
     expect(fallbackSearch).toHaveBeenCalledWith('greet')
     registry.dispose()
   })
+
+  it('never routes a local F12 jump to a same-path twin open on a remote host and rejects cross-host ambiguity', async () => {
+    const state = createMinimalAppState(
+      stubAs<Partial<AppState>>({
+        repos: [
+          { id: 'repo-remote', path: WORKSPACE_ROOT, displayName: 'project-remote' },
+          { id: 'repo-local', path: WORKSPACE_ROOT, displayName: 'project-local' }
+        ],
+        worktreesByRepo: {
+          'repo-remote': [
+            {
+              id: 'wt-remote',
+              repoId: 'repo-remote',
+              path: WORKSPACE_ROOT,
+              head: 'main',
+              branch: 'main',
+              isMainWorktree: true,
+              runtimeOwnerEnvironmentId: 'env-remote'
+            }
+          ],
+          'repo-local': [
+            {
+              id: 'wt-local',
+              repoId: 'repo-local',
+              path: WORKSPACE_ROOT,
+              head: 'main',
+              branch: 'main',
+              isMainWorktree: true
+            }
+          ]
+        },
+        // Remote twin appears earlier in openFiles with identical path to local file.
+        openFiles: [
+          {
+            id: 'remote-open-1',
+            filePath: SOURCE_FILE,
+            relativePath: 'src/main.ts',
+            worktreeId: 'wt-remote',
+            runtimeEnvironmentId: 'env-remote',
+            language: 'typescript',
+            isDirty: false,
+            mode: 'edit'
+          },
+          {
+            id: 'local-open-1',
+            filePath: SOURCE_FILE,
+            relativePath: 'src/main.ts',
+            worktreeId: 'wt-local',
+            language: 'typescript',
+            isDirty: false,
+            mode: 'edit'
+          }
+        ]
+      })
+    )
+    const sourceModel = createFakeMonacoModel(`file://${SOURCE_FILE}`, 'typescript', 'const a = 1')
+    const sourceEditor = stubAs<Monaco.editor.ICodeEditor>({
+      getModel: () => sourceModel,
+      getPosition: () => ({ lineNumber: 1, column: 7 }),
+      setPosition: vi.fn(),
+      revealPositionInCenterIfOutsideViewport: vi.fn(),
+      focus: vi.fn()
+    })
+
+    // 1. Explicit local sourceContext must open sibling on local worktree, never remote twin.
+    const localOpener = createOrcaCodeEditorOpener({
+      getState: () => state,
+      resolveModelContext: () => ({
+        route: LOCAL_LSP_HOST_ROUTE,
+        worktree: WORKSPACE_ROOT,
+        worktreeId: 'wt-local',
+        fileId: 'local-open-1',
+        filePath: SOURCE_FILE,
+        languageId: 'typescript',
+        documentUri: `file://${SOURCE_FILE}`
+      }),
+      getAllowanceCache: () => new LspExternalDefinitionAllowanceCache()
+    })
+    expect(
+      localOpener.openCodeEditor(sourceEditor, makeFakeMonacoUri(`file://${SIBLING_FILE}`), {
+        lineNumber: 3,
+        column: 2
+      })
+    ).toBe(true)
+    expect(state.openFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: SIBLING_FILE,
+        worktreeId: 'wt-local',
+        runtimeEnvironmentId: null
+      }),
+      expect.objectContaining({ suppressActiveRuntimeFallback: true })
+    )
+
+    // 2. Without sourceContext, ambiguous local + remote openFiles with same path must be denied.
+    vi.mocked(state.openFile).mockClear()
+    const ambiguousOpener = createOrcaCodeEditorOpener({
+      getState: () => state,
+      resolveModelContext: () => null,
+      getAllowanceCache: () => new LspExternalDefinitionAllowanceCache()
+    })
+    expect(
+      ambiguousOpener.openCodeEditor(sourceEditor, makeFakeMonacoUri(`file://${SIBLING_FILE}`), {
+        lineNumber: 3,
+        column: 2
+      })
+    ).toBe(false)
+    expect(state.openFile).not.toHaveBeenCalled()
+  })
 })

@@ -1,8 +1,12 @@
 import { useCallback, useRef, type RefObject } from 'react'
 import { detectLanguage } from '../../../../../../shared/editor-language/editor-language-detect'
+import type { ExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
+import { getActiveSidebarWorkspaceId } from '../../../../../../shared/workspace/identity/workspace-scope'
 import { getDiffCommentSource } from '@/lib/source-control/review/comments/diff-comment-compat'
 import { joinHostRelativeFilePath } from '@/lib/path'
 import { useAppStore } from '@/store'
+import type { AppState } from '@/store/types'
+import { selectActiveTabForWorktree } from '@/store/slices/tabs/active-tab-selection'
 import { listedPathSpelling } from '../../../../../../shared/git/status/git-path-decoration'
 import { worktreeHostFoldsUnicodeSpellings } from '@/runtime/hosts/platform/worktree-host-folds-unicode-spellings'
 import type {
@@ -20,6 +24,64 @@ import {
   cancelSourceControlEditorRevealFrames,
   requestSourceControlEditorRevealFrame
 } from './editor-reveal-frames'
+
+type NoteRevealBinding = {
+  readonly groupId: string | null
+  readonly viewStateId: string | undefined
+  readonly hostId: ExecutionHostId | null
+}
+
+function resolveActiveNoteRevealBinding(
+  state: AppState,
+  params: {
+    targetWorkspaceId: string
+    targetFileId: string
+    expectedHostId: ExecutionHostId | null
+  }
+): NoteRevealBinding | null {
+  const { targetWorkspaceId, targetFileId, expectedHostId } = params
+  if (state.activeView !== undefined && state.activeView !== 'terminal') {
+    return null
+  }
+  const activeWorkspace = getActiveSidebarWorkspaceId(
+    state.activeWorkspaceKey,
+    state.activeWorktreeId
+  )
+  if (activeWorkspace && activeWorkspace !== targetWorkspaceId) {
+    return null
+  }
+  const activeHostId = state.activeWorkspaceExecutionHostId ?? null
+  if (expectedHostId && activeHostId && activeHostId !== expectedHostId) {
+    return null
+  }
+  const workspaceGroups = state.groupsByWorktree?.[targetWorkspaceId]
+  if (workspaceGroups && workspaceGroups.length > 0) {
+    const activeTab = selectActiveTabForWorktree(state, targetWorkspaceId)
+    if (
+      !activeTab ||
+      activeTab.contentType !== 'editor' ||
+      activeTab.entityId !== targetFileId ||
+      (expectedHostId && activeTab.executionHostId && activeTab.executionHostId !== expectedHostId)
+    ) {
+      return null
+    }
+    return {
+      groupId: activeTab.groupId,
+      viewStateId: activeTab.id,
+      hostId: activeTab.executionHostId ?? activeHostId
+    }
+  }
+  const selectedFileId = state.activeFileIdByWorktree?.[targetWorkspaceId] ?? state.activeFileId
+  const selectedTabType = state.activeTabTypeByWorktree?.[targetWorkspaceId] ?? state.activeTabType
+  if (selectedFileId !== targetFileId || selectedTabType === 'terminal') {
+    return null
+  }
+  return {
+    groupId: state.activeGroupIdByWorktree?.[targetWorkspaceId] ?? null,
+    viewStateId: undefined,
+    hostId: activeHostId
+  }
+}
 
 export type SourceControlNoteOpening = {
   handleOpenComment: (comment: DiffComment) => void
@@ -71,20 +133,27 @@ export function useSourceControlNoteOpening({
       }
       const filePath = comment.filePath
       const commentId = comment.id
+      const targetWorkspaceId = placementWorkspaceId ?? activeWorktreeId
+      const expectedHostId =
+        executionHostId ?? useAppStore.getState().activeWorkspaceExecutionHostId ?? null
       // A folder section opens the note in its folder's active group; the file stays the child worktree's.
       const placementGroupId = placementWorkspaceId
         ? useAppStore.getState().activeGroupIdByWorktree[placementWorkspaceId]
         : undefined
-      const placement: OpenFileOptions | undefined = placementWorkspaceId
-        ? {
-            placementWorkspaceId,
-            executionHostId,
-            ...(placementGroupId ? { targetGroupId: placementGroupId } : {})
-          }
-        : undefined
+      const openOptions: OpenFileOptions = {
+        ...(placementWorkspaceId
+          ? {
+              placementWorkspaceId,
+              executionHostId,
+              ...(placementGroupId ? { targetGroupId: placementGroupId } : {})
+            }
+          : {}),
+        requireSelectionForResult: true
+      }
       const scopedRuntime = runtimeEnvironmentId === undefined ? {} : { runtimeEnvironmentId }
       // Clear any dangling prior scroll request; only the diff branches below re-stamp it.
       const noteOpenToken = ++noteOpenTokenRef.current
+      const priorPendingReveal = useAppStore.getState().pendingEditorReveal
       cancelSourceControlEditorRevealFrames(pendingCommentEditorRevealFrameIdsRef)
       useAppStore.getState().setScrollToDiffCommentId(null)
       const openInEditor = (isMarkdownNote: boolean): void => {
@@ -99,31 +168,70 @@ export function useSourceControlNoteOpening({
             mode: 'edit',
             ...scopedRuntime
           },
-          placement
+          openOptions
         )
         const applyEditorNoteReveal = (targetFileId: string | undefined): void => {
           if (!targetFileId || noteOpenTokenRef.current !== noteOpenToken) {
             return
           }
-          useAppStore.getState().setEditorViewMode(targetFileId, 'edit')
-          if (isMarkdownNote) {
-            useAppStore.getState().setMarkdownViewMode(targetFileId, 'source')
+          const currentState = useAppStore.getState()
+          if (
+            currentState.scrollToDiffCommentId !== null ||
+            (currentState.pendingEditorReveal !== null &&
+              currentState.pendingEditorReveal !== priorPendingReveal)
+          ) {
+            return
           }
-          useAppStore.getState().setPendingEditorReveal(null)
+          const binding = resolveActiveNoteRevealBinding(currentState, {
+            targetWorkspaceId,
+            targetFileId,
+            expectedHostId
+          })
+          if (!binding) {
+            return
+          }
+          const matchesCapturedBinding = (state: AppState): boolean => {
+            const latestBinding = resolveActiveNoteRevealBinding(state, {
+              targetWorkspaceId,
+              targetFileId,
+              expectedHostId: binding.hostId ?? expectedHostId
+            })
+            return (
+              latestBinding !== null &&
+              latestBinding.groupId === binding.groupId &&
+              latestBinding.viewStateId === binding.viewStateId &&
+              latestBinding.hostId === binding.hostId
+            )
+          }
+          currentState.setEditorViewMode(targetFileId, 'edit')
+          if (isMarkdownNote) {
+            currentState.setMarkdownViewMode(targetFileId, 'source')
+          }
+          currentState.setPendingEditorReveal(null)
           requestSourceControlEditorRevealFrame(pendingCommentEditorRevealFrameIdsRef, () => {
             requestSourceControlEditorRevealFrame(pendingCommentEditorRevealFrameIdsRef, () => {
-              if (noteOpenTokenRef.current !== noteOpenToken) {
+              const latestState = useAppStore.getState()
+              if (
+                noteOpenTokenRef.current !== noteOpenToken ||
+                latestState.pendingEditorReveal !== null ||
+                latestState.scrollToDiffCommentId !== null ||
+                !matchesCapturedBinding(latestState)
+              ) {
                 return
               }
-              useAppStore.getState().setPendingEditorReveal({
+              latestState.setPendingEditorReveal({
                 filePath: absPath,
                 fileId: targetFileId,
+                ...(binding.viewStateId ? { viewStateId: binding.viewStateId } : {}),
                 line: comment.lineNumber,
                 column: 1,
-                matchLength: 0
+                matchLength: 0,
+                canApply: () =>
+                  noteOpenTokenRef.current === noteOpenToken &&
+                  matchesCapturedBinding(useAppStore.getState())
               })
               if (commentId) {
-                useAppStore.getState().setScrollToDiffCommentId(commentId)
+                latestState.setScrollToDiffCommentId(commentId)
               }
             })
           })

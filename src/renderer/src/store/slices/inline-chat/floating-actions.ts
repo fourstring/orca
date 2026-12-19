@@ -3,8 +3,13 @@ import { createNonSecureContextUuid } from '../../../../../shared/identifiers/no
 import { normalizeInlineChatWorktreeSelector } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import type { AppState } from '../../types'
 import { rememberInlineChatWindow, resolveInlineChatStoreHostId } from './slice-commit'
+import { resolveInlineChatTabWorkspaceId } from '@/components/inline-chat/drawer-floating-guard'
 import { moveInlineChatComposer } from './composer-lifetime'
-import { admitInlineChatWindow } from './draft-source'
+import {
+  findAnchorSnapshot,
+  openWindowClearingHidden,
+  setBoundedHiddenEntry
+} from './floating-window-transitions'
 import { verifiedInlineChatSnapshot } from './thread-owner'
 import { areFloatingWindowsEqual, areInlineChatAnchorRectsEqual } from './state-equality'
 import {
@@ -13,13 +18,7 @@ import {
   normalizeInlineChatFileKeyPath,
   persistInlineChatFloatingSize
 } from './store-keys'
-import type {
-  InlineChatFloatingWindowState,
-  InlineChatRememberedFileWindow,
-  InlineChatSlice
-} from './store-types'
-
-const MAX_INLINE_CHAT_HIDDEN_FILES = 32
+import type { InlineChatSlice } from './store-types'
 
 type InlineChatSet = Parameters<StateCreator<AppState, [], [], InlineChatSlice>>[0]
 
@@ -36,59 +35,6 @@ type FloatingWindowActions = Pick<
   | 'setInlineChatFloatingAnchorRect'
 >
 
-function findAnchorSnapshot(state: AppState, resolutionKey: string | null, anchorId: string) {
-  const result = resolutionKey ? state.inlineChatFileResolutions[resolutionKey]?.result : null
-  if (!result) {
-    return null
-  }
-  return (
-    result.anchored.find((anchor) => anchor.anchorId === anchorId) ??
-    result.unanchored.find((anchor) => anchor.anchorId === anchorId) ??
-    null
-  )
-}
-
-function openWindowClearingHidden(
-  state: AppState,
-  nextWindow: InlineChatFloatingWindowState,
-  viewStateId?: string | null
-): AppState | Partial<AppState> {
-  const { fileId } = nextWindow
-  const hidden = fileId && state.inlineChatHiddenByFileId[fileId]
-  const owner = hidden ? { ...hidden, fileId } : state.inlineChatFloatingWindow
-  const admitted = admitInlineChatWindow(state, owner, nextWindow, viewStateId)
-  const sameWindow = areFloatingWindowsEqual(state.inlineChatFloatingWindow, admitted)
-  if (!admitted || (sameWindow && !hidden)) {
-    return state
-  }
-  const opened = moveInlineChatComposer(owner, admitted)
-  if (hidden && fileId !== null) {
-    const nextHidden = { ...state.inlineChatHiddenByFileId }
-    delete nextHidden[fileId]
-    return {
-      ...(sameWindow ? {} : { inlineChatFloatingWindow: opened }),
-      inlineChatHiddenByFileId: nextHidden
-    }
-  }
-  return { inlineChatFloatingWindow: opened }
-}
-
-function setBoundedHiddenEntry(
-  current: Record<string, InlineChatRememberedFileWindow>,
-  fileId: string,
-  entry: InlineChatRememberedFileWindow
-): Record<string, InlineChatRememberedFileWindow> {
-  const next: Record<string, InlineChatRememberedFileWindow> = {}
-  const keys = Object.keys(current).filter((key) => key !== fileId)
-  const start = Math.max(0, keys.length - (MAX_INLINE_CHAT_HIDDEN_FILES - 1))
-  for (let index = start; index < keys.length; index += 1) {
-    const key = keys[index]
-    next[key] = current[key]
-  }
-  next[fileId] = entry
-  return next
-}
-
 export function createInlineChatFloatingActions(set: InlineChatSet): FloatingWindowActions {
   return {
     openInlineChatFloatingWindow: (input) => {
@@ -102,6 +48,9 @@ export function createInlineChatFloatingActions(set: InlineChatSet): FloatingWin
           input.anchorSnapshot !== undefined
             ? input.anchorSnapshot
             : findAnchorSnapshot(state, resolutionKey, input.anchorId)
+        const tabWorkspaceId =
+          input.tabWorkspaceId ??
+          resolveInlineChatTabWorkspaceId(state, input.fileId, hostId, input.worktreeId)
         return openWindowClearingHidden(state, {
           mode: 'thread',
           section: input.section,
@@ -109,6 +58,7 @@ export function createInlineChatFloatingActions(set: InlineChatSet): FloatingWin
           hostId,
           worktree: normalizeInlineChatWorktreeSelector(input.worktree),
           worktreeId: input.worktreeId,
+          ...(tabWorkspaceId ? { tabWorkspaceId } : {}),
           fileId: input.fileId,
           filePath: normalizeInlineChatFileKeyPath(input.filePath),
           viewTarget: input.viewTarget,
@@ -129,6 +79,15 @@ export function createInlineChatFloatingActions(set: InlineChatSet): FloatingWin
         return
       }
       set((state) => {
+        const tabWorkspaceId =
+          input.tabWorkspaceId ??
+          resolveInlineChatTabWorkspaceId(
+            state,
+            input.fileId,
+            hostId,
+            input.worktreeId,
+            viewStateId
+          )
         const draftBody = {
           mode: 'draft' as const,
           proof: input.proof,
@@ -136,6 +95,7 @@ export function createInlineChatFloatingActions(set: InlineChatSet): FloatingWin
           hostId,
           worktree: normalizeInlineChatWorktreeSelector(input.worktree),
           worktreeId: input.worktreeId,
+          ...(tabWorkspaceId ? { tabWorkspaceId } : {}),
           fileId: input.fileId,
           filePath: normalizeInlineChatFileKeyPath(input.filePath),
           viewTarget: input.viewTarget,

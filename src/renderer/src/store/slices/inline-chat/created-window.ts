@@ -266,6 +266,7 @@ export function createdThreadWindow(
     parkedComposers: draft.parkedComposers,
     composer,
     worktreeId: draft.worktreeId,
+    ...(draft.tabWorkspaceId ? { tabWorkspaceId: draft.tabWorkspaceId } : {}),
     filePath: draft.filePath,
     viewTarget: draft.viewTarget,
     resolutionKey: resolutionKey ?? draft.resolutionKey,

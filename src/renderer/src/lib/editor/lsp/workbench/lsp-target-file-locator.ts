@@ -7,10 +7,8 @@ import {
 import { relativePathInsideRoot } from '../../../../../../shared/file-access/cross-platform-path'
 import type { LspExternalDefinitionAllowance } from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import type { HostRoute } from '../../../../runtime/rpc/targets/runtime-client-target'
-import { LOCAL_LSP_HOST_ROUTE } from '../../../../runtime/lsp/lsp-runtime-client'
 import type { AppState } from '../../../../store/types'
 import { joinPath } from '../../../path'
-import { resolveWorkspaceDirectory } from '../../../workspace/paths/workspace-directory'
 import type {
   LspExternalDefinitionAllowanceCache,
   LspModelContext
@@ -19,6 +17,7 @@ import {
   lspUriToFilePath,
   normalizeLspUriForMatch
 } from '../monaco-bridge/lsp-monaco-protocol-codec'
+import { resolveLspSourceWorkspaceScope } from './lsp-source-workspace-scope'
 
 export type LspRevealLocation = {
   line: number
@@ -123,10 +122,6 @@ export function lookupExternalDefinitionAllowance(
   route: HostRoute,
   filePath: string
 ): LspExternalDefinitionAllowance | null {
-  const byRouteAt = cache.getAllowance(route.at, filePath)
-  if (byRouteAt) {
-    return byRouteAt
-  }
   if (route.target.kind === 'environment') {
     const runtimeHostId = toRuntimeExecutionHostId(route.target.environmentId)
     const byRuntimeHost = cache.getAllowance(runtimeHostId, filePath)
@@ -134,49 +129,14 @@ export function lookupExternalDefinitionAllowance(
       return byRuntimeHost
     }
   }
+  const byRouteAt = cache.getAllowance(route.at, filePath)
+  if (byRouteAt) {
+    return byRouteAt
+  }
   if (route.at !== LOCAL_EXECUTION_HOST_ID) {
     return cache.getAllowance(LOCAL_EXECUTION_HOST_ID, filePath)
   }
   return null
-}
-
-function resolveWorkspaceScopeFromState(params: {
-  state: AppState
-  sourceModel: Pick<Monaco.editor.ITextModel, 'uri'> | null
-  sourceContext: LspModelContext | null
-}): {
-  worktreeId: string | null
-  workspaceRoot: string | null
-  runtimeEnvironmentId: string | null
-  route: HostRoute
-  executionHostId: ExecutionHostId
-} {
-  const { state, sourceModel, sourceContext } = params
-  const sourcePath =
-    sourceContext?.filePath ?? (sourceModel ? lspUriToFilePath(sourceModel.uri.toString()) : null)
-  const sourceNorm = sourcePath ? normalizeLspUriForMatch(sourcePath) : null
-  const matchingOpenFile =
-    sourceNorm !== null
-      ? state.openFiles?.find((entry) => normalizeLspUriForMatch(entry.filePath) === sourceNorm)
-      : undefined
-
-  const route = sourceContext?.route ?? LOCAL_LSP_HOST_ROUTE
-  const runtimeEnvironmentId =
-    route.target.kind === 'environment'
-      ? route.target.environmentId
-      : (matchingOpenFile?.runtimeEnvironmentId ?? null)
-  const executionHostId: ExecutionHostId =
-    runtimeEnvironmentId !== null ? toRuntimeExecutionHostId(runtimeEnvironmentId) : route.at
-
-  const worktreeId = matchingOpenFile?.worktreeId ?? state.activeWorktreeId ?? null
-  const workspaceRoot =
-    sourceContext?.folderPath ??
-    (worktreeId ? resolveWorkspaceDirectory(state, worktreeId, executionHostId) : null) ??
-    (worktreeId ? resolveWorkspaceDirectory(state, worktreeId) : null) ??
-    sourceContext?.worktree ??
-    null
-
-  return { worktreeId, workspaceRoot, runtimeEnvironmentId, route, executionHostId }
 }
 
 function findMatchingOpenEditTab(params: {
@@ -212,7 +172,7 @@ export function resolveLspNavigationTarget(params: {
     return { kind: 'same-model', filePath }
   }
 
-  const scope = resolveWorkspaceScopeFromState({ state, sourceModel, sourceContext })
+  const scope = resolveLspSourceWorkspaceScope({ state, sourceModel, sourceContext })
   if (!scope.worktreeId) {
     return { kind: 'denied', filePath, reason: 'no-workspace' }
   }

@@ -20,6 +20,7 @@ export type NavigationModelContext = {
   relativePath: string
   mode?: 'edit' | 'diff'
   diffSide?: 'original' | 'modified'
+  externalSource?: 'lsp-definition'
 }
 
 export type PendingCrossFileTarget = {

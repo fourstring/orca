@@ -134,7 +134,7 @@ export async function dispatchTrackedDocumentSync(
     return
   }
   if (sync.syncKind === 'save') {
-    const { bumpedFullSync } = tracker.recordSave(sync, clientId)
+    const { bumpedFullSync, stale, activeTextDiffers } = tracker.recordSave(sync, clientId)
     if (params.isLive()) {
       if (bumpedFullSync) {
         params.send('textDocument/didChange', {
@@ -144,7 +144,7 @@ export async function dispatchTrackedDocumentSync(
       }
       params.send('textDocument/didSave', {
         textDocument: { uri: sync.documentUri },
-        ...(sync.text !== undefined ? { text: sync.text } : {})
+        ...(!stale && !activeTextDiffers && sync.text !== undefined ? { text: sync.text } : {})
       })
     }
     return

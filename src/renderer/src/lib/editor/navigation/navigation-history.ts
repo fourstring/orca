@@ -13,6 +13,8 @@ export type EditorNavigationLocation = {
   column: number
   mode?: 'edit' | 'diff'
   diffSide?: 'original' | 'modified'
+  /** Preserves read-only external library origin across Back/Close/Forward history. */
+  externalSource?: 'lsp-definition'
 }
 
 const MAX_HISTORY_ENTRIES = 60
@@ -29,7 +31,8 @@ function isSameLocationTarget(a: EditorNavigationLocation, b: EditorNavigationLo
   return (
     areSameFilePaths(a.filePath, b.filePath) &&
     (a.mode ?? 'edit') === (b.mode ?? 'edit') &&
-    (a.diffSide ?? 'modified') === (b.diffSide ?? 'modified')
+    (a.diffSide ?? 'modified') === (b.diffSide ?? 'modified') &&
+    (a.externalSource ?? null) === (b.externalSource ?? null)
   )
 }
 
@@ -107,7 +110,8 @@ export class EditorNavigationHistory {
   /** Steps backward in the worktree's history, returning the target location to reveal. */
   back(
     worktreeId: string,
-    liveCurrent?: EditorNavigationLocation | null
+    liveCurrent?: EditorNavigationLocation | null,
+    canVisit?: (location: EditorNavigationLocation) => boolean
   ): EditorNavigationLocation | null {
     const state = this.byWorktree.get(worktreeId)
     if (!state) {
@@ -115,48 +119,61 @@ export class EditorNavigationHistory {
     }
     // If the user switched tabs manually without clicking inside the new editor, go back to `state.current` first.
     if (liveCurrent && state.current && !isSameLocationTarget(liveCurrent, state.current)) {
-      const target = state.current
-      state.forward.push({ ...liveCurrent })
-      if (state.forward.length > MAX_HISTORY_ENTRIES) {
-        state.forward.shift()
+      if (!canVisit || canVisit(state.current)) {
+        const target = state.current
+        state.forward.push({ ...liveCurrent })
+        if (state.forward.length > MAX_HISTORY_ENTRIES) {
+          state.forward.shift()
+        }
+        state.current = { ...target }
+        return { ...target }
+      }
+      state.current = { ...liveCurrent }
+    }
+    const from = liveCurrent ?? state.current
+    while (state.back.length > 0) {
+      const target = state.back.pop()!
+      if (canVisit && !canVisit(target)) {
+        continue
+      }
+      if (from) {
+        state.forward.push({ ...from })
+        if (state.forward.length > MAX_HISTORY_ENTRIES) {
+          state.forward.shift()
+        }
       }
       state.current = { ...target }
       return { ...target }
     }
-    if (state.back.length === 0) {
-      return null
-    }
-    const from = liveCurrent ?? state.current
-    const target = state.back.pop()!
-    if (from) {
-      state.forward.push({ ...from })
-      if (state.forward.length > MAX_HISTORY_ENTRIES) {
-        state.forward.shift()
-      }
-    }
-    state.current = { ...target }
-    return { ...target }
+    return null
   }
 
   /** Steps forward in the worktree's history, returning the target location to reveal. */
   forward(
     worktreeId: string,
-    liveCurrent?: EditorNavigationLocation | null
+    liveCurrent?: EditorNavigationLocation | null,
+    canVisit?: (location: EditorNavigationLocation) => boolean
   ): EditorNavigationLocation | null {
     const state = this.byWorktree.get(worktreeId)
     if (!state || state.forward.length === 0) {
       return null
     }
     const from = liveCurrent ?? state.current
-    const target = state.forward.pop()!
-    if (from) {
-      state.back.push({ ...from })
-      if (state.back.length > MAX_HISTORY_ENTRIES) {
-        state.back.shift()
+    while (state.forward.length > 0) {
+      const target = state.forward.pop()!
+      if (canVisit && !canVisit(target)) {
+        continue
       }
+      if (from) {
+        state.back.push({ ...from })
+        if (state.back.length > MAX_HISTORY_ENTRIES) {
+          state.back.shift()
+        }
+      }
+      state.current = { ...target }
+      return { ...target }
     }
-    state.current = { ...target }
-    return { ...target }
+    return null
   }
 
   rekeyOpenFiles(byId: ReadonlyMap<string, OpenFile>, rekeys: readonly OpenFilePathRekey[]): void {

@@ -1,5 +1,6 @@
 import type { Terminal } from '@xterm/xterm'
 import type { TerminalInputEncoding } from '../../../../../shared/terminal/input/terminal-binary-input'
+import { isPassiveTerminalInputReport } from './terminal-passive-input-report'
 
 // Public onData mixes typing/paste/mouse with synthetic query replies; only the private core user-input signal preserves provenance.
 type TerminalWithCoreUserInput = {
@@ -49,7 +50,7 @@ export function subscribeToTerminalInputData(
   const binaryInput =
     typeof terminal.onBinary === 'function'
       ? terminal.onBinary((data) => {
-          listener(data, true, 'latin1')
+          listener(data, !isPassiveTerminalInputReport(data), 'latin1')
         })
       : null
   return {

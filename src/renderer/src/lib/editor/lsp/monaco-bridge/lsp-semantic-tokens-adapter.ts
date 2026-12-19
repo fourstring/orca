@@ -5,10 +5,24 @@ import {
   mapModelRangeToLsp,
   type LspAdapterRuntimeDeps
 } from './lsp-adapter-request-dispatch'
-import { setLspSemanticTokensActiveForModel } from './lsp-model-context-store'
+import { buildLanguageCapabilityProfile } from './lsp-capability-matcher'
+import { setLspSemanticTokensActiveForModel, type LspModelContext } from './lsp-model-context-store'
 import { isPlainRecord } from './lsp-monaco-protocol-codec'
 
 export type LspProviderRefreshEvent = Monaco.IEvent<void>
+
+function hasActiveSemanticTokensSupport(
+  deps: LspAdapterRuntimeDeps,
+  context: LspModelContext
+): boolean {
+  const sessions = deps.client.getSessionsForScope({
+    route: context.route,
+    filePath: context.filePath,
+    languageId: context.languageId
+  })
+  const profile = buildLanguageCapabilityProfile(sessions, context.languageId, context.filePath)
+  return profile.semanticTokens.full || profile.semanticTokens.range
+}
 
 type DecodedSemanticToken = {
   line: number
@@ -198,6 +212,14 @@ export function createLspDocumentSemanticTokensProvider(
               }
             : converted
         const modelUri = model.uri.toString()
+        if (
+          model.isDisposed() ||
+          !deps.resolveModelContext(model) ||
+          !hasActiveSemanticTokensSupport(deps, modelContext)
+        ) {
+          setLspSemanticTokensActiveForModel(modelUri, false)
+          return null
+        }
         // Yield plugin lexical semantic decorations once real LSP semantic tokens land.
         setLspSemanticTokensActiveForModel(modelUri, true)
         if (finalTokens.resultId) {
@@ -252,7 +274,16 @@ export function createLspRangeSemanticTokensProvider(
         const finalData = modelContext.mapRangeFromLsp
           ? projectSemanticTokensData(data, model, modelContext.mapRangeFromLsp)
           : data
-        setLspSemanticTokensActiveForModel(model.uri.toString(), true)
+        const modelUri = model.uri.toString()
+        if (
+          model.isDisposed() ||
+          !deps.resolveModelContext(model) ||
+          !hasActiveSemanticTokensSupport(deps, modelContext)
+        ) {
+          setLspSemanticTokensActiveForModel(modelUri, false)
+          return null
+        }
+        setLspSemanticTokensActiveForModel(modelUri, true)
         const resultId =
           !modelContext.mapRangeFromLsp && typeof response.result.resultId === 'string'
             ? response.result.resultId

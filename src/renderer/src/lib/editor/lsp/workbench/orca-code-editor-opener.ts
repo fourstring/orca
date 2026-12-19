@@ -93,6 +93,7 @@ function recordLspCrossFileHistory(
     filePath: string
     relativePath: string
     runtimeEnvironmentId?: string | null
+    externalSource?: 'lsp-definition'
   },
   reveal: LspRevealLocation | null
 ): void {
@@ -110,7 +111,8 @@ function recordLspCrossFileHistory(
     runtimeEnvironmentId: target.runtimeEnvironmentId ?? null,
     line: reveal?.line ?? 1,
     column: reveal?.column ?? 1,
-    mode: 'edit'
+    mode: 'edit',
+    ...(target.externalSource ? { externalSource: target.externalSource } : {})
   })
 }
 
@@ -186,7 +188,8 @@ export function createOrcaCodeEditorOpener(
           worktreeId: target.worktreeId,
           filePath: target.filePath,
           relativePath: target.filePath,
-          runtimeEnvironmentId: target.runtimeEnvironmentId
+          runtimeEnvironmentId: target.runtimeEnvironmentId,
+          externalSource: 'lsp-definition'
         },
         reveal
       )

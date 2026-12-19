@@ -229,7 +229,7 @@ export function EditorConflictReviewSurface({
             onContentChange={
               readOnly ? () => {} : (content) => handleContentChangeForFile(contentFile, content)
             }
-            onSave={readOnly ? () => {} : (content) => handleSaveForFile(contentFile, content)}
+            onSave={readOnly ? () => false : (content) => handleSaveForFile(contentFile, content)}
             worktreeId={recordView?.worktreeId ?? contentFile.worktreeId}
             markdownAnnotationsEnabled={false}
             conflictDecorationsEnabled={contentFile.conflict?.conflictStatus === 'unresolved'}

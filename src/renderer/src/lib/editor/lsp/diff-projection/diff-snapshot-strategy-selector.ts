@@ -155,21 +155,25 @@ export function resolveDiffSnapshotModelContext(params: {
     const liveTarget = params.liveWorkspaceContext ?? baseContext
     const isTargetSynced = (): boolean =>
       params.isLiveTargetSynced ? params.isLiveTargetSynced() : true
+    const admitsMethod = (method: string): boolean =>
+      isTargetSynced() &&
+      hunkMapper.hasMapping() &&
+      isInteractiveShadowMethodAllowed(method, isFocused(), false, semanticAllowed)
     return {
       ...liveTarget,
       modelUri,
       monacoLanguageId,
       isShadowDocument: true,
+      canServeMethod: admitsMethod,
       mapPositionToLsp: (pos) => (isTargetSynced() ? hunkMapper.mapPositionToLsp(pos) : null),
       mapRangeToLsp: (range) => (isTargetSynced() ? hunkMapper.mapRangeToLsp(range) : null),
       mapRangeFromLsp: (range) => (isTargetSynced() ? hunkMapper.mapRangeFromLsp(range) : null),
       resolveTargetUri: (lspUri) => sameTarget(lspUri, liveTarget.documentUri),
-      beforeDispatchRequest: (method) =>
-        isTargetSynced() &&
-        hunkMapper.hasMapping() &&
-        isInteractiveShadowMethodAllowed(method, isFocused(), false, semanticAllowed)
+      beforeDispatchRequest: (method) => admitsMethod(method)
     }
   }
+  const admitsShadowMethod = (method: string): boolean =>
+    isInteractiveShadowMethodAllowed(method, isFocused(), isShadowOpen(), semanticAllowed)
   return {
     ...baseContext,
     modelUri,
@@ -177,11 +181,9 @@ export function resolveDiffSnapshotModelContext(params: {
     documentUri: shadowUri,
     monacoLanguageId,
     isShadowDocument: true,
+    canServeMethod: admitsShadowMethod,
     resolveTargetUri: (lspUri) => sameTarget(lspUri, shadowUri),
     beforeDispatchRequest: async (method, token) =>
-      isInteractiveShadowMethodAllowed(method, isFocused(), isShadowOpen(), semanticAllowed) &&
-      !token.isCancellationRequested
-        ? ensureShadowOpened()
-        : false
+      admitsShadowMethod(method) && !token.isCancellationRequested ? ensureShadowOpened() : false
   }
 }

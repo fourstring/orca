@@ -1,11 +1,12 @@
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import type { editor } from 'monaco-editor'
 import { DiffHunkPositionMapper } from '@/lib/editor/lsp/diff-projection/diff-hunk-position-mapper'
 import { attachDiffSnapshotModelToLsp } from '@/lib/editor/lsp/diff-projection/diff-snapshot-shadow-document'
 import {
   getLspDocumentSyncArbiter,
   type LspArbitratedDocumentAttachment,
-  type LspNotifySaveOptions
+  type LspNotifySaveOptions,
+  type LspSaveSnapshot
 } from '@/lib/editor/lsp/document-sync/lsp-document-sync-arbiter'
 import {
   resolveLspWorkspaceFileScope,
@@ -31,7 +32,10 @@ export function useDiffViewerLspProjection(params: {
   noteSource?: WorkspaceResource
   originalModelPath: string
   modifiedModelPath: string
-}): { notifySave: (text: string, options?: LspNotifySaveOptions) => void } {
+}): {
+  captureSaveSnapshot: () => LspSaveSnapshot | null
+  notifySave: (text?: string, options?: LspNotifySaveOptions) => void
+} {
   const {
     mountedDiffEditor,
     filePath,
@@ -210,9 +214,13 @@ export function useDiffViewerLspProjection(params: {
     []
   )
 
-  return {
-    notifySave: (text: string, options?: LspNotifySaveOptions) => {
-      modeAAttachmentRef.current?.notifySave(text, options)
-    }
-  }
+  const captureSaveSnapshot = useCallback(
+    (): LspSaveSnapshot | null => modeAAttachmentRef.current?.captureSaveSnapshot() ?? null,
+    []
+  )
+  const notifySave = useCallback((text?: string, options?: LspNotifySaveOptions) => {
+    modeAAttachmentRef.current?.notifySave(text, options)
+  }, [])
+
+  return { captureSaveSnapshot, notifySave }
 }

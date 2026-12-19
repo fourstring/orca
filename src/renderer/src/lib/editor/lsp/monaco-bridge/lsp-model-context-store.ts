@@ -13,7 +13,9 @@ import { normalizeLspUriForMatch } from './lsp-monaco-protocol-codec'
 export type LspModelContext = {
   route: HostRoute
   worktree?: string
+  worktreeId?: string
   folderPath?: string
+  fileId?: string
   filePath: string
   languageId: string
   monacoLanguageId?: string
@@ -24,6 +26,8 @@ export type LspModelContext = {
   getSyncedVersion?: () => number
   /** Verifies that an attached Mode A model's text matches the server-synced document text. */
   isModelContentSynced?: () => boolean
+  /** Synchronous check of whether this projection admits the given LSP method right now. */
+  canServeMethod?: (method: string) => boolean
   /** Pre-request lifecycle hook for H2 Mode B on-demand shadow sibling sync & TTL gating. */
   beforeDispatchRequest?: (
     method: string,

@@ -8,8 +8,11 @@ import {
 import {
   computeArbitratedContentChanges,
   createArbitratedEntry,
+  createArbitratedLiveContext,
   makeArbitratedDocumentKey,
+  refreshSyncedViewsAfterPublish,
   releaseModelContextRegistration,
+  resolveArbitratedSavePlan,
   retainModelContextRegistration,
   selectNextAuthoritativeView,
   shouldPromotePrimaryViewOnAttach,
@@ -20,11 +23,18 @@ import {
 
 export type { LspModeARole }
 
+export type LspSaveSnapshot = {
+  text: string
+  version: number
+}
+
 export type LspNotifySaveOptions = {
   isAsyncSnapshot?: boolean
+  savedVersion?: number
 }
 
 export type LspArbitratedDocumentAttachment = {
+  captureSaveSnapshot: () => LspSaveSnapshot | null
   notifySave: (text?: string, options?: LspNotifySaveOptions) => void
   getSyncedVersion: () => number
   dispose: () => void
@@ -80,18 +90,12 @@ export class LspDocumentSyncArbiter {
 
     const activeEntry = entry
     const readSyncedText = (): string => activeEntry.lastSyncedText
-    const isModelContentSynced = (): boolean =>
-      !model.isDisposed() && model.getValue() === activeEntry.lastSyncedText
-
-    const liveContext: LspModelContext = {
-      ...params.context,
+    const { liveContext, isModelContentSynced } = createArbitratedLiveContext({
+      context: params.context,
+      model,
       modelUri,
-      isShadowDocument: false,
-      monacoLanguageId: model.getLanguageId(),
-      getSyncedVersion: () => activeEntry.version,
-      isModelContentSynced,
-      beforeDispatchRequest: () => isModelContentSynced()
-    }
+      entry: activeEntry
+    })
 
     retainModelContextRegistration(activeEntry, modelUri, () =>
       this.registry.registerModelContext(modelUri, liveContext)
@@ -206,28 +210,41 @@ export class LspDocumentSyncArbiter {
     const willDisposeSub = model.onWillDispose(dispose)
 
     return {
+      captureSaveSnapshot: () =>
+        disposed || model.isDisposed() || this.entries.get(key) !== activeEntry
+          ? null
+          : { text: model.getValue(), version: activeEntry.version },
       notifySave: (text?: string, options?: LspNotifySaveOptions) => {
-        if (!disposed && !model.isDisposed() && this.entries.get(key) === activeEntry) {
-          const savedText = text ?? model.getValue()
-          const modelAdvancedDuringAsyncSave =
-            options?.isAsyncSnapshot === true && model.getValue() !== savedText
-          if (!modelAdvancedDuringAsyncSave) {
-            viewRecord.hasEdited = false
-            activeEntry.authoritativeViewId = viewId
-            if (savedText !== activeEntry.lastSyncedText) {
-              this.publishChange(activeEntry, [{ text: savedText }], savedText, viewId)
-            }
-          }
-          void client
-            .syncDocument(activeEntry.route, {
-              ...activeEntry.scope,
-              documentUri: activeEntry.documentUri,
-              syncKind: 'save',
-              version: activeEntry.version,
-              text: savedText
-            })
-            .catch(() => undefined)
+        if (disposed || model.isDisposed() || this.entries.get(key) !== activeEntry) {
+          return
         }
+        const modelText = model.getValue()
+        const savedText = text ?? modelText
+        const plan = resolveArbitratedSavePlan({
+          entry: activeEntry,
+          modelText,
+          savedText,
+          isAsyncSnapshot: options?.isAsyncSnapshot,
+          savedVersion: options?.savedVersion
+        })
+        if (!plan.staleSnapshot) {
+          viewRecord.hasEdited = false
+          activeEntry.authoritativeViewId = viewId
+          if (plan.needsFullChange) {
+            this.publishChange(activeEntry, [{ text: savedText }], savedText, viewId)
+          }
+        }
+        const includeSavedVersion = plan.staleSnapshot || options?.savedVersion !== undefined
+        void client
+          .syncDocument(activeEntry.route, {
+            ...activeEntry.scope,
+            documentUri: activeEntry.documentUri,
+            syncKind: 'save',
+            version: plan.committedVersion,
+            ...(includeSavedVersion ? { savedVersion: plan.committedVersion } : {}),
+            text: savedText
+          })
+          .catch(() => undefined)
       },
       getSyncedVersion: () => activeEntry.version,
       dispose
@@ -281,21 +298,13 @@ export class LspDocumentSyncArbiter {
         { getText: () => entry.lastSyncedText }
       )
       .then(() => {
-        let shouldRefreshSemanticTokens = false
-        for (const candidate of entry.views.values()) {
-          if (
-            !candidate.model.isDisposed() &&
-            candidate.model.getValue() === entry.lastSyncedText
-          ) {
-            void this.registry.pullDiagnosticsForModel(candidate.model)
-            if (candidate.viewId !== authoritativeViewId || !candidate.hasEdited) {
-              shouldRefreshSemanticTokens = true
-            }
-          }
-        }
-        if (shouldRefreshSemanticTokens) {
-          this.registry.refreshSemanticTokens()
-        }
+        refreshSyncedViewsAfterPublish({
+          entry,
+          authoritativeViewId,
+          pullDiagnosticsForModel: (targetModel) =>
+            this.registry.pullDiagnosticsForModel(targetModel),
+          refreshSemanticTokens: () => this.registry.refreshSemanticTokens()
+        })
       })
       .catch(() => undefined)
   }

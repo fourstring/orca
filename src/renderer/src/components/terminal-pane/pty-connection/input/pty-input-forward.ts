@@ -77,11 +77,12 @@ export function installPtyInputForward(session: ConnectPanePtySession): void {
       session.clearPendingTerminalInputIntent()
       return
     }
-    if (session.captureAgentPreReadyInput?.(data, wasUserInput)) {
+    const isPassiveReport = isPassiveTerminalInputReport(data)
+    if (session.captureAgentPreReadyInput?.(data, wasUserInput && !isPassiveReport)) {
       session.clearPendingTerminalInputIntent()
       return
     }
-    if (!wasUserInput && !isPassiveTerminalInputReport(data)) {
+    if (!wasUserInput && !isPassiveReport) {
       session.noteTerminalInputForPty(currentPtyId)
     }
     // Why xterm's provenance: its own focus reports reach onData too, and no person typed them.
@@ -193,6 +194,8 @@ export function installPtyInputForward(session: ConnectPanePtySession): void {
   const forwardUserInput = (data: string): void => session.forwardPtyInput(data, true)
   const forwardBinaryUserInput = (data: string): void =>
     session.forwardPtyInput(data, true, 'latin1')
+  const forwardBinaryPassiveInput = (data: string): void =>
+    session.forwardPtyInput(data, false, 'latin1')
   const forwardUnclassifiedInput = (data: string): void => session.forwardPtyInput(data, false)
   session.onDataDisposable = subscribeToTerminalInputData(
     session.pane.terminal,
@@ -201,7 +204,9 @@ export function installPtyInputForward(session: ConnectPanePtySession): void {
       // Rescale before deferral so the report uses the geometry xterm measured the click on.
       const data = isBinary ? rawData : rescalePixelMouseReport(session.pane.terminal, rawData)
       const forward = isBinary
-        ? forwardBinaryUserInput
+        ? wasUserInput
+          ? forwardBinaryUserInput
+          : forwardBinaryPassiveInput
         : wasUserInput
           ? forwardUserInput
           : forwardUnclassifiedInput

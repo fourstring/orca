@@ -33,6 +33,7 @@ import { useEditorModelRekeyCarry } from '../model-lifetime/identity/editor-mode
 import { useUnownedEditorModelDisposal } from '../model-lifetime/retention/use-unowned-editor-model-disposal'
 import { useNewModelLineEnding } from '../model-lifetime/buffer-text/editor-new-model-line-ending'
 import { useMonacoLspAttachment } from './use-monaco-lsp-attachment'
+import { runLspAwareEditorSave } from './lsp-aware-editor-save'
 import { useTranslate } from '@/i18n/use-translate'
 import { JsonSchemaProblems } from './JsonSchemaProblems'
 import { VimStatusBar } from './VimStatusBar'
@@ -105,31 +106,49 @@ export default function MonacoEditor({
     const file = state.openFiles && firstOpenFileById(state.openFiles, fileId)
     return file ? getEditorModelOwnerKey(file, state) : unownedModelOwnerKey
   })
+  const externalSource = useAppStoreKey('openFiles', (openFiles) =>
+    openFiles && firstOpenFileById(openFiles, fileId)?.lspExternalDefinitionToken
+      ? ('lsp-definition' as const)
+      : undefined
+  )
   const modelUri = useMemo(
     () => toEditorModelUri(filePath, modelOwnerKey),
     [filePath, modelOwnerKey]
   )
-  useMonacoNavigationModelContext({ mountedEditor, modelUri, worktreeId, filePath, relativePath })
+  useMonacoNavigationModelContext({
+    mountedEditor,
+    modelUri,
+    worktreeId,
+    filePath,
+    relativePath,
+    externalSource
+  })
   useEditorModelRekeyCarry(fileId, modelUri)
   useUnownedEditorModelDisposal(modelUri, modelOwnerKey === unownedModelOwnerKey)
   useNewModelLineEnding(mountedEditor, modelUri, fileId, language)
   // The React wrapper skips first post-remount value sync; reconcile retained models from live contentRef, never the possibly stale lastSyncedContentRef.
   const contentRef = useRef(content)
-  const { notifySave: notifyLspSave } = useMonacoLspAttachment({
-    mountedEditor,
-    fileId,
-    filePath,
-    coreLanguage,
-    worktreeId,
-    passiveMirror,
-    liveTail
-  })
+  const { captureSaveSnapshot: captureLspSaveSnapshot, notifySave: notifyLspSave } =
+    useMonacoLspAttachment({
+      mountedEditor,
+      fileId,
+      filePath,
+      coreLanguage,
+      worktreeId,
+      passiveMirror,
+      liveTail
+    })
   const handleSave = useCallback(
-    (savedContent: string) => {
-      onSave(savedContent)
-      notifyLspSave(savedContent)
+    (diskContent: string) => {
+      void runLspAwareEditorSave({
+        diskContent,
+        getModel: () => editorRef.current?.getModel(),
+        captureSaveSnapshot: captureLspSaveSnapshot,
+        notifySave: notifyLspSave,
+        onSave
+      })
     },
-    [notifyLspSave, onSave]
+    [captureLspSaveSnapshot, notifyLspSave, onSave]
   )
   // Refresh before this component's later layout effects and paint so sync bridges and event handlers read current props.
   useLayoutEffect(() => {

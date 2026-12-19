@@ -225,6 +225,7 @@ export function attachDiffSnapshotModelToLsp(
     documentUri: shadow.shadowUri,
     monacoLanguageId: currentMonacoLanguageId,
     isShadowDocument: true,
+    canServeMethod: () => false,
     beforeDispatchRequest: () => false
   }
   const unregisterBaseContext = registry.registerModelContext(modelUri, denyPlaceholder)

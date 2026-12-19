@@ -10,9 +10,12 @@ import {
 } from './lsp-adapter-request-dispatch'
 import {
   buildLanguageCapabilityProfile,
-  hasLiveLspCapabilityForDocument,
   type LspTreeSitterFallbackCapability
 } from './lsp-capability-matcher'
+import {
+  hasReadyLspFallbackCapability,
+  reconcileActiveSemanticTokenModelFlags
+} from './lsp-model-capability-guard'
 import { LspDiagnosticsMarkerSync } from './lsp-diagnostics-marker-sync'
 import {
   createLspVoidRefreshEmitter,
@@ -124,21 +127,11 @@ export class MonacoLspCapabilityRegistry {
     model: Monaco.editor.ITextModel,
     capability: LspTreeSitterFallbackCapability
   ): boolean {
-    const context = this.disposed ? null : this.resolveModelLspContext(model)
-    if (!context) {
-      return false
-    }
-    const sessions = this.client.getSessionsForScope({
-      route: context.route,
-      filePath: context.filePath,
-      languageId: context.languageId
-    })
-    return hasLiveLspCapabilityForDocument(
-      sessions,
-      context.languageId,
-      context.filePath,
+    return hasReadyLspFallbackCapability({
+      client: this.client,
+      context: this.disposed ? null : this.resolveModelLspContext(model),
       capability
-    )
+    })
   }
 
   setWorkspaceEditApplier(applier: LspWorkspaceEditApplier | null): void {
@@ -211,13 +204,6 @@ export class MonacoLspCapabilityRegistry {
             this.diagnosticsSync.getCorrelatedDiagnostics(model, context, markers)
         })
       }
-      if (!profile.semanticTokens.full && !profile.semanticTokens.range) {
-        for (const entry of allEntries) {
-          if (entry.context.languageId === lspLanguageId) {
-            setLspSemanticTokensActiveForModel(entry.modelUri, false)
-          }
-        }
-      }
     }
 
     for (const [key, registration] of Array.from(this.registrations.entries())) {
@@ -226,6 +212,13 @@ export class MonacoLspCapabilityRegistry {
         this.registrations.delete(key)
       }
     }
+
+    reconcileActiveSemanticTokenModelFlags({
+      client: this.client,
+      entries: allEntries,
+      models: this.monaco.editor.getModels(),
+      resolveModelContext: (model) => this.resolveModelLspContext(model)
+    })
 
     this.semanticCapableSessionKeys.clear()
     for (const key of nextSemanticCapableKeys) {

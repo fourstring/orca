@@ -125,7 +125,10 @@ function resolveGitHubPrWorkspaceScope(
   return {
     route: prRoute.resolved.route,
     ...(matchedWorktree
-      ? { worktree: toRuntimeWorktreeSelector(matchedWorktree.id) }
+      ? {
+          worktree: toRuntimeWorktreeSelector(matchedWorktree.id),
+          worktreeId: matchedWorktree.id
+        }
       : { folderPath: workspaceRootPath }),
     filePath: resolvedPath,
     languageId,
@@ -204,6 +207,7 @@ export function resolveLspWorkspaceFileScope(
       ? {
           route,
           folderPath: workspaceRootPath,
+          ...(openFile?.id ? { fileId: openFile.id } : {}),
           filePath: resolvedPath,
           languageId: effectiveLanguageId,
           documentUri: filePathToLspUri(resolvedPath)
@@ -219,7 +223,9 @@ export function resolveLspWorkspaceFileScope(
     return folderPath && resolvedPath
       ? {
           route,
+          worktreeId: effectiveWorktreeId,
           folderPath,
+          ...(openFile?.id ? { fileId: openFile.id } : {}),
           filePath: resolvedPath,
           languageId: effectiveLanguageId,
           documentUri: filePathToLspUri(resolvedPath)
@@ -234,6 +240,8 @@ export function resolveLspWorkspaceFileScope(
     ? {
         route,
         worktree: toRuntimeWorktreeSelector(effectiveWorktreeId),
+        worktreeId: effectiveWorktreeId,
+        ...(openFile?.id ? { fileId: openFile.id } : {}),
         filePath: resolvedPath,
         languageId: effectiveLanguageId,
         documentUri: filePathToLspUri(resolvedPath)

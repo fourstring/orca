@@ -1,9 +1,11 @@
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import type { editor } from 'monaco-editor'
 import { resolveLspWorkspaceFileScope } from '@/lib/editor/lsp/document-sync/lsp-workspace-file-scope'
 import {
   getLspDocumentSyncArbiter,
-  type LspArbitratedDocumentAttachment
+  type LspArbitratedDocumentAttachment,
+  type LspNotifySaveOptions,
+  type LspSaveSnapshot
 } from '@/lib/editor/lsp/document-sync/lsp-document-sync-arbiter'
 import {
   installClangdSwitchSourceHeaderAction,
@@ -19,7 +21,10 @@ export function useMonacoLspAttachment(params: {
   worktreeId?: string
   passiveMirror: boolean
   liveTail: boolean
-}): { notifySave: (text: string) => void } {
+}): {
+  captureSaveSnapshot: () => LspSaveSnapshot | null
+  notifySave: (text?: string, options?: LspNotifySaveOptions) => void
+} {
   const { mountedEditor, fileId, filePath, coreLanguage, worktreeId, passiveMirror, liveTail } =
     params
   const attachmentRef = useRef<LspArbitratedDocumentAttachment | null>(null)
@@ -56,9 +61,13 @@ export function useMonacoLspAttachment(params: {
     }
   }, [mountedEditor, fileId, filePath, coreLanguage, worktreeId, passiveMirror, liveTail])
 
-  return {
-    notifySave: (text: string) => {
-      attachmentRef.current?.notifySave(text)
-    }
-  }
+  const captureSaveSnapshot = useCallback(
+    (): LspSaveSnapshot | null => attachmentRef.current?.captureSaveSnapshot() ?? null,
+    []
+  )
+  const notifySave = useCallback((text?: string, options?: LspNotifySaveOptions) => {
+    attachmentRef.current?.notifySave(text, options)
+  }, [])
+
+  return { captureSaveSnapshot, notifySave }
 }

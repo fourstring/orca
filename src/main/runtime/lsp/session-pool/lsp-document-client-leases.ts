@@ -213,12 +213,18 @@ export function applyChangeWithClientLease(
   }
 }
 
+export type SaveLeaseMutationResult = {
+  bumpedFullSync?: { version: number; text: string }
+  stale?: boolean
+  activeTextDiffers?: boolean
+}
+
 export function applySaveWithClientLease(
   documents: Map<string, TrackedOpenDocument>,
   params: LspSyncDocumentParams,
   rawClientId: string | undefined,
   nextSeq: () => number
-): { bumpedFullSync?: { version: number; text: string } } {
+): SaveLeaseMutationResult {
   const clientId = normalizeLspClientId(rawClientId)
   const existing = documents.get(params.documentUri)
   if (!existing) {
@@ -226,14 +232,21 @@ export function applySaveWithClientLease(
   }
   adoptSeededPlaceholderIfRealClient(existing, clientId)
   const lease = existing.clientLeases.get(clientId)
-  if (lease) {
+  const effectiveSavedVersion = params.savedVersion ?? params.version
+  const isStaleForClientLease = Boolean(
+    lease &&
+    effectiveSavedVersion !== undefined &&
+    effectiveSavedVersion < lease.clientVersion &&
+    (params.text === undefined || params.text !== lease.text)
+  )
+  if (lease && !isStaleForClientLease) {
     if (params.text !== undefined) {
       lease.text = params.text
     }
     lease.dirty = false
   }
   if (params.text === undefined) {
-    return {}
+    return isStaleForClientLease ? { stale: true } : {}
   }
   for (const [otherId, otherLease] of existing.clientLeases) {
     if (otherId !== clientId && !otherLease.dirty) {
@@ -241,7 +254,7 @@ export function applySaveWithClientLease(
     }
   }
   const activeLease = existing.clientLeases.get(existing.activeClientId)
-  if (existing.activeClientId === clientId || !activeLease?.dirty) {
+  if (!isStaleForClientLease && (existing.activeClientId === clientId || !activeLease?.dirty)) {
     const changed = existing.text !== params.text
     existing.activeClientId = clientId
     existing.text = params.text
@@ -250,8 +263,12 @@ export function applySaveWithClientLease(
       existing.version += 1
       return { bumpedFullSync: { version: existing.version, text: existing.text } }
     }
+    return {}
   }
-  return {}
+  return {
+    stale: isStaleForClientLease,
+    activeTextDiffers: existing.text !== params.text
+  }
 }
 
 export function applyCloseWithClientLease(

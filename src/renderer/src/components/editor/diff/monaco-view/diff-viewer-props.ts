@@ -300,7 +300,7 @@ export type DiffViewerProps = {
   addLineCommentLabel?: string
   addLineCommentPlaceholder?: string
   onContentChange?: (content: string) => void
-  onSave?: (content: string) => Promise<boolean> | void
+  onSave?: (content: string) => Promise<boolean> | boolean | void
   largeDiffRenderLimit?: LargeDiffRenderLimit
   // Render-limited IPC bodies are blank placeholders, never saveable drafts.
   largeDiffSaveContentAvailable?: boolean

@@ -149,6 +149,7 @@ export const LspSyncDocumentParamsSchema = lazyZodSchema(() =>
     documentUri: z.string().min(1),
     syncKind: z.enum(['open', 'change', 'save', 'close']),
     version: z.number().int().nonnegative().optional(),
+    savedVersion: z.number().int().nonnegative().optional(),
     text: z.string().optional(),
     contentChanges: z.array(LspTextDocumentContentChangeEventSchema).optional(),
     isShadowDocument: z.boolean().optional(),

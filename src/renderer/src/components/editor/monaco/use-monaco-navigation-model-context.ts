@@ -9,8 +9,9 @@ export function useMonacoNavigationModelContext(params: {
   worktreeId: string | undefined
   filePath: string
   relativePath: string
+  externalSource?: 'lsp-definition'
 }): void {
-  const { mountedEditor, modelUri, worktreeId, filePath, relativePath } = params
+  const { mountedEditor, modelUri, worktreeId, filePath, relativePath, externalSource } = params
   useEffect(() => {
     if (!mountedEditor || !worktreeId) {
       return
@@ -21,7 +22,8 @@ export function useMonacoNavigationModelContext(params: {
         ? registerNavigationModelContext(model.uri.toString(), {
             worktreeId,
             filePath,
-            relativePath
+            relativePath,
+            ...(externalSource ? { externalSource } : {})
           })
         : () => {}
     }
@@ -34,5 +36,5 @@ export function useMonacoNavigationModelContext(params: {
       modelSub.dispose()
       unregister()
     }
-  }, [mountedEditor, modelUri, worktreeId, filePath, relativePath])
+  }, [mountedEditor, modelUri, worktreeId, filePath, relativePath, externalSource])
 }

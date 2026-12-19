@@ -1,61 +1,25 @@
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
-import { getActiveSidebarWorkspaceId } from '../../../../shared/workspace/identity/workspace-scope'
-import { selectWorktreeCreationSurfaceShown } from '@/lib/workspace/creation/worktree-creation-surface'
-import { resolveInlineChatCanonicalHostId } from '@/runtime/inline-chat/inline-chat-rpc-target'
 import { serializeInlineChatViewTargetKey } from '@/store/slices/inline-chat/store-keys'
 import type {
   InlineChatFloatingWindowState,
-  InlineChatRememberedFileWindow,
   InlineChatSurfaceKind,
   ResolveInlineChatFileInput
 } from '@/store/slices/inline-chat/store-types'
-import type { FocusedInlineChatEditorState } from '@/store/slices/inline-chat/inline-chat-store-field-lists'
-import { selectActiveTabForWorktree } from '@/store/slices/tabs/active-tab-selection'
 import type { AppState } from '@/store/types'
+import {
+  focusedInlineChatEditor,
+  hasInlineChatFile,
+  inlineChatTabWorkspaceId,
+  isInlineChatFrontOwner,
+  resolveInlineChatTabWorkspaceId
+} from './floating-tab-ownership'
 
-export function focusedInlineChatEditor(state: FocusedInlineChatEditorState) {
-  const workspace = getActiveSidebarWorkspaceId(state.activeWorkspaceKey, state.activeWorktreeId)
-  if (!workspace || state.activeView !== 'terminal' || selectWorktreeCreationSurfaceShown(state)) {
-    return null
-  }
-  const tab = selectActiveTabForWorktree(state, workspace)
-  const editorTab = tab?.contentType === 'editor' || tab?.contentType === 'diff'
-  const standalone =
-    !tab && state.activeTabType === 'editor' && !state.groupsByWorktree[workspace]?.length
-  return {
-    fileId: editorTab ? tab.entityId : standalone ? state.activeFileId : null,
-    tabId: tab?.id,
-    workspace: tab?.worktreeId ?? workspace,
-    host: tab?.executionHostId ?? state.activeWorkspaceExecutionHostId
-  }
-}
-
-export function hasInlineChatFile(
-  state: AppState,
-  fileId: string,
-  win: InlineChatRememberedFileWindow
-): boolean {
-  const tabId = win.rememberedOwner?.editorTabId
-  return (
-    (!tabId ||
-      state.unifiedTabsByWorktree[win.worktreeId]?.some(
-        (tab) => tab.id === tabId && tab.entityId === fileId
-      ) === true) &&
-    state.openFiles.some((file) => file.id === fileId && file.worktreeId === win.worktreeId)
-  )
-}
-
-export function isInlineChatFrontOwner(
-  front: ReturnType<typeof focusedInlineChatEditor>,
-  win: InlineChatRememberedFileWindow,
-  fileId: string
-): boolean {
-  return (
-    front?.fileId === fileId &&
-    (!win.rememberedOwner?.editorTabId || win.rememberedOwner.editorTabId === front.tabId) &&
-    front.workspace === win.worktreeId &&
-    (!front.host || resolveInlineChatCanonicalHostId(front.host) === win.hostId)
-  )
+export {
+  focusedInlineChatEditor,
+  hasInlineChatFile,
+  inlineChatTabWorkspaceId,
+  isInlineChatFrontOwner,
+  resolveInlineChatTabWorkspaceId
 }
 
 export type InlineChatDrawerFloatingOwnerMatcher = {
@@ -132,7 +96,7 @@ export function doesFloatingWindowBelongToSameDrawerOwner(
     const front = checkFrontEditorTab ? focusedInlineChatEditor(state) : null
     if (
       front &&
-      (front.workspace !== owner.worktreeId ||
+      (front.workspace !== inlineChatTabWorkspaceId(win) ||
         (front.fileId !== null && front.fileId !== owner.fileId) ||
         (front.tabId && front.tabId !== owner.viewStateId))
     ) {
@@ -174,6 +138,7 @@ export function guardMatchingFloatingWindowForLargeDiffLimit(
           hostId: activeWin.hostId,
           worktree: activeWin.worktree,
           worktreeId: activeWin.worktreeId,
+          tabWorkspaceId: activeWin.tabWorkspaceId,
           fileId: activeWin.fileId,
           filePath: activeWin.filePath,
           viewTarget: activeWin.viewTarget,
@@ -228,12 +193,13 @@ export function guardLimitedSectionWindow(
     if (!survivor) {
       return null
     }
-    const { hostId, fileId, worktree, worktreeId, rememberedOwner } = win
+    const { hostId, fileId, worktree, worktreeId, tabWorkspaceId, rememberedOwner } = win
     return {
       hostId,
       fileId,
       worktree,
       worktreeId,
+      tabWorkspaceId,
       rememberedOwner,
       ...survivor,
       mode: 'thread',

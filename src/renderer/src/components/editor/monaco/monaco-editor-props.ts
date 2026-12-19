@@ -13,7 +13,7 @@ export type MonacoEditorProps = MonacoEditorInlineChatProps & {
   contentIsDraft?: boolean
   language: string
   onContentChange: (content: string) => void
-  onSave: (content: string) => void
+  onSave: (content: string) => Promise<boolean> | boolean | void
   revealLine?: number
   revealColumn?: number
   revealMatchLength?: number

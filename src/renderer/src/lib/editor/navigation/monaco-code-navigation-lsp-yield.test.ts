@@ -19,6 +19,7 @@ import {
   setMonacoLspCapabilityRegistryForTesting
 } from '../lsp/monaco-bridge/monaco-lsp-capability-registry'
 import { createOrcaCodeEditorOpener } from '../lsp/workbench/orca-code-editor-opener'
+import { attachDiffSnapshotModelToLsp } from '../lsp/diff-projection/diff-snapshot-shadow-document'
 import { installMonacoCodeNavigation } from './monaco-code-navigation'
 import { rememberCrossFileTarget } from './monaco-navigation-context'
 
@@ -539,5 +540,60 @@ describe('LSP and zero-daemon tree-sitter navigation coexistence', () => {
       }),
       expect.objectContaining({ focusEditor: true, requireSelectionForResult: true })
     )
+  })
+
+  it('keeps tree-sitter documentSymbol on shadow diff projections that LSP does not serve while yielding interactive shadow methods only when admitted', async () => {
+    const { monaco, providers } = createFakeNavigationMonaco()
+    const fakeLsp = createFakeLspClient()
+    fakeLsp.setSessions([
+      { ...makeSession('ready', FULL_NAV_CAPABILITIES), diffSnapshotStrategy: 'shadow-sibling' }
+    ])
+    const registry = new MonacoLspCapabilityRegistry({ monaco, client: fakeLsp.client })
+    setMonacoLspCapabilityRegistryForTesting(registry)
+    disposeNavigation = installMonacoCodeNavigation(monaco)
+
+    const shadowSource = 'export function foo() { return foo() }'
+    const shadowModel = Object.assign(
+      createFakeMonacoModel(
+        'inmemory://diff-original/repo/src/index.ts',
+        'typescript',
+        shadowSource
+      ),
+      {
+        getLineContent: (lineNumber: number) => shadowSource.split('\n')[lineNumber - 1] ?? ''
+      }
+    )
+    const shadowAttachment = attachDiffSnapshotModelToLsp({
+      model: shadowModel,
+      baseContext: createLspContext(),
+      snapshotIdentity: 'head-shadow',
+      registry
+    })
+
+    // Shadow diff projections do not serve textDocument/documentSymbol -> tree-sitter outline stays active!
+    const symbols = await providers.documentSymbol!.provideDocumentSymbols(
+      shadowModel,
+      CANCELLATION_TOKEN
+    )
+    expect(symbols).toHaveLength(1)
+    expect(navigationMocks.findAllDefinitionsInText).toHaveBeenCalledTimes(1)
+
+    // Interactive hover IS admitted on shadow-sibling -> tree-sitter hover yields to LSP.
+    const pos = makeFakePosition(1, 17)
+    expect(await providers.hover!.provideHover(shadowModel, pos, CANCELLATION_TOKEN)).toBeNull()
+    expect(navigationMocks.resolveSymbolHoverPreview).not.toHaveBeenCalled()
+
+    // When strategy switches to disabled, diff snapshot admits NO LSP methods -> tree-sitter serves both outline & hover.
+    fakeLsp.setSessions([
+      { ...makeSession('ready', FULL_NAV_CAPABILITIES), diffSnapshotStrategy: 'disabled' }
+    ])
+    expect(
+      await providers.documentSymbol!.provideDocumentSymbols(shadowModel, CANCELLATION_TOKEN)
+    ).toHaveLength(1)
+    expect(await providers.hover!.provideHover(shadowModel, pos, CANCELLATION_TOKEN)).not.toBeNull()
+    expect(navigationMocks.resolveSymbolHoverPreview).toHaveBeenCalledTimes(1)
+
+    shadowAttachment.dispose()
+    registry.dispose()
   })
 })

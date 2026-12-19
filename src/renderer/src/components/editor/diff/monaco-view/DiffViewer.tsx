@@ -1,5 +1,5 @@
 import { NO_RESOURCE_EVIDENCE } from '@/lib/workspace/ownership/workspace-copy-owner'
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DiffEditor, type DiffOnMount } from '@monaco-editor/react'
 import type { IDisposable, editor } from 'monaco-editor'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
@@ -38,6 +38,7 @@ import { useEditorAutoFocusOwnerRef } from '../../commands/editor-command-owner-
 import { useMountedEditorPendingFocus } from '../../commands/pending-editor-focus-request'
 import { useDiffViewerComments } from './use-diff-viewer-comments'
 import { useDiffViewerLspProjection } from './use-diff-viewer-lsp-projection'
+import { runLspAwareEditorSave } from '../../monaco/lsp-aware-editor-save'
 
 export default function DiffViewer(viewerProps: DiffViewerProps): React.JSX.Element {
   const {
@@ -157,37 +158,36 @@ export default function DiffViewer(viewerProps: DiffViewerProps): React.JSX.Elem
     onEnterFallback: handleEnterLargeDiffFallback
   })
 
-  const { notifySave: notifyLspSave } = useDiffViewerLspProjection({
-    mountedDiffEditor,
-    filePath,
-    originalFilePath,
-    coreLanguage,
-    editable,
-    worktreeId: lspScope?.worktreeId ?? worktreeId,
-    workspaceRootPath,
-    noteSource: lspScope?.noteSource ?? noteSource,
-    originalModelPath: currentDiffModelPaths.originalModelPath,
-    modifiedModelPath: currentDiffModelPaths.modifiedModelPath
-  })
+  const { captureSaveSnapshot: captureLspSaveSnapshot, notifySave: notifyLspSave } =
+    useDiffViewerLspProjection({
+      mountedDiffEditor,
+      filePath,
+      originalFilePath,
+      coreLanguage,
+      editable,
+      worktreeId: lspScope?.worktreeId ?? worktreeId,
+      workspaceRootPath,
+      noteSource: lspScope?.noteSource ?? noteSource,
+      originalModelPath: currentDiffModelPaths.originalModelPath,
+      modifiedModelPath: currentDiffModelPaths.modifiedModelPath
+    })
 
-  const handleSave = useMemo(
-    () =>
-      onSave
-        ? (savedText: string) => {
-            const outcome = onSave(savedText)
-            if (outcome && typeof outcome === 'object' && 'then' in outcome) {
-              void outcome.then((saved) => {
-                if (saved !== false) {
-                  notifyLspSave(savedText, { isAsyncSnapshot: true })
-                }
-              })
-            } else {
-              notifyLspSave(savedText)
-            }
-          }
-        : undefined,
-    [notifyLspSave, onSave]
+  const runSave = useCallback(
+    (savedText: string) => {
+      if (!onSave) {
+        return
+      }
+      void runLspAwareEditorSave({
+        diskContent: savedText,
+        getModel: () => mountedDiffEditor?.getModifiedEditor().getModel(),
+        captureSaveSnapshot: captureLspSaveSnapshot,
+        notifySave: notifyLspSave,
+        onSave
+      })
+    },
+    [captureLspSaveSnapshot, mountedDiffEditor, notifyLspSave, onSave]
   )
+  const handleSave = onSave ? runSave : undefined
 
   // A draft keeps its captured owner across a same-tab rename but saves under the file's current path.
   const contents = diffModelContents(originalContent, modifiedContent, savedContent)

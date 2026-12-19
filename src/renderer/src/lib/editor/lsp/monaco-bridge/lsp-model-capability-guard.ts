@@ -1,0 +1,85 @@
+import type * as Monaco from 'monaco-editor'
+import type { LspRuntimeClient } from '../../../../runtime/lsp/lsp-runtime-client'
+import {
+  buildLanguageCapabilityProfile,
+  hasLiveLspCapabilityForDocument,
+  type LspTreeSitterFallbackCapability
+} from './lsp-capability-matcher'
+import {
+  setLspSemanticTokensActiveForModel,
+  type LspModelContext,
+  type LspModelContextEntry
+} from './lsp-model-context-store'
+
+const FALLBACK_CAPABILITY_TO_LSP_METHOD: Record<LspTreeSitterFallbackCapability, string> = {
+  definition: 'textDocument/definition',
+  references: 'textDocument/references',
+  documentSymbol: 'textDocument/documentSymbol',
+  hover: 'textDocument/hover',
+  documentHighlight: 'textDocument/documentHighlight'
+}
+
+export function hasReadyLspFallbackCapability(params: {
+  client: LspRuntimeClient
+  context: LspModelContext | null
+  capability: LspTreeSitterFallbackCapability
+}): boolean {
+  const { client, context, capability } = params
+  if (!context || (context.isModelContentSynced && !context.isModelContentSynced())) {
+    return false
+  }
+  const method = FALLBACK_CAPABILITY_TO_LSP_METHOD[capability]
+  if (context.canServeMethod) {
+    if (!context.canServeMethod(method)) {
+      return false
+    }
+  } else if (context.isShadowDocument && capability === 'documentSymbol') {
+    return false
+  }
+  const sessions = client.getSessionsForScope({
+    route: context.route,
+    filePath: context.filePath,
+    languageId: context.languageId
+  })
+  return hasLiveLspCapabilityForDocument(sessions, context.languageId, context.filePath, capability)
+}
+
+export function reconcileActiveSemanticTokenModelFlags(params: {
+  client: LspRuntimeClient
+  entries: readonly LspModelContextEntry[]
+  models: readonly Monaco.editor.ITextModel[]
+  resolveModelContext: (model: Monaco.editor.ITextModel) => LspModelContext | null
+}): void {
+  const { client, entries, models, resolveModelContext } = params
+  const syncModelFlag = (modelUri: string, context: LspModelContext | null): void => {
+    if (!context) {
+      setLspSemanticTokensActiveForModel(modelUri, false)
+      return
+    }
+    const scopedSessions = client.getSessionsForScope({
+      route: context.route,
+      filePath: context.filePath,
+      languageId: context.languageId
+    })
+    const scopedProfile = buildLanguageCapabilityProfile(
+      scopedSessions,
+      context.languageId,
+      context.filePath
+    )
+    if (!scopedProfile.semanticTokens.full && !scopedProfile.semanticTokens.range) {
+      setLspSemanticTokensActiveForModel(modelUri, false)
+    }
+  }
+
+  const reconciled = new Set<string>()
+  for (const entry of entries) {
+    reconciled.add(entry.modelUri)
+    syncModelFlag(entry.modelUri, entry.context)
+  }
+  for (const model of models) {
+    const modelUri = model.uri.toString()
+    if (!model.isDisposed() && !reconciled.has(modelUri)) {
+      syncModelFlag(modelUri, resolveModelContext(model))
+    }
+  }
+}

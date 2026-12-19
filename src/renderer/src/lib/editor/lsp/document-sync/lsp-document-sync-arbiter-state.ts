@@ -161,3 +161,85 @@ export function shouldPromotePrimaryViewOnAttach(
     currentText !== entry.lastSyncedText
   )
 }
+
+export function createArbitratedLiveContext(params: {
+  context: LspModelContext
+  model: Monaco.editor.ITextModel
+  modelUri: string
+  entry: ArbitratedDocumentEntry
+}): {
+  liveContext: LspModelContext
+  isModelContentSynced: () => boolean
+} {
+  const { context, model, modelUri, entry } = params
+  const isModelContentSynced = (): boolean =>
+    !model.isDisposed() && model.getValue() === entry.lastSyncedText
+  return {
+    isModelContentSynced,
+    liveContext: {
+      ...context,
+      modelUri,
+      isShadowDocument: false,
+      monacoLanguageId: model.getLanguageId(),
+      getSyncedVersion: () => entry.version,
+      isModelContentSynced,
+      beforeDispatchRequest: () => isModelContentSynced()
+    }
+  }
+}
+
+export function resolveArbitratedSavePlan(params: {
+  entry: ArbitratedDocumentEntry
+  modelText: string
+  savedText: string
+  isAsyncSnapshot?: boolean
+  savedVersion?: number
+}): {
+  staleSnapshot: boolean
+  needsFullChange: boolean
+  committedVersion: number
+} {
+  const { entry, modelText, savedText, isAsyncSnapshot, savedVersion } = params
+  const hasNewerModelEdit = isAsyncSnapshot === true && modelText !== savedText
+  const hasNewerSyncedEdit =
+    savedVersion !== undefined && entry.version > savedVersion && entry.lastSyncedText !== savedText
+  const staleSnapshot = hasNewerModelEdit || hasNewerSyncedEdit
+  if (staleSnapshot) {
+    const priorVersion = Math.max(0, entry.version - 1)
+    return {
+      staleSnapshot: true,
+      needsFullChange: false,
+      committedVersion:
+        savedVersion !== undefined ? Math.min(savedVersion, priorVersion) : priorVersion
+    }
+  }
+  const needsFullChange = savedText !== entry.lastSyncedText
+  return {
+    staleSnapshot: false,
+    needsFullChange,
+    committedVersion: needsFullChange ? entry.version + 1 : entry.version
+  }
+}
+
+export function refreshSyncedViewsAfterPublish(params: {
+  entry: ArbitratedDocumentEntry
+  authoritativeViewId: number
+  pullDiagnosticsForModel: (model: Monaco.editor.ITextModel) => Promise<void>
+  refreshSemanticTokens: () => void
+}): void {
+  let shouldRefreshSemanticTokens = false
+  for (const candidate of params.entry.views.values()) {
+    if (
+      !candidate.model.isDisposed() &&
+      candidate.model.getValue() === params.entry.lastSyncedText
+    ) {
+      void params.pullDiagnosticsForModel(candidate.model)
+      if (candidate.viewId !== params.authoritativeViewId || !candidate.hasEdited) {
+        shouldRefreshSemanticTokens = true
+      }
+    }
+  }
+  if (shouldRefreshSemanticTokens) {
+    params.refreshSemanticTokens()
+  }
+}

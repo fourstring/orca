@@ -1,6 +1,4 @@
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
-import type { NativeChatAgent } from '../../../../../shared/agent-launch/permissions/agent-chat-permission-support'
-import type { AgentChatPermissionMode } from '../../../../../shared/agent-launch/permissions/agent-chat-permission-mode'
 import type {
   InlineChatCapabilities,
   InlineChatCreateResult,
@@ -33,37 +31,18 @@ import type {
 } from './store-keys'
 import type { InlineChatReanchors } from './slice-commit'
 import type { InlineChatDrawerFloatingOwnerMatcher } from '@/components/inline-chat/drawer-floating-guard'
+import type {
+  InlineChatAnchorRect,
+  InlineChatComposerState,
+  InlineChatRecovery,
+  InlineChatSurfaceKind
+} from './composer-types'
 
-export type InlineChatSurfaceKind =
-  | 'monaco-file'
-  | 'monaco-diff-original'
-  | 'monaco-diff-modified'
-  | 'rich-markdown'
-  | 'markdown-preview'
-
-export type InlineChatAnchorRect = { top: number; left: number; width: number; height: number }
-
-export type InlineChatRecovery = {
-  text: string
-  paths: string[]
-  uploadedPaths?: string[]
-  error?: string
-}
-
-export type InlineChatComposerState = InlineChatRecovery & {
-  selection?: { start: number; end: number; direction: 'forward' | 'backward' | 'none' }
-  agent: NativeChatAgent
-  permission: AgentChatPermissionMode
-  model?: string
-  options?: Record<string, string>
-  delegated?: readonly string[]
-  attempt?: {
-    clientOperationId: string
-    clientMessageId: string
-    pending: boolean
-    error?: string
-    recovered?: InlineChatRecovery
-  }
+export type {
+  InlineChatAnchorRect,
+  InlineChatComposerState,
+  InlineChatRecovery,
+  InlineChatSurfaceKind
 }
 
 export type InlineChatParkedComposer = Pick<
@@ -87,6 +66,8 @@ type InlineChatFloatingWindowBase = {
   hostId: ExecutionHostId
   worktree: string
   worktreeId: string
+  /** Workspace holding the editor tab when different from `worktreeId` (e.g. Folder Workspace hosting a child worktree). */
+  tabWorkspaceId?: string
   fileId: string | null
   filePath: string
   viewTarget: InlineChatViewTarget
@@ -96,7 +77,12 @@ type InlineChatFloatingWindowBase = {
   composer?: InlineChatComposerState
   composerId?: string
   parkedComposers?: InlineChatParkedComposer[]
-  rememberedOwner?: { editorTabId?: string; path: string; pairingRevision?: number }
+  rememberedOwner?: {
+    editorTabId?: string
+    tabWorkspaceId?: string
+    path: string
+    pairingRevision?: number
+  }
 }
 
 export type InlineChatFloatingThreadWindowState = InlineChatFloatingWindowBase & {

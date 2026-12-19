@@ -10,6 +10,7 @@ import {
   DEFAULT_LSP_CLIENT_ID,
   type CloseLeaseMutationResult,
   type LspClientDocumentLease,
+  type SaveLeaseMutationResult,
   type SeededLspOpenDocument
 } from './lsp-document-client-leases'
 import {
@@ -163,10 +164,7 @@ export class LspSessionDocumentTracker {
     return applyChangeWithClientLease(this.documents, params, clientId, this.allocateSeq)
   }
 
-  recordSave(
-    params: LspSyncDocumentParams,
-    clientId?: string
-  ): { bumpedFullSync?: { version: number; text: string } } {
+  recordSave(params: LspSyncDocumentParams, clientId?: string): SaveLeaseMutationResult {
     return applySaveWithClientLease(this.documents, params, clientId, this.allocateSeq)
   }
 

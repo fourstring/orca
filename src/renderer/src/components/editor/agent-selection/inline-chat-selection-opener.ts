@@ -4,6 +4,7 @@ import { MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES } from '../../../../../shared/rpc-co
 import { isUtf8ByteLengthWithinLimit } from '../../../../../shared/text/utf8-byte-limits'
 import { useAppStore } from '@/store/index'
 import type { InlineChatSurfaceKind } from '@/store/slices/inline-chat/store-types'
+import { resolveInlineChatTabWorkspaceId } from '@/components/inline-chat/drawer-floating-guard'
 import type { VerifiedInlineChatSelectionTarget } from '@/components/inline-chat/surface-registry'
 import type { CapturedInlineChatSelection } from './inline-chat-monaco-selection-reader'
 import {
@@ -254,6 +255,13 @@ export function openVerifiedInlineChatSelection(
   }
   const state = useAppStore.getState()
   const draftId = createNonSecureContextUuid()
+  const tabWorkspaceId = resolveInlineChatTabWorkspaceId(
+    state,
+    eligible.fileId,
+    eligible.hostId,
+    eligible.worktreeId,
+    viewStateId
+  )
   const draft = {
     draftId,
     proof: {
@@ -264,6 +272,7 @@ export function openVerifiedInlineChatSelection(
     hostId: eligible.hostId,
     worktree: eligible.worktree,
     worktreeId: eligible.worktreeId,
+    ...(tabWorkspaceId ? { tabWorkspaceId } : {}),
     fileId: eligible.fileId,
     filePath: eligible.filePath,
     section: eligible.section,

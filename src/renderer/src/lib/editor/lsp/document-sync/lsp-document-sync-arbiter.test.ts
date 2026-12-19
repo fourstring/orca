@@ -12,6 +12,11 @@ import {
 } from '../../../../components/editor/diff/monaco-view/diff-monaco-model-disposal'
 import { LOCAL_LSP_HOST_ROUTE } from '../../../../runtime/lsp/lsp-runtime-client'
 import {
+  adoptFileByteOrderMark,
+  getModelText
+} from '../../../../components/editor/model-lifetime/buffer-text/monaco-model-file-text'
+import { runLspAwareEditorSave } from '../../../../components/editor/monaco/lsp-aware-editor-save'
+import {
   createFakeCancellationToken,
   createFakeLspClient,
   createFakeMonacoHarness,
@@ -298,11 +303,119 @@ describe('LspDocumentSyncArbiter (Mode A)', () => {
     expect(arbiter.isModelSynced(LOCAL_LSP_HOST_ROUTE, 'file:///repo/src/ro.ts', model)).toBe(true)
     expect(fake.syncedCalls.at(-1)).toMatchObject({
       syncKind: 'save',
-      version: 2,
+      version: 1,
+      savedVersion: 1,
       text: 'const v = 1;\n'
     })
 
     attach.dispose()
+    registry.dispose()
+  })
+
+  it('keeps UTF-8 BOM saves synced, skips didSave when persistence fails, and prevents delayed async saves from rewinding newer edits', async () => {
+    const harness = createFakeMonacoHarness()
+    const fake = createFakeLspClient()
+    const registry = new MonacoLspCapabilityRegistry({
+      monaco: harness.monaco,
+      client: fake.client
+    })
+    const arbiter = new LspDocumentSyncArbiter(registry)
+
+    // 1. BOM-bearing model: disk save carries UTF-8 BOM, LSP receives BOM-less model text with zero spurious didChange.
+    const bomModel = createFakeMonacoModel('file:///repo/src/bom.ts', 'typescript', '', 1)
+    const cleanInitial = adoptFileByteOrderMark(bomModel, '\uFEFFconst x = 1;\n')
+    bomModel.emitEdit(cleanInitial, mr(1, 1, 1, 1), cleanInitial, 0)
+    harness.models.set(bomModel.uri.toString(), bomModel)
+    const bomAttach = arbiter.attachModeAModel({
+      model: bomModel,
+      context: tsCtx('/repo/src/bom.ts')
+    })
+    const callsBeforeBomSave = fake.syncedCalls.length
+
+    const diskPayloads: string[] = []
+    await runLspAwareEditorSave({
+      diskContent: getModelText(bomModel),
+      getModel: () => bomModel,
+      captureSaveSnapshot: bomAttach.captureSaveSnapshot,
+      notifySave: bomAttach.notifySave,
+      onSave: async (diskContent) => {
+        diskPayloads.push(diskContent)
+        return true
+      }
+    })
+
+    expect(diskPayloads).toEqual(['\uFEFFconst x = 1;\n'])
+    expect(fake.syncedCalls.slice(callsBeforeBomSave)).toEqual([
+      expect.objectContaining({
+        syncKind: 'save',
+        version: bomAttach.getSyncedVersion(),
+        savedVersion: bomAttach.getSyncedVersion(),
+        text: 'const x = 1;\n'
+      })
+    ])
+    expect(arbiter.isModelSynced(LOCAL_LSP_HOST_ROUTE, 'file:///repo/src/bom.ts', bomModel)).toBe(
+      true
+    )
+
+    // 2. Failed / declined / rejected saves must never emit syncKind: 'save'.
+    const callsBeforeFailedSaves = fake.syncedCalls.length
+    await runLspAwareEditorSave({
+      diskContent: getModelText(bomModel),
+      getModel: () => bomModel,
+      captureSaveSnapshot: bomAttach.captureSaveSnapshot,
+      notifySave: bomAttach.notifySave,
+      onSave: async () => false
+    })
+    await runLspAwareEditorSave({
+      diskContent: getModelText(bomModel),
+      getModel: () => bomModel,
+      captureSaveSnapshot: bomAttach.captureSaveSnapshot,
+      notifySave: bomAttach.notifySave,
+      onSave: async () => {
+        throw new Error('disk conflict')
+      }
+    })
+    runLspAwareEditorSave({
+      diskContent: getModelText(bomModel),
+      getModel: () => bomModel,
+      captureSaveSnapshot: bomAttach.captureSaveSnapshot,
+      notifySave: bomAttach.notifySave,
+      onSave: () => false
+    })
+    expect(fake.syncedCalls.length).toBe(callsBeforeFailedSaves)
+
+    // 3. Delayed async save: save A begins at v1, newer edit B lands at v2 before save A settles.
+    const savedVersionAtStart = bomAttach.getSyncedVersion()
+    let finishSaveA!: (ok: boolean) => void
+    const pendingSaveA = runLspAwareEditorSave({
+      diskContent: getModelText(bomModel),
+      getModel: () => bomModel,
+      captureSaveSnapshot: bomAttach.captureSaveSnapshot,
+      notifySave: bomAttach.notifySave,
+      onSave: () =>
+        new Promise<boolean>((resolve) => {
+          finishSaveA = resolve
+        })
+    })
+    bomModel.emitEdit('const x = 2;\n', mr(1, 11, 1, 12), '2', 1)
+    const callsBeforeSaveASettles = fake.syncedCalls.length
+    finishSaveA(true)
+    await pendingSaveA
+
+    expect(fake.syncedCalls.slice(callsBeforeSaveASettles)).toEqual([
+      expect.objectContaining({
+        syncKind: 'save',
+        version: savedVersionAtStart,
+        savedVersion: savedVersionAtStart,
+        text: 'const x = 1;\n'
+      })
+    ])
+    expect(bomAttach.getSyncedVersion()).toBe(savedVersionAtStart + 1)
+    expect(arbiter.isModelSynced(LOCAL_LSP_HOST_ROUTE, 'file:///repo/src/bom.ts', bomModel)).toBe(
+      true
+    )
+
+    bomAttach.dispose()
     registry.dispose()
   })
 })

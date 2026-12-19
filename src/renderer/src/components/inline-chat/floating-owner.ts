@@ -179,12 +179,14 @@ export function useInlineChatFloatingOwner(): FloatingOwner | null {
         !portal &&
         win.fileId &&
         (!isInlineChatFrontOwner(front, win, win.fileId) ||
-          (sameOwner && active?.editorTabId && active.editorTabId !== front?.tabId))
+          (sameOwner && active?.editorTabId && active.editorTabId !== front?.tabId) ||
+          (sameOwner && active?.tabWorkspaceId && active.tabWorkspaceId !== front?.workspace))
       ) {
         const remembered =
           sameOwner && active
             ? {
                 editorTabId: active.editorTabId,
+                ...(active.tabWorkspaceId ? { tabWorkspaceId: active.tabWorkspaceId } : {}),
                 path: active.path,
                 pairingRevision: active.pairingRevision
               }
@@ -231,7 +233,11 @@ export function useInlineChatFloatingOwner(): FloatingOwner | null {
           path,
           portal,
           pairingRevision,
-          editorTabId: win.fileId && !portal ? front?.tabId : undefined
+          editorTabId: win.fileId && !portal ? front?.tabId : undefined,
+          tabWorkspaceId:
+            win.fileId && !portal && front?.workspace !== win.worktreeId
+              ? front?.workspace
+              : undefined
         }
         setOwner(active)
       }

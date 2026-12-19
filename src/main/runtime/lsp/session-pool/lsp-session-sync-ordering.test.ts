@@ -490,4 +490,94 @@ describe('LspSessionSupervisor FIFO sync ordering & authoritative client version
       params: { textDocument: { uri } }
     })
   })
+
+  it('preserves newer lease text and dirty state when a delayed async save arrives after subsequent edits', async () => {
+    const uri = 'file:///workspace/stale-save/src/app.ts'
+    const base = {
+      worktree: '/workspace/stale-save',
+      filePath: '/workspace/stale-save/src/app.ts',
+      documentUri: uri,
+      languageId: 'typescript'
+    }
+    const sent: { method: string; params: unknown }[] = []
+    const tracker = new LspSessionDocumentTracker()
+    const dispatch = (sync: LspSyncDocumentParams, clientId: string): Promise<void> =>
+      tracker.syncAndDispatch({
+        sync,
+        clientId,
+        ensureReady: async () => undefined,
+        currentGeneration: () => 1,
+        isLive: () => true,
+        send: (method, payload) => {
+          sent.push({ method, params: payload })
+        },
+        onActiveChange: () => undefined,
+        onAllClosed: () => undefined
+      })
+
+    await dispatch({ ...base, syncKind: 'open', version: 1, text: 'const v = 1;' }, 'win-1')
+    await dispatch(
+      {
+        ...base,
+        syncKind: 'change',
+        version: 2,
+        contentChanges: [
+          {
+            range: { start: { line: 0, character: 10 }, end: { line: 0, character: 11 } },
+            text: '2'
+          }
+        ]
+      },
+      'win-1'
+    )
+    const sentBeforeStaleSave = sent.length
+
+    // Delayed save of snapshot v1 arrives after v2 edit: must NOT rewind server text or clear dirty!
+    await dispatch(
+      { ...base, syncKind: 'save', version: 1, savedVersion: 1, text: 'const v = 1;' },
+      'win-1'
+    )
+
+    expect(sent.slice(sentBeforeStaleSave)).toEqual([
+      { method: 'textDocument/didSave', params: { textDocument: { uri } } }
+    ])
+    expect(tracker.exportOpenDocuments()[0]?.text).toBe('const v = 2;')
+    expect(tracker.exportOpenDocuments()[0]?.version).toBe(2)
+
+    // Because win-1's lease is still dirty, an auxiliary clean open must NOT clobber 'const v = 2;'.
+    const sentBeforeAuxOpen = sent.length
+    await dispatch({ ...base, syncKind: 'open', version: 1, text: 'const v = 1;' }, 'win-2')
+    expect(sent.length).toBe(sentBeforeAuxOpen)
+    expect(tracker.exportOpenDocuments()[0]?.text).toBe('const v = 2;')
+
+    // Subsequent incremental edit v3 applies cleanly against 'const v = 2;' -> 'const v = 20;'.
+    await dispatch(
+      {
+        ...base,
+        syncKind: 'change',
+        version: 3,
+        contentChanges: [
+          {
+            range: { start: { line: 0, character: 11 }, end: { line: 0, character: 11 } },
+            text: '0'
+          }
+        ]
+      },
+      'win-1'
+    )
+    expect(tracker.exportOpenDocuments()[0]?.text).toBe('const v = 20;')
+
+    // Up-to-date save at v3 includes text and clears dirty state.
+    const sentBeforeFreshSave = sent.length
+    await dispatch(
+      { ...base, syncKind: 'save', version: 3, savedVersion: 3, text: 'const v = 20;' },
+      'win-1'
+    )
+    expect(sent.slice(sentBeforeFreshSave)).toEqual([
+      {
+        method: 'textDocument/didSave',
+        params: { textDocument: { uri }, text: 'const v = 20;' }
+      }
+    ])
+  })
 })

@@ -168,6 +168,7 @@ export function areFloatingWindowsEqual(
     left.hostId !== right.hostId ||
     left.worktree !== right.worktree ||
     left.worktreeId !== right.worktreeId ||
+    (left.tabWorkspaceId ?? left.worktreeId) !== (right.tabWorkspaceId ?? right.worktreeId) ||
     left.fileId !== right.fileId ||
     left.filePath !== right.filePath ||
     !areInlineChatViewTargetsEqual(left.viewTarget, right.viewTarget) ||
