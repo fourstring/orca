@@ -697,7 +697,10 @@ describe('real Monaco UTF-8 BOM inline-chat proof across single and combined dif
     const sF = { key: `unstaged:${rel}`, dirty: false, collapsed: false, loading: false }
     const sR = { ...entry, ...diffResult, ...sF, largeDiffRenderLimit: null, operation: op }
     const initSec: DiffSection = { ...sR, diffResult: stamp(diffResult, src, src) }
-    let [latestSec, runSave]: [DiffSection, (() => Promise<void>) | null] = [initSec, null]
+    let [latestSec, runSave]: [DiffSection, (() => Promise<boolean | void>) | null] = [
+      initSec,
+      null
+    ]
     let setCombSec: React.Dispatch<React.SetStateAction<DiffSection[]>> | null = null
     function CombinedHarness(): React.JSX.Element {
       const [sections, setSections] = useState<DiffSection[]>([initSec])
