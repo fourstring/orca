@@ -17,6 +17,7 @@ import { AgentSessionJournalError } from '../writing/journal-write-guards'
 import { assertJournalChatReadable } from '../replay/journal-open-failure'
 import { journalDatabasePath, journalDomainDatabasePath } from './journal-host-database'
 import { agentSessionTabTableFromStored } from '../../../runtime/agent-session/records/agent-session-tab-table'
+import { preserveUnreadableSessionTabsState } from '../../../runtime/agent-session/records/agent-session-records-changed'
 import type { JournalSqlStoredRecords } from '../journal-sql-database-read'
 
 type InstalledRecords = LoadedAgentSessionStoreState &
@@ -162,25 +163,23 @@ export class JournalSqlDatabase {
 
   private async observeRecords(unreconciled: boolean): Promise<LoadedAgentSessionStoreState> {
     this.assertOpen()
-    const result = await this.readers.database({
-      kind: 'records',
-      ...(unreconciled ? { unreconciled: true } : {})
-    })
+    const result = await this.readers.database(
+      unreconciled ? { kind: 'records', unreconciled: true } : { kind: 'records' }
+    )
     if (result.kind !== 'records') {
       throw new Error('journal reader returned no records')
     }
     return this.restoreRecordTabs(result.records)
   }
 
-  private restoreRecordTabs({
-    backgroundSessions,
-    sessionTabs,
-    ...records
-  }: JournalSqlStoredRecords): InstalledRecords {
-    return {
+  private restoreRecordTabs(stored: JournalSqlStoredRecords): InstalledRecords {
+    const { backgroundSessions, sessionTabs, ...records } = stored
+    const restored: InstalledRecords = {
       ...records,
       sessionTabs: sessionTabs && agentSessionTabTableFromStored(sessionTabs, backgroundSessions)
     }
+    preserveUnreadableSessionTabsState(restored, restored)
+    return restored
   }
 
   async readCommandReceipt(

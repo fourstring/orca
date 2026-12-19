@@ -1,32 +1,56 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
+import {
+  agentSessionLeaseFixture,
+  agentSessionRecordFixture
+} from '../../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
 import { composeWorktreeId } from '../../../../shared/worktree/id'
 import { WORKSPACE_CLEANUP_RULE_GRACE_MS } from '../../../../shared/workspace-cleanup/workspace-cleanup-evaluation'
-import type { RuntimeStore } from '../../../runtime/construction/runtime-store-contract'
 import { JournalIndeterminateWriteError } from '../../../native-chat/agent-session-journal/journal-sql-owner-worker'
+import type { RuntimeStore } from '../../../runtime/construction/runtime-store-contract'
 import { ChatHistorySweepSchedule } from './chat-history-sweep-schedule'
 import {
   deleteChatHistoryOfDeletedWorkspaces,
   sweepDeletedWorkspaceChatHistory
 } from './deleted-workspace-chat-history'
-import { forgetHostNativeChats } from './deleted-workspace-native-chats'
+import {
+  forgetHostNativeChats,
+  listHostNativeChats,
+  nativeChatWorkspaceFolder
+} from './deleted-workspace-native-chats'
 import { OldOrcaChats } from './old-orca-chats'
 
+const recordsById = vi.hoisted(() => new Map<string, AgentSessionRecord>())
+const forgottenIds = vi.hoisted((): string[] => [])
+const removedStatuses = vi.hoisted((): { sessionId: string; agent: string }[] => [])
 const host = vi.hoisted(() => ({
   deps: {
     store: {
       readOnly: false,
-      listRecords: vi.fn<() => AgentSessionRecord[]>(() => []),
+      listRecords: vi.fn<() => AgentSessionRecord[]>(() => [...recordsById.values()]),
+      listConversations: () => [],
+      listWorkspaceSessions: () => ({ sessionIds: [], hasUnreadable: false }),
+      listVisibleSessionIds: () => [],
+      listBackgroundSessionIds: () => [],
+      isSessionTabVisible: () => false,
+      isSessionInBackground: () => false,
+      isSessionExplicitlyClosed: () => true,
+      getRecord: (sessionId: string) => recordsById.get(sessionId) ?? null,
       chatBytes: vi.fn(async (ids: readonly string[]) => new Map(ids.map((id) => [id, 1024]))),
       forgetIdleChat: vi.fn(
-        async (_forget: unknown, should: () => Promise<boolean>, starting?: () => void) => {
+        async (
+          forget: { sessionId: string },
+          should: () => Promise<boolean>,
+          starting?: () => void
+        ) => {
           const deleted = await should()
           if (deleted) {
             starting?.()
+            forgottenIds.push(forget.sessionId)
           }
           return deleted
         }
@@ -36,7 +60,11 @@ const host = vi.hoisted(() => ({
   serialize: (_sessionId: string, work: () => Promise<boolean>) => work(),
   hasSession: () => false,
   isSessionTabVisible: () => false,
-  mutations: { removeStatus: vi.fn() }
+  mutations: {
+    removeStatus: vi.fn((entries: { sessionId: string; agent: string }[]) => {
+      removedStatuses.push(...entries)
+    })
+  }
 }))
 vi.mock('../../../native-chat/agent-session-wire/host/structured-agent-session-registry', () => ({
   getStructuredAgentSessionHost: () => host
@@ -49,9 +77,20 @@ vi.mock('../../../codex/history/cleanup/codex-archived-rollout-discovery', () =>
 }))
 
 let root = ''
+beforeEach(() => {
+  recordsById.clear()
+  forgottenIds.length = 0
+  removedStatuses.length = 0
+  host.deps.store.listRecords.mockImplementation(() => [...recordsById.values()])
+  host.mutations.removeStatus.mockClear()
+})
 afterEach(() => {
   vi.restoreAllMocks()
-  host.deps.store.listRecords.mockReturnValue([])
+  recordsById.clear()
+  forgottenIds.length = 0
+  removedStatuses.length = 0
+  host.deps.store.listRecords.mockImplementation(() => [...recordsById.values()])
+  host.mutations.removeStatus.mockClear()
   void (root && rmSync(root, { recursive: true, force: true }))
   root = ''
 })
@@ -286,4 +325,59 @@ it('sweeps deleted-bot native chats and transcripts while keeping live bots, kep
   ]).toEqual([true, 1, 1])
   expect(forgotten).toEqual(['deleted-bot-old'])
   expect(deletedTranscripts).toEqual([claudeTranscript])
+})
+
+function releasedWorktreeRecord(
+  sessionId: string,
+  overrides: Partial<AgentSessionRecord> = {}
+): AgentSessionRecord {
+  const lease = agentSessionLeaseFixture({
+    sessionId,
+    claimStatus: 'released',
+    ownerProcess: null,
+    reservedSpawnToken: null,
+    unreconciled: false
+  })
+  const base = agentSessionRecordFixture(lease)
+  return {
+    ...base,
+    sessionId,
+    provider: 'codex',
+    location: {
+      executionHostId: 'local',
+      wslDistro: null,
+      workspaceId: 'repo-1::/workspaces/app/gone',
+      workspaceKind: 'git-worktree'
+    },
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    ...overrides
+  }
+}
+
+it('preserves purpose=inline-chat records while forgetting ordinary native chats of a deleted worktree', async () => {
+  const ordinary = releasedWorktreeRecord('ordinary-chat-1', { createdAt: 2_000 })
+  const inlineChat = releasedWorktreeRecord('inline-chat-1', {
+    purpose: 'inline-chat',
+    createdAt: 3_000
+  })
+  recordsById.set(ordinary.sessionId, ordinary)
+  recordsById.set(inlineChat.sessionId, inlineChat)
+
+  const now = 1_000 + WORKSPACE_CLEANUP_RULE_GRACE_MS + 60_000
+  expect(nativeChatWorkspaceFolder(ordinary, now)).toBe('/workspaces/app/gone')
+  expect(nativeChatWorkspaceFolder(inlineChat, now)).toBeNull()
+  expect(listHostNativeChats().map((record) => record.sessionId)).toEqual(['ordinary-chat-1'])
+
+  const result = await forgetHostNativeChats([ordinary, inlineChat], async () => true)
+
+  expect(result.deleted).toBe(1)
+  expect(forgottenIds).toEqual(['ordinary-chat-1'])
+  expect(removedStatuses).toEqual([{ sessionId: 'ordinary-chat-1', agent: 'codex' }])
+
+  // Even a stale snapshot without purpose is still protected by the live store record inside the lane.
+  const { purpose: _omitted, ...staleInlineSnapshot } = inlineChat
+  const staleResult = await forgetHostNativeChats([staleInlineSnapshot], async () => true)
+  expect(staleResult.deleted).toBe(0)
+  expect(forgottenIds).toEqual(['ordinary-chat-1'])
 })

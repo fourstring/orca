@@ -134,7 +134,9 @@ export class BotChatTreeIndex {
   }
 
   private rebuild(bot: Bot, inputs: BotChatInputs, reader: AgentSessionRecordReader | null) {
-    const records = this.records.recordsIn(folderWorkspaceKey(bot.folderWorkspaceId), reader)
+    const records = this.records
+      .recordsIn(folderWorkspaceKey(bot.folderWorkspaceId), reader)
+      .filter((record) => record.purpose !== 'inline-chat')
     const entry = newBotChatTreeEntry(
       buildBotChatBase(this.context(), reader, inputs, records),
       records,
@@ -242,9 +244,11 @@ export class BotChatTreeIndex {
 
   /** The bot whose chat, worker or run this session is; null for none the index knows. */
   botOfSession(sessionId: string): string | null {
-    const workspace =
-      this.records.workspaceOfSession(sessionId) ??
-      this.deps.records()?.getRecord(sessionId)?.location.workspaceId
+    const record = this.deps.records()?.getRecord(sessionId)
+    if (record?.purpose === 'inline-chat') {
+      return null
+    }
+    const workspace = this.records.workspaceOfSession(sessionId) ?? record?.location.workspaceId
     const home = workspace ? this.botOfHomeMap().get(workspace) : undefined
     return home ?? this.find((entry) => entry.creatorSessions.has(sessionId))
   }
@@ -281,12 +285,7 @@ export class BotChatTreeIndex {
   }
 
   private find(test: (entry: BotChatTreeEntry) => boolean): string | null {
-    for (const [botId, entry] of this.entries) {
-      if (test(entry)) {
-        return botId
-      }
-    }
-    return null
+    return [...this.entries].find(([, entry]) => test(entry))?.[0] ?? null
   }
 
   /** Reads never-read bots' bases once from their homes' records. False when one can't be read, or

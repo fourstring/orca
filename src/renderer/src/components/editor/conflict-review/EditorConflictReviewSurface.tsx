@@ -236,6 +236,7 @@ export function EditorConflictReviewSurface({
             readOnly={readOnly}
             passiveMirror={readOnly}
             autoHeight={autoHeight}
+            inlineChatDisabled
             revealLine={reveal?.line}
             revealColumn={reveal?.column}
             revealMatchLength={reveal?.matchLength}

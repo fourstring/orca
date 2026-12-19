@@ -41,6 +41,7 @@ export function useAiVaultAssociationObservation(scope: ExecutionHostScope | nul
       subscribe: (listener: () => void) => {
         const stops = feeds.map(({ host, feed }) => {
           let revision = feed.getAssociationRevision()
+          // TurnCompletion never reaches here; status feed excludes inline-chat before associations.observe.
           const stop = feed.subscribe(() => {
             const next = feed.getAssociationRevision()
             if (revision === next) {

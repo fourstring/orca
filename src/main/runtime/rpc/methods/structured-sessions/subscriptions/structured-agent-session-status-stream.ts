@@ -121,7 +121,9 @@ export const STRUCTURED_AGENT_SESSION_STATUS_METHODS = [
           if (event.type === 'snapshot') {
             const visible = event.sessions.filter(
               (session) =>
-                clientReadsStructuredSessionAgent(ctx, session.agent) && listed(session.sessionId)
+                !(mobile && session.purpose === 'inline-chat') &&
+                clientReadsStructuredSessionAgent(ctx, session.agent) &&
+                listed(session.sessionId)
             )
             removals?.sent(visible)
             emit({
@@ -132,6 +134,7 @@ export const STRUCTURED_AGENT_SESSION_STATUS_METHODS = [
                       const record = host.deps.store.getConversation(note.sessionId)
                       return (
                         record &&
+                        !(mobile && record.purpose === 'inline-chat') &&
                         clientReadsStructuredSessionAgent(ctx, record.provider) &&
                         listed(note.sessionId)
                       )
@@ -144,6 +147,7 @@ export const STRUCTURED_AGENT_SESSION_STATUS_METHODS = [
                       const record = host.deps.store.getConversation(sessionId)
                       return (
                         record &&
+                        !(mobile && record.purpose === 'inline-chat') &&
                         clientReadsStructuredSessionAgent(ctx, record.provider) &&
                         listed(sessionId)
                       )
@@ -160,6 +164,7 @@ export const STRUCTURED_AGENT_SESSION_STATUS_METHODS = [
           } else if (event.type !== 'status') {
             emit(event)
           } else if (
+            !(mobile && event.session.purpose === 'inline-chat') &&
             clientReadsStructuredSessionAgent(ctx, event.session.agent) &&
             listed(event.session.sessionId)
           ) {

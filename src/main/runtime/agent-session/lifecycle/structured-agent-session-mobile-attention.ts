@@ -157,6 +157,9 @@ export function createStructuredAttentionMobileDelivery(
 ): StructuredAttentionMobileDelivery {
   return {
     deliver: (edge, summary) => {
+      if (summary?.purpose === 'inline-chat') {
+        return
+      }
       const news = agentSessionAttentionNews(edge)
       if (!news) {
         return

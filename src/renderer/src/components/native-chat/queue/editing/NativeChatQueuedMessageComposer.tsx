@@ -5,11 +5,13 @@ import type { NativeChatStructuredComposerTransport } from '../../composer/submi
 import type { AgentType } from '../../../../../../shared/agent-status/contracts/agent-status-types'
 import type { QueuedMessageInlineEditor } from './native-chat-queued-edit-session'
 
-export type QueuedEditAttachTarget = {
-  terminalTabId: string
-  agent?: AgentType
-  transport: NativeChatStructuredComposerTransport
-}
+export type QueuedEditAttachTarget =
+  | ((editor: QueuedMessageInlineEditor) => ReactNode)
+  | {
+      terminalTabId: string
+      agent?: AgentType
+      transport: NativeChatStructuredComposerTransport
+    }
 
 /** A row host only; the normal composer owns input, menus, attachments and dictation. */
 export function NativeChatQueuedMessageComposer({
@@ -77,7 +79,9 @@ export function NativeChatQueuedMessageComposer({
           {imageCount}
         </div>
       ) : null}
-      {attachTo ? (
+      {typeof attachTo === 'function' ? (
+        attachTo(editor)
+      ) : attachTo ? (
         <NativeChatComposer
           ref={composer}
           terminalTabId={attachTo.terminalTabId}

@@ -6,23 +6,46 @@ import {
   isMarkdownPreviewBlockTooLarge
 } from '../render-tree/markdown-preview-tree-content'
 
-import { splitMarkdownPreviewTable } from '../render-tree/markdown-preview-table-chunks'
 import type { Root as MarkdownRoot, Nodes as MarkdownNodes } from 'mdast'
 import remarkParse from 'remark-parse'
 import remarkRehype from 'remark-rehype'
-import rehypeRaw from 'rehype-raw'
 import { unified } from 'unified'
 import {
   MARKDOWN_REMARK_PLUGINS,
   MARKDOWN_REHYPE_NORMALIZATION_PLUGINS,
-  MARKDOWN_REHYPE_EXPANSION_PLUGINS
+  MARKDOWN_REHYPE_EXPANSION_PLUGINS,
+  rehypeMarkdownPreviewRaw
 } from '../render-tree/markdown-preview-plugins'
 import {
   MARKDOWN_PREVIEW_DOCUMENT_MAX_NODES,
   MARKDOWN_PREVIEW_BLOCK_MAX_NODES,
-  type MarkdownPreviewDocument,
   type MarkdownPreviewRenderedBlock
 } from './markdown-preview-document-types'
+import {
+  isPreviewStructuralContainer,
+  parsePreviewSourceRanges,
+  previewSourceOwner,
+  previewSourceRangeOverlaps,
+  previewSourceRow,
+  sourceBounds,
+  splitPreviewTable,
+  subtractPreviewComments,
+  type PreviewOwner,
+  type PreviewSourceDocument,
+  type PreviewSourceRange,
+  type SourceRow
+} from './markdown-preview-source-bounds'
+
+export {
+  parsePreviewSourceRanges,
+  previewSourceOwner,
+  previewSourceRangeOverlaps,
+  previewSourceRow,
+  subtractPreviewComments,
+  type PreviewOwner,
+  type PreviewSourceDocument,
+  type PreviewSourceRange
+}
 import type {
   MarkdownTocItem,
   MarkdownTocLevel
@@ -78,29 +101,10 @@ function nestHeadings(headings: MarkdownTocItem[]): MarkdownTocItem[] {
   return roots
 }
 
-function sourceBounds(node: Nodes): { sourceLine: number | null; sourceEndLine: number | null } {
-  if (node.position) {
-    return { sourceLine: node.position.start.line, sourceEndLine: node.position.end.line }
-  }
-  const children = 'children' in node ? node.children.map(sourceBounds) : []
-  const starts = children.flatMap((child) => (child.sourceLine === null ? [] : [child.sourceLine]))
-  const ends = children.flatMap((child) =>
-    child.sourceEndLine === null ? [] : [child.sourceEndLine]
-  )
-  return {
-    sourceLine: starts.length
-      ? starts.reduce((minimum, line) => Math.min(minimum, line), Infinity)
-      : null,
-    sourceEndLine: ends.length
-      ? ends.reduce((maximum, line) => Math.max(maximum, line), -Infinity)
-      : null
-  }
-}
-
 const previewParser = unified().use(remarkParse).use(MARKDOWN_REMARK_PLUGINS).freeze()
 const previewNormalizerWithHtml = unified()
   .use(remarkRehype, { allowDangerousHtml: true })
-  .use(rehypeRaw)
+  .use(rehypeMarkdownPreviewRaw)
   .use(MARKDOWN_REHYPE_NORMALIZATION_PLUGINS)
   .freeze()
 const previewNormalizerNoHtml = unified()
@@ -111,15 +115,18 @@ const previewNormalizerNoHtml = unified()
 /** The preview's tree before math and code expansion: raw HTML parsed, sanitized, headings slugged. */
 export function normalizeMarkdownPreviewTree(
   transformed: MarkdownRoot,
-  containsHtml = hasHtml(transformed)
+  containsHtml = hasHtml(transformed),
+  markdownSource?: string
 ): Root {
   const normalizer = containsHtml ? previewNormalizerWithHtml : previewNormalizerNoHtml
-  return normalizer.runSync(transformed)
+  return markdownSource === undefined
+    ? normalizer.runSync(transformed)
+    : normalizer.runSync(transformed, { data: { markdownSource } })
 }
 
 export function parseMarkdownPreviewDocument(content: string): {
   tree: Root
-  document: MarkdownPreviewDocument
+  document: PreviewSourceDocument
 } {
   const parsed = previewParser.parse(content)
   assertDocumentBudget(parsed)
@@ -130,28 +137,32 @@ export function parseMarkdownPreviewDocument(content: string): {
   if (!isMarkdownRoot(transformed)) {
     throw new Error('Invalid preview document.')
   }
-  const tree = normalizeMarkdownPreviewTree(transformed, containsHtml)
+  const tree = normalizeMarkdownPreviewTree(transformed, containsHtml, content)
   assertDocumentBudget(tree)
   tree.children = tree.children.filter(
     (node) => node.type !== 'text' || node.value.trim().length > 0
   )
-  tree.children = tree.children.flatMap(splitMarkdownPreviewTable)
+  tree.children = tree.children.flatMap(splitPreviewTable)
   assertDocumentBudget(tree)
   const headings: MarkdownTocItem[] = []
-  const blocks = tree.children.map((node, index) => {
+  const lines = content.split(/\r\n?|\n/)
+  const blocks: SourceRow[] = tree.children.map((node, index) => {
     const anchors: string[] = []
     collectAnchors(node, anchors, headings)
     const text = getMarkdownPreviewTreeText(node)
     const start = node.position?.start.offset
     const end = node.position?.end.offset
     const source = start === undefined || end === undefined ? text : content.slice(start, end)
+    const sourceColumn = isPreviewStructuralContainer(node)
+      ? undefined
+      : node.position?.start.column
     return {
       index,
       anchors,
-      sourceColumn: node.position?.start.column,
+      sourceColumn,
       contentSignature: source ? `${source.length}:${getDiffContentSignature(source)}` : undefined,
       estimate: Math.min(1200, Math.max(40, Math.ceil(text.length / 90) * 24 + 32)),
-      ...sourceBounds(node)
+      ...sourceBounds(node, lines)
     }
   })
   return { tree, document: { blocks, toc: nestHeadings(headings) } }

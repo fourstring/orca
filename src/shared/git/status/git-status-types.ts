@@ -101,6 +101,13 @@ export type GitUncommittedEntry = {
 
 export type GitStatusEntry = GitUncommittedEntry
 
+export type GitDiffReadProof = {
+  headSha?: string
+  submoduleRoot?: string
+  originalTransformed?: boolean
+  indexOid?: string | null
+}
+
 // Merge base → working tree, deduplicated, so committing doesn't move it.
 // Matches the per-file rows rather than git: binary and >2MB untracked count zero.
 // `mergeBase` echoes the common ancestor OID to reject stale totals.

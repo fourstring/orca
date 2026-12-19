@@ -1,6 +1,7 @@
 /** Evaluate reservation identity/replay/CAS without I/O; commit applies the winning record and operation row in one store transaction. */
 
 import { agentSessionRefusalError } from '../../../../shared/agent-session/failures/agent-session-wire-refusals'
+import { isAgentSessionSurfaceTabId } from '../../../../shared/agent-session/view/agent-session-surface-tab-id'
 import type { AgentSessionAdmissionModels } from '../records/agent-session-record-options'
 import { chatAgentsShareConversations } from '../../../../shared/agent-session/view/structured-agent-cli-conversation-adoption'
 import {
@@ -19,14 +20,12 @@ import {
 } from '../../../../shared/agent-session/lifecycle/leases/agent-session-lease-adjudication'
 import {
   agentSessionExecutionLocationsEqual,
-  isAgentSessionLaunchEnv,
-  isAgentSessionOptions,
   type AgentSessionExecutionLocation,
   type AgentSessionLaunchArgs,
   type AgentSessionLaunchEnv,
+  type AgentSessionPurpose,
   type AgentSessionRecord
 } from '../../../../shared/agent-session/lifecycle/agent-session-record'
-import { isAgentSessionLaunchArgs } from '../../../../shared/agent-session/lifecycle/records/agent-session-launch-args'
 import { agentSessionProviderHandleRoot } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
 import type {
   StructuredAgentId,
@@ -42,12 +41,20 @@ import {
   requireWritableAgentSessionRecord,
   type AgentSessionStoreState
 } from '../records/agent-session-store-state'
-import { agentSessionRecordIdentityFields } from '../records/agent-session-record-founding'
+import {
+  agentSessionRecordIdentityFields,
+  assertReservedSessionTabUnheld,
+  validateAgentSessionReservationInput
+} from '../records/agent-session-record-founding'
+export { validateAgentSessionReservationInput }
 import {
   agentSessionAccountHomesEqual,
   type AgentSessionAccountHome
 } from '../../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
-import { assertReservedTabUnheld } from '../records/agent-session-tab-table'
+import {
+  assertReservedTabUnheld,
+  setAgentSessionTabVisibility
+} from '../records/agent-session-tab-table'
 
 export type AgentSessionReserveRequest = {
   forkedFrom?: AgentSessionRecord['forkedFrom']
@@ -69,6 +76,8 @@ export type AgentSessionReserveRequest = {
   surfaceTabId?: string
   /** False: founded with no host tab row, held in the background as background work is. */
   hostTab?: false
+  /** Host-only session purpose persisted on founding; absent means an ordinary chat. */
+  purpose?: AgentSessionPurpose
   /** Seed an adopted handle to resume its conversation; absent means a fresh provider conversation. */
   adoptedHandleLink?: AgentSessionProviderHandleLink
   /** An adopting create's title, or the name its caller gave it (source `user`), saved with the record. */
@@ -147,18 +156,6 @@ export function admitPendingAgentSessionReservationReplay(
   return record
 }
 
-export function validateAgentSessionReservationInput(request: AgentSessionReserveRequest): void {
-  if (request.launchEnv && !isAgentSessionLaunchEnv(request.launchEnv)) {
-    throw new Error('agent_session_launch_env_invalid')
-  }
-  if (request.launchArgs && !isAgentSessionLaunchArgs(request.launchArgs)) {
-    throw new Error('agent_session_launch_args_invalid')
-  }
-  if (request.options && !isAgentSessionOptions(request.options)) {
-    throw new Error('agent_session_options_invalid')
-  }
-}
-
 export function applyAgentSessionReservation(
   state: AgentSessionStoreState,
   request: AgentSessionReserveRequest,
@@ -188,6 +185,7 @@ export function applyAgentSessionReservation(
       throw agentSessionRefusalError('agent_session_checkpoint_stale', { reason: 'recordMissing' })
     }
     assertReservedTabUnheld(state, request, legacyIds)
+    assertReservedSessionTabUnheld(state, request)
     return { record: createAgentSessionRecord(request, reservation), disposition: 'created' }
   }
   const existing = selected.record
@@ -208,6 +206,7 @@ export function applyAgentSessionReservation(
     throw agentSessionRefusalError('agent_session_conflict', { reason: 'sessionExists' })
   }
   assertReservedTabUnheld(state, request, legacyIds)
+  assertReservedSessionTabUnheld(state, request)
   const pinned = {
     ...existing,
     ...(!existing.launchArgs && request.launchArgs ? { launchArgs: [...request.launchArgs] } : {}),
@@ -290,6 +289,11 @@ export function commitAgentSessionReservation(
   leaseTtlMs: number,
   legacyIds: readonly string[] = []
 ): AgentSessionReserveResult {
+  if (request.surfaceTabId !== undefined && !isAgentSessionSurfaceTabId(request.surfaceTabId)) {
+    throw agentSessionRefusalError('agent_session_operation_invalid', {
+      reason: 'requestMalformed'
+    })
+  }
   const decision = evaluateAgentSessionReserveOperation(state, request)
   const existing = state.records.get(request.sessionId)
   // Released unfinished operations may continue at the next fence, blocking old spawns from committing.
@@ -329,5 +333,8 @@ function reserveWithOperationRow(
   const result = applyAgentSessionReservation(state, request, leaseTtlMs, legacyIds)
   state.operations.set(agentSessionOperationKey(row.callerKey, row.operationId), row)
   state.records.set(result.record.sessionId, result.record)
+  if (result.disposition === 'created' && request.purpose === 'inline-chat') {
+    setAgentSessionTabVisibility(state, result.record.sessionId, false, undefined, legacyIds, true)
+  }
   return { ...result, operationRow: row }
 }

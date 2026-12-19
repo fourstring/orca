@@ -29945,7 +29945,8 @@
       "pageSearch": "Search this page",
       "editorNavigateBack": "Navigate back",
       "editorNavigateForward": "Navigate forward",
-      "editorGoToSymbolInWorkspace": "Go to symbol in workspace"
+      "editorGoToSymbolInWorkspace": "Go to symbol in workspace",
+      "editorOpenInlineChat": "Open quick chat"
     },
     "group": {
       "global": "Global",
@@ -35969,5 +35970,68 @@
   "forms": {
     "required": "This field is required.",
     "port": "Enter a port from 1 to 65535."
+  },
+  "inlineChat": {
+    "openAction": "Quick chat",
+    "openTooltip": "Ask an agent about this selection",
+    "shortcutTitle": "Open quick chat",
+    "shortcutDescription": "Open a quick chat anchored to the current editor selection",
+    "newThread": "New thread",
+    "commandDisabled": "This chat command is unavailable in quick chat. Use the controls below for model and permission changes.",
+    "sending": "Sending…",
+    "selectionRequired": "Select text in this editor and open Quick chat again to send this draft.",
+    "resumeDraft": "A draft needs attention. Choose New thread to review and retry it.",
+    "attachmentNotSent": "The chat was created but the message and attachments were not sent. Send again to retry.",
+    "clearDisabled": "Use New thread instead of /clear in quick chat.",
+    "sendFailed": "Could not send the message. Try again.",
+    "attachmentFailed": "Could not attach files to this chat.",
+    "agentUnavailable": "This agent is unavailable on this host.",
+    "historyUnavailable": "Could not load this conversation.",
+    "modelDefault": "Default model",
+    "paneConflict": "Quick chat is open in another pane. Return to that pane to continue or close it there.",
+    "focusPane": "Focus the pane with your selection and open Quick chat again.",
+    "renameThread": "Rename thread",
+    "renamePlaceholder": "Thread title",
+    "deleteThread": "Delete thread",
+    "deleteAnchor": "Delete anchor",
+    "deleteRefused": "Wait for the active turn to finish before deleting.",
+    "threadCount_one": "{{count}} thread",
+    "threadCount_other": "{{count}} threads",
+    "noThreads": "No quick chats yet",
+    "fromCommit": "From {{sha}}",
+    "close": "Close",
+    "minimize": "Minimize",
+    "unanchoredBanner": "This anchor could not be matched to the current file.",
+    "foreignWorktreeBanner": "Started in another workspace. Replies are read-only context from the original conversation.",
+    "branchInWorkspaceAction": "Branch in this workspace",
+    "noApprovalSupportBadge": "No tool approvals",
+    "noApprovalSupportWarning": "This agent runs without interactive tool approvals in quick chat.",
+    "renameLookupTimedOut": "Rename lookup timed out. Some older file moves may not be shown.",
+    "renameLimitExceeded": "Too many changed files to trace all renames.",
+    "largeDiffDisabled": "Quick chat is unavailable on truncated large diffs.",
+    "drawerTitle": "Quick chats",
+    "anchoredGroup": "Anchored",
+    "unanchoredGroup": "Unanchored",
+    "originalDeletedGroup": "Original / Deleted lines",
+    "includeOtherBranchesToggle": "Include other branches",
+    "reanchorAction": "Re-anchor to selection",
+    "reanchorNoSelectionHint": "Select lines in the editor to re-anchor this chat.",
+    "drawerOpenAction": "Open",
+    "switchToSideBySideHint": "Switch to side-by-side diff to view inline highlight",
+    "widenForSideBySideHint": "Widen this pane to view inline highlights in side-by-side diff",
+    "originalPathLabel": "Originally {{path}}",
+    "reason": {
+      "modifiedInCommit": "Modified in a later commit",
+      "deletedInCommit": "Deleted in a later commit",
+      "modifiedInWorkingTree": "Modified in working tree",
+      "commitMissing": "Original commit is not available in this repository",
+      "uncommittedModified": "Uncommitted lines changed since anchor was created",
+      "folderContentChanged": "Anchored lines changed in folder"
+    },
+    "state": {
+      "idle": "Idle",
+      "working": "Working",
+      "waitingApproval": "Waiting for approval"
+    }
   }
 }

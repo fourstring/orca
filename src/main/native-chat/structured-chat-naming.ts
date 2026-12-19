@@ -50,6 +50,9 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
     return !!record && contextId(record) === context
   }
   const applicable = (request: NamingRequest) => {
+    if (request.record.purpose === 'inline-chat') {
+      return false
+    }
     const store = deps.getStore()
     return (
       !!store &&
@@ -80,6 +83,7 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
       const current = deps.getStore()?.getRecord(record.sessionId)
       if (
         !current ||
+        current.purpose === 'inline-chat' ||
         current.conversationName !== undefined ||
         current.conversationNameSource === 'user' ||
         contextId(current) !== contextId(record) ||
@@ -230,7 +234,11 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
     }
     try {
       const record = deps.getStore()?.getRecord(summary.sessionId)
-      if (!record || attempted.get(summary.sessionId) === contextId(record)) {
+      if (
+        !record ||
+        record.purpose === 'inline-chat' ||
+        attempted.get(summary.sessionId) === contextId(record)
+      ) {
         return
       }
       attempted.set(summary.sessionId, contextId(record))
@@ -246,7 +254,7 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
     failureOutput,
     regenerate: (sessionId) => {
       const record = deps.getStore()?.getRecord(sessionId)
-      if (!record) {
+      if (!record || record.purpose === 'inline-chat') {
         return false
       }
       work.run(record, false)
@@ -271,12 +279,23 @@ export function createStructuredChatNamingHandler(deps: StructuredChatNamingDeps
       if (applied) {
         onApplied?.(record)
       }
-      if (applied && write === 'release' && deps.getSettings().nativeChatAutoName !== false) {
+      if (
+        applied &&
+        write === 'release' &&
+        record.purpose !== 'inline-chat' &&
+        deps.getSettings().nativeChatAutoName !== false
+      ) {
         work.run(record, false)
       }
       return { name: record.conversationName ?? null, applied, changed }
     },
-    setProviderName: providerNamer.setProviderName
+    setProviderName: async (sessionId, name) => {
+      const record = deps.getStore()?.getRecord(sessionId)
+      if (!record || record.purpose === 'inline-chat') {
+        return false
+      }
+      return providerNamer.setProviderName(sessionId, name)
+    }
   }
   return Object.assign(observe, naming)
 }

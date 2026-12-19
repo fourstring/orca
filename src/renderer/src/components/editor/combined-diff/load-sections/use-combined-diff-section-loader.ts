@@ -25,6 +25,11 @@ import { useAppStore } from '@/store'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import { gitDiffEncodingKey } from '../../../../../../shared/git/diff/git-diff-encoding'
 import { gitDiffEncodingFromSettings as readEncoding } from '@/runtime/source-control/git/runtime-git-diff-client'
+import {
+  captureCombinedSectionSource,
+  sameCombinedSectionSource,
+  stampCombinedDiffResult
+} from '../../loading/editor-panel-content-types'
 
 export function useCombinedDiffSectionLoader({
   entrySet,
@@ -79,7 +84,8 @@ export function useCombinedDiffSectionLoader({
       }
       deferredLoadRequestsRef.current.delete(index)
       const section = sectionsRef.current[index]
-      const expectedEncoding = readEncoding(useAppStore.getState().settings)
+      const state = useAppStore.getState()
+      const expectedEncoding = readEncoding(state.settings)
       const readEncodingKey = gitDiffEncodingKey(expectedEncoding)
       const encodingChanged = section?.encodingKey !== readEncodingKey
       if (
@@ -110,6 +116,7 @@ export function useCombinedDiffSectionLoader({
       }
       loadingIndicesRef.current.add(index)
 
+      const source = captureCombinedSectionSource(state, file, entry)
       let result: GitDiffResult
       let operation: ReturnType<typeof acquireCombinedDiffSectionOperation> | undefined
       let error: string | undefined
@@ -138,8 +145,8 @@ export function useCombinedDiffSectionLoader({
         return
       }
       loadingIndicesRef.current.delete(index)
-      const nextSettings = useAppStore.getState().settings
-      if (readEncodingKey !== gitDiffEncodingKey(readEncoding(nextSettings))) {
+      const next = useAppStore.getState()
+      if (readEncodingKey !== gitDiffEncodingKey(readEncoding(next.settings))) {
         queueMicrotask(reloadAgain)
         return
       }
@@ -166,6 +173,9 @@ export function useCombinedDiffSectionLoader({
       }
       if (invalidatedMidFlight) {
         queueMicrotask(reloadAgain)
+      } else if (!error) {
+        const latestSource = captureCombinedSectionSource(next, file, entry)
+        result = stampCombinedDiffResult(result, source, latestSource)
       }
       if (isRetiredIndexPin(sectionsRef.current[index], readLiveStatus, entry, indexPin)) {
         loadedIndicesRef.current.add(index)
@@ -173,11 +183,7 @@ export function useCombinedDiffSectionLoader({
       }
       const largeDiffRenderLimit =
         !error && result.kind === 'text'
-          ? (result.largeDiffRenderLimit ??
-            getLargeDiffRenderLimit({
-              originalContent: result.originalContent,
-              modifiedContent: result.modifiedContent
-            }))
+          ? (result.largeDiffRenderLimit ?? getLargeDiffRenderLimit(result))
           : null
       const storedContent = getStoredTextDiffContent(result, largeDiffRenderLimit)
       const storedResult = getStoredTextDiffResult(result, largeDiffRenderLimit)
@@ -185,8 +191,18 @@ export function useCombinedDiffSectionLoader({
       const current = sectionsRef.current[index]
       // Identical revalidation must not swap Monaco models or remeasure an unchanged row.
       const wasShowingContent = current !== undefined && !current.loading
+      const safeUpdate = (update: (prev: DiffSection[]) => DiffSection[]) =>
+        setSections((prev) => {
+          try {
+            operation?.assertCurrent()
+          } catch {
+            return prev
+          }
+          return update(prev)
+        })
       if (
         wasShowingContent &&
+        sameCombinedSectionSource(current.diffResult, storedResult) &&
         isUnchangedDiffSectionReload(current, {
           diffResult: storedResult,
           error,
@@ -198,32 +214,21 @@ export function useCombinedDiffSectionLoader({
         const metadataChanged =
           current.encodingKey !== readEncodingKey ||
           JSON.stringify(current.operation?.provenance) !== JSON.stringify(operation?.provenance)
-        // Persist the loaded index while retaining unchanged bodies and their models.
-        setSections((prev) => {
-          try {
-            operation?.assertCurrent()
-          } catch {
-            return prev
-          }
-          // An accepted reload, unchanged or not, is the refresh a stale baseline waits for.
-          return prev.map((section, i) =>
+        // An accepted reload, unchanged or not, is the refresh a stale baseline waits for.
+        safeUpdate((prev) =>
+          prev.map((section, i) =>
             i === index && !hasUnsavedEdit(section) && (metadataChanged || section.baselineStale)
               ? { ...section, operation, encodingKey: readEncodingKey, baselineStale: undefined }
               : section
           )
-        })
+        )
         return
       }
       if (wasShowingContent) {
         setSectionHeights((prev) => removeDiffSectionMeasuredHeight(prev, index))
       }
-      setSections((prev) => {
-        try {
-          operation?.assertCurrent()
-        } catch {
-          return prev
-        }
-        return prev.map((s, i) =>
+      safeUpdate((prev) =>
+        prev.map((s, i) =>
           i === index && !hasUnsavedEdit(s)
             ? {
                 ...s,
@@ -244,7 +249,7 @@ export function useCombinedDiffSectionLoader({
               }
             : s
         )
-      })
+      )
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
@@ -300,23 +305,13 @@ export function useCombinedDiffSectionLoader({
 
   useEffect(() => {
     // Queue initial rows deterministically so viewport loading cannot depend on IntersectionObserver delivery.
-    const currentSections = sectionsRef.current
-    for (let index = 0; index < currentSections.length; index += 1) {
-      if (currentSections[index]?.loading && loadedIndicesRef.current.has(index)) {
-        loadedIndicesRef.current.delete(index)
-      }
-    }
-
-    const initialIndices = getInitialCombinedDiffSectionLoadIndices({
-      sectionCount: currentSections.length,
+    const current = sectionsRef.current
+    current.forEach((s, i) => s?.loading && loadedIndicesRef.current.delete(i))
+    const initial = getInitialCombinedDiffSectionLoadIndices({
+      sectionCount: current.length,
       loadedIndices: loadedIndicesRef.current
     })
-
-    for (const index of initialIndices) {
-      if (!currentSections[index]?.collapsed) {
-        loadSection(index, { viewportOnly: false })
-      }
-    }
+    initial.forEach((i) => !current[i]?.collapsed && loadSection(i, { viewportOnly: false }))
   }, [entrySignature, generation, loadSection, loadedIndicesRef, sectionCount, sectionsRef])
 
   return { loadSection, loadDeferredSection }

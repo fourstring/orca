@@ -116,8 +116,8 @@ export function botStructuredSessionWiring(
 > {
   const lookup = createBotLookupIndex(() => deps.store().getBots?.() ?? [])
   const botById = (botId: string) => lookup.byId(botId)
-  const botOfRecord = (r: Pick<AgentSessionRecord, 'location'>) =>
-    lookup.byHome(r.location.workspaceId)
+  const botOfRecord = (r: Pick<AgentSessionRecord, 'location' | 'purpose'>): Bot | null =>
+    r.purpose === 'inline-chat' ? null : lookup.byHome(r.location.workspaceId)
   const readOnlySession = (id: string): 'look-around' | 'reply-only' | null =>
     deps.lookAround.botOfLook(id) !== null
       ? 'look-around'

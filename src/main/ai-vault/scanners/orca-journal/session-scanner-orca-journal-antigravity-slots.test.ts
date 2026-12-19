@@ -174,7 +174,7 @@ describe('Orca journal discovery for isolated-slot Antigravity chats', () => {
     installChats([slotChat, legacyChat])
 
     // Two external files saturate limitPerAgent=2 so native Antigravity discovery is non-exhaustive.
-    const listed = projectStructuredAiVaultSessions(
+    const listed = await projectStructuredAiVaultSessions(
       await scanAiVaultSessions({ ...roots, limit: 2, limitPerAgent: 2 }),
       OPENS_EVERY_STRUCTURED_CHAT
     )
@@ -232,7 +232,7 @@ describe('Orca journal discovery for isolated-slot Antigravity chats', () => {
     installChats(journalChats.map((chat) => chat.record))
 
     // Older journal chats must not inherit journal-300's recency and crowd ext-200 out of the slice.
-    const listed = projectStructuredAiVaultSessions(
+    const listed = await projectStructuredAiVaultSessions(
       await scanAiVaultSessions({ ...roots, limit: 2, limitPerAgent: 4 }),
       OPENS_EVERY_STRUCTURED_CHAT
     )
@@ -453,7 +453,7 @@ describe('Orca journal discovery for isolated-slot Antigravity chats', () => {
     ])
     installChats([substringIdChat])
 
-    const listed = projectStructuredAiVaultSessions(
+    const listed = await projectStructuredAiVaultSessions(
       await scanAiVaultSessions({ ...roots, limit: 10, limitPerAgent: 10 }),
       OPENS_EVERY_STRUCTURED_CHAT
     )
@@ -498,7 +498,7 @@ describe('Orca journal discovery for isolated-slot Antigravity chats', () => {
     ])
     installChats([chat])
 
-    const listed = projectStructuredAiVaultSessions(
+    const listed = await projectStructuredAiVaultSessions(
       await scanAiVaultSessions({ ...roots, limit: 2, limitPerAgent: 2 }),
       OPENS_EVERY_STRUCTURED_CHAT
     )

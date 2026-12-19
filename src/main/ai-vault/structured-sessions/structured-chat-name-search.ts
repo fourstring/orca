@@ -19,7 +19,11 @@ export function historyRowsOfChatsNamed(query: string): AiVaultSearchNamedSessio
   }
   const named = store
     .listConversations()
-    .filter((chat) => aiVaultTitleMatchesTerms(chat.conversationName ?? '', titleQuery.terms))
+    .filter(
+      (chat) =>
+        chat.purpose !== 'inline-chat' &&
+        aiVaultTitleMatchesTerms(chat.conversationName ?? '', titleQuery.terms)
+    )
   // A chat without a provider transcript is indexed from its journal, under its own id.
   const rows = [
     ...listStructuredProviderSessionOwnership(named).map((ownership) => ({

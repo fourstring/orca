@@ -1,6 +1,14 @@
 // Publish drafts only after row commit so readers never see changes that can roll back.
 
+import { isDeepStrictEqual } from 'node:util'
+import type { UnreadableWithLineage } from '../../runtime/agent-session/records/agent-session-record-lineage'
 import { encodeAgentSessionRecord } from '../../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
+import {
+  hasInvalidRecordKeysState,
+  hasUnreadableSessionTabsState,
+  protectedSessionIds,
+  protectedSessionTabIds
+} from '../../runtime/agent-session/records/agent-session-records-changed'
 import type {
   AgentSessionStoreState,
   RetiredAgentSessionClaimKey
@@ -18,9 +26,23 @@ import type {
 import type { AgentSessionBackgroundDiff } from '../../runtime/agent-session/records/agent-session-background-meta'
 
 type KeyedRowWrites = { upsert: [key: string, json: string][]; remove: string[] }
+export type AgentSessionUnreadableRecord = UnreadableWithLineage
+export type RecordRowWrites = KeyedRowWrites & {
+  authoritativeRecords?: boolean
+  invalidRecordKeys?: boolean
+  replaceUnreadable?: [key: string, entry: AgentSessionUnreadableRecord][]
+  unreadableUpsert?: [key: string, entry: AgentSessionUnreadableRecord][]
+  unreadableRemove?: string[]
+}
+
+export type AgentSessionTabProtectionSnapshot = {
+  unreadable: boolean
+  protectedTabIds: string[]
+  protectedSessionIds: string[]
+}
 
 export type AgentSessionStoreRowWrites = {
-  records: KeyedRowWrites
+  records: RecordRowWrites
   operations: KeyedRowWrites
   /** The whole list when it changed, else null. */
   retiredClaimKeys: RetiredAgentSessionClaimKey[] | null
@@ -30,8 +52,12 @@ export type AgentSessionStoreRowWrites = {
     tabs: PersistedAgentSessionTab[]
     /** Open chats with no tab; null when unchanged. */
     background: AgentSessionBackgroundDiff | null
-    /** The one-time background backfill finished in this write. */
+    /** The one-time background backfill finished in this write (or authoritative flag in acks). */
     backgroundBackfilled: boolean
+    /** When true, `background.add` and `backgroundBackfilled` replace cached state authoritatively. */
+    authoritativeBackground?: boolean
+    /** Authoritative unreadable/protected tab metadata observed by the writer. */
+    protection?: AgentSessionTabProtectionSnapshot
   } | null
 }
 
@@ -67,26 +93,27 @@ function serializeChangedRows<V>(
   return writes
 }
 
-function retiredClaimKeysChanged(
+const retiredClaimKeysChanged = (
   published: readonly RetiredAgentSessionClaimKey[],
   next: readonly RetiredAgentSessionClaimKey[]
-): boolean {
-  return published.length !== next.length || published.some((entry, index) => entry !== next[index])
-}
+): boolean =>
+  published.length !== next.length || published.some((entry, index) => entry !== next[index])
 
 /** Diff rows by identity; validate their serialized form with load rules before committing. */
 export function agentSessionStoreRowChanges(
   published: AgentSessionStoreState,
   draft: AgentSessionStoreState
 ): AgentSessionStoreRowWrites | null {
-  const records = serializeChangedRows(
+  const records: RecordRowWrites = serializeChangedRows(
     published.records,
     draft.records,
-    (sessionId, written) => isReadableAgentSessionStoreRecord(sessionId, written),
+    isReadableAgentSessionStoreRecord,
     encodeAgentSessionRecord
   )
-  const operations = serializeChangedRows(published.operations, draft.operations, (key, written) =>
-    isReadableAgentSessionStoreOperation(key, written)
+  const operations = serializeChangedRows(
+    published.operations,
+    draft.operations,
+    isReadableAgentSessionStoreOperation
   )
   const retiredClaimKeys = retiredClaimKeysChanged(
     published.retiredClaimKeys,
@@ -105,19 +132,45 @@ export function agentSessionStoreRowChanges(
   }
   // The same table object is unchanged: comparing it would walk every tab on each write.
   const tabsChanged =
-    published.sessionTabs && draft.sessionTabs
+    (published.sessionTabs && draft.sessionTabs
       ? published.sessionTabs !== draft.sessionTabs &&
         !published.sessionTabs.equals(draft.sessionTabs)
-      : published.sessionTabs !== draft.sessionTabs
+      : published.sessionTabs !== draft.sessionTabs) ||
+    sessionTabProtectionDiffers(published, draft)
   const tabs = tabsChanged
     ? (draft.sessionTabs?.entries() ?? []).map(([tabId, sessionId]) => ({ tabId, sessionId }))
     : []
   if (!tabs.every(isReadableAgentSessionStoreTab)) {
     throw new Error('agent_session_store_write_invalid')
   }
+  const unreadableUpsert: [string, AgentSessionUnreadableRecord][] = []
+  if (published.unreadableRecords !== draft.unreadableRecords) {
+    const removed = [...published.unreadableRecords.keys()].filter(
+      (id) => !draft.unreadableRecords.has(id)
+    )
+    if (removed.length) {
+      records.unreadableRemove = removed
+    }
+    for (const [key, entry] of draft.unreadableRecords) {
+      const prior = published.unreadableRecords.get(key)
+      if (prior !== entry && !isDeepStrictEqual(prior, entry)) {
+        unreadableUpsert.push([key, entry])
+      }
+    }
+  }
+  const unreadableKeys = new Set(unreadableUpsert.map(([key]) => key))
+  if (unreadableKeys.size > 0 && records.remove.length > 0) {
+    records.remove = records.remove.filter((key) => !unreadableKeys.has(key))
+  }
+  if (hasInvalidRecordKeysState(published) !== hasInvalidRecordKeysState(draft)) {
+    records.invalidRecordKeys = hasInvalidRecordKeysState(draft)
+  }
   const changed =
+    records.invalidRecordKeys !== undefined ||
     records.upsert.length > 0 ||
     records.remove.length > 0 ||
+    records.unreadableRemove !== undefined ||
+    unreadableUpsert.length > 0 ||
     operations.upsert.length > 0 ||
     operations.remove.length > 0 ||
     retiredClaimKeys !== null ||
@@ -126,7 +179,7 @@ export function agentSessionStoreRowChanges(
     return null
   }
   return {
-    records,
+    records: unreadableUpsert.length > 0 ? { ...records, unreadableUpsert } : records,
     operations,
     retiredClaimKeys,
     sessionTabs: tabsChanged
@@ -136,7 +189,8 @@ export function agentSessionStoreRowChanges(
           background: changedBackground(published.sessionTabs, draft.sessionTabs),
           backgroundBackfilled:
             (draft.sessionTabs?.backgroundBackfilled ?? false) &&
-            !(published.sessionTabs?.backgroundBackfilled ?? false)
+            !(published.sessionTabs?.backgroundBackfilled ?? false),
+          protection: readSessionTabProtectionSnapshot(draft)
         }
       : null
   }
@@ -146,19 +200,116 @@ function changedBackground(
   published: AgentSessionTabTable | null,
   next: AgentSessionTabTable | null
 ): AgentSessionBackgroundDiff | null {
-  const before = published?.backgroundSessionIds() ?? []
-  const after = next?.backgroundSessionIds() ?? []
-  const add: string[] = []
-  const remove: string[] = []
-  for (const id of after) {
-    if (!published?.isInBackground(id)) {
-      add.push(id)
-    }
-  }
-  for (const id of before) {
-    if (!next?.isInBackground(id)) {
-      remove.push(id)
-    }
-  }
+  const add = (next?.backgroundSessionIds() ?? []).filter((id) => !published?.isInBackground(id))
+  const remove = (published?.backgroundSessionIds() ?? []).filter((id) => !next?.isInBackground(id))
   return add.length > 0 || remove.length > 0 ? { add, remove } : null
+}
+
+const setsEqual = (left: ReadonlySet<string>, right: ReadonlySet<string>): boolean =>
+  left.size === right.size && left.isSubsetOf(right)
+
+export const readSessionTabProtectionSnapshot = (
+  state: AgentSessionStoreState
+): AgentSessionTabProtectionSnapshot => ({
+  unreadable: hasUnreadableSessionTabsState(state),
+  protectedTabIds: [...protectedSessionTabIds(state)].sort(),
+  protectedSessionIds: [...protectedSessionIds(state)].sort()
+})
+
+export function authoritativeSessionTabsAck(tabsLoad: {
+  sessionTabs: AgentSessionTabTable | null
+  background: { ids: readonly string[]; backfilled: boolean }
+  hasUnreadableEntries: boolean
+  protectedTabIds: ReadonlySet<string>
+  protectedSessionIds: ReadonlySet<string>
+}): NonNullable<AgentSessionStoreRowWrites['sessionTabs']> {
+  const bg = tabsLoad.sessionTabs
+    ? tabsLoad.sessionTabs.backgroundSessionIds()
+    : [...tabsLoad.background.ids]
+  return {
+    recorded: tabsLoad.sessionTabs !== null,
+    tabs: (tabsLoad.sessionTabs?.entries() ?? []).map(([tabId, sessionId]) => ({
+      tabId,
+      sessionId
+    })),
+    background: { add: bg, remove: [] },
+    backgroundBackfilled:
+      tabsLoad.sessionTabs?.backgroundBackfilled ?? tabsLoad.background.backfilled,
+    authoritativeBackground: true,
+    protection: {
+      unreadable: tabsLoad.hasUnreadableEntries,
+      protectedTabIds: [...tabsLoad.protectedTabIds].sort(),
+      protectedSessionIds: [...tabsLoad.protectedSessionIds].sort()
+    }
+  }
+}
+
+export const sessionTabProtectionDiffers = (
+  before: AgentSessionStoreState,
+  after: AgentSessionStoreState
+): boolean =>
+  hasUnreadableSessionTabsState(before) !== hasUnreadableSessionTabsState(after) ||
+  !setsEqual(protectedSessionTabIds(before), protectedSessionTabIds(after)) ||
+  !setsEqual(protectedSessionIds(before), protectedSessionIds(after))
+
+export const emptyJournalWriterStoreRows = (): AgentSessionStoreRowWrites => ({
+  records: { upsert: [], remove: [] },
+  operations: { upsert: [], remove: [] },
+  retiredClaimKeys: null,
+  sessionTabs: null
+})
+
+export function buildAcknowledgedStoreRows(args: {
+  writes: AgentSessionStoreRowWrites
+  draft: AgentSessionStoreState
+  touchedOperationsRemove: readonly string[]
+  recordIds: readonly string[]
+  operationKeys: readonly string[]
+  authoritativeSessionTabs: AgentSessionStoreRowWrites['sessionTabs']
+}): AgentSessionStoreRowWrites {
+  const { writes, draft, touchedOperationsRemove, recordIds, operationKeys } = args
+  const acknowledged: AgentSessionStoreRowWrites = {
+    ...writes,
+    records: {
+      upsert: [...writes.records.upsert],
+      remove: [...writes.records.remove],
+      ...(draft.unreadableRecords.size ? { unreadableUpsert: [...draft.unreadableRecords] } : {})
+    },
+    operations: {
+      upsert: [...writes.operations.upsert],
+      remove: [...writes.operations.remove, ...touchedOperationsRemove].filter(
+        (key) => !writes.operations.upsert.some(([id]) => id === key)
+      )
+    },
+    sessionTabs: args.authoritativeSessionTabs
+  }
+  const alreadyWritten = new Set([
+    ...writes.records.upsert.map(([id]) => id),
+    ...writes.records.remove
+  ])
+  for (const id of recordIds) {
+    if (alreadyWritten.has(id)) {
+      continue
+    }
+    const record = draft.records.get(id)
+    if (record) {
+      acknowledged.records.upsert.push([id, JSON.stringify(encodeAgentSessionRecord(record))])
+      alreadyWritten.add(id)
+    } else if (!draft.unreadableRecords.has(id)) {
+      acknowledged.records.remove.push(id)
+      alreadyWritten.add(id)
+    }
+  }
+  for (const key of operationKeys) {
+    if (acknowledged.operations.upsert.some(([id]) => id === key)) {
+      continue
+    }
+    const row = draft.operations.get(key)
+    if (row) {
+      acknowledged.operations.upsert.push([key, JSON.stringify(row)])
+    } else {
+      acknowledged.operations.remove.push(key)
+    }
+  }
+  return acknowledged
 }

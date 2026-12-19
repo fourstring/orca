@@ -72,6 +72,7 @@ export function readOrcaJournalDiscoveryRows(args: {
             AND c.epoch IS NOT NULL
             AND c.last_sequence > 0
             AND json_valid(r.record_json)
+            AND COALESCE(json_extract(r.record_json, '$.purpose'), '') != 'inline-chat'
             ${forgottenFilter}
             AND EXISTS (
               SELECT 1 FROM journal_items AS i

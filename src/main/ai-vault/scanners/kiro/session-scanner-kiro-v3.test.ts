@@ -530,7 +530,7 @@ describe('Kiro V3 end-to-end discovery, search indexing, dedup, and native chat 
       handle: { transport: 'acp', agent: 'kiro', nativeId: V3_SESSION_ID },
       providerSessionId: V3_SESSION_ID
     })
-    const projected = projectStructuredAiVaultSessions(scan, OPENS_EVERY_STRUCTURED_CHAT)
+    const projected = await projectStructuredAiVaultSessions(scan, OPENS_EVERY_STRUCTURED_CHAT)
     const ownedV3 = projected.sessions.find((s) => s.sessionId === V3_SESSION_ID)
     expect(ownedV3?.structuredSession).toEqual({
       sessionId: 'session-alpha',

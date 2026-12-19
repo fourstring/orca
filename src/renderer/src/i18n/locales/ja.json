@@ -29408,7 +29408,8 @@
       "pageSearch": "このページを検索",
       "editorNavigateBack": "戻る",
       "editorNavigateForward": "進む",
-      "editorGoToSymbolInWorkspace": "ワークスペース内のシンボルへ移動"
+      "editorGoToSymbolInWorkspace": "ワークスペース内のシンボルへ移動",
+      "editorOpenInlineChat": "クイックチャットを開く"
     },
     "group": {
       "global": "グローバル",
@@ -35812,5 +35813,53 @@
   "forms": {
     "required": "この項目は必須です。",
     "port": "1 から 65535 までのポート番号を入力してください。"
+  },
+  "inlineChat": {
+    "openAction": "クイックチャット",
+    "openTooltip": "この選択範囲について Agent に質問する",
+    "shortcutTitle": "クイックチャットを開く",
+    "shortcutDescription": "現在のエディター選択範囲にアンカーされたクイックチャットを開く",
+    "newThread": "新しいスレッド",
+    "renameThread": "スレッド名を変更",
+    "renamePlaceholder": "スレッドのタイトル",
+    "deleteThread": "スレッドを削除",
+    "deleteAnchor": "アンカーを削除",
+    "deleteRefused": "削除する前にアクティブなターンの完了を待ってください。",
+    "threadCount_other": "{{count}} 件のスレッド",
+    "noThreads": "クイックチャットはまだありません",
+    "fromCommit": "{{sha}} から",
+    "close": "閉じる",
+    "minimize": "最小化",
+    "unanchoredBanner": "このアンカーは現在のファイルと一致しませんでした。",
+    "foreignWorktreeBanner": "別のワークスペースで開始されました。返信では元の会話の読み取り専用コンテキストが使用されます。",
+    "branchInWorkspaceAction": "このワークスペースでブランチを作成",
+    "noApprovalSupportBadge": "ツール承認なし",
+    "noApprovalSupportWarning": "この Agent はクイックチャットで対話式のツール承認なしに実行されます。",
+    "renameLookupTimedOut": "名前変更の追跡がタイムアウトしました。過去のファイル移動の一部が表示されない場合があります。",
+    "renameLimitExceeded": "変更されたファイルが多すぎるため、すべての名前変更を追跡できません。",
+    "largeDiffDisabled": "省略された大きな Diff ではクイックチャットを利用できません。",
+    "drawerTitle": "クイックチャット",
+    "anchoredGroup": "アンカー済み",
+    "unanchoredGroup": "アンカー解除",
+    "originalDeletedGroup": "元ファイル / 削除行",
+    "includeOtherBranchesToggle": "他のブランチを含める",
+    "reanchorAction": "選択範囲に再アンカー",
+    "reanchorNoSelectionHint": "このチャットを再アンカーするにはエディターで行を選択してください。",
+    "drawerOpenAction": "開く",
+    "switchToSideBySideHint": "インラインハイライトを表示するには並列 Diff ビューに切り替えてください",
+    "originalPathLabel": "元のパス {{path}}",
+    "reason": {
+      "modifiedInCommit": "後のコミットで変更されました",
+      "deletedInCommit": "後のコミットで削除されました",
+      "modifiedInWorkingTree": "作業ツリーで変更されました",
+      "commitMissing": "元のコミットはこのリポジトリで利用できません",
+      "uncommittedModified": "アンカー作成後に未コミットの行が変更されました",
+      "folderContentChanged": "フォルダー内のアンカー行が変更されました"
+    },
+    "state": {
+      "idle": "待機中",
+      "working": "処理中",
+      "waitingApproval": "承認待ち"
+    }
   }
 }

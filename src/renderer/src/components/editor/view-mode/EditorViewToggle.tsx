@@ -88,6 +88,24 @@ export const CUSTOM_EDITOR_SOURCE_METADATA: Partial<Record<'edit', ViewModeMetad
   edit: DEFAULT_VIEW_MODE_METADATA.source
 }
 
+export function resolveEditorViewToggleMetadata(args: {
+  isCsv: boolean
+  isNotebook: boolean
+  isSvg: boolean
+  hasCustomEditors: boolean
+}): Partial<Record<BuiltInEditorToggleValue, ViewModeMetadata>> | undefined {
+  if (args.isCsv) {
+    return CSV_VIEW_MODE_METADATA
+  }
+  if (args.isNotebook) {
+    return NOTEBOOK_VIEW_MODE_METADATA
+  }
+  if (args.isSvg) {
+    return SVG_VIEW_MODE_METADATA
+  }
+  return args.hasCustomEditors ? CUSTOM_EDITOR_SOURCE_METADATA : undefined
+}
+
 type EditorViewToggleProps = {
   value: EditorToggleValue
   modes: readonly EditorToggleValue[]

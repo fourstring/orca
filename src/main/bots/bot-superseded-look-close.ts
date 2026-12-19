@@ -7,9 +7,10 @@ class SupersededLookNoLongerClosable extends Error {}
 
 function isClosableSupersededLook(host: StructuredAgentSessionHost, sessionId: string): boolean {
   const { store } = host.deps
+  const conversation = store.getConversation(sessionId)
   // One someone continued and is still running ends on its own; the next look closes it.
   return (
-    Boolean(store.getConversation(sessionId)) &&
+    Boolean(conversation && conversation.purpose !== 'inline-chat') &&
     store.isSessionInBackground(sessionId) &&
     chatIsIdle(host, sessionId)
   )

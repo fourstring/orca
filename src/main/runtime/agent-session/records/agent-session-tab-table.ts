@@ -1,4 +1,5 @@
 import { AgentSessionRecordPublication } from './agent-session-record-publication'
+import { isAgentSessionId } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import { isAgentSessionSurfaceTabId } from '../../../../shared/agent-session/view/agent-session-surface-tab-id'
 import type { AgentSessionReserveRequest } from '../ownership/agent-session-reservation-admission'
 import { agentSessionRefusalError } from '../../../../shared/agent-session/failures/agent-session-wire-refusals'
@@ -32,30 +33,19 @@ export class AgentSessionTabTable {
     }
   }
 
-  tabIdFor(sessionId: string): string | undefined {
-    return this.tabBySession.get(sessionId)
-  }
-
-  sessionIdFor(tabId: string): string | undefined {
-    return this.sessionByTab.get(tabId)
-  }
-
+  tabIdFor = (sessionId: string): string | undefined => this.tabBySession.get(sessionId)
+  sessionIdFor = (tabId: string): string | undefined => this.sessionByTab.get(tabId)
   /** Visible sessions in tab issuance order. */
-  sessionIds(): string[] {
-    return [...this.sessionByTab.values()]
-  }
-
-  entries(): [tabId: string, sessionId: string][] {
-    return [...this.sessionByTab.entries()]
-  }
+  sessionIds = (): string[] => [...this.sessionByTab.values()]
+  entries = (): [tabId: string, sessionId: string][] => [...this.sessionByTab.entries()]
+  isInBackground = (sessionId: string): boolean => this.background.has(sessionId)
+  backgroundSessionIds = (): string[] => [...this.background]
 
   /** Show once, using the reserved id or the id clients derive. */
   show(sessionId: string, tabId?: string): void {
-    if (this.tabBySession.has(sessionId)) {
-      return
+    if (!this.tabBySession.has(sessionId)) {
+      this.put(tabId ?? structuredAgentSessionTabId(sessionId), sessionId)
     }
-    const derived = structuredAgentSessionTabId(sessionId)
-    this.put(tabId ?? derived, sessionId)
   }
 
   hide(sessionId: string): string | undefined {
@@ -74,14 +64,6 @@ export class AgentSessionTabTable {
     this.background.add(sessionId)
   }
 
-  isInBackground(sessionId: string): boolean {
-    return this.background.has(sessionId)
-  }
-
-  backgroundSessionIds(): string[] {
-    return [...this.background]
-  }
-
   clone(): AgentSessionTabTable {
     const copy = new AgentSessionTabTable(this.sessionByTab, this.background)
     copy.backgroundBackfilled = this.backgroundBackfilled
@@ -96,10 +78,7 @@ export class AgentSessionTabTable {
       this.background.size === other.background.size &&
       [...this.background].every((sessionId) => other.background.has(sessionId)) &&
       left.length === right.length &&
-      left.every(([tabId, sessionId], index) => {
-        const [otherTabId, otherSessionId] = right[index]
-        return tabId === otherTabId && sessionId === otherSessionId
-      })
+      left.every(([tabId, sessionId], i) => tabId === right[i][0] && sessionId === right[i][1])
     )
   }
 
@@ -237,6 +216,11 @@ export function showAgentSessionTabs(
   sessionIds: readonly string[],
   legacyIds: readonly string[] = []
 ): void {
+  if (!sessionIds.every((sessionId) => isAgentSessionId(sessionId))) {
+    throw agentSessionRefusalError('agent_session_operation_invalid', {
+      reason: 'requestMalformed'
+    })
+  }
   for (const sessionId of sessionIds) {
     if (hasAgentSessionConversation(state, sessionId)) {
       setAgentSessionTabVisibility(state, sessionId, true, undefined, legacyIds)
@@ -252,17 +236,20 @@ export function assertReservedTabUnheld(
   request: AgentSessionReserveRequest,
   legacyIds: readonly string[] = []
 ): void {
-  if (request.surfaceTabId === undefined) {
+  const tabId =
+    request.surfaceTabId ??
+    (request.expectedFence === null && request.purpose !== 'inline-chat'
+      ? structuredAgentSessionTabId(request.sessionId)
+      : undefined)
+  if (tabId === undefined) {
     return
   }
-  if (!isAgentSessionSurfaceTabId(request.surfaceTabId)) {
+  if (!isAgentSessionSurfaceTabId(tabId)) {
     throw agentSessionRefusalError('agent_session_operation_invalid', {
       reason: 'requestMalformed'
     })
   }
-  const holder = effectiveAgentSessionTabs(state, legacyIds, request.sessionId).sessionIdFor(
-    request.surfaceTabId
-  )
+  const holder = effectiveAgentSessionTabs(state, legacyIds, request.sessionId).sessionIdFor(tabId)
   if (holder !== undefined && holder !== request.sessionId) {
     throw agentSessionRefusalError('agent_session_conflict', { reason: 'tabIdTaken' })
   }
@@ -351,6 +338,11 @@ export abstract class AgentSessionRecordTabs extends AgentSessionRecordPublicati
 
   /** Publish the complete tab index in one write; a partial index would drop remaining chats on restart. */
   showSessionTabs(sessionIds: readonly string[]): Promise<void> {
+    if (!sessionIds.every((sessionId) => isAgentSessionId(sessionId))) {
+      return Promise.reject(
+        agentSessionRefusalError('agent_session_operation_invalid', { reason: 'requestMalformed' })
+      )
+    }
     return this.commitStoreCommand({
       kind: 'tabs-show',
       sessionIds,

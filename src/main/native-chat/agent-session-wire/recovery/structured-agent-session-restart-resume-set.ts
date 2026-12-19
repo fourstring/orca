@@ -82,7 +82,15 @@ export async function structuredAgentSessionResumableSet(
   const superseded: AgentSessionResumeMarker[] = []
   for (const marker of input.markers) {
     const record = input.getRecord(marker.sessionId)
-    if (!record || !input.supportsRecord(record)) {
+    if (!record) {
+      continue
+    }
+    // Inline chats never resurrect into main tabs; retire stale markers so restarts stop rescanning them.
+    if (record.purpose === 'inline-chat') {
+      superseded.push(marker)
+      continue
+    }
+    if (!input.supportsRecord(record)) {
       continue
     }
     if (record.providerContextBoundary?.operationId !== marker.contextClearOperationId) {

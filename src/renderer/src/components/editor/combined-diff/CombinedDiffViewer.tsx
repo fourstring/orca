@@ -298,10 +298,7 @@ export default function CombinedDiffViewer({
     openConflictReview(
       file.worktreeId,
       file.filePath,
-      (skippedConflicts ?? []).map((entry) => ({
-        path: entry.path,
-        conflictKind: entry.conflictKind
-      })),
+      (skippedConflicts ?? []).map(({ path, conflictKind }) => ({ path, conflictKind })),
       'combined-diff-exclusion',
       editorViewPlacement(useAppStore.getState(), file, viewStateScopeId)
     )
@@ -382,6 +379,8 @@ export default function CombinedDiffViewer({
           onNavigate={treeNavigation.handleTreeNavigate}
         />
         <CombinedDiffSectionList
+          viewStateId={viewStateScopeId ?? file.id}
+          toggleSideBySide={preferences.toggleSideBySide}
           activeGroupId={activeGroupId}
           canOpenWorkspaceFileBrowserForPath={canOpenWorkspaceFileBrowserForPath}
           commentOwner={notesView.owner}

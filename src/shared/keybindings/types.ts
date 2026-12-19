@@ -108,6 +108,7 @@ export type KeybindingActionId =
   | 'editor.navigateForward'
   | 'editor.goToSymbolInWorkspace'
   | 'editor.addReviewNote'
+  | 'editor.openInlineChat'
   | 'sourceControl.sendReviewNotes'
   | 'fileExplorer.undo'
   | 'fileExplorer.redo'

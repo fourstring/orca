@@ -138,12 +138,42 @@ export async function startOrcadManagedRuntimeReleases(runtime: OrcaRuntimeServi
   startManagedRuntimeAutoUpdates()
 }
 
+export async function disposeOrcadInlineChat(
+  runtime: OrcaRuntimeService | undefined
+): Promise<void> {
+  const [{ disposeInlineChatService }, { disposeSharedInlineChatDbWorkerClient }] =
+    await Promise.all([
+      import('../../inline-chat/inline-chat-service-registry'),
+      import('../../inline-chat/db-worker/inline-chat-db-worker-client')
+    ])
+  try {
+    if (runtime) {
+      await disposeInlineChatService(runtime)
+    }
+  } finally {
+    await disposeSharedInlineChatDbWorkerClient()
+  }
+}
+
 export async function maintainOrcadOrchestrationDbAtQuit(
   runtime: OrcaRuntimeService
 ): Promise<void> {
   const { maintainOrchestrationDbAtQuit } =
     await import('../../runtime/orchestration/db/maintenance/orchestration-db-incremental-conversion')
   await maintainOrchestrationDbAtQuit(runtime, { convert: false })
+}
+
+export function sweepOrcadStaleWorktreeTrash(store: Store, signal: AbortSignal): void {
+  void import('../../workspaces/removal/worktree-trash')
+    .then(async ({ collectWorktreeTrashSweepRoots, sweepStaleWorktreeTrash }) =>
+      sweepStaleWorktreeTrash(
+        await collectWorktreeTrashSweepRoots(store.getRepos(), store.getSettings(), { signal }),
+        { signal }
+      )
+    )
+    .catch((error) => {
+      console.warn('[worktrees] Failed to sweep leftover worktree directories:', error)
+    })
 }
 
 export function registerOrcadRuntimeShutdownSteps(

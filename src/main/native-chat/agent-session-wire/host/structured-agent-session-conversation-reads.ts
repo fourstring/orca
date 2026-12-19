@@ -271,14 +271,19 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
           (sessionId) =>
             !sessions.get(sessionId)?.child && !quitKeepsStartingStructuredAgent(sessionId)
         )
-      return [...running, ...starting].map((sessionId) => {
+      return [...running, ...starting].flatMap((sessionId) => {
         const record = deps.store.getConversation(sessionId)
-        return {
-          sessionId,
-          agent: record?.provider ?? null,
-          worktreeId: record?.location.workspaceId ?? null,
-          title: record ? agentSessionRecordShownName(deps.store, record) : null
+        if (record?.purpose === 'inline-chat') {
+          return []
         }
+        return [
+          {
+            sessionId,
+            agent: record?.provider ?? null,
+            worktreeId: record?.location.workspaceId ?? null,
+            title: record ? agentSessionRecordShownName(deps.store, record) : null
+          }
+        ]
       })
     },
     /** A decided start's acquire is still out, and no later start's child is attached. */

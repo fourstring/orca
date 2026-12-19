@@ -157,6 +157,7 @@ export function setupContextualCopy({
           : monaco.editor.ContentWidgetPositionPreference.BELOW
       ]
     }
+    copyHintNode.style.marginTop = placeAbove ? '' : '34px'
     copyHintNode.style.display = 'block'
     editorInstance.layoutContentWidget(copyHintWidget)
   }

@@ -82,7 +82,14 @@ export abstract class StructuredSessionWorkspaceScope extends OrcaRuntimeWithStr
   /** This host's native-chat sessions of one workspace, matched on host, distro, id and kind. */
   async listWorkspaceStructuredSessions(worktreeId: string) {
     const location = await this.resolveStructuredAgentSessionLocation(`id:${worktreeId}`)
-    return (await this.openAgentSessionRecordStore()).listWorkspaceSessions(location)
+    const store = await this.openAgentSessionRecordStore()
+    const listed = store.listWorkspaceSessions(location)
+    return {
+      ...listed,
+      sessionIds: listed.sessionIds.filter(
+        (sessionId) => store.getConversation(sessionId)?.purpose !== 'inline-chat'
+      )
+    }
   }
 
   assertAgentSessionStoreWritable(): Promise<void> {

@@ -2,26 +2,36 @@ import {
   memo,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
   type RefObject
 } from 'react'
-import { useVirtualizer, type Range } from '@tanstack/react-virtual'
+import { useVirtualizer, type Range as VirtualRange } from '@tanstack/react-virtual'
 import type { Components } from 'react-markdown'
 import { createProgrammaticScrollMarks } from '@/lib/list-interaction/virtualized-scrolling/programmatic-scroll-marks'
 import { useTranslate } from '@/i18n/use-translate'
 import { useUiLanguageRevision } from '@/i18n/use-ui-language-revision'
 import { scrollTopCache } from '@/components/editor/model-lifetime/retention/editor-view-state-cache'
 import { renderMarkdownPreviewTree } from '../render-tree/markdown-preview-render-tree'
-import { scrollMarkdownPreviewVirtualizer } from './markdown-preview-anchor-navigation'
+import {
+  getMarkdownPreviewAnchorScrollTop,
+  scrollMarkdownPreviewVirtualizer
+} from './markdown-preview-anchor-navigation'
+import { VIRTUALIZED_SCROLL_ANCHOR_RECORD_EVENT } from '@/lib/list-interaction/virtualized-scrolling/useVirtualizedScrollAnchor'
 import type { MarkdownPreviewSearchInstance } from '../search/markdown-preview-search'
 import { useMarkdownPreviewSearchReveal } from '../search/use-markdown-preview-search-reveal'
 import type {
-  MarkdownPreviewDocument,
   MarkdownPreviewDocumentMatch,
   MarkdownPreviewRenderedBlock
 } from '../document-worker/markdown-preview-document-types'
+import {
+  previewSourceOwner,
+  previewSourceRow,
+  type PreviewOwner,
+  type PreviewSourceDocument
+} from '../document-worker/markdown-preview-document-tree'
 import {
   MARKDOWN_PREVIEW_OVERSCAN,
   markdownPreviewMinimumRowHeight,
@@ -45,6 +55,148 @@ import {
 } from './use-markdown-preview-navigation'
 
 import type { MarkdownPreviewDocumentClient } from '../document-worker/markdown-preview-document-client'
+import { revealMarkdownNavigationDetails } from '../../markdown/navigation/markdown-navigation-details'
+import type { ResolvedInlineAnchor } from '../../../../../../shared/inline-chat/inline-chat-types'
+import { getInlineChatRevealRange } from '@/components/inline-chat/reveal-contract'
+
+export { previewSourceOwner, previewSourceRow }
+export type PreviewAnchorTarget = { element: HTMLElement; inline: Range | null }
+export type PreviewChatNavigation = VirtualMarkdownPreviewNavigation & {
+  document?: PreviewSourceDocument
+  renderedOffset?: number
+  inlineChatLine?: (line: number, index?: number) => boolean
+}
+
+export function createMarkdownPreviewBlockReveal() {
+  type Pending = {
+    id: string
+    coordinates: string
+    root: HTMLElement
+    index?: number
+    navigating: boolean
+    acquire: () => void
+    finish: (found: boolean) => void
+  }
+  let pending: Pending | undefined
+  let frame: number | undefined
+  const cancel = () => pending?.finish(false)
+  const cancelFrame = () => {
+    if (frame !== undefined) {
+      cancelAnimationFrame(frame)
+      frame = undefined
+    }
+  }
+  const settledRow = ({ index, root }: Pending) =>
+    index !== undefined &&
+    !!root.querySelector(
+      `[data-preview-block-index="${index}"][data-preview-block-loaded="true"][data-preview-block-settled="true"]`
+    )
+  const schedule = (target?: PreviewAnchorTarget) => {
+    cancelFrame()
+    const request = pending
+    if (!request || !target || !request.root.contains(target.element)) {
+      return request?.acquire()
+    }
+    const { element, inline } = target
+    revealMarkdownNavigationDetails(element)
+    frame = requestAnimationFrame(() => {
+      frame = undefined
+      const { root } = request
+      if (pending !== request || !root.contains(element)) {
+        return request.acquire()
+      }
+      if (element.closest('[data-preview-block-settled="false"]')) {
+        return
+      }
+      if (inline) {
+        root.scrollTop = getMarkdownPreviewAnchorScrollTop(root, inline, 'center')
+      } else {
+        element.scrollIntoView({ block: 'center', inline: 'nearest' })
+      }
+      root.dispatchEvent(new Event(VIRTUALIZED_SCROLL_ANCHOR_RECORD_EVENT))
+      if (pending === request) {
+        request.finish(true)
+      }
+    })
+  }
+  return {
+    cancel,
+    reconcile(root: HTMLElement | null, anchors: readonly ResolvedInlineAnchor[]) {
+      if (pending) {
+        const current = anchors.find((anchor) => anchor.anchorId === pending?.id)
+        if (
+          root !== pending.root ||
+          current?.resolution.kind !== 'anchored' ||
+          JSON.stringify(getInlineChatRevealRange(current)) !== pending.coordinates
+        ) {
+          cancel()
+        }
+      }
+    },
+    mounted(targets: Map<string, PreviewAnchorTarget>) {
+      if (pending) {
+        const target = targets.get(pending.id)
+        if (!target && settledRow(pending)) {
+          cancel()
+          return
+        }
+        schedule(target)
+      }
+    },
+    reveal(
+      root: HTMLElement,
+      anchor: ResolvedInlineAnchor,
+      target: PreviewAnchorTarget | undefined,
+      owner: PreviewOwner,
+      navigation: PreviewChatNavigation | null
+    ) {
+      const mounted = target && root.contains(target.element)
+      const stale = Math.abs((navigation?.renderedOffset ?? root.scrollTop) - root.scrollTop) > 1
+      const navigating = !mounted || !!pending?.navigating || stale
+      cancel()
+      return new Promise<boolean>((resolve) => {
+        const timer = window.setTimeout(cancel, 5000)
+        const request: Pending = {
+          id: anchor.anchorId,
+          coordinates: JSON.stringify(getInlineChatRevealRange(anchor)),
+          root,
+          index: owner.index,
+          navigating: false,
+          acquire() {
+            if (pending !== this || this.navigating) {
+              return
+            }
+            this.navigating = true
+            const navigate = navigation?.inlineChatLine ?? navigation?.sourceLine
+            if (!navigate?.(owner.line, owner.index)) {
+              cancel()
+            }
+          },
+          finish(found) {
+            cancelFrame()
+            window.clearTimeout(timer)
+            pending = undefined
+            resolve(found)
+          }
+        }
+        pending = request
+        if (!mounted && !stale && settledRow(request)) {
+          frame = requestAnimationFrame(() => {
+            frame = undefined
+            if (pending === request && settledRow(request)) {
+              cancel()
+            }
+          })
+          return
+        }
+        if (navigating) {
+          request.acquire()
+        }
+        schedule(target)
+      })
+    }
+  }
+}
 
 const RenderedBlock = memo(function RenderedBlock({
   block,
@@ -75,7 +227,7 @@ export function VirtualMarkdownPreviewBody({
 }: {
   inert: boolean
   revision: number
-  document: MarkdownPreviewDocument
+  document: PreviewSourceDocument
   client: MarkdownPreviewDocumentClient
   components: Components
   rootRef: RefObject<HTMLDivElement | null>
@@ -112,7 +264,7 @@ export function VirtualMarkdownPreviewBody({
     [document]
   )
   const rangeExtractor = useCallback(
-    (range: Range) => markdownPreviewViewportIndices(range, pinnedAnnotationIndex),
+    (range: VirtualRange) => markdownPreviewViewportIndices(range, pinnedAnnotationIndex),
     [pinnedAnnotationIndex]
   )
   const layout = useMarkdownPreviewBodyLayout(virtualBodyRef, rootRef)
@@ -164,45 +316,46 @@ export function VirtualMarkdownPreviewBody({
     }
   }, [client, indicesKey])
   const viewportReady = rendered?.client === client && rendered.indicesKey === indicesKey
-  useMarkdownPreviewScrollAnchor({
-    blocks: document.blocks,
-    rootRef,
-    virtualizer,
-    scrollCacheKey,
-    revision,
-    scrollMarks,
-    viewportReady
-  })
+  const viewport = { rootRef, virtualizer, scrollMarks, viewportReady }
+  const renderedBlocks = rendered?.client === client ? rendered.blocks : null
+  useMarkdownPreviewScrollAnchor({ ...viewport, blocks: document.blocks, scrollCacheKey, revision })
   const revealSearchMatch = useMarkdownPreviewSearchReveal({
+    ...viewport,
     client,
     query,
     activeMatch,
-    blocks: rendered?.client === client ? rendered.blocks : null,
+    blocks: renderedBlocks,
     components,
-    viewportReady,
-    rootRef,
     bodyRef,
-    virtualizer,
-    searchInstance,
-    scrollMarks
+    searchInstance
   })
+  const standardNavigation = useRef<VirtualMarkdownPreviewNavigation | null>(null)
   useMarkdownPreviewNavigation({
+    ...viewport,
     document,
-    rootRef,
     bodyRef,
-    virtualizer,
-    navigationRef,
+    navigationRef: standardNavigation,
     revealSearchMatch,
-    renderedBlocks: rendered?.client === client ? rendered.blocks : null,
-    viewportReady,
+    renderedBlocks,
     anchor,
-    setAnchor,
-    scrollMarks
+    setAnchor
   })
+  useImperativeHandle(navigationRef, (): PreviewChatNavigation => ({
+    ...standardNavigation.current!,
+    document,
+    renderedOffset: virtualizer.scrollOffset ?? 0,
+    inlineChatLine(line, index = previewSourceRow(document, line)) {
+      if (index === -1) {
+        return false
+      }
+      setAnchor(null)
+      rootRef.current?.dispatchEvent(new Event(VIRTUALIZED_SCROLL_ANCHOR_RECORD_EVENT))
+      virtualizer.scrollToIndex(index, { align: 'center' })
+      return true
+    }
+  }))
 
-  const available = new Map(
-    rendered?.client === client ? rendered.blocks.map((block) => [block.index, block] as const) : []
-  )
+  const available = new Map(renderedBlocks?.map((block) => [block.index, block] as const))
   return (
     <div
       ref={virtualBodyRef}
@@ -213,12 +366,17 @@ export function VirtualMarkdownPreviewBody({
     >
       {rows.map((row) => {
         const block = available.get(row.index)
+        const blockMeta = document.blocks[row.index]
         return (
           <div
             key={row.key}
             data-index={row.index}
             data-preview-block-index={row.index}
-            data-preview-block-key={markdownPreviewScrollAnchorKey(document.blocks[row.index])}
+            data-preview-block-key={markdownPreviewScrollAnchorKey(blockMeta)}
+            data-preview-block-source-line={blockMeta?.sourceLine ?? undefined}
+            data-preview-block-source-end-line={blockMeta?.sourceEndLine ?? undefined}
+            data-preview-block-source-exact={blockMeta?.sourceColumn !== undefined}
+            data-preview-block-settled={viewportReady && !virtualizer.isScrolling}
             data-preview-block-loaded={block ? true : undefined}
             ref={block ? virtualizer.measureElement : undefined}
             className="absolute left-0 top-0 w-full flow-root"
@@ -228,7 +386,7 @@ export function VirtualMarkdownPreviewBody({
             }}
           >
             {block?.oversized ? (
-              <p className="text-sm text-muted-foreground">
+              <p className="text-sm text-muted-foreground" data-markdown-preview-non-source="true">
                 {t(
                   'editor.markdownPreview.blockTooLarge',
                   'This block is too large to render. Open source view to read it.'

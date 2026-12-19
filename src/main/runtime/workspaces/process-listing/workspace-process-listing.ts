@@ -251,9 +251,13 @@ export abstract class OrcaRuntimeWithGetWorktreePs extends RuntimeChatWorkerEven
   async ensureStructuredAgentSessionHost(
     request?: StructuredAgentSessionHostRequest
   ): Promise<void> {
-    const { ensureRuntimeStructuredAgentSessionHost } =
-      await import('../../agent-session/installation/runtime-structured-agent-session-bootstrap')
-    await ensureRuntimeStructuredAgentSessionHost(
+    const [bootstrap, inlineChat] = await Promise.all([
+      import('../../agent-session/installation/runtime-structured-agent-session-bootstrap'),
+      import('../../../inline-chat/inline-chat-service-registry')
+    ])
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: OrcaRuntimeService is the concrete subclass of OrcaRuntimeWithGetWorktreePs.
+    const runtime = this as unknown as OrcaRuntimeService
+    await bootstrap.ensureRuntimeStructuredAgentSessionHost(
       {
         legacySessionTabIds: this.legacyStructuredSessionTabIds,
         teammateHomeBots: this.teammateHomeBots,
@@ -314,12 +318,13 @@ export abstract class OrcaRuntimeWithGetWorktreePs extends RuntimeChatWorkerEven
         // Gives installed bots' older background chats their rows once the chat host is up.
         backfillBotBackgroundChats: () =>
           backfillInstalledBotBackgroundChats(() => this.wiredBots()),
-        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: OrcaRuntimeService is the concrete subclass of OrcaRuntimeWithGetWorktreePs.
-        ...structuredHostBotChatSweeps(this as unknown as OrcaRuntimeService),
-        redriveRestoredStructuredMail: () => this.redriveRestoredStructuredMail()
+        ...structuredHostBotChatSweeps(runtime),
+        redriveRestoredStructuredMail: () => this.redriveRestoredStructuredMail(),
+        getInlineChatTurnContext: () => inlineChat.getInlineChatService(runtime).getTurnContext()
       },
       request
     )
+    inlineChat.bindInlineChatServiceIfSessionsPresent(runtime)
     // Starts watches not yet running once the host has served: a failed first start or a teardown retries here.
     this.startPullRequestWatches()
   }

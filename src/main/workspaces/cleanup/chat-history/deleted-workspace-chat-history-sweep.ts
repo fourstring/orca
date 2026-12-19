@@ -29,6 +29,7 @@ import {
 import { isChatStillIdleInGoneFolder } from './transcript-last-cwd'
 import { checkCodexRolloutStillIdleInGoneFolder } from './codex-rollout-last-cwd'
 import type { CodexRolloutDeleteKeptCounts } from '../../../codex/history/cleanup/codex-rollout-permanent-delete'
+import { isInlineChatTranscriptProtected } from '../../../inline-chat/inline-chat-provider-handle-index'
 import {
   buildChatHistorySweepSummary,
   logChatHistorySweepSummary,
@@ -53,6 +54,7 @@ export type ChatHistorySweepDeps = {
   store: RuntimeStore
   now: number
   signal?: AbortSignal
+  domainDbPath?: string
   listSessions: (scopePaths: string[], signal?: AbortSignal) => Promise<SweptSession[]>
   deleteSessions: (
     targets: ChatHistoryTarget[],
@@ -171,6 +173,9 @@ export async function sweepDeletedWorkspaceChatHistory(
       const { byAgent, ...removed } = await deps.deleteSessions(
         targets,
         async (target) => {
+          if (await isInlineChatTranscriptProtected(target, deps.domainDbPath)) {
+            return false
+          }
           if (target.agent === 'codex') {
             const verdict = await checkCodexRolloutStillIdleInGoneFolder(
               target.filePath,
@@ -185,7 +190,7 @@ export async function sweepDeletedWorkspaceChatHistory(
               groupKept.stillAllowedFalse += 1
               return false
             }
-            return true
+            return !(await isInlineChatTranscriptProtected(target, deps.domainDbPath))
           }
           if (!(await isChatStillIdleInGoneFolder(target.filePath, key, Date.now()))) {
             kept.resumedElsewhere += 1
@@ -195,7 +200,7 @@ export async function sweepDeletedWorkspaceChatHistory(
             groupKept.stillAllowedFalse += 1
             return false
           }
-          return true
+          return !(await isInlineChatTranscriptProtected(target, deps.domainDbPath))
         },
         stillGone
       )

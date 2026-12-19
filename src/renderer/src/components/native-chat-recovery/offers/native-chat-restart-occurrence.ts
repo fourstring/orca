@@ -1,9 +1,10 @@
 import {
   EMPTY,
   dismissRestartHostOffer,
+  excludeInlineChatRestartOffer,
   readRestartHostOffer,
+  resolveRestartContinueSelection,
   restartAnswerFor,
-  resumableRows,
   restartOfferOnTarget,
   type NativeChatRestartOffer,
   type HostOfferRead
@@ -16,7 +17,6 @@ import {
   resumeRunInFlight,
   resumeRunPendingIds,
   settledResumeRun,
-  unsentResumeIds,
   withoutResumeRunSessions,
   type ResumeRun,
   type ResumeRunStarter
@@ -147,7 +147,7 @@ export function createNativeChatRestartOccurrence(
     if (!mayPublish()) {
       return { ...EMPTY, available: false }
     }
-    const read = await readRestartHostOffer(target)
+    const read = excludeInlineChatRestartOffer(target, await readRestartHostOffer(target))
     if (!mayPublish()) {
       return { ...EMPTY, available: false }
     }
@@ -203,18 +203,14 @@ export function createNativeChatRestartOccurrence(
     }
     // Checked before any further await, so a chat already resuming is never sent again. Only rows
     // the run can track go out, and a dismissal (which may delete them) runs alone.
-    const rows = resumableRows(offer)
-    const requested = hostTook
-      ? [...new Set(sessionIds)]
-      : unsentResumeIds(run, sessionIds).filter((sessionId) => rows.has(sessionId))
-    if (!current() || requested.length === 0 || turn.dismissing()) {
+    const selected = resolveRestartContinueSelection(target, offer, run, sessionIds, took)
+    if (!current() || selected.requested.length === 0 || turn.dismissing()) {
       return false
     }
     turn.begin()
-    forgetUnsentResumes(requested)
-    const selection = new Set(requested)
-    const chats = took ?? requested.flatMap((sessionId) => rows.get(sessionId) ?? [])
-    setRun(nextResumeRun(run, chats, Date.now(), startedBy))
+    forgetUnsentResumes(selected.requested)
+    const selection = new Set(selected.requested)
+    setRun(nextResumeRun(run, selected.candidates, Date.now(), startedBy))
     // One status watch per run in flight, however many actions share it.
     releaseRunStatus ??= watchResumeRunStatus(() => (current() ? run : null), setRun, target)
     if (target.kind === 'local') {
@@ -223,7 +219,7 @@ export function createNativeChatRestartOccurrence(
     let outcomes = chunks.NO_RESTART_CONTINUATION
     let reconcile: Promise<unknown> | undefined
     try {
-      outcomes = await chunks.continueRestartChunks(target, requested, {
+      outcomes = await chunks.continueRestartChunks(target, selected.requested, {
         followHostLaunch: hostTook,
         current,
         publish: (answer) => {

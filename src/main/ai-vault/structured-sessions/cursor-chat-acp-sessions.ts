@@ -19,6 +19,9 @@ export function cursorChatAcpSessions(): AiVaultScanOptions['cursorAcpSessions']
   for (const provider of historyRowOwners('cursor')) {
     const history = structuredAgentRuntimeMetadata(provider)?.sessionHistory
     for (const chat of history ? store.conversationsKeyedBy(providerKeys, provider) : []) {
+      if (chat.purpose === 'inline-chat') {
+        continue
+      }
       // The chat pins CURSOR_CONFIG_DIR to its account folder, where Cursor writes acp-sessions.
       const ids = chat.location.wslDistro
         ? wslSessionIds

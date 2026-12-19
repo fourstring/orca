@@ -244,7 +244,11 @@ export function botChatRecordRow(
   /** Each Home's /clear root, by whose Home it is. */
   homeRoots: ReadonlyMap<string, BotHomeOf>
 ): Omit<BotChatRow, 'self' | 'closed'> | null {
-  if (!isOrcaSessionId(record.sessionId) || clearedInto(record) !== null) {
+  if (
+    !isOrcaSessionId(record.sessionId) ||
+    record.purpose === 'inline-chat' ||
+    clearedInto(record) !== null
+  ) {
     return null
   }
   const id = rootOf(record.sessionId)

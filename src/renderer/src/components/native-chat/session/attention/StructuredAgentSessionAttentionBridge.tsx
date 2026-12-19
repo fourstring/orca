@@ -22,7 +22,10 @@ import {
   structuredAgentSessionTargetForHost
 } from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
 import { getStructuredAgentSessionTurnCompletionFeed } from '@/runtime/native-chat/status/structured-agent-session-turn-completion-feed'
-import { getStructuredAgentSessionStatusFeed } from '@/runtime/native-chat/status/structured-agent-session-status-feed'
+import {
+  getStructuredAgentSessionStatusFeed,
+  type StructuredAgentSessionStatusFeedOwner
+} from '@/runtime/native-chat/status/structured-agent-session-status-feed'
 import { acknowledgeStructuredAgentSessionAttention } from '@/runtime/native-chat/attention/structured-agent-session-attention-acknowledgment'
 import type { AgentJournalCursor } from '../../../../../../shared/agent-session/journal/agent-session-journal-identity'
 import type { AgentSessionExecutionLocation } from '../../../../../../shared/agent-session/lifecycle/agent-session-record'
@@ -53,6 +56,13 @@ function StructuredAgentSessionAttention({
   return target ? <StructuredAgentSessionOwnedAttention tab={tab} target={target} /> : null
 }
 
+function isInlineChatSession(
+  statusFeed: StructuredAgentSessionStatusFeedOwner,
+  sessionId: string
+): boolean {
+  return statusFeed.getSnapshot().get(sessionId)?.purpose === 'inline-chat'
+}
+
 function StructuredAgentSessionOwnedAttention({
   tab,
   target
@@ -61,6 +71,7 @@ function StructuredAgentSessionOwnedAttention({
   target: RuntimeClientTarget
 }): null {
   const feed = useMemo(() => getStructuredAgentSessionTurnCompletionFeed(target), [target])
+  const statusFeed = useMemo(() => getStructuredAgentSessionStatusFeed(target), [target])
   useEffect(() => feed.activate(), [feed])
   const paneKey = chatPaneKey(tab.entityId)
   const readFrontier = useRef<StructuredSubjectRead | undefined>(undefined)
@@ -79,6 +90,9 @@ function StructuredAgentSessionOwnedAttention({
   useEffect(() => {
     let lastAttempt: { observationKey: string; explicit: boolean } | undefined
     const stopCapture = registerAgentSubjectReadCapture(paneKey, (intent) => {
+      if (isInlineChatSession(statusFeed, tab.entityId)) {
+        return null
+      }
       const state = findStructuredAgentSessionReadOwner(tab.entityId, target)?.getSnapshot().state
       const viewed = state?.cursor
         ? { cursor: state.cursor, observationKey: structuredAttentionReadObservation(state) }
@@ -106,6 +120,9 @@ function StructuredAgentSessionOwnedAttention({
     const executionHost =
       target.kind === 'environment' ? toRuntimeExecutionHostId(target.environmentId) : undefined
     const stopRead = subscribeAgentSubjectReads((_reads, readsBySubjectKey) => {
+      if (isInlineChatSession(statusFeed, tab.entityId)) {
+        return
+      }
       const read = readsBySubjectKey.get(paneKey)?.structured
       if (
         !read ||
@@ -172,68 +189,73 @@ function StructuredAgentSessionOwnedAttention({
       mayKeepPromptBanner.current = false
       surfaced.current = undefined
     }
-  }, [paneKey, tab.entityId, target])
+  }, [paneKey, statusFeed, tab.entityId, target])
   useEffect(
     () =>
       feed.subscribe((edge) => {
         const payload = edge.type === 'prompt' ? edge.prompt : edge.completion
-        const cursor = payload.sessionId === tab.entityId ? payload.journalCursor : undefined
+        // TurnCompletion and Prompt edges omit `purpose`; reverse-look up the status snapshot.
+        if (
+          payload.sessionId !== tab.entityId ||
+          isInlineChatSession(statusFeed, payload.sessionId)
+        ) {
+          return
+        }
+        const cursor = payload.journalCursor
         if (cursor && (!surfaced.current || isLaterCursor(cursor, surfaced.current))) {
           surfaced.current = { ...cursor }
         }
         if (edge.type === 'prompt') {
-          if (edge.prompt.sessionId === tab.entityId) {
-            if (target.kind === 'environment') {
-              const owedCursor = relayedPrompt.current?.journalCursor
-              const journalCursor =
-                cursor && (!owedCursor || isLaterCursor(cursor, owedCursor)) ? cursor : owedCursor
-              relayedPrompt.current = {
-                scope: edge.prompt.scope,
-                raisedAt: Math.max(edge.prompt.raisedAt, relayedPrompt.current?.raisedAt ?? 0),
-                // Bounds the settle to prompts this tab knew of, so a later one keeps its banner.
-                ...(journalCursor ? { journalCursor: { ...journalCursor } } : {})
-              }
+          if (target.kind === 'environment') {
+            const owedCursor = relayedPrompt.current?.journalCursor
+            const journalCursor =
+              cursor && (!owedCursor || isLaterCursor(cursor, owedCursor)) ? cursor : owedCursor
+            relayedPrompt.current = {
+              scope: edge.prompt.scope,
+              raisedAt: Math.max(edge.prompt.raisedAt, relayedPrompt.current?.raisedAt ?? 0),
+              // Bounds the settle to prompts this tab knew of, so a later one keeps its banner.
+              ...(journalCursor ? { journalCursor: { ...journalCursor } } : {})
             }
-            if (alertsOnViewedPrompts(useAppStore.getState().settings?.notifications)) {
-              mayKeepPromptBanner.current = true
-            }
-            const ownRead = (read: StructuredSubjectRead | undefined) =>
-              read?.sessionId === tab.entityId && sameStructuredReadTarget(read.target, target)
-                ? read
-                : undefined
-            dispatchStructuredPromptAttention(tab, edge.prompt, target, () => ({
-              latest: ownRead(readFrontier.current),
-              explicit: ownRead(explicitFrontier.current)
-            }))
-            // Its own resolution may already be mirrored; the relay above is already in main.
-            settleRelayedPrompt.current()
           }
-        } else if (edge.completion.sessionId === tab.entityId) {
+          if (alertsOnViewedPrompts(useAppStore.getState().settings?.notifications)) {
+            mayKeepPromptBanner.current = true
+          }
+          const ownRead = (read: StructuredSubjectRead | undefined) =>
+            read?.sessionId === tab.entityId && sameStructuredReadTarget(read.target, target)
+              ? read
+              : undefined
+          dispatchStructuredPromptAttention(tab, edge.prompt, target, () => ({
+            latest: ownRead(readFrontier.current),
+            explicit: ownRead(explicitFrontier.current)
+          }))
+          // Its own resolution may already be mirrored; the relay above is already in main.
+          settleRelayedPrompt.current()
+        } else {
           dispatchStructuredTurnCompletionAttention(tab, edge.completion, target)
         }
       }),
-    [feed, tab, target]
+    [feed, statusFeed, tab, target]
   )
   useEffect(() => {
     if (target.kind !== 'environment') {
       return undefined
     }
     // Separate sockets: settle on a live row dated after the prompt; updatedAt only rises per epoch.
-    const status = getStructuredAgentSessionStatusFeed(target)
     let settling = false
     // A rejected settle is retried only once the mirror holds a different row.
     let rejectedRow: AgentSessionStatusSummary | undefined
     const settle = (): void => {
       const owed = relayedPrompt.current
-      const summary = status.getSnapshot().get(tab.entityId)
+      const summary = statusFeed.getSnapshot().get(tab.entityId)
       if (
         settling ||
         !owed ||
         !summary ||
+        summary.purpose === 'inline-chat' ||
         summary === rejectedRow ||
         summary.status === 'attention' ||
         summary.updatedAt <= owed.raisedAt ||
-        status.getSessionObservation(tab.entityId) !== 'live'
+        statusFeed.getSessionObservation(tab.entityId) !== 'live'
       ) {
         return
       }
@@ -265,15 +287,15 @@ function StructuredAgentSessionOwnedAttention({
         })
     }
     settleRelayedPrompt.current = settle
-    const stopListening = status.subscribeSession(tab.entityId, settle)
-    const release = status.activate()
+    const stopListening = statusFeed.subscribeSession(tab.entityId, settle)
+    const release = statusFeed.activate()
     return () => {
       stopListening()
       release()
       settleRelayedPrompt.current = () => {}
       relayedPrompt.current = undefined
     }
-  }, [tab.entityId, target])
+  }, [statusFeed, tab.entityId, target])
   return null
 }
 

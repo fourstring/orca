@@ -45,6 +45,16 @@ export function guardMonacoDiffEditorDispose(
     didDispose = true
 
     try {
+      // Dispose DiffEditorGutter menu while ContextKeyService is still alive (monaco-editor#4581).
+      diffEditor.updateOptions?.({
+        renderGutterMenu: false,
+        renderMarginRevertIcon: false
+      })
+    } catch {
+      // Always continue into originalDispose() even if pre-dispose option teardown throws.
+    }
+
+    try {
       originalDispose()
     } catch (error) {
       // DisposableStore finishes teardown then throws AggregateError; contain it so React cleanup cannot crash the renderer.

@@ -36,7 +36,14 @@ export function watchResumeRunStatus(
       }
     }
     const snapshot = feed.getSnapshot()
-    const next = observeResumeRun(run, (sessionId) => snapshot.get(sessionId), indices)
+    const next = observeResumeRun(
+      run,
+      (sessionId) => {
+        const summary = snapshot.get(sessionId)
+        return summary?.purpose === 'inline-chat' ? undefined : summary
+      },
+      indices
+    )
     if (next !== run) {
       publish(next)
     }

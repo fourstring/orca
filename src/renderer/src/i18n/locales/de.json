@@ -29778,7 +29778,8 @@
       "pageSearch": "Diese Seite durchsuchen",
       "editorNavigateBack": "Zurück navigieren",
       "editorNavigateForward": "Vorwärts navigieren",
-      "editorGoToSymbolInWorkspace": "Zu Symbol im Arbeitsbereich wechseln"
+      "editorGoToSymbolInWorkspace": "Zu Symbol im Arbeitsbereich wechseln",
+      "editorOpenInlineChat": "Schnell-Chat öffnen"
     },
     "group": {
       "global": "Global",
@@ -35828,5 +35829,54 @@
   "forms": {
     "required": "Dieses Feld ist erforderlich.",
     "port": "Gib einen Port zwischen 1 und 65535 ein."
+  },
+  "inlineChat": {
+    "openAction": "Schnell-Chat",
+    "openTooltip": "Einen Agenten zu dieser Auswahl fragen",
+    "shortcutTitle": "Schnell-Chat öffnen",
+    "shortcutDescription": "Einen an der aktuellen Editorauswahl verankerten Schnell-Chat öffnen",
+    "newThread": "Neuer Thread",
+    "renameThread": "Thread umbenennen",
+    "renamePlaceholder": "Thread-Titel",
+    "deleteThread": "Thread löschen",
+    "deleteAnchor": "Anker löschen",
+    "deleteRefused": "Warten Sie, bis der aktive Durchlauf beendet ist, bevor Sie löschen.",
+    "threadCount_one": "{{count}} Thread",
+    "threadCount_other": "{{count}} Threads",
+    "noThreads": "Noch keine Schnell-Chats",
+    "fromCommit": "Von {{sha}}",
+    "close": "Schließen",
+    "minimize": "Minimieren",
+    "unanchoredBanner": "Dieser Anker konnte der aktuellen Datei nicht zugeordnet werden.",
+    "foreignWorktreeBanner": "In einem anderen Arbeitsbereich gestartet. Antworten enthalten schreibgeschützten Kontext aus dem ursprünglichen Gespräch.",
+    "branchInWorkspaceAction": "In diesem Arbeitsbereich verzweigen",
+    "noApprovalSupportBadge": "Keine Tool-Genehmigungen",
+    "noApprovalSupportWarning": "Dieser Agent läuft im Schnell-Chat ohne interaktive Tool-Genehmigungen.",
+    "renameLookupTimedOut": "Zeitüberschreitung bei der Umbenennungssuche. Ältere Dateiverschiebungen werden möglicherweise nicht angezeigt.",
+    "renameLimitExceeded": "Zu viele geänderte Dateien, um alle Umbenennungen nachzuverfolgen.",
+    "largeDiffDisabled": "Schnell-Chat ist in gekürzten großen Diffs nicht verfügbar.",
+    "drawerTitle": "Schnell-Chats",
+    "anchoredGroup": "Verankert",
+    "unanchoredGroup": "Nicht verankert",
+    "originalDeletedGroup": "Original / Gelöschte Zeilen",
+    "includeOtherBranchesToggle": "Andere Branches einschließen",
+    "reanchorAction": "An Auswahl neu verankern",
+    "reanchorNoSelectionHint": "Wählen Sie Zeilen im Editor aus, um diesen Chat neu zu verankern.",
+    "drawerOpenAction": "Öffnen",
+    "switchToSideBySideHint": "Zur Side-by-Side-Diff-Ansicht wechseln, um die Inline-Hervorhebung anzuzeigen",
+    "originalPathLabel": "Ursprünglich {{path}}",
+    "reason": {
+      "modifiedInCommit": "In einem späteren Commit geändert",
+      "deletedInCommit": "In einem späteren Commit gelöscht",
+      "modifiedInWorkingTree": "Im Arbeitsbaum geändert",
+      "commitMissing": "Der ursprüngliche Commit ist in diesem Repository nicht verfügbar",
+      "uncommittedModified": "Nicht committete Zeilen wurden seit der Erstellung des Ankers geändert",
+      "folderContentChanged": "Verankerte Zeilen wurden im Ordner geändert"
+    },
+    "state": {
+      "idle": "Inaktiv",
+      "working": "Wird ausgeführt",
+      "waitingApproval": "Wartet auf Genehmigung"
+    }
   }
 }

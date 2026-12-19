@@ -113,10 +113,7 @@ export class StructuredAgentSessionStatusFeed {
       return
     }
     const { children: _children, backgroundTasks: _backgroundTasks, ...rest } = previous
-    const retained = {
-      ...rest,
-      ...this.childWorkFields(sessionId, previous.agent)
-    }
+    const retained = { ...rest, ...this.childWorkFields(sessionId, previous.agent) }
     this.published.set(sessionId, {
       summary: retained,
       firstInputSubmissionKey: publication?.firstInputSubmissionKey ?? null
@@ -127,14 +124,13 @@ export class StructuredAgentSessionStatusFeed {
   /** Retain history but clear live authority/Stopping; this host no longer ends that work. */
   revokeLive(sessionId: string): void {
     const publication = this.published.get(sessionId)
-    const previous = publication?.summary
-    if (!previous) {
+    if (!publication?.summary) {
       return
     }
-    const retained = releasedStructuredStatusSummary(previous)
+    const retained = releasedStructuredStatusSummary(publication.summary)
     this.published.set(sessionId, {
       summary: retained,
-      firstInputSubmissionKey: publication?.firstInputSubmissionKey ?? null
+      firstInputSubmissionKey: publication.firstInputSubmissionKey
     })
     this.sink(retained)
     this.broadcast({ type: 'status', session: retained })
@@ -325,6 +321,10 @@ export class StructuredAgentSessionStatusFeed {
     location?: StatusFeedSession['params']['location'],
     publisher?: StructuredAgentSessionStatusPublisher
   ): void {
+    // Suppress live and startup saved-status publications for inline-chat from reaching host/sidebar/wake-lock sinks.
+    if (summary.purpose === 'inline-chat') {
+      return
+    }
     try {
       this.ownership.publish(summary, location, publisher)
     } catch (error) {

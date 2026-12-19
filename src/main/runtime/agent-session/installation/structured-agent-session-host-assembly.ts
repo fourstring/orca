@@ -189,9 +189,15 @@ export async function installOnJournal(
         }
         const sessionId =
           event.type === 'prompt' ? event.prompt.sessionId : event.completion.sessionId
-        delivery.deliver(event, installed.readStatusSummary(sessionId))
+        if (store.getConversation(sessionId)?.purpose !== 'inline-chat') {
+          delivery.deliver(event, installed.readStatusSummary(sessionId))
+        }
       },
-      onState: delivery.reconcile
+      onState: (state) => {
+        if (store.getConversation(state.sessionId)?.purpose !== 'inline-chat') {
+          delivery.reconcile(state)
+        }
+      }
     })
   }
   const turnContextHost = host
@@ -211,6 +217,16 @@ export async function installOnJournal(
   let stopChatFileSweep: (() => void) | undefined
   let stopCommands: (() => void) | undefined
   let detachCatalog: (() => void) | undefined
+  const stopSyncResources = (): void => {
+    stopAccountRecovery?.()
+    stopCodexProofPruning()
+    turnAttention?.stop()
+    stopTurnAttention?.()
+    detachCatalog?.()
+    stopCommands?.()
+    stopChatFileSweep?.()
+    deps.turnContext?.dispose?.()
+  }
   try {
     stopAccountRecovery = subscribeAccountRecoveryFeed(
       host,
@@ -267,14 +283,7 @@ export async function installOnJournal(
     setStructuredAgentSessionHost(host)
     turnAttention?.start()
   } catch (error) {
-    stopAccountRecovery?.()
-    stopCodexProofPruning()
-    turnAttention?.stop()
-    stopTurnAttention?.()
-    detachCatalog?.()
-    stopCommands?.()
-    stopChatFileSweep?.()
-    deps.turnContext?.dispose?.()
+    stopSyncResources()
     await providerNaming.stop()
     throw error
   }
@@ -289,15 +298,8 @@ export async function installOnJournal(
       deps.logger
     ),
     stopBackgroundWork: () => {
-      stopAccountRecovery?.()
-      stopCodexProofPruning()
-      turnAttention?.stop()
-      stopTurnAttention?.()
       const namingStopped = providerNaming.stop()
-      detachCatalog?.()
-      stopCommands?.()
-      stopChatFileSweep?.()
-      deps.turnContext?.dispose?.()
+      stopSyncResources()
       return namingStopped
     }
   }

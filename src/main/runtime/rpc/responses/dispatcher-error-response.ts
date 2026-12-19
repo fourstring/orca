@@ -18,6 +18,7 @@ import {
   FILE_WRITE_REFUSED_CODE,
   FileWriteRefusedError
 } from '../../../../shared/file-write/file-write-disk-precondition'
+import { extractInlineChatRpcError } from '../../../inline-chat/inline-chat-errors'
 
 export function invalidArgumentResponse(
   request: RpcRequest,
@@ -75,6 +76,12 @@ function mapErrorByKind(request: RpcRequest, meta: RpcEnvelopeMeta, error: unkno
   }
   if (request.method.startsWith('emulator.')) {
     return mapEmulatorError(request.id, meta, error)
+  }
+  if (request.method.startsWith('inlineChat.')) {
+    const mapped = extractInlineChatRpcError(error)
+    if (mapped) {
+      return errorResponse(request.id, meta, mapped.code, mapped.message, mapped.data)
+    }
   }
   return mapRuntimeError(request.id, meta, error)
 }

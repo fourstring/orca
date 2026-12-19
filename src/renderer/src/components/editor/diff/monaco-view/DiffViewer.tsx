@@ -7,17 +7,17 @@ import { useContextualCopySetup } from '../../contextual-copy/useContextualCopyS
 import { useTranslate } from '@/i18n/use-translate'
 import { applyDiffEditorLineNumberOptions } from './diff-editor-line-number-options'
 import {
-  installEditorSaveShortcut,
   installMonacoDiffHistoryBindings,
-  installMonacoEditorFindShortcut,
   registerDiffNavigationContexts
 } from '../../commands/editor-shortcuts'
+import { attachEditableDiffPaneBindings } from './diff-viewer-editable-bindings'
 import { LargeDiffFallback } from '../large-files/LargeDiffFallback'
-import { getLargeDiffRenderLimit } from '../../../../../../shared/source-control/diff/large-diff-render-limit'
 import { useDiffViewerLargeDiffLifecycle } from '../large-files/useDiffViewerLargeDiffLifecycle'
 import { useDiffViewerFirstChangeAutoScroll } from './useDiffViewerFirstChangeAutoScroll'
 import { getDiffViewerLargeDiffSaveAction } from '../large-files/diff-viewer-large-diff-save-action'
 import type { DiffViewerProps } from './diff-viewer-props'
+import { useDiffViewerRenderLimit } from './diff-viewer-inline-chat-state'
+import { useDiffViewerInlineChat } from './diff-viewer-inline-chat-binding'
 import { syncDiffEditorOriginalWordWrap } from './diff-editor-word-wrap-options'
 import { restoreAndFocusMountedDiffEditor, snapshotDiffViewState } from './diff-view-state-restore'
 import { useDiffEditorRegistration } from '../review/diff-navigation-context'
@@ -29,11 +29,7 @@ import { applyModelLanguage } from '@/lib/monaco-languages/plugin-syntax-editor-
 import { useMonacoTheme } from '@/lib/editor/appearance/use-monaco-theme'
 import { wholeFileDiffTintClass } from './whole-file-diff-tint'
 import { syncKeptDiffModelsOnMount } from './diff-kept-model-content-sync'
-import {
-  onDiffModelEdit,
-  useDiffModelDiskLineEnding,
-  useDiffModelLineEnding
-} from './diff-model-line-ending'
+import { useDiffModelDiskLineEnding, useDiffModelLineEnding } from './diff-model-line-ending'
 import { useOpenFileNewModelLineEnding } from '../../model-lifetime/buffer-text/editor-new-model-line-ending'
 import { useDiffViewerEditorOptions } from './use-diff-viewer-editor-options'
 import { useDiffViewerOptionSync } from './use-diff-viewer-option-sync'
@@ -43,35 +39,36 @@ import { useMountedEditorPendingFocus } from '../../commands/pending-editor-focu
 import { useDiffViewerComments } from './use-diff-viewer-comments'
 import { useDiffViewerLspProjection } from './use-diff-viewer-lsp-projection'
 
-export default function DiffViewer({
-  modelKey,
-  modelOwnerKey,
-  viewStateId,
-  originalModelKey,
-  modifiedModelKey,
-  originalContent,
-  modifiedContent,
-  savedContent,
-  language: coreLanguage,
-  filePath,
-  originalFilePath,
-  relativePath,
-  sideBySide,
-  editable,
-  worktreeId,
-  workspaceRootPath,
-  noteSource = NO_RESOURCE_EVIDENCE,
-  lspScope,
-  onAddLineComment,
-  commentableLineNumbers,
-  addLineCommentLabel,
-  addLineCommentPlaceholder,
-  onContentChange,
-  onSave,
-  largeDiffRenderLimit,
-  largeDiffSaveContentAvailable,
-  disposeModelsOnUnmount = false
-}: DiffViewerProps): React.JSX.Element {
+export default function DiffViewer(viewerProps: DiffViewerProps): React.JSX.Element {
+  const {
+    modelKey,
+    modelOwnerKey,
+    viewStateId,
+    originalModelKey,
+    modifiedModelKey,
+    originalContent,
+    modifiedContent,
+    savedContent,
+    language: coreLanguage,
+    filePath,
+    originalFilePath,
+    relativePath,
+    sideBySide,
+    editable,
+    worktreeId,
+    workspaceRootPath,
+    noteSource = NO_RESOURCE_EVIDENCE,
+    lspScope,
+    onAddLineComment,
+    commentableLineNumbers,
+    addLineCommentLabel,
+    addLineCommentPlaceholder,
+    onContentChange,
+    onSave,
+    largeDiffRenderLimit,
+    largeDiffSaveContentAvailable,
+    disposeModelsOnUnmount = false
+  } = viewerProps
   const t = useTranslate()
   const autoFocusOwnerRef = useEditorAutoFocusOwnerRef()
   const diffWordWrap = useAppStoreKey('settings', (settings) => settings?.diffWordWrap)
@@ -109,9 +106,12 @@ export default function DiffViewer({
     return registerDiffNavigationContexts(diffEditor, { worktreeId, filePath, relativePath })
   }, [modifiedEditor, worktreeId, filePath, relativePath, modelKey, modelOwnerKey])
 
-  const renderLimit = useMemo(
-    () => largeDiffRenderLimit ?? getLargeDiffRenderLimit({ originalContent, modifiedContent }),
-    [largeDiffRenderLimit, originalContent, modifiedContent]
+  const renderLimit = useDiffViewerRenderLimit(
+    modelOwnerKey,
+    viewerProps.inlineChatViewStateId ?? null,
+    largeDiffRenderLimit,
+    originalContent,
+    modifiedContent
   )
 
   const handleEnterLargeDiffFallback = useCallback(() => {
@@ -135,6 +135,15 @@ export default function DiffViewer({
   }, [unregisterDiffEditor])
 
   const { setupCopy, toastNode } = useContextualCopySetup()
+  useDiffViewerInlineChat({
+    diffEditorRef,
+    mountedDiffEditor,
+    modifiedEditor,
+    props: viewerProps,
+    language,
+    limited: renderLimit.limited,
+    readModifiedFileText: (value) => propsRef.current.fileText(value)
+  })
 
   const currentDiffModelPaths = useDiffViewerLargeDiffLifecycle({
     limited: renderLimit.limited,
@@ -263,23 +272,7 @@ export default function DiffViewer({
       setModifiedEditor(modifiedEditor)
 
       if (editable) {
-        const readText = () => propsRef.current.fileText(modifiedEditor.getValue())
-        const cleanupSaveShortcut = installEditorSaveShortcut(
-          modifiedEditor.getContainerDomNode(),
-          () => propsRef.current.onSave?.(readText())
-        )
-        const cleanupOriginalFindShortcut = installMonacoEditorFindShortcut(originalEditor)
-        const cleanupModifiedFindShortcut = installMonacoEditorFindShortcut(modifiedEditor)
-        const modelContentSub = onDiffModelEdit(modifiedEditor, () =>
-          propsRef.current.onContentChange?.(readText())
-        )
-        modifiedEditor.onDidDispose(() => {
-          // Shortcut bridges and model subscriptions belong to this diff instance.
-          cleanupSaveShortcut()
-          cleanupOriginalFindShortcut()
-          cleanupModifiedFindShortcut()
-          modelContentSub.dispose()
-        })
+        attachEditableDiffPaneBindings(originalEditor, modifiedEditor, propsRef)
       }
       // Restore cursor/selection alongside scroll and focus only when this mount owns focus.
       viewStateRestoreRef.current = restoreAndFocusMountedDiffEditor({

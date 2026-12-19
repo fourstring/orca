@@ -1,7 +1,8 @@
-import { existsSync } from 'node:fs'
+import fs from 'node:fs'
 import { basename } from 'node:path'
 import type { BackupOptions, DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { classifySqliteReadFailure } from './sqlite-read-failure'
+import { toSqliteExistingWritableUri } from './sqlite-existing-writable-uri'
 import { NodeSqliteStatement } from './node-sqlite-statement'
 import type { SqliteStatement } from './sqlite-statement'
 import { enterSyncCall, exitSyncCall } from '../diagnostics/main-sync-calls'
@@ -36,6 +37,15 @@ export type { SqliteStatement } from './sqlite-statement'
 const STATEMENT_CACHE_LIMIT = 256
 const SHRINK_MEMORY_PRAGMA = /^\s*shrink_memory\b/i
 const SCHEMA_CHANGING_SQL = /\b(?:ALTER|CREATE|DROP|REINDEX|VACUUM|ATTACH|DETACH)\b/i
+const ROLLBACK_SQL = /\bROLLBACK\b/i
+const rollbackListeners = new Set<(db: SyncDatabase) => void>()
+
+export function onSyncDatabaseRollback(listener: (db: SyncDatabase) => void): () => void {
+  rollbackListeners.add(listener)
+  return () => {
+    rollbackListeners.delete(listener)
+  }
+}
 
 class SyncDatabase {
   private readonly db: DatabaseSync
@@ -61,13 +71,20 @@ class SyncDatabase {
     const readOnly = options.readonly === true || options.foreignReadOnly === true
     this.readOnly = readOnly
     this.readBigInts = options.readBigInts === true
-    if (options.fileMustExist && path !== ':memory:' && !existsSync(path)) {
+    if (options.fileMustExist && path !== ':memory:' && !fs.existsSync(path)) {
       throw new Error(`SQLite database does not exist: ${String(path)}`)
     }
     const DatabaseSync = loadDatabaseSync()
+    const existingWritableUri =
+      options.fileMustExist || ('bun' in process.versions && readOnly)
+        ? toSqliteExistingWritableUri(path)
+        : null
+    if (options.fileMustExist && !readOnly && path !== ':memory:' && !existingWritableUri) {
+      throw new Error(`Cannot open existing SQLite database safely: ${String(path)}`)
+    }
     const openDb = (openReadOnly: boolean | undefined): DatabaseSync =>
       new DatabaseSync(
-        path,
+        !openReadOnly && existingWritableUri ? existingWritableUri : path,
         options.foreignReadOnly
           ? {
               readOnly: openReadOnly,
@@ -95,7 +112,7 @@ class SyncDatabase {
     // Bun's read-only handle cannot create a WAL database's missing -shm. A brief writable handle
     // creates it, so this connection stays truly read-only (TEMP tables still work). existsSync:
     // that writable open would create a file unlinked since the read-only open.
-    if ('bun' in process.versions && readOnly && this.isWalIndexMissing() && existsSync(path)) {
+    if ('bun' in process.versions && readOnly && this.isWalIndexMissing() && fs.existsSync(path)) {
       let bootstrap: DatabaseSync | undefined
       try {
         bootstrap = openDb(false)
@@ -168,11 +185,20 @@ class SyncDatabase {
     if (SCHEMA_CHANGING_SQL.test(sql)) {
       this.clearStatementCache()
     }
+    const wasInTransaction = this.db.isTransaction
+    const isRollback = ROLLBACK_SQL.test(sql)
+    let threw = false
     const call = enterSyncCall(this.label, sql)
     try {
       this.db.exec(sql)
+    } catch (error) {
+      threw = true
+      throw error
     } finally {
       exitSyncCall(call, this.label, sql)
+      if (isRollback || (threw && wasInTransaction && !this.db.isTransaction)) {
+        rollbackListeners.forEach((listener) => listener(this))
+      }
     }
   }
 

@@ -1,6 +1,5 @@
 import type { Options as ReactMarkdownOptions } from 'react-markdown'
 import rehypeKatex from 'rehype-katex'
-import rehypeRaw from 'rehype-raw'
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import rehypeSlug from 'rehype-slug'
 import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly'
@@ -11,6 +10,14 @@ import { remarkMarkdownDocLinks } from '../../markdown/documents/markdown-doc-li
 import { MARKDOWN_FRONT_MATTER_FORMATS } from '../../markdown/source-scanning/markdown-frontmatter'
 import { GITHUB_CALLOUT_SANITIZE_ATTRIBUTE } from '../../../../../../shared/github/markdown/github-callouts'
 import { remarkGitHubCallouts } from '../../../../../../shared/markdown/remark-github-callouts'
+import {
+  rehypeMarkdownPreviewRaw,
+  rehypePreviewSourceScopes,
+  tightAttr,
+  tightRuns
+} from './markdown-preview-source-scopes'
+
+export { rehypeMarkdownPreviewRaw }
 import { remarkLineBreaks } from '../../../../../../shared/markdown/remark-line-breaks'
 import { remarkSkipImpossibleGfm } from '../../../../../../shared/markdown/remark-gfm-probes'
 import { remarkGfmTagFilter } from '../../../../../../shared/markdown/remark-gfm-tag-filter'
@@ -133,8 +140,13 @@ const markdownPreviewSanitizeSchema = {
     h6: [...(defaultSchema.attributes?.h6 ?? []), 'id'],
     img: [...(defaultSchema.attributes?.img ?? []), 'src', 'alt', 'title', 'width', 'height'],
     input: [...(defaultSchema.attributes?.input ?? []), 'type', 'checked', 'disabled'],
+    li: [...(defaultSchema.attributes?.li ?? []), tightAttr],
     pre: [...(defaultSchema.attributes?.pre ?? []), ['className', /^language-[\w-]+$/]],
-    span: [...(defaultSchema.attributes?.span ?? []), ['className', /^hljs(?:-[\w-]+)?$/]],
+    span: [
+      ...(defaultSchema.attributes?.span ?? []),
+      ['className', /^hljs(?:-[\w-]+)?$/],
+      tightAttr
+    ],
     td: [...(defaultSchema.attributes?.td ?? []), 'align'],
     th: [...(defaultSchema.attributes?.th ?? []), 'align']
   }
@@ -143,6 +155,7 @@ const markdownPreviewSanitizeSchema = {
 type MarkdownPluginList = NonNullable<ReactMarkdownOptions['remarkPlugins']>
 export const MARKDOWN_REMARK_PLUGINS: MarkdownPluginList = [
   remarkGfm,
+  tightRuns,
   remarkSkipImpossibleGfm,
   remarkAutolinkLiteralProseBoundary,
   remarkCjkFriendly,
@@ -158,6 +171,7 @@ export const MARKDOWN_REMARK_PLUGINS: MarkdownPluginList = [
 ]
 export const MARKDOWN_REHYPE_NORMALIZATION_PLUGINS: MarkdownPluginList = [
   [rehypeSanitize, markdownPreviewSanitizeSchema],
+  rehypePreviewSourceScopes,
   rehypeSlug
 ]
 export const MARKDOWN_REHYPE_EXPANSION_PLUGINS: MarkdownPluginList = [
@@ -167,7 +181,7 @@ export const MARKDOWN_REHYPE_EXPANSION_PLUGINS: MarkdownPluginList = [
 
 // Sanitize raw HTML before math and syntax expansion.
 export const MARKDOWN_REHYPE_PLUGINS: MarkdownPluginList = [
-  rehypeRaw,
+  rehypeMarkdownPreviewRaw,
   ...MARKDOWN_REHYPE_NORMALIZATION_PLUGINS,
   ...MARKDOWN_REHYPE_EXPANSION_PLUGINS
 ]

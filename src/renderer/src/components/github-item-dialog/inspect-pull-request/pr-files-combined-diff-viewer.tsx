@@ -6,6 +6,10 @@ import { useCombinedDiffSectionIndexMap } from '../../editor/combined-diff/resol
 import { handleCombinedDiffFileTreeNavigation } from '../../editor/combined-diff/browse-files/combined-diff-file-tree-navigation'
 import { getDiffSectionRowEstimatedHeight } from '@/components/editor/diff/sections/diff-section-layout'
 import type { DiffSection } from '@/components/editor/diff/sections/diff-section-types'
+import {
+  PRDiffInlineChatContext,
+  usePRDiffInlineChat
+} from '@/components/editor/diff/sections/diff-section-item-props'
 import { getCombinedDiffBranchEntriesInTreeOrder } from '../../editor/combined-diff/browse-files/combined-diff-file-tree-filter'
 import type { CombinedDiffFileTreeEntry } from '../../editor/combined-diff/resolve-changes/combined-diff-section-identity'
 import { useDocumentDarkTheme } from '@/hooks/theme/use-document-dark-theme'
@@ -57,18 +61,21 @@ export function PRFilesCombinedDiffViewer(
   )
   // Why: view preferences outlive a diff-set swap, so they live above the keyed subtree.
   const [sideBySide, setSideBySide] = useState(false)
+  const chat = usePRDiffInlineChat(props, setSideBySide)
   const [fileTreeCollapsed, setFileTreeCollapsed] = useState(false)
   // Remount on signature changes to retire sections, loaded indices and in-flight results together.
   return (
-    <PRFilesCombinedDiffSections
-      key={signature}
-      {...props}
-      signature={signature}
-      sideBySide={sideBySide}
-      setSideBySide={setSideBySide}
-      fileTreeCollapsed={fileTreeCollapsed}
-      setFileTreeCollapsed={setFileTreeCollapsed}
-    />
+    <PRDiffInlineChatContext value={chat}>
+      <PRFilesCombinedDiffSections
+        key={`${props.sourceContext?.hostId ?? ''}:${signature}`}
+        {...props}
+        signature={signature}
+        sideBySide={sideBySide}
+        setSideBySide={setSideBySide}
+        fileTreeCollapsed={fileTreeCollapsed}
+        setFileTreeCollapsed={setFileTreeCollapsed}
+      />
+    </PRDiffInlineChatContext>
   )
 }
 

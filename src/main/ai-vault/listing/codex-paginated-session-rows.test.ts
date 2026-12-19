@@ -134,16 +134,16 @@ test('keeps pages apart across hosts, WSL namespaces, agents and non-rollout fil
   expect(mergeCodexPaginatedSessionRows(rows)).toBe(rows)
 })
 
-test('accounts folded Codex pages in hiddenRowCount only when listsChatOnce is enabled', () => {
+test('accounts folded Codex pages in hiddenRowCount only when listsChatOnce is enabled', async () => {
   const root = codexPage(ROOT_PAGE, '2026-12-04T05:03:27.783Z', 5)
   const next = codexPage(NEXT_PAGE, '2026-12-04T08:38:43.193Z', 3)
   const base = { sessions: [next, root], issues: [], scannedAt: '2026-12-07T00:00:00.000Z' }
 
-  const folded = projectStructuredAiVaultSessions(base, OPENS_EVERY_STRUCTURED_CHAT, true)
+  const folded = await projectStructuredAiVaultSessions(base, OPENS_EVERY_STRUCTURED_CHAT, true)
   expect(folded.sessions).toHaveLength(1)
   expect(folded.hiddenRowCount).toBe(1)
 
-  const legacy = projectStructuredAiVaultSessions(base, OPENS_EVERY_STRUCTURED_CHAT, false)
+  const legacy = await projectStructuredAiVaultSessions(base, OPENS_EVERY_STRUCTURED_CHAT, false)
   expect(legacy).toBe(base)
 })
 

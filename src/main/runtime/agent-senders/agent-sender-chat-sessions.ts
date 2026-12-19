@@ -63,6 +63,7 @@ export function readAgentSenderSessions(
       const destination = records?.getRecord(destinationId)
       resolved =
         !destination ||
+        destination.purpose === 'inline-chat' ||
         // Local chats, WSL ones included, as the sidebar shows them.
         destination.location.executionHostId !== LOCAL_EXECUTION_HOST_ID ||
         (visible && !visible.has(destinationId))

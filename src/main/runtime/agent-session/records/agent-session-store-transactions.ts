@@ -3,17 +3,10 @@ import { drainSerializedPromiseQueue } from '../../../../shared/concurrency/keye
 import { AgentSessionRecordsChanged } from './agent-session-records-changed'
 import { AgentSessionLeaseHolderIndex } from './agent-session-lease-holder-index'
 import type { AgentSessionClearIndex } from './agent-session-record-lineage'
-import type {
-  AgentSessionStoreCommand,
-  AgentSessionStoreCommandResult
-} from './agent-session-store-command'
+import type * as storeCmd from './agent-session-store-command'
 import type { JournalSqlDatabase } from '../../../native-chat/agent-session-journal/database/journal-sql-database'
 import type { JournalWriterEffectResult } from '../../../native-chat/agent-session-journal/journal-writer-effects'
-import type {
-  JournalOperationReceipt,
-  JournalReceiptStage,
-  JournalStagedReceipt
-} from '../../../native-chat/agent-session-journal/writing/journal-row-writer'
+import type * as rowWriter from '../../../native-chat/agent-session-journal/writing/journal-row-writer'
 import { assertJournalChatReadable } from '../../../native-chat/agent-session-journal/replay/journal-open-failure'
 import type { AgentSessionStoreState } from './agent-session-store-state'
 import type { CommandReceiptScope } from '../../../native-chat/agent-session-journal/writing/command-receipt-schema'
@@ -28,17 +21,8 @@ import {
 } from '../ownership/agent-session-replaced-runtime'
 import type { AgentSessionStoreRowWrites } from '../../../native-chat/agent-session-journal/journal-writer-store-row-changes'
 import type { AgentSessionStoreMutation } from './agent-session-store-mutation'
-import type {
-  AgentSessionRecordCommand,
-  AgentSessionRecordCommandResult
-} from './agent-session-record-command'
-import {
-  adoptAgentSessionStoreCachePatch,
-  applyReadOnlyRestartStoreCommand,
-  prepareAgentSessionStoreCachePatch,
-  agentSessionStoreCacheChanges,
-  notifyAgentSessionStoreCacheChanges
-} from './agent-session-store-cache'
+import type * as recordCmd from './agent-session-record-command'
+import * as storeCache from './agent-session-store-cache'
 
 export class AgentSessionStoreTransactions {
   private queue: Promise<unknown> = Promise.resolve()
@@ -56,7 +40,7 @@ export class AgentSessionStoreTransactions {
   readonly keyIndexes = new AgentSessionConversationKeyIndexes()
   readonly leaseHolders: AgentSessionLeaseHolderIndex
   private readonly receiptCommits = new WeakMap<
-    JournalReceiptStage,
+    rowWriter.JournalReceiptStage,
     { remaining: number; results: (readonly JournalWriterEffectResult[])[]; failed: boolean }
   >()
   readonly replacedRuntimes: ReadonlyMap<string, AgentSessionReplacedRuntime>
@@ -88,56 +72,62 @@ export class AgentSessionStoreTransactions {
   get state(): AgentSessionStoreState {
     return this.published
   }
-
-  lineageRevision(): object {
-    return this.lineage
-  }
-
+  lineageRevision = (): object => this.lineage
   get readOnly(): boolean {
     return this.journalDatabase.readOnly
   }
-
   admittedSendCount = (sessionId: string): number => this.admittedSends.get(sessionId) ?? 0
   queueTail = (): Promise<unknown> => this.queue
   drain = (): Promise<void> => drainSerializedPromiseQueue(() => this.queue)
-
-  readCommandReceipt(
+  readCommandReceipt = (
     scope: CommandReceiptScope,
     operationId: string,
     options?: { signal?: AbortSignal }
-  ) {
-    return this.journalDatabase.readCommandReceipt(scope, operationId, options)
-  }
+  ) => this.journalDatabase.readCommandReceipt(scope, operationId, options)
 
-  record<C extends AgentSessionRecordCommand>(
+  record<C extends recordCmd.AgentSessionRecordCommand>(
     sessionId: string,
     command: C,
-    check?: () => void
-  ): Promise<AgentSessionRecordCommandResult<C>> {
-    return this.enqueue(() => (check?.(), this.runMutation({ kind: 'record', sessionId, command })))
+    check?: () => void | Promise<void>
+  ): Promise<recordCmd.AgentSessionRecordCommandResult<C>> {
+    return this.enqueueChecked({ kind: 'record', sessionId, command }, check)
   }
 
-  command<C extends AgentSessionStoreCommand>(
+  command<C extends storeCmd.AgentSessionStoreCommand>(
     command: C,
-    check?: () => void
-  ): Promise<AgentSessionStoreCommandResult<C>> {
-    return this.enqueue(() => (check?.(), this.runMutation({ kind: 'command', command })))
+    check?: () => void | Promise<void>
+  ): Promise<storeCmd.AgentSessionStoreCommandResult<C>> {
+    return this.enqueueChecked({ kind: 'command', command }, check)
   }
 
-  commandIfNeeded<C extends AgentSessionStoreCommand>(
+  commandIfNeeded<C extends storeCmd.AgentSessionStoreCommand>(
     build: () => C | null
-  ): Promise<AgentSessionStoreCommandResult<C> | null> {
+  ): Promise<storeCmd.AgentSessionStoreCommandResult<C> | null> {
     return this.enqueue(async () => {
       const command = build()
       return command
-        ? this.runMutation<AgentSessionStoreCommandResult<C>>({ kind: 'command', command })
+        ? this.runMutation<storeCmd.AgentSessionStoreCommandResult<C>>({ kind: 'command', command })
         : null
     })
   }
 
-  private runtimeStamp() {
-    return { incarnation: agentSessionRuntimeIncarnation(), ends: this.published.runtimeEnds }
+  private enqueueChecked<T>(
+    input: AgentSessionStoreMutation,
+    check?: () => void | Promise<void>
+  ): Promise<T> {
+    return this.enqueue(async () => {
+      const pending = check?.()
+      if (pending) {
+        await pending
+      }
+      return this.runMutation<T>(input)
+    })
   }
+
+  private runtimeStamp = () => ({
+    incarnation: agentSessionRuntimeIncarnation(),
+    ends: this.published.runtimeEnds
+  })
 
   private enqueue<T>(work: () => Promise<T>): Promise<T> {
     const run = this.queue.then(work)
@@ -147,7 +137,7 @@ export class AgentSessionStoreTransactions {
 
   private async runMutation<T>(input: AgentSessionStoreMutation): Promise<T> {
     if (this.readOnly && input.kind === 'command' && input.command.kind === 'restart') {
-      const { next, result, writes } = applyReadOnlyRestartStoreCommand(
+      const { next, result, writes } = storeCache.applyReadOnlyRestartStoreCommand(
         this.published,
         input.command
       )
@@ -167,9 +157,10 @@ export class AgentSessionStoreTransactions {
   mutationReceipt(
     mutation: AgentSessionStoreMutation | (() => AgentSessionStoreMutation),
     submissionSessionId?: string
-  ): JournalOperationReceipt & Required<Pick<JournalOperationReceipt, 'stage'>> {
+  ): rowWriter.JournalOperationReceipt &
+    Required<Pick<rowWriter.JournalOperationReceipt, 'stage'>> {
     return {
-      stage: async (context): Promise<JournalStagedReceipt> => {
+      stage: async (context): Promise<rowWriter.JournalStagedReceipt> => {
         assertJournalChatReadable(this.readOnly)
         const input = typeof mutation === 'function' ? mutation() : mutation
         const admitted = context.row === 'submission' ? submissionSessionId : undefined
@@ -185,7 +176,7 @@ export class AgentSessionStoreTransactions {
         group.remaining++
         let adopted = false
         let settled = false
-        const adopt: NonNullable<JournalStagedReceipt['adopt']> = (results) => {
+        const adopt: NonNullable<rowWriter.JournalStagedReceipt['adopt']> = (results) => {
           if (adopted) {
             return
           }
@@ -214,11 +205,7 @@ export class AgentSessionStoreTransactions {
           effects: [
             {
               kind: 'store',
-              mutation: {
-                input: effective,
-                at: context.savedAt,
-                runtime: this.runtimeStamp()
-              }
+              mutation: { input: effective, at: context.savedAt, runtime: this.runtimeStamp() }
             }
           ],
           adopt,
@@ -251,12 +238,12 @@ export class AgentSessionStoreTransactions {
         }
         return result
       })
-      const patch = prepareAgentSessionStoreCachePatch(
+      const patch = storeCache.prepareAgentSessionStoreCachePatch(
         this.published,
         stores.map((result) => result.writes)
       )
       this.publish(patch.next, patch.before, patch.writes, () => {
-        adoptAgentSessionStoreCachePatch(this.published, patch.next, patch.writes!)
+        storeCache.adoptAgentSessionStoreCachePatch(this.published, patch.next, patch.writes!)
       })
       return stores
     } catch (error) {
@@ -266,7 +253,7 @@ export class AgentSessionStoreTransactions {
   }
 
   /** Commit a receipt separately when its command made no journal write; it settles exactly once. */
-  async commitReceipt(receipt: JournalOperationReceipt): Promise<void> {
+  async commitReceipt(receipt: rowWriter.JournalOperationReceipt): Promise<void> {
     if (!receipt.stage) {
       throw new Error('a record store receipt requires worker staging')
     }
@@ -285,39 +272,41 @@ export class AgentSessionStoreTransactions {
     writes: AgentSessionStoreRowWrites | null,
     adopt?: () => void
   ): void {
-    if (writes) {
-      const heldBefore =
-        this.published.records.size > 0 || this.published.unreadableRecords.size > 0
-      const changes = agentSessionStoreCacheChanges(published, draft, writes)
-      if (changes.senderIdentity) {
-        this.senderIdentityRevision++
-      }
-      if (changes.lineage) {
-        this.lineage = {}
-        this.clearIndex.applyCommitted(published, draft, writes.records)
-      }
-      if (adopt) {
-        adopt()
-      } else {
-        this.published = draft
-      }
-      this.leaseHolders.applyCommitted(this.published, writes.records)
-      this.keyIndexes.applyCommitted(
-        published,
-        this.published,
-        writes.records,
-        published.unreadableRecords !== draft.unreadableRecords
-      )
-      notifyAgentSessionStoreCacheChanges(published, draft, writes)
-      for (const id of changes.deaths) {
-        this.deathEvidenceListeners.forEach((listener) => listener(id))
-      }
-      // Cleanup can delete the last chat, so held flips both ways.
-      const heldNow = this.published.records.size > 0 || this.published.unreadableRecords.size > 0
-      if (heldBefore !== heldNow) {
-        this.heldChangeListeners.forEach((listener) => listener())
-      }
-      this.recordsChanged.notify(writes)
+    if (!writes) {
+      return
     }
+    const heldBefore = this.published.records.size > 0 || this.published.unreadableRecords.size > 0
+    const { upsert, remove, unreadableUpsert, unreadableRemove } = writes.records
+    const effectiveRecords = {
+      upsert,
+      remove: [
+        ...remove,
+        ...(unreadableUpsert?.map(([id]) => id) ?? []),
+        ...(unreadableRemove?.filter((id) => !draft.records.has(id)) ?? [])
+      ]
+    }
+    const changes = storeCache.agentSessionStoreCacheChanges(published, draft, writes)
+    if (changes.senderIdentity) {
+      this.senderIdentityRevision++
+    }
+    if (changes.lineage) {
+      this.lineage = {}
+      this.clearIndex.applyCommitted(published, draft, writes.records)
+    }
+    if (adopt) {
+      adopt()
+    } else {
+      this.published = draft
+    }
+    this.leaseHolders.applyCommitted(this.published, effectiveRecords)
+    const unreadableChanged = published.unreadableRecords !== draft.unreadableRecords
+    this.keyIndexes.applyCommitted(published, this.published, effectiveRecords, unreadableChanged)
+    storeCache.notifyAgentSessionStoreCacheChanges(published, draft, writes)
+    changes.deaths.forEach((id) => this.deathEvidenceListeners.forEach((l) => l(id)))
+    const heldNow = this.published.records.size > 0 || this.published.unreadableRecords.size > 0
+    if (heldBefore !== heldNow) {
+      this.heldChangeListeners.forEach((listener) => listener())
+    }
+    this.recordsChanged.notify(writes, published, draft, this.journalDatabase.stateDirectory)
   }
 }

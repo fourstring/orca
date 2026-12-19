@@ -29496,7 +29496,8 @@
       "pageSearch": "Bu sayfada ara",
       "editorNavigateBack": "Geri git",
       "editorNavigateForward": "İleri git",
-      "editorGoToSymbolInWorkspace": "Çalışma alanında sembole git"
+      "editorGoToSymbolInWorkspace": "Çalışma alanında sembole git",
+      "editorOpenInlineChat": "Hızlı sohbeti aç"
     },
     "group": {
       "global": "Genel",
@@ -35812,5 +35813,54 @@
   "forms": {
     "required": "Bu alan zorunludur.",
     "port": "1 ile 65535 arasında bir bağlantı noktası girin."
+  },
+  "inlineChat": {
+    "openAction": "Hızlı sohbet",
+    "openTooltip": "Bu seçim hakkında bir ajana sor",
+    "shortcutTitle": "Hızlı sohbeti aç",
+    "shortcutDescription": "Geçerli düzenleyici seçimine sabitlenmiş bir hızlı sohbet aç",
+    "newThread": "Yeni konu",
+    "renameThread": "Konuyu yeniden adlandır",
+    "renamePlaceholder": "Konu başlığı",
+    "deleteThread": "Konuyu sil",
+    "deleteAnchor": "Çapayı sil",
+    "deleteRefused": "Silmeden önce etkin turun bitmesini bekleyin.",
+    "threadCount_one": "{{count}} konu",
+    "threadCount_other": "{{count}} konu",
+    "noThreads": "Henüz hızlı sohbet yok",
+    "fromCommit": "{{sha}} konumundan",
+    "close": "Kapat",
+    "minimize": "Küçült",
+    "unanchoredBanner": "Bu çapa geçerli dosyayla eşleştirilemedi.",
+    "foreignWorktreeBanner": "Başka bir çalışma alanında başlatıldı. Yanıtlar, özgün konuşmadan salt okunur bağlam içerir.",
+    "branchInWorkspaceAction": "Bu çalışma alanında dallandır",
+    "noApprovalSupportBadge": "Araç onayı yok",
+    "noApprovalSupportWarning": "Bu ajan hızlı sohbette etkileşimli araç onayları olmadan çalışır.",
+    "renameLookupTimedOut": "Yeniden adlandırma araması zaman aşımına uğradı. Bazı eski dosya taşımaları gösterilmeyebilir.",
+    "renameLimitExceeded": "Tüm yeniden adlandırmaları izlemek için çok fazla değişen dosya var.",
+    "largeDiffDisabled": "Kesilmiş büyük diff görünümlerinde hızlı sohbet kullanılamaz.",
+    "drawerTitle": "Hızlı sohbetler",
+    "anchoredGroup": "Sabitlenmiş",
+    "unanchoredGroup": "Sabitlenmemiş",
+    "originalDeletedGroup": "Özgün / Silinen satırlar",
+    "includeOtherBranchesToggle": "Diğer dalları dahil et",
+    "reanchorAction": "Seçime yeniden sabitle",
+    "reanchorNoSelectionHint": "Bu sohbeti yeniden sabitlemek için düzenleyicide satır seçin.",
+    "drawerOpenAction": "Aç",
+    "switchToSideBySideHint": "Satır içi vurguyu görmek için yan yana diff görünümüne geçin",
+    "originalPathLabel": "Özgün yol {{path}}",
+    "reason": {
+      "modifiedInCommit": "Daha sonraki bir commit içinde değiştirildi",
+      "deletedInCommit": "Daha sonraki bir commit içinde silindi",
+      "modifiedInWorkingTree": "Çalışma ağacında değiştirildi",
+      "commitMissing": "Özgün commit bu depoda kullanılamıyor",
+      "uncommittedModified": "Çapa oluşturulduğundan beri commit edilmemiş satırlar değişti",
+      "folderContentChanged": "Klasördeki sabitlenmiş satırlar değişti"
+    },
+    "state": {
+      "idle": "Boşta",
+      "working": "Çalışıyor",
+      "waitingApproval": "Onay bekliyor"
+    }
   }
 }

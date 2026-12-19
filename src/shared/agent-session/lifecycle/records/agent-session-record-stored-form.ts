@@ -12,7 +12,11 @@ import {
 } from '../provider-handles/agent-session-provider-handle'
 import { isAgentSessionLastTurn } from './agent-session-last-turn'
 import type { AgentSessionDeathEvidence } from '../leases/agent-session-death-evidence'
-import type { AgentSessionBotContextKeys, AgentSessionRecord } from '../agent-session-record'
+import {
+  isAgentSessionPurpose,
+  type AgentSessionBotContextKeys,
+  type AgentSessionRecord
+} from '../agent-session-record'
 
 // Older builds accept only exit-observed, pid-absent and identity-mismatch and set aside any other
 // row, so a delivered kill is stored as the absent pid their restart probe would itself record.
@@ -83,6 +87,7 @@ export function decodePersistedAgentSessionRecord<L extends PersistedAgentSessio
     instructionsKey,
     botContextKeys: rawContextKeys,
     asyncQuestionsSkippedThrough: skipped,
+    purpose,
     pendingProviderSwitch: _retiredPendingProviderSwitch,
     ...rest
   }: typeof record & { pendingProviderSwitch?: unknown } = record
@@ -101,6 +106,7 @@ export function decodePersistedAgentSessionRecord<L extends PersistedAgentSessio
       ...(botContextKeys ? { botContextKeys } : {}),
       ...(isAgentSessionLastTurn(lastTurn) ? { lastTurn } : {}),
       ...(typeof skipped === 'string' && skipped ? { asyncQuestionsSkippedThrough: skipped } : {}),
+      ...(isAgentSessionPurpose(purpose) ? { purpose } : {}),
       providerHandleChain,
       lease: { ...lease, deathEvidence: decodeDeathEvidence(lease.deathEvidence) }
     },

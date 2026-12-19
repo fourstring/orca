@@ -7,12 +7,8 @@ import type { Repo } from '../../../shared/repository/repo-types'
 import { isFolderRepo } from '../../../shared/repository/repo-kind'
 import { composeWorktreeId } from '../../../shared/worktree/id'
 import type { GitWorktreeInfo, Worktree } from '../../../shared/worktree/types'
-import { readWorktreeMetaForHost } from '../../persistence/host-qualified-worktree-meta'
-import { mergeWorktree } from '../worktrees/metadata/worktree-metadata-merge'
-import { isWorktreeMetaOwnedByRepo } from '../../workspaces/catalog/worktree-metadata-ownership'
 import { synthesizeDisconnectedSshCleanupCandidates } from './workspace-cleanup-disconnected-ssh'
-import { listWorkspaceCleanupFolderWorkspaces } from './workspace-cleanup-folder-workspaces'
-import { shouldScanBroadWorkspaceCleanupWorktree } from './workspace-cleanup-scan-eligibility'
+import { selectScannedWorkspaceCleanupWorktrees } from '../../workspaces/cleanup/workspace-cleanup-bot-usage-limit'
 import type { WorkspaceCleanupScanRepoProgress } from './workspace-cleanup-progress-emitter'
 import type {
   WorkspaceCleanupScanError,
@@ -183,26 +179,19 @@ export async function discoverWorkspaceCleanupRepo(
     candidates.forEach((c) => args.onCandidateScanned?.(c))
     return { result: { scannedAt, candidates, errors: [] } }
   }
-  const mergedWorktrees =
-    repoIsFolder && includeAllWorkspaces
-      ? listWorkspaceCleanupFolderWorkspaces(store, repo, repoOwnerCount)
-      : gitWorktrees.map((wt) => {
-          const id = composeWorktreeId(repo.id, wt.path)
-          const meta = store.getWorktreeMeta(id)
-          const owned =
-            readWorktreeMetaForHost(store, id, route.hostId) ??
-            (isWorktreeMetaOwnedByRepo(repo, meta, repoOwnerCount) ? meta : undefined)
-          return mergeWorktree(repo.id, wt, owned, repo.displayName)
-        })
-  const candidateWorktrees = targetWorktreeIds
-    ? mergedWorktrees.filter((wt) => targetWorktreeIds.has(wt.id))
-    : mergedWorktrees.filter((worktree) =>
-        shouldScanBroadWorkspaceCleanupWorktree({
-          includeAllWorkspaces,
-          repoIsFolder,
-          worktree,
-          scannedAt
-        })
-      )
+  const { mergedWorktrees, candidateWorktrees } = selectScannedWorkspaceCleanupWorktrees({
+    store,
+    repo,
+    hostId: route.hostId,
+    repoOwnerCount,
+    repoIsFolder,
+    includeAllWorkspaces,
+    scannedAt,
+    gitWorktrees: gitWorktrees.map((gitWorktree) => ({
+      gitWorktree,
+      worktreeId: composeWorktreeId(repo.id, gitWorktree.path)
+    })),
+    targetWorktreeIds
+  })
   return { repo, route, mergedWorktrees, candidateWorktrees, localGitOptions, targetWorktreeIds }
 }

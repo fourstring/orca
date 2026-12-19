@@ -15,6 +15,7 @@ import {
 import { readAgentJournalTurn } from '../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
 import {
   closeTestAgentSessionDatabase,
+  closeTestAgentSessionRecordStores,
   openTestAgentSessionDatabase
 } from '../../runtime/agent-session/records/agent-session-record-store-test-harness'
 import { openStructuredAgentSessionConversationJournal } from '../../native-chat/agent-session-wire/host/structured-agent-session-conversation-open'
@@ -100,9 +101,10 @@ afterEach(async () => {
   for (const close of closers.splice(0)) {
     await close()
   }
+  await closeTestAgentSessionRecordStores()
   for (const root of roots.splice(0)) {
     await closeTestAgentSessionDatabase(join(root, 'state'))
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 

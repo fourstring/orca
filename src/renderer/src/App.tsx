@@ -8,6 +8,7 @@ import { BrowserWebAuthnAccountDialog } from './components/browser-pane/page-pro
 import { BrowserExtensionInstallDialog } from './components/browser-pane/page-prompts/browser-extension-install-dialog'
 import { BrowserPagePrompts } from './components/browser-pane/page-prompts/browser-page-prompts'
 import { LinkRoutingPreferenceDialogProvider } from './components/link-actions/link-routing-preference-dialog'
+import { InlineChatFloatingHost } from './components/inline-chat/InlineChatFloatingHost'
 import PinnedTabCloseDialog from './components/terminal-pane/layout/close/PinnedTabCloseDialog'
 import RunningTerminalCloseDialog from './components/terminal-pane/layout/close/RunningTerminalCloseDialog'
 import BotFollowUpsChangeDialog from './components/bots/BotFollowUpsChangeDialog'
@@ -194,6 +195,7 @@ function App(): React.JSX.Element {
                 >
                   <AppWorkspaceShell layout={layout} floatingWorkspace={floatingWorkspace} />
                 </CollapsedSidebarHeaderWidthContext.Provider>
+                <InlineChatFloatingHost />
                 {nativeControls.active && (
                   <TitleBarOverlaySync layout={layout} nativeControls={nativeControls} />
                 )}

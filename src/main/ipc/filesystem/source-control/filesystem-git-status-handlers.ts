@@ -15,7 +15,7 @@ import type { GitAdmissionTier } from '../../../../shared/rpc-contract/source-co
 import { getStatus } from '../../../git/source-control/status/status-read'
 import { getSubmoduleStatus } from '../../../git/source-control/submodules/submodule-status'
 import { detectConflictOperation } from '../../../git/source-control/mutations/git-conflict-operation'
-import { getDiff } from '../../../git/source-control/diffs/file-diff'
+import { getDiff, validateDiffOldPath } from '../../../git/source-control/diffs/file-diff'
 import { isGitWorktreeMutationInFlight } from '../../../git/command-runner/git-worktree-mutation-state'
 import type { GitMutationInFlight } from '../../../../shared/git/commands/git-mutation-in-flight'
 import { checkIgnoredPaths } from '../../../git/source-control/ignores/check-ignored-paths'
@@ -46,6 +46,10 @@ import {
   noteWslDistroWokenForPath,
   runAsWslUserAct
 } from '../../../wsl/filesystem/wsl-unc-access-gate'
+
+export function validateLocalDiffOldPath(args: { oldPath?: string }): string | undefined {
+  return args.oldPath === undefined ? undefined : validateDiffOldPath(args.oldPath)
+}
 
 export function registerFilesystemGitStatusHandlers(
   context: FilesystemHandlerContext,
@@ -251,6 +255,7 @@ export function registerFilesystemGitStatusHandlers(
         taskFolderWorktreeId?: string
       }
     ): Promise<GitDiffResult> => {
+      const oldPath = validateLocalDiffOldPath(args)
       requireReachableGitRoute(getConnectionExecutionHostId(args.connectionId))
       return readWorktreeGitUnlessWslStopped(
         store,
@@ -269,8 +274,8 @@ export function registerFilesystemGitStatusHandlers(
                 args.encoding?.fileEncoding,
                 args.encoding?.guessFileEncoding
               ),
-              ...(args.oldPath
-                ? { oldPath: validateGitRelativeFilePath(worktreePath, args.oldPath) }
+              ...(oldPath !== undefined
+                ? { oldPath: validateGitRelativeFilePath(worktreePath, oldPath) }
                 : {})
             }
           ),

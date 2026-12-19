@@ -6,13 +6,12 @@ import { ArrowDown, ArrowUp, Columns2, Eye, FileText, ListTree, Rows2 } from 'lu
 import { useAppStoreEntry, useAppStoreKey } from '@/store/use-app-store-keys'
 import { useVisibleWorktreeDiffComments } from '../../../diff-comments/use-visible-worktree-diff-comments'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
+import {
+  EditorPanelInlineChatDrawer,
+  type EditorPanelInlineChatContext
+} from '@/components/inline-chat/InlineChatSectionDrawer'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import EditorViewToggle, {
-  CSV_VIEW_MODE_METADATA,
-  CUSTOM_EDITOR_SOURCE_METADATA,
-  NOTEBOOK_VIEW_MODE_METADATA,
-  SVG_VIEW_MODE_METADATA
-} from '../../view-mode/EditorViewToggle'
+import EditorViewToggle, { resolveEditorViewToggleMetadata } from '../../view-mode/EditorViewToggle'
 import type { CustomEditorToggleValue, EditorToggleValue } from '../../view-mode/EditorViewToggle'
 import { MarkdownDefaultViewContextMenu } from '../../view-mode/MarkdownDefaultViewContextMenu'
 import type { EditorHeaderOpenFileState } from './editor-header'
@@ -73,6 +72,7 @@ type EditorPanelHeaderProps = {
   createArtifactRequest?: ArtifactRequestSource
   /** Reload from Disk; absent where the panel can't reload (e.g. fixtures without a panel). */
   onReloadFromDisk?: (ui?: EditorReloadUi) => void
+  inlineChatContext?: EditorPanelInlineChatContext
 }
 
 export function EditorPanelHeader({
@@ -111,7 +111,8 @@ export function EditorPanelHeader({
   onToggleMarkdownFrontmatter,
   onExportMarkdownToPdf,
   createArtifactRequest,
-  onReloadFromDisk
+  onReloadFromDisk,
+  inlineChatContext
 }: EditorPanelHeaderProps): React.JSX.Element {
   const t = useTranslate()
   const sideBySideToggleLabel = sideBySide
@@ -153,17 +154,12 @@ export function EditorPanelHeader({
       value={effectiveToggleValue}
       modes={availableEditorToggleModes}
       onChange={onEditorToggleChange}
-      metadataOverride={
-        isCsv
-          ? CSV_VIEW_MODE_METADATA
-          : isNotebook
-            ? NOTEBOOK_VIEW_MODE_METADATA
-            : isSvg
-              ? SVG_VIEW_MODE_METADATA
-              : Object.keys(customEditorTitles).length > 0
-                ? CUSTOM_EDITOR_SOURCE_METADATA
-                : undefined
-      }
+      metadataOverride={resolveEditorViewToggleMetadata({
+        isCsv,
+        isNotebook,
+        isSvg,
+        hasCustomEditors: Object.keys(customEditorTitles).length > 0
+      })}
       customEditorTitles={customEditorTitles}
     />
   )
@@ -364,6 +360,16 @@ export function EditorPanelHeader({
           createRequest={createArtifactRequest}
         />
       ) : null}
+      <EditorPanelInlineChatDrawer
+        activeFile={activeFile}
+        viewStateId={viewStateId ?? activeFile.id}
+        isSingleDiff={isSingleDiff}
+        isDiffSurface={isDiffSurface}
+        isMarkdown={isMarkdown}
+        sideBySide={sideBySide}
+        onToggleSideBySide={onToggleSideBySide}
+        context={inlineChatContext}
+      />
       <EditorPanelActionsMenu
         fileLocationActions={
           activeFile.mode === 'edit' ||

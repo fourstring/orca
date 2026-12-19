@@ -82,6 +82,8 @@ export function createStructuredAgentSessionRestartResume(
   const newerOrca = createNewerOrcaChats(() => deps.journalDatabase.readOnly)
   const isSessionClosed = (sessionId: string): boolean =>
     !deps.journalDatabase.readOnly && deps.store.isSessionExplicitlyClosed(sessionId)
+  const isInlineChat = (sessionId: string): boolean =>
+    deps.store.getConversation(sessionId)?.purpose === 'inline-chat'
   const { derive, deriveAtSend } = createStructuredAgentSessionRestartCandidateReaders({
     sessions,
     getRecord: deps.store.getRecord,
@@ -108,7 +110,9 @@ export function createStructuredAgentSessionRestartResume(
       readFailedMarkers: async () => (await failures.read()).map((failure) => failure.marker),
       hasSession: (sessionId) => sessions.has(sessionId),
       reveal: async (sessionId) => {
-        newerOrca.note(sessionId, await surfaces.revealSession(sessionId).catch(() => null))
+        if (!isInlineChat(sessionId)) {
+          newerOrca.note(sessionId, await surfaces.revealSession(sessionId).catch(() => null))
+        }
       },
       logger: deps.logger,
       now: surfaces.now,
@@ -155,7 +159,7 @@ export function createStructuredAgentSessionRestartResume(
     const markers = (await readActionMarkers(sessionIds)).filter(
       (marker) => !isSessionClosed(marker.sessionId)
     )
-    await revealMarkers(markers)
+    await revealMarkers(markers.filter((marker) => !isInlineChat(marker.sessionId)))
     const requested = new Set(sessionIds ?? markers.map((marker) => marker.sessionId))
     const derived = await derive(markers, 'may-be-held')
     retireSuperseded(derived.superseded)
@@ -169,9 +173,6 @@ export function createStructuredAgentSessionRestartResume(
     const eligibleIds = eligible.map((candidate) => candidate.sessionId)
     const operationId = randomUUID()
     const actionAt = surfaces.now()
-    // Keep offer identity beyond ledger expiry to distinguish rejected continuations.
-    const continuationFor = (marker: AgentSessionResumeMarker) =>
-      restartContinuationId(marker, operationId, actionAt)
     const reserved =
       (await enqueueRecoveryOperation(
         () =>
@@ -190,15 +191,13 @@ export function createStructuredAgentSessionRestartResume(
           onRefused: (sessionId) => progress.set(sessionId, 'refused'),
           consumeMarker: async (sessionId) => {
             const marker = markersBySession.get(sessionId)
-            return (
-              marker !== undefined &&
-              (await deriveAtSend([marker], 'may-be-held')).candidates.length === 1
-            )
+            return marker !== undefined && continuationHost.stillResumable(marker)
           },
           resume: async (sessionId) => {
             const marker = markersBySession.get(sessionId)
             if (marker) {
-              await continueOne(marker, continuationFor(marker))
+              // Keep offer identity beyond ledger expiry to distinguish rejected continuations.
+              await continueOne(marker, restartContinuationId(marker, operationId, actionAt))
             }
           }
         },
@@ -210,12 +209,12 @@ export function createStructuredAgentSessionRestartResume(
       if (deps.recoveryCapsule) {
         await enqueueRecoveryOperation(() =>
           deps.recoveryCapsule!.rollbackResume(operationId, surfaces.now())
-        ).catch(() => {
+        ).catch(() =>
           deps.logger.warn('rolling back a restart offer reservation failed', {
             scope: 'restart-offer-rollback',
             operationId
           })
-        })
+        )
       }
       throw error
     }

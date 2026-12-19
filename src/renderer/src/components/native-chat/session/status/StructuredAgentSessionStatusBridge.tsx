@@ -77,10 +77,7 @@ function installStatusProjection(): () => void {
     draining = true
     try {
       while (queue.length) {
-        const next = queue.shift()
-        if (next) {
-          next()
-        }
+        queue.shift()?.()
       }
     } finally {
       draining = false
@@ -99,30 +96,33 @@ function installStatusProjection(): () => void {
     )
   }
   const companions = (input: ProjectionInput, writes: StructuredChatCompanionWrite[]): void => {
-    const { member, tab, sleptAt, directory } = input
-    if (
-      current(input) &&
-      (member.group ? member.group.feed.getSessionSleepState(tab.entityId) : null) === sleptAt
-    ) {
-      writes.push({ kind: 'slept-at', paneKey: member.paneKey, sleptAt })
-    }
     if (!current(input)) {
       return
     }
-    const latestDirectory = member.group?.feed.getSnapshot().get(tab.entityId)?.launchDirectory
-    if (latestDirectory !== directory) {
+    const { member, tab, sleptAt, directory } = input
+    const latest = member.group?.feed.getSnapshot().get(tab.entityId)
+    if (latest?.purpose === 'inline-chat') {
+      writes.push(
+        { kind: 'slept-at', paneKey: member.paneKey, sleptAt: undefined },
+        { kind: 'clear-launch-directory', tabId: tab.id, sessionId: tab.entityId }
+      )
       return
     }
-    writes.push(
-      directory
-        ? {
-            kind: 'launch-directory',
-            tabId: tab.id,
-            sessionId: tab.entityId,
-            launchDirectory: directory
-          }
-        : { kind: 'clear-launch-directory', tabId: tab.id, sessionId: tab.entityId }
-    )
+    if ((member.group ? member.group.feed.getSessionSleepState(tab.entityId) : null) === sleptAt) {
+      writes.push({ kind: 'slept-at', paneKey: member.paneKey, sleptAt })
+    }
+    if (latest?.launchDirectory === directory) {
+      writes.push(
+        directory
+          ? {
+              kind: 'launch-directory',
+              tabId: tab.id,
+              sessionId: tab.entityId,
+              launchDirectory: directory
+            }
+          : { kind: 'clear-launch-directory', tabId: tab.id, sessionId: tab.entityId }
+      )
+    }
   }
   const project = (inputs: ProjectionInput[]): void => {
     const removed = [...retired]
@@ -148,9 +148,7 @@ function installStatusProjection(): () => void {
         companions(input, writes)
       }
       useAppStore.getState().applyStructuredChatCompanionWrites(writes)
-      for (const old of removed) {
-        retired.delete(old)
-      }
+      removed.forEach((old) => retired.delete(old))
     }
     if (dirty.length || removed.length) {
       useAppStore.getState().transactAgentStatuses((transaction) => {
@@ -209,18 +207,23 @@ function installStatusProjection(): () => void {
     const inputs: ProjectionInput[] = []
     for (const member of selected) {
       const { tab, group } = member
-      const summary = group?.feed.getSnapshot().get(tab.entityId) ?? null
+      const rawSummary = group?.feed.getSnapshot().get(tab.entityId) ?? null
+      const inlineChat = rawSummary?.purpose === 'inline-chat'
+      const summary = inlineChat ? null : rawSummary
+      const groupSleptAt = group ? group.feed.getSessionSleepState(tab.entityId) : null
       const input: ProjectionInput = {
         member,
         tab,
         summary,
-        observation: group?.feed.getSessionObservation(tab.entityId) ?? 'unverifiable',
+        observation:
+          !inlineChat && group ? group.feed.getSessionObservation(tab.entityId) : 'unverifiable',
         failedAt:
+          !inlineChat &&
           group &&
           getStructuredAgentSessionLaunchLifecycle(tab.worktreeId, tab.entityId) === 'failed'
             ? (getStructuredAgentSessionLaunchFailedAt(tab.entityId) ?? tab.createdAt)
             : null,
-        sleptAt: group ? group.feed.getSessionSleepState(tab.entityId) : null,
+        sleptAt: inlineChat ? undefined : groupSleptAt,
         directory: summary?.launchDirectory
       }
       // Launch ticks and full host ticks carry every member; skip the unchanged ones.
@@ -309,9 +312,9 @@ function installStatusProjection(): () => void {
       const changes =
         tabsSource && botTabs === botTabsSource ? readTabMapChanges(source, tabsSource) : null
       if (changes?.kind === 'addressed') {
-        const listed = [...changes.workspaceIds].flatMap((workspaceId) => [
-          ...getStructuredAgentSessionTabsInWorkspace(source, workspaceId)
-        ])
+        const listed = Array.from(changes.workspaceIds).flatMap((workspaceId) =>
+          getStructuredAgentSessionTabsInWorkspace(source, workspaceId)
+        )
         retiring.push(
           ...membership.reconcileTabs(listed, changes.tabIds, placeTab, (paneKey) =>
             structuredTabsShowingConversation(source, paneKey)
@@ -394,9 +397,7 @@ function installStatusProjection(): () => void {
       boundary(() => group.release?.())
     }
     groups.clear()
-    for (const member of members.values()) {
-      retired.add(member)
-    }
+    members.forEach((member) => retired.add(member))
     membership.clear()
     enqueue(() => project([]))
   }

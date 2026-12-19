@@ -252,5 +252,14 @@ export const KEYBINDING_DEFINITION_CORE_4: readonly KeybindingDefinition[] = [
     searchKeywords: ['shortcut', 'editor', 'symbol', 'workspace', 'outline', 'jump', 'search'],
     // Why: editor-pane-only shortcut so Mod+T stays `tab.newTerminal` across the app.
     defaultBindings: platformBindings(['Mod+Shift+S'])
+  },
+  {
+    id: 'editor.openInlineChat',
+    title: 'Open Quick Chat',
+    group: 'Editors',
+    scope: 'editor',
+    searchKeywords: ['shortcut', 'editor', 'selection', 'quick', 'inline', 'chat', 'agent', 'ask'],
+    // Why: unbound by default to avoid conflicting with macOS Mod+Shift+I, Win/Linux DevTools, Monaco Mod+Shift+K, and Tiptap Mod+I.
+    defaultBindings: platformBindings([])
   }
 ]

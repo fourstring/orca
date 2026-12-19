@@ -54,6 +54,9 @@ import {
 export { isAgentSessionOptions }
 export type { AgentSessionProviderConversationTitle }
 
+import type { AgentSessionPurpose } from './records/agent-session-purpose'
+export { isAgentSessionPurpose, type AgentSessionPurpose } from './records/agent-session-purpose'
+
 export const AGENT_SESSION_RECORD_SCHEMA_VERSION = 2 as const
 
 export type AgentSessionWorkspaceKind = 'git-worktree' | 'folder'
@@ -176,6 +179,8 @@ export type AgentSessionRecord = AgentSessionProviderSwitchFields & {
   instructionsKey?: string
   /** Keys of home files, recent-chats digest, idle-item notes, and person-turn count this provider context holds. */
   botContextKeys?: AgentSessionBotContextKeys
+  /** Why this session exists outside ordinary chat tabs; absent means an ordinary chat. */
+  purpose?: AgentSessionPurpose
   lease: AgentSessionLease
   createdAt: number
   updatedAt: number
@@ -259,29 +264,28 @@ export function isAgentSessionLaunchEnv(value: unknown): value is AgentSessionLa
 }
 
 function isAgentSessionDeathEvidence(value: unknown): value is AgentSessionDeathEvidence {
-  if (typeof value !== 'object' || value === null) {
+  if (!isStoredRecordObject(value)) {
     return false
   }
-  const evidence = value as Partial<AgentSessionDeathEvidence>
-  const { observedAt, lastProvenAliveAt, ownerFence, runtimeEnd } = evidence
+  const e = value as Partial<AgentSessionDeathEvidence>
+  const { observedAt, lastProvenAliveAt, ownerFence, runtimeEnd } = e
   return (
-    (evidence.kind === 'exit-observed' ||
-      evidence.kind === 'kill-delivered' ||
-      evidence.kind === 'pid-absent' ||
-      evidence.kind === 'identity-mismatch') &&
-    isBoundedString(evidence.detail, MAX_AGENT_SESSION_DEATH_DETAIL_CHARS) &&
+    (e.kind === 'exit-observed' ||
+      e.kind === 'kill-delivered' ||
+      e.kind === 'pid-absent' ||
+      e.kind === 'identity-mismatch') &&
+    isBoundedString(e.detail, MAX_AGENT_SESSION_DEATH_DETAIL_CHARS) &&
     isNonNegativeSafeInteger(observedAt) &&
     (ownerFence === undefined || isNonNegativeSafeInteger(ownerFence)) &&
-    [evidence.resumeByMail, evidence.evictedIdle].every((v) => v === undefined || v === true) &&
+    [e.resumeByMail, e.evictedIdle].every((v) => v === undefined || v === true) &&
     (lastProvenAliveAt === undefined ||
       (isNonNegativeSafeInteger(lastProvenAliveAt) && lastProvenAliveAt <= observedAt)) &&
     (runtimeEnd === undefined || isBoundedString(runtimeEnd, MAX_ID_LENGTH))
   )
 }
 
-function isStoredRecordObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
+const isStoredRecordObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null
 
 function isPersistedAgentSessionObservationLease(
   lease: unknown
@@ -290,9 +294,7 @@ function isPersistedAgentSessionObservationLease(
     isStoredRecordObject(lease) &&
     isAgentSessionId(lease.sessionId) &&
     isPersistedAgentSessionRuntimeKind(lease.runtimeKind) &&
-    typeof lease.runtimeFence === 'number' &&
-    Number.isSafeInteger(lease.runtimeFence) &&
-    lease.runtimeFence >= 0 &&
+    isNonNegativeSafeInteger(lease.runtimeFence) &&
     (lease.handoffStage === null || isPersistedAgentSessionHandoffStage(lease.handoffStage)) &&
     (lease.provenHandleLinkId === null || isBoundedString(lease.provenHandleLinkId, 128)) &&
     (lease.ownerProcess === null || isAgentSessionProcessIdentity(lease.ownerProcess)) &&

@@ -36,7 +36,11 @@ import type { OrcaRuntimeService } from '../../orca-runtime'
 import type { RuntimeStore } from '../../construction/runtime-store-contract'
 import { hostAntigravityChatCanSwitchAccount } from '../../../antigravity/antigravity-chat-can-switch-account'
 import { acpAutoVersionFallbackAllowed } from '../../../acp/launch/acp-launch-registry'
+import { routeStructuredAgentSessionTurnContext } from '../../../inline-chat/inline-chat-turn-context'
+import { getStructuredAgentSessionHost } from '../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import type { StructuredAgentSessionStatusSink } from '../../../native-chat/agent-session-wire/observations/structured-agent-session-status-ownership'
+import type { StructuredAgentSessionTurnContext } from '../../../native-chat/agent-session-wire/structured-agent-session-turn-context'
+import { peekOpenedAgentSessionRecordStore } from '../records/agent-session-record-store-slot'
 import { workspaceRecordGone } from '../../workspaces/catalog/workspace-record-gone'
 
 type StructuredHostDeps = Exclude<
@@ -72,6 +76,8 @@ export type RuntimeStructuredAgentSessionHostBootstrapContext = {
     requireStore: () => RuntimeStore,
     wire: typeof botStructuredSessionWiring
   ) => ReturnType<OrcaRuntimeService['botStructuredSessionHostDeps']>
+  /** Lazy inline-chat turn context provider; absent or null degrades safely for inline-chat sessions. */
+  getInlineChatTurnContext?: () => StructuredAgentSessionTurnContext | null
   usageLimitAutoContinueHostDeps: () => StructuredHostDeps['usageLimitAutoContinue']
   resolveStructuredAgentLaunchAccountHome: NonNullable<StructuredHostDeps['launchAccountHome']>
   resolveStructuredAgentSwitchAccountHome: NonNullable<
@@ -147,6 +153,20 @@ export async function ensureRuntimeStructuredAgentSessionHost(
         logger
       )
     )
+    const botDeps = context.botStructuredSessionHostDeps(
+      () => context.requireStore(),
+      botStructuredSessionWiring
+    )
+    const readSessionRecord = (sessionId: string) =>
+      (
+        getStructuredAgentSessionHost()?.deps.store ?? peekOpenedAgentSessionRecordStore()
+      )?.getRecord(sessionId) ?? null
+    const routedTurnContext = routeStructuredAgentSessionTurnContext({
+      getRecord: readSessionRecord,
+      inlineChat: () => context.getInlineChatTurnContext?.() ?? null,
+      fallback: botDeps.turnContext,
+      logger
+    })
     return {
       legacySessionTabIds: context.legacySessionTabIds,
       teammateHomeBots: context.teammateHomeBots,
@@ -154,10 +174,8 @@ export async function ensureRuntimeStructuredAgentSessionHost(
       claimKeyId: context.claimKeyId,
       logger,
       ...context.structuredAgentCatalogDependencies(),
-      ...context.botStructuredSessionHostDeps(
-        () => context.requireStore(),
-        botStructuredSessionWiring
-      ),
+      ...botDeps,
+      turnContext: routedTurnContext,
       claudeCliFlags: claudeCliFlagSupport,
       usageLimitAutoContinue: context.usageLimitAutoContinueHostDeps(),
       isWorkspaceGone: (workspaceId, hostId) =>
@@ -200,6 +218,9 @@ export async function ensureRuntimeStructuredAgentSessionHost(
         context.readWorkerDockSource(workerDockSourceOfSession(sessionId)),
       // Structured chat has no CLI hooks; this projection drives first-work renaming.
       onSessionStatusChanged: (summary, options) => {
+        if (summary.purpose === 'inline-chat') {
+          return
+        }
         context.notifyCrewChanges(crewChatStatusChange(summary.sessionId))
         context.onStructuredSessionStatusForMail(summary)
         context.observeWorkerAutoReleaseChat(summary)
@@ -217,16 +238,27 @@ export async function ensureRuntimeStructuredAgentSessionHost(
       onSessionTabHidden: (sessionId) => context.onStructuredSessionTabHidden(sessionId),
       queuedAgentMessageOwed: (sessionId, from) => context.structuredChatMailOwed(sessionId, from),
       assertNoTerminalWriter: (record) => context.assertStructuredChatAcquireAdmissible(record),
-      attentionDelivery: createStructuredAttentionMobileDelivery({
-        readNotificationSettings: () => context.requireStore().getSettings().notifications,
-        readWorkspaceLabels: (scope) =>
-          readStructuredAttentionWorkspaceLabels(context.requireStore(), scope),
-        ...context.botAttentionDeliveryDeps(),
-        // The same contexts the session's chat row carries.
-        readOrchestration: (paneKey) => context.readOrchestrationForPaneKey(paneKey),
-        dispatch: (event) => context.dispatchMobileNotification(event),
-        reconcile: (state) => context.reconcileStructuredPromptAttention(state)
-      }),
+      attentionDelivery: (() => {
+        const mobileAttention = createStructuredAttentionMobileDelivery({
+          readNotificationSettings: () => context.requireStore().getSettings().notifications,
+          readWorkspaceLabels: (scope) =>
+            readStructuredAttentionWorkspaceLabels(context.requireStore(), scope),
+          ...context.botAttentionDeliveryDeps(),
+          // The same contexts the session's chat row carries.
+          readOrchestration: (paneKey) => context.readOrchestrationForPaneKey(paneKey),
+          dispatch: (event) => context.dispatchMobileNotification(event),
+          reconcile: (state) => context.reconcileStructuredPromptAttention(state)
+        })
+        return {
+          deliver: (edge, summary) => {
+            if (summary?.purpose === 'inline-chat') {
+              return
+            }
+            mobileAttention.deliver(edge, summary)
+          },
+          reconcile: mobileAttention.reconcile
+        }
+      })(),
       createTurnAttention: () =>
         chatWorkerTurnStopReporter({
           ...context.workerTurnStopReportDeps,

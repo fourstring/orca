@@ -1,7 +1,6 @@
 import React, { useCallback, useRef, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import Editor from '@monaco-editor/react'
 import type { editor, IRange } from 'monaco-editor'
-import type { MarkdownDocument } from '../../../../../shared/file-listing/file-document'
 import { firstOpenFileById } from '@/store/slices/editor/tabs/workspace-editor-files'
 import { useAppStore } from '@/store/index'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
@@ -10,10 +9,7 @@ import { useContextualCopySetup } from '../contextual-copy/useContextualCopySetu
 import { MonacoGutterContextMenu } from './MonacoGutterContextMenu'
 import { toEditorModelUri } from '../model-lifetime/identity/editor-model-uri'
 import { getEditorModelOwnerKey } from '../model-lifetime/identity/editor-model-owner'
-import {
-  NO_RESOURCE_EVIDENCE,
-  type WorkspaceResource
-} from '@/lib/workspace/ownership/workspace-copy-owner'
+import { NO_RESOURCE_EVIDENCE } from '@/lib/workspace/ownership/workspace-copy-owner'
 import { MONACO_CARD_INSET_CLASS } from './monaco-surface-insets'
 import { useMonacoEditorOptions } from './use-monaco-editor-options'
 import { useMonacoRevealScheduler } from './use-monaco-reveal-scheduler'
@@ -41,34 +37,8 @@ import { useTranslate } from '@/i18n/use-translate'
 import { JsonSchemaProblems } from './JsonSchemaProblems'
 import { VimStatusBar } from './VimStatusBar'
 import { appStoreActions } from '@/store/actions'
-
-type MonacoEditorProps = {
-  fileId: string
-  filePath: string
-  viewStateKey: string
-  // Why: identifies the pane for explicit open focus handoffs; omit on surfaces that never receive one.
-  viewStateId?: string
-  relativePath: string
-  content: string
-  language: string
-  onContentChange: (content: string) => void
-  onSave: (content: string) => void
-  revealLine?: number
-  revealColumn?: number
-  revealMatchLength?: number
-  markdownDocuments?: MarkdownDocument[]
-  worktreeId?: string
-  /** The open file's tab; its review notes belong to the copy it names. */
-  noteSource?: WorkspaceResource
-  markdownAnnotationsEnabled?: boolean
-  codeCommentsEnabled?: boolean
-  conflictDecorationsEnabled?: boolean
-  readOnly?: boolean
-  // Why: shows another tab's record read-only; never moves its cursor line or takes its reveals.
-  passiveMirror?: boolean
-  liveTail?: boolean
-  autoHeight?: boolean
-}
+import { useMonacoEditorInlineChat } from './monaco-inline-chat-binding'
+import type { MonacoEditorProps } from './monaco-editor-props'
 
 export default function MonacoEditor({
   fileId,
@@ -92,7 +62,10 @@ export default function MonacoEditor({
   readOnly = false,
   passiveMirror = false,
   liveTail = false,
-  autoHeight = false
+  autoHeight = false,
+  inlineChatBaselineText,
+  inlineChatDisabled = false,
+  inlineChatRequireProvenLiveDraft = false
 }: MonacoEditorProps): React.JSX.Element {
   const t = useTranslate()
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
@@ -244,6 +217,20 @@ export default function MonacoEditor({
     fileId,
     passiveMirror,
     inlineEnabled: inlineBlameEnabled
+  })
+
+  useMonacoEditorInlineChat({
+    editor: mountedEditor,
+    fileId,
+    relativePath,
+    language,
+    worktreeId,
+    viewStateId,
+    runtimeEnvironmentId: noteSource.runtimeEnvironmentId,
+    content,
+    disabled: inlineChatDisabled || liveTail || passiveMirror,
+    baselineText: inlineChatBaselineText,
+    requireProvenLiveDraft: inlineChatRequireProvenLiveDraft
   })
 
   const decorations = useMonacoEditorDecorations({

@@ -29963,7 +29963,8 @@
       "pageSearch": "Buscar en esta página",
       "editorNavigateBack": "Navegar hacia atrás",
       "editorNavigateForward": "Navegar hacia adelante",
-      "editorGoToSymbolInWorkspace": "Ir al símbolo en el espacio de trabajo"
+      "editorGoToSymbolInWorkspace": "Ir al símbolo en el espacio de trabajo",
+      "editorOpenInlineChat": "Abrir chat rápido"
     },
     "group": {
       "global": "Global",
@@ -36460,5 +36461,55 @@
   "forms": {
     "required": "Este campo es obligatorio.",
     "port": "Introduce un puerto entre 1 y 65535."
+  },
+  "inlineChat": {
+    "openAction": "Chat rápido",
+    "openTooltip": "Preguntar a un agente sobre esta selección",
+    "shortcutTitle": "Abrir chat rápido",
+    "shortcutDescription": "Abrir un chat rápido anclado a la selección actual del editor",
+    "newThread": "Nuevo hilo",
+    "renameThread": "Renombrar hilo",
+    "renamePlaceholder": "Título del hilo",
+    "deleteThread": "Eliminar hilo",
+    "deleteAnchor": "Eliminar ancla",
+    "deleteRefused": "Espera a que termine el turno activo antes de eliminar.",
+    "threadCount_one": "{{count}} hilo",
+    "threadCount_other": "{{count}} hilos",
+    "threadCount_many": "{{count}} hilos",
+    "noThreads": "Aún no hay chats rápidos",
+    "fromCommit": "Desde {{sha}}",
+    "close": "Cerrar",
+    "minimize": "Minimizar",
+    "unanchoredBanner": "No se pudo vincular este ancla con el archivo actual.",
+    "foreignWorktreeBanner": "Iniciado en otro espacio de trabajo. Las respuestas son contexto de solo lectura de la conversación original.",
+    "branchInWorkspaceAction": "Ramificar en este espacio de trabajo",
+    "noApprovalSupportBadge": "Sin aprobaciones de herramientas",
+    "noApprovalSupportWarning": "Este agente se ejecuta sin aprobaciones interactivas de herramientas en el chat rápido.",
+    "renameLookupTimedOut": "Se agotó el tiempo de búsqueda de cambios de nombre. Es posible que no se muestren movimientos de archivos antiguos.",
+    "renameLimitExceeded": "Demasiados archivos modificados para rastrear todos los cambios de nombre.",
+    "largeDiffDisabled": "El chat rápido no está disponible en diffs grandes truncados.",
+    "drawerTitle": "Chats rápidos",
+    "anchoredGroup": "Anclados",
+    "unanchoredGroup": "Desanclados",
+    "originalDeletedGroup": "Original / Líneas eliminadas",
+    "includeOtherBranchesToggle": "Incluir otras ramas",
+    "reanchorAction": "Volver a anclar a la selección",
+    "reanchorNoSelectionHint": "Selecciona líneas en el editor para volver a anclar este chat.",
+    "drawerOpenAction": "Abrir",
+    "switchToSideBySideHint": "Cambia a la vista diff lado a lado para ver el resaltado en línea",
+    "originalPathLabel": "Originalmente {{path}}",
+    "reason": {
+      "modifiedInCommit": "Modificado en una confirmación posterior",
+      "deletedInCommit": "Eliminado en una confirmación posterior",
+      "modifiedInWorkingTree": "Modificado en el árbol de trabajo",
+      "commitMissing": "La confirmación original no está disponible en este repositorio",
+      "uncommittedModified": "Las líneas sin confirmar cambiaron desde que se creó el ancla",
+      "folderContentChanged": "Las líneas ancladas cambiaron en la carpeta"
+    },
+    "state": {
+      "idle": "Inactivo",
+      "working": "Trabajando",
+      "waitingApproval": "Esperando aprobación"
+    }
   }
 }

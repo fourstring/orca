@@ -22,6 +22,7 @@ const STANDALONE_COMMON_FILES: readonly string[] = [
   'journal-sql-reader-entry.js',
   'agent-identity-worker-entry.js',
   'bots-db-worker-entry.js',
+  'inline-chat-db-worker-entry.js',
   'codex-project-trust-worker-entry.js',
   'codex-history-disk-usage-worker-entry.js',
   'codex-account-copies-worker-entry.js',

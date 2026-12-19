@@ -1,4 +1,3 @@
-import { afterDiffModelEdit } from './diff-section-bom-history'
 import { pathSpellingMatcher } from '../../../../../../shared/git/status/git-path-decoration'
 import { lazyWorktreeHostFoldsUnicodeSpellings } from '@/runtime/hosts/platform/worktree-host-folds-unicode-spellings'
 import { NO_RESOURCE_EVIDENCE } from '@/lib/workspace/ownership/workspace-copy-owner'
@@ -15,28 +14,22 @@ import { applyDiffEditorLineNumberOptions } from '../monaco-view/diff-editor-lin
 import { getDiffSectionMonacoModelPaths } from '../monaco-view/diff-monaco-model-disposal'
 import { DiffSectionHeader } from './DiffSectionHeader'
 import { isDiffComment } from '@/lib/source-control/review/comments/diff-comment-compat'
-import {
-  installEditorSaveShortcut,
-  installMonacoEditorFindShortcut
-} from '../../commands/editor-shortcuts'
 import { DiffSectionBody } from './DiffSectionBody'
 import { useDiffSectionLayoutMetrics } from './useDiffSectionLayoutMetrics'
-import { getLiveDiffSectionRenderLimit } from './diff-section-live-render-limit'
 import { useDiffSectionFallbackCleanup } from './useDiffSectionFallbackCleanup'
 import { submitDiffSectionComment } from './diff-section-comment-submit'
-import type { DiffSectionItemProps } from './diff-section-item-props'
+import { useDiffSectionVisibility, type DiffSectionItemProps } from './diff-section-item-props'
+import { InlineChatSectionDrawer } from '../../../inline-chat/InlineChatSectionDrawer'
 import { useDiffSectionModelLifecycle } from './use-diff-section-model-lifecycle'
-import { hasLayoutBox } from '@/lib/list-interaction/virtualized-hidden-row-measurement'
 import { Collapse } from '@/components/ui/collapse'
 import { DiffSectionSaveConflictBar } from './DiffSectionSaveConflictBar'
-import { onDiffModelEdit, useDiffModelLineEnding } from '../monaco-view/diff-model-line-ending'
-import { diffFileText } from '../monaco-view/diff-model-file-text'
+import { useCombinedDiffSectionSelection } from './use-combined-diff-section-selection'
+import { useDiffModelLineEnding } from '../monaco-view/diff-model-line-ending'
+import { isEditableDiffSection } from './diff-section-types'
 import {
-  diffSectionHasBom,
-  diffSectionSavedContent,
-  isEditableDiffSection
-} from './diff-section-types'
-import { isEditorContentAtBaseline } from '../../model-lifetime/buffer-text/editor-content-dirty-state'
+  attachDiffSectionEditableBindings,
+  attachDiffSectionHeightObserver
+} from './diff-section-mount-bindings'
 import { appStoreActions } from '@/store/actions'
 
 export const DiffSectionItem = memo(function DiffSectionItem({
@@ -48,6 +41,9 @@ export const DiffSectionItem = memo(function DiffSectionItem({
   sectionHeight,
   worktreeId,
   workspaceRootPath,
+  combinedDiffFileId,
+  viewStateId,
+  toggleSideBySide,
   isSurfaceVisible = true,
   noteSource = NO_RESOURCE_EVIDENCE,
   newModelLineEnding = null,
@@ -112,6 +108,8 @@ export const DiffSectionItem = memo(function DiffSectionItem({
     [resolvedFilePath, resolvedOriginalFilePath, section.contentGeneration, section.key, worktreeId]
   )
 
+  const [mountedDiffEditor, setMountedDiffEditor] =
+    useState<monacoEditor.IStandaloneDiffEditor | null>(null)
   const [modifiedEditor, setModifiedEditor] = useState<monacoEditor.ICodeEditor | null>(null)
   useDiffModelLineEnding(isEditable ? modifiedEditor : null, newModelLineEnding, language)
   const diffEditorRef = useRef<monacoEditor.IStandaloneDiffEditor | null>(null)
@@ -220,67 +218,48 @@ export const DiffSectionItem = memo(function DiffSectionItem({
     isLargeDiffLimited,
     setSectionHeights
   })
+  const { ref, inViewport } = useDiffSectionVisibility()
+  const drawer = useCombinedDiffSectionSelection(
+    diffEditorRef,
+    mountedDiffEditor,
+    section,
+    language,
+    worktreeId,
+    {
+      fileId: combinedDiffFileId,
+      viewStateId,
+      toggleSideBySide,
+      runtimeEnvironmentId: noteSource.runtimeEnvironmentId,
+      isLargeDiffLimited,
+      sideBySide,
+      visible: isSurfaceVisible && inViewport
+    }
+  )
 
   const handleMount: DiffOnMount = (editor, _monaco) => {
     diffEditorRef.current = editor
     lineNumberOptionsSubRef.current?.dispose()
     lineNumberOptionsSubRef.current = applyDiffEditorLineNumberOptions(editor, sideBySide)
     const modified = editor.getModifiedEditor()
+    const disposeHeightObserver = attachDiffSectionHeightObserver(
+      editor,
+      modified,
+      index,
+      setSectionHeights
+    )
 
-    // Wait for Monaco’s hidden-region layout; earlier full-file measurements make virtualized rows jump on remount.
-    let diffLayoutReady = false
-    let pendingHeightFrame: number | null = null
-    const updateHeight = (): void => {
-      // Zero-width side-by-side editors fall back to inline and report an incorrect taller height.
-      if (!hasLayoutBox(editor.getContainerDomNode())) {
-        return
-      }
-      const contentHeight = editor.getModifiedEditor().getContentHeight()
-      setSectionHeights((prev) => {
-        if (prev[index] === contentHeight) {
-          return prev
-        }
-        return { ...prev, [index]: contentHeight }
-      })
-    }
-    const requestHeightUpdate = (): void => {
-      if (pendingHeightFrame !== null) {
-        return
-      }
-      pendingHeightFrame = window.requestAnimationFrame(() => {
-        pendingHeightFrame = null
-        updateHeight()
-      })
-    }
-    const markDiffLayoutReady = (): void => {
-      diffLayoutReady = true
-      requestHeightUpdate()
-    }
-    const contentSizeSub = modified.onDidContentSizeChange(() => {
-      if (diffLayoutReady) {
-        requestHeightUpdate()
-      }
-    })
-    const diffUpdateSub = editor.onDidUpdateDiff(markDiffLayoutReady)
-    if (editor.getLineChanges() !== null) {
-      markDiffLayoutReady()
-    }
-
+    setMountedDiffEditor(editor)
     setModifiedEditor(modified)
     // Monaco disposes inner editors on unmount; clear state so decorators and drafts cannot retain a disposed instance.
     modified.onDidDispose(() => {
-      contentSizeSub.dispose()
-      diffUpdateSub.dispose()
-      if (pendingHeightFrame !== null) {
-        window.cancelAnimationFrame(pendingHeightFrame)
-        pendingHeightFrame = null
-      }
+      disposeHeightObserver()
       lineNumberOptionsSubRef.current?.dispose()
       lineNumberOptionsSubRef.current = null
       diffEditorRef.current = null
       if (modifiedEditorsRef.current.get(index) === modified) {
         modifiedEditorsRef.current.delete(index)
       }
+      setMountedDiffEditor(null)
       setModifiedEditor(null)
       disposeDiffModels()
     })
@@ -290,71 +269,9 @@ export const DiffSectionItem = memo(function DiffSectionItem({
     }
 
     modifiedEditorsRef.current.set(index, modified)
-    const original = editor.getOriginalEditor()
-    const cleanupSaveShortcut = installEditorSaveShortcut(modified.getContainerDomNode(), () =>
+    attachDiffSectionEditableBindings(editor, modified, index, setSections, () =>
       saveSectionAndNotifyLsp()
     )
-    const cleanupOriginalFindShortcut = installMonacoEditorFindShortcut(original)
-    const cleanupModifiedFindShortcut = installMonacoEditorFindShortcut(modified)
-    const modelContentSub = onDiffModelEdit(modified, (event) => {
-      const text = modified.getValue()
-      const model = modified.getModel()
-      if (!model) {
-        return
-      }
-      const version = model.getAlternativeVersionId()
-      setSections((prev) => {
-        let changed = false
-        const next = prev.map((s, i) => {
-          if (i !== index) {
-            return s
-          }
-
-          const bom = afterDiffModelEdit(
-            s.bom ?? { present: diffSectionHasBom(s) },
-            model.id,
-            version,
-            text,
-            event
-          )
-          const current = diffFileText(diffSectionSavedContent(s), text, bom.present)
-          // Monaco holds a file with one line ending throughout, so an undone edit in a file that
-          // mixes them never matches the loaded text exactly. Compare the way editor tabs do.
-          const dirty = !isEditorContentAtBaseline(
-            current,
-            s.diffResult?.kind === 'text'
-              ? s.diffResult
-              : { content: s.modifiedContent, isBinary: false },
-            false
-          )
-          if (s.modifiedContent === current && s.dirty === dirty && s.bom === bom) {
-            return s
-          }
-
-          changed = true
-          // Virtualized rows unmount offscreen; retain drafts in section state beyond Monaco’s lifetime.
-          return {
-            ...s,
-            modifiedContent: current,
-            bom,
-            dirty,
-            largeDiffRenderLimit: getLiveDiffSectionRenderLimit({
-              section: s,
-              modifiedEditor: modified,
-              modifiedContent: current
-            })
-          }
-        })
-        return changed ? next : prev
-      })
-    })
-    modified.onDidDispose(() => {
-      // Dispose shortcut bridges and model subscriptions with their owning diff instance.
-      cleanupSaveShortcut()
-      cleanupOriginalFindShortcut()
-      cleanupModifiedFindShortcut()
-      modelContentSub.dispose()
-    })
   }
 
   useEffect(() => {
@@ -363,7 +280,7 @@ export const DiffSectionItem = memo(function DiffSectionItem({
   const sectionPreviewTarget = previewTarget?.(section) ?? null
 
   return (
-    <div className="border-b border-border">
+    <div ref={ref} className="border-b border-border">
       <DiffSectionHeader
         path={section.path}
         dirty={section.dirty}
@@ -381,7 +298,12 @@ export const DiffSectionItem = memo(function DiffSectionItem({
             ? { target: sectionPreviewTarget, onOpen: () => onOpenPreview(section, index) }
             : undefined
         }
-        trailingContent={renderHeaderTrailingContent?.(section, index)}
+        trailingContent={
+          <>
+            {drawer && <InlineChatSectionDrawer {...drawer} triggerDensity="section" />}
+            {renderHeaderTrailingContent?.(section, index)}
+          </>
+        }
       />
 
       {section.saveConflict && (

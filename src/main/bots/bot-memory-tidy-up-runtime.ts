@@ -43,7 +43,9 @@ function botSessions(bot: Bot) {
   }
   const home = folderWorkspaceKey(bot.folderWorkspaceId)
   return (reader.listRecordsInWorkspace?.(home) ?? reader.listRecords()).filter(
-    (record) => botOfHomeWorkspace([bot], record.location.workspaceId) !== null
+    (record) =>
+      record.purpose !== 'inline-chat' &&
+      botOfHomeWorkspace([bot], record.location.workspaceId) !== null
   )
 }
 

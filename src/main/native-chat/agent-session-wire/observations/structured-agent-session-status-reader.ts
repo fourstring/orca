@@ -63,8 +63,9 @@ export function createStructuredAgentSessionStatusReader(
     const workspaceId =
       record?.location.workspaceId ?? deps.sessions.get(sessionId)?.params.location.workspaceId
     const botSession =
-      isBotGroupMemberSession(sessionId) ||
-      (workspaceId !== undefined && deps.isBotHome?.(workspaceId) === true)
+      record?.purpose !== 'inline-chat' &&
+      (isBotGroupMemberSession(sessionId) ||
+        (workspaceId !== undefined && deps.isBotHome?.(workspaceId) === true))
     const turnEnd =
       botSession || workspaceId !== undefined || deps.quietTurnEnd !== undefined
         ? {

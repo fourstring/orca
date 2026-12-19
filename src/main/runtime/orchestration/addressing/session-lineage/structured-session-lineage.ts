@@ -86,7 +86,13 @@ export function conversationRecordReader(store: {
         }
       : {}),
     getVisibleSessionTabIndex: store.getVisibleSessionTabIndex,
-    isSessionInBackground: store.isSessionInBackground,
+    ...(store.isSessionInBackground
+      ? {
+          isSessionInBackground: (sessionId: string) =>
+            store.isSessionInBackground!(sessionId) &&
+            store.getConversation(sessionId)?.purpose !== 'inline-chat'
+        }
+      : {}),
     ...(store.listVisibleSessionIds ? { listVisibleSessionIds: store.listVisibleSessionIds } : {}),
     ...(store.senderIdentityRevision
       ? { senderIdentityRevision: store.senderIdentityRevision }
@@ -179,7 +185,9 @@ export function lineageLiveSession(
   sessionId: string
 ): AgentSessionConversationView | null {
   const running = resolveLineageRunningSession(store, sessionId)
-  return running.kind === 'unverifiable' ? null : running.record
+  return running.kind === 'unverifiable' || running.record.purpose === 'inline-chat'
+    ? null
+    : running.record
 }
 
 /** Canonical host status keys; this build-local resolver shares successful suffixes and failed verdicts. */

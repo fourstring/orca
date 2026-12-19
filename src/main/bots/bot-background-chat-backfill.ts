@@ -12,6 +12,7 @@ export function backfillBotBackgroundChats(
 ): Promise<string[]> {
   return store.backfillBackgroundSessions(
     (conversation) =>
+      conversation.purpose !== 'inline-chat' &&
       isInBotHome({ list: bots }, conversation.location) &&
       // A tabless Home chat is one a reset retired. This runs at host install, before any Chat
       // open releases a replaced Home's name, so every replaced Home still bears it here.

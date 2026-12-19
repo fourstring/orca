@@ -148,6 +148,15 @@ export function EditorPanelShell({
           onExportMarkdownToPdf={onExportMarkdownToPdf}
           createArtifactRequest={createArtifactRequest}
           onReloadFromDisk={onReloadFromDisk}
+          inlineChatContext={{
+            isVisible,
+            isChangesMode: model.isDiffSurface && !model.isSingleDiff,
+            mdViewMode: model.mdViewMode,
+            markdownRenderMode: model.inlineMarkdownRenderState?.renderMode ?? null,
+            hasCustomEditor: model.activeCustomEditor !== null,
+            fileContent: fileContents[activeFile.id],
+            diffContent: diffContents[activeFile.id]
+          }}
         />
       )}
       <Suspense fallback={<EditorLoadingFallback />}>

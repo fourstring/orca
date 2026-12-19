@@ -261,6 +261,23 @@ export function beginDesktopCoreShutdown(
     structuredAgentSessionShutdown,
     rpcStopAndClear
   ]).then(() => runtime?.closeNotificationDismissals())
+  const inlineChatShutdown = Promise.allSettled([
+    structuredAgentSessionShutdown,
+    rpcStopAndClear
+  ]).then(async () => {
+    const [{ disposeInlineChatService }, { disposeSharedInlineChatDbWorkerClient }] =
+      await Promise.all([
+        import('../inline-chat/inline-chat-service-registry'),
+        import('../inline-chat/db-worker/inline-chat-db-worker-client')
+      ])
+    try {
+      if (runtime) {
+        await disposeInlineChatService(runtime)
+      }
+    } finally {
+      await disposeSharedInlineChatDbWorkerClient()
+    }
+  })
   // Normal quits preserve the detached daemon for warm reattach.
   // Chat agents handed to the daemon need their detach to arrive before the client goes.
   const daemonTeardown = Promise.all([
@@ -289,6 +306,7 @@ export function beginDesktopCoreShutdown(
     { name: 'structured-agent-session', promise: structuredAgentSessionShutdown },
     { name: 'usage-cache', promise: usageCacheFlush },
     { name: 'notification-dismissals', promise: notificationDismissalClose },
+    { name: 'inline-chat', promise: inlineChatShutdown },
     { name: 'stats', promise: statsFlush },
     { name: 'connector-turn-ends', promise: connectorTurnEndsFlush },
     { name: 'bot-memory-history', promise: botMemoryHistoryFlush },

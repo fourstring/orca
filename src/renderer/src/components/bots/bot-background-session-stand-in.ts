@@ -107,8 +107,8 @@ export function botSessionStandIn(
     }
     return splitSessionsElsewhere.has(sessionId)
   }
-  return ({ sessionId, workspaceId, agent }) => {
-    if (!homes.has(workspaceId) || !isStructuredAgentId(agent)) {
+  return ({ sessionId, workspaceId, agent, purpose }) => {
+    if (purpose === 'inline-chat' || !homes.has(workspaceId) || !isStructuredAgentId(agent)) {
       return null
     }
     const isGroupMember = isBotGroupMemberSession(sessionId)

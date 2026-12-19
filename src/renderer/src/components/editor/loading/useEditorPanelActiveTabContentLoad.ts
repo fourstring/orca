@@ -6,7 +6,9 @@ import {
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import { joinGitFilePath } from '@/lib/path'
 import { useAppStore } from '@/store/index'
-import { useAppStoreFields } from '@/store/use-app-store-keys'
+import { appStoreActions } from '@/store/actions'
+import { useAppStoreFields, useAppStoreFieldsWhen } from '@/store/use-app-store-keys'
+import { DIFF_SOURCE_KEY_STORE_FIELDS } from '@/store/slices/inline-chat/inline-chat-store-field-lists'
 import type {
   DiffContent,
   FileContent,
@@ -15,6 +17,7 @@ import type {
 } from './editor-panel-content-types'
 import { isReloadableSingleFileDiffTab } from './editor-panel-diff-reload'
 import type { EditorPanelDiffContentLoader } from './useEditorPanelDiffContentLoader'
+import { diffReadSourceKey } from '../diff/monaco-view/diff-viewer-target-freshness'
 import { useQuickOpenHistoryVisit } from '../panel/use-quick-open-history-visit'
 import {
   getGitDiffEncodingOptions,
@@ -95,6 +98,18 @@ export function useEditorPanelActiveTabContentLoad({
     )
   )
   const selectedDiff = diffContents[selectedConflictReviewFile?.id ?? activeFile?.id ?? '']
+  const sourceKey = useAppStoreFieldsWhen(
+    isChangesMode && activeFile?.mode === 'edit',
+    DIFF_SOURCE_KEY_STORE_FIELDS,
+    (state) =>
+      activeFile
+        ? diffReadSourceKey(
+            { ...state, getKnownWorktreeById: appStoreActions.getKnownWorktreeById },
+            activeFile
+          )
+        : undefined,
+    undefined
+  )
   const hasSelectedDiff = selectedDiff !== undefined
   const needsFileRead = (fileId: string): boolean => {
     const cached = fileContents[fileId]
@@ -111,9 +126,12 @@ export function useEditorPanelActiveTabContentLoad({
     const pendingCurrentEncoding =
       pending !== undefined &&
       pending.generation === diffReadGenerationRef.current[fileId] &&
-      pending.encodingKey === encodingKey
+      pending.encodingKey === encodingKey &&
+      (!sourceKey || pending.sourceKey === sourceKey)
+    const sourceChanged = sourceKey && cached?.loadedSourceKey !== sourceKey
     return Boolean(
-      (!cached || cached.isStale === true || needsEncodingReload) && !pendingCurrentEncoding
+      (!cached || cached.isStale === true || needsEncodingReload || sourceChanged) &&
+      !pendingCurrentEncoding
     )
   }
 
@@ -199,6 +217,8 @@ export function useEditorPanelActiveTabContentLoad({
     encodingKey,
     overviewViewsKey,
     selectedDiff?.encodingKey,
+    selectedDiff?.loadedSourceKey,
+    sourceKey,
     hasSelectedDiff
   ])
 }

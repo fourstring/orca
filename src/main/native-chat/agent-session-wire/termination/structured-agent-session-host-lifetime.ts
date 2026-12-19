@@ -293,7 +293,11 @@ async function detachKeptAgentUnderSerialize(
   sessionId: string
 ): Promise<boolean> {
   const session = context.sessions.get(sessionId)
-  if (!session || !quitKeepsStructuredAgent(sessionId, session.child)) {
+  if (
+    !session ||
+    context.deps.store.getConversation(sessionId)?.purpose === 'inline-chat' ||
+    !quitKeepsStructuredAgent(sessionId, session.child)
+  ) {
     return false
   }
   // A kept agent still reopening has unknown work, so the daemon never idle-stops it.

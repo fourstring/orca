@@ -249,8 +249,10 @@ export function buildBotChatBase(
       ...(link.title ? { title: link.title } : {})
     })
   }
-  const homeRecords = records.filter((record) =>
-    botOfHomeWorkspace([inputs.bot], record.location.workspaceId)
+  const homeRecords = records.filter(
+    (record) =>
+      record.purpose !== 'inline-chat' &&
+      botOfHomeWorkspace([inputs.bot], record.location.workspaceId)
   )
   const chats = new Map<string, BotChatBaseChat>()
   const sessionOfChat = new Map<string, string>()
@@ -292,9 +294,7 @@ export function buildBotChatBase(
       ...inputs.links.map((link) => link.sessionId)
     ])
   ]
-  const sessionByPaneKey = new Map(
-    sessionIds.map((sessionId) => [chatPaneKey(sessionId), sessionId])
-  )
+  const sessionByPaneKey = new Map(sessionIds.map((id) => [chatPaneKey(id), id]))
   // A terminal run's workers go under its own row.
   const runByPaneKey = new Map(
     inputs.runs.flatMap((run) =>
@@ -305,12 +305,11 @@ export function buildBotChatBase(
   )
   const chatOfPaneKey = (paneKey: string): string | null => {
     const sessionId = sessionByPaneKey.get(paneKey)
+    if (sessionId) {
+      return chatOfSession(sessionId)
+    }
     const runChat = runByPaneKey.get(paneKey)
-    return sessionId
-      ? chatOfSession(sessionId)
-      : runChat && terminalChats.has(runChat)
-        ? runChat
-        : null
+    return runChat && terminalChats.has(runChat) ? runChat : null
   }
   const placement = new BotDispatchPlacement(chatOfSession, chatOfPaneKey, {
     orcaSessionIds: sessionIds,

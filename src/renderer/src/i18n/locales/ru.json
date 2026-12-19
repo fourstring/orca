@@ -30610,7 +30610,8 @@
       "pageSearch": "Поиск по этой странице",
       "editorNavigateBack": "Перейти назад",
       "editorNavigateForward": "Перейти вперёд",
-      "editorGoToSymbolInWorkspace": "Перейти к символу в рабочей области"
+      "editorGoToSymbolInWorkspace": "Перейти к символу в рабочей области",
+      "editorOpenInlineChat": "Открыть быстрый чат"
     },
     "group": {
       "browser": "Браузер",
@@ -37108,5 +37109,56 @@
   "forms": {
     "required": "Это обязательное поле.",
     "port": "Введите номер порта от 1 до 65535."
+  },
+  "inlineChat": {
+    "openAction": "Быстрый чат",
+    "openTooltip": "Спросить агента об этом выделении",
+    "shortcutTitle": "Открыть быстрый чат",
+    "shortcutDescription": "Открыть быстрый чат, привязанный к текущему выделению в редакторе",
+    "newThread": "Новая цепочка",
+    "renameThread": "Переименовать цепочку",
+    "renamePlaceholder": "Название цепочки",
+    "deleteThread": "Удалить цепочку",
+    "deleteAnchor": "Удалить якорь",
+    "deleteRefused": "Дождитесь завершения активного хода перед удалением.",
+    "threadCount_one": "{{count}} цепочка",
+    "threadCount_few": "{{count}} цепочки",
+    "threadCount_many": "{{count}} цепочек",
+    "threadCount_other": "{{count}} цепочки",
+    "noThreads": "Быстрых чатов пока нет",
+    "fromCommit": "Из {{sha}}",
+    "close": "Закрыть",
+    "minimize": "Свернуть",
+    "unanchoredBanner": "Этот якорь не удалось сопоставить с текущим файлом.",
+    "foreignWorktreeBanner": "Начат в другом рабочем пространстве. Ответы содержат контекст исходного диалога только для чтения.",
+    "branchInWorkspaceAction": "Создать ветку в этом рабочем пространстве",
+    "noApprovalSupportBadge": "Без подтверждений инструментов",
+    "noApprovalSupportWarning": "Этот агент работает в быстром чате без интерактивных подтверждений инструментов.",
+    "renameLookupTimedOut": "Время поиска переименований истекло. Некоторые старые перемещения файлов могут не отображаться.",
+    "renameLimitExceeded": "Слишком много изменённых файлов для отслеживания всех переименований.",
+    "largeDiffDisabled": "Быстрый чат недоступен для усечённых больших diff.",
+    "drawerTitle": "Быстрые чаты",
+    "anchoredGroup": "Привязанные",
+    "unanchoredGroup": "Отвязанные",
+    "originalDeletedGroup": "Исходный / Удалённые строки",
+    "includeOtherBranchesToggle": "Включить другие ветки",
+    "reanchorAction": "Перепривязать к выделению",
+    "reanchorNoSelectionHint": "Выделите строки в редакторе, чтобы перепривязать этот чат.",
+    "drawerOpenAction": "Открыть",
+    "switchToSideBySideHint": "Переключитесь в режим сравнения рядом, чтобы увидеть встроенную подсветку",
+    "originalPathLabel": "Изначально {{path}}",
+    "reason": {
+      "modifiedInCommit": "Изменено в более позднем коммите",
+      "deletedInCommit": "Удалено в более позднем коммите",
+      "modifiedInWorkingTree": "Изменено в рабочем дереве",
+      "commitMissing": "Исходный коммит недоступен в этом репозитории",
+      "uncommittedModified": "Незафиксированные строки изменились после создания якоря",
+      "folderContentChanged": "Привязанные строки изменились в папке"
+    },
+    "state": {
+      "idle": "Ожидание",
+      "working": "В работе",
+      "waitingApproval": "Ожидает подтверждения"
+    }
   }
 }

@@ -97,6 +97,7 @@ import { CLIENT_UI_METHODS } from './client-state/client-ui'
 import { WINDOW_OWNERSHIP_METHODS } from './window-ownership/window-ownership'
 import { AGENT_LAUNCH_METHODS } from './agent-launch/agent-launch'
 import { NATIVE_CHAT_METHODS } from './native-chat/native-chat'
+import { INLINE_CHAT_METHODS } from './inline-chat/inline-chat-methods'
 
 const CORE_RPC_METHODS = [
   ...EAGER_CORE_RPC_METHODS,
@@ -200,7 +201,8 @@ const SERVICE_RPC_METHODS = [
   ...TERMINAL_DAEMON_METHODS,
   ...CLIENT_UI_METHODS,
   ...WINDOW_OWNERSHIP_METHODS,
-  ...NATIVE_CHAT_METHODS
+  ...NATIVE_CHAT_METHODS,
+  ...INLINE_CHAT_METHODS
 ] as const
 
 type ConcatMethods<A extends readonly unknown[], B extends readonly unknown[]> = readonly [

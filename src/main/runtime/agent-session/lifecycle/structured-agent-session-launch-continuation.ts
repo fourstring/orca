@@ -49,7 +49,9 @@ export type StructuredAgentSessionLaunchContinuationDeps = {
     'adoptCrashCuts' | 'continueAfterRestart' | 'passOverAutomatic' | 'list' | 'listFailures'
   >
   store: Pick<AgentSessionRecordStore, 'listHeldSessionIds' | 'replacedRuntime'> &
-    Partial<Pick<AgentSessionRecordStore, 'isSessionExplicitlyClosed' | 'readOnly'>>
+    Partial<
+      Pick<AgentSessionRecordStore, 'isSessionExplicitlyClosed' | 'readOnly' | 'getConversation'>
+    >
   /** When this process started: what settlement wrote since then is this start's reading of the crash. */
   startedAt: number
   /** When the run that just ended started; undefined when no earlier run left a record, null when
@@ -63,11 +65,14 @@ export type StructuredAgentSessionLaunchContinuationDeps = {
   rebindKeptAgent?: (sessionId: string) => Promise<KeptAgentRebind>
 }
 
-function isExplicitlyClosedSession(
+function isNonResumableSession(
   store: StructuredAgentSessionLaunchContinuationDeps['store'],
   sessionId: string
 ): boolean {
-  return store.readOnly !== true && store.isSessionExplicitlyClosed?.(sessionId) === true
+  return (
+    (store.readOnly !== true && store.isSessionExplicitlyClosed?.(sessionId) === true) ||
+    store.getConversation?.(sessionId)?.purpose === 'inline-chat'
+  )
 }
 
 /** Reattaches are cheap (no agent starts), but a burst of them still shares the startup. */
@@ -105,7 +110,7 @@ export async function continueStructuredAgentSessionsAtLaunch(
         const replaced = deps.store.replacedRuntime(sessionId)
         return held.has(sessionId) &&
           replaced?.runtime &&
-          !isExplicitlyClosedSession(deps.store, sessionId)
+          !isNonResumableSession(deps.store, sessionId)
           ? [{ sessionId, crashedRuntime: replaced.runtime }]
           : []
       })
@@ -133,7 +138,7 @@ async function continueColdChats(
       (sessionId) =>
         !kept.has(sessionId) &&
         !finished.has(sessionId) &&
-        !isExplicitlyClosedSession(deps.store, sessionId) &&
+        !isNonResumableSession(deps.store, sessionId) &&
         deps.store.replacedRuntime(sessionId)?.runtime !== undefined
     )
   const offers = async () => [
@@ -230,7 +235,7 @@ export function structuredAgentSessionLaunchContinuationDeps(
           // Held chats whose run may still be going; each relayed run asks only its daemon start.
           const held = host.deps.store
             .listHeldSessionIds()
-            .filter((sessionId) => !isExplicitlyClosedSession(host.deps.store, sessionId))
+            .filter((sessionId) => !isNonResumableSession(host.deps.store, sessionId))
           const verdicts = await Promise.all(
             held.map(async (sessionId) => {
               const record = host.deps.store.getRecord(sessionId)

@@ -32,35 +32,41 @@ import {
   formatSelectedHtmlSuperscriptLinkStatus,
   getSelectedHtmlSuperscriptLinkStatus
 } from '../links/rich-markdown-selected-link-actions'
-import type { RichMarkdownEditorProps } from './rich-markdown-editor-props'
+import {
+  buildRichMarkdownAgentSelectionOptions,
+  useRichMarkdownInlineChatAnchors,
+  type RichMarkdownEditorProps
+} from '@/components/inline-chat/surfaces/use-rich-markdown-anchors'
+import { useRichMarkdownAgentSelection } from '../../agent-selection/install-editor-selection-agent-actions'
 import { useTranslate } from '@/i18n/use-translate'
 import { appStoreActions } from '@/store/actions'
 
-export default function RichMarkdownEditor({
-  fileId,
-  viewStateId,
-  content,
-  filePath,
-  worktreeId,
-  externalSshTargetId,
-  runtimeEnvironmentId,
-  operationProvenance,
-  scrollCacheKey,
-  onContentChange,
-  onDirtyStateHint,
-  onSave,
-  onOpenDocLink,
-  markdownDocuments,
-  showTableOfContents = false,
-  onCloseTableOfContents,
-  markdownAnnotationsEnabled = false,
-  markdownAnnotationFilePath,
-  markdownSourceLineOffset = 0,
-  markdownReviewContent = content,
-  headerSlot,
-  pendingAnchor = null,
-  onPendingAnchorSettled
-}: RichMarkdownEditorProps): React.JSX.Element {
+export default function RichMarkdownEditor(props: RichMarkdownEditorProps): React.JSX.Element {
+  const {
+    fileId,
+    viewStateId,
+    content,
+    filePath,
+    worktreeId,
+    externalSshTargetId,
+    runtimeEnvironmentId,
+    operationProvenance,
+    scrollCacheKey,
+    onContentChange,
+    onDirtyStateHint,
+    onSave,
+    onOpenDocLink,
+    markdownDocuments,
+    showTableOfContents = false,
+    onCloseTableOfContents,
+    markdownAnnotationsEnabled = false,
+    markdownAnnotationFilePath,
+    markdownSourceLineOffset = 0,
+    markdownReviewContent = content,
+    headerSlot,
+    pendingAnchor = null,
+    onPendingAnchorSettled
+  } = props
   const t = useTranslate()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const richMarkdownSpellcheckEnabled = useAppStoreKey(
@@ -69,17 +75,19 @@ export default function RichMarkdownEditor({
   )
   const runtimeTarget = useFileOwnerRuntimeTarget(worktreeId, runtimeEnvironmentId)
   const editorFontZoomLevel = useAppStoreKey('editorFontZoomLevel')
-  const activateMarkdownLink = appStoreActions.activateMarkdownLink
+  const {
+    activateMarkdownLink,
+    addDiffComment,
+    deleteDiffComment,
+    updateDiffComment,
+    clearDeliveredDiffComments
+  } = appStoreActions
   // One read: the stable notes array and the copy it belongs to; filter below so unrelated writes don't invalidate.
   const noteSource = { runtimeEnvironmentId, externalSshTargetId, operationProvenance }
   const { owner: commentOwner, comments: allDiffComments } = useDiffCommentView(
     worktreeId,
     noteSource
   )
-  const addDiffComment = appStoreActions.addDiffComment
-  const deleteDiffComment = appStoreActions.deleteDiffComment
-  const updateDiffComment = appStoreActions.updateDiffComment
-  const clearDeliveredDiffComments = appStoreActions.clearDeliveredDiffComments
   const { codec, htmlSuperscriptLinkContext, worktreeRoot } = useRichMarkdownSuperscriptLinkSetup({
     filePath,
     runtimeEnvironmentId,
@@ -143,12 +151,7 @@ export default function RichMarkdownEditor({
     worktreeRoot
   })
 
-  const {
-    serializeTimerRef,
-    pendingEditGenerationRef,
-    flushPendingSerialization,
-    flushOnFocusLeave
-  } = useRichMarkdownPendingSerialization({
+  const pending = useRichMarkdownPendingSerialization({
     fileId,
     editorRef,
     lastCommittedMarkdownRef,
@@ -193,13 +196,13 @@ export default function RichMarkdownEditor({
     typedEmptyOrderedListMarkerRef,
     cancelAutoFocusRef,
     fileId,
-    serializeTimerRef,
-    pendingEditGenerationRef,
+    serializeTimerRef: pending.serializeTimerRef,
+    pendingEditGenerationRef: pending.pendingEditGenerationRef,
     isInitializingRef,
     isApplyingProgrammaticUpdateRef,
     markdownCommentsRef: review.markdownCommentsRef,
     markdownSourceLineOffsetRef: review.markdownSourceLineOffsetRef,
-    flushPendingSerialization,
+    flushPendingSerialization: pending.flushPendingSerialization,
     openSearchRef,
     openAnnotationPopoverRef,
     syncAnnotationTarget: review.syncAnnotationTarget,
@@ -238,18 +241,19 @@ export default function RichMarkdownEditor({
   const autoFocusTarget = { editor, rootRef, cancelAutoFocusRef }
   useRichMarkdownPendingFocus({ ...autoFocusTarget, fileId, viewStateId, worktreeId })
   useRichMarkdownPendingAnchor({ ...autoFocusTarget, pendingAnchor, onPendingAnchorSettled })
-
   // useEditor does not rerender per transaction; subscribe to citation selection so aria status follows NodeSelections.
   const selectedCitationStatus = useEditorState({
     editor,
-    selector: (snapshot) =>
-      getSelectedHtmlSuperscriptLinkStatus(snapshot.editor, htmlSuperscriptLinkContext)
+    selector: (s) => getSelectedHtmlSuperscriptLinkStatus(s.editor, htmlSuperscriptLinkContext)
   })
   useRichMarkdownSpellcheckAttribute(editor, richMarkdownSpellcheckEnabled)
-
   useEditorScrollRestore(scrollContainerRef, scrollCacheKey, editor)
-
   useModifierHeldClass(rootRef, isMac)
+  useRichMarkdownAgentSelection(
+    editor,
+    rootElement,
+    buildRichMarkdownAgentSelectionOptions(props, review, markdownReviewContent, pending)
+  )
 
   useRichMarkdownReviewEditorEffects({
     canAnnotateRichMarkdown: review.canAnnotateRichMarkdown,
@@ -277,24 +281,24 @@ export default function RichMarkdownEditor({
     markdownDocuments,
     rootRef,
     runtimeTarget,
-    serializeTimerRef,
-    pendingEditGenerationRef,
+    serializeTimerRef: pending.serializeTimerRef,
+    pendingEditGenerationRef: pending.pendingEditGenerationRef,
     slashMenuSetter: menu.setSlashMenu,
     worktreeId,
     worktreeRoot
   })
 
+  useRichMarkdownInlineChatAnchors(editor, scrollContainerRef, props, pending.serializeTimerRef)
+
   const handleLocalImagePick = useLocalImagePick(editor, filePath, worktreeId, runtimeEnvironmentId)
-  const {
-    handleLinkSave,
-    handleLinkRemove,
-    handleLinkEditCancel,
-    handleLinkCopy,
-    toggleLinkFromToolbar,
-    cancelHoverBubble,
-    onBubblePointerEnter,
-    onBubblePointerLeave
-  } = useLinkBubble(editor, rootRef, linkBubble, isEditingLink, setLinkBubble, setIsEditingLink)
+  const linkBubbleCtrl = useLinkBubble(
+    editor,
+    rootRef,
+    linkBubble,
+    isEditingLink,
+    setLinkBubble,
+    setIsEditingLink
+  )
 
   useEffect(() => {
     return window.api.ui.onRichMarkdownContextCommand((payload) => {
@@ -310,11 +314,11 @@ export default function RichMarkdownEditor({
       runRichMarkdownContextCommand({
         payload,
         editor: ed,
-        toggleLink: toggleLinkFromToolbar,
+        toggleLink: linkBubbleCtrl.toggleLinkFromToolbar,
         pickImage: handleLocalImagePick
       })
     })
-  }, [handleLocalImagePick, toggleLinkFromToolbar])
+  }, [handleLocalImagePick, linkBubbleCtrl.toggleLinkFromToolbar])
 
   const search = useRichMarkdownSearch({ editor, rootRef, scrollContainerRef })
   // Refresh callbacks before paint so ProseMirror handlers cannot observe a passive-effect delay.
@@ -336,7 +340,7 @@ export default function RichMarkdownEditor({
       editorFontZoomLevel={editorFontZoomLevel}
       rootElement={rootElement}
       rootRef={setRootElement}
-      onFocusLeave={flushOnFocusLeave}
+      onFocusLeave={pending.flushOnFocusLeave}
       scrollContainerRef={scrollContainerRef}
       scrollContainerCallbackRef={bindContainer}
       headerSlot={headerSlot}
@@ -376,30 +380,25 @@ export default function RichMarkdownEditor({
       }
       linkBubbleOwnerId={codec.transport.key}
       linkBubbleActions={{
-        dismissLinkBubble: () => {
-          cancelHoverBubble()
-          setLinkBubble(null)
+        ...linkBubbleCtrl,
+        dismissLinkBubble: () => (
+          linkBubbleCtrl.cancelHoverBubble(),
+          setLinkBubble(null),
           setIsEditingLink(false)
-        },
-        handleLinkSave,
-        handleLinkRemove,
-        handleLinkEditCancel,
-        handleLinkCopy,
-        onBubblePointerEnter,
-        onBubblePointerLeave,
+        ),
         setIsEditingLink
       }}
-      onToggleLink={toggleLinkFromToolbar}
+      onToggleLink={linkBubbleCtrl.toggleLinkFromToolbar}
       onImagePick={handleLocalImagePick}
       onEmojiPick={menu.openEmojiMenu}
       onCloseEmojiMenu={() => menu.setEmojiMenu(null)}
       onCloseSlashMenu={() => menu.setSlashMenu(null)}
       onCloseDocLinkMenu={() => menu.setDocLinkMenu(null)}
       onOpenAnnotationPopover={review.openAnnotationPopover}
-      onCancelAnnotationPopover={() => {
-        review.setAnnotationPopover(null)
+      onCancelAnnotationPopover={() => (
+        review.setAnnotationPopover(null),
         review.clearAnnotationHighlight()
-      }}
+      )}
       onSubmitAnnotation={review.submitAnnotation}
       onCopyReviewNotes={() => void review.handleCopyMarkdownReviewNotes()}
       onCopyReviewNote={(note) => void review.handleCopyMarkdownReviewNote(note)}

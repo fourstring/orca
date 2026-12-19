@@ -102,7 +102,8 @@ function readOrcaJournalHeader(
   } catch {
     return null
   }
-  const provider = parsedRecord ? extractString(parsedRecord.provider) : null
+  const provider =
+    parsedRecord?.purpose !== 'inline-chat' ? extractString(parsedRecord?.provider) : null
   if (!parsedRecord || !provider || !isAiVaultAgent(provider)) {
     return null
   }

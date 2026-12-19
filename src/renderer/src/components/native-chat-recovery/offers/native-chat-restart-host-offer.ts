@@ -2,6 +2,8 @@ import { callStructuredAgentSession } from '@/runtime/native-chat/requests/struc
 import { RuntimeRpcCallError } from '@/runtime/rpc/calls/runtime-rpc-result'
 import type { RuntimeClientTarget } from '../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
 import { executionHostIdForStructuredTarget } from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
+import { getStructuredAgentSessionStatusFeed } from '@/runtime/native-chat/status/structured-agent-session-status-feed'
+import { unsentResumeIds, type ResumeRun } from '../runs/native-chat-resume-run'
 import type { ResumeCandidate, ResumeFailure } from '../tree/native-chat-resume-on-restart-grouping'
 import { resumeFailureRetryable } from '../failures/native-chat-resume-failure-guidance'
 export type HostOfferRead = {
@@ -30,16 +32,70 @@ export type NativeChatRestartOffer = Readonly<{
 
 export const EMPTY: NativeChatRestartOffer = { candidates: [], failed: [], listedAt: 0 }
 
+export function isInlineChatSessionOnTarget(
+  target: RuntimeClientTarget,
+  sessionId: string
+): boolean {
+  return (
+    getStructuredAgentSessionStatusFeed(target)?.getSnapshot().get(sessionId)?.purpose ===
+    'inline-chat'
+  )
+}
+
+export function excludeInlineChatRows<T extends { sessionId: string }>(
+  target: RuntimeClientTarget,
+  rows: readonly T[]
+): T[] {
+  return rows.filter((entry) => !isInlineChatSessionOnTarget(target, entry.sessionId))
+}
+
+export function excludeInlineChatRestartOffer<
+  T extends Pick<NativeChatRestartOffer, 'candidates' | 'failed'>
+>(target: RuntimeClientTarget, answer: T): T {
+  const candidates = excludeInlineChatRows(target, answer.candidates)
+  const failed = excludeInlineChatRows(target, answer.failed)
+  return candidates.length === answer.candidates.length && failed.length === answer.failed.length
+    ? answer
+    : { ...answer, candidates, failed }
+}
+
+export function resolveRestartContinueSelection(
+  target: RuntimeClientTarget,
+  offer: NativeChatRestartOffer,
+  run: ResumeRun | null,
+  sessionIds: readonly string[],
+  took?: NativeChatRestartOffer['candidates']
+): { requested: readonly string[]; candidates: readonly ResumeCandidate[] } {
+  const allowedIds = sessionIds.filter((id) => !isInlineChatSessionOnTarget(target, id))
+  if (took !== undefined) {
+    return {
+      requested: [...new Set(allowedIds)],
+      candidates: excludeInlineChatRows(target, took)
+    }
+  }
+  const rows = resumableRows(offer)
+  const requested = unsentResumeIds(run, allowedIds).filter((sessionId) => rows.has(sessionId))
+  return {
+    requested,
+    candidates: requested.flatMap((sessionId) => rows.get(sessionId) ?? [])
+  }
+}
+
 export function restartOfferOnTarget(
   answer: NativeChatRestartOffer,
   target: RuntimeClientTarget
 ): NativeChatRestartOffer {
+  const filtered = excludeInlineChatRestartOffer(target, answer)
   if (target.kind === 'local') {
-    return answer
+    return filtered
   }
   const onThisHost = <T extends ResumeCandidate>(rows: readonly T[]): T[] =>
     rows.map((row) => ({ ...row, executionHostId: executionHostIdForStructuredTarget(target) }))
-  return { ...answer, candidates: onThisHost(answer.candidates), failed: onThisHost(answer.failed) }
+  return {
+    ...filtered,
+    candidates: onThisHost(filtered.candidates),
+    failed: onThisHost(filtered.failed)
+  }
 }
 
 /** What a person's resume can send: offers, and failures a retry could help (the toast's rule). A
@@ -100,9 +156,12 @@ export async function readRestartHostLaunchTaken(
       'agentSession.restartLaunchSettled',
       { until: 'taken' }
     )
+    if (!Array.isArray(answer.sessions)) {
+      return []
+    }
     // SAFETY: the host is the single writer of these rows, as for restartResumable.
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: see above.
-    return Array.isArray(answer.sessions) ? (answer.sessions as ResumeCandidate[]) : []
+    return excludeInlineChatRows(target, answer.sessions as ResumeCandidate[])
   } catch (error) {
     // Any other failure still comes from a host that continues on its own; continuing here too would repeat it.
     return error instanceof RuntimeRpcCallError && error.code === 'method_not_found'

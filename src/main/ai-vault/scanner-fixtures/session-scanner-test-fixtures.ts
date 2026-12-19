@@ -1,5 +1,11 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { structuredAgentSessionTabId } from '../../../shared/agent-session/view/structured-agent-session-projection'
+import { makeTabReserveRequest } from '../../inline-chat/inline-chat-turn-context.test-fixture'
+import { assertAllCleanupViewsUnverified } from '../../inline-chat/inline-chat-uncommitted-promoter.test-fixture'
+import * as restRig from '../../native-chat/agent-session-wire/host/testing/structured-agent-session-rest-test-rig.test-fixture'
+import { agentSessionTabIndexMayHold } from '../../runtime/agent-session/records/agent-session-tab-index-holds'
+import { JOURNAL_DOMAIN_SCHEMA_001 } from '../../native-chat/agent-session-journal/database/journal-domain-schema-001'
 import Database from '../../sqlite/sync-database'
 
 export async function writeOpenCode2SqliteFixture(root: string): Promise<string> {
@@ -285,4 +291,26 @@ export async function writeJcodeSessionFixture(
       ]
     })
   )
+}
+
+export function openPreallocatedWalDomainDb(dbPath: string): Database {
+  const db = new Database(dbPath)
+  db.exec(JOURNAL_DOMAIN_SCHEMA_001)
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0')
+  const insert = db.prepare('INSERT INTO agent_session_records VALUES (?, ?)')
+  for (let i = 0; i < 40; i += 1) {
+    insert.run(`prealloc-${i}`, JSON.stringify({ pad: 'x'.repeat(1_500), i }))
+  }
+  db.exec('PRAGMA wal_checkpoint(PASSIVE); DELETE FROM agent_session_records')
+  return db
+}
+
+export const R14_TAB_FIXTURE = {
+  req: makeTabReserveRequest,
+  refusal: restRig.tabRefusalOf,
+  taken: restRig.TAB_ID_TAKEN,
+  encodeHold: restRig.encodeCleanupHoldRecord,
+  mayHold: agentSessionTabIndexMayHold,
+  unverified: assertAllCleanupViewsUnverified,
+  derivedTab: structuredAgentSessionTabId
 }

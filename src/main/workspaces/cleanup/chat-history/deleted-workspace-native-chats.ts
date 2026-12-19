@@ -36,6 +36,7 @@ export function classifyNativeChatForSweep(
 ): NativeChatSweepClassification {
   const { location } = record
   if (
+    record.purpose === 'inline-chat' ||
     normalizeExecutionHostId(location.executionHostId) !== LOCAL_EXECUTION_HOST_ID ||
     location.wslDistro !== null
   ) {
@@ -95,7 +96,9 @@ export function nativeWorkspaceChats(
  */
 export function listHostNativeChats(): AgentSessionRecord[] {
   const store = getStructuredAgentSessionHost()?.deps.store
-  return store && !store.readOnly ? store.listRecords() : []
+  return store && !store.readOnly
+    ? store.listRecords().filter((record) => record.purpose !== 'inline-chat')
+    : []
 }
 
 export type OrcaChatDeletionObserver = {
@@ -115,7 +118,7 @@ export async function forgetHostNativeChats(
 ): Promise<ChatHistorySweepResult> {
   const result: ChatHistorySweepResult = { deleted: 0, failed: 0, freedBytes: 0 }
   for (const chat of [...chats].sort((left, right) => right.createdAt - left.createdAt)) {
-    if (!(await shouldForget(chat))) {
+    if (chat.purpose === 'inline-chat' || !(await shouldForget(chat))) {
       continue
     }
     const host = getStructuredAgentSessionHost()
@@ -128,14 +131,23 @@ export async function forgetHostNativeChats(
       forgotten = await host.serialize(sessionId, async () => {
         // Any history read opens the conversation, so an open one may be on screen. A worker that
         // still owes a dispatch is settled through its record, so it stays until that is done.
-        if (host.hasSession(sessionId) || host.deps.hasOpenDispatch?.(chat)) {
+        if (
+          host.hasSession(sessionId) ||
+          host.deps.hasOpenDispatch?.(chat) ||
+          host.deps.store.getRecord?.(sessionId)?.purpose === 'inline-chat'
+        ) {
           return false
         }
         const tabShown = host.isSessionTabVisible(sessionId)
         let deleted: boolean | 'uncopied'
         try {
           deleted = await host.deps.store.forgetIdleChat(
-            { sessionId, location, idleBefore: Date.now() - WORKSPACE_CLEANUP_RULE_GRACE_MS },
+            {
+              sessionId,
+              location,
+              idleBefore: Date.now() - WORKSPACE_CLEANUP_RULE_GRACE_MS,
+              purposePolicy: 'exclude-inline-chat'
+            },
             () => shouldForget(chat),
             observer ? () => observer.started(sessionId) : undefined
           )

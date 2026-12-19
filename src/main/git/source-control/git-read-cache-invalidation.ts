@@ -21,6 +21,8 @@ import {
   NUMSTAT_CACHE_LIMITS,
   SettledDiffCache
 } from './settled-diff-cache'
+import { invalidateInlineChatAnchorResolverCaches } from '../../inline-chat/inline-chat-anchor-cache'
+import { invalidateInlineChatRepoIdentityCache } from '../../inline-chat/inline-chat-repo-identity'
 
 export const gitDiffReadDedupe = new InFlightPromiseDedupe<GitDiffResult>()
 
@@ -44,6 +46,8 @@ export function invalidateGitReadCaches(): void {
   clearSubmodulePathsCache()
   invalidateMutableGitCatFileBatchWorkers()
   resolvedUpstreamNameCache.clear()
+  invalidateInlineChatRepoIdentityCache()
+  invalidateInlineChatAnchorResolverCaches()
 }
 
 // A change made outside Orca: later status reads must neither join a read begun before it nor reuse its line counts.
@@ -52,6 +56,8 @@ export function invalidateGitStatusReads(worktreePaths: readonly string[] | null
   if (worktreePaths === null) {
     statusReadLeaseOwner.invalidate()
     clearGitStatusLineStatsCache()
+    invalidateInlineChatRepoIdentityCache()
+    invalidateInlineChatAnchorResolverCaches()
     return
   }
   for (const worktreePath of worktreePaths) {
@@ -61,7 +67,9 @@ export function invalidateGitStatusReads(worktreePaths: readonly string[] | null
     clearGitStatusLineStatsCacheKeysWhere(forPath)
     // Also fences a first native count still in flight, which has no cache entry yet.
     clearGitStatusLineStatsCacheKey(getStatusLineStatsCacheKey(worktreePath))
+    invalidateInlineChatRepoIdentityCache(worktreePath)
   }
+  invalidateInlineChatAnchorResolverCaches(worktreePaths)
 }
 
 export async function runWithGitReadCacheInvalidation<T>(run: () => Promise<T>): Promise<T> {

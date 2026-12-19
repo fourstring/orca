@@ -36,6 +36,13 @@ import {
 
 import { createStructuredAgentSessionLogger } from '../structured-agent-session-logger'
 import { codexProviderHandle } from '../../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
+import { encodeAgentSessionRecord } from '../../../../../shared/agent-session/lifecycle/records/agent-session-record-stored-form'
+import {
+  agentSessionLeaseFixture,
+  agentSessionRecordFixture
+} from '../../../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
+import { isAgentSessionRefusalError } from '../../../../../shared/agent-session/failures/agent-session-wire-refusals'
+import { LOCAL_EXECUTION_HOST_ID } from '../../../../../shared/execution-host/execution-host'
 
 export const REST_TEST_CALLER = { callerKey: 'client-1' }
 
@@ -135,6 +142,35 @@ export function collectSubscriber(): {
   return { events, emit: (event) => events.push(event) }
 }
 
+function isWindowsTransientRmError(error: unknown): boolean {
+  if (
+    process.platform !== 'win32' ||
+    typeof error !== 'object' ||
+    error === null ||
+    !('code' in error)
+  ) {
+    return false
+  }
+  return error.code === 'EBUSY' || error.code === 'EPERM' || error.code === 'ENOTEMPTY'
+}
+
+async function removeRestTestRoot(root: string): Promise<void> {
+  try {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  } catch (error) {
+    if (!isWindowsTransientRmError(error) || vi.isFakeTimers()) {
+      throw error
+    }
+    // Bun's fs/promises.rm ignores maxRetries on Windows EBUSY while SQLite worker handles finish releasing.
+    await vi.waitFor(
+      async () => {
+        await rm(root, { recursive: true, force: true })
+      },
+      { timeout: 5_000, interval: 50 }
+    )
+  }
+}
+
 export async function createRestTestRig(
   deps: Partial<StructuredAgentSessionHostDeps> = {}
 ): Promise<RestTestRig> {
@@ -218,8 +254,9 @@ export async function createRestTestRig(
     },
     dispose: async () => {
       await rig.host.flushAllStreamedEvents().catch(() => undefined)
+      await rig.host.drainStatusWrites().catch(() => undefined)
       await closeTestAgentSessionRecordStores()
-      await rm(root, { recursive: true, force: true })
+      await removeRestTestRoot(root)
     }
   }
   rig.host.subscribeStatus({ id: 'status', emit: (event) => statusEvents.push(event) })
@@ -245,4 +282,38 @@ export function sweepOnce(host: StructuredAgentSessionHost): Promise<void> {
 
 export function sweepTicks(count = 6): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, SWEEP_INTERVAL_MS * count))
+}
+
+export const encodeCleanupHoldRecord = (
+  id: string,
+  workspaceId: string,
+  wslDistro: string | null,
+  badFence = false
+): string =>
+  JSON.stringify(
+    encodeAgentSessionRecord({
+      ...agentSessionRecordFixture(
+        agentSessionLeaseFixture({ sessionId: id, ...(badFence ? { minimumNextFence: -1 } : {}) })
+      ),
+      sessionId: id,
+      location: {
+        executionHostId: LOCAL_EXECUTION_HOST_ID,
+        wslDistro,
+        workspaceId,
+        workspaceKind: 'git-worktree'
+      }
+    })
+  )
+
+export const TAB_ID_TAKEN = 'agent_session_conflict:tabIdTaken'
+
+export const tabRefusalOf = async (run: () => unknown): Promise<string | null> => {
+  try {
+    await run()
+    return null
+  } catch (error) {
+    return isAgentSessionRefusalError(error)
+      ? `${error.refusal.code}:${String(error.refusal.details?.reason)}`
+      : String(error)
+  }
 }

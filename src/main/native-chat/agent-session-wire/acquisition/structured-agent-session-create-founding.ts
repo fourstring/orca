@@ -9,6 +9,7 @@ import { CommandReceiptExistsError } from '../../agent-session-journal/writing/c
 
 import { readForkHydration } from './agent-session-fork-founding'
 
+import { isAgentSessionPurpose } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import { agentSessionConversationView } from '../../../../shared/agent-session/lifecycle/leases/agent-session-conversation-view'
 
 import { isFloatingWorkspaceId } from '../../../../shared/workspace/identity/floating-workspace-worktree'
@@ -69,7 +70,11 @@ export async function foundConversation(
   const { store } = deps
   const sessionId = params.envelope.sessionId
   const prior = store.getRecord(sessionId)
-  if (params.envelope.expectedRuntimeFence !== null || params.agent !== params.provider) {
+  if (
+    params.envelope.expectedRuntimeFence !== null ||
+    params.agent !== params.provider ||
+    (params.purpose !== undefined && !isAgentSessionPurpose(params.purpose))
+  ) {
     return {
       ok: false,
       refusal: refuse(
@@ -252,18 +257,16 @@ export async function foundConversation(
         if (!sent.ok) {
           return sent
         }
+      } else if (params.fork && installation) {
+        const preparedFork = installation
+        await params.fork.withAdmission(() =>
+          session.journal.write({ kind: 'fork-install' }, () => ({
+            receipt: store.founding.receipt(request),
+            forkInstall: preparedFork
+          }))
+        )
       } else {
-        if (params.fork && installation) {
-          const preparedFork = installation
-          await params.fork.withAdmission(() =>
-            session.journal.write({ kind: 'fork-install' }, () => ({
-              receipt: store.founding.receipt(request),
-              forkInstall: preparedFork
-            }))
-          )
-        } else {
-          await store.founding.commit(request)
-        }
+        await store.founding.commit(request)
       }
       committed = true
       await copyForkedChatScratch(deps, params.fork, sessionId)

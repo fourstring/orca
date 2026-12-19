@@ -26,6 +26,10 @@ export function EditorMarkdownFileSurface({
   viewStateScopeId,
   editorViewStateKey,
   currentContent,
+  baselineContent,
+  inlineChatBaselineText,
+  inlineChatDisabled = false,
+  inlineChatRequireProvenLiveDraft = false,
   mdViewMode,
   inlineMarkdownRenderState,
   showMarkdownTableOfContents,
@@ -42,6 +46,10 @@ export function EditorMarkdownFileSurface({
   viewStateScopeId: string
   editorViewStateKey: string
   currentContent: string
+  baselineContent?: string
+  inlineChatBaselineText?: string | null
+  inlineChatDisabled?: boolean
+  inlineChatRequireProvenLiveDraft?: boolean
   mdViewMode: MarkdownViewMode
   inlineMarkdownRenderState: MarkdownRenderState | null
   showMarkdownTableOfContents: boolean
@@ -54,6 +62,8 @@ export function EditorMarkdownFileSurface({
   handleDirtyStateHint: (dirty: boolean) => void
   monacoEditor: React.JSX.Element
 }): React.JSX.Element {
+  const effectiveBaseline =
+    inlineChatBaselineText !== undefined ? (inlineChatBaselineText ?? undefined) : baselineContent
   const t = useTranslate()
   const setSizeOverride = appStoreActions.setMarkdownRichModeSizeOverride
   const pendingAnchor = usePendingMarkdownAnchor(
@@ -157,6 +167,9 @@ export function EditorMarkdownFileSurface({
                 frontMatter ? getMarkdownSourceLineOffset(frontMatter.raw) : 0
               }
               markdownReviewContent={currentContent}
+              baselineContent={effectiveBaseline}
+              inlineChatDisabled={inlineChatDisabled}
+              inlineChatRequireProvenLiveDraft={inlineChatRequireProvenLiveDraft}
               pendingAnchor={pendingAnchor}
               onPendingAnchorSettled={settlePendingAnchor}
               // Place frontmatter below the toolbar to keep formatting controls at the top.
@@ -192,6 +205,11 @@ export function EditorMarkdownFileSurface({
             content={currentContent}
             filePath={activeFile.filePath}
             sourceFileId={activeFile.id}
+            inlineChatFileId={activeFile.id}
+            inlineChatViewStateId={viewStateScopeId}
+            inlineChatBaselineText={effectiveBaseline ?? null}
+            inlineChatDisabled={inlineChatDisabled}
+            inlineChatRequireProvenLiveDraft={inlineChatRequireProvenLiveDraft}
             sourceWorktreeId={activeFile.worktreeId}
             sourceRelativePath={activeFile.relativePath}
             sourceRuntimeEnvironmentId={activeFile.runtimeEnvironmentId}

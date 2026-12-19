@@ -1,6 +1,7 @@
 import type { RuntimeStore } from '../../runtime/construction/runtime-store-contract'
 import type { PRInfo } from '../../../shared/github/pull-requests/pull-request-types'
 import type { PRCacheView } from '../../../shared/sidebar-list/feed-facts/workspace-review-facts'
+import { createWorkspaceCleanupCheckoutIndex } from '../../workspaces/cleanup/workspace-cleanup-checkout-identity'
 import type {
   WorkspaceCleanupAutomationRunLookup,
   WorkspaceCleanupCandidate,
@@ -198,6 +199,10 @@ async function scanLocalRepoWorkspaces(
   } = args
   const { repo, route, mergedWorktrees, candidateWorktrees, localGitOptions, targetWorktreeIds } =
     discovered
+  const skipGitWorktrees = createWorkspaceCleanupCheckoutIndex(
+    [...skipGitWorktreeIds].map((id) => ({ id, value: id })),
+    { hostId: route.hostId }
+  )
   // Discover all targeted/full-list rows upfront so progress does not stay near 100%.
   const reportDiscoveredUpfront = targetWorktreeIds !== undefined || includeAllWorkspaces
   if (reportDiscoveredUpfront && candidateWorktrees.length > 0) {
@@ -271,7 +276,7 @@ async function scanLocalRepoWorkspaces(
         prCache,
         // Defer Git for active rows during fleet scans; forced removal preflight and prunable rows read fresh evidence.
         skipGit:
-          skipGitWorktreeIds.has(worktreeWithActivity.id) ||
+          skipGitWorktrees.hasUniqueMatch(worktreeWithActivity.id) ||
           (!isInactive && !worktreeWithActivity.prunable),
         forceGitCheck: Boolean(targetWorktreeIds),
         findAutomationRun,

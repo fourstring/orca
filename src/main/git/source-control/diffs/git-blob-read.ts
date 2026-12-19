@@ -1,8 +1,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { isRasterImagePath } from '../../../../shared/file-preview/file-preview-kind'
 import { isBinaryBuffer } from '../../../../shared/file-preview/binary-buffer'
-import { isMissingGitBlobPath } from '../../../../shared/git/diff/git-blob-absence'
-import { readGitCommandFailureStderr } from '../../../../shared/git/commands/git-command-failure-text'
+import { normalizeInlineChatContent } from '../../../../shared/inline-chat/inline-chat-path-validation'
 
 import {
   type GitRuntimeOptions,
@@ -14,18 +13,27 @@ import { gitExecFileAsyncBuffer } from '../../command-runner/git-exec-file'
 import { offlineGitEnv } from '../../command-runner/git-environment/git-process-env'
 import { isMaxBufferOverflowError } from '../../command-runner/process-capture/max-buffer-overflow'
 import { MAX_GIT_SHOW_BYTES } from '../git-show-max-bytes'
-import { gitReportedPath, literalPathspec } from '../git-pathspec'
+import { gitReportedPath } from '../git-pathspec'
 import { hasTextconvDriver, isImageOrPdfPreviewPath } from './textconv-driver'
 import type { GitDiffEncodingOptions } from '../../../../shared/git/diff/git-diff-encoding'
 import { diskSignatureOfUtf8 } from '../../../filesystem/local-file-io/utf8-disk-signature'
 import { decodeGitDiffUtf16Text, decodeLegacyGitDiffText } from './git-diff-text-encoding'
 import { tryReadGitBlobFromBatchPool } from './git-cat-file-batch-pool'
 import { subprojectCommitText } from '../submodules/submodule-gitlink-oid'
+import {
+  listPathEntry,
+  readStageZeroOid,
+  verifyMissingBlobPath
+} from './git-blob-path-verification'
+
+export { readStageZeroOid }
 
 export type GitDiffContentOptions = GitDiffEncodingOptions & { maxContentBytes?: number }
 export type GitDiffReadOptions = GitRuntimeOptions & GitDiffContentOptions
 
 export type GitBlobReadResult = {
+  transformed?: boolean
+  indexOid?: string | null
   content: string
   isBinary: boolean
   exists: boolean
@@ -63,12 +71,37 @@ export function blobConversion(
 }
 
 /** Omitting `conversion` looks up the path's driver and applies textconv. */
-export function readGitBlobAtIndexPath(
+export async function readGitBlobAtIndexPath(
   worktreePath: string,
   filePath: string,
   options: GitDiffReadOptions = {},
   conversion?: BlobConversion
 ): Promise<GitBlobReadResult> {
+  const gitPath = gitReportedPath(filePath, worktreePath, options)
+  try {
+    const indexOid = await readStageZeroOid(
+      gitPath,
+      gitReadOptionsForWorktree(worktreePath, options)
+    )
+    if (indexOid === null) {
+      return { content: '', isBinary: false, exists: false, indexOid: null }
+    }
+    if (indexOid) {
+      const blob = await readGitBlob(
+        worktreePath,
+        undefined,
+        filePath,
+        options,
+        conversion,
+        indexOid
+      )
+      return blob.failed || blob.transformed ? blob : { ...blob, indexOid }
+    }
+  } catch {
+    if (options.signal?.aborted) {
+      throw options.signal.reason
+    }
+  }
   return readGitBlob(worktreePath, undefined, filePath, options, conversion)
 }
 
@@ -131,13 +164,14 @@ async function readGitBlob(
   oid: string | undefined,
   filePath: string,
   options: GitDiffReadOptions,
-  conversion: GitBlobConversion | undefined
+  conversion: GitBlobConversion | undefined,
+  indexOid?: string
 ): Promise<GitBlobReadResult> {
   // Blob specs need '/', but only Windows and WSL treat '\\' as a separator.
   const gitPath = gitReportedPath(filePath, worktreePath, options)
   // Peeling reads the tree, so "path does not exist in <rev>" cannot come from a missing commit.
   const rev = oid === undefined ? undefined : `${oid}^{tree}`
-  const spec = `${rev ?? ''}:${gitPath}`
+  const spec = indexOid ?? `${rev ?? ''}:${gitPath}`
   const readOptions = {
     ...gitReadOptionsForWorktree(worktreePath, options),
     maxBuffer: MAX_GIT_SHOW_BYTES
@@ -146,7 +180,7 @@ async function readGitBlob(
   let raw: Buffer | null = null
   const batched = await tryReadGitBlobFromBatchPool({
     worktreePath,
-    oid,
+    oid: indexOid ?? oid,
     spec,
     maxBytes: MAX_GIT_SHOW_BYTES,
     options
@@ -169,7 +203,8 @@ async function readGitBlob(
         content: '',
         isBinary: false,
         exists: false,
-        failed: !(await verifyMissingBlobPath(error, worktreePath, gitPath, options, rev))
+        failed:
+          !!indexOid || !(await verifyMissingBlobPath(error, worktreePath, gitPath, options, rev))
       }
     }
   }
@@ -203,66 +238,30 @@ async function readGitBlob(
   }
   try {
     const { stdout } = await gitExecFileAsyncBuffer(
-      ['cat-file', mode === 'checkout' ? '--filters' : '--textconv', '--', spec],
+      [
+        'cat-file',
+        mode === 'checkout' ? '--filters' : '--textconv',
+        ...(indexOid ? [`--path=${gitPath}`] : []),
+        '--',
+        spec
+      ],
       readOptions
     )
-    return await bufferToBlob(stdout, filePath, options, retainUtf8DiskSignature)
+    const displayed = await bufferToBlob(stdout, filePath, options, retainUtf8DiskSignature)
+    if (
+      !displayed.isBinary &&
+      normalizeInlineChatContent(raw.toString('utf8')) !==
+        normalizeInlineChatContent(displayed.content)
+    ) {
+      return { ...displayed, transformed: true }
+    }
+    return displayed
   } catch (error) {
     if (isMaxBufferOverflowError(error)) {
       return TOO_LARGE_BLOB
     }
     // A driver or filter missing from this host's PATH, or failing, must not hide the stored blob.
     return bufferToBlob(raw, filePath, options, retainUtf8DiskSignature)
-  }
-}
-
-async function verifyMissingBlobPath(
-  error: unknown,
-  worktreePath: string,
-  gitPath: string,
-  options: GitRuntimeOptions,
-  rev?: string
-): Promise<boolean> {
-  if (isMissingGitBlobPath(error, gitPath, rev)) {
-    return true
-  }
-  if (
-    typeof error !== 'object' ||
-    error === null ||
-    !('code' in error) ||
-    error.code !== 128 ||
-    readGitCommandFailureStderr(error)?.replace(/\r?\n$/, '') !==
-      `fatal: Not a valid object name ${rev ?? ''}:${gitPath}` ||
-    options.signal?.aborted
-  ) {
-    return false
-  }
-  // Older cat-file omits path diagnostics; only an empty successful listing proves absence.
-  return (await listPathEntry(worktreePath, rev, gitPath, options))?.length === 0
-}
-
-/** The index entry (no `rev`) or tree entry at `gitPath`; undefined when Git could not list it. */
-async function listPathEntry(
-  worktreePath: string,
-  rev: string | undefined,
-  gitPath: string,
-  options: GitRuntimeOptions,
-  env?: NodeJS.ProcessEnv
-): Promise<Buffer | undefined> {
-  if (rev?.startsWith('-')) {
-    return undefined
-  }
-  const pathspec = literalPathspec(gitPath, worktreePath, options)
-  try {
-    const { stdout } = await gitExecFileAsyncBuffer(
-      rev === undefined
-        ? ['ls-files', '--stage', '-z', '--', pathspec]
-        : ['ls-tree', '-z', rev, '--', pathspec],
-      { ...gitReadOptionsForWorktree(worktreePath, options), env, maxBuffer: MAX_GIT_SHOW_BYTES }
-    )
-    return stdout
-  } catch {
-    return undefined
   }
 }
 

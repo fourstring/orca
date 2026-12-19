@@ -25,6 +25,7 @@ export const UTILITY_WORKER_HEAP_LIMIT_MB = 256
 /** Owners of unflushed durable writes: losing one mid-session would drop writes silently. */
 const UNCAPPED_MAIN_ROLES: ReadonlySet<WorkerThreadRole> = new Set([
   'orca-bots-db',
+  'orca-inline-chat-db',
   'orca-journal-sql-writer',
   'orca-profile-state-backup',
   'orca-profile-state-writer'

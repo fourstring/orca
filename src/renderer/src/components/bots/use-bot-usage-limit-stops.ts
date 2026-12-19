@@ -33,10 +33,17 @@ export function useBotUsageLimitStops(
   const now = useNow(60_000)
   // The host's stops are derived once for every reader; compare one string so a stop elsewhere
   // re-renders nothing.
-  const read = useCallback(
-    () => JSON.stringify(hostStops.stopsAt(now).filter((stop) => ids.has(stop.workspaceId))),
-    [hostStops, ids, now]
-  )
+  const read = useCallback(() => {
+    const snapshot = feed.getSnapshot()
+    return JSON.stringify(
+      hostStops
+        .stopsAt(now)
+        .filter(
+          (stop) =>
+            ids.has(stop.workspaceId) && snapshot.get(stop.sessionId)?.purpose !== 'inline-chat'
+        )
+    )
+  }, [feed, hostStops, ids, now])
   const key = useSyncExternalStore(hostStops.subscribe, read)
   return useMemo(() => {
     const stops: BotUsageLimitStop[] = JSON.parse(key)

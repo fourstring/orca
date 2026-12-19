@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import { activateAiVaultStructuredSession } from '@/lib/agent-session/open/activate-ai-vault-structured-session'
@@ -16,6 +16,7 @@ import {
 } from '../offers/native-chat-resume-on-restart-store'
 import type { NativeChatRestartStore } from '../offers/native-chat-restart-runtime-store'
 import type { ResumeFailureAction } from '../failures/native-chat-resume-failure-guidance'
+import type { ResumeRun } from '../runs/native-chat-resume-run'
 import { resumeRunFailures } from '../runs/native-chat-resume-run-view'
 import {
   resumeRowBot,
@@ -43,6 +44,28 @@ function reissueResumeToast(store: NativeChatRestartStore, toastId: string): voi
   })
 }
 
+function withoutInlineChatRun(
+  run: ResumeRun | null,
+  inlineChatIds: ReadonlySet<string>
+): ResumeRun | null {
+  if (!run || inlineChatIds.size === 0) {
+    return run
+  }
+  const entries = run.entries.filter((entry) => !inlineChatIds.has(entry.candidate.sessionId))
+  const resumedBefore = run.resumedBefore?.filter((entry) => !inlineChatIds.has(entry.sessionId))
+  if (entries.length === 0 && (resumedBefore?.length ?? 0) === 0) {
+    return null
+  }
+  return {
+    ...run,
+    entries,
+    ...(resumedBefore ? { resumedBefore } : {}),
+    ...(run.continued
+      ? { continued: run.continued.filter((entry) => !inlineChatIds.has(entry.sessionId)) }
+      : {})
+  }
+}
+
 export function ConnectedNativeChatResumeToast({
   store,
   toastId
@@ -52,11 +75,68 @@ export function ConnectedNativeChatResumeToast({
 }): React.JSX.Element {
   const { candidates, failed, listedAt } = useNativeChatRestartOffer(true, store)
   const run = useNativeChatRestartRun(store)
-  const failureBySession = useMemo(() => resumeRunFailures(run, failed), [run, failed])
+  const feed = useMemo(() => getStructuredAgentSessionStatusFeed(store.target), [store.target])
+  useEffect(() => feed.activate(), [feed])
+  const watchedSessionIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const entry of candidates) {
+      ids.add(entry.sessionId)
+    }
+    for (const entry of failed) {
+      ids.add(entry.sessionId)
+    }
+    for (const entry of run?.entries ?? []) {
+      ids.add(entry.candidate.sessionId)
+    }
+    for (const entry of run?.resumedBefore ?? []) {
+      ids.add(entry.sessionId)
+    }
+    return [...ids]
+  }, [candidates, failed, run])
+  const subscribeInlineChatStatus = useCallback(
+    (listener: () => void) => {
+      const unsubscribes = watchedSessionIds.map((sessionId) =>
+        feed.subscribeSession(sessionId, listener)
+      )
+      return () => unsubscribes.forEach((unsubscribe) => unsubscribe())
+    },
+    [feed, watchedSessionIds]
+  )
+  const inlineChatIdsKey = useSyncExternalStore(
+    subscribeInlineChatStatus,
+    () =>
+      watchedSessionIds
+        .filter((sessionId) => feed.getSnapshot().get(sessionId)?.purpose === 'inline-chat')
+        .join('\n'),
+    () => ''
+  )
+  const inlineChatIds = useMemo(
+    () => new Set(inlineChatIdsKey ? inlineChatIdsKey.split('\n') : []),
+    [inlineChatIdsKey]
+  )
+  const visibleCandidates = useMemo(
+    () =>
+      inlineChatIds.size === 0
+        ? candidates
+        : candidates.filter((entry) => !inlineChatIds.has(entry.sessionId)),
+    [candidates, inlineChatIds]
+  )
+  const visibleFailed = useMemo(
+    () =>
+      inlineChatIds.size === 0
+        ? failed
+        : failed.filter((entry) => !inlineChatIds.has(entry.sessionId)),
+    [failed, inlineChatIds]
+  )
+  const visibleRun = useMemo(() => withoutInlineChatRun(run, inlineChatIds), [run, inlineChatIds])
+  const failureBySession = useMemo(
+    () => resumeRunFailures(visibleRun, visibleFailed),
+    [visibleRun, visibleFailed]
+  )
   const remote = store.target.kind === 'environment'
   const view = useMemo(
-    () => resumeToastView(run, candidates, failureBySession, remote),
-    [run, candidates, failureBySession, remote]
+    () => resumeToastView(visibleRun, visibleCandidates, failureBySession, remote),
+    [visibleRun, visibleCandidates, failureBySession, remote]
   )
   const openSettingsPage = appStoreActions.openSettingsPage
   const openSettingsTarget = appStoreActions.openSettingsTarget
@@ -101,9 +181,13 @@ export function ConnectedNativeChatResumeToast({
     resumeToastShowsDetails(view)
   )
 
-  const feed = getStructuredAgentSessionStatusFeed(store.target)
-  const nameFor = (sessionId: string, fallback: string) =>
-    structuredChatShownName(feed, sessionId)?.trim() || fallback
+  const nameFor = useCallback(
+    (sessionId: string, fallback: string) =>
+      inlineChatIds.has(sessionId)
+        ? fallback
+        : structuredChatShownName(feed, sessionId)?.trim() || fallback,
+    [feed, inlineChatIds]
+  )
   // Read host bots only after Details opens and a chat row can belong to a bot.
   const [detailsOpened, setDetailsOpened] = useState(false)
   const botsEnabled = useBotsEnabled()
@@ -118,29 +202,60 @@ export function ConnectedNativeChatResumeToast({
   const botFor = (candidate: ResumeCandidate): Bot | null =>
     resumeRowBot(hostBots, candidate, hostId)
 
-  const onRowAction = (action: ResumeFailureAction, sessionId: string): void => {
-    if (action === 'dismiss') {
-      void store.dismissNativeChatRestartOffer([sessionId])
-      return
-    }
-    if (action === 'retry') {
-      void store.continueNativeChatRestartOffer([sessionId])
-      return
-    }
-    const row = view.rows.find((entry) => entry.candidate.sessionId === sessionId)
-    if (!row) {
-      return
-    }
-    // Opening is read-only; the person's own send settles the record.
+  const onResume = useCallback(
+    (ids: readonly string[]) => {
+      const allowed = ids.filter((id) => !inlineChatIds.has(id))
+      if (allowed.length > 0) {
+        void store.continueNativeChatRestartOffer(allowed)
+      }
+    },
+    [inlineChatIds, store]
+  )
+
+  const onRowAction = useCallback(
+    (action: ResumeFailureAction, sessionId: string): void => {
+      if (inlineChatIds.has(sessionId)) {
+        return
+      }
+      if (action === 'dismiss') {
+        void store.dismissNativeChatRestartOffer([sessionId])
+        return
+      }
+      if (action === 'retry') {
+        void store.continueNativeChatRestartOffer([sessionId])
+        return
+      }
+      const row = view.rows.find((entry) => entry.candidate.sessionId === sessionId)
+      if (!row) {
+        return
+      }
+      // Opening is read-only; the person's own send settles the record.
+      close()
+      const session = {
+        agent: row.candidate.agent,
+        structuredSession: { workspaceId: row.candidate.workspaceId, sessionId }
+      }
+      void (remote
+        ? activateAiVaultStructuredSession(session, undefined, store.target)
+        : activateAiVaultStructuredSession(session))
+    },
+    [close, inlineChatIds, remote, store, view.rows]
+  )
+
+  const onDismissAll = useCallback(() => {
     close()
-    const session = {
-      agent: row.candidate.agent,
-      structuredSession: { workspaceId: row.candidate.workspaceId, sessionId }
-    }
-    void (remote
-      ? activateAiVaultStructuredSession(session, undefined, store.target)
-      : activateAiVaultStructuredSession(session))
-  }
+    void store.dismissNativeChatRestartOffer()
+  }, [close, store])
+
+  const onOpenSettings = useCallback(() => {
+    close()
+    openSettingsPage()
+    openSettingsTarget({
+      pane: 'chat',
+      repoId: null,
+      sectionId: NATIVE_CHAT_RESUME_SETTING_SECTION_ID
+    })
+  }, [close, openSettingsPage, openSettingsTarget])
 
   // The wrapper always renders, so its size is observed from the first paint.
   return (
@@ -158,29 +273,14 @@ export function ConnectedNativeChatResumeToast({
           listedAt={listedAt}
           nameFor={nameFor}
           botFor={botFor}
-          onResume={(ids) => void store.continueNativeChatRestartOffer(ids)}
+          onResume={onResume}
           onRowAction={onRowAction}
           onDetailsOpened={() => {
             setDetailsOpened(true)
             onDetailsOpened()
           }}
-          onDismissAll={
-            remote
-              ? undefined
-              : () => {
-                  close()
-                  void store.dismissNativeChatRestartOffer()
-                }
-          }
-          onOpenSettings={() => {
-            close()
-            openSettingsPage()
-            openSettingsTarget({
-              pane: 'chat',
-              repoId: null,
-              sectionId: NATIVE_CHAT_RESUME_SETTING_SECTION_ID
-            })
-          }}
+          onDismissAll={remote ? undefined : onDismissAll}
+          onOpenSettings={onOpenSettings}
           onClose={close}
         />
       )}

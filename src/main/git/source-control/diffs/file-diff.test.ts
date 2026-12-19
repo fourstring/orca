@@ -3,15 +3,45 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { removeTree } from '../../../../shared/file-write/windows-transient-lock-removal'
+import type * as GitExecFile from '../../command-runner/git-exec-file'
 import { gitExecFileAsync } from '../../command-runner/git-exec-file'
+import type * as DiffStamp from '../input-stamps/worktree-diff-stamp'
+import { readWorktreePathsDiffStamp } from '../input-stamps/worktree-diff-stamp'
+import type * as SubmodulePaths from '../submodules/submodule-paths'
+import { listSubmodulePaths } from '../submodules/submodule-paths'
 import { getDiff } from './file-diff'
 import type * as BlobRead from './git-blob-read'
-import { readGitBlobAtIndexPath, readWorkingTreeFile } from './git-blob-read'
+import { blobConversion, readGitBlobAtIndexPath, readWorkingTreeFile } from './git-blob-read'
+
+vi.mock('../../command-runner/git-exec-file', async (importOriginal) => {
+  const actual = await importOriginal<typeof GitExecFile>()
+  return {
+    ...actual,
+    gitExecFileAsync: vi.fn(actual.gitExecFileAsync)
+  }
+})
+
+vi.mock('../input-stamps/worktree-diff-stamp', async (importOriginal) => {
+  const actual = await importOriginal<typeof DiffStamp>()
+  return {
+    ...actual,
+    readWorktreePathsDiffStamp: vi.fn(actual.readWorktreePathsDiffStamp)
+  }
+})
+
+vi.mock('../submodules/submodule-paths', async (importOriginal) => {
+  const actual = await importOriginal<typeof SubmodulePaths>()
+  return {
+    ...actual,
+    listSubmodulePaths: vi.fn(actual.listSubmodulePaths)
+  }
+})
 
 vi.mock('./git-blob-read', async (importOriginal) => {
   const actual = await importOriginal<typeof BlobRead>()
   return {
     ...actual,
+    blobConversion: vi.fn(actual.blobConversion),
     readGitBlobAtIndexPath: vi.fn(actual.readGitBlobAtIndexPath),
     readWorkingTreeFile: vi.fn(actual.readWorkingTreeFile)
   }
@@ -128,6 +158,14 @@ it.each([
   Object.defineProperty(process, 'platform', { value: 'win32' })
   const worktree = String.raw`\\wsl.localhost\Ubuntu\home\u\repo`
   const onShare = `${worktree}\\${shareTail}`
+  // Keep WSL UNC tests off real P9NP fs probes and wsl.exe spawns on hosts without WSL.
+  vi.mocked(readWorktreePathsDiffStamp).mockResolvedValueOnce(null)
+  vi.mocked(listSubmodulePaths).mockResolvedValueOnce([])
+  vi.mocked(blobConversion).mockReturnValueOnce({
+    mode: 'checkout',
+    hasDriver: Promise.resolve(false)
+  })
+  vi.mocked(gitExecFileAsync).mockResolvedValueOnce({ stdout: '', stderr: '' })
   vi.mocked(readGitBlobAtIndexPath).mockResolvedValueOnce({
     content: 'old\n',
     isBinary: false,

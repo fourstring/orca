@@ -167,6 +167,11 @@ export const DEFAULT_LAZY_RPC_METHOD_GROUPS: readonly LazyRpcMethodGroup[] = [
     { streamingNames: ['nativeChat.subscribe'] }
   ),
   group(
+    ['inlineChat.'],
+    async () => (await import('./inline-chat/inline-chat-methods')).INLINE_CHAT_METHODS,
+    { streamingNames: ['inlineChat.subscribe'] }
+  ),
+  group(
     [],
     async () =>
       (await import('./structured-sessions/catalog/structured-agent-session-agents'))
