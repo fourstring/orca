@@ -46,6 +46,14 @@ function launcherlessBundleDir(): string {
   return dir
 }
 
+function validBundleDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'orcad-valid-bundle-'))
+  dirs.push(dir)
+  writeFileSync(join(dir, '.version'), `${CANDIDATE}\n`)
+  writeFileSync(join(dir, 'orcad.js'), '// launcher\n')
+  return dir
+}
+
 function servingHost(): FakeOrcadHost {
   const host = new FakeOrcadHost()
   host.record = JSON.stringify(
@@ -114,6 +122,53 @@ describe('activating a bundle whose build identity is unreadable', () => {
       startCheckFailed: true
     })
     // The incumbent was never signaled and still serves.
+    expect(host.alive.has(INCUMBENT)).toBe(true)
+    expect(
+      host.commands.filter((c) => c.includes('-managed-stop') || c.includes('kill -TERM'))
+    ).toEqual([])
+  })
+})
+
+describe('fenced recount gating for chat-only hosts', () => {
+  it('refuses to stop the incumbent when a chat starts before the fenced stop even with zero terminals', async () => {
+    const host = servingHost()
+    scriptHost(host)
+    const releaseIncumbentAdmission = vi.fn(async () => {})
+    const initialCensus = {
+      liveSessions: 0,
+      startedSinceActivation: 0,
+      daemonProtocolVersion: null,
+      inProcessSessions: 0,
+      liveRelays: 0,
+      chatSessions: 0,
+      answered: true as const
+    }
+    const result = await activateInstalledOrcad(
+      {
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the mocked execCommand answers every host command this test reaches.
+        conn: {} as OrcadHostTransport,
+        host: getRemoteHostPlatform('linux-x64'),
+        remoteHome: '/home/u',
+        localOrcadDir: validBundleDir(),
+        nodePath: '/usr/bin/node',
+        userDataDir: '/home/u/.orca',
+        bindHost: '127.0.0.1',
+        port: 7777,
+        census: initialCensus,
+        recountCensus: async () => ({ ...initialCensus, chatSessions: 1 }),
+        releaseIncumbentAdmission,
+        force: 'live-terminals',
+        now: () => new Date('2026-02-02T00:00:00.000Z')
+      },
+      CANDIDATE,
+      computeRemoteInstallDir(ORCAD_INSTALL_MODEL, '/home/u', CANDIDATE),
+      { retainOnError: () => {}, retain: () => {}, recovered: () => {} }
+    )
+    expect(result).toMatchObject({
+      outcome: 'installed-not-activated',
+      code: 'orcad_update_chats_running'
+    })
+    expect(releaseIncumbentAdmission).toHaveBeenCalledOnce()
     expect(host.alive.has(INCUMBENT)).toBe(true)
     expect(
       host.commands.filter((c) => c.includes('-managed-stop') || c.includes('kill -TERM'))

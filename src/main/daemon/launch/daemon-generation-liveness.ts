@@ -135,7 +135,11 @@ async function discoverDaemonProtocols(
   return [...protocols].sort((a, b) => a - b)
 }
 
-export type LiveDaemonGeneration = { protocolVersion: number; entryPath: string | null }
+export type LiveDaemonGeneration = {
+  protocolVersion: number
+  entryPath: string | null
+  appVersion?: string | null
+}
 
 /** Live generations with the bundle each was launched from; null when any one is neither identified nor proven dead. */
 export async function listLiveDaemonGenerations(
@@ -157,7 +161,7 @@ export async function listLiveDaemonGenerations(
     signal?.throwIfAborted()
     const { status, record } = await inspectDaemonGeneration(runtimeDir, protocolVersion, signal)
     if (status === 'live' && record) {
-      live.push({ protocolVersion, entryPath: record.entryPath })
+      live.push({ protocolVersion, entryPath: record.entryPath, appVersion: record.appVersion })
       continue
     }
     signal?.throwIfAborted()

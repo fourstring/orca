@@ -149,8 +149,8 @@ describe('managed server batch update plan', () => {
     })
   })
 
-  it('pins incumbentVersion for counted hosts and never forces uncounted censuses in batch requests', () => {
-    const countedStatus = managedStatus({
+  it('binds pastLiveTerminals per confirmed busy host and never extends consent to idle or uncounted hosts', () => {
+    const busyStatus = managedStatus({
       activeVersion: '1.4.214+old',
       terminals: {
         liveSessions: 2,
@@ -161,12 +161,31 @@ describe('managed server batch update plan', () => {
         answered: true
       }
     })
-    expect(buildManagedBatchUpdateRequest('srv-1', countedStatus, true)).toEqual({
+    const idleStatus = managedStatus({
+      activeVersion: '1.4.214+old',
+      terminals: {
+        liveSessions: 0,
+        startedSinceActivation: 0,
+        daemonProtocolVersion: 3,
+        inProcessSessions: 0,
+        liveRelays: 0,
+        answered: true
+      }
+    })
+    const confirmed = new Set(['srv-1'])
+    expect(buildManagedBatchUpdateRequest('srv-1', busyStatus, confirmed)).toEqual({
       selector: 'srv-1',
       pastLiveTerminals: { incumbentVersion: '1.4.214+old' }
     })
-    expect(buildManagedBatchUpdateRequest('srv-1', countedStatus, false)).toEqual({
+    expect(buildManagedBatchUpdateRequest('srv-1', busyStatus, new Set())).toEqual({
       selector: 'srv-1'
+    })
+    // A previously idle host never gets pastLiveTerminals, even if listed in the confirmed set.
+    expect(buildManagedBatchUpdateRequest('srv-idle', idleStatus, confirmed)).toEqual({
+      selector: 'srv-idle'
+    })
+    expect(buildManagedBatchUpdateRequest('srv-idle', idleStatus, new Set(['srv-idle']))).toEqual({
+      selector: 'srv-idle'
     })
 
     const uncountedStatus = managedStatus({
@@ -179,11 +198,15 @@ describe('managed server batch update plan', () => {
         answered: true
       }
     })
-    expect(buildManagedBatchUpdateRequest('srv-2', uncountedStatus, true)).toEqual({
+    expect(buildManagedBatchUpdateRequest('srv-2', uncountedStatus, new Set(['srv-2']))).toEqual({
       selector: 'srv-2'
     })
     expect(
-      buildManagedBatchUpdateRequest('srv-3', managedStatus({ activeVersion: null }), true)
+      buildManagedBatchUpdateRequest(
+        'srv-3',
+        managedStatus({ activeVersion: null }),
+        new Set(['srv-3'])
+      )
     ).toEqual({
       selector: 'srv-3'
     })
@@ -310,7 +333,7 @@ describe('managed server batch update plan', () => {
         { environmentId: 'srv-2', status: s2 },
         { environmentId: 'srv-3', status: s3 }
       ],
-      allowPastLiveTerminals: true,
+      confirmedLiveTerminalIds: new Set(['srv-1']),
       onChanged
     })
 
@@ -318,7 +341,7 @@ describe('managed server batch update plan', () => {
     await runManagedServerBatchUpdate({
       api: { getStatus, update },
       targets: [{ environmentId: 'srv-1', status: s1 }],
-      allowPastLiveTerminals: true,
+      confirmedLiveTerminalIds: new Set(['srv-1']),
       onChanged
     })
     await firstRun
@@ -328,6 +351,7 @@ describe('managed server batch update plan', () => {
       selector: 'srv-1',
       pastLiveTerminals: { incumbentVersion: '1.4.214+old' }
     })
+    expect(update).toHaveBeenCalledWith({ selector: 'srv-2' })
     expect(update).toHaveBeenCalledWith({ selector: 'srv-3' })
     expect(onChanged).toHaveBeenCalledTimes(1)
 
@@ -345,6 +369,84 @@ describe('managed server batch update plan', () => {
     expect(batch.items['srv-3']?.forceableConfirmation).toEqual({
       incumbentVersion: '1.4.214+old',
       uncounted: true
+    })
+  })
+
+  it('defers a previously idle host that becomes busy before execution instead of inheriting another host consent', async () => {
+    const busyA = managedStatus({
+      environmentId: 'host-a',
+      activeVersion: '1.4.214+old',
+      terminals: {
+        liveSessions: 2,
+        startedSinceActivation: 2,
+        daemonProtocolVersion: 3,
+        inProcessSessions: 0,
+        liveRelays: 0,
+        answered: true
+      }
+    })
+    const idleB = managedStatus({
+      environmentId: 'host-b',
+      activeVersion: '1.4.214+old',
+      terminals: {
+        liveSessions: 0,
+        startedSinceActivation: 0,
+        daemonProtocolVersion: 3,
+        inProcessSessions: 0,
+        liveRelays: 0,
+        answered: true
+      }
+    })
+
+    const update = vi.fn(
+      async (args: {
+        selector: string
+        pastLiveTerminals?: unknown
+      }): Promise<OrcadManagedDeployResult> => {
+        if (args.selector === 'host-a') {
+          return {
+            outcome: 'updated',
+            environment: publicRuntimeEnvironment({ id: 'host-a' }),
+            activeVersion: '1.4.214+new'
+          }
+        }
+        // Simulate a compatible terminal starting on host-b after batch confirmation.
+        return {
+          outcome: 'deferred',
+          candidateVersion: '1.4.214+new',
+          code: 'orcad_update_terminals_running',
+          reason: '1 live terminal',
+          forceable: true,
+          liveTerminals: 1
+        }
+      }
+    )
+    const getStatus = vi.fn(async ({ selector }: { selector: string }) =>
+      managedStatus({ environmentId: selector, activeVersion: '1.4.214+old' })
+    )
+    const onChanged = vi.fn()
+
+    await runManagedServerBatchUpdate({
+      api: { getStatus, update },
+      targets: [
+        { environmentId: 'host-a', status: busyA },
+        { environmentId: 'host-b', status: idleB }
+      ],
+      confirmedLiveTerminalIds: new Set(['host-a']),
+      onChanged
+    })
+
+    expect(update).toHaveBeenCalledWith({
+      selector: 'host-a',
+      pastLiveTerminals: { incumbentVersion: '1.4.214+old' }
+    })
+    expect(update).toHaveBeenCalledWith({ selector: 'host-b' })
+
+    const { batch } = useManagedServerStatusStore.getState()
+    expect(batch.items['host-a']?.phase).toBe('updated')
+    expect(batch.items['host-b']).toMatchObject({
+      phase: 'deferred',
+      forceableConfirmation: { incumbentVersion: '1.4.214+old' }
     })
   })
 })

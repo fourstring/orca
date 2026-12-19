@@ -21,6 +21,10 @@ import {
   ORCAD_WINDOWS_HOST_FENCE_OPS
 } from './orcad-windows-host-fence-ops'
 import {
+  ORCAD_WINDOWS_HOST_DAEMON_OPS,
+  type OrcadWindowsHostDaemonOp
+} from './orcad-windows-host-daemon-ops'
+import {
   ORCAD_WINDOWS_HOST_STATE_OPS,
   type OrcadWindowsHostStateOp
 } from './orcad-windows-host-state-ops'
@@ -59,6 +63,7 @@ export type OrcadWindowsHostOp =
   | 'script-present'
   | 'script-install'
   | 'stdio-bridge'
+  | OrcadWindowsHostDaemonOp
   | OrcadWindowsHostStateOp
 
 const text = JSON.stringify
@@ -124,15 +129,9 @@ function livenessWord(dir) {
 }
 
 const ops = {
-  liveness(dir) {
-    answer(livenessWord(dir))
-  },
-
+  liveness(dir) { answer(livenessWord(dir)) },
   // One process for a whole GC pass: a node.exe per version dir is the burst EDR scores.
-  'liveness-many'(...dirs) {
-    const states = dirs.map(livenessWord)
-    answer(${text(`${ORCAD_WINDOWS_LIVENESS_MANY_MARKER} `)} + states.join(',') + '\\n')
-  },
+  'liveness-many'(...dirs) { answer(${text(`${ORCAD_WINDOWS_LIVENESS_MANY_MARKER} `)} + dirs.map(livenessWord).join(',') + '\\n') },
 
   // Never a signal: on Windows that is TerminateProcess, which skips the durable shutdown.
   stop(dir, waitArg, launchedArg) {
@@ -251,10 +250,7 @@ const ops = {
   },
 
   // Loading at all proves this content-addressed file is whole.
-  'script-present'() {
-    answer(${text(ORCAD_WINDOWS_HOST_SCRIPT_PRESENT)})
-  },
-
+  'script-present'() { answer(${text(ORCAD_WINDOWS_HOST_SCRIPT_PRESENT)}) },
   // Run from its own partial upload: moves itself over the script path. A concurrent writer
   // may already have put identical bytes there, so only a missing result is a failure.
   'script-install'(target) {
@@ -262,16 +258,11 @@ const ops = {
     fs.rmSync(__filename, { force: true })
     answer(fs.existsSync(target) ? ${text(ORCAD_WINDOWS_HOST_SCRIPT_PRESENT)} : '')
   },
-
   'remove-file'(file) {
     try { fs.unlinkSync(file) } catch (error) { if (error.code !== 'ENOENT') throw error }
     answer('')
   },
-
-  'remove-tree'(target) {
-    fs.rmSync(target, { recursive: true, force: true, maxRetries: 5 })
-    answer('')
-  },
+  'remove-tree'(target) { fs.rmSync(target, { recursive: true, force: true, maxRetries: 5 }); answer('') },
 
   // The standalone orcad.exe or node.exe a slot's marker names; with clear-stop-request, also drops a stale request.
   'slot-runtime'(slotDir, mode) {
@@ -304,13 +295,12 @@ const ops = {
   },
 
   // Never exits on its own: it lives as long as the client's exec channel or orcad's socket.
-  'stdio-bridge'(portArg) {
-    orcadStdioBridge(Number(portArg), 'base64')
-  }
+  'stdio-bridge'(portArg) { orcadStdioBridge(Number(portArg), 'base64') }
 }
 
 ${ORCAD_STDIO_BRIDGE_FUNCTION}
 
+${ORCAD_WINDOWS_HOST_DAEMON_OPS}
 ${ORCAD_WINDOWS_HOST_STATE_OPS}
 ${ORCAD_WINDOWS_HOST_FENCE_OPS}
 const run = Object.hasOwn(ops, op) ? ops[op] : null

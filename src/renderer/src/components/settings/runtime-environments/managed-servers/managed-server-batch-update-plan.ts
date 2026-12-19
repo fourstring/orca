@@ -1,5 +1,4 @@
 import {
-  ORCAD_UPDATE_TERMINALS_RUNNING_CODE,
   isOrcadUncountedTerminalsDeferral,
   orcadUpdateAnywayConfirmation,
   type OrcadManagedDeferral,
@@ -71,9 +70,7 @@ export function assessManagedServerForBatchUpdate(input: {
     candidateVersion: status?.availableUpdate ?? status?.deferredUpdate?.candidateVersion ?? null,
     runningTerminals: status ? countOrcadTerminals(status.terminals) : null,
     liveSessions: status?.terminals.liveSessions ?? null,
-    hasLiveSessions:
-      (status?.terminals.liveSessions ?? 0) > 0 ||
-      status?.deferredUpdate?.code === ORCAD_UPDATE_TERMINALS_RUNNING_CODE,
+    hasLiveSessions: (status?.terminals.liveSessions ?? 0) > 0,
     uncountedTerminals: status ? status.terminals.liveSessions === null : false,
     deferred: status?.deferredUpdate != null,
     inProcessSessions: status?.terminals.inProcessSessions ?? 0,
@@ -133,17 +130,21 @@ export function assessManagedServerForBatchUpdate(input: {
  * Build the IPC request for one host in a batch update.
  * Never passes `uncounted: true` implicitly: forcing past an uncounted census may end in-process
  * terminals and requires explicit per-host confirmation.
+ * Binds `pastLiveTerminals` per host: only hosts explicitly confirmed in `confirmedLiveTerminalIds`
+ * that were shown with counted live sessions (`liveSessions > 0`) receive it; previously idle hosts
+ * defer cleanly if a terminal starts before execution.
  */
 export function buildManagedBatchUpdateRequest(
   environmentId: string,
   status: OrcadManagedRuntimeStatus | null,
-  allowPastLiveTerminals: boolean
+  confirmedLiveTerminalIds: ReadonlySet<string>
 ): { selector: string; pastLiveTerminals?: OrcadManagedPastLiveTerminals } {
   if (
-    allowPastLiveTerminals &&
+    confirmedLiveTerminalIds.has(environmentId) &&
     status !== null &&
     status.activeVersion !== null &&
-    status.terminals.liveSessions !== null
+    status.terminals.liveSessions !== null &&
+    status.terminals.liveSessions > 0
   ) {
     return {
       selector: environmentId,

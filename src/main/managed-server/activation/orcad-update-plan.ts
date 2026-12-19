@@ -186,10 +186,10 @@ export function planOrcadUpdate(input: {
       ]
     }
   }
-  // A chat's provider runs inside orcad, so the restart ends its turn though terminals survive;
+  // A chat's provider runs inside orcad, so the restart ends its turn even with zero terminals;
   // passing live terminals never covers that. Only full force (which accepts losses) goes on.
   const chats = input.census.chatSessions
-  if (liveSessions > 0 && typeof chats === 'number' && chats > 0 && input.force !== true) {
+  if (typeof chats === 'number' && chats > 0 && input.force !== true) {
     return {
       action: 'defer',
       code: ORCAD_UPDATE_CHATS_RUNNING_CODE,
@@ -198,9 +198,9 @@ export function planOrcadUpdate(input: {
         'would end their current turns. Update when they finish.'
     }
   }
-  // Servers from before chat counts, or a count that failed, may still run chats. Said up front so
-  // plain Update doesn't offer passing terminals that would only stop here.
-  if (liveSessions > 0 && typeof chats !== 'number' && input.force !== true) {
+  // Servers from before chat counts, or a count that failed, may still run chats even at zero
+  // terminals; an initial activation (`record.active === null`) stops no running server.
+  if (input.record.active !== null && typeof chats !== 'number' && input.force !== true) {
     return {
       action: 'defer',
       code: ORCAD_UPDATE_CHATS_UNCOUNTED_CODE,

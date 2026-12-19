@@ -1,5 +1,7 @@
 import type { NodeRuntimeTarget } from '../../../shared/node-runtime/node-runtime-pin'
 import type { ServeReadiness } from '../../server/serve-readiness'
+import { joinRemotePath } from '../../ssh/remote-host/ssh-remote-platform'
+import { orcadSlotVersionFromPath } from '../activation/orcad-activation-record'
 import { readOrcadActivationRecord } from '../activation/orcad-activation-record-store'
 import {
   orcadSlotDir,
@@ -9,6 +11,7 @@ import {
 import { probeActiveOrcadReadiness } from '../activation/orcad-active-readiness'
 import { gcOldOrcadVersions } from '../install/orcad-remote-gc'
 import { nodeRuntimeStorePins } from '../install/pinned-runtime-host-target'
+import { RELAY_REMOTE_DIR } from '../install/remote-install-root'
 
 /** null proves no daemon; undefined means its version is unknown. */
 export function provenLiveDaemonVersion(readiness: ServeReadiness): string | null | undefined {
@@ -17,6 +20,63 @@ export function provenLiveDaemonVersion(readiness: ServeReadiness): string | nul
     return daemon.buildVersion
   }
   return daemon?.state === 'absent' ? null : undefined
+}
+
+/**
+ * Every live daemon generation's slot version proven by readiness.
+ * - `string[]` (possibly empty): readiness reported a complete live-generation inventory.
+ * - `undefined`: older server omitted `liveGenerations`, so GC must verify live daemons on the host.
+ * - `null`: daemon state or generation inventory is unknown, degraded, incomplete, or unidentifiable; skip GC.
+ */
+export function provenLiveDaemonVersions(
+  readiness: ServeReadiness,
+  remoteBaseDir?: string
+): string[] | null | undefined {
+  const daemon = readiness.health?.terminalDaemon
+  if (!daemon || (daemon.state !== 'live' && daemon.state !== 'absent')) {
+    return null
+  }
+  if (daemon.state === 'live' && !daemon.buildVersion) {
+    return null
+  }
+  if (daemon.liveGenerations === undefined) {
+    return undefined
+  }
+  if (daemon.liveGenerations === null) {
+    return null
+  }
+  const versions = new Set<string>()
+  if (daemon.state === 'live') {
+    if (daemon.buildVersion) {
+      versions.add(daemon.buildVersion)
+    }
+    if (daemon.entryPath) {
+      const owner = orcadSlotVersionFromPath(daemon.entryPath, remoteBaseDir)
+      if (owner === 'unknown') {
+        return null
+      }
+      if (owner !== 'outside') {
+        versions.add(owner.version)
+      }
+    }
+  }
+  for (const generation of daemon.liveGenerations) {
+    if (generation.entryPath) {
+      const owner = orcadSlotVersionFromPath(generation.entryPath, remoteBaseDir)
+      if (owner === 'unknown') {
+        return null
+      }
+      if (owner !== 'outside') {
+        versions.add(owner.version)
+      }
+    } else if (!generation.buildVersion) {
+      return null
+    }
+    if (generation.buildVersion) {
+      versions.add(generation.buildVersion)
+    }
+  }
+  return [...versions].sort()
 }
 
 export type ManagedOrcadPruneArgs = {
@@ -29,8 +89,13 @@ export type ManagedOrcadPruneArgs = {
 
 /** True only when GC ran and left no stale version dir behind. */
 export async function pruneManagedOrcadVersions(args: ManagedOrcadPruneArgs): Promise<boolean> {
+  const remoteBaseDir = joinRemotePath(args.slot.host, args.slot.remoteHome, RELAY_REMOTE_DIR)
+  const liveDaemonVersions = provenLiveDaemonVersions(args.readiness, remoteBaseDir)
+  // Unknown, degraded, or incomplete live daemon inventory could still execute from any candidate tree; skip GC.
+  if (liveDaemonVersions === null) {
+    return false
+  }
   const liveDaemonVersion = provenLiveDaemonVersion(args.readiness)
-  // Unknown daemon versions could still execute from any candidate tree; skip GC.
   if (liveDaemonVersion === undefined) {
     return false
   }
@@ -39,9 +104,11 @@ export async function pruneManagedOrcadVersions(args: ManagedOrcadPruneArgs): Pr
       conn: args.slot.conn,
       host: args.slot.host,
       remoteHome: args.slot.remoteHome,
+      userDataDir: args.slot.userDataDir,
       currentDirAbsPath: orcadSlotDir(args.slot, args.activeVersion),
       record: await readOrcadActivationRecord(args.slot),
       liveDaemonVersion,
+      ...(liveDaemonVersions !== undefined ? { liveDaemonVersions } : {}),
       // Default and compat builds share one runtime store.
       nodeRuntimePins: nodeRuntimeStorePins(args.serverTarget),
       ...(args.keepStagedWithinDays !== undefined

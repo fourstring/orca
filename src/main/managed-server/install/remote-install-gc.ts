@@ -104,10 +104,11 @@ export async function gcOldRemoteInstallVersions(
   if (!extraPins) {
     return false
   }
-  const survivors = candidates.filter((name) => !extraPins.includes(name))
+  const extraPinSet = new Set(extraPins)
+  const kept: string[] = candidates.filter((name) => extraPinSet.has(name))
+  const survivors = candidates.filter((name) => !extraPinSet.has(name))
 
   const removed: string[] = []
-  const kept: string[] = []
   for (const name of survivors) {
     if (options.signal?.aborted) {
       kept.push(name)

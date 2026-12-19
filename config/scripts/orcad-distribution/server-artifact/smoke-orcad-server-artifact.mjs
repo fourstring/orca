@@ -43,7 +43,19 @@ try {
   })
   const version = run([orca, '--version'], serverProfile)
   assert(version.status === 0, `orca --version failed:\n${version.stderr}`)
-  console.log(`installed ${version.stdout.trim()}`)
+  const cliVersion = (version.stdout ?? '').trim()
+  const versionFilePath = join(install, 'VERSION')
+  assert(existsSync(versionFilePath), `missing VERSION metadata at ${versionFilePath}`)
+  const archiveAppVersion = readFileSync(versionFilePath, 'utf8')
+    .split(/\r?\n/)
+    .find((line) => line.startsWith('orca '))
+    ?.slice('orca '.length)
+    .trim()
+  assert(
+    Boolean(archiveAppVersion) && cliVersion === archiveAppVersion,
+    `CLI --version (${cliVersion}) disagrees with archive VERSION (${archiveAppVersion ?? 'missing'})`
+  )
+  console.log(`installed ${cliVersion}`)
 
   const serverTargetPath = join(install, 'orcad', '.server-target')
   const serverTarget = existsSync(serverTargetPath)

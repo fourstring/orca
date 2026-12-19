@@ -1,5 +1,6 @@
 import {
   provenLiveDaemonVersion,
+  provenLiveDaemonVersions,
   pruneManagedOrcadVersions,
   type ManagedOrcadPruneArgs
 } from '../../managed-server/lifecycle/orcad-managed-version-gc'
@@ -14,11 +15,15 @@ export async function pruneWslOrcadVersionsUntilClean(
   args: ManagedOrcadPruneArgs,
   prune: (args: ManagedOrcadPruneArgs) => Promise<boolean> = pruneManagedOrcadVersions
 ): Promise<void> {
+  const generations = provenLiveDaemonVersions(args.readiness)
+  if (generations === null) {
+    return
+  }
   const key = JSON.stringify([
     environmentId,
     args.slot.remoteHome,
     args.activeVersion,
-    provenLiveDaemonVersion(args.readiness) ?? null
+    generations ?? [provenLiveDaemonVersion(args.readiness) ?? null]
   ])
   if (cleanHosts.has(key)) {
     return

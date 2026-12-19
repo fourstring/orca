@@ -140,10 +140,11 @@ function announceBatchCompletion(targetIds: readonly string[]): void {
 export async function runManagedServerBatchUpdate(args: {
   api: Pick<ManagedOrcadPreloadApi, 'getStatus' | 'update'>
   targets: readonly ManagedServerBatchTarget[]
-  allowPastLiveTerminals: boolean
+  /** Host IDs explicitly confirmed as having live terminals at batch confirmation time. */
+  confirmedLiveTerminalIds: ReadonlySet<string>
   onChanged: () => void
 }): Promise<void> {
-  const { api, targets, allowPastLiveTerminals, onChanged } = args
+  const { api, targets, confirmedLiveTerminalIds, onChanged } = args
   const state = useManagedServerStatusStore.getState()
   if (state.batch.running || targets.length === 0) {
     return
@@ -179,7 +180,7 @@ export async function runManagedServerBatchUpdate(args: {
         const request = buildManagedBatchUpdateRequest(
           target.environmentId,
           target.status,
-          allowPastLiveTerminals
+          confirmedLiveTerminalIds
         )
         await executeOneManagedServerUpdate({
           api,

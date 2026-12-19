@@ -26,6 +26,12 @@ export type OrcadProfileStateAuthoritySelection = {
   migrated: boolean
 }
 
+export type LiveTerminalDaemonGeneration = {
+  protocolVersion: number
+  buildVersion: string | null
+  entryPath: string | null
+}
+
 export type TerminalDaemonHealth = {
   /** Live requires a reply; silence cannot establish absence. */
   state: 'live' | 'degraded' | 'absent'
@@ -40,6 +46,8 @@ export type TerminalDaemonHealth = {
   cgroupUnit: string | null
   /** Older daemons omit process ceilings; newer reports include on/off and a reason. */
   processCeiling?: PtyProcessCeilingState | null
+  /** Every live daemon generation (primary and relay); null when inventory is incomplete. Absent on older builds. */
+  liveGenerations?: readonly LiveTerminalDaemonGeneration[] | null
   selfTest: {
     ok: boolean
     coverage: 'pty-spawn' | 'handshake'

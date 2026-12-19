@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version without leading v, e.g. 1.4.314-custom.0.7.0 (leave blank to use package.json version)'
+        description: 'Optional release version without leading v (must match package.json, e.g. 1.4.314-custom.0.7.0)'
         required: false
         default: ''
         type: string
       prerelease:
-        description: 'Mark GitHub Release as prerelease (auto-enabled when version has a -suffix)'
+        description: 'Mark GitHub Release as prerelease (requires a prerelease suffix in version, e.g. -rc.1; auto-enabled when present)'
         required: false
         default: false
         type: boolean
@@ -49,12 +49,13 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          pkg_version="$(node -p "String(require('./package.json').version || '').trim()")"
           raw="$INPUT_VERSION"
           if [ -z "$raw" ] && [ "$REF_TYPE" = "tag" ]; then
             raw="${REF_NAME#custom-}"
           fi
           if [ -z "$raw" ]; then
-            raw="$(node -p "require('./package.json').version")"
+            raw="$pkg_version"
           fi
           version="${raw#v}"
           num='(0|[1-9][0-9]*)'
@@ -83,15 +84,126 @@ jobs:
             exit 1
           fi
 
+          if [ "$version" != "$pkg_version" ]; then
+            echo "::error::Resolved release version ($version) does not match package.json version ($pkg_version). Update package.json (e.g. pnpm version:custom) and commit/tag before releasing so desktop, CLI, and server artifacts share one version."
+            exit 1
+          fi
+
+          if [ "$INPUT_PRERELEASE" = "true" ] && [ "$is_pre_version" != "true" ]; then
+            echo "::error::Cannot mark unsuffixed stable version ($version) as a GitHub prerelease: already-installed 0.6.0+ Atom clients classify prereleases by version suffix, so an unsuffixed tag would leak into the stable channel. Use a prerelease suffix such as ${version}-rc.1 instead."
+            exit 1
+          fi
+
           tag="v${version}"
           prerelease="false"
-          if [ "$INPUT_PRERELEASE" = "true" ] || [ "$is_pre_version" = "true" ]; then
+          if [ "$is_pre_version" = "true" ]; then
             prerelease="true"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "Resolved release: tag=$tag version=$version prerelease=$prerelease"
+
+      - name: Verify tag SHA and release immutability
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const { GH_TOKEN: token, REPO: repo, TAG: tag, VERSION: version, TARGET_SHA: targetSha } = process.env
+          const headers = {
+            Accept: 'application/vnd.github+json',
+            Authorization: `Bearer ${token}`,
+            'X-GitHub-Api-Version': '2022-11-28'
+          }
+          const FULL_SHA = /^[a-f0-9]{40}$/
+
+          async function apiJson(url, { allow404 = false } = {}) {
+            const res = await fetch(url, { headers })
+            if (allow404 && res.status === 404) return null
+            if (!res.ok) {
+              const text = await res.text().catch(() => '')
+              throw new Error(`GitHub API ${res.status} ${res.statusText} for ${url}: ${text.slice(0, 300)}`)
+            }
+            return res.json()
+          }
+
+          async function listAllReleases() {
+            const out = []
+            for (let page = 1; ; page += 1) {
+              const items = await apiJson(`https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}`)
+              if (!Array.isArray(items)) throw new Error('Expected array from GitHub releases API')
+              out.push(...items)
+              if (items.length < 100) break
+            }
+            return out
+          }
+
+          async function peelTagCommitSha() {
+            const refResp = await apiJson(
+              `https://api.github.com/repos/${repo}/git/ref/tags/${encodeURIComponent(tag)}`,
+              { allow404: true }
+            )
+            if (!refResp) return null
+            const exact = Array.isArray(refResp)
+              ? refResp.find((entry) => entry?.ref === `refs/tags/${tag}`)
+              : refResp.ref === `refs/tags/${tag}`
+                ? refResp
+                : null
+            if (!exact) return null
+            let obj = exact.object
+            for (let hop = 0; hop < 5; hop += 1) {
+              if (!obj || !FULL_SHA.test(obj.sha ?? '')) {
+                throw new Error(`Tag ${tag} has invalid git object metadata`)
+              }
+              if (obj.type === 'commit') return obj.sha
+              if (obj.type !== 'tag') {
+                throw new Error(`Tag ${tag} points to unsupported object type ${String(obj.type)}`)
+              }
+              const tagObj = await apiJson(`https://api.github.com/repos/${repo}/git/tags/${obj.sha}`)
+              obj = tagObj?.object
+            }
+            throw new Error(`Tag ${tag} exceeded maximum peel depth`)
+          }
+
+          async function main() {
+            const releases = await listAllReleases()
+            const matching = releases.filter((r) => r?.tag_name === tag || r?.tag_name === version)
+            const published = matching.find((r) => r.draft !== true)
+            if (published) {
+              console.error(`::error::Release ${tag} is already published on GitHub (id=${published.id}). Refusing to overwrite published release assets; bump the project version to ship updated bytes.`)
+              process.exit(1)
+            }
+            if (matching.length > 1) {
+              console.error(`::error::Multiple draft releases exist for ${tag}. Delete stale drafts before retrying.`)
+              process.exit(1)
+            }
+            if (
+              matching.length === 1 &&
+              FULL_SHA.test(matching[0].target_commitish ?? '') &&
+              matching[0].target_commitish !== targetSha
+            ) {
+              console.error(`::error::Existing draft release ${tag} targets ${matching[0].target_commitish}, which disagrees with this run's commit ${targetSha}.`)
+              process.exit(1)
+            }
+            const peeledSha = await peelTagCommitSha()
+            if (peeledSha && peeledSha !== targetSha) {
+              console.error(`::error::Existing git tag ${tag} peels to commit ${peeledSha}, which does not match this run's commit ${targetSha}. Refusing to release mismatched bytes.`)
+              process.exit(1)
+            }
+            console.log(`Preflight immutability OK: tag=${tag} sha=${targetSha} existingTagPeeled=${peeledSha ?? 'none'} existingDraft=${matching[0]?.id ?? 'none'}`)
+          }
+
+          main().catch((err) => {
+            console.error(`::error::${err instanceof Error ? err.message : String(err)}`)
+            process.exit(1)
+          })
+          NODE
 
   orcad-template:
     needs: resolve-version
@@ -387,6 +499,9 @@ jobs:
       - build-linux-x64
       - orca-server-artifact
     runs-on: ubuntu-latest
+    concurrency:
+      group: custom-release-publish-${{ needs.resolve-version.outputs.tag }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -416,8 +531,10 @@ jobs:
           path: orca-server-assets
           merge-multiple: true
 
-      - name: Generate SHA256SUMS
+      - name: Generate and verify SHA256SUMS and local asset inventory
         shell: bash
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
         run: |
           set -euo pipefail
           (
@@ -437,11 +554,35 @@ jobs:
             orca-linux.AppImage \
             orca-server-linux-x64.tar.gz \
             orca-server-linux-arm64.tar.gz > SHA256SUMS.txt
+          for required in \
+            orca-windows-setup.exe \
+            orca-windows-setup.exe.blockmap \
+            latest.yml \
+            stable.yml \
+            orca-windows-x64-portable.zip \
+            orca-linux.AppImage \
+            latest-linux.yml \
+            orca-server-linux-x64.tar.gz \
+            orca-server-linux-arm64.tar.gz \
+            orca-server-sha256sums.txt \
+            SHA256SUMS.txt; do
+            test -s "$required"
+          done
+          cmp -s latest.yml stable.yml
+          for manifest in latest.yml stable.yml latest-linux.yml; do
+            manifest_ver="$(sed -n "s/^version:[[:space:]]*['\"]*\\([^'\"[:space:]]*\\)['\"]*[[:space:]]*$/\\1/p" "$manifest" | head -n 1)"
+            if [ "$manifest_ver" != "$VERSION" ]; then
+              echo "::error::Manifest $manifest version ($manifest_ver) does not match release version ($VERSION)"
+              exit 1
+            fi
+          done
+          sha256sum -c SHA256SUMS.txt
+          sha256sum -c orca-server-sha256sums.txt
           ls -lh
           cat SHA256SUMS.txt
           cat orca-server-sha256sums.txt
 
-      - name: Publish GitHub Release
+      - name: Stage draft, verify assets, and publish GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -461,19 +602,243 @@ jobs:
             --output "$notes_file"
           cat "$notes_file"
 
-          prerelease_args=()
-          if [ "$PRERELEASE" = "true" ]; then
-            prerelease_args+=(--prerelease)
-          fi
+          NOTES_FILE="$notes_file" node <<'NODE'
+          const crypto = require('node:crypto')
+          const fs = require('node:fs')
+          const path = require('node:path')
 
-          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
-            gh release edit "$TAG" --repo "$REPO" --title "Orca Custom ${TAG}" --notes-file "$notes_file"
-          else
-            gh release create "$TAG" release-assets/* \
-              --repo "$REPO" \
-              --target "$TARGET_SHA" \
-              --title "Orca Custom ${TAG}" \
-              --notes-file "$notes_file" \
-              "${prerelease_args[@]}"
-          fi
+          const {
+            GH_TOKEN: token,
+            TAG: tag,
+            VERSION: version,
+            PRERELEASE: prereleaseRaw,
+            REPO: repo,
+            TARGET_SHA: targetSha,
+            NOTES_FILE: notesFile
+          } = process.env
+          const wantPrerelease = prereleaseRaw === 'true'
+          const title = `Orca Custom ${tag}`
+          const body = fs.readFileSync(notesFile, 'utf8')
+          const assetsDir = path.resolve('release-assets')
+          const FULL_SHA = /^[a-f0-9]{40}$/
+          const API_BASE = `https://api.github.com/repos/${repo}`
+          const UPLOAD_BASE = `https://uploads.github.com/repos/${repo}`
+
+          const baseHeaders = {
+            Accept: 'application/vnd.github+json',
+            Authorization: `Bearer ${token}`,
+            'X-GitHub-Api-Version': '2022-11-28'
+          }
+
+          async function apiRequest(url, options = {}, { allow404 = false } = {}) {
+            const res = await fetch(url, {
+              ...options,
+              headers: { ...baseHeaders, ...(options.headers ?? {}) }
+            })
+            if (allow404 && res.status === 404) return null
+            if (!res.ok) {
+              const text = await res.text().catch(() => '')
+              throw new Error(`GitHub API ${res.status} ${res.statusText} for ${url}: ${text.slice(0, 300)}`)
+            }
+            return res
+          }
+
+          async function apiJson(url, options = {}, opts = {}) {
+            const res = await apiRequest(url, options, opts)
+            return res ? res.json() : null
+          }
+
+          async function listAllReleases() {
+            const out = []
+            for (let page = 1; ; page += 1) {
+              const items = await apiJson(`${API_BASE}/releases?per_page=100&page=${page}`)
+              if (!Array.isArray(items)) throw new Error('Expected array from GitHub releases API')
+              out.push(...items)
+              if (items.length < 100) break
+            }
+            return out
+          }
+
+          async function peelTagCommitSha() {
+            const refResp = await apiJson(`${API_BASE}/git/ref/tags/${encodeURIComponent(tag)}`, {}, { allow404: true })
+            if (!refResp) return null
+            const exact = Array.isArray(refResp)
+              ? refResp.find((entry) => entry?.ref === `refs/tags/${tag}`)
+              : refResp.ref === `refs/tags/${tag}`
+                ? refResp
+                : null
+            if (!exact) return null
+            let obj = exact.object
+            for (let hop = 0; hop < 5; hop += 1) {
+              if (!obj || !FULL_SHA.test(obj.sha ?? '')) {
+                throw new Error(`Tag ${tag} has invalid git object metadata`)
+              }
+              if (obj.type === 'commit') return obj.sha
+              if (obj.type !== 'tag') {
+                throw new Error(`Tag ${tag} points to unsupported object type ${String(obj.type)}`)
+              }
+              const tagObj = await apiJson(`${API_BASE}/git/tags/${obj.sha}`)
+              obj = tagObj?.object
+            }
+            throw new Error(`Tag ${tag} exceeded maximum peel depth`)
+          }
+
+          async function assertImmutableTarget(expectedDraftId = null) {
+            const releases = await listAllReleases()
+            const matching = releases.filter((r) => r?.tag_name === tag || r?.tag_name === version)
+            const published = matching.find((r) => r.draft !== true)
+            if (published) {
+              throw new Error(`Release ${tag} is already published (id=${published.id}); refusing to overwrite published assets.`)
+            }
+            if (matching.length > 1) {
+              throw new Error(`Multiple draft releases exist for ${tag}; refusing to proceed.`)
+            }
+            if (expectedDraftId !== null && (matching.length !== 1 || matching[0].id !== expectedDraftId)) {
+              throw new Error(`Draft release identity changed for ${tag} before publication.`)
+            }
+            if (
+              matching.length === 1 &&
+              FULL_SHA.test(matching[0].target_commitish ?? '') &&
+              matching[0].target_commitish !== targetSha
+            ) {
+              throw new Error(`Draft release ${tag} targets ${matching[0].target_commitish}, not ${targetSha}.`)
+            }
+            const peeledSha = await peelTagCommitSha()
+            if (peeledSha && peeledSha !== targetSha) {
+              throw new Error(`Git tag ${tag} peels to ${peeledSha}, not ${targetSha}.`)
+            }
+            return matching[0] ?? null
+          }
+
+          async function main() {
+            const localFiles = fs.readdirSync(assetsDir).sort().map((name) => {
+              const fullPath = path.join(assetsDir, name)
+              const bytes = fs.readFileSync(fullPath)
+              if (bytes.length === 0) throw new Error(`Local release asset ${name} is empty`)
+              return {
+                name,
+                bytes,
+                size: bytes.length,
+                sha256: crypto.createHash('sha256').update(bytes).digest('hex')
+              }
+            })
+
+            const existingDraft = await assertImmutableTarget()
+            let draftRelease
+            if (existingDraft) {
+              for (const stale of existingDraft.assets ?? []) {
+                await apiRequest(`${API_BASE}/releases/assets/${stale.id}`, { method: 'DELETE' })
+              }
+              draftRelease = await apiJson(`${API_BASE}/releases/${existingDraft.id}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  tag_name: tag,
+                  target_commitish: targetSha,
+                  name: title,
+                  body,
+                  draft: true,
+                  prerelease: wantPrerelease,
+                  make_latest: 'false'
+                })
+              })
+            } else {
+              draftRelease = await apiJson(`${API_BASE}/releases`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  tag_name: tag,
+                  target_commitish: targetSha,
+                  name: title,
+                  body,
+                  draft: true,
+                  prerelease: wantPrerelease,
+                  make_latest: 'false'
+                })
+              })
+            }
+            if (!Number.isInteger(draftRelease?.id) || draftRelease.draft !== true) {
+              throw new Error(`Expected draft release for ${tag}, got id=${String(draftRelease?.id)} draft=${String(draftRelease?.draft)}`)
+            }
+
+            for (const file of localFiles) {
+              const uploaded = await apiJson(
+                `${UPLOAD_BASE}/releases/${draftRelease.id}/assets?name=${encodeURIComponent(file.name)}`,
+                {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/octet-stream',
+                    'Content-Length': String(file.size)
+                  },
+                  body: file.bytes
+                }
+              )
+              if (uploaded?.state !== 'uploaded' || uploaded?.size !== file.size) {
+                throw new Error(`Upload verification failed for ${file.name}: state=${String(uploaded?.state)} size=${String(uploaded?.size)}`)
+              }
+            }
+
+            const verifiedDraft = await apiJson(`${API_BASE}/releases/${draftRelease.id}`)
+            if (verifiedDraft?.draft !== true || verifiedDraft.tag_name !== tag || verifiedDraft.prerelease !== wantPrerelease) {
+              throw new Error(`Draft metadata check failed for ${tag} before publication`)
+            }
+            const uploadedByName = new Map((verifiedDraft.assets ?? []).map((a) => [a.name, a]))
+            const expectedNames = localFiles.map((f) => f.name).sort()
+            const actualNames = [...uploadedByName.keys()].sort()
+            if (
+              expectedNames.length !== actualNames.length ||
+              expectedNames.some((name, idx) => name !== actualNames[idx])
+            ) {
+              throw new Error(`Draft asset inventory mismatch: expected=${expectedNames.join(',')} actual=${actualNames.join(',')}`)
+            }
+            for (const file of localFiles) {
+              const asset = uploadedByName.get(file.name)
+              if (!asset || asset.state !== 'uploaded' || asset.size !== file.size) {
+                throw new Error(`Draft asset ${file.name} invalid: state=${String(asset?.state)} size=${String(asset?.size)}`)
+              }
+              if (typeof asset.digest === 'string' && asset.digest.startsWith('sha256:')) {
+                if (asset.digest !== `sha256:${file.sha256}`) {
+                  throw new Error(`Draft asset ${file.name} digest mismatch: expected sha256:${file.sha256}, got ${asset.digest}`)
+                }
+              }
+            }
+            for (const checkName of [
+              'SHA256SUMS.txt',
+              'orca-server-sha256sums.txt',
+              'latest.yml',
+              'stable.yml',
+              'latest-linux.yml'
+            ]) {
+              const localFile = localFiles.find((f) => f.name === checkName)
+              const asset = uploadedByName.get(checkName)
+              const dlRes = await apiRequest(`${API_BASE}/releases/assets/${asset.id}`, {
+                headers: { Accept: 'application/octet-stream' }
+              })
+              const dlBytes = Buffer.from(await dlRes.arrayBuffer())
+              if (!dlBytes.equals(localFile.bytes)) {
+                throw new Error(`Uploaded draft asset ${checkName} bytes disagree with local verified copy`)
+              }
+            }
+
+            await assertImmutableTarget(draftRelease.id)
+
+            const published = await apiJson(`${API_BASE}/releases/${draftRelease.id}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                draft: false,
+                prerelease: wantPrerelease,
+                make_latest: wantPrerelease ? 'false' : 'true'
+              })
+            })
+            if (published?.draft !== false || published?.prerelease !== wantPrerelease) {
+              throw new Error(`Release ${tag} publication state unexpected: draft=${String(published?.draft)} prerelease=${String(published?.prerelease)}`)
+            }
+            console.log(`Published verified release ${tag} (id=${published.id}, prerelease=${wantPrerelease}, assets=${localFiles.length})`)
+          }
+
+          main().catch((err) => {
+            console.error(`::error::${err instanceof Error ? err.message : String(err)}`)
+            process.exit(1)
+          })
+          NODE

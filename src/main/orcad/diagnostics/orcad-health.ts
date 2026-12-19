@@ -5,6 +5,9 @@ import { confirmPtyProcessCeiling } from '../../../shared/terminal/pty/native-pr
 import process from 'node:process'
 import { checkDaemonHealthWithCoverage, type DaemonHealth } from '../../daemon/health/daemon-health'
 import { ptySpawnHealthPlatformCoverage } from '../../daemon/health/daemon-health-identity'
+import { relayRuntimeDirFor } from '../../daemon/endpoint/publication/daemon-runtime-dir'
+import { listLiveDaemonGenerations } from '../../daemon/launch/daemon-generation-liveness'
+import { getDaemonRuntimeDirPath } from '../../daemon/launch/daemon-launch-paths'
 import {
   daemonOwnsFreshPersistentPtys,
   getDaemonEndpointFacts,
@@ -15,6 +18,7 @@ import { ORCAD_STOP_REQUESTS_CAPABILITY } from '../../../shared/remote-runtime/o
 import type { OrcadIdleStopRecord } from '../../../shared/remote-runtime/orcad-lifecycle/orcad-idle-exit'
 import { orcadPreviousUnexpectedExit } from '../host-lifecycle/orcad-unexpected-exit'
 import type {
+  LiveTerminalDaemonGeneration,
   OrcadHealth,
   TerminalDaemonHealth
 } from '../../../shared/remote-runtime/orcad-distribution/orcad-health-types'
@@ -79,9 +83,32 @@ async function runTerminalDaemonSelfTest(
   return { ok: verdict === 'healthy', coverage, verdict, durationMs: now() - startedAt }
 }
 
+async function collectLiveDaemonGenerations(): Promise<LiveTerminalDaemonGeneration[] | null> {
+  try {
+    const primaryDir = getDaemonRuntimeDirPath()
+    const [primary, relay] = await Promise.all([
+      listLiveDaemonGenerations(primaryDir),
+      listLiveDaemonGenerations(relayRuntimeDirFor(primaryDir))
+    ])
+    if (!primary || !relay) {
+      return null
+    }
+    return [...primary, ...relay].map((generation) => ({
+      protocolVersion: generation.protocolVersion,
+      buildVersion: generation.appVersion ?? null,
+      entryPath: generation.entryPath
+    }))
+  } catch {
+    return null
+  }
+}
+
 export async function collectTerminalDaemonHealth(): Promise<TerminalDaemonHealth> {
   const facts = getDaemonEndpointFacts()
-  const selfTest = await runTerminalDaemonSelfTest()
+  const [selfTest, liveGenerations] = await Promise.all([
+    runTerminalDaemonSelfTest(),
+    collectLiveDaemonGenerations()
+  ])
   if (!facts) {
     return {
       state: 'absent',
@@ -91,6 +118,7 @@ export async function collectTerminalDaemonHealth(): Promise<TerminalDaemonHealt
       entryPath: null,
       protocolVersion: null,
       cgroupUnit: null,
+      liveGenerations,
       selfTest
     }
   }
@@ -111,6 +139,7 @@ export async function collectTerminalDaemonHealth(): Promise<TerminalDaemonHealt
     protocolVersion: facts.protocolVersion,
     cgroupUnit: record?.cgroupUnit ?? null,
     processCeiling: confirmPtyProcessCeiling(record?.processCeiling ?? null),
+    liveGenerations,
     selfTest
   }
 }

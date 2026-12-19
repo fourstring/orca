@@ -3,8 +3,12 @@ import { readOrcadActivationRecord } from '../../managed-server/activation/orcad
 import { orcadGcPinnedDirNames } from '../../managed-server/activation/orcad-activation-record'
 import {
   probeOrcadSlotReadiness,
-  provenLiveDaemonVersion
+  provenLiveDaemonVersion,
+  provenLiveDaemonVersions
 } from '../../managed-server/lifecycle/orcad-managed-version-gc'
+import { probeRemoteLiveDaemonDirNames } from '../../managed-server/install/orcad-remote-live-daemons'
+import { RELAY_REMOTE_DIR } from '../../managed-server/install/remote-install-root'
+import { joinRemotePath } from '../../ssh/remote-host/ssh-remote-platform'
 import { withOrcadActivationLock } from '../../managed-server/activation/orcad-activation-lock'
 import { removeRemoteInstallVersionDir } from '../../managed-server/install/remote-install-gc'
 import {
@@ -61,18 +65,32 @@ export async function removeFailedFreshWslOrcadInstall(
   }
 }
 
-/** The GC's pins: active, rollback target, the active daemon's build and any journaled slot. */
+/** The GC's pins: active, rollback target, every live daemon generation and any journaled slot. */
 async function mayRemove(slot: OrcadSlotOptions, version: string): Promise<boolean> {
   const dirName = remoteInstallDirName(ORCAD_INSTALL_MODEL, version)
   const record = await readOrcadActivationRecord(slot)
-  // Nothing active serves terminals; a daemon the rejected candidate left here is caught by the process probe.
-  const liveDaemonVersion = record.active
-    ? provenLiveDaemonVersion(await probeOrcadSlotReadiness(slot, record.active))
-    : null
-  if (liveDaemonVersion === undefined) {
+  const remoteBaseDir = joinRemotePath(slot.host, slot.remoteHome, RELAY_REMOTE_DIR)
+  let liveDaemonPins: readonly (string | null)[] = []
+  if (record.active) {
+    const readiness = await probeOrcadSlotReadiness(slot, record.active)
+    const liveDaemonVersion = provenLiveDaemonVersion(readiness)
+    const liveDaemonVersions = provenLiveDaemonVersions(readiness, remoteBaseDir)
+    if (liveDaemonVersion === undefined || liveDaemonVersions === null) {
+      return false
+    }
+    liveDaemonPins = [liveDaemonVersion, ...(liveDaemonVersions ?? [])]
+  }
+  if (orcadGcPinnedDirNames(record, liveDaemonPins).includes(dirName)) {
     return false
   }
-  if (orcadGcPinnedDirNames(record, liveDaemonVersion).includes(dirName)) {
+  const remoteLiveDirs = await probeRemoteLiveDaemonDirNames({
+    conn: slot.conn,
+    host: slot.host,
+    remoteHome: slot.remoteHome,
+    userDataDir: slot.userDataDir,
+    signal: slot.signal
+  })
+  if (!remoteLiveDirs || remoteLiveDirs.includes(dirName)) {
     return false
   }
   const transaction = await readOrcadGcTransactionPins(slot, { callerHoldsFence: true })

@@ -4,6 +4,7 @@ import {
   remoteInstallVersionDirRegex,
   ORCAD_INSTALL_MODEL
 } from '../install/remote-install-model'
+import { RELAY_REMOTE_DIR } from '../install/remote-install-root'
 
 export const ORCAD_ACTIVATION_FILENAME = 'orcad-active.json'
 export const ORCAD_ACTIVATION_SCHEMA_VERSION = 1
@@ -234,12 +235,47 @@ export function withDeactivatedVersionCommitted(
   }
 }
 
-/** Pin rollback bytes and any outgoing bundle still serving a live daemon. */
+/** Pin active, rollback bytes, and every outgoing bundle still serving a live daemon generation. */
 export function orcadGcPinnedDirNames(
   record: OrcadActivationRecord,
-  daemonEntryVersion?: string | null
+  daemonEntryVersions?: string | null | readonly (string | null | undefined)[]
 ): string[] {
-  return orcadInstallDirNames([record.active, record.previous, daemonEntryVersion])
+  const daemonVersions = Array.isArray(daemonEntryVersions)
+    ? daemonEntryVersions
+    : [daemonEntryVersions]
+  return orcadInstallDirNames([record.active, record.previous, ...daemonVersions])
+}
+
+export type OrcadSlotPathOwner = { version: string } | 'unknown' | 'outside'
+
+/** Extract the orcad slot version owning `entryPath`, or `'unknown'` / `'outside'` relative to the slot store. */
+export function orcadSlotVersionFromPath(
+  entryPath: string,
+  remoteBaseDir?: string
+): OrcadSlotPathOwner {
+  const normalizedPath = entryPath.replaceAll('\\', '/').replace(/\/+$/u, '')
+  const normalizedBase = remoteBaseDir?.replaceAll('\\', '/').replace(/\/+$/u, '')
+  let remainder: string | null = null
+  if (normalizedBase && normalizedPath === normalizedBase) {
+    return 'unknown'
+  }
+  if (normalizedBase && normalizedPath.startsWith(`${normalizedBase}/`)) {
+    remainder = normalizedPath.slice(normalizedBase.length + 1)
+  } else {
+    const marker = `/${RELAY_REMOTE_DIR}/`
+    const markerIdx = normalizedPath.indexOf(marker)
+    if (markerIdx !== -1) {
+      remainder = normalizedPath.slice(markerIdx + marker.length)
+    } else if (normalizedPath.endsWith(`/${RELAY_REMOTE_DIR}`)) {
+      return 'unknown'
+    }
+  }
+  if (remainder === null) {
+    return 'outside'
+  }
+  const slotDir = remainder.split('/')[0] ?? ''
+  const version = remoteInstallVersionDirRegex(ORCAD_INSTALL_MODEL).exec(slotDir)?.[1]
+  return version ? { version } : 'unknown'
 }
 
 export function orcadInstallDirNames(versions: readonly (string | null | undefined)[]): string[] {

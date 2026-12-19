@@ -216,20 +216,27 @@ export function ManagedServerBatchUpdateDialog({
     if (anyBatchRunning) {
       return
     }
-    const targets = assessments
-      .filter((assessment) => selectedIds.has(assessment.environmentId))
-      .map((assessment) => ({
-        environmentId: assessment.environmentId,
-        status: assessment.status
-      }))
+    const selectedAssessments = assessments.filter((assessment) =>
+      selectedIds.has(assessment.environmentId)
+    )
+    const targets = selectedAssessments.map((assessment) => ({
+      environmentId: assessment.environmentId,
+      status: assessment.status
+    }))
     if (targets.length === 0) {
       return
     }
+    // Bind pastLiveTerminals consent only to hosts shown as having live terminals at confirm time.
+    const confirmedLiveTerminalIds = new Set(
+      selectedAssessments
+        .filter((assessment) => assessment.hasLiveSessions)
+        .map((assessment) => assessment.environmentId)
+    )
     setManualSelection({})
     void runManagedServerBatchUpdate({
       api,
       targets,
-      allowPastLiveTerminals: liveTerminals.serversWithLiveSessions > 0,
+      confirmedLiveTerminalIds,
       onChanged
     })
   }

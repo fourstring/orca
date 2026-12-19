@@ -28,15 +28,20 @@ import { orcadWindowsHomeOpCommand } from './orcad-remote-windows-node'
 import { quotePosixShell } from '../../../shared/shell/launch/shell-argument-quoting'
 import { ORCAD_INSTALL_COMPLETE_FILENAME } from '../../../shared/remote-runtime/orcad-distribution/orcad-artifacts'
 import { ORCAD_WINDOWS_LIVENESS_MANY_MARKER } from '../host-state/orcad-windows-host-script'
+import { probeRemoteLiveDaemonDirNames } from './orcad-remote-live-daemons'
 
 type OrcadGcOptions = {
   conn: OrcadHostTransport
   host: RemoteHostPlatform
   remoteHome: string
+  /** Served data root; when provided, GC verifies live daemon generations before deleting unpinned slots. */
+  userDataDir?: string
   currentDirAbsPath: string
   record: OrcadActivationRecord
-  /** A live daemon can still execute an outgoing bundle no longer active or previous; keep its bytes. */
+  /** Legacy single live daemon version pin; prefer `liveDaemonVersions`. */
   liveDaemonVersion?: string | null
+  /** Every live daemon generation's version to pin; `null` means incomplete inventory and skips GC. */
+  liveDaemonVersions?: readonly string[] | null
   /** Further versions something still executes from, such as older daemon generations. */
   extraPinnedVersions?: readonly string[]
   /** Also collect unpinned, idle partial slots whose install lock is open. */
@@ -50,6 +55,12 @@ type OrcadGcOptions = {
 
 /** True when no stale version dir was left behind (skipped, kept or unlistable ones make it false). */
 export async function gcOldOrcadVersions(options: OrcadGcOptions): Promise<boolean> {
+  if (options.liveDaemonVersions === null) {
+    console.warn(
+      '[orcad-gc] Live terminal daemon inventory is incomplete or unverifiable; skipping GC.'
+    )
+    return false
+  }
   const keepDays = options.keepStagedWithinDays
   if (keepDays !== undefined && isWindowsRemoteHost(options.host)) {
     // The Windows host script cannot date staged builds, so keep them all.
@@ -60,7 +71,11 @@ export async function gcOldOrcadVersions(options: OrcadGcOptions): Promise<boole
     console.warn('[orcad-gc] An activation transaction is unreadable or unjournaled; skipping GC.')
     return false
   }
+  const liveDaemonPins = [options.liveDaemonVersion, ...(options.liveDaemonVersions ?? [])]
   let keptRecent = false
+  let inventoryIncomplete = false
+  const needsExtraPinResolver =
+    options.userDataDir !== undefined || isWindowsRemoteHost(options.host) || keepDays !== undefined
   const versionsClean = await gcOldRemoteInstallVersions(
     options.conn,
     ORCAD_INSTALL_MODEL,
@@ -69,27 +84,63 @@ export async function gcOldOrcadVersions(options: OrcadGcOptions): Promise<boole
     options.host,
     {
       pinnedDirNames: [
-        ...orcadGcPinnedDirNames(options.record, options.liveDaemonVersion),
+        ...orcadGcPinnedDirNames(options.record, liveDaemonPins),
         ...orcadInstallDirNames(options.extraPinnedVersions ?? []),
         ...transaction.dirNames
       ],
-      // Screen Windows candidates together, then recheck dead candidates individually under the GC claim.
-      ...(isWindowsRemoteHost(options.host)
-        ? { resolveExtraPinnedDirNames: (candidates) => windowsLiveCandidates(options, candidates) }
-        : keepDays !== undefined
-          ? {
-              resolveExtraPinnedDirNames: async (candidates) => {
+      ...(needsExtraPinResolver
+        ? {
+            resolveExtraPinnedDirNames: async (candidates) => {
+              const extra = new Set<string>()
+              if (options.userDataDir !== undefined) {
+                const liveDaemons = await probeRemoteLiveDaemonDirNames({
+                  conn: options.conn,
+                  host: options.host,
+                  remoteHome: options.remoteHome,
+                  userDataDir: options.userDataDir,
+                  signal: options.signal
+                })
+                if (!liveDaemons) {
+                  inventoryIncomplete = true
+                  return null
+                }
+                for (const name of liveDaemons) {
+                  extra.add(name)
+                }
+              }
+              // Screen Windows candidates together, then recheck dead candidates individually under the GC claim.
+              if (isWindowsRemoteHost(options.host)) {
+                const windowsLive = await windowsLiveCandidates(options, candidates)
+                if (!windowsLive) {
+                  inventoryIncomplete = true
+                  return null
+                }
+                for (const name of windowsLive) {
+                  extra.add(name)
+                }
+              } else if (keepDays !== undefined) {
                 const recent = await recentlyStagedCandidates(options, candidates, keepDays)
                 keptRecent = recent === null || recent.length > 0
-                return recent
+                if (!recent) {
+                  inventoryIncomplete = true
+                  return null
+                }
+                for (const name of recent) {
+                  extra.add(name)
+                }
               }
+              return [...extra]
             }
-          : {}),
+          }
+        : {}),
       isDirLive: (dir) => isOrcadInstallDirLive(options, dir),
       ...(options.removeIncomplete ? { removeIncomplete: true } : {}),
       signal: options.signal
     }
   )
+  if (inventoryIncomplete) {
+    return false
+  }
   // Remove slots before runtimes so their references are released first.
   if (options.nodeRuntimePins?.length) {
     await gcRemoteNodeRuntimeStore(options.conn, options.host, options.remoteHome, {

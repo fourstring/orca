@@ -47,6 +47,11 @@ jobs:
             /config/dark-build-switches.cjs
             /config/scripts/orcad-distribution/template/
             /config/scripts/verify-packaged-orcad-template.cjs
+            /config/scripts/native-build/native-binary-format.mjs
+            /config/scripts/native-build/linux/verify-linux-glibc-floor.cjs
+            /src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
+            /src/shared/remote-runtime/orcad-distribution/orcad-standalone-artifacts.ts
+            /src/shared/node-runtime/node-runtime-pin.ts
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Checkout the workflow policy
