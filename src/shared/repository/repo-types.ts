@@ -10,6 +10,7 @@ import type { RepoProjectHostSetupMethod } from '../project/project-types'
 import type { JiraProjectReference } from '../jira/jira-project-reference'
 import type { OrcadRetainedMarker } from '../remote-runtime/orcad-lifecycle/orcad-retained-marker'
 import type { EditorFormatter } from '../editor/formatting/editor-formatter'
+import type { CustomLspServerConfig } from '../lsp/server-descriptors/lsp-server-descriptor'
 import type { AgentWorkspaceTrustDecision } from '../agent-launch/permissions/agent-workspace-trust-decision'
 import type { RepoWorkspaceCleanupPolicy } from '../workspace-cleanup/workspace-cleanup-policy'
 
@@ -61,6 +62,7 @@ export type Repo = {
   worktreeBasePath?: string
   hookSettings?: RepoHookSettings
   editorFormatter?: EditorFormatter
+  customLspServers?: CustomLspServerConfig[]
   /** SSH target ID for remote repos. null/undefined = local. */
   connectionId?: string | null
   /** Runtime-host repos otherwise resemble local repos (connectionId: null); retain their explicit execution owner. */

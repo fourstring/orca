@@ -15,6 +15,7 @@ import { resolveSymbolReferences } from './symbol-references-resolver'
 import { findAllDefinitionsInText, isIdentifierAtPosition } from './navigation-worker-client'
 import type { DocumentSymbolKindName } from './tree-sitter-document-queries'
 import { MAX_PARSE_BYTES } from './tree-sitter-runtime'
+import { hasActiveLspCapabilityForModel } from '../lsp/monaco-bridge/monaco-lsp-capability-registry'
 
 export type ResolvedEditorNavContext = {
   worktreeId: string
@@ -90,7 +91,10 @@ export function registerExtraNavigationProviders(
 
   const docSymbolDisposable = monaco.languages.registerDocumentSymbolProvider(languages, {
     async provideDocumentSymbols(model, token) {
-      if (model.getValueLength() > MAX_PARSE_BYTES) {
+      if (
+        model.getValueLength() > MAX_PARSE_BYTES ||
+        hasActiveLspCapabilityForModel(model, 'documentSymbol')
+      ) {
         return []
       }
       const grammar = resolveGrammarForFile(model.uri.path, model.getLanguageId())
@@ -143,7 +147,10 @@ export function registerExtraNavigationProviders(
 
   const referenceDisposable = monaco.languages.registerReferenceProvider(languages, {
     async provideReferences(model, position, context, token) {
-      if (model.getValueLength() > MAX_PARSE_BYTES) {
+      if (
+        model.getValueLength() > MAX_PARSE_BYTES ||
+        hasActiveLspCapabilityForModel(model, 'references')
+      ) {
         return null
       }
       const word = model.getWordAtPosition(position)

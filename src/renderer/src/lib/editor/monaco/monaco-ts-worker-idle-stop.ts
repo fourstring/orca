@@ -1,3 +1,16 @@
+export {
+  DEFAULT_FALLBACK_TS_MODE_CONFIGURATION,
+  YIELDED_TS_MODE_CONFIGURATION,
+  hasActiveTsJsLspSession,
+  installMonacoTsWorkerProviderGate,
+  installMonacoTsWorkerYield,
+  isTsJsLspSessionActive,
+  type MonacoTsModeConfiguration,
+  type MonacoTsProviderGateHost,
+  type MonacoTsWorkerYieldHost,
+  type TsWorkerLspSessionClient
+} from './monaco-ts-worker-yield'
+
 // Monaco's TS WorkerManager has no idle stop, so one viewed .ts file kept a ~40 MB worker alive for the session.
 export const TS_WORKER_IDLE_STOP_MS = 60_000
 
@@ -14,6 +27,7 @@ type LanguageDefaults<Options> = {
   getCompilerOptions(): Options
   setCompilerOptions(options: Options): void
 }
+
 /** The slice of the monaco namespace this reads; the real namespace satisfies it structurally. */
 export type MonacoTsWorkerHost<Options> = {
   editor: {

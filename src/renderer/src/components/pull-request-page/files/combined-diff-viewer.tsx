@@ -392,6 +392,7 @@ export function PRFilesCombinedDiffViewer({
                     isDark={isDark}
                     sectionHeight={sectionHeights[virtualItem.index]}
                     worktreeId={`github-pr:${repoId}:${prNumber}`}
+                    workspaceRootPath={repoPath}
                     inlineComments={inlineReviewComments}
                     loadSection={loadSection}
                     retrySection={retrySection}

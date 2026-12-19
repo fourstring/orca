@@ -100,6 +100,7 @@ export class RepoUpdatePersistenceOperations {
         | 'gitRemoteIdentity'
         | 'hookSettings'
         | 'editorFormatter'
+        | 'customLspServers'
         | 'worktreeBaseRef'
         | 'worktreeBasePath'
         | 'kind'

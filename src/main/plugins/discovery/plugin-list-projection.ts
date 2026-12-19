@@ -15,6 +15,7 @@ import { markCommandReplacementOwners } from '../commands/plugin-command-replace
 import type { PluginListProjectionContext } from './plugin-list-projection-context'
 import { listPluginVmRecipeCommands } from '../../../shared/plugins/artifacts/plugin-vm-recipe-artifact'
 import { pluginMcpServerListing } from '../../../shared/plugins/contributions/plugin-mcp-server-contribution'
+import { pluginLspServerListing } from '../../../shared/plugins/contributions/plugin-lsp-server-contribution'
 import {
   isOfficialMarketplaceGitSource,
   isOfficialOrganizationGitSource,
@@ -274,6 +275,7 @@ export async function buildPluginList(
         hooks: plugin.manifest.contributes.hooks.map((hook) => hook.event),
         hasWorker: Boolean(plugin.manifest.main),
         mcpServers: plugin.manifest.contributes.mcpServers.map(pluginMcpServerListing),
+        lspServers: plugin.manifest.contributes.lspServers.map(pluginLspServerListing),
         vmRecipes: service.contentPacks.vmRecipes.preview(plugin.pluginKey).map(({ recipe }) => ({
           id: recipe.id,
           name: recipe.name,

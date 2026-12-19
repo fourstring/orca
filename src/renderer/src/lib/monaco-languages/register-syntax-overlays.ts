@@ -10,6 +10,10 @@ import { acquirePluginSyntaxLanguage } from './plugin-syntax-runtime'
 import { encodePluginSyntaxTokens } from './plugin-syntax-token-legend'
 import { SYNTAX_OVERLAY_TOKEN_TYPES } from './pierre-range-legend'
 import { pierreRangeTokens } from './pierre-range-tokens'
+import {
+  isLspSemanticTokensActiveForModel,
+  onLspSemanticTokensActiveChanged
+} from '../editor/lsp/monaco-bridge/lsp-model-context-store'
 
 type Model = Monaco.editor.ITextModel
 type PluginResult = { version: number; key: string; data: Uint32Array }
@@ -70,14 +74,36 @@ export function registerSyntaxOverlays(monaco: Pick<typeof Monaco, 'languages' |
     [...PLUGIN_PROTECTED_CORE_LANGUAGES],
     {
       getLegend: () => ({ tokenTypes: SYNTAX_OVERLAY_TOKEN_TYPES, tokenModifiers: [] }),
-      onDidChange: (notify) => ({
-        dispose: usePluginSyntaxStore.subscribe((state, previous) => {
+      onDidChange: (notify) => {
+        const unsubPlugins = usePluginSyntaxStore.subscribe((state, previous) => {
           if (state.entries !== previous.entries) {
             notify()
           }
         })
-      }),
+        const unsubLsp = onLspSemanticTokensActiveChanged((modelUri) => {
+          const model = monaco.editor
+            .getModels()
+            .find((candidate) => candidate.uri.toString() === modelUri)
+          if (
+            model &&
+            !model.isDisposed() &&
+            PLUGIN_PROTECTED_CORE_LANGUAGES.has(model.getLanguageId())
+          ) {
+            notify()
+          }
+        })
+        return {
+          dispose: () => {
+            unsubPlugins()
+            unsubLsp()
+          }
+        }
+      },
       async provideDocumentRangeSemanticTokens(model, range, token) {
+        // Yield cleanly to active LSP semantic tokens so Pierre/plugin range overlays never overwrite or flicker.
+        if (isLspSemanticTokensActiveForModel(model.uri.toString())) {
+          return null
+        }
         const version = model.getVersionId()
         const path = syntaxFilePath(model)
         const stale = (): boolean =>

@@ -1,0 +1,163 @@
+import type * as Monaco from 'monaco-editor'
+import { normalizeLspUriForMatch } from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
+import type {
+  LspPosition,
+  LspTextDocumentContentChangeEvent
+} from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import { hostRouteKey } from '../../../../runtime/lsp/lsp-runtime-client'
+import type { LspModelContext } from '../monaco-bridge/lsp-model-context-store'
+import { monacoRangeToLsp } from '../monaco-bridge/lsp-monaco-protocol-codec'
+
+export type LspModeARole = 'primary' | 'secondary'
+
+export type ArbitratedViewRecord = {
+  viewId: number
+  model: Monaco.editor.ITextModel
+  role: LspModeARole
+  hasEdited: boolean
+  liveContext: LspModelContext
+}
+
+export type ArbitratedDocumentEntry = {
+  key: string
+  scope: { worktree?: string; folderPath?: string; filePath: string; languageId: string }
+  route: LspModelContext['route']
+  documentUri: string
+  version: number
+  lastSyncedText: string
+  authoritativeViewId: number
+  views: Map<number, ArbitratedViewRecord>
+  modelContextRefs: Map<string, { count: number; unregister: () => void }>
+}
+
+export function makeArbitratedDocumentKey(
+  route: LspModelContext['route'],
+  documentUri: string
+): string {
+  return `${hostRouteKey(route)}\0${normalizeLspUriForMatch(documentUri)}`
+}
+
+export function offsetAtUtf16Position(text: string, pos: LspPosition): number {
+  let line = 0
+  let idx = 0
+  while (line < pos.line && idx < text.length) {
+    const ch = text.charCodeAt(idx)
+    idx += ch === 13 && text.charCodeAt(idx + 1) === 10 ? 2 : 1
+    if (ch === 13 || ch === 10) {
+      line += 1
+    }
+  }
+  return Math.min(text.length, idx + Math.max(0, pos.character))
+}
+
+export function applyIncrementalLspTextChanges(
+  baseText: string,
+  changes: readonly LspTextDocumentContentChangeEvent[]
+): string {
+  let current = baseText
+  for (const change of changes) {
+    if (!('range' in change) || !change.range) {
+      current = change.text
+      continue
+    }
+    const start = offsetAtUtf16Position(current, change.range.start)
+    const end = offsetAtUtf16Position(current, change.range.end)
+    current = `${current.slice(0, start)}${change.text}${current.slice(end)}`
+  }
+  return current
+}
+
+export function computeArbitratedContentChanges(
+  event: Monaco.editor.IModelContentChangedEvent,
+  lastSyncedText: string,
+  nextText: string
+): LspTextDocumentContentChangeEvent[] {
+  const rawChanges: LspTextDocumentContentChangeEvent[] = event.changes.map((change) => ({
+    range: monacoRangeToLsp(change.range),
+    rangeLength: change.rangeLength,
+    text: change.text
+  }))
+  return rawChanges.length > 0 &&
+    applyIncrementalLspTextChanges(lastSyncedText, rawChanges) === nextText
+    ? rawChanges
+    : [{ text: nextText }]
+}
+
+export function buildArbitratedDocumentScope(context: LspModelContext): {
+  worktree?: string
+  folderPath?: string
+  filePath: string
+  languageId: string
+} {
+  return {
+    ...(context.worktree ? { worktree: context.worktree } : {}),
+    ...(context.folderPath ? { folderPath: context.folderPath } : {}),
+    filePath: context.filePath,
+    languageId: context.languageId
+  }
+}
+
+export function createArbitratedEntry(params: {
+  key: string
+  context: LspModelContext
+  model: Monaco.editor.ITextModel
+  floorVersion: number
+  viewId: number
+}): ArbitratedDocumentEntry {
+  return {
+    key: params.key,
+    scope: buildArbitratedDocumentScope(params.context),
+    route: params.context.route,
+    documentUri: params.context.documentUri,
+    version: Math.max(params.floorVersion + 1, params.model.getVersionId(), 1),
+    lastSyncedText: params.model.getValue(),
+    authoritativeViewId: params.viewId,
+    views: new Map(),
+    modelContextRefs: new Map()
+  }
+}
+
+export function selectNextAuthoritativeView(
+  entry: ArbitratedDocumentEntry
+): ArbitratedViewRecord | undefined {
+  const alive = [...entry.views.values()].filter((candidate) => !candidate.model.isDisposed())
+  return alive.find((candidate) => candidate.role === 'primary') ?? alive.at(-1)
+}
+
+export function retainModelContextRegistration(
+  entry: ArbitratedDocumentEntry,
+  modelUri: string,
+  register: () => () => void
+): void {
+  const existing = entry.modelContextRefs.get(modelUri)
+  if (existing) {
+    existing.count += 1
+  } else {
+    entry.modelContextRefs.set(modelUri, { count: 1, unregister: register() })
+  }
+}
+
+export function releaseModelContextRegistration(
+  entry: ArbitratedDocumentEntry,
+  modelUri: string
+): void {
+  const ref = entry.modelContextRefs.get(modelUri)
+  if (ref && --ref.count <= 0) {
+    entry.modelContextRefs.delete(modelUri)
+    ref.unregister()
+  }
+}
+
+export function shouldPromotePrimaryViewOnAttach(
+  entry: ArbitratedDocumentEntry,
+  role: LspModeARole,
+  currentText: string
+): boolean {
+  const currentOwner = entry.views.get(entry.authoritativeViewId)
+  return (
+    role === 'primary' &&
+    currentOwner?.role === 'secondary' &&
+    !currentOwner.hasEdited &&
+    currentText !== entry.lastSyncedText
+  )
+}

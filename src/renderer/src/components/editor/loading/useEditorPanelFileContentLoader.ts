@@ -222,6 +222,7 @@ export function useEditorPanelFileContentLoader({
           includeLocalLogMetadata: isLiveTailLogTab,
           access,
           terminalArtifactGrantId: readGrantId,
+          lspExternalDefinitionToken: restoredOpenFile?.lspExternalDefinitionToken,
           expectedEnvironmentPairingRevision: readGrantPairing,
           pageOversizedBinary: true,
           // Why: only an editable tab can show a notebook in the notebook view; raw views keep 50 MB.
@@ -277,18 +278,17 @@ export function useEditorPanelFileContentLoader({
         if (!requestCurrent()) {
           return
         }
-        const failure = getEditorFileLoadFailureContent(
-          useAppStore.getState(),
-          worktreeId,
-          readConnectionId,
-          err
-        )
         applyEditorFileLoadFailure({
           error: err,
           fileId: id,
           filePath,
           tabs: openFilesRef.current,
-          failure,
+          failure: getEditorFileLoadFailureContent(
+            useAppStore.getState(),
+            worktreeId,
+            readConnectionId,
+            err
+          ),
           setFileContents: (update) =>
             setFileContents((prev) =>
               requestCurrent() ? (typeof update === 'function' ? update(prev) : update) : prev

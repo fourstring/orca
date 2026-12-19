@@ -14,6 +14,7 @@ import {
   getRepositoryGitWorktreeSearchMetadata
 } from './worktrees/repository-git-worktree-search-entries'
 import { getRepositoryFormatterSearchEntry } from './RepositoryFormatterSection'
+import { getCustomLspServersSearchEntry } from '../editor/CustomLspServersSettings'
 import { getRepositoryAgentTrustSearchEntry } from './RepositoryAgentTrustSection'
 import { getRepositoryBrowserProfileSearchEntry } from './RepositoryBrowserProfileSection'
 import { getRepositoryWorkspaceCleanupSearchEntries } from './workspace-cleanup/repository-workspace-cleanup-search'
@@ -232,7 +233,7 @@ export function getRepositoryPaneSearchEntries(
       }
     }
   }
-  add('worktrees', getRepositoryFormatterSearchEntry(t))
+  add('worktrees', getRepositoryFormatterSearchEntry(t), getCustomLspServersSearchEntry(t))
   add('agents', parts.agentTrust, parts.browserProfile)
   add('general', parts.jira, parts.displayName, parts.icon)
   add('source-control', parts.github, parts.fork)

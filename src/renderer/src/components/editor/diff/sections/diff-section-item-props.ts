@@ -15,6 +15,8 @@ export type DiffSectionItemProps = {
   isDark: boolean
   sectionHeight: number | undefined
   worktreeId?: string
+  workspaceRootPath?: string
+  isSurfaceVisible?: boolean
   /** The combined diff's tab; its review notes belong to the copy it names. */
   noteSource?: WorkspaceResource
   /** The combined diff tab's new-file line ending, read once for all its editable sections. */
@@ -42,5 +44,7 @@ export type DiffSectionItemProps = {
   setSections: Dispatch<SetStateAction<DiffSection[]>>
   modifiedEditorsRef: MutableRefObject<Map<number, monacoEditor.IStandaloneCodeEditor>>
   /** `overwrite` comes only from the section's conflict bar. */
-  handleSectionSaveRef: MutableRefObject<(index: number, mode?: 'overwrite') => Promise<void>>
+  handleSectionSaveRef: MutableRefObject<
+    (index: number, mode?: 'overwrite') => Promise<boolean | void>
+  >
 }

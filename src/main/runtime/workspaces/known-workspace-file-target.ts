@@ -41,10 +41,7 @@ export abstract class OrcaRuntimeWithResolveKnownWorkspaceFileTarget extends Run
     OrcaRuntimeWithTransitionGraphReloadToTerminalState['resolveFolderWorkspaceConnectionId']
   >
 
-  protected async resolveKnownWorkspaceFileTarget(
-    absolutePath: string,
-    executionHostId: ExecutionHostId
-  ) {
+  async resolveKnownWorkspaceFileTarget(absolutePath: string, executionHostId: ExecutionHostId) {
     return this.findWorkspaceFileTarget(await this.listResolvedWorktrees(), {
       absolutePath,
       executionHostId

@@ -753,6 +753,18 @@ import {
 import { CreateProject } from './linear/linear-project-create-params'
 import { LinkPreviewGetParams } from './link-preview/link-preview-params'
 import {
+  LspApplyWorkspaceEditParamsSchema,
+  LspEnsureSessionParamsSchema,
+  LspEventsSubscribeParamsSchema,
+  LspNotifyParamsSchema,
+  LspReadExternalDefinitionParamsSchema,
+  LspReleaseClientLeasesParamsSchema,
+  LspRequestParamsSchema,
+  LspRestartSessionParamsSchema,
+  LspStatusListParamsSchema,
+  LspSyncDocumentParamsSchema
+} from './lsp/lsp-rpc-contract'
+import {
   McpServerAdd,
   McpServerAgentFilesAllow,
   McpServerConnect,
@@ -2193,6 +2205,16 @@ export const RPC_PARAMS_BY_METHOD = {
   'linear.updateIssue': IssueUpdateOfLinearParams,
   'linkPreview.get': LinkPreviewGetParams,
   'linkPreview.image': LinkPreviewGetParams,
+  'lsp.applyWorkspaceEdit': LspApplyWorkspaceEditParamsSchema,
+  'lsp.ensureSession': LspEnsureSessionParamsSchema,
+  'lsp.events': LspEventsSubscribeParamsSchema,
+  'lsp.notify': LspNotifyParamsSchema,
+  'lsp.readExternalDefinition': LspReadExternalDefinitionParamsSchema,
+  'lsp.releaseClientLeases': LspReleaseClientLeasesParamsSchema,
+  'lsp.request': LspRequestParamsSchema,
+  'lsp.restartSession': LspRestartSessionParamsSchema,
+  'lsp.statusList': LspStatusListParamsSchema,
+  'lsp.syncDocument': LspSyncDocumentParamsSchema,
   'managedRuntime.cancel': ManagedRuntimeCancelParams,
   'managedRuntime.install': ManagedRuntimeAgentParams,
   'managedRuntime.remove': ManagedRuntimeAgentParams,

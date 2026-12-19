@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import { useAppStore } from '@/store/index'
 import { translate } from '@/i18n/i18n'
 import { getModelText } from '../model-lifetime/buffer-text/monaco-model-file-text'
-import { getMonacoCodebaseSearchQuery } from './monaco-codebase-search'
+import { triggerMonacoReferencesOrCodebaseSearch } from './monaco-codebase-search'
 import { formatSelectionReference } from '../contextual-copy/selection-copy'
 import { openAddToChatMenuAt } from '../../native-chat/selection-quotes/add-to-chat-point-menu'
 import { formatNativeChatQuote } from '../../../../../shared/native-chat/input/quotes/native-chat-quote-selection'
@@ -98,16 +98,9 @@ export function installMonacoEditorInputBindings(params: MonacoEditorInputBindin
       if (!worktreeId) {
         return
       }
-      const query = getMonacoCodebaseSearchQuery(
-        editorInstance.getModel(),
-        editorInstance.getSelection(),
-        editorInstance.getPosition()
-      )
-      if (!query) {
-        return
-      }
-      const state = useAppStore.getState()
-      state.showRightSidebarSearch({ query })
+      void triggerMonacoReferencesOrCodebaseSearch(editorInstance, (query) => {
+        useAppStore.getState().showRightSidebarSearch({ query })
+      })
     }
   })
   const addToChatAction = editorInstance.addAction({

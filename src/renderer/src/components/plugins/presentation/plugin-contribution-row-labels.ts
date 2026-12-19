@@ -1,5 +1,6 @@
 import { translate } from '@/i18n/i18n'
 import type { Translate } from '@/i18n/use-translate'
+import { fileList } from './plugin-contribution-file-list'
 import type { PluginContribution } from './plugin-contributions'
 
 export function withMode(
@@ -69,6 +70,20 @@ export function mcpServerContributionRows(
   }))
 }
 
+export function lspServerContributionRows(
+  servers: readonly { name: string; detail: string }[],
+  t: Translate = translate
+): PluginContribution[] {
+  const label = t('auto.components.settings.PluginDetailSections.lspServer', 'Language server')
+  return servers.map((server, index) => ({
+    key: `lspServers:${index}`,
+    kind: 'lspServers',
+    title: server.name,
+    detail: server.detail ? `${label} · ${server.detail}` : label,
+    tone: 'default'
+  }))
+}
+
 export function vmRecipeContributionRows(
   titles: readonly string[],
   t: Translate = translate
@@ -79,6 +94,65 @@ export function vmRecipeContributionRows(
     kind: 'vmRecipes',
     title,
     detail,
+    tone: 'default'
+  }))
+}
+
+export function syntaxContributionRows(
+  syntaxes: readonly {
+    id: string
+    label: string
+    extensions: readonly string[]
+    filenames: readonly string[]
+    failed?: boolean
+  }[],
+  t: Translate = translate
+): PluginContribution[] {
+  const label = t('auto.components.settings.PluginDetailSections.typeSyntax', 'Syntax highlighting')
+  return syntaxes.map((syntax) => {
+    const files = fileList(syntax.extensions, syntax.filenames)
+    return {
+      key: `syntaxes:${syntax.id}`,
+      kind: 'syntaxes',
+      title: syntax.label,
+      detail: syntax.failed
+        ? t(
+            'auto.components.settings.PluginSettingsRow.syntaxFailed',
+            'Highlighting stopped: this grammar failed.'
+          )
+        : files
+          ? `${label} · ${files}`
+          : label,
+      tone: syntax.failed ? 'destructive' : 'default'
+    }
+  })
+}
+
+export function panelContributionRows(
+  panels: readonly string[],
+  t: Translate = translate
+): PluginContribution[] {
+  const detail = t('auto.components.settings.PluginDetailSections.panel', 'Sidebar panel')
+  return panels.map((title, index) => ({
+    key: `panels:${index}`,
+    kind: 'panels',
+    title,
+    detail,
+    tone: 'default'
+  }))
+}
+
+export function newFileContributionRows(
+  newFiles: readonly { title: string; extension: string }[],
+  t: Translate = translate
+): PluginContribution[] {
+  // Why no name: the row title is the menu item itself, so title and detail read as one line.
+  const label = t('auto.components.settings.pluginContributions.newFileMenu', 'Adds to the + menu')
+  return newFiles.map((newFile, index) => ({
+    key: `newFiles:${index}`,
+    kind: 'newFiles',
+    title: newFile.title,
+    detail: newFile.extension ? `${label} · ${newFile.extension}` : label,
     tone: 'default'
   }))
 }

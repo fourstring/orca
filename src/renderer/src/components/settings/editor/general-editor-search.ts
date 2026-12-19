@@ -10,6 +10,7 @@ import { getEndOfLineSearchEntry } from './EditorEndOfLineSetting'
 import { getEditorKeybindingsSearchEntry } from './EditorKeybindingsSetting'
 import { getJsonSchemasSearchEntry } from './EditorJsonSchemasSetting'
 import { getDiffEncodingSearchEntries } from './DiffFileEncodingSettings'
+import { getCustomLspServersSearchEntry } from './CustomLspServersSettings'
 
 export const getGeneralEditorSearchDescriptors = createLocalizedCatalog(() => [
   generalSetting(GENERAL_SETTING_ANCHORS.formatOnSave, getFormatOnSaveSearchEntry()),
@@ -148,6 +149,7 @@ export const getGeneralEditorSearchDescriptors = createLocalizedCatalog(() => [
     ]
   }),
   generalSetting(GENERAL_SETTING_ANCHORS.jsonSchemas, getJsonSchemasSearchEntry()),
+  generalSetting(GENERAL_SETTING_ANCHORS.customLspServers, getCustomLspServersSearchEntry()),
   generalSetting(GENERAL_SETTING_ANCHORS.inlineBlame, {
     title: translate('settings.general.inlineBlameTitle', 'Inline Git blame'),
     description: translate(

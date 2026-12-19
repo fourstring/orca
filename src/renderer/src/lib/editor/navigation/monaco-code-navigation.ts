@@ -38,6 +38,7 @@ import {
 } from './monaco-navigation-providers'
 import { resolveSymbolDefinitions } from './symbol-definition-resolver'
 import { MAX_PARSE_BYTES } from './tree-sitter-runtime'
+import { hasActiveLspCapabilityForModel } from '../lsp/monaco-bridge/monaco-lsp-capability-registry'
 
 export { getNavigationModelContext, registerNavigationModelContext, type NavigationModelContext }
 
@@ -134,7 +135,11 @@ export function installMonacoCodeNavigation(monaco: typeof Monaco): () => void {
     [...SUPPORTED_NAVIGATION_MONACO_LANGUAGES],
     {
       async provideDefinition(model, position, token, context?: { isPreview: boolean }) {
-        if (token.isCancellationRequested || model.getValueLength() > MAX_PARSE_BYTES) {
+        if (
+          token.isCancellationRequested ||
+          model.getValueLength() > MAX_PARSE_BYTES ||
+          hasActiveLspCapabilityForModel(model, 'definition')
+        ) {
           return null
         }
         // Our Monaco patch distinguishes passive modifier gestures from click, F12 and Peek.

@@ -18,6 +18,7 @@ import { StatusBarUsageArea } from './StatusBarUsageArea'
 import { attachSidewaysWheel } from '../tab-bar/strip/tab-strip-scroll-metrics'
 import { isPairedWebClientWindow } from '@/app-shell/chrome/desktop-window-chrome'
 import { GitBlameStatusSegment } from './GitBlameStatusSegment'
+import { EditorLspStatusIndicator } from '../editor/lsp-status/EditorLspStatusIndicator'
 
 const PetStatusSegment = lazyWithPreload(() =>
   import('./PetStatusSegment').then((module) => ({ default: module.PetStatusSegment }))
@@ -121,6 +122,7 @@ export function StatusBarSurface({
             </>
           ) : null}
           {showGitBlame ? <GitBlameStatusSegment /> : null}
+          <EditorLspStatusIndicator floatingTerminalOpen={floatingTerminalOpen} />
           {petEnabled ? <PetStatusSegment.WithFallback fallback={null} /> : null}
           {showResourceUsage ? <ResourceUsageStatusSegment.WithFallback fallback={null} /> : null}
           {showPorts ? <PortsStatusSegment.WithFallback fallback={null} /> : null}

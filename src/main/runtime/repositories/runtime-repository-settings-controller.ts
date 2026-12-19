@@ -39,6 +39,7 @@ type RepositoryUpdates = Partial<
     | 'upstream'
     | 'hookSettings'
     | 'editorFormatter'
+    | 'customLspServers'
     | 'worktreeBaseRef'
     | 'worktreeBasePath'
     | 'kind'

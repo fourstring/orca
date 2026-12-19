@@ -9,6 +9,7 @@ import { runWorktreeChangeInvalidators } from '../../../ipc/worktrees/listing/wo
 import type { WorktreeSortOrderUpdate } from '../../../../shared/worktree/metadata/sort-order-update'
 import type { WorkspaceMetadataSet } from '../../../../shared/worktree/metadata/workspace-metadata-set'
 import { NativeChatLaunchDraftOwner } from '../../agent-session/launch/native-chat-launch-draft-owner'
+import { notifyRuntimeCustomLspReposChanged } from '../../lsp/descriptor-registry/runtime-custom-lsp-sync'
 
 type CatalogDesktopSink = Pick<
   RuntimeNotifier,
@@ -79,6 +80,7 @@ export abstract class RuntimeWorkspaceChangeEvents extends NativeChatLaunchDraft
     this.notifyAutomationsChanged({ reason: 'definition' })
     // Project-bound bots derive host MCP scope and checklist exclusions from the project's local repos.
     this.notifyProjectBoundBotMcpScopesChanged()
+    notifyRuntimeCustomLspReposChanged(this)
   }
 
   // Automation/IPC writes need a public stream entry; older clients drop this unknown event without negotiation.

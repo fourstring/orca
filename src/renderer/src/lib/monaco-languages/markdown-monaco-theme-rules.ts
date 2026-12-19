@@ -1,6 +1,7 @@
 import type * as Monaco from 'monaco-editor'
 import type { Theme, ThemeSyntaxSettings } from '@pierre/highlights/core'
 import { MIN_SYNTAX_CONTRAST } from '../editor/appearance/plugin-monaco-theme'
+import { defineBuiltInMonacoThemes } from '../editor/appearance/built-in-monaco-semantic-themes'
 import { PIERRE_TOKEN_PREFIX } from '../editor/appearance/plugin-monaco-token-rules'
 import { contrastRatio, type Rgba } from '../../../../shared/color/rgba-contrast'
 
@@ -253,12 +254,8 @@ export function ensurePierreThemes(monaco: {
 }): Promise<void> {
   stockThemes ??= Promise.all([loadBuiltInMarkdownRules('dark'), loadBuiltInMarkdownRules('light')])
     .then(([dark, light]) => {
-      for (const [base, theme] of [
-        ['vs-dark', dark],
-        ['vs', light]
-      ] as const) {
-        monaco.editor.defineTheme(base, { base, inherit: true, rules: theme.rules, colors: {} })
-      }
+      // Merge Pierre markdown/overlay rules atop built-in semantic token rules so neither clobbers the other.
+      defineBuiltInMonacoThemes(monaco, { dark: dark.rules, light: light.rules })
     })
     .catch((error: unknown) => {
       stockThemes = undefined

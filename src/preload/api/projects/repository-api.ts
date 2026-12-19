@@ -72,6 +72,7 @@ export type RepositoryApi = {
         | 'upstream'
         | 'hookSettings'
         | 'editorFormatter'
+        | 'customLspServers'
         | 'worktreeBaseRef'
         | 'worktreeBasePath'
         | 'kind'

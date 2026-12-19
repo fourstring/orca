@@ -9,6 +9,7 @@ import { installOrcadRelayAndAccount } from '../orcad-orca-account'
 import { installHostDaemonProviderRelayRoute } from '../../provider-relay/host-daemon-provider-relay-route'
 import { admitOrcadProviderRelaySpawn } from '../host-lifecycle/managed-stop/orcad-stop-terminal-admission'
 import { persistLocalQuitResumeRecords } from '../../runtime/terminal/stop/persist-local-quit-resume-records'
+import { disposeLoadedRuntimeLspSupervisor } from '../../runtime/lsp/runtime-lsp-supervisor-handle'
 
 /** Before the chat journal opens, so chats kept by the daemon across an orcad restart reattach. */
 export function installOrcadDaemonProviderRelayRoute(
@@ -157,4 +158,5 @@ export function registerOrcadRuntimeShutdownSteps(
   // Stop recovery retries before final profile flush.
   registerCleanup(() => runtime.stopRestoredMailRedrive())
   registerCleanup(() => runtime.stopLegacyWorkerTerminalRecovery())
+  registerCleanup(() => disposeLoadedRuntimeLspSupervisor(runtime))
 }

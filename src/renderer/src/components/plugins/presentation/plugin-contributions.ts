@@ -7,6 +7,7 @@ import {
 } from '../../../../../shared/plugins/contributions/plugin-contribution-points'
 import type { PluginManifest } from '../../../../../shared/plugins/manifest/plugin-manifest'
 import { pluginMcpServerListing } from '../../../../../shared/plugins/contributions/plugin-mcp-server-contribution'
+import { pluginLspServerListing } from '../../../../../shared/plugins/contributions/plugin-lsp-server-contribution'
 import { translate } from '@/i18n/i18n'
 import type { Translate } from '@/i18n/use-translate'
 import { languageDisplayName } from '@/i18n/ui-intl-formatters'
@@ -14,7 +15,9 @@ import { customEditorTakeover } from './plugin-custom-editor-takeover'
 import { fileList } from './plugin-contribution-file-list'
 import {
   fontContributionRows,
+  lspServerContributionRows,
   mcpServerContributionRows,
+  newFileContributionRows,
   statusBarContributionRows,
   vmRecipeContributionRows,
   statusBarItemTitles,
@@ -66,6 +69,8 @@ export type PluginContributionSource = {
   statusBarItems: readonly string[]
   /** Each server's name with its URL or the command line that starts it. */
   mcpServers: readonly { name: string; detail: string }[]
+  /** Each language server's name with its languages and command. */
+  lspServers: readonly { name: string; detail: string }[]
 }
 
 export const EMPTY_CONTRIBUTION_SOURCE: PluginContributionSource = {
@@ -80,7 +85,8 @@ export const EMPTY_CONTRIBUTION_SOURCE: PluginContributionSource = {
   vmRecipes: [],
   newFiles: [],
   statusBarItems: [],
-  mcpServers: []
+  mcpServers: [],
+  lspServers: []
 }
 
 /** "recipes/ubuntu-dev.json" → "Ubuntu dev"; manifests name these files by path only. */
@@ -116,7 +122,8 @@ export function manifestContributionSource(manifest: PluginManifest): PluginCont
     vmRecipes: contributes.vmRecipes.map((recipe) => nameFromContributionPath(recipe.path)),
     newFiles: contributes.newFiles,
     statusBarItems: statusBarItemTitles(contributes.statusBarItems),
-    mcpServers: contributes.mcpServers.map(pluginMcpServerListing)
+    mcpServers: contributes.mcpServers.map(pluginMcpServerListing),
+    lspServers: contributes.lspServers.map(pluginLspServerListing)
   }
 }
 
@@ -159,7 +166,8 @@ export function summaryContributionSource(
     statusBarItems: of('statusBarItems').map((item) => item.name),
     // Why no detail: install checks a summary's names, not its details, so a catalog's address or
     // command line could differ from what runs.
-    mcpServers: of('mcpServers').map((item) => ({ name: item.name, detail: '' }))
+    mcpServers: of('mcpServers').map((item) => ({ name: item.name, detail: '' })),
+    lspServers: of('lspServers').map((item) => ({ name: item.name, detail: '' }))
   }
 }
 
@@ -287,23 +295,13 @@ export function describePluginContributions(
       tone: takeover ? 'warning' : 'default'
     })
   }
-  for (const [index, newFile] of source.newFiles.entries()) {
-    // Why no name: the row title is the menu item itself, so title and detail read as one line.
-    const label = t(
-      'auto.components.settings.pluginContributions.newFileMenu',
-      'Adds to the + menu'
-    )
-    rows.push({
-      key: `newFiles:${index}`,
-      kind: 'newFiles',
-      title: newFile.title,
-      detail: newFile.extension ? `${label} · ${newFile.extension}` : label,
-      tone: 'default'
-    })
-  }
-  rows.push(...statusBarContributionRows(source.statusBarItems, t))
-  rows.push(...mcpServerContributionRows(source.mcpServers, t))
-  rows.push(...vmRecipeContributionRows(source.vmRecipes, t))
+  rows.push(
+    ...newFileContributionRows(source.newFiles, t),
+    ...statusBarContributionRows(source.statusBarItems, t),
+    ...mcpServerContributionRows(source.mcpServers, t),
+    ...lspServerContributionRows(source.lspServers, t),
+    ...vmRecipeContributionRows(source.vmRecipes, t)
+  )
   return rows
 }
 

@@ -71,6 +71,9 @@ const contributionGrowthLabel = (point: PluginContributionPoint, t: Translate): 
   if (point === 'mcpServers') {
     return t('auto.components.settings.PluginUpdateAllDialog.newMcpServers', 'MCP servers')
   }
+  if (point === 'lspServers') {
+    return t('auto.components.settings.PluginUpdateAllDialog.newLspServers', 'Language servers')
+  }
   if (point === 'customEditors') {
     return t(
       'auto.components.settings.PluginUpdateAllDialog.newFileTypes',

@@ -54,6 +54,23 @@ export type ConfirmationDialogContextValue = (
 
 export const ConfirmationDialogContext = createContext<ConfirmationDialogContextValue | null>(null)
 
+let mountedConfirmHandler: ConfirmationDialogContextValue | null = null
+
+export function registerMountedConfirmationDialog(
+  confirm: ConfirmationDialogContextValue
+): () => void {
+  mountedConfirmHandler = confirm
+  return () => {
+    if (mountedConfirmHandler === confirm) {
+      mountedConfirmHandler = null
+    }
+  }
+}
+
+export function getMountedConfirmationDialog(): ConfirmationDialogContextValue | null {
+  return mountedConfirmHandler
+}
+
 export function useConfirmationDialog(): ConfirmationDialogContextValue {
   const confirm = useContext(ConfirmationDialogContext)
   if (!confirm) {

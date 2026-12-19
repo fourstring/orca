@@ -3,14 +3,16 @@ import { pathSpellingMatcher } from '../../../../../../shared/git/status/git-pat
 import { lazyWorktreeHostFoldsUnicodeSpellings } from '@/runtime/hosts/platform/worktree-host-folds-unicode-spellings'
 import { NO_RESOURCE_EVIDENCE } from '@/lib/workspace/ownership/workspace-copy-owner'
 import { useDiffCommentView } from '../../../diff-comments/use-diff-comment-owner'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DiffOnMount } from '@monaco-editor/react'
 import type { editor as monacoEditor } from 'monaco-editor'
 import { detectLanguage } from '../../../../../../shared/editor-language/editor-language-detect'
+import { joinPath } from '@/lib/path'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import { useEditorTypography } from '@/lib/editor/appearance/use-editor-typography'
 import { useDiffCommentDecorator } from '../../../diff-comments/useDiffCommentDecorator'
 import { applyDiffEditorLineNumberOptions } from '../monaco-view/diff-editor-line-number-options'
+import { getDiffSectionMonacoModelPaths } from '../monaco-view/diff-monaco-model-disposal'
 import { DiffSectionHeader } from './DiffSectionHeader'
 import { isDiffComment } from '@/lib/source-control/review/comments/diff-comment-compat'
 import {
@@ -45,6 +47,8 @@ export const DiffSectionItem = memo(function DiffSectionItem({
   isDark,
   sectionHeight,
   worktreeId,
+  workspaceRootPath,
+  isSurfaceVisible = true,
   noteSource = NO_RESOURCE_EVIDENCE,
   newModelLineEnding = null,
   loadSection,
@@ -89,28 +93,53 @@ export const DiffSectionItem = memo(function DiffSectionItem({
   }, [allDiffComments, section.path, worktreeId])
   const language = detectLanguage(section.path)
   const isEditable = isEditableDiffSection(section)
-  const modelPathBase = useMemo(
+  const resolvedFilePath = workspaceRootPath
+    ? joinPath(workspaceRootPath, section.path)
+    : section.path
+  const originalRelPath = section.oldPath ?? section.path
+  const resolvedOriginalFilePath = workspaceRootPath
+    ? joinPath(workspaceRootPath, originalRelPath)
+    : originalRelPath
+  const sectionModelPaths = useMemo(
     () =>
-      `diff-section:${encodeURIComponent(worktreeId ?? 'review')}:${encodeURIComponent(section.key)}:${section.contentGeneration ?? 0}`,
-    [section.contentGeneration, section.key, worktreeId]
+      getDiffSectionMonacoModelPaths({
+        worktreeKey: worktreeId ?? 'review',
+        sectionKey: section.key,
+        contentGeneration: section.contentGeneration ?? 0,
+        filePath: resolvedFilePath,
+        originalFilePath: resolvedOriginalFilePath
+      }),
+    [resolvedFilePath, resolvedOriginalFilePath, section.contentGeneration, section.key, worktreeId]
   )
 
   const [modifiedEditor, setModifiedEditor] = useState<monacoEditor.ICodeEditor | null>(null)
   useDiffModelLineEnding(isEditable ? modifiedEditor : null, newModelLineEnding, language)
   const diffEditorRef = useRef<monacoEditor.IStandaloneDiffEditor | null>(null)
   const lineNumberOptionsSubRef = useRef<{ dispose: () => void } | null>(null)
+  const notifyLspSaveRef = useRef<
+    ((text?: string, options?: { isAsyncSnapshot?: boolean }) => void) | null
+  >(null)
+  const latestSaveContextRef = useRef({ index, modifiedContent: section.modifiedContent })
+  useLayoutEffect(() => {
+    latestSaveContextRef.current = { index, modifiedContent: section.modifiedContent }
+  }, [index, section.modifiedContent])
+  const saveSectionAndNotifyLsp = useCallback(
+    async (mode?: 'overwrite'): Promise<void> => {
+      const { index: curIndex, modifiedContent } = latestSaveContextRef.current
+      const snapshot = diffEditorRef.current?.getModifiedEditor().getValue() ?? modifiedContent
+      if ((await handleSectionSaveRef.current(curIndex, mode)) !== false) {
+        notifyLspSaveRef.current?.(snapshot, { isAsyncSnapshot: true })
+      }
+    },
+    [handleSectionSaveRef]
+  )
   const hasLineCommentAction = Boolean(worktreeId || onAddLineComment)
-
   const { disposeDiffModels } = useDiffSectionModelLifecycle({
-    modelPathBase,
+    modelPaths: sectionModelPaths,
     collapsed: section.collapsed
   })
-
   const { lineStats, sectionBodyHeight, useIntrinsicImageHeight, isLargeDiffLimited } =
-    useDiffSectionLayoutMetrics({
-      section,
-      sectionHeight
-    })
+    useDiffSectionLayoutMetrics({ section, sectionHeight })
 
   // Forward only this section’s scroll target to avoid waking unrelated decorators.
   const pendingScrollForThisSection = useMemo(() => {
@@ -148,7 +177,7 @@ export const DiffSectionItem = memo(function DiffSectionItem({
     captureCreateComment: !onAddLineComment,
     commentOwner,
     editor: hasLineCommentAction ? modifiedEditor : null,
-    monacoModelIdentity: `${modelPathBase}:modified`,
+    monacoModelIdentity: sectionModelPaths.modifiedModelPath,
     filePath: section.path,
     worktreeId: worktreeId ?? '',
     comments: inlineComments ?? (worktreeId ? diffComments : []),
@@ -263,7 +292,7 @@ export const DiffSectionItem = memo(function DiffSectionItem({
     modifiedEditorsRef.current.set(index, modified)
     const original = editor.getOriginalEditor()
     const cleanupSaveShortcut = installEditorSaveShortcut(modified.getContainerDomNode(), () =>
-      handleSectionSaveRef.current(index)
+      saveSectionAndNotifyLsp()
     )
     const cleanupOriginalFindShortcut = installMonacoEditorFindShortcut(original)
     const cleanupModifiedFindShortcut = installMonacoEditorFindShortcut(modified)
@@ -358,12 +387,12 @@ export const DiffSectionItem = memo(function DiffSectionItem({
       {section.saveConflict && (
         <DiffSectionSaveConflictBar
           onReload={() => retrySection(index)}
-          onOverwrite={() => void handleSectionSaveRef.current(index, 'overwrite')}
+          onOverwrite={() => void saveSectionAndNotifyLsp('overwrite')}
         />
       )}
       <Collapse open={!section.collapsed}>
         <DiffSectionBody
-          key={modelPathBase}
+          key={sectionModelPaths.modifiedModelPath}
           section={section}
           index={index}
           sectionBodyHeight={sectionBodyHeight}
@@ -372,14 +401,21 @@ export const DiffSectionItem = memo(function DiffSectionItem({
           sideBySide={sideBySide}
           isDark={isDark}
           language={language}
-          modelPathBase={modelPathBase}
+          modelPaths={sectionModelPaths}
+          filePath={resolvedFilePath}
+          originalFilePath={resolvedOriginalFilePath}
+          worktreeId={worktreeId}
+          workspaceRootPath={workspaceRootPath}
+          noteSource={noteSource}
+          isSurfaceVisible={isSurfaceVisible}
           isEditable={isEditable}
           typography={diffTypography}
           diffWordWrap={diffWordWrap}
           diffShowWhitespace={diffShowWhitespace}
           onRetrySection={retrySection}
           onLoadDeferredSection={loadDeferredSection ?? loadSection}
-          onSaveLimitedDiff={() => void handleSectionSaveRef.current(index)}
+          onSaveLimitedDiff={() => void saveSectionAndNotifyLsp()}
+          notifyLspSaveRef={notifyLspSaveRef}
           onMount={handleMount}
         />
       </Collapse>

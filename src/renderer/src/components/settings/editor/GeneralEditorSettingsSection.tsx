@@ -32,6 +32,7 @@ import {
   updateAutoSaveDelayDraftState
 } from './auto-save-delay-draft'
 import { SettingsGroup } from '../section-layout/SettingsGroup'
+import { CustomLspServersSettings } from './CustomLspServersSettings'
 import type { GlobalSettings } from '../../../../../shared/settings/global-settings-types'
 
 type GeneralEditorSettingsSectionProps = {
@@ -209,6 +210,11 @@ export function GeneralEditorSettingsSection({
           />
         </SearchableSetting>
       </SettingsGroup>
+      <CustomLspServersSettings
+        id={GENERAL_SETTING_ANCHORS.customLspServers}
+        servers={settings.customLspServers}
+        onChange={(customLspServers) => updateSettings({ customLspServers })}
+      />
       <SettingsGroup title={t('settings.general.editorGroups.diffs', 'Diffs')}>
         <SearchableSetting
           id={GENERAL_SETTING_ANCHORS.diffView}

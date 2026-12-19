@@ -2356,6 +2356,34 @@
         "readFailed": "无法读取配置：{{message}}",
         "readFileFallback": "无法读取配置文件"
       }
+    },
+    "customLspServers": {
+      "title": "自定义语言服务器",
+      "description": "配置自定义 stdio LSP 服务器，例如 gopls、zls 或 lua-language-server。",
+      "keywordLsp": "lsp",
+      "keywordLanguageServer": "语言服务器",
+      "keywordGopls": "gopls",
+      "keywordZls": "zls",
+      "keywordLua": "lua",
+      "errorIdRequired": "请输入服务器 ID。",
+      "errorDuplicateId": "此 ID 的服务器已存在。",
+      "errorLanguageRequired": "请至少输入一个语言 ID。",
+      "errorCommandRequired": "请输入服务器命令。",
+      "errorInvalid": "无效的语言服务器配置。",
+      "addButton": "添加服务器",
+      "empty": "尚未配置自定义语言服务器。",
+      "toggleAria": "切换 {{server}}",
+      "removeAria": "移除 {{server}}",
+      "serverIdLabel": "服务器 ID",
+      "serverIdPlaceholder": "gopls",
+      "languagesLabel": "语言",
+      "languagesPlaceholder": "go, gomod",
+      "commandLabel": "命令",
+      "commandPlaceholder": "gopls",
+      "argsLabel": "参数（可选）",
+      "argsPlaceholder": "serve",
+      "cancelButton": "取消",
+      "submitButton": "添加服务器"
     }
   },
   "menu": {
@@ -15370,7 +15398,8 @@
           "retry": "重试",
           "noAccessReach": "仅限其自身文件",
           "customEditor": "编辑器",
-          "mcpServer": "MCP 服务器"
+          "mcpServer": "MCP 服务器",
+          "lspServer": "语言服务器"
         },
         "PluginManagerRows": {
           "requiredByTeam": "团队要求",
@@ -15453,7 +15482,8 @@
           "movedRepository": "来自另一个仓库",
           "newMcpServers": "MCP 服务器",
           "readsRawBytes": "现在可以读取和修改它打开的非文本文件（例如图片）",
-          "changesContentKind": "现在以不同方式处理它打开的文件"
+          "changesContentKind": "现在以不同方式处理它打开的文件",
+          "newLspServers": "语言服务器"
         },
         "PluginDetailInfo": {
           "previous": "上一版本",
@@ -18758,7 +18788,9 @@
           "f0fd4174b5": "打开文件选项卡以使用富文本 Markdown 编辑",
           "a10d9b8337": "打开文件",
           "2076ecfc9c": "上一个更改",
-          "631dab0df3": "下一个更改"
+          "631dab0df3": "下一个更改",
+          "readOnlyExternalLibraryTooltip": "通过语言服务器以只读方式打开的外部库文件",
+          "readOnlyBadge": "只读"
         },
         "EditorPanelMarkdownActionsMenu": {
           "3e0ce48c24": "导出为 PDF",
@@ -27051,6 +27083,45 @@
         "stoppedBySignal": "已因信号 {{signal}} 停止。",
         "timedOut": "已超时。"
       }
+    },
+    "lspStatus": {
+      "restartFailed": "重启语言服务器失败",
+      "restrictedSuffix": "· 受限",
+      "popoverTitlePlural": "语言服务器",
+      "popoverTitle": "语言服务器",
+      "activeCount": "{{count}} 个运行中",
+      "restartServerAria": "重启 {{server}}",
+      "restartingShort": "正在重启…",
+      "restartShort": "重启",
+      "restarting": "正在重启…",
+      "restartAllServers": "重启所有语言服务器",
+      "restartServer": "重启语言服务器",
+      "state": {
+        "starting": "启动中",
+        "indexing": "索引中",
+        "ready": "就绪",
+        "degraded": "已降级",
+        "error": "错误"
+      },
+      "trust": {
+        "trusted": "受信任",
+        "restricted": "受限静态模式",
+        "restrictedHint": "受限静态模式 — 工作区不受信任"
+      },
+      "triggerStarting": "正在启动 {{servers}}…",
+      "triggerIndexing": "正在索引 {{servers}}…",
+      "triggerDegraded": "{{servers}} · 已降级",
+      "triggerError": "{{servers}} · 错误",
+      "tooltipHeading": "{{servers}} · {{state}}",
+      "ariaLabel": "语言服务器：{{servers}}，{{state}}"
+    },
+    "lspWorkspaceEdit": {
+      "confirmNamedTitle": "应用“{{label}}”？",
+      "confirmTitle": "应用工作区重构？",
+      "confirmApply": "应用"
+    },
+    "lsp": {
+      "switchHeaderSource": "切换头文件 / 源文件"
     }
   },
   "featureTips": {

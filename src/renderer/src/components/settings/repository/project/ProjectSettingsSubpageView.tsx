@@ -23,6 +23,7 @@ import { RepositoryWorktreeDefaultsSection } from '../worktrees/RepositoryWorktr
 import { WorktreeSymlinksSection } from '../worktrees/WorktreeSymlinksSection'
 import { SparsePresetSettingsSection } from '../worktrees/SparsePresetSettingsSection'
 import { RepositoryFormatterSection } from '../RepositoryFormatterSection'
+import { CustomLspServersSettings } from '../../editor/CustomLspServersSettings'
 import { RepositoryWindowsRuntimeSection } from '../runtime/RepositoryWindowsRuntimeSection'
 import { RepositoryAgentTrustSection } from '../RepositoryAgentTrustSection'
 import { RepositoryBrowserProfileSection } from '../RepositoryBrowserProfileSection'
@@ -197,6 +198,12 @@ export function ProjectSettingsSubpageView(
           ) : null}
           {!isFolder ? <SparsePresetSettingsSection repoId={repo.id} /> : null}
           <RepositoryFormatterSection repo={repo} updateRepo={updateSelectedRepo} forceVisible />
+          <CustomLspServersSettings
+            id={`repo-custom-lsp-servers-${repo.id}`}
+            servers={repo.customLspServers}
+            onChange={(customLspServers) => updateSelectedRepo(repo.id, { customLspServers })}
+            forceVisible
+          />
         </>
       )
       break

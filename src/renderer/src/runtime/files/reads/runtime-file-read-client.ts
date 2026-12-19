@@ -28,6 +28,7 @@ import {
 } from './runtime-paged-file-read'
 import { readRuntimeAttachmentPreview } from './runtime-attachment-preview-read'
 import { downloadRemoteRuntimeFile } from './runtime-remote-file-download'
+import { readLspExternalDefinitionContent } from '../../lsp/lsp-external-definition-file-read'
 
 /** SVG opens as editable markup; hosts send it as image bytes, or as a URL if a viewer asks. */
 export async function readRuntimeFileContent(
@@ -73,12 +74,21 @@ async function readRuntimeFileContentAsStored({
   includeLocalLogMetadata,
   access,
   terminalArtifactGrantId,
+  lspExternalDefinitionToken,
   expectedEnvironmentPairingRevision,
   pageOversizedBinary,
   wakeWslDistro,
   notebookLimit
 }: RuntimeFileReadArgs): Promise<RuntimeReadableFileContent> {
   assertExternalSshReadOwnership(target, connectionId, expectedExternalSshTargetId)
+  if (lspExternalDefinitionToken) {
+    return readLspExternalDefinitionContent({
+      target,
+      filePath,
+      worktreeId,
+      allowanceToken: lspExternalDefinitionToken
+    })
+  }
   if (target.kind !== 'environment' || !worktreeId) {
     const readLocal = () =>
       window.api.fs.readFile({

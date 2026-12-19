@@ -47,6 +47,7 @@ import {
   type RuntimeHostDisplayLabelOverrides
 } from './runtime-client-settings-shape'
 import { normalizeNewTabMenuLayout } from '../../../../shared/new-tab-menu/new-tab-menu-layout'
+import { normalizeCustomLspServers } from '../../../../shared/lsp/server-descriptors/custom-lsp-servers'
 import { projectSourceControlLaunchRecipes } from './runtime-client-source-control-ai-projection'
 import { settingsUpdateHookReconcile } from './runtime-client-settings-hook-reconcile'
 import { projectHostOwnedSettings } from '../../../../shared/settings/host-owned-settings'
@@ -73,10 +74,7 @@ export class RuntimeClientSettingsController {
   ) {}
 
   get(): RuntimeClientSettings {
-    if (!this.store?.getSettings) {
-      throw new Error('runtime_unavailable')
-    }
-    const settings = this.store.getSettings()
+    const settings = this.requireSettings()
     // Older clients read permission from composed argument text, before a stored choice existed.
     const launchProfile = composeAgentLaunchProfile(settings, process.platform)
     return {
@@ -135,6 +133,7 @@ export class RuntimeClientSettingsController {
       floatingTerminalNewTabMenuLayout: normalizeNewTabMenuLayout(
         settings.floatingTerminalNewTabMenuLayout
       ),
+      customLspServers: normalizeCustomLspServers(settings.customLspServers),
       ...(this.sharingServices?.artifacts() === false
         ? {}
         : {
@@ -186,10 +185,7 @@ export class RuntimeClientSettingsController {
     }
     const beforeSettings = this.store.getSettings()
     // Legacy clients can select an agent or a shell, but cannot select None.
-    this.store.updateSettings(
-      buildRuntimeClientSettingsPatch(beforeSettings, updates, process.platform),
-      { notifyListeners: true }
-    )
+    this.writeSettings(buildRuntimeClientSettingsPatch(beforeSettings, updates, process.platform))
     const settings = this.store.getSettings()
     trackAutomaticAccountSwitchingSettingUpdate(beforeSettings, settings, updates)
     await getClaudeAgentViewService().reconcile(settings)
@@ -204,18 +200,19 @@ export class RuntimeClientSettingsController {
     return projectRuntimeClientSettingsUpdateReply(this.get(), updates)
   }
 
-  getTerminalQuickCommands(): TerminalQuickCommand[] {
+  private requireSettings() {
     if (!this.store?.getSettings) {
       throw new Error('runtime_unavailable')
     }
-    return this.store.getSettings().terminalQuickCommands ?? []
+    return this.store.getSettings()
+  }
+
+  getTerminalQuickCommands(): TerminalQuickCommand[] {
+    return this.requireSettings().terminalQuickCommands ?? []
   }
 
   getAgentLaunch(): AgentLaunchSettings {
-    if (!this.store?.getSettings) {
-      throw new Error('runtime_unavailable')
-    }
-    return projectAgentLaunchSettings(this.store.getSettings(), process.platform)
+    return projectAgentLaunchSettings(this.requireSettings(), process.platform)
   }
 
   async mutateAgentLaunch(mutation: AgentLaunchSettingsMutation): Promise<AgentLaunchSettings> {
@@ -264,38 +261,32 @@ export class RuntimeClientSettingsController {
     return committed.settings
   }
 
-  updateTerminalQuickCommands(mutation: TerminalQuickCommandMutation): TerminalQuickCommand[] {
+  private writeSettings(patch: Parameters<NonNullable<RuntimeStore['updateSettings']>>[0]): void {
     if (!this.store?.getSettings || !this.store.updateSettings) {
       throw new Error('runtime_unavailable')
     }
-    const current = this.getTerminalQuickCommands()
-    const next = applyTerminalQuickCommandMutation(current, mutation)
-    this.store.updateSettings({ terminalQuickCommands: next }, { notifyListeners: true })
+    this.store.updateSettings(patch, { notifyListeners: true })
+  }
+
+  updateTerminalQuickCommands(mutation: TerminalQuickCommandMutation): TerminalQuickCommand[] {
+    const next = applyTerminalQuickCommandMutation(this.getTerminalQuickCommands(), mutation)
+    this.writeSettings({ terminalQuickCommands: next })
     return this.getTerminalQuickCommands()
   }
 
   updatePRBotAuthorOverride(args: { author: string; isBot: boolean }): RuntimeClientSettings {
-    if (!this.store?.getSettings || !this.store.updateSettings) {
-      throw new Error('runtime_unavailable')
-    }
-    const current = this.store.getSettings().prBotAuthorOverrides
-    this.store.updateSettings(
-      { prBotAuthorOverrides: applyPRBotAuthorOverride(current, args.author, args.isBot) },
-      { notifyListeners: true }
-    )
+    const current = this.requireSettings().prBotAuthorOverrides
+    this.writeSettings({
+      prBotAuthorOverrides: applyPRBotAuthorOverride(current, args.author, args.isBot)
+    })
     return this.get()
   }
 
   updateNativeChatSessionOptions(mutation: NativeChatSessionOptionSettingsMutation): void {
-    if (!this.store?.getSettings || !this.store.updateSettings) {
-      throw new Error('runtime_unavailable')
-    }
-    const next = applyNativeChatSessionOptionSettingsMutation(
-      this.store.getSettings().nativeChatSessionOptions,
-      mutation
-    )
+    const current = this.requireSettings().nativeChatSessionOptions
+    const next = applyNativeChatSessionOptionSettingsMutation(current, mutation)
     if (next) {
-      this.store.updateSettings({ nativeChatSessionOptions: next }, { notifyListeners: true })
+      this.writeSettings({ nativeChatSessionOptions: next })
     }
   }
 

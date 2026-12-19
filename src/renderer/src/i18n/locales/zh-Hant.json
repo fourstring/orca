@@ -1082,6 +1082,45 @@
         "stoppedBySignal": "已由 {{signal}} 停止。",
         "timedOut": "逾時。"
       }
+    },
+    "lspStatus": {
+      "restartFailed": "重新啟動語言伺服器失敗",
+      "restrictedSuffix": "· 受限",
+      "popoverTitlePlural": "語言伺服器",
+      "popoverTitle": "語言伺服器",
+      "activeCount": "{{count}} 個執行中",
+      "restartServerAria": "重新啟動 {{server}}",
+      "restartingShort": "正在重新啟動…",
+      "restartShort": "重新啟動",
+      "restarting": "正在重新啟動…",
+      "restartAllServers": "重新啟動所有語言伺服器",
+      "restartServer": "重新啟動語言伺服器",
+      "state": {
+        "starting": "啟動中",
+        "indexing": "索引中",
+        "ready": "就緒",
+        "degraded": "已降級",
+        "error": "錯誤"
+      },
+      "trust": {
+        "trusted": "受信任",
+        "restricted": "受限靜態模式",
+        "restrictedHint": "受限靜態模式 — 工作區不受信任"
+      },
+      "triggerStarting": "正在啟動 {{servers}}…",
+      "triggerIndexing": "正在索引 {{servers}}…",
+      "triggerDegraded": "{{servers}} · 已降級",
+      "triggerError": "{{servers}} · 錯誤",
+      "tooltipHeading": "{{servers}} · {{state}}",
+      "ariaLabel": "語言伺服器：{{servers}}，{{state}}"
+    },
+    "lspWorkspaceEdit": {
+      "confirmNamedTitle": "套用「{{label}}」？",
+      "confirmTitle": "套用工作區重構？",
+      "confirmApply": "套用"
+    },
+    "lsp": {
+      "switchHeaderSource": "切換標頭檔 / 原始檔"
     }
   },
   "githubChecks": {
@@ -3411,6 +3450,34 @@
         "readFailed": "無法讀取設定：{{message}}",
         "readFileFallback": "無法讀取設定檔"
       }
+    },
+    "customLspServers": {
+      "title": "自訂語言伺服器",
+      "description": "設定自訂 stdio LSP 伺服器，例如 gopls、zls 或 lua-language-server。",
+      "keywordLsp": "lsp",
+      "keywordLanguageServer": "語言伺服器",
+      "keywordGopls": "gopls",
+      "keywordZls": "zls",
+      "keywordLua": "lua",
+      "errorIdRequired": "請輸入伺服器 ID。",
+      "errorDuplicateId": "此 ID 的伺服器已存在。",
+      "errorLanguageRequired": "請至少輸入一個語言 ID。",
+      "errorCommandRequired": "請輸入伺服器命令。",
+      "errorInvalid": "無效的語言伺服器設定。",
+      "addButton": "新增伺服器",
+      "empty": "尚未設定自訂語言伺服器。",
+      "toggleAria": "切換 {{server}}",
+      "removeAria": "移除 {{server}}",
+      "serverIdLabel": "伺服器 ID",
+      "serverIdPlaceholder": "gopls",
+      "languagesLabel": "語言",
+      "languagesPlaceholder": "go, gomod",
+      "commandLabel": "命令",
+      "commandPlaceholder": "gopls",
+      "argsLabel": "參數（選用）",
+      "argsPlaceholder": "serve",
+      "cancelButton": "取消",
+      "submitButton": "新增伺服器"
     }
   },
   "menu": {
@@ -16344,7 +16411,8 @@
           "readyToUpdate": "可以更新",
           "movedRepository": "來自另一個存放庫",
           "readsRawBytes": "現在可以讀取並修改其開啟的非文字檔案（例如圖片）",
-          "changesContentKind": "現在會以不同方式處理其開啟的檔案"
+          "changesContentKind": "現在會以不同方式處理其開啟的檔案",
+          "newLspServers": "語言伺服器"
         },
         "PluginUpdateReview": {
           "title": "檢視 {{value0}} 的更新",
@@ -16444,7 +16512,8 @@
           "mcpServer": "MCP 伺服器",
           "logs": "記錄",
           "copyLogs": "複製",
-          "noAccessReach": "不會存取自身檔案以外的任何內容"
+          "noAccessReach": "不會存取自身檔案以外的任何內容",
+          "lspServer": "語言伺服器"
         },
         "PluginFilterPopover": {
           "kind": "類別",
@@ -19830,7 +19899,9 @@
           "f0fd4174b5": "開啟檔案分頁以使用 Markdown 富文字編輯",
           "a10d9b8337": "開啟檔案",
           "2076ecfc9c": "上一個變更",
-          "631dab0df3": "下一個變更"
+          "631dab0df3": "下一個變更",
+          "readOnlyExternalLibraryTooltip": "透過語言伺服器以唯讀方式開啟的外部程式庫檔案",
+          "readOnlyBadge": "唯讀"
         },
         "EditorPanelActionsMenu": {
           "fileActions": "檔案操作"

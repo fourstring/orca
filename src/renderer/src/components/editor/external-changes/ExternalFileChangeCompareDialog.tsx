@@ -172,6 +172,7 @@ export function ExternalFileChangeCompareDialog({
                   language={language}
                   filePath={file.filePath}
                   relativePath={file.relativePath}
+                  lspScope={{ worktreeId: file.worktreeId, noteSource: file }}
                   sideBySide
                   disposeModelsOnUnmount
                 />

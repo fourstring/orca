@@ -25,6 +25,7 @@ import {
 import { prepareLocalWorktreeRootForRepo } from '../../workspaces/creation/worktree-root-preparation'
 import { commitProvenRepoKindChange } from '../../workspaces/catalog/folder-repo-git-conversion'
 import { normalizeDictationTerms } from '../../../shared/speech/dictation/dictation-dictionary'
+import { CustomLspServersSchema } from '../../../shared/lsp/server-descriptors/custom-lsp-servers'
 import { invalidateAuthorizedRootsCache } from '../worktrees/removal/registered-worktree-roots-cache'
 import { notifyReposChanged } from './repos-changed-notification'
 import {
@@ -53,6 +54,7 @@ export function registerRepoUpdateHandler(
             | 'upstream'
             | 'hookSettings'
             | 'editorFormatter'
+            | 'customLspServers'
             | 'worktreeBaseRef'
             | 'worktreeBasePath'
             | 'kind'
@@ -132,6 +134,14 @@ export function registerRepoUpdateHandler(
           updates.dictationTerms = terms
         } else {
           delete updates.dictationTerms
+        }
+      }
+      if ('customLspServers' in updates && updates.customLspServers !== undefined) {
+        const parsed = CustomLspServersSchema.safeParse(updates.customLspServers)
+        if (parsed.success) {
+          updates.customLspServers = parsed.data
+        } else {
+          delete updates.customLspServers
         }
       }
       if ('worktreeBasePath' in updates && updates.worktreeBasePath !== undefined) {
@@ -228,35 +238,26 @@ export function registerRepoUpdateHandler(
       ) {
         delete updates.hiddenAt
       }
-      if (
-        'externalWorktreeInboxBaselinePaths' in updates &&
-        updates.externalWorktreeInboxBaselinePaths !== undefined
-      ) {
-        const value = updates.externalWorktreeInboxBaselinePaths as unknown
-        if (!Array.isArray(value) || !value.every((entry) => typeof entry === 'string')) {
-          delete updates.externalWorktreeInboxBaselinePaths
-        }
-      }
-      if (
-        'importedExternalWorktreePaths' in updates &&
-        updates.importedExternalWorktreePaths !== undefined
-      ) {
-        const value = updates.importedExternalWorktreePaths as unknown
-        if (!Array.isArray(value) || !value.every((entry) => typeof entry === 'string')) {
-          delete updates.importedExternalWorktreePaths
+      for (const field of [
+        'externalWorktreeInboxBaselinePaths',
+        'importedExternalWorktreePaths'
+      ] as const) {
+        if (field in updates && updates[field] !== undefined) {
+          const value = updates[field] as unknown
+          if (!Array.isArray(value) || !value.every((entry) => typeof entry === 'string')) {
+            delete updates[field]
+          }
         }
       }
       // Null clears Source Control AI; retain the field as undefined for the store update.
       if ('sourceControlAi' in updates && updates.sourceControlAi === null) {
         updates.sourceControlAi = undefined
       } else if ('sourceControlAi' in updates && updates.sourceControlAi !== undefined) {
-        const normalizedSourceControlAi = normalizeRepoSourceControlAiOverrides(
-          updates.sourceControlAi
-        )
-        if (normalizedSourceControlAi === undefined) {
+        const normalized = normalizeRepoSourceControlAiOverrides(updates.sourceControlAi)
+        if (normalized === undefined) {
           delete updates.sourceControlAi
         } else {
-          updates.sourceControlAi = normalizedSourceControlAi
+          updates.sourceControlAi = normalized
         }
       }
       const hostId = args.hostId ? normalizeExecutionHostId(args.hostId) : null

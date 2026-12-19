@@ -87,7 +87,7 @@ export function useSourceControlNoteOpening({
       const noteOpenToken = ++noteOpenTokenRef.current
       cancelSourceControlEditorRevealFrames(pendingCommentEditorRevealFrameIdsRef)
       useAppStore.getState().setScrollToDiffCommentId(null)
-      if (getDiffCommentSource(comment) === 'markdown') {
+      const openInEditor = (isMarkdownNote: boolean): void => {
         const absPath = joinHostRelativeFilePath(worktreePath, filePath)
         const language = detectLanguage(filePath)
         const opened = useAppStore.getState().openFile(
@@ -101,12 +101,14 @@ export function useSourceControlNoteOpening({
           },
           placement
         )
-        const applyMarkdownNoteReveal = (targetFileId: string | undefined): void => {
+        const applyEditorNoteReveal = (targetFileId: string | undefined): void => {
           if (!targetFileId || noteOpenTokenRef.current !== noteOpenToken) {
             return
           }
           useAppStore.getState().setEditorViewMode(targetFileId, 'edit')
-          useAppStore.getState().setMarkdownViewMode(targetFileId, 'source')
+          if (isMarkdownNote) {
+            useAppStore.getState().setMarkdownViewMode(targetFileId, 'source')
+          }
           useAppStore.getState().setPendingEditorReveal(null)
           requestSourceControlEditorRevealFrame(pendingCommentEditorRevealFrameIdsRef, () => {
             requestSourceControlEditorRevealFrame(pendingCommentEditorRevealFrameIdsRef, () => {
@@ -120,15 +122,20 @@ export function useSourceControlNoteOpening({
                 column: 1,
                 matchLength: 0
               })
-              useAppStore.getState().setScrollToDiffCommentId(commentId)
+              if (commentId) {
+                useAppStore.getState().setScrollToDiffCommentId(commentId)
+              }
             })
           })
         }
         if (typeof opened === 'string') {
-          applyMarkdownNoteReveal(opened)
+          applyEditorNoteReveal(opened)
         } else {
-          void opened.then(applyMarkdownNoteReveal)
+          void opened.then(applyEditorNoteReveal)
         }
+      }
+      if (getDiffCommentSource(comment) === 'markdown') {
+        openInEditor(true)
         return
       }
       const isBranchReady = branchSummary?.status === 'ready'
@@ -159,34 +166,8 @@ export function useSourceControlNoteOpening({
         }
         return
       }
-      // If both diffs lost the file, open changes-mode editor fallback so DiffViewer can consume the reveal request.
-      const absPath = joinHostRelativeFilePath(worktreePath, filePath)
-      const language = detectLanguage(filePath)
-      const opened = useAppStore.getState().openFile(
-        {
-          filePath: absPath,
-          relativePath: filePath,
-          worktreeId: activeWorktreeId,
-          language,
-          mode: 'edit',
-          ...scopedRuntime
-        },
-        placement
-      )
-      if (commentId) {
-        const applyChangesFallback = (targetFileId: string | undefined): void => {
-          if (!targetFileId || noteOpenTokenRef.current !== noteOpenToken) {
-            return
-          }
-          useAppStore.getState().setEditorViewMode(targetFileId, 'changes')
-          useAppStore.getState().setScrollToDiffCommentId(commentId)
-        }
-        if (typeof opened === 'string') {
-          applyChangesFallback(opened)
-        } else {
-          void opened.then(applyChangesFallback)
-        }
-      }
+      // If neither diff has the file (e.g. an unchanged file commented in the code editor), open edit mode directly.
+      openInEditor(false)
     },
     [
       activeWorktreeId,

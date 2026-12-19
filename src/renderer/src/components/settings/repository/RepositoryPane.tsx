@@ -42,6 +42,10 @@ import {
   RepositoryFormatterSection,
   getRepositoryFormatterSearchEntry
 } from './RepositoryFormatterSection'
+import {
+  CustomLspServersSettings,
+  getCustomLspServersSearchEntry
+} from '../editor/CustomLspServersSettings'
 import { appStoreActions } from '@/store/actions'
 
 const EMPTY_WSL_DISTROS: string[] = []
@@ -263,6 +267,16 @@ export function RepositoryPane({
         key={`formatter-${repo.id}-${selectedHostId}`}
         repo={repo}
         updateRepo={updateSelectedRepo}
+        forceVisible={forceFullPaneForRepoMatch}
+      />
+    ) : null,
+    forceFullPaneForRepoMatch ||
+    matchesSettingsSearch(searchQuery, [getCustomLspServersSearchEntry(t)]) ? (
+      <CustomLspServersSettings
+        key={`custom-lsp-${repo.id}-${selectedHostId}`}
+        id={`repo-custom-lsp-servers-${repo.id}`}
+        servers={repo.customLspServers}
+        onChange={(customLspServers) => updateSelectedRepo(repo.id, { customLspServers })}
         forceVisible={forceFullPaneForRepoMatch}
       />
     ) : null,

@@ -6,29 +6,22 @@ import { firstOpenFileById } from '@/store/slices/editor/tabs/workspace-editor-f
 import { useAppStore } from '@/store/index'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import '@/lib/editor/monaco/monaco-setup'
-import { monacoTypographyOptions } from '@/lib/editor/appearance/editor-typography'
-import { useEditorTypography } from '@/lib/editor/appearance/use-editor-typography'
 import { useContextualCopySetup } from '../contextual-copy/useContextualCopySetup'
 import { MonacoGutterContextMenu } from './MonacoGutterContextMenu'
-import { isLinuxUserAgent } from '../../../app-shell/platform/user-agent-platform'
-import { MAX_TOKENIZATION_LINE_LENGTH } from '@/lib/monaco-languages/monarch-embed-entry-budget'
-import { buildFileEditorWordWrapOptions } from './file-editor-word-wrap-options'
-import { resolveFileEditorMinimapEnabled } from '../../../../../shared/editor/editor-typography'
 import { toEditorModelUri } from '../model-lifetime/identity/editor-model-uri'
 import { getEditorModelOwnerKey } from '../model-lifetime/identity/editor-model-owner'
 import {
   NO_RESOURCE_EVIDENCE,
   type WorkspaceResource
 } from '@/lib/workspace/ownership/workspace-copy-owner'
-import { getMonacoAutoHeightForContent, isMonacoAutoHeightCapped } from './monaco-auto-height'
-import { monacoFindOptions } from './monaco-find-options'
-import { MONACO_CARD_INSET_CLASS, MONACO_TOP_PADDING } from './monaco-surface-insets'
-import { buildEditorUnicodeHighlightOptions } from './editor-unicode-highlight-options'
+import { MONACO_CARD_INSET_CLASS } from './monaco-surface-insets'
+import { useMonacoEditorOptions } from './use-monaco-editor-options'
 import { useMonacoRevealScheduler } from './use-monaco-reveal-scheduler'
 import { modelRevealPosition } from './monaco-reveal-range'
 import type { MonacoContentSyncMode } from '../model-lifetime/buffer-text/monaco-content-sync'
 import { useMonacoContentSyncBridge } from '../model-lifetime/buffer-text/use-monaco-content-sync-bridge'
 import { useMonacoMarkdownAnnotations } from '../markdown-source-tools/monaco/use-monaco-markdown-annotations'
+import { useMonacoCodeComments } from './use-monaco-code-comments'
 import { useMonacoEditorDecorations } from './use-monaco-editor-decorations'
 import { useMonacoGitBlame } from '../blame/use-monaco-git-blame'
 import { useMonacoEditorMount } from './use-monaco-editor-mount'
@@ -37,15 +30,13 @@ import { useEditorAutoFocusOwnerRef } from '../commands/editor-command-owner-con
 import { useMountedEditorPendingFocus } from '../commands/pending-editor-focus-request'
 import { MonacoMarkdownAnnotationOverlay } from '../markdown-source-tools/monaco/MonacoMarkdownAnnotationOverlay'
 import { usePluginSyntaxLanguage } from './use-plugin-syntax-language'
-import {
-  PLUGIN_SYNTAX_EDITOR_OPTIONS,
-  applyModelLanguage
-} from '@/lib/monaco-languages/plugin-syntax-editor-options'
+import { applyModelLanguage } from '@/lib/monaco-languages/plugin-syntax-editor-options'
 import { useMonacoTheme } from '@/lib/editor/appearance/use-monaco-theme'
 import { useMonacoNavigationModelContext } from './use-monaco-navigation-model-context'
 import { useEditorModelRekeyCarry } from '../model-lifetime/identity/editor-model-rekey-carry'
 import { useUnownedEditorModelDisposal } from '../model-lifetime/retention/use-unowned-editor-model-disposal'
 import { useNewModelLineEnding } from '../model-lifetime/buffer-text/editor-new-model-line-ending'
+import { useMonacoLspAttachment } from './use-monaco-lsp-attachment'
 import { useTranslate } from '@/i18n/use-translate'
 import { JsonSchemaProblems } from './JsonSchemaProblems'
 import { VimStatusBar } from './VimStatusBar'
@@ -70,6 +61,7 @@ type MonacoEditorProps = {
   /** The open file's tab; its review notes belong to the copy it names. */
   noteSource?: WorkspaceResource
   markdownAnnotationsEnabled?: boolean
+  codeCommentsEnabled?: boolean
   conflictDecorationsEnabled?: boolean
   readOnly?: boolean
   // Why: shows another tab's record read-only; never moves its cursor line or takes its reveals.
@@ -95,6 +87,7 @@ export default function MonacoEditor({
   worktreeId,
   noteSource = NO_RESOURCE_EVIDENCE,
   markdownAnnotationsEnabled = false,
+  codeCommentsEnabled = false,
   conflictDecorationsEnabled = false,
   readOnly = false,
   passiveMirror = false,
@@ -122,18 +115,15 @@ export default function MonacoEditor({
     readOnly && liveTail ? 'read-only-live-tail' : 'undoable'
   const contentSyncModeRef = useRef<MonacoContentSyncMode>(contentSyncMode)
 
-  const editorWordWrap = useAppStoreKey('settings', (s) => s?.editorWordWrap)
-  const minimapEnabled = useAppStoreKey('settings', resolveFileEditorMinimapEnabled)
   const inlineBlameEnabled = useAppStoreKey('settings', (s) => s?.editorInlineBlame === true)
-  const selectionClipboard = useAppStoreKey(
-    'settings',
-    (settings) => settings?.primarySelectionMiddleClickPaste ?? isLinuxUserAgent()
-  )
   const { setPendingEditorReveal, setEditorCursorLine } = appStoreActions
-  const typography = useEditorTypography()
-  const typographyOptions = useMemo(() => monacoTypographyOptions(typography), [typography])
-  // Mirrors Monaco's automatic spacing closely enough to size before mount.
-  const autoHeightLineHeight = typography.lineHeight || Math.ceil(typography.fontSize * 1.45)
+  const { autoHeightLineHeight, renderedEditorHeight, editorOptions } = useMonacoEditorOptions({
+    autoHeight,
+    autoHeightContentHeight,
+    content,
+    language,
+    readOnly
+  })
   const unownedModelOwnerKey = useMemo(
     () => JSON.stringify([null, `unresolved:${fileId}`]),
     [fileId]
@@ -150,23 +140,28 @@ export default function MonacoEditor({
   useEditorModelRekeyCarry(fileId, modelUri)
   useUnownedEditorModelDisposal(modelUri, modelOwnerKey === unownedModelOwnerKey)
   useNewModelLineEnding(mountedEditor, modelUri, fileId, language)
-  const estimatedAutoHeight = useMemo(() => {
-    if (!autoHeight) {
-      return null
-    }
-    return getMonacoAutoHeightForContent(content, autoHeightLineHeight)
-  }, [autoHeight, content, autoHeightLineHeight])
-  const renderedEditorHeight = autoHeight
-    ? (autoHeightContentHeight ?? estimatedAutoHeight ?? 80)
-    : null
-  const autoHeightUsesInternalScroll =
-    autoHeight && isMonacoAutoHeightCapped(renderedEditorHeight, autoHeightLineHeight)
   // The React wrapper skips first post-remount value sync; reconcile retained models from live contentRef, never the possibly stale lastSyncedContentRef.
   const contentRef = useRef(content)
+  const { notifySave: notifyLspSave } = useMonacoLspAttachment({
+    mountedEditor,
+    fileId,
+    filePath,
+    coreLanguage,
+    worktreeId,
+    passiveMirror,
+    liveTail
+  })
+  const handleSave = useCallback(
+    (savedContent: string) => {
+      onSave(savedContent)
+      notifyLspSave(savedContent)
+    },
+    [notifyLspSave, onSave]
+  )
   // Refresh before this component's later layout effects and paint so sync bridges and event handlers read current props.
   useLayoutEffect(() => {
     languageRef.current = language
-    propsRef.current = { relativePath, language, onSave, onContentChange }
+    propsRef.current = { relativePath, language, onSave: handleSave, onContentChange }
     readOnlyRef.current = readOnly
     contentSyncModeRef.current = contentSyncMode
     contentRef.current = content
@@ -198,6 +193,14 @@ export default function MonacoEditor({
     worktreeId,
     noteSource,
     markdownAnnotationsEnabled
+  })
+  useMonacoCodeComments({
+    mountedEditor,
+    monacoModelIdentity: modelUri,
+    relativePath,
+    worktreeId,
+    noteSource,
+    enabled: codeCommentsEnabled && !passiveMirror && !annotations.shouldShowMarkdownAnnotations
   })
 
   const autoFocusOwnerRef = useEditorAutoFocusOwnerRef()
@@ -325,50 +328,6 @@ export default function MonacoEditor({
     viewStateId
   ])
 
-  // Memoize options so @monaco-editor/react does not call editor.updateOptions() on every keystroke.
-  const editorOptions = useMemo(
-    () => ({
-      dropIntoEditor: { enabled: false },
-      // This global option also affects diff and Peek; it is defense in depth, not protection from Monarch embedding recursion below the cap.
-      maxTokenizationLineLength: MAX_TOKENIZATION_LINE_LENGTH,
-      // Monaco 0.55 forcibly disables diff sub-editor minimaps; only file editors honor this setting.
-      minimap: { enabled: minimapEnabled },
-      scrollBeyondLastLine: false,
-      ...PLUGIN_SYNTAX_EDITOR_OPTIONS,
-      ...buildFileEditorWordWrapOptions(editorWordWrap),
-      ...typographyOptions,
-      lineNumbers: 'on' as const,
-      renderLineHighlight: 'line' as const,
-      automaticLayout: true,
-      unicodeHighlight: buildEditorUnicodeHighlightOptions(language),
-      tabSize: 2,
-      readOnly,
-      linkedEditing: !readOnly,
-      scrollbar: autoHeight
-        ? {
-            vertical: autoHeightUsesInternalScroll ? ('auto' as const) : ('hidden' as const),
-            handleMouseWheel: autoHeightUsesInternalScroll
-          }
-        : undefined,
-      smoothScrolling: true,
-      cursorSmoothCaretAnimation: 'off' as const,
-      padding: autoHeight ? { top: 0 } : MONACO_TOP_PADDING,
-      find: monacoFindOptions,
-      // Monaco owns rendered lines, so its selection clipboard must enforce the app opt-out independently of the global DOM hook.
-      selectionClipboard
-    }),
-    [
-      autoHeight,
-      autoHeightUsesInternalScroll,
-      editorWordWrap,
-      language,
-      minimapEnabled,
-      readOnly,
-      selectionClipboard,
-      typographyOptions
-    ]
-  )
-
   return (
     <div
       ref={editorContainerRef}
@@ -405,7 +364,7 @@ export default function MonacoEditor({
         keepCurrentModel
       />
       {!readOnly && !autoHeight && mountedEditor && (
-        <VimStatusBar editor={mountedEditor} onSave={onSave} />
+        <VimStatusBar editor={mountedEditor} onSave={handleSave} />
       )}
 
       {toastNode}

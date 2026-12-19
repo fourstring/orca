@@ -1,4 +1,5 @@
 // A window's call to a paired host, once no share answered it first.
+import type { WebContents } from 'electron'
 import {
   manuallyDisconnectedResponse,
   runtimeEnvironmentCallFailure
@@ -28,6 +29,7 @@ import {
 } from '../../../../shared/rpc-contract/bots-connector-setup-params'
 import { getCompiledSchema } from '../../../schema-validation/zod-schema-compilation'
 import { guardPairedSlackSetupDispatch } from '../../../connector-cloud/connector-transport'
+import { stampRemoteLspSyncSenderLease } from './runtime-environment-lsp-sender-leases'
 
 export type RecordRuntimeEnvironmentAnswer = (
   environment: Awaited<ReturnType<typeof resolveEnvironment>>,
@@ -54,7 +56,8 @@ export async function callFromWindow(
   recordAnswer: RecordRuntimeEnvironmentAnswer | undefined,
   args: WindowCallArgs,
   settingsReader?: RemoteServerPolicySettingsReader,
-  readDesktopConnectorAccount: () => string | null = () => null
+  readDesktopConnectorAccount: () => string | null = () => null,
+  sender?: WebContents
 ): Promise<RuntimeRpcResponse<unknown>> {
   const slackSetup =
     args.method === BOT_SLACK_SET_UP_APP_FOR_ACCOUNT_METHOD
@@ -74,7 +77,15 @@ export async function callFromWindow(
   if (isHostSpawnFencedForWslMoveUndo(environment.id, args.method)) {
     return wslMoveUndoSpawnFencedResponse(environment, args.method)
   }
-  let callParams = slackSetup?.data ?? args.params
+  let callParams = sender
+    ? stampRemoteLspSyncSenderLease(
+        sender,
+        environment.id,
+        args.method,
+        slackSetup?.data ?? args.params,
+        getUserDataPath
+      )
+    : (slackSetup?.data ?? args.params)
   let expectedPairingRevision = args.expectedEnvironmentPairingRevision
   let expectedRuntimeId = args.expectedEnvironmentRuntimeId
   if (

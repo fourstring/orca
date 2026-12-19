@@ -14,6 +14,7 @@ import { getNavigationModelContext } from './monaco-navigation-context'
 import { getNavigationModelInstanceId } from './monaco-navigation-preview-models'
 import { MAX_REFERENCES_PER_FILE } from './tree-sitter-document-queries'
 import { MAX_PARSE_BYTES } from './tree-sitter-runtime'
+import { hasActiveLspCapabilityForModel } from '../lsp/monaco-bridge/monaco-lsp-capability-registry'
 
 type CachedHighlights = {
   highlights: Monaco.languages.DocumentHighlight[]
@@ -49,7 +50,10 @@ export function registerAstEditorFeatures(monaco: typeof Monaco): Monaco.IDispos
 
   const highlightDisposable = monaco.languages.registerDocumentHighlightProvider(languages, {
     async provideDocumentHighlights(model, position, token) {
-      if (model.getValueLength() > MAX_PARSE_BYTES) {
+      if (
+        model.getValueLength() > MAX_PARSE_BYTES ||
+        hasActiveLspCapabilityForModel(model, 'documentHighlight')
+      ) {
         return null
       }
       const word = model.getWordAtPosition(position)

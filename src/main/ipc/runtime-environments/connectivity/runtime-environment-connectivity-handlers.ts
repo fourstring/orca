@@ -58,6 +58,7 @@ import {
   isHostWindowDocument
 } from '../teammate-view/teammate-view-channel'
 import { isTeammateViewSelector } from '../../../bots/team-share/teammate-view-caller'
+import { isFullTrustRendererSender } from '../../renderer-requests/main-renderer-sender-trust'
 import { noteRuntimeEnvironmentConnectRequested } from '../pairing/runtime-environment-pairing-refusal-registry'
 import { publicRuntimeEnvironmentWithHostKey } from '../catalog/runtime-environment-host-key'
 import { clearSshCredentialDeclinedForEnvironment } from '../../../ssh/authentication/ssh-credential-decline'
@@ -276,6 +277,7 @@ function registerPassiveCallHandler(
       }
       // Un-scope before answerSharedHostFirst and main-side observers so held sends and records stay raw.
       const rawParams = prepareSharedHostOutboundParams(args.selector, args.method, args.params)
+      const lspLeaseSender = isFullTrustRendererSender(event.sender) ? event.sender : undefined
       // A shared agent's share answers first, before its host is resolved (an ended one isn't).
       const response = await answerSharedHostFirst(
         args.selector,
@@ -287,7 +289,8 @@ function registerPassiveCallHandler(
             recordAnswer,
             { ...args, method, params },
             settingsReader,
-            readDesktopConnectorAccount
+            readDesktopConnectorAccount,
+            lspLeaseSender
           )
       )
       return scopeSharedHostWindowResponse(args.selector, args.method, response)

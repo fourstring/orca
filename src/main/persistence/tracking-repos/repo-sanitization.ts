@@ -1,6 +1,7 @@
 import type { RepoProjectHostSetupMethod } from '../../../shared/project/project-types'
 import type { Repo } from '../../../shared/repository/repo-types'
 import { editorFormatterSchema } from '../../../shared/editor/formatting/editor-formatter'
+import { CustomLspServersSchema } from '../../../shared/lsp/server-descriptors/custom-lsp-servers'
 import type { GitRemoteIdentity } from '../../../shared/git/remotes/git-remote-identity'
 import { normalizeRepoBadgeColor } from '../../../shared/repository/appearance/repo-badge-color'
 import { sanitizeRepoIcon } from '../../../shared/repository/appearance/repo-icon'
@@ -75,6 +76,7 @@ export function sanitizeRepoUpdatesForPersistence<
       Repo,
       | 'badgeColor'
       | 'editorFormatter'
+      | 'customLspServers'
       | 'repoIcon'
       | 'upstream'
       | 'gitRemoteIdentity'
@@ -94,6 +96,9 @@ export function sanitizeRepoUpdatesForPersistence<
   const sanitized = { ...updates }
   if ('editorFormatter' in sanitized && sanitized.editorFormatter !== undefined) {
     sanitized.editorFormatter = editorFormatterSchema.parse(sanitized.editorFormatter)
+  }
+  if ('customLspServers' in sanitized && sanitized.customLspServers !== undefined) {
+    sanitized.customLspServers = CustomLspServersSchema.parse(sanitized.customLspServers)
   }
   if ('defaultJiraProject' in sanitized) {
     const reference = normalizeJiraProjectReference(sanitized.defaultJiraProject)

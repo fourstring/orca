@@ -32,11 +32,24 @@ import { installMonacoDelayerCancellationGuard } from './monaco-delayer-cancella
 import { installMonacoDiffEditorDisposalGuard } from './monaco-diff-editor-disposal'
 import { installMonacoDiffViewportTokenization } from './monaco-diff-viewport-tokenization'
 import { installMonacoPeekReferencesPreviewOptions } from './monaco-peek-preview-options'
+import { installMonacoSemanticTokenStyling } from './monaco-semantic-token-styling'
+import { defineBuiltInMonacoThemes } from '../appearance/built-in-monaco-semantic-themes'
 import { installMonacoContextMenuPaste } from '@/components/editor/monaco/install-monaco-context-menu-paste'
 import { runMonacoSetupSteps } from './monaco-setup-steps'
-import { installMonacoTsWorkerIdleStop } from './monaco-ts-worker-idle-stop'
+import {
+  installMonacoTsWorkerIdleStop,
+  installMonacoTsWorkerProviderGate,
+  installMonacoTsWorkerYield
+} from './monaco-ts-worker-idle-stop'
 import { installMonacoCodeNavigation } from '../navigation/monaco-code-navigation'
 import { onPluginFontLoadsChanged } from '@/store/plugins/appearance/plugin-fonts'
+import { setDefaultMonacoLspBridgeApi } from '../lsp/monaco-bridge/monaco-lsp-capability-registry'
+import { installOrcaCodeEditorOpener } from '../lsp/workbench/orca-code-editor-opener'
+import {
+  installOrcaPeekModelReferenceService,
+  setDefaultStandaloneTextModelServiceResolver
+} from '../lsp/workbench/orca-peek-model-reference-service'
+import { resolveStandaloneTextModelService } from '../lsp/workbench/orca-peek-standalone-service-lookup'
 
 globalThis.MonacoEnvironment = {
   getWorker(_workerId, label) {
@@ -126,12 +139,25 @@ runMonacoSetupSteps([
   ['delayer cancellation guard', installMonacoDelayerCancellationGuard],
   ['diff editor disposal guard', () => installMonacoDiffEditorDisposalGuard(monaco)],
   ['diff viewport tokenization', () => installMonacoDiffViewportTokenization(monaco)],
+  ['semantic token styling', installMonacoSemanticTokenStyling],
+  ['built-in semantic themes', () => defineBuiltInMonacoThemes(monaco)],
   ['peek references preview options', installMonacoPeekReferencesPreviewOptions],
   // Sandboxed navigator.clipboard blocks Monaco Paste; use trusted IPC as native Cmd+V does.
   ['context-menu paste', () => installMonacoContextMenuPaste(monaco)],
+  ['TS worker provider gate', () => installMonacoTsWorkerProviderGate(monaco)],
   ['TS worker idle stop', () => installMonacoTsWorkerIdleStop(monaco)],
+  ['TS worker LSP yield', () => installMonacoTsWorkerYield(monaco)],
   // Monaco caches glyph widths, so a plugin font that loads after first paint must re-measure.
-  ['plugin font remeasure', () => onPluginFontLoadsChanged(() => monaco.editor.remeasureFonts())]
+  ['plugin font remeasure', () => onPluginFontLoadsChanged(() => monaco.editor.remeasureFonts())],
+  ['LSP bridge Monaco API', () => setDefaultMonacoLspBridgeApi(monaco)],
+  ['LSP cross-file editor opener', () => installOrcaCodeEditorOpener(monaco)],
+  [
+    'LSP Peek model reference service',
+    () => {
+      setDefaultStandaloneTextModelServiceResolver(resolveStandaloneTextModelService)
+      installOrcaPeekModelReferenceService(monaco)
+    }
+  ]
 ])
 
 loader.config({ monaco })

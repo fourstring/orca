@@ -70,6 +70,7 @@ export function EditorEditFileSurface({
   showMarkdownFrontmatter,
   onCloseMarkdownTableOfContents,
   markdownAnnotationsEnabled,
+  codeCommentsEnabled = true,
   pendingEditorReveal,
   markdownDocuments,
   getConflictNavigation,
@@ -104,6 +105,7 @@ export function EditorEditFileSurface({
   showMarkdownFrontmatter: boolean
   onCloseMarkdownTableOfContents: () => void
   markdownAnnotationsEnabled: boolean
+  codeCommentsEnabled?: boolean
   pendingEditorReveal: PendingEditorReveal | null
   markdownDocuments: MarkdownDocumentsController
   getConflictNavigation: ReturnType<typeof useEditorConflictNavigation>
@@ -258,13 +260,19 @@ export function EditorEditFileSurface({
 
   // Remount per pane/path so cleanup snapshots scroll instead of reusing an instance across files.
   const monacoRemountKey = `${viewStateScopeId}\u0000${activeFile.filePath}`
-  const matchedReveal = matchesPendingEditorReveal(
-    pendingEditorReveal,
-    activeFile,
-    viewStateScopeId
-  )
-    ? pendingEditorReveal
-    : null
+  const r = pendingEditorReveal
+  const matchedReveal =
+    r &&
+    (!r.viewStateId || r.viewStateId === viewStateScopeId) &&
+    (r.fileId ? r.fileId === activeFile.id : r.filePath === activeFile.filePath)
+      ? r
+      : null
+  const isReadOnly = activeFile.readOnly === true
+  const isCodeCommentsActive =
+    codeCommentsEnabled &&
+    !isMarkdown &&
+    !activeFile.liveTail &&
+    !activeFile.lspExternalDefinitionToken
   const monacoEditor = (
     // Contain Monaco initialization errors to this pane; retry remounts the editor.
     <RecoverableRenderErrorBoundary
@@ -282,20 +290,13 @@ export function EditorEditFileSurface({
         relativePath={activeFile.relativePath}
         content={currentContent}
         language={monacoLanguage}
-        readOnly={activeFile.readOnly === true}
+        readOnly={isReadOnly}
         liveTail={activeFile.liveTail === true}
-        onContentChange={
-          activeFile.readOnly === true ? noopEditorContentChange : handleContentChange
-        }
-        onSave={
-          activeFile.readOnly === true
-            ? noopEditorSave
-            : isMarkdown
-              ? markdownDocuments.mdSave
-              : handleSave
-        }
+        onContentChange={isReadOnly ? noopEditorContentChange : handleContentChange}
+        onSave={isReadOnly ? noopEditorSave : isMarkdown ? markdownDocuments.mdSave : handleSave}
         worktreeId={activeFile.worktreeId}
         markdownAnnotationsEnabled={markdownAnnotationsEnabled && isMarkdown}
+        codeCommentsEnabled={isCodeCommentsActive}
         conflictDecorationsEnabled={activeFile.conflict?.conflictStatus === 'unresolved'}
         revealLine={matchedReveal?.line}
         revealColumn={matchedReveal?.column}
@@ -383,14 +384,14 @@ export function EditorEditFileSurface({
   return (
     <div className="flex flex-1 min-h-0 flex-col">
       {externalChangeBanner}
-      {customEditor ? null : (
-        <PluginEditorSourceFallbackNotice fileId={activeFile.id} filePath={activeFile.filePath} />
-      )}
-      {customEditor ? null : (
-        <PluginFileTypeSuggestion
-          filePath={activeFile.filePath}
-          purpose={monacoLanguage === 'plaintext' ? 'open' : 'editor'}
-        />
+      {!customEditor && (
+        <>
+          <PluginEditorSourceFallbackNotice fileId={activeFile.id} filePath={activeFile.filePath} />
+          <PluginFileTypeSuggestion
+            filePath={activeFile.filePath}
+            purpose={monacoLanguage === 'plaintext' ? 'open' : 'editor'}
+          />
+        </>
       )}
       {activeFile.conflict && (
         <ConflictBanner
@@ -402,13 +403,4 @@ export function EditorEditFileSurface({
       <div className="min-h-0 flex-1 relative">{editorSurface}</div>
     </div>
   )
-}
-
-function matchesPendingEditorReveal(
-  reveal: PendingEditorReveal | null,
-  file: Pick<OpenFile, 'id' | 'filePath'>,
-  viewStateId: string
-): reveal is PendingEditorReveal {
-  const sameView = reveal !== null && (!reveal.viewStateId || reveal.viewStateId === viewStateId)
-  return sameView && (reveal.fileId ? reveal.fileId === file.id : reveal.filePath === file.filePath)
 }

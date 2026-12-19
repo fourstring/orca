@@ -42,6 +42,7 @@ export const HOST_OPERATION_OWNERSHIP = {
   layout: 'host',
   linear: 'scope-picked',
   linkPreview: 'host',
+  lsp: 'host',
   managedRuntime: 'host',
   managedServer: 'host',
   markdown: 'host',
@@ -91,7 +92,8 @@ const HOST_OPERATION_METHOD_OWNERSHIP = {
   'github.project.listAccessible': 'scope-picked',
   'github.project.listViews': 'scope-picked',
   'github.project.resolveRef': 'scope-picked',
-  'github.project.viewTable': 'scope-picked'
+  'github.project.viewTable': 'scope-picked',
+  'lsp.events': 'stream'
 } as const satisfies Record<string, HostOperationOwnership>
 
 const OWNERSHIP_BY_METHOD: ReadonlyMap<string, HostOperationOwnership> = new Map(

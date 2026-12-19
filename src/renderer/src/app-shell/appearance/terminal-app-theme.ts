@@ -5,6 +5,7 @@ import { MATCH_TERMINAL_APP_THEME } from '../../../../shared/plugins/appearance/
 import { resolveTerminalPalette } from '../../../../shared/terminal-themes/terminal-theme-selection'
 import type { TerminalPaletteSettings as TerminalAppThemeSettings } from '../../../../shared/terminal-themes/terminal-theme-selection'
 import { hashThemeContent } from '../../lib/editor/appearance/plugin-monaco-theme'
+import { deriveTerminalSyntaxTokenColors } from './terminal-syntax-token-colors'
 import { contrastRatio, mix, readableOn, rgbaToHex } from '../../../../shared/color/rgba-contrast'
 import type { Rgba } from '../../../../shared/color/rgba-contrast'
 import { getSystemPrefersDark } from '../../lib/terminal/appearance/terminal-theme'
@@ -90,17 +91,6 @@ export function resolvePaintedTheme(
   return dark === requestedDark ? theme : dark ? 'dark' : 'light'
 }
 
-// Why these scopes: the ones every grammar emits, mapped to the ANSI roles shells use for them.
-const SYNTAX_SCOPES: readonly (readonly [keyof ITheme, string[]])[] = [
-  ['brightBlack', ['comment']],
-  ['green', ['string']],
-  ['magenta', ['keyword', 'storage']],
-  ['cyan', ['constant.numeric', 'constant.language']],
-  ['blue', ['entity.name.function', 'support.function']],
-  ['yellow', ['entity.name.type', 'support.type']],
-  ['red', ['entity.name.tag']]
-]
-
 let last: { content: string; theme: TerminalAppTheme } | null = null
 
 /**
@@ -180,9 +170,12 @@ export function synthesizeTerminalAppTheme(
       : {}),
     ...Object.fromEntries(charts)
   })
-  const tokenColors = SYNTAX_SCOPES.flatMap(([key, scope]) => {
-    const color = ansi(key)
-    return color ? [{ scope, settings: { foreground: rgbaToHex(color) } }] : []
+  const tokenColors = deriveTerminalSyntaxTokenColors({
+    ansi,
+    background,
+    text,
+    mutedText,
+    light
   })
   const content = JSON.stringify({ base, tokens, tokenColors })
   // Why reuse: settings writes hand out fresh arrays, and a fresh theme object would repaint :root.
