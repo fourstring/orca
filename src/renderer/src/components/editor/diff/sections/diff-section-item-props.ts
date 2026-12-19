@@ -125,20 +125,22 @@ export function useDiffSectionVisibility(
 ) {
   const [root, setRoot] = useState<HTMLDivElement | null>(null)
   const [visible, setVisible] = useState<HTMLDivElement | null>(null)
+  // Without IntersectionObserver, a section inside a combined viewport always counts as visible.
+  const [unobservedInViewport, setUnobservedInViewport] = useState(false)
   const ref = useCallback(
     (node: HTMLDivElement | null) => {
       setSectionRootNode?.(node)
       setRoot(node)
+      setUnobservedInViewport(
+        typeof IntersectionObserver === 'undefined' &&
+          node?.closest(COMBINED_DIFF_VIEWPORT_SELECTOR) != null
+      )
     },
     [setSectionRootNode]
   )
   useEffect(() => {
     const viewport = root?.closest<HTMLElement>(COMBINED_DIFF_VIEWPORT_SELECTOR)
-    if (!root || !viewport) {
-      return
-    }
-    if (typeof IntersectionObserver === 'undefined') {
-      setVisible(root)
+    if (!root || !viewport || typeof IntersectionObserver === 'undefined') {
       return
     }
     const observer = new IntersectionObserver(
@@ -151,7 +153,7 @@ export function useDiffSectionVisibility(
     observer.observe(root)
     return () => observer.disconnect()
   }, [root])
-  return { ref, inViewport: root !== null && visible === root }
+  return { ref, inViewport: root !== null && (unobservedInViewport || visible === root) }
 }
 
 export function usePRDiffInlineChat(

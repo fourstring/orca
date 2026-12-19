@@ -6257,12 +6257,15 @@ body[data-tab-create-menu-open] [data-contextual-tour-overlay='workspace-agent-s
   border-radius: 2px;
 }
 
-::highlight(orca-inline-chat) {
+/* Ranges live only in Markdown Preview; scoped like markdown-preview.css search highlights. */
+:where(html.native-shell) .markdown-preview::highlight(orca-inline-chat),
+:where(html.web-shell) .markdown-preview ::highlight(orca-inline-chat) {
   background-color: var(--inline-chat-highlight);
   color: inherit;
 }
 
-::highlight(orca-inline-chat-active) {
+:where(html.native-shell) .markdown-preview::highlight(orca-inline-chat-active),
+:where(html.web-shell) .markdown-preview ::highlight(orca-inline-chat-active) {
   background-color: var(--inline-chat-highlight-active);
   color: inherit;
 }

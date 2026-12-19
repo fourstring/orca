@@ -341,12 +341,13 @@ describe('LSP and zero-daemon tree-sitter navigation coexistence', () => {
     const model = createModel()
     const pos = makeFakePosition(1, 33)
 
-    const provideDef = providers.definition!.provideDefinition as (
+    // Monaco's patched provider takes a 4th preview context the public type omits.
+    const provideDef: (
       m: Monaco.editor.ITextModel,
-      p: Monaco.IPosition,
+      p: Monaco.Position,
       t: Monaco.CancellationToken,
       ctx?: { isPreview: boolean }
-    ) => Promise<unknown>
+    ) => unknown = providers.definition!.provideDefinition
 
     expect(await provideDef(model, pos, CANCELLATION_TOKEN)).toBeNull()
     expect(await provideDef(model, pos, CANCELLATION_TOKEN, { isPreview: true })).toBeNull()
@@ -433,14 +434,14 @@ describe('LSP and zero-daemon tree-sitter navigation coexistence', () => {
       getPosition: () => makeFakePosition(1, 1)
     } as unknown as Monaco.editor.ICodeEditor
 
-    const allowanceCache = new LspExternalDefinitionAllowanceCache()
+    const allowanceCache = new LspExternalDefinitionAllowanceCache(() => 1_000)
     allowanceCache.recordAllowances([
       {
         token: 'ext-tok-1',
         executionHostId: LOCAL_EXECUTION_HOST_ID,
         filePath: EXTERNAL_PATH,
         serverId: 'vtsls',
-        expiresAt: Date.now() + 60_000
+        expiresAt: 61_000
       }
     ])
 

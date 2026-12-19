@@ -243,7 +243,7 @@ export function registerRepoUpdateHandler(
         'importedExternalWorktreePaths'
       ] as const) {
         if (field in updates && updates[field] !== undefined) {
-          const value = updates[field] as unknown
+          const value: unknown = updates[field]
           if (!Array.isArray(value) || !value.every((entry) => typeof entry === 'string')) {
             delete updates[field]
           }
