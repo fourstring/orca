@@ -2,7 +2,7 @@ import { release } from 'node:os'
 import type { UpdateInfo } from 'electron-updater'
 import type { UnsupportedSystemUpdate } from '../../../shared/updater/update-status-types'
 import { macosVersionForDarwinFloor } from '../../../shared/updater/requirements/macos-darwin-floor'
-import { compareVersions } from './updater-fallback'
+import { isOfferableUpdate } from './updater-fallback'
 
 function darwinParts(version: string): number[] | null {
   const parts = version.split('.').map((part) => Number.parseInt(part, 10))
@@ -29,7 +29,7 @@ export function getUnsupportedSystemUpdate(
   if (platform !== 'darwin' || !info?.minimumSystemVersion) {
     return undefined
   }
-  if (compareVersions(info.version, currentVersion) <= 0) {
+  if (!isOfferableUpdate(info.version, currentVersion)) {
     return undefined
   }
   const minimum = darwinParts(info.minimumSystemVersion)

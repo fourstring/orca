@@ -4,7 +4,12 @@ import type { DelayedUpdate } from '../../../shared/updater/update-status-types'
 import { PROTOCOL_VERSION } from '../../daemon/protocol/daemon-protocol-version'
 import type { UpdateCheckVariant } from '../lifecycle/updater-types'
 import { isHeldForDaemonProtocol } from './updater-daemon-protocol-hold'
-import { compareVersions, isPrereleaseVersion, isValidVersion } from './updater-fallback'
+import {
+  compareVersions,
+  isOfferableUpdate,
+  isPrereleaseVersion,
+  isValidVersion
+} from './updater-fallback'
 import { fetchNewerReleaseTagsWithReadiness, isPerfPrereleaseTag } from './updater-prerelease-feed'
 import { fetchOlderReleaseTags, isReleaseOldEnough, toDelayedUpdate } from './updater-release-delay'
 import {
@@ -139,7 +144,7 @@ export async function resolveHostPinnedRemoteTarget(options: {
   if (!isValidVersion(version)) {
     return { kind: 'invalid-tag', tag }
   }
-  if (compareVersions(version, options.currentVersion) <= 0) {
+  if (!isOfferableUpdate(version, options.currentVersion)) {
     return { kind: 'not-available', delayedUpdate: null }
   }
   const isPrerelease = isPrereleaseVersion(version)

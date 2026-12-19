@@ -6,7 +6,6 @@ import { resolveDefaultReleaseFeed } from './resolve-default-release-feed'
 import type { CheckFailureSource } from '../lifecycle/updater-state'
 import type { UpdateCheckVariant } from '../lifecycle/updater-types'
 import { UpdaterInstallExecution } from '../lifecycle/updater-install-execution'
-import { getGenericUpdateFeedOptions } from '../updater-generic-feed-options'
 
 export abstract class UpdaterReleaseFeed extends UpdaterInstallExecution {
   protected clearPrereleaseFallbackContextIfSettled(): void {
@@ -200,8 +199,7 @@ export abstract class UpdaterReleaseFeed extends UpdaterInstallExecution {
     console.info(
       `[updater] prerelease manifest missing for ${primaryTag}; retrying once against ${url}`
     )
-    const autoUpdater = this.getAutoUpdater()
-    autoUpdater.setFeedURL(getGenericUpdateFeedOptions(url))
+    this.pinReleaseFeedUrl(url, fallbackTag)
     this.userInitiatedCheck = Boolean(userInitiated)
     this.backgroundCheckLaunchPending = !userInitiated
     this.armUpdateCheckStallTimer(attemptId)

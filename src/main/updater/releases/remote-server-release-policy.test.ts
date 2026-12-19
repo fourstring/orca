@@ -13,6 +13,7 @@ vi.mock('./updater-release-api-token', () => ({
   resolveReleaseApiToken: async () => null,
   rejectReleaseApiToken: () => {}
 }))
+import { MAIN_RELEASE_REPO } from '../../../shared/updater/release-channel'
 import {
   REMOTE_SERVER_UPDATE_CAPABILITY,
   REMOTE_SERVER_UPDATE_PINNED_CAPABILITY
@@ -322,7 +323,7 @@ describe('resolveRemoteServerReleaseTarget', () => {
                 'redirect',
                 302,
                 'HEAD',
-                `https://github.com/stablyai/orca/releases/tag/${tag}`
+                `https://github.com/${MAIN_RELEASE_REPO}/releases/tag/${tag}`
               )
             })
           }
@@ -403,7 +404,7 @@ describe('resolveRemoteServerReleaseTarget', () => {
   it('returns unavailable when REST history fails under a floor or unsettled delay instead of not-available', async () => {
     const atomFeed = (tag: string, updatedIso: string) =>
       new Response(
-        `<feed><entry><link href="https://github.com/stablyai/orca/releases/tag/${tag}"/><updated>${updatedIso}</updated></entry></feed>`,
+        `<feed><entry><link href="https://github.com/${MAIN_RELEASE_REPO}/releases/tag/${tag}"/><updated>${updatedIso}</updated></entry></feed>`,
         { status: 200 }
       )
     const stubRest503 = (tag: string, updatedIso: string): void => {
@@ -762,5 +763,26 @@ describe('resolveHostPinnedRemoteTarget', () => {
     })
     expect(result).toEqual({ kind: 'not-available', delayedUpdate: null })
     expect(probeManifest).not.toHaveBeenCalled()
+  })
+
+  it('skips Atom and returns not-available when mirror latest matches currentVersion', async () => {
+    vi.stubEnv('ORCA_GITHUB_RELEASE_MIRROR', 'https://mirror.corp.internal/gh')
+    try {
+      const fetchLatestStableTag = vi.fn(async () => ({ tag: 'v1.4.214-custom.0.2.0' }))
+      const result = await resolveRemoteServerReleaseTarget(
+        {
+          currentVersion: '1.4.214-custom.0.2.0',
+          hostPlatform: 'linux',
+          installMode: 'supervised-headless-serve'
+        },
+        {},
+        { emergencyFloor: null, memberChannel: null, getUpdateDelayDays: () => 0 },
+        { fetchLatestStableTag }
+      )
+      expect(fetchLatestStableTag).toHaveBeenCalledTimes(1)
+      expect(result).toEqual({ kind: 'not-available', delayedUpdate: null })
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })

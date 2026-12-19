@@ -1,5 +1,6 @@
 import type { Translate } from '@/i18n/use-translate'
 import { updaterMessageText } from '@/app-shell/updates/updater-message-copy'
+import { describeIncomparableVersionWarning } from '../../maintenance/update-card/incomparable-version-copy'
 import { getUpdateInstallBlockGuidance } from '../../maintenance/update-card/update-install-block-guidance'
 import type { UpdateStatus } from '../../../../../shared/updater/update-status-types'
 import type { UpdateStatusRowModel } from './update-status-row-model'
@@ -63,6 +64,10 @@ export function detailsText(
             'Version {{version}} is available. Update Orca through your system package manager — Orca cannot install this release itself.',
             { version: status.version }
           )
+        : null
+    case 'incomparable-version':
+      return status.state === 'available' && status.incomparableVersion
+        ? describeIncomparableVersionWarning(status.incomparableVersion, t)
         : null
   }
 }

@@ -1,4 +1,7 @@
+import type { IncomparableVersionDetails } from '../app-lifecycle/identity/app-version'
 import type { DedicatedRepoChannel, ReleaseBuild, ReleaseChannel } from './release-channel'
+
+export type IncomparableVersionWarning = IncomparableVersionDetails
 
 // Keep version only on UpdateStatus so release payloads cannot disagree.
 export type ChangelogRelease = {
@@ -98,6 +101,8 @@ export type UpdateStatus = (
       /** Linux only: a package manager owns this install, so Orca cannot apply the update itself.
        *  Additive and optional — older clients simply keep offering their own download. */
       externallyManaged?: boolean
+      /** Upstream and project versions moved in opposite directions; never auto-downloads, prompting user decision instead. */
+      incomparableVersion?: IncomparableVersionWarning
     }
   | {
       state: 'not-available'

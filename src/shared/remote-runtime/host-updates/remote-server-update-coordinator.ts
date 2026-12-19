@@ -1,4 +1,4 @@
-import { isValidAppVersion } from '../../app-lifecycle/identity/app-version'
+import { isOfferableAppUpdate, isValidAppVersion } from '../../app-lifecycle/identity/app-version'
 import { REMOTE_SERVER_UPDATE_CAPABILITY } from '../host-catalog/remote-server-update'
 import type { PublicKnownRuntimeEnvironment } from '../host-catalog/runtime-environments'
 import type { RuntimeStatus } from '../session-graph/runtime-session-contracts'
@@ -21,10 +21,7 @@ import {
   downloadRemoteServerUpdate,
   installRemoteServerUpdate
 } from './remote-server-update-stages'
-import {
-  getRemoteServerNewerThanClientVersion,
-  isRemoteServerOlderThanClientVersion
-} from './remote-server-version-skew'
+import { getRemoteServerNewerThanClientVersion } from './remote-server-version-skew'
 import {
   pollRemoteServerUpdater,
   RemoteServerUpdaterStatusError
@@ -67,7 +64,7 @@ export async function inspectRemoteServerUpdate(
   const support = status.remoteUpdateSupport ?? null
   const versionComparable =
     currentVersion !== null && isValidAppVersion(currentVersion) && isValidAppVersion(clientVersion)
-  const outdated = isRemoteServerOlderThanClientVersion(currentVersion, clientVersion)
+  const outdated = versionComparable && isOfferableAppUpdate(clientVersion, currentVersion)
   // A newer server is not heading to this app's version; offering it would read as a downgrade.
   const comparedTarget =
     getRemoteServerNewerThanClientVersion({ currentVersion, clientVersion }) === null

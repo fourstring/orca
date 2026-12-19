@@ -51,6 +51,10 @@ export function GeneralUpdateSettingsSection({
   const [appVersion, setAppVersion] = useState<string | null>(null)
   const installTarget = useAppStoreKey('retainedUpdateTarget')
   const appIcon = useAppStoreKey('settings', (settings) => settings?.appIcon)
+  const releaseMirrorUrl = useAppStoreKey(
+    'settings',
+    (settings) => settings?.githubReleaseMirrorUrl
+  )
   const automaticUpdateMode = useAppStoreKey('settings', (settings) =>
     resolveAutomaticUpdateMode(settings)
   )
@@ -163,6 +167,7 @@ export function GeneralUpdateSettingsSection({
           status={updateStatus}
           appVersion={appVersion}
           iconUrl={getBuiltInAppIconUrl(appIcon)}
+          releaseMirrorUrl={releaseMirrorUrl}
           onDownload={handleDownload}
           onRestart={handleRestartToUpdate}
         />

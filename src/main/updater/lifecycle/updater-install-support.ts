@@ -20,7 +20,7 @@ import type {
   LinuxPackageInstallRecovery,
   UpdateStatus
 } from '../../../shared/updater/update-status-types'
-import { compareVersions } from '../releases/updater-fallback'
+import { isOfferableUpdate } from '../releases/updater-fallback'
 import {
   AUTO_UPDATE_RETRY_INTERVAL_MS,
   PRE_QUIT_CLEANUP_TIMEOUT_MS,
@@ -49,13 +49,21 @@ export abstract class UpdaterInstallSupport extends UpdaterCheckState {
     }
   }
 
+  protected pinReleaseFeedUrl(url: string, primaryTag?: string | null): void {
+    const autoUpdater = this.getAutoUpdater()
+    autoUpdater.allowDowngrade = Boolean(
+      primaryTag && isOfferableUpdate(primaryTag, app.getVersion())
+    )
+    autoUpdater.setFeedURL(getGenericUpdateFeedOptions(url))
+  }
+
   protected pinTeamApprovedReleaseFeed(
     url: string,
     policy: TeamUpdatePolicy | undefined,
     tags: readonly string[]
   ): void {
     this.teamUpdateApproval = { policy, tags }
-    this.getAutoUpdater().setFeedURL(getGenericUpdateFeedOptions(url))
+    this.pinReleaseFeedUrl(url, tags[0])
   }
 
   protected allowsCurrentTeamUpdate(version: string): boolean {
@@ -105,7 +113,7 @@ export abstract class UpdaterInstallSupport extends UpdaterCheckState {
       // Local and pinned builds may intentionally downgrade.
       (this.activeUpdateSource !== 'release' ||
         this.isPinnedBuildActive ||
-        compareVersions(this.availableVersion, app.getVersion()) > 0)
+        isOfferableUpdate(this.availableVersion, app.getVersion()))
     )
   }
 
@@ -278,11 +286,11 @@ export abstract class UpdaterInstallSupport extends UpdaterCheckState {
     if (!this.onBeforeQuitCleanup) {
       return
     }
-
-    const timeoutMs =
-      this.onBeforeQuitFailure === 'abort'
-        ? REQUIRED_PRE_QUIT_CLEANUP_TIMEOUT_MS
-        : PRE_QUIT_CLEANUP_TIMEOUT_MS
+    const abortOnFailure = this.onBeforeQuitFailure === 'abort'
+    const actionLabel = abortOnFailure ? 'aborting' : 'continuing'
+    const timeoutMs = abortOnFailure
+      ? REQUIRED_PRE_QUIT_CLEANUP_TIMEOUT_MS
+      : PRE_QUIT_CLEANUP_TIMEOUT_MS
     let timeout: ReturnType<typeof setTimeout> | null = null
     const cleanup = Promise.resolve()
       .then(() => this.onBeforeQuitCleanup?.())
@@ -290,15 +298,9 @@ export abstract class UpdaterInstallSupport extends UpdaterCheckState {
         recordUpdaterLifecycle(
           'pre_quit_cleanup_failed',
           { errorType: error instanceof Error ? error.name : typeof error },
-          {
-            level: 'warn',
-            message:
-              this.onBeforeQuitFailure === 'abort'
-                ? 'Pre-quit cleanup failed; aborting update install'
-                : 'Pre-quit cleanup failed; continuing update install'
-          }
+          { level: 'warn', message: `Pre-quit cleanup failed; ${actionLabel} update install` }
         )
-        if (this.onBeforeQuitFailure === 'abort') {
+        if (abortOnFailure) {
           throw error
         }
       })
@@ -314,13 +316,10 @@ export abstract class UpdaterInstallSupport extends UpdaterCheckState {
           { timeoutMs },
           {
             level: 'warn',
-            message:
-              this.onBeforeQuitFailure === 'abort'
-                ? `Pre-quit cleanup exceeded ${timeoutMs}ms; aborting update install`
-                : `Pre-quit cleanup exceeded ${timeoutMs}ms; continuing update install`
+            message: `Pre-quit cleanup exceeded ${timeoutMs}ms; ${actionLabel} update install`
           }
         )
-        if (this.onBeforeQuitFailure === 'abort') {
+        if (abortOnFailure) {
           throw new Error(`Pre-quit cleanup exceeded ${timeoutMs}ms before update install`)
         }
       }

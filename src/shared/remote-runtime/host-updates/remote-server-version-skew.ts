@@ -1,4 +1,7 @@
-import { compareAppVersions, isValidAppVersion } from '../../app-lifecycle/identity/app-version'
+import {
+  compareCompositeAppVersions,
+  isValidAppVersion
+} from '../../app-lifecycle/identity/app-version'
 
 /** Whether the remote host runs an older Orca version than this client. */
 export function isRemoteServerOlderThanClientVersion(
@@ -12,7 +15,7 @@ export function isRemoteServerOlderThanClientVersion(
     localVersion !== null &&
     isValidAppVersion(currentVersion) &&
     isValidAppVersion(localVersion) &&
-    compareAppVersions(currentVersion, localVersion) < 0
+    compareCompositeAppVersions(localVersion, currentVersion) === 'newer'
   )
 }
 
@@ -26,7 +29,7 @@ export function getRemoteServerNewerThanClientVersion(entry: {
     clientVersion &&
     isValidAppVersion(currentVersion) &&
     isValidAppVersion(clientVersion) &&
-    compareAppVersions(currentVersion, clientVersion) > 0
+    compareCompositeAppVersions(currentVersion, clientVersion) === 'newer'
     ? clientVersion
     : null
 }

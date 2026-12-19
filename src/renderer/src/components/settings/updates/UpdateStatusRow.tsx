@@ -28,6 +28,7 @@ type UpdateStatusRowProps = {
   status: UpdateStatus
   appVersion: string | null
   iconUrl: string
+  releaseMirrorUrl?: string
   onDownload: () => void
   onRestart: () => void
 }
@@ -64,6 +65,15 @@ function lineCopy(line: UpdateStatusLine, t: Translate, intlLocale: string): Lin
     case 'available':
       return {
         full: t('settings.about.status.available', '{{version}} available', {
+          version: line.version
+        })
+      }
+    case 'incomparable-available':
+      return {
+        full: t('settings.about.status.incomparableAvailable', '{{version}} needs review', {
+          version: line.version
+        }),
+        narrow: t('settings.about.status.incomparableNarrow', '{{version}} review', {
           version: line.version
         })
       }
@@ -106,9 +116,9 @@ function lineCopy(line: UpdateStatusLine, t: Translate, intlLocale: string): Lin
   }
 }
 
-function releaseNotesUrl(status: UpdateStatus, version: string): string {
+function releaseNotesUrl(status: UpdateStatus, version: string, releaseMirrorUrl?: string): string {
   const url = 'releaseUrl' in status ? status.releaseUrl : undefined
-  return url ?? getReleaseNotesUrlForVersion(version)
+  return url ?? getReleaseNotesUrlForVersion(version, releaseMirrorUrl)
 }
 
 /** Dev builds carry a long build suffix; the semver must stay whole, so only the suffix truncates. */
@@ -127,6 +137,7 @@ export function UpdateStatusRow({
   status,
   appVersion,
   iconUrl,
+  releaseMirrorUrl,
   onDownload,
   onRestart
 }: UpdateStatusRowProps): React.JSX.Element {
@@ -200,7 +211,7 @@ export function UpdateStatusRow({
                       ·
                     </span>
                     <a
-                      href={releaseNotesUrl(status, model.notesVersion)}
+                      href={releaseNotesUrl(status, model.notesVersion, releaseMirrorUrl)}
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={openAppHttpLinkFromAnchor}
@@ -368,9 +379,18 @@ function UpdateStatusAction({
       )
     }
     case 'download':
+    case 'download-anyway':
       return (
-        <Button type="button" size="sm" className="h-7" onClick={onDownload}>
-          {t('settings.about.action.update', 'Update')}
+        <Button
+          type="button"
+          variant={kind === 'download-anyway' ? 'outline' : 'default'}
+          size="sm"
+          className="h-7"
+          onClick={onDownload}
+        >
+          {kind === 'download-anyway'
+            ? t('updates.incomparable.updateAnyway', 'Update anyway')
+            : t('settings.about.action.update', 'Update')}
         </Button>
       )
     case 'restart':

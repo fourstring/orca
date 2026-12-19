@@ -2,7 +2,7 @@
 // one at a time under one abort lifetime, and host shutdown joins whatever is in flight.
 import { rm } from 'node:fs/promises'
 import process from 'node:process'
-import { compareAppVersions } from '../../../shared/app-lifecycle/identity/app-version'
+import { isOfferableAppUpdate } from '../../../shared/app-lifecycle/identity/app-version'
 import { errorMessage } from '../../../shared/errors/error-message'
 import {
   assertExpectedRemoteUpdateVersion,
@@ -136,10 +136,7 @@ export async function createOrcadRemoteUpdaterController(
       }
       const resolved = await resolveRelease({ arch, targetTag, signal })
       signal.throwIfAborted()
-      if (
-        !resolved.available ||
-        compareAppVersions(resolved.release.version, getAppVersion()) <= 0
-      ) {
+      if (!resolved.available || !isOfferableAppUpdate(resolved.release.version, getAppVersion())) {
         checkedRelease = null
         status = { state: 'not-available', userInitiated: true }
         return

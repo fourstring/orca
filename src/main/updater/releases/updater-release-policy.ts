@@ -3,7 +3,13 @@ import { isDeepStrictEqual } from 'node:util'
 import { isPerfPrereleaseAppVersion } from '../../../shared/app-lifecycle/identity/app-version'
 import type { OrcaCloudTeamPolicy } from '../../../shared/orca-profiles/orca-cloud-team-policy'
 import type { UpdateCheckVariant } from '../lifecycle/updater-types'
-import { compareVersions, isPrereleaseVersion, isValidVersion } from './updater-fallback'
+import {
+  compareCompositeVersions,
+  compareVersions,
+  isOfferableUpdate,
+  isPrereleaseVersion,
+  isValidVersion
+} from './updater-fallback'
 import {
   getVersionChannel,
   hasDedicatedReleaseRepo,
@@ -102,8 +108,9 @@ export function requiresTeamRelease(
     return false
   }
   const minimum = requiredMinimumVersion(policy, currentVersion)
-  return (minimum || policy?.forceUpdates === true) && compareVersions(version, currentVersion) > 0
-    ? !minimum || compareVersions(version, minimum) >= 0
+  return (minimum || policy?.forceUpdates === true) &&
+    compareCompositeVersions(version, currentVersion) === 'newer'
+    ? !minimum || compareCompositeVersions(version, minimum) !== 'older'
     : false
 }
 
@@ -210,7 +217,7 @@ export function validatePinnedInstallPolicy(
   if (!expected || !isValidVersion(expected)) {
     return 'policy-blocked'
   }
-  if (isValidVersion(currentVersion) && compareVersions(expected, currentVersion) <= 0) {
+  if (isValidVersion(currentVersion) && !isOfferableUpdate(expected, currentVersion)) {
     return 'policy-blocked'
   }
   const channel = getVersionChannel(expected)

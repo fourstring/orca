@@ -11,7 +11,11 @@ import {
 import { getVersionChannel, hasDedicatedReleaseRepo } from '../../../shared/updater/release-channel'
 import { PROTOCOL_VERSION } from '../../daemon/protocol/daemon-protocol-version'
 import type { ElectronAutoUpdater } from '../electron-updater-loader'
-import { compareVersions, isValidVersion } from '../releases/updater-fallback'
+import {
+  compareCompositeVersions,
+  compareVersions,
+  isValidVersion
+} from '../releases/updater-fallback'
 import {
   isTeamUpdatesDisabled,
   requiredMinimumVersion,
@@ -235,7 +239,7 @@ export function validateOneHopUpdateInfo(
   if (!info.version || !isValidVersion(info.version)) {
     return 'invalid-target-version'
   }
-  if (compareVersions(info.version, currentVersion) <= 0) {
+  if (compareCompositeVersions(info.version, currentVersion) !== 'newer') {
     return 'not-newer'
   }
   if (

@@ -3,23 +3,22 @@ import {
   isValidAppVersion
 } from '../../../shared/app-lifecycle/identity/app-version'
 import { readFetchResponseBytesWithinLimit } from '../../../shared/network/fetch-response-body'
-import { MAIN_RELEASE_REPO, normalizeTagToVersion } from '../../../shared/updater/release-channel'
+import { normalizeTagToVersion } from '../../../shared/updater/release-channel'
+import {
+  assertVerifiedReleaseUrl,
+  fetchMirroredLatestStableTag,
+  ORCAD_UPDATE_RELEASE_BASE_URL_TEST_ENV,
+  resolveOrcadReleaseBaseUrl
+} from './orcad-mirror-latest-tag'
 
-export const ORCAD_UPDATE_RELEASE_BASE_URL_TEST_ENV = 'ORCA_TEST_ORCAD_UPDATE_RELEASE_BASE_URL'
+export { ORCAD_UPDATE_RELEASE_BASE_URL_TEST_ENV, resolveOrcadReleaseBaseUrl }
 
-const DEFAULT_RELEASES_BASE_URL = `https://github.com/${MAIN_RELEASE_REPO}/releases`
 const CHECKSUMS_FILENAME = 'orca-server-sha256sums.txt'
 const MAX_CHECKSUMS_BYTES = 64 * 1024
 const MAX_REDIRECT_HOPS = 10
 const FETCH_TIMEOUT_MS = 60_000
 
 const SAFE_TAG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/
-const GITHUB_RELEASE_HOSTS = new Set([
-  'github.com',
-  'release-assets.githubusercontent.com',
-  'objects.githubusercontent.com'
-])
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
 
 export type LinuxServerArch = 'x64' | 'arm64'
 
@@ -66,47 +65,12 @@ export function orcadLinuxServerAssetName(arch: LinuxServerArch): string {
   return `orca-server-linux-${arch}.tar.gz`
 }
 
-function hasIsolatedProfile(): boolean {
-  return Boolean(process.env.ORCA_E2E_USER_DATA_DIR?.trim())
-}
-
-function assertVerifiedReleaseUrl(url: URL, fixtureOrigin?: string): void {
-  const allowed = fixtureOrigin
-    ? hasIsolatedProfile() &&
-      (url.protocol === 'http:' || url.protocol === 'https:') &&
-      LOOPBACK_HOSTS.has(url.hostname) &&
-      url.origin === fixtureOrigin
-    : url.protocol === 'https:' && !url.port && GITHUB_RELEASE_HOSTS.has(url.hostname)
-  if (!allowed || url.username || url.password) {
-    throw new Error(
-      `Refusing release URL (${url.protocol}//${url.host}): expected ${fixtureOrigin ? 'the isolated loopback fixture origin' : 'a trusted GitHub HTTPS release host'}.`
-    )
-  }
-}
-
-export function resolveOrcadReleaseBaseUrl(override?: string): {
-  baseUrl: string
-  fixtureOrigin?: string
-} {
-  const trimmed = hasIsolatedProfile()
-    ? (override ?? process.env[ORCAD_UPDATE_RELEASE_BASE_URL_TEST_ENV])?.trim()
-    : undefined
-  if (trimmed) {
-    const parsed = new URL(trimmed)
-    assertVerifiedReleaseUrl(parsed, parsed.origin)
-    return {
-      baseUrl: parsed.toString().replace(/\/+$/, ''),
-      fixtureOrigin: parsed.origin
-    }
-  }
-  return { baseUrl: DEFAULT_RELEASES_BASE_URL }
-}
-
 export async function fetchWithVerifiedRedirects(
   initialUrl: string,
   options: {
     method?: 'GET' | 'HEAD'
     fixtureOrigin?: string
+    mirrorOrigin?: string
     signal?: AbortSignal
     headersTimeoutOnly?: boolean
     timeoutMs?: number
@@ -116,10 +80,11 @@ export async function fetchWithVerifiedRedirects(
   const fetcher = options.fetcher ?? fetch
   const method = options.method ?? 'GET'
   const timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS
+  const origins = { fixtureOrigin: options.fixtureOrigin, mirrorOrigin: options.mirrorOrigin }
   let current = new URL(initialUrl)
 
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
-    assertVerifiedReleaseUrl(current, options.fixtureOrigin)
+    assertVerifiedReleaseUrl(current, origins)
     const hopController = options.headersTimeoutOnly ? new AbortController() : null
     const timeoutSignal = hopController?.signal ?? AbortSignal.timeout(timeoutMs)
     const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal
@@ -200,13 +165,23 @@ function releaseTagVersion(tag: string): string {
 
 async function resolveLatestStableTag(
   baseUrl: string,
-  fixtureOrigin: string | undefined,
+  origins: { fixtureOrigin?: string; mirror?: string; mirrorOrigin?: string },
   signal: AbortSignal | undefined,
   fetcher?: typeof fetch
 ): Promise<{ tag: string; version: string } | null> {
+  if (origins.mirror && origins.mirrorOrigin) {
+    assertVerifiedReleaseUrl(new URL(`${baseUrl}/latest`), { mirrorOrigin: origins.mirrorOrigin })
+    const tag = await fetchMirroredLatestStableTag({
+      baseUrl,
+      mirror: origins.mirror,
+      signal,
+      fetcher
+    })
+    return tag ? { tag, version: releaseTagVersion(tag) } : null
+  }
   const { response, finalUrl } = await fetchWithVerifiedRedirects(`${baseUrl}/latest`, {
     method: 'HEAD',
-    fixtureOrigin,
+    fixtureOrigin: origins.fixtureOrigin,
     signal,
     fetcher
   })
@@ -241,7 +216,9 @@ export async function resolveOrcadReleaseTarget(options: {
   fetcher?: typeof fetch
 }): Promise<OrcadReleaseResolution> {
   options.signal?.throwIfAborted()
-  const { baseUrl, fixtureOrigin } = resolveOrcadReleaseBaseUrl(options.baseUrlOverride)
+  const { baseUrl, fixtureOrigin, mirror, mirrorOrigin } = resolveOrcadReleaseBaseUrl(
+    options.baseUrlOverride
+  )
   let tag: string
   let version: string
   if (options.targetTag) {
@@ -250,7 +227,7 @@ export async function resolveOrcadReleaseTarget(options: {
   } else {
     const latest = await resolveLatestStableTag(
       baseUrl,
-      fixtureOrigin,
+      { fixtureOrigin, mirror, mirrorOrigin },
       options.signal,
       options.fetcher
     )
@@ -270,6 +247,7 @@ export async function resolveOrcadReleaseTarget(options: {
   const { response } = await fetchWithVerifiedRedirects(checksumsUrl, {
     method: 'GET',
     fixtureOrigin,
+    mirrorOrigin,
     signal: options.signal,
     fetcher: options.fetcher
   })

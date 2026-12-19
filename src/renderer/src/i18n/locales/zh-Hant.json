@@ -3012,7 +3012,9 @@
         "copyDetails": "複製詳細資料",
         "copied": "已複製",
         "copyFailed": "無法複製詳細資料。",
-        "downloadingPercent": "正在下載 {{percent}}"
+        "downloadingPercent": "正在下載 {{percent}}",
+        "incomparableAvailable": "{{version}} 需手動確認",
+        "incomparableNarrow": "{{version}} 需確認"
       },
       "action": {
         "checkHeldNow": "立即檢查 {{version}}。你的延遲設定保持不變。",
@@ -11118,7 +11120,10 @@
           "nodeDistMirrorDescription": "SSH 與 WSL 安裝使用的選用 Node 鏡像站。Orca 會依預期的發行版本驗證檔案。",
           "configureProxy": "設定代理",
           "f8ec545b7c": "HTTP 代理",
-          "abbc3efa4a": "代理繞過規則"
+          "abbc3efa4a": "代理繞過規則",
+          "githubReleaseMirrorLabel": "更新發行鏡像站",
+          "githubReleaseMirrorPlaceholder": "https://mirror.example.com/github",
+          "githubReleaseMirrorDescription": "選填。提供 <prefix>/<owner>/<repo>/releases/{latest,tag,download} 的 GitHub 鏡像站基礎前綴。留空以直接使用 github.com 或 ORCA_GITHUB_RELEASE_MIRROR。"
         },
         "GeneralPane": {
           "editor_preview_tabs": "瀏覽檔案時重複使用預覽分頁",
@@ -13443,7 +13448,9 @@
             "66395fb7ff": "編輯器字型",
             "aa1c06eb2c": "預設差異檢視",
             "8ad175042b": "格式化 Markdown 拼字檢查",
-            "da5c42780e": "在應用程式中開啟"
+            "da5c42780e": "在應用程式中開啟",
+            "githubReleaseMirror": "github",
+            "githubReleaseUpdate": "更新"
           }
         },
         "git": {
@@ -15746,7 +15753,8 @@
           "search": {
             "title": "SSH 主機上的 Orca",
             "keywordSsh": "ssh",
-            "keywordFormerName": "受管理的伺服器"
+            "keywordFormerName": "受管理的伺服器",
+            "keywordBatchUpdate": "批次升級伺服器"
           },
           "phase": {
             "fenced": "主機已鎖定",
@@ -15806,7 +15814,37 @@
             "chatsRunning": "尚未完成：此主機仍有聊天在執行。請等聊天結束後再更新。",
             "chatsUncounted": "尚未完成：此主機的伺服器無法確認是否有聊天在執行。更新會結束仍在執行的聊天，請等主機閒置後再更新。"
           },
-          "reassurance": "透過 SSH 連線。只有 Orca 的專案、分頁與終端機清單會移至主機。程式碼與檔案保留在原處。"
+          "reassurance": "透過 SSH 連線。只有 Orca 的專案、分頁與終端機清單會移至主機。程式碼與檔案保留在原處。",
+          "batch": {
+            "toastAllCurrent": "所選伺服器已是最新版本。",
+            "toastUpdated_other": "已更新 {{count}} 台伺服器。",
+            "toastPartial": "已更新 {{updated}}/{{total}} 台伺服器（{{issues}} 台需要處理）。",
+            "toastFailed_other": "無法更新 {{count}} 台伺服器。",
+            "updateServers": "批次升級",
+            "updateAnywayCount": "仍要更新（{{count}}）",
+            "updateCount_other": "更新 {{count}} 台伺服器",
+            "title": "批次升級 SSH Orca 伺服器",
+            "description": "透過此應用程式批次更新所選 SSH 主機上的 Orca 伺服器，包含因有開啟的終端機而推遲自動更新的主機。",
+            "liveTerminalsNotice_other": "所選的 {{servers}} 台伺服器上有終端機正在執行（共 {{terminals}} 個）。更新期間終端機會持續執行，Orca 伺服器重新啟動後其窗格會重新連線。",
+            "liveSessionsNotice_other": "所選的 {{servers}} 台伺服器上有作用中工作階段。更新期間工作階段會持續執行，Orca 伺服器重新啟動後其窗格會重新連線。",
+            "progressLabel": "正在更新伺服器（已完成 {{completed}}/{{total}}）…",
+            "progressAria": "伺服器批次更新進度",
+            "selectAll": "全選伺服器",
+            "selectedCount": "已選取 {{selected}}/{{total}} 台",
+            "selectOutdated": "僅選待更新（{{count}}）",
+            "checking": "正在檢查 SSH 伺服器…",
+            "summary": "已完成：{{updated}} 台已更新，{{current}} 台已是最新，{{deferred}} 台已推遲，{{failed}} 台失敗。",
+            "statusDeferred": "已推遲",
+            "statusRecovery": "需要恢復",
+            "statusCloseTerminals": "請先關閉終端機",
+            "statusHostNewer": "版本高於此應用程式",
+            "inProcessHelp_other": "有 {{count}} 個終端機正在 Orca 伺服器處理程序內執行，重新啟動後無法保留，請先關閉後再更新。",
+            "uncountedHint": "Orca 無法計算此主機上的執行中終端機數量，因此不會自動強制越過終端機更新。",
+            "headerUpdating": "正在更新（{{completed}}/{{total}}）…",
+            "headerUpdateCount": "批次升級（{{count}}）",
+            "headerUpdateShortCount": "升級（{{count}}）",
+            "statusUpdating": "正在更新…"
+          }
         },
         "sshHostServer": {
           "sourceChanged": "這臺電腦有此主機的專案或資料夾尚未加入該主機的 Orca 伺服器，通常是由舊版 Orca 新增。將這些內容遷移至該主機的 Orca 伺服器，或保留伺服器的版本，即可重新連線。",
@@ -29004,6 +29042,12 @@
     "remoteUpdateBusy": "此伺服器已在更新中。請在更新完成後再檢查一次。",
     "releaseNotReady": {
       "title": "尚無更新"
+    },
+    "incomparable": {
+      "upstreamNewerProjectLower": "上游版本較新（{{targetUpstream}} 相對 {{currentUpstream}}），但自訂專案版本較低（{{targetProject}} 相對 {{currentProject}}）。已跳過自動更新，交由你決定。",
+      "projectNewerUpstreamLower": "自訂專案版本較新（{{targetProject}} 相對 {{currentProject}}），但上游版本較低（{{targetUpstream}} 相對 {{currentUpstream}}）。已跳過自動更新，交由你決定。",
+      "updateAnyway": "仍然更新",
+      "title": "檢視版本差異"
     }
   },
   "jira": {

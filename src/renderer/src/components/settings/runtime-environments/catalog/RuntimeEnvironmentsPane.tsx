@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { GlobalSettings } from '../../../../../../shared/settings/global-settings-types'
-import type { PublicKnownRuntimeEnvironment } from '../../../../../../shared/remote-runtime/host-catalog/runtime-environments'
+import {
+  getOrcadSshDeployment,
+  type PublicKnownRuntimeEnvironment
+} from '../../../../../../shared/remote-runtime/host-catalog/runtime-environments'
 import { useAppStore } from '@/store/index'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import { useRemoteServerUpdates } from '@/runtime/hosts/updates/use-remote-server-updates'
@@ -18,9 +21,22 @@ import {
 } from './runtime-environment-dialogs'
 import { RuntimeAddServerDialog } from '../pairing/runtime-add-server-dialog'
 import { RuntimeDefaultHostFallback } from './runtime-default-host-fallback'
+import { ManagedServerBatchUpdateDialog } from '../managed-servers/ManagedServerBatchUpdateDialog'
+import {
+  assessManagedServerForBatchUpdate,
+  summarizeManagedBatchOutcome
+} from '../managed-servers/managed-server-batch-update-plan'
+import {
+  EMPTY_MANAGED_SERVER_RECORD,
+  pruneManagedServerRecords,
+  useManagedServerStatusStore
+} from '../managed-servers/managed-server-status-store'
 import { RuntimeInstallServerDialog } from '../managed-servers/runtime-install-server-dialog'
 import { RuntimeServerList } from '../server-rows/runtime-server-list'
-import { RuntimeServerListHeader } from '../server-rows/runtime-server-list-header'
+import {
+  RuntimeServerListHeader,
+  type ManagedServerBatchHeaderInfo
+} from '../server-rows/runtime-server-list-header'
 import { RuntimeShareComputerSection } from '../pairing/runtime-share-computer-section'
 import { useRuntimeServersPage } from '../runtime-servers-page-context'
 import { openRemoteServerUpdateDialog } from '../updates/RemoteServerUpdateDialog'
@@ -48,13 +64,16 @@ export function RuntimeEnvironmentsPane({
   addServerIntentSignal
 }: RuntimeEnvironmentsPaneProps): React.JSX.Element {
   const t = useTranslate()
-  const { dialog, setDialog, restoreAddFocus, addButtonRef } = useRuntimeServersPage()
+  const { dialog, setDialog, restoreAddFocus, restoreBatchUpdateFocus, addButtonRef } =
+    useRuntimeServersPage()
   const [pendingSwitchValue, setPendingSwitchValue] = useState<string | null>(null)
   const switchTriggerRef = useRef<HTMLButtonElement | null>(null)
   const [pendingRemove, setPendingRemove] = useState<PublicKnownRuntimeEnvironment | null>(null)
   const remoteServerUpdates = useRemoteServerUpdates()
   const remoteServerUpdatesRunning = useAppStoreKey('remoteServerUpdatesRunning')
   const refreshRemoteServerUpdates = appStoreActions.refreshRemoteServerUpdates
+  const managedRecords = useManagedServerStatusStore((state) => state.records)
+  const managedBatchRun = useManagedServerStatusStore((state) => state.batch)
   const consumedAddServerIntentSignalRef = useRef(0)
   const {
     environments,
@@ -65,6 +84,48 @@ export function RuntimeEnvironmentsPane({
     loadEnvironments
   } = useRuntimeEnvironmentCatalog()
   const managedCatalog = useManagedServerCatalog(environments, () => void loadEnvironments())
+  const managedEnvironments = useMemo(
+    () =>
+      managedCatalog.api
+        ? environments.filter((environment) => Boolean(getOrcadSshDeployment(environment)))
+        : [],
+    [environments, managedCatalog.api]
+  )
+  const managedEnvironmentIdsKey = managedEnvironments
+    .map((environment) => environment.id)
+    .join('\n')
+  useEffect(() => {
+    if (managedCatalog.api) {
+      pruneManagedServerRecords(managedEnvironments.map((environment) => environment.id))
+    }
+  }, [managedCatalog.api, managedEnvironmentIdsKey, managedEnvironments])
+  const managedBatchHeader = useMemo((): ManagedServerBatchHeaderInfo | undefined => {
+    if (!managedCatalog.api || managedEnvironments.length === 0) {
+      return undefined
+    }
+    let outdatedCount = 0
+    for (const environment of managedEnvironments) {
+      const record = managedRecords[environment.id] ?? EMPTY_MANAGED_SERVER_RECORD
+      const assessment = assessManagedServerForBatchUpdate({
+        environmentId: environment.id,
+        name: environment.name,
+        status: record.status,
+        statusError: record.statusError,
+        statusLoading: record.statusLoading
+      })
+      if (assessment.eligibility === 'update-available') {
+        outdatedCount += 1
+      }
+    }
+    const outcome = summarizeManagedBatchOutcome(managedBatchRun.items, managedBatchRun.targetIds)
+    return {
+      totalCount: managedEnvironments.length,
+      outdatedCount,
+      running: managedBatchRun.running,
+      completedCount: outcome.completed,
+      runningTotalCount: outcome.total
+    }
+  }, [managedCatalog.api, managedEnvironments, managedRecords, managedBatchRun])
 
   const getEnvironmentLabel = (value: string): string => {
     if (value === LOCAL_RUNTIME_VALUE) {
@@ -207,7 +268,7 @@ export function RuntimeEnvironmentsPane({
 
       {/* Default-host deep links land on the list, where each row's menu changes the default. */}
       <div data-settings-section="default-runtime" className="scroll-mt-8 space-y-2">
-        <RuntimeServerListHeader />
+        <RuntimeServerListHeader managedBatch={managedBatchHeader} />
         <RuntimeServerList
           environments={environments}
           detailsByEnvironmentId={detailsByEnvironmentId}
@@ -292,6 +353,21 @@ export function RuntimeEnvironmentsPane({
           onDeployed={async () => {
             void loadEnvironments()
             await managedCatalog.reload()
+          }}
+        />
+      ) : null}
+
+      {managedCatalog.api && managedEnvironments.length > 0 ? (
+        <ManagedServerBatchUpdateDialog
+          open={dialog === 'batch-update'}
+          api={managedCatalog.api}
+          environments={managedEnvironments}
+          sshTargets={managedCatalog.targets}
+          onOpenChange={(open) => setDialog(open ? 'batch-update' : null)}
+          onCloseAutoFocus={restoreBatchUpdateFocus}
+          onChanged={() => {
+            reloadAll()
+            requestRemoteServerUpdatesRecheck()
           }}
         />
       ) : null}

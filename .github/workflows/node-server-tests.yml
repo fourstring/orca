@@ -58,6 +58,10 @@ on:
         description: Disable all GitHub Actions cache restores and saves (for isolated PR-source signing runs)
         type: boolean
         default: false
+      skip_macos:
+        description: Omit macOS (darwin-arm64 and darwin-x64) persistence lanes and desktop template slots
+        type: boolean
+        default: true
   # Release and dev builds qualify every platform for the template they ship.
   workflow_call:
     inputs:
@@ -81,6 +85,10 @@ on:
         description: Disable all GitHub Actions cache restores and saves (for isolated PR-source signing runs)
         type: boolean
         default: false
+      skip_macos:
+        description: Omit macOS (darwin-arm64 and darwin-x64) persistence lanes and desktop template slots
+        type: boolean
+        default: true
   # Requalify fresh builds daily; publish missing immutable Windows cache keys.
   schedule:
     - cron: '30 11 * * *'
@@ -97,8 +105,9 @@ concurrency:
 jobs:
   changes:
     if: >-
-      github.event_name == 'push' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.draft != true)
+      !inputs.build_template &&
+      (github.event_name == 'push' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.draft != true))
     runs-on: ubuntu-slim
     timeout-minutes: 5
     outputs:
@@ -183,7 +192,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.changes.outputs.runners || '["ubuntu-22.04","ubuntu-24.04-arm","macos-15","macos-15-intel","windows-2022","windows-11-arm"]') }}
+        os: ${{ fromJSON(needs.changes.outputs.runners || ((inputs.skip_macos || github.event_name == 'schedule') && '["ubuntu-22.04","ubuntu-24.04-arm","windows-2022","windows-11-arm"]' || '["ubuntu-22.04","ubuntu-24.04-arm","macos-15","macos-15-intel","windows-2022","windows-11-arm"]')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -931,9 +940,15 @@ jobs:
           path: .build/windows-registry
       - name: Merge the lanes and gate the full slot matrix
         shell: bash
+        env:
+          SKIP_MACOS: ${{ inputs.skip_macos && '1' || '0' }}
         run: |
           node "$(if [ -f config/scripts/orcad-distribution/prebuilds/merge-orcad-prebuilds.mjs ]; then printf %s config/scripts/orcad-distribution/prebuilds/merge-orcad-prebuilds.mjs; else printf %s config/scripts/merge-orcad-prebuilds.mjs; fi)" "$RUNNER_TEMP"/orcad-prebuild-lanes/*
-          pnpm build:orcad-prebuilds --require-slots
+          if [ "$SKIP_MACOS" = '1' ]; then
+            pnpm build:orcad-prebuilds --require-slots linux-x64-glibc,linux-arm64-glibc,linux-x64-musl,linux-arm64-musl,win32-x64,win32-arm64
+          else
+            pnpm build:orcad-prebuilds --require-slots
+          fi
           pnpm build:orcad-prebuilds --require-slots linux-x64-glibc217
       # The page the qualification lanes tested, not a rebuild.
       - uses: actions/download-artifact@v8
@@ -953,10 +968,17 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/orcad-rust-bins
       - name: Build desktop orcad template
+        shell: bash
         env:
           ORCA_ORCAD_STANDALONE_BUN: ${{ inputs.standalone_bun && '1' || '0' }}
           ORCAD_RUST_BIN_DIR: ${{ inputs.standalone_bun && format('{0}/orcad-rust-bins', runner.temp) || '' }}
-        run: pnpm build:orcad-template
+          SKIP_MACOS: ${{ inputs.skip_macos && '1' || '0' }}
+        run: |
+          if [ "$SKIP_MACOS" = '1' ]; then
+            pnpm build:orcad-template --targets linux-x64-glibc,linux-arm64-glibc,linux-x64-musl,linux-arm64-musl,win32-x64,win32-arm64
+          else
+            pnpm build:orcad-template
+          fi
       - name: Report the template size
         shell: bash
         run: |

@@ -14,6 +14,7 @@ import {
 } from '../../orca-profiles/cloud-auth/active-team-capabilities'
 import { getOrcaProfileDirectory } from '../../orca-profiles/profile-storage-paths'
 import { loadUpdaterService } from '../updater-service-slot'
+import { setGithubReleaseMirrorSettingReader } from '../releases/release-mirror-setting'
 import {
   markUpdaterSetupRegistered,
   pendingUpdaterSetupRegistration
@@ -188,6 +189,7 @@ export function setupHeadlessServeAutoUpdater(
   runtime: Pick<OrcaRuntimeService, 'getAgentStatusSnapshotFn'>,
   options: UpdaterSetupHooks
 ): void {
+  setGithubReleaseMirrorSettingReader(() => nativeSettings.getSettings().githubReleaseMirrorUrl)
   setImmediate(() => {
     void setupAutoUpdaterWithAppProxy(null, nativeSettings, {
       ...options,
@@ -211,6 +213,7 @@ export function scheduleMainWindowAutoUpdaterSetup(
   nativeSettings: NativeSettingsProjection,
   options?: UpdaterSetupHooks
 ): void {
+  setGithubReleaseMirrorSettingReader(() => nativeSettings.getSettings().githubReleaseMirrorUrl)
   // Cold Windows/Defender makes electron-updater require slow (#7225); defer past paint, with a timer for crash-looping renderers.
   let updaterSetupFallback: ReturnType<typeof setTimeout> | null = null
   let updaterSetupAfterPaint: ReturnType<typeof setTimeout> | null = null

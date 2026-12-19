@@ -4,7 +4,8 @@ import {
   registerMacUpdaterEvents,
   resetMacInstallState
 } from './mac-install/updater-mac-install'
-import { compareVersions } from './releases/updater-fallback'
+import { getIncomparableVersionWarning, isOfferableUpdate } from './releases/updater-fallback'
+import { getMirrorReleaseNotesUrl } from './releases/release-mirror-setting'
 import { updateInfoDaemonProtocolError } from './releases/updater-daemon-protocol-hold'
 import { fetchChangelog } from './releases/updater-changelog'
 import { getUnsupportedSystemUpdate } from './releases/updater-system-requirement'
@@ -68,6 +69,17 @@ export function registerAutoUpdaterHandlers({
   setAvailableVersion,
   setUserInitiatedCheck
 }: UpdaterHandlerContext): void {
+  const finishCheckSchedule = (userInitiated: boolean, retryWindow: unknown): void => {
+    if (retryWindow) {
+      scheduleAutomaticUpdateCheck(AUTO_UPDATE_RETRY_INTERVAL_MS)
+      return
+    }
+    recordCompletedUpdateCheck()
+    if (!userInitiated) {
+      scheduleAutomaticUpdateCheck(AUTO_UPDATE_CHECK_INTERVAL_MS)
+    }
+  }
+
   registerMacUpdaterEvents({
     getCurrentStatus,
     hasInstallableDownloadedVersion,
@@ -119,18 +131,13 @@ export function registerAutoUpdaterHandlers({
     if (
       !isLocalBuildCheck() &&
       !isPinnedBuildCheck() &&
-      (compareVersions(info.version, app.getVersion()) <= 0 || daemonProtocolError)
+      (!isOfferableUpdate(info.version, app.getVersion()) || daemonProtocolError)
     ) {
       clearAvailableUpdateContext()
-      if (missingManifestFallback || publishingWindowLastGoodCheck) {
-        // A missing primary manifest is transient; retain the short retry cadence.
-        scheduleAutomaticUpdateCheck(AUTO_UPDATE_RETRY_INTERVAL_MS)
-      } else {
-        recordCompletedUpdateCheck()
-        if (!wasUserInitiated) {
-          scheduleAutomaticUpdateCheck(AUTO_UPDATE_CHECK_INTERVAL_MS)
-        }
-      }
+      finishCheckSchedule(
+        wasUserInitiated,
+        missingManifestFallback || publishingWindowLastGoodCheck
+      )
       sendStatus(
         getRetainedLinuxPackageManualInstallStatus() ?? {
           state: 'not-available',
@@ -146,49 +153,43 @@ export function registerAutoUpdaterHandlers({
     markUpdateAvailableEventPending(attemptId)
     void (async () => {
       try {
-        const changelog =
-          isLocalBuildCheck() || isPinnedBuildCheck()
-            ? null
-            : await fetchChangelog(info.version, app.getVersion()).catch(() => null)
-
-        if (!isActiveUpdateCheckAttempt(attemptId)) {
+        const customBuild = isLocalBuildCheck() || isPinnedBuildCheck()
+        const changelog = customBuild
+          ? null
+          : await fetchChangelog(info.version, app.getVersion()).catch(() => null)
+        if (
+          !isActiveUpdateCheckAttempt(attemptId) ||
+          (getCurrentStatus().state !== 'checking' && getCurrentStatus().state !== 'idle')
+        ) {
           return
         }
-        if (getCurrentStatus().state !== 'checking' && getCurrentStatus().state !== 'idle') {
-          return
-        }
-
         // A concurrent error during the fetch must not leave stale available state.
         setAvailableVersion(info.version)
-        setAvailableReleaseUrl(null)
+        const mirrorReleaseUrl = getMirrorReleaseNotesUrl(info.version, customBuild)
+        setAvailableReleaseUrl(mirrorReleaseUrl)
         void prestageBunAotRuntimeForUpdate(info.version)
         // Dev jumps must not suppress real background checks by persisting lastUpdateCheckAt.
-        if (!isLocalBuildCheck() && !isPinnedBuildCheck()) {
-          if (missingManifestFallback || publishingWindowLastGoodCheck) {
-            // Keep probing until the newest release finishes publishing.
-            scheduleAutomaticUpdateCheck(AUTO_UPDATE_RETRY_INTERVAL_MS)
-          } else {
-            recordCompletedUpdateCheck()
-            if (!wasUserInitiated) {
-              scheduleAutomaticUpdateCheck(AUTO_UPDATE_CHECK_INTERVAL_MS)
-            }
-          }
+        if (!customBuild) {
+          finishCheckSchedule(
+            wasUserInitiated,
+            missingManifestFallback || publishingWindowLastGoodCheck
+          )
         }
-
+        const incomparableVersion = customBuild
+          ? undefined
+          : getIncomparableVersionWarning(info.version, app.getVersion())
         publishUpdateOffer(
           getRetainedLinuxPackageManualInstallStatus() ?? {
             state: 'available',
             version: info.version,
             changelog,
+            ...(mirrorReleaseUrl ? { releaseUrl: mirrorReleaseUrl } : {}),
             // Tell clients this host cannot self-update before offering a download.
-            ...(isExternallyManagedLinuxInstall() ? { externallyManaged: true } : {})
+            ...(isExternallyManagedLinuxInstall() ? { externallyManaged: true } : {}),
+            ...(incomparableVersion ? { incomparableVersion } : {})
           },
           {
-            eligible:
-              !isLocalBuildCheck() &&
-              !isPinnedBuildCheck() &&
-              !missingManifestFallback &&
-              !publishingWindowLastGoodCheck,
+            eligible: !customBuild && !missingManifestFallback && !publishingWindowLastGoodCheck,
             backgroundCheck: !wasUserInitiated && !getUserInitiatedCheck()
           }
         )
@@ -214,15 +215,10 @@ export function registerAutoUpdaterHandlers({
     setUserInitiatedCheck(false)
     clearAvailableUpdateContext()
     if (!localBuildCheck && !pinnedBuildCheck) {
-      if (missingManifestFallback || publishingWindowLastGoodCheck) {
-        // Transient publishing-window results must not defer checks for a full day.
-        scheduleAutomaticUpdateCheck(AUTO_UPDATE_RETRY_INTERVAL_MS)
-      } else {
-        recordCompletedUpdateCheck()
-        if (!wasUserInitiated) {
-          scheduleAutomaticUpdateCheck(AUTO_UPDATE_CHECK_INTERVAL_MS)
-        }
-      }
+      finishCheckSchedule(
+        wasUserInitiated,
+        missingManifestFallback || publishingWindowLastGoodCheck
+      )
     }
     const unsupportedSystemUpdate = getUnsupportedSystemUpdate(info, app.getVersion())
     // Preserve manual-install recovery when a recheck finds no newer release.
@@ -263,7 +259,7 @@ export function registerAutoUpdaterHandlers({
     if (
       !isLocalBuildCheck() &&
       !isPinnedBuildCheck() &&
-      compareVersions(info.version, app.getVersion()) <= 0
+      !isOfferableUpdate(info.version, app.getVersion())
     ) {
       clearAvailableUpdateContext()
       linuxPackageRecovery.clearTrackedLinuxPackageArtifact()

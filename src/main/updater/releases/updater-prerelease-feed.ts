@@ -1,4 +1,5 @@
-import { compareVersions, isPrereleaseVersion } from './updater-fallback'
+import { parseCompositeOrcaVersion } from '../../../shared/app-lifecycle/identity/app-version'
+import { compareVersions, isOfferableUpdate, isPrereleaseVersion } from './updater-fallback'
 import { fetchReleaseFeedTags } from './updater-release-feed-fetch'
 import { getPlatformManifestStatus, type PlatformManifestStatus } from './updater-release-readiness'
 import { PROTOCOL_VERSION } from '../../daemon/protocol/daemon-protocol-version'
@@ -23,8 +24,14 @@ export function normalizeTagToVersion(tag: string): string {
 type ReleaseFeedTag = DatedReleaseTag
 
 export function isPerfPrereleaseTag(tag: string): boolean {
-  const version = normalizeTagToVersion(tag)
-  const match = version.match(/^\d+\.\d+\.\d+-([0-9A-Za-z-.]+)(?:\+[0-9A-Za-z-.]+)?$/)
+  const composite = parseCompositeOrcaVersion(normalizeTagToVersion(tag))
+  if (!composite) {
+    return false
+  }
+  const target = composite.hasExplicitProjectVersion
+    ? composite.projectVersion
+    : composite.upstreamVersion
+  const match = target.match(/^\d+\.\d+\.\d+-([0-9A-Za-z-.]+)$/)
   const identifiers = match?.[1]?.split('.') ?? []
   return (
     identifiers.length === 3 &&
@@ -156,7 +163,7 @@ export async function fetchNewerReleaseTagsWithReadiness(
     list.some(({ version }) => compareVersions(version, currentVersion) === 0) ||
     candidates(list).some(
       (entry) =>
-        isReleaseOldEnough(entry, cutoff) && compareVersions(entry.version, currentVersion) > 0
+        isReleaseOldEnough(entry, cutoff) && isOfferableUpdate(entry.version, currentVersion)
     ) ||
     (minimum !== undefined &&
       candidates(list).some(({ version }) => compareVersions(version, minimum) === 0))
@@ -195,7 +202,7 @@ export async function fetchNewerReleaseTagsWithReadiness(
     result.tags.length > 0 ||
     (result.state === 'not-ready' &&
       result.lastGoodTag !== undefined &&
-      compareVersions(normalizeTagToVersion(result.lastGoodTag), currentVersion) > 0)
+      isOfferableUpdate(normalizeTagToVersion(result.lastGoodTag), currentVersion))
   if (historyFailed && options.failOnHistoryError && !hasUsableTarget) {
     return {
       tags: [],
@@ -236,8 +243,8 @@ async function resolveNewerReleaseTags(
   if (signal?.aborted) {
     return { tags: [], state: 'unavailable', unavailableReason: 'manifest' }
   }
-  const newestNewerIndex = candidates.findIndex(
-    ({ version }) => compareVersions(version, currentVersion) > 0
+  const newestNewerIndex = candidates.findIndex(({ version }) =>
+    isOfferableUpdate(version, currentVersion)
   )
   if (newestNewerIndex === -1) {
     return { tags: [], state: 'no-newer', hadChannelCandidates: candidates.length > 0 }
@@ -262,14 +269,13 @@ async function resolveNewerReleaseTags(
   const daemonProtocolHeldTag = probed.find(({ held }) => held)?.tag
   if (
     daemonProtocolHeldTag &&
-    !manifestResults.some(({ version }) => compareVersions(version, currentVersion) > 0)
+    !manifestResults.some(({ version }) => isOfferableUpdate(version, currentVersion))
   ) {
     return { tags: [], state: 'no-newer', daemonProtocolHeldTag }
   }
 
   const primaryIndex = manifestResults.findIndex(
-    ({ readiness, version }) =>
-      readiness === 'ready' && compareVersions(version, currentVersion) > 0
+    ({ readiness, version }) => readiness === 'ready' && isOfferableUpdate(version, currentVersion)
   )
   if (primaryIndex === -1) {
     if (manifestResults[0]?.readiness === 'unavailable') {

@@ -13,6 +13,8 @@ export type UpdateGlobalSettings = {
   checkAgentCliUpdates?: boolean
   agentCliUpdateMode?: AgentCliUpdateMode
   agentCliAutoUpdatePromptSeen?: boolean
+  /** Optional GitHub mirror prefix (`PREFIX/<owner>/<repo>/releases/{latest,tag,download}`) for Orca updates. */
+  githubReleaseMirrorUrl?: string
 }
 
 function isAutomaticUpdateMode(value: unknown): value is AutomaticUpdateMode {

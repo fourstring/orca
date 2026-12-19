@@ -18,6 +18,7 @@ import {
 } from '../../updater/releases/updater-emergency-policy'
 import {
   compareVersions,
+  isOfferableUpdate,
   isPrereleaseVersion,
   isValidVersion
 } from '../../updater/releases/updater-fallback'
@@ -107,7 +108,7 @@ function isNotNewerWhenEnabled(appVersion: string, normalized: string | undefine
     normalized !== undefined &&
     isValidVersion(normalized) &&
     isValidVersion(appVersion) &&
-    compareVersions(normalized, appVersion) <= 0
+    !isOfferableUpdate(normalized, appVersion)
   )
 }
 

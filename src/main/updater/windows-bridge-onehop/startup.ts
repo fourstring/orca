@@ -16,6 +16,7 @@ import {
 import { resolveWindowsUpdateInstallDirectory } from '../lifecycle/windows-update-install-directory'
 import { createUpdaterDiagnosticLogger } from '../linux-package/linux-package-install-diagnostic'
 import { resolveDefaultReleaseFeed } from '../releases/resolve-default-release-feed'
+import { setGithubReleaseMirrorSettingReader } from '../releases/release-mirror-setting'
 import { getEmergencyUpdateFloor } from '../releases/updater-emergency-policy'
 import { applyEmergencyUpdateFloor } from '../releases/updater-release-policy'
 import {
@@ -38,6 +39,7 @@ export async function runWindowsBridgeOneHopStartup(
     if (!nativeSettings) {
       return 'continue'
     }
+    setGithubReleaseMirrorSettingReader(() => nativeSettings.getSettings().githubReleaseMirrorUrl)
     const settings = nativeSettings.getSettings()
     const rawChannelOverride = nativeSettings.getUI().releaseChannelOverride
     const releaseChannelOverride = isReleaseChannel(rawChannelOverride) ? rawChannelOverride : null

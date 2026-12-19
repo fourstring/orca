@@ -15,7 +15,7 @@ import { promptGuardShellEnv } from '../git/command-runner/git-environment/git-p
 import { dropIncoherentCondaActivationEnv } from '../pty/shell-startup/conda-activation-env'
 import { toLinuxPath } from '../../shared/file-access/wsl-paths'
 import { runWslProcess } from '../wsl/execution/wsl-runner'
-import { orcaYamlPath } from './orca-yaml-path'
+import { canProbeHookYamlPath, orcaYamlPath } from './orca-yaml-path'
 import type { HookRuntimeTarget } from './hook-runtime-target'
 import type { OrcaHooks } from '../../shared/workspace-setup/orca-yaml-hook-types'
 import type { WorkspaceHookOwner } from '../../shared/workspace-setup/hooks/workspace-hook-owner'
@@ -66,7 +66,7 @@ export function loadHooks(repoPath: string): OrcaHooks | null {
     return null
   }
   const yamlPath = orcaYamlPath(repoPath)
-  if (!existsSync(yamlPath)) {
+  if (!canProbeHookYamlPath(yamlPath) || !existsSync(yamlPath)) {
     return null
   }
 
@@ -85,10 +85,14 @@ export async function readHooksFileAsync(
   if (wslBridgeOfflineDistroOfPath(repoPath)) {
     return { exists: false, hooks: null }
   }
+  const yamlPath = orcaYamlPath(repoPath)
+  if (!canProbeHookYamlPath(yamlPath)) {
+    return { exists: false, hooks: null }
+  }
   try {
     return {
       exists: true,
-      hooks: parseOrcaYaml(await readFile(orcaYamlPath(repoPath), 'utf-8'))
+      hooks: parseOrcaYaml(await readFile(yamlPath, 'utf-8'))
     }
   } catch (error) {
     return { exists: !isENOENT(error), hooks: null }
@@ -101,7 +105,8 @@ export async function loadHooksAsync(repoPath: string): Promise<OrcaHooks | null
 }
 
 export function hasHooksFile(repoPath: string): boolean {
-  return existsSync(orcaYamlPath(repoPath))
+  const yamlPath = orcaYamlPath(repoPath)
+  return canProbeHookYamlPath(yamlPath) && existsSync(yamlPath)
 }
 
 export function getEffectiveHooks(

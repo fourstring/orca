@@ -5,6 +5,7 @@ import {
   isMacInstallRequested,
   setMacInstallPreflightInProgress
 } from '../mac-install/updater-mac-install'
+import { compareCompositeVersions } from '../releases/updater-fallback'
 import { recordUpdaterLifecycle } from '../updater-lifecycle-diagnostics'
 import { isExternallyManagedLinuxInstall } from '../linux-package/linux-update-package-type'
 import type {
@@ -81,13 +82,18 @@ export abstract class UpdaterDownloadInstall extends UpdaterInstallAdmission {
     if (status.state === 'available' && this.holdUpdateForTeamPolicy(status.version)) {
       return
     }
-    const required = status.state === 'available' && this.isRequiredTeamUpdate(status.version)
+    const incomparable = status.state === 'available' && Boolean(status.incomparableVersion)
+    const required =
+      status.state === 'available' && !incomparable && this.isRequiredTeamUpdate(status.version)
     if (status.state === 'available' && this.autoUpdater && this.implicitInstallOnQuit) {
       this.macTeamDownloadDeferred = this.shouldDeferTeamMacStaging()
-      this.autoUpdater.autoInstallOnAppQuit = !required && !this.macTeamDownloadDeferred
+      this.autoUpdater.autoInstallOnAppQuit =
+        !incomparable && !required && !this.macTeamDownloadDeferred
     }
     this.automaticDownloadOfferVersion =
-      eligible && backgroundCheck && status.state === 'available' ? status.version : null
+      eligible && backgroundCheck && status.state === 'available' && !incomparable
+        ? status.version
+        : null
     const autoDownload =
       backgroundCheck &&
       this.pendingUserInitiatedCheckAfterInFlight === null &&
@@ -183,7 +189,8 @@ export abstract class UpdaterDownloadInstall extends UpdaterInstallAdmission {
       this.implicitInstallOnQuit &&
       this.automaticDownloadOfferVersion === version &&
       this.activeUpdateSource === 'release' &&
-      !this.isPinnedBuildActive
+      !this.isPinnedBuildActive &&
+      compareCompositeVersions(version, app.getVersion()) === 'newer'
     )
   }
 

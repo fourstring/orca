@@ -1,9 +1,10 @@
+import { hasReachedAppVersion } from '../../../shared/app-lifecycle/identity/app-version'
 import {
   getVersionChannel,
   hasDedicatedReleaseRepo,
   normalizeTagToVersion
 } from '../../../shared/updater/release-channel'
-import { compareVersions, isPrereleaseVersion, isValidVersion } from './updater-fallback'
+import { isPrereleaseVersion, isValidVersion } from './updater-fallback'
 import { isPerfPrereleaseTag } from './updater-prerelease-feed'
 import { isTagOldEnoughForDelay, validatePinnedInstallPolicy } from './updater-pinned-remote-target'
 import { probeRemoteServerTagReadiness } from './updater-release-readiness'
@@ -30,7 +31,7 @@ export function hasReachedRequestedTarget(requestedTag: string, currentVersion: 
   const version = normalizeTagToVersion(requestedTag.trim())
   const current = currentVersion.trim()
   return (
-    isValidVersion(version) && isValidVersion(current) && compareVersions(version, current) <= 0
+    isValidVersion(version) && isValidVersion(current) && hasReachedAppVersion(current, version)
   )
 }
 

@@ -3018,7 +3018,9 @@
         "copyFailed": "Could not copy details.",
         "downloadingPercent": "Downloading {{percent}}",
         "browserBlockGuidance": "End the browser process (PID {{pids}}), then retry. Its server keeps running.",
-        "browserBlockGuidanceMany": "End the browser processes (PIDs {{pids}}), then retry. Their servers keep running."
+        "browserBlockGuidanceMany": "End the browser processes (PIDs {{pids}}), then retry. Their servers keep running.",
+        "incomparableAvailable": "{{version}} needs review",
+        "incomparableNarrow": "{{version}} review"
       }
     },
     "linkedAccounts": {
@@ -11133,7 +11135,10 @@
           "nodeDistMirrorDescription": "Optional Node mirror for SSH and WSL installs. Orca checks files against the expected release.",
           "configureProxy": "Configure proxy",
           "f8ec545b7c": "HTTP proxy",
-          "abbc3efa4a": "Proxy bypass rules"
+          "abbc3efa4a": "Proxy bypass rules",
+          "githubReleaseMirrorLabel": "Update Release Mirror",
+          "githubReleaseMirrorPlaceholder": "https://mirror.example.com/github",
+          "githubReleaseMirrorDescription": "Optional. Base prefix for a GitHub mirror serving <prefix>/<owner>/<repo>/releases/{latest,tag,download}. Leave empty to use github.com directly or ORCA_GITHUB_RELEASE_MIRROR."
         },
         "GeneralPane": {
           "editor_preview_tabs": "Reuse a preview tab when browsing files",
@@ -13458,7 +13463,9 @@
             "66395fb7ff": "Editor font family",
             "aa1c06eb2c": "Default diff view",
             "8ad175042b": "Rich Markdown spellcheck",
-            "da5c42780e": "Open in apps"
+            "da5c42780e": "Open in apps",
+            "githubReleaseMirror": "github",
+            "githubReleaseUpdate": "update"
           }
         },
         "git": {
@@ -15734,7 +15741,8 @@
           "search": {
             "title": "Orca on your SSH hosts",
             "keywordSsh": "ssh",
-            "keywordFormerName": "managed servers"
+            "keywordFormerName": "managed servers",
+            "keywordBatchUpdate": "batch update servers"
           },
           "phase": {
             "fenced": "Host locked",
@@ -15794,7 +15802,43 @@
             "preflightFailed": "Not done: the new Orca server failed its startup check on this host, so Orca left the host as it was.",
             "defaultServerRowMenu": "Not done: this server is the default host for new projects. Change the default from a server’s ⋯ menu before stopping it."
           },
-          "reassurance": "Connect over SSH. Only Orca’s list of projects, tabs and terminals moves to the host. Code and files stay in place."
+          "reassurance": "Connect over SSH. Only Orca’s list of projects, tabs and terminals moves to the host. Code and files stay in place.",
+          "batch": {
+            "toastAllCurrent": "Selected servers are already up to date.",
+            "toastUpdated_one": "Updated {{count}} server.",
+            "toastUpdated_other": "Updated {{count}} servers.",
+            "toastPartial": "Updated {{updated}} of {{total}} servers ({{issues}} need attention).",
+            "toastFailed_one": "Could not update {{count}} server.",
+            "toastFailed_other": "Could not update {{count}} servers.",
+            "updateServers": "Update servers",
+            "updateAnywayCount": "Update anyway ({{count}})",
+            "updateCount_one": "Update {{count}} server",
+            "updateCount_other": "Update {{count}} servers",
+            "title": "Update SSH Orca servers",
+            "description": "Update Orca on selected SSH hosts from this app, including hosts whose automatic update waited for open terminals.",
+            "liveTerminalsNotice_one": "Terminals are running on {{servers}} selected server ({{terminals}} running). They keep running through the update, and their panes reconnect when Orca’s server restarts.",
+            "liveTerminalsNotice_other": "Terminals are running on {{servers}} selected servers ({{terminals}} running). They keep running through the update, and their panes reconnect when Orca’s server restarts.",
+            "liveSessionsNotice_one": "Sessions are active on {{servers}} selected server. They keep running through the update, and their panes reconnect when Orca’s server restarts.",
+            "liveSessionsNotice_other": "Sessions are active on {{servers}} selected servers. They keep running through the update, and their panes reconnect when Orca’s server restarts.",
+            "progressLabel": "Updating servers ({{completed}} of {{total}} complete)…",
+            "progressAria": "Batch server update progress",
+            "selectAll": "Select all servers",
+            "selectedCount": "{{selected}} of {{total}} selected",
+            "selectOutdated": "Select outdated ({{count}})",
+            "checking": "Checking SSH servers…",
+            "summary": "Finished: {{updated}} updated, {{current}} up to date, {{deferred}} deferred, {{failed}} failed.",
+            "statusDeferred": "Deferred",
+            "statusRecovery": "Recovery needed",
+            "statusCloseTerminals": "Close terminals first",
+            "statusHostNewer": "Newer than this app",
+            "inProcessHelp_one": "{{count}} terminal runs inside Orca’s server process and cannot survive a restart. Close it before updating.",
+            "inProcessHelp_other": "{{count}} terminals run inside Orca’s server process and cannot survive a restart. Close them before updating.",
+            "uncountedHint": "Orca couldn’t count running terminals on this host, so it won’t force past them automatically.",
+            "headerUpdating": "Updating ({{completed}}/{{total}})…",
+            "headerUpdateCount": "Update servers ({{count}})",
+            "headerUpdateShortCount": "Update ({{count}})",
+            "statusUpdating": "Updating…"
+          }
         },
         "sshHostServer": {
           "sourceChanged": "This computer has projects or folders for this host that its Orca server doesn’t have yet, often added by an older version of Orca. Move them to this host’s Orca server, or keep the server’s version, to connect again.",
@@ -29045,7 +29089,13 @@
       "deadline": "Restart by {{deadline}}. Orca saves your sessions before restarting.",
       "download": "Open downloads"
     },
-    "remoteUpdateBusy": "This server is already updating. Check again once it finishes."
+    "remoteUpdateBusy": "This server is already updating. Check again once it finishes.",
+    "incomparable": {
+      "upstreamNewerProjectLower": "Upstream base is newer ({{targetUpstream}} vs {{currentUpstream}}), while custom project version is lower ({{targetProject}} vs {{currentProject}}). Automatic update was skipped so you can decide.",
+      "projectNewerUpstreamLower": "Custom project version is newer ({{targetProject}} vs {{currentProject}}), while upstream base is lower ({{targetUpstream}} vs {{currentUpstream}}). Automatic update was skipped so you can decide.",
+      "updateAnyway": "Update anyway",
+      "title": "Review Version Difference"
+    }
   },
   "jira": {
     "connect": {

@@ -43,7 +43,7 @@ describe('idle emulator checkpoint suspension', () => {
       for (let i = 0; i < 60; i += 1) {
         preamble += `\x1b[38;5;${(i % 200) + 16}mline-${String(i).padStart(3, '0')}\x1b[0m\r\n`
       }
-      preamble += '\x1b]7;file://host/workspace/repo\x07'
+      preamble += '\x1b]7;file://localhost/workspace/repo\x07'
       preamble += '\x1b]0;build-pane\x07\x1b]0;\x07'
       preamble += '\x1b]8;;https://example.com/docs\x1b\\docs\x1b]8;;\x1b\\\r\n'
       // Exercise kitty keyboard stack + explicit modifyOtherKeys disarm (armed=true, level=0).
@@ -60,6 +60,7 @@ describe('idle emulator checkpoint suspension', () => {
 
       // Zero-wake reads: cwd, size, partial tail, full/bounded snapshot, visible projection, same-size resize.
       expect(suspending.getCwd()).toBe('/workspace/repo')
+      expect(suspending.getCwd()).toBe(live.getCwd())
       expect(suspending.getAppliedSize()).toEqual({ cols: 80, rows: 24 })
       expect(suspending.getPartialEscapeTailAnsi()).toBe('')
       expect(suspending.getSnapshot()).toEqual(live.getSnapshot())

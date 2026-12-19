@@ -2,7 +2,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
-  compareAppVersions,
+  compareCompositeAppVersions,
   isValidAppVersion
 } from '../../../../shared/app-lifecycle/identity/app-version'
 import type { ServeRuntimeSelection } from '../../../../shared/remote-runtime/serve-supervisor/orcad-local-serve-selection'
@@ -122,12 +122,12 @@ async function resolveSlot(
 function compareActiveToBase(
   base: OrcadServerTarballManifest | null,
   record: Pick<OrcadActivationRecord, 'active' | 'activeAppVersion'>
-): number | null {
+): ReturnType<typeof compareCompositeAppVersions> | null {
   const activeApp = record.active ? record.activeAppVersion : undefined
   if (!base || !activeApp || !isValidAppVersion(activeApp) || !isValidAppVersion(base.appVersion)) {
     return null
   }
-  return compareAppVersions(activeApp, base.appVersion)
+  return compareCompositeAppVersions(base.appVersion, activeApp)
 }
 
 /** True when a strictly newer manual base tarball outranks the committed active slot. */
@@ -135,7 +135,7 @@ export function baseOutranksActiveSlot(
   base: OrcadServerTarballManifest | null,
   record: Pick<OrcadActivationRecord, 'active' | 'activeAppVersion'>
 ): boolean {
-  return (compareActiveToBase(base, record) ?? 0) < 0
+  return compareActiveToBase(base, record) === 'newer'
 }
 
 /** Reconciles a journal or fence before anything reads the record; only an undo to the base hashes it. */
@@ -275,9 +275,9 @@ export async function selectSupervisedOrcadBoot(
   if (!record.active) {
     return { kind: 'base', reason: 'no-active-slot' }
   }
-  const order = compareActiveToBase(base, record)
+  const relation = compareActiveToBase(base, record)
   // Only a provably newer manual tarball outranks a committed slot.
-  if (order !== null && order < 0) {
+  if (relation === 'newer') {
     options.log?.(
       `[serve] Base tarball ${base.appVersion} is newer than active slot ${record.activeAppVersion}; booting the base tarball.`
     )
@@ -293,7 +293,7 @@ export async function selectSupervisedOrcadBoot(
   if (!slot) {
     return rollBackUnusableSlot(options, base, record, missing)
   }
-  if (order !== null && order > 0) {
+  if (relation === 'older') {
     options.log?.(
       `[serve] Active slot ${record.activeAppVersion} (${record.active}) outranks older base tarball ${base.appVersion}; booting the active slot.`
     )

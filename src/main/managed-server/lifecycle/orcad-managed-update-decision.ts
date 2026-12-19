@@ -1,5 +1,5 @@
 import {
-  compareAppVersions,
+  hasReachedAppVersion,
   isValidAppVersion
 } from '../../../shared/app-lifecycle/identity/app-version'
 import type { OrcadManagedPastLiveTerminals } from '../../../shared/remote-runtime/orcad-lifecycle/orcad-managed-runtime'
@@ -130,7 +130,7 @@ export function availableManagedOrcadUpdate(input: {
     return null
   }
   const ordered = hostAppVersion
-    ? isValidAppVersion(hostAppVersion) && compareAppVersions(appVersion, hostAppVersion) >= 0
+    ? isValidAppVersion(hostAppVersion) && hasReachedAppVersion(appVersion, hostAppVersion)
     : input.deferredCandidateVersion === candidateVersion
   if (!ordered) {
     return null
