@@ -1,3 +1,4 @@
+import { registerAppStoreActionWrapper } from './action-unwrap'
 import { useAppStore } from './index'
 import type { AppState } from './types'
 
@@ -58,6 +59,7 @@ function getOrCreateAction(key: string): (...args: unknown[]) => unknown {
     }
     Object.defineProperty(fn, 'name', { value: key })
     actionCache.set(key, fn)
+    registerAppStoreActionWrapper(fn, () => readAppStoreState()[key])
   }
   return fn
 }

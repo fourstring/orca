@@ -29,6 +29,7 @@ export type MetadataReadContext = {
   domainDbPath: string | null
   sqliteAvailable: boolean
   liveStates: ReadonlyMap<string, InlineChatThreadLiveState>
+  onFallbackLiveState?: (sessionId: string, liveState: InlineChatThreadLiveState) => void
   logger: Pick<Console, 'warn'>
 }
 
@@ -249,20 +250,28 @@ export async function emitThreadLiveStateEventForSession(params: {
   eventBus: InlineChatEventBus
   sessionId: string
   liveState: InlineChatThreadLiveState
+  isStillCurrent?: () => boolean
 }): Promise<void> {
-  const { db, eventBus, sessionId, liveState } = params
-  if (eventBus.subscriberCount() === 0) {
+  const { db, eventBus, sessionId, liveState, isStillCurrent } = params
+  if (eventBus.subscriberCount() === 0 || isStillCurrent?.() === false) {
     return
   }
   const thread = db?.isOpen() ? await db.getThreadBySessionId(sessionId) : null
+  if (isStillCurrent?.() === false) {
+    return
+  }
   const anchor = db && thread ? await db.getAnchorById(thread.anchorId) : null
-  if (!db || !thread || !anchor) {
+  if (!db || !thread || !anchor || isStillCurrent?.() === false) {
+    return
+  }
+  const remoteKeys = await db.getAnchorRemotes(anchor.id)
+  if (isStillCurrent?.() === false) {
     return
   }
   eventBus.emit({
     type: 'threadLiveStateChanged',
     repoCommonDirKey: anchor.repoCommonDirKey,
-    remoteKeys: await db.getAnchorRemotes(anchor.id),
+    remoteKeys,
     anchorId: anchor.id,
     threadId: thread.id,
     sessionId,

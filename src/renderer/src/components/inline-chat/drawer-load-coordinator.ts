@@ -1,4 +1,5 @@
 import type { ResolveInlineChatsForFileResult } from '../../../../shared/inline-chat/inline-chat-types'
+import { unwrapAppStoreAction } from '@/store/action-unwrap'
 import { getInlineChatStoreResolutionState } from '@/store/slices/inline-chat/resolution-actions'
 import type { InlineChatFileResolutionEntry } from '@/store/slices/inline-chat/store-types'
 import {
@@ -41,16 +42,19 @@ let nextLoadGeneration = 1
 const recordsByResolver = new WeakMap<SharedInlineChatResolveFn, Map<string, SharedKeyRecord>>()
 
 function getKeyMap(resolveFn: SharedInlineChatResolveFn): Map<string, SharedKeyRecord> {
-  let map = recordsByResolver.get(resolveFn)
+  const canonical = unwrapAppStoreAction(resolveFn)
+  let map = recordsByResolver.get(canonical)
   if (!map) {
     map = new Map()
-    recordsByResolver.set(resolveFn, map)
+    recordsByResolver.set(canonical, map)
   }
   return map
 }
 
 function getInFlightForKey(resolveFn: SharedInlineChatResolveFn | undefined, key: string) {
-  return resolveFn ? (recordsByResolver.get(resolveFn)?.get(key)?.inFlight ?? null) : null
+  return resolveFn
+    ? (recordsByResolver.get(unwrapAppStoreAction(resolveFn))?.get(key)?.inFlight ?? null)
+    : null
 }
 
 function ensureKeyRecord(

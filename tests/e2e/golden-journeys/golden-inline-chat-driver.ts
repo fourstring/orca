@@ -12,7 +12,10 @@ import { goldenWorktreePathsMatch } from './golden-source-control'
 
 export async function setViewportAndTheme(page: Page, theme: 'light' | 'dark'): Promise<void> {
   await page.setViewportSize(INLINE_CHAT_VIEWPORT)
-  await page.evaluate((t) => window.__store?.getState().updateSettings({ theme: t }), theme)
+  await page.evaluate(
+    (t) => window.__store?.getState().updateSettings({ theme: t, uiLanguage: 'en' }),
+    theme
+  )
   await expect
     .poll(
       () =>
@@ -56,9 +59,7 @@ export async function attachAndActivateWorktree(
     if ('error' in result) {
       throw new Error(result.error)
     }
-    const state = window.__store?.getState()
-    await state?.fetchRepos({ runtimeEnvironmentId: null, throwOnError: true })
-    await state?.updateRepo(result.repo.id, { externalWorktreeVisibility: 'show' })
+    await window.__store?.getState().fetchRepos({ runtimeEnvironmentId: null, throwOnError: true })
   }, repoPath)
 
   let resolved: { repoId: string; worktreeId: string } | null = null
@@ -73,13 +74,15 @@ export async function attachAndActivateWorktree(
           await store.getState().fetchRepos({ runtimeEnvironmentId: null, throwOnError: true })
           const out: { id: string; path: string; worktrees: { id: string; path: string }[] }[] = []
           for (const repo of store.getState().repos) {
+            if (repo.externalWorktreeVisibility !== 'show') {
+              await store.getState().updateRepo(repo.id, { externalWorktreeVisibility: 'show' })
+            }
             await store.getState().fetchWorktrees(repo.id)
-            const wts = store.getState().worktreesByRepo[repo.id] ?? []
-            out.push({
-              id: repo.id,
-              path: repo.path,
-              worktrees: wts.map((w) => ({ id: w.id, path: w.path }))
-            })
+            const worktrees = (store.getState().worktreesByRepo[repo.id] ?? []).map((w) => ({
+              id: w.id,
+              path: w.path
+            }))
+            out.push({ id: repo.id, path: repo.path, worktrees })
           }
           return out
         })
@@ -111,11 +114,8 @@ export async function openWorkspaceFileInStore(
   const fileId = await page.evaluate(
     async (p) => {
       const state = window.__store?.getState()
-      if (!state) {
-        throw new Error('window.__store is not available')
-      }
-      state.setActiveWorktree(p.worktreeId)
-      const opened = await state.openFile({ ...p, mode: 'edit' })
+      state?.setActiveWorktree(p.worktreeId)
+      const opened = await state?.openFile({ ...p, mode: 'edit' })
       if (!opened) {
         throw new Error(`Failed to open workspace file: ${p.relativePath}`)
       }

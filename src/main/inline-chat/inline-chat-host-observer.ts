@@ -60,6 +60,18 @@ export class InlineChatHostObserver {
     return this.liveStates
   }
 
+  seedObservedLiveStateIfUnset(sessionId: string, liveState: InlineChatThreadLiveState): void {
+    if (
+      this.disposed ||
+      !this.boundHost ||
+      liveState === 'idle' ||
+      this.liveStates.has(sessionId)
+    ) {
+      return
+    }
+    this.liveStates.set(sessionId, liveState)
+  }
+
   forgetSession(sessionId: string): void {
     this.liveStates.delete(sessionId)
     this.clearApproval(sessionId)
@@ -201,7 +213,7 @@ export class InlineChatHostObserver {
     isSnapshot: boolean
   ): void {
     const nextState = projectInlineChatLiveState(summary)
-    if (isSnapshot) {
+    if (isSnapshot && !this.liveStates.has(summary.sessionId)) {
       this.liveStates.set(summary.sessionId, nextState)
     } else {
       this.updateLiveState(summary.sessionId, nextState)

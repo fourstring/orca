@@ -802,3 +802,82 @@ test('@golden inline chat diff 4-states, geometry non-collision, and markdown 4-
   await closeFileTabInStore(primaryPage, virtualPreviewId)
   await closeFileTabInStore(primaryPage, virtualMdId)
 })
+
+test('@golden inline chat first-run turn completion stops spinning and closing immediately shows gutter badge', async ({
+  orcaPage: page,
+  registerPostElectronShutdownCleanup
+}) => {
+  test.setTimeout(120_000)
+
+  const repo = createInlineChatFixtureRepo()
+  const stubPaths = createInlineChatStubPaths()
+  registerPostElectronShutdownCleanup(async () => {
+    repo.cleanup()
+    rmSync(stubPaths.rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 })
+  })
+
+  await waitForSessionReady(page)
+  await dismissSetupScriptPrompts(page)
+  await setViewportAndTheme(page, 'light')
+  await configureOpenCode2Stub(page, stubPaths)
+
+  const wtA = {
+    ...(await attachAndActivateWorktree(page, repo.repoPath, repo.worktreeAPath)),
+    path: repo.worktreeAPath
+  }
+  await dismissSetupScriptPrompts(page)
+
+  // 1. Select code in an open Monaco editor and start the first Quick Chat with a delayed turn.
+  const targetFileId = await openFileForWt(page, wtA, ANCHOR_TARGET_PATH, 'typescript')
+  await selectMonacoLines(page, '.monaco-editor', 6, 8)
+  await submitInlineChatFromSelection(
+    page,
+    `${ACP_STUB_TRIGGERS.blockForMs(1500)} Verify live status and gutter badge`,
+    { waitForThreadMode: true }
+  )
+
+  const floatingWindow = page.locator('[data-slot="inline-chat-floating-window"]')
+  const switcherTrigger = floatingWindow.locator('[data-inline-chat-switcher-trigger="true"]')
+
+  // While the agent is running, the Quick Chat header status must show the working spinner.
+  await expect(switcherTrigger.locator('.animate-spin')).toBeVisible({ timeout: 10_000 })
+
+  // 2. Wait for the agent turn to finish and assert status transitions to idle WITHOUT reopening.
+  await expect(floatingWindow).toContainText('context=present', { timeout: 25_000 })
+  await expect(switcherTrigger.locator('.animate-spin')).toHaveCount(0, { timeout: 15_000 })
+  await expect(switcherTrigger.locator('[role="img"][aria-label="Idle"]')).toBeVisible({
+    timeout: 10_000
+  })
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const win = window.__store?.getState().inlineChatFloatingWindow
+          return win?.mode === 'thread' ? (win.anchorSnapshot?.threads[0]?.liveState ?? null) : null
+        }),
+      { timeout: 10_000, message: 'Quick Chat floating thread liveState did not settle to idle' }
+    )
+    .toBe('idle')
+
+  // 3. Close Quick Chat and IMMEDIATELY assert the left gutter shows the 1 badge WITHOUT reopening.
+  await closeFloatingWindow(page)
+  await expect(floatingWindow).toHaveCount(0)
+
+  const badgeLine6 = page.locator('.orca-inline-chat-glyph-badge[data-inline-chat-line="6"]')
+  await expect(badgeLine6).toBeVisible({ timeout: 5_000 })
+  await expect(badgeLine6).toHaveText('1')
+  await expect(badgeLine6).toHaveAttribute('data-inline-chat-thread-count', '1')
+  await expect(badgeLine6).not.toHaveAttribute('data-inline-chat-pending', /.+/)
+
+  const drawerTrigger = page.locator('[data-slot="inline-chat-drawer-trigger"]').first()
+  await expect(drawerTrigger).toHaveAttribute('data-inline-chat-count', '1', { timeout: 5_000 })
+  await expect(drawerTrigger).toHaveAttribute('data-inline-chat-live-state', 'idle')
+  await expect
+    .poll(() => readMonacoDecoratedLines(page), {
+      timeout: 5_000,
+      message: 'Monaco anchor decoration did not cover lines 6-8 after closing Quick Chat'
+    })
+    .toEqual({ lines: [6, 7, 8], texts: [ANCHOR_LINE_A, ANCHOR_LINE_B, ANCHOR_LINE_C] })
+
+  await closeFileTabInStore(page, targetFileId)
+})

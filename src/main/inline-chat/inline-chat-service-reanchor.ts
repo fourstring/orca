@@ -8,6 +8,7 @@ import {
 } from './inline-chat-repo-identity'
 import {
   projectResolvedInlineChatThread,
+  readFreshInlineChatSessionLiveState,
   readInlineChatSessionMetadataBatch
 } from './inline-chat-session-metadata'
 import {
@@ -288,11 +289,17 @@ export async function resolveInlineChatServiceForFile(
         onAnchorMutated: (event) => emitUncommittedMutationEvents(ctx.eventBus, event)
       })
     },
-    projectThread: ({ thread, currentWorktreeIdentityKey }) =>
-      projectResolvedInlineChatThread({
+    projectThread: ({ thread, currentWorktreeIdentityKey }) => {
+      const metadata = metadataBySession.get(thread.sessionId)
+      const liveState = readFreshInlineChatSessionLiveState(
+        thread.sessionId,
+        ctx.runtimeState.metadataContext()
+      )
+      return projectResolvedInlineChatThread({
         thread,
         currentWorktreeIdentityKey,
-        metadata: metadataBySession.get(thread.sessionId)
+        metadata: metadata ? { ...metadata, liveState } : undefined
       })
+    }
   })
 }

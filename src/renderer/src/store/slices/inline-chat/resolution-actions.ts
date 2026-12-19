@@ -4,7 +4,9 @@ import {
   normalizeInlineChatWorktreeSelector,
   resolveInlineChatRpcTarget
 } from '@/runtime/inline-chat/inline-chat-rpc-target'
+import { unwrapAppStoreAction } from '../../action-unwrap'
 import type { AppState } from '../../types'
+import { applyThreadLiveStatePatchesToResult } from './in-flight-live-state'
 import {
   buildInvalidatedResolutionEntry,
   buildResolutionFailurePatch,
@@ -41,7 +43,8 @@ export function getInlineChatStoreResolutionState(
   resolveFn: InlineChatSlice['resolveInlineChatFile'],
   key: string
 ): InlineChatKeyResolutionState | null {
-  return resolutionQueueByResolveFn.get(resolveFn)?.getKeyResolutionState(key) ?? null
+  const queue = resolutionQueueByResolveFn.get(unwrapAppStoreAction(resolveFn))
+  return queue?.getKeyResolutionState(key) ?? null
 }
 
 function markMatchingResolutionsStale(
@@ -137,6 +140,8 @@ export function createInlineChatResolutionActions(
         return null
       }
       resolutionQueue.finishResolutionGeneration(key, generation)
+      const patches = resolutionQueue.consumeInFlightLiveStates(key, generation)
+      const reconciledResult = applyThreadLiveStatePatchesToResult(result, canonicalHostId, patches)
       let invalidatedWhileInFlight = false
       set((state) => {
         const existing = state.inlineChatFileResolutions[key]
@@ -147,7 +152,7 @@ export function createInlineChatResolutionActions(
           key,
           request,
           status: 'ready',
-          result,
+          result: reconciledResult,
           error: null,
           stale: false,
           generation,
@@ -174,7 +179,7 @@ export function createInlineChatResolutionActions(
           state.inlineChatFloatingWindow,
           canonicalHostId,
           key,
-          result
+          reconciledResult
         )
         return {
           inlineChatFileResolutions: { ...state.inlineChatFileResolutions, [key]: candidateEntry },
@@ -183,7 +188,7 @@ export function createInlineChatResolutionActions(
             : {})
         }
       })
-      return invalidatedWhileInFlight ? null : result
+      return invalidatedWhileInFlight ? null : reconciledResult
     } catch (error) {
       if (!resolutionQueue.isLatestResolutionGeneration(key, generation)) {
         return null

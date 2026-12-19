@@ -97,7 +97,10 @@ export class InlineChatServiceRuntimeState {
               db,
               eventBus: this.deps.eventBus,
               sessionId,
-              liveState
+              liveState,
+              isStillCurrent: () =>
+                !this.disposed &&
+                (this.hostObserver.getLiveStateMap().get(sessionId) ?? 'idle') === liveState
             })
           )
         }
@@ -222,6 +225,8 @@ export class InlineChatServiceRuntimeState {
       domainDbPath: this.resolveDomainDbPath(),
       sqliteAvailable: this.isSqliteAvailable(),
       liveStates: this.hostObserver.getLiveStateMap(),
+      onFallbackLiveState: (sessionId, liveState) =>
+        this.hostObserver.seedObservedLiveStateIfUnset(sessionId, liveState),
       logger: this.deps.logger
     }
   }

@@ -1,4 +1,9 @@
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
+import type { InlineChatThreadLiveState } from '../../../../../shared/inline-chat/inline-chat-types'
+import {
+  InlineChatInFlightLiveStateTracker,
+  type InlineChatInFlightLiveStatePatch
+} from './in-flight-live-state'
 import { resolutionMatchesRepoScope } from './resolution-patches'
 import type { InlineChatFileResolutionEntry } from './store-types'
 
@@ -98,6 +103,7 @@ export class InlineChatResolutionQueue {
   private readonly resolutionGenerations = new Map<string, number>()
   private readonly inFlightGenerations = new Map<string, number>()
   private readonly loadingInvalidations = new Map<string, InFlightInvalidationBucket>()
+  private readonly inFlightLiveStates = new InlineChatInFlightLiveStateTracker()
   private readonly lastInvalidatedGeneration = new Map<string, number>()
   private readonly debouncedResolves = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly pendingResolveQueue: string[] = []
@@ -109,6 +115,7 @@ export class InlineChatResolutionQueue {
   nextResolutionGeneration(key: string): number {
     this.cancelPendingResolve(key)
     this.loadingInvalidations.delete(key)
+    this.inFlightLiveStates.clear(key)
     this.lastInvalidatedGeneration.delete(key)
     const next = (this.resolutionGenerations.get(key) ?? 0) + 1
     this.resolutionGenerations.set(key, next)
@@ -127,6 +134,21 @@ export class InlineChatResolutionQueue {
     if (bucket?.generation === generation) {
       this.loadingInvalidations.delete(key)
     }
+    this.inFlightLiveStates.clearForGeneration(key, generation)
+  }
+
+  recordInFlightLiveState(
+    hostId: ExecutionHostId,
+    patch: { anchorId: string; threadId: string; liveState: InlineChatThreadLiveState }
+  ): void {
+    this.inFlightLiveStates.record(this.inFlightGenerations, hostId, patch)
+  }
+
+  consumeInFlightLiveStates(
+    key: string,
+    generation: number
+  ): readonly InlineChatInFlightLiveStatePatch[] {
+    return this.inFlightLiveStates.consume(key, generation)
   }
 
   isLatestResolutionGeneration(key: string, generation: number): boolean {
@@ -233,6 +255,7 @@ export class InlineChatResolutionQueue {
     this.resolutionGenerations.delete(key)
     this.inFlightGenerations.delete(key)
     this.loadingInvalidations.delete(key)
+    this.inFlightLiveStates.clear(key)
     this.lastInvalidatedGeneration.delete(key)
     this.cancelPendingResolve(key)
   }

@@ -41,9 +41,11 @@ export function applyInlineChatSubscriptionEvent(
   set: Parameters<StateCreator<AppState, [], [], InlineChatSlice>>[0],
   get: Parameters<StateCreator<AppState, [], [], InlineChatSlice>>[1],
   hostId: ExecutionHostId,
-  event: InlineChatSubscriptionEvent
+  event: InlineChatSubscriptionEvent,
+  resolutionQueue?: InlineChatResolutionQueue
 ): void {
   if (event.type === 'threadLiveStateChanged') {
+    resolutionQueue?.recordInFlightLiveState(hostId, event)
     set((state) =>
       commitInlineChatSlicePatch(
         state,
@@ -171,7 +173,8 @@ export const createInlineChatSlice: StateCreator<AppState, [], [], InlineChatSli
   get
 ) => {
   const subscriptions = new InlineChatRepoSubscriptions({
-    onEvent: (hostId, event) => applyInlineChatSubscriptionEvent(set, get, hostId, event),
+    onEvent: (hostId, event) =>
+      applyInlineChatSubscriptionEvent(set, get, hostId, event, resolutionQueue),
     onResync: (hostId, repoCommonDirKey, reason) => {
       if (reason === 'initial') {
         // Lazily stale pre-existing cached entries without re-resolving inactive tabs or in-flight initial loads.

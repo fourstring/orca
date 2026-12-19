@@ -29,6 +29,7 @@ export type ReadInlineChatSessionMetadataBatchOptions = {
   domainDbPath: string | null
   sqliteAvailable: boolean
   liveStates?: ReadonlyMap<string, InlineChatThreadLiveState>
+  onFallbackLiveState?: (sessionId: string, liveState: InlineChatThreadLiveState) => void
   logger?: Pick<Console, 'warn'>
 }
 
@@ -93,6 +94,29 @@ export function projectInlineChatLiveState(
     return 'idle'
   }
   return agentRunning ? 'working' : 'idle'
+}
+
+export function readFreshInlineChatSessionLiveState(
+  sessionId: string,
+  options: Pick<
+    ReadInlineChatSessionMetadataBatchOptions,
+    'host' | 'liveStates' | 'onFallbackLiveState'
+  >,
+  fallbackSummary?: AgentSessionStatusSummary
+): InlineChatThreadLiveState {
+  const observed = options.liveStates?.get(sessionId)
+  if (observed !== undefined) {
+    return observed
+  }
+  const summary = options.host?.readStatusSummary?.(sessionId) ?? fallbackSummary
+  const liveState = projectInlineChatLiveState(
+    summary,
+    options.host?.agentRunning?.(sessionId) === true
+  )
+  if (liveState !== 'idle') {
+    options.onFallbackLiveState?.(sessionId, liveState)
+  }
+  return liveState
 }
 
 async function queryDomainDbMetadataOffMain(
@@ -167,9 +191,7 @@ export async function readInlineChatSessionMetadataBatch(
   for (const sessionId of uniqueIds) {
     const agentId = providerBySession.get(sessionId) ?? dbMeta.providers.get(sessionId) ?? ''
     const summary = summaryBySession.get(sessionId)
-    const liveState =
-      options.liveStates?.get(sessionId) ??
-      projectInlineChatLiveState(summary, options.host?.agentRunning?.(sessionId) === true)
+    const liveState = readFreshInlineChatSessionLiveState(sessionId, options, summary)
     const persistedCount = dbMeta.messageCounts.get(sessionId) ?? 0
     const messageCount =
       persistedCount > 0
