@@ -245,8 +245,15 @@ export function emitThreadCreatedEvent(
   })
 }
 
+export type InlineChatLiveStateEventDb = {
+  isOpen: () => boolean
+  getThreadBySessionId: (id: string) => Promise<{ id: string; anchorId: string } | null>
+  getAnchorById: (id: string) => Promise<{ id: string; repoCommonDirKey: string } | null>
+  getAnchorRemotes: (id: string) => Promise<string[]>
+}
+
 export async function emitThreadLiveStateEventForSession(params: {
-  db: InlineChatDatabaseClient | null
+  db: InlineChatLiveStateEventDb | null
   eventBus: InlineChatEventBus
   sessionId: string
   liveState: InlineChatThreadLiveState

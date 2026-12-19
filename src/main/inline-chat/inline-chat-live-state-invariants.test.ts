@@ -3,9 +3,11 @@ import type { AgentSessionStatusEvent } from '../../shared/agent-session/agent-s
 import type { InlineChatSubscriptionEvent } from '../../shared/inline-chat/inline-chat-types'
 import { InlineChatEventBus } from './inline-chat-event-bus'
 import { InlineChatHostObserver, type InlineChatObservedHost } from './inline-chat-host-observer'
-import { emitThreadLiveStateEventForSession } from './inline-chat-service-projections'
+import {
+  emitThreadLiveStateEventForSession,
+  type InlineChatLiveStateEventDb
+} from './inline-chat-service-projections'
 import { readFreshInlineChatSessionLiveState } from './inline-chat-session-metadata'
-import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 
 function createDeferred<T>() {
   let resolve!: (value: T) => void
@@ -19,9 +21,12 @@ describe('inline-chat liveState invariants', () => {
   it('emits idle when fallback agentRunning seeded working before the first status event arrives', () => {
     let emitStatus: ((event: AgentSessionStatusEvent) => void) | null = null
     let running = true
-    const host = {
-      deps: { store: { getConversation: () => null, getRecord: () => null } },
-      subscribeStatus: (sub: { emit: (event: AgentSessionStatusEvent) => void }) => {
+    const store = { getConversation: () => null, getRecord: () => null }
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: InlineChatHostObserver only accesses host.deps.store.{getConversation,getRecord}.
+    const deps = { store } as unknown as InlineChatObservedHost['deps']
+    const host: InlineChatObservedHost = {
+      deps,
+      subscribeStatus: (sub) => {
         emitStatus = sub.emit
         return () => {}
       },
@@ -31,8 +36,8 @@ describe('inline-chat liveState invariants', () => {
       approvalPrompt: async () => null,
       getSessionSubscriberCount: () => 0,
       agentRunning: () => running,
-      cancel: vi.fn()
-    } as unknown as InlineChatObservedHost
+      cancel: vi.fn<InlineChatObservedHost['cancel']>()
+    }
 
     const changes: { sessionId: string; liveState: string }[] = []
     const observer = new InlineChatHostObserver({
@@ -90,7 +95,7 @@ describe('inline-chat liveState invariants', () => {
 
     const workingLookup = createDeferred<{ id: string; anchorId: string } | null>()
     let call = 0
-    const db = {
+    const db: InlineChatLiveStateEventDb = {
       isOpen: () => true,
       getThreadBySessionId: () => {
         call += 1
@@ -98,7 +103,7 @@ describe('inline-chat liveState invariants', () => {
       },
       getAnchorById: async () => ({ id: 'a1', repoCommonDirKey: 'repo-1' }),
       getAnchorRemotes: async () => []
-    } as unknown as InlineChatDatabaseClient
+    }
 
     let currentLiveState: 'working' | 'idle' = 'working'
     const staleWorkingEmit = emitThreadLiveStateEventForSession({
