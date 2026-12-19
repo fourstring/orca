@@ -148,6 +148,7 @@ export function MobileNativeChatForkProvider({
     turnJournal: chat.nativeChatTurnJournal,
     agentWorking: chat.nativeChatTurnActive,
     sessionForkSupport: chat.nativeChatForkSupport,
+    sessionForkScope: chat.nativeChatForkScope,
     createFork,
     createNewChat
   })

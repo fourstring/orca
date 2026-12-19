@@ -1,55 +1,56 @@
 import { agentSessionRecordShownName } from '../../../runtime/agent-session/records/agent-session-record-shown-name'
 import { isInheritedAgentSessionItem } from '../../../../shared/agent-session/lifecycle/records/agent-session-fork'
-import {
-  agentJournalItemKey,
-  parseAgentJournalItemKey
-} from '../../../../shared/agent-session/journal/agent-session-journal-item-key'
 import { activeProviderContext } from '../../../../shared/agent-session/conversation-context/agent-session-provider-context'
-import {
-  agentSessionExecutionLocationsEqual,
-  type AgentSessionExecutionLocation
-} from '../../../../shared/agent-session/lifecycle/agent-session-record'
+import * as sessionRecord from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
-import {
-  isAgentSessionRefusalError,
-  type AgentSessionRefusalError
-} from '../../../../shared/agent-session/failures/agent-session-wire-refusals'
+import * as wireRefusals from '../../../../shared/agent-session/failures/agent-session-wire-refusals'
 import { isAgentSessionForkSourceAdmissionRefusal } from '../../../../shared/agent-session/failures/agent-session-definitive-refusal'
-import {
-  AGENT_SESSION_FAILURE_COPY,
-  sayAgentSessionFailureEnglish
-} from '../../../../shared/agent-session/failures/agent-session-failure-copy'
-import {
-  AgentConversationCopyError,
-  AgentConversationCopyStartError,
-  agentConversationCopyRefusal
-} from '../../conversation-adoption/agent-conversation-copy-error'
+import * as failureCopy from '../../../../shared/agent-session/failures/agent-session-failure-copy'
+import * as copyErr from '../../conversation-adoption/agent-conversation-copy-error'
 import { acpAgentName } from '../../../acp/session/acp-structured-agent-definitions'
-import { readAcpForkSupport } from '../../../acp/capabilities/acp-fork-support'
+import * as acpForkSupport from '../../../acp/capabilities/acp-fork-support'
 import { structuredAgentRuntimeMetadata } from '../../../runtime/agent-session/installation/structured-agent-runtime-metadata'
+import type { AgentSessionCapabilities } from '../../../../shared/agent-session/capabilities/agent-session-capabilities'
 import type { StructuredAgentSessionHost } from '../host/structured-agent-session-host'
 import type { AgentSessionAttachParams } from './structured-agent-session-attach'
 import { importedAgentSessionForkTipSettled } from './imported-agent-session-fork-tip'
-import { structuredAgentSessionForkBoundary } from './structured-agent-session-fork-boundary'
+import * as forkBoundary from './structured-agent-session-fork-boundary'
 import { nativeForkCopyReaches } from './structured-agent-session-native-fork-reach'
 
-export type StructuredAgentSessionForkInput = {
-  host: StructuredAgentSessionHost
+export type StructuredAgentSessionForkHost = Pick<StructuredAgentSessionHost, 'forkBoundary'> & {
+  deps: Pick<StructuredAgentSessionHost['deps'], 'resolveWorkspacePath' | 'resolveLaunchEnv'> & {
+    store: Pick<
+      StructuredAgentSessionHost['deps']['store'],
+      'selectWritableRecord' | 'requireWritableRecord' | 'getRecord' | 'admittedSendCount'
+    >
+    agents: {
+      capabilities: (
+        agent: string
+      ) => Pick<AgentSessionCapabilities, 'fork' | 'portableFork'> | null | undefined
+    }
+    adapter: Pick<StructuredAgentSessionHost['deps']['adapter'], 'copyConversation'>
+  }
+}
+
+export type StructuredAgentSessionForkInput<H = StructuredAgentSessionHost> = {
+  host: H
   sessionId: string
   throughItemId: string
   agent: StructuredAgentId
-  location: AgentSessionExecutionLocation
+  location: sessionRecord.AgentSessionExecutionLocation
   envelope: AgentSessionAttachParams['envelope']
 }
 
 /** This catch ends before native copying begins; only authored admission failures prove no copy. */
-export async function admitStructuredAgentSessionFork(input: StructuredAgentSessionForkInput) {
+export async function admitStructuredAgentSessionFork(
+  input: StructuredAgentSessionForkInput<StructuredAgentSessionForkHost>
+) {
   try {
     return await resolveForkSource(input)
   } catch (error) {
     if (
-      isAgentSessionRefusalError(error) &&
-      error.cause instanceof AgentConversationCopyError &&
+      wireRefusals.isAgentSessionRefusalError(error) &&
+      error.cause instanceof copyErr.AgentConversationCopyError &&
       isAgentSessionForkSourceAdmissionRefusal(error.refusal)
     ) {
       error.refusal.createAttemptRefusedBeforeCommit = true
@@ -58,27 +59,34 @@ export async function admitStructuredAgentSessionFork(input: StructuredAgentSess
   }
 }
 
-async function resolveForkSource(input: StructuredAgentSessionForkInput) {
+async function resolveForkSource(
+  input: StructuredAgentSessionForkInput<StructuredAgentSessionForkHost>
+) {
   const { host } = input
+  const { store } = host.deps
   let original = false
   for (;;) {
     const name = acpAgentName(input.agent)
-    if (host.deps.store.selectWritableRecord(input.sessionId).kind === 'missing') {
-      throw agentConversationCopyRefusal(
+    const noContextMessage = `${name} has no confirmed saved context to copy. Finish the rewind or send a message, then try again.`
+    if (store.selectWritableRecord(input.sessionId).kind === 'missing') {
+      throw copyErr.agentConversationCopyRefusal(
         'agent_session_identity_required',
         { reason: 'recordMissing' },
         original
-          ? AGENT_SESSION_FAILURE_COPY.forkOriginalMissing.replace('{{agent}}', name)
+          ? failureCopy.AGENT_SESSION_FAILURE_COPY.forkOriginalMissing.replace('{{agent}}', name)
           : `${name} could not find the source chat. Open the chat again, then try again.`
       )
     }
-    const record = host.deps.store.requireWritableRecord(input.sessionId)
+    const record = store.requireWritableRecord(input.sessionId)
     const metadata = structuredAgentRuntimeMetadata(input.agent)
     const declared = host.deps.agents.capabilities(input.agent)
-    let capability = declared?.fork
+    let capability =
+      declared?.fork === 'checkpoint' && acpForkSupport.isAcpCheckpointForkUnsupported(input.agent)
+        ? 'tip'
+        : declared?.fork
     const { head, pendingClear } = activeProviderContext(record)
     const fail = (
-      message: string | AgentSessionRefusalError,
+      message: string | wireRefusals.AgentSessionRefusalError,
       reason:
         | 'conversationCleared'
         | 'rewindUnconfirmed'
@@ -89,22 +97,26 @@ async function resolveForkSource(input: StructuredAgentSessionForkInput) {
     ): never => {
       const refusal =
         typeof message === 'string'
-          ? agentConversationCopyRefusal('agent_session_operation_invalid', { reason }, message)
+          ? copyErr.agentConversationCopyRefusal(
+              'agent_session_operation_invalid',
+              { reason },
+              message
+            )
           : message
       const failureReason = refusal.refusal.details?.reason
-      if (original && !(refusal.cause instanceof AgentConversationCopyStartError)) {
+      if (original && !(refusal.cause instanceof copyErr.AgentConversationCopyStartError)) {
         const piece =
           failureReason === 'savedConversationMissing'
             ? 'forkOriginalMissing'
             : failureReason === 'turnActive'
               ? 'forkOriginalLatestOnly'
               : 'forkOriginalUnavailable'
-        const title = agentSessionRecordShownName(host.deps.store, record)?.trim()
-        refusal.refusal.message = sayAgentSessionFailureEnglish(title ? `${piece}Named` : piece, {
-          agent: name,
-          detail: title
-        })
-        refusal.cause = new AgentConversationCopyError(refusal.refusal.message)
+        const detail = agentSessionRecordShownName(store, record)?.trim()
+        refusal.refusal.message = failureCopy.sayAgentSessionFailureEnglish(
+          detail ? `${piece}Named` : piece,
+          { agent: name, detail }
+        )
+        refusal.cause = new copyErr.AgentConversationCopyError(refusal.refusal.message)
       }
       throw refusal
     }
@@ -113,7 +125,7 @@ async function resolveForkSource(input: StructuredAgentSessionForkInput) {
       (capability !== 'portable' &&
         (!metadata?.transcriptImport || !host.deps.adapter.copyConversation))
     ) {
-      throw agentConversationCopyRefusal(
+      throw copyErr.agentConversationCopyRefusal(
         'structured_agent_session_unsupported',
         { reason: 'hostUnsupported' },
         `${name} cannot copy a chat. Update ${name}, then try again.`
@@ -121,39 +133,38 @@ async function resolveForkSource(input: StructuredAgentSessionForkInput) {
     }
     if (
       record.provider !== input.agent ||
-      !agentSessionExecutionLocationsEqual(record.location, input.location) ||
+      !sessionRecord.agentSessionExecutionLocationsEqual(record.location, input.location) ||
       input.sessionId === input.envelope.sessionId
     ) {
       fail(`${name} could not open the source chat in this workspace. Open it again and try again.`)
     }
-    if (
-      (record.conversationCommand?.command === 'clear' &&
-        (record.conversationCommand.phase === 'prepared' ||
-          record.conversationCommand.state === 'unknown')) ||
-      record.rewind?.phase === 'prepared' ||
-      record.rewind?.phase === 'provider-succeeded'
-    ) {
-      fail(
-        `${name} has no confirmed saved context to copy. Finish the rewind or send a message, then try again.`,
+    if (forkBoundary.hasUnconfirmedForkContextTransition(record, false)) {
+      const rewindPending =
         record.rewind?.phase === 'prepared' || record.rewind?.phase === 'provider-succeeded'
-          ? 'rewindUnconfirmed'
-          : 'conversationCleared'
-      )
+      fail(noContextMessage, rewindPending ? 'rewindUnconfirmed' : 'conversationCleared')
     }
     const anchor = record.forkedFrom?.childBoundary
-    const { snapshot, submissionsToken: dispatch } = await host.forkBoundary(
+    const compareSubmissions = capability === 'tip' || input.agent === 'antigravity'
+    const read = await host.forkBoundary(
       record.sessionId,
       input.throughItemId,
       anchor?.kind === 'item' ? anchor.itemId : undefined,
-      capability === 'tip'
+      compareSubmissions,
+      input.agent === 'antigravity'
     )
     const boundary = (mode: typeof capability) =>
-      structuredAgentSessionForkBoundary(snapshot, record, input.throughItemId, mode) ??
+      forkBoundary.structuredAgentSessionForkBoundary(
+        read.snapshot,
+        record,
+        input.throughItemId,
+        mode,
+        read.antigravityContext
+      ) ??
       fail(
         `${name} could not find this response in the current chat. Open the chat again and try again.`
       )
     let selected = boundary(capability)
-    const inherited = isInheritedAgentSessionItem(snapshot.items, anchor, input.throughItemId)
+    const inherited = isInheritedAgentSessionItem(read.snapshot.items, anchor, input.throughItemId)
     // Orca copies a reply the agent's own copy cannot reach (an inherited one goes to the original
     // unless this chat has no conversation yet) or past its available tip.
     if (
@@ -166,79 +177,75 @@ async function resolveForkSource(input: StructuredAgentSessionForkInput) {
         (!selected.latest ||
           !head ||
           pendingClear ||
-          readAcpForkSupport(input.agent) === 'unsupported'))
+          acpForkSupport.readAcpForkSupport(input.agent) === 'unsupported'))
     ) {
       capability = 'portable'
       selected = boundary(capability)
     }
     const portable = capability === 'portable'
     if (!portable && (!head || pendingClear)) {
-      fail(
-        `${name} has no confirmed saved context to copy. Finish the rewind or send a message, then try again.`,
-        'conversationCleared'
-      )
+      fail(noContextMessage, 'conversationCleared')
     }
     // A portable fork copies this chat's own rows, inherited ones included, so it never needs the original.
     if (!portable && record.forkedFrom && inherited) {
-      const ancestor = host.deps.store.getRecord(record.forkedFrom.sessionId)
-      const originalHead = ancestor && activeProviderContext(ancestor).head
-      const key = parseAgentJournalItemKey(input.throughItemId)
-      input = {
-        ...input,
-        sessionId: record.forkedFrom.sessionId,
-        throughItemId:
-          key?.provider === 'codex' && key.threadId === head?.handle.nativeId && originalHead
-            ? agentJournalItemKey({
-                provider: 'codex',
-                threadId: originalHead.handle.nativeId,
-                turnId: key.turnId,
-                ordinal: key.ordinal
-              })
-            : input.throughItemId
+      const ancestorExists =
+        store.selectWritableRecord(record.forkedFrom.sessionId).kind !== 'missing'
+      // A forked Antigravity session holds its own independent DB (0..M), so if the ancestor was
+      // deleted, fall through and fork directly from this child session.
+      if (ancestorExists || input.agent !== 'antigravity' || capability !== 'checkpoint') {
+        input = {
+          ...input,
+          sessionId: record.forkedFrom.sessionId,
+          throughItemId: forkBoundary.resolveInheritedAncestorThroughItemId(
+            input.throughItemId,
+            head?.handle.nativeId,
+            store.getRecord(record.forkedFrom.sessionId)
+          )
+        }
+        original = true
+        continue
       }
-      original = true
-      continue
     }
-    const admissions = host.deps.store.admittedSendCount(record.sessionId)
-    const cwd =
-      record.launchDirectory ??
-      (await host.deps.resolveWorkspacePath?.(record.location.workspaceId))
-    if (!cwd) {
-      fail(
-        `${name} could not open the source workspace. Open it again and try again.`,
-        'launchFolderMissing'
-      )
-    }
+    const admissions = store.admittedSendCount(record.sessionId)
     const workspaceCwd =
-      cwd ??
+      record.launchDirectory ??
+      (await host.deps.resolveWorkspacePath?.(record.location.workspaceId)) ??
       fail(
         `${name} could not open the source workspace. Open it again and try again.`,
         'launchFolderMissing'
       )
     const providerSessionId = head && metadata?.sessionHistory.rowSessionId(head)
+    const usesTipCopy =
+      !portable && (capability === 'tip' || (input.agent === 'antigravity' && selected.latest))
+    const effectiveCapability: 'checkpoint' | 'tip' | 'portable' = usesTipCopy ? 'tip' : capability
+    const effectiveSelected =
+      effectiveCapability === capability ? selected : boundary(effectiveCapability)
     if (
-      capability === 'tip' &&
+      usesTipCopy &&
       providerSessionId &&
-      selected.latest &&
-      !selected.checkpoint.settled
+      effectiveSelected.latest &&
+      !effectiveSelected.checkpoint.settled
     ) {
       const launchEnv = { ...process.env, ...(await host.deps.resolveLaunchEnv?.(input.agent)) }
-      selected.checkpoint.settled = await importedAgentSessionForkTipSettled({
+      effectiveSelected.checkpoint.settled = await importedAgentSessionForkTipSettled({
         record,
         providerSessionId,
-        selectedItemId: selected.checkpoint.selectedItemId,
+        selectedItemId: effectiveSelected.checkpoint.selectedItemId,
         workspaceCwd,
         launchEnv
       })
     }
     // A running turn's reply is left out of the copy; one with no turn record (imported) is final.
-    if (portable && selected.checkpoint.turnId && !selected.checkpoint.settled) {
+    if (portable && effectiveSelected.checkpoint.turnId && !effectiveSelected.checkpoint.settled) {
       fail(
         `${name} can only fork a finished response. Wait for it to finish, then try again.`,
         'turnActive'
       )
     }
-    if (capability === 'tip' && (!selected.latest || !selected.checkpoint.settled)) {
+    if (
+      (capability === 'tip' && !effectiveSelected.latest) ||
+      (usesTipCopy && !effectiveSelected.checkpoint.settled)
+    ) {
       fail(
         `${name} can only fork its latest finished response. Wait for it to finish, then try again.`,
         'turnActive'
@@ -246,37 +253,37 @@ async function resolveForkSource(input: StructuredAgentSessionForkInput) {
     }
     const throughItemId = input.throughItemId
     const requireCurrent = async () => {
-      const current = host.deps.store.requireWritableRecord(record.sessionId)
+      const current = store.requireWritableRecord(record.sessionId)
       const currentAnchor = current.forkedFrom?.childBoundary
       const currentRead = await host.forkBoundary(
         record.sessionId,
         throughItemId,
         currentAnchor?.kind === 'item' ? currentAnchor.itemId : undefined,
-        capability === 'tip'
+        compareSubmissions
       )
-      const currentSnapshot = currentRead.snapshot
-      const context = activeProviderContext(current)
-      const transitionPending =
-        (!portable && context.pendingClear) ||
-        current.rewind?.phase === 'prepared' ||
-        current.rewind?.phase === 'provider-succeeded' ||
-        (current.conversationCommand?.command === 'clear' &&
-          (current.conversationCommand.phase === 'prepared' ||
-            current.conversationCommand.state === 'unknown'))
-      const currentBoundary = transitionPending
+      const { snapshot } = currentRead
+      const boundaryNow = forkBoundary.hasUnconfirmedForkContextTransition(
+        current,
+        !portable && activeProviderContext(current).pendingClear
+      )
         ? null
-        : structuredAgentSessionForkBoundary(currentSnapshot, current, throughItemId, capability)
+        : forkBoundary.structuredAgentSessionForkBoundary(
+            snapshot,
+            current,
+            throughItemId,
+            effectiveCapability
+          )
       if (
-        !agentSessionExecutionLocationsEqual(current.location, record.location) ||
-        currentBoundary?.retained !== selected.retained ||
-        (capability === 'tip' &&
-          (host.deps.store.admittedSendCount(record.sessionId) !== admissions ||
-            currentRead.submissionsToken !== dispatch ||
-            !currentBoundary.latest))
+        !sessionRecord.agentSessionExecutionLocationsEqual(current.location, record.location) ||
+        boundaryNow?.retained !== effectiveSelected.retained ||
+        (usesTipCopy &&
+          (store.admittedSendCount(record.sessionId) !== admissions ||
+            currentRead.submissionsToken !== read.submissionsToken ||
+            !boundaryNow.latest))
       ) {
         fail(`${name} could not finish the copy because the source context changed. Try again.`)
       }
-      return { snapshot: currentSnapshot, boundary: currentBoundary! }
+      return { snapshot, boundary: boundaryNow! }
     }
     await requireCurrent()
     return {
@@ -284,14 +291,14 @@ async function resolveForkSource(input: StructuredAgentSessionForkInput) {
       proof: {
         sessionId: record.sessionId,
         throughItemId,
-        capability,
-        retained: selected.retained,
+        capability: effectiveCapability,
+        retained: effectiveSelected.retained,
         location: record.location,
-        submissionsToken: dispatch
+        submissionsToken: read.submissionsToken
       },
       metadata,
       transcriptImport: metadata?.transcriptImport,
-      selected,
+      selected: effectiveSelected,
       sourceHead: head,
       providerSessionId,
       requireCurrent,

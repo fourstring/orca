@@ -10,14 +10,7 @@ import { observeAcpForkSupport } from '../../capabilities/acp-fork-support'
 
 import type { StructuredAgentSessionAcquireInput } from '../../../native-chat/agent-session-wire/providers/structured-agent-session-adapter'
 import type { StructuredAgentSessionProviderOpenResult } from '../../../native-chat/agent-session-wire/startup/structured-agent-session-provider-open-contract'
-import {
-  ACP_REOPEN_FAILED,
-  AcpConversationBackendChanged,
-  acpReplacement,
-  acpVerifyReplacementSession,
-  reopenAcpSession,
-  type acpReopenTakeover
-} from './acp-session-reopen-failure'
+import * as reopen from './acp-session-reopen-failure'
 import { acpStartWarningRows } from './acp-start-warning-rows'
 import { acpTurnsDialectDeps } from './acp-turns-dialect-deps'
 import { acpBeforeResumeReplacement } from './acp-session-replacement-log'
@@ -41,16 +34,9 @@ import type { AcpStructuredTurnsDeps } from '../../turns/acp-turn-dispatch-contr
 import { acpNoModelSelected } from '../../turns/acp-model-command'
 import { applyAcpHandshakePermissionMode } from '../../options/acp-live-permission-mode'
 import * as cursorSync from '../../options/acp-resume-cursor-sync'
-import {
-  acpDeferredPermissionHooks,
-  deferAcpPermissionMode
-} from '../../options/acp-deferred-permission-mode'
+import * as deferredPerm from '../../options/acp-deferred-permission-mode'
 import { createAcpReadingControl } from '../acp-session-lane-slot'
-import {
-  acpKeepsSessionAfterLoss,
-  assertAcpStartingSession,
-  type AcpStructuredChild
-} from '../children/acp-structured-child'
+import * as childState from '../children/acp-structured-child'
 
 type AcpHandshakeInput = {
   acquire: StructuredAgentSessionAcquireInput
@@ -62,7 +48,7 @@ type AcpHandshakeInput = {
   connection: AcpStructuredConnection
   options: AcpStructuredOptions
   prompts: AcpStructuredPrompts
-  child: AcpStructuredChild
+  child: childState.AcpStructuredChild
   abandoned: () => boolean
   lanes: {
     create: (providerSessionId: string, attaching?: boolean) => AcpStructuredLane
@@ -72,6 +58,7 @@ type AcpHandshakeInput = {
     setReadingPaused?: (paused: boolean) => void
   }
   onSettled: AcpStructuredTurnsDeps['settle']
+  onTurnSettled?: AcpStructuredTurnsDeps['onTurnSettled']
   onSessionLost: AcpStructuredTurnsDeps['sessionLost']
   poisoned?: { has: (id: string) => boolean; clear: (id: string) => void }
   onCancelTimeout?: AcpStructuredTurnsDeps['onCancelTimeout']
@@ -82,13 +69,14 @@ export async function initializeAcpStructuredSession(
 ): Promise<StructuredAgentSessionProviderOpenResult> {
   const { acquire, deps, launch, connection, options, prompts, child, onSettled } = input
   const { spec, cwd, env, resume } = launch
+  const [backend, sessionId, now] = [
+    spec.conversationBackend,
+    acquire.identity.sessionId,
+    deps.now ?? Date.now
+  ]
   const authSnapshot = launch.authSnapshot ?? spec.captureAuthSnapshot?.(launch)
-  const backend = spec.conversationBackend
-  const sessionId = acquire.identity.sessionId
-  const now = deps.now ?? Date.now
-  const launchedAtMs = now()
-  const assertStarting = () => assertAcpStartingSession(child, input.abandoned)
-  const agentName = acpAgentName(spec.agent)
+  const [launchedAtMs, agentName] = [now(), acpAgentName(spec.agent)]
+  const assertStarting = () => childState.assertAcpStartingSession(child, input.abandoned)
   assertStarting()
   const initialized = await connection.initialize()
   assertStarting()
@@ -122,29 +110,29 @@ export async function initializeAcpStructuredSession(
   }
   let started: Awaited<ReturnType<AcpStructuredConnection['start']>> | null = null
   let liveLane: AcpStructuredLane | null = null
-  let takeover: Awaited<ReturnType<typeof acpReopenTakeover>> | null = null
+  let takeover: Awaited<ReturnType<typeof reopen.acpReopenTakeover>> | null = null
   let replayed: AcpLoadHistoryFrame[] | null = null
   const acceptSession = (accepted: NonNullable<typeof started>): void => {
     assertStarting()
     if (accepted.kind === 'new') {
       if (backend) {
-        acpVerifyReplacementSession(accepted.sessionId, resume?.sessionId, takeover)
+        reopen.acpVerifyReplacementSession(accepted.sessionId, resume?.sessionId, takeover)
       }
       liveLane = input.lanes.create(accepted.sessionId)
       assertStarting()
     } else if (!connection.kept && backend?.movedAfterResume?.(resume?.cursor, accepted.response)) {
       // Refuse the response before the connection binds future requests to this session.
-      throw new AcpConversationBackendChanged()
+      throw new reopen.AcpConversationBackendChanged()
     }
     options.adoptSession(accepted.response, accepted.kind === 'new' ? 'new' : 'loaded')
   }
   if (resume && (resume.poisoned || input.poisoned?.has(resume.sessionId))) {
-    deps.logger?.warn(ACP_REOPEN_FAILED, {
+    deps.logger?.warn(reopen.ACP_REOPEN_FAILED, {
       scope: 'acp-restore-failed',
       error: 'poisoned',
       sessionId
     })
-    takeover = acpReplacement(resume.key, backend ? 'poisoned' : 'restore-failed', now())
+    takeover = reopen.acpReplacement(resume.key, backend ? 'poisoned' : 'restore-failed', now())
   } else if (resume) {
     takeover = connection.kept
       ? null
@@ -183,7 +171,7 @@ export async function initializeAcpStructuredSession(
         },
         { signal: input.signal, assertCurrent: assertStarting }
       )
-    const outcome = await reopenAcpSession({
+    const outcome = await reopen.reopenAcpSession({
       resume,
       dialect: spec.dialect,
       cwd,
@@ -193,7 +181,7 @@ export async function initializeAcpStructuredSession(
       abandoned: input.abandoned,
       signal: input.signal,
       now,
-      warn: (fields) => deps.logger?.warn(ACP_REOPEN_FAILED, { ...fields, sessionId }),
+      warn: (fields) => deps.logger?.warn(reopen.ACP_REOPEN_FAILED, { ...fields, sessionId }),
       reopenIn,
       catchUpOnRestoreFailure: Boolean(backend)
     })
@@ -291,13 +279,18 @@ export async function initializeAcpStructuredSession(
     now,
     settle: onSettled,
     sessionLost: input.onSessionLost,
-    keepSessionAfterLoss: (error) => acpKeepsSessionAfterLoss(child, error),
+    keepSessionAfterLoss: (error) => childState.acpKeepsSessionAfterLoss(child, error),
     cancelGraceMs: deps.stopGraceMs,
     onCancelTimeout: input.onCancelTimeout,
-    modelRefusal: (error) => acpNoModelSelected(spec.dialect, options, error)
+    modelRefusal: (error) => acpNoModelSelected(spec.dialect, options, error),
+    onTurnSettled: input.onTurnSettled
   })
   if (deferredPermission !== undefined) {
-    deferAcpPermissionMode(child, deferredPermission, acpDeferredPermissionHooks(child, deps))
+    deferredPerm.deferAcpPermissionMode(
+      child,
+      deferredPermission,
+      deferredPerm.acpDeferredPermissionHooks(child, deps)
+    )
   }
   if (takeover && resume) {
     input.poisoned?.clear(resume.sessionId)

@@ -83,7 +83,7 @@ export function invokeOrderedLeaseCall<T>(input: {
   onOverflow: (err: Error) => void
   onAuthAnswered: ((signedIn: boolean) => void) | undefined
   beginCreate: () => ReturnType<typeof createInFlightSessionCreate>
-  onCreatedSessionId: (id: string) => boolean
+  sessions: Pick<AcpLeaseSessionTracker, 'has' | 'add' | 'delete'>
   closeOrphanSession: (id: string) => void
   method: string
   params: unknown
@@ -98,7 +98,14 @@ export function invokeOrderedLeaseCall<T>(input: {
   let untrack: (() => void) | undefined
   let settled = false
   let wireSent = false
-  const create = input.method === 'session/new' ? input.beginCreate() : null
+  const create =
+    input.method === 'session/new' || input.method === 'session/fork' ? input.beginCreate() : null
+  const resumeSessionId =
+    input.method === 'session/resume' ? extractSessionIdFromResult(input.params) : null
+  const newlyTrackedResume =
+    resumeSessionId !== null &&
+    !input.sessions.has(resumeSessionId) &&
+    input.sessions.add(resumeSessionId)
   const onId = (id: number): void => {
     wireSent = true
     untrack = input.pending.trackId(id, create?.onLateReply)
@@ -116,9 +123,12 @@ export function invokeOrderedLeaseCall<T>(input: {
       if (create) {
         const sid = extractSessionIdFromResult(value)
         if (!sid) {
-          // Empty sessionId on session/new is unrecoverable; keep create unresolved and retire root.
+          // Empty sessionId on session create/fork is unrecoverable; retire root.
           input.host.retireForOrphan()
-          const invalid = new AcpInvalidResponseError('Invalid ACP response: session/new', value)
+          const invalid = new AcpInvalidResponseError(
+            `Invalid ACP response: ${input.method}`,
+            value
+          )
           input.events.deliverSettlement(
             () => {
               input.options?.rejected?.(invalid)
@@ -130,7 +140,7 @@ export function invokeOrderedLeaseCall<T>(input: {
           )
           return
         }
-        input.onCreatedSessionId(sid)
+        input.sessions.add(sid)
         create.clear()
       }
       input.events.deliverSettlement(
@@ -159,7 +169,7 @@ export function invokeOrderedLeaseCall<T>(input: {
         } else if (err instanceof AcpInvalidResponseError) {
           const sid = extractSessionIdFromResult(err.data)
           if (sid) {
-            if (input.onCreatedSessionId(sid)) {
+            if (input.sessions.add(sid)) {
               input.closeOrphanSession(sid)
             }
             create.clear()
@@ -174,6 +184,15 @@ export function invokeOrderedLeaseCall<T>(input: {
         ) {
           create.clear()
         }
+      } else if (
+        newlyTrackedResume &&
+        resumeSessionId !== null &&
+        (!wireSent ||
+          err instanceof AcpAgentError ||
+          err instanceof AcpAuthRequiredError ||
+          input.host.exited)
+      ) {
+        input.sessions.delete(resumeSessionId)
       }
       input.events.deliverSettlement(
         () => {

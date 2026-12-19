@@ -1,35 +1,35 @@
-import { agentConversationCopyRefusal } from '../../native-chat/conversation-adoption/agent-conversation-copy-error'
+import {
+  AgentConversationCopyError,
+  agentConversationCopyRefusal
+} from '../../native-chat/conversation-adoption/agent-conversation-copy-error'
 import type { StructuredAgentSessionConversationCopyInput } from '../../native-chat/agent-session-wire/providers/structured-agent-session-conversation-copy-input'
 import { readOpenCodeForkCoverageViaWorker } from '../../ai-vault/scanners/opencode/reader-transport/session-scanner-opencode-sqlite-worker-spawn'
 import type { NativeCopyCoverage } from '../../native-chat/agent-session-journal/context-epochs/journal-history-origin'
-import { observeAcpForkSupport } from '../capabilities/acp-fork-support'
 import { normalizeAgentProviderSession } from '../../../shared/agent-session/lifecycle/agent-session-resume'
 import { OpenCodeCopyServerRouteError } from '../../../shared/agent-launch/startup/opencode-launch-command'
-import {
-  agentSessionAccountHomesEqual,
-  type AgentSessionAccountHome
-} from '../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
 import { waitForPromiseWithSignal } from '../../../shared/concurrency/abort-signal-reason'
 import type { AiVaultConversationCopy } from '../../../shared/ai-vault/resume/ai-vault-resume-preparation'
 import { resolveSessionFilePath } from '../../native-chat/session-file-resolver'
 import { resolveOmpSessionsDir } from '../../ai-vault/scanners/omp/omp-session-root'
 import { AcpRpcError } from '../transport/acp-errors'
 import { acpSpawnWindowKey } from '../launch/acp-launch-gate'
-import { acpReleaseWithChild } from '../launch/acp-structured-launch-preparation'
 import { acpAgentName } from '../session/acp-structured-agent-definitions'
-import { acpClientInfo } from '../launch/acp-client-info'
 import type { AcpStructuredConnection } from '../process/acp-structured-connection'
 import type { AcpStructuredSessionAdapterDeps } from '../session/acp-structured-session-adapter-deps'
-import { checkAcpLaunchVersion } from '../launch/acp-launch-version'
 import { AgentCliInstallationError } from '../../native-chat/agent-launch/agent-cli-installation-error'
 import { acpProcessCwd } from '../launch/acp-launch-invocation'
-import type { AcpStructuredLaunch } from '../launch/acp-structured-launch-resolution'
-
-class AcpCopyAccountMismatchError extends Error {
-  constructor() {
-    super('Select the account this chat uses before opening its copy in a CLI.')
-  }
-}
+import type { AcpSharedServerPool } from '../shared-server/acp-shared-server-pool'
+import {
+  copyAntigravityAtCheckpoint,
+  createAntigravityCopyRollback,
+  forkAdvertisedAcpSession
+} from './acp-antigravity-checkpoint-copy'
+import {
+  AcpCopyAccountMismatchError,
+  assertCopyAccountSelected,
+  assertCopyCliVersion,
+  openAcpCopyConnection
+} from './acp-conversation-copy-connection'
 
 export const ACP_CONVERSATION_COPY_TIMEOUT_MS = 60_000
 
@@ -45,6 +45,7 @@ export async function copyAcpConversation(
   options: {
     timeoutMs?: number
     signal?: AbortSignal
+    sharedServers?: AcpSharedServerPool
     track: (connection: AcpStructuredConnection) => void
   }
 ): Promise<AiVaultConversationCopy & { coverage?: NativeCopyCoverage }> {
@@ -64,6 +65,7 @@ export async function copyAcpConversation(
     releaseSpawnWindow = undefined
     fn?.()
   }
+  const rollback = createAntigravityCopyRollback()
   let completed = false
   let closeProven = true
   let connectionExited = false
@@ -96,7 +98,7 @@ export async function copyAcpConversation(
       deps.spec.assertCopyLaunchArgs?.([], launch.prefixArgs)
       // The read skips the version check while the source chat's agent is kept, which can change
       // under it; the copy runs its own agent, so it always checks.
-      await assertCopyCliVersion(deps.spec, launch, signal)
+      const checkedVersion = await assertCopyCliVersion(deps.spec, launch, signal)
       signal.throwIfAborted()
       await assertCopyAccountSelected(deps, input.accountHome, launch.env, signal)
       signal.throwIfAborted()
@@ -115,30 +117,53 @@ export async function copyAcpConversation(
       signal.throwIfAborted()
       const connectRelease = release
       release = undefined
-      connection = acpReleaseWithChild(deps.connect, connectRelease)(
-        {
-          command: launch.command,
-          args: copySlot ? [...launch.args, ...copySlot.args] : launch.args,
-          cwd: processCwd,
-          env: launch.env,
-          envToDelete: launch.envToDelete
-        },
-        { clientInfo: acpClientInfo(launch.spec) }
-      )
+      connection = await openAcpCopyConnection(deps, launch, {
+        sessionId: input.identity.sessionId,
+        processCwd,
+        version: checkedVersion ?? launch.version,
+        signal,
+        accountHome: input.accountHome,
+        copySlotArgs: copySlot?.args,
+        release: connectRelease,
+        sharedServers: options.sharedServers
+      })
       connection.onExit(() => {
         connectionExited = true
         if (deferCleanup) {
           deferCleanup = false
-          void (copySlot?.cleanup().catch(() => undefined) ?? Promise.resolve()).finally(
-            releaseWindow
-          )
+          void Promise.all([
+            rollback.run(),
+            copySlot?.cleanup().catch(() => undefined) ?? Promise.resolve()
+          ]).finally(releaseWindow)
         } else if (!copySlot) {
           releaseWindow()
         }
       })
       options.track(connection)
+      const isAntigravityCheckpoint =
+        deps.spec.agent === 'antigravity' && input.checkpoint?.latest === false
+      if (
+        deps.spec.agent === 'antigravity' &&
+        !isAntigravityCheckpoint &&
+        input.checkpoint?.settled === false
+      ) {
+        throw new AgentConversationCopyError(
+          'Antigravity can only fork a finished response. Wait for it to finish, then try again.'
+        )
+      }
       const sessionId = await waitForPromiseWithSignal(
-        forkAdvertised(connection, input.providerSessionId, launch.cwd, deps.spec.agent),
+        isAntigravityCheckpoint && input.checkpoint
+          ? copyAntigravityAtCheckpoint({
+              deps,
+              connection,
+              launch,
+              copySlotArgs: copySlot?.args,
+              providerSessionId: input.providerSessionId,
+              checkpoint: input.checkpoint,
+              signal,
+              onForkCreated: rollback.register
+            })
+          : forkAdvertisedAcpSession(connection, launch, input.providerSessionId, launch.cwd),
         signal
       )
       await assertCopyAccountSelected(deps, input.accountHome, launch.env, signal)
@@ -180,9 +205,11 @@ export async function copyAcpConversation(
         sessionId,
         ...(filePath ? { filePath } : {})
       }
+      rollback.clear()
     } catch (error) {
       if (
         error instanceof AcpCopyAccountMismatchError ||
+        error instanceof AgentConversationCopyError ||
         error instanceof OpenCodeCopyServerRouteError ||
         error instanceof AgentCliInstallationError
       ) {
@@ -231,6 +258,7 @@ export async function copyAcpConversation(
     completed = true
     return result
   } finally {
+    rollback.markTeardownStarted()
     let closed = false
     if (!connection) {
       await release?.().catch(() => undefined)
@@ -245,59 +273,16 @@ export async function copyAcpConversation(
       }
     }
     if (closeProven || connectionExited) {
+      // Clean up failed/aborted Antigravity fork files only after connection.close() releases agy's DB handle.
+      await rollback.run()
       await copySlot?.cleanup().catch(() => undefined)
       if (!connection || completed || closed || connection.exited || connectionExited) {
         releaseWindow()
       }
-    } else if (copySlot) {
+    } else if (copySlot || rollback.hasPending()) {
       deferCleanup = true
     } else if (completed || closed || connection?.exited) {
       releaseWindow()
     }
-  }
-}
-
-async function forkAdvertised(
-  connection: AcpStructuredConnection,
-  sessionId: string,
-  cwd: string,
-  agent: string
-): Promise<string> {
-  const initialized = await connection.initialize()
-  observeAcpForkSupport(agent, initialized)
-  const { agentCapabilities } = initialized
-  if (agentCapabilities?.sessionCapabilities?.fork == null) {
-    throw new AcpRpcError(-32601, 'session/fork is not advertised')
-  }
-  return connection.forkSession(sessionId, cwd)
-}
-
-/** Recheck the selected account at fork boundaries. */
-async function assertCopyAccountSelected(
-  { spec, dataDirectory }: Pick<AcpStructuredSessionAdapterDeps, 'spec' | 'dataDirectory'>,
-  home: AgentSessionAccountHome,
-  launchEnv: Record<string, string>,
-  signal: AbortSignal
-): Promise<void> {
-  if ('kind' in home && home.kind === 'opencode') {
-    const resolving = spec.account.resolve({ launchEnv, stateDirectory: dataDirectory })
-    const selected = await waitForPromiseWithSignal(resolving, signal)
-    if (!agentSessionAccountHomesEqual(home, selected)) {
-      throw new AcpCopyAccountMismatchError()
-    }
-  }
-}
-
-/** The copy runs its own agent: a downgraded CLI is named, not left to fail mid-copy. */
-async function assertCopyCliVersion(
-  spec: AcpStructuredSessionAdapterDeps['spec'],
-  launch: Pick<AcpStructuredLaunch, 'command' | 'prefixArgs' | 'cwd' | 'env'>,
-  signal: AbortSignal
-): Promise<void> {
-  const { command, prefixArgs, cwd, env } = launch
-  const checking = checkAcpLaunchVersion(spec, { command, prefixArgs, cwd, env }, false)
-  const version = await waitForPromiseWithSignal(checking, signal)
-  if (version.status === 'tooOld') {
-    throw AgentCliInstallationError.tooOld(spec.agent, version)
   }
 }

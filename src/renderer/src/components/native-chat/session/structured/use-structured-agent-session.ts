@@ -257,6 +257,7 @@ export function useStructuredAgentSession(args: StructuredAgentSessionViewArgs) 
     contextFloor,
     /** The options read's word on whether this chat's agent forks; absent until it answers. */
     forkSupport: transportEnabled ? options.forkSupport : undefined,
+    forkScope: transportEnabled ? options.forkScope : undefined,
     /** The host's newest turn record, which places a live turn whose record is not loaded. */
     latestTurn: transportState.latestTurn,
     /** The host's prompts still waiting on the person and its working answer. */

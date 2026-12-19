@@ -6,12 +6,19 @@ import type {
 import { readAgentJournalTurn } from '../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
 import { parseAgentJournalItemKey } from '../../../shared/agent-session/journal/agent-session-journal-item-key'
 import { journalDomainContextHead } from './journal-sql-continuation-context'
+import {
+  readJournalDomainAntigravityForkContext,
+  type JournalAntigravityForkContext
+} from './journal-domain-antigravity-fork-context'
 import type { JournalSqlScope } from './journal-sql-scope'
 import type { SqliteRow } from '../../sqlite/sqlite-statement'
+
+export type { JournalAntigravityForkContext }
 
 export type JournalForkBoundary = {
   snapshot: AgentJournalSnapshot
   submissionsToken: string | null
+  antigravityContext?: JournalAntigravityForkContext | null
 }
 export type JournalSavedContent = 'content' | 'uncertain' | 'empty'
 
@@ -20,7 +27,8 @@ export function readJournalDomainForkBoundary(
   scope: JournalSqlScope,
   itemId: string,
   inheritedAnchor: string | undefined,
-  compareSubmissions: boolean
+  compareSubmissions: boolean,
+  includeAntigravityContext = false
 ): JournalForkBoundary {
   const { db, prefix } = scope
   const cursor = journalDomainContextHead(db, scope)
@@ -51,15 +59,17 @@ export function readJournalDomainForkBoundary(
     items.set(item.itemId, { row, item })
     return item
   }
+  let antigravityContext: JournalAntigravityForkContext | null | undefined
   if (selected) {
     retain(selected)
+    let rootItem: AgentJournalRenderItem | undefined
     if (selected.turn_item_id !== null) {
       const root = db
         .prepare(`SELECT item_id,sequence,sequence_index,ordinal,payload_json
         FROM journal_items WHERE session_id=? AND epoch=? AND item_id=? AND hidden=0 AND sequence>?`)
         .get(...prefix, String(selected.turn_item_id), floor)
       if (root) {
-        retain(root)
+        rootItem = retain(root)
       }
     }
     const next = db
@@ -83,6 +93,15 @@ export function readJournalDomainForkBoundary(
     if (next) {
       retain(next, 'user')
     }
+    if (includeAntigravityContext) {
+      antigravityContext = readJournalDomainAntigravityForkContext({
+        scope,
+        floor,
+        selected,
+        rootItem,
+        next
+      })
+    }
     if (inheritedAnchor && !items.has(inheritedAnchor)) {
       const anchor = db
         .prepare(`SELECT item_id,sequence,sequence_index,ordinal,revision,placement_json
@@ -100,6 +119,9 @@ export function readJournalDomainForkBoundary(
     if (opener) {
       keys.add(opener)
     }
+  }
+  if (antigravityContext) {
+    keys.add(antigravityContext.turnEndItemId)
   }
   const submissions = db
     .prepare(`SELECT send.payload_json FROM json_each(?) wanted
@@ -129,7 +151,8 @@ export function readJournalDomainForkBoundary(
         )
         .map(({ item }) => item)
     },
-    submissionsToken
+    submissionsToken,
+    ...(antigravityContext !== undefined ? { antigravityContext } : {})
   }
 }
 

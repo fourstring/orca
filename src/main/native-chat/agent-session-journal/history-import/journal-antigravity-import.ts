@@ -9,6 +9,7 @@ import {
 import type { JournalReplacementItem } from '../context-epochs/journal-epoch-replacement'
 import type { JournalPayloadLimits } from '../item-lifecycle/journal-payload-bounds'
 import { readLegacyImportTranscript } from './journal-legacy-transcript-stream'
+import { createImportedForkTip, observeAntigravityForkTip } from './imported-fork-tip'
 import type { RecordIdImportResult } from './journal-record-id-import'
 import { replacementItem } from './journal-replacement-items'
 
@@ -16,6 +17,7 @@ const preparedImports = new Map<
   string,
   {
     items: JournalReplacementItem[]
+    forkTipItemIds: string[]
     stamp: string
     limits: JournalPayloadLimits
     retainedBytes: number
@@ -62,18 +64,25 @@ export async function prepareAntigravityImport(
       cached.limits === limits &&
       cached.retainedBytes === retainedBytes
     ) {
-      return { ok: true, items: cached.items, sourceEmpty: false }
+      return {
+        ok: true,
+        items: cached.items,
+        sourceEmpty: false,
+        forkTipItemIds: cached.forkTipItemIds
+      }
     }
   }
   const stamp = cachePrepared && !signal?.aborted ? await fileStamp(filePath) : null
   let prepared: RecordIdImportResult
   try {
     const collector = createAntigravityImportCollector(sessionId, retainedBytes)
+    const forkTip = createImportedForkTip()
     let decoded = 0
     const { consumedBytes, salvaged } = await readLegacyImportTranscript(
       { filePath, codex: false, signal },
       (line) => {
         signal?.throwIfAborted()
+        observeAntigravityForkTip(forkTip, line, sessionId)
         const record = parseJsonObject(line)
         if (!record) {
           return null
@@ -105,7 +114,8 @@ export async function prepareAntigravityImport(
     prepared = {
       ok: true,
       items: collector.items(),
-      sourceEmpty: (!salvaged && consumedBytes === 0) || decoded === 0
+      sourceEmpty: (!salvaged && consumedBytes === 0) || decoded === 0,
+      forkTipItemIds: forkTip.settledItems()
     }
   } catch (error) {
     prepared = {
@@ -124,7 +134,14 @@ export async function prepareAntigravityImport(
     }
     const timer = setTimeout(() => preparedImports.delete(key), 60_000)
     timer.unref?.()
-    preparedImports.set(key, { items: prepared.items, stamp, limits, retainedBytes, timer })
+    preparedImports.set(key, {
+      items: prepared.items,
+      forkTipItemIds: prepared.forkTipItemIds ?? [],
+      stamp,
+      limits,
+      retainedBytes,
+      timer
+    })
   }
   return prepared
 }

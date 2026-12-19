@@ -35,4 +35,6 @@ export type AgentJournalTurnLifecycle = {
   providerTurnId?: string
   /** Root turn whose background task notification opened this turn; chained notifications keep the root. */
   originTurnItemId?: string
+  /** Provider-native checkpoint metadata captured once the turn settles (e.g. Antigravity step index). */
+  providerTurnCheckpoint?: { stepIndex: number }
 }

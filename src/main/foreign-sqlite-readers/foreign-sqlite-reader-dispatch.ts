@@ -91,6 +91,18 @@ export function handleForeignSqliteReaderRequest(
           ok: true,
           value: readBrowserHistorySqlite(request.dbPath, request.format)
         }
+      case 'antigravityCheckpointFork':
+        // Lazy: keeps Antigravity WAL-truncation code out of the worker's static closure.
+        return import('../antigravity/antigravity-checkpoint-fork-store')
+          .then(({ executeAntigravityCheckpointFork }) => executeAntigravityCheckpointFork(request))
+          .then(
+            (value): ForeignSqliteReaderResponse => ({ id, ok: true, value }),
+            (err: unknown): ForeignSqliteReaderResponse => ({
+              id,
+              ok: false,
+              error: err instanceof Error ? err.message : String(err)
+            })
+          )
     }
     return unknownKind(id, kind)
   } catch (err) {

@@ -4,6 +4,7 @@ import { ProviderAcquisitionStarts } from '../../provider-process/provider-acqui
 import { copyAcpConversation } from './acp-conversation-copy'
 import type { AcpStructuredConnection } from '../process/acp-structured-connection'
 import type { AcpStructuredSessionAdapterDeps } from '../session/acp-structured-session-adapter-deps'
+import type { AcpSharedServerPool } from '../shared-server/acp-shared-server-pool'
 
 /** Copy children never gate the original chat's start. */
 export class AcpConversationCopies {
@@ -11,12 +12,16 @@ export class AcpConversationCopies {
   private readonly shutdown = new AbortController()
   private readonly pending = new Set<Promise<unknown>>()
 
-  constructor(private readonly deps: AcpStructuredSessionAdapterDeps) {}
+  constructor(
+    private readonly deps: AcpStructuredSessionAdapterDeps,
+    private readonly sharedServers?: AcpSharedServerPool
+  ) {}
 
   copy: NonNullable<StructuredAgentSessionAdapter['copyConversation']> = async (input) => {
     const gate = this.deps.spec.launchGate?.enter(this.shutdown.signal)
     const copy = copyAcpConversation(this.deps, input, {
       signal: gate?.signal ?? this.shutdown.signal,
+      ...(this.sharedServers ? { sharedServers: this.sharedServers } : {}),
       track: (connection) => {
         this.children.retainFailed(randomUUID(), connection)
         this.deps.spec.launchGate?.retain(connection)

@@ -208,6 +208,7 @@ export function createProviderTimelineAssembler(
       case 'request.withdrawn':
       case 'request.subject':
       case 'context.usage':
+      case 'turn.checkpoint':
       case 'provider.frame':
       case 'session.ended':
         return applyDecided(event, onPublished)

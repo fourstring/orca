@@ -58,6 +58,7 @@ export function agentJournalTurnBody(turn: AgentJournalTurnLifecycle): AgentJour
     contextUsage: savedContextUsage,
     providerTurnId,
     originTurnItemId,
+    providerTurnCheckpoint,
     ...extensions
   } = turn
   return {
@@ -78,7 +79,12 @@ export function agentJournalTurnBody(turn: AgentJournalTurnLifecycle): AgentJour
       ? { contextUsage: savedContextUsage }
       : {}),
     ...(nonemptyString(providerTurnId) ? { providerTurnId } : {}),
-    ...(nonemptyString(originTurnItemId) ? { originTurnItemId } : {})
+    ...(nonemptyString(originTurnItemId) ? { originTurnItemId } : {}),
+    ...(providerTurnCheckpoint &&
+    Number.isSafeInteger(providerTurnCheckpoint.stepIndex) &&
+    providerTurnCheckpoint.stepIndex >= 0
+      ? { providerTurnCheckpoint: { stepIndex: providerTurnCheckpoint.stepIndex } }
+      : {})
   }
 }
 

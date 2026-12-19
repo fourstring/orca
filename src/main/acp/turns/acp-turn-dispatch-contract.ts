@@ -63,4 +63,6 @@ export type AcpStructuredTurnsDeps = {
   onQueueBoundary?: () => void
   /** The agent had no model for the prompt, which it may word like a sign-in failure. */
   modelRefusal?: (error: AcpAgentError) => SubmissionRejectionFact | undefined
+  /** Invoked after a prompt response settles its turn so providers can record turn checkpoints. */
+  onTurnSettled?: (settled: { turn: string; stopReason: string; cancelled: boolean }) => void
 }

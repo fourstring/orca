@@ -53,7 +53,7 @@ export type AcpStructuredLaneDeps = {
   now?: () => number
   childStops?: () => AcpChildStops
   /** An agent-started turn ended (quiet, Stop or a send): its messages stream no more. */
-  onAgentTurnEnded?: () => void
+  onAgentTurnEnded?: (turn?: string, cancelled?: boolean) => void
   /** An unprompted agent turn settled a session-loss notice. */
   onSessionLost?: (error: Error) => void
   /** Present only when the provider child shares this OS PID namespace. */
@@ -68,7 +68,8 @@ export class AcpStructuredLane {
   private readonly requestIdentity: ReturnType<typeof createLegacyProviderTimelineIdentityScheme>
   readonly backpressure = new AcpLaneBackpressure()
   readonly agentTurn = new AcpAgentTurnQuiet(this, () => this.deps.now?.() ?? Date.now())
-  readonly agentTurnEnded = (): void => this.deps.onAgentTurnEnded?.()
+  readonly agentTurnEnded = (turn?: string, cancelled?: boolean): void =>
+    this.deps.onAgentTurnEnded?.(turn, cancelled)
   readonly sessionLost = (error: Error): void => this.deps.onSessionLost?.(error)
   private readonly children = new AcpLiveChildWork(
     () => this.deps.childStops?.(),
@@ -104,11 +105,12 @@ export class AcpStructuredLane {
   }
 
   hasPendingDiagnostic(clientMessageId: string): boolean {
+    const { backlog, deps, failed, disposed, ended } = this
     return (
-      !this.failed &&
-      !this.disposed &&
-      !this.ended &&
-      hasPendingAcpDiagnostic(this.backlog, this.deps.providerSessionId, clientMessageId)
+      !failed &&
+      !disposed &&
+      !ended &&
+      hasPendingAcpDiagnostic(backlog, deps.providerSessionId, clientMessageId)
     )
   }
 
@@ -141,9 +143,7 @@ export class AcpStructuredLane {
     this.assembler.beginCommand(command)
   }
 
-  forgetCommand(turnId: string): void {
-    this.assembler.forgetCommand(turnId)
-  }
+  forgetCommand = (turnId: string): void => this.assembler.forgetCommand(turnId)
 
   apply(events: readonly ProviderTimelineEvent[]): void {
     if (this.failed || this.disposed) {
@@ -164,18 +164,13 @@ export class AcpStructuredLane {
     this.agentTurn.observe(events)
   }
 
-  onTurnOpened(notify: () => void): void {
-    this.turnWatchers.onOpened(notify)
-  }
+  onTurnOpened = (notify: () => void): void => this.turnWatchers.onOpened(notify)
 
   /** Resolves when the turn leaves or further writes become impossible. */
-  whenTurnLeaves(turnId: string, signal?: AbortSignal): Promise<void> {
-    return this.turnWatchers.whenLeaves(turnId, signal)
-  }
+  whenTurnLeaves = (turnId: string, signal?: AbortSignal): Promise<void> =>
+    this.turnWatchers.whenLeaves(turnId, signal)
 
-  retry(): void {
-    this.drain()
-  }
+  retry = (): void => this.drain()
 
   /** Matches this acquisition's request row, including reused-key incarnations. */
   isRequestRow(itemId: string, requestKey: string): boolean {
@@ -189,9 +184,7 @@ export class AcpStructuredLane {
     return identity.recordId === prefix || identity.recordId.startsWith(`${prefix}#`)
   }
 
-  flush(): void {
-    this.assembler.flush()
-  }
+  flush = (): void => this.assembler.flush()
 
   dispose(): void {
     if (this.disposed) {

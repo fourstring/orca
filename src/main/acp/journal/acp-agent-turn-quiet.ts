@@ -6,15 +6,29 @@ import type { AcpTimelineTranslator } from '../timeline/acp-timeline-translator'
 const QUIET_MS = 20_000
 // Running calls may be slow commands; past this they continue as background tasks.
 const CALL_QUIET_MS = 120_000
-const PASSIVE_TURN_EVENTS = new Set(['context.usage', 'turn.end', 'session.ended'])
+const PASSIVE_TURN_EVENTS = new Set([
+  'context.usage',
+  'turn.checkpoint',
+  'turn.end',
+  'session.ended'
+])
 
 type AcpAgentTurnLane = {
   readonly translator: AcpTimelineTranslator
   apply(events: readonly ProviderTimelineEvent[]): void
   /** An agent turn ended: nothing more of it streams. */
-  agentTurnEnded?(): void
+  agentTurnEnded?(turn?: string, cancelled?: boolean): void
   /** The agent's own turn reported session loss; retire the child. */
   sessionLost?(error: Error): void
+}
+
+function endedTurnId(events: readonly ProviderTimelineEvent[]): string | undefined {
+  for (const event of events) {
+    if (event.type === 'turn.end' && event.turn !== undefined) {
+      return event.turn
+    }
+  }
+  return undefined
 }
 
 /** Unprompted agent work has no end of its own; quiet, Stop or the next send ends it. */
@@ -41,7 +55,7 @@ export class AcpAgentTurnQuiet {
         const events = this.lane.translator.endAgentTurn(at)
         this.lane.apply(events)
         if (events.length > 0) {
-          this.lane.agentTurnEnded?.()
+          this.lane.agentTurnEnded?.(endedTurnId(events), false)
           this.retireLostSession()
         }
       },
@@ -70,7 +84,10 @@ export class AcpAgentTurnQuiet {
     const events = this.lane.translator.endAgentTurn(this.now(), stopReason, cancel)
     if (events.length > 0) {
       this.lane.apply(events)
-      this.lane.agentTurnEnded?.()
+      this.lane.agentTurnEnded?.(
+        endedTurnId(events),
+        stopReason === 'cancelled' || cancel !== undefined
+      )
     }
     return events.length > 0
   }

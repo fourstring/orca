@@ -248,3 +248,27 @@ export function decideContextUsage(
   }
   return { writes: [usage] }
 }
+
+export function decideTurnCheckpoint(
+  input: {
+    context: { rows: Pick<ProviderTimelineDecisionInput['context']['rows'], 'turn'> }
+  },
+  event: Extract<ProviderTimelineDecidedEvent, { type: 'turn.checkpoint' }>
+): ProviderTimelineDecision {
+  const named = event.join?.turn
+  // Require an explicit named turn; never fall back to `{ newest: true }` or an unnamed turn
+  // because a misattributed cut point silently forks the wrong step.
+  if (!named) {
+    return { writes: [] }
+  }
+  const turn = input.context.rows.turn(providerKey(named))
+  const target = { identity: turn.identity }
+  const write = { providerTurnCheckpoint: event.checkpoint }
+  const checkpointWrite: ProviderTimelineItemWrite = {
+    reservedBytes: agentJournalTurnRowReservedBytes(target, write),
+    lifecycle: true,
+    options: { turnScope: AGENT_JOURNAL_THREAD_SCOPE },
+    resolution: { kind: 'turn-row', target, write }
+  }
+  return { writes: [checkpointWrite] }
+}

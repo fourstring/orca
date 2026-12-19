@@ -7,10 +7,19 @@ export type StructuredAgentSessionConversationCopyInput = {
   checkpoint?: {
     selectedItemId: string
     settled: boolean
+    latest?: boolean
     beforeMessage?: { sessionId: string; uuid: string }
     throughMessage?: { sessionId: string; uuid: string }
     rootMessage?: { sessionId: string; uuid: string }
     turnId?: string
+    antigravityStepIndex?: number
+    antigravityTurnEndItemId?: string
+    antigravityTurnFingerprint?: {
+      rootUserTurnOrdinal: number
+      subTurnOrdinal?: number
+      userPrefix: string
+      assistantPrefix: string
+    }
   }
   title?: string
   signal?: AbortSignal

@@ -20,6 +20,7 @@ import {
   decideContextUsage,
   decideInput,
   decideSessionEnd,
+  decideTurnCheckpoint,
   decideTurnEnd,
   decideTurnOpen,
   decideTurnSettled
@@ -101,6 +102,8 @@ export function decideProviderTimelineEvent(
       return decideRequestSubject(input, event)
     case 'context.usage':
       return decideContextUsage(input, event)
+    case 'turn.checkpoint':
+      return decideTurnCheckpoint(input, event)
     case 'provider.frame':
       return decideFrame(input, event)
     case 'session.ended':

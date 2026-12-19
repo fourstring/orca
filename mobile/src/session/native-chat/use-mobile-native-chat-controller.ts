@@ -313,6 +313,7 @@ export function useMobileNativeChatController(args: ControllerArgs): MobileNativ
     // Unknown (an older host, or not yet read) keeps Steer.
     nativeChatSteerInterrupts: activeChatStructured && structuredNativeChat.steering === 'queue',
     nativeChatForkSupport: activeChatStructured ? structuredNativeChat.forkSupport : undefined,
+    nativeChatForkScope: activeChatStructured ? structuredNativeChat.forkScope : undefined,
     nativeChatUsageLimit: activeChatStructured ? structuredNativeChat.usageLimit : null,
     nativeChatUnresolvedFailureRows: structuredNativeChat.unresolvedFailureRows
   }

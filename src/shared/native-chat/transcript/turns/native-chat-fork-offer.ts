@@ -27,11 +27,14 @@ export function nativeChatForkSupport(
   host: StructuredAgentSessionHostCapabilityState,
   agent: { capabilities: Pick<AgentSessionCapabilities, 'fork' | 'portableFork'> } | undefined,
   session: AgentSessionOptionsResult['forkSupport'],
-  inheritedOriginal: StructuredAgentSessionHostCapabilityState = 'unknown'
+  inheritedOriginal: StructuredAgentSessionHostCapabilityState = 'unknown',
+  sessionForkScope?: AgentSessionOptionsResult['forkScope']
 ): NativeChatForkSupport {
   // Orca copies the replies an agent's own latest-only fork can't reach, so every reply offers Fork.
   const declared = agent?.capabilities
-  const fork = declared?.fork === 'tip' && declared.portableFork ? 'portable' : declared?.fork
+  const scopedFork =
+    declared?.fork === 'checkpoint' && sessionForkScope === 'tip' ? 'tip' : declared?.fork
+  const fork = scopedFork === 'tip' && declared?.portableFork ? 'portable' : scopedFork
   if (
     host === 'unsupported' ||
     (agent && fork !== 'checkpoint' && fork !== 'tip' && fork !== 'portable') ||
