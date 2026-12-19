@@ -134,6 +134,18 @@ export function writeAgentSessionStoreTabs(
       backgroundBackfilled: index.backgroundBackfilled
     })
   } else {
+    if (
+      index.background !== null &&
+      usesRows &&
+      !overlayBg.unreadable &&
+      overlayBg.ids.length > 0
+    ) {
+      // Import readable residual overlay entries into rows before explicit removals and overlay cleanup.
+      const insert = db.prepare(
+        'INSERT OR IGNORE INTO agent_session_background (session_id) VALUES (?)'
+      )
+      overlayBg.ids.forEach((id) => insert.run(id))
+    }
     bgMeta.writeAgentSessionBackgroundMeta(db, index)
     if (index.background !== null && !overlayBg.unreadable && overlayBg.present) {
       writeStoreMeta(db, bgMeta.BACKGROUND_SESSIONS_OVERLAY_META, null)
@@ -144,6 +156,13 @@ export function writeAgentSessionStoreTabs(
           "DELETE FROM agent_session_background WHERE session_id = ?1 AND typeof(session_id) = 'text' AND CAST(session_id AS BLOB) = CAST(?1 AS BLOB)"
         )
         fg.forEach((id) => del.run(id))
+        if (!overlayBg.unreadable && overlayBg.present && overlayBg.ids.some((id) => fg.has(id))) {
+          writeStoreMeta(
+            db,
+            bgMeta.BACKGROUND_SESSIONS_OVERLAY_META,
+            bgVal(overlayBg.ids.filter((id) => !fg.has(id)))
+          )
+        }
       } else if (!usesRows) {
         for (const [key, bg] of [
           [bgMeta.BACKGROUND_SESSIONS_META, primaryBg],

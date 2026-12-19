@@ -37,6 +37,7 @@ import type { ProfileStateDatabaseQuarantine } from '../profile-state/recovery/p
 import type { Repo } from '../../../shared/repository/repo-types'
 import { createInitialFolderWorkspaceState } from '../../../shared/folder-workspaces/initial-folder-workspace-state'
 import { registerLoadedPaneIdentity } from './profile-loading/register-loaded-pane-identity'
+import { enqueueLegacyAuxiliaryDraftRecoveryExports } from './profile-loading/legacy-auxiliary-draft-recovery-export'
 import {
   beginProfileStateMaintenance,
   freezeProfileStateWrites,
@@ -157,6 +158,7 @@ export class Store {
     }
     // Imported snapshots cannot own the live hook server or write their source file.
     if (!imported) {
+      enqueueLegacyAuxiliaryDraftRecoveryExports(this.runtime)
       // Finish interrupted blob installs; shell history waits for post-attach live-process evidence.
       this.domains.orcadMigrationBlobInstalls.installPendingOrcadMigrationReceivedBlobs()
       registerLoadedPaneIdentity(normalized, initial?.unboundPaneAliases ?? [])

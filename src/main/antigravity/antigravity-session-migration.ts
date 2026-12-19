@@ -1,100 +1,36 @@
-// Recoverable lazy migration of an Antigravity conversation (.db + WAL/SHM + brain/subagents/swarm)
-// into a per-chat slot, guarding against concurrent writes and cancelled launches.
+// Recoverable lazy migration of an Antigravity conversation (.db + WAL/SHM + annotations + brain/subagents/swarm)
+// into a per-chat slot, guarding against concurrent writes, diverged live slots, and cancelled launches.
 
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { copyPath } from '../../shared/copy-path'
+import { isSafeAntigravityConversationId } from './antigravity-brain-paths'
+import { archiveAndRemoveCanonicalConversation } from './antigravity-session-migration-archive'
 import {
-  antigravitySwarmMembersPath,
-  isSafeAntigravityConversationId
-} from './antigravity-brain-paths'
-import { readSwarmMembersFile } from './antigravity-swarm-members'
+  ANTIGRAVITY_MIGRATION_BUSY_ERR,
+  copyAntigravityAnnotationFile,
+  removeStagedMigrationFiles,
+  sweepStaleAntigravityMigrations
+} from './antigravity-session-migration-files'
+import {
+  ANTIGRAVITY_DB_SUFFIXES,
+  antigravityAnnotationPath,
+  captureStagedSlotSnapshot,
+  collectAntigravityChildBrainIds,
+  hasFsCode,
+  hasStagedAntigravitySlotDiverged,
+  snapAntigravityDb,
+  snapAntigravityTree,
+  statSafe,
+  writeStagedAntigravityMarker
+} from './antigravity-session-migration-snapshots'
 
-const DB_SFX = ['', '-wal', '-shm', '-journal'] as const
-const BUSY_ERR = 'Antigravity conversation is changing in another process; try again in a moment.'
-const hasCode = (e: unknown, ...c: readonly string[]) =>
-  typeof e === 'object' && e !== null && 'code' in e && c.includes(String(e.code))
-const statSafe = <T>(p: Promise<T>): Promise<T | null> =>
-  p.catch((e: unknown) => (hasCode(e, 'ENOENT', 'ENOTDIR') ? null : Promise.reject(e)))
-
-const snapDb = async (dir: string, id: string) =>
-  (
-    await Promise.all(
-      DB_SFX.map(async (s) => {
-        const st = await statSafe(
-          fs.lstat(join(dir, 'conversations', `${id}.db${s}`), { bigint: true })
-        )
-        return st?.isFile() ? `${s}:${st.size}:${st.mtimeNs}:${st.ino}` : `${s}:-`
-      })
-    )
-  ).join('|')
-
-async function snapTree(dir: string, assertCurrent?: () => void): Promise<string | null> {
-  if (!(await statSafe(fs.lstat(dir)))?.isDirectory()) {
-    return null
-  }
-  const lines: string[] = []
-  const walk = async (cur: string, rel: string): Promise<void> => {
-    assertCurrent?.()
-    const entries = (await fs.readdir(cur, { withFileTypes: true }).catch(() => [])).sort((a, b) =>
-      a.name.localeCompare(b.name)
-    )
-    for (const e of entries) {
-      assertCurrent?.()
-      const full = join(cur, e.name)
-      const nextRel = rel ? `${rel}/${e.name}` : e.name
-      const st = await statSafe(fs.lstat(full, { bigint: true }))
-      if (!st || st.isSymbolicLink()) {
-        continue
-      }
-      if (st.isDirectory()) {
-        lines.push(`d:${nextRel}`)
-        await walk(full, nextRel)
-      } else if (st.isFile()) {
-        lines.push(`f:${nextRel}:${st.size}:${st.mtimeNs}:${st.ino}`)
-      }
-    }
-  }
-  await walk(dir, '')
-  return lines.join('\n')
-}
-
-async function collectChildBrainIds(brainRoot: string, convId: string): Promise<string[]> {
-  const childIds = new Set<string>()
-  const subs = await fs
-    .readdir(join(brainRoot, convId, '.system_generated', 'subagents'), { withFileTypes: true })
-    .catch(() => [])
-  for (const e of subs) {
-    if (e.isFile() && e.name.endsWith('.json')) {
-      childIds.add(e.name.slice(0, -5))
-    }
-  }
-  const swarm = await readSwarmMembersFile(
-    antigravitySwarmMembersPath(brainRoot, convId),
-    { mtimeMs: -1, size: -1 },
-    true
-  ).catch(() => null)
-  for (const m of swarm && 'members' in swarm ? swarm.members : []) {
-    childIds.add(m.id)
-  }
-  return [...childIds].filter((id) => id !== convId && isSafeAntigravityConversationId(id))
-}
-
-export async function removeStagedMigrationFiles(
-  slotDir: string,
-  convId: string,
-  brainIds: readonly string[]
-): Promise<void> {
-  const base = join(slotDir, 'conversations', `${convId}.db`)
-  await Promise.all([
-    ...DB_SFX.map((s) => fs.rm(`${base}${s}`, { force: true }).catch(() => undefined)),
-    fs.rm(`${base}.migrating`, { force: true }).catch(() => undefined),
-    ...brainIds.map((id) =>
-      fs.rm(join(slotDir, 'brain', id), { recursive: true, force: true }).catch(() => undefined)
-    )
-  ])
+export {
+  copyAntigravityAnnotationFile,
+  removeStagedMigrationFiles,
+  sweepStaleAntigravityMigrations
 }
 
 export type StagedAntigravityMigration = {
@@ -113,26 +49,45 @@ export async function stageAntigravitySessionMigration(
   assertCurrent?.()
   const destDb = join(slotDir, 'conversations', `${convId}.db`)
   const marker = `${destDb}.migrating`
-  const [hasDest, hasMarker, srcConvDir, srcBrainDir] = await Promise.all([
+  const [hasDest, hasMarker, srcConvDir, srcBrainDir, srcAnnotationsDir] = await Promise.all([
     statSafe(fs.lstat(destDb)),
     statSafe(fs.lstat(marker)),
     statSafe(fs.lstat(join(srcDir, 'conversations'))),
-    statSafe(fs.lstat(join(srcDir, 'brain')))
+    statSafe(fs.lstat(join(srcDir, 'brain'))),
+    statSafe(fs.lstat(join(srcDir, 'annotations')))
   ])
   if (
     !isSafeAntigravityConversationId(convId) ||
     resolve(srcDir) === resolve(slotDir) ||
-    (hasDest && !hasMarker) ||
     (srcConvDir && (srcConvDir.isSymbolicLink() || !srcConvDir.isDirectory())) ||
-    (srcBrainDir && (srcBrainDir.isSymbolicLink() || !srcBrainDir.isDirectory()))
+    (srcBrainDir && (srcBrainDir.isSymbolicLink() || !srcBrainDir.isDirectory())) ||
+    (srcAnnotationsDir && (srcAnnotationsDir.isSymbolicLink() || !srcAnnotationsDir.isDirectory()))
   ) {
+    return undefined
+  }
+  if (hasDest && !hasMarker) {
+    // Recover any annotation sidecar left stranded in canonical by earlier builds without rewriting the live DB.
+    if (!(await statSafe(fs.lstat(antigravityAnnotationPath(slotDir, convId))))) {
+      await copyAntigravityAnnotationFile(srcDir, slotDir, convId, plat, assertCurrent).catch(
+        () => undefined
+      )
+    }
+    return undefined
+  }
+  if (
+    hasDest &&
+    hasMarker &&
+    (await hasStagedAntigravitySlotDiverged(slotDir, convId, assertCurrent))
+  ) {
+    // Live slot already advanced past the staged snapshot: clear stale marker and never rewind it.
+    await fs.rm(marker, { force: true })
     return undefined
   }
   const srcDb = join(srcDir, 'conversations', `${convId}.db`)
   if (!(await statSafe(fs.lstat(srcDb)))?.isFile()) {
     return undefined
   }
-  const brainSnaps: { path: string; snap: string }[] = []
+  const brainSnaps: { id: string; path: string; snap: string }[] = []
   let stagedOwnBrain = false
   const copyBrain = async (id: string) => {
     assertCurrent?.()
@@ -141,12 +96,12 @@ export async function stageAntigravitySessionMigration(
     await fs.rm(destBrain, { recursive: true, force: true })
     for (let attempt = 0; attempt < 3; attempt++) {
       assertCurrent?.()
-      const before = await snapTree(srcBrain, assertCurrent)
+      const before = await snapAntigravityTree(srcBrain, assertCurrent)
       if (before === null) {
         if (attempt === 0) {
           return false
         }
-        throw new Error(BUSY_ERR)
+        throw new Error(ANTIGRAVITY_MIGRATION_BUSY_ERR)
       }
       if (attempt > 0) {
         await fs.rm(destBrain, { recursive: true, force: true })
@@ -156,35 +111,47 @@ export async function stageAntigravitySessionMigration(
         force: true,
         filter: async (p) => (assertCurrent?.(), !(await statSafe(fs.lstat(p)))?.isSymbolicLink())
       })
-      if ((await snapTree(srcBrain, assertCurrent)) === before) {
-        brainSnaps.push({ path: srcBrain, snap: before })
+      if ((await snapAntigravityTree(srcBrain, assertCurrent)) === before) {
+        brainSnaps.push({ id, path: srcBrain, snap: before })
         return true
       }
     }
     await fs.rm(destBrain, { recursive: true, force: true }).catch(() => undefined)
-    throw new Error(BUSY_ERR)
+    throw new Error(ANTIGRAVITY_MIGRATION_BUSY_ERR)
   }
   if (await copyBrain(convId)) {
     stagedOwnBrain = true
-    for (const child of await collectChildBrainIds(join(srcDir, 'brain'), convId)) {
+    for (const child of await collectAntigravityChildBrainIds(join(srcDir, 'brain'), convId)) {
       await copyBrain(child)
     }
   }
+  let annotationSnap = await copyAntigravityAnnotationFile(
+    srcDir,
+    slotDir,
+    convId,
+    plat,
+    assertCurrent
+  )
   const chmodPrivate = (p: string) => (plat === 'win32' ? Promise.resolve() : fs.chmod(p, 0o600))
   const convDir = join(slotDir, 'conversations')
   let dbResult: { snap: string; files: string[] } | null = null
   for (let attempt = 0; attempt < 3; attempt++) {
     assertCurrent?.()
-    const before = await snapDb(srcDir, convId)
+    const before = await snapAntigravityDb(srcDir, convId)
     const st = await statSafe(fs.lstat(srcDb))
     if (!st?.isFile()) {
       return undefined
     }
     const tag = `${process.pid}-${randomUUID()}.tmp`
-    const staged: { sfx: (typeof DB_SFX)[number]; src: string; tmp: string; dst: string }[] = []
+    const staged: {
+      sfx: (typeof ANTIGRAVITY_DB_SUFFIXES)[number]
+      src: string
+      tmp: string
+      dst: string
+    }[] = []
     let gone = false
     try {
-      for (const sfx of DB_SFX) {
+      for (const sfx of ANTIGRAVITY_DB_SUFFIXES) {
         assertCurrent?.()
         const src = `${srcDb}${sfx}`
         if (sfx !== '' && !(await statSafe(fs.lstat(src)))?.isFile()) {
@@ -194,7 +161,7 @@ export async function stageAntigravitySessionMigration(
         try {
           await fs.copyFile(src, tmp, constants.COPYFILE_EXCL)
         } catch (e) {
-          if (hasCode(e, 'ENOENT')) {
+          if (hasFsCode(e, 'ENOENT')) {
             gone = true
             break
           }
@@ -206,17 +173,12 @@ export async function stageAntigravitySessionMigration(
         }
         staged.push({ sfx, src, tmp, dst: `${destDb}${sfx}` })
       }
-      if (!gone && (await snapDb(srcDir, convId)) === before) {
+      if (!gone && (await snapAntigravityDb(srcDir, convId)) === before) {
         if (move) {
-          const markerTmp = `${marker}.${tag}`
-          await fs.writeFile(markerTmp, '', { flag: 'wx', mode: 0o600 })
-          await fs.rename(markerTmp, marker).catch(async (e) => {
-            await fs.rm(markerTmp, { force: true }).catch(() => undefined)
-            throw e
-          })
+          await writeStagedAntigravityMarker(marker, { version: 1, stage: 'staging' }, tag)
         }
         const present = new Set(staged.map((f) => f.sfx))
-        for (const sfx of DB_SFX) {
+        for (const sfx of ANTIGRAVITY_DB_SUFFIXES) {
           if (sfx !== '' && !present.has(sfx)) {
             await fs.rm(`${destDb}${sfx}`, { force: true })
           }
@@ -230,6 +192,10 @@ export async function stageAntigravitySessionMigration(
         if (main) {
           await fs.rename(main.tmp, main.dst)
         }
+        if (move) {
+          const snapshot = await captureStagedSlotSnapshot(slotDir, convId, assertCurrent)
+          await writeStagedAntigravityMarker(marker, snapshot, `${tag}-snap`)
+        }
         dbResult = { snap: before, files: staged.map((f) => f.src) }
         break
       }
@@ -240,7 +206,7 @@ export async function stageAntigravitySessionMigration(
     await Promise.all(staged.map((f) => fs.rm(f.tmp, { force: true }).catch(() => undefined)))
   }
   if (!dbResult) {
-    throw new Error(BUSY_ERR)
+    throw new Error(ANTIGRAVITY_MIGRATION_BUSY_ERR)
   }
   let done = false
   if (!move) {
@@ -252,55 +218,47 @@ export async function stageAntigravitySessionMigration(
       if (done || !dbResult) {
         return
       }
-      const brainsToRemove: { path: string; snap: string }[] = []
-      for (const b of brainSnaps) {
-        if ((await snapTree(b.path, assertCurrent)) === b.snap) {
-          brainsToRemove.push(b)
-        }
-      }
-      assertCurrent?.()
+      // Durable promotion first: removing the marker must succeed before turns are admitted; never swallow errors.
+      await fs.rm(marker, { force: true })
       done = true
       const committedDb = dbResult
-      brainSnaps.length = 0
+      const committedBrains = brainSnaps.splice(0)
+      const committedAnnotation = annotationSnap
       dbResult = null
-      // Clear marker first so an interrupted cleanup never overwrites the live slot on retry.
-      await fs.rm(marker, { force: true }).catch(() => undefined)
-      if ((await snapDb(srcDir, convId)) === committedDb.snap) {
-        const [mainDb, ...sidecars] = committedDb.files
-        let mainRemoved = false
-        if (mainDb) {
-          try {
-            await fs.rm(mainDb, { force: true })
-            mainRemoved = true
-          } catch {
-            mainRemoved = false
-          }
-        }
-        if (mainRemoved) {
-          await Promise.all(sidecars.map((p) => fs.rm(p, { force: true }).catch(() => undefined)))
-          for (const b of brainsToRemove) {
-            if ((await snapTree(b.path)) === b.snap) {
-              await fs.rm(b.path, { recursive: true, force: true }).catch(() => undefined)
-            }
-          }
-        }
-      }
+      annotationSnap = null
+      // Optional canonical archival/cleanup runs after durable promotion; transient source I/O errors cannot un-promote.
+      await archiveAndRemoveCanonicalConversation({
+        srcDir,
+        slotDir,
+        convId,
+        dbSnap: committedDb.snap,
+        dbFiles: committedDb.files,
+        brainSnaps: committedBrains,
+        annotationSnap: committedAnnotation,
+        plat
+      }).catch((error) => {
+        console.warn('[antigravity] canonical archive after slot promotion failed:', convId, error)
+      })
     },
     discard: async () => {
       assertCurrent?.()
       if (done) {
         return
       }
-      const [hasMark, hasSrc] = await Promise.all([
+      const [hasMark, hasSrc, diverged] = await Promise.all([
         statSafe(fs.lstat(marker)),
-        statSafe(fs.lstat(srcDb))
+        statSafe(fs.lstat(srcDb)),
+        hasStagedAntigravitySlotDiverged(slotDir, convId, assertCurrent)
       ])
       assertCurrent?.()
       done = true
       brainSnaps.length = 0
       dbResult = null
+      annotationSnap = null
       if (hasMark?.isFile() && hasSrc?.isFile()) {
-        await removeStagedMigrationFiles(slotDir, convId, stagedOwnBrain ? [convId] : [])
+        await (diverged
+          ? fs.rm(marker, { force: true }).catch(() => undefined)
+          : removeStagedMigrationFiles(slotDir, convId, stagedOwnBrain ? [convId] : []))
       }
     }
   }

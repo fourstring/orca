@@ -71,24 +71,37 @@ function readLegacyBackgroundSessionIds(db: Database): string[] {
   }
 }
 
+function readReadableOverlayIds(db: Database): string[] {
+  if (readMeta(db, BACKGROUND_SESSIONS_OVERLAY_META) === undefined) {
+    return []
+  }
+  const overlay = readStrictBackgroundArrayKey(db, BACKGROUND_SESSIONS_OVERLAY_META)
+  return overlay.unreadable ? [] : overlay.ids
+}
+
 export function hasAgentSessionBackgroundId(db: Database.Database, sessionId: string): boolean {
   if (usesBackgroundRows(db)) {
     return (
       db
         .prepare('SELECT 1 AS present FROM agent_session_background WHERE session_id = ?')
-        .get(sessionId) !== undefined
+        .get(sessionId) !== undefined || readReadableOverlayIds(db).includes(sessionId)
     )
   }
-  return readLegacyBackgroundSessionIds(db).includes(sessionId)
+  return (
+    readLegacyBackgroundSessionIds(db).includes(sessionId) ||
+    readReadableOverlayIds(db).includes(sessionId)
+  )
 }
 
 export function readAgentSessionBackgroundMeta(db: Database): StoredAgentSessionBackground {
-  const ids = usesBackgroundRows(db)
+  const baseIds = usesBackgroundRows(db)
     ? db
         .prepare('SELECT session_id FROM agent_session_background')
         .all()
         .map((row) => String(row.session_id))
     : readLegacyBackgroundSessionIds(db)
+  const overlayIds = readReadableOverlayIds(db)
+  const ids = overlayIds.length > 0 ? [...new Set([...baseIds, ...overlayIds])] : baseIds
   return { ids, backfilled: readMeta(db, BACKGROUND_BACKFILLED_META) !== undefined }
 }
 
@@ -106,11 +119,11 @@ export function writeAgentSessionBackgroundMeta(
     )
     if (readMeta(db, BACKGROUND_SESSIONS_IN_ROWS) === undefined) {
       readLegacyBackgroundSessionIds(db).forEach((id) => insert.run(id))
-      const overlay = readStrictBackgroundArrayKey(db, BACKGROUND_SESSIONS_OVERLAY_META)
-      if (!overlay.unreadable) {
-        overlay.ids.forEach((id) => insert.run(id))
-      }
       writeMeta(db, BACKGROUND_SESSIONS_IN_ROWS, '1')
+    }
+    // Reconcile any readable residual overlay into rows even when already in row mode before removals apply.
+    for (const id of readReadableOverlayIds(db)) {
+      insert.run(id)
     }
     write.background.add.forEach((id) => insert.run(id))
     if (write.background.remove.length > 0) {

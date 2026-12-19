@@ -26,6 +26,7 @@ type Snapshot = {
   stamp: bgMeta.SqliteDbSnapshotStamp
   hasUnreadable: boolean
   hasUnreadableBackground?: boolean
+  overlayBackgroundIds?: ReadonlySet<string>
   scan?: TabScan
 }
 const tabScanSnapshots = new WeakMap<Database, Snapshot>()
@@ -130,14 +131,23 @@ function getTabSnapshotCached(db: Database): Snapshot {
   return fresh
 }
 
-function hasUnreadableBackgroundRowsCached(db: Database): boolean {
+function getBackgroundRowHoldStateCached(db: Database): {
+  hasUnreadableBackground: boolean
+  overlayBackgroundIds: ReadonlySet<string>
+} {
   const entry = getTabSnapshotCached(db)
-  if (entry.hasUnreadableBackground === undefined) {
+  if (entry.hasUnreadableBackground === undefined || entry.overlayBackgroundIds === undefined) {
     const overlay = bgMeta.readStrictBackgroundArrayKey(db, bgMeta.BACKGROUND_SESSIONS_OVERLAY_META)
-    entry.hasUnreadableBackground =
-      overlay.unreadable || bgMeta.scanStrictAgentSessionBackgroundRows(db).hasUnreadableEntries
+    entry.overlayBackgroundIds = overlay.unreadable ? new Set() : new Set(overlay.ids)
+    if (entry.hasUnreadableBackground === undefined) {
+      entry.hasUnreadableBackground =
+        overlay.unreadable || bgMeta.scanStrictAgentSessionBackgroundRows(db).hasUnreadableEntries
+    }
   }
-  return entry.hasUnreadableBackground
+  return {
+    hasUnreadableBackground: entry.hasUnreadableBackground,
+    overlayBackgroundIds: entry.overlayBackgroundIds
+  }
 }
 
 export function areBothBackgroundListsUnreadable(db: Database): boolean {
@@ -217,9 +227,13 @@ export function agentSessionTabIndexMayHold(db: Database, sessionId: string): bo
     bgMeta.hasExactAgentSessionStoreMetaKey(db, bgMeta.BACKGROUND_SESSIONS_IN_ROWS) &&
     bgMeta.hasBackgroundTable(db)
   ) {
+    if (bgMeta.hasStrictAgentSessionBackgroundRow(db, sessionId)) {
+      return true
+    }
+    const bgHold = getBackgroundRowHoldStateCached(db)
     return (
-      bgMeta.hasStrictAgentSessionBackgroundRow(db, sessionId) ||
-      hasUnreadableBackgroundRowsCached(db) ||
+      bgHold.overlayBackgroundIds.has(sessionId) ||
+      bgHold.hasUnreadableBackground ||
       getTabSnapshotCached(db).hasUnreadable
     )
   }

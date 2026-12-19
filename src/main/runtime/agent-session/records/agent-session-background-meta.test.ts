@@ -13,10 +13,17 @@ import {
   prepareAgentSessionStoreCachePatch
 } from './agent-session-store-cache'
 import {
+  BACKGROUND_SESSIONS_IN_ROWS,
+  BACKGROUND_SESSIONS_OVERLAY_META,
   hasAgentSessionBackgroundId,
   readAgentSessionBackgroundMeta,
   writeAgentSessionBackgroundMeta
 } from './agent-session-background-meta'
+import {
+  AGENT_SESSION_TABS_RECORDED,
+  agentSessionTabIndexMayHold,
+  writeAgentSessionStoreTabs
+} from './agent-session-tab-index-holds'
 import type { AgentSessionStoreState } from './agent-session-store-state'
 import { AgentSessionTabTable } from './agent-session-tab-table'
 import { structuredAgentSessionTabId } from '../../../../shared/agent-session/view/structured-agent-session-projection'
@@ -263,5 +270,70 @@ describe('agent_session_background row storage', () => {
       add: [chat1],
       remove: [bg1]
     })
+  })
+
+  it('protects readable overlay-only ids in row mode and reconciles them into rows before deleting overlay on incremental write', () => {
+    const filename = join(tempDir(), 'row-mode-overlay.db')
+    const { db } = openJournalDomainDatabase(filename)
+    cleanup.push(() => db.close())
+
+    const rowExisting = '11111111-1111-4111-8111-111111111111'
+    const overlayKeep = '22222222-2222-4222-8222-222222222222'
+    const overlayRemove = '33333333-3333-4333-8333-333333333333'
+    const rowAdded = '44444444-4444-4444-8444-444444444444'
+    const unheld = '55555555-5555-4555-8555-555555555555'
+
+    runJournalTransaction(db, () => {
+      db.prepare('INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES (?, ?)').run(
+        AGENT_SESSION_TABS_RECORDED,
+        '1'
+      )
+      db.prepare('INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES (?, ?)').run(
+        BACKGROUND_SESSIONS_IN_ROWS,
+        '1'
+      )
+      db.prepare('INSERT INTO agent_session_background (session_id) VALUES (?)').run(rowExisting)
+      db.prepare('INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES (?, ?)').run(
+        BACKGROUND_SESSIONS_OVERLAY_META,
+        JSON.stringify([overlayKeep, overlayRemove])
+      )
+    })
+
+    // Before reconciliation, row-mode hold checks and readers must still protect overlay-only ids.
+    expect(agentSessionTabIndexMayHold(db, rowExisting)).toBe(true)
+    expect(agentSessionTabIndexMayHold(db, overlayKeep)).toBe(true)
+    expect(agentSessionTabIndexMayHold(db, overlayRemove)).toBe(true)
+    expect(agentSessionTabIndexMayHold(db, unheld)).toBe(false)
+    expect(hasAgentSessionBackgroundId(db, overlayKeep)).toBe(true)
+    expect(readAgentSessionBackgroundMeta(db).ids.toSorted()).toEqual(
+      [rowExisting, overlayKeep, overlayRemove].toSorted()
+    )
+
+    // An incremental row-mode background write must import readable overlay ids into rows
+    // before applying explicit removals and retiring the overlay key.
+    runJournalTransaction(db, () => {
+      writeAgentSessionStoreTabs(db, {
+        recorded: true,
+        tabs: [],
+        background: { add: [rowAdded], remove: [overlayRemove] },
+        backgroundBackfilled: false
+      })
+    })
+
+    expect(
+      db
+        .prepare('SELECT value FROM agent_session_store_meta WHERE key = ?')
+        .get(BACKGROUND_SESSIONS_OVERLAY_META)
+    ).toBeUndefined()
+    expect(
+      db
+        .prepare('SELECT session_id FROM agent_session_background ORDER BY session_id')
+        .all()
+        .map((row) => String(row.session_id))
+    ).toEqual([rowExisting, overlayKeep, rowAdded].toSorted())
+    expect(agentSessionTabIndexMayHold(db, overlayKeep)).toBe(true)
+    expect(agentSessionTabIndexMayHold(db, rowAdded)).toBe(true)
+    expect(agentSessionTabIndexMayHold(db, overlayRemove)).toBe(false)
+    expect(agentSessionTabIndexMayHold(db, unheld)).toBe(false)
   })
 })

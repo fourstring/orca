@@ -35,6 +35,7 @@ import { backfillFolderScopeConnectionIds } from '../../restoring-sessions/folde
 import { prepareLoadedTerminalSettings } from './prepare-loaded-terminal-settings'
 import { prepareLoadedProfileSettings } from './prepare-loaded-profile-settings'
 import { normalizeLoadedProfileState } from './normalize-loaded-profile-state'
+import { applyLegacyAuxiliaryEditorDeckImport } from './legacy-auxiliary-editor-deck-import'
 
 import type { StoreRuntimeState } from '../store-runtime-state'
 import type { LoadedCohortMigrationOperations } from './loaded-cohort-migrations'
@@ -51,6 +52,7 @@ type LoadedStateParsingOperationsRuntime = Pick<
   | 'githubCacheLegacyFileHash'
   | 'githubCachePersistenceDisabled'
   | 'loadNeedsSave'
+  | 'pendingAuxiliaryDraftExports'
   | 'originalExperimentalNativeChat'
   | 'protectedSecrets'
   | 'storageAuthority'
@@ -198,6 +200,7 @@ export class LoadedStateParsingOperations {
             this.runtime.loadNeedsSave = true
           }
         )
+        parsed = applyLegacyAuxiliaryEditorDeckImport(parsed, this.runtime)
         result = normalizeLoadedProfileState(parsed, terminalSettings, profileSettings, () => {
           this.runtime.loadNeedsSave = true
         })

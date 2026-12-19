@@ -35,6 +35,7 @@ import type { ProfileStatePersistenceAuthority } from './profile-writing/profile
 import { AutomationRunsChangeTracker } from './automation-state/automation-runs-change-tracker'
 import { resolveNewPaneShellPath } from '../migrating-orcad-catalog/terminal-history/orcad-shell-history-installer'
 import { OrcadTerminalRestoreHintStore } from '../migrating-orcad-catalog/terminal-history/orcad-terminal-restore-hint-store'
+import type { LegacyAuxiliaryDraftRecoveryExport } from './profile-loading/legacy-auxiliary-draft-recovery-export'
 
 export type DurableProfileStateMutation<T> = {
   value: T
@@ -179,6 +180,7 @@ export class StoreRuntimeState {
   readonly gitUsernameCache = new Map<string, string>()
   readonly protectedSecrets: ProtectedSecretPersistence
   loadNeedsSave = false
+  readonly pendingAuxiliaryDraftExports: LegacyAuxiliaryDraftRecoveryExport[] = []
   originalExperimentalNativeChat?: { readonly experimentalNativeChat: unknown }
   flushOrThrow!: () => void
   runDurableMutation!: RunDurableMutationFn

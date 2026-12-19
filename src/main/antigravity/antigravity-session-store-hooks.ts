@@ -14,7 +14,10 @@ import { antigravityOrcaHomeFolder } from './antigravity-agy-orca-home'
 import { savedChatAuthOverridesAgyHost, savedChatAuthUsesAgyLogin } from './antigravity-chat-route'
 import { antigravityUserHome } from './antigravity-chat-user-skills'
 import { isSafeAntigravityConversationId } from './antigravity-brain-paths'
-import { stageAntigravitySessionMigration } from './antigravity-session-migration'
+import {
+  copyAntigravityAnnotationFile,
+  stageAntigravitySessionMigration
+} from './antigravity-session-migration'
 import {
   antigravityCanonicalAppDataDir,
   prepareAntigravitySessionStore,
@@ -108,6 +111,12 @@ export async function prepareAntigravityCopySlot(input: {
         .then((names) => new Set(names))
         .catch(() => null)
     : null
+  const existingAnnotationFiles = existedBefore
+    ? await fs
+        .readdir(join(slotDir, 'annotations'))
+        .then((names) => new Set(names))
+        .catch(() => new Set<string>())
+    : null
   let finalized = false
   const removeParentCopy = async () => {
     if (!isSafeAntigravityConversationId(input.providerSessionId)) {
@@ -118,6 +127,9 @@ export async function prepareAntigravityCopySlot(input: {
       ...['', '-wal', '-shm', '-journal', '.migrating'].map((s) =>
         fs.rm(`${base}${s}`, { force: true }).catch(() => undefined)
       ),
+      fs
+        .rm(join(slotDir, 'annotations', `${input.providerSessionId}.pbtxt`), { force: true })
+        .catch(() => undefined),
       fs
         .rm(join(slotDir, 'brain', input.providerSessionId), { recursive: true, force: true })
         .catch(() => undefined)
@@ -140,13 +152,19 @@ export async function prepareAntigravityCopySlot(input: {
       return
     }
     const currentFiles = await fs.readdir(join(slotDir, 'conversations')).catch(() => [])
-    await Promise.all(
-      currentFiles
+    const currentAnnotations = await fs.readdir(join(slotDir, 'annotations')).catch(() => [])
+    await Promise.all([
+      ...currentFiles
         .filter((name) => !existingConvFiles.has(name))
         .map((name) =>
           fs.rm(join(slotDir, 'conversations', name), { force: true }).catch(() => undefined)
+        ),
+      ...currentAnnotations
+        .filter((name) => !existingAnnotationFiles?.has(name))
+        .map((name) =>
+          fs.rm(join(slotDir, 'annotations', name), { force: true }).catch(() => undefined)
         )
-    )
+    ])
   }
   try {
     await prepareAntigravitySessionStore({
@@ -165,6 +183,23 @@ export async function prepareAntigravityCopySlot(input: {
       assertCurrent: input.assertCurrent,
       platform: plat
     })
+    // Recover any annotation left stranded in canonical when an earlier build migrated parentSlot without it.
+    if (parentHasDb && isSafeAntigravityConversationId(input.providerSessionId)) {
+      const stagedAnnotation = join(slotDir, 'annotations', `${input.providerSessionId}.pbtxt`)
+      const hasStagedAnnotation = await fs
+        .lstat(stagedAnnotation)
+        .then((st) => st.isFile())
+        .catch(() => false)
+      if (!hasStagedAnnotation) {
+        await copyAntigravityAnnotationFile(
+          canonical,
+          slotDir,
+          input.providerSessionId,
+          plat,
+          input.assertCurrent
+        ).catch(() => undefined)
+      }
+    }
   } catch (error) {
     await cleanup().catch(() => undefined)
     throw error

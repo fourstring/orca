@@ -47,6 +47,7 @@ export async function settleAcpSessionMigration(
     return
   }
   assertCurrent()
-  await settle().catch(() => undefined)
+  // Durable promotion must complete before admitting turns; optional canonical cleanup does not throw.
+  await (reopenedSame ? settle() : settle().catch(() => undefined))
   assertCurrent()
 }

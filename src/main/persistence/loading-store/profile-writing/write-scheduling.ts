@@ -101,6 +101,7 @@ type WriteSchedulingOperationsRuntime = Pick<
   | 'dirtyProfileStateDomains'
   | 'firstPendingSaveAt'
   | 'pendingWrite'
+  | 'pendingSnapshotFileWork'
   | 'profileMaintenancePending'
   | 'quitFlushStarted'
   | 'writeGeneration'
@@ -133,7 +134,11 @@ export class WriteSchedulingOperations {
 
   async waitForPendingWrite(): Promise<void> {
     const { runtime } = this[writeSchedulingOperationsContext]
-    await Promise.all([runtime.pendingWrite, runtime.activeViewPreference.waitForPendingWrite()])
+    await Promise.all([
+      runtime.pendingWrite,
+      runtime.pendingSnapshotFileWork,
+      runtime.activeViewPreference.waitForPendingWrite()
+    ])
   }
 
   /** Observe in-memory session writes; callbacks must not throw or block. */

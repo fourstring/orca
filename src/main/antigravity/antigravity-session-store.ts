@@ -13,13 +13,12 @@ import { KEYRING_MARKER, keepAgySessionKeyringFallback } from './agy-credential-
 import { KEYRING_FALLBACK_FUTURE_SKEW_MS } from './native-credential-backend'
 import { copyAgyLoginIntoAppDataDir } from './agy-login-copy'
 import { antigravitySessionSlotsRoot } from './agy-stranded-login'
-import { isSafeAntigravityConversationId } from './antigravity-brain-paths'
 import { linkAntigravityFolder } from './antigravity-chat-user-skills'
 import { shareAntigravityInstallationId } from './antigravity-installation-id'
 import { linkAntigravitySlotPluginBin } from './antigravity-plugin-bin'
 import {
-  removeStagedMigrationFiles,
-  stageAntigravitySessionMigration
+  stageAntigravitySessionMigration,
+  sweepStaleAntigravityMigrations
 } from './antigravity-session-migration'
 import {
   findAntigravitySlotForConversation,
@@ -145,36 +144,6 @@ export function resolveAntigravitySessionSlot(dataDir: string, sessionId: string
 
 export const antigravityCanonicalAppDataDir = (geminiDir: string, isOrcaOwnedHome: boolean) =>
   join(geminiDir, isOrcaOwnedHome ? ANTIGRAVITY_ACP_HOME : 'antigravity-cli')
-
-/** Removes uncommitted staged copies left by an earlier replaced or aborted migration. */
-async function sweepStaleAntigravityMigrations(
-  srcDir: string,
-  slotDir: string,
-  keepConvId?: string,
-  assertCurrent?: () => void
-): Promise<void> {
-  if (resolve(srcDir) === resolve(slotDir)) {
-    return
-  }
-  const entries = await fs
-    .readdir(join(slotDir, 'conversations'), { withFileTypes: true })
-    .catch(() => [])
-  for (const e of entries) {
-    if (!e.isFile() || !e.name.endsWith('.db.migrating')) {
-      continue
-    }
-    assertCurrent?.()
-    const id = e.name.slice(0, -'.db.migrating'.length)
-    if (!isSafeAntigravityConversationId(id) || id === keepConvId) {
-      continue
-    }
-    if (!(await statSafe(fs.lstat(join(srcDir, 'conversations', `${id}.db`))))?.isFile()) {
-      continue
-    }
-    assertCurrent?.()
-    await removeStagedMigrationFiles(slotDir, id, [id])
-  }
-}
 
 export async function prepareAntigravitySessionStore(input: {
   dataDirectory: string
