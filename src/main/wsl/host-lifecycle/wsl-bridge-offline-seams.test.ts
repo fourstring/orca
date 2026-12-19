@@ -7,6 +7,9 @@ import type * as FsPromises from 'node:fs/promises'
 import type * as Preflight from '../../ipc/preflight/preflight-wsl-refusal-retry'
 
 const probe = vi.hoisted(() => vi.fn(async () => 'running' as const))
+vi.mock('../discovery/wsl-installation', () => ({
+  peekWslInstallation: () => 'present'
+}))
 vi.mock('../discovery/wsl-background-distro-gate', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readWslDistroRunningState: probe
@@ -22,7 +25,13 @@ vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof Fs>()
   const fs = {
     ...actual,
-    existsSync: (path: Fs.PathLike) => (touched(path), actual.existsSync(path)),
+    existsSync: (path: Fs.PathLike) => {
+      touched(path)
+      if (/^[\\/]{2}wsl(?:\.localhost|\$)[\\/]/i.test(String(path))) {
+        return false
+      }
+      return actual.existsSync(path)
+    },
     readFileSync: actual.readFileSync
   }
   return { ...fs, default: fs }
@@ -31,6 +40,9 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof FsPromises>()
   const readFile = (...args: Parameters<typeof actual.readFile>) => {
     touched(args[0])
+    if (/^[\\/]{2}wsl(?:\.localhost|\$)[\\/]/i.test(String(args[0]))) {
+      return Promise.reject(Object.assign(new Error('absent'), { code: 'ENOENT' }))
+    }
     return actual.readFile(...args)
   }
   const fs = { ...actual, readFile }

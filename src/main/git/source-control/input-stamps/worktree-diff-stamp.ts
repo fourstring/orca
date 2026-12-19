@@ -3,6 +3,7 @@ import * as path from 'node:path'
 import { mapWithConcurrency } from '../../../../shared/concurrency/map-with-concurrency'
 import { joinWslUncGitPath } from '../../../../shared/file-access/wsl-paths'
 import { resolveWorktreeHostPath } from '../../../../shared/git/metadata/git-metadata-path'
+import { canProbeWslUncPath } from '../../../wsl/filesystem/unc-path-access'
 import type { GitRuntimeOptions } from '../../command-runner/git-runtime-options'
 import { gitReportedPath } from '../git-pathspec'
 import { findEnclosingGitDir, resolveGitCommonDir, resolveGitDir } from '../resolve-git-dir'
@@ -50,6 +51,9 @@ export async function readWorktreePathsDiffStamp(
 export async function readHeadAndIndexStampForGitDir(
   gitDir: string
 ): Promise<WorktreeDiffStamp | null> {
+  if (!canProbeWslUncPath(gitDir)) {
+    return null
+  }
   const capturedAtMs = Date.now()
   try {
     const [head, index] = await Promise.all([
@@ -89,6 +93,9 @@ export async function readWorktreeHeadAndIndexStamp(
 export async function readHostFilesStamp(
   filePaths: readonly string[]
 ): Promise<WorktreeDiffStamp | null> {
+  if (filePaths.some((filePath) => !canProbeWslUncPath(filePath))) {
+    return null
+  }
   const capturedAtMs = Date.now()
   try {
     const components = await mapWithConcurrency(
@@ -120,7 +127,7 @@ async function readStamp(
   try {
     // Git can run in the distro against a raw Linux worktree path while Node stats it through Win32.
     const hostWorktreePath = resolveWorktreeHostPath(worktreePath, options)
-    if (!hostWorktreePath) {
+    if (!hostWorktreePath || !canProbeWslUncPath(hostWorktreePath)) {
       return null
     }
     // Retain distro options for non-drvfs gitdir pointers even after the worktree becomes a drive path.
@@ -231,6 +238,9 @@ async function readTrimmedFile(filePath: string): Promise<string | null> {
 }
 
 export async function readFileStampComponent(filePath: string): Promise<StampComponent> {
+  if (!canProbeWslUncPath(filePath)) {
+    throw new Error('WSL is not installed')
+  }
   try {
     const stats = await stat(filePath)
     return {
@@ -246,6 +256,9 @@ export async function readFileStampComponent(filePath: string): Promise<StampCom
 }
 
 export async function readWorkingTreeComponent(filePath: string): Promise<StampComponent> {
+  if (!canProbeWslUncPath(filePath)) {
+    throw new Error('WSL is not installed')
+  }
   try {
     const stats = await stat(filePath)
     // Inodes detect atomic replacement, but zero/unstable network-redirector values cannot improve the stamp.

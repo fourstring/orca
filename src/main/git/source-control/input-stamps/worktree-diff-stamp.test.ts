@@ -4,6 +4,10 @@ import { readHostFilesStamp, readWorktreePathsDiffStamp } from './worktree-diff-
 
 const { stat, readFile } = vi.hoisted(() => ({ stat: vi.fn(), readFile: vi.fn() }))
 
+vi.mock('../../../wsl/discovery/wsl-installation', () => ({
+  peekWslInstallation: () => 'present'
+}))
+
 vi.mock('node:fs/promises', async (importOriginal) => ({
   ...(await importOriginal<typeof fs>()),
   stat,

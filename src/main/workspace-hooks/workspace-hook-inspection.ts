@@ -8,7 +8,7 @@ import { MAX_ORCA_YAML_BYTES } from '../../shared/workspace-setup/orca-yaml-file
 import type { WorkspaceHookOwner } from '../../shared/workspace-setup/hooks/workspace-hook-owner'
 import { blockedWslDistroForPath } from '../wsl/filesystem/wsl-unc-access-gate'
 import { wslBridgeOfflineDistroOfPath } from '../wsl/host-lifecycle/wsl-bridge-offline'
-import { orcaYamlPath } from './orca-yaml-path'
+import { canProbeHookYamlPath, orcaYamlPath } from './orca-yaml-path'
 import { iterateLfScriptLines } from './setup-runner-script-text'
 
 // Unknown keys suggest a newer config format; let the UI offer an update.
@@ -67,6 +67,9 @@ export async function inspectWorkspaceHooks(
 
 async function readWorkspaceHookConfig(repo: Pick<WorkspaceHookOwner, 'path' | 'kind'>) {
   const yamlPath = orcaYamlPath(repo.path)
+  if (!canProbeHookYamlPath(yamlPath)) {
+    return { hasHooks: false, hooks: null, mayNeedUpdate: false }
+  }
   let content: string
   try {
     const { buffer } = await readNodeFileWithinLimit(yamlPath, MAX_ORCA_YAML_BYTES, {

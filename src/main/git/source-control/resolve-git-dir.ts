@@ -6,6 +6,7 @@ import {
   resolveWorktreeHostPath
 } from '../../../shared/git/metadata/git-metadata-path'
 import { parseGitdirMarkerPayload } from '../../../shared/git/metadata/gitdir-marker-payload'
+import { canProbeWslUncPath } from '../../wsl/filesystem/unc-path-access'
 import type { GitRuntimeOptions } from '../command-runner/git-runtime-options'
 
 const RELOCATING_GIT_ENV_KEYS = [
@@ -31,6 +32,9 @@ function isMissingEntryError(error: unknown): boolean {
 }
 
 export async function isValidGitDirectory(dirPath: string): Promise<boolean> {
+  if (!canProbeWslUncPath(dirPath)) {
+    return false
+  }
   const headStat = await stat(path.join(dirPath, 'HEAD')).catch(() => null)
   if (!headStat?.isFile()) {
     return false
@@ -55,6 +59,9 @@ export async function resolveGitDir(
   // Translate guest paths before Node reads or resolves relative pointers in the Win32 namespace.
   const hostWorktreePath = resolveWorktreeHostPath(worktreePath, options) ?? worktreePath
   const dotGitPath = path.join(hostWorktreePath, '.git')
+  if (!canProbeWslUncPath(dotGitPath)) {
+    return dotGitPath
+  }
 
   try {
     const gitDir = parseGitdirMarkerPayload(await readFile(dotGitPath, 'utf-8'))
@@ -78,7 +85,7 @@ export async function findEnclosingGitDir(
     return null
   }
   const hostStart = resolveWorktreeHostPath(startPath, options)
-  if (!hostStart) {
+  if (!hostStart || !canProbeWslUncPath(hostStart)) {
     return null
   }
   let current: string
@@ -138,6 +145,9 @@ export async function findEnclosingGitDir(
 
 /** Linked worktrees name their shared object store in `commondir`; a main gitdir is its own. */
 export async function resolveGitCommonDir(gitDir: string): Promise<string> {
+  if (!canProbeWslUncPath(gitDir)) {
+    return gitDir
+  }
   try {
     const entry = (await readFile(path.join(gitDir, 'commondir'), 'utf-8')).trim()
     return entry ? path.resolve(gitDir, entry) : gitDir
