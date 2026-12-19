@@ -20,6 +20,11 @@ All notable changes to this custom build of Orca (`fourstring/orca`) are documen
 - **wsl**: Preserve and extend Windows 11 24H2 WSL-absent UNC path guards (`\\wsl$`, `\\wsl.localhost`, `\\?\UNC\wsl*`) across sync/async workspace hook reads, Settings hook inspection, Git directory resolution, and diff input stamps so hosts without WSL never trigger spurious Windows "Install WSL" popups.
 - **daemon**: Update `suspended-emulator-checkpoint.test.ts` OSC 7 URI to `file://localhost/workspace/repo` to match `v1.4.314`'s tightened Windows UNC authority checks.
 
+### Upgrade & Downgrade Safety
+
+- **persistence**: Safely perform a one-shot import of legacy `0.6.0` detached `auxiliaryEditorDecksBySlot` tabs and dirty drafts on upgrade, preserving conflicting or unplaceable unsaved buffers as recoverable untitled tabs with atomic disk recovery files and freezing profile writes if recovery export fails.
+- **antigravity**: Archive unchanged canonical Antigravity sessions under `pre-slot-migration-backup/<conversationId>/` during isolated slot promotion, and provide `config/scripts/antigravity/export-antigravity-slots-to-canonical.mjs` (`--dry-run` / `--force`) to export isolated `0.7.0` slots back to canonical paths before downgrading to `0.6.0`.
+
 ## [1.4.214-custom.0.6.0] - 2026-12-18
 
 ### Features
