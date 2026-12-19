@@ -18,6 +18,7 @@ import {
 } from '../../../../runtime/window-ownership/pty-ownership-release-hold'
 import type { IpcPtyTransportOptions, PtyTransport } from '../pty-transport-types'
 import type { TerminalInputKind } from '../../../../../../shared/terminal/input/terminal-input-kind'
+import { optionalLatin1Arg } from '../../../../../../shared/terminal/input/terminal-binary-input'
 
 export function createIpcPtyTransport(opts: IpcPtyTransportOptions = {}): PtyTransport {
   const { connectionId } = opts
@@ -123,7 +124,8 @@ export function createIpcPtyTransport(opts: IpcPtyTransportOptions = {}): PtyTra
     }
     await preconnectInputBuffer.flush({
       isCurrent: () => !destroyed && connected && ptyId === id,
-      sendInput: (data, inputKind) => inputWriteQueue.enqueue(id, data, inputKind),
+      sendInput: (data, inputKind, encoding) =>
+        inputWriteQueue.enqueue(id, data, inputKind, ...optionalLatin1Arg(encoding)),
       sendInputImmediate: (data) => inputWriteQueue.enqueueQueryReply(id, data),
       ...(connectionId
         ? {}

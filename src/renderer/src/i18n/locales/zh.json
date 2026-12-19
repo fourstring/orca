@@ -22983,6 +22983,8 @@
         "percentLabel": "上下文已用 {{percent}}%"
       },
       "dismissDeliveryNotice": "关闭",
+      "addSelectionToCurrentChat": "添加到当前聊天",
+      "noCurrentChatAvailable": "当前工作区没有活跃的聊天",
       "addSelectionToChat": "添加到聊天",
       "messageNotSent": "消息未发送",
       "userMessage": {

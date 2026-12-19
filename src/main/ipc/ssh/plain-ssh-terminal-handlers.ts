@@ -116,9 +116,17 @@ export function registerPlainSshTerminalHandlers(
       }
     )
   })
-  ipcMain.on(write, (ipcEvent, args: { sessionId?: unknown; data?: unknown }) => {
-    loadedRuntime?.sessions.writePlainSshTerminal(args?.sessionId, ipcEvent.sender.id, args?.data)
-  })
+  ipcMain.on(
+    write,
+    (ipcEvent, args: { sessionId?: unknown; data?: unknown; encoding?: unknown }) => {
+      loadedRuntime?.sessions.writePlainSshTerminal(
+        args?.sessionId,
+        ipcEvent.sender.id,
+        args?.data,
+        args?.encoding
+      )
+    }
+  )
   ipcMain.on(resize, (ipcEvent, args: { sessionId?: unknown; cols?: unknown; rows?: unknown }) => {
     loadedRuntime?.sessions.resizePlainSshTerminal(
       args?.sessionId,

@@ -24,6 +24,10 @@ import {
 import { DegradedDaemonFreshSpawnRouter } from './degraded-daemon-fresh-spawn-routing'
 import { DegradedDaemonOwnerRecovery } from './degraded-daemon-owner-recovery'
 import type { WriteSettlement } from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
+import {
+  optionalLatin1Arg,
+  type TerminalInputEncoding
+} from '../../../../shared/terminal/input/terminal-binary-input'
 
 export class DegradedDaemonPtyProvider implements IPtyProvider {
   readonly isDegraded = true
@@ -122,44 +126,26 @@ export class DegradedDaemonPtyProvider implements IPtyProvider {
       this.ownerRecovery.resolveFencedOwner(request.id, request.expectedIncarnationId)
     )
 
-  write(id: string, data: string): boolean | void {
-    return this.providerFor(id).write(id, data)
-  }
-
-  async writeWithSettlement(id: string, data: string): Promise<WriteSettlement> {
-    return await this.providerFor(id).writeWithSettlement(id, data)
-  }
-
-  resize: IPtyProvider['resize'] = (id, cols, rows, cell) => {
+  write = (id: string, data: string, encoding?: TerminalInputEncoding): boolean | void =>
+    this.providerFor(id).write(id, data, ...optionalLatin1Arg(encoding))
+  writeWithSettlement = async (
+    id: string,
+    data: string,
+    encoding?: TerminalInputEncoding
+  ): Promise<WriteSettlement> =>
+    await this.providerFor(id).writeWithSettlement(id, data, ...optionalLatin1Arg(encoding))
+  resize: IPtyProvider['resize'] = (id, cols, rows, cell) =>
     this.providerFor(id).resize(id, cols, rows, cell)
-  }
-
-  pauseProducer(id: string): void {
-    this.providerFor(id).pauseProducer?.(id)
-  }
-
-  resumeProducer(id: string): void {
-    this.providerFor(id).resumeProducer?.(id)
-  }
-
-  setPtyBackgrounded(id: string, background: boolean): void {
+  pauseProducer = (id: string): void => this.providerFor(id).pauseProducer?.(id)
+  resumeProducer = (id: string): void => this.providerFor(id).resumeProducer?.(id)
+  setPtyBackgrounded = (id: string, background: boolean): void =>
     this.providerFor(id).setPtyBackgrounded?.(id, background)
-  }
-
   shutdown = (id: string, opts: Parameters<IPtyProvider['shutdown']>[1]) =>
     this.freshSpawns.shutdown(id, opts, this.providerFor(id))
-
-  async sendSignal(id: string, signal: string): Promise<void> {
-    await this.providerFor(id).sendSignal(id, signal)
-  }
-
-  async getCwd(id: string): Promise<string> {
-    return this.providerFor(id).getCwd(id)
-  }
-
-  async getInitialCwd(id: string): Promise<string> {
-    return this.providerFor(id).getInitialCwd(id)
-  }
+  sendSignal = (id: string, signal: string): Promise<void> =>
+    this.providerFor(id).sendSignal(id, signal)
+  getCwd = (id: string): Promise<string> => this.providerFor(id).getCwd(id)
+  getInitialCwd = (id: string): Promise<string> => this.providerFor(id).getInitialCwd(id)
 
   async getAppliedSize(id: string): Promise<{ cols: number; rows: number } | null> {
     return (await this.providerFor(id).getAppliedSize?.(id)) ?? null
@@ -194,17 +180,11 @@ export class DegradedDaemonPtyProvider implements IPtyProvider {
   setColorQueryReplyColors: IPtyProvider['setColorQueryReplyColors'] = (colors) =>
     this.allProviders().forEach((provider) => provider.setColorQueryReplyColors?.(colors))
 
-  acknowledgeDataEvent(id: string, charCount: number): void {
+  acknowledgeDataEvent = (id: string, charCount: number): void =>
     this.providerFor(id).acknowledgeDataEvent(id, charCount)
-  }
-
-  async hasChildProcesses(id: string): Promise<boolean> {
-    return this.providerFor(id).hasChildProcesses(id)
-  }
-
-  async getForegroundProcess(id: string): Promise<string | null> {
-    return this.providerFor(id).getForegroundProcess(id)
-  }
+  hasChildProcesses = (id: string): Promise<boolean> => this.providerFor(id).hasChildProcesses(id)
+  getForegroundProcess = (id: string): Promise<string | null> =>
+    this.providerFor(id).getForegroundProcess(id)
   // Foreground proof follows only an established route; other inspections keep their shipped unfenced shape.
   supportsForegroundObservation = (id: string) => this.ownerRecovery.observesForeground(id)
   inspectProcess(id: string, options?: Parameters<typeof inspectPtyProviderProcess>[2]) {

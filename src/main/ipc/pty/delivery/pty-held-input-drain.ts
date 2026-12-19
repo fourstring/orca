@@ -84,7 +84,12 @@ export function writeHeldInputAfterMove(
     return
   }
   const writeSegment = (segment: MainHeldPtyInputSegment): boolean | Promise<boolean> => {
-    const args = { id: ptyId, data: segment.data, inputKind: segment.inputKind }
+    const args = {
+      id: ptyId,
+      data: segment.data,
+      inputKind: segment.inputKind,
+      ...(segment.encoding === 'latin1' ? { encoding: 'latin1' as const } : {})
+    }
     if (segment.ackId !== undefined && ptyOwnership.get(ptyId) === LOCAL_EXECUTION_HOST_ID) {
       return (session.writePtyInputAccepted ?? session.writePtyInput)(args)
     }

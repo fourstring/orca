@@ -10,6 +10,7 @@ import type {
   TerminalPreviewConnectResult,
   TerminalPreviewDataPayload
 } from '../../../shared/terminal/replay/terminal-preview'
+import type { TerminalInputEncoding } from '../../../shared/terminal/input/terminal-binary-input'
 import type { PreloadApi } from '../../api-types'
 
 // MessagePort clones synchronously, so successive ACKs can reuse both objects.
@@ -20,8 +21,11 @@ export const terminalPreviewApi = {
     ptyId: string,
     opts?: { scrollbackRows?: number }
   ): Promise<TerminalPreviewConnectResult> => invokePty('terminalPreview:connect', { ptyId, opts }),
-  input: (ptyId: string, data: string): Promise<boolean> =>
-    invokePty('terminalPreview:input', { ptyId, data }),
+  input: (ptyId: string, data: string, encoding?: TerminalInputEncoding): Promise<boolean> =>
+    invokePty(
+      'terminalPreview:input',
+      encoding === 'latin1' ? { ptyId, data, encoding } : { ptyId, data }
+    ),
   fit: (
     ptyId: string,
     cols: number,

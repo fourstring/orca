@@ -1,6 +1,7 @@
 import type { AgentType } from '../agent-status/contracts/agent-status-types'
 import type { ExecutionHostId } from '../execution-host/execution-host'
 import type { TerminalInputKind } from '../terminal/input/terminal-input-kind'
+import type { TerminalInputEncoding } from '../terminal/input/terminal-binary-input'
 import type { TabContentType } from '../workspace-layout/tab-groups/tab-types'
 import type {
   WindowClaim,
@@ -109,6 +110,7 @@ export type OwnershipReleaseRequest = {
 export type HeldPtyInputSegment = {
   readonly data: string
   readonly inputKind: TerminalInputKind
+  readonly encoding?: TerminalInputEncoding
   /** Present when the caller awaits real write acceptance from main. */
   readonly ackId?: string
 }

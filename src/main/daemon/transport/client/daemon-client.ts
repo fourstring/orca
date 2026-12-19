@@ -51,6 +51,7 @@ export class DaemonClient {
   private authenticatedStartKey: Buffer | null = null
   private daemonResizeModel: string | null | undefined
   private visibleProjectionSnapshots = false
+  private binaryInput = false
   private observedAuthenticatedDisconnect = false
 
   private pendingRequests = new DaemonPendingRequests()
@@ -70,22 +71,14 @@ export class DaemonClient {
     this.checkControlIdentity = opts.assertControlIdentity
   }
 
-  isConnected(): boolean {
-    return this.connected
-  }
-
-  getDaemonIdentity(): DaemonEndpointIdentity | null {
-    return this.daemonIdentity ? { ...this.daemonIdentity } : null
-  }
-
+  isConnected = (): boolean => this.connected
+  getDaemonIdentity = (): DaemonEndpointIdentity | null =>
+    this.daemonIdentity ? { ...this.daemonIdentity } : null
   /** Freshest authenticated hello identity observed on this client, preserved across disconnects. */
-  getLastHelloDaemonIdentity(): DaemonEndpointIdentity | null {
-    return this.lastHelloDaemonIdentity ? { ...this.lastHelloDaemonIdentity } : null
-  }
-
-  getAuthenticatedConnectionGeneration(): number | null {
-    return this.daemonIdentity ? this.connectionGeneration : null
-  }
+  getLastHelloDaemonIdentity = (): DaemonEndpointIdentity | null =>
+    this.lastHelloDaemonIdentity ? { ...this.lastHelloDaemonIdentity } : null
+  getAuthenticatedConnectionGeneration = (): number | null =>
+    this.daemonIdentity ? this.connectionGeneration : null
 
   /** Purpose-separated key bound to this connection's authenticated daemon start. */
   deriveStartKey(purpose: string): { launchNonce: string; key: Buffer } | null {
@@ -98,15 +91,12 @@ export class DaemonClient {
    */
   getDaemonResizeModel = (): string | null | undefined => this.daemonResizeModel
   supportsVisibleProjectionSnapshot = (): boolean => this.visibleProjectionSnapshots
+  supportsBinaryInput = (): boolean => this.binaryInput
   hasObservedAuthenticatedDisconnect = (): boolean => this.observedAuthenticatedDisconnect
 
-  async ensureConnected(): Promise<void> {
-    return this.ensureConnectedWithTimeout(CONNECT_TIMEOUT_MS, false)
-  }
-
-  async ensureConnectedWithin(timeoutMs: number): Promise<void> {
-    return this.ensureConnectedWithTimeout(timeoutMs, true)
-  }
+  ensureConnected = (): Promise<void> => this.ensureConnectedWithTimeout(CONNECT_TIMEOUT_MS, false)
+  ensureConnectedWithin = (timeoutMs: number): Promise<void> =>
+    this.ensureConnectedWithTimeout(timeoutMs, true)
 
   private async ensureConnectedWithTimeout(
     timeoutMs: number,
@@ -201,6 +191,7 @@ export class DaemonClient {
       this.lastHelloDaemonIdentity = identity ? { ...identity } : this.lastHelloDaemonIdentity
       this.daemonResizeModel = controlHello.resizeModel
       this.visibleProjectionSnapshots = controlHello.visibleProjectionSnapshots
+      this.binaryInput = controlHello.binaryInput
       this.disconnectArmed = true
       const gen = ++this.connectionGeneration
       pendingListenerCleanups.push(
@@ -327,6 +318,7 @@ export class DaemonClient {
     this.daemonIdentity = null
     this.authenticatedStartKey = token.clearStartKey(this.authenticatedStartKey)
     this.visibleProjectionSnapshots = false
+    this.binaryInput = false
     if (explicit !== undefined) {
       this.connectionAttemptGeneration++
       this.cleanupSocketListeners?.()

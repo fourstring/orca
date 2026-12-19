@@ -51,6 +51,7 @@ export class RemoteRuntimeTerminalMultiplexer extends RemoteRuntimeTerminalBinar
       inputLedgerId: null,
       outputPaused: false,
       supportsOutputCadence: false,
+      supportsBinaryInput: false,
       outputCadence,
       hostOutputCadence: outputCadence,
       streamGeneration: null,
@@ -102,8 +103,10 @@ export class RemoteRuntimeTerminalMultiplexer extends RemoteRuntimeTerminalBinar
 
     const stream: RemoteRuntimeMultiplexedTerminal = {
       streamId,
-      sendInput: (text, inputSeq, queryReply) =>
-        this.isRegisteredStream(state) && this.sendInput(state, text, inputSeq, queryReply),
+      sendInput: (text, inputSeq, queryReply, encoding) =>
+        this.isRegisteredStream(state) &&
+        this.sendInput(state, text, inputSeq, queryReply, encoding),
+      supportsBinaryInput: () => this.isRegisteredStream(state) && state.supportsBinaryInput,
       acknowledgesInput: () => this.isRegisteredStream(state) && state.supportsInputAck,
       inputLedgerId: () => (this.isRegisteredStream(state) ? state.inputLedgerId : null),
       resize: (cols, rows) =>
@@ -177,7 +180,8 @@ export class RemoteRuntimeTerminalMultiplexer extends RemoteRuntimeTerminalBinar
               ? { desktopViewportClaims: 1, endpointLossNotice: 1, inputQueryReplyFlag: 1 }
               : {}),
             ...(args.inputSessionId ? { inputAck: 1 } : {}),
-            ...(args.outputCadence ? { outputCadence: 1 } : {})
+            ...(args.outputCadence ? { outputCadence: 1 } : {}),
+            binaryInput: 1
           },
           ...(args.inputSessionId ? { inputSessionId: args.inputSessionId } : {}),
           ...(outputCadence !== 'focused' ? { outputCadence } : {})

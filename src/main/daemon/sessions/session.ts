@@ -31,6 +31,7 @@ import type {
 } from '../protocol/daemon-rpc-contract'
 import type { TerminalSnapshot } from '../protocol/terminal-snapshot'
 import type { TerminalExitCause } from '../../../shared/terminal/pty/lifecycle/terminal-exit-cause'
+import type { TerminalInputEncoding } from '../../../shared/terminal/input/terminal-binary-input'
 
 export class Session extends SessionProcessInspection {
   readonly sessionId: string
@@ -134,24 +135,31 @@ export class Session extends SessionProcessInspection {
     return this.subprocess.pid
   }
 
-  write(data: string): void {
+  write(data: string, encoding?: TerminalInputEncoding): void {
     // Human input must reach rc-file readers while automatic startup commands wait for readiness.
-    if (this.isAlive && !this._disposed && !this.startupIngress.answerLiveQueryReply(data)) {
-      this.output.noteActivity()
-      this.recoveryBarrier.forgetIdlePromptOnInput()
-      this.focusReport.observeInput(data, this.recoveryBarrier.focusReportingArming)
-      this.shellReady.observeTypedInput(data)
-      this.producerPause.noteInput(data)
-      this.writeInput(data)
+    if (
+      !this.isAlive ||
+      this._disposed ||
+      (encoding !== 'latin1' && this.startupIngress.answerLiveQueryReply(data))
+    ) {
+      return
     }
+    this.output.noteActivity()
+    this.recoveryBarrier.forgetIdlePromptOnInput()
+    this.focusReport.observeInput(data, this.recoveryBarrier.focusReportingArming)
+    if (encoding !== 'latin1') {
+      this.shellReady.observeTypedInput(data)
+    }
+    this.producerPause.noteInput(data)
+    this.writeInput(data, encoding)
   }
 
   /** No viewer is left to blur, so tell a ?1004 program focus is gone unless it already heard so. */
   reportFocusLost(): void {
-    if (!this.isAlive || this._disposed) {
-      return
-    }
-    const focusOut = this.focusReport.takeFocusLoss(this.recoveryBarrier.focusReportingArming)
+    const focusOut =
+      this.isAlive && !this._disposed
+        ? this.focusReport.takeFocusLoss(this.recoveryBarrier.focusReportingArming)
+        : null
     if (focusOut) {
       this.subprocess.write(focusOut)
     }
@@ -166,12 +174,11 @@ export class Session extends SessionProcessInspection {
 
   resize(cols: number, rows: number, cell?: PtyCellSize): void {
     const next = this.isAlive && !this._disposed && normalizeResizePtySize(cols, rows)
-    if (!next) {
-      return
+    if (next) {
+      this.repaintNudge.retire()
+      this.output.resize(next.cols, next.rows)
+      this.subprocess.resize(next.cols, next.rows, cell)
     }
-    this.repaintNudge.retire()
-    this.output.resize(next.cols, next.rows)
-    this.subprocess.resize(next.cols, next.rows, cell)
   }
 
   /** Apply PTY backpressure with separate lost-resume and stream-stall protection. */
@@ -256,26 +263,24 @@ export class Session extends SessionProcessInspection {
     return held
   }
 
-  private teardownContext(): SessionTeardownContext {
-    return {
-      incarnationId: this.incarnationId,
-      getState: () => this._state,
-      setState: (s) => (this._state = s),
-      setExitCode: (code) => (this._exitCode = code),
-      setExitCause: (cause) => (this.exitCause = cause),
-      isDisposed: () => this._disposed,
-      drainStartupOutput: () => this.drainStartupOutput(),
-      wslShellReportedStatus: () => this.wslShellExit?.reportedStatus,
-      teardownSubprocess: () => this.#teardownSubprocess(),
-      onSessionExit: this.onSessionExit,
-      initialOutput: this.initialOutput,
-      output: this.output,
-      producerPause: this.producerPause,
-      shellReady: this.shellReady,
-      termination: this.termination,
-      recoveryBarrier: this.recoveryBarrier
-    }
-  }
+  private teardownContext = (): SessionTeardownContext => ({
+    incarnationId: this.incarnationId,
+    getState: () => this._state,
+    setState: (s) => (this._state = s),
+    setExitCode: (code) => (this._exitCode = code),
+    setExitCause: (cause) => (this.exitCause = cause),
+    isDisposed: () => this._disposed,
+    drainStartupOutput: () => this.drainStartupOutput(),
+    wslShellReportedStatus: () => this.wslShellExit?.reportedStatus,
+    teardownSubprocess: () => this.#teardownSubprocess(),
+    onSessionExit: this.onSessionExit,
+    initialOutput: this.initialOutput,
+    output: this.output,
+    producerPause: this.producerPause,
+    shellReady: this.shellReady,
+    termination: this.termination,
+    recoveryBarrier: this.recoveryBarrier
+  })
 
   dispose = (): void => disposeSessionResources(this.teardownContext())
   disposeSubprocess(): void {
@@ -288,15 +293,14 @@ export class Session extends SessionProcessInspection {
   }
 
   #teardownSubprocess(): void {
-    if (this._disposed) {
-      return
+    if (!this._disposed) {
+      this._disposed = true
+      this.output.markDisposed()
+      this.producerPause.release({ resume: true, reason: 'exited' })
+      this.termination.cancelForceKillFallback()
+      this.shellReady.dispose()
+      this.termination.disposeSubprocessHandle()
     }
-    this._disposed = true
-    this.output.markDisposed()
-    this.producerPause.release({ resume: true, reason: 'exited' })
-    this.termination.cancelForceKillFallback()
-    this.shellReady.dispose()
-    this.termination.disposeSubprocessHandle()
   }
 
   private drainStartupOutput(): void {
@@ -306,23 +310,21 @@ export class Session extends SessionProcessInspection {
     this.recoveryBarrier.flushPending()
   }
 
-  private handleSubprocessExit(code: number, cause?: TerminalExitCause): void {
+  private handleSubprocessExit = (code: number, cause?: TerminalExitCause): void =>
     handleSessionSubprocessExit(this.teardownContext(), code, cause)
-  }
 
   exportHandoverRecord = (): Promise<HandoverSessionRecord | null> =>
     exportSessionHandoverRecord(this, this.subprocess.rustPtyMeta, this._disposed, this.output)
 
   detachForHandover = (): void => {
-    if (this._disposed) {
-      return
+    if (!this._disposed) {
+      this._disposed = true
+      detachSessionResourcesForHandover({
+        markDisposed: () => {},
+        ...this.teardownContext(),
+        detachSubprocess: () => this.subprocess.detachWithoutKilling?.()
+      })
     }
-    this._disposed = true
-    detachSessionResourcesForHandover({
-      markDisposed: () => {},
-      ...this.teardownContext(),
-      detachSubprocess: () => this.subprocess.detachWithoutKilling?.()
-    })
   }
 
   closeStartupQueryAuthority = (): number => this.startupIngress.closeQueryAuthority()

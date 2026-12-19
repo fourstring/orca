@@ -165,7 +165,7 @@ export function registerTerminalPreviewHandlers<T extends PreviewRenderer>(
 
   ipc.handle(
     'terminalPreview:input',
-    (event, args: { ptyId?: unknown; data?: unknown }): Promise<boolean> => {
+    (event, args: { ptyId?: unknown; data?: unknown; encoding?: unknown }): Promise<boolean> => {
       if (
         !isAllowedRenderer(event.sender) ||
         !isValidPtyId(args?.ptyId) ||
@@ -173,7 +173,10 @@ export function registerTerminalPreviewHandlers<T extends PreviewRenderer>(
       ) {
         return Promise.resolve(false)
       }
-      return runtime.writeTerminalPreviewInput(args.ptyId, args.data)
+      const encoding = args.encoding === 'latin1' ? 'latin1' : undefined
+      return encoding
+        ? runtime.writeTerminalPreviewInput(args.ptyId, args.data, encoding)
+        : runtime.writeTerminalPreviewInput(args.ptyId, args.data)
     }
   )
 

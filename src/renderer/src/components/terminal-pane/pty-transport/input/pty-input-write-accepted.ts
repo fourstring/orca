@@ -1,5 +1,9 @@
 import type { TerminalInputKind } from '../../../../../../shared/terminal/input/terminal-input-kind'
 import {
+  isAsciiOnlyTerminalInput,
+  optionalLatin1Arg
+} from '../../../../../../shared/terminal/input/terminal-binary-input'
+import {
   isCoalesciblePtyInput,
   TERMINAL_INPUT_COALESCE_MAX_CODE_UNITS,
   type PendingPtyInputWrite,
@@ -87,6 +91,8 @@ export function coalescePendingSmallWrites(
   removePending: (item: PendingPtyInputWrite) => void
 ): string {
   let payload = first.text
+  const firstIsAsciiLatin1 =
+    first.encoding === 'latin1' ? isAsciiOnlyTerminalInput(first.text) : null
   removePending(first)
   let peek: PendingPtyInputWrite | undefined
   while ((peek = firstPending())) {
@@ -96,6 +102,8 @@ export function coalescePendingSmallWrites(
       peek.chunks !== undefined ||
       !isCoalesciblePtyInput(peek) ||
       peek.inputKind !== first.inputKind ||
+      (peek.encoding ?? 'utf8') !== (first.encoding ?? 'utf8') ||
+      (firstIsAsciiLatin1 !== null && isAsciiOnlyTerminalInput(peek.text) !== firstIsAsciiLatin1) ||
       payload.length + peek.text.length > TERMINAL_INPUT_COALESCE_MAX_CODE_UNITS
     ) {
       break
@@ -123,7 +131,7 @@ export async function drainHeldMultiChunkItem(args: {
   const remaining = collectRemainingInputChunks(firstChunk, rest)
   if (!next.resolveAccepted) {
     for (const part of remaining) {
-      deps.write(next.id, part, next.inputKind)
+      deps.write(next.id, part, next.inputKind, ...optionalLatin1Arg(next.encoding))
     }
     removePending(next)
     await yieldIfMorePending()

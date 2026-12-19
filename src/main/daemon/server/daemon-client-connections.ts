@@ -185,7 +185,9 @@ export class DaemonClientConnections {
         // Negotiate on the last NDJSON line before the client switches to binary frames.
         ...(streamFraming === BINARY_STREAM_FRAMING ? { streamFraming } : {}),
         ...daemonHelloResizeModel(),
-        ...(hello.role === 'control' ? { visibleProjectionSnapshots: true } : {}),
+        ...(hello.role === 'control'
+          ? { visibleProjectionSnapshots: true, binaryInput: true }
+          : {}),
         ...(identity.launchNonce && identity.startedAtMs
           ? {
               daemonIdentity: {
@@ -226,14 +228,12 @@ export class DaemonClientConnections {
     }
     if (hello.role === 'stream') {
       const client = this.clients.get(hello.clientId)
-      if (!client) {
-        socket.destroy()
+      if (client) {
+        this.installStreamSocket(socket, client, streamFraming)
+        client.authenticatedPairEstablished = true
+        this.options.onAuthenticatedPair()
         return
       }
-      this.installStreamSocket(socket, client, streamFraming)
-      client.authenticatedPairEstablished = true
-      this.options.onAuthenticatedPair()
-      return
     }
     socket.destroy()
   }
@@ -248,13 +248,12 @@ export class DaemonClientConnections {
     }
     this.clients.set(clientId, client)
     this.setupControlParser(socket, clientId)
-    if (!previous) {
-      return
+    if (previous) {
+      this.options.onControlReplaced(clientId)
+      this.recordFullyAuthenticatedDisconnect(previous.authenticatedPairEstablished)
+      previous.streamSocket?.destroy()
+      previous.controlSocket.destroy()
     }
-    this.options.onControlReplaced(clientId)
-    this.recordFullyAuthenticatedDisconnect(previous.authenticatedPairEstablished)
-    previous.streamSocket?.destroy()
-    previous.controlSocket.destroy()
   }
 
   private setupControlParser(socket: Socket, clientId: string): void {

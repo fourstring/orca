@@ -50,11 +50,12 @@ export class RustPtyRpcChannel {
     this.sendFrame(encodeJsonCommandFrame(command))
   }
 
-  sendChunkedWrite(ptyId: number, data: string, expectedFgPgid?: number): void {
+  sendChunkedWrite(ptyId: number, data: string | Buffer, expectedFgPgid?: number): void {
     if (this.isClosed() || this.stdin.destroyed) {
       return
     }
-    const bytes = Buffer.from(data, 'utf8')
+    const isRawBuffer = Buffer.isBuffer(data)
+    const bytes = isRawBuffer ? data : Buffer.from(data, 'utf8')
     let queue = this.writeQueues.get(ptyId)
     if (!queue) {
       queue = { frames: [], bytes: 0, warned: false }
@@ -73,7 +74,7 @@ export class RustPtyRpcChannel {
     }
     for (let offset = 0; offset < bytes.length;) {
       let end = Math.min(bytes.length, offset + MAX_WRITE_CHUNK_BYTES)
-      if (end < bytes.length) {
+      if (!isRawBuffer && end < bytes.length) {
         // Never split a multi-byte UTF-8 sequence across 64 KiB RPC frames so downstream
         // Windows write slicing/preemption cannot insert control bytes inside a character.
         let back = 0

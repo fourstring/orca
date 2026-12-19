@@ -8,6 +8,7 @@
  * can't be reached, the pane stays bound and reattaches once it can: loss of contact is never exit.
  */
 import type { LegacyRelayBridgeAttachResult } from '../../../../../../shared/remote-runtime/relay/legacy-relay-bridge-contract'
+import { isAsciiOnlyTerminalInput } from '../../../../../../shared/terminal/input/terminal-binary-input'
 import type { PtyConnectResult, PtyTransport } from '../pty-transport-types'
 import type { RemoteRuntimeSnapshotRequestOptions } from '../../../../runtime/hosted-terminals/snapshots/remote-terminal-snapshot-contracts'
 import { SSH_SESSION_EXPIRED_ERROR } from '../host-ownership/ssh-session-gone-verdict'
@@ -270,18 +271,21 @@ export function createLegacyRelayBridgeTransport(ptyId: string, inner: PtyTransp
       }
       inner.disconnect()
     },
-    sendInput: (data, inputKind) =>
-      bridged() ? writeBridged(data) : inner.sendInput(data, inputKind),
+    // Legacy relays only accept UTF-8 JSON-RPC; drop high-byte legacy mouse reports instead of leaking keys.
+    sendInput: (data, inputKind, encoding) =>
+      bridged()
+        ? encoding === 'latin1' && !isAsciiOnlyTerminalInput(data)
+          ? viewer !== null
+          : writeBridged(data)
+        : inner.sendInput(data, inputKind, encoding),
     sendInputImmediate: (data, options) =>
       bridged() ? writeBridged(data) : inner.sendInputImmediate(data, options),
-    sendInputAccepted: async (data, inputKind, options) => {
-      if (bridged()) {
-        return writeBridged(data)
-      }
-      return inner.sendInputAccepted
-        ? inner.sendInputAccepted(data, inputKind, options)
-        : inner.sendInput(data, inputKind)
-    },
+    sendInputAccepted: async (data, inputKind, options) =>
+      bridged()
+        ? writeBridged(data)
+        : inner.sendInputAccepted
+          ? inner.sendInputAccepted(data, inputKind, options)
+          : inner.sendInput(data, inputKind),
     resize: (cols, rows, meta) => {
       if (bridged()) {
         api?.resize({ ptyId, cols, rows })
@@ -306,13 +310,7 @@ export function createLegacyRelayBridgeTransport(ptyId: string, inner: PtyTransp
         inner.preserve?.()
       }
     },
-    detach: (options) => {
-      if (bridged()) {
-        release()
-        return
-      }
-      inner.detach?.(options)
-    },
+    detach: (options) => (bridged() ? release() : inner.detach?.(options)),
     destroy: (options) => {
       if (bridged()) {
         // An explicit pane close: stop the shell, as the other transports' destroy does.

@@ -16,6 +16,7 @@ import {
 } from './terminal-host-disposal'
 import { getAliveTerminalHostSession } from './terminal-host-session-access'
 import { writeSessionInput } from '../sessions/session-input-path'
+import type { TerminalInputEncoding } from '../../../shared/terminal/input/terminal-binary-input'
 import { TerminalSessionTeardown, type TerminalKillOptions } from './terminal-session-teardown'
 import { ClaimedAgentPtyOwnerRegistry } from '../../../shared/agent-session/lifecycle/leases/claimed-agent-pty-owner'
 import {
@@ -171,8 +172,8 @@ export class TerminalHost {
     }
   }
 
-  write(sessionId: string, data: string): void {
-    writeSessionInput(getAliveTerminalHostSession(this.sessions, sessionId), data)
+  write(sessionId: string, data: string, encoding?: TerminalInputEncoding): void {
+    writeSessionInput(getAliveTerminalHostSession(this.sessions, sessionId), data, encoding)
   }
 
   closeStartupQueryAuthority(sessionId: string): number {

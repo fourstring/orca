@@ -15,7 +15,6 @@ import type {
   SleepingAgentLaunchConfig
 } from '../../../shared/agent-session/lifecycle/agent-session-resume'
 import type { StartupCommandDelivery } from '../../../shared/agent-launch/startup/codex-startup-delivery'
-import type { TerminalInputKind } from '../../../shared/terminal/input/terminal-input-kind'
 import type {
   TerminalLeafMoveRequest,
   TerminalLeafMoveResult
@@ -41,6 +40,7 @@ import type { TerminalPanePlacement } from '../../../shared/workspace-layout/ter
 import type { AgentPaneLaunchRequest } from '../../../shared/agent-launch/contracts/agent-pane-launch-request'
 import type { SessionOptionValue } from '../../../shared/native-chat/input/native-chat-session-options'
 import type { PtyManagementApi } from './pty-management-api'
+import type { PtyInputApi } from './pty-input-api'
 import type { PtyPaneAttachApi } from './pty-pane-attach-api'
 import type { PtyStreamEventsApi } from './pty-stream-events-api'
 import type { TerminalProcessInspection } from '../../../shared/terminal/pty/lifecycle/terminal-process-inspection'
@@ -51,7 +51,8 @@ import type {
 } from '../../../shared/terminal/daemon/newer-daemon-hold'
 
 export type PtyApi = PtyPaneAttachApi &
-  PtyStreamEventsApi & {
+  PtyStreamEventsApi &
+  PtyInputApi & {
     spawn: (opts: {
       cols: number
       rows: number
@@ -121,23 +122,6 @@ export type PtyApi = PtyPaneAttachApi &
         effectiveShellOverride?: string
       }
     >
-    write: (id: string, data: string, inputKind: TerminalInputKind) => void
-    /** Genuine xterm input admitted by a local or remote transport; carries no terminal bytes. */
-    noteUserInput?: () => void
-    /** `requireWriteSettlement` waits for the provider's acknowledgment on any provider. */
-    writeAccepted: (
-      id: string,
-      data: string,
-      inputKind: TerminalInputKind,
-      options?: { requireWriteSettlement?: true; requireStartupDialog?: string }
-    ) => Promise<boolean>
-    evaluateDraftHook?: (
-      id: string,
-      data: string,
-      inputKind: TerminalInputKind,
-      enter: boolean
-    ) => Promise<{ allowed: true; text: string; enter: boolean } | { allowed: false }>
-    onWriteUnavailable?: (callback: (payload: { id: string }) => void) => () => void
     resize: (id: string, cols: number, rows: number, cell?: PtyCellSize) => void
     claimViewport: (id: string, cols: number, rows: number) => void
     /** Who besides this window is viewing or typing into these PTYs; empty for unknown ids. */

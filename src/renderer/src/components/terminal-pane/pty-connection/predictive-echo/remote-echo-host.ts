@@ -40,11 +40,11 @@ export function wrapRemoteDrivingWrites(
   isForwarded: () => boolean,
   onDirectDrivingWrite: () => void
 ): PtyTransport {
-  const sendInput: PtyTransport['sendInput'] = (data, inputKind) => {
-    if (inputKind !== 'query-reply' && !isForwarded()) {
+  const sendInput: PtyTransport['sendInput'] = (data, inputKind, encoding) => {
+    if (inputKind !== 'query-reply' && encoding !== 'latin1' && !isForwarded()) {
       onDirectDrivingWrite()
     }
-    return transport.sendInput(data, inputKind)
+    return transport.sendInput(data, inputKind, encoding)
   }
   const sendInputAccepted = transport.sendInputAccepted
   return {

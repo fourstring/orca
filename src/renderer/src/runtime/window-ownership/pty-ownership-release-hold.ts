@@ -1,11 +1,15 @@
 import type { TerminalInputKind } from '../../../../shared/terminal/input/terminal-input-kind'
+import {
+  optionalLatin1Arg,
+  type TerminalInputEncoding
+} from '../../../../shared/terminal/input/terminal-binary-input'
 import type { HeldPtyInputSegment } from '../../../../shared/window-ownership/window-ownership-contracts'
-
-type BufferedHeldSegment = {
-  data: string
-  inputKind: TerminalInputKind
-  ackId?: string
-}
+import {
+  appendBufferedHeldSegment,
+  snapshotHeldSegments,
+  toHeldSegment,
+  type BufferedHeldSegment
+} from './pty-ownership-held-segments'
 
 type ActiveHoldEntry = {
   readonly transferId: string
@@ -24,14 +28,6 @@ const detachedFromWindowPtys = new Set<string>()
 const pendingAckResolvers = new Map<string, (accepted: boolean) => void>()
 let postReplyDrainHandler: PostReplyDrainHandler | null = null
 let nextHeldAckSeq = 0
-
-const toHeldSegment = (segment: BufferedHeldSegment): HeldPtyInputSegment =>
-  segment.ackId !== undefined
-    ? { data: segment.data, inputKind: segment.inputKind, ackId: segment.ackId }
-    : { data: segment.data, inputKind: segment.inputKind }
-
-const snapshotSegments = (segments: readonly BufferedHeldSegment[]): HeldPtyInputSegment[] =>
-  segments.map(toHeldSegment)
 
 function settleSegmentAcks(segments: readonly BufferedHeldSegment[], accepted: boolean): void {
   for (const segment of segments) {
@@ -120,20 +116,14 @@ export function beginOwnershipReleaseHold(
 export function captureOwnershipHeldInput(
   ptyId: string,
   data: string,
-  inputKind: TerminalInputKind
+  inputKind: TerminalInputKind,
+  encoding?: TerminalInputEncoding
 ): boolean {
   const entry = heldByPtyId.get(ptyId)
   if (!entry) {
     return false
   }
-  if (data.length > 0) {
-    const last = entry.segments.at(-1)
-    if (last && last.ackId === undefined && last.inputKind === inputKind) {
-      last.data += data
-    } else {
-      entry.segments.push({ data, inputKind })
-    }
-  }
+  appendBufferedHeldSegment(entry.segments, data, inputKind, encoding)
   return true
 }
 
@@ -147,7 +137,7 @@ export function takeOwnershipHeldInput(transferId: string): Record<string, HeldP
   for (const ptyId of ptyIds) {
     const entry = heldByPtyId.get(ptyId)
     if (entry && entry.transferId === transferId && entry.segments.length > 0) {
-      heldInput[ptyId] = snapshotSegments(entry.segments)
+      heldInput[ptyId] = snapshotHeldSegments(entry.segments)
       entry.segments = []
     }
   }
@@ -219,12 +209,13 @@ export function abortOwnershipReleaseHold(
 export function writePtyOrHoldDuringRelease(
   ptyId: string,
   data: string,
-  inputKind: TerminalInputKind
+  inputKind: TerminalInputKind,
+  encoding?: TerminalInputEncoding
 ): void {
-  if (captureOwnershipHeldInput(ptyId, data, inputKind)) {
+  if (captureOwnershipHeldInput(ptyId, data, inputKind, encoding)) {
     return
   }
-  window.api.pty.write(ptyId, data, inputKind)
+  window.api.pty.write(ptyId, data, inputKind, ...optionalLatin1Arg(encoding))
 }
 
 function queueAcceptedHeldSegment(
@@ -296,7 +287,7 @@ export function clearOwnershipReleaseHoldForPty(
     return
   }
   if (options?.drainRemaining && postReplyDrainHandler) {
-    postReplyDrainHandler(entry.transferId, { [ptyId]: snapshotSegments(entry.segments) })
+    postReplyDrainHandler(entry.transferId, { [ptyId]: snapshotHeldSegments(entry.segments) })
   } else {
     settleSegmentAcks(entry.segments, false)
   }
@@ -321,7 +312,7 @@ export function clearOwnershipReleaseHoldsForWorkspaces(
     }
     if (options?.drainRemaining && postReplyDrainHandler) {
       const bucket = drainedByTransfer.get(entry.transferId) ?? {}
-      bucket[ptyId] = snapshotSegments(entry.segments)
+      bucket[ptyId] = snapshotHeldSegments(entry.segments)
       drainedByTransfer.set(entry.transferId, bucket)
     } else {
       settleSegmentAcks(entry.segments, false)

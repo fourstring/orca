@@ -1,4 +1,5 @@
 import type { TerminalInputKind } from '../../../../../../shared/terminal/input/terminal-input-kind'
+import { optionalLatin1Arg } from '../../../../../../shared/terminal/input/terminal-binary-input'
 import type { PtyInputWriteQueue } from '../input/pty-input-write-queue-contract'
 import type { PtyPreconnectInputBuffer } from '../input/pty-preconnect-input-buffer'
 import type { IpcPtyTransportOptions, PtyTransport } from '../pty-transport-types'
@@ -20,16 +21,22 @@ type IpcPtyInputMethods = Pick<
 export function createIpcPtyInputMethods(deps: IpcPtyInputMethodDeps): IpcPtyInputMethods {
   const { opts, inputWriteQueue, preconnectInputBuffer, isDestroyed, isConnected, getPtyId } = deps
 
-  const sendInput: PtyTransport['sendInput'] = (data, inputKind) => {
+  const sendInput: PtyTransport['sendInput'] = (data, inputKind, encoding) => {
     const ptyId = getPtyId()
     if (!isDestroyed() && inputKind === 'driving') {
       opts.onDrivingInputAttempt?.(ptyId)
     }
     if (!isDestroyed() && preconnectInputBuffer?.isBuffering()) {
-      return preconnectInputBuffer.enqueue(data, 'ordinary', inputKind, opts.onPreconnectInput)
+      return preconnectInputBuffer.enqueue(
+        data,
+        'ordinary',
+        inputKind,
+        opts.onPreconnectInput,
+        ...optionalLatin1Arg(encoding)
+      )
     }
     return !isDestroyed() && isConnected() && ptyId
-      ? inputWriteQueue.enqueue(ptyId, data, inputKind)
+      ? inputWriteQueue.enqueue(ptyId, data, inputKind, ...optionalLatin1Arg(encoding))
       : false
   }
 

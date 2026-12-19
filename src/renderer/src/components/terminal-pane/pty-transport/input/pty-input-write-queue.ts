@@ -11,6 +11,10 @@ import {
 } from './pty-input-write-queue-contract'
 import type { TerminalInputKind } from '../../../../../../shared/terminal/input/terminal-input-kind'
 import {
+  optionalLatin1Arg,
+  type TerminalInputEncoding
+} from '../../../../../../shared/terminal/input/terminal-binary-input'
+import {
   coalescePendingSmallWrites,
   createAcceptedWriteRunner,
   drainHeldMultiChunkItem
@@ -85,7 +89,8 @@ export function createPtyInputWriteQueue(deps: PtyInputWriteQueueDeps): PtyInput
           deps.write(
             next.id,
             coalescePendingSmallWrites(next, firstPending, removePending),
-            next.inputKind
+            next.inputKind,
+            ...optionalLatin1Arg(next.encoding)
           )
           await yieldIfMorePending()
           continue
@@ -128,7 +133,7 @@ export function createPtyInputWriteQueue(deps: PtyInputWriteQueueDeps): PtyInput
           ? await acceptedRunner.run(() =>
               deps.writeAccepted ? deps.writeAccepted(id, chunk.value, inputKind) : false
             )
-          : (deps.write(id, chunk.value, inputKind), true)
+          : (deps.write(id, chunk.value, inputKind, ...optionalLatin1Arg(next.encoding)), true)
         if (generation !== writeGeneration || firstPending() !== next) {
           continue
         }
@@ -183,7 +188,8 @@ export function createPtyInputWriteQueue(deps: PtyInputWriteQueueDeps): PtyInput
     text: string,
     queryReply: boolean,
     inputKind: TerminalInputKind,
-    resolveAccepted?: PendingPtyInputWrite['resolveAccepted']
+    resolveAccepted?: PendingPtyInputWrite['resolveAccepted'],
+    encoding?: TerminalInputEncoding
   ): boolean {
     try {
       if (failedGeneration === generation) {
@@ -200,7 +206,15 @@ export function createPtyInputWriteQueue(deps: PtyInputWriteQueueDeps): PtyInput
         resolveAccepted?.(false)
         return false
       }
-      pending.push({ id, text, replyOnly, inputKind, tooLarge, resolveAccepted })
+      pending.push({
+        id,
+        text,
+        replyOnly,
+        inputKind,
+        ...(encoding === 'latin1' ? { encoding } : {}),
+        tooLarge,
+        resolveAccepted
+      })
       scheduleDrain()
       return true
     } catch {
@@ -210,8 +224,13 @@ export function createPtyInputWriteQueue(deps: PtyInputWriteQueueDeps): PtyInput
   }
 
   return {
-    enqueue(id: string, data: string, inputKind: TerminalInputKind): boolean {
-      return enqueueInput(id, data, false, inputKind)
+    enqueue(
+      id: string,
+      data: string,
+      inputKind: TerminalInputKind,
+      encoding?: TerminalInputEncoding
+    ): boolean {
+      return enqueueInput(id, data, false, inputKind, undefined, encoding)
     },
 
     enqueueQueryReply(id: string, data: string): boolean {

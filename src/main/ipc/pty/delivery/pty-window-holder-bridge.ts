@@ -1,3 +1,4 @@
+import { isAsciiOnlyTerminalInput } from '../../../../shared/terminal/input/terminal-binary-input'
 import type { HeldPtyInputSegment } from '../../../../shared/window-ownership/window-ownership-contracts'
 import type { PtyRendererDelivery } from '../session'
 
@@ -38,11 +39,15 @@ export function appendMainHeldPtyInput(
       last.onSettled === undefined &&
       segment.ackId === undefined &&
       segment.onSettled === undefined &&
-      last.inputKind === segment.inputKind
+      last.inputKind === segment.inputKind &&
+      last.encoding === segment.encoding &&
+      (last.encoding !== 'latin1' ||
+        isAsciiOnlyTerminalInput(last.data) === isAsciiOnlyTerminalInput(segment.data))
     ) {
       existing[existing.length - 1] = {
         data: last.data + segment.data,
-        inputKind: last.inputKind
+        inputKind: last.inputKind,
+        ...(last.encoding === 'latin1' ? { encoding: 'latin1' as const } : {})
       }
     } else {
       existing.push(segment)

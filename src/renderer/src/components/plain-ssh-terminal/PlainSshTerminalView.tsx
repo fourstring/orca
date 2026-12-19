@@ -164,11 +164,11 @@ export function PlainSshTerminalView({
       }),
       kittyKeyboardModes,
       sessionKey: `plain-ssh:${targetId}`,
-      sendInput: (data) => {
+      sendInput: (data, encoding) => {
         if (!sessionId) {
           return false
         }
-        api.write({ sessionId, data })
+        api.write(encoding === 'latin1' ? { sessionId, data, encoding } : { sessionId, data })
         return true
       },
       // Why: this xterm is the SSH session's only emulator, so remote programs wait on its replies.

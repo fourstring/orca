@@ -2,6 +2,7 @@ import { SessionInputClosedError } from '../protocol/daemon-errors'
 import type { Session } from './session'
 import type { SubprocessHandle } from './session-subprocess-handle'
 import type { CreateOrAttachOptions } from '../terminal-host/terminal-host-create-contract'
+import type { TerminalInputEncoding } from '../../../shared/terminal/input/terminal-binary-input'
 
 type SessionInputPath = {
   subprocess: SubprocessHandle
@@ -48,11 +49,19 @@ export function isSessionInputClosed(session: Session): boolean {
 }
 
 /** Dropping bytes a retired master cannot take would let every caller report delivery. */
-export function writeSessionInput(session: Session, data: string): void {
+export function writeSessionInput(
+  session: Session,
+  data: string,
+  encoding?: TerminalInputEncoding
+): void {
   if (isSessionInputClosed(session)) {
     throw new SessionInputClosedError(session.sessionId)
   }
-  session.write(data)
+  if (encoding === 'latin1') {
+    session.write(data, encoding)
+  } else {
+    session.write(data)
+  }
   // A native write failure during this call also retires the master.
   if (isSessionInputClosed(session)) {
     throw new SessionInputClosedError(session.sessionId)

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { lazyZodSchema } from '../schema/lazy-zod-schema'
 import { isTerminalInputKind } from '../terminal/input/terminal-input-kind'
+import { isTerminalInputEncoding } from '../terminal/input/terminal-binary-input'
 import type { BotFoldMove } from '../ui-chrome/bot-fold-carryover'
 import {
   decodeWindowOwnershipPayload,
@@ -66,7 +67,14 @@ const isBot = (v: unknown): v is BotFoldMove =>
   parseExactHostId(v.bot.hostId) !== null
 const isPay = (v: unknown): v is WindowOwnershipPayload => decodeWindowOwnershipPayload(v) !== null
 const isSegs = (v: unknown): v is HeldPtyInputSegment[] =>
-  Array.isArray(v) && v.every((x) => rec(x) && str(x.data) && isTerminalInputKind(x.inputKind))
+  Array.isArray(v) &&
+  v.every(
+    (x) =>
+      rec(x) &&
+      str(x.data) &&
+      isTerminalInputKind(x.inputKind) &&
+      (!('encoding' in x) || x.encoding === undefined || isTerminalInputEncoding(x.encoding))
+  )
 const cz = <T>(fn: (v: unknown) => v is T) => z.custom<T>(fn)
 
 const rowZ = () =>

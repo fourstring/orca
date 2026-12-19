@@ -28,6 +28,7 @@ import { workspaceOwnerKeys } from '@/lib/workspace/ownership/worktree-runtime-o
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../../shared/execution-host/execution-host'
 import { useWslHostStartCardReplacesPaneError } from '../pty-transport/recovery/wsl/use-wsl-host-stopped-pane'
 import { terminalPaneMenuAddToChat } from '../clipboard/terminal-pane-menu-copy-actions'
+import { resolveTerminalMenuAddToCurrentChat } from '../clipboard/terminal-current-chat-target'
 import { useDocumentDarkTheme } from '@/hooks/theme/use-document-dark-theme'
 import { useTranslate } from '@/i18n/use-translate'
 
@@ -144,6 +145,19 @@ export function TerminalPaneSurface({
   if (contextMenu.open && !hasOpenedContextMenu) {
     setHasOpenedContextMenu(true)
   }
+  const menuAddToChat = contextMenu.open
+    ? terminalPaneMenuAddToChat(contextMenu.menuPane, tabId, worktreeId)
+    : null
+  const menuAddToCurrentChat =
+    contextMenu.open && menuAddToChat
+      ? resolveTerminalMenuAddToCurrentChat({
+          pane: contextMenu.menuPane,
+          tabId,
+          worktreeId,
+          targetWorktreeId: menuAddToChat.worktreeId,
+          quote: menuAddToChat.quote
+        })
+      : null
 
   return (
     <>
@@ -239,11 +253,8 @@ export function TerminalPaneSurface({
               contextMenu.menuPaneId !== null && contextMenu.menuPaneId === expandedPaneId
             }
             onCopy={() => void contextMenu.onCopy()}
-            addToChat={
-              contextMenu.open
-                ? terminalPaneMenuAddToChat(contextMenu.menuPane, tabId, worktreeId)
-                : null
-            }
+            addToCurrentChat={menuAddToCurrentChat}
+            addToChat={menuAddToChat}
             onSelectAll={contextMenu.onSelectAll}
             onPaste={() => void contextMenu.onPaste()}
             onSplitRight={contextMenu.onSplitRight}

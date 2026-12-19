@@ -22,6 +22,8 @@ import { useTranslate } from '@/i18n/use-translate'
 import { toCodeClipboardText } from '@/lib/clipboard/clipboard-line-endings'
 import type { NativeChatContextMenuTarget } from './native-chat-context-menu-target'
 import type { NativeChatRewindSurface } from '../../messages/actions/use-native-chat-rewind-host'
+import { AddToChatSubmenu } from '../../selection-quotes/AddToChatMenu'
+import { formatNativeChatQuote } from '../../../../../../shared/native-chat/input/quotes/native-chat-quote-selection'
 
 function copyText(text: string): void {
   // Best-effort, as the row Copy buttons are: the clipboard can reject when unfocused.
@@ -32,24 +34,52 @@ function copyText(text: string): void {
 export function NativeChatContextMenuTargetItems({
   target,
   onQuote,
+  addToChatWorktreeId,
   rewind
 }: {
   target: NativeChatContextMenuTarget
   onQuote: (text: string) => void
+  /** Workspace whose chats can receive the selection via the "Add to chat" submenu. */
+  addToChatWorktreeId?: string | null
   rewind: NativeChatRewindSurface | undefined
 }): React.JSX.Element {
   const t = useTranslate()
-  const { quoteText, link, codeText, messageText, rewindItemId, slackPostedItemId, replyTo } =
-    target
+  const {
+    quoteText,
+    canQuoteCurrentChat,
+    link,
+    codeText,
+    messageText,
+    rewindItemId,
+    slackPostedItemId,
+    replyTo
+  } = target
   const slackMirror = useNativeChatSlackMirrorContext()
   const linkRows = link ? [link.primary, link.alternate, ...(link.secondaryActions ?? [])] : []
+  const hasQuotableSelection = Boolean(quoteText && (canQuoteCurrentChat || addToChatWorktreeId))
   return (
     <>
-      {quoteText ? (
-        <DropdownMenuItem onSelect={() => onQuote(quoteText)}>
-          <Quote />
-          {t('components.native-chat.addSelectionToChat', 'Add to chat')}
-        </DropdownMenuItem>
+      {hasQuotableSelection && quoteText ? (
+        <>
+          <DropdownMenuItem
+            disabled={!canQuoteCurrentChat}
+            onSelect={() => {
+              if (canQuoteCurrentChat) {
+                onQuote(quoteText)
+              }
+            }}
+          >
+            <Quote />
+            {t('components.native-chat.addSelectionToCurrentChat', 'Add to current chat')}
+          </DropdownMenuItem>
+          {addToChatWorktreeId ? (
+            <AddToChatSubmenu
+              worktreeId={addToChatWorktreeId}
+              quote={formatNativeChatQuote(quoteText)}
+              launchSource="native_chat"
+            />
+          ) : null}
+        </>
       ) : null}
       {linkRows.map((action) =>
         action ? (

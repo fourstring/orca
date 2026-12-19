@@ -1,8 +1,10 @@
 import {
   TERMINAL_STREAM_INPUT_FLAG_QUERY_REPLY,
+  TerminalStreamOpcode,
   decodeTerminalStreamText,
   type TerminalStreamFrame
 } from '../../../../../shared/terminal/stream/terminal-stream-protocol'
+import { decodeLatin1TerminalBytes } from '../../../../../shared/terminal/input/terminal-binary-input'
 import type { OrcaRuntimeService } from '../../../orca-runtime'
 import { isTerminalQueryReply } from '../../../../../shared/terminal/protocol/queries/terminal-query-reply'
 import { isTerminalInputLockedForClient, sendTerminalStreamInput } from './terminal-input-delivery'
@@ -43,7 +45,14 @@ export function handleMultiplexInputFrame(
   frame: TerminalStreamFrame
 ): void {
   const { runtime } = state
-  const text = decodeTerminalStreamText(frame.payload)
+  const encoding =
+    frame.opcode === TerminalStreamOpcode.BinaryInput ? ('latin1' as const) : undefined
+  const text =
+    encoding === 'latin1'
+      ? decodeLatin1TerminalBytes(frame.payload)
+      : decodeTerminalStreamText(frame.payload)
+  const isDuplicateQueryReply =
+    encoding !== 'latin1' && isSecondQueryReply(runtime, stream, frame, text)
   // Mobile already has the higher-priority floor, so a rejected desktop claim must not suppress later phone input.
   const inputClaimTail = stream.isMobile ? Promise.resolve(true) : stream.desktopClaimTail
   const inputSessionId = frame.seq > 0 ? stream.inputSessionId : null
@@ -51,11 +60,7 @@ export function handleMultiplexInputFrame(
   const arrivedAt = performance.now()
   // Mark policy-dropped locked/unclaimed input applied so replay cannot run it later; empty sequences fill abandoned slots.
   const deliver = async (): Promise<TerminalInputWriteOutcome> => {
-    if (
-      !text ||
-      isInputLocked(runtime, stream) ||
-      isSecondQueryReply(runtime, stream, frame, text)
-    ) {
+    if (!text || isInputLocked(runtime, stream) || isDuplicateQueryReply) {
       return 'applied'
     }
     const claimed = await inputClaimTail
@@ -68,6 +73,7 @@ export function handleMultiplexInputFrame(
       client: stream.client,
       isMobile: stream.isMobile,
       arrivedAt,
+      ...(encoding ? { encoding } : {}),
       // Ack only after provider handoff because clients delete their replay copy.
       requireWriteSettlement: sequenced
     })
@@ -81,11 +87,7 @@ export function handleMultiplexInputFrame(
         : 'delivery-unknown'
   }
   if (inputSessionId === null) {
-    if (
-      !text ||
-      isInputLocked(runtime, stream) ||
-      isSecondQueryReply(runtime, stream, frame, text)
-    ) {
+    if (!text || isInputLocked(runtime, stream) || isDuplicateQueryReply) {
       return
     }
     stream.unsequencedInputTail = stream.unsequencedInputTail.then(deliver).catch(() => undefined)

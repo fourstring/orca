@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { observePtyForeground } from '../../pty/process-retirement/pty-master-foreground-observation'
 import type * as pty from 'node-pty'
 import type { IPtyProvider, PtySpawnOptions } from '../pty/provider-contract'
+import type { TerminalInputEncoding } from '../../../shared/terminal/input/terminal-binary-input'
 import type { PtyProcessInfo } from '../pty/process-info'
 import type { PtySpawnResult } from '../pty/spawn-result'
 import {
@@ -94,13 +95,15 @@ export class LocalPtyProvider implements IPtyProvider {
   }
   getPtyAvailability = (id: string): boolean => this.hasPty(id)
 
-  write(id: string, data: string): boolean {
-    return writeLocalPty(id, data)
+  write(id: string, data: string, encoding?: TerminalInputEncoding): boolean {
+    return encoding === 'latin1' ? writeLocalPty(id, data, encoding) : writeLocalPty(id, data)
   }
 
   // In-process node-pty owns the write endpoint; its synchronous answer settles delivery.
-  writeWithSettlement(id: string, data: string): WriteSettlement {
-    return writeLocalPty(id, data) ? WRITE_ACCEPTED : writeRefused('provider_refused_write')
+  writeWithSettlement(id: string, data: string, encoding?: TerminalInputEncoding): WriteSettlement {
+    const written =
+      encoding === 'latin1' ? writeLocalPty(id, data, encoding) : writeLocalPty(id, data)
+    return written ? WRITE_ACCEPTED : writeRefused('provider_refused_write')
   }
   resize(id: string, cols: number, rows: number, cell?: PtyCellSize): void {
     resizeLocalPty(id, cols, rows, cell)

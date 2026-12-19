@@ -24209,6 +24209,8 @@
       },
       "dismissDeliveryNotice": "關閉",
       "editDeliveryNotice": "編輯",
+      "addSelectionToCurrentChat": "新增到目前聊天",
+      "noCurrentChatAvailable": "目前工作區沒有活躍的聊天",
       "addSelectionToChat": "新增到聊天",
       "messageNotSent": "訊息未傳送",
       "userMessage": {

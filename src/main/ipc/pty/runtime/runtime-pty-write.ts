@@ -13,6 +13,10 @@ import {
   isDrivingInputKind,
   type TerminalInputKind
 } from '../../../../shared/terminal/input/terminal-input-kind'
+import {
+  optionalLatin1Arg,
+  type TerminalInputEncoding
+} from '../../../../shared/terminal/input/terminal-binary-input'
 
 type RuntimeWriteDeps = Pick<PtyRuntimeControllerDeps, 'runtime' | 'pendingHeldInputWriteByPty'>
 
@@ -40,22 +44,24 @@ export function writePtyFromRuntimeController(
   deps: RuntimeWriteDeps,
   ptyId: string,
   data: string,
-  inputKind: TerminalInputKind
+  inputKind: TerminalInputKind,
+  options?: { encoding?: TerminalInputEncoding }
 ): boolean
 export function writePtyFromRuntimeController(
   deps: RuntimeWriteDeps,
   ptyId: string,
   data: string,
   inputKind: TerminalInputKind,
-  options: { waitForSettlement: true }
+  options: { waitForSettlement: true; encoding?: TerminalInputEncoding }
 ): WriteSettlement | Promise<WriteSettlement>
 export function writePtyFromRuntimeController(
   deps: RuntimeWriteDeps,
   ptyId: string,
   data: string,
   inputKind: TerminalInputKind,
-  options?: { waitForSettlement: true }
+  options?: { waitForSettlement?: true; encoding?: TerminalInputEncoding }
 ): boolean | WriteSettlement | Promise<WriteSettlement> {
+  const encodingArg = optionalLatin1Arg(options?.encoding)
   const observeAcceptedInput = (): void => {
     if (isDrivingInputKind(inputKind) && ptyOwnership.get(ptyId) === LOCAL_EXECUTION_HOST_ID) {
       deps.runtime?.observeClaudeTerminalEvidence?.(ptyId, { kind: 'input', data })
@@ -75,7 +81,7 @@ export function writePtyFromRuntimeController(
     }
     deps.runtime?.terminalRunFacts?.recordInput(ptyId, inputKind, data)
     try {
-      const result = provider.writeWithSettlement(ptyId, data)
+      const result = provider.writeWithSettlement(ptyId, data, ...encodingArg)
       const observe = (settlement: WriteSettlement): WriteSettlement => {
         if (settlement.outcome === 'accepted') {
           observeAcceptedInput()
@@ -97,7 +103,7 @@ export function writePtyFromRuntimeController(
     }
     deps.runtime?.terminalRunFacts?.recordInput(ptyId, inputKind, data)
     try {
-      const accepted = provider.write(ptyId, data) !== false
+      const accepted = provider.write(ptyId, data, ...encodingArg) !== false
       if (accepted) {
         observeAcceptedInput()
       }

@@ -21,6 +21,7 @@ import {
 import type { ProjectExecutionRuntimeResolution } from '../../../shared/execution-host/project-execution-runtime'
 import type { StartupCommandDelivery } from '../../../shared/agent-launch/startup/codex-startup-delivery'
 import type { TerminalInputKind } from '../../../shared/terminal/input/terminal-input-kind'
+import type { TerminalInputEncoding } from '../../../shared/terminal/input/terminal-binary-input'
 import type {
   TerminalLeafMoveRequest,
   TerminalLeafMoveResult
@@ -126,15 +127,24 @@ export const ptySessionControlApi = {
     request: PaneAttachRequest
   ): Promise<PaneAttachReply<Awaited<ReturnType<PtyApi['spawn']>>>> =>
     ipcRenderer.invoke('pty:attachPane', request),
-  write: (id: string, data: string, inputKind: TerminalInputKind): void => {
-    writePty({ id, data, inputKind })
+  write: (
+    id: string,
+    data: string,
+    inputKind: TerminalInputKind,
+    encoding?: TerminalInputEncoding
+  ): void => {
+    writePty(encoding === 'latin1' ? { id, data, inputKind, encoding } : { id, data, inputKind })
   },
   noteUserInput: (): void => sendPty('pty:noteUserInput'),
   writeAccepted: (
     id: string,
     data: string,
     inputKind: TerminalInputKind,
-    options?: { requireWriteSettlement?: true; requireStartupDialog?: string }
+    options?: {
+      requireWriteSettlement?: true
+      requireStartupDialog?: string
+      encoding?: TerminalInputEncoding
+    }
   ): Promise<boolean> => invokePty('pty:writeAccepted', { id, data, inputKind, ...options }),
   evaluateDraftHook: (
     id: string,

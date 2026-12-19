@@ -26,6 +26,10 @@ import { retireExitedLegacyAdapter, type ExitedLegacyVerdict } from './daemon-ro
 import { DaemonDrainedLegacyRetirement } from './daemon-router-drained-legacy'
 import type { WriteSettlement } from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
 import type { TerminalOscColorQueryReplyColors } from '../../../../shared/terminal/protocol/queries/terminal-osc-color-reply'
+import {
+  optionalLatin1Arg,
+  type TerminalInputEncoding
+} from '../../../../shared/terminal/input/terminal-binary-input'
 
 export class DaemonPtyRouter implements IPtyProvider {
   private current: DaemonPtyAdapter
@@ -168,17 +172,17 @@ export class DaemonPtyRouter implements IPtyProvider {
     return this.current.hasPty(id) || this.legacy.some((adapter) => adapter.hasPty(id))
   }
 
-  getPtyAvailability(id: string): boolean | null {
-    return this.adapterFor(id).getPtyAvailability(id)
-  }
+  getPtyAvailability = (id: string): boolean | null => this.adapterFor(id).getPtyAvailability(id)
+  probePtyLiveness = (id: string): Promise<boolean | null> => this.ownerResolver.probe(id)
 
-  async probePtyLiveness(id: string): Promise<boolean | null> {
-    return await this.ownerResolver.probe(id)
-  }
-
-  write = (id: string, data: string): boolean => this.adapterFor(id).write(id, data)
-  writeWithSettlement = (id: string, data: string): Promise<WriteSettlement> =>
-    this.adapterFor(id).writeWithSettlement(id, data)
+  write = (id: string, data: string, encoding?: TerminalInputEncoding): boolean =>
+    this.adapterFor(id).write(id, data, ...optionalLatin1Arg(encoding))
+  writeWithSettlement = (
+    id: string,
+    data: string,
+    encoding?: TerminalInputEncoding
+  ): Promise<WriteSettlement> =>
+    this.adapterFor(id).writeWithSettlement(id, data, ...optionalLatin1Arg(encoding))
   resize: IPtyProvider['resize'] = (id, cols, rows, cell) =>
     this.adapterFor(id).resize(id, cols, rows, cell)
   pauseProducer = (id: string): void => this.adapterFor(id).pauseProducer(id)
@@ -221,36 +225,20 @@ export class DaemonPtyRouter implements IPtyProvider {
     this.adapterFor(id).acknowledgeDataEvent(id, charCount)
   hasChildProcesses = (id: string): Promise<boolean> => this.adapterFor(id).hasChildProcesses(id)
 
-  async getForegroundProcess(id: string): Promise<string | null> {
-    return this.adapterFor(id).getForegroundProcess(id)
-  }
-
-  supportsForegroundObservation(id: string): boolean {
-    return this.targetInspection.supportsForegroundObservation(id)
-  }
-
-  async inspectProcess(
+  getForegroundProcess = (id: string): Promise<string | null> =>
+    this.adapterFor(id).getForegroundProcess(id)
+  supportsForegroundObservation = (id: string): boolean =>
+    this.targetInspection.supportsForegroundObservation(id)
+  inspectProcess = (
     id: string,
     options?: Parameters<DaemonPtyAdapter['inspectProcess']>[1]
-  ): Promise<PtyProcessInspection> {
-    return this.targetInspection.inspectProcess(id, options)
-  }
-
-  async confirmForegroundProcess(id: string): Promise<string | null> {
-    return this.adapterFor(id).confirmForegroundProcess(id)
-  }
-
-  async confirmShellForeground(id: string): Promise<boolean> {
-    return (await this.adapterFor(id).confirmShellForeground?.(id)) ?? false
-  }
-
-  async serialize(ids: string[]): Promise<string> {
-    return this.current.serialize(ids)
-  }
-
-  async revive(state: string): Promise<void> {
-    await this.current.revive(state)
-  }
+  ): Promise<PtyProcessInspection> => this.targetInspection.inspectProcess(id, options)
+  confirmForegroundProcess = (id: string): Promise<string | null> =>
+    this.adapterFor(id).confirmForegroundProcess(id)
+  confirmShellForeground = async (id: string): Promise<boolean> =>
+    (await this.adapterFor(id).confirmShellForeground?.(id)) ?? false
+  serialize = (ids: string[]): Promise<string> => this.current.serialize(ids)
+  revive = (state: string): Promise<void> => this.current.revive(state)
 
   async listProcesses(opts?: Parameters<IPtyProvider['listProcesses']>[0]) {
     // Only an established route skips owner resolution; everyone else keeps complete-inventory proof.
@@ -281,29 +269,16 @@ export class DaemonPtyRouter implements IPtyProvider {
   onData = (cb: (payload: DaemonPtyRouterDataEvent) => void): (() => void) =>
     this.subscriptions.onData(cb)
 
-  onBackgroundStreamEvent(callback: (payload: PtyBackgroundStreamEvent) => void): () => void {
-    return this.subscriptions.onBackgroundStreamEvent(callback)
-  }
-
-  onWriteUnavailable(callback: (payload: { id: string }) => void): () => void {
-    return this.subscriptions.onWriteUnavailable(callback)
-  }
-
-  onReplay(callback: (payload: { id: string; data: string }) => void): () => void {
-    return this.subscriptions.onReplay(callback)
-  }
-
-  onExit(callback: (payload: DaemonPtyRouterExitEvent) => void): () => void {
-    return this.subscriptions.onExit(callback)
-  }
-
-  ackColdRestore(sessionId: string): void {
-    this.adapterFor(sessionId).ackColdRestore(sessionId)
-  }
-
-  clearTombstone(sessionId: string): void {
-    this.adapterFor(sessionId).clearTombstone(sessionId)
-  }
+  onBackgroundStreamEvent = (callback: (payload: PtyBackgroundStreamEvent) => void): (() => void) =>
+    this.subscriptions.onBackgroundStreamEvent(callback)
+  onWriteUnavailable = (callback: (payload: { id: string }) => void): (() => void) =>
+    this.subscriptions.onWriteUnavailable(callback)
+  onReplay = (callback: (payload: { id: string; data: string }) => void): (() => void) =>
+    this.subscriptions.onReplay(callback)
+  onExit = (callback: (payload: DaemonPtyRouterExitEvent) => void): (() => void) =>
+    this.subscriptions.onExit(callback)
+  ackColdRestore = (sessionId: string): void => this.adapterFor(sessionId).ackColdRestore(sessionId)
+  clearTombstone = (sessionId: string): void => this.adapterFor(sessionId).clearTombstone(sessionId)
 
   async reconcileOnStartup(
     validWorktreeIds: Set<string>

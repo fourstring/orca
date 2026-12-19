@@ -19,6 +19,7 @@ import { PtyPreListenerEvents } from './pre-listener-events'
 import { ptyProcessNameIsSpawnFile } from './spawn-file-foreground-process'
 import { inspectSpawnFileWindowsChildProcesses } from './spawn-file-child-processes'
 import { runsOnWinpty, type ConptyStartupEvents } from './conpty-startup-input-reader'
+import { resolvePtyWriteBytes } from '../../../shared/terminal/input/terminal-binary-input'
 import { extractRustPtySubprocessMeta } from './rust-pty-subprocess-meta'
 
 export type DaemonPtyPhysicalOwner = ReturnType<typeof createDaemonPtyPhysicalOwner>
@@ -65,11 +66,10 @@ export function createDaemonPtySubprocessHandle(args: {
   let inputClosedNotified = false
   let inputClosedListener: ((reason: string) => void) | null = null
   const notifyInputClosed = (reason: string): void => {
-    if (dead || inputClosedNotified) {
-      return
+    if (!dead && !inputClosedNotified) {
+      inputClosedNotified = true
+      inputClosedListener?.(reason)
     }
-    inputClosedNotified = true
-    inputClosedListener?.(reason)
   }
   const failIo = (operation: 'write' | 'resize'): void => {
     ioFailed = true
@@ -189,12 +189,14 @@ export function createDaemonPtySubprocessHandle(args: {
     // Windows proves the agent pid on a full read; POSIX reads carry it in their evidence instead.
     foregroundAgent: () => (process.platform === 'win32' ? foreground.cachedAgent() : null),
     pendingForegroundRefresh: foreground.pendingForegroundRefresh,
-    write: (data) => {
-      if (dead || ioFailed || masterRetired) {
+    write: (data, encoding) => {
+      const payload =
+        dead || ioFailed || masterRetired ? null : resolvePtyWriteBytes(data, encoding)
+      if (payload === null) {
         return
       }
       try {
-        proc.write(data)
+        proc.write(payload)
       } catch {
         failIo('write')
       }
@@ -213,9 +215,7 @@ export function createDaemonPtySubprocessHandle(args: {
         }
       : {}),
     isInputClosed: () => dead || ioFailed || masterRetired,
-    onInputClosed: (cb) => {
-      inputClosedListener = cb
-    },
+    onInputClosed: (cb) => void (inputClosedListener = cb),
     resize: (cols, rows, cell) => {
       if (dead || ioFailed || masterRetired || !isValidPtySize(cols, rows)) {
         return

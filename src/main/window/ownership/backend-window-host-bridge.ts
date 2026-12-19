@@ -51,9 +51,12 @@ export type BackendWindowHostBridge = {
 }
 
 const strip = (segs: readonly MainHeldPtyInputSegment[]): HeldPtyInputSegment[] =>
-  segs.map(({ data, inputKind, ackId }) =>
-    ackId !== undefined ? { data, inputKind, ackId } : { data, inputKind }
-  )
+  segs.map(({ data, inputKind, encoding, ackId }) => ({
+    data,
+    inputKind,
+    ...(encoding === 'latin1' ? { encoding } : {}),
+    ...(ackId !== undefined ? { ackId } : {})
+  }))
 
 /** Main-side window-ownership bridge for backend mode. */
 export function createBackendWindowHostBridge(

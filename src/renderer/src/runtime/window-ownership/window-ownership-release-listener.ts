@@ -21,6 +21,7 @@ import {
   settleOwnershipHeldInputAck,
   takeOwnershipHeldInput
 } from './pty-ownership-release-hold'
+import { optionalLatin1Arg } from '../../../../shared/terminal/input/terminal-binary-input'
 
 // Bound renderer flush inside main's 1 s quiesce timeout so ownership:released still delivers heldInput.
 export const RENDERER_DRAFT_FLUSH_BUDGET_MS = 850
@@ -251,8 +252,18 @@ export function installWindowOwnershipReleaseListener(deps: {
     releasingWorkspacesByTransferId.delete(transferId)
     abortOwnershipReleaseHold(transferId, (ptyId, segment) =>
       segment.ackId !== undefined
-        ? window.api.pty.writeAccepted(ptyId, segment.data, segment.inputKind)
-        : window.api.pty.write(ptyId, segment.data, segment.inputKind)
+        ? window.api.pty.writeAccepted(
+            ptyId,
+            segment.data,
+            segment.inputKind,
+            segment.encoding === 'latin1' ? { encoding: 'latin1' } : undefined
+          )
+        : window.api.pty.write(
+            ptyId,
+            segment.data,
+            segment.inputKind,
+            ...optionalLatin1Arg(segment.encoding)
+          )
     )
   })
 

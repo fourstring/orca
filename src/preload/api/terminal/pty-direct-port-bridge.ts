@@ -1,4 +1,5 @@
 import type { TerminalInputKind } from '../../../shared/terminal/input/terminal-input-kind'
+import type { TerminalInputEncoding } from '../../../shared/terminal/input/terminal-binary-input'
 import { ipcRenderer } from 'electron'
 import { ORCA_DESKTOP_CORE_OWNER_IS_BACKEND as direct } from '../../../shared/backend/desktop-core-owner-switch'
 import {
@@ -36,6 +37,7 @@ export function writePty(payload: {
   id: string
   data: string
   inputKind: TerminalInputKind
+  encoding?: TerminalInputEncoding
 }): void {
   if (!direct) {
     ipcRenderer.send('pty:write', payload)

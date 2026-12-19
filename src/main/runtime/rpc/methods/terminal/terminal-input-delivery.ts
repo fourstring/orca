@@ -15,6 +15,7 @@ import {
   isTerminalInputTooLargeWithYield
 } from '../../../../../shared/terminal/input/terminal-input'
 import type { TerminalViewportClient } from './terminal-stream-types'
+import type { TerminalInputEncoding } from '../../../../../shared/terminal/input/terminal-binary-input'
 
 export function terminalInputSourceForClient(
   client: TerminalViewportClient | undefined,
@@ -127,6 +128,7 @@ export async function sendTerminalStreamInput(
     client: TerminalViewportClient | undefined
     isMobile: boolean
     arrivedAt?: number
+    encoding?: TerminalInputEncoding
     /** Waits for the provider's handoff; one that may have written is `failed`, not `rejected`. */
     requireWriteSettlement?: boolean
   }
@@ -141,6 +143,9 @@ export async function sendTerminalStreamInput(
       inputKind: 'driving',
       inputSource,
       arrivedAt: args.arrivedAt,
+      ...(args.encoding === 'latin1'
+        ? { encoding: 'latin1' as const, bypassPluginHooks: true as const }
+        : {}),
       ...settlement,
       ...(clientId
         ? {

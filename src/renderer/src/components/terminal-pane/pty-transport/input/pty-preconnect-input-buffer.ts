@@ -1,5 +1,9 @@
 import { CLIPBOARD_TEXT_MEASURE_YIELD_CODE_UNITS } from '../../../../../../shared/clipboard/clipboard-text'
 import type { TerminalInputKind } from '../../../../../../shared/terminal/input/terminal-input-kind'
+import {
+  isAsciiOnlyTerminalInput,
+  type TerminalInputEncoding
+} from '../../../../../../shared/terminal/input/terminal-binary-input'
 
 export const PTY_PRECONNECT_INPUT_MAX_ENTRIES = 1024
 // Budget retained paste across transport/handoff copies and up to 64 deferred splits, independently of the single-write ceiling.
@@ -12,6 +16,7 @@ export type PtyPreconnectInputEntry = {
   data: string
   kind: PtyPreconnectInputKind
   inputKind: TerminalInputKind
+  encoding?: TerminalInputEncoding
 }
 
 /** Lets the caller of an acknowledged write give it up; a held or journaled copy is then never sent. */
@@ -24,7 +29,11 @@ type BufferedInput = PtyPreconnectInputEntry & {
 
 export type PreconnectInputWriter = {
   isCurrent: () => boolean
-  sendInput: (data: string, inputKind: TerminalInputKind) => boolean
+  sendInput: (
+    data: string,
+    inputKind: TerminalInputKind,
+    encoding?: TerminalInputEncoding
+  ) => boolean
   sendInputImmediate: (data: string) => boolean
   sendInputAccepted?: (
     data: string,
@@ -45,7 +54,8 @@ export type PtyPreconnectInputBuffer = {
     data: string,
     kind: 'ordinary' | 'immediate',
     inputKind: TerminalInputKind,
-    onRetained?: (entry: PtyPreconnectInputEntry) => void
+    onRetained?: (entry: PtyPreconnectInputEntry) => void,
+    encoding?: TerminalInputEncoding
   ) => boolean
   enqueueAccepted: (
     data: string,
@@ -86,6 +96,9 @@ export function createPtyPreconnectInputBuffer(
       input.kind === 'ordinary' &&
       tail?.kind === 'ordinary' &&
       tail.inputKind === input.inputKind &&
+      (tail.encoding ?? 'utf8') === (input.encoding ?? 'utf8') &&
+      (input.encoding !== 'latin1' ||
+        isAsciiOnlyTerminalInput(tail.data) === isAsciiOnlyTerminalInput(input.data)) &&
       input.data.length <= PTY_PRECONNECT_INPUT_MAX_CODE_UNITS - pendingCodeUnits - activeCodeUnits
     ) {
       tail.data += input.data
@@ -108,11 +121,13 @@ export function createPtyPreconnectInputBuffer(
     kind: PtyPreconnectInputKind,
     inputKind: TerminalInputKind,
     resolve?: BufferedInput['resolve'],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    encoding?: TerminalInputEncoding
   ): BufferedInput => ({
     data,
     kind,
     inputKind,
+    ...(encoding === 'latin1' ? { encoding } : {}),
     ...(resolve ? { resolve } : {}),
     ...(signal ? { signal } : {})
   })
@@ -131,7 +146,12 @@ export function createPtyPreconnectInputBuffer(
     input: BufferedInput
   ): void => {
     try {
-      onRetained?.({ data: input.data, kind: input.kind, inputKind: input.inputKind })
+      onRetained?.({
+        data: input.data,
+        kind: input.kind,
+        inputKind: input.inputKind,
+        ...(input.encoding === 'latin1' ? { encoding: input.encoding } : {})
+      })
     } catch {
       // Handoff capture is advisory; a callback failure must not reject input admission.
     }
@@ -139,7 +159,9 @@ export function createPtyPreconnectInputBuffer(
 
   // Seeded entries already belong to predecessor handoff; do not report them back as newly typed.
   for (const entry of initialEntries) {
-    retain(createInput(entry.data, entry.kind, entry.inputKind))
+    retain(
+      createInput(entry.data, entry.kind, entry.inputKind, undefined, undefined, entry.encoding)
+    )
   }
   const clear = (): void => {
     const dropped = pending
@@ -216,7 +238,9 @@ export function createPtyPreconnectInputBuffer(
         const accepted =
           input.kind === 'immediate'
             ? writer.sendInputImmediate(input.data)
-            : writer.sendInput(input.data, input.inputKind)
+            : input.encoding === 'latin1'
+              ? writer.sendInput(input.data, input.inputKind, input.encoding)
+              : writer.sendInput(input.data, input.inputKind)
         if (!accepted) {
           clear()
           return
@@ -251,8 +275,8 @@ export function createPtyPreconnectInputBuffer(
   return {
     isBuffering: () => buffering,
     hasPendingInput: () => pending.length > 0 || activeAcceptedInput !== null,
-    enqueue(data, kind, inputKind, onRetained) {
-      const input = createInput(data, kind, inputKind)
+    enqueue(data, kind, inputKind, onRetained, encoding) {
+      const input = createInput(data, kind, inputKind, undefined, undefined, encoding)
       const retained = retain(input)
       if (retained) {
         notifyRetained(onRetained, input)

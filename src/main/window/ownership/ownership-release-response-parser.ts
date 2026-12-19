@@ -1,4 +1,5 @@
 import { isTerminalInputKind } from '../../../shared/terminal/input/terminal-input-kind'
+import { isTerminalInputEncoding } from '../../../shared/terminal/input/terminal-binary-input'
 import {
   OWNERSHIP_HELD_INPUT_SETTLED_CHANNEL,
   type HeldPtyInputSegment,
@@ -46,15 +47,22 @@ function parseSerializableHeldInputSegments(rawEntry: unknown): HeldPtyInputSegm
     if (!isPlainObject(item)) {
       continue
     }
-    const { data, inputKind, ackId } = item
-    if (typeof data !== 'string' || data.length === 0 || !isTerminalInputKind(inputKind)) {
+    const { data, inputKind, encoding, ackId } = item
+    if (
+      typeof data !== 'string' ||
+      data.length === 0 ||
+      !isTerminalInputKind(inputKind) ||
+      (encoding !== undefined && !isTerminalInputEncoding(encoding))
+    ) {
       continue
     }
-    if (typeof ackId === 'string' && ackId.length > 0) {
-      segments.push({ data, inputKind, ackId })
-    } else {
-      segments.push({ data, inputKind })
+    const segment: HeldPtyInputSegment = {
+      data,
+      inputKind,
+      ...(encoding === 'latin1' ? { encoding } : {}),
+      ...(typeof ackId === 'string' && ackId.length > 0 ? { ackId } : {})
     }
+    segments.push(segment)
   }
   return segments
 }
