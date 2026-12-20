@@ -1,6 +1,5 @@
 import type * as Monaco from 'monaco-editor'
 import type {
-  LspExternalDefinitionAllowance,
   LspPosition,
   LspRange,
   LspWorkspaceEdit
@@ -9,6 +8,12 @@ import type { HostRoute } from '../../../../runtime/rpc/targets/runtime-client-t
 import { hostRouteKey } from '../../../../runtime/lsp/lsp-runtime-client'
 import { isManagedDiffModelUri } from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
 import { normalizeLspUriForMatch } from './lsp-monaco-protocol-codec'
+
+export {
+  getLspExternalDefinitionAllowanceCache,
+  LspExternalDefinitionAllowanceCache,
+  resetLspExternalDefinitionAllowanceCacheForTesting
+} from './lsp-external-definition-allowance-cache'
 
 export type LspModelContext = {
   route: HostRoute
@@ -55,72 +60,6 @@ export type LspWorkspaceEditApplier = (params: LspWorkspaceEditApplyContext) => 
 export type LspModelContextEntry = {
   modelUri: string
   context: LspModelContext
-}
-
-function allowanceKey(executionHostId: string, filePath: string): string {
-  return `${executionHostId.trim().toLowerCase()}\0${normalizeLspUriForMatch(filePath)}`
-}
-
-export class LspExternalDefinitionAllowanceCache {
-  private readonly entries = new Map<string, LspExternalDefinitionAllowance>()
-
-  constructor(private readonly now: () => number = () => Date.now()) {}
-
-  recordAllowances(allowances: readonly LspExternalDefinitionAllowance[] | undefined): void {
-    if (!allowances || allowances.length === 0) {
-      return
-    }
-    const currentTime = this.now()
-    for (const allowance of allowances) {
-      if (allowance.expiresAt <= currentTime) {
-        continue
-      }
-      this.entries.set(allowanceKey(allowance.executionHostId, allowance.filePath), allowance)
-    }
-  }
-
-  getAllowance(executionHostId: string, filePath: string): LspExternalDefinitionAllowance | null {
-    const key = allowanceKey(executionHostId, filePath)
-    const entry = this.entries.get(key)
-    if (!entry) {
-      return null
-    }
-    if (entry.expiresAt <= this.now()) {
-      this.entries.delete(key)
-      return null
-    }
-    return entry
-  }
-
-  getAllAllowances(): LspExternalDefinitionAllowance[] {
-    this.pruneExpired()
-    return [...this.entries.values()]
-  }
-
-  pruneExpired(): void {
-    const currentTime = this.now()
-    for (const [key, entry] of this.entries) {
-      if (entry.expiresAt <= currentTime) {
-        this.entries.delete(key)
-      }
-    }
-  }
-
-  clear(): void {
-    this.entries.clear()
-  }
-}
-
-let sharedAllowanceCache: LspExternalDefinitionAllowanceCache | null = null
-
-export function getLspExternalDefinitionAllowanceCache(): LspExternalDefinitionAllowanceCache {
-  sharedAllowanceCache ??= new LspExternalDefinitionAllowanceCache()
-  return sharedAllowanceCache
-}
-
-export function resetLspExternalDefinitionAllowanceCacheForTesting(): void {
-  sharedAllowanceCache?.clear()
-  sharedAllowanceCache = null
 }
 
 /** Tracks models where LSP semantic tokens are active so lexical plugin syntax yields cleanly. */

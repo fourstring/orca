@@ -6,12 +6,14 @@ import { registerNavigationModelContext } from '@/lib/editor/navigation/monaco-c
 export function useMonacoNavigationModelContext(params: {
   mountedEditor: editor.IStandaloneCodeEditor | null
   modelUri: string
+  fileId?: string
   worktreeId: string | undefined
   filePath: string
   relativePath: string
   externalSource?: 'lsp-definition'
 }): void {
-  const { mountedEditor, modelUri, worktreeId, filePath, relativePath, externalSource } = params
+  const { mountedEditor, modelUri, fileId, worktreeId, filePath, relativePath, externalSource } =
+    params
   useEffect(() => {
     if (!mountedEditor || !worktreeId) {
       return
@@ -20,6 +22,7 @@ export function useMonacoNavigationModelContext(params: {
       const model = mountedEditor.getModel()
       return model
         ? registerNavigationModelContext(model.uri.toString(), {
+            ...(fileId ? { fileId } : {}),
             worktreeId,
             filePath,
             relativePath,
@@ -36,5 +39,5 @@ export function useMonacoNavigationModelContext(params: {
       modelSub.dispose()
       unregister()
     }
-  }, [mountedEditor, modelUri, worktreeId, filePath, relativePath, externalSource])
+  }, [mountedEditor, modelUri, fileId, worktreeId, filePath, relativePath, externalSource])
 }

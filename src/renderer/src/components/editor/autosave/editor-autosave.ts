@@ -10,6 +10,13 @@ import {
 import { clampNumber } from '@/lib/terminal/appearance/terminal-theme'
 import { isAutosavePausedForNonUtf8File } from './editor-non-utf8-autosave-pause'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
+import type {
+  EditorCommittedSaveReceipt,
+  EditorSaveFileOutcome,
+  PreWriteLspSnapshot
+} from '../save/queue/editor-save-receipt'
+
+export type { EditorCommittedSaveReceipt, EditorSaveFileOutcome, PreWriteLspSnapshot }
 
 export const ORCA_EDITOR_QUIESCE_FILE_SAVES_EVENT = 'orca:editor-quiesce-file-saves'
 export const ORCA_EDITOR_EXTERNAL_FILE_CHANGE_EVENT = 'orca:editor-external-file-change'
@@ -62,6 +69,10 @@ export type EditorSaveFileTarget = {
   overwrite?: true
   /** Only the user's confirmation to replace a non-UTF-8 file's unreadable characters sets this. */
   convertToUtf8?: true
+  /** Optional pre-write LSP snapshot hook bound to the initiating editor attachment. */
+  capturePreWriteLspSnapshot?: () => PreWriteLspSnapshot | null
+  /** Optional receipt callback invoked only when a disk write actually commits. */
+  onCommitted?: (receipt: EditorCommittedSaveReceipt) => void
 }
 
 export type EditorSaveAndCloseDetail = {
@@ -73,7 +84,7 @@ export type EditorSaveAndCloseDetail = {
 
 export type EditorSaveFileDetail = EditorSaveFileTarget & {
   claim: () => void
-  resolve: () => void
+  resolve: (outcome?: EditorSaveFileOutcome) => void
   reject: (reason: string | Error) => void
 }
 
@@ -211,8 +222,10 @@ export async function requestEditorSaveQuiesce(
   return release
 }
 
-export async function requestEditorFileSave(target: EditorSaveFileTarget): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
+export async function requestEditorFileSave(
+  target: EditorSaveFileTarget
+): Promise<EditorSaveFileOutcome> {
+  return await new Promise<EditorSaveFileOutcome>((resolve, reject) => {
     let claimed = false
     window.dispatchEvent(
       new CustomEvent<EditorSaveFileDetail>(ORCA_EDITOR_SAVE_FILE_EVENT, {
@@ -221,7 +234,7 @@ export async function requestEditorFileSave(target: EditorSaveFileTarget): Promi
           claim: () => {
             claimed = true
           },
-          resolve,
+          resolve: (outcome) => resolve(outcome ?? { committed: true }),
           reject: (reason) => reject(reason instanceof Error ? reason : new Error(reason))
         }
       })

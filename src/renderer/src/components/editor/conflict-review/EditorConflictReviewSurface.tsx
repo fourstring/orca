@@ -5,6 +5,7 @@ import { detectLanguage } from '../../../../../shared/editor-language/editor-lan
 import { joinGitFilePath } from '@/lib/path'
 import { useAppStore } from '@/store/index'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
+import type { EditorSaveCallOptions } from '../save/queue/editor-save-receipt'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import type { PendingEditorReveal } from '@/store/slices/editor/types/pending-editor-reveal'
 import type { GitStatusEntry } from '../../../../../shared/git/status/git-status-types'
@@ -50,7 +51,11 @@ export function EditorConflictReviewSurface({
     viewStateId: string
   ) => EditorConflictNavigation | undefined
   handleContentChangeForFile: (file: OpenFile, content: string) => void
-  handleSaveForFile: (file: OpenFile, content: string) => Promise<boolean>
+  handleSaveForFile: (
+    file: OpenFile,
+    content: string,
+    options?: EditorSaveCallOptions
+  ) => Promise<boolean>
   reloadContent: (file: OpenFile, options?: ReloadContentOptions) => void
 }): React.JSX.Element {
   const t = useTranslate()
@@ -229,7 +234,11 @@ export function EditorConflictReviewSurface({
             onContentChange={
               readOnly ? () => {} : (content) => handleContentChangeForFile(contentFile, content)
             }
-            onSave={readOnly ? () => false : (content) => handleSaveForFile(contentFile, content)}
+            onSave={
+              readOnly
+                ? () => false
+                : (content, options) => handleSaveForFile(contentFile, content, options)
+            }
             worktreeId={recordView?.worktreeId ?? contentFile.worktreeId}
             markdownAnnotationsEnabled={false}
             conflictDecorationsEnabled={contentFile.conflict?.conflictStatus === 'unresolved'}

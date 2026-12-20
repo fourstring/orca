@@ -32,7 +32,7 @@ const NOT_SAVED_MESSAGE = "The file wasn't saved. Try saving again."
 
 export function attachEditorAutosaveController(store: AppStoreApi): () => void {
   const saveQueue = createEditorSaveQueue(store)
-  const { queueSave, settleFileSaves, holdAutoSave, syncAutoSave } = saveQueue
+  const { queueSave, queueSaveWithOutcome, settleFileSaves, holdAutoSave, syncAutoSave } = saveQueue
 
   const { handleSaveDirtyFiles, handlePrepareHotExit } = createEditorRestartSaveHandlers({
     store,
@@ -57,9 +57,9 @@ export function attachEditorAutosaveController(store: AppStoreApi): () => void {
     // Bytes custom editors keep their edits outside editorDrafts; the queue writes those.
     if (draft !== undefined || hasEditorBytesDraft(fileId)) {
       try {
-        // Close only after a written result so refusals retain the tab and edits.
+        // Close only after a written or skipped (already clean/discarded) result so refusals retain edits.
         const result = await queueSave(file, draft ?? '')
-        if (result !== 'written') {
+        if (result !== 'written' && result !== 'skipped') {
           onNotClosed?.(result === 'failed' ? 'not-saved' : result)
           return
         }
@@ -85,7 +85,7 @@ export function attachEditorAutosaveController(store: AppStoreApi): () => void {
       detail.claim()
       const file = store.getState().openFiles.find((openFile) => openFile.id === detail.fileId)
       if (!file) {
-        detail.resolve()
+        detail.resolve({ committed: false })
         return
       }
       if (file.pendingOwnerMigration === true) {
@@ -97,23 +97,29 @@ export function attachEditorAutosaveController(store: AppStoreApi): () => void {
 
       const content = store.getState().editorDrafts[file.id] ?? detail.fallbackContent
       if (content === undefined && !hasEditorBytesDraft(file.id)) {
-        detail.resolve()
+        detail.resolve({ committed: false })
         return
       }
 
       const trigger = detail.overwrite ? 'overwrite' : detail.convertToUtf8 ? 'convert' : 'user'
-      const result = await queueSave(file, content ?? '', trigger)
-      if (result !== 'written') {
+      const outcome = await queueSaveWithOutcome(file, content ?? '', trigger, {
+        capturePreWriteLspSnapshot: detail.capturePreWriteLspSnapshot
+      })
+      if (outcome.status === 'skipped') {
+        detail.resolve({ committed: false })
+        return
+      }
+      if (outcome.status !== 'written') {
         detail.reject(
-          result === 'blocked-stale'
+          outcome.status === 'blocked-stale'
             ? EDITOR_STALE_SAVE_MESSAGE
-            : result === 'not-utf8'
+            : outcome.status === 'not-utf8'
               ? EDITOR_NOT_UTF8_SAVE_MESSAGE
               : NOT_SAVED_MESSAGE
         )
         return
       }
-      detail.resolve()
+      detail.resolve({ committed: true, ...(outcome.receipt ? { receipt: outcome.receipt } : {}) })
     } catch (error) {
       // Why pass Errors whole: a plugin's denial must reach the toast with its reason.
       detail.reject(error instanceof Error ? error : String(error))

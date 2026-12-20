@@ -67,6 +67,21 @@ export function mayShareEditorBackingFile(candidate: OpenFile, file: OpenFile): 
   )
 }
 
+export function isExternalLspDefinitionFile(
+  file: Pick<OpenFile, 'readOnly' | 'lspExternalDefinitionToken'>
+): boolean {
+  return file.readOnly === true && Boolean(file.lspExternalDefinitionToken)
+}
+
+export function buildExternalLspDefinitionFileId(
+  filePath: string,
+  worktreeId: string,
+  runtimeEnvironmentId: string | null | undefined
+): string {
+  const runtimeKey = runtimeOwnerKey(runtimeEnvironmentId) ?? 'local'
+  return `lsp-external:${encodeURIComponent(worktreeId)}:${encodeURIComponent(runtimeKey)}:${encodeURIComponent(filePath)}`
+}
+
 export function findReusableEditorFile(
   state: AppState,
   file: Pick<
@@ -77,6 +92,8 @@ export function findReusableEditorFile(
     | 'externalSshTargetId'
     | 'terminalArtifactGrantId'
     | 'operationProvenance'
+    | 'readOnly'
+    | 'lspExternalDefinitionToken'
   >,
   runtimeEnvironmentId: string | null | undefined,
   modes?: readonly OpenFile['mode'][],
@@ -89,11 +106,13 @@ export function findReusableEditorFile(
   const fileWindowsKey = isWindowsAbsolutePathLike(file.filePath)
     ? editorBufferPathKey(file.filePath, true)
     : undefined
+  const wantExternalLsp = isExternalLspDefinitionFile(file)
   let pathSpellingMatch: OpenFile | undefined
   const exact = state.openFiles.find((open) => {
     if (
       !matchesEditorMode(open, modes) ||
-      !isSameEditorOwner(open, file.worktreeId, runtimeEnvironmentId)
+      !isSameEditorOwner(open, file.worktreeId, runtimeEnvironmentId) ||
+      isExternalLspDefinitionFile(open) !== wantExternalLsp
     ) {
       return false
     }
@@ -266,16 +285,22 @@ export function resolveEditorFileIdForOwner(
   filePath: string,
   worktreeId: string,
   runtimeEnvironmentId: string | null | undefined,
-  modes?: readonly OpenFile['mode'][]
+  modes?: readonly OpenFile['mode'][],
+  options?: { externalLspDefinition?: boolean }
 ): string {
+  const wantExternalLsp = options?.externalLspDefinition === true
   const existing = state.openFiles.find(
     (file) =>
       file.filePath === filePath &&
       matchesEditorMode(file, modes) &&
-      isSameEditorOwner(file, worktreeId, runtimeEnvironmentId)
+      isSameEditorOwner(file, worktreeId, runtimeEnvironmentId) &&
+      isExternalLspDefinitionFile(file) === wantExternalLsp
   )
   if (existing) {
     return existing.id
+  }
+  if (wantExternalLsp) {
+    return buildExternalLspDefinitionFileId(filePath, worktreeId, runtimeEnvironmentId)
   }
   // Why: restore always names a server's file by its owned id; minting it on first open avoids a rename (and remount) at restart.
   if (runtimeOwnerKey(runtimeEnvironmentId) !== null) {

@@ -62,6 +62,9 @@ export function getEditorModelOwnerKey(
   const ownerKey =
     resolvedEditorModelOwnerKey(owner) ??
     JSON.stringify([owner.environmentId, 'unresolved', file.worktreeId, file.id])
+  if (file.readOnly === true && Boolean(file.lspExternalDefinitionToken)) {
+    return JSON.stringify(['lsp-external', ownerKey, file.worktreeId, file.id])
+  }
   const recordId = state.editorBufferIdOf?.[file.id]
   // Detached records need separate models from their file’s other record; retain host ownership to isolate identical record IDs across hosts.
   return recordId !== undefined && isDetachedEditorBufferId(recordId)

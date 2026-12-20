@@ -9,10 +9,10 @@ import {
   computeArbitratedContentChanges,
   createArbitratedEntry,
   createArbitratedLiveContext,
+  dispatchArbitratedSave,
   makeArbitratedDocumentKey,
   refreshSyncedViewsAfterPublish,
   releaseModelContextRegistration,
-  resolveArbitratedSavePlan,
   retainModelContextRegistration,
   selectNextAuthoritativeView,
   shouldPromotePrimaryViewOnAttach,
@@ -26,6 +26,9 @@ export type { LspModeARole }
 export type LspSaveSnapshot = {
   text: string
   version: number
+  filePath?: string
+  captureCurrent?: () => { text: string; version: number } | null
+  notifySave?: (text?: string, options?: LspNotifySaveOptions) => void
 }
 
 export type LspNotifySaveOptions = {
@@ -209,43 +212,35 @@ export class LspDocumentSyncArbiter {
 
     const willDisposeSub = model.onWillDispose(dispose)
 
+    const isAttachmentActive = (): boolean =>
+      !disposed && !model.isDisposed() && this.entries.get(key) === activeEntry
+    const captureCurrent = (): { text: string; version: number } | null =>
+      isAttachmentActive() ? { text: model.getValue(), version: activeEntry.version } : null
+    const notifySave = (text?: string, options?: LspNotifySaveOptions): void => {
+      if (!isAttachmentActive()) {
+        return
+      }
+      dispatchArbitratedSave({
+        entry: activeEntry,
+        viewRecord,
+        model,
+        client,
+        publishFullChange: (savedText) =>
+          this.publishChange(activeEntry, [{ text: savedText }], savedText, viewId),
+        text,
+        isAsyncSnapshot: options?.isAsyncSnapshot,
+        savedVersion: options?.savedVersion
+      })
+    }
+
     return {
-      captureSaveSnapshot: () =>
-        disposed || model.isDisposed() || this.entries.get(key) !== activeEntry
-          ? null
-          : { text: model.getValue(), version: activeEntry.version },
-      notifySave: (text?: string, options?: LspNotifySaveOptions) => {
-        if (disposed || model.isDisposed() || this.entries.get(key) !== activeEntry) {
-          return
-        }
-        const modelText = model.getValue()
-        const savedText = text ?? modelText
-        const plan = resolveArbitratedSavePlan({
-          entry: activeEntry,
-          modelText,
-          savedText,
-          isAsyncSnapshot: options?.isAsyncSnapshot,
-          savedVersion: options?.savedVersion
-        })
-        if (!plan.staleSnapshot) {
-          viewRecord.hasEdited = false
-          activeEntry.authoritativeViewId = viewId
-          if (plan.needsFullChange) {
-            this.publishChange(activeEntry, [{ text: savedText }], savedText, viewId)
-          }
-        }
-        const includeSavedVersion = plan.staleSnapshot || options?.savedVersion !== undefined
-        void client
-          .syncDocument(activeEntry.route, {
-            ...activeEntry.scope,
-            documentUri: activeEntry.documentUri,
-            syncKind: 'save',
-            version: plan.committedVersion,
-            ...(includeSavedVersion ? { savedVersion: plan.committedVersion } : {}),
-            text: savedText
-          })
-          .catch(() => undefined)
+      captureSaveSnapshot: () => {
+        const current = captureCurrent()
+        return current
+          ? { ...current, filePath: activeEntry.scope.filePath, captureCurrent, notifySave }
+          : null
       },
+      notifySave,
       getSyncedVersion: () => activeEntry.version,
       dispose
     }

@@ -9,7 +9,6 @@ import {
 import {
   getLspDocumentSyncArbiter,
   type LspArbitratedDocumentAttachment,
-  type LspNotifySaveOptions,
   type LspSaveSnapshot
 } from '@/lib/editor/lsp/document-sync/lsp-document-sync-arbiter'
 import {
@@ -40,7 +39,6 @@ export function useDiffSectionLspProjection(params: {
   isSurfaceVisible?: boolean
 }): {
   captureSaveSnapshot: () => LspSaveSnapshot | null
-  notifySave: (text?: string, options?: LspNotifySaveOptions) => void
 } {
   const {
     containerRef,
@@ -257,9 +255,6 @@ export function useDiffSectionLspProjection(params: {
     (): LspSaveSnapshot | null => modeAAttachmentRef.current?.captureSaveSnapshot() ?? null,
     []
   )
-  const notifySave = useCallback((text?: string, options?: LspNotifySaveOptions) => {
-    modeAAttachmentRef.current?.notifySave(text, options)
-  }, [])
 
-  return { captureSaveSnapshot, notifySave }
+  return { captureSaveSnapshot }
 }

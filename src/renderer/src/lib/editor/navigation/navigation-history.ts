@@ -1,3 +1,4 @@
+import type { HostRoute } from '@/runtime/rpc/targets/runtime-client-target'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import type { OpenFilePathRekey } from '@/store/slices/editor/types/open-file-path-rekey'
 import { areSameFilePaths } from './same-file-paths'
@@ -15,6 +16,10 @@ export type EditorNavigationLocation = {
   diffSide?: 'original' | 'modified'
   /** Preserves read-only external library origin across Back/Close/Forward history. */
   externalSource?: 'lsp-definition'
+  /** Client route execution host (`route.at`) for external definitions so SSH/remote routes never collide. */
+  executionHostId?: HostRoute['at']
+  /** Pairing generation captured when an external remote LSP location was recorded. */
+  runtimePairingRevision?: number
 }
 
 const MAX_HISTORY_ENTRIES = 60
@@ -32,7 +37,10 @@ function isSameLocationTarget(a: EditorNavigationLocation, b: EditorNavigationLo
     areSameFilePaths(a.filePath, b.filePath) &&
     (a.mode ?? 'edit') === (b.mode ?? 'edit') &&
     (a.diffSide ?? 'modified') === (b.diffSide ?? 'modified') &&
-    (a.externalSource ?? null) === (b.externalSource ?? null)
+    (a.externalSource ?? null) === (b.externalSource ?? null) &&
+    (a.runtimeEnvironmentId ?? null) === (b.runtimeEnvironmentId ?? null) &&
+    (a.executionHostId ?? null) === (b.executionHostId ?? null) &&
+    (a.runtimePairingRevision ?? null) === (b.runtimePairingRevision ?? null)
   )
 }
 

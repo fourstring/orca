@@ -28,6 +28,7 @@ import {
   useMarkdownDocumentWatchRefresh
 } from './use-markdown-document-watch-refresh'
 import { appStoreActions } from '@/store/actions'
+import type { EditorSaveCallOptions } from '../../save/queue/editor-save-receipt'
 
 type OpenMarkdownDocumentOptions = {
   anchor?: string | null
@@ -35,10 +36,11 @@ type OpenMarkdownDocumentOptions = {
 
 export async function saveMarkdownAndRefreshDocuments(
   content: string,
-  save: (content: string) => Promise<boolean>,
-  refresh: () => Promise<void>
+  save: (content: string, options?: EditorSaveCallOptions) => Promise<boolean>,
+  refresh: () => Promise<void>,
+  options?: EditorSaveCallOptions
 ): Promise<boolean> {
-  const didSave = await save(content)
+  const didSave = await save(content, options)
   if (!didSave) {
     return false
   }
@@ -60,14 +62,14 @@ type UseMarkdownDocumentsResult = {
       options?: OpenMarkdownDocumentOptions
     ) => Promise<void>
   }
-  mdSave: (content: string) => Promise<boolean>
+  mdSave: (content: string, options?: EditorSaveCallOptions) => Promise<boolean>
 }
 
 export function useMarkdownDocuments(
   activeFile: OpenFile,
   isMarkdown: boolean,
   viewMode: MarkdownViewMode,
-  onSave: (content: string) => Promise<boolean>
+  onSave: (content: string, options?: EditorSaveCallOptions) => Promise<boolean>
 ): UseMarkdownDocumentsResult {
   const worktreeId = activeFile.worktreeId
   // PTY metadata churn must not wake every document-link controller unless the routing path changed.
@@ -287,16 +289,21 @@ export function useMarkdownDocuments(
   )
 
   const mdSave = useCallback(
-    (content: string) =>
-      saveMarkdownAndRefreshDocuments(content, onSave, async () => {
-        const relativePath = worktreePath
-          ? relativePathInsideRoot(worktreePath, activeFile.filePath)
-          : null
-        // Saving a listed document cannot change membership; only a new one needs a listing.
-        if (relativePath === null || !isListed(relativePath)) {
-          await refreshMarkdownDocuments(true)
-        }
-      }),
+    (content: string, options?: EditorSaveCallOptions) =>
+      saveMarkdownAndRefreshDocuments(
+        content,
+        onSave,
+        async () => {
+          const relativePath = worktreePath
+            ? relativePathInsideRoot(worktreePath, activeFile.filePath)
+            : null
+          // Saving a listed document cannot change membership; only a new one needs a listing.
+          if (relativePath === null || !isListed(relativePath)) {
+            await refreshMarkdownDocuments(true)
+          }
+        },
+        options
+      ),
     [activeFile.filePath, isListed, onSave, refreshMarkdownDocuments, worktreePath]
   )
 

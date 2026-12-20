@@ -230,7 +230,8 @@ export function createFakeLspClient(
   onRequest?: (
     params: LspRequestParams,
     options?: LspRequestCallOptions
-  ) => Promise<LspRequestResult> | LspRequestResult
+  ) => Promise<LspRequestResult> | LspRequestResult,
+  options?: { supportsStaleSaveVersion?: (route: HostRoute) => boolean | null }
 ) {
   let sessions: LspSessionStatusSnapshot[] = []
   const sessionListeners = new Set<() => void>()
@@ -301,6 +302,7 @@ export function createFakeLspClient(
     onLogMessage: (l) => addListener((ev, r) => ev.type === 'logMessage' && l(ev, r)),
     getSessionsForScope: () => sessions,
     subscribeSessions: (l) => (sessionListeners.add(l), () => void sessionListeners.delete(l)),
+    supportsStaleSaveVersion: options?.supportsStaleSaveVersion ?? (() => true),
     dispose: vi.fn()
   }
 

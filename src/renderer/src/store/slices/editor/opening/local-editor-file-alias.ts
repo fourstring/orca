@@ -30,7 +30,8 @@ export function indexEditorFileAlias(index: EditorFileAliasIndex, file: OpenFile
   if (
     file.mode !== 'edit' ||
     runtimeOwnerKey(file.runtimeEnvironmentId) !== null ||
-    file.externalSshTargetId
+    file.externalSshTargetId ||
+    file.lspExternalDefinitionToken
   ) {
     return
   }
@@ -72,6 +73,7 @@ export function isLocalEditorFile(state: AppState, file: FileToOpen): boolean {
     file.mode === 'edit' &&
     !file.externalSshTargetId &&
     !file.terminalArtifactGrantId &&
+    !file.lspExternalDefinitionToken &&
     runtimeOwnerKey(file.runtimeEnvironmentId) === null &&
     runtimeOwnerKey(route?.runtimeEnvironmentId) === null &&
     (!route?.executionHostId || route.executionHostId === LOCAL_EXECUTION_HOST_ID) &&

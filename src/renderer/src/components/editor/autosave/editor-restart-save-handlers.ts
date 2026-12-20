@@ -70,7 +70,7 @@ export function createEditorRestartSaveHandlers({
           return queueSave(file, content, 'restart')
         })
       )
-      if (results.some((result) => result !== 'written')) {
+      if (results.some((result) => result !== 'written' && result !== 'skipped')) {
         detail.reject('Some unsaved files were not saved. Review them before restarting.')
         return
       }

@@ -4,6 +4,7 @@ import type { WorkspaceResource } from '@/lib/workspace/ownership/workspace-copy
 import type { Dispatch, MutableRefObject, ReactNode, SetStateAction } from 'react'
 import type { editor as monacoEditor } from 'monaco-editor'
 import type { DecoratedDiffComment } from '../../../diff-comments/decorated-diff-comment'
+import type { EditorSaveCallOptions } from '../../save/queue/editor-save-receipt'
 import type { DiffSection } from './diff-section-types'
 import type { EditorLineEnding } from '../../../../../../shared/editor/saving/editor-end-of-line'
 import {
@@ -257,6 +258,6 @@ export type DiffSectionItemProps = {
   modifiedEditorsRef: MutableRefObject<Map<number, monacoEditor.IStandaloneCodeEditor>>
   /** `overwrite` comes only from the section's conflict bar. */
   handleSectionSaveRef: MutableRefObject<
-    (index: number, mode?: 'overwrite') => Promise<boolean | void>
+    (index: number, mode?: 'overwrite', options?: EditorSaveCallOptions) => Promise<boolean | void>
   >
 }

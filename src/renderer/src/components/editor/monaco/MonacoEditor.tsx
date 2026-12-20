@@ -106,11 +106,12 @@ export default function MonacoEditor({
     const file = state.openFiles && firstOpenFileById(state.openFiles, fileId)
     return file ? getEditorModelOwnerKey(file, state) : unownedModelOwnerKey
   })
-  const externalSource = useAppStoreKey('openFiles', (openFiles) =>
-    openFiles && firstOpenFileById(openFiles, fileId)?.lspExternalDefinitionToken
+  const externalSource = useAppStoreKey('openFiles', (openFiles) => {
+    const openFile = openFiles && firstOpenFileById(openFiles, fileId)
+    return openFile?.readOnly === true && openFile.lspExternalDefinitionToken
       ? ('lsp-definition' as const)
       : undefined
-  )
+  })
   const modelUri = useMemo(
     () => toEditorModelUri(filePath, modelOwnerKey),
     [filePath, modelOwnerKey]
@@ -118,6 +119,7 @@ export default function MonacoEditor({
   useMonacoNavigationModelContext({
     mountedEditor,
     modelUri,
+    fileId,
     worktreeId,
     filePath,
     relativePath,
@@ -128,27 +130,25 @@ export default function MonacoEditor({
   useNewModelLineEnding(mountedEditor, modelUri, fileId, language)
   // The React wrapper skips first post-remount value sync; reconcile retained models from live contentRef, never the possibly stale lastSyncedContentRef.
   const contentRef = useRef(content)
-  const { captureSaveSnapshot: captureLspSaveSnapshot, notifySave: notifyLspSave } =
-    useMonacoLspAttachment({
-      mountedEditor,
-      fileId,
-      filePath,
-      coreLanguage,
-      worktreeId,
-      passiveMirror,
-      liveTail
-    })
+  const { captureSaveSnapshot: captureLspSaveSnapshot } = useMonacoLspAttachment({
+    mountedEditor,
+    fileId,
+    filePath,
+    coreLanguage,
+    worktreeId,
+    passiveMirror,
+    liveTail
+  })
   const handleSave = useCallback(
     (diskContent: string) => {
       void runLspAwareEditorSave({
         diskContent,
         getModel: () => editorRef.current?.getModel(),
         captureSaveSnapshot: captureLspSaveSnapshot,
-        notifySave: notifyLspSave,
         onSave
       })
     },
-    [captureLspSaveSnapshot, notifyLspSave, onSave]
+    [captureLspSaveSnapshot, onSave]
   )
   // Refresh before this component's later layout effects and paint so sync bridges and event handlers read current props.
   useLayoutEffect(() => {

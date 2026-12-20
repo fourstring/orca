@@ -1,8 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { LSP_STALE_SAVE_VERSION_RUNTIME_CAPABILITY } from '../../../../shared/lsp/lsp-runtime-capabilities'
+import { RUNTIME_CAPABILITIES } from '../../../../shared/remote-runtime/protocol/protocol-version'
 import type {
   LspDiagnostic,
   LspSessionStatusSnapshot
 } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import { LspDocumentSyncArbiter } from '../../lib/editor/lsp/document-sync/lsp-document-sync-arbiter'
+import {
+  createFakeMonacoHarness,
+  createFakeMonacoModel
+} from '../../lib/editor/lsp/monaco-bridge/monaco-lsp-bridge-test-harness'
+import { MonacoLspCapabilityRegistry } from '../../lib/editor/lsp/monaco-bridge/monaco-lsp-capability-registry'
 import { runtimeCompatibilityChecks } from '../rpc/compatibility/runtime-compatibility-cache'
 import { createCompatibleRuntimeStatusResponseIfNeeded } from '../rpc/testing/runtime-compatibility-test-fixture'
 import { replaceRuntimeEnvironmentRevisions } from '../rpc/environment-revisions/runtime-environment-revision'
@@ -239,7 +247,7 @@ describe('LspRuntimeClient', () => {
   })
 
   it('re-subscribes lsp.events and replays open documents after remote orcad disconnect', async () => {
-    const syncCalls: Record<string, unknown>[] = []
+    const syncCalls: unknown[] = []
     const { streamCallbacks } = stubRuntimeBridge({
       onCall: (args) => {
         if (args.method === 'lsp.syncDocument' && args.params) {
@@ -433,5 +441,202 @@ describe('LspRuntimeClient', () => {
     expect(buildRestartSessionScope('github-pr:repo-1:42', '/repo/packages/web')).toEqual({
       folderPath: '/repo/packages/web'
     })
+  })
+
+  it('suppresses stale delayed LSP saves on 0.6.0/unknown runtimes while sending savedVersion on 0.7.0 runtimes (#07)', async () => {
+    expect(RUNTIME_CAPABILITIES).toContain(LSP_STALE_SAVE_VERSION_RUNTIME_CAPABILITY)
+
+    const syncCalls: unknown[] = []
+    let advertisedCapabilities: string[] = []
+    let failStatusProbe = false
+    stubRuntimeBridge({
+      onCall: (args) => {
+        if (args.method === 'lsp.syncDocument' && args.params) {
+          syncCalls.push(args.params)
+          return okEnvelope({ syncedSessions: ['local|/repo|vtsls'] })
+        }
+        return okEnvelope({})
+      }
+    })
+    vi.mocked(window.api.runtimeEnvironments.call).mockImplementation(async (args) => {
+      if (args.method === 'status.get') {
+        if (failStatusProbe) {
+          throw new Error('offline')
+        }
+        return {
+          id: 'status',
+          ok: true as const,
+          result: {
+            runtimeId: 'rt-1',
+            rendererGraphEpoch: 0,
+            graphStatus: 'ready',
+            authoritativeWindowId: null,
+            liveTabCount: 0,
+            liveLeafCount: 0,
+            runtimeProtocolVersion: 3,
+            minCompatibleRuntimeClientVersion: 2,
+            capabilities: advertisedCapabilities
+          },
+          _meta: { runtimeId: 'rt-1' }
+        }
+      }
+      if (args.method === 'lsp.syncDocument' && args.params && typeof args.params === 'object') {
+        syncCalls.push(args.params)
+        return okEnvelope({ syncedSessions: ['local|/repo|vtsls'] })
+      }
+      return okEnvelope({})
+    })
+
+    activeClient = createLspRuntimeClient()
+    const doc = makeDocScope('/repo/a.ts')
+
+    // 1. 0.6.0 remote orcad (no lsp.staleSaveVersion.v1): stale delayed save MUST be suppressed.
+    await activeClient.syncDocument(REMOTE_ROUTE, {
+      ...doc,
+      syncKind: 'open',
+      version: 1,
+      text: 'A'
+    })
+    await activeClient.syncDocument(REMOTE_ROUTE, {
+      ...doc,
+      syncKind: 'change',
+      version: 2,
+      contentChanges: [{ text: 'B' }]
+    })
+    syncCalls.length = 0
+    const suppressedResult = await activeClient.syncDocument(REMOTE_ROUTE, {
+      ...doc,
+      syncKind: 'save',
+      version: 1,
+      savedVersion: 1,
+      text: 'A'
+    })
+    expect(suppressedResult).toEqual({ syncedSessions: [] })
+    expect(syncCalls).toEqual([])
+    expect(activeClient.getTrackedOpenDocuments(REMOTE_ROUTE)).toEqual([
+      expect.objectContaining({ documentUri: doc.documentUri, version: 2, text: 'B', dirty: true })
+    ])
+
+    // 2. Unknown / failed capability probe also fails closed and suppresses stale saves.
+    runtimeCompatibilityChecks.clear()
+    failStatusProbe = true
+    const unknownResult = await activeClient.syncDocument(REMOTE_ROUTE, {
+      ...doc,
+      syncKind: 'save',
+      version: 1,
+      savedVersion: 1,
+      text: 'A'
+    })
+    expect(unknownResult).toEqual({ syncedSessions: [] })
+    expect(syncCalls).toEqual([])
+
+    // 3. 0.7.0 remote orcad advertising lsp.staleSaveVersion.v1 receives savedVersion intact.
+    runtimeCompatibilityChecks.clear()
+    failStatusProbe = false
+    advertisedCapabilities = [LSP_STALE_SAVE_VERSION_RUNTIME_CAPABILITY]
+    const sentResult = await activeClient.syncDocument(REMOTE_ROUTE, {
+      ...doc,
+      syncKind: 'save',
+      version: 1,
+      savedVersion: 1,
+      text: 'A'
+    })
+    expect(sentResult).toEqual({ syncedSessions: ['local|/repo|vtsls'] })
+    expect(syncCalls).toEqual([
+      expect.objectContaining({
+        ...doc,
+        syncKind: 'save',
+        version: 1,
+        savedVersion: 1,
+        text: 'A'
+      })
+    ])
+  })
+
+  it('preserves live version/text across stale saves so reconnect replays B@v2 and accepts v2 diagnostics immediately (N03)', async () => {
+    const syncCalls: unknown[] = []
+    const { streamCallbacks } = stubRuntimeBridge({
+      onCall: (args) => {
+        if (args.method === 'lsp.syncDocument' && args.params) {
+          syncCalls.push(args.params)
+          return okEnvelope({ syncedSessions: ['local|/repo|vtsls'] })
+        }
+        if (args.method === 'lsp.ensureSession') {
+          return okEnvelope({ sessions: [makeSession()] })
+        }
+        return okEnvelope({})
+      }
+    })
+    activeClient = createLspRuntimeClient({ initialReconnectDelayMs: 50, maxReconnectDelayMs: 200 })
+    const harness = createFakeMonacoHarness()
+    const registry = new MonacoLspCapabilityRegistry({
+      monaco: harness.monaco,
+      client: activeClient
+    })
+    const arbiter = new LspDocumentSyncArbiter(registry)
+
+    const model = createFakeMonacoModel('file:///repo/a.ts', 'typescript', 'const a = 1;\n', 1)
+    harness.models.set(model.uri.toString(), model)
+    const attach = arbiter.attachModeAModel({
+      model,
+      context: {
+        route: REMOTE_ROUTE,
+        worktree: '/repo',
+        filePath: '/repo/a.ts',
+        languageId: 'typescript',
+        documentUri: 'file:///repo/a.ts'
+      }
+    })
+    await vi.waitFor(() => expect(syncCalls).toHaveLength(1))
+
+    // Edit A@v1 -> B@v2, then deliver delayed stale save A@v1.
+    const snapshotV1 = attach.captureSaveSnapshot()!
+    model.emitEdit(
+      'const a = 2;\n',
+      { startLineNumber: 1, startColumn: 11, endLineNumber: 1, endColumn: 12 },
+      '2',
+      1
+    )
+    await vi.waitFor(() => expect(syncCalls).toHaveLength(2))
+    attach.notifySave(snapshotV1.text, { isAsyncSnapshot: true, savedVersion: snapshotV1.version })
+    await vi.waitFor(() => expect(syncCalls).toHaveLength(3))
+    expect(syncCalls[2]).toMatchObject({
+      syncKind: 'save',
+      version: 1,
+      savedVersion: 1,
+      text: 'const a = 1;\n'
+    })
+
+    // Reconnect MUST replay B@v2 (not B@v1!).
+    syncCalls.length = 0
+    advanceRuntimeEnvironmentConnectionGeneration('env-1')
+    streamCallbacks[0].onClose?.()
+    await vi.advanceTimersByTimeAsync(60)
+    await vi.waitFor(() => expect(syncCalls).toHaveLength(1))
+    expect(syncCalls[0]).toMatchObject({
+      syncKind: 'open',
+      version: 2,
+      text: 'const a = 2;\n'
+    })
+
+    // Versioned push diagnostics at v2 must be applied immediately without another edit.
+    streamCallbacks[1].onResponse(
+      okEnvelope({
+        ...makeDiagEvent([
+          {
+            range: { start: { line: 0, character: 0 }, end: { line: 0, character: 5 } },
+            severity: 1,
+            message: 'v2-after-reconnect'
+          }
+        ]),
+        version: 2
+      })
+    )
+    expect(harness.markers.get(model.uri.toString())?.get('lsp:vtsls')?.[0]?.message).toBe(
+      'v2-after-reconnect'
+    )
+
+    attach.dispose()
+    registry.dispose()
   })
 })

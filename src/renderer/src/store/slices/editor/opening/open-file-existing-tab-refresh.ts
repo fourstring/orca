@@ -20,8 +20,13 @@ export function refreshExistingOpenFile(args: {
     : (existing.operationProvenance ?? operationProvenance)
   // Why: a re-click mints a fresh grant; the old one may have expired.
   const nextGrantId = file.terminalArtifactGrantId ?? existing.terminalArtifactGrantId
+  // Normal open explicitly enables editing of a View Log; View Log must never downgrade an already writable tab.
+  const nextReadOnly = existing.readOnly === true && file.readOnly === true ? true : undefined
+  // Never merge read-only external-definition allowances onto a writable tab (avoids mixed view identity).
   const nextLspExternalToken =
-    file.lspExternalDefinitionToken ?? existing.lspExternalDefinitionToken
+    nextReadOnly === true
+      ? (file.lspExternalDefinitionToken ?? existing.lspExternalDefinitionToken)
+      : undefined
   const fileContentReloadNonce = shouldRequestExistingFileContentReload(
     existing,
     file.mode,
@@ -29,8 +34,6 @@ export function refreshExistingOpenFile(args: {
   )
     ? (existing.fileContentReloadNonce ?? 0) + 1
     : existing.fileContentReloadNonce
-  // Normal open explicitly enables editing of a View Log; View Log must never downgrade an already writable tab.
-  const nextReadOnly = existing.readOnly === true && file.readOnly === true ? true : undefined
   const nextLiveTail = file.liveTail === true && nextReadOnly === true ? true : undefined
   const needsExistingUpdate =
     existing.mode !== file.mode ||

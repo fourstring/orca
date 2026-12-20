@@ -4,7 +4,7 @@ import type {
   LspPosition,
   LspTextDocumentContentChangeEvent
 } from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
-import { hostRouteKey } from '../../../../runtime/lsp/lsp-runtime-client'
+import { hostRouteKey, type LspRuntimeClient } from '../../../../runtime/lsp/lsp-runtime-client'
 import type { LspModelContext } from '../monaco-bridge/lsp-model-context-store'
 import { monacoRangeToLsp } from '../monaco-bridge/lsp-monaco-protocol-codec'
 
@@ -219,6 +219,63 @@ export function resolveArbitratedSavePlan(params: {
     needsFullChange,
     committedVersion: needsFullChange ? entry.version + 1 : entry.version
   }
+}
+
+export function dispatchArbitratedSave(params: {
+  entry: ArbitratedDocumentEntry
+  viewRecord: ArbitratedViewRecord
+  model: Monaco.editor.ITextModel
+  client: Pick<LspRuntimeClient, 'syncDocument' | 'supportsStaleSaveVersion'>
+  publishFullChange: (savedText: string) => void
+  text?: string
+  isAsyncSnapshot?: boolean
+  savedVersion?: number
+}): void {
+  const {
+    entry,
+    viewRecord,
+    model,
+    client,
+    publishFullChange,
+    text,
+    isAsyncSnapshot,
+    savedVersion
+  } = params
+  const modelText = model.getValue()
+  const savedText = text ?? modelText
+  const plan = resolveArbitratedSavePlan({
+    entry,
+    modelText,
+    savedText,
+    isAsyncSnapshot,
+    savedVersion
+  })
+  if (plan.staleSnapshot) {
+    if (client.supportsStaleSaveVersion?.(entry.route) === false) {
+      return
+    }
+  } else {
+    viewRecord.hasEdited = false
+    entry.authoritativeViewId = viewRecord.viewId
+    if (plan.needsFullChange) {
+      publishFullChange(savedText)
+    }
+  }
+  const includeSavedVersion = plan.staleSnapshot || savedVersion !== undefined
+  void client
+    .syncDocument(
+      entry.route,
+      {
+        ...entry.scope,
+        documentUri: entry.documentUri,
+        syncKind: 'save',
+        version: plan.committedVersion,
+        ...(includeSavedVersion ? { savedVersion: plan.committedVersion } : {}),
+        text: savedText
+      },
+      plan.staleSnapshot ? { isStaleSave: true } : undefined
+    )
+    .catch(() => undefined)
 }
 
 export function refreshSyncedViewsAfterPublish(params: {

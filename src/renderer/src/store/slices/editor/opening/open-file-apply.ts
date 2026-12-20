@@ -13,6 +13,7 @@ import {
 import {
   findReusableEditorFile,
   getReusableOpenFileModes,
+  isExternalLspDefinitionFile,
   resolveEditorFileIdForOwner
 } from '../file-ids/editor-file-ids'
 import {
@@ -100,9 +101,12 @@ export function applyOpenFileToState(
       }
     }
   )
+  const isExternalLspDefinition = isExternalLspDefinitionFile(file)
   const existing =
     matched ??
     (aliasInState &&
+    !isExternalLspDefinition &&
+    !isExternalLspDefinitionFile(aliasInState) &&
     isLocalEditorFile(s, aliasInState) &&
     isLocalEditorFile(s, { ...file, runtimeEnvironmentId, operationProvenance })
       ? aliasInState
@@ -117,7 +121,8 @@ export function applyOpenFileToState(
           file.filePath,
           worktreeId,
           runtimeEnvironmentId,
-          reusableOpenFileModes
+          reusableOpenFileModes,
+          { externalLspDefinition: isExternalLspDefinition }
         )
   const linkPlacement =
     linkIntent && resolveEditorLinkOpenPlacement(s, worktreeId, linkIntent, id, file.mode)

@@ -4,7 +4,7 @@ import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import { acquireEditorFileOperation } from '@/lib/editor/file-operations/editor-file-operation-owner'
 import { captureEditorFileOperationForOwner } from '@/lib/editor/file-operations/editor-file-child-owner'
 import { editorTabFileAccess } from '@/lib/files/access/local-file-access'
-import type { AppStoreApi } from './editor-save-queue-contract'
+import type { AppStoreApi, EditorQueueSaveOptions } from './editor-save-queue-contract'
 import type { EditorSaveAcquisition, EditorSaveRequest } from './editor-save-slots'
 import {
   editorBufferIdOfView,
@@ -115,7 +115,8 @@ export function captureEditorSaveRequest(
   store: AppStoreApi,
   file: OpenFile,
   fallbackContent: string,
-  trigger: EditorSaveTrigger
+  trigger: EditorSaveTrigger,
+  options?: EditorQueueSaveOptions
 ): EditorSaveRequest {
   const invocation = captureEditorSave(store, file, trigger)
   const captured = 'operation' in invocation ? invocation.operation.file : file
@@ -130,6 +131,9 @@ export function captureEditorSaveRequest(
     requestedDirty: state.openFiles.some((tab) => tab.id === captured.id && tab.isDirty),
     requestedFromCodeView: isCodeViewTab(state, captured),
     recordId,
-    discardGeneration: captureEditorDiscardGeneration(recordId)
+    discardGeneration: captureEditorDiscardGeneration(recordId),
+    ...(options?.capturePreWriteLspSnapshot
+      ? { capturePreWriteLspSnapshot: options.capturePreWriteLspSnapshot }
+      : {})
   }
 }

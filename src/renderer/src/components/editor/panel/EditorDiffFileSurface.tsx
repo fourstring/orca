@@ -8,6 +8,7 @@ import { getDiffContentSignature } from '../diff/sections/diff-content-signature
 import { DiffViewer, ImageDiffViewer, MarkdownPreview } from '../editor-lazy-views'
 import { ExternalFileChangeBanner } from '../external-changes/ExternalFileChangeBanner'
 import { MarkdownPreviewSizeGate } from '../markdown-preview/render-tree/MarkdownPreviewSizeGate'
+import type { EditorSaveCallOptions } from '../save/queue/editor-save-receipt'
 import type { useMarkdownDocuments } from '../markdown/documents/useMarkdownDocuments'
 
 type MarkdownDocumentsController = ReturnType<typeof useMarkdownDocuments>
@@ -44,7 +45,7 @@ export function EditorDiffFileSurface({
   markdownAnnotationsEnabled: boolean
   markdownDocuments: MarkdownDocumentsController
   onContentChange: (content: string) => void
-  onSave: (content: string) => Promise<boolean>
+  onSave: (content: string, options?: EditorSaveCallOptions) => Promise<boolean>
   reloadContent: (file: OpenFile) => void
 }): React.JSX.Element {
   const t = useTranslate()

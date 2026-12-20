@@ -418,4 +418,103 @@ describe('LspDocumentSyncArbiter (Mode A)', () => {
     bomAttach.dispose()
     registry.dispose()
   })
+
+  it('suppresses stale saves on runtimes lacking staleSaveVersion support (#07) and binds post-save didSave to the original attachment + committed receipt (#17)', async () => {
+    const harness = createFakeMonacoHarness()
+    const legacyFake = createFakeLspClient(undefined, { supportsStaleSaveVersion: () => false })
+    const legacyRegistry = new MonacoLspCapabilityRegistry({
+      monaco: harness.monaco,
+      client: legacyFake.client
+    })
+    const legacyArbiter = new LspDocumentSyncArbiter(legacyRegistry)
+
+    const modelA = createFakeMonacoModel('file:///repo/src/a.ts', 'typescript', 'const a = 1', 1)
+    harness.models.set(modelA.uri.toString(), modelA)
+    const attachA = legacyArbiter.attachModeAModel({
+      model: modelA,
+      context: tsCtx('/repo/src/a.ts')
+    })
+    const snapA1 = attachA.captureSaveSnapshot()!
+    modelA.emitEdit('const a = 2', mr(1, 11, 1, 12), '2', 1)
+    const callsBeforeStale = legacyFake.syncedCalls.length
+    attachA.notifySave(snapA1.text, { isAsyncSnapshot: true, savedVersion: snapA1.version })
+    expect(legacyFake.syncedCalls.length).toBe(callsBeforeStale)
+    expect(attachA.getSyncedVersion()).toBe(2)
+    attachA.dispose()
+    legacyRegistry.dispose()
+
+    // Bound attachment + committed receipt test (#17).
+    const fake = createFakeLspClient()
+    const registry = new MonacoLspCapabilityRegistry({
+      monaco: harness.monaco,
+      client: fake.client
+    })
+    const arbiter = new LspDocumentSyncArbiter(registry)
+
+    const file1 = createFakeMonacoModel('file:///repo/src/one.ts', 'typescript', 'const x = 1', 1)
+    const file2 = createFakeMonacoModel('file:///repo/src/two.ts', 'typescript', 'const y = 2', 1)
+    harness.models.set(file1.uri.toString(), file1)
+    harness.models.set(file2.uri.toString(), file2)
+
+    let currentAttachment = arbiter.attachModeAModel({
+      model: file1,
+      context: tsCtx('/repo/src/one.ts')
+    })
+
+    // 1. Committed receipt (e.g. final-newline edit during save) updates LSP didSave to actual v2 text/version.
+    const callsBeforeReceiptSave = fake.syncedCalls.length
+    await runLspAwareEditorSave({
+      diskContent: 'const x = 1',
+      getModel: () => file1,
+      captureSaveSnapshot: () => currentAttachment.captureSaveSnapshot(),
+      onSave: async (_content, options) => {
+        file1.emitEdit('const x = 1\n', mr(1, 12, 1, 12), '\n', 0)
+        const preWrite = options?.capturePreWriteLspSnapshot?.()
+        expect(preWrite).toEqual({ text: 'const x = 1\n', version: 2 })
+        options?.onCommitted?.({
+          fileId: '/repo/src/one.ts',
+          filePath: '/repo/src/one.ts',
+          recordId: '/repo/src/one.ts',
+          diskText: 'const x = 1\n',
+          modelText: 'const x = 1\n',
+          syncedVersion: preWrite?.version
+        })
+        return true
+      }
+    })
+    expect(fake.syncedCalls.slice(callsBeforeReceiptSave)).toEqual([
+      expect.objectContaining({ syncKind: 'change', version: 2 }),
+      expect.objectContaining({
+        syncKind: 'save',
+        filePath: '/repo/src/one.ts',
+        version: 2,
+        savedVersion: 2,
+        text: 'const x = 1\n'
+      })
+    ])
+
+    // 2. Swapping attachmentRef while save is in flight must NEVER fire didSave onto the new file's attachment.
+    let resolveSwapSave!: (ok: boolean) => void
+    const swapSave = runLspAwareEditorSave({
+      diskContent: 'const x = 1\n',
+      getModel: () => file1,
+      captureSaveSnapshot: () => currentAttachment.captureSaveSnapshot(),
+      onSave: () =>
+        new Promise<boolean>((resolve) => {
+          resolveSwapSave = resolve
+        })
+    })
+    currentAttachment.dispose()
+    currentAttachment = arbiter.attachModeAModel({
+      model: file2,
+      context: tsCtx('/repo/src/two.ts')
+    })
+    const callsBeforeResolve = fake.syncedCalls.length
+    resolveSwapSave(true)
+    await swapSave
+    expect(fake.syncedCalls.slice(callsBeforeResolve)).toEqual([])
+
+    currentAttachment.dispose()
+    registry.dispose()
+  })
 })

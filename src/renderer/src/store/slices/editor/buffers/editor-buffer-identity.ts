@@ -63,7 +63,10 @@ export function editorBufferIdentityOf(
   file: OpenFile,
   state: WorktreeOperationRouteState
 ): EditorBufferIdentity | null {
-  if (file.mode !== 'edit') {
+  if (
+    file.mode !== 'edit' ||
+    (file.readOnly === true && Boolean(file.lspExternalDefinitionToken))
+  ) {
     return null
   }
   const owner = resolveEditorModelOwner(file, state)

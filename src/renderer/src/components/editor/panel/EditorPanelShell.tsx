@@ -2,6 +2,7 @@ import { Suspense, type JSX, type Ref } from 'react'
 import type { ArtifactRequestSource } from '@/components/artifacts/artifact-publish-flow'
 import { useAppStore } from '@/store/index'
 import { findFirstIndexedWorktree } from '@/lib/workspace/ownership/worktree-runtime-owner-index'
+import type { EditorSaveCallOptions } from '../save/queue/editor-save-receipt'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import { EditableMonacoProvider } from '../monaco/editable-monaco-context'
 import { EditorContent } from '../EditorContent'
@@ -50,8 +51,12 @@ type EditorPanelShellProps = {
   onContentChange: (content: string) => void
   onContentChangeForFile: (file: OpenFile, content: string) => void
   onDirtyStateHint: (dirty: boolean) => void
-  onSave: (content: string) => Promise<boolean>
-  onSaveForFile: (file: OpenFile, content: string) => Promise<boolean>
+  onSave: (content: string, options?: EditorSaveCallOptions) => Promise<boolean>
+  onSaveForFile: (
+    file: OpenFile,
+    content: string,
+    options?: EditorSaveCallOptions
+  ) => Promise<boolean>
   onReloadContent: (file: OpenFile) => void
   onReloadFromDisk: (ui?: EditorReloadUi) => void
   onCloseMarkdownTableOfContents: () => void

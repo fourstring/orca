@@ -3,6 +3,7 @@ import { PullRequestTab } from '../right-sidebar/checks-panel/ChecksPanel'
 import type { ActivePluginCustomEditor } from '@/store/plugins/file-editors/plugin-custom-editors'
 import type { MarkdownViewMode, OpenFile } from '@/store/slices/editor/types/open-file'
 import type { PendingEditorReveal } from '@/store/slices/editor/types/pending-editor-reveal'
+import type { EditorSaveCallOptions } from './save/queue/editor-save-receipt'
 import type { GitDiffResult } from '../../../../shared/git/diff/git-diff-compare-types'
 import type { GitStatusEntry } from '../../../../shared/git/status/git-status-types'
 import { CheckRunDetailsPanel } from './check-details/panel/CheckRunDetailsPanel'
@@ -111,8 +112,12 @@ export function EditorContent({
   handleContentChange: (content: string) => void
   handleContentChangeForFile: (file: OpenFile, content: string) => void
   handleDirtyStateHint: (dirty: boolean) => void
-  handleSave: (content: string) => Promise<boolean>
-  handleSaveForFile: (file: OpenFile, content: string) => Promise<boolean>
+  handleSave: (content: string, options?: EditorSaveCallOptions) => Promise<boolean>
+  handleSaveForFile: (
+    file: OpenFile,
+    content: string,
+    options?: EditorSaveCallOptions
+  ) => Promise<boolean>
   reloadContent: (file: OpenFile, options?: ReloadContentOptions) => void
 }): React.JSX.Element {
   const t = useTranslate()

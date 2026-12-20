@@ -230,7 +230,7 @@ export async function saveEditorBytesDraft(
   const draft = document?.draft
   if (!box || !document || !draft) {
     // Why: a view still holds edits it never serialized, so nothing written would be the latest.
-    return recordEditingView(file.id) ? 'failed' : 'written'
+    return recordEditingView(file.id) ? 'failed' : 'skipped'
   }
   const remote = Boolean(context.connectionId || file.runtimeEnvironmentId?.trim())
   // Stamp before writing so the watcher's echo of this save is not taken as an outside change.
@@ -260,7 +260,7 @@ export async function saveEditorBytesDraft(
   } catch (error) {
     clearSelfWrite(file.filePath, file.runtimeEnvironmentId)
     if (error instanceof EditorSaveDiscardedError) {
-      return trigger === 'autosave' ? 'failed' : 'written'
+      return trigger === 'autosave' ? 'failed' : 'skipped'
     }
     throw error
   }

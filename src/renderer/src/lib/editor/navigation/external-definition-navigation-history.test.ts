@@ -3,16 +3,30 @@ import type * as Monaco from 'monaco-editor'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../../shared/execution-host/execution-host'
 import { LOCAL_LSP_HOST_ROUTE } from '@/runtime/lsp/lsp-runtime-client'
+import { replaceRuntimeEnvironmentRevisions } from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
+import type { HostRoute } from '@/runtime/rpc/targets/runtime-client-target'
+import { getEditorModelOwnerKey } from '@/components/editor/model-lifetime/identity/editor-model-owner'
+import { editorBufferIdentityOf } from '@/store/slices/editor/buffers/editor-buffer-identity'
+import {
+  applyOpenFileToState,
+  type OpenFileApplyScratch
+} from '@/store/slices/editor/opening/open-file-apply'
+import { refreshExistingOpenFile } from '@/store/slices/editor/opening/open-file-existing-tab-refresh'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import type { AppState } from '@/store/types'
+import { dispatchLspDocumentRequest } from '../lsp/monaco-bridge/lsp-adapter-request-dispatch'
 import {
   getLspExternalDefinitionAllowanceCache,
   resetLspExternalDefinitionAllowanceCacheForTesting
 } from '../lsp/monaco-bridge/lsp-model-context-store'
 import {
+  createFakeCancellationToken,
+  createFakeLspClient,
+  createFakeMonacoHarness,
   createFakeMonacoModel,
   makeFakeMonacoUri
 } from '../lsp/monaco-bridge/monaco-lsp-bridge-test-harness'
+import { lookupExternalDefinitionAllowance } from '../lsp/workbench/lsp-target-file-locator'
 import { createOrcaCodeEditorOpener } from '../lsp/workbench/orca-code-editor-opener'
 import { registerNavigationModelContext } from './monaco-navigation-context'
 import {
@@ -20,6 +34,7 @@ import {
   navigateEditorHistory
 } from './monaco-navigation-history-controller'
 import { editorNavigationHistory } from './navigation-history'
+import { restoreCrossFileNavigationTarget } from './navigation-history-restore-target'
 
 const WORKSPACE_ROOT = '/repo'
 const SOURCE_PATH = '/repo/src/index.ts'
@@ -130,6 +145,7 @@ describe('External read-only LSP definition navigation history (#22)', () => {
     editorNavigationHistory.clear()
     clearPendingNavigationRestore()
     resetLspExternalDefinitionAllowanceCacheForTesting()
+    replaceRuntimeEnvironmentRevisions([])
   })
 
   it('retains read-only external identity across Back -> close -> Forward, and refuses to reopen as writable once allowance expires', () => {
@@ -378,5 +394,347 @@ describe('External read-only LSP definition navigation history (#22)', () => {
       }),
       expect.anything()
     )
+  })
+
+  it('keeps an already-open ordinary writable tab untouched across Back -> Close external def -> reopen writable -> Forward (#22)', () => {
+    const sourceModel = createFakeMonacoModel(`file://${SOURCE_PATH}`, 'typescript', 'foo()')
+    const externalModel = createFakeMonacoModel(
+      `file://${EXTERNAL_PATH}`,
+      'typescript',
+      'export declare function foo(): void'
+    )
+    unregisterNavContext = registerNavigationModelContext(sourceModel.uri.toString(), {
+      fileId: SOURCE_PATH,
+      worktreeId: 'wt-1',
+      filePath: SOURCE_PATH,
+      relativePath: 'src/index.ts',
+      mode: 'edit'
+    })
+    const sourceEditor = makeEditor(sourceModel, 4, 3)
+    const externalEditor = makeEditor(externalModel, 12, 1)
+
+    const cache = getLspExternalDefinitionAllowanceCache()
+    cache.recordAllowances(
+      [
+        {
+          serverId: 'vtsls',
+          executionHostId: LOCAL_EXECUTION_HOST_ID,
+          filePath: EXTERNAL_PATH,
+          token: 'ext-tok-live',
+          expiresAt: FIXED_NOW_MS + 60_000
+        }
+      ],
+      LOCAL_LSP_HOST_ROUTE
+    )
+
+    // Wire real applyOpenFileToState so existing-tab matching and identity isolation run unmodified.
+    const realOpenFile = vi.fn((file: Omit<OpenFile, 'id' | 'isDirty'>, options?: unknown) => {
+      const scratch: OpenFileApplyScratch = {
+        editorItemFileId: file.filePath,
+        editorItemTargetGroupId: undefined,
+        editorItemIsPreview: false,
+        refused: false
+      }
+      const stateSnapshot = stubAs<AppState>({
+        ...mockStore.state!,
+        openFiles,
+        settings: { previewTabsEnabled: false },
+        tabsByWorktree: {},
+        unifiedTabsByWorktree: {},
+        browserTabsByWorktree: {},
+        groupsByWorktree: {},
+        activeGroupIdByWorktree: {},
+        activeFileIdByWorktree: {},
+        tabBarOrderByWorktree: {},
+        recentlyClosedEditorTabsByWorktree: {},
+        recentlyClosedTabKindsByWorktree: {},
+        editorDrafts: {},
+        editorCursorLine: {},
+        markdownViewMode: {},
+        markdownRichModeSizeOverride: {},
+        editorViewMode: {},
+        markdownFrontmatterVisible: {},
+        markdownTableOfContentsVisible: {}
+      })
+      const patch = applyOpenFileToState(stateSnapshot, file, stubAs(options), scratch)
+      if (patch.openFiles) {
+        openFiles = patch.openFiles
+      }
+      return scratch.editorItemFileId
+    })
+    mockStore.state = stubAs<AppState>({
+      ...mockStore.state!,
+      get openFiles() {
+        return openFiles
+      },
+      openFile: realOpenFile
+    })
+
+    const opener = createOrcaCodeEditorOpener({
+      getState: () => mockStore.state!,
+      resolveModelContext: () => ({
+        route: LOCAL_LSP_HOST_ROUTE,
+        worktree: WORKSPACE_ROOT,
+        worktreeId: 'wt-1',
+        fileId: SOURCE_PATH,
+        filePath: SOURCE_PATH,
+        languageId: 'typescript',
+        documentUri: `file://${SOURCE_PATH}`
+      }),
+      getAllowanceCache: () => cache
+    })
+
+    // 1. F12 to external read-only definition -> Back -> Close external tab.
+    expect(
+      opener.openCodeEditor(sourceEditor, makeFakeMonacoUri(`file://${EXTERNAL_PATH}`), {
+        lineNumber: 12,
+        column: 1
+      })
+    ).toBe(true)
+    const openedExternal = openFiles.find((entry) => entry.filePath === EXTERNAL_PATH)!
+    expect(openedExternal.readOnly).toBe(true)
+    expect(openedExternal.lspExternalDefinitionToken).toBe('ext-tok-live')
+
+    clearPendingNavigationRestore()
+    expect(
+      navigateEditorHistory('back', externalEditor, {
+        fileId: openedExternal.id,
+        worktreeId: 'wt-1',
+        filePath: EXTERNAL_PATH,
+        relativePath: EXTERNAL_PATH,
+        mode: 'edit',
+        externalSource: 'lsp-definition'
+      })
+    ).toBe(true)
+    openFiles = openFiles.filter((entry) => entry.id !== openedExternal.id)
+
+    // 2. Reopen the SAME absolute path normally as an ordinary writable tab under the same owner.
+    const writableId = realOpenFile(
+      {
+        filePath: EXTERNAL_PATH,
+        relativePath: EXTERNAL_PATH,
+        worktreeId: 'wt-1',
+        runtimeEnvironmentId: null,
+        language: 'typescript',
+        mode: 'edit'
+      },
+      { focusEditor: true, suppressActiveRuntimeFallback: true }
+    )
+    const writableTabBefore = openFiles.find((entry) => entry.id === writableId)!
+    expect(writableTabBefore.readOnly).toBeUndefined()
+    expect(writableTabBefore.lspExternalDefinitionToken).toBeUndefined()
+
+    // 3. Forward MUST NOT attach lspExternalDefinitionToken onto the writable tab or downgrade it.
+    clearPendingNavigationRestore()
+    vi.mocked(mockStore.state!.setPendingEditorReveal).mockClear()
+    expect(
+      navigateEditorHistory('forward', sourceEditor, {
+        fileId: SOURCE_PATH,
+        worktreeId: 'wt-1',
+        filePath: SOURCE_PATH,
+        relativePath: 'src/index.ts',
+        mode: 'edit'
+      })
+    ).toBe(true)
+
+    const writableTabAfter = openFiles.find((entry) => entry.id === writableId)!
+    const restoredExternal = openFiles.find(
+      (entry) => entry.id !== writableId && entry.filePath === EXTERNAL_PATH
+    )!
+    expect(writableTabAfter.readOnly).toBeUndefined()
+    expect(writableTabAfter.lspExternalDefinitionToken).toBeUndefined()
+    expect(restoredExternal).toMatchObject({
+      filePath: EXTERNAL_PATH,
+      readOnly: true,
+      lspExternalDefinitionToken: 'ext-tok-live'
+    })
+    expect(editorBufferIdentityOf(restoredExternal, mockStore.state!)).toBeNull()
+    expect(getEditorModelOwnerKey(restoredExternal, mockStore.state!)).not.toBe(
+      getEditorModelOwnerKey(writableTabAfter, mockStore.state!)
+    )
+    expect(mockStore.state!.setPendingEditorReveal).toHaveBeenLastCalledWith(
+      expect.objectContaining({ fileId: restoredExternal.id, line: 12, column: 1 })
+    )
+
+    // Defense-in-depth: refreshExistingOpenFile never attaches external token onto a writable tab.
+    const refreshedWritable = refreshExistingOpenFile({
+      existing: writableTabAfter,
+      file: {
+        filePath: EXTERNAL_PATH,
+        relativePath: EXTERNAL_PATH,
+        worktreeId: 'wt-1',
+        runtimeEnvironmentId: null,
+        language: 'typescript',
+        mode: 'edit',
+        readOnly: true,
+        lspExternalDefinitionToken: 'ext-tok-live'
+      },
+      options: undefined,
+      isPreview: false,
+      runtimeEnvironmentId: null,
+      operationProvenance: undefined
+    })
+    expect(refreshedWritable?.readOnly).toBeUndefined()
+    expect(refreshedWritable?.lspExternalDefinitionToken).toBeUndefined()
+
+    // Defense-in-depth: restoreCrossFileNavigationTarget refuses to reveal if openFile returns a writable tab.
+    const badReveal = vi.fn()
+    const badState = stubAs<AppState>({
+      ...mockStore.state!,
+      openFiles: [writableTabAfter],
+      openFile: vi.fn(() => writableTabAfter.id),
+      setPendingEditorReveal: badReveal
+    })
+    restoreCrossFileNavigationTarget(badState, {
+      worktreeId: 'wt-1',
+      filePath: EXTERNAL_PATH,
+      relativePath: EXTERNAL_PATH,
+      runtimeEnvironmentId: null,
+      line: 12,
+      column: 1,
+      mode: 'edit',
+      externalSource: 'lsp-definition'
+    })
+    expect(badReveal).not.toHaveBeenCalled()
+  })
+
+  it('namespaces same-path external allowances by client host route and pairing generation across runtimes (N04)', async () => {
+    const SDK_PATH = '/usr/include/sdk/types.h'
+    const routeA: HostRoute = {
+      target: { kind: 'environment', environmentId: 'env-a' },
+      at: LOCAL_EXECUTION_HOST_ID
+    }
+    const routeB: HostRoute = {
+      target: { kind: 'environment', environmentId: 'env-b' },
+      at: LOCAL_EXECUTION_HOST_ID
+    }
+    replaceRuntimeEnvironmentRevisions([
+      { id: 'env-a', createdAt: 1, pairingRevision: 10 },
+      { id: 'env-b', createdAt: 1, pairingRevision: 10 }
+    ])
+
+    const cache = getLspExternalDefinitionAllowanceCache()
+    const harness = createFakeMonacoHarness()
+    let activeToken = 'tok-runtime-a'
+    const fakeClient = createFakeLspClient(async () => ({
+      responses: [
+        {
+          serverId: 'clangd',
+          sessionKey: 'local|/repo|clangd',
+          result: [
+            {
+              uri: `file://${SDK_PATH}`,
+              range: { start: { line: 4, character: 0 }, end: { line: 4, character: 6 } }
+            }
+          ],
+          // Both remote runtimes mint server-relative executionHostId: 'local' for the same SDK path.
+          externalDefinitions: [
+            {
+              token: activeToken,
+              executionHostId: LOCAL_EXECUTION_HOST_ID,
+              filePath: SDK_PATH,
+              serverId: 'clangd',
+              expiresAt: FIXED_NOW_MS + 60_000
+            }
+          ]
+        }
+      ]
+    }))
+    const deps = {
+      monaco: harness.monaco,
+      client: fakeClient.client,
+      allowanceCache: cache,
+      resolveModelContext: () => null,
+      resolveOpenModelUri: () => makeFakeMonacoUri(`file://${SDK_PATH}`),
+      getWorkspaceEditApplier: () => null
+    }
+
+    // 1. Resolve same SDK path on runtime A, then runtime B -> neither overwrites the other.
+    await dispatchLspDocumentRequest(
+      deps,
+      {
+        route: routeA,
+        worktree: '/repo',
+        filePath: '/repo/main.c',
+        languageId: 'c',
+        documentUri: 'file:///repo/main.c'
+      },
+      'textDocument/definition',
+      {},
+      createFakeCancellationToken().token
+    )
+    activeToken = 'tok-runtime-b'
+    await dispatchLspDocumentRequest(
+      deps,
+      {
+        route: routeB,
+        worktree: '/repo',
+        filePath: '/repo/main.c',
+        languageId: 'c',
+        documentUri: 'file:///repo/main.c'
+      },
+      'textDocument/definition',
+      {},
+      createFakeCancellationToken().token
+    )
+
+    expect(lookupExternalDefinitionAllowance(cache, routeA, SDK_PATH)?.token).toBe('tok-runtime-a')
+    expect(lookupExternalDefinitionAllowance(cache, routeB, SDK_PATH)?.token).toBe('tok-runtime-b')
+    expect(lookupExternalDefinitionAllowance(cache, LOCAL_LSP_HOST_ROUTE, SDK_PATH)).toBeNull()
+
+    // 2. Back/Close/Forward on runtime A replays A's token (never B's).
+    const revealSpy = vi.fn()
+    const openedArgs: Partial<OpenFile>[] = []
+    const remoteState = stubAs<AppState>({
+      ...mockStore.state!,
+      openFiles: [],
+      openFile: vi.fn((file: Partial<OpenFile> & { filePath: string }) => {
+        openedArgs.push(file)
+        return file.filePath
+      }),
+      setPendingEditorReveal: revealSpy
+    })
+    expect(
+      restoreCrossFileNavigationTarget(remoteState, {
+        worktreeId: 'wt-a',
+        filePath: SDK_PATH,
+        relativePath: SDK_PATH,
+        runtimeEnvironmentId: 'env-a',
+        line: 5,
+        column: 1,
+        mode: 'edit',
+        externalSource: 'lsp-definition',
+        executionHostId: LOCAL_EXECUTION_HOST_ID,
+        runtimePairingRevision: 10
+      })
+    ).toBe(true)
+    expect(openedArgs.at(-1)).toMatchObject({
+      filePath: SDK_PATH,
+      runtimeEnvironmentId: 'env-a',
+      readOnly: true,
+      lspExternalDefinitionToken: 'tok-runtime-a'
+    })
+
+    // 3. Re-pairing runtime A invalidates A's old grant while leaving runtime B intact.
+    replaceRuntimeEnvironmentRevisions([
+      { id: 'env-a', createdAt: 2, pairingRevision: 20 },
+      { id: 'env-b', createdAt: 1, pairingRevision: 10 }
+    ])
+    expect(lookupExternalDefinitionAllowance(cache, routeA, SDK_PATH)).toBeNull()
+    expect(lookupExternalDefinitionAllowance(cache, routeB, SDK_PATH)?.token).toBe('tok-runtime-b')
+    expect(
+      restoreCrossFileNavigationTarget(remoteState, {
+        worktreeId: 'wt-a',
+        filePath: SDK_PATH,
+        relativePath: SDK_PATH,
+        runtimeEnvironmentId: 'env-a',
+        line: 5,
+        column: 1,
+        mode: 'edit',
+        externalSource: 'lsp-definition',
+        executionHostId: LOCAL_EXECUTION_HOST_ID,
+        runtimePairingRevision: 10
+      })
+    ).toBe(false)
   })
 })

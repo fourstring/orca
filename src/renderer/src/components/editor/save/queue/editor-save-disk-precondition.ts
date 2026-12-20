@@ -10,14 +10,30 @@ import { getRelativePathInsideWorktree } from '@/runtime/files/runtime-file-rout
 import { chatScratchFileAddress } from '@/runtime/files/addressing/runtime-chat-scratch-file-address'
 import { grantRestoredHostFile } from '../../file-ownership/restored-host-file-grant'
 import { captureRuntimeEnvironmentRequestRevision } from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
+import type {
+  EditorCommittedSaveReceipt,
+  EditorSaveCallOptions,
+  EditorSaveFileOutcome,
+  PreWriteLspSnapshot
+} from './editor-save-receipt'
 
-export { editorModelSiblingTabs }
+export {
+  editorModelSiblingTabs,
+  type EditorCommittedSaveReceipt,
+  type EditorSaveCallOptions,
+  type EditorSaveFileOutcome,
+  type PreWriteLspSnapshot
+}
 
 /** Only overwrite grants disk-conflict consent; convert grants non-UTF-8 conversion consent. Other explicit saves remain guarded. */
 export type EditorSaveTrigger = 'autosave' | 'user' | 'convert' | 'restart' | 'overwrite'
 
-/** Only written counts as saved; refusals return a reason and write errors reject. */
-export type EditorSaveResult = 'written' | 'blocked-stale' | 'not-utf8' | 'failed'
+/** Only written counts as saved; skipped means nothing needed writing (discarded or already clean); refusals return a reason and write errors reject. */
+export type EditorSaveResult = 'written' | 'skipped' | 'blocked-stale' | 'not-utf8' | 'failed'
+
+export type EditorSaveOutcome =
+  | { status: 'written'; receipt?: EditorCommittedSaveReceipt }
+  | { status: Exclude<EditorSaveResult, 'written'> }
 
 export const EDITOR_STALE_SAVE_MESSAGE =
   'This file changed on disk since your edits. Use the banner to compare, reload, or overwrite.'

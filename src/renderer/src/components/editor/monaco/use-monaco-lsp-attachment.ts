@@ -4,7 +4,6 @@ import { resolveLspWorkspaceFileScope } from '@/lib/editor/lsp/document-sync/lsp
 import {
   getLspDocumentSyncArbiter,
   type LspArbitratedDocumentAttachment,
-  type LspNotifySaveOptions,
   type LspSaveSnapshot
 } from '@/lib/editor/lsp/document-sync/lsp-document-sync-arbiter'
 import {
@@ -23,7 +22,6 @@ export function useMonacoLspAttachment(params: {
   liveTail: boolean
 }): {
   captureSaveSnapshot: () => LspSaveSnapshot | null
-  notifySave: (text?: string, options?: LspNotifySaveOptions) => void
 } {
   const { mountedEditor, fileId, filePath, coreLanguage, worktreeId, passiveMirror, liveTail } =
     params
@@ -65,9 +63,6 @@ export function useMonacoLspAttachment(params: {
     (): LspSaveSnapshot | null => attachmentRef.current?.captureSaveSnapshot() ?? null,
     []
   )
-  const notifySave = useCallback((text?: string, options?: LspNotifySaveOptions) => {
-    attachmentRef.current?.notifySave(text, options)
-  }, [])
 
-  return { captureSaveSnapshot, notifySave }
+  return { captureSaveSnapshot }
 }

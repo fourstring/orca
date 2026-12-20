@@ -1,7 +1,7 @@
 import { detectLanguage } from '../../../../../shared/editor-language/editor-language-detect'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../../shared/execution-host/execution-host'
 import { lineRevealNeedsSourceView } from '@/components/editor/view-mode/markdown-preview-controls'
-import { LOCAL_LSP_HOST_ROUTE } from '@/runtime/lsp/lsp-runtime-client'
+import { getRuntimeEnvironmentRevision } from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
 import type { HostRoute } from '@/runtime/rpc/targets/runtime-client-target'
 import type { AppState } from '@/store/types'
 import { getLspExternalDefinitionAllowanceCache } from '../lsp/monaco-bridge/lsp-model-context-store'
@@ -10,6 +10,7 @@ import { areSameFilePaths } from './definition-candidate-ranking'
 import type { EditorNavigationLocation } from './navigation-history'
 
 export type NavigationExternalContextInput = {
+  fileId?: string
   worktreeId: string
   filePath: string
   relativePath?: string
@@ -54,6 +55,12 @@ export function isPendingRestoreInWorktree(worktreeId: string): boolean {
   return pendingRestoreScope?.worktreeId === worktreeId
 }
 
+function isExternalLspOpenFile(
+  file: Pick<AppState['openFiles'][number], 'readOnly' | 'lspExternalDefinitionToken'> | undefined
+): boolean {
+  return Boolean(file && file.readOnly === true && file.lspExternalDefinitionToken)
+}
+
 export function resolveContextExternalSource(
   state: AppState,
   context: NavigationExternalContextInput,
@@ -62,41 +69,57 @@ export function resolveContextExternalSource(
   if (context.externalSource) {
     return context.externalSource
   }
-  const openExternal = state.openFiles?.find(
+  if (context.fileId) {
+    const exact = state.openFiles?.find((file) => file.id === context.fileId)
+    return isExternalLspOpenFile(exact) ? 'lsp-definition' : undefined
+  }
+  const samePathEditTabs = (state.openFiles ?? []).filter(
     (file) =>
       file.mode === 'edit' &&
       file.worktreeId === context.worktreeId &&
       (file.runtimeEnvironmentId ?? null) === runtimeEnvironmentId &&
-      areSameFilePaths(file.filePath, context.filePath) &&
-      file.readOnly === true &&
-      Boolean(file.lspExternalDefinitionToken)
+      areSameFilePaths(file.filePath, context.filePath)
   )
-  return openExternal ? 'lsp-definition' : undefined
+  // Never misclassify an ordinary writable tab as external-definition when both views exist.
+  if (samePathEditTabs.some((file) => !isExternalLspOpenFile(file))) {
+    return undefined
+  }
+  return samePathEditTabs.some((file) => isExternalLspOpenFile(file)) ? 'lsp-definition' : undefined
 }
 
 export function resolveExternalLspHistoryToken(
   state: AppState,
   location: EditorNavigationLocation
 ): string | null {
+  if (
+    location.runtimeEnvironmentId !== null &&
+    location.runtimePairingRevision !== undefined &&
+    getRuntimeEnvironmentRevision(location.runtimeEnvironmentId) !== location.runtimePairingRevision
+  ) {
+    return null
+  }
   const existing = state.openFiles?.find(
     (file) =>
       file.mode === 'edit' &&
       file.worktreeId === location.worktreeId &&
       (file.runtimeEnvironmentId ?? null) === location.runtimeEnvironmentId &&
       areSameFilePaths(file.filePath, location.filePath) &&
-      file.readOnly === true &&
-      Boolean(file.lspExternalDefinitionToken)
+      isExternalLspOpenFile(file)
   )
   if (existing?.lspExternalDefinitionToken) {
     return existing.lspExternalDefinitionToken
   }
+  const routeAt = location.executionHostId ?? LOCAL_EXECUTION_HOST_ID
   const route: HostRoute =
     location.runtimeEnvironmentId !== null
       ? {
           target: { kind: 'environment', environmentId: location.runtimeEnvironmentId },
-          at: LOCAL_EXECUTION_HOST_ID
+          at: routeAt
         }
-      : LOCAL_LSP_HOST_ROUTE
+      : {
+          target: { kind: 'local' },
+          at: routeAt
+        }
   return (
     lookupExternalDefinitionAllowance(
       getLspExternalDefinitionAllowanceCache(),
@@ -118,8 +141,18 @@ export function buildNavigationLocation(params: {
   line: number
   column: number
   externalSource?: 'lsp-definition'
+  executionHostId?: HostRoute['at']
+  runtimePairingRevision?: number
 }): EditorNavigationLocation {
-  const { context, runtimeEnvironmentId, line, column, externalSource } = params
+  const {
+    context,
+    runtimeEnvironmentId,
+    line,
+    column,
+    externalSource,
+    executionHostId,
+    runtimePairingRevision
+  } = params
   return {
     worktreeId: context.worktreeId,
     filePath: context.filePath,
@@ -129,13 +162,16 @@ export function buildNavigationLocation(params: {
     column,
     mode: context.mode ?? 'edit',
     diffSide: context.diffSide,
-    ...(externalSource ? { externalSource } : {})
+    ...(externalSource ? { externalSource } : {}),
+    ...(executionHostId ? { executionHostId } : {}),
+    ...(runtimePairingRevision !== undefined ? { runtimePairingRevision } : {})
   }
 }
 
 export function restoreCrossFileNavigationTarget(
   state: AppState,
-  target: EditorNavigationLocation
+  target: EditorNavigationLocation,
+  getLatestState: () => AppState = () => state
 ): boolean {
   if (target.mode === 'diff') {
     const openDiff = state.openFiles.find(
@@ -183,10 +219,20 @@ export function restoreCrossFileNavigationTarget(
     if (!fileId) {
       return clearRestore()
     }
-    if (lineRevealNeedsSourceView(filePath, language)) {
-      state.setMarkdownViewMode(fileId, 'source')
+    const latestState = getLatestState()
+    const openedFile = latestState.openFiles?.find((entry) => entry.id === fileId)
+    const openedIsExternal = isExternalLspOpenFile(openedFile)
+    if (target.externalSource === 'lsp-definition') {
+      if (!openedIsExternal) {
+        return clearRestore()
+      }
+    } else if (openedIsExternal) {
+      return clearRestore()
     }
-    state.setPendingEditorReveal({
+    if (lineRevealNeedsSourceView(filePath, language)) {
+      latestState.setMarkdownViewMode(fileId, 'source')
+    }
+    latestState.setPendingEditorReveal({
       fileId,
       filePath,
       line,

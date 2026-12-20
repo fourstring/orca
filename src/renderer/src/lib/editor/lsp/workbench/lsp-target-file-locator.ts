@@ -1,9 +1,5 @@
 import type * as Monaco from 'monaco-editor'
-import {
-  LOCAL_EXECUTION_HOST_ID,
-  toRuntimeExecutionHostId,
-  type ExecutionHostId
-} from '../../../../../../shared/execution-host/execution-host'
+import type { ExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
 import { relativePathInsideRoot } from '../../../../../../shared/file-access/cross-platform-path'
 import type { LspExternalDefinitionAllowance } from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import type { HostRoute } from '../../../../runtime/rpc/targets/runtime-client-target'
@@ -122,21 +118,7 @@ export function lookupExternalDefinitionAllowance(
   route: HostRoute,
   filePath: string
 ): LspExternalDefinitionAllowance | null {
-  if (route.target.kind === 'environment') {
-    const runtimeHostId = toRuntimeExecutionHostId(route.target.environmentId)
-    const byRuntimeHost = cache.getAllowance(runtimeHostId, filePath)
-    if (byRuntimeHost) {
-      return byRuntimeHost
-    }
-  }
-  const byRouteAt = cache.getAllowance(route.at, filePath)
-  if (byRouteAt) {
-    return byRouteAt
-  }
-  if (route.at !== LOCAL_EXECUTION_HOST_ID) {
-    return cache.getAllowance(LOCAL_EXECUTION_HOST_ID, filePath)
-  }
-  return null
+  return cache.getAllowanceForRoute(route, filePath)
 }
 
 function findMatchingOpenEditTab(params: {
@@ -144,15 +126,21 @@ function findMatchingOpenEditTab(params: {
   worktreeId: string
   runtimeEnvironmentId: string | null
   filePath: string
+  externalLspOnly?: boolean
 }): { filePath: string; relativePath: string } | null {
   const targetNorm = normalizeLspUriForMatch(params.filePath)
-  const existing = params.state.openFiles?.find(
-    (entry) =>
+  const existing = params.state.openFiles?.find((entry) => {
+    const isExternal = entry.readOnly === true && Boolean(entry.lspExternalDefinitionToken)
+    if (params.externalLspOnly === true ? !isExternal : isExternal) {
+      return false
+    }
+    return (
       entry.mode === 'edit' &&
       entry.worktreeId === params.worktreeId &&
       (entry.runtimeEnvironmentId ?? null) === params.runtimeEnvironmentId &&
       normalizeLspUriForMatch(entry.filePath) === targetNorm
-  )
+    )
+  })
   return existing ? { filePath: existing.filePath, relativePath: existing.relativePath } : null
 }
 
@@ -204,9 +192,16 @@ export function resolveLspNavigationTarget(params: {
   if (!allowance) {
     return { kind: 'denied', filePath, reason: 'no-allowance' }
   }
+  const existingExternalTab = findMatchingOpenEditTab({
+    state,
+    worktreeId: scope.worktreeId,
+    runtimeEnvironmentId: scope.runtimeEnvironmentId,
+    filePath,
+    externalLspOnly: true
+  })
   return {
     kind: 'external-definition',
-    filePath: existingTab?.filePath ?? filePath,
+    filePath: existingExternalTab?.filePath ?? filePath,
     worktreeId: scope.worktreeId,
     runtimeEnvironmentId: scope.runtimeEnvironmentId,
     route: scope.route,

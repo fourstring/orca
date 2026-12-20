@@ -158,19 +158,18 @@ export default function DiffViewer(viewerProps: DiffViewerProps): React.JSX.Elem
     onEnterFallback: handleEnterLargeDiffFallback
   })
 
-  const { captureSaveSnapshot: captureLspSaveSnapshot, notifySave: notifyLspSave } =
-    useDiffViewerLspProjection({
-      mountedDiffEditor,
-      filePath,
-      originalFilePath,
-      coreLanguage,
-      editable,
-      worktreeId: lspScope?.worktreeId ?? worktreeId,
-      workspaceRootPath,
-      noteSource: lspScope?.noteSource ?? noteSource,
-      originalModelPath: currentDiffModelPaths.originalModelPath,
-      modifiedModelPath: currentDiffModelPaths.modifiedModelPath
-    })
+  const { captureSaveSnapshot: captureLspSaveSnapshot } = useDiffViewerLspProjection({
+    mountedDiffEditor,
+    filePath,
+    originalFilePath,
+    coreLanguage,
+    editable,
+    worktreeId: lspScope?.worktreeId ?? worktreeId,
+    workspaceRootPath,
+    noteSource: lspScope?.noteSource ?? noteSource,
+    originalModelPath: currentDiffModelPaths.originalModelPath,
+    modifiedModelPath: currentDiffModelPaths.modifiedModelPath
+  })
 
   const runSave = useCallback(
     (savedText: string) => {
@@ -181,11 +180,10 @@ export default function DiffViewer(viewerProps: DiffViewerProps): React.JSX.Elem
         diskContent: savedText,
         getModel: () => mountedDiffEditor?.getModifiedEditor().getModel(),
         captureSaveSnapshot: captureLspSaveSnapshot,
-        notifySave: notifyLspSave,
         onSave
       })
     },
-    [captureLspSaveSnapshot, mountedDiffEditor, notifyLspSave, onSave]
+    [captureLspSaveSnapshot, mountedDiffEditor, onSave]
   )
   const handleSave = onSave ? runSave : undefined
 

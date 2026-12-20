@@ -123,16 +123,20 @@ export const DiffSectionItem = memo(function DiffSectionItem({
     async (mode?: 'overwrite'): Promise<void> => {
       const { index: curIndex } = latestSaveContextRef.current
       const lspSnapshot = lspSaveBridgeRef.current?.captureSaveSnapshot() ?? null
-      const fallbackModelText = diffEditorRef.current?.getModifiedEditor().getModel()?.getValue()
-      if ((await handleSectionSaveRef.current(curIndex, mode)) !== false) {
-        if (lspSnapshot) {
-          lspSaveBridgeRef.current?.notifySave(lspSnapshot.text, {
-            isAsyncSnapshot: true,
-            savedVersion: lspSnapshot.version
-          })
-        } else if (fallbackModelText !== undefined) {
-          lspSaveBridgeRef.current?.notifySave(fallbackModelText, { isAsyncSnapshot: true })
+      const committed: { receipt: { modelText?: string; syncedVersion?: number } | null } = {
+        receipt: null
+      }
+      const saved = await handleSectionSaveRef.current(curIndex, mode, {
+        capturePreWriteLspSnapshot: () => lspSnapshot?.captureCurrent?.() ?? null,
+        onCommitted: (receipt) => {
+          committed.receipt = receipt
         }
+      })
+      if (saved !== false && lspSnapshot?.notifySave) {
+        lspSnapshot.notifySave(committed.receipt?.modelText ?? lspSnapshot.text, {
+          isAsyncSnapshot: true,
+          savedVersion: committed.receipt?.syncedVersion ?? lspSnapshot.version
+        })
       }
     },
     [handleSectionSaveRef]

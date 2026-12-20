@@ -19,10 +19,7 @@ import type { DiffViewerModelPaths } from '../monaco-view/diff-monaco-model-disp
 import { combinedDiffSectionScrollbarOptions } from '../monaco-view/diff-editor-scrollbar-options'
 import { isCombinedDiffSizeUnknown } from '../../combined-diff/load-sections/combined-diff-on-demand-load'
 import { diffSectionHasBom, type DiffSection } from './diff-section-types'
-import type {
-  LspNotifySaveOptions,
-  LspSaveSnapshot
-} from '@/lib/editor/lsp/document-sync/lsp-document-sync-arbiter'
+import type { LspSaveSnapshot } from '@/lib/editor/lsp/document-sync/lsp-document-sync-arbiter'
 import { useDiffSectionLspProjection } from './use-diff-section-lsp-projection'
 import { diffModelText, restoreDiffLeadingCharacter } from '../monaco-view/diff-model-file-text'
 import { useTranslate } from '@/i18n/use-translate'
@@ -51,7 +48,6 @@ const ImageDiffViewer = lazy(() => import('../large-files/ImageDiffViewer'))
 
 export type DiffSectionLspSaveBridge = {
   captureSaveSnapshot: () => LspSaveSnapshot | null
-  notifySave: (text?: string, options?: LspNotifySaveOptions) => void
 }
 
 type DiffSectionBodyProps = {
@@ -119,28 +115,26 @@ export function DiffSectionBody({
   const wordWrapOptionsSubRef = useRef<{ dispose: () => void } | null>(null)
   const wordWrapMountFrameRef = useRef(0)
   const diffWordWrapRef = useRef(diffWordWrap)
-  const { captureSaveSnapshot: captureLspSaveSnapshot, notifySave: notifyLspSave } =
-    useDiffSectionLspProjection({
-      containerRef,
-      mountedDiffEditor,
-      filePath: filePath ?? section.path,
-      originalFilePath,
-      coreLanguage,
-      isEditable,
-      worktreeId,
-      workspaceRootPath,
-      noteSource,
-      originalModelPath: modelPaths.originalModelPath,
-      modifiedModelPath: modelPaths.modifiedModelPath,
-      isSurfaceVisible
-    })
+  const { captureSaveSnapshot: captureLspSaveSnapshot } = useDiffSectionLspProjection({
+    containerRef,
+    mountedDiffEditor,
+    filePath: filePath ?? section.path,
+    originalFilePath,
+    coreLanguage,
+    isEditable,
+    worktreeId,
+    workspaceRootPath,
+    noteSource,
+    originalModelPath: modelPaths.originalModelPath,
+    modifiedModelPath: modelPaths.modifiedModelPath,
+    isSurfaceVisible
+  })
   useLayoutEffect(() => {
     if (!lspSaveBridgeRef) {
       return
     }
     const bridge: DiffSectionLspSaveBridge = {
-      captureSaveSnapshot: captureLspSaveSnapshot,
-      notifySave: notifyLspSave
+      captureSaveSnapshot: captureLspSaveSnapshot
     }
     lspSaveBridgeRef.current = bridge
     return () => {
@@ -148,7 +142,7 @@ export function DiffSectionBody({
         lspSaveBridgeRef.current = null
       }
     }
-  }, [captureLspSaveSnapshot, lspSaveBridgeRef, notifyLspSave])
+  }, [captureLspSaveSnapshot, lspSaveBridgeRef])
   // Why: @monaco-editor/react calls updateOptions whenever this object's identity changes.
   const editorOptions = useMemo<editor.IDiffEditorConstructionOptions>(
     () => ({

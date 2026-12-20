@@ -1,5 +1,6 @@
 import type { MarkdownViewMode, OpenFile } from '@/store/slices/editor/types/open-file'
 import type { PendingEditorReveal } from '@/store/slices/editor/types/pending-editor-reveal'
+import type { EditorSaveCallOptions } from '../save/queue/editor-save-receipt'
 import type { GitStatusEntry } from '../../../../../shared/git/status/git-status-types'
 import type { useEditorConflictNavigation } from '../conflict-review/useEditorConflictNavigation'
 import type {
@@ -42,7 +43,7 @@ export type EditorEditFileSurfaceBaseProps = {
   getMarkdownSourceLineOffset: (frontMatterRaw: string) => number
   handleContentChange: (content: string) => void
   handleDirtyStateHint: (dirty: boolean) => void
-  handleSave: (content: string) => Promise<boolean>
+  handleSave: (content: string, options?: EditorSaveCallOptions) => Promise<boolean>
   reloadContent: (file: OpenFile, options?: ReloadContentOptions) => void
 }
 

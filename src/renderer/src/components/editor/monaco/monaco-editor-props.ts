@@ -1,5 +1,6 @@
 import type { WorkspaceResource } from '@/lib/workspace/ownership/workspace-copy-owner'
 import type { MarkdownDocument } from '../../../../../shared/file-listing/file-document'
+import type { EditorSaveCallOptions } from '../save/queue/editor-save-receipt'
 import type { MonacoEditorInlineChatProps } from './monaco-inline-chat-binding'
 
 export type MonacoEditorProps = MonacoEditorInlineChatProps & {
@@ -13,7 +14,7 @@ export type MonacoEditorProps = MonacoEditorInlineChatProps & {
   contentIsDraft?: boolean
   language: string
   onContentChange: (content: string) => void
-  onSave: (content: string) => Promise<boolean> | boolean | void
+  onSave: (content: string, options?: EditorSaveCallOptions) => Promise<boolean> | boolean | void
   revealLine?: number
   revealColumn?: number
   revealMatchLength?: number

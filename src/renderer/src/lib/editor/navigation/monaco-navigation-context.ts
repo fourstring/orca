@@ -15,6 +15,7 @@ import { MAX_PARSE_BYTES } from './tree-sitter-runtime'
 import { isWindowsAbsolutePathLike } from '../../../../../shared/file-access/cross-platform-path'
 
 export type NavigationModelContext = {
+  fileId?: string
   worktreeId: string
   filePath: string
   relativePath: string

@@ -12,6 +12,8 @@ export type LspOpenDocumentRegistration = {
   languageId: string
   documentUri: string
   version: number
+  committedVersion?: number
+  dirty?: boolean
   text?: string
   getText?: () => string
   isShadowDocument?: boolean
@@ -19,6 +21,7 @@ export type LspOpenDocumentRegistration = {
 
 export type LspSyncDocumentCallOptions = {
   getText?: () => string
+  isStaleSave?: boolean
 }
 
 export function hostRouteKey(route: HostRoute): string {
@@ -81,6 +84,10 @@ export class LspOpenDocumentRegistry {
     docs.set(entry.documentUri, { ...entry })
   }
 
+  getDocument(route: HostRoute, documentUri: string): LspOpenDocumentRegistration | undefined {
+    return this.docsByHost.get(hostRouteKey(route))?.get(documentUri)
+  }
+
   recordSync(
     route: HostRoute,
     params: LspSyncDocumentParams,
@@ -105,6 +112,7 @@ export class LspOpenDocumentRegistry {
         languageId: params.languageId,
         documentUri: params.documentUri,
         version: params.version ?? 0,
+        dirty: false,
         ...(params.text !== undefined ? { text: params.text } : {}),
         ...(options?.getText ? { getText: options.getText } : {}),
         ...(params.isShadowDocument !== undefined
@@ -114,6 +122,42 @@ export class LspOpenDocumentRegistry {
       return
     }
     if (!existing) {
+      return
+    }
+    if (params.syncKind === 'save') {
+      const effectiveSavedVersion = params.savedVersion ?? params.version
+      const isStaleSave =
+        options?.isStaleSave === true ||
+        (effectiveSavedVersion !== undefined && effectiveSavedVersion < existing.version) ||
+        (params.version !== undefined && params.version < existing.version)
+      if (isStaleSave) {
+        if (effectiveSavedVersion !== undefined) {
+          docs?.set(params.documentUri, {
+            ...existing,
+            committedVersion: Math.max(existing.committedVersion ?? 0, effectiveSavedVersion)
+          })
+        }
+        return
+      }
+      const nextVersion = Math.max(existing.version, params.version ?? existing.version)
+      docs?.set(params.documentUri, {
+        ...existing,
+        ...(params.worktree ? { worktree: params.worktree } : {}),
+        ...(params.folderPath ? { folderPath: params.folderPath } : {}),
+        filePath: params.filePath,
+        languageId: params.languageId,
+        version: nextVersion,
+        committedVersion: effectiveSavedVersion ?? nextVersion,
+        dirty: false,
+        ...(params.text !== undefined ? { text: params.text } : {}),
+        ...(options?.getText ? { getText: options.getText } : {}),
+        ...(params.isShadowDocument !== undefined
+          ? { isShadowDocument: params.isShadowDocument }
+          : {})
+      })
+      return
+    }
+    if (params.version !== undefined && params.version < existing.version) {
       return
     }
     const nextText =
@@ -127,6 +171,7 @@ export class LspOpenDocumentRegistry {
       filePath: params.filePath,
       languageId: params.languageId,
       version: params.version ?? existing.version,
+      dirty: true,
       ...(nextText !== undefined ? { text: nextText } : {}),
       ...(options?.getText ? { getText: options.getText } : {}),
       ...(params.isShadowDocument !== undefined

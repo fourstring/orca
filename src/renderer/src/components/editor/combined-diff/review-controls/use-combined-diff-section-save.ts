@@ -21,6 +21,7 @@ import { withEditorFileWriteLock } from '../../save/queue/editor-file-write-lock
 import { editorPathHoldKey } from '../../autosave/editor-autosave-holds'
 import { ConfirmationDialogContext } from '@/components/dismiss/confirmation/confirmation-dialog-context'
 import { confirmEditorUtf8Conversion } from '../../save/commands/editor-file-save-attempt'
+import type { EditorSaveCallOptions } from '../../save/queue/editor-save-receipt'
 
 export function useCombinedDiffSectionSave({
   file,
@@ -39,7 +40,8 @@ export function useCombinedDiffSectionSave({
     async (
       sectionKey: string,
       mode: 'overwrite' | 'convert' | undefined,
-      operation: NonNullable<DiffSection['operation']>
+      operation: NonNullable<DiffSection['operation']>,
+      saveOptions?: EditorSaveCallOptions
     ): Promise<'saved' | 'not-utf8' | 'skipped'> => {
       // Why by key: rows can be rebuilt while a save waits; a gone section is not saved.
       const index = sectionsRef.current.findIndex((s) => s.key === sectionKey)
@@ -90,6 +92,14 @@ export function useCombinedDiffSectionSave({
         markConflict()
         return 'skipped'
       }
+      const modelText = modifiedEditor ? modifiedEditor.getValue() : content
+      const preWriteSnapshot = saveOptions?.capturePreWriteLspSnapshot?.() ?? null
+      const committedSyncedVersion =
+        preWriteSnapshot !== null
+          ? preWriteSnapshot.text === modelText
+            ? preWriteSnapshot.version
+            : Math.max(0, preWriteSnapshot.version - 1)
+          : undefined
       try {
         const writer = combinedDiffSectionSaveOperation(file, section.path, operation)
         writer.assertCurrent()
@@ -190,6 +200,14 @@ export function useCombinedDiffSectionSave({
             }
           })
         )
+        saveOptions?.onCommitted?.({
+          fileId: file.id,
+          filePath: absolutePath,
+          recordId: sectionKey,
+          diskText: content,
+          modelText,
+          ...(committedSyncedVersion !== undefined ? { syncedVersion: committedSyncedVersion } : {})
+        })
         return 'saved'
       } catch (err) {
         console.error('Save failed:', err)
@@ -203,7 +221,7 @@ export function useCombinedDiffSectionSave({
   // Build each precondition after that section’s prior save settles.
   const sectionSaveChainsRef = useRef(new Map<string, Promise<boolean>>())
   const handleSectionSave = useCallback(
-    (index: number, mode?: 'overwrite'): Promise<boolean> => {
+    (index: number, mode?: 'overwrite', saveOptions?: EditorSaveCallOptions): Promise<boolean> => {
       const section = sectionsRef.current[index]
       const key = section?.key
       const operation = section?.operation
@@ -213,7 +231,7 @@ export function useCombinedDiffSectionSave({
       const chains = sectionSaveChainsRef.current
       const next = (chains.get(key) ?? Promise.resolve(false)).then(async () => {
         // Why: conversion can't be undone, so ask like the editor does; no dialog host means refuse.
-        const firstAttempt = await runSectionSave(key, mode, operation)
+        const firstAttempt = await runSectionSave(key, mode, operation, saveOptions)
         if (firstAttempt === 'saved') {
           return true
         }
@@ -222,7 +240,7 @@ export function useCombinedDiffSectionSave({
           confirm &&
           (await confirmEditorUtf8Conversion(confirm, section.path))
         ) {
-          return (await runSectionSave(key, 'convert', operation)) === 'saved'
+          return (await runSectionSave(key, 'convert', operation, saveOptions)) === 'saved'
         }
         return false
       })

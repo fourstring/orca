@@ -5,6 +5,7 @@ import type {
   LspRequestResponseItem
 } from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import type { LspRuntimeClient } from '../../../../runtime/lsp/lsp-runtime-client'
+import { captureHostIdentityFence } from '../../../../runtime/rpc/environment-revisions/host-identity-fence'
 import type {
   LspExternalDefinitionAllowanceCache,
   LspModelContext,
@@ -95,6 +96,7 @@ export async function dispatchLspDocumentRequest(
         return []
       }
     }
+    const fence = captureHostIdentityFence(context.route)
     const response = await deps.client.request(
       context.route,
       {
@@ -116,7 +118,7 @@ export async function dispatchLspDocumentRequest(
     const valid: LspRequestResponseItem[] = []
     for (const item of response.responses) {
       if (item.externalDefinitions?.length) {
-        deps.allowanceCache.recordAllowances(item.externalDefinitions)
+        deps.allowanceCache.recordAllowances(item.externalDefinitions, context.route, fence)
       }
       if (item.error) {
         if (isIgnorableLspError(item.error)) {

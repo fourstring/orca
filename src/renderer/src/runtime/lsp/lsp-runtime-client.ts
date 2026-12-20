@@ -43,6 +43,10 @@ import type {
   LspRuntimeClientOptions
 } from './lsp-runtime-client-types'
 import {
+  peekClientStaleSaveSupport,
+  recordAndGateLspDocumentSync
+} from './lsp-stale-save-capability'
+import {
   LspSessionStateStore,
   type LspCapabilitiesChangedPushEvent,
   type LspDiagnosticsPushEvent,
@@ -203,9 +207,17 @@ export function createLspRuntimeClient(options: LspRuntimeClientOptions = {}): L
     },
     async syncDocument(route, params, syncOptions) {
       const fence = captureHostIdentityFence(route)
-      openDocuments.recordSync(route, params, syncOptions)
-      if (params.syncKind === 'open' || params.syncKind === 'close') {
-        sessionStore.notifyExternalScopeChanged()
+      const shouldSend = await recordAndGateLspDocumentSync({
+        openDocuments,
+        route,
+        syncParams: params,
+        syncOptions,
+        fence,
+        customCheck: options.supportsStaleSaveVersion,
+        onOpenOrClose: () => sessionStore.notifyExternalScopeChanged()
+      })
+      if (!shouldSend) {
+        return { syncedSessions: [] }
       }
       try {
         return await call<LspSyncDocumentResult>(route, 'lsp.syncDocument', params)
@@ -274,6 +286,8 @@ export function createLspRuntimeClient(options: LspRuntimeClientOptions = {}): L
         reconnectedListeners.delete(listener)
       }
     },
+    supportsStaleSaveVersion: (route) =>
+      peekClientStaleSaveSupport(route, options.supportsStaleSaveVersion),
     dispose: () => {
       streamManager.dispose()
       eventListeners.clear()

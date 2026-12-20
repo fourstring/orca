@@ -1,6 +1,7 @@
 import type * as Monaco from 'monaco-editor'
 import { useAppStore } from '@/store/index'
 import { runtimeEnvironmentIdOrLocalUnlessTwin } from '@/lib/workspace/ownership/worktree-runtime-owner'
+import { getRuntimeEnvironmentRevision } from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
 import { areSameFilePaths } from './definition-candidate-ranking'
 import { getNavigationModelContext } from './monaco-navigation-context'
 import { editorNavigationHistory, type EditorNavigationLocation } from './navigation-history'
@@ -17,6 +18,7 @@ import {
 export { clearPendingNavigationRestore }
 
 export type HistoryEditorContext = {
+  fileId?: string
   worktreeId: string
   filePath: string
   relativePath: string
@@ -92,12 +94,17 @@ export function buildEditorOriginLocation(
     sourceContext,
     runtimeEnvironmentId
   )
+  const runtimePairingRevision =
+    externalSource === 'lsp-definition' && runtimeEnvironmentId !== null
+      ? getRuntimeEnvironmentRevision(runtimeEnvironmentId)
+      : undefined
   return buildNavigationLocation({
     context: sourceContext,
     runtimeEnvironmentId,
     line: sourcePos.lineNumber,
     column: sourcePos.column,
-    externalSource
+    externalSource,
+    runtimePairingRevision
   })
 }
 
@@ -193,6 +200,10 @@ export function installEditorNavigationHistoryTracking(
       context,
       runtimeEnvironmentId
     )
+    const runtimePairingRevision =
+      externalSource === 'lsp-definition' && runtimeEnvironmentId !== null
+        ? getRuntimeEnvironmentRevision(runtimeEnvironmentId)
+        : undefined
     if (isJump && prevPos) {
       editorNavigationHistory.record(
         buildNavigationLocation({
@@ -200,7 +211,8 @@ export function installEditorNavigationHistoryTracking(
           runtimeEnvironmentId,
           line: prevPos.lineNumber,
           column: prevPos.column,
-          externalSource
+          externalSource,
+          runtimePairingRevision
         })
       )
     }
@@ -211,7 +223,8 @@ export function installEditorNavigationHistoryTracking(
         runtimeEnvironmentId,
         line: event.position.lineNumber,
         column: event.position.column,
-        externalSource
+        externalSource,
+        runtimePairingRevision
       }),
       { forceNewEntry: isJump }
     )
@@ -237,13 +250,18 @@ export function navigateEditorHistory(
   const pos = suppressLivePos ? null : editorInstance.getPosition()
   const liveRuntimeEnvironmentId = resolveRuntimeEnvironmentId(context.worktreeId)
   const liveExternalSource = resolveContextExternalSource(state, context, liveRuntimeEnvironmentId)
+  const livePairingRevision =
+    liveExternalSource === 'lsp-definition' && liveRuntimeEnvironmentId !== null
+      ? getRuntimeEnvironmentRevision(liveRuntimeEnvironmentId)
+      : undefined
   const liveCurrent: EditorNavigationLocation | null = pos
     ? buildNavigationLocation({
         context,
         runtimeEnvironmentId: liveRuntimeEnvironmentId,
         line: pos.lineNumber,
         column: pos.column,
-        externalSource: liveExternalSource
+        externalSource: liveExternalSource,
+        runtimePairingRevision: livePairingRevision
       })
     : null
 
@@ -273,5 +291,5 @@ export function navigateEditorHistory(
     return true
   }
 
-  return restoreCrossFileNavigationTarget(state, target)
+  return restoreCrossFileNavigationTarget(state, target, () => useAppStore.getState())
 }

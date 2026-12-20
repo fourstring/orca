@@ -7,6 +7,16 @@ import {
   discardEditorFileChangesAndClose
 } from './discard-editor-file-changes'
 import { registerPendingEditorFlush } from './editor-pending-flush'
+import { attemptEditorFileSave } from '../commands/editor-file-save-attempt'
+import { runLspAwareEditorSave } from '../../monaco/lsp-aware-editor-save'
+import { LspDocumentSyncArbiter } from '@/lib/editor/lsp/document-sync/lsp-document-sync-arbiter'
+import { MonacoLspCapabilityRegistry } from '@/lib/editor/lsp/monaco-bridge/monaco-lsp-capability-registry'
+import {
+  createFakeLspClient,
+  createFakeMonacoHarness,
+  createFakeMonacoModel
+} from '@/lib/editor/lsp/monaco-bridge/monaco-lsp-bridge-test-harness'
+import { LOCAL_LSP_HOST_ROUTE } from '@/runtime/lsp/lsp-runtime-client'
 
 import { __clearSelfWriteRegistryForTests } from '../../external-changes/editor-self-write-registry'
 import type * as MutationClient from '@/runtime/files/mutations/runtime-file-mutation-client'
@@ -204,5 +214,75 @@ describe("Don't Save against running and queued saves", () => {
     await vi.advanceTimersByTimeAsync(5000)
 
     expect(written()).toEqual(['a'])
+  })
+
+  it("queued explicit save cancelled by Don't Save returns non-committed and never fires LSP didSave (#17)", async () => {
+    const harness = createFakeMonacoHarness()
+    const fakeLsp = createFakeLspClient()
+    const registry = new MonacoLspCapabilityRegistry({
+      monaco: harness.monaco,
+      client: fakeLsp.client
+    })
+    const arbiter = new LspDocumentSyncArbiter(registry)
+    const model = createFakeMonacoModel(`file://${PATH}`, 'typescript', 'a', 1)
+    harness.models.set(model.uri.toString(), model)
+    const attach = arbiter.attachModeAModel({
+      model,
+      context: {
+        route: LOCAL_LSP_HOST_ROUTE,
+        worktree: 'id:wt-1',
+        filePath: PATH,
+        languageId: 'typescript',
+        documentUri: `file://${PATH}`
+      }
+    })
+
+    // Hold save #1 on slow I/O, then edit and queue explicit save #2 via runLspAwareEditorSave + attemptEditorFileSave.
+    edit('a')
+    const release = holdNextWrite(disk)
+    const running = requestEditorFileSave({ fileId: PATH })
+    await vi.advanceTimersByTimeAsync(0)
+
+    edit('ab')
+    model.emitEdit(
+      'ab',
+      { startLineNumber: 1, startColumn: 2, endLineNumber: 1, endColumn: 2 },
+      'b',
+      0
+    )
+    const callsBeforeQueuedSave = fakeLsp.syncedCalls.length
+    const queuedSave = runLspAwareEditorSave({
+      diskContent: 'ab',
+      getModel: () => model,
+      captureSaveSnapshot: attach.captureSaveSnapshot,
+      onSave: (diskContent, options) =>
+        attemptEditorFileSave({
+          fileId: PATH,
+          fallbackContent: diskContent,
+          capturePreWriteLspSnapshot: options?.capturePreWriteLspSnapshot,
+          onCommitted: options?.onCommitted
+        })
+    })
+
+    // Choose Don't Save while save #2 is waiting in the queue (keeping attachment alive to prove queue outcome gates didSave).
+    const discarding = discardEditorBuffer(PATH)
+    release()
+    const [runningOutcome, queuedCommitted, releaseHold] = await Promise.all([
+      running,
+      queuedSave,
+      discarding
+    ])
+    releaseHold()
+
+    expect(runningOutcome.committed).toBe(true)
+    expect(queuedCommitted).toBe(false)
+    expect(written()).toEqual(['a'])
+    expect(disk.files.get(PATH)).toBe('a')
+    expect(
+      fakeLsp.syncedCalls.slice(callsBeforeQueuedSave).some((call) => call.syncKind === 'save')
+    ).toBe(false)
+
+    attach.dispose()
+    registry.dispose()
   })
 })

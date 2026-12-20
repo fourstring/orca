@@ -38,7 +38,13 @@ export async function attemptEditorFileSave(
   confirmUtf8Conversion?: () => Promise<boolean>
 ): Promise<boolean> {
   try {
-    await requestEditorFileSave(target)
+    const outcome = await requestEditorFileSave(target)
+    if (!outcome.committed) {
+      return false
+    }
+    if (outcome.receipt) {
+      target.onCommitted?.(outcome.receipt)
+    }
     return true
   } catch (error) {
     if (

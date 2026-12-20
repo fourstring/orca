@@ -5,7 +5,6 @@ import { attachDiffSnapshotModelToLsp } from '@/lib/editor/lsp/diff-projection/d
 import {
   getLspDocumentSyncArbiter,
   type LspArbitratedDocumentAttachment,
-  type LspNotifySaveOptions,
   type LspSaveSnapshot
 } from '@/lib/editor/lsp/document-sync/lsp-document-sync-arbiter'
 import {
@@ -34,7 +33,6 @@ export function useDiffViewerLspProjection(params: {
   modifiedModelPath: string
 }): {
   captureSaveSnapshot: () => LspSaveSnapshot | null
-  notifySave: (text?: string, options?: LspNotifySaveOptions) => void
 } {
   const {
     mountedDiffEditor,
@@ -218,9 +216,6 @@ export function useDiffViewerLspProjection(params: {
     (): LspSaveSnapshot | null => modeAAttachmentRef.current?.captureSaveSnapshot() ?? null,
     []
   )
-  const notifySave = useCallback((text?: string, options?: LspNotifySaveOptions) => {
-    modeAAttachmentRef.current?.notifySave(text, options)
-  }, [])
 
-  return { captureSaveSnapshot, notifySave }
+  return { captureSaveSnapshot }
 }

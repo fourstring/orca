@@ -50,6 +50,7 @@ export type LspRuntimeClientOptions = {
   initialReconnectDelayMs?: number
   maxReconnectDelayMs?: number
   onResyncError?: (route: HostRoute, documentUri: string, error: unknown) => void
+  supportsStaleSaveVersion?: (route: HostRoute) => boolean | Promise<boolean>
 }
 
 export type LspRuntimeClient = {
@@ -117,5 +118,7 @@ export type LspRuntimeClient = {
   getSessionsForScope: (scope?: LspSessionScopeFilter) => readonly LspSessionStatusSnapshot[]
   subscribeSessions: (listener: () => void) => () => void
   onHostReconnected?: (listener: (route: HostRoute) => void) => () => void
+  /** Cached verdict for whether `route` enforces `savedVersion` on stale saves; null when unprobed. */
+  supportsStaleSaveVersion?: (route: HostRoute) => boolean | null
   dispose: () => void
 }

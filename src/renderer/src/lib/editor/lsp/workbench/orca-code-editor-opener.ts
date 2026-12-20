@@ -1,6 +1,8 @@
 import type * as Monaco from 'monaco-editor'
 import { detectLanguage } from '../../../../../../shared/editor-language/editor-language-detect'
 import { lineRevealNeedsSourceView } from '@/components/editor/view-mode/markdown-preview-controls'
+import { getRuntimeEnvironmentRevision } from '../../../../runtime/rpc/environment-revisions/runtime-environment-revision'
+import type { HostRoute } from '../../../../runtime/rpc/targets/runtime-client-target'
 import { useAppStore } from '../../../../store/index'
 import type { OpenFile } from '../../../../store/slices/editor/types/open-file'
 import type { OpenFileOptions } from '../../../../store/slices/editor/types/editor-files-slice'
@@ -58,11 +60,21 @@ function defaultOpenTabThroughStore(
     ...params.options,
     requireSelectionForResult: true
   })
+  const expectExternalLsp =
+    params.file.readOnly === true && Boolean(params.file.lspExternalDefinitionToken)
   const finishReveal = (fileId: string | undefined): void => {
     if (!fileId) {
       return
     }
     const latestState = getState()
+    const openedFile = latestState.openFiles?.find((entry) => entry.id === fileId)
+    if (openedFile) {
+      const openedIsExternal =
+        openedFile.readOnly === true && Boolean(openedFile.lspExternalDefinitionToken)
+      if (expectExternalLsp !== openedIsExternal) {
+        return
+      }
+    }
     if (params.reveal && lineRevealNeedsSourceView(params.file.filePath, params.file.language)) {
       latestState.setMarkdownViewMode?.(fileId, 'source')
     }
@@ -94,6 +106,8 @@ function recordLspCrossFileHistory(
     relativePath: string
     runtimeEnvironmentId?: string | null
     externalSource?: 'lsp-definition'
+    executionHostId?: HostRoute['at']
+    runtimePairingRevision?: number
   },
   reveal: LspRevealLocation | null
 ): void {
@@ -112,7 +126,11 @@ function recordLspCrossFileHistory(
     line: reveal?.line ?? 1,
     column: reveal?.column ?? 1,
     mode: 'edit',
-    ...(target.externalSource ? { externalSource: target.externalSource } : {})
+    ...(target.externalSource ? { externalSource: target.externalSource } : {}),
+    ...(target.executionHostId ? { executionHostId: target.executionHostId } : {}),
+    ...(target.runtimePairingRevision !== undefined
+      ? { runtimePairingRevision: target.runtimePairingRevision }
+      : {})
   })
 }
 
@@ -164,7 +182,16 @@ export function createOrcaCodeEditorOpener(
       const language = detectLanguage(target.filePath)
 
       if (target.kind === 'in-workspace') {
-        recordLspCrossFileHistory(source, target, reveal)
+        recordLspCrossFileHistory(
+          source,
+          {
+            worktreeId: target.worktreeId,
+            filePath: target.filePath,
+            relativePath: target.relativePath,
+            runtimeEnvironmentId: target.runtimeEnvironmentId
+          },
+          reveal
+        )
         return openTab({
           file: {
             filePath: target.filePath,
@@ -182,6 +209,10 @@ export function createOrcaCodeEditorOpener(
         })
       }
 
+      const runtimePairingRevision =
+        target.runtimeEnvironmentId !== null
+          ? getRuntimeEnvironmentRevision(target.runtimeEnvironmentId)
+          : undefined
       recordLspCrossFileHistory(
         source,
         {
@@ -189,7 +220,9 @@ export function createOrcaCodeEditorOpener(
           filePath: target.filePath,
           relativePath: target.filePath,
           runtimeEnvironmentId: target.runtimeEnvironmentId,
-          externalSource: 'lsp-definition'
+          externalSource: 'lsp-definition',
+          executionHostId: target.route.at,
+          runtimePairingRevision
         },
         reveal
       )

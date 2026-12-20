@@ -1,7 +1,12 @@
 import type { EditorDiscardGeneration } from '../flush/editor-discard-epoch'
 import type { acquireEditorFileOperation } from '@/lib/editor/file-operations/editor-file-operation-owner'
 import type { LocalFileAccess } from '../../../../../../shared/file-access/local-file-access'
-import type { EditorSaveResult, EditorSaveTrigger } from './editor-save-disk-precondition'
+import type {
+  EditorSaveOutcome,
+  EditorSaveResult,
+  EditorSaveTrigger,
+  PreWriteLspSnapshot
+} from './editor-save-disk-precondition'
 
 export type EditorSaveAcquisition =
   | {
@@ -24,11 +29,18 @@ export type EditorSaveRequest = {
   recordId: string
   /** A discard since the request voids it, whatever the trigger. */
   discardGeneration: EditorDiscardGeneration
+  /** Optional pre-write LSP snapshot callback bound to the requesting view's attachment. */
+  capturePreWriteLspSnapshot?: () => PreWriteLspSnapshot | null
 }
 
 type SaveSlot = {
   running: Promise<void>
-  queued?: { request: EditorSaveRequest; promise: Promise<EditorSaveResult> }
+  queued?: {
+    request: EditorSaveRequest
+    rawPromise: Promise<EditorSaveOutcome>
+    promise: Promise<EditorSaveOutcome>
+    statusPromise: Promise<EditorSaveResult>
+  }
 }
 
 const TRIGGER_RANK: Record<EditorSaveTrigger, number> = {
@@ -43,8 +55,9 @@ const ignore = (): void => undefined
 
 /** Per record: one running save, plus at most one queued save that later requests join. */
 export function createEditorSaveSlots(
-  run: (request: EditorSaveRequest) => Promise<EditorSaveResult>
+  run: (request: EditorSaveRequest) => Promise<EditorSaveOutcome>
 ): {
+  enqueueOutcome: (key: string, request: EditorSaveRequest) => Promise<EditorSaveOutcome>
   enqueue: (key: string, request: EditorSaveRequest) => Promise<EditorSaveResult>
   /** Waits for the running and queued saves; cancels neither. */
   settle: (key: string) => Promise<void>
@@ -52,7 +65,26 @@ export function createEditorSaveSlots(
 } {
   const slots = new Map<string, SaveSlot>()
 
-  const enqueue = (key: string, incoming: EditorSaveRequest): Promise<EditorSaveResult> => {
+  const guardGenerationOutcome = (
+    promise: Promise<EditorSaveOutcome>,
+    generation: EditorDiscardGeneration,
+    trigger: EditorSaveTrigger
+  ): Promise<EditorSaveOutcome> =>
+    promise.then((outcome) => {
+      if (
+        outcome.status === 'written' &&
+        outcome.receipt?.discardGeneration !== undefined &&
+        outcome.receipt.discardGeneration !== generation
+      ) {
+        return { status: trigger === 'autosave' ? 'failed' : 'skipped' }
+      }
+      return outcome
+    })
+
+  const enqueueEntry = (
+    key: string,
+    incoming: EditorSaveRequest
+  ): { promise: Promise<EditorSaveOutcome>; statusPromise: Promise<EditorSaveResult> } => {
     const slot = slots.get(key)
     if (slot?.queued) {
       // Queued saves read live text, so subsequent requests can join the same write.
@@ -60,17 +92,31 @@ export function createEditorSaveSlots(
       if (request.discardGeneration !== incoming.discardGeneration) {
         // A discard invalidates the old request; retain the new request’s generation and intent.
         Object.assign(request, incoming)
-        return slot.queued.promise
+        const nextPromise = guardGenerationOutcome(
+          slot.queued.rawPromise,
+          incoming.discardGeneration,
+          incoming.trigger
+        )
+        slot.queued.promise = nextPromise
+        slot.queued.statusPromise = nextPromise.then((outcome) => outcome.status)
+        return { promise: slot.queued.promise, statusPromise: slot.queued.statusPromise }
       }
       request.fallbackContent = incoming.fallbackContent
       request.requestedDirty ||= incoming.requestedDirty
-      if (TRIGGER_RANK[incoming.trigger] >= TRIGGER_RANK[request.trigger]) {
-        Object.assign(request, incoming, { requestedDirty: request.requestedDirty })
+      if (incoming.capturePreWriteLspSnapshot) {
+        request.capturePreWriteLspSnapshot = incoming.capturePreWriteLspSnapshot
       }
-      return slot.queued.promise
+      if (TRIGGER_RANK[incoming.trigger] >= TRIGGER_RANK[request.trigger]) {
+        const preservedCapture = request.capturePreWriteLspSnapshot
+        Object.assign(request, incoming, {
+          requestedDirty: request.requestedDirty,
+          capturePreWriteLspSnapshot: incoming.capturePreWriteLspSnapshot ?? preservedCapture
+        })
+      }
+      return { promise: slot.queued.promise, statusPromise: slot.queued.statusPromise }
     }
     const request = { ...incoming }
-    const promise = (slot?.running ?? Promise.resolve()).then(() => {
+    const rawPromise = (slot?.running ?? Promise.resolve()).then(() => {
       const current = slots.get(key)
       if (current?.queued?.request === request) {
         current.running = running
@@ -78,9 +124,13 @@ export function createEditorSaveSlots(
       }
       return run(request)
     })
-    const running = promise.then(ignore, ignore)
+    const running = rawPromise.then(ignore, ignore)
+    const promise = slot
+      ? guardGenerationOutcome(rawPromise, incoming.discardGeneration, incoming.trigger)
+      : rawPromise
+    const statusPromise = promise.then((outcome) => outcome.status)
     if (slot) {
-      slot.queued = { request, promise }
+      slot.queued = { request, rawPromise, promise, statusPromise }
     } else {
       slots.set(key, { running })
     }
@@ -90,13 +140,18 @@ export function createEditorSaveSlots(
         slots.delete(key)
       }
     })
-    return promise
+    return { promise, statusPromise }
   }
+
+  const enqueueOutcome = (key: string, incoming: EditorSaveRequest): Promise<EditorSaveOutcome> =>
+    enqueueEntry(key, incoming).promise
+  const enqueue = (key: string, incoming: EditorSaveRequest): Promise<EditorSaveResult> =>
+    enqueueEntry(key, incoming).statusPromise
 
   const settle = async (key: string): Promise<void> => {
     const slot = slots.get(key)
     await (slot?.queued?.promise.then(ignore, ignore) ?? slot?.running)
   }
 
-  return { enqueue, settle, clear: () => slots.clear() }
+  return { enqueueOutcome, enqueue, settle, clear: () => slots.clear() }
 }

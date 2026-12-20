@@ -14,6 +14,7 @@ import { hasBareCarriageReturn } from '../../../../../../shared/inline-chat/inli
 import { MAX_INLINE_CHAT_DIRTY_BUFFER_BYTES } from '../../../../../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
 import type { LargeDiffRenderLimit } from '../../../../../../shared/source-control/diff/large-diff-render-limit'
 import { isUtf8ByteLengthWithinLimit } from '../../../../../../shared/text/utf8-byte-limits'
+import type { EditorSaveCallOptions } from '../../save/queue/editor-save-receipt'
 
 export type DiffContentTargetFreshness = {
   readonly loadFailed: boolean
@@ -300,7 +301,7 @@ export type DiffViewerProps = {
   addLineCommentLabel?: string
   addLineCommentPlaceholder?: string
   onContentChange?: (content: string) => void
-  onSave?: (content: string) => Promise<boolean> | boolean | void
+  onSave?: (content: string, options?: EditorSaveCallOptions) => Promise<boolean> | boolean | void
   largeDiffRenderLimit?: LargeDiffRenderLimit
   // Render-limited IPC bodies are blank placeholders, never saveable drafts.
   largeDiffSaveContentAvailable?: boolean
