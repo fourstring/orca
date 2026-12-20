@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { isSafeAntigravityConversationId } from './antigravity-brain-paths'
 import {
   ANTIGRAVITY_DB_SUFFIXES,
+  type AntigravityChildBrainOwnershipDirs,
   antigravityAnnotationPath,
   fingerprintAntigravityChildBrainsStrict,
   fingerprintAntigravityDbFiles,
@@ -120,7 +121,8 @@ export async function captureStagedSlotSnapshot(
   slotDir: string,
   convId: string,
   assertCurrent?: () => void,
-  explicitChildIds: readonly string[] = []
+  explicitChildIds: readonly string[] = [],
+  ownershipDirs?: AntigravityChildBrainOwnershipDirs
 ): Promise<
   Extract<StagedAntigravityMigrationMarker, { stage: 'staged' }> & {
     destChildBrainSnaps: Record<string, string | null>
@@ -130,7 +132,13 @@ export async function captureStagedSlotSnapshot(
     fingerprintAntigravityDbFiles(slotDir, convId, ANTIGRAVITY_DB_SUFFIXES),
     fingerprintAntigravityTreeStrict(join(slotDir, 'brain', convId), assertCurrent),
     hashAntigravityFileSha256(antigravityAnnotationPath(slotDir, convId)),
-    fingerprintAntigravityChildBrainsStrict(slotDir, convId, assertCurrent, explicitChildIds)
+    fingerprintAntigravityChildBrainsStrict(
+      slotDir,
+      convId,
+      assertCurrent,
+      explicitChildIds,
+      ownershipDirs
+    )
   ])
   return {
     version: 1,
@@ -151,7 +159,8 @@ export type StagedAntigravitySlotStatus =
 export async function classifyStagedAntigravitySlot(
   slotDir: string,
   convId: string,
-  assertCurrent?: () => void
+  assertCurrent?: () => void,
+  ownershipDirs?: AntigravityChildBrainOwnershipDirs
 ): Promise<StagedAntigravitySlotStatus> {
   assertCurrent?.()
   const markerResult = await readStagedAntigravityMarkerStrict(
@@ -170,7 +179,13 @@ export async function classifyStagedAntigravitySlot(
   const recordedChildIds = Object.keys(marker.destChildBrainSnaps ?? {})
   let current: Awaited<ReturnType<typeof captureStagedSlotSnapshot>>
   try {
-    current = await captureStagedSlotSnapshot(slotDir, convId, assertCurrent, recordedChildIds)
+    current = await captureStagedSlotSnapshot(
+      slotDir,
+      convId,
+      assertCurrent,
+      recordedChildIds,
+      ownershipDirs
+    )
   } catch (error) {
     // Propagate explicit caller cancellation; classify filesystem read/enumeration failures as unknown.
     assertCurrent?.()

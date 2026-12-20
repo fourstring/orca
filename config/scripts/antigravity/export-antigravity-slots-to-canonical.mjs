@@ -4,7 +4,7 @@
 // forward-completable retirement recovery, and offline downgrade-to-reupgrade handoff manifests.
 
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import {
@@ -22,13 +22,11 @@ import {
   discoverRelevantCanonicalHomes,
   resolveAlreadyHandedOffIds
 } from './export-antigravity-slots-audit.mjs'
+import { recoverAuthorizedExportJournals } from './export-antigravity-slots-recovery.mjs'
 import {
   applyAuthorizedRecoveryOutcomes,
   makeCanonicalConvKey,
-  pushSourceChangedRecoveryError
-} from './export-antigravity-slots-handoff.mjs'
-import { recoverAuthorizedExportJournals } from './export-antigravity-slots-recovery.mjs'
-import {
+  pushSourceChangedRecoveryError,
   resolveDuplicateSlotCandidates,
   scanEligibleSlotCandidates
 } from './export-antigravity-slots-scan.mjs'
@@ -232,7 +230,8 @@ export async function exportAntigravitySlotsToCanonical(options) {
     }
     const allRetireSlotDirs = [slotDir, ...extraIdenticalSlotDirs, ...supersededSlotDirs]
     const pendingSupersedes = pendingForceSupersedeJournals.get(convKey) ?? []
-    let ignoredJournalDirs = new Set()
+    const ignoredJournalDirs = new Set()
+    const supersedesJournalIds = []
     if (pendingSupersedes.length > 0) {
       const allPendingSlotsCovered = pendingSupersedes.every((pending) =>
         pending.slotDirs.every((dir) =>
@@ -245,16 +244,27 @@ export async function exportAntigravitySlotsToCanonical(options) {
         }
         continue
       }
-      ignoredJournalDirs = new Set(pendingSupersedes.map((pending) => resolve(pending.txDir)))
-    }
-
-    const finalizeSupersededJournals = async () => {
+      const supersedesIdSet = new Set()
       for (const pending of pendingSupersedes) {
         const resolvedTxDir = resolve(pending.txDir)
-        if (!dryRun) {
-          await fsOps.rm(resolvedTxDir, { recursive: true, force: true })
+        ignoredJournalDirs.add(resolvedTxDir)
+        supersedesIdSet.add(pending.journalId ?? basename(resolvedTxDir))
+        for (const nestedDir of pending.supersededTxDirs ?? []) {
+          ignoredJournalDirs.add(resolve(nestedDir))
         }
-        supersededJournalDirs.add(resolvedTxDir)
+        for (const nestedId of pending.supersedesJournalIds ?? []) {
+          supersedesIdSet.add(nestedId)
+        }
+      }
+      supersedesJournalIds.push(...[...supersedesIdSet].sort(compareCodePoint))
+    }
+
+    const recordSupersededJournals = () => {
+      for (const pending of pendingSupersedes) {
+        supersededJournalDirs.add(resolve(pending.txDir))
+        for (const nestedDir of pending.supersededTxDirs ?? []) {
+          supersededJournalDirs.add(resolve(nestedDir))
+        }
         warnings.push(
           `Superseded interrupted export journal for ${convId} in ${canonicalDir} via --force overwrite.`
         )
@@ -270,7 +280,7 @@ export async function exportAntigravitySlotsToCanonical(options) {
       if (contentFingerprintsEqual(slotFp, canonFp)) {
         plannedConvIds.add(convId)
         if (dryRun) {
-          await finalizeSupersededJournals()
+          recordSupersededJournals()
           handedOffIdentical += 1
           items.push({
             conversationId: convId,
@@ -292,9 +302,10 @@ export async function exportAntigravitySlotsToCanonical(options) {
           wasOverwrite: false,
           extraRetireSlotDirs: extraIdenticalSlotDirs,
           supersededSlotDirs,
-          ignoredJournalDirs
+          ignoredJournalDirs,
+          supersedesJournalIds
         })
-        await finalizeSupersededJournals()
+        recordSupersededJournals()
         handedOffIdentical += 1
         items.push({
           conversationId: convId,
@@ -334,7 +345,7 @@ export async function exportAntigravitySlotsToCanonical(options) {
     const isOverwrite = canonHasAny
     plannedConvIds.add(convId)
     if (dryRun) {
-      await finalizeSupersededJournals()
+      recordSupersededJournals()
       if (isOverwrite) {
         overwritten += 1
       } else {
@@ -361,9 +372,10 @@ export async function exportAntigravitySlotsToCanonical(options) {
       wasOverwrite: isOverwrite,
       extraRetireSlotDirs: extraIdenticalSlotDirs,
       supersededSlotDirs,
-      ignoredJournalDirs
+      ignoredJournalDirs,
+      supersedesJournalIds
     })
-    await finalizeSupersededJournals()
+    recordSupersededJournals()
     if (isOverwrite) {
       overwritten += 1
     } else {

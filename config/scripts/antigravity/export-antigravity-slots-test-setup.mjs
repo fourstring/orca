@@ -1,9 +1,15 @@
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { SLOT_ORIGIN_FILE } from './export-antigravity-slots-tx.mjs'
+import { pathToFileURL } from 'node:url'
+import {
+  DOWNGRADE_HANDOFFS_DIR,
+  SLOT_ORIGIN_FILE,
+  createDefaultFsOps
+} from './export-antigravity-slots-tx.mjs'
 
 export async function makeSlotExportFixture(prefix, trackedDirs) {
   const root = await mkdtemp(join(tmpdir(), prefix))
@@ -97,3 +103,85 @@ export function readSqliteTurnsStrict(dbPath) {
 }
 
 export const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
+
+export function spawnCrashBeforeHandoffRename({
+  driverPath,
+  slotRoots,
+  handoffPath,
+  preferSlotDir
+}) {
+  const exportModUrl = pathToFileURL(
+    resolve('config/scripts/antigravity/export-antigravity-slots-to-canonical.mjs')
+  ).href
+  const txModUrl = pathToFileURL(
+    resolve('config/scripts/antigravity/export-antigravity-slots-tx.mjs')
+  ).href
+  const code = [
+    `import { resolve } from 'node:path'`,
+    `import { exportAntigravitySlotsToCanonical } from ${JSON.stringify(exportModUrl)}`,
+    `import { createDefaultFsOps } from ${JSON.stringify(txModUrl)}`,
+    `const base = createDefaultFsOps()`,
+    `const target = resolve(${JSON.stringify(handoffPath)})`,
+    `const fsOps = {`,
+    `  ...base,`,
+    `  rename: async (a, b) => {`,
+    `    if (resolve(b) === target) process.exit(71)`,
+    `    return base.rename(a, b)`,
+    `  }`,
+    `}`,
+    `await exportAntigravitySlotsToCanonical({`,
+    `  slotRoots: ${JSON.stringify(slotRoots)},`,
+    ...(preferSlotDir ? [`  preferSlotDir: ${JSON.stringify(preferSlotDir)},`] : []),
+    `  fsOps`,
+    `})`
+  ].join('\n')
+  return writeFile(driverPath, code).then(() =>
+    spawnSync(process.execPath, [driverPath], { encoding: 'utf8' })
+  )
+}
+
+export async function seedCrashedN01Slot({
+  root,
+  slotsRoot,
+  canonicalDir,
+  slotName,
+  convId,
+  turns = ['H4'],
+  annotation = null,
+  driverName
+}) {
+  const slotDir = join(slotsRoot, slotName)
+  const handoffPath = join(slotDir, DOWNGRADE_HANDOFFS_DIR, `${convId}.json`)
+  const annPath = join(slotDir, 'annotations', `${convId}.pbtxt`)
+  await writeSlotOrigin(slotDir, canonicalDir, false)
+  await createSqliteConversationDb(slotDir, convId, turns)
+  if (annotation !== null) {
+    await mkdir(join(slotDir, 'annotations'), { recursive: true })
+    await writeFile(annPath, annotation)
+  }
+  const crashed = await spawnCrashBeforeHandoffRename({
+    driverPath: join(root, driverName),
+    slotRoots: [slotsRoot],
+    handoffPath
+  })
+  return { slotDir, handoffPath, annPath, crashed }
+}
+
+export function createFailOnceFsOps(op, matchPath, code = 'EPERM') {
+  const baseFs = createDefaultFsOps()
+  const target = resolve(matchPath)
+  const state = { triggered: false }
+  const fsOps = {
+    ...baseFs,
+    [op]: async (...args) => {
+      if (!state.triggered && resolve(args[0]) === target) {
+        state.triggered = true
+        const err = new Error(`${code}: injected ${op} failure for ${target}`)
+        err.code = code
+        throw err
+      }
+      return baseFs[op](...args)
+    }
+  }
+  return { fsOps, state }
+}

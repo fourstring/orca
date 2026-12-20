@@ -20,6 +20,7 @@ import {
   filterOwnedChildBrainIds,
   fingerprintTreeStrict,
   hashFileSha256,
+  isSafeJournalId,
   statSafe,
   validateSqliteDatabase
 } from './export-antigravity-slots-fingerprint.mjs'
@@ -249,10 +250,14 @@ export async function executeTransactionalCanonicalExport({
   wasOverwrite = false,
   extraRetireSlotDirs = [],
   supersededSlotDirs = [],
-  ignoredJournalDirs = new Set()
+  ignoredJournalDirs = new Set(),
+  supersedesJournalIds = []
 }) {
   const primarySlotDir = resolve(slotDir)
   const resolvedCanonicalDir = resolve(canonicalDir)
+  const normalizedSupersedesIds = [
+    ...new Set(supersedesJournalIds.filter((id) => isSafeJournalId(id)))
+  ].sort(compareCodePoint)
   const blockingJournals = (
     await inspectUnfinishedExportJournals(resolvedCanonicalDir, fsOps)
   ).filter(
@@ -435,6 +440,10 @@ export async function executeTransactionalCanonicalExport({
 
       journal = {
         version: 1,
+        transactionId: txTag,
+        ...(normalizedSupersedesIds.length > 0
+          ? { supersedesJournalIds: normalizedSupersedesIds }
+          : {}),
         phase: 'prepared',
         mode,
         wasOverwrite,
@@ -512,6 +521,10 @@ export async function executeTransactionalCanonicalExport({
       }
       journal = {
         version: 1,
+        transactionId: txTag,
+        ...(normalizedSupersedesIds.length > 0
+          ? { supersedesJournalIds: normalizedSupersedesIds }
+          : {}),
         phase: 'prepared',
         mode,
         wasOverwrite: false,

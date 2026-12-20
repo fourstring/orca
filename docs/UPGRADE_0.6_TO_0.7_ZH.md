@@ -182,7 +182,7 @@
         - `skipped-migrating`：未发生改动的半迁移占位，安全跳过。
         - `blocked-copy-in-progress`：该 slot 存在未完成的 fork/复制标记（`.orca-copy-in-progress.json`），预演与正式执行均会统一拦截报错（见 Q2）。
         - `recovered-retirement`（仅正式执行出现）：检测到上次导出在发布完成后、退役完成前中断，且复核标准库与源 slot 均未偏离当时那一代后，已自动向前完成退役与交接。
-        - `already-handed-off`（指定 `--id` 重跑时出现）：该会话已在前一轮成功交接并退役，且标准库通过完整 SQLite 与一致性校验，可直接满足本次 `--id` 批次请求。
+        - `already-handed-off`（指定 `--id` 重跑时出现）：该会话已在前一轮成功交接并退役，且标准库已在临时副本上通过 SQLite `PRAGMA quick_check` 快速一致性校验（并非全量完整性证明）并与交接清单一致，可直接满足本次同目标的 `--id` 批次请求（若改指不同 `--canonical-dir`，即使带 `--override-origin` 也会拒绝）。
         - `blocked-out-of-scope-journal`：目标标准目录中存在属于其他 `--data-dir` / `--slots-dir` 或未选中 `--id` 的未完成导出日志；脚本绝不越权恢复，需先按原范围恢复。
         - `error-recovery-source-changed`：上次导出在发布后中断，但之后源 slot 已被继续修改或新增文件（例如暂缓降级后继续使用 `0.7.0`）；预演与不带 `--force` 的正式执行都会拒绝静默退役并保留两端。
 
@@ -214,16 +214,16 @@
 
    | 参数                                           | 说明                                                                                                                                                                                                                                                   |
    | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-   | `--dry-run`                                    | 预演并打印计划操作，不写入/移动文件，不恢复未完成日志也不执行 `PRAGMA quick_check`（但会检测并报告未完成日志与 `blocked-copy-in-progress`）                                                                                                            |
+   | `--dry-run`                                    | 预演并打印计划操作，不修改任何源或目标文件，也不恢复未完成日志；会检测并报告未完成日志与 `blocked-copy-in-progress`，对请求中的已交接 ID（`already-handed-off`），会在临时副本上执行 SQLite `PRAGMA quick_check` 快速一致性校验（并非全量完整性证明）  |
    | `--force`                                      | 当标准目录已存在内容不同的旧副本时，允许备份原目标后阶段式覆盖（务必先同范围运行 `--force --dry-run` 核对）                                                                                                                                            |
-   | `--id <会话ID>` / `--conversation-id <会话ID>` | 仅导出指定会话 ID（可重复指定多个；前轮已通过完整校验完成交接的 ID 会标为 `already-handed-off` 并放行，真正缺失或交接不一致仍报错退出）                                                                                                                |
+   | `--id <会话ID>` / `--conversation-id <会话ID>` | 仅导出指定会话 ID（可重复指定多个；前轮已成功交接且同目标标准库在临时副本上通过 SQLite `PRAGMA quick_check` 快速一致性校验的 ID 会标为 `already-handed-off` 并放行，改指不同目标、真正缺失或交接不一致仍报错退出）                                     |
    | `--data-dir <路径>`                            | 指定自定义 Orca 用户数据目录（用于推导默认 `agy-sessions` 路径及 Orca 托管账号候选目录）                                                                                                                                                               |
    | `--slots-dir <路径>`                           | 手动指定 slot 根目录（可重复指定；指定后会取代默认推导的 slot 根目录）                                                                                                                                                                                 |
    | `--gemini-dir <路径>`                          | 指定自定义 `.gemini` 目录（默认 `~/.gemini`；**不会**重写 slot 中已记录的 `.orca-slot-origin.json` 来源）                                                                                                                                              |
    | `--canonical-dir <路径>`                       | 显式指定导出的目标标准目录（仅当与 `.orca-slot-origin.json` 一致，或配合 `--allow-missing-origin` / `--override-origin` 时生效）                                                                                                                       |
    | `--orca-home`                                  | `--canonical-dir <gemini-dir>/antigravity-acp` 的快捷写法；**注意**它会直接拼在传入的 `--gemini-dir` 之下（未传 `--gemini-dir` 时指向 `~/.gemini/antigravity-acp`，而 Orca 托管账号实际目录是 `<Orca 状态目录>/antigravity-agy-chat/antigravity-acp`） |
    | `--allow-missing-origin`                       | 允许将缺少 `.orca-slot-origin.json` 的极早期测试版 slot 导出到 `--canonical-dir`                                                                                                                                                                       |
-   | `--override-origin`                            | 强制覆盖 slot 内记录的原目录到 `--canonical-dir`（**高风险，不要批量使用**；写错账号目录会导致 `0.6.0` 不可见或再升级回 `0.7.0` 时拒绝迁入）                                                                                                           |
+   | `--override-origin`                            | 强制覆盖活跃 slot 内记录的原目录到 `--canonical-dir`（**高风险，不要批量使用**；写错账号目录会导致 `0.6.0` 不可见或再升级回 `0.7.0` 时拒绝迁入；已交接且无活跃源的 `already-handed-off` ID 不能通过 `--override-origin` 改投不同的 `--canonical-dir`） |
    | `--prefer-slot <路径>`                         | 当同一会话在多个同源 slot 中出现内容冲突时，显式指定以哪个 slot 为准（跨不同标准目录的冲突仍会拒绝）                                                                                                                                                   |
    | `--json`                                       | 输出机器可读的 JSON 摘要，便于脚本核对数量、ID 与路径                                                                                                                                                                                                  |
    | `-h`, `--help`                                 | 查看完整帮助信息                                                                                                                                                                                                                                       |
@@ -242,7 +242,7 @@
      - 每次运行结束后脚本都会执行一致性审计，确认不存在残留未完成日志且所有交接清单均对应有效的标准目录数据库（或已验证的同组消费方）与已退役的 slot 状态。
    - **退出码与 `--id` 批次部分失败重跑**：
      - `0`：本次运行范围内无错误且一致性审计通过（**仍请核对导出的会话总数、ID 与目标路径**）。
-     - `1`：发生参数错误、冲突、未完成 fork（`blocked-copy-in-progress`）、未完成/超范围/源变更日志、校验失败、文件占用或权限问题。批量运行返回 `1` 时，修复问题后可直接以**相同参数（含相同 `--id` 列表）**重跑直至返回 `0`：前一轮已成功完成交接且通过完整 SQLite 与一致性校验的 ID 会显式列为 `already-handed-off`，其余未完成 ID 会继续恢复或导出。
+     - `1`：发生参数错误、冲突、未完成 fork（`blocked-copy-in-progress`）、未完成/超范围/源变更日志、校验失败、文件占用或权限问题。批量运行返回 `1` 时，修复问题后可直接以**相同参数（含相同 `--id` 列表）**重跑直至返回 `0`：前一轮已成功完成交接且同目标标准库在临时副本上通过 SQLite `PRAGMA quick_check` 快速一致性校验（并非全量完整性证明）的 ID 会显式列为 `already-handed-off`，其余未完成 ID 会继续恢复或导出。
 
 ### 步骤 2：后台会话与配置文件说明
 
@@ -334,7 +334,7 @@
       ```bash
       node config/scripts/antigravity/export-antigravity-slots-to-canonical.mjs --allow-missing-origin --canonical-dir "$HOME/.config/Orca/antigravity-agy-chat/antigravity-acp" --dry-run
       ```
-- **提示 `Origin mismatch ... refusing override`**：手动传入了 `--canonical-dir` 或 `--orca-home`，与 `.orca-slot-origin.json` 中记录的原目录不符。**默认只需去掉该参数让脚本自动按 origin 路由即可**；不要批量使用 `--override-origin`（写错账号目录会导致 `0.6.0` 读不到或再升回 `0.7.0` 时交接校验拒绝）。仅在确认需定向迁移单条会话时，才配合 `--id <会话ID>` 先做 `--dry-run` 验证。
+- **提示 `Origin mismatch ... refusing override` 或 `error-already-handed-off-different-target`**：手动传入了 `--canonical-dir` 或 `--orca-home`，与 `.orca-slot-origin.json` 或既有交接清单中记录的原目录不符。**默认只需去掉该参数让脚本自动按 origin 路由即可**；不要批量使用 `--override-origin`（写错账号目录会导致 `0.6.0` 读不到或再升回 `0.7.0` 时交接校验拒绝）。仅在确认需定向迁移**仍有活跃 slot 源**的单条会话时，才配合 `--id <会话ID>` 先做 `--dry-run` 验证；已交接的 `already-handed-off` ID 即使带 `--override-origin` 也会拒绝改投不同 `--canonical-dir`（脚本不会自动搬动可能已被 `0.6.0` 续写的标准目录文件）。
 - **提示 `conflict-canonical-exists`（标准目录已有不同副本）**：请先用完全相同的根目录与过滤参数运行 `--force --dry-run`（可先配合 `--id <会话ID>` 单条验证），确认所有 `would-overwrite` 条目与目标路径无误后，再以相同参数去掉 `--dry-run` 执行。
 - **提示 `conflict-multiple-slots`（同一会话在多个 slot 中内容不一致）**：根据报错列出的路径核对后，对于指向同一标准目录的重复 slot 可使用 `--prefer-slot "<要保留的 slot 路径>"` 显式指定胜出副本（跨不同标准目录的冲突仍会拒绝）。
 - **提示 `error-unfinished-journal` / `blocked-out-of-scope-journal` / `error-recovery-source-changed`**：

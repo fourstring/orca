@@ -313,18 +313,31 @@ export async function resolveAlreadyHandedOffIds({
 
     if (
       explicitCanonicalDir &&
-      !overrideOrigin &&
       !sameResolvedPath(targetCanonicalDir, explicitCanonicalDir, platform)
     ) {
-      errors.push(
-        `Origin mismatch for already-handed-off ${convId}: handoff targets ${targetCanonicalDir}, refusing --canonical-dir ${String(explicitCanonicalDir)} without --override-origin`
-      )
-      items.push({
-        conversationId: convId,
-        slotDir: activeHandoffs[0].slotDir,
-        canonicalDir: targetCanonicalDir,
-        status: 'error-origin-mismatch'
-      })
+      if (overrideOrigin) {
+        errors.push(
+          `Conversation ${convId} was already handed off to ${targetCanonicalDir} and has no active slot source; refusing --override-origin reroute to different canonical directory ${String(explicitCanonicalDir)} (existing canonical files are not moved automatically).`
+        )
+        items.push({
+          conversationId: convId,
+          slotDir: activeHandoffs[0].slotDir,
+          canonicalDir: targetCanonicalDir,
+          requestedCanonicalDir: resolve(explicitCanonicalDir),
+          status: 'error-already-handed-off-different-target'
+        })
+      } else {
+        errors.push(
+          `Origin mismatch for already-handed-off ${convId}: already handed off to ${targetCanonicalDir}, refusing different --canonical-dir ${String(explicitCanonicalDir)} (cannot reroute an already-handed-off conversation without an active slot source)`
+        )
+        items.push({
+          conversationId: convId,
+          slotDir: activeHandoffs[0].slotDir,
+          canonicalDir: targetCanonicalDir,
+          requestedCanonicalDir: resolve(explicitCanonicalDir),
+          status: 'error-origin-mismatch'
+        })
+      }
       for (const entry of activeHandoffs) {
         reportedHandoffPaths.add(resolve(entry.filePath))
       }

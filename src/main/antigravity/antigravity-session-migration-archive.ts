@@ -62,6 +62,14 @@ async function resolveBackupTargetDir(backupRoot: string, convId: string): Promi
   return join(backupRoot, `${convId}-${Date.now()}-${randomUUID().slice(0, 8)}`)
 }
 
+const hasIndependentCanonicalDb = async (
+  srcDir: string,
+  convId: string,
+  brainId: string
+): Promise<boolean> =>
+  brainId !== convId &&
+  Boolean(await statSafe(fs.lstat(join(srcDir, 'conversations', `${brainId}.db`))))
+
 export async function archiveAndRemoveCanonicalConversation(
   input: CanonicalArchiveInput
 ): Promise<void> {
@@ -71,7 +79,10 @@ export async function archiveAndRemoveCanonicalConversation(
   }
   const unchangedBrains: { id: string; path: string; snap: string }[] = []
   for (const brain of brainSnaps) {
-    if ((await snapAntigravityTree(brain.path)) === brain.snap) {
+    if (
+      !(await hasIndependentCanonicalDb(srcDir, convId, brain.id)) &&
+      (await snapAntigravityTree(brain.path)) === brain.snap
+    ) {
       unchangedBrains.push(brain)
     }
   }
@@ -158,7 +169,10 @@ export async function archiveAndRemoveCanonicalConversation(
     await fs.rm(unchangedAnnotation.src, { force: true }).catch(() => undefined)
   }
   for (const brain of unchangedBrains) {
-    if ((await snapAntigravityTree(brain.path)) === brain.snap) {
+    if (
+      !(await hasIndependentCanonicalDb(srcDir, convId, brain.id)) &&
+      (await snapAntigravityTree(brain.path)) === brain.snap
+    ) {
       await fs.rm(brain.path, { recursive: true, force: true }).catch(() => undefined)
     }
   }

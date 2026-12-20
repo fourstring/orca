@@ -9,7 +9,13 @@ import {
   isSafeAntigravityConversationId
 } from './antigravity-brain-paths'
 import type { AntigravityContentFingerprint } from './antigravity-slot-origin-manifest'
+import { ANTIGRAVITY_DOWNGRADE_HANDOFFS_DIR } from './antigravity-slot-handoff-manifest'
 import { readSwarmMembersFile } from './antigravity-swarm-members'
+
+export type AntigravityChildBrainOwnershipDirs = {
+  srcDir?: string
+  slotDir?: string
+}
 
 export const ANTIGRAVITY_DB_SUFFIXES = ['', '-wal', '-shm', '-journal'] as const
 export const ANTIGRAVITY_CONTENT_DB_SUFFIXES = ['', '-wal', '-journal'] as const
@@ -114,6 +120,37 @@ export async function collectAntigravityChildBrainIds(
   return collectAntigravityChildBrainIdsStrict(brainRoot, convId)
 }
 
+/** Excludes child brain IDs that belong to an independent conversation DB or downgrade handoff. */
+export async function filterOwnedAntigravityChildBrainIds(
+  childIds: readonly string[],
+  dirs: AntigravityChildBrainOwnershipDirs
+): Promise<string[]> {
+  const owned: string[] = []
+  for (const childId of childIds) {
+    const probes: string[] = []
+    if (dirs.srcDir) {
+      probes.push(join(dirs.srcDir, 'conversations', `${childId}.db`))
+    }
+    if (dirs.slotDir) {
+      probes.push(
+        join(dirs.slotDir, 'conversations', `${childId}.db`),
+        join(dirs.slotDir, ANTIGRAVITY_DOWNGRADE_HANDOFFS_DIR, `${childId}.json`)
+      )
+    }
+    let independent = false
+    for (const probePath of probes) {
+      if (await statSafe(fs.lstat(probePath))) {
+        independent = true
+        break
+      }
+    }
+    if (!independent) {
+      owned.push(childId)
+    }
+  }
+  return owned
+}
+
 export async function hashAntigravityFileSha256(filePath: string): Promise<string | null> {
   const st = await statSafe(fs.lstat(filePath))
   if (!st || st.isSymbolicLink() || !st.isFile()) {
@@ -189,10 +226,15 @@ export async function fingerprintAntigravityChildBrainsStrict(
   storeDir: string,
   convId: string,
   assertCurrent?: () => void,
-  explicitChildIds: readonly string[] = []
+  explicitChildIds: readonly string[] = [],
+  ownershipDirs?: AntigravityChildBrainOwnershipDirs
 ): Promise<Record<string, string | null>> {
   const discovered = await collectAntigravityChildBrainIdsStrict(join(storeDir, 'brain'), convId)
-  const allChildIds = [...new Set([...discovered, ...explicitChildIds])].sort()
+  const combined = [...new Set([...discovered, ...explicitChildIds])].sort()
+  const allChildIds = await filterOwnedAntigravityChildBrainIds(
+    combined,
+    ownershipDirs ?? { srcDir: storeDir, slotDir: storeDir }
+  )
   const result: Record<string, string | null> = {}
   for (const childId of allChildIds) {
     assertCurrent?.()
@@ -208,13 +250,20 @@ export async function captureAntigravityContentFingerprint(
   storeDir: string,
   convId: string,
   assertCurrent?: () => void,
-  explicitChildIds: readonly string[] = []
+  explicitChildIds: readonly string[] = [],
+  ownershipDirs?: AntigravityChildBrainOwnershipDirs
 ): Promise<AntigravityContentFingerprint> {
   const [dbSnap, brainSnap, annotationSnap, childBrainSnaps] = await Promise.all([
     fingerprintAntigravityDbFiles(storeDir, convId, ANTIGRAVITY_CONTENT_DB_SUFFIXES),
     fingerprintAntigravityTreeStrict(join(storeDir, 'brain', convId), assertCurrent),
     hashAntigravityFileSha256(antigravityAnnotationPath(storeDir, convId)),
-    fingerprintAntigravityChildBrainsStrict(storeDir, convId, assertCurrent, explicitChildIds)
+    fingerprintAntigravityChildBrainsStrict(
+      storeDir,
+      convId,
+      assertCurrent,
+      explicitChildIds,
+      ownershipDirs
+    )
   ])
   return { dbSnap, brainSnap, childBrainSnaps, annotationSnap }
 }

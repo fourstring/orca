@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import type * as FsPromises from 'node:fs/promises'
-import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -40,6 +40,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 import Database from '../sqlite/sync-database'
 import { stageAntigravitySessionMigration } from './antigravity-session-migration'
+import { PRE_SLOT_MIGRATION_BACKUP_DIR } from './antigravity-session-migration-archive'
 import {
   antigravityCanonicalAppDataDir,
   prepareAntigravitySessionStore
@@ -370,5 +371,100 @@ describe('antigravity Round 4 handoff group, delayed N01 recovery, and fork fina
       'H4',
       'child-turn'
     ])
+  })
+
+  it('R5 symmetric child-brain ownership: parent-only re-upgrade leaves independent canonical beta DB + brain intact so next --dry-run exits 0', async () => {
+    const { dataDir, userHome, geminiDir, canonical } = await makeRoot('orca-agy-r5-child-own-')
+    const parentId = '96a656b3-6007-4ca0-8b42-e3223c31ac7b'
+    const childId = '97a656b3-6007-4ca0-8b42-e3223c31ac7b'
+    const slotsRoot = join(dataDir, 'agy-sessions')
+
+    const base = {
+      dataDirectory: dataDir,
+      sessionId: 'chat-shared-parent-child',
+      geminiDir,
+      canonicalAppDataDir: canonical,
+      isOrcaOwnedHome: false,
+      userHome,
+      isGoogleLogin: true,
+      clearOverrideAuthState: false,
+      resumeNativeId: parentId
+    }
+
+    // Seed one slot containing parent alpha.db, independent child beta.db, subagent link, and both brain dirs.
+    const prep = await prepareAntigravitySessionStore(base)
+    writeTurns(join(prep.slotDir, 'conversations', `${parentId}.db`), ['H4'])
+    writeTurns(join(prep.slotDir, 'conversations', `${childId}.db`), ['B1'])
+    await mkdir(join(prep.slotDir, 'brain', parentId, '.system_generated', 'subagents'), {
+      recursive: true
+    })
+    await mkdir(join(prep.slotDir, 'brain', childId), { recursive: true })
+    await writeFile(
+      join(prep.slotDir, 'brain', parentId, '.system_generated', 'subagents', `${childId}.json`),
+      '{}'
+    )
+    await writeFile(join(prep.slotDir, 'brain', parentId, 'root.md'), 'parent-v1')
+    await writeFile(join(prep.slotDir, 'brain', childId, 'sub.md'), 'independent-child-brain')
+
+    // Export both conversations to canonical.
+    const exported = await exportAntigravitySlotsToCanonical({ slotRoots: [slotsRoot] })
+    expect(exported.ok).toBe(true)
+    expect(exported.exported).toBe(2)
+    expect(await readFile(join(canonical, 'brain', childId, 'sub.md'), 'utf8')).toBe(
+      'independent-child-brain'
+    )
+
+    // 0.6.0 appends C2 to canonical parent only; beta stays untouched in canonical.
+    writeTurns(join(canonical, 'conversations', `${parentId}.db`), ['H4', 'C2'])
+
+    // Stage parent-only re-upgrade (even retrying once after an interrupted stage before commit!).
+    const stagedFirst = await stageAntigravitySessionMigration(
+      canonical,
+      prep.slotDir,
+      parentId,
+      true,
+      process.platform
+    )
+    expect(stagedFirst).toBeDefined()
+    const reupParent = await prepareAntigravitySessionStore(base)
+    expect(reupParent.commitMigration).toBeDefined()
+    await reupParent.commitMigration!()
+
+    // Parent has [H4, C2]; independent child's DB and brain remain intact in canonical and NOT copied/archived under parent!
+    expect(readTurns(join(prep.slotDir, 'conversations', `${parentId}.db`))).toEqual(['H4', 'C2'])
+    expect(readTurns(join(canonical, 'conversations', `${childId}.db`))).toEqual(['B1'])
+    expect(await readFile(join(canonical, 'brain', childId, 'sub.md'), 'utf8')).toBe(
+      'independent-child-brain'
+    )
+    await expect(lstat(join(prep.slotDir, 'brain', childId))).rejects.toMatchObject({
+      code: 'ENOENT'
+    })
+    await expect(
+      lstat(join(canonical, PRE_SLOT_MIGRATION_BACKUP_DIR, parentId, 'brain', childId))
+    ).rejects.toMatchObject({ code: 'ENOENT' })
+
+    // Subsequent full --dry-run MUST exit cleanly (ok: true) with alpha:would-export and ZERO error-inconsistent-handoff!
+    const nextDry = await exportAntigravitySlotsToCanonical({
+      slotRoots: [slotsRoot],
+      dryRun: true
+    })
+    expect(nextDry.ok).toBe(true)
+    expect(nextDry.errors).toEqual([])
+    expect(nextDry.items).toEqual([
+      expect.objectContaining({
+        conversationId: parentId,
+        slotDir: resolve(prep.slotDir),
+        status: 'would-export'
+      })
+    ])
+
+    // Subsequent --id beta recognition also passes cleanly!
+    const betaDry = await exportAntigravitySlotsToCanonical({
+      slotRoots: [slotsRoot],
+      conversationIds: [childId],
+      dryRun: true
+    })
+    expect(betaDry.ok).toBe(true)
+    expect(betaDry.alreadyHandedOff).toBe(1)
   })
 })

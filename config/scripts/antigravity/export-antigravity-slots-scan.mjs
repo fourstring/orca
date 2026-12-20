@@ -1,12 +1,14 @@
 // Slot-level candidate scanning, shared copy-in-progress eligibility, and duplicate-slot resolution.
 
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
   COPY_IN_PROGRESS_FILE,
+  EXPORT_JOURNALS_DIR,
   SLOT_ORIGIN_FILE,
   captureStoreContentFingerprint,
   checkSlotCopyInProgressEligibility,
   classifySlotMigrationMarker,
+  compareCodePoint,
   contentFingerprintsEqual,
   hasCode,
   isSafeConversationId,
@@ -160,7 +162,12 @@ export async function scanEligibleSlotCandidates({
 
         foundFilterIds.add(convId)
         discoveredHomes.add(targetCanonicalDir)
-        const markerStatus = await classifySlotMigrationMarker(slotDir, convId, fsOps)
+        const markerStatus = await classifySlotMigrationMarker(
+          slotDir,
+          convId,
+          fsOps,
+          targetCanonicalDir
+        )
         if (markerStatus.state === 'unchanged') {
           items.push({
             conversationId: convId,
@@ -286,4 +293,313 @@ export function resolveDuplicateSlotCandidates({
     existingErrorConvIds.add(convId)
   }
   return selected
+}
+
+export const makeCanonicalConvKey = (homeDir, convId, platform = process.platform) =>
+  `${platform === 'win32' ? resolve(homeDir).toLowerCase() : resolve(homeDir)}\0${convId}`
+
+export function isSlotDirWithinRoots(slotDir, slotRoots, platform = process.platform) {
+  if (
+    typeof slotDir !== 'string' ||
+    !slotDir ||
+    !Array.isArray(slotRoots) ||
+    slotRoots.length === 0
+  ) {
+    return false
+  }
+  const norm = (p) => (platform === 'win32' ? resolve(p).toLowerCase() : resolve(p))
+  const target = norm(slotDir)
+  return slotRoots.some((root) => {
+    const rel = relative(norm(root), target)
+    return (
+      rel !== '' &&
+      rel !== '..' &&
+      !rel.startsWith(`..${sep}`) &&
+      !rel.startsWith('../') &&
+      !isAbsolute(rel)
+    )
+  })
+}
+
+export function extractJournalSlotDirs(journal) {
+  const dirs = new Set()
+  for (const entry of Array.isArray(journal?.retireSlots) ? journal.retireSlots : []) {
+    if (typeof entry?.slotDir === 'string' && entry.slotDir) {
+      dirs.add(resolve(entry.slotDir))
+    }
+  }
+  for (const dir of Array.isArray(journal?.retireSlotDirs) ? journal.retireSlotDirs : []) {
+    if (typeof dir === 'string' && dir) {
+      dirs.add(resolve(dir))
+    }
+  }
+  if (typeof journal?.slotDir === 'string' && journal.slotDir) {
+    dirs.add(resolve(journal.slotDir))
+  }
+  return [...dirs].sort(compareCodePoint)
+}
+
+/** Authorizes recovery ONLY when conversationId matches filterIds (if any) AND ALL slotDirs lie within active slotRoots. */
+export function evaluateJournalScope(
+  journal,
+  { slotRoots, filterIds = null, platform = process.platform }
+) {
+  const convId = typeof journal?.conversationId === 'string' ? journal.conversationId : null
+  const slotDirs = extractJournalSlotDirs(journal)
+  const idInScope = !filterIds || (convId !== null && filterIds.has(convId))
+  const allSlotsInScope =
+    slotDirs.length > 0 && slotDirs.every((dir) => isSlotDirWithinRoots(dir, slotRoots, platform))
+  const outOfScopeReasons = [
+    ...(!allSlotsInScope ? ['slot-root'] : []),
+    ...(!idInScope ? ['conversation-id'] : [])
+  ]
+  return {
+    inScope: idInScope && allSlotsInScope,
+    idInScope,
+    allSlotsInScope,
+    outOfScopeReasons,
+    slotDirs
+  }
+}
+
+/** Read-only inspection for unfinished or corrupt export journals in one canonical home. */
+export async function inspectUnfinishedExportJournals(canonicalDir, fsOps) {
+  const resolvedHome = resolve(canonicalDir)
+  const journalsRoot = join(resolvedHome, EXPORT_JOURNALS_DIR)
+  const entries = (
+    await fsOps
+      .readdir(journalsRoot, { withFileTypes: true })
+      .catch((error) => (hasCode(error, 'ENOENT', 'ENOTDIR') ? [] : Promise.reject(error)))
+  ).sort((a, b) => compareCodePoint(a.name, b.name))
+  const unfinished = []
+  for (const entry of entries) {
+    if (!entry.isDirectory()) {
+      continue
+    }
+    const txDir = join(journalsRoot, entry.name)
+    const journalPath = join(txDir, 'journal.json')
+    const raw = await fsOps
+      .readFile(journalPath, 'utf8')
+      .catch((error) => (hasCode(error, 'ENOENT', 'ENOTDIR') ? null : Promise.reject(error)))
+    if (raw === null) {
+      continue
+    }
+    let journal
+    try {
+      journal = JSON.parse(raw)
+    } catch {
+      unfinished.push({
+        txDir,
+        journalPath,
+        canonicalDir: resolvedHome,
+        conversationId: null,
+        slotDir: null,
+        slotDirs: [],
+        phase: 'corrupt',
+        journal: null
+      })
+      continue
+    }
+    if (
+      journal.phase === 'committing' ||
+      journal.phase === 'canonical-published-retiring' ||
+      (journal.phase !== 'prepared' && journal.phase !== 'committed')
+    ) {
+      unfinished.push({
+        txDir,
+        journalPath,
+        canonicalDir: resolvedHome,
+        conversationId: typeof journal.conversationId === 'string' ? journal.conversationId : null,
+        slotDir: typeof journal.slotDir === 'string' ? resolve(journal.slotDir) : null,
+        slotDirs: extractJournalSlotDirs(journal),
+        phase: String(journal.phase),
+        journal
+      })
+    }
+  }
+  return unfinished
+}
+
+/** Orders retiring journals so superseding (newer) generations are evaluated before superseded (older) ones. */
+export function orderRetiringBySupersession(entries) {
+  const byId = new Map(entries.map((entry) => [entry.journalId, entry]))
+  const inDegree = new Map(entries.map((entry) => [entry.journalId, 0]))
+  for (const entry of entries) {
+    for (const targetId of entry.supersedesIds) {
+      if (targetId !== entry.journalId && byId.has(targetId)) {
+        inDegree.set(targetId, (inDegree.get(targetId) ?? 0) + 1)
+      }
+    }
+  }
+  const ready = entries
+    .filter((entry) => (inDegree.get(entry.journalId) ?? 0) === 0)
+    .sort((a, b) => compareCodePoint(a.journalId, b.journalId))
+  const ordered = []
+  const visited = new Set()
+  while (ready.length > 0) {
+    const current = ready.shift()
+    if (visited.has(current.journalId)) {
+      continue
+    }
+    visited.add(current.journalId)
+    ordered.push(current)
+    for (const targetId of current.supersedesIds) {
+      if (!byId.has(targetId) || visited.has(targetId)) {
+        continue
+      }
+      const nextDeg = (inDegree.get(targetId) ?? 1) - 1
+      inDegree.set(targetId, nextDeg)
+      if (nextDeg === 0) {
+        ready.push(byId.get(targetId))
+        ready.sort((a, b) => compareCodePoint(a.journalId, b.journalId))
+      }
+    }
+  }
+  return [...ordered, ...entries.filter((entry) => !visited.has(entry.journalId))]
+}
+
+export function pushSourceChangedRecoveryError(rec, state) {
+  const resolvedTxDir = resolve(rec.txDir)
+  if (state.reportedJournalDirs.has(resolvedTxDir)) {
+    return
+  }
+  state.reportedJournalDirs.add(resolvedTxDir)
+  if (rec.conversationId) {
+    state.blockedJournalConvKeys.add(
+      makeCanonicalConvKey(rec.canonicalDir, rec.conversationId, state.platform)
+    )
+    state.existingErrorConvIds.add(rec.conversationId)
+    state.foundFilterIds.add(rec.conversationId)
+  }
+  state.errors.push(
+    `Refusing to retire ${rec.conversationId ?? 'unknown'} from interrupted export journal (${rec.txDir}): source slot changed since canonical publication (${rec.diffs.join(', ')}). Both active slot and canonical store were preserved untouched; verify which copy is newer and re-run with --force only if the active slot should overwrite canonical.`
+  )
+  state.items.push({
+    conversationId: rec.conversationId ?? 'unknown',
+    ...(rec.slotDir ? { slotDir: rec.slotDir } : {}),
+    canonicalDir: rec.canonicalDir,
+    status: 'error-recovery-source-changed',
+    diffs: rec.diffs,
+    ...(rec.changedSlots?.length ? { changedSlots: rec.changedSlots } : {})
+  })
+}
+
+/** Applies structured outcomes from `recoverAuthorizedExportJournals` onto run state without hiding any mutation. */
+export function applyAuthorizedRecoveryOutcomes(outcomes, state) {
+  let recovered = 0
+  for (const rec of outcomes) {
+    if (rec.action === 'completed-retirement') {
+      state.foundFilterIds.add(rec.conversationId)
+      recovered += 1
+      state.items.push({
+        conversationId: rec.conversationId,
+        slotDir: rec.slotDir,
+        canonicalDir: rec.canonicalDir,
+        status: 'recovered-retirement',
+        handoffPath: rec.handoffPath,
+        retiredArchiveDir: rec.retiredArchiveDir,
+        ...(rec.retiredSlotDirs.length > 1
+          ? { retiredSlotDirs: rec.retiredSlotDirs, handoffPaths: rec.handoffPaths }
+          : {})
+      })
+    } else if (rec.action === 'rolled-back') {
+      state.warnings.push(
+        `Rolled back interrupted pre-retirement export journal for ${rec.conversationId} in ${rec.canonicalDir}`
+      )
+    } else if (rec.action === 'cleaned-superseded') {
+      state.warnings.push(
+        `Cleaned up superseded interrupted export journal for ${rec.conversationId} in ${rec.canonicalDir}`
+      )
+    } else if (rec.action === 'superseded-by-active-journal') {
+      state.reportedJournalDirs.add(resolve(rec.txDir))
+    } else if (rec.action === 'out-of-scope') {
+      state.reportedJournalDirs.add(resolve(rec.txDir))
+      if (rec.conversationId) {
+        state.blockedJournalConvKeys.add(
+          makeCanonicalConvKey(rec.canonicalDir, rec.conversationId, state.platform)
+        )
+      }
+      const scopeNote = rec.outOfScopeReasons.join(', ')
+      const slotNote = rec.slotDirs.length > 0 ? rec.slotDirs.join(', ') : 'unknown'
+      state.errors.push(
+        `Refusing to recover out-of-scope unfinished export journal (${rec.phase}) for ${rec.conversationId ?? 'unknown'} in ${rec.canonicalDir} (outside active ${scopeNote}; slots: ${slotNote}). Re-run with the original --data-dir / --slots-dir and --id scope to recover it first.`
+      )
+      state.items.push({
+        conversationId: rec.conversationId ?? 'unknown',
+        ...(rec.slotDir ? { slotDir: rec.slotDir } : {}),
+        ...(rec.slotDirs.length > 0 ? { slotDirs: rec.slotDirs } : {}),
+        canonicalDir: rec.canonicalDir,
+        status: 'blocked-out-of-scope-journal',
+        phase: rec.phase,
+        outOfScopeReasons: rec.outOfScopeReasons
+      })
+    } else if (rec.action === 'source-changed') {
+      if (rec.canSupersedeWithForce && rec.conversationId) {
+        const key = makeCanonicalConvKey(rec.canonicalDir, rec.conversationId, state.platform)
+        const list = state.pendingForceSupersedeJournals.get(key) ?? []
+        list.push(rec)
+        state.pendingForceSupersedeJournals.set(key, list)
+      } else {
+        pushSourceChangedRecoveryError(rec, state)
+      }
+    } else if (rec.action === 'canonical-changed') {
+      state.reportedJournalDirs.add(resolve(rec.txDir))
+      if (rec.conversationId) {
+        state.blockedJournalConvKeys.add(
+          makeCanonicalConvKey(rec.canonicalDir, rec.conversationId, state.platform)
+        )
+        state.existingErrorConvIds.add(rec.conversationId)
+        state.foundFilterIds.add(rec.conversationId)
+      }
+      state.errors.push(
+        `Refusing to retire ${rec.conversationId ?? 'unknown'} from interrupted export journal (${rec.txDir}): canonical store ${rec.canonicalDir} changed since publication (${rec.diffs.join(', ')}). Both active slot and canonical store were preserved untouched.`
+      )
+      state.items.push({
+        conversationId: rec.conversationId ?? 'unknown',
+        ...(rec.slotDir ? { slotDir: rec.slotDir } : {}),
+        canonicalDir: rec.canonicalDir,
+        status: 'error-recovery-canonical-changed',
+        diffs: rec.diffs
+      })
+    } else if (rec.action === 'pending-dry-run') {
+      state.reportedJournalDirs.add(resolve(rec.txDir))
+      if (rec.conversationId) {
+        state.blockedJournalConvKeys.add(
+          makeCanonicalConvKey(rec.canonicalDir, rec.conversationId, state.platform)
+        )
+        state.existingErrorConvIds.add(rec.conversationId)
+        state.foundFilterIds.add(rec.conversationId)
+      }
+      const idNote = rec.conversationId ? ` for ${rec.conversationId}` : ''
+      state.errors.push(
+        `Unfinished export journal (${rec.phase}) remains in ${rec.canonicalDir}${idNote} (${rec.txDir}); re-run without --dry-run to recover before downgrading.`
+      )
+      state.items.push({
+        conversationId: rec.conversationId ?? 'unknown',
+        ...(rec.slotDir ? { slotDir: rec.slotDir } : {}),
+        canonicalDir: rec.canonicalDir,
+        status: 'error-unfinished-journal',
+        phase: rec.phase
+      })
+    } else if (rec.action === 'corrupt' || rec.action === 'unknown-phase') {
+      state.reportedJournalDirs.add(resolve(rec.txDir))
+      if (rec.conversationId) {
+        state.blockedJournalConvKeys.add(
+          makeCanonicalConvKey(rec.canonicalDir, rec.conversationId, state.platform)
+        )
+        state.existingErrorConvIds.add(rec.conversationId)
+      }
+      state.errors.push(
+        `Corrupt or unsupported export journal (${rec.phase}) in ${rec.canonicalDir} (${rec.txDir}); manual recovery required.`
+      )
+      state.items.push({
+        conversationId: rec.conversationId ?? 'unknown',
+        ...(rec.slotDir ? { slotDir: rec.slotDir } : {}),
+        canonicalDir: rec.canonicalDir,
+        status: 'error-unfinished-journal',
+        phase: rec.phase
+      })
+    }
+  }
+  return recovered
 }

@@ -29,7 +29,13 @@ export type AntigravityDowngradeHandoffManifest = {
   relatedSlotDirs?: string[]
   consumedAt?: string
   consumedBySlotDir?: string
+  transactionId?: string
+  supersedesJournalIds?: string[]
 }
+
+const SAFE_JOURNAL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/
+const isSafeJournalId = (value: unknown): value is string =>
+  typeof value === 'string' && SAFE_JOURNAL_ID.test(value) && !value.includes('..')
 
 const hasFsCode = (error: unknown, ...codes: readonly string[]): boolean =>
   typeof error === 'object' &&
@@ -109,6 +115,23 @@ function parseOptionalSlotDirList(value: unknown): string[] | undefined | null {
   return value.map((entry) => resolve(entry))
 }
 
+function parseOptionalSafeJournalId(value: unknown): string | undefined | null {
+  if (value === undefined) {
+    return undefined
+  }
+  return isSafeJournalId(value) ? value : null
+}
+
+function parseOptionalJournalIdList(value: unknown): string[] | undefined | null {
+  if (value === undefined) {
+    return undefined
+  }
+  if (!Array.isArray(value) || !value.every((entry): entry is string => isSafeJournalId(entry))) {
+    return null
+  }
+  return [...new Set(value)].sort()
+}
+
 export async function readAntigravityDowngradeHandoffStrict(
   slotDir: string,
   convId: string
@@ -148,6 +171,10 @@ export async function readAntigravityDowngradeHandoffStrict(
   const consumedBySlotDir = isRecord(parsed)
     ? parseOptionalNonEmptyString(parsed.consumedBySlotDir)
     : null
+  const transactionId = isRecord(parsed) ? parseOptionalSafeJournalId(parsed.transactionId) : null
+  const supersedesJournalIds = isRecord(parsed)
+    ? parseOptionalJournalIdList(parsed.supersedesJournalIds)
+    : null
   if (
     !isRecord(parsed) ||
     parsed.version !== 1 ||
@@ -164,7 +191,9 @@ export async function readAntigravityDowngradeHandoffStrict(
     primarySlotDir === null ||
     relatedSlotDirs === null ||
     consumedAt === null ||
-    consumedBySlotDir === null
+    consumedBySlotDir === null ||
+    transactionId === null ||
+    supersedesJournalIds === null
   ) {
     throw new Error(`Malformed Antigravity downgrade handoff manifest at ${filePath}`)
   }
@@ -196,7 +225,9 @@ export async function readAntigravityDowngradeHandoffStrict(
     ...(primarySlotDir !== undefined ? { primarySlotDir: resolve(primarySlotDir) } : {}),
     ...(relatedSlotDirs !== undefined ? { relatedSlotDirs } : {}),
     ...(consumedAt !== undefined ? { consumedAt } : {}),
-    ...(consumedBySlotDir !== undefined ? { consumedBySlotDir: resolve(consumedBySlotDir) } : {})
+    ...(consumedBySlotDir !== undefined ? { consumedBySlotDir: resolve(consumedBySlotDir) } : {}),
+    ...(transactionId !== undefined ? { transactionId } : {}),
+    ...(supersedesJournalIds !== undefined ? { supersedesJournalIds } : {})
   }
 }
 

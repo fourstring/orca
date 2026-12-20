@@ -27,6 +27,7 @@ import {
   ANTIGRAVITY_DB_SUFFIXES,
   antigravityAnnotationPath,
   collectAntigravityChildBrainIdsStrict,
+  filterOwnedAntigravityChildBrainIds,
   hasFsCode,
   snapAntigravityDb,
   statSafe
@@ -99,7 +100,10 @@ export async function stageAntigravitySessionMigration(
       return undefined
     }
     if (hasDest && hasMarker) {
-      const status = await classifyStagedAntigravitySlot(slotDir, convId, assertCurrent)
+      const status = await classifyStagedAntigravitySlot(slotDir, convId, assertCurrent, {
+        srcDir,
+        slotDir
+      })
       if (status.state === 'changed') {
         // Live slot already advanced past the staged snapshot: clear stale marker and never rewind it.
         await fs.rm(marker, { force: true })
@@ -124,10 +128,11 @@ export async function stageAntigravitySessionMigration(
   if (ownBrainSnap) {
     brainSnaps.push(ownBrainSnap)
     stagedOwnBrain = true
-    for (const child of await collectAntigravityChildBrainIdsStrict(
-      join(srcDir, 'brain'),
-      convId
-    )) {
+    const rawChildIds = await collectAntigravityChildBrainIdsStrict(join(srcDir, 'brain'), convId)
+    for (const child of await filterOwnedAntigravityChildBrainIds(rawChildIds, {
+      srcDir,
+      slotDir
+    })) {
       const childSnap = await copyAntigravityBrainTree(srcDir, slotDir, child, assertCurrent)
       if (childSnap) {
         brainSnaps.push(childSnap)
@@ -207,7 +212,8 @@ export async function stageAntigravitySessionMigration(
             slotDir,
             convId,
             assertCurrent,
-            stagedChildBrainIds
+            stagedChildBrainIds,
+            { srcDir, slotDir }
           )
           await writeStagedAntigravityMarker(marker, snapshot, `${tag}-snap`)
         }
@@ -275,7 +281,7 @@ export async function stageAntigravitySessionMigration(
       const [hasMark, hasSrc, status] = await Promise.all([
         statSafe(fs.lstat(marker)),
         statSafe(fs.lstat(srcDb)),
-        classifyStagedAntigravitySlot(slotDir, convId, assertCurrent)
+        classifyStagedAntigravitySlot(slotDir, convId, assertCurrent, { srcDir, slotDir })
       ])
       assertCurrent?.()
       done = true

@@ -64,7 +64,10 @@ export async function sweepStaleAntigravityMigrations(
       continue
     }
     const markerPath = join(slotDir, 'conversations', e.name)
-    const status = await classifyStagedAntigravitySlot(slotDir, id, assertCurrent)
+    const status = await classifyStagedAntigravitySlot(slotDir, id, assertCurrent, {
+      srcDir,
+      slotDir
+    })
     if (status.state === 'changed') {
       await fs.rm(markerPath, { force: true }).catch(() => undefined)
       continue

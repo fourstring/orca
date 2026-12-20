@@ -138,10 +138,11 @@ export async function reconcileAntigravityDowngradeHandoff(params: {
     null
   let stagedUnchanged = false
 
+  const ownershipDirs = { srcDir, slotDir }
   if (hasMarker) {
     const [markerResult, stagedStatus] = await Promise.all([
       readStagedAntigravityMarkerStrict(markerPath),
-      classifyStagedAntigravitySlot(slotDir, convId, assertCurrent)
+      classifyStagedAntigravitySlot(slotDir, convId, assertCurrent, ownershipDirs)
     ])
     if (stagedStatus.state === 'unknown') {
       await quarantineAntigravitySlotEvidence(slotDir, convId, {
@@ -164,7 +165,13 @@ export async function reconcileAntigravityDowngradeHandoff(params: {
   const childIds = [...expectedChildIds]
   let slotFp: AntigravityContentFingerprint
   try {
-    slotFp = await captureAntigravityContentFingerprint(slotDir, convId, assertCurrent, childIds)
+    slotFp = await captureAntigravityContentFingerprint(
+      slotDir,
+      convId,
+      assertCurrent,
+      childIds,
+      ownershipDirs
+    )
   } catch (error) {
     assertCurrent?.()
     await quarantineAntigravitySlotEvidence(slotDir, convId, {
@@ -176,7 +183,8 @@ export async function reconcileAntigravityDowngradeHandoff(params: {
     srcDir,
     convId,
     assertCurrent,
-    childIds
+    childIds,
+    ownershipDirs
   )
 
   // If a prior re-upgrade attempt staged current canonical C2 and crashed before commit/discard, proceed idempotently.

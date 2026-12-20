@@ -1,23 +1,24 @@
-import { spawnSync } from 'node:child_process'
 import { lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   EXPORT_JOURNALS_DIR,
   RETIRED_HANDOFFS_DIR
 } from './export-antigravity-slots-fingerprint.mjs'
 import {
+  createFailOnceFsOps,
   createSqliteConversationDb,
   makeSlotExportFixture,
   readSqliteTurnsStrict as readSqliteTurns,
+  seedCrashedN01Slot,
+  spawnCrashBeforeHandoffRename,
   writeSlotOrigin
 } from './export-antigravity-slots-test-setup.mjs'
 import {
   exportAntigravitySlotsToCanonical,
   main
 } from './export-antigravity-slots-to-canonical.mjs'
-import { DOWNGRADE_HANDOFFS_DIR, createDefaultFsOps } from './export-antigravity-slots-tx.mjs'
+import { DOWNGRADE_HANDOFFS_DIR } from './export-antigravity-slots-tx.mjs'
 
 const dirs = []
 afterEach(async () => {
@@ -26,52 +27,18 @@ afterEach(async () => {
 
 const makeFixture = (prefix) => makeSlotExportFixture(prefix, dirs)
 
-function spawnCrashBeforeHandoffRename({ driverPath, slotRoots, handoffPath, preferSlotDir }) {
-  const exportModUrl = pathToFileURL(
-    resolve('config/scripts/antigravity/export-antigravity-slots-to-canonical.mjs')
-  ).href
-  const txModUrl = pathToFileURL(
-    resolve('config/scripts/antigravity/export-antigravity-slots-tx.mjs')
-  ).href
-  const code = [
-    `import { resolve } from 'node:path'`,
-    `import { exportAntigravitySlotsToCanonical } from ${JSON.stringify(exportModUrl)}`,
-    `import { createDefaultFsOps } from ${JSON.stringify(txModUrl)}`,
-    `const base = createDefaultFsOps()`,
-    `const target = resolve(${JSON.stringify(handoffPath)})`,
-    `const fsOps = {`,
-    `  ...base,`,
-    `  rename: async (a, b) => {`,
-    `    if (resolve(b) === target) process.exit(71)`,
-    `    return base.rename(a, b)`,
-    `  }`,
-    `}`,
-    `await exportAntigravitySlotsToCanonical({`,
-    `  slotRoots: ${JSON.stringify(slotRoots)},`,
-    ...(preferSlotDir ? [`  preferSlotDir: ${JSON.stringify(preferSlotDir)},`] : []),
-    `  fsOps`,
-    `})`
-  ].join('\n')
-  return writeFile(driverPath, code).then(() =>
-    spawnSync(process.execPath, [driverPath], { encoding: 'utf8' })
-  )
-}
-
 describe('export-antigravity-slots Round 4 recovery, scope & batch invariants (N01, R41, R42)', () => {
   it('N01: refuses silent retirement on delayed no-force recovery when active slot advanced after crash (dry-run & execute), allowing explicit --force overwrite', async () => {
     const { root, slotsRoot, googleCanonical } = await makeFixture('orca-agy-r4-n01-')
     const convId = '51a656b3-6007-4ca0-8b42-e3223c31ac7b'
-    const slotDir = join(slotsRoot, 'slot-alpha')
-    await writeSlotOrigin(slotDir, googleCanonical, false)
-    await createSqliteConversationDb(slotDir, convId, ['H4'])
-    await mkdir(join(slotDir, 'annotations'), { recursive: true })
-    await writeFile(join(slotDir, 'annotations', `${convId}.pbtxt`), 'ann-h4')
-
-    const handoffPath = join(slotDir, DOWNGRADE_HANDOFFS_DIR, `${convId}.json`)
-    const crashed = await spawnCrashBeforeHandoffRename({
-      driverPath: join(root, 'crash-before-handoff.mjs'),
-      slotRoots: [slotsRoot],
-      handoffPath
+    const { slotDir, handoffPath, crashed } = await seedCrashedN01Slot({
+      root,
+      slotsRoot,
+      canonicalDir: googleCanonical,
+      slotName: 'slot-alpha',
+      convId,
+      annotation: 'ann-h4',
+      driverName: 'crash-before-handoff.mjs'
     })
     expect(crashed.status).toBe(71)
     expect(readSqliteTurns(join(googleCanonical, 'conversations', `${convId}.db`))).toEqual(['H4'])
@@ -189,20 +156,7 @@ describe('export-antigravity-slots Round 4 recovery, scope & batch invariants (N
     const annPath = join(partialSlot, 'annotations', `${convPartial}.pbtxt`)
     await writeFile(annPath, 'ann-v1')
 
-    const baseFs = createDefaultFsOps()
-    let failAnnOnce = false
-    const partialFailFs = {
-      ...baseFs,
-      rename: async (src, dst) => {
-        if (!failAnnOnce && resolve(src) === resolve(annPath)) {
-          failAnnOnce = true
-          const err = new Error('EPERM: ann rename failed')
-          err.code = 'EPERM'
-          throw err
-        }
-        return baseFs.rename(src, dst)
-      }
-    }
+    const { fsOps: partialFailFs } = createFailOnceFsOps('rename', annPath)
     await expect(
       exportAntigravitySlotsToCanonical({
         slotRoots: [slotsRoot],
@@ -371,20 +325,7 @@ describe('export-antigravity-slots Round 4 recovery, scope & batch invariants (N
     await writeFile(betaAnn, 'beta-ann')
 
     // Run 1: alpha succeeds, beta hits EPERM on retirement annotation rename.
-    const baseFs = createDefaultFsOps()
-    let failBetaOnce = false
-    const failingFs = {
-      ...baseFs,
-      rename: async (src, dst) => {
-        if (!failBetaOnce && resolve(src) === resolve(betaAnn)) {
-          failBetaOnce = true
-          const err = new Error('EPERM: beta annotation locked')
-          err.code = 'EPERM'
-          throw err
-        }
-        return baseFs.rename(src, dst)
-      }
-    }
+    const { fsOps: failingFs, state: betaFailState } = createFailOnceFsOps('rename', betaAnn)
     await expect(
       exportAntigravitySlotsToCanonical({
         slotRoots: [slotsRoot],
@@ -392,7 +333,7 @@ describe('export-antigravity-slots Round 4 recovery, scope & batch invariants (N
         fsOps: failingFs
       })
     ).rejects.toThrow(/EPERM/)
-    expect(failBetaOnce).toBe(true)
+    expect(betaFailState.triggered).toBe(true)
 
     // Run 2: rerun exact same --id alpha --id beta -> alpha=already-handed-off, beta=recovered-retirement, exit 0!
     const rerun = await exportAntigravitySlotsToCanonical({

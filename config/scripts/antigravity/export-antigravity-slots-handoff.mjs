@@ -3,16 +3,22 @@
 import { randomUUID } from 'node:crypto'
 import { dirname, join, resolve } from 'node:path'
 import {
+  DOWNGRADE_HANDOFFS_DIR,
+  EXPORT_JOURNALS_DIR,
   RETIRE_DB_SUFFIXES,
   collectChildBrainIdsStrict,
   compareCodePoint,
+  contentFingerprintsEqual,
   filterOwnedChildBrainIds,
+  findActiveSlotArtifacts,
   fingerprintTreeStrict,
   hashFileSha256,
   isRecord,
   isSafeConversationId,
+  isSafeJournalId,
   sameResolvedPath,
-  statSafe
+  statSafe,
+  verifyCanonicalMatchesFingerprint
 } from './export-antigravity-slots-fingerprint.mjs'
 
 export async function writeJsonAtomic(filePath, payload, fsOps) {
@@ -78,6 +84,28 @@ function parseOptionalSlotDirList(value) {
   return value.map((entry) => resolve(entry))
 }
 
+function parseOptionalSafeJournalId(value) {
+  if (value === undefined) {
+    return undefined
+  }
+  return isSafeJournalId(value) ? value : null
+}
+
+function parseOptionalJournalIdList(value) {
+  if (value === undefined) {
+    return undefined
+  }
+  if (!Array.isArray(value) || !value.every((entry) => isSafeJournalId(entry))) {
+    return null
+  }
+  return [...new Set(value)].sort(compareCodePoint)
+}
+
+export function getJournalSupersedesIds(journal) {
+  const parsed = parseOptionalJournalIdList(journal?.supersedesJournalIds)
+  return Array.isArray(parsed) ? parsed : []
+}
+
 export async function readDowngradeHandoffStrict(
   filePath,
   expectedConvId,
@@ -112,6 +140,10 @@ export async function readDowngradeHandoffStrict(
   const consumedBySlotDir = isRecord(parsed)
     ? parseOptionalNonEmptyString(parsed.consumedBySlotDir)
     : null
+  const transactionId = isRecord(parsed) ? parseOptionalSafeJournalId(parsed.transactionId) : null
+  const supersedesJournalIds = isRecord(parsed)
+    ? parseOptionalJournalIdList(parsed.supersedesJournalIds)
+    : null
   if (
     !isRecord(parsed) ||
     parsed.version !== 1 ||
@@ -129,7 +161,9 @@ export async function readDowngradeHandoffStrict(
     primarySlotDir === null ||
     relatedSlotDirs === null ||
     consumedAt === null ||
-    consumedBySlotDir === null
+    consumedBySlotDir === null ||
+    transactionId === null ||
+    supersedesJournalIds === null
   ) {
     throw new Error(`Invalid downgrade handoff manifest schema at ${filePath}`)
   }
@@ -161,7 +195,9 @@ export async function readDowngradeHandoffStrict(
     ...(primarySlotDir !== undefined ? { primarySlotDir: resolve(primarySlotDir) } : {}),
     ...(relatedSlotDirs !== undefined ? { relatedSlotDirs } : {}),
     ...(consumedAt !== undefined ? { consumedAt } : {}),
-    ...(consumedBySlotDir !== undefined ? { consumedBySlotDir: resolve(consumedBySlotDir) } : {})
+    ...(consumedBySlotDir !== undefined ? { consumedBySlotDir: resolve(consumedBySlotDir) } : {}),
+    ...(transactionId !== undefined ? { transactionId } : {}),
+    ...(supersedesJournalIds !== undefined ? { supersedesJournalIds } : {})
   }
 }
 
@@ -368,145 +404,209 @@ export async function hasAnyArchivedFilesInRetireSlots(retireSlots, fsOps) {
   return false
 }
 
-export const makeCanonicalConvKey = (homeDir, convId, platform = process.platform) =>
-  `${platform === 'win32' ? resolve(homeDir).toLowerCase() : resolve(homeDir)}\0${convId}`
-
-export function pushSourceChangedRecoveryError(rec, state) {
-  const resolvedTxDir = resolve(rec.txDir)
-  if (state.reportedJournalDirs.has(resolvedTxDir)) {
-    return
+export async function removeSupersededJournalDirs(
+  canonicalDir,
+  supersedesJournalIds,
+  selfTxDir,
+  fsOps,
+  platform = process.platform
+) {
+  const removed = []
+  const journalsRoot = join(resolve(canonicalDir), EXPORT_JOURNALS_DIR)
+  for (const oldId of supersedesJournalIds) {
+    if (!isSafeJournalId(oldId)) {
+      continue
+    }
+    const oldTxDir = resolve(join(journalsRoot, oldId))
+    if (selfTxDir && sameResolvedPath(oldTxDir, selfTxDir, platform)) {
+      continue
+    }
+    if (!(await statSafe(fsOps.lstat(oldTxDir)))) {
+      continue
+    }
+    await fsOps.rm(oldTxDir, { recursive: true, force: true })
+    if (await statSafe(fsOps.lstat(oldTxDir))) {
+      throw new Error(`Failed to remove superseded export journal directory ${oldTxDir}`)
+    }
+    removed.push(oldTxDir)
   }
-  state.reportedJournalDirs.add(resolvedTxDir)
-  if (rec.conversationId) {
-    state.blockedJournalConvKeys.add(
-      makeCanonicalConvKey(rec.canonicalDir, rec.conversationId, state.platform)
-    )
-    state.existingErrorConvIds.add(rec.conversationId)
-    state.foundFilterIds.add(rec.conversationId)
-  }
-  state.errors.push(
-    `Refusing to retire ${rec.conversationId ?? 'unknown'} from interrupted export journal (${rec.txDir}): source slot changed since canonical publication (${rec.diffs.join(', ')}). Both active slot and canonical store were preserved untouched; verify which copy is newer and re-run with --force only if the active slot should overwrite canonical.`
-  )
-  state.items.push({
-    conversationId: rec.conversationId ?? 'unknown',
-    ...(rec.slotDir ? { slotDir: rec.slotDir } : {}),
-    canonicalDir: rec.canonicalDir,
-    status: 'error-recovery-source-changed',
-    diffs: rec.diffs,
-    ...(rec.changedSlots?.length ? { changedSlots: rec.changedSlots } : {})
-  })
+  return removed
 }
 
-/** Applies structured outcomes from `recoverAuthorizedExportJournals` onto run state without hiding any mutation. */
-export function applyAuthorizedRecoveryOutcomes(outcomes, state) {
-  let recovered = 0
-  for (const rec of outcomes) {
-    if (rec.action === 'completed-retirement') {
-      state.foundFilterIds.add(rec.conversationId)
-      recovered += 1
-      state.items.push({
-        conversationId: rec.conversationId,
-        slotDir: rec.slotDir,
-        canonicalDir: rec.canonicalDir,
-        status: 'recovered-retirement',
-        handoffPath: rec.handoffPath,
-        retiredArchiveDir: rec.retiredArchiveDir,
-        ...(rec.retiredSlotDirs.length > 1
-          ? { retiredSlotDirs: rec.retiredSlotDirs, handoffPaths: rec.handoffPaths }
-          : {})
-      })
-    } else if (rec.action === 'rolled-back') {
-      state.warnings.push(
-        `Rolled back interrupted pre-retirement export journal for ${rec.conversationId} in ${rec.canonicalDir}`
-      )
-    } else if (rec.action === 'out-of-scope') {
-      state.reportedJournalDirs.add(resolve(rec.txDir))
-      if (rec.conversationId) {
-        state.blockedJournalConvKeys.add(
-          makeCanonicalConvKey(rec.canonicalDir, rec.conversationId, state.platform)
-        )
-      }
-      const scopeNote = rec.outOfScopeReasons.join(', ')
-      const slotNote = rec.slotDirs.length > 0 ? rec.slotDirs.join(', ') : 'unknown'
-      state.errors.push(
-        `Refusing to recover out-of-scope unfinished export journal (${rec.phase}) for ${rec.conversationId ?? 'unknown'} in ${rec.canonicalDir} (outside active ${scopeNote}; slots: ${slotNote}). Re-run with the original --data-dir / --slots-dir and --id scope to recover it first.`
-      )
-      state.items.push({
-        conversationId: rec.conversationId ?? 'unknown',
-        ...(rec.slotDir ? { slotDir: rec.slotDir } : {}),
-        ...(rec.slotDirs.length > 0 ? { slotDirs: rec.slotDirs } : {}),
-        canonicalDir: rec.canonicalDir,
-        status: 'blocked-out-of-scope-journal',
-        phase: rec.phase,
-        outOfScopeReasons: rec.outOfScopeReasons
-      })
-    } else if (rec.action === 'source-changed') {
-      if (rec.canSupersedeWithForce && rec.conversationId) {
-        const key = makeCanonicalConvKey(rec.canonicalDir, rec.conversationId, state.platform)
-        const list = state.pendingForceSupersedeJournals.get(key) ?? []
-        list.push(rec)
-        state.pendingForceSupersedeJournals.set(key, list)
-      } else {
-        pushSourceChangedRecoveryError(rec, state)
-      }
-    } else if (rec.action === 'canonical-changed') {
-      state.reportedJournalDirs.add(resolve(rec.txDir))
-      if (rec.conversationId) {
-        state.blockedJournalConvKeys.add(
-          makeCanonicalConvKey(rec.canonicalDir, rec.conversationId, state.platform)
-        )
-        state.existingErrorConvIds.add(rec.conversationId)
-        state.foundFilterIds.add(rec.conversationId)
-      }
-      state.errors.push(
-        `Refusing to retire ${rec.conversationId ?? 'unknown'} from interrupted export journal (${rec.txDir}): canonical store ${rec.canonicalDir} changed since publication (${rec.diffs.join(', ')}). Both active slot and canonical store were preserved untouched.`
-      )
-      state.items.push({
-        conversationId: rec.conversationId ?? 'unknown',
-        ...(rec.slotDir ? { slotDir: rec.slotDir } : {}),
-        canonicalDir: rec.canonicalDir,
-        status: 'error-recovery-canonical-changed',
-        diffs: rec.diffs
-      })
-    } else if (rec.action === 'pending-dry-run') {
-      state.reportedJournalDirs.add(resolve(rec.txDir))
-      if (rec.conversationId) {
-        state.blockedJournalConvKeys.add(
-          makeCanonicalConvKey(rec.canonicalDir, rec.conversationId, state.platform)
-        )
-        state.existingErrorConvIds.add(rec.conversationId)
-        state.foundFilterIds.add(rec.conversationId)
-      }
-      const idNote = rec.conversationId ? ` for ${rec.conversationId}` : ''
-      state.errors.push(
-        `Unfinished export journal (${rec.phase}) remains in ${rec.canonicalDir}${idNote} (${rec.txDir}); re-run without --dry-run to recover before downgrading.`
-      )
-      state.items.push({
-        conversationId: rec.conversationId ?? 'unknown',
-        ...(rec.slotDir ? { slotDir: rec.slotDir } : {}),
-        canonicalDir: rec.canonicalDir,
-        status: 'error-unfinished-journal',
-        phase: rec.phase
-      })
-    } else if (rec.action === 'corrupt' || rec.action === 'unknown-phase') {
-      state.reportedJournalDirs.add(resolve(rec.txDir))
-      if (rec.conversationId) {
-        state.blockedJournalConvKeys.add(
-          makeCanonicalConvKey(rec.canonicalDir, rec.conversationId, state.platform)
-        )
-        state.existingErrorConvIds.add(rec.conversationId)
-      }
-      state.errors.push(
-        `Corrupt or unsupported export journal (${rec.phase}) in ${rec.canonicalDir} (${rec.txDir}); manual recovery required.`
-      )
-      state.items.push({
-        conversationId: rec.conversationId ?? 'unknown',
-        ...(rec.slotDir ? { slotDir: rec.slotDir } : {}),
-        canonicalDir: rec.canonicalDir,
-        status: 'error-unfinished-journal',
-        phase: rec.phase
-      })
+async function verifySlotHasMatchingRetiredHandoff(
+  slotDir,
+  { convId, canonicalDir, expectedFingerprint, childIds, requiredSupersededId, platform, fsOps }
+) {
+  const handoffPath = join(slotDir, DOWNGRADE_HANDOFFS_DIR, `${convId}.json`)
+  let handoff
+  try {
+    handoff = await readDowngradeHandoffStrict(handoffPath, convId, fsOps, platform)
+  } catch {
+    return null
+  }
+  if (
+    handoff.state !== 'handed-off-to-canonical' ||
+    !sameResolvedPath(handoff.canonicalAppDataDir, canonicalDir, platform) ||
+    (expectedFingerprint &&
+      !contentFingerprintsEqual(handoff.exportedFingerprint, expectedFingerprint)) ||
+    (requiredSupersededId && !handoff.supersedesJournalIds?.includes(requiredSupersededId))
+  ) {
+    return null
+  }
+  const effectiveChildIds =
+    childIds ?? Object.keys(handoff.exportedFingerprint.childBrainSnaps ?? {})
+  const remaining = await findActiveSlotArtifacts(slotDir, convId, fsOps, effectiveChildIds)
+  return remaining.length === 0 ? handoff : null
+}
+
+/** Verifies a committed journal whose canonical + handoff state matches before cleaning up its superseded journals. */
+export async function verifyCommittedJournalSupersession(
+  journal,
+  { dryRun = false, platform = process.platform, fsOps }
+) {
+  const convId = journal?.conversationId
+  const canonicalDir =
+    typeof journal?.canonicalDir === 'string' ? resolve(journal.canonicalDir) : null
+  const retireSlots = Array.isArray(journal?.retireSlots) ? journal.retireSlots : []
+  if (
+    !isSafeConversationId(convId) ||
+    !canonicalDir ||
+    !journal.expectedFingerprint ||
+    retireSlots.length === 0
+  ) {
+    return false
+  }
+  const primarySlotDir =
+    typeof journal.slotDir === 'string' ? resolve(journal.slotDir) : resolve(retireSlots[0].slotDir)
+  const childIds = Array.isArray(journal.childBrainIds)
+    ? journal.childBrainIds
+    : Object.keys(journal.expectedFingerprint.childBrainSnaps ?? {})
+  const canonCheck = await verifyCanonicalMatchesFingerprint(
+    canonicalDir,
+    convId,
+    journal.expectedFingerprint,
+    { primarySlotDir, childIds, validateSqlite: !dryRun, fsOps }
+  )
+  if (!canonCheck.ok) {
+    return false
+  }
+  for (const entry of retireSlots) {
+    const slotChildIds = Array.isArray(entry.childBrainIds) ? entry.childBrainIds : childIds
+    const verified = await verifySlotHasMatchingRetiredHandoff(resolve(entry.slotDir), {
+      convId,
+      canonicalDir,
+      expectedFingerprint: journal.expectedFingerprint,
+      childIds: slotChildIds,
+      platform,
+      fsOps
+    })
+    if (!verified) {
+      return false
     }
   }
-  return recovered
+  return true
+}
+
+/** Verifies committed slot handoffs durably supersede an old journal when the newer journal was already removed. */
+export async function verifyHandoffsSupersedeJournal(
+  oldEntry,
+  { isSlotInScope, dryRun = false, platform = process.platform, fsOps }
+) {
+  if (!isSafeConversationId(oldEntry.convId) || oldEntry.slotDirs.length === 0) {
+    return false
+  }
+  let expectedFp = null
+  let expectedTxId = null
+  let primarySlotDir = oldEntry.primarySlotDir
+  const queue = oldEntry.slotDirs.map((dir) => resolve(dir))
+  const verifiedDirs = new Set()
+  while (queue.length > 0) {
+    const slotDir = queue.shift()
+    const key = platform === 'win32' ? slotDir.toLowerCase() : slotDir
+    if (verifiedDirs.has(key)) {
+      continue
+    }
+    if (!isSlotInScope(slotDir)) {
+      return false
+    }
+    const handoff = await verifySlotHasMatchingRetiredHandoff(slotDir, {
+      convId: oldEntry.convId,
+      canonicalDir: oldEntry.canonicalDir,
+      expectedFingerprint: expectedFp,
+      requiredSupersededId: oldEntry.journalId,
+      platform,
+      fsOps
+    })
+    if (!handoff?.transactionId || (expectedTxId && handoff.transactionId !== expectedTxId)) {
+      return false
+    }
+    verifiedDirs.add(key)
+    expectedFp ??= handoff.exportedFingerprint
+    expectedTxId ??= handoff.transactionId
+    primarySlotDir ??= handoff.primarySlotDir ?? slotDir
+    for (const relDir of handoff.relatedSlotDirs ?? []) {
+      queue.push(resolve(relDir))
+    }
+  }
+  if (!expectedFp) {
+    return false
+  }
+  const canonCheck = await verifyCanonicalMatchesFingerprint(
+    oldEntry.canonicalDir,
+    oldEntry.convId,
+    expectedFp,
+    {
+      primarySlotDir,
+      childIds: Object.keys(expectedFp.childBrainSnaps ?? {}),
+      validateSqlite: !dryRun,
+      fsOps
+    }
+  )
+  return canonCheck.ok
+}
+
+export function collectTransitiveSupersedesIds(rootEntry, retiringById) {
+  const seen = new Set()
+  const stack = [...rootEntry.supersedesIds]
+  while (stack.length > 0) {
+    const id = stack.pop()
+    if (!id || id === rootEntry.journalId || seen.has(id)) {
+      continue
+    }
+    seen.add(id)
+    for (const nextId of retiringById.get(id)?.supersedesIds ?? []) {
+      if (!seen.has(nextId)) {
+        stack.push(nextId)
+      }
+    }
+  }
+  return [...seen].sort(compareCodePoint)
+}
+
+export async function filterEligibleSupersededRetiring(
+  witnessEntry,
+  retiringById,
+  handledIds,
+  platform,
+  fsOps
+) {
+  const eligible = []
+  for (const oldId of collectTransitiveSupersedesIds(witnessEntry, retiringById)) {
+    const oldEntry = handledIds.has(oldId) ? null : retiringById.get(oldId)
+    if (
+      !oldEntry ||
+      !oldEntry.slotDirs.every((dir) =>
+        witnessEntry.slotDirs.some((wDir) => sameResolvedPath(wDir, dir, platform))
+      )
+    ) {
+      continue
+    }
+    const retireSlots = Array.isArray(oldEntry.journal.retireSlots)
+      ? oldEntry.journal.retireSlots
+      : []
+    if (!(await hasAnyArchivedFilesInRetireSlots(retireSlots, fsOps))) {
+      eligible.push(oldEntry)
+    }
+  }
+  return eligible
 }

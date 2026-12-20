@@ -11,6 +11,7 @@ export const DB_SUFFIXES = ['', '-wal', '-shm', '-journal']
 export const RETIRE_DB_SUFFIXES = [...DB_SUFFIXES, '.migrating']
 export const CONTENT_DB_SUFFIXES = ['', '-wal', '-journal']
 export const SAFE_CONV_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/
+const SAFE_JOURNAL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/
 export const SLOT_ORIGIN_FILE = '.orca-slot-origin.json'
 export const COPY_IN_PROGRESS_FILE = '.orca-copy-in-progress.json'
 export const DOWNGRADE_HANDOFFS_DIR = '.orca-downgrade-handoffs'
@@ -87,6 +88,10 @@ export function createDefaultFsOps() {
 
 export function isSafeConversationId(id) {
   return typeof id === 'string' && SAFE_CONV_ID.test(id) && !id.startsWith('copy-')
+}
+
+export function isSafeJournalId(id) {
+  return typeof id === 'string' && SAFE_JOURNAL_ID.test(id) && !id.includes('..')
 }
 
 export function isTemporarySlotFolderName(name) {
@@ -258,6 +263,53 @@ export function describeFingerprintDiff(a, b) {
     }
   }
   return diffs
+}
+
+/** Verifies canonical DB (+ optional SQLite quick_check) and content fingerprint match `expectedFingerprint`. */
+export async function verifyCanonicalMatchesFingerprint(
+  canonicalDir,
+  convId,
+  expectedFingerprint,
+  { primarySlotDir = null, childIds = null, validateSqlite = true, fsOps }
+) {
+  const resolvedCanonicalDir = resolve(canonicalDir)
+  const effectiveChildIds = Array.isArray(childIds)
+    ? childIds
+    : Object.keys(expectedFingerprint?.childBrainSnaps ?? {})
+  const canonDbStat = await statSafe(
+    fsOps.lstat(join(resolvedCanonicalDir, 'conversations', `${convId}.db`))
+  )
+  if (
+    !canonDbStat ||
+    canonDbStat.isSymbolicLink() ||
+    !canonDbStat.isFile() ||
+    canonDbStat.size === 0
+  ) {
+    return { ok: false, diffs: ['db:missing'], reason: 'canonical-db-missing' }
+  }
+  if (validateSqlite) {
+    try {
+      await validateSqliteDatabase(resolvedCanonicalDir, convId, fsOps)
+    } catch (error) {
+      return {
+        ok: false,
+        diffs: ['db:sqlite-invalid'],
+        reason: error instanceof Error ? error.message : String(error)
+      }
+    }
+  }
+  const publishedFingerprint = await captureStoreContentFingerprint(
+    resolvedCanonicalDir,
+    convId,
+    fsOps,
+    effectiveChildIds,
+    { excludeIndependentInDirs: { slotDir: primarySlotDir, canonicalDir: resolvedCanonicalDir } }
+  )
+  if (!contentFingerprintsEqual(publishedFingerprint, expectedFingerprint)) {
+    const diffs = describeFingerprintDiff(publishedFingerprint, expectedFingerprint)
+    return { ok: false, diffs, reason: `canonical-fingerprint-mismatch (${diffs.join(', ')})` }
+  }
+  return { ok: true, diffs: [] }
 }
 
 async function snapStabilityTree(dir, fsOps) {
@@ -449,7 +501,7 @@ export async function findActiveSlotArtifacts(slotDir, convId, fsOps, childIds =
 }
 
 /** Three-state classification of an uncommitted `.db.migrating` marker in a slot. */
-export async function classifySlotMigrationMarker(slotDir, convId, fsOps) {
+export async function classifySlotMigrationMarker(slotDir, convId, fsOps, canonicalDir = null) {
   const markerPath = join(slotDir, 'conversations', `${convId}.db.migrating`)
   const markerStat = await statSafe(fsOps.lstat(markerPath))
   if (!markerStat) {
@@ -499,7 +551,8 @@ export async function classifySlotMigrationMarker(slotDir, convId, fsOps) {
     slotDir,
     convId,
     fsOps,
-    recordedChildren ? Object.keys(recordedChildren) : []
+    recordedChildren ? Object.keys(recordedChildren) : [],
+    { excludeIndependentInDirs: { slotDir, canonicalDir } }
   )
   const currentChildKeys = Object.keys(currentContent.childBrainSnaps)
   if (!recordedChildren) {
