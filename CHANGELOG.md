@@ -17,13 +17,17 @@ All notable changes to this custom build of Orca (`fourstring/orca`) are documen
 
 ### Bug Fixes
 
+- **quick-chat**: Unwrap `appStoreActions` proxies before invoking renderer store actions and prevent stale `liveState` regressions across in-flight inline-chat updates.
+- **lsp & editor**: Gate stale-version LSP save notifications and harden save receipts and external definition navigation across mixed-version and diff editor sessions.
 - **wsl**: Preserve and extend Windows 11 24H2 WSL-absent UNC path guards (`\\wsl$`, `\\wsl.localhost`, `\\?\UNC\wsl*`) across sync/async workspace hook reads, Settings hook inspection, Git directory resolution, and diff input stamps so hosts without WSL never trigger spurious Windows "Install WSL" popups.
 - **daemon**: Update `suspended-emulator-checkpoint.test.ts` OSC 7 URI to `file://localhost/workspace/repo` to match `v1.4.314`'s tightened Windows UNC authority checks.
 
 ### Upgrade & Downgrade Safety
 
-- **persistence**: Safely perform a one-shot import of legacy `0.6.0` detached `auxiliaryEditorDecksBySlot` tabs and dirty drafts on upgrade, preserving conflicting or unplaceable unsaved buffers as recoverable untitled tabs with atomic disk recovery files and freezing profile writes if recovery export fails.
-- **antigravity**: Archive unchanged canonical Antigravity sessions under `pre-slot-migration-backup/<conversationId>/` during isolated slot promotion, and provide `config/scripts/antigravity/export-antigravity-slots-to-canonical.mjs` (`--dry-run` / `--force`) to export isolated `0.7.0` slots back to canonical paths before downgrading to `0.6.0`.
+- **guide**: Add end-user Chinese upgrade, downgrade, and re-upgrade guide in [docs/UPGRADE_0.6_TO_0.7_ZH.md](docs/UPGRADE_0.6_TO_0.7_ZH.md).
+- **persistence**: Safely perform a one-shot import of legacy `0.6.0` detached `auxiliaryEditorDecksBySlot` tabs and dirty drafts on upgrade, rescue dirty drafts from purged workspaces before hydration, write SHA-256-verified recovery exports under `recovered-auxiliary-drafts/` (freezing profile writes if export fails), and maintain bidirectional `0.6.0` ↔ `0.7.0` background-session sync with baseline divergence reconciliation.
+- **antigravity**: Archive unchanged canonical Antigravity sessions under `pre-slot-migration-backup/<conversationId>/` during isolated slot promotion, record per-slot `.orca-slot-origin.json` manifests, and provide the transactional SQLite-validated exporter `config/scripts/antigravity/export-antigravity-slots-to-canonical.mjs` (`--dry-run` / `--force`) with automatic rollback journaling, non-destructive slot retirement, and offline downgrade-to-reupgrade handoff reconciliation (quarantining diverged states instead of overwriting).
+- **remote-servers**: Gate active and uncounted native chats before terminal-only deferrals across both SSH-managed and standalone Linux server updates (requiring explicit per-host chat confirmation in the Remote Server Update dialog without letting terminal-only confirmations bypass active chats), and harden two-root (primary + relay) live-daemon inventory checks and fail-closed version GC so active daemons are never pruned.
 
 ## [1.4.214-custom.0.6.0] - 2026-12-18
 

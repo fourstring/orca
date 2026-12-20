@@ -3,7 +3,7 @@ import type { AutomationRun } from '../../../../shared/automations/history/autom
 import type { AutomationRunsPatchInput } from '../../profile-state/automation-runs/profile-state-automation-runs-model'
 import type { ProfileStateDatabaseQuarantine } from '../../profile-state/recovery/profile-state-database-quarantine'
 import type { ProfileStateDomainPatch } from '../../profile-state/documents/profile-state-domain-patches'
-import type { LegacyAuxiliaryDraftRecoveryExport } from '../profile-loading/legacy-auxiliary-draft-recovery-export'
+import type { LegacyAuxiliaryDraftRecoveryExport } from '../profile-loading/legacy-auxiliary-draft-recovery-paths'
 
 export type ProfileStateMaintenance = {
   resume(): Promise<void>

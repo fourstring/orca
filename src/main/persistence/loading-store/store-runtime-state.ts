@@ -35,7 +35,7 @@ import type { ProfileStatePersistenceAuthority } from './profile-writing/profile
 import { AutomationRunsChangeTracker } from './automation-state/automation-runs-change-tracker'
 import { resolveNewPaneShellPath } from '../migrating-orcad-catalog/terminal-history/orcad-shell-history-installer'
 import { OrcadTerminalRestoreHintStore } from '../migrating-orcad-catalog/terminal-history/orcad-terminal-restore-hint-store'
-import type { LegacyAuxiliaryDraftRecoveryExport } from './profile-loading/legacy-auxiliary-draft-recovery-export'
+import type { LegacyAuxiliaryDraftRecoveryExport } from './profile-loading/legacy-auxiliary-draft-recovery-paths'
 
 export type DurableProfileStateMutation<T> = {
   value: T

@@ -110,6 +110,7 @@ docs/**
 !docs/agents-md-refs/
 !docs/agents-md-refs/**
 !docs/mobile-terminal-shortcut-bar.md
+!docs/UPGRADE_0.6_TO_0.7_ZH.md
 !docs/connectors/
 !docs/connectors/**
 
