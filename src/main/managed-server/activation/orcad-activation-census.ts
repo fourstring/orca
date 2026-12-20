@@ -37,12 +37,14 @@ export function asksCandidateForLiveDaemons(
   census: OrcadTerminalCensus,
   force: OrcadUpdateForce | undefined
 ): boolean {
-  // Only full force probes an uncounted census: a failed probe must not mark a deferred host incompatible.
+  // Only explicit uncounted-terminal or full force probes an uncounted census: a failed probe must not mark a deferred host incompatible.
   return (
     censusNeedsHostDaemonProtocols(census) ||
     // A stopped incumbent leaves only daemons to rule out, and only the candidate can (#52171).
     census.incumbentStopped === true ||
-    (force === true && census.liveSessions === null && isAnsweredOrcadTerminalCensus(census))
+    ((force === true || force === 'uncounted-terminals') &&
+      census.liveSessions === null &&
+      isAnsweredOrcadTerminalCensus(census))
   )
 }
 

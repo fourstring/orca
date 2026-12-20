@@ -174,4 +174,115 @@ describe('fenced recount gating for chat-only hosts', () => {
       host.commands.filter((c) => c.includes('-managed-stop') || c.includes('kill -TERM'))
     ).toEqual([])
   })
+
+  it('blocks terminal-only uncounted confirmation when initial census has active chat or recount recovers to 0 terminals + 1 chat', async () => {
+    const host = servingHost()
+    scriptHost(host)
+
+    // 1) Initial census: liveSessions=null, inProcessSessions=0, chatSessions=1 cannot proceed under terminal-only confirmation.
+    const uncountedWithChat = {
+      liveSessions: null,
+      startedSinceActivation: null,
+      daemonProtocolVersion: null,
+      inProcessSessions: 0,
+      chatSessions: 1,
+      answered: true as const
+    }
+    const immediateRefusal = await activateInstalledOrcad(
+      {
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the mocked execCommand answers every host command this test reaches.
+        conn: {} as OrcadHostTransport,
+        host: getRemoteHostPlatform('linux-x64'),
+        remoteHome: '/home/u',
+        localOrcadDir: validBundleDir(),
+        nodePath: '/usr/bin/node',
+        userDataDir: '/home/u/.orca',
+        bindHost: '127.0.0.1',
+        port: 7777,
+        census: uncountedWithChat,
+        recountCensus: async () => uncountedWithChat,
+        releaseIncumbentAdmission: async () => {},
+        force: 'uncounted-terminals',
+        now: () => new Date('2026-02-02T00:00:00.000Z')
+      },
+      CANDIDATE,
+      computeRemoteInstallDir(ORCAD_INSTALL_MODEL, '/home/u', CANDIDATE),
+      { retainOnError: () => {}, retain: () => {}, recovered: () => {} }
+    )
+    expect(immediateRefusal).toMatchObject({
+      outcome: 'installed-not-activated',
+      code: 'orcad_update_chats_running'
+    })
+    expect(immediateRefusal).not.toHaveProperty('forceable')
+
+    // 2) Initial census had liveSessions=null, chatSessions=0, then fenced recount recovers to 0 terminals + 1 chat.
+    const releaseIncumbentAdmission = vi.fn(async () => {})
+    const hostWithPreflight = servingHost()
+    remote.exec = (command: string): string => {
+      if (command.includes('--orcad-profile-state-preflight')) {
+        const nonce = /[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/.exec(
+          command
+        )?.[0]
+        return JSON.stringify({
+          type: 'orca_profile_state_ready',
+          nonce,
+          runtime: 'node',
+          runtimeVersion: NODE_RUNTIME_PIN.version,
+          sqliteVersion: '3.51.0',
+          artifactVersion: CANDIDATE,
+          revision: 1,
+          liveDaemonProtocols: []
+        })
+      }
+      return hostWithPreflight.exec(command)
+    }
+    const uncountedZeroChats = {
+      liveSessions: null,
+      startedSinceActivation: null,
+      daemonProtocolVersion: null,
+      inProcessSessions: 0,
+      chatSessions: 0,
+      answered: true as const
+    }
+    const recountRefusal = await activateInstalledOrcad(
+      {
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the mocked execCommand answers every host command this test reaches.
+        conn: {} as OrcadHostTransport,
+        host: getRemoteHostPlatform('linux-x64'),
+        remoteHome: '/home/u',
+        localOrcadDir: validBundleDir(),
+        nodePath: '/usr/bin/node',
+        userDataDir: '/home/u/.orca',
+        bindHost: '127.0.0.1',
+        port: 7777,
+        census: uncountedZeroChats,
+        recountCensus: async () => ({
+          liveSessions: 0,
+          startedSinceActivation: 0,
+          daemonProtocolVersion: null,
+          inProcessSessions: 0,
+          liveRelays: 0,
+          chatSessions: 1,
+          answered: true as const
+        }),
+        releaseIncumbentAdmission,
+        force: 'uncounted-terminals',
+        now: () => new Date('2026-02-02T00:00:00.000Z')
+      },
+      CANDIDATE,
+      computeRemoteInstallDir(ORCAD_INSTALL_MODEL, '/home/u', CANDIDATE),
+      { retainOnError: () => {}, retain: () => {}, recovered: () => {} }
+    )
+    expect(recountRefusal).toMatchObject({
+      outcome: 'installed-not-activated',
+      code: 'orcad_update_chats_running'
+    })
+    expect(releaseIncumbentAdmission).toHaveBeenCalledOnce()
+    expect(hostWithPreflight.alive.has(INCUMBENT)).toBe(true)
+    expect(
+      hostWithPreflight.commands.filter(
+        (c) => c.includes('-managed-stop') || c.includes('kill -TERM')
+      )
+    ).toEqual([])
+  })
 })

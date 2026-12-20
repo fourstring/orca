@@ -44,9 +44,13 @@ async function executeOneManagedServerUpdate(args: {
     const result = await api.update(request)
     const classified = classifyManagedBatchDeployResult(result, incumbentVersion)
     if (classified.phase === 'deferred') {
-      const message = classified.forceableConfirmation
+      const forceableConfirmation =
+        request.pastLiveTerminals?.uncounted === true && classified.forceableConfirmation?.uncounted
+          ? null
+          : classified.forceableConfirmation
+      const message = forceableConfirmation
         ? forceUpdateMessage(translate, {
-            ...(classified.forceableConfirmation.uncounted ? { uncounted: true as const } : {}),
+            ...(forceableConfirmation.uncounted ? { uncounted: true as const } : {}),
             ...('liveTerminals' in classified.deferral &&
             classified.deferral.liveTerminals !== undefined
               ? { liveTerminals: classified.deferral.liveTerminals }
@@ -56,7 +60,7 @@ async function executeOneManagedServerUpdate(args: {
       setManagedServerBatchItem(environmentId, {
         phase: 'deferred',
         message,
-        forceableConfirmation: classified.forceableConfirmation,
+        forceableConfirmation,
         activeVersion: null
       })
     } else {

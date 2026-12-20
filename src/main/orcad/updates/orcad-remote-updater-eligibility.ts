@@ -22,6 +22,7 @@ import {
   writeFileDurableIfCurrent
 } from '../../filesystem/durable-file-write'
 import type { OrcadShutdownTrigger } from '../host-lifecycle/orcad-lifecycle'
+import type { OrcadNativeChatActivity } from './orcad-terminal-restart-safety'
 import type { downloadAndExtractOrcadRelease } from './orcad-release-archive'
 import type { LinuxServerArch, resolveOrcadReleaseTarget } from './orcad-release-source'
 import type {
@@ -145,6 +146,7 @@ export type OrcadRemoteUpdaterSetupOptions = {
   gcUnpinnedSlots?: typeof gcStandaloneOrcadSlots
   isSlotComplete?: (remoteDir: string) => Promise<boolean>
   collectTerminalCensus?: () => Promise<OrcadTerminalCensus>
+  inspectChatActivity?: () => OrcadNativeChatActivity
   listDaemonGenerations?: typeof listLiveDaemonGenerations
   writeIntent?: typeof writePendingOrcadActivationIntent
   fetch?: (input: string, init?: RequestInit) => Promise<Response>

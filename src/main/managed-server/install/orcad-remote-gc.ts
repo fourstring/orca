@@ -21,6 +21,7 @@ import { readOrcadGcTransactionPins } from '../activation/orcad-gc-transaction-p
 import {
   isWindowsRemoteHost,
   joinRemotePath,
+  remoteBasename,
   type RemoteHostPlatform
 } from '../../ssh/remote-host/ssh-remote-platform'
 import { RELAY_REMOTE_DIR } from './remote-install-root'
@@ -36,6 +37,8 @@ type OrcadGcOptions = {
   remoteHome: string
   /** Served data root; when provided, GC verifies live daemon generations before deleting unpinned slots. */
   userDataDir?: string
+  /** Optional local two-root live-daemon verifier (standalone Linux); defaults to remote host probe when `userDataDir` is set. */
+  resolveLiveDaemonDirNames?: () => Promise<readonly string[] | null>
   currentDirAbsPath: string
   record: OrcadActivationRecord
   /** Legacy single live daemon version pin; prefer `liveDaemonVersions`. */
@@ -74,8 +77,20 @@ export async function gcOldOrcadVersions(options: OrcadGcOptions): Promise<boole
   const liveDaemonPins = [options.liveDaemonVersion, ...(options.liveDaemonVersions ?? [])]
   let keptRecent = false
   let inventoryIncomplete = false
+  const resolveLiveDaemons =
+    options.resolveLiveDaemonDirNames ??
+    (options.userDataDir !== undefined
+      ? () =>
+          probeRemoteLiveDaemonDirNames({
+            conn: options.conn,
+            host: options.host,
+            remoteHome: options.remoteHome,
+            userDataDir: options.userDataDir!,
+            signal: options.signal
+          })
+      : undefined)
   const needsExtraPinResolver =
-    options.userDataDir !== undefined || isWindowsRemoteHost(options.host) || keepDays !== undefined
+    resolveLiveDaemons !== undefined || isWindowsRemoteHost(options.host) || keepDays !== undefined
   const versionsClean = await gcOldRemoteInstallVersions(
     options.conn,
     ORCAD_INSTALL_MODEL,
@@ -92,14 +107,8 @@ export async function gcOldOrcadVersions(options: OrcadGcOptions): Promise<boole
         ? {
             resolveExtraPinnedDirNames: async (candidates) => {
               const extra = new Set<string>()
-              if (options.userDataDir !== undefined) {
-                const liveDaemons = await probeRemoteLiveDaemonDirNames({
-                  conn: options.conn,
-                  host: options.host,
-                  remoteHome: options.remoteHome,
-                  userDataDir: options.userDataDir,
-                  signal: options.signal
-                })
+              if (resolveLiveDaemons) {
+                const liveDaemons = await resolveLiveDaemons()
                 if (!liveDaemons) {
                   inventoryIncomplete = true
                   return null
@@ -133,7 +142,21 @@ export async function gcOldOrcadVersions(options: OrcadGcOptions): Promise<boole
             }
           }
         : {}),
-      isDirLive: (dir) => isOrcadInstallDirLive(options, dir),
+      isDirLive: async (dir) => {
+        if (await isOrcadInstallDirLive(options, dir)) {
+          return true
+        }
+        if (!resolveLiveDaemons) {
+          return false
+        }
+        // Recheck live daemon generations under the GC claim so no newly started or incomplete daemon loses its slot.
+        const liveDaemons = await resolveLiveDaemons()
+        if (!liveDaemons) {
+          inventoryIncomplete = true
+          return true
+        }
+        return liveDaemons.includes(remoteBasename(dir, options.host))
+      },
       ...(options.removeIncomplete ? { removeIncomplete: true } : {}),
       signal: options.signal
     }

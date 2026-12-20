@@ -1,6 +1,7 @@
 import type {
   RemoteServerUpdateInstallOptions,
   RemoteServerUpdateInstallResult,
+  RemoteServerUpdateRestartImpact,
   RemoteServerUpdaterSnapshot,
   RemoteServerUpdateSupport
 } from '../host-catalog/remote-server-update'
@@ -52,11 +53,18 @@ export type RemoteServerUpdateEntry = {
   needsRecheck?: boolean
   /** Held for running terminals; only this row's Update anyway sends it, never Update all. */
   updateAnyway?: OrcadManagedPastLiveTerminals
+  /** Active native chats on this host whose current turns a restart would stop. */
+  activeChatCount?: number
+  /** Current active chat session IDs requiring explicit per-row chat-loss confirmation before install. */
+  confirmActiveChatIds?: readonly string[]
 }
 
-/** Rows Update all runs: offered or failed, and not held for the user's Update anyway. */
+/** Rows Update all runs: offered or failed, and not held for terminal or chat-loss confirmation. */
 export const isRemoteServerBatchUpdatable = (entry: RemoteServerUpdateEntry): boolean =>
-  (entry.phase === 'available' || entry.phase === 'failed') && !entry.updateAnyway
+  (entry.phase === 'available' || entry.phase === 'failed') &&
+  !entry.updateAnyway &&
+  !entry.confirmActiveChatIds?.length &&
+  !(entry.activeChatCount && entry.activeChatCount > 0)
 
 export type RemoteServerUpdateTransport = {
   getRuntimeStatus: (
@@ -77,6 +85,8 @@ export type RemoteServerUpdateTransport = {
     environmentId: string,
     options?: RemoteServerUpdateInstallOptions
   ) => Promise<RemoteServerUpdateInstallResult>
+  /** Reads active chats and in-process terminals an update restart would stop. */
+  getRestartImpact?: (environmentId: string) => Promise<RemoteServerUpdateRestartImpact>
   wait: (milliseconds: number) => Promise<void>
   now?: () => number
   /** Words a failure for this client's UI; defaults to the raw error message. */
@@ -117,4 +127,6 @@ export type RemoteServerUpdateRunOptions = {
   timing?: RemoteServerUpdateTiming
   /** The row's Update anyway confirmation; Update all never passes it. */
   pastLiveTerminals?: OrcadManagedPastLiveTerminals
+  /** Current active native chat IDs explicitly confirmed for interruption on this row. */
+  confirmedActiveChatIds?: readonly string[]
 }

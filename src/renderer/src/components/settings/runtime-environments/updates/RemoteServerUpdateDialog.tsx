@@ -1,5 +1,5 @@
 import type React from 'react'
-import { AlertTriangle, Loader2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import {
@@ -22,6 +22,7 @@ import { isRemoteServerCurrentButOlderThanClient } from '../../../../../../share
 import type { RemoteServerUpdateCheck } from '@/store/slices/runtime-host-updates/remote-server-updates'
 import type { UpdateCheckOptions } from '../../../../../../shared/updater/update-status-types'
 import { useTranslate } from '@/i18n/use-translate'
+import { RemoteServerRestartWarning } from './RemoteServerRestartWarning'
 import { RemoteServerUpdateStatus } from './RemoteServerUpdateStatus'
 import {
   getRemoteServerEntryHelp as entryHelp,
@@ -123,7 +124,7 @@ function ServerUpdateRow({
           <Button type="button" variant="outline" size="xs" onClick={onUpdate} disabled={disabled}>
             {entry.phase === 'failed'
               ? t('auto.components.settings.RemoteServerUpdateDialog.retry', 'Retry')
-              : entry.updateAnyway
+              : entry.updateAnyway || entry.confirmActiveChatIds?.length
                 ? t('auto.components.settings.managedServers.row.updateAnyway', 'Update anyway')
                 : t('auto.components.settings.RemoteServerUpdateDialog.update', 'Update server')}
           </Button>
@@ -162,6 +163,7 @@ export function getRemoteServerBatchState(entries: readonly RemoteServerUpdateEn
   eligible: RemoteServerUpdateEntry[]
   liveTabCount: number
   liveLeafCount: number
+  activeChatCount: number
   showUpdateAll: boolean
   showRestartWarning: boolean
 } {
@@ -169,12 +171,18 @@ export function getRemoteServerBatchState(entries: readonly RemoteServerUpdateEn
   const eligible = offered.filter(isRemoteServerBatchUpdatable)
   const liveTabCount = offered.reduce((total, entry) => total + entry.liveTabCount, 0)
   const liveLeafCount = offered.reduce((total, entry) => total + entry.liveLeafCount, 0)
+  const activeChatCount = offered.reduce(
+    (total, entry) => total + (entry.activeChatCount ?? entry.confirmActiveChatIds?.length ?? 0),
+    0
+  )
   return {
     eligible,
     liveTabCount,
     liveLeafCount,
+    activeChatCount,
     showUpdateAll: offered.length > 1 && eligible.length > 0,
-    showRestartWarning: eligible.length > 0 && (liveTabCount > 0 || liveLeafCount > 0)
+    showRestartWarning:
+      (eligible.length > 0 && (liveTabCount > 0 || liveLeafCount > 0)) || activeChatCount > 0
   }
 }
 
@@ -193,26 +201,20 @@ export function RemoteServerUpdateDialog(): React.JSX.Element {
   const running = useAppStoreKey('remoteServerUpdatesRunning')
   const refresh = appStoreActions.refreshRemoteServerUpdates
   const start = appStoreActions.startRemoteServerUpdates
-  const { eligible, liveTabCount, liveLeafCount, showUpdateAll, showRestartWarning } =
-    getRemoteServerBatchState(entries)
+  const {
+    eligible,
+    liveTabCount,
+    liveLeafCount,
+    activeChatCount,
+    showUpdateAll,
+    showRestartWarning
+  } = getRemoteServerBatchState(entries)
   const allCurrent =
     entries.length > 0 &&
     !checking &&
     !running &&
     entries.every((entry) => entry.phase === 'current' || entry.phase === 'updated') &&
     !entries.some(isRemoteServerCurrentButOlderThanClient)
-  const liveTabLabel =
-    liveTabCount === 1
-      ? t('auto.components.settings.RemoteServerUpdateDialog.liveTabOne', '1 live tab')
-      : t('auto.components.settings.RemoteServerUpdateDialog.liveTabs', '{{value0}} live tabs', {
-          value0: liveTabCount
-        })
-  const liveLeafLabel =
-    liveLeafCount === 1
-      ? t('auto.components.settings.RemoteServerUpdateDialog.livePaneOne', '1 live pane')
-      : t('auto.components.settings.RemoteServerUpdateDialog.livePanes', '{{value0}} live panes', {
-          value0: liveLeafCount
-        })
 
   // Updates act only on targets and live-session counts this dialog checked itself: it owns the
   // check its own refresh returned, for the current revision. A refresh skipped because another
@@ -318,16 +320,12 @@ export function RemoteServerUpdateDialog(): React.JSX.Element {
         </DialogHeader>
 
         {showRestartWarning ? (
-          <div className="flex gap-2 rounded-lg border border-border bg-muted/40 p-3 text-xs">
-            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-            <p>
-              {t(
-                'auto.components.settings.RemoteServerUpdateDialog.restartWarning',
-                'Updating restarts these servers. {{value0}} and {{value1}} may briefly disconnect.',
-                { value0: liveTabLabel, value1: liveLeafLabel }
-              )}
-            </p>
-          </div>
+          <RemoteServerRestartWarning
+            showLiveWarning={eligible.length > 0 && (liveTabCount > 0 || liveLeafCount > 0)}
+            liveTabCount={liveTabCount}
+            liveLeafCount={liveLeafCount}
+            activeChatCount={activeChatCount}
+          />
         ) : null}
 
         <div className="scrollbar-sleek min-h-0 flex-1 overflow-y-auto rounded-lg border border-border/50 bg-card/30">
@@ -358,11 +356,12 @@ export function RemoteServerUpdateDialog(): React.JSX.Element {
                   disabled={updatesBlocked}
                   onUpdate={() => {
                     if (currentCheck) {
-                      void start(
-                        [entry.environmentId],
-                        currentCheck,
-                        entry.updateAnyway ? { updateAnyway: true } : undefined
-                      )
+                      const confirmOptions = entry.confirmActiveChatIds?.length
+                        ? { confirmedActiveChatIds: entry.confirmActiveChatIds }
+                        : entry.updateAnyway
+                          ? { updateAnyway: true as const }
+                          : undefined
+                      void start([entry.environmentId], currentCheck, confirmOptions)
                     }
                   }}
                 />

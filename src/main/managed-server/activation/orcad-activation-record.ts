@@ -278,6 +278,11 @@ export function orcadSlotVersionFromPath(
   return version ? { version } : 'unknown'
 }
 
+/** True only for content-versioned slot versions (`<semver>+<hex>`); plain app versions cannot name a slot dir. */
+export function isContentVersionedOrcadSlotVersion(version: string): boolean {
+  return /^v?[0-9]+\.[0-9]+\.[0-9]+\+[0-9a-f]+$/u.test(version)
+}
+
 export function orcadInstallDirNames(versions: readonly (string | null | undefined)[]): string[] {
   const named = versions.filter((v): v is string => typeof v === 'string' && v.length > 0)
   return [...new Set(named)].map((version) => remoteInstallDirName(ORCAD_INSTALL_MODEL, version))

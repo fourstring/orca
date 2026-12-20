@@ -35,7 +35,7 @@ export type RemoteServerUpdatesSlice = {
   startRemoteServerUpdates: (
     environmentIds?: readonly string[],
     expectedCheck?: RemoteServerUpdateCheck,
-    options?: { updateAnyway?: true }
+    options?: { updateAnyway?: true; confirmedActiveChatIds?: readonly string[] }
   ) => Promise<void>
 }
 

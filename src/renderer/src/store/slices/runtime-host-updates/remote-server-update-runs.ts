@@ -100,8 +100,14 @@ export function createRemoteServerUpdateRuns(
               set,
               own,
               keepFailure
-                ? // Retry never carries a hold's consent past live terminals.
-                  { ...entry, phase: 'failed', error: previousEntry.error, updateAnyway: undefined }
+                ? // Retry never carries a hold's consent past live terminals or active chats.
+                  {
+                    ...entry,
+                    phase: 'failed',
+                    error: previousEntry.error,
+                    updateAnyway: undefined,
+                    confirmActiveChatIds: undefined
+                  }
                 : entry
             )
           })
@@ -177,6 +183,9 @@ export function createRemoteServerUpdateRuns(
           async (entry) => {
             let shown = queued.get(entry.environmentId)!
             const pastLiveTerminals = startOptions?.updateAnyway ? entry.updateAnyway : undefined
+            const confirmedActiveChatIds =
+              startOptions?.confirmedActiveChatIds ??
+              (startOptions?.updateAnyway ? entry.confirmActiveChatIds : undefined)
             await runRemoteServerUpdate(
               entry,
               createTransport(pairings, undefined, entry.runtimeId?.trim() || undefined),
@@ -186,7 +195,8 @@ export function createRemoteServerUpdateRuns(
               },
               {
                 ...(checkOptions ? { checkOptions } : {}),
-                ...(pastLiveTerminals ? { pastLiveTerminals } : {})
+                ...(pastLiveTerminals ? { pastLiveTerminals } : {}),
+                ...(confirmedActiveChatIds?.length ? { confirmedActiveChatIds } : {})
               }
             )
           }

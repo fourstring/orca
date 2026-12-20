@@ -6,6 +6,7 @@ import { isOfferableAppUpdate } from '../../../shared/app-lifecycle/identity/app
 import { errorMessage } from '../../../shared/errors/error-message'
 import {
   assertExpectedRemoteUpdateVersion,
+  type RemoteServerUpdateInstallOptions,
   type RemoteServerUpdaterSnapshot,
   type RemoteServerUpdateSupport
 } from '../../../shared/remote-runtime/host-catalog/remote-server-update'
@@ -203,7 +204,8 @@ export async function createOrcadRemoteUpdaterController(
   /** Resolves once the intent is durable; terminal admission then stays closed until this process exits. */
   const runInstall = async (
     candidate: StagedOrcadCandidate,
-    fromVersion: string
+    fromVersion: string,
+    installOptions?: RemoteServerUpdateInstallOptions
   ): Promise<void> => {
     let admission: { release: () => void } | null = null
     try {
@@ -219,6 +221,8 @@ export async function createOrcadRemoteUpdaterController(
         userDataPath,
         signal,
         collectTerminalCensus: options.collectTerminalCensus,
+        inspectChatActivity: options.inspectChatActivity,
+        confirmedActiveChatIds: installOptions?.confirmedActiveChatIds,
         listDaemonGenerations: options.listDaemonGenerations
       })
       signal.throwIfAborted()
@@ -288,7 +292,7 @@ export async function createOrcadRemoteUpdaterController(
       // Same tick as admission: nothing can swap the staged build between the check and the claim.
       assertExpectedRemoteUpdateVersion(expectedVersion, status.version, candidate.appVersion)
       const fromVersion = getAppVersion()
-      const installing = runInstall(candidate, fromVersion)
+      const installing = runInstall(candidate, fromVersion, installOptions)
       own('installing', installing)
       await installing
       const timer = setTimeout(

@@ -1,5 +1,6 @@
 import {
   isOrcadUncountedTerminalsDeferral,
+  isOrcadUpdateChatsDeferral,
   orcadUpdateAnywayConfirmation,
   type OrcadManagedDeferral,
   type OrcadManagedDeployResult,
@@ -32,6 +33,7 @@ export type ManagedServerBatchAssessment = {
   runningTerminals: number | null
   liveSessions: number | null
   hasLiveSessions: boolean
+  hasActiveChats: boolean
   uncountedTerminals: boolean
   deferred: boolean
   inProcessSessions: number
@@ -71,6 +73,8 @@ export function assessManagedServerForBatchUpdate(input: {
     runningTerminals: status ? countOrcadTerminals(status.terminals) : null,
     liveSessions: status?.terminals.liveSessions ?? null,
     hasLiveSessions: (status?.terminals.liveSessions ?? 0) > 0,
+    hasActiveChats:
+      typeof status?.terminals.chatSessions === 'number' && status.terminals.chatSessions > 0,
     uncountedTerminals: status ? status.terminals.liveSessions === null : false,
     deferred: status?.deferredUpdate != null,
     inProcessSessions: status?.terminals.inProcessSessions ?? 0,
@@ -111,11 +115,13 @@ export function assessManagedServerForBatchUpdate(input: {
     const deferredUncounted =
       status.deferredUpdate !== null &&
       isOrcadUncountedTerminalsDeferral(status.deferredUpdate.code)
+    const deferredChats =
+      status.deferredUpdate !== null && isOrcadUpdateChatsDeferral(status.deferredUpdate.code)
     return {
       ...base,
       eligibility: 'update-available',
       selectable: true,
-      defaultSelected: !deferredUncounted
+      defaultSelected: !deferredUncounted && !deferredChats && !base.hasActiveChats
     }
   }
   return {
@@ -144,7 +150,8 @@ export function buildManagedBatchUpdateRequest(
     status !== null &&
     status.activeVersion !== null &&
     status.terminals.liveSessions !== null &&
-    status.terminals.liveSessions > 0
+    status.terminals.liveSessions > 0 &&
+    !(typeof status.terminals.chatSessions === 'number' && status.terminals.chatSessions > 0)
   ) {
     return {
       selector: environmentId,

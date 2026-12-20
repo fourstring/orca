@@ -10,6 +10,7 @@ import {
   UpdaterInstallParams
 } from '../../../../../shared/rpc-contract/updater/updater-params'
 import { readUpdateRestartImpact } from '../../../hosts/management/update-restart-impact'
+import { assertOrcadNativeChatsRestartSafe } from '../../../../orcad/updates/orcad-terminal-restart-safety'
 
 export const UPDATER_METHODS = [
   defineMethod({
@@ -38,7 +39,11 @@ export const UPDATER_METHODS = [
     permission: 'host-admin',
     share: 'not-shared',
     params: UpdaterInstallParams,
-    handler: (params, { runtime }) => installRemoteServerUpdater(runtime.getRuntimeId(), params)
+    handler: (params, { runtime }) => {
+      // Gate direct install RPCs against active or uncounted native chats before handing off to restart admission.
+      assertOrcadNativeChatsRestartSafe({ confirmedActiveChatIds: params?.confirmedActiveChatIds })
+      return installRemoteServerUpdater(runtime.getRuntimeId(), params)
+    }
   }),
   // A remote client's restart confirm names exactly what the update would stop.
   defineMethod({

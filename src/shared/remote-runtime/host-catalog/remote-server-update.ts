@@ -26,8 +26,13 @@ export type RemoteServerUpdateSupport = {
   manualOnly?: true
 }
 
+export const REMOTE_UPDATE_CHATS_RUNNING_ERROR = 'remote_update_chats_running' as const
+export const REMOTE_UPDATE_CHATS_UNCOUNTED_ERROR = 'remote_update_chats_uncounted' as const
+
 export type RemoteServerUpdateInstallOptions = {
   expectedVersion?: string
+  /** Current active native chat session IDs the caller explicitly confirmed stopping across the restart. */
+  confirmedActiveChatIds?: string[]
 }
 
 /** The pinned-install check every host applies: a supplied version must be both the offered and the staged one. */

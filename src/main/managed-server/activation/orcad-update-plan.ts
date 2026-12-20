@@ -50,8 +50,32 @@ export function recountLostInProcessCount(
     : null
 }
 
-/** `live-terminals` passes only a counted live-terminal deferral, never an uncounted census. */
-export type OrcadUpdateForce = boolean | 'live-terminals'
+/** A recount that lost the first census's chat count cannot prove no chat started unless full force accepts chat loss. */
+export function recountLostChatCount(
+  first: OrcadTerminalCensus,
+  recounted: OrcadTerminalCensus,
+  force?: OrcadUpdateForce
+): OrcadUpdateDecision | null {
+  return force !== true &&
+    typeof first.chatSessions === 'number' &&
+    typeof recounted.chatSessions !== 'number'
+    ? {
+        action: 'defer',
+        code: ORCAD_UPDATE_CHATS_UNCOUNTED_CODE,
+        reason:
+          'This host’s server could not report whether chats run on it right before the stop, so ' +
+          'nothing was stopped. Update when the host is idle.'
+      }
+    : null
+}
+
+/**
+ * - `'live-terminals'`: passes counted live terminals (preserved on their daemon), never uncounted terminals or chats.
+ * - `'uncounted-terminals'`: terminal-only confirmation over an answered uncounted census; passes only when no daemon
+ *   runs and chats are proven idle, never bypassing active or unknown native chats.
+ * - `true`: unrestricted full force (explicit loss consent, e.g. CLI `--force --yes`).
+ */
+export type OrcadUpdateForce = boolean | 'live-terminals' | 'uncounted-terminals'
 
 export type OrcadUpdateDeferCode =
   | 'orcad_update_terminals_running'
@@ -114,13 +138,44 @@ export function planOrcadUpdate(input: {
   if (liveSessions === null && input.census.incumbentStopped) {
     return planPastStoppedIncumbent(input)
   }
-  // The census answered and the candidate proved every daemon generation dead: no daemon terminal can be stranded.
+  const answered = isAnsweredOrcadTerminalCensus(input.census)
+  const allowsChatInterruption = input.force === true
+  const allowsUncountedTerminals = input.force === true || input.force === 'uncounted-terminals'
+  const chats = input.census.chatSessions
+  // Gate positive or unknown native chats BEFORE forceable terminal-only deferrals and before
+  // uncounted-terminal retries: terminal-only consent never authorizes interrupting native chats.
+  if (typeof chats === 'number' && chats > 0 && !allowsChatInterruption) {
+    return {
+      action: 'defer',
+      code: ORCAD_UPDATE_CHATS_RUNNING_CODE,
+      reason:
+        `${chats} chat${chats === 1 ? ' runs' : 's run'} on this host, and restarting its server ` +
+        'would end their current turns. Update when they finish.'
+    }
+  }
+  // Servers from before chat counts, or a failed chat count on an answered/counted census, may still
+  // run chats even at zero or uncounted terminals; initial activation (`record.active === null`) stops none.
+  if (
+    input.record.active !== null &&
+    (answered || liveSessions !== null) &&
+    typeof chats !== 'number' &&
+    !allowsChatInterruption
+  ) {
+    return {
+      action: 'defer',
+      code: ORCAD_UPDATE_CHATS_UNCOUNTED_CODE,
+      reason:
+        'This host’s server did not report whether chats run on it, and restarting it would ' +
+        'end their current turns. Update when the host is idle.'
+    }
+  }
+  // The census answered (with chats gated above) and the candidate proved every daemon generation dead.
   if (
     liveSessions === null &&
     input.census.liveRelays !== null &&
-    input.force === true &&
+    allowsUncountedTerminals &&
     input.hostDaemonProtocols?.length === 0 &&
-    isAnsweredOrcadTerminalCensus(input.census)
+    answered
   ) {
     return {
       action: 'proceed',
@@ -133,11 +188,8 @@ export function planOrcadUpdate(input: {
       ]
     }
   }
-  // Only an uncounted census the server answered can pass on a later force; a counted one never can.
-  const forceable =
-    liveSessions === null &&
-    input.census.liveRelays !== null &&
-    isAnsweredOrcadTerminalCensus(input.census)
+  // Only an uncounted census the server answered (and that passed chat checks above) can offer terminal-only force.
+  const forceable = liveSessions === null && input.census.liveRelays !== null && answered
   // A census that never reached a daemon names the check that blocked it, not a silent daemon (#51014).
   if (liveSessions === null && input.census.unansweredBecause && input.force !== true) {
     return {
@@ -184,29 +236,6 @@ export function planOrcadUpdate(input: {
           'daemon will be preserved across the restart, and the outgoing version directory ' +
           'stays pinned against GC.'
       ]
-    }
-  }
-  // A chat's provider runs inside orcad, so the restart ends its turn even with zero terminals;
-  // passing live terminals never covers that. Only full force (which accepts losses) goes on.
-  const chats = input.census.chatSessions
-  if (typeof chats === 'number' && chats > 0 && input.force !== true) {
-    return {
-      action: 'defer',
-      code: ORCAD_UPDATE_CHATS_RUNNING_CODE,
-      reason:
-        `${chats} chat${chats === 1 ? ' runs' : 's run'} on this host, and restarting its server ` +
-        'would end their current turns. Update when they finish.'
-    }
-  }
-  // Servers from before chat counts, or a count that failed, may still run chats even at zero
-  // terminals; an initial activation (`record.active === null`) stops no running server.
-  if (input.record.active !== null && typeof chats !== 'number' && input.force !== true) {
-    return {
-      action: 'defer',
-      code: ORCAD_UPDATE_CHATS_UNCOUNTED_CODE,
-      reason:
-        'This host’s server did not report whether chats run on it, and restarting it would ' +
-        'end their current turns. Update when the host is idle.'
     }
   }
   if (liveSessions > 0 && !input.force) {

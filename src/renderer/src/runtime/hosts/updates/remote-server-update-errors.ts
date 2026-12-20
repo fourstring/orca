@@ -73,6 +73,16 @@ export function remoteServerUpdateErrorMessage(error: unknown): string {
         'auto.runtime.remoteServerUpdateErrors.runtimeChanged',
         'This server restarted since it was checked. Check again before retrying.'
       )
+    case 'remote_update_chats_running':
+      return translate(
+        'auto.runtime.remoteServerUpdateErrors.chatsRunning',
+        'Chats are running on this server, and restarting it would end their current turns. Wait for them to finish, or use Update anyway to restart and stop them.'
+      )
+    case 'remote_update_chats_uncounted':
+      return translate(
+        'auto.runtime.remoteServerUpdateErrors.chatsUncounted',
+        'Orca couldn’t verify whether chats are running on this server. Wait until the server is idle and try again.'
+      )
     default:
       return message
   }

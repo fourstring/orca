@@ -12,6 +12,7 @@ import {
   type RemoteHostPlatform
 } from '../../ssh/remote-host/ssh-remote-platform'
 import {
+  isContentVersionedOrcadSlotVersion,
   orcadInstallDirNames,
   orcadSlotVersionFromPath
 } from '../activation/orcad-activation-record'
@@ -45,16 +46,15 @@ function posixInspectDaemonDirSnippet(runtimeDir: string): string {
     `if [ -e "$orcad_ddir" ] && { [ ! -d "$orcad_ddir" ] || [ ! -r "$orcad_ddir" ] || [ ! -x "$orcad_ddir" ]; }; then echo ${ORCAD_DAEMON_INVENTORY_INCOMPLETE}; exit 0; fi;`,
     `if [ -e "$orcad_sdir" ] && { [ ! -d "$orcad_sdir" ] || [ ! -r "$orcad_sdir" ] || [ ! -x "$orcad_sdir" ]; }; then echo ${ORCAD_DAEMON_INVENTORY_INCOMPLETE}; exit 0; fi;`,
     'orcad_seen=" ";',
-    'for orcad_f in "$orcad_ddir"/daemon-v*.pid "$orcad_ddir"/daemon-v*.token "$orcad_ddir"/daemon-v*.sock "$orcad_sdir"/daemon-v*.sock; do',
+    'for orcad_f in "$orcad_ddir"/daemon-v*.pid "$orcad_ddir"/daemon-v*.pid.hold-* "$orcad_ddir"/daemon-v*.token "$orcad_ddir"/daemon-v*.sock "$orcad_sdir"/daemon-v*.sock; do',
     '[ -e "$orcad_f" ] || continue;',
     'orcad_bn=${orcad_f##*/}; orcad_rest=${orcad_bn#daemon-v}; orcad_gen=${orcad_rest%%.*};',
     'case "$orcad_gen" in "" | *[!0-9]*) continue;; esac;',
     'case "$orcad_seen" in *" $orcad_gen "*) continue;; esac;',
     'orcad_seen="$orcad_seen$orcad_gen ";',
     'orcad_pf="$orcad_ddir/daemon-v${orcad_gen}.pid";',
-    'if [ ! -e "$orcad_pf" ]; then',
-    `if [ -e "$orcad_ddir/daemon-v\${orcad_gen}.sock" ] || [ -e "$orcad_sdir/daemon-v\${orcad_gen}.sock" ]; then echo ${ORCAD_DAEMON_INVENTORY_INCOMPLETE}; exit 0; fi;`,
-    'continue; fi;',
+    // Any token, socket, or repairing PID hold without a verified .pid record is incomplete inventory.
+    `if [ ! -e "$orcad_pf" ]; then echo ${ORCAD_DAEMON_INVENTORY_INCOMPLETE}; exit 0; fi;`,
     `if [ ! -f "$orcad_pf" ] || [ ! -r "$orcad_pf" ]; then echo ${ORCAD_DAEMON_INVENTORY_INCOMPLETE}; exit 0; fi;`,
     `orcad_raw=$(tr '\\n\\r' '  ' < "$orcad_pf" 2>/dev/null) || { echo ${ORCAD_DAEMON_INVENTORY_INCOMPLETE}; exit 0; };`,
     'orcad_dp=$(printf "%s\\n" "$orcad_raw" | sed -n \'s/.*"pid"[[:space:]]*:[[:space:]]*\\([1-9][0-9]*\\).*/\\1/p\' | head -n 1);',
@@ -155,16 +155,17 @@ export function parseRemoteLiveDaemonInventory(
         identified = true
       }
     }
-    if (parsed.appVersion) {
-      pinnedVersions.add(parsed.appVersion)
-      identified = true
-    }
     if (!identified && !outside && argv) {
       const argvVersion = slotVersionFromArgv(argv)
       if (argvVersion) {
         pinnedVersions.add(argvVersion)
         identified = true
       }
+    }
+    // Never let a version-only record (especially a plain app version) suppress argv fallback or
+    // pass without a resolved slot path; only add a content-versioned pin alongside a proven path.
+    if (identified && parsed.appVersion && isContentVersionedOrcadSlotVersion(parsed.appVersion)) {
+      pinnedVersions.add(parsed.appVersion)
     }
     if (!identified && !outside) {
       return null

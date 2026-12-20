@@ -226,10 +226,10 @@ export function ManagedServerBatchUpdateDialog({
     if (targets.length === 0) {
       return
     }
-    // Bind pastLiveTerminals consent only to hosts shown as having live terminals at confirm time.
+    // Bind terminal-only pastLiveTerminals consent only to hosts shown with live terminals and no active chats.
     const confirmedLiveTerminalIds = new Set(
       selectedAssessments
-        .filter((assessment) => assessment.hasLiveSessions)
+        .filter((assessment) => assessment.hasLiveSessions && !assessment.hasActiveChats)
         .map((assessment) => assessment.environmentId)
     )
     setManualSelection({})

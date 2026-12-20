@@ -25,6 +25,7 @@ import {
   pollRemoteServerUpdater,
   RemoteServerUpdaterStatusError
 } from './remote-server-updater-polling'
+import { requestRemoteServerInstallOrHold } from './remote-server-restart-chat-guard'
 
 /** What the stages need: an id-and-version status read is enough to see the replacement process. */
 export type RemoteServerUpdateStageTransport = Omit<
@@ -235,23 +236,41 @@ export async function installRemoteServerUpdate(
   entry: RemoteServerUpdateEntry,
   transport: RemoteServerUpdateStageTransport,
   onProgress: (entry: RemoteServerUpdateEntry) => void,
-  options: { timing?: RemoteServerUpdateTiming; install?: RemoteServerUpdateInstallResult } = {}
+  options: {
+    timing?: RemoteServerUpdateTiming
+    install?: RemoteServerUpdateInstallResult
+    confirmedActiveChatIds?: readonly string[]
+  } = {}
 ): Promise<RemoteServerUpdateEntry> {
   const timing = options.timing ?? DEFAULT_REMOTE_SERVER_UPDATE_TIMING
   const expectedRuntimeId = normalizeRuntimeId(entry.runtimeId)
-  let next: RemoteServerUpdateEntry = { ...entry, error: null }
+  let next: RemoteServerUpdateEntry = {
+    ...entry,
+    error: null,
+    activeChatCount: undefined,
+    confirmActiveChatIds: undefined
+  }
   try {
     if (!options.install && expectedRuntimeId && !transport.fencesRuntimeId) {
       const current = await transport.getUpdaterStatus(entry.environmentId)
       assertMatchingRemoteRuntimeId(expectedRuntimeId, current.runtimeId)
     }
-    const expectedVersion = entry.targetVersion?.trim() || undefined
-    const install =
-      options.install ??
-      (await transport.install(
-        entry.environmentId,
-        expectedVersion ? { expectedVersion } : undefined
-      ))
+    let install: RemoteServerUpdateInstallResult
+    if (options.install) {
+      install = options.install
+    } else {
+      const outcome = await requestRemoteServerInstallOrHold(
+        next,
+        transport,
+        options.confirmedActiveChatIds
+      )
+      if (outcome.state === 'held') {
+        next = outcome.entry
+        onProgress(next)
+        return next
+      }
+      install = outcome.install
+    }
     next = {
       ...next,
       phase: 'restarting',

@@ -449,4 +449,51 @@ describe('managed server batch update plan', () => {
       forceableConfirmation: { incumbentVersion: '1.4.214+old' }
     })
   })
+
+  it('never offers terminal-only force or auto-selects hosts with active or deferred chats', () => {
+    const chatHost = managedStatus({
+      environmentId: 'chat-1',
+      activeVersion: '1.4.214+old',
+      terminals: {
+        liveSessions: 2,
+        startedSinceActivation: 2,
+        daemonProtocolVersion: 3,
+        inProcessSessions: 0,
+        liveRelays: 0,
+        chatSessions: 1,
+        answered: true
+      }
+    })
+    const assessed = assessManagedServerForBatchUpdate({
+      environmentId: 'chat-1',
+      name: 'chat-box',
+      status: chatHost,
+      statusError: null,
+      statusLoading: false
+    })
+    expect(assessed).toMatchObject({
+      eligibility: 'update-available',
+      hasActiveChats: true,
+      defaultSelected: false
+    })
+    expect(buildManagedBatchUpdateRequest('chat-1', chatHost, new Set(['chat-1']))).toEqual({
+      selector: 'chat-1'
+    })
+
+    expect(
+      classifyManagedBatchDeployResult(
+        {
+          outcome: 'deferred',
+          candidateVersion: '1.4.214+new',
+          code: 'orcad_update_chats_running',
+          reason: '1 chat runs',
+          forceable: false
+        },
+        '1.4.214+old'
+      )
+    ).toMatchObject({
+      phase: 'deferred',
+      forceableConfirmation: null
+    })
+  })
 })

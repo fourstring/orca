@@ -1,20 +1,101 @@
+import {
+  REMOTE_UPDATE_CHATS_RUNNING_ERROR,
+  REMOTE_UPDATE_CHATS_UNCOUNTED_ERROR
+} from '../../../shared/remote-runtime/host-catalog/remote-server-update'
 import type { OrcadTerminalCensus } from '../../../shared/remote-runtime/orcad-lifecycle/orcad-terminal-census'
 import {
   assessOrcadLiveDaemonCrossing,
   describeDaemonProtocols,
   type OrcadDaemonProtocolFacts
 } from '../../managed-server/activation/orcad-daemon-protocol-crossing'
-import { daemonRuntimeDirFor } from '../../daemon/endpoint/publication/daemon-runtime-dir'
+import {
+  daemonRuntimeDirFor,
+  relayRuntimeDirFor
+} from '../../daemon/endpoint/publication/daemon-runtime-dir'
 import { listLiveDaemonGenerations } from '../../daemon/launch/daemon-generation-liveness'
+import { getStructuredAgentSessionHost } from '../../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import { collectOrcadTerminalCensus } from '../diagnostics/orcad-terminal-census'
 import { getOrcadStopTerminalAdmission } from '../host-lifecycle/managed-stop/orcad-stop-terminal-admission'
 
-/** Refuse an update that would end a terminal: one running in-process, or one whose daemon the candidate cannot attach. */
+export type OrcadNativeChatActivity = {
+  /** Active native chats (running + starting), or null when unreadable. */
+  count: number | null
+  /** Session IDs accounting for every counted active chat, or null if incomplete. */
+  sessionIds: readonly string[] | null
+}
+
+/** Read current native chat activity from the structured agent session host; errors stay null (fail closed). */
+export function inspectOrcadNativeChatActivity(): OrcadNativeChatActivity {
+  try {
+    const host = getStructuredAgentSessionHost()
+    if (!host) {
+      return { count: 0, sessionIds: [] }
+    }
+    const count = host.chatSessionCount()
+    if (!Number.isInteger(count) || count < 0) {
+      return { count: null, sessionIds: null }
+    }
+    if (count === 0) {
+      return { count: 0, sessionIds: [] }
+    }
+    const ids = new Set<string>()
+    if (typeof host.loadedSessionIds === 'function') {
+      for (const id of host.loadedSessionIds()) {
+        ids.add(id)
+      }
+    }
+    if (typeof host.reads?.agentsStoppedByQuit === 'function') {
+      for (const chat of host.reads.agentsStoppedByQuit()) {
+        ids.add(chat.sessionId)
+      }
+    }
+    return {
+      count,
+      // Only treat the ID set as confirmable when it accounts for every counted active chat.
+      sessionIds: ids.size >= count ? [...ids].sort() : null
+    }
+  } catch {
+    return { count: null, sessionIds: null }
+  }
+}
+
+/** Refuse restarting past active or uncounted native chats unless every current active chat ID is explicitly confirmed. */
+export function assertOrcadNativeChatsRestartSafe(options: {
+  chatSessions?: number | null
+  confirmedActiveChatIds?: readonly string[]
+  inspectChatActivity?: () => OrcadNativeChatActivity
+}): void {
+  const liveActivity = (options.inspectChatActivity ?? inspectOrcadNativeChatActivity)()
+  const count = options.chatSessions !== undefined ? options.chatSessions : liveActivity.count
+  if (count === null) {
+    throw new Error(REMOTE_UPDATE_CHATS_UNCOUNTED_ERROR)
+  }
+  if (count <= 0) {
+    return
+  }
+  const confirmed = new Set(options.confirmedActiveChatIds ?? [])
+  const activeIds = liveActivity.sessionIds
+  if (
+    confirmed.size > 0 &&
+    activeIds !== null &&
+    activeIds.length >= count &&
+    activeIds.every((id) => confirmed.has(id))
+  ) {
+    return
+  }
+  throw new Error(REMOTE_UPDATE_CHATS_RUNNING_ERROR)
+}
+
+/** Refuse an update that would end an in-process terminal, active/unknown native chat, or unattachable daemon terminal. */
 export async function assertOrcadTerminalRestartSafe(options: {
   targetVersion: string
   candidateDaemonProtocol: OrcadDaemonProtocolFacts | null
   hostDaemonProtocols?: readonly number[] | null
   collectTerminalCensus?: (signal?: AbortSignal) => Promise<OrcadTerminalCensus>
+  inspectChatActivity?: () => OrcadNativeChatActivity
+  confirmedActiveChatIds?: readonly string[]
+  /** Staging/download does not restart the server; restart admission always checks chats. */
+  skipChatCheck?: boolean
   /** A wedged daemon answers after its own timeout, which is longer than a host stop may take. */
   signal?: AbortSignal
 }): Promise<void> {
@@ -28,6 +109,13 @@ export async function assertOrcadTerminalRestartSafe(options: {
         'itself because its terminal daemon is degraded or not running. Any restart ends ' +
         `${inProcess === 1 ? 'it' : 'them'}. Close ${inProcess === 1 ? 'it' : 'them'}, then update.`
     )
+  }
+  if (options.skipChatCheck !== true) {
+    assertOrcadNativeChatsRestartSafe({
+      chatSessions: census.chatSessions,
+      confirmedActiveChatIds: options.confirmedActiveChatIds,
+      inspectChatActivity: options.inspectChatActivity
+    })
   }
   const noDaemonStarted =
     census.liveSessions === null &&
@@ -81,8 +169,8 @@ export async function untilAborted<T>(
 }
 
 /**
- * An install's last look before it stops the server: closes terminal admission first, waits for
- * spawns admitted earlier, then counts against the daemon generations alive now. Returns the
+ * An install's last look before it stops the server: closes terminal/provider admission first, waits
+ * for spawns admitted earlier, then checks daemon generations and native chat activity. Returns the
  * close for the caller to keep until exit; a refusal reopens admission. A host stop ends every
  * wait and starts no further probe.
  */
@@ -92,34 +180,42 @@ export async function closeOrcadTerminalAdmissionForRestart(options: {
   userDataPath: string
   signal?: AbortSignal
   collectTerminalCensus?: () => Promise<OrcadTerminalCensus>
+  inspectChatActivity?: () => OrcadNativeChatActivity
+  confirmedActiveChatIds?: readonly string[]
   listDaemonGenerations?: typeof listLiveDaemonGenerations
 }): Promise<{ release: () => void }> {
   const { signal } = options
-  // Closed before the count: a terminal admitted after it would die with the stop, uncounted.
+  // Closed before the count: a terminal or chat admitted after it would die with the stop, uncounted.
   const admission = getOrcadStopTerminalAdmission()
   if (!admission) {
     throw new Error('This server is still starting. Try again in a moment.')
   }
   const drained = await admission.closeAndCount({ lease: true, signal }, async () => {
-    // Staging's answer is old by now: a daemon generation may have been replaced since.
-    const generations = await untilAborted(
-      () =>
-        (options.listDaemonGenerations ?? listLiveDaemonGenerations)(
-          daemonRuntimeDirFor(options.userDataPath),
-          signal
-        ),
+    const listGenerations = options.listDaemonGenerations ?? listLiveDaemonGenerations
+    const primaryDir = daemonRuntimeDirFor(options.userDataPath)
+    // Staging's answer is old by now: a primary or relay daemon generation may have changed since.
+    const primaryGenerations = await untilAborted(() => listGenerations(primaryDir, signal), signal)
+    const relayGenerations = await untilAborted(
+      () => listGenerations(relayRuntimeDirFor(primaryDir), signal),
       signal
     )
-    if (!generations) {
+    if (!primaryGenerations || !relayGenerations) {
       throw new Error(
         `Cannot verify whether active terminal sessions would survive updating to ${options.targetVersion}. Retry once the terminal daemon is healthy or after closing active terminals.`
       )
     }
+    const hostDaemonProtocols = [
+      ...new Set(
+        [...primaryGenerations, ...relayGenerations].map((generation) => generation.protocolVersion)
+      )
+    ].sort((a, b) => a - b)
     await assertOrcadTerminalRestartSafe({
       targetVersion: options.targetVersion,
       candidateDaemonProtocol: options.candidateDaemonProtocol,
-      hostDaemonProtocols: generations.map((generation) => generation.protocolVersion),
+      hostDaemonProtocols,
       collectTerminalCensus: options.collectTerminalCensus,
+      inspectChatActivity: options.inspectChatActivity,
+      confirmedActiveChatIds: options.confirmedActiveChatIds,
       signal
     })
   })

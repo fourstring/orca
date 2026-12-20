@@ -1,3 +1,9 @@
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type * as ExecCommandModule from '../../ssh/remote-exec/remote-exec-command'
 import type { OrcadHostTransport } from '../install/orcad-host-transport'
@@ -21,12 +27,19 @@ import {
   orcadSlotVersionFromPath,
   withActivatedVersion
 } from '../activation/orcad-activation-record'
-import { ORCAD_DAEMON_INVENTORY_DONE } from '../host-state/orcad-windows-host-daemon-ops'
+import {
+  ORCAD_DAEMON_INVENTORY_DONE,
+  ORCAD_DAEMON_INVENTORY_INCOMPLETE
+} from '../host-state/orcad-windows-host-daemon-ops'
 import {
   ORCAD_RECORD_ABSENT_MARKER,
-  ORCAD_RECORD_PRESENT_MARKER
+  ORCAD_RECORD_PRESENT_MARKER,
+  ORCAD_WINDOWS_HOST_SCRIPT
 } from '../host-state/orcad-windows-host-script'
-import { parseRemoteLiveDaemonInventory } from '../install/orcad-remote-live-daemons'
+import {
+  orcadRemoteLiveDaemonInventoryCommand,
+  parseRemoteLiveDaemonInventory
+} from '../install/orcad-remote-live-daemons'
 import { provenLiveDaemonVersions, pruneManagedOrcadVersions } from './orcad-managed-version-gc'
 
 const VERSION_OLD0 = '0.0.9+000000000000'
@@ -351,5 +364,208 @@ describe('managed version GC multi-generation daemon pinning (#04)', () => {
     expect(clean).toBe(false)
     expect(host.moved).toEqual([])
     expect(host.removed).toEqual([])
+  })
+
+  it('fails closed on Windows orphan token-only evidence and live named pipes without a matching PID (#04)', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'orcad-win-daemon-ops-'))
+    const scriptPath = join(tempDir, 'host-script.js')
+    writeFileSync(scriptPath, ORCAD_WINDOWS_HOST_SCRIPT, 'utf8')
+    try {
+      // Exact Codex Round 2 #04 counterexample: Windows daemon dir containing only daemon-v68.token and no .pid.
+      const tokenOnlyRoot = join(tempDir, 'token-only')
+      mkdirSync(join(tokenOnlyRoot, 'daemon'), { recursive: true })
+      writeFileSync(join(tokenOnlyRoot, 'daemon', 'daemon-v68.token'), 'secret-token')
+
+      const tokenOnlyOut = execFileSync(
+        process.execPath,
+        [scriptPath, 'live-daemon-generations', tokenOnlyRoot],
+        { encoding: 'utf8' }
+      )
+      expect(tokenOnlyOut.trim()).toBe(ORCAD_DAEMON_INVENTORY_INCOMPLETE)
+      expect(parseRemoteLiveDaemonInventory(tokenOnlyOut, REMOTE_BASE)).toBeNull()
+
+      // Orphan token under daemon/relay must also report INCOMPLETE.
+      const relayTokenRoot = join(tempDir, 'relay-token-only')
+      mkdirSync(join(relayTokenRoot, 'daemon', 'relay'), { recursive: true })
+      writeFileSync(join(relayTokenRoot, 'daemon', 'relay', 'daemon-v75.token'), 'relay-token')
+      const relayOut = execFileSync(
+        process.execPath,
+        [scriptPath, 'live-daemon-generations', relayTokenRoot],
+        { encoding: 'utf8' }
+      )
+      expect(relayOut.trim()).toBe(ORCAD_DAEMON_INVENTORY_INCOMPLETE)
+
+      // Dead PID + no pipe proves dead on Windows.
+      const deadRoot = join(tempDir, 'dead-pid')
+      const deadDaemonDir = join(deadRoot, 'daemon')
+      mkdirSync(deadDaemonDir, { recursive: true })
+      writeFileSync(join(deadDaemonDir, 'daemon-v68.pid'), JSON.stringify({ pid: 999_999 }))
+      const deadOut = execFileSync(
+        process.execPath,
+        [scriptPath, 'live-daemon-generations', deadRoot],
+        { encoding: 'utf8' }
+      )
+      expect(deadOut.trim()).toBe(ORCAD_DAEMON_INVENTORY_DONE)
+
+      // On Windows, a dead PID with a live named pipe listening for that generation must fail closed as INCOMPLETE.
+      if (process.platform === 'win32') {
+        const pipeRoot = join(tempDir, 'live-pipe')
+        const pipeDaemonDir = join(pipeRoot, 'daemon')
+        mkdirSync(pipeDaemonDir, { recursive: true })
+        writeFileSync(join(pipeDaemonDir, 'daemon-v68.pid'), JSON.stringify({ pid: 999_999 }))
+        const suffix = createHash('sha256').update(pipeDaemonDir).digest('hex').slice(0, 12)
+        const pipePath = `\\\\?\\pipe\\orca-terminal-host-v68-${suffix}`
+        const server = createServer((socket) => socket.end())
+        await new Promise<void>((resolve) => server.listen(pipePath, resolve))
+        try {
+          const pipeOut = execFileSync(
+            process.execPath,
+            [scriptPath, 'live-daemon-generations', pipeRoot],
+            { encoding: 'utf8' }
+          )
+          expect(pipeOut.trim()).toBe(ORCAD_DAEMON_INVENTORY_INCOMPLETE)
+        } finally {
+          await new Promise<void>((resolve) => server.close(() => resolve()))
+        }
+      }
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('treats POSIX orphan tokens and version-only records without resolved slot paths as incomplete without suppressing argv fallback (#04)', async () => {
+    const posixCmd = orcadRemoteLiveDaemonInventoryCommand(
+      getRemoteHostPlatform('linux-x64'),
+      USER_DATA_DIR
+    )
+    // Missing .pid for any discovered generation (.token, .pid.hold-*, .sock) must emit INCOMPLETE unconditionally.
+    expect(posixCmd).toContain('daemon-v*.pid.hold-*')
+    expect(posixCmd).toContain(
+      `if [ ! -e "$orcad_pf" ]; then echo ${ORCAD_DAEMON_INVENTORY_INCOMPLETE}; exit 0; fi;`
+    )
+
+    // Version-only records without a resolved slot path (plain app version OR content-versioned without path) fail closed.
+    expect(
+      parseRemoteLiveDaemonInventory(
+        `LIVE_RECORD ${JSON.stringify({ pid: 101, appVersion: '1.4.214-custom.0.6.0' })}\n${ORCAD_DAEMON_INVENTORY_DONE}\n`,
+        REMOTE_BASE
+      )
+    ).toBeNull()
+    expect(
+      parseRemoteLiveDaemonInventory(
+        `LIVE_RECORD ${JSON.stringify({ pid: 101, appVersion: VERSION_A_V68 })}\n${ORCAD_DAEMON_INVENTORY_DONE}\n`,
+        REMOTE_BASE
+      )
+    ).toBeNull()
+
+    // Plain appVersion must NOT suppress argv fallback when argv names the content-versioned slot.
+    expect(
+      parseRemoteLiveDaemonInventory(
+        [
+          `LIVE_RECORD ${JSON.stringify({ pid: 101, appVersion: '1.4.214-custom.0.6.0' })}`,
+          `LIVE_ARGV /usr/bin/node ${REMOTE_BASE}/orcad-${VERSION_A_V68}/daemon-entry.js --socket /tmp/x`,
+          ORCAD_DAEMON_INVENTORY_DONE
+        ].join('\n'),
+        REMOTE_BASE
+      )
+    ).toEqual([`orcad-${VERSION_A_V68}`])
+
+    // Readiness version-only plain app version (cannot name an installed content-versioned slot) also fails closed.
+    const plainVersionReadiness = readinessWithGenerations([
+      { protocolVersion: 68, buildVersion: '1.4.214-custom.0.6.0', entryPath: null }
+    ])
+    expect(provenLiveDaemonVersions(plainVersionReadiness, REMOTE_BASE)).toBeNull()
+
+    // End-to-end: version-only record without slot path skips GC and removes nothing.
+    const host = createScriptedRemoteHost({
+      entries: [
+        `orcad-${VERSION_OLD0}`,
+        `orcad-${VERSION_A_V68}`,
+        `orcad-${VERSION_B_V75}`,
+        `orcad-${VERSION_C2_V75}`
+      ],
+      daemonInventoryOutput: [
+        `LIVE_RECORD ${JSON.stringify({ pid: 101, appVersion: '1.4.214-custom.0.6.0' })}`,
+        ORCAD_DAEMON_INVENTORY_DONE
+      ].join('\n')
+    })
+    const clean = await pruneManagedOrcadVersions({
+      slot: makeSlot(),
+      serverTarget: 'linux-x64-glibc',
+      activeVersion: VERSION_C2_V75,
+      readiness: readinessWithGenerations(undefined)
+    })
+    expect(clean).toBe(false)
+    expect(host.moved).toEqual([])
+    expect(host.removed).toEqual([])
+  })
+
+  it('rechecks live daemon inventory under the GC claim and refuses removal if inventory degrades mid-pass (#04)', async () => {
+    let inventoryCalls = 0
+    const recordJson = JSON.stringify(threeHopRecord())
+    const moved: string[] = []
+    remote.exec = (command: string): string => {
+      if (command.includes('orcad-active.json')) {
+        return `${ORCAD_RECORD_PRESENT_MARKER}\n${recordJson}`
+      }
+      if (command.includes('transaction.json')) {
+        return `${ORCAD_RECORD_ABSENT_MARKER}\n`
+      }
+      if (command.includes(ORCAD_DAEMON_INVENTORY_DONE)) {
+        inventoryCalls += 1
+        // First scan (candidate filtering) sees only B; claim-time recheck sees incomplete inventory!
+        return inventoryCalls === 1
+          ? [
+              `LIVE_RECORD ${JSON.stringify({
+                pid: 202,
+                entryPath: `${REMOTE_BASE}/orcad-${VERSION_B_V75}/bin/orca-terminal-host`,
+                appVersion: VERSION_B_V75
+              })}`,
+              ORCAD_DAEMON_INVENTORY_DONE
+            ].join('\n')
+          : `${ORCAD_DAEMON_INVENTORY_INCOMPLETE}\n`
+      }
+      if (command.includes('-mindepth 1 -maxdepth 1 -type d')) {
+        return [`orcad-${VERSION_OLD0}`, `orcad-${VERSION_B_V75}`, `orcad-${VERSION_C2_V75}`].join(
+          '\n'
+        )
+      }
+      if (command.includes('.gc-tombstone.') && command.includes('MOVED')) {
+        moved.push(command)
+        return 'MOVED\n'
+      }
+      if (command.includes('.gc-claim')) {
+        if (command.includes('echo RELEASED')) {
+          return 'RELEASED\n'
+        }
+        if (command.includes('echo OWNED')) {
+          return 'OWNED\n'
+        }
+        if (command.includes('mkdir')) {
+          return 'OK\n'
+        }
+        return ''
+      }
+      if (command.includes('echo LOCKED') || command.includes('echo OPEN')) {
+        return 'OPEN\n'
+      }
+      if (command.includes('.install-complete')) {
+        return 'COMPLETE\n'
+      }
+      if (command.includes('orcad_reused')) {
+        return 'DEAD\n'
+      }
+      return ''
+    }
+
+    const clean = await pruneManagedOrcadVersions({
+      slot: makeSlot(),
+      serverTarget: 'linux-x64-glibc',
+      activeVersion: VERSION_C2_V75,
+      readiness: readinessWithGenerations(undefined)
+    })
+    expect(clean).toBe(false)
+    expect(inventoryCalls).toBeGreaterThanOrEqual(2)
+    expect(moved).toEqual([])
   })
 })

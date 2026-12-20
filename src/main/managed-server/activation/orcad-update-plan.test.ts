@@ -85,6 +85,86 @@ describe('planOrcadUpdate chat-only host gating', () => {
     }
   })
 
+  it('gates active or unknown chats before forceable uncounted-terminal deferrals and blocks terminal-only retry', () => {
+    // Exact Codex Round 2 #03 counterexample: answered uncounted terminals with 1 active native chat.
+    const uncountedWithChat: OrcadTerminalCensus = {
+      liveSessions: null,
+      startedSinceActivation: null,
+      daemonProtocolVersion: null,
+      inProcessSessions: 0,
+      chatSessions: 1,
+      answered: true
+    }
+    for (const force of [undefined, false, 'live-terminals', 'uncounted-terminals'] as const) {
+      const decision = plan(uncountedWithChat, { force, hostDaemonProtocols: [] })
+      expect(decision).toMatchObject({
+        action: 'defer',
+        code: ORCAD_UPDATE_CHATS_RUNNING_CODE
+      })
+      expect(decision).not.toHaveProperty('forceable')
+    }
+    // Only unrestricted full force (explicit loss consent) passes when no daemon runs.
+    expect(plan(uncountedWithChat, { force: true, hostDaemonProtocols: [] })).toMatchObject({
+      action: 'proceed',
+      preservesLiveDaemon: false
+    })
+
+    // Unknown chats on an answered uncounted census also defer without offering terminal-only force.
+    for (const chatSessions of [undefined, null] as const) {
+      const uncountedUnknownChats: OrcadTerminalCensus = {
+        liveSessions: null,
+        startedSinceActivation: null,
+        daemonProtocolVersion: null,
+        inProcessSessions: 0,
+        answered: true,
+        ...(chatSessions === undefined ? {} : { chatSessions })
+      }
+      for (const force of [undefined, 'live-terminals', 'uncounted-terminals'] as const) {
+        const decision = plan(uncountedUnknownChats, { force, hostDaemonProtocols: [] })
+        expect(decision).toMatchObject({
+          action: 'defer',
+          code: ORCAD_UPDATE_CHATS_UNCOUNTED_CODE
+        })
+        expect(decision).not.toHaveProperty('forceable')
+      }
+      expect(plan(uncountedUnknownChats, { force: true, hostDaemonProtocols: [] })).toMatchObject({
+        action: 'proceed',
+        preservesLiveDaemon: false
+      })
+    }
+
+    // Recovered census (0 terminals + 1 active chat) MUST still defer under terminal-only uncounted confirmation.
+    expect(plan(zeroTerminalCensus(1), { force: 'uncounted-terminals' })).toMatchObject({
+      action: 'defer',
+      code: ORCAD_UPDATE_CHATS_RUNNING_CODE
+    })
+    expect(plan(zeroTerminalCensus(null), { force: 'uncounted-terminals' })).toMatchObject({
+      action: 'defer',
+      code: ORCAD_UPDATE_CHATS_UNCOUNTED_CODE
+    })
+
+    // Proven 0 chats + answered uncounted terminals offers terminal-only force and proceeds once no daemon runs.
+    const uncountedZeroChats: OrcadTerminalCensus = {
+      liveSessions: null,
+      startedSinceActivation: null,
+      daemonProtocolVersion: null,
+      inProcessSessions: 0,
+      chatSessions: 0,
+      answered: true
+    }
+    expect(plan(uncountedZeroChats)).toMatchObject({
+      action: 'defer',
+      code: 'orcad_update_terminal_census_unavailable',
+      forceable: true
+    })
+    expect(
+      plan(uncountedZeroChats, { force: 'uncounted-terminals', hostDaemonProtocols: [] })
+    ).toMatchObject({
+      action: 'proceed',
+      preservesLiveDaemon: false
+    })
+  })
+
   it('proceeds cleanly when zero terminals and zero chats are counted, on initial deploy, or past a stopped incumbent', () => {
     expect(plan(zeroTerminalCensus(0))).toMatchObject({
       action: 'proceed',

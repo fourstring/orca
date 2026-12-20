@@ -9,7 +9,7 @@ import {
   writeOrcadActivationRecord
 } from './orcad-activation-record-store'
 import { launchAndJudgeOrcadSlot } from './orcad-candidate-launch-verdict'
-import { recountLostInProcessCount } from './orcad-update-plan'
+import { recountLostChatCount, recountLostInProcessCount } from './orcad-update-plan'
 import {
   asksCandidateForLiveDaemons,
   awaitsCandidateDaemonProbe,
@@ -177,7 +177,9 @@ export async function activateInstalledOrcad(
       now: () => now().getTime(),
       refuse: (recounted) => {
         const plan =
-          recountLostInProcessCount(census, recounted) ?? planFor(recounted, hostDaemonProtocols)
+          recountLostInProcessCount(census, recounted) ??
+          recountLostChatCount(census, recounted, options.force) ??
+          planFor(recounted, hostDaemonProtocols)
         return plan.action === 'defer' ? deferred(plan) : null
       },
       prepare: () => writeOrcadActivationTransaction(options, transaction),

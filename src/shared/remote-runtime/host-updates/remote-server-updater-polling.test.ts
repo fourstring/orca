@@ -581,4 +581,66 @@ describe('stale Retry runtimeId fencing', () => {
     expect(ac.phase).toBe('updated')
     expect(accepted.transport.getUpdaterStatus).not.toHaveBeenCalled()
   })
+
+  it('holds standalone install when active chats exist without current confirmation, then installs once confirmed', async () => {
+    const run = makeRun([snapshot({ state: 'downloaded', version: '2.1.0' })])
+    let activeChats = [{ sessionId: 'chat-a', agent: 'claude', worktreeId: null, title: 'Chat A' }]
+    const transport = {
+      ...run.transport,
+      getRestartImpact: vi.fn(async () => ({
+        chats: activeChats,
+        terminalPtyIds: []
+      }))
+    }
+
+    const held = await installRemoteServerUpdate(
+      failed({ phase: 'downloaded', targetVersion: '2.1.0' }),
+      transport,
+      noop,
+      opts
+    )
+    expect(held).toMatchObject({
+      phase: 'available',
+      activeChatCount: 1,
+      confirmActiveChatIds: ['chat-a'],
+      error: 'remote_update_chats_running'
+    })
+    expect(transport.install).not.toHaveBeenCalled()
+
+    // Confirming chat-a while chat-b has started must re-hold with both IDs.
+    activeChats = [
+      ...activeChats,
+      { sessionId: 'chat-b', agent: 'claude', worktreeId: null, title: 'Chat B' }
+    ]
+    const reheld = await installRemoteServerUpdate(
+      failed({ phase: 'downloaded', targetVersion: '2.1.0' }),
+      transport,
+      noop,
+      { ...opts, confirmedActiveChatIds: ['chat-a'] }
+    )
+    expect(reheld).toMatchObject({
+      phase: 'available',
+      activeChatCount: 2,
+      confirmActiveChatIds: ['chat-a', 'chat-b']
+    })
+    expect(transport.install).not.toHaveBeenCalled()
+
+    // Confirming both current active chat IDs forwards them to transport.install.
+    const confirmedRun = makeRun([snapshot({ state: 'downloaded', version: '2.1.0' })])
+    const confirmedTransport = {
+      ...confirmedRun.transport,
+      getRestartImpact: transport.getRestartImpact
+    }
+    const updated = await installRemoteServerUpdate(
+      failed({ phase: 'downloaded', targetVersion: '2.1.0' }),
+      confirmedTransport,
+      noop,
+      { ...opts, confirmedActiveChatIds: ['chat-a', 'chat-b'] }
+    )
+    expect(updated.phase).toBe('updated')
+    expect(confirmedTransport.install).toHaveBeenCalledWith('env_1', {
+      expectedVersion: '2.1.0',
+      confirmedActiveChatIds: ['chat-a', 'chat-b']
+    })
+  })
 })

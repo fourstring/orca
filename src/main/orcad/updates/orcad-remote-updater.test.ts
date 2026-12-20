@@ -4,9 +4,19 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  REMOTE_UPDATE_CHATS_RUNNING_ERROR,
+  REMOTE_UPDATE_CHATS_UNCOUNTED_ERROR
+} from '../../../shared/remote-runtime/host-catalog/remote-server-update'
 import type { OrcadTerminalCensus } from '../../../shared/remote-runtime/orcad-lifecycle/orcad-terminal-census'
 import { orcadPendingActivationPath } from '../../../shared/remote-runtime/serve-supervisor/orcad-supervised-update-handoff'
 import type { LiveDaemonGeneration } from '../../daemon/launch/daemon-generation-liveness'
+import { setStructuredAgentSessionHost } from '../../native-chat/agent-session-wire/host/structured-agent-session-registry'
+import {
+  configureRemoteServerUpdater,
+  resetRemoteServerUpdaterForTests
+} from '../../runtime/hosts/management/remote-server-updater'
+import { UPDATER_METHODS } from '../../runtime/rpc/methods/updater/updater'
 import {
   TerminalUpdateAdmission,
   TerminalUpdateAdmissionClosedError
@@ -18,9 +28,12 @@ import {
   type OrcadRemoteUpdaterSetupOptions
 } from './orcad-remote-updater-eligibility'
 import type { StagedOrcadCandidate } from './orcad-remote-updater-staging'
+import { assertOrcadTerminalRestartSafe } from './orcad-terminal-restart-safety'
 
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => {
+  setStructuredAgentSessionHost(null)
+  resetRemoteServerUpdaterForTests()
   await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()))
 })
 
@@ -671,4 +684,110 @@ describe('operation ownership', () => {
       })
     }
   )
+})
+
+describe('native chat restart safety and admission (N05)', () => {
+  it('blocks assertOrcadTerminalRestartSafe when 0 terminals and 1 active or unknown native chat exist', async () => {
+    await expect(
+      assertOrcadTerminalRestartSafe({
+        targetVersion: '1.4.301',
+        candidateDaemonProtocol: CANDIDATE.daemonProtocol,
+        hostDaemonProtocols: [],
+        collectTerminalCensus: async () => ({ ...NO_TERMINALS, chatSessions: 1 })
+      })
+    ).rejects.toThrow(REMOTE_UPDATE_CHATS_RUNNING_ERROR)
+
+    await expect(
+      assertOrcadTerminalRestartSafe({
+        targetVersion: '1.4.301',
+        candidateDaemonProtocol: CANDIDATE.daemonProtocol,
+        hostDaemonProtocols: [],
+        collectTerminalCensus: async () => ({ ...NO_TERMINALS, chatSessions: null })
+      })
+    ).rejects.toThrow(REMOTE_UPDATE_CHATS_UNCOUNTED_ERROR)
+
+    await expect(
+      assertOrcadTerminalRestartSafe({
+        targetVersion: '1.4.301',
+        candidateDaemonProtocol: CANDIDATE.daemonProtocol,
+        hostDaemonProtocols: [],
+        collectTerminalCensus: async () => NO_TERMINALS,
+        inspectChatActivity: () => ({ count: null, sessionIds: null })
+      })
+    ).rejects.toThrow(REMOTE_UPDATE_CHATS_UNCOUNTED_ERROR)
+  })
+
+  it('refuses standalone install under closed admission when 0 terminals + 1 active chat runs, and requires current chat-loss confirmation', async () => {
+    let activeChats: string[] = ['chat-1']
+    const server = await makeServer({
+      inspectChatActivity: () => ({ count: activeChats.length, sessionIds: [...activeChats] })
+    })
+    await server.download()
+
+    // Direct install without chat-loss confirmation must fail closed, leave no intent, trigger no shutdown, and reopen admission.
+    await expect(server.updater.install('runtime', INSTALL_PIN)).rejects.toThrow(
+      REMOTE_UPDATE_CHATS_RUNNING_ERROR
+    )
+    expect(existsSync(server.intentPath)).toBe(false)
+    expect(server.host.stops).toEqual([])
+    await server.expectOpenToTerminals()
+
+    // Stale confirmation missing a newly started chat must also be refused.
+    activeChats = ['chat-1', 'chat-2']
+    await expect(
+      server.updater.install('runtime', {
+        ...INSTALL_PIN,
+        confirmedActiveChatIds: ['chat-1']
+      })
+    ).rejects.toThrow(REMOTE_UPDATE_CHATS_RUNNING_ERROR)
+    expect(existsSync(server.intentPath)).toBe(false)
+    expect(server.host.stops).toEqual([])
+
+    // Explicit current confirmation covering every active chat proceeds.
+    await expect(
+      server.updater.install('runtime', {
+        ...INSTALL_PIN,
+        confirmedActiveChatIds: ['chat-1', 'chat-2']
+      })
+    ).resolves.toMatchObject({ accepted: true, targetVersion: '1.4.301' })
+  })
+
+  it('gates direct updater.install RPC calls against active native chats even with 0 terminals', async () => {
+    const server = await makeServer()
+    await server.download()
+    configureRemoteServerUpdater(server.updater, 'supervised-headless-serve', true)
+    const chatHostStub = {
+      chatSessionCount: () => 1,
+      loadedSessionIds: () => ['chat-rpc-1'],
+      reads: {
+        agentsStoppedByQuit: () => [
+          { sessionId: 'chat-rpc-1', agent: 'claude', worktreeId: null, title: 'Active chat' }
+        ]
+      }
+    }
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: restart safety reads only chatSessionCount, loadedSessionIds, and reads.agentsStoppedByQuit on the registered host.
+    setStructuredAgentSessionHost(chatHostStub as never)
+
+    const installMethod = UPDATER_METHODS.find((method) => method.name === 'updater.install')
+    if (!installMethod) {
+      throw new Error('updater.install method missing')
+    }
+    const rpcContextStub = { runtime: { getRuntimeId: () => 'runtime' } }
+    const callRpc = (params: { expectedVersion: string; confirmedActiveChatIds?: string[] }) =>
+      Promise.resolve().then(() => {
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: updater.install accepts UpdaterInstallParams; UPDATER_METHODS.find widens handler params to a union.
+        const installParams = params as never
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: updater.install reads only runtime.getRuntimeId() from the RPC context.
+        const installContext = rpcContextStub as never
+        return installMethod.handler(installParams, installContext)
+      })
+
+    await expect(callRpc(INSTALL_PIN)).rejects.toThrow(REMOTE_UPDATE_CHATS_RUNNING_ERROR)
+    expect(existsSync(server.intentPath)).toBe(false)
+    expect(server.host.stops).toEqual([])
+
+    await expect(
+      callRpc({ ...INSTALL_PIN, confirmedActiveChatIds: ['chat-rpc-1'] })
+    ).resolves.toMatchObject({ accepted: true, targetVersion: '1.4.301' })
+  })
 })

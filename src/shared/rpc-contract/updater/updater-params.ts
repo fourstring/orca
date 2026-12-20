@@ -12,6 +12,7 @@ export const UpdaterCheckParams = lazyZodSchema(() =>
 
 export const UpdaterInstallParams = lazyZodSchema(() =>
   z.object({
-    expectedVersion: z.string().trim().min(1).max(128).optional()
+    expectedVersion: z.string().trim().min(1).max(128).optional(),
+    confirmedActiveChatIds: z.array(z.string().trim().min(1).max(256)).max(256).optional()
   })
 )

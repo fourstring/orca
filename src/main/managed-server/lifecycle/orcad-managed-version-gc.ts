@@ -1,7 +1,10 @@
 import type { NodeRuntimeTarget } from '../../../shared/node-runtime/node-runtime-pin'
 import type { ServeReadiness } from '../../server/serve-readiness'
 import { joinRemotePath } from '../../ssh/remote-host/ssh-remote-platform'
-import { orcadSlotVersionFromPath } from '../activation/orcad-activation-record'
+import {
+  isContentVersionedOrcadSlotVersion,
+  orcadSlotVersionFromPath
+} from '../activation/orcad-activation-record'
 import { readOrcadActivationRecord } from '../activation/orcad-activation-record-store'
 import {
   orcadSlotDir,
@@ -47,9 +50,6 @@ export function provenLiveDaemonVersions(
   }
   const versions = new Set<string>()
   if (daemon.state === 'live') {
-    if (daemon.buildVersion) {
-      versions.add(daemon.buildVersion)
-    }
     if (daemon.entryPath) {
       const owner = orcadSlotVersionFromPath(daemon.entryPath, remoteBaseDir)
       if (owner === 'unknown') {
@@ -58,6 +58,11 @@ export function provenLiveDaemonVersions(
       if (owner !== 'outside') {
         versions.add(owner.version)
       }
+    } else if (!daemon.buildVersion || !isContentVersionedOrcadSlotVersion(daemon.buildVersion)) {
+      return null
+    }
+    if (daemon.buildVersion && isContentVersionedOrcadSlotVersion(daemon.buildVersion)) {
+      versions.add(daemon.buildVersion)
     }
   }
   for (const generation of daemon.liveGenerations) {
@@ -69,10 +74,13 @@ export function provenLiveDaemonVersions(
       if (owner !== 'outside') {
         versions.add(owner.version)
       }
-    } else if (!generation.buildVersion) {
+    } else if (
+      !generation.buildVersion ||
+      !isContentVersionedOrcadSlotVersion(generation.buildVersion)
+    ) {
       return null
     }
-    if (generation.buildVersion) {
+    if (generation.buildVersion && isContentVersionedOrcadSlotVersion(generation.buildVersion)) {
       versions.add(generation.buildVersion)
     }
   }

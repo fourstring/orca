@@ -92,11 +92,20 @@ describe('Update now (terminals keep running) on a WSL host', () => {
     ).toEqual({ action: 'skip', reason: 'host-newer' })
   })
 
-  it('keeps the confirmed uncounted Update anyway and plain Force levels', () => {
+  it('keeps the confirmed uncounted Update anyway terminal-only and plain Force levels', () => {
     const uncounted = wslHostConnectOptions({
       pastLiveTerminals: { incumbentVersion: 'v1', uncounted: true }
     }).pastLiveTerminals
-    expect(wslOrcadDeployForce('update', uncounted)).toBe(true)
+    const uncountedForce = wslOrcadDeployForce('update', uncounted)
+    expect(uncountedForce).toBe('uncounted-terminals')
+    expect(plan(liveCensus(2), uncountedForce)).toMatchObject({
+      action: 'defer',
+      code: 'orcad_update_chats_running'
+    })
+    expect(plan(liveCensus(undefined), uncountedForce)).toMatchObject({
+      action: 'defer',
+      code: 'orcad_update_chats_uncounted'
+    })
     expect(wslOrcadDeployForce('force', undefined)).toBe('live-terminals')
     expect(wslOrcadDeployForce('update', undefined)).toBeUndefined()
   })

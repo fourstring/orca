@@ -240,6 +240,20 @@ it('keeps Update all and the restart warning while a held row sits beside an upd
   expect(onlyHeld.eligible).toEqual([])
   expect(onlyHeld.showUpdateAll).toBe(false)
   expect(onlyHeld.showRestartWarning).toBe(false)
+
+  // A standalone server with active chats is excluded from Update all and triggers the restart warning.
+  const chatHeld: RemoteServerUpdateEntry = {
+    ...server,
+    liveTabCount: 0,
+    liveLeafCount: 0,
+    activeChatCount: 1,
+    confirmActiveChatIds: ['chat-1']
+  }
+  const chatOnly = getRemoteServerBatchState([chatHeld])
+  expect(chatOnly.eligible).toEqual([])
+  expect(chatOnly.activeChatCount).toBe(1)
+  expect(chatOnly.showUpdateAll).toBe(false)
+  expect(chatOnly.showRestartWarning).toBe(true)
 })
 
 it('shows the one-time manual update tip only for old Linux orcad servers', () => {

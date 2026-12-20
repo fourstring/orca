@@ -61,7 +61,7 @@ export async function updateManagedOrcadEnvironment(
     const admitRecord: NonNullable<OrcadDeployOptions['admitRecord']> = pastLiveTerminals
       ? admitConfirmedIncumbent(admitIntent, pastLiveTerminals.incumbentVersion)
       : admitIntent
-    // A confirmed uncounted census needs full force, which still requires proof no daemon is running.
+    // A confirmed uncounted terminal census stays terminal-only ('uncounted-terminals'): it still gates chats and proves no daemon runs.
     const force = managedOrcadUpdateForce(args)
     const result = await runManagedOrcadUpdate(
       userDataPath,

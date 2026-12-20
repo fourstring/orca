@@ -1,5 +1,5 @@
 import { readFile, rm } from 'node:fs/promises'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { join } from 'node:path'
 import { compareAppVersions } from '../../../shared/app-lifecycle/identity/app-version'
 import { errorMessage } from '../../../shared/errors/error-message'
 import { ORCAD_NODE_RUNTIME_MARKER_FILENAME } from '../../../shared/remote-runtime/orcad-distribution/orcad-artifacts'
@@ -12,8 +12,8 @@ import {
   parseOrcadPendingActivationIntent
 } from '../../../shared/remote-runtime/serve-supervisor/orcad-supervised-update-handoff'
 import { canonicalPath } from '../../filesystem/nearest-existing-realpath'
-import { daemonRuntimeDirFor } from '../../daemon/endpoint/publication/daemon-runtime-dir'
 import { listLiveDaemonGenerations } from '../../daemon/launch/daemon-generation-liveness'
+import { orcadInstallDirNames } from '../../managed-server/activation/orcad-activation-record'
 import { readOrcadActivationRecordStrict } from '../../managed-server/activation/orcad-activation-record-store'
 import type { OrcadDaemonProtocolFacts } from '../../managed-server/activation/orcad-daemon-protocol-crossing'
 import type { OrcadHostTransport } from '../../managed-server/install/orcad-host-transport'
@@ -22,10 +22,7 @@ import { readRemoteOrcadBuildHash } from '../../managed-server/install/orcad-rem
 import { gcOldOrcadVersions } from '../../managed-server/install/orcad-remote-gc'
 import { installOrcadBundle } from '../../managed-server/install/orcad-remote-install'
 import { preflightInstalledOrcad } from '../../managed-server/install/orcad-remote-preflight'
-import {
-  ORCAD_INSTALL_MODEL,
-  remoteInstallVersionDirRegex
-} from '../../managed-server/install/remote-install-model'
+import { ORCAD_INSTALL_MODEL } from '../../managed-server/install/remote-install-model'
 import { gcRemoteNodeRuntimeStore } from '../../managed-server/install/remote-node-runtime-store-gc'
 import { computeRemoteInstallDir } from '../../managed-server/install/remote-versioned-install'
 import { isUnconfirmedSshCommandTermination } from '../../ssh/remote-exec/remote-exec-command'
@@ -33,6 +30,10 @@ import type { RemoteHostPlatform } from '../../ssh/remote-host/ssh-remote-platfo
 import { downloadAndExtractOrcadRelease } from './orcad-release-archive'
 import type { LinuxServerArch, OrcadReleaseTarget } from './orcad-release-source'
 import { probeOrcadRemoteStoreWritable } from './orcad-remote-updater-eligibility'
+import {
+  collectStandaloneLiveDaemonSlotVersions,
+  standaloneSlotVersionOwning
+} from './orcad-standalone-live-daemons'
 import { assertOrcadTerminalRestartSafe } from './orcad-terminal-restart-safety'
 
 export type StagedOrcadCandidate = {
@@ -55,18 +56,6 @@ function cancellableTransport(
   return signal && conn.operationSignal !== signal
     ? (conn.withOperationSignal?.(signal) ?? conn)
     : conn
-}
-
-type SlotOwner = { version: string } | 'unknown' | 'outside'
-
-/** The slot a path lives in; `unknown` is under the slot store but in no slot, `outside` is elsewhere. */
-async function slotVersionOwning(path: string, remoteRoot: string): Promise<SlotOwner> {
-  const below = relative(remoteRoot, await canonicalPath(path))
-  if (below === '' || below === '..' || below.startsWith(`..${sep}`) || isAbsolute(below)) {
-    return below === '' ? 'unknown' : 'outside'
-  }
-  const version = remoteInstallVersionDirRegex(ORCAD_INSTALL_MODEL).exec(below.split(sep)[0])?.[1]
-  return version ? { version } : 'unknown'
 }
 
 async function readSlotRuntimePins(
@@ -114,29 +103,19 @@ export async function gcStandaloneOrcadSlots(options: {
   const remoteRoot = await canonicalPath(join(userDataPath, ORCAD_REMOTE_DIRNAME))
   const listGenerations = options.listDaemonGenerations ?? listLiveDaemonGenerations
   const blocked = (reason: string): StandaloneOrcadGcResult => ({ state: 'blocked', reason })
-  const generations = await listGenerations(daemonRuntimeDirFor(userDataPath), signal)
-  if (!generations) {
-    return blocked('a terminal daemon generation could not be identified or proven stopped')
+  const liveDaemonInventory = await collectStandaloneLiveDaemonSlotVersions({
+    userDataPath,
+    remoteRoot,
+    listGenerations,
+    signal
+  })
+  if (liveDaemonInventory.state === 'blocked') {
+    return liveDaemonInventory
   }
-  const pinnedVersions = new Set<string>()
-  for (const generation of generations) {
-    signal?.throwIfAborted()
-    // A daemon keeps running the bundle it started from, long after that slot stops being active or previous.
-    const owner = generation.entryPath
-      ? await slotVersionOwning(generation.entryPath, remoteRoot)
-      : 'unknown'
-    if (owner === 'unknown') {
-      return blocked(
-        `live terminal daemon v${generation.protocolVersion} runs from an unidentified bundle`
-      )
-    }
-    if (owner !== 'outside') {
-      pinnedVersions.add(owner.version)
-    }
-  }
+  const pinnedVersions = new Set<string>(liveDaemonInventory.versions)
   for (const dir of [options.installRoot, ...(options.keepSlotDirs ?? [])]) {
     signal?.throwIfAborted()
-    const owner = await slotVersionOwning(dir, remoteRoot)
+    const owner = await standaloneSlotVersionOwning(dir, remoteRoot)
     if (owner !== 'unknown' && owner !== 'outside') {
       pinnedVersions.add(owner.version)
     }
@@ -169,17 +148,36 @@ export async function gcStandaloneOrcadSlots(options: {
   }
   const extraPinnedVersions = [...pinnedVersions]
   const nodeRuntimePins = await readSlotRuntimePins(userDataPath, extraPinnedVersions, signal)
+  let claimBlockedReason: string | null = null
   await gcOldOrcadVersions({
     conn,
     host,
     remoteHome: userDataPath,
+    userDataDir: userDataPath,
     currentDirAbsPath: options.installRoot,
     record,
+    liveDaemonVersions: liveDaemonInventory.versions,
     extraPinnedVersions,
     nodeRuntimePins,
+    resolveLiveDaemonDirNames: async () => {
+      const rechecked = await collectStandaloneLiveDaemonSlotVersions({
+        userDataPath,
+        remoteRoot,
+        listGenerations,
+        signal
+      })
+      if (rechecked.state === 'blocked') {
+        claimBlockedReason = rechecked.reason
+        return null
+      }
+      return orcadInstallDirNames(rechecked.versions)
+    },
     removeIncomplete: true,
     signal
   })
+  if (claimBlockedReason) {
+    return blocked(claimBlockedReason)
+  }
   // With no slot left to name a runtime, the store still sweeps what nothing references.
   if (nodeRuntimePins.length === 0) {
     await gcRemoteNodeRuntimeStore(conn, host, userDataPath, { currentPins: [], signal })
@@ -285,6 +283,8 @@ export async function stageAndPreflightOrcadRelease(options: {
       candidateDaemonProtocol,
       hostDaemonProtocols: preflight.liveDaemonProtocols,
       collectTerminalCensus: options.collectTerminalCensus,
+      // Staging only downloads/preflights; install enforces native chats under closed restart admission.
+      skipChatCheck: true,
       signal
     })
     const buildHash = await readBuildHash({ conn, host: options.host, signal }, remoteDir)

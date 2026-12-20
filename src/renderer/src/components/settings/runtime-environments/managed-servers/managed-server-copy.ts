@@ -92,7 +92,7 @@ export function forceUpdateMessage(
   )
 }
 
-/** Copy for forcing past a terminal count nobody answered: in-process terminals end with the restart. */
+/** Terminal-only copy for an uncounted census: in-process terminals end, while active or unknown chats still defer. */
 export function uncountedForceUpdateMessage(t: Translate = translate): string {
   return t(
     'auto.components.settings.managedServers.row.forceUpdateUncounted',

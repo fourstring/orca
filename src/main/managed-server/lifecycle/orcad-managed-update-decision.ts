@@ -66,15 +66,18 @@ export function planOrcadUpdateForIntent(
   return planManagedOrcadAutoUpdate({ ...input, record, failedBefore: false })
 }
 
-/** Full force over an uncounted census ends terminals orcad runs itself, so it needs a confirmation, never a bare force. */
+/**
+ * Terminal-only confirmations (`pastLiveTerminals`) never escalate to unrestricted full force (`true`):
+ * only explicit full/chat-loss consent (`force && endInProcessTerminals`, e.g. CLI `--force --yes`) does.
+ */
 export function managedOrcadUpdateForce(input: {
   force?: boolean
   pastLiveTerminals?: OrcadManagedPastLiveTerminals
-  /** The caller confirmed terminals orcad runs itself end, as CLI `--force --yes` does. */
+  /** The caller confirmed ending in-process terminals and active chats, as CLI `--force --yes` does. */
   endInProcessTerminals?: boolean
 }): OrcadUpdateForce | undefined {
   if (input.pastLiveTerminals) {
-    return input.pastLiveTerminals.uncounted ? true : 'live-terminals'
+    return input.pastLiveTerminals.uncounted ? 'uncounted-terminals' : 'live-terminals'
   }
   if (!input.force) {
     return input.force

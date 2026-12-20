@@ -1,5 +1,8 @@
 import type { AppState } from '../../types'
-import type { RemoteServerUpdaterSnapshot } from '../../../../../shared/remote-runtime/host-catalog/remote-server-update'
+import type {
+  RemoteServerUpdateRestartImpact,
+  RemoteServerUpdaterSnapshot
+} from '../../../../../shared/remote-runtime/host-catalog/remote-server-update'
 import type { RuntimeRpcResponse } from '../../../../../shared/remote-runtime/rpc/runtime-rpc-envelope'
 import type { RuntimeStatus } from '../../../../../shared/remote-runtime/session-graph/runtime-session-contracts'
 import type {
@@ -91,6 +94,8 @@ export function createTransport(
     download: (environmentId) =>
       callPinned<RemoteServerUpdaterSnapshot>(environmentId, 'updater.download'),
     install: (environmentId, options) => callPinned(environmentId, 'updater.install', options),
+    getRestartImpact: (environmentId) =>
+      callPinned<RemoteServerUpdateRestartImpact>(environmentId, 'updater.restartImpact'),
     wait: (milliseconds) => new Promise((resolve) => window.setTimeout(resolve, milliseconds)),
     describeError: remoteServerUpdateErrorMessage,
     fencesRuntimeId: Boolean(expectedRuntimeId),
