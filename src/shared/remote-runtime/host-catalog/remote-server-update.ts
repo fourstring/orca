@@ -27,6 +27,7 @@ export type RemoteServerUpdateSupport = {
 }
 
 export const REMOTE_UPDATE_CHATS_RUNNING_ERROR = 'remote_update_chats_running' as const
+export const REMOTE_UPDATE_CHATS_UNCONFIRMABLE_ERROR = 'remote_update_chats_unconfirmable' as const
 export const REMOTE_UPDATE_CHATS_UNCOUNTED_ERROR = 'remote_update_chats_uncounted' as const
 
 export type RemoteServerUpdateInstallOptions = {
@@ -72,6 +73,8 @@ export type RemoteServerUpdateInstallResult = {
 export type RemoteServerUpdateRestartImpact = {
   /** Chats whose agent runs inside the app (always on Windows) or is still starting; each offers a resume afterwards. */
   chats: RemoteServerUpdateStoppedChat[]
+  /** Active sessions that a restart stops but cannot name for per-chat confirmation (e.g. Quick Chat or unlisted starting sessions). Absent from older hosts. */
+  unconfirmableActiveChatCount?: number
   /** `terminal.list` ptyIds the terminal daemon doesn't hold, including spawns in flight; their shells end. */
   terminalPtyIds: string[]
   /** Plain SSH terminals open or opening; they are not in `terminal.list` and quit ends them. Absent from older hosts. */

@@ -5,14 +5,17 @@ export function RemoteServerRestartWarning({
   showLiveWarning,
   liveTabCount,
   liveLeafCount,
-  activeChatCount
+  activeChatCount,
+  unconfirmableActiveChatCount = 0
 }: {
   showLiveWarning: boolean
   liveTabCount: number
   liveLeafCount: number
   activeChatCount: number
+  unconfirmableActiveChatCount?: number
 }): React.JSX.Element {
   const t = useTranslate()
+  const confirmableActiveChatCount = Math.max(0, activeChatCount - unconfirmableActiveChatCount)
   const liveTabLabel =
     liveTabCount === 1
       ? t('auto.components.settings.RemoteServerUpdateDialog.liveTabOne', '1 live tab')
@@ -38,15 +41,28 @@ export function RemoteServerRestartWarning({
             )}
           </p>
         ) : null}
-        {activeChatCount > 0 ? (
+        {confirmableActiveChatCount > 0 ? (
           <p>
             {t(
               'auto.components.settings.RemoteServerUpdateDialog.activeChatsWarning',
               '{{count}} active chats are running on servers below. Restarting stops their current turns; they are skipped by Update all until they finish or you confirm per server.',
               {
-                count: activeChatCount,
+                count: confirmableActiveChatCount,
                 defaultValue_one:
                   '{{count}} active chat is running on a server below. Restarting stops its current turn; it is skipped by Update all until it finishes or you confirm on that server.'
+              }
+            )}
+          </p>
+        ) : null}
+        {unconfirmableActiveChatCount > 0 ? (
+          <p>
+            {t(
+              'auto.components.settings.RemoteServerUpdateDialog.unconfirmableChatsWarning',
+              '{{count}} additional active sessions (such as Quick Chat or starting chats) are running on servers below. Stop or close them before restarting.',
+              {
+                count: unconfirmableActiveChatCount,
+                defaultValue_one:
+                  '{{count}} additional active session (such as Quick Chat or a starting chat) is running on a server below. Stop or close it before restarting.'
               }
             )}
           </p>

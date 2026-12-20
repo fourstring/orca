@@ -252,8 +252,59 @@ it('keeps Update all and the restart warning while a held row sits beside an upd
   const chatOnly = getRemoteServerBatchState([chatHeld])
   expect(chatOnly.eligible).toEqual([])
   expect(chatOnly.activeChatCount).toBe(1)
+  expect(chatOnly.unconfirmableActiveChatCount).toBe(0)
   expect(chatOnly.showUpdateAll).toBe(false)
   expect(chatOnly.showRestartWarning).toBe(true)
+
+  // A server held for unconfirmable active sessions (e.g. Quick Chat) is excluded from Update all and warns clearly.
+  const unconfirmableHeld: RemoteServerUpdateEntry = {
+    ...server,
+    liveTabCount: 0,
+    liveLeafCount: 0,
+    activeChatCount: 1,
+    unconfirmableActiveChatCount: 1
+  }
+  const unconfirmableOnly = getRemoteServerBatchState([unconfirmableHeld])
+  expect(unconfirmableOnly.eligible).toEqual([])
+  expect(unconfirmableOnly.unconfirmableActiveChatCount).toBe(1)
+  expect(unconfirmableOnly.showUpdateAll).toBe(false)
+  expect(unconfirmableOnly.showRestartWarning).toBe(true)
+})
+
+it('renders stop-first Retry state without Update anyway for unconfirmable active sessions', async () => {
+  const start = vi.fn(async () => {})
+  const unconfirmableRow: RemoteServerUpdateEntry = {
+    ...server,
+    liveTabCount: 0,
+    liveLeafCount: 0,
+    activeChatCount: 1,
+    unconfirmableActiveChatCount: 1,
+    error: 'Stop or close active Quick Chat sessions first.'
+  }
+  useAppStore.setState({
+    remoteServerUpdates: new Map([[unconfirmableRow.environmentId, unconfirmableRow]]),
+    remoteServerUpdatesCheckRevision: 0,
+    remoteServerUpdateDialogOpen: true,
+    refreshRemoteServerUpdates: async () => ({ revision: 0 }),
+    startRemoteServerUpdates: start
+  })
+  render(
+    <TooltipProvider>
+      <RemoteServerUpdateDialog />
+    </TooltipProvider>
+  )
+  const retryButton = await screen.findByRole('button', { name: 'Retry' })
+  await vi.waitFor(() => expect(retryButton.hasAttribute('disabled')).toBe(false))
+  expect(screen.queryByRole('button', { name: 'Update anyway' })).toBeNull()
+  expect(screen.getByText(/Stop or close it before restarting/i)).toBeTruthy()
+  act(() => {
+    retryButton.click()
+  })
+  expect(start).toHaveBeenCalledExactlyOnceWith(
+    [unconfirmableRow.environmentId],
+    { revision: 0 },
+    undefined
+  )
 })
 
 it('shows the one-time manual update tip only for old Linux orcad servers', () => {

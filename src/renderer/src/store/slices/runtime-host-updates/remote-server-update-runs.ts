@@ -106,6 +106,7 @@ export function createRemoteServerUpdateRuns(
                     phase: 'failed',
                     error: previousEntry.error,
                     updateAnyway: undefined,
+                    unconfirmableActiveChatCount: undefined,
                     confirmActiveChatIds: undefined
                   }
                 : entry

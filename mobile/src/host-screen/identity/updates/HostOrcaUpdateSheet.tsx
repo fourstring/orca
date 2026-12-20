@@ -22,6 +22,7 @@ import { createDownloadProgressFeed } from '../../../mobile-web-shell/presentati
 import { spacing, type } from '../../../theme/mobile-theme'
 import { themedStyleSheet, useThemedStyles } from '../../../theme/themed-styles'
 import { useMobileColors } from '../../../theme/use-mobile-color-scheme'
+import { unconfirmableActiveChatCount } from './host-orca-restart-impact'
 import type { HostOrcaRestartImpact, HostOrcaUpdate } from './host-orca-update'
 import { offeredOrcaVersion } from './host-orca-update-snapshot'
 
@@ -171,7 +172,11 @@ export function HostOrcaUpdateSheet(props: {
             <RestartImpactList impact={impact} />
             <View style={styles.footer}>
               <SheetPrimaryButton
-                label={t('host.updates.restartOrca', 'Restart Orca')}
+                label={
+                  impact?.state === 'ready' && unconfirmableActiveChatCount(impact.impact) > 0
+                    ? t('host.updates.checkAgain', 'Check again')
+                    : t('host.updates.restartOrca', 'Restart Orca')
+                }
                 disabled={!props.online || impact?.state === 'loading'}
                 busy={props.update.busy}
                 onPress={props.onRestart}
@@ -246,6 +251,21 @@ function orcaUpdateFailureLine(error: string | null, t: Translate): string {
       return t('host.updates.failedTimeout', 'The computer stopped answering about the update.')
     case 'host_not_connected':
       return t('host.updates.failedOffline', 'Lost the connection to the computer.')
+    case 'remote_update_chats_running':
+      return t(
+        'host.updates.failedChatsRunning',
+        'Active chats are running on this computer. Review them and try restarting again.'
+      )
+    case 'remote_update_chats_unconfirmable':
+      return t(
+        'host.updates.failedChatsUnconfirmable',
+        'Other active sessions (such as Quick Chat or starting chats) are running on this computer. Stop or close them first, then try again.'
+      )
+    case 'remote_update_chats_uncounted':
+      return t(
+        'host.updates.failedChatsUncounted',
+        'Couldn’t verify whether chats are running on this computer. Wait until it is idle and try again.'
+      )
     default:
       return error
   }
@@ -272,26 +292,51 @@ function RestartImpactList(props: { impact: HostOrcaRestartImpact | null }) {
       </Text>
     )
   }
+  const unconfirmable = unconfirmableActiveChatCount(props.impact.impact)
   const rows = restartRows(props.impact.impact, t, colors.textPrimary)
-  if (rows.length === 0) {
+  if (rows.length === 0 && unconfirmable === 0) {
     return null
   }
   const shown = rows.length > RESTART_ROWS_SHOWN ? rows.slice(0, RESTART_ROWS_SHOWN - 1) : rows
   const more = rows.length - shown.length
   return (
     <>
-      <SectionHeader title={t('host.updates.willRestart', 'Will restart')} />
-      <ListGroup separatorInset={LIST_LEADING_INSET}>
-        {shown.map((row) => (
-          <ListRow key={row.key} title={row.title} subtitle={row.subtitle} leading={row.leading} />
-        ))}
-        {more > 0 ? (
-          <ListRow
-            key="more"
-            title={t('host.updates.moreRestart', '{{number}} more', { number: more })}
-          />
-        ) : null}
-      </ListGroup>
+      {rows.length > 0 ? (
+        <>
+          <SectionHeader title={t('host.updates.willRestart', 'Will restart')} />
+          <ListGroup separatorInset={LIST_LEADING_INSET}>
+            {shown.map((row) => (
+              <ListRow
+                key={row.key}
+                title={row.title}
+                subtitle={row.subtitle}
+                leading={row.leading}
+              />
+            ))}
+            {more > 0 ? (
+              <ListRow
+                key="more"
+                title={t('host.updates.moreRestart', '{{number}} more', { number: more })}
+              />
+            ) : null}
+          </ListGroup>
+        </>
+      ) : null}
+      {unconfirmable > 0 ? (
+        <Text style={styles.note}>
+          {unconfirmable === 1
+            ? t(
+                'host.updates.impactUnconfirmable_one',
+                '{{count}} other active session (such as Quick Chat or a starting chat) would stop on restart. Stop or close it first, then check again.',
+                { count: unconfirmable }
+              )
+            : t(
+                'host.updates.impactUnconfirmable_other',
+                '{{count}} other active sessions (such as Quick Chat or starting chats) would stop on restart. Stop or close them first, then check again.',
+                { count: unconfirmable }
+              )}
+        </Text>
+      ) : null}
     </>
   )
 }

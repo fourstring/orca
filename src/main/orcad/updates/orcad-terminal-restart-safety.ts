@@ -1,5 +1,6 @@
 import {
   REMOTE_UPDATE_CHATS_RUNNING_ERROR,
+  REMOTE_UPDATE_CHATS_UNCONFIRMABLE_ERROR,
   REMOTE_UPDATE_CHATS_UNCOUNTED_ERROR
 } from '../../../shared/remote-runtime/host-catalog/remote-server-update'
 import type { OrcadTerminalCensus } from '../../../shared/remote-runtime/orcad-lifecycle/orcad-terminal-census'
@@ -13,74 +14,74 @@ import {
   relayRuntimeDirFor
 } from '../../daemon/endpoint/publication/daemon-runtime-dir'
 import { listLiveDaemonGenerations } from '../../daemon/launch/daemon-generation-liveness'
-import { getStructuredAgentSessionHost } from '../../native-chat/agent-session-wire/host/structured-agent-session-registry'
+import { inspectUpdateRestartNativeChats } from '../../runtime/hosts/management/update-restart-impact'
 import { collectOrcadTerminalCensus } from '../diagnostics/orcad-terminal-census'
 import { getOrcadStopTerminalAdmission } from '../host-lifecycle/managed-stop/orcad-stop-terminal-admission'
 
 export type OrcadNativeChatActivity = {
-  /** Active native chats (running + starting), or null when unreadable. */
+  /** Stoppable active native chats (confirmable + unconfirmable), or null when unreadable. */
   count: number | null
-  /** Session IDs accounting for every counted active chat, or null if incomplete. */
+  /** Confirmable visible stoppable chat session IDs, or null if unreadable. */
   sessionIds: readonly string[] | null
+  /** Stoppable hidden/private or unlisted starting sessions that cannot be confirmed individually. */
+  unconfirmableCount?: number
+  /** Active chats kept by a provider relay across restart (survive quit). */
+  keptCount?: number
 }
 
-/** Read current native chat activity from the structured agent session host; errors stay null (fail closed). */
+/** Read current native chat restart risk using the exact same keep-or-stop classification as updater.restartImpact. */
 export function inspectOrcadNativeChatActivity(): OrcadNativeChatActivity {
-  try {
-    const host = getStructuredAgentSessionHost()
-    if (!host) {
-      return { count: 0, sessionIds: [] }
-    }
-    const count = host.chatSessionCount()
-    if (!Number.isInteger(count) || count < 0) {
-      return { count: null, sessionIds: null }
-    }
-    if (count === 0) {
-      return { count: 0, sessionIds: [] }
-    }
-    const ids = new Set<string>()
-    if (typeof host.loadedSessionIds === 'function') {
-      for (const id of host.loadedSessionIds()) {
-        ids.add(id)
-      }
-    }
-    if (typeof host.reads?.agentsStoppedByQuit === 'function') {
-      for (const chat of host.reads.agentsStoppedByQuit()) {
-        ids.add(chat.sessionId)
-      }
-    }
-    return {
-      count,
-      // Only treat the ID set as confirmable when it accounts for every counted active chat.
-      sessionIds: ids.size >= count ? [...ids].sort() : null
-    }
-  } catch {
+  const impact = inspectUpdateRestartNativeChats()
+  if (impact.unconfirmableCount === null) {
     return { count: null, sessionIds: null }
+  }
+  const sessionIds = [...new Set(impact.confirmableChats.map((chat) => chat.sessionId))].sort()
+  return {
+    count: sessionIds.length + impact.unconfirmableCount,
+    sessionIds,
+    unconfirmableCount: impact.unconfirmableCount,
+    keptCount: impact.keptCount
   }
 }
 
-/** Refuse restarting past active or uncounted native chats unless every current active chat ID is explicitly confirmed. */
+/** Refuse restarting past stoppable, unconfirmable, or uncounted native chats unless every confirmable stoppable chat ID is explicitly confirmed. */
 export function assertOrcadNativeChatsRestartSafe(options: {
   chatSessions?: number | null
   confirmedActiveChatIds?: readonly string[]
   inspectChatActivity?: () => OrcadNativeChatActivity
 }): void {
   const liveActivity = (options.inspectChatActivity ?? inspectOrcadNativeChatActivity)()
-  const count = options.chatSessions !== undefined ? options.chatSessions : liveActivity.count
-  if (count === null) {
+  if (options.chatSessions === null || liveActivity.count === null) {
     throw new Error(REMOTE_UPDATE_CHATS_UNCOUNTED_ERROR)
   }
-  if (count <= 0) {
+  const unconfirmableCount = liveActivity.unconfirmableCount ?? 0
+  if (!Number.isInteger(unconfirmableCount) || unconfirmableCount < 0) {
+    throw new Error(REMOTE_UPDATE_CHATS_UNCOUNTED_ERROR)
+  }
+  if (unconfirmableCount > 0) {
+    throw new Error(REMOTE_UPDATE_CHATS_UNCONFIRMABLE_ERROR)
+  }
+  const activeIds = liveActivity.sessionIds
+  if (activeIds === null) {
+    throw new Error(REMOTE_UPDATE_CHATS_UNCOUNTED_ERROR)
+  }
+  const keptCount = liveActivity.keptCount ?? 0
+  const accountedTotal = liveActivity.count + keptCount
+  const extraCensusChats =
+    options.chatSessions !== undefined ? Math.max(0, options.chatSessions - accountedTotal) : 0
+  const stoppableCount = liveActivity.count + extraCensusChats
+  if (stoppableCount <= 0) {
     return
   }
+  if (activeIds.length < stoppableCount) {
+    throw new Error(
+      extraCensusChats > 0 && liveActivity.count === 0
+        ? REMOTE_UPDATE_CHATS_RUNNING_ERROR
+        : REMOTE_UPDATE_CHATS_UNCONFIRMABLE_ERROR
+    )
+  }
   const confirmed = new Set(options.confirmedActiveChatIds ?? [])
-  const activeIds = liveActivity.sessionIds
-  if (
-    confirmed.size > 0 &&
-    activeIds !== null &&
-    activeIds.length >= count &&
-    activeIds.every((id) => confirmed.has(id))
-  ) {
+  if (confirmed.size > 0 && activeIds.every((id) => confirmed.has(id))) {
     return
   }
   throw new Error(REMOTE_UPDATE_CHATS_RUNNING_ERROR)

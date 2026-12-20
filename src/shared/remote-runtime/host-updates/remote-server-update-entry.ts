@@ -57,6 +57,8 @@ export type RemoteServerUpdateEntry = {
   activeChatCount?: number
   /** Current active chat session IDs requiring explicit per-row chat-loss confirmation before install. */
   confirmActiveChatIds?: readonly string[]
+  /** Stoppable active sessions (e.g. Quick Chat or unlisted starting sessions) that must be stopped before restarting. */
+  unconfirmableActiveChatCount?: number
 }
 
 /** Rows Update all runs: offered or failed, and not held for terminal or chat-loss confirmation. */
@@ -64,7 +66,8 @@ export const isRemoteServerBatchUpdatable = (entry: RemoteServerUpdateEntry): bo
   (entry.phase === 'available' || entry.phase === 'failed') &&
   !entry.updateAnyway &&
   !entry.confirmActiveChatIds?.length &&
-  !(entry.activeChatCount && entry.activeChatCount > 0)
+  !(entry.activeChatCount && entry.activeChatCount > 0) &&
+  !(entry.unconfirmableActiveChatCount && entry.unconfirmableActiveChatCount > 0)
 
 export type RemoteServerUpdateTransport = {
   getRuntimeStatus: (

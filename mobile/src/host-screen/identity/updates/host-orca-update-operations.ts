@@ -129,6 +129,7 @@ const ImpactSchema = z
         title: z.string().nullable().catch(null)
       })
     ),
+    unconfirmableActiveChatCount: z.number().int().nonnegative().optional().catch(undefined),
     terminalPtyIds: z.array(z.string()),
     // Absent from hosts before plain SSH terminals were reported.
     plainSshTerminals: z

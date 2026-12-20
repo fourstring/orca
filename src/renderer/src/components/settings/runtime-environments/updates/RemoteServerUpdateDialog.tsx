@@ -14,10 +14,7 @@ import { Progress } from '@/components/ui/progress'
 import { useAppStore } from '@/store/index'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import { useRemoteServerUpdates } from '@/runtime/hosts/updates/use-remote-server-updates'
-import {
-  isRemoteServerBatchUpdatable,
-  type RemoteServerUpdateEntry
-} from '../../../../../../shared/remote-runtime/host-updates/remote-server-update-coordinator'
+import type { RemoteServerUpdateEntry } from '../../../../../../shared/remote-runtime/host-updates/remote-server-update-coordinator'
 import { isRemoteServerCurrentButOlderThanClient } from '../../../../../../shared/remote-runtime/host-updates/remote-server-version-skew'
 import type { RemoteServerUpdateCheck } from '@/store/slices/runtime-host-updates/remote-server-updates'
 import type { UpdateCheckOptions } from '../../../../../../shared/updater/update-status-types'
@@ -25,9 +22,11 @@ import { useTranslate } from '@/i18n/use-translate'
 import { RemoteServerRestartWarning } from './RemoteServerRestartWarning'
 import { RemoteServerUpdateStatus } from './RemoteServerUpdateStatus'
 import {
+  getRemoteServerBatchState,
   getRemoteServerEntryHelp as entryHelp,
   getRemoteServerVersionDescription as versionDescription
 } from './remote-server-update-entry-copy'
+export { getRemoteServerBatchState }
 import { appStoreActions } from '@/store/actions'
 
 let getUpdateDialogTrigger: (() => HTMLElement | null) | undefined
@@ -122,7 +121,7 @@ function ServerUpdateRow({
         </div>
         {canUpdate ? (
           <Button type="button" variant="outline" size="xs" onClick={onUpdate} disabled={disabled}>
-            {entry.phase === 'failed'
+            {entry.phase === 'failed' || entry.unconfirmableActiveChatCount
               ? t('auto.components.settings.RemoteServerUpdateDialog.retry', 'Retry')
               : entry.updateAnyway || entry.confirmActiveChatIds?.length
                 ? t('auto.components.settings.managedServers.row.updateAnyway', 'Update anyway')
@@ -157,35 +156,6 @@ function ServerUpdateRow({
   )
 }
 
-// Held rows count toward the restart warning but not Update all; both hide when nothing is
-// batch-updatable. Update all also needs more than one offered row, as a lone row has its own button.
-export function getRemoteServerBatchState(entries: readonly RemoteServerUpdateEntry[]): {
-  eligible: RemoteServerUpdateEntry[]
-  liveTabCount: number
-  liveLeafCount: number
-  activeChatCount: number
-  showUpdateAll: boolean
-  showRestartWarning: boolean
-} {
-  const offered = entries.filter((entry) => entry.phase === 'available' || entry.phase === 'failed')
-  const eligible = offered.filter(isRemoteServerBatchUpdatable)
-  const liveTabCount = offered.reduce((total, entry) => total + entry.liveTabCount, 0)
-  const liveLeafCount = offered.reduce((total, entry) => total + entry.liveLeafCount, 0)
-  const activeChatCount = offered.reduce(
-    (total, entry) => total + (entry.activeChatCount ?? entry.confirmActiveChatIds?.length ?? 0),
-    0
-  )
-  return {
-    eligible,
-    liveTabCount,
-    liveLeafCount,
-    activeChatCount,
-    showUpdateAll: offered.length > 1 && eligible.length > 0,
-    showRestartWarning:
-      (eligible.length > 0 && (liveTabCount > 0 || liveLeafCount > 0)) || activeChatCount > 0
-  }
-}
-
 function lockHeightToContent(content: HTMLElement): void {
   content.style.height = ''
   content.style.height = `${content.offsetHeight}px`
@@ -206,6 +176,7 @@ export function RemoteServerUpdateDialog(): React.JSX.Element {
     liveTabCount,
     liveLeafCount,
     activeChatCount,
+    unconfirmableActiveChatCount,
     showUpdateAll,
     showRestartWarning
   } = getRemoteServerBatchState(entries)
@@ -325,6 +296,7 @@ export function RemoteServerUpdateDialog(): React.JSX.Element {
             liveTabCount={liveTabCount}
             liveLeafCount={liveLeafCount}
             activeChatCount={activeChatCount}
+            unconfirmableActiveChatCount={unconfirmableActiveChatCount}
           />
         ) : null}
 
@@ -356,11 +328,12 @@ export function RemoteServerUpdateDialog(): React.JSX.Element {
                   disabled={updatesBlocked}
                   onUpdate={() => {
                     if (currentCheck) {
-                      const confirmOptions = entry.confirmActiveChatIds?.length
-                        ? { confirmedActiveChatIds: entry.confirmActiveChatIds }
-                        : entry.updateAnyway
-                          ? { updateAnyway: true as const }
-                          : undefined
+                      const confirmOptions =
+                        !entry.unconfirmableActiveChatCount && entry.confirmActiveChatIds?.length
+                          ? { confirmedActiveChatIds: entry.confirmActiveChatIds }
+                          : entry.updateAnyway
+                            ? { updateAnyway: true as const }
+                            : undefined
                       void start([entry.environmentId], currentCheck, confirmOptions)
                     }
                   }}

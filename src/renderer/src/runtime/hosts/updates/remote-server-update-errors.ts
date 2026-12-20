@@ -78,6 +78,11 @@ export function remoteServerUpdateErrorMessage(error: unknown): string {
         'auto.runtime.remoteServerUpdateErrors.chatsRunning',
         'Chats are running on this server, and restarting it would end their current turns. Wait for them to finish, or use Update anyway to restart and stop them.'
       )
+    case 'remote_update_chats_unconfirmable':
+      return translate(
+        'auto.runtime.remoteServerUpdateErrors.chatsUnconfirmable',
+        'Additional active sessions (such as Quick Chat or starting chats) are running on this server and would be stopped by a restart. Stop or close them first, then retry.'
+      )
     case 'remote_update_chats_uncounted':
       return translate(
         'auto.runtime.remoteServerUpdateErrors.chatsUncounted',

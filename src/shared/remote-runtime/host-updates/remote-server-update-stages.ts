@@ -248,6 +248,7 @@ export async function installRemoteServerUpdate(
     ...entry,
     error: null,
     activeChatCount: undefined,
+    unconfirmableActiveChatCount: undefined,
     confirmActiveChatIds: undefined
   }
   try {

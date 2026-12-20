@@ -1,5 +1,6 @@
 import {
   REMOTE_UPDATE_CHATS_RUNNING_ERROR,
+  REMOTE_UPDATE_CHATS_UNCONFIRMABLE_ERROR,
   type RemoteServerUpdateInstallOptions,
   type RemoteServerUpdateInstallResult,
   type RemoteServerUpdateRestartImpact
@@ -24,6 +25,16 @@ const hasErrorCode = (error: unknown, code: string): boolean => {
 
 export const isChatsRunningRestartError = (error: unknown): boolean =>
   hasErrorCode(error, REMOTE_UPDATE_CHATS_RUNNING_ERROR)
+
+export const isChatsUnconfirmableRestartError = (error: unknown): boolean =>
+  hasErrorCode(error, REMOTE_UPDATE_CHATS_UNCONFIRMABLE_ERROR)
+
+export function unconfirmableActiveChatCountOf(
+  impact: RemoteServerUpdateRestartImpact | null | undefined
+): number {
+  const count = impact?.unconfirmableActiveChatCount
+  return typeof count === 'number' && Number.isInteger(count) && count > 0 ? count : 0
+}
 
 export async function readRestartImpactIfSupported(
   transport: Pick<RemoteServerUpdateTransport, 'getRestartImpact'>,
@@ -67,8 +78,29 @@ export function heldForActiveChats(
     phase: 'available',
     progress: null,
     activeChatCount: chatIds.length,
+    unconfirmableActiveChatCount: undefined,
     confirmActiveChatIds: [...chatIds],
     error: describeRemoteServerUpdateError(transport, new Error(REMOTE_UPDATE_CHATS_RUNNING_ERROR))
+  }
+}
+
+export function heldForUnconfirmableChats(
+  entry: RemoteServerUpdateEntry,
+  transport: Pick<RemoteServerUpdateTransport, 'describeError'>,
+  unconfirmableCount: number,
+  confirmableCount = 0
+): RemoteServerUpdateEntry {
+  return {
+    ...entry,
+    phase: 'available',
+    progress: null,
+    activeChatCount: unconfirmableCount + confirmableCount,
+    unconfirmableActiveChatCount: unconfirmableCount,
+    confirmActiveChatIds: undefined,
+    error: describeRemoteServerUpdateError(
+      transport,
+      new Error(REMOTE_UPDATE_CHATS_UNCONFIRMABLE_ERROR)
+    )
   }
 }
 
@@ -82,17 +114,25 @@ export async function requestRemoteServerInstallOrHold(
 > {
   const impact = await readRestartImpactIfSupported(transport, entry.environmentId)
   const activeChatIds = impact?.chats.map((chat) => chat.sessionId) ?? []
+  const unconfirmableCount = unconfirmableActiveChatCountOf(impact)
+  if (unconfirmableCount > 0) {
+    return {
+      state: 'held',
+      entry: heldForUnconfirmableChats(entry, transport, unconfirmableCount, activeChatIds.length)
+    }
+  }
   if (activeChatIds.length > 0 && !allActiveChatsConfirmed(activeChatIds, confirmedActiveChatIds)) {
     return { state: 'held', entry: heldForActiveChats(entry, transport, activeChatIds) }
   }
+  const confirmedSet = new Set(confirmedActiveChatIds ?? [])
+  const verifiedConfirmedIds =
+    impact !== null ? activeChatIds.filter((id) => confirmedSet.has(id)) : [...confirmedSet]
   const expectedVersion = entry.targetVersion?.trim() || undefined
   const installParams: RemoteServerUpdateInstallOptions | undefined =
-    expectedVersion || confirmedActiveChatIds?.length
+    expectedVersion || verifiedConfirmedIds.length
       ? {
           ...(expectedVersion ? { expectedVersion } : {}),
-          ...(confirmedActiveChatIds?.length
-            ? { confirmedActiveChatIds: [...confirmedActiveChatIds] }
-            : {})
+          ...(verifiedConfirmedIds.length ? { confirmedActiveChatIds: verifiedConfirmedIds } : {})
         }
       : undefined
   try {
@@ -101,13 +141,41 @@ export async function requestRemoteServerInstallOrHold(
       install: await transport.install(entry.environmentId, installParams)
     }
   } catch (error) {
-    if (isChatsRunningRestartError(error)) {
-      // A chat started under restart admission: re-read current active chats so the user can defer or confirm them.
+    if (isChatsUnconfirmableRestartError(error)) {
       const latest = await readRestartImpactIfSupported(transport, entry.environmentId).catch(
         () => null
       )
+      return {
+        state: 'held',
+        entry: heldForUnconfirmableChats(
+          entry,
+          transport,
+          Math.max(1, unconfirmableActiveChatCountOf(latest)),
+          latest?.chats.length ?? 0
+        )
+      }
+    }
+    if (isChatsRunningRestartError(error)) {
+      // A chat started under restart admission: re-read current active chats so the user can stop or confirm them.
+      const latest = await readRestartImpactIfSupported(transport, entry.environmentId).catch(
+        () => null
+      )
+      const latestUnconfirmable = unconfirmableActiveChatCountOf(latest)
       const latestIds = latest?.chats.map((chat) => chat.sessionId) ?? []
+      if (latestUnconfirmable > 0) {
+        return {
+          state: 'held',
+          entry: heldForUnconfirmableChats(entry, transport, latestUnconfirmable, latestIds.length)
+        }
+      }
       if (latestIds.length > 0) {
+        // Avoid an unwinnable loop if a server rejects even after every listed visible chat was confirmed.
+        if (allActiveChatsConfirmed(latestIds, confirmedActiveChatIds)) {
+          return {
+            state: 'held',
+            entry: heldForUnconfirmableChats(entry, transport, 1, latestIds.length)
+          }
+        }
         return { state: 'held', entry: heldForActiveChats(entry, transport, latestIds) }
       }
     }

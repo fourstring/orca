@@ -4,7 +4,6 @@ import type {
 } from '../../../../../src/shared/remote-runtime/host-catalog/remote-server-update'
 import {
   downloadRemoteServerUpdate,
-  installRemoteServerUpdate,
   type RemoteServerUpdateStageTransport
 } from '../../../../../src/shared/remote-runtime/host-updates/remote-server-update-stages'
 import type { RemoteServerUpdateEntry } from '../../../../../src/shared/remote-runtime/host-updates/remote-server-update-entry'
@@ -14,7 +13,7 @@ import type { RpcClient } from '../../../transport/rpc/rpc-client-contract'
 import {
   newestImpactRead,
   readHostOrcaRestartImpact,
-  restartImpactShown,
+  runHostOrcaUpdateRestart,
   startImpactRead
 } from './host-orca-restart-impact'
 import { claimSnapshotRead, snapshotChange, startSnapshotRead } from './host-orca-update-snapshot'
@@ -237,22 +236,18 @@ export async function restartHostOrcaUpdate(
   }
   // The list the user accepted with this tap; a sheet reopened meanwhile may refresh the shown one.
   const accepted = read(hostId).impact
-  const updated = await runStage(connections, hostId, async (transport) => {
-    if (!entry.install) {
-      // Anything that would now stop and wasn't on the confirm is shown first, never restarted over.
-      const readNumber = startImpactRead(owner)
-      const now = await readHostOrcaRestartImpact(connections, hostId)
-      showImpact(hostId, owner, readNumber, now)
-      if (!restartImpactShown(accepted, now)) {
-        return entry
-      }
-    }
-    return installRemoteServerUpdate(entry, transport, onProgress(hostId, owner), {
-      timing: PHONE_UPDATE_TIMING,
-      // A restart already asked for is waited for again, never asked for twice.
-      ...(entry.install ? { install: entry.install } : {})
+  const updated = await runStage(connections, hostId, (transport) =>
+    runHostOrcaUpdateRestart({
+      connections,
+      hostId,
+      owner,
+      entry,
+      accepted,
+      transport,
+      onProgress: onProgress(hostId, owner),
+      showImpact: (readNumber, impact) => showImpact(hostId, owner, readNumber, impact)
     })
-  })
+  )
   if (updated?.phase === 'updated') {
     showVerifiedVersion(connections, hostId, owner, updated)
   } else if (updated?.error === 'remote_update_runtime_changed') {
