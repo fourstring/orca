@@ -176,5 +176,14 @@ export async function writeAntigravityCopyInProgressMarker(
 }
 
 export async function removeAntigravityCopyInProgressMarker(slotDir: string): Promise<void> {
-  await fs.rm(antigravityCopyInProgressPath(slotDir), { force: true }).catch(() => undefined)
+  const filePath = antigravityCopyInProgressPath(slotDir)
+  await fs.rm(filePath, { force: true })
+  const remaining = await fs
+    .lstat(filePath)
+    .catch((error: unknown) =>
+      hasFsCode(error, 'ENOENT', 'ENOTDIR') ? null : Promise.reject(error)
+    )
+  if (remaining) {
+    throw new Error(`Failed to remove Antigravity copy-in-progress marker at ${filePath}`)
+  }
 }

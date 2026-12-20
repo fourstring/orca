@@ -90,7 +90,7 @@
   - **不同部署形态的目录分工**：
     - **SSH 托管服务器**：部署/运行时目录默认在远端登录用户的 `~/.orca-remote`（多机共享主目录如 NFS 环境下按机器隔离在 `~/.orca-remote/hosts/<machineKey>/.orca-remote`）；状态/数据目录默认在 `~/.orca`（共享主目录下按机器隔离为 `~/.orca-<machineKey前8位>`）。
     - **独立 Linux 服务器**：数据根目录按优先级解析 `ORCA_USER_DATA` → `$XDG_DATA_HOME/Orca` → `~/.orca`（以实际运行服务的系统账号身份解析）；受监督自动更新的激活意图文件（如 `orcad-pending-activation.json`、`orcad-update-notice.json`）保存在该数据根目录下的 `.orca-remote/` 中。
-  - **独立服务器首次升级前提**：`0.6.0` 版本的独立部署 `orcad` **尚未内置 `0.7.0` 的受监督自动更新适配器**，因此无法通过新版对话框的自动更新按钮直接从 `0.6.0` 自动升级，仍需手动替换 `0.7.0` 对应的服务器安装包。下文所述的独立服务器自动安装与活跃对话确认 UI，仅适用于**符合条件的 `0.7.0+` 受监督 Linux 安装**（Linux 平台、由 `orca serve --supervise` 接管、非 SSH 托管槽位、非 AppImage，且安装形态与数据目录可写）。
+  - **独立服务器首次升级前提**：`0.6.0` 版本的独立部署 `orcad` **尚未内置 `0.7.0` 的受监督自动更新适配器**，因此无法通过新版对话框的自动更新按钮直接从 `0.6.0` 自动升级，仍需手动替换 `0.7.0` 对应的服务器安装包。下文所述的独立服务器自动安装与活跃对话确认 UI，仅适用于**符合条件的 `0.7.0+` 受监督 Linux 安装**（**`Linux x64`** 架构、由 `orca serve --supervise` 接管、非 SSH 托管槽位、非 AppImage、安装形态为 **`node-tarball` 或 `activated-slot`**（不含 `standalone-bun` 或 `arm64`），且数据目录 `.orca-remote` 可写）。
 
 - **不同运行状态下的保护与确认边界**：
   1. **普通在线终端（后台 daemon 托管）**：
@@ -108,6 +108,7 @@
        - **SSH 托管服务器**：检测到活跃对话（`chatSessions > 0`）或已因活跃对话延后的主机，批量升级不会默认勾选，确认「有活跃终端仍然更新」也不会中断活跃原生对话；请等待回合结束后再升级（仅命令行显式使用 `--force --yes` 时才会接受中断）。
        - **独立部署的 Linux 服务器（`0.7.0+` 受监督安装，「更新远程 Orca 服务器」对话框及移动端更新面板）**：系统在**发起安装（install）前**即时读取远端重启影响（`restartImpact`），而非仅在初次拉取列表时静态保证顶部显示完整风险。检测到可逐项确认的活跃原生对话时，**「全部更新」会自动跳过该服务器**，并在顶部与对应行给出提示，需等待对话结束或在对应行点击 **「仍然更新」** 明确确认当前活跃对话后才会重启安装（移动端同样在复核同一目标与已展示风险后，仅传递用户已确认且仍在运行的对话 ID）。
        - 若远端还存在无法逐项确认的额外活跃会话（如快捷聊天 Quick Chat 或正在启动中的隐藏/未列出对话），对话框会明确提示**先手动停止或关闭这些会话**再重试，不会提供强行跳过；最终安装端始终保留完整准入重检。
+       - **移动端经旧版 `0.6.0` 桌面中继时的限制**：若手机端通过**尚未升级的 `0.6.0` 桌面端中继**去更新已升级到 `0.7.0` 的远端服务器，旧版中继无法透传 `confirmedActiveChatIds`，远端仍会拒绝带活跃对话的重启；请先将中继桌面端升级到 `0.7.0`，或改为直连目标服务器 / 先手动停止活跃对话后再重试。
 - **多代在线 daemon 保留**：
   - 从 `0.6.0`（v68）升级到 `0.7.0`（v75）后，若仍有旧终端在线，新版 `orcad` 会通过主目录与 relay 双根盘点保留旧代际 daemon 及其版本目录并锁定防垃圾回收，直到该代际终端全部退出后才自动清理；之后新打开的终端会自动使用新版 v75 daemon。
 
@@ -127,8 +128,8 @@
 
 `0.6.0` 只识别各账号对应的标准目录（Google / 通用账号为 `<用户主目录>/.gemini/antigravity-cli`，Orca 托管账号为 `<Orca 状态目录>/antigravity-agy-chat/antigravity-acp` 或历史 `<Orca 状态目录>/antigravity-chat/antigravity-acp`），不会读取 `0.7.0` 的独立 slot 目录。如果你在 `0.7.0` 期间使用过 Antigravity（新建、继续或打开过旧对话），请先运行导出脚本将本机 slot 中的会话写回各自记录的标准目录。
 
-> 脚本位于仓库 `config/scripts/antigravity/` 下。若未克隆完整源码，需下载同目录的**全部五个文件**放在同一文件夹即可运行：
-> `export-antigravity-slots-to-canonical.mjs`、`export-antigravity-slots-fingerprint.mjs`、`export-antigravity-slots-recovery.mjs`、`export-antigravity-slots-scan.mjs`、`export-antigravity-slots-tx.mjs`。
+> 脚本位于仓库 `config/scripts/antigravity/` 下。若未克隆完整源码，需下载同目录的**全部七个运行时文件**放在同一文件夹即可运行：
+> `export-antigravity-slots-to-canonical.mjs`、`export-antigravity-slots-fingerprint.mjs`、`export-antigravity-slots-handoff.mjs`、`export-antigravity-slots-recovery.mjs`、`export-antigravity-slots-audit.mjs`、`export-antigravity-slots-scan.mjs`、`export-antigravity-slots-tx.mjs`。
 
 > **关键操作原则（务必遵守）**：
 >
@@ -180,7 +181,10 @@
         - `would-overwrite`（仅配合 `--force` 出现，正式执行为 `overwritten`）：将备份旧目标后阶段式覆盖。
         - `skipped-migrating`：未发生改动的半迁移占位，安全跳过。
         - `blocked-copy-in-progress`：该 slot 存在未完成的 fork/复制标记（`.orca-copy-in-progress.json`），预演与正式执行均会统一拦截报错（见 Q2）。
-        - `recovered-retirement`（仅正式执行出现）：检测到上次导出在发布完成后、退役完成前中断，已自动向前完成退役与交接。
+        - `recovered-retirement`（仅正式执行出现）：检测到上次导出在发布完成后、退役完成前中断，且复核标准库与源 slot 均未偏离当时那一代后，已自动向前完成退役与交接。
+        - `already-handed-off`（指定 `--id` 重跑时出现）：该会话已在前一轮成功交接并退役，且标准库通过完整 SQLite 与一致性校验，可直接满足本次 `--id` 批次请求。
+        - `blocked-out-of-scope-journal`：目标标准目录中存在属于其他 `--data-dir` / `--slots-dir` 或未选中 `--id` 的未完成导出日志；脚本绝不越权恢复，需先按原范围恢复。
+        - `error-recovery-source-changed`：上次导出在发布后中断，但之后源 slot 已被继续修改或新增文件（例如暂缓降级后继续使用 `0.7.0`）；预演与不带 `--force` 的正式执行都会拒绝静默退役并保留两端。
 
 2. **当标准目录已存在内容不同的旧副本时（使用 `--force`）**
 
@@ -212,7 +216,7 @@
    | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
    | `--dry-run`                                    | 预演并打印计划操作，不写入/移动文件，不恢复未完成日志也不执行 `PRAGMA quick_check`（但会检测并报告未完成日志与 `blocked-copy-in-progress`）                                                                                                            |
    | `--force`                                      | 当标准目录已存在内容不同的旧副本时，允许备份原目标后阶段式覆盖（务必先同范围运行 `--force --dry-run` 核对）                                                                                                                                            |
-   | `--id <会话ID>` / `--conversation-id <会话ID>` | 仅导出指定会话 ID（可重复指定多个；若找不到指定 ID 会报错退出）                                                                                                                                                                                        |
+   | `--id <会话ID>` / `--conversation-id <会话ID>` | 仅导出指定会话 ID（可重复指定多个；前轮已通过完整校验完成交接的 ID 会标为 `already-handed-off` 并放行，真正缺失或交接不一致仍报错退出）                                                                                                                |
    | `--data-dir <路径>`                            | 指定自定义 Orca 用户数据目录（用于推导默认 `agy-sessions` 路径及 Orca 托管账号候选目录）                                                                                                                                                               |
    | `--slots-dir <路径>`                           | 手动指定 slot 根目录（可重复指定；指定后会取代默认推导的 slot 根目录）                                                                                                                                                                                 |
    | `--gemini-dir <路径>`                          | 指定自定义 `.gemini` 目录（默认 `~/.gemini`；**不会**重写 slot 中已记录的 `.orca-slot-origin.json` 来源）                                                                                                                                              |
@@ -229,13 +233,16 @@
    - **阶段式替换、事务日志与恢复边界**：
      - 导出过程先在目标标准目录的 `.orca-export-journals/` 中暂存新文件并备份目标原文件，复核源 slot 在导出期间未被其他进程修改，并在独立验证副本上对导出前后的 SQLite 数据库执行 `PRAGMA quick_check` 与内容指纹校验。
      - **诚实边界**：脚本依赖常规文件系统拷贝与 `rename`（并非硬件断电级持久化 `fsync` 屏障），因此**不能承诺**遭遇硬件突然断电时具备硬件级原子持久化保证；请在供电稳定环境下操作，并提前做好离线完整备份。
-     - **中断后幂等恢复**：若上次导出中途异常退出，使用相同参数再次运行正式命令（不带 `--dry-run`），脚本会在扫描前先发现所有相关标准目录并自动恢复遗留日志——中断发生在标准目录发布前（`committing` 阶段）会自动按备份回滚目标文件；中断发生在标准目录已校验发布完毕、正在退役 slot 期间（`canonical-published-retiring` 阶段）时，**不会**错误回滚已发布的标准目录，而是幂等向前完成交接清单写入与 slot 文件退役（输出 `recovered-retirement`）。
-   - **交接清单、相同副本处理与一致性审计**：
-     - 无论是新导出（`exported`）、覆盖（`overwritten`）还是与标准目录内容一致的副本（`handed-off-identical`），校验通过后都会写入交接清单 `.orca-downgrade-handoffs/<conversationId>.json`，并将本次认定同源的活跃 slot 文件**非破坏性地移入** `.orca-retired-handoffs/<conversationId>-<时间戳>-<短ID>/` 归档。
-     - 每次运行结束后脚本都会执行一致性审计，确认不存在残留未完成日志且所有交接清单均对应有效的标准目录数据库与已退役的 slot 状态。
-   - **退出码**：
+     - **中断后受控恢复、源变更拦截与范围隔离**：
+       - 若上次导出中途异常退出，使用**完全相同的 `--data-dir` / `--slots-dir` 与 `--id` 范围**重新运行正式命令（不带 `--dry-run`），脚本会在扫描前发现相关标准目录并仅恢复**完全属于本次范围**的遗留日志（`committing` 自动按备份回滚；`canonical-published-retiring` 向前完成交接与退役并输出 `recovered-retirement`）。
+       - **源变更保护**：进入 `canonical-published-retiring` 前会逐 slot 记录 DB/sidecars、注释、brain 与子代理源指纹（含 `--prefer-slot` 被替代副本）；恢复时会联合核对仍活动与已归档文件是否完整重建当时的那一代。若中断后你暂缓降级并继续在 `0.7.0` 续写，`--dry-run` 与不带 `--force` 的正式执行都会报 `error-recovery-source-changed` 并拒绝退役，完整保留两端；仅在核实确认要以新版活动 slot 覆盖标准库且旧日志尚未移走任何归档文件时，方可用 `--force --dry-run` 核对后带 `--force` 重新覆盖导出。
+       - **跨根 / 跨 ID 范围隔离**：若共享标准目录（如多个 `--data-dir` 共用同一 `~/.gemini`）中存在属于其他数据根或未选中 `--id` 的未完成日志（或跨多 slot 事务只有部分 slot 在本次范围内），脚本**绝不越权执行或隐藏变更**，而是直接报 `blocked-out-of-scope-journal` 并返回 `1`，要求先按原 `--data-dir` / `--slots-dir` 与 `--id` 范围恢复。
+   - **交接清单、同源多 slot 联组消费、相同副本与一致性审计**：
+     - 无论是新导出（`exported`）、覆盖（`overwritten`）还是与标准目录内容一致的副本（`handed-off-identical`），校验通过后都会写入交接清单 `.orca-downgrade-handoffs/<conversationId>.json`（同批退役多个同源 slot 时记录共享 `handoffGroupId`、`primarySlotDir` 与 `relatedSlotDirs`），并将同源活跃 slot 文件**非破坏性地移入** `.orca-retired-handoffs/<conversationId>-<时间戳>-<短ID>/` 归档。再次升级回 `0.7.0` 消费标准库时，同组从属交接清单会同步转为可验证的 `superseded-by-sibling` 状态，不再导致下一次 `--dry-run` 误报悬空交接。
+     - 每次运行结束后脚本都会执行一致性审计，确认不存在残留未完成日志且所有交接清单均对应有效的标准目录数据库（或已验证的同组消费方）与已退役的 slot 状态。
+   - **退出码与 `--id` 批次部分失败重跑**：
      - `0`：本次运行范围内无错误且一致性审计通过（**仍请核对导出的会话总数、ID 与目标路径**）。
-     - `1`：发生参数错误、冲突、未完成 fork（`blocked-copy-in-progress`）、未完成事务日志、校验失败、文件占用或权限问题。批量运行返回 `1` 时，不保证同批中其他会话未已完成导出，请根据明细排查后以相同参数重跑，直至返回 `0`。
+     - `1`：发生参数错误、冲突、未完成 fork（`blocked-copy-in-progress`）、未完成/超范围/源变更日志、校验失败、文件占用或权限问题。批量运行返回 `1` 时，修复问题后可直接以**相同参数（含相同 `--id` 列表）**重跑直至返回 `0`：前一轮已成功完成交接且通过完整 SQLite 与一致性校验的 ID 会显式列为 `already-handed-off`，其余未完成 ID 会继续恢复或导出。
 
 ### 步骤 2：后台会话与配置文件说明
 
@@ -265,7 +272,7 @@
        - **SSH 托管主机**：确认部署目录（通常 `~/.orca-remote`，共享主目录下为 `~/.orca-remote/hosts/<machineKey>/.orca-remote`）、状态目录（通常 `~/.orca`，共享主目录下为 `~/.orca-<machineKey前8位>`），以及远端用户的 Antigravity 账号目录（`~/.gemini/antigravity-cli` 和 `<远端状态目录>/antigravity-agy-chat/antigravity-acp` 等）。
        - **独立 Linux 服务器**：确认程序安装目录、数据根目录（按 `ORCA_USER_DATA` → `$XDG_DATA_HOME/Orca` → `~/.orca` 解析，含其下的 `.orca-remote/` 激活意图目录），以及远端服务用户的 Antigravity 账号目录。
     2. **停机并离线备份**：结束该主机上的所有活跃终端与对话，彻底停止远端 `orcad` 进程（及 `orca serve --supervise` / systemd 服务单元）；以离线方式完整备份远端状态/数据目录（含 SQLite `-wal`/`-shm`）、部署目录与远端 `~/.gemini`。
-    3. **导出远端 Antigravity 会话（若升级后在远端使用过 Antigravity）**：在**该远端主机上**以服务用户身份使用 Node.js 22.13+ LTS 运行 5 个导出脚本文件，显式传入该主机实际状态/数据目录作为 `--data-dir`（例如 `--data-dir "$HOME/.orca"` 或对应的每机/自定义路径），先 `--dry-run` 核对远端会话数量、ID 与目标路径，再复用完全相同参数正式导出并确认返回 `0`。
+    3. **导出远端 Antigravity 会话（若升级后在远端使用过 Antigravity）**：在**该远端主机上**以服务用户身份使用 Node.js 22.13+ LTS 运行全部 7 个导出脚本运行时文件，显式传入该主机实际状态/数据目录作为 `--data-dir`（例如 `--data-dir "$HOME/.orca"` 或对应的每机/自定义路径），先 `--dry-run` 核对远端会话数量、ID 与目标路径，再复用完全相同参数正式导出并确认返回 `0`。
     4. **回退运行时与状态**：
        - **SSH 托管主机**：确认上述离线备份与远端 Antigravity 导出全部完成并核验无误后，再处理该主机上记录 `0.7.0` 活跃版本的部署元数据，并评估是否需要恢复对应 `0.6.0` 状态备份（注意覆盖会丢弃升级后未导出的状态变更），随后使用 `0.6.0` 桌面端重新连接并部署 `0.6.0` 版 `orcad`。
        - **独立 Linux 服务器**：停止服务与 supervisor 后，清理数据根下 `.orca-remote/` 中残留的待激活意图文件，手动替换为 `0.6.0` 对应的 `orca-server-linux-*.tar.gz` 并按需恢复经核验的远端备份后重启服务（注意用升级前备份覆盖会丢失升级后新产生的状态，不构成无损回退）。
@@ -330,7 +337,10 @@
 - **提示 `Origin mismatch ... refusing override`**：手动传入了 `--canonical-dir` 或 `--orca-home`，与 `.orca-slot-origin.json` 中记录的原目录不符。**默认只需去掉该参数让脚本自动按 origin 路由即可**；不要批量使用 `--override-origin`（写错账号目录会导致 `0.6.0` 读不到或再升回 `0.7.0` 时交接校验拒绝）。仅在确认需定向迁移单条会话时，才配合 `--id <会话ID>` 先做 `--dry-run` 验证。
 - **提示 `conflict-canonical-exists`（标准目录已有不同副本）**：请先用完全相同的根目录与过滤参数运行 `--force --dry-run`（可先配合 `--id <会话ID>` 单条验证），确认所有 `would-overwrite` 条目与目标路径无误后，再以相同参数去掉 `--dry-run` 执行。
 - **提示 `conflict-multiple-slots`（同一会话在多个 slot 中内容不一致）**：根据报错列出的路径核对后，对于指向同一标准目录的重复 slot 可使用 `--prefer-slot "<要保留的 slot 路径>"` 显式指定胜出副本（跨不同标准目录的冲突仍会拒绝）。
-- **提示 `error-unfinished-journal` 或上次导出中途意外中断**：无需手动删除 `.orca-export-journals/`，请用完全相同的根目录参数**不带 `--dry-run`** 重新运行导出脚本，自动回滚 `committing` 阶段或向前完成 `canonical-published-retiring` 阶段。
+- **提示 `error-unfinished-journal` / `blocked-out-of-scope-journal` / `error-recovery-source-changed`**：
+  - `error-unfinished-journal`：无需手动删除 `.orca-export-journals/`，请用完全相同的 `--data-dir` / `--slots-dir` 与 `--id` 参数**不带 `--dry-run`** 重新运行导出脚本，自动回滚 `committing` 阶段或向前完成 `canonical-published-retiring` 阶段。
+  - `blocked-out-of-scope-journal`：目标标准目录中的未完成日志属于其他数据根或未选中的 `--id`，脚本不会越权恢复；请先按报错提示的原 `--data-dir` / `--slots-dir` 与 `--id` 范围执行恢复，再继续本次导出。
+  - `error-recovery-source-changed`：上次导出中断后，源 slot 已被继续修改或新增文件（例如暂缓降级后继续使用 `0.7.0`），脚本已拒绝静默退役并保留两端；请核对活动 slot 与标准库哪一份更新，若确认应以活动 slot 覆盖标准库且旧日志尚未移走任何归档文件，再先用 `--force --dry-run` 核对并以相同参数带 `--force` 执行。
 - **权限错误（`EACCES` / `EPERM`）**：确保以当前普通用户运行脚本，且对 Orca 用户数据目录与 `~/.gemini` 拥有读写权限（Linux/macOS 请勿混用 `sudo`，Windows 请勿混用管理员与普通用户权限）。
 
 ### Q3：Windows 免安装版（Portable ZIP）和正式安装版的数据目录有什么区别？

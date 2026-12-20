@@ -10,22 +10,31 @@ import { pathToFileURL } from 'node:url'
 import {
   DB_SUFFIXES,
   captureStoreContentFingerprint,
+  compareCodePoint,
   contentFingerprintsEqual,
   createDefaultFsOps,
   describeFingerprintDiff,
+  sameResolvedPath,
   statSafe
 } from './export-antigravity-slots-fingerprint.mjs'
 import {
   auditPostRunConsistency,
-  discoverRelevantCanonicalHomes
-} from './export-antigravity-slots-recovery.mjs'
+  discoverRelevantCanonicalHomes,
+  resolveAlreadyHandedOffIds
+} from './export-antigravity-slots-audit.mjs'
+import {
+  applyAuthorizedRecoveryOutcomes,
+  makeCanonicalConvKey,
+  pushSourceChangedRecoveryError
+} from './export-antigravity-slots-handoff.mjs'
+import { recoverAuthorizedExportJournals } from './export-antigravity-slots-recovery.mjs'
 import {
   resolveDuplicateSlotCandidates,
   scanEligibleSlotCandidates
 } from './export-antigravity-slots-scan.mjs'
 import {
   executeTransactionalCanonicalExport,
-  recoverInterruptedExportJournals
+  rollbackExportTransaction
 } from './export-antigravity-slots-tx.mjs'
 
 function defaultOrcaUserDataDir(platform = process.platform, env = process.env) {
@@ -89,6 +98,11 @@ export async function exportAntigravitySlotsToCanonical(options) {
   const foundFilterIds = new Set()
   const existingErrorConvIds = new Set()
   const plannedConvIds = new Set()
+  const reportedJournalDirs = new Set()
+  const supersededJournalDirs = new Set()
+  const blockedJournalConvKeys = new Set()
+  const pendingForceSupersedeJournals = new Map()
+  const reportedHandoffPaths = new Set()
   const warnings = []
   const errors = []
   const items = []
@@ -96,47 +110,49 @@ export async function exportAntigravitySlotsToCanonical(options) {
   let overwritten = 0
   let handedOffIdentical = 0
   let recovered = 0
+  let alreadyHandedOff = 0
 
-  // Step 0: Discover ALL relevant canonical homes BEFORE scanning active DBs and recover interrupted journals.
+  const recoveryState = {
+    platform,
+    foundFilterIds,
+    existingErrorConvIds,
+    reportedJournalDirs,
+    blockedJournalConvKeys,
+    pendingForceSupersedeJournals,
+    warnings,
+    errors,
+    items
+  }
+
+  // Step 0: Discover relevant canonical homes BEFORE scanning active DBs and inspect/recover ONLY authorized journals.
   const discoveredHomes = new Set(
     await discoverRelevantCanonicalHomes({
       slotRoots,
       explicitCanonicalDir,
       extraCanonicalDirs,
       allowMissingSlotRoots,
+      platform,
       fsOps
     })
   )
-  const recoveredHomes = new Set()
+  const inspectedHomes = new Set()
   const recoverHomeOnce = async (homeDir) => {
-    if (dryRun || recoveredHomes.has(homeDir)) {
+    const normalizedHome = platform === 'win32' ? resolve(homeDir).toLowerCase() : resolve(homeDir)
+    if (inspectedHomes.has(normalizedHome)) {
       return
     }
-    recoveredHomes.add(homeDir)
-    const recoveredList = await recoverInterruptedExportJournals(homeDir, platform, fsOps)
-    for (const rec of recoveredList) {
-      if (rec.action === 'completed-retirement') {
-        if (!filterIds || filterIds.has(rec.conversationId)) {
-          foundFilterIds.add(rec.conversationId)
-          recovered += 1
-          items.push({
-            conversationId: rec.conversationId,
-            slotDir: rec.slotDir,
-            canonicalDir: rec.canonicalDir,
-            status: 'recovered-retirement',
-            handoffPath: rec.handoffPath,
-            retiredArchiveDir: rec.retiredArchiveDir,
-            ...(rec.retiredSlotDirs.length > 1
-              ? { retiredSlotDirs: rec.retiredSlotDirs, handoffPaths: rec.handoffPaths }
-              : {})
-          })
-        }
-      } else if (rec.action === 'rolled-back') {
-        warnings.push(
-          `Rolled back interrupted pre-retirement export journal for ${rec.conversationId} in ${rec.canonicalDir}`
-        )
-      }
-    }
+    inspectedHomes.add(normalizedHome)
+    const outcomes = await recoverAuthorizedExportJournals({
+      canonicalDir: homeDir,
+      slotRoots,
+      filterIds,
+      dryRun,
+      force,
+      platform,
+      fsOps,
+      rollbackExportTransaction
+    })
+    recovered += applyAuthorizedRecoveryOutcomes(outcomes, recoveryState)
   }
 
   for (const homeDir of discoveredHomes) {
@@ -160,8 +176,26 @@ export async function exportAntigravitySlotsToCanonical(options) {
     fsOps
   })
 
+  // Step 1.5: Recognize valid already-handed-off requested `--id`s before reporting missing IDs.
   if (filterIds) {
-    const missingIds = [...filterIds].filter((id) => !foundFilterIds.has(id)).sort()
+    const unfoundIds = [...filterIds].filter((id) => !foundFilterIds.has(id)).sort(compareCodePoint)
+    alreadyHandedOff += await resolveAlreadyHandedOffIds({
+      missingIds: unfoundIds,
+      slotRoots,
+      explicitCanonicalDir,
+      overrideOrigin,
+      allowMissingSlotRoots,
+      blockedJournalConvKeys,
+      reportedHandoffPaths,
+      discoveredHomes,
+      foundFilterIds,
+      existingErrorConvIds,
+      errors,
+      items,
+      platform,
+      fsOps
+    })
+    const missingIds = [...filterIds].filter((id) => !foundFilterIds.has(id)).sort(compareCodePoint)
     if (missingIds.length > 0) {
       errors.push(
         `Requested conversation ID(s) not found in any eligible slot: ${missingIds.join(', ')}`
@@ -192,14 +226,51 @@ export async function exportAntigravitySlotsToCanonical(options) {
       supersededSlotDirs
     } = candidate
     await recoverHomeOnce(canonicalDir)
+    const convKey = makeCanonicalConvKey(canonicalDir, convId, platform)
+    if (blockedJournalConvKeys.has(convKey)) {
+      continue
+    }
     const allRetireSlotDirs = [slotDir, ...extraIdenticalSlotDirs, ...supersededSlotDirs]
+    const pendingSupersedes = pendingForceSupersedeJournals.get(convKey) ?? []
+    let ignoredJournalDirs = new Set()
+    if (pendingSupersedes.length > 0) {
+      const allPendingSlotsCovered = pendingSupersedes.every((pending) =>
+        pending.slotDirs.every((dir) =>
+          allRetireSlotDirs.some((retireDir) => sameResolvedPath(retireDir, dir, platform))
+        )
+      )
+      if (!allPendingSlotsCovered) {
+        for (const pending of pendingSupersedes) {
+          pushSourceChangedRecoveryError(pending, recoveryState)
+        }
+        continue
+      }
+      ignoredJournalDirs = new Set(pendingSupersedes.map((pending) => resolve(pending.txDir)))
+    }
+
+    const finalizeSupersededJournals = async () => {
+      for (const pending of pendingSupersedes) {
+        const resolvedTxDir = resolve(pending.txDir)
+        if (!dryRun) {
+          await fsOps.rm(resolvedTxDir, { recursive: true, force: true })
+        }
+        supersededJournalDirs.add(resolvedTxDir)
+        warnings.push(
+          `Superseded interrupted export journal for ${convId} in ${canonicalDir} via --force overwrite.`
+        )
+      }
+    }
+
     const childIds = Object.keys(slotFp.childBrainSnaps)
     const canonHasAny = await hasAnyCanonicalArtifacts(canonicalDir, convId, fsOps, childIds)
     if (canonHasAny) {
-      const canonFp = await captureStoreContentFingerprint(canonicalDir, convId, fsOps, childIds)
+      const canonFp = await captureStoreContentFingerprint(canonicalDir, convId, fsOps, childIds, {
+        excludeIndependentInDirs: { slotDir, canonicalDir }
+      })
       if (contentFingerprintsEqual(slotFp, canonFp)) {
         plannedConvIds.add(convId)
         if (dryRun) {
+          await finalizeSupersededJournals()
           handedOffIdentical += 1
           items.push({
             conversationId: convId,
@@ -220,8 +291,10 @@ export async function exportAntigravitySlotsToCanonical(options) {
           mode: 'handoff-identical',
           wasOverwrite: false,
           extraRetireSlotDirs: extraIdenticalSlotDirs,
-          supersededSlotDirs
+          supersededSlotDirs,
+          ignoredJournalDirs
         })
+        await finalizeSupersededJournals()
         handedOffIdentical += 1
         items.push({
           conversationId: convId,
@@ -261,6 +334,7 @@ export async function exportAntigravitySlotsToCanonical(options) {
     const isOverwrite = canonHasAny
     plannedConvIds.add(convId)
     if (dryRun) {
+      await finalizeSupersededJournals()
       if (isOverwrite) {
         overwritten += 1
       } else {
@@ -286,8 +360,10 @@ export async function exportAntigravitySlotsToCanonical(options) {
       mode: 'publish',
       wasOverwrite: isOverwrite,
       extraRetireSlotDirs: extraIdenticalSlotDirs,
-      supersededSlotDirs
+      supersededSlotDirs,
+      ignoredJournalDirs
     })
+    await finalizeSupersededJournals()
     if (isOverwrite) {
       overwritten += 1
     } else {
@@ -310,6 +386,14 @@ export async function exportAntigravitySlotsToCanonical(options) {
     })
   }
 
+  for (const pendingList of pendingForceSupersedeJournals.values()) {
+    for (const pending of pendingList) {
+      if (!supersededJournalDirs.has(resolve(pending.txDir))) {
+        pushSourceChangedRecoveryError(pending, recoveryState)
+      }
+    }
+  }
+
   // Step 4: Verify no unfinished journals remain and every downgrade handoff is consistent.
   const audit = await auditPostRunConsistency({
     slotRoots,
@@ -320,6 +404,10 @@ export async function exportAntigravitySlotsToCanonical(options) {
     dryRun,
     plannedConvIds,
     existingErrorConvIds,
+    reportedJournalDirs,
+    supersededJournalDirs,
+    reportedHandoffPaths,
+    platform,
     fsOps
   })
   errors.push(...audit.errors)
@@ -335,6 +423,7 @@ export async function exportAntigravitySlotsToCanonical(options) {
     overwritten,
     handedOffIdentical,
     recovered,
+    alreadyHandedOff,
     skipped,
     warnings,
     errors,
@@ -475,7 +564,7 @@ export async function main(argv = process.argv.slice(2)) {
     } else {
       const mode = summary.dryRun ? ' [dry-run]' : ''
       console.log(
-        `Antigravity slot export${mode}: exported=${summary.exported} overwritten=${summary.overwritten} handedOffIdentical=${summary.handedOffIdentical} recovered=${summary.recovered} skipped=${summary.skipped} errors=${summary.errors.length}`
+        `Antigravity slot export${mode}: exported=${summary.exported} overwritten=${summary.overwritten} handedOffIdentical=${summary.handedOffIdentical} recovered=${summary.recovered} alreadyHandedOff=${summary.alreadyHandedOff} skipped=${summary.skipped} errors=${summary.errors.length}`
       )
       for (const warning of summary.warnings) {
         console.warn(`Warning: ${warning}`)

@@ -123,6 +123,12 @@ export async function prepareAntigravityCopySlot(input: {
         .catch(() => new Set<string>())
     : null
   let finalized = false
+  const removePathVerified = async (target: string, recursive = false) => {
+    await fs.rm(target, { recursive, force: true })
+    if (await statSafe(fs.lstat(target))) {
+      throw new Error(`Failed to remove staged Antigravity artifact at ${target}`)
+    }
+  }
   const removeParentCopy = async () => {
     if (!isSafeAntigravityConversationId(input.providerSessionId)) {
       return
@@ -130,14 +136,10 @@ export async function prepareAntigravityCopySlot(input: {
     const base = join(slotDir, 'conversations', `${input.providerSessionId}.db`)
     await Promise.all([
       ...['', '-wal', '-shm', '-journal', '.migrating'].map((s) =>
-        fs.rm(`${base}${s}`, { force: true }).catch(() => undefined)
+        removePathVerified(`${base}${s}`)
       ),
-      fs
-        .rm(join(slotDir, 'annotations', `${input.providerSessionId}.pbtxt`), { force: true })
-        .catch(() => undefined),
-      fs
-        .rm(join(slotDir, 'brain', input.providerSessionId), { recursive: true, force: true })
-        .catch(() => undefined)
+      removePathVerified(join(slotDir, 'annotations', `${input.providerSessionId}.pbtxt`)),
+      removePathVerified(join(slotDir, 'brain', input.providerSessionId), true)
     ])
   }
   const cleanup = async () => {
@@ -148,29 +150,31 @@ export async function prepareAntigravityCopySlot(input: {
     if (finalized) {
       return
     }
+    // Never clear `.orca-copy-in-progress.json` if staged parent artifacts remain unremoved.
+    await removeParentCopy()
     if (!existedBefore) {
+      await Promise.all([
+        removePathVerified(join(slotDir, 'conversations'), true),
+        removePathVerified(join(slotDir, 'annotations'), true),
+        removePathVerified(join(slotDir, 'brain'), true)
+      ])
+      await removeAntigravityCopyInProgressMarker(slotDir)
       await fs.rm(slotDir, { recursive: true, force: true }).catch(() => undefined)
       return
     }
-    await removeParentCopy()
-    await removeAntigravityCopyInProgressMarker(slotDir)
-    if (!existingConvFiles) {
-      return
+    if (existingConvFiles) {
+      const currentFiles = await fs.readdir(join(slotDir, 'conversations')).catch(() => [])
+      const currentAnnotations = await fs.readdir(join(slotDir, 'annotations')).catch(() => [])
+      await Promise.all([
+        ...currentFiles
+          .filter((name) => !existingConvFiles.has(name))
+          .map((name) => removePathVerified(join(slotDir, 'conversations', name))),
+        ...currentAnnotations
+          .filter((name) => !existingAnnotationFiles?.has(name))
+          .map((name) => removePathVerified(join(slotDir, 'annotations', name)))
+      ])
     }
-    const currentFiles = await fs.readdir(join(slotDir, 'conversations')).catch(() => [])
-    const currentAnnotations = await fs.readdir(join(slotDir, 'annotations')).catch(() => [])
-    await Promise.all([
-      ...currentFiles
-        .filter((name) => !existingConvFiles.has(name))
-        .map((name) =>
-          fs.rm(join(slotDir, 'conversations', name), { force: true }).catch(() => undefined)
-        ),
-      ...currentAnnotations
-        .filter((name) => !existingAnnotationFiles?.has(name))
-        .map((name) =>
-          fs.rm(join(slotDir, 'annotations', name), { force: true }).catch(() => undefined)
-        )
-    ])
+    await removeAntigravityCopyInProgressMarker(slotDir)
   }
   try {
     if (input.targetSessionId) {

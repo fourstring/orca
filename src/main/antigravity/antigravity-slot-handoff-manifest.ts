@@ -2,7 +2,7 @@
 
 import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { copyPath } from '../../shared/copy-path'
 import {
   type AntigravityContentFingerprint,
@@ -13,15 +13,22 @@ export const ANTIGRAVITY_DOWNGRADE_HANDOFFS_DIR = '.orca-downgrade-handoffs'
 export const ANTIGRAVITY_RETIRED_HANDOFFS_DIR = '.orca-retired-handoffs'
 export const ANTIGRAVITY_MIGRATION_QUARANTINE_DIR = 'quarantine'
 
+export type AntigravityDowngradeHandoffState = 'handed-off-to-canonical' | 'superseded-by-sibling'
+
 export type AntigravityDowngradeHandoffManifest = {
   version: 1
-  state: 'handed-off-to-canonical'
+  state: AntigravityDowngradeHandoffState
   conversationId: string
   canonicalAppDataDir: string
   slotDir: string
   handedOffAt: string
   retiredArchiveDir: string
   exportedFingerprint: AntigravityContentFingerprint
+  handoffGroupId?: string
+  primarySlotDir?: string
+  relatedSlotDirs?: string[]
+  consumedAt?: string
+  consumedBySlotDir?: string
 }
 
 const hasFsCode = (error: unknown, ...codes: readonly string[]): boolean =>
@@ -73,6 +80,35 @@ function parseContentFingerprint(value: unknown): AntigravityContentFingerprint 
   }
 }
 
+export const sameAntigravityResolvedPath = (
+  a: string,
+  b: string,
+  plat: NodeJS.Platform = process.platform
+): boolean =>
+  plat === 'win32'
+    ? resolve(a).toLowerCase() === resolve(b).toLowerCase()
+    : resolve(a) === resolve(b)
+
+function parseOptionalNonEmptyString(value: unknown): string | undefined | null {
+  if (value === undefined) {
+    return undefined
+  }
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+function parseOptionalSlotDirList(value: unknown): string[] | undefined | null {
+  if (value === undefined) {
+    return undefined
+  }
+  if (
+    !Array.isArray(value) ||
+    !value.every((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+  ) {
+    return null
+  }
+  return value.map((entry) => resolve(entry))
+}
+
 export async function readAntigravityDowngradeHandoffStrict(
   slotDir: string,
   convId: string
@@ -96,29 +132,71 @@ export async function readAntigravityDowngradeHandoffStrict(
     })
   }
   const fingerprint = isRecord(parsed) ? parseContentFingerprint(parsed.exportedFingerprint) : null
+  const state =
+    isRecord(parsed) &&
+    (parsed.state === 'handed-off-to-canonical' || parsed.state === 'superseded-by-sibling')
+      ? parsed.state
+      : null
+  const handoffGroupId = isRecord(parsed)
+    ? parseOptionalNonEmptyString(parsed.handoffGroupId)
+    : null
+  const primarySlotDir = isRecord(parsed)
+    ? parseOptionalNonEmptyString(parsed.primarySlotDir)
+    : null
+  const relatedSlotDirs = isRecord(parsed) ? parseOptionalSlotDirList(parsed.relatedSlotDirs) : null
+  const consumedAt = isRecord(parsed) ? parseOptionalNonEmptyString(parsed.consumedAt) : null
+  const consumedBySlotDir = isRecord(parsed)
+    ? parseOptionalNonEmptyString(parsed.consumedBySlotDir)
+    : null
   if (
     !isRecord(parsed) ||
     parsed.version !== 1 ||
-    parsed.state !== 'handed-off-to-canonical' ||
+    !state ||
     parsed.conversationId !== convId ||
     typeof parsed.canonicalAppDataDir !== 'string' ||
     !parsed.canonicalAppDataDir ||
     typeof parsed.slotDir !== 'string' ||
+    !parsed.slotDir ||
     typeof parsed.handedOffAt !== 'string' ||
     typeof parsed.retiredArchiveDir !== 'string' ||
-    !fingerprint
+    !fingerprint ||
+    handoffGroupId === null ||
+    primarySlotDir === null ||
+    relatedSlotDirs === null ||
+    consumedAt === null ||
+    consumedBySlotDir === null
   ) {
     throw new Error(`Malformed Antigravity downgrade handoff manifest at ${filePath}`)
   }
+  const resolvedSlotDir = resolve(parsed.slotDir)
+  if (state === 'superseded-by-sibling') {
+    if (
+      !handoffGroupId ||
+      !consumedAt ||
+      !consumedBySlotDir ||
+      !relatedSlotDirs ||
+      relatedSlotDirs.length < 2 ||
+      sameAntigravityResolvedPath(consumedBySlotDir, resolvedSlotDir) ||
+      !relatedSlotDirs.some((dir) => sameAntigravityResolvedPath(dir, resolvedSlotDir)) ||
+      !relatedSlotDirs.some((dir) => sameAntigravityResolvedPath(dir, consumedBySlotDir))
+    ) {
+      throw new Error(`Malformed Antigravity downgrade handoff manifest at ${filePath}`)
+    }
+  }
   return {
     version: 1,
-    state: 'handed-off-to-canonical',
+    state,
     conversationId: convId,
     canonicalAppDataDir: parsed.canonicalAppDataDir,
     slotDir: parsed.slotDir,
     handedOffAt: parsed.handedOffAt,
     retiredArchiveDir: parsed.retiredArchiveDir,
-    exportedFingerprint: fingerprint
+    exportedFingerprint: fingerprint,
+    ...(handoffGroupId !== undefined ? { handoffGroupId } : {}),
+    ...(primarySlotDir !== undefined ? { primarySlotDir: resolve(primarySlotDir) } : {}),
+    ...(relatedSlotDirs !== undefined ? { relatedSlotDirs } : {}),
+    ...(consumedAt !== undefined ? { consumedAt } : {}),
+    ...(consumedBySlotDir !== undefined ? { consumedBySlotDir: resolve(consumedBySlotDir) } : {})
   }
 }
 

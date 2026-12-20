@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 export const DB_SUFFIXES = ['', '-wal', '-shm', '-journal']
+export const RETIRE_DB_SUFFIXES = [...DB_SUFFIXES, '.migrating']
 export const CONTENT_DB_SUFFIXES = ['', '-wal', '-journal']
 export const SAFE_CONV_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/
 export const SLOT_ORIGIN_FILE = '.orca-slot-origin.json'
@@ -29,6 +30,42 @@ export const compareCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
 export const isRecord = (value) =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
+
+export const sameResolvedPath = (a, b, platform = process.platform) =>
+  platform === 'win32'
+    ? resolve(a).toLowerCase() === resolve(b).toLowerCase()
+    : resolve(a) === resolve(b)
+
+/** Excludes child brain IDs that belong to an independent conversation DB or handoff in slot/canonical. */
+export async function filterOwnedChildBrainIds(
+  childIds,
+  { slotDir = null, canonicalDir = null, fsOps }
+) {
+  const owned = []
+  for (const childId of childIds) {
+    const probes = []
+    if (slotDir) {
+      probes.push(
+        join(slotDir, 'conversations', `${childId}.db`),
+        join(slotDir, DOWNGRADE_HANDOFFS_DIR, `${childId}.json`)
+      )
+    }
+    if (canonicalDir) {
+      probes.push(join(canonicalDir, 'conversations', `${childId}.db`))
+    }
+    let independent = false
+    for (const probePath of probes) {
+      if (await statSafe(fsOps.lstat(probePath))) {
+        independent = true
+        break
+      }
+    }
+    if (!independent) {
+      owned.push(childId)
+    }
+  }
+  return owned
+}
 
 export function createDefaultFsOps() {
   return {
@@ -162,10 +199,18 @@ export async function captureStoreContentFingerprint(
   storeDir,
   convId,
   fsOps,
-  explicitChildIds = []
+  explicitChildIds = [],
+  { excludeIndependentInDirs = null } = {}
 ) {
   const discovered = await collectChildBrainIdsStrict(join(storeDir, 'brain'), convId, fsOps)
-  const allChildIds = [...new Set([...discovered, ...explicitChildIds])].sort(compareCodePoint)
+  const combined = [...new Set([...discovered, ...explicitChildIds])].sort(compareCodePoint)
+  const allChildIds = excludeIndependentInDirs
+    ? await filterOwnedChildBrainIds(combined, {
+        slotDir: excludeIndependentInDirs.slotDir ?? null,
+        canonicalDir: excludeIndependentInDirs.canonicalDir ?? null,
+        fsOps
+      })
+    : combined
   const [dbSnap, brainSnap, annotationSnap] = await Promise.all([
     fingerprintDbFiles(storeDir, convId, fsOps, CONTENT_DB_SUFFIXES),
     fingerprintTreeStrict(join(storeDir, 'brain', convId), fsOps),
@@ -384,75 +429,6 @@ export async function readCopyInProgressSourceId(slotDir, fsOps) {
     return null
   }
   return check.sourceConversationId ?? '*'
-}
-
-function parseContentFingerprintStrict(value) {
-  if (!isRecord(value)) {
-    return null
-  }
-  if (
-    typeof value.dbSnap !== 'string' ||
-    (typeof value.brainSnap !== 'string' && value.brainSnap !== null) ||
-    (typeof value.annotationSnap !== 'string' && value.annotationSnap !== null) ||
-    !isRecord(value.childBrainSnaps)
-  ) {
-    return null
-  }
-  const childBrainSnaps = {}
-  for (const [key, entry] of Object.entries(value.childBrainSnaps)) {
-    if (!isSafeConversationId(key) || (typeof entry !== 'string' && entry !== null)) {
-      return null
-    }
-    childBrainSnaps[key] = entry
-  }
-  return {
-    dbSnap: value.dbSnap,
-    brainSnap: value.brainSnap,
-    childBrainSnaps,
-    annotationSnap: value.annotationSnap
-  }
-}
-
-export async function readDowngradeHandoffStrict(filePath, expectedConvId, fsOps) {
-  const raw = await fsOps.readFile(filePath, 'utf8')
-  let parsed
-  try {
-    parsed = JSON.parse(raw)
-  } catch (error) {
-    throw new Error(`Malformed downgrade handoff manifest at ${filePath}`, { cause: error })
-  }
-  const exportedFingerprint = isRecord(parsed)
-    ? parseContentFingerprintStrict(parsed.exportedFingerprint)
-    : null
-  const convIdMatches = expectedConvId
-    ? parsed?.conversationId === expectedConvId
-    : isSafeConversationId(parsed?.conversationId)
-  if (
-    !isRecord(parsed) ||
-    parsed.version !== 1 ||
-    parsed.state !== 'handed-off-to-canonical' ||
-    !convIdMatches ||
-    typeof parsed.canonicalAppDataDir !== 'string' ||
-    !parsed.canonicalAppDataDir ||
-    typeof parsed.slotDir !== 'string' ||
-    !parsed.slotDir ||
-    typeof parsed.handedOffAt !== 'string' ||
-    typeof parsed.retiredArchiveDir !== 'string' ||
-    !parsed.retiredArchiveDir ||
-    !exportedFingerprint
-  ) {
-    throw new Error(`Invalid downgrade handoff manifest schema at ${filePath}`)
-  }
-  return {
-    version: 1,
-    state: 'handed-off-to-canonical',
-    conversationId: parsed.conversationId,
-    canonicalAppDataDir: resolve(parsed.canonicalAppDataDir),
-    slotDir: resolve(parsed.slotDir),
-    handedOffAt: parsed.handedOffAt,
-    retiredArchiveDir: resolve(parsed.retiredArchiveDir),
-    exportedFingerprint
-  }
 }
 
 export async function findActiveSlotArtifacts(slotDir, convId, fsOps, childIds = []) {

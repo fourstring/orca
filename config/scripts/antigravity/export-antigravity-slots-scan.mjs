@@ -185,7 +185,12 @@ export async function scanEligibleSlotCandidates({
           continue
         }
 
-        const fingerprint = await captureStoreContentFingerprint(slotDir, convId, fsOps)
+        const fingerprint = await captureStoreContentFingerprint(slotDir, convId, fsOps, [], {
+          excludeIndependentInDirs: {
+            slotDir: resolve(slotDir),
+            canonicalDir: targetCanonicalDir
+          }
+        })
         const list = candidatesByConv.get(convId) ?? []
         list.push({
           convId,

@@ -17,15 +17,16 @@ import {
   contentFingerprintsEqual,
   createDefaultFsOps,
   describeFingerprintDiff,
+  filterOwnedChildBrainIds,
   fingerprintTreeStrict,
-  hasCode,
   hashFileSha256,
   statSafe,
   validateSqliteDatabase
 } from './export-antigravity-slots-fingerprint.mjs'
+import { captureSlotSourceManifest, writeJsonAtomic } from './export-antigravity-slots-handoff.mjs'
 import {
   completeCanonicalPublishedRetirement,
-  writeJsonAtomic
+  inspectUnfinishedExportJournals
 } from './export-antigravity-slots-recovery.mjs'
 
 export { DOWNGRADE_HANDOFFS_DIR, SLOT_ORIGIN_FILE, createDefaultFsOps }
@@ -156,62 +157,6 @@ export async function rollbackExportTransaction(txDir, journal, platform, fsOps)
   await fsOps.rm(txDir, { recursive: true, force: true })
 }
 
-/** Recovers any incomplete prior canonical export journals: rolls back `committing`, forward-completes `canonical-published-retiring`. */
-export async function recoverInterruptedExportJournals(canonicalDir, platform, fsOps) {
-  const resolvedHome = resolve(canonicalDir)
-  const journalsRoot = join(resolvedHome, EXPORT_JOURNALS_DIR)
-  const entries = (
-    await fsOps
-      .readdir(journalsRoot, { withFileTypes: true })
-      .catch((error) => (hasCode(error, 'ENOENT', 'ENOTDIR') ? [] : Promise.reject(error)))
-  ).sort((a, b) => compareCodePoint(a.name, b.name))
-  const recovered = []
-  for (const entry of entries) {
-    if (!entry.isDirectory()) {
-      continue
-    }
-    const txDir = join(journalsRoot, entry.name)
-    const journalPath = join(txDir, 'journal.json')
-    const raw = await fsOps
-      .readFile(journalPath, 'utf8')
-      .catch((error) => (hasCode(error, 'ENOENT', 'ENOTDIR') ? null : Promise.reject(error)))
-    if (raw === null) {
-      await fsOps.rm(txDir, { recursive: true, force: true }).catch(() => undefined)
-      continue
-    }
-    let journal
-    try {
-      journal = JSON.parse(raw)
-    } catch (error) {
-      throw new Error(`Corrupt export journal at ${journalPath}; manual recovery required`, {
-        cause: error
-      })
-    }
-    if (journal.phase === 'committing') {
-      await rollbackExportTransaction(txDir, journal, platform, fsOps)
-      recovered.push({
-        action: 'rolled-back',
-        conversationId: journal.conversationId,
-        canonicalDir: resolvedHome,
-        slotDir: typeof journal.slotDir === 'string' ? resolve(journal.slotDir) : null
-      })
-    } else if (journal.phase === 'canonical-published-retiring') {
-      const completed = await completeCanonicalPublishedRetirement(
-        txDir,
-        journalPath,
-        journal,
-        fsOps
-      )
-      recovered.push({ action: 'completed-retirement', ...completed })
-    } else if (journal.phase === 'prepared' || journal.phase === 'committed') {
-      await fsOps.rm(txDir, { recursive: true, force: true })
-    } else {
-      throw new Error(`Unknown export journal phase "${String(journal.phase)}" at ${journalPath}`)
-    }
-  }
-  return recovered
-}
-
 async function verifyAllSlotsStable(allSlotDirs, convId, childIdsBySlot, beforeBySlot, fsOps) {
   for (const dir of allSlotDirs) {
     const after = await captureStoreStabilityStamp(dir, convId, fsOps, childIdsBySlot.get(dir))
@@ -303,11 +248,23 @@ export async function executeTransactionalCanonicalExport({
   mode = 'publish',
   wasOverwrite = false,
   extraRetireSlotDirs = [],
-  supersededSlotDirs = []
+  supersededSlotDirs = [],
+  ignoredJournalDirs = new Set()
 }) {
   const primarySlotDir = resolve(slotDir)
   const resolvedCanonicalDir = resolve(canonicalDir)
-  await recoverInterruptedExportJournals(resolvedCanonicalDir, platform, fsOps)
+  const blockingJournals = (
+    await inspectUnfinishedExportJournals(resolvedCanonicalDir, fsOps)
+  ).filter(
+    (entry) =>
+      !ignoredJournalDirs.has(resolve(entry.txDir)) &&
+      (entry.conversationId === convId || entry.conversationId === null)
+  )
+  if (blockingJournals.length > 0) {
+    throw new Error(
+      `Refusing export for ${convId}: unfinished export journal (${blockingJournals[0].phase}) exists in ${resolvedCanonicalDir} (${blockingJournals[0].txDir})`
+    )
+  }
 
   const allRetireSlotDirs = [
     ...new Set([
@@ -327,28 +284,51 @@ export async function executeTransactionalCanonicalExport({
 
   const childIdsBySlot = new Map()
   for (const dir of allRetireSlotDirs) {
-    childIdsBySlot.set(dir, await collectChildBrainIdsStrict(join(dir, 'brain'), convId, fsOps))
+    const rawIds = await collectChildBrainIdsStrict(join(dir, 'brain'), convId, fsOps)
+    childIdsBySlot.set(
+      dir,
+      await filterOwnedChildBrainIds(rawIds, {
+        slotDir: dir,
+        canonicalDir: resolvedCanonicalDir,
+        fsOps
+      })
+    )
   }
   const slotChildIds = childIdsBySlot.get(primarySlotDir)
-  const canonChildIds = await collectChildBrainIdsStrict(
+  const rawCanonChildIds = await collectChildBrainIdsStrict(
     join(resolvedCanonicalDir, 'brain'),
     convId,
     fsOps
   )
+  const canonChildIds = await filterOwnedChildBrainIds(rawCanonChildIds, {
+    slotDir: primarySlotDir,
+    canonicalDir: resolvedCanonicalDir,
+    fsOps
+  })
   const allChildIds = [...new Set([...slotChildIds, ...canonChildIds])].sort(compareCodePoint)
 
   const srcStabilityBeforeBySlot = new Map()
+  const sourceManifestBySlot = new Map()
   for (const dir of allRetireSlotDirs) {
     srcStabilityBeforeBySlot.set(
       dir,
       await captureStoreStabilityStamp(dir, convId, fsOps, childIdsBySlot.get(dir))
     )
+    sourceManifestBySlot.set(
+      dir,
+      await captureSlotSourceManifest(dir, convId, fsOps, childIdsBySlot.get(dir))
+    )
+  }
+  const excludeIndependentInDirs = {
+    slotDir: primarySlotDir,
+    canonicalDir: resolvedCanonicalDir
   }
   const srcFingerprint = await captureStoreContentFingerprint(
     primarySlotDir,
     convId,
     fsOps,
-    slotChildIds
+    slotChildIds,
+    { excludeIndependentInDirs }
   )
   for (const extraDir of extraRetireSlotDirs.map((dir) => resolve(dir))) {
     if (extraDir === primarySlotDir) {
@@ -358,7 +338,8 @@ export async function executeTransactionalCanonicalExport({
       extraDir,
       convId,
       fsOps,
-      childIdsBySlot.get(extraDir)
+      childIdsBySlot.get(extraDir),
+      { excludeIndependentInDirs: { slotDir: extraDir, canonicalDir: resolvedCanonicalDir } }
     )
     if (!contentFingerprintsEqual(extraFp, srcFingerprint)) {
       throw new Error(
@@ -459,6 +440,7 @@ export async function executeTransactionalCanonicalExport({
         wasOverwrite,
         conversationId: convId,
         slotDir: primarySlotDir,
+        retireSlotDirs: allRetireSlotDirs,
         canonicalDir: resolvedCanonicalDir,
         createdAt: new Date().toISOString(),
         targets
@@ -486,7 +468,8 @@ export async function executeTransactionalCanonicalExport({
         resolvedCanonicalDir,
         convId,
         fsOps,
-        slotChildIds
+        slotChildIds,
+        { excludeIndependentInDirs }
       )
       if (!contentFingerprintsEqual(publishedFingerprint, srcFingerprint)) {
         const diffs = describeFingerprintDiff(publishedFingerprint, srcFingerprint)
@@ -500,7 +483,8 @@ export async function executeTransactionalCanonicalExport({
         resolvedCanonicalDir,
         convId,
         fsOps,
-        allChildIds
+        allChildIds,
+        { excludeIndependentInDirs }
       )
       if (!contentFingerprintsEqual(canonFingerprint, srcFingerprint)) {
         const diffs = describeFingerprintDiff(canonFingerprint, srcFingerprint)
@@ -533,6 +517,7 @@ export async function executeTransactionalCanonicalExport({
         wasOverwrite: false,
         conversationId: convId,
         slotDir: primarySlotDir,
+        retireSlotDirs: allRetireSlotDirs,
         canonicalDir: resolvedCanonicalDir,
         createdAt: new Date().toISOString(),
         targets: []
@@ -545,6 +530,7 @@ export async function executeTransactionalCanonicalExport({
 
     // Durable transition into forward-completable retirement: canonical is verified on disk and will NEVER be rolled back past this point.
     const handedOffAt = new Date().toISOString()
+    const handoffGroupId = randomUUID()
     const retireSlots = allRetireSlotDirs.map((dir, index) => ({
       slotDir: dir,
       retiredArchiveDir: join(
@@ -553,7 +539,8 @@ export async function executeTransactionalCanonicalExport({
         `${convId}-${Date.now()}-${randomUUID().slice(0, 8)}${index > 0 ? `-${index}` : ''}`
       ),
       handoffPath: join(dir, DOWNGRADE_HANDOFFS_DIR, `${convId}.json`),
-      childBrainIds: childIdsBySlot.get(dir) ?? []
+      childBrainIds: childIdsBySlot.get(dir) ?? [],
+      sourceManifest: sourceManifestBySlot.get(dir)
     }))
     const retiringJournal = {
       ...journal,
@@ -561,6 +548,7 @@ export async function executeTransactionalCanonicalExport({
       mode,
       wasOverwrite,
       handedOffAt,
+      handoffGroupId,
       expectedFingerprint: srcFingerprint,
       childBrainIds: slotChildIds,
       brainCopied,
@@ -573,7 +561,8 @@ export async function executeTransactionalCanonicalExport({
     phase = 'canonical-published-retiring'
 
     return await completeCanonicalPublishedRetirement(txDir, journalPath, journal, fsOps, {
-      skipCanonicalReverify: true
+      skipCanonicalReverify: true,
+      platform
     })
   } catch (error) {
     if (phase === 'committing' && journal) {

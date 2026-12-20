@@ -1,11 +1,10 @@
-// Home discovery, forward-completable post-publish retirement, journal inspection, and consistency auditing.
+// Scope-authorized journal recovery, post-publish retirement completion, and journal inspection.
 
 import { randomUUID } from 'node:crypto'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
-  DB_SUFFIXES,
-  DOWNGRADE_HANDOFFS_DIR,
   EXPORT_JOURNALS_DIR,
+  RETIRE_DB_SUFFIXES,
   captureStoreContentFingerprint,
   compareCodePoint,
   contentFingerprintsEqual,
@@ -15,26 +14,85 @@ import {
   hasCode,
   hashFileSha256,
   isSafeConversationId,
-  isTemporarySlotFolderName,
-  readDowngradeHandoffStrict,
-  readSlotOriginStrict,
+  sameResolvedPath,
   statSafe,
   validateSqliteDatabase
 } from './export-antigravity-slots-fingerprint.mjs'
+import {
+  hasAnyArchivedFilesInRetireSlots,
+  readDowngradeHandoffStrict,
+  verifyRetireSlotsMatchSourceManifest,
+  writeJsonAtomic
+} from './export-antigravity-slots-handoff.mjs'
 
-export async function writeJsonAtomic(filePath, payload, fsOps) {
-  await fsOps.mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
-  const tmpPath = `${filePath}.${process.pid}-${randomUUID()}.tmp`
-  try {
-    await fsOps.writeFile(tmpPath, JSON.stringify(payload, null, 2), {
-      encoding: 'utf8',
-      flag: 'wx',
-      mode: 0o600
-    })
-    await fsOps.rename(tmpPath, filePath)
-  } catch (error) {
-    await fsOps.rm(tmpPath, { force: true }).catch(() => undefined)
-    throw error
+export function isSlotDirWithinRoots(slotDir, slotRoots, platform = process.platform) {
+  if (
+    typeof slotDir !== 'string' ||
+    !slotDir ||
+    !Array.isArray(slotRoots) ||
+    slotRoots.length === 0
+  ) {
+    return false
+  }
+  const norm = (p) => (platform === 'win32' ? resolve(p).toLowerCase() : resolve(p))
+  const target = norm(slotDir)
+  return slotRoots.some((root) => {
+    const rel = relative(norm(root), target)
+    return (
+      rel !== '' &&
+      rel !== '..' &&
+      !rel.startsWith(`..${sep}`) &&
+      !rel.startsWith('../') &&
+      !isAbsolute(rel)
+    )
+  })
+}
+
+export function extractJournalSlotDirs(journal) {
+  const dirs = new Set()
+  if (Array.isArray(journal?.retireSlots)) {
+    for (const entry of journal.retireSlots) {
+      if (typeof entry?.slotDir === 'string' && entry.slotDir) {
+        dirs.add(resolve(entry.slotDir))
+      }
+    }
+  }
+  if (Array.isArray(journal?.retireSlotDirs)) {
+    for (const dir of journal.retireSlotDirs) {
+      if (typeof dir === 'string' && dir) {
+        dirs.add(resolve(dir))
+      }
+    }
+  }
+  if (typeof journal?.slotDir === 'string' && journal.slotDir) {
+    dirs.add(resolve(journal.slotDir))
+  }
+  return [...dirs].sort(compareCodePoint)
+}
+
+/** Authorizes recovery ONLY when conversationId matches filterIds (if any) AND ALL slotDirs lie within active slotRoots. */
+export function evaluateJournalScope(
+  journal,
+  { slotRoots, filterIds = null, platform = process.platform }
+) {
+  const convId = typeof journal?.conversationId === 'string' ? journal.conversationId : null
+  const slotDirs = extractJournalSlotDirs(journal)
+  const idInScope = !filterIds || (convId !== null && filterIds.has(convId))
+  const allSlotsInScope =
+    slotDirs.length > 0 && slotDirs.every((dir) => isSlotDirWithinRoots(dir, slotRoots, platform))
+  const outOfScopeReasons = []
+  if (!allSlotsInScope) {
+    outOfScopeReasons.push('slot-root')
+  }
+  if (!idInScope) {
+    outOfScopeReasons.push('conversation-id')
+  }
+  return {
+    inScope: idInScope && allSlotsInScope,
+    idInScope,
+    allSlotsInScope,
+    outOfScopeReasons,
+    slotDirs
   }
 }
 
@@ -79,7 +137,7 @@ export async function retireExportedSlotFiles(slotDir, convId, retiredDir, fsOps
     }
     await fsOps.rename(src, `${dst}.extra-${process.pid}-${randomUUID().slice(0, 8)}`)
   }
-  for (const sfx of [...DB_SUFFIXES, '.migrating']) {
+  for (const sfx of RETIRE_DB_SUFFIXES) {
     await moveIfPresent(
       join(slotDir, 'conversations', `${convId}.db${sfx}`),
       join('conversations', `${convId}.db${sfx}`)
@@ -95,13 +153,65 @@ export async function retireExportedSlotFiles(slotDir, convId, retiredDir, fsOps
   }
 }
 
-/** Completes a durable `canonical-published-retiring` journal forward-idempotently without rolling back canonical. */
+export async function verifyPublishedCanonicalMatchesJournal(
+  journal,
+  fsOps,
+  { validateSqlite = true } = {}
+) {
+  const convId = journal.conversationId
+  const canonicalDir = resolve(journal.canonicalDir)
+  const primarySlotDir =
+    typeof journal.slotDir === 'string'
+      ? resolve(journal.slotDir)
+      : Array.isArray(journal.retireSlots) && journal.retireSlots[0]?.slotDir
+        ? resolve(journal.retireSlots[0].slotDir)
+        : null
+  const childIds = Array.isArray(journal.childBrainIds)
+    ? journal.childBrainIds
+    : Object.keys(journal.expectedFingerprint?.childBrainSnaps ?? {})
+  const canonDbStat = await statSafe(
+    fsOps.lstat(join(canonicalDir, 'conversations', `${convId}.db`))
+  )
+  if (
+    !canonDbStat ||
+    canonDbStat.isSymbolicLink() ||
+    !canonDbStat.isFile() ||
+    canonDbStat.size === 0
+  ) {
+    return { ok: false, diffs: ['db:missing'], reason: 'canonical-db-missing' }
+  }
+  if (validateSqlite) {
+    try {
+      await validateSqliteDatabase(canonicalDir, convId, fsOps)
+    } catch (error) {
+      return {
+        ok: false,
+        diffs: ['db:sqlite-invalid'],
+        reason: error instanceof Error ? error.message : String(error)
+      }
+    }
+  }
+  const publishedFingerprint = await captureStoreContentFingerprint(
+    canonicalDir,
+    convId,
+    fsOps,
+    childIds,
+    { excludeIndependentInDirs: { slotDir: primarySlotDir, canonicalDir } }
+  )
+  if (!contentFingerprintsEqual(publishedFingerprint, journal.expectedFingerprint)) {
+    const diffs = describeFingerprintDiff(publishedFingerprint, journal.expectedFingerprint)
+    return { ok: false, diffs, reason: `canonical-fingerprint-mismatch (${diffs.join(', ')})` }
+  }
+  return { ok: true, diffs: [] }
+}
+
+/** Completes a durable `canonical-published-retiring` journal forward-idempotently after verifying canonical AND source manifests. */
 export async function completeCanonicalPublishedRetirement(
   txDir,
   journalPath,
   journal,
   fsOps,
-  { skipCanonicalReverify = false } = {}
+  { skipCanonicalReverify = false, platform = process.platform } = {}
 ) {
   const convId = journal.conversationId
   const canonicalDir = resolve(journal.canonicalDir)
@@ -126,22 +236,38 @@ export async function completeCanonicalPublishedRetirement(
       throw new Error(`Canonical DB missing before retirement completion for ${convId}`)
     }
   } else {
-    await validateSqliteDatabase(canonicalDir, convId, fsOps)
-    const publishedFingerprint = await captureStoreContentFingerprint(
-      canonicalDir,
-      convId,
-      fsOps,
-      childIds
-    )
-    if (!contentFingerprintsEqual(publishedFingerprint, journal.expectedFingerprint)) {
-      const diffs = describeFingerprintDiff(publishedFingerprint, journal.expectedFingerprint)
-      throw new Error(
-        `Cannot complete retirement for ${convId}: canonical store ${canonicalDir} no longer matches published fingerprint (${diffs.join(', ')})`
+    const canonCheck = await verifyPublishedCanonicalMatchesJournal(journal, fsOps, {
+      validateSqlite: true
+    })
+    if (!canonCheck.ok) {
+      const err = new Error(
+        `Cannot complete retirement for ${convId}: canonical store ${canonicalDir} no longer matches published fingerprint (${canonCheck.diffs.join(', ')})`
       )
+      err.code = 'RECOVERY_CANONICAL_CHANGED'
+      err.diffs = canonCheck.diffs
+      throw err
     }
   }
 
+  const sourceCheck = await verifyRetireSlotsMatchSourceManifest(journal, fsOps)
+  if (!sourceCheck.ok) {
+    const err = new Error(
+      `Refusing to retire ${convId}: source slot(s) changed since canonical publication (${sourceCheck.diffs.join(', ')}); both active slot and canonical preserved.`
+    )
+    err.code = 'RECOVERY_SOURCE_CHANGED'
+    err.diffs = sourceCheck.diffs
+    err.changedSlots = sourceCheck.changedSlots
+    throw err
+  }
+
   const handedOffAt = journal.handedOffAt ?? journal.createdAt ?? new Date().toISOString()
+  const primarySlotDir = resolve(journal.slotDir ?? retireSlots[0].slotDir)
+  const relatedSlotDirs = retireSlots.map((entry) => resolve(entry.slotDir))
+  const handoffGroupId =
+    typeof journal.handoffGroupId === 'string' && journal.handoffGroupId
+      ? journal.handoffGroupId
+      : randomUUID()
+
   for (const entry of retireSlots) {
     const slotDir = resolve(entry.slotDir)
     const retiredArchiveDir = resolve(entry.retiredArchiveDir)
@@ -155,7 +281,10 @@ export async function completeCanonicalPublishedRetirement(
       slotDir,
       handedOffAt,
       retiredArchiveDir,
-      exportedFingerprint: journal.expectedFingerprint
+      exportedFingerprint: journal.expectedFingerprint,
+      handoffGroupId,
+      primarySlotDir,
+      relatedSlotDirs
     }
     await writeJsonAtomic(handoffPath, handoffManifest, fsOps)
     await retireExportedSlotFiles(slotDir, convId, retiredArchiveDir, fsOps, slotChildIds)
@@ -166,9 +295,10 @@ export async function completeCanonicalPublishedRetirement(
         `Incomplete slot retirement for ${convId} in ${slotDir}; active artifacts remain: ${remaining.join(', ')}`
       )
     }
-    const verifiedHandoff = await readDowngradeHandoffStrict(handoffPath, convId, fsOps)
+    const verifiedHandoff = await readDowngradeHandoffStrict(handoffPath, convId, fsOps, platform)
     if (
-      verifiedHandoff.canonicalAppDataDir !== canonicalDir ||
+      verifiedHandoff.state !== 'handed-off-to-canonical' ||
+      !sameResolvedPath(verifiedHandoff.canonicalAppDataDir, canonicalDir, platform) ||
       !contentFingerprintsEqual(verifiedHandoff.exportedFingerprint, journal.expectedFingerprint)
     ) {
       throw new Error(`Handoff verification mismatch for ${convId} at ${handoffPath}`)
@@ -181,7 +311,7 @@ export async function completeCanonicalPublishedRetirement(
 
   return {
     conversationId: convId,
-    slotDir: resolve(journal.slotDir ?? retireSlots[0].slotDir),
+    slotDir: primarySlotDir,
     canonicalDir,
     mode: journal.mode === 'handoff-identical' ? 'handoff-identical' : 'publish',
     wasOverwrite: Boolean(journal.wasOverwrite),
@@ -190,77 +320,11 @@ export async function completeCanonicalPublishedRetirement(
     annotationCopied: Boolean(journal.annotationCopied),
     handoffPath: resolve(retireSlots[0].handoffPath),
     retiredArchiveDir: resolve(retireSlots[0].retiredArchiveDir),
-    retiredSlotDirs: retireSlots.map((entry) => resolve(entry.slotDir)),
+    retiredSlotDirs: relatedSlotDirs,
     handoffPaths: retireSlots.map((entry) => resolve(entry.handoffPath)),
+    handoffGroupId,
     exportedFingerprint: journal.expectedFingerprint
   }
-}
-
-/** Discovers all relevant canonical homes from slot origins, downgrade handoffs, and explicit roots BEFORE scanning active DBs. */
-export async function discoverRelevantCanonicalHomes({
-  slotRoots,
-  explicitCanonicalDir = null,
-  extraCanonicalDirs = [],
-  allowMissingSlotRoots = false,
-  fsOps
-}) {
-  const homes = new Set()
-  if (explicitCanonicalDir) {
-    homes.add(resolve(explicitCanonicalDir))
-  }
-  for (const extraDir of extraCanonicalDirs) {
-    const resolvedExtra = resolve(extraDir)
-    const st = await statSafe(fsOps.lstat(resolvedExtra))
-    if (st && !st.isSymbolicLink() && st.isDirectory()) {
-      homes.add(resolvedExtra)
-    }
-  }
-
-  for (const root of slotRoots) {
-    let slotEntries
-    try {
-      slotEntries = await fsOps.readdir(root, { withFileTypes: true })
-    } catch (error) {
-      if (allowMissingSlotRoots && hasCode(error, 'ENOENT', 'ENOTDIR')) {
-        continue
-      }
-      throw new Error(
-        `Cannot read Antigravity slot root ${root}: ${error instanceof Error ? error.message : String(error)}`,
-        { cause: error }
-      )
-    }
-    for (const slotEntry of slotEntries) {
-      if (!slotEntry.isDirectory() || isTemporarySlotFolderName(slotEntry.name)) {
-        continue
-      }
-      const slotDir = join(root, slotEntry.name)
-      if (explicitCanonicalDir && resolve(slotDir) === explicitCanonicalDir) {
-        continue
-      }
-      const origin = await readSlotOriginStrict(slotDir, fsOps)
-      if (origin) {
-        homes.add(origin.canonicalAppDataDir)
-      }
-      const handoffsDir = join(slotDir, DOWNGRADE_HANDOFFS_DIR)
-      const handoffEntries = await fsOps
-        .readdir(handoffsDir, { withFileTypes: true })
-        .catch((error) => (hasCode(error, 'ENOENT', 'ENOTDIR') ? [] : Promise.reject(error)))
-      for (const entry of handoffEntries) {
-        if (!entry.isFile() || !entry.name.endsWith('.json')) {
-          continue
-        }
-        const filePath = join(handoffsDir, entry.name)
-        try {
-          const parsed = await readDowngradeHandoffStrict(filePath, null, fsOps)
-          homes.add(parsed.canonicalAppDataDir)
-        } catch {
-          // Malformed handoffs are reported explicitly by auditPostRunConsistency without blocking recovery of other homes.
-        }
-      }
-    }
-  }
-
-  return [...homes].sort(compareCodePoint)
 }
 
 /** Read-only inspection for unfinished or corrupt export journals in one canonical home. */
@@ -292,10 +356,13 @@ export async function inspectUnfinishedExportJournals(canonicalDir, fsOps) {
     } catch {
       unfinished.push({
         txDir,
+        journalPath,
         canonicalDir: resolvedHome,
         conversationId: null,
         slotDir: null,
-        phase: 'corrupt'
+        slotDirs: [],
+        phase: 'corrupt',
+        journal: null
       })
       continue
     }
@@ -306,153 +373,203 @@ export async function inspectUnfinishedExportJournals(canonicalDir, fsOps) {
     ) {
       unfinished.push({
         txDir,
+        journalPath,
         canonicalDir: resolvedHome,
         conversationId: typeof journal.conversationId === 'string' ? journal.conversationId : null,
         slotDir: typeof journal.slotDir === 'string' ? resolve(journal.slotDir) : null,
-        phase: String(journal.phase)
+        slotDirs: extractJournalSlotDirs(journal),
+        phase: String(journal.phase),
+        journal
       })
     }
   }
   return unfinished
 }
 
-/** Verifies no unfinished journals remain and every handoff manifest has a valid canonical copy and consistent slot state. */
-export async function auditPostRunConsistency({
+/** Inspects all journals in `canonicalDir`, mutating ONLY in-scope journals when `!dryRun` and source/canonical checks pass. */
+export async function recoverAuthorizedExportJournals({
+  canonicalDir,
   slotRoots,
-  discoveredHomes,
-  explicitCanonicalDir = null,
-  allowMissingSlotRoots = false,
   filterIds = null,
   dryRun = false,
-  plannedConvIds = new Set(),
-  existingErrorConvIds = new Set(),
-  fsOps
+  force = false,
+  platform = process.platform,
+  fsOps,
+  rollbackExportTransaction
 }) {
-  const errors = []
-  const items = []
+  const resolvedHome = resolve(canonicalDir)
+  const journalsRoot = join(resolvedHome, EXPORT_JOURNALS_DIR)
+  const entries = (
+    await fsOps
+      .readdir(journalsRoot, { withFileTypes: true })
+      .catch((error) => (hasCode(error, 'ENOENT', 'ENOTDIR') ? [] : Promise.reject(error)))
+  ).sort((a, b) => compareCodePoint(a.name, b.name))
 
-  for (const homeDir of [...new Set(discoveredHomes)].sort(compareCodePoint)) {
-    const unfinished = await inspectUnfinishedExportJournals(homeDir, fsOps)
-    for (const entry of unfinished) {
-      const idNote = entry.conversationId ? ` for ${entry.conversationId}` : ''
-      errors.push(
-        `Unfinished export journal (${entry.phase}) remains in ${entry.canonicalDir}${idNote} (${entry.txDir}); re-run without --dry-run to recover before downgrading.`
-      )
-      items.push({
-        conversationId: entry.conversationId ?? 'unknown',
-        ...(entry.slotDir ? { slotDir: entry.slotDir } : {}),
-        canonicalDir: entry.canonicalDir,
-        status: 'error-unfinished-journal',
-        phase: entry.phase
+  const outcomes = []
+  for (const entry of entries) {
+    if (!entry.isDirectory()) {
+      continue
+    }
+    const txDir = resolve(join(journalsRoot, entry.name))
+    const journalPath = join(txDir, 'journal.json')
+    const raw = await fsOps
+      .readFile(journalPath, 'utf8')
+      .catch((error) => (hasCode(error, 'ENOENT', 'ENOTDIR') ? null : Promise.reject(error)))
+    if (raw === null) {
+      if (
+        !dryRun &&
+        (!filterIds || [...filterIds].some((id) => entry.name.startsWith(`${String(id)}-`)))
+      ) {
+        await fsOps.rm(txDir, { recursive: true, force: true }).catch(() => undefined)
+      }
+      continue
+    }
+    let journal
+    try {
+      journal = JSON.parse(raw)
+    } catch {
+      outcomes.push({
+        action: 'corrupt',
+        txDir,
+        canonicalDir: resolvedHome,
+        conversationId: null,
+        slotDir: null,
+        slotDirs: [],
+        phase: 'corrupt'
       })
+      continue
     }
-  }
 
-  for (const root of slotRoots) {
-    const slotEntries = await fsOps
-      .readdir(root, { withFileTypes: true })
-      .catch((error) =>
-        allowMissingSlotRoots && hasCode(error, 'ENOENT', 'ENOTDIR') ? [] : Promise.reject(error)
-      )
-    for (const slotEntry of slotEntries) {
-      if (!slotEntry.isDirectory() || isTemporarySlotFolderName(slotEntry.name)) {
+    const scope = evaluateJournalScope(journal, { slotRoots, filterIds, platform })
+    if (journal.phase === 'prepared' || journal.phase === 'committed') {
+      if (!dryRun && scope.inScope) {
+        await fsOps.rm(txDir, { recursive: true, force: true })
+      }
+      continue
+    }
+    if (!scope.inScope) {
+      outcomes.push({
+        action: 'out-of-scope',
+        txDir,
+        canonicalDir: resolvedHome,
+        conversationId: typeof journal.conversationId === 'string' ? journal.conversationId : null,
+        slotDir:
+          typeof journal.slotDir === 'string'
+            ? resolve(journal.slotDir)
+            : (scope.slotDirs[0] ?? null),
+        slotDirs: scope.slotDirs,
+        phase: String(journal.phase),
+        outOfScopeReasons: scope.outOfScopeReasons
+      })
+      continue
+    }
+
+    if (journal.phase === 'committing') {
+      if (dryRun) {
+        outcomes.push({
+          action: 'pending-dry-run',
+          txDir,
+          canonicalDir: resolvedHome,
+          conversationId: journal.conversationId,
+          slotDir:
+            typeof journal.slotDir === 'string'
+              ? resolve(journal.slotDir)
+              : (scope.slotDirs[0] ?? null),
+          slotDirs: scope.slotDirs,
+          phase: 'committing'
+        })
+      } else {
+        await rollbackExportTransaction(txDir, journal, platform, fsOps)
+        outcomes.push({
+          action: 'rolled-back',
+          txDir,
+          conversationId: journal.conversationId,
+          canonicalDir: resolvedHome,
+          slotDir: typeof journal.slotDir === 'string' ? resolve(journal.slotDir) : null
+        })
+      }
+      continue
+    }
+
+    if (journal.phase === 'canonical-published-retiring') {
+      const primarySlotDir =
+        typeof journal.slotDir === 'string' ? resolve(journal.slotDir) : (scope.slotDirs[0] ?? null)
+      const canonCheck = await verifyPublishedCanonicalMatchesJournal(journal, fsOps, {
+        validateSqlite: !dryRun
+      })
+      if (!canonCheck.ok) {
+        outcomes.push({
+          action: 'canonical-changed',
+          txDir,
+          canonicalDir: resolvedHome,
+          conversationId: journal.conversationId,
+          slotDir: primarySlotDir,
+          slotDirs: scope.slotDirs,
+          diffs: canonCheck.diffs,
+          reason: canonCheck.reason
+        })
         continue
       }
-      const slotDir = resolve(join(root, slotEntry.name))
-      if (explicitCanonicalDir && slotDir === explicitCanonicalDir) {
+      const sourceCheck = await verifyRetireSlotsMatchSourceManifest(journal, fsOps)
+      if (!sourceCheck.ok) {
+        const hasArchived = await hasAnyArchivedFilesInRetireSlots(
+          Array.isArray(journal.retireSlots) ? journal.retireSlots : [],
+          fsOps
+        )
+        const primaryActiveDb = Boolean(
+          primarySlotDir &&
+          (
+            await statSafe(
+              fsOps.lstat(join(primarySlotDir, 'conversations', `${journal.conversationId}.db`))
+            )
+          )?.isFile()
+        )
+        outcomes.push({
+          action: 'source-changed',
+          txDir,
+          canonicalDir: resolvedHome,
+          conversationId: journal.conversationId,
+          slotDir: primarySlotDir,
+          slotDirs: scope.slotDirs,
+          diffs: sourceCheck.diffs,
+          changedSlots: sourceCheck.changedSlots,
+          canSupersedeWithForce: Boolean(force && !hasArchived && primaryActiveDb),
+          journal
+        })
         continue
       }
-      const handoffsDir = join(slotDir, DOWNGRADE_HANDOFFS_DIR)
-      const handoffEntries = (
-        await fsOps
-          .readdir(handoffsDir, { withFileTypes: true })
-          .catch((error) => (hasCode(error, 'ENOENT', 'ENOTDIR') ? [] : Promise.reject(error)))
-      ).sort((a, b) => compareCodePoint(a.name, b.name))
-
-      for (const entry of handoffEntries) {
-        if (!entry.isFile() || !entry.name.endsWith('.json')) {
-          continue
-        }
-        const convId = entry.name.slice(0, -5)
-        if (filterIds && !filterIds.has(convId)) {
-          continue
-        }
-        const filePath = join(handoffsDir, entry.name)
-        let handoff
-        try {
-          handoff = await readDowngradeHandoffStrict(filePath, convId, fsOps)
-        } catch (error) {
-          errors.push(
-            `Malformed downgrade handoff manifest for ${convId} in ${slotDir}: ${error instanceof Error ? error.message : String(error)}`
-          )
-          items.push({
-            conversationId: convId,
-            slotDir,
-            status: 'error-inconsistent-handoff'
-          })
-          continue
-        }
-
-        const canonDbPath = join(handoff.canonicalAppDataDir, 'conversations', `${convId}.db`)
-        const canonDbStat = await statSafe(fsOps.lstat(canonDbPath))
-        if (
-          !canonDbStat ||
-          canonDbStat.isSymbolicLink() ||
-          !canonDbStat.isFile() ||
-          canonDbStat.size === 0
-        ) {
-          errors.push(
-            `Inconsistent downgrade handoff for ${convId} in ${slotDir}: canonical DB is missing or empty at ${handoff.canonicalAppDataDir}`
-          )
-          items.push({
-            conversationId: convId,
-            slotDir,
-            canonicalDir: handoff.canonicalAppDataDir,
-            status: 'error-inconsistent-handoff'
-          })
-          continue
-        }
-
-        if (!dryRun) {
-          try {
-            await validateSqliteDatabase(handoff.canonicalAppDataDir, convId, fsOps)
-          } catch (error) {
-            errors.push(
-              `Inconsistent downgrade handoff for ${convId} in ${slotDir}: canonical DB failed SQLite validation (${error instanceof Error ? error.message : String(error)})`
-            )
-            items.push({
-              conversationId: convId,
-              slotDir,
-              canonicalDir: handoff.canonicalAppDataDir,
-              status: 'error-inconsistent-handoff'
-            })
-            continue
-          }
-        }
-
-        const childIds = Object.keys(handoff.exportedFingerprint.childBrainSnaps)
-        const remaining = await findActiveSlotArtifacts(slotDir, convId, fsOps, childIds)
-        if (remaining.length > 0) {
-          const activeDbPath = join(slotDir, 'conversations', `${convId}.db`)
-          const activeDbPresent = Boolean(await statSafe(fsOps.lstat(activeDbPath)))
-          if (dryRun && activeDbPresent && plannedConvIds.has(convId)) {
-            continue
-          }
-          if (!existingErrorConvIds.has(convId)) {
-            errors.push(
-              `Inconsistent downgrade handoff for ${convId} in ${slotDir}: handoff manifest exists while unretired active slot artifacts remain (${remaining.join(', ')})`
-            )
-            items.push({
-              conversationId: convId,
-              slotDir,
-              canonicalDir: handoff.canonicalAppDataDir,
-              status: 'error-inconsistent-handoff'
-            })
-          }
-        }
+      if (dryRun) {
+        outcomes.push({
+          action: 'pending-dry-run',
+          txDir,
+          canonicalDir: resolvedHome,
+          conversationId: journal.conversationId,
+          slotDir: primarySlotDir,
+          slotDirs: scope.slotDirs,
+          phase: 'canonical-published-retiring'
+        })
+      } else {
+        const completed = await completeCanonicalPublishedRetirement(
+          txDir,
+          journalPath,
+          journal,
+          fsOps,
+          { platform }
+        )
+        outcomes.push({ action: 'completed-retirement', txDir, ...completed })
       }
+      continue
     }
-  }
 
-  return { errors, items }
+    outcomes.push({
+      action: 'unknown-phase',
+      txDir,
+      canonicalDir: resolvedHome,
+      conversationId: typeof journal.conversationId === 'string' ? journal.conversationId : null,
+      slotDir: typeof journal.slotDir === 'string' ? resolve(journal.slotDir) : null,
+      slotDirs: scope.slotDirs,
+      phase: String(journal.phase)
+    })
+  }
+  return outcomes
 }

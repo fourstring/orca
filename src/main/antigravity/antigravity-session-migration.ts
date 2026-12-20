@@ -19,7 +19,10 @@ import {
   removeStagedMigrationFiles,
   sweepStaleAntigravityMigrations
 } from './antigravity-session-migration-files'
-import { reconcileAntigravityDowngradeHandoff } from './antigravity-session-migration-handoff'
+import {
+  consumeSiblingAntigravityDowngradeHandoffs,
+  reconcileAntigravityDowngradeHandoff
+} from './antigravity-session-migration-handoff'
 import {
   ANTIGRAVITY_DB_SUFFIXES,
   antigravityAnnotationPath,
@@ -231,7 +234,8 @@ export async function stageAntigravitySessionMigration(
         return
       }
       if (handoff) {
-        // Consume the downgrade handoff durably before clearing the staging marker or archiving canonical.
+        // Consume sibling and primary handoffs durably before clearing marker or archiving canonical.
+        await consumeSiblingAntigravityDowngradeHandoffs(handoff, slotDir, convId, plat)
         await removeAntigravityDowngradeHandoff(slotDir, convId)
       }
       // Durable promotion first: removing the marker must succeed before turns are admitted; never swallow errors.

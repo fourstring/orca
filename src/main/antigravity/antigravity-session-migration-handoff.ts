@@ -18,9 +18,15 @@ import {
 import {
   ANTIGRAVITY_RETIRED_HANDOFFS_DIR,
   type AntigravityDowngradeHandoffManifest,
-  quarantineAntigravitySlotEvidence
+  antigravityDowngradeHandoffPath,
+  quarantineAntigravitySlotEvidence,
+  readAntigravityDowngradeHandoffStrict,
+  sameAntigravityResolvedPath
 } from './antigravity-slot-handoff-manifest'
-import type { AntigravityContentFingerprint } from './antigravity-slot-origin-manifest'
+import {
+  type AntigravityContentFingerprint,
+  writeAntigravityJsonAtomic
+} from './antigravity-slot-origin-manifest'
 
 function stripShmFromDbSnap(dbSnap: string): string {
   return dbSnap
@@ -96,12 +102,18 @@ export async function reconcileAntigravityDowngradeHandoff(params: {
   assertCurrent?: () => void
 }): Promise<void> {
   const { handoff, srcDir, slotDir, convId, srcDb, hasDest, assertCurrent } = params
-  if (resolve(handoff.canonicalAppDataDir) !== resolve(srcDir)) {
+  if (!sameAntigravityResolvedPath(handoff.canonicalAppDataDir, srcDir)) {
     throw new Error(
       `Refusing Antigravity handoff promotion for ${convId}: expected canonical store ${handoff.canonicalAppDataDir}, got ${srcDir}`
     )
   }
   const hasSrcDb = Boolean((await statSafe(fs.lstat(srcDb)))?.isFile())
+  if (handoff.state === 'superseded-by-sibling') {
+    if (!hasDest || !hasSrcDb) {
+      // Canonical was already promoted into `handoff.consumedBySlotDir`; do not report missing canonical.
+      return
+    }
+  }
   if (!hasDest) {
     if (!hasSrcDb) {
       throw new Error(
@@ -188,4 +200,63 @@ export async function reconcileAntigravityDowngradeHandoff(params: {
   }
   // Slot matches the exported handoff baseline (interrupted retirement): archive unchanged slot files and promote canonical.
   await retireUnchangedSlotBeforeHandoffPromotion(slotDir, convId)
+}
+
+/** Marks matching sibling handoffs in the same export group as superseded before canonical removal. */
+export async function consumeSiblingAntigravityDowngradeHandoffs(
+  handoff: AntigravityDowngradeHandoffManifest,
+  consumingSlotDir: string,
+  convId: string,
+  plat: NodeJS.Platform = process.platform
+): Promise<void> {
+  if (
+    handoff.state !== 'handed-off-to-canonical' ||
+    !handoff.handoffGroupId ||
+    !handoff.relatedSlotDirs?.length
+  ) {
+    return
+  }
+  const consumerDir = resolve(consumingSlotDir)
+  for (const rawSiblingDir of handoff.relatedSlotDirs) {
+    if (sameAntigravityResolvedPath(rawSiblingDir, consumerDir, plat)) {
+      continue
+    }
+    const siblingDir = resolve(rawSiblingDir)
+    const sibling = await readAntigravityDowngradeHandoffStrict(siblingDir, convId)
+    if (
+      !sibling ||
+      sibling.handoffGroupId !== handoff.handoffGroupId ||
+      !sameAntigravityResolvedPath(sibling.canonicalAppDataDir, handoff.canonicalAppDataDir, plat)
+    ) {
+      continue
+    }
+    if (
+      sibling.state === 'superseded-by-sibling' &&
+      sibling.consumedBySlotDir &&
+      sameAntigravityResolvedPath(sibling.consumedBySlotDir, consumerDir, plat)
+    ) {
+      continue
+    }
+    if (sibling.state !== 'handed-off-to-canonical') {
+      continue
+    }
+    const siblingPath = antigravityDowngradeHandoffPath(siblingDir, convId)
+    await writeAntigravityJsonAtomic(siblingPath, {
+      ...sibling,
+      state: 'superseded-by-sibling',
+      consumedAt: new Date().toISOString(),
+      consumedBySlotDir: consumerDir
+    })
+    const verified = await readAntigravityDowngradeHandoffStrict(siblingDir, convId)
+    if (
+      !verified ||
+      verified.state !== 'superseded-by-sibling' ||
+      !verified.consumedBySlotDir ||
+      !sameAntigravityResolvedPath(verified.consumedBySlotDir, consumerDir, plat)
+    ) {
+      throw new Error(
+        `Failed to mark sibling Antigravity downgrade handoff as consumed at ${siblingPath}`
+      )
+    }
+  }
 }
