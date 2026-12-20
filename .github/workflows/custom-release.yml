@@ -719,25 +719,50 @@ jobs:
             return { size, sha256: hash.digest('hex') }
           }
 
+          const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
           async function assertImmutableTarget(expectedDraftId = null) {
-            const releases = await listAllReleases()
-            const matching = releases.filter((r) => r?.tag_name === tag || r?.tag_name === version)
-            const published = matching.find((r) => r.draft !== true)
-            if (published) {
-              throw new Error(`Release ${tag} is already published (id=${published.id}); refusing to overwrite published assets.`)
-            }
-            if (expectedDraftId === null) {
-              if (matching.length > 0) {
-                const draftIds = matching.map((r) => String(r.id)).join(', ')
-                throw new Error(`Pre-existing draft release(s) exist for ${tag} (id=${draftIds}); refusing to reuse or mutate pre-existing drafts.`)
+            const maxAttempts = expectedDraftId === null ? 1 : 6
+            let matching = []
+            for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+              if (expectedDraftId !== null) {
+                const direct = await apiJson(`${API_BASE}/releases/${expectedDraftId}`, {}, { allow404: true })
+                if (!direct || direct.id !== expectedDraftId || direct.draft !== true || direct.tag_name !== tag) {
+                  throw new Error(`Draft release identity changed for ${tag} before publication (expected id=${expectedDraftId}, direct=${direct ? `${direct.id}:${String(direct.draft)}:${String(direct.tag_name)}` : '404'}).`)
+                }
+                if (direct.target_commitish !== targetSha) {
+                  throw new Error(`Draft release ${tag} targets ${String(direct.target_commitish)}, not ${targetSha}.`)
+                }
               }
-            } else {
-              if (matching.length !== 1 || matching[0].id !== expectedDraftId || matching[0].draft !== true) {
-                throw new Error(`Draft release identity changed for ${tag} before publication (expected id=${expectedDraftId}, found=${matching.map((r) => `${r.id}:${String(r.draft)}`).join(',') || 'none'}).`)
+              const releases = await listAllReleases()
+              matching = releases.filter((r) => r?.tag_name === tag || r?.tag_name === version)
+              const published = matching.find((r) => r.draft !== true)
+              if (published) {
+                throw new Error(`Release ${tag} is already published (id=${published.id}); refusing to overwrite published assets.`)
               }
-              if (matching[0].target_commitish !== targetSha) {
-                throw new Error(`Draft release ${tag} targets ${String(matching[0].target_commitish)}, not ${targetSha}.`)
+              if (expectedDraftId === null) {
+                if (matching.length > 0) {
+                  const draftIds = matching.map((r) => String(r.id)).join(', ')
+                  throw new Error(`Pre-existing draft release(s) exist for ${tag} (id=${draftIds}); refusing to reuse or mutate pre-existing drafts.`)
+                }
+                break
               }
+              const unexpected = matching.filter((r) => r.id !== expectedDraftId)
+              if (unexpected.length > 0) {
+                throw new Error(`Draft release identity changed for ${tag} before publication (expected id=${expectedDraftId}, found=${matching.map((r) => `${r.id}:${String(r.draft)}`).join(',')}).`)
+              }
+              if (matching.length === 1 && matching[0].id === expectedDraftId && matching[0].draft === true) {
+                if (matching[0].target_commitish !== targetSha) {
+                  throw new Error(`Draft release ${tag} targets ${String(matching[0].target_commitish)}, not ${targetSha}.`)
+                }
+                break
+              }
+              if (attempt < maxAttempts) {
+                console.log(`Waiting for newly created draft release ${expectedDraftId} to appear in GitHub releases list (attempt ${attempt}/${maxAttempts})...`)
+                await sleep(attempt * 1000)
+                continue
+              }
+              throw new Error(`Draft release identity changed for ${tag} before publication (expected id=${expectedDraftId}, found=${matching.map((r) => `${r.id}:${String(r.draft)}`).join(',') || 'none'}).`)
             }
             const peeledSha = await peelTagCommitSha()
             if (peeledSha && peeledSha !== targetSha) {
@@ -750,12 +775,35 @@ jobs:
             if (postTagSha !== targetSha) {
               throw new Error(`Post-publish tag verification failed: ${tag} peels to ${String(postTagSha)}, expected ${targetSha}.`)
             }
-            const releases = await listAllReleases()
-            const matching = releases.filter((r) => r?.tag_name === tag || r?.tag_name === version)
-            if (matching.length !== 1 || matching[0].id !== publishedId || matching[0].draft !== false) {
-              throw new Error(`Post-publish release inventory mismatch for ${tag}: expected single published id=${publishedId}, found=${matching.map((r) => `${r.id}:${String(r.draft)}`).join(',') || 'none'}.`)
+            const maxAttempts = 6
+            let liveRelease = null
+            for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+              const releases = await listAllReleases()
+              const matching = releases.filter((r) => r?.tag_name === tag || r?.tag_name === version)
+              const unexpected = matching.filter((r) => r.id !== publishedId)
+              if (unexpected.length > 0) {
+                throw new Error(`Post-publish release inventory mismatch for ${tag}: expected single published id=${publishedId}, found=${matching.map((r) => `${r.id}:${String(r.draft)}`).join(',')}.`)
+              }
+              const listReady = matching.length === 1 && matching[0].id === publishedId && matching[0].draft === false
+              const fetched = await apiJson(`${API_BASE}/releases/tags/${encodeURIComponent(tag)}`, {}, { allow404: true })
+              const tagReady = Boolean(fetched && fetched.id === publishedId && fetched.draft === false)
+              if (fetched && fetched.id !== publishedId) {
+                throw new Error(`Post-publish release identity check failed for ${tag} (expected id=${publishedId}, got id=${String(fetched.id)}).`)
+              }
+              if (listReady && tagReady) {
+                liveRelease = fetched
+                break
+              }
+              if (attempt < maxAttempts) {
+                console.log(`Waiting for published release ${tag} (id=${publishedId}) to propagate across GitHub read replicas (attempt ${attempt}/${maxAttempts})...`)
+                await sleep(attempt * 1000)
+                continue
+              }
+              if (!listReady) {
+                throw new Error(`Post-publish release inventory mismatch for ${tag}: expected single published id=${publishedId}, found=${matching.map((r) => `${r.id}:${String(r.draft)}`).join(',') || 'none'}.`)
+              }
+              liveRelease = fetched
             }
-            const liveRelease = await apiJson(`${API_BASE}/releases/tags/${encodeURIComponent(tag)}`)
             if (
               !liveRelease ||
               liveRelease.id !== publishedId ||
