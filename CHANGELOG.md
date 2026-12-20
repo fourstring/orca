@@ -2,7 +2,7 @@
 
 All notable changes to this custom build of Orca (`fourstring/orca`) are documented in this file.
 
-## [1.4.314-custom.0.7.0] - 2026-12-19
+## [1.4.314-custom.0.7.0] - 2026-12-20
 
 ### Features
 
