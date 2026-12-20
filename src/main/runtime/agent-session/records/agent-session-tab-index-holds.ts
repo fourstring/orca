@@ -27,6 +27,8 @@ type Snapshot = {
   hasUnreadable: boolean
   hasUnreadableBackground?: boolean
   overlayBackgroundIds?: ReadonlySet<string>
+  legacyDiverged?: boolean
+  legacyAuthoritativeIds?: ReadonlySet<string>
   scan?: TabScan
 }
 const tabScanSnapshots = new WeakMap<Database, Snapshot>()
@@ -134,19 +136,35 @@ function getTabSnapshotCached(db: Database): Snapshot {
 function getBackgroundRowHoldStateCached(db: Database): {
   hasUnreadableBackground: boolean
   overlayBackgroundIds: ReadonlySet<string>
+  legacyDiverged: boolean
+  legacyAuthoritativeIds: ReadonlySet<string> | undefined
 } {
   const entry = getTabSnapshotCached(db)
-  if (entry.hasUnreadableBackground === undefined || entry.overlayBackgroundIds === undefined) {
-    const overlay = bgMeta.readStrictBackgroundArrayKey(db, bgMeta.BACKGROUND_SESSIONS_OVERLAY_META)
+  if (
+    entry.hasUnreadableBackground === undefined ||
+    entry.overlayBackgroundIds === undefined ||
+    entry.legacyDiverged === undefined
+  ) {
+    const { primary, overlay, baseline, legacyDiverged } =
+      bgMeta.inspectStrictBackgroundLegacyState(db)
     entry.overlayBackgroundIds = overlay.unreadable ? new Set() : new Set(overlay.ids)
+    entry.legacyDiverged = legacyDiverged
+    entry.legacyAuthoritativeIds = legacyDiverged
+      ? new Set([...primary.ids, ...entry.overlayBackgroundIds])
+      : undefined
     if (entry.hasUnreadableBackground === undefined) {
       entry.hasUnreadableBackground =
-        overlay.unreadable || bgMeta.scanStrictAgentSessionBackgroundRows(db).hasUnreadableEntries
+        baseline.unreadable ||
+        primary.unreadable ||
+        overlay.unreadable ||
+        bgMeta.scanStrictAgentSessionBackgroundRows(db).hasUnreadableEntries
     }
   }
   return {
     hasUnreadableBackground: entry.hasUnreadableBackground,
-    overlayBackgroundIds: entry.overlayBackgroundIds
+    overlayBackgroundIds: entry.overlayBackgroundIds,
+    legacyDiverged: entry.legacyDiverged,
+    legacyAuthoritativeIds: entry.legacyAuthoritativeIds
   }
 }
 
@@ -155,7 +173,12 @@ export function areBothBackgroundListsUnreadable(db: Database): boolean {
     bgMeta.hasExactAgentSessionStoreMetaKey(db, bgMeta.BACKGROUND_SESSIONS_IN_ROWS) &&
     bgMeta.hasBackgroundTable(db)
   ) {
-    return bgMeta.hasMalformedAgentSessionStoreMetaKey(db, bgMeta.BACKGROUND_SESSIONS_IN_ROWS)
+    const { primary, overlay, baseline } = bgMeta.inspectStrictBackgroundLegacyState(db)
+    return (
+      bgMeta.hasMalformedAgentSessionStoreMetaKey(db, bgMeta.BACKGROUND_SESSIONS_IN_ROWS) ||
+      baseline.unreadable ||
+      (primary.unreadable && overlay.unreadable)
+    )
   }
   return (
     bgMeta.readStrictBackgroundArrayKey(db, bgMeta.BACKGROUND_SESSIONS_META).unreadable &&
@@ -227,14 +250,16 @@ export function agentSessionTabIndexMayHold(db: Database, sessionId: string): bo
     bgMeta.hasExactAgentSessionStoreMetaKey(db, bgMeta.BACKGROUND_SESSIONS_IN_ROWS) &&
     bgMeta.hasBackgroundTable(db)
   ) {
-    if (bgMeta.hasStrictAgentSessionBackgroundRow(db, sessionId)) {
+    const bgHold = getBackgroundRowHoldStateCached(db)
+    if (bgHold.hasUnreadableBackground || getTabSnapshotCached(db).hasUnreadable) {
       return true
     }
-    const bgHold = getBackgroundRowHoldStateCached(db)
+    if (bgHold.legacyDiverged) {
+      return bgHold.legacyAuthoritativeIds?.has(sessionId) ?? false
+    }
     return (
-      bgHold.overlayBackgroundIds.has(sessionId) ||
-      bgHold.hasUnreadableBackground ||
-      getTabSnapshotCached(db).hasUnreadable
+      bgMeta.hasStrictAgentSessionBackgroundRow(db, sessionId) ||
+      bgHold.overlayBackgroundIds.has(sessionId)
     )
   }
   const bg = bgMeta.readStrictAgentSessionBackgroundMeta(db)

@@ -81,11 +81,12 @@ export function validateAgentSessionStoreTabsWrite(
   const usesRows = bgMeta.usesBackgroundRows(db)
   const primaryBg = bgMeta.readStrictBackgroundArrayKey(db, bgMeta.BACKGROUND_SESSIONS_META)
   const overlayBg = bgMeta.readStrictBackgroundArrayKey(db, bgMeta.BACKGROUND_SESSIONS_OVERLAY_META)
+  const baselineBg = bgMeta.readStrictBackgroundLegacyBaseline(db)
   if (
     (malformedRecorded && (!index.recorded || !hasExactRecorded)) ||
     (index.backgroundBackfilled && malformedBackfilled) ||
-    (index.background !== null && malformedBgRows) ||
-    (index.background !== null && !usesRows && primaryBg.unreadable && overlayBg.unreadable)
+    (index.background !== null && (malformedBgRows || baselineBg.unreadable)) ||
+    (index.background !== null && primaryBg.unreadable && overlayBg.unreadable)
   ) {
     throw agentSessionRefusalError('agent_session_journal_unreadable', { reason: 'journalCorrupt' })
   }
@@ -134,28 +135,28 @@ export function writeAgentSessionStoreTabs(
       backgroundBackfilled: index.backgroundBackfilled
     })
   } else {
-    if (
-      index.background !== null &&
-      usesRows &&
-      !overlayBg.unreadable &&
-      overlayBg.ids.length > 0
-    ) {
-      // Import readable residual overlay entries into rows before explicit removals and overlay cleanup.
-      const insert = db.prepare(
-        'INSERT OR IGNORE INTO agent_session_background (session_id) VALUES (?)'
-      )
-      overlayBg.ids.forEach((id) => insert.run(id))
-    }
-    bgMeta.writeAgentSessionBackgroundMeta(db, index)
+    bgMeta.writeAgentSessionBackgroundMeta(db, {
+      ...index,
+      preserveLegacyProjection: primaryBg.unreadable
+    })
     if (index.background !== null && !overlayBg.unreadable && overlayBg.present) {
       writeStoreMeta(db, bgMeta.BACKGROUND_SESSIONS_OVERLAY_META, null)
     } else if (index.background === null) {
       const fg = new Set(scan.readable.map((row) => row.sessionId))
       if (usesRows && fg.size > 0) {
+        const reconciled = bgMeta.reconcileLegacyBackgroundIntoRows(db)
         const del = db.prepare(
           "DELETE FROM agent_session_background WHERE session_id = ?1 AND typeof(session_id) = 'text' AND CAST(session_id AS BLOB) = CAST(?1 AS BLOB)"
         )
-        fg.forEach((id) => del.run(id))
+        let deleted = 0
+        fg.forEach((id) => {
+          deleted += Number(del.run(id).changes ?? 0)
+        })
+        if (reconciled || deleted > 0) {
+          bgMeta.projectBackgroundRowsToLegacyMeta(db, {
+            preserveLegacyProjection: primaryBg.unreadable
+          })
+        }
         if (!overlayBg.unreadable && overlayBg.present && overlayBg.ids.some((id) => fg.has(id))) {
           writeStoreMeta(
             db,

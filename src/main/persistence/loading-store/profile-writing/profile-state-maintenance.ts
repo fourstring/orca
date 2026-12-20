@@ -23,6 +23,7 @@ export function freezeProfileStateWrites(runtime: StoreRuntimeState): void {
     throw new Error('Live profile persistence requires an awaited close')
   }
   runtime.writesFrozen = true
+  runtime.writesFrozenByAuxiliaryExport = false
   if (runtime.writeTimer) {
     clearTimeout(runtime.writeTimer)
     runtime.writeTimer = null
@@ -34,6 +35,7 @@ export function freezeProfileStateWrites(runtime: StoreRuntimeState): void {
 
 export async function freezeProfileStateWritesAsync(runtime: StoreRuntimeState): Promise<void> {
   runtime.quitFlushStarted = true
+  runtime.writesFrozenByAuxiliaryExport = false
   if (runtime.writeTimer) {
     clearTimeout(runtime.writeTimer)
     runtime.writeTimer = null
@@ -70,7 +72,12 @@ export function beginProfileStateMaintenance(
   suspendGithubCachePersistence(runtime)
   const resumePreference = runtime.activeViewPreference.pauseForMaintenance()
   const resumeScheduling = () => {
-    runtime.writesFrozen = false
+    if (
+      runtime.auxiliaryDraftExportState !== 'pending' &&
+      runtime.auxiliaryDraftExportState !== 'failed'
+    ) {
+      runtime.writesFrozen = false
+    }
     runtime.profileMaintenancePending = false
     runtime.pendingProfileMaintenance = null
     resumePreference()

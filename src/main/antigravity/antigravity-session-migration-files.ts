@@ -1,18 +1,21 @@
-// File staging, cleanup, and stale-marker sweep operations for Antigravity slot migration.
+// File staging, cleanup, and three-state stale-marker sweep operations for Antigravity slot migration.
 
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
+import { copyPath } from '../../shared/copy-path'
 import { isSafeAntigravityConversationId } from './antigravity-brain-paths'
+import { classifyStagedAntigravitySlot } from './antigravity-session-migration-classifier'
 import {
   ANTIGRAVITY_DB_SUFFIXES,
   antigravityAnnotationPath,
   hasFsCode,
-  hasStagedAntigravitySlotDiverged,
   snapAntigravityFile,
+  snapAntigravityTree,
   statSafe
 } from './antigravity-session-migration-snapshots'
+import { quarantineAntigravitySlotEvidence } from './antigravity-slot-handoff-manifest'
 
 export const ANTIGRAVITY_MIGRATION_BUSY_ERR =
   'Antigravity conversation is changing in another process; try again in a moment.'
@@ -35,7 +38,7 @@ export async function removeStagedMigrationFiles(
   ])
 }
 
-/** Removes uncommitted staged copies left by an earlier replaced or aborted migration without wiping diverged live slots. */
+/** Removes uncommitted unchanged staged copies without wiping diverged or unknown live slots. */
 export async function sweepStaleAntigravityMigrations(
   srcDir: string,
   slotDir: string,
@@ -47,7 +50,7 @@ export async function sweepStaleAntigravityMigrations(
   }
   const entries = await fs
     .readdir(join(slotDir, 'conversations'), { withFileTypes: true })
-    .catch(() => [])
+    .catch((error: unknown) => (hasFsCode(error, 'ENOENT', 'ENOTDIR') ? [] : Promise.reject(error)))
   for (const e of entries) {
     if (!e.isFile() || !e.name.endsWith('.db.migrating')) {
       continue
@@ -61,8 +64,13 @@ export async function sweepStaleAntigravityMigrations(
       continue
     }
     const markerPath = join(slotDir, 'conversations', e.name)
-    if (await hasStagedAntigravitySlotDiverged(slotDir, id, assertCurrent)) {
+    const status = await classifyStagedAntigravitySlot(slotDir, id, assertCurrent)
+    if (status.state === 'changed') {
       await fs.rm(markerPath, { force: true }).catch(() => undefined)
+      continue
+    }
+    if (status.state === 'unknown') {
+      await quarantineAntigravitySlotEvidence(slotDir, id, status).catch(() => undefined)
       continue
     }
     assertCurrent?.()
@@ -113,5 +121,40 @@ export async function copyAntigravityAnnotationFile(
     }
     await fs.rm(tmp, { force: true }).catch(() => undefined)
   }
+  throw new Error(ANTIGRAVITY_MIGRATION_BUSY_ERR)
+}
+
+export async function copyAntigravityBrainTree(
+  srcDir: string,
+  slotDir: string,
+  id: string,
+  assertCurrent?: () => void
+): Promise<{ id: string; path: string; snap: string } | null> {
+  assertCurrent?.()
+  const srcBrain = join(srcDir, 'brain', id)
+  const destBrain = join(slotDir, 'brain', id)
+  await fs.rm(destBrain, { recursive: true, force: true })
+  for (let attempt = 0; attempt < 3; attempt++) {
+    assertCurrent?.()
+    const before = await snapAntigravityTree(srcBrain, assertCurrent)
+    if (before === null) {
+      if (attempt === 0) {
+        return null
+      }
+      throw new Error(ANTIGRAVITY_MIGRATION_BUSY_ERR)
+    }
+    if (attempt > 0) {
+      await fs.rm(destBrain, { recursive: true, force: true })
+    }
+    await copyPath(srcBrain, destBrain, {
+      recursive: true,
+      force: true,
+      filter: async (p) => (assertCurrent?.(), !(await statSafe(fs.lstat(p)))?.isSymbolicLink())
+    })
+    if ((await snapAntigravityTree(srcBrain, assertCurrent)) === before) {
+      return { id, path: srcBrain, snap: before }
+    }
+  }
+  await fs.rm(destBrain, { recursive: true, force: true }).catch(() => undefined)
   throw new Error(ANTIGRAVITY_MIGRATION_BUSY_ERR)
 }

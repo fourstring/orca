@@ -14,9 +14,13 @@ import {
 } from './agent-session-store-cache'
 import {
   BACKGROUND_SESSIONS_IN_ROWS,
+  BACKGROUND_SESSIONS_LEGACY_BASELINE_META,
+  BACKGROUND_SESSIONS_META,
   BACKGROUND_SESSIONS_OVERLAY_META,
   hasAgentSessionBackgroundId,
+  legacyBackgroundSignature,
   readAgentSessionBackgroundMeta,
+  readStrictAgentSessionBackgroundMeta,
   writeAgentSessionBackgroundMeta
 } from './agent-session-background-meta'
 import {
@@ -64,7 +68,7 @@ function emptyStoreState(sessionTabs: AgentSessionTabTable | null): AgentSession
 }
 
 describe('agent_session_background row storage', () => {
-  it('opens an upgraded profile without migrating on open, copies once on first write, freezes the blob, and stays empty when cleared', () => {
+  it('opens an upgraded profile without migrating on open, copies on first write, atomically projects legacy meta + baseline, and stays empty when cleared', () => {
     const filename = join(tempDir(), 'domain.db')
     const legacyIds = ['chat-1', 'chat-2', 'chat-3']
     seedPreUpgradeDb(filename, legacyIds)
@@ -85,7 +89,7 @@ describe('agent_session_background row storage', () => {
     expect(hasAgentSessionBackgroundId(db, 'chat-2')).toBe(true)
     expect(hasAgentSessionBackgroundId(db, 'missing')).toBe(false)
 
-    // First write copies the legacy blob into rows once, applies the diff, and leaves the blob frozen.
+    // First write copies the legacy blob into rows, applies the diff, and projects legacy meta + baseline.
     runJournalTransaction(db, () => {
       writeAgentSessionBackgroundMeta(db, {
         background: { add: ['chat-4'], remove: ['chat-2'] },
@@ -93,26 +97,28 @@ describe('agent_session_background row storage', () => {
       })
     })
 
+    const expectedAfterFirst = ['chat-1', 'chat-3', 'chat-4']
     expect(
       db
         .prepare('SELECT session_id FROM agent_session_background ORDER BY session_id')
         .all()
         .map((row) => String(row.session_id))
-    ).toEqual(['chat-1', 'chat-3', 'chat-4'])
+    ).toEqual(expectedAfterFirst)
     expect(
       db
         .prepare("SELECT value FROM agent_session_store_meta WHERE key = 'background_sessions'")
         .get()?.value
-    ).toBe(JSON.stringify(legacyIds))
-    expect(readAgentSessionBackgroundMeta(db).ids.toSorted()).toEqual([
-      'chat-1',
-      'chat-3',
-      'chat-4'
-    ])
+    ).toBe(JSON.stringify(expectedAfterFirst))
+    expect(
+      db
+        .prepare('SELECT value FROM agent_session_store_meta WHERE key = ?')
+        .get(BACKGROUND_SESSIONS_LEGACY_BASELINE_META)?.value
+    ).toBe(legacyBackgroundSignature(JSON.stringify(expectedAfterFirst)))
+    expect(readAgentSessionBackgroundMeta(db).ids.toSorted()).toEqual(expectedAfterFirst)
     expect(hasAgentSessionBackgroundId(db, 'chat-2')).toBe(false)
     expect(hasAgentSessionBackgroundId(db, 'chat-4')).toBe(true)
 
-    // Removing every background chat leaves the table empty and never resurrects the frozen blob on reopen.
+    // Removing every background chat leaves the table empty, clears legacy meta, records absent baseline, and never resurrects ids on reopen.
     runJournalTransaction(db, () => {
       writeAgentSessionBackgroundMeta(db, {
         background: { add: [], remove: ['chat-1', 'chat-3', 'chat-4'] },
@@ -129,8 +135,13 @@ describe('agent_session_background row storage', () => {
     expect(
       reopened
         .prepare("SELECT value FROM agent_session_store_meta WHERE key = 'background_sessions'")
-        .get()?.value
-    ).toBe(JSON.stringify(legacyIds))
+        .get()
+    ).toBeUndefined()
+    expect(
+      reopened
+        .prepare('SELECT value FROM agent_session_store_meta WHERE key = ?')
+        .get(BACKGROUND_SESSIONS_LEGACY_BASELINE_META)?.value
+    ).toBe(legacyBackgroundSignature(null))
   })
 
   it('rolls back an aborted first-write migration cleanly and succeeds on retry', () => {
@@ -186,7 +197,7 @@ describe('agent_session_background row storage', () => {
     expect(hasAgentSessionBackgroundId(ro, 'absent')).toBe(false)
   })
 
-  it('writes single-row WAL diffs (<1% of the 348 KB blob baseline) on steady-state mutations with 8,914 ids', () => {
+  it('keeps rows and legacy projection in sync on large sets (8,914 ids) and skips redundant legacy rewrites on no-op diffs', () => {
     const filename = join(tempDir(), 'wal.db')
     const ids = Array.from(
       { length: 8_914 },
@@ -202,7 +213,6 @@ describe('agent_session_background row storage', () => {
       }
     })
 
-    // One-time migration on first write, then checkpoint WAL to zero before measuring steady state.
     runJournalTransaction(db, () => {
       writeAgentSessionBackgroundMeta(db, {
         background: { add: ['session-trigger'], remove: [] },
@@ -211,17 +221,31 @@ describe('agent_session_background row storage', () => {
     })
     db.pragma('wal_checkpoint(TRUNCATE)')
     const walPath = `${filename}-wal`
-    const beforeBytes = statSync(walPath).size
+    const beforeNoopBytes = statSync(walPath).size
 
+    // A no-op diff does not rewrite the 348 KB legacy blob.
+    runJournalTransaction(db, () => {
+      writeAgentSessionBackgroundMeta(db, {
+        background: { add: ['session-trigger'], remove: [] },
+        backgroundBackfilled: false
+      })
+    })
+    expect(statSync(walPath).size - beforeNoopBytes).toBeLessThan(16_384)
+
+    // A real addition updates both row storage and legacy projection atomically.
     runJournalTransaction(db, () => {
       writeAgentSessionBackgroundMeta(db, {
         background: { add: ['session-steady-1'], remove: [] },
         backgroundBackfilled: false
       })
     })
-    const afterAddBytes = statSync(walPath).size
-    expect(afterAddBytes - beforeBytes).toBeLessThan(16_384)
     expect(readAgentSessionBackgroundMeta(db).ids).toHaveLength(8_916)
+    const projectedRaw = db
+      .prepare('SELECT value FROM agent_session_store_meta WHERE key = ?')
+      .get(BACKGROUND_SESSIONS_META)?.value
+    expect(typeof projectedRaw).toBe('string')
+    expect(JSON.parse(String(projectedRaw))).toHaveLength(8_916)
+    expect(JSON.parse(String(projectedRaw))).toContain('session-steady-1')
   })
 
   it('diffs background changes and round-trips through store cache patches', () => {
@@ -335,5 +359,125 @@ describe('agent_session_background row storage', () => {
     expect(agentSessionTabIndexMayHold(db, rowAdded)).toBe(true)
     expect(agentSessionTabIndexMayHold(db, overlayRemove)).toBe(false)
     expect(agentSessionTabIndexMayHold(db, unheld)).toBe(false)
+  })
+
+  it('#10: reconciles bidirectional 0.6.0 <-> 0.7.0 background additions and removals across alternating writers', () => {
+    const filename = join(tempDir(), 'bidirectional-060-070.db')
+    const { db } = openJournalDomainDatabase(filename)
+    cleanup.push(() => db.close())
+
+    const idA = '11111111-1111-4111-8111-111111111111'
+    const idB = '22222222-2222-4222-8222-222222222222'
+    const idC = '33333333-3333-4333-8333-333333333333'
+    const idD = '44444444-4444-4444-8444-444444444444'
+    const idE = '55555555-5555-4555-8555-555555555555'
+
+    // Helper simulating 0.6.0 (C) reading/writing the legacy `background_sessions` metadata key directly.
+    const readAs060 = (): string[] => {
+      const raw = db
+        .prepare('SELECT value FROM agent_session_store_meta WHERE key = ?')
+        .get(BACKGROUND_SESSIONS_META)?.value
+      if (typeof raw !== 'string') {
+        return []
+      }
+      const parsed: unknown = JSON.parse(raw)
+      return Array.isArray(parsed) ? parsed.map(String) : []
+    }
+    const writeAs060 = (ids: readonly string[]) => {
+      runJournalTransaction(db, () => {
+        if (ids.length === 0) {
+          db.prepare('DELETE FROM agent_session_store_meta WHERE key = ?').run(
+            BACKGROUND_SESSIONS_META
+          )
+        } else {
+          db.prepare(
+            'INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES (?, ?)'
+          ).run(BACKGROUND_SESSIONS_META, JSON.stringify(ids))
+        }
+      })
+    }
+    const writeAs070 = (add: string[], remove: string[]) => {
+      runJournalTransaction(db, () => {
+        writeAgentSessionStoreTabs(db, {
+          recorded: true,
+          tabs: [],
+          background: { add, remove },
+          backgroundBackfilled: false
+        })
+      })
+    }
+
+    runJournalTransaction(db, () => {
+      db.prepare('INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES (?, ?)').run(
+        AGENT_SESSION_TABS_RECORDED,
+        '1'
+      )
+    })
+
+    // Step 1: C (0.6.0) writes A -> both C and H2 see [A].
+    writeAs060([idA])
+    expect(readAs060()).toEqual([idA])
+    expect(readAgentSessionBackgroundMeta(db).ids).toEqual([idA])
+    expect(readStrictAgentSessionBackgroundMeta(db).ids).toEqual([idA])
+    expect(agentSessionTabIndexMayHold(db, idA)).toBe(true)
+
+    // Step 2: H2 (0.7.0) removes A & adds B -> BOTH C and H2 see [B]!
+    writeAs070([idB], [idA])
+    expect(readAs060()).toEqual([idB])
+    expect(readAgentSessionBackgroundMeta(db).ids).toEqual([idB])
+    expect(readStrictAgentSessionBackgroundMeta(db).ids).toEqual([idB])
+    expect(agentSessionTabIndexMayHold(db, idA)).toBe(false)
+    expect(agentSessionTabIndexMayHold(db, idB)).toBe(true)
+
+    // Step 3: C (0.6.0) adds C & removes B -> H2 immediately reconciles reads/holds to [C] (NOT B)!
+    writeAs060([idC])
+    expect(readAs060()).toEqual([idC])
+    expect(readAgentSessionBackgroundMeta(db).ids).toEqual([idC])
+    expect(hasAgentSessionBackgroundId(db, idB)).toBe(false)
+    expect(hasAgentSessionBackgroundId(db, idC)).toBe(true)
+    expect(readStrictAgentSessionBackgroundMeta(db).ids).toEqual([idC])
+    expect(agentSessionTabIndexMayHold(db, idB)).toBe(false)
+    expect(agentSessionTabIndexMayHold(db, idC)).toBe(true)
+
+    // Step 4: H2 (0.7.0) adds D -> reconciles rows to C first, then adds D; BOTH C and H2 see [C, D]!
+    writeAs070([idD], [])
+    expect(readAs060().toSorted()).toEqual([idC, idD].toSorted())
+    expect(readAgentSessionBackgroundMeta(db).ids.toSorted()).toEqual([idC, idD].toSorted())
+    expect(
+      db
+        .prepare('SELECT session_id FROM agent_session_background ORDER BY session_id')
+        .all()
+        .map((row) => String(row.session_id))
+    ).toEqual([idC, idD].toSorted())
+    expect(agentSessionTabIndexMayHold(db, idB)).toBe(false)
+    expect(agentSessionTabIndexMayHold(db, idC)).toBe(true)
+    expect(agentSessionTabIndexMayHold(db, idD)).toBe(true)
+
+    // Step 5: C clears all -> H2 detects removal of everything, sees []; H2 clears -> C adds E -> H2 sees [E].
+    writeAs060([])
+    expect(readAgentSessionBackgroundMeta(db).ids).toEqual([])
+    expect(agentSessionTabIndexMayHold(db, idC)).toBe(false)
+    expect(agentSessionTabIndexMayHold(db, idD)).toBe(false)
+    writeAs070([], [])
+    expect(readAs060()).toEqual([])
+    expect(
+      db
+        .prepare('SELECT value FROM agent_session_store_meta WHERE key = ?')
+        .get(BACKGROUND_SESSIONS_LEGACY_BASELINE_META)?.value
+    ).toBe(legacyBackgroundSignature(null))
+    writeAs060([idE])
+    expect(readAgentSessionBackgroundMeta(db).ids).toEqual([idE])
+    expect(agentSessionTabIndexMayHold(db, idE)).toBe(true)
+
+    // Step 6: Malformed baseline fails closed on reads/holds and refuses writes.
+    runJournalTransaction(db, () => {
+      db.prepare('INSERT OR REPLACE INTO agent_session_store_meta (key, value) VALUES (?, ?)').run(
+        BACKGROUND_SESSIONS_LEGACY_BASELINE_META,
+        'corrupt-baseline'
+      )
+    })
+    expect(readStrictAgentSessionBackgroundMeta(db).hasUnreadableEntries).toBe(true)
+    expect(agentSessionTabIndexMayHold(db, idA)).toBe(true)
+    expect(() => writeAs070([idA], [])).toThrow()
   })
 })

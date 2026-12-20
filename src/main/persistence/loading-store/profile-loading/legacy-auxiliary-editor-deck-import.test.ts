@@ -1,10 +1,15 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getDefaultPersistedState } from '../../../../shared/orca-profiles/constants'
 import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../shared/workspace/identity/floating-workspace-id'
+import { ownedEditorFileId } from '../../../../shared/workspace-session/workspace-session-pane-ownership'
 import { parseWorkspaceSessionSalvaging } from '../../../../shared/workspace-session/workspace-session-salvage'
+import type { DetectedWorktreeListResult } from '../../../../shared/worktree/types'
+import { dropWorkspacesTheListingInvalidates } from '../../restoring-sessions/invalid-workspace-layout-purge'
+import { createProfileStateStore } from '../../profile-state/startup/profile-state-store-factory'
+import { profileStateDatabaseFile } from '../../../../shared/orca-profiles/profile-state-storage-paths'
 import {
   closeTestStores,
   createStore,
@@ -13,7 +18,11 @@ import {
   testState,
   writeDataFile
 } from '../../persistence-test-harness'
-import { enqueueLegacyAuxiliaryDraftRecoveryExports } from './legacy-auxiliary-draft-recovery-export'
+import {
+  auxiliaryDraftRecoveryStatusPath,
+  enqueueLegacyAuxiliaryDraftRecoveryExports,
+  RECOVERED_AUXILIARY_DRAFTS_DIR
+} from './legacy-auxiliary-draft-recovery-export'
 
 vi.mock('electron', () => ({
   app: { getPath: () => testState.dir },
@@ -357,16 +366,263 @@ describe('0.6.0 auxiliaryEditorDecksBySlot one-shot raw-profile import (#01)', (
     // Reload #2 -> verify every single draft survives a second full replacement save + reload byte-for-byte.
     const store3 = createStore()
     assertImportedState(store3)
+
+    // Explicit recovery status manifest records every exported raw dirty payload as completed.
+    const statusJson = JSON.parse(
+      readFileSync(auxiliaryDraftRecoveryStatusPath(join(testState.dir, 'orca-data.json')), 'utf8')
+    )
+    expect(statusJson).toMatchObject({ version: 1, status: 'completed' })
+    expect(statusJson.entries.length).toBeGreaterThanOrEqual(7)
   })
 
-  it('freezes profile writes when durable recovery file export fails so raw 0.6.0 state cannot be overwritten', async () => {
+  it('exports & rescues vanished secondary checkout drafts before authoritative listing purge, repairs invalid primary (language:null), handles missing-path drafts, isolates cross-SSH collisions, and preserves folder tab placement across double restart', async () => {
+    const repo = makeRepo({ id: 'gitA', path: '/work/main' })
+    const mainWs = 'gitA::/work/main'
+    const vanishedWs = 'gitA::/work/vanished'
+    const folderWs = 'folder:f-root'
+
+    const vanishedDraft = 'offline vanished secondary checkout draft\nnever drop\n'
+    const repairedPrimaryDraft = 'aux draft merged onto primary with language:null\n'
+    const missingPathDraft = 'dirty draft with missing filePath\n'
+    const sshBDraft = 'dirty draft from external SSH target B\n'
+    const folderPlacedDraft = 'child worktree file placed in parent folder tab\n'
+
+    const defaults = getDefaultPersistedState(testState.dir)
+    const legacyProfile = {
+      ...defaults,
+      repos: [repo],
+      folderWorkspaces: [
+        {
+          id: 'f-root',
+          name: 'Root Folder',
+          path: '/work',
+          connectionId: null,
+          executionHostId: 'local'
+        }
+      ],
+      workspaceSession: {
+        ...defaults.workspaceSession,
+        openFilesByWorktree: {
+          [FLOATING_TERMINAL_WORKTREE_ID]: [
+            {
+              filePath: '/tmp/invalid-primary.ts',
+              relativePath: 'invalid-primary.ts',
+              worktreeId: FLOATING_TERMINAL_WORKTREE_ID,
+              language: null
+            },
+            {
+              filePath: '/tmp/a',
+              relativePath: 'a',
+              worktreeId: FLOATING_TERMINAL_WORKTREE_ID,
+              language: 'plaintext',
+              externalSshTargetId: 'ssh-target-A'
+            }
+          ]
+        },
+        unifiedTabs: {
+          [mainWs]: [],
+          [folderWs]: []
+        },
+        tabGroups: {
+          [mainWs]: [],
+          [folderWs]: []
+        },
+        auxiliaryEditorDecksBySlot: {
+          'aux-1': {
+            deckOpenFilesByWorkspace: {
+              [vanishedWs]: [
+                {
+                  filePath: '/work/vanished/feature.ts',
+                  relativePath: 'feature.ts',
+                  worktreeId: vanishedWs,
+                  language: 'typescript',
+                  dirtyDraftContent: vanishedDraft,
+                  lastKnownDiskSignature: 'sig-vanished'
+                }
+              ],
+              [FLOATING_TERMINAL_WORKTREE_ID]: [
+                {
+                  filePath: '/tmp/invalid-primary.ts',
+                  relativePath: 'invalid-primary.ts',
+                  worktreeId: FLOATING_TERMINAL_WORKTREE_ID,
+                  language: 'typescript',
+                  dirtyDraftContent: repairedPrimaryDraft,
+                  lastKnownDiskSignature: 'sig-repaired'
+                },
+                {
+                  filePath: '',
+                  relativePath: '',
+                  worktreeId: FLOATING_TERMINAL_WORKTREE_ID,
+                  language: 'plaintext',
+                  dirtyDraftContent: missingPathDraft
+                },
+                {
+                  filePath: '/tmp/a',
+                  relativePath: 'a',
+                  worktreeId: FLOATING_TERMINAL_WORKTREE_ID,
+                  language: 'plaintext',
+                  externalSshTargetId: 'ssh-target-B',
+                  dirtyDraftContent: sshBDraft
+                }
+              ],
+              [mainWs]: [
+                {
+                  filePath: '/work/main/placed-in-folder.ts',
+                  relativePath: 'placed-in-folder.ts',
+                  worktreeId: mainWs,
+                  language: 'typescript',
+                  dirtyDraftContent: folderPlacedDraft
+                }
+              ]
+            },
+            deckTabsByWorkspace: {
+              [folderWs]: [
+                {
+                  id: 'folder-placed-tab',
+                  entityId: ownedEditorFileId('/work/main/placed-in-folder.ts', mainWs, undefined),
+                  groupId: 'aux-folder-grp',
+                  worktreeId: folderWs,
+                  contentType: 'editor',
+                  label: 'placed-in-folder.ts',
+                  customLabel: null,
+                  color: null,
+                  sortOrder: 0,
+                  createdAt: 42
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+
+    writeDataFile(legacyProfile)
+
+    const store1 = createStore()
+    // Sync flush MUST be fenced while pending recovery export has not finished.
+    expect(() => store1.flushOrThrow()).toThrow(/auxiliary draft recovery export/i)
+
+    await store1.waitForPendingWrite()
+
+    // Authoritative main-only Git listing arrives BEFORE renderer hydration and purges gitA::/work/vanished.
+    const authoritativeListing: DetectedWorktreeListResult = {
+      repoId: 'gitA',
+      repoKind: 'git',
+      authoritative: true,
+      source: 'git',
+      catalogVersion: { epoch: '1', sequence: 1 },
+      worktrees: [
+        {
+          id: mainWs,
+          repoId: 'gitA',
+          path: '/work/main',
+          head: 'abc123',
+          branch: 'refs/heads/main',
+          isBare: false,
+          isMainWorktree: true,
+          displayName: 'main',
+          comment: '',
+          linkedIssue: null,
+          linkedLinearIssue: null,
+          linkedPR: null,
+          isArchived: false,
+          isUnread: false,
+          isPinned: false,
+          sortOrder: 0,
+          lastActivityAt: 0,
+          ownership: 'orca-managed',
+          selectedCheckout: true,
+          visible: true
+        }
+      ]
+    }
+    dropWorkspacesTheListingInvalidates(store1, authoritativeListing)
+    await store1.waitForPendingWrite()
+    store1.flushOrThrow()
+    await closeTestStores()
+
+    // Reload #1 -> simulate renderer replacement save -> Reload #2 (double restart).
+    const store2 = createStore()
+    const salvaged = parseWorkspaceSessionSalvaging(store2.getWorkspaceSession())
+    expect(salvaged.ok).toBe(true)
+    if (!salvaged.ok) {
+      throw new Error(salvaged.error)
+    }
+    expect(salvaged.droppedCount).toBe(0)
+    store2.setWorkspaceSession(salvaged.value)
+    store2.flushOrThrow()
+    await closeTestStores()
+
+    const store3 = createStore()
+    const session3 = store3.getWorkspaceSession()
+    // Vanished secondary checkout was purged from its dead bucket, yet rescued cleanly in floating + disk!
+    expect(session3.openFilesByWorktree?.[vanishedWs]).toBeUndefined()
+    const floating3 = session3.openFilesByWorktree?.[FLOATING_TERMINAL_WORKTREE_ID] ?? []
+    const rescuedVanished = floating3.find((f) => f.dirtyDraftContent === vanishedDraft)
+    expect(rescuedVanished).toBeDefined()
+    expect(readFileSync(rescuedVanished!.filePath, 'utf8')).toBe(vanishedDraft)
+
+    // Invalid primary (language:null) was repaired and retains the merged draft.
+    const repaired = floating3.find((f) => f.filePath === '/tmp/invalid-primary.ts')
+    expect(repaired).toMatchObject({
+      language: 'typescript',
+      dirtyDraftContent: repairedPrimaryDraft,
+      lastKnownDiskSignature: 'sig-repaired'
+    })
+
+    // Missing-path dirty record was exported with synthetic filename and rescued in floating.
+    const rescuedMissingPath = floating3.find((f) => f.dirtyDraftContent === missingPathDraft)
+    expect(rescuedMissingPath).toMatchObject({ isUntitled: true, deleteUntouchedOnClose: false })
+    expect(rescuedMissingPath!.filePath.length).toBeGreaterThan(0)
+    expect(readFileSync(rescuedMissingPath!.filePath, 'utf8')).toBe(missingPathDraft)
+
+    // Cross-SSH same-path collision: SSH A stayed clean, SSH B's draft was never merged onto SSH A.
+    const sshAFile = floating3.find(
+      (f) => f.filePath === '/tmp/a' && f.externalSshTargetId === 'ssh-target-A'
+    )
+    expect(sshAFile).toBeDefined()
+    expect(sshAFile!.dirtyDraftContent).toBeUndefined()
+    const rescuedSshB = floating3.find((f) => f.dirtyDraftContent === sshBDraft)
+    expect(rescuedSshB).toBeDefined()
+    expect(rescuedSshB!.filePath).not.toBe('/tmp/a')
+    expect(readFileSync(rescuedSshB!.filePath, 'utf8')).toBe(sshBDraft)
+
+    // Child worktree file placed in parent folder workspace keeps file in mainWs and tab in folderWs!
+    expect(
+      session3.openFilesByWorktree?.[mainWs]?.find(
+        (f) => f.filePath === '/work/main/placed-in-folder.ts'
+      )
+    ).toMatchObject({ dirtyDraftContent: folderPlacedDraft })
+    expect(
+      session3.unifiedTabs?.[folderWs]?.find(
+        (tab) =>
+          tab.entityId === ownedEditorFileId('/work/main/placed-in-folder.ts', mainWs, undefined)
+      )
+    ).toBeDefined()
+
+    // Explicit recovery status manifest records every exported raw dirty draft (including vanished checkout).
+    const statusRecord = JSON.parse(
+      readFileSync(auxiliaryDraftRecoveryStatusPath(join(testState.dir, 'orca-data.json')), 'utf8')
+    )
+    expect(statusRecord).toMatchObject({ version: 1, status: 'completed' })
+    const reasons = new Set(statusRecord.entries.map((entry: { reason: string }) => entry.reason))
+    expect(reasons.has('imported-dirty-draft')).toBe(true)
+    expect(reasons.has('repaired-primary-draft')).toBe(true)
+    expect(reasons.has('missing-path-draft')).toBe(true)
+    expect(reasons.has('owner-collision')).toBe(true)
+    expect(reasons.has('purged-workspace-draft')).toBe(true)
+  })
+
+  it('freezes profile writes and rejects waitForPendingWrite when durable recovery file export fails so raw 0.6.0 state cannot be overwritten', async () => {
     writeDataFile({ placeholder: true })
     const runtime: Parameters<typeof enqueueLegacyAuxiliaryDraftRecoveryExports>[0] = {
+      dataFile: join(testState.dir, 'orca-data.json'),
       pendingAuxiliaryDraftExports: [
         {
           // Use a path whose parent is an existing regular file (`orca-data.json`) to trigger ENOTDIR/EEXIST cleanly.
           recoveryFilePath: join(testState.dir, 'orca-data.json', 'nested', 'draft.ts'),
           content: 'precious draft',
+          contentSha256: '',
           slotKey: 'aux-1',
           reason: 'conflicting-draft' as const,
           originalHostId: 'local' as const,
@@ -375,13 +631,114 @@ describe('0.6.0 auxiliaryEditorDecksBySlot one-shot raw-profile import (#01)', (
           originalRelativePath: 'draft.ts'
         }
       ],
+      exportedAuxiliaryRecoveryPaths: new Set(),
       pendingSnapshotFileWork: null,
       writesFrozen: false,
-      fatalMutationError: null
+      writesFrozenByAuxiliaryExport: false,
+      auxiliaryDraftExportState: 'idle',
+      auxiliaryDraftExportError: null,
+      fatalMutationError: null,
+      quitFlushStarted: false,
+      profileMaintenancePending: false
     }
-    enqueueLegacyAuxiliaryDraftRecoveryExports(runtime)
+    expect(enqueueLegacyAuxiliaryDraftRecoveryExports(runtime)).toBe(true)
+    expect(runtime.writesFrozen).toBe(true)
     await runtime.pendingSnapshotFileWork
     expect(runtime.writesFrozen).toBe(true)
+    expect(runtime.auxiliaryDraftExportState).toBe('failed')
+    expect(runtime.auxiliaryDraftExportError).toBeInstanceOf(Error)
     expect(runtime.fatalMutationError).toBeInstanceOf(Error)
+
+    // Real Store: if recovered-auxiliary-drafts cannot be created (e.g. blocked by a file),
+    // waitForPendingWrite() rejects (never mistakes settled promise for success), flushOrThrow() throws,
+    // and the original 0.6.0 state on disk remains completely untouched.
+    const blockedDir = mkdtempSync(join(tmpdir(), 'orca-aux-deck-fail-'))
+    const prevDir = testState.dir
+    testState.dir = blockedDir
+    try {
+      const defaults = getDefaultPersistedState(blockedDir)
+      writeDataFile({
+        ...defaults,
+        workspaceSession: {
+          ...defaults.workspaceSession,
+          auxiliaryEditorDecksBySlot: {
+            'aux-1': {
+              deckOpenFilesByWorkspace: {
+                [FLOATING_TERMINAL_WORKTREE_ID]: [
+                  {
+                    filePath: '/tmp/precious.ts',
+                    relativePath: 'precious.ts',
+                    worktreeId: FLOATING_TERMINAL_WORKTREE_ID,
+                    language: 'typescript',
+                    dirtyDraftContent: 'never overwrite raw 0.6.0 state'
+                  }
+                ]
+              }
+            }
+          }
+        }
+      })
+      writeFileSync(join(blockedDir, RECOVERED_AUXILIARY_DRAFTS_DIR), 'blocking-file', 'utf8')
+      const blockedStore = createStore()
+      await expect(blockedStore.waitForPendingWrite()).rejects.toThrow()
+      expect(() => blockedStore.flushOrThrow()).toThrow()
+      expect(readPersistedStateJson()).toContain('auxiliaryEditorDecksBySlot')
+      await closeTestStores()
+    } finally {
+      testState.dir = prevDir
+      rmSync(blockedDir, { recursive: true, force: true })
+    }
+  })
+
+  it('hands off pending auxiliary draft recovery exports from legacy JSON-only -> SQLite migration and persists recovery-status.json', async () => {
+    const jsonDir = mkdtempSync(join(tmpdir(), 'orca-aux-json-only-'))
+    try {
+      const dataFile = join(jsonDir, 'orca-data.json')
+      const databaseFile = profileStateDatabaseFile(jsonDir)
+      const defaults = getDefaultPersistedState(jsonDir)
+      const draftBody = 'json-only 0.6.0 profile detached draft\n'
+      writeFileSync(
+        dataFile,
+        JSON.stringify({
+          ...defaults,
+          workspaceSession: {
+            ...defaults.workspaceSession,
+            auxiliaryEditorDecksBySlot: {
+              'aux-legacy': {
+                deckOpenFilesByWorkspace: {
+                  'gone-repo::/deleted': [
+                    {
+                      filePath: '/deleted/notes.md',
+                      relativePath: 'notes.md',
+                      worktreeId: 'gone-repo::/deleted',
+                      language: 'markdown',
+                      dirtyDraftContent: draftBody
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }),
+        'utf8'
+      )
+      const created = createProfileStateStore({
+        userDataPath: jsonDir,
+        dataFile,
+        databaseFile,
+        profileId: 'legacy-json-test'
+      })
+      expect(created.migrated).toBe(true)
+      try {
+        await created.store.waitForPendingWrite()
+        const status = JSON.parse(readFileSync(auxiliaryDraftRecoveryStatusPath(dataFile), 'utf8'))
+        expect(status).toMatchObject({ version: 1, status: 'completed', count: 1 })
+        expect(readFileSync(status.entries[0].recoveryFilePath, 'utf8')).toBe(draftBody)
+      } finally {
+        await created.store.freezeWritesAsync()
+      }
+    } finally {
+      rmSync(jsonDir, { recursive: true, force: true })
+    }
   })
 })

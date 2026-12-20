@@ -103,7 +103,8 @@ export async function createLiveProfileStateStore(
         skipLayoutOwnerLoadRepairs,
         initialAuthorityState: {
           ...initialAuthorityState,
-          unboundPaneAliases: initial.unboundPaneAliases
+          unboundPaneAliases: initial.unboundPaneAliases,
+          pendingAuxiliaryDraftExports: initial.pendingAuxiliaryDraftExports
         }
       })
     }

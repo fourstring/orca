@@ -27,6 +27,7 @@ import {
   withAntigravitySlotTurn,
   withAntigravitySlotTurns
 } from './antigravity-session-slot-lookup'
+import { writeAntigravitySlotOriginManifest } from './antigravity-slot-origin-manifest'
 
 const FB = ['EXDEV', 'EPERM', 'ENOTSUP', 'ENOSYS', 'EACCES'] as const
 const hasCode = (e: unknown, ...c: readonly string[]) =>
@@ -159,6 +160,7 @@ export async function prepareAntigravitySessionStore(input: {
   resumeNativeId?: string
   sourceSlotDir?: string
   moveSource?: boolean
+  temporaryCopySlot?: boolean
   assertCurrent?: () => void
   platform?: NodeJS.Platform
   isConversationOwnedByOtherChat?: (convId: string) => boolean
@@ -197,6 +199,19 @@ export async function prepareAntigravitySessionStore(input: {
       await fs.chmod(slotDir, 0o700)
     }
     const canon = input.canonicalAppDataDir
+    const alreadyCommittedResumeId =
+      input.resumeNativeId &&
+      (await hasCommittedAntigravityConversationDb(slotDir, input.resumeNativeId))
+        ? input.resumeNativeId
+        : undefined
+    await writeAntigravitySlotOriginManifest(slotDir, {
+      canonicalAppDataDir: canon,
+      geminiDir: input.geminiDir,
+      isOrcaOwnedHome: input.isOrcaOwnedHome,
+      sessionId: input.sessionId,
+      temporaryCopySlot: input.temporaryCopySlot === true,
+      addCommittedConversationId: alreadyCommittedResumeId
+    })
     const canonExists = (await statSafe(fs.stat(canon)))?.isDirectory() === true
     if (input.isOrcaOwnedHome) {
       await fs.mkdir(join(canon, 'plugin_data'), { recursive: true, mode: 0o700 })

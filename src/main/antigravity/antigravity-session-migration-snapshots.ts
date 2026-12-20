@@ -1,6 +1,6 @@
-// Snapshot fingerprinting and `.db.migrating` marker codec for recoverable Antigravity slot migration.
+// Snapshot statting, SHA-256 content fingerprinting, and child-brain discovery for Antigravity migrations.
 
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import { join } from 'node:path'
@@ -8,9 +8,13 @@ import {
   antigravitySwarmMembersPath,
   isSafeAntigravityConversationId
 } from './antigravity-brain-paths'
+import type { AntigravityContentFingerprint } from './antigravity-slot-origin-manifest'
 import { readSwarmMembersFile } from './antigravity-swarm-members'
 
 export const ANTIGRAVITY_DB_SUFFIXES = ['', '-wal', '-shm', '-journal'] as const
+export const ANTIGRAVITY_CONTENT_DB_SUFFIXES = ['', '-wal', '-journal'] as const
+
+const compareCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
 export const hasFsCode = (e: unknown, ...codes: readonly string[]): boolean =>
   typeof e === 'object' && e !== null && 'code' in e && codes.includes(String(e.code))
@@ -52,8 +56,8 @@ export async function snapAntigravityTree(
   const lines: string[] = []
   const walk = async (cur: string, rel: string): Promise<void> => {
     assertCurrent?.()
-    const entries = (await fs.readdir(cur, { withFileTypes: true }).catch(() => [])).sort((a, b) =>
-      a.name.localeCompare(b.name)
+    const entries = (await fs.readdir(cur, { withFileTypes: true })).sort((a, b) =>
+      compareCodePoint(a.name, b.name)
     )
     for (const e of entries) {
       assertCurrent?.()
@@ -75,96 +79,42 @@ export async function snapAntigravityTree(
   return lines.join('\n')
 }
 
-export async function collectAntigravityChildBrainIds(
+export async function collectAntigravityChildBrainIdsStrict(
   brainRoot: string,
   convId: string
 ): Promise<string[]> {
   const childIds = new Set<string>()
+  const subagentsDir = join(brainRoot, convId, '.system_generated', 'subagents')
   const subs = await fs
-    .readdir(join(brainRoot, convId, '.system_generated', 'subagents'), { withFileTypes: true })
-    .catch(() => [])
+    .readdir(subagentsDir, { withFileTypes: true })
+    .catch((error: unknown) => (hasFsCode(error, 'ENOENT', 'ENOTDIR') ? [] : Promise.reject(error)))
   for (const e of subs) {
     if (e.isFile() && e.name.endsWith('.json')) {
       childIds.add(e.name.slice(0, -5))
     }
   }
-  const swarm = await readSwarmMembersFile(
-    antigravitySwarmMembersPath(brainRoot, convId),
-    { mtimeMs: -1, size: -1 },
-    true
-  ).catch(() => null)
-  for (const m of swarm && 'members' in swarm ? swarm.members : []) {
-    childIds.add(m.id)
+  const swarmPath = antigravitySwarmMembersPath(brainRoot, convId)
+  const swarmStat = await statSafe(fs.lstat(swarmPath))
+  if (swarmStat && !swarmStat.isSymbolicLink() && swarmStat.isFile()) {
+    const swarm = await readSwarmMembersFile(swarmPath, { mtimeMs: -1, size: -1 }, true)
+    if (!swarm || !('members' in swarm)) {
+      throw new Error(`Unreadable Antigravity swarm members file at ${swarmPath}`)
+    }
+    for (const m of swarm.members) {
+      childIds.add(m.id)
+    }
   }
-  return [...childIds].filter((id) => id !== convId && isSafeAntigravityConversationId(id))
+  return [...childIds].filter((id) => id !== convId && isSafeAntigravityConversationId(id)).sort()
 }
 
-export type StagedAntigravityMigrationMarker =
-  | { version: 1; stage: 'staging' }
-  | {
-      version: 1
-      stage: 'staged'
-      destDbSnap: string
-      destBrainSnap: string | null
-      destAnnotationSnap: string | null
-    }
-
-export async function writeStagedAntigravityMarker(
-  markerPath: string,
-  marker: StagedAntigravityMigrationMarker,
-  tag = `${process.pid}-${randomUUID()}.tmp`
-): Promise<void> {
-  const markerTmp = `${markerPath}.${tag}`
-  await fs.writeFile(markerTmp, JSON.stringify(marker), { flag: 'wx', mode: 0o600 })
-  await fs.rename(markerTmp, markerPath).catch(async (error) => {
-    await fs.rm(markerTmp, { force: true }).catch(() => undefined)
-    throw error
-  })
+export async function collectAntigravityChildBrainIds(
+  brainRoot: string,
+  convId: string
+): Promise<string[]> {
+  return collectAntigravityChildBrainIdsStrict(brainRoot, convId)
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-export async function readStagedAntigravityMarker(
-  markerPath: string
-): Promise<StagedAntigravityMigrationMarker | null> {
-  const raw = await fs.readFile(markerPath, 'utf8').catch(() => null)
-  if (!raw) {
-    return null
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (!isRecord(parsed)) {
-      return null
-    }
-    if (parsed.version !== 1) {
-      return null
-    }
-    if (parsed.stage === 'staging') {
-      return { version: 1, stage: 'staging' }
-    }
-    if (
-      parsed.stage === 'staged' &&
-      typeof parsed.destDbSnap === 'string' &&
-      (typeof parsed.destBrainSnap === 'string' || parsed.destBrainSnap === null) &&
-      (typeof parsed.destAnnotationSnap === 'string' || parsed.destAnnotationSnap === null)
-    ) {
-      return {
-        version: 1,
-        stage: 'staged',
-        destDbSnap: parsed.destDbSnap,
-        destBrainSnap: parsed.destBrainSnap,
-        destAnnotationSnap: parsed.destAnnotationSnap
-      }
-    }
-    return null
-  } catch {
-    return null
-  }
-}
-
-async function hashFileSha256(filePath: string): Promise<string | null> {
+export async function hashAntigravityFileSha256(filePath: string): Promise<string | null> {
   const st = await statSafe(fs.lstat(filePath))
   if (!st || st.isSymbolicLink() || !st.isFile()) {
     return null
@@ -184,27 +134,35 @@ async function hashFileSha256(filePath: string): Promise<string | null> {
   })
 }
 
-async function fingerprintDbFiles(dir: string, id: string): Promise<string> {
+export async function fingerprintAntigravityDbFiles(
+  dir: string,
+  id: string,
+  suffixes: readonly string[] = ANTIGRAVITY_DB_SUFFIXES
+): Promise<string> {
   return (
     await Promise.all(
-      ANTIGRAVITY_DB_SUFFIXES.map(async (s) => {
+      suffixes.map(async (s) => {
         const full = join(dir, 'conversations', `${id}.db${s}`)
-        const digest = await hashFileSha256(full)
+        const digest = await hashAntigravityFileSha256(full)
         return digest ? `${s}:${digest}` : `${s}:-`
       })
     )
   ).join('|')
 }
 
-async function fingerprintTree(dir: string, assertCurrent?: () => void): Promise<string | null> {
-  if (!(await statSafe(fs.lstat(dir)))?.isDirectory()) {
+export async function fingerprintAntigravityTreeStrict(
+  dir: string,
+  assertCurrent?: () => void
+): Promise<string | null> {
+  const topStat = await statSafe(fs.lstat(dir))
+  if (!topStat || topStat.isSymbolicLink() || !topStat.isDirectory()) {
     return null
   }
   const lines: string[] = []
   const walk = async (cur: string, rel: string): Promise<void> => {
     assertCurrent?.()
-    const entries = (await fs.readdir(cur, { withFileTypes: true }).catch(() => [])).sort((a, b) =>
-      a.name.localeCompare(b.name)
+    const entries = (await fs.readdir(cur, { withFileTypes: true })).sort((a, b) =>
+      compareCodePoint(a.name, b.name)
     )
     for (const e of entries) {
       assertCurrent?.()
@@ -218,7 +176,7 @@ async function fingerprintTree(dir: string, assertCurrent?: () => void): Promise
         lines.push(`d:${nextRel}`)
         await walk(full, nextRel)
       } else if (st.isFile()) {
-        const digest = await hashFileSha256(full)
+        const digest = await hashAntigravityFileSha256(full)
         lines.push(`f:${nextRel}:${st.size}:${digest ?? '-'}`)
       }
     }
@@ -227,35 +185,56 @@ async function fingerprintTree(dir: string, assertCurrent?: () => void): Promise
   return lines.join('\n')
 }
 
-export async function captureStagedSlotSnapshot(
-  slotDir: string,
+export async function fingerprintAntigravityChildBrainsStrict(
+  storeDir: string,
   convId: string,
-  assertCurrent?: () => void
-): Promise<Extract<StagedAntigravityMigrationMarker, { stage: 'staged' }>> {
-  const [destDbSnap, destBrainSnap, destAnnotationSnap] = await Promise.all([
-    fingerprintDbFiles(slotDir, convId),
-    fingerprintTree(join(slotDir, 'brain', convId), assertCurrent),
-    hashFileSha256(antigravityAnnotationPath(slotDir, convId))
-  ])
-  return { version: 1, stage: 'staged', destDbSnap, destBrainSnap, destAnnotationSnap }
+  assertCurrent?: () => void,
+  explicitChildIds: readonly string[] = []
+): Promise<Record<string, string | null>> {
+  const discovered = await collectAntigravityChildBrainIdsStrict(join(storeDir, 'brain'), convId)
+  const allChildIds = [...new Set([...discovered, ...explicitChildIds])].sort()
+  const result: Record<string, string | null> = {}
+  for (const childId of allChildIds) {
+    assertCurrent?.()
+    result[childId] = await fingerprintAntigravityTreeStrict(
+      join(storeDir, 'brain', childId),
+      assertCurrent
+    )
+  }
+  return result
 }
 
-/** True when a staged slot's DB, brain, or annotation changed after its recorded staging snapshot. */
-export async function hasStagedAntigravitySlotDiverged(
-  slotDir: string,
+export async function captureAntigravityContentFingerprint(
+  storeDir: string,
   convId: string,
-  assertCurrent?: () => void
-): Promise<boolean> {
-  const marker = await readStagedAntigravityMarker(
-    join(slotDir, 'conversations', `${convId}.db.migrating`)
-  )
-  if (!marker || marker.stage !== 'staged') {
+  assertCurrent?: () => void,
+  explicitChildIds: readonly string[] = []
+): Promise<AntigravityContentFingerprint> {
+  const [dbSnap, brainSnap, annotationSnap, childBrainSnaps] = await Promise.all([
+    fingerprintAntigravityDbFiles(storeDir, convId, ANTIGRAVITY_CONTENT_DB_SUFFIXES),
+    fingerprintAntigravityTreeStrict(join(storeDir, 'brain', convId), assertCurrent),
+    hashAntigravityFileSha256(antigravityAnnotationPath(storeDir, convId)),
+    fingerprintAntigravityChildBrainsStrict(storeDir, convId, assertCurrent, explicitChildIds)
+  ])
+  return { dbSnap, brainSnap, childBrainSnaps, annotationSnap }
+}
+
+export function antigravityContentFingerprintsEqual(
+  a: AntigravityContentFingerprint,
+  b: AntigravityContentFingerprint
+): boolean {
+  if (
+    a.dbSnap !== b.dbSnap ||
+    a.brainSnap !== b.brainSnap ||
+    a.annotationSnap !== b.annotationSnap
+  ) {
     return false
   }
-  const current = await captureStagedSlotSnapshot(slotDir, convId, assertCurrent)
-  return (
-    current.destDbSnap !== marker.destDbSnap ||
-    current.destBrainSnap !== marker.destBrainSnap ||
-    current.destAnnotationSnap !== marker.destAnnotationSnap
-  )
+  const childIds = new Set([...Object.keys(a.childBrainSnaps), ...Object.keys(b.childBrainSnaps)])
+  for (const childId of childIds) {
+    if ((a.childBrainSnaps[childId] ?? null) !== (b.childBrainSnaps[childId] ?? null)) {
+      return false
+    }
+  }
+  return true
 }

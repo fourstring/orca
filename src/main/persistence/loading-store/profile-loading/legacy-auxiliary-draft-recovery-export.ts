@@ -1,130 +1,33 @@
-// Durable disk export of conflicting or unplaceable 0.6.0 auxiliary editor drafts.
+// Durable disk export, verification, and write-fencing of 0.6.0 auxiliary and purged-workspace dirty drafts.
 
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs/promises'
-import { basename, dirname, extname, join } from 'node:path'
-import {
-  LOCAL_EXECUTION_HOST_ID,
-  type ExecutionHostId
-} from '../../../../shared/execution-host/execution-host'
-import type { PersistedOpenFile } from '../../../../shared/workspace-session/workspace-session-state-types'
+import { dirname, join } from 'node:path'
+import { parseExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { StoreRuntimeState } from '../store-runtime-state'
+import {
+  RECOVERED_AUXILIARY_DRAFTS_DIR,
+  RECOVERED_AUXILIARY_DRAFTS_STATUS_FILE,
+  auxiliaryDraftRecoveryStatusPath,
+  buildAuxiliaryDraftRecoveryPair,
+  buildAuxiliaryDraftRecoveryPath,
+  buildAuxiliaryDraftRecoveryRecord,
+  sha256Utf8,
+  type LegacyAuxiliaryDraftRecoveryExport,
+  type LegacyAuxiliaryDraftRecoveryReason,
+  type LegacyAuxiliaryDraftRecoveryStatusRecord
+} from './legacy-auxiliary-draft-recovery-paths'
 
-export const RECOVERED_AUXILIARY_DRAFTS_DIR = 'recovered-auxiliary-drafts'
-
-export type LegacyAuxiliaryDraftRecoveryExport = {
-  readonly recoveryFilePath: string
-  readonly content: string
-  readonly slotKey: string
-  readonly reason: 'conflicting-draft' | 'unplaceable-workspace'
-  readonly originalHostId: ExecutionHostId
-  readonly originalWorktreeId: string
-  readonly originalFilePath: string
-  readonly originalRelativePath: string
-  readonly runtimeEnvironmentId?: string | null
-  readonly externalSshTargetId?: string
-  readonly lastKnownDiskSignature?: string
-}
-
-function sanitizeFilenameSegment(raw: string, fallback: string): string {
-  const cleaned = raw.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._]+|[._]+$/g, '')
-  return cleaned.slice(0, 48) || fallback
-}
-
-export function buildAuxiliaryDraftRecoveryPath(input: {
-  dataFile: string
-  slotKey: string
-  originalHostId: ExecutionHostId
-  originalWorktreeId: string
-  originalFilePath: string
-  content: string
-}): string {
-  const digest = createHash('sha256')
-    .update(
-      JSON.stringify([
-        input.slotKey,
-        input.originalHostId,
-        input.originalWorktreeId,
-        input.originalFilePath,
-        input.content
-      ])
-    )
-    .digest('hex')
-    .slice(0, 12)
-  const safeSlot = sanitizeFilenameSegment(input.slotKey, 'slot')
-  const normalizedBase = basename(input.originalFilePath.replaceAll('\\', '/')) || 'draft.txt'
-  const ext = extname(normalizedBase)
-  const stem = sanitizeFilenameSegment(
-    ext ? normalizedBase.slice(0, -ext.length) : normalizedBase,
-    'draft'
-  )
-  const safeExt = ext && /^[.][A-Za-z0-9_-]{1,16}$/.test(ext) ? ext : ''
-  return join(
-    dirname(input.dataFile),
-    RECOVERED_AUXILIARY_DRAFTS_DIR,
-    `${safeSlot}-${digest}-${stem}${safeExt}`
-  )
-}
-
-export function buildAuxiliaryDraftRecoveryPair(params: {
-  dataFile: string
-  auxFile: PersistedOpenFile
-  slotKey: string
-  reason: 'conflicting-draft' | 'unplaceable-workspace'
-  originalHostId: ExecutionHostId
-  originalWorktreeId: string
-  placementWorkspaceKey: string
-}): { exportRecord: LegacyAuxiliaryDraftRecoveryExport; openFile: PersistedOpenFile } | null {
-  const content = params.auxFile.dirtyDraftContent
-  if (content === undefined) {
-    return null
-  }
-  const recoveryFilePath = buildAuxiliaryDraftRecoveryPath({
-    dataFile: params.dataFile,
-    slotKey: params.slotKey,
-    originalHostId: params.originalHostId,
-    originalWorktreeId: params.originalWorktreeId,
-    originalFilePath: params.auxFile.filePath,
-    content
-  })
-  const exportRecord: LegacyAuxiliaryDraftRecoveryExport = {
-    recoveryFilePath,
-    content,
-    slotKey: params.slotKey,
-    reason: params.reason,
-    originalHostId: params.originalHostId,
-    originalWorktreeId: params.originalWorktreeId,
-    originalFilePath: params.auxFile.filePath,
-    originalRelativePath: params.auxFile.relativePath,
-    ...(params.auxFile.runtimeEnvironmentId !== undefined
-      ? { runtimeEnvironmentId: params.auxFile.runtimeEnvironmentId }
-      : {}),
-    ...(params.auxFile.externalSshTargetId !== undefined
-      ? { externalSshTargetId: params.auxFile.externalSshTargetId }
-      : {}),
-    ...(params.auxFile.lastKnownDiskSignature !== undefined
-      ? { lastKnownDiskSignature: params.auxFile.lastKnownDiskSignature }
-      : {})
-  }
-  const hostSuffix =
-    params.originalHostId !== LOCAL_EXECUTION_HOST_ID ? `${params.originalHostId}, ` : ''
-  const baseRel =
-    params.auxFile.relativePath ||
-    basename(params.auxFile.filePath.replaceAll('\\', '/')) ||
-    'draft'
-  const openFile: PersistedOpenFile = {
-    filePath: recoveryFilePath,
-    relativePath: `${baseRel} (${hostSuffix}recovered from ${params.slotKey})`,
-    worktreeId: params.placementWorkspaceKey,
-    language: params.auxFile.language,
-    dirtyDraftContent: content,
-    ...(params.auxFile.lastKnownDiskSignature !== undefined
-      ? { lastKnownDiskSignature: params.auxFile.lastKnownDiskSignature }
-      : {}),
-    isUntitled: true,
-    deleteUntouchedOnClose: false
-  }
-  return { exportRecord, openFile }
+export {
+  RECOVERED_AUXILIARY_DRAFTS_DIR,
+  RECOVERED_AUXILIARY_DRAFTS_STATUS_FILE,
+  auxiliaryDraftRecoveryStatusPath,
+  buildAuxiliaryDraftRecoveryPair,
+  buildAuxiliaryDraftRecoveryPath,
+  buildAuxiliaryDraftRecoveryRecord,
+  type LegacyAuxiliaryDraftRecoveryExport,
+  type LegacyAuxiliaryDraftRecoveryReason,
+  type LegacyAuxiliaryDraftRecoveryStatusRecord
 }
 
 async function writeAtomicUtf8(targetPath: string, content: string): Promise<void> {
@@ -139,40 +42,224 @@ async function writeAtomicUtf8(targetPath: string, content: string): Promise<voi
   }
 }
 
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const VALID_RECOVERY_REASONS = new Set<string>([
+  'imported-dirty-draft',
+  'repaired-primary-draft',
+  'conflicting-draft',
+  'unplaceable-workspace',
+  'missing-path-draft',
+  'owner-collision',
+  'purged-workspace-draft'
+])
+
+function isValidRecoveryReason(value: unknown): value is LegacyAuxiliaryDraftRecoveryReason {
+  return typeof value === 'string' && VALID_RECOVERY_REASONS.has(value)
+}
+
+async function readPriorRecoveryStatusEntries(
+  statusPath: string
+): Promise<Map<string, Omit<LegacyAuxiliaryDraftRecoveryExport, 'content'>>> {
+  const entries = new Map<string, Omit<LegacyAuxiliaryDraftRecoveryExport, 'content'>>()
+  const raw = await fs.readFile(statusPath, 'utf8').catch(() => null)
+  if (!raw) {
+    return entries
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!isPlainRecord(parsed) || !Array.isArray(parsed.entries)) {
+      return entries
+    }
+    for (const item of parsed.entries) {
+      if (!isPlainRecord(item)) {
+        continue
+      }
+      const parsedHost =
+        typeof item.originalHostId === 'string' ? parseExecutionHostId(item.originalHostId) : null
+      if (
+        typeof item.recoveryFilePath === 'string' &&
+        typeof item.contentSha256 === 'string' &&
+        typeof item.slotKey === 'string' &&
+        isValidRecoveryReason(item.reason) &&
+        parsedHost &&
+        typeof item.originalWorktreeId === 'string' &&
+        typeof item.originalFilePath === 'string' &&
+        typeof item.originalRelativePath === 'string'
+      ) {
+        entries.set(item.recoveryFilePath, {
+          recoveryFilePath: item.recoveryFilePath,
+          contentSha256: item.contentSha256,
+          slotKey: item.slotKey,
+          reason: item.reason,
+          originalHostId: parsedHost.id,
+          originalWorktreeId: item.originalWorktreeId,
+          originalFilePath: item.originalFilePath,
+          originalRelativePath: item.originalRelativePath,
+          ...(typeof item.runtimeEnvironmentId === 'string' || item.runtimeEnvironmentId === null
+            ? { runtimeEnvironmentId: item.runtimeEnvironmentId }
+            : {}),
+          ...(typeof item.externalSshTargetId === 'string'
+            ? { externalSshTargetId: item.externalSshTargetId }
+            : {}),
+          ...(item.mirroredFromRuntimeSession === true
+            ? { mirroredFromRuntimeSession: true as const }
+            : {}),
+          ...(typeof item.lastKnownDiskSignature === 'string'
+            ? { lastKnownDiskSignature: item.lastKnownDiskSignature }
+            : {})
+        })
+      }
+    }
+  } catch {
+    // Corrupted prior status file is replaced atomically with verified entries from this pass.
+  }
+  return entries
+}
+
 export async function writeLegacyAuxiliaryDraftRecoveryExports(
-  exportsList: readonly LegacyAuxiliaryDraftRecoveryExport[]
+  exportsList: readonly LegacyAuxiliaryDraftRecoveryExport[],
+  dataFile?: string
 ): Promise<void> {
+  const statusTarget =
+    dataFile !== undefined
+      ? auxiliaryDraftRecoveryStatusPath(dataFile)
+      : exportsList[0]
+        ? join(dirname(exportsList[0].recoveryFilePath), RECOVERED_AUXILIARY_DRAFTS_STATUS_FILE)
+        : null
+  const mergedEntries = statusTarget
+    ? await readPriorRecoveryStatusEntries(statusTarget)
+    : new Map<string, Omit<LegacyAuxiliaryDraftRecoveryExport, 'content'>>()
+
   for (const item of exportsList) {
+    const expectedSha = item.contentSha256 || sha256Utf8(item.content)
     await writeAtomicUtf8(item.recoveryFilePath, item.content)
+    const verifiedContent = await fs.readFile(item.recoveryFilePath, 'utf8')
+    if (sha256Utf8(verifiedContent) !== expectedSha) {
+      throw new Error(`Recovered auxiliary draft verification mismatch at ${item.recoveryFilePath}`)
+    }
     const { content: _content, ...metadata } = item
-    await writeAtomicUtf8(`${item.recoveryFilePath}.meta.json`, JSON.stringify(metadata, null, 2))
+    const fullMeta = { ...metadata, contentSha256: expectedSha }
+    await writeAtomicUtf8(`${item.recoveryFilePath}.meta.json`, JSON.stringify(fullMeta, null, 2))
+    mergedEntries.set(item.recoveryFilePath, fullMeta)
+  }
+
+  if (statusTarget && mergedEntries.size > 0) {
+    const statusRecord: LegacyAuxiliaryDraftRecoveryStatusRecord = {
+      version: 1,
+      status: 'completed',
+      updatedAt: new Date().toISOString(),
+      dataFile: dataFile ?? dirname(dirname(statusTarget)),
+      count: mergedEntries.size,
+      entries: [...mergedEntries.values()]
+    }
+    await writeAtomicUtf8(statusTarget, JSON.stringify(statusRecord, null, 2))
   }
 }
 
-/** Flush pending recovery draft exports before any async profile save can replace the raw 0.6.0 state. */
-export function enqueueLegacyAuxiliaryDraftRecoveryExports(
-  runtime: Pick<
-    StoreRuntimeState,
-    | 'pendingAuxiliaryDraftExports'
-    | 'pendingSnapshotFileWork'
-    | 'writesFrozen'
-    | 'fatalMutationError'
-  >
+export function adoptPendingAuxiliaryDraftExports(
+  runtime: Pick<StoreRuntimeState, 'pendingAuxiliaryDraftExports'>,
+  inherited?: readonly LegacyAuxiliaryDraftRecoveryExport[]
 ): void {
-  if (runtime.pendingAuxiliaryDraftExports.length === 0) {
+  if (!inherited || inherited.length === 0) {
     return
   }
-  const batch = runtime.pendingAuxiliaryDraftExports.splice(0)
+  const seen = new Set(runtime.pendingAuxiliaryDraftExports.map((item) => item.recoveryFilePath))
+  for (const item of inherited) {
+    if (!seen.has(item.recoveryFilePath)) {
+      seen.add(item.recoveryFilePath)
+      runtime.pendingAuxiliaryDraftExports.push(item)
+    }
+  }
+}
+
+export type AuxiliaryDraftExportRuntime = Pick<
+  StoreRuntimeState,
+  | 'dataFile'
+  | 'pendingAuxiliaryDraftExports'
+  | 'exportedAuxiliaryRecoveryPaths'
+  | 'pendingSnapshotFileWork'
+  | 'writesFrozen'
+  | 'writesFrozenByAuxiliaryExport'
+  | 'auxiliaryDraftExportState'
+  | 'auxiliaryDraftExportError'
+  | 'fatalMutationError'
+  | 'quitFlushStarted'
+  | 'profileMaintenancePending'
+>
+
+/** Flush pending recovery draft exports while fencing profile writes until every draft is verified on disk. */
+export function enqueueLegacyAuxiliaryDraftRecoveryExports(
+  runtime: AuxiliaryDraftExportRuntime,
+  onVerified?: () => void
+): boolean {
+  if (runtime.pendingAuxiliaryDraftExports.length === 0) {
+    return false
+  }
+  const batch = runtime.pendingAuxiliaryDraftExports
+    .splice(0)
+    .filter((item) => !runtime.exportedAuxiliaryRecoveryPaths.has(item.recoveryFilePath))
+  if (batch.length === 0) {
+    return false
+  }
+  runtime.auxiliaryDraftExportState = 'pending'
+  runtime.auxiliaryDraftExportError = null
+  if (!runtime.writesFrozen) {
+    runtime.writesFrozen = true
+    runtime.writesFrozenByAuxiliaryExport = true
+  }
   const previous = runtime.pendingSnapshotFileWork ?? Promise.resolve()
   const work = previous
-    .then(() => writeLegacyAuxiliaryDraftRecoveryExports(batch))
-    .catch((error: unknown) => {
+    .then(async () => {
+      if (runtime.auxiliaryDraftExportState === 'failed' || runtime.fatalMutationError !== null) {
+        return
+      }
+      await writeLegacyAuxiliaryDraftRecoveryExports(batch, runtime.dataFile)
+      for (const item of batch) {
+        runtime.exportedAuxiliaryRecoveryPaths.add(item.recoveryFilePath)
+      }
+      if (
+        runtime.pendingAuxiliaryDraftExports.length === 0 &&
+        runtime.fatalMutationError === null &&
+        runtime.pendingSnapshotFileWork === work
+      ) {
+        runtime.auxiliaryDraftExportState = 'verified'
+        if (
+          runtime.writesFrozenByAuxiliaryExport &&
+          !runtime.quitFlushStarted &&
+          !runtime.profileMaintenancePending
+        ) {
+          runtime.writesFrozen = false
+          runtime.writesFrozenByAuxiliaryExport = false
+          onVerified?.()
+        }
+      }
+    })
+    .catch(async (error: unknown) => {
+      const normalizedError = error instanceof Error ? error : new Error(String(error))
       console.error(
-        '[persistence] Failed to export recovered 0.6.0 auxiliary drafts; freezing profile writes:',
-        error
+        '[persistence] Failed to export recovered 0.6.0 auxiliary drafts; keeping profile writes frozen:',
+        normalizedError
       )
       runtime.writesFrozen = true
-      runtime.fatalMutationError ??= error instanceof Error ? error : new Error(String(error))
+      runtime.writesFrozenByAuxiliaryExport = false
+      runtime.auxiliaryDraftExportState = 'failed'
+      runtime.auxiliaryDraftExportError = normalizedError
+      runtime.fatalMutationError ??= normalizedError
+      const statusTarget = auxiliaryDraftRecoveryStatusPath(runtime.dataFile)
+      const failedRecord: LegacyAuxiliaryDraftRecoveryStatusRecord = {
+        version: 1,
+        status: 'failed',
+        updatedAt: new Date().toISOString(),
+        dataFile: runtime.dataFile,
+        count: batch.length,
+        error: normalizedError.message,
+        entries: batch.map(({ content: _content, ...meta }) => meta)
+      }
+      await writeAtomicUtf8(statusTarget, JSON.stringify(failedRecord, null, 2)).catch(
+        () => undefined
+      )
     })
     .finally(() => {
       if (runtime.pendingSnapshotFileWork === work) {
@@ -180,4 +267,5 @@ export function enqueueLegacyAuxiliaryDraftRecoveryExports(
       }
     })
   runtime.pendingSnapshotFileWork = work
+  return true
 }

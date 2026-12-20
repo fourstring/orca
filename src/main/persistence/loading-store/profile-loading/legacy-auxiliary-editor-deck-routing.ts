@@ -1,6 +1,5 @@
-// Host/workspace routing and open-file salvage for one-shot 0.6.0 auxiliary deck import.
+// Host/workspace routing for one-shot 0.6.0 auxiliary editor deck import.
 
-import { basename } from 'node:path'
 import {
   getRepoExecutionHostId,
   LOCAL_EXECUTION_HOST_ID,
@@ -14,7 +13,6 @@ import {
   normalizeWorkspaceSessionKeyToWorkspaceId,
   parseWorkspaceKey
 } from '../../../../shared/workspace/identity/workspace-scope'
-import { persistedOpenFileSchema } from '../../../../shared/workspace-session/workspace-session-editor-schema'
 import { parseWorkspaceSessionSalvaging } from '../../../../shared/workspace-session/workspace-session-salvage'
 import type {
   PersistedOpenFile,
@@ -30,73 +28,22 @@ import {
 import { composeWorktreeId, getRepoIdFromWorktreeId } from '../../../../shared/worktree/id'
 import type { Tab } from '../../../../shared/workspace-layout/tab-groups/tab-types'
 import { loadValidRepoIds } from '../../restoring-sessions/valid-load-repo-ids'
+import {
+  isPlainRecord,
+  mergeAndValidatePrimaryOpenFile,
+  salvageAuxiliaryOpenFile,
+  salvageMissingPathDirtyAuxiliaryFile
+} from './legacy-auxiliary-editor-deck-salvage'
 
-export const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
+export {
+  isPlainRecord,
+  mergeAndValidatePrimaryOpenFile,
+  salvageAuxiliaryOpenFile,
+  salvageMissingPathDirtyAuxiliaryFile
+}
 
 export const normalizeRuntimeEnvKey = (value: string | null | undefined): string =>
   value?.trim() || ''
-
-function sanitizeReadOnlyDraft(file: PersistedOpenFile): PersistedOpenFile {
-  if (file.readOnly !== true) {
-    return file
-  }
-  const { dirtyDraftContent: _d, lastKnownDiskSignature: _s, ...rest } = file
-  return rest
-}
-
-export function salvageAuxiliaryOpenFile(
-  rawFile: unknown,
-  fallbackWorktreeId: string
-): PersistedOpenFile | null {
-  const direct = persistedOpenFileSchema.safeParse(rawFile)
-  if (direct.success) {
-    return sanitizeReadOnlyDraft(direct.data)
-  }
-  if (
-    !isPlainRecord(rawFile) ||
-    typeof rawFile.filePath !== 'string' ||
-    !rawFile.filePath ||
-    typeof rawFile.dirtyDraftContent !== 'string'
-  ) {
-    return null
-  }
-  // Never drop an unsaved auxiliary buffer because of a malformed optional field.
-  const externalSshTargetId =
-    typeof rawFile.externalSshTargetId === 'string' && rawFile.externalSshTargetId.trim().length > 0
-      ? rawFile.externalSshTargetId.trim()
-      : undefined
-  const salvaged = persistedOpenFileSchema.safeParse({
-    filePath: rawFile.filePath,
-    relativePath:
-      typeof rawFile.relativePath === 'string' && rawFile.relativePath.length > 0
-        ? rawFile.relativePath
-        : basename(rawFile.filePath.replaceAll('\\', '/')) || rawFile.filePath,
-    worktreeId:
-      typeof rawFile.worktreeId === 'string' && rawFile.worktreeId.length > 0
-        ? rawFile.worktreeId
-        : fallbackWorktreeId,
-    language:
-      typeof rawFile.language === 'string' && rawFile.language.length > 0
-        ? rawFile.language
-        : 'plaintext',
-    ...(rawFile.isPreview === true ? { isPreview: true } : {}),
-    ...(typeof rawFile.runtimeEnvironmentId === 'string' || rawFile.runtimeEnvironmentId === null
-      ? { runtimeEnvironmentId: rawFile.runtimeEnvironmentId }
-      : {}),
-    ...(rawFile.mirroredFromRuntimeSession === true ? { mirroredFromRuntimeSession: true } : {}),
-    ...(externalSshTargetId ? { externalSshTargetId } : {}),
-    dirtyDraftContent: rawFile.dirtyDraftContent,
-    ...(typeof rawFile.lastKnownDiskSignature === 'string'
-      ? { lastKnownDiskSignature: rawFile.lastKnownDiskSignature }
-      : {}),
-    ...(rawFile.isUntitled === true ? { isUntitled: true } : {}),
-    ...(typeof rawFile.deleteUntouchedOnClose === 'boolean'
-      ? { deleteUntouchedOnClose: rawFile.deleteUntouchedOnClose }
-      : {})
-  })
-  return salvaged.success ? sanitizeReadOnlyDraft(salvaged.data) : null
-}
 
 export function parseDeckTabsByWorkspace(rawDeck: Record<string, unknown>): Map<string, Tab[]> {
   const result = new Map<string, Tab[]>()
@@ -133,6 +80,10 @@ export type AuxiliaryHostRoutingIndex = {
     targetWorkspaceKey: string
     placeable: boolean
   }
+  resolvePlacementWorkspaceKey: (
+    rawPlacementKey: string | undefined,
+    targetHostId: ExecutionHostId
+  ) => string | undefined
 }
 
 function collectSessionWorkspaceKeys(session: unknown): Set<string> {
@@ -300,6 +251,37 @@ export function buildAuxiliaryHostRoutingIndex(
         parsedWs?.type === 'folder' ||
         validRepoIds.has(repoId)
       return { targetHostId, targetWorkspaceKey, placeable }
+    },
+    resolvePlacementWorkspaceKey: (rawPlacementKey, targetHostId) => {
+      if (!rawPlacementKey) {
+        return undefined
+      }
+      const bare = isWorktreeHostIdentity(rawPlacementKey)
+        ? getWorktreeIdFromHostIdentity(rawPlacementKey)
+        : rawPlacementKey
+      const placementKey =
+        parseWorkspaceKey(bare) === null && folderHostById.has(bare)
+          ? folderWorkspaceKey(bare)
+          : bare
+      if (placementKey === FLOATING_TERMINAL_WORKTREE_ID) {
+        return targetHostId === LOCAL_EXECUTION_HOST_ID ? placementKey : undefined
+      }
+      const parsed = parseWorkspaceKey(placementKey)
+      if (parsed?.type === 'folder') {
+        const folderHost = folderHostById.get(parsed.folderWorkspaceId)
+        return folderHost === undefined || folderHost === targetHostId ? placementKey : undefined
+      }
+      const placementRepoId = getRepoIdFromWorktreeId(
+        normalizeWorkspaceSessionKeyToWorkspaceId(placementKey)
+      )
+      if (
+        parseExecutionHostId(targetHostId)?.kind === 'runtime' ||
+        validRepoIds.has(placementRepoId)
+      ) {
+        const repoHost = repoHostById.get(placementRepoId)
+        return repoHost === undefined || repoHost === targetHostId ? placementKey : undefined
+      }
+      return undefined
     }
   }
 }

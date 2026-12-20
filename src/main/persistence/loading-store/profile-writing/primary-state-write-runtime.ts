@@ -25,6 +25,7 @@ export type PrimaryStateWriteOperationsRuntime = Pick<
   | 'lastNonLayoutSessionWriteGeneration'
   | 'lastWrittenStateHash'
   | 'pendingSnapshotFileWork'
+  | 'auxiliaryDraftExportState'
   | 'automationRunsChanges'
   | 'pendingWrite'
   | 'profileMaintenancePending'

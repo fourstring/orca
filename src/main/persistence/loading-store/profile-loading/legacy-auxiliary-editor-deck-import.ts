@@ -2,88 +2,42 @@
 
 import {
   LOCAL_EXECUTION_HOST_ID,
-  parseExecutionHostId,
   type ExecutionHostId
 } from '../../../../shared/execution-host/execution-host'
 import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../shared/workspace/identity/floating-workspace-id'
 import type { PersistedOpenFile } from '../../../../shared/workspace-session/workspace-session-state-types'
-import { normalizeWorkspaceSessionPartitionId } from '../../../../shared/workspace-session/teammate-homes-session-partition'
 import type { StoreRuntimeState } from '../store-runtime-state'
 import {
   buildAuxiliaryDraftRecoveryPair,
-  type LegacyAuxiliaryDraftRecoveryExport
+  buildAuxiliaryDraftRecoveryRecord,
+  type LegacyAuxiliaryDraftRecoveryExport,
+  type LegacyAuxiliaryDraftRecoveryReason
 } from './legacy-auxiliary-draft-recovery-export'
+import {
+  collectRawDeckSources,
+  emptySessionShell,
+  mergeDirtyAuxiliaryIntoExistingEntry,
+  stripAuxiliaryDecksField
+} from './legacy-auxiliary-editor-deck-merge'
 import {
   buildAuxiliaryHostRoutingIndex,
   isPlainRecord,
   parseDeckTabsByWorkspace,
-  salvageAuxiliaryOpenFile
+  salvageAuxiliaryOpenFile,
+  salvageMissingPathDirtyAuxiliaryFile
 } from './legacy-auxiliary-editor-deck-routing'
 import {
   appendEditorTabForImportedFile,
   ensureOpenFilesBucket,
   findExistingOpenFileIndex,
-  findMatchingDeckTab
+  findMatchingDeckTab,
+  findRendererCollisionOpenFileIndex
 } from './legacy-auxiliary-editor-deck-tabs'
-
-type RawDeckSource = {
-  sourceHostId: ExecutionHostId
-  slotKey: string
-  deck: Record<string, unknown>
-}
 
 export type LegacyAuxiliaryDeckImportResult<T> = {
   state: T
   changed: boolean
   recoveryExports: LegacyAuxiliaryDraftRecoveryExport[]
-}
-
-function emptySessionShell(): Record<string, unknown> {
-  return {
-    activeRepoId: null,
-    activeWorktreeId: null,
-    activeTabId: null,
-    tabsByWorktree: {},
-    terminalLayoutsByTabId: {}
-  }
-}
-
-function stripAuxiliaryDecksField(session: Record<string, unknown>): Record<string, unknown> {
-  const { auxiliaryEditorDecksBySlot: _removed, ...rest } = session
-  return rest
-}
-
-function collectRawDeckSources(rawProfile: Record<string, unknown>): {
-  hasLegacyField: boolean
-  sources: RawDeckSource[]
-} {
-  const sources: RawDeckSource[] = []
-  let hasLegacyField = false
-  const pushFrom = (session: unknown, sourceHostId: ExecutionHostId) => {
-    if (!isPlainRecord(session) || !Object.hasOwn(session, 'auxiliaryEditorDecksBySlot')) {
-      return
-    }
-    hasLegacyField = true
-    const rawDecks = session.auxiliaryEditorDecksBySlot
-    if (!isPlainRecord(rawDecks)) {
-      return
-    }
-    for (const slotKey of Object.keys(rawDecks).sort()) {
-      const deck = rawDecks[slotKey]
-      if (isPlainRecord(deck)) {
-        sources.push({ sourceHostId, slotKey, deck })
-      }
-    }
-  }
-  pushFrom(rawProfile.workspaceSession, LOCAL_EXECUTION_HOST_ID)
-  if (isPlainRecord(rawProfile.workspaceSessionsByHostId)) {
-    for (const rawHostId of Object.keys(rawProfile.workspaceSessionsByHostId).sort()) {
-      const normalized = normalizeWorkspaceSessionPartitionId(rawHostId)
-      const execHost = normalized ? parseExecutionHostId(normalized)?.id : undefined
-      pushFrom(rawProfile.workspaceSessionsByHostId[rawHostId], execHost ?? LOCAL_EXECUTION_HOST_ID)
-    }
-  }
-  return { hasLegacyField, sources }
 }
 
 /** Imports 0.6.0 `auxiliaryEditorDecksBySlot` files/drafts into standard sessions before Zod strips unknown fields. */
@@ -141,10 +95,25 @@ export function importLegacyAuxiliaryEditorDecks<T extends object>(
   const recoveryExports: LegacyAuxiliaryDraftRecoveryExport[] = []
   const seenRecoveryPaths = new Set<string>()
 
+  const pushDurableBackup = (params: {
+    auxFile: PersistedOpenFile
+    slotKey: string
+    reason: LegacyAuxiliaryDraftRecoveryReason
+    originalHostId: ExecutionHostId
+    originalWorktreeId: string
+  }): void => {
+    const record = buildAuxiliaryDraftRecoveryRecord({ dataFile, ...params })
+    if (!record || seenRecoveryPaths.has(record.recoveryFilePath)) {
+      return
+    }
+    seenRecoveryPaths.add(record.recoveryFilePath)
+    recoveryExports.push(record)
+  }
+
   const pushRecoveryEntry = (params: {
     auxFile: PersistedOpenFile
     slotKey: string
-    reason: 'conflicting-draft' | 'unplaceable-workspace'
+    reason: LegacyAuxiliaryDraftRecoveryReason
     originalHostId: ExecutionHostId
     originalWorktreeId: string
     placementWorkspaceKey: string
@@ -185,16 +154,28 @@ export function importLegacyAuxiliaryEditorDecks<T extends object>(
         continue
       }
       for (const rawFile of rawFiles) {
+        const missingPathDraft = salvageMissingPathDirtyAuxiliaryFile(rawFile, rawWorkspaceKey)
+        if (missingPathDraft) {
+          pushRecoveryEntry({
+            auxFile: missingPathDraft,
+            slotKey,
+            reason: 'missing-path-draft',
+            originalHostId: sourceHostId,
+            originalWorktreeId: rawWorkspaceKey || missingPathDraft.worktreeId,
+            placementWorkspaceKey: FLOATING_TERMINAL_WORKTREE_ID
+          })
+          continue
+        }
         const auxFile = salvageAuxiliaryOpenFile(rawFile, rawWorkspaceKey)
         if (!auxFile) {
           continue
         }
         const isDirty = auxFile.readOnly !== true && auxFile.dirtyDraftContent !== undefined
-        const matchingTab = findMatchingDeckTab(deckTabsByWorkspace, rawWorkspaceKey, auxFile)
+        const matchedTab = findMatchingDeckTab(deckTabsByWorkspace, rawWorkspaceKey, auxFile)
         const { targetHostId, targetWorkspaceKey, placeable } = routing.resolveTarget({
           rawWorkspaceKey,
           file: auxFile,
-          matchingTab,
+          matchingTab: matchedTab?.tab,
           sourceHostId
         })
         if (!placeable) {
@@ -210,6 +191,10 @@ export function importLegacyAuxiliaryEditorDecks<T extends object>(
           }
           continue
         }
+        const tabPlacementWorkspaceKey = routing.resolvePlacementWorkspaceKey(
+          matchedTab?.placementWorkspaceKey,
+          targetHostId
+        )
         const { session: withBucket, bucket } = ensureOpenFilesBucket(
           getOrCreateTargetSession(targetHostId),
           targetWorkspaceKey
@@ -218,65 +203,58 @@ export function importLegacyAuxiliaryEditorDecks<T extends object>(
         const normalizedFile: PersistedOpenFile = { ...auxFile, worktreeId: targetWorkspaceKey }
         const existingIndex = findExistingOpenFileIndex(bucket, normalizedFile)
         if (existingIndex === -1) {
+          if (findRendererCollisionOpenFileIndex(bucket, normalizedFile) !== -1) {
+            if (isDirty) {
+              pushRecoveryEntry({
+                auxFile: normalizedFile,
+                slotKey,
+                reason: 'owner-collision',
+                originalHostId: targetHostId,
+                originalWorktreeId: targetWorkspaceKey,
+                placementWorkspaceKey:
+                  targetHostId === LOCAL_EXECUTION_HOST_ID
+                    ? targetWorkspaceKey
+                    : FLOATING_TERMINAL_WORKTREE_ID
+              })
+            }
+            continue
+          }
           bucket.push(normalizedFile)
           setTargetSession(
             targetHostId,
             appendEditorTabForImportedFile({
               session: withBucket,
               targetWorkspaceKey,
+              tabPlacementWorkspaceKey,
               file: normalizedFile,
-              deckTab: matchingTab,
+              deckTab: matchedTab?.tab,
               slotKey,
               hostId: targetHostId
             })
           )
-          continue
-        }
-        if (!isDirty) {
-          continue
-        }
-        const primary = bucket[existingIndex]
-        if (!isPlainRecord(primary)) {
-          continue
-        }
-        if (primary.readOnly !== true && primary.dirtyDraftContent === undefined) {
-          const { isPreview: _preview, ...restPrimary } = primary
-          bucket[existingIndex] = {
-            ...restPrimary,
-            dirtyDraftContent: normalizedFile.dirtyDraftContent,
-            ...(normalizedFile.lastKnownDiskSignature !== undefined
-              ? { lastKnownDiskSignature: normalizedFile.lastKnownDiskSignature }
-              : {})
+          if (isDirty) {
+            pushDurableBackup({
+              auxFile: normalizedFile,
+              slotKey,
+              reason: 'imported-dirty-draft',
+              originalHostId: targetHostId,
+              originalWorktreeId: targetWorkspaceKey
+            })
           }
           continue
         }
-        if (
-          primary.readOnly !== true &&
-          primary.dirtyDraftContent === normalizedFile.dirtyDraftContent
-        ) {
-          if (
-            primary.lastKnownDiskSignature === undefined &&
-            normalizedFile.lastKnownDiskSignature !== undefined
-          ) {
-            bucket[existingIndex] = {
-              ...primary,
-              lastKnownDiskSignature: normalizedFile.lastKnownDiskSignature
-            }
-          }
-          continue
+        if (isDirty) {
+          mergeDirtyAuxiliaryIntoExistingEntry({
+            bucket,
+            existingIndex,
+            normalizedFile,
+            slotKey,
+            targetHostId,
+            targetWorkspaceKey,
+            pushDurableBackup,
+            pushRecoveryEntry
+          })
         }
-        // Conflicting dirty drafts: preserve primary intact and emit a distinct recoverable entry + disk backup.
-        pushRecoveryEntry({
-          auxFile: normalizedFile,
-          slotKey,
-          reason: 'conflicting-draft',
-          originalHostId: targetHostId,
-          originalWorktreeId: targetWorkspaceKey,
-          placementWorkspaceKey:
-            targetHostId === LOCAL_EXECUTION_HOST_ID
-              ? targetWorkspaceKey
-              : FLOATING_TERMINAL_WORKTREE_ID
-        })
       }
     }
   }

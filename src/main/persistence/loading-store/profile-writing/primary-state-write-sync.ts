@@ -14,6 +14,9 @@ export function writeToDiskSync(
   if (runtime.fatalMutationError) {
     throw runtime.fatalMutationError
   }
+  if (runtime.auxiliaryDraftExportState === 'pending') {
+    throw new Error('Cannot flush profile state before auxiliary draft recovery export completes')
+  }
   if (runtime.writesFrozen) {
     return false
   }

@@ -18,11 +18,17 @@ import {
   copyAntigravityAnnotationFile,
   stageAntigravitySessionMigration
 } from './antigravity-session-migration'
+import { statSafe } from './antigravity-session-migration-snapshots'
 import {
   antigravityCanonicalAppDataDir,
   prepareAntigravitySessionStore,
   resolveAntigravitySessionSlot
 } from './antigravity-session-store'
+import {
+  recordCommittedConversationInSlotOrigin,
+  removeAntigravityCopyInProgressMarker,
+  writeAntigravityCopyInProgressMarker
+} from './antigravity-slot-origin-manifest'
 
 // agy joins `--app-data-dir` beneath `--gemini-dir`, which otherwise follows the child's HOME
 // (an `agy` wrapper may change it), so the slot's base is always passed explicitly.
@@ -82,16 +88,15 @@ export async function prepareAntigravityCopySlot(input: {
     input.sourceSessionId,
     input.geminiDir
   ).slotDir
-  const parentHasDb =
-    isSafeAntigravityConversationId(input.providerSessionId) &&
-    (await fs
-      .lstat(join(parentSlot, 'conversations', `${input.providerSessionId}.db`))
-      .then((st) => st.isFile())
-      .catch(() => false)) &&
-    !(await fs
-      .lstat(join(parentSlot, 'conversations', `${input.providerSessionId}.db.migrating`))
-      .then(() => true)
-      .catch(() => false))
+  const [parentDbStat, parentMarkerStat] = isSafeAntigravityConversationId(input.providerSessionId)
+    ? await Promise.all([
+        statSafe(fs.lstat(join(parentSlot, 'conversations', `${input.providerSessionId}.db`))),
+        statSafe(
+          fs.lstat(join(parentSlot, 'conversations', `${input.providerSessionId}.db.migrating`))
+        )
+      ])
+    : [null, null]
+  const parentHasDb = Boolean(parentDbStat?.isFile() && !parentMarkerStat)
   const slotSessionId = input.targetSessionId ?? `copy-${randomUUID()}`
   const { appDataArg, slotDir } = resolveAntigravitySessionSlot(
     input.dataDirectory,
@@ -148,6 +153,7 @@ export async function prepareAntigravityCopySlot(input: {
       return
     }
     await removeParentCopy()
+    await removeAntigravityCopyInProgressMarker(slotDir)
     if (!existingConvFiles) {
       return
     }
@@ -167,6 +173,9 @@ export async function prepareAntigravityCopySlot(input: {
     ])
   }
   try {
+    if (input.targetSessionId) {
+      await writeAntigravityCopyInProgressMarker(slotDir, input.providerSessionId)
+    }
     await prepareAntigravitySessionStore({
       dataDirectory: input.dataDirectory,
       sessionId: slotSessionId,
@@ -180,24 +189,22 @@ export async function prepareAntigravityCopySlot(input: {
       resumeNativeId: input.providerSessionId,
       sourceSlotDir: parentHasDb ? parentSlot : canonical,
       moveSource: false,
+      temporaryCopySlot: !input.targetSessionId,
       assertCurrent: input.assertCurrent,
       platform: plat
     })
-    // Recover any annotation left stranded in canonical when an earlier build migrated parentSlot without it.
+    // Recover any annotation left stranded in canonical; propagate non-ENOENT access errors instead of publishing an annotation-less child.
     if (parentHasDb && isSafeAntigravityConversationId(input.providerSessionId)) {
       const stagedAnnotation = join(slotDir, 'annotations', `${input.providerSessionId}.pbtxt`)
-      const hasStagedAnnotation = await fs
-        .lstat(stagedAnnotation)
-        .then((st) => st.isFile())
-        .catch(() => false)
-      if (!hasStagedAnnotation) {
+      const stagedAnnotationStat = await statSafe(fs.lstat(stagedAnnotation))
+      if (!stagedAnnotationStat?.isFile()) {
         await copyAntigravityAnnotationFile(
           canonical,
           slotDir,
           input.providerSessionId,
           plat,
           input.assertCurrent
-        ).catch(() => undefined)
+        )
       }
     }
   } catch (error) {
@@ -210,10 +217,19 @@ export async function prepareAntigravityCopySlot(input: {
     finalize: async (copiedSessionId: string) => {
       if (input.targetSessionId) {
         await removeParentCopy()
+        await removeAntigravityCopyInProgressMarker(slotDir)
+        await recordCommittedConversationInSlotOrigin(slotDir, copiedSessionId, {
+          canonicalAppDataDir: canonical,
+          geminiDir: input.geminiDir,
+          isOrcaOwnedHome: input.isOrcaOwnedHome
+        })
         finalized = true
         return
       }
       await fs.mkdir(join(canonical, 'conversations'), { recursive: true, mode: 0o700 })
+      const sourceChildAnnotation = await statSafe(
+        fs.lstat(join(slotDir, 'annotations', `${copiedSessionId}.pbtxt`))
+      )
       await stageAntigravitySessionMigration(
         slotDir,
         canonical,
@@ -222,6 +238,16 @@ export async function prepareAntigravityCopySlot(input: {
         plat,
         input.assertCurrent
       )
+      if (sourceChildAnnotation?.isFile()) {
+        const publishedChildAnnotation = await statSafe(
+          fs.lstat(join(canonical, 'annotations', `${copiedSessionId}.pbtxt`))
+        )
+        if (!publishedChildAnnotation?.isFile()) {
+          throw new Error(
+            `Published Antigravity copy is missing annotation sidecar for ${copiedSessionId}`
+          )
+        }
+      }
       finalized = true
     },
     cleanup

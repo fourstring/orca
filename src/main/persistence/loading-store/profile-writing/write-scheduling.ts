@@ -102,6 +102,8 @@ type WriteSchedulingOperationsRuntime = Pick<
   | 'firstPendingSaveAt'
   | 'pendingWrite'
   | 'pendingSnapshotFileWork'
+  | 'auxiliaryDraftExportState'
+  | 'auxiliaryDraftExportError'
   | 'profileMaintenancePending'
   | 'quitFlushStarted'
   | 'writeGeneration'
@@ -134,11 +136,20 @@ export class WriteSchedulingOperations {
 
   async waitForPendingWrite(): Promise<void> {
     const { runtime } = this[writeSchedulingOperationsContext]
-    await Promise.all([
-      runtime.pendingWrite,
-      runtime.pendingSnapshotFileWork,
-      runtime.activeViewPreference.waitForPendingWrite()
-    ])
+    for (;;) {
+      const write = runtime.pendingWrite
+      const snapshotWork = runtime.pendingSnapshotFileWork
+      await Promise.all([write, snapshotWork, runtime.activeViewPreference.waitForPendingWrite()])
+      if (
+        (!runtime.pendingWrite && !runtime.pendingSnapshotFileWork) ||
+        (runtime.pendingWrite === write && runtime.pendingSnapshotFileWork === snapshotWork)
+      ) {
+        break
+      }
+    }
+    if (runtime.auxiliaryDraftExportState === 'failed' && runtime.auxiliaryDraftExportError) {
+      throw runtime.auxiliaryDraftExportError
+    }
   }
 
   /** Observe in-memory session writes; callbacks must not throw or block. */

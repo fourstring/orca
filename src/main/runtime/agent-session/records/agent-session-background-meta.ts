@@ -3,6 +3,16 @@ import type Database from '../../../sqlite/sync-database'
 import { decodeSqliteOperationKey, decodeStrictSqliteText } from './agent-session-records-changed'
 import type { StoredAgentSessionBackground } from './agent-session-tab-table'
 import { hasBackgroundTable } from './agent-session-record-snapshots'
+import {
+  BACKGROUND_SESSIONS_LEGACY_BASELINE_META,
+  BACKGROUND_SESSIONS_META,
+  BACKGROUND_SESSIONS_OVERLAY_META,
+  legacyBackgroundSignature,
+  projectBackgroundRowsToLegacyMeta,
+  readLegacyDivergence,
+  readStrictBackgroundLegacyBaseline,
+  replaceBackgroundRows
+} from './agent-session-background-legacy-projection'
 
 export {
   advanceCleanRecordSnapshotStamp,
@@ -29,10 +39,16 @@ export {
   type SqliteTableRevGroup
 } from './agent-session-record-snapshots'
 
-/** Legacy JSON list of open chats with no tab; left frozen on upgrade so older builds can downgrade. */
-export const BACKGROUND_SESSIONS_META = 'background_sessions'
-export const BACKGROUND_SESSIONS_OVERLAY_META = 'background_sessions_overlay'
-/** Marks `agent_session_background` authoritative so an empty table never falls back to the frozen blob. */
+export {
+  BACKGROUND_SESSIONS_LEGACY_BASELINE_META,
+  BACKGROUND_SESSIONS_META,
+  BACKGROUND_SESSIONS_OVERLAY_META,
+  legacyBackgroundSignature,
+  projectBackgroundRowsToLegacyMeta,
+  readStrictBackgroundLegacyBaseline
+}
+
+/** Marks `agent_session_background` active while baseline tracks last projected `background_sessions`. */
 export const BACKGROUND_SESSIONS_IN_ROWS = 'background_sessions_rows'
 /** TEMPORARY: marks the one-time background backfill done; delete with it after the next release. */
 export const BACKGROUND_BACKFILLED_META = 'background_sessions_backfilled'
@@ -79,8 +95,24 @@ function readReadableOverlayIds(db: Database): string[] {
   return overlay.unreadable ? [] : overlay.ids
 }
 
+/** Reconciles intervening 0.6.0 edits (additions and removals) from `background_sessions` into row storage. */
+export function reconcileLegacyBackgroundIntoRows(db: Database): boolean {
+  const { diverged, legacyIds } = readLegacyDivergence(db)
+  if (!diverged) {
+    return false
+  }
+  const overlayIds = readReadableOverlayIds(db)
+  const merged = overlayIds.length > 0 ? [...new Set([...legacyIds, ...overlayIds])] : legacyIds
+  replaceBackgroundRows(db, merged)
+  return true
+}
+
 export function hasAgentSessionBackgroundId(db: Database.Database, sessionId: string): boolean {
   if (usesBackgroundRows(db)) {
+    const { diverged, legacyIds } = readLegacyDivergence(db)
+    if (diverged) {
+      return legacyIds.includes(sessionId) || readReadableOverlayIds(db).includes(sessionId)
+    }
     return (
       db
         .prepare('SELECT 1 AS present FROM agent_session_background WHERE session_id = ?')
@@ -94,12 +126,18 @@ export function hasAgentSessionBackgroundId(db: Database.Database, sessionId: st
 }
 
 export function readAgentSessionBackgroundMeta(db: Database): StoredAgentSessionBackground {
-  const baseIds = usesBackgroundRows(db)
-    ? db
-        .prepare('SELECT session_id FROM agent_session_background')
-        .all()
-        .map((row) => String(row.session_id))
-    : readLegacyBackgroundSessionIds(db)
+  let baseIds: string[]
+  if (usesBackgroundRows(db)) {
+    const { diverged, legacyIds } = readLegacyDivergence(db)
+    baseIds = diverged
+      ? legacyIds
+      : db
+          .prepare('SELECT session_id FROM agent_session_background')
+          .all()
+          .map((row) => String(row.session_id))
+  } else {
+    baseIds = readLegacyBackgroundSessionIds(db)
+  }
   const overlayIds = readReadableOverlayIds(db)
   const ids = overlayIds.length > 0 ? [...new Set([...baseIds, ...overlayIds])] : baseIds
   return { ids, backfilled: readMeta(db, BACKGROUND_BACKFILLED_META) !== undefined }
@@ -108,7 +146,11 @@ export function readAgentSessionBackgroundMeta(db: Database): StoredAgentSession
 /** Most tab writes keep the background list (`background: null`); those writes skip it. */
 export function writeAgentSessionBackgroundMeta(
   db: Database,
-  write: { background: AgentSessionBackgroundDiff | null; backgroundBackfilled: boolean }
+  write: {
+    background: AgentSessionBackgroundDiff | null
+    backgroundBackfilled: boolean
+    preserveLegacyProjection?: boolean
+  }
 ): void {
   if (write.background) {
     if (!hasBackgroundTable(db)) {
@@ -120,6 +162,8 @@ export function writeAgentSessionBackgroundMeta(
     if (readMeta(db, BACKGROUND_SESSIONS_IN_ROWS) === undefined) {
       readLegacyBackgroundSessionIds(db).forEach((id) => insert.run(id))
       writeMeta(db, BACKGROUND_SESSIONS_IN_ROWS, '1')
+    } else {
+      reconcileLegacyBackgroundIntoRows(db)
     }
     // Reconcile any readable residual overlay into rows even when already in row mode before removals apply.
     for (const id of readReadableOverlayIds(db)) {
@@ -130,6 +174,9 @@ export function writeAgentSessionBackgroundMeta(
       const remove = db.prepare('DELETE FROM agent_session_background WHERE session_id = ?')
       write.background.remove.forEach((id) => remove.run(id))
     }
+    projectBackgroundRowsToLegacyMeta(db, {
+      preserveLegacyProjection: write.preserveLegacyProjection
+    })
   }
   if (write.backgroundBackfilled) {
     writeMeta(db, BACKGROUND_BACKFILLED_META, '1')
@@ -158,9 +205,9 @@ export function readStrictBackgroundArrayKey(db: Database, key: string) {
        FROM agent_session_store_meta WHERE key IN (?, ?)`
   const rows = db.prepare(sql).all(key, Buffer.from(key, 'utf8'))
   if (rows.length === 0) {
-    return { present: false, ids: [], unreadable: false }
+    return { present: false, ids: [], raw: null, unreadable: false }
   }
-  const unreadable = { present: true, ids: [], unreadable: true }
+  const unreadable = { present: true, ids: [], raw: null, unreadable: true }
   const raw =
     rows.length === 1 && Number(rows[0].malformed) !== 1
       ? decodeSqliteOperationKey(rows[0].value_blob)
@@ -168,11 +215,23 @@ export function readStrictBackgroundArrayKey(db: Database, key: string) {
   try {
     const parsed: unknown = raw !== null ? JSON.parse(raw) : null
     return Array.isArray(parsed) && parsed.every(isAgentSessionId)
-      ? { present: true, ids: parsed, unreadable: false }
+      ? { present: true, ids: parsed, raw, unreadable: false }
       : unreadable
   } catch {
     return unreadable
   }
+}
+
+export function inspectStrictBackgroundLegacyState(db: Database) {
+  const primary = readStrictBackgroundArrayKey(db, BACKGROUND_SESSIONS_META)
+  const overlay = readStrictBackgroundArrayKey(db, BACKGROUND_SESSIONS_OVERLAY_META)
+  const baseline = readStrictBackgroundLegacyBaseline(db)
+  const legacyDiverged =
+    baseline.present &&
+    !baseline.unreadable &&
+    !primary.unreadable &&
+    legacyBackgroundSignature(primary.present ? primary.raw : null) !== baseline.signature
+  return { primary, overlay, baseline, legacyDiverged }
 }
 
 const STRICT_BACKGROUND_ROW_SQL =
@@ -204,18 +263,22 @@ export function readStrictAgentSessionBackgroundMeta(
   const malformedRowsKey = hasMalformedAgentSessionStoreMetaKey(db, BACKGROUND_SESSIONS_IN_ROWS)
   const hasRowsKey = hasExactAgentSessionStoreMetaKey(db, BACKGROUND_SESSIONS_IN_ROWS)
   const bgTableExists = hasBackgroundTable(db)
+  const { primary, overlay, baseline, legacyDiverged } = inspectStrictBackgroundLegacyState(db)
   if (hasRowsKey && bgTableExists) {
     const scanned = scanStrictAgentSessionBackgroundRows(db)
-    const overlay = readStrictBackgroundArrayKey(db, BACKGROUND_SESSIONS_OVERLAY_META)
-    const ids = overlay.ids.length ? [...new Set([...scanned.ids, ...overlay.ids])] : scanned.ids
+    const baseIds = legacyDiverged ? primary.ids : scanned.ids
+    const ids = overlay.ids.length ? [...new Set([...baseIds, ...overlay.ids])] : baseIds
     return {
       ids,
       backfilled,
-      hasUnreadableEntries: malformedRowsKey || scanned.hasUnreadableEntries || overlay.unreadable
+      hasUnreadableEntries:
+        malformedRowsKey ||
+        scanned.hasUnreadableEntries ||
+        baseline.unreadable ||
+        primary.unreadable ||
+        overlay.unreadable
     }
   }
-  const primary = readStrictBackgroundArrayKey(db, BACKGROUND_SESSIONS_META)
-  const overlay = readStrictBackgroundArrayKey(db, BACKGROUND_SESSIONS_OVERLAY_META)
   const ids = primary.unreadable
     ? overlay.ids
     : overlay.ids.length
@@ -230,6 +293,7 @@ export function readStrictAgentSessionBackgroundMeta(
     hasUnreadableEntries:
       malformedRowsKey ||
       (hasRowsKey && !bgTableExists) ||
+      baseline.unreadable ||
       primary.unreadable ||
       overlay.unreadable ||
       unexpectedTableRows

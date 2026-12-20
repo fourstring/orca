@@ -45,10 +45,15 @@ import {
   savedSessionPartitionIds,
   type WorkspaceSessionPartitionId
 } from '../../../../shared/workspace-session/teammate-homes-session-partition'
-import { worktreeWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
-import { cachedSessionRefsForSession } from '../../../../shared/workspace-layout/persistence/workspace-layout-load-ties'
+import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../shared/workspace/identity/floating-workspace-id'
 import { noteSlicedSessionPatch } from '../../../../shared/workspace-layout/persistence/workspace-layout-session-refs-cache'
 import { resolveHostId } from './session-host-partition-reads'
+import {
+  buildPrunedLocalWorktreeSaveScope,
+  notePurgedOwnerSessionPatch,
+  prepareRescuedRemovalContext,
+  type RescuePurgedDraftsRuntime
+} from './rescue-purged-workspace-dirty-drafts'
 
 export {
   partitionOwnsWorktreeTabs,
@@ -59,7 +64,8 @@ export {
 type SessionHostPartitionOperationsRuntime = Pick<
   StoreRuntimeState,
   'state' | 'terminalScrollbackSnapshotStorage' | 'heldLayouts'
->
+> &
+  RescuePurgedDraftsRuntime
 
 const sessionHostPartitionOperationsContext = Symbol('SessionHostPartitionOperations')
 type SessionHostPartitionOperationsContext = {
@@ -157,7 +163,7 @@ export class SessionHostPartitionOperations {
 
   removeWorkspaceSessionStateForWorktrees(
     targets: readonly HostWorktreeTarget[],
-    options: { advanceTerminalTopologyRevision?: boolean } = {}
+    options: { advanceTerminalTopologyRevision?: boolean; rescueDirtyDrafts?: boolean } = {}
   ): void {
     if (targets.length === 0) {
       return
@@ -194,35 +200,15 @@ export class SessionHostPartitionOperations {
     )
     if (removed.length > 0) {
       forgetHeldWorktrees(context.runtime, LOCAL_EXECUTION_HOST_ID, removed)
-      // Releasing session ownership unblocks metadata pruning for the same worktrees.
       invalidateLocalWorktreeMetadataPruneInputsForOwners(
         removed,
         'missing-worktree-sessions-pruned'
       )
-      let writtenScope: WrittenWorkspaceScope | undefined
-      if (before) {
-        const ownerKeys = new Set(
-          removed.flatMap((worktreeId) => [worktreeId, worktreeWorkspaceKey(worktreeId)])
-        )
-        const cachedRefs = cachedSessionRefsForSession(before, LOCAL_EXECUTION_HOST_ID)
-        const refs = new Set<string>()
-        if (cachedRefs) {
-          for (const key of ownerKeys) {
-            for (const ref of cachedRefs.refs.get(key) ?? []) {
-              refs.add(ref)
-            }
-          }
-          writtenScope = { workspaces: ownerKeys, ...(refs.size > 0 ? { refs } : {}) }
-        }
-        if (context.runtime.state.workspaceSession !== before) {
-          noteSlicedSessionPatch(
-            before,
-            context.runtime.state.workspaceSession,
-            [...ownerKeys],
-            refs.size > 0 ? [...refs] : undefined
-          )
-        }
-      }
+      const writtenScope = buildPrunedLocalWorktreeSaveScope(
+        before,
+        context.runtime.state.workspaceSession,
+        removed
+      )
       scheduleSave(
         context.scheduling,
         [WORKSPACE_SESSION_DOMAINS[0]],
@@ -250,7 +236,7 @@ export function removeWorkspaceSessionOwnersInPartition(
   owner: SessionHostPartitionOperations,
   worktreeIds: Iterable<string>,
   resolved: WorkspaceSessionPartitionId,
-  options: WorkspaceSessionOwnerRemovalOptions = {}
+  options: WorkspaceSessionOwnerRemovalOptions & { rescueDirtyDrafts?: boolean } = {}
 ): void {
   if (!hasPersistedWorkspaceSession(owner, resolved)) {
     return
@@ -260,45 +246,49 @@ export function removeWorkspaceSessionOwnersInPartition(
     return
   }
   const { runtime, scheduling } = owner[sessionHostPartitionOperationsContext]
-  const domains = [
-    resolved === LOCAL_EXECUTION_HOST_ID ? 'workspaceSession' : 'workspaceSessionsByHostId'
-  ]
+  const localDomain = WORKSPACE_SESSION_DOMAINS[0]
+  const isLocal = resolved === LOCAL_EXECUTION_HOST_ID
+  const domains = [isLocal ? localDomain : WORKSPACE_SESSION_DOMAINS[1]]
   const forgot = forgetHeldWorktrees(runtime, resolved, ownerKeys)
-  const current = owner.getWorkspaceSession(resolved)
-  const cachedRefs = cachedSessionRefsForSession(current, resolved)
-  let writtenScope: WrittenWorkspaceScope | undefined
-  if (cachedRefs) {
-    const refs = new Set<string>()
-    for (const key of ownerKeys) {
-      for (const ref of cachedRefs.refs.get(key) ?? []) {
-        refs.add(ref)
-      }
+  const initialSession = owner.getWorkspaceSession(resolved)
+  const saveRemoval = (scope: WrittenWorkspaceScope | undefined, saveFloating: boolean) => {
+    scheduleSave(scheduling, domains, resolved, scope)
+    if (saveFloating && !isLocal) {
+      scheduleSave(scheduling, [localDomain], LOCAL_EXECUTION_HOST_ID, {
+        workspaces: new Set([FLOATING_TERMINAL_WORKTREE_ID])
+      })
     }
-    writtenScope = { workspaces: ownerKeys, ...(refs.size > 0 ? { refs } : {}) }
   }
-  const advanceTerminalTopologyRevision = options.advanceTerminalTopologyRevision ?? true
+  const { rescued, rescuedLocal, nextLocalSession, current, writtenScope } =
+    prepareRescuedRemovalContext(
+      runtime,
+      initialSession,
+      resolved,
+      ownerKeys,
+      options.rescueDirtyDrafts === true,
+      (scope) => saveRemoval(scope, true)
+    )
+  const advance = options.advanceTerminalTopologyRevision ?? true
   const session = removeWorkspaceSessionOwners(current, ownerKeys, {
-    advanceTerminalTopologyRevision
+    advanceTerminalTopologyRevision: advance
   })
-  noteRuntimeTopologyChangesForOwners(runtime, resolved, ownerKeys, advanceTerminalTopologyRevision)
+  noteRuntimeTopologyChangesForOwners(runtime, resolved, ownerKeys, advance)
   if (!session || session === current) {
-    // A lone chooser has no saved record: the save still tells the layout its workspace went.
-    const emptyScope = { workspaces: ownerKeys }
-    return forgot ? scheduleSave(scheduling, domains, resolved, emptyScope) : undefined
+    return forgot
+      ? scheduleSave(scheduling, domains, resolved, { workspaces: ownerKeys })
+      : undefined
   }
-
-  const refs = writtenScope?.refs?.size ? [...writtenScope.refs] : undefined
-  noteSlicedSessionPatch(current, session, [...ownerKeys], refs)
-
-  // Releasing session ownership may unblock metadata pruning; no other signal covers this write.
+  notePurgedOwnerSessionPatch(initialSession, session, ownerKeys, rescuedLocal, writtenScope)
   invalidateLocalWorktreeMetadataPruneInputsForOwners(ownerKeys, 'session-owner-removed')
-  if (resolved === LOCAL_EXECUTION_HOST_ID) {
+  if (isLocal) {
     runtime.state.workspaceSession = session
   } else {
-    // Whole-workspace drop clears the owner's stamp; do not re-stamp the removed key.
+    if (rescued) {
+      Object.assign(runtime.state, { [localDomain]: nextLocalSession })
+    }
     storePartitionSession(runtime.state, resolved, session, { stampTeammateTabList: false })
   }
-  scheduleSave(scheduling, domains, resolved, writtenScope)
+  saveRemoval(writtenScope, rescued)
 }
 
 const snapshotStorageOf = (host: SessionHostPartitionOperations) =>

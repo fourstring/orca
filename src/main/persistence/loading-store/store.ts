@@ -37,7 +37,11 @@ import type { ProfileStateDatabaseQuarantine } from '../profile-state/recovery/p
 import type { Repo } from '../../../shared/repository/repo-types'
 import { createInitialFolderWorkspaceState } from '../../../shared/folder-workspaces/initial-folder-workspace-state'
 import { registerLoadedPaneIdentity } from './profile-loading/register-loaded-pane-identity'
-import { enqueueLegacyAuxiliaryDraftRecoveryExports } from './profile-loading/legacy-auxiliary-draft-recovery-export'
+import {
+  adoptPendingAuxiliaryDraftExports,
+  enqueueLegacyAuxiliaryDraftRecoveryExports,
+  type LegacyAuxiliaryDraftRecoveryExport
+} from './profile-loading/legacy-auxiliary-draft-recovery-export'
 import {
   beginProfileStateMaintenance,
   freezeProfileStateWrites,
@@ -156,9 +160,19 @@ export class Store {
       this.state = repairPersistedTabTerminalPanes(this.state)
       this.runtime.state = this.state
     }
+    adoptPendingAuxiliaryDraftExports(this.runtime, initial?.pendingAuxiliaryDraftExports)
     // Imported snapshots cannot own the live hook server or write their source file.
     if (!imported) {
-      enqueueLegacyAuxiliaryDraftRecoveryExports(this.runtime)
+      const needsFullSave =
+        normalized.changed ||
+        this.runtime.loadNeedsSave ||
+        adaptedProjectGroups ||
+        sweptRepoIds.length > 0
+      const scheduleLoadSave = () =>
+        needsFullSave
+          ? scheduleFullProfileSave(this.domains.scheduling)
+          : movedReadMarks !== normalized.state && scheduleSave(this.domains.scheduling, ['ui'])
+      const fenced = enqueueLegacyAuxiliaryDraftRecoveryExports(this.runtime, scheduleLoadSave)
       // Finish interrupted blob installs; shell history waits for post-attach live-process evidence.
       this.domains.orcadMigrationBlobInstalls.installPendingOrcadMigrationReceivedBlobs()
       registerLoadedPaneIdentity(normalized, initial?.unboundPaneAliases ?? [])
@@ -170,15 +184,8 @@ export class Store {
         this.state.legacyPaneKeyAliasEntries = entries
         scheduleSave(this.domains.scheduling, ['legacyPaneKeyAliasEntries'])
       })
-      const needsFullSave =
-        normalized.changed ||
-        this.runtime.loadNeedsSave ||
-        adaptedProjectGroups ||
-        sweptRepoIds.length > 0
-      if (needsFullSave) {
-        scheduleFullProfileSave(this.domains.scheduling)
-      } else if (movedReadMarks !== normalized.state) {
-        scheduleSave(this.domains.scheduling, ['ui'])
+      if (!fenced) {
+        scheduleLoadSave()
       }
       initializeLoadedDurableSessionDomains(
         this.runtime,
@@ -199,6 +206,11 @@ export class Store {
 
   getProfileStorageDirectory(): string {
     return dirname(this.runtime.dataFile)
+  }
+
+  /** Transfers queued 0.6.0 auxiliary draft recovery exports from a frozen legacy JSON import to live startup. */
+  takePendingAuxiliaryDraftExports(): LegacyAuxiliaryDraftRecoveryExport[] {
+    return this.runtime.pendingAuxiliaryDraftExports.splice(0)
   }
 
   /** Accept secret retention only after the export commits, preserving sealed fallback on failed migration. */

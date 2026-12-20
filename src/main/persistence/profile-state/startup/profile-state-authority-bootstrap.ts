@@ -162,7 +162,10 @@ function migrateJsonOnlyProfile(
   options: ProfileStateAuthorityBootstrapOptions
 ): ProfileStateAuthorityBootstrapResult {
   const rawJson = readFileSync(options.dataFile, 'utf8')
-  const { prepared, unboundPaneAliases } = prepareLegacyProfileState(options.dataFile, rawJson)
+  const { prepared, unboundPaneAliases, pendingAuxiliaryDraftExports } = prepareLegacyProfileState(
+    options.dataFile,
+    rawJson
+  )
   const migrated = migrateProfileStateToSqlite({
     ...options,
     expectedLegacyJson: rawJson,
@@ -172,7 +175,11 @@ function migrateJsonOnlyProfile(
   return {
     classification: 'json-only',
     ...migrated,
-    initialState: { ...migrated.initialState, unboundPaneAliases },
+    initialState: {
+      ...migrated.initialState,
+      unboundPaneAliases,
+      ...(pendingAuxiliaryDraftExports.length > 0 ? { pendingAuxiliaryDraftExports } : {})
+    },
     migrated: true
   }
 }

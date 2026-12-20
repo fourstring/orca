@@ -38,5 +38,9 @@ function prepareLegacySnapshot(dataFile: string, serializedState: string) {
     serializedState,
     collectUnboundPaneAlias: (entry) => unboundPaneAliases.push(entry)
   })
-  return { prepared: store.prepareProfileStateExport(), unboundPaneAliases }
+  return {
+    prepared: store.prepareProfileStateExport(),
+    unboundPaneAliases,
+    pendingAuxiliaryDraftExports: store.takePendingAuxiliaryDraftExports()
+  }
 }

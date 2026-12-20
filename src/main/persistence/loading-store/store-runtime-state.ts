@@ -120,6 +120,7 @@ export type RunDurableMutationFn = {
 
 export type StoreRuntimeOptions = {
   dataFile?: string
+  serializedState?: string
   storageAuthority?: AutomationStorageAuthority
   profileStateAuthority?: ProfileStatePersistenceAuthority
   paneShellPath?: (defaultShell: string | undefined) => string
@@ -129,6 +130,7 @@ export type StoreRuntimeOptions = {
 export class StoreRuntimeState {
   state!: PersistedState
   readonly dataFile: string
+  readonly importedSnapshot: boolean
   readonly storageAuthority: AutomationStorageAuthority
   profileStateAuthority: ProfileStatePersistenceAuthority | undefined
   readonly paneShellPath: (defaultShell: string | undefined) => string
@@ -146,6 +148,9 @@ export class StoreRuntimeState {
   pendingSnapshotFileWork: Promise<void> | null = null
   writeGeneration = 0
   writesFrozen = false
+  writesFrozenByAuxiliaryExport = false
+  auxiliaryDraftExportState: 'idle' | 'pending' | 'verified' | 'failed' = 'idle'
+  auxiliaryDraftExportError: Error | null = null
   fatalMutationError: Error | null = null
   durableMutationPhase: 'mutate' | 'rollback' | null = null
   profileMaintenancePending = false
@@ -181,6 +186,7 @@ export class StoreRuntimeState {
   readonly protectedSecrets: ProtectedSecretPersistence
   loadNeedsSave = false
   readonly pendingAuxiliaryDraftExports: LegacyAuxiliaryDraftRecoveryExport[] = []
+  readonly exportedAuxiliaryRecoveryPaths = new Set<string>()
   originalExperimentalNativeChat?: { readonly experimentalNativeChat: unknown }
   flushOrThrow!: () => void
   runDurableMutation!: RunDurableMutationFn
@@ -211,6 +217,7 @@ export class StoreRuntimeState {
 
   constructor(options: StoreRuntimeOptions = {}) {
     this.dataFile = options.dataFile ?? getDataFile()
+    this.importedSnapshot = options.serializedState !== undefined
     this.storageAuthority = options.storageAuthority ?? 'desktop'
     this.profileStateAuthority = options.profileStateAuthority
     this.paneShellPath = options.paneShellPath ?? resolveNewPaneShellPath
