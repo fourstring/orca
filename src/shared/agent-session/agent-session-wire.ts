@@ -33,12 +33,13 @@ import type { AgentSessionStatusPermissionFields } from './options/permissions/a
 import type { StructuredAgentSessionTargetSelection } from './requests/structured-agent-session-send-mutation'
 import type { StructuredAgentSessionProjectedStatus } from './view/structured-agent-session-projection'
 
-import type {
+import type { AgentSessionStatusForkFields } from './agent-session-model-catalog-wire'
+import type { AgentSessionTurnActivity } from './agent-session-turn-activity-wire'
+export type {
   AgentSessionTurnActivity,
   AgentSessionTurnRetryActivity,
   AgentSessionTurnRetryKind
 } from './agent-session-turn-activity-wire'
-export type { AgentSessionTurnActivity, AgentSessionTurnRetryActivity, AgentSessionTurnRetryKind }
 
 /** The agent's guess at the user's next prompt; never journaled, replaced when a turn opens. */
 export type AgentSessionPromptSuggestion = {
@@ -211,7 +212,7 @@ export type AgentSessionAwaitedQuestion = { itemId: string; text: string }
 export type AgentSessionAwaitedApproval = { tool: string; input?: string }
 
 /** Host-projected list status avoids client transcript replay; older hosts lack this additive method. */
-export type AgentSessionStatusSummary = {
+export type AgentSessionStatusSummary = AgentSessionStatusForkFields & {
   usageLimitContinue?: AgentSessionUsageLimitContinue
   rewindBlockedReason?: AgentSessionRewindReason
   sessionId: string
@@ -421,16 +422,12 @@ export type AgentSessionTargetSelectionResult = {
   stagedTargetSelection: StructuredAgentSessionTargetSelection | null
 }
 
-export type AgentSessionOptionChoice = {
-  value: string
-  label: string
-  description?: string
-}
-
 export type {
   AgentSessionFastModeState,
   AgentSessionFastModeSupport,
-  AgentSessionModelCatalogResult
+  AgentSessionModelCatalogResult,
+  AgentSessionObservedForkSupport,
+  AgentSessionOptionChoice
 } from './agent-session-model-catalog-wire'
 
 /** Provider slash menu excludes terminal-only commands; skill names came from loaded skills rather than built-ins. */

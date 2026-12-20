@@ -13,6 +13,7 @@ export class AgentModelCatalogInputs {
       dueEntries: Set<string>
       failures: AgentModelCatalogFailures
       partialAttempts: Map<string, { agent: string; at: number }>
+      forkSupportAttempted: Set<string>
       listingWaiters: AgentModelCatalogListingWaiters
       agents: () => Iterable<string>
       retireAgent: (agent: string) => void
@@ -58,6 +59,7 @@ export class AgentModelCatalogInputs {
     }
     this.state.failures.expire(fingerprint)
     this.state.partialAttempts.delete(fingerprint)
+    this.state.forkSupportAttempted.delete(fingerprint)
     const prefix = `${JSON.stringify([fingerprint]).slice(0, -1)},`
     for (const key of this.state.partialAttempts.keys()) {
       if (key.startsWith(prefix)) {

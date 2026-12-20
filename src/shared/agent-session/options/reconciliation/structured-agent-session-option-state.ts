@@ -1,4 +1,8 @@
-import type { AgentSessionStatusSummary } from '../../agent-session-wire'
+import type {
+  AgentSessionModelCatalogResult,
+  AgentSessionStatusSummary
+} from '../../agent-session-wire'
+import type { AgentSessionOptionsResult } from '../protocol/agent-session-options-result'
 import type { AgentType } from '../../../agent-status/contracts/agent-status-types'
 import type { SessionOptionValue } from '../../../native-chat/input/native-chat-session-options'
 import type { TrackedNativeChatSessionOption } from '../../../native-chat/input/session-options/native-chat-session-option-state'
@@ -82,6 +86,8 @@ export function structuredAgentSessionOptionStamp(
         | 'model'
         | 'fallbackModel'
         | 'steering'
+        | 'forkSupport'
+        | 'forkScope'
         | 'permissionMode'
         | 'effort'
         | 'fastMode'
@@ -94,6 +100,8 @@ export function structuredAgentSessionOptionStamp(
     summary?.model,
     summary?.fallbackModel,
     summary?.steering,
+    summary?.forkSupport,
+    summary?.forkScope,
     summary?.permissionMode,
     summary?.effort,
     summary?.fastMode,
@@ -102,4 +110,24 @@ export function structuredAgentSessionOptionStamp(
   ]
     .map((value) => value ?? '')
     .join('|')
+}
+
+export function shouldRereadOptionsForCatalog(
+  coherentCatalog: boolean,
+  catalog: AgentSessionModelCatalogResult | null,
+  event: 'demand' | 'progress' | 'settled',
+  currentForkSupport: AgentSessionOptionsResult['forkSupport']
+): boolean {
+  if (!catalog || catalog.origin === 'unknown' || catalog.listingInProgress) {
+    return false
+  }
+  const catalogForkSupport = catalog.forkSupport
+  return (
+    !coherentCatalog ||
+    (currentForkSupport === 'unknown' &&
+      (catalogForkSupport !== undefined || event === 'settled')) ||
+    (catalogForkSupport !== undefined &&
+      currentForkSupport !== undefined &&
+      currentForkSupport !== catalogForkSupport)
+  )
 }

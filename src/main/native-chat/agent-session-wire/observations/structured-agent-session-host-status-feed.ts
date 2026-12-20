@@ -1,3 +1,4 @@
+import { onAcpForkSupportChanged } from '../../../acp/capabilities/acp-fork-support'
 import { LiveBackgroundWorkSignal } from '../../../../shared/agent-status/child-work/agent-background-work'
 import type { AgentSessionRecordStore } from '../../../runtime/agent-session/records/agent-session-record-store'
 import {
@@ -44,7 +45,10 @@ export function createStructuredAgentSessionHostStatusFeed(args: {
   onPublished?: StructuredAgentSessionStatusFeedDeps['onPublished']
   onAgentStarted?: (sessionId: string) => void
   onChildWorkChanged?: (sessionId: string) => void
-}): StructuredAgentSessionStatusFeed & { backgroundWork: LiveBackgroundWorkSignal } {
+}): StructuredAgentSessionStatusFeed & {
+  backgroundWork: LiveBackgroundWorkSignal
+  stopForkSupportUpdates: () => void
+} {
   const subagentRows = new StructuredAgentSessionSubagentRows({
     journal: (sessionId) => args.sessions.get(sessionId)?.journal,
     fence: (sessionId) => structuredAgentSessionConversationFence(args.deps().store, sessionId),
@@ -113,5 +117,8 @@ export function createStructuredAgentSessionHostStatusFeed(args: {
       args.onChildWorkChanged?.(sessionId)
     }
   })
-  return Object.assign(feed, { backgroundWork })
+  const stopForkSupportUpdates = onAcpForkSupportChanged((agent) =>
+    feed.publishAgentForkSupport(agent)
+  )
+  return Object.assign(feed, { backgroundWork, stopForkSupportUpdates })
 }

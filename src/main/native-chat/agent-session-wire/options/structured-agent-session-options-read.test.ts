@@ -3,8 +3,15 @@ import {
   noteAcpForkVersion,
   observeAcpCheckpointForkUnsupported,
   observeAcpForkSupport,
-  resetAcpCheckpointForkUnsupportedForTest
+  onAcpForkSupportChanged,
+  resetAcpCheckpointForkUnsupportedForTest,
+  resetAcpForkSupportForTest
 } from '../../../acp/capabilities/acp-fork-support'
+import { agentSessionConversationView } from '../../../../shared/agent-session/lifecycle/leases/agent-session-conversation-view'
+import { structuredAgentSessionOptionStamp } from '../../../../shared/agent-session/options/reconciliation/structured-agent-session-option-state'
+import { forkSupportStructuredStatusSummary } from '../observations/structured-agent-session-fork-status'
+import { permissionReportOnly } from '../observations/structured-agent-session-status-summary-equality'
+import { savedStructuredAgentSessionStatus } from '../observations/structured-agent-session-saved-status'
 import { ANTIGRAVITY_LAUNCH_SPEC } from '../../../antigravity/antigravity-acp-launch-spec'
 import { OMP_ACP_DIALECT } from '../../../acp/acp-dialects/omp-dialect'
 import { acpStructuredAgentDefinition } from '../../../acp/session/acp-structured-agent-definitions'
@@ -735,5 +742,96 @@ it('propagates Antigravity runtime downgrade to forkScope=tip across initialize 
     })
   } finally {
     resetAcpCheckpointForkUnsupportedForTest('antigravity')
+  }
+})
+
+it('resolves ACP forkSupport from persisted catalog on cold open, falls through starting live unknown, and invalidates on CLI upgrade', async () => {
+  resetAcpForkSupportForTest('antigravity')
+  const definition = acpStructuredAgentDefinition(ANTIGRAVITY_LAUNCH_SPEC)
+  const host = antigravityHost({})
+  let catalogForkSupport: 'supported' | 'unsupported' | undefined = 'supported'
+  host.modelCatalog = {
+    captureRead: hostTestCatalogReadOperation,
+    read: async () => ({
+      origin: 'probe',
+      fetchedAt: 1,
+      models: LISTED,
+      ...(catalogForkSupport ? { forkSupport: catalogForkSupport } : {})
+    })
+  }
+  try {
+    // Cold at-rest open with empty in-memory observations reads persisted catalog forkSupport.
+    const coldSupported = await host.read()
+    expect(coldSupported.forkSupport).toBe('supported')
+    expect(nativeChatForkSupport('supported', definition, coldSupported.forkSupport)).toEqual({
+      kind: 'known',
+      fork: 'checkpoint',
+      inheritedOriginal: false
+    })
+
+    // A starting live child whose initialize has not answered yet must not mask persisted support.
+    host.live = { models: LISTED, current: {}, forkSupport: 'unknown' }
+    expect((await host.read()).forkSupport).toBe('supported')
+
+    // An in-process version change invalidates persisted support until the new release initializes.
+    host.live = null
+    noteAcpForkVersion('antigravity', '1.5.24')
+    noteAcpForkVersion('antigravity', '1.6.0')
+    expect((await host.read()).forkSupport).toBe('unknown')
+
+    observeAcpForkSupport('antigravity', {
+      protocolVersion: 1,
+      agentInfo: { name: 'antigravity', version: '1.6.0' },
+      agentCapabilities: { sessionCapabilities: {} }
+    })
+    expect((await host.read()).forkSupport).toBe('unsupported')
+
+    // Explicit catalog unsupported works on cold open without live or in-memory observation.
+    resetAcpForkSupportForTest('antigravity')
+    catalogForkSupport = 'unsupported'
+    expect((await host.read()).forkSupport).toBe('unsupported')
+  } finally {
+    resetAcpForkSupportForTest('antigravity')
+  }
+})
+
+it('notifies fork-support listeners and moves resting optionStamp as a report-only status update', () => {
+  resetAcpForkSupportForTest('antigravity')
+  const events: string[] = []
+  const stop = onAcpForkSupportChanged((agent) => events.push(agent))
+  try {
+    const baseRecord = agentSessionConversationView({
+      ...hostTestRestingOptionsRecord('session-resting'),
+      provider: 'antigravity' as const
+    })
+    const before = savedStructuredAgentSessionStatus(baseRecord)
+    expect(before.forkSupport).toBeUndefined()
+    expect(before.forkScope).toBeUndefined()
+
+    observeAcpForkSupport('antigravity', {
+      protocolVersion: 1,
+      agentInfo: { name: 'antigravity', version: '1.5.24' },
+      agentCapabilities: { sessionCapabilities: { fork: {} } }
+    })
+    expect(events).toEqual(['antigravity'])
+
+    const supported = forkSupportStructuredStatusSummary(before)
+    expect(supported?.forkSupport).toBe('supported')
+    expect(structuredAgentSessionOptionStamp(supported!)).not.toBe(
+      structuredAgentSessionOptionStamp(before)
+    )
+    expect(permissionReportOnly(before, supported!)).toBe(true)
+
+    observeAcpCheckpointForkUnsupported('antigravity')
+    expect(events).toEqual(['antigravity', 'antigravity'])
+    const downgraded = forkSupportStructuredStatusSummary(supported!)
+    expect(downgraded?.forkScope).toBe('tip')
+    expect(structuredAgentSessionOptionStamp(downgraded!)).not.toBe(
+      structuredAgentSessionOptionStamp(supported!)
+    )
+    expect(permissionReportOnly(supported!, downgraded!)).toBe(true)
+  } finally {
+    stop()
+    resetAcpForkSupportForTest('antigravity')
   }
 })

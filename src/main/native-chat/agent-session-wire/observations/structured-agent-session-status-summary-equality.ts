@@ -37,6 +37,8 @@ export function structuredStatusSummariesEqual(
     a.model === b.model &&
     a.fallbackModel === b.fallbackModel &&
     a.steering === b.steering &&
+    a.forkSupport === b.forkSupport &&
+    a.forkScope === b.forkScope &&
     a.permissionMode === b.permissionMode &&
     a.launchPermissionMode === b.launchPermissionMode &&
     a.runningPermissionMode === b.runningPermissionMode &&
@@ -101,7 +103,9 @@ export function permissionReportOnly(
         ...previous,
         runtimePermission: summary.runtimePermission,
         usageLimitSwitch: summary.usageLimitSwitch,
-        steering: summary.steering
+        steering: summary.steering,
+        forkSupport: summary.forkSupport,
+        forkScope: summary.forkScope
       },
       summary
     )

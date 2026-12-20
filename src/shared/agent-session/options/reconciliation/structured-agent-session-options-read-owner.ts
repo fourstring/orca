@@ -3,7 +3,10 @@ import type { AgentSessionModelCatalogResult } from '../../agent-session-wire'
 import type { AgentSessionOptionsResult } from '../protocol/agent-session-options-result'
 import { createCoalescingKeyedRunner } from '../../../concurrency/coalescing-keyed-runner'
 import { structuralValuesEqualIgnoringUndefined } from '../../../collections/structural-value-equality'
-import { cloneStructuredAgentSessionOptionRecord } from './structured-agent-session-option-state'
+import {
+  cloneStructuredAgentSessionOptionRecord,
+  shouldRereadOptionsForCatalog
+} from './structured-agent-session-option-state'
 import {
   applyStructuredAgentSessionModelCatalog,
   applyStructuredAgentSessionOptions,
@@ -62,6 +65,8 @@ export function createStructuredAgentSessionOptionsReadOwner(
   let dirty = true
   let retries = 0
   let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let observedCatalogForkSupport: 'supported' | 'unsupported' | undefined
+  let catalogForkRereadVersion = -1
   const cancelRetry = () => {
     clearTimeout(retryTimer)
     retryTimer = undefined
@@ -164,6 +169,14 @@ export function createStructuredAgentSessionOptionsReadOwner(
       if (snapshot !== before) {
         notify()
       }
+      if (
+        result.forkSupport === 'unknown' &&
+        observedCatalogForkSupport !== undefined &&
+        catalogForkRereadVersion !== capturedVersion
+      ) {
+        catalogForkRereadVersion = capturedVersion
+        invalidate()
+      }
     }).catch(() => undefined)
   }
   const invalidate = () => {
@@ -240,6 +253,8 @@ export function createStructuredAgentSessionOptionsReadOwner(
         notify()
       }
       previous = context
+      observedCatalogForkSupport = undefined
+      catalogForkRereadVersion = -1
       const attached = { ...context, key: String(++leases) }
       lease = attached
       invalidate()
@@ -254,11 +269,14 @@ export function createStructuredAgentSessionOptionsReadOwner(
     },
     receiveCatalog(
       catalog: AgentSessionModelCatalogResult | null,
-      _event: 'demand' | 'progress' | 'settled'
+      event: 'demand' | 'progress' | 'settled'
     ) {
       const context = lease
       if (!context) {
         return
+      }
+      if (catalog && catalog.origin !== 'unknown' && catalog.forkSupport !== undefined) {
+        observedCatalogForkSupport = catalog.forkSupport
       }
       updateOptionState((state) =>
         applyKeepingIdentity(state, (current) =>
@@ -276,10 +294,12 @@ export function createStructuredAgentSessionOptionsReadOwner(
         )
       )
       if (
-        !context.coherentCatalog &&
-        catalog &&
-        catalog.origin !== 'unknown' &&
-        !catalog.listingInProgress
+        shouldRereadOptionsForCatalog(
+          context.coherentCatalog,
+          catalog,
+          event,
+          snapshot.support?.result.forkSupport
+        )
       ) {
         invalidate()
       }

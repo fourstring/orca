@@ -4,12 +4,18 @@ import {
   assertStructuredAgentResolutionCurrent,
   type StructuredAgentResolutionOperation
 } from '../../native-chat/agent-launch/structured-agent-command-resolution'
-import type { AgentSessionOptionChoice } from '../../../shared/agent-session/agent-session-wire'
+import type {
+  AgentSessionObservedForkSupport,
+  AgentSessionOptionChoice
+} from '../../../shared/agent-session/agent-session-wire'
 import type { AgentSessionModelOption } from '../../../shared/agent-session/options/model-catalog/agent-session-model-option'
 import {
   applyConfigModelEfforts,
+  type AcpModelCatalogConnection,
+  type AcpModelCatalogSessionConnection,
   type AcpSessionModelDiscovery
 } from './acp-model-discovery-policy'
+export type { AcpModelCatalogConnection, AcpModelCatalogSessionConnection }
 import type { AcpLaunchSpec } from '../launch/acp-launch-contract'
 import {
   acpSessionAuthOptions,
@@ -24,31 +30,10 @@ import {
   acpSelectByCategory,
   acpSelectChoices
 } from '../options/acp-select-choices'
-import type {
-  InitializeResponse,
-  SetSessionConfigOptionResponse
-} from '../generated/acp-protocol.generated'
 import type { AgentModelCatalogReady } from '../../native-chat/agent-model-catalog/agent-model-catalog-probe-runner'
 import type { AgentModelCatalogProgress } from '../../native-chat/agent-model-catalog/agent-model-catalog-discovery'
 import { AcpAgentError } from '../transport/acp-errors'
 import { rethrowClassifiedAcpAuthError } from '../launch/acp-auth-error-classifier'
-
-/** Session-free capability boundary: no session methods are exposed. */
-export type AcpModelCatalogConnection = {
-  initialize(): Promise<InitializeResponse>
-  requestSessionFreeExtension(method: string, params: unknown): Promise<unknown>
-  close(): Promise<unknown>
-}
-
-export type AcpModelCatalogSessionConnection = Omit<
-  AcpModelCatalogConnection,
-  'requestSessionFreeExtension'
-> & {
-  readonly pid?: number
-  start(options: AcpSessionStartOptions): Promise<AcpSessionStarted>
-  setConfigOption(configId: string, value: string): Promise<SetSessionConfigOptionResponse>
-  deleteSession(sessionId: string): Promise<unknown>
-}
 
 // OpenCode can answer -32603 while its providers are still opening; a later attempt lists them.
 async function startListingSession(
@@ -75,6 +60,7 @@ export type AcpReadSessionModelsResult = {
   attemptedModels: string[]
   /** What the agent's new chats start on, from its settings or a listing that names its configured model; `{}` when unknown. */
   configured?: { model?: string; effort?: string }
+  forkSupport?: AgentSessionObservedForkSupport
 }
 
 /** Lists models from a disposable session, learning menus for the models it starts on or switches to. */
@@ -107,7 +93,7 @@ export async function readSessionModels(
 ): Promise<AcpReadSessionModelsResult> {
   const initialized = await connection.initialize()
   assertStructuredAgentResolutionCurrent(operation)
-  observeAcpForkSupport(spec.agent, initialized)
+  const forkSupport = observeAcpForkSupport(spec.agent, initialized)
   const deletes = Boolean(initialized.agentCapabilities?.sessionCapabilities?.delete)
   if (!deletes && !listing.argsInSessionFolder && !listing.discardSession) {
     throw new Error(`${spec.agent} cannot delete a session, so it lists its models only in chats`)
@@ -285,7 +271,7 @@ export async function readSessionModels(
       stopped = true
     }
     if ((!authContext || !spec.configuredModel) && !listing.listingNamesConfiguredModel) {
-      return { models, attemptedModels }
+      return { models, attemptedModels, forkSupport }
     }
     // Chats start on the settings model when the session lists it, else where the session opened
     // (the built-in default, or the configured model for listings that name it), so a removed
@@ -304,7 +290,8 @@ export async function readSessionModels(
     return {
       models,
       attemptedModels,
-      configured: model ? { model, ...(effort ? { effort } : {}) } : {}
+      configured: model ? { model, ...(effort ? { effort } : {}) } : {},
+      forkSupport
     }
   } finally {
     if (!ready) {

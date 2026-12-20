@@ -162,3 +162,117 @@ it('omits authoritative selection after markAway until the next options answer, 
     vi.useRealTimers()
   }
 })
+
+it('re-reads options under coherentCatalog when a settled catalog resolves unknown forkSupport', async () => {
+  vi.useFakeTimers()
+  const seed = () => createStructuredAgentSessionOptionState('antigravity')
+  const reader = createStructuredAgentSessionOptionsReadOwner(seed())
+  const owner = ['antigravity', 'session-fork-reread']
+  let currentForkSupport: AgentSessionOptionsResult['forkSupport'] = 'unknown'
+  let calls = 0
+  const detach = reader.attach({
+    owner,
+    reset: [],
+    sessionId: 'session-fork-reread',
+    fence: 1,
+    seed,
+    controller: createStructuredSessionSelectionController(() => {}),
+    eligible: true,
+    optionCatalog: structuredAgentSessionSeedCatalog('antigravity'),
+    newLaunch: false,
+    coherentCatalog: true,
+    authority: () => 'host',
+    isCurrent: () => true,
+    request: async () => {
+      calls++
+      return { models: [], current: {}, forkSupport: currentForkSupport }
+    }
+  })
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls).toBe(1)
+    expect(reader.supportFor(owner)?.result.forkSupport).toBe('unknown')
+
+    // Settled catalog with observed forkSupport triggers an authoritative options re-read.
+    currentForkSupport = 'supported'
+    reader.receiveCatalog(
+      {
+        origin: 'probe',
+        fetchedAt: 10,
+        models: [],
+        forkSupport: 'supported'
+      },
+      'settled'
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls).toBe(2)
+    expect(reader.supportFor(owner)?.result.forkSupport).toBe('supported')
+
+    // Duplicate settled catalog matching current forkSupport does not loop.
+    reader.receiveCatalog(
+      {
+        origin: 'probe',
+        fetchedAt: 10,
+        models: [],
+        forkSupport: 'supported'
+      },
+      'settled'
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls).toBe(2)
+  } finally {
+    detach()
+    vi.useRealTimers()
+  }
+})
+
+it('re-reads options once when a settled catalog forkSupport lands before an in-flight options read answers unknown', async () => {
+  vi.useFakeTimers()
+  const seed = () => createStructuredAgentSessionOptionState('antigravity')
+  const reader = createStructuredAgentSessionOptionsReadOwner(seed())
+  const owner = ['antigravity', 'session-fork-race']
+  const firstReply = Promise.withResolvers<AgentSessionOptionsResult>()
+  let calls = 0
+  const detach = reader.attach({
+    owner,
+    reset: [],
+    sessionId: 'session-fork-race',
+    fence: 1,
+    seed,
+    controller: createStructuredSessionSelectionController(() => {}),
+    eligible: true,
+    optionCatalog: structuredAgentSessionSeedCatalog('antigravity'),
+    newLaunch: false,
+    coherentCatalog: true,
+    authority: () => 'host',
+    isCurrent: () => true,
+    request: async () => {
+      calls++
+      if (calls === 1) {
+        return firstReply.promise
+      }
+      return { models: [], current: {}, forkSupport: 'supported' }
+    }
+  })
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls).toBe(1)
+    // Catalog arrives while the initial options request is still in-flight.
+    reader.receiveCatalog(
+      {
+        origin: 'probe',
+        fetchedAt: 20,
+        models: [],
+        forkSupport: 'supported'
+      },
+      'demand'
+    )
+    firstReply.resolve({ models: [], current: {}, forkSupport: 'unknown' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls).toBe(2)
+    expect(reader.supportFor(owner)?.result.forkSupport).toBe('supported')
+  } finally {
+    detach()
+    vi.useRealTimers()
+  }
+})

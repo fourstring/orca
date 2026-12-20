@@ -25,6 +25,7 @@ import type {
   StatusPublication
 } from './structured-agent-session-status-feed-deps'
 import { structuredStatusSummariesEqual } from './structured-agent-session-status-summary-equality'
+import { structuredSummaryForkFields } from './structured-agent-session-fork-status'
 import { structuredAgentRuntimeMetadata } from '../../../runtime/agent-session/installation/structured-agent-runtime-metadata'
 import { structuredAgentSessionAwaitsAnswer } from '../../../../shared/agent-session/view/structured-agent-session-async-questions'
 
@@ -105,6 +106,7 @@ export function structuredAgentSessionStatusSummary({
     ...(model ? { model } : {}),
     ...(fallbackModel ? { fallbackModel } : {}),
     ...(steering ? { steering } : {}),
+    ...structuredSummaryForkFields(session.params.provider),
     ...(isAgentChatPermissionMode(permissionMode) ? { permissionMode } : {}),
     ...(session.child?.permissionMode
       ? {

@@ -2,6 +2,15 @@
 
 All notable changes to this custom build of Orca (`fourstring/orca`) are documented in this file.
 
+## [1.4.314-custom.0.7.1] - 2026-12-20
+
+### Bug Fixes
+
+- **acp & native-chat**: Fix ACP agents requiring runtime fork-capability discovery (such as Antigravity) getting stuck with a disabled gray Fork button (`Checking whether this chat can fork…`) when cold-opening existing resting chats:
+  - Persist observed ACP `forkSupport` (`supported` / `unsupported`) alongside `fastModeSupport` in `agent-model-catalog.db` across all ACP discovery probes (`session`, `initialize`, and `command` fallback) and live ACP sessions without bumping the catalog schema version, and resolve cold resting options from persisted catalog support with live-startup fallthrough and CLI-upgrade invalidation.
+  - Derive `requiresForkSupportDiscovery` generically from agent capability declarations so legacy catalog rows lacking `forkSupport` automatically run one on-demand discovery probe when opening a visible chat (still serving cached models immediately and respecting `listsOnDemand` on startup) without looping if unobserved.
+  - Auto-refresh open chats across native chat, Quick Chat, remote `orcad` hosts, and mobile when catalog discovery lands (`structured-agent-session-options-read-owner` + `onListingLanded`) or when out-of-band ACP observations (`/commands` scan, another tab's turn, schema downgrade to `forkScope: 'tip'`, or CLI upgrade) broadcast report-only `optionStamp` updates via `onAcpForkSupportChanged`.
+
 ## [1.4.314-custom.0.7.0] - 2026-12-20
 
 ### Features

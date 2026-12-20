@@ -259,7 +259,10 @@ export async function readStructuredAgentSessionOptions(
       capabilities?.fork,
       agents.definition(agent)?.handleTransport === ACP_HANDLE_TRANSPORT,
       live?.forkSupport,
-      capabilities?.portableFork
+      capabilities?.portableFork,
+      restingOptions.inventory.origin !== 'unknown'
+        ? restingOptions.inventory.forkSupport
+        : undefined
     ),
     ...(supportsSessionAccountUsage(record) ? { accountUsage: true as const } : {}),
     ...(live?.effortFixed

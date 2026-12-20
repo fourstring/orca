@@ -142,6 +142,10 @@ function parseListing(
   const support = asRecord(row.fastModeSupport)
   const supported = support?.supported
   const supportReason = text(support?.reason)
+  const forkSupport =
+    row.forkSupport === 'supported' || row.forkSupport === 'unsupported'
+      ? row.forkSupport
+      : undefined
   return {
     models: pool.internModelList(
       models.filter((model): model is AgentSessionModelOption => model !== null)
@@ -154,6 +158,7 @@ function parseListing(
           }
         }
       : {}),
+    ...(forkSupport ? { forkSupport } : {}),
     origin: row.origin,
     at: row.at,
     ...(typeof row.complete === 'boolean' ? { complete: row.complete } : {})

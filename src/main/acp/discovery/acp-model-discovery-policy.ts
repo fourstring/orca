@@ -1,8 +1,32 @@
 import type { AntigravityChatAuthConfig } from '../../../shared/agent-accounts/antigravity/antigravity-chat-auth-config'
-import type { AgentSessionOptionChoice } from '../../../shared/agent-session/agent-session-wire'
+import type {
+  AgentSessionObservedForkSupport,
+  AgentSessionOptionChoice
+} from '../../../shared/agent-session/agent-session-wire'
 import type { AgentSessionModelOption } from '../../../shared/agent-session/options/model-catalog/agent-session-model-option'
 import type { AgentModelCatalogProgress } from '../../native-chat/agent-model-catalog/agent-model-catalog-discovery'
-import type { InitializeResponse } from '../generated/acp-protocol.generated'
+import type {
+  InitializeResponse,
+  SetSessionConfigOptionResponse
+} from '../generated/acp-protocol.generated'
+import type { AcpSessionStarted, AcpSessionStartOptions } from '../protocol/acp-session-setup'
+
+/** Session-free capability boundary: no session methods are exposed. */
+export type AcpModelCatalogConnection = {
+  initialize(): Promise<InitializeResponse>
+  requestSessionFreeExtension(method: string, params: unknown): Promise<unknown>
+  close(): Promise<unknown>
+}
+
+export type AcpModelCatalogSessionConnection = Omit<
+  AcpModelCatalogConnection,
+  'requestSessionFreeExtension'
+> & {
+  readonly pid?: number
+  start(options: AcpSessionStartOptions): Promise<AcpSessionStarted>
+  setConfigOption(configId: string, value: string): Promise<SetSessionConfigOptionResponse>
+  deleteSession(sessionId: string): Promise<unknown>
+}
 
 export type AcpModelConfigInput = {
   env: Readonly<Record<string, string>>
@@ -42,7 +66,8 @@ export async function applyLazyCommandConfigModelEfforts(
 export function acpModelCatalogProbeResult(
   models: AgentSessionModelOption[],
   attemptedModels?: string[],
-  configured?: { model?: string; effort?: string }
+  configured?: { model?: string; effort?: string },
+  forkSupport?: AgentSessionObservedForkSupport
 ) {
   return {
     models,
@@ -50,6 +75,7 @@ export function acpModelCatalogProbeResult(
     ...(models.some((m) => m.supportsFastMode === true) && {
       fastModeSupport: { supported: true as const }
     }),
+    ...(forkSupport ? { forkSupport } : {}),
     ...(attemptedModels ? { attemptedModels } : {}),
     ...(configured ? { configured } : {})
   }

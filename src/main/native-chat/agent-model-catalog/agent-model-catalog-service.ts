@@ -37,6 +37,9 @@ import {
 export function createAgentModelCatalogService(
   deps: AgentModelCatalogServiceDeps
 ): AgentModelCatalogService {
+  if (deps.requiresForkSupportDiscovery !== undefined) {
+    deps.store.setRequiresForkSupportDiscovery(deps.requiresForkSupportDiscovery)
+  }
   const unbindRefresh = onAgentsRefreshedOnHost((userInitiated) =>
     deps.store.refreshInputs(userInitiated)
   )

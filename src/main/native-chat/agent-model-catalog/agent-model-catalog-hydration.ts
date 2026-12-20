@@ -90,3 +90,47 @@ export function withAgentModelCatalogVerification(
     ? rest
     : { ...rest, inputStamp, verifiedAt }
 }
+
+export function evictAgentModelCatalogEntries(
+  entries: Map<string, AgentModelCatalogEntry>,
+  dueEntries: Set<string>,
+  partialAttempts: Map<string, { agent: string; at: number }>,
+  cap: number,
+  retiredObservations: Set<string>,
+  forkSupportAttempted: Set<string>
+): boolean {
+  const before = entries.size
+  for (const key of entries.keys()) {
+    if (entries.size <= cap) {
+      break
+    }
+    entries.delete(key)
+    dueEntries.delete(key)
+    partialAttempts.delete(key)
+    retiredObservations.delete(key)
+    forkSupportAttempted.delete(key)
+  }
+  return entries.size < before
+}
+
+export function retireAgentModelCatalogObservations(
+  entries: ReadonlyMap<string, AgentModelCatalogEntry>,
+  dueEntries: Set<string>,
+  retiredObservations: Set<string>,
+  partialAttempts: Map<string, { agent: string; at: number }>,
+  forkSupportAttempted: Set<string>,
+  agent: string
+): void {
+  for (const entry of entries.values()) {
+    if (entry.agent === agent) {
+      dueEntries.add(entry.fingerprint)
+      retiredObservations.add(entry.fingerprint)
+      forkSupportAttempted.delete(entry.fingerprint)
+    }
+  }
+  for (const [key, attempt] of partialAttempts) {
+    if (attempt.agent === agent) {
+      partialAttempts.delete(key)
+    }
+  }
+}

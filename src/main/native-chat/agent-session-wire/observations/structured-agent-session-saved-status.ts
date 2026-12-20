@@ -16,6 +16,7 @@ import type {
   AgentSessionStatusSummary
 } from '../../../../shared/agent-session/agent-session-wire'
 import type { StructuredAgentSessionHostDeps } from '../host/structured-agent-session-host-types'
+import { structuredSummaryForkFields } from './structured-agent-session-fork-status'
 import {
   structuredSummaryConversationNaming,
   structuredSummaryHostProgram
@@ -64,6 +65,7 @@ export function savedStructuredAgentSessionStatus(
       ? { permissionMode: record.permissionMode }
       : {}),
     ...(launchDirectory ? { launchDirectory } : {}),
+    ...structuredSummaryForkFields(record.provider),
     ...structuredSummaryHostProgram(record),
     ...structuredSummaryConversationNaming(record, undefined),
     ...(typeof record.sleptAt === 'number' ? { sleptAt: record.sleptAt } : {}),

@@ -15,6 +15,7 @@ import {
   type StructuredAgentSessionStatusSubscriber,
   type StructuredAgentSessionStatusFeedDeps
 } from './structured-agent-session-status-feed-deps'
+import { publishAgentForkSupportSummaries } from './structured-agent-session-fork-status'
 import {
   renamedStructuredStatusSummary,
   releasedStructuredStatusSummary,
@@ -155,6 +156,9 @@ export class StructuredAgentSessionStatusFeed {
       this.broadcast({ type: 'status', session: summary })
     }
   }
+
+  publishAgentForkSupport = (agent: string): void =>
+    publishAgentForkSupportSummaries(this.published, this.broadcast, agent)
 
   readPublished = (sessionId: string) => this.published.get(sessionId)?.summary
   /** The current work the published summary was read with; a live chat's, as of its last publish. */

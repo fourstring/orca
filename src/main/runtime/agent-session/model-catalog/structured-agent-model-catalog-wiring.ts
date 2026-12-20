@@ -1,3 +1,9 @@
+import {
+  acpForkRequiresRuntimeDiscovery,
+  onAcpForkSupportChanged,
+  readAcpForkSupport
+} from '../../../acp/capabilities/acp-fork-support'
+import { ACP_HANDLE_TRANSPORT } from '../../../acp/session/acp-structured-agent-definitions'
 import type { AgentModelCatalogRunningAccountDeps } from '../../../native-chat/agent-model-catalog/agent-model-catalog-running-account'
 import type { StructuredAgentSessionHost } from '../../../native-chat/agent-session-wire/host/structured-agent-session-host'
 import { agentModelCatalogStore } from '../../../native-chat/agent-model-catalog/agent-model-catalog-store'
@@ -50,13 +56,15 @@ export function registeredModelCatalogDiscovery(
   listingNamesConfiguredModel: Set<string>
   listsInChatFolder: Set<string>
   listsOnDemand: Set<string>
+  requiresForkSupportDiscovery: Set<string>
 } {
   const probes: Record<string, AgentModelCatalogProbe> = {}
   const listingNamesConfiguredModel = new Set<string>()
   const listsInChatFolder = new Set<string>()
   const listsOnDemand = new Set<string>()
+  const requiresForkSupportDiscovery = new Set<string>()
   for (const registration of registrations) {
-    const { agent } = registration.definition
+    const { agent, handleTransport, capabilities } = registration.definition
     const discovery = registration.modelCatalog(context)
     if (discovery.kind === 'probe') {
       probes[agent] = discovery.probe
@@ -69,9 +77,24 @@ export function registeredModelCatalogDiscovery(
       if (discovery.listsOnDemand) {
         listsOnDemand.add(agent)
       }
+      if (
+        acpForkRequiresRuntimeDiscovery(
+          capabilities.fork,
+          handleTransport === ACP_HANDLE_TRANSPORT,
+          capabilities.portableFork
+        )
+      ) {
+        requiresForkSupportDiscovery.add(agent)
+      }
     }
   }
-  return { probes, listingNamesConfiguredModel, listsInChatFolder, listsOnDemand }
+  return {
+    probes,
+    listingNamesConfiguredModel,
+    listsInChatFolder,
+    listsOnDemand,
+    requiresForkSupportDiscovery
+  }
 }
 
 /** Build the existing catalog from late-bound session access; no journal is needed for discovery. */
@@ -167,6 +190,12 @@ async function constructCatalogOwner(
   const unbind = environment.bindCatalogSources(
     STRUCTURED_AGENT_RUNTIME_METADATA.map(({ definition }) => definition.agent)
   )
+  const unbindForkSupport = onAcpForkSupportChanged((agent) => {
+    const support = readAcpForkSupport(agent)
+    if (support !== 'unknown') {
+      agentModelCatalogStore.recordForkSupport(agent, support)
+    }
+  })
   let access: SessionAccess | null = null
   let stopped = false
   try {
@@ -202,11 +231,13 @@ async function constructCatalogOwner(
       async stop() {
         stopped = true
         access = null
+        unbindForkSupport()
         unbind()
         await modelCatalog?.stop()
       }
     }
   } catch (error) {
+    unbindForkSupport()
     unbind()
     throw error
   }

@@ -115,6 +115,7 @@ export function useStructuredAgentSessionOptions(args: StructuredAgentSessionOpt
     reportedUnpickedModel:
       newLaunch && launchSeedOptions?.model === undefined && optionState.catalogSource === 'live',
     ...(args.providerRunning ? { providerRunning: true } : {}),
+    onListingLanded: rereadOptions,
     activeOptionRecordRef,
     updateOptionState,
     receiveCatalog

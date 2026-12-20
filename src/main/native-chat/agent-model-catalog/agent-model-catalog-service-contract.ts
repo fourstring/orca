@@ -24,6 +24,8 @@ export type AgentModelCatalogServiceDeps = AgentModelCatalogWorkspaceDeps & {
   probes?: Readonly<Partial<Record<string, AgentModelCatalogProbe>>>
   /** Agents whose listing never runs in warm-up. */
   listsOnDemand?: ReadonlySet<string>
+  /** Agents whose persisted catalog entries must probe once if they still lack observed fork support. */
+  requiresForkSupportDiscovery?: ReadonlySet<string>
   listingNamesConfiguredModel?: ReadonlySet<string>
   /** False means project configuration cannot override the account default. */
   agentReadsProjectModelConfig?: (agent: string) => boolean

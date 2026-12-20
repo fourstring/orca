@@ -2,7 +2,8 @@ import {
   readAgentCliVersion,
   type AgentCliVersionReader
 } from '../../agent-launch/preflight/agent-cli-version-probe'
-import { observeAcpForkSupport } from '../capabilities/acp-fork-support'
+import { probeCommandAcpModels, probeInitializeAcpModels } from './acp-command-fork-probe'
+import type { AgentSessionObservedForkSupport } from '../../../shared/agent-session/agent-session-wire'
 import {
   assertStructuredAgentResolutionCurrent,
   type StructuredAgentResolutionOperation
@@ -15,10 +16,9 @@ import type {
   AgentModelCatalogLookup
 } from '../../native-chat/agent-model-catalog/agent-model-catalog-discovery'
 import { acpModelCatalogStampWithConfig } from './acp-model-catalog-input-stamp'
-import { withoutLeadingTerminalEscapes } from '../../../shared/json-stream/terminal-escape-prefix'
 import {
-  runAgentModelCatalogListing,
-  runAgentModelCatalogSession
+  runAgentModelCatalogSession,
+  type runAgentModelCatalogListing
 } from '../../native-chat/agent-model-catalog/agent-model-catalog-probe-runner'
 import type { ProviderProcessLaunch } from '../../provider-process/provider-process-launch'
 import type { ProviderAcquisitionConnection } from '../../provider-process/provider-acquisition-starts'
@@ -40,12 +40,7 @@ import {
   notifyAcpAuthObserved,
   type AcpLaunchInvocationDeps
 } from '../launch/acp-launch-invocation'
-import {
-  readSessionModels,
-  type AcpModelCatalogConnection,
-  type AcpModelCatalogSessionConnection,
-  type AcpReadSessionModelsResult
-} from './acp-listing-session-models'
+import { readSessionModels, type AcpReadSessionModelsResult } from './acp-listing-session-models'
 import { AcpAgentExitedError } from '../transport/acp-errors'
 import { signedOutAsUnavailable } from './acp-listing-signed-out'
 import { cleanupAcpListingSession } from './acp-listing-session-discard'
@@ -60,8 +55,8 @@ type AcpListingConnect<C> = (
 export type AcpModelCatalogProbeDeps = AcpLaunchInvocationDeps & {
   resolveSavedEnvironment?: () => Promise<Record<string, string>>
   probeVersion?: AgentCliVersionReader
-  connect?: AcpListingConnect<AcpModelCatalogConnection>
-  connectSession?: AcpListingConnect<AcpModelCatalogSessionConnection>
+  connect?: AcpListingConnect<discoveryPolicy.AcpModelCatalogConnection>
+  connectSession?: AcpListingConnect<discoveryPolicy.AcpModelCatalogSessionConnection>
   runListing?: typeof runAgentModelCatalogListing
   discardExitWaitMs?: number
 }
@@ -128,6 +123,7 @@ export function createAcpModelCatalogProbe(
         const gate = await enterAcpListingGate(spec.launchGate, signal, accountHome)
         let models: AgentSessionModelOption[], attemptedModels: string[] | undefined
         let configured: { model?: string; effort?: string } | undefined
+        let forkSupport: AgentSessionObservedForkSupport | undefined
         const authSnapshot = resolved.authSnapshot ?? spec.captureAuthSnapshot?.(resolved)
         try {
           const current = () => assertStructuredAgentResolutionCurrent(operation)
@@ -150,22 +146,24 @@ export function createAcpModelCatalogProbe(
               ? selectedModels?.[0]
               : undefined
           if (listing.kind === 'command') {
-            const stdout = await (deps.runListing ?? runAgentModelCatalogListing)(
-              {
-                command,
-                args: [...prefixArgs, ...listing.args],
-                cwd: workspace || cwd,
-                env,
-                envToDelete
-              },
-              { site: `${spec.agent}-model-catalog-probe`, signal: gate.signal, timeoutMs: null }
-            )
-            current()
-            models = await discoveryPolicy.applyLazyCommandConfigModelEfforts(
-              listing.parse(withoutLeadingTerminalEscapes(stdout)),
-              spec.modelConfigEfforts,
-              configEffortsInput
-            )
+            const listed = await probeCommandAcpModels({
+              spec,
+              listing,
+              command,
+              prefixArgs,
+              cwd: workspace || cwd,
+              env,
+              envToDelete,
+              configEffortsInput,
+              runListing: deps.runListing,
+              connect: () =>
+                gate.retain((deps.connect ?? createAcpAgentConnection)(launch, connectionOptions)),
+              onSessionStarted: () => gate.sessionStarted(),
+              run,
+              operation
+            })
+            models = listed.models
+            forkSupport = listed.forkSupport
           } else if (listing.kind === 'session') {
             const configEfforts = await discoveryPolicy.readAcpModelConfigEfforts(
               spec.modelConfigEfforts,
@@ -258,24 +256,17 @@ export function createAcpModelCatalogProbe(
             models = result.models
             attemptedModels = result.attemptedModels
             configured = result.configured
+            forkSupport = result.forkSupport
           } else {
-            models = await runAgentModelCatalogSession(
-              () =>
+            ;({ models, configured, forkSupport } = await probeInitializeAcpModels({
+              agent: spec.agent,
+              listing,
+              connect: () =>
                 gate.retain((deps.connect ?? createAcpAgentConnection)(launch, connectionOptions)),
-              async (connection) => {
-                const initialized = await connection.initialize()
-                assertStructuredAgentResolutionCurrent(operation)
-                observeAcpForkSupport(spec.agent, initialized)
-                gate.sessionStarted()
-                return listing.read(initialized, connection)
-              },
-              run
-            )
-            // The listed default replaces one an earlier chat recorded.
-            if (listing.listingNamesConfiguredModel) {
-              const named = models.find((model) => model.isDefault)?.id
-              configured = named ? { model: named } : {}
-            }
+              onSessionStarted: () => gate.sessionStarted(),
+              run,
+              operation
+            }))
           }
         } catch (error) {
           throw gate.stopped(error)
@@ -286,7 +277,12 @@ export function createAcpModelCatalogProbe(
           throw new Error(`${spec.agent} listed no models`)
         }
         notifyAcpAuthObserved(spec, true, resolved, authSnapshot)
-        return discoveryPolicy.acpModelCatalogProbeResult(models, attemptedModels, configured)
+        return discoveryPolicy.acpModelCatalogProbeResult(
+          models,
+          attemptedModels,
+          configured,
+          forkSupport
+        )
       }
     }
   }

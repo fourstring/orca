@@ -1,9 +1,8 @@
-import { AgentModelCatalogInputs } from './agent-model-catalog-inputs'
-import { createAgentModelEffortDiscovery } from './agent-model-catalog-effort-discovery'
+import type { AgentModelCatalogInputs } from './agent-model-catalog-inputs'
+import type { createAgentModelEffortDiscovery } from './agent-model-catalog-effort-discovery'
 import { createAgentModelCatalogFences } from './agent-model-catalog-fences'
 import {
   evictAgentModelCatalogEntries,
-  invalidateAgentModelCatalogVerification,
   recordAgentModelCatalogConfiguredDefault,
   recordAgentModelCatalogProbeFailure,
   createAgentModelCatalogSuccessWriter,
@@ -12,48 +11,50 @@ import {
   agentModelCatalogEntryIsStale
 } from './agent-model-catalog-entry-lifetime'
 import {
+  createCatalogStoreSubsystems,
+  entryRequiresForkSupportRefresh,
+  recordAgentModelCatalogForkSupport,
+  refreshCatalogStoreEntry,
+  replaceRequiredForkSupportAgents
+} from './agent-model-catalog-fork-support'
+import type { AgentSessionObservedForkSupport } from '../../../shared/agent-session/agent-session-wire'
+import {
   AGENT_MODEL_CATALOG_PERSISTENCE_TTL_MS,
   hydratePersistedAgentModelCatalogEntries
 } from './agent-model-catalog-hydration'
 import { independentAgentModelCatalog } from '../../../shared/agent-session/options/model-catalog/agent-model-catalog-ownership'
 export type { AgentModelCatalogProbe } from './agent-model-catalog-discovery'
 import type { AgentModelCatalogPersistence } from './agent-model-catalog-persistence'
-import type {
-  AgentModelCatalogConfiguredChoice,
-  AgentModelCatalogEntry,
-  AgentModelCatalogSource,
-  AgentModelCatalogSuccess
-} from './agent-model-catalog-entry'
-
 export type {
+  AgentModelCatalogConfiguredChoice,
   AgentModelCatalogEntry,
   AgentModelCatalogListing,
   AgentModelCatalogLiveListing,
   AgentModelCatalogSource,
   AgentModelCatalogSuccess
 } from './agent-model-catalog-entry'
+import type {
+  AgentModelCatalogConfiguredChoice,
+  AgentModelCatalogEntry,
+  AgentModelCatalogSource,
+  AgentModelCatalogSuccess
+} from './agent-model-catalog-entry'
 export { withLiveCatalogListing } from './agent-model-catalog-entry'
-import {
+export {
   AGENT_MODEL_CATALOG_FAILURE_TTL_MS,
-  AgentModelCatalogFailures,
   type AgentModelCatalogFailure
 } from './agent-model-catalog-failures'
 import {
-  AGENT_MODEL_CATALOG_PICKER_WAIT_MS,
-  AgentModelCatalogListingWaiters
-} from './agent-model-catalog-listing-waiters'
-
-export {
-  AGENT_MODEL_CATALOG_FAILURE_TTL_MS,
-  AGENT_MODEL_CATALOG_PERSISTENCE_TTL_MS,
-  AGENT_MODEL_CATALOG_PICKER_WAIT_MS
-}
-export type { AgentModelCatalogFailure }
+  AgentModelCatalogFailures,
+  type AgentModelCatalogFailure
+} from './agent-model-catalog-failures'
+export { AGENT_MODEL_CATALOG_PERSISTENCE_TTL_MS } from './agent-model-catalog-hydration'
+export { AGENT_MODEL_CATALOG_PICKER_WAIT_MS } from './agent-model-catalog-listing-waiters'
+import { AgentModelCatalogListingWaiters } from './agent-model-catalog-listing-waiters'
 
 export const AGENT_MODEL_CATALOG_MAX_ENTRIES = 256
 
 import {
-  refreshAgentModelCatalogListing,
   retireAgentModelCatalogListing,
   type AgentModelCatalogListModels,
   type AgentModelCatalogListingBudget,
@@ -73,6 +74,8 @@ export class AgentModelCatalogStore {
   private readonly inputs: AgentModelCatalogInputs
   private readonly dueEntries = new Set<string>()
   private readonly partialAttempts = new Map<string, { agent: string; at: number }>()
+  private readonly requiresForkSupportDiscovery = new Set<string>()
+  private readonly forkSupportAttempted = new Set<string>()
   private readonly retirementRevisions = new Map<string, number>()
   // Aborts when an agent's scopes are next retired.
   readonly retirements = createAgentModelCatalogFences<string>()
@@ -86,27 +89,23 @@ export class AgentModelCatalogStore {
     this.now = options?.now ?? Date.now
     this.persistenceTtlMs = options?.persistenceTtlMs ?? AGENT_MODEL_CATALOG_PERSISTENCE_TTL_MS
     this.failures = new AgentModelCatalogFailures(this.now)
-    this.inputs = new AgentModelCatalogInputs({
+    const { inputs, efforts } = createCatalogStoreSubsystems({
       entries: this.entries,
       refreshes: this.refreshes,
       dueEntries: this.dueEntries,
       failures: this.failures,
       partialAttempts: this.partialAttempts,
+      forkSupportAttempted: this.forkSupportAttempted,
       listingWaiters: this.listingWaiters,
-      agents: () => agentModelCatalogLaunchAgents(this.retirementRevisions, this.entries),
-      retireAgent: (agent) => this.expireFailures(agent),
-      invalidateVerification: (fingerprint) =>
-        invalidateAgentModelCatalogVerification(this.lifetimeState(), fingerprint),
-      cap: AGENT_MODEL_CATALOG_MAX_ENTRIES
-    })
-    this.efforts = createAgentModelEffortDiscovery({
-      entries: this.entries,
-      refreshes: this.refreshes,
-      attempts: this.partialAttempts,
-      failed: (key) => this.hasActiveFailure(key),
+      retirementRevisions: this.retirementRevisions,
+      expireFailures: (agent) => this.expireFailures(agent),
+      hasActiveFailure: (key) => this.hasActiveFailure(key),
+      lifetimeState: this.lifetimeState,
       now: this.now,
       cap: AGENT_MODEL_CATALOG_MAX_ENTRIES
     })
+    this.inputs = inputs
+    this.efforts = efforts
   }
 
   /** In-process listings take precedence over hydrated entries. */
@@ -121,9 +120,7 @@ export class AgentModelCatalogStore {
     }
   }
 
-  flushPersistence(): Promise<void> {
-    return this.persistence?.flush() ?? Promise.resolve()
-  }
+  flushPersistence = (): Promise<void> => this.persistence?.flush() ?? Promise.resolve()
 
   get(fingerprint: string): AgentModelCatalogEntry | null {
     const entry = this.entries.get(fingerprint)
@@ -136,19 +133,26 @@ export class AgentModelCatalogStore {
   }
 
   /** A known superseded invocation cannot be certified by resolving its old base key again. */
-  observation(fingerprint: string): AgentModelCatalogEntry | null {
-    return this.retiredObservations.has(fingerprint) ? null : this.get(fingerprint)
-  }
+  observation = (fingerprint: string): AgentModelCatalogEntry | null =>
+    this.retiredObservations.has(fingerprint) ? null : this.get(fingerprint)
 
   /** Whether any account's catalog of `agent` is saved here. */
-  hasEntryForAgent(agent: string): boolean {
-    return [...this.entries.values()].some((entry) => entry.agent === agent)
-  }
+  hasEntryForAgent = (agent: string): boolean =>
+    [...this.entries.values()].some((entry) => entry.agent === agent)
 
-  /** Live saves must not delay account-level discovery. */
-  isStale(entry: AgentModelCatalogEntry): boolean {
-    return agentModelCatalogEntryIsStale(entry, this.dueEntries.has(entry.fingerprint), this.now())
-  }
+  isStale = (entry: AgentModelCatalogEntry): boolean =>
+    agentModelCatalogEntryIsStale(entry, this.dueEntries.has(entry.fingerprint), this.now()) ||
+    entryRequiresForkSupportRefresh(
+      entry,
+      this.requiresForkSupportDiscovery,
+      this.forkSupportAttempted
+    )
+
+  setRequiresForkSupportDiscovery = (agents: Iterable<string> | undefined): void =>
+    replaceRequiredForkSupportAgents(this.requiresForkSupportDiscovery, agents)
+
+  recordForkSupport = (agent: string, forkSupport: AgentSessionObservedForkSupport): void =>
+    recordAgentModelCatalogForkSupport(this.lifetimeState(), agent, forkSupport)
 
   failureDetail = (fingerprint: string): string | null => this.failures.detail(fingerprint)
 
@@ -218,6 +222,7 @@ export class AgentModelCatalogStore {
       this.dueEntries,
       this.retiredObservations,
       this.partialAttempts,
+      this.forkSupportAttempted,
       agent
     )
     this.failures.expireAgent(agent)
@@ -240,6 +245,8 @@ export class AgentModelCatalogStore {
     dueEntries: this.dueEntries,
     failures: this.failures,
     efforts: this.efforts,
+    requiresForkSupportDiscovery: this.requiresForkSupportDiscovery,
+    forkSupportAttempted: this.forkSupportAttempted,
     now: this.now,
     persistenceTtlMs: this.persistenceTtlMs,
     inputStampFor: (fingerprint: string) => this.inputs.stampFor(fingerprint),
@@ -261,35 +268,32 @@ export class AgentModelCatalogStore {
 
   private readonly writeSuccess = createAgentModelCatalogSuccessWriter(this.lifetimeState)
 
-  refresh(
+  refresh = (
     fingerprint: string,
     agent: string,
     listModels: AgentModelCatalogListModels,
     budget?: AgentModelCatalogListingBudget,
     selectedModel?: string
-  ): Promise<AgentModelCatalogEntry | null> {
+  ): Promise<AgentModelCatalogEntry | null> => {
     this.isListing(fingerprint)
-    return refreshAgentModelCatalogListing({
+    return refreshCatalogStoreEntry(
+      { ...this.lifetimeState(), ...this.refreshDeps() },
       fingerprint,
       agent,
       listModels,
-      selectedModel,
-      maxTargets: AGENT_MODEL_CATALOG_MAX_ENTRIES,
-      targetDue: (model) => this.efforts.due(fingerprint, model),
-      targetAttempted: (model) => this.efforts.attempted(fingerprint, agent, model),
       budget,
-      refreshes: this.refreshes,
-      listingWaiters: this.listingWaiters,
-      failed: (error) => {
-        if (this.entries.has(fingerprint)) {
-          this.dueEntries.add(fingerprint)
-        }
-        this.partialAttempts.delete(fingerprint)
-        this.probeFailed(fingerprint, agent, error)
-      },
-      writeSuccess: (...args) => this.writeSuccess(...args)
-    })
+      selectedModel
+    )
   }
+
+  private readonly refreshDeps = () => ({
+    partialAttempts: this.partialAttempts,
+    refreshes: this.refreshes,
+    listingWaiters: this.listingWaiters,
+    probeFailed: this.probeFailed,
+    writeSuccess: (...args: Parameters<typeof this.writeSuccess>) => this.writeSuccess(...args),
+    maxTargets: AGENT_MODEL_CATALOG_MAX_ENTRIES
+  })
 
   flushProgress = (key: string): void => this.refreshes.get(key)?.flush()
 
@@ -303,6 +307,7 @@ export class AgentModelCatalogStore {
 
   clearPartialAttempts(): void {
     this.partialAttempts.clear()
+    this.forkSupportAttempted.clear()
   }
 
   verified(entry: AgentModelCatalogEntry): boolean {
@@ -323,35 +328,27 @@ export class AgentModelCatalogStore {
     return this.listingWaiters.wait(...wait)
   }
 
-  shouldRefresh(fingerprint: string): boolean {
-    if (this.isListing(fingerprint) || this.hasActiveFailure(fingerprint)) {
-      return false
-    }
-    const entry = this.entries.get(fingerprint)
-    return !this.partialAttempts.has(fingerprint) && (!entry || this.isStale(entry))
-  }
+  shouldRefresh = (fingerprint: string): boolean =>
+    !this.isListing(fingerprint) &&
+    !this.hasActiveFailure(fingerprint) &&
+    !this.partialAttempts.has(fingerprint) &&
+    (!this.entries.has(fingerprint) || this.isStale(this.entries.get(fingerprint)!))
 
-  /** Only probes can refresh expired unavailability, even beside a fresh live catalog. */
-  heldReasonDue(fingerprint: string): boolean {
-    return this.failures.unavailableDue(fingerprint)
-  }
+  heldReasonDue = (fingerprint: string): boolean => this.failures.unavailableDue(fingerprint)
 
-  probeDue(fingerprint: string): boolean {
-    return (
-      this.shouldRefresh(fingerprint) ||
-      (!this.isListing(fingerprint) && this.heldReasonDue(fingerprint))
-    )
-  }
+  probeDue = (fingerprint: string): boolean =>
+    this.shouldRefresh(fingerprint) ||
+    (!this.isListing(fingerprint) && this.heldReasonDue(fingerprint))
 
-  private evictOverCap(): boolean {
-    return evictAgentModelCatalogEntries(
+  private evictOverCap = (): boolean =>
+    evictAgentModelCatalogEntries(
       this.entries,
       this.dueEntries,
       this.partialAttempts,
       AGENT_MODEL_CATALOG_MAX_ENTRIES,
-      this.retiredObservations
+      this.retiredObservations,
+      this.forkSupportAttempted
     )
-  }
 }
 
 export const agentModelCatalogStore = new AgentModelCatalogStore()

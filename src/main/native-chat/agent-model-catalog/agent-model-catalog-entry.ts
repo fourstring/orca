@@ -20,7 +20,8 @@ import { fillUnknownModelEfforts } from '../../../shared/agent-session/options/m
 import type { AgentSessionUnavailable } from '../../../shared/agent-session/failures/agent-session-availability'
 import type {
   AgentSessionFastModeSupport,
-  AgentSessionModelCatalogResult
+  AgentSessionModelCatalogResult,
+  AgentSessionObservedForkSupport
 } from '../../../shared/agent-session/agent-session-wire'
 import type { AgentSessionModelOption } from '../../../shared/agent-session/options/model-catalog/agent-session-model-option'
 
@@ -32,6 +33,7 @@ export type AgentModelCatalogSuccess = {
   /** Transient probe progress; unvisited demands remain eligible for the next batch. */
   attemptedModels?: readonly string[]
   fastModeSupport?: AgentSessionFastModeSupport
+  forkSupport?: AgentSessionObservedForkSupport
   origin: 'live-session' | 'probe'
   complete?: boolean
   accountKnown?: boolean
@@ -48,6 +50,7 @@ export type AgentModelCatalogSuccess = {
 export type AgentModelCatalogListing = {
   models: AgentSessionModelOption[]
   fastModeSupport?: AgentSessionFastModeSupport
+  forkSupport?: AgentSessionObservedForkSupport
   origin: 'live-session' | 'probe'
   at: number
   complete?: boolean
@@ -57,27 +60,14 @@ export type AgentModelCatalogListing = {
 export type AgentModelCatalogLiveListing = {
   models: AgentSessionModelOption[]
   fastModeSupport?: AgentSessionFastModeSupport
+  forkSupport?: AgentSessionObservedForkSupport
   /** Launch-injected rows require independent account-catalog membership. */
   launchOnlyModelId?: string
   /** null invalidates a stale default; absent means the session cannot resolve one. */
   configuredDefault?: AgentModelCatalogConfiguredChoice | null
 }
 
-export function withLiveCatalogListing<
-  T extends Pick<AgentModelCatalogLiveListing, 'models' | 'fastModeSupport'>
->(
-  options: T,
-  configuredDefault?: AgentModelCatalogConfiguredChoice | null
-): T & { catalogListing: AgentModelCatalogLiveListing } {
-  return {
-    ...options,
-    catalogListing: {
-      models: options.models,
-      ...(options.fastModeSupport ? { fastModeSupport: options.fastModeSupport } : {}),
-      ...(configuredDefault !== undefined ? { configuredDefault } : {})
-    }
-  }
-}
+export { withLiveCatalogListing } from './agent-model-catalog-fork-support'
 
 export type AgentModelCatalogEntry = {
   agent: string
@@ -87,6 +77,7 @@ export type AgentModelCatalogEntry = {
   configured: AgentModelCatalogConfiguredDefault | null
   models: AgentSessionModelOption[]
   fastModeSupport?: AgentSessionFastModeSupport
+  forkSupport?: AgentSessionObservedForkSupport
   origin: 'live-session' | 'probe'
   fetchedAt: number
   /** Launch/config stamp observed when this entry's discovery ran. */
@@ -109,6 +100,7 @@ export function agentModelCatalogResultFromEntry(
     origin: entry.origin,
     models: models.map((m) => (namesDefault ? { ...m } : withoutDefaultModelFlags(m, entry.agent))),
     ...(entry.fastModeSupport ? { fastModeSupport: entry.fastModeSupport } : {}),
+    ...(entry.forkSupport ? { forkSupport: entry.forkSupport } : {}),
     fetchedAt: entry.fetchedAt,
     listingNamesConfiguredModel:
       namesDefault && (listingNamesConfiguredModel || (useConfigured && entry.configured !== null))
@@ -131,6 +123,7 @@ export function agentModelCatalogEntry(
   }
   const older = newer === live ? discovered : live
   const fastModeSupport = newer.fastModeSupport ?? older?.fastModeSupport
+  const forkSupport = newer.forkSupport ?? older?.forkSupport
   return {
     agent,
     fingerprint,
@@ -148,6 +141,7 @@ export function agentModelCatalogEntry(
         : model
     ),
     ...(fastModeSupport ? { fastModeSupport } : {}),
+    ...(forkSupport ? { forkSupport } : {}),
     origin: newer.origin,
     fetchedAt: newer.at,
     ...(inputStamp !== undefined ? { inputStamp } : {}),
@@ -218,7 +212,8 @@ function buildEntryWithSuccess(
         origin: success.origin,
         at,
         complete: success.complete === true,
-        ...(success.fastModeSupport ? { fastModeSupport: success.fastModeSupport } : {})
+        ...(success.fastModeSupport ? { fastModeSupport: success.fastModeSupport } : {}),
+        ...(success.forkSupport ? { forkSupport: success.forkSupport } : {})
       },
       null,
       choice
@@ -249,6 +244,7 @@ function buildEntryWithSuccess(
       choice
     ),
     ...(success.fastModeSupport ? { fastModeSupport: success.fastModeSupport } : {}),
+    ...(success.forkSupport ? { forkSupport: success.forkSupport } : {}),
     origin: success.origin,
     at,
     ...(typeof success.complete === 'boolean' ? { complete: success.complete } : {})
@@ -319,6 +315,7 @@ export function agentModelCatalogListingKey(entry: AgentModelCatalogEntry): stri
       listing.origin,
       serializedAgentModelCatalogListing(listing)?.models,
       listing.fastModeSupport ?? null,
+      listing.forkSupport ?? null,
       listing.complete ?? null
     ]
   return JSON.stringify([

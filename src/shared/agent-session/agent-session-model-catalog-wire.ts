@@ -9,6 +9,20 @@ export type AgentSessionFastModeSupport = {
   reason?: string
 }
 
+export type AgentSessionObservedForkSupport = 'supported' | 'unsupported'
+
+export type AgentSessionOptionChoice = {
+  value: string
+  label: string
+  description?: string
+}
+
+/** Dynamic ACP fork support/scope carried on status summaries so clients re-read options when observed. */
+export type AgentSessionStatusForkFields = {
+  forkSupport?: AgentSessionObservedForkSupport
+  forkScope?: 'tip'
+}
+
 /** Read the host catalog store outside session queues. unknown keeps the static seed; older hosts lack this additive read method. */
 export type AgentSessionModelCatalogResult = {
   /** The host is running the listing this answer is waiting on (its first for the account, or
@@ -28,6 +42,8 @@ export type AgentSessionModelCatalogResult = {
       origin: 'live-session' | 'probe'
       models: AgentSessionModelOption[]
       fastModeSupport?: AgentSessionFastModeSupport
+      /** Observed ACP session/fork capability for this account's CLI; absent when not probed or unknown. */
+      forkSupport?: AgentSessionObservedForkSupport
       fetchedAt: number
       /** The listed default is the model a new chat here launches with: the agent's listing names
        *  its configured model and no workspace config can replace it. Absent from an older host. */
