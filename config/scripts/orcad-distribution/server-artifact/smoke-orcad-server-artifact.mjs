@@ -149,8 +149,8 @@ try {
     console.log(`PASS smoke terminal ${handle} running on orca-terminal-host pid ${hostPid}`)
   }
 } finally {
-  stopServersFrom(install)
-  rmSync(work, { recursive: true, force: true })
+  stopServersFrom(install, work)
+  rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 }
 
 function verifyChecksum() {
@@ -202,15 +202,66 @@ function findRunningTerminalHostPid(binaryPath) {
 }
 
 // --recipe-json leaves the server running on purpose; this smoke must not.
-function stopServersFrom(dir) {
-  const listing = spawnSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' })
-  for (const line of (listing.stdout ?? '').split('\n')) {
-    const match = /^\s*(\d+)\s+(.*)$/.exec(line)
-    if (match && match[2].includes(dir) && Number(match[1]) !== process.pid) {
+function stopServersFrom(dir, workDir) {
+  const pids = new Set()
+  if (process.platform === 'linux') {
+    for (const entry of readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) {
+        continue
+      }
+      const pid = Number(entry)
+      if (pid === process.pid) {
+        continue
+      }
       try {
-        process.kill(Number(match[1]), 'SIGKILL')
+        const cmdline = readFileSync(`/proc/${entry}/cmdline`, 'utf8').replaceAll('\0', ' ')
+        const matchesCmd = cmdline.includes(dir) || (workDir && cmdline.includes(workDir))
+        let matchesEnv = false
+        if (!matchesCmd && workDir) {
+          try {
+            matchesEnv = readFileSync(`/proc/${entry}/environ`, 'utf8').includes(workDir)
+          } catch {}
+        }
+        if (matchesCmd || matchesEnv) {
+          pids.add(pid)
+        }
       } catch {}
     }
+  } else {
+    const listing = spawnSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' })
+    for (const line of (listing.stdout ?? '').split('\n')) {
+      const match = /^\s*(\d+)\s+(.*)$/.exec(line)
+      if (
+        match &&
+        (match[2].includes(dir) || (workDir && match[2].includes(workDir))) &&
+        Number(match[1]) !== process.pid
+      ) {
+        pids.add(Number(match[1]))
+      }
+    }
+  }
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {}
+  }
+  if (pids.size === 0) {
+    return
+  }
+  const deadline = Date.now() + 2_000
+  while (Date.now() < deadline) {
+    let anyAlive = false
+    for (const pid of pids) {
+      try {
+        process.kill(pid, 0)
+        anyAlive = true
+        break
+      } catch {}
+    }
+    if (!anyAlive) {
+      break
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
   }
 }
 
