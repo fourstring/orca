@@ -350,7 +350,7 @@ export function NotesSendMenu<TNote extends DiffCommentDeliverySnapshot>({
                   >
                     <NoteScopeMenuRow label={scope.label} count={scope.notes.length} />
                   </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent className="min-w-[180px]">
+                  <DropdownMenuSubContent scrollable className="min-w-[180px]">
                     <Suspense fallback={null}>
                       <ReviewNotesSendMenuContent
                         worktreeId={worktreeId}

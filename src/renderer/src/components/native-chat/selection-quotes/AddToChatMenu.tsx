@@ -56,7 +56,7 @@ export function AddToChatSubmenu(props: AddToChatSource): React.JSX.Element {
         <Quote />
         {t('components.native-chat.addSelectionToChat', 'Add to chat')}
       </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="min-w-[220px]">
+      <DropdownMenuSubContent scrollable className="min-w-[220px]">
         <AddToChatTargets {...props} />
       </DropdownMenuSubContent>
     </DropdownMenuSub>
