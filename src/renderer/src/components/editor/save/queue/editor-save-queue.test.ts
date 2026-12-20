@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import { createEditorSaveQueue } from './editor-save-queue'
 import type { EditorSaveQueue } from './editor-save-queue-contract'
+import { createEditorSaveSlots, type EditorSaveRequest } from './editor-save-slots'
 import { __clearSelfWriteRegistryForTests } from '../../external-changes/editor-self-write-registry'
 import {
   createEditorStore,
@@ -141,5 +142,90 @@ describe('editor save queue: one running and one queued save per record', () => 
     expect(await queued).toBe('written')
     expect(disk.files.get(PATH)).toBe('ab')
     expect(file('a').isDirty).toBe(false)
+  })
+
+  it('does not emit unhandledRejection when enqueueOutcome rejects while status callers still observe rejection (R32)', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    const makeSlotRequest = (
+      recordId: string,
+      discardGeneration = { discarded: false }
+    ): EditorSaveRequest => ({
+      invocation: { error: new Error('unused') },
+      viewIds: [recordId],
+      fileId: recordId,
+      fallbackContent: 'draft',
+      trigger: 'user',
+      requestedDirty: true,
+      requestedFromCodeView: true,
+      recordId,
+      discardGeneration
+    })
+    try {
+      // 1. Direct explicit save via queueSaveWithOutcome failing on disk write: zero unhandledRejection.
+      edit('a', 'failing content')
+      const diskError = new Error('EACCES: permission denied')
+      disk.fs.writeFile.mockRejectedValueOnce(diskError)
+      await expect(queue.queueSaveWithOutcome(file('a'), 'failing content')).rejects.toBe(diskError)
+      await flush()
+      expect(unhandled).toEqual([])
+
+      // 2. Queued enqueueOutcome + discardGeneration change rejecting: zero unhandledRejection.
+      const queuedError = new Error('queued write failed')
+      let releaseFirst = (): void => {}
+      const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve
+      })
+      let queuedCalls = 0
+      const queuedSlots = createEditorSaveSlots(async () => {
+        queuedCalls += 1
+        if (queuedCalls === 1) {
+          await firstGate
+          return { status: 'written' }
+        }
+        throw queuedError
+      })
+      const running = queuedSlots.enqueueOutcome('rec-q', makeSlotRequest('rec-q'))
+      const q1 = queuedSlots.enqueueOutcome('rec-q', makeSlotRequest('rec-q', { discarded: false }))
+      const q2 = queuedSlots.enqueueOutcome('rec-q', makeSlotRequest('rec-q', { discarded: false }))
+      releaseFirst()
+      expect(await running).toEqual({ status: 'written' })
+      await expect(q1).rejects.toBe(queuedError)
+      await expect(q2).rejects.toBe(queuedError)
+      await flush()
+      expect(unhandled).toEqual([])
+
+      // 3. Callers requesting status via enqueue (running + coalesced queued) still observe rejection.
+      const statusError = new Error('status write failed')
+      let releaseStatusFirst = (): void => {}
+      const statusGate = new Promise<void>((resolve) => {
+        releaseStatusFirst = resolve
+      })
+      let statusCalls = 0
+      const statusSlots = createEditorSaveSlots(async () => {
+        statusCalls += 1
+        if (statusCalls === 1) {
+          await statusGate
+          return { status: 'written' }
+        }
+        throw statusError
+      })
+      const sharedGen = { discarded: false }
+      const s1 = statusSlots.enqueue('rec-s', makeSlotRequest('rec-s', sharedGen))
+      const s2 = statusSlots.enqueue('rec-s', makeSlotRequest('rec-s', sharedGen))
+      const s3 = statusSlots.enqueue('rec-s', makeSlotRequest('rec-s', sharedGen))
+      expect(s3).toBe(s2)
+      releaseStatusFirst()
+      expect(await s1).toBe('written')
+      await expect(s2).rejects.toBe(statusError)
+      await expect(s3).rejects.toBe(statusError)
+      await flush()
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
   })
 })

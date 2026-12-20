@@ -5,7 +5,6 @@ import type {
   ResolvedInlineChatThread
 } from '../../shared/inline-chat/inline-chat-types'
 import type { InlineChatObservedHost } from './inline-chat-host-observer'
-import type { AgentSessionRecordStore } from '../runtime/agent-session/records/agent-session-record-store'
 import type { InlineChatDatabaseClient } from './db-worker/inline-chat-db-client-interface'
 import type {
   InlineChatAnchorRecord,
@@ -18,18 +17,19 @@ import type { InlineChatLifecycleMaintenance } from './inline-chat-lifecycle-mai
 import { invalidateInlineChatProviderHandleIndex } from './inline-chat-provider-handle-index'
 import {
   projectResolvedInlineChatThread,
-  readInlineChatSessionMetadataBatch
+  readInlineChatSessionMetadataBatch,
+  type ReadInlineChatSessionMetadataBatchOptions
 } from './inline-chat-session-metadata'
 import type { InlineChatUncommittedMutationEvent } from './inline-chat-uncommitted-promoter'
 import { isInlineChatThreadOwnedByLocalHost } from './inline-chat-worktree-context'
 
-export type MetadataReadContext = {
+export type MetadataReadContext = Omit<
+  ReadInlineChatSessionMetadataBatchOptions,
+  'host' | 'getHost' | 'liveStates' | 'logger'
+> & {
   host: InlineChatObservedHost | null
-  openedStore: AgentSessionRecordStore | null
-  domainDbPath: string | null
-  sqliteAvailable: boolean
+  getHost?: () => InlineChatObservedHost | null
   liveStates: ReadonlyMap<string, InlineChatThreadLiveState>
-  onFallbackLiveState?: (sessionId: string, liveState: InlineChatThreadLiveState) => void
   logger: Pick<Console, 'warn'>
 }
 

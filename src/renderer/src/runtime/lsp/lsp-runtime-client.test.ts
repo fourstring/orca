@@ -299,10 +299,11 @@ describe('LspRuntimeClient', () => {
     await vi.advanceTimersByTimeAsync(60)
     expect(streamCallbacks).toHaveLength(2)
     streamCallbacks[1].onResponse(okEnvelope({ type: 'sessionStatus', session: makeSession() }))
-    await vi.waitFor(() => expect(syncCalls).toHaveLength(2))
+    await vi.waitFor(() => expect(syncCalls).toHaveLength(3))
     expect(activeClient.getSessionsForScope({ route: REMOTE_ROUTE })).toEqual([makeSession()])
     expect(syncCalls).toEqual([
-      { ...docA, syncKind: 'open', version: 2, text: 'const a = 2' },
+      { ...docA, syncKind: 'open', version: 1, text: 'const a = 2' },
+      { ...docA, syncKind: 'change', version: 2, contentChanges: [{ text: 'const a = 2' }] },
       { ...docB, syncKind: 'open', version: 1, text: 'const shadow = 99', isShadowDocument: true }
     ])
     streamCallbacks[1].onResponse(okEnvelope(makeDiagEvent([])))
@@ -607,17 +608,24 @@ describe('LspRuntimeClient', () => {
       text: 'const a = 1;\n'
     })
 
-    // Reconnect MUST replay B@v2 (not B@v1!).
+    // Reconnect MUST replay B@v2 as open(v1) + full change(v2) so server leases stay dirty at v2!
     syncCalls.length = 0
     advanceRuntimeEnvironmentConnectionGeneration('env-1')
     streamCallbacks[0].onClose?.()
     await vi.advanceTimersByTimeAsync(60)
-    await vi.waitFor(() => expect(syncCalls).toHaveLength(1))
-    expect(syncCalls[0]).toMatchObject({
-      syncKind: 'open',
-      version: 2,
-      text: 'const a = 2;\n'
-    })
+    await vi.waitFor(() => expect(syncCalls).toHaveLength(2))
+    expect(syncCalls).toEqual([
+      expect.objectContaining({
+        syncKind: 'open',
+        version: 1,
+        text: 'const a = 2;\n'
+      }),
+      expect.objectContaining({
+        syncKind: 'change',
+        version: 2,
+        contentChanges: [{ text: 'const a = 2;\n' }]
+      })
+    ])
 
     // Versioned push diagnostics at v2 must be applied immediately without another edit.
     streamCallbacks[1].onResponse(
@@ -638,5 +646,82 @@ describe('LspRuntimeClient', () => {
 
     attach.dispose()
     registry.dispose()
+  })
+
+  it('re-verifies tracked entry before dirty replay change step when saved or closed mid-replay (N03)', async () => {
+    const syncCalls: Record<string, unknown>[] = []
+    let releaseFirstReplayOpen: (() => void) | null = null
+    let holdNextOpen = false
+    const { streamCallbacks } = stubRuntimeBridge({
+      onCall: async (args) => {
+        if (args.method === 'lsp.syncDocument' && args.params) {
+          syncCalls.push(args.params)
+          if (holdNextOpen && args.params.syncKind === 'open') {
+            holdNextOpen = false
+            await new Promise<void>((resolve) => {
+              releaseFirstReplayOpen = resolve
+            })
+          }
+          return okEnvelope({ syncedSessions: ['local|/repo|vtsls'] })
+        }
+        return okEnvelope({})
+      }
+    })
+    activeClient = createLspRuntimeClient({ initialReconnectDelayMs: 50, maxReconnectDelayMs: 200 })
+    await activeClient.ensureEventStream(REMOTE_ROUTE)
+
+    const docSaved = makeDocScope('/repo/saved-mid-replay.ts')
+    const docClosed = makeDocScope('/repo/closed-mid-replay.ts')
+    await activeClient.syncDocument(REMOTE_ROUTE, {
+      ...docSaved,
+      syncKind: 'open',
+      version: 1,
+      text: 'const s = 1;'
+    })
+    await activeClient.syncDocument(REMOTE_ROUTE, {
+      ...docSaved,
+      syncKind: 'change',
+      version: 2,
+      contentChanges: [{ text: 'const s = 2;' }]
+    })
+    await activeClient.syncDocument(REMOTE_ROUTE, {
+      ...docClosed,
+      syncKind: 'open',
+      version: 1,
+      text: 'const c = 1;'
+    })
+    await activeClient.syncDocument(REMOTE_ROUTE, {
+      ...docClosed,
+      syncKind: 'change',
+      version: 2,
+      contentChanges: [{ text: 'const c = 2;' }]
+    })
+
+    // Hold docSaved's replay open(v1), then save docSaved AND close docClosed before open resolves.
+    syncCalls.length = 0
+    holdNextOpen = true
+    advanceRuntimeEnvironmentConnectionGeneration('env-1')
+    streamCallbacks[0].onClose?.()
+    await vi.advanceTimersByTimeAsync(60)
+    await vi.waitFor(() => expect(releaseFirstReplayOpen).not.toBeNull())
+
+    await activeClient.syncDocument(REMOTE_ROUTE, {
+      ...docSaved,
+      syncKind: 'save',
+      version: 2,
+      savedVersion: 2,
+      text: 'const s = 2;'
+    })
+    await activeClient.syncDocument(REMOTE_ROUTE, { ...docClosed, syncKind: 'close' })
+
+    releaseFirstReplayOpen!()
+    await vi.advanceTimersByTimeAsync(10)
+
+    // docSaved must NOT receive a stale dirty change after save, and docClosed must NOT be replayed at all.
+    expect(syncCalls).toEqual([
+      { ...docSaved, syncKind: 'open', version: 1, text: 'const s = 2;' },
+      { ...docSaved, syncKind: 'save', version: 2, savedVersion: 2, text: 'const s = 2;' },
+      { ...docClosed, syncKind: 'close' }
+    ])
   })
 })

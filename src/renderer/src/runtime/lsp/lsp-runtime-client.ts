@@ -36,6 +36,7 @@ import {
   type LspOpenDocumentRegistration,
   type LspSyncDocumentCallOptions
 } from './lsp-open-document-registry'
+import { replayTrackedLspOpenDocuments } from './lsp-open-document-replay'
 import type {
   LspEventListener,
   LspEventSubscribeOptions,
@@ -119,23 +120,16 @@ export function createLspRuntimeClient(options: LspRuntimeClientOptions = {}): L
     hostKey: string,
     fence: HostIdentityFence
   ): Promise<void> => {
-    if (!isHostIdentityFenceCurrent(fence)) {
+    const current = await replayTrackedLspOpenDocuments({
+      openDocuments,
+      route,
+      hostKey,
+      fence,
+      sendSync: (syncParams) => call<LspSyncDocumentResult>(route, 'lsp.syncDocument', syncParams),
+      onResyncError: options.onResyncError
+    })
+    if (!current) {
       return
-    }
-    const entries = openDocuments.getForHost(hostKey)
-    for (const entry of entries) {
-      if (!isHostIdentityFenceCurrent(fence)) {
-        return
-      }
-      const replayParams = openDocuments.buildReplayOpenParams(entry)
-      try {
-        await call<LspSyncDocumentResult>(route, 'lsp.syncDocument', replayParams)
-      } catch (error) {
-        if (!isHostIdentityFenceCurrent(fence)) {
-          return
-        }
-        options.onResyncError?.(route, entry.documentUri, error)
-      }
     }
     for (const listener of Array.from(reconnectedListeners)) {
       if (!isHostIdentityFenceCurrent(fence)) {

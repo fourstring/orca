@@ -580,4 +580,61 @@ describe('LspSessionSupervisor FIFO sync ordering & authoritative client version
       }
     ])
   })
+
+  it('restores dirty server lease across reconnect replay so a second window save cannot overwrite Window 1 mirror (N03)', async () => {
+    const uri = 'file:///workspace/n03/src/app.ts'
+    const base = {
+      worktree: '/workspace/n03',
+      filePath: '/workspace/n03/src/app.ts',
+      documentUri: uri,
+      languageId: 'typescript'
+    }
+    const sent: { method: string; params: unknown }[] = []
+    const tracker = new LspSessionDocumentTracker()
+    const dispatch = (sync: LspSyncDocumentParams, clientId: string): Promise<void> =>
+      tracker.syncAndDispatch({
+        sync,
+        clientId,
+        ensureReady: async () => undefined,
+        currentGeneration: () => 1,
+        isLive: () => true,
+        send: (method, payload) => {
+          sent.push({ method, params: payload })
+        },
+        onActiveChange: () => undefined,
+        onAllClosed: () => undefined
+      })
+
+    // Window 1 opens A@v1 -> edits B@v2 -> receives stale save A@v1.
+    await dispatch({ ...base, syncKind: 'open', version: 1, text: 'A' }, 'win-1')
+    await dispatch(
+      { ...base, syncKind: 'change', version: 2, contentChanges: [{ text: 'B' }] },
+      'win-1'
+    )
+    await dispatch({ ...base, syncKind: 'save', version: 1, savedVersion: 1, text: 'A' }, 'win-1')
+
+    // Window 1 reconnect replay sends open(v1, B) followed by full change(v2, B) to restore dirty lease.
+    await dispatch({ ...base, syncKind: 'open', version: 1, text: 'B' }, 'win-1')
+    await dispatch(
+      { ...base, syncKind: 'change', version: 2, contentChanges: [{ text: 'B' }] },
+      'win-1'
+    )
+
+    // Window 2 opens A@v1 and saves A@v1 -> must NOT overwrite Window 1's dirty B@v2 lease or active server text!
+    const sentBeforeWin2 = sent.length
+    await dispatch({ ...base, syncKind: 'open', version: 1, text: 'A' }, 'win-2')
+    await dispatch({ ...base, syncKind: 'save', version: 1, savedVersion: 1, text: 'A' }, 'win-2')
+
+    const exported = tracker.exportOpenDocuments()[0]
+    expect(exported).toBeDefined()
+    expect(exported?.text).toBe('B')
+    expect(exported?.version).toBe(2)
+    expect(exported?.activeClientId).toBe('win-1')
+    const leases = new Map(exported?.clientLeases)
+    expect(leases.get('win-1')).toEqual({ clientVersion: 2, text: 'B', dirty: true })
+    expect(leases.get('win-2')).toEqual({ clientVersion: 1, text: 'A', dirty: false })
+    expect(sent.slice(sentBeforeWin2)).toEqual([
+      { method: 'textDocument/didSave', params: { textDocument: { uri } } }
+    ])
+  })
 })

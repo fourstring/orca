@@ -33,14 +33,16 @@ export type EditorSaveRequest = {
   capturePreWriteLspSnapshot?: () => PreWriteLspSnapshot | null
 }
 
+type QueuedSaveSlot = {
+  request: EditorSaveRequest
+  rawPromise: Promise<EditorSaveOutcome>
+  promise: Promise<EditorSaveOutcome>
+  statusPromise?: Promise<EditorSaveResult>
+}
+
 type SaveSlot = {
   running: Promise<void>
-  queued?: {
-    request: EditorSaveRequest
-    rawPromise: Promise<EditorSaveOutcome>
-    promise: Promise<EditorSaveOutcome>
-    statusPromise: Promise<EditorSaveResult>
-  }
+  queued?: QueuedSaveSlot
 }
 
 const TRIGGER_RANK: Record<EditorSaveTrigger, number> = {
@@ -84,7 +86,7 @@ export function createEditorSaveSlots(
   const enqueueEntry = (
     key: string,
     incoming: EditorSaveRequest
-  ): { promise: Promise<EditorSaveOutcome>; statusPromise: Promise<EditorSaveResult> } => {
+  ): { promise: Promise<EditorSaveOutcome>; queued?: QueuedSaveSlot } => {
     const slot = slots.get(key)
     if (slot?.queued) {
       // Queued saves read live text, so subsequent requests can join the same write.
@@ -98,8 +100,8 @@ export function createEditorSaveSlots(
           incoming.trigger
         )
         slot.queued.promise = nextPromise
-        slot.queued.statusPromise = nextPromise.then((outcome) => outcome.status)
-        return { promise: slot.queued.promise, statusPromise: slot.queued.statusPromise }
+        slot.queued.statusPromise = undefined
+        return { promise: slot.queued.promise, queued: slot.queued }
       }
       request.fallbackContent = incoming.fallbackContent
       request.requestedDirty ||= incoming.requestedDirty
@@ -113,7 +115,7 @@ export function createEditorSaveSlots(
           capturePreWriteLspSnapshot: incoming.capturePreWriteLspSnapshot ?? preservedCapture
         })
       }
-      return { promise: slot.queued.promise, statusPromise: slot.queued.statusPromise }
+      return { promise: slot.queued.promise, queued: slot.queued }
     }
     const request = { ...incoming }
     const rawPromise = (slot?.running ?? Promise.resolve()).then(() => {
@@ -128,9 +130,8 @@ export function createEditorSaveSlots(
     const promise = slot
       ? guardGenerationOutcome(rawPromise, incoming.discardGeneration, incoming.trigger)
       : rawPromise
-    const statusPromise = promise.then((outcome) => outcome.status)
     if (slot) {
-      slot.queued = { request, rawPromise, promise, statusPromise }
+      slot.queued = { request, rawPromise, promise }
     } else {
       slots.set(key, { running })
     }
@@ -140,13 +141,19 @@ export function createEditorSaveSlots(
         slots.delete(key)
       }
     })
-    return { promise, statusPromise }
+    return slot ? { promise, queued: slot.queued } : { promise }
   }
 
   const enqueueOutcome = (key: string, incoming: EditorSaveRequest): Promise<EditorSaveOutcome> =>
     enqueueEntry(key, incoming).promise
-  const enqueue = (key: string, incoming: EditorSaveRequest): Promise<EditorSaveResult> =>
-    enqueueEntry(key, incoming).statusPromise
+  const enqueue = (key: string, incoming: EditorSaveRequest): Promise<EditorSaveResult> => {
+    const entry = enqueueEntry(key, incoming)
+    if (!entry.queued) {
+      return entry.promise.then((outcome) => outcome.status)
+    }
+    entry.queued.statusPromise ??= entry.promise.then((outcome) => outcome.status)
+    return entry.queued.statusPromise
+  }
 
   const settle = async (key: string): Promise<void> => {
     const slot = slots.get(key)

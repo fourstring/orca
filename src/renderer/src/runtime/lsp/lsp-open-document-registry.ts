@@ -73,6 +73,8 @@ function applyContentChanges(
 
 export class LspOpenDocumentRegistry {
   private readonly docsByHost = new Map<string, Map<string, LspOpenDocumentRegistration>>()
+  private readonly openGenerationsByHost = new Map<string, Map<string, number>>()
+  private nextOpenGeneration = 0
 
   trackOpen(route: HostRoute, entry: LspOpenDocumentRegistration): void {
     const key = hostRouteKey(route)
@@ -82,10 +84,20 @@ export class LspOpenDocumentRegistry {
       this.docsByHost.set(key, docs)
     }
     docs.set(entry.documentUri, { ...entry })
+    let generations = this.openGenerationsByHost.get(key)
+    if (!generations) {
+      generations = new Map()
+      this.openGenerationsByHost.set(key, generations)
+    }
+    generations.set(entry.documentUri, ++this.nextOpenGeneration)
   }
 
   getDocument(route: HostRoute, documentUri: string): LspOpenDocumentRegistration | undefined {
     return this.docsByHost.get(hostRouteKey(route))?.get(documentUri)
+  }
+
+  getOpenGeneration(route: HostRoute, documentUri: string): number | undefined {
+    return this.openGenerationsByHost.get(hostRouteKey(route))?.get(documentUri)
   }
 
   recordSync(
@@ -95,11 +107,7 @@ export class LspOpenDocumentRegistry {
   ): void {
     const key = hostRouteKey(route)
     if (params.syncKind === 'close') {
-      const docs = this.docsByHost.get(key)
-      docs?.delete(params.documentUri)
-      if (docs && docs.size === 0) {
-        this.docsByHost.delete(key)
-      }
+      this.untrack(route, params.documentUri)
       return
     }
     const docs = this.docsByHost.get(key)
@@ -183,6 +191,11 @@ export class LspOpenDocumentRegistry {
   untrack(route: HostRoute, documentUri: string): boolean {
     const key = hostRouteKey(route)
     const docs = this.docsByHost.get(key)
+    const generations = this.openGenerationsByHost.get(key)
+    generations?.delete(documentUri)
+    if (generations && generations.size === 0) {
+      this.openGenerationsByHost.delete(key)
+    }
     if (!docs) {
       return false
     }
@@ -195,6 +208,7 @@ export class LspOpenDocumentRegistry {
 
   clearHost(hostKey: string): void {
     this.docsByHost.delete(hostKey)
+    this.openGenerationsByHost.delete(hostKey)
   }
 
   getForHost(hostKey: string): LspOpenDocumentRegistration[] {
@@ -202,7 +216,10 @@ export class LspOpenDocumentRegistry {
     return docs ? [...docs.values()] : []
   }
 
-  buildReplayOpenParams(entry: LspOpenDocumentRegistration): LspSyncDocumentParams {
+  buildReplayOpenParams(
+    entry: LspOpenDocumentRegistration,
+    versionOverride?: number
+  ): LspSyncDocumentParams {
     const resolvedText = entry.getText ? entry.getText() : entry.text
     return {
       ...(entry.worktree ? { worktree: entry.worktree } : {}),
@@ -211,13 +228,32 @@ export class LspOpenDocumentRegistry {
       languageId: entry.languageId,
       documentUri: entry.documentUri,
       syncKind: 'open',
-      version: entry.version,
+      version: versionOverride ?? entry.version,
       ...(resolvedText !== undefined ? { text: resolvedText } : {}),
+      ...(entry.isShadowDocument !== undefined ? { isShadowDocument: entry.isShadowDocument } : {})
+    }
+  }
+
+  buildReplayDirtyChangeParams(
+    entry: LspOpenDocumentRegistration,
+    openVersion: number
+  ): LspSyncDocumentParams {
+    const resolvedText = entry.getText ? entry.getText() : entry.text
+    return {
+      ...(entry.worktree ? { worktree: entry.worktree } : {}),
+      ...(entry.folderPath ? { folderPath: entry.folderPath } : {}),
+      filePath: entry.filePath,
+      languageId: entry.languageId,
+      documentUri: entry.documentUri,
+      syncKind: 'change',
+      ...(entry.version > openVersion ? { version: entry.version } : {}),
+      contentChanges: [{ text: resolvedText ?? '' }],
       ...(entry.isShadowDocument !== undefined ? { isShadowDocument: entry.isShadowDocument } : {})
     }
   }
 
   clear(): void {
     this.docsByHost.clear()
+    this.openGenerationsByHost.clear()
   }
 }

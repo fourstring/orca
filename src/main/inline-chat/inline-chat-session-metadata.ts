@@ -11,7 +11,10 @@ import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wi
 import type { AgentSessionRecordStore } from '../runtime/agent-session/records/agent-session-record-store'
 import { getSharedInlineChatDbWorkerClient } from './db-worker/inline-chat-db-worker-client'
 import type { InlineChatThreadRecord } from './inline-chat-database-types'
+import type { InlineChatLiveStateEpoch } from './inline-chat-live-state-epochs'
 import { supportsInlineChatPermissionMode } from './inline-chat-session-policy'
+
+export type { InlineChatLiveStateEpoch }
 
 export const INLINE_CHAT_TITLE_MAX_CHARS = 60
 
@@ -23,13 +26,25 @@ export type InlineChatSessionMetadata = {
   fallbackTitle: string
 }
 
+export type InlineChatMetadataHost = Pick<
+  StructuredAgentSessionHost,
+  'deps' | 'readStatusSummary' | 'agentRunning'
+>
+
 export type ReadInlineChatSessionMetadataBatchOptions = {
-  host: Pick<StructuredAgentSessionHost, 'deps' | 'readStatusSummary' | 'agentRunning'> | null
+  host: InlineChatMetadataHost | null
+  getHost?: () => InlineChatMetadataHost | null
   openedStore: AgentSessionRecordStore | null
   domainDbPath: string | null
   sqliteAvailable: boolean
   liveStates?: ReadonlyMap<string, InlineChatThreadLiveState>
-  onFallbackLiveState?: (sessionId: string, liveState: InlineChatThreadLiveState) => void
+  captureLiveStateEpoch?: (sessionId: string) => InlineChatLiveStateEpoch
+  isLiveStateEpochCurrent?: (sessionId: string, epoch: InlineChatLiveStateEpoch) => boolean
+  onFallbackLiveState?: (
+    sessionId: string,
+    liveState: InlineChatThreadLiveState,
+    expectedEpoch?: InlineChatLiveStateEpoch
+  ) => void
   logger?: Pick<Console, 'warn'>
 }
 
@@ -100,21 +115,32 @@ export function readFreshInlineChatSessionLiveState(
   sessionId: string,
   options: Pick<
     ReadInlineChatSessionMetadataBatchOptions,
-    'host' | 'liveStates' | 'onFallbackLiveState'
+    'host' | 'getHost' | 'liveStates' | 'isLiveStateEpochCurrent' | 'onFallbackLiveState'
   >,
-  fallbackSummary?: AgentSessionStatusSummary
+  fallbackSummary?: AgentSessionStatusSummary,
+  expectedEpoch?: InlineChatLiveStateEpoch
 ): InlineChatThreadLiveState {
   const observed = options.liveStates?.get(sessionId)
   if (observed !== undefined) {
     return observed
   }
-  const summary = options.host?.readStatusSummary?.(sessionId) ?? fallbackSummary
-  const liveState = projectInlineChatLiveState(
-    summary,
-    options.host?.agentRunning?.(sessionId) === true
-  )
+  if (
+    expectedEpoch !== undefined &&
+    options.isLiveStateEpochCurrent?.(sessionId, expectedEpoch) === false
+  ) {
+    return 'idle'
+  }
+  const host = options.getHost ? options.getHost() : options.host
+  if (!host) {
+    return 'idle'
+  }
+  const summary =
+    typeof host.readStatusSummary === 'function'
+      ? host.readStatusSummary(sessionId)
+      : fallbackSummary
+  const liveState = projectInlineChatLiveState(summary, host.agentRunning?.(sessionId) === true)
   if (liveState !== 'idle') {
-    options.onFallbackLiveState?.(sessionId, liveState)
+    options.onFallbackLiveState?.(sessionId, liveState, expectedEpoch)
   }
   return liveState
 }
@@ -161,14 +187,19 @@ export async function readInlineChatSessionMetadataBatch(
     return result
   }
 
-  const store = options.host?.deps.store ?? options.openedStore
+  const initialHost = options.getHost ? options.getHost() : options.host
+  const store = initialHost?.deps.store ?? options.openedStore
   const providerBySession = new Map<string, string>()
   const missingProviders = new Set<string>()
   const summaryBySession = new Map<string, AgentSessionStatusSummary | undefined>()
+  const epochBySession = new Map<string, InlineChatLiveStateEpoch>()
 
   for (const sessionId of uniqueIds) {
+    if (options.captureLiveStateEpoch) {
+      epochBySession.set(sessionId, options.captureLiveStateEpoch(sessionId))
+    }
     const record = store?.getConversation(sessionId) ?? store?.getRecord(sessionId) ?? null
-    const summary = options.host?.readStatusSummary?.(sessionId)
+    const summary = initialHost?.readStatusSummary?.(sessionId)
     summaryBySession.set(sessionId, summary)
     const provider = record?.provider ?? summary?.agent ?? ''
     if (provider) {
@@ -191,7 +222,12 @@ export async function readInlineChatSessionMetadataBatch(
   for (const sessionId of uniqueIds) {
     const agentId = providerBySession.get(sessionId) ?? dbMeta.providers.get(sessionId) ?? ''
     const summary = summaryBySession.get(sessionId)
-    const liveState = readFreshInlineChatSessionLiveState(sessionId, options, summary)
+    const liveState = readFreshInlineChatSessionLiveState(
+      sessionId,
+      options,
+      summary,
+      epochBySession.get(sessionId)
+    )
     const persistedCount = dbMeta.messageCounts.get(sessionId) ?? 0
     const messageCount =
       persistedCount > 0

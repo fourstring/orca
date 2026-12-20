@@ -221,12 +221,16 @@ export class InlineChatServiceRuntimeState {
   metadataContext(): MetadataReadContext {
     return {
       host: this.getSameRuntimeHost(),
+      getHost: () => this.getSameRuntimeHost(),
       openedStore: peekOpenedAgentSessionRecordStore(),
       domainDbPath: this.resolveDomainDbPath(),
       sqliteAvailable: this.isSqliteAvailable(),
       liveStates: this.hostObserver.getLiveStateMap(),
-      onFallbackLiveState: (sessionId, liveState) =>
-        this.hostObserver.seedObservedLiveStateIfUnset(sessionId, liveState),
+      captureLiveStateEpoch: (sessionId) => this.hostObserver.captureLiveStateEpoch(sessionId),
+      isLiveStateEpochCurrent: (sessionId, epoch) =>
+        this.hostObserver.isLiveStateEpochCurrent(sessionId, epoch),
+      onFallbackLiveState: (sessionId, liveState, expectedEpoch) =>
+        this.hostObserver.seedObservedLiveStateIfUnset(sessionId, liveState, expectedEpoch),
       logger: this.deps.logger
     }
   }

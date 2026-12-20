@@ -16,9 +16,13 @@ import {
   toPendingApprovalPrompt,
   type InlineChatObservedHost
 } from './inline-chat-approval-watchdog-envelope'
+import {
+  InlineChatLiveStateEpochTracker,
+  type InlineChatLiveStateEpoch
+} from './inline-chat-live-state-epochs'
 import { projectInlineChatLiveState } from './inline-chat-session-metadata'
 
-export type { InlineChatObservedHost }
+export type { InlineChatLiveStateEpoch, InlineChatObservedHost }
 
 export type InlineChatHostObserverDeps = {
   getHost?: () => InlineChatObservedHost | null
@@ -40,7 +44,7 @@ export class InlineChatHostObserver {
   private readonly observerId = ++nextHostObserverId
   private readonly getHost: () => InlineChatObservedHost | null
   private readonly logger: Pick<Console, 'warn'>
-  private readonly liveStates = new Map<string, InlineChatThreadLiveState>()
+  private readonly liveStates = new InlineChatLiveStateEpochTracker()
   private readonly approvalEpochs = new Map<string, number>()
   private nextApprovalEpoch = 0
   private readonly stopHostChanged: () => void
@@ -57,23 +61,30 @@ export class InlineChatHostObserver {
   }
 
   getLiveStateMap(): ReadonlyMap<string, InlineChatThreadLiveState> {
-    return this.liveStates
+    return this.liveStates.getMap()
   }
 
-  seedObservedLiveStateIfUnset(sessionId: string, liveState: InlineChatThreadLiveState): void {
-    if (
-      this.disposed ||
-      !this.boundHost ||
-      liveState === 'idle' ||
-      this.liveStates.has(sessionId)
-    ) {
+  captureLiveStateEpoch(sessionId: string): InlineChatLiveStateEpoch {
+    return this.liveStates.capture(sessionId)
+  }
+
+  isLiveStateEpochCurrent(sessionId: string, captured: InlineChatLiveStateEpoch): boolean {
+    return !this.disposed && this.liveStates.isCurrent(sessionId, captured)
+  }
+
+  seedObservedLiveStateIfUnset(
+    sessionId: string,
+    liveState: InlineChatThreadLiveState,
+    expectedEpoch?: InlineChatLiveStateEpoch
+  ): void {
+    if (this.disposed || !this.boundHost) {
       return
     }
-    this.liveStates.set(sessionId, liveState)
+    this.liveStates.seedIfUnset(sessionId, liveState, expectedEpoch)
   }
 
   forgetSession(sessionId: string): void {
-    this.liveStates.delete(sessionId)
+    this.liveStates.forget(sessionId)
     this.clearApproval(sessionId)
   }
 
@@ -108,7 +119,6 @@ export class InlineChatHostObserver {
     this.disposed = true
     this.stopHostChanged()
     this.detachBoundHost()
-    this.liveStates.clear()
   }
 
   private detachBoundHost(): void {
@@ -122,8 +132,7 @@ export class InlineChatHostObserver {
         this.logger.warn('[inline-chat] Failed detaching host observer subscription:', error)
       }
     }
-    const previousStates = Array.from(this.liveStates.entries())
-    this.liveStates.clear()
+    const previousStates = this.liveStates.detachHost()
     const approvalSessionIds = new Set<string>(this.approvalEpochs.keys())
     for (const [sessionId] of previousStates) {
       approvalSessionIds.add(sessionId)
@@ -142,6 +151,7 @@ export class InlineChatHostObserver {
   }
 
   private bindHost(host: InlineChatObservedHost): void {
+    this.liveStates.bumpHost()
     this.cleanups.push(
       host.subscribeStatus({
         id: `inline-chat-service:${this.observerId}:status`,
@@ -152,16 +162,20 @@ export class InlineChatHostObserver {
         includePrompts: true,
         emit: (event) => this.handleTurnCompletionEvent(host, event),
         onState: (state) => {
-          if (!isHostInlineChatSession(host, state.sessionId)) {
+          if (!this.isCurrentHost(host) || !isHostInlineChatSession(host, state.sessionId)) {
             return
           }
           if (state.pendingPromptIds.length === 0) {
             this.clearApproval(state.sessionId)
-            return
+          } else {
+            this.syncPendingApproval(host, state.sessionId, state.pendingPromptIds)
           }
-          this.syncPendingApproval(host, state.sessionId, state.pendingPromptIds)
         },
         onClosed: (sessionId) => {
+          if (!this.isCurrentHost(host)) {
+            return
+          }
+          this.liveStates.bumpSession(sessionId)
           if (
             !isHostInlineChatSession(host, sessionId) &&
             !this.liveStates.has(sessionId) &&
@@ -187,7 +201,7 @@ export class InlineChatHostObserver {
   }
 
   private handleStatusEvent(host: InlineChatObservedHost, event: AgentSessionStatusEvent): void {
-    if (this.disposed || this.boundHost !== host) {
+    if (!this.isCurrentHost(host)) {
       return
     }
     if (event.type === 'snapshot') {
@@ -200,8 +214,12 @@ export class InlineChatHostObserver {
       this.observeStatusSummary(host, event.session, false)
     } else if (event.type === 'removed') {
       for (const sessionId of event.sessionIds) {
-        if (this.liveStates.has(sessionId) || this.approvalEpochs.has(sessionId)) {
-          this.forgetSession(sessionId)
+        const previous = this.liveStates.forget(sessionId)
+        if (previous !== undefined || this.approvalEpochs.has(sessionId)) {
+          this.clearApproval(sessionId)
+          if (previous !== undefined && previous !== 'idle') {
+            this.deps.onLiveStateChanged(sessionId, 'idle')
+          }
         }
       }
     }
@@ -214,7 +232,7 @@ export class InlineChatHostObserver {
   ): void {
     const nextState = projectInlineChatLiveState(summary)
     if (isSnapshot && !this.liveStates.has(summary.sessionId)) {
-      this.liveStates.set(summary.sessionId, nextState)
+      this.liveStates.setIfUnset(summary.sessionId, nextState)
     } else {
       this.updateLiveState(summary.sessionId, nextState)
     }
@@ -229,7 +247,7 @@ export class InlineChatHostObserver {
     host: InlineChatObservedHost,
     event: AgentSessionTurnCompletionEvent
   ): void {
-    if (this.disposed || this.boundHost !== host || event.type === 'end') {
+    if (!this.isCurrentHost(host) || event.type === 'end') {
       return
     }
     if (event.type === 'prompt') {
@@ -293,12 +311,13 @@ export class InlineChatHostObserver {
     })
   }
 
+  private isCurrentHost(host: InlineChatObservedHost): boolean {
+    return !this.disposed && this.boundHost === host
+  }
+
   private updateLiveState(sessionId: string, nextState: InlineChatThreadLiveState): void {
-    const previous = this.liveStates.get(sessionId) ?? 'idle'
-    if (previous === nextState) {
-      return
+    if (this.liveStates.update(sessionId, nextState)) {
+      this.deps.onLiveStateChanged(sessionId, nextState)
     }
-    this.liveStates.set(sessionId, nextState)
-    this.deps.onLiveStateChanged(sessionId, nextState)
   }
 }
