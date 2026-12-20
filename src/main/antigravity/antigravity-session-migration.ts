@@ -84,6 +84,7 @@ export async function stageAntigravitySessionMigration(
       convId,
       srcDb,
       hasDest: Boolean(hasDest),
+      hasMarker: Boolean(hasMarker),
       assertCurrent
     })
   } else {
@@ -229,6 +230,10 @@ export async function stageAntigravitySessionMigration(
       if (done || !dbResult) {
         return
       }
+      if (handoff) {
+        // Consume the downgrade handoff durably before clearing the staging marker or archiving canonical.
+        await removeAntigravityDowngradeHandoff(slotDir, convId)
+      }
       // Durable promotion first: removing the marker must succeed before turns are admitted; never swallow errors.
       await fs.rm(marker, { force: true })
       done = true
@@ -244,16 +249,7 @@ export async function stageAntigravitySessionMigration(
           error
         )
       })
-      if (handoff) {
-        await removeAntigravityDowngradeHandoff(slotDir, convId).catch((error) => {
-          console.warn(
-            '[antigravity] failed to clear consumed downgrade handoff manifest:',
-            convId,
-            error
-          )
-        })
-      }
-      // Optional canonical archival/cleanup runs after durable promotion; transient source I/O errors cannot un-promote.
+      // Optional canonical archival/cleanup runs only after durable promotion and handoff consumption.
       await archiveAndRemoveCanonicalConversation({
         srcDir,
         slotDir,

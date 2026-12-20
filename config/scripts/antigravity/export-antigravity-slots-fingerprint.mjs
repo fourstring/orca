@@ -52,6 +52,10 @@ export function isSafeConversationId(id) {
   return typeof id === 'string' && SAFE_CONV_ID.test(id) && !id.startsWith('copy-')
 }
 
+export function isTemporarySlotFolderName(name) {
+  return name.startsWith('.') || name.startsWith('copy-')
+}
+
 export async function hashFileSha256(filePath, fsOps) {
   const st = await statSafe(fsOps.lstat(filePath))
   if (!st || st.isSymbolicLink() || !st.isFile()) {
@@ -337,25 +341,135 @@ export async function readSlotOriginStrict(slotDir, fsOps) {
   }
 }
 
+/** Shared slot-level eligibility check for unfinished copy/fork operations (used by both dry-run and execution). */
+export async function checkSlotCopyInProgressEligibility(slotDir, fsOps) {
+  const markerPath = join(slotDir, COPY_IN_PROGRESS_FILE)
+  const markerStat = await statSafe(fsOps.lstat(markerPath))
+  if (!markerStat) {
+    return { eligible: true }
+  }
+  let sourceConversationId = null
+  let malformed = false
+  if (markerStat.isSymbolicLink() || !markerStat.isFile()) {
+    malformed = true
+  } else {
+    try {
+      const raw = await fsOps.readFile(markerPath, 'utf8')
+      const parsed = JSON.parse(raw)
+      if (
+        isRecord(parsed) &&
+        typeof parsed.sourceConversationId === 'string' &&
+        parsed.sourceConversationId
+      ) {
+        sourceConversationId = parsed.sourceConversationId
+      } else {
+        malformed = true
+      }
+    } catch {
+      malformed = true
+    }
+  }
+  return {
+    eligible: false,
+    reason: 'incomplete-fork-in-progress',
+    markerPath,
+    sourceConversationId,
+    malformed
+  }
+}
+
 export async function readCopyInProgressSourceId(slotDir, fsOps) {
-  const filePath = join(slotDir, COPY_IN_PROGRESS_FILE)
-  let raw
-  try {
-    raw = await fsOps.readFile(filePath, 'utf8')
-  } catch (error) {
-    if (hasCode(error, 'ENOENT', 'ENOTDIR')) {
+  const check = await checkSlotCopyInProgressEligibility(slotDir, fsOps)
+  if (check.eligible) {
+    return null
+  }
+  return check.sourceConversationId ?? '*'
+}
+
+function parseContentFingerprintStrict(value) {
+  if (!isRecord(value)) {
+    return null
+  }
+  if (
+    typeof value.dbSnap !== 'string' ||
+    (typeof value.brainSnap !== 'string' && value.brainSnap !== null) ||
+    (typeof value.annotationSnap !== 'string' && value.annotationSnap !== null) ||
+    !isRecord(value.childBrainSnaps)
+  ) {
+    return null
+  }
+  const childBrainSnaps = {}
+  for (const [key, entry] of Object.entries(value.childBrainSnaps)) {
+    if (!isSafeConversationId(key) || (typeof entry !== 'string' && entry !== null)) {
       return null
     }
-    throw error
+    childBrainSnaps[key] = entry
   }
+  return {
+    dbSnap: value.dbSnap,
+    brainSnap: value.brainSnap,
+    childBrainSnaps,
+    annotationSnap: value.annotationSnap
+  }
+}
+
+export async function readDowngradeHandoffStrict(filePath, expectedConvId, fsOps) {
+  const raw = await fsOps.readFile(filePath, 'utf8')
+  let parsed
   try {
-    const parsed = JSON.parse(raw)
-    return isRecord(parsed) && typeof parsed.sourceConversationId === 'string'
-      ? parsed.sourceConversationId
-      : '*'
-  } catch {
-    return '*'
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    throw new Error(`Malformed downgrade handoff manifest at ${filePath}`, { cause: error })
   }
+  const exportedFingerprint = isRecord(parsed)
+    ? parseContentFingerprintStrict(parsed.exportedFingerprint)
+    : null
+  const convIdMatches = expectedConvId
+    ? parsed?.conversationId === expectedConvId
+    : isSafeConversationId(parsed?.conversationId)
+  if (
+    !isRecord(parsed) ||
+    parsed.version !== 1 ||
+    parsed.state !== 'handed-off-to-canonical' ||
+    !convIdMatches ||
+    typeof parsed.canonicalAppDataDir !== 'string' ||
+    !parsed.canonicalAppDataDir ||
+    typeof parsed.slotDir !== 'string' ||
+    !parsed.slotDir ||
+    typeof parsed.handedOffAt !== 'string' ||
+    typeof parsed.retiredArchiveDir !== 'string' ||
+    !parsed.retiredArchiveDir ||
+    !exportedFingerprint
+  ) {
+    throw new Error(`Invalid downgrade handoff manifest schema at ${filePath}`)
+  }
+  return {
+    version: 1,
+    state: 'handed-off-to-canonical',
+    conversationId: parsed.conversationId,
+    canonicalAppDataDir: resolve(parsed.canonicalAppDataDir),
+    slotDir: resolve(parsed.slotDir),
+    handedOffAt: parsed.handedOffAt,
+    retiredArchiveDir: resolve(parsed.retiredArchiveDir),
+    exportedFingerprint
+  }
+}
+
+export async function findActiveSlotArtifacts(slotDir, convId, fsOps, childIds = []) {
+  const paths = [
+    ...DB_SUFFIXES.map((sfx) => join(slotDir, 'conversations', `${convId}.db${sfx}`)),
+    join(slotDir, 'conversations', `${convId}.db.migrating`),
+    join(slotDir, 'annotations', `${convId}.pbtxt`),
+    join(slotDir, 'brain', convId),
+    ...childIds.map((childId) => join(slotDir, 'brain', childId))
+  ]
+  const present = []
+  for (const candidatePath of paths) {
+    if (await statSafe(fsOps.lstat(candidatePath))) {
+      present.push(candidatePath)
+    }
+  }
+  return present
 }
 
 /** Three-state classification of an uncommitted `.db.migrating` marker in a slot. */

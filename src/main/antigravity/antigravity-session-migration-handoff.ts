@@ -4,6 +4,11 @@ import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import {
+  classifyStagedAntigravitySlot,
+  readStagedAntigravityMarkerStrict,
+  type StagedAntigravityMigrationMarker
+} from './antigravity-session-migration-classifier'
+import {
   ANTIGRAVITY_DB_SUFFIXES,
   antigravityAnnotationPath,
   antigravityContentFingerprintsEqual,
@@ -15,6 +20,40 @@ import {
   type AntigravityDowngradeHandoffManifest,
   quarantineAntigravitySlotEvidence
 } from './antigravity-slot-handoff-manifest'
+import type { AntigravityContentFingerprint } from './antigravity-slot-origin-manifest'
+
+function stripShmFromDbSnap(dbSnap: string): string {
+  return dbSnap
+    .split('|')
+    .filter((segment) => !segment.startsWith('-shm:'))
+    .join('|')
+}
+
+function isStagedMarkerContentEqualToSlot(
+  marker: Extract<StagedAntigravityMigrationMarker, { stage: 'staged' }>,
+  slotFp: AntigravityContentFingerprint
+): boolean {
+  if (
+    stripShmFromDbSnap(marker.destDbSnap) !== slotFp.dbSnap ||
+    marker.destBrainSnap !== slotFp.brainSnap ||
+    marker.destAnnotationSnap !== slotFp.annotationSnap
+  ) {
+    return false
+  }
+  const slotChildIds = Object.keys(slotFp.childBrainSnaps)
+  if (marker.destChildBrainSnaps === undefined) {
+    return slotChildIds.length === 0
+  }
+  const allChildIds = new Set([...Object.keys(marker.destChildBrainSnaps), ...slotChildIds])
+  for (const childId of allChildIds) {
+    if (
+      (marker.destChildBrainSnaps[childId] ?? null) !== (slotFp.childBrainSnaps[childId] ?? null)
+    ) {
+      return false
+    }
+  }
+  return true
+}
 
 async function retireUnchangedSlotBeforeHandoffPromotion(
   slotDir: string,
@@ -53,6 +92,7 @@ export async function reconcileAntigravityDowngradeHandoff(params: {
   convId: string
   srcDb: string
   hasDest: boolean
+  hasMarker?: boolean
   assertCurrent?: () => void
 }): Promise<void> {
   const { handoff, srcDir, slotDir, convId, srcDb, hasDest, assertCurrent } = params
@@ -62,7 +102,6 @@ export async function reconcileAntigravityDowngradeHandoff(params: {
     )
   }
   const hasSrcDb = Boolean((await statSafe(fs.lstat(srcDb)))?.isFile())
-  const expectedChildIds = Object.keys(handoff.exportedFingerprint.childBrainSnaps)
   if (!hasDest) {
     if (!hasSrcDb) {
       throw new Error(
@@ -71,22 +110,6 @@ export async function reconcileAntigravityDowngradeHandoff(params: {
     }
     return
   }
-  let slotFp
-  try {
-    slotFp = await captureAntigravityContentFingerprint(
-      slotDir,
-      convId,
-      assertCurrent,
-      expectedChildIds
-    )
-  } catch (error) {
-    assertCurrent?.()
-    await quarantineAntigravitySlotEvidence(slotDir, convId, {
-      reason: 'handoff-slot-unreadable'
-    }).catch(() => undefined)
-    throw error
-  }
-  const slotChanged = !antigravityContentFingerprintsEqual(slotFp, handoff.exportedFingerprint)
   if (!hasSrcDb) {
     await quarantineAntigravitySlotEvidence(slotDir, convId, {
       reason: 'handoff-canonical-missing-with-active-slot'
@@ -95,12 +118,64 @@ export async function reconcileAntigravityDowngradeHandoff(params: {
       `Cannot reconcile Antigravity downgrade handoff for ${convId}: canonical DB is missing at ${srcDir}`
     )
   }
+
+  const markerPath = join(slotDir, 'conversations', `${convId}.db.migrating`)
+  const hasMarker = params.hasMarker ?? Boolean(await statSafe(fs.lstat(markerPath)))
+  const expectedChildIds = new Set(Object.keys(handoff.exportedFingerprint.childBrainSnaps))
+  let verifiedStagedMarker: Extract<StagedAntigravityMigrationMarker, { stage: 'staged' }> | null =
+    null
+  let stagedUnchanged = false
+
+  if (hasMarker) {
+    const [markerResult, stagedStatus] = await Promise.all([
+      readStagedAntigravityMarkerStrict(markerPath),
+      classifyStagedAntigravitySlot(slotDir, convId, assertCurrent)
+    ])
+    if (stagedStatus.state === 'unknown') {
+      await quarantineAntigravitySlotEvidence(slotDir, convId, {
+        reason: `handoff-staged-unknown:${stagedStatus.reason}`,
+        incompleteStaging: stagedStatus.incompleteStaging
+      }).catch(() => undefined)
+      throw new Error(
+        `Refusing ambiguous Antigravity re-upgrade for ${convId} (handoff-staged-unknown:${stagedStatus.reason}); both slot and canonical data preserved for manual inspection.`
+      )
+    }
+    if (markerResult.kind === 'valid' && markerResult.marker.stage === 'staged') {
+      verifiedStagedMarker = markerResult.marker
+      for (const childId of Object.keys(markerResult.marker.destChildBrainSnaps ?? {})) {
+        expectedChildIds.add(childId)
+      }
+    }
+    stagedUnchanged = stagedStatus.state === 'unchanged'
+  }
+
+  const childIds = [...expectedChildIds]
+  let slotFp: AntigravityContentFingerprint
+  try {
+    slotFp = await captureAntigravityContentFingerprint(slotDir, convId, assertCurrent, childIds)
+  } catch (error) {
+    assertCurrent?.()
+    await quarantineAntigravitySlotEvidence(slotDir, convId, {
+      reason: 'handoff-slot-unreadable'
+    }).catch(() => undefined)
+    throw error
+  }
   const canonFp = await captureAntigravityContentFingerprint(
     srcDir,
     convId,
     assertCurrent,
-    expectedChildIds
+    childIds
   )
+
+  // If a prior re-upgrade attempt staged current canonical C2 and crashed before commit/discard, proceed idempotently.
+  const stagedContentUnchanged =
+    verifiedStagedMarker !== null &&
+    (stagedUnchanged || isStagedMarkerContentEqualToSlot(verifiedStagedMarker, slotFp))
+  if (stagedContentUnchanged && antigravityContentFingerprintsEqual(slotFp, canonFp)) {
+    return
+  }
+
+  const slotChanged = !antigravityContentFingerprintsEqual(slotFp, handoff.exportedFingerprint)
   const canonChanged = !antigravityContentFingerprintsEqual(canonFp, handoff.exportedFingerprint)
   if (slotChanged) {
     const reason = canonChanged

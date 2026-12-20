@@ -126,7 +126,16 @@ export async function removeAntigravityDowngradeHandoff(
   slotDir: string,
   convId: string
 ): Promise<void> {
-  await fs.rm(antigravityDowngradeHandoffPath(slotDir, convId), { force: true })
+  const filePath = antigravityDowngradeHandoffPath(slotDir, convId)
+  await fs.rm(filePath, { force: true })
+  const remaining = await fs
+    .lstat(filePath)
+    .catch((error: unknown) =>
+      hasFsCode(error, 'ENOENT', 'ENOTDIR') ? null : Promise.reject(error)
+    )
+  if (remaining) {
+    throw new Error(`Failed to remove Antigravity downgrade handoff manifest at ${filePath}`)
+  }
 }
 
 /** Non-destructively archives ambiguous/unknown staged artifacts under `slotDir/quarantine/` for inspection. */

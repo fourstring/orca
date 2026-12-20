@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const fsFaults = vi.hoisted(() => ({
   failCopyFilePaths: new Set<string>(),
-  failReaddirPaths: new Set<string>()
+  failReaddirPaths: new Set<string>(),
+  failRmPaths: new Set<string>()
 }))
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -27,15 +28,25 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     }
     return actual.readdir(...args)
   }
+  const mockedRm: typeof actual.rm = async (targetPath, options) => {
+    if (fsFaults.failRmPaths.has(resolve(String(targetPath)))) {
+      const err = new Error(`EACCES: permission denied, unlink '${String(targetPath)}'`)
+      Object.assign(err, { code: 'EACCES' })
+      throw err
+    }
+    return actual.rm(targetPath, options)
+  }
   return {
     ...actual,
-    default: { ...actual, copyFile, readdir: mockedReaddir },
+    default: { ...actual, copyFile, readdir: mockedReaddir, rm: mockedRm },
     copyFile,
-    readdir: mockedReaddir
+    readdir: mockedReaddir,
+    rm: mockedRm
   }
 })
 import Database from '../sqlite/sync-database'
 import { settleAcpSessionMigration } from '../acp/launch/acp-session-store-migration'
+import { stageAntigravitySessionMigration } from './antigravity-session-migration'
 import { PRE_SLOT_MIGRATION_BACKUP_DIR } from './antigravity-session-migration-archive'
 import { classifyStagedAntigravitySlot } from './antigravity-session-migration-classifier'
 import { sweepStaleAntigravityMigrations } from './antigravity-session-migration-files'
@@ -47,7 +58,8 @@ import {
 import { prepareAntigravityCopySlot } from './antigravity-session-store-hooks'
 import {
   ANTIGRAVITY_DOWNGRADE_HANDOFFS_DIR,
-  ANTIGRAVITY_MIGRATION_QUARANTINE_DIR
+  ANTIGRAVITY_MIGRATION_QUARANTINE_DIR,
+  antigravityDowngradeHandoffPath
 } from './antigravity-slot-handoff-manifest'
 import { ANTIGRAVITY_SLOT_ORIGIN_FILE } from './antigravity-slot-origin-manifest'
 import { exportAntigravitySlotsToCanonical } from '../../../config/scripts/antigravity/export-antigravity-slots-to-canonical.mjs'
@@ -56,6 +68,7 @@ const dirs: string[] = []
 afterEach(async () => {
   fsFaults.failCopyFilePaths.clear()
   fsFaults.failReaddirPaths.clear()
+  fsFaults.failRmPaths.clear()
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -580,6 +593,210 @@ describe('antigravity migration safety invariants (#02, #13, #14)', () => {
     )
     expect(readTurns(join(up2.slotDir, 'conversations', `${convId}.db`))).toContain(
       'turn-4-slot-branch'
+    )
+  })
+
+  it('#14: identical canonical + slot writes handoff, retires slot, and promotes 0.6.0 C2 continuation on 0.7.0 re-upgrade', async () => {
+    const { dataDir, userHome, geminiDir, canonical } = await makeRoot('orca-agy-14-ident-rt-')
+    const convId = 'd1a656b3-6007-4ca0-8b42-e3223c31ac7b'
+    const writeTurns = (dbPath: string, turns: readonly string[]) => {
+      const db = new Database(dbPath)
+      try {
+        db.exec('CREATE TABLE IF NOT EXISTS turns (seq INTEGER PRIMARY KEY, body TEXT NOT NULL)')
+        const insert = db.prepare('INSERT OR REPLACE INTO turns (seq, body) VALUES (?, ?)')
+        turns.forEach((body, idx) => insert.run(idx + 1, body))
+      } finally {
+        db.close()
+      }
+    }
+    const readTurns = (dbPath: string): string[] => {
+      const db = new Database(dbPath, { readonly: true, fileMustExist: true })
+      try {
+        return db
+          .prepare('SELECT body FROM turns ORDER BY seq')
+          .all()
+          .map((row) => String(row.body))
+      } finally {
+        db.close()
+      }
+    }
+
+    await mkdir(join(canonical, 'conversations'), { recursive: true })
+    await mkdir(join(canonical, 'annotations'), { recursive: true })
+    writeTurns(join(canonical, 'conversations', `${convId}.db`), ['c1-turn'])
+    await writeFile(join(canonical, 'annotations', `${convId}.pbtxt`), 'ann: "c1"\n')
+
+    const base = {
+      dataDirectory: dataDir,
+      sessionId: 'chat-identical-rt',
+      geminiDir,
+      canonicalAppDataDir: canonical,
+      isOrcaOwnedHome: false,
+      userHome,
+      isGoogleLogin: true,
+      clearOverrideAuthState: false,
+      resumeNativeId: convId
+    }
+
+    // Upgrade to 0.7.0, then restore identical bytes in canonical to simulate non-fatal canonical archive/removal failure.
+    const up1 = await prepareAntigravitySessionStore(base)
+    const canonBytesBefore = await readFile(join(canonical, 'conversations', `${convId}.db`))
+    await up1.commitMigration!()
+    await writeFile(join(canonical, 'conversations', `${convId}.db`), canonBytesBefore)
+    await writeFile(join(canonical, 'annotations', `${convId}.pbtxt`), 'ann: "c1"\n')
+
+    // Export identical slot -> MUST verify SQLite, write handoff manifest, and retire active slot!
+    const exported = await exportAntigravitySlotsToCanonical({
+      slotRoots: [join(dataDir, 'agy-sessions')]
+    })
+    expect(exported.ok).toBe(true)
+    expect(exported.handedOffIdentical).toBe(1)
+    expect(exported.items).toMatchObject([
+      { conversationId: convId, status: 'handed-off-identical' }
+    ])
+    await expect(lstat(join(up1.slotDir, 'conversations', `${convId}.db`))).rejects.toMatchObject({
+      code: 'ENOENT'
+    })
+    expect(await lstat(antigravityDowngradeHandoffPath(up1.slotDir, convId))).toBeTruthy()
+
+    // 0.6.0 appends C2 directly in canonical.
+    writeTurns(join(canonical, 'conversations', `${convId}.db`), ['c1-turn', 'c2-from-060'])
+    await writeFile(join(canonical, 'annotations', `${convId}.pbtxt`), 'ann: "c2"\n')
+
+    // 0.7.0 re-upgrade MUST promote C2 cleanly instead of reading an unretired C1 slot!
+    const up2 = await prepareAntigravitySessionStore(base)
+    expect(up2.commitMigration).toBeDefined()
+    await up2.commitMigration!()
+    expect(readTurns(join(up2.slotDir, 'conversations', `${convId}.db`))).toEqual([
+      'c1-turn',
+      'c2-from-060'
+    ])
+    expect(await readFile(join(up2.slotDir, 'annotations', `${convId}.pbtxt`), 'utf8')).toBe(
+      'ann: "c2"\n'
+    )
+  })
+
+  it('R31: re-upgrade interrupted after staging C2 retries idempotently, preserves sole canonical on handoff-clear failure, and still blocks genuine divergence', async () => {
+    const { dataDir, userHome, geminiDir, canonical } = await makeRoot('orca-agy-r31-')
+    const convId = 'e1a656b3-6007-4ca0-8b42-e3223c31ac7b'
+    const writeTurns = (dbPath: string, turns: readonly string[]) => {
+      const db = new Database(dbPath)
+      try {
+        db.exec('CREATE TABLE IF NOT EXISTS turns (seq INTEGER PRIMARY KEY, body TEXT NOT NULL)')
+        const insert = db.prepare('INSERT OR REPLACE INTO turns (seq, body) VALUES (?, ?)')
+        turns.forEach((body, idx) => insert.run(idx + 1, body))
+      } finally {
+        db.close()
+      }
+    }
+    const readTurns = (dbPath: string): string[] => {
+      const db = new Database(dbPath, { readonly: true, fileMustExist: true })
+      try {
+        return db
+          .prepare('SELECT body FROM turns ORDER BY seq')
+          .all()
+          .map((row) => String(row.body))
+      } finally {
+        db.close()
+      }
+    }
+
+    await mkdir(join(canonical, 'conversations'), { recursive: true })
+    await mkdir(join(canonical, 'annotations'), { recursive: true })
+    await mkdir(join(canonical, 'brain', convId), { recursive: true })
+    writeTurns(join(canonical, 'conversations', `${convId}.db`), ['c1'])
+    await writeFile(join(canonical, 'annotations', `${convId}.pbtxt`), 'ann: "c1"\n')
+    await writeFile(join(canonical, 'brain', convId, 'plan.md'), 'brain-c1')
+
+    const base = {
+      dataDirectory: dataDir,
+      sessionId: 'chat-r31',
+      geminiDir,
+      canonicalAppDataDir: canonical,
+      isOrcaOwnedHome: false,
+      userHome,
+      isGoogleLogin: true,
+      clearOverrideAuthState: false,
+      resumeNativeId: convId
+    }
+
+    // 1. Upgrade -> export handoff -> 0.6.0 appends C2.
+    const up1 = await prepareAntigravitySessionStore(base)
+    await up1.commitMigration!()
+    const exp1 = await exportAntigravitySlotsToCanonical({
+      slotRoots: [join(dataDir, 'agy-sessions')]
+    })
+    expect(exp1.ok).toBe(true)
+    writeTurns(join(canonical, 'conversations', `${convId}.db`), ['c1', 'c2'])
+    await writeFile(join(canonical, 'annotations', `${convId}.pbtxt`), 'ann: "c2"\n')
+    await writeFile(join(canonical, 'brain', convId, 'plan.md'), 'brain-c2')
+
+    // 2. First re-upgrade stages C2 and crashes BEFORE commit/discard (leaving .db.migrating + handoff).
+    const firstStage = await stageAntigravitySessionMigration(
+      canonical,
+      up1.slotDir,
+      convId,
+      true,
+      process.platform
+    )
+    expect(firstStage).toBeDefined()
+    expect(await lstat(join(up1.slotDir, 'conversations', `${convId}.db.migrating`))).toBeTruthy()
+    // Volatile -shm sidecar appearing before crash must also not trigger false divergence.
+    await writeFile(join(up1.slotDir, 'conversations', `${convId}.db-shm`), 'shm-cache-bytes')
+
+    // 3. Retry stageAntigravitySessionMigration MUST succeed idempotently (never handoff-both-branches-diverged!).
+    const retryStage = await stageAntigravitySessionMigration(
+      canonical,
+      up1.slotDir,
+      convId,
+      true,
+      process.platform
+    )
+    expect(retryStage).toBeDefined()
+
+    // 4. If consuming/clearing the handoff manifest fails during commit, commit MUST reject and NOT remove canonical!
+    const handoffPath = antigravityDowngradeHandoffPath(up1.slotDir, convId)
+    fsFaults.failRmPaths.add(resolve(handoffPath))
+    try {
+      await expect(retryStage!.commit()).rejects.toThrow(/EACCES/)
+      expect(await lstat(join(canonical, 'conversations', `${convId}.db`))).toBeTruthy()
+      expect(await lstat(handoffPath)).toBeTruthy()
+      expect(await lstat(join(up1.slotDir, 'conversations', `${convId}.db.migrating`))).toBeTruthy()
+    } finally {
+      fsFaults.failRmPaths.clear()
+    }
+
+    // 5. Once handoff manifest is writable again, retry succeeds cleanly and promotes C2!
+    const recovered = await prepareAntigravitySessionStore(base)
+    expect(recovered.commitMigration).toBeDefined()
+    await recovered.commitMigration!()
+    expect(readTurns(join(up1.slotDir, 'conversations', `${convId}.db`))).toEqual(['c1', 'c2'])
+    expect(await readFile(join(up1.slotDir, 'annotations', `${convId}.pbtxt`), 'utf8')).toBe(
+      'ann: "c2"\n'
+    )
+    await expect(lstat(handoffPath)).rejects.toMatchObject({ code: 'ENOENT' })
+
+    // 6. Genuine divergence even when .db.migrating exists (staged slot mutated after staging) MUST still fail closed!
+    const exp2 = await exportAntigravitySlotsToCanonical({
+      slotRoots: [join(dataDir, 'agy-sessions')]
+    })
+    expect(exp2.ok).toBe(true)
+    writeTurns(join(canonical, 'conversations', `${convId}.db`), ['c1', 'c2', 'c3-canon'])
+    const stagedBeforeMutate = await stageAntigravitySessionMigration(
+      canonical,
+      up1.slotDir,
+      convId,
+      true,
+      process.platform
+    )
+    expect(stagedBeforeMutate).toBeDefined()
+    writeTurns(join(up1.slotDir, 'conversations', `${convId}.db`), ['c1', 'c2', 'c3-slot-diverged'])
+    await expect(
+      stageAntigravitySessionMigration(canonical, up1.slotDir, convId, true, process.platform)
+    ).rejects.toThrow(/handoff-both-branches-diverged/)
+    expect(readTurns(join(canonical, 'conversations', `${convId}.db`))).toContain('c3-canon')
+    expect(readTurns(join(up1.slotDir, 'conversations', `${convId}.db`))).toContain(
+      'c3-slot-diverged'
     )
   })
 })

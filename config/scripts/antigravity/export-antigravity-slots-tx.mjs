@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import {
-  COPY_IN_PROGRESS_FILE,
   DB_SUFFIXES,
   DOWNGRADE_HANDOFFS_DIR,
   EXPORT_JOURNALS_DIR,
@@ -12,6 +11,7 @@ import {
   SLOT_ORIGIN_FILE,
   captureStoreContentFingerprint,
   captureStoreStabilityStamp,
+  checkSlotCopyInProgressEligibility,
   collectChildBrainIdsStrict,
   compareCodePoint,
   contentFingerprintsEqual,
@@ -23,24 +23,12 @@ import {
   statSafe,
   validateSqliteDatabase
 } from './export-antigravity-slots-fingerprint.mjs'
+import {
+  completeCanonicalPublishedRetirement,
+  writeJsonAtomic
+} from './export-antigravity-slots-recovery.mjs'
 
 export { DOWNGRADE_HANDOFFS_DIR, SLOT_ORIGIN_FILE, createDefaultFsOps }
-
-async function writeJsonAtomic(filePath, payload, fsOps) {
-  await fsOps.mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
-  const tmpPath = `${filePath}.${process.pid}-${randomUUID()}.tmp`
-  try {
-    await fsOps.writeFile(tmpPath, JSON.stringify(payload, null, 2), {
-      encoding: 'utf8',
-      flag: 'wx',
-      mode: 0o600
-    })
-    await fsOps.rename(tmpPath, filePath)
-  } catch (error) {
-    await fsOps.rm(tmpPath, { force: true }).catch(() => undefined)
-    throw error
-  }
-}
 
 async function copyFilePreserve(src, dst, platform, fsOps) {
   const st = await statSafe(fsOps.lstat(src))
@@ -134,7 +122,7 @@ async function replaceTreeFromCopy(srcDir, destDir, platform, fsOps) {
   }
 }
 
-/** Rolls back a journaled canonical export, restoring every prior file/tree and removing newly introduced absent sidecars. */
+/** Rolls back a pre-retirement `committing` export, restoring every prior canonical target byte-for-byte. */
 export async function rollbackExportTransaction(txDir, journal, platform, fsOps) {
   for (const target of journal.targets) {
     if (target.priorState === 'present') {
@@ -145,7 +133,6 @@ export async function rollbackExportTransaction(txDir, journal, platform, fsOps)
       await fsOps.rm(target.destPath, { recursive: true, force: true })
     }
   }
-  // Verify restored files match backed-up fingerprints before retiring the journal.
   for (const target of journal.targets) {
     if (target.priorState === 'present' && target.kind === 'file') {
       const restoredHash = await hashFileSha256(target.destPath, fsOps)
@@ -169,12 +156,15 @@ export async function rollbackExportTransaction(txDir, journal, platform, fsOps)
   await fsOps.rm(txDir, { recursive: true, force: true })
 }
 
-/** Recovers any incomplete prior canonical export journals before reading or exporting again. */
+/** Recovers any incomplete prior canonical export journals: rolls back `committing`, forward-completes `canonical-published-retiring`. */
 export async function recoverInterruptedExportJournals(canonicalDir, platform, fsOps) {
-  const journalsRoot = join(canonicalDir, EXPORT_JOURNALS_DIR)
-  const entries = await fsOps
-    .readdir(journalsRoot, { withFileTypes: true })
-    .catch((error) => (hasCode(error, 'ENOENT', 'ENOTDIR') ? [] : Promise.reject(error)))
+  const resolvedHome = resolve(canonicalDir)
+  const journalsRoot = join(resolvedHome, EXPORT_JOURNALS_DIR)
+  const entries = (
+    await fsOps
+      .readdir(journalsRoot, { withFileTypes: true })
+      .catch((error) => (hasCode(error, 'ENOENT', 'ENOTDIR') ? [] : Promise.reject(error)))
+  ).sort((a, b) => compareCodePoint(a.name, b.name))
   const recovered = []
   for (const entry of entries) {
     if (!entry.isDirectory()) {
@@ -199,7 +189,20 @@ export async function recoverInterruptedExportJournals(canonicalDir, platform, f
     }
     if (journal.phase === 'committing') {
       await rollbackExportTransaction(txDir, journal, platform, fsOps)
-      recovered.push(journal.conversationId)
+      recovered.push({
+        action: 'rolled-back',
+        conversationId: journal.conversationId,
+        canonicalDir: resolvedHome,
+        slotDir: typeof journal.slotDir === 'string' ? resolve(journal.slotDir) : null
+      })
+    } else if (journal.phase === 'canonical-published-retiring') {
+      const completed = await completeCanonicalPublishedRetirement(
+        txDir,
+        journalPath,
+        journal,
+        fsOps
+      )
+      recovered.push({ action: 'completed-retirement', ...completed })
     } else if (journal.phase === 'prepared' || journal.phase === 'committed') {
       await fsOps.rm(txDir, { recursive: true, force: true })
     } else {
@@ -209,58 +212,166 @@ export async function recoverInterruptedExportJournals(canonicalDir, platform, f
   return recovered
 }
 
-async function retireExportedSlotFiles(slotDir, convId, retiredDir, fsOps) {
-  await fsOps.mkdir(retiredDir, { recursive: true, mode: 0o700 })
-  const moveIfPresent = async (src, rel) => {
-    const st = await statSafe(fsOps.lstat(src))
-    if (!st || st.isSymbolicLink()) {
-      return
+async function verifyAllSlotsStable(allSlotDirs, convId, childIdsBySlot, beforeBySlot, fsOps) {
+  for (const dir of allSlotDirs) {
+    const after = await captureStoreStabilityStamp(dir, convId, fsOps, childIdsBySlot.get(dir))
+    if (after !== beforeBySlot.get(dir)) {
+      throw new Error(
+        `Source slot ${dir} changed during export for ${convId}; stop Orca and Antigravity writers and retry.`
+      )
     }
-    const dst = join(retiredDir, rel)
-    await fsOps.mkdir(dirname(dst), { recursive: true, mode: 0o700 })
-    await fsOps.rename(src, dst)
   }
-  for (const sfx of [...DB_SUFFIXES, '.migrating']) {
-    await moveIfPresent(
-      join(slotDir, 'conversations', `${convId}.db${sfx}`),
-      join('conversations', `${convId}.db${sfx}`)
+}
+
+async function recordPriorCanonicalTargets({
+  canonicalDir,
+  convId,
+  backupRoot,
+  stagedRoot,
+  stagedFiles,
+  annotationCopied,
+  brainCopied,
+  allChildIds,
+  stagedChildIds,
+  platform,
+  fsOps
+}) {
+  const targets = []
+  const recordFileTarget = async (destPath, backupRel, stagedPath) => {
+    const priorStat = await statSafe(fsOps.lstat(destPath))
+    const backupPath = join(backupRoot, backupRel)
+    let priorState = 'absent'
+    let priorHash = null
+    if (priorStat && !priorStat.isSymbolicLink() && priorStat.isFile()) {
+      priorState = 'present'
+      await copyFilePreserve(destPath, backupPath, platform, fsOps)
+      priorHash = await hashFileSha256(backupPath, fsOps)
+    }
+    targets.push({ kind: 'file', destPath, backupPath, stagedPath, priorState, priorHash })
+  }
+  const recordDirTarget = async (destPath, backupRel, stagedPath) => {
+    const priorStat = await statSafe(fsOps.lstat(destPath))
+    const backupPath = join(backupRoot, backupRel)
+    let priorState = 'absent'
+    let priorHash = null
+    if (priorStat && !priorStat.isSymbolicLink() && priorStat.isDirectory()) {
+      priorState = 'present'
+      await copyTreeStrict(destPath, backupPath, platform, fsOps)
+      priorHash = await fingerprintTreeStrict(backupPath, fsOps)
+    }
+    targets.push({ kind: 'dir', destPath, backupPath, stagedPath, priorState, priorHash })
+  }
+
+  for (const sfx of ['-wal', '-shm', '-journal', '']) {
+    await recordFileTarget(
+      join(canonicalDir, 'conversations', `${convId}.db${sfx}`),
+      join('conversations', `${convId}.db${sfx}`),
+      stagedFiles.get(`db:${sfx}`) ?? null
     )
   }
-  await moveIfPresent(
-    join(slotDir, 'annotations', `${convId}.pbtxt`),
-    join('annotations', `${convId}.pbtxt`)
+  await recordFileTarget(
+    join(canonicalDir, 'annotations', `${convId}.pbtxt`),
+    join('annotations', `${convId}.pbtxt`),
+    annotationCopied ? join(stagedRoot, 'annotations', `${convId}.pbtxt`) : null
   )
-  await moveIfPresent(join(slotDir, 'brain', convId), join('brain', convId))
+  await recordDirTarget(
+    join(canonicalDir, 'brain', convId),
+    join('brain', convId),
+    brainCopied ? join(stagedRoot, 'brain', convId) : null
+  )
+  for (const childId of allChildIds) {
+    await recordDirTarget(
+      join(canonicalDir, 'brain', childId),
+      join('brain', childId),
+      stagedChildIds.includes(childId) ? join(stagedRoot, 'brain', childId) : null
+    )
+  }
+  return targets
 }
 
 /**
- * Executes a full transactional, SQLite-validated export of one conversation from `slotDir` to `canonicalDir`,
- * with complete destination journaling, byte-for-byte rollback on any error, offline handoff manifest, and slot retirement.
+ * Executes a full transactional, SQLite-validated export (or identical-copy handoff) of one conversation
+ * from `slotDir` (and any identical/superseded duplicate slots) to `canonicalDir`, with pre-retirement
+ * canonical rollback and forward-completable post-publish retirement journaling.
  */
 export async function executeTransactionalCanonicalExport({
   slotDir,
   canonicalDir,
   convId,
   platform,
-  fsOps
+  fsOps,
+  mode = 'publish',
+  wasOverwrite = false,
+  extraRetireSlotDirs = [],
+  supersededSlotDirs = []
 }) {
-  await recoverInterruptedExportJournals(canonicalDir, platform, fsOps)
+  const primarySlotDir = resolve(slotDir)
+  const resolvedCanonicalDir = resolve(canonicalDir)
+  await recoverInterruptedExportJournals(resolvedCanonicalDir, platform, fsOps)
 
-  const copyMarker = await statSafe(fsOps.lstat(join(slotDir, COPY_IN_PROGRESS_FILE)))
-  if (copyMarker) {
-    throw new Error(
-      `Refusing export for ${convId}: slot ${slotDir} has an active copy-in-progress marker`
-    )
+  const allRetireSlotDirs = [
+    ...new Set([
+      primarySlotDir,
+      ...extraRetireSlotDirs.map((dir) => resolve(dir)),
+      ...supersededSlotDirs.map((dir) => resolve(dir))
+    ])
+  ]
+  for (const dir of allRetireSlotDirs) {
+    const eligibility = await checkSlotCopyInProgressEligibility(dir, fsOps)
+    if (!eligibility.eligible) {
+      throw new Error(
+        `Refusing export for ${convId}: slot ${dir} has an active copy-in-progress marker (${eligibility.markerPath})`
+      )
+    }
   }
 
-  const slotChildIds = await collectChildBrainIdsStrict(join(slotDir, 'brain'), convId, fsOps)
-  const canonChildIds = await collectChildBrainIdsStrict(join(canonicalDir, 'brain'), convId, fsOps)
+  const childIdsBySlot = new Map()
+  for (const dir of allRetireSlotDirs) {
+    childIdsBySlot.set(dir, await collectChildBrainIdsStrict(join(dir, 'brain'), convId, fsOps))
+  }
+  const slotChildIds = childIdsBySlot.get(primarySlotDir)
+  const canonChildIds = await collectChildBrainIdsStrict(
+    join(resolvedCanonicalDir, 'brain'),
+    convId,
+    fsOps
+  )
   const allChildIds = [...new Set([...slotChildIds, ...canonChildIds])].sort(compareCodePoint)
 
-  const srcStabilityBefore = await captureStoreStabilityStamp(slotDir, convId, fsOps, slotChildIds)
-  const srcFingerprint = await captureStoreContentFingerprint(slotDir, convId, fsOps, slotChildIds)
+  const srcStabilityBeforeBySlot = new Map()
+  for (const dir of allRetireSlotDirs) {
+    srcStabilityBeforeBySlot.set(
+      dir,
+      await captureStoreStabilityStamp(dir, convId, fsOps, childIdsBySlot.get(dir))
+    )
+  }
+  const srcFingerprint = await captureStoreContentFingerprint(
+    primarySlotDir,
+    convId,
+    fsOps,
+    slotChildIds
+  )
+  for (const extraDir of extraRetireSlotDirs.map((dir) => resolve(dir))) {
+    if (extraDir === primarySlotDir) {
+      continue
+    }
+    const extraFp = await captureStoreContentFingerprint(
+      extraDir,
+      convId,
+      fsOps,
+      childIdsBySlot.get(extraDir)
+    )
+    if (!contentFingerprintsEqual(extraFp, srcFingerprint)) {
+      throw new Error(
+        `Duplicate slot ${extraDir} diverged from ${primarySlotDir} during export for ${convId}; retry after stopping writers.`
+      )
+    }
+  }
+  const canonStabilityBefore =
+    mode === 'handoff-identical'
+      ? await captureStoreStabilityStamp(resolvedCanonicalDir, convId, fsOps, allChildIds)
+      : null
 
-  const journalsRoot = join(canonicalDir, EXPORT_JOURNALS_DIR)
+  const journalsRoot = join(resolvedCanonicalDir, EXPORT_JOURNALS_DIR)
   await fsOps.mkdir(journalsRoot, { recursive: true, mode: 0o700 })
   const txTag = `${convId}-${process.pid}-${randomUUID()}`
   const txDir = join(journalsRoot, txTag)
@@ -269,203 +380,203 @@ export async function executeTransactionalCanonicalExport({
   const journalPath = join(txDir, 'journal.json')
 
   let journal = null
-  let committing = false
+  let phase = 'init'
+  let brainCopied = false
+  let annotationCopied = false
+  const stagedChildIds = []
+
   try {
-    await fsOps.mkdir(stagedRoot, { recursive: true, mode: 0o700 })
-    await fsOps.mkdir(backupRoot, { recursive: true, mode: 0o700 })
+    await fsOps.mkdir(txDir, { recursive: true, mode: 0o700 })
 
-    // 1. Stage complete replacement inside canonicalDir's transaction directory.
-    const stagedFiles = new Map()
-    for (const sfx of DB_SUFFIXES) {
-      const src = join(slotDir, 'conversations', `${convId}.db${sfx}`)
-      const dst = join(stagedRoot, 'conversations', `${convId}.db${sfx}`)
-      const copied = await copyFilePreserve(src, dst, platform, fsOps)
-      if (!copied && sfx === '') {
-        throw new Error(`Missing source conversation database: ${src}`)
+    if (mode === 'publish') {
+      await fsOps.mkdir(stagedRoot, { recursive: true, mode: 0o700 })
+      await fsOps.mkdir(backupRoot, { recursive: true, mode: 0o700 })
+
+      const stagedFiles = new Map()
+      for (const sfx of DB_SUFFIXES) {
+        const src = join(primarySlotDir, 'conversations', `${convId}.db${sfx}`)
+        const dst = join(stagedRoot, 'conversations', `${convId}.db${sfx}`)
+        const copied = await copyFilePreserve(src, dst, platform, fsOps)
+        if (!copied && sfx === '') {
+          throw new Error(`Missing source conversation database: ${src}`)
+        }
+        if (copied) {
+          stagedFiles.set(`db:${sfx}`, dst)
+        }
       }
-      if (copied) {
-        stagedFiles.set(`db:${sfx}`, dst)
+      annotationCopied = await copyFilePreserve(
+        join(primarySlotDir, 'annotations', `${convId}.pbtxt`),
+        join(stagedRoot, 'annotations', `${convId}.pbtxt`),
+        platform,
+        fsOps
+      )
+      brainCopied = await copyTreeStrict(
+        join(primarySlotDir, 'brain', convId),
+        join(stagedRoot, 'brain', convId),
+        platform,
+        fsOps
+      )
+      for (const childId of slotChildIds) {
+        if (
+          await copyTreeStrict(
+            join(primarySlotDir, 'brain', childId),
+            join(stagedRoot, 'brain', childId),
+            platform,
+            fsOps
+          )
+        ) {
+          stagedChildIds.push(childId)
+        }
       }
-    }
-    const annotationCopied = await copyFilePreserve(
-      join(slotDir, 'annotations', `${convId}.pbtxt`),
-      join(stagedRoot, 'annotations', `${convId}.pbtxt`),
-      platform,
-      fsOps
-    )
-    const brainCopied = await copyTreeStrict(
-      join(slotDir, 'brain', convId),
-      join(stagedRoot, 'brain', convId),
-      platform,
-      fsOps
-    )
-    const stagedChildIds = []
-    for (const childId of slotChildIds) {
-      if (
-        await copyTreeStrict(
-          join(slotDir, 'brain', childId),
-          join(stagedRoot, 'brain', childId),
-          platform,
-          fsOps
+
+      await verifyAllSlotsStable(
+        allRetireSlotDirs,
+        convId,
+        childIdsBySlot,
+        srcStabilityBeforeBySlot,
+        fsOps
+      )
+      await validateSqliteDatabase(stagedRoot, convId, fsOps)
+
+      const targets = await recordPriorCanonicalTargets({
+        canonicalDir: resolvedCanonicalDir,
+        convId,
+        backupRoot,
+        stagedRoot,
+        stagedFiles,
+        annotationCopied,
+        brainCopied,
+        allChildIds,
+        stagedChildIds,
+        platform,
+        fsOps
+      })
+
+      journal = {
+        version: 1,
+        phase: 'prepared',
+        mode,
+        wasOverwrite,
+        conversationId: convId,
+        slotDir: primarySlotDir,
+        canonicalDir: resolvedCanonicalDir,
+        createdAt: new Date().toISOString(),
+        targets
+      }
+      await writeJsonAtomic(journalPath, journal, fsOps)
+      phase = 'prepared'
+
+      const committingJournal = { ...journal, phase: 'committing' }
+      await writeJsonAtomic(journalPath, committingJournal, fsOps)
+      journal = committingJournal
+      phase = 'committing'
+
+      for (const target of journal.targets) {
+        if (target.stagedPath === null) {
+          await fsOps.rm(target.destPath, { recursive: true, force: true })
+        } else if (target.kind === 'file') {
+          await replaceFileFromCopy(target.stagedPath, target.destPath, platform, fsOps)
+        } else {
+          await replaceTreeFromCopy(target.stagedPath, target.destPath, platform, fsOps)
+        }
+      }
+
+      await validateSqliteDatabase(resolvedCanonicalDir, convId, fsOps)
+      const publishedFingerprint = await captureStoreContentFingerprint(
+        resolvedCanonicalDir,
+        convId,
+        fsOps,
+        slotChildIds
+      )
+      if (!contentFingerprintsEqual(publishedFingerprint, srcFingerprint)) {
+        const diffs = describeFingerprintDiff(publishedFingerprint, srcFingerprint)
+        throw new Error(
+          `Exported canonical verification mismatch for ${convId} (${diffs.join(', ')})`
         )
-      ) {
-        stagedChildIds.push(childId)
       }
-    }
-
-    // 2. Verify writer quiescence: source slot must not have mutated while staging.
-    const srcStabilityAfter = await captureStoreStabilityStamp(slotDir, convId, fsOps, slotChildIds)
-    if (srcStabilityAfter !== srcStabilityBefore) {
-      throw new Error(
-        `Source slot ${slotDir} changed during export for ${convId}; stop Orca and Antigravity writers and retry.`
+    } else if (mode === 'handoff-identical') {
+      await validateSqliteDatabase(resolvedCanonicalDir, convId, fsOps)
+      const canonFingerprint = await captureStoreContentFingerprint(
+        resolvedCanonicalDir,
+        convId,
+        fsOps,
+        allChildIds
       )
-    }
-
-    // 3. Validate staged SQLite DB integrity BEFORE touching canonical destination.
-    await validateSqliteDatabase(stagedRoot, convId, fsOps)
-
-    // 4. Snapshot & backup complete prior destination (including explicit absent-sidecar records).
-    const targets = []
-    const recordFileTarget = async (destPath, backupRel, stagedPath) => {
-      const priorStat = await statSafe(fsOps.lstat(destPath))
-      const backupPath = join(backupRoot, backupRel)
-      let priorState = 'absent'
-      let priorHash = null
-      if (priorStat && !priorStat.isSymbolicLink() && priorStat.isFile()) {
-        priorState = 'present'
-        await copyFilePreserve(destPath, backupPath, platform, fsOps)
-        priorHash = await hashFileSha256(backupPath, fsOps)
+      if (!contentFingerprintsEqual(canonFingerprint, srcFingerprint)) {
+        const diffs = describeFingerprintDiff(canonFingerprint, srcFingerprint)
+        throw new Error(
+          `Canonical store ${resolvedCanonicalDir} no longer matches slot for ${convId} (${diffs.join(', ')}); retry.`
+        )
       }
-      targets.push({
-        kind: 'file',
-        destPath,
-        backupPath,
-        stagedPath,
-        priorState,
-        priorHash
-      })
-    }
-    const recordDirTarget = async (destPath, backupRel, stagedPath) => {
-      const priorStat = await statSafe(fsOps.lstat(destPath))
-      const backupPath = join(backupRoot, backupRel)
-      let priorState = 'absent'
-      let priorHash = null
-      if (priorStat && !priorStat.isSymbolicLink() && priorStat.isDirectory()) {
-        priorState = 'present'
-        await copyTreeStrict(destPath, backupPath, platform, fsOps)
-        priorHash = await fingerprintTreeStrict(backupPath, fsOps)
+      await verifyAllSlotsStable(
+        allRetireSlotDirs,
+        convId,
+        childIdsBySlot,
+        srcStabilityBeforeBySlot,
+        fsOps
+      )
+      const canonStabilityAfter = await captureStoreStabilityStamp(
+        resolvedCanonicalDir,
+        convId,
+        fsOps,
+        allChildIds
+      )
+      if (canonStabilityAfter !== canonStabilityBefore) {
+        throw new Error(
+          `Canonical store ${resolvedCanonicalDir} changed during handoff for ${convId}; stop writers and retry.`
+        )
       }
-      targets.push({
-        kind: 'dir',
-        destPath,
-        backupPath,
-        stagedPath,
-        priorState,
-        priorHash
-      })
-    }
-
-    // Record DB targets: sidecars first, main DB last (while backup holds the complete prior generation).
-    for (const sfx of ['-wal', '-shm', '-journal', '']) {
-      await recordFileTarget(
-        join(canonicalDir, 'conversations', `${convId}.db${sfx}`),
-        join('conversations', `${convId}.db${sfx}`),
-        stagedFiles.get(`db:${sfx}`) ?? null
-      )
-    }
-    await recordFileTarget(
-      join(canonicalDir, 'annotations', `${convId}.pbtxt`),
-      join('annotations', `${convId}.pbtxt`),
-      annotationCopied ? join(stagedRoot, 'annotations', `${convId}.pbtxt`) : null
-    )
-    await recordDirTarget(
-      join(canonicalDir, 'brain', convId),
-      join('brain', convId),
-      brainCopied ? join(stagedRoot, 'brain', convId) : null
-    )
-    for (const childId of allChildIds) {
-      await recordDirTarget(
-        join(canonicalDir, 'brain', childId),
-        join('brain', childId),
-        stagedChildIds.includes(childId) ? join(stagedRoot, 'brain', childId) : null
-      )
-    }
-
-    journal = {
-      version: 1,
-      phase: 'prepared',
-      conversationId: convId,
-      slotDir: resolve(slotDir),
-      canonicalDir: resolve(canonicalDir),
-      createdAt: new Date().toISOString(),
-      targets
-    }
-    await writeJsonAtomic(journalPath, journal, fsOps)
-
-    // 5. Commit phase: publish all targets under full rollback protection.
-    committing = true
-    journal = { ...journal, phase: 'committing' }
-    await writeJsonAtomic(journalPath, journal, fsOps)
-
-    for (const target of journal.targets) {
-      if (target.stagedPath === null) {
-        await fsOps.rm(target.destPath, { recursive: true, force: true })
-      } else if (target.kind === 'file') {
-        await replaceFileFromCopy(target.stagedPath, target.destPath, platform, fsOps)
-      } else {
-        await replaceTreeFromCopy(target.stagedPath, target.destPath, platform, fsOps)
+      journal = {
+        version: 1,
+        phase: 'prepared',
+        mode,
+        wasOverwrite: false,
+        conversationId: convId,
+        slotDir: primarySlotDir,
+        canonicalDir: resolvedCanonicalDir,
+        createdAt: new Date().toISOString(),
+        targets: []
       }
+      await writeJsonAtomic(journalPath, journal, fsOps)
+      phase = 'prepared'
+    } else {
+      throw new Error(`Unsupported export transaction mode: ${String(mode)}`)
     }
 
-    // 6. Validate exported SQLite DB and verify destination content matches source fingerprint!
-    await validateSqliteDatabase(canonicalDir, convId, fsOps)
-    const publishedFingerprint = await captureStoreContentFingerprint(
-      canonicalDir,
-      convId,
-      fsOps,
-      slotChildIds
-    )
-    if (!contentFingerprintsEqual(publishedFingerprint, srcFingerprint)) {
-      const diffs = describeFingerprintDiff(publishedFingerprint, srcFingerprint)
-      throw new Error(
-        `Exported canonical verification mismatch for ${convId} (${diffs.join(', ')})`
-      )
-    }
-
-    // 7. Write offline handoff manifest FIRST, then retire active slot files non-destructively.
-    const retiredDir = join(
-      slotDir,
-      RETIRED_HANDOFFS_DIR,
-      `${convId}-${Date.now()}-${randomUUID().slice(0, 8)}`
-    )
-    const handoffManifest = {
-      version: 1,
-      state: 'handed-off-to-canonical',
-      conversationId: convId,
-      canonicalAppDataDir: resolve(canonicalDir),
-      slotDir: resolve(slotDir),
-      handedOffAt: new Date().toISOString(),
-      retiredArchiveDir: retiredDir,
-      exportedFingerprint: srcFingerprint
-    }
-    const handoffPath = join(slotDir, DOWNGRADE_HANDOFFS_DIR, `${convId}.json`)
-    await writeJsonAtomic(handoffPath, handoffManifest, fsOps)
-    await retireExportedSlotFiles(slotDir, convId, retiredDir, fsOps)
-
-    journal = { ...journal, phase: 'committed' }
-    await writeJsonAtomic(journalPath, journal, fsOps)
-    await fsOps.rm(txDir, { recursive: true, force: true })
-
-    return {
+    // Durable transition into forward-completable retirement: canonical is verified on disk and will NEVER be rolled back past this point.
+    const handedOffAt = new Date().toISOString()
+    const retireSlots = allRetireSlotDirs.map((dir, index) => ({
+      slotDir: dir,
+      retiredArchiveDir: join(
+        dir,
+        RETIRED_HANDOFFS_DIR,
+        `${convId}-${Date.now()}-${randomUUID().slice(0, 8)}${index > 0 ? `-${index}` : ''}`
+      ),
+      handoffPath: join(dir, DOWNGRADE_HANDOFFS_DIR, `${convId}.json`),
+      childBrainIds: childIdsBySlot.get(dir) ?? []
+    }))
+    const retiringJournal = {
+      ...journal,
+      phase: 'canonical-published-retiring',
+      mode,
+      wasOverwrite,
+      handedOffAt,
+      expectedFingerprint: srcFingerprint,
+      childBrainIds: slotChildIds,
       brainCopied,
       childBrainCount: stagedChildIds.length,
       annotationCopied,
-      handoffPath,
-      retiredArchiveDir: retiredDir,
-      exportedFingerprint: srcFingerprint
+      retireSlots
     }
+    await writeJsonAtomic(journalPath, retiringJournal, fsOps)
+    journal = retiringJournal
+    phase = 'canonical-published-retiring'
+
+    return await completeCanonicalPublishedRetirement(txDir, journalPath, journal, fsOps, {
+      skipCanonicalReverify: true
+    })
   } catch (error) {
-    if (committing && journal) {
+    if (phase === 'committing' && journal) {
       try {
         await rollbackExportTransaction(txDir, journal, platform, fsOps)
       } catch (rollbackError) {
@@ -474,7 +585,7 @@ export async function executeTransactionalCanonicalExport({
           { cause: error }
         )
       }
-    } else {
+    } else if (phase !== 'canonical-published-retiring') {
       await fsOps.rm(txDir, { recursive: true, force: true }).catch(() => undefined)
     }
     throw error

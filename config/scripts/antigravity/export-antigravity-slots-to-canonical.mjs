@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Exports migrated Antigravity isolated-slot conversations (DB + sidecars + brain + annotations)
 // back to their exact recorded canonical 0.6.0 homes with transactional rollback, SQLite validation,
-// and offline downgrade-to-reupgrade handoff manifests.
+// forward-completable retirement recovery, and offline downgrade-to-reupgrade handoff manifests.
 
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
@@ -9,18 +9,20 @@ import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import {
   DB_SUFFIXES,
-  SLOT_ORIGIN_FILE,
   captureStoreContentFingerprint,
-  classifySlotMigrationMarker,
   contentFingerprintsEqual,
   createDefaultFsOps,
   describeFingerprintDiff,
-  hasCode,
-  isSafeConversationId,
-  readCopyInProgressSourceId,
-  readSlotOriginStrict,
   statSafe
 } from './export-antigravity-slots-fingerprint.mjs'
+import {
+  auditPostRunConsistency,
+  discoverRelevantCanonicalHomes
+} from './export-antigravity-slots-recovery.mjs'
+import {
+  resolveDuplicateSlotCandidates,
+  scanEligibleSlotCandidates
+} from './export-antigravity-slots-scan.mjs'
 import {
   executeTransactionalCanonicalExport,
   recoverInterruptedExportJournals
@@ -67,14 +69,11 @@ async function hasAnyCanonicalArtifacts(canonicalDir, convId, fsOps, childIds) {
   return false
 }
 
-function isTemporarySlotFolderName(name) {
-  return name.startsWith('.') || name.startsWith('copy-')
-}
-
 export async function exportAntigravitySlotsToCanonical(options) {
   const fsOps = options.fsOps ?? createDefaultFsOps()
   const platform = options.platform ?? process.platform
   const explicitCanonicalDir = options.canonicalDir ? resolve(options.canonicalDir) : null
+  const extraCanonicalDirs = (options.extraCanonicalDirs ?? []).map((dir) => resolve(dir))
   const allowMissingOrigin = Boolean(options.allowMissingOrigin)
   const overrideOrigin = Boolean(options.overrideOrigin)
   const allowMissingSlotRoots = Boolean(options.allowMissingSlotRoots)
@@ -87,161 +86,79 @@ export async function exportAntigravitySlotsToCanonical(options) {
       : null
   const slotRoots = (options.slotRoots ?? []).map((dir) => resolve(dir))
 
-  const candidatesByConv = new Map()
   const foundFilterIds = new Set()
+  const existingErrorConvIds = new Set()
+  const plannedConvIds = new Set()
   const warnings = []
   const errors = []
   const items = []
+  let exported = 0
+  let overwritten = 0
+  let handedOffIdentical = 0
+  let recovered = 0
 
-  for (const root of slotRoots) {
-    let slotEntries
-    try {
-      slotEntries = await fsOps.readdir(root, { withFileTypes: true })
-    } catch (error) {
-      if (allowMissingSlotRoots && hasCode(error, 'ENOENT', 'ENOTDIR')) {
-        continue
-      }
-      throw new Error(
-        `Cannot read Antigravity slot root ${root}: ${error instanceof Error ? error.message : String(error)}`,
-        { cause: error }
-      )
+  // Step 0: Discover ALL relevant canonical homes BEFORE scanning active DBs and recover interrupted journals.
+  const discoveredHomes = new Set(
+    await discoverRelevantCanonicalHomes({
+      slotRoots,
+      explicitCanonicalDir,
+      extraCanonicalDirs,
+      allowMissingSlotRoots,
+      fsOps
+    })
+  )
+  const recoveredHomes = new Set()
+  const recoverHomeOnce = async (homeDir) => {
+    if (dryRun || recoveredHomes.has(homeDir)) {
+      return
     }
-
-    for (const slotEntry of slotEntries) {
-      if (!slotEntry.isDirectory() || isTemporarySlotFolderName(slotEntry.name)) {
-        continue
-      }
-      const slotDir = join(root, slotEntry.name)
-      if (explicitCanonicalDir && resolve(slotDir) === explicitCanonicalDir) {
-        continue
-      }
-      const origin = await readSlotOriginStrict(slotDir, fsOps)
-      if (origin?.temporaryCopySlot) {
-        continue
-      }
-      const copyInProgressId = await readCopyInProgressSourceId(slotDir, fsOps)
-
-      let convEntries
-      try {
-        convEntries = await fsOps.readdir(join(slotDir, 'conversations'), { withFileTypes: true })
-      } catch (error) {
-        if (hasCode(error, 'ENOENT', 'ENOTDIR')) {
-          continue
+    recoveredHomes.add(homeDir)
+    const recoveredList = await recoverInterruptedExportJournals(homeDir, platform, fsOps)
+    for (const rec of recoveredList) {
+      if (rec.action === 'completed-retirement') {
+        if (!filterIds || filterIds.has(rec.conversationId)) {
+          foundFilterIds.add(rec.conversationId)
+          recovered += 1
+          items.push({
+            conversationId: rec.conversationId,
+            slotDir: rec.slotDir,
+            canonicalDir: rec.canonicalDir,
+            status: 'recovered-retirement',
+            handoffPath: rec.handoffPath,
+            retiredArchiveDir: rec.retiredArchiveDir,
+            ...(rec.retiredSlotDirs.length > 1
+              ? { retiredSlotDirs: rec.retiredSlotDirs, handoffPaths: rec.handoffPaths }
+              : {})
+          })
         }
-        throw new Error(
-          `Cannot read slot conversations directory ${join(slotDir, 'conversations')}: ${error instanceof Error ? error.message : String(error)}`,
-          { cause: error }
+      } else if (rec.action === 'rolled-back') {
+        warnings.push(
+          `Rolled back interrupted pre-retirement export journal for ${rec.conversationId} in ${rec.canonicalDir}`
         )
-      }
-
-      for (const convEntry of convEntries) {
-        if (!convEntry.isFile() || !convEntry.name.endsWith('.db')) {
-          continue
-        }
-        // Strictly exclude temporary / work-in-progress files (`.orca-fork-*.db`, `copy-*.db`, `*.tmp.db`, etc.).
-        if (
-          convEntry.name.startsWith('.') ||
-          convEntry.name.includes('.tmp') ||
-          convEntry.name.includes('.export-tmp')
-        ) {
-          continue
-        }
-        const convId = convEntry.name.slice(0, -3)
-        if (!isSafeConversationId(convId)) {
-          continue
-        }
-        if (filterIds && !filterIds.has(convId)) {
-          continue
-        }
-        if (copyInProgressId === '*' || copyInProgressId === convId) {
-          items.push({
-            conversationId: convId,
-            slotDir,
-            status: 'skipped-copy-in-progress'
-          })
-          continue
-        }
-
-        // Resolve target canonical home strictly from per-slot origin metadata (never silently mix homes).
-        let targetCanonicalDir
-        if (origin) {
-          if (
-            explicitCanonicalDir &&
-            origin.canonicalAppDataDir !== explicitCanonicalDir &&
-            !overrideOrigin
-          ) {
-            errors.push(
-              `Origin mismatch for ${convId} in ${slotDir}: recorded canonical home is ${origin.canonicalAppDataDir} (${origin.homeKind}), refusing override to ${explicitCanonicalDir} without --override-origin`
-            )
-            items.push({
-              conversationId: convId,
-              slotDir,
-              canonicalDir: origin.canonicalAppDataDir,
-              status: 'error-origin-mismatch'
-            })
-            foundFilterIds.add(convId)
-            continue
-          }
-          targetCanonicalDir =
-            explicitCanonicalDir && overrideOrigin
-              ? explicitCanonicalDir
-              : origin.canonicalAppDataDir
-        } else if (explicitCanonicalDir && allowMissingOrigin) {
-          targetCanonicalDir = explicitCanonicalDir
-          warnings.push(
-            `Slot ${slotDir} lacks ${SLOT_ORIGIN_FILE}; using explicit --canonical-dir override ${explicitCanonicalDir}`
-          )
-        } else {
-          errors.push(
-            `Slot ${slotDir} (conversation ${convId}) is missing canonical origin metadata (${SLOT_ORIGIN_FILE}); refusing ambiguous export without --allow-missing-origin --canonical-dir <path>`
-          )
-          items.push({
-            conversationId: convId,
-            slotDir,
-            status: 'error-missing-origin'
-          })
-          foundFilterIds.add(convId)
-          continue
-        }
-
-        foundFilterIds.add(convId)
-        const markerStatus = await classifySlotMigrationMarker(slotDir, convId, fsOps)
-        if (markerStatus.state === 'unchanged') {
-          items.push({
-            conversationId: convId,
-            slotDir,
-            canonicalDir: targetCanonicalDir,
-            status: 'skipped-migrating'
-          })
-          continue
-        }
-        if (markerStatus.state === 'unknown') {
-          errors.push(
-            `Slot ${slotDir} (conversation ${convId}) has unknown staged migration state (${markerStatus.reason}); refusing export`
-          )
-          items.push({
-            conversationId: convId,
-            slotDir,
-            canonicalDir: targetCanonicalDir,
-            status: 'error-unknown-migration',
-            reason: markerStatus.reason
-          })
-          continue
-        }
-
-        const fingerprint = await captureStoreContentFingerprint(slotDir, convId, fsOps)
-        const list = candidatesByConv.get(convId) ?? []
-        list.push({
-          convId,
-          slotDir: resolve(slotDir),
-          canonicalDir: targetCanonicalDir,
-          homeKind: origin?.homeKind ?? 'override',
-          fingerprint
-        })
-        candidatesByConv.set(convId, list)
       }
     }
   }
+
+  for (const homeDir of discoveredHomes) {
+    await recoverHomeOnce(homeDir)
+  }
+
+  // Step 1: Scan active candidates using shared slot-level eligibility.
+  const candidatesByConv = await scanEligibleSlotCandidates({
+    slotRoots,
+    explicitCanonicalDir,
+    allowMissingOrigin,
+    overrideOrigin,
+    allowMissingSlotRoots,
+    filterIds,
+    discoveredHomes,
+    foundFilterIds,
+    existingErrorConvIds,
+    warnings,
+    errors,
+    items,
+    fsOps
+  })
 
   if (filterIds) {
     const missingIds = [...filterIds].filter((id) => !foundFilterIds.has(id)).sort()
@@ -252,68 +169,74 @@ export async function exportAntigravitySlotsToCanonical(options) {
     }
   }
 
-  // Resolve duplicate candidates across multiple slots without relying on SHM/mtime heuristics.
-  const selected = []
-  for (const [convId, list] of [...candidatesByConv.entries()].sort(([a], [b]) =>
-    a.localeCompare(b)
-  )) {
-    if (list.length === 1) {
-      selected.push(list[0])
-      continue
-    }
-    const allSameTarget = list.every((c) => c.canonicalDir === list[0].canonicalDir)
-    const allIdentical =
-      allSameTarget &&
-      list.every((c) => contentFingerprintsEqual(c.fingerprint, list[0].fingerprint))
-    if (allIdentical) {
-      warnings.push(
-        `Conversation ${convId} appears identically in ${list.length} slots; exporting from ${list[0].slotDir}`
-      )
-      selected.push(list[0])
-      continue
-    }
-    const preferred = preferSlotDir ? list.find((c) => c.slotDir === preferSlotDir) : undefined
-    if (preferred) {
-      selected.push(preferred)
-      continue
-    }
-    const slotList = list.map((c) => `${c.slotDir} -> ${c.canonicalDir}`).join('; ')
-    errors.push(
-      `Conflicting copies of conversation ${convId} found across multiple slots (${slotList}); specify --prefer-slot <path> to resolve explicitly`
-    )
-    items.push({
-      conversationId: convId,
-      slotDirs: list.map((c) => c.slotDir),
-      status: 'conflict-multiple-slots'
-    })
-  }
+  // Step 2: Resolve duplicate candidates across multiple slots consistently.
+  const selected = resolveDuplicateSlotCandidates({
+    candidatesByConv,
+    preferSlotDir,
+    warnings,
+    errors,
+    items,
+    existingErrorConvIds
+  })
+  const skipped = items.filter((item) => item.status.startsWith('skipped-')).length
 
-  let exported = 0
-  let overwritten = 0
-  let skipped = items.filter((item) => item.status.startsWith('skipped-')).length
-
-  // Pre-recover any interrupted prior journals for each target canonical home before inspecting/exporting.
-  const targetHomes = new Set(selected.map((c) => c.canonicalDir))
-  if (!dryRun) {
-    for (const homeDir of targetHomes) {
-      await recoverInterruptedExportJournals(homeDir, platform, fsOps)
-    }
-  }
-
+  // Step 3: Execute or dry-run each selected candidate (including identical-copy verification + handoff + retirement).
   for (const candidate of selected) {
-    const { convId, slotDir, canonicalDir, homeKind, fingerprint: slotFp } = candidate
+    const {
+      convId,
+      slotDir,
+      canonicalDir,
+      homeKind,
+      fingerprint: slotFp,
+      extraIdenticalSlotDirs,
+      supersededSlotDirs
+    } = candidate
+    await recoverHomeOnce(canonicalDir)
+    const allRetireSlotDirs = [slotDir, ...extraIdenticalSlotDirs, ...supersededSlotDirs]
     const childIds = Object.keys(slotFp.childBrainSnaps)
     const canonHasAny = await hasAnyCanonicalArtifacts(canonicalDir, convId, fsOps, childIds)
     if (canonHasAny) {
       const canonFp = await captureStoreContentFingerprint(canonicalDir, convId, fsOps, childIds)
       if (contentFingerprintsEqual(slotFp, canonFp)) {
-        skipped += 1
+        plannedConvIds.add(convId)
+        if (dryRun) {
+          handedOffIdentical += 1
+          items.push({
+            conversationId: convId,
+            slotDir,
+            canonicalDir,
+            homeKind,
+            status: 'would-handoff-identical',
+            ...(allRetireSlotDirs.length > 1 ? { retiredSlotDirs: allRetireSlotDirs } : {})
+          })
+          continue
+        }
+        const result = await executeTransactionalCanonicalExport({
+          slotDir,
+          canonicalDir,
+          convId,
+          platform,
+          fsOps,
+          mode: 'handoff-identical',
+          wasOverwrite: false,
+          extraRetireSlotDirs: extraIdenticalSlotDirs,
+          supersededSlotDirs
+        })
+        handedOffIdentical += 1
         items.push({
           conversationId: convId,
           slotDir,
           canonicalDir,
           homeKind,
-          status: 'skipped-identical'
+          status: 'handed-off-identical',
+          brainCopied: false,
+          childBrainCount: 0,
+          annotationCopied: false,
+          handoffPath: result.handoffPath,
+          retiredArchiveDir: result.retiredArchiveDir,
+          ...(result.retiredSlotDirs.length > 1
+            ? { retiredSlotDirs: result.retiredSlotDirs, handoffPaths: result.handoffPaths }
+            : {})
         })
         continue
       }
@@ -330,11 +253,13 @@ export async function exportAntigravitySlotsToCanonical(options) {
           status: 'conflict-canonical-exists',
           diffs
         })
+        existingErrorConvIds.add(convId)
         continue
       }
     }
 
     const isOverwrite = canonHasAny
+    plannedConvIds.add(convId)
     if (dryRun) {
       if (isOverwrite) {
         overwritten += 1
@@ -346,7 +271,8 @@ export async function exportAntigravitySlotsToCanonical(options) {
         slotDir,
         canonicalDir,
         homeKind,
-        status: isOverwrite ? 'would-overwrite' : 'would-export'
+        status: isOverwrite ? 'would-overwrite' : 'would-export',
+        ...(allRetireSlotDirs.length > 1 ? { retiredSlotDirs: allRetireSlotDirs } : {})
       })
       continue
     }
@@ -356,7 +282,11 @@ export async function exportAntigravitySlotsToCanonical(options) {
       canonicalDir,
       convId,
       platform,
-      fsOps
+      fsOps,
+      mode: 'publish',
+      wasOverwrite: isOverwrite,
+      extraRetireSlotDirs: extraIdenticalSlotDirs,
+      supersededSlotDirs
     })
     if (isOverwrite) {
       overwritten += 1
@@ -373,18 +303,38 @@ export async function exportAntigravitySlotsToCanonical(options) {
       childBrainCount: result.childBrainCount,
       annotationCopied: result.annotationCopied,
       handoffPath: result.handoffPath,
-      retiredArchiveDir: result.retiredArchiveDir
+      retiredArchiveDir: result.retiredArchiveDir,
+      ...(result.retiredSlotDirs.length > 1
+        ? { retiredSlotDirs: result.retiredSlotDirs, handoffPaths: result.handoffPaths }
+        : {})
     })
   }
 
+  // Step 4: Verify no unfinished journals remain and every downgrade handoff is consistent.
+  const audit = await auditPostRunConsistency({
+    slotRoots,
+    discoveredHomes: [...discoveredHomes],
+    explicitCanonicalDir,
+    allowMissingSlotRoots,
+    filterIds,
+    dryRun,
+    plannedConvIds,
+    existingErrorConvIds,
+    fsOps
+  })
+  errors.push(...audit.errors)
+  items.push(...audit.items)
+
   return {
     canonicalDir: explicitCanonicalDir,
-    targetCanonicalDirs: [...targetHomes].sort(),
+    targetCanonicalDirs: [...discoveredHomes].sort(),
     dryRun,
     force,
     ok: errors.length === 0,
     exported,
     overwritten,
+    handedOffIdentical,
+    recovered,
     skipped,
     warnings,
     errors,
@@ -455,7 +405,8 @@ const USAGE = [
   '',
   'Exports migrated Antigravity isolated-slot conversations back to their recorded canonical 0.6.0 homes.',
   'Requires quiescent/stopped Orca and Antigravity writers, validates SQLite integrity (PRAGMA quick_check),',
-  'journals and rolls back completely on failure, and writes offline handoff manifests + retires exported slots.',
+  'journals and rolls back pre-retirement failures, forward-recovers post-publish retirements,',
+  'and writes offline handoff manifests + retires exported/identical slots.',
   '',
   'Options:',
   '  --slots-dir <path>         Slot root directory (repeatable; defaults to Orca agy-sessions)',
@@ -495,10 +446,22 @@ export async function main(argv = process.argv.slice(2)) {
   const slotRoots = usingDefaultRoots
     ? resolveDefaultSlotRoots({ dataDir: parsed.dataDir, geminiDir })
     : parsed.slotRoots
+  const extraCanonicalDirs = []
+  if (parsed.geminiDir || usingDefaultRoots) {
+    extraCanonicalDirs.push(join(geminiDir, 'antigravity-cli'), join(geminiDir, 'antigravity-acp'))
+  }
+  if (parsed.dataDir || usingDefaultRoots) {
+    const resolvedDataDir = parsed.dataDir ? resolve(parsed.dataDir) : defaultOrcaUserDataDir()
+    extraCanonicalDirs.push(
+      join(resolvedDataDir, 'antigravity-agy-chat', 'antigravity-acp'),
+      join(resolvedDataDir, 'antigravity-chat', 'antigravity-acp')
+    )
+  }
   try {
     const summary = await exportAntigravitySlotsToCanonical({
       slotRoots,
       canonicalDir,
+      extraCanonicalDirs,
       allowMissingOrigin: parsed.allowMissingOrigin,
       overrideOrigin: parsed.overrideOrigin,
       allowMissingSlotRoots: usingDefaultRoots,
@@ -512,7 +475,7 @@ export async function main(argv = process.argv.slice(2)) {
     } else {
       const mode = summary.dryRun ? ' [dry-run]' : ''
       console.log(
-        `Antigravity slot export${mode}: exported=${summary.exported} overwritten=${summary.overwritten} skipped=${summary.skipped} errors=${summary.errors.length}`
+        `Antigravity slot export${mode}: exported=${summary.exported} overwritten=${summary.overwritten} handedOffIdentical=${summary.handedOffIdentical} recovered=${summary.recovered} skipped=${summary.skipped} errors=${summary.errors.length}`
       )
       for (const warning of summary.warnings) {
         console.warn(`Warning: ${warning}`)
