@@ -1,7 +1,4 @@
-import type {
-  RemoteServerUpdateRestartImpact,
-  RemoteServerUpdaterSnapshot
-} from '../../../../../src/shared/remote-runtime/host-catalog/remote-server-update'
+import type { RemoteServerUpdaterSnapshot } from '../../../../../src/shared/remote-runtime/host-catalog/remote-server-update'
 import {
   downloadRemoteServerUpdate,
   type RemoteServerUpdateStageTransport
@@ -14,7 +11,8 @@ import {
   newestImpactRead,
   readHostOrcaRestartImpact,
   runHostOrcaUpdateRestart,
-  startImpactRead
+  startImpactRead,
+  type HostOrcaRestartImpact
 } from './host-orca-restart-impact'
 import { claimSnapshotRead, snapshotChange, startSnapshotRead } from './host-orca-update-snapshot'
 import { runHostOrcaUpdateRecheck } from './host-orca-update-recheck'
@@ -29,11 +27,7 @@ import {
 import { createKeyedUpdateListeners } from './keyed-update-listeners'
 import { PHONE_UPDATE_TIMING, startEntry, withoutInstall } from './host-orca-update-entry'
 
-export type HostOrcaRestartImpact =
-  | { state: 'loading' }
-  | { state: 'ready'; impact: RemoteServerUpdateRestartImpact }
-  // The host didn't say; the confirm must not read as "nothing stops".
-  | { state: 'unknown' }
+export type { HostOrcaRestartImpact } from './host-orca-restart-impact'
 
 /** One computer's Orca update as the phone follows it; kept while the app runs, so Hide never stops it. */
 export type HostOrcaUpdate = {

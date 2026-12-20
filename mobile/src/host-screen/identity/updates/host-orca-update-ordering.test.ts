@@ -432,4 +432,163 @@ describe('Orca update store: the newest answer wins', () => {
     })
     expect(readHostOrcaUpdateState('h-late-race').entry?.phase).toBe('updated')
   })
+
+  it('keeps downloaded stop-first state when a late unconfirmable session appears right at updater.install (R34)', async () => {
+    const { host, rpc, connections } = computer('h-late-unconfirmable')
+    host.enforceChatConfirmation = true
+    host.chats = ['visible']
+    host.unconfirmableActiveChatCount = 0
+    await readHostOrcaUpdate(rpc, 'h-late-unconfirmable')
+    await downloadHostOrcaUpdate(connections, 'h-late-unconfirmable', 'Server')
+
+    const methods: string[] = []
+    const baseSend = rpc.sendRequest
+    let injectedInline = false
+    rpc.sendRequest = async (method: string, params?: unknown) => {
+      methods.push(method)
+      if (method === 'updater.install' && !injectedInline) {
+        injectedInline = true
+        // Inline/Quick Chat starts right at install admission: server rejects with remote_update_chats_unconfirmable,
+        // which shared remote-server-restart-chat-guard turns into a held (phase: 'available') entry.
+        host.unconfirmableActiveChatCount = 1
+      }
+      return baseSend(method, params)
+    }
+
+    await restartHostOrcaUpdate(connections, 'h-late-unconfirmable')
+    // Must stay in downloaded stop-first state (NEVER drop back to available/Download) and refresh restartImpact.
+    expect(readHostOrcaUpdateState('h-late-unconfirmable').entry?.phase).toBe('downloaded')
+    const afterRefusal = readHostOrcaUpdateState('h-late-unconfirmable').impact
+    expect(afterRefusal?.state).toBe('ready')
+    if (afterRefusal?.state === 'ready') {
+      expect(afterRefusal.impact.chats.map((c) => c.sessionId)).toEqual(['visible'])
+      expect(afterRefusal.impact.unconfirmableActiveChatCount).toBe(1)
+    }
+    expect(methods.slice(-2)).toEqual(['updater.install', 'updater.restartImpact'])
+
+    // Once Quick Chat closes, tapping "Check again" refreshes impact WITHOUT auto-restarting.
+    host.unconfirmableActiveChatCount = 0
+    methods.length = 0
+    await restartHostOrcaUpdate(connections, 'h-late-unconfirmable')
+    expect(methods).not.toContain('updater.install')
+    expect(readHostOrcaUpdateState('h-late-unconfirmable').entry?.phase).toBe('downloaded')
+    const afterClear = readHostOrcaUpdateState('h-late-unconfirmable').impact
+    expect(afterClear?.state).toBe('ready')
+    if (afterClear?.state === 'ready') {
+      expect(afterClear.impact.unconfirmableActiveChatCount).toBe(0)
+    }
+
+    // Subsequent explicit Restart installs with confirmedActiveChatIds.
+    await restartHostOrcaUpdate(connections, 'h-late-unconfirmable')
+    expect(host.lastInstallParams).toEqual({
+      expectedVersion: '2.0.0',
+      confirmedActiveChatIds: ['visible']
+    })
+    expect(readHostOrcaUpdateState('h-late-unconfirmable').entry?.phase).toBe('updated')
+  })
+
+  it('tracks addedChatIds when 5+ active chats swap [1,2,3,4,5] -> [1,2,3,4,6] before or during install (R43)', async () => {
+    const { host, rpc, connections } = computer('h-five-chat-swap')
+    host.enforceChatConfirmation = true
+    host.chats = ['1', '2', '3', '4', '5']
+    await readHostOrcaUpdate(rpc, 'h-five-chat-swap')
+    await downloadHostOrcaUpdate(connections, 'h-five-chat-swap', 'Server')
+
+    // Swap chat 5 -> chat 6 right before Restart is tapped: blocked pre-install and marks '6' as newly added.
+    host.chats = ['1', '2', '3', '4', '6']
+    await restartHostOrcaUpdate(connections, 'h-five-chat-swap')
+    expect(host.lastInstallParams).toBeUndefined()
+    expect(readHostOrcaUpdateState('h-five-chat-swap').entry?.phase).toBe('downloaded')
+    const preSwapImpact = readHostOrcaUpdateState('h-five-chat-swap').impact
+    expect(preSwapImpact?.state).toBe('ready')
+    if (preSwapImpact?.state === 'ready') {
+      expect(preSwapImpact.impact.chats.map((c) => c.sessionId)).toEqual(['1', '2', '3', '4', '6'])
+      expect(preSwapImpact.addedChatIds).toEqual(['6'])
+    }
+
+    // Late swap right at updater.install admission: [1,2,3,4,6] -> [1,2,3,4,7] also refreshes with addedChatIds: ['7'].
+    const baseSend = rpc.sendRequest
+    let injectedLateSwap = false
+    rpc.sendRequest = async (method: string, params?: unknown) => {
+      if (method === 'updater.install' && !injectedLateSwap) {
+        injectedLateSwap = true
+        host.chats = ['1', '2', '3', '4', '7']
+      }
+      return baseSend(method, params)
+    }
+    await restartHostOrcaUpdate(connections, 'h-five-chat-swap')
+    expect(readHostOrcaUpdateState('h-five-chat-swap').entry?.phase).toBe('downloaded')
+    const lateSwapImpact = readHostOrcaUpdateState('h-five-chat-swap').impact
+    expect(lateSwapImpact?.state).toBe('ready')
+    if (lateSwapImpact?.state === 'ready') {
+      expect(lateSwapImpact.impact.chats.map((c) => c.sessionId)).toEqual(['1', '2', '3', '4', '7'])
+      expect(lateSwapImpact.addedChatIds).toEqual(['7'])
+      expect(lateSwapImpact.confirmationNotAccepted).toBeUndefined()
+    }
+
+    // Reviewing and confirming the refreshed list forwards every active chat ID and updates.
+    await restartHostOrcaUpdate(connections, 'h-five-chat-swap')
+    expect(host.lastInstallParams).toEqual({
+      expectedVersion: '2.0.0',
+      confirmedActiveChatIds: ['1', '2', '3', '4', '7']
+    })
+    expect(readHostOrcaUpdateState('h-five-chat-swap').entry?.phase).toBe('updated')
+  })
+
+  it('does not fabricate a hidden session when an older desktop relay strips confirmedActiveChatIds (R44)', async () => {
+    const { host, rpc, connections } = computer('h-old-relay')
+    host.enforceChatConfirmation = true
+    host.chats = ['visible']
+    host.unconfirmableActiveChatCount = 0
+    const key = hostOrcaUpdateKey('h-old-relay', 'runtime:srv-h4')
+    await readHostOrcaUpdate(rpc, key)
+    await downloadHostOrcaUpdate(connections, key, 'H4 Server')
+
+    // Simulate a 0.6.0 desktop relay stripping confirmedActiveChatIds from updater.install.
+    const baseSend = rpc.sendRequest
+    let relayStripsConfirmation = true
+    const observedInstallPayloads: unknown[] = []
+    rpc.sendRequest = async (method: string, params?: unknown) => {
+      if (method === 'updater.install' && relayStripsConfirmation) {
+        observedInstallPayloads.push(params)
+        const stripped =
+          typeof params === 'object' && params !== null && 'expectedVersion' in params
+            ? { expectedVersion: params.expectedVersion }
+            : {}
+        return baseSend(method, stripped)
+      }
+      return baseSend(method, params)
+    }
+
+    await restartHostOrcaUpdate(connections, key)
+    // Mobile forwarded confirmedActiveChatIds, the old relay stripped it, and the H4 server safely rejected.
+    expect(observedInstallPayloads).toEqual([
+      { expectedVersion: '2.0.0', confirmedActiveChatIds: ['visible'] }
+    ])
+    expect(host.lastInstallParams).toEqual({ expectedVersion: '2.0.0' })
+    expect(readHostOrcaUpdateState(key).entry?.phase).toBe('downloaded')
+    const afterRelayRefusal = readHostOrcaUpdateState(key).impact
+    expect(afterRelayRefusal?.state).toBe('ready')
+    if (afterRelayRefusal?.state === 'ready') {
+      // Must preserve real unconfirmableActiveChatCount=0 (NEVER fabricate 1) and flag confirmationNotAccepted.
+      expect(afterRelayRefusal.impact.unconfirmableActiveChatCount).toBe(0)
+      expect(afterRelayRefusal.impact.chats.map((c) => c.sessionId)).toEqual(['visible'])
+      expect(afterRelayRefusal.confirmationNotAccepted).toBe(true)
+      expect(afterRelayRefusal.unconfirmableRefusal).toBeUndefined()
+    }
+
+    // After stopping the active chat, Check again clears the blocked state without auto-restarting; next Restart succeeds.
+    host.chats = []
+    await restartHostOrcaUpdate(connections, key)
+    expect(readHostOrcaUpdateState(key).entry?.phase).toBe('downloaded')
+    const afterStopCheck = readHostOrcaUpdateState(key).impact
+    expect(afterStopCheck?.state).toBe('ready')
+    if (afterStopCheck?.state === 'ready') {
+      expect(afterStopCheck.impact.chats).toEqual([])
+      expect(afterStopCheck.confirmationNotAccepted).toBeUndefined()
+    }
+    relayStripsConfirmation = true
+    await restartHostOrcaUpdate(connections, key)
+    expect(readHostOrcaUpdateState(key).entry?.phase).toBe('updated')
+  })
 })

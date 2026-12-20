@@ -1,33 +1,23 @@
-import { useEffect, useState, type ReactNode } from 'react'
-import { ActivityIndicator, Text, View } from 'react-native'
-import { CircleAlert, CircleCheck, Info, SquareTerminal, WifiOff } from 'lucide-react-native'
-import type { RemoteServerUpdateRestartImpact } from '../../../../../src/shared/remote-runtime/host-catalog/remote-server-update'
+import { useEffect, useState } from 'react'
+import { Text, View } from 'react-native'
+import { CircleAlert, CircleCheck, Info, WifiOff } from 'lucide-react-native'
 import { isRemoteServerCurrentButOlderThanClient } from '../../../../../src/shared/remote-runtime/host-updates/remote-server-version-skew'
 import { BottomDrawer } from '../../../components/bottom-drawer/BottomDrawer'
 import { MobileStateView } from '../../../components/feedback/MobileStateView'
-import { MobileAgentIcon } from '../../../components/icons/MobileAgentIcon'
-import {
-  LIST_LEADING_INSET,
-  ListGroup,
-  ListRow,
-  SectionHeader
-} from '../../../components/list/ListGroup'
+import { ListGroup, ListRow } from '../../../components/list/ListGroup'
 import { SheetHeader } from '../../../components/nav-bar/SheetHeader'
 import { SheetPrimaryButton } from '../../../components/sheets/SheetPrimaryButton'
-import { mobileTuiAgentLabel } from '../../../agents/mobile-tui-agents'
 import { useMobileTranslation } from '../../../i18n/use-mobile-translation'
 import type { Translate } from '../../../i18n/mobile-i18n'
 import { DownloadProgressBar } from '../../../mobile-web-shell/presentation/DownloadProgressBar'
 import { createDownloadProgressFeed } from '../../../mobile-web-shell/presentation/download-progress-feed'
 import { spacing, type } from '../../../theme/mobile-theme'
 import { themedStyleSheet, useThemedStyles } from '../../../theme/themed-styles'
-import { useMobileColors } from '../../../theme/use-mobile-color-scheme'
-import { unconfirmableActiveChatCount } from './host-orca-restart-impact'
-import type { HostOrcaRestartImpact, HostOrcaUpdate } from './host-orca-update'
+import { isRestartImpactBlocked } from './host-orca-restart-impact'
+import type { HostOrcaUpdate } from './host-orca-update'
 import { offeredOrcaVersion } from './host-orca-update-snapshot'
+import { HostOrcaRestartImpactList } from './HostOrcaRestartImpactList'
 
-// Many running agents would push Restart off the screen; the rest fold into one "N more" row.
-const RESTART_ROWS_SHOWN = 4
 // About what the 180 pt value slot shows of "1.4.230 → 1.4.231" style text before it cuts off.
 const VERSION_VALUE_CHARS = 24
 // Long enough to read "Updated to"; the toast where the user is says it again.
@@ -169,11 +159,11 @@ export function HostOrcaUpdateSheet(props: {
         ) : phase === 'downloaded' ? (
           <>
             {versionRow}
-            <RestartImpactList impact={impact} />
+            <HostOrcaRestartImpactList impact={impact} />
             <View style={styles.footer}>
               <SheetPrimaryButton
                 label={
-                  impact?.state === 'ready' && unconfirmableActiveChatCount(impact.impact) > 0
+                  isRestartImpactBlocked(impact)
                     ? t('host.updates.checkAgain', 'Check again')
                     : t('host.updates.restartOrca', 'Restart Orca')
                 }
@@ -271,130 +261,8 @@ function orcaUpdateFailureLine(error: string | null, t: Translate): string {
   }
 }
 
-function RestartImpactList(props: { impact: HostOrcaRestartImpact | null }) {
-  const t = useMobileTranslation()
-  const colors = useMobileColors()
-  const styles = useThemedStyles(stylesSheet)
-  if (!props.impact || props.impact.state === 'loading') {
-    return (
-      <View style={styles.impactLoading}>
-        <ActivityIndicator size="small" color={colors.textSecondary} />
-      </View>
-    )
-  }
-  if (props.impact.state === 'unknown') {
-    return (
-      <Text style={styles.note}>
-        {t(
-          'host.updates.impactUnknown',
-          'Couldn’t check what’s running there. Agents and terminals Orca runs itself will stop.'
-        )}
-      </Text>
-    )
-  }
-  const unconfirmable = unconfirmableActiveChatCount(props.impact.impact)
-  const rows = restartRows(props.impact.impact, t, colors.textPrimary)
-  if (rows.length === 0 && unconfirmable === 0) {
-    return null
-  }
-  const shown = rows.length > RESTART_ROWS_SHOWN ? rows.slice(0, RESTART_ROWS_SHOWN - 1) : rows
-  const more = rows.length - shown.length
-  return (
-    <>
-      {rows.length > 0 ? (
-        <>
-          <SectionHeader title={t('host.updates.willRestart', 'Will restart')} />
-          <ListGroup separatorInset={LIST_LEADING_INSET}>
-            {shown.map((row) => (
-              <ListRow
-                key={row.key}
-                title={row.title}
-                subtitle={row.subtitle}
-                leading={row.leading}
-              />
-            ))}
-            {more > 0 ? (
-              <ListRow
-                key="more"
-                title={t('host.updates.moreRestart', '{{number}} more', { number: more })}
-              />
-            ) : null}
-          </ListGroup>
-        </>
-      ) : null}
-      {unconfirmable > 0 ? (
-        <Text style={styles.note}>
-          {unconfirmable === 1
-            ? t(
-                'host.updates.impactUnconfirmable_one',
-                '{{count}} other active session (such as Quick Chat or a starting chat) would stop on restart. Stop or close it first, then check again.',
-                { count: unconfirmable }
-              )
-            : t(
-                'host.updates.impactUnconfirmable_other',
-                '{{count}} other active sessions (such as Quick Chat or starting chats) would stop on restart. Stop or close them first, then check again.',
-                { count: unconfirmable }
-              )}
-        </Text>
-      ) : null}
-    </>
-  )
-}
-
-type RestartRow = {
-  key: string
-  title: string
-  subtitle?: string
-  leading: ReactNode
-}
-
-function restartRows(
-  impact: RemoteServerUpdateRestartImpact,
-  t: Translate,
-  iconColor: string
-): RestartRow[] {
-  const chats: RestartRow[] = impact.chats.map((chat) => {
-    const agent = chat.agent ? mobileTuiAgentLabel(chat.agent) : null
-    return {
-      key: chat.sessionId,
-      title: chat.title ?? agent ?? t('host.updates.chat', 'Chat'),
-      ...(chat.title && agent ? { subtitle: agent } : {}),
-      leading: chat.agent ? <MobileAgentIcon agentId={chat.agent} size={20} /> : <View />
-    }
-  })
-  // Not restored afterwards, so each is named by its saved host, like the chats above it.
-  const sshTerminals: RestartRow[] = (impact.plainSshTerminals ?? []).map((terminal) => ({
-    key: `ssh:${terminal.targetId}`,
-    title: terminal.label ?? t('host.updates.sshTerminal', 'SSH terminal'),
-    ...(terminal.label ? { subtitle: t('host.updates.sshTerminal', 'SSH terminal') } : {}),
-    leading: <SquareTerminal size={18} color={iconColor} />
-  }))
-  const terminals = impact.terminalPtyIds.length
-  return terminals === 0
-    ? [...chats, ...sshTerminals]
-    : [
-        ...chats,
-        ...sshTerminals,
-        {
-          key: 'terminals',
-          title:
-            terminals === 1
-              ? t('host.updates.terminals_one', '{{count}} terminal', { count: terminals })
-              : t('host.updates.terminals_other', '{{count}} terminals', { count: terminals }),
-          leading: <SquareTerminal size={18} color={iconColor} />
-        }
-      ]
-}
-
 const stylesSheet = themedStyleSheet((colors) => ({
   progress: { alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xl },
   caption: { ...type.footnote, color: colors.textSecondary, fontVariant: ['tabular-nums'] },
-  footer: { marginTop: spacing.xl },
-  impactLoading: { paddingVertical: spacing.lg, alignItems: 'center' },
-  note: {
-    marginTop: spacing.md,
-    paddingHorizontal: spacing.lg,
-    ...type.footnote,
-    color: colors.textSecondary
-  }
+  footer: { marginTop: spacing.xl }
 }))
