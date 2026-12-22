@@ -2,6 +2,22 @@
 
 All notable changes to this custom build of Orca (`fourstring/orca`) are documented in this file.
 
+## [1.4.314-custom.0.8.0] - 2026-12-22
+
+### Features
+
+- **projects**: Support browsing and scanning directories directly on paired remote (`orcad`) hosts when adding Git repositories or plain folders in **Project Settings → Repositories & folders** (enabling single-repo remote projects to be converted into multi-repo projects from disk):
+  - Add shared `probeProjectMemberPath` helper and owner-only `project.probeMemberPath` RPC (preserving WSL Windows-drive Git guards while allowing plain folders, with automatic fallback to `files.browseServerDir` against older remote servers).
+  - Route remote nested-repo folder scanning through `projectGroup.scanNested`, add `RemoteProjectMemberPickerDialog` and `ProjectMembersAddMenu`, and scope duplicate-path checks and `defaultMemberForRepo` `sourceHostId` to the project's host.
+
+### Bug Fixes
+
+- **files**: Fix remote multi-repo workspaces only displaying the first (anchor) sub-repository in the right-sidebar File Explorer instead of the full Task Folder containing all sibling checkouts:
+  - Negotiate the bilateral `files.task-folder-root.v1` capability between desktop/web clients and remote servers (safely falling back to `worktree.path` when either side is older).
+  - Route both unary and streaming (`files.watch`) workspace file RPCs against `taskFolderRoot` for capable clients while preserving existing `mobile.task-folders.v1` behavior.
+  - Add a reactive `useWorkspaceFileRoot` hook (`useSyncExternalStore`) and align File Explorer, Quick Open, chat `@` mentions, tab creation, split-pane landing, editor loading/saves/reloads/watchers/navigation, Markdown preview links, untitled files, and Source Control file opens across sibling checkouts.
+  - _Note_: Requires updating both the desktop client and the remote host's Orca Server so both peers negotiate `files.task-folder-root.v1`.
+
 ## [1.4.314-custom.0.7.1] - 2026-12-20
 
 ### Bug Fixes
