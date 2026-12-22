@@ -1,7 +1,5 @@
 import type { BrowserWindow } from 'electron'
 import type { IpcHandleRegistrar } from '../lazy-ipc-handle-group'
-import fs from 'node:fs/promises'
-import path from 'node:path'
 import type { Store } from '../../persistence/loading-store/store'
 import type { Project, ProjectCreateArgs } from '../../../shared/project/project-types'
 import type { ProjectSecretDeclaration } from '../../../shared/project/project-config-types'
@@ -13,14 +11,13 @@ import {
   type SetProjectSecretBindingInput
 } from '../../credentials/project-secrets/host-project-secret-binding-store'
 import {
-  normalizeGitRemoteUrl,
-  type GitRemoteIdentity
-} from '../../../shared/git/remotes/git-remote-identity'
-import {
   collectAuthorizedMultiRepoStatus,
   type MultiRepoStatusRequest
 } from '../../runtime/workspaces/source-control/task-folder-workspace-status'
-import { runTaskFolderGit } from '../../runtime/workspaces/task-folder/task-folder-git'
+import {
+  probeProjectMemberPath,
+  type ProbedProjectMemberPath
+} from '../../runtime/repositories/probe-project-member-path'
 import {
   commitCompanionMember,
   getCompanionFileDiff,
@@ -79,43 +76,8 @@ export function registerProjectWorkspaceHandlers(
 
   ipc.handle(
     'projects:probeMemberPath',
-    async (
-      _event,
-      args: { path: string }
-    ): Promise<{
-      path: string
-      displayName: string
-      kind: 'git' | 'folder'
-      gitRemoteIdentity?: GitRemoteIdentity
-    }> => {
-      const targetPath = path.resolve(args.path)
-      let kind: 'git' | 'folder' = 'folder'
-      let gitRemoteIdentity: GitRemoteIdentity | undefined
-      try {
-        const gitStat = await fs.lstat(path.join(targetPath, '.git'))
-        if (gitStat.isSymbolicLink() || (!gitStat.isDirectory() && !gitStat.isFile())) {
-          throw new Error('Not a real git marker')
-        }
-        kind = 'git'
-        const remoteUrl = (
-          await runTaskFolderGit(targetPath, ['config', '--get', 'remote.origin.url']).catch(
-            () => ''
-          )
-        ).trim()
-        const canonicalKey = remoteUrl ? normalizeGitRemoteUrl(remoteUrl) : null
-        if (canonicalKey) {
-          gitRemoteIdentity = { canonicalKey, remoteName: 'origin', remoteUrl }
-        }
-      } catch {
-        kind = 'folder'
-      }
-      return {
-        path: targetPath,
-        displayName: path.basename(targetPath) || targetPath,
-        kind,
-        ...(gitRemoteIdentity ? { gitRemoteIdentity } : {})
-      }
-    }
+    (_event, args: { path: string }): Promise<ProbedProjectMemberPath> =>
+      probeProjectMemberPath(args.path)
   )
 
   ipc.handle(

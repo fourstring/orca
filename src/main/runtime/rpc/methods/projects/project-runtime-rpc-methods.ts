@@ -1,10 +1,12 @@
 import { defineMethod } from '../../core'
 import { ownerOnly } from '../bots-caller-gates'
 import { refuseWindowsDriveGitMembers } from '../../../repositories/windows-drive-folder-exemption'
+import { probeProjectMemberPath } from '../../../repositories/probe-project-member-path'
 import { projectRepoResultVisibilityForClient } from '../../workspace-client-views/repo-visibility-projection'
 import { getHostProjectSecretBindingStore } from '../../../../credentials/project-secrets/host-project-secret-binding-store'
 import {
   ProjectList,
+  ProjectProbeMemberPath,
   ProjectReadInlineIcons,
   ProjectHostSetupClone,
   ProjectHostSetupCreate,
@@ -44,6 +46,23 @@ export const PROJECT_RUNTIME_METHODS = [
     params: ProjectReadInlineIcons,
     handler: ({ ids }, { runtime }) =>
       readCatalogIcons([...runtime.listVisibleRepos(), ...runtime.listProjects()], ids)
+  }),
+  defineMethod({
+    name: 'project.probeMemberPath',
+    permission: 'workspace',
+    share: 'not-shared',
+    params: ProjectProbeMemberPath,
+    handler: async (params, context) => {
+      ownerOnly(context, 'Only the host owner can inspect project member paths.')
+      const probed = await probeProjectMemberPath(params.path)
+      if (probed.kind === 'git') {
+        await refuseWindowsDriveGitMembers(
+          [{ kind: 'git', sourcePath: probed.path }],
+          () => undefined
+        )
+      }
+      return probed
+    }
   }),
   defineMethod({
     name: 'project.update',

@@ -274,3 +274,9 @@ export const ProjectList = lazyZodSchema(() =>
 export const ProjectReadInlineIcons = lazyZodSchema(() =>
   z.object({ ids: z.array(z.string().min(1).max(64)).min(1).max(MAX_CATALOG_ICONS_PER_READ) })
 )
+
+export const ProjectProbeMemberPath = lazyZodSchema(() =>
+  z.object({
+    path: requiredString('Missing member path')
+  })
+)
