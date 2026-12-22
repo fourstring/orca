@@ -5,6 +5,7 @@ import { findIndexedFolderWorkspaceOwner } from '@/lib/workspace/ownership/workt
 import { selectFolderWorkspaces } from '@/store/workspaces/catalog/workspace-record-fields'
 import { runtimeEnvironmentIdOrLocalUnlessTwin } from '@/lib/workspace/ownership/worktree-runtime-owner'
 import { buildWorkspaceFileContextForFile } from '@/runtime/files/workspace-file-host-routing'
+import { workspaceFileRoot } from '@/lib/files/search/workspace-file-root'
 import { searchRuntimeFiles } from '@/runtime/files/search/runtime-file-search-client'
 import { readWorktreeFileContent } from '@/runtime/files/reads/runtime-file-read-client'
 import { readRuntimeDirectory } from '@/runtime/files/reads/runtime-directory-read'
@@ -124,8 +125,9 @@ function resolveWorktreeRoot(
 ): string | null {
   const state = useAppStore.getState()
   const worktree = findWorktreeById(state, worktreeId)
-  if (worktree?.path) {
-    return worktree.path
+  const worktreeRoot = workspaceFileRoot(worktree)
+  if (worktreeRoot) {
+    return worktreeRoot
   }
   const folderWorkspace = findIndexedFolderWorkspaceOwner(selectFolderWorkspaces(state), worktreeId)
   if (folderWorkspace?.folderPath) {

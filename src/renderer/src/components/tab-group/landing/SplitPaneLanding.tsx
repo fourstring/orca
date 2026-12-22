@@ -1,4 +1,4 @@
-import { workspaceFileRoot } from '@/lib/files/search/workspace-file-root'
+import { useWorkspaceFileRoot } from '@/lib/files/search/workspace-file-root'
 import { shallow } from '@/store/shallow'
 import { useAppStoreWithHostStatuses } from '@/store/slices/runtime-status/views/use-runtime-status-view'
 import { Fragment, useCallback, useRef, useState } from 'react'
@@ -76,7 +76,7 @@ export function SplitPaneLanding({
       []
     )
   )
-  const worktreePath = workspaceFileRoot(useFileListWorktree(worktreeId))
+  const worktreePath = useWorkspaceFileRoot(useFileListWorktree(worktreeId))
   // Why: paired web clients without host streaming hide these, as the tab bar's + menu does.
   const [browserEnabled, emulatorEnabled] = useAppStoreWithHostStatuses((state, statuses) => {
     const policy = getWorkspaceClientCreationActionPolicy(state, worktreeId, statuses)

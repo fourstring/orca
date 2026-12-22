@@ -3,6 +3,7 @@ import {
   toRuntimeExecutionHostId,
   type ExecutionHostId
 } from '../../../../../shared/execution-host/execution-host'
+import { workspaceFileRoot } from '../search/workspace-file-root'
 import { findRuntimeWorkspaceFileOwner } from '../../../../../shared/file-access/runtime-workspace-file-owner'
 import { folderWorkspaceKey } from '../../../../../shared/workspace/identity/workspace-scope'
 import type { AppState } from '@/store/types'
@@ -47,7 +48,13 @@ export function findWorkspaceFileRoute(
 ): RuntimeWorkspaceFileRoute | null {
   const roots = getIndexedAllWorktrees(selectWorktreesByRepo(state)).flatMap((worktree) =>
     workspaceMatchesExecutionHost(state, worktree.id, executionHostId)
-      ? [{ workspaceId: worktree.id, rootPath: worktree.path, executionHostId }]
+      ? [
+          {
+            workspaceId: worktree.id,
+            rootPath: workspaceFileRoot(worktree) ?? worktree.path,
+            executionHostId
+          }
+        ]
       : []
   )
   for (const workspace of selectFolderWorkspaces(state)) {

@@ -15,6 +15,7 @@ import { translate } from '@/i18n/i18n'
 import { requireRuntimeTargetForFileOwner } from '@/lib/files/access/file-owner-runtime-target'
 import { statRuntimePath } from '@/runtime/files/metadata/runtime-file-metadata-client'
 import { useAppStore } from '@/store/index'
+import { workspaceFileRoot } from '@/lib/files/search/workspace-file-root'
 import { relativePathInsideRoot } from '../../../../../../shared/file-access/cross-platform-path'
 import { beginLinkOpenRequest } from '@/lib/links/link-open-request'
 import { runtimeTargetForOwnerEnvironment } from '@/runtime/rpc/targets/runtime-client-target'
@@ -226,7 +227,8 @@ export async function handleMarkdownPreviewLinkClick({
     return
   }
 
-  const relativePath = relativePathInsideRoot(targetWorktree.path, absolutePath)
+  const targetWorktreeRoot = workspaceFileRoot(targetWorktree) ?? targetWorktree.path
+  const relativePath = relativePathInsideRoot(targetWorktreeRoot, absolutePath)
   if (relativePath === null) {
     return
   }
@@ -247,7 +249,7 @@ export async function handleMarkdownPreviewLinkClick({
                 resolvedSourceRuntimeEnvironmentId
               ),
         worktreeId: targetWorktree.id,
-        worktreePath: targetWorktree.path
+        worktreePath: targetWorktreeRoot
       },
       absolutePath
     )

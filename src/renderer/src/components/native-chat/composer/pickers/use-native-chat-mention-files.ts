@@ -1,4 +1,4 @@
-import { workspaceFileRoot } from '@/lib/files/search/workspace-file-root'
+import { useWorkspaceFileRoot } from '@/lib/files/search/workspace-file-root'
 import { useMemo } from 'react'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import { useRuntimeFileListForWorktree } from '@/components/file-actions/quick-open/quick-open-file-list'
@@ -33,7 +33,7 @@ export function useNativeChatMentionFiles(args: {
       ? (structuredWorktreeId ?? findTerminalTabWorktreeId(tabsByWorktree, terminalTabId))
       : null
   )
-  const worktreePath = workspaceFileRoot(useFileListWorktree(worktreeId))
+  const worktreePath = useWorkspaceFileRoot(useFileListWorktree(worktreeId))
   const history = useQuickOpenHistory(worktreeId, worktreePath)
   const list = useRuntimeFileListForWorktree({
     enabled,

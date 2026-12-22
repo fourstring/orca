@@ -2,6 +2,7 @@ import { toast } from 'sonner'
 import { useAppStore } from '@/store/index'
 import type { ClosedUnsavedFile } from '@/store/slices/worktrees/teardown/removed-workspace-unsaved-files'
 import { getEditorFileOperationContext } from '@/lib/editor/file-operations/editor-file-operation-owner'
+import { workspaceFileRoot } from '@/lib/files/search/workspace-file-root'
 import {
   assertEditorFileOperationCurrent,
   captureEditorFileOperationProvenance
@@ -55,17 +56,18 @@ export async function reopenClosedUnsavedFiles(
       if (!worktree || (ownerHostId && activeHostId && activeHostId !== ownerHostId)) {
         throw new Error('Active workspace owner is ambiguous')
       }
+      const worktreePath = workspaceFileRoot(worktree) ?? worktree.path
       const context = getEditorFileOperationContext(
         state,
         { worktreeId, operationProvenance },
-        worktree.path
+        worktreePath
       )
       const { createUntitledMarkdownFile } = await loadChunkWithRetry(
         () => import('@/lib/editor/file-operations/create-untitled-markdown'),
         { reloadKey: 'closed-unsaved-files-toast', canRecover: () => false }
       )
       const fileInfo = await createUntitledMarkdownFile(
-        worktree.path,
+        worktreePath,
         worktreeId,
         context.connectionId,
         context.target,

@@ -28,6 +28,9 @@ export const TERMINAL_ARTIFACT_CHUNK_RUNTIME_CAPABILITY =
 export const FILE_MOBILE_EXPLORER_MUTATIONS_RUNTIME_CAPABILITY =
   'files.mobile-explorer-mutations.v1' as const
 
+// Why: older hosts resolve paired desktop/web file RPCs against the anchor Git checkout instead of the multi-repo Task Folder root.
+export const FILE_TASK_FOLDER_ROOT_RUNTIME_CAPABILITY = 'files.task-folder-root.v1' as const
+
 export const FILES_RUNTIME_CAPABILITIES = [
   'files.pathsExist',
   'files.hostPathsExist',
@@ -45,5 +48,6 @@ export const FILES_RUNTIME_CAPABILITIES = [
   TERMINAL_ARTIFACT_CHUNK_RUNTIME_CAPABILITY,
   MOBILE_FILE_WRITE_RUNTIME_CAPABILITY,
   MOBILE_FILE_CONTENT_SEARCH_RUNTIME_CAPABILITY,
-  FILE_MOBILE_EXPLORER_MUTATIONS_RUNTIME_CAPABILITY
+  FILE_MOBILE_EXPLORER_MUTATIONS_RUNTIME_CAPABILITY,
+  FILE_TASK_FOLDER_ROOT_RUNTIME_CAPABILITY
 ] as const

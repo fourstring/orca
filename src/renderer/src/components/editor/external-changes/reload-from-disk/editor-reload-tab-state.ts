@@ -135,7 +135,7 @@ export async function readDisk(
   const result = await readRuntimeFileContent({
     target: acquisition ? acquisition.context.target : { kind: 'local' },
     filePath: file.filePath,
-    relativePath: file.relativePath,
+    relativePath: acquisition?.relativePath ?? file.relativePath,
     worktreeId: file.worktreeId,
     connectionId: acquisition?.context.connectionId,
     expectedExternalSshTargetId: file.externalSshTargetId,

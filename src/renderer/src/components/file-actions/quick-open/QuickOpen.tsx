@@ -1,4 +1,4 @@
-import { workspaceFileRoot } from '@/lib/files/search/workspace-file-root'
+import { useWorkspaceFileRoot } from '@/lib/files/search/workspace-file-root'
 import { useQuickOpenInteraction } from './use-quick-open-interaction'
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
@@ -90,7 +90,7 @@ function QuickOpenContent({ visible }: { visible: boolean }): React.JSX.Element 
   const [openError, setOpenError] = useState<string | null>(null)
   const { opening, invalidate, begin } = useQuickOpenInteraction(activeWorktreeId)
   const [selectedPath, setSelectedPath] = useState('')
-  const worktreePath = workspaceFileRoot(activeWorktree)
+  const worktreePath = useWorkspaceFileRoot(activeWorktree)
   const history = useQuickOpenHistory(activeWorktreeId, worktreePath)
   const { files, loading, loadError, truncated, recentError } = useRuntimeFileListForWorktree({
     enabled: visible && !absoluteQuery && !isSymbolMode && !isDeferredSymbolMode,

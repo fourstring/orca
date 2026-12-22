@@ -1,5 +1,6 @@
 import { getConnectionIdForFile } from '@/lib/workspace/ownership/connection-context'
 import type { HttpLinkSourceOwner } from '@/lib/browser/navigation/http-link-routing'
+import { workspaceFileRoot } from '@/lib/files/search/workspace-file-root'
 import { dirname } from '@/lib/path'
 import { findFirstIndexedWorktree } from '@/lib/workspace/ownership/worktree-runtime-owner-index'
 import {
@@ -117,13 +118,9 @@ function findWorktreeForMarkdownPreviewPath(
 
   for (const worktrees of Object.values(worktreesByRepo)) {
     for (const worktree of worktrees) {
-      if (
-        acceptsWorktree(worktree) &&
-        relativePathInsideRoot(worktree.path, absolutePath) !== null
-      ) {
-        const normalizedWorktreePathLength = normalizeMarkdownPreviewAbsolutePath(
-          worktree.path
-        ).length
+      const root = workspaceFileRoot(worktree) ?? worktree.path
+      if (acceptsWorktree(worktree) && relativePathInsideRoot(root, absolutePath) !== null) {
+        const normalizedWorktreePathLength = normalizeMarkdownPreviewAbsolutePath(root).length
         if (normalizedWorktreePathLength > bestMatchLength) {
           bestMatch = worktree
           bestMatchLength = normalizedWorktreePathLength
@@ -141,7 +138,10 @@ export function findMarkdownPreviewTargetWorktree(
   sourceWorktree: Worktree | null,
   sourceOwner: HttpLinkSourceOwner
 ): Worktree | null {
-  if (sourceWorktree && relativePathInsideRoot(sourceWorktree.path, absolutePath) !== null) {
+  const sourceRoot = sourceWorktree
+    ? (workspaceFileRoot(sourceWorktree) ?? sourceWorktree.path)
+    : null
+  if (sourceWorktree && sourceRoot && relativePathInsideRoot(sourceRoot, absolutePath) !== null) {
     return sourceWorktree
   }
   return findWorktreeForMarkdownPreviewPath(worktreesByRepo, absolutePath, (worktree) => {

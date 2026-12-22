@@ -11,6 +11,7 @@ import {
   toRuntimeExecutionHostId,
   toSshExecutionHostId
 } from '../../../../../../shared/execution-host/execution-host'
+import { workspaceFileRoot } from '@/lib/files/search/workspace-file-root'
 import { isGitRepoKind } from '../../../../../../shared/repository/repo-kind'
 import {
   canWatchLocalWindowsWslAliases,
@@ -300,13 +301,15 @@ function resolveWatchTargets(
         continue
       }
       const { worktree, folderWorkspace, connectionId } = rows
+      const resolvedWorktreePath =
+        (worktree ? workspaceFileRoot(worktree) : null) ?? folderWorkspace!.folderPath
       const target = {
         worktreeId: id,
-        worktreePath: worktree?.path ?? folderWorkspace!.folderPath,
+        worktreePath: resolvedWorktreePath,
         connectionId: connectionId ?? undefined,
         runtimeEnvironmentId: owner,
         ...(canWatchLocalWindowsWslAliases({
-          worktreePath: worktree?.path ?? folderWorkspace!.folderPath,
+          worktreePath: resolvedWorktreePath,
           runtimeEnvironmentId: owner,
           ...rows
         })

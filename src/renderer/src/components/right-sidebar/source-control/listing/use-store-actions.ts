@@ -1,3 +1,4 @@
+import { workspaceFileRoot } from '@/lib/files/search/workspace-file-root'
 import { basename, getRelativePathInsideRoot } from '@/lib/path'
 import { detectLanguage } from '../../../../../../shared/editor-language/editor-language-detect'
 import type { AppState } from '@/store/types'
@@ -134,7 +135,7 @@ export function useSourceControlStoreActions() {
       }
       const latest = useAppStore.getState()
       const groupId = latest.activeGroupIdByWorktree[placementWorkspaceId]
-      const root = latest.getKnownWorktreeById(id, executionHostId)?.path ?? null
+      const root = workspaceFileRoot(latest.getKnownWorktreeById(id, executionHostId))
       useAppStore.getState().openFile(
         {
           filePath: path,

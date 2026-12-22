@@ -28,6 +28,7 @@ import {
   BROWSER_CLIENT_HOST_RUNTIME_CAPABILITY,
   BROWSER_CLIENT_PAGE_METADATA_RUNTIME_CAPABILITY
 } from '../../browser/runtime/browser-runtime-capabilities'
+import { FILE_TASK_FOLDER_ROOT_RUNTIME_CAPABILITY } from '../../file-access/files-runtime-capabilities'
 
 // Electron clients can decode client-hosted page placement; becoming a page
 // host still requires the separate authenticated browser-client lease.
@@ -63,5 +64,7 @@ export const ELECTRON_REMOTE_RUNTIME_CLIENT_CAPABILITIES = [
   // The renderer draws an agent's Google setup cards, Connect included.
   GOOGLE_SETUP_CARDS_CLIENT_CAPABILITY,
   // History's Show more counts the rows a host hid, so a chat may list once.
-  AI_VAULT_CHAT_ROWS_CLIENT_CAPABILITY
+  AI_VAULT_CHAT_ROWS_CLIENT_CAPABILITY,
+  // Resolves paired multi-repo file RPCs against worktree.taskFolderRoot.
+  FILE_TASK_FOLDER_ROOT_RUNTIME_CAPABILITY
 ] as const

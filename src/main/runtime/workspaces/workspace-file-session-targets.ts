@@ -1,4 +1,4 @@
-import { isMobileFileCall } from '../rpc/callers/active-call'
+import { shouldUseTaskFolderFileRoot } from '../rpc/callers/active-call'
 import { mobileTaskFileRoot } from '../files/mobile-task-file-root'
 import type { OrcaRuntimeWithResolveBrowserNetworkExecutionHostForWorktree } from '../terminal/launch/terminal-workspace-scope'
 import type { OrcaRuntimeWithTransitionGraphReloadToTerminalState } from '../session-graph/session-graph-authority'
@@ -98,8 +98,8 @@ export abstract class RuntimeWorkspaceFileTargets extends RuntimeMarkdownTabOper
       await this.resolveGitWorktreeSelector(worktreeSelector)
     )
     const { worktree } = target
-    // Phone tabs and the file explorer share paths relative to the task, including sibling checkouts.
-    const root = isMobileFileCall()
+    // Capable mobile, desktop and web file calls resolve paths relative to the Task Folder root.
+    const root = shouldUseTaskFolderFileRoot()
       ? mobileTaskFileRoot(worktree, target.executionHostId)
       : undefined
     if (root) {

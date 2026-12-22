@@ -3,7 +3,7 @@ import { isOrcaSessionId } from '../../../../shared/agent-session/identity/orca-
 import type { RpcCallerIdentity } from './rpc-caller-identity'
 
 type ActiveRpcCall = {
-  mobileFiles: boolean
+  taskFolderFiles: boolean
   caller: RpcCallerIdentity | undefined
   agentSessionId: string | undefined
   /** The desktop installation a paired device's socket declared, when it declared one. */
@@ -18,7 +18,7 @@ export function runWithActiveRpcCaller<T>(
   run: () => T,
   claimedAgentSessionId?: string,
   clientInstanceId?: string,
-  mobileFiles = false
+  taskFolderFiles = false
 ): T {
   // Only this host's CLI can name a chat here; as in the handoff card, other callers act for a person.
   const agentSessionId =
@@ -26,7 +26,7 @@ export function runWithActiveRpcCaller<T>(
       ? claimedAgentSessionId
       : undefined
   return activeCall.run(
-    { caller, agentSessionId, mobileFiles, ...(clientInstanceId ? { clientInstanceId } : {}) },
+    { caller, agentSessionId, taskFolderFiles, ...(clientInstanceId ? { clientInstanceId } : {}) },
     run
   )
 }
@@ -36,8 +36,8 @@ export function getActiveRpcCaller(): RpcCallerIdentity | undefined {
   return activeCall.getStore()?.caller
 }
 
-export function isMobileFileCall(): boolean {
-  return activeCall.getStore()?.mobileFiles === true
+export function shouldUseTaskFolderFileRoot(): boolean {
+  return activeCall.getStore()?.taskFolderFiles === true
 }
 
 export function getActiveRpcClientInstanceId(): string | undefined {

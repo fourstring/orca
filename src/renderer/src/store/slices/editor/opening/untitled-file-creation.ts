@@ -8,6 +8,7 @@ import {
   captureEditorFileOperationProvenance
 } from '@/lib/editor/file-operations/editor-file-operation-provenance'
 import { getEditorFileOperationContext } from '@/lib/editor/file-operations/editor-file-operation-owner'
+import { workspaceFileRoot } from '@/lib/files/search/workspace-file-root'
 import type { UntitledMarkdownFileInfo } from '@/lib/editor/file-operations/create-untitled-markdown'
 import type { RuntimeClientTarget } from '../../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
 import type { EditorFileOperationProvenance } from '@/lib/editor/file-operations/editor-file-operation-provenance'
@@ -53,13 +54,14 @@ export async function createUntitledFileInActiveWorkspace(
       undefined,
       false
     )
+    const worktreePath = workspaceFileRoot(worktree) ?? worktree.path
     const operationContext = getEditorFileOperationContext(
       state,
       { worktreeId, operationProvenance },
-      worktree.path
+      worktreePath
     )
     const fileInfo = await create({
-      worktreePath: worktree.path,
+      worktreePath,
       worktreeId,
       connectionId: operationContext.connectionId,
       target: operationContext.target,

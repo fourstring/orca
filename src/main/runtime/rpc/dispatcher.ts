@@ -1,4 +1,4 @@
-import { MOBILE_TASK_FILE_METHODS } from './server/runtime-rpc-mobile-method-routing'
+import { usesTaskFolderFileRoot } from './methods/files/task-folder-file-methods'
 import { afterRequestWrites } from '../../persistence/request-write-scope'
 import {
   isStreamingMethod,
@@ -166,11 +166,21 @@ export class RpcDispatcher {
       meta,
       reply
     )
+    const streamContext = rpcCallContext(
+      this.runtime,
+      request,
+      options,
+      this.pinnedCallerScope,
+      caller,
+      params
+    )
     try {
-      const result = await method.handler(
-        params,
-        rpcCallContext(this.runtime, request, options, this.pinnedCallerScope, caller, params),
-        emit
+      const result = await runWithActiveRpcCaller(
+        streamContext.caller,
+        () => method.handler(params, streamContext, emit),
+        request.orchestrationCompatibilityEvidence?.agentSessionId,
+        streamContext.deviceSelf?.clientInstanceId(),
+        usesTaskFolderFileRoot(streamContext, request.method)
       )
       recordRuntimeFeatureInteraction(
         this.runtime,
@@ -290,9 +300,7 @@ export class RpcDispatcher {
             ),
           request.orchestrationCompatibilityEvidence?.agentSessionId,
           context.deviceSelf?.clientInstanceId(),
-          context.clientKind === 'mobile' &&
-            context.clientCapabilities?.includes('mobile.task-folders.v1') === true &&
-            MOBILE_TASK_FILE_METHODS.has(request.method)
+          usesTaskFolderFileRoot(context, request.method)
         )
       }
     )

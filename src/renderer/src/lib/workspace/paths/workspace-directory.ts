@@ -1,3 +1,4 @@
+import { workspaceFileRoot } from '@/lib/files/search/workspace-file-root'
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 import type { AppState } from '@/store/types'
 import { findKnownWorktreeById } from '@/store/slices/worktrees/listing/detected-worktree-meta'
@@ -19,6 +20,22 @@ export type WorkspaceDirectories = {
   taskFolderRoot: string | null
 }
 
+function findKnownWorkspace(
+  state: WorkspaceDirectoryState,
+  worktreeId: string,
+  executionHostId?: ExecutionHostId | null
+) {
+  const catalog = {
+    projectGroups: state.projectGroups,
+    repos: state.repos,
+    worktreesByRepo: selectWorktreesByRepo(state),
+    detectedWorktreesByRepo: state.detectedWorktreesByRepo ?? NO_DETECTED_WORKTREES,
+    folderWorkspaces: selectFolderWorkspaces(state),
+    floatingWorkspacePath: state.floatingWorkspacePath
+  }
+  return findKnownWorktreeById(catalog, worktreeId, executionHostId ?? undefined)
+}
+
 /**
  * Where a workspace lives on disk: a catalog worktree, a folder workspace, or the floating
  * workspace, plus its multi-repo Task Folder root when present. `executionHostId` narrows the
@@ -29,15 +46,7 @@ export function resolveWorkspaceDirectories(
   worktreeId: string,
   executionHostId?: ExecutionHostId | null
 ): WorkspaceDirectories | null {
-  const catalog = {
-    projectGroups: state.projectGroups,
-    repos: state.repos,
-    worktreesByRepo: selectWorktreesByRepo(state),
-    detectedWorktreesByRepo: state.detectedWorktreesByRepo ?? NO_DETECTED_WORKTREES,
-    folderWorkspaces: selectFolderWorkspaces(state),
-    floatingWorkspacePath: state.floatingWorkspacePath
-  }
-  const worktree = findKnownWorktreeById(catalog, worktreeId, executionHostId ?? undefined)
+  const worktree = findKnownWorkspace(state, worktreeId, executionHostId)
   if (!worktree?.path) {
     return null
   }
@@ -57,4 +66,16 @@ export function resolveWorkspaceDirectory(
   executionHostId?: ExecutionHostId | null
 ): string | null {
   return resolveWorkspaceDirectories(state, worktreeId, executionHostId)?.worktreePath ?? null
+}
+
+/**
+ * Root directory for workspace file operations (`files.*` RPCs and local explorer/editor reads).
+ * Matches the server's negotiated file root for multi-repo Task Folders on paired hosts.
+ */
+export function resolveWorkspaceFileRoot(
+  state: WorkspaceDirectoryState,
+  worktreeId: string,
+  executionHostId?: ExecutionHostId | null
+): string | null {
+  return workspaceFileRoot(findKnownWorkspace(state, worktreeId, executionHostId))
 }

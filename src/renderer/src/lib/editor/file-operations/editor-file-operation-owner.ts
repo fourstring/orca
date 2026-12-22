@@ -14,7 +14,12 @@ import type { AppState } from '@/store/types'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import { runtimeTargetForOwnerEnvironment } from '@/runtime/rpc/targets/runtime-client-target'
 import type { RuntimeClientTarget } from '../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
-import { resolveWorkspaceDirectory } from '../../workspace/paths/workspace-directory'
+import {
+  resolveWorkspaceDirectory,
+  resolveWorkspaceFileRoot
+} from '../../workspace/paths/workspace-directory'
+import { workspaceFileRoot } from '@/lib/files/search/workspace-file-root'
+import { getRelativePathInsideWorktree } from '@/runtime/files/runtime-file-routing'
 import { getFileConnectionOwnerFromState } from '../../workspace/ownership/connection-owner-resolution'
 import { captureWorktreeOperationGenerationSnapshot } from '../../workspace/ownership/worktree-operation-generation'
 import {
@@ -29,6 +34,17 @@ import {
   selectFolderWorkspaces,
   selectWorktreesByRepo
 } from '@/store/workspaces/catalog/workspace-record-fields'
+
+export function resolveRemoteEditorRelativePath(
+  context: { target: RuntimeClientTarget; worktreePath: string | null } | undefined,
+  filePath: string,
+  fallbackRelativePath: string | undefined
+): string | undefined {
+  if (!context || context.target.kind !== 'environment' || !context.worktreePath) {
+    return fallbackRelativePath
+  }
+  return getRelativePathInsideWorktree(context.worktreePath, filePath) ?? fallbackRelativePath
+}
 
 export function getEditorFileOperationContext(
   ...args: Parameters<typeof getEditorFileReadContext>
@@ -188,7 +204,7 @@ export function acquireEditorFileOperation(
       )
       return folders.length === 1 ? folders[0].folderPath : null
     }
-    const qualified = resolveWorkspaceDirectory(
+    const qualified = resolveWorkspaceFileRoot(
       current,
       captured.worktreeId,
       provenance.generation.route.executionHostId
@@ -204,7 +220,7 @@ export function acquireEditorFileOperation(
         )
       ]
         .filter((row) => row.id === captured.worktreeId)
-        .map((row) => row.path || null)
+        .map((row) => workspaceFileRoot(row) || null)
     )
     return paths.size === 1 ? (paths.values().next().value ?? null) : null
   }
@@ -244,6 +260,11 @@ export function acquireEditorFileOperation(
     file: captured,
     provenance,
     context,
+    relativePath: resolveRemoteEditorRelativePath(
+      context,
+      resource?.filePath ?? captured.filePath,
+      captured.relativePath
+    ),
     mutationContext,
     assertAuthorityCurrent,
     assertCurrent

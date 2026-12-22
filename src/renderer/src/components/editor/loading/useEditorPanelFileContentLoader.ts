@@ -215,7 +215,7 @@ export function useEditorPanelFileContentLoader({
         const readArgs: RuntimeFileReadArgs = {
           target: readTarget,
           filePath,
-          relativePath: restoredOpenFile?.relativePath ?? relativePath,
+          relativePath: acquisition?.relativePath ?? restoredOpenFile?.relativePath ?? relativePath,
           worktreeId,
           connectionId: readConnectionId,
           expectedExternalSshTargetId: restoredOpenFile?.externalSshTargetId,

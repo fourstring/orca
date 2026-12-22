@@ -1,4 +1,4 @@
-import { workspaceFileRoot } from '@/lib/files/search/workspace-file-root'
+import { useWorkspaceFileRoot } from '@/lib/files/search/workspace-file-root'
 import { recomputeOn } from '@/lib/recompute-on'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Input } from '@/components/ui/input'
@@ -108,7 +108,7 @@ function TabBarCreateEntrySession({
   const allowAbsolutePaths = useAppStore(allowAbsolutePathsSelector)
   // Deduplicate using the workspace filesystem; the client platform cannot establish path case sensitivity.
   const worktree = useFileListWorktree(menuOpen ? worktreeId : null)
-  const worktreePath = workspaceFileRoot(worktree)
+  const worktreePath = useWorkspaceFileRoot(worktree)
   const localPlatform = getRendererAppPlatform() === 'win32' ? 'windows' : 'posix'
   const searchEngine = useAppStoreKey(
     'browserDefaultSearchEngine',
