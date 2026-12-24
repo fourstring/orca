@@ -1,9 +1,16 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@/runtime/workspace-layout/commands/layout-apply-send', () => ({
-  sendLayoutApply: () => false
-}))
+vi.mock('@/runtime/rpc/calls/runtime-rpc-call', async (importOriginal) =>
+  (
+    await import('@/runtime/workspace-layout/testing/layout-apply-test-transport.test-fixture')
+  ).runtimeRpcClientWithLayoutApply(await importOriginal())
+)
+vi.mock('@/runtime/workspace-layout/frames/runtime-layout-client', async (importOriginal) =>
+  (
+    await import('@/runtime/workspace-layout/testing/layout-apply-test-transport.test-fixture')
+  ).runtimeLayoutClientWithTestFrames(await importOriginal())
+)
 
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { composeWorktreeId } from '../../../../../shared/worktree/id'
@@ -13,6 +20,10 @@ import {
 } from '../../../../../shared/rpc-contract/inline-chat/inline-chat-rpc-params'
 import { getLargeDiffRenderLimit } from '../../../../../shared/source-control/diff/large-diff-render-limit'
 import { useAppStore } from '@/store/index'
+import {
+  drawTabsFromMain,
+  type TabsDrawnFromMain
+} from '@/store/slices/tabs/tabs-drawn-from-main.test-fixture'
 import { makeOpenFile } from '@/store/slices/editor/types/open-file.test-fixture'
 import { makeWorktree } from '@/store/slices/worktrees/worktree.test-fixture'
 import { useSectionDraftSources } from '@/components/inline-chat/InlineChatSectionDrawer'
@@ -110,7 +121,10 @@ describe('diff selection identity across the editor and floating chat window', (
     })
     publish(headSha)
   })
+  let main: TabsDrawnFromMain | null = null
   afterEach(() => {
+    main?.close()
+    main = null
     cleanup()
     replaceRuntimeEnvironmentRevisions([])
     vi.unstubAllGlobals()
@@ -227,9 +241,12 @@ describe('diff selection identity across the editor and floating chat window', (
   }
 
   const loadedEditor = async (baseline: string, submoduleRoot?: string) => {
+    main?.close()
+    main = await drawTabsFromMain(useAppStore)
     const entry = { path: relativePath, status: 'modified', area: 'unstaged', indexOid } as const
     const row = submoduleRoot ? buildSubmoduleChildEntry(submoduleRoot, entry) : entry
     openUncommittedEntry(useAppStore.getState(), worktreeId, path, row, { preview: false })
+    await main.settle()
     const state = useAppStore.getState()
     const activeFile = state.openFiles.find((item) => item.relativePath === row.path)!
     const viewStateId = focusedInlineChatEditor(state)?.tabId ?? activeFile.id
