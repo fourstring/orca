@@ -3,13 +3,22 @@ import type {
   LspTextDocumentContentChangeEvent
 } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import { applyTextDocumentContentChanges } from './lsp-client-capabilities'
+import {
+  applyCloseWithClientLease,
+  applySaveWithClientLease,
+  evaluateClientLeaseContentSync
+} from './lsp-document-client-lease-settlement'
 import type { TrackedOpenDocument } from './lsp-session-document-tracker'
+
+export { applyCloseWithClientLease, applySaveWithClientLease, evaluateClientLeaseContentSync }
 
 export const DEFAULT_LSP_CLIENT_ID = 'default'
 
 export type LspClientDocumentLease = {
   clientVersion: number
   text: string
+  /** Preserves this client's own submitted text when another client's save updates clean `text`. */
+  submittedText?: string
   dirty: boolean
   seededPlaceholder?: boolean
 }
@@ -41,9 +50,48 @@ export type CloseLeaseMutationResult =
   | { kind: 'restored-survivor'; doc: TrackedOpenDocument; version: number; text: string }
   | { kind: 'closed' }
 
+export type SaveLeaseMutationResult = {
+  bumpedFullSync?: { version: number; text: string }
+  stale?: boolean
+  activeTextDiffers?: boolean
+  ignored?: boolean
+}
+
 export function normalizeLspClientId(clientId: string | undefined): string {
   const trimmed = clientId?.trim()
   return trimmed && trimmed.length > 0 ? trimmed : DEFAULT_LSP_CLIENT_ID
+}
+
+function findLastFullDocumentChangeIndex(
+  changes: readonly LspTextDocumentContentChangeEvent[]
+): number {
+  for (let idx = changes.length - 1; idx >= 0; idx -= 1) {
+    const item = changes[idx]
+    if (item && (!('range' in item) || item.range === undefined)) {
+      return idx
+    }
+  }
+  return -1
+}
+
+export function isStaleSaveForClientLease(
+  lease: LspClientDocumentLease,
+  params: LspSyncDocumentParams
+): boolean {
+  const ownLeaseText = lease.submittedText ?? lease.text
+  const effectiveSavedVersion = params.savedVersion ?? params.version
+  if (effectiveSavedVersion === undefined) {
+    return false
+  }
+  if (effectiveSavedVersion < lease.clientVersion) {
+    return params.text === undefined || params.text !== ownLeaseText
+  }
+  return (
+    params.savedVersion !== undefined &&
+    params.savedVersion === lease.clientVersion &&
+    params.text !== undefined &&
+    params.text !== ownLeaseText
+  )
 }
 
 export function matchesLspClientLeasePrefix(
@@ -54,7 +102,7 @@ export function matchesLspClientLeasePrefix(
   return leaseClientId === normalized || leaseClientId.startsWith(`${normalized}\0`)
 }
 
-function adoptSeededPlaceholderIfRealClient(
+export function adoptSeededPlaceholderIfRealClient(
   doc: TrackedOpenDocument,
   clientId: string,
   transferIntoClient?: boolean
@@ -101,6 +149,7 @@ export function applyOpenWithClientLease(
       isShadowDocument: Boolean(params.isShadowDocument),
       mutationSeq: seq,
       lastSentGeneration: 0,
+      lastSentSeq: 0,
       replayCoveredSeq: 0,
       activeClientId: clientId,
       clientLeases: new Map([
@@ -117,13 +166,31 @@ export function applyOpenWithClientLease(
     (previous.clientLeases.size === 1 && previous.clientLeases.has(clientId))
 
   if (isSoleOwnerReconnect) {
+    const existingLease = previous.clientLeases.get(clientId)
     const targetVersion = params.version ?? previous.version + 1
+    if (
+      rawClientId !== undefined &&
+      previous.lastSentGeneration > 0 &&
+      previous.text === incomingText &&
+      previous.lastSentText === incomingText &&
+      previous.lastSentSeq === previous.mutationSeq &&
+      !existingLease?.dirty &&
+      (targetVersion === previous.version || targetVersion === existingLease?.clientVersion)
+    ) {
+      Object.assign(previous, {
+        filePath: params.filePath,
+        languageId: params.languageId,
+        isShadowDocument: Boolean(params.isShadowDocument),
+        activeClientId: clientId
+      })
+      previous.clientLeases.set(clientId, {
+        clientVersion: targetVersion,
+        text: incomingText,
+        dirty: false
+      })
+      return { doc: previous, seq: previous.mutationSeq, serverAction: 'none' }
+    }
     const needsVersionReset = targetVersion <= previous.version
-    previous.clientLeases.set(clientId, {
-      clientVersion: targetVersion,
-      text: incomingText,
-      dirty: false
-    })
     Object.assign(previous, {
       filePath: params.filePath,
       languageId: params.languageId,
@@ -132,6 +199,11 @@ export function applyOpenWithClientLease(
       isShadowDocument: Boolean(params.isShadowDocument),
       mutationSeq: seq,
       activeClientId: clientId
+    })
+    previous.clientLeases.set(clientId, {
+      clientVersion: targetVersion,
+      text: incomingText,
+      dirty: false
     })
     return {
       doc: previous,
@@ -170,28 +242,64 @@ export function applyChangeWithClientLease(
   }
 
   adoptSeededPlaceholderIfRealClient(existing, clientId, true)
-
   let lease = existing.clientLeases.get(clientId)
-  if (lease && params.version !== undefined && params.version <= lease.clientVersion) {
-    return { duplicate: true }
+  const lastFullIndex = findLastFullDocumentChangeIndex(rawChanges)
+  const incomingFullText =
+    lastFullIndex >= 0
+      ? applyTextDocumentContentChanges('', rawChanges.slice(lastFullIndex))
+      : undefined
+  if (lease && params.version !== undefined) {
+    if (params.version < lease.clientVersion) {
+      return { duplicate: true }
+    }
+    if (params.version === lease.clientVersion) {
+      const ownText = lease.submittedText ?? lease.text
+      const alreadyConverged =
+        incomingFullText !== undefined &&
+        ownText === incomingFullText &&
+        lease.dirty &&
+        existing.activeClientId === clientId &&
+        existing.text === incomingFullText
+      if (incomingFullText === undefined || alreadyConverged) {
+        return { duplicate: true }
+      }
+    }
   }
-
-  const seq = nextSeq()
+  let nextClientVersion: number
+  let nextLeaseText: string
+  let previousLeaseText: string | undefined
   if (!lease) {
-    lease = { clientVersion: 0, text: existing.text, dirty: false }
+    if (incomingFullText === undefined) {
+      return {
+        duplicate: false,
+        doc: undefined,
+        seq: existing.mutationSeq,
+        version: params.version ?? 1,
+        contentChanges: []
+      }
+    }
+    nextClientVersion = params.version ?? 1
+    nextLeaseText = incomingFullText
+    lease = { clientVersion: nextClientVersion, text: nextLeaseText, dirty: true }
     existing.clientLeases.set(clientId, lease)
+  } else {
+    previousLeaseText = lease.submittedText ?? lease.text
+    nextClientVersion = params.version ?? lease.clientVersion + 1
+    nextLeaseText =
+      incomingFullText ?? applyTextDocumentContentChanges(previousLeaseText, rawChanges)
+    lease.clientVersion = nextClientVersion
+    lease.text = nextLeaseText
+    delete lease.submittedText
+    lease.dirty = true
   }
-
-  const previousLeaseText = lease.text
-  const nextClientVersion = params.version ?? lease.clientVersion + 1
-  const nextLeaseText = applyTextDocumentContentChanges(previousLeaseText, rawChanges)
-  lease.clientVersion = nextClientVersion
-  lease.text = nextLeaseText
-  lease.dirty = true
+  const seq = nextSeq()
 
   const isSoleClient = existing.clientLeases.size === 1 && existing.activeClientId === clientId
   const canForwardIncremental =
-    existing.activeClientId === clientId && existing.text === previousLeaseText
+    incomingFullText === undefined &&
+    previousLeaseText !== undefined &&
+    existing.activeClientId === clientId &&
+    existing.text === previousLeaseText
 
   const nextServerVersion =
     isSoleClient && (params.version === undefined || params.version > existing.version)
@@ -203,7 +311,6 @@ export function applyChangeWithClientLease(
   existing.version = nextServerVersion
   existing.text = nextLeaseText
   existing.mutationSeq = seq
-
   return {
     duplicate: false,
     doc: existing,
@@ -211,117 +318,4 @@ export function applyChangeWithClientLease(
     version: nextServerVersion,
     contentChanges: serverChanges
   }
-}
-
-export type SaveLeaseMutationResult = {
-  bumpedFullSync?: { version: number; text: string }
-  stale?: boolean
-  activeTextDiffers?: boolean
-}
-
-export function applySaveWithClientLease(
-  documents: Map<string, TrackedOpenDocument>,
-  params: LspSyncDocumentParams,
-  rawClientId: string | undefined,
-  nextSeq: () => number
-): SaveLeaseMutationResult {
-  const clientId = normalizeLspClientId(rawClientId)
-  const existing = documents.get(params.documentUri)
-  if (!existing) {
-    return {}
-  }
-  adoptSeededPlaceholderIfRealClient(existing, clientId)
-  const lease = existing.clientLeases.get(clientId)
-  const effectiveSavedVersion = params.savedVersion ?? params.version
-  const isStaleForClientLease = Boolean(
-    lease &&
-    effectiveSavedVersion !== undefined &&
-    effectiveSavedVersion < lease.clientVersion &&
-    (params.text === undefined || params.text !== lease.text)
-  )
-  if (lease && !isStaleForClientLease) {
-    if (params.text !== undefined) {
-      lease.text = params.text
-    }
-    lease.dirty = false
-  }
-  if (params.text === undefined) {
-    return isStaleForClientLease ? { stale: true } : {}
-  }
-  for (const [otherId, otherLease] of existing.clientLeases) {
-    if (otherId !== clientId && !otherLease.dirty) {
-      otherLease.text = params.text
-    }
-  }
-  const activeLease = existing.clientLeases.get(existing.activeClientId)
-  if (!isStaleForClientLease && (existing.activeClientId === clientId || !activeLease?.dirty)) {
-    const changed = existing.text !== params.text
-    existing.activeClientId = clientId
-    existing.text = params.text
-    existing.mutationSeq = nextSeq()
-    if (changed) {
-      existing.version += 1
-      return { bumpedFullSync: { version: existing.version, text: existing.text } }
-    }
-    return {}
-  }
-  return {
-    stale: isStaleForClientLease,
-    activeTextDiffers: existing.text !== params.text
-  }
-}
-
-export function applyCloseWithClientLease(
-  documents: Map<string, TrackedOpenDocument>,
-  documentUri: string,
-  rawClientId: string | undefined,
-  nextSeq: () => number
-): CloseLeaseMutationResult {
-  const existing = documents.get(documentUri)
-  if (!existing) {
-    return { kind: 'noop' }
-  }
-  if (rawClientId === undefined && existing.clientLeases.size <= 1) {
-    documents.delete(documentUri)
-    return { kind: 'closed' }
-  }
-  const clientId = normalizeLspClientId(rawClientId)
-  const adoptedSeed = adoptSeededPlaceholderIfRealClient(existing, clientId)
-  const deletedOwn = existing.clientLeases.delete(clientId)
-  if (!deletedOwn && !adoptedSeed) {
-    return { kind: 'noop' }
-  }
-  if (existing.clientLeases.size === 0) {
-    documents.delete(documentUri)
-    return { kind: 'closed' }
-  }
-
-  let nextClientId = existing.activeClientId
-  let nextLease = existing.clientLeases.get(nextClientId)
-  if (!nextLease) {
-    for (const [candidateId, candidateLease] of existing.clientLeases) {
-      nextClientId = candidateId
-      nextLease = candidateLease
-      if (candidateLease.dirty) {
-        break
-      }
-    }
-  }
-  if (!nextLease) {
-    documents.delete(documentUri)
-    return { kind: 'closed' }
-  }
-  existing.activeClientId = nextClientId
-  if (existing.text !== nextLease.text) {
-    existing.version += 1
-    existing.text = nextLease.text
-    existing.mutationSeq = nextSeq()
-    return {
-      kind: 'restored-survivor',
-      doc: existing,
-      version: existing.version,
-      text: existing.text
-    }
-  }
-  return { kind: 'retained' }
 }

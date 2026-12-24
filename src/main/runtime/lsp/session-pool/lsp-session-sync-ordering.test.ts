@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { LspSyncDocumentParams } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import { parseLspDocumentStamp } from '../../../../shared/lsp/lsp-document-stamp'
+import type {
+  LspServerPushEvent,
+  LspSyncDocumentParams
+} from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import { LspDescriptorRegistry } from '../descriptor-registry/lsp-descriptor-registry'
 import { isPlainObjectRecord } from '../process-launch/lsp-file-uri-codec'
 import { LspSessionDocumentTracker } from './lsp-session-document-tracker'
@@ -636,5 +640,253 @@ describe('LspSessionSupervisor FIFO sync ordering & authoritative client version
     expect(sent.slice(sentBeforeWin2)).toEqual([
       { method: 'textDocument/didSave', params: { textDocument: { uri } } }
     ])
+  })
+
+  it('prevents same-process close/reopen version collisions, preserves pure-push diagnostics across same-text continuity replay, advances lease version on same-text save, and deduplicates superseded awaiters', async () => {
+    vi.useFakeTimers()
+    const harness = createInMemoryLspHarness()
+    const supervisor = new LspSessionSupervisor({
+      registry: new LspDescriptorRegistry([TS_DESCRIPTOR]),
+      spawner: harness.spawner,
+      probeFs: { exists: async () => false, readDirNames: async () => [] }
+    })
+    const diags: Extract<LspServerPushEvent, { type: 'diagnostics' }>[] = []
+    supervisor.subscribeEvents((ev) => {
+      if (ev.type === 'diagnostics') {
+        diags.push(ev)
+      }
+    })
+
+    const collideScope = {
+      executionHostId: 'local' as const,
+      worktree: '/workspace/r2',
+      filePath: '/workspace/r2/collide.ts',
+      documentUri: 'file:///workspace/r2/collide.ts',
+      languageId: 'typescript'
+    }
+    const openA = await supervisor.syncDocument({
+      ...collideScope,
+      clientId: 'conn-1\0win-a',
+      syncKind: 'open',
+      version: 1,
+      text: 'export const a = 1;'
+    })
+    const stampA = openA.sessionReceipts![0]!.documentStamp!
+    expect(parseLspDocumentStamp(stampA)?.serviceGeneration).toBe(
+      openA.sessionReceipts![0]!.serviceGeneration
+    )
+    await supervisor.syncDocument({ ...collideScope, clientId: 'conn-1\0win-a', syncKind: 'close' })
+
+    // Reopen same URI in same process with DIFFERENT text at client version 1 -> server didOpen bumps past 1,
+    // and late v1 / unversioned diagnostics from prior open MUST omit documentStamp!
+    const openB = await supervisor.syncDocument({
+      ...collideScope,
+      clientId: 'conn-1\0win-a',
+      syncKind: 'open',
+      version: 1,
+      text: 'export const b = 2;'
+    })
+    const stampB = openB.sessionReceipts![0]!.documentStamp!
+    expect(stampB).not.toBe(stampA)
+    const server = harness.instances[0]!
+    const didOpens = server.receivedNotifications.filter((n) => n.method === 'textDocument/didOpen')
+    expect(didOpens[1]?.params).toMatchObject({
+      textDocument: { uri: collideScope.documentUri, version: 2, text: 'export const b = 2;' }
+    })
+    const diagRange = { start: { line: 0, character: 0 }, end: { line: 0, character: 5 } }
+    server.serverChannel.sendNotification('textDocument/publishDiagnostics', {
+      uri: collideScope.documentUri,
+      version: 1,
+      diagnostics: [{ range: diagRange, severity: 1, message: 'late-from-A' }]
+    })
+    server.serverChannel.sendNotification('textDocument/publishDiagnostics', {
+      uri: collideScope.documentUri,
+      diagnostics: [{ range: diagRange, severity: 1, message: 'ambiguous-unversioned' }]
+    })
+    server.serverChannel.sendNotification('textDocument/publishDiagnostics', {
+      uri: collideScope.documentUri,
+      version: 2,
+      diagnostics: [{ range: diagRange, severity: 1, message: 'valid-for-B' }]
+    })
+    await vi.waitFor(() => expect(diags).toHaveLength(3))
+    expect(diags[0]?.documentStamp).toBeUndefined()
+    expect(diags[1]?.documentStamp).toBeUndefined()
+    expect(diags[2]?.documentStamp).toBe(stampB)
+
+    // Same-text continuity replay on a pure-push document MUST NOT reset/suppress unversioned diagnostics,
+    // and same-text save(v2) advances confirmedClientVersion to 2 while rejecting unleased saves.
+    const pushScope = {
+      ...collideScope,
+      filePath: '/workspace/r2/push.ts',
+      documentUri: 'file:///workspace/r2/push.ts'
+    }
+    const pushOpen1 = await supervisor.syncDocument({
+      ...pushScope,
+      clientId: 'conn-1\0win-a',
+      syncKind: 'open',
+      version: 1,
+      text: 'export const purePush = 1;'
+    })
+    const pushStamp = pushOpen1.sessionReceipts![0]!.documentStamp!
+    const replayOpen = await supervisor.syncDocument({
+      ...pushScope,
+      clientId: 'conn-1\0win-a',
+      syncKind: 'open',
+      version: 1,
+      text: 'export const purePush = 1;'
+    })
+    expect(replayOpen.sessionReceipts?.[0]?.documentStamp).toBe(pushStamp)
+    server.serverChannel.sendNotification('textDocument/publishDiagnostics', {
+      uri: pushScope.documentUri,
+      diagnostics: [{ range: diagRange, severity: 2, message: 'still-attributed' }]
+    })
+    await vi.waitFor(() => expect(diags).toHaveLength(4))
+    expect(diags[3]?.documentStamp).toBe(pushStamp)
+
+    const savedV2 = await supervisor.syncDocument({
+      ...pushScope,
+      clientId: 'conn-1\0win-a',
+      syncKind: 'save',
+      version: 2,
+      savedVersion: 2,
+      text: 'export const purePush = 1;'
+    })
+    expect(savedV2.sessionReceipts?.[0]).toMatchObject({
+      synced: true,
+      confirmedClientVersion: 2,
+      documentStamp: pushStamp
+    })
+    const unleasedSave = await supervisor.syncDocument({
+      ...pushScope,
+      clientId: 'conn-1\0unleased',
+      syncKind: 'save',
+      version: 2,
+      savedVersion: 2,
+      text: 'export const purePush = 1;'
+    })
+    expect(unleasedSave.sessionReceipts?.[0]?.synced).toBe(false)
+
+    // Superseded await for the same (clientId, documentUri) settles immediately without cancelling another client's waiter.
+    const waitA1 = supervisor.syncDocument({
+      ...pushScope,
+      clientId: 'conn-1\0win-a',
+      syncKind: 'await',
+      expectedVersion: 99,
+      timeoutMs: 10_000
+    })
+    let bSettled = false
+    const waitB = supervisor
+      .syncDocument({
+        ...pushScope,
+        clientId: 'conn-1\0win-b',
+        syncKind: 'await',
+        expectedVersion: 99,
+        timeoutMs: 10_000
+      })
+      .then((res) => {
+        bSettled = true
+        return res
+      })
+    const waitA2 = supervisor.syncDocument({
+      ...pushScope,
+      clientId: 'conn-1\0win-a',
+      syncKind: 'await',
+      expectedVersion: 100,
+      timeoutMs: 10_000
+    })
+    await expect(waitA1).resolves.toMatchObject({ awaitStatus: 'settled' })
+    expect(bSettled).toBe(false)
+    await supervisor.syncDocument({ ...pushScope, clientId: 'conn-1\0win-a', syncKind: 'close' })
+    await expect(waitA2).resolves.toMatchObject({ awaitStatus: 'settled' })
+    await supervisor.releaseClientLeases('conn-1\0win-b')
+    await expect(waitB).resolves.toMatchObject({ awaitStatus: 'settled' })
+
+    // r6: Synthetic low-version open(1,'ab!') ignores late stale save(1,'ab'), preserves 'ab!' base for v3 range '?',
+    // and heals same-version full-text convergence ('a?b!'@3) even if a diverged base had occupied v3.
+    const r6Scope = {
+      ...collideScope,
+      filePath: '/workspace/r2/r6-synthetic.ts',
+      documentUri: 'file:///workspace/r2/r6-synthetic.ts'
+    }
+    await supervisor.syncDocument({
+      ...r6Scope,
+      clientId: 'conn-1\0win-r6',
+      syncKind: 'open',
+      version: 1,
+      text: 'ab!'
+    })
+    await supervisor.syncDocument({
+      ...r6Scope,
+      clientId: 'conn-1\0win-r6',
+      syncKind: 'save',
+      version: 1,
+      savedVersion: 1,
+      text: 'ab'
+    })
+    const rangeV3 = await supervisor.syncDocument({
+      ...r6Scope,
+      clientId: 'conn-1\0win-r6',
+      syncKind: 'change',
+      version: 3,
+      contentChanges: [
+        { range: { start: { line: 0, character: 1 }, end: { line: 0, character: 1 } }, text: '?' }
+      ]
+    })
+    expect(rangeV3.sessionReceipts?.[0]).toMatchObject({ synced: true, confirmedClientVersion: 3 })
+    const wrongProbe = await supervisor.syncDocument({
+      ...r6Scope,
+      clientId: 'conn-1\0win-r6-wrong',
+      syncKind: 'open',
+      version: 1,
+      text: 'a?b'
+    })
+    expect(wrongProbe.sessionReceipts?.[0]?.synced).toBe(false)
+    const rightProbe = await supervisor.syncDocument({
+      ...r6Scope,
+      clientId: 'conn-1\0win-r6-right',
+      syncKind: 'open',
+      version: 1,
+      text: 'a?b!'
+    })
+    expect(rightProbe.sessionReceipts?.[0]).toMatchObject({
+      synced: true,
+      confirmedClientVersion: 1
+    })
+
+    const healScope = {
+      ...collideScope,
+      filePath: '/workspace/r2/r6-heal.ts',
+      documentUri: 'file:///workspace/r2/r6-heal.ts'
+    }
+    await supervisor.syncDocument({
+      ...healScope,
+      clientId: 'conn-1\0win-r6',
+      syncKind: 'open',
+      version: 1,
+      text: 'ab'
+    })
+    await supervisor.syncDocument({
+      ...healScope,
+      clientId: 'conn-1\0win-r6',
+      syncKind: 'change',
+      version: 3,
+      contentChanges: [
+        { range: { start: { line: 0, character: 1 }, end: { line: 0, character: 1 } }, text: '?' }
+      ]
+    })
+    const healed = await supervisor.syncDocument({
+      ...healScope,
+      clientId: 'conn-1\0win-r6',
+      syncKind: 'change',
+      version: 3,
+      contentChanges: [{ text: 'a?b!' }]
+    })
+    expect(healed.sessionReceipts?.[0]).toMatchObject({ synced: true, confirmedClientVersion: 3 })
+    expect(server.receivedNotifications.at(-1)).toMatchObject({
+      method: 'textDocument/didChange',
+      params: { contentChanges: [{ text: 'a?b!' }] }
+    })
+
+    await supervisor.dispose()
   })
 })

@@ -222,7 +222,7 @@ export async function buildAndStartPooledSession(params: {
   if (effectiveSessionKey !== sessionKey) {
     const existingEffective = sessions.get(effectiveSessionKey)
     if (existingEffective && existingEffective.lifecycleState !== 'stopped') {
-      await existingEffective.ensureReady()
+      void existingEffective.ensureReady().catch(() => undefined)
       return existingEffective
     }
     const inflightEffective = params.inflightCreations.get(effectiveSessionKey)
@@ -267,25 +267,28 @@ export async function buildAndStartPooledSession(params: {
   const raced = sessions.get(effectiveSessionKey)
   if (raced && raced !== session && raced.lifecycleState !== 'stopped') {
     await session.stop()
-    await raced.ensureReady()
+    void raced.ensureReady().catch(() => undefined)
     return raced
   }
   sessions.set(effectiveSessionKey, session)
-  try {
-    await session.ensureReady()
-    if (params.isDisposed()) {
-      sessions.delete(effectiveSessionKey)
-      await session.stop()
-      throw new Error('LSP session pool is disposed')
+  const ready = session.ensureReady()
+  ready.then(
+    () => {
+      if (params.isDisposed()) {
+        if (sessions.get(effectiveSessionKey) === session) {
+          sessions.delete(effectiveSessionKey)
+        }
+        void session.stop()
+      }
+    },
+    () => {
+      if (
+        sessions.get(effectiveSessionKey) === session &&
+        (params.isDisposed() || session.lifecycleState === 'stopped')
+      ) {
+        sessions.delete(effectiveSessionKey)
+      }
     }
-    return session
-  } catch (error) {
-    if (
-      sessions.get(effectiveSessionKey) === session &&
-      (params.isDisposed() || session.lifecycleState === 'stopped')
-    ) {
-      sessions.delete(effectiveSessionKey)
-    }
-    throw error
-  }
+  )
+  return session
 }

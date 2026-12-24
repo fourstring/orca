@@ -8,6 +8,7 @@ import {
   applyOpenWithClientLease,
   applySaveWithClientLease,
   DEFAULT_LSP_CLIENT_ID,
+  evaluateClientLeaseContentSync,
   type CloseLeaseMutationResult,
   type LspClientDocumentLease,
   type SaveLeaseMutationResult,
@@ -19,6 +20,13 @@ import {
   dispatchTrackedDocumentSync,
   type LspDocumentCloseDispatchHooks
 } from './lsp-document-sync-dispatch'
+import {
+  attributeDiagnosticsPushForDocument,
+  type ClosedGenerationDocumentHistory,
+  matchesDeliveredDocumentStamp,
+  recordClosedDocumentGenerationHistory,
+  recordDeliveredDocumentState
+} from './lsp-document-stamp-ledger'
 
 export class LspDocumentSyncQueue {
   private readonly tails = new Map<string, Promise<void>>()
@@ -50,6 +58,17 @@ export type TrackedOpenDocument = {
   isShadowDocument: boolean
   mutationSeq: number
   lastSentGeneration: number
+  lastSentSeq: number
+  lastSentText?: string
+  lastSentStamp?: string
+  lastDeliveredClientId?: string
+  serverVersionOffsetInGen?: number
+  maxWireVersionInGen?: number
+  minValidWireVersionInGen?: number
+  sentStampsByServerVersion?: Map<number, string>
+  collidedServerVersions?: Set<number>
+  hadAmbiguousResetOrSwitchInGen?: boolean
+  hadTextMutationInGen?: boolean
   replayCoveredSeq: number
   activeClientId: string
   clientLeases: Map<string, LspClientDocumentLease>
@@ -57,6 +76,11 @@ export type TrackedOpenDocument = {
 
 export class LspSessionDocumentTracker {
   private readonly documents = new Map<string, TrackedOpenDocument>()
+  private readonly closedHistoryByUri = new Map<string, ClosedGenerationDocumentHistory>()
+  private readonly evictedClosedFloorByUri = new Map<
+    string,
+    { gen: number; maxServerVersion: number }
+  >()
   private nextMutationSeq = 0
 
   private allocateSeq = (): number => ++this.nextMutationSeq
@@ -76,6 +100,48 @@ export class LspSessionDocumentTracker {
   hasOpenDocument(documentUri: string, includeShadow: boolean = true): boolean {
     const doc = this.documents.get(documentUri)
     return doc ? includeShadow || !doc.isShadowDocument : false
+  }
+
+  evaluateClientSync(
+    documentUri: string,
+    clientId: string | undefined,
+    currentGeneration: number,
+    isLive: boolean
+  ): { synced: boolean; confirmedClientVersion?: number; documentStamp?: string } {
+    return evaluateClientLeaseContentSync({
+      doc: this.documents.get(documentUri),
+      rawClientId: clientId,
+      currentGeneration,
+      isLive
+    })
+  }
+
+  attributeDiagnosticsPush(
+    documentUri: string,
+    currentGeneration: number,
+    lspVersion: number | undefined
+  ): { serviceGeneration?: number; documentStamp?: string } {
+    return attributeDiagnosticsPushForDocument(
+      this.documents.get(documentUri),
+      currentGeneration,
+      lspVersion
+    )
+  }
+
+  matchesExpectedStamp(params: {
+    documentUri: string
+    currentGeneration: number
+    isLive: boolean
+    expectedGeneration: number
+    expectedStamp: string
+  }): boolean {
+    return matchesDeliveredDocumentStamp({
+      doc: this.documents.get(params.documentUri),
+      currentGeneration: params.currentGeneration,
+      isLive: params.isLive,
+      expectedGeneration: params.expectedGeneration,
+      expectedStamp: params.expectedStamp
+    })
   }
 
   listDocumentLeaseTargetsForClient(
@@ -98,7 +164,16 @@ export class LspSessionDocumentTracker {
       text: doc.text,
       ...(doc.isShadowDocument ? { isShadowDocument: true } : {}),
       activeClientId: doc.activeClientId,
-      clientLeases: [...doc.clientLeases.entries()].map(([id, lease]) => [id, { ...lease }])
+      clientLeases: [...doc.clientLeases.entries()].map(([id, lease]) => [
+        id,
+        {
+          clientVersion: lease.clientVersion,
+          text: lease.text,
+          dirty: lease.dirty,
+          ...(lease.submittedText !== undefined ? { submittedText: lease.submittedText } : {}),
+          ...(lease.seededPlaceholder ? { seededPlaceholder: true } : {})
+        }
+      ])
     }))
   }
 
@@ -122,6 +197,7 @@ export class LspSessionDocumentTracker {
           isShadowDocument: Boolean(item.isShadowDocument),
           mutationSeq: seq,
           lastSentGeneration: 0,
+          lastSentSeq: 0,
           replayCoveredSeq: 0,
           activeClientId,
           clientLeases
@@ -169,11 +245,38 @@ export class LspSessionDocumentTracker {
   }
 
   recordClose(documentUri: string, clientId?: string): CloseLeaseMutationResult {
-    return applyCloseWithClientLease(this.documents, documentUri, clientId, this.allocateSeq)
+    const existing = this.documents.get(documentUri)
+    const res = applyCloseWithClientLease(this.documents, documentUri, clientId, this.allocateSeq)
+    if (res.kind === 'closed' && existing) {
+      recordClosedDocumentGenerationHistory(
+        this.closedHistoryByUri,
+        existing,
+        this.evictedClosedFloorByUri
+      )
+    }
+    return res
+  }
+
+  getClosedGenerationHistory(
+    documentUri: string,
+    generation: number
+  ): ClosedGenerationDocumentHistory | undefined {
+    const entry = this.closedHistoryByUri.get(documentUri)
+    return entry?.gen === generation ? entry : undefined
+  }
+
+  getEvictedClosedVersionFloor(documentUri: string, generation: number): number | undefined {
+    const floor = this.evictedClosedFloorByUri.get(documentUri)
+    return floor?.gen === generation ? floor.maxServerVersion : undefined
   }
 
   replayAllOpen(generation: number, send: (method: string, lspParams: unknown) => void): void {
+    this.closedHistoryByUri.clear()
+    this.evictedClosedFloorByUri.clear()
     for (const doc of this.documents.values()) {
+      doc.serverVersionOffsetInGen = 0
+      doc.maxWireVersionInGen = undefined
+      doc.minValidWireVersionInGen = doc.version
       send('textDocument/didOpen', {
         textDocument: {
           uri: doc.documentUri,
@@ -182,7 +285,12 @@ export class LspSessionDocumentTracker {
           text: doc.text
         }
       })
-      doc.lastSentGeneration = generation
+      recordDeliveredDocumentState(doc, {
+        gen: generation,
+        serverVersion: doc.version,
+        text: doc.text,
+        activeClientId: doc.activeClientId
+      })
       doc.replayCoveredSeq = doc.mutationSeq
     }
   }

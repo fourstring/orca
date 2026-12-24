@@ -146,6 +146,7 @@ export type LspManagedSessionConfig = {
   onDocumentClosed?: (sessionKey: string, documentUri: string) => void
   onSessionStopping?: (session: LspManagedSession) => void
   onSessionCrashed?: (sessionKey: string) => void
+  onDocumentSyncProgress?: (sessionKey: string, documentUri: string) => void
   onWatchedFilesGlobsChanged: (
     globs: readonly string[],
     watchers: readonly LspWatchedFileSpec[]
@@ -176,6 +177,7 @@ export type LspSessionPoolHooks = {
   onDocumentClosed?: (sessionKey: string, documentUri: string) => void
   onSessionStopping?: (session: LspManagedSession) => void
   onSessionCrashed?: (sessionKey: string) => void
+  onDocumentSyncProgress?: (sessionKey: string, documentUri: string) => void
 }
 
 export type LspSessionPoolSettings = {

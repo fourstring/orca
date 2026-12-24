@@ -232,7 +232,7 @@ export class LspSessionPool {
       return null
     }
     try {
-      return await awaitWithAbort(
+      const created = await awaitWithAbort(
         this.createPooledSession(sessionKey, hostId, normalizedRoot, descriptor, {
           filePath,
           workspaceRoot,
@@ -240,6 +240,11 @@ export class LspSessionPool {
         }),
         options.signal
       )
+      if (options.waitForExistingReady !== false) {
+        await created.ensureReady(options.signal)
+        this.assertNotDisposed()
+      }
+      return created
     } catch (error) {
       const failed = this.sessions.get(sessionKey)
       if (options.waitForExistingReady === false && failed && !this.disposed) {

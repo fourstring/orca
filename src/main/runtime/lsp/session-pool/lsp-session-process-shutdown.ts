@@ -1,5 +1,6 @@
 import type { LspServerDescriptor } from '../../../../shared/lsp/server-descriptors/lsp-server-descriptor'
 import type {
+  LspServerDocumentSyncReceipt,
   LspSessionLifecycleState,
   LspSessionStatusSnapshot,
   LspWorkDoneProgressPayload
@@ -221,6 +222,7 @@ export function buildLspSessionStatusSnapshot(params: {
   caps: LspSessionCapabilityState
   errorMessage: string | null
   restartCount: number
+  serviceGeneration?: number
   trustedWorkspace: boolean
 }): LspSessionStatusSnapshot {
   let latestProgress: LspWorkDoneProgressPayload | null = null
@@ -248,6 +250,31 @@ export function buildLspSessionStatusSnapshot(params: {
     progress: latestProgress,
     errorMessage: params.errorMessage,
     restartCount: params.restartCount,
+    ...(params.serviceGeneration !== undefined
+      ? { serviceGeneration: params.serviceGeneration }
+      : {}),
     trustedWorkspace: params.trustedWorkspace
+  }
+}
+
+export function buildLspClientDocumentSyncReceipt(params: {
+  sessionKey: string
+  serverId: string
+  serviceGeneration: number
+  state: LspSessionLifecycleState
+  verdict: { synced: boolean; confirmedClientVersion?: number; documentStamp?: string }
+  snapshot?: LspSessionStatusSnapshot
+}): LspServerDocumentSyncReceipt {
+  return {
+    sessionKey: params.sessionKey,
+    serverId: params.serverId,
+    serviceGeneration: params.serviceGeneration,
+    state: params.state,
+    synced: params.verdict.synced,
+    ...(params.verdict.confirmedClientVersion !== undefined
+      ? { confirmedClientVersion: params.verdict.confirmedClientVersion }
+      : {}),
+    ...(params.verdict.documentStamp ? { documentStamp: params.verdict.documentStamp } : {}),
+    ...(params.snapshot ? { session: params.snapshot } : {})
   }
 }

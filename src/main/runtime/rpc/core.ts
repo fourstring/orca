@@ -131,6 +131,8 @@ export type RpcRequest = {
   expectedRuntimeSource?: unknown
   // Phone-supplied runtime target; validate at its point of use.
   executionHost?: unknown
+  // Relayed guarded-terminal runtime expectation; verified on the live downstream socket.
+  expectedRelayedRuntimeId?: unknown
   // Untrusted: the binary channel this stream's frames ride (runtime-binary-channel.ts).
   binaryChannel?: unknown
   binaryChannelCapabilities?: unknown

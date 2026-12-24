@@ -2,86 +2,13 @@ import { z } from 'zod'
 import type { LspDiffSnapshotStrategy } from '../../lsp/server-descriptors/lsp-server-descriptor'
 import { lazyZodSchema } from '../../schema/lazy-zod-schema'
 import {
-  LspAnnotatedTextEditSchema,
-  LspChangeAnnotationSchema,
-  LspCreateFileSchema,
-  LspDeleteFileSchema,
-  LspDocumentChangeSchema,
-  LspOptionalVersionedTextDocumentIdentifierSchema,
-  LspPositionSchema,
-  LspRangeSchema,
-  LspRenameFileSchema,
   LspTextDocumentContentChangeEventSchema,
-  LspTextDocumentEditSchema,
-  LspTextEditSchema,
   LspWorkspaceEditSchema,
   type JsonRpcErrorObject,
-  type JsonRpcId,
-  type JsonRpcMessage,
-  type JsonRpcNotificationMessage,
-  type JsonRpcRequestMessage,
-  type JsonRpcResponseMessage,
-  type LspAnnotatedTextEdit,
-  type LspChangeAnnotation,
-  type LspCreateFile,
-  type LspDeleteFile,
-  type LspDiagnostic,
-  type LspDiagnosticRelatedInformation,
-  type LspDiagnosticSeverity,
-  type LspDiagnosticTag,
-  type LspDocumentChange,
-  type LspLocation,
-  type LspLocationLink,
-  type LspOptionalVersionedTextDocumentIdentifier,
-  type LspPosition,
-  type LspRange,
-  type LspRenameFile,
-  type LspTextDocumentContentChangeEvent,
-  type LspTextDocumentEdit,
-  type LspTextEdit,
-  type LspWorkspaceEdit
+  type LspDiagnostic
 } from './lsp-protocol-primitives'
 
-export {
-  LspAnnotatedTextEditSchema,
-  LspChangeAnnotationSchema,
-  LspCreateFileSchema,
-  LspDeleteFileSchema,
-  LspDocumentChangeSchema,
-  LspOptionalVersionedTextDocumentIdentifierSchema,
-  LspPositionSchema,
-  LspRangeSchema,
-  LspRenameFileSchema,
-  LspTextDocumentContentChangeEventSchema,
-  LspTextDocumentEditSchema,
-  LspTextEditSchema,
-  LspWorkspaceEditSchema,
-  type JsonRpcErrorObject,
-  type JsonRpcId,
-  type JsonRpcMessage,
-  type JsonRpcNotificationMessage,
-  type JsonRpcRequestMessage,
-  type JsonRpcResponseMessage,
-  type LspAnnotatedTextEdit,
-  type LspChangeAnnotation,
-  type LspCreateFile,
-  type LspDeleteFile,
-  type LspDiagnostic,
-  type LspDiagnosticRelatedInformation,
-  type LspDiagnosticSeverity,
-  type LspDiagnosticTag,
-  type LspDocumentChange,
-  type LspLocation,
-  type LspLocationLink,
-  type LspOptionalVersionedTextDocumentIdentifier,
-  type LspPosition,
-  type LspRange,
-  type LspRenameFile,
-  type LspTextDocumentContentChangeEvent,
-  type LspTextDocumentEdit,
-  type LspTextEdit,
-  type LspWorkspaceEdit
-}
+export * from './lsp-protocol-primitives'
 
 // Session status & work-done progress types
 
@@ -119,6 +46,7 @@ export type LspSessionStatusSnapshot = {
   progress?: LspWorkDoneProgressPayload | null
   errorMessage?: string | null
   restartCount?: number
+  serviceGeneration?: number
   trustedWorkspace: boolean
 }
 
@@ -144,20 +72,57 @@ export const LspEnsureSessionParamsSchema = LspDocumentScopeSchema
 export type LspEnsureSessionParams = z.infer<typeof LspEnsureSessionParamsSchema>
 export type LspEnsureSessionResult = { sessions: LspSessionStatusSnapshot[] }
 
+export const LspConfirmedSessionStampSchema = lazyZodSchema(() =>
+  z.object({
+    sessionKey: z.string().min(1),
+    serviceGeneration: z.number().int().nonnegative(),
+    confirmedClientVersion: z.number().int().nonnegative()
+  })
+)
+export type LspConfirmedSessionStamp = z.infer<typeof LspConfirmedSessionStampSchema>
+
 export const LspSyncDocumentParamsSchema = lazyZodSchema(() =>
   LspDocumentScopeSchema.extend({
     documentUri: z.string().min(1),
-    syncKind: z.enum(['open', 'change', 'save', 'close']),
+    syncKind: z.enum(['open', 'change', 'save', 'close', 'await']),
     version: z.number().int().nonnegative().optional(),
     savedVersion: z.number().int().nonnegative().optional(),
     text: z.string().optional(),
     contentChanges: z.array(LspTextDocumentContentChangeEventSchema).optional(),
     isShadowDocument: z.boolean().optional(),
+    nonBlocking: z.boolean().optional(),
+    expectedVersion: z.number().int().nonnegative().optional(),
+    serverId: z.string().min(1).optional(),
+    knownConfirmed: z.array(LspConfirmedSessionStampSchema).optional(),
+    timeoutMs: z.number().int().positive().optional(),
     clientInstanceId: z.string().min(1).max(128).optional()
   })
 )
 export type LspSyncDocumentParams = z.infer<typeof LspSyncDocumentParamsSchema>
-export type LspSyncDocumentResult = { syncedSessions: string[] }
+
+export type LspAwaitDocumentSyncStatus =
+  | 'progressed'
+  | 'settled'
+  | 'no_sessions'
+  | 'unavailable'
+  | 'timeout'
+
+export type LspServerDocumentSyncReceipt = {
+  sessionKey: string
+  serverId: string
+  serviceGeneration: number
+  state: LspSessionLifecycleState
+  synced: boolean
+  confirmedClientVersion?: number
+  documentStamp?: string
+  session?: LspSessionStatusSnapshot
+}
+
+export type LspSyncDocumentResult = {
+  syncedSessions: string[]
+  sessionReceipts?: LspServerDocumentSyncReceipt[]
+  awaitStatus?: LspAwaitDocumentSyncStatus
+}
 
 export const LspReleaseClientLeasesParamsSchema = lazyZodSchema(() =>
   z.object({
@@ -167,6 +132,16 @@ export const LspReleaseClientLeasesParamsSchema = lazyZodSchema(() =>
 export type LspReleaseClientLeasesParams = z.infer<typeof LspReleaseClientLeasesParamsSchema>
 export type LspReleaseClientLeasesResult = { released: true }
 
+export const LspExpectedServerDocumentStampSchema = lazyZodSchema(() =>
+  z.object({
+    sessionKey: z.string().min(1).optional(),
+    serverId: z.string().min(1),
+    serviceGeneration: z.number().int().nonnegative(),
+    documentStamp: z.string().min(1).max(128)
+  })
+)
+export type LspExpectedServerDocumentStamp = z.infer<typeof LspExpectedServerDocumentStampSchema>
+
 export const LspRequestParamsSchema = lazyZodSchema(() =>
   LspDocumentScopeSchema.extend({
     documentUri: z.string().min(1).optional(),
@@ -174,7 +149,8 @@ export const LspRequestParamsSchema = lazyZodSchema(() =>
     method: z.string().min(1),
     lspParams: z.unknown().optional(),
     timeoutMs: z.number().int().positive().optional(),
-    isShadowDocument: z.boolean().optional()
+    isShadowDocument: z.boolean().optional(),
+    expectedServerStamps: z.array(LspExpectedServerDocumentStampSchema).optional()
   })
 )
 export type LspRequestParams = z.infer<typeof LspRequestParamsSchema>
@@ -268,6 +244,8 @@ export type LspServerPushEvent =
       filePath: string
       documentUri: string
       version?: number
+      serviceGeneration?: number
+      documentStamp?: string
       diagnostics: LspDiagnostic[]
       isShadowDocument?: boolean
     }

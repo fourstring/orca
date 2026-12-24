@@ -34,6 +34,10 @@ export type LspSessionConnectionParams = {
   registeredCapabilitiesById: Map<string, DynamicCapabilityRegistration>
   isCancelled: () => boolean
   isDocumentShadow: (documentUri: string) => boolean
+  attributeDiagnostic?: (
+    documentUri: string,
+    version: number | undefined
+  ) => { serviceGeneration?: number; documentStamp?: string }
   getOpenDocuments?: () => readonly { documentUri: string; filePath: string }[]
   onCapabilitiesUpdated: (
     dynamicCapabilities: Record<string, unknown>,
@@ -173,6 +177,7 @@ export async function launchAndInitializeLspConnection(
     activeProgressTokens: params.activeProgressTokens,
     registeredCapabilitiesById: params.registeredCapabilitiesById,
     isDocumentShadow: params.isDocumentShadow,
+    attributeDiagnostic: params.attributeDiagnostic,
     getOpenDocuments: config.getOpenDocuments ?? params.getOpenDocuments,
     getConfigurationProvider: config.getConfigurationProvider,
     getApplyWorkspaceEditHandler: config.getApplyWorkspaceEditHandler,
@@ -204,12 +209,11 @@ export async function launchAndInitializeLspConnection(
       detail,
       toolchain.missingBinaryGuidance
     )
-    if (formatted !== detail) {
-      return new LspSpawnFailureError(formatted)
-    }
-    return new Error(
-      `LSP server exited during initialize (code=${String(exit.code)}, signal=${String(exit.signal)})${detail ? `: ${detail}` : ''}`
-    )
+    return formatted !== detail
+      ? new LspSpawnFailureError(formatted)
+      : new Error(
+          `LSP server exited during initialize (code=${String(exit.code)}, signal=${String(exit.signal)})${detail ? `: ${detail}` : ''}`
+        )
   }
   void proc.exited.then((exit) => {
     if (liveAfterInit) {

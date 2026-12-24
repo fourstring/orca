@@ -205,6 +205,7 @@ async function performSerializedTrustTransition(params: {
   const activeCreation = inflightCreations.get(effectiveSessionKey)
   if (activeCreation) {
     const created = await activeCreation
+    await created.ensureReady()
     return isDisposed() ? null : created
   }
   const raced = sessions.get(effectiveSessionKey)

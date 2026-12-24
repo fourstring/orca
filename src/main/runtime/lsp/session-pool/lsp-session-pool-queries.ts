@@ -1,6 +1,7 @@
 import path from 'node:path'
 import type { LspServerDescriptor } from '../../../../shared/lsp/server-descriptors/lsp-server-descriptor'
 import type {
+  LspExpectedServerDocumentStamp,
   LspRequestResponseItem,
   LspSessionStatusSnapshot
 } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
@@ -12,6 +13,7 @@ import {
 } from '../descriptor-registry/lsp-project-root-resolver'
 import { createAbortError, toJsonRpcErrorObject } from '../jsonrpc-framing/jsonrpc-channel-protocol'
 import { hostPathToFileUri } from '../process-launch/wsl-lsp-uri-translator'
+import { executeStampFencedSessionRequest } from './lsp-document-stamp-ledger'
 import type { LspExternalDefinitionAllowanceStore } from './lsp-external-definition-allowance-store'
 import { LspManagedSession } from './lsp-managed-session'
 import { sessionSupportsLspRequestMethod } from './lsp-method-capability-match'
@@ -130,6 +132,7 @@ export function createPoolManagedSession(params: {
     onDocumentClosed: settings.hooks.onDocumentClosed,
     onSessionStopping: settings.hooks.onSessionStopping,
     onSessionCrashed: settings.hooks.onSessionCrashed,
+    onDocumentSyncProgress: settings.hooks.onDocumentSyncProgress,
     onWatchedFilesGlobsChanged: (globs, watchers) =>
       settings.hooks.onWatchedFilesRegistration({
         sessionKey,
@@ -188,6 +191,8 @@ export async function fanOutPoolRequests(params: {
   sessions: readonly LspManagedSession[]
   method: string
   lspParams: unknown
+  documentUri?: string
+  expectedServerStamps?: readonly LspExpectedServerDocumentStamp[]
   languageId?: string
   explicitServerId?: boolean
   executionHostId: string
@@ -206,9 +211,18 @@ export async function fanOutPoolRequests(params: {
   }
   const settled = await Promise.allSettled(
     targetSessions.map((session) =>
-      session.sendRequest(params.method, params.lspParams, {
-        signal: params.signal,
-        timeoutMs: params.timeoutMs
+      executeStampFencedSessionRequest({
+        documentUri: params.documentUri,
+        expectedServerStamps: params.expectedServerStamps,
+        sessionKey: session.sessionKey,
+        serverId: session.descriptor.id,
+        currentGeneration: () => session.currentServiceGeneration,
+        matchesStamp: (uri, gen, stamp) => session.matchesExpectedDocumentStamp(uri, gen, stamp),
+        invoke: () =>
+          session.sendRequest(params.method, params.lspParams, {
+            signal: params.signal,
+            timeoutMs: params.timeoutMs
+          })
       })
     )
   )

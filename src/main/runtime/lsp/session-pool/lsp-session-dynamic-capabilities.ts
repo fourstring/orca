@@ -55,6 +55,10 @@ export type ServerNotificationContext = {
   readonly serverId: string
   readonly activeProgressTokens: Map<string | number, LspWorkDoneProgressPayload>
   isDocumentShadow(documentUri: string): boolean
+  attributeDiagnostic?(
+    documentUri: string,
+    version: number | undefined
+  ): { serviceGeneration?: number; documentStamp?: string }
   getDiagnosticBackpressureTransform(): LspDiagnosticBackpressureTransform | null
   onProgressUpdated(): void
   onServerFailureMessage?(severity: 'error' | 'degraded', message: string): void
@@ -220,21 +224,16 @@ export function handleIncomingServerNotification(
         return
       }
       const prev = ctx.activeProgressTokens.get(token)
+      const title = typeof value.title === 'string' ? value.title : prev?.title
+      const cancellable =
+        typeof value.cancellable === 'boolean' ? value.cancellable : prev?.cancellable
       const payload: LspWorkDoneProgressPayload = {
         token,
         kind,
-        ...(typeof value.title === 'string'
-          ? { title: value.title }
-          : prev?.title
-            ? { title: prev.title }
-            : {}),
+        ...(title ? { title } : {}),
         ...(typeof value.message === 'string' ? { message: value.message } : {}),
         ...(typeof value.percentage === 'number' ? { percentage: value.percentage } : {}),
-        ...(typeof value.cancellable === 'boolean'
-          ? { cancellable: value.cancellable }
-          : prev?.cancellable !== undefined
-            ? { cancellable: prev.cancellable }
-            : {})
+        ...(cancellable !== undefined ? { cancellable } : {})
       }
       if (kind === 'end') {
         ctx.activeProgressTokens.delete(token)
@@ -259,6 +258,10 @@ export function handleIncomingServerNotification(
     }
     const validDiagnostics = diagnostics.filter(isDiagnosticEntry)
     const isShadow = ctx.isDocumentShadow(uri) || isShadowDocumentUriOrPath(uri)
+    const attribution = ctx.attributeDiagnostic?.(
+      uri,
+      typeof version === 'number' ? version : undefined
+    )
     const rawEvent: Extract<LspServerPushEvent, { type: 'diagnostics' }> = {
       type: 'diagnostics',
       sessionKey: ctx.sessionKey,
@@ -266,6 +269,10 @@ export function handleIncomingServerNotification(
       filePath: fileUriToHostPath(uri),
       documentUri: uri,
       ...(typeof version === 'number' ? { version } : {}),
+      ...(attribution?.serviceGeneration !== undefined
+        ? { serviceGeneration: attribution.serviceGeneration }
+        : {}),
+      ...(attribution?.documentStamp ? { documentStamp: attribution.documentStamp } : {}),
       diagnostics: validDiagnostics,
       ...(isShadow ? { isShadowDocument: true } : {})
     }

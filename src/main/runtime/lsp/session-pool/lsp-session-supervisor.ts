@@ -5,6 +5,11 @@ import { createAbortError } from '../jsonrpc-framing/jsonrpc-channel-protocol'
 import { LspHostProcessSpawner } from '../process-launch/lsp-host-process-spawner'
 import { LspExternalDefinitionAllowanceStore } from './lsp-external-definition-allowance-store'
 import { releaseClientLeasesAcrossPool } from './lsp-document-sync-dispatch'
+import {
+  admitPooledDocumentSync,
+  awaitPooledDocumentSync,
+  LspDocumentSyncWaiterHub
+} from './lsp-document-sync-waiters'
 import type { LspManagedSession } from './lsp-managed-session'
 import { LspDocumentSyncQueue } from './lsp-session-document-tracker'
 import type * as DynCaps from './lsp-session-dynamic-capabilities'
@@ -62,6 +67,7 @@ export class LspSessionSupervisor {
   private readonly allowances: LspExternalDefinitionAllowanceStore
   private readonly broadcaster = new LspSessionEventBroadcaster()
   private readonly syncQueue = new LspDocumentSyncQueue()
+  private readonly syncWaiters = new LspDocumentSyncWaiterHub()
   private readonly stoppingSessions = new Map<string, LspManagedSession>()
 
   private workspaceTrustEvaluator: LspWorkspaceTrustEvaluator | null = null
@@ -88,14 +94,19 @@ export class LspSessionSupervisor {
           getConfigurationProvider: () => this.workspaceConfigurationProvider,
           getApplyWorkspaceEditHandler: () => this.applyWorkspaceEditHandler,
           getDiagnosticBackpressureTransform: () => this.diagnosticBackpressureTransform,
-          onBroadcastEvent: (session, event, opts) =>
-            this.broadcaster.broadcastEvent(session, event, opts),
+          onBroadcastEvent: (session, event, opts) => {
+            this.broadcaster.broadcastEvent(session, event, opts)
+            if (event.type === 'sessionStatus' || event.type === 'capabilitiesChanged') {
+              this.syncWaiters.notifyProgress()
+            }
+          },
           onWatchedFilesRegistration: (event) => this.broadcaster.broadcastWatchedFiles(event),
           onDocumentClosed: (sessionKey, uri) =>
             this.diagnosticBackpressureController?.flushDocument(sessionKey, uri),
           onSessionCrashed: (sessionKey) =>
             this.diagnosticBackpressureController?.discardSession(sessionKey),
-          onSessionStopping: (session) => this.handleSessionStopping(session)
+          onSessionStopping: (session) => this.handleSessionStopping(session),
+          onDocumentSyncProgress: () => this.syncWaiters.notifyProgress()
         }
       })
     )
@@ -173,32 +184,35 @@ export class LspSessionSupervisor {
     return { sessions: resolved.map((session) => session.snapshot()) }
   }
 
-  syncDocument(
-    params: Rpc.LspSyncDocumentParams & LspHostScopedCall
-  ): Promise<Rpc.LspSyncDocumentResult> {
-    const queueKey = `${normalizeLspExecutionHostKey(params.executionHostId)}\0${params.documentUri}`
-    return this.syncQueue.enqueue(queueKey, async () => {
-      const createIfMissing = params.syncKind === 'open' || params.syncKind === 'change'
-      const sessions = await this.pool.resolveSessions(params, {
-        createIfMissing,
-        waitForExistingReady: false,
-        signal: params.signal
-      })
-      const settled = await Promise.allSettled(
-        sessions.map((session) => session.syncDocument(params, params.signal, params.clientId))
-      )
-      if (params.signal?.aborted) {
-        throw createAbortError(params.signal.reason)
-      }
-      return {
-        syncedSessions: sessions
-          .filter((_, idx) => settled[idx].status === 'fulfilled')
-          .map((s) => s.sessionKey)
-      }
+  admitDocumentSync(params: Rpc.LspSyncDocumentParams & LspHostScopedCall): Promise<{
+    complete: () => Promise<Rpc.LspSyncDocumentResult>
+  }> {
+    return admitPooledDocumentSync({
+      pool: this.pool,
+      syncQueue: this.syncQueue,
+      syncWaiters: this.syncWaiters,
+      params
     })
   }
 
+  issueDocumentSyncAwaitSeq(): number {
+    return this.syncWaiters.issueArrivalSeq()
+  }
+
+  awaitDocumentSync(
+    params: Rpc.LspSyncDocumentParams & LspHostScopedCall & { arrivalSeq?: number }
+  ): Promise<Rpc.LspSyncDocumentResult> {
+    return awaitPooledDocumentSync(this.pool, this.syncWaiters, params)
+  }
+
+  syncDocument(
+    params: Rpc.LspSyncDocumentParams & LspHostScopedCall
+  ): Promise<Rpc.LspSyncDocumentResult> {
+    return this.admitDocumentSync(params).then((admitted) => admitted.complete())
+  }
+
   releaseClientLeases(clientId: string): Promise<void> {
+    this.syncWaiters.retireWaitersForClient(clientId)
     return releaseClientLeasesAcrossPool(this.pool, this.syncQueue, clientId)
   }
 
@@ -213,6 +227,8 @@ export class LspSessionSupervisor {
       sessions,
       method: params.method,
       lspParams: params.lspParams,
+      documentUri: params.documentUri,
+      expectedServerStamps: params.expectedServerStamps,
       languageId: params.languageId,
       explicitServerId: Boolean(params.serverId),
       executionHostId: normalizeLspExecutionHostKey(params.executionHostId),
@@ -284,6 +300,7 @@ export class LspSessionSupervisor {
 
   async dispose(): Promise<void> {
     this.allowances.clear()
+    this.syncWaiters.dispose()
     this.diagnosticBackpressureController?.dispose()
     this.diagnosticBackpressureController = null
     this.diagnosticBackpressureTransform = null
