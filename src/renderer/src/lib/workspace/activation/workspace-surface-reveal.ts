@@ -1,4 +1,5 @@
 import type { AppState } from '@/store/types'
+import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 import { isFloatingWorkspaceId } from '../../../../../shared/workspace/identity/floating-workspace-worktree'
 import { revealFloatingWorkspacePanel } from '../../../components/floating-terminal/workspace/floating-workspace-panel-reveal'
 import { markVisited, readPreviousActive } from './worktree-activation-visit'
@@ -27,21 +28,23 @@ export function revealWorkspaceSurface(
       | 'activeWorkspaceExecutionHostId'
     >,
   worktreeId: string,
-  createdTabIds?: readonly string[]
+  createdTabIds?: readonly string[],
+  executionHostId?: ExecutionHostId
 ): void {
   if (isFloatingWorkspaceId(worktreeId)) {
     revealFloatingWorkspacePanel(state)
     return
   }
   const previousActive = readPreviousActive(state)
-  const activated = createdTabIds
-    ? // Why the host: re-revealing the active workspace by id alone clears its selected twin.
-      state.setActiveWorktree(
-        worktreeId,
-        getActiveWorkspaceExecutionHostId(state, worktreeId) ?? undefined,
-        { createdTabIds }
-      )
-    : reselectWorkspaceKeepingHost(state, worktreeId)
+  const activated =
+    createdTabIds || executionHostId
+      ? // Why the host: re-revealing the active workspace by id alone clears its selected twin.
+        state.setActiveWorktree(
+          worktreeId,
+          executionHostId ?? getActiveWorkspaceExecutionHostId(state, worktreeId) ?? undefined,
+          { createdTabIds }
+        )
+      : reselectWorkspaceKeepingHost(state, worktreeId)
   if (activated === false) {
     return
   }

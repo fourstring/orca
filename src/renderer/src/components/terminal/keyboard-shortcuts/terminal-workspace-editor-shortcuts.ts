@@ -1,4 +1,5 @@
 import type { KeybindingActionId } from '../../../../../shared/keybindings/types'
+import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../../shared/workspace/identity/floating-workspace-id'
 import { useAppStore } from '../../../store/index'
 import {
   ORCA_EDITOR_REQUEST_CMD_SAVE_EVENT,
@@ -8,6 +9,11 @@ import { getEditorCmdSaveFileId } from '../../editor/save/commands/editor-cmd-sa
 import { runAfterEditorFramesFlush } from '../../editor/save/flush/editor-pending-flush'
 import { canToggleChangesModeForFile } from '../../editor/view-mode/editor-panel-file-mode'
 import { fileHasGitBaseline } from '../../editor/view-mode/changes-mode-git-baseline'
+import {
+  applyTargetTabEditorViewMode,
+  readEffectiveTabEditorViewMode,
+  resolveTargetTabForFileAction
+} from '../../editor/view-state-handoff/tab-view-mode-actions'
 
 type EditorShortcutContext = {
   event: KeyboardEvent
@@ -73,11 +79,18 @@ export function handleTerminalWorkspaceEditorShortcut({
       event.stopPropagation()
       if (!event.repeat) {
         notifyTerminalCapture('editor.toggleChangesView')
-        const nextMode = state.editorViewMode[file.id] === 'changes' ? 'edit' : 'changes'
+        const preferredTab = floatingWorkspaceFocused
+          ? state.getActiveTab(FLOATING_TERMINAL_WORKTREE_ID)
+          : null
+        const targetTab = resolveTargetTabForFileAction(state, file, preferredTab)
+        const nextMode =
+          readEffectiveTabEditorViewMode(state, file, targetTab) === 'changes' ? 'edit' : 'changes'
         // Why: leaving a custom editor unmounts its frame, which may still hold debounced edits.
-        runAfterEditorFramesFlush(state, [file.id], () =>
-          state.setEditorViewMode(file.id, nextMode)
-        )
+        runAfterEditorFramesFlush(state, [file.id], () => {
+          const latest = useAppStore.getState()
+          const latestFile = latest.openFiles.find((candidate) => candidate.id === file.id) ?? file
+          applyTargetTabEditorViewMode(latest, latestFile, targetTab, nextMode)
+        })
       }
       return true
     }

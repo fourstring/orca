@@ -42,12 +42,15 @@ import { TerminalAddToChatMenuItems } from './TerminalAddToChatMenuItems'
 import type { TerminalAddToCurrentChatAction } from '../clipboard/terminal-current-chat-target'
 import type { TerminalPaneAgentIdCopy } from './terminal-pane-context-menu-types'
 import { CopyOrcaIdMenuItem } from '../../native-chat/pane/actions/NativeChatCopyOrcaSessionIdMenuItem'
+import { TerminalContextMenuFileLinkItems } from './TerminalContextMenuFileLinkItems'
+import type { FileLinkActions } from '../links/files/terminal-file-link-actions'
 
 type TerminalContextMenuProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   menuPoint: { x: number; y: number }
   menuOpenedAtRef: React.RefObject<number>
+  fileLink?: FileLinkActions | null
   canClosePane: boolean
   closePaneLabel: string
   canExpandPane: boolean
@@ -158,6 +161,7 @@ export default function TerminalContextMenu(props: TerminalContextMenuProps): Re
 // Build menu rows only when Radix mounts the open content, after terminal activation.
 function TerminalContextMenuItems({
   onOpenChange,
+  fileLink,
   canClosePane,
   closePaneLabel,
   canExpandPane,
@@ -224,6 +228,7 @@ function TerminalContextMenuItems({
   const showClearPaneTitleShortcut = shortcuts.clearPaneTitle !== 'Unassigned'
   return (
     <>
+      {fileLink ? <TerminalContextMenuFileLinkItems fileLink={fileLink} /> : null}
       <DropdownMenuItem onSelect={onCopy}>
         <Copy />
         {t('auto.components.terminal.pane.TerminalContextMenu.f3eeb1de13', 'Copy')}

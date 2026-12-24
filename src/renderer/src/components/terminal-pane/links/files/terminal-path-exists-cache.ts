@@ -79,3 +79,22 @@ export function getTerminalPathExistsCacheKey({
   }
   return `${runtimeId || 'active'}\0${absolutePath}`
 }
+
+const sharedPathExistsCacheByOwner = new WeakMap<object, TerminalPathExistsCache>()
+
+/** Reset and bind a fresh host-scoped path existence cache for a mounted terminal tab. */
+export function resetSharedTerminalPathExistsCache(owner: object): TerminalPathExistsCache {
+  const cache: TerminalPathExistsCache = new Map()
+  sharedPathExistsCacheByOwner.set(owner, cache)
+  return cache
+}
+
+/** Reuse the live host-scoped path existence cache shared with a mounted terminal tab. */
+export function getSharedTerminalPathExistsCache(owner: object): TerminalPathExistsCache {
+  let cache = sharedPathExistsCacheByOwner.get(owner)
+  if (!cache) {
+    cache = new Map()
+    sharedPathExistsCacheByOwner.set(owner, cache)
+  }
+  return cache
+}

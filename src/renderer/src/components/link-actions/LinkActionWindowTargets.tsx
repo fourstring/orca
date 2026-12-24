@@ -1,0 +1,260 @@
+import { useEffect, useState } from 'react'
+import { AppWindow, SquareArrowOutUpRight } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import {
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger
+} from '@/components/ui/dropdown-menu'
+import { useTranslate } from '@/i18n/use-translate'
+import {
+  executeExplicitOpenFileLink,
+  formatExplicitWindowCandidateLabel,
+  loadExplicitOpenFileWindowTargets,
+  type ExplicitOpenFileLinkSource,
+  type ExplicitOpenFileMenuState
+} from './explicit-open-file-link'
+
+const SUB_CONTENT_CLASS = 'max-w-[calc(100vw-1rem)] whitespace-nowrap'
+
+function useExplicitOpenFileWindowTargets(
+  source: ExplicitOpenFileLinkSource | undefined
+): ExplicitOpenFileMenuState | null {
+  const [menuState, setMenuState] = useState<ExplicitOpenFileMenuState | null>(null)
+  useEffect(() => {
+    if (!source) {
+      setMenuState(null)
+      return
+    }
+    const controller = new AbortController()
+    setMenuState(null)
+    void loadExplicitOpenFileWindowTargets(source, controller.signal).then((loaded) => {
+      if (!controller.signal.aborted) {
+        setMenuState(loaded)
+      }
+    })
+    return () => {
+      controller.abort()
+    }
+  }, [source])
+  return menuState
+}
+
+/** Lazy on-demand window choices inside LinkActionPopover (never fetched on render or hover). */
+export function LinkActionPopoverWindowTargets({
+  source,
+  onRun
+}: {
+  readonly source: ExplicitOpenFileLinkSource | undefined
+  readonly onRun: (run: () => void | Promise<void>) => void
+}): React.JSX.Element | null {
+  const t = useTranslate()
+  const menuState = useExplicitOpenFileWindowTargets(source)
+  if (!source || !menuState) {
+    return null
+  }
+  if (menuState.kind === 'refused') {
+    return (
+      <div
+        className="mt-1 border-t border-border px-1.5 py-1 text-xs leading-snug text-muted-foreground"
+        data-open-in-window-section
+        data-open-in-window-refusal={menuState.reason}
+        role="status"
+      >
+        {menuState.message}
+      </div>
+    )
+  }
+  const { targets } = menuState
+  const showExisting =
+    targets.windows.length > 0 &&
+    (targets.hasMultipleLiveWindows ||
+      targets.windows.length > 1 ||
+      targets.windows.some((candidate) => !candidate.isCurrent))
+  if (!showExisting && !targets.canOpenNewWindow) {
+    return null
+  }
+  const newWindowLabel = t('linkActions.openInWindow.newWindow', 'Open in New Window')
+  const currentBadge = t('linkActions.openInWindow.currentBadge', 'Current')
+  return (
+    <div className="mt-1 border-t border-border pt-1" data-open-in-window-section>
+      {showExisting ? (
+        <>
+          <div className="px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+            {t('linkActions.openInWindow.heading', 'Open in Window')}
+          </div>
+          {targets.windows.map((candidate) => {
+            const label = formatExplicitWindowCandidateLabel(candidate, t)
+            return (
+              <Button
+                key={candidate.windowKey}
+                className="h-8 w-full justify-start gap-1.5 px-1.5 text-[13px] font-normal has-[>svg]:px-1.5"
+                variant="ghost"
+                data-target-window-key={candidate.windowKey}
+                onClick={() =>
+                  onRun(() =>
+                    executeExplicitOpenFileLink({
+                      source,
+                      target: { kind: 'window', windowKey: candidate.windowKey },
+                      targetLabel: label,
+                      preResolved: targets.resolved,
+                      t
+                    })
+                  )
+                }
+              >
+                <AppWindow className="size-3.5 shrink-0" />
+                <span className="min-w-0 flex-1 truncate text-left" title={label}>
+                  {label}
+                </span>
+                {candidate.isCurrent ? (
+                  <span className="shrink-0 rounded bg-secondary px-1 py-0.5 text-[10px] font-medium text-secondary-foreground">
+                    {currentBadge}
+                  </span>
+                ) : null}
+              </Button>
+            )
+          })}
+        </>
+      ) : null}
+      {targets.canOpenNewWindow ? (
+        <Button
+          className="h-8 w-full justify-start gap-1.5 px-1.5 text-[13px] font-normal has-[>svg]:px-1.5"
+          variant="ghost"
+          data-target-window-key="new-window"
+          onClick={() =>
+            onRun(() =>
+              executeExplicitOpenFileLink({
+                source,
+                target: { kind: 'new-window' },
+                targetLabel: newWindowLabel,
+                preResolved: targets.resolved,
+                t
+              })
+            )
+          }
+        >
+          <SquareArrowOutUpRight className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 truncate text-left" title={newWindowLabel}>
+            {newWindowLabel}
+          </span>
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+/** Lazy on-demand window choices inside Native Chat and Terminal context menus (direct-open reachable). */
+export function LinkActionDropdownWindowTargets({
+  source
+}: {
+  readonly source: ExplicitOpenFileLinkSource | undefined
+}): React.JSX.Element | null {
+  const t = useTranslate()
+  const menuState = useExplicitOpenFileWindowTargets(source)
+  if (!source || !menuState) {
+    return null
+  }
+  if (menuState.kind === 'refused') {
+    return (
+      <DropdownMenuItem
+        disabled
+        className="max-w-64 whitespace-normal text-xs text-muted-foreground"
+        data-open-in-window-refusal={menuState.reason}
+      >
+        <AppWindow className="size-3.5 shrink-0" />
+        <span>{menuState.message}</span>
+      </DropdownMenuItem>
+    )
+  }
+  const { targets } = menuState
+  const showExisting =
+    targets.windows.length > 0 &&
+    (targets.hasMultipleLiveWindows ||
+      targets.windows.length > 1 ||
+      targets.windows.some((candidate) => !candidate.isCurrent))
+  if (!showExisting && !targets.canOpenNewWindow) {
+    return null
+  }
+  const newWindowLabel = t('linkActions.openInWindow.newWindow', 'Open in New Window')
+  const currentBadge = t('linkActions.openInWindow.currentBadge', 'Current')
+  if (!showExisting) {
+    return (
+      <DropdownMenuItem
+        data-target-window-key="new-window"
+        onSelect={() =>
+          void executeExplicitOpenFileLink({
+            source,
+            target: { kind: 'new-window' },
+            targetLabel: newWindowLabel,
+            preResolved: targets.resolved,
+            t
+          })
+        }
+      >
+        <SquareArrowOutUpRight className="size-3.5 shrink-0" />
+        {newWindowLabel}
+      </DropdownMenuItem>
+    )
+  }
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger className="[&>svg:last-child]:size-3.5" data-open-in-window-trigger>
+        <AppWindow className="size-3.5 shrink-0" />
+        {t('linkActions.openInWindow.heading', 'Open in Window')}
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className={SUB_CONTENT_CLASS}>
+        {targets.windows.map((candidate) => {
+          const label = formatExplicitWindowCandidateLabel(candidate, t)
+          return (
+            <DropdownMenuItem
+              key={candidate.windowKey}
+              data-target-window-key={candidate.windowKey}
+              onSelect={() =>
+                void executeExplicitOpenFileLink({
+                  source,
+                  target: { kind: 'window', windowKey: candidate.windowKey },
+                  targetLabel: label,
+                  preResolved: targets.resolved,
+                  t
+                })
+              }
+            >
+              <AppWindow className="size-3.5 shrink-0" />
+              <span className="max-w-52 truncate" title={label}>
+                {label}
+              </span>
+              {candidate.isCurrent ? (
+                <span className="ml-auto shrink-0 rounded bg-secondary px-1 py-0.5 text-[10px] font-medium text-secondary-foreground">
+                  {currentBadge}
+                </span>
+              ) : null}
+            </DropdownMenuItem>
+          )
+        })}
+        {targets.canOpenNewWindow ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              data-target-window-key="new-window"
+              onSelect={() =>
+                void executeExplicitOpenFileLink({
+                  source,
+                  target: { kind: 'new-window' },
+                  targetLabel: newWindowLabel,
+                  preResolved: targets.resolved,
+                  t
+                })
+              }
+            >
+              <SquareArrowOutUpRight className="size-3.5 shrink-0" />
+              {newWindowLabel}
+            </DropdownMenuItem>
+          </>
+        ) : null}
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  )
+}

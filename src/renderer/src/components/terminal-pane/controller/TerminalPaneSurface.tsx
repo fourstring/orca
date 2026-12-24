@@ -241,6 +241,7 @@ export function TerminalPaneSurface({
             onRestoreTerminalFocus={contextMenu.onRestoreTerminalFocus}
             menuPoint={contextMenu.point}
             menuOpenedAtRef={contextMenu.menuOpenedAtRef}
+            fileLink={contextMenu.fileLink}
             canClosePane={canCloseTerminalPane({
               paneCount: contextMenu.paneCount,
               showSplitButton,

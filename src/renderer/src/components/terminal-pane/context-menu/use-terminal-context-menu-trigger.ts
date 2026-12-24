@@ -14,6 +14,7 @@ type UseTerminalContextMenuTriggerDeps = {
   pasteResolvedPane: (
     source: Extract<TerminalPasteSource, 'context-menu' | 'right-click'>
   ) => Promise<void>
+  onBeforeOpen?: (pane: ManagedPane | null, event: React.MouseEvent<HTMLElement>) => void
 }
 
 type TerminalContextMenuTrigger = {
@@ -31,7 +32,8 @@ export function useTerminalContextMenuTrigger({
   containerRef,
   contextPaneIdRef,
   rightClickToPaste,
-  pasteResolvedPane
+  pasteResolvedPane,
+  onBeforeOpen
 }: UseTerminalContextMenuTriggerDeps): TerminalContextMenuTrigger {
   const menuOpenedAtRef = useRef(0)
   const [open, setOpen] = useState(false)
@@ -90,6 +92,7 @@ export function useTerminalContextMenuTrigger({
     }
 
     menuOpenedAtRef.current = Date.now()
+    onBeforeOpen?.(clickedPane, event)
     const bounds = boundsElement.getBoundingClientRect()
     setPoint({ x: event.clientX - bounds.left, y: event.clientY - bounds.top })
     setOpen(true)

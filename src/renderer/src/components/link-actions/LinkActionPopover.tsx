@@ -9,6 +9,7 @@ import { useClipboardTextCopyFeedback } from '@/hooks/clipboard/use-clipboard-te
 import { useTranslate } from '@/i18n/use-translate'
 import { BROWSER_TERMINAL_LINK_ACTIONS_SETTINGS_TARGET_ID } from '@/components/settings/navigation/settings-navigation-types'
 import type { LinkAction, LinkActionRequest } from './link-action-request'
+import { LinkActionPopoverWindowTargets } from './LinkActionWindowTargets'
 import { appStoreActions } from '@/store/actions'
 
 type LinkActionPopoverProps<TRequest extends LinkActionRequest> = {
@@ -243,6 +244,14 @@ export function LinkActionPopover<TRequest extends LinkActionRequest>({
               onRun={() => runAction(action)}
             />
           ))}
+          <LinkActionPopoverWindowTargets
+            source={request.windowTargets}
+            onRun={(run) => {
+              onClose()
+              request.restoreFocus()
+              void run()
+            }}
+          />
         </PopoverContent>
       ) : null}
     </Popover>

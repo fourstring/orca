@@ -32,6 +32,7 @@ import { canOpenLinkInSourceGroup } from '@/lib/links/placement/link-open-intent
 import { isPairedWebClientWindow } from '@/app-shell/chrome/desktop-window-chrome'
 import { wslHostDefaultAppOwner } from '@/runtime/files/reads/runtime-file-wsl-host-open'
 import type { FileOpenFailure } from './terminal-file-open-failure'
+import { isDesktopExplicitOpenAvailable } from '@/components/link-actions/explicit-open-file-link'
 import type { LinkActionRequest } from '@/components/link-actions/link-action-request'
 import type { HttpLinkSourceOwner } from '@/lib/browser/navigation/http-link-routing'
 import type { Translate } from '@/i18n/use-translate'
@@ -61,7 +62,7 @@ export type TerminalFileLinkActionDeps = {
 
 export type FileLinkActions = Pick<
   LinkActionRequest,
-  'destination' | 'kind' | 'primary' | 'alternate' | 'secondaryActions'
+  'destination' | 'kind' | 'primary' | 'alternate' | 'secondaryActions' | 'windowTargets'
 >
 
 export function handleTerminalFileLink(
@@ -268,10 +269,19 @@ export function buildFileLinkActions(
             },
             ...(systemDefaultRow ? { alternate: systemDefaultRow } : {})
           }
+  const windowTargets =
+    !worktreeRoot &&
+    !looksLikeFolder &&
+    fileContext.sourceHostResolved &&
+    !deps.openInOwnerWindow &&
+    isDesktopExplicitOpenAvailable()
+      ? { filePath, line, column, deps }
+      : undefined
   return {
     destination: mappedPath,
     kind: worktreeRoot ? 'workspace' : 'file',
     ...rows,
-    ...(secondaryActions.length > 0 ? { secondaryActions } : {})
+    ...(secondaryActions.length > 0 ? { secondaryActions } : {}),
+    ...(windowTargets ? { windowTargets } : {})
   }
 }

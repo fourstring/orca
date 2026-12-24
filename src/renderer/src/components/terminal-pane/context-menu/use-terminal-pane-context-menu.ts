@@ -8,11 +8,14 @@ import { createTerminalPaneMenuLayoutActions } from '../layout/ownership/create-
 import { createTerminalPaneMenuAgentSessionActions } from './terminal-pane-menu-agent-session-actions'
 import { createTerminalPaneMenuQuickCommand } from '../quick-commands/create-terminal-pane-menu-quick-command'
 import { createTerminalPaneMenuTitleActions } from '../titles/create-terminal-pane-menu-title-actions'
-import { useCallback, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ManagedPane } from '@/lib/pane-manager/pane-manager-types'
 import type { TerminalQuickCommand } from '../../../../../shared/terminal/quick-commands/terminal-quick-command-types'
 import { useTerminalPaneSplitActions } from '../layout/split/use-terminal-pane-split-actions'
 import { useTerminalContextMenuTrigger } from './use-terminal-context-menu-trigger'
+import { detectTerminalContextMenuFileLink } from './terminal-context-menu-file-link'
+import type { FileLinkActions } from '../links/files/terminal-file-link-actions'
+import { getSharedTerminalPathExistsCache } from '../links/files/terminal-path-exists-cache'
 import { resetTerminalInputModes } from '../input/terminal-input-mode-reset'
 import { focusPaneIfFocusUnclaimed } from '@/lib/pane-manager/pane-focus/pane-overlay-focus'
 
@@ -21,6 +24,7 @@ type TerminalMenuState = {
   setOpen: React.Dispatch<React.SetStateAction<boolean>>
   point: { x: number; y: number }
   menuOpenedAtRef: React.RefObject<number>
+  fileLink: FileLinkActions | null
   paneCount: number
   menuPaneId: number | null
   menuPane: ManagedPane | null
@@ -60,6 +64,7 @@ export function useTerminalPaneContextMenu({
   worktreeId,
   groupId,
   fallbackCwd,
+  startupEnv,
   toggleExpandPane,
   expandedPaneIdRef,
   onRequestClosePane,
@@ -73,6 +78,8 @@ export function useTerminalPaneContextMenu({
   rightClickToPaste
 }: UseTerminalPaneContextMenuDeps): TerminalMenuState {
   const contextPaneIdRef = useRef<number | null>(null)
+  const fileLinkGenerationRef = useRef(0)
+  const [fileLink, setFileLink] = useState<FileLinkActions | null>(null)
 
   const resolveMenuPane = useCallback((): ManagedPane | null => {
     const manager = managerRef.current
@@ -110,7 +117,27 @@ export function useTerminalPaneContextMenu({
     containerRef,
     contextPaneIdRef,
     rightClickToPaste,
-    pasteResolvedPane
+    pasteResolvedPane,
+    onBeforeOpen: (pane, event) => {
+      const gen = ++fileLinkGenerationRef.current
+      const detected = detectTerminalContextMenuFileLink(pane, event.nativeEvent, {
+        tabId,
+        worktreeId,
+        fallbackCwd,
+        paneCwd: paneCwdRef.current,
+        paneTransports: paneTransportsRef.current,
+        pathExistsCache: getSharedTerminalPathExistsCache(paneTransportsRef.current),
+        startupEnv
+      })
+      setFileLink(detected.initial)
+      if (detected.resolveConfirmed) {
+        void detected.resolveConfirmed().then((confirmed) => {
+          if (fileLinkGenerationRef.current === gen) {
+            setFileLink(confirmed)
+          }
+        })
+      }
+    }
   })
 
   const { onSplitRight, onSplitDown } = useTerminalPaneSplitActions({
@@ -201,12 +228,30 @@ export function useTerminalPaneContextMenu({
   const paneCount = open ? (managerRef.current?.getPanes().length ?? 1) : 1
   const menuPane = open ? resolveMenuPane() : null
   const menuPaneId = menuPane?.id ?? null
+  const setOpenWithReset: React.Dispatch<React.SetStateAction<boolean>> = useCallback(
+    (next) => {
+      const resolved = typeof next === 'function' ? next(open) : next
+      setOpen(resolved)
+      if (!resolved) {
+        fileLinkGenerationRef.current += 1
+        setFileLink(null)
+      }
+    },
+    [open, setOpen]
+  )
+  useEffect(() => {
+    if (!open) {
+      fileLinkGenerationRef.current += 1
+      setFileLink(null)
+    }
+  }, [open])
 
   return {
     open,
-    setOpen,
+    setOpen: setOpenWithReset,
     point,
     menuOpenedAtRef,
+    fileLink: open ? fileLink : null,
     paneCount,
     menuPaneId,
     menuPane,

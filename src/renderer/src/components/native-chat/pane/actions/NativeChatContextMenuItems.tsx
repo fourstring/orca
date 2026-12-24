@@ -18,6 +18,7 @@ import { DropdownMenuItem, DropdownMenuShortcut } from '@/components/ui/dropdown
 import { formatOptionalPrimaryShortcutLabel } from '@/lib/keyboard/useShortcutLabel'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import type { LinkAction } from '@/components/link-actions/link-action-request'
+import { LinkActionDropdownWindowTargets } from '@/components/link-actions/LinkActionWindowTargets'
 import { useTranslate } from '@/i18n/use-translate'
 import { toCodeClipboardText } from '@/lib/clipboard/clipboard-line-endings'
 import type { NativeChatContextMenuTarget } from './native-chat-context-menu-target'
@@ -89,6 +90,7 @@ export function NativeChatContextMenuTargetItems({
           </DropdownMenuItem>
         ) : null
       )}
+      {link?.windowTargets ? <LinkActionDropdownWindowTargets source={link.windowTargets} /> : null}
       {link ? (
         <DropdownMenuItem onSelect={() => copyText(link.destination)}>
           <Copy />

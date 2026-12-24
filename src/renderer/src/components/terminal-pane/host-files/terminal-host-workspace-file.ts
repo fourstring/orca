@@ -180,6 +180,8 @@ export async function resolveHostWorkspaceFile(
     forceHostResolve?: boolean
     /** Pane cwd fallback used by the host only when the terminal's live cwd is unavailable. */
     cwd?: string | null
+    /** Keep the owning workspace route instead of converting a cross-workspace file into a source grant. */
+    preferWorkspaceOwner?: boolean
   } = {}
 ): Promise<HostWorkspaceFile | HostGrantedFile | HostExistingFile | ClientLocalFile | null> {
   const environmentId = runtimeTargetEnvironmentId(context.target)
@@ -212,6 +214,7 @@ export async function resolveHostWorkspaceFile(
   const resolved =
     !source.existenceOnly &&
     !source.openWithSystemDefault &&
+    !source.preferWorkspaceOwner &&
     !isHtmlFilePath(absolutePath) &&
     (await opensInPlace(environmentId))
       ? await resolveInClickedWorkspace(resolveOnHost, context.worktreeId)

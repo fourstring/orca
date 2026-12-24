@@ -187,7 +187,7 @@ export async function resolveOrStatTerminalFile(
   worktreeId: string,
   worktreePath: string,
   mappedFilePath: string,
-  deps: TerminalFileOpenDeps,
+  deps: TerminalFileOpenDeps & { preferWorkspaceOwner?: boolean },
   openWithSystemDefault: boolean,
   isCurrentRequest: () => boolean
 ): Promise<ResolvedTerminalOpenState | null> {

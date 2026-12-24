@@ -1,4 +1,5 @@
 import type { HttpLinkAction } from '@/lib/browser/navigation/http-link-destinations'
+import type { ExplicitOpenFileLinkSource } from './explicit-open-file-resolve'
 
 export type LinkActionKind = 'url' | 'file' | 'workspace' | 'terminal' | 'task'
 
@@ -16,6 +17,8 @@ export type LinkActionRequest = {
   alternate?: LinkAction
   /** Rows after primary/alternate that have no click shortcut. */
   secondaryActions?: readonly LinkAction[]
+  /** Lazy descriptor for desktop "Open in Window" menu entries; resolved only when menu opens. */
+  windowTargets?: ExplicitOpenFileLinkSource
   /** Hands focus back to the surface that owned the click (terminal, chat transcript). */
   restoreFocus: () => void
 }
