@@ -230,7 +230,10 @@ export function collectMarkdownReviewFallbackExcerpts(
     if (!excerpt) {
       continue
     }
-    excerpts ??= Object.create(null) as Record<string, string>
+    if (!excerpts) {
+      const empty: Record<string, string> = Object.create(null)
+      excerpts = empty
+    }
     excerpts[note.id] = excerpt
   }
   return excerpts ? Object.freeze(excerpts) : undefined

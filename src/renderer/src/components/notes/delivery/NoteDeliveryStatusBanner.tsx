@@ -179,7 +179,7 @@ export function NoteCardDeliveryStatus({
           <div className="flex flex-wrap items-center gap-1.5">
             {priorReleases.map((entry, index) => (
               <Button
-                key={index}
+                key={entry.releaseId}
                 type="button"
                 variant="outline"
                 size="xs"
@@ -298,7 +298,7 @@ export function NoteMenuDeliveryStatusSection({
           <div className="flex flex-wrap items-center gap-1.5">
             {priorUnconfirmedReleases.map((entry, index) => (
               <Button
-                key={index}
+                key={entry.releaseId}
                 type="button"
                 variant="outline"
                 size="xs"

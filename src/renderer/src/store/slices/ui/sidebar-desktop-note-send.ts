@@ -1,5 +1,4 @@
 import { formatAgentTypeLabel } from '../../../../../shared/agent-status/presentation/agent-type-label'
-import type { AgentType } from '../../../../../shared/agent-status/contracts/agent-status-types'
 import { agentKindForAgentType } from '../../../lib/agent-status/aggregation/worktree-agent-status'
 import { translate } from '@/i18n/i18n'
 import {
@@ -94,8 +93,7 @@ export async function sendDesktopNoteBatchToSidebarTarget(
         }
       : s
   )
-  const label =
-    targetItem.name.trim() || formatAgentTypeLabel(targetItem.agentType as AgentType | undefined)
+  const label = targetItem.name.trim() || formatAgentTypeLabel(targetItem.agentType)
   const outcome = await deliverCapturedNoteBatch({
     batch: noteDelivery.batch,
     targetItem,
@@ -107,7 +105,7 @@ export async function sendDesktopNoteBatchToSidebarTarget(
       import('@/diagnostics/telemetry/telemetry')
     ])
     track('agent_prompt_sent', {
-      agent_kind: agentKindForAgentType(targetItem.agentType as AgentType | undefined),
+      agent_kind: agentKindForAgentType(targetItem.agentType),
       launch_source: mode.launchSource,
       request_kind: 'followup'
     })

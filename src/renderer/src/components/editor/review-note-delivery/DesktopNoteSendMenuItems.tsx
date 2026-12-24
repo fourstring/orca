@@ -24,10 +24,8 @@ import { agentSendDisabledReasonLabel } from '@/lib/agent-session/messaging/agen
 import { agentKindForAgentType } from '@/lib/agent-status/aggregation/worktree-agent-status'
 import { useNow } from '@/lib/window-activity/use-now'
 import { track } from '@/diagnostics/telemetry/telemetry'
-import { translate } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { formatReviewNoteTimeAgo } from './review-notes-time-format'
-import type { AgentType } from '../../../../../shared/agent-status/contracts/agent-status-types'
 import { formatAgentTypeLabel } from '../../../../../shared/agent-status/presentation/agent-type-label'
 import { agentRowDisplayDotState } from '../../../../../shared/agent-row-dot-state'
 import type { LaunchSource } from '../../../../../shared/telemetry/schemas/telemetry-property-schemas'
@@ -161,7 +159,7 @@ export function DesktopReviewNotesSendMenuContent({
       return
     }
     const pending = toast.loading(
-      translate('auto.components.editor.ReviewNotesSendMenuContent.50f7e753ea', 'Sending notes...')
+      t('auto.components.editor.ReviewNotesSendMenuContent.50f7e753ea', 'Sending notes...')
     )
     void deliverCapturedNoteBatch({
       batch: desktopDelivery.batch,
@@ -170,12 +168,12 @@ export function DesktopReviewNotesSendMenuContent({
     }).then((outcome) => {
       if (outcome.kind === 'delivered') {
         track('agent_prompt_sent', {
-          agent_kind: agentKindForAgentType(item.agentType as AgentType | undefined),
+          agent_kind: agentKindForAgentType(item.agentType),
           launch_source: launchSource,
           request_kind: 'followup'
         })
         toast.success(
-          translate('auto.components.editor.ReviewNotesSendMenuContent.bb9c69a0c9', 'Notes sent.'),
+          t('auto.components.editor.ReviewNotesSendMenuContent.bb9c69a0c9', 'Notes sent.'),
           { id: pending }
         )
         return
@@ -222,7 +220,7 @@ export function DesktopReviewNotesSendMenuContent({
             />
           ) : null}
           {orderedTargets.map(({ item, row }) => {
-            const resolvedAgentType = (item.agentType ?? row?.agentType) as AgentType | undefined
+            const resolvedAgentType = item.agentType ?? row?.agentType
             const typeLabel = formatAgentTypeLabel(resolvedAgentType)
             const displayName = item.name.trim() || typeLabel
             const dotState = item.state ?? (row ? agentRowDisplayDotState(row) : 'idle')

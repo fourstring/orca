@@ -14,6 +14,7 @@ import type {
 import type { Tab } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
 import { findBotByWorkspace } from '@/components/bots/bot-workspace'
 import { nativeChatHostOutageKind } from '@/components/native-chat/host-access/native-chat-host-outage-latch'
+import { guardedSendPairingId } from '@/components/native-chat/session/structured/delivery/structured-agent-session-guarded-send'
 import { structuredAgentSessionSendsHeld } from '@/components/native-chat/session/structured/delivery/structured-agent-session-pending-sends'
 import { findStructuredAgentSessionReadOwner } from '@/components/native-chat/session/structured/read/structured-agent-session-read-owner-registry'
 import { structuredAgentSessionLaunchHasRetainedInput } from '@/lib/agent-session/launch/structured-agent-session-launch-input'
@@ -21,7 +22,6 @@ import { getStructuredAgentSessionLaunchLifecycle } from '@/lib/agent-session/la
 import type { NotesSendAgentTarget } from '@/lib/agent-session/messaging/notes-send-agent-targets'
 import { readBots, readBotsEnabled } from '@/lib/bot-catalog'
 import { runtimeHostConnectionStateForEntry } from '@/runtime/hosts/connections/runtime-host-connection-state'
-import { answersAsTeammateDevice } from '@/runtime/hosts/teammate-views/teammate-view-environment'
 import {
   executionHostIdForStructuredTarget,
   structuredAgentSessionTargetForTab
@@ -55,10 +55,10 @@ export function evaluateChatTargetEligibility(
   if (workspaceDisabledReason) {
     return { eligible: false, disabledReason: workspaceDisabledReason, refusal: 'forbidden' }
   }
-  if (answersAsTeammateDevice(runtimeTarget)) {
-    return { eligible: false, disabledReason: 'Agent is not available', refusal: 'unsupported' }
-  }
   if (runtimeTarget.kind === 'environment') {
+    if (guardedSendPairingId(runtimeTarget) === null) {
+      return { eligible: false, disabledReason: 'Agent is not available', refusal: 'unsupported' }
+    }
     const hostEntry = readAppRuntimeStatuses().get(runtimeTarget.environmentId)
     if (hostEntry) {
       const outageKind = nativeChatHostOutageKind(runtimeHostConnectionStateForEntry(hostEntry))

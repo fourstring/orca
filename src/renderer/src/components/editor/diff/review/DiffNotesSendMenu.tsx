@@ -3,6 +3,7 @@ import { lazyWorktreeHostFoldsUnicodeSpellings } from '@/runtime/hosts/platform/
 import { useAppStore } from '@/store'
 import { useAppStateValue } from '@/store/retained-views/app-state-view'
 import type { DiffCommentOwner } from '@/store/slices/diff-comments/diff-comment-owner'
+import { useAppStoreEntry } from '@/store/use-app-store-keys'
 import React, { useCallback, useMemo } from 'react'
 import type { DiffComment } from '../../../../../../shared/file-review/diff-comment-types'
 import { formatDiffComments } from '../../../../../../shared/file-review/diff-comments-format'
@@ -123,10 +124,10 @@ export function DiffNotesSendMenu({
     ) : null
 
   const stableViewId = modeScopeId ?? openRequestTabId
-  const viewTabGroupId = useAppStateValue((s) =>
-    stableViewId
-      ? s.unifiedTabsByWorktree?.[worktreeId]?.find((tab) => tab.id === stableViewId)?.groupId
-      : undefined
+  const viewTabGroupId = useAppStoreEntry(
+    'unifiedTabsByWorktree',
+    stableViewId ? worktreeId : null,
+    (tabs) => tabs?.find((tab) => tab.id === stableViewId)?.groupId
   )
   const effectiveGroupId = viewTabGroupId ?? groupId
   return (

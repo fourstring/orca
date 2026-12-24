@@ -71,7 +71,10 @@ import {
   makeChatStatusEntry
 } from './window-note-test-data'
 import { makeAcceptedSendReply, makeRefusalReply, installPairedApi } from './window-note-test-api'
-import { seedPairedWorkspace, disposePairedWorkspaceRoute } from './window-note-test-workspace'
+import {
+  seedPairedWorkspace,
+  disposePairedWorkspaceRoute
+} from './window-note-workspace.test-fixture'
 
 const initialStoreState = useAppStore.getState()
 

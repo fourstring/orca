@@ -11,7 +11,6 @@ import {
   subscribeWindowOwnershipSnapshot
 } from '@/lib/workspace/ownership/window-ownership-client'
 import { useAppStore } from '@/store/index'
-import { subscribeAppStoreKeys } from '@/store/use-app-store-keys'
 import type { AppState } from '@/store/types'
 import { selectWorktreesByRepo } from '@/store/workspaces/catalog/workspace-record-fields'
 import type { NoteOwnerDisplay } from '../note-source/note-source-display'
@@ -22,7 +21,6 @@ import {
   drainNoteCleanupScope
 } from './window-note-cleanup-discovery'
 import {
-  CLEANUP_WATCH_KEYS,
   collectRevokedScopeKeys,
   displaySignature,
   evaluatePendingHint,
@@ -30,6 +28,7 @@ import {
   isSettledCleanupNotice,
   pruneQueuedNoticeAtOrBefore,
   resolveActiveWorkspaceCleanupHint,
+  subscribeNoteCleanupWorkspace,
   upsertPendingHint,
   type PendingCleanupHint,
   type SettledCleanupStamp
@@ -268,7 +267,7 @@ export function installWindowNoteCleanup(options?: InstallWindowNoteCleanupOptio
     )
   })
   const stopOwnership = subscribeWindowOwnershipSnapshot(handleOwnershipChange)
-  const stopWorkspace = subscribeAppStoreKeys(CLEANUP_WATCH_KEYS, () => {
+  const stopWorkspace = subscribeNoteCleanupWorkspace(() => {
     seedActiveWorkspace()
     const state = useAppStore.getState()
     if (

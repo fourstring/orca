@@ -61,11 +61,16 @@ type HostWriteGate = (
   snapshots?: readonly DiffCommentDeliverySnapshot[]
 ) => Promise<void>
 
-const hostState = vi.hoisted(() => ({
+const hostState = vi.hoisted<{
+  server: { pairingRevision: number; runtimeId: string; epoch: string }
+  notesByWorktree: Map<string, DiffComment[]>
+  writes: HostWriteRecord[]
+  writeGate: HostWriteGate | null
+}>(() => ({
   server: { pairingRevision: 1, runtimeId: 'rt-1', epoch: 'ep-1' },
   notesByWorktree: new Map<string, DiffComment[]>(),
-  writes: [] as HostWriteRecord[],
-  writeGate: null as HostWriteGate | null
+  writes: [],
+  writeGate: null
 }))
 
 vi.mock('@/runtime/rpc/calls/runtime-rpc-call', () => ({

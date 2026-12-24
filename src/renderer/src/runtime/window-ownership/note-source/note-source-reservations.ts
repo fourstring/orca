@@ -1,9 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore
+} from 'react'
 import {
   diffCommentSendKey,
   getNotesInFlightVersion,
   subscribeToNotesInFlight
 } from '@/components/notes/delivery/notes-send-in-flight'
+import { recomputeOn } from '@/lib/recompute-on'
 import {
   diffCommentOwnerKey,
   type DiffCommentOwner
@@ -47,14 +55,11 @@ export function useNoteReservationView(
 ): NoteReservationView {
   const ownerKey = owner ? diffCommentOwnerKey(owner) : null
   const notesRef = useRef(notes)
-  notesRef.current = notes
   const ownerRef = useRef(owner)
-  ownerRef.current = owner
-  const tokenRef = useRef<symbol | null>(null)
-  if (!tokenRef.current) {
-    tokenRef.current = Symbol('note-reservation-subscriber')
-  }
-  const subscriberToken = tokenRef.current
+  useLayoutEffect(() => {
+    notesRef.current = notes
+    ownerRef.current = owner
+  }, [notes, owner])
 
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
@@ -65,7 +70,7 @@ export function useNoteReservationView(
       const unsubDesktop = subscribeOwnerReservationBucket({
         owner: ownerRef.current,
         ownerKey,
-        token: subscriberToken,
+        token: Symbol('note-reservation-subscriber'),
         getNotes: () => notesRef.current,
         onChange: onStoreChange
       })
@@ -74,7 +79,7 @@ export function useNoteReservationView(
         unsubDesktop()
       }
     },
-    [ownerKey, subscriberToken]
+    [ownerKey]
   )
   const getSnapshot = useCallback(
     () => `${readOwnerBucketSnapshot(ownerKey).version}:${getNotesInFlightVersion()}`,
@@ -94,14 +99,17 @@ export function useNoteReservationView(
     void refreshOwnerReservations(ownerRef.current, { force: false })
   }, [ownerKey, notesVersionKey])
 
-  return useMemo<NoteReservationView>(() => {
-    const { priorById, priorAll } = readOwnerBucketSnapshot(ownerKey)
-    return {
-      getStatus: (note) => (owner ? getNoteDeliveryStatus(owner, note) : null),
-      getPriorUnconfirmedForNoteId: (noteId) =>
-        priorById?.get(noteId) ?? EMPTY_UNCONFIRMED_RELEASES,
-      priorUnconfirmed: priorAll
-    }
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- snapshotKey and notesVersionKey invalidate memoized lookups.
-  }, [owner, ownerKey, snapshotKey, notesVersionKey])
+  return useMemo<NoteReservationView>(
+    () =>
+      recomputeOn([snapshotKey, notesVersionKey], () => {
+        const { priorById, priorAll } = readOwnerBucketSnapshot(ownerKey)
+        return {
+          getStatus: (note) => (owner ? getNoteDeliveryStatus(owner, note) : null),
+          getPriorUnconfirmedForNoteId: (noteId) =>
+            priorById?.get(noteId) ?? EMPTY_UNCONFIRMED_RELEASES,
+          priorUnconfirmed: priorAll
+        }
+      }),
+    [owner, ownerKey, snapshotKey, notesVersionKey]
+  )
 }

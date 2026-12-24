@@ -2,7 +2,8 @@ import type { RuntimeClientTarget } from '../../../../../../../shared/remote-run
 import { RuntimeRpcCallError } from '@/runtime/rpc/calls/runtime-rpc-result'
 import { ensureRuntimeEnvironmentCompatible } from '@/runtime/rpc/compatibility/runtime-compatibility-probe'
 import { isRuntimeEnvironmentPairingChangedError } from '@/runtime/rpc/environment-revisions/runtime-environment-pairing-refresh'
-import { answersAsTeammateDevice } from '@/runtime/hosts/teammate-views/teammate-view-environment'
+import { sharedBotHostFor } from '@/runtime/hosts/shared-bot-hosts/shared-bot-host-catalog'
+import { runtimeEnvironmentPairingId } from '@/runtime/hosts/teammate-views/teammate-view-environment'
 import {
   structuredAgentSessionSendsHeld,
   type StructuredAgentSessionPendingSend
@@ -64,12 +65,19 @@ export class GuardedPreSendAbortedError extends Error {
   }
 }
 
+/** A share or a view has no direct pairing to pin for a guarded send. */
+export function guardedSendPairingId(
+  target: Extract<RuntimeClientTarget, { kind: 'environment' }>
+): string | null {
+  return sharedBotHostFor(target) ? null : runtimeEnvironmentPairingId(target.environmentId)
+}
+
 export function checkGuardedSendReady(
   guard: StructuredAgentSessionSendGuard,
   sessionId: string,
   target: RuntimeClientTarget
 ): GuardedSendRefusal | null {
-  if (answersAsTeammateDevice(target)) {
+  if (target.kind === 'environment' && guardedSendPairingId(target) === null) {
     return { reason: 'unsupported-target' }
   }
   if (!Number.isFinite(guard.expiresAt) || Date.now() >= guard.expiresAt) {

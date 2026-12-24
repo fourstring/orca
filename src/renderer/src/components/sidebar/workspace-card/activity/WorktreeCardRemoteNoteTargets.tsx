@@ -10,7 +10,6 @@ import { currentWindowKey } from '@/lib/workspace/ownership/window-ownership-cli
 import { formatWindowLabel } from '@/lib/workspace/ownership/window-label'
 import { agentSendDisabledReasonLabel } from '@/lib/agent-session/messaging/agent-send-disabled-reason-label'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
-import type { AgentType } from '../../../../../../shared/agent-status/contracts/agent-status-types'
 import { formatAgentTypeLabel } from '../../../../../../shared/agent-status/presentation/agent-type-label'
 import {
   notePairedRouteUnavailableMessage,
@@ -145,7 +144,7 @@ export function WorktreeCardRemoteNoteTargets({
         </div>
       ) : null}
       {unmatchedItems.map((item) => {
-        const agentType = item.agentType as AgentType | undefined
+        const agentType = item.agentType
         const displayName = item.name.trim() || formatAgentTypeLabel(agentType)
         const isSending =
           picker.modeStatus === 'sending' &&

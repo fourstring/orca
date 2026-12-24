@@ -40,7 +40,10 @@ import {
   makeNote,
   makeStatusEntry
 } from './window-note-test-data'
-import { disposePairedWorkspaceRoute, seedPairedWorkspace } from './window-note-test-workspace'
+import {
+  disposePairedWorkspaceRoute,
+  seedPairedWorkspace
+} from './window-note-workspace.test-fixture'
 
 vi.mock('@/diagnostics/telemetry/telemetry', () => ({ track: vi.fn() }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))

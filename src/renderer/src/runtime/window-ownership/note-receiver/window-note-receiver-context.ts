@@ -4,13 +4,11 @@ import { parseRelayedWslHostEnvironmentId } from '../../../../../shared/remote-r
 import { hasRelayTerminalGuardCapability } from '../../../../../shared/terminal/runtime-policy/relay-terminal-guard'
 import { TERMINAL_SEND_INCARNATION_GUARD_RUNTIME_CAPABILITY } from '../../../../../shared/terminal/runtime-policy/terminal-runtime-capabilities'
 import type { WindowReplyRefusal } from '../../../../../shared/window-ownership/window-request'
+import { guardedSendPairingId } from '@/components/native-chat/session/structured/delivery/structured-agent-session-guarded-send'
 import { getDeleteStateForWorktreeHost } from '@/components/sidebar/workspace-actions/deletion/worktree-delete-state-host-match'
 import type { ActiveAgentNotesSendResult } from '@/lib/agent-session/messaging/terminal/active-agent-note-send-result'
 import type { GuardedTerminalHostBinding } from '@/lib/agent-session/messaging/terminal/active-agent-terminal-host-binding'
-import {
-  answersAsTeammateDevice,
-  runtimeEnvironmentPairingId
-} from '@/runtime/hosts/teammate-views/teammate-view-environment'
+import { runtimeEnvironmentPairingId } from '@/runtime/hosts/teammate-views/teammate-view-environment'
 import {
   getRuntimeEnvironmentRegistration,
   getRuntimeEnvironmentRevision,
@@ -115,9 +113,6 @@ export function resolveOwnedWindowShare(
     return { ok: false, refusal: 'display_mismatch' }
   }
   const runtimeTarget = runtimeTargetForDiffCommentOwner(owner)
-  if (answersAsTeammateDevice(runtimeTarget)) {
-    return { ok: false, refusal: 'unsupported' }
-  }
   if (runtimeTarget.kind !== 'environment') {
     if (display.server !== undefined) {
       return { ok: false, refusal: 'display_mismatch' }
@@ -128,12 +123,12 @@ export function resolveOwnedWindowShare(
     }
   }
   const { environmentId } = runtimeTarget
-  if (!display.server) {
-    return { ok: false, refusal: 'display_mismatch' }
-  }
-  const pairingId = runtimeEnvironmentPairingId(environmentId)
+  const pairingId = guardedSendPairingId(runtimeTarget)
   if (pairingId === null) {
     return { ok: false, refusal: 'unsupported' }
+  }
+  if (!display.server) {
+    return { ok: false, refusal: 'display_mismatch' }
   }
   const registration = getRuntimeEnvironmentRegistration(pairingId)
   const expectedReg = options.expectedRegistration

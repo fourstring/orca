@@ -4,8 +4,9 @@ import {
   readOwnedDiffComments,
   type DiffCommentOwner
 } from '@/store/slices/diff-comments/diff-comment-owner'
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useLatchedOpen } from '@/app-shell/root-surfaces/use-latched-open'
+import { recomputeOn } from '@/lib/recompute-on'
 import type { AgentSendPopoverTargetMode } from '@/store/slices/ui/ui-slice-contract-core'
 import { DropdownMenu } from '@/components/ui/dropdown-menu'
 import type { SendNotesButtonSize } from './SendNotesButton'
@@ -47,6 +48,21 @@ export type { NotesSendMenuScope } from './notes-send-menu-scopes'
 let menuOpenSessionCounter = 0
 
 type SendableNotesScope<TNote extends DiffCommentDeliverySnapshot> = ClassifiedNotesScope<TNote>
+
+type MenuSelection<TNote extends DiffCommentDeliverySnapshot> = {
+  frozenCaptures: ReadonlyMap<string, FrozenScopeCapture<TNote>>
+  expectsTargetMode: boolean
+}
+
+function selectMenuScope<TNote extends DiffCommentDeliverySnapshot>(
+  current: MenuSelection<TNote>,
+  next: MenuSelection<TNote>
+): MenuSelection<TNote> {
+  return current.frozenCaptures === next.frozenCaptures &&
+    current.expectsTargetMode === next.expectsTargetMode
+    ? current
+    : next
+}
 
 export type NotesSendMenuProps<TNote> = {
   /** The copy the notes were read from; null while it is unknown, which disables Send without a message. */
@@ -104,12 +120,12 @@ export function NotesSendMenu<TNote extends DiffCommentDeliverySnapshot>({
 }: NotesSendMenuProps<TNote>): React.JSX.Element | null {
   const t = useTranslate()
   const [sendMenuOpen, setSendMenuOpen] = useState(false)
-  const [expectsTargetMode, setExpectsTargetMode] = useState(false)
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [routingCheckTick, setRoutingCheckTick] = useState(0)
-  const [frozenCaptures, setFrozenCaptures] = useState<
-    ReadonlyMap<string, FrozenScopeCapture<TNote>>
-  >(() => new Map())
+  const [{ frozenCaptures, expectsTargetMode }, dispatchSelection] = useReducer(
+    selectMenuScope<TNote>,
+    { frozenCaptures: new Map<string, FrozenScopeCapture<TNote>>(), expectsTargetMode: false }
+  )
   const activeSessionIdRef = useRef<string | null>(null)
   const frozenCapturesRef = useRef<ReadonlyMap<string, FrozenScopeCapture<TNote>>>(frozenCaptures)
   const activeScopeIdRef = useRef<string | null>(null)
@@ -158,13 +174,13 @@ export function NotesSendMenu<TNote extends DiffCommentDeliverySnapshot>({
     disabledTooltip,
     t
   })
-  const routingMode = useMemo<NoteSourceRoutingMode | null>(() => {
-    if (!owner || source !== 'diff-notes') {
-      return null
-    }
-    return resolveNoteSourceRoutingMode(owner)
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- routingCheckTick forces fresh route check on open/retry.
-  }, [owner, source, sendMenuOpen, routingCheckTick])
+  const routingMode = useMemo<NoteSourceRoutingMode | null>(
+    () =>
+      recomputeOn([sendMenuOpen, routingCheckTick], () =>
+        owner && source === 'diff-notes' ? resolveNoteSourceRoutingMode(owner) : null
+      ),
+    [owner, source, sendMenuOpen, routingCheckTick]
+  )
 
   const markDelivered = useCallback(
     (notes: readonly TNote[]) => {
@@ -223,11 +239,8 @@ export function NotesSendMenu<TNote extends DiffCommentDeliverySnapshot>({
         holdInFlight
       })
       activeScopeIdRef.current = result.activeScopeId
-      if (result.frozenCaptures !== frozenCapturesRef.current) {
-        frozenCapturesRef.current = result.frozenCaptures
-        setFrozenCaptures(result.frozenCaptures)
-      }
-      setExpectsTargetMode(result.expectsTargetMode)
+      frozenCapturesRef.current = result.frozenCaptures
+      dispatchSelection(result)
     },
     [
       canSendNotes,
@@ -247,7 +260,6 @@ export function NotesSendMenu<TNote extends DiffCommentDeliverySnapshot>({
       if (open) {
         const empty = new Map<string, FrozenScopeCapture<TNote>>()
         frozenCapturesRef.current = empty
-        setFrozenCaptures(empty)
         activeScopeIdRef.current = null
         menuOpenSessionCounter += 1
         const nextSessionId = `${targetModeId}:${menuOpenSessionCounter}`
@@ -257,7 +269,7 @@ export function NotesSendMenu<TNote extends DiffCommentDeliverySnapshot>({
         if (primaryScope) {
           activateScope(primaryScope, { sessionId: nextSessionId, forceRecapture: true })
         } else {
-          setExpectsTargetMode(false)
+          dispatchSelection({ frozenCaptures: empty, expectsTargetMode: false })
         }
       } else {
         const previousSessionId = activeSessionIdRef.current
@@ -265,9 +277,8 @@ export function NotesSendMenu<TNote extends DiffCommentDeliverySnapshot>({
         activeScopeIdRef.current = null
         const empty = new Map<string, FrozenScopeCapture<TNote>>()
         frozenCapturesRef.current = empty
-        setFrozenCaptures(empty)
         setActiveSessionId(null)
-        setExpectsTargetMode(false)
+        dispatchSelection({ frozenCaptures: empty, expectsTargetMode: false })
         if (previousSessionId) {
           disposeNoteTargetDiscoverySession(previousSessionId)
         }

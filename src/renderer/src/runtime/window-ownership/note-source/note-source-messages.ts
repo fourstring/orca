@@ -30,7 +30,8 @@ export function noteCaptureFailureMessage(
         'reviewNotes.delivery.payloadTooLarge',
         'Selected notes exceed the delivery size limit. Shorten long notes or send fewer at a time.'
       )
-    default:
+    case 'empty':
+    case 'invalid_batch':
       return t(
         'reviewNotes.delivery.invalidBatch',
         'Could not prepare this batch of notes for delivery.'
@@ -174,7 +175,17 @@ export function noteRefusalMessage(
         'reviewNotes.delivery.unsupported',
         'Cross-window note delivery is not ready in this window yet.'
       )
-    default:
+    case 'ambiguous_group':
+    case 'ambiguous_tab':
+    case 'cancelled':
+    case 'forbidden':
+    case 'id_conflict':
+    case 'invalid_request':
+    case 'not_found':
+    case 'owner_mismatch':
+    case 'unavailable':
+    case 'version_mismatch':
+    case 'wrong_state':
       return t('reviewNotes.delivery.failed', 'Could not deliver notes to the selected agent.')
   }
 }

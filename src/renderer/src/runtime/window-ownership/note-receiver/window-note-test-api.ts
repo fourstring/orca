@@ -96,7 +96,7 @@ export function installPairedApi(config: {
     params: Record<string, unknown>,
     count: number
   ) => { accepted: boolean; writeSettlement?: typeof WRITE_ACCEPTED }
-  onAgentSessionSend?: (clientMessageId: string, count: number) => Promise<unknown> | unknown
+  onAgentSessionSend?: (clientMessageId: string, count: number) => unknown
 }) {
   const calls: RecordedCall[] = []
   const terminalWrites: string[] = []

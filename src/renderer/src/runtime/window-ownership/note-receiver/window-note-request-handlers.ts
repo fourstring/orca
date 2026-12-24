@@ -43,10 +43,12 @@ function deriveOwnedNotesTargets(
       chatNames.set(tab, resolveStructuredChatTabName(tab, state))
     }
   }
+  const tabsByWorktree = { [workspaceKey]: [...ownedTabs.ownedTerminalTabs] }
+  const unifiedTabsByWorktree = { [workspaceKey]: [...ownedTabs.ownedUnifiedTabs] }
   const filteredState: NotesSendAgentTargetState = {
     agentStatusByPaneKey: state.agentStatusByPaneKey,
-    tabsByWorktree: { [workspaceKey]: [...ownedTabs.ownedTerminalTabs] },
-    unifiedTabsByWorktree: { [workspaceKey]: [...ownedTabs.ownedUnifiedTabs] },
+    tabsByWorktree,
+    unifiedTabsByWorktree,
     terminalLayoutsByTabId: state.terminalLayoutsByTabId,
     ptyIdsByTabId: state.ptyIdsByTabId,
     runtimePaneTitlesByTabId: state.runtimePaneTitlesByTabId,

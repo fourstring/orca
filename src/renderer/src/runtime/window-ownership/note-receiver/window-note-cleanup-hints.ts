@@ -21,7 +21,7 @@ import {
 } from '@/lib/workspace/ownership/window-ownership-client'
 import { resolveOwnerOnHost } from '@/lib/workspace/ownership/workspace-copy-owner'
 import { isRemovedRuntimeEnvironmentId } from '@/store/host-catalog/removed-runtime-host-rows'
-import type { AppStoreKey } from '@/store/use-app-store-keys'
+import { subscribeAppStoreKeys } from '@/store/use-app-store-keys'
 import {
   diffCommentOwnerKey,
   readOwnedDiffComments,
@@ -38,24 +38,29 @@ import { resolveWindowNoteOwner } from './window-note-owner'
 
 export const MAX_PENDING_CLEANUP_HINTS = 128
 
-export const CLEANUP_WATCH_KEYS = [
-  'worktreesByRepo',
-  'detectedWorktreesByRepo',
-  'repos',
-  'runtimeEnvironments',
-  'runtimeEnvironmentCatalogHydrated',
-  'removedRuntimeEnvironmentIds',
-  'restoredRuntimeHostIdByWorkspaceSessionKey',
-  'runtimeStatusByEnvironmentId',
-  'settings',
-  'layoutByWorktree',
-  'groupsByWorktree',
-  'unifiedTabsByWorktree',
-  'tabsByWorktree',
-  'activeWorktreeId',
-  'activeWorkspaceExecutionHostId',
-  'workspaceSessionReady'
-] as const satisfies readonly AppStoreKey[]
+export function subscribeNoteCleanupWorkspace(listener: () => void): () => void {
+  return subscribeAppStoreKeys(
+    [
+      'worktreesByRepo',
+      'detectedWorktreesByRepo',
+      'repos',
+      'runtimeEnvironments',
+      'runtimeEnvironmentCatalogHydrated',
+      'removedRuntimeEnvironmentIds',
+      'restoredRuntimeHostIdByWorkspaceSessionKey',
+      'runtimeStatusByEnvironmentId',
+      'settings',
+      'layoutByWorktree',
+      'groupsByWorktree',
+      'unifiedTabsByWorktree',
+      'tabsByWorktree',
+      'activeWorktreeId',
+      'activeWorkspaceExecutionHostId',
+      'workspaceSessionReady'
+    ],
+    listener
+  )
+}
 
 export type PendingCleanupHint = {
   readonly hostId: ExecutionHostId
@@ -305,13 +310,6 @@ export function collectRevokedScopeKeys(
   state: AppState,
   collections: readonly Iterable<WorkspaceIdentity>[]
 ): WorkspaceIdentity[] {
-  const revoked = new Set<WorkspaceIdentity>()
-  for (const collection of collections) {
-    for (const scopeKey of collection) {
-      if (!revoked.has(scopeKey) && isScopeHostRevoked(state, scopeKey)) {
-        revoked.add(scopeKey)
-      }
-    }
-  }
-  return [...revoked]
+  const scopes = new Set(collections.flatMap((collection) => [...collection]))
+  return [...scopes].filter((scopeKey) => isScopeHostRevoked(state, scopeKey))
 }

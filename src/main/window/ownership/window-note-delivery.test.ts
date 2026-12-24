@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { WindowNoteReservationsApi } from '../../../preload/api/window-ui/ownership-api'
 import { applyDiffCommentWrite } from '../../../shared/file-review/diff-comment-mutation'
 import type { DiffComment } from '../../../shared/file-review/diff-comment-types'
@@ -35,7 +35,7 @@ const { createWindowNoteRequestHandlers } = await vi.importActual<{
 const { seedPairedWorkspace, disposePairedWorkspaceRoute } = await vi.importActual<{
   seedPairedWorkspace(options: { notes: DiffComment[]; backgroundActive: boolean }): void
   disposePairedWorkspaceRoute(): void
-}>(`${receiver}window-note-test-workspace`)
+}>(`${receiver}window-note-workspace.test-fixture`)
 const { installPairedApi, makeAcceptedSendReply } = await vi.importActual<{
   makeAcceptedSendReply(id: string, runtimeId: string): unknown
   installPairedApi(options: {
@@ -80,7 +80,12 @@ const { resetStructuredAgentSessionSendsForTests } = await vi.importActual<{
   resetStructuredAgentSessionSendsForTests(): void
 }>('@/components/native-chat/session/structured/delivery/structured-agent-session-message-sender')
 
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: 1_700_000_000_000 })
+})
+
 afterEach(() => {
+  vi.useRealTimers()
   disposePairedWorkspaceRoute()
   resetStructuredAgentSessionSendsForTests()
   vi.restoreAllMocks()
