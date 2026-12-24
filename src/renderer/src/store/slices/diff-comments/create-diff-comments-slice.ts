@@ -16,9 +16,12 @@ import { createNonSecureContextUuid } from '../../../../../shared/identifiers/no
 import {
   enqueueDiffCommentPersist,
   mutateDiffComments,
-  normalizeDiffComment
+  normalizeDiffComment,
+  reconcileDiffCommentQueueFloor
 } from './diff-comment-persistence'
 import { enqueueDeliveredDiffCommentCleanup } from './diff-comment-delivery-cleanup'
+import { hasUnpersistedDiffCommentEdit } from './diff-comment-failure-owners'
+import type { DiffCommentHostGuard } from './diff-comment-host-write'
 import { selectWorktreeDiffCommentsOrEmpty } from './worktree-diff-comments-selector'
 import { showClearNotesFailedToast } from './clear-notes-failed-toast'
 import {
@@ -36,7 +39,12 @@ export type DiffCommentsSlice = {
   updateDiffComment: (owner: DiffCommentOwner, commentId: string, body: string) => Promise<boolean>
   clearDeliveredDiffComments: (
     owner: DiffCommentOwner,
-    comments: readonly DiffCommentDeliverySnapshot[]
+    comments: readonly DiffCommentDeliverySnapshot[],
+    options?: {
+      requireHostConfirmation: true
+      guard?: DiffCommentHostGuard
+      retryCleanup?: () => void
+    }
   ) => Promise<boolean>
   markDiffCommentsSent: (
     owner: DiffCommentOwner,
@@ -54,17 +62,18 @@ export type DiffCommentsSlice = {
 export type { DiffCommentDeliverySnapshot } from '../../../../../shared/file-review/diff-comment-mutation'
 
 // Exact snapshots whose host removal is queued or running, so a repeated success report adds no second command.
-const cleanupsInFlight = new Set<string>()
+const cleanupsInFlight = new Map<string, Promise<boolean>>()
 
 function markDeliveredDiffCommentsSent(
   set: Parameters<StateCreator<AppState>>[0],
   get: () => AppState,
   owner: DiffCommentOwner,
-  snapshots: readonly DiffCommentDeliverySnapshot[]
+  snapshots: readonly DiffCommentDeliverySnapshot[],
+  localOnly: boolean
 ): void {
   const sentAt = Date.now()
   const isDelivered = createDeliveredDiffCommentMatcher(snapshots)
-  const mutation = mutateDiffComments(set, owner, (existing) => {
+  const markSent = (existing: DiffComment[]): DiffComment[] | null => {
     let changed = false
     const next = existing.map((note) => {
       // Only the delivered revision: a note edited since keeps its new text sendable.
@@ -75,7 +84,12 @@ function markDeliveredDiffCommentsSent(
       return { ...note, sentAt }
     })
     return changed ? next : null
-  })
+  }
+  if (localOnly) {
+    reconcileDiffCommentQueueFloor(set, owner, markSent)
+    return
+  }
+  const mutation = mutateDiffComments(set, owner, markSent)
   if (mutation) {
     enqueueDiffCommentPersist(set, owner.worktreeId, get, mutation).catch((err: unknown) => {
       console.error('Failed to persist diff comments:', err)
@@ -134,7 +148,8 @@ export const createDiffCommentsSlice: StateCreator<AppState, [], [], DiffComment
   },
 
   updateDiffComment: async (owner, commentId, body) => {
-    if (!readOwnedDiffComments(get(), owner)) {
+    const existing = readOwnedDiffComments(get(), owner)
+    if (!existing) {
       reportLostDiffCommentOwner('save')
       return false
     }
@@ -145,13 +160,13 @@ export const createDiffCommentsSlice: StateCreator<AppState, [], [], DiffComment
       return false
     }
 
+    const retryUnpersisted = hasUnpersistedDiffCommentEdit(owner, commentId)
     // Missing notes return false to keep draft; unchanged body returns true to close editor without mutation.
-    const existing = readOwnedDiffComments(get(), owner) ?? []
     const existingIdx = existing.findIndex((c) => c.id === commentId)
     if (existingIdx === -1) {
       return false
     }
-    if (existing[existingIdx].body === trimmed) {
+    if (existing[existingIdx].body === trimmed && !retryUnpersisted) {
       return true
     }
 
@@ -160,7 +175,7 @@ export const createDiffCommentsSlice: StateCreator<AppState, [], [], DiffComment
       if (idx === -1) {
         return null
       }
-      if (current[idx].body === trimmed) {
+      if (current[idx].body === trimmed && !retryUnpersisted) {
         return null
       }
       const next = current.slice()
@@ -181,38 +196,49 @@ export const createDiffCommentsSlice: StateCreator<AppState, [], [], DiffComment
     }
   },
 
-  clearDeliveredDiffComments: async (owner, comments) => {
+  clearDeliveredDiffComments: async (owner, comments, options) => {
     const shown = readOwnedDiffComments(get(), owner)
     if (!shown) {
       reportLostDiffCommentOwner('clear')
       return false
     }
-    // Why: some launch paths report one success twice; only unchanged notes not already being removed need the host.
-    const pending = filterRevisionsStillListed(
-      comments.filter((snapshot) => !cleanupsInFlight.has(diffCommentSendKey(owner, snapshot))),
-      shown
-    )
+    const existing = new Set<Promise<boolean>>()
+    const available = comments.filter((snapshot) => {
+      const cleanup = cleanupsInFlight.get(diffCommentSendKey(owner, snapshot))
+      if (cleanup && options?.requireHostConfirmation) {
+        existing.add(cleanup)
+      }
+      return !cleanup
+    })
+    const pending = options?.requireHostConfirmation
+      ? available
+      : filterRevisionsStillListed(available, shown)
     if (pending.length === 0) {
-      return true
+      return existing.size === 0 || (await Promise.all(existing)).every(Boolean)
     }
     const keys = pending.map((note) => diffCommentSendKey(owner, note))
-    for (const key of keys) {
-      cleanupsInFlight.add(key)
-    }
-    const outcome = enqueueDeliveredDiffCommentCleanup(set, get, owner, pending).then(
+    const cleanup = enqueueDeliveredDiffCommentCleanup(set, get, owner, pending, options?.guard)
+    const outcome = cleanup.then(
       () => {
         dismissSentNotesStillListedToast()
         return true
       },
-      (err: unknown) => {
-        console.error('Failed to remove delivered review notes:', err)
+      () => {
+        if (options?.guard && !options.guard.isCurrent()) {
+          return false
+        }
+        console.error('Failed to remove delivered review notes')
         // Why: the recipient already has these notes. Mark them sent before the hold releases so they never
         // return to Send; an edit clears the mark, and Remove asks the host again.
-        markDeliveredDiffCommentsSent(set, get, owner, pending)
-        showSentNotesStillListedToast(() => void get().clearDeliveredDiffComments(owner, pending))
+        markDeliveredDiffCommentsSent(set, get, owner, pending, !!options?.requireHostConfirmation)
+        const retry = () => void get().clearDeliveredDiffComments(owner, pending, options)
+        showSentNotesStillListedToast(options?.retryCleanup ?? retry)
         return false
       }
     )
+    for (const key of keys) {
+      cleanupsInFlight.set(key, outcome)
+    }
     holdNotesForSend(keys, outcome)
     const ok = await outcome
     for (const key of keys) {
@@ -221,7 +247,7 @@ export const createDiffCommentsSlice: StateCreator<AppState, [], [], DiffComment
     if (ok) {
       recordReviewNoteInteraction(get)
     }
-    return ok
+    return ok && (existing.size === 0 || (await Promise.all(existing)).every(Boolean))
   },
 
   markDiffCommentsSent: async (owner, commentIds, sentAt = Date.now()) => {

@@ -14,11 +14,38 @@ type HostDiffCommentWrite =
   | { diffComments: DiffComment[]; diffCommentsBase: DiffComment[] }
   | Required<Pick<DiffCommentBaseMutation, 'deliveredDiffCommentSnapshots'>>
 
+export type DiffCommentHostGuard = {
+  isCurrent: () => boolean
+  server?: { runtimeId: string; pairingRevision: number }
+}
+
+function guardedRequestOptions(
+  guard?: DiffCommentHostGuard
+): NonNullable<Parameters<typeof callRuntimeRpc>[3]> {
+  if (!guard) {
+    return { timeoutMs: 15_000 }
+  }
+  const beforeSend = (): void => {
+    if (!guard.isCurrent()) {
+      throw new Error('The workspace copy changed during review note delivery.')
+    }
+  }
+  beforeSend()
+  return {
+    timeoutMs: 15_000,
+    beforeSend,
+    expectedEnvironmentPairingRevision: guard.server?.pairingRevision,
+    expectedEnvironmentRuntimeId: guard.server?.runtimeId
+  }
+}
+
 /** Persist a review-note change on its owning host and return the authoritative notes. */
 export async function writeDiffCommentsToHost(
   owner: DiffCommentOwner,
-  updates: HostDiffCommentWrite
+  updates: HostDiffCommentWrite,
+  guard?: DiffCommentHostGuard
 ): Promise<DiffComment[] | undefined> {
+  const options = guardedRequestOptions(guard)
   const worktreeId = owner.worktreeId
   const scope = parseWorkspaceKey(worktreeId)
   if (scope?.type === 'folder' && owner.kind === 'folder') {
@@ -33,7 +60,7 @@ export async function writeDiffCommentsToHost(
             }),
             'folderWorkspace.update',
             { folderWorkspaceId: scope.folderWorkspaceId, updates },
-            { timeoutMs: 15_000 }
+            options
           )
         ).folderWorkspace
       : await window.api.folderWorkspaces.update({
@@ -69,13 +96,17 @@ export async function writeDiffCommentsToHost(
       worktree: toRuntimeWorktreeSelector(worktreeId),
       ...updates
     },
-    { timeoutMs: 15_000 }
+    options
   )
   return worktree && (worktree.diffComments ?? [])
 }
 
 /** The notes a copy's host holds now; this computer's worktrees are read through an update that changes nothing. */
-export async function readDiffCommentsFromHost(owner: DiffCommentOwner): Promise<DiffComment[]> {
+export async function readDiffCommentsFromHost(
+  owner: DiffCommentOwner,
+  guard?: DiffCommentHostGuard
+): Promise<DiffComment[]> {
+  const options = guardedRequestOptions(guard)
   if (owner.kind === 'folder') {
     const scope = parseWorkspaceKey(owner.worktreeId)
     if (scope?.type !== 'folder') {
@@ -103,7 +134,10 @@ export async function readDiffCommentsFromHost(owner: DiffCommentOwner): Promise
     { kind: 'environment', environmentId: endpoint.environmentId },
     'worktree.show',
     { worktree: toRuntimeWorktreeSelector(owner.worktreeId) },
-    { timeoutMs: 15_000 }
+    options
   )
-  return worktree?.diffComments ?? []
+  if (!worktree) {
+    throw new Error('The workspace host did not answer with its review notes.')
+  }
+  return worktree.diffComments ?? []
 }

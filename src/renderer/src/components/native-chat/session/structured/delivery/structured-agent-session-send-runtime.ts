@@ -13,6 +13,12 @@ import { getStructuredAgentSessionReadOwner } from '../read/structured-agent-ses
 import { nativeChatRewindOutcomeUnknownCopy } from '../../../messages/actions/native-chat-rewind-outcome-unknown-copy'
 import { handBackStructuredAgentSessionMessage } from './structured-agent-session-message-hand-back'
 import {
+  guardedTimeoutReason,
+  settleGuardedSend,
+  settleGuardedSendForOutcome,
+  settleGuardedSendNotSent
+} from './structured-agent-session-guarded-send'
+import {
   findStructuredAgentSessionPendingSend,
   getStructuredAgentSessionPendingSends,
   publishStructuredAgentSessionSends,
@@ -81,6 +87,7 @@ export function stopStructuredAgentSessionPendingSend(
   }
   if (!entry.issued) {
     runtime.abort.abort()
+    settleGuardedSendNotSent(clientMessageId, sessionId, 'stopped')
     handBack(entry, null)
     return true
   }
@@ -133,8 +140,10 @@ export function finish(
   entry: StructuredAgentSessionPendingSend,
   outcome: StructuredAgentSessionSendOutcome,
   keep?: Partial<StructuredAgentSessionPendingSend>,
-  disposition?: StructuredAgentSessionSendDisposition
+  disposition?: StructuredAgentSessionSendDisposition,
+  source: 'reply' | 'journal' = 'reply'
 ): void {
+  settleGuardedSendForOutcome(entry, outcome, disposition, source)
   const runtime = runtimes.get(entry.clientMessageId)
   if (runtime) {
     runtime.activity.settle(false)
@@ -219,7 +228,8 @@ export function settleRecorded(
           ...(cursor ? { recordedCursor: cursor } : {})
         }
       : undefined,
-    disposition
+    disposition,
+    from
   )
 }
 
@@ -256,8 +266,15 @@ function onDeadline(sessionId: string, clientMessageId: string): void {
   }
   runtimes.get(clientMessageId)?.abort.abort()
   if (entry.issued) {
+    settleGuardedSend(clientMessageId, {
+      kind: 'possibly-sent',
+      sessionId,
+      clientMessageId,
+      reason: 'timeout'
+    })
     retainUnconfirmed(entry)
   } else {
+    settleGuardedSendNotSent(clientMessageId, sessionId, guardedTimeoutReason(clientMessageId))
     handBack(entry, ['unreachable', ...agentSessionWriteNotDoneParts('composer-send')])
   }
 }

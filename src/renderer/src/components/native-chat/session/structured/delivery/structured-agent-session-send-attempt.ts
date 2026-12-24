@@ -11,9 +11,7 @@ import {
   agentSessionWriteNotDoneParts
 } from '../../../../../../../shared/agent-session/failures/agent-session-refusal-notice'
 import type { AgentSessionWriteNoticePart } from '../../../../../../../shared/agent-session/failures/agent-session-write-notice-copy'
-import { structuredAgentSessionMessageSendMutation } from '../../../../../../../shared/agent-session/requests/structured-agent-session-send-mutation'
 import { structuredAgentSessionBlocksTooLarge } from '../../../../../../../shared/rpc-contract/structured-agent-session/structured-agent-session-message-params'
-import { isStructuredAgentId } from '../../../../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
 import { AGENT_SESSION_SEND_SKILLS_RUNTIME_CAPABILITY } from '../../../../../../../shared/agent-session/lifecycle/operations/agent-session-create-capabilities'
 import {
   structuredAgentSessionSendEvidence,
@@ -34,6 +32,19 @@ import { structuredAgentSessionHostSupports } from '@/runtime/native-chat/host-c
 import type { StructuredAgentSessionPendingSend } from './structured-agent-session-pending-sends'
 import { answersAsTeammateDevice } from '@/runtime/hosts/teammate-views/teammate-view-environment'
 import { SHARED_BOT_HOST_ERRORS } from '../../../../../../../shared/bots/shared-bot-hosts'
+import {
+  assertGuardedSendReady,
+  classifyGuardedPreSendError,
+  guardedEnvironmentPinOptions,
+  prepareGuardedSend,
+  type GuardedCallOptions,
+  type StructuredAgentSessionSendGuard
+} from './structured-agent-session-guarded-send'
+import {
+  buildStructuredAgentSessionSendMutation,
+  isMatchingGuardedRecordedSendResult,
+  type StructuredAgentSessionGuardedNotSentReason
+} from './structured-agent-session-send-slot'
 // Only agentSession.send mutates; stops during earlier local/read-only work prove the request never went out.
 
 const fences = new Map<string, number>()
@@ -52,7 +63,11 @@ export function resetStructuredAgentSessionFencesForTests(): void {
   fences.clear()
 }
 
-async function knownFence(target: RuntimeClientTarget, sessionId: string): Promise<number | null> {
+async function knownFence(
+  target: RuntimeClientTarget,
+  sessionId: string,
+  callOptions?: GuardedCallOptions
+): Promise<number | null> {
   const known = fences.get(sessionId)
   if (known !== undefined) {
     return known
@@ -61,7 +76,8 @@ async function knownFence(target: RuntimeClientTarget, sessionId: string): Promi
   const history = await callStructuredAgentSession<AgentSessionHistoryResult>(
     target,
     'agentSession.history',
-    { sessionId, direction: 'tail', limit: 1 }
+    { sessionId, direction: 'tail', limit: 1 },
+    callOptions
   )
   const fence = history.page.fence ?? (!history.ok ? history.fence : undefined)
   if (typeof fence !== 'number') {
@@ -81,7 +97,12 @@ export type StructuredAgentSessionSendAttempt =
       thrownRefusal: AgentSessionWriteFailure | null
     }
   /** It failed before its request went out, so nothing was sent: why, in the composer's words. */
-  | { kind: 'not-sent'; parts: AgentSessionWriteNoticePart[] }
+  | {
+      kind: 'not-sent'
+      parts: AgentSessionWriteNoticePart[]
+      guardReason?: StructuredAgentSessionGuardedNotSentReason
+      callerReason?: string
+    }
   /** Held in Orca Cloud for a shared agent's host that is away, until that host records it. */
   | { kind: 'held' }
 
@@ -120,6 +141,29 @@ function sharedBotHostAnswer(error: unknown): StructuredAgentSessionSendAttempt 
   }
 }
 
+function guardedNotSent(
+  guardReason: StructuredAgentSessionGuardedNotSentReason,
+  callerReason?: string,
+  parts: AgentSessionWriteNoticePart[] = NOT_SENT
+): StructuredAgentSessionSendAttempt {
+  return {
+    kind: 'not-sent',
+    parts,
+    guardReason,
+    ...(callerReason !== undefined ? { callerReason } : {})
+  }
+}
+
+const classifiedGuardedAttempt = (
+  classified: ReturnType<typeof classifyGuardedPreSendError>,
+  error: unknown
+): StructuredAgentSessionSendAttempt | null =>
+  classified === 'abandoned' || classified === null
+    ? null
+    : classified === 'pairing-changed'
+      ? guardedNotSent('runtime-environment-changed', undefined, notSentParts(error))
+      : guardedNotSent(classified.reason, classified.guardReason)
+
 /** Null when the send was abandoned (a Stop, its deadline, the journal settling it) meanwhile. */
 export async function attemptStructuredAgentSessionSend(args: {
   entry: StructuredAgentSessionPendingSend
@@ -127,24 +171,51 @@ export async function attemptStructuredAgentSessionSend(args: {
   beforeIssue: () => void
   abandoned: () => boolean
   reconcile: (uncertain: boolean) => void
+  guard?: StructuredAgentSessionSendGuard
+  signal?: AbortSignal
 }): Promise<StructuredAgentSessionSendAttempt | null> {
-  const { entry, target } = args
+  const { entry, guard, target } = args
   // Measured as the host measures it, so a message it would refuse comes back saying why.
   if (structuredAgentSessionBlocksTooLarge(entry.body.blocks)) {
-    return { kind: 'not-sent', parts: [...AGENT_SESSION_MESSAGE_TOO_LARGE_PARTS] }
+    return {
+      kind: 'not-sent',
+      parts: [...AGENT_SESSION_MESSAGE_TOO_LARGE_PARTS],
+      ...(guard ? { guardReason: 'message-too-large' as const } : {})
+    }
   }
   // A shared agent's host takes no fence, and needs no read first while it is away.
-  const shared = answersAsTeammateDevice(target)
+  const shared = guard ? false : answersAsTeammateDevice(target)
+  const pin = guard ? guardedEnvironmentPinOptions(target, guard) : undefined
   let fence: number | null
   let body = entry.body
-  const sendOptionsAgent =
-    entry.optionsAgent && isStructuredAgentId(entry.optionsAgent) ? entry.optionsAgent : undefined
   try {
     // A shared host is checked by its share (and holds the message while away), not by a probe.
-    if (target.kind === 'environment' && !shared) {
+    if (guard) {
+      const prep = await prepareGuardedSend(
+        guard,
+        entry.sessionId,
+        target,
+        args.abandoned,
+        args.signal
+      )
+      if (prep === 'abandoned') {
+        return null
+      }
+      if (prep !== 'ok') {
+        return guardedNotSent(prep.reason, prep.guardReason)
+      }
+    } else if (target.kind === 'environment' && !shared) {
       await ensureRuntimeEnvironmentCompatible(target.environmentId)
     }
-    fence = shared ? null : await knownFence(target, entry.sessionId)
+    const historyOptions =
+      guard && pin
+        ? {
+            ...pin,
+            ...(args.signal ? { signal: args.signal } : {}),
+            beforeSend: () => assertGuardedSendReady(guard, entry.sessionId, target, args.abandoned)
+          }
+        : undefined
+    fence = shared ? null : await knownFence(target, entry.sessionId, historyOptions)
     if (
       body.skills?.length &&
       !(await structuredAgentSessionHostSupports(
@@ -156,40 +227,61 @@ export async function attemptStructuredAgentSessionSend(args: {
       body = compatibleBody
     }
   } catch (error) {
-    return args.abandoned() ? null : { kind: 'not-sent', parts: notSentParts(error) }
+    if (args.abandoned()) {
+      return null
+    }
+    const classified = guard ? classifyGuardedPreSendError(error, false, args.abandoned) : null
+    if (classified) {
+      return classifiedGuardedAttempt(classified, error)
+    }
+    return {
+      kind: 'not-sent',
+      parts: notSentParts(error),
+      ...(guard ? { guardReason: 'pre-send-failed' as const } : {})
+    }
   }
   if (args.abandoned()) {
     return null
   }
   if (fence === null && !shared) {
-    return { kind: 'not-sent', parts: NOT_SENT }
+    return guard ? guardedNotSent('fence-unavailable') : { kind: 'not-sent', parts: NOT_SENT }
   }
-  args.beforeIssue()
-  const params = structuredAgentSessionMessageSendMutation({
-    sessionId: entry.sessionId,
-    clientOperationId: entry.clientMessageId,
-    expectedRuntimeFence: fence,
-    body,
-    ...(entry.delivery ? { delivery: entry.delivery } : {}),
-    ...(entry.options ? { options: entry.options } : {}),
-    ...(entry.selection !== undefined ? { selection: entry.selection } : {}),
-    ...(sendOptionsAgent ? { optionsAgent: sendOptionsAgent } : {}),
-    ...(entry.targetSelection ? { targetSelection: entry.targetSelection } : {}),
-    ...(entry.usageLimitContinuationOfTurnItemId
-      ? { usageLimitContinuationOfTurnItemId: entry.usageLimitContinuationOfTurnItemId }
-      : {})
-  })
+  if (!guard) {
+    args.beforeIssue()
+  }
+  const params = buildStructuredAgentSessionSendMutation(entry, fence, body)
   type SendAnswer = AgentSessionMutationResult<AgentSessionSendResult>
   let answer: StructuredAgentSessionSendAnswer
+  let outboundDispatched = !guard
   try {
-    const result =
-      target.kind === 'environment'
-        ? await callStructuredAgentSession<SendAnswer>(target, 'agentSession.send', params, {
-            skipCompatibilityCheck: true
-          })
-        : await callStructuredAgentSession<SendAnswer>(target, 'agentSession.send', params)
+    const sendOptions =
+      guard && pin
+        ? {
+            ...pin,
+            beforeSend: () => {
+              assertGuardedSendReady(guard, entry.sessionId, target, args.abandoned)
+              outboundDispatched = true
+              args.beforeIssue()
+            }
+          }
+        : target.kind === 'environment'
+          ? { skipCompatibilityCheck: true as const }
+          : undefined
+    const result = await callStructuredAgentSession<SendAnswer>(
+      target,
+      'agentSession.send',
+      params,
+      sendOptions
+    )
     answer = { kind: 'result', result }
   } catch (error) {
+    const guardedCatch = guard
+      ? classifyGuardedPreSendError(error, outboundDispatched, args.abandoned)
+      : null
+    if (guardedCatch) {
+      args.reconcile(false)
+      return classifiedGuardedAttempt(guardedCatch, error)
+    }
     // Re-pairing errors are raised before forwarding, proving the request never went out.
     if (error instanceof RuntimeRpcCallError && error.code === RUNTIME_ENVIRONMENT_CHANGED) {
       args.reconcile(false)
@@ -206,12 +298,21 @@ export async function attemptStructuredAgentSessionSend(args: {
       rpcCode: error instanceof RuntimeRpcCallError ? error.code : undefined
     }
   }
-  args.reconcile(structuredAgentSessionSendEvidence(answer).kind === 'uncertain')
+  const rawEvidence = structuredAgentSessionSendEvidence(answer)
+  const evidence: StructuredAgentSessionSendEvidence =
+    guard &&
+    rawEvidence.kind === 'recorded' &&
+    answer.kind === 'result' &&
+    answer.result.ok &&
+    !isMatchingGuardedRecordedSendResult(answer.result.value, entry.clientMessageId)
+      ? { kind: 'uncertain' }
+      : rawEvidence
+  args.reconcile(evidence.kind === 'uncertain')
   // A recorded reply can still reconcile retained input after its caller's deadline.
   const value = answer.kind === 'result' && answer.result.ok ? answer.result.value : null
   return {
     kind: 'answered',
-    evidence: structuredAgentSessionSendEvidence(answer),
+    evidence,
     submission: value && 'submission' in value ? value.submission : null,
     cursor: answer.kind === 'result' && answer.result.ok ? answer.result.cursor : null,
     thrownRefusal:

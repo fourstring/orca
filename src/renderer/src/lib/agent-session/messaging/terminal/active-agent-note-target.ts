@@ -4,6 +4,7 @@ import type {
 } from '../../../../../../shared/terminal/runtime/runtime-terminal-contracts'
 import { runtimeTargetForOwnerEnvironment } from '@/runtime/rpc/targets/runtime-client-target'
 import type { RuntimeClientTarget } from '../../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
+import { toRemoteRuntimePtyId } from '../../../../../../shared/remote-runtime/remote-runtime-pty-id'
 import { toHostSessionTabId } from '../../../../../../shared/workspace-layout/terminal-surface-id'
 import {
   AGENT_STATUS_STALE_AFTER_MS,
@@ -11,7 +12,7 @@ import {
 } from '../../../../../../shared/agent-status/contracts/agent-status-freshness'
 import type { AgentStatusEntry } from '../../../../../../shared/agent-status/contracts/agent-status-types'
 import type { AppState } from '@/store/types'
-import { callRuntimeRpc } from '@/runtime/rpc/calls/runtime-rpc-call'
+import { callRuntimeRpc, callRuntimeRpcResponse } from '@/runtime/rpc/calls/runtime-rpc-call'
 import { runtimeEnvironmentIdOrLocalUnlessTwin } from '@/lib/workspace/ownership/worktree-runtime-owner'
 import type { WorktreeRuntimeOwnerState } from '@/lib/workspace/ownership/worktree-runtime-owner-state'
 import { toRuntimeWorktreeSelector } from '@/runtime/rpc/targets/runtime-worktree-selector'
@@ -24,6 +25,12 @@ import { detectAgentStatusFromTitle } from '../../../../../../shared/agent-statu
 
 import { getAgentLabel } from '../../../../../../shared/agent-status/title/agent-title-identity'
 import { resolveRuntimePaneTitleForLeaf } from '../../../../../../shared/workspace-layout/terminal-topology/runtime-pane-title-leaf-id'
+import {
+  createGuardedHostChangedError,
+  guardedHostRpcOptions,
+  matchesGuardedHostResponseRuntime,
+  type GuardedTerminalHostBinding
+} from './active-agent-terminal-host-binding'
 
 const ACTIVE_AGENT_PROBE_RPC_TIMEOUT_MS = 3000
 const ACTIVE_AGENT_TERMINAL_LIST_LIMIT = 200
@@ -31,6 +38,12 @@ const ACTIVE_AGENT_TERMINAL_LIST_LIMIT = 200
 export type ActiveTerminalNoteTarget = {
   tabId: string
   leafId: string
+}
+
+export type ExpectedTerminalNoteInstance = {
+  readonly handle: string
+  readonly incarnationId: string
+  readonly ptyId?: string
 }
 
 export type ActiveTerminalNoteTargetState = {
@@ -167,28 +180,85 @@ export async function findActiveRuntimeTerminal(
   options: {
     signal?: AbortSignal
     expectedEnvironmentPairingRevision?: number
+    expectedEnvironmentRuntimeId?: string
     beforeSend?: () => void
+    expectedInstance?: ExpectedTerminalNoteInstance
+    hostBinding?: GuardedTerminalHostBinding
   } = {}
 ): Promise<RuntimeTerminalSummaryWithoutPreview | null> {
-  const { terminals } = await callRuntimeRpc<RuntimeTerminalListResultWithoutPreview>(
-    runtimeTarget,
-    'terminal.list',
+  const { expectedInstance, hostBinding, ...rpcOptions } = options
+  if (
+    expectedInstance !== undefined &&
+    (!expectedInstance.handle.trim() || !expectedInstance.incarnationId.trim())
+  ) {
+    return null
+  }
+  const listParams = {
+    worktree: toRuntimeWorktreeSelector(worktreeId),
+    limit: ACTIVE_AGENT_TERMINAL_LIST_LIMIT,
+    ...(expectedInstance ? { handles: [expectedInstance.handle] } : {}),
+    includeVisualLayouts: false,
+    includePreview: false
+  }
+  let terminals: RuntimeTerminalListResultWithoutPreview['terminals']
+  if (hostBinding?.kind === 'environment') {
+    const response = await callRuntimeRpcResponse<RuntimeTerminalListResultWithoutPreview>(
+      runtimeTarget,
+      'terminal.list',
+      listParams,
+      {
+        timeoutMs,
+        ...rpcOptions,
+        ...guardedHostRpcOptions(hostBinding, rpcOptions.beforeSend)
+      }
+    )
+    if (!matchesGuardedHostResponseRuntime(hostBinding, response)) {
+      throw createGuardedHostChangedError()
+    }
+    terminals = response.result.terminals
+  } else {
     // Why: worktree ids can look like branch names or paths; keep the lookup unambiguous.
-    {
-      worktree: toRuntimeWorktreeSelector(worktreeId),
-      limit: ACTIVE_AGENT_TERMINAL_LIST_LIMIT,
-      includeVisualLayouts: false,
-      includePreview: false
-    },
-    { timeoutMs, ...options }
-  )
+    ;({ terminals } = await callRuntimeRpc<RuntimeTerminalListResultWithoutPreview>(
+      runtimeTarget,
+      'terminal.list',
+      listParams,
+      { timeoutMs, ...rpcOptions }
+    ))
+  }
   // Why: paired renderer tabs wrap the host id with `web-terminal-*`.
   const runtimeTabId = toHostSessionTabId(noteTarget.tabId)
   return (
     terminals.find(
-      (terminal) => terminal.tabId === runtimeTabId && terminal.leafId === noteTarget.leafId
+      (terminal) =>
+        terminal.tabId === runtimeTabId &&
+        terminal.leafId === noteTarget.leafId &&
+        (expectedInstance === undefined ||
+          matchesExpectedTerminalInstance(runtimeTarget, terminal, expectedInstance))
     ) ?? null
   )
+}
+
+function matchesExpectedTerminalInstance(
+  runtimeTarget: RuntimeClientTarget,
+  terminal: RuntimeTerminalSummaryWithoutPreview,
+  expected: ExpectedTerminalNoteInstance
+): boolean {
+  if (
+    terminal.handle !== expected.handle ||
+    !terminal.connected ||
+    !terminal.writable ||
+    !terminal.ptyId ||
+    !terminal.incarnationId ||
+    terminal.incarnationId !== expected.incarnationId
+  ) {
+    return false
+  }
+  if (expected.ptyId === undefined) {
+    return true
+  }
+  return runtimeTarget.kind === 'environment'
+    ? expected.ptyId === toRemoteRuntimePtyId(terminal.handle, runtimeTarget.environmentId)
+    : terminal.ptyId === expected.ptyId
 }
 
 function getActivePanePtyId(

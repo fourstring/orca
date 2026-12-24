@@ -63,10 +63,13 @@ export type ChainedSendControls = {
 export function enqueueChainedSend(
   input: StructuredAgentSessionSendInput & { target: RuntimeClientTarget },
   reservation: ChainedSendReservation,
-  registerControls: (controls: ChainedSendControls) => void
+  registerControls: (controls: ChainedSendControls) => void,
+  options?: { preserveDeadline?: boolean }
 ): void {
   input.onCreated?.(reservation.clientMessageId)
-  reservation.legacy()
+  if (!options?.preserveDeadline) {
+    reservation.legacy()
+  }
 
   if (!input.prepareAttachments) {
     const predecessor = claimStructuredAgentSessionSendChain(input.sessionId, reservation.outcome)

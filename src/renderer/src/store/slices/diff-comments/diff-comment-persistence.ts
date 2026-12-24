@@ -4,7 +4,12 @@ import type { DiffComment } from '../../../../../shared/file-review/diff-comment
 import type { Worktree } from '../../../../../shared/worktree/types'
 import { getRepoIdFromWorktreeId } from '../../../../../shared/worktree/id'
 import { findCopyRows } from './worktree-diff-comments-selector'
-import { diffCommentOwnerKey, findOwnedFolder, type DiffCommentOwner } from './diff-comment-owner'
+import {
+  diffCommentOwnerKey,
+  findOwnedFolder,
+  readOwnedDiffComments,
+  type DiffCommentOwner
+} from './diff-comment-owner'
 import type { getExecutionHostIdForFolderWorkspace } from '@/lib/workspace/ownership/folder-workspace-runtime-owner'
 import { writeDiffCommentsToHost } from './diff-comment-host-write'
 import { parseWorkspaceKey } from '../../../../../shared/workspace/identity/workspace-scope'
@@ -12,44 +17,19 @@ import { replaceRecordEntries } from '@/store/record-transitions/keyed-record-tr
 import { latestReconciled, recordReconciledSwap } from './diff-comment-reconciled-arrays'
 import {
   clearDiffCommentFailureOwner,
+  collectProtectedEditIds,
   recordDiffCommentFailureOwner,
+  recordUnpersistedDiffCommentEdits,
   resolveDiffCommentsBaseAfterFailure
 } from './diff-comment-failure-owners'
+import {
+  diffTouchedCommentIds,
+  mergeProtectedEditsIntoRollbackFloor,
+  normalizeDiffComment,
+  readPersistedStateList
+} from './diff-comment-recovery-base'
 
-export function normalizeDiffComment(comment: DiffComment): DiffComment {
-  const rawSource = (comment as { source?: unknown }).source
-  const source = rawSource === 'markdown' || rawSource === 'diff' ? rawSource : undefined
-  const rawStartLine = (comment as { startLine?: unknown }).startLine
-  const startLine =
-    Number.isInteger(rawStartLine) &&
-    typeof rawStartLine === 'number' &&
-    rawStartLine >= 1 &&
-    rawStartLine <= comment.lineNumber
-      ? rawStartLine
-      : undefined
-  const rawSelectedText = (comment as { selectedText?: unknown }).selectedText
-  const selectedText =
-    typeof rawSelectedText === 'string' && rawSelectedText.trim().length > 0
-      ? rawSelectedText.trim()
-      : undefined
-  const rawSentAt = (comment as { sentAt?: unknown }).sentAt
-  const sentAt =
-    typeof rawSentAt === 'number' && Number.isFinite(rawSentAt) && rawSentAt > 0
-      ? rawSentAt
-      : undefined
-
-  return {
-    ...comment,
-    ...(source !== undefined ? { source } : {}),
-    ...(source === undefined ? { source: undefined } : {}),
-    ...(selectedText !== undefined ? { selectedText } : {}),
-    ...(selectedText === undefined ? { selectedText: undefined } : {}),
-    ...(startLine !== undefined ? { startLine } : {}),
-    ...(startLine === undefined ? { startLine: undefined } : {}),
-    ...(sentAt !== undefined ? { sentAt } : {}),
-    ...(sentAt === undefined ? { sentAt: undefined } : {})
-  }
-}
+export { normalizeDiffComment }
 
 // Why: IPC writes aren't ordered, so serialize per worktree to stop an older snapshot from overwriting a newer one on disk.
 const persistQueueByWorktree = new Map<string, Promise<void>>()
@@ -174,43 +154,59 @@ export function enqueueDiffCommentPersist(
     ).map(normalizeDiffComment)
     let sent: DiffComment[] = []
     let writeAttempted = false
+    let protectedEditIds: ReadonlySet<string> = new Set()
+    let deferredUnpersistedIds: ReadonlySet<string> | undefined
+    const touchedIds = diffTouchedCommentIds(mutation.previous, mutation.next)
     try {
-      const scope = parseWorkspaceKey(worktreeId)
-      if (scope?.type === 'folder' && mutation.owner.kind === 'folder') {
-        const folderWorkspace = findOwnedFolder(get(), mutation.owner)
-        if (!folderWorkspace) {
-          throw new Error('The workspace copy is gone; review notes were not saved.')
-        }
-        stateList = folderWorkspace.diffComments
-      } else if (mutation.owner.kind === 'worktree') {
-        const rows = findCopyRows(get(), worktreeId, mutation.owner.authority)
-        // Why: the copy these notes were made on is gone; never send another's list.
-        if (rows.length === 0) {
-          throw new Error('The workspace copy is gone; review notes were not saved.')
-        }
-        stateList = rows.at(-1)?.diffComments
-      } else {
+      const current = readPersistedStateList(get(), worktreeId, mutation.owner)
+      if (!current.valid) {
         return
       }
+      stateList = current.list
       const requested = (stateList ?? []).map(normalizeDiffComment)
       sent = requested
-      const base = resolveDiffCommentsBaseAfterFailure({
+      protectedEditIds = collectProtectedEditIds(floorKey, requested)
+      const resolved = resolveDiffCommentsBaseAfterFailure({
         floorKey,
         owner: mutation.owner,
         floor,
         requested,
+        touchedIds,
         normalize: normalizeDiffComment
       })
-      const diffCommentsBase = base instanceof Promise ? await base : base
+      const baseResolution = resolved instanceof Promise ? await resolved : resolved
+      const { base: diffCommentsBase, guard, readAuthoritative } = baseResolution
+      deferredUnpersistedIds = baseResolution.deferredUnpersistedIds
+      if (
+        (readAuthoritative && !readOwnedDiffComments(get(), mutation.owner)) ||
+        guard?.isCurrent() === false
+      ) {
+        throw new Error('The workspace copy changed during review note delivery.')
+      }
       writeAttempted = true
-      await writeDiffCommentsToHost(mutation.owner, { diffComments: requested, diffCommentsBase })
+      const saved = await writeDiffCommentsToHost(
+        mutation.owner,
+        { diffComments: requested, diffCommentsBase },
+        guard
+      )
+      if (guard && (!saved || !guard.isCurrent())) {
+        throw new Error('The workspace host did not return its review notes.')
+      }
     } catch (err) {
-      // Why: converge to what actually landed; rollback's identity guard no-ops when a later mutation owns the array.
-      // Why: `has()`, not `get() ?? …` — an absent entry and a legitimately-`undefined` floor are different things.
       const rollbackFloor = lastPersistedByQueue.has(floorKey)
         ? lastPersistedByQueue.get(floorKey)
         : mutation.previous
-      rollback(set, worktreeId, rollbackFloor, mutation)
+      if (protectedEditIds.size > 0) {
+        recordUnpersistedDiffCommentEdits(get(), floorKey, mutation.owner, protectedEditIds)
+      }
+      const targetFloor = mergeProtectedEditsIntoRollbackFloor(
+        rollbackFloor,
+        mutation.next,
+        protectedEditIds
+      )
+      if (targetFloor !== mutation.next) {
+        rollback(set, worktreeId, targetFloor, mutation)
+      }
       recordDiffCommentFailureOwner({
         state: get(),
         floorKey,
@@ -221,7 +217,7 @@ export function enqueueDiffCommentPersist(
       })
       throw err
     }
-    clearDiffCommentFailureOwner(floorKey)
+    clearDiffCommentFailureOwner(floorKey, sent, deferredUnpersistedIds)
     // Out-of-band replacement during await reseeded floor; never restore the older captured list as floor.
     if (floorSeedEpochByQueue.get(floorKey) === seedEpoch) {
       lastPersistedByQueue.set(floorKey, stateList)

@@ -36,6 +36,7 @@ export type ActiveAgentNotesSendFailureCode =
   | 'terminal-send-permission'
   | 'terminal-send-approval-unseen'
   | 'host-send-approval-guard-missing'
+  | 'host-send-incarnation-guard-missing'
   | 'terminal-send-refused'
   | 'terminal_not_writable'
   | 'submit-readiness-lost'
@@ -49,6 +50,27 @@ export type ActiveAgentNotesSendFailureCode =
 export type ActiveAgentNotesSendResult = {
   status: ActiveAgentNotesSendStatus
   code?: ActiveAgentNotesSendFailureCode
+}
+
+export type ActiveAgentNotesSendOutcomeClassification =
+  | { readonly kind: 'delivered'; readonly stage: 'submitted' }
+  | { readonly kind: 'not-executed' }
+  | { readonly kind: 'unknown'; readonly stage: 'pasted' | 'submitted' }
+
+/** Partition terminal note send outcomes into confirmed delivery, proven zero-write refusal, and ambiguous post-write states. */
+export function classifyActiveAgentNotesSendOutcome(
+  result: ActiveAgentNotesSendResult
+): ActiveAgentNotesSendOutcomeClassification {
+  if (result.status === 'sent') {
+    return { kind: 'delivered', stage: 'submitted' }
+  }
+  if (result.status === 'partial-submit-failed') {
+    return { kind: 'unknown', stage: 'pasted' }
+  }
+  if (result.status === 'unconfirmed') {
+    return { kind: 'unknown', stage: 'submitted' }
+  }
+  return { kind: 'not-executed' }
 }
 
 export function activeAgentNotesSendFailureMessage(

@@ -5,8 +5,12 @@ import { useAppStore } from '@/store/index'
 import { callRuntimeRpc } from '@/runtime/rpc/calls/runtime-rpc-call'
 import { runtimeEnvironmentIdOrLocalUnlessTwin } from '@/lib/workspace/ownership/worktree-runtime-owner'
 import { terminalPaneSendRefusal } from '../running-agent-targets'
-import { findActiveRuntimeTerminal, getActiveTerminalNoteTarget } from './active-agent-note-target'
-import type { ActiveTerminalNoteTarget } from './active-agent-note-target'
+import {
+  findActiveRuntimeTerminal,
+  getActiveTerminalNoteTarget,
+  type ActiveTerminalNoteTarget,
+  type ExpectedTerminalNoteInstance
+} from './active-agent-note-target'
 import type { ActiveAgentNotesSendResult } from './active-agent-note-send-result'
 import {
   ACTIVE_AGENT_SEND_RPC_TIMEOUT_MS,
@@ -24,6 +28,10 @@ import {
   sendPromptWithGuardedPasteAndEnter,
   sendPromptWithLegacyCombinedSend
 } from './active-agent-note-send-delivery'
+import {
+  resolveGuardedTerminalHostBinding,
+  type GuardedTerminalHostBinding
+} from './active-agent-terminal-host-binding'
 
 import './active-agent-note-send-result'
 
@@ -33,6 +41,8 @@ export async function sendNotesToActiveAgentSession(args: {
   worktreeId: string
   prompt: string
   noteTarget?: ActiveTerminalNoteTarget
+  expectedInstance?: ExpectedTerminalNoteInstance
+  incarnationGuardEnvironmentIds?: ReadonlySet<string>
   timeoutMs?: number
   /** False pastes the prompt into the agent's input and leaves it there unsent. */
   submit?: boolean
@@ -50,12 +60,16 @@ async function sendNotesToActiveAgentSessionInternal({
   worktreeId,
   prompt,
   noteTarget: explicitNoteTarget,
+  expectedInstance,
+  incarnationGuardEnvironmentIds,
   timeoutMs,
   submit = true
 }: {
   worktreeId: string
   prompt: string
   noteTarget?: ActiveTerminalNoteTarget
+  expectedInstance?: ExpectedTerminalNoteInstance
+  incarnationGuardEnvironmentIds?: ReadonlySet<string>
   timeoutMs?: number
   submit?: boolean
 }): Promise<ActiveAgentNotesSendResult> {
@@ -64,7 +78,9 @@ async function sendNotesToActiveAgentSessionInternal({
     return { status: 'empty', code: 'empty' }
   }
   const state = useAppStore.getState()
-  const noteTarget = explicitNoteTarget ?? getActiveTerminalNoteTarget(state, worktreeId)
+  const noteTarget =
+    explicitNoteTarget ??
+    (expectedInstance === undefined ? getActiveTerminalNoteTarget(state, worktreeId) : null)
   if (!noteTarget) {
     return reportNoteSendFailure({ status: 'no-active-terminal', code: 'no-note-target' }, null)
   }
@@ -81,15 +97,42 @@ async function sendNotesToActiveAgentSessionInternal({
   const runtimeTarget = runtimeTargetForOwnerEnvironment(
     runtimeEnvironmentIdOrLocalUnlessTwin(state, worktreeId)
   )
+  let hostBinding: GuardedTerminalHostBinding | undefined
+  if (expectedInstance !== undefined) {
+    const resolved = await resolveGuardedTerminalHostBinding(runtimeTarget, {
+      timeoutMs: ACTIVE_AGENT_SEND_RPC_TIMEOUT_MS,
+      incarnationGuardEnvironmentIds
+    })
+    if (!resolved.ok) {
+      return reportNoteSendFailure(resolved.result, noteTarget)
+    }
+    hostBinding = resolved.binding
+  }
   const terminal = await findActiveRuntimeTerminal(
     runtimeTarget,
     worktreeId,
     noteTarget,
-    ACTIVE_AGENT_SEND_RPC_TIMEOUT_MS
+    ACTIVE_AGENT_SEND_RPC_TIMEOUT_MS,
+    expectedInstance !== undefined ? { expectedInstance, hostBinding } : undefined
   )
   if (!terminal) {
     return reportNoteSendFailure(
-      { status: 'no-active-terminal', code: 'no-inventory-match' },
+      {
+        status: 'no-active-terminal',
+        code: expectedInstance !== undefined ? 'terminal_handle_stale' : 'no-inventory-match'
+      },
+      noteTarget
+    )
+  }
+  if (expectedInstance !== undefined) {
+    return reportNoteSendFailure(
+      await sendPromptWithGuardedPasteAndEnter(runtimeTarget, terminal, trimmedPrompt, {
+        allowLegacyFallback: false,
+        submit,
+        expectedIncarnationId: expectedInstance.incarnationId,
+        incarnationGuardEnvironmentIds,
+        hostBinding
+      }),
       noteTarget
     )
   }

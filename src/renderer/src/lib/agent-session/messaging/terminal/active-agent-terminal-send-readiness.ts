@@ -1,13 +1,20 @@
 import type { RuntimeTerminalAgentStatus } from '../../../../../../shared/terminal/runtime/runtime-terminal-contracts'
 import { hasRuntimeRpcErrorCode } from '../../../../../../shared/remote-runtime/rpc/runtime-rpc-error-code'
 import type { ActiveAgentNotesSendFailureCode } from './active-agent-note-send-result'
-import { callRuntimeRpc } from '@/runtime/rpc/calls/runtime-rpc-call'
+import { callRuntimeRpc, callRuntimeRpcResponse } from '@/runtime/rpc/calls/runtime-rpc-call'
 import { RuntimeRpcCallError } from '@/runtime/rpc/calls/runtime-rpc-result'
+import { isRuntimeCompatBlockError } from '@/runtime/rpc/compatibility/runtime-protocol-compat'
 import type { RuntimeClientTarget } from '../../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
 import {
   runtimeFailureCode,
   TERMINAL_RUNTIME_FAILURE_CODES
 } from './active-agent-note-send-diagnostics'
+import {
+  createGuardedHostChangedError,
+  guardedHostRpcOptions,
+  matchesGuardedHostResponseRuntime,
+  type GuardedTerminalHostBinding
+} from './active-agent-terminal-host-binding'
 
 export const ACTIVE_AGENT_SEND_RPC_TIMEOUT_MS = 15000
 
@@ -27,15 +34,46 @@ export type TerminalAgentSendReadinessResult = {
 export async function getTerminalAgentSendReadiness(
   runtimeTarget: RuntimeClientTarget,
   terminalHandle: string,
-  options: { allowLegacyFallback: boolean }
+  options: {
+    allowLegacyFallback: boolean
+    expectedIncarnationId?: string
+    hostBinding?: GuardedTerminalHostBinding
+  }
 ): Promise<TerminalAgentSendReadinessResult> {
+  const expectedIncarnationId = options.expectedIncarnationId
+  const { hostBinding } = options
+  if (expectedIncarnationId !== undefined && !expectedIncarnationId.trim()) {
+    return {
+      status: 'no-active-terminal',
+      supportsGuardedSend: false,
+      code: 'terminal_handle_stale'
+    }
+  }
   try {
-    const { agentStatus } = await callRuntimeRpc<{ agentStatus: RuntimeTerminalAgentStatus }>(
-      runtimeTarget,
-      'terminal.agentStatus',
-      { terminal: terminalHandle },
-      { timeoutMs: ACTIVE_AGENT_SEND_RPC_TIMEOUT_MS }
-    )
+    const statusParams = {
+      terminal: terminalHandle,
+      ...(expectedIncarnationId !== undefined ? { expectedIncarnationId } : {})
+    }
+    let agentStatus: RuntimeTerminalAgentStatus
+    if (hostBinding?.kind === 'environment') {
+      const response = await callRuntimeRpcResponse<{ agentStatus: RuntimeTerminalAgentStatus }>(
+        runtimeTarget,
+        'terminal.agentStatus',
+        statusParams,
+        { timeoutMs: ACTIVE_AGENT_SEND_RPC_TIMEOUT_MS, ...guardedHostRpcOptions(hostBinding) }
+      )
+      if (!matchesGuardedHostResponseRuntime(hostBinding, response)) {
+        throw createGuardedHostChangedError()
+      }
+      agentStatus = response.result.agentStatus
+    } else {
+      ;({ agentStatus } = await callRuntimeRpc<{ agentStatus: RuntimeTerminalAgentStatus }>(
+        runtimeTarget,
+        'terminal.agentStatus',
+        statusParams,
+        { timeoutMs: ACTIVE_AGENT_SEND_RPC_TIMEOUT_MS }
+      ))
+    }
     if (!agentStatus.isRunningAgent) {
       return { status: 'no-agent', supportsGuardedSend: true }
     }
@@ -45,7 +83,7 @@ export async function getTerminalAgentSendReadiness(
     return { status: 'sendable', supportsGuardedSend: true }
   } catch (error) {
     if (error instanceof RuntimeRpcCallError && error.code === 'method_not_found') {
-      if (!options.allowLegacyFallback) {
+      if (expectedIncarnationId !== undefined || !options.allowLegacyFallback) {
         // Immediate selected-target sends require agentStatus to rule out permission/action prompts on older hosts.
         return { status: 'status-unavailable', supportsGuardedSend: false }
       }
@@ -108,4 +146,13 @@ export function isRuntimeTerminalUnavailable(error: unknown): boolean {
 
 export function isRuntimeTerminalNotWritable(error: unknown): boolean {
   return hasRuntimeRpcErrorCode(error, 'terminal_not_writable')
+}
+
+export function isRuntimePreDispatchRefusal(error: unknown): boolean {
+  return (
+    isRuntimeCompatBlockError(error) ||
+    hasRuntimeRpcErrorCode(error, 'runtime_environment_changed') ||
+    hasRuntimeRpcErrorCode(error, 'invalid_argument') ||
+    hasRuntimeRpcErrorCode(error, 'method_not_found')
+  )
 }

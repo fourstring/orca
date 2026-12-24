@@ -1,28 +1,43 @@
+import type { AgentSessionSendResult } from '../../../../../../../shared/agent-session/agent-session-wire'
 import type { AgentJournalCursor } from '../../../../../../../shared/agent-session/journal/agent-session-journal-identity'
 import type {
   AgentJournalSkillRef,
   AgentJournalSubmission
 } from '../../../../../../../shared/agent-session/journal/agent-session-journal-types'
 import type { AgentSessionWriteFailure } from '../../../../../../../shared/agent-session/failures/agent-session-write-failure'
+import { agentSessionWriteNotDoneParts } from '../../../../../../../shared/agent-session/failures/agent-session-refusal-notice'
 import type { StructuredAgentSessionFirstMessage } from '../../../../../../../shared/agent-session/lifecycle/operations/structured-agent-session-create'
 import { createStructuredAgentSessionOperationId } from '../../../../../../../shared/agent-session/lifecycle/operations/structured-agent-session-mutation'
+import { isStructuredAgentId } from '../../../../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
 import {
+  structuredAgentSessionMessageSendMutation,
   structuredAgentSessionSendBody,
   type StructuredAgentSessionAttachment,
+  type StructuredAgentSessionSendMutation,
   type StructuredAgentSessionTargetSelection
 } from '../../../../../../../shared/agent-session/requests/structured-agent-session-send-mutation'
 import type { RuntimeClientTarget } from '../../../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
 import {
+  beginSend,
+  handBack,
+  handBackRefused,
   installStructuredAgentSessionUploadTeardown,
+  retainUnconfirmed,
+  runtimes,
+  settleRecorded,
+  STRUCTURED_AGENT_SESSION_SEND_BUDGET_MS,
+  type StructuredAgentSessionSendDisposition,
   type StructuredAgentSessionSendOutcome,
   type StructuredAgentSessionSendSettlement,
   type StructuredAgentSessionSent
 } from './structured-agent-session-send-runtime'
 import { createNonSecureContextUuid as createBrowserUuid } from '../../../../../../../shared/identifiers/non-secure-context-uuid'
 import {
+  findStructuredAgentSessionPendingSend,
   getStructuredAgentSessionPendingSends,
   publishStructuredAgentSessionSends,
   structuredAgentSessionSendsHeld,
+  updateStructuredAgentSessionPendingSend,
   type StructuredAgentSessionPendingSend
 } from './structured-agent-session-pending-sends'
 
@@ -108,6 +123,162 @@ export type StructuredAgentSessionCreateSend = StructuredAgentSessionSent & {
       | { kind: 'refused'; failure?: AgentSessionWriteFailure }
       | { kind: 'unconfirmed' }
   ) => void
+}
+
+export type StructuredAgentSessionSendGuardVerdict = { ok: true } | { ok: false; reason?: string }
+
+export type StructuredAgentSessionGuardedSendInput = {
+  sessionId: string
+  target: RuntimeClientTarget
+  text: string
+  expectedEnvironmentRuntimeId?: string
+  expectedEnvironmentPairingRevision?: number
+  /** Original request wall-clock deadline (epoch ms); blocks outbound send once reached. */
+  expiresAt: number
+  /** Synchronous eligibility re-check run at admission, FIFO dequeue, after awaits, and in beforeSend. */
+  verifyBeforeSend: () => StructuredAgentSessionSendGuardVerdict
+  /** Optional async precheck run after FIFO dequeue to verify authoritative unsent state before outbound RPC. */
+  precheck?: (signal: AbortSignal) => Promise<StructuredAgentSessionSendGuardVerdict>
+  onCreated?: (clientMessageId: string) => void
+}
+
+export type StructuredAgentSessionGuardedNotSentReason =
+  | 'empty'
+  | 'held'
+  | 'unsupported-target'
+  | 'expired'
+  | 'timeout'
+  | 'stopped'
+  | 'dropped-before-send'
+  | 'runtime-mismatch'
+  | 'runtime-environment-changed'
+  | 'precheck-failed'
+  | 'pre-send-failed'
+  | 'ineligible'
+  | 'guard-error'
+  | 'message-too-large'
+  | 'fence-unavailable'
+
+export type StructuredAgentSessionGuardedSendResult =
+  | {
+      kind: 'recorded'
+      sessionId: string
+      clientMessageId: string
+      source: 'reply' | 'journal'
+      disposition: StructuredAgentSessionSendDisposition
+    }
+  | {
+      kind: 'not-delivered'
+      proof: 'not-sent'
+      sessionId: string
+      clientMessageId: string | null
+      reason: StructuredAgentSessionGuardedNotSentReason
+      guardReason?: string
+    }
+  | {
+      kind: 'not-delivered'
+      proof: 'not-recorded'
+      sessionId: string
+      clientMessageId: string
+      failure: AgentSessionWriteFailure
+    }
+  | {
+      kind: 'possibly-sent'
+      sessionId: string
+      clientMessageId: string
+      reason: 'timeout' | 'unconfirmed' | 'dropped-after-send'
+    }
+
+export type StructuredAgentSessionGuardedSend = {
+  clientMessageId: string | null
+  settlement: Promise<StructuredAgentSessionGuardedSendResult>
+  cancelBeforeSend: () => boolean
+}
+
+/** Build the wire mutation payload for one pending send (never carrying callbacks or guard state). */
+export function buildStructuredAgentSessionSendMutation(
+  entry: StructuredAgentSessionPendingSend,
+  fence: number | null,
+  body: StructuredAgentSessionPendingSend['body']
+): StructuredAgentSessionSendMutation {
+  const sendOptionsAgent =
+    entry.optionsAgent && isStructuredAgentId(entry.optionsAgent) ? entry.optionsAgent : undefined
+  return structuredAgentSessionMessageSendMutation({
+    sessionId: entry.sessionId,
+    clientOperationId: entry.clientMessageId,
+    expectedRuntimeFence: fence,
+    body,
+    ...(entry.delivery ? { delivery: entry.delivery } : {}),
+    ...(entry.options ? { options: entry.options } : {}),
+    ...(entry.selection !== undefined ? { selection: entry.selection } : {}),
+    ...(sendOptionsAgent ? { optionsAgent: sendOptionsAgent } : {}),
+    ...(entry.targetSelection ? { targetSelection: entry.targetSelection } : {}),
+    ...(entry.usageLimitContinuationOfTurnItemId
+      ? { usageLimitContinuationOfTurnItemId: entry.usageLimitContinuationOfTurnItemId }
+      : {})
+  })
+}
+
+/** Verify a host ok reply actually names this exact message rather than a mismatched record. */
+export function isMatchingGuardedRecordedSendResult(
+  value: AgentSessionSendResult,
+  clientMessageId: string
+): boolean {
+  if (value.clientMessageId !== clientMessageId) {
+    return false
+  }
+  return 'submission' in value
+    ? value.submission.clientMessageId === clientMessageId
+    : value.queued.messageId === clientMessageId
+}
+
+export function createStructuredAgentSessionCreateSend(
+  current: StructuredAgentSessionPendingSend,
+  target: RuntimeClientTarget,
+  settleReservation: (settlement: StructuredAgentSessionSendSettlement) => void
+): StructuredAgentSessionCreateSend | null {
+  const remaining = STRUCTURED_AGENT_SESSION_SEND_BUDGET_MS - (Date.now() - current.queuedAt)
+  if (remaining <= 0) {
+    handBack(current, ['unreachable', ...agentSessionWriteNotDoneParts('composer-send')])
+    settleReservation({ outcome: 'returned' })
+    return null
+  }
+  const sending = beginSend(current, target, remaining)
+  const activity = runtimes.get(current.clientMessageId)?.activity
+  void sending.settlement.then(settleReservation)
+  return {
+    ...sending,
+    message: { clientMessageId: current.clientMessageId, body: current.body },
+    issue: () => {
+      if (!runtimes.has(current.clientMessageId)) {
+        return false
+      }
+      activity?.issue()
+      updateStructuredAgentSessionPendingSend(current.sessionId, current.clientMessageId, {
+        issued: true
+      })
+      return true
+    },
+    settle: (result) => {
+      activity?.settle(false)
+      const pending = findStructuredAgentSessionPendingSend(
+        current.sessionId,
+        current.clientMessageId
+      )
+      if (!pending || pending.phase === 'recorded') {
+        return
+      }
+      if (result.kind === 'recorded') {
+        settleRecorded(pending, result.submission, 'reply', result.cursor)
+      } else if (result.kind === 'unconfirmed') {
+        retainUnconfirmed(pending)
+      } else if (result.failure) {
+        handBackRefused(pending, result.failure)
+      } else {
+        handBack(pending, agentSessionWriteNotDoneParts('composer-send'))
+      }
+    }
+  }
 }
 
 /** Reserve a send slot unless a session hold (such as /clear) blocks sends. */

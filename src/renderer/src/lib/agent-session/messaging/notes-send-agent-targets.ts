@@ -1,13 +1,19 @@
 import { projectedStructuredChatTabName } from '@/runtime/native-chat/naming/structured-chat-tab-name'
 import type { StructuredChatTabNames } from '@/runtime/native-chat/naming/structured-chat-tab-name'
 import { structuredChatTabById } from '../tab-identity/structured-chat-tab-index'
+import { FIRST_PANE_ID } from '../../../../../shared/workspace-layout/pane-key'
 import {
   isTerminalLeafId,
   makePaneKey
 } from '../../../../../shared/workspace-layout/stable-pane-id'
 import { resolveTerminalTitleAgentType } from '../../../../../shared/agent-status/title/terminal-title-agent-type'
 import { detectAgentSendTitleStatus } from './agent-send-title-status'
-import { resolveRuntimePaneTitleLeafResolution } from '../../../../../shared/workspace-layout/terminal-topology/runtime-pane-title-leaf-id'
+import {
+  collectRuntimePaneLeafIds,
+  liveSlotIdsAreDense,
+  resolveRuntimePaneTitleLeafIdFromSparseSlots,
+  resolveRuntimePaneTitleLeafResolution
+} from '../../../../../shared/workspace-layout/terminal-topology/runtime-pane-title-leaf-id'
 import type { RuntimePaneTitleLeafResolution } from '../../../../../shared/workspace-layout/terminal-topology/runtime-pane-title-leaf-id'
 import {
   deriveRunningAgentSendTargets,
@@ -60,7 +66,8 @@ function detectTitleHintPaneEvidence(
 export function deriveNotesSendAgentTargets(
   state: NotesSendAgentTargetState,
   worktreeId: string,
-  chatNames: StructuredChatTabNames
+  chatNames: StructuredChatTabNames,
+  options?: { includeGuardedSplitPanes: boolean }
 ): NotesSendAgentTarget[] {
   const targets: NotesSendAgentTarget[] = [
     ...deriveRunningAgentSendTargets(state, worktreeId),
@@ -75,6 +82,21 @@ export function deriveNotesSendAgentTargets(
   })
 
   for (const tab of state.tabsByWorktree[worktreeId] ?? []) {
+    const root = state.terminalLayoutsByTabId[tab.id]?.root
+    if (options?.includeGuardedSplitPanes && root?.type === 'split') {
+      // A title on one leaf cannot vouch for its siblings or override their approval state.
+      const leafIds = collectRuntimePaneLeafIds(root)
+      const sparseTitles = sparseSplitTitlesByLeaf(state, tab.id, leafIds.length)
+      for (const leafId of leafIds) {
+        const hint = deriveTitleHintAgentTarget(state, tab, leafId, sparseTitles)
+        if (hint && !targets.some((target) => target.paneKey === hint.paneKey)) {
+          targets.push(hint)
+        }
+      }
+      if (sparseTitles) {
+        continue
+      }
+    }
     const titleHintTarget = deriveTitleHintAgentTarget(state, tab)
     if (!titleHintTarget) {
       continue
@@ -119,13 +141,45 @@ function resolveNotesTargetAgentType(
   return launchAgent ?? entryAgentType
 }
 
+function sparseSplitTitlesByLeaf(
+  state: NotesSendAgentTargetState,
+  tabId: string,
+  leafCount: number
+): Map<string, string> | undefined {
+  const titles = state.runtimePaneTitlesByTabId[tabId]
+  const liveSlotIds = Object.keys(titles ?? {})
+    .map(Number)
+    .filter((id) => Number.isInteger(id) && id >= FIRST_PANE_ID)
+    .sort((a, b) => a - b)
+  if (!titles || !liveSlotIds.length || liveSlotIdsAreDense(liveSlotIds, leafCount)) {
+    return undefined
+  }
+  const layout = state.terminalLayoutsByTabId[tabId]
+  const ptyIds = state.ptyIdsByTabId[tabId] ?? []
+  const byLeaf = new Map(Object.entries(titles).filter(([id]) => isTerminalLeafId(id)))
+  for (const paneId of liveSlotIds) {
+    const leafId = resolveRuntimePaneTitleLeafIdFromSparseSlots({
+      layout,
+      paneId,
+      liveSlotIds,
+      ptyIds
+    })
+    if (leafId && !byLeaf.has(leafId)) {
+      byLeaf.set(leafId, titles[paneId])
+    }
+  }
+  return byLeaf
+}
+
 function deriveTitleHintAgentTarget(
   state: NotesSendAgentTargetState,
-  tab: TerminalTab
+  tab: TerminalTab,
+  explicitLeafId?: string,
+  sparseTitles?: ReadonlyMap<string, string>
 ): NotesSendAgentTarget | null {
   const layout = state.terminalLayoutsByTabId[tab.id]
-  const leafId = layout?.activeLeafId
-  if (!leafId || !isTerminalLeafId(leafId)) {
+  const leafId = explicitLeafId ?? layout?.activeLeafId
+  if (!layout || !leafId || !isTerminalLeafId(leafId)) {
     return null
   }
 
@@ -135,7 +189,12 @@ function deriveTitleHintAgentTarget(
   }
 
   const paneTitles = state.runtimePaneTitlesByTabId[tab.id]
-  const paneTitleResolution = resolveRuntimePaneTitleLeafResolution(layout, paneTitles, leafId)
+  const paneTitleResolution = sparseTitles
+    ? { title: sparseTitles.get(leafId) ?? null, hasAnyPaneTitle: true }
+    : resolveRuntimePaneTitleLeafResolution(layout, paneTitles, leafId)
+  if (explicitLeafId && paneTitleResolution.title === null) {
+    return null
+  }
   const titleEvidence = detectTitleHintPaneEvidence(paneTitleResolution, tab.title)
   if (!titleEvidence) {
     // Launch metadata can precede actual TUI startup; require current matching title evidence for discovery.
