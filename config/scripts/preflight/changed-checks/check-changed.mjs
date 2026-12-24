@@ -115,7 +115,7 @@ function fitsCommandLine(files) {
   return files.reduce((total, file) => total + file.length + 1, 0) <= MAX_PATH_ARGUMENT_CHARS
 }
 
-function chunkForCommandLine(
+export function chunkForCommandLine(
   files,
   limit = MAX_PATH_ARGUMENT_CHARS,
   measure = (file) => file.length + 1
@@ -226,10 +226,12 @@ const BUN_PREFERRED_RATCHETS = new Set([
 
 export function buildTasks(root, plan, { files, mergeBase, maxWorkers, bun, transitive }) {
   const node = process.execPath
-  const oxlint = resolveOxcCliInvocation('oxlint', 'oxlint', root)
-  const oxfmt = resolveOxcCliInvocation('oxfmt', 'oxfmt', root)
   const existing = files.filter((file) => existsSync(path.join(root, file)))
   const step = (program, args) => ({ program, args })
+  const oxcStep = (tool, args) => {
+    const { command, prefixArgs } = resolveOxcCliInvocation(tool, tool, root)
+    return step(command, [...prefixArgs, ...args])
+  }
   const tasks = []
 
   if (plan.typecheckProjects.length > 0) {
@@ -331,8 +333,7 @@ export function buildTasks(root, plan, { files, mergeBase, maxWorkers, bun, tran
       tasks.push({
         name: 'format',
         steps: [
-          step(oxfmt.command, [
-            ...oxfmt.prefixArgs,
+          oxcStep('oxfmt', [
             '--check',
             '--no-error-on-unmatched-pattern',
             ...(fitsCommandLine(existing) ? existing : ['.'])
@@ -346,8 +347,7 @@ export function buildTasks(root, plan, { files, mergeBase, maxWorkers, bun, tran
       tasks.push({
         name: 'oxlint',
         steps: [
-          step(oxlint.command, [
-            ...oxlint.prefixArgs,
+          oxcStep('oxlint', [
             '--quiet',
             '--no-error-on-unmatched-pattern',
             ...(wholeTree ? [] : lintable)
@@ -378,9 +378,7 @@ export function buildTasks(root, plan, { files, mergeBase, maxWorkers, bun, tran
     tasks.push({
       name: check.name,
       steps: [
-        check.oxlint
-          ? step(oxlint.command, [...oxlint.prefixArgs, ...check.oxlint])
-          : step(useBun ? bun() : node, check.args)
+        check.oxlint ? oxcStep('oxlint', check.oxlint) : step(useBun ? bun() : node, check.args)
       ]
     })
   }
