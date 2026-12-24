@@ -15,6 +15,7 @@ import type {
   WorkspaceLayoutRecordChange
 } from '../../../../shared/workspace-layout/published-layout/workspace-layout-records'
 import type { WorkspaceLayoutStreamEvent } from '../../../../shared/workspace-layout/published-layout/workspace-layout-stream-frames'
+import { takeClosedAdoptedDraftKeys } from './window-layout-share-frames'
 import type { WorkspaceBrowserHydration } from './workspace-layout-stream-hydration'
 
 let activeDraftWriteWindowKey: string | null = null
@@ -68,7 +69,9 @@ function sameDraft(a: EditorDraft | undefined, b: EditorDraft | undefined): bool
   }
   return (
     a.dirtyDraftContent === b.dirtyDraftContent &&
-    a.lastKnownDiskSignature === b.lastKnownDiskSignature
+    a.lastKnownDiskSignature === b.lastKnownDiskSignature &&
+    a.handoffToken === b.handoffToken &&
+    a.handoffHostId === b.handoffHostId
   )
 }
 
@@ -205,7 +208,10 @@ export function createWindowDraftSync(params: {
   readonly drawn: ReadonlySet<string>
   readonly wanted: (key: string) => boolean
   readonly shows: (key: string) => boolean
-  readonly getWorkspaceEditorDrafts?: (key: string) => Record<string, EditorDraft> | undefined
+  readonly getWorkspaceEditorDrafts?: (
+    key: string,
+    windowKey?: string
+  ) => Record<string, EditorDraft> | undefined
   readonly getWorkspaceBrowserHydration?: (key: string) => WorkspaceBrowserHydration | undefined
   /** Narrows a workspace's drafts and browser state to the part this window draws. */
   readonly visible: {
@@ -222,12 +228,15 @@ export function createWindowDraftSync(params: {
   readonly onEvent: (event: WorkspaceLayoutStreamEvent) => void
 }) {
   const lastSentByKey = new Map<string, Record<string, EditorDraft> | undefined>()
+  /** Adopted handoff draft keys still resident in the window cache until their last visible tab closes. */
+  const adoptedInCacheByKey = new Map<string, Set<string>>()
   const draftsOf = (key: string) =>
-    params.visible.drafts(key, params.getWorkspaceEditorDrafts?.(key))
+    params.visible.drafts(key, params.getWorkspaceEditorDrafts?.(key, params.windowKey))
   return {
     attach(key: string, layout: PublishedWorkspaceLayout): PublishedWorkspaceLayout {
       const drafts = draftsOf(key)
       lastSentByKey.set(key, drafts)
+      adoptedInCacheByKey.delete(key)
       return attachEditorDrafts(
         layout,
         drafts,
@@ -236,13 +245,48 @@ export function createWindowDraftSync(params: {
     },
     forget(key: string): void {
       lastSentByKey.delete(key)
+      adoptedInCacheByKey.delete(key)
+    },
+    /** Move adopted non-persistent handoff keys off the baseline while tracking them until their last tab closes. */
+    forgetAdoptedKeys(key: string, draftKeys: readonly string[]): void {
+      const prev = lastSentByKey.get(key)
+      if (!prev || draftKeys.length === 0) {
+        return
+      }
+      const current = draftsOf(key)
+      let next: Record<string, EditorDraft> | null = null
+      for (const draftKey of draftKeys) {
+        if (draftKey in prev && (!current || !(draftKey in current))) {
+          next ??= { ...prev }
+          delete next[draftKey]
+          const adopted = adoptedInCacheByKey.get(key) ?? new Set<string>()
+          adopted.add(draftKey)
+          adoptedInCacheByKey.set(key, adopted)
+        }
+      }
+      if (next) {
+        lastSentByKey.set(key, Object.keys(next).length > 0 ? next : undefined)
+      }
     },
     /** The window's part changed: the drafts it gains or loses. */
     refilter(key: string): LayoutRecordChanges<PublishedEditorDraftRecord> | undefined {
       const next = draftsOf(key)
       const diff = diffEditorDraftMaps(lastSentByKey.get(key), next)
       lastSentByKey.set(key, next)
-      return diff
+      const adopted = adoptedInCacheByKey.get(key)
+      const extraRemoved = takeClosedAdoptedDraftKeys(adopted, next, (probe) =>
+        params.visible.drafts(key, probe)
+      )
+      if (adopted && adopted.size === 0) {
+        adoptedInCacheByKey.delete(key)
+      }
+      if (extraRemoved.length === 0) {
+        return diff
+      }
+      return {
+        ...(diff?.set ? { set: diff.set } : {}),
+        removed: [...new Set([...(diff?.removed ?? []), ...extraRemoved])]
+      }
     },
     sync(keys: ReadonlySet<string> | 'all', writerOf: (key: string) => string | null): void {
       if (keys === 'all' && params.drawn.size > 0) {

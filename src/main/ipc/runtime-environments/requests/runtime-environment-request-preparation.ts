@@ -46,7 +46,7 @@ export async function prepareFencedRuntimeRequest(
   )
   const { environment, wokenPairingRevision: woken } = prepared
   const failure =
-    woken === null
+    woken === null || expected.runtimeId !== undefined
       ? runtimeEnvironmentRevisionFailure(
           environment,
           expected.pairingRevision,
@@ -68,7 +68,7 @@ export async function prepareFencedRuntimeRequest(
     failure: null,
     environment,
     expected:
-      woken === null
+      woken === null || expected.runtimeId !== undefined
         ? expected
         : {
             pairingRevision: expected.pairingRevision === undefined ? undefined : woken,

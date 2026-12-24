@@ -9,9 +9,19 @@ import type { WorkspaceShare } from '../../../shared/window-ownership/window-gro
 import type { PublishedWorkspaceLayout } from '../../../shared/workspace-layout/published-layout/workspace-layout-published'
 import type { WorkspaceLayoutStreamFrame } from '../../../shared/workspace-layout/published-layout/workspace-layout-stream-frames'
 import { WindowGroupShareProjector } from '../terminal/surface/window-layout-group-share'
+import {
+  editorDiffDraftKey,
+  editorFileKey
+} from '../../../shared/workspace-layout/editor-tabs/workspace-layout-editor-tab-file'
+import type { EditorDraft } from '../../../shared/workspace-layout/persistence/workspace-layout-beside'
+import { pureClientDraftTabKey } from '../../../shared/workspace-session/pure-client-desktop-overlay'
 import { RemoteServerDesktopOverlayStore } from './remote-server-desktop-overlay-store'
 import { RemoteServerLayoutCache } from './remote-server-layout-cache'
-import { createDesktopOnlyHeldOutsideWindowCheck } from './remote-server-overlay-drafts'
+import {
+  createDesktopOnlyHeldOutsideWindowCheck,
+  createEditorDraftOverlayGuards
+} from './remote-server-overlay-drafts'
+import type { RemoteDraftHandoffGuard } from './remote-server-overlay-editor-drafts'
 import { RemoteServerWindowFanout } from './remote-server-window-fanout'
 
 const ENV = 'env-fanout-1'
@@ -471,5 +481,258 @@ describe('RemoteServerWindowFanout (ipc#8 and ipc#10)', () => {
       change?.change === 'layout' ? change.layout.browserPagesByWorkspace?.['br-backed'] : undefined
     ).toEqual([overlayPage])
     sub.unsubscribe()
+  })
+
+  it('attaches per-window edit and unstaged diff drafts only to owning shares and blocks stale or pre-adoption overlay removes', () => {
+    const overlayStore = new RemoteServerDesktopOverlayStore()
+    const cache = new RemoteServerLayoutCache(ENV)
+    const editPath = '/srv/a/edit.ts'
+    const diffPath = '/srv/a/diff.ts'
+    const editTabKey = pureClientDraftTabKey(WS_A, editPath, 'edit')
+    const diffTabKey = pureClientDraftTabKey(WS_A, diffPath, 'diff')
+    const layout: PublishedWorkspaceLayout = {
+      worktreeId: WS_A,
+      groups: [
+        { id: 'g-1', tabIds: ['tab-edit', 'tab-diff'] },
+        { id: 'g-2', tabIds: ['tab-other'] }
+      ],
+      tabs: [
+        {
+          id: 'tab-edit',
+          kind: 'editor',
+          entityId: editPath,
+          executionHostId: 'local',
+          createdAt: 1,
+          customTitle: null,
+          color: null
+        },
+        {
+          id: 'tab-diff',
+          kind: 'diff',
+          entityId: `diff:${WS_A}:unstaged:${diffPath}`,
+          executionHostId: 'local',
+          createdAt: 2,
+          customTitle: null,
+          color: null,
+          editorView: {
+            view: { mode: 'diff', diffSource: 'unstaged' },
+            file: { worktreeId: WS_A, filePath: diffPath, relativePath: 'diff.ts', language: 'ts' }
+          }
+        },
+        {
+          id: 'tab-other',
+          kind: 'terminal',
+          entityId: 'term-other',
+          executionHostId: 'local',
+          createdAt: 3,
+          customTitle: null,
+          color: null,
+          terminal: { root: null, panes: [] }
+        }
+      ],
+      editorFiles: [{ filePath: editPath, relativePath: 'edit.ts', language: 'ts' }],
+      browserTabs: []
+    }
+    let shares: Record<string, WorkspaceShare> = {
+      [MAIN_WINDOW_KEY]: { kind: 'groups', groupIds: new Set(['g-1']) },
+      'win-b': { kind: 'none' },
+      'win-c': { kind: 'groups', groupIds: new Set(['g-2']) }
+    }
+    const shareFor = (w: string): WorkspaceShare => shares[w] ?? { kind: 'none' }
+    const pendingHandoffs = new Map<string, string>() // `${filePath}\0${mode}` -> targetWindowKey
+    const handoffGuard: RemoteDraftHandoffGuard = {
+      hasPendingHandoffForWindow: (_env, win, _ws, path, mode = 'edit') =>
+        pendingHandoffs.get(`${path}\0${mode}`) === win,
+      hasHandoffForOtherWindow: (_env, win, _ws, path, mode = 'edit') => {
+        const owner = pendingHandoffs.get(`${path}\0${mode}`)
+        return owner !== undefined && owner !== win
+      }
+    }
+    const isLive = (w: string) => w === MAIN_WINDOW_KEY || w === 'win-b' || w === 'win-c'
+    const fanout = new RemoteServerWindowFanout(
+      cache,
+      shareFor,
+      () => {},
+      () => overlayStore.getMerged(ENV),
+      (windowKey, wsKey) => {
+        const bucket = overlayStore.getWindowDraftsForWorkspace(ENV, windowKey, wsKey, isLive)
+        if (!bucket) {
+          return undefined
+        }
+        const map = new Map<string, EditorDraft>()
+        for (const [tabKey, file] of bucket) {
+          if (file.dirtyDraftContent !== undefined) {
+            map.set(tabKey, {
+              dirtyDraftContent: file.dirtyDraftContent,
+              ...(file.lastKnownDiskSignature !== undefined
+                ? { lastKnownDiskSignature: file.lastKnownDiskSignature }
+                : {})
+            })
+          }
+        }
+        return map
+      }
+    )
+    const snap = cache.applyFrame({
+      type: 'snapshot',
+      epoch: 'ep-1',
+      seq: 1,
+      workspaces: [{ key: WS_A, layout }]
+    })
+    if (snap.kind !== 'resync') {
+      fanout.fanout(snap)
+    }
+
+    const framesA: WorkspaceLayoutStreamFrame[] = []
+    const framesB: WorkspaceLayoutStreamFrame[] = []
+    const framesC: WorkspaceLayoutStreamFrame[] = []
+    const subA = fanout.subscribe({
+      subscriptionId: 'a',
+      windowKey: MAIN_WINDOW_KEY,
+      emit: (f) => framesA.push(f)
+    })
+    const subB = fanout.subscribe({
+      subscriptionId: 'b',
+      windowKey: 'win-b',
+      emit: (f) => framesB.push(f)
+    })
+    const subC = fanout.subscribe({
+      subscriptionId: 'c',
+      windowKey: 'win-c',
+      emit: (f) => framesC.push(f)
+    })
+
+    // Transfer g-1 (edit empty-string draft + unstaged diff draft) from main -> win-b; win-c keeps g-2.
+    overlayStore.transferDraft(
+      ENV,
+      MAIN_WINDOW_KEY,
+      'win-b',
+      editTabKey,
+      {
+        filePath: editPath,
+        relativePath: 'edit.ts',
+        worktreeId: WS_A,
+        language: 'ts',
+        runtimeEnvironmentId: ENV,
+        dirtyDraftContent: '',
+        lastKnownDiskSignature: 'sig-empty'
+      },
+      isLive
+    )
+    overlayStore.transferDraft(
+      ENV,
+      MAIN_WINDOW_KEY,
+      'win-b',
+      diffTabKey,
+      {
+        filePath: diffPath,
+        relativePath: 'diff.ts',
+        worktreeId: WS_A,
+        language: 'ts',
+        runtimeEnvironmentId: ENV,
+        dirtyDraftContent: 'diff-v1',
+        lastKnownDiskSignature: 'sig-diff'
+      },
+      isLive
+    )
+    pendingHandoffs.set(`${editPath}\0edit`, 'win-b')
+    pendingHandoffs.set(`${diffPath}\0diff`, 'win-b')
+    shares = {
+      [MAIN_WINDOW_KEY]: { kind: 'none' },
+      'win-b': { kind: 'groups', groupIds: new Set(['g-1']) },
+      'win-c': { kind: 'groups', groupIds: new Set(['g-2']) }
+    }
+    fanout.publishOwnerChange([workspaceIdentityOf(HOST_ID, WS_A)])
+
+    const lastB = framesB.at(-1)
+    const bChange = lastB?.type === 'records' ? lastB.workspaces[0] : undefined
+    expect(bChange?.change === 'layout' ? bChange.layout.editorDrafts : undefined).toEqual({
+      [editorFileKey({ filePath: editPath })]: {
+        dirtyDraftContent: '',
+        lastKnownDiskSignature: 'sig-empty'
+      },
+      [editorDiffDraftKey({ filePath: diffPath })]: {
+        dirtyDraftContent: 'diff-v1',
+        lastKnownDiskSignature: 'sig-diff'
+      }
+    })
+    // Unauthorized third window win-c receives zero drafts.
+    expect(framesC).toHaveLength(1)
+    expect(
+      framesC[0]?.type === 'snapshot' && framesC[0].workspaces[0]?.layout.editorDrafts
+    ).toBeUndefined()
+
+    // Late source draftsRemove and stale draftsSet from main must not wipe or overwrite win-b's drafts.
+    overlayStore.applyPatch(
+      ENV,
+      MAIN_WINDOW_KEY,
+      {
+        draftsRemove: [editTabKey, diffTabKey],
+        draftsSet: {
+          [diffTabKey]: {
+            filePath: diffPath,
+            relativePath: 'diff.ts',
+            worktreeId: WS_A,
+            language: 'ts',
+            runtimeEnvironmentId: ENV,
+            dirtyDraftContent: 'stale-from-main'
+          }
+        }
+      },
+      isLive,
+      undefined,
+      createEditorDraftOverlayGuards(cache, shareFor, ENV, MAIN_WINDOW_KEY, handoffGuard)
+    )
+    expect(
+      overlayStore.getWindowDraftsForWorkspace(ENV, 'win-b', WS_A, isLive)?.get(editTabKey)
+        ?.dirtyDraftContent
+    ).toBe('')
+    expect(
+      overlayStore.getWindowDraftsForWorkspace(ENV, 'win-b', WS_A, isLive)?.get(diffTabKey)
+        ?.dirtyDraftContent
+    ).toBe('diff-v1')
+
+    // Pre-adoption draftsRemove from win-b itself is blocked while handoff is unconfirmed, then allowed once adopted.
+    overlayStore.applyPatch(
+      ENV,
+      'win-b',
+      { draftsRemove: [diffTabKey] },
+      isLive,
+      undefined,
+      createEditorDraftOverlayGuards(cache, shareFor, ENV, 'win-b', handoffGuard)
+    )
+    expect(
+      overlayStore.getWindowDraftsForWorkspace(ENV, 'win-b', WS_A, isLive)?.get(diffTabKey)
+        ?.dirtyDraftContent
+    ).toBe('diff-v1')
+    pendingHandoffs.delete(`${diffPath}\0diff`)
+    overlayStore.applyPatch(
+      ENV,
+      'win-b',
+      { draftsRemove: [diffTabKey] },
+      isLive,
+      undefined,
+      createEditorDraftOverlayGuards(cache, shareFor, ENV, 'win-b', handoffGuard)
+    )
+    expect(
+      overlayStore.getWindowDraftsForWorkspace(ENV, 'win-b', WS_A, isLive)?.get(diffTabKey)
+    ).toBeUndefined()
+    // Late source remove after target saved must not resurrect old drafts into __migrated__.
+    overlayStore.applyPatch(
+      ENV,
+      MAIN_WINDOW_KEY,
+      { draftsRemove: [diffTabKey] },
+      isLive,
+      undefined,
+      createEditorDraftOverlayGuards(cache, shareFor, ENV, MAIN_WINDOW_KEY, handoffGuard)
+    )
+    expect(
+      overlayStore.getWindowDraftsForWorkspace(ENV, 'win-b', WS_A, isLive)?.get(diffTabKey)
+    ).toBeUndefined()
+
+    subA.unsubscribe()
+    subB.unsubscribe()
+    subC.unsubscribe()
+    overlayStore.dispose()
   })
 })

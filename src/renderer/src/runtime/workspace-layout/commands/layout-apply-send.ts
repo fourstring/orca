@@ -4,7 +4,16 @@ import {
   runtimeEnvironmentIdUnlessTwin
 } from '@/lib/workspace/ownership/resolve-owner'
 import { callLayoutApply } from '@/runtime/workspace-layout/commands/layout-apply-call'
-import { watchLayoutFrames } from '@/runtime/workspace-layout/frames/layout-frame-position'
+import {
+  requestLayoutFrameResync,
+  watchLayoutFrames
+} from '@/runtime/workspace-layout/frames/layout-frame-position'
+import {
+  previewProtected,
+  protectPreview,
+  warnEditorIntentUnconfirmed
+} from '@/store/slices/editor/tabs/editor-preview-protection'
+import type { AppState } from '@/store/types'
 import { holdTabPaneTree } from '@/runtime/workspace-layout/intents/layout-owner-pane-tree-holds'
 import { holdDrawnTabs } from '@/runtime/workspace-layout/intents/layout-owner-drawn-tab-holds'
 import {
@@ -18,174 +27,24 @@ import {
 } from '@/runtime/workspace-layout/server/server-layout-apply'
 import type { ServerMoveDrawnTabs } from '@/runtime/workspace-layout/server/server-layout-apply'
 import {
+  hasVerifiedLegacyLayout,
   LOCAL_LAYOUT_APPLY_ORIGIN,
   type LayoutApplyOrigin
 } from '@/runtime/workspace-layout/server/server-layout-apply-routes'
 import type { RuntimeClientTarget } from '../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
-import type { SleepingAgentSessionRecord } from '../../../../../shared/agent-session/lifecycle/agent-session-resume'
-import type { SplitRatioIntent } from '../../../../../shared/workspace-layout/tab-groups/split-ratio-intents'
-import type { PaneSide } from '../../../../../shared/workspace-layout/terminal-topology/terminal-pane-tree'
-import type { LayoutEditorFile } from '../../../../../shared/workspace-layout/workspace-layout-model'
-import type { LayoutEditorView } from '../../../../../shared/workspace-layout/editor-tabs/layout-editor-view'
-import type { EditorTabContentType } from '@/store/slices/editor/tabs/editor-tab-content-type'
 import type {
-  CommandOf,
-  EditorFileRename,
-  GroupSide,
   LayoutApplyReply,
-  LayoutCommandResult,
-  NewGroupSplit,
-  TabTitle
+  LayoutCommandResult
 } from '../../../../../shared/workspace-layout/workspace-layout-command-types'
-
-/** What a window sends `layout.apply`; main mints any new id but one the window already drew. */
-export type WindowLayoutCommand =
-  | {
-      type: 'splitPane'
-      tabId: string
-      leafId: string
-      direction: 'vertical' | 'horizontal'
-      /** A pane the window already split under its own id. */
-      newLeafId?: string
-    }
-  | { type: 'closePane'; tabId: string; leafId: string }
-  | { type: 'renamePane'; tabId: string; leafId: string; title: string | null }
-  | { type: 'equalizePanes'; tabId: string }
-  | { type: 'movePane'; tabId: string; leafId: string; targetLeafId: string; side: PaneSide }
-  | { type: 'setPaneRatios'; tabId: string; ratios: SplitRatioIntent[] }
-  | { type: 'setChatPane'; tabId: string; leafId: string | null }
-  | {
-      type: 'moveTab'
-      tabId: string
-      toGroupId: string
-      index: number
-      afterTabId?: string | null
-      isPinned?: boolean
-    }
-  | Omit<CommandOf<'moveTabs'>, 'workspace'>
-  | { type: 'splitGroup'; tabId: string; besideGroupId: string; direction: GroupSide }
-  | { type: 'createEmptyGroup'; groupId: string; split: NewGroupSplit }
-  | { type: 'closeEmptyGroup'; groupId: string }
-  | { type: 'setGroupRatios'; ratios: SplitRatioIntent[] }
-  | {
-      type: 'closeTabs'
-      tabIds: [string]
-      recordClose?: 'user' | 'cleanup'
-      closedPageUrl?: string
-    }
-  | ({ type: 'renameTab'; tabId: string } & TabTitle)
-  | {
-      type: 'setTabProps'
-      tabId: string
-      color?: string | null
-      isPinned?: boolean
-      viewMode?: 'terminal' | 'chat'
-      clearLaunchAgent?: true
-    }
-  | {
-      type: 'movePaneToNewTab'
-      tabId: string
-      leafId: string
-      groupId: string
-      index?: number
-      windowDetach: { ptyId: string | null; startupCwd?: string }
-    }
-  | (Omit<CommandOf<'openBrowserTab'>, 'workspace' | 'tabId' | 'browserTabId' | 'pageId'> & {
-      tabId: string
-      browserTabId: string
-      pageId: string
-      profileId: string | null
-      sessionPartition: string | null
-    })
-  | { type: 'openBrowserPage'; browserTabId: string; pageId: string }
-  | { type: 'closeBrowserPage'; browserTabId: string; pageId: string }
-  | Omit<CommandOf<'replaceTabContent'>, 'workspace'>
-  | {
-      type: 'setBrowserTabProfile'
-      browserTabId: string
-      profileId: string | null
-      sessionPartition: string | null
-    }
-  | {
-      type: 'openEditorTab'
-      tabId: string
-      fileId: string
-      contentType: EditorTabContentType
-      file?: LayoutEditorFile
-      view?: LayoutEditorView
-      groupId?: string
-      index?: number
-      preview?: true
-      /** Absent from a switch-on open: main stamps the tab's time (ledger L186). */
-      createdAt?: number
-      split?: NewGroupSplit
-    }
-  | {
-      type: 'openAgentSessionTab'
-      tabId: string
-      sessionId: string
-      agent: string
-      groupId: string
-      afterTabId?: string
-      index?: number
-      createdAt?: number
-      split?: NewGroupSplit
-    }
-  | { type: 'promotePreviewTab'; tabId: string }
-  | { type: 'clearEditorFileUntitled'; fileId: string }
-  | {
-      type: 'openRoomTab'
-      tabId: string
-      botGroupId: string
-      groupId: string
-      afterTabId?: string
-      index?: number
-      createdAt?: number
-      split?: NewGroupSplit
-    }
-  | {
-      type: 'openSimulatorTab'
-      tabId: string
-      groupId: string
-      afterTabId?: string
-      index?: number
-      createdAt?: number
-      split?: NewGroupSplit
-    }
-  | {
-      type: 'moveTabToWorkspace'
-      toWorkspace: string
-      tabs: { tabId: string; newTabId: string; newEntityId: string; view?: LayoutEditorView }[]
-      groupId: string
-      file?: LayoutEditorFile
-    }
-  | {
-      type: 'renameEditorFiles'
-      renames: EditorFileRename[]
-      alsoIn?: { workspace: string; renames: EditorFileRename[] }[]
-    }
-  | {
-      type: 'sleep'
-      tabId: string
-      paneKeys: string[]
-      records: SleepingAgentSessionRecord[]
-      /** Records how the panes' agents resume without stopping them (a live or quit capture). */
-      recordOnly?: true
-    }
-  /** Main starts the pane if its terminal is not live; the window then attaches. */
-  | { type: 'startPane'; tabId: string; paneKey: string }
-  /** Main stops the pane's terminal and starts it again; the window then attaches. */
-  | { type: 'restartPane'; tabId: string; paneKey: string }
-  | { type: 'wake'; tabId: string; paneKeys: [string] }
-  /** Drops the panes' resume records without starting them. */
-  | { type: 'wake'; tabId: string; paneKeys: string[]; recordOnly: true }
-  | { type: 'setDefaultTabsApplied' }
-  | (Omit<CommandOf<'createTerminalTab'>, 'workspace'> & { tabId: string; leafId: string })
+import type { WindowLayoutCommand } from './window-layout-command'
+export type { WindowLayoutCommand } from './window-layout-command'
 
 /** `call_failed`: the call threw, and a thrown write is rolled back. */
 export type WindowRefusalCode = Extract<LayoutApplyReply, { ok: false }>['code'] | 'call_failed'
 
 export type LayoutApplyHandlers = {
+  implicitEditorRoot?: true
+  recoverEditor?: true
   apply: (result: LayoutCommandResult, origin: LayoutApplyOrigin) => void
   asToday: () => void
   refused?: (code: WindowRefusalCode) => void
@@ -202,7 +61,9 @@ export type LayoutApplyHandlers = {
 
 /** Main applies first; apply shows its result after the matching frame. Only possible paired-server ownership permits asToday (#18202); other refusals/thrown calls log and retain main’s drawing because window saves no longer persist changes. Frame-drawn paired workspaces route SERVER_ROUTED_LAYOUT_COMMANDS to their own main; other cases return false for existing caller behavior. */
 export function sendLayoutApply(
-  state: Parameters<typeof runtimeEnvironmentIdUnlessTwin>[0] & ServerMoveDrawnTabs,
+  state: Parameters<typeof runtimeEnvironmentIdUnlessTwin>[0] &
+    ServerMoveDrawnTabs &
+    Partial<Pick<AppState, 'getTab'>>,
   worktreeId: string,
   command: WindowLayoutCommand,
   handlers: LayoutApplyHandlers
@@ -213,9 +74,78 @@ export function sendLayoutApply(
   const server = environmentId
     ? serverLayoutApplyFor(environmentId, worktreeId, command, state)
     : null
+  const pin =
+    (command.type === 'setTabProps' || command.type === 'moveTab') && command.isPinned
+      ? state.getTab?.(command.tabId)
+      : null
+  if (
+    server &&
+    !server.route.editorServer &&
+    (pin?.isPreview || command.type === 'promotePreviewTab')
+  ) {
+    handlers.refused?.('group_set_changed')
+    warnEditorIntentUnconfirmed()
+    return true
+  }
+  if (pin?.isPreview && pin.worktreeId === worktreeId && server && !server.route.guardedPreview) {
+    if (previewProtected(pin)) {
+      warnEditorIntentUnconfirmed()
+      handlers.refused?.('group_set_changed')
+      return true
+    }
+    const finish = protectPreview(pin)
+    const refused = () => {
+      finish(false)
+      warnEditorIntentUnconfirmed()
+      requestLayoutFrameResync(server.route.environmentId)
+      handlers.refused?.('group_set_changed')
+    }
+    const sent = sendLayoutApply(
+      state,
+      worktreeId,
+      { type: 'promotePreviewTab', tabId: pin.id },
+      {
+        apply: () => {
+          const current = state.getTab?.(pin.id)
+          if (
+            !current ||
+            current.isPreview ||
+            current.entityId !== pin.entityId ||
+            current.worktreeId !== worktreeId
+          ) {
+            refused()
+            return
+          }
+          finish(true)
+          if (!sendLayoutApply(state, worktreeId, command, handlers)) {
+            refused()
+          }
+        },
+        asToday: refused,
+        refused
+      }
+    )
+    if (!sent) {
+      refused()
+    }
+    return true
+  }
   if (environmentId && !server) {
+    if (pin?.isPreview && !hasVerifiedLegacyLayout(environmentId)) {
+      warnEditorIntentUnconfirmed()
+      handlers.refused?.('group_set_changed')
+      return true
+    }
     return false
   }
+  if (server?.viaDesktopMain && !server.route.editorServer) {
+    if (command.type !== 'openEditorTab') {
+      server.route.redraw()
+    }
+    handlers.refused?.('group_set_changed')
+    return true
+  }
+  const pinFinish = pin?.isPreview && !previewProtected(pin) ? protectPreview(pin) : undefined
   const hold =
     holdsPaneTree(command.type) && 'tabId' in command ? holdTabPaneTree(command.tabId) : null
   const tabHolds = handlers.drawn ? drawnTabHolds(worktreeId, command) : []
@@ -249,6 +179,19 @@ export function sendLayoutApply(
         handlers.refused?.('call_failed')
       }
     } finally {
+      if (pin && pinFinish) {
+        const actual = state.getTab?.(pin.id)
+        const confirmed =
+          !!actual &&
+          actual.entityId === pin.entityId &&
+          !actual.isPreview &&
+          actual.isPinned === true
+        pinFinish(confirmed)
+        if (!confirmed) {
+          warnEditorIntentUnconfirmed()
+          requestLayoutFrameResync(server?.route.environmentId)
+        }
+      }
       release()
     }
   }
@@ -265,7 +208,17 @@ export function sendLayoutApply(
     answer,
     onReplied,
     server ? undefined : handlers.call,
-    server?.route.environmentId
+    server?.route.environmentId,
+    command.type === 'openEditorTab' && (server || handlers.recoverEditor)
+      ? {
+          server: server?.route.editorServer,
+          recover: handlers.recoverEditor,
+          implicitRoot: handlers.implicitEditorRoot
+        }
+      : undefined,
+    server?.viaDesktopMain && command.type !== 'openEditorTab'
+      ? server.route.editorServer
+      : undefined
   )
   return true
 }

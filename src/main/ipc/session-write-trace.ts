@@ -235,27 +235,38 @@ export function registerSessionReadAndFlushHandlers(
   })
   ipcMain.handle(
     'session:save-pure-client-desktop-overlay',
-    async (event, environmentId: string, patch: PureClientDesktopOverlayPatch) => {
+    async (
+      event,
+      environmentId: string,
+      patch: PureClientDesktopOverlayPatch
+    ): Promise<boolean> => {
       if (
-        typeof environmentId === 'string' &&
-        environmentId &&
-        patch &&
-        typeof patch === 'object'
+        typeof environmentId !== 'string' ||
+        !environmentId ||
+        !patch ||
+        typeof patch !== 'object'
       ) {
-        const sender = resolveFullWindowSender(event)
-        if (!sender) {
-          return
-        }
-        await runtime.remoteServerLayouts?.partitions.ready()
-        if (runtime.remoteServerLayouts) {
-          applyRemoteDesktopOverlayPatch(
-            runtime.remoteServerLayouts,
-            environmentId,
-            sender.windowKey,
-            patch
-          )
-        }
+        return false
       }
+      const sender = resolveFullWindowSender(event)
+      if (!sender || !runtime.remoteServerLayouts) {
+        return false
+      }
+      await runtime.remoteServerLayouts.partitions.ready()
+      if (!runtime.remoteServerLayouts.partitions.drafts.canAccept(environmentId)) {
+        return false
+      }
+      let deferred = false
+      applyRemoteDesktopOverlayPatch(
+        runtime.remoteServerLayouts,
+        environmentId,
+        sender.windowKey,
+        patch,
+        () => {
+          deferred = true
+        }
+      )
+      return !deferred
     }
   )
   // Lifecycle success requires durable writes; Store.flush only logs failures.

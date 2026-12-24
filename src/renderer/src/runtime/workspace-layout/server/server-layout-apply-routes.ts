@@ -1,10 +1,14 @@
 // Leaf ownership registry for store-free senders: only paired workspaces currently drawn by server-layout-frames take server intents.
 
 import type { PublishedWorkspaceLayout } from '../../../../../shared/workspace-layout/published-layout/workspace-layout-published'
+import type { DesktopEditorAdmission } from '../../../../../shared/workspace-layout/editor-tabs/editor-resource-identity'
 
 /** A workspace a server's frames draw, as `layout.apply` reaches that server's main. */
 export type ServerLayoutApplyRoute = {
   environmentId: string
+  guardedPreview?: boolean
+  editorServer?: DesktopEditorAdmission['server']
+  generation?: object
   /** A desktop tab id as the server names it; null when its frames hold no such tab. */
   serverTabId: (desktopTabId: string) => string | null
   /** A server tab id under desktop ids. */
@@ -30,6 +34,15 @@ export const LOCAL_LAYOUT_APPLY_ORIGIN: LayoutApplyOrigin = { framesKey: 'local'
 type RouteProvider = (worktreeId: string) => ServerLayoutApplyRoute | null
 
 const providers = new Map<string, RouteProvider>()
+let legacyEnvironments = new Set<string>()
+
+export function noteLegacyLayoutEnvironments(ids: Set<string>): void {
+  legacyEnvironments = ids
+}
+
+export function hasVerifiedLegacyLayout(environmentId: string): boolean {
+  return legacyEnvironments.has(environmentId) && !providers.has(environmentId)
+}
 
 export function provideServerLayoutApplyRoutes(
   environmentId: string,

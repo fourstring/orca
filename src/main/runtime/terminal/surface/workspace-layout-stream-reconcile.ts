@@ -6,6 +6,7 @@ import type { WorkspaceSessionPartitionId } from '../../../../shared/workspace-s
 import { isLayoutCacheOracleError } from '../../../../shared/workspace-layout/layout-cache-oracle-diff'
 import type { ReverseIndexedMap } from '../../../../shared/collections/reverse-indexed-map'
 import type { PublishedWorkspaceLayout } from '../../../../shared/workspace-layout/published-layout/workspace-layout-published'
+import type { EditorDraft } from '../../../../shared/workspace-layout/persistence/workspace-layout-beside'
 import type { WorkspaceLayoutStreamEvent } from '../../../../shared/workspace-layout/published-layout/workspace-layout-stream-frames'
 import {
   RemoteLayoutSubscriptionPool,
@@ -189,6 +190,10 @@ export function createLayoutStreamPools(args: {
   homeHostId: (key: string) => WorkspaceSessionPartitionId | null
   remoteTerminalHandle?: RemotePaneHandleResolver
   logFailure: (what: string, error: unknown) => void
+  getWindowHandoffDrafts?: (
+    windowKey: string,
+    key: string
+  ) => Record<string, EditorDraft> | undefined
 }): {
   windowPool: WindowLayoutSubscriptionPool
   remotePool: RemoteLayoutSubscriptionPool
@@ -197,7 +202,14 @@ export function createLayoutStreamPools(args: {
     windowPool: new WindowLayoutSubscriptionPool({
       epoch: args.epoch,
       getShownLayout: (key) => args.shown.get(key)?.layout,
-      getWorkspaceEditorDrafts: (key) => args.projection.editorDraftsOf(key),
+      getWorkspaceEditorDrafts: (key, windowKey) => {
+        const base = args.projection.editorDraftsOf(key)
+        const handoff = windowKey ? args.getWindowHandoffDrafts?.(windowKey, key) : undefined
+        if (!handoff) {
+          return base
+        }
+        return base ? { ...base, ...handoff } : handoff
+      },
       browserHydrationSource: { projection: args.projection, store: args.store },
       homeHostId: args.homeHostId,
       logFailure: args.logFailure

@@ -15,14 +15,20 @@ import { registerDocumentClientEventsStream } from './shared-runtime-client-even
 import { scopeSharedHostWindowResponse } from '../shared-host-folder-scope'
 import {
   parseRelayedWslHostEnvironmentId,
-  relayedWslExecutionHost
+  relayedWslExecutionHost,
+  toRelayedWslHostEnvironmentId
 } from '../../../../shared/remote-runtime/relay/relayed-wsl-host-id'
+import {
+  prepareRemoteLspOutboundDispatch,
+  type CapturedRemoteLspSenderLease
+} from '../connectivity/runtime-environment-lsp-outbound-lease'
 
 /** Opens one runtime subscription owned by `document`; it retires with that document. */
 export async function subscribeRuntimeEnvironmentForDocument(
   deps: RuntimeEnvironmentSubscriptionHandlerDependencies,
   document: DocumentDeliveryEndpoint,
-  args: RuntimeEnvironmentSubscribeArgs
+  args: RuntimeEnvironmentSubscribeArgs,
+  capturedLspLease?: CapturedRemoteLspSenderLease | null
 ): Promise<{ subscriptionId: string; requestId: string }> {
   const {
     getUserDataPath,
@@ -128,12 +134,22 @@ export async function subscribeRuntimeEnvironmentForDocument(
       }
     }
     closeOperation = closeSubscription
+    const lspDispatch = prepareRemoteLspOutboundDispatch(
+      getUserDataPath(),
+      relayed ? toRelayedWslHostEnvironmentId(relayed) : environment.id,
+      args.method,
+      args.params,
+      capturedLspLease
+    )
+    if (!lspDispatch.ok) {
+      throw new Error(lspDispatch.response.error.message)
+    }
     try {
       subscription = await subscribeRuntimeEnvironment(
         getUserDataPath(),
         environment.id,
         args.method,
-        args.params,
+        lspDispatch.params,
         args.timeoutMs,
         {
           onEvent: (payload) => {
@@ -217,6 +233,8 @@ export async function subscribeRuntimeEnvironmentForDocument(
       }
       disposeRendererLifetime()
       throw error
+    } finally {
+      lspDispatch.releaseIfRetiredMidFlight()
     }
     try {
       if (pendingSubscriptions.get(subscriptionId) !== pending || setupController.signal.aborted) {

@@ -25,6 +25,34 @@ export type PureClientDesktopOverlayPatch = {
 }
 
 /** Stable per-tab key for an editor draft inside a pure-client desktop overlay patch. */
-export function pureClientDraftTabKey(worktreeId: string, filePath: string): string {
-  return `${worktreeId}\0${filePath}`
+export function pureClientDraftTabKey(
+  worktreeId: string,
+  filePath: string,
+  mode: 'edit' | 'diff' = 'edit'
+): string {
+  return mode === 'diff' ? `${worktreeId}\0${filePath}\0diff` : `${worktreeId}\0${filePath}`
+}
+
+/** Parse a pure-client draft tab key into its workspace, path, and writable view mode. */
+export function parsePureClientDraftTabKey(tabKey: string): {
+  readonly worktreeId: string
+  readonly filePath: string
+  readonly mode: 'edit' | 'diff'
+} | null {
+  const first = tabKey.indexOf('\0')
+  if (first <= 0 || first >= tabKey.length - 1) {
+    return null
+  }
+  const worktreeId = tabKey.slice(0, first)
+  const rest = tabKey.slice(first + 1)
+  const second = rest.indexOf('\0')
+  if (second === -1) {
+    return { worktreeId, filePath: rest, mode: 'edit' }
+  }
+  const filePath = rest.slice(0, second)
+  const suffix = rest.slice(second + 1)
+  if (!filePath || suffix !== 'diff') {
+    return null
+  }
+  return { worktreeId, filePath, mode: 'diff' }
 }

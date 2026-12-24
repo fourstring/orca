@@ -35,6 +35,9 @@ export class RemoteServerUpstreamSession {
   pairingRevision: number
   statusIdentity: string
   private upstreamGen = 0
+  get streamGeneration(): number {
+    return this.upstreamGen
+  }
   private upstream: { close: () => void } | null = null
   private upstreamAbort: AbortController | null = null
   private reopenTimer: ReturnType<typeof setTimeout> | null = null
@@ -56,7 +59,8 @@ export class RemoteServerUpstreamSession {
       this.cache,
       deps.shareForWindow,
       deps.logFailure,
-      deps.readOverlay
+      deps.readOverlay,
+      deps.readWindowEditorDrafts
     )
   }
 
@@ -87,6 +91,9 @@ export class RemoteServerUpstreamSession {
       this.openUpstream()
     }
   }
+
+  reconcileWorkspaceBeforeFanout = (workspaceKey: string): void =>
+    this.deps.onReconcileWorkspace?.(workspaceKey)
 
   restart(pairingRevision: number, statusIdentity: string): void {
     this.pairingRevision = pairingRevision
@@ -150,7 +157,9 @@ export class RemoteServerUpstreamSession {
     const gen = ++this.upstreamGen
     const abort = new AbortController()
     this.upstreamAbort = abort
-    if (!this.cache.hadLiveSnapshot) {
+    if (this.cache.hadLiveSnapshot) {
+      this.cache.markReconnecting()
+    } else {
       this.cache.markConnecting()
     }
     void transport
@@ -216,6 +225,7 @@ export class RemoteServerUpstreamSession {
         this.reopenDelay = REOPEN_DELAY_MS
       }
     }
+    this.deps.onBeforeFanout?.(applied, frame.type === 'snapshot')
     this.fanout.fanout(applied)
     this.settleSeqWaiters(applied.kind === 'reset')
     const structuralDelta = extractRemoteStructuralDelta(applied, prevPaneRoots, prevPaneHandles)
@@ -283,11 +293,7 @@ export class RemoteServerUpstreamSession {
   }
 
   private failSeqWaiters(): void {
-    if (this.seqWaiters.length === 0) {
-      return
-    }
-    const pending = this.seqWaiters.splice(0)
-    for (const waiter of pending) {
+    for (const waiter of this.seqWaiters.splice(0)) {
       clearTimeout(waiter.timer)
       waiter.resolve(false)
     }

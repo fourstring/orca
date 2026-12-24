@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { toRuntimeExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 import type { BrowserPageAnnotation } from '../../../../../shared/browser/element-grab/browser-grab-types'
 import type { BrowserPage } from '../../../../../shared/browser/workspaces/browser-workspace-types'
-import type { PureClientDesktopOverlayPatch } from '../../../../../shared/workspace-session/pure-client-desktop-overlay'
+import {
+  pureClientDraftTabKey,
+  type PureClientDesktopOverlayPatch
+} from '../../../../../shared/workspace-session/pure-client-desktop-overlay'
 import type { AppState } from '@/store/types'
 import { createPureClientDesktopOverlaySync } from './pure-client-desktop-overlay-sync'
 
@@ -187,5 +190,88 @@ describe('createPureClientDesktopOverlaySync', () => {
     overlaySync.sync(afterHandleChange)
     expect(patches).toHaveLength(4)
     expect(patches[3].browserPagesRemove).toEqual([BROWSER_TAB_ID])
+  })
+
+  it('emits draftsRemove immediately when an already-initialized target saves/discards an adopted draft before debounce (Item 2)', () => {
+    const patches: PureClientDesktopOverlayPatch[] = []
+    const overlaySync = createPureClientDesktopOverlaySync(ENV_ID, {
+      debounceMs: 500,
+      sendPatch: (_envId, patch) => {
+        patches.push(patch)
+        return true
+      }
+    })
+    const initial = makeBaseState()
+    overlaySync.sync(initial, true)
+    expect(patches).toHaveLength(1)
+
+    const filePath = '/srv/ws-1/adopted.ts'
+    const editKey = pureClientDraftTabKey(WORKTREE_ID, filePath, 'edit')
+    const diffKey = pureClientDraftTabKey(WORKTREE_ID, filePath, 'diff')
+    overlaySync.seedAdoptedDrafts([
+      {
+        tabKey: editKey,
+        draft: 'adopted-text',
+        entry: {
+          filePath,
+          relativePath: 'adopted.ts',
+          worktreeId: WORKTREE_ID,
+          language: 'typescript',
+          runtimeEnvironmentId: ENV_ID,
+          dirtyDraftContent: 'adopted-text',
+          lastKnownDiskSignature: 'sig-1'
+        }
+      }
+    ])
+    expect(editKey).not.toBe(diffKey)
+    // Target saves/discards before 500ms debounce and triggers immediate flush.
+    overlaySync.flush(initial)
+    expect(patches).toHaveLength(2)
+    expect(patches[1].draftsRemove).toEqual([editKey])
+    overlaySync.dispose()
+  })
+
+  it('rolls back failed overlay draft receipts and recovers on flushAsync retry without poisoning clean moves (Side-Branch 2)', async () => {
+    const patches: PureClientDesktopOverlayPatch[] = []
+    let failNext = true
+    const overlaySync = createPureClientDesktopOverlaySync(ENV_ID, {
+      debounceMs: 0,
+      sendPatch: (_envId, patch) => {
+        patches.push(patch)
+        if (failNext) {
+          failNext = false
+          return Promise.resolve(false)
+        }
+        return Promise.resolve(true)
+      }
+    })
+    const filePath = '/srv/ws-1/retry.ts'
+    const dirtyState: AppState = {
+      ...makeBaseState(),
+      openFiles: [
+        {
+          id: `editor:${encodeURIComponent(WORKTREE_ID)}:${ENV_ID}:${encodeURIComponent(filePath)}`,
+          filePath,
+          relativePath: 'retry.ts',
+          worktreeId: WORKTREE_ID,
+          language: 'typescript',
+          mode: 'edit',
+          isDirty: true,
+          runtimeEnvironmentId: ENV_ID
+        }
+      ],
+      editorDrafts: {
+        [`editor:${encodeURIComponent(WORKTREE_ID)}:${ENV_ID}:${encodeURIComponent(filePath)}`]:
+          'must-survive'
+      }
+    }
+    // First sync fails receipt; flushAsync retries and succeeds.
+    overlaySync.sync(dirtyState, true)
+    expect(await overlaySync.flushAsync(dirtyState)).toBe(true)
+    const key = pureClientDraftTabKey(WORKTREE_ID, filePath, 'edit')
+    expect(patches.at(-1)?.draftsSet?.[key]?.dirtyDraftContent).toBe('must-survive')
+    // Subsequent clean move with no new draft patch stays healthy and returns true.
+    expect(await overlaySync.flushAsync(dirtyState)).toBe(true)
+    overlaySync.dispose()
   })
 })

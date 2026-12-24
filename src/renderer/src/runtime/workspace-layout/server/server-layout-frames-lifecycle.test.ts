@@ -13,12 +13,33 @@ import {
   isFrameDrawnServerWorkspace,
   isPureClientPartitionFrozenHost,
   setFrameDrawnServerWorkspaces,
+  setPureClientPartitionFrozen,
   setPureClientServerEnvironment
 } from '../../web-session-tabs-sync/frame-drawn/frame-drawn-server-workspace-set'
 import { resetMirroredTerminalHandlesForTests } from '../../web-session-tabs-sync/terminal-handles/mirrored-terminal-handle-index'
 import { setWindowOwnershipSnapshot } from '@/lib/workspace/ownership/window-ownership-client'
 import { layoutFrameSourceHolds } from '../frames/layout-frame-source-holds'
+import { _resetLayoutFramePositionForTests } from '../frames/layout-frame-position'
+import { resolveLayoutAuthority } from '../commands/editor-layout-authority'
+import {
+  hasVerifiedLegacyLayout,
+  noteLegacyLayoutEnvironments,
+  serverLayoutApplyRoute
+} from './server-layout-apply-routes'
 import { createTestStore } from '../../../store/testing/app-store-test-fixture'
+import { runtimeOwnedRepoState } from '../../../store/repos/repo.test-fixture'
+import {
+  getReplaceablePreviewFileId,
+  openWorkspaceEditorItem
+} from '../../../store/slices/editor/tabs/workspace-editor-item'
+import { openEditorTabThroughLayoutOwner } from '../../../store/slices/editor/tabs/editor-tab-open-through-layout-owner'
+import { retireEditorIntents } from '../../../store/slices/editor/tabs/editor-preview-protection'
+import {
+  endsPreviewHere,
+  promotePreviewTabsThroughLayoutOwner
+} from '../../../store/slices/tabs/preview-tab-promotion'
+import type { OpenFile } from '../../../store/slices/editor/types/open-file'
+import type { Worktree } from '../../../../../shared/worktree/types'
 import { mainLayoutFrameSender } from '../testing/main-loaded-layout-frames.test-fixture'
 import {
   CAPABLE,
@@ -29,6 +50,8 @@ import {
   LEAF_ID,
   mirrorSnapshot,
   NOW,
+  runtimeEnvironment,
+  runtimeStatusEntry,
   SECOND_LEAF_ID,
   senderSnapshot,
   SERVER_LAYOUT,
@@ -111,16 +134,46 @@ describe('paired server layout frames lifecycle (C3/C4 edge cases)', () => {
     mocks.rpcCalls.length = 0
     mocks.resyncCalls.length = 0
     setFrameDrawnServerWorkspaces(ENV, new Set())
+    setPureClientPartitionFrozen(ENV, false)
     setPureClientServerEnvironment(ENV, null)
+    noteLegacyLayoutEnvironments(new Set())
     resetMirroredTerminalHandlesForTests()
   })
 
   afterEach(() => {
     harness.uninstallAll()
     setFrameDrawnServerWorkspaces(ENV, new Set())
+    setPureClientPartitionFrozen(ENV, false)
     setPureClientServerEnvironment(ENV, null)
+    noteLegacyLayoutEnvironments(new Set())
+    retireEditorIntents(new Set([WT]), new Set())
+    _resetLayoutFramePositionForTests()
     resetMirroredTerminalHandlesForTests()
     vi.unstubAllGlobals()
+  })
+
+  it('does not relabel a snapshot that arrived before a runtime identity change', async () => {
+    const store = harness.mirroredStore()
+    harness.setServers(store, [CAPABLE])
+    harness.install(store)
+    const first = mocks.streams!.openTo(ENV)
+    const snapshot = senderSnapshot(mainLayoutFrameSender(), { [WT]: SERVER_LAYOUT }, 1)
+    mocks.streams!.send(first, snapshot)
+    await settle()
+    expect(serverLayoutApplyRoute(ENV, WT)?.editorServer?.runtimeId).toBe('runtime-1')
+    harness.setServers(store, [{ ...CAPABLE, runtimeId: 'runtime-2' }])
+    expect(serverLayoutApplyRoute(ENV, WT)?.editorServer).toBeUndefined()
+    mocks.streams!.send(mocks.streams!.openTo(ENV), {
+      type: 'snapshot',
+      workspaces: [{ key: WT, layout: SERVER_LAYOUT }],
+      epoch: 'fresh',
+      seq: 1
+    })
+    await settle()
+    expect(serverLayoutApplyRoute(ENV, WT)?.editorServer).toMatchObject({
+      runtimeId: 'runtime-2',
+      epoch: 'fresh'
+    })
   })
 
   it('draws a CLI terminal created on an unopened workspace while disconnected after reconnect', async () => {
@@ -558,5 +611,248 @@ describe('paired server layout frames lifecycle (C3/C4 edge cases)', () => {
           call.params.closed === true
       )
     ).toBe(true)
+  })
+
+  const webEditFile: OpenFile = {
+    id: `${WT}::/worktree/a.ts`,
+    filePath: '/worktree/a.ts',
+    relativePath: 'a.ts',
+    worktreeId: WT,
+    language: 'typescript',
+    isDirty: false,
+    mode: 'edit',
+    runtimeEnvironmentId: ENV
+  }
+  const webDiffFile: OpenFile = {
+    id: `${WT}::diff::unstaged::b.ts`,
+    filePath: '/worktree/b.ts',
+    relativePath: 'b.ts',
+    worktreeId: WT,
+    language: 'typescript',
+    isDirty: false,
+    mode: 'diff',
+    diffSource: 'unstaged',
+    runtimeEnvironmentId: ENV
+  }
+  const webPreviewFile: OpenFile = {
+    id: `${WT}::markdown-preview::/worktree/README.md`,
+    filePath: '/worktree/README.md',
+    relativePath: 'README.md',
+    worktreeId: WT,
+    language: 'markdown',
+    isDirty: false,
+    mode: 'markdown-preview',
+    runtimeEnvironmentId: ENV
+  }
+
+  function seedPairedWorktree(store: ReturnType<typeof createTestStore>): void {
+    const worktree: Worktree = {
+      id: WT,
+      repoId: 'repo',
+      path: '/worktree',
+      head: 'abc',
+      branch: 'main',
+      isBare: false,
+      isMainWorktree: true,
+      displayName: 'worktree',
+      comment: '',
+      linkedIssue: null,
+      linkedPR: null,
+      linkedLinearIssue: null,
+      isArchived: false,
+      isUnread: false,
+      isPinned: false,
+      sortOrder: 0,
+      lastActivityAt: NOW,
+      hostId: toRuntimeExecutionHostId(ENV),
+      runtimeOwnerEnvironmentId: ENV
+    }
+    store.setState({
+      ...runtimeOwnedRepoState(ENV, 'repo', '/repo'),
+      worktreesByRepo: { repo: [worktree] }
+    })
+  }
+
+  it('keeps paired web clients on single-client mirror authority without desktop layout.subscribe fanout and revokes on removal or revocation', async () => {
+    vi.stubGlobal('window', { __ORCA_WEB_CLIENT__: true, api: {} })
+    const store = harness.mirroredStore()
+    seedPairedWorktree(store)
+    harness.setServers(store, [{ ...CAPABLE, remoteClient: true }])
+    harness.install(store)
+
+    // If Web entered the desktop fanout branch, simulate workspace-layout.ts:66 refusing missing windowKey.
+    for (const stream of mocks.streams!.of(ENV)) {
+      stream.onStatus({ state: 'refused', code: 'forbidden' })
+    }
+    await settle()
+
+    expect(mocks.streams!.of(ENV)).toEqual([])
+    expect(hasVerifiedLegacyLayout(ENV)).toBe(true)
+    expect(resolveLayoutAuthority(store.getState(), WT, webEditFile)).toEqual({
+      kind: 'legacyMirror'
+    })
+
+    store.setState({ openFiles: [webEditFile, webDiffFile, webPreviewFile] })
+    const groupId = store.getState().groupsByWorktree[WT]?.[0]?.id
+    expect(groupId).toBeDefined()
+
+    const editTabId = openWorkspaceEditorItem(
+      store.getState,
+      webEditFile.id,
+      WT,
+      webEditFile.relativePath,
+      'editor',
+      true,
+      groupId
+    )
+    const editTab = store.getState().unifiedTabsByWorktree[WT]?.find((tab) => tab.id === editTabId)
+    expect(editTab).toMatchObject({
+      entityId: webEditFile.id,
+      contentType: 'editor',
+      isPreview: true
+    })
+    expect(getReplaceablePreviewFileId(store.getState(), WT, groupId)).toBe(webEditFile.id)
+    expect(endsPreviewHere(store.getState(), WT)).toBe(true)
+
+    promotePreviewTabsThroughLayoutOwner(
+      store.getState(),
+      (update) => store.setState((state) => update(state)),
+      [editTab!]
+    )
+    expect(
+      store.getState().unifiedTabsByWorktree[WT]?.find((tab) => tab.id === editTabId)?.isPreview
+    ).toBeUndefined()
+
+    const diffTabId = openWorkspaceEditorItem(
+      store.getState,
+      webDiffFile.id,
+      WT,
+      webDiffFile.relativePath,
+      'diff',
+      false,
+      groupId
+    )
+    expect(
+      store.getState().unifiedTabsByWorktree[WT]?.find((tab) => tab.id === diffTabId)
+    ).toMatchObject({ entityId: webDiffFile.id, contentType: 'diff' })
+
+    const previewTabId = openWorkspaceEditorItem(
+      store.getState,
+      webPreviewFile.id,
+      WT,
+      'README.md (preview)',
+      'editor',
+      false,
+      groupId
+    )
+    expect(
+      store.getState().unifiedTabsByWorktree[WT]?.find((tab) => tab.id === previewTabId)
+    ).toMatchObject({ entityId: webPreviewFile.id, contentType: 'editor' })
+
+    // Active Web pairing does not wait for first status.get before granting mirror authority.
+    store.setState({
+      runtimeEnvironments: [runtimeEnvironment(ENV, 'runtime-1', 1)],
+      runtimeStatusByEnvironmentId: new Map()
+    })
+    await settle()
+    expect(hasVerifiedLegacyLayout(ENV)).toBe(true)
+    expect(resolveLayoutAuthority(store.getState(), WT, webEditFile)).toEqual({
+      kind: 'legacyMirror'
+    })
+
+    // Revocation (verification: 'blocked'), retirement, and catalog removal all withdraw authority.
+    const verified = runtimeStatusEntry('runtime-1', true, false, false, true)
+    store.setState({
+      runtimeStatusByEnvironmentId: new Map([
+        [
+          ENV,
+          {
+            ...verified,
+            snapshot: {
+              environmentId: ENV,
+              pairingRevision: 1,
+              sequence: 2,
+              checkedAt: 2,
+              status: verified.status,
+              verification: 'blocked',
+              blockedReason: 'access-revoked',
+              transport: 'disconnected'
+            }
+          }
+        ]
+      ])
+    })
+    await settle()
+    expect(hasVerifiedLegacyLayout(ENV)).toBe(false)
+    expect(resolveLayoutAuthority(store.getState(), WT, webEditFile)).toEqual({
+      kind: 'unavailable'
+    })
+
+    harness.setServers(store, [{ ...CAPABLE, remoteClient: true, disconnected: true }])
+    await settle()
+    expect(hasVerifiedLegacyLayout(ENV)).toBe(false)
+    expect(resolveLayoutAuthority(store.getState(), WT, webEditFile)).toEqual({
+      kind: 'unavailable'
+    })
+
+    harness.setServers(store, [{ ...CAPABLE, remoteClient: true }])
+    await settle()
+    expect(hasVerifiedLegacyLayout(ENV)).toBe(true)
+    store.setState({ runtimeEnvironments: [] })
+    await settle()
+    expect(hasVerifiedLegacyLayout(ENV)).toBe(false)
+    expect(resolveLayoutAuthority(store.getState(), WT, webEditFile)).toEqual({
+      kind: 'unavailable'
+    })
+  })
+
+  it('keeps desktop layout.remoteClient.v1 servers fail-closed across untaken-over handover, transient disconnect, and forbidden refusal', async () => {
+    const store = harness.mirroredStore()
+    seedPairedWorktree(store)
+    harness.setServers(store, [{ ...CAPABLE, remoteClient: true }])
+    harness.install(store)
+
+    const stream = mocks.streams!.openTo(ENV)
+    expect(stream.target).toEqual({ kind: 'local' })
+    expect(stream.params).toEqual({ environmentId: ENV })
+    expect(hasVerifiedLegacyLayout(ENV)).toBe(false)
+    expect(resolveLayoutAuthority(store.getState(), WT, webEditFile)).toEqual({
+      kind: 'unavailable'
+    })
+
+    mocks.streams!.send(stream, senderSnapshot(mainLayoutFrameSender(), { [WT]: SERVER_LAYOUT }, 1))
+    await settle()
+    expect(resolveLayoutAuthority(store.getState(), WT, webEditFile).kind).toBe('server')
+
+    stream.onStatus({ state: 'lost' })
+    await settle()
+    expect(hasVerifiedLegacyLayout(ENV)).toBe(false)
+    expect(resolveLayoutAuthority(store.getState(), WT, webEditFile)).toEqual({
+      kind: 'unavailable'
+    })
+    store.setState({ openFiles: [webEditFile] })
+    const drawHere = vi.fn()
+    const blockedTabId = openEditorTabThroughLayoutOwner(store.getState(), {
+      get: store.getState,
+      fileId: webEditFile.id,
+      worktreeId: WT,
+      contentType: 'editor',
+      isPreview: false,
+      groupId: store.getState().groupsByWorktree[WT]?.[0]?.id,
+      selection: 'focus',
+      drawHere
+    })
+    expect(blockedTabId).not.toBeNull()
+    await settle()
+    expect(drawHere).not.toHaveBeenCalled()
+    expect(endsPreviewHere(store.getState(), WT)).toBe(false)
+
+    stream.onStatus({ state: 'refused', code: 'forbidden' })
+    await settle()
+    expect(hasVerifiedLegacyLayout(ENV)).toBe(false)
+    expect(resolveLayoutAuthority(store.getState(), WT, webEditFile)).toEqual({
+      kind: 'unavailable'
+    })
+    expect(endsPreviewHere(store.getState(), WT)).toBe(false)
   })
 })

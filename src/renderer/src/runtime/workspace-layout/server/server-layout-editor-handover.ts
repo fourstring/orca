@@ -11,9 +11,10 @@ import { editorTabContent } from '@/store/slices/editor/tabs/editor-tab-open-thr
 import { isEditorTabContentType } from '@/store/slices/editor/tabs/editor-tab-content-type'
 import { isRowlessEditorView } from '../../../../../shared/workspace-layout/published-layout/session-tabs-rowless-tabs'
 import type { PublishedWorkspaceLayout } from '../../../../../shared/workspace-layout/published-layout/workspace-layout-published'
+import type { DesktopEditorAdmission } from '../../../../../shared/workspace-layout/editor-tabs/editor-resource-identity'
 import type { LayoutApplyReply } from '../../../../../shared/workspace-layout/workspace-layout-command-types'
 import { sendToServerMain, type WindowLayoutCommand } from '../commands/layout-apply-send'
-import { serverEditorOpen } from './server-layout-apply'
+import { callLayoutApply } from '../commands/layout-apply-call'
 import { closeWebRuntimeSessionTab } from '../../web-session-tabs-sync/actions/web-runtime-session-tab-lifecycle'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import type { RuntimeWorkspaceFileRoute } from '@/lib/files/access/runtime-workspace-file-route'
@@ -66,7 +67,7 @@ function desktopOnlyHandovers(
     ...desktopOnlyEditorOpens(state, key, layout).map((open) => ({
       tabId: open.tabId,
       entityId: open.fileId,
-      commands: [serverEditorOpen(key, open)],
+      commands: [open],
       closesByLayout: isRowlessEditorView(open.contentType, open.view)
     })),
     ...desktopOnlyBrowserHandovers(state, key, layout, readBrowserClientHostId())
@@ -117,7 +118,6 @@ function desktopOnlyEditorOpens(
         ...(layout?.groups.some((group) => group.id === tab.groupId)
           ? { groupId: tab.groupId }
           : {}),
-        ...(tab.isPreview ? { preview: true } : {}),
         createdAt: tab.createdAt
       }
     ]
@@ -138,6 +138,7 @@ function showsDesktopTab(
 /** Hand over desktop-only editors before gating. Idempotent reopen succeeds; any refusal (including tab_exists) or failed call retains mirror drawing for this stream. Tabs closed meanwhile must close on server before gating or frames resurrect them. */
 export function createServerEditorHandover(options: {
   environmentId: string
+  editorServer?: () => DesktopEditorAdmission['server']
   getState: () => AppState
   serverLayout: (key: string) => PublishedWorkspaceLayout | undefined
   /** A workspace's hand-overs all answered: it may gate now. */
@@ -263,7 +264,27 @@ export function createServerEditorHandover(options: {
         closeOnServer(key, tab)
       }
       for (const open of opens) {
-        sendInOrder(options.environmentId, key, open.commands, answer(key, open))
+        const command = open.commands[0]
+        if (command?.type === 'openEditorTab') {
+          const server = options.editorServer?.()
+          if (!server) {
+            answer(key, open)(null)
+            continue
+          }
+          callLayoutApply(
+            { kind: 'local' },
+            key,
+            command,
+            (reply) =>
+              answer(key, open)(reply?.ok && !reply.result.editorDisposition ? reply : null),
+            undefined,
+            undefined,
+            options.environmentId,
+            { server, recover: true }
+          )
+        } else {
+          sendInOrder(options.environmentId, key, open.commands, answer(key, open))
+        }
       }
       return false
     },

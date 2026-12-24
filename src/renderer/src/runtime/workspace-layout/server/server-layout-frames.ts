@@ -12,6 +12,7 @@ import { routingInputs, sameValues } from './server-layout-frame-routing-inputs'
 import {
   createPairedServerViewReport,
   createServerLayoutApplyRoute,
+  createEditorStreamStamp,
   createServerStreamReconciler,
   resyncReturnedServerWorkspaces,
   syncPureClientMirrorGate,
@@ -67,6 +68,11 @@ function openServerFrames(
   let gated = inherited
   /** From the stream's snapshot until it stops: only then do its frames draw. */
   let live = false
+  const stamp = createEditorStreamStamp(
+    environmentId,
+    () => runtimeStatusSubscriptionsFor(store).readStatuses(),
+    () => store.getState().runtimeEnvironments
+  )
   const orphanPruner = createOrphanedDesktopOnlyTabPruner({
     environmentId,
     getState: () => store.getState(),
@@ -87,6 +93,7 @@ function openServerFrames(
   const startHandover = () =>
     createServerEditorHandover({
       environmentId,
+      editorServer: stamp.read,
       getState: () => store.getState(),
       serverLayout: (key) => translator.serverLayout(key),
       onAnswered: () => admitNew()
@@ -177,6 +184,9 @@ function openServerFrames(
     },
     heldTabs: DESKTOP_CREATED_SERVER_TAB_HOLDS,
     translate: (frame) => {
+      if (frame.type === 'snapshot') {
+        stamp.snapshot(frame.epoch)
+      }
       const translated = translator.translate(frame)
       // A tab this desktop created that the server now lists is the server's from here on.
       for (const key of translator.keys()) {
@@ -207,6 +217,9 @@ function openServerFrames(
       translator.markHydrated(keys)
     },
     onStatus: (status) => {
+      if (status.state !== 'live') {
+        stamp.disconnect()
+      }
       // Pure-client servers never handBack() on transient disconnects; only refusal or downgrade/removal exits.
       if (status.state === 'refused') {
         handBack(true)
@@ -253,6 +266,8 @@ function openServerFrames(
           worktreeId,
           translator,
           redraw: () => sync.redraw([worktreeId]),
+          editorServer: stamp.read(),
+          generation: stamp.generation,
           capabilities: serverCapabilities()
         })
       : null

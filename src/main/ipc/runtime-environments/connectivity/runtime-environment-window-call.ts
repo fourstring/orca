@@ -29,7 +29,12 @@ import {
 } from '../../../../shared/rpc-contract/bots-connector-setup-params'
 import { getCompiledSchema } from '../../../schema-validation/zod-schema-compilation'
 import { guardPairedSlackSetupDispatch } from '../../../connector-cloud/connector-transport'
-import { stampRemoteLspSyncSenderLease } from './runtime-environment-lsp-sender-leases'
+import {
+  captureRemoteLspSenderLease,
+  flushPendingRetiredForEnvironment,
+  sanitizeInboundRemoteLspLeaseParams,
+  type CapturedRemoteLspSenderLease
+} from './runtime-environment-lsp-sender-leases'
 
 export type RecordRuntimeEnvironmentAnswer = (
   environment: Awaited<ReturnType<typeof resolveEnvironment>>,
@@ -57,124 +62,155 @@ export async function callFromWindow(
   args: WindowCallArgs,
   settingsReader?: RemoteServerPolicySettingsReader,
   readDesktopConnectorAccount: () => string | null = () => null,
-  sender?: WebContents
+  sender?: WebContents,
+  preCapturedLspLease?: CapturedRemoteLspSenderLease | null
 ): Promise<RuntimeRpcResponse<unknown>> {
-  const slackSetup =
-    args.method === BOT_SLACK_SET_UP_APP_FOR_ACCOUNT_METHOD
-      ? getCompiledSchema(BotSlackSetUpForAccount).safeParse(args.params)
-      : null
-  if (slackSetup && !slackSetup.success) {
-    return {
-      id: args.method,
-      ok: false,
-      error: { code: 'invalid_argument', message: 'Invalid Slack setup request.' }
+  // Capture before the first await when invoked directly without the IPC entry's pre-capture.
+  const capturedLspLease =
+    preCapturedLspLease !== undefined
+      ? preCapturedLspLease
+      : sender
+        ? captureRemoteLspSenderLease({ sender }, args.method, getUserDataPath, {
+            selector: args.selector,
+            params: args.params
+          })
+        : null
+  try {
+    if (capturedLspLease) {
+      await capturedLspLease.waitTurn()
     }
-  }
-  const environment = await resolveEnvironment(getUserDataPath(), args.selector)
-  if (isRuntimeEnvironmentManuallyDisconnected(environment.id)) {
-    return manuallyDisconnectedResponse(environment)
-  }
-  if (isHostSpawnFencedForWslMoveUndo(environment.id, args.method)) {
-    return wslMoveUndoSpawnFencedResponse(environment, args.method)
-  }
-  let callParams = sender
-    ? stampRemoteLspSyncSenderLease(
-        sender,
-        environment.id,
-        args.method,
-        slackSetup?.data ?? args.params,
-        getUserDataPath
-      )
-    : (slackSetup?.data ?? args.params)
-  let expectedPairingRevision = args.expectedEnvironmentPairingRevision
-  let expectedRuntimeId = args.expectedEnvironmentRuntimeId
-  if (
-    args.method === 'updater.check' ||
-    args.method === 'updater.download' ||
-    args.method === 'updater.install'
-  ) {
-    const { gateDesktopUpdaterCall } = await import('./remote-server-updater-policy-gate')
-    const decision = await gateDesktopUpdaterCall(
-      getUserDataPath(),
-      environment,
-      { ...args, method: args.method },
-      settingsReader
-    )
+    const slackSetup =
+      args.method === BOT_SLACK_SET_UP_APP_FOR_ACCOUNT_METHOD
+        ? getCompiledSchema(BotSlackSetUpForAccount).safeParse(args.params)
+        : null
+    if (slackSetup && !slackSetup.success) {
+      return {
+        id: args.method,
+        ok: false,
+        error: { code: 'invalid_argument', message: 'Invalid Slack setup request.' }
+      }
+    }
+    const environment = await resolveEnvironment(getUserDataPath(), args.selector)
     if (isRuntimeEnvironmentManuallyDisconnected(environment.id)) {
       return manuallyDisconnectedResponse(environment)
     }
-    if (decision.kind === 'respond') {
-      return decision.response
+    if (isHostSpawnFencedForWslMoveUndo(environment.id, args.method)) {
+      return wslMoveUndoSpawnFencedResponse(environment, args.method)
     }
-    callParams = decision.params
-    expectedPairingRevision ??= environment.pairingRevision ?? environment.createdAt
-    expectedRuntimeId ??= decision.validatedRuntimeId
-  }
-  void desktopChatCreationHistory(getUserDataPath()).recordCreate(
-    environment.id,
-    args.method,
-    callParams
-  )
-  // Every renderer request to a paired host passes this account environment boundary.
-  const accounts = await withWslOrcadAccountEnv({
-    environmentId: environment.id,
-    method: args.method,
-    params: callParams,
-    hostSupports: (capability) =>
-      wslOrcadHostSupports(environment.id, capability, () =>
-        callRuntimeEnvironment(
-          getUserDataPath(),
-          environment.id,
-          'status.get',
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          { wake: args.wake === true }
-        )
+    flushPendingRetiredForEnvironment(getUserDataPath(), environment.id)
+    let callParams = sanitizeInboundRemoteLspLeaseParams(
+      args.method,
+      slackSetup?.data ?? args.params
+    )
+    let expectedPairingRevision = args.expectedEnvironmentPairingRevision
+    let expectedRuntimeId = args.expectedEnvironmentRuntimeId
+    if (
+      args.method === 'updater.check' ||
+      args.method === 'updater.download' ||
+      args.method === 'updater.install'
+    ) {
+      const { gateDesktopUpdaterCall } = await import('./remote-server-updater-policy-gate')
+      const decision = await gateDesktopUpdaterCall(
+        getUserDataPath(),
+        environment,
+        { ...args, method: args.method },
+        settingsReader
       )
-  })
-  if (!accounts.ok) {
-    return {
-      id: args.method,
-      ok: false,
-      error: { code: 'account_preparation_failed', message: accounts.message },
-      _meta: { runtimeId: environment.runtimeId }
+      if (isRuntimeEnvironmentManuallyDisconnected(environment.id)) {
+        return manuallyDisconnectedResponse(environment)
+      }
+      if (decision.kind === 'respond') {
+        return decision.response
+      }
+      callParams = decision.params
+      expectedPairingRevision ??= environment.pairingRevision ?? environment.createdAt
+      expectedRuntimeId ??= decision.validatedRuntimeId
     }
-  }
-  let response: RuntimeRpcResponse<unknown>
-  try {
-    response = await callPairedRuntimeEnvironment(
-      getUserDataPath(),
+    void desktopChatCreationHistory(getUserDataPath()).recordCreate(
       environment.id,
       args.method,
-      accounts.params,
-      args.timeoutMs,
-      expectedPairingRevision,
-      rendererOrchestrationEnvelope(args.method, accounts.params, args.orchestrationRequestId),
-      {
-        prepareGuard: slackSetup
-          ? guardPairedSlackSetupDispatch(
-              slackSetup.data.expectedAccountId,
-              readDesktopConnectorAccount
-            )
-          : undefined,
-        expectedEnvironmentRuntimeId: expectedRuntimeId,
-        responseTimeoutMs: args.responseTimeoutMs,
-        background: args.background === true,
-        wake: args.wake === true
-      }
+      callParams
     )
-  } catch (error) {
-    const failure = runtimeEnvironmentCallFailure(environment, args.method, error)
-    if (failure) {
-      return failure
+    // Every renderer request to a paired host passes this account environment boundary.
+    const accounts = await withWslOrcadAccountEnv({
+      environmentId: environment.id,
+      method: args.method,
+      params: callParams,
+      hostSupports: (capability) =>
+        wslOrcadHostSupports(environment.id, capability, () =>
+          callRuntimeEnvironment(
+            getUserDataPath(),
+            environment.id,
+            'status.get',
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { wake: args.wake === true }
+          )
+        )
+    })
+    if (!accounts.ok) {
+      return {
+        id: args.method,
+        ok: false,
+        error: { code: 'account_preparation_failed', message: accounts.message },
+        _meta: { runtimeId: environment.runtimeId }
+      }
     }
-    throw error
+    let outboundParams = accounts.params
+    let releaseIfRetiredMidFlight = (): void => {}
+    if (capturedLspLease) {
+      const stamped = capturedLspLease.stampBeforeDispatch(
+        environment.id,
+        args.method,
+        outboundParams
+      )
+      if (!stamped.ok) {
+        return stamped.response
+      }
+      outboundParams = stamped.params
+      releaseIfRetiredMidFlight = stamped.releaseIfRetiredMidFlight
+    }
+    let response: RuntimeRpcResponse<unknown>
+    try {
+      response = await callPairedRuntimeEnvironment(
+        getUserDataPath(),
+        environment.id,
+        args.method,
+        outboundParams,
+        args.timeoutMs,
+        expectedPairingRevision,
+        rendererOrchestrationEnvelope(args.method, outboundParams, args.orchestrationRequestId),
+        {
+          prepareGuard: slackSetup
+            ? guardPairedSlackSetupDispatch(
+                slackSetup.data.expectedAccountId,
+                readDesktopConnectorAccount
+              )
+            : undefined,
+          expectedEnvironmentRuntimeId: expectedRuntimeId,
+          responseTimeoutMs: args.responseTimeoutMs,
+          background: args.background === true,
+          wake: args.wake === true,
+          onDispatched: () => capturedLspLease?.releaseTurn()
+        }
+      )
+    } catch (error) {
+      const failure = runtimeEnvironmentCallFailure(environment, args.method, error)
+      if (failure) {
+        return failure
+      }
+      throw error
+    } finally {
+      releaseIfRetiredMidFlight()
+    }
+    observeWslOrcadHostResponse(environment.id, args.method, response)
+    recordAnswer?.(environment, args.method, response)
+    return isRuntimeEnvironmentManuallyDisconnected(environment.id)
+      ? manuallyDisconnectedResponse(environment)
+      : response
+  } finally {
+    capturedLspLease?.releaseTurn()
   }
-  observeWslOrcadHostResponse(environment.id, args.method, response)
-  recordAnswer?.(environment, args.method, response)
-  return isRuntimeEnvironmentManuallyDisconnected(environment.id)
-    ? manuallyDisconnectedResponse(environment)
-    : response
 }

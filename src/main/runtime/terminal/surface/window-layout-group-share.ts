@@ -1,6 +1,7 @@
 // Per-window projection of workspaces the window draws only some groups of (stage 2 §2.3).
 
 import { projectLayoutGroups } from '../../../../shared/workspace-layout/client-views/workspace-layout-group-projection'
+import { editorDiffDraftKey } from '../../../../shared/workspace-layout/editor-tabs/workspace-layout-editor-tab-file'
 import type { EditorDraft } from '../../../../shared/workspace-layout/persistence/workspace-layout-beside'
 import type { PublishedWorkspaceLayout } from '../../../../shared/workspace-layout/published-layout/workspace-layout-published'
 import {
@@ -56,17 +57,28 @@ function viewOf(
       }
     }
   }
+  const files = new Set(
+    projected.editorFiles.map((file) =>
+      ownedEditorFileId(file.filePath, '', file.runtimeEnvironmentId)
+    )
+  )
+  for (const tab of projected.tabs) {
+    if (
+      tab.kind === 'diff' &&
+      tab.editorView?.view.mode === 'diff' &&
+      tab.editorView.view.diffSource === 'unstaged' &&
+      tab.editorView.file.readOnly !== true
+    ) {
+      files.add(editorDiffDraftKey(tab.editorView.file))
+    }
+  }
   return {
     groups,
     known: new Set(full.tabs.map((tab) => tab.id)),
     tabs: new Set(projected.tabs.map((tab) => tab.id)),
     leavesByTab,
     leaves,
-    files: new Set(
-      projected.editorFiles.map((file) =>
-        ownedEditorFileId(file.filePath, '', file.runtimeEnvironmentId)
-      )
-    ),
+    files,
     browserTabs: new Set(projected.browserTabs.map((tab) => tab.id)),
     sent: indexPublishedLayout(projected)
   }

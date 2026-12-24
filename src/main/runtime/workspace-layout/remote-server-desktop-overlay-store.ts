@@ -7,13 +7,23 @@ import type {
   PureClientDesktopOverlay,
   PureClientDesktopOverlayPatch
 } from '../../../shared/workspace-session/pure-client-desktop-overlay'
-import type { WorkspaceSessionState } from '../../../shared/workspace-session/workspace-session-state-types'
+import type {
+  PersistedOpenFile,
+  WorkspaceSessionState
+} from '../../../shared/workspace-session/workspace-session-state-types'
 import {
   applyOverlayPatchToEntry,
   mergeOverlayEntry,
   migrateStoredSessionIntoOverlay,
-  removeWorkspacesFromOverlayEntry
+  removeWorkspacesFromOverlayEntry,
+  type OverlayDraftMutationGuards
 } from './remote-server-desktop-overlay-mutate'
+import {
+  clearOverlayDraftInEntry,
+  readWindowOverlayDraftsForWorkspace,
+  restoreOverlayDraftIfAbsentInEntry,
+  transferOverlayDraftInEntry
+} from './remote-server-desktop-overlay-drafts'
 import {
   OVERLAY_VERSION,
   parsePersistedOverlayFile,
@@ -88,7 +98,8 @@ export class RemoteServerDesktopOverlayStore {
     windowKey: string,
     patch: PureClientDesktopOverlayPatch,
     isWindowLive?: (key: string) => boolean,
-    preserveRemovedBrowserTab?: (browserTabId: string) => boolean
+    preserveRemovedBrowserTab?: (browserTabId: string) => boolean,
+    draftGuards?: OverlayDraftMutationGuards
   ): boolean {
     this.file.markMutated(environmentId)
     let entry = this.entries.get(environmentId)
@@ -101,7 +112,8 @@ export class RemoteServerDesktopOverlayStore {
       windowKey,
       patch,
       isWindowLive,
-      preserveRemovedBrowserTab
+      preserveRemovedBrowserTab,
+      draftGuards
     )
     if (!entry.draftsInitialized && Object.keys(entry.byWindow).length === 0) {
       this.entries.delete(environmentId)
@@ -113,6 +125,93 @@ export class RemoteServerDesktopOverlayStore {
       this.file.scheduleSave()
     }
     return changed
+  }
+
+  transferDraft(
+    environmentId: string,
+    fromWindowKey: string,
+    toWindowKey: string,
+    tabKey: string,
+    file: PersistedOpenFile,
+    isWindowLive?: (key: string) => boolean
+  ): boolean {
+    this.file.markMutated(environmentId)
+    let entry = this.entries.get(environmentId)
+    if (!entry) {
+      entry = { draftsInitialized: false, byWindow: {} }
+      this.entries.set(environmentId, entry)
+    }
+    const changed = transferOverlayDraftInEntry(
+      entry,
+      fromWindowKey,
+      toWindowKey,
+      tabKey,
+      file,
+      isWindowLive
+    )
+    if (changed) {
+      this.mergedCache.delete(environmentId)
+      this.file.scheduleSave()
+    }
+    return changed
+  }
+
+  restoreDraftIfAbsent(
+    environmentId: string,
+    windowKey: string,
+    tabKey: string,
+    file: PersistedOpenFile
+  ): boolean {
+    this.file.markMutated(environmentId)
+    let entry = this.entries.get(environmentId)
+    if (!entry) {
+      entry = { draftsInitialized: false, byWindow: {} }
+      this.entries.set(environmentId, entry)
+    }
+    const changed = restoreOverlayDraftIfAbsentInEntry(entry, windowKey, tabKey, file)
+    if (changed) {
+      this.mergedCache.delete(environmentId)
+      this.file.scheduleSave()
+    }
+    return changed
+  }
+
+  clearDraft(
+    environmentId: string,
+    fromWindowKey: string,
+    tabKey: string,
+    isWindowLive?: (key: string) => boolean
+  ): boolean {
+    const entry = this.entries.get(environmentId)
+    if (!entry) {
+      return false
+    }
+    const changed = clearOverlayDraftInEntry(entry, fromWindowKey, tabKey, isWindowLive)
+    if (!entry.draftsInitialized && Object.keys(entry.byWindow).length === 0) {
+      this.entries.delete(environmentId)
+      this.mergedCache.delete(environmentId)
+      return changed
+    }
+    if (changed) {
+      this.mergedCache.delete(environmentId)
+      this.file.markMutated(environmentId)
+      this.file.scheduleSave()
+    }
+    return changed
+  }
+
+  getWindowDraftsForWorkspace(
+    environmentId: string,
+    windowKey: string,
+    worktreeId: string,
+    isWindowLive?: (key: string) => boolean
+  ): Map<string, PersistedOpenFile> | undefined {
+    const entry = this.entries.get(environmentId)
+    if (!entry) {
+      return undefined
+    }
+    const drafts = readWindowOverlayDraftsForWorkspace(entry, windowKey, worktreeId, isWindowLive)
+    return drafts.size > 0 ? drafts : undefined
   }
 
   getMerged(environmentId: string): PureClientDesktopOverlay | null {

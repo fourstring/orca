@@ -9,9 +9,11 @@ import { toRuntimeExecutionHostId } from '../../../../../shared/execution-host/e
 import { MAIN_WINDOW_KEY } from '../../../../../shared/window-ownership/window-claims'
 import {
   LAYOUT_EMPTY_GROUPS_CAPABILITY,
+  LAYOUT_GUARDED_PREVIEW_CAPABILITY,
   LAYOUT_INTENTS_RUNTIME_CAPABILITY,
   LAYOUT_REMOTE_CLIENT_CAPABILITY
 } from '../../../../../shared/workspace-layout/published-layout/layout-intents-capability'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import type { RuntimeStatuses } from '@/store/slices/runtime-status/views/runtime-status-subscriptions'
 import {
   currentWindowKey,
@@ -28,10 +30,53 @@ import { resyncMirroredServerWorkspace } from '../../web-session-tabs-sync/frame
 import { diffWindowOwnershipArrivals } from '../frames/workspace-layout-frame-drawn-workspaces'
 import { createServerViewReport, type ServerViewReport } from './server-layout-view-report'
 import type { ServerLayoutFrameTranslator } from './server-layout-frame-ids'
-import type { ServerLayoutApplyRoute } from './server-layout-apply-routes'
+import {
+  noteLegacyLayoutEnvironments,
+  type ServerLayoutApplyRoute
+} from './server-layout-apply-routes'
 
 export type WantedServerStream = {
   readonly identity: string
+}
+
+export function createEditorStreamStamp(
+  environmentId: string,
+  statuses: () => RuntimeStatuses,
+  environments: () => readonly PublicKnownRuntimeEnvironment[]
+) {
+  const identity = () => {
+    const entry = statuses().get(environmentId)
+    const runtimeId = lastVerifiedRuntimeStatus(entry)?.runtimeId
+    const environment = environments()?.find((env) => env.id === environmentId)
+    const pairingRevision =
+      entry?.snapshot?.pairingRevision ?? environment?.pairingRevision ?? environment?.createdAt
+    return runtimeId && pairingRevision !== undefined && !isRuntimeHostContactRevoked(entry)
+      ? { environmentId, runtimeId, pairingRevision }
+      : undefined
+  }
+  let bound: ServerLayoutApplyRoute['editorServer']
+  return {
+    get generation() {
+      return bound
+    },
+    snapshot(epoch: string | undefined) {
+      const current = identity()
+      bound = current && { ...current, epoch }
+    },
+    disconnect() {
+      bound = undefined
+    },
+    read() {
+      const current = identity()
+      return current &&
+        bound &&
+        current.runtimeId === bound.runtimeId &&
+        current.pairingRevision === bound.pairingRevision &&
+        statuses().get(environmentId)?.snapshot?.transport !== 'disconnected'
+        ? bound
+        : undefined
+    }
+  }
 }
 
 /** Determine which paired servers want a layout stream (desktop main's pure-client fanout). */
@@ -40,6 +85,9 @@ export function resolveWantedServerStreams(
   statuses: RuntimeStatuses
 ): Map<string, WantedServerStream> {
   const wanted = new Map<string, WantedServerStream>()
+  if (isWebClientLocation()) {
+    return wanted
+  }
   for (const environment of environments) {
     const entry = statuses.get(environment.id)
     const status = lastVerifiedRuntimeStatus(entry)
@@ -55,7 +103,7 @@ export function resolveWantedServerStreams(
     // only explicit retirement, auth/protocol revocation, removal, or capability downgrade tears it down.
     if (!isRuntimeHostContactRevoked(entry)) {
       wanted.set(environment.id, {
-        identity: `pure-client|${pairingRevision}`
+        identity: `pure-client|${pairingRevision}|${status?.runtimeId ?? ''}`
       })
     }
   }
@@ -140,6 +188,8 @@ export function createServerLayoutApplyRoute(options: {
   >
   readonly redraw: () => void
   readonly capabilities: readonly string[]
+  readonly editorServer?: ServerLayoutApplyRoute['editorServer']
+  readonly generation?: object
 }): ServerLayoutApplyRoute {
   const { environmentId, worktreeId, translator, redraw, capabilities } = options
   return {
@@ -148,6 +198,9 @@ export function createServerLayoutApplyRoute(options: {
     desktopTabId: (serverTabId) => translator.desktopTabId(worktreeId, serverTabId),
     redraw,
     holdsEmptyGroups: capabilities.includes(LAYOUT_EMPTY_GROUPS_CAPABILITY),
+    guardedPreview: capabilities.includes(LAYOUT_GUARDED_PREVIEW_CAPABILITY),
+    editorServer: options.editorServer,
+    generation: options.generation,
     serverLayout: () => translator.serverLayout(worktreeId)
   }
 }
@@ -179,13 +232,27 @@ export function createServerStreamReconciler(
     lastVerifiedRuntimeStatus(statuses.get(environmentId))?.runtimeId ?? ''
   return {
     reconcile: (environments, statuses) => {
+      const webClient = isWebClientLocation()
+      const legacy = new Set<string>()
       for (const environment of environments) {
-        const status = lastVerifiedRuntimeStatus(statuses.get(environment.id))
+        const entry = statuses.get(environment.id)
+        if (webClient) {
+          if (environment.id.trim().length > 0 && !isRuntimeHostContactRevoked(entry)) {
+            legacy.add(environment.id)
+          }
+          setPureClientPartitionFrozen(environment.id, false)
+          continue
+        }
+        const status = lastVerifiedRuntimeStatus(entry)
         if (status && !status.capabilities?.includes(LAYOUT_REMOTE_CLIENT_CAPABILITY)) {
+          if (!isRuntimeHostContactRevoked(entry)) {
+            legacy.add(environment.id)
+          }
           // Verified downgrade/old server: lift pure-client freeze so legacy runtime:* resumes.
           setPureClientPartitionFrozen(environment.id, false)
         }
       }
+      noteLegacyLayoutEnvironments(legacy)
       const wanted = resolveWantedServerStreams(environments, statuses)
       const replaced = new Map<string, ReadonlySet<string>>()
       for (const [environmentId, entry] of open) {
@@ -218,6 +285,7 @@ export function createServerStreamReconciler(
       }
     },
     closeAll: () => {
+      noteLegacyLayoutEnvironments(new Set())
       for (const { frames } of open.values()) {
         frames.close(true)
       }

@@ -241,6 +241,7 @@ async function callPairedRuntimeEnvironmentInner(
           }
           if (
             shouldUseCachedRequestConnection(method) &&
+            expected.runtimeId === undefined &&
             !options?.prepareGuard &&
             !options?.prepareRequest
           ) {
@@ -267,18 +268,25 @@ async function callPairedRuntimeEnvironmentInner(
             })
           }
           // One-shot startup/control RPCs keep repo hydration independent of stale terminal-control sockets.
-          const response = await sendRemoteRuntimeRequestAbortable(
-            pairedConnection,
-            method,
-            rawParams,
-            effectiveTimeoutMs,
-            sharedControlEnvelope,
-            options?.signal,
-            ELECTRON_REMOTE_RUNTIME_CLIENT_CAPABILITIES,
-            options?.prepareRequest,
-            options?.prepareGuard,
-            options?.responseTimeoutMs
-          )
+          const response =
+            expected.runtimeId !== undefined
+              ? await sendEnvelopedOneShotCall(
+                  { environment: currentEnvironment, connection: pairedConnection },
+                  { ...call, envelope: sharedControlEnvelope },
+                  expected.runtimeId
+                )
+              : await sendRemoteRuntimeRequestAbortable(
+                  pairedConnection,
+                  method,
+                  rawParams,
+                  effectiveTimeoutMs,
+                  sharedControlEnvelope,
+                  options?.signal,
+                  ELECTRON_REMOTE_RUNTIME_CLIENT_CAPABILITIES,
+                  options?.prepareRequest,
+                  options?.prepareGuard,
+                  options?.responseTimeoutMs
+                )
           markEnvironmentUsedFromResponse(userDataPath, currentEnvironment.id, response)
           return response
         }, options?.wake === true),

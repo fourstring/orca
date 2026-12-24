@@ -8,6 +8,7 @@ import {
   type WorkspaceIdentity
 } from '../../../shared/window-ownership/window-claims'
 import type { WorkspaceShare } from '../../../shared/window-ownership/window-group-claims'
+import type { EditorDraft } from '../../../shared/workspace-layout/persistence/workspace-layout-beside'
 import type { PublishedWorkspaceLayout } from '../../../shared/workspace-layout/published-layout/workspace-layout-published'
 import type { WorkspaceLayoutRecordChange } from '../../../shared/workspace-layout/published-layout/workspace-layout-records'
 import type {
@@ -15,13 +16,21 @@ import type {
   PureClientDesktopOverlayPatch
 } from '../../../shared/workspace-session/pure-client-desktop-overlay'
 import type { PersistedBrowserPage } from '../../../shared/workspace-session/workspace-session-state-types'
+import { diffEditorDraftMaps } from '../terminal/surface/window-layout-editor-drafts'
 import type { createWindowShareFrames } from '../terminal/surface/window-layout-share-frames'
-import type { RemoteServerLayoutCache } from './remote-server-layout-cache'
+import type { RemoteCacheApplyResult, RemoteServerLayoutCache } from './remote-server-layout-cache'
 import type { RemoteServerLayoutManager } from './remote-server-layout-client'
 import type {
   RemoteLayoutStructuralDelta,
   RemoteServerLayoutTransport
 } from './remote-server-layout-types'
+import {
+  createEditorDraftOverlayGuards,
+  visibleEditorDraftsForLayout,
+  type RemoteWindowEditorDraftsReader
+} from './remote-server-overlay-editor-drafts'
+
+export { createEditorDraftOverlayGuards, type RemoteWindowEditorDraftsReader }
 
 export type RemoteServerUpstreamSessionDeps = {
   readonly getTransport: () => RemoteServerLayoutTransport | null
@@ -29,38 +38,74 @@ export type RemoteServerUpstreamSessionDeps = {
   readonly shareForWindow: (windowKey: string, ws: WorkspaceIdentity) => WorkspaceShare
   readonly logFailure: (what: string, error: unknown) => void
   readonly readOverlay?: () => PureClientDesktopOverlay | null
+  readonly readWindowEditorDrafts?: RemoteWindowEditorDraftsReader
+  readonly onBeforeFanout?: (
+    applied: Exclude<RemoteCacheApplyResult, { kind: 'resync' }>,
+    fromSnapshot?: boolean
+  ) => void
+  readonly onReconcileWorkspace?: (workspaceKey: string) => void
   readonly onRefused: (code: string) => void
   readonly onCommitted: (delta: RemoteLayoutStructuralDelta) => void
 }
 
-/** Attach desktop-only browser pages from the overlay onto fanned-out paired layouts. */
-export function createRemoteOverlayDrafts(readOverlay?: () => PureClientDesktopOverlay | null) {
+/** Attach desktop-only browser pages and window-scoped editor drafts from the overlay onto fanned-out paired layouts. */
+export function createRemoteOverlayDrafts(
+  readOverlay?: () => PureClientDesktopOverlay | null,
+  editorDrafts?: {
+    readonly readDrafts: (workspaceKey: string) => ReadonlyMap<string, EditorDraft> | undefined
+    readonly getProjectedLayout: (key: string) => PublishedWorkspaceLayout | undefined
+  }
+) {
+  const lastSentDraftsByKey = new Map<string, Record<string, EditorDraft> | undefined>()
   return {
-    attach: (_key: string, layout: PublishedWorkspaceLayout): PublishedWorkspaceLayout => {
-      if (!readOverlay || layout.browserTabs.length === 0) {
-        return layout
-      }
+    attach: (key: string, layout: PublishedWorkspaceLayout): PublishedWorkspaceLayout => {
       let overlay: PureClientDesktopOverlay | null | undefined
       let browserPagesByWorkspace: Record<string, PersistedBrowserPage[]> | undefined
-      for (const tab of layout.browserTabs) {
-        if (!tab.clientHost?.desktopOnly || layout.browserPagesByWorkspace?.[tab.id]?.length) {
-          continue
-        }
-        overlay = overlay === undefined ? readOverlay() : overlay
-        const pages = overlay?.browserPagesByWorkspace?.[tab.id]
-        if (pages && pages.length > 0) {
-          browserPagesByWorkspace ??= { ...layout.browserPagesByWorkspace }
-          browserPagesByWorkspace[tab.id] = pages.every(
-            (page) => page.browserRuntimeEnvironmentId === null
-          )
-            ? [...pages]
-            : pages.map((page) => ({ ...page, browserRuntimeEnvironmentId: null }))
+      if (readOverlay && layout.browserTabs.length > 0) {
+        for (const tab of layout.browserTabs) {
+          if (!tab.clientHost?.desktopOnly || layout.browserPagesByWorkspace?.[tab.id]?.length) {
+            continue
+          }
+          overlay = overlay === undefined ? readOverlay() : overlay
+          const pages = overlay?.browserPagesByWorkspace?.[tab.id]
+          if (pages && pages.length > 0) {
+            browserPagesByWorkspace ??= { ...layout.browserPagesByWorkspace }
+            browserPagesByWorkspace[tab.id] = pages.every(
+              (page) => page.browserRuntimeEnvironmentId === null
+            )
+              ? [...pages]
+              : pages.map((page) => ({ ...page, browserRuntimeEnvironmentId: null }))
+          }
         }
       }
-      return browserPagesByWorkspace ? { ...layout, browserPagesByWorkspace } : layout
+      const attachedDrafts = visibleEditorDraftsForLayout(key, layout, editorDrafts?.readDrafts)
+      if (editorDrafts) {
+        lastSentDraftsByKey.set(key, attachedDrafts)
+      }
+      if (!browserPagesByWorkspace && !attachedDrafts) {
+        return layout
+      }
+      return {
+        ...layout,
+        ...(browserPagesByWorkspace ? { browserPagesByWorkspace } : {}),
+        ...(attachedDrafts ? { editorDrafts: attachedDrafts } : {})
+      }
     },
-    forget: () => {},
-    refilter: () => undefined,
+    forget: (key: string) => {
+      lastSentDraftsByKey.delete(key)
+    },
+    refilter: (key: string) => {
+      if (!editorDrafts) {
+        return undefined
+      }
+      const projected = editorDrafts.getProjectedLayout(key)
+      const next = projected
+        ? visibleEditorDraftsForLayout(key, projected, editorDrafts.readDrafts)
+        : undefined
+      const diff = diffEditorDraftMaps(lastSentDraftsByKey.get(key), next)
+      lastSentDraftsByKey.set(key, next)
+      return diff
+    },
     sync: () => {}
   }
 }
@@ -224,10 +269,13 @@ export function applyRemoteDesktopOverlayPatch(
   layouts: Pick<RemoteServerLayoutManager, 'cacheFor' | 'shareForWindow' | 'partitions'>,
   envId: string,
   windowKey: string,
-  patch: PureClientDesktopOverlayPatch
+  patch: PureClientDesktopOverlayPatch,
+  onDeferred?: (tabKey: string) => void
 ): boolean {
   const hasBrowserRemoval =
     (patch.browserPagesRemove?.length ?? 0) > 0 || (patch.browserTabMetaRemove?.length ?? 0) > 0
+  const hasDraftMutation =
+    Object.keys(patch.draftsSet ?? {}).length > 0 || (patch.draftsRemove?.length ?? 0) > 0
   return layouts.partitions.applyDesktopOverlayPatch(
     envId,
     windowKey,
@@ -238,6 +286,16 @@ export function applyRemoteDesktopOverlayPatch(
           layouts.shareForWindow,
           envId,
           windowKey
+        )
+      : undefined,
+    hasDraftMutation
+      ? createEditorDraftOverlayGuards(
+          layouts.cacheFor(envId),
+          layouts.shareForWindow,
+          envId,
+          windowKey,
+          layouts.partitions.drafts.handoffGuard,
+          onDeferred
         )
       : undefined
   )

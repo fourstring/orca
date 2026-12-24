@@ -6,11 +6,9 @@ import type { LayoutApplyReply } from '../../../../../shared/workspace-layout/wo
 import type { AppState } from '@/store/types'
 import type { LayoutApplyHandlers, WindowLayoutCommand } from '../commands/layout-apply-send'
 import { serverLayoutApplyRoute, type ServerLayoutApplyRoute } from './server-layout-apply-routes'
-import { serverEditorFileId, serverEditorViewFile } from './server-layout-editor-ids'
 import {
   ownedEditorFileId,
-  parseOwnedEditorFileId,
-  reownedDiffEditorFileId
+  parseOwnedEditorFileId
 } from '../../../../../shared/workspace-session/workspace-session-pane-ownership'
 import { areDesktopOwnBrowserEntries, isDesktopOwnBrowserTab } from './desktop-own-browser-tab'
 import { closesOnServerLayout } from './server-rowless-tab-close'
@@ -41,6 +39,7 @@ export const SERVER_ROUTED_LAYOUT_COMMANDS = [
   'movePaneToNewTab',
   'setDefaultTabsApplied',
   'openEditorTab',
+  'promotePreviewTab',
   'clearEditorFileUntitled',
   'openBrowserTab',
   'openBrowserPage',
@@ -141,8 +140,7 @@ export function serverLayoutApplyFor(
     return { route, command }
   }
   if (command.type === 'openEditorTab') {
-    // A new tab has no server id yet: editor tab ids are kept, so the proposed one is the server's.
-    return { route, command: serverEditorOpen(worktreeId, command) }
+    return { route, command, viaDesktopMain: true }
   }
   if (command.type === 'clearEditorFileUntitled') {
     // Translate desktop's server-owned file id to the server's own (unowned) file id.
@@ -198,23 +196,6 @@ function namesWindowEmptyGroup(
       (group) => group.id === groupId && group.tabOrder.length === 0
     )
   )
-}
-
-type EditorOpen = Extract<WindowLayoutCommand, { type: 'openEditorTab' }>
-
-/** An editor open under the server's ids: its own file id, and a record owned by no environment. */
-export function serverEditorOpen(worktreeId: string, command: EditorOpen): EditorOpen {
-  const { file, view, ...open } = command
-  const rest = view ? { ...open, view: { ...view, file: serverEditorViewFile(view.file) } } : open
-  const fileId =
-    command.contentType === 'diff'
-      ? reownedDiffEditorFileId(command.fileId, worktreeId, undefined)
-      : serverEditorFileId(command.fileId, worktreeId, file ? [file] : [])
-  if (!file) {
-    return { ...rest, fileId }
-  }
-  const { runtimeEnvironmentId: _desktopOwner, ...serverFile } = file
-  return { ...rest, fileId, file: serverFile }
 }
 
 type MoveTab = Extract<WindowLayoutCommand, { type: 'moveTab' }>

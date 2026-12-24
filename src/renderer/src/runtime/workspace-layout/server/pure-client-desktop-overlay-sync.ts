@@ -6,21 +6,40 @@ import type {
   PureClientDesktopBrowserTabMeta,
   PureClientDesktopOverlayPatch
 } from '../../../../../shared/workspace-session/pure-client-desktop-overlay'
-import { setPureClientPartitionFrozen } from '../../web-session-tabs-sync/frame-drawn/frame-drawn-server-workspace-set'
-import { syncPureClientPartitionFreeze } from './server-layout-stream-policy'
 import {
   diffBrowserOverlayEntries,
   diffDraftOverlayEntries,
+  rollbackFailedOverlayDrafts,
+  snapshotOverlayDraftUndo,
+  type AdoptedOverlayDraftSeed,
   type TrackedDraft,
   type TrackedPages
 } from './pure-client-desktop-overlay-diff'
+import {
+  flushPureClientDesktopOverlays,
+  flushPureClientAdoptedDraftRemoval,
+  forgetPureClientDepartedDrafts,
+  seedPureClientAdoptedDrafts
+} from './pure-client-desktop-overlay-registry'
+import { createPureClientFreezeController } from './pure-client-freeze-controller'
+
+export {
+  createPureClientFreezeController,
+  flushPureClientDesktopOverlays,
+  flushPureClientAdoptedDraftRemoval,
+  forgetPureClientDepartedDrafts,
+  seedPureClientAdoptedDrafts
+}
 
 export const DEFAULT_OVERLAY_SYNC_DEBOUNCE_MS = 500
 
 export type PureClientDesktopOverlaySyncOptions = {
   readonly debounceMs?: number
   readonly readStateForUnload?: () => AppState | null
-  readonly sendPatch?: (environmentId: string, patch: PureClientDesktopOverlayPatch) => void
+  readonly sendPatch?: (
+    environmentId: string,
+    patch: PureClientDesktopOverlayPatch
+  ) => void | boolean | Promise<boolean | void>
 }
 
 export function createPureClientDesktopOverlaySync(
@@ -29,14 +48,16 @@ export function createPureClientDesktopOverlaySync(
 ): {
   sync: (state: AppState, force?: boolean) => void
   flush: (state: AppState) => void
+  flushAsync: (state: AppState, readLatestState?: () => AppState | undefined) => Promise<boolean>
+  forgetDraftKeys: (tabKeys: readonly string[]) => void
+  seedAdoptedDrafts: (seeds: readonly AdoptedOverlayDraftSeed[]) => void
   dispose: (flushStateBeforeDispose?: AppState) => void
 } {
   const debounceMs = options?.debounceMs ?? DEFAULT_OVERLAY_SYNC_DEBOUNCE_MS
   const sendPatch =
     options?.sendPatch ??
-    ((envId: string, patch: PureClientDesktopOverlayPatch) => {
-      void window.api?.session?.savePureClientDesktopOverlay?.(envId, patch)?.catch?.(() => {})
-    })
+    ((envId: string, patch: PureClientDesktopOverlayPatch) =>
+      window.api?.session?.savePureClientDesktopOverlay?.(envId, patch))
 
   let lastSeenPages: AppState['browserPagesByWorkspace'] | null = null
   let lastSeenHandles: AppState['remoteBrowserPageHandlesByPageId'] | null = null
@@ -54,6 +75,9 @@ export function createPureClientDesktopOverlaySync(
   let initializedSent = false
   let pendingState: AppState | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
+  let inFlight: Promise<boolean> = Promise.resolve(true)
+  let needsResendAfterFailure = false
+  let disposed = false
   const sentDrafts = new Map<string, TrackedDraft>()
   const sentPages = new Map<string, TrackedPages>()
   const sentMeta = new Map<string, PureClientDesktopBrowserTabMeta>()
@@ -66,11 +90,16 @@ export function createPureClientDesktopOverlaySync(
   }
 
   const flushState = (state: AppState): void => {
+    if (disposed) {
+      return
+    }
     clearTimer()
     pendingState = null
+    const prevDraftSnapshot = new Map(sentDrafts)
     let draftPatch: Pick<PureClientDesktopOverlayPatch, 'draftsSet' | 'draftsRemove'> = {}
     if (
       !initializedSent ||
+      needsResendAfterFailure ||
       state.openFiles !== flushedOpenFiles ||
       state.editorDrafts !== flushedDrafts
     ) {
@@ -98,14 +127,50 @@ export function createPureClientDesktopOverlaySync(
     const patch: PureClientDesktopOverlayPatch = { ...draftPatch, ...browserPatch }
     initializedSent = true
     if (Object.keys(patch).length === 0) {
+      needsResendAfterFailure = false
       return
     }
-    sendPatch(environmentId, patch)
+    needsResendAfterFailure = false
+    const draftUndo = snapshotOverlayDraftUndo(patch, prevDraftSnapshot)
+    // Dispatch synchronously (IPC wire order + beforeunload safety), then track settlement for flushAsync.
+    let started: Promise<boolean>
+    try {
+      started = Promise.resolve(sendPatch(environmentId, patch)).then(
+        (result) => {
+          if (result === false) {
+            rollbackFailedOverlayDrafts(sentDrafts, draftUndo, patch)
+            needsResendAfterFailure = true
+            flushedOpenFiles = null
+            flushedDrafts = null
+            return false
+          }
+          return true
+        },
+        () => {
+          rollbackFailedOverlayDrafts(sentDrafts, draftUndo, patch)
+          needsResendAfterFailure = true
+          flushedOpenFiles = null
+          flushedDrafts = null
+          return false
+        }
+      )
+    } catch {
+      rollbackFailedOverlayDrafts(sentDrafts, draftUndo, patch)
+      needsResendAfterFailure = true
+      flushedOpenFiles = null
+      flushedDrafts = null
+      started = Promise.resolve(false)
+    }
+    inFlight = inFlight.then(
+      () => started,
+      () => started
+    )
   }
 
   const flush = (state: AppState): void => {
     if (
       pendingState !== null ||
+      needsResendAfterFailure ||
       state.browserPagesByWorkspace !== flushedPages ||
       state.remoteBrowserPageHandlesByPageId !== flushedHandles ||
       state.browserAnnotationsByPageId !== flushedAnnotations ||
@@ -170,6 +235,30 @@ export function createPureClientDesktopOverlaySync(
       }, debounceMs)
     },
     flush,
+    flushAsync: async (state, readLatestState) => {
+      flush(state)
+      let ok = await inFlight
+      if (!disposed && (!ok || needsResendAfterFailure)) {
+        flushState(readLatestState?.() ?? state)
+        ok = await inFlight
+      }
+      if (ok) {
+        needsResendAfterFailure = false
+      }
+      return ok
+    },
+    forgetDraftKeys: (tabKeys) => {
+      for (const tabKey of tabKeys) {
+        sentDrafts.delete(tabKey)
+      }
+    },
+    seedAdoptedDrafts: (seeds) => {
+      for (const seed of seeds) {
+        sentDrafts.set(seed.tabKey, { draft: seed.draft, entry: seed.entry })
+      }
+      flushedOpenFiles = null
+      flushedDrafts = null
+    },
     dispose: (flushBeforeDispose) => {
       if (hasUnloadListener) {
         window.removeEventListener('beforeunload', onBeforeUnload)
@@ -177,91 +266,9 @@ export function createPureClientDesktopOverlaySync(
       if (flushBeforeDispose) {
         flush(flushBeforeDispose)
       }
+      disposed = true
       clearTimer()
       pendingState = null
-    }
-  }
-}
-
-export function createPureClientFreezeController(
-  environmentId: string,
-  getState: () => AppState
-): {
-  settle: (live: boolean, hasPendingHandover: boolean) => void
-  onStoreChange: (state: AppState, live: boolean) => void
-  unfreeze: (notifyMain: boolean) => void
-  close: (returnWorkspaces: boolean) => void
-} {
-  let handoverReported = false
-  let frozen = false
-  let closed = false
-  let stopFreezeWatch: (() => void) | null = null
-  const overlaySync = createPureClientDesktopOverlaySync(environmentId, {
-    readStateForUnload: () => (frozen ? getState() : null)
-  })
-  const activateLocalFreeze = (): void => {
-    if (closed || !handoverReported || frozen) {
-      return
-    }
-    frozen = true
-    setPureClientPartitionFrozen(environmentId, true)
-    overlaySync.sync(getState(), true)
-  }
-  const clearFreezeWatch = (): void => {
-    stopFreezeWatch?.()
-    stopFreezeWatch = null
-  }
-  return {
-    settle: (live, hasPendingHandover) => {
-      if (!live || hasPendingHandover || handoverReported) {
-        return
-      }
-      handoverReported = true
-      clearFreezeWatch()
-      stopFreezeWatch =
-        window.api?.session?.onPureClientFrozenChanged?.((event) => {
-          if (event.environmentId !== environmentId) {
-            return
-          }
-          if (event.frozen) {
-            activateLocalFreeze()
-          } else if (frozen) {
-            frozen = false
-            setPureClientPartitionFrozen(environmentId, false)
-          }
-        }) ?? null
-      const report = window.api?.session?.setPureClientFrozen?.(environmentId, true)
-      if (!report) {
-        activateLocalFreeze()
-        return
-      }
-      void Promise.resolve(report)
-        .then((confirmed) => {
-          // R4-1: stay unfrozen locally while main waits on another window's pending handover.
-          if (confirmed !== false) {
-            activateLocalFreeze()
-          }
-        })
-        .catch(() => {})
-    },
-    onStoreChange: (state, live) => {
-      if (live && frozen) {
-        overlaySync.sync(state)
-      }
-    },
-    unfreeze: (notifyMain) => {
-      if (handoverReported || frozen) {
-        handoverReported = false
-        frozen = false
-        clearFreezeWatch()
-        overlaySync.dispose()
-        syncPureClientPartitionFreeze(environmentId, false, notifyMain)
-      }
-    },
-    close: (returnWorkspaces) => {
-      closed = true
-      clearFreezeWatch()
-      overlaySync.dispose(!returnWorkspaces && frozen ? getState() : undefined)
     }
   }
 }

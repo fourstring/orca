@@ -17,6 +17,30 @@ const pending = new Map<string, PendingTab>()
 const byEntity = new Map<string, Map<string, Set<string>>>()
 let revision = 0
 
+export function isPendingOpenFor(tabId: string, worktreeId: string, entityId: string): boolean {
+  const entry = pending.get(tabId)
+  return (
+    entry?.ask.kind === 'open' && entry.worktreeId === worktreeId && entry.entityId === entityId
+  )
+}
+
+export function groupHasPendingOpen(worktreeId: string, groupId: string): boolean {
+  return [...pending.values()].some(
+    (entry) =>
+      entry.worktreeId === worktreeId && entry.ask.kind === 'open' && entry.ask.groupId === groupId
+  )
+}
+
+function notifyWaiters(entry: PendingTab, outcome: Outcome): void {
+  for (const run of entry.waiters.splice(0)) {
+    try {
+      run(outcome)
+    } catch (error) {
+      console.warn('[layout-owner] pending tab waiter threw:', error)
+    }
+  }
+}
+
 function forgetPendingTab(tabId: string, entry: PendingTab): void {
   pending.delete(tabId)
   revision++
@@ -37,7 +61,7 @@ export function beginPendingTab(
   worktreeId: string,
   entityId: string,
   ask: PendingAsk
-): (outcome: Outcome) => void {
+): ((outcome: Outcome) => void) & { current: () => boolean } {
   const entry: PendingTab = { worktreeId, entityId, ask, waiters: [] }
   const replaced = pending.get(tabId)
   if (replaced) {
@@ -50,19 +74,17 @@ export function beginPendingTab(
   tabs.add(tabId)
   workspaces.set(worktreeId, tabs)
   byEntity.set(entityId, workspaces)
-  return (outcome) => {
+  if (replaced) {
+    notifyWaiters(replaced, null)
+  }
+  const settle = (outcome: Outcome) => {
     if (pending.get(tabId) !== entry) {
       return
     }
     forgetPendingTab(tabId, entry)
-    for (const run of entry.waiters) {
-      try {
-        run(outcome)
-      } catch (error) {
-        console.warn('[layout-owner] pending tab waiter threw:', error)
-      }
-    }
+    notifyWaiters(entry, outcome)
   }
+  return Object.assign(settle, { current: () => pending.get(tabId) === entry })
 }
 
 /** Runs `run` once main answered for this tab; at once with its own id when nothing is pending. */
@@ -177,11 +199,7 @@ export function retirePendingWorkspaceTabs(
   for (const [id, entry] of pending) {
     if (workspaceIds.has(entry.worktreeId) || entityIds.has(entry.entityId)) {
       forgetPendingTab(id, entry)
-      queueMicrotask(() => {
-        for (const waiter of entry.waiters) {
-          waiter(null)
-        }
-      })
+      queueMicrotask(() => notifyWaiters(entry, null))
     }
   }
 }

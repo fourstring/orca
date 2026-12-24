@@ -23,10 +23,7 @@ import {
   listEnvironments,
   resolveEnvironment
 } from '../../../../shared/remote-runtime/host-store/runtime-environment-store'
-import {
-  redactRuntimeEnvironment,
-  type PublicKnownRuntimeEnvironment
-} from '../../../../shared/remote-runtime/host-catalog/runtime-environments'
+import { redactRuntimeEnvironment } from '../../../../shared/remote-runtime/host-catalog/runtime-environments'
 import { connectThroughOwningService } from './runtime-environment-host-service-ops'
 import type { RuntimeRpcResponse } from '../../../../shared/remote-runtime/rpc/runtime-rpc-envelope'
 import type { RuntimeStatus } from '../../../../shared/remote-runtime/session-graph/runtime-session-contracts'
@@ -58,7 +55,12 @@ import {
   isHostWindowDocument
 } from '../teammate-view/teammate-view-channel'
 import { isTeammateViewSelector } from '../../../bots/team-share/teammate-view-caller'
-import { isFullTrustRendererSender } from '../../renderer-requests/main-renderer-sender-trust'
+import {
+  captureRemoteLspSenderLease,
+  guardInboundRendererLspRpcCall,
+  resolveTrustedTopLevelLspSender,
+  sanitizeInboundRemoteLspLeaseParams
+} from './runtime-environment-lsp-sender-leases'
 import { noteRuntimeEnvironmentConnectRequested } from '../pairing/runtime-environment-pairing-refusal-registry'
 import { publicRuntimeEnvironmentWithHostKey } from '../catalog/runtime-environment-host-key'
 import { clearSshCredentialDeclinedForEnvironment } from '../../../ssh/authentication/ssh-credential-decline'
@@ -94,10 +96,8 @@ export function registerRuntimeEnvironmentConnectivityHandlers({
   ipcMain.handle('runtimeEnvironments:getStatusSnapshots', () =>
     getRuntimeEnvironmentStatusSnapshots()
   )
-  ipcMain.handle(
-    'runtimeEnvironments:listRelayedWslHosts',
-    (_event, pairedEnvironmentId?: string) =>
-      listRelayedWslHosts(getUserDataPath(), pairedEnvironmentId)
+  ipcMain.handle('runtimeEnvironments:listRelayedWslHosts', (_e, pairedEnvironmentId?: string) =>
+    listRelayedWslHosts(getUserDataPath(), pairedEnvironmentId)
   )
   onRelayedWslHostListStale((pairedEnvironmentId) => {
     for (const window of BrowserWindow.getAllWindows()) {
@@ -115,10 +115,7 @@ export function registerRuntimeEnvironmentConnectivityHandlers({
   })
   ipcMain.handle(
     'runtimeEnvironments:addFromPairingCode',
-    async (
-      _event,
-      args: { name: string; pairingCode: string }
-    ): Promise<{ environment: PublicKnownRuntimeEnvironment }> => {
+    async (_event, args: { name: string; pairingCode: string }) => {
       // An unverified code must not replace a working pairing.
       const environment = await addEnvironmentFromPairingCode(getUserDataPath(), {
         ...args,
@@ -154,21 +151,15 @@ export function registerRuntimeEnvironmentConnectivityHandlers({
     redactRuntimeEnvironment(await resolveEnvironment(getUserDataPath(), args.selector))
   )
   registerRuntimeEnvironmentRemoveHandler({ store, getUserDataPath, invalidateTransport })
-  ipcMain.handle(
-    'runtimeEnvironments:disconnect',
-    async (
-      _event,
-      args: { selector: string }
-    ): Promise<{ disconnected: PublicKnownRuntimeEnvironment }> => {
-      const environment = await resolveEnvironment(getUserDataPath(), args.selector)
-      const runtimeLayer = { userDataPath: getUserDataPath(), invalidateTransport }
-      await disconnectRuntimeEnvironmentForUser(environment.id, runtimeLayer)
-      closeLegacySelectorTransport(args.selector, environment.id)
-      // Also clear the managed host SSH connection shown in Settings (#30085).
-      await disconnectManagedHostOfEnvironmentForUser(environment, runtimeLayer)
-      return { disconnected: redactRuntimeEnvironment(environment) }
-    }
-  )
+  ipcMain.handle('runtimeEnvironments:disconnect', async (_event, args: { selector: string }) => {
+    const environment = await resolveEnvironment(getUserDataPath(), args.selector)
+    const runtimeLayer = { userDataPath: getUserDataPath(), invalidateTransport }
+    await disconnectRuntimeEnvironmentForUser(environment.id, runtimeLayer)
+    closeLegacySelectorTransport(args.selector, environment.id)
+    // Also clear the managed host SSH connection shown in Settings (#30085).
+    await disconnectManagedHostOfEnvironmentForUser(environment, runtimeLayer)
+    return { disconnected: redactRuntimeEnvironment(environment) }
+  })
   ipcMain.handle(
     'runtimeEnvironments:connect',
     async (
@@ -271,36 +262,46 @@ function registerPassiveCallHandler(
       if (isTeammateViewSelector(args.selector)) {
         return answerTeammateViewCall(args, isHostWindowDocument(event))
       }
-      const relayed = relayedWslHostCall(getUserDataPath(), args)
+      const lspForbidden = guardInboundRendererLspRpcCall(event, args.method)
+      if (lspForbidden) {
+        return lspForbidden
+      }
+      // Bind trusted sender document generation synchronously BEFORE the first await on both paths.
+      const capturedLspLease = captureRemoteLspSenderLease(
+        event,
+        args.method,
+        getUserDataPath,
+        args
+      )
+      const lspLeaseSender = resolveTrustedTopLevelLspSender(event)
+      const sanitizedArgs =
+        args.method === 'lsp.syncDocument'
+          ? { ...args, params: sanitizeInboundRemoteLspLeaseParams(args.method, args.params) }
+          : args
+      const relayed = relayedWslHostCall(getUserDataPath(), sanitizedArgs, capturedLspLease)
       if (relayed) {
         return relayed
       }
-      // Un-scope before answerSharedHostFirst and main-side observers so held sends and records stay raw.
-      const rawParams = prepareSharedHostOutboundParams(args.selector, args.method, args.params)
-      const sender = event?.sender
-      const lspLeaseSender =
-        sender &&
-        typeof sender.isDestroyed === 'function' &&
-        typeof sender.getType === 'function' &&
-        isFullTrustRendererSender(sender)
-          ? sender
-          : undefined
-      // A shared agent's share answers first, before its host is resolved (an ended one isn't).
-      const response = await answerSharedHostFirst(
-        args.selector,
-        args.method,
-        rawParams,
-        (method, params) =>
+      try {
+        // Un-scope before answerSharedHostFirst and main-side observers so held sends and records stay raw.
+        const { selector, method, params: cleanParams } = sanitizedArgs
+        const rawParams = prepareSharedHostOutboundParams(selector, method, cleanParams)
+        // A shared agent's share answers first, before its host is resolved (an ended one isn't).
+        const response = await answerSharedHostFirst(selector, method, rawParams, (m, p) =>
           callFromWindow(
             getUserDataPath,
             recordAnswer,
-            { ...args, method, params },
+            { ...sanitizedArgs, method: m, params: p },
             settingsReader,
             readDesktopConnectorAccount,
-            lspLeaseSender
+            lspLeaseSender,
+            capturedLspLease
           )
-      )
-      return scopeSharedHostWindowResponse(args.selector, args.method, response)
+        )
+        return scopeSharedHostWindowResponse(selector, method, response)
+      } finally {
+        capturedLspLease?.releaseTurn()
+      }
     }
   )
 }

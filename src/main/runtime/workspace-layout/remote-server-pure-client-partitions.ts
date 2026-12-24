@@ -8,6 +8,8 @@ import { MAIN_WINDOW_KEY } from '../../../shared/window-ownership/window-claims'
 import type { PublishedWorkspaceLayout } from '../../../shared/workspace-layout/published-layout/workspace-layout-published'
 import type { PureClientDesktopOverlayPatch } from '../../../shared/workspace-session/pure-client-desktop-overlay'
 import type { WorkspaceSessionState } from '../../../shared/workspace-session/workspace-session-state-types'
+import type { OverlayDraftMutationGuards } from './remote-server-desktop-overlay-mutate'
+import { createPureClientOverlayDraftOps } from './remote-server-desktop-overlay-drafts'
 import { RemoteServerDesktopOverlayStore } from './remote-server-desktop-overlay-store'
 import { runtimeEnvIdOf } from './remote-server-overlay-drafts'
 import {
@@ -35,6 +37,15 @@ export type { PureClientPartitionsHooks }
 export class RemoteServerPureClientPartitions {
   private readonly lastSeen = new RemoteServerLastSeenStore()
   private readonly overlay = new RemoteServerDesktopOverlayStore()
+  readonly drafts = createPureClientOverlayDraftOps({
+    overlay: this.overlay,
+    canAccept: (envId) =>
+      !this.verifiedNonPureEnvs.has(envId) &&
+      (this.activePureEnvs.has(envId) || this.isKnownPureOrFrozen(envId)),
+    isKnownPureOrFrozen: (envId) => this.isKnownPureOrFrozen(envId),
+    ensureOverlayMigrated: (envId) => this.ensureOverlayMigrated(envId),
+    getLiveWindowKeys: () => this.hooks.getLiveWindowKeys?.()
+  })
   readonly activePureEnvs = new Set<string>()
   private readonly handoverSettledEnvs = new Set<string>()
   private readonly settledWindowsByEnv = new Map<string, Set<string>>()
@@ -195,25 +206,14 @@ export class RemoteServerPureClientPartitions {
 
   readDesktopOverlay = (envId: string) => this.overlay.getMerged(envId)
 
-  applyDesktopOverlayPatch(
+  applyDesktopOverlayPatch = (
     envId: string,
     windowKey: string,
     patch: PureClientDesktopOverlayPatch,
-    preserveRemovedBrowserTab?: (browserTabId: string) => boolean
-  ): boolean {
-    if (
-      this.verifiedNonPureEnvs.has(envId) ||
-      (!this.activePureEnvs.has(envId) && !this.isKnownPureOrFrozen(envId))
-    ) {
-      return false
-    }
-    if (this.isKnownPureOrFrozen(envId)) {
-      this.ensureOverlayMigrated(envId)
-    }
-    const liveSet = new Set(this.hooks.getLiveWindowKeys?.() ?? [])
-    const isLive = liveSet.size > 0 ? (key: string) => liveSet.has(key) : undefined
-    return this.overlay.applyPatch(envId, windowKey, patch, isLive, preserveRemovedBrowserTab)
-  }
+    preserveRemovedBrowserTab?: (browserTabId: string) => boolean,
+    draftGuards?: OverlayDraftMutationGuards
+  ): boolean =>
+    this.drafts.applyPatch(envId, windowKey, patch, preserveRemovedBrowserTab, draftGuards)
 
   readLastSeenSession = (
     hostId: string | null | undefined,

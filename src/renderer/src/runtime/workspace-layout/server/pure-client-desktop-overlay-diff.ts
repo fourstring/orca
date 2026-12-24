@@ -1,6 +1,8 @@
 // Per-tab diffing for incremental desktop-only overlay patches on pure-client paired servers (M1, S3).
 
 import type { AppState } from '@/store/types'
+import { canAutoSaveOpenFile } from '@/components/editor/autosave/editor-autosave'
+import { getDiskBaselineSignature } from '../../../../../shared/file-write/disk-baseline-signature'
 import type { BrowserPage } from '../../../../../shared/browser/workspaces/browser-workspace-types'
 import {
   pureClientDraftTabKey,
@@ -13,6 +15,11 @@ import { mirroredRuntimeEnvironmentIdForWorkspace } from '../../web-session-tabs
 import { areDesktopPages } from './desktop-own-browser-tab'
 
 export type TrackedDraft = { readonly draft: string; readonly entry: PersistedOpenFile }
+export type AdoptedOverlayDraftSeed = {
+  readonly tabKey: string
+  readonly draft: string
+  readonly entry: PersistedOpenFile
+}
 export type TrackedPages = {
   readonly pagesRef: readonly BrowserPage[]
   readonly handlesRef: AppState['remoteBrowserPageHandlesByPageId']
@@ -52,21 +59,24 @@ export function diffDraftOverlayEntries(
   const activeDirtyKeys = new Set<string>()
   const cleanKeysOnInit: string[] = []
   for (const file of state.openFiles) {
-    if (
-      file.mode !== 'edit' ||
-      file.runtimeEnvironmentId !== environmentId ||
-      file.readOnly === true
-    ) {
+    if (!canAutoSaveOpenFile(file) || file.runtimeEnvironmentId !== environmentId) {
       continue
     }
-    const tabKey = pureClientDraftTabKey(file.worktreeId, file.filePath)
-    const draft = file.isDirty ? state.editorDrafts[file.id] : undefined
-    if (draft === undefined) {
-      if (isInitialSync) {
+    const mode: 'edit' | 'diff' = file.mode === 'diff' ? 'diff' : 'edit'
+    const tabKey = pureClientDraftTabKey(file.worktreeId, file.filePath, mode)
+    const text = state.editorDrafts[file.id]
+    const isDirtyDraft =
+      text !== undefined &&
+      (file.isDirty ||
+        (file.lastKnownDiskSignature !== undefined &&
+          file.lastKnownDiskSignature !== getDiskBaselineSignature(text)))
+    if (!isDirtyDraft) {
+      if (isInitialSync && !activeDirtyKeys.has(tabKey)) {
         cleanKeysOnInit.push(tabKey)
       }
       continue
     }
+    const draft = text
     activeDirtyKeys.add(tabKey)
     const prev = sentDrafts.get(tabKey)
     const entry: PersistedOpenFile = {
@@ -77,7 +87,7 @@ export function diffDraftOverlayEntries(
       ...(file.isPreview ? { isPreview: true } : {}),
       runtimeEnvironmentId: environmentId,
       dirtyDraftContent: draft,
-      ...(file.lastKnownDiskSignature
+      ...(file.lastKnownDiskSignature !== undefined
         ? { lastKnownDiskSignature: file.lastKnownDiskSignature }
         : {})
     }
@@ -196,5 +206,41 @@ export function diffBrowserOverlayEntries(
     ...(browserPagesRemove.length > 0 ? { browserPagesRemove } : {}),
     ...(Object.keys(browserTabMetaSet).length > 0 ? { browserTabMetaSet } : {}),
     ...(browserTabMetaRemove.length > 0 ? { browserTabMetaRemove } : {})
+  }
+}
+export function snapshotOverlayDraftUndo(
+  patch: PureClientDesktopOverlayPatch,
+  prevDrafts: ReadonlyMap<string, TrackedDraft>
+): {
+  readonly restore: readonly (readonly [string, TrackedDraft | undefined])[]
+} {
+  const restore: (readonly [string, TrackedDraft | undefined])[] = []
+  for (const tabKey of Object.keys(patch.draftsSet ?? {})) {
+    restore.push([tabKey, prevDrafts.get(tabKey)])
+  }
+  for (const tabKey of patch.draftsRemove ?? []) {
+    restore.push([tabKey, prevDrafts.get(tabKey)])
+  }
+  return { restore }
+}
+
+export function rollbackFailedOverlayDrafts(
+  sentDrafts: Map<string, TrackedDraft>,
+  undo: { readonly restore: readonly (readonly [string, TrackedDraft | undefined])[] },
+  patch: PureClientDesktopOverlayPatch
+): void {
+  for (const [tabKey, previous] of undo.restore) {
+    const cur = sentDrafts.get(tabKey)
+    const sentSet = patch.draftsSet?.[tabKey]
+    const wasSetByPatch = sentSet !== undefined && cur?.entry === sentSet
+    const wasRemovedByPatch = patch.draftsRemove?.includes(tabKey) === true && cur === undefined
+    if (!wasSetByPatch && !wasRemovedByPatch) {
+      continue
+    }
+    if (previous === undefined) {
+      sentDrafts.delete(tabKey)
+    } else {
+      sentDrafts.set(tabKey, previous)
+    }
   }
 }

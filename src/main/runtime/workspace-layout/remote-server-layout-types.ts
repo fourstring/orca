@@ -10,10 +10,7 @@ import type {
   PublishedPaneTree,
   WorkspaceLayoutRecordChange
 } from '../../../shared/workspace-layout/published-layout/workspace-layout-records'
-import type {
-  WorkspaceLayoutSnapshotEntry,
-  WorkspaceLayoutStreamFrame
-} from '../../../shared/workspace-layout/published-layout/workspace-layout-stream-frames'
+import type { WorkspaceLayoutSnapshotEntry } from '../../../shared/workspace-layout/published-layout/workspace-layout-stream-frames'
 import type {
   LayoutApplyReply,
   LayoutCommand,
@@ -23,6 +20,12 @@ import type { WorkspaceLayout } from '../../../shared/workspace-layout/workspace
 import type { WorkspaceSessionState } from '../../../shared/workspace-session/workspace-session-state-types'
 import type { GroupLayoutCommand } from '../window-ownership/window-group-commit'
 import type { WorkspaceTabOverviewEntry } from '../window-ownership/window-hidden-tabs-overview'
+import type { RemoteWorkspaceRowLookupFn } from './remote-server-workspace-lookup'
+
+export type {
+  FanoutWindowOptions,
+  SubscribeRemoteWindowOptions
+} from './remote-server-window-subscription'
 
 export type PureClientPartitionsHooks = {
   readonly getLiveWindowKeys?: () => readonly string[]
@@ -51,16 +54,7 @@ export type RemoteServerLayoutTransport = {
     command: LayoutCommand,
     options?: { readonly durable?: boolean }
   ) => Promise<LayoutApplyReply | null>
-}
-
-export type SubscribeRemoteWindowOptions = {
-  readonly environmentId: string
-  readonly subscriptionId: string
-  readonly windowKey: string
-  readonly wanted?: (key: string) => boolean
-  readonly emit: (frame: WorkspaceLayoutStreamFrame) => void
-  readonly onRefused?: (code: string) => void
-  readonly refresh?: boolean
+  readonly lookupWorkspaceRow?: RemoteWorkspaceRowLookupFn
 }
 
 export type RemoteServerStreamStatus = 'connecting' | 'live' | 'reconnecting' | 'refused' | 'closed'
@@ -276,15 +270,46 @@ export type RemoteServerCatalogLookup = {
   readonly hasWorkspaceForRepo: (hostId: ExecutionHostId, repoId: string) => boolean
 }
 
+export function createFanoutVisibilityListeners() {
+  const listeners = new Set<() => void>()
+  const subscribe = (listener: () => void): (() => void) => {
+    listeners.add(listener)
+    return () => void listeners.delete(listener)
+  }
+  return { subscribe, notify: () => listeners.forEach((listener) => listener()) }
+}
+
 export type RemoteSplitWorkspaceLayouts = {
+  readonly activeSessionOf?: (ws: WorkspaceIdentity) =>
+    | {
+        readonly environmentId: string
+        readonly statusIdentity: string
+        readonly streamGeneration: number
+        readonly fanout: {
+          hasWorkspace(windowKey: string, key: string): boolean
+          canReceiveWorkspace?(windowKey: string, key: string): boolean
+          onWorkspaceVisibilityChanged?(listener: () => void): () => void
+        }
+        readonly cache: Partial<Pick<ReadableRemoteLayoutCache, 'hadLiveSnapshot' | 'get'>> & {
+          readonly status: RemoteServerStreamStatus
+          readonly epoch?: string
+        }
+      }
+    | undefined
+  readonly applyDirect?: (
+    ws: WorkspaceIdentity,
+    command: GroupLayoutCommand
+  ) => Promise<LayoutApplyReply> | null
+  readonly lookupWorkspaceRow?: RemoteWorkspaceRowLookupFn
   readonly isPureClientHost: (hostId: ExecutionHostId) => boolean
   readonly readWorkspace: (ws: WorkspaceIdentity) => WorkspaceLayout | undefined
   readonly hasLayoutPartition: (ws: WorkspaceIdentity) => boolean
+  readonly supportsEmptyGroups?: (ws: WorkspaceIdentity) => boolean
   readonly tabLabel: (ws: WorkspaceIdentity, tabId: string) => string | null
   readonly readWorkspaceTabOverview: (ws: WorkspaceIdentity) => WorkspaceTabOverviewEntry[]
   readonly applyInCommit: (
     ws: WorkspaceIdentity,
     command: GroupLayoutCommand,
     commit: (result: LayoutCommandResult, workspace: WorkspaceLayout | undefined) => boolean
-  ) => Promise<LayoutApplyReply>
+  ) => Promise<LayoutApplyReply & { readonly unconfirmed?: true }>
 }

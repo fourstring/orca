@@ -73,6 +73,8 @@ export function shouldRouteSubscriptionBySupport(method: string): boolean {
     method === 'accounts.antigravityLoginSubscribe' ||
     method === 'notifications.subscribe' ||
     method === 'files.watch' ||
+    // Keep abortable LSP document sync awaits on the same shared control socket as client leases.
+    method === 'lsp.syncDocument' ||
     // Every remote chat holds one; share the control socket rather than open a socket per pane.
     method === 'orchestration.workerApprovalsSubscribe'
   )
@@ -110,7 +112,8 @@ export function executeSupportRoutedCall(
             args.prepareRequest,
             args.prepareGuard,
             args.responseTimeoutMs,
-            args.idlePassive
+            args.idlePassive,
+            args.onDispatched
           ),
     unsupported: (route) =>
       args.expectedRuntimeId !== undefined

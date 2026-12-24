@@ -5,6 +5,10 @@ import {
   layoutFramePositionKey
 } from '@/runtime/workspace-layout/frames/layout-frame-position'
 import type { RuntimeClientTarget } from '../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
+import type {
+  DesktopEditorAdmission,
+  DesktopPairedServer
+} from '../../../../../shared/workspace-layout/editor-tabs/editor-resource-identity'
 import type { LayoutApplyReply } from '../../../../../shared/workspace-layout/workspace-layout-command-types'
 import type { WindowLayoutCommand } from './layout-apply-send'
 
@@ -16,17 +20,29 @@ export function callLayoutApply(
   answer: (reply: LayoutApplyReply | null) => void,
   replied?: () => void,
   call?: () => Promise<LayoutApplyReply>,
-  positionKey?: string
+  positionKey?: string,
+  desktopEditor?: DesktopEditorAdmission,
+  desktopServer?: DesktopPairedServer
 ): void {
+  const localOnly = target.kind === 'local'
   void (
     call?.() ??
     callRuntimeRpc<LayoutApplyReply>(target, 'layout.apply', {
-      command: { ...command, workspace: worktreeId }
+      command: { ...command, workspace: worktreeId },
+      ...(localOnly && desktopEditor ? { desktopEditor } : {}),
+      ...(localOnly && desktopServer ? { desktopServer } : {})
     })
   )
     .then(
       (reply) => {
         replied?.()
+        if (
+          (desktopEditor?.server && (!reply.ok || reply.result.editorDisposition)) ||
+          (desktopServer && !reply.ok)
+        ) {
+          answer(reply)
+          return
+        }
         afterLayoutFrame(
           reply.frameSeq,
           () => answer(reply),

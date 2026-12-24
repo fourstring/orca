@@ -2,7 +2,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { toRemoteRuntimePtyId } from '../../../../../shared/remote-runtime/remote-runtime-pty-id'
 import { toWebTerminalSurfaceTabId } from '../../../../../shared/workspace-layout/terminal-surface-id'
-import type { PublishedTab } from '../../../../../shared/workspace-layout/published-layout/workspace-layout-published'
+import { paneKeyOf } from '../../../../../shared/workspace-layout/workspace-layout-model'
+import type {
+  PublishedPane,
+  PublishedTab
+} from '../../../../../shared/workspace-layout/published-layout/workspace-layout-published'
 import { setFrameDrawnServerWorkspaces } from '../../web-session-tabs-sync/frame-drawn/frame-drawn-server-workspace-set'
 import { resetMirroredTerminalHandlesForTests } from '../../web-session-tabs-sync/terminal-handles/mirrored-terminal-handle-index'
 import { mainLayoutFrameSender } from '../testing/main-loaded-layout-frames.test-fixture'
@@ -63,6 +67,78 @@ function sleptTab(hostTabId: string, leafId: string): PublishedTab {
   const tab = serverTerminalTab(hostTabId, leafId, 'server-pty-2')
   return { ...tab, terminal: { ...tab.terminal!, panes: [{ leafId, status: 'sleeping' }] } }
 }
+
+it('binds a vertical split like a fresh snapshot without losing the original leaf', async () => {
+  const hostId = 'host-tab-1'
+  const tabId = toWebTerminalSurfaceTabId(hostId)
+  const paneKey = paneKeyOf(tabId, SECOND_LEAF_ID)
+  const first = serverTerminalTab(hostId, LEAF_ID, 'server-pty-1', undefined, 'handle-1')
+  const root = {
+    type: 'split',
+    direction: 'vertical',
+    first: { type: 'leaf', leafId: LEAF_ID },
+    second: { type: 'leaf', leafId: SECOND_LEAF_ID }
+  } as const
+  const split = (second: PublishedPane) =>
+    serverLayout([
+      {
+        ...first,
+        terminal: { ...first.terminal!, root, panes: [first.terminal!.panes[0]!, second] }
+      }
+    ])
+  const open = () => {
+    const store = harness.mirroredStore()
+    harness.setServers(store, [{ ...CAPABLE, remoteClient: true }])
+    harness.install(store)
+    const stream = mocks.streams!.openTo(ENV)
+    const send = async (frame: Parameters<typeof stream.onFrame>[0]) => {
+      mocks.streams!.send(stream, frame)
+      await new Promise<void>((resolve) => queueMicrotask(resolve))
+      const state = store.getState()
+      const layout = state.terminalLayoutsByTabId[tabId]!
+      return {
+        root: layout.root,
+        bindings: layout.ptyIdsByLeafId,
+        live: state.ptyIdsByTabId[tabId],
+        start: state.terminalPaneStartsByPaneKey[paneKey]?.status
+      }
+    }
+    return { store, send }
+  }
+  const { store, send } = open()
+  const sender = mainLayoutFrameSender()
+  const original = toRemoteRuntimePtyId('handle-1', ENV)
+  const added = toRemoteRuntimePtyId('handle-2', ENV)
+  const single = await send(senderSnapshot(sender, { [WT]: serverLayout([first]) }, 1))
+  expect(single.bindings).toEqual({ [LEAF_ID]: original })
+  const starting = split({ leafId: SECOND_LEAF_ID, status: 'starting' })
+  expect(await send(sender.records(WT, starting))).toEqual({
+    root,
+    bindings: { [LEAF_ID]: original },
+    live: [original],
+    start: 'starting'
+  })
+
+  // The pane may have written a provisional binding before the server's handle arrives.
+  const hint = toRemoteRuntimePtyId('previous-handle', ENV)
+  store.getState().replaceTerminalLayoutPanePtyId(tabId, SECOND_LEAF_ID, hint)
+  const ready = split({
+    leafId: SECOND_LEAF_ID,
+    ptyId: 'server-pty-2',
+    terminalHandle: 'handle-2'
+  })
+  const bound = await send(sender.records(WT, ready))
+  expect(bound).toEqual({
+    root,
+    bindings: { [LEAF_ID]: original, [SECOND_LEAF_ID]: added },
+    live: [original, added],
+    start: undefined
+  })
+  harness.uninstallAll()
+  const fresh = open()
+  const snapshot = senderSnapshot(mainLayoutFrameSender(), { [WT]: ready }, 1)
+  expect(await fresh.send(snapshot)).toEqual(bound)
+})
 
 it('replaces a pane binding the window wrote ahead of the frames when another pane rebinds', async () => {
   const store = harness.mirroredStore()

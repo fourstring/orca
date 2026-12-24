@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createServerLayoutFrameTranslator } from './server-layout-frame-ids'
 import { provideServerLayoutApplyRoutes } from './server-layout-apply-routes'
 import { serverLayoutApplyFor } from './server-layout-apply'
+import { serverEditorOpen } from '../../../../../shared/workspace-layout/published-layout/server-layout-ids'
 import { ownedEditorFileId } from '../../../../../shared/workspace-session/workspace-session-pane-ownership'
 import { applyLayoutCommand } from '../../../../../shared/workspace-layout/workspace-layout-commands'
 import type { WorkspaceLayoutModel } from '../../../../../shared/workspace-layout/workspace-layout-model'
@@ -140,7 +141,9 @@ describe('server layout apply routing: clearEditorFileUntitled', () => {
         deleteUntouchedOnClose: false
       }
     })
-    expect(routedOpen).not.toBeNull()
+    if (routedOpen?.command.type !== 'openEditorTab' || !routedOpen.viaDesktopMain) {
+      throw new Error('expected desktop editor admission')
+    }
 
     const emptyServerModel: WorkspaceLayoutModel = {
       hostId: LOCAL_EXECUTION_HOST_ID,
@@ -155,7 +158,7 @@ describe('server layout apply routing: clearEditorFileUntitled', () => {
     }
     const opened = applyLayoutCommand(
       emptyServerModel,
-      { ...routedOpen!.command, workspace: WT },
+      serverEditorOpen({ ...routedOpen.command, workspace: WT }),
       ctx
     )
     expect(opened.ok).toBe(true)

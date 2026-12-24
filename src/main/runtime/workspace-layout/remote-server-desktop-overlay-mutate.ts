@@ -2,6 +2,7 @@
 
 import type { BrowserPage } from '../../../shared/browser/workspaces/browser-workspace-types'
 import {
+  parsePureClientDraftTabKey,
   pureClientDraftTabKey,
   type PureClientDesktopBrowserTabMeta,
   type PureClientDesktopOverlay,
@@ -21,6 +22,17 @@ import {
   type PersistedServerOverlay,
   type WindowOverlayBucket
 } from './remote-server-desktop-overlay-parse'
+
+export type OverlayDraftMutationGuards = {
+  /** True while `windowKey` holds an unconfirmed inbound handoff for `tabKey` (ignore pre-adoption patches). */
+  readonly hasPendingHandoffForWindow?: (tabKey: string) => boolean
+  /** True while an unconfirmed transfer holds `tabKey` pending authoritative reconciliation. */
+  readonly hasUncertainTransfer?: (tabKey: string) => boolean
+  /** True while another window owns `tabKey` (ignore stale sets; prune sender's own bucket only). */
+  readonly heldOutsideWindow?: (tabKey: string) => boolean
+  /** Invoked when this window's own draft write was blocked/deferred rather than accepted. */
+  readonly onDeferred?: (tabKey: string) => void
+}
 
 export function migrateStoredSessionIntoOverlay(
   environmentId: string,
@@ -94,7 +106,8 @@ export function applyOverlayPatchToEntry(
   windowKey: string,
   patch: PureClientDesktopOverlayPatch,
   isWindowLive?: (key: string) => boolean,
-  preserveRemovedBrowserTab?: (browserTabId: string) => boolean
+  preserveRemovedBrowserTab?: (browserTabId: string) => boolean,
+  draftGuards?: OverlayDraftMutationGuards
 ): boolean {
   let changed = false
   const bucket = entry.byWindow[windowKey] ?? emptyOverlayBucket()
@@ -135,21 +148,56 @@ export function applyOverlayPatchToEntry(
     delete bucket[kind][wsId]
     changed = true
   }
-  for (const [tabKey, file] of Object.entries(patch.draftsSet ?? {})) {
-    if (file.dirtyDraftContent !== undefined) {
-      if (!sameOverlayDraft(bucket.drafts[tabKey], file)) {
-        bucket.drafts[tabKey] = file
+  // Pre-check the draft sub-batch atomically so a deferred key never causes partial writes alongside whole-batch rollback.
+  const deferredDraftKeys: string[] = []
+  if (draftGuards?.hasPendingHandoffForWindow || draftGuards?.hasUncertainTransfer) {
+    const isDeferred = (tabKey: string) =>
+      Boolean(
+        draftGuards.hasPendingHandoffForWindow?.(tabKey) ||
+        draftGuards.hasUncertainTransfer?.(tabKey)
+      )
+    for (const [tabKey, file] of Object.entries(patch.draftsSet ?? {})) {
+      if (file.dirtyDraftContent !== undefined && isDeferred(tabKey)) {
+        deferredDraftKeys.push(tabKey)
+      }
+    }
+    for (const tabKey of patch.draftsRemove ?? []) {
+      if (isDeferred(tabKey)) {
+        deferredDraftKeys.push(tabKey)
+      }
+    }
+  }
+  if (deferredDraftKeys.length > 0) {
+    for (const tabKey of deferredDraftKeys) {
+      draftGuards?.onDeferred?.(tabKey)
+    }
+  } else {
+    for (const [tabKey, file] of Object.entries(patch.draftsSet ?? {})) {
+      if (file.dirtyDraftContent !== undefined) {
+        if (draftGuards?.heldOutsideWindow?.(tabKey)) {
+          continue
+        }
+        if (!sameOverlayDraft(bucket.drafts[tabKey], file)) {
+          bucket.drafts[tabKey] = file
+          changed = true
+        }
+        clearStale('drafts', tabKey)
+      }
+    }
+    for (const tabKey of patch.draftsRemove ?? []) {
+      if (draftGuards?.heldOutsideWindow?.(tabKey)) {
+        if (tabKey in bucket.drafts) {
+          delete bucket.drafts[tabKey]
+          changed = true
+        }
+        continue
+      }
+      if (tabKey in bucket.drafts) {
+        delete bucket.drafts[tabKey]
         changed = true
       }
       clearStale('drafts', tabKey)
     }
-  }
-  for (const tabKey of patch.draftsRemove ?? []) {
-    if (tabKey in bucket.drafts) {
-      delete bucket.drafts[tabKey]
-      changed = true
-    }
-    clearStale('drafts', tabKey)
   }
   for (const [wsId, pages] of Object.entries(patch.browserPagesSet ?? {})) {
     if (pages.length > 0) {
@@ -240,7 +288,9 @@ export function mergeOverlayEntry(entry: PersistedServerOverlay): PureClientDesk
     Object.assign(browserPagesByWorkspace, bucket.browserPages)
     Object.assign(browserTabMetaByWorkspace, bucket.browserTabMeta)
     for (const [tabKey, file] of Object.entries(bucket.drafts)) {
-      draftsByKey.set(tabKey, file)
+      if (parsePureClientDraftTabKey(tabKey)?.mode !== 'diff') {
+        draftsByKey.set(tabKey, file)
+      }
     }
   }
   const openFilesWithDrafts: Record<string, PersistedOpenFile[]> = {}

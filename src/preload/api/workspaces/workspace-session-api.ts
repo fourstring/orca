@@ -73,7 +73,7 @@ export type WorkspaceSessionApi = {
     savePureClientDesktopOverlay?: (
       environmentId: string,
       patch: PureClientDesktopOverlayPatch
-    ) => Promise<void>
+    ) => Promise<boolean | void>
     readTerminalScrollback: (args: { ref: string }) => Promise<string | null>
   }
   cache: {

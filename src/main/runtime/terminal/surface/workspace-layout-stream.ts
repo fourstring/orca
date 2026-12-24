@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { afterRequestWrites } from '../../../persistence/request-write-scope'
 import type { WorkspaceIdentity } from '../../../../shared/window-ownership/window-claims'
 import type { WorkspaceSessionPartitionId } from '../../../../shared/workspace-session/teammate-homes-session-partition'
+import type { EditorDraft } from '../../../../shared/workspace-layout/persistence/workspace-layout-beside'
 import type { LoadedWorkspaceLayoutRead } from '../../../../shared/workspace-layout/persistence/workspace-layout-load-types'
 import type { WorkspaceLayoutStreamEvent } from '../../../../shared/workspace-layout/published-layout/workspace-layout-stream-frames'
 import { shownLayouts } from './shown-workspace-layouts'
@@ -67,6 +68,9 @@ export class WorkspaceLayoutStream {
   private recheckAll = false
   private flushQueued = false
   private readonly logFailure = createStreamFailureLogger()
+  private handoffDrafts:
+    | ((win: string, key: string) => Record<string, EditorDraft> | undefined)
+    | null = null
   /** Never reset: replies can retain positions across resubscriptions. */
   private seq = 0
   /** A different epoch tells readers they missed this process's frames. */
@@ -81,11 +85,22 @@ export class WorkspaceLayoutStream {
       store: deps.store,
       homeHostId: deps.homeHostId,
       remoteTerminalHandle: deps.remoteTerminalHandle,
-      logFailure: this.logFailure
+      logFailure: this.logFailure,
+      getWindowHandoffDrafts: (win, key) => this.handoffDrafts?.(win, key)
     })
     this.windowPool = pools.windowPool
     this.remotePool = pools.remotePool
   }
+
+  setWindowHandoffDraftsReader = (reader: typeof this.handoffDrafts): void => {
+    this.handoffDrafts = reader
+  }
+
+  noteWindowHandoffDraftAdopted = (
+    windowKey: string,
+    key: string,
+    draftKeys: readonly string[]
+  ): void => this.windowPool.forgetAdoptedDraftKeys(windowKey, key, draftKeys)
 
   subscribe(listener: LayoutListener, options?: { remote?: boolean }): LayoutStreamSubscription {
     this.startAndFlush()

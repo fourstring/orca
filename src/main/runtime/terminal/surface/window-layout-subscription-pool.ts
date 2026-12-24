@@ -13,7 +13,7 @@ import {
   type WorkspaceLayoutOwnerChangeEntry
 } from './window-layout-editor-drafts'
 import { WindowGroupShareProjector } from './window-layout-group-share'
-import { createWindowShareFrames } from './window-layout-share-frames'
+import { createWindowShareFrames, visibleAllShareDrafts } from './window-layout-share-frames'
 import {
   createStreamBrowserHydrationReader,
   type StreamBrowserHydrationSource
@@ -42,6 +42,7 @@ type WindowSubscriptionRecord = {
     keys: ReadonlySet<string> | 'all',
     writerOf: (key: string) => string | null
   ) => void
+  readonly forgetAdoptedDraftKeys: (key: string, draftKeys: readonly string[]) => void
 }
 
 type BaseSubscription = {
@@ -67,7 +68,10 @@ export class WindowLayoutSubscriptionPool {
     private readonly deps: {
       readonly epoch: string
       readonly getShownLayout: (key: string) => PublishedWorkspaceLayout | undefined
-      readonly getWorkspaceEditorDrafts?: (key: string) => Record<string, EditorDraft> | undefined
+      readonly getWorkspaceEditorDrafts?: (
+        key: string,
+        windowKey?: string
+      ) => Record<string, EditorDraft> | undefined
       readonly browserHydrationSource?: StreamBrowserHydrationSource
       readonly homeHostId: (key: string) => WorkspaceSessionPartitionId | null
       readonly logFailure: (what: string, error: unknown) => void
@@ -118,7 +122,7 @@ export class WindowLayoutSubscriptionPool {
           return share.kind === 'groups'
             ? groups.drafts(key, all, share.groupIds, this.deps.getShownLayout(key))
             : share.kind === 'all'
-              ? all
+              ? visibleAllShareDrafts(this.deps.getShownLayout(key), all)
               : undefined
         },
         browserHydration: (key, all) => {
@@ -202,7 +206,8 @@ export class WindowLayoutSubscriptionPool {
           workspaces: filtered
         })
       },
-      syncEditorDrafts: drafts.sync
+      syncEditorDrafts: drafts.sync,
+      forgetAdoptedDraftKeys: drafts.forgetAdoptedKeys
     }
     this.subscriptions.add(record)
     this.latestByWindowKey.set(options.windowKey, record)
@@ -231,6 +236,14 @@ export class WindowLayoutSubscriptionPool {
 
   clearPendingDraftWrites(): void {
     this.draftWrites.clear()
+  }
+
+  forgetAdoptedDraftKeys(windowKey: string, key: string, draftKeys: readonly string[]): void {
+    for (const sub of this.subscriptions) {
+      if (sub.windowKey === windowKey) {
+        sub.forgetAdoptedDraftKeys(key, draftKeys)
+      }
+    }
   }
 
   flushPendingEditorDrafts(): void {
