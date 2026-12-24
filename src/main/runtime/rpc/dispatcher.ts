@@ -166,15 +166,15 @@ export class RpcDispatcher {
       meta,
       reply
     )
-    const streamContext = rpcCallContext(
-      this.runtime,
-      request,
-      options,
-      this.pinnedCallerScope,
-      caller,
-      params
-    )
     try {
+      const streamContext = rpcCallContext(
+        this.runtime,
+        request,
+        options,
+        this.pinnedCallerScope,
+        caller,
+        params
+      )
       const result = await runWithActiveRpcCaller(
         streamContext.caller,
         () => method.handler(params, streamContext, emit),
