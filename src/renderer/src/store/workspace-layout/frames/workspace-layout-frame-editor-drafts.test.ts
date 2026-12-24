@@ -26,6 +26,49 @@ import {
   type LayoutFrameBuildHolds
 } from '@/runtime/workspace-layout/frames/workspace-layout-frame-builds'
 import { createTestStore } from '../../testing/app-store-test-fixture'
+import {
+  canReplaceEditorPreview,
+  protectPreview
+} from '../../slices/editor/tabs/editor-preview-protection'
+import {
+  preparePreview,
+  scheduleEditorProposal
+} from '../../slices/editor/tabs/editor-preview-proposal'
+import {
+  afterPendingTab,
+  beginPendingTab,
+  isEntityOpenPending
+} from '@/runtime/workspace-layout/intents/layout-owner-pending-tabs'
+import {
+  registerEditorFrameFlush,
+  registerPendingEditorFlush
+} from '@/components/editor/save/flush/editor-pending-flush'
+import { isAutosaveSuspendedForFile } from '@/components/editor/autosave/editor-autosave'
+import { liveEditorSaveWriter } from '@/components/editor/save/queue/editor-save-writer-view'
+import {
+  beginEditorDeparture,
+  cancelEditorDeparture,
+  recordEditorDeparture
+} from '@/runtime/window-ownership/editor-release-scope'
+import { editorTransferHeld } from '@/runtime/window-ownership/editor-transfer-hold'
+import { provideLayoutFrameWorkspaces } from '@/runtime/workspace-layout/frames/layout-frame-workspaces'
+import { reconcileEditorFrame } from '@/runtime/workspace-layout/frames/editor-frame-recovery'
+import {
+  isolatedDrafts,
+  discardIsolatedDraft
+} from '@/runtime/workspace-layout/frames/editor-draft-quarantine'
+import { makeWorktree } from '../../slices/worktrees/worktree.test-fixture'
+import {
+  editorIntentsUnsettled,
+  trackEditorOpen,
+  waitForEditorIntents
+} from '../../slices/editor/tabs/editor-preview-protection'
+import type { WindowLayoutCommand } from '@/runtime/workspace-layout/commands/layout-apply-send'
+import { editorPlacementIntent } from '../../slices/editor/tabs/editor-placement-intent'
+import {
+  EditorFrameEvidence,
+  flushRemovedEditorBuffers
+} from '@/runtime/workspace-layout/frames/editor-frame-evidence'
 import type { WorkspaceLayoutCache } from '../workspace-layout-cache'
 
 const WS_KEY = 'repo-a::/ws/alpha'
@@ -171,12 +214,12 @@ function deliverRecordsUpdate(target: SimulatedWindow, nextSession: WorkspaceSes
     return
   }
   target.cache = { ...target.cache, [WS_KEY]: applied }
-  const patch = workspaceLayoutFrameBuildPatch(
-    target.store.getState(),
-    target.cache,
-    [WS_KEY],
-    NO_HOLDS
-  )
+  const evidence = new EditorFrameEvidence()
+  evidence.observe({ type: 'records', epoch: 'active', seq: 2, workspaces: [change] })
+  const patch = workspaceLayoutFrameBuildPatch(target.store.getState(), target.cache, [WS_KEY], {
+    ...NO_HOLDS,
+    evidence
+  })
   if (Object.keys(patch).length > 0) {
     target.store.setState(patch)
   }
@@ -184,6 +227,339 @@ function deliverRecordsUpdate(target: SimulatedWindow, nextSession: WorkspaceSes
 }
 
 describe('layout-frame editor draft hydration across window moves (H1-H4)', () => {
+  it('isolates only the last unconfirmed edit, even when it is the first input after release or empty', () => {
+    const scope = { keys: new Set([WS_KEY]) }
+    const versions = [
+      { accepted: 'v5', latest: 'v6' },
+      { accepted: undefined, latest: '' },
+      { accepted: 'v5', latest: 'v5' }
+    ]
+    for (const { accepted, latest } of versions) {
+      const win = createWindow('source')
+      const { getState, setState } = win.store
+      setState({
+        worktreesByRepo: {
+          'repo-a': [
+            makeWorktree({ id: WS_KEY, repoId: 'repo-a', hostId: 'local', path: '/ws/alpha' })
+          ]
+        }
+      })
+      deliverOwnerTransfer(
+        null,
+        win,
+        buildMainSession([
+          { filePath: FILE_A, relativePath: 'server.ts', dirtyDraftContent: accepted }
+        ])
+      )
+      const file = getState().openFiles[0]!
+      let published = false
+      const stop = provideLayoutFrameWorkspaces((key) => (published ? win.cache[key] : undefined))
+      const writer = (trigger: 'user' | 'autosave') =>
+        liveEditorSaveWriter(getState(), FILE_A, [FILE_A], trigger, file)
+      const transfer = 'move'
+      try {
+        expect(writer('user')?.id).toBe(FILE_A)
+        expect(beginEditorDeparture(getState(), scope, transfer)).toBe(true)
+        expect(writer('user')).toBeNull()
+        expect(writer('autosave')).toBeNull()
+        if (accepted !== undefined) {
+          expect(recordEditorDeparture(getState(), scope, transfer)).toBe(false)
+        }
+        cancelEditorDeparture(transfer)
+        expect(writer('user')?.id).toBe(FILE_A)
+        published = true
+        expect(beginEditorDeparture(getState(), scope, transfer)).toBe(true)
+        expect(recordEditorDeparture(getState(), scope, transfer)).toBe(true)
+        const dispose = registerPendingEditorFlush(FILE_A, () => {
+          getState().setEditorDraft(FILE_A, latest)
+          getState().markFileDirty(FILE_A, true)
+        })
+        flushRemovedEditorBuffers(getState(), {}, [WS_KEY])
+        dispose()
+        const before = getState()
+        const evidence = new EditorFrameEvidence()
+        evidence.observe({ type: 'removed', key: WS_KEY })
+        setState(workspaceLayoutFrameBuildPatch(before, {}, [WS_KEY], { ...NO_HOLDS, evidence }))
+        reconcileEditorFrame(before, win.store, [WS_KEY], evidence, () => true)
+        expect(editorTransferHeld(FILE_A)).toBe(false)
+        expect(writer('autosave')).toBeNull()
+        expect(writer('user')).toBeNull()
+        expect(getState().editorDrafts[FILE_A]).toBeUndefined()
+        expect(isolatedDrafts().map((entry) => entry.text)).toEqual(
+          latest === accepted ? [] : [latest]
+        )
+        assertEditorBufferInvariant(getState())
+      } finally {
+        stop()
+        cancelEditorDeparture(transfer)
+        isolatedDrafts().forEach(discardIsolatedDraft)
+      }
+    }
+  })
+
+  it('keeps an unknown formal disappearance apart from later opens and explicit closes', () => {
+    const win = createWindow('source')
+    const { getState, setState } = win.store
+    const evidence = new EditorFrameEvidence()
+    evidence.observe({ type: 'snapshot', workspaces: [] })
+    const remove = (text: string, close = false) => {
+      deliverOwnerTransfer(
+        null,
+        win,
+        buildMainSession([{ filePath: FILE_A, relativePath: 'server.ts' }])
+      )
+      getState().setEditorDraft(FILE_A, text)
+      getState().markFileDirty(FILE_A, true)
+      const before = getState()
+      const tab = before.unifiedTabsByWorktree[WS_KEY]![0]!
+      const finish = close ? beginPendingTab(tab.id, WS_KEY, FILE_A, { kind: 'close' }) : undefined
+      if (close) {
+        getState().closeFile(FILE_A, { discardUnsavedDraft: true, captureRecentlyClosed: false })
+      }
+      setState(workspaceLayoutFrameBuildPatch(before, {}, [WS_KEY], { ...NO_HOLDS, evidence }))
+      reconcileEditorFrame(before, win.store, [WS_KEY], evidence, () => true)
+      finish?.(tab.id)
+      expect(getState().openFiles).toEqual([])
+    }
+    try {
+      remove('')
+      const first = isolatedDrafts()[0]!
+      expect(first.text).toBe('')
+      remove('new')
+      remove('discarded', true)
+      discardIsolatedDraft(first)
+      expect(isolatedDrafts().map((entry) => entry.text)).toEqual(['new'])
+      expect(editorIntentsUnsettled({ keys: new Set([WS_KEY]) })).toBe(false)
+    } finally {
+      isolatedDrafts().forEach(discardIsolatedDraft)
+    }
+  })
+
+  it('pauses autosave on a missing hydrated baseline until explicit clearance, without treating new local edits as stale', () => {
+    const win = createWindow('source')
+    const { getState, setState } = win.store
+    const spec = { filePath: FILE_A, relativePath: 'server.ts' }
+    const dirty = buildMainSession([
+      { ...spec, dirtyDraftContent: 'old', lastKnownDiskSignature: 'sig' }
+    ])
+    const clean = buildMainSession([spec])
+    deliverOwnerTransfer(null, win, dirty)
+    const layout = publishFromMainSession(clean)
+    const evidence = new EditorFrameEvidence()
+    evidence.observe({ type: 'snapshot', workspaces: [{ key: WS_KEY, layout }] })
+    const snapshot = () =>
+      setState(
+        fullLayoutFrameBuildPatch(getState(), { [WS_KEY]: layout }, [WS_KEY], {
+          ...NO_HOLDS,
+          evidence
+        })
+      )
+    snapshot()
+    const file = getState().openFiles[0]!
+    expect(isAutosaveSuspendedForFile(file)).toBe(true)
+    expect(getState().editorDrafts[FILE_A]).toBe('old')
+    snapshot()
+    expect(getState().openFiles[0]).toBe(file)
+    deliverRecordsUpdate(win, clean)
+    expect(getState().openFiles[0]?.externalMutation).toBeUndefined()
+    expect(getState().editorDrafts[FILE_A]).toBeUndefined()
+    deliverRecordsUpdate(win, dirty)
+    getState().setEditorDraft(FILE_A, '')
+    snapshot()
+    expect(getState().editorDrafts[FILE_A]).toBe('')
+    expect(getState().openFiles[0]?.externalMutation).toBeUndefined()
+    assertEditorBufferInvariant(getState())
+  })
+
+  it('distinguishes an explicit draft removal from omission while preserving newer local edits', () => {
+    const win = createWindow('main')
+    const spec = { filePath: FILE_A, relativePath: 'server.ts' }
+    const dirty = buildMainSession([{ ...spec, dirtyDraftContent: 'old' }])
+    const clean = buildMainSession([spec])
+    deliverOwnerTransfer(null, win, dirty)
+    const { getState, setState } = win.store
+    setState(
+      workspaceLayoutFrameBuildPatch(
+        getState(),
+        { [WS_KEY]: publishFromMainSession(clean) },
+        [WS_KEY],
+        NO_HOLDS
+      )
+    )
+    expect(getState().editorDrafts[FILE_A]).toBe('old')
+    expect(getState().frameEditorDraftsByFileId[FILE_A]?.draft?.dirtyDraftContent).toBe('old')
+    deliverRecordsUpdate(win, clean)
+    expect(getState().editorDrafts[FILE_A]).toBeUndefined()
+    expect(getState().openFiles[0]?.isDirty).toBe(false)
+    deliverRecordsUpdate(win, dirty)
+    getState().setEditorDraft(FILE_A, '')
+    deliverRecordsUpdate(win, clean)
+    expect(getState().editorDrafts[FILE_A]).toBe('')
+  })
+
+  it('waits for an editable frame, skips a newly dirty candidate and uses another clean preview', async () => {
+    const win = createWindow('main')
+    deliverOwnerTransfer(
+      null,
+      win,
+      buildMainSession([
+        { filePath: FILE_A, relativePath: 'server.ts' },
+        { filePath: FILE_B, relativePath: 'config.ts' }
+      ])
+    )
+    const { getState, setState } = win.store
+    const tabs = getState().unifiedTabsByWorktree[WS_KEY]!.map((tab) => ({
+      ...tab,
+      isPreview: true
+    }))
+    const nextFile = { ...getState().openFiles[0]!, filePath: '/ws/alpha/next', id: 'next' }
+    setState({
+      unifiedTabsByWorktree: { [WS_KEY]: tabs },
+      openFiles: [...getState().openFiles, nextFile]
+    })
+    const open = (): Extract<WindowLayoutCommand, { type: 'openEditorTab' }> => ({
+      type: 'openEditorTab',
+      contentType: 'editor',
+      tabId: 'next-tab',
+      fileId: nextFile.id,
+      groupId: 'grp-1'
+    })
+    let edited = false
+    const dispose = registerEditorFrameFlush(FILE_A, async () => {
+      if (edited) {
+        getState().setEditorDraft(FILE_A, '')
+      }
+      return true
+    })
+    try {
+      const first = open()
+      await preparePreview(getState, first, WS_KEY)
+      expect(first.expectedPreview?.entityId).toBe(FILE_A)
+      edited = true
+      const second = open()
+      await preparePreview(getState, second, WS_KEY)
+      expect(second.expectedPreview?.entityId).toBe(FILE_B)
+      expect(getState().editorDrafts[FILE_A]).toBe('')
+    } finally {
+      dispose()
+    }
+  })
+
+  it('retires superseded waiters without settling a newer proposal, and drains only a relevant release', async () => {
+    const outcomes: (string | null)[] = []
+    const older = beginPendingTab('fixed', WS_KEY, FILE_A, { kind: 'open', groupId: 'g' })
+    afterPendingTab('fixed', (result) => outcomes.push(result))
+    const newer = beginPendingTab('fixed', WS_KEY, FILE_B, { kind: 'open', groupId: 'g' })
+    older('wrong')
+    expect(outcomes).toEqual([null])
+    expect(isEntityOpenPending(WS_KEY, FILE_A)).toBe(false)
+    expect(isEntityOpenPending(WS_KEY, FILE_B)).toBe(true)
+    const finish = trackEditorOpen(WS_KEY, 'fixed', 'g')
+    afterPendingTab('fixed', finish)
+    const scope = { keys: new Set([WS_KEY]), tabIds: ['fixed'] }
+    expect(editorIntentsUnsettled({ ...scope, tabIds: ['terminal'] })).toBe(false)
+    expect(editorIntentsUnsettled(scope)).toBe(true)
+    const drained = waitForEditorIntents(scope, 500)
+    newer('shown')
+    await drained
+    expect(editorIntentsUnsettled(scope)).toBe(false)
+    expect(isEntityOpenPending(WS_KEY, FILE_B)).toBe(false)
+  })
+  it('resolves the preceding proposal before picking the same-group candidate, including late protection and an empty modified-side draft', async () => {
+    const source = createWindow('main')
+    const { getState, setState } = source.store
+    const settleFirst = beginPendingTab('proposed', WS_KEY, FILE_A, {
+      kind: 'open',
+      groupId: 'grp-1'
+    })
+    scheduleEditorProposal(WS_KEY, 'grp-1', 'proposed', () => {})
+    const next: Extract<WindowLayoutCommand, { type: 'openEditorTab' }> = {
+      type: 'openEditorTab',
+      tabId: 'next',
+      fileId: FILE_B,
+      contentType: 'editor',
+      groupId: 'grp-1'
+    }
+    const settleNext = beginPendingTab('next', WS_KEY, FILE_B, { kind: 'open', groupId: 'grp-1' })
+    scheduleEditorProposal(WS_KEY, 'grp-1', 'next', () => preparePreview(getState, next, WS_KEY))
+    deliverOwnerTransfer(
+      null,
+      source,
+      buildMainSession([{ filePath: FILE_A, relativePath: 'server.ts' }])
+    )
+    const original = getState().openFiles[0]!
+    const tab = { ...getState().unifiedTabsByWorktree[WS_KEY]![0]!, isPreview: true }
+    setState({
+      unifiedTabsByWorktree: { [WS_KEY]: [tab] },
+      openFiles: [
+        original,
+        { ...original, filePath: FILE_B, id: FILE_B },
+        { ...original, mode: 'diff', id: 'working', diffSource: 'unstaged' }
+      ]
+    })
+    expect(next.expectedPreview).toBeUndefined()
+    settleFirst(tab.id)
+    await Promise.resolve()
+    settleNext(null)
+    expect(next.expectedPreview).toEqual({
+      tabId: 'tab-file-0',
+      entityId: FILE_A,
+      groupId: 'grp-1'
+    })
+    const done = protectPreview(tab)
+    expect(canReplaceEditorPreview(getState(), tab)).toBe(false)
+    done(true)
+    expect(canReplaceEditorPreview(getState(), tab)).toBe(true)
+    setState({ editorDrafts: { working: '' } })
+    expect(canReplaceEditorPreview(getState(), tab)).toBe(false)
+  })
+
+  it('rolls back only a tentative clean record after two overlapping refusals', () => {
+    const { getState, setState } = createWindow('main').store
+    const file = {
+      id: FILE_A,
+      filePath: FILE_A,
+      worktreeId: WS_KEY,
+      mode: 'edit' as const,
+      language: 'typescript',
+      relativePath: 'server.ts',
+      isDirty: false
+    }
+    const first = editorPlacementIntent(getState, WS_KEY, setState)
+    first.register(FILE_A)
+    setState({ openFiles: [file] })
+    const second = editorPlacementIntent(getState, WS_KEY, setState)
+    second.register(FILE_A)
+    first.finish(null)
+    expect(getState().openFiles).toHaveLength(1)
+    second.finish(null)
+    expect(getState().openFiles).toEqual([])
+    setState({ openFiles: [file] })
+    const existing = editorPlacementIntent(getState, WS_KEY, setState)
+    existing.register(FILE_A)
+    existing.finish(null)
+    expect(getState().openFiles).toHaveLength(1)
+    assertEditorBufferInvariant(getState())
+  })
+  it('retains the final empty draft and its buffer when a pending keep loses its view', () => {
+    const source = createWindow('main')
+    deliverOwnerTransfer(
+      null,
+      source,
+      buildMainSession([{ filePath: FILE_A, relativePath: 'server.ts' }])
+    )
+    const { getState, setState } = source.store
+    const finish = protectPreview(getState().unifiedTabsByWorktree[WS_KEY]![0]!)
+    getState().setEditorDraft(FILE_A, '')
+    getState().markFileDirty(FILE_A, true)
+    const buffer = getState().editorBufferIdOf[FILE_A]!
+    setState(workspaceLayoutFrameBuildPatch(getState(), {}, [WS_KEY], NO_HOLDS))
+    finish(true)
+    expect(getState().editorDrafts[FILE_A]).toBe('')
+    expect(getState().editorBuffers[buffer]?.isDirty).toBe(true)
+    expect(getState().openFiles[0]?.filePath).toBe(FILE_A)
+    assertEditorBufferInvariant(getState())
+  })
   it('H1: a quick out-and-back move after saving clean does not resurrect a stale draft', () => {
     const winA = createWindow('main')
     const winB = createWindow('workspace-b')

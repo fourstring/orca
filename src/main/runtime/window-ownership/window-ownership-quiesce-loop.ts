@@ -27,17 +27,22 @@ function mergeHeldInputMaps(
 }
 
 function abortQuiescedTransfers(
+  state: WindowOwnershipState,
   ports: WindowOwnershipPorts,
   transfers: readonly QuiescedTransferRecord[]
 ): void {
   for (const { sourceKey, transferId } of transfers) {
+    state.viewStateHandoff.settleRelease(transferId)
+    const notice = state.draftHandoff.abortRelease(transferId, 'aborted')
     if (ports.windows.isLive(sourceKey)) {
+      ports.windows.notifyReleaseSettled?.(sourceKey, notice)
       ports.windows.notifyReleaseAborted(sourceKey, transferId)
     }
   }
 }
 
 function abortUncommittedQuiescedTransfers(
+  state: WindowOwnershipState,
   ports: WindowOwnershipPorts,
   transfers: readonly QuiescedTransferRecord[],
   appliedChanges: readonly WorkspaceOwnerChange[]
@@ -55,9 +60,17 @@ function abortUncommittedQuiescedTransfers(
     set.add(change.workspace)
   }
   for (const { sourceKey, transferId, workspaces } of transfers) {
+    state.viewStateHandoff.settleRelease(transferId)
     const applied = appliedBySource.get(sourceKey)
-    if (workspaces.some((ws) => !applied?.has(ws)) && ports.windows.isLive(sourceKey)) {
-      ports.windows.notifyReleaseAborted(sourceKey, transferId)
+    const allApplied = workspaces.every((ws) => applied?.has(ws))
+    const notice = allApplied
+      ? state.draftHandoff.finishRelease(transferId)
+      : state.draftHandoff.abortRelease(transferId, 'aborted')
+    if (ports.windows.isLive(sourceKey)) {
+      ports.windows.notifyReleaseSettled?.(sourceKey, notice)
+      if (!allApplied) {
+        ports.windows.notifyReleaseAborted(sourceKey, transferId)
+      }
     }
   }
 }
@@ -79,6 +92,7 @@ export async function quiesceAndCommitLoop(params: {
     readonly heldInputByPty: ReadonlyMap<string, readonly MainHeldPtyInputSegment[]>
     readonly deliveredHeldPtys: Set<string>
     readonly quiescedWorkspacesBySource: ReadonlyMap<string, ReadonlySet<WorkspaceIdentity>>
+    readonly quiescedTransferIds: readonly string[]
     readonly allowReQuiesce: boolean
   }) => CommitOwnershipTransferResult
 }): Promise<
@@ -118,7 +132,7 @@ export async function quiesceAndCommitLoop(params: {
         if (roundResult.failedSources.length > 0) {
           settled = true
           deliverHeldInputToCurrentOwners(state, ports, heldInputByPty, deliveredHeldPtys)
-          abortQuiescedTransfers(ports, quiescedTransfers)
+          abortQuiescedTransfers(state, ports, quiescedTransfers)
           const failureTarget = targetWindowKey ?? changesToQuiesce[0]?.toWindowKey ?? ''
           const failedReason = roundResult.failedSources[0]!.reason
           const affectedWorkspaces = [
@@ -150,6 +164,7 @@ export async function quiesceAndCommitLoop(params: {
         heldInputByPty,
         deliveredHeldPtys,
         quiescedWorkspacesBySource,
+        quiescedTransferIds: quiescedTransfers.map((transfer) => transfer.transferId),
         allowReQuiesce: round < MAX_REQUIESCE_ROUNDS
       })
       if (!attempt.ok && attempt.code === 'needs_quiesce') {
@@ -164,15 +179,15 @@ export async function quiesceAndCommitLoop(params: {
       }
       settled = true
       if (!attempt.ok) {
-        abortQuiescedTransfers(ports, quiescedTransfers)
+        abortQuiescedTransfers(state, ports, quiescedTransfers)
         return attempt
       }
-      abortUncommittedQuiescedTransfers(ports, quiescedTransfers, attempt.appliedChanges)
+      abortUncommittedQuiescedTransfers(state, ports, quiescedTransfers, attempt.appliedChanges)
       return { ok: true }
     }
     settled = true
     deliverHeldInputToCurrentOwners(state, ports, heldInputByPty, deliveredHeldPtys)
-    abortQuiescedTransfers(ports, quiescedTransfers)
+    abortQuiescedTransfers(state, ports, quiescedTransfers)
     const affectedWorkspaces = [
       ...new Set([
         ...changesToQuiesce.map((c) => c.workspace),
@@ -197,7 +212,7 @@ export async function quiesceAndCommitLoop(params: {
   } finally {
     if (!settled) {
       deliverHeldInputToCurrentOwners(state, ports, heldInputByPty, deliveredHeldPtys)
-      abortQuiescedTransfers(ports, quiescedTransfers)
+      abortQuiescedTransfers(state, ports, quiescedTransfers)
     }
   }
 }

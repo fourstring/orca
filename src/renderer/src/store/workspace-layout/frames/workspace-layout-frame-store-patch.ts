@@ -10,6 +10,11 @@ import { BROWSER_TAB_LAYOUT_FIELDS } from '../../../../../shared/workspace-layou
 import { sameJson } from '../../../../../shared/workspace-layout/persistence/workspace-layout-load-report'
 import type { TerminalTab } from '../../../../../shared/workspace-layout/terminal-tab-types'
 import { isEditorTabContentType } from '../../slices/editor/tabs/editor-tab-content-type'
+import { previewProtected } from '../../slices/editor/tabs/editor-preview-protection'
+import {
+  previewRemovalAtRisk,
+  type EditorFrameEvidence
+} from '@/runtime/workspace-layout/frames/editor-frame-evidence'
 import type { AppState } from '../../types'
 import type { LayoutFrameSlices } from './workspace-layout-frame-slices'
 import {
@@ -32,6 +37,8 @@ import {
   buildLayoutFrameEditorDraftPatch,
   type FrameEditorDraftStoreState
 } from './frame-editor-draft-patch'
+import { partitionFrameOpenFiles } from './frame-editor-draft-baseline'
+import { rekeyConflictingFrameSlices } from './frame-editor-record-identity'
 import { buildLayoutFrameTerminalPatch, keyedDraft, mergeById } from './frame-terminal-rows'
 import {
   advanceFrameOutsideIndexesIfWarm,
@@ -76,10 +83,15 @@ export function buildLayoutFrameStorePatch(
   /** This window's own fields for a row the frame creates. */
   newRowFields: (tabId: string) => Partial<TerminalTab> | null = () => null,
   /** Tabs the window drew, closed or moved before main answered: they stay as the store has them. */
-  held: HeldDrawnTabs = NO_HELD_TABS
+  held: HeldDrawnTabs = NO_HELD_TABS,
+  evidence?: EditorFrameEvidence
 ): Partial<LayoutFrameStoreState & DroppedTabRecordsState> {
   advanceFrameOutsideIndexesIfWarm(state)
-  const built = withHeldTabsAsDrawn(state, frameSlices, keys, held)
+  const { built, existingTabHosts, incomingTabHosts } = rekeyConflictingFrameSlices(
+    state,
+    withHeldTabsAsDrawn(state, frameSlices, keys, held),
+    keys
+  )
   const patch: Partial<LayoutFrameStoreState & DroppedTabRecordsState> = {}
   const keyedThrough = <V>(
     slice: KeyedSlice,
@@ -175,7 +187,35 @@ export function buildLayoutFrameStorePatch(
     )
   const shown = editorEntities(state.unifiedTabsByWorktree)
   const stillShown = editorEntities(built.unifiedTabsByWorktree)
-  const pendingEntities = pendingEditorEntityIds()
+  const pendingEntities = new Set(pendingEditorEntityIds())
+  const previewFiles = new Set<string>()
+  const formalFiles = new Set<string>()
+  const unconfirmed = new Set<string>()
+  for (const key of keys) {
+    for (const tab of built.unifiedTabsByWorktree[key] ?? []) {
+      if (isEditorTabContentType(tab.contentType)) {
+        const files = tab.isPreview ? previewFiles : formalFiles
+        files.add(tab.entityId)
+      }
+    }
+    for (const tab of state.unifiedTabsByWorktree[key] ?? []) {
+      if (
+        !stillShown.has(tab.entityId) &&
+        isEditorTabContentType(tab.contentType) &&
+        previewRemovalAtRisk(
+          tab,
+          state.unifiedTabsByWorktree[key] ?? [],
+          built.unifiedTabsByWorktree[key] ?? [],
+          evidence
+        )
+      ) {
+        unconfirmed.add(tab.entityId)
+        if (previewProtected(tab)) {
+          pendingEntities.add(tab.entityId)
+        }
+      }
+    }
+  }
   const editorEntityElsewhere = shownEditorEntityOutside(state.unifiedTabsByWorktree, keys)
   const keeps = (file: AppState['openFiles'][number]): boolean => {
     const entity = file.id
@@ -187,31 +227,26 @@ export function buildLayoutFrameStorePatch(
       editorEntityElsewhere(entity)
     )
   }
-  let builtFileById: Map<string, AppState['openFiles'][number]> | null = null
-  const keptFiles: AppState['openFiles'] = []
-  const droppedFileIds: string[] = []
-  for (const file of state.openFiles) {
-    if (keeps(file)) {
-      if (file.isUntitled === true && built.openFiles.length > 0) {
-        builtFileById ??= new Map(built.openFiles.map((entry) => [entry.id, entry]))
-        const builtFile = builtFileById.get(file.id)
-        if (builtFile !== undefined && builtFile.isUntitled !== true) {
-          keptFiles.push({ ...file, isUntitled: undefined, deleteUntouchedOnClose: undefined })
-          continue
-        }
-      }
-      keptFiles.push(file)
-    } else {
-      droppedFileIds.push(file.id)
-    }
-  }
+  const { keptFiles, droppedFileIds } = partitionFrameOpenFiles({
+    state,
+    builtOpenFiles: built.openFiles,
+    previewFiles,
+    formalFiles,
+    stillShown,
+    unconfirmed,
+    pendingEntities,
+    keeps
+  })
   const addedFiles = built.openFiles.filter((file) => !heldFileIds.has(file.id))
   const { files, patch: editorPatch } = buildLayoutFrameEditorDraftPatch({
     state,
     built,
     keptFiles,
     addedFiles,
-    droppedFileIds
+    evidence,
+    droppedFileIds,
+    existingTabHosts,
+    incomingTabHosts
   })
   if (import.meta.env.MODE === 'e2e' || import.meta.env.MODE === 'test') {
     verifyOpenFilesLazyScan(state, built, keys, files, pendingEntities)

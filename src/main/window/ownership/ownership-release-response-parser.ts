@@ -1,3 +1,4 @@
+import type { WorkspaceIdentity } from '../../../shared/window-ownership/window-claims'
 import { isTerminalInputKind } from '../../../shared/terminal/input/terminal-input-kind'
 import { isTerminalInputEncoding } from '../../../shared/terminal/input/terminal-binary-input'
 import {
@@ -5,11 +6,13 @@ import {
   type HeldPtyInputSegment,
   type OwnershipReleaseResponse
 } from '../../../shared/window-ownership/window-ownership-contracts'
+import { sanitizeTabViewStateSnapshots } from '../../../shared/window-ownership/tab-view-state-handoff'
 import {
   settleHeldPtyInput,
   type MainHeldPtyInputSegment
 } from '../../ipc/pty/delivery/pty-window-holder-bridge'
 import type { MainOwnershipReleaseResponse } from '../../runtime/window-ownership/window-ownership-ports'
+import { windowDocTokenOf } from './window-document-generation'
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -88,10 +91,12 @@ export function parseSerializableOwnershipReleaseResponse(
     }
   }
   const flushIncomplete = raw.flushIncomplete === true
+  const views = sanitizeTabViewStateSnapshots(raw.views)
   return {
     transferId,
     heldInput,
-    ...(flushIncomplete ? { flushIncomplete: true } : {})
+    ...(flushIncomplete ? { flushIncomplete: true } : {}),
+    ...(views.length > 0 ? { views } : {})
   }
 }
 
@@ -114,7 +119,10 @@ export function parseOwnershipReleaseResponse(
   return {
     transferId: parsed.transferId,
     heldInput,
-    ...(parsed.flushIncomplete ? { flushIncomplete: true } : {})
+    ...(parsed.flushIncomplete ? { flushIncomplete: true } : {}),
+    ...(parsed.views && parsed.views.length > 0
+      ? { views: parsed.views, sourceDoc: windowDocTokenOf(sender) }
+      : {})
   }
 }
 
@@ -124,5 +132,40 @@ export function settleAllHeldInput(
 ): void {
   for (const segments of Object.values(heldInput)) {
     settleHeldPtyInput(segments, accepted)
+  }
+}
+
+export function createFollowUpReleaseTracker(ttlMs: number) {
+  const entries = new Map<
+    string,
+    {
+      readonly webContentsId: number
+      readonly workspaces: ReadonlySet<WorkspaceIdentity>
+      readonly timer: ReturnType<typeof setTimeout>
+    }
+  >()
+  return {
+    remember(
+      transferId: string,
+      webContentsId: number,
+      workspaces: ReadonlySet<WorkspaceIdentity>
+    ): void {
+      const existing = entries.get(transferId)
+      if (existing) {
+        clearTimeout(existing.timer)
+      }
+      const timer = setTimeout(() => {
+        entries.delete(transferId)
+      }, ttlMs)
+      timer.unref?.()
+      entries.set(transferId, { webContentsId, workspaces, timer })
+    },
+    get: (transferId: string) => entries.get(transferId),
+    clear(): void {
+      for (const entry of entries.values()) {
+        clearTimeout(entry.timer)
+      }
+      entries.clear()
+    }
   }
 }

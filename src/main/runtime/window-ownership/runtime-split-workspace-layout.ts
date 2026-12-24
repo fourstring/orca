@@ -2,10 +2,17 @@
 
 import type { WorkspaceSessionPartitionId } from '../../../shared/workspace-session/teammate-homes-session-partition'
 import type { WorkspaceIdentity } from '../../../shared/window-ownership/window-claims'
+import type { WindowRouteQuery } from '../../../shared/window-ownership/window-request-route'
+import { createExplicitOpenRunner } from './window-explicit-file-open-commit'
+import { resolveWindowRouteAsync } from './window-explicit-open-paired-root'
 import {
   layoutGroupsVisibility,
   type LayoutClientVisibility
 } from '../../../shared/workspace-layout/client-views/workspace-layout-client-visibility'
+import type {
+  DesktopEditorAdmission,
+  DesktopPairedServer
+} from '../../../shared/workspace-layout/editor-tabs/editor-resource-identity'
 import type {
   LayoutApplyReply,
   UntitledTab
@@ -16,12 +23,9 @@ import {
   getWorktreeIdFromHostIdentity
 } from '../../../shared/worktree/host-qualified-identity'
 import type { RemoteSplitWorkspaceLayouts } from '../workspace-layout/remote-server-layout-client'
-import { startSpan } from '../../observability/tracer'
 import {
   currentWindowWriteAttribution,
-  runWithWindowWriteAttribution,
-  windowWriteTraceAttributes,
-  type WindowWriteAttribution
+  runWithWindowWriteAttribution
 } from '../../observability/window-write-attribution'
 import type {
   LayoutCommandRunOptions,
@@ -30,6 +34,8 @@ import type {
 import { buildWorkspaceTabOverview } from './window-hidden-tabs-overview'
 import type { WindowOwnershipService } from './window-ownership'
 import type { WindowOwnershipLayoutPort } from './window-ownership-ports'
+import { admitClientEditor } from './window-editor-admission'
+import { dispatchPairedSplitClient, traceRejectedLayoutWrite } from './window-paired-split-route'
 
 export type SplitWorkspaceLayoutDeps = {
   readonly ownership: WindowOwnershipService
@@ -50,6 +56,7 @@ export function splitWorkspaceLayoutPort(
   WindowOwnershipLayoutPort,
   | 'readWorkspace'
   | 'hasLayoutPartition'
+  | 'supportsEmptyGroups'
   | 'activeTabOfGroup'
   | 'tabLabel'
   | 'readWorkspaceTabOverview'
@@ -75,6 +82,10 @@ export function splitWorkspaceLayoutPort(
     hasLayoutPartition: (ws) => {
       const r = pureRemoteOf(ws)
       return r ? r.hasLayoutPartition(ws) : partitionOf(ws) != null
+    },
+    supportsEmptyGroups: (ws) => {
+      const r = pureRemoteOf(ws)
+      return r ? (r.supportsEmptyGroups?.(ws) ?? false) : true
     },
     activeTabOfGroup: (ws, groupId) =>
       pureRemoteOf(ws)
@@ -175,36 +186,6 @@ function windowOwnsWorkspaceOrShare(
   )
 }
 
-function writerAttributionForWindow(
-  windowKey: string | undefined
-): WindowWriteAttribution | undefined {
-  if (windowKey === undefined) {
-    return undefined
-  }
-  const active = currentWindowWriteAttribution()
-  if (active?.windowKey === windowKey) {
-    return active
-  }
-  return { windowKey }
-}
-
-function traceRejectedLayoutWrite(
-  commandType: WindowLayoutCommand['type'],
-  attribution: WindowWriteAttribution | undefined
-): void {
-  const span = startSpan('persistence.terminal-topology', {
-    attributes: {
-      kind: 'persistence',
-      'topology.kind': 'apply_layout',
-      'topology.outcome': 'refused',
-      'topology.refusal': 'window_not_owned',
-      'layout.command': commandType,
-      ...windowWriteTraceAttributes(attribution)
-    }
-  })
-  span.end()
-}
-
 /** `layout.apply` for a window or client: reject non-owners, and run owned commands in the sender's share (S6/S7 route in the apply). */
 export async function applyClientLayoutCommand(
   deps: SplitWorkspaceLayoutDeps,
@@ -213,7 +194,9 @@ export async function applyClientLayoutCommand(
   base: LayoutClientVisibility | undefined,
   durable = false
 ): Promise<LayoutApplyReply> {
-  const attribution = writerAttributionForWindow(windowKey)
+  const active = currentWindowWriteAttribution()
+  const attribution =
+    windowKey === undefined ? undefined : active?.windowKey === windowKey ? active : { windowKey }
   let gatedCommand: WindowLayoutCommand = command
   let refusedRenames: UntitledTab[] | undefined
 
@@ -285,10 +268,7 @@ export async function applyClientLayoutCommand(
   if (refusedRenames && reply.ok) {
     return {
       ...reply,
-      result: {
-        ...reply.result,
-        untitled: [...(reply.result.untitled ?? []), ...refusedRenames]
-      }
+      result: { ...reply.result, untitled: [...(reply.result.untitled ?? []), ...refusedRenames] }
     }
   }
   return reply
@@ -296,7 +276,18 @@ export async function applyClientLayoutCommand(
 
 /** Main's side of split workspaces for the runtime, over its own layout stream and apply. */
 export class RuntimeSplitWorkspaces {
-  constructor(private readonly deps: SplitWorkspaceLayoutDeps) {}
+  readonly explicitOpen: ReturnType<typeof createExplicitOpenRunner>
+
+  constructor(private readonly deps: SplitWorkspaceLayoutDeps) {
+    this.explicitOpen = createExplicitOpenRunner(deps)
+  }
+
+  resolveWindowRoute(query: WindowRouteQuery) {
+    return this.deps.ownership.groups.resolveWindowRoute(this.deps, query)
+  }
+
+  resolveWindowRouteAsync = (query: WindowRouteQuery, signal?: AbortSignal) =>
+    resolveWindowRouteAsync(this.deps, this.deps.ownership.groups.transferContext(), query, signal)
 
   layoutPort(): ReturnType<typeof splitWorkspaceLayoutPort> {
     return splitWorkspaceLayoutPort(this.deps)
@@ -307,9 +298,21 @@ export class RuntimeSplitWorkspaces {
     command: WindowLayoutCommand,
     windowKey: string | undefined,
     base: LayoutClientVisibility | undefined,
-    durable = false
+    durable = false,
+    desktopEditor?: DesktopEditorAdmission,
+    desktopServer?: DesktopPairedServer
   ): Promise<LayoutApplyReply> {
-    return applyClientLayoutCommand(this.deps, command, windowKey, base, durable)
+    const apply = (next: WindowLayoutCommand) =>
+      applyClientLayoutCommand(this.deps, next, windowKey, base, durable)
+    if (command.type === 'openEditorTab') {
+      return desktopServer !== undefined
+        ? Promise.resolve({ ok: false, code: 'host_not_owned' })
+        : admitClientEditor(this.deps, command, windowKey, desktopEditor, apply)
+    }
+    return (
+      dispatchPairedSplitClient(this.deps, command, windowKey, base, desktopServer) ??
+      apply(command)
+    )
   }
 
   /** S6/S7 for every sender; the ownership commit's own apply (`onApplied`) is already routed. */

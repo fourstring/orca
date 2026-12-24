@@ -1,11 +1,22 @@
 // Hydrate editor drafts and disk signatures carried on layout frames, clearing dropped workspaces and adopting late main updates without clobbering local typing (REVIEW-55988 H1-H4).
 
+import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 import type { EditorDraft } from '../../../../../shared/workspace-layout/persistence/workspace-layout-beside'
 import { writeEditorBuffer } from '../../slices/editor/buffers/editor-buffer-record'
 import { editorBufferSiblingViewIds } from '../../slices/editor/buffers/editor-buffer-views'
+import type { FrameEditorLocalMutation } from '../../slices/editor/buffers/editor-draft-state'
 import type { OpenFile } from '../../slices/editor/types/open-file'
 import type { AppState } from '../../types'
 import type { LayoutFrameSlices } from './workspace-layout-frame-slices'
+import type { EditorFrameEvidence } from '@/runtime/workspace-layout/frames/editor-frame-evidence'
+import { isSameFrameEditorRecord } from './frame-editor-record-identity'
+import {
+  frameDraftBaselineOf,
+  isDraftHydratableFile,
+  localDraftBaselineOf,
+  sameDraftBaseline,
+  sameDraftBaselineWithMeta
+} from './frame-editor-draft-baseline'
 
 export type FrameEditorDraftStoreState = Pick<AppState, 'openFiles'> &
   Partial<
@@ -28,62 +39,25 @@ export type FrameEditorDraftResult = {
   readonly patch: FrameEditorDraftPatch
 }
 
-function frameDraftBaselineOf(
-  file: OpenFile,
-  editorDrafts: Readonly<Record<string, string>>
-): EditorDraft | null {
-  if (file.readOnly === true || file.mode !== 'edit') {
-    return null
-  }
-  const content = editorDrafts[file.id]
-  if (content === undefined) {
-    return null
-  }
-  return {
-    dirtyDraftContent: content,
-    ...(file.lastKnownDiskSignature !== undefined
-      ? { lastKnownDiskSignature: file.lastKnownDiskSignature }
-      : {})
-  }
-}
-
-function localDraftBaselineOf(
-  file: OpenFile,
-  editorDrafts: Readonly<Record<string, string>>
-): EditorDraft | null {
-  if (file.readOnly === true || file.mode !== 'edit' || !file.isDirty) {
-    return null
-  }
-  const content = editorDrafts[file.id]
-  if (content === undefined) {
-    return null
-  }
-  return {
-    dirtyDraftContent: content,
-    ...(file.lastKnownDiskSignature !== undefined
-      ? { lastKnownDiskSignature: file.lastKnownDiskSignature }
-      : {})
-  }
-}
-
-function sameDraftBaseline(a: EditorDraft | null, b: EditorDraft | null): boolean {
-  if (a === null || b === null) {
-    return a === b
-  }
-  return (
-    a.dirtyDraftContent === b.dirtyDraftContent &&
-    a.lastKnownDiskSignature === b.lastKnownDiskSignature
-  )
-}
-
 export function buildLayoutFrameEditorDraftPatch(params: {
   readonly state: FrameEditorDraftStoreState
-  readonly built: Pick<LayoutFrameSlices, 'openFiles' | 'editorDrafts'>
+  readonly built: Pick<LayoutFrameSlices, 'openFiles' | 'editorDrafts' | 'frameDraftHandoffMeta'>
   readonly keptFiles: readonly OpenFile[]
   readonly addedFiles: readonly OpenFile[]
   readonly droppedFileIds: readonly string[]
+  readonly evidence?: EditorFrameEvidence
+  readonly existingTabHosts?: ReadonlyMap<string, ExecutionHostId>
+  readonly incomingTabHosts?: ReadonlyMap<string, ExecutionHostId>
 }): FrameEditorDraftResult {
-  const { state, built, keptFiles, addedFiles, droppedFileIds } = params
+  const {
+    state,
+    built,
+    keptFiles,
+    addedFiles,
+    droppedFileIds,
+    existingTabHosts,
+    incomingTabHosts
+  } = params
   let openFiles: OpenFile[] = [...keptFiles, ...addedFiles]
   let editorDrafts = state.editorDrafts
   let editorBuffers = state.editorBuffers
@@ -117,7 +91,14 @@ export function buildLayoutFrameEditorDraftPatch(params: {
     }
   }
 
-  const setBaseline = (fileId: string, next: EditorDraft | null, locallyEdited: boolean): void => {
+  const setBaseline = (
+    fileId: string,
+    next: EditorDraft | null,
+    locallyEdited: boolean,
+    missingFromSnapshot = false,
+    adoptedToken?: string,
+    localMutation?: FrameEditorLocalMutation
+  ): void => {
     if (baselines === undefined) {
       return
     }
@@ -125,12 +106,21 @@ export function buildLayoutFrameEditorDraftPatch(params: {
     if (
       current !== undefined &&
       current.locallyEdited === locallyEdited &&
-      sameDraftBaseline(current.draft, next)
+      !!current.missingFromSnapshot === missingFromSnapshot &&
+      current.adoptedToken === adoptedToken &&
+      current.localMutation === localMutation &&
+      sameDraftBaselineWithMeta(current.draft, next)
     ) {
       return
     }
     baselines = baselines === state.frameEditorDraftsByFileId ? { ...baselines } : baselines
-    baselines[fileId] = { draft: next, locallyEdited }
+    baselines[fileId] = {
+      draft: next,
+      locallyEdited,
+      ...(missingFromSnapshot ? { missingFromSnapshot: true } : {}),
+      ...(adoptedToken !== undefined ? { adoptedToken } : {}),
+      ...(localMutation !== undefined ? { localMutation } : {})
+    }
   }
 
   for (const fileId of droppedFileIds) {
@@ -155,31 +145,85 @@ export function buildLayoutFrameEditorDraftPatch(params: {
   }
 
   for (const file of addedFiles) {
-    const nextBaseline = frameDraftBaselineOf(file, built.editorDrafts)
+    const nextBaseline = frameDraftBaselineOf(
+      file,
+      built.editorDrafts,
+      built.frameDraftHandoffMeta,
+      incomingTabHosts?.get(file.id)
+    )
+    if (built.editorDrafts[file.id] !== undefined && nextBaseline === null) {
+      openFiles = openFiles.map((candidate) =>
+        candidate.id === file.id
+          ? { ...candidate, isDirty: false, lastKnownDiskSignature: undefined }
+          : candidate
+      )
+    }
     setDraftEntry(file.id, nextBaseline?.dirtyDraftContent)
-    setBaseline(file.id, nextBaseline, false)
+    setBaseline(file.id, nextBaseline, false, false, nextBaseline?.handoffToken, undefined)
   }
 
   if (keptFiles.length > 0 && built.openFiles.length > 0 && editorDrafts !== undefined) {
     const builtFileById = new Map(built.openFiles.map((file) => [file.id, file]))
     for (const file of keptFiles) {
       const builtFile = builtFileById.get(file.id)
-      if (!builtFile || file.mode !== 'edit' || file.readOnly === true) {
+      if (
+        !builtFile ||
+        !isDraftHydratableFile(file) ||
+        !isSameFrameEditorRecord(
+          file,
+          builtFile,
+          existingTabHosts?.get(file.id),
+          incomingTabHosts?.get(builtFile.id)
+        )
+      ) {
         continue
       }
-      const nextBaseline = frameDraftBaselineOf(builtFile, built.editorDrafts)
+      const nextBaseline = frameDraftBaselineOf(
+        builtFile,
+        built.editorDrafts,
+        built.frameDraftHandoffMeta,
+        incomingTabHosts?.get(builtFile.id)
+      )
       const prevBaseline = baselines?.[file.id]
       const localBaseline = localDraftBaselineOf(file, editorDrafts)
-      if (
+      const untouched =
         prevBaseline !== undefined &&
         !prevBaseline.locallyEdited &&
-        sameDraftBaseline(localBaseline, prevBaseline.draft) &&
-        !sameDraftBaseline(nextBaseline, prevBaseline.draft)
+        (localBaseline !== null || editorDrafts[file.id] === undefined) &&
+        sameDraftBaseline(localBaseline, prevBaseline.draft)
+      const adoptCleanHandoff =
+        prevBaseline === undefined &&
+        nextBaseline?.handoffToken !== undefined &&
+        !file.isDirty &&
+        editorDrafts[file.id] === undefined &&
+        (file.lastKnownDiskSignature === undefined ||
+          nextBaseline.lastKnownDiskSignature === undefined ||
+          file.lastKnownDiskSignature === nextBaseline.lastKnownDiskSignature)
+      const missing = !nextBaseline && !!prevBaseline?.draft && !params.evidence?.draftCleared(file)
+      if (
+        missing &&
+        (!untouched ||
+          !params.evidence?.snapshot ||
+          file.externalMutation ||
+          prevBaseline?.missingFromSnapshot)
       ) {
-        const bufferPatch = {
-          isDirty: nextBaseline !== null,
-          lastKnownDiskSignature: nextBaseline?.lastKnownDiskSignature
-        }
+        continue
+      }
+      if (
+        (untouched &&
+          (prevBaseline.missingFromSnapshot ||
+            !sameDraftBaseline(nextBaseline, prevBaseline.draft))) ||
+        adoptCleanHandoff
+      ) {
+        const bufferPatch = missing
+          ? { externalMutation: 'changed' as const }
+          : {
+              ...(prevBaseline?.missingFromSnapshot && file.externalMutation === 'changed'
+                ? { externalMutation: undefined }
+                : {}),
+              isDirty: nextBaseline !== null,
+              lastKnownDiskSignature: nextBaseline?.lastKnownDiskSignature
+            }
         if (editorBuffers !== undefined && state.editorBufferIdOf && state.editorBufferViews) {
           const updated = writeEditorBuffer(
             {
@@ -198,11 +242,35 @@ export function buildLayoutFrameEditorDraftPatch(params: {
             candidate.id === file.id ? { ...candidate, ...bufferPatch } : candidate
           )
         }
-        setDraftEntry(file.id, nextBaseline?.dirtyDraftContent)
-        setBaseline(file.id, nextBaseline, false)
+        if (!missing) {
+          setDraftEntry(file.id, nextBaseline?.dirtyDraftContent)
+        }
+        setBaseline(
+          file.id,
+          missing ? prevBaseline!.draft : nextBaseline,
+          false,
+          missing,
+          missing ? prevBaseline!.adoptedToken : nextBaseline?.handoffToken,
+          missing ? prevBaseline!.localMutation : undefined
+        )
         continue
       }
-      setBaseline(file.id, nextBaseline, prevBaseline?.locallyEdited ?? false)
+      const alreadyMatchesBuffer =
+        nextBaseline?.handoffToken !== undefined &&
+        localBaseline !== null &&
+        sameDraftBaseline(localBaseline, nextBaseline) &&
+        !prevBaseline?.locallyEdited
+      const nextLocallyEdited =
+        prevBaseline?.locallyEdited ??
+        (localBaseline !== null && !sameDraftBaseline(localBaseline, nextBaseline))
+      setBaseline(
+        file.id,
+        nextBaseline,
+        nextLocallyEdited,
+        false,
+        alreadyMatchesBuffer ? nextBaseline.handoffToken : prevBaseline?.adoptedToken,
+        prevBaseline?.localMutation
+      )
     }
   }
 

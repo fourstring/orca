@@ -38,13 +38,11 @@ import {
   windowViewOf
 } from './window-ownership-listing'
 import {
-  runGuardedWindowClosing,
   runReleaseWindowClaimItems,
   runReleaseWindowClaims,
   runWindowClosedTransfer
 } from './window-ownership-close-release'
 import {
-  listDeadClaimedWindowKeys,
   runDropAllBotClaimsMutation,
   runFinishRestore,
   runItemGoneMutation
@@ -57,10 +55,13 @@ import {
 import { WindowMembershipReconciler } from './window-ownership-created-worktree'
 import {
   runFocusWindowOrReopenMain,
-  runReleaseDeadSecondaryWindow
+  runGuardedWindowClosing,
+  runReleaseDeadSecondaryWindow,
+  runResumeAfterQuitAborted
 } from './window-ownership-reopen'
 import { runBeginRestore } from './window-ownership-restore'
-import { WindowOwnershipState } from './window-ownership-state'
+import { createBoundDraftHandoff, WindowOwnershipState } from './window-ownership-state'
+import { createBoundViewStateHandoff } from './window-view-state-handoff'
 import type { RuntimeRehydrationBarrier } from './runtime-rehydration-barrier'
 import { executeWindowClaim } from './window-ownership-transfer'
 import { executeWindowClaimBatch } from './window-ownership-transfer-batch'
@@ -77,6 +78,8 @@ export {
   type WindowOwnershipServiceOptions
 }
 
+const noop = (): void => {}
+
 export class WindowOwnershipService {
   private ports: WindowOwnershipPorts
   private readonly targetReadyTimeoutMs: number
@@ -87,7 +90,9 @@ export class WindowOwnershipService {
   private readonly reconciler: WindowMembershipReconciler
   /** Tab windows: pop-out, moves between a workspace's windows, Move back, S6/S7 routing (stage 2). */
   readonly groups: WindowGroupOwnership
-  readonly runtimeRehydration: RuntimeRehydrationBarrier
+  readonly runtimeRehydration: RuntimeRehydrationBarrier = this.state.runtimeRehydration
+  readonly draftHandoff = createBoundDraftHandoff(this.state, () => this.ports)
+  readonly viewStateHandoff = createBoundViewStateHandoff(this.state, () => this.ports)
 
   private claimsReadyPromise: Promise<void> = Promise.resolve()
   private readyPromise: Promise<void> = Promise.resolve()
@@ -102,7 +107,6 @@ export class WindowOwnershipService {
     this.quiesceTimeoutMs = options.quiesceTimeoutMs ?? QUIESCE_RELEASE_TIMEOUT_MS
     this.initialRowsWaitTimeoutMs = options.initialRowsWaitTimeoutMs ?? INITIAL_ROWS_WAIT_TIMEOUT_MS
     this.onQuitAborted = options.onQuitAborted
-    this.runtimeRehydration = this.state.runtimeRehydration
     this.groups = new WindowGroupOwnership(this.state, {
       getPorts: () => this.ports,
       quiesceTimeoutMs: this.quiesceTimeoutMs,
@@ -116,7 +120,6 @@ export class WindowOwnershipService {
     })
   }
 
-  /** Resolves as soon as persisted window claims are loaded, before any slow initial worktree scan. */
   get claimsReady(): Promise<void> {
     return this.claimsReadyPromise
   }
@@ -134,6 +137,8 @@ export class WindowOwnershipService {
   }
 
   hasSecondaryClaims = (): boolean => this.state.hasSecondaryClaims()
+  hasWindowClaims = (windowKey: string): boolean =>
+    (this.state.claimsByWindow.get(windowKey)?.length ?? 0) > 0
   hasNonMainOwners = (): boolean => this.state.hasNonMainOwners()
   /** One Map.get; absent means the main window. */
   ownerOf = (ws: WorkspaceIdentity): string => this.state.applied.get(ws) ?? MAIN_WINDOW_KEY
@@ -314,14 +319,12 @@ export class WindowOwnershipService {
   isFrozenForQuit = (): boolean => this.state.frozenForQuit
 
   resumeAfterQuitAborted(): void {
-    if (!this.state.frozenForQuit) {
-      return
-    }
-    this.state.frozenForQuit = false
-    for (const windowKey of listDeadClaimedWindowKeys(this.state, this.ports)) {
-      void this.handleWindowUnregistered(windowKey)
-    }
-    this.onQuitAborted?.()
+    runResumeAfterQuitAborted(
+      this.state,
+      this.ports,
+      this.handleWindowUnregistered,
+      this.onQuitAborted
+    )
   }
 
   private baseCtx() {
@@ -334,10 +337,7 @@ export class WindowOwnershipService {
   }
   private enqueueMutation(task: () => Promise<void>): Promise<void> {
     const next = this.mutationQueue.then(task, task)
-    this.mutationQueue = next.then(
-      () => {},
-      () => {}
-    )
+    this.mutationQueue = next.then(noop, noop)
     return next
   }
 }

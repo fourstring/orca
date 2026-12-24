@@ -13,6 +13,10 @@ import {
 import type { WorkspaceOwnerDiff } from '../../../shared/window-ownership/window-owner-resolution'
 import type { WindowOwnershipPorts } from './window-ownership-ports'
 import type { WindowOwnershipState } from './window-ownership-state'
+import {
+  capturePreWriteWorkspaceTabScope,
+  windowDocTokenFromPorts
+} from './window-view-state-handoff'
 
 export type QuiescedTransferRecord = {
   readonly sourceKey: string
@@ -66,6 +70,19 @@ export async function quiesceAffectedSources(params: {
     [...workspacesBySource.entries()].map(async ([sourceWindowKey, workspaces]) => {
       const transferId = randomUUID()
       quiescedTransfers.push({ sourceKey: sourceWindowKey, transferId, workspaces })
+      state.draftHandoff.beginRelease(transferId, sourceWindowKey, workspaces)
+      state.viewStateHandoff.beginRelease({
+        transferId,
+        sourceWindowKey,
+        fromDoc: windowDocTokenFromPorts(ports, sourceWindowKey),
+        workspaces,
+        preWriteTabIdsByWorkspace: capturePreWriteWorkspaceTabScope(
+          state,
+          sourceWindowKey,
+          workspaces
+        ),
+        ports
+      })
       try {
         const response = await ports.windows.requestRelease(
           sourceWindowKey,
@@ -73,6 +90,8 @@ export async function quiesceAffectedSources(params: {
           quiesceTimeoutMs
         )
         if (!response) {
+          state.draftHandoff.abortRelease(transferId)
+          state.viewStateHandoff.settleRelease(transferId)
           // A source that died/closed mid-release skips quiesce; a live source that timed out aborts so drafts/keys are kept.
           if (ports.windows.isLive(sourceWindowKey)) {
             if (!state.quiesceTimeoutLogged) {
@@ -103,13 +122,24 @@ export async function quiesceAffectedSources(params: {
           appendMainHeldPtyInput(heldInputByPty, ptyId, segments)
         }
         if (response.flushIncomplete && ports.windows.isLive(sourceWindowKey)) {
+          state.draftHandoff.abortRelease(transferId)
+          state.viewStateHandoff.settleRelease(transferId)
           failedSources.push({
             sourceKey: sourceWindowKey,
             reason: 'draft_flush_incomplete',
             workspaces
           })
+        } else if (!response.flushIncomplete) {
+          state.viewStateHandoff.stageReleaseViews(
+            transferId,
+            sourceWindowKey,
+            response.views,
+            response.sourceDoc
+          )
         }
       } catch {
+        state.draftHandoff.abortRelease(transferId)
+        state.viewStateHandoff.settleRelease(transferId)
         // A crashed/disposing source window skips quiesce cleanly; a live source that fails aborts.
         if (ports.windows.isLive(sourceWindowKey)) {
           failedSources.push({

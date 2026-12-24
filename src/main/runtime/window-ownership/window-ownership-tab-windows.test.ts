@@ -1,24 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { LOCAL_EXECUTION_HOST_ID } from '../../../shared/execution-host/execution-host'
-import {
-  MAIN_WINDOW_KEY,
-  projectIdentityOf,
-  workspaceIdentityOf,
-  type WindowClaim
-} from '../../../shared/window-ownership/window-claims'
+import { MAIN_WINDOW_KEY, type WindowClaim } from '../../../shared/window-ownership/window-claims'
 import { persisted, wt } from '../../../shared/window-ownership/window-ownership.test-fixture'
-import {
-  build,
-  testContext,
-  WS
-} from '../../../shared/workspace-layout/commands/workspace-layout-command.test-fixture'
+import { WS } from '../../../shared/workspace-layout/commands/workspace-layout-command.test-fixture'
 import { layoutGroupsVisibility } from '../../../shared/workspace-layout/client-views/workspace-layout-client-visibility'
-import { applyLayoutCommand } from '../../../shared/workspace-layout/workspace-layout-commands'
-import type { WorkspaceLayoutModel } from '../../../shared/workspace-layout/workspace-layout-model'
-import '../../../shared/workspace-layout/persistence/workspace-layout-save'
+import {
+  fileTabElsewhere,
+  tabsPoppedOutWith
+} from '../../../shared/window-ownership/window-group-layout-moves'
 import { RuntimeSplitWorkspaces } from './runtime-split-workspace-layout'
-import { WindowOwnershipService } from './window-ownership'
-import type { WindowOwnershipPorts } from './window-ownership-ports'
+import {
+  HOST,
+  REPO,
+  WS_ID,
+  harness,
+  runtimeSplitWorkspaces
+} from './window-ownership-tab-windows.test-fixture'
 import {
   ownerOfBoundPty,
   ownerOfWorkspaceBrowserPage,
@@ -26,245 +22,66 @@ import {
   setWindowOwnershipReader
 } from './window-ownership-reader'
 
-const HOST = LOCAL_EXECUTION_HOST_ID
-const WS_ID = workspaceIdentityOf(HOST, WS)
-const REPO = WS.split('::')[0]!
-
-type Observation = {
-  readonly at: string
-  readonly ownerOfB: string
-  readonly groups: number
-  readonly holderOfB: string | undefined
-}
-
-/** The runtime's split-workspace entry points over the service (its stream reads are not used here). */
-function runtimeSplitWorkspaces(ownership: WindowOwnershipService): RuntimeSplitWorkspaces {
-  return new RuntimeSplitWorkspaces({
-    ownership,
-    sessionHostOf: () => null,
-    readPartition: () => null,
-    resolveWorkspace: () => WS_ID,
-    apply: async () => ({ ok: false, code: 'invalid_params' })
-  })
-}
-
-/** Fake windows and PTY holders around the real service and real layout commands (the layout port). */
-function harness(
-  options: {
-    readySucceeds?: boolean
-    heldInput?: Record<string, string>
-    /** A holder move fails (its window is gone), so the ownership commit fails inside the write. */
-    ptyMoveFails?: boolean
-    /** Commands after the three terminal tabs a, b and c. */
-    more?: (model: WorkspaceLayoutModel) => Parameters<typeof build>[1]
-    extraRows?: readonly ReturnType<typeof wt>[]
-    isBotHomeTab?: WindowOwnershipPorts['catalog']['isBotHomeTab']
-    isArchived?: () => boolean
-  } = {}
-) {
-  const context = testContext()
-  const built = build(context, [
-    { type: 'createTerminalTab', workspace: WS },
-    { type: 'createTerminalTab', workspace: WS },
-    { type: 'createTerminalTab', workspace: WS }
-  ])
-  const [a, b, c] = [0, 1, 2].map((index) => built.results[index]!.tabId!)
-  if (!a || !b || !c) {
-    throw new Error('expected three terminal tabs')
-  }
-  const extra = options.more ? build(context, options.more(built.model), built.model) : undefined
-  let model: WorkspaceLayoutModel = extra?.model ?? built.model
-  /** The layout a write is committing; the oracle sees it, the service's reads still see `model`. */
-  let writing: WorkspaceLayoutModel | null = null
-  const live = new Set<string>([MAIN_WINDOW_KEY])
-  const holders = new Map<string, string>()
-  const held: { ptyId: string; to: string; text?: string }[] = []
-  const releases: { windowKey: string; tabIds?: readonly string[] }[] = []
-  const observations: Observation[] = []
-  const destroyed: string[] = []
-  const closed: string[] = []
-  const focused: string[] = []
-  let service!: WindowOwnershipService
-  const observe = (at: string) =>
-    observations.push({
-      at,
-      ownerOfB: service.groups.ownerOfTab(WS_ID, b),
-      groups: (writing ?? model).workspaces[WS]!.groups.length,
-      holderOfB: holders.get('pty-b')
-    })
-  const ports: WindowOwnershipPorts = {
-    windows: {
-      isLive: (key) => live.has(key),
-      isReady: (key) => live.has(key),
-      openWindow: (request) => {
-        if (options.readySucceeds !== false) {
-          live.add(request.windowKey)
-        }
-        return true
-      },
-      waitUntilReady: async (key) => live.has(key),
-      destroyWindow: (key) => {
-        destroyed.push(key)
-        live.delete(key)
-      },
-      closeWindow: (key) => {
-        closed.push(key)
-        live.delete(key)
-      },
-      focusWindow: (key) => {
-        focused.push(key)
-        return true
-      },
-      requestRelease: async (windowKey, request) => {
-        releases.push({ windowKey, ...(request.tabIds ? { tabIds: request.tabIds } : {}) })
-        observe('quiesce')
-        const heldInput = Object.fromEntries(
-          Object.entries(options.heldInput ?? {}).map(([ptyId, data]) => [
-            ptyId,
-            [{ data, inputKind: 'driving' as const }]
-          ])
-        )
-        return { transferId: request.transferId, heldInput }
-      },
-      notifyReleaseAborted: () => {},
-      broadcastChanged: () => observe('broadcast'),
-      sendMoved: () => {},
-      sendMoveFailed: () => {},
-      getBounds: () => null,
-      listRegisteredWindowKeys: () => [...live]
-    },
-    ptys: {
-      movePtyToWindow: (ptyId, to, segments) => {
-        if (options.ptyMoveFails) {
-          return false
-        }
-        holders.set(ptyId, to)
-        const text = segments?.map((segment) => segment.data).join('')
-        held.push({ ptyId, to, ...(text ? { text } : {}) })
-        observe(`move:${ptyId}`)
-        return true
-      },
-      bindPtyToWindow: (ptyId, to) => {
-        holders.set(ptyId, to)
-      },
-      clearPtyHolder: (ptyId) => {
-        holders.delete(ptyId)
-      }
-    },
-    layout: {
-      publishOwnerChange: () => observe('publish'),
-      readWorkspace: (ws) => model.workspaces[ws.slice(ws.indexOf('|') + 1)],
-      hasLayoutPartition: () => true,
-      // Main's write, as the real stream does it: reads still see the old layout while the ownership
-      // commit runs inside the write, a failed commit vetoes it, and an unchanged layout skips it.
-      applyInCommit: async (_ws, command, commit, visibility) => {
-        const applied = applyLayoutCommand(model, command, { ...context, visibility })
-        if (!applied.ok) {
-          return { ok: false, code: applied.code }
-        }
-        if (applied.model === model) {
-          return { ok: true, result: applied.result }
-        }
-        writing = applied.model
-        const committed = commit(applied.result, applied.model.workspaces[WS])
-        writing = null
-        if (!committed) {
-          return { ok: false, code: 'group_set_changed' }
-        }
-        model = applied.model
-        observe('frame')
-        return { ok: true, result: applied.result }
-      }
-    },
-    persistence: { setWindowPayload: () => {}, clearWindowPayload: () => {} },
-    catalog: {
-      getMembershipInput: () => ({
-        rows: [
-          wt(WS, REPO, { isArchived: options.isArchived?.() ?? false }),
-          ...(options.extraRows ?? [])
-        ]
-      }),
-      getRestoreCatalogSnapshot: () => ({
-        registeredProjects: new Set([projectIdentityOf(HOST, REPO)]),
-        existingFolderWorkspaces: new Set()
-      }),
-      hasProject: () => true,
-      findWorkspaceRow: () => ({ exists: true, isArchived: options.isArchived?.() ?? false }),
-      getMainActiveWorkspace: () => ({ hostId: HOST, workspaceKey: WS }),
-      getMainActiveRepoId: () => REPO,
-      ...(options.isBotHomeTab ? { isBotHomeTab: options.isBotHomeTab } : {})
-    }
-  }
-  service = new WindowOwnershipService(ports)
-  service.groups.resolveLayoutWorkspace = () => WS_ID
-  const layout = () => model.workspaces[WS]!
-  const groupOf = (tabId: string) => layout().groups.find((g) => g.tabOrder.includes(tabId))!.id
-  const popOut = async (tabId: string) => {
-    const result = await service.groups.claimTab(
-      { kind: 'tab', hostId: HOST, workspaceKey: WS, tabId },
-      'new-window',
-      { cause: 'user' }
-    )
-    if (!result.ok) {
-      throw new Error(result.code)
-    }
-    return result.windowKey
-  }
-  /** J1/J2/J3: shares cover each group once; every bound PTY is held by its tab's window. */
-  const assertInvariants = () => {
-    const windows = [MAIN_WINDOW_KEY, ...service.claimsSnapshot().claims.map((e) => e.windowKey)]
-    const drawn = windows.flatMap((key) => {
-      const share = service.shareOf(key, WS_ID)
-      if (share.kind === 'all') {
-        return layout().groups.map((g) => g.id)
-      }
-      return share.kind === 'groups' ? [...share.groupIds] : []
-    })
-    expect([...drawn].sort()).toEqual(
-      layout()
-        .groups.map((g) => g.id)
-        .sort()
-    )
-    for (const [ptyId, holder] of holders) {
-      expect(holder).toBe(service.groups.ownerOfPty(ptyId))
-    }
-  }
-  /** A plain layout write from outside the service (another window, a phone). */
-  const write = (command: Parameters<typeof applyLayoutCommand>[1]) => {
-    const applied = applyLayoutCommand(model, command, context)
-    if (!applied.ok) {
-      throw new Error(applied.code)
-    }
-    model = applied.model
-    return applied.result
-  }
-  return {
-    service,
-    write,
-    extraTabIds: extra?.results.map((result) => result.tabId) ?? [],
-    a,
-    b,
-    c,
-    live,
-    holders,
-    held,
-    releases,
-    observations,
-    destroyed,
-    closed,
-    focused,
-    layout,
-    removeWorkspace: () => {
-      const { [WS]: _gone, ...rest } = model.workspaces
-      model = { ...model, workspaces: rest }
-    },
-    groupOf,
-    popOut,
-    assertInvariants
-  }
-}
-
 describe('tab windows (stage 2 §11 file 3)', () => {
+  it('compares real documents in the executing SSH namespace, not the paths of synthetic review surfaces', () => {
+    const file = { filePath: '/w/a.ts', relativePath: 'a.ts', language: 'typescript' }
+    const root = { ...file, filePath: '/w' }
+    const world = harness({
+      more: () => [
+        {
+          type: 'openEditorTab',
+          workspace: WS,
+          tabId: 'doc',
+          fileId: file.filePath,
+          contentType: 'editor',
+          file
+        },
+        {
+          type: 'openEditorTab',
+          workspace: WS,
+          tabId: 'working',
+          fileId: 'diff:working',
+          contentType: 'diff',
+          view: {
+            file: { ...file, externalSshTargetId: 'one' },
+            view: { mode: 'diff', diffSource: 'unstaged' }
+          }
+        },
+        {
+          type: 'openEditorTab',
+          workspace: WS,
+          tabId: 'all',
+          fileId: 'diff:all',
+          contentType: 'diff',
+          view: { file: root, view: { mode: 'diff', diffSource: 'combined-all' } }
+        },
+        {
+          type: 'openEditorTab',
+          workspace: WS,
+          tabId: 'review',
+          fileId: 'review',
+          contentType: 'conflict-review',
+          view: { file: root, view: { mode: 'conflict-review' } }
+        }
+      ]
+    })
+    const layout = world.layout()
+    expect(tabsPoppedOutWith(layout, 'doc', 'ssh:one')).toEqual(['doc', 'working'])
+    expect(tabsPoppedOutWith(layout, 'doc', 'ssh:two')).toEqual(['doc'])
+    expect(tabsPoppedOutWith(layout, 'all', 'ssh:one')).toEqual(['all'])
+    expect(
+      fileTabElsewhere(
+        layout,
+        {
+          contentType: 'diff',
+          fileId: 'diff:commit',
+          view: { file: root, view: { mode: 'diff', diffSource: 'combined-commit' } }
+        },
+        () => false,
+        'ssh:one'
+      )
+    ).toBeUndefined()
+  })
   it('pops a tab out atomically: claim, layout, holder and frame change in one task', async () => {
     const h = harness({ heldInput: { 'pty-a': 'a', 'pty-b': 'ls\r' } })
     h.service.bindPty('pty-a', WS_ID, h.a)
@@ -390,6 +207,49 @@ describe('tab windows (stage 2 §11 file 3)', () => {
     expect(h.groupOf('new-tab')).toBe('below')
     expect(h.service.groups.ownerOfTab(WS_ID, 'new-tab')).toBe(tabWindow)
     h.assertInvariants()
+  })
+
+  it('waits for a claimed empty split before admitting its editor but never waits on a source release', async () => {
+    const world = harness()
+    const child = await world.popOut(world.b)
+    const groupId = 'beside'
+    const create = world.service.groups.routeLayoutCommand({
+      type: 'createEmptyGroup',
+      workspace: WS,
+      groupId,
+      split: { besideGroupId: world.groupOf(world.b), direction: 'right' }
+    })
+    const open = () =>
+      world.service.groups.admitEditorOpen(
+        WS_ID,
+        {
+          type: 'openEditorTab',
+          workspace: WS,
+          groupId,
+          tabId: 'edit',
+          fileId: '/w/file',
+          contentType: 'editor',
+          file: { filePath: '/w/file', relativePath: 'file', language: 'plaintext' }
+        },
+        child,
+        async (command) => ({ ok: true, result: world.write(command) }),
+        { policy: 'ordinary', validate: () => true }
+      )
+    const editing = open()
+    expect(await create).toMatchObject({ ok: true })
+    expect(await editing).toMatchObject({ ok: true, result: { tabId: 'edit' } })
+    expect(world.groupOf('edit')).toBe(groupId)
+    expect(world.service.groups.ownerOfTab(WS_ID, 'edit')).toBe(child)
+    const transfer = world.service.groups.routeLayoutCommand({
+      type: 'moveTab',
+      workspace: WS,
+      tabId: world.a,
+      toGroupId: groupId,
+      index: 1
+    })
+    expect(await open()).toEqual({ ok: false, code: 'group_set_changed' })
+    expect(await transfer).toMatchObject({ ok: true })
+    world.assertInvariants()
   })
 
   it('a workspace move leaves the PTYs of claimed groups in their tab window (N5)', async () => {
@@ -651,6 +511,125 @@ describe('tab windows (stage 2 §11 file 3)', () => {
     expect(h.groupOf(h.a)).toBe(h.groupOf(h.b))
     expect(h.holders.get('pty-a')).toBe(tabWindow)
     h.assertInvariants()
+  })
+
+  it('keeps every claimed group when the owner creates a sibling root and rejects windowless duplicates in a named group', async () => {
+    const world = harness()
+    const claimed = world.groupOf(world.a)
+    const moved = await world.service.groups.claimGroup(
+      { kind: 'group', hostId: HOST, workspaceKey: WS, groupId: claimed },
+      'new-window',
+      { cause: 'user' }
+    )
+    if (!moved.ok) {
+      throw new Error(moved.code)
+    }
+    const file = { filePath: '/w/a.ts', relativePath: 'a.ts', language: 'typescript' }
+    const open = {
+      type: 'openEditorTab' as const,
+      workspace: WS,
+      fileId: file.filePath,
+      file,
+      tabId: 'new-editor',
+      contentType: 'editor' as const
+    }
+    const result = await world.service.groups.admitEditorOpen(
+      WS_ID,
+      open,
+      MAIN_WINDOW_KEY,
+      async (command) => ({ ok: true, result: world.write(command) }),
+      { policy: 'ordinary', paired: true, validate: () => true }
+    )
+    expect(result).toMatchObject({ ok: true, result: { tabId: 'new-editor' } })
+    expect(world.groupOf('new-editor')).not.toBe(claimed)
+    expect(world.service.groups.ownerOfGroup(WS_ID, claimed)).toBe(moved.windowKey)
+    expect(world.service.groups.ownerOfTab(WS_ID, 'new-editor')).toBe(MAIN_WINDOW_KEY)
+    const duplicate = await world.service.groups.routeLayoutCommand({
+      ...open,
+      tabId: 'cli',
+      groupId: claimed
+    })
+    expect(duplicate).toEqual({ ok: true, result: { tabId: 'new-editor' } })
+    world.assertInvariants()
+  })
+
+  it('orders simultaneous editor opens with claims and checks the writable side of a diff before redirecting', async () => {
+    const world = harness()
+    const tabWindow = await world.popOut(world.b)
+    const file = { filePath: '/w/a.ts', relativePath: 'a.ts', language: 'typescript' }
+    const split = new RuntimeSplitWorkspaces({
+      ownership: world.service,
+      resolveWorkspace: () => WS_ID,
+      sessionHostOf: () => null,
+      readPartition: () => null,
+      apply: async (command) => {
+        if (command.type !== 'openEditorTab') {
+          throw new Error('unexpected layout command')
+        }
+        await Promise.resolve()
+        return { ok: true, result: world.write(command) }
+      }
+    })
+    const open = {
+      type: 'openEditorTab' as const,
+      workspace: WS,
+      tabId: 'edit',
+      fileId: '/w/a.ts',
+      file,
+      contentType: 'editor' as const,
+      groupId: world.groupOf(world.a)
+    }
+    const editing = split.applyClient(
+      {
+        type: 'openEditorTab',
+        workspace: WS,
+        tabId: 'working',
+        fileId: 'diff:working',
+        contentType: 'diff',
+        groupId: world.groupOf(world.b),
+        view: { file, view: { mode: 'diff', diffSource: 'unstaged' } }
+      },
+      tabWindow,
+      undefined
+    )
+    const competing = split.applyClient(open, MAIN_WINDOW_KEY, undefined)
+    const move = world.service.groups.claimTab(
+      { kind: 'tab', hostId: HOST, workspaceKey: WS, tabId: world.a },
+      'new-window',
+      { cause: 'user' }
+    )
+    expect(await editing).toMatchObject({ ok: true, result: { tabId: 'working' } })
+    expect(await competing).toMatchObject({
+      ok: true,
+      result: { editorDisposition: 'redirected', tabId: 'working' }
+    })
+    expect(await move).toEqual({ ok: false, code: 'busy' })
+    expect(world.layout().tabs.some((tab) => tab.id === 'edit')).toBe(false)
+    world.focused.length = 0
+    const conflict = await world.service.groups.admitEditorOpen(
+      WS_ID,
+      open,
+      MAIN_WINDOW_KEY,
+      async (command) => ({ ok: true, result: world.write(command) }),
+      { policy: 'explicit', validate: () => true }
+    )
+    expect(conflict).toMatchObject({ ok: true, result: { editorDisposition: 'conflict' } })
+    expect(world.focused).toEqual([])
+    const own = await split.applyClient(
+      { ...open, groupId: world.groupOf(world.b) },
+      tabWindow,
+      undefined
+    )
+    expect(own).toMatchObject({ ok: true, result: { tabId: 'edit' } })
+    const returned = await world.service.groups.claimTab(
+      { kind: 'tab', hostId: HOST, workspaceKey: WS, tabId: 'working' },
+      { windowKey: MAIN_WINDOW_KEY },
+      { cause: 'user' }
+    )
+    expect(returned.ok).toBe(true)
+    expect(world.service.groups.ownerOfTab(WS_ID, 'edit')).toBe(MAIN_WINDOW_KEY)
+    expect(world.service.groups.ownerOfTab(WS_ID, 'working')).toBe(MAIN_WINDOW_KEY)
+    world.assertInvariants()
   })
 
   it('a move back the origin strip refuses leaves the tabs where they are and drops the claim', async () => {

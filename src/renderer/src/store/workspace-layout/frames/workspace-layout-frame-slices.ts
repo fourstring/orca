@@ -21,11 +21,14 @@ import { buildWorkspaceTerminalLayoutPlan } from '../../terminals/hydration/work
 import { buildWorkspaceTerminalRowPlan } from '../../terminals/hydration/workspace-terminal-row-plan'
 import { withFrameBrowserHydration } from './frame-browser-hydration'
 import {
+  framedDraftHandoffMeta,
   frameEditorFileKey,
   framedViewFiles,
   withEditorTabLabels,
   withFrameEditorDrafts,
-  withFramedViewFiles
+  withFramedViewEditorDrafts,
+  withFramedViewFiles,
+  type FrameDraftHandoffMeta
 } from './frame-slice-editor-views'
 import {
   focusRetitles,
@@ -61,7 +64,9 @@ export type LayoutFrameSlices = Pick<
   | 'remoteBrowserPageHandlesByPageId'
   | 'activeBrowserTabIdByWorktree'
   | 'activeTabTypeByWorktree'
->
+> & {
+  readonly frameDraftHandoffMeta?: Readonly<Record<string, FrameDraftHandoffMeta>>
+}
 
 const NOTHING_CARRIED: CarriedSessionFields = {
   unownedTerminalLayouts: {},
@@ -190,6 +195,8 @@ function buildLayoutFrameSlicesTitledBy(
   )
   const editor = buildHydratedEditorSessionState(session, workspaceKeys, null)
   const openFiles = withFramedViewFiles(editor.state.openFiles, framed)
+  const editorDrafts = withFramedViewEditorDrafts(editor.state.editorDrafts, framed)
+  const frameDraftHandoffMeta = framedDraftHandoffMeta(layouts, openFiles)
   const browser = projectHydratedBrowserSession(
     {
       activeWorktreeId: null,
@@ -214,7 +221,8 @@ function buildLayoutFrameSlicesTitledBy(
     ...editorTabs,
     groupsByWorktree: withShownTabs(editorTabs.groupsByWorktree),
     openFiles,
-    editorDrafts: editor.state.editorDrafts,
+    editorDrafts,
+    ...(Object.keys(frameDraftHandoffMeta).length > 0 ? { frameDraftHandoffMeta } : {}),
     markdownFrontmatterVisible: editor.state.markdownFrontmatterVisible,
     activeFileIdByWorktree: editor.state.activeFileIdByWorktree,
     browserTabsByWorktree: browser.browserTabsByWorktree,

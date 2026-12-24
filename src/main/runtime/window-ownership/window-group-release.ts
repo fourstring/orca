@@ -25,6 +25,12 @@ import {
   type HeldInput
 } from './window-group-commit'
 import { groupOfTab, ownershipLevelsOf } from './window-group-ownership'
+import {
+  atomicMoveBackAcrossGroups,
+  atomicSplitTabsBack,
+  releaseWholeGroupsAtomically,
+  settlementOf
+} from './window-group-atomic-moves'
 
 /**
  * §6.2/S8: claimed tabs go back to the workspace's owner. A window's lone popped-out group returns into
@@ -57,6 +63,61 @@ export async function moveBack(
       byGroup.set(groupId, [...(byGroup.get(groupId) ?? []), tabId])
     }
   }
+  if (byGroup.size > 1) {
+    const wholeEntries: { holder: string; claim: GroupWindowClaim }[] = []
+    let allWhole = true
+    for (const [groupId, moving] of byGroup) {
+      const group = initial.groups.find((candidate) => candidate.id === groupId)
+      const holder = claimed.get(groupId)
+      const claim = holder
+        ? claimedGroupsOf(state, holder).find((candidate) => candidate.groupId === groupId)
+        : undefined
+      if (!group || !holder || !claim || !group.tabOrder.every((id) => moving.includes(id))) {
+        allWhole = false
+        break
+      }
+      wholeEntries.push({ holder, claim })
+    }
+    if (allWhole && wholeEntries.length > 0) {
+      return runCommit(
+        ctx,
+        ws,
+        null,
+        (windows) => releaseWholeGroupsAtomically(windows, wholeEntries),
+        held,
+        reason,
+        extra
+      )
+    }
+    const holders = [...new Set([...byGroup.keys()].map((id) => claimed.get(id)).filter(Boolean))]
+    const firstGroupId = byGroup.keys().next().value
+    const firstHolder = firstGroupId ? claimed.get(firstGroupId) : undefined
+    const claims = firstHolder ? claimedGroupsOf(state, firstHolder) : []
+    const firstClaim = firstGroupId ? claims.find((c) => c.groupId === firstGroupId) : undefined
+    if (
+      firstGroupId &&
+      firstClaim &&
+      (ports.layout.supportsEmptyGroups?.(ws) || holders.length === 1)
+    ) {
+      const wholeId =
+        holders.length === 1 && firstHolder
+          ? [...byGroup.entries()].find(([gid, m]) =>
+              initial.groups.find((g) => g.id === gid)?.tabOrder.every((id) => m.includes(id))
+            )?.[0]
+          : undefined
+      return atomicMoveBackAcrossGroups({
+        ctx,
+        ws,
+        held,
+        reason,
+        workspaceKey: firstClaim.workspaceKey,
+        besideGroupId: firstGroupId,
+        tabIds: [...byGroup.values()].flat(),
+        ...(holders.length === 1 && firstHolder ? { holder: firstHolder, firstClaim } : {}),
+        ...(wholeId ? { wholeClaim: claims.find((c) => c.groupId === wholeId) } : {})
+      })
+    }
+  }
   for (const [groupId, moving] of byGroup) {
     const layout = ports.layout.readWorkspace?.(ws) ?? initial
     const group = layout.groups.find((candidate) => candidate.id === groupId)
@@ -79,7 +140,7 @@ export async function moveBack(
           reason,
           extra
         )
-      : await splitTabsBack(ctx, ws, layout, claim, moving, held, reason)
+      : await splitTabsBack(ctx, ws, layout, holder, claim, moving, held, reason)
     if (!committed.ok) {
       return committed
     }
@@ -131,6 +192,7 @@ async function splitTabsBack(
   ctx: GroupTransferContext,
   ws: WorkspaceIdentity,
   layout: WorkspaceLayout,
+  holder: string,
   claim: GroupWindowClaim,
   moving: readonly string[],
   held: HeldInput,
@@ -152,8 +214,10 @@ async function splitTabsBack(
       reason
     )
   }
-  let newGroupId: string | undefined
-  const split = await runCommit(
+  if (moving.length > 1) {
+    return atomicSplitTabsBack({ ctx, ws, claim, holder, moving, held, reason })
+  }
+  return runCommit(
     ctx,
     ws,
     {
@@ -162,25 +226,6 @@ async function splitTabsBack(
       tabId: moving[0]!,
       besideGroupId: groupId,
       direction: 'right'
-    },
-    (windows, result) => {
-      newGroupId = result?.groupId
-      return noClaimChange(windows)
-    },
-    held,
-    reason
-  )
-  if (!split.ok || !newGroupId || moving.length === 1) {
-    return split
-  }
-  return runCommit(
-    ctx,
-    ws,
-    {
-      type: 'moveTabs',
-      workspace: workspaceKey,
-      toGroupId: newGroupId,
-      moves: moveSteps(moving.slice(1), moving[0])
     },
     noClaimChange,
     held,
@@ -228,12 +273,7 @@ export async function executeGroupRelease(
       return false
     }
     const held = params.skipQuiesce
-      ? {
-          byPty: new Map(),
-          delivered: new Set<string>(),
-          transfers: [],
-          failedSources: []
-        }
+      ? { byPty: new Map(), delivered: new Set<string>(), transfers: [], failedSources: [] }
       : await quiesceTabs(ctx, ws, tabsOf(), new Set())
     if (held.failedSources.length > 0) {
       finishHeld(ctx, held, held.transfers, false)
@@ -273,7 +313,7 @@ export async function executeGroupRelease(
                 commitExtra
               )
     } finally {
-      finishHeld(ctx, held, held.transfers, committed.ok)
+      finishHeld(ctx, held, held.transfers, settlementOf(committed))
     }
     return committed.ok
   } finally {

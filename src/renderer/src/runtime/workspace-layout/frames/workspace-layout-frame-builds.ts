@@ -45,11 +45,13 @@ import { loadWorkspaceLayoutWithoutReport } from '../../../../../shared/workspac
 import { nameBasedLoadContext } from '../../../../../shared/workspace-layout/persistence/workspace-layout-minted-ids'
 import { withPendingTabFacts } from '../intents/layout-owner-pending-tab-facts'
 import { heldWithLocalEmptyGroups } from '../server/empty-group-holders'
+import type { EditorFrameEvidence } from './editor-frame-evidence'
 
 export { frameRetiredLocalRowBindingsPatch }
 
 /** What the window's own commands hold as drawn; see buildLayoutFrameStorePatch. */
 export type LayoutFrameBuildHolds = {
+  evidence?: EditorFrameEvidence
   keepsTerminalLayout: (tabId: string) => boolean
   newRowFields: (tabId: string) => Partial<TerminalTab> | null
   held: HeldDrawnTabs
@@ -111,7 +113,8 @@ function patchFromSlices(
     keys,
     holds.keepsTerminalLayout,
     holds.newRowFields,
-    heldWithLocalEmptyGroups(state, keys, holds.held)
+    heldWithLocalEmptyGroups(state, keys, holds.held),
+    holds.evidence
   )
 }
 

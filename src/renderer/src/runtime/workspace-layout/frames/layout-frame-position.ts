@@ -179,6 +179,10 @@ export function layoutFramesFlowing(key: string = LOCAL_LAYOUT_STREAM): boolean 
   return streams.get(key)?.stream === 'coming'
 }
 
+export function requestLayoutFrameResync(key: string = LOCAL_LAYOUT_STREAM): void {
+  streams.get(key)?.resync?.()
+}
+
 /** The window opened its stream: replies wait for its frames, even before the first. */
 export function beginLayoutFramePositions(
   key: string = LOCAL_LAYOUT_STREAM,

@@ -3,8 +3,6 @@ import type { LayoutApplyReply } from '../../../shared/workspace-layout/workspac
 import type { WindowLayoutCommand } from '../terminal/layout/runtime-layout-apply'
 import type { RemoteServerLayoutManager } from '../workspace-layout/remote-server-layout-client'
 
-// Only S4 window group commands route via desktop main for split pure-client workspaces; other desktop-main
-// callers (titles, launch tabs, restored placement) stay untouched here until PR 4 freezes runtime:* partitions.
 export function applyPureClientRemoteLayoutCommand(
   remoteServerLayouts: Pick<RemoteServerLayoutManager, 'applyDirect'>,
   resolveWorkspace: (workspaceKey: string) => WorkspaceIdentity,

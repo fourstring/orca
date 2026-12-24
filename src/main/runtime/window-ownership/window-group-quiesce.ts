@@ -11,6 +11,7 @@ import { deliverHeldInputToCurrentOwners } from './window-ownership-commit'
 import { ownerOfTab, ptyTabResolver } from './window-group-ownership'
 import type { WindowOwnershipPorts } from './window-ownership-ports'
 import type { WindowOwnershipState } from './window-ownership-state'
+import { windowDocTokenFromPorts } from './window-view-state-handoff'
 
 export type GroupTransferContext = {
   readonly state: WindowOwnershipState
@@ -20,8 +21,10 @@ export type GroupTransferContext = {
 }
 
 export type HeldInput = {
+  afterRetention?: () => void
   readonly byPty: Map<string, MainHeldPtyInputSegment[]>
   readonly delivered: Set<string>
+  readonly transfers?: readonly { readonly windowKey: string; readonly transferId: string }[]
 }
 
 export type QuiesceTabsFailure = {
@@ -48,7 +51,18 @@ export async function quiesceTabs(
   const transfers: { windowKey: string; transferId: string }[] = []
   const failedSources: QuiesceTabsFailure[] = []
   const moving = new Set(tabIds)
-  const tabOf = ptyTabResolver(state, read(ws))
+  const preWriteLayout = read(ws)
+  const tabOf = ptyTabResolver(state, preWriteLayout)
+  const preWriteTabsBySource = new Map<string, Set<string>>()
+  for (const tabId of tabIds) {
+    const owner = ownerOfTab(state, () => preWriteLayout, ws, tabId)
+    let set = preWriteTabsBySource.get(owner)
+    if (!set) {
+      set = new Set()
+      preWriteTabsBySource.set(owner, set)
+    }
+    set.add(tabId)
+  }
   await Promise.all(
     [...sources].map(async (windowKey) => {
       if (skipWindows.has(windowKey) || !ports.windows.isLive(windowKey)) {
@@ -56,6 +70,17 @@ export async function quiesceTabs(
       }
       const transferId = randomUUID()
       transfers.push({ windowKey, transferId })
+      state.draftHandoff.beginRelease(transferId, windowKey, [ws], tabIds)
+      state.viewStateHandoff.beginRelease({
+        transferId,
+        sourceWindowKey: windowKey,
+        fromDoc: windowDocTokenFromPorts(ports, windowKey),
+        workspaces: [ws],
+        preWriteTabIdsByWorkspace: new Map([
+          [ws, preWriteTabsBySource.get(windowKey) ?? new Set(tabIds)]
+        ]),
+        ports
+      })
       try {
         const response = await ports.windows.requestRelease(
           windowKey,
@@ -63,6 +88,8 @@ export async function quiesceTabs(
           ctx.quiesceTimeoutMs
         )
         if (!response) {
+          state.draftHandoff.abortRelease(transferId)
+          state.viewStateHandoff.settleRelease(transferId)
           if (ports.windows.isLive(windowKey)) {
             failedSources.push({ windowKey, reason: 'release_timeout' })
           }
@@ -83,9 +110,20 @@ export async function quiesceTabs(
           }
         }
         if (response.flushIncomplete && ports.windows.isLive(windowKey)) {
+          state.draftHandoff.abortRelease(transferId)
+          state.viewStateHandoff.settleRelease(transferId)
           failedSources.push({ windowKey, reason: 'draft_flush_incomplete' })
+        } else if (!response.flushIncomplete) {
+          state.viewStateHandoff.stageReleaseViews(
+            transferId,
+            windowKey,
+            response.views,
+            response.sourceDoc
+          )
         }
       } catch {
+        state.draftHandoff.abortRelease(transferId)
+        state.viewStateHandoff.settleRelease(transferId)
         // A crashed or closing source skips quiesce; a live source that fails aborts.
         if (ports.windows.isLive(windowKey)) {
           failedSources.push({ windowKey, reason: 'release_timeout' })
@@ -123,14 +161,51 @@ export function finishHeld(
   ctx: GroupTransferContext,
   held: HeldInput,
   transfers: readonly { windowKey: string; transferId: string }[],
-  ok: boolean
+  settlement: boolean | 'committed' | 'aborted' | 'unconfirmed'
 ): void {
+  const outcome: 'committed' | 'aborted' | 'unconfirmed' =
+    settlement === true ? 'committed' : settlement === false ? 'aborted' : settlement
   deliverHeldInputToCurrentOwners(ctx.state, ctx.ports, held.byPty, held.delivered)
-  if (!ok) {
-    for (const { windowKey, transferId } of transfers) {
-      if (ctx.ports.windows.isLive(windowKey)) {
+  for (const { windowKey, transferId } of transfers) {
+    const retainedViewEnvs =
+      outcome === 'unconfirmed'
+        ? ctx.state.viewStateHandoff.markReleaseUnconfirmed(transferId, ctx.ports)
+        : null
+    if (outcome !== 'unconfirmed') {
+      ctx.state.viewStateHandoff.settleRelease(transferId)
+    }
+    const notice =
+      outcome === 'committed'
+        ? ctx.state.draftHandoff.finishRelease(transferId)
+        : outcome === 'unconfirmed'
+          ? ctx.state.draftHandoff.markReleaseUnconfirmed(transferId, ctx.state, ctx.ports, {
+              refreshLiveSnapshot: !held.afterRetention
+            })
+          : ctx.state.draftHandoff.abortRelease(transferId, 'aborted')
+    if (!held.afterRetention && retainedViewEnvs && retainedViewEnvs.size > 0) {
+      const draftEnvs = new Set(
+        ctx.state.draftHandoff
+          .listUncertainDrafts()
+          .map((entry) => entry.environmentId)
+          .filter((id): id is string => Boolean(id))
+      )
+      for (const envId of retainedViewEnvs) {
+        if (!draftEnvs.has(envId) && ctx.state.viewStateHandoff.hasUncertainForEnv(envId)) {
+          ctx.ports.layout.editorDrafts?.refreshRemoteAuthoritativeSnapshot?.(
+            envId,
+            'reconcile uncertain view state'
+          )
+        }
+      }
+    }
+    if (ctx.ports.windows.isLive(windowKey)) {
+      ctx.ports.windows.notifyReleaseSettled?.(windowKey, notice)
+      if (outcome === 'aborted') {
         ctx.ports.windows.notifyReleaseAborted(windowKey, transferId)
       }
     }
+  }
+  if (outcome === 'unconfirmed') {
+    held.afterRetention?.()
   }
 }

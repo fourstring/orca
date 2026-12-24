@@ -1,14 +1,22 @@
-import {
-  flushClosingEditorBuffers,
-  flushEditorFrames,
-  hasEditorFrameFlush
-} from '@/components/editor/save/flush/editor-pending-flush'
-import {
-  flushNativeChatComposerDrafts,
-  nativeChatComposerDraftWritesSettled
-} from '@/components/native-chat/drafts/native-chat-composer-draft-persistence'
 import { cancelPendingSimulatorPaneShutdown } from '@/lib/simulator/tabs/simulator-pane-shutdown-timers'
 import { useAppStore } from '@/store/index'
+import {
+  editorIntentsUnsettled,
+  type EditorReleaseScope
+} from '@/store/slices/editor/tabs/editor-preview-protection'
+import {
+  cancelEditorDeparture,
+  hasUnconfirmedDirtyEditorInWindow,
+  recordEditorDeparture,
+  settleEditorDeparture
+} from './editor-release-scope'
+import { flushReleaseDrafts } from './window-ownership-release-flush'
+import { canCloseWithIsolatedDrafts } from '../workspace-layout/frames/editor-draft-quarantine'
+import { captureTabViewStateSnapshots } from '@/components/editor/view-state-handoff/tab-view-state-capture'
+import {
+  receiveTabViewStateHandoff,
+  resetTabViewStateHandoffStore
+} from '@/components/editor/view-state-handoff/tab-view-state-handoff-store'
 import type { WorkspaceIdentity } from '../../../../shared/window-ownership/window-claims'
 import { getWorktreeIdFromHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import {
@@ -37,10 +45,7 @@ export function isWorkspaceReleasingInThisWindow(workspace: WorkspaceIdentity): 
   return false
 }
 
-type ReleaseScope = {
-  readonly groupIds?: readonly string[]
-  readonly tabIds?: readonly string[]
-}
+type ReleaseScope = Omit<EditorReleaseScope, 'keys'>
 
 function isGroupScopedRelease(scope: ReleaseScope): boolean {
   return (scope.groupIds?.length ?? 0) > 0 || (scope.tabIds?.length ?? 0) > 0
@@ -91,102 +96,21 @@ function collectPtyWorkspaceMap(
   return workspaceByPtyId
 }
 
-/**
- * Flush drafts for departing workspaces without letting a slow async lane starve the session write (F2):
- * 1. Flush synchronous editor buffers and start the session write immediately.
- * 2. In parallel, flush any async editor frames (followed by a follow-up session write) and settle chat drafts.
- */
-function flushDraftsAndSessionForWorkspaces(
-  workspaceKeys: ReadonlySet<string>,
-  flushPendingSessionWrite: () => Promise<void>
-): {
-  readonly promise: Promise<void>
-  readonly pendingLabels: () => string[]
-  readonly hasFailed: () => boolean
-} {
-  const pending = new Set<string>()
-  let failed = false
-  const track = (label: string, work: Promise<unknown>): Promise<void> => {
-    pending.add(label)
-    return work.then(
-      (result) => {
-        if (result === false) {
-          failed = true
-        }
-        pending.delete(label)
-      },
-      () => {
-        failed = true
-        pending.delete(label)
-      }
-    )
-  }
-
-  const state = useAppStore.getState()
-  const fileIds = state.openFiles
-    .filter((file) => workspaceKeys.has(file.worktreeId))
-    .map((file) => file.id)
-  if (fileIds.length > 0) {
-    flushClosingEditorBuffers(state, fileIds)
-  }
-  try {
-    flushNativeChatComposerDrafts()
-  } catch {
-    failed = true
-  }
-
-  const lanes: Promise<void>[] = [track('session-write', flushPendingSessionWrite())]
-
-  const frameFileIds = fileIds.filter((fileId) =>
-    hasEditorFrameFlush(useAppStore.getState(), fileId)
-  )
-  if (frameFileIds.length > 0) {
-    lanes.push(
-      track(
-        'editor-frames',
-        Promise.all(
-          frameFileIds.map((fileId) => flushEditorFrames(useAppStore.getState(), fileId))
-        ).then(async (results) => {
-          flushClosingEditorBuffers(useAppStore.getState(), frameFileIds)
-          await flushPendingSessionWrite()
-          return results.every(Boolean)
-        })
-      )
-    )
-  }
-
-  lanes.push(track('chat-drafts', nativeChatComposerDraftWritesSettled()))
-
-  return {
-    promise: Promise.allSettled(lanes).then(() => {}),
-    pendingLabels: () => [...pending],
-    hasFailed: () => failed
-  }
-}
-
 function waitWithBudget(
   work: Promise<unknown>,
   budgetMs: number,
   onExpired: () => void
-): Promise<boolean> {
-  return new Promise<boolean>((resolve) => {
-    let settled = false
-    const finish = (expired: boolean): void => {
-      if (settled) {
-        return
-      }
-      settled = true
+): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      onExpired()
+      resolve()
+    }, budgetMs)
+    const done = (): void => {
       clearTimeout(timer)
-      if (expired) {
-        onExpired()
-      }
-      resolve(!expired)
+      resolve()
     }
-    const timer = setTimeout(() => finish(true), budgetMs)
-    void work.then(
-      () => finish(false),
-      () => finish(false)
-    )
+    void work.then(done, done)
   })
 }
 
@@ -203,12 +127,34 @@ export function installWindowOwnershipReleaseListener(deps: {
     return () => {}
   }
   const budgetMs = deps.flushBudgetMs ?? RENDERER_DRAFT_FLUSH_BUDGET_MS
+  const releasing = new Set<string>()
 
   setOwnershipReleasePostReplyDrain((transferId, heldInput) => {
     ownership.replyReleased({ transferId, heldInput })
   })
+  const unsubViewStateHandoff = ownership.onViewStateHandoff?.((handoff) => {
+    receiveTabViewStateHandoff(handoff)
+  })
 
   const unsubRelease = ownership.onRelease((request) => {
+    if (request.windowClose === 'check' || request.windowClose === 'check-unclaimed') {
+      const replyCheck = () =>
+        ownership.replyReleased({
+          transferId: request.transferId,
+          heldInput: {},
+          flushIncomplete:
+            !canCloseWithIsolatedDrafts() ||
+            (request.windowClose === 'check-unclaimed' &&
+              hasUnconfirmedDirtyEditorInWindow(useAppStore.getState()))
+        })
+      if (request.windowClose === 'check-unclaimed') {
+        queueMicrotask(replyCheck)
+      } else {
+        replyCheck()
+      }
+      return
+    }
+    releasing.add(request.transferId)
     // A group release keeps the workspace here, so agent launches for it must not wait on this move.
     if (!isGroupScopedRelease(request)) {
       releasingWorkspacesByTransferId.set(request.transferId, new Set(request.workspaces))
@@ -220,15 +166,20 @@ export function installWindowOwnershipReleaseListener(deps: {
     const workspaceByPtyId = collectPtyWorkspaceMap(workspaceKeys, request)
     beginOwnershipReleaseHold(request.transferId, workspaceByPtyId.keys(), workspaceByPtyId)
 
-    const {
-      promise: flushWork,
-      pendingLabels,
-      hasFailed
-    } = flushDraftsAndSessionForWorkspaces(workspaceKeys, deps.flushPendingSessionWrite)
+    const scope = { keys: workspaceKeys, tabIds: request.tabIds, groupIds: request.groupIds }
+    const { transferId } = request
+    const flush = flushReleaseDrafts(
+      scope,
+      request.workspaces,
+      transferId,
+      budgetMs,
+      deps.flushPendingSessionWrite
+    )
 
     let flushIncomplete = false
-    void waitWithBudget(flushWork, budgetMs, () => {
-      const stillPending = pendingLabels()
+    const draining = flush.promise
+    void waitWithBudget(draining, budgetMs, () => {
+      const stillPending = flush.pendingLabels()
       if (stillPending.length > 0) {
         flushIncomplete = true
         console.warn(
@@ -236,20 +187,35 @@ export function installWindowOwnershipReleaseListener(deps: {
         )
       }
     }).finally(() => {
-      if (hasFailed()) {
-        flushIncomplete = true
+      flushIncomplete =
+        !releasing.delete(transferId) ||
+        (request.windowClose === 'release' && !canCloseWithIsolatedDrafts()) ||
+        flushIncomplete ||
+        flush.hasFailed() ||
+        editorIntentsUnsettled(scope) ||
+        !recordEditorDeparture(useAppStore.getState(), scope, transferId)
+      if (flushIncomplete) {
+        cancelEditorDeparture(transferId)
       }
-      const heldInput = takeOwnershipHeldInput(request.transferId)
+      let views: ReturnType<typeof captureTabViewStateSnapshots> = []
+      if (!flushIncomplete) {
+        try {
+          views = captureTabViewStateSnapshots(useAppStore.getState(), scope, request.workspaces)
+        } catch {
+          views = []
+        }
+      }
+      const heldInput = takeOwnershipHeldInput(transferId)
       ownership.replyReleased({
-        transferId: request.transferId,
+        transferId,
         heldInput,
-        ...(flushIncomplete ? { flushIncomplete: true } : {})
+        ...(flushIncomplete ? { flushIncomplete: true } : {}),
+        ...(views.length > 0 ? { views } : {})
       })
     })
   })
 
-  const unsubAborted = ownership.onReleaseAborted(({ transferId }) => {
-    releasingWorkspacesByTransferId.delete(transferId)
+  const replayAbortedPtyHold = (transferId: string): void => {
     abortOwnershipReleaseHold(transferId, (ptyId, segment) =>
       segment.ackId !== undefined
         ? window.api.pty.writeAccepted(
@@ -265,6 +231,22 @@ export function installWindowOwnershipReleaseListener(deps: {
             ...optionalLatin1Arg(segment.encoding)
           )
     )
+  }
+
+  const unsubAborted = ownership.onReleaseAborted(({ transferId }) => {
+    releasing.delete(transferId)
+    cancelEditorDeparture(transferId)
+    releasingWorkspacesByTransferId.delete(transferId)
+    replayAbortedPtyHold(transferId)
+  })
+
+  const unsubSettled = ownership.onReleaseSettled?.((notice) => {
+    releasing.delete(notice.transferId)
+    if (notice.outcome !== 'committed') {
+      releasingWorkspacesByTransferId.delete(notice.transferId)
+      replayAbortedPtyHold(notice.transferId)
+    }
+    settleEditorDeparture(notice, useAppStore.getState())
   })
 
   const unsubHeldInputSettled = ownership.onHeldInputSettled?.(({ ackId, accepted }) => {
@@ -298,10 +280,15 @@ export function installWindowOwnershipReleaseListener(deps: {
 
   return () => {
     releasingWorkspacesByTransferId.clear()
+    releasing.clear()
+    cancelEditorDeparture()
     setOwnershipReleasePostReplyDrain(null)
     clearPendingOwnershipHeldInputAcks()
+    resetTabViewStateHandoffStore()
+    unsubViewStateHandoff?.()
     unsubRelease()
     unsubAborted()
+    unsubSettled?.()
     unsubHeldInputSettled?.()
     unsubMoved?.()
   }

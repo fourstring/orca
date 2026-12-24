@@ -1,6 +1,8 @@
 import { MAIN_WINDOW_KEY } from '../../../shared/window-ownership/window-claims'
+import type { WindowBoundsRect } from '../../../shared/window-ownership/window-ownership-contracts'
 import type { WindowGroupOwnership } from './window-group-service'
 import { reopenMainWindowIfNeeded, runWindowClosedTransfer } from './window-ownership-close-release'
+import { listDeadClaimedWindowKeys } from './window-ownership-lifecycle'
 import type { WindowOwnershipPorts } from './window-ownership-ports'
 import type { WindowOwnershipState } from './window-ownership-state'
 
@@ -88,8 +90,63 @@ export async function runReleaseDeadSecondaryWindow(params: {
       beforeCommit: stillDead,
       groups
     })
+  } else {
+    state.draftHandoff.clearWindow(windowKey)
+    state.viewStateHandoff.clearWindow(windowKey)
   }
   if (stillDead()) {
     ports.windows.destroyWindow(windowKey)
   }
+}
+
+export async function runGuardedWindowClosing(params: {
+  readonly state: WindowOwnershipState
+  readonly ports: WindowOwnershipPorts
+  readonly windowKey: string
+  readonly bounds: WindowBoundsRect | null
+  readonly quiesceTimeoutMs: number
+  readonly enqueueMutation: (task: () => Promise<void>) => Promise<void>
+  readonly groups?: WindowGroupOwnership
+}): Promise<boolean> {
+  const { state, ports, windowKey, bounds, quiesceTimeoutMs, enqueueMutation, groups } = params
+  if (windowKey === MAIN_WINDOW_KEY || state.frozenForQuit) {
+    return true
+  }
+  if (state.closingWindows.has(windowKey)) {
+    return false
+  }
+  state.closingWindows.add(windowKey)
+  let transferred = false
+  try {
+    await enqueueMutation(async () => {
+      transferred = await runWindowClosedTransfer({
+        state,
+        ports,
+        windowKey,
+        bounds,
+        quiesceTimeoutMs,
+        skipQuiesce: false,
+        groups
+      })
+    })
+    return transferred
+  } finally {
+    state.closingWindows.delete(windowKey)
+  }
+}
+
+export function runResumeAfterQuitAborted(
+  state: WindowOwnershipState,
+  ports: WindowOwnershipPorts,
+  onUnregistered: (windowKey: string) => Promise<void>,
+  onQuitAborted?: () => void
+): void {
+  if (!state.frozenForQuit) {
+    return
+  }
+  state.frozenForQuit = false
+  for (const windowKey of listDeadClaimedWindowKeys(state, ports)) {
+    void onUnregistered(windowKey)
+  }
+  onQuitAborted?.()
 }

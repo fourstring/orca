@@ -195,13 +195,20 @@ export async function transferClaimsToWindow(params: {
       locked,
       quiesceTimeoutMs,
       targetWindowKey,
-      commit: ({ heldInputByPty, deliveredHeldPtys, quiescedWorkspacesBySource, allowReQuiesce }) =>
+      commit: ({
+        heldInputByPty,
+        deliveredHeldPtys,
+        quiescedWorkspacesBySource,
+        quiescedTransferIds,
+        allowReQuiesce
+      }) =>
         commitOwnershipTransferSync({
           state,
           ports,
           mutate: (current) => params.plan(targetWindowKey).mutate(current),
           heldInputByPty,
           deliveredHeldPtys,
+          draftTransferIds: quiescedTransferIds,
           reason: 'claim',
           requiredLiveTargetWindowKey: targetWindowKey,
           resolveTargetView:
@@ -259,13 +266,20 @@ export async function executeClaimMutationReconcile(params: {
       quiesceTimeoutMs,
       beforeCommit: params.beforeCommit,
       skipQuiesceForWindows: params.skipQuiesceForWindows,
-      commit: ({ heldInputByPty, deliveredHeldPtys, quiescedWorkspacesBySource, allowReQuiesce }) =>
+      commit: ({
+        heldInputByPty,
+        deliveredHeldPtys,
+        quiescedWorkspacesBySource,
+        quiescedTransferIds,
+        allowReQuiesce
+      }) =>
         commitOwnershipTransferSync({
           state,
           ports,
           mutate,
           heldInputByPty,
           deliveredHeldPtys,
+          draftTransferIds: quiescedTransferIds,
           reason: params.reason,
           skipCloseWindows: params.skipCloseWindows,
           quiescedWorkspacesBySource,

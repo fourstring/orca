@@ -24,11 +24,16 @@ import type { WindowLayoutCommand } from '../terminal/layout/runtime-layout-appl
 import type { WorkspaceLayout } from '../../../shared/workspace-layout/workspace-layout-model'
 import type { MainHeldPtyInputSegment } from '../../ipc/pty/delivery/pty-window-holder-bridge'
 import type { ReportedEditorFile } from '../../../shared/workspace-layout/workspace-layout-reported-view'
+import type { EditorDraft } from '../../../shared/workspace-layout/persistence/workspace-layout-beside'
+import type { PersistedOpenFile } from '../../../shared/workspace-session/workspace-session-state-types'
 import type {
   OtherWindowTabOverview,
   OwnershipMoveFailedNotice,
   OwnershipMovedNotice,
   OwnershipReleaseRequest,
+  OwnershipReleaseSettledNotice,
+  TabViewStateHandoffV1,
+  TabViewStateSnapshotV1,
   WindowDropPoint,
   WindowBoundsRect
 } from '../../../shared/window-ownership/window-ownership-contracts'
@@ -37,6 +42,8 @@ export type MainOwnershipReleaseResponse = {
   readonly transferId: string
   readonly heldInput: Readonly<Record<string, readonly MainHeldPtyInputSegment[]>>
   readonly flushIncomplete?: boolean
+  readonly views?: readonly TabViewStateSnapshotV1[]
+  readonly sourceDoc?: string
 }
 
 export type OpenOwnedWindowRequest = {
@@ -54,6 +61,7 @@ export type WindowOwnershipWindowPort = {
   isLive(windowKey: string): boolean
   isCrashed?(windowKey: string): boolean
   getRendererId?(windowKey: string): number | null
+  getDocumentGeneration?(windowKey: string): string | null
   isReady(windowKey: string): boolean
   isFocused?(windowKey: string): boolean
   openMainWindow?(): Promise<boolean> | boolean
@@ -63,12 +71,18 @@ export type WindowOwnershipWindowPort = {
   destroyWindow(windowKey: string): void
   closeWindow(windowKey: string): void
   focusWindow(windowKey: string, mode: 'focus' | 'show-inactive'): boolean
+  revealEditor?(
+    windowKey: string,
+    target: { worktreeId: string; tabId: string; executionHostId: ExecutionHostId }
+  ): void
   requestRelease(
     windowKey: string,
     request: OwnershipReleaseRequest,
     timeoutMs: number
   ): Promise<MainOwnershipReleaseResponse | null>
   notifyReleaseAborted(windowKey: string, transferId: string): void
+  notifyReleaseSettled?(windowKey: string, notice: OwnershipReleaseSettledNotice): void
+  sendViewStateHandoff?(windowKey: string, handoff: TabViewStateHandoffV1): void
   broadcastChanged(snapshot: WindowOwnershipSnapshot): void
   sendMoved(windowKey: string, notice: OwnershipMovedNotice): void
   sendMoveFailed(windowKey: string, notice: OwnershipMoveFailedNotice): void
@@ -96,6 +110,40 @@ export type WindowOwnershipPtyPort = {
 /** Layout stream port for synchronous atomic publication of ownership changes. */
 export type WindowOwnershipLayoutPort = {
   publishOwnerChange(workspaces: readonly WorkspaceIdentity[]): void
+  /** Editor draft handoff hooks connecting ownership commits to pure-client overlay and legacy/local stores. */
+  editorDrafts?: {
+    isPureClientEnvironment(envId: string): boolean
+    transferPureClientDraft(
+      envId: string,
+      fromWindowKey: string,
+      toWindowKey: string,
+      tabKey: string,
+      file: PersistedOpenFile
+    ): boolean
+    restorePureClientDraftIfAbsent?(
+      envId: string,
+      windowKey: string,
+      tabKey: string,
+      file: PersistedOpenFile
+    ): boolean
+    getRemoteSessionMeta?(envId: string): {
+      readonly statusIdentity: string | null
+      readonly epoch: string | undefined
+      readonly seq: number | undefined
+    } | null
+    refreshRemoteAuthoritativeSnapshot?(envId: string, reason?: string): boolean
+    clearPureClientDraft(envId: string, fromWindowKey: string, tabKey: string): boolean
+    readLegacyMirrorDraft?(
+      envId: string,
+      worktreeId: string,
+      filePath: string
+    ): EditorDraft | undefined
+    noteLocalDraftAdopted?(
+      windowKey: string,
+      worktreeId: string,
+      draftKeys: readonly string[]
+    ): void
+  }
   /** Main's current layout of one workspace; undefined when none is loaded. */
   readWorkspace?(ws: WorkspaceIdentity): WorkspaceLayout | undefined
   /** Whether a paired server is too old for main to read or move its layouts. */
@@ -119,6 +167,8 @@ export type WindowOwnershipLayoutPort = {
   ): Readonly<Record<string, ReportedEditorFile>> | undefined
   /** True when the workspace's host layout is loaded, so a missing workspace is gone, not unloaded. */
   hasLayoutPartition?(ws: WorkspaceIdentity): boolean
+  /** True when the workspace's layout owner supports createEmptyGroup / closeEmptyGroup for atomic multi-tab splits. */
+  supportsEmptyGroups?(ws: WorkspaceIdentity): boolean
   /**
    * Apply one layout command and run `commit` synchronously inside the same write, after the model
    * changed and before main publishes the frame, so claims, holders and layout change in one task.
@@ -129,7 +179,7 @@ export type WindowOwnershipLayoutPort = {
     /** Returns false to veto the write (the ownership commit failed). */
     commit: (result: LayoutCommandResult, workspace: WorkspaceLayout | undefined) => boolean,
     visibility?: LayoutClientVisibility
-  ): Promise<LayoutApplyReply>
+  ): Promise<LayoutApplyReply & { readonly unconfirmed?: true }>
 }
 
 /** Persistence port backed by P4's AppWindowListCoordinator. */
@@ -155,6 +205,7 @@ export type WindowOwnershipCatalogPort = {
   ): {
     readonly exists: boolean
     readonly isArchived: boolean
+    readonly path?: string
     readonly instanceId?: string
     readonly isFolder?: boolean
     readonly isFloating?: boolean

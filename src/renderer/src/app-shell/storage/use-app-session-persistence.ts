@@ -5,6 +5,10 @@ import { useAppStore } from '../../store/index'
 import { subscribeWorkspaceSessionHostWrites } from '../../lib/workspace/persistence/workspace-session-host-write-subscriber'
 import { createWindowOwnershipMoveInRehydrator } from '../../runtime/window-ownership/window-ownership-move-in-rehydrator'
 import { installWindowOwnershipReleaseListener } from '../../runtime/window-ownership/window-ownership-release-listener'
+import {
+  canCloseWithIsolatedDrafts,
+  isolatedDrafts
+} from '../../runtime/workspace-layout/frames/editor-draft-quarantine'
 import { buildActiveViewUnloadPatch } from '../startup/active-view-persist'
 import {
   isIntentionalAppRestartInProgress,
@@ -18,7 +22,8 @@ import { buildWorkspaceSessionHostSnapshots } from '../../lib/workspace/persiste
 import { windowAcknowledgedSessionEntries } from '../../lib/workspace/persistence/workspace-session-acknowledged-entries'
 import {
   createShutdownCheckpointBeforeUnloadHandler,
-  createShutdownCheckpointGuard
+  createShutdownCheckpointGuard,
+  preventUnloadAndScheduleShutdownCheckpointReset
 } from '../shutdown/shutdown-checkpoint-guard'
 import { showShutdownCheckpointFailureToast } from '../shutdown/shutdown-checkpoint-failure-toast'
 import { isPairedWebClientWindow } from '../chrome/desktop-window-chrome'
@@ -26,7 +31,8 @@ import { createShutdownCheckpointPersist } from '../shutdown/shutdown-checkpoint
 import { shutdownBufferCaptures } from '../../components/terminal-pane/snapshots/shutdown-buffer-captures'
 import {
   dispatchWindowCloseRequest,
-  isWindowCloseCheckpointInProgress
+  isWindowCloseCheckpointInProgress,
+  registerWindowCloseGuard
 } from '../shutdown/window-close-request-coordinator'
 import {
   ORCA_APP_RESTART_ABORTED_EVENT,
@@ -122,7 +128,9 @@ export function useAppSessionPersistence(): void {
         return snapshots
       },
       buildUiPatch: () => buildActiveViewUnloadPatch(useAppStore.getState()),
-      hasDirtyOpenFiles: () => useAppStore.getState().openFiles.some((file) => file.isDirty),
+      hasDirtyOpenFiles: () =>
+        isolatedDrafts().length > 0 ||
+        useAppStore.getState().openFiles.some((file) => file.isDirty),
       // Allow quit fallback too; SIGKILL to escape a blocked quit loses more state (#15352).
       isDegradableShutdownInProgress: () =>
         isIntentionalAppRestartInProgress() || isWindowCloseCheckpointInProgress(),
@@ -133,10 +141,17 @@ export function useAppSessionPersistence(): void {
       shutdownCheckpointPersist.abandonAttempt
     )
     // Paired web: trusted unloads include tab close/navigation, and the browser's leave prompt already reports the veto.
-    const persistBeforeUnload = createShutdownCheckpointBeforeUnloadHandler(
+    const persist = createShutdownCheckpointBeforeUnloadHandler(
       shutdownCheckpoint,
       isPairedWebClientWindow() ? undefined : () => showShutdownCheckpointFailureToast('reload')
     )
+    const persistBeforeUnload = (event: Event): void => {
+      if (!canCloseWithIsolatedDrafts()) {
+        preventUnloadAndScheduleShutdownCheckpointReset(event, window)
+        return
+      }
+      persist(event)
+    }
     const reportNativeUnloadFailure = (): void => showShutdownCheckpointFailureToast('reload')
     window.addEventListener(ORCA_NATIVE_UNLOAD_FAILED_EVENT, reportNativeUnloadFailure)
     window.addEventListener('beforeunload', persistBeforeUnload)
@@ -182,7 +197,12 @@ export function useAppSessionPersistence(): void {
 
   // App remains mounted on Landing, where File→Exit/Ctrl+Q still need a listener (#5144).
   useEffect(() => {
-    return window.api.ui.onWindowCloseRequested(dispatchWindowCloseRequest)
+    const unregister = registerWindowCloseGuard(canCloseWithIsolatedDrafts)
+    const unsubscribe = window.api.ui.onWindowCloseRequested(dispatchWindowCloseRequest)
+    return () => {
+      unsubscribe()
+      unregister()
+    }
   }, [])
 
   // Periodic scrollback serialization stalled main for seconds (#461); daemon history replaces it (#729). Non-daemon unexpected exits still lose in-session scrollback.

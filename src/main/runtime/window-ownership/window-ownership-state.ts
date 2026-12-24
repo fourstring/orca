@@ -1,5 +1,8 @@
 import { WorkspaceTransferLocks } from './workspace-transfer-locks'
 import { RuntimeRehydrationBarrier } from './runtime-rehydration-barrier'
+import { WindowDraftHandoffCoordinator } from './window-draft-handoff'
+import { WindowViewStateHandoffCoordinator } from './window-view-state-handoff'
+export { createBoundDraftHandoff } from './window-draft-handoff-runtime'
 import {
   EMPTY_WORKSPACE_MEMBERSHIP_ROOTS,
   resolveWindowClaimMembershipRoots
@@ -62,6 +65,8 @@ export class WindowOwnershipState {
   readonly closingWindows = new Set<string>()
   readonly restoredRecordsByKey = new Map<string, RestoredWindowClaimRecord>()
   readonly runtimeRehydration = new RuntimeRehydrationBarrier()
+  readonly draftHandoff = new WindowDraftHandoffCoordinator()
+  readonly viewStateHandoff = new WindowViewStateHandoffCoordinator()
 
   /** Main's layout of a workspace, for resolving tabs of split workspaces; set by the service. */
   readWorkspace: WorkspaceLayoutReader = () => undefined
@@ -140,6 +145,14 @@ export class WindowOwnershipState {
 
   isTransferring(ws: WorkspaceIdentity): boolean {
     return this.transferLocks.isLocked(ws)
+  }
+
+  lockLayoutWrite(ws: WorkspaceIdentity, releasesSource = false): () => void {
+    return this.transferLocks.lockLayoutWrite(ws, releasesSource)
+  }
+
+  waitForLayoutWrite(ws: WorkspaceIdentity): Promise<boolean> {
+    return this.transferLocks.waitForLayoutWrite(ws)
   }
 
   lockWorkspaces(workspaces: Iterable<WorkspaceIdentity>): void {

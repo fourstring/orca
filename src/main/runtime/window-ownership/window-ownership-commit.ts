@@ -6,8 +6,6 @@ import type { WindowClaimMutationResult } from '../../../shared/window-ownership
 import { collectMovedBotClaims } from '../../../shared/ui-chrome/bot-fold-carryover'
 import {
   MAIN_WINDOW_KEY,
-  cloneWindowClaim,
-  type WindowClaim,
   type WindowClaims,
   type WindowOwnershipView,
   type WorkspaceIdentity
@@ -19,6 +17,13 @@ import type {
 } from '../../../shared/window-ownership/window-owner-resolution'
 import type { TransferReason } from '../../../shared/window-ownership/window-ownership-contracts'
 import { sendOwnershipMovedNotices } from './window-ownership-commit-notices'
+import { recordCommittedDraftFolds, type DraftFolds } from './window-draft-handoff-plan'
+import {
+  planCommitDraftsOrFail,
+  restoreOwnershipCommit,
+  snapshotOwnershipCommit
+} from './window-draft-handoff-runtime'
+import { commitViewStateHandoffs } from './window-view-state-handoff'
 import type { WindowOwnershipPorts } from './window-ownership-ports'
 import type { WindowOwnershipState } from './window-ownership-state'
 import {
@@ -124,6 +129,9 @@ export function commitOwnershipTransferSync(params: {
   readonly insideLayoutWrite?: boolean
   /** Re-resolve holders of these workspaces even when no claim changed (a layout command moved tabs across owners). */
   readonly forceHolderSync?: readonly WorkspaceIdentity[]
+  /** Active quiesced transferIds whose accepted editor drafts should commit atomically with this transfer. */
+  readonly draftTransferIds?: readonly string[]
+  readonly draftFolds?: DraftFolds
 }): CommitOwnershipTransferResult {
   const { state, ports } = params
   const deliveredHeldPtys = params.deliveredHeldPtys ?? new Set<string>()
@@ -177,23 +185,12 @@ export function commitOwnershipTransferSync(params: {
   }
 
   // Snapshot previous state for synchronous rollback if any PTY holder move fails.
-  const prevClaimsByWindow = new Map<string, WindowClaim[]>()
-  for (const [key, list] of state.claimsByWindow) {
-    prevClaimsByWindow.set(key, list.map(cloneWindowClaim))
-  }
-  const prevClaimByItem = new Map(state.claimByItem)
-  const prevApplied = new Map(state.applied)
-  const prevAppliedGroups = state.appliedGroups
-  const prevHolders = new Map(state.holderByPty)
-  const prevViews = new Map(state.viewsByWindow)
-  const prevWindowNumbers = new Map(state.windowNumberByKey)
-  const prevParentWindows = new Map(state.parentWindowKeyByWindow)
-  const prevRuntimeRehydration = state.runtimeRehydration.snapshot()
+  const rollback = snapshotOwnershipCommit(state)
 
   // 1. Update claims, index, applied owners, parent nesting, and views.
   state.replaceClaimsTable(mutation.windows)
   state.appliedGroups = groupOwnersOfClaims(mutation.windows)
-  const groupChanged = workspacesWithGroupChanges(prevAppliedGroups, state.appliedGroups)
+  const groupChanged = workspacesWithGroupChanges(rollback.prevAppliedGroups, state.appliedGroups)
   state.syncParentWindowKeys(plan.roots)
   for (const change of applicableChanges) {
     if (change.toWindowKey === MAIN_WINDOW_KEY) {
@@ -210,6 +207,25 @@ export function commitOwnershipTransferSync(params: {
   for (const closingKey of windowsToClose) {
     state.viewsByWindow.delete(closingKey)
     state.runtimeRehydration.clearWindow(closingKey)
+  }
+
+  // 1.5. Validate staged editor draft handoffs against post-commit surviving owners before touching PTYs.
+  const plannedDraftActions = planCommitDraftsOrFail({
+    state,
+    ports,
+    transferIds: params.draftTransferIds,
+    applicableChanges,
+    applicableBatches,
+    groupChanged,
+    forceHolderSync: params.forceHolderSync,
+    requiredLiveTargetWindowKey: params.requiredLiveTargetWindowKey,
+    rollback,
+    heldInputByPty: params.heldInputByPty,
+    deliveredHeldPtys,
+    deliverHeld: deliverHeldInputToCurrentOwners
+  })
+  if (!plannedDraftActions) {
+    return { ok: false, code: 'commit_failed' }
   }
 
   // 2 & 3. Move PTY holders (attach-before-detach) and pass heldInput.
@@ -239,17 +255,7 @@ export function commitOwnershipTransferSync(params: {
         const reverted = movedPtys[index]
         ports.ptys.movePtyToWindow(reverted.ptyId, reverted.fromWindowKey)
       }
-      state.claimsByWindow = prevClaimsByWindow
-      state.claimByItem = prevClaimByItem
-      state.applied = prevApplied
-      state.appliedGroups = prevAppliedGroups
-      for (const [key, holder] of prevHolders) {
-        state.holderByPty.set(key, holder)
-      }
-      state.viewsByWindow = prevViews
-      state.windowNumberByKey = prevWindowNumbers
-      state.parentWindowKeyByWindow = prevParentWindows
-      state.runtimeRehydration.restore(prevRuntimeRehydration)
+      restoreOwnershipCommit(state, rollback)
       deliverHeldInputToCurrentOwners(state, ports, params.heldInputByPty, deliveredHeldPtys)
       const failureTarget = params.requiredLiveTargetWindowKey ?? to
       const affectedWorkspaces = [...applicableChanges.map((c) => c.workspace), ...groupChanged]
@@ -273,6 +279,15 @@ export function commitOwnershipTransferSync(params: {
   }
   // Deliver any remaining heldInput for PTYs whose ownership settled on their current owner.
   deliverHeldInputToCurrentOwners(state, ports, params.heldInputByPty, deliveredHeldPtys)
+
+  // 3.5. Commit validated editor draft handoffs before frame fanout so target frames carry the final draft.
+  if (plannedDraftActions.length > 0) {
+    state.draftHandoff.applyPlannedTransfers(plannedDraftActions, ports)
+    if (params.draftFolds) {
+      recordCommittedDraftFolds(plannedDraftActions, params.draftFolds)
+    }
+  }
+  commitViewStateHandoffs(state, ports, params, applicableChanges, groupChanged)
 
   // Persist updated payloads only after PTY moves succeeded.
   if (!state.frozenForQuit) {
@@ -298,8 +313,8 @@ export function commitOwnershipTransferSync(params: {
 
   // 4.5. Carry per-bot sidebar fold state before closing source windows or broadcasting ownership changes.
   const movedBots = collectMovedBotClaims(
-    prevClaimsByWindow,
-    prevClaimByItem,
+    rollback.prevClaimsByWindow,
+    rollback.prevClaimByItem,
     state.claimsByWindow,
     state.claimByItem,
     params.reason

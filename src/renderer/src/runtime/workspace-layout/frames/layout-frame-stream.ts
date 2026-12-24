@@ -15,6 +15,12 @@ import {
 import { subscribeRuntimeLayout, type RuntimeLayoutStreamStatus } from './runtime-layout-client'
 import { framesDrawWorkspace } from './workspace-layout-frame-drawn-workspaces'
 
+export type FrameSyncStore = {
+  getState: () => AppState
+  setState: (patch: Partial<AppState>) => void
+  subscribe: (listener: (state: AppState) => void) => () => void
+}
+
 /** Whose layout stream a sync shows, and which of the window's workspaces it draws. */
 export type LayoutFrameSource = {
   target: RuntimeClientTarget

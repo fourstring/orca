@@ -1,4 +1,6 @@
+import { parseExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { WindowOwnershipSnapshot } from '../../../../shared/window-ownership/window-claims'
+import { getExecutionHostIdFromWorktreeHostIdentity } from '../../../../shared/worktree/host-qualified-identity'
 import {
   isWorkspaceKey,
   worktreeWorkspaceKey,
@@ -7,6 +9,11 @@ import {
 import { collectLeafIds } from '../../../../shared/workspace-layout/terminal-topology/terminal-pane-layout-tree'
 import type { WorkspaceSessionState } from '../../../../shared/workspace-session/workspace-session-state-types'
 import type { AppState } from '@/store/types'
+import {
+  isFrameDrawnServerWorkspace,
+  isPureClientPartitionFrozenHost
+} from '../web-session-tabs-sync/frame-drawn/frame-drawn-server-workspace-set'
+import { layoutFrameWorkspace } from '../workspace-layout/frames/layout-frame-workspaces'
 import type { MovedInRuntimeWorkspace } from './window-ownership-move-in-detection'
 
 type RehydrationStore = {
@@ -238,7 +245,30 @@ export function applyMovedInSessionRehydration(params: {
   const { store, isRuntimePartition, snapshot, entries, stillOwned, session } = params
   const state = store.getState()
   if (isRuntimePartition) {
-    hydrateScopedWorkspaces(state, stillOwned, session)
+    const stillOwnedSet = new Set(stillOwned)
+    const pureClientSkipped = new Set<string>()
+    for (const entry of entries) {
+      if (!stillOwnedSet.has(entry.workspaceKey)) {
+        continue
+      }
+      const hostId = getExecutionHostIdFromWorktreeHostIdentity(entry.identity)
+      const parsedHost = hostId ? parseExecutionHostId(hostId) : null
+      if (
+        hostId &&
+        parsedHost?.kind === 'runtime' &&
+        (isPureClientPartitionFrozenHost(hostId) ||
+          isFrameDrawnServerWorkspace(parsedHost.environmentId, entry.workspaceKey))
+      ) {
+        pureClientSkipped.add(entry.workspaceKey)
+      }
+    }
+    const legacyOnly =
+      pureClientSkipped.size > 0
+        ? stillOwned.filter((ws) => !pureClientSkipped.has(ws))
+        : stillOwned
+    if (legacyOnly.length > 0) {
+      hydrateScopedWorkspaces(state, legacyOnly, session)
+    }
     return
   }
   // On main-owned partitions (local/ssh), layout frames own structure and live PTYs. Only run
@@ -255,7 +285,23 @@ export function applyMovedInSessionRehydration(params: {
     const hasLivePty = (state.tabsByWorktree[ws] ?? []).some(
       (tab) => (state.ptyIdsByTabId[tab.id]?.length ?? 0) > 0
     )
-    if (ws === state.activeWorktreeId || splitWorkspaceKeys.has(ws) || hasLivePty) {
+    const hasFrameOrEditorState =
+      layoutFrameWorkspace(ws) !== undefined ||
+      (state.unifiedTabsByWorktree?.[ws]?.length ?? 0) > 0 ||
+      (state.openFiles ?? []).some(
+        (file) =>
+          file.worktreeId === ws &&
+          (file.isDirty ||
+            file.mode !== 'edit' ||
+            file.id in (state.editorDrafts ?? {}) ||
+            file.id in (state.frameEditorDraftsByFileId ?? {}))
+      )
+    if (
+      ws === state.activeWorktreeId ||
+      splitWorkspaceKeys.has(ws) ||
+      hasLivePty ||
+      hasFrameOrEditorState
+    ) {
       activeOrLiveOrSplit.push(ws)
     } else {
       unvisitedNonSplit.push(ws)

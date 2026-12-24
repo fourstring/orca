@@ -1,9 +1,11 @@
 /** App owns the close subscription even without Terminal mounted (#5144); run unsaved-work guards, then rich confirmation or the landing-page fallback. */
 
 import { showShutdownCheckpointFailureToast } from '@/app-shell/shutdown/shutdown-checkpoint-failure-toast'
+import { canCloseWithIsolatedDrafts } from '@/runtime/workspace-layout/frames/editor-draft-quarantine'
 import {
   formatShutdownCheckpointFailureReason,
   ORCA_RENDERER_SHUTDOWN_CHECKPOINT_ABORTED_EVENT,
+  ORCA_RENDERER_UNLOAD_PREVENTED_EVENT,
   publishShutdownCheckpointFailureReason
 } from '../../../../shared/app-lifecycle/shutdown/renderer-shutdown-events'
 
@@ -32,7 +34,12 @@ export async function prepareWindowCloseCheckpoint(): Promise<boolean | null> {
   }
   pendingCloseCheckpoint = stageWindowCloseCheckpoint()
   try {
-    return await pendingCloseCheckpoint
+    const accepted = await pendingCloseCheckpoint
+    if (accepted && !canCloseWithIsolatedDrafts()) {
+      window.dispatchEvent(new Event(ORCA_RENDERER_UNLOAD_PREVENTED_EVENT))
+      return false
+    }
+    return accepted
   } finally {
     pendingCloseCheckpoint = null
   }

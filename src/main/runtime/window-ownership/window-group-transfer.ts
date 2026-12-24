@@ -2,12 +2,9 @@
 
 import { randomUUID } from 'node:crypto'
 import type { ExecutionHostId } from '../../../shared/execution-host/execution-host'
-import { assignWindowClaim } from '../../../shared/window-ownership/window-claim-mutations'
 import {
   isTabWindowClaims,
   workspaceIdentityOf,
-  type GroupWindowClaim,
-  type WindowClaims,
   type WorkspaceIdentity
 } from '../../../shared/window-ownership/window-claims'
 import { tabsPoppedOutWith } from '../../../shared/window-ownership/window-group-layout-moves'
@@ -19,24 +16,28 @@ import type {
 import {
   finishHeld,
   groupClaim,
-  noClaimChange,
   ownerOfWorkspace,
   quiesceTabs,
   reportQuiesceTabsFailure,
-  runCommit,
   type Committed,
-  type GroupTransferContext,
-  type HeldInput
+  type GroupTransferContext
 } from './window-group-commit'
 import { groupOfTab, ownerOfTab } from './window-group-ownership'
-import { joinGroup, moveIntoTabWindow } from './window-group-join'
+import { moveIntoTabWindow } from './window-group-join'
+import { popOut } from './window-group-pop-out'
 import { moveBack } from './window-group-release'
+import { settlementOf } from './window-group-atomic-moves'
+import { waitWithAbortSignal } from './window-explicit-file-open-published'
 
 export type TabsMoveParams = {
   readonly hostId: ExecutionHostId
   readonly workspaceKey: string
   readonly tabIds: readonly string[]
   readonly target: ClaimTarget
+  readonly targetGroupId?: string
+  readonly skipFocus?: boolean
+  readonly budgetMs?: number
+  readonly signal?: AbortSignal
   readonly opts: ClaimOptions
 }
 
@@ -46,7 +47,7 @@ export async function executeTabsMove(
   params: TabsMoveParams
 ): Promise<ClaimResult> {
   const { state, ports } = ctx
-  const { hostId, workspaceKey, opts } = params
+  const { hostId, workspaceKey, targetGroupId, opts } = params
   const ws = workspaceIdentityOf(hostId, workspaceKey)
   const layout = ports.layout.readWorkspace?.(ws)
   if (
@@ -74,8 +75,8 @@ export async function executeTabsMove(
   if (targetKey !== null && targetKey !== owner && !intoTabWindow) {
     return { ok: false, code: 'invalid_target' }
   }
-  if (state.isTransferring(ws)) {
-    return { ok: false, code: 'busy' }
+  if (state.isTransferring(ws) || params.signal?.aborted) {
+    return { ok: false, code: state.isTransferring(ws) ? 'busy' : 'commit_failed' }
   }
   // W16: archived workspaces are not claim targets; moving tabs back to their owner stays allowed.
   if (targetKey !== owner) {
@@ -84,16 +85,17 @@ export async function executeTabsMove(
       return { ok: false, code: 'workspace_archived' }
     }
   }
-  const tabIds = [...new Set(params.tabIds.flatMap((tabId) => tabsPoppedOutWith(layout, tabId)))]
+  const tabIds = [
+    ...new Set(params.tabIds.flatMap((tabId) => tabsPoppedOutWith(layout, tabId, hostId)))
+  ]
   // B7: a bot's locked Home tab stays in the home's window; moving back to its owner stays allowed.
   if (targetKey !== owner && ports.catalog.isBotHomeTab) {
     const tabById = new Map(layout.tabs.map((tab) => [tab.id, tab]))
-    if (
-      tabIds.some((tabId) => {
-        const tab = tabById.get(tabId)
-        return tab !== undefined && ports.catalog.isBotHomeTab!(hostId, workspaceKey, tab)
-      })
-    ) {
+    const locked = tabIds.some((id) => {
+      const tab = tabById.get(id)
+      return tab !== undefined && ports.catalog.isBotHomeTab!(hostId, workspaceKey, tab)
+    })
+    if (locked) {
       return { ok: false, code: 'invalid_target' }
     }
   }
@@ -103,22 +105,30 @@ export async function executeTabsMove(
   try {
     if (targetKey === null) {
       const anchor = groupOfTab(layout, tabIds[0]!)!
-      const opened = await Promise.resolve(
-        ports.windows.openWindow({
-          kind: 'tab',
-          windowKey,
-          primaryClaim: groupClaim(hostId, workspaceKey, anchor),
-          ...(opts.dropPoint ? { dropPoint: opts.dropPoint } : {}),
-          ...(opts.bounds !== undefined ? { bounds: opts.bounds } : {})
-        })
+      createdWindow = Boolean(
+        await Promise.resolve(
+          ports.windows.openWindow({
+            kind: 'tab',
+            windowKey,
+            primaryClaim: groupClaim(hostId, workspaceKey, anchor),
+            ...(opts.dropPoint ? { dropPoint: opts.dropPoint } : {}),
+            ...(opts.bounds !== undefined ? { bounds: opts.bounds } : {})
+          })
+        )
       )
-      if (!opened) {
-        return { ok: false, code: 'target_failed' }
+      if (!createdWindow || params.signal?.aborted) {
+        return failMove(ctx, windowKey, createdWindow, 'target_failed')
       }
-      createdWindow = true
     }
     if (!ports.windows.isReady(windowKey)) {
-      const ready = await ports.windows.waitUntilReady(windowKey, ctx.targetReadyTimeoutMs)
+      const waitMs = Math.min(
+        ctx.targetReadyTimeoutMs,
+        Math.max(1, params.budgetMs ?? ctx.targetReadyTimeoutMs)
+      )
+      const ready = await waitWithAbortSignal(
+        () => ports.windows.waitUntilReady(windowKey, waitMs),
+        params.signal
+      )
       if (!ready) {
         return failMove(ctx, windowKey, createdWindow, 'target_failed')
       }
@@ -134,15 +144,15 @@ export async function executeTabsMove(
         : failMove(ctx, windowKey, createdWindow, 'commit_failed')
     }
     const held = await quiesceTabs(ctx, ws, quiescing, new Set([windowKey]))
-    if (held.failedSources.length > 0) {
+    if (held.failedSources.length > 0 || params.signal?.aborted) {
       finishHeld(ctx, held, held.transfers, false)
-      reportQuiesceTabsFailure(ctx, ws, windowKey, held.transfers, held.failedSources)
+      if (held.failedSources.length > 0) {
+        reportQuiesceTabsFailure(ctx, ws, windowKey, held.transfers, held.failedSources)
+      }
       return failMove(ctx, windowKey, createdWindow, 'commit_failed')
     }
-    let committed: Committed | { ok: false; code: 'workspace_archived' } = {
-      ok: false,
-      code: 'commit_failed'
-    }
+    let committed: Committed | { ok: false; code: 'workspace_archived'; unconfirmed?: true }
+    committed = { ok: false, code: 'commit_failed' }
     // The receiver of a move back is the workspace's owner now, which may have changed during quiesce.
     let receiver = windowKey
     try {
@@ -154,9 +164,9 @@ export async function executeTabsMove(
           if (row.exists && row.isArchived) {
             committed = { ok: false, code: 'workspace_archived' }
           } else if (targetKey === null) {
-            committed = await popOut(ctx, ws, hostId, workspaceKey, moving, windowKey, held)
+            committed = await popOut(ctx, ws, params, moving, windowKey, held)
           } else {
-            committed = await moveIntoTabWindow(ctx, ws, moving, windowKey, held)
+            committed = await moveIntoTabWindow(ctx, ws, moving, windowKey, held, targetGroupId)
           }
         } else {
           receiver = ownerOfWorkspace(state, ws)
@@ -164,12 +174,12 @@ export async function executeTabsMove(
         }
       }
     } finally {
-      finishHeld(ctx, held, held.transfers, committed.ok)
+      finishHeld(ctx, held, held.transfers, settlementOf(committed))
     }
     if (!committed.ok) {
-      return failMove(ctx, windowKey, createdWindow, committed.code)
+      return failMove(ctx, windowKey, createdWindow, committed.code, committed.unconfirmed === true)
     }
-    if (!state.frozenForQuit && state.claimsByWindow.has(receiver)) {
+    if (!params.skipFocus && !state.frozenForQuit && state.claimsByWindow.has(receiver)) {
       ports.windows.focusWindow(receiver, opts.cause === 'user' ? 'focus' : 'show-inactive')
     }
     return { ok: true, windowKey: receiver }
@@ -178,12 +188,11 @@ export async function executeTabsMove(
   }
 }
 
-/** The tabs of `tabIds` still in the workspace's layout. */
 function present(
   ports: GroupTransferContext['ports'],
   ws: WorkspaceIdentity,
   tabIds: readonly string[]
-): string[] {
+) {
   const layout = ports.layout.readWorkspace?.(ws)
   return layout ? tabIds.filter((tabId) => groupOfTab(layout, tabId) !== undefined) : []
 }
@@ -193,87 +202,11 @@ function failMove(
   ctx: GroupTransferContext,
   windowKey: string,
   createdWindow: boolean,
-  code: 'commit_failed' | 'target_failed' | 'workspace_archived'
-): ClaimResult {
-  if (createdWindow && !ctx.state.claimsByWindow.has(windowKey)) {
+  code: 'commit_failed' | 'target_failed' | 'workspace_archived',
+  unconfirmed = false
+): ClaimResult & { readonly unconfirmed?: true } {
+  if (!unconfirmed && createdWindow && !ctx.state.claimsByWindow.has(windowKey)) {
     ctx.ports.windows.destroyWindow(windowKey)
   }
-  return { ok: false, code }
-}
-
-/** §6.1: a whole group is claimed as it is; a tab sharing its strip is split off beside it first. */
-async function popOut(
-  ctx: GroupTransferContext,
-  ws: WorkspaceIdentity,
-  hostId: ExecutionHostId,
-  workspaceKey: string,
-  tabIds: readonly string[],
-  windowKey: string,
-  held: HeldInput
-): Promise<Committed> {
-  const layout = ctx.ports.layout.readWorkspace?.(ws)
-  const first = tabIds[0]!
-  const sourceId = layout ? groupOfTab(layout, first) : undefined
-  const source = layout?.groups.find((group) => group.id === sourceId)
-  if (!layout || !source) {
-    return { ok: false, code: 'commit_failed' }
-  }
-  const targetView = (groupId: string) => ({
-    windowKey,
-    view: {
-      activeWorkspace: { hostId, workspaceKey },
-      activeRepoId: null,
-      split: {
-        activeGroupId: groupId,
-        activeTabId: first,
-        activeTabType: null,
-        activeFileId: null,
-        activeBrowserTabId: null
-      }
-    }
-  })
-  const assign =
-    (groupId: string, returnTo?: GroupWindowClaim['returnTo']) =>
-    (current: readonly WindowClaims[]) =>
-      assignWindowClaim(current, windowKey, groupClaim(hostId, workspaceKey, groupId, returnTo))
-  let groupId: string | undefined
-  if (source.tabOrder.every((id) => tabIds.includes(id))) {
-    groupId = source.id
-    const claimed = await runCommit(ctx, ws, null, assign(source.id), held, 'claim', {
-      targetView: () => targetView(source.id),
-      liveTarget: windowKey
-    })
-    if (!claimed.ok) {
-      return claimed
-    }
-  } else {
-    const remaining = source.tabOrder.filter((id) => !tabIds.includes(id))
-    const after = source.tabOrder.slice(source.tabOrder.indexOf(first) + 1)
-    const returnTo = {
-      groupId: source.id,
-      beforeTabId: after.find((id) => remaining.includes(id)) ?? null
-    }
-    const split = await runCommit(
-      ctx,
-      ws,
-      {
-        type: 'splitGroup',
-        workspace: workspaceKey,
-        tabId: first,
-        besideGroupId: source.id,
-        direction: 'right'
-      },
-      (current, result) => {
-        groupId = result?.groupId
-        return groupId ? assign(groupId, returnTo)(current) : noClaimChange(current)
-      },
-      held,
-      'claim',
-      { targetView: () => (groupId ? targetView(groupId) : undefined), liveTarget: windowKey }
-    )
-    if (!split.ok || !groupId) {
-      return split.ok ? { ok: false, code: 'commit_failed' } : split
-    }
-  }
-  return joinGroup(ctx, ws, workspaceKey, groupId, tabIds, held, windowKey)
+  return { ok: false, code, ...(unconfirmed ? { unconfirmed: true as const } : {}) }
 }

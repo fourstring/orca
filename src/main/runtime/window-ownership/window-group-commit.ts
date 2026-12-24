@@ -10,13 +10,13 @@ import {
   type WorkspaceIdentity
 } from '../../../shared/window-ownership/window-claims'
 import type { TransferReason } from '../../../shared/window-ownership/window-ownership-contracts'
-import { EDITOR_KINDS } from '../../../shared/workspace-layout/editor-tabs/workspace-layout-workspace-move'
 import type { LayoutClientVisibility } from '../../../shared/workspace-layout/client-views/workspace-layout-client-visibility'
 import type {
   LayoutApplyReply,
   LayoutCommandResult
 } from '../../../shared/workspace-layout/workspace-layout-command-types'
 import type { WorkspaceLayout } from '../../../shared/workspace-layout/workspace-layout-model'
+import type { EditorTabFold } from '../../../shared/workspace-layout/workspace-layout-move-types'
 import { commitOwnershipTransferSync } from './window-ownership-commit'
 import { pruneMissingGroupClaims } from './window-group-ownership'
 import type { WindowLayoutCommand } from '../terminal/layout/runtime-layout-apply'
@@ -35,7 +35,27 @@ export {
 /** A command main applies inside a group commit; renames never move a tab. */
 export type GroupLayoutCommand = Exclude<WindowLayoutCommand, { type: 'renameTabs' }>
 
-export type Committed = { ok: true } | { ok: false; code: 'commit_failed' | 'target_failed' }
+const unconfirmedApplyReplies = new WeakMap<object, (() => void) | undefined>()
+
+/** Mark a failed LayoutApplyReply as unconfirmed without adding enumerable properties to the wire shape. */
+export function tagUnconfirmedApplyReply<T extends LayoutApplyReply>(
+  reply: T,
+  afterRetention?: () => void
+): T {
+  unconfirmedApplyReplies.set(reply, afterRetention)
+  return reply
+}
+
+export function isUnconfirmedApplyReply(reply: LayoutApplyReply | undefined): boolean {
+  return Boolean(
+    reply &&
+    (unconfirmedApplyReplies.has(reply) || ('unconfirmed' in reply && reply.unconfirmed === true))
+  )
+}
+
+export type Committed =
+  | { ok: true }
+  | { ok: false; code: 'commit_failed' | 'target_failed'; readonly unconfirmed?: true }
 
 export type CommitExtra = {
   /** The sender's share when a client's command runs as a transfer (S6/S7). */
@@ -93,7 +113,7 @@ function commitGroups(
   mutate: (current: readonly WindowClaims[]) => WindowClaimMutationResult,
   held: HeldInput,
   reason: TransferReason,
-  extra: CommitExtra & { insideLayoutWrite: boolean }
+  extra: CommitExtra & { insideLayoutWrite: boolean; editorFolds?: readonly EditorTabFold[] }
 ): Committed {
   const { state, ports } = ctx
   const previousRead = state.readWorkspace
@@ -123,6 +143,8 @@ function commitGroups(
       },
       heldInputByPty: held.byPty,
       deliveredHeldPtys: held.delivered,
+      draftTransferIds: held.transfers?.map((transfer) => transfer.transferId),
+      draftFolds: extra.editorFolds && { workspace: ws, folds: extra.editorFolds },
       reason,
       insideLayoutWrite: extra.insideLayoutWrite,
       forceHolderSync: [ws],
@@ -172,8 +194,22 @@ export async function runCommit(
   const reply = await apply(
     ws,
     command,
-    // Layout, claims and holders change together: a failed commit vetoes the write.
+    // A local write can be vetoed. A paired server may already have committed.
     (result, written) => {
+      if (command.type === 'moveTabs' && command.editorFolds) {
+        const target = written?.groups.find((group) => group.id === command.toGroupId)
+        if (
+          !target ||
+          command.moves.some((move) => !target.tabOrder.includes(move.tabId)) ||
+          command.editorFolds.some(
+            (fold) =>
+              !target.tabOrder.includes(fold.survivorTabId) ||
+              written?.tabs.some((tab) => tab.id === fold.tabId)
+          )
+        ) {
+          return false
+        }
+      }
       committed = commitGroups(
         ctx,
         ws,
@@ -183,6 +219,7 @@ export async function runCommit(
         reason,
         {
           ...extra,
+          editorFolds: command.type === 'moveTabs' ? command.editorFolds : undefined,
           insideLayoutWrite: true
         }
       )
@@ -191,9 +228,33 @@ export async function runCommit(
     extra.visibility
   )
   if (!reply.ok) {
-    return { ok: false, code: committed?.ok === false ? committed.code : 'commit_failed', reply }
+    const reconcile = unconfirmedApplyReplies.get(reply)
+    if (reconcile && command.type === 'moveTabs') {
+      const publishIfLive = () => {
+        const owner =
+          ctx.state.appliedGroups.get(ws)?.get(command.toGroupId) ?? ownerOfWorkspace(ctx.state, ws)
+        // A dead group's release will re-evaluate its owner before publishing it.
+        if (!ctx.state.closingWindows.has(owner) && ctx.ports.windows.isLive(owner)) {
+          reconcile()
+        }
+      }
+      if (held.transfers?.length) {
+        held.afterRetention = publishIfLive
+      } else {
+        publishIfLive()
+      }
+    }
+    return {
+      ok: false,
+      code: committed?.ok === false ? committed.code : 'commit_failed',
+      ...(isUnconfirmedApplyReply(reply) ? { unconfirmed: true as const } : {}),
+      reply
+    }
   }
   const result = reply.result
+  if (!committed && command.type === 'moveTabs' && command.editorFolds) {
+    return { ok: false, code: 'commit_failed', unconfirmed: true, reply }
+  }
   // A write that changed nothing publishes no frame, so the commit runs (and publishes) on its own.
   committed ??= commitGroups(
     ctx,
@@ -232,32 +293,5 @@ export function moveSteps(tabIds: readonly string[], afterTabId?: string | null)
     return after === undefined
       ? { tabId, index: Number.MAX_SAFE_INTEGER }
       : { tabId, index: Number.MAX_SAFE_INTEGER, afterTabId: after }
-  })
-}
-
-/** A group shows one tab per file and kind; such a tab cannot join it and stays where it is. */
-export function joinable(
-  layout: WorkspaceLayout,
-  groupId: string,
-  tabIds: readonly string[]
-): string[] {
-  const shown = new Set<string>()
-  for (const id of layout.groups.find((group) => group.id === groupId)?.tabOrder ?? []) {
-    const tab = layout.tabs.find((candidate) => candidate.id === id)
-    if (tab && EDITOR_KINDS.has(tab.kind)) {
-      shown.add(`${tab.kind}\0${tab.entityId}`)
-    }
-  }
-  return tabIds.filter((id) => {
-    const tab = layout.tabs.find((candidate) => candidate.id === id)
-    if (!tab || !EDITOR_KINDS.has(tab.kind)) {
-      return true
-    }
-    const key = `${tab.kind}\0${tab.entityId}`
-    if (shown.has(key)) {
-      return false
-    }
-    shown.add(key)
-    return true
   })
 }

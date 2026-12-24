@@ -27,6 +27,7 @@ import {
   type CatalogBotGroupRef
 } from './runtime-window-ownership-bot-catalog'
 import { WindowOwnershipService } from './window-ownership'
+import { wireRuntimeDraftHandoff } from './window-draft-handoff-runtime'
 import { RuntimeSplitWorkspaces } from './runtime-split-workspace-layout'
 import type { LayoutApplyReply } from '../../../shared/workspace-layout/workspace-layout-command-types'
 import type { BrowserOwnerWindowTarget } from '../browser/commands/browser-command-contracts'
@@ -98,6 +99,9 @@ export abstract class OrcaRuntimeWithWindowOwnership extends OrcaRuntimeWithClos
           this.getOwnershipLayoutStream().publishOwnerChange(workspaces)
           this.remoteServerLayouts.publishOwnerChange(workspaces)
         },
+        editorDrafts: wireRuntimeDraftHandoff(this, this.getOwnershipLayoutStream(), {
+          getWorkspaceSession: (hostId) => this.store?.getWorkspaceSession?.(hostId)
+        }),
         reportedEditorFiles: (key, id) => this.windowPublishers.views.editorFilesForWindow(key, id),
         isOutdatedHost: this.remoteServerLayouts.isOutdatedHost,
         ...this.splitWorkspaces.layoutPort()
