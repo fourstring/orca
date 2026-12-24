@@ -282,6 +282,7 @@ export function createLspRuntimeClient(options: LspRuntimeClientOptions = {}): L
       peekClientStaleSaveSupport(route, options.supportsStaleSaveVersion),
     supportsPerServerDocumentSync: perServerCap.peek,
     supportsPersistentControlLeases: (route) => peekRouteSupportsPersistentControlLeases(route),
+    isHostRecovering: (route) => recoveryCoordinator.isHostRecovering(route),
     dispose: () =>
       disposeRuntimeClientResources({
         ...sharedSyncDeps,

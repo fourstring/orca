@@ -242,7 +242,8 @@ export function attachDiffSnapshotModelToLsp(
       ...(isSibling
         ? {
             getLeaseGeneration: () => publisher?.leaseGeneration,
-            getSyncedVersion: () => shadowVersion
+            getSyncedVersion: () => shadowVersion,
+            isInitialOpenPending: () => publisher?.isInitialPublishPending() === true
           }
         : {})
     }

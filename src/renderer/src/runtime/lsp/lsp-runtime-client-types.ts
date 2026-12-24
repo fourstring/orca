@@ -198,5 +198,7 @@ export type LspRuntimeClient = {
   supportsPerServerDocumentSync?: (route: HostRoute) => boolean | null
   /** Cached verdict for whether `route` keeps persistent shared control leases (`false` on legacy one-shot hosts). */
   supportsPersistentControlLeases?: (route: HostRoute) => boolean | null
+  /** True while `route` is disconnected or replaying tracked documents during host recovery. */
+  isHostRecovering?: (route: HostRoute) => boolean
   dispose: () => void
 }

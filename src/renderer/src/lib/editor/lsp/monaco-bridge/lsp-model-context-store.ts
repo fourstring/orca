@@ -27,6 +27,10 @@ export type LspModelContext = {
   modelUri?: string
   documentUri: string
   isShadowDocument?: boolean
+  /** True when the projection opens its LSP document lazily inside `beforeDispatchRequest`. */
+  opensDocumentOnDemand?: boolean
+  /** True while an on-demand projection's initial open sync is still in flight. */
+  isInitialOpenPending?: () => boolean
   /** Shared version lookup for H2 Mode A multi-view document sync arbitration. */
   getSyncedVersion?: () => number
   getLeaseGeneration?: () => number | undefined

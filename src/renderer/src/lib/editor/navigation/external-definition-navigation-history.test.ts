@@ -24,7 +24,8 @@ import {
   createFakeLspClient,
   createFakeMonacoHarness,
   createFakeMonacoModel,
-  makeFakeMonacoUri
+  makeFakeMonacoUri,
+  makeTestLspSession
 } from '../lsp/monaco-bridge/monaco-lsp-bridge-test-harness'
 import { lookupExternalDefinitionAllowance } from '../lsp/workbench/lsp-target-file-locator'
 import { createOrcaCodeEditorOpener } from '../lsp/workbench/orca-code-editor-opener'
@@ -640,6 +641,19 @@ describe('External read-only LSP definition navigation history (#22)', () => {
         }
       ]
     }))
+    fakeClient.setSessions([makeTestLspSession('clangd', ['c'], { definitionProvider: true })])
+    fakeClient.client.trackOpenDocument(routeA, {
+      filePath: '/repo/main.c',
+      languageId: 'c',
+      documentUri: 'file:///repo/main.c',
+      version: 1
+    })
+    fakeClient.client.trackOpenDocument(routeB, {
+      filePath: '/repo/main.c',
+      languageId: 'c',
+      documentUri: 'file:///repo/main.c',
+      version: 1
+    })
     const deps = {
       monaco: harness.monaco,
       client: fakeClient.client,
@@ -649,92 +663,106 @@ describe('External read-only LSP definition navigation history (#22)', () => {
       getWorkspaceEditApplier: () => null
     }
 
-    // 1. Resolve same SDK path on runtime A, then runtime B -> neither overwrites the other.
-    await dispatchLspDocumentRequest(
-      deps,
-      {
-        route: routeA,
-        worktree: '/repo',
-        filePath: '/repo/main.c',
-        languageId: 'c',
-        documentUri: 'file:///repo/main.c'
-      },
-      'textDocument/definition',
-      {},
-      createFakeCancellationToken().token
-    )
-    activeToken = 'tok-runtime-b'
-    await dispatchLspDocumentRequest(
-      deps,
-      {
-        route: routeB,
-        worktree: '/repo',
-        filePath: '/repo/main.c',
-        languageId: 'c',
-        documentUri: 'file:///repo/main.c'
-      },
-      'textDocument/definition',
-      {},
-      createFakeCancellationToken().token
-    )
+    try {
+      // 1. Resolve same SDK path on runtime A, then runtime B -> neither overwrites the other.
+      expect(
+        await dispatchLspDocumentRequest(
+          deps,
+          {
+            route: routeA,
+            worktree: '/repo',
+            filePath: '/repo/main.c',
+            languageId: 'c',
+            documentUri: 'file:///repo/main.c'
+          },
+          'textDocument/definition',
+          {},
+          createFakeCancellationToken().token
+        )
+      ).toHaveLength(1)
+      activeToken = 'tok-runtime-b'
+      expect(
+        await dispatchLspDocumentRequest(
+          deps,
+          {
+            route: routeB,
+            worktree: '/repo',
+            filePath: '/repo/main.c',
+            languageId: 'c',
+            documentUri: 'file:///repo/main.c'
+          },
+          'textDocument/definition',
+          {},
+          createFakeCancellationToken().token
+        )
+      ).toHaveLength(1)
 
-    expect(lookupExternalDefinitionAllowance(cache, routeA, SDK_PATH)?.token).toBe('tok-runtime-a')
-    expect(lookupExternalDefinitionAllowance(cache, routeB, SDK_PATH)?.token).toBe('tok-runtime-b')
-    expect(lookupExternalDefinitionAllowance(cache, LOCAL_LSP_HOST_ROUTE, SDK_PATH)).toBeNull()
+      expect(lookupExternalDefinitionAllowance(cache, routeA, SDK_PATH)?.token).toBe(
+        'tok-runtime-a'
+      )
+      expect(lookupExternalDefinitionAllowance(cache, routeB, SDK_PATH)?.token).toBe(
+        'tok-runtime-b'
+      )
+      expect(lookupExternalDefinitionAllowance(cache, LOCAL_LSP_HOST_ROUTE, SDK_PATH)).toBeNull()
 
-    // 2. Back/Close/Forward on runtime A replays A's token (never B's).
-    const revealSpy = vi.fn()
-    const openedArgs: Partial<OpenFile>[] = []
-    const remoteState = stubAs<AppState>({
-      ...mockStore.state!,
-      openFiles: [],
-      openFile: vi.fn((file: Partial<OpenFile> & { filePath: string }) => {
-        openedArgs.push(file)
-        return file.filePath
-      }),
-      setPendingEditorReveal: revealSpy
-    })
-    expect(
-      restoreCrossFileNavigationTarget(remoteState, {
-        worktreeId: 'wt-a',
-        filePath: SDK_PATH,
-        relativePath: SDK_PATH,
-        runtimeEnvironmentId: 'env-a',
-        line: 5,
-        column: 1,
-        mode: 'edit',
-        externalSource: 'lsp-definition',
-        executionHostId: LOCAL_EXECUTION_HOST_ID,
-        runtimePairingRevision: 10
+      // 2. Back/Close/Forward on runtime A replays A's token (never B's).
+      const revealSpy = vi.fn()
+      const openedArgs: Partial<OpenFile>[] = []
+      const remoteState = stubAs<AppState>({
+        ...mockStore.state!,
+        openFiles: [],
+        openFile: vi.fn((file: Partial<OpenFile> & { filePath: string }) => {
+          openedArgs.push(file)
+          return file.filePath
+        }),
+        setPendingEditorReveal: revealSpy
       })
-    ).toBe(true)
-    expect(openedArgs.at(-1)).toMatchObject({
-      filePath: SDK_PATH,
-      runtimeEnvironmentId: 'env-a',
-      readOnly: true,
-      lspExternalDefinitionToken: 'tok-runtime-a'
-    })
-
-    // 3. Re-pairing runtime A invalidates A's old grant while leaving runtime B intact.
-    replaceRuntimeEnvironmentRevisions([
-      { id: 'env-a', createdAt: 2, pairingRevision: 20 },
-      { id: 'env-b', createdAt: 1, pairingRevision: 10 }
-    ])
-    expect(lookupExternalDefinitionAllowance(cache, routeA, SDK_PATH)).toBeNull()
-    expect(lookupExternalDefinitionAllowance(cache, routeB, SDK_PATH)?.token).toBe('tok-runtime-b')
-    expect(
-      restoreCrossFileNavigationTarget(remoteState, {
-        worktreeId: 'wt-a',
+      expect(
+        restoreCrossFileNavigationTarget(remoteState, {
+          worktreeId: 'wt-a',
+          filePath: SDK_PATH,
+          relativePath: SDK_PATH,
+          runtimeEnvironmentId: 'env-a',
+          line: 5,
+          column: 1,
+          mode: 'edit',
+          externalSource: 'lsp-definition',
+          executionHostId: LOCAL_EXECUTION_HOST_ID,
+          runtimePairingRevision: 10
+        })
+      ).toBe(true)
+      expect(openedArgs.at(-1)).toMatchObject({
         filePath: SDK_PATH,
-        relativePath: SDK_PATH,
         runtimeEnvironmentId: 'env-a',
-        line: 5,
-        column: 1,
-        mode: 'edit',
-        externalSource: 'lsp-definition',
-        executionHostId: LOCAL_EXECUTION_HOST_ID,
-        runtimePairingRevision: 10
+        readOnly: true,
+        lspExternalDefinitionToken: 'tok-runtime-a'
       })
-    ).toBe(false)
+
+      // 3. Re-pairing runtime A invalidates A's old grant while leaving runtime B intact.
+      replaceRuntimeEnvironmentRevisions([
+        { id: 'env-a', createdAt: 2, pairingRevision: 20 },
+        { id: 'env-b', createdAt: 1, pairingRevision: 10 }
+      ])
+      expect(lookupExternalDefinitionAllowance(cache, routeA, SDK_PATH)).toBeNull()
+      expect(lookupExternalDefinitionAllowance(cache, routeB, SDK_PATH)?.token).toBe(
+        'tok-runtime-b'
+      )
+      expect(
+        restoreCrossFileNavigationTarget(remoteState, {
+          worktreeId: 'wt-a',
+          filePath: SDK_PATH,
+          relativePath: SDK_PATH,
+          runtimeEnvironmentId: 'env-a',
+          line: 5,
+          column: 1,
+          mode: 'edit',
+          externalSource: 'lsp-definition',
+          executionHostId: LOCAL_EXECUTION_HOST_ID,
+          runtimePairingRevision: 10
+        })
+      ).toBe(false)
+    } finally {
+      fakeClient.client.dispose()
+    }
   })
 })

@@ -20,13 +20,31 @@ const FALLBACK_CAPABILITY_TO_LSP_METHOD: Record<LspTreeSitterFallbackCapability,
   documentHighlight: 'textDocument/documentHighlight'
 }
 
+function isHostRecoveringForRoute(
+  client: LspRuntimeClient,
+  route: LspModelContext['route']
+): boolean {
+  return (
+    client.isHostRecovering?.(route) === true ||
+    client
+      .getTrackedOpenDocuments(route)
+      .some((doc) => client.getDocumentSyncSnapshot(route, doc.documentUri)?.hostRecovering)
+  )
+}
+
 export function hasReadyLspFallbackCapability(params: {
   client: LspRuntimeClient
   context: LspModelContext | null
   capability: LspTreeSitterFallbackCapability
 }): boolean {
   const { client, context, capability } = params
-  if (!context || (context.isModelContentSynced && !context.isModelContentSynced())) {
+  if (
+    !context ||
+    context.requestSignal?.aborted ||
+    context.isCurrentProjection?.() === false ||
+    client.supportsPersistentControlLeases?.(context.route) === false ||
+    (context.isModelContentSynced && !context.isModelContentSynced())
+  ) {
     return false
   }
   const method = FALLBACK_CAPABILITY_TO_LSP_METHOD[capability]
@@ -37,26 +55,47 @@ export function hasReadyLspFallbackCapability(params: {
   } else if (context.isShadowDocument && capability === 'documentSymbol') {
     return false
   }
+  const scopedSessions = client.getSessionsForScope({
+    route: context.route,
+    filePath: context.filePath,
+    skipProjectRootContainment: context.isShadowDocument,
+    languageId: context.languageId
+  })
   const snapshot = currentDocumentSnapshot(client, context)
   if (!snapshot) {
+    // Mode B shadow siblings open lazily on first interactive LSP dispatch (and reopen after TTL close).
+    if (
+      context.opensDocumentOnDemand &&
+      context.getLeaseGeneration?.() === undefined &&
+      client.getOpenDocumentGeneration(context.route, context.documentUri) === undefined &&
+      !isHostRecoveringForRoute(client, context.route)
+    ) {
+      return hasLiveLspCapabilityForDocument(
+        scopedSessions,
+        context.languageId,
+        context.filePath,
+        capability
+      )
+    }
     return false
   }
-  const sessions = client
-    .getSessionsForScope({
-      route: context.route,
-      filePath: context.filePath,
-      skipProjectRootContainment: context.isShadowDocument,
-      languageId: context.languageId
-    })
-    .filter((session) =>
-      snapshot.servers.some(
-        (server) =>
-          server.synced &&
-          server.confirmedVersion === snapshot.targetVersion &&
-          server.sessionKey === session.sessionKey &&
-          (session.serviceGeneration ?? server.serviceGeneration) === server.serviceGeneration
-      )
+  if (context.opensDocumentOnDemand && context.isInitialOpenPending?.()) {
+    return hasLiveLspCapabilityForDocument(
+      scopedSessions,
+      context.languageId,
+      context.filePath,
+      capability
     )
+  }
+  const sessions = scopedSessions.filter((session) =>
+    snapshot.servers.some(
+      (server) =>
+        server.synced &&
+        server.confirmedVersion === snapshot.targetVersion &&
+        server.sessionKey === session.sessionKey &&
+        (session.serviceGeneration ?? server.serviceGeneration) === server.serviceGeneration
+    )
+  )
   return hasLiveLspCapabilityForDocument(sessions, context.languageId, context.filePath, capability)
 }
 

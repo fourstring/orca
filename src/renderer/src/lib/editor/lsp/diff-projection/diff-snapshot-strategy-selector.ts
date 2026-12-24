@@ -181,6 +181,7 @@ export function resolveDiffSnapshotModelContext(params: {
     documentUri: shadowUri,
     monacoLanguageId,
     isShadowDocument: true,
+    opensDocumentOnDemand: true,
     canServeMethod: admitsShadowMethod,
     resolveTargetUri: (lspUri) => sameTarget(lspUri, shadowUri),
     beforeDispatchRequest: (method, token) =>

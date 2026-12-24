@@ -41,6 +41,10 @@ export class LspDocumentPublisher {
     this.recovery?.controller.abort()
   }
 
+  isInitialPublishPending(): boolean {
+    return !this.everConfirmed && this.latest !== undefined && !this.latest.settled
+  }
+
   publish(params: Publication, getText: () => string): void {
     if (this.latest && (!this.everConfirmed || this.needsReplay || this.replayAttempts)) {
       this.observeConfirmation(

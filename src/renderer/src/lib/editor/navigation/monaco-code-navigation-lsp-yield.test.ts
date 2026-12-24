@@ -337,6 +337,7 @@ describe('LSP and zero-daemon tree-sitter navigation coexistence', () => {
     })
     setMonacoLspCapabilityRegistryForTesting(registry)
     registry.registerModelContext(FILE_URI, createLspContext())
+    fakeLsp.confirmDocument(FILE_PATH, 'typescript')
 
     disposeNavigation = installMonacoCodeNavigation(monaco)
     const model = createModel()
@@ -394,6 +395,7 @@ describe('LSP and zero-daemon tree-sitter navigation coexistence', () => {
     })
     setMonacoLspCapabilityRegistryForTesting(registry)
     registry.registerModelContext(FILE_URI, createLspContext())
+    fakeLsp.confirmDocument(FILE_PATH, 'typescript')
 
     disposeNavigation = installMonacoCodeNavigation(monaco)
     const model = createModel()
@@ -422,6 +424,16 @@ describe('LSP and zero-daemon tree-sitter navigation coexistence', () => {
     expect(Array.isArray(symbols) && symbols.length).toBe(1)
     expect(hover?.contents).toHaveLength(1)
     expect(Array.isArray(highlights) && highlights.length).toBe(2)
+
+    // Even with a ready capable session, an unsynced Mode A document keeps tree-sitter active until sync confirms.
+    fakeLsp.client.untrackOpenDocument(LOCAL_LSP_HOST_ROUTE, FILE_URI)
+    fakeLsp.setSessions([makeSession('ready', FULL_NAV_CAPABILITIES)])
+    const unsyncedDefs = await providers.definition!.provideDefinition(
+      model,
+      pos,
+      CANCELLATION_TOKEN
+    )
+    expect(Array.isArray(unsyncedDefs) && unsyncedDefs.length).toBe(1)
   })
 
   it('chains tree-sitter and LSP editor openers without double-opening workspace or external targets', async () => {
@@ -592,6 +604,22 @@ describe('LSP and zero-daemon tree-sitter navigation coexistence', () => {
     ).toHaveLength(1)
     expect(await providers.hover!.provideHover(shadowModel, pos, CANCELLATION_TOKEN)).not.toBeNull()
     expect(navigationMocks.resolveSymbolHoverPreview).toHaveBeenCalledTimes(1)
+
+    // While the route is recovering, an unopened shadow-sibling keeps tree-sitter fallback active instead of yielding.
+    fakeLsp.setSessions([
+      { ...makeSession('ready', FULL_NAV_CAPABILITIES), diffSnapshotStrategy: 'shadow-sibling' }
+    ])
+    let recovering = true
+    fakeLsp.client.isHostRecovering = () => recovering
+    const callSitePos = makeFakePosition(1, 33)
+    expect(
+      await providers.hover!.provideHover(shadowModel, callSitePos, CANCELLATION_TOKEN)
+    ).not.toBeNull()
+    expect(navigationMocks.resolveSymbolHoverPreview).toHaveBeenCalledTimes(2)
+    recovering = false
+    expect(
+      await providers.hover!.provideHover(shadowModel, callSitePos, CANCELLATION_TOKEN)
+    ).toBeNull()
 
     shadowAttachment.dispose()
     registry.dispose()
