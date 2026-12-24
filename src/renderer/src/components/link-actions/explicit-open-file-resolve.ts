@@ -3,25 +3,14 @@ import type { Translate } from '@/i18n/use-translate'
 import { isSshWorkspaceGrantRefusal } from '@/runtime/files/grants/runtime-terminal-artifact-grant'
 import { refuseStoppedWslHostFile } from '@/runtime/files/reads/runtime-file-wsl-host-open'
 import { runtimeTargetEnvironmentId } from '@/runtime/rpc/targets/runtime-client-target'
-import { serverLayoutApplyRoute } from '@/runtime/workspace-layout/server/server-layout-apply-routes'
 import { useAppStore } from '@/store/index'
-import {
-  getConnectionExecutionHostId,
-  parseExecutionHostId,
-  type ExecutionHostId
-} from '../../../../shared/execution-host/execution-host'
+import { getConnectionExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { detectLanguage } from '../../../../shared/editor-language/editor-language-detect'
 import {
   isPathOutsideAllowedDirectoriesError,
   isUncHostAccessCancelledError
 } from '../../../../shared/file-access/local-file-access'
-import type {
-  ExplicitOpenFileOrigin,
-  ExplicitOpenFilePosition,
-  ExplicitOpenFileResource,
-  ExplicitOpenWindowCandidate
-} from '../../../../shared/window-ownership/window-open-file'
-import type { WindowRequest } from '../../../../shared/window-ownership/window-request'
+import type { ExplicitOpenFileResource } from '../../../../shared/window-ownership/window-open-file'
 import { HostFileRefusal } from '@/components/terminal-pane/host-files/host-file-refusal'
 import { resolveLinkedFileEditorTarget } from '@/components/terminal-pane/host-files/terminal-file-editor-target'
 import {
@@ -33,7 +22,6 @@ import {
   isHostWorkspaceRoot,
   type HostWorkspaceFile
 } from '@/components/terminal-pane/host-files/terminal-host-workspace-file'
-import type { TerminalFileLinkActionDeps } from '@/components/terminal-pane/links/files/terminal-file-link-actions'
 import {
   reportTerminalFileOpenError,
   resolveOrStatTerminalFile,
@@ -44,104 +32,24 @@ import {
   resolveKnownWorktreeRootPathLink,
   terminalFileSourceHost
 } from '@/components/terminal-pane/links/files/terminal-worktree-path-link'
+import {
+  displayForExplicitOpenWorkspace,
+  refuseExplicitOpen,
+  type ExplicitOpenFileLinkSource,
+  type ResolveOutcome
+} from './explicit-open-file-direct'
 
-export type ExplicitOpenFileLinkSource = {
-  readonly filePath: string
-  readonly line: number | null
-  readonly column: number | null
-  readonly deps: TerminalFileLinkActionDeps
-}
+export {
+  displayForExplicitOpenWorkspace,
+  refuseExplicitOpen,
+  type ExplicitOpenFileLinkSource,
+  type ExplicitOpenFileMenuTargets,
+  type ExplicitOpenResolveRefusalCode,
+  type ResolveOutcome,
+  type ResolvedExplicitOpenFile
+} from './explicit-open-file-direct'
 
-export type ResolvedExplicitOpenFile = {
-  readonly origin: ExplicitOpenFileOrigin
-  readonly display: WindowRequest['display']
-  readonly file: ExplicitOpenFileResource
-  readonly position?: ExplicitOpenFilePosition
-}
-
-export type ExplicitOpenFileMenuTargets = {
-  readonly resolved: ResolvedExplicitOpenFile
-  readonly windows: readonly ExplicitOpenWindowCandidate[]
-  readonly hasMultipleLiveWindows: boolean
-  readonly canOpenNewWindow: boolean
-}
-
-function displayForWorkspace(
-  hostId: ExecutionHostId,
-  workspaceKey: string,
-  fallbackWorkspaceKey?: string
-): WindowRequest['display'] | null {
-  const parsed = parseExecutionHostId(hostId)
-  if (!parsed) {
-    return null
-  }
-  if (parsed.kind !== 'runtime') {
-    return { hostId, workspaceKey }
-  }
-  const server =
-    serverLayoutApplyRoute(parsed.environmentId, workspaceKey)?.editorServer ??
-    (fallbackWorkspaceKey
-      ? serverLayoutApplyRoute(parsed.environmentId, fallbackWorkspaceKey)?.editorServer
-      : undefined)
-  if (!server) {
-    return null
-  }
-  return {
-    hostId,
-    workspaceKey,
-    server: {
-      pairingRevision: server.pairingRevision,
-      runtimeId: server.runtimeId,
-      ...(server.epoch !== undefined ? { epoch: server.epoch } : {})
-    }
-  }
-}
-
-export type ExplicitOpenResolveRefusalCode = keyof typeof REFUSAL_COPY
-
-export type ResolveOutcome =
-  | { readonly ok: true; readonly resolved: ResolvedExplicitOpenFile }
-  | {
-      readonly ok: false
-      readonly refusalCode?: ExplicitOpenResolveRefusalCode
-      readonly message?: string
-    }
-
-const refuse = (code: ExplicitOpenResolveRefusalCode, t: Translate): ResolveOutcome => {
-  const [key, fallback] = REFUSAL_COPY[code]
-  return { ok: false, refusalCode: code, message: t(key, fallback) }
-}
-
-const REFUSAL_COPY = {
-  directory: [
-    'linkActions.openInWindow.folderUnsupported',
-    'Folders cannot open in an editor window.'
-  ],
-  unresolved_host: [
-    'linkActions.openInWindow.unresolvedHost',
-    'Could not determine workspace host.'
-  ],
-  client_local: [
-    'linkActions.openInWindow.clientLocalUnsupported',
-    'This path is not available on the target workspace host.'
-  ],
-  source_grant_only: [
-    'linkActions.openInWindow.sourceGrantOnly',
-    'This file can only be opened directly from its source terminal.'
-  ],
-  host_refused: [
-    'linkActions.openInWindow.hostRefused',
-    'This file is not available on the target workspace host.'
-  ],
-  host_mismatch: [
-    'linkActions.openInWindow.hostMismatch',
-    'This file does not belong to the current workspace host.'
-  ],
-  host_unavailable: [
-    'linkActions.openInWindow.hostUnavailable',
-    'The target workspace host is not ready.'
-  ]
-} satisfies Record<string, readonly [string, string]>
+const refuse = refuseExplicitOpen
 
 /** Resolve link target without activating any workspace or mutating layout. */
 export async function resolveExplicitOpenFileLink(
@@ -263,8 +171,8 @@ export async function resolveExplicitOpenFileLink(
   if (!editorTarget.worktreeId || editorTarget.executionHostId !== sourceHostId) {
     return refuse('host_mismatch', t)
   }
-  const originDisplay = displayForWorkspace(sourceHostId, deps.worktreeId)
-  const targetDisplay = displayForWorkspace(
+  const originDisplay = displayForExplicitOpenWorkspace(sourceHostId, deps.worktreeId)
+  const targetDisplay = displayForExplicitOpenWorkspace(
     editorTarget.executionHostId,
     editorTarget.worktreeId,
     deps.worktreeId

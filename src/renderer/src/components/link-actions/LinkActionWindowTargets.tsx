@@ -2,25 +2,33 @@ import { useEffect, useState } from 'react'
 import { AppWindow, SquareArrowOutUpRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger
+} from '@/components/ui/context-menu'
+import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger
 } from '@/components/ui/dropdown-menu'
+import { preventSecondaryMenuSelection } from '@/components/ui/prevent-secondary-menu-selection'
 import { useTranslate } from '@/i18n/use-translate'
 import {
   executeExplicitOpenFileLink,
   formatExplicitWindowCandidateLabel,
   loadExplicitOpenFileWindowTargets,
-  type ExplicitOpenFileLinkSource,
-  type ExplicitOpenFileMenuState
+  type ExplicitOpenFileMenuState,
+  type ExplicitOpenFileSource
 } from './explicit-open-file-link'
 
 const SUB_CONTENT_CLASS = 'max-w-[calc(100vw-1rem)] whitespace-nowrap'
 
 function useExplicitOpenFileWindowTargets(
-  source: ExplicitOpenFileLinkSource | undefined
+  source: ExplicitOpenFileSource | undefined
 ): ExplicitOpenFileMenuState | null {
   const [menuState, setMenuState] = useState<ExplicitOpenFileMenuState | null>(null)
   useEffect(() => {
@@ -47,7 +55,7 @@ export function LinkActionPopoverWindowTargets({
   source,
   onRun
 }: {
-  readonly source: ExplicitOpenFileLinkSource | undefined
+  readonly source: ExplicitOpenFileSource | undefined
   readonly onRun: (run: () => void | Promise<void>) => void
 }): React.JSX.Element | null {
   const t = useTranslate()
@@ -146,27 +154,32 @@ export function LinkActionPopoverWindowTargets({
   )
 }
 
-/** Lazy on-demand window choices inside Native Chat and Terminal context menus (direct-open reachable). */
-export function LinkActionDropdownWindowTargets({
-  source
+function LinkActionMenuWindowTargets({
+  source,
+  menuKind
 }: {
-  readonly source: ExplicitOpenFileLinkSource | undefined
+  readonly source: ExplicitOpenFileSource | undefined
+  readonly menuKind: 'dropdown' | 'context'
 }): React.JSX.Element | null {
   const t = useTranslate()
   const menuState = useExplicitOpenFileWindowTargets(source)
   if (!source || !menuState) {
     return null
   }
+  const Item = menuKind === 'context' ? ContextMenuItem : DropdownMenuItem
+  const Separator = menuKind === 'context' ? ContextMenuSeparator : DropdownMenuSeparator
+  const Sub = menuKind === 'context' ? ContextMenuSub : DropdownMenuSub
+  const SubTrigger = menuKind === 'context' ? ContextMenuSubTrigger : DropdownMenuSubTrigger
   if (menuState.kind === 'refused') {
     return (
-      <DropdownMenuItem
+      <Item
         disabled
         className="max-w-64 whitespace-normal"
         data-open-in-window-refusal={menuState.reason}
       >
         <AppWindow className="size-3.5 shrink-0" />
         <span>{menuState.message}</span>
-      </DropdownMenuItem>
+      </Item>
     )
   }
   const { targets } = menuState
@@ -182,7 +195,7 @@ export function LinkActionDropdownWindowTargets({
   const currentBadge = t('linkActions.openInWindow.currentBadge', 'Current')
   if (!showExisting) {
     return (
-      <DropdownMenuItem
+      <Item
         data-target-window-key="new-window"
         onSelect={() =>
           void executeExplicitOpenFileLink({
@@ -196,65 +209,95 @@ export function LinkActionDropdownWindowTargets({
       >
         <SquareArrowOutUpRight className="size-3.5 shrink-0" />
         {newWindowLabel}
-      </DropdownMenuItem>
+      </Item>
     )
   }
+  const subItems = (
+    <>
+      {targets.windows.map((candidate) => {
+        const label = formatExplicitWindowCandidateLabel(candidate, t)
+        return (
+          <Item
+            key={candidate.windowKey}
+            data-target-window-key={candidate.windowKey}
+            onSelect={() =>
+              void executeExplicitOpenFileLink({
+                source,
+                target: { kind: 'window', windowKey: candidate.windowKey },
+                targetLabel: label,
+                preResolved: targets.resolved,
+                t
+              })
+            }
+          >
+            <AppWindow className="size-3.5 shrink-0" />
+            <span className="max-w-52 truncate" title={label}>
+              {label}
+            </span>
+            {candidate.isCurrent ? (
+              <span className="ml-auto shrink-0 rounded bg-secondary px-1 py-0.5 text-[10px] font-medium text-secondary-foreground">
+                {currentBadge}
+              </span>
+            ) : null}
+          </Item>
+        )
+      })}
+      {targets.canOpenNewWindow ? (
+        <>
+          <Separator />
+          <Item
+            data-target-window-key="new-window"
+            onSelect={() =>
+              void executeExplicitOpenFileLink({
+                source,
+                target: { kind: 'new-window' },
+                targetLabel: newWindowLabel,
+                preResolved: targets.resolved,
+                t
+              })
+            }
+          >
+            <SquareArrowOutUpRight className="size-3.5 shrink-0" />
+            {newWindowLabel}
+          </Item>
+        </>
+      ) : null}
+    </>
+  )
   return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger className="[&>svg:last-child]:size-3.5" data-open-in-window-trigger>
+    <Sub>
+      <SubTrigger className="[&>svg:last-child]:size-3.5" data-open-in-window-trigger>
         <AppWindow className="size-3.5 shrink-0" />
         {t('linkActions.openInWindow.heading', 'Open in Window')}
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className={SUB_CONTENT_CLASS}>
-        {targets.windows.map((candidate) => {
-          const label = formatExplicitWindowCandidateLabel(candidate, t)
-          return (
-            <DropdownMenuItem
-              key={candidate.windowKey}
-              data-target-window-key={candidate.windowKey}
-              onSelect={() =>
-                void executeExplicitOpenFileLink({
-                  source,
-                  target: { kind: 'window', windowKey: candidate.windowKey },
-                  targetLabel: label,
-                  preResolved: targets.resolved,
-                  t
-                })
-              }
-            >
-              <AppWindow className="size-3.5 shrink-0" />
-              <span className="max-w-52 truncate" title={label}>
-                {label}
-              </span>
-              {candidate.isCurrent ? (
-                <span className="ml-auto shrink-0 rounded bg-secondary px-1 py-0.5 text-[10px] font-medium text-secondary-foreground">
-                  {currentBadge}
-                </span>
-              ) : null}
-            </DropdownMenuItem>
-          )
-        })}
-        {targets.canOpenNewWindow ? (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              data-target-window-key="new-window"
-              onSelect={() =>
-                void executeExplicitOpenFileLink({
-                  source,
-                  target: { kind: 'new-window' },
-                  targetLabel: newWindowLabel,
-                  preResolved: targets.resolved,
-                  t
-                })
-              }
-            >
-              <SquareArrowOutUpRight className="size-3.5 shrink-0" />
-              {newWindowLabel}
-            </DropdownMenuItem>
-          </>
-        ) : null}
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
+      </SubTrigger>
+      {menuKind === 'context' ? (
+        <ContextMenuSubContent
+          className={SUB_CONTENT_CLASS}
+          onPointerUpCapture={preventSecondaryMenuSelection}
+        >
+          {subItems}
+        </ContextMenuSubContent>
+      ) : (
+        <DropdownMenuSubContent className={SUB_CONTENT_CLASS}>{subItems}</DropdownMenuSubContent>
+      )}
+    </Sub>
   )
+}
+
+/** Lazy on-demand window choices inside Native Chat and Terminal context menus (direct-open reachable). */
+export function LinkActionDropdownWindowTargets({
+  source
+}: {
+  readonly source: ExplicitOpenFileSource | undefined
+}): React.JSX.Element | null {
+  return <LinkActionMenuWindowTargets source={source} menuKind="dropdown" />
+}
+
+/** Lazy on-demand window choices inside Radix ContextMenu surfaces (e.g. File Explorer file menus). */
+export function LinkActionContextWindowTargets({
+  source
+}: {
+  readonly source: ExplicitOpenFileSource | undefined
+}): React.JSX.Element | null {
+  return <LinkActionMenuWindowTargets source={source} menuKind="context" />
 }

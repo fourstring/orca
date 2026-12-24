@@ -36116,7 +36116,14 @@
       "moveToTarget": "Move to {{target}}",
       "newWindow": "Open in New Window",
       "currentBadge": "Current",
-      "heading": "Open in Window"
+      "heading": "Open in Window",
+      "folderUnsupported": "Folders cannot open in an editor window.",
+      "unresolvedHost": "Could not determine workspace host.",
+      "clientLocalUnsupported": "This path is not available on the target workspace host.",
+      "sourceGrantOnly": "This file can only be opened directly from its source terminal.",
+      "hostRefused": "This file is not available on the target workspace host.",
+      "hostMismatch": "This file does not belong to the current workspace host.",
+      "hostUnavailable": "The target workspace host is not ready."
     }
   }
 }

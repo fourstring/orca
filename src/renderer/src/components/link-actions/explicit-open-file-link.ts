@@ -13,18 +13,24 @@ import type {
 } from '../../../../shared/window-ownership/window-open-file'
 import { requestExplicitOpenFileConflictChoice } from './explicit-open-file-conflict-store'
 import {
-  resolveExplicitOpenFileLink,
-  type ExplicitOpenFileLinkSource,
+  isDirectExplicitOpenFileSource,
+  resolveExplicitOpenFileDirect,
   type ExplicitOpenFileMenuTargets,
+  type ExplicitOpenFileSource,
   type ResolvedExplicitOpenFile
-} from './explicit-open-file-resolve'
+} from './explicit-open-file-direct'
+import { resolveExplicitOpenFileLink } from './explicit-open-file-resolve'
 
 export {
-  resolveExplicitOpenFileLink,
+  isDirectExplicitOpenFileSource,
+  resolveExplicitOpenFileDirect,
+  type ExplicitOpenFileDirectSource,
   type ExplicitOpenFileLinkSource,
   type ExplicitOpenFileMenuTargets,
+  type ExplicitOpenFileSource,
   type ResolvedExplicitOpenFile
-} from './explicit-open-file-resolve'
+} from './explicit-open-file-direct'
+export { resolveExplicitOpenFileLink } from './explicit-open-file-resolve'
 
 export function isDesktopExplicitOpenAvailable(): boolean {
   return (
@@ -40,7 +46,7 @@ export type ExplicitOpenFileMenuState =
   | { readonly kind: 'refused'; readonly reason: string; readonly message: string }
 
 export async function loadExplicitOpenFileWindowTargets(
-  source: ExplicitOpenFileLinkSource,
+  source: ExplicitOpenFileSource,
   signal: AbortSignal,
   t: Translate = translate
 ): Promise<ExplicitOpenFileMenuState | null> {
@@ -48,7 +54,9 @@ export async function loadExplicitOpenFileWindowTargets(
   if (!list || !isDesktopExplicitOpenAvailable()) {
     return null
   }
-  const resolved = await resolveExplicitOpenFileLink(source, () => !signal.aborted, false, t)
+  const resolved = isDirectExplicitOpenFileSource(source)
+    ? resolveExplicitOpenFileDirect(source, false, t)
+    : await resolveExplicitOpenFileLink(source, () => !signal.aborted, false, t)
   if (signal.aborted) {
     return null
   }
@@ -159,7 +167,7 @@ function refusalToastMessage(reason: ExplicitOpenRefusalReason, t: Translate): s
 }
 
 export async function executeExplicitOpenFileLink(params: {
-  readonly source: ExplicitOpenFileLinkSource
+  readonly source: ExplicitOpenFileSource
   readonly target: ExplicitOpenFileTarget
   readonly targetLabel: string
   readonly preResolved?: ResolvedExplicitOpenFile
@@ -177,11 +185,23 @@ export async function executeExplicitOpenFileLink(params: {
     return
   }
   const isCurrent = beginLinkOpenRequest()
-  const resolvedOutcome = params.preResolved
+  let resolvedOutcome = params.preResolved
     ? ({ ok: true, resolved: params.preResolved } as const)
-    : await resolveExplicitOpenFileLink(params.source, isCurrent, true, t)
+    : isDirectExplicitOpenFileSource(params.source)
+      ? resolveExplicitOpenFileDirect(params.source, true, t)
+      : await resolveExplicitOpenFileLink(params.source, isCurrent, true, t)
   if (!isCurrent()) {
     return
+  }
+  if (
+    resolvedOutcome.ok &&
+    isDirectExplicitOpenFileSource(params.source) &&
+    params.source.refineOnOpen
+  ) {
+    resolvedOutcome = await params.source.refineOnOpen(resolvedOutcome.resolved, isCurrent, t)
+    if (!isCurrent()) {
+      return
+    }
   }
   if (!resolvedOutcome.ok) {
     if (resolvedOutcome.message) {

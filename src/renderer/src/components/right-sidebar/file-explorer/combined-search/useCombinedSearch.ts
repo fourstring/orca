@@ -298,7 +298,8 @@ export function useCombinedSearch({
       onActivateRow: activateRow,
       announcement,
       announcementRevision: searchRevision,
-      announcementWorktreeId: activeWorktreeId
+      announcementWorktreeId: activeWorktreeId,
+      textResultOwner: deferredIsLive ? deferredResults.owner : null
     }
   }
 }

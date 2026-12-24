@@ -1,19 +1,15 @@
 import React from 'react'
-import { Copy, Search } from 'lucide-react'
+import { Search } from 'lucide-react'
 import { basename, dirname } from '@/lib/path'
 import { cn } from '@/lib/class-names'
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon'
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuTrigger
-} from '@/components/ui/context-menu'
-import { preventSecondaryMenuSelection } from '@/components/ui/prevent-secondary-menu-selection'
+import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { useTranslate } from '@/i18n/use-translate'
 import { getScreenSubmitModifierLabel } from '@/lib/keyboard/screen-submit-shortcut'
 import { normalizeSearchFileMatchCount } from '../../../../../../shared/file-search/search-match-count'
 import { getSearchMatchPreviewParts } from '../content-search/search-match-preview'
+import type { FileSearchResultOwner } from '@/lib/files/search/file-search-result-owner'
+import { FileExplorerSearchResultRowMenu } from '../panel/FileExplorerOpenInWindowMenuItems'
 import { FileExplorerRowContextMenu } from '../panel/file-explorer-row-context-menu'
 import { isFileExplorerSecondaryClick } from '../selection/file-explorer-selection'
 import type { TreeNode } from '../tree/file-explorer-types'
@@ -49,28 +45,6 @@ function keepFieldFocus(event: React.MouseEvent): void {
   }
 }
 
-function CopyPathMenu({
-  children,
-  copyValue,
-  label
-}: {
-  children: React.ReactElement
-  copyValue: string
-  label: string
-}): React.JSX.Element {
-  return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
-      <ContextMenuContent onPointerUpCapture={preventSecondaryMenuSelection}>
-        <ContextMenuItem onClick={() => window.api.ui.writeClipboardText(copyValue)}>
-          <Copy className="size-3.5" />
-          {label}
-        </ContextMenuItem>
-      </ContextMenuContent>
-    </ContextMenu>
-  )
-}
-
 export const CombinedSearchRowView = React.memo(function CombinedSearchRowView({
   row,
   index,
@@ -81,6 +55,7 @@ export const CombinedSearchRowView = React.memo(function CombinedSearchRowView({
   rowActions,
   toNode,
   workspaceId,
+  textResultOwner,
   onMenuClosed
 }: {
   row: CombinedSearchRow
@@ -92,6 +67,7 @@ export const CombinedSearchRowView = React.memo(function CombinedSearchRowView({
   rowActions: NameMatchRowActions
   toNode: ToNode
   workspaceId: string | null
+  textResultOwner?: FileSearchResultOwner | null
   onMenuClosed: () => void
 }): React.JSX.Element | null {
   const t = useTranslate()
@@ -319,7 +295,13 @@ export const CombinedSearchRowView = React.memo(function CombinedSearchRowView({
       })
       return (
         <div className="pt-1">
-          <CopyPathMenu copyValue={row.fileResult.relativePath} label={copyPathLabel}>
+          <FileExplorerSearchResultRowMenu
+            copyValue={row.fileResult.relativePath}
+            label={copyPathLabel}
+            filePath={row.fileResult.filePath}
+            relativePath={row.fileResult.relativePath}
+            owner={textResultOwner}
+          >
             <div
               {...optionProps}
               aria-label={fileAriaLabel}
@@ -338,7 +320,7 @@ export const CombinedSearchRowView = React.memo(function CombinedSearchRowView({
                 {matchCount}
               </span>
             </div>
-          </CopyPathMenu>
+          </FileExplorerSearchResultRowMenu>
         </div>
       )
     }
@@ -355,9 +337,14 @@ export const CombinedSearchRowView = React.memo(function CombinedSearchRowView({
         }
       )
       return (
-        <CopyPathMenu
+        <FileExplorerSearchResultRowMenu
           copyValue={`${row.fileResult.relativePath}#L${row.match.line}`}
           label={t('auto.components.right.sidebar.SearchResultItems.cc06595a3b', 'Copy Line Path')}
+          filePath={row.fileResult.filePath}
+          relativePath={row.fileResult.relativePath}
+          owner={textResultOwner}
+          line={row.match.line}
+          column={row.match.column}
         >
           <div
             {...optionProps}
@@ -383,7 +370,7 @@ export const CombinedSearchRowView = React.memo(function CombinedSearchRowView({
               </span>
             </span>
           </div>
-        </CopyPathMenu>
+        </FileExplorerSearchResultRowMenu>
       )
     }
   }

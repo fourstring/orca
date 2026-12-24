@@ -1,4 +1,5 @@
 import type React from 'react'
+import type { FileSearchResultOwner } from '@/lib/files/search/file-search-result-owner'
 import type { SearchFiltersProps } from '../content-search/SearchFilters'
 import type { CombinedSearchAnnouncement } from './combined-search-announcement'
 import type { CombinedSearchRow, CombinedSearchRowModel } from './combined-search-rows'
@@ -35,4 +36,6 @@ export type CombinedSearchResultsState = {
   /** The search revision and workspace of the render that produced the announcement. */
   announcementRevision: number | undefined
   announcementWorktreeId: string | null
+  /** Live owner of the committed text-search rows, for explicit-window open actions. */
+  textResultOwner?: FileSearchResultOwner | null
 }
