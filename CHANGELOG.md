@@ -2,6 +2,25 @@
 
 All notable changes to this custom build of Orca (`fourstring/orca`) are documented in this file.
 
+## [1.4.314-custom.0.9.0] - 2026-12-24
+
+### Features
+
+- **File links** — Open files from Chat or the terminal in a specific window or a new one. When another window already has the file, choose whether to reveal it there or move it with its unsaved edits and related diff.
+- **Review Notes** — Send individual notes or batches to an existing Chat or terminal pane in another window. Window and pane labels distinguish targets with the same name.
+- **Workers** — New workers open beside the coordinator that started them, including when another window has focus.
+
+### Bug Fixes
+
+- **Editor** — Keep promoted preview tabs open when opening the next file. Preserve unsaved edits when moving a group or returning the last tab to the main window.
+- **Reading position** — Restore the current section and offset when moving a Combined Diff. Keep each view’s display preference independent and respect navigation made while a view is loading.
+- **Delivery** — Prevent duplicate sends when two windows submit overlapping notes. Keep newer edits after an earlier delivery completes, and retain notes when delivery is uncertain.
+- **Language services** — Keep live document subscriptions across window changes and restore editor features after a language server reconnects.
+
+### Upgrade Notes
+
+- Update both the desktop and paired Orca Server to use atomic moves that combine duplicate editor views. If the server lacks this capability, Orca refuses those moves before closing any views.
+
 ## [1.4.314-custom.0.8.0] - 2026-12-22
 
 ### Features
