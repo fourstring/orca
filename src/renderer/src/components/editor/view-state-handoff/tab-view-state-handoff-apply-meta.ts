@@ -2,7 +2,11 @@ import type { WorkspaceIdentity } from '../../../../../shared/window-ownership/w
 import type { TabViewStateHandoffEntryV1 } from '../../../../../shared/window-ownership/tab-view-state-handoff'
 import type { Tab } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
 import { changedRecordKeys } from '@/store/keyed-subscriptions/keyed-entity-store'
-import { openFileIndex } from '@/store/slices/editor/tabs/workspace-editor-files'
+import {
+  editorPlacementIndex,
+  openFileIndex
+} from '@/store/slices/editor/tabs/workspace-editor-files'
+import { getWorktreeIdFromHostIdentity } from '../../../../../shared/worktree/host-qualified-identity'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import type { AppState } from '@/store/types'
 import {
@@ -80,19 +84,12 @@ export function findOpenTargetTabAndFile(
   display: WorkspaceIdentity,
   tabId: string
 ): { readonly tab: Tab; readonly file: OpenFile } | null {
-  const filesById = openFileIndex(state.openFiles)
-  for (const tabs of Object.values(state.unifiedTabsByWorktree)) {
-    for (const tab of tabs) {
-      if (tab.id !== tabId) {
-        continue
-      }
-      const file = filesById.get(tab.entityId)
-      if (file && resolveTabDisplayForFile(state, file, tab.id, tab) === display) {
-        return { tab, file }
-      }
-    }
-  }
-  return null
+  const workspace = getWorktreeIdFromHostIdentity(display)
+  const tab = state.unifiedTabsByWorktree[workspace]?.find((candidate) => candidate.id === tabId)
+  const file = tab && openFileIndex(state.openFiles).get(tab.entityId)
+  return tab && file && resolveTabDisplayForFile(state, file, tab.id, tab) === display
+    ? { tab, file }
+    : null
 }
 
 export function settleRemoteViewStateHandoff(
@@ -122,12 +119,7 @@ export function collectClosedTabIds(
   if (beforeTabs === afterTabs) {
     return closed
   }
-  const stillPresent = new Set<string>()
-  for (const tabs of Object.values(afterTabs)) {
-    for (const tab of tabs) {
-      stillPresent.add(tab.id)
-    }
-  }
+  const stillPresent = editorPlacementIndex(afterTabs).tabById
   for (const wsKey of changedRecordKeys(beforeTabs, afterTabs)) {
     for (const tab of beforeTabs[wsKey] ?? []) {
       if (!stillPresent.has(tab.id)) {

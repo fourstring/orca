@@ -149,7 +149,7 @@ export function createFold17SourceHarness() {
     applyPostMoveFrame: () => {
       const before = store.getState()
       const departedTabs = (before.unifiedTabsByWorktree[FOLD17_WS] ?? []).filter((tab) =>
-        (FOLD17_TAB_IDS as readonly string[]).includes(tab.id)
+        FOLD17_TAB_IDS.some((id) => id === tab.id)
       )
       const f10 = translator.translate({
         type: 'records',

@@ -259,26 +259,19 @@ describe('WP3D renderer editor draft handoff invariants', () => {
     const hostId = toRuntimeExecutionHostId(envId)
     const wsId = workspaceIdentityOf(hostId, WS_KEY)
     let hydrateCalls = 0
-    const fakeState = {
+    const store = createTestStore()
+    store.setState({
       hydrateWorkspaceSession: () => {
         hydrateCalls += 1
       },
       hydrateEditorSession: () => {},
       hydrateTabsSession: () => {},
       hydrateBrowserSession: () => {}
-    }
+    })
     setPureClientPartitionFrozen(envId, true)
     try {
       applyMovedInSessionRehydration({
-        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: test inspects hydrateWorkspaceSession call count only
-        store: {
-          getState: () =>
-            fakeState as unknown as ReturnType<
-              typeof createTestStore
-            >['getState'] extends () => infer S
-              ? S
-              : never
-        },
+        store,
         isRuntimePartition: true,
         snapshot: { claims: [], ownerByWorkspace: {} },
         entries: [{ identity: wsId, workspaceKey: WS_KEY }],

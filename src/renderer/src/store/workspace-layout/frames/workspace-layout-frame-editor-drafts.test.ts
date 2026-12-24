@@ -28,7 +28,10 @@ import {
 import { createTestStore } from '../../testing/app-store-test-fixture'
 import {
   canReplaceEditorPreview,
-  protectPreview
+  editorIntentsUnsettled,
+  protectPreview,
+  trackEditorOpen,
+  waitForEditorIntents
 } from '../../slices/editor/tabs/editor-preview-protection'
 import {
   preparePreview,
@@ -58,11 +61,6 @@ import {
   discardIsolatedDraft
 } from '@/runtime/workspace-layout/frames/editor-draft-quarantine'
 import { makeWorktree } from '../../slices/worktrees/worktree.test-fixture'
-import {
-  editorIntentsUnsettled,
-  trackEditorOpen,
-  waitForEditorIntents
-} from '../../slices/editor/tabs/editor-preview-protection'
 import type { WindowLayoutCommand } from '@/runtime/workspace-layout/commands/layout-apply-send'
 import { editorPlacementIntent } from '../../slices/editor/tabs/editor-placement-intent'
 import {

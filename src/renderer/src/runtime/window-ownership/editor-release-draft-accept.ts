@@ -10,6 +10,7 @@ import { sameEditorResource } from '../../../../shared/workspace-layout/editor-t
 import { pureClientDraftTabKey } from '../../../../shared/workspace-session/pure-client-desktop-overlay'
 import type { Tab } from '../../../../shared/workspace-layout/tab-groups/tab-types'
 import { isEditorTabContentType } from '@/store/slices/editor/tabs/editor-tab-content-type'
+import { editorPlacementIndex } from '@/store/slices/editor/tabs/workspace-editor-files'
 import { hasUnsavedEditorView } from '@/store/slices/editor/tabs/editor-preview-protection'
 import { canAutoSaveOpenFile } from '@/components/editor/autosave/editor-autosave'
 import { getOpenFileExecutionHostId } from '@/lib/workspace/ownership/unified-tab-host-ownership'
@@ -170,20 +171,7 @@ export function hasUnconfirmedDirtyEditorInWindow(
   state: AppState,
   isConfirmedDeparture: (tab: Tab) => boolean
 ): boolean {
-  const tabsByEntityId = new Map<string, Tab[]>()
-  for (const tabs of Object.values(state.unifiedTabsByWorktree ?? {})) {
-    for (const tab of tabs) {
-      if (!isEditorTabContentType(tab.contentType)) {
-        continue
-      }
-      const list = tabsByEntityId.get(tab.entityId)
-      if (list) {
-        list.push(tab)
-      } else {
-        tabsByEntityId.set(tab.entityId, [tab])
-      }
-    }
-  }
+  const placements = editorPlacementIndex(state.unifiedTabsByWorktree ?? {})
   for (const file of state.openFiles ?? []) {
     if (!canAutoSaveOpenFile(file)) {
       continue
@@ -192,12 +180,21 @@ export function hasUnconfirmedDirtyEditorInWindow(
     if (!hasUnsavedEditorView(state, file) || isCleanBaselineMatch(file, text)) {
       continue
     }
-    const tabs = tabsByEntityId.get(file.id) ?? []
-    if (
-      tabs.length === 0 ||
-      tabs.some((tab) => !isTabClosePending(tab.id) && !isConfirmedDeparture(tab))
-    ) {
+    const workspaces = placements.workspacesByEntityId.get(file.id)
+    if (!workspaces?.size) {
       return true
+    }
+    for (const key of workspaces) {
+      for (const tab of state.unifiedTabsByWorktree[key] ?? []) {
+        if (
+          tab.entityId === file.id &&
+          isEditorTabContentType(tab.contentType) &&
+          !isTabClosePending(tab.id) &&
+          !isConfirmedDeparture(tab)
+        ) {
+          return true
+        }
+      }
     }
   }
   return false

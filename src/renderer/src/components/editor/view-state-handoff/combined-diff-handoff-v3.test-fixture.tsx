@@ -50,10 +50,6 @@ export type CombinedDiffV3Session = {
   readonly unmount: () => void
 }
 
-function makeRect(top: number, height: number): DOMRect {
-  return new DOMRect(0, top, 1200, height)
-}
-
 export function mountCombinedDiffV3Session(params: {
   readonly ws: WorkspaceIdentity
   readonly wsKey: string
@@ -72,27 +68,23 @@ export function mountCombinedDiffV3Session(params: {
     return id
   })
   vi.stubGlobal('cancelAnimationFrame', (id: number) => rafQueue.delete(id))
-  const roSet = new Set<{ cb: ResizeObserverCallback; targets: Set<Element> }>()
-  vi.stubGlobal(
-    'ResizeObserver',
-    class {
-      private readonly e: { cb: ResizeObserverCallback; targets: Set<Element> }
-      constructor(cb: ResizeObserverCallback) {
-        this.e = { cb, targets: new Set() }
-        roSet.add(this.e)
-      }
-      observe(t: Element) {
-        this.e.targets.add(t)
-      }
-      unobserve(t: Element) {
-        this.e.targets.delete(t)
-      }
-      disconnect() {
-        this.e.targets.clear()
-        roSet.delete(this.e)
-      }
+  const roSet = new Set<SectionObserver>()
+  class SectionObserver implements ResizeObserver {
+    readonly targets = new Set<Element>()
+    constructor(readonly cb: ResizeObserverCallback) {}
+    observe(t: Element) {
+      this.targets.add(t)
+      roSet.add(this)
     }
-  )
+    unobserve(t: Element) {
+      this.targets.delete(t)
+    }
+    disconnect() {
+      this.targets.clear()
+      roSet.delete(this)
+    }
+  }
+  vi.stubGlobal('ResizeObserver', SectionObserver)
 
   const gitEntries: GitStatusEntry[] = Array.from({ length: 10 }, (_, i) => ({
     path: `sec-${i}.ts`,
@@ -194,7 +186,7 @@ export function mountCombinedDiffV3Session(params: {
   let latestSections: DiffSection[] = []
   let latestSec1Start = -1
   let markUserInput: (() => void) | null = null
-  const vpRect = makeRect(0, 862)
+  const vpRect = new DOMRect(0, 0, 1200, 862)
   const wireContainer = (node: HTMLDivElement | null): void => {
     if (!node || node === containerNode) {
       return
@@ -217,11 +209,12 @@ export function mountCombinedDiffV3Session(params: {
         configurable: true
       }
     })
-    node.scrollTo = ((arg?: ScrollToOptions | number, y?: number) => {
+    node.scrollTo = (arg?: ScrollToOptions | number, y?: number) => {
       node.scrollTop = typeof arg === 'number' ? (y ?? 0) : (arg?.top ?? scrollTopValue)
-    }) as HTMLDivElement['scrollTo']
+    }
     node.getBoundingClientRect = () => vpRect
-    node.getClientRects = () => [vpRect] as unknown as DOMRectList
+    node.getClientRects = () =>
+      Object.assign([vpRect], { item: (i: number) => (i === 0 ? vpRect : null) })
   }
 
   const Harness = (): React.JSX.Element => {
@@ -335,7 +328,8 @@ export function mountCombinedDiffV3Session(params: {
               ref={(el) => {
                 if (el) {
                   Object.defineProperty(el, 'offsetHeight', { get: () => h, configurable: true })
-                  el.getBoundingClientRect = () => makeRect(item.start - scrollTopValue, h)
+                  el.getBoundingClientRect = () =>
+                    new DOMRect(0, item.start - scrollTopValue, 1200, h)
                 }
                 virtualizer.measureElement(el)
               }}
@@ -368,13 +362,17 @@ export function mountCombinedDiffV3Session(params: {
             `[data-combined-diff-section-row][data-index="${idx}"]`
           )
           if (row) {
-            const entry = {
+            const size = [{ blockSize: h, inlineSize: 1200 }]
+            const entry: ResizeObserverEntry = {
               target: row,
-              borderBoxSize: [{ blockSize: h, inlineSize: 1200 }]
-            } as unknown as ResizeObserverEntry
+              contentRect: row.getBoundingClientRect(),
+              contentBoxSize: size,
+              devicePixelContentBoxSize: size,
+              borderBoxSize: size
+            }
             for (const ro of roSet) {
               if (ro.targets.has(row)) {
-                ro.cb([entry], {} as ResizeObserver)
+                ro.cb([entry], ro)
               }
             }
           }

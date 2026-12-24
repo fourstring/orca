@@ -119,19 +119,21 @@ function EditorPanelInner({
     useAppStore((s) => !activeFile || repoFileHasGitBaseline(s, activeFile)) &&
     folderGitMarkerPresent !== false
   const tabViewModeOverride = useTabViewModeOverride(activeFile, activeViewStateId)
+  const editorOverride = tabViewModeOverride?.editorViewMode
+  const markdownOverride = tabViewModeOverride?.markdownViewMode
   const effectiveEditorViewModeMap = useMemo(
     () =>
-      activeFile && tabViewModeOverride?.editorViewMode
-        ? { ...editorViewMode, [activeFile.id]: tabViewModeOverride.editorViewMode }
+      activeFile && editorOverride
+        ? { ...editorViewMode, [activeFile.id]: editorOverride }
         : editorViewMode,
-    [activeFile, editorViewMode, tabViewModeOverride?.editorViewMode]
+    [activeFile, editorViewMode, editorOverride]
   )
   const effectiveMarkdownViewModeMap = useMemo(
     () =>
-      activeFile && tabViewModeOverride?.markdownViewMode
-        ? { ...markdownViewMode, [activeFile.id]: tabViewModeOverride.markdownViewMode }
+      activeFile && markdownOverride
+        ? { ...markdownViewMode, [activeFile.id]: markdownOverride }
         : markdownViewMode,
-    [activeFile, markdownViewMode, tabViewModeOverride?.markdownViewMode]
+    [activeFile, markdownViewMode, markdownOverride]
   )
   const requestedChangesMode =
     !!activeFile &&

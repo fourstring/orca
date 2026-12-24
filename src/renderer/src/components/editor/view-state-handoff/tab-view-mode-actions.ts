@@ -1,6 +1,8 @@
 import type { Tab } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
 import type { MarkdownViewMode, OpenFile } from '@/store/slices/editor/types/open-file'
 import type { AppState } from '@/store/types'
+import { editorPlacementIndex } from '@/store/slices/editor/tabs/workspace-editor-files'
+import { isOwnWorkspaceKey } from '@/lib/workspace/ownership/own-workspace-entries'
 import {
   buildTabViewModeRefForFile,
   readTabViewModeOverride,
@@ -29,15 +31,10 @@ export function resolveTargetTabForFileAction(
       return activeInFocusedWt
     }
   }
-  if (state.activeTabId) {
-    for (const tabs of Object.values(state.unifiedTabsByWorktree)) {
-      const activeMatch = tabs.find(
-        (tab) => tab.id === state.activeTabId && tab.entityId === file.id
-      )
-      if (activeMatch) {
-        return activeMatch
-      }
-    }
+  const placements = editorPlacementIndex(state.unifiedTabsByWorktree)
+  const active = state.activeTabId ? placements.tabById.get(state.activeTabId) : undefined
+  if (active?.entityId === file.id && isOwnWorkspaceKey(active.worktreeId)) {
+    return active
   }
   const ownMatch = (state.unifiedTabsByWorktree[file.worktreeId] ?? []).find(
     (tab) => tab.entityId === file.id
@@ -45,10 +42,10 @@ export function resolveTargetTabForFileAction(
   if (ownMatch) {
     return ownMatch
   }
-  for (const tabs of Object.values(state.unifiedTabsByWorktree)) {
-    const anyMatch = tabs.find((tab) => tab.entityId === file.id)
-    if (anyMatch) {
-      return anyMatch
+  for (const id of placements.tabIdsByEntityId.get(file.id) ?? []) {
+    const tab = placements.tabById.get(id)
+    if (tab?.entityId === file.id && isOwnWorkspaceKey(tab.worktreeId)) {
+      return tab
     }
   }
   return null
@@ -58,15 +55,7 @@ function countOpenTabsForFile(
   tabsByWorktree: AppState['unifiedTabsByWorktree'],
   fileId: string
 ): number {
-  let count = 0
-  for (const tabs of Object.values(tabsByWorktree)) {
-    for (const tab of tabs) {
-      if (tab.entityId === fileId) {
-        count += 1
-      }
-    }
-  }
-  return count
+  return editorPlacementIndex(tabsByWorktree).tabIdsByEntityId.get(fileId)?.size ?? 0
 }
 
 export function readEffectiveTabEditorViewMode(

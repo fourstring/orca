@@ -3,6 +3,7 @@ import type { WorkspaceIdentity } from '../../../../shared/window-ownership/wind
 import type { OwnershipReleaseSettledNotice } from '../../../../shared/window-ownership/window-ownership-contracts'
 import type { Tab } from '../../../../shared/workspace-layout/tab-groups/tab-types'
 import { isEditorTabContentType } from '@/store/slices/editor/tabs/editor-tab-content-type'
+import { editorPlacementIndex } from '@/store/slices/editor/tabs/workspace-editor-files'
 import {
   hasUnsavedEditorView,
   inEditorRelease,
@@ -106,18 +107,21 @@ function writableDeparture(state: AppState, scope: EditorReleaseScope): Set<stri
       }
     }
   }
-  if (
-    writable.size &&
-    Object.values(state.unifiedTabsByWorktree).some((tabs) =>
-      tabs.some(
-        (tab) =>
-          isEditorTabContentType(tab.contentType) &&
-          writable.has(tab.entityId) &&
-          !moving.has(address(tab))
-      )
-    )
-  ) {
-    return null
+  const placements = editorPlacementIndex(state.unifiedTabsByWorktree)
+  for (const id of writable) {
+    for (const key of placements.workspacesByEntityId.get(id) ?? []) {
+      const tabs = state.unifiedTabsByWorktree[key] ?? []
+      if (
+        tabs.some(
+          (tab) =>
+            tab.entityId === id &&
+            isEditorTabContentType(tab.contentType) &&
+            !moving.has(address(tab))
+        )
+      ) {
+        return null
+      }
+    }
   }
   return writable
 }

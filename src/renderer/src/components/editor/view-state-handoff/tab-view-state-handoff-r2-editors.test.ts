@@ -8,6 +8,8 @@ import {
 } from '../../../../../shared/window-ownership/window-claim-types'
 import type { Tab } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
 import { useAppStore } from '@/store/index'
+import type { DiffSection } from '../diff/sections/diff-section-types'
+import type { VirtualizedScrollAnchor } from '@/lib/list-interaction/virtualized-scrolling/useVirtualizedScrollAnchor'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import { combinedDiffViewPreferences } from '../combined-diff/remember-view/combined-diff-view-memory'
 import {
@@ -165,12 +167,12 @@ describe('WP3V r2 renderer view-state handoff regressions (C-E)', () => {
     clearCombinedDiffViewMemory()
     scrollTopCache.clear()
     combinedDiffViewPreferences.collapsed = null
-    ;(window as unknown as { api: unknown }).api = {
+    vi.stubGlobal('api', {
       ownership: {
         settleViewStateHandoff: vi.fn(async () => {}),
         queryPendingViewStateHandoffs: async () => ({ status: 'none' })
       }
-    }
+    })
     useAppStore.setState({
       openFiles: [],
       unifiedTabsByWorktree: {},
@@ -185,6 +187,7 @@ describe('WP3V r2 renderer view-state handoff regressions (C-E)', () => {
     clearLiveEditorViewRegistry()
     clearCombinedDiffViewMemory()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('r2 C: cold-open reveal registers live Monaco capture without letting old handoff override navigation', () => {
@@ -221,6 +224,7 @@ describe('WP3V r2 renderer view-state handoff regressions (C-E)', () => {
     }
     // Cold-open pending reveal path: installs tracking + discards old handoff, skips restoreMonacoViewState.
     const tracking = installMonacoViewStateTracking({
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the tracking fixture supplies the model, position, scroll and disposal hooks consumed here.
       editorInstance: trackedEditor as never,
       fileIdRef: { current: file.id },
       viewStateKey: '/ws/reveal.ts::tab-reveal',
@@ -258,17 +262,17 @@ describe('WP3V r2 renderer view-state handoff regressions (C-E)', () => {
     const mdContainer = document.createElement('div')
     const strictPara = document.createElement('p')
     strictPara.dataset.sourceLine = '42'
-    strictPara.getBoundingClientRect = () => ({ top: 600, bottom: 660, height: 60 }) as DOMRect
+    strictPara.getBoundingClientRect = () => new DOMRect(0, 600, 1, 60)
     mdContainer.append(strictPara)
     const rawQuerySelector = mdContainer.querySelector.bind(mdContainer)
     const seenSelectors: string[] = []
-    mdContainer.querySelector = ((sel: string) => {
+    vi.spyOn(mdContainer, 'querySelector').mockImplementation((sel: string) => {
       seenSelectors.push(sel)
       if (/\[data-source-line=\d+\]/.test(sel)) {
         throw new DOMException(`'${sel}' is not a valid selector.`, 'SyntaxError')
       }
       return rawQuerySelector(sel)
-    }) as typeof mdContainer.querySelector
+    })
     let scrollHeight = 0
     let clientHeight = 0
     Object.defineProperty(mdContainer, 'scrollHeight', {
@@ -279,14 +283,13 @@ describe('WP3V r2 renderer view-state handoff regressions (C-E)', () => {
       get: () => clientHeight,
       configurable: true
     })
-    mdContainer.getBoundingClientRect = () =>
-      ({ top: 0, bottom: clientHeight, height: clientHeight }) as DOMRect
+    mdContainer.getBoundingClientRect = () => new DOMRect(0, 0, 1, clientHeight)
     const rafQueue: FrameRequestCallback[] = []
-    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    const requestFrame = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
       rafQueue.push(cb)
       return rafQueue.length
     })
-    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    const cancelFrame = vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(() => {})
     let doneCount = 0
     const anchor = {
       kind: 'markdown' as const,
@@ -317,7 +320,8 @@ describe('WP3V r2 renderer view-state handoff regressions (C-E)', () => {
     expect(mdContainer.scrollTop).toBe(600)
     expect(doneCount).toBe(1)
     expect(seenSelectors).toContain('[data-source-line="42"]')
-    vi.unstubAllGlobals()
+    requestFrame.mockRestore()
+    cancelFrame.mockRestore()
 
     // D2: large preview waits for largeReady + largeNavigationRef without falling back to 0-height scroll,
     // and user wheel/keyboard navigation before ready discards the pending handoff instead of letting ready pull back.
@@ -479,11 +483,20 @@ describe('WP3V r2 renderer view-state handoff regressions (C-E)', () => {
     expect(late.appliedTargets).toEqual({ line: null, anchor: null })
 
     // E: all-expanded Combined Diff sections emit explicit collapsed state (live + cache) and seed target baseline scrollTop=0.
+    const section = (key: string, collapsed: boolean): DiffSection => ({
+      key,
+      path: key,
+      status: 'modified',
+      collapsed,
+      loading: false,
+      dirty: false,
+      originalContent: '',
+      modifiedContent: '',
+      diffResult: null,
+      largeDiffRenderLimit: null
+    })
     const liveAllExpanded = buildCombinedDiffLiveAnchor({
-      sections: [
-        { key: 'a.ts', collapsed: false },
-        { key: 'b.ts', collapsed: false }
-      ] as never,
+      sections: [section('a.ts', false), section('b.ts', false)],
       scrollAnchor: { key: 'b.ts', offset: 40, fallbackKeys: [], scrollTop: 4800 },
       scrollTop: 4800
     })
@@ -504,10 +517,7 @@ describe('WP3V r2 renderer view-state handoff regressions (C-E)', () => {
       view: {
         entrySignature: 'e',
         gitStatusSignature: 'g',
-        sections: [
-          { key: 'a.ts', collapsed: false, originalContent: '', modifiedContent: '' },
-          { key: 'later.ts', collapsed: false, originalContent: '', modifiedContent: '' }
-        ] as never,
+        sections: [section('a.ts', false), section('later.ts', false)],
         sectionHeights: {},
         loadedIndices: [0, 1]
       },
@@ -533,18 +543,11 @@ describe('WP3V r2 renderer view-state handoff regressions (C-E)', () => {
       workspaces: [WS],
       entries: [{ ...cachedComb[0]!, handoffSeq: 29 }]
     })
-    let targetSections = [
-      { key: 'a.ts', collapsed: true },
-      { key: 'later.ts', collapsed: true }
-    ] as never[]
+    let targetSections = [section('a.ts', true), section('later.ts', true)]
     const scrollEl = document.createElement('div')
     scrollEl.scrollTop = 0
-    const scrollAnchorRef = {
-      current: null as { key: string; offset: number; scrollTop?: number } | null
-    }
-    const latestDomScrollAnchorRef = {
-      current: null as { key: string; offset: number; scrollTop?: number } | null
-    }
+    const scrollAnchorRef: { current: VirtualizedScrollAnchor } = { current: null }
+    const latestDomScrollAnchorRef: { current: VirtualizedScrollAnchor } = { current: null }
     const scrollOffsetRef = { current: 0 }
     let clampCount = 0
     renderHook(() =>
@@ -553,19 +556,25 @@ describe('WP3V r2 renderer view-state handoff regressions (C-E)', () => {
         viewStateScopeId: combTab.id,
         sections: targetSections,
         sectionsRef: { current: targetSections },
-        setSections: ((updater: (prev: typeof targetSections) => typeof targetSections) => {
-          targetSections = updater(targetSections)
-        }) as never,
-        anchors: { recordDomScrollAnchor: vi.fn() } as never,
+        setSections: (next) => {
+          targetSections = typeof next === 'function' ? next(targetSections) : next
+        },
+        anchors: {
+          recordDomScrollAnchor: () => false,
+          writeScrollAnchor: vi.fn(),
+          recordVirtualScrollAnchor: vi.fn(),
+          persistScrollAnchor: vi.fn(),
+          scrollToSectionIndex: vi.fn()
+        },
         scrollContainerRef: { current: scrollEl },
-        scrollAnchorRef: scrollAnchorRef as never,
-        latestDomScrollAnchorRef: latestDomScrollAnchorRef as never,
+        scrollAnchorRef,
+        latestDomScrollAnchorRef,
         scrollOffsetRef,
         memoryLeaseRef: { current: null },
         hasDirectScrollInput: () => false,
-        setClampRestoreCount: ((updater: (c: number) => number) => {
-          clampCount = updater(clampCount)
-        }) as never
+        setClampRestoreCount: (next) => {
+          clampCount = typeof next === 'function' ? next(clampCount) : next
+        }
       })
     )
     expect(targetSections.every((s: { collapsed: boolean }) => s.collapsed === false)).toBe(true)

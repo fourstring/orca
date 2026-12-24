@@ -18,7 +18,7 @@ import { editorDeparture, finishEditorDeparture } from '../../window-ownership/e
 import { previewReplaced, type EditorFrameEvidence } from './editor-frame-evidence'
 import type { FrameSyncStore } from './layout-frame-stream'
 import { editorContentIsReferenced } from '@/store/slices/editor/tabs/workspace-editor-files'
-import { omitFileKeys } from '@/store/slices/editor/buffers/editor-draft-state'
+import { releaseUnreferencedEditorContent } from '@/store/slices/editor/tabs/editor-tab-retirement'
 import { editorBufferIdOfView } from '@/store/slices/editor/buffers/editor-buffer-views'
 import { isolateEditorDraft } from './editor-draft-quarantine'
 import {
@@ -84,12 +84,7 @@ function isolateUnshown(store: FrameSyncStore, tab: Tab): void {
     return
   }
   isolateEditorDraft(state, tab, state)
-  const removed = new Set([tab.entityId])
-  store.setState({
-    openFiles: state.openFiles.filter((file) => file.id !== tab.entityId),
-    editorDrafts: omitFileKeys(state.editorDrafts, removed),
-    frameEditorDraftsByFileId: omitFileKeys(state.frameEditorDraftsByFileId, removed)
-  })
+  releaseUnreferencedEditorContent(store.getState, tab.entityId, tab.worktreeId)
 }
 
 function recoverEditor(store: FrameSyncStore, tab: Tab, entry: Verification): void {
@@ -206,9 +201,9 @@ export function reconcileEditorFrame(
   const after = store.getState()
   noteFramedEditorTabsAdded(before, after, keys)
   if (evidence.snapshot) {
-    for (const [workspace, tabs] of Object.entries(after.unifiedTabsByWorktree)) {
+    for (const workspace of cache ? Object.keys(cache) : keys) {
       if (drawn(workspace)) {
-        tabs.forEach((tab) => reconcilePreview(tab, true))
+        after.unifiedTabsByWorktree[workspace]?.forEach((tab) => reconcilePreview(tab, true))
       }
     }
   }

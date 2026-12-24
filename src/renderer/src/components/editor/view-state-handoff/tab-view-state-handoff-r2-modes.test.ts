@@ -170,13 +170,13 @@ describe('WP3V r2 renderer view-state handoff regressions (F-I)', () => {
     scrollTopCache.clear()
     diffViewStateCache.clear()
     diffViewAnchorMetaCache.clear()
-    ;(window as unknown as { api: unknown }).api = {
+    vi.stubGlobal('api', {
       ownership: {
         settleViewStateHandoff: vi.fn(async (s: TabViewStateSettlement) => {
           settlements.push(s)
         })
       }
-    }
+    })
     useAppStore.setState({
       openFiles: [],
       unifiedTabsByWorktree: {},
@@ -189,6 +189,7 @@ describe('WP3V r2 renderer view-state handoff regressions (F-I)', () => {
     resetTabViewModeOverrides()
     clearLiveEditorViewRegistry()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('r2 F/G: round-trips Edit over stale file-level Changes, preserves wrong-surface anchors, toggles active tab via shortcut, and keeps non-shown Changes diffStyle', () => {
@@ -203,7 +204,7 @@ describe('WP3V r2 renderer view-state handoff regressions (F-I)', () => {
       activeTabType: 'editor',
       activeFileId: file.id,
       activeWorktreeId: WS_KEY,
-      gitStatusByWorktree: { [WS_KEY]: [{ path: 'fg.ts', status: 'M' }] as never },
+      gitStatusByWorktree: { [WS_KEY]: [{ path: 'fg.ts', status: 'modified', area: 'unstaged' }] },
       getActiveTab: () => tabA
     })
 
@@ -272,6 +273,7 @@ describe('WP3V r2 renderer view-state handoff regressions (F-I)', () => {
       onDidDispose: () => ({ dispose: () => {} })
     }
     const dispDiff = installDiffViewerViewStateHandoff({
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the code-only handoff skips Diff restore after checking the supplied model and lifecycle.
       diffEditor: tempDiff as never,
       editable: true,
       modelKey: 'k-fg',
@@ -316,6 +318,7 @@ describe('WP3V r2 renderer view-state handoff regressions (F-I)', () => {
     const tempMonaco = makeFakeMonaco('file:///ws/fg.ts')
     const monacoFallback = vi.fn()
     restoreMonacoViewStateWithHandoff({
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: this temporary code surface only installs input, capture and disposal hooks for a Diff handoff.
       editorInstance: tempMonaco.editor as never,
       fileId: file.id,
       viewStateKey: '/ws/fg.ts::tab-fg-a',
@@ -463,6 +466,7 @@ describe('WP3V r2 renderer view-state handoff regressions (F-I)', () => {
       ]
     }
     // Unmount snapshots cached state before background group move.
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the source supplies the paired models, saved state and pane getters used for the snapshot.
     snapshotDiffViewState(srcDiffEditor as never, modelKey, diffFile.id, diffTab.id)
     const captured = captureTabViewStateSnapshots(
       useAppStore.getState(),
@@ -568,20 +572,17 @@ describe('WP3V r2 renderer view-state handoff regressions (F-I)', () => {
         }),
         onDidDispose: () => ({ dispose: () => {} })
       }
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the target implements both panes, delayed line changes and the restore and lifecycle methods used during settling.
+      const target = targetDiffEditor as never
       const disp = installDiffViewerViewStateHandoff({
-        diffEditor: targetDiffEditor as never,
+        diffEditor: target,
         editable: false,
         modelKey,
         modelOwnerKey: diffFile.id,
         viewStateId: diffTab.id,
         canFocus: canFocusSpy,
         restoreSettling: (vs, onInitialRestore, onUserCancelled) =>
-          restoreDiffViewStateWhileLayoutSettles(
-            targetDiffEditor as never,
-            vs,
-            onInitialRestore,
-            onUserCancelled
-          ),
+          restoreDiffViewStateWhileLayoutSettles(target, vs, onInitialRestore, onUserCancelled),
         fallbackRestore: () => null
       })
       // Initial mount applies unadjusted line 90 and schedules a settling frame before async diff completes.
@@ -638,8 +639,10 @@ describe('WP3V r2 renderer view-state handoff regressions (F-I)', () => {
         },
         restoreViewState: cancelRestoreSpy
       }
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: this variant keeps the settling fixture methods and substitutes a cancellable input target and listener.
+      const cancelTarget = cancelDiffEditor as never
       const dispCancel = installDiffViewerViewStateHandoff({
-        diffEditor: cancelDiffEditor as never,
+        diffEditor: cancelTarget,
         editable: false,
         modelKey,
         modelOwnerKey: diffFile.id,
@@ -647,7 +650,7 @@ describe('WP3V r2 renderer view-state handoff regressions (F-I)', () => {
         canFocus: () => false,
         restoreSettling: (vs, onInitialRestore, onUserCancelled) =>
           restoreDiffViewStateWhileLayoutSettles(
-            cancelDiffEditor as never,
+            cancelTarget,
             vs,
             onInitialRestore,
             onUserCancelled

@@ -9,6 +9,7 @@ import { sameEditorResource } from '../../../../../shared/workspace-layout/edito
 import type { Tab } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
 import { isEditorTabContentType } from '../../slices/editor/tabs/editor-tab-content-type'
 import type { OpenFile } from '../../slices/editor/types/open-file'
+import { ownWorkspaceEntries } from '@/lib/workspace/ownership/own-workspace-entries'
 export { rekeyConflictingFrameSlices } from './frame-editor-record-rekey'
 
 const trimNull = (value: string | null | undefined): string | null => value?.trim() || null
@@ -76,7 +77,7 @@ export function tabHostForEntity(
     return direct
   }
   let fallback: ExecutionHostId | undefined
-  for (const [key, tabs] of Object.entries(unifiedTabsByWorktree)) {
+  for (const [key, tabs] of ownWorkspaceEntries(unifiedTabsByWorktree)) {
     if (key !== worktreeId) {
       const found = findTabHost(tabs, entityId)
       if (found) {

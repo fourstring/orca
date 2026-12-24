@@ -13,20 +13,14 @@ export type MinimalLineModel = {
   getLineMaxColumn(lineNumber: number): number
 }
 
-type FoldingContributionState = {
-  readonly collapsedRegions?: readonly {
-    readonly startLineNumber: number
-    readonly endLineNumber: number
-  }[]
-}
-
 function extractFoldedRanges(
   viewState: editor.ICodeEditorViewState | null | undefined
 ): MonacoFoldRangeAnchor[] | undefined {
-  const folding = viewState?.contributionsState?.['editor.contrib.folding'] as
-    | FoldingContributionState
-    | undefined
-  const regions = folding?.collapsedRegions
+  const folding: unknown = viewState?.contributionsState?.['editor.contrib.folding']
+  if (!folding || typeof folding !== 'object' || !('collapsedRegions' in folding)) {
+    return undefined
+  }
+  const regions = folding.collapsedRegions
   if (!Array.isArray(regions) || regions.length === 0) {
     return undefined
   }

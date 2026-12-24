@@ -26,6 +26,8 @@ import {
 } from './window-view-state-handoff'
 import { WindowOwnershipService } from './window-ownership'
 import type { WindowOwnershipPorts } from './window-ownership-ports'
+import { WindowOwnershipState } from './window-ownership-state'
+import { createNoopWindowOwnershipPorts } from './window-ownership-validation'
 
 const ENV = 'env-view-1'
 const HOST = toRuntimeExecutionHostId(ENV)
@@ -478,18 +480,13 @@ describe('WindowOwnershipService view-state handoff state machine', () => {
       preWriteTabIdsByWorkspace: new Map([[WS, null]])
     })
     coord.stageReleaseViews('tx-ttl', MAIN_WINDOW_KEY, [codeSnapshot('tab-1', 77)], '1:0')
+    const ports = createNoopWindowOwnershipPorts()
+    ports.windows.isLive = () => true
+    ports.windows.getDocumentGeneration = () => '2:0'
     coord.commitTransfers({
       transferIds: ['tx-ttl'],
-      state: {
-        readWorkspace: () => undefined,
-        closingWindows: new Set()
-      } as never,
-      ports: {
-        windows: {
-          isLive: () => true,
-          getDocumentGeneration: () => '2:0'
-        }
-      } as never,
+      state: new WindowOwnershipState(),
+      ports,
       applicableChanges: [
         { workspace: WS, fromWindowKey: MAIN_WINDOW_KEY, toWindowKey: 'win-ttl' }
       ],
@@ -519,22 +516,15 @@ describe('WindowOwnershipService view-state handoff state machine', () => {
       preWriteTabIdsByWorkspace: new Map([[WS, null]])
     })
     coord.stageReleaseViews('tx-stale-doc', MAIN_WINDOW_KEY, [codeSnapshot('tab-1', 88)], '1:0')
+    ports.windows.getDocumentGeneration = () => {
+      docCalls += 1
+      return docCalls === 1 ? '2:0' : '2:1'
+    }
+    ports.windows.sendViewStateHandoff = (_w, h) => staleSends.push(h)
     coord.commitTransfers({
       transferIds: ['tx-stale-doc'],
-      state: {
-        readWorkspace: () => undefined,
-        closingWindows: new Set()
-      } as never,
-      ports: {
-        windows: {
-          isLive: () => true,
-          getDocumentGeneration: () => {
-            docCalls += 1
-            return docCalls === 1 ? '2:0' : '2:1'
-          },
-          sendViewStateHandoff: (_w: string, h: TabViewStateHandoffV1) => staleSends.push(h)
-        }
-      } as never,
+      state: new WindowOwnershipState(),
+      ports,
       applicableChanges: [
         { workspace: WS, fromWindowKey: MAIN_WINDOW_KEY, toWindowKey: 'win-ttl' }
       ],
@@ -551,27 +541,20 @@ describe('WindowOwnershipService view-state handoff state machine', () => {
     const coord = new WindowViewStateHandoffCoordinator()
     const delivered: { windowKey: string; handoff: TabViewStateHandoffV1 }[] = []
     const statusIdentity = 'rt-1:rev-1'
-    const ports = {
-      windows: {
-        isLive: () => true,
-        getDocumentGeneration: (w: string) => (w === MAIN_WINDOW_KEY ? '1:0' : '2:0'),
-        sendViewStateHandoff: (windowKey: string, handoff: TabViewStateHandoffV1) =>
-          delivered.push({ windowKey, handoff })
-      },
-      layout: {
-        editorDrafts: {
-          getRemoteSessionMeta: () => ({ statusIdentity, epoch: 'ep-1', seq: 1 })
-        }
-      }
-    } as never
-    const state = {
-      closingWindows: new Set<string>(),
-      applied: new Map<WorkspaceIdentity, string>([[WS, MAIN_WINDOW_KEY]]),
-      appliedGroups: new Map<WorkspaceIdentity, Map<string, string>>([
-        [WS, new Map([['g-2', 'win-b']])]
-      ]),
-      readWorkspace: () => undefined
-    } as never
+    const ports = createNoopWindowOwnershipPorts()
+    ports.windows.isLive = () => true
+    ports.windows.getDocumentGeneration = (w) => (w === MAIN_WINDOW_KEY ? '1:0' : '2:0')
+    ports.windows.sendViewStateHandoff = (windowKey, handoff) =>
+      delivered.push({ windowKey, handoff })
+    ports.layout.editorDrafts = {
+      isPureClientEnvironment: (envId) => envId === ENV,
+      transferPureClientDraft: () => false,
+      clearPureClientDraft: () => false,
+      getRemoteSessionMeta: () => ({ statusIdentity, epoch: 'ep-1', seq: 1 })
+    }
+    const state = new WindowOwnershipState()
+    state.applied.set(WS, MAIN_WINDOW_KEY)
+    state.appliedGroups.set(WS, new Map([['g-2', 'win-b']]))
     const movedLayout = makeLayout(
       [
         { id: 'g-1', tabOrder: ['tab-keep'] },

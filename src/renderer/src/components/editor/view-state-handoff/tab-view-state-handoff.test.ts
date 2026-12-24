@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { editor as Monaco } from 'monaco-editor'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../../shared/execution-host/execution-host'
 import { createGlobalSettingsFixture } from '../../../../../shared/settings/global-settings-test-fixture'
 import {
@@ -112,7 +113,7 @@ function makeTab(
 function makeFakeMonaco(uri: string, lineCount = 600) {
   const container = document.createElement('div')
   let scrollTop = 0
-  let restoredStates: unknown[] = []
+  const restoredStates: { viewState: { firstPosition: { lineNumber: number } } }[] = []
   let disposeCb: (() => void) | null = null
   const model = {
     uri: { toString: () => uri },
@@ -166,7 +167,9 @@ function makeFakeMonaco(uri: string, lineCount = 600) {
       return { dispose: () => {} }
     }
   }
-  return { editor, container, restoredStates, dispose: () => disposeCb?.() }
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: only the model, view-state, input and disposal methods above are used by the restore path.
+  const instance = editor as typeof editor & Monaco.IStandaloneCodeEditor
+  return { editor: instance, container, restoredStates, dispose: () => disposeCb?.() }
 }
 
 describe('WP3V renderer view-state handoff regressions & invariants', () => {
@@ -184,14 +187,14 @@ describe('WP3V renderer view-state handoff regressions & invariants', () => {
     scrollTopCache.clear()
     diffViewStateCache.clear()
     combinedDiffViewPreferences.collapsed = null
-    ;(window as unknown as { api: unknown }).api = {
+    vi.stubGlobal('api', {
       ownership: {
         queryPendingViewStateHandoffs: vi.fn(async () => nextQueryResult),
         settleViewStateHandoff: vi.fn(async (s: TabViewStateSettlement) => {
           settlements.push(s)
         })
       }
-    }
+    })
     useAppStore.setState({
       openFiles: [],
       unifiedTabsByWorktree: {},
@@ -205,6 +208,7 @@ describe('WP3V renderer view-state handoff regressions & invariants', () => {
     resetTabViewModeOverrides()
     clearLiveEditorViewRegistry()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('reproduces and fixes baseline 459->target and move-back 190->source (stale 459 cache must not pull back), plus sibling split isolation & non-target PDF skip', async () => {
@@ -282,7 +286,7 @@ describe('WP3V renderer view-state handoff regressions & invariants', () => {
     const targetMonaco = makeFakeMonaco('file:///ws/long.ts')
     const fallback = vi.fn()
     restoreMonacoViewStateWithHandoff({
-      editorInstance: targetMonaco.editor as never,
+      editorInstance: targetMonaco.editor,
       fileId: 'f-long',
       viewStateKey: '/ws/long.ts::tab-long',
       viewStateId: 'tab-long',
@@ -292,10 +296,7 @@ describe('WP3V renderer view-state handoff regressions & invariants', () => {
     await Promise.resolve()
     expect(fallback).not.toHaveBeenCalled()
     expect(targetMonaco.restoredStates).toHaveLength(1)
-    expect(
-      (targetMonaco.restoredStates[0] as { viewState: { firstPosition: { lineNumber: number } } })
-        .viewState.firstPosition.lineNumber
-    ).toBe(459)
+    expect(targetMonaco.restoredStates[0]?.viewState.firstPosition.lineNumber).toBe(459)
     // Sibling split pane cache on the same model must remain untouched!
     expect(editorViewStateCache.get(siblingCacheKey)).toBe(siblingOriginalState)
     expect(settlements.at(-1)).toMatchObject({ transferId: 'tx-pop', seq: 1, outcome: 'consumed' })
@@ -340,17 +341,14 @@ describe('WP3V renderer view-state handoff regressions & invariants', () => {
     const backMonaco = makeFakeMonaco('file:///ws/long.ts')
     const backFallback = vi.fn()
     restoreMonacoViewStateWithHandoff({
-      editorInstance: backMonaco.editor as never,
+      editorInstance: backMonaco.editor,
       fileId: 'f-long',
       viewStateKey: '/ws/long.ts::tab-long',
       viewStateId: 'tab-long',
       restoreFallback: backFallback
     })
     expect(backFallback).not.toHaveBeenCalled()
-    expect(
-      (backMonaco.restoredStates[0] as { viewState: { firstPosition: { lineNumber: number } } })
-        .viewState.firstPosition.lineNumber
-    ).toBe(190)
+    expect(backMonaco.restoredStates[0]?.viewState.firstPosition.lineNumber).toBe(190)
     expect(
       editorViewStateCache.get(JSON.stringify(['/ws/long.ts::tab-long', 'file:///ws/long.ts']))
         ?.viewState.firstPosition.lineNumber
@@ -454,10 +452,18 @@ describe('WP3V renderer view-state handoff regressions & invariants', () => {
   })
 
   it('resolves Combined Diff anchors without mutating global collapse prefs, and degrades Markdown safely on contentVersion change', () => {
-    const sections = [
-      { key: 'a.ts', collapsed: false },
-      { key: 'b.ts', collapsed: false }
-    ] as never
+    const sections = ['a.ts', 'b.ts'].map((key) => ({
+      key,
+      path: key,
+      status: 'modified',
+      collapsed: false,
+      loading: false,
+      dirty: false,
+      originalContent: '',
+      modifiedContent: '',
+      diffResult: null,
+      largeDiffRenderLimit: null
+    }))
     const resolved = resolveCombinedDiffAnchorTarget(sections, {
       kind: 'combined-diff',
       sectionKey: 'removed.ts',
@@ -479,13 +485,13 @@ describe('WP3V renderer view-state handoff regressions & invariants', () => {
     Object.defineProperty(container, 'scrollHeight', { value: 2000, configurable: true })
     Object.defineProperty(container, 'clientHeight', { value: 400, configurable: true })
     container.scrollTop = 600
-    container.getBoundingClientRect = () => ({ top: 100, bottom: 500, height: 400 }) as DOMRect
+    container.getBoundingClientRect = () => new DOMRect(0, 100, 1, 400)
     const heading = document.createElement('h2')
     heading.textContent = 'Architecture'
-    heading.getBoundingClientRect = () => ({ top: 110, bottom: 140, height: 30 }) as DOMRect
+    heading.getBoundingClientRect = () => new DOMRect(0, 110, 1, 30)
     const para = document.createElement('p')
     para.dataset.sourceLine = '42'
-    para.getBoundingClientRect = () => ({ top: 80, bottom: 160, height: 80 }) as DOMRect
+    para.getBoundingClientRect = () => new DOMRect(0, 80, 1, 80)
     container.append(heading, para)
 
     const anchor = captureMarkdownAnchorFromDom(container, container)!
@@ -499,13 +505,13 @@ describe('WP3V renderer view-state handoff regressions & invariants', () => {
     const v1 = computeMarkdownContentVersion(mdV1)
     const rawQuerySelector = container.querySelector.bind(container)
     const seenSelectors: string[] = []
-    container.querySelector = ((sel: string) => {
+    vi.spyOn(container, 'querySelector').mockImplementation((sel: string) => {
       seenSelectors.push(sel)
       if (/\[data-source-line=\d+\]/.test(sel)) {
         throw new DOMException(`'${sel}' is not a valid selector.`, 'SyntaxError')
       }
       return rawQuerySelector(sel)
-    }) as typeof container.querySelector
+    })
     expect(
       resolveMarkdownHandoffScrollTop({
         anchor,
@@ -640,7 +646,7 @@ describe('WP3V renderer view-state handoff regressions & invariants', () => {
     noteFramedEditorTabsAdded({ unifiedTabsByWorktree: {} }, useAppStore.getState(), [WS_KEY])
     const targetMonaco = makeFakeMonaco('file:///ws/bounce.ts')
     restoreMonacoViewStateWithHandoff({
-      editorInstance: targetMonaco.editor as never,
+      editorInstance: targetMonaco.editor,
       fileId: 'f-bounce',
       viewStateKey: '/ws/bounce.ts::tab-bounce',
       viewStateId: 'tab-bounce',
@@ -720,6 +726,7 @@ describe('WP3V renderer view-state handoff regressions & invariants', () => {
         { originalStartLineNumber: 78, modifiedStartLineNumber: 92 }
       ]
     }
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: extraction reads only the supplied models, saved panes, focus, line changes and scroll values.
     const diffAnchor = extractDiffViewAnchorFromEditor(fakeDiffEditor as never)!
     expect(diffAnchor.activeSide).toBe('original')
     expect(diffAnchor.original?.firstVisibleLine).toBe(75)
