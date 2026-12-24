@@ -4,7 +4,7 @@ import { applied, refuse, type Applied } from './workspace-layout-command-steps'
 import type { CommandOf, LayoutContext } from '../workspace-layout-command-types'
 import { drawnTabOpen, withSendersGroup } from './workspace-layout-content-commands'
 import type { WorkspaceLayoutModel } from '../workspace-layout-model'
-import { placeContentTab } from './workspace-layout-tab-commands'
+import { placeContentTab } from './workspace-layout-preview-placement'
 
 export function openSimulatorTab(
   model: WorkspaceLayoutModel,

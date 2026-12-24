@@ -33,9 +33,10 @@ export function movesAcrossGroupOwners(
     return differ(groupOfTab(workspace, command.tabId), command.workspace, command.toGroupId)
   }
   if (command.type === 'moveTabs') {
-    return command.moves.some((step) =>
-      differ(groupOfTab(workspace, step.tabId), command.workspace, command.toGroupId)
-    )
+    const target = command.split?.besideGroupId ?? command.toGroupId
+    const crosses = (step: { tabId: string }) =>
+      differ(groupOfTab(workspace, step.tabId), command.workspace, target)
+    return command.moves.some(crosses) || Boolean(command.editorFolds?.some(crosses))
   }
   if (command.type === 'movePaneToNewTab') {
     const source = groupOfTab(workspace, command.tabId)

@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
 import { getDefaultUIState } from '../../../../shared/orca-profiles/constants'
-import type { LayoutCommand } from '../../../../shared/workspace-layout/workspace-layout-command-types'
+import type {
+  CommandOf,
+  LayoutCommand
+} from '../../../../shared/workspace-layout/workspace-layout-command-types'
 import type { PartitionHeldLayout } from '../../loading-store/workspace-sessions/held-layouts'
 import { fleet, key, leaf } from '../pane-admission/pane-admission-slice.test-fixture'
 import type { TerminalTopologyCommitContext } from '../terminal-topology-commit'
@@ -53,6 +56,133 @@ function deepFreeze<T>(value: T): T {
   }
   return value
 }
+
+function editorMoveFixture() {
+  const workspace = key(4)
+  const host: typeof LOCAL_EXECUTION_HOST_ID = LOCAL_EXECUTION_HOST_ID
+  const context: TerminalTopologyCommitContext = {
+    state: {
+      workspaceSession: fleet(),
+      workspaceSessionsByHostId: {},
+      ui: getDefaultUIState(),
+      sshRemotePtyLeases: []
+    },
+    hostIds: () => [host],
+    getSession: () => context.state.workspaceSession,
+    markDirty: () => {},
+    editorViews: { heldLayouts: new Map() }
+  }
+  for (const groupId of ['a', 'b', 'c']) {
+    const opened = commitLayoutCommand(
+      [host],
+      {
+        type: 'openEditorTab',
+        workspace,
+        contentType: 'editor',
+        fileId: '/fleet/w4/file.ts',
+        file: { filePath: '/fleet/w4/file.ts', relativePath: 'file.ts', language: 'typescript' },
+        tabId: `view-${groupId}`,
+        groupId,
+        split: { besideGroupId: 'group-t4', direction: 'right' }
+      },
+      context
+    )
+    expect(opened.value.ok).toBe(true)
+  }
+  const command: CommandOf<'moveTabs'> = {
+    type: 'moveTabs',
+    workspace,
+    toGroupId: 'group-t4',
+    moves: [{ tabId: 'view-a', index: 1 }],
+    editorFolds: ['b', 'c'].map((fromGroupId) => ({
+      tabId: `view-${fromGroupId}`,
+      fromGroupId,
+      survivorTabId: 'view-a',
+      survivorGroupId: 'a'
+    }))
+  }
+  const before = deepFreeze(context.state.workspaceSession)
+  return { context, host, workspace, command, before }
+}
+
+it('commits editor folds and the surviving view together or leaves all views in place', () => {
+  const { context, host, workspace, command, before } = editorMoveFixture()
+  const views = context.editorViews!.heldLayouts.get(host)
+  const stale = { ...command.editorFolds![1]!, fromGroupId: 'a' }
+  const refused = commitLayoutCommand(
+    [host],
+    { ...command, editorFolds: [command.editorFolds![0]!, stale] },
+    context
+  )
+  expect(refused.value.ok).toBe(false)
+  expect(context.state.workspaceSession).toBe(before)
+  const vetoed = commitLayoutCommand([host], command, context, { onApplied: () => false })
+  expect(vetoed.value).toEqual({ ok: false, code: 'group_set_changed' })
+  expect(context.state.workspaceSession).toBe(before)
+  expect(context.editorViews!.heldLayouts.get(host)).toBe(views)
+
+  const accepted = commitLayoutCommand([host], command, context)
+  expect(accepted.value).toMatchObject({ ok: true, result: { closed: ['view-b', 'view-c'] } })
+  const session = context.state.workspaceSession
+  expect(session.tabGroups![workspace]!.map((group) => group.tabOrder)).toEqual([['t4', 'view-a']])
+  expect(session.openFilesByWorktree?.[workspace]?.map((file) => file.filePath)).toEqual([
+    '/fleet/w4/file.ts'
+  ])
+})
+
+it('never publishes the split or folds if a later move fails', () => {
+  const { context, host, workspace, command, before } = editorMoveFixture()
+  command.toGroupId = 'destination'
+  command.split = { besideGroupId: 'group-t4', direction: 'right' }
+  const failed = commitLayoutCommand(
+    [host],
+    { ...command, moves: [...command.moves, { tabId: 'gone', index: 1 }] },
+    context
+  )
+  expect(failed.value.ok).toBe(false)
+  expect(context.state.workspaceSession).toBe(before)
+  const conflict = commitLayoutCommand(
+    [host],
+    {
+      ...command,
+      editorFolds: [command.editorFolds![0]!],
+      moves: [...command.moves, { tabId: 'view-c', index: 1 }]
+    },
+    context
+  )
+  expect(conflict.value).toEqual({ ok: false, code: 'tab_exists' })
+  expect(context.state.workspaceSession).toBe(before)
+  const accepted = commitLayoutCommand([host], command, context)
+  expect(accepted.value).toMatchObject({ ok: true, result: { closed: ['view-b', 'view-c'] } })
+  const groups = context.state.workspaceSession.tabGroups![workspace]!
+  expect(groups.map(({ id, tabOrder }) => [id, tabOrder])).toEqual([
+    ['group-t4', ['t4']],
+    ['destination', ['view-a']]
+  ])
+})
+
+it('folds only the requested view into a visible survivor without a move step', () => {
+  const { context, host, workspace, command, before } = editorMoveFixture()
+  const onlyFold = {
+    ...command,
+    toGroupId: 'a',
+    moves: [],
+    editorFolds: [command.editorFolds![0]!]
+  }
+  const hidden = commitLayoutCommand([host], onlyFold, context, {
+    live: { visibility: { tab: (tab) => tab.id !== 'view-a' } }
+  })
+  expect(hidden.value.ok).toBe(false)
+  expect(context.state.workspaceSession).toBe(before)
+  const accepted = commitLayoutCommand([host], onlyFold, context)
+  expect(accepted.value).toMatchObject({ ok: true, result: { closed: ['view-b'] } })
+  const groups = context.state.workspaceSession.tabGroups![workspace]!
+  expect(groups.map(({ id, tabOrder }) => [id, tabOrder])).toEqual([
+    ['group-t4', ['t4']],
+    ['a', ['view-a']],
+    ['c', ['view-c']]
+  ])
+})
 
 describe('a tab move between windows (stage 2 group transfer)', () => {
   // The shared layout stream projects a partition only when its session object changes, so every

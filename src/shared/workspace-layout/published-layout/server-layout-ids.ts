@@ -1,7 +1,9 @@
 // Shared server <-> desktop layout ID translation used by both desktop main (ownership reads) and renderer frames.
 
 import type { LayoutEditorView } from '../editor-tabs/layout-editor-view'
+import type { CommandOf } from '../workspace-layout-command-types'
 import { toRuntimeExecutionHostId, type ExecutionHostId } from '../../execution-host/execution-host'
+import { desktopEditorDrafts } from './server-layout-editor-drafts'
 import { toRemoteRuntimePtyId } from '../../remote-runtime/remote-runtime-pty-id'
 import type { TabContentType } from '../tab-groups/tab-types'
 import {
@@ -201,6 +203,28 @@ export function serverEditorEntityId(entityId: string, layout: PublishedWorkspac
   return serverEditorFileId(entityId, layout.worktreeId, layout.editorFiles)
 }
 
+export function serverEditorOpen(
+  command: CommandOf<'openEditorTab'>,
+  existingEntityId?: string
+): CommandOf<'openEditorTab'> {
+  const { file, view, fileId, expectedPreview: _expected, dirtyTabIds: _dirty, ...rest } = command
+  const serverFile = file && { ...file }
+  if (serverFile) {
+    delete serverFile.runtimeEnvironmentId
+  }
+  return {
+    ...rest,
+    fileId:
+      existingEntityId ??
+      (fileId &&
+        (command.contentType === 'diff'
+          ? reownedDiffEditorFileId(fileId, command.workspace, undefined)
+          : serverEditorFileId(fileId, command.workspace, file ? [file] : []))),
+    ...(view ? { view: { ...view, file: serverEditorViewFile(view.file) } } : {}),
+    ...(serverFile ? { file: serverFile } : {})
+  }
+}
+
 function desktopPane(
   pane: PublishedPane,
   hostTabId: string,
@@ -286,13 +310,21 @@ export function serverLayoutForDesktop(
     return entityId === undefined ? id : toWebTerminalSurfaceTabId(entityId)
   }
   const resolveEditorEntityId = createDesktopEditorEntityIdResolver(known, environmentId)
+  const editorDrafts = desktopEditorDrafts(
+    known,
+    environmentId,
+    desktopEditorFile,
+    desktopEditorViewFile
+  )
+  const { editorDrafts: _rawDrafts, ...rest } = known
   return {
-    ...known,
+    ...rest,
     groups: known.groups.map((group) => ({ ...group, tabIds: group.tabIds.map(tabId) })),
     tabs: known.tabs.map((tab) =>
       desktopTab(tab, known, host, environmentId, awaitsHandle, resolveEditorEntityId)
     ),
     editorFiles: known.editorFiles.map((file) => desktopEditorFile(file, environmentId)),
+    ...(editorDrafts ? { editorDrafts } : {}),
     browserTabs: known.browserTabs
   }
 }

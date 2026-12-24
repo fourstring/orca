@@ -1,6 +1,12 @@
 // The shared-layout steps of popping tabs out to a tab window and back; each is a normal layout command.
 
 import { TAB_CONTENT_TRAITS } from '../workspace-layout/tab-groups/tab-types'
+import type { ExecutionHostId } from '../execution-host/execution-host'
+import type { LayoutEditorView } from '../workspace-layout/editor-tabs/layout-editor-view'
+import {
+  sameEditorResource,
+  type OpenedFile
+} from '../workspace-layout/editor-tabs/editor-resource-identity'
 import {
   editorTabFile,
   editorTabShowsFile
@@ -36,20 +42,40 @@ function groupOfTab(workspace: WorkspaceLayout, tabId: string) {
 /** S10: the first editor tab showing a file, which is open in one window per workspace. */
 export function editorTabOfFile(
   workspace: WorkspaceLayout,
-  file: { filePath: string; runtimeEnvironmentId?: string | null }
+  file: OpenedFile,
+  hostId?: ExecutionHostId
 ): string | undefined {
-  const owner = {
-    filePath: file.filePath,
-    runtimeEnvironmentId: file.runtimeEnvironmentId ?? undefined
-  }
-  return workspace.tabs.find(
-    (tab) =>
-      TAB_CONTENT_TRAITS[tab.kind].visibleType === 'editor' &&
-      editorTabShowsFile(tab.entityId, owner, workspace.worktreeId)
-  )?.id
+  return workspace.tabs.find((tab) => showsResource(workspace, tab, file, hostId))?.id
 }
 
-type OpenedFile = { filePath: string; runtimeEnvironmentId?: string | null }
+export function addressesFile(kind: string | undefined, view?: LayoutEditorView['view']): boolean {
+  if (view?.mode === 'diff') {
+    return !view.diffSource?.startsWith('combined-')
+  }
+  return kind === 'editor' || (!view && kind === 'diff')
+}
+
+function showsResource(
+  workspace: WorkspaceLayout,
+  tab: WorkspaceLayout['tabs'][number],
+  file: OpenedFile,
+  hostId?: ExecutionHostId
+): boolean {
+  if (!addressesFile(tab.kind, workspace.editorViews?.[tab.id]?.view)) {
+    return false
+  }
+  const actual = workspace.editorViews?.[tab.id]?.file ?? editorTabFile(workspace, tab.entityId)
+  return actual
+    ? sameEditorResource(actual, file, hostId)
+    : editorTabShowsFile(
+        tab.entityId,
+        {
+          filePath: file.filePath,
+          runtimeEnvironmentId: file.runtimeEnvironmentId ?? undefined
+        },
+        workspace.worktreeId
+      )
+}
 
 /**
  * S10: the tab of another window that already shows the file an open names, when the sender draws none
@@ -59,43 +85,49 @@ export function fileTabElsewhere(
   workspace: WorkspaceLayout,
   open: {
     fileId?: string
+    contentType?: string
     file?: OpenedFile
     /** A diff names its file here; its `fileId` is the diff's own id. */
-    view?: { file?: OpenedFile }
+    view?: { file?: OpenedFile; view?: LayoutEditorView['view'] }
   },
-  shows: (tab: WorkspaceLayout['tabs'][number]) => boolean
+  shows: (tab: WorkspaceLayout['tabs'][number]) => boolean,
+  hostId?: ExecutionHostId
 ): string | undefined {
   const named = open.file ?? open.view?.file
   const filePath = named?.filePath ?? open.fileId
   if (!filePath) {
     return undefined
   }
-  const file = { filePath, runtimeEnvironmentId: named?.runtimeEnvironmentId ?? undefined }
-  const onFile = workspace.tabs.filter(
+  const file = named ?? { filePath }
+  const addressable = addressesFile(open.contentType ?? 'editor', open.view?.view)
+  const others = workspace.tabs.filter(
     (tab) =>
+      !shows(tab) &&
       TAB_CONTENT_TRAITS[tab.kind].visibleType === 'editor' &&
-      (tab.entityId === open.fileId || editorTabShowsFile(tab.entityId, file, workspace.worktreeId))
+      ((!named && tab.entityId === open.fileId) ||
+        (addressable && showsResource(workspace, tab, file, hostId)) ||
+        (!addressable && tab.kind === open.contentType && tab.entityId === open.fileId))
   )
-  return onFile.some(shows) ? undefined : onFile[0]?.id
+  return (others.find((tab) => tab.entityId === open.fileId) ?? others[0])?.id
 }
 
 /** S10: a tab and every other tab of the workspace on the same editor file, in group then strip order. */
-export function tabsPoppedOutWith(workspace: WorkspaceLayout, tabId: string): string[] {
+export function tabsPoppedOutWith(
+  workspace: WorkspaceLayout,
+  tabId: string,
+  hostId?: ExecutionHostId
+): string[] {
   const tab = workspace.tabs.find((entry) => entry.id === tabId)
   const file =
-    tab && TAB_CONTENT_TRAITS[tab.kind].visibleType === 'editor'
-      ? editorTabFile(workspace, tab.entityId)
+    tab && addressesFile(tab.kind, workspace.editorViews?.[tab.id]?.view)
+      ? (workspace.editorViews?.[tab.id]?.file ?? editorTabFile(workspace, tab.entityId))
       : undefined
   if (!tab || !file) {
     return tab ? [tabId] : []
   }
   const siblings = new Set(
     workspace.tabs
-      .filter(
-        (entry) =>
-          TAB_CONTENT_TRAITS[entry.kind].visibleType === 'editor' &&
-          editorTabFile(workspace, entry.entityId) === file
-      )
+      .filter((entry) => showsResource(workspace, entry, file, hostId))
       .map((entry) => entry.id)
   )
   return [

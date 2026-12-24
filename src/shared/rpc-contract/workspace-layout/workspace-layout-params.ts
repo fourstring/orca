@@ -223,6 +223,12 @@ function buildWorkspaceLayoutApplySchema() {
   })
 
   const pane = buildWorkspaceLayoutPaneCommands()
+  const DesktopPairedServerParams = z.object({
+    environmentId: z.string().min(1),
+    pairingRevision: z.number().int(),
+    runtimeId: z.string().min(1),
+    epoch: z.string().min(1).optional()
+  })
 
   return z.object({
     command: z.discriminatedUnion('type', [
@@ -265,6 +271,14 @@ function buildWorkspaceLayoutApplySchema() {
       SetDefaultTabsAppliedCommand,
       ApplyDefaultTabsCommand
     ]),
+    desktopEditor: z
+      .object({
+        server: DesktopPairedServerParams.optional(),
+        implicitRoot: z.literal(true).optional(),
+        recover: z.literal(true).optional()
+      })
+      .optional(),
+    desktopServer: DesktopPairedServerParams.optional(),
     /** Force save-first durability on the server (used by paired-server ownership-port commits). */
     durable: z.boolean().optional()
   })

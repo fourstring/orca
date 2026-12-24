@@ -1,0 +1,42 @@
+{
+  "capability": "layout.guardedPreview.v1",
+  "workspaceKey": "root",
+  "frames": [
+    {
+      "type": "snapshot",
+      "subscriptionId": "layout-1",
+      "epoch": "epoch-2",
+      "seq": 1,
+      "workspaces": [
+        {
+          "key": "root",
+          "layout": {
+            "worktreeId": "root",
+            "groups": [{ "id": "group", "tabIds": ["a"] }],
+            "tabs": [
+              {
+                "id": "a",
+                "kind": "editor",
+                "entityId": "/w/a",
+                "executionHostId": "local",
+                "createdAt": 1700000002000,
+                "customTitle": null,
+                "color": null,
+                "isPreview": true
+              }
+            ],
+            "editorFiles": [{ "filePath": "/w/a", "relativePath": "a", "language": "plaintext" }],
+            "browserTabs": []
+          }
+        }
+      ]
+    },
+    {
+      "type": "records",
+      "epoch": "epoch-2",
+      "seq": 2,
+      "workspaces": [{ "key": "root", "change": "removed" }]
+    },
+    { "type": "end" }
+  ]
+}

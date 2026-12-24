@@ -1,0 +1,6 @@
+[
+  {
+    "method": "layout.reportView",
+    "params": { "activeGroupByWorkspace": { "root": "group" }, "viewId": "desktop-1" }
+  }
+]

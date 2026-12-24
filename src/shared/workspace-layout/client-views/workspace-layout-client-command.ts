@@ -54,7 +54,7 @@ function namesHiddenGroup(
   )
 }
 
-function placement<C extends GroupPlacement>(
+export function placement<C extends GroupPlacement>(
   workspace: WorkspaceLayout | undefined,
   command: C,
   visible: LayoutClientVisibility,
@@ -197,6 +197,10 @@ export function clientLayoutCommand(
       return placement(model.workspaces[command.toWorkspace], command, visible)
     case 'moveTab':
     case 'moveTabs': {
+      // The fold plan checks its exact groups and visibility. Never substitute the first visible group.
+      if (command.type === 'moveTabs' && (command.editorFolds || command.split)) {
+        return command
+      }
       const resolved = placement(
         model.workspaces[command.workspace],
         { groupId: command.toGroupId },

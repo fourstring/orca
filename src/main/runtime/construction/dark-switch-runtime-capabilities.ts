@@ -3,7 +3,9 @@ import { imessageConnectorOn } from '../../imessage/imessage-switch'
 import type { RuntimeCapability } from '../../../shared/remote-runtime/protocol/protocol-version'
 import { ORCA_SIDEBAR_INPUTS_IS_MAIN } from '../../../shared/sidebar-list/feed/sidebar-inputs-switch'
 import {
+  LAYOUT_ATOMIC_MOVE_TABS_CAPABILITY,
   LAYOUT_EMPTY_GROUPS_CAPABILITY,
+  LAYOUT_GUARDED_PREVIEW_CAPABILITY,
   LAYOUT_INTENTS_RUNTIME_CAPABILITY,
   LAYOUT_REMOTE_CLIENT_CAPABILITY,
   LAYOUT_REOPEN_HELD_PANES_CAPABILITY
@@ -15,7 +17,9 @@ export function darkSwitchRuntimeCapabilities(): RuntimeCapability[] {
     LAYOUT_INTENTS_RUNTIME_CAPABILITY,
     LAYOUT_REOPEN_HELD_PANES_CAPABILITY,
     LAYOUT_EMPTY_GROUPS_CAPABILITY,
-    LAYOUT_REMOTE_CLIENT_CAPABILITY
+    LAYOUT_GUARDED_PREVIEW_CAPABILITY,
+    LAYOUT_REMOTE_CLIENT_CAPABILITY,
+    LAYOUT_ATOMIC_MOVE_TABS_CAPABILITY
   ]
   if (imessageConnectorOn()) {
     capabilities.push(IMESSAGE_HOST_CAPABILITY)

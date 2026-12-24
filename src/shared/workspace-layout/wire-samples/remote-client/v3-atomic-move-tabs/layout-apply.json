@@ -1,0 +1,60 @@
+[
+  {
+    "method": "layout.apply",
+    "params": {
+      "command": {
+        "type": "moveTabs",
+        "workspace": "root",
+        "toGroupId": "g-2",
+        "moves": [{ "tabId": "b-1", "index": 1, "afterTabId": "a-2" }],
+        "editorFolds": [
+          {
+            "tabId": "a-1",
+            "fromGroupId": "g-1",
+            "survivorTabId": "a-2",
+            "survivorGroupId": "g-2"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "method": "layout.apply",
+    "params": {
+      "command": {
+        "type": "moveTabs",
+        "workspace": "root",
+        "toGroupId": "g-2",
+        "moves": [],
+        "editorFolds": [
+          {
+            "tabId": "a-1",
+            "fromGroupId": "g-1",
+            "survivorTabId": "a-2",
+            "survivorGroupId": "g-2"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "method": "layout.apply",
+    "params": {
+      "command": {
+        "type": "moveTabs",
+        "workspace": "root",
+        "toGroupId": "g-new",
+        "moves": [{ "tabId": "a-1", "index": 0 }],
+        "editorFolds": [
+          {
+            "tabId": "a-2",
+            "fromGroupId": "g-2",
+            "survivorTabId": "a-1",
+            "survivorGroupId": "g-1"
+          }
+        ],
+        "split": { "besideGroupId": "g-1", "direction": "right" }
+      }
+    }
+  }
+]

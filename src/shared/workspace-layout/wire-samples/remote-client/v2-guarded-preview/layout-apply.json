@@ -1,0 +1,36 @@
+[
+  {
+    "method": "layout.apply",
+    "params": {
+      "command": {
+        "type": "openEditorTab",
+        "workspace": "root",
+        "tabId": "a",
+        "fileId": "/w/a",
+        "contentType": "editor",
+        "groupId": "group",
+        "preview": true,
+        "expectedPreview": null
+      }
+    }
+  },
+  {
+    "method": "layout.apply",
+    "params": {
+      "command": {
+        "type": "openEditorTab",
+        "workspace": "root",
+        "tabId": "b",
+        "fileId": "diff:b",
+        "contentType": "diff",
+        "groupId": "group",
+        "preview": true,
+        "expectedPreview": { "groupId": "group", "tabId": "a", "entityId": "/w/a" }
+      }
+    }
+  },
+  {
+    "method": "layout.apply",
+    "params": { "command": { "type": "promotePreviewTab", "workspace": "root", "tabId": "b" } }
+  }
+]

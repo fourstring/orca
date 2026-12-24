@@ -12,7 +12,7 @@ import type {
 } from '../workspace-layout-model'
 import { withWorkspace } from './workspace-layout-removal'
 import { withRefreshedClientHost } from './workspace-layout-browser-client-host'
-import { placeContentTab, promotePreviewTab } from './workspace-layout-tab-commands'
+import { placeContentTab } from './workspace-layout-preview-placement'
 
 function contentTab(
   context: LayoutContext,
@@ -27,7 +27,7 @@ function contentTab(
   }
 }
 
-/** Reuse the same file in the target group, updating its record and pinning nonpreview opens. Other split groups may keep their own tab for that file. */
+/** Reuse the same file in the target group. Only explicit keep intents promote an existing tab. */
 export function openEditorTab(
   model: WorkspaceLayoutModel,
   command: CommandOf<'openEditorTab'>,
@@ -54,7 +54,9 @@ export function openEditorTab(
     const next = withEditorFile(drawn.model, key, command.file)
     return applied(withEditorView(next, key, command.tabId, command.view), drawn.result)
   }
-  const hasExistingGroups = workspace?.groups.some((entry) => entry.tabOrder.length > 0)
+  const hasExistingGroups = workspace?.groups.some(
+    (entry) => entry.tabOrder.length > 0 || command.expectedPreview !== undefined
+  )
   if (
     command.groupId &&
     hasExistingGroups &&
@@ -72,15 +74,7 @@ export function openEditorTab(
     (tab) => sameFile(tab) && group?.tabOrder.includes(tab.id) === true
   )
   if (existing) {
-    const pinned =
-      existing.isPreview && !command.preview
-        ? promotePreviewTab(model, {
-            type: 'promotePreviewTab',
-            workspace: key,
-            tabId: existing.id
-          })
-        : applied(model)
-    const next = withEditorFile(pinned.ok ? pinned.model : model, key, command.file)
+    const next = withEditorFile(model, key, command.file)
     return applied(withEditorView(next, key, existing.id, command.view), { tabId: existing.id })
   }
   const tab = contentTab(context, {

@@ -1,4 +1,8 @@
-import { editorFileKey, editorTabFile } from '../editor-tabs/workspace-layout-editor-tab-file'
+import {
+  editorDiffDraftKey,
+  editorFileKey,
+  editorTabFile
+} from '../editor-tabs/workspace-layout-editor-tab-file'
 import type { PublishedWorkspaceLayout } from '../published-layout/workspace-layout-published'
 import { TAB_CONTENT_TRAITS } from '../tab-groups/tab-types'
 import { visibleGroupTree } from './workspace-layout-client-visibility'
@@ -35,7 +39,18 @@ export function projectLayoutGroups(
   )
   const browserIds = new Set(tabs.flatMap((tab) => (tab.kind === 'browser' ? [tab.entityId] : [])))
   const editorFiles = layout.editorFiles.filter((file) => files.has(file))
-  const editorDrafts = pickKeys(layout.editorDrafts, new Set(editorFiles.map(editorFileKey)))
+  const draftKeys = new Set(editorFiles.map(editorFileKey))
+  for (const tab of tabs) {
+    if (
+      tab.kind === 'diff' &&
+      tab.editorView?.view.mode === 'diff' &&
+      tab.editorView.view.diffSource === 'unstaged' &&
+      tab.editorView.file.readOnly !== true
+    ) {
+      draftKeys.add(editorDiffDraftKey(tab.editorView.file))
+    }
+  }
+  const editorDrafts = pickKeys(layout.editorDrafts, draftKeys)
   const browserTabStates = pickKeys(layout.browserTabStates, browserIds)
   const browserPagesByWorkspace = pickKeys(layout.browserPagesByWorkspace, browserIds)
   const groupLayout = visibleGroupTree(layout.groupLayout, new Set(groups.map((group) => group.id)))

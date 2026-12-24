@@ -483,6 +483,7 @@ describe('layout command effects', () => {
           type: 'openEditorTab',
           workspace: WS,
           fileId: '/w/b.ts',
+          tabId: 'preview-b',
           contentType: 'editor',
           preview: true
         },
@@ -490,6 +491,12 @@ describe('layout command effects', () => {
           type: 'openEditorTab',
           workspace: WS,
           fileId: '/w/c.ts',
+          groupId: model.workspaces[WS]!.groups[0]!.id,
+          expectedPreview: {
+            groupId: model.workspaces[WS]!.groups[0]!.id,
+            tabId: 'preview-b',
+            entityId: '/w/b.ts'
+          },
           contentType: 'editor',
           preview: true
         }
@@ -499,6 +506,91 @@ describe('layout command effects', () => {
     const entities = previews.model.workspaces[WS]!.tabs.map((tab) => tab.entityId)
     expect(entities).toContain('/w/c.ts')
     expect(entities).not.toContain('/w/b.ts')
+  })
+
+  it('never applies stale or legacy preview deletion across a keep, dirty edit, pin or slot change', () => {
+    const { model, ctx } = setup()
+    const groupId = model.workspaces[WS]!.groups[0]!.id
+    const first: CommandOf<'openEditorTab'> = {
+      type: 'openEditorTab',
+      workspace: WS,
+      groupId,
+      tabId: 'old',
+      fileId: '/w/old',
+      contentType: 'editor',
+      preview: true,
+      expectedPreview: null
+    }
+    const held = build(ctx, [first], model).model
+    const expected = { groupId, tabId: 'old', entityId: '/w/old' }
+    const incoming: CommandOf<'openEditorTab'> = {
+      ...first,
+      tabId: 'new',
+      fileId: 'diff:new',
+      contentType: 'diff',
+      expectedPreview: expected
+    }
+    const tabs = (before: WorkspaceLayoutModel, open = incoming) =>
+      build(ctx, [open], before)
+        .model.workspaces[WS]!.tabs.slice(-2)
+        .map((tab) => [tab.id, !!tab.isPreview])
+    for (const expectedPreview of [
+      undefined,
+      null,
+      { ...expected, entityId: 'wrong' },
+      { ...expected, tabId: 'wrong' }
+    ]) {
+      expect(tabs(held, { ...incoming, expectedPreview })).toEqual([
+        ['old', true],
+        ['new', false]
+      ])
+    }
+    expect(tabs(held, { ...incoming, dirtyTabIds: ['old'] })).toEqual([
+      ['old', true],
+      ['new', false]
+    ])
+    const pinned = build(
+      ctx,
+      [{ type: 'setTabProps', workspace: WS, tabId: 'old', isPinned: true }],
+      held
+    ).model
+    const kept = build(
+      ctx,
+      [{ type: 'promotePreviewTab', workspace: WS, tabId: 'old' }, first],
+      held
+    ).model
+    expect(tabs(pinned)).toEqual([
+      ['old', false],
+      ['new', false]
+    ])
+    expect(tabs(kept)).toEqual([
+      ['old', false],
+      ['new', false]
+    ])
+    const replaced = build(ctx, [incoming], held).model
+    expect(tabs(replaced, { ...incoming, tabId: 'late', fileId: 'diff:late' })).toEqual([
+      ['new', true],
+      ['late', false]
+    ])
+    const otherGroup = build(
+      ctx,
+      [
+        {
+          type: 'splitGroup',
+          workspace: WS,
+          tabId: 'old',
+          besideGroupId: groupId,
+          direction: 'right'
+        },
+        { ...first, tabId: 'other', fileId: '/w/other' },
+        { type: 'moveTab', workspace: WS, tabId: 'old', toGroupId: groupId, index: 0 }
+      ],
+      held
+    ).model
+    const merged = build(ctx, [incoming], otherGroup).model.workspaces[WS]!.tabs
+    expect(merged.find((tab) => tab.id === 'old')).toBeUndefined()
+    expect(merged.find((tab) => tab.id === 'other')?.isPreview).toBe(true)
+    expect(merged.find((tab) => tab.id === 'new')?.isPreview).toBe(true)
   })
 
   it('refuses viewMode on non-terminal tabs with invalid_params and accepts it on terminal tabs', () => {

@@ -50,7 +50,17 @@ describe('preview replacement', () => {
     })
     const first = build(context, [open('/w/a.ts')])
     const previewId = first.results[0]!.tabId!
-    const refused = applyLayoutCommand(first.model, open('/w/b.ts', [previewId]), context)
+    const groupId = first.model.workspaces[WS]!.groups[0]!.id
+    const guarded = {
+      ...open('/w/b.ts'),
+      groupId,
+      expectedPreview: { groupId, tabId: previewId, entityId: '/w/a.ts' }
+    }
+    const refused = applyLayoutCommand(
+      first.model,
+      { ...guarded, dirtyTabIds: [previewId] },
+      context
+    )
     expect(refused.ok && refused.result.refused).toEqual([
       { tabId: previewId, code: 'editor_tab_has_unsaved_draft' }
     ])
@@ -58,7 +68,7 @@ describe('preview replacement', () => {
       '/w/a.ts',
       '/w/b.ts'
     ])
-    const clean = build(context, [open('/w/b.ts')], first.model)
+    const clean = build(context, [guarded], first.model)
     expect(clean.model.workspaces[WS]!.tabs.map((tab) => tab.entityId)).toEqual(['/w/b.ts'])
   })
 })

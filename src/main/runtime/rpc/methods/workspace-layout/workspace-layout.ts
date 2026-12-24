@@ -255,11 +255,16 @@ export const LAYOUT_APPLY_METHODS = [
             : hidesPr
               ? { tab: (tab) => tab.kind !== 'pull-request' }
               : undefined
+      if (pairedDeviceId != null && (params.desktopEditor || params.desktopServer)) {
+        return { ok: false, code: 'host_not_owned' }
+      }
       return runtime.splitWorkspaces.applyClient(
         withCallerClientHost(params.command, pairedDeviceId),
         windowKey,
         visibility,
-        params.durable === true
+        params.durable === true,
+        params.desktopEditor,
+        params.desktopServer
       )
     }
   }),

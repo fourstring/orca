@@ -146,8 +146,122 @@ function foldStream(
 describe('append-only remote-client layout wire fixtures', () => {
   it('loads the append-only versioned fixture directories', () => {
     expect(fixtures.map((fixture) => fixture.name)).toEqual(
-      expect.arrayContaining(['v0-layout-intents', 'v1-remote-client'])
+      expect.arrayContaining([
+        'v0-layout-intents',
+        'v1-remote-client',
+        'v2-guarded-preview',
+        'v3-atomic-move-tabs'
+      ])
     )
+  })
+
+  it('distinguishes guarded previews from legacy stripped opens without sending desktop routing to the server', () => {
+    const guarded = fixtures.find(({ name }) => name === 'v2-guarded-preview')!
+    expect(guarded.subscribe.capability).toBe('layout.guardedPreview.v1')
+    const commands = guarded.apply.map(({ params }) => {
+      expect(params).not.toHaveProperty('desktopEditor')
+      return LayoutApplyParams.parse(params).command
+    })
+    expect(
+      commands.map((command) =>
+        command.type === 'openEditorTab' ? command.expectedPreview : command.type
+      )
+    ).toEqual([null, { groupId: 'group', tabId: 'a', entityId: '/w/a' }, 'promotePreviewTab'])
+    const legacy = z.object({
+      type: z.literal('openEditorTab'),
+      workspace: z.string(),
+      tabId: z.string(),
+      fileId: z.string(),
+      contentType: z.enum(['editor', 'diff']),
+      groupId: z.string(),
+      preview: z.literal(true)
+    })
+    for (const command of commands) {
+      if (command.type === 'openEditorTab') {
+        const { expectedPreview: _guard, ...original } = command
+        const stripped = legacy.parse(command)
+        expect(stripped).toEqual(original)
+        expect(LayoutApplyParams.parse({ command: stripped }).command).not.toHaveProperty(
+          'expectedPreview'
+        )
+      }
+    }
+  })
+
+  it('parses atomic moveTabs folds/splits under layout.atomicMoveTabs.v1 and proves older parsers would reject or strip them', () => {
+    const atomic = fixtures.find(({ name }) => name === 'v3-atomic-move-tabs')!
+    expect(atomic.subscribe.capability).toBe('layout.atomicMoveTabs.v1')
+    const commands = atomic.apply.map(({ params }) => {
+      expect(params).not.toHaveProperty('desktopServer')
+      expect(params).not.toHaveProperty('desktopEditor')
+      return LayoutApplyParams.parse(params).command
+    })
+    expect(
+      commands.map((command) =>
+        command.type === 'moveTabs'
+          ? {
+              moves: command.moves.length,
+              folds: command.editorFolds?.length ?? 0,
+              split: command.split?.besideGroupId ?? null
+            }
+          : command.type
+      )
+    ).toEqual([
+      { moves: 1, folds: 1, split: null },
+      { moves: 0, folds: 1, split: null },
+      { moves: 1, folds: 1, split: 'g-1' }
+    ])
+
+    // Pre-atomicMoveTabs moveTabs parser: rejects empty moves and strips editorFolds/split.
+    const legacyMoveTabs = z.object({
+      type: z.literal('moveTabs'),
+      workspace: z.string().min(1),
+      toGroupId: z.string().min(1),
+      moves: z
+        .array(
+          z.object({
+            tabId: z.string().min(1),
+            index: z.number().int().nonnegative(),
+            afterTabId: z.union([z.string().min(1), z.null()]).optional()
+          })
+        )
+        .min(1)
+    })
+    expect(legacyMoveTabs.safeParse(commands[1]).success).toBe(false)
+    expect(legacyMoveTabs.parse(commands[0])).not.toHaveProperty('editorFolds')
+    expect(legacyMoveTabs.parse(commands[2])).not.toHaveProperty('split')
+
+    // Invalid moveTabs wire shapes are rejected cleanly.
+    const base = { type: 'moveTabs', workspace: 'root', toGroupId: 'g-2' }
+    const fold = {
+      tabId: 'a-1',
+      fromGroupId: 'g-1',
+      survivorTabId: 'a-2',
+      survivorGroupId: 'g-2'
+    }
+    for (const invalid of [
+      { ...base, moves: [] },
+      { ...base, moves: [{ tabId: 'b-1', index: 0 }], editorFolds: [] },
+      {
+        ...base,
+        moves: [{ tabId: 'b-1', index: 0 }],
+        split: { besideGroupId: 'g-1', direction: 'right' }
+      },
+      {
+        ...base,
+        moves: [],
+        editorFolds: [fold],
+        split: { besideGroupId: 'g-1', direction: 'right' }
+      },
+      {
+        ...base,
+        moves: [{ tabId: 'b-1', index: 0 }],
+        editorFolds: [fold],
+        split: { besideGroupId: 'g-1', direction: 'left' }
+      }
+    ]) {
+      expect(LayoutApplyParams.safeParse({ command: invalid }).success).toBe(false)
+    }
   })
 
   describe.each(fixtures)('$name', (fixture) => {

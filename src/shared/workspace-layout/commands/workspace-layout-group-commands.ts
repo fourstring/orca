@@ -8,6 +8,7 @@ import {
 } from '../tab-groups/tab-group-moves'
 import { moveGroupLeafBeside } from '../tab-groups/tab-group-layout-tree'
 import { withNewGroup } from './workspace-layout-empty-group-commands'
+import { prepareEditorFolds } from './workspace-layout-editor-folds'
 import {
   applied,
   findTab,
@@ -103,7 +104,12 @@ export function moveTabs(
   command: CommandOf<'moveTabs'>,
   context: LayoutContext
 ): Applied {
-  let next = model
+  const prepared =
+    command.editorFolds || command.split ? prepareEditorFolds(model, command, context) : undefined
+  if (prepared && !prepared.ok) {
+    return prepared
+  }
+  let next = prepared?.model ?? model
   for (const step of command.moves) {
     const moved = moveTab(
       next,
@@ -115,7 +121,7 @@ export function moveTabs(
     }
     next = moved.model
   }
-  return applied(next)
+  return applied(next, prepared?.result)
 }
 
 /** Apply the moved pin at the requested slot without re-sorting pinned tabs. */
@@ -126,7 +132,16 @@ function withMovedPin(workspace: WorkspaceLayout, command: CommandOf<'moveTab'>)
   }
   return {
     ...workspace,
-    tabs: workspace.tabs.map((tab) => (tab.id === command.tabId ? { ...tab, isPinned } : tab))
+    tabs: workspace.tabs.map((tab) => {
+      if (tab.id !== command.tabId) {
+        return tab
+      }
+      const moved = { ...tab, isPinned }
+      if (isPinned || tab.isPinned) {
+        delete moved.isPreview
+      }
+      return moved
+    })
   }
 }
 

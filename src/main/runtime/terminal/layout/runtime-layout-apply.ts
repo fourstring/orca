@@ -81,7 +81,7 @@ export async function applyWindowLayoutCommand(
       : command.type === 'closeTabs'
         ? command.tabIds[0]
         : command.type === 'moveTabs'
-          ? command.moves[0]!.tabId
+          ? (command.moves[0]?.tabId ?? command.editorFolds?.[0]?.tabId ?? null)
           : null
   const hostIds = hostIdsFor(command.workspace, routedTabId)
   // Paired servers keep mirrored layout until they advertise ownership.
@@ -93,6 +93,24 @@ export async function applyWindowLayoutCommand(
   }
   // Legacy relay reattach can leave one tab in two partitions; update every holder.
   const holders = hostIds.filter((hostId) => parseExecutionHostId(hostId)?.kind !== 'runtime')
+  if (command.type === 'moveTabs' && command.editorFolds) {
+    const host = hostIds[0]
+    const ids = new Set([
+      ...command.moves.map((move) => move.tabId),
+      ...command.editorFolds.flatMap((fold) => [fold.tabId, fold.survivorTabId])
+    ])
+    return store.applyLayoutCommand(command, [host], {
+      ...run,
+      admit: (partitions) =>
+        !isWslMoveWorkspaceSessionFrozen(command.workspace) &&
+        hostIdsFor(command.workspace, null)[0] === host &&
+        [...ids].every((id) => {
+          const owners = hostIdsFor(command.workspace, id)
+          return owners.length === 1 && owners[0] === host
+        }) &&
+        (run?.admit?.(partitions) ?? true)
+    })
+  }
   if (command.type === 'closeTabs') {
     // Window closes already confirmed/stopped terminals: force removal without killing shared PTYs. Honor pinned-tab refusals from CLI/new phones.
     // Read intent before close removes the record.

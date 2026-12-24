@@ -2,6 +2,8 @@ import type { OpenBrowserTabFields } from './workspace-layout-browser-open-comma
 // Pure commands change layout only; runtime owns catalog/path/host-support/liveness refusals requiring external facts.
 
 import type { DrawnTabPlacement } from './workspace-layout-tab-placement'
+import type { GroupSide, MoveTabsCommand, NewGroupSplit } from './workspace-layout-move-types'
+export type { GroupSide, NewGroupSplit, TabMoveStep } from './workspace-layout-move-types'
 import type { LayoutClientVisibility } from './client-views/workspace-layout-client-visibility'
 import type { LiveTerminalAdoption } from './commands/workspace-layout-terminal-adoption'
 import type { SleepingAgentSessionRecord } from '../agent-session/lifecycle/agent-session-resume'
@@ -93,8 +95,7 @@ export type LayoutCommand =
       /** Pins or unpins the tab where `index` puts it, in the same step. */
       isPinned?: boolean
     })
-  /** One reorder of a group's tabs: `moveTab` steps applied in order as one write and one frame. */
-  | (On & { type: 'moveTabs'; toGroupId: string; moves: TabMoveStep[] })
+  | (On & MoveTabsCommand)
   | (On & { type: 'splitGroup'; tabId: string; besideGroupId: string; direction: GroupSide })
   /** An empty group beside `split`'s target, held in memory until its first tab; never saved. */
   | (On & { type: 'createEmptyGroup'; groupId: string; split: NewGroupSplit })
@@ -153,6 +154,7 @@ export type LayoutCommand =
       /** Placement in the group: at this index, else at its end. */
       index?: number
       preview?: boolean
+      expectedPreview?: { groupId: string; tabId: string; entityId: string } | null
       /** Editor tabs whose view reported an unsaved draft: a preview among them is not replaced. */
       dirtyTabIds?: string[]
       /** When the window drew the tab, so a later save of it matches main's copy. */
@@ -257,16 +259,6 @@ export type EditorFileRename = {
   view?: LayoutEditorView
 }
 
-export type GroupSide = 'left' | 'right' | 'up' | 'down'
-
-/** Create a split group and its first tab atomically, never storing an empty group.
- * An optional last-group ID expands the target to a branch, supporting window-retained empty groups beside later splits. */
-export type NewGroupSplit = {
-  besideGroupId: string
-  besideLastGroupId?: string
-  direction: GroupSide
-}
-
 export type TabTitle =
   /** A generated title replaces the tab's existing one only with `replaceExisting`: first wins. */
   | {
@@ -276,9 +268,6 @@ export type TabTitle =
       expected?: { entityId: string; executionHostId: string; customTitle: string }
     }
   | { kind: 'aiVault'; title: AiVaultSessionTitle | null }
-
-/** One step of a `moveTabs` reorder, placed as a `moveTab` with the same fields. */
-export type TabMoveStep = { tabId: string; index: number; afterTabId?: string | null }
 
 /** One tab's agent-generated title in a `renameTabs` batch. */
 export type GeneratedTabTitle = {
@@ -327,6 +316,7 @@ export type LayoutRefusalCode =
 
 export type LayoutCommandResult = {
   tabId?: string
+  editorDisposition?: 'redirected' | 'conflict'
   leafId?: string
   paneKey?: string
   groupId?: string
@@ -366,6 +356,7 @@ export type LayoutApplyReply = (
 
 export type LayoutContext = {
   visibility?: LayoutClientVisibility
+  editorDrafts?: Readonly<Record<string, { dirtyDraftContent?: string }>>
   mintId: () => string
   /** Pane ids must be UUIDs (pane keys and PTY env carry them). */
   mintLeafId: () => string

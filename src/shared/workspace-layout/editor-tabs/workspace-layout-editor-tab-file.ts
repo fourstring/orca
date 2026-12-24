@@ -18,6 +18,17 @@ export function editorFileKey(file: FileOwner): string {
   return ownedEditorFileId(file.filePath, '', file.runtimeEnvironmentId)
 }
 
+export const EDITOR_DIFF_DRAFT_KEY_PREFIX = 'diff-draft:' as const
+
+/** Distinct workspace-scoped draft key for writable unstaged diff views so edit and diff drafts never cross-hydrate. */
+export function editorDiffDraftKey(file: FileOwner): string {
+  return `${EDITOR_DIFF_DRAFT_KEY_PREFIX}${editorFileKey(file)}`
+}
+
+export function editorDraftKey(file: FileOwner, mode: 'edit' | 'diff' = 'edit'): string {
+  return mode === 'diff' ? editorDiffDraftKey(file) : editorFileKey(file)
+}
+
 export function sameEditorFile(a: FileOwner, b: FileOwner): boolean {
   return editorFileKey(a) === editorFileKey(b)
 }

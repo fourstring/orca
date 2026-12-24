@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { LAYOUT_REMOTE_CLIENT_CAPABILITY } from '../../../../../shared/workspace-layout/published-layout/layout-intents-capability'
+import {
+  LAYOUT_ATOMIC_MOVE_TABS_CAPABILITY,
+  LAYOUT_REMOTE_CLIENT_CAPABILITY
+} from '../../../../../shared/workspace-layout/published-layout/layout-intents-capability'
 import type { PublishedWorkspaceLayout } from '../../../../../shared/workspace-layout/published-layout/workspace-layout-published'
 import { applyWorkspaceLayoutRecordChange } from '../../../../../shared/workspace-layout/published-layout/workspace-layout-records'
 import {
@@ -8,6 +11,9 @@ import {
   type WorkspaceLayoutStreamFrame
 } from '../../../../../shared/workspace-layout/published-layout/workspace-layout-stream-frames'
 import { darkSwitchRuntimeCapabilities } from '../../../construction/dark-switch-runtime-capabilities'
+import { mintPtySessionId } from '../../../../daemon/sessions/pty-session-id'
+import { bindPaneFirst } from '../../../terminal/layout/bind-first-pane.test-fixture'
+import { setupTerminals } from '../../../terminal/layout/orca-runtime-layout-owner-start-fixture'
 import { tagUpstreamReplyFrameSeq } from '../../../terminal/surface/workspace-layout-stream-hydration'
 import {
   LEAF_A,
@@ -102,6 +108,7 @@ function pushFrame(target: WorkspaceLayoutStreamFrame[], raw: unknown): void {
 describe('layout.remoteClient.v1 server contract', () => {
   it('advertises layout.remoteClient.v1 when main owns layout', () => {
     expect(darkSwitchRuntimeCapabilities()).toContain(LAYOUT_REMOTE_CLIENT_CAPABILITY)
+    expect(darkSwitchRuntimeCapabilities()).toContain(LAYOUT_ATOMIC_MOVE_TABS_CAPABILITY)
   })
 
   it('populates attachable PublishedPane.terminalHandle on remote layout.subscribe and leaves dead/persisted PTYs startable (no fabricated starting)', async () => {
@@ -193,6 +200,137 @@ describe('layout.remoteClient.v1 server contract', () => {
     remoteAbort.abort()
     localAbort.abort()
     await Promise.all([remoteRun, localRun])
+  })
+
+  it('keeps each live handle on its own leaf through a subscribed vertical split', async () => {
+    const { runtime, terminals } = await setupTerminals(1)
+    const primary = terminals[0]!
+    const ptyId = mintPtySessionId(primary.worktreeId)
+    const spawning = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const bound = Promise.withResolvers<void>()
+    const register = Promise.withResolvers<void>()
+    runtime.setPtyController({
+      spawn: async ({ worktreeId, tabId, leafId, preAllocatedHandle }) => {
+        if (!worktreeId || !tabId || !leafId || !preAllocatedHandle) {
+          throw new Error('missing split identity')
+        }
+        spawning.resolve()
+        await release.promise
+        // The spawn commit seeds the live record before saving the binding and registering.
+        runtime.beginPtyRegistration(ptyId)
+        runtime.vouchSpawnedTerminal(ptyId)
+        bindPaneFirst(runtime, { worktreeId, tabId, leafId, ptyId })
+        bound.resolve()
+        await register.promise
+        runtime.registerPty(ptyId, worktreeId, null, {
+          tabId,
+          leafId,
+          terminalHandle: preAllocatedHandle
+        })
+        return { id: ptyId }
+      },
+      write: () => true,
+      kill: () => true,
+      getForegroundProcess: async () => null
+    })
+    const frames: WorkspaceLayoutStreamFrame[] = []
+    const terminal = (layout?: PublishedWorkspaceLayout) =>
+      layout?.tabs.find((tab) => tab.id === primary.tabId)?.terminal
+    const folded = () => terminal(foldStream(frames).get(primary.worktreeId))
+    const abort = new AbortController()
+    const run = streamingMethod('layout.subscribe').handler(
+      {},
+      makeContext(runtime, { connectionId: 'split-client', signal: abort.signal }),
+      (frame) => pushFrame(frames, frame)
+    )
+    try {
+      await flushMicrotasks()
+      const snapshot = frames[0]
+      if (snapshot?.type !== 'snapshot' || snapshot.seq === undefined) {
+        throw new Error('missing initial layout snapshot')
+      }
+      const first = folded()!.panes
+      expect(first).toHaveLength(1)
+      const original = first[0]!.leafId
+      expect(primary.paneKey).toBe(`${primary.tabId}:${original}`)
+      const pending = runtime.splitTerminal(primary.handle, { direction: 'vertical' })
+      await Promise.race([spawning.promise, pending])
+      const starting = folded()
+      release.resolve()
+      await Promise.race([bound.promise, pending])
+      const beforeRegistration = folded()
+      register.resolve()
+      const split = await pending
+      await flushMicrotasks()
+      expect(split.tabId).toBe(primary.tabId)
+      expect(split.leafId).toBeTruthy()
+      expect(split.leafId).not.toBe(original)
+      expect(split.handle).not.toBe(primary.handle)
+      const added = split.leafId!
+      expect(starting?.root).toMatchObject({ type: 'split', direction: 'vertical' })
+      const newborn = starting?.panes.find((pane) => pane.leafId === added)
+      expect(newborn?.status).toBe('starting')
+      expect(newborn?.terminalHandle).toBeUndefined()
+      const provisional = beforeRegistration?.panes.find((pane) => pane.leafId === added)
+      expect(provisional?.ptyId).toBe(ptyId)
+      expect({
+        publishedBeforeRegistration: Boolean(provisional?.terminalHandle),
+        changedAfterRegistration: Boolean(
+          provisional?.terminalHandle && provisional.terminalHandle !== split.handle
+        )
+      }).toEqual({ publishedBeforeRegistration: false, changedAfterRegistration: false })
+
+      const expected = new Map([
+        [original, { ptyId: primary.ptyId, terminalHandle: primary.handle }],
+        [added, { ptyId, terminalHandle: split.handle }]
+      ])
+      for (const [index, frame] of frames.entries()) {
+        expect(frame).toMatchObject({
+          type: index === 0 ? 'snapshot' : 'records',
+          epoch: snapshot.epoch,
+          seq: snapshot.seq + index
+        })
+        const layout = foldStream(frames.slice(0, index + 1)).get(primary.worktreeId)
+        const panes = terminal(layout)!.panes
+        const retained = panes.find((pane) => pane.leafId === original)
+        expect(retained).toMatchObject(expected.get(original)!)
+        for (const pane of panes) {
+          if (pane.terminalHandle) {
+            expect(pane).toMatchObject(expected.get(pane.leafId)!)
+            expect(runtime.resolveLiveLeafForHandle(pane.terminalHandle)?.ptyId).toBe(pane.ptyId)
+          }
+        }
+      }
+      const settled = folded()!
+      expect(settled.panes).toHaveLength(2)
+      const second = settled.panes.find((pane) => pane.leafId === added)
+      expect(second).toMatchObject(expected.get(added)!)
+      const listed = await runtime.listMobileSessionTabs(`id:${primary.worktreeId}`)
+      for (const [leafId, binding] of expected) {
+        expect(listed.tabs).toContainEqual(
+          expect.objectContaining({
+            parentTabId: primary.tabId,
+            leafId,
+            status: 'ready',
+            terminal: binding.terminalHandle
+          })
+        )
+      }
+    } finally {
+      release.resolve()
+      register.resolve()
+      abort.abort()
+      await run
+    }
+    // With the last listener gone, the next remote subscription rebuilds its projection.
+    const fresh = runtime.subscribeWorkspaceLayouts(() => {}, { remote: true })
+    try {
+      const entry = fresh.snapshot.find(({ key }) => key === primary.worktreeId)
+      expect(terminal(entry?.layout)).toEqual(folded())
+    } finally {
+      fresh.unsubscribe()
+    }
   })
 
   it('scopes layout.reportView by (connectionId, viewId), prunes crashed views via liveViewIds, and cleans up on close/disconnect', async () => {

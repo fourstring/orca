@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { LOCAL_EXECUTION_HOST_ID } from '../../execution-host/execution-host'
 import { ownedEditorFileId } from '../../workspace-session/workspace-session-pane-ownership'
 import type { PublishedWorkspaceLayout } from './workspace-layout-published'
+import { editorDiffDraftKey, editorFileKey } from '../editor-tabs/workspace-layout-editor-tab-file'
 import {
   createDesktopEditorEntityIdResolver,
   desktopEditorEntityId,
@@ -167,5 +168,79 @@ describe('server-layout-ids indexed editor resolution', () => {
     expect(serverEditorFileId(ownedSharedRemote, worktreeId, layout.editorFiles)).toBe(
       ownedSharedLocal
     )
+  })
+
+  it('rekeys edit and writable unstaged diff drafts under separate mode keys while preserving empty drafts and handoff metadata', () => {
+    const envId = 'env-draft-1'
+    const worktreeId = 'repo::/srv/wt'
+    const editPath = '/srv/wt/main.ts'
+    const diffPath = '/srv/wt/unstaged.ts'
+    const editServerKey = editorFileKey({ filePath: editPath })
+    const diffServerKey = editorDiffDraftKey({ filePath: diffPath })
+    const layout: PublishedWorkspaceLayout = {
+      worktreeId,
+      groups: [{ id: 'g1', tabIds: ['tab-edit', 'tab-diff'] }],
+      tabs: [
+        {
+          id: 'tab-edit',
+          kind: 'editor',
+          entityId: editPath,
+          executionHostId: 'local',
+          createdAt: 1,
+          customTitle: null,
+          color: null
+        },
+        {
+          id: 'tab-diff',
+          kind: 'diff',
+          entityId: `diff:${worktreeId}:unstaged:${diffPath}`,
+          executionHostId: 'local',
+          createdAt: 2,
+          customTitle: null,
+          color: null,
+          editorView: {
+            view: { mode: 'diff', diffSource: 'unstaged' },
+            file: {
+              worktreeId,
+              filePath: diffPath,
+              relativePath: 'unstaged.ts',
+              language: 'typescript'
+            }
+          }
+        }
+      ],
+      editorFiles: [{ filePath: editPath, relativePath: 'main.ts', language: 'typescript' }],
+      editorDrafts: {
+        [editServerKey]: {
+          dirtyDraftContent: '',
+          lastKnownDiskSignature: 'sig-empty',
+          handoffToken: 'tok-edit'
+        },
+        [diffServerKey]: {
+          dirtyDraftContent: 'diff-edit',
+          lastKnownDiskSignature: 'sig-diff',
+          handoffToken: 'tok-diff'
+        }
+      },
+      browserTabs: []
+    }
+
+    const translated = serverLayoutForDesktop(layout, envId)
+    const editDesktopKey = editorFileKey({ filePath: editPath, runtimeEnvironmentId: envId })
+    const diffDesktopKey = editorDiffDraftKey({ filePath: diffPath, runtimeEnvironmentId: envId })
+    expect(translated.editorDrafts).toEqual({
+      [editDesktopKey]: {
+        dirtyDraftContent: '',
+        lastKnownDiskSignature: 'sig-empty',
+        handoffToken: 'tok-edit'
+      },
+      [diffDesktopKey]: {
+        dirtyDraftContent: 'diff-edit',
+        lastKnownDiskSignature: 'sig-diff',
+        handoffToken: 'tok-diff'
+      }
+    })
+    // Re-translating an already desktop-keyed draft map is idempotent.
+    expect(serverLayoutForDesktop(translated, envId).editorDrafts).toEqual(translated.editorDrafts)
   })
 })

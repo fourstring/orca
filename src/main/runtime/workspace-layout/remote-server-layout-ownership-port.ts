@@ -1,65 +1,50 @@
 // Ownership port helpers for pure-client paired servers: tab overview, labels, and server-ID command translation.
 
 import {
-  LOCAL_EXECUTION_HOST_ID,
   parseExecutionHostId,
   type ExecutionHostId
 } from '../../../shared/execution-host/execution-host'
-import type { RuntimeHostStatusSnapshot } from '../../../shared/remote-runtime/host-status/runtime-host-status'
 import type { WorkspaceIdentity } from '../../../shared/window-ownership/window-claims'
 import {
   getExecutionHostIdFromWorktreeHostIdentity,
   getWorktreeIdFromHostIdentity
 } from '../../../shared/worktree/host-qualified-identity'
-import {
-  LAYOUT_INTENTS_RUNTIME_CAPABILITY,
-  LAYOUT_REMOTE_CLIENT_CAPABILITY
-} from '../../../shared/workspace-layout/published-layout/layout-intents-capability'
-import type {
-  PublishedTab,
-  PublishedWorkspaceLayout
-} from '../../../shared/workspace-layout/published-layout/workspace-layout-published'
 import type {
   LayoutApplyReply,
-  LayoutCommand,
   LayoutCommandResult
 } from '../../../shared/workspace-layout/workspace-layout-command-types'
 import type { WorkspaceLayout } from '../../../shared/workspace-layout/workspace-layout-model'
 import {
-  editorFileKey,
-  editorTabFile
-} from '../../../shared/workspace-layout/editor-tabs/workspace-layout-editor-tab-file'
-import { serverTabIdOf } from '../../../shared/workspace-layout/published-layout/server-layout-ids'
-import type { PureClientDesktopOverlay } from '../../../shared/workspace-session/pure-client-desktop-overlay'
-import { peekBrowserClientHostId } from '../../browser/client-hosts/lifecycle/browser-client-host-id'
-import type { WorkspaceTabOverviewEntry } from '../window-ownership/window-hidden-tabs-overview'
-import type { GroupLayoutCommand } from '../window-ownership/window-group-commit'
+  tagUnconfirmedApplyReply,
+  type GroupLayoutCommand
+} from '../window-ownership/window-group-commit'
 import { tagUpstreamReplyFrameSeq } from '../terminal/surface/workspace-layout-stream-hydration'
-import type { RemoteServerLayoutCache } from './remote-server-layout-cache'
-import {
-  isHiddenDesktopOnlyOverviewTab,
-  remoteOverviewBrowserTitle
-} from './remote-server-overlay-drafts'
 import type { RemoteServerLayoutTransport } from './remote-server-layout-types'
 import type { RemoteServerUpstreamSession } from './remote-server-upstream-session'
-import { fileBaseName } from '../files/file-paths'
+import {
+  capturePreApplyRemoteBaseline,
+  reconcileUncertainRemoteApply
+} from './remote-server-ownership-reconcile'
+import {
+  APPLY_SEQ_WAIT_TIMEOUT_MS,
+  captureServerToDesktopTabIds,
+  confirmEditorOpen,
+  hasAtomicMoveTabsCapability,
+  hasEmptyGroupsCapability,
+  hasRemoteClientCapability,
+  prepareServerCommandForApply,
+  statusIdentityOf,
+  translateOwnershipCommandForServer,
+  translateServerResultForDesktop
+} from './remote-server-layout-command-translate'
 
-const APPLY_SEQ_WAIT_TIMEOUT_MS = 5_000
-
-export function hasRemoteClientCapability(snapshot: RuntimeHostStatusSnapshot): boolean {
-  if (snapshot.retired || snapshot.verification === 'blocked') {
-    return false
-  }
-  const caps = snapshot.status?.capabilities
-  return (
-    Array.isArray(caps) &&
-    caps.includes(LAYOUT_INTENTS_RUNTIME_CAPABILITY) &&
-    caps.includes(LAYOUT_REMOTE_CLIENT_CAPABILITY)
-  )
-}
-
-export function statusIdentityOf(snapshot: RuntimeHostStatusSnapshot): string {
-  return `${snapshot.pairingRevision}:${snapshot.status?.runtimeId ?? ''}`
+export {
+  hasAtomicMoveTabsCapability,
+  hasEmptyGroupsCapability,
+  hasRemoteClientCapability,
+  statusIdentityOf,
+  translateOwnershipCommandForServer,
+  translateServerResultForDesktop
 }
 
 export function environmentIdOfHost(hostId: ExecutionHostId | null | undefined): string | null {
@@ -70,181 +55,107 @@ export function environmentIdOfHost(hostId: ExecutionHostId | null | undefined):
 export const environmentIdOfWorkspace = (ws: WorkspaceIdentity): string | null =>
   environmentIdOfHost(getExecutionHostIdFromWorktreeHostIdentity(ws))
 
-function publishedTabLabel(tab: PublishedTab, layout: PublishedWorkspaceLayout): string {
-  const custom = tab.customTitle?.trim()
-  if (custom) {
-    return custom
+const vetoedMoves = new WeakMap<RemoteServerUpstreamSession, Set<WorkspaceIdentity>>()
+
+function publishReconciled(
+  session: RemoteServerUpstreamSession,
+  workspaces: readonly WorkspaceIdentity[]
+) {
+  const pending = vetoedMoves.get(session)
+  if (pending) {
+    for (const ws of workspaces) {
+      if (pending.has(ws) && session.cache.status === 'live') {
+        session.reconcileWorkspaceBeforeFanout(getWorktreeIdFromHostIdentity(ws))
+        pending.delete(ws)
+      }
+    }
   }
-  if (tab.kind === 'terminal') {
-    const liveTitle = tab.terminal?.panes.find((pane) => pane.liveTitle?.trim())?.liveTitle?.trim()
-    return (
-      tab.quickCommandLabel?.trim() ||
-      tab.generatedTitle?.trim() ||
-      liveTitle ||
-      tab.terminal?.defaultTitle?.trim() ||
-      'Terminal'
-    )
-  }
-  if (tab.kind === 'browser') {
-    return layout.browserTabs.find((entry) => entry.id === tab.entityId)?.label?.trim() || 'Browser'
-  }
-  if (tab.kind === 'agent-session' || tab.kind === 'simulator') {
-    return tab.kind === 'agent-session' ? 'Chat' : 'Mobile Emulator'
-  }
-  const file = tab.editorView?.file ?? editorTabFile(layout, tab.entityId)
-  const path = file?.relativePath || file?.filePath
-  return path ? fileBaseName(path) : tab.kind === 'git-graph' ? 'Git Graph' : 'Editor'
+  session.fanout.publishOwnerChange(workspaces)
 }
 
-export function remoteTabLabel(
-  cache: RemoteServerLayoutCache,
-  workspaceKey: string,
-  desktopTabId: string
-): string | null {
-  const translated = cache.desktopLayout(workspaceKey)
-  const tab = translated?.published.tabs.find((entry) => entry.id === desktopTabId)
-  return translated && tab ? publishedTabLabel(tab, translated.published) : null
+export function publishRemoteOwnerChange(
+  sessions: ReadonlyMap<string, RemoteServerUpstreamSession>,
+  workspaces: readonly WorkspaceIdentity[]
+): void {
+  if (workspaces.length === 0 || sessions.size === 0) {
+    return
+  }
+  for (const envId of new Set(workspaces.map(environmentIdOfWorkspace))) {
+    if (envId) {
+      const session = sessions.get(envId)
+      if (session) {
+        publishReconciled(session, workspaces)
+      }
+    }
+  }
 }
 
-/** Build Cmd+J cross-window overview entries directly from desktop main's in-memory remote layout cache. */
-export function buildRemoteWorkspaceTabOverview(
-  ws: WorkspaceIdentity,
-  cache: RemoteServerLayoutCache,
-  desktopOverlay?: PureClientDesktopOverlay | null,
-  ownHostClientId?: string | null
-): WorkspaceTabOverviewEntry[] {
-  const workspaceKey = getWorktreeIdFromHostIdentity(ws)
-  const translated = cache.desktopLayout(workspaceKey)
-  if (!translated) {
-    return []
-  }
-  const { published } = translated
-  const hostId: ExecutionHostId =
-    getExecutionHostIdFromWorktreeHostIdentity(ws) ?? LOCAL_EXECUTION_HOST_ID
-  const overlayDirtyPaths = new Set(
-    (desktopOverlay?.openFilesWithDrafts?.[workspaceKey] ?? [])
-      .filter((entry) => entry.dirtyDraftContent !== undefined)
-      .map((entry) => entry.filePath)
+export function hasRemoteWorkspaceForRepo(
+  sessions: ReadonlyMap<string, RemoteServerUpstreamSession>,
+  pureClientEnvs: ReadonlyMap<string, unknown>,
+  hostId: ExecutionHostId,
+  repoId: string
+): boolean {
+  const envId = environmentIdOfHost(hostId)
+  return Boolean(
+    envId &&
+    pureClientEnvs.has(envId) &&
+    sessions
+      .get(envId)
+      ?.cache.keys()
+      .some((key) => key.startsWith(`${repoId}::`))
   )
-  const tabsById = new Map(published.tabs.map((tab) => [tab.id, tab]))
-  const out: WorkspaceTabOverviewEntry[] = []
-  for (const group of published.groups) {
-    for (const tabId of group.tabIds) {
-      const tab = tabsById.get(tabId)
-      if (!tab) {
-        continue
-      }
-      const file = tab.editorView?.file ?? editorTabFile(published, tab.entityId)
-      const browserTab =
-        tab.kind === 'browser'
-          ? published.browserTabs.find((entry) => entry.id === tab.entityId)
-          : undefined
-      if (isHiddenDesktopOnlyOverviewTab(published, browserTab, desktopOverlay, ownHostClientId)) {
-        continue
-      }
-      let isDirty: boolean | undefined
-      if (tab.kind === 'editor') {
-        if (tab.editorView?.view.mode === 'markdown-preview') {
-          isDirty = false
-        } else if (file?.filePath) {
-          const hasDraft =
-            overlayDirtyPaths.has(file.filePath) ||
-            published.editorDrafts?.[editorFileKey(file)]?.dirtyDraftContent !== undefined ||
-            published.editorDrafts?.[editorFileKey({ filePath: file.filePath })]
-              ?.dirtyDraftContent !== undefined
-          isDirty = hasDraft ? true : desktopOverlay !== undefined ? false : undefined
-        }
-      }
-      out.push({
-        hostId,
-        workspaceKey,
-        tabId: tab.id,
-        entityId: tab.entityId,
-        groupId: group.id,
-        contentType: tab.kind,
-        title: remoteOverviewBrowserTitle(
-          tab,
-          browserTab,
-          desktopOverlay,
-          publishedTabLabel(tab, published)
-        ),
-        ...(file?.relativePath ? { secondaryText: file.relativePath } : {}),
-        ...(file?.filePath ? { filePath: file.filePath } : {}),
-        ...(browserTab ? { pageId: browserTab.pageIds?.[0] ?? tab.entityId } : {}),
-        ...(tab.agentSessionAgent ? { agentSessionAgent: tab.agentSessionAgent } : {}),
-        ...(isDirty !== undefined ? { isDirty } : {}),
-        createdAt: tab.createdAt
-      })
-    }
-  }
-  return out
 }
 
-export function readRemoteWorkspaceTabOverview(
-  ws: WorkspaceIdentity,
-  session: RemoteServerUpstreamSession | undefined,
-  readOverlay: (environmentId: string) => PureClientDesktopOverlay | null,
-  ownHostClientId: string | null = peekBrowserClientHostId()
-): WorkspaceTabOverviewEntry[] {
+export {
+  buildRemoteWorkspaceTabOverview,
+  readRemoteWorkspaceTabOverview,
+  remoteTabLabel
+} from './remote-server-layout-overview'
+
+export function readRemoteSessionMeta(session: RemoteServerUpstreamSession | undefined) {
   return session
-    ? buildRemoteWorkspaceTabOverview(
-        ws,
-        session.cache,
-        readOverlay(session.environmentId),
-        ownHostClientId
-      )
-    : []
+    ? { statusIdentity: session.statusIdentity, epoch: session.cache.epoch, seq: session.cache.seq }
+    : null
 }
 
-/** Translate desktop-ID group-transfer commands issued by windowOwnership into paired-server IDs. */
-export function translateOwnershipCommandForServer(
-  cache: RemoteServerLayoutCache,
-  command: GroupLayoutCommand
-): LayoutCommand | null {
-  const key = command.workspace
-  const mapTab = (desktopTabId: string): string =>
-    cache.serverTabId(key, desktopTabId) ?? serverTabIdOf(desktopTabId)
-  if (command.type === 'splitGroup') {
-    return { ...command, tabId: mapTab(command.tabId) }
-  }
-  if (command.type === 'moveTab') {
-    return {
-      ...command,
-      tabId: mapTab(command.tabId),
-      ...(command.afterTabId ? { afterTabId: mapTab(command.afterTabId) } : {})
-    }
-  }
-  if (command.type === 'moveTabs') {
-    return {
-      ...command,
-      moves: command.moves.map((move) => ({
-        ...move,
-        tabId: mapTab(move.tabId),
-        ...(move.afterTabId ? { afterTabId: mapTab(move.afterTabId) } : {})
-      }))
-    }
-  }
-  if (command.type === 'closeTabs') {
-    return { ...command, tabIds: command.tabIds.map(mapTab) }
-  }
-  if (
-    command.type === 'createEmptyGroup' ||
-    command.type === 'closeEmptyGroup' ||
-    command.type === 'setGroupRatios'
-  ) {
-    return command
-  }
-  return null
+/** Trigger one authoritative snapshot refresh on an already-live session to reconcile unconfirmed transfers. */
+export function refreshRemoteSessionSnapshot(
+  session: RemoteServerUpstreamSession | undefined,
+  reason = 'reconcile uncertain draft transfer'
+): boolean {
+  return Boolean(
+    session &&
+    session.cache.status === 'live' &&
+    session.cache.hadLiveSnapshot &&
+    session.refreshUpstream(reason)
+  )
 }
 
-export function translateServerResultForDesktop(
-  cache: RemoteServerLayoutCache,
-  workspaceKey: string,
-  result: LayoutCommandResult
-): LayoutCommandResult {
-  return result.tabId === undefined
-    ? result
-    : { ...result, tabId: cache.desktopTabId(workspaceKey, result.tabId) }
+export function hasRemoteEmptyGroupsForWorkspace(
+  pureClientEnvs: ReadonlyMap<string, unknown>,
+  transport: RemoteServerLayoutTransport | null,
+  ws: WorkspaceIdentity
+): boolean {
+  const envId = environmentIdOfWorkspace(ws)
+  return Boolean(
+    envId &&
+    pureClientEnvs.has(envId) &&
+    hasEmptyGroupsCapability(transport?.getStatus(envId) ?? null)
+  )
+}
+
+export function hasRemoteAtomicMoveTabsForWorkspace(
+  pureClientEnvs: ReadonlyMap<string, unknown>,
+  transport: RemoteServerLayoutTransport | null,
+  ws: WorkspaceIdentity
+): boolean {
+  const envId = environmentIdOfWorkspace(ws)
+  return Boolean(
+    envId &&
+    pureClientEnvs.has(envId) &&
+    hasAtomicMoveTabsCapability(transport?.getStatus(envId) ?? null)
+  )
 }
 
 /** Run an ownership-port group command on the server while holding fanout until commit() updates window shares. */
@@ -254,32 +165,90 @@ export async function applyRemoteOwnershipCommand(
   ws: WorkspaceIdentity,
   command: GroupLayoutCommand,
   commit: (result: LayoutCommandResult, workspace: WorkspaceLayout | undefined) => boolean
-): Promise<LayoutApplyReply> {
-  const serverCommand = translateOwnershipCommandForServer(session.cache, command)
-  if (!serverCommand) {
-    return { ok: false, code: 'workspace_not_found' }
+): Promise<LayoutApplyReply & { readonly unconfirmed?: true }> {
+  const prepared = prepareServerCommandForApply(session, transport, command)
+  if (!prepared.ok) {
+    return prepared
   }
+  const serverCommand = prepared.command
   const workspaceKey = getWorktreeIdFromHostIdentity(ws)
+  const baseline = capturePreApplyRemoteBaseline(session, workspaceKey)
+  const serverToDesktopTabIds = captureServerToDesktopTabIds(
+    session.cache,
+    workspaceKey,
+    command,
+    serverCommand
+  )
   const releaseHold = session.fanout.holdWorkspace(workspaceKey)
   let holdReleased = false
-  try {
-    // Ownership commits persist desktop window claims after reply, so the server must save first.
-    const reply = await transport.applyLayout(session.environmentId, serverCommand, {
-      durable: true
-    })
-    if (!reply) {
-      return { ok: false, code: 'group_set_changed' }
+  let keepFanoutSuppressed = false
+  const veto = (): LayoutApplyReply => {
+    const failed = { ok: false, code: 'group_set_changed' } as const
+    if (command.type !== 'moveTabs') {
+      session.reconcileWorkspaceBeforeFanout(workspaceKey)
+      return failed
     }
-    if (!reply.ok) {
+    // The server already wrote. Retain the release before projecting to the surviving owner.
+    keepFanoutSuppressed = true
+    const pending = vetoedMoves.get(session) ?? new Set<WorkspaceIdentity>()
+    pending.add(ws)
+    vetoedMoves.set(session, pending)
+    return tagUnconfirmedApplyReply(failed, () => publishReconciled(session, [ws]))
+  }
+  try {
+    const {
+      streamGeneration,
+      cache: { epoch }
+    } = session
+    // Ownership commits persist desktop window claims after reply, so the server must save first.
+    let reply: LayoutApplyReply | null = null
+    try {
+      reply = await transport.applyLayout(session.environmentId, serverCommand, {
+        durable: true
+      })
+    } catch {
+      reply = null
+    }
+    if (reply && !reply.ok) {
       return reply
     }
-    if (reply.frameSeq !== undefined) {
-      const reached = await session.waitForSeq(reply.frameSeq, APPLY_SEQ_WAIT_TIMEOUT_MS)
-      if (!reached) {
-        return { ok: false, code: 'group_set_changed' }
-      }
+    let confirmed = true
+    if (reply && serverCommand.type === 'openEditorTab') {
+      confirmed = await confirmEditorOpen(session, serverCommand, reply, streamGeneration, epoch)
+    } else if (reply && reply.frameSeq !== undefined) {
+      confirmed = await session.waitForSeq(reply.frameSeq, APPLY_SEQ_WAIT_TIMEOUT_MS)
     }
-    const desktopResult = translateServerResultForDesktop(session.cache, workspaceKey, reply.result)
+    if (!reply || !confirmed) {
+      const reconciled = await reconcileUncertainRemoteApply(
+        session,
+        transport,
+        workspaceKey,
+        command,
+        baseline,
+        reply?.frameSeq
+      )
+      if (reconciled.outcome === 'committed') {
+        if (commit(reconciled.result, reconciled.layout)) {
+          holdReleased = true
+          releaseHold(false)
+          session.fanout.publishOwnerChange([ws])
+          return tagUpstreamReplyFrameSeq<LayoutApplyReply>({
+            ok: true,
+            result: reconciled.result,
+            ...(reply?.frameSeq !== undefined ? { frameSeq: reply.frameSeq } : {})
+          })
+        }
+        return veto()
+      }
+      keepFanoutSuppressed = true
+      return tagUnconfirmedApplyReply({ ok: false, code: 'group_set_changed' })
+    }
+    const desktopResult = translateServerResultForDesktop(
+      session.cache,
+      workspaceKey,
+      reply.result,
+      serverToDesktopTabIds
+    )
     const updatedLayout = session.cache.desktopLayout(workspaceKey)?.layout
     if (commit(desktopResult, updatedLayout)) {
       holdReleased = true
@@ -287,10 +256,10 @@ export async function applyRemoteOwnershipCommand(
       session.fanout.publishOwnerChange([ws])
       return tagUpstreamReplyFrameSeq({ ...reply, result: desktopResult })
     }
-    return { ok: false, code: 'group_set_changed' }
+    return veto()
   } finally {
     if (!holdReleased) {
-      releaseHold(true)
+      releaseHold(!keepFanoutSuppressed)
     }
   }
 }
@@ -302,18 +271,45 @@ export async function applyRemoteDirectCommand(
   ws: WorkspaceIdentity,
   command: GroupLayoutCommand
 ): Promise<LayoutApplyReply> {
-  const serverCommand = translateOwnershipCommandForServer(session.cache, command)
-  if (!serverCommand) {
-    return { ok: false, code: 'workspace_not_found' }
+  const prepared = prepareServerCommandForApply(session, transport, command)
+  if (!prepared.ok) {
+    return prepared
   }
-  const reply = await transport.applyLayout(session.environmentId, serverCommand)
-  if (!reply || !reply.ok) {
-    return reply ?? { ok: false, code: 'group_set_changed' }
+  const serverCommand = prepared.command
+  const workspaceKey = getWorktreeIdFromHostIdentity(ws)
+  const serverToDesktopTabIds = captureServerToDesktopTabIds(
+    session.cache,
+    workspaceKey,
+    command,
+    serverCommand
+  )
+  const {
+    streamGeneration,
+    cache: { epoch }
+  } = session
+  let reply: LayoutApplyReply | null = null
+  try {
+    reply = await transport.applyLayout(session.environmentId, serverCommand)
+  } catch {
+    reply = null
+  }
+  if (!reply) {
+    return tagUnconfirmedApplyReply({ ok: false, code: 'group_set_changed' })
+  }
+  if (!reply.ok) {
+    return reply
+  }
+  if (
+    serverCommand.type === 'openEditorTab' &&
+    !(await confirmEditorOpen(session, serverCommand, reply, streamGeneration, epoch))
+  ) {
+    return tagUnconfirmedApplyReply({ ok: false, code: 'group_set_changed' })
   }
   const result = translateServerResultForDesktop(
     session.cache,
-    getWorktreeIdFromHostIdentity(ws),
-    reply.result
+    workspaceKey,
+    reply.result,
+    serverToDesktopTabIds
   )
   return tagUpstreamReplyFrameSeq({ ...reply, result })
 }

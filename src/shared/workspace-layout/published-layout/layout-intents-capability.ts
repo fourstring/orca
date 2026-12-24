@@ -11,3 +11,8 @@ export const LAYOUT_EMPTY_GROUPS_CAPABILITY = 'layout.emptyGroups.v1' as const
 
 // Paired-desktop pure-client contract: PublishedPane.terminalHandle on remote frames, viewId-scoped layout.reportView, and full remote layout.apply.
 export const LAYOUT_REMOTE_CLIENT_CAPABILITY = 'layout.remoteClient.v1' as const
+
+export const LAYOUT_GUARDED_PREVIEW_CAPABILITY = 'layout.guardedPreview.v1' as const
+
+// An owner that accepts moveTabs.editorFolds (including empty moves) and moveTabs.split atomically; older hosts refuse or strip them.
+export const LAYOUT_ATOMIC_MOVE_TABS_CAPABILITY = 'layout.atomicMoveTabs.v1' as const

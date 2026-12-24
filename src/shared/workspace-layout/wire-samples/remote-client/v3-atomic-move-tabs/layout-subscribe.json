@@ -1,0 +1,89 @@
+{
+  "capability": "layout.atomicMoveTabs.v1",
+  "workspaceKey": "root",
+  "frames": [
+    {
+      "type": "snapshot",
+      "subscriptionId": "layout-1",
+      "epoch": "epoch-3",
+      "seq": 1,
+      "workspaces": [
+        {
+          "key": "root",
+          "layout": {
+            "worktreeId": "root",
+            "groups": [
+              { "id": "g-1", "tabIds": ["a-1", "b-1"] },
+              { "id": "g-2", "tabIds": ["a-2"] }
+            ],
+            "groupLayout": {
+              "type": "split",
+              "direction": "horizontal",
+              "ratio": 0.5,
+              "first": { "type": "leaf", "groupId": "g-1" },
+              "second": { "type": "leaf", "groupId": "g-2" }
+            },
+            "tabs": [
+              {
+                "id": "a-1",
+                "kind": "editor",
+                "entityId": "/w/a.ts",
+                "executionHostId": "local",
+                "createdAt": 1700000003000,
+                "customTitle": null,
+                "color": null
+              },
+              {
+                "id": "b-1",
+                "kind": "editor",
+                "entityId": "/w/b.ts",
+                "executionHostId": "local",
+                "createdAt": 1700000003001,
+                "customTitle": null,
+                "color": null
+              },
+              {
+                "id": "a-2",
+                "kind": "editor",
+                "entityId": "/w/a.ts",
+                "executionHostId": "local",
+                "createdAt": 1700000003002,
+                "customTitle": null,
+                "color": null
+              }
+            ],
+            "editorFiles": [
+              { "filePath": "/w/a.ts", "relativePath": "a.ts", "language": "typescript" },
+              { "filePath": "/w/b.ts", "relativePath": "b.ts", "language": "typescript" }
+            ],
+            "browserTabs": []
+          }
+        }
+      ]
+    },
+    {
+      "type": "records",
+      "epoch": "epoch-3",
+      "seq": 2,
+      "workspaces": [
+        {
+          "key": "root",
+          "change": "records",
+          "workspace": {
+            "worktreeId": "root",
+            "groups": [{ "id": "g-2", "tabIds": ["a-2", "b-1"] }],
+            "groupLayout": { "type": "leaf", "groupId": "g-2" }
+          },
+          "tabs": { "removed": ["a-1"], "order": ["b-1", "a-2"] }
+        }
+      ]
+    },
+    {
+      "type": "records",
+      "epoch": "epoch-3",
+      "seq": 3,
+      "workspaces": [{ "key": "root", "change": "removed" }]
+    },
+    { "type": "end" }
+  ]
+}

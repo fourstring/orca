@@ -62,21 +62,39 @@ export function buildWorkspaceLayoutPaneCommands() {
     isPinned: z.boolean().optional()
   })
 
+  const EditorTabFold = z.object({
+    tabId,
+    fromGroupId: z.string().min(1),
+    survivorTabId: tabId,
+    survivorGroupId: z.string().min(1)
+  })
+
+  const MoveTabsSplit = z.object({
+    besideGroupId: z.string().min(1),
+    direction: z.literal('right')
+  })
+
   /** A reorder of one group: each step is a `moveTab` into it, applied in order in one write. */
-  const MoveTabsCommand = z.object({
-    type: z.literal('moveTabs'),
-    workspace,
-    toGroupId: z.string().min(1),
-    moves: z
-      .array(
+  const MoveTabsCommand = z
+    .object({
+      type: z.literal('moveTabs'),
+      workspace,
+      toGroupId: z.string().min(1),
+      moves: z.array(
         z.object({
           tabId,
           index: z.number().int().nonnegative(),
           afterTabId: z.union([z.string().min(1), z.null()]).optional()
         })
-      )
-      .min(1)
-  })
+      ),
+      editorFolds: z.array(EditorTabFold).min(1).optional(),
+      split: MoveTabsSplit.optional()
+    })
+    .refine(
+      (command) =>
+        (command.moves.length > 0 || (command.editorFolds?.length ?? 0) > 0) &&
+        (!command.split || ((command.editorFolds?.length ?? 0) > 0 && command.moves.length > 0))
+    )
 
   /** Main mints the new group's id, or moves a lone tab's group whole. */
   const SplitGroupCommand = z.object({
@@ -128,6 +146,10 @@ export function buildWorkspaceLayoutPaneCommands() {
     /** Where in the group a reopened tab goes back to. */
     index: z.number().int().nonnegative().optional(),
     preview: z.literal(true).optional(),
+    expectedPreview: z
+      .object({ groupId: z.string().min(1), tabId: z.string().min(1), entityId: z.string().min(1) })
+      .nullable()
+      .optional(),
     createdAt: z.number().int().nonnegative().optional(),
     split: NewGroupSplit
   })

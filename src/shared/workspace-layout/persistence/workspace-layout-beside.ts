@@ -2,6 +2,7 @@
 
 import type { SleepingAgentSessionRecord } from '../../agent-session/lifecycle/agent-session-resume'
 import type { BrowserWorkspace } from '../../browser/workspaces/browser-workspace-types'
+import type { ExecutionHostId } from '../../execution-host/execution-host'
 import type { ClosedTerminalTabTombstonesByTabId } from '../terminal-surfaces/closed-terminal-tab-tombstones'
 import type { TabGroup } from '../tab-groups/tab-types'
 import type { TerminalLayoutSnapshot, TerminalTab } from '../terminal-tab-types'
@@ -90,7 +91,15 @@ export type DesktopLayoutView = Pick<WorkspaceSessionState, ViewSessionField> & 
   editorDrafts: Record<string, Record<string, EditorDraft>>
 }
 
-export type EditorDraft = Pick<PersistedOpenFile, 'dirtyDraftContent' | 'lastKnownDiskSignature'>
+export type EditorDraft = Pick<
+  PersistedOpenFile,
+  'dirtyDraftContent' | 'lastKnownDiskSignature'
+> & {
+  /** Desktop-only one-time handoff token for active cross-window transfer; never persisted or sent to remote/mobile. */
+  readonly handoffToken?: string
+  /** Desktop-only execution host verified against the target open file; never persisted or sent to remote/mobile. */
+  readonly handoffHostId?: ExecutionHostId
+}
 
 export const EDITOR_DRAFT_FIELDS = ['dirtyDraftContent', 'lastKnownDiskSignature'] as const
 
