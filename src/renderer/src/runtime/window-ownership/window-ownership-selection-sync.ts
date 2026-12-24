@@ -154,7 +154,8 @@ export function installWindowOwnershipSelectionSync(unsubs: (() => void)[]): voi
           (next.activeWorktreeId !== prev.activeWorktreeId ||
             next.activeView !== prev.activeView ||
             selectWorktreesByRepo(next) !== selectWorktreesByRepo(prev) ||
-            selectFolderWorkspaces(next) !== selectFolderWorkspaces(prev))))
+            selectFolderWorkspaces(next) !== selectFolderWorkspaces(prev) ||
+            next.projectGroups !== prev.projectGroups)))
     ) {
       reconcileSelection()
     }

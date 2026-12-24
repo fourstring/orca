@@ -1,5 +1,10 @@
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
-import type { DiffContent, FileContent } from './editor-panel-content-types'
+import {
+  WORKTREE_OWNER_NOT_READY_ERROR,
+  type DiffContent,
+  type FileContent
+} from './editor-panel-content-types'
+import { isHostSelectorNotFoundError } from './useEditorPanelFileLoadRetry'
 
 export type EditorActiveViewReadiness = 'loading' | 'ready' | 'failed'
 
@@ -7,6 +12,13 @@ const readinessByViewKey = new Map<string, EditorActiveViewReadiness>()
 const listeners = new Set<() => void>()
 
 const viewKeyOf = (tabId: string, fileId: string): string => `${tabId}\0${fileId}`
+
+function isTransientRetryableFileLoadError(fileContent: FileContent): boolean {
+  return (
+    fileContent.loadError === WORKTREE_OWNER_NOT_READY_ERROR ||
+    isHostSelectorNotFoundError(fileContent)
+  )
+}
 
 /** Classify the active visible editor surface across Monaco, diff, markdown, media, CSV, and custom editors. */
 export function computeEditorActiveViewReadiness(
@@ -23,7 +35,7 @@ export function computeEditorActiveViewReadiness(
       return 'loading'
     }
     if (fileContent.loadError) {
-      return 'failed'
+      return isTransientRetryableFileLoadError(fileContent) ? 'loading' : 'failed'
     }
     if (isChangesMode) {
       return !diffContent ? 'loading' : diffContent.loadError ? 'failed' : 'ready'
@@ -34,7 +46,13 @@ export function computeEditorActiveViewReadiness(
     return !diffContent ? 'loading' : diffContent.loadError ? 'failed' : 'ready'
   }
   if (activeFile.mode === 'markdown-preview') {
-    return !fileContent ? 'loading' : fileContent.loadError ? 'failed' : 'ready'
+    return !fileContent
+      ? 'loading'
+      : fileContent.loadError
+        ? isTransientRetryableFileLoadError(fileContent)
+          ? 'loading'
+          : 'failed'
+        : 'ready'
   }
   return null
 }

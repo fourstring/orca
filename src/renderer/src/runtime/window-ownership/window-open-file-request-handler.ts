@@ -16,34 +16,21 @@ import type {
   WindowReply,
   WindowRequest
 } from '../../../../shared/window-ownership/window-request'
-import {
-  captureWaitSurfaceBaseline,
-  evaluatePairedGitWorktreeDiscovery,
-  findMatchingView,
-  isTargetViewActive,
-  isWorkspaceActiveWithView,
-  resolveNavigateFailureReason,
-  resolvePlacementSelection,
-  shouldWaitForPairedGitWorktree,
-  subscribeOpenFileState,
-  workspaceMatchesHost,
-  type MatchedOpenFileView
-} from './window-open-file-paired-discovery'
+import * as discovery from './window-open-file-paired-discovery'
 
 type OpenFileDelivery = WindowDelivery & { request: Extract<WindowRequest, { op: 'openFile' }> }
 type OpenFileDisplay = OpenFileDelivery['request']['display']
-type WaitResult<T> =
-  | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly reply: WindowReply['result'] }
+type WaitResult<T> = { ok: true; value: T } | { ok: false; reply: WindowReply['result'] }
 
 export type WindowOpenFileHandlerDeps = {
   readonly getState: () => AppState
-  readonly subscribe: typeof subscribeOpenFileState
+  readonly subscribe: typeof discovery.subscribeOpenFileState
   readonly activateWorkspace: (workspaceKey: string, hostId: OpenFileDisplay['hostId']) => void
   readonly scheduleReveal: typeof scheduleEditorLineReveal
   readonly flashTab: (tabId: string) => void
   readonly getViewReadiness: (tabId: string, fileId: string) => EditorActiveViewReadiness | null
   readonly subscribeViewReadiness: (listener: () => void) => () => void
+  readonly kickstartDiscovery: (display: OpenFileDisplay, state: AppState) => boolean
   readonly now: () => number
   readonly nextFrame: (callback: () => void) => () => void
 }
@@ -51,22 +38,13 @@ export type WindowOpenFileHandlerDeps = {
 const EXPIRED_REPLY = { status: 'unknown', stage: 'expired', reason: 'timeout' } as const
 const CANCELLED_REPLY = { status: 'notExecuted', reason: 'cancelled' } as const
 
-function defaultNextFrame(callback: () => void): () => void {
-  if (typeof requestAnimationFrame === 'function' && typeof cancelAnimationFrame === 'function') {
-    const id = requestAnimationFrame(callback)
-    return () => cancelAnimationFrame(id)
-  }
-  const timer = setTimeout(callback, 0)
-  return () => clearTimeout(timer)
-}
-
 /** Handle WP4b `openFile` deliveries: answer live active group for `placement` and verify real view for `navigate`. */
 export function createWindowOpenFileRequestHandler(
   overrides: Partial<WindowOpenFileHandlerDeps> = {}
 ): (delivery: OpenFileDelivery) => Promise<WindowReply['result']> {
   const deps: WindowOpenFileHandlerDeps = {
     getState: () => useAppStore.getState(),
-    subscribe: subscribeOpenFileState,
+    subscribe: discovery.subscribeOpenFileState,
     activateWorkspace: (id, executionHostId) =>
       void activateAndRevealWorkspace(id, {
         providesInitialSurface: true,
@@ -77,8 +55,12 @@ export function createWindowOpenFileRequestHandler(
     flashTab: flashRevealedEditorView,
     getViewReadiness: getEditorActiveViewReadiness,
     subscribeViewReadiness: subscribeEditorActiveViewReadiness,
+    kickstartDiscovery: (display, state) =>
+      typeof window !== 'undefined' && typeof window.api?.runtime?.call === 'function'
+        ? discovery.tryKickstartWorkspaceDiscovery(deps.getState, display, state)
+        : false,
     now: () => Date.now(),
-    nextFrame: defaultNextFrame,
+    nextFrame: discovery.defaultNextFrame,
     ...overrides
   }
   let activeNavigationGeneration = 0
@@ -140,7 +122,7 @@ export function createWindowOpenFileRequestHandler(
     const { display, action } = request
     const workspaceKey = display.workspaceKey
     if (action.kind === 'placement') {
-      const placement = resolvePlacementSelection(deps.getState(), display)
+      const placement = discovery.resolvePlacementSelection(deps.getState(), display)
       return placement.ok
         ? { status: 'selection', activeGroupId: placement.activeGroupId }
         : { status: 'notExecuted', reason: 'display_mismatch' }
@@ -149,8 +131,8 @@ export function createWindowOpenFileRequestHandler(
     const generation = ++activeNavigationGeneration
     cancelActiveNavigation?.()
     cancelActiveNavigation = null
-    const findView = (state: AppState): WaitResult<MatchedOpenFileView> | null => {
-      const matched = findMatchingView(state, workspaceKey, action.view, delivery.groupId)
+    const findView = (state: AppState): WaitResult<discovery.MatchedOpenFileView> | null => {
+      const matched = discovery.findMatchingView(state, workspaceKey, action.view, delivery.groupId)
       return matched ? { ok: true, value: matched } : null
     }
     const viewRes = findView(deps.getState()) ?? (await waitUntil(findView, expiresAt, generation))
@@ -158,30 +140,33 @@ export function createWindowOpenFileRequestHandler(
       return viewRes.reply
     }
     const afterView = deps.getState()
-    if (!workspaceMatchesHost(afterView, display)) {
+    if (!discovery.workspaceMatchesHost(afterView, display)) {
       return { status: 'notExecuted', reason: 'display_mismatch' }
     }
-    const wasAlreadyActive = isTargetViewActive(afterView, display, viewRes.value)
-    if (shouldWaitForPairedGitWorktree(afterView, display)) {
-      const baseline = captureWaitSurfaceBaseline(
+    const wasAlreadyActive = discovery.isTargetViewActive(afterView, display, viewRes.value)
+    if (discovery.shouldWaitForWorkspaceDiscovery(afterView, display)) {
+      const baseline = discovery.captureWaitSurfaceBaseline(
         afterView,
         workspaceKey,
         viewRes.value.tab.groupId
       )
+      let kickstarted = false
       const discoveryRes = await waitUntil<true>(
         (state) => {
-          const v = evaluatePairedGitWorktreeDiscovery(
+          const v = discovery.evaluateWorkspaceDiscovery(
             state,
             display,
             action.view,
             delivery.groupId,
             baseline
           )
-          return v.kind === 'wait'
-            ? null
-            : v.kind === 'ready'
-              ? { ok: true, value: true }
-              : { ok: false, reply: { status: 'notExecuted', reason: v.reason } }
+          if (v.kind === 'wait') {
+            kickstarted = kickstarted || deps.kickstartDiscovery(display, state)
+            return null
+          }
+          return v.kind === 'ready'
+            ? { ok: true, value: true }
+            : { ok: false, reply: { status: 'notExecuted', reason: v.reason } }
         },
         expiresAt,
         generation,
@@ -197,21 +182,31 @@ export function createWindowOpenFileRequestHandler(
     }
     const failureReply = (): WindowReply['result'] => ({
       status: 'notExecuted',
-      reason: resolveNavigateFailureReason(deps.getState(), display, action.view, delivery.groupId)
+      reason: discovery.resolveNavigateFailureReason(
+        deps.getState(),
+        display,
+        action.view,
+        delivery.groupId
+      )
     })
     const beforeState = deps.getState()
-    const verified = findMatchingView(beforeState, workspaceKey, action.view, delivery.groupId)
-    if (!verified || !workspaceMatchesHost(beforeState, display)) {
+    const verified = discovery.findMatchingView(
+      beforeState,
+      workspaceKey,
+      action.view,
+      delivery.groupId
+    )
+    if (!verified || !discovery.workspaceMatchesHost(beforeState, display)) {
       return failureReply()
     }
     const { tab, file } = verified
-    if (beforeState.activeWorktreeId !== workspaceKey || beforeState.activeView !== 'terminal') {
+    if (!discovery.isWorkspaceActiveOnHost(beforeState, display)) {
       deps.activateWorkspace(workspaceKey, display.hostId)
     }
     const afterActivate = deps.getState()
     if (
       generation !== activeNavigationGeneration ||
-      !isWorkspaceActiveWithView(afterActivate, display, action.view, delivery.groupId)
+      !discovery.isWorkspaceActiveWithView(afterActivate, display, action.view, delivery.groupId)
     ) {
       return failureReply()
     }
@@ -220,7 +215,7 @@ export function createWindowOpenFileRequestHandler(
     const stillValid = (): boolean =>
       generation === activeNavigationGeneration &&
       deps.now() < expiresAt &&
-      isTargetViewActive(deps.getState(), display, verified)
+      discovery.isTargetViewActive(deps.getState(), display, verified)
     if (!stillValid()) {
       return failureReply()
     }

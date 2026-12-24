@@ -5,6 +5,9 @@ import {
   getRepoExecutionHostId,
   parseExecutionHostId
 } from '../../../../../../shared/execution-host/execution-host'
+import type { Repo } from '../../../../../../shared/repository/repo-types'
+import { splitWorktreeId } from '../../../../../../shared/worktree/id'
+import { currentWindowWorkspaceRef } from '@/lib/workspace/ownership/window-ownership-client'
 import { getCurrentDirectSshAuthority } from './direct-ssh-authority'
 import { getRepoKind } from '../../../../../../shared/repository/repo-kind'
 import { listDetectedWorktreesForRepoCoalesced } from './detected-worktree-refresh'
@@ -22,12 +25,27 @@ import {
 import { purgeHydratedWorktrees } from './hydrated-worktree-purge'
 import type { WorktreeRefreshResult } from './worktree-refresh-result'
 
+function prioritizeClaimedWindowRepo(repos: readonly Repo[]): readonly Repo[] {
+  const claimed = currentWindowWorkspaceRef()
+  if (!claimed || repos.length < 2) {
+    return repos
+  }
+  const parsed = splitWorktreeId(claimed.workspaceKey)
+  if (!parsed?.repoId) {
+    return repos
+  }
+  const index = repos.findIndex(
+    (repo) => repo.id === parsed.repoId && getRepoExecutionHostId(repo) === claimed.hostId
+  )
+  return index > 0 ? [repos[index], ...repos.slice(0, index), ...repos.slice(index + 1)] : repos
+}
+
 export function createFetchAllWorktrees(
   set: WorktreeSliceSet,
   get: WorktreeSliceGet
 ): WorktreeSlice['fetchAllWorktrees'] {
   return async (options) => {
-    const repos = options?.visibilityOwnerHostId
+    const filteredRepos = options?.visibilityOwnerHostId
       ? get().repos.filter((repo) => {
           const repoHost = parseExecutionHostId(getRepoExecutionHostId(repo))
           const ownerHost = parseExecutionHostId(options.visibilityOwnerHostId)
@@ -36,6 +54,7 @@ export function createFetchAllWorktrees(
             : repoHost?.kind !== 'runtime'
         })
       : get().repos
+    const repos = prioritizeClaimedWindowRepo(filteredRepos)
     const purgeRemovedWorktrees = get().hasHydratedWorktreePurge || !!options?.visibilityOwnerHostId
     const waitForStartupBatch =
       options?.hydrationPurge === 'defer' ? createStartupWorktreeBatch(repos.length) : undefined

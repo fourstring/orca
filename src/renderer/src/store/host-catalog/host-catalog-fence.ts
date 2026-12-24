@@ -28,9 +28,25 @@ export type HostCatalogIdentity = {
 /** Identity fence plus data generations: guards reads that apply a host's catalog snapshot. */
 export type HostCatalogFence = HostCatalogIdentity & { key: string; generation: number }
 
+export type TrackedHostCatalogRead = {
+  /** Finish synchronously and return a promise when a newer same-key read superseded this one. */
+  complete: (applied: boolean) => Promise<boolean> | null
+}
+
 type CatalogFenceStore = () => Pick<AppState, 'removedRuntimeEnvironmentIds'>
 
+type HostCatalogReadTracker = {
+  inFlight: number
+  newestClaimed: number
+  newestLanded: number
+  waiters: { minGeneration: number; resolve: (landed: boolean) => void }[]
+}
+
 const latestHostCatalogGenerationByStore = new WeakMap<CatalogFenceStore, Map<string, number>>()
+const hostCatalogReadsByStore = new WeakMap<
+  CatalogFenceStore,
+  Map<string, HostCatalogReadTracker>
+>()
 
 export function claimHostCatalogFence(
   get: CatalogFenceStore,
@@ -52,6 +68,68 @@ export function claimHostCatalogFence(
     identity: captureHostIdentityFence({ target, at: 'local' }),
     sshStateGeneration:
       target.kind === 'environment' ? getEnvironmentSshStateGeneration(target.environmentId) : null
+  }
+}
+
+/**
+ * Track an in-flight fenced read so a superseded reader can await the newer read's landing
+ * instead of settling startup or dependent refreshes against stale store state.
+ */
+export function beginTrackedHostCatalogRead(
+  get: CatalogFenceStore,
+  fence: HostCatalogFence
+): TrackedHostCatalogRead {
+  let byKey = hostCatalogReadsByStore.get(get)
+  if (!byKey) {
+    byKey = new Map()
+    hostCatalogReadsByStore.set(get, byKey)
+  }
+  let tracker = byKey.get(fence.key)
+  if (!tracker) {
+    tracker = { inFlight: 0, newestClaimed: 0, newestLanded: 0, waiters: [] }
+    byKey.set(fence.key, tracker)
+  }
+  tracker.inFlight += 1
+  tracker.newestClaimed = Math.max(tracker.newestClaimed, fence.generation)
+  let completed = false
+  return {
+    complete: (applied) => {
+      if (completed) {
+        return null
+      }
+      completed = true
+      tracker.inFlight -= 1
+      if (applied) {
+        tracker.newestLanded = Math.max(tracker.newestLanded, fence.generation)
+        const remaining: HostCatalogReadTracker['waiters'] = []
+        for (const waiter of tracker.waiters) {
+          if (tracker.newestLanded > waiter.minGeneration) {
+            waiter.resolve(true)
+          } else {
+            remaining.push(waiter)
+          }
+        }
+        tracker.waiters = remaining
+        return null
+      }
+      if (tracker.inFlight === 0) {
+        for (const waiter of tracker.waiters.splice(0)) {
+          waiter.resolve(tracker.newestLanded > waiter.minGeneration)
+        }
+      }
+      if (tracker.newestLanded > fence.generation) {
+        return Promise.resolve(true)
+      }
+      if (tracker.newestClaimed <= fence.generation) {
+        return null
+      }
+      if (tracker.inFlight === 0) {
+        return Promise.resolve(false)
+      }
+      return new Promise<boolean>((resolve) => {
+        tracker.waiters.push({ minGeneration: fence.generation, resolve })
+      })
+    }
   }
 }
 

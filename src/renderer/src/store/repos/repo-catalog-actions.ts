@@ -18,6 +18,7 @@ import {
   startLocalRepoCatalogFetch
 } from './repo-catalog-fencing'
 import {
+  beginTrackedHostCatalogRead,
   claimHostCatalogFence,
   isHostCatalogFenceCurrent,
   withHostCatalogIdentity
@@ -100,6 +101,9 @@ export function createRepoCatalogActions(
       // Why: overlapping repos:changed fetches can resolve out of order; a stale one must not overwrite a newer result and resurrect deleted projects (#7020).
       set((s) => ({ reposFetchGeneration: s.reposFetchGeneration + 1 }))
       const fence = claimHostCatalogFence(get, 'repos', target)
+      const read = beginTrackedHostCatalogRead(get, fence)
+      let applied = false
+      let newerLanded: Promise<boolean> | null = null
       try {
         const catalog = await fetchRepoCatalogForTarget(
           target,
@@ -113,9 +117,13 @@ export function createRepoCatalogActions(
         let finalizedHostRepos: Repo[] = []
         set((s) => {
           // Why: an in-flight fetch for a just-removed env would re-add purged repos and stick; skip only when the env was tombstoned, not merely unhydrated (#8881).
-          if (isRemovedRuntimeHostId(catalog.hostId, s.removedRuntimeEnvironmentIds)) {
+          if (
+            !isHostCatalogFenceCurrent(get, fence) ||
+            isRemovedRuntimeHostId(catalog.hostId, s.removedRuntimeEnvironmentIds)
+          ) {
             return s
           }
+          applied = true
           // Why: re-adoption leaves a stale row on the old SSH target id (a ghost that fails "SSH target not found"); drop rows a live-host sibling supersedes.
           const result = mergeFetchedRepoCatalog(catalog, s.repos)
           const reconciliation = reconcileSupersededSshRepos(result.repos, s)
@@ -173,7 +181,9 @@ export function createRepoCatalogActions(
             )
           }
         })
-        scheduleSafeAutoForkSync(finalizedHostRepos)
+        if (applied) {
+          scheduleSafeAutoForkSync(finalizedHostRepos)
+        }
       } catch (err) {
         localCatalogOutcome = { status: 'rejected', reason: err }
         console.error('Failed to fetch repos:', err)
@@ -181,7 +191,11 @@ export function createRepoCatalogActions(
           throw err
         }
       } finally {
+        newerLanded = read.complete(applied)
         settleLocalCatalog(localCatalogOutcome)
+      }
+      if (!applied && newerLanded) {
+        await newerLanded
       }
     },
 

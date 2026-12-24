@@ -11,6 +11,7 @@ import { filterSetupScriptPromptDismissalsToValidRepos } from '@/runtime/repo-ho
 import { getRepoExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import { isRemovedRuntimeHostId } from '../host-catalog/removed-runtime-host-rows'
 import {
+  beginTrackedHostCatalogRead,
   claimHostCatalogFence,
   isHostCatalogFenceCurrent,
   isHostCatalogIdentityCurrent,
@@ -47,10 +48,13 @@ export function createRuntimeRepoCatalogActions(
       const target = { kind: 'environment' as const, environmentId }
       const targetHostId = getRuntimeTargetHostId(target)
       const fence = claimHostCatalogFence(get, 'repos', target)
+      const read = beginTrackedHostCatalogRead(get, fence)
       const publication = Promise.withResolvers<void>()
       pendingCatalogs.set(environmentId, publication.promise)
       let finalizedHostRepos: Repo[] = []
       let pendingIcons: PendingIcons | undefined
+      let applied = false
+      let newerLanded: Promise<boolean> | null = null
       try {
         const [catalog, visibilitySnapshot] = await Promise.all([
           fetchRepoCatalogForTarget(
@@ -70,6 +74,7 @@ export function createRuntimeRepoCatalogActions(
           if (isRemovedRuntimeHostId(catalog.hostId, s.removedRuntimeEnvironmentIds)) {
             return s
           }
+          applied = true
           const collectIcons = prepareCatalogIcons(catalog, s)
           const result = mergeFetchedRepoCatalog(catalog, s.repos)
           const reconciliation = reconcileSupersededSshRepos(result.repos, s)
@@ -167,10 +172,14 @@ export function createRuntimeRepoCatalogActions(
       } catch (err) {
         console.error(`Failed to fetch repos for runtime environment ${environmentId}:`, err)
       } finally {
+        newerLanded = read.complete(applied)
         publication.resolve()
         if (pendingCatalogs.get(environmentId) === publication.promise) {
           pendingCatalogs.delete(environmentId)
         }
+      }
+      if (!applied && newerLanded) {
+        await newerLanded
       }
       if (!discoverWorkspaces) {
         return finalizedHostRepos

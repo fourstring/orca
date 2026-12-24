@@ -17,6 +17,7 @@ import type { RepoSlice } from '../repos/repo-state'
 import { arrayElementsUnchanged } from '../../lib/catalog-reconciliation/catalog-identity'
 import {
   type HostCatalogFence,
+  beginTrackedHostCatalogRead,
   claimHostCatalogFence,
   isHostCatalogFenceCurrent,
   isHostCatalogIdentityCurrent,
@@ -90,51 +91,22 @@ export function createFolderWorkspaceCatalogActions(
     return applied
   }
 
-  // Reads per host catalog. A read a newer one fenced out waits for newer rows to land, so its
-  // caller (a just-created bot's home opening) never sees a store older than its own read.
-  type HostReads = {
-    out: number
-    newest: number
-    landed: number
-    waiters: ((landed: boolean) => void)[]
-  }
-  const readsByHost = new Map<string, HostReads>()
   const readCatalog = async (
     target: RuntimeClientTarget,
     fence: HostCatalogFence
-  ): Promise<{ applied: boolean; newerLanded?: Promise<boolean> }> => {
-    const reads = readsByHost.get(fence.key) ?? { out: 0, newest: 0, landed: 0, waiters: [] }
-    readsByHost.set(fence.key, reads)
-    reads.out += 1
-    reads.newest = Math.max(reads.newest, fence.generation)
+  ): Promise<{ applied: boolean; newerLanded: Promise<boolean> | null }> => {
+    const read = beginTrackedHostCatalogRead(get, fence)
     let applied = false
+    let newerLanded: Promise<boolean> | null = null
     try {
       applied = applyCatalog(
         await fetchFolderWorkspaceCatalogForTarget(target, get().projectGroups),
         fence
       )
     } finally {
-      reads.out -= 1
-      if (applied) {
-        reads.landed = fence.generation
-      }
-      if (applied || reads.out === 0) {
-        for (const settle of reads.waiters.splice(0)) {
-          settle(applied)
-        }
-      }
+      newerLanded = read.complete(applied)
     }
-    // Dropped for another reason than a newer read (the host changed): as before, nothing to wait for.
-    if (applied || reads.landed > fence.generation || reads.newest === fence.generation) {
-      return { applied }
-    }
-    return {
-      applied,
-      newerLanded:
-        reads.out > 0
-          ? new Promise((resolve) => reads.waiters.push(resolve))
-          : Promise.resolve(false)
-    }
+    return { applied, newerLanded }
   }
 
   return {
@@ -188,8 +160,11 @@ export function createFolderWorkspaceCatalogActions(
         })
       }
       try {
-        if ((await readCatalog(localTarget, localFence)).applied) {
+        const outcome = await readCatalog(localTarget, localFence)
+        if (outcome.applied) {
           hydratedFolderWorkspaceFences.set(getRuntimeTargetHostId(localTarget), localFence)
+        } else if (outcome.newerLanded) {
+          await outcome.newerLanded
         }
       } catch (err) {
         console.error('Failed to fetch local folder workspaces for all-host load:', err)
@@ -204,8 +179,11 @@ export function createFolderWorkspaceCatalogActions(
         'folder-workspaces',
         async (target, fence) => {
           try {
-            if ((await readCatalog(target, fence)).applied) {
+            const outcome = await readCatalog(target, fence)
+            if (outcome.applied) {
               hydratedFolderWorkspaceFences.set(getRuntimeTargetHostId(target), fence)
+            } else if (outcome.newerLanded) {
+              await outcome.newerLanded
             }
           } catch (err) {
             console.warn(

@@ -6,7 +6,11 @@ import { retainValidFilterRepoIds } from './repo-filter-selection'
 import { readRuntimeWorktreeVisibilitySnapshot } from '../slices/settings/worktree-visibility-owner-settings'
 import { getRepoHostIdentity } from '../../../../shared/repository/repo-host-identity'
 import { filterSetupScriptPromptDismissalsToValidRepos } from '@/runtime/repo-hooks/setup-script-prompt'
-import { getRepoExecutionHostId } from '../../../../shared/execution-host/execution-host'
+import {
+  getRepoExecutionHostId,
+  LOCAL_EXECUTION_HOST_ID,
+  type ExecutionHostId
+} from '../../../../shared/execution-host/execution-host'
 import { isRemovedRuntimeHostId } from '../host-catalog/removed-runtime-host-rows'
 import type { FetchedRepoCatalog } from './repo-catalog-merge'
 import type { LocalRepoCatalogFetchOutcome } from './repo-catalog-fencing'
@@ -17,8 +21,10 @@ import {
   startLocalRepoCatalogFetch
 } from './repo-catalog-fencing'
 import {
+  beginTrackedHostCatalogRead,
   claimHostCatalogFence,
   isHostCatalogFenceCurrent,
+  isHostCatalogIdentityCurrent,
   loadRuntimeHostCatalogs,
   withHostCatalogIdentity,
   type HostCatalogFence
@@ -62,6 +68,23 @@ export function createAllHostRepoCatalogActions(
         (fence.target.kind === 'local' ||
           latestAllHostRepoCatalogGenerationByStore.get(get) === generation) &&
         isHostCatalogFenceCurrent(get, fence)
+      const scheduleHostLoaded = (hostId: ExecutionHostId, checkCurrent: () => boolean): void => {
+        if (!options?.onHostLoaded) {
+          return
+        }
+        const onHostLoaded = options.onHostLoaded
+        hostRefreshes.push(
+          Promise.resolve()
+            .then(async () => {
+              if (checkCurrent()) {
+                await onHostLoaded(hostId)
+              }
+            })
+            .catch((err: unknown) => {
+              console.warn(`Failed to refresh worktrees for host ${hostId}:`, err)
+            })
+        )
+      }
       // Load local/all runtime catalogs fail-soft or all-host sidebars lose projects from unfocused hosts.
       const applyCatalog = (catalog: FetchedRepoCatalog, fence: HostCatalogFence): boolean => {
         // Why: a concurrent refresh or a replaced connection must not let an older catalog resurrect a migrated SSH owner.
@@ -69,11 +92,16 @@ export function createAllHostRepoCatalogActions(
           return false
         }
         let hostRepos: Repo[] = []
+        let applied = false
         set((s) => {
           // Why: skip a catalog whose env was tombstoned mid-load (removed), not one merely absent from the not-yet-hydrated saved list (#8881).
-          if (isRemovedRuntimeHostId(catalog.hostId, s.removedRuntimeEnvironmentIds)) {
+          if (
+            !isCurrent(fence) ||
+            isRemovedRuntimeHostId(catalog.hostId, s.removedRuntimeEnvironmentIds)
+          ) {
             return s
           }
+          applied = true
           const result = mergeFetchedRepoCatalog(catalog, s.repos)
           const reconciliation = reconcileSupersededSshRepos(result.repos, s)
           const finalizedRepos = applyManualRepoOrder(reconciliation.repos, s.manualRepoOrder)
@@ -117,24 +145,14 @@ export function createAllHostRepoCatalogActions(
             setupScriptPromptDismissedRepoIds: s.setupScriptPromptDismissedRepoIds
           }
         })
+        if (!applied) {
+          return false
+        }
         noteLiveRepoCatalogApplied(get, catalog.hostId)
         dropReplacedDistroSessionBindings(set, get, catalog.hostId, catalog.repos)
         // Why: keep the safe-auto fork sync (as fetchRepos does) so cold-start, which now routes here, still updates safe-auto forks.
         scheduleSafeAutoForkSync(hostRepos)
-        if (options?.onHostLoaded) {
-          const onHostLoaded = options.onHostLoaded
-          hostRefreshes.push(
-            Promise.resolve()
-              .then(async () => {
-                if (isCurrent(fence)) {
-                  await onHostLoaded(catalog.hostId)
-                }
-              })
-              .catch((err: unknown) => {
-                console.warn(`Failed to refresh worktrees for host ${catalog.hostId}:`, err)
-              })
-          )
-        }
+        scheduleHostLoaded(catalog.hostId, () => isCurrent(fence))
         return true
       }
       const validateRepoScopedUi = (): void => {
@@ -167,23 +185,34 @@ export function createAllHostRepoCatalogActions(
       let failed = false
       let localCatalogOutcome: LocalRepoCatalogFetchOutcome = { status: 'fulfilled' }
       const localFence = claimHostCatalogFence(get, 'repos', { kind: 'local' })
+      const localRead = beginTrackedHostCatalogRead(get, localFence)
+      let localApplied = false
+      let localNewerLanded: Promise<boolean> | null = null
       try {
-        if (
-          !applyCatalog(
-            await fetchRepoCatalogForTarget(
-              { kind: 'local' },
-              get().repos,
-              get().githubSourceCollections
-            ),
-            localFence
-          )
-        ) {
-          failed = true
-        }
+        localApplied = applyCatalog(
+          await fetchRepoCatalogForTarget(
+            { kind: 'local' },
+            get().repos,
+            get().githubSourceCollections
+          ),
+          localFence
+        )
       } catch (err) {
         failed = true
         localCatalogOutcome = { status: 'rejected', reason: err }
         console.error('Failed to fetch local repos for all-host load:', err)
+      } finally {
+        localNewerLanded = localRead.complete(localApplied)
+      }
+      if (!localApplied) {
+        const landed = localNewerLanded ? await localNewerLanded : false
+        if (landed && isHostCatalogIdentityCurrent(get(), localFence)) {
+          scheduleHostLoaded(LOCAL_EXECUTION_HOST_ID, () =>
+            isHostCatalogIdentityCurrent(get(), localFence)
+          )
+        } else {
+          failed = true
+        }
       }
       // Why: startup hydration needs the newest local catalog, not unreachable remote hosts.
       settleLocalCatalog(localCatalogOutcome)
@@ -202,44 +231,63 @@ export function createAllHostRepoCatalogActions(
         get,
         'repos',
         async (target, fence) => {
-          const [catalogResult, visibilitySnapshot] = await Promise.all([
-            fetchRepoCatalogForTarget(target, get().repos, get().githubSourceCollections).then(
-              (catalog) => ({ ok: true as const, catalog }),
-              (error: unknown) => ({ ok: false as const, error })
-            ),
-            readRuntimeWorktreeVisibilitySnapshot(target.environmentId)
-          ])
-          const visibilityDefaults = visibilitySnapshot.defaults
+          const read = beginTrackedHostCatalogRead(get, fence)
           const hostId = getRuntimeTargetHostId(target)
-          if (visibilityDefaults !== undefined && isCurrent(fence)) {
-            set((state) =>
-              isRemovedRuntimeHostId(hostId, state.removedRuntimeEnvironmentIds)
-                ? state
-                : {
-                    worktreeVisibilityDefaultsByHost: {
-                      ...state.worktreeVisibilityDefaultsByHost,
-                      [hostId]: visibilityDefaults
-                    },
-                    // Why: the settings page mirrors only the default host's source-defaults support.
-                    ...(state.settings?.activeRuntimeEnvironmentId === target.environmentId
-                      ? {
-                          worktreeVisibilitySourceDefaultsSupportedRuntimeEnvironmentId:
-                            visibilitySnapshot.sourceDefaultsSupported ? target.environmentId : null
-                        }
-                      : {})
-                  }
-            )
+          let applied = false
+          let newerLanded: Promise<boolean> | null = null
+          try {
+            const [catalogResult, visibilitySnapshot] = await Promise.all([
+              fetchRepoCatalogForTarget(target, get().repos, get().githubSourceCollections).then(
+                (catalog) => ({ ok: true as const, catalog }),
+                (error: unknown) => ({ ok: false as const, error })
+              ),
+              readRuntimeWorktreeVisibilitySnapshot(target.environmentId)
+            ])
+            const visibilityDefaults = visibilitySnapshot.defaults
+            if (visibilityDefaults !== undefined && isCurrent(fence)) {
+              set((state) =>
+                isRemovedRuntimeHostId(hostId, state.removedRuntimeEnvironmentIds)
+                  ? state
+                  : {
+                      worktreeVisibilityDefaultsByHost: {
+                        ...state.worktreeVisibilityDefaultsByHost,
+                        [hostId]: visibilityDefaults
+                      },
+                      // Why: the settings page mirrors only the default host's source-defaults support.
+                      ...(state.settings?.activeRuntimeEnvironmentId === target.environmentId
+                        ? {
+                            worktreeVisibilitySourceDefaultsSupportedRuntimeEnvironmentId:
+                              visibilitySnapshot.sourceDefaultsSupported
+                                ? target.environmentId
+                                : null
+                          }
+                        : {})
+                    }
+              )
+            }
+            if (catalogResult.ok) {
+              applied = applyCatalog(catalogResult.catalog, fence)
+            } else {
+              console.warn(
+                `Skipped repos for runtime environment ${target.environmentId}:`,
+                catalogResult.error
+              )
+            }
+          } finally {
+            newerLanded = read.complete(applied)
           }
-          if (catalogResult.ok) {
-            if (!applyCatalog(catalogResult.catalog, fence)) {
+          if (!applied) {
+            // A concurrent per-host refresh (e.g. runtime-sidebar-refresh) can supersede this fence;
+            // await its catalog landing so startup worktree refresh still joins and awaits that host.
+            const landed = newerLanded ? await newerLanded : false
+            const stillCurrentAllHost = (): boolean =>
+              latestAllHostRepoCatalogGenerationByStore.get(get) === generation &&
+              isHostCatalogIdentityCurrent(get(), fence)
+            if (landed && stillCurrentAllHost()) {
+              scheduleHostLoaded(hostId, stillCurrentAllHost)
+            } else {
               failed = true
             }
-          } else {
-            failed = true
-            console.warn(
-              `Skipped repos for runtime environment ${target.environmentId}:`,
-              catalogResult.error
-            )
           }
         },
         () => latestAllHostRepoCatalogGenerationByStore.get(get) === generation

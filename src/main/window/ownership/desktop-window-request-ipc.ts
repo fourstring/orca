@@ -18,7 +18,7 @@ import {
   windowOfSender
 } from '../app-window-registry'
 import { desktopRendererHtmlPath } from '../desktop-bundle-paths'
-import { safelyRevealWindow } from '../activation/focus-existing-window'
+import { revealAndFocusWindow } from '../activation/reveal-and-focus-window'
 import { isRendererDocumentNavigation } from '../security/renderer-document-navigation'
 import type { DesktopWindowOwnershipIpcCore } from './desktop-window-ownership-draft-ipc'
 import {
@@ -270,7 +270,7 @@ export function registerDesktopWindowRequests(
         !isAppWindowRendererCrashed(entry) &&
         windowDocTokenOf(entry.window.webContents) === expectedDoc
       ) {
-        safelyRevealWindow(entry.window)
+        revealAndFocusWindow(entry.window, app)
       }
     },
     bindHandler

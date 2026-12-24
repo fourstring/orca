@@ -1,26 +1,27 @@
-import {
-  parseRoutableExecutionHostId,
-  type ExecutionHostId
-} from '../../../../shared/execution-host/execution-host'
-import { isRuntimeHostContactRevoked } from '../../../../shared/remote-runtime/host-status/runtime-host-status'
-import { isFolderRepo } from '../../../../shared/repository/repo-kind'
 import { parseWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
-import { isFolderWorkspaceInstanceId, splitWorktreeId } from '../../../../shared/worktree/id'
+import { splitWorktreeId } from '../../../../shared/worktree/id'
 import type { Tab } from '../../../../shared/workspace-layout/tab-groups/tab-types'
-import { getDeleteStateForWorktreeHost } from '@/components/sidebar/workspace-actions/deletion/worktree-delete-state-host-match'
 import { getFixedWorkspaceOperationRoute } from '@/lib/workspace/ownership/fixed-workspace-operation-route'
 import { findIndexedRepoOwnerForHost } from '@/lib/workspace/ownership/repo-owner-index'
 import { getKnownExecutionHostIdForWorktree } from '@/lib/workspace/ownership/worktree-runtime-owner'
 import { workspaceOwnerKeys } from '@/lib/workspace/ownership/worktree-runtime-owner-state'
-import { isRemovedRuntimeEnvironmentId } from '@/store/host-catalog/removed-runtime-host-rows'
 import { useAppStore } from '@/store/index'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
-import { getAuthoritativelyRemovedWorktreeIds } from '@/store/slices/worktrees/listing/authoritative-worktree-removal-memory'
 import { findKnownWorktreeById } from '@/store/slices/worktrees/listing/detected-worktree-meta'
-import { worktreeCatalogConfirmsAbsence } from '@/store/slices/worktrees/listing/worktree-catalog-absence'
-import { worktreeCatalogVersionKey } from '@/store/slices/worktrees/listing/worktree-catalog-version-state'
+import { workspaceCatalogConfirmsAbsence } from '@/store/workspaces/catalog/workspace-catalog-absence'
 import type { AppState } from '@/store/types'
 import { subscribeAppStoreKeys } from '@/store/use-app-store-keys'
+import {
+  catalogHostKeyFor,
+  hasOwnedFolderWorkspaceOnHost,
+  isRuntimeHostUnavailable,
+  isWorkspaceActiveOnHost,
+  shouldWaitForWorkspaceDiscovery,
+  tryKickstartWorkspaceDiscovery,
+  type DiscoveryDisplayTarget
+} from './window-open-file-workspace-discovery'
+
+export { isWorkspaceActiveOnHost, shouldWaitForWorkspaceDiscovery, tryKickstartWorkspaceDiscovery }
 
 const discoveryExtraKeys = [
   'startupWorktreeRefreshCompleted',
@@ -28,6 +29,7 @@ const discoveryExtraKeys = [
   'deleteStateByWorktreeId',
   'worktreeCatalogAuthorityByRepoHost',
   'repoCatalogByHost',
+  'folderWorkspaceCatalogByHost',
   'sshConnectionStates'
 ] as const
 
@@ -68,10 +70,7 @@ export function subscribeOpenFileState(
   )
 }
 
-export type PairedDisplayTarget = {
-  readonly hostId: ExecutionHostId
-  readonly workspaceKey: string
-}
+export type PairedDisplayTarget = DiscoveryDisplayTarget
 
 export type MatchedOpenFileView = {
   readonly tab: Tab
@@ -91,6 +90,45 @@ export type PairedDiscoveryVerdict =
   | { readonly kind: 'abort'; readonly reason: 'cancelled' | 'missing_tab' | 'display_mismatch' }
 
 export function workspaceMatchesHost(state: AppState, display: PairedDisplayTarget): boolean {
+  const fixed = getFixedWorkspaceOperationRoute(display.workspaceKey)
+  if (fixed) {
+    return fixed.executionHostId === display.hostId
+  }
+  const scope = parseWorkspaceKey(display.workspaceKey)
+  if (scope?.type === 'folder') {
+    if (hasOwnedFolderWorkspaceOnHost(state, scope.folderWorkspaceId, display.hostId)) {
+      return true
+    }
+    if (
+      state.startupWorktreeRefreshCompleted === false &&
+      !isRuntimeHostUnavailable(state, display.hostId) &&
+      !(
+        state.folderWorkspaceCatalogByHost &&
+        workspaceCatalogConfirmsAbsence(state, display.workspaceKey, display.hostId)
+      )
+    ) {
+      return true
+    }
+  } else {
+    const parsedWorktree = splitWorktreeId(display.workspaceKey)
+    if (parsedWorktree?.repoId && parsedWorktree.worktreePath) {
+      if (
+        findKnownWorktreeById(state, display.workspaceKey, display.hostId) ||
+        findIndexedRepoOwnerForHost(state.repos, parsedWorktree.repoId, display.hostId)
+      ) {
+        return true
+      }
+      const catalogHost = catalogHostKeyFor(display.hostId)
+      if (
+        state.startupWorktreeRefreshCompleted === false &&
+        catalogHost &&
+        !state.repoCatalogByHost?.[catalogHost] &&
+        !isRuntimeHostUnavailable(state, display.hostId)
+      ) {
+        return true
+      }
+    }
+  }
   const known = getKnownExecutionHostIdForWorktree(state, display.workspaceKey)
   return known === null || known === display.hostId
 }
@@ -119,8 +157,7 @@ export function isTargetViewActive(
   const workspaceKey = display.workspaceKey
   const { tab, file } = view
   if (
-    state.activeWorktreeId !== workspaceKey ||
-    state.activeView !== 'terminal' ||
+    !isWorkspaceActiveOnHost(state, display) ||
     !workspaceMatchesHost(state, display) ||
     state.activeGroupIdByWorktree?.[workspaceKey] !== tab.groupId
   ) {
@@ -133,51 +170,6 @@ export function isTargetViewActive(
     group?.activeTabId === tab.id &&
     findMatchingView(state, workspaceKey, { tabId: tab.id, entityId: file.id }, tab.groupId)
   )
-}
-
-/** True only when a same-host paired Git worktree needs activation and startup catalog discovery has not settled yet. */
-export function shouldWaitForPairedGitWorktree(
-  state: AppState,
-  display: PairedDisplayTarget
-): boolean {
-  const { workspaceKey, hostId } = display
-  if (
-    (state.activeWorktreeId === workspaceKey && state.activeView === 'terminal') ||
-    state.startupWorktreeRefreshCompleted !== false
-  ) {
-    return false
-  }
-  const parsedHost = parseRoutableExecutionHostId(hostId)
-  const parsedWorktree = splitWorktreeId(workspaceKey)
-  if (
-    parsedHost?.kind !== 'runtime' ||
-    !parsedWorktree?.repoId ||
-    !parsedWorktree.worktreePath ||
-    getFixedWorkspaceOperationRoute(workspaceKey) !== null ||
-    parseWorkspaceKey(workspaceKey)?.type === 'folder' ||
-    isFolderWorkspaceInstanceId(workspaceKey) ||
-    findKnownWorktreeById(state, workspaceKey, hostId) ||
-    isRemovedRuntimeEnvironmentId(parsedHost.environmentId, state.removedRuntimeEnvironmentIds) ||
-    isRuntimeHostContactRevoked(
-      state.runtimeStatusByEnvironmentId?.get(parsedHost.environmentId)
-    ) ||
-    getAuthoritativelyRemovedWorktreeIds(hostId)?.has(workspaceKey) ||
-    getDeleteStateForWorktreeHost({ id: workspaceKey, hostId }, state.deleteStateByWorktreeId ?? {})
-      ?.isDeleting
-  ) {
-    return false
-  }
-  if (
-    Array.isArray(state.runtimeEnvironments) &&
-    state.worktreeCatalogAuthorityByRepoHost?.[
-      worktreeCatalogVersionKey(parsedWorktree.repoId, hostId)
-    ] &&
-    worktreeCatalogConfirmsAbsence(state, workspaceKey, hostId)
-  ) {
-    return false
-  }
-  const hostRepo = findIndexedRepoOwnerForHost(state.repos, parsedWorktree.repoId, hostId)
-  return hostRepo ? !isFolderRepo(hostRepo) : !state.repoCatalogByHost?.[hostId]
 }
 
 function groupActiveTabIdOf(state: AppState, workspaceKey: string, groupId: string): string | null {
@@ -221,7 +213,7 @@ export function hasUserSwitchedAwayDuringWait(
   return groupActiveTabId !== baseline.groupActiveTabId && groupActiveTabId !== tab.id
 }
 
-export function evaluatePairedGitWorktreeDiscovery(
+export function evaluateWorkspaceDiscovery(
   state: AppState,
   display: PairedDisplayTarget,
   view: { readonly tabId: string; readonly entityId: string },
@@ -238,7 +230,7 @@ export function evaluatePairedGitWorktreeDiscovery(
   if (hasUserSwitchedAwayDuringWait(state, baseline, display.workspaceKey, matched.tab)) {
     return { kind: 'abort', reason: 'cancelled' }
   }
-  return shouldWaitForPairedGitWorktree(state, display) ? { kind: 'wait' } : { kind: 'ready' }
+  return shouldWaitForWorkspaceDiscovery(state, display) ? { kind: 'wait' } : { kind: 'ready' }
 }
 
 export function isWorkspaceActiveWithView(
@@ -248,8 +240,7 @@ export function isWorkspaceActiveWithView(
   expectedGroupId: string | undefined
 ): boolean {
   return (
-    state.activeWorktreeId === display.workspaceKey &&
-    state.activeView === 'terminal' &&
+    isWorkspaceActiveOnHost(state, display) &&
     workspaceMatchesHost(state, display) &&
     Boolean(findMatchingView(state, display.workspaceKey, view, expectedGroupId))
   )
@@ -265,6 +256,15 @@ export function resolveNavigateFailureReason(
     return 'missing_tab'
   }
   return workspaceMatchesHost(state, display) ? 'cancelled' : 'display_mismatch'
+}
+
+export function defaultNextFrame(callback: () => void): () => void {
+  if (typeof requestAnimationFrame === 'function' && typeof cancelAnimationFrame === 'function') {
+    const id = requestAnimationFrame(callback)
+    return () => cancelAnimationFrame(id)
+  }
+  const timer = setTimeout(callback, 0)
+  return () => clearTimeout(timer)
 }
 
 export function resolvePlacementSelection(

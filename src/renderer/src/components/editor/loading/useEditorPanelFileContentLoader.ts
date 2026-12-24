@@ -1,6 +1,11 @@
 import { useCallback } from 'react'
 import { translate } from '@/i18n/i18n'
 import { readEditorPanelFileContent } from './editor-panel-file-reads'
+import {
+  finalizeLoadedEditorFileContent,
+  markStartupSettledProvenanceRetry,
+  normalizeStartupLoadFailureError
+} from './editor-panel-file-load-settlement'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import {
   getConnectionIdForFile,
@@ -62,15 +67,19 @@ export function useEditorPanelFileContentLoader({
         file.filePath === filePath &&
         (worktreeId === undefined || file.worktreeId === worktreeId) &&
         (relativePath === undefined || file.relativePath === relativePath)
-      const requestCurrent = (): boolean => {
+      const tabRequestCurrent = (): boolean => {
         if (fileReadGenerationRef.current[id] !== generation) {
           return false
         }
         const live = useAppStore.getState().openFiles.find((file) => file.id === id)
-        if ((live && !matchesRequest(live)) || (requiredLive && !live)) {
-          return false
-        }
-        if (requestedFile && live && !isSameEditorFileOperationIdentity(requestedFile, live)) {
+        return (
+          (!live || matchesRequest(live)) &&
+          (!requiredLive || live !== undefined) &&
+          !(requestedFile && live && !isSameEditorFileOperationIdentity(requestedFile, live))
+        )
+      }
+      const requestCurrent = (): boolean => {
+        if (!tabRequestCurrent()) {
           return false
         }
         try {
@@ -235,6 +244,7 @@ export function useEditorPanelFileContentLoader({
           readEditorCsvFileContent(readArgs, allowPagedPreview)
         )
         if (!requestCurrent()) {
+          markStartupSettledProvenanceRetry(id, tabRequestCurrent, acquisition, setFileContents)
           return
         }
         if (result.csvPreview && useAppStore.getState().editorDrafts[id] !== undefined) {
@@ -249,27 +259,7 @@ export function useEditorPanelFileContentLoader({
           useAppStore.getState().setCsvPreviewOnly(id, Boolean(result.csvPreview))
         }
         delete fileLoadRetryAttemptsRef.current[id]
-        const servedGrantId = result.terminalArtifactGrantId
-        const state = useAppStore.getState()
-        const tabGrantId = state.openFiles.find((file) => file.id === id)?.terminalArtifactGrantId
-        // Why: the read renews a lapsed grant; keep the tab on it, as a save that renews one does. A
-        // read-only copy stays off the tab, as a read-only grant does, so the next read still says so.
-        if (
-          servedGrantId &&
-          !result.readOnly &&
-          tabGrantId === readGrantId &&
-          tabGrantId &&
-          servedGrantId !== tabGrantId
-        ) {
-          state.setTerminalArtifactGrant(id, servedGrantId)
-        }
-        // Why: a bytes custom editor pages a binary file on the same route, a granted one through the grant that served it.
-        const byteSource = result.isBinary
-          ? servedGrantId
-            ? { ...readArgs, terminalArtifactGrantId: servedGrantId }
-            : readArgs
-          : null
-        const loaded = byteSource ? { ...result, byteSource } : result
+        const loaded = finalizeLoadedEditorFileContent(id, readGrantId, readArgs, result)
         setFileContents((prev) =>
           requestCurrent() ? { ...prev, [id]: keepShownCsvPreview(prev[id], loaded) } : prev
         )
@@ -287,7 +277,7 @@ export function useEditorPanelFileContentLoader({
             useAppStore.getState(),
             worktreeId,
             readConnectionId,
-            err
+            normalizeStartupLoadFailureError(err)
           ),
           setFileContents: (update) =>
             setFileContents((prev) =>
