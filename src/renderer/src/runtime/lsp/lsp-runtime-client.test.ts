@@ -726,7 +726,6 @@ describe('LspRuntimeClient', () => {
   })
 
   it('orders cold capability negotiation against close/repair before wire send and preserves starting/degraded await budget (r3)', async () => {
-    vi.useRealTimers()
     let holdStatusGet = false
     let releaseStatusGet: (() => void) | null = null
     let awaitCalls = 0
@@ -765,7 +764,7 @@ describe('LspRuntimeClient', () => {
     const origSub = vi.mocked(window.api.runtimeEnvironments.subscribe)
     const baseSub = origSub.getMockImplementation()!
     origSub.mockImplementation(async (args, cb) => {
-      if ((args as { method?: string }).method === 'lsp.syncDocument') {
+      if (args.method === 'lsp.syncDocument') {
         awaitCalls += 1
         queueMicrotask(() =>
           cb.onResponse(buildReceiptReply(allowConfirm, allowConfirm ? 'settled' : 'timeout'))
@@ -805,7 +804,7 @@ describe('LspRuntimeClient', () => {
       )
     emitState(1, 'degraded')
     emitState(1, 'starting')
-    await new Promise((resolve) => setTimeout(resolve, 15))
+    await vi.advanceTimersByTimeAsync(15)
     expect(awaitCalls).toBe(8)
 
     serverGen = 2

@@ -15,7 +15,7 @@ import type { LspHostRecoveryCoordinator } from './lsp-host-recovery-coordinator
 import {
   advanceCoordinatorOnEventStreamReconnected,
   executeTwoStepDirtyGapRebuild
-} from './lsp-host-recovery-epoch-helpers'
+} from './lsp-host-recovery-epoch'
 import { noteSuppressedRecoverySyncTarget } from './lsp-host-recovery-tail-catchup'
 import { settleLegacySaveReply } from './lsp-legacy-open-save-pairing'
 import {

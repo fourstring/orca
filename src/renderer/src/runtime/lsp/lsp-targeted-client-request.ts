@@ -6,6 +6,7 @@ import type {
   LspRequestResult,
   LspStatusListResult
 } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import { translate } from '@/i18n/i18n'
 import { createRuntimeRpcAbortError } from '../rpc/calls/abortable-runtime-environment-call'
 import { HostRouteUnverifiableError } from '../rpc/calls/host-route-call'
 import type { HostRoute } from '../rpc/targets/runtime-client-target'
@@ -93,7 +94,7 @@ function isDocumentStampMismatchError(
   if (!error || error.code !== -32_802 || typeof error.data !== 'object' || error.data === null) {
     return false
   }
-  return (error.data as { reason?: unknown }).reason === 'document_stamp_mismatch'
+  return 'reason' in error.data && error.data.reason === 'document_stamp_mismatch'
 }
 
 function makeUnconfirmedMismatchResponse(
@@ -106,7 +107,10 @@ function makeUnconfirmedMismatchResponse(
     result: null,
     error: {
       code: -32_802,
-      message: 'LSP document state unconfirmed on server',
+      message: translate(
+        'editor.lsp.documentStateUnconfirmed',
+        'The language server has not confirmed the document state.'
+      ),
       data: { reason: 'document_stamp_mismatch' }
     }
   }

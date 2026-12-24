@@ -118,18 +118,56 @@ export function useLspWorkspaceFileScope(
   return useModelContext(available ? scope : null)
 }
 
+function useDiffEditorModelIds(instance: editor.IDiffEditor | null): {
+  readonly originalModelId: string | undefined
+  readonly modifiedModelId: string | undefined
+} {
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      if (!instance) {
+        return () => {}
+      }
+      const sub = instance.onDidChangeModel(notify)
+      const origSub = instance.getOriginalEditor().onDidChangeModel(notify)
+      const modSub = instance.getModifiedEditor().onDidChangeModel(notify)
+      return () => {
+        sub.dispose()
+        origSub.dispose()
+        modSub.dispose()
+      }
+    },
+    [instance]
+  )
+  // Primitive snapshot prevents infinite re-renders when getModel() allocates a fresh pair wrapper.
+  const pairKey = useSyncExternalStore(subscribe, () => {
+    const models = instance?.getModel()
+    const orig = models?.original
+    const mod = models?.modified
+    return orig && mod ? `${orig.id}\0${mod.id}` : ''
+  })
+  if (!pairKey) {
+    return { originalModelId: undefined, modifiedModelId: undefined }
+  }
+  const sep = pairKey.indexOf('\0')
+  return {
+    originalModelId: pairKey.slice(0, sep),
+    modifiedModelId: pairKey.slice(sep + 1)
+  }
+}
+
 export function useDiffLspScopes(
   instance: editor.IDiffEditor | null,
   params: LspWorkspaceFileScopeInput & { originalFilePath?: string }
 ) {
-  const models = useLspEditorModel(instance)
+  const { originalModelId, modifiedModelId } = useDiffEditorModelIds(instance)
+  const hasModels = Boolean(originalModelId && modifiedModelId)
   const selectModified = useScopeSelector(params)
   const selectOriginal = useScopeSelector({
     ...params,
     filePath: params.originalFilePath ?? params.filePath
   })
   const scopes = useAppStoreFieldsWhen(
-    !!models,
+    hasModels,
     lspScopeKeys,
     useShallow((state: ScopeState) => {
       const modified = selectModified(state)
@@ -145,8 +183,8 @@ export function useDiffLspScopes(
   )
   const available = usePairingAvailable(scopes?.modified ?? scopes?.original ?? null)
   return {
-    originalModelId: models?.original.id,
-    modifiedModelId: models?.modified.id,
+    originalModelId,
+    modifiedModelId,
     originalContext: useModelContext(available ? (scopes?.original ?? null) : null),
     modifiedContext: useModelContext(available ? (scopes?.modified ?? null) : null)
   }

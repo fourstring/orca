@@ -10,7 +10,7 @@ import type { MutableHostRecoveryState } from './lsp-control-connection-watcher'
 import type { LspDocumentSyncTracker } from './lsp-document-sync-tracker'
 import { recordConfirmedCoordinatorStamp } from './lsp-document-sync-types'
 import { compensateUnpairedCleanDocument } from './lsp-dirty-replay-open-step'
-import { pruneClosedUncoveredDocs } from './lsp-host-recovery-epoch-helpers'
+import { pruneClosedUncoveredDocs } from './lsp-host-recovery-epoch'
 import {
   makeTrackedLspDocumentKey,
   type LspOpenDocumentRegistry,

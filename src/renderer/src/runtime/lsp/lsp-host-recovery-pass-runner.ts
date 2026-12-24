@@ -20,7 +20,7 @@ import type { LspDocumentSyncTracker } from './lsp-document-sync-tracker'
 import {
   pruneClosedUncoveredDocs,
   settleEmptyHostControlReconnect
-} from './lsp-host-recovery-epoch-helpers'
+} from './lsp-host-recovery-epoch'
 import {
   collectDeferredRecoveryDocKeys,
   consumeAttemptedRecoveryCatchUpTarget

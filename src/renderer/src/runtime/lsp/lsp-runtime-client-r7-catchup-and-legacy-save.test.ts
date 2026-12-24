@@ -57,6 +57,7 @@ describe('LspRuntimeClient WP8b r7 post-recovery tail catch-up and legacy same-t
   let activeClient: LspRuntimeClient | null = null
 
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_700_000_000_000 })
     runtimeCompatibilityChecks.clear()
     clearRuntimeEnvironmentConnectionGenerations()
     replaceRuntimeEnvironmentRevisions([{ id: 'env-1', createdAt: 1, pairingRevision: 10 }])

@@ -24,10 +24,7 @@ import {
   type LspOpenDocumentRegistry,
   type LspSyncDocumentCallOptions
 } from './lsp-open-document-registry'
-import {
-  trackClientOpenDocument,
-  untrackClientOpenDocument
-} from './lsp-host-recovery-epoch-helpers'
+import { trackClientOpenDocument, untrackClientOpenDocument } from './lsp-host-recovery-epoch'
 import {
   noteLegacySaveAbortedOrFailed,
   noteLegacySaveQueuedAfterOpen,

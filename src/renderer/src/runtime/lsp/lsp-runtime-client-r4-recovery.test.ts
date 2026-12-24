@@ -165,6 +165,7 @@ describe('WP8b r4 recovery coverage, shared per-URI wire queue, and exact stamp 
   let client: LspRuntimeClient | null = null
 
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_700_000_000_000 })
     runtimeCompatibilityChecks.clear()
     clearRuntimeEnvironmentConnectionGenerations()
     replaceRuntimeEnvironmentRevisions([{ id: 'env-1', createdAt: 1, pairingRevision: 10 }])
@@ -173,6 +174,7 @@ describe('WP8b r4 recovery coverage, shared per-URI wire queue, and exact stamp 
   afterEach(() => {
     client?.dispose()
     client = null
+    vi.useRealTimers()
     vi.unstubAllGlobals()
     runtimeCompatibilityChecks.clear()
     clearRuntimeEnvironmentConnectionGenerations()

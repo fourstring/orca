@@ -12,7 +12,7 @@ import {
   LspReplayStateMovedBeforeSendError,
   LspSyncSkippedBeforeSendError
 } from './lsp-document-wire-send-queue'
-import { clearInvalidatedCoordinatorHost } from './lsp-host-recovery-epoch-helpers'
+import { clearInvalidatedCoordinatorHost } from './lsp-host-recovery-epoch'
 import {
   makeTrackedLspDocumentKey,
   type LspOpenDocumentRegistration,

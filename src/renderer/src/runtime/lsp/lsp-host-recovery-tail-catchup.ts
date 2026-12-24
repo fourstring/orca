@@ -7,7 +7,7 @@ import {
 import type { HostRoute } from '../rpc/targets/runtime-client-target'
 import type { MutableHostRecoveryState } from './lsp-control-connection-watcher'
 import type { LspDocumentSyncTracker } from './lsp-document-sync-tracker'
-import { pruneClosedUncoveredDocs } from './lsp-host-recovery-epoch-helpers'
+import { pruneClosedUncoveredDocs } from './lsp-host-recovery-epoch'
 import {
   makeTrackedLspDocumentKey,
   type LspOpenDocumentRegistry

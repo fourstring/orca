@@ -22,7 +22,7 @@ import {
   resetHostEpochTracking,
   shouldRetryAfterHostRecoveryPass
 } from './lsp-host-recovery-pass-runner'
-import { advanceCoordinatorOnEventStreamReconnected } from './lsp-host-recovery-epoch-helpers'
+import { advanceCoordinatorOnEventStreamReconnected } from './lsp-host-recovery-epoch'
 import {
   clearSupersededRecoveryTargets,
   flushPostRecoveryCatchUpTargets

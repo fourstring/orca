@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import type { WebContents } from 'electron'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import type { RemoteRuntimeSharedControlConnection } from '../../../../shared/remote-runtime/control/remote-runtime-shared-control-connection'
 import {
   createEnvironmentFromPairingOffer,
@@ -12,9 +13,10 @@ import type {
   RuntimeRpcResponse,
   RuntimeRpcSuccess
 } from '../../../../shared/remote-runtime/rpc/runtime-rpc-envelope'
-import type {
-  LspReleaseClientLeasesParams,
-  LspSyncDocumentParams
+import {
+  LspReleaseClientLeasesParamsSchema,
+  LspSyncDocumentParamsSchema,
+  type LspSyncDocumentParams
 } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import { LspDescriptorRegistry } from '../../../runtime/lsp/descriptor-registry/lsp-descriptor-registry'
 import { LspSessionSupervisor } from '../../../runtime/lsp/session-pool/lsp-session-supervisor'
@@ -76,7 +78,7 @@ function createFakeWebContents(): {
   const mainFrame = { routingId: 1 }
   const subFrame = { routingId: 2 }
   let destroyed = false
-  // oxlint-disable-next-line typescript/consistent-type-assertions -- minimal typed WebContents fake for lifecycle events
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: The lease uses only sender identity, frame, destruction state and EventEmitter lifecycle hooks.
   const sender = Object.assign(emitter, {
     id,
     mainFrame,
@@ -275,7 +277,7 @@ describe('remote LSP trusted sender document-generation leases', () => {
           return makeOfflineFailure()
         }
         if (method === 'lsp.syncDocument') {
-          const p = rawParams as LspSyncDocumentParams
+          const p = LspSyncDocumentParamsSchema.parse(rawParams)
           const res = await supervisor.syncDocument({
             ...p,
             executionHostId: 'local',
@@ -284,7 +286,7 @@ describe('remote LSP trusted sender document-generation leases', () => {
           return { id: 'sync-ok', ok: true, result: res, _meta: { runtimeId: 'rt-remote-1' } }
         }
         if (method === 'lsp.releaseClientLeases') {
-          const p = rawParams as LspReleaseClientLeasesParams
+          const p = LspReleaseClientLeasesParamsSchema.parse(rawParams)
           await supervisor.releaseClientLeases(`conn-shared\0${p.clientInstanceId}`)
           return makeReleaseOk()
         }
@@ -451,7 +453,7 @@ describe('remote LSP trusted sender document-generation leases', () => {
     let holdNextOpenReply = false
     let releaseOpenReply: (() => void) | null = null
 
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- minimal shared-control transport stub for non-pinned executeSupportRoutedCall
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: The cache requires a concrete connection, but this ready route uses only request, diagnostics and close.
     const fakeSharedConnection = {
       request: async (
         method: string,
@@ -461,7 +463,7 @@ describe('remote LSP trusted sender document-generation leases', () => {
         _signal?: AbortSignal,
         reqOpts?: { onDispatched?: () => void }
       ) => {
-        const p = rawParams as LspSyncDocumentParams
+        const p = LspSyncDocumentParamsSchema.parse(rawParams)
         if (holdNextOpenWireWrite && p.syncKind === 'open') {
           holdNextOpenWireWrite = false
           await new Promise<void>((resolve) => {
@@ -538,7 +540,17 @@ describe('remote LSP trusted sender document-generation leases', () => {
           if (!response.ok) {
             throw new Error(response.error.message)
           }
-          return response.result as Awaited<ReturnType<LspSessionSupervisor['syncDocument']>>
+          return z
+            .object({
+              sessionReceipts: z.array(
+                z.object({
+                  sessionKey: z.string(),
+                  synced: z.boolean(),
+                  confirmedClientVersion: z.number().optional()
+                })
+              )
+            })
+            .parse(response.result)
         } finally {
           stamped.releaseIfRetiredMidFlight()
         }
