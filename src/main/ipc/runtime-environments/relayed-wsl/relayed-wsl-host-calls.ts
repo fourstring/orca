@@ -119,7 +119,7 @@ export async function callRelayedWslHost<TResult = unknown>(
         signal: call.signal,
         wake: true
       }).catch(() => undefined)
-      return callRelayedWslHost<TResult>(userDataPath, target, { ...call, wakeBudget: false })
+      return await callRelayedWslHost<TResult>(userDataPath, target, { ...call, wakeBudget: false })
     }
     if (UPDATER_WRITES.has(method)) {
       const translate = getRuntimeDesktopSurface().translateNotification ?? englishTranslate
@@ -184,6 +184,13 @@ export async function callRelayedWslHost<TResult = unknown>(
       if (!guard.ok) {
         return guard.response
       }
+      const onDispatched =
+        capturedLspLease || call.onDispatched
+          ? () => {
+              capturedLspLease?.releaseTurn()
+              call.onDispatched?.()
+            }
+          : undefined
       response = await connection.request<TResult>(
         method,
         lspDispatch.params,
@@ -194,10 +201,7 @@ export async function callRelayedWslHost<TResult = unknown>(
           idlePassive,
           responseTimeoutMs: budgets.responseTimeoutMs,
           ...(guard.beforeSend ? { beforeSend: guard.beforeSend } : {}),
-          onDispatched: () => {
-            capturedLspLease?.releaseTurn()
-            call.onDispatched?.()
-          }
+          onDispatched
         }
       )
     } catch (error) {

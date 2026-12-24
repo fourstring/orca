@@ -71,29 +71,38 @@ vi.mock('../../../shared/remote-runtime/host-store/runtime-environment-store', (
 }))
 
 vi.mock('./requests/runtime-environment-request-preparation', () => ({
-  prepareFencedRuntimeRequest: vi.fn(async (_dir: string, id: string) => ({
-    environment: {
-      id,
-      name: id,
-      createdAt: 1,
-      updatedAt: 1,
-      pairedDeviceId: 'dev-1',
-      lastUsedAt: null,
-      runtimeId: 'rt-1',
-      pairingRevision: 1,
-      endpoints: [
-        {
-          id: 'ep-1',
-          kind: 'websocket',
-          label: 'Test',
-          endpoint: 'ws://127.0.0.1:1',
-          deviceToken: 'tok-1'
-        }
-      ],
-      preferredEndpointId: 'ep-1'
-    },
-    expected: { pairingRevision: 1, runtimeId: 'rt-1' }
-  }))
+  prepareFencedRuntimeRequest: vi.fn(
+    async (
+      _dir: string,
+      id: string,
+      _method?: string,
+      _preparation?: unknown,
+      expected?: { pairingRevision?: number; runtimeId?: string }
+    ) => ({
+      failure: null,
+      environment: {
+        id,
+        name: id,
+        createdAt: 1,
+        updatedAt: 1,
+        pairedDeviceId: 'dev-1',
+        lastUsedAt: null,
+        runtimeId: 'rt-1',
+        pairingRevision: 1,
+        endpoints: [
+          {
+            id: 'ep-1',
+            kind: 'websocket',
+            label: 'Test',
+            endpoint: 'ws://127.0.0.1:1',
+            deviceToken: 'tok-1'
+          }
+        ],
+        preferredEndpointId: 'ep-1'
+      },
+      expected: expected ?? { pairingRevision: undefined, runtimeId: undefined }
+    })
+  )
 }))
 
 vi.mock('./requests/runtime-environment-abortable-requests', () => ({
