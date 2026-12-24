@@ -13,6 +13,9 @@ import type { OrchestrationCompatibilityEvidence } from '../../../../../shared/o
 import { ORCHESTRATION_CONTRACT_VERSION } from '../../../../../shared/orchestration/orchestration-runtime-capabilities'
 import { formatOrcaSessionAddress } from '../../../../../shared/agent-session/identity/orca-session-address'
 import { testOrcaSessionId } from '../../../../../shared/agent-session/identity/orca-session-address-test-fixture'
+import { inProcessBotsDbWorkerClient } from '../../../../bots/bot-work-worker.test-fixture'
+import type { BotsDbWorkerClient } from '../../../../bots/db-worker/bots-db-worker-client'
+import { closeBotsDbStores } from '../../../../bots/db-worker/bots-db-worker-entry'
 import { OrcaRuntimeService } from '../../../orca-runtime'
 
 import { OrchestrationDb } from '../../../orchestration/db/orchestration-db'
@@ -71,6 +74,17 @@ export type SessionCallerHarness = {
   close: () => void
 }
 
+const sessionBotsDb = new WeakMap<OrcaRuntimeService, BotsDbWorkerClient>()
+
+// Keep bots SQLite stores in process so teardown releases file locks before temp userData cleanup on Windows.
+class SessionCallerRuntime extends OrcaRuntimeService {
+  protected override createBotsDbWorkerClient(): BotsDbWorkerClient {
+    const client = inProcessBotsDbWorkerClient()
+    sessionBotsDb.set(this, client)
+    return client
+  }
+}
+
 export function createSessionCallerHarness(
   hostRef: SessionHostRef,
   getVisibleSessionTabIndex: () => { present: boolean; sessionIds: string[] } = () => ({
@@ -79,7 +93,7 @@ export function createSessionCallerHarness(
   })
 ): SessionCallerHarness {
   const db = new OrchestrationDb(':memory:')
-  const runtime = new OrcaRuntimeService()
+  const runtime = new SessionCallerRuntime()
   runtime.setOrchestrationDb(db)
   vi.spyOn(runtime, 'ensureStructuredAgentSessionHost').mockResolvedValue()
   vi.spyOn(runtime, 'getTerminalPaneKey').mockImplementation((handle) =>
@@ -168,6 +182,8 @@ export function createSessionCallerHarness(
     close: () => {
       hostRef.current = null
       structuredWorkerIdentities.clear()
+      sessionBotsDb.get(runtime)?.dispose()
+      closeBotsDbStores()
       db.close()
     }
   }
