@@ -1135,8 +1135,21 @@
       "confirmApply": "Apply"
     },
     "lsp": {
-      "switchHeaderSource": "Switch Header / Source"
-    }
+      "switchHeaderSource": "Switch Header / Source",
+      "documentStateUnconfirmed": "The language server has not confirmed the document state."
+    },
+    "reviewDrafts": "Review unsaved edits",
+    "isolatedDraft": "These edits may not have transferred. This read-only copy exists only in this window. Check the original file and copy any edits you need. Discard each copy here before closing the window or quitting.",
+    "emptyDraft": "Empty draft",
+    "nextDraft": "Next draft",
+    "confirmDiscardCopy": "Confirm discard",
+    "discardCopy": "Discard copy",
+    "draftCopied": "Draft copied",
+    "draftCopyFailed": "Could not copy. Select the text and copy it manually.",
+    "copyDraft": "Copy draft",
+    "transferPaused": "Moving editor to another window. Editing is paused.",
+    "guardedPreviewUnavailable": "This server does not support safe preview replacement. Opening a regular tab.",
+    "layoutUnconfirmed": "Could not confirm the editor tab change. Check the workspace after reconnecting."
   },
   "githubChecks": {
     "retrying": "Retrying…",
@@ -15080,7 +15093,11 @@
           "offlineHelp": "Orca couldn’t reach this server.",
           "showDetails": "Show details",
           "hideDetails": "Hide details",
-          "refreshFailed": "Could not check paired servers."
+          "refreshFailed": "Could not check paired servers.",
+          "activeChatsWarning_one": "{{count}} active chat is running on a server below. Restarting stops its current turn; it is skipped by Update all until it finishes or you confirm on that server.",
+          "activeChatsWarning_other": "{{count}} active chats are running on servers below. Restarting stops their current turns; they are skipped by Update all until they finish or you confirm per server.",
+          "unconfirmableChatsWarning_one": "{{count}} additional active session (such as Quick Chat or a starting chat) is running on a server below. Stop or close it before restarting.",
+          "unconfirmableChatsWarning_other": "{{count}} additional active sessions (such as Quick Chat or starting chats) are running on servers below. Stop or close them before restarting."
         },
         "RemoteServerUpdateStatus": {
           "checking": "Checking…",
@@ -22943,7 +22960,10 @@
         "policyBlocked": "This server update is not allowed by your current update policy.",
         "serverPolicyBlocked": "This server’s administrator policy does not allow this update.",
         "versionMismatch": "The downloaded server update changed before installation. Check again before retrying.",
-        "runtimeChanged": "This server restarted since it was checked. Check again before retrying."
+        "runtimeChanged": "This server restarted since it was checked. Check again before retrying.",
+        "chatsRunning": "Chats are running on this server, and restarting it would end their current turns. Wait for them to finish, or use Update anyway to restart and stop them.",
+        "chatsUnconfirmable": "Additional active sessions (such as Quick Chat or starting chats) are running on this server and would be stopped by a restart. Stop or close them first, then retry.",
+        "chatsUncounted": "Orca couldn’t verify whether chats are running on this server. Wait until the server is idle and try again."
       },
       "webRuntimeSession": {
         "remoteHostDisconnected": "The workspace is not connected to a remote Orca host.",
@@ -27052,7 +27072,12 @@
         "clearPageNotes_other": "Clear {{count}} notes from this page?",
         "sendNotesToAgent_other": "Send {{count}} notes to an agent",
         "sentNotesStillListed": "Notes sent, but they're still in the list.",
-        "removeSentNotes": "Remove"
+        "removeSentNotes": "Remove",
+        "needsCheckTooltip": "Delivery unconfirmed — open to check or unlock",
+        "deliveredPendingTooltip": "Notes delivered, awaiting removal",
+        "deliveredPending": "Delivered…",
+        "checkShort": "Check",
+        "needsCheck": "Needs check"
       }
     },
     "integrations": {
@@ -30991,7 +31016,8 @@
       "computerNotConnected": "The computer this WSL host runs on isn’t connected. Reconnect to it, then try again.",
       "updateFromHostComputer": "Update this WSL host from Orca on the computer it runs on.",
       "machineCantReach": "{{machine}} can’t reach this WSL host right now. If it’s stopped, start it in Orca on {{machine}}, then try again.",
-      "stillStarting": "The WSL host on {{machine}} is still starting. Try again in a moment."
+      "stillStarting": "The WSL host on {{machine}} is still starting. Try again in a moment.",
+      "computerNeedsTerminalGuardUpdate": "Update Orca on the computer this WSL host runs on to send to this terminal."
     }
   },
   "bots": {
@@ -36032,6 +36058,65 @@
       "idle": "Idle",
       "working": "Working",
       "waitingApproval": "Waiting for approval"
+    }
+  },
+  "reviewNotes": {
+    "targets": {
+      "retry": "Retry",
+      "loading": "Checking available agents…",
+      "refresh": "Refresh",
+      "partial": "Some windows could not be reached. Verified agents are listed below.",
+      "pairedReconnecting": "Workspace layout is reconnecting. Try again once connected."
+    },
+    "delivery": {
+      "tooManyNotes": "Too many notes selected (maximum 128 per send). Send one file or fewer notes at a time.",
+      "payloadTooLarge": "Selected notes exceed the delivery size limit. Shorten long notes or send fewer at a time.",
+      "invalidBatch": "Could not prepare this batch of notes for delivery.",
+      "alreadySending": "These notes are already being sent.",
+      "unconfirmedBlocked": "Some notes have an unconfirmed delivery. Check the target agent and unlock before sending again.",
+      "pendingCleanupBlocked": "These notes were already delivered and are awaiting removal.",
+      "staleSelection": "Notes changed before sending. Review the updated notes and try again.",
+      "ownerUnavailable": "This workspace copy is no longer available.",
+      "reservationFull": "Too many pending note deliveries are in progress. Wait or clear unconfirmed items first.",
+      "unconfirmedPasted": "Notes may have been pasted without submitting. Check the target agent before sending again.",
+      "unconfirmedGeneric": "Delivery could not be confirmed. Check the target agent before sending again.",
+      "priorUnconfirmedPasted": "An earlier version may have been pasted without submitting. Check the target agent to clear its lock; your edited note can still be sent.",
+      "priorUnconfirmedGeneric": "An earlier version has an unconfirmed delivery. Check the target agent to clear its lock; your edited note can still be sent.",
+      "layoutUnavailable": "Workspace layout is updating or reconnecting. Refresh and try again.",
+      "targetChanged": "The target agent changed or moved. Refresh the list and try again.",
+      "windowUnavailable": "The target window is no longer available for this workspace.",
+      "targetBusy": "Target agent is busy or cannot accept notes right now.",
+      "timeout": "Timed out waiting for the target window.",
+      "unsupported": "Cross-window note delivery is not ready in this window yet.",
+      "failed": "Could not deliver notes to the selected agent.",
+      "pendingCleanupLabel": "Delivered · pending removal",
+      "releaseUnconfirmed": "Mark checked & unlock",
+      "releasePriorUnconfirmed": "Clear earlier lock",
+      "releaseUnconfirmedDone": "Lock cleared. Notes were not resent.",
+      "refreshStatus": "Refresh status"
+    }
+  },
+  "linkActions": {
+    "openInWindow": {
+      "windowLabel": "Window {{number}} · {{title}}",
+      "unauthorized": "The selected window is not authorized to open this file.",
+      "windowUnavailable": "The selected window is no longer available for this workspace.",
+      "archived": "Archived workspaces cannot open new windows.",
+      "layoutStale": "Workspace layout changed before opening. Please try again.",
+      "conflictChanged": "Open tabs for this file changed. Please choose again.",
+      "failed": "Could not open file in the selected window.",
+      "unsupported": "Opening in a specific window is not supported here.",
+      "unconfirmed": "Could not confirm whether the file opened in that window. Check the target window before retrying.",
+      "conflictTitle": "File is already open in another window",
+      "conflictDescription": "{{file}} is currently open in {{holder}}. Choose whether to reveal it there or move its related views to {{target}} without splitting edits.",
+      "diffTab": "Diff",
+      "editorTab": "Editor",
+      "unsaved": "Unsaved",
+      "revealInOriginal": "Reveal in {{holder}}",
+      "moveToTarget": "Move to {{target}}",
+      "newWindow": "Open in New Window",
+      "currentBadge": "Current",
+      "heading": "Open in Window"
     }
   }
 }

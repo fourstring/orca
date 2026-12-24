@@ -818,6 +818,12 @@
         "ReleaseChannelSection": {
           "devChannelPlatforms": "macOS, Windows, and Linux"
         },
+        "RemoteServerUpdateDialog": {
+          "activeChatsWarning_one": "{{count}} active chat is running on a server below. Restarting stops its current turn; it is skipped by Update all until it finishes or you confirm on that server.",
+          "activeChatsWarning_other": "{{count}} active chats are running on servers below. Restarting stops their current turns; they are skipped by Update all until they finish or you confirm per server.",
+          "unconfirmableChatsWarning_one": "{{count}} additional active session (such as Quick Chat or a starting chat) is running on a server below. Stop or close it before restarting.",
+          "unconfirmableChatsWarning_other": "{{count}} additional active sessions (such as Quick Chat or starting chats) are running on servers below. Stop or close them before restarting."
+        },
         "RepositoryRemoveProjectSection": {
           "checkoutCount_one": "{{count}} checkout",
           "checkoutCount_other": "{{count}} checkouts",
@@ -3446,6 +3452,10 @@
     "skillSourceRepo": "Repo {{name}}",
     "transcriptUnavailable": "Transcript unavailable"
   },
+  "inlineChat": {
+    "threadCount_one": "{{count}} thread",
+    "threadCount_other": "{{count}} threads"
+  },
   "jira": {
     "workspace": {
       "linkedCount_one": "{{count}} workspace linked to {{key}}",
@@ -4363,9 +4373,5 @@
       "autoMovedNoticeSkipped_one": "{{count}} project stayed on this computer because its folder is already a project on the WSL host. Remove the copy you don’t need. To keep this computer’s copy instead, first remove the project on the {{distro}} host, then use Move projects on that host in Settings.",
       "autoMovedNoticeSkipped_other": "{{count}} projects stayed on this computer because their folder is already a project on the WSL host. Remove the copy you don’t need. To keep this computer’s copy instead, first remove the project on the {{distro}} host, then use Move projects on that host in Settings."
     }
-  },
-  "inlineChat": {
-    "threadCount_one": "{{count}} thread",
-    "threadCount_other": "{{count}} threads"
   }
 }
