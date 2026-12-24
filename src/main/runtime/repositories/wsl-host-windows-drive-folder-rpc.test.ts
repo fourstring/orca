@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import type * as FsPromises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { gitExecFileAsync } from '../../git/command-runner/git-exec-file'
 import { Store } from '../../persistence/loading-store/store'
@@ -26,14 +26,16 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 describe('agents-only Windows-drive folder over RPC', () => {
   let sandbox: string
   let drive: string
+  let project: string
   let restore: () => void
   let call: (method: string, params: RpcRequest['params']) => Promise<unknown>
   let store: Store
 
   beforeEach(async () => {
     sandbox = await realpath(await mkdtemp(join(tmpdir(), 'orca-wsl-drive-rpc-')))
-    drive = join(sandbox, 'mnt-c')
-    const project = join(drive, 'app')
+    // Simulated WSL mountinfo uses POSIX separators; normalize host paths on Windows.
+    drive = posix.join(sandbox.replaceAll('\\', '/'), 'mnt-c')
+    project = posix.join(drive, 'app')
     await mkdir(project, { recursive: true })
     // A real checkout, so only the drive refusal can stop a folder-to-Git upgrade.
     await gitExecFileAsync(['init'], { cwd: project })
@@ -55,7 +57,7 @@ describe('agents-only Windows-drive folder over RPC', () => {
 
   const addFolder = async (allowWindowsDrive?: boolean) =>
     call('repo.add', {
-      path: join(drive, 'app'),
+      path: project,
       kind: 'folder',
       ...(allowWindowsDrive ? { allowWindowsDrive } : {})
     })
@@ -64,12 +66,12 @@ describe('agents-only Windows-drive folder over RPC', () => {
     expect(await addFolder()).toMatchObject({ ok: false })
     expect(store.getRepos()).toHaveLength(0)
     expect(await addFolder(true)).toMatchObject({ ok: true })
-    expect(store.getRepos()).toMatchObject([{ path: join(drive, 'app'), kind: 'folder' }])
+    expect(store.getRepos()).toMatchObject([{ path: project, kind: 'folder' }])
   })
 
   it('refuses a Git project there even with the flag', async () => {
     expect(
-      await call('repo.add', { path: join(drive, 'app'), kind: 'git', allowWindowsDrive: true })
+      await call('repo.add', { path: project, kind: 'git', allowWindowsDrive: true })
     ).toMatchObject({ ok: false })
     expect(store.getRepos()).toHaveLength(0)
   })
