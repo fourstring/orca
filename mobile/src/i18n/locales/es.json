@@ -3319,7 +3319,19 @@
         "serveRestartPrepareFailed": "No se pudo preparar el reinicio supervisado del servidor. Orca sigue en ejecución.",
         "serveNotSupervised": "Este proceso orca serve no fue iniciado por un supervisor compatible con actualizaciones. Déjalo en ejecución y actualiza Orca mediante su gestor de servicios.",
         "serveUpdateIncomplete": "La actualización del servidor no se completó: {{reason}}"
-      }
+      },
+      "newlyActive": "Nuevo",
+      "impactUnconfirmableRefusal": "Otras sesiones activas (como Chat rápido o chats iniciándose) bloquearon este reinicio. Detenlas o ciérralas primero y vuelve a comprobar.",
+      "impactConfirmationNotAccepted": "El host no aceptó la confirmación de reinicio. Es posible que un puente de escritorio vinculado más antiguo no reenvíe confirmaciones de chat: actualiza el escritorio vinculado, conéctate directamente o detén los chats activos y vuelve a comprobar.",
+      "impactNewChats_one": "Se inició {{count}} chat activo nuevo desde la última comprobación. Revisa la lista actualizada antes de reiniciar.",
+      "impactNewChats_many": "Se iniciaron {{count}} chats activos nuevos desde la última comprobación. Revisa la lista actualizada antes de reiniciar.",
+      "impactNewChats_other": "Se iniciaron {{count}} chats activos nuevos desde la última comprobación. Revisa la lista actualizada antes de reiniciar.",
+      "impactUnconfirmable_one": "{{count}} otra sesión activa (como Chat rápido o un chat iniciándose) se detendrá al reiniciar. Detenla o ciérrala primero y vuelve a comprobar.",
+      "impactUnconfirmable_many": "{{count}} otras sesiones activas (como Chat rápido o chats iniciándose) se detendrán al reiniciar. Detenlas o ciérralas primero y vuelve a comprobar.",
+      "impactUnconfirmable_other": "{{count}} otras sesiones activas (como Chat rápido o chats iniciándose) se detendrán al reiniciar. Detenlas o ciérralas primero y vuelve a comprobar.",
+      "failedChatsRunning": "Hay chats activos ejecutándose en este equipo. Revísalos e intenta reiniciar de nuevo.",
+      "failedChatsUnconfirmable": "Hay otras sesiones activas (como Chat rápido o chats iniciándose) ejecutándose en este equipo. Detenlas o ciérralas primero y vuelve a intentarlo.",
+      "failedChatsUncounted": "No se pudo verificar si hay chats ejecutándose en este equipo. Espera hasta que esté inactivo e inténtalo de nuevo."
     },
     "updateNotice": {
       "toast": "Requiere una versión más reciente de Orca en {{host}}",

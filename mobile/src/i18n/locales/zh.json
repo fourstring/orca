@@ -3235,7 +3235,17 @@
         "serveRestartPrepareFailed": "无法准备受托管服务器的重启。Orca 将继续运行。",
         "serveNotSupervised": "此 orca serve 进程并非由支持更新的监控程序启动。请保持其运行，并通过对应的服务管理器更新 Orca。",
         "serveUpdateIncomplete": "服务器更新未完成：{{reason}}"
-      }
+      },
+      "newlyActive": "新增",
+      "impactUnconfirmableRefusal": "其他活跃会话（例如快捷聊天或正在启动的聊天）阻止了此次重启。请先停止或关闭它们，然后再重新检查。",
+      "impactConfirmationNotAccepted": "主机未接受重启确认。较旧版本的配对桌面中继可能不会转发聊天确认 — 请更新配对桌面端、直接连接，或停止活跃聊天后再重新检查。",
+      "impactNewChats_one": "自上次检查以来新增了 {{count}} 个正在运行的活跃聊天。重启前请先查看更新后的列表。",
+      "impactNewChats_other": "自上次检查以来新增了 {{count}} 个正在运行的活跃聊天。重启前请先查看更新后的列表。",
+      "impactUnconfirmable_one": "重启时会有 {{count}} 个其他活跃会话（例如快捷聊天或正在启动的聊天）停止。请先停止或关闭它，然后再重新检查。",
+      "impactUnconfirmable_other": "重启时会有 {{count}} 个其他活跃会话（例如快捷聊天或正在启动的聊天）停止。请先停止或关闭它们，然后再重新检查。",
+      "failedChatsRunning": "这台电脑上有活跃聊天正在运行。请查看后再尝试重启。",
+      "failedChatsUnconfirmable": "这台电脑上有其他活跃会话（例如快捷聊天或正在启动的聊天）正在运行。请先停止或关闭它们再重试。",
+      "failedChatsUncounted": "无法确认这台电脑上是否有聊天正在运行。请等待其空闲后再试。"
     },
     "updateNotice": {
       "toast": "需要 {{host}} 上较新版本的 Orca",

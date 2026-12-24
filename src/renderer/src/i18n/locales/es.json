@@ -14163,7 +14163,13 @@
           "livePaneOne": "1 panel activo",
           "livePanes": "{{value0}} paneles activos",
           "dca6780b3a": "Actualizar servidores remotos Orca",
-          "refreshFailed": "No se pudieron comprobar los servidores vinculados."
+          "refreshFailed": "No se pudieron comprobar los servidores vinculados.",
+          "activeChatsWarning_one": "Hay {{count}} chat activo ejecutándose en uno de los servidores de abajo. Reiniciar detendrá su turno actual; Actualizar todos lo omite hasta que termine o lo confirmes en ese servidor.",
+          "activeChatsWarning_many": "Hay {{count}} chats activos ejecutándose en los servidores de abajo. Reiniciar detendrá sus turnos actuales; Actualizar todos los omite hasta que terminen o lo confirmes por servidor.",
+          "activeChatsWarning_other": "Hay {{count}} chats activos ejecutándose en los servidores de abajo. Reiniciar detendrá sus turnos actuales; Actualizar todos los omite hasta que terminen o lo confirmes por servidor.",
+          "unconfirmableChatsWarning_one": "Hay {{count}} sesión activa adicional (como Chat rápido o un chat iniciándose) ejecutándose en uno de los servidores de abajo. Detenla o ciérrala antes de reiniciar.",
+          "unconfirmableChatsWarning_many": "Hay {{count}} sesiones activas adicionales (como Chat rápido o chats iniciándose) ejecutándose en los servidores de abajo. Detenlas o ciérralas antes de reiniciar.",
+          "unconfirmableChatsWarning_other": "Hay {{count}} sesiones activas adicionales (como Chat rápido o chats iniciándose) ejecutándose en los servidores de abajo. Detenlas o ciérralas antes de reiniciar."
         },
         "RemoteServerUpdateStatus": {
           "checking": "Comprobando…",
@@ -22088,7 +22094,10 @@
         "serverPolicyBlocked": "La política del administrador de este servidor no permite esta actualización.",
         "policyBlocked": "Tu política de actualizaciones actual no permite esta actualización del servidor.",
         "versionMismatch": "La actualización del servidor descargada cambió antes de la instalación. Compruébalo de nuevo antes de reintentarlo.",
-        "runtimeChanged": "Este servidor se reinició desde que se comprobó. Compruébalo de nuevo antes de reintentarlo."
+        "runtimeChanged": "Este servidor se reinició desde que se comprobó. Compruébalo de nuevo antes de reintentarlo.",
+        "chatsRunning": "Hay chats ejecutándose en este servidor y reiniciarlo finalizaría sus turnos actuales. Espera a que terminen o usa Actualizar de todos modos para reiniciar y detenerlos.",
+        "chatsUnconfirmable": "Hay sesiones activas adicionales (como Chat rápido o chats iniciándose) ejecutándose en este servidor y un reinicio las detendría. Detenlas o ciérralas primero y vuelve a intentarlo.",
+        "chatsUncounted": "Orca no pudo verificar si hay chats ejecutándose en este servidor. Espera hasta que el servidor esté inactivo e inténtalo de nuevo."
       },
       "webRuntimeSession": {
         "remoteHostDisconnected": "El espacio de trabajo no está conectado a un host Orca remoto.",
@@ -26301,7 +26310,12 @@
         "sendNotesToAgent_other": "Enviar {{count}} notas a un agente",
         "sendNotesToAgent_many": "Enviar {{count}} notas a un agente",
         "sentNotesStillListed": "Notas enviadas, pero siguen en la lista.",
-        "removeSentNotes": "Quitar"
+        "removeSentNotes": "Quitar",
+        "needsCheckTooltip": "Entrega sin confirmar — abre para comprobar o desbloquear",
+        "deliveredPendingTooltip": "Notas entregadas, pendientes de eliminación",
+        "deliveredPending": "Entregado…",
+        "checkShort": "Comprobar",
+        "needsCheck": "Requiere revisión"
       }
     },
     "paneResize": {
@@ -27454,7 +27468,22 @@
         "stoppedBySignal": "Detenido por {{signal}}.",
         "timedOut": "Tiempo de espera agotado."
       }
-    }
+    },
+    "lsp": {
+      "documentStateUnconfirmed": "El servidor de lenguaje no ha confirmado el estado del documento."
+    },
+    "reviewDrafts": "Revisar cambios sin guardar",
+    "isolatedDraft": "Es posible que estos cambios no se hayan transferido. Esta copia de solo lectura solo existe en esta ventana. Revisa el archivo original y copia los cambios que necesites. Descarta cada copia aquí antes de cerrar la ventana o salir.",
+    "emptyDraft": "Borrador vacío",
+    "nextDraft": "Siguiente borrador",
+    "confirmDiscardCopy": "Confirmar descarte",
+    "discardCopy": "Descartar copia",
+    "draftCopied": "Borrador copiado",
+    "draftCopyFailed": "No se pudo copiar. Selecciona el texto y cópialo manualmente.",
+    "copyDraft": "Copiar borrador",
+    "transferPaused": "Moviendo el editor a otra ventana. La edición está en pausa.",
+    "guardedPreviewUnavailable": "Este servidor no admite el reemplazo seguro de vista previa. Se abrirá una pestaña normal.",
+    "layoutUnconfirmed": "No se pudo confirmar el cambio de la pestaña del editor. Comprueba el espacio de trabajo tras reconectar."
   },
   "accounts": {
     "wslAccountNotApplied": {
@@ -36293,7 +36322,8 @@
       "computerNotConnected": "El equipo en el que se ejecuta este host WSL no está conectado. Vuelve a conectarte a él e inténtalo de nuevo.",
       "updateFromHostComputer": "Actualiza este host WSL desde Orca en el equipo donde se ejecuta.",
       "machineCantReach": "{{machine}} no puede conectarse a este host WSL en este momento. Si está detenido, inícialo en Orca en {{machine}} e inténtalo de nuevo.",
-      "stillStarting": "El host WSL en {{machine}} todavía se está iniciando. Inténtalo de nuevo en un momento."
+      "stillStarting": "El host WSL en {{machine}} todavía se está iniciando. Inténtalo de nuevo en un momento.",
+      "computerNeedsTerminalGuardUpdate": "Actualiza Orca en el equipo donde se ejecuta este host WSL para enviar a esta terminal."
     }
   },
   "installedBundleReplaced": {
@@ -36510,6 +36540,72 @@
       "idle": "Inactivo",
       "working": "Trabajando",
       "waitingApproval": "Esperando aprobación"
+    }
+  },
+  "reviewNotes": {
+    "targets": {
+      "retry": "Reintentar",
+      "loading": "Comprobando agentes disponibles…",
+      "refresh": "Actualizar",
+      "partial": "No se pudo conectar con algunas ventanas. Los agentes verificados aparecen abajo.",
+      "pairedReconnecting": "El diseño del espacio de trabajo se está reconectando. Inténtalo de nuevo cuando vuelva a estar conectado."
+    },
+    "delivery": {
+      "tooManyNotes": "Se seleccionaron demasiadas notas (máximo 128 por envío). Envía un archivo o menos notas cada vez.",
+      "payloadTooLarge": "Las notas seleccionadas superan el límite de tamaño de entrega. Acorta las notas largas o envía menos a la vez.",
+      "invalidBatch": "No se pudo preparar este lote de notas para su entrega.",
+      "alreadySending": "Estas notas ya se están enviando.",
+      "unconfirmedBlocked": "Algunas notas tienen una entrega sin confirmar. Comprueba el agente de destino y desbloquéalas antes de volver a enviar.",
+      "pendingCleanupBlocked": "Estas notas ya se entregaron y están pendientes de eliminación.",
+      "staleSelection": "Las notas cambiaron antes de enviarse. Revisa las notas actualizadas e inténtalo de nuevo.",
+      "ownerUnavailable": "Esta copia del espacio de trabajo ya no está disponible.",
+      "reservationFull": "Hay demasiadas entregas de notas pendientes en curso. Espera o limpia primero los elementos sin confirmar.",
+      "unconfirmedPasted": "Es posible que las notas se hayan pegado sin enviarse. Comprueba el agente de destino antes de volver a enviar.",
+      "unconfirmedGeneric": "No se pudo confirmar la entrega. Comprueba el agente de destino antes de volver a enviar.",
+      "priorUnconfirmedPasted": "Es posible que una versión anterior se haya pegado sin enviarse. Comprueba el agente de destino para quitar su bloqueo; tu nota editada aún se puede enviar.",
+      "priorUnconfirmedGeneric": "Una versión anterior tiene una entrega sin confirmar. Comprueba el agente de destino para quitar su bloqueo; tu nota editada aún se puede enviar.",
+      "layoutUnavailable": "El diseño del espacio de trabajo se está actualizando o reconectando. Actualiza e inténtalo de nuevo.",
+      "targetChanged": "El agente de destino cambió o se movió. Actualiza la lista e inténtalo de nuevo.",
+      "windowUnavailable": "La ventana de destino ya no está disponible para este espacio de trabajo.",
+      "targetBusy": "El agente de destino está ocupado o no puede aceptar notas ahora mismo.",
+      "timeout": "Se agotó el tiempo de espera de la ventana de destino.",
+      "unsupported": "La entrega de notas entre ventanas aún no está lista en esta ventana.",
+      "failed": "No se pudieron entregar las notas al agente seleccionado.",
+      "pendingCleanupLabel": "Entregado · pendiente de eliminación",
+      "releaseUnconfirmed": "Marcar como comprobado y desbloquear",
+      "releasePriorUnconfirmed": "Quitar bloqueo anterior",
+      "releaseUnconfirmedDone": "Bloqueo eliminado. Las notas no se volvieron a enviar.",
+      "refreshStatus": "Actualizar estado"
+    }
+  },
+  "linkActions": {
+    "openInWindow": {
+      "windowLabel": "Ventana {{number}} · {{title}}",
+      "unauthorized": "La ventana seleccionada no tiene autorización para abrir este archivo.",
+      "windowUnavailable": "La ventana seleccionada ya no está disponible para este espacio de trabajo.",
+      "archived": "Los espacios de trabajo archivados no pueden abrir ventanas nuevas.",
+      "layoutStale": "El diseño del espacio de trabajo cambió antes de abrir. Inténtalo de nuevo.",
+      "conflictChanged": "Las pestañas abiertas para este archivo cambiaron. Vuelve a elegir.",
+      "failed": "No se pudo abrir el archivo en la ventana seleccionada.",
+      "unsupported": "Aquí no se admite abrir en una ventana específica.",
+      "unconfirmed": "No se pudo confirmar si el archivo se abrió en esa ventana. Comprueba la ventana de destino antes de reintentar.",
+      "conflictTitle": "El archivo ya está abierto en otra ventana",
+      "conflictDescription": "{{file}} está abierto actualmente en {{holder}}. Elige si mostrarlo allí o mover sus vistas relacionadas a {{target}} sin dividir las ediciones.",
+      "diffTab": "Diff",
+      "editorTab": "Editor",
+      "unsaved": "Sin guardar",
+      "revealInOriginal": "Mostrar en {{holder}}",
+      "moveToTarget": "Mover a {{target}}",
+      "newWindow": "Abrir en una ventana nueva",
+      "currentBadge": "Actual",
+      "heading": "Abrir en ventana",
+      "folderUnsupported": "Las carpetas no pueden abrirse en una ventana del editor.",
+      "unresolvedHost": "No se pudo determinar el host del espacio de trabajo.",
+      "clientLocalUnsupported": "Esta ruta no está disponible en el host del espacio de trabajo de destino.",
+      "sourceGrantOnly": "Este archivo solo puede abrirse directamente desde su terminal de origen.",
+      "hostRefused": "Este archivo no está disponible en el host del espacio de trabajo de destino.",
+      "hostMismatch": "Este archivo no pertenece al host del espacio de trabajo actual.",
+      "hostUnavailable": "El host del espacio de trabajo de destino no está listo."
     }
   }
 }

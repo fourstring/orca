@@ -3239,7 +3239,17 @@
         "serveRestartPrepareFailed": "Der überwachte Server-Neustart konnte nicht vorbereitet werden. Orca läuft weiter.",
         "serveNotSupervised": "Dieser orca serve-Prozess wurde nicht von einem updatefähigen Supervisor gestartet. Lass ihn weiterlaufen und aktualisiere Orca über dessen Dienstverwaltung.",
         "serveUpdateIncomplete": "Das Server-Update wurde nicht abgeschlossen: {{reason}}"
-      }
+      },
+      "newlyActive": "Neu",
+      "impactUnconfirmableRefusal": "Andere aktive Sitzungen (z. B. Schnell-Chat oder startende Chats) haben diesen Neustart blockiert. Stoppe oder schließe sie zuerst und prüfe dann erneut.",
+      "impactConfirmationNotAccepted": "Die Neustartbestätigung wurde vom Host nicht akzeptiert. Ein älteres gekoppeltes Desktop-Relay leitet Chat-Bestätigungen möglicherweise nicht weiter — aktualisiere den gekoppelten Desktop, verbinde dich direkt oder stoppe die aktiven Chats und prüfe dann erneut.",
+      "impactNewChats_one": "{{count}} neuer aktiver Chat wurde seit deiner letzten Prüfung gestartet. Prüfe die aktualisierte Liste vor dem Neustart.",
+      "impactNewChats_other": "{{count}} neue aktive Chats wurden seit deiner letzten Prüfung gestartet. Prüfe die aktualisierte Liste vor dem Neustart.",
+      "impactUnconfirmable_one": "{{count}} weitere aktive Sitzung (z. B. Schnell-Chat oder ein startender Chat) würde beim Neustart gestoppt. Stoppe oder schließe sie zuerst und prüfe dann erneut.",
+      "impactUnconfirmable_other": "{{count}} weitere aktive Sitzungen (z. B. Schnell-Chat oder startende Chats) würden beim Neustart gestoppt. Stoppe oder schließe sie zuerst und prüfe dann erneut.",
+      "failedChatsRunning": "Auf diesem Computer laufen aktive Chats. Prüfe sie und versuche den Neustart erneut.",
+      "failedChatsUnconfirmable": "Auf diesem Computer laufen weitere aktive Sitzungen (z. B. Schnell-Chat oder startende Chats). Stoppe oder schließe sie zuerst und versuche es erneut.",
+      "failedChatsUncounted": "Es konnte nicht geprüft werden, ob auf diesem Computer Chats laufen. Warte, bis er im Leerlauf ist, und versuche es erneut."
     },
     "updateNotice": {
       "toast": "Erfordert eine neuere Orca-Version auf {{host}}",

@@ -3239,7 +3239,17 @@
         "serveRestartPrepareFailed": "Denetlenen sunucu yeniden başlatması hazırlanamadı. Orca çalışmaya devam ediyor.",
         "serveNotSupervised": "Bu orca serve işlemi güncelleme destekli bir denetleyici tarafından başlatılmadı. Çalışır durumda bırakın ve Orca’yı servis yöneticisi üzerinden güncelleyin.",
         "serveUpdateIncomplete": "Sunucu güncellemesi tamamlanamadı: {{reason}}"
-      }
+      },
+      "newlyActive": "Yeni",
+      "impactUnconfirmableRefusal": "Diğer etkin oturumlar (Hızlı sohbet veya başlayan sohbetler gibi) bu yeniden başlatmayı engelledi. Önce onları durdurun veya kapatın, ardından tekrar kontrol edin.",
+      "impactConfirmationNotAccepted": "Yeniden başlatma onayı ana bilgisayar tarafından kabul edilmedi. Daha eski bir eşleştirilmiş masaüstü aktarımı sohbet onaylarını iletemeyebilir — eşleştirilmiş masaüstünü güncelleyin, doğrudan bağlanın veya etkin sohbetleri durdurun, ardından tekrar kontrol edin.",
+      "impactNewChats_one": "Son kontrolünüzden bu yana {{count}} yeni etkin sohbet başladı. Yeniden başlatmadan önce güncellenmiş listeyi inceleyin.",
+      "impactNewChats_other": "Son kontrolünüzden bu yana {{count}} yeni etkin sohbet başladı. Yeniden başlatmadan önce güncellenmiş listeyi inceleyin.",
+      "impactUnconfirmable_one": "Yeniden başlatıldığında {{count}} diğer etkin oturum (Hızlı sohbet veya başlayan bir sohbet gibi) duracak. Önce durdurun veya kapatın, ardından tekrar kontrol edin.",
+      "impactUnconfirmable_other": "Yeniden başlatıldığında {{count}} diğer etkin oturum (Hızlı sohbet veya başlayan sohbetler gibi) duracak. Önce durdurun veya kapatın, ardından tekrar kontrol edin.",
+      "failedChatsRunning": "Bu bilgisayarda etkin sohbetler çalışıyor. Bunları inceleyin ve yeniden başlatmayı tekrar deneyin.",
+      "failedChatsUnconfirmable": "Bu bilgisayarda diğer etkin oturumlar (Hızlı sohbet veya başlayan sohbetler gibi) çalışıyor. Önce onları durdurun veya kapatın, ardından tekrar deneyin.",
+      "failedChatsUncounted": "Bu bilgisayarda sohbet çalışıp çalışmadığı doğrulanamadı. Boşta kalana kadar bekleyip tekrar deneyin."
     },
     "updateNotice": {
       "toast": "{{host}} üzerinde daha yeni bir Orca sürümü gerekiyor",

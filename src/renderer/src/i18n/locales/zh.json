@@ -13973,7 +13973,11 @@
           "livePaneOne": "1 个活动窗格",
           "livePanes": "{{value0}} 个活动窗格",
           "dca6780b3a": "更新远程 Orca 服务器",
-          "refreshFailed": "无法检查已配对的服务器。"
+          "refreshFailed": "无法检查已配对的服务器。",
+          "activeChatsWarning_one": "下方服务器上有 {{count}} 个活跃聊天正在运行。重启会中止其当前轮次；在它完成或你在该服务器上确认前，“全部更新”会跳过此服务器。",
+          "activeChatsWarning_other": "下方服务器上有 {{count}} 个活跃聊天正在运行。重启会中止其当前轮次；在它们完成或你逐台确认前，“全部更新”会跳过这些服务器。",
+          "unconfirmableChatsWarning_one": "下方服务器上有 {{count}} 个其他活跃会话（例如快捷聊天或正在启动的聊天）正在运行。重启前请先停止或关闭它。",
+          "unconfirmableChatsWarning_other": "下方服务器上有 {{count}} 个其他活跃会话（例如快捷聊天或正在启动的聊天）正在运行。重启前请先停止或关闭它们。"
         },
         "RemoteServerUpdateStatus": {
           "checking": "检查中…",
@@ -21815,7 +21819,10 @@
         "serverPolicyBlocked": "此服务器的管理员策略不允许此次更新。",
         "policyBlocked": "你当前的更新策略不允许此次服务器更新。",
         "versionMismatch": "下载的服务器更新在安装前发生了变化。请重新检查后再重试。",
-        "runtimeChanged": "此服务器自上次检查以来已重启。请重新检查后再重试。"
+        "runtimeChanged": "此服务器自上次检查以来已重启。请重新检查后再重试。",
+        "chatsRunning": "此服务器上有聊天正在运行，重启会结束其当前轮次。请等待其完成，或使用“仍然更新”重启并停止它们。",
+        "chatsUnconfirmable": "此服务器上有其他活跃会话（例如快捷聊天或正在启动的聊天）正在运行，重启会停止它们。请先停止或关闭后再重试。",
+        "chatsUncounted": "Orca 无法确认此服务器上是否有聊天正在运行。请等待服务器空闲后再试。"
       },
       "webRuntimeSession": {
         "remoteHostDisconnected": "工作区未连接到远程 Orca 主机",
@@ -25917,7 +25924,12 @@
         "clearPageNotes_one": "要清除此页面上的 {{count}} 条备注吗？",
         "sendNotesToAgent_one": "将 {{count}} 条备注发送给智能体",
         "sendNotes_one": "发送 {{count}} 条备注",
-        "sendComments_one": "发送 {{count}} 条评论"
+        "sendComments_one": "发送 {{count}} 条评论",
+        "needsCheckTooltip": "投递未确认 — 打开以检查或解锁",
+        "deliveredPendingTooltip": "备注已投递，等待移除",
+        "deliveredPending": "已投递…",
+        "checkShort": "检查",
+        "needsCheck": "需检查"
       }
     },
     "paneResize": {
@@ -27121,8 +27133,21 @@
       "confirmApply": "应用"
     },
     "lsp": {
-      "switchHeaderSource": "切换头文件 / 源文件"
-    }
+      "switchHeaderSource": "切换头文件 / 源文件",
+      "documentStateUnconfirmed": "语言服务器尚未确认文档状态。"
+    },
+    "reviewDrafts": "查看未保存的编辑",
+    "isolatedDraft": "这些编辑可能尚未传输。此只读副本仅存在于当前窗口中。请检查原文件并复制所需更改。在关闭窗口或退出前，请先丢弃此处的每个副本。",
+    "emptyDraft": "空草稿",
+    "nextDraft": "下一个草稿",
+    "confirmDiscardCopy": "确认丢弃",
+    "discardCopy": "丢弃副本",
+    "draftCopied": "已复制草稿",
+    "draftCopyFailed": "无法复制。请手动选中文本并复制。",
+    "copyDraft": "复制草稿",
+    "transferPaused": "正在将编辑器移至另一个窗口。编辑已暂停。",
+    "guardedPreviewUnavailable": "此服务器不支持安全的预览替换，正在以常规标签页打开。",
+    "layoutUnconfirmed": "无法确认编辑器标签页变更。请在重新连接后检查工作区。"
   },
   "featureTips": {
     "voice": {
@@ -35763,7 +35788,8 @@
       "computerNotConnected": "运行此 WSL 主机的电脑未连接。请重新连接后重试。",
       "updateFromHostComputer": "请在运行此 WSL 主机的电脑上通过 Orca 更新它。",
       "machineCantReach": "{{machine}} 目前无法访问此 WSL 主机。如果它已停止，请在 {{machine}} 的 Orca 中启动它，然后重试。",
-      "stillStarting": "{{machine}} 上的 WSL 主机仍在启动。请稍后重试。"
+      "stillStarting": "{{machine}} 上的 WSL 主机仍在启动。请稍后重试。",
+      "computerNeedsTerminalGuardUpdate": "请更新运行此 WSL 主机的电脑上的 Orca，才能发送到此终端。"
     }
   },
   "installedBundleReplaced": {
@@ -35991,6 +36017,72 @@
       "idle": "空闲",
       "working": "处理中",
       "waitingApproval": "等待审批"
+    }
+  },
+  "reviewNotes": {
+    "targets": {
+      "retry": "重试",
+      "loading": "正在检查可用智能体…",
+      "refresh": "刷新",
+      "partial": "部分窗口无法访问。下方列出已验证的智能体。",
+      "pairedReconnecting": "工作区布局正在重新连接。连接恢复后再试。"
+    },
+    "delivery": {
+      "tooManyNotes": "选择的备注过多（每次最多 128 条）。请按单个文件发送或减少备注数量。",
+      "payloadTooLarge": "所选备注超出投递大小限制。请缩短较长的备注或减少单次发送数量。",
+      "invalidBatch": "无法准备这批待投递的备注。",
+      "alreadySending": "这些备注正在发送中。",
+      "unconfirmedBlocked": "部分备注存在未确认的投递。请检查目标智能体并解锁后再发送。",
+      "pendingCleanupBlocked": "这些备注已投递，正在等待移除。",
+      "staleSelection": "备注在发送前已发生变化。请检查更新后的备注再重试。",
+      "ownerUnavailable": "此工作区副本已不可用。",
+      "reservationFull": "待处理的备注投递过多。请稍候或先清理未确认项目。",
+      "unconfirmedPasted": "备注可能已粘贴但未提交。再次发送前请先检查目标智能体。",
+      "unconfirmedGeneric": "无法确认投递结果。再次发送前请先检查目标智能体。",
+      "priorUnconfirmedPasted": "较早版本可能已粘贴但未提交。请检查目标智能体以清除其锁定；你编辑后的备注仍可发送。",
+      "priorUnconfirmedGeneric": "较早版本存在未确认的投递。请检查目标智能体以清除其锁定；你编辑后的备注仍可发送。",
+      "layoutUnavailable": "工作区布局正在更新或重新连接。请刷新后再试。",
+      "targetChanged": "目标智能体已变更或移动。请刷新列表后再试。",
+      "windowUnavailable": "目标窗口已不再可用于此工作区。",
+      "targetBusy": "目标智能体正忙或当前无法接收备注。",
+      "timeout": "等待目标窗口超时。",
+      "unsupported": "此窗口暂未准备好跨窗口备注投递。",
+      "failed": "无法将备注投递给所选智能体。",
+      "pendingCleanupLabel": "已投递 · 等待移除",
+      "releaseUnconfirmed": "标记为已检查并解锁",
+      "releasePriorUnconfirmed": "清除较早锁定",
+      "releaseUnconfirmedDone": "锁定已清除。未重新发送备注。",
+      "refreshStatus": "刷新状态"
+    }
+  },
+  "linkActions": {
+    "openInWindow": {
+      "windowLabel": "窗口 {{number}} · {{title}}",
+      "unauthorized": "所选窗口无权打开此文件。",
+      "windowUnavailable": "所选窗口已不再可用于此工作区。",
+      "archived": "已归档的工作区无法打开新窗口。",
+      "layoutStale": "打开前工作区布局已变更。请重试。",
+      "conflictChanged": "此文件的已打开标签页已变更。请重新选择。",
+      "failed": "无法在所选窗口中打开文件。",
+      "unsupported": "此处不支持在指定窗口中打开。",
+      "unconfirmed": "无法确认文件是否已在该窗口中打开。重试前请先检查目标窗口。",
+      "conflictTitle": "文件已在另一个窗口中打开",
+      "conflictDescription": "{{file}} 当前已在 {{holder}} 中打开。请选择在该窗口中定位，或将其关联视图移至 {{target}} 以避免编辑拆分。",
+      "diffTab": "差异",
+      "editorTab": "编辑器",
+      "unsaved": "未保存",
+      "revealInOriginal": "在 {{holder}} 中定位",
+      "moveToTarget": "移至 {{target}}",
+      "newWindow": "在新窗口中打开",
+      "currentBadge": "当前",
+      "heading": "在窗口中打开",
+      "folderUnsupported": "文件夹无法在编辑器窗口中打开。",
+      "unresolvedHost": "无法确定工作区主机。",
+      "clientLocalUnsupported": "目标工作区主机上无法访问此路径。",
+      "sourceGrantOnly": "此文件只能从其来源终端直接打开。",
+      "hostRefused": "目标工作区主机上无法访问此文件。",
+      "hostMismatch": "此文件不属于当前工作区主机。",
+      "hostUnavailable": "目标工作区主机尚未就绪。"
     }
   }
 }

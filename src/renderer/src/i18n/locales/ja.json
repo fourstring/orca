@@ -13938,7 +13938,11 @@
           "livePaneOne": "1つのライブペイン",
           "livePanes": "{{value0}}つのライブペイン",
           "dca6780b3a": "リモート Orca サーバーを更新",
-          "refreshFailed": "ペアリング済みサーバーを確認できませんでした。"
+          "refreshFailed": "ペアリング済みサーバーを確認できませんでした。",
+          "activeChatsWarning_one": "下のサーバーで {{count}} 件のアクティブなチャットが実行中です。再起動すると現在のターンが停止します。完了するか、そのサーバーで確定するまで「すべて更新」ではスキップされます。",
+          "activeChatsWarning_other": "下のサーバーで {{count}} 件のアクティブなチャットが実行中です。再起動すると現在のターンが停止します。完了するか、サーバーごとに確定するまで「すべて更新」ではスキップされます。",
+          "unconfirmableChatsWarning_one": "下のサーバーで {{count}} 件の追加アクティブセッション（クイックチャットや起動中のチャットなど）が実行中です。再起動する前に停止または閉じてください。",
+          "unconfirmableChatsWarning_other": "下のサーバーで {{count}} 件の追加アクティブセッション（クイックチャットや起動中のチャットなど）が実行中です。再起動する前に停止または閉じてください。"
         },
         "RemoteServerUpdateStatus": {
           "checking": "確認中…",
@@ -21745,7 +21749,10 @@
         "serverPolicyBlocked": "このサーバーの管理者が設定したポリシーにより、この更新は許可されていません。",
         "policyBlocked": "このサーバーの更新は、現在の更新ポリシーで許可されていません。",
         "versionMismatch": "ダウンロードしたサーバーの更新がインストール前に変更されました。再試行する前にもう一度確認してください。",
-        "runtimeChanged": "確認後にこのサーバーが再起動されました。再試行する前にもう一度確認してください。"
+        "runtimeChanged": "確認後にこのサーバーが再起動されました。再試行する前にもう一度確認してください。",
+        "chatsRunning": "このサーバーではチャットが実行中のため、再起動すると現在のターンが終了します。完了を待つか、「それでも更新」で停止して再起動してください。",
+        "chatsUnconfirmable": "このサーバーでは追加のアクティブセッション（クイックチャットや起動中のチャットなど）が実行中のため、再起動すると停止します。先に停止または閉じてから再試行してください。",
+        "chatsUncounted": "Orca はこのサーバーでチャットが実行中かどうか確認できませんでした。サーバーがアイドル状態になるまで待ってから再試行してください。"
       },
       "webRuntimeSession": {
         "remoteHostDisconnected": "このワークスペースは、リモートの Orca ホストに接続されていません。",
@@ -25845,7 +25852,12 @@
         "clearPageNotes_one": "このページから {{count}} 件のメモを消去しますか？",
         "sendNotesToAgent_one": "{{count}} 件のメモを Agent に送信",
         "sendNotes_one": "{{count}} 件のメモを送信",
-        "sendComments_one": "{{count}} 件のコメントを送信"
+        "sendComments_one": "{{count}} 件のコメントを送信",
+        "needsCheckTooltip": "送信未確認 — 開いて確認またはロック解除",
+        "deliveredPendingTooltip": "メモは送信済みで削除待ちです",
+        "deliveredPending": "送信済み…",
+        "checkShort": "確認",
+        "needsCheck": "要確認"
       }
     },
     "paneResize": {
@@ -27011,7 +27023,22 @@
         "stoppedBySignal": "{{signal}} により停止しました。",
         "timedOut": "タイムアウトしました。"
       }
-    }
+    },
+    "lsp": {
+      "documentStateUnconfirmed": "言語サーバーがドキュメントの状態を確認していません。"
+    },
+    "reviewDrafts": "未保存の編集を確認",
+    "isolatedDraft": "これらの編集は引き継がれていない可能性があります。この読み取り専用コピーはこのウィンドウ内にのみ存在します。元のファイルを確認し、必要な編集をコピーしてください。ウィンドウを閉じるか終了する前に、ここにある各コピーを破棄してください。",
+    "emptyDraft": "空の下書き",
+    "nextDraft": "次の下書き",
+    "confirmDiscardCopy": "破棄を確定",
+    "discardCopy": "コピーを破棄",
+    "draftCopied": "下書きをコピーしました",
+    "draftCopyFailed": "コピーできませんでした。テキストを選択して手動でコピーしてください。",
+    "copyDraft": "下書きをコピー",
+    "transferPaused": "エディターを別のウィンドウへ移動中です。編集は一時停止されています。",
+    "guardedPreviewUnavailable": "このサーバーは安全なプレビュー置換に対応していません。通常のタブとして開きます。",
+    "layoutUnconfirmed": "エディタータブの変更を確認できませんでした。再接続後にワークスペースを確認してください。"
   },
   "featureTips": {
     "voice": {
@@ -35646,7 +35673,8 @@
       "computerNotConnected": "この WSL ホストを実行しているコンピュータに接続されていません。再接続してから再試行してください。",
       "updateFromHostComputer": "この WSL ホストは、実行元のコンピュータ上の Orca から更新してください。",
       "machineCantReach": "{{machine}} は現在この WSL ホストに接続できません。停止している場合は {{machine}} 上の Orca で起動してから再試行してください。",
-      "stillStarting": "{{machine}} 上の WSL ホストはまだ起動中です。しばらくしてから再試行してください。"
+      "stillStarting": "{{machine}} 上の WSL ホストはまだ起動中です。しばらくしてから再試行してください。",
+      "computerNeedsTerminalGuardUpdate": "このターミナルへ送信するには、この WSL ホストを実行しているコンピュータ上の Orca を更新してください。"
     }
   },
   "installedBundleReplaced": {
@@ -35860,6 +35888,72 @@
       "idle": "待機中",
       "working": "処理中",
       "waitingApproval": "承認待ち"
+    }
+  },
+  "reviewNotes": {
+    "targets": {
+      "retry": "再試行",
+      "loading": "利用可能な Agent を確認中…",
+      "refresh": "更新",
+      "partial": "一部のウィンドウに接続できませんでした。確認済みの Agent を下に表示しています。",
+      "pairedReconnecting": "ワークスペースのレイアウトを再接続しています。接続後に再試行してください。"
+    },
+    "delivery": {
+      "tooManyNotes": "選択されたメモが多すぎます（1 回あたり最大 128 件）。1 ファイルずつ送信するか、メモ数を減らしてください。",
+      "payloadTooLarge": "選択されたメモが送信サイズ上限を超えています。長いメモを短くするか、一度に送信する件数を減らしてください。",
+      "invalidBatch": "このメモのバッチを送信準備できませんでした。",
+      "alreadySending": "これらのメモはすでに送信中です。",
+      "unconfirmedBlocked": "送信未確認のメモがあります。送信先 Agent を確認してロック解除してから再送信してください。",
+      "pendingCleanupBlocked": "これらのメモはすでに送信されており、削除待ちです。",
+      "staleSelection": "送信前にメモが変更されました。更新されたメモを確認して再試行してください。",
+      "ownerUnavailable": "このワークスペースのコピーは利用できなくなりました。",
+      "reservationFull": "保留中のメモ送信が多すぎます。完了を待つか、未確認の項目を先に解除してください。",
+      "unconfirmedPasted": "メモが貼り付けられただけで送信されていない可能性があります。再送信する前に対象 Agent を確認してください。",
+      "unconfirmedGeneric": "送信を確認できませんでした。再送信する前に対象 Agent を確認してください。",
+      "priorUnconfirmedPasted": "以前のバージョンが貼り付けられただけで送信されていない可能性があります。対象 Agent を確認してロックを解除してください。編集したメモはそのまま送信できます。",
+      "priorUnconfirmedGeneric": "以前のバージョンに未確認の送信があります。対象 Agent を確認してロックを解除してください。編集したメモはそのまま送信できます。",
+      "layoutUnavailable": "ワークスペースのレイアウトを更新または再接続しています。更新してから再試行してください。",
+      "targetChanged": "対象 Agent が変更または移動しました。一覧を更新して再試行してください。",
+      "windowUnavailable": "対象ウィンドウはこのワークスペースで利用できなくなりました。",
+      "targetBusy": "対象 Agent がビジー状態か、現在メモを受け取れません。",
+      "timeout": "対象ウィンドウの待機がタイムアウトしました。",
+      "unsupported": "このウィンドウではウィンドウ間のメモ送信の準備ができていません。",
+      "failed": "選択した Agent へメモを送信できませんでした。",
+      "pendingCleanupLabel": "送信済み · 削除待ち",
+      "releaseUnconfirmed": "確認済みにしてロック解除",
+      "releasePriorUnconfirmed": "以前のロックを解除",
+      "releaseUnconfirmedDone": "ロックを解除しました。メモは再送信されていません。",
+      "refreshStatus": "状態を更新"
+    }
+  },
+  "linkActions": {
+    "openInWindow": {
+      "windowLabel": "ウィンドウ {{number}} · {{title}}",
+      "unauthorized": "選択したウィンドウにはこのファイルを開く権限がありません。",
+      "windowUnavailable": "選択したウィンドウはこのワークスペースで利用できなくなりました。",
+      "archived": "アーカイブ済みのワークスペースでは新しいウィンドウを開けません。",
+      "layoutStale": "開く前にワークスペースのレイアウトが変更されました。もう一度お試しください。",
+      "conflictChanged": "このファイルで開いているタブが変更されました。もう一度選択してください。",
+      "failed": "選択したウィンドウでファイルを開けませんでした。",
+      "unsupported": "ここでは指定ウィンドウで開く操作に対応していません。",
+      "unconfirmed": "そのウィンドウでファイルが開いたか確認できませんでした。再試行する前に対象ウィンドウを確認してください。",
+      "conflictTitle": "ファイルはすでに別のウィンドウで開いています",
+      "conflictDescription": "{{file}} は現在 {{holder}} で開いています。そこで表示するか、編集を分割せずに関連ビューを {{target}} へ移動するかを選択してください。",
+      "diffTab": "差分",
+      "editorTab": "エディター",
+      "unsaved": "未保存",
+      "revealInOriginal": "{{holder}} で表示",
+      "moveToTarget": "{{target}} へ移動",
+      "newWindow": "新規ウィンドウで開く",
+      "currentBadge": "現在",
+      "heading": "ウィンドウで開く",
+      "folderUnsupported": "フォルダーはエディターウィンドウで開けません。",
+      "unresolvedHost": "ワークスペースホストを特定できませんでした。",
+      "clientLocalUnsupported": "このパスは対象のワークスペースホストでは利用できません。",
+      "sourceGrantOnly": "このファイルは元のターミナルから直接のみ開けます。",
+      "hostRefused": "このファイルは対象のワークスペースホストでは利用できません。",
+      "hostMismatch": "このファイルは現在のワークスペースホストに属していません。",
+      "hostUnavailable": "対象のワークスペースホストの準備ができていません。"
     }
   }
 }

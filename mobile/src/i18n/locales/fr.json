@@ -3319,7 +3319,19 @@
         "serveRestartPrepareFailed": "Impossible de préparer le redémarrage supervisé du serveur. Orca continue de fonctionner.",
         "serveNotSupervised": "Ce processus orca serve n’a pas été démarré par un superviseur compatible avec les mises à jour. Laissez-le tourner et mettez à jour Orca via son gestionnaire de services.",
         "serveUpdateIncomplete": "La mise à jour du serveur ne s’est pas terminée : {{reason}}"
-      }
+      },
+      "newlyActive": "Nouveau",
+      "impactUnconfirmableRefusal": "D’autres sessions actives (comme le Chat rapide ou des chats en cours de démarrage) ont bloqué ce redémarrage. Arrêtez-les ou fermez-les d’abord, puis vérifiez à nouveau.",
+      "impactConfirmationNotAccepted": "La confirmation de redémarrage n’a pas été acceptée par l’hôte. Un relais de bureau associé plus ancien peut ne pas transmettre les confirmations de chat : mettez à jour le bureau associé, connectez-vous directement ou arrêtez les chats actifs, puis vérifiez à nouveau.",
+      "impactNewChats_one": "{{count}} nouveau chat actif a démarré depuis votre dernière vérification. Consultez la liste mise à jour avant de redémarrer.",
+      "impactNewChats_many": "{{count}} nouveaux chats actifs ont démarré depuis votre dernière vérification. Consultez la liste mise à jour avant de redémarrer.",
+      "impactNewChats_other": "{{count}} nouveaux chats actifs ont démarré depuis votre dernière vérification. Consultez la liste mise à jour avant de redémarrer.",
+      "impactUnconfirmable_one": "{{count}} autre session active (comme le Chat rapide ou un chat en cours de démarrage) s’arrêtera au redémarrage. Arrêtez-la ou fermez-la d’abord, puis vérifiez à nouveau.",
+      "impactUnconfirmable_many": "{{count}} autres sessions actives (comme le Chat rapide ou des chats en cours de démarrage) s’arrêteront au redémarrage. Arrêtez-les ou fermez-les d’abord, puis vérifiez à nouveau.",
+      "impactUnconfirmable_other": "{{count}} autres sessions actives (comme le Chat rapide ou des chats en cours de démarrage) s’arrêteront au redémarrage. Arrêtez-les ou fermez-les d’abord, puis vérifiez à nouveau.",
+      "failedChatsRunning": "Des chats actifs s’exécutent sur cet ordinateur. Vérifiez-les et réessayez de redémarrer.",
+      "failedChatsUnconfirmable": "D’autres sessions actives (comme le Chat rapide ou des chats en cours de démarrage) s’exécutent sur cet ordinateur. Arrêtez-les ou fermez-les d’abord, puis réessayez.",
+      "failedChatsUncounted": "Impossible de vérifier si des chats s’exécutent sur cet ordinateur. Attendez qu’il soit inactif et réessayez."
     },
     "updateNotice": {
       "toast": "Nécessite une version plus récente d'Orca sur {{host}}",

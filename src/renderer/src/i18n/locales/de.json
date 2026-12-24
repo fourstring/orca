@@ -1082,7 +1082,22 @@
         "stoppedBySignal": "Gestoppt durch {{signal}}.",
         "timedOut": "Zeitüberschreitung."
       }
-    }
+    },
+    "lsp": {
+      "documentStateUnconfirmed": "Der Sprachserver hat den Dokumentstatus nicht bestätigt."
+    },
+    "reviewDrafts": "Ungespeicherte Änderungen prüfen",
+    "isolatedDraft": "Diese Änderungen wurden möglicherweise nicht übertragen. Diese schreibgeschützte Kopie existiert nur in diesem Fenster. Prüfe die Originaldatei und kopiere benötigte Änderungen. Verwirf jede Kopie hier, bevor du das Fenster schließt oder die App beendest.",
+    "emptyDraft": "Leerer Entwurf",
+    "nextDraft": "Nächster Entwurf",
+    "confirmDiscardCopy": "Verwerfen bestätigen",
+    "discardCopy": "Kopie verwerfen",
+    "draftCopied": "Entwurf kopiert",
+    "draftCopyFailed": "Kopieren fehlgeschlagen. Markiere den Text und kopiere ihn manuell.",
+    "copyDraft": "Entwurf kopieren",
+    "transferPaused": "Editor wird in ein anderes Fenster verschoben. Die Bearbeitung ist pausiert.",
+    "guardedPreviewUnavailable": "Dieser Server unterstützt das sichere Ersetzen von Vorschauen nicht. Ein normaler Tab wird geöffnet.",
+    "layoutUnconfirmed": "Die Änderung am Editor-Tab konnte nicht bestätigt werden. Prüfe den Arbeitsbereich nach der Wiederverbindung."
   },
   "githubChecks": {
     "retrying": "Wird erneut versucht…",
@@ -14988,7 +15003,11 @@
           "livePaneOne": "1 aktiver Bereich",
           "livePanes": "{{value0}} aktive Bereiche",
           "dca6780b3a": "Entfernte Orca-Server aktualisieren",
-          "refreshFailed": "Gekoppelte Server konnten nicht geprüft werden."
+          "refreshFailed": "Gekoppelte Server konnten nicht geprüft werden.",
+          "activeChatsWarning_one": "{{count}} aktiver Chat läuft auf einem Server unten. Ein Neustart stoppt den aktuellen Durchlauf; der Server wird bei „Alle aktualisieren“ übersprungen, bis der Chat beendet ist oder du ihn dort bestätigst.",
+          "activeChatsWarning_other": "{{count}} aktive Chats laufen auf Servern unten. Ein Neustart stoppt ihre aktuellen Durchläufe; sie werden bei „Alle aktualisieren“ übersprungen, bis sie beendet sind oder du je Server bestätigst.",
+          "unconfirmableChatsWarning_one": "{{count}} weitere aktive Sitzung (z. B. Schnell-Chat oder ein startender Chat) läuft auf einem Server unten. Stoppe oder schließe sie vor dem Neustart.",
+          "unconfirmableChatsWarning_other": "{{count}} weitere aktive Sitzungen (z. B. Schnell-Chat oder startende Chats) laufen auf Servern unten. Stoppe oder schließe sie vor dem Neustart."
         },
         "RemoteServerUpdateStatus": {
           "checking": "Wird geprüft…",
@@ -22807,7 +22826,10 @@
         "serverPolicyBlocked": "Die Richtlinie des Administrators dieses Servers lässt dieses Update nicht zu.",
         "policyBlocked": "Dieses Server-Update ist nach deiner aktuellen Update-Richtlinie nicht erlaubt.",
         "versionMismatch": "Das heruntergeladene Server-Update hat sich vor der Installation geändert. Prüfe erneut, bevor du es noch einmal versuchst.",
-        "runtimeChanged": "Dieser Server wurde seit der letzten Prüfung neu gestartet. Prüfe erneut, bevor du es noch einmal versuchst."
+        "runtimeChanged": "Dieser Server wurde seit der letzten Prüfung neu gestartet. Prüfe erneut, bevor du es noch einmal versuchst.",
+        "chatsRunning": "Auf diesem Server laufen Chats, deren aktuelle Durchläufe durch einen Neustart beendet würden. Warte, bis sie fertig sind, oder verwende „Trotzdem aktualisieren“, um neu zu starten und sie zu stoppen.",
+        "chatsUnconfirmable": "Auf diesem Server laufen weitere aktive Sitzungen (z. B. Schnell-Chat oder startende Chats), die durch einen Neustart gestoppt würden. Stoppe oder schließe sie zuerst und versuche es dann erneut.",
+        "chatsUncounted": "Orca konnte nicht prüfen, ob auf diesem Server Chats laufen. Warte, bis der Server im Leerlauf ist, und versuche es erneut."
       },
       "webRuntimeSession": {
         "remoteHostDisconnected": "Der Arbeitsbereich ist nicht mit einem entfernten Orca-Host verbunden.",
@@ -26914,7 +26936,12 @@
         "clearPageNotes_other": "{{count}} Notizen von dieser Seite löschen?",
         "sendNotesToAgent_other": "{{count}} Notizen an einen Agenten senden",
         "sentNotesStillListed": "Notizen gesendet, aber noch in der Liste.",
-        "removeSentNotes": "Entfernen"
+        "removeSentNotes": "Entfernen",
+        "needsCheckTooltip": "Zustellung unbestätigt — zum Prüfen oder Entsperren öffnen",
+        "deliveredPendingTooltip": "Notizen zugestellt, warten auf Entfernung",
+        "deliveredPending": "Zugestellt…",
+        "checkShort": "Prüfen",
+        "needsCheck": "Prüfung nötig"
       }
     },
     "paneResize": {
@@ -35662,7 +35689,8 @@
       "computerNotConnected": "Der Computer, auf dem dieser WSL-Host läuft, ist nicht verbunden. Stelle die Verbindung wieder her und versuche es erneut.",
       "updateFromHostComputer": "Aktualisiere diesen WSL-Host über Orca auf dem Computer, auf dem er läuft.",
       "machineCantReach": "{{machine}} kann diesen WSL-Host derzeit nicht erreichen. Falls er gestoppt ist, starte ihn in Orca auf {{machine}} und versuche es erneut.",
-      "stillStarting": "Der WSL-Host auf {{machine}} startet noch. Versuche es gleich noch einmal."
+      "stillStarting": "Der WSL-Host auf {{machine}} startet noch. Versuche es gleich noch einmal.",
+      "computerNeedsTerminalGuardUpdate": "Aktualisiere Orca auf dem Computer, auf dem dieser WSL-Host läuft, um an dieses Terminal zu senden."
     }
   },
   "installedBundleReplaced": {
@@ -35877,6 +35905,72 @@
       "idle": "Inaktiv",
       "working": "Wird ausgeführt",
       "waitingApproval": "Wartet auf Genehmigung"
+    }
+  },
+  "reviewNotes": {
+    "targets": {
+      "retry": "Erneut versuchen",
+      "loading": "Verfügbare Agenten werden geprüft…",
+      "refresh": "Aktualisieren",
+      "partial": "Einige Fenster waren nicht erreichbar. Verifizierte Agenten sind unten aufgeführt.",
+      "pairedReconnecting": "Das Arbeitsbereichs-Layout wird neu verbunden. Versuche es erneut, sobald die Verbindung steht."
+    },
+    "delivery": {
+      "tooManyNotes": "Zu viele Notizen ausgewählt (maximal 128 pro Sendevorgang). Sende jeweils eine Datei oder weniger Notizen.",
+      "payloadTooLarge": "Die ausgewählten Notizen überschreiten das Größenlimit. Kürze lange Notizen oder sende weniger auf einmal.",
+      "invalidBatch": "Dieser Notizstapel konnte nicht für die Zustellung vorbereitet werden.",
+      "alreadySending": "Diese Notizen werden bereits gesendet.",
+      "unconfirmedBlocked": "Einige Notizen haben eine unbestätigte Zustellung. Prüfe den Ziel-Agenten und entsperre vor dem erneuten Senden.",
+      "pendingCleanupBlocked": "Diese Notizen wurden bereits zugestellt und warten auf Entfernung.",
+      "staleSelection": "Die Notizen haben sich vor dem Senden geändert. Prüfe die aktualisierten Notizen und versuche es erneut.",
+      "ownerUnavailable": "Diese Arbeitsbereichskopie ist nicht mehr verfügbar.",
+      "reservationFull": "Es laufen zu viele ausstehende Notizzustellungen. Warte oder bereinige zuerst unbestätigte Einträge.",
+      "unconfirmedPasted": "Notizen wurden möglicherweise eingefügt, aber nicht abgesendet. Prüfe den Ziel-Agenten vor dem erneuten Senden.",
+      "unconfirmedGeneric": "Die Zustellung konnte nicht bestätigt werden. Prüfe den Ziel-Agenten vor dem erneuten Senden.",
+      "priorUnconfirmedPasted": "Eine frühere Version wurde möglicherweise eingefügt, aber nicht abgesendet. Prüfe den Ziel-Agenten, um die Sperre zu lösen; deine bearbeitete Notiz kann trotzdem gesendet werden.",
+      "priorUnconfirmedGeneric": "Eine frühere Version hat eine unbestätigte Zustellung. Prüfe den Ziel-Agenten, um die Sperre zu lösen; deine bearbeitete Notiz kann trotzdem gesendet werden.",
+      "layoutUnavailable": "Das Arbeitsbereichs-Layout wird aktualisiert oder neu verbunden. Aktualisiere die Ansicht und versuche es erneut.",
+      "targetChanged": "Der Ziel-Agent wurde geändert oder verschoben. Aktualisiere die Liste und versuche es erneut.",
+      "windowUnavailable": "Das Zielfenster ist für diesen Arbeitsbereich nicht mehr verfügbar.",
+      "targetBusy": "Der Ziel-Agent ist beschäftigt oder kann derzeit keine Notizen annehmen.",
+      "timeout": "Zeitüberschreitung beim Warten auf das Zielfenster.",
+      "unsupported": "Die fensterübergreifende Notizzustellung ist in diesem Fenster noch nicht bereit.",
+      "failed": "Notizen konnten nicht an den ausgewählten Agenten zugestellt werden.",
+      "pendingCleanupLabel": "Zugestellt · Entfernung ausstehend",
+      "releaseUnconfirmed": "Als geprüft markieren & entsperren",
+      "releasePriorUnconfirmed": "Frühere Sperre aufheben",
+      "releaseUnconfirmedDone": "Sperre aufgehoben. Notizen wurden nicht erneut gesendet.",
+      "refreshStatus": "Status aktualisieren"
+    }
+  },
+  "linkActions": {
+    "openInWindow": {
+      "windowLabel": "Fenster {{number}} · {{title}}",
+      "unauthorized": "Das ausgewählte Fenster ist nicht berechtigt, diese Datei zu öffnen.",
+      "windowUnavailable": "Das ausgewählte Fenster ist für diesen Arbeitsbereich nicht mehr verfügbar.",
+      "archived": "Archivierte Arbeitsbereiche können keine neuen Fenster öffnen.",
+      "layoutStale": "Das Arbeitsbereichs-Layout hat sich vor dem Öffnen geändert. Bitte versuche es erneut.",
+      "conflictChanged": "Die offenen Tabs für diese Datei haben sich geändert. Bitte wähle erneut.",
+      "failed": "Datei konnte im ausgewählten Fenster nicht geöffnet werden.",
+      "unsupported": "Das Öffnen in einem bestimmten Fenster wird hier nicht unterstützt.",
+      "unconfirmed": "Es konnte nicht bestätigt werden, ob die Datei in diesem Fenster geöffnet wurde. Prüfe das Zielfenster vor einem neuen Versuch.",
+      "conflictTitle": "Datei ist bereits in einem anderen Fenster geöffnet",
+      "conflictDescription": "{{file}} ist derzeit in {{holder}} geöffnet. Wähle, ob die Datei dort angezeigt oder ihre zugehörigen Ansichten ohne Aufteilung von Änderungen nach {{target}} verschoben werden sollen.",
+      "diffTab": "Diff",
+      "editorTab": "Editor",
+      "unsaved": "Nicht gespeichert",
+      "revealInOriginal": "In {{holder}} anzeigen",
+      "moveToTarget": "Nach {{target}} verschieben",
+      "newWindow": "In neuem Fenster öffnen",
+      "currentBadge": "Aktuell",
+      "heading": "In Fenster öffnen",
+      "folderUnsupported": "Ordner können nicht in einem Editorfenster geöffnet werden.",
+      "unresolvedHost": "Der Host des Arbeitsbereichs konnte nicht bestimmt werden.",
+      "clientLocalUnsupported": "Dieser Pfad ist auf dem Ziel-Host des Arbeitsbereichs nicht verfügbar.",
+      "sourceGrantOnly": "Diese Datei kann nur direkt aus ihrem Quell-Terminal geöffnet werden.",
+      "hostRefused": "Diese Datei ist auf dem Ziel-Host des Arbeitsbereichs nicht verfügbar.",
+      "hostMismatch": "Diese Datei gehört nicht zum aktuellen Arbeitsbereichs-Host.",
+      "hostUnavailable": "Der Ziel-Host des Arbeitsbereichs ist nicht bereit."
     }
   }
 }

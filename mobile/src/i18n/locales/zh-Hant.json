@@ -3235,7 +3235,17 @@
         "serveRestartPrepareFailed": "無法準備由監管程式重新啟動伺服器。Orca 會繼續執行。",
         "serveNotSupervised": "這個 orca serve 行程不是由可處理更新的監管程式啟動的。請讓它繼續執行，並透過它的服務管理員更新 Orca。",
         "serveUpdateIncomplete": "伺服器更新未完成：{{reason}}"
-      }
+      },
+      "newlyActive": "新增",
+      "impactUnconfirmableRefusal": "其他活躍工作階段（例如快捷聊天或正在啟動的聊天）阻擋了此次重新啟動。請先停止或關閉它們，然後再重新檢查。",
+      "impactConfirmationNotAccepted": "主機未接受重新啟動確認。較舊版本的配對桌面中繼可能不會轉送聊天確認 — 請更新配對桌面端、直接連線，或停止進行中的聊天後再重新檢查。",
+      "impactNewChats_one": "自上次檢查以來新增了 {{count}} 個進行中的聊天。重新啟動前請先檢視更新後的清單。",
+      "impactNewChats_other": "自上次檢查以來新增了 {{count}} 個進行中的聊天。重新啟動前請先檢視更新後的清單。",
+      "impactUnconfirmable_one": "重新啟動時會有 {{count}} 個其他活躍工作階段（例如快捷聊天或正在啟動的聊天）停止。請先停止或關閉它，然後再重新檢查。",
+      "impactUnconfirmable_other": "重新啟動時會有 {{count}} 個其他活躍工作階段（例如快捷聊天或正在啟動的聊天）停止。請先停止或關閉它們，然後再重新檢查。",
+      "failedChatsRunning": "這台電腦上有進行中的聊天。請檢視後再嘗試重新啟動。",
+      "failedChatsUnconfirmable": "這台電腦上有其他活躍工作階段（例如快捷聊天或正在啟動的聊天）正在執行。請先停止或關閉它們再重試。",
+      "failedChatsUncounted": "無法確認這台電腦上是否有聊天正在執行。請等待其閒置後再試。"
     },
     "updateNotice": {
       "toast": "{{host}} 需要較新版本的 Orca",

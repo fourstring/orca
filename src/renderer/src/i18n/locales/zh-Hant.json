@@ -1120,8 +1120,21 @@
       "confirmApply": "套用"
     },
     "lsp": {
-      "switchHeaderSource": "切換標頭檔 / 原始檔"
-    }
+      "switchHeaderSource": "切換標頭檔 / 原始檔",
+      "documentStateUnconfirmed": "語言伺服器尚未確認文件狀態。"
+    },
+    "reviewDrafts": "檢視未儲存的編輯",
+    "isolatedDraft": "這些編輯可能尚未傳輸。此唯讀副本僅存在於目前視窗中。請檢查原始檔案並複製需要的變更。關閉視窗或結束前，請先捨棄此處的每個副本。",
+    "emptyDraft": "空白草稿",
+    "nextDraft": "下一個草稿",
+    "confirmDiscardCopy": "確認捨棄",
+    "discardCopy": "捨棄副本",
+    "draftCopied": "已複製草稿",
+    "draftCopyFailed": "無法複製。請手動選取文字並複製。",
+    "copyDraft": "複製草稿",
+    "transferPaused": "正在將編輯器移至另一個視窗。編輯已暫停。",
+    "guardedPreviewUnavailable": "此伺服器不支援安全的預覽取代，正在以一般分頁開啟。",
+    "layoutUnconfirmed": "無法確認編輯器分頁變更。請在重新連線後檢查工作區。"
   },
   "githubChecks": {
     "retrying": "正在重試…",
@@ -15065,7 +15078,11 @@
           "livePaneOne": "1 個使用中的窗格",
           "livePanes": "{{value0}} 個使用中的窗格",
           "dca6780b3a": "更新遠端 Orca 伺服器",
-          "refreshFailed": "無法檢查已配對的伺服器。"
+          "refreshFailed": "無法檢查已配對的伺服器。",
+          "activeChatsWarning_one": "下方伺服器上有 {{count}} 個進行中的聊天。重新啟動會中止其目前輪次；在完成或您於該伺服器確認前，「全部更新」將略過此伺服器。",
+          "activeChatsWarning_other": "下方伺服器上有 {{count}} 個進行中的聊天。重新啟動會中止其目前輪次；在完成或您逐台確認前，「全部更新」將略過這些伺服器。",
+          "unconfirmableChatsWarning_one": "下方伺服器上有 {{count}} 個其他活躍工作階段（例如快捷聊天或正在啟動的聊天）正在執行。重新啟動前請先停止或關閉它。",
+          "unconfirmableChatsWarning_other": "下方伺服器上有 {{count}} 個其他活躍工作階段（例如快捷聊天或正在啟動的聊天）正在執行。重新啟動前請先停止或關閉它們。"
         },
         "RemoteServerUpdateStatus": {
           "checking": "檢查中…",
@@ -22919,7 +22936,10 @@
         "serverPolicyBlocked": "此伺服器管理員的原則不允許這次更新。",
         "policyBlocked": "你目前的更新原則不允許這項伺服器更新。",
         "versionMismatch": "下載的伺服器更新在安裝前已變更。請再次檢查後再重試。",
-        "runtimeChanged": "此伺服器自上次檢查以來已重新啟動。請再次檢查後再重試。"
+        "runtimeChanged": "此伺服器自上次檢查以來已重新啟動。請再次檢查後再重試。",
+        "chatsRunning": "此伺服器上有聊天正在執行，重新啟動會結束其目前輪次。請等待完成，或使用「仍要更新」重新啟動並停止它們。",
+        "chatsUnconfirmable": "此伺服器上有其他活躍工作階段（例如快捷聊天或正在啟動的聊天）正在執行，重新啟動會停止它們。請先停止或關閉後再重試。",
+        "chatsUncounted": "Orca 無法確認此伺服器上是否有聊天正在執行。請等待伺服器閒置後再試。"
       },
       "webRuntimeSession": {
         "remoteHostDisconnected": "工作區未連線到遠端 Orca 主機。",
@@ -27028,7 +27048,12 @@
         "clearPageNotes_one": "清除此頁面中的 {{count}} 則備註？",
         "sendNotesToAgent_one": "將 {{count}} 則備註傳送給代理程式",
         "sendNotes_one": "傳送 {{count}} 則備註",
-        "sendComments_one": "傳送 {{count}} 則留言"
+        "sendComments_one": "傳送 {{count}} 則留言",
+        "needsCheckTooltip": "傳送未確認 — 開啟以檢查或解鎖",
+        "deliveredPendingTooltip": "備註已傳送，等待移除",
+        "deliveredPending": "已傳送…",
+        "checkShort": "檢查",
+        "needsCheck": "需檢查"
       }
     },
     "paneResize": {
@@ -30889,7 +30914,8 @@
       "computerNotConnected": "執行此 WSL 主機的電腦尚未連線。請重新連線後再試一次。",
       "updateFromHostComputer": "請在執行此 WSL 主機的電腦上從 Orca 更新它。",
       "machineCantReach": "{{machine}} 目前無法連線至此 WSL 主機。如果已停止，請在 {{machine}} 上的 Orca 啟動它，然後再試一次。",
-      "stillStarting": "{{machine}} 上的 WSL 主機仍在啟動。請稍後再試一次。"
+      "stillStarting": "{{machine}} 上的 WSL 主機仍在啟動。請稍後再試一次。",
+      "computerNeedsTerminalGuardUpdate": "請更新執行此 WSL 主機之電腦上的 Orca，才能傳送至此終端機。"
     }
   },
   "bots": {
@@ -35996,6 +36022,72 @@
       "idle": "閒置",
       "working": "處理中",
       "waitingApproval": "等待核准"
+    }
+  },
+  "reviewNotes": {
+    "targets": {
+      "retry": "重試",
+      "loading": "正在檢查可用的代理程式…",
+      "refresh": "重新整理",
+      "partial": "無法連線至部分視窗。下方列出已驗證的代理程式。",
+      "pairedReconnecting": "工作區版面配置正在重新連線。請在恢復連線後再試。"
+    },
+    "delivery": {
+      "tooManyNotes": "選取的備註過多（每次最多 128 則）。請一次傳送單一檔案或較少備註。",
+      "payloadTooLarge": "選取的備註超出傳送大小上限。請縮短較長的備註或減少單次傳送數量。",
+      "invalidBatch": "無法準備這批待傳送的備註。",
+      "alreadySending": "這些備註正在傳送中。",
+      "unconfirmedBlocked": "部分備註有未確認的傳送。請檢查目標代理程式並解鎖後再傳送。",
+      "pendingCleanupBlocked": "這些備註已傳送，正在等待移除。",
+      "staleSelection": "備註在傳送前已變更。請檢視更新後的備註並重試。",
+      "ownerUnavailable": "此工作區副本已無法使用。",
+      "reservationFull": "待處理的備註傳送過多。請稍候或先清除未確認的項目。",
+      "unconfirmedPasted": "備註可能已貼上但未送出。再次傳送前請先檢查目標代理程式。",
+      "unconfirmedGeneric": "無法確認傳送結果。再次傳送前請先檢查目標代理程式。",
+      "priorUnconfirmedPasted": "較早版本可能已貼上但未送出。請檢查目標代理程式以清除鎖定；您編輯後的備註仍可傳送。",
+      "priorUnconfirmedGeneric": "較早版本有未確認的傳送。請檢查目標代理程式以清除鎖定；您編輯後的備註仍可傳送。",
+      "layoutUnavailable": "工作區版面配置正在更新或重新連線。請重新整理後再試。",
+      "targetChanged": "目標代理程式已變更或移動。請重新整理清單後再試。",
+      "windowUnavailable": "目標視窗已不再適用於此工作區。",
+      "targetBusy": "目標代理程式忙碌中或目前無法接收備註。",
+      "timeout": "等待目標視窗逾時。",
+      "unsupported": "此視窗尚未準備好進行跨視窗備註傳送。",
+      "failed": "無法將備註傳送至所選代理程式。",
+      "pendingCleanupLabel": "已傳送 · 等待移除",
+      "releaseUnconfirmed": "標記為已檢查並解鎖",
+      "releasePriorUnconfirmed": "清除較早鎖定",
+      "releaseUnconfirmedDone": "已清除鎖定。未重新傳送備註。",
+      "refreshStatus": "重新整理狀態"
+    }
+  },
+  "linkActions": {
+    "openInWindow": {
+      "windowLabel": "視窗 {{number}} · {{title}}",
+      "unauthorized": "所選視窗無權開啟此檔案。",
+      "windowUnavailable": "所選視窗已不再適用於此工作區。",
+      "archived": "已封存的工作區無法開啟新視窗。",
+      "layoutStale": "開啟前工作區版面配置已變更。請重試。",
+      "conflictChanged": "此檔案已開啟的分頁已變更。請重新選擇。",
+      "failed": "無法在所選視窗中開啟檔案。",
+      "unsupported": "此處不支援在指定視窗中開啟。",
+      "unconfirmed": "無法確認檔案是否已在該視窗中開啟。重試前請先檢查目標視窗。",
+      "conflictTitle": "檔案已在另一個視窗中開啟",
+      "conflictDescription": "{{file}} 目前已在 {{holder}} 中開啟。請選擇在該視窗中顯示，或將其相關檢視移至 {{target}} 以避免編輯分裂。",
+      "diffTab": "差異",
+      "editorTab": "編輯器",
+      "unsaved": "未儲存",
+      "revealInOriginal": "在 {{holder}} 中顯示",
+      "moveToTarget": "移至 {{target}}",
+      "newWindow": "在新視窗中開啟",
+      "currentBadge": "目前",
+      "heading": "在視窗中開啟",
+      "folderUnsupported": "資料夾無法在編輯器視窗中開啟。",
+      "unresolvedHost": "無法判斷工作區主機。",
+      "clientLocalUnsupported": "目標工作區主機上無法存取此路徑。",
+      "sourceGrantOnly": "此檔案僅能從其來源終端機直接開啟。",
+      "hostRefused": "目標工作區主機上無法存取此檔案。",
+      "hostMismatch": "此檔案不屬於目前工作區主機。",
+      "hostUnavailable": "目標工作區主機尚未就緒。"
     }
   }
 }

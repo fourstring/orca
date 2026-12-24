@@ -1082,7 +1082,22 @@
         "stoppedBySignal": "{{signal}} sinyaliyle durduruldu.",
         "timedOut": "Zaman aşımına uğradı."
       }
-    }
+    },
+    "lsp": {
+      "documentStateUnconfirmed": "Dil sunucusu belge durumunu onaylamadı."
+    },
+    "reviewDrafts": "Kaydedilmemiş düzenlemeleri incele",
+    "isolatedDraft": "Bu düzenlemeler aktarılmamış olabilir. Bu salt okunur kopya yalnızca bu pencerede bulunur. Orijinal dosyayı kontrol edip ihtiyacınız olan düzenlemeleri kopyalayın. Pencereyi kapatmadan veya çıkmadan önce buradaki her kopyayı silin.",
+    "emptyDraft": "Boş taslak",
+    "nextDraft": "Sonraki taslak",
+    "confirmDiscardCopy": "Silmeyi onayla",
+    "discardCopy": "Kopyayı sil",
+    "draftCopied": "Taslak kopyalandı",
+    "draftCopyFailed": "Kopyalanamadı. Metni seçip elle kopyalayın.",
+    "copyDraft": "Taslağı kopyala",
+    "transferPaused": "Düzenleyici başka bir pencereye taşınıyor. Düzenleme duraklatıldı.",
+    "guardedPreviewUnavailable": "Bu sunucu güvenli önizleme değiştirmeyi desteklemiyor. Normal bir sekme açılıyor.",
+    "layoutUnconfirmed": "Düzenleyici sekme değişikliği onaylanamadı. Yeniden bağlandıktan sonra çalışma alanını kontrol edin."
   },
   "githubChecks": {
     "retrying": "Yeniden deneniyor…",
@@ -14994,7 +15009,11 @@
           "livePaneOne": "1 canlı bölme",
           "livePanes": "{{value0}} canlı bölme",
           "dca6780b3a": "Uzak Orca Sunucularını Güncelle",
-          "refreshFailed": "Eşleştirilmiş sunucular kontrol edilemedi."
+          "refreshFailed": "Eşleştirilmiş sunucular kontrol edilemedi.",
+          "activeChatsWarning_one": "Aşağıdaki bir sunucuda {{count}} etkin sohbet çalışıyor. Yeniden başlatmak mevcut turunu durdurur; bitene veya o sunucuda onaylayana kadar Tümünü güncelle bu sunucuyu atlar.",
+          "activeChatsWarning_other": "Aşağıdaki sunucularda {{count}} etkin sohbet çalışıyor. Yeniden başlatmak mevcut turlarını durdurur; bitene veya sunucu bazında onaylayana kadar Tümünü güncelle bu sunucuları atlar.",
+          "unconfirmableChatsWarning_one": "Aşağıdaki bir sunucuda {{count}} ek etkin oturum (Hızlı sohbet veya başlayan bir sohbet gibi) çalışıyor. Yeniden başlatmadan önce durdurun veya kapatın.",
+          "unconfirmableChatsWarning_other": "Aşağıdaki sunucularda {{count}} ek etkin oturum (Hızlı sohbet veya başlayan sohbetler gibi) çalışıyor. Yeniden başlatmadan önce durdurun veya kapatın."
         },
         "RemoteServerUpdateStatus": {
           "checking": "Kontrol ediliyor…",
@@ -22800,7 +22819,10 @@
         "serverPolicyBlocked": "Bu sunucunun yönetici ilkesi bu güncellemeye izin vermiyor.",
         "policyBlocked": "Bu sunucu güncellemesine mevcut güncelleme ilkeniz izin vermiyor.",
         "versionMismatch": "İndirilen sunucu güncellemesi kurulumdan önce değişti. Yeniden denemeden önce tekrar kontrol edin.",
-        "runtimeChanged": "Bu sunucu son kontrolden bu yana yeniden başlatıldı. Yeniden denemeden önce tekrar kontrol edin."
+        "runtimeChanged": "Bu sunucu son kontrolden bu yana yeniden başlatıldı. Yeniden denemeden önce tekrar kontrol edin.",
+        "chatsRunning": "Bu sunucuda çalışan sohbetler var ve yeniden başlatmak mevcut turlarını sonlandırır. Bitmelerini bekleyin veya durdurup yeniden başlatmak için Yine de güncelle seçeneğini kullanın.",
+        "chatsUnconfirmable": "Bu sunucuda ek etkin oturumlar (Hızlı sohbet veya başlayan sohbetler gibi) çalışıyor ve yeniden başlatma bunları durdurur. Önce durdurun veya kapatın, sonra tekrar deneyin.",
+        "chatsUncounted": "Orca bu sunucuda sohbet çalışıp çalışmadığını doğrulayamadı. Sunucu boşta kalana kadar bekleyip tekrar deneyin."
       },
       "webRuntimeSession": {
         "remoteHostDisconnected": "Çalışma alanı uzak bir Orca sunucusuna bağlı değil.",
@@ -26900,7 +26922,12 @@
         "clearPageNotes_other": "Bu sayfadaki {{count}} not silinsin mi?",
         "sendNotesToAgent_other": "{{count}} notu bir ajana gönder",
         "sentNotesStillListed": "Notlar gönderildi ama hâlâ listede.",
-        "removeSentNotes": "Kaldır"
+        "removeSentNotes": "Kaldır",
+        "needsCheckTooltip": "Teslimat onaylanmadı — kontrol etmek veya kilidi açmak için açın",
+        "deliveredPendingTooltip": "Notlar teslim edildi, kaldırılmayı bekliyor",
+        "deliveredPending": "Teslim edildi…",
+        "checkShort": "Kontrol et",
+        "needsCheck": "Kontrol gerekli"
       }
     },
     "paneResize": {
@@ -35646,7 +35673,8 @@
       "computerNotConnected": "Bu WSL ana makinesinin çalıştığı bilgisayar bağlı değil. Yeniden bağlanıp tekrar deneyin.",
       "updateFromHostComputer": "Bu WSL ana makinesini, çalıştığı bilgisayardaki Orca üzerinden güncelleyin.",
       "machineCantReach": "{{machine}} şu anda bu WSL ana makinesine ulaşamıyor. Durdurulduysa {{machine}} üzerindeki Orca’da başlatıp yeniden deneyin.",
-      "stillStarting": "{{machine}} üzerindeki WSL ana makinesi hâlâ başlatılıyor. Birazdan yeniden deneyin."
+      "stillStarting": "{{machine}} üzerindeki WSL ana makinesi hâlâ başlatılıyor. Birazdan yeniden deneyin.",
+      "computerNeedsTerminalGuardUpdate": "Bu terminale göndermek için bu WSL ana bilgisayarının çalıştığı bilgisayardaki Orca’yı güncelleyin."
     }
   },
   "installedBundleReplaced": {
@@ -35861,6 +35889,72 @@
       "idle": "Boşta",
       "working": "Çalışıyor",
       "waitingApproval": "Onay bekliyor"
+    }
+  },
+  "reviewNotes": {
+    "targets": {
+      "retry": "Tekrar dene",
+      "loading": "Kullanılabilir ajanlar kontrol ediliyor…",
+      "refresh": "Yenile",
+      "partial": "Bazı pencerelere ulaşılamadı. Doğrulanan ajanlar aşağıda listelenmiştir.",
+      "pairedReconnecting": "Çalışma alanı düzeni yeniden bağlanıyor. Bağlandığında tekrar deneyin."
+    },
+    "delivery": {
+      "tooManyNotes": "Çok fazla not seçildi (gönderim başına en fazla 128). Tek bir dosya veya daha az not gönderin.",
+      "payloadTooLarge": "Seçilen notlar teslimat boyut sınırını aşıyor. Uzun notları kısaltın veya tek seferde daha az not gönderin.",
+      "invalidBatch": "Bu not grubu teslimat için hazırlanamadı.",
+      "alreadySending": "Bu notlar zaten gönderiliyor.",
+      "unconfirmedBlocked": "Bazı notların teslimatı onaylanmadı. Tekrar göndermeden önce hedef ajanı kontrol edip kilidi açın.",
+      "pendingCleanupBlocked": "Bu notlar zaten teslim edildi ve kaldırılmayı bekliyor.",
+      "staleSelection": "Notlar gönderilmeden önce değişti. Güncellenen notları inceleyip tekrar deneyin.",
+      "ownerUnavailable": "Bu çalışma alanı kopyası artık kullanılamıyor.",
+      "reservationFull": "Çok fazla bekleyen not teslimatı devam ediyor. Bekleyin veya önce onaylanmamış öğeleri temizleyin.",
+      "unconfirmedPasted": "Notlar gönderilmeden yapıştırılmış olabilir. Tekrar göndermeden önce hedef ajanı kontrol edin.",
+      "unconfirmedGeneric": "Teslimat onaylanamadı. Tekrar göndermeden önce hedef ajanı kontrol edin.",
+      "priorUnconfirmedPasted": "Önceki bir sürüm gönderilmeden yapıştırılmış olabilir. Kilidini temizlemek için hedef ajanı kontrol edin; düzenlediğiniz not yine de gönderilebilir.",
+      "priorUnconfirmedGeneric": "Önceki bir sürümün onaylanmamış bir teslimatı var. Kilidini temizlemek için hedef ajanı kontrol edin; düzenlediğiniz not yine de gönderilebilir.",
+      "layoutUnavailable": "Çalışma alanı düzeni güncelleniyor veya yeniden bağlanıyor. Yenileyip tekrar deneyin.",
+      "targetChanged": "Hedef ajan değişti veya taşındı. Listeyi yenileyip tekrar deneyin.",
+      "windowUnavailable": "Hedef pencere artık bu çalışma alanı için kullanılamıyor.",
+      "targetBusy": "Hedef ajan meşgul veya şu anda not kabul edemiyor.",
+      "timeout": "Hedef pencere beklenirken zaman aşımına uğradı.",
+      "unsupported": "Pencereler arası not teslimatı bu pencerede henüz hazır değil.",
+      "failed": "Notlar seçilen ajana teslim edilemedi.",
+      "pendingCleanupLabel": "Teslim edildi · kaldırılmayı bekliyor",
+      "releaseUnconfirmed": "Kontrol edildi olarak işaretle ve kilidi aç",
+      "releasePriorUnconfirmed": "Önceki kilidi temizle",
+      "releaseUnconfirmedDone": "Kilit temizlendi. Notlar yeniden gönderilmedi.",
+      "refreshStatus": "Durumu yenile"
+    }
+  },
+  "linkActions": {
+    "openInWindow": {
+      "windowLabel": "Pencere {{number}} · {{title}}",
+      "unauthorized": "Seçilen pencere bu dosyayı açma yetkisine sahip değil.",
+      "windowUnavailable": "Seçilen pencere artık bu çalışma alanı için kullanılamıyor.",
+      "archived": "Arşivlenmiş çalışma alanları yeni pencere açamaz.",
+      "layoutStale": "Açılmadan önce çalışma alanı düzeni değişti. Lütfen tekrar deneyin.",
+      "conflictChanged": "Bu dosya için açık sekmeler değişti. Lütfen tekrar seçin.",
+      "failed": "Dosya seçilen pencerede açılamadı.",
+      "unsupported": "Belirli bir pencerede açma burada desteklenmiyor.",
+      "unconfirmed": "Dosyanın o pencerede açılıp açılmadığı onaylanamadı. Tekrar denemeden önce hedef pencereyi kontrol edin.",
+      "conflictTitle": "Dosya zaten başka bir pencerede açık",
+      "conflictDescription": "{{file}} şu anda {{holder}} içinde açık. Düzenlemeleri bölmeden orada mı gösterileceğini yoksa ilgili görünümlerinin {{target}} hedefine mi taşınacağını seçin.",
+      "diffTab": "Diff",
+      "editorTab": "Düzenleyici",
+      "unsaved": "Kaydedilmedi",
+      "revealInOriginal": "{{holder}} içinde göster",
+      "moveToTarget": "{{target}} hedefine taşı",
+      "newWindow": "Yeni Pencerede Aç",
+      "currentBadge": "Geçerli",
+      "heading": "Pencerede Aç",
+      "folderUnsupported": "Klasörler düzenleyici penceresinde açılamaz.",
+      "unresolvedHost": "Çalışma alanı ana bilgisayarı belirlenemedi.",
+      "clientLocalUnsupported": "Bu yol hedef çalışma alanı ana bilgisayarında kullanılamıyor.",
+      "sourceGrantOnly": "Bu dosya yalnızca kaynak terminalinden doğrudan açılabilir.",
+      "hostRefused": "Bu dosya hedef çalışma alanı ana bilgisayarında kullanılamıyor.",
+      "hostMismatch": "Bu dosya geçerli çalışma alanı ana bilgisayarına ait değil.",
+      "hostUnavailable": "Hedef çalışma alanı ana bilgisayarı hazır değil."
     }
   }
 }
