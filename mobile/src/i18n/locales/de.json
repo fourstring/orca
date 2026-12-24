@@ -3216,7 +3216,6 @@
       "failedOffline": "Die Verbindung zum Computer wurde unterbrochen.",
       "impactUnknown": "Es konnte nicht geprüft werden, was dort läuft. Agenten und Terminals, die Orca selbst ausführt, werden beendet.",
       "willRestart": "Werden neu gestartet",
-      "moreRestart": "{{number}} weitere",
       "sshTerminal": "SSH-Terminal",
       "chat": "Chat",
       "terminals_one": "{{count}} Terminal",

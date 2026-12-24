@@ -3295,7 +3295,6 @@
       "failedOffline": "Se perdió la conexión con el equipo.",
       "impactUnknown": "No se pudo comprobar qué se está ejecutando allí. Se detendrán los agentes y las terminales que ejecuta el propio Orca.",
       "willRestart": "Se reiniciarán",
-      "moreRestart": "{{number}} más",
       "sshTerminal": "Terminal SSH",
       "chat": "Chat",
       "terminals_many": "{{count}} terminales",

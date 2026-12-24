@@ -367,7 +367,6 @@
       "failedOffline": "Lost the connection to the computer.",
       "impactUnknown": "Couldn’t check what’s running there. Agents and terminals Orca runs itself will stop.",
       "willRestart": "Will restart",
-      "moreRestart": "{{number}} more",
       "chat": "Chat",
       "terminals_one": "{{count}} terminal",
       "terminals_other": "{{count}} terminals",
@@ -391,7 +390,17 @@
         "serveRestartPrepareFailed": "Could not prepare the supervised server restart. Orca remains running.",
         "serveNotSupervised": "This orca serve process was not started by an update-capable supervisor. Keep it running and update Orca through its service manager.",
         "serveUpdateIncomplete": "The server update did not complete: {{reason}}"
-      }
+      },
+      "newlyActive": "New",
+      "impactUnconfirmableRefusal": "Other active sessions (such as Quick Chat or starting chats) blocked this restart. Stop or close them first, then check again.",
+      "impactConfirmationNotAccepted": "Restart confirmation wasn’t accepted by the host. An older paired desktop relay may not forward chat confirmations—update the paired desktop, connect directly, or stop the active chats, then check again.",
+      "impactNewChats_one": "{{count}} new active chat started since you last checked. Review the updated list before restarting.",
+      "impactNewChats_other": "{{count}} new active chats started since you last checked. Review the updated list before restarting.",
+      "impactUnconfirmable_one": "{{count}} other active session (such as Quick Chat or a starting chat) would stop on restart. Stop or close it first, then check again.",
+      "impactUnconfirmable_other": "{{count}} other active sessions (such as Quick Chat or starting chats) would stop on restart. Stop or close them first, then check again.",
+      "failedChatsRunning": "Active chats are running on this computer. Review them and try restarting again.",
+      "failedChatsUnconfirmable": "Other active sessions (such as Quick Chat or starting chats) are running on this computer. Stop or close them first, then try again.",
+      "failedChatsUncounted": "Couldn’t verify whether chats are running on this computer. Wait until it is idle and try again."
     },
     "updateNotice": {
       "toast": "Needs a newer Orca on {{host}}",

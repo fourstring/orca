@@ -3212,7 +3212,6 @@
       "failedOffline": "컴퓨터와의 연결이 끊어졌습니다.",
       "impactUnknown": "컴퓨터에서 실행 중인 항목을 확인하지 못했습니다. Orca가 직접 실행하는 에이전트와 터미널은 중지됩니다.",
       "willRestart": "다시 시작될 항목",
-      "moreRestart": "외 {{number}}개",
       "sshTerminal": "SSH 터미널",
       "chat": "채팅",
       "terminals_one": "터미널 {{count}}개",

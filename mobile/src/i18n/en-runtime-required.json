@@ -949,6 +949,10 @@
         "serveRestartPrepareFailed": "Could not prepare the supervised server restart. Orca remains running.",
         "serveUpdateIncomplete": "The server update did not complete: {{reason}}"
       },
+      "impactNewChats_one": "{{count}} new active chat started since you last checked. Review the updated list before restarting.",
+      "impactNewChats_other": "{{count}} new active chats started since you last checked. Review the updated list before restarting.",
+      "impactUnconfirmable_one": "{{count}} other active session (such as Quick Chat or a starting chat) would stop on restart. Stop or close it first, then check again.",
+      "impactUnconfirmable_other": "{{count}} other active sessions (such as Quick Chat or starting chats) would stop on restart. Stop or close them first, then check again.",
       "terminals_one": "{{count}} terminal",
       "terminals_other": "{{count}} terminals"
     }

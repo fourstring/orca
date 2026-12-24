@@ -3216,7 +3216,6 @@
       "failedOffline": "Bilgisayarla bağlantı kesildi.",
       "impactUnknown": "Orada nelerin çalıştığı kontrol edilemedi. Orca'nın kendi çalıştırdığı ajanlar ve terminaller duracak.",
       "willRestart": "Yeniden başlatılacaklar",
-      "moreRestart": "{{number}} tane daha",
       "sshTerminal": "SSH terminali",
       "chat": "Sohbet",
       "terminals_one": "{{count}} terminal",
