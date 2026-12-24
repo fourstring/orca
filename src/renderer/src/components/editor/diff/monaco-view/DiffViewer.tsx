@@ -20,6 +20,7 @@ import { useDiffViewerRenderLimit } from './diff-viewer-inline-chat-state'
 import { useDiffViewerInlineChat } from './diff-viewer-inline-chat-binding'
 import { syncDiffEditorOriginalWordWrap } from './diff-editor-word-wrap-options'
 import { restoreAndFocusMountedDiffEditor, snapshotDiffViewState } from './diff-view-state-restore'
+import { discardDiffViewStateHandoff } from '../../view-state-handoff/diff-view-state-handoff'
 import { useDiffEditorRegistration } from '../review/diff-navigation-context'
 import { preserveDiffViewStateAcrossModelSwaps } from './diff-model-swap-view-state'
 import { MONACO_CARD_INSET_CLASS } from '../../monaco/monaco-surface-insets'
@@ -38,6 +39,7 @@ import { useEditorAutoFocusOwnerRef } from '../../commands/editor-command-owner-
 import { useMountedEditorPendingFocus } from '../../commands/pending-editor-focus-request'
 import { useDiffViewerComments } from './use-diff-viewer-comments'
 import { useDiffViewerLspProjection } from './use-diff-viewer-lsp-projection'
+import { useDiffViewerPendingReveal } from './use-diff-viewer-pending-reveal'
 import { runLspAwareEditorSave } from '../../monaco/lsp-aware-editor-save'
 
 export default function DiffViewer(viewerProps: DiffViewerProps): React.JSX.Element {
@@ -210,14 +212,27 @@ export default function DiffViewer(viewerProps: DiffViewerProps): React.JSX.Elem
   // Note navigation scrolls after the cached restore; end the settle window so it can't pull the view back.
   useEffect(() => {
     if (pendingScrollForThisViewer) {
+      discardDiffViewStateHandoff(modelOwnerKey, viewStateId)
       viewStateRestoreRef.current?.dispose()
     }
-  }, [pendingScrollForThisViewer, modifiedEditor])
+  }, [pendingScrollForThisViewer, modifiedEditor, modelOwnerKey, viewStateId])
+
+  useDiffViewerPendingReveal({
+    modifiedEditor,
+    limited: renderLimit.limited,
+    filePath,
+    modelKey,
+    modelOwnerKey,
+    viewStateId,
+    viewStateRestoreRef
+  })
 
   useDiffViewerFirstChangeAutoScroll({
     diffEditorRef,
     modifiedEditor,
     modelKey,
+    modelOwnerKey,
+    viewStateId,
     pendingScrollCommentId: pendingScrollForThisViewer
   })
 

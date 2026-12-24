@@ -2,11 +2,17 @@ import { useEffect, useRef } from 'react'
 import type { RefObject } from 'react'
 import type { editor } from 'monaco-editor'
 import { diffViewStateCache } from '@/components/editor/model-lifetime/retention/editor-view-state-cache'
+import {
+  hasDiffViewStateHandoffGuard,
+  subscribeDiffViewStateHandoffGuard
+} from '../../view-state-handoff/diff-view-state-handoff'
 
 type DiffViewerFirstChangeAutoScrollInput = {
   diffEditorRef: RefObject<editor.IStandaloneDiffEditor | null>
   modifiedEditor: editor.ICodeEditor | null
   modelKey: string
+  modelOwnerKey?: string
+  viewStateId?: string
   pendingScrollCommentId: string | null
 }
 
@@ -15,6 +21,8 @@ export function useDiffViewerFirstChangeAutoScroll({
   diffEditorRef,
   modifiedEditor,
   modelKey,
+  modelOwnerKey,
+  viewStateId,
   pendingScrollCommentId
 }: DiffViewerFirstChangeAutoScrollInput): void {
   const didAutoScrollFirstDiffRef = useRef(false)
@@ -34,6 +42,9 @@ export function useDiffViewerFirstChangeAutoScroll({
     if (diffViewStateCache.get(modelKey)) {
       return
     }
+    if (hasDiffViewStateHandoffGuard(modelOwnerKey, viewStateId)) {
+      return
+    }
     if (pendingScrollCommentId) {
       // Consume the one-shot when comment navigation owns scrolling so clearing its request cannot trigger a competing scroll.
       didAutoScrollFirstDiffRef.current = true
@@ -41,7 +52,11 @@ export function useDiffViewerFirstChangeAutoScroll({
     }
     let rafId: number | null = null
     const run = (): void => {
-      if (didAutoScrollFirstDiffRef.current) {
+      if (
+        didAutoScrollFirstDiffRef.current ||
+        diffViewStateCache.get(modelKey) ||
+        hasDiffViewStateHandoffGuard(modelOwnerKey, viewStateId)
+      ) {
         return
       }
       const changes = diffEditor.getLineChanges()
@@ -55,7 +70,12 @@ export function useDiffViewerFirstChangeAutoScroll({
       }
       rafId = requestAnimationFrame(() => {
         rafId = null
-        if (didAutoScrollFirstDiffRef.current || !modifiedEditor.getModel()) {
+        if (
+          didAutoScrollFirstDiffRef.current ||
+          diffViewStateCache.get(modelKey) ||
+          hasDiffViewStateHandoffGuard(modelOwnerKey, viewStateId) ||
+          !modifiedEditor.getModel()
+        ) {
           return
         }
         const top = modifiedEditor.getTopForLineNumber(line, true)
@@ -69,11 +89,20 @@ export function useDiffViewerFirstChangeAutoScroll({
       run()
     }
     const sub = diffEditor.onDidUpdateDiff(() => run())
+    const unsubHandoff = subscribeDiffViewStateHandoffGuard(modelOwnerKey, viewStateId, () => {
+      if (hasDiffViewStateHandoffGuard(modelOwnerKey, viewStateId) && rafId !== null) {
+        cancelAnimationFrame(rafId)
+        rafId = null
+      } else {
+        run()
+      }
+    })
     return () => {
+      unsubHandoff()
       sub.dispose()
       if (rafId !== null) {
         cancelAnimationFrame(rafId)
       }
     }
-  }, [diffEditorRef, modifiedEditor, modelKey, pendingScrollCommentId])
+  }, [diffEditorRef, modifiedEditor, modelKey, modelOwnerKey, viewStateId, pendingScrollCommentId])
 }

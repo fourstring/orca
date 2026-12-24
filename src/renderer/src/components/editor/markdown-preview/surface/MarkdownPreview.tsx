@@ -15,6 +15,7 @@ import { useMarkdownPreviewDocument } from '../document-worker/use-markdown-prev
 import { useMarkdownPreviewDocumentSearch } from '../search/use-markdown-preview-document-search'
 import type { VirtualMarkdownPreviewNavigation } from '../viewport/use-markdown-preview-navigation'
 import { useMarkdownPreviewViewport } from '../viewport/use-markdown-preview-viewport'
+import { useMarkdownPreviewViewStateHandoff } from '../../view-state-handoff/markdown-view-state-handoff'
 import { readMarkdownPreviewChatSelection } from '../review/markdown-preview-chat-selection'
 import { SelectionAddToChatPopover } from '../../../native-chat/selection-quotes/SelectionAddToChatPopover'
 import { openAddToChatMenuAt } from '../../../native-chat/selection-quotes/add-to-chat-point-menu'
@@ -72,6 +73,18 @@ export default function MarkdownPreview({
   const largeDocument = documentState.status === 'ready' ? documentState.document : null
   const largeClient = documentState.status === 'ready' ? documentState.client : null
   const documentSearch = useMarkdownPreviewDocumentSearch(largeClient, foundation, largePreview)
+  const suppressCacheRestore = useMarkdownPreviewViewStateHandoff({
+    fileId: inlineChatFileId ?? sourceFileId,
+    viewStateId: inlineChatViewStateId,
+    scrollCacheKey,
+    content: foundation.renderedContent,
+    rootRef,
+    bodyRef: foundation.bodyRef,
+    largePreview,
+    largeReady: !largePreview || (documentState.status === 'ready' && !documentState.refreshing),
+    largeNavigationRef,
+    initialAnchor
+  })
   const viewport = useMarkdownPreviewViewport({
     foundation,
     scrollCacheKey,
@@ -81,7 +94,8 @@ export default function MarkdownPreview({
     markdownAnnotationsEnabled: annotationsEnabled,
     largePreview,
     largeDocument,
-    largeNavigationRef
+    largeNavigationRef,
+    suppressCacheRestore
   })
   const reviewActions = useMarkdownPreviewReviewActions({ foundation, viewport })
   const displayedContent =

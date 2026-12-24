@@ -8,11 +8,21 @@ import {
   scrollTopCache,
   setWithLRU
 } from '@/components/editor/model-lifetime/retention/editor-view-state-cache'
+import {
+  discardMonacoViewStateHandoffOnReveal,
+  registerMonacoLiveViewCapture,
+  restoreMonacoViewStateWithHandoff
+} from '../view-state-handoff/monaco-view-state-handoff'
+
+export { discardMonacoViewStateHandoffOnReveal }
 
 type MonacoViewStateTrackingParams = {
   editorInstance: editor.IStandaloneCodeEditor
   fileIdRef: MutableRefObject<string>
   viewStateKey: string
+  viewStateId?: string
+  passiveMirror?: boolean
+  handoff?: { readonly viewStateId?: string; readonly passiveMirror?: boolean }
   scrollThrottleTimerRef: MutableRefObject<ReturnType<typeof setTimeout> | null>
   setEditorCursorLine: (fileId: string, line: number) => void
 }
@@ -28,9 +38,25 @@ function editorViewStateKey(
 export function installMonacoViewStateTracking(params: MonacoViewStateTrackingParams): {
   cursorPositionSub: { dispose: () => void }
   scrollStateSub: { dispose: () => void }
+  liveViewSub: { dispose: () => void }
+  dispose: () => void
 } {
-  const { editorInstance, fileIdRef, viewStateKey, scrollThrottleTimerRef, setEditorCursorLine } =
-    params
+  const {
+    editorInstance,
+    fileIdRef,
+    viewStateKey,
+    viewStateId,
+    passiveMirror,
+    handoff,
+    scrollThrottleTimerRef,
+    setEditorCursorLine
+  } = params
+  const unregisterLive = registerMonacoLiveViewCapture({
+    editorInstance,
+    fileId: fileIdRef.current,
+    viewStateId: viewStateId ?? handoff?.viewStateId,
+    passiveMirror: passiveMirror ?? handoff?.passiveMirror
+  })
 
   const pos = editorInstance.getPosition()
   if (pos) {
@@ -51,10 +77,50 @@ export function installMonacoViewStateTracking(params: MonacoViewStateTrackingPa
     }, 150)
   })
 
-  return { cursorPositionSub, scrollStateSub }
+  const liveViewSub = { dispose: unregisterLive }
+  return {
+    cursorPositionSub,
+    scrollStateSub,
+    liveViewSub,
+    dispose: () => {
+      cursorPositionSub.dispose()
+      scrollStateSub.dispose()
+      liveViewSub.dispose()
+    }
+  }
 }
 
 export function restoreMonacoViewState(
+  editorInstance: editor.IStandaloneCodeEditor,
+  viewStateKey: string,
+  canFocus?: () => boolean,
+  handoff?: {
+    readonly fileId?: string
+    readonly viewStateId?: string
+    readonly passiveMirror?: boolean
+    readonly liveCaptureRegistered?: boolean
+  }
+): void {
+  const restoreCached = (): void => {
+    restoreCachedMonacoViewState(editorInstance, viewStateKey, canFocus)
+  }
+  if (handoff) {
+    restoreMonacoViewStateWithHandoff({
+      editorInstance,
+      fileId: handoff.fileId,
+      viewStateKey,
+      viewStateId: handoff.viewStateId,
+      passiveMirror: handoff.passiveMirror,
+      liveCaptureRegistered: handoff.liveCaptureRegistered,
+      canFocus,
+      restoreFallback: restoreCached
+    })
+    return
+  }
+  restoreCached()
+}
+
+function restoreCachedMonacoViewState(
   editorInstance: editor.IStandaloneCodeEditor,
   viewStateKey: string,
   canFocus?: () => boolean
@@ -148,7 +214,11 @@ export function resolveMountedEditorAutoFocus(params: {
   viewStateId: string | undefined
   suppressedBySiblingReveal: boolean
   autoFocusOwnerRef: RefObject<boolean>
+  discardHandoff?: boolean
 }): () => boolean {
+  if (params.discardHandoff) {
+    discardMonacoViewStateHandoffOnReveal(params.fileId, params.viewStateId)
+  }
   const state = useAppStore.getState()
   const focusRequest = state.pendingEditorFocusRequest
   const matchedRequest =

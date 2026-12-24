@@ -128,12 +128,20 @@ export function useCombinedDiffScrollAnchors({
   }, [memoryLeaseRef, scrollAnchorRef])
   const persistScrollAnchor = useCallback(
     (refreshDomAnchor = true): void => {
-      if (refreshDomAnchor) {
-        recordDomScrollAnchor()
+      if (refreshDomAnchor && recordDomScrollAnchor()) {
+        const scrollAnchor = scrollAnchorRef.current
+        if (scrollAnchor?.scrollTop !== undefined) {
+          scrollOffsetRef.current = scrollAnchor.scrollTop
+          rememberCombinedDiffView(memoryLeaseRef.current, {
+            scrollAnchor,
+            scrollTop: scrollAnchor.scrollTop
+          })
+          return
+        }
       }
       writeScrollAnchor()
     },
-    [recordDomScrollAnchor, writeScrollAnchor]
+    [memoryLeaseRef, recordDomScrollAnchor, scrollAnchorRef, scrollOffsetRef, writeScrollAnchor]
   )
 
   // Restore on structural changes only; measurement churn must not overwrite active wheel scrolling.

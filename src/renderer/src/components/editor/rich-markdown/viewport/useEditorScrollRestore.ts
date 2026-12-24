@@ -4,12 +4,32 @@ import {
   scrollTopCache,
   setWithLRU
 } from '@/components/editor/model-lifetime/retention/editor-view-state-cache'
+import { useRichMarkdownViewStateHandoff } from '../../view-state-handoff/markdown-view-state-handoff'
+
+type RichMarkdownScrollHandoffTarget = {
+  readonly fileId: string
+  readonly viewStateId?: string
+  readonly content: string
+  readonly pendingAnchor?: unknown
+}
 
 export function useEditorScrollRestore(
   scrollContainerRef: RefObject<HTMLDivElement | null>,
   scrollCacheKey: string,
-  editor: Editor | null
+  editor: Editor | null,
+  handoffTarget?: RichMarkdownScrollHandoffTarget,
+  rootRef?: RefObject<HTMLDivElement | null>
 ): void {
+  const suppressCacheRestore = useRichMarkdownViewStateHandoff({
+    fileId: handoffTarget?.fileId ?? '',
+    viewStateId: handoffTarget?.viewStateId,
+    scrollCacheKey,
+    content: handoffTarget?.content ?? '',
+    scrollContainerRef,
+    rootRef: rootRef ?? scrollContainerRef,
+    editor: handoffTarget ? editor : null,
+    hasPendingAnchor: Boolean(handoffTarget?.pendingAnchor)
+  })
   useLayoutEffect(() => {
     const container = scrollContainerRef.current
     if (!container) {
@@ -44,7 +64,7 @@ export function useEditorScrollRestore(
   useLayoutEffect(() => {
     const container = scrollContainerRef.current
     const targetScrollTop = scrollTopCache.get(scrollCacheKey)
-    if (!container || targetScrollTop === undefined) {
+    if (suppressCacheRestore || !container || targetScrollTop === undefined) {
       return
     }
 
@@ -70,5 +90,5 @@ export function useEditorScrollRestore(
     tryRestore()
     return () => window.cancelAnimationFrame(frameId)
     // Restart when the editor becomes available or the retry budget could expire before hydration mounts content.
-  }, [scrollContainerRef, scrollCacheKey, editor])
+  }, [scrollContainerRef, scrollCacheKey, editor, suppressCacheRestore])
 }

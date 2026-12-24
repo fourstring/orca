@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { GitGraphTab } from './git-graph/git-graph-tab'
 import { PullRequestTab } from '../right-sidebar/checks-panel/ChecksPanel'
 import type { ActivePluginCustomEditor } from '@/store/plugins/file-editors/plugin-custom-editors'
@@ -21,6 +22,10 @@ import {
   type FileContent,
   type ReloadContentOptions
 } from './loading/editor-panel-content-types'
+import {
+  computeEditorActiveViewReadiness,
+  reportEditorActiveViewReadiness
+} from './loading/editor-active-view-readiness'
 import { buildFileViewPreferenceKey as buildPdfScalePreferenceKey } from './view-mode/file-view-preference-storage'
 import { useTranslate } from '@/i18n/use-translate'
 import { useEditorConflictNavigation } from './conflict-review/useEditorConflictNavigation'
@@ -153,6 +158,24 @@ export function EditorContent({
       activeFile.diffSource === 'combined-uncommitted' ||
       activeFile.diffSource === 'combined-branch' ||
       activeFile.diffSource === 'combined-commit')
+  const activeViewReadiness =
+    isVisible && !isCombinedDiff
+      ? computeEditorActiveViewReadiness(
+          activeFile,
+          fileContents[activeFile.id],
+          diffContents[activeFile.id],
+          isChangesMode
+        )
+      : null
+  useEffect(() => {
+    if (!activeViewReadiness) {
+      return
+    }
+    reportEditorActiveViewReadiness(viewStateScopeId, activeFile.id, activeViewReadiness)
+    return () => {
+      reportEditorActiveViewReadiness(viewStateScopeId, activeFile.id, null)
+    }
+  }, [viewStateScopeId, activeFile.id, activeViewReadiness])
 
   if (activeFile.mode === 'git-graph') {
     return (

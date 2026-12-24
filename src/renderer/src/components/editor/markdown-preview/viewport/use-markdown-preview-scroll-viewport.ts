@@ -9,10 +9,12 @@ import type { MarkdownPreviewFoundation } from '../surface/use-markdown-preview-
 export function useMarkdownPreviewScrollViewport({
   foundation,
   scrollCacheKey,
-  restorePixels = true
+  restorePixels = true,
+  suppressCacheRestore = false
 }: {
   foundation: MarkdownPreviewFoundation
   restorePixels?: boolean
+  suppressCacheRestore?: boolean
   scrollCacheKey: string
 }): void {
   const { rootRef, bodyRef, readingPositionRef, renderedContent } = foundation
@@ -50,7 +52,7 @@ export function useMarkdownPreviewScrollViewport({
 
   useLayoutEffect(() => {
     const container = rootRef.current
-    if (!restorePixels || !container) {
+    if (!restorePixels || suppressCacheRestore || !container) {
       return
     }
     const targetScrollTop =
@@ -85,5 +87,13 @@ export function useMarkdownPreviewScrollViewport({
 
     tryRestore()
     return () => window.cancelAnimationFrame(frameId)
-  }, [rootRef, bodyRef, readingPositionRef, scrollCacheKey, renderedContent, restorePixels])
+  }, [
+    rootRef,
+    bodyRef,
+    readingPositionRef,
+    scrollCacheKey,
+    renderedContent,
+    restorePixels,
+    suppressCacheRestore
+  ])
 }

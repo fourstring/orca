@@ -247,7 +247,7 @@ export function attachClosedEditorTabCleanup(
     const openFiles = currentState.openFiles
     const closedState = previousState
     previousState = currentState
-    releaseClosedTabViews(closedState.unifiedTabsByWorktree, currentState)
+    releaseClosedTabViews(closedState.unifiedTabsByWorktree, currentState, closedState.openFiles)
     if (
       openFiles === closedState.openFiles &&
       currentState.editorBufferKept === closedState.editorBufferKept &&

@@ -21,7 +21,10 @@ import { useMonacoCodeComments } from './use-monaco-code-comments'
 import { useMonacoEditorDecorations } from './use-monaco-editor-decorations'
 import { useMonacoGitBlame } from '../blame/use-monaco-git-blame'
 import { useMonacoEditorMount } from './use-monaco-editor-mount'
-import { snapshotMonacoViewState } from './monaco-view-state-persistence'
+import {
+  discardMonacoViewStateHandoffOnReveal,
+  snapshotMonacoViewState
+} from './monaco-view-state-persistence'
 import { useEditorAutoFocusOwnerRef } from '../commands/editor-command-owner-context'
 import { useMountedEditorPendingFocus } from '../commands/pending-editor-focus-request'
 import { MonacoMarkdownAnnotationOverlay } from '../markdown-source-tools/monaco/MonacoMarkdownAnnotationOverlay'
@@ -302,6 +305,7 @@ export default function MonacoEditor({
     if (reveal?.viewStateId && (reveal.fileId !== fileId || reveal.viewStateId !== viewStateId)) {
       return
     }
+    discardMonacoViewStateHandoffOnReveal(fileId, viewStateId)
     const target = modelRevealPosition(contentRef.current, {
       line: revealLine,
       column: revealColumn ?? 1,

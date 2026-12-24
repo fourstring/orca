@@ -5,6 +5,10 @@ import {
   setWithLRU
 } from '@/components/editor/model-lifetime/retention/editor-view-state-cache'
 import { resolveMountedEditorAutoFocus } from '../../monaco/monaco-view-state-persistence'
+import {
+  installDiffViewerViewStateHandoff,
+  snapshotDiffViewAnchorMeta
+} from '../../view-state-handoff/diff-view-state-handoff'
 
 const SETTLE_WINDOW_MS = 1000
 
@@ -18,7 +22,8 @@ const SETTLE_WINDOW_MS = 1000
 export function restoreDiffViewStateWhileLayoutSettles(
   diffEditor: editor.IStandaloneDiffEditor,
   viewState: editor.IDiffEditorViewState,
-  onInitialRestore?: () => void
+  onInitialRestore?: () => void,
+  onUserCancelled?: () => void
 ): IDisposable {
   const originalEditor = diffEditor.getOriginalEditor()
   const modifiedEditor = diffEditor.getModifiedEditor()
@@ -78,6 +83,13 @@ export function restoreDiffViewStateWhileLayoutSettles(
       subscription.dispose()
     }
   }
+  const cancelSettling = (): void => {
+    if (!settling) {
+      return
+    }
+    stopSettling()
+    onUserCancelled?.()
+  }
   // A microtask runs after Monaco re-anchors scroll at the end of its zone update, and before paint.
   const checkAfterHeightChange = (event: editor.IContentSizeChangedEvent): void => {
     if (!restored || !event.contentHeightChanged || checkPending) {
@@ -100,14 +112,14 @@ export function restoreDiffViewStateWhileLayoutSettles(
   const container = diffEditor.getContainerDomNode()
   const inputEvents = ['pointerdown', 'wheel', 'keydown'] as const
   for (const type of inputEvents) {
-    container.addEventListener(type, stopSettling, { capture: true, passive: true })
+    container.addEventListener(type, cancelSettling, { capture: true, passive: true })
   }
   // Why: goToDiff can scroll without moving the cursor (e.g. single hunk), so end settling before it runs.
   const hasOwnGoToDiff = Object.hasOwn(diffEditor, 'goToDiff')
   const originalGoToDiff = typeof diffEditor.goToDiff === 'function' ? diffEditor.goToDiff : null
   if (originalGoToDiff) {
     diffEditor.goToDiff = (target) => {
-      stopSettling()
+      cancelSettling()
       originalGoToDiff.call(diffEditor, target)
     }
   }
@@ -115,12 +127,12 @@ export function restoreDiffViewStateWhileLayoutSettles(
     originalEditor.onDidContentSizeChange(checkAfterHeightChange),
     modifiedEditor.onDidContentSizeChange(checkAfterHeightChange),
     // A model swap restores its own fresher state, and user input owns the position from then on.
-    originalEditor.onDidChangeModel(stopSettling),
-    modifiedEditor.onDidChangeModel(stopSettling),
+    originalEditor.onDidChangeModel(cancelSettling),
+    modifiedEditor.onDidChangeModel(cancelSettling),
     // Programmatic navigation (header next/previous change) happens outside the container.
     modifiedEditor.onDidChangeCursorPosition((event) => {
       if (!restoring && event.source === 'api') {
-        stopSettling()
+        cancelSettling()
       }
     }),
     {
@@ -133,7 +145,7 @@ export function restoreDiffViewStateWhileLayoutSettles(
           }
         }
         for (const type of inputEvents) {
-          container.removeEventListener(type, stopSettling, { capture: true })
+          container.removeEventListener(type, cancelSettling, { capture: true })
         }
       }
     }
@@ -152,6 +164,7 @@ export function snapshotDiffViewState(
   if (currentViewState) {
     const owner = fileId && tabId ? { fileId, tabId } : undefined
     setWithLRU(diffViewStateCache, modelKey, currentViewState, undefined, owner)
+    snapshotDiffViewAnchorMeta(diffEditor, modelKey, fileId, tabId)
   }
 }
 
@@ -185,10 +198,27 @@ export function restoreAndFocusMountedDiffEditor(params: {
       ;(editable ? diffEditor.getModifiedEditor() : diffEditor).focus()
     }
   }
-  const savedViewState = diffViewStateCache.get(modelKey)
-  if (!savedViewState) {
-    focusIfOwned()
-    return null
-  }
-  return restoreDiffViewStateWhileLayoutSettles(diffEditor, savedViewState, focusIfOwned)
+  return installDiffViewerViewStateHandoff({
+    diffEditor,
+    editable,
+    modelKey,
+    modelOwnerKey,
+    viewStateId,
+    canFocus,
+    restoreSettling: (viewState, onInitialRestore, onUserCancelled) =>
+      restoreDiffViewStateWhileLayoutSettles(
+        diffEditor,
+        viewState,
+        onInitialRestore,
+        onUserCancelled
+      ),
+    fallbackRestore: () => {
+      const savedViewState = diffViewStateCache.get(modelKey)
+      if (!savedViewState) {
+        focusIfOwned()
+        return null
+      }
+      return restoreDiffViewStateWhileLayoutSettles(diffEditor, savedViewState, focusIfOwned)
+    }
+  })
 }

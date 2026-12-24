@@ -1,25 +1,27 @@
-import { useLayoutEffect } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type React from 'react'
-import type { VirtualizedScrollAnchor } from '@/lib/list-interaction/virtualized-scrolling/useVirtualizedScrollAnchor'
 import type { ProgrammaticScrollMarks } from '@/lib/list-interaction/virtualized-scrolling/programmatic-scroll-marks'
 import type { DiffSection } from '../../diff/sections/diff-section-types'
 import {
   readCombinedDiffViewMemory,
-  rememberCombinedDiffView,
-  type CombinedDiffViewLease
+  rememberCombinedDiffView
 } from '../remember-view/combined-diff-view-cache'
+import type { CombinedDiffViewRestore } from '../remember-view/use-combined-diff-view-restore'
+import {
+  useCombinedDiffViewStateHandoff,
+  type PendingCombinedDiffHandoffRestore
+} from '../../view-state-handoff/combined-diff-view-handoff'
 import type { CombinedDiffScrollAnchors } from './use-combined-diff-scroll-anchors'
+
+const MAX_HANDOFF_RESTORE_RETRIES = 6
 
 export function useCombinedDiffScrollPersistence({
   anchors,
   entrySignature,
   hasDirectScrollInput,
-  latestDomScrollAnchorRef,
-  memoryLeaseRef,
   programmaticScrollMarks,
-  scrollAnchorRef,
+  restore,
   scrollContainerRef,
-  scrollOffsetRef,
   sectionCount,
   sectionHeights,
   sections,
@@ -30,12 +32,9 @@ export function useCombinedDiffScrollPersistence({
   anchors: CombinedDiffScrollAnchors
   entrySignature: string
   hasDirectScrollInput: () => boolean
-  latestDomScrollAnchorRef: React.RefObject<VirtualizedScrollAnchor>
-  memoryLeaseRef: React.RefObject<CombinedDiffViewLease | null>
   programmaticScrollMarks: ProgrammaticScrollMarks
-  scrollAnchorRef: React.RefObject<VirtualizedScrollAnchor>
+  restore: CombinedDiffViewRestore
   scrollContainerRef: React.RefObject<HTMLDivElement | null>
-  scrollOffsetRef: React.RefObject<number>
   sectionCount: number
   sectionHeights: Record<number, number>
   sections: DiffSection[]
@@ -43,7 +42,33 @@ export function useCombinedDiffScrollPersistence({
   updateScrollbar: () => void
   viewStateKey: string
 }): void {
+  const {
+    handoffTarget,
+    latestDomScrollAnchorRef,
+    memoryLeaseRef,
+    scrollAnchorRef,
+    scrollOffsetRef
+  } = restore
   const { persistScrollAnchor, recordVirtualScrollAnchor, writeScrollAnchor } = anchors
+  const handoffRestoreTargetRef = useRef<PendingCombinedDiffHandoffRestore | null>(null)
+  const [handoffCheckEpoch, setHandoffCheckEpoch] = useState(0)
+  const onHandoffRestoreArmed = useCallback((): void => {
+    setHandoffCheckEpoch((epoch) => epoch + 1)
+  }, [])
+  useCombinedDiffViewStateHandoff({
+    ...handoffTarget,
+    sections,
+    anchors,
+    scrollContainerRef,
+    scrollAnchorRef,
+    latestDomScrollAnchorRef,
+    scrollOffsetRef,
+    memoryLeaseRef,
+    hasDirectScrollInput,
+    setClampRestoreCount,
+    handoffRestoreTargetRef,
+    onHandoffRestoreArmed
+  })
 
   useLayoutEffect(() => {
     const container = scrollContainerRef.current
@@ -117,6 +142,10 @@ export function useCombinedDiffScrollPersistence({
       const shrank = scrollHeight < lastScrollHeight - 1
       lastScrollHeight = scrollHeight
       if (programmaticScrollMarks.consume(event, scrollTop, maxScrollTop)) {
+        // A measured row above the reader can shift pixels without changing their section offset.
+        if (!handoffRestoreTargetRef.current) {
+          rememberCombinedDiffView(memoryLeaseRef.current, { scrollTop })
+        }
         updateScrollbar()
         return
       }
@@ -127,6 +156,7 @@ export function useCombinedDiffScrollPersistence({
         return
       }
       // Unmarked scrolls are user intent even if main-thread jank delays their events.
+      handoffRestoreTargetRef.current = null
       recordVirtualScrollAnchor(scrollTop)
       updateCachedScrollPosition({
         recordDomAnchor: false,
@@ -176,17 +206,61 @@ export function useCombinedDiffScrollPersistence({
   useLayoutEffect(() => {
     updateScrollbar()
     const container = scrollContainerRef.current
-    if (!container || container.scrollTop <= 0) {
+    const hasPendingHandoff = handoffCheckEpoch > 0 && handoffRestoreTargetRef.current !== null
+    if (!container || (container.scrollTop <= 0 && !hasPendingHandoff)) {
       return
     }
 
     let frameId: number | null = null
     const timerId = window.setTimeout(() => {
-      if (!container.isConnected || hasDirectScrollInput()) {
+      if (!container.isConnected) {
+        return
+      }
+      if (hasDirectScrollInput()) {
+        handoffRestoreTargetRef.current = null
         return
       }
       frameId = window.requestAnimationFrame(() => {
         frameId = null
+        const pendingHandoff = handoffRestoreTargetRef.current
+        if (pendingHandoff) {
+          if (hasDirectScrollInput()) {
+            handoffRestoreTargetRef.current = null
+            return
+          }
+          if (
+            scrollAnchorRef.current?.key !== pendingHandoff.anchor.key ||
+            Math.abs(scrollAnchorRef.current.offset - pendingHandoff.anchor.offset) > 1
+          ) {
+            handoffRestoreTargetRef.current = null
+            persistScrollAnchor()
+            return
+          }
+          const targetRow = Array.from(
+            container.querySelectorAll<HTMLElement>('[data-combined-diff-section-row]')
+          ).find((row) => row.dataset.combinedDiffSectionKey === pendingHandoff.anchor.key)
+          const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight)
+          const domOffset = targetRow
+            ? container.getBoundingClientRect().top - targetRow.getBoundingClientRect().top
+            : null
+          const clampedAtBottom =
+            domOffset !== null &&
+            domOffset < pendingHandoff.anchor.offset - 2 &&
+            container.scrollTop >= maxScrollTop - 2
+          const landed =
+            domOffset !== null &&
+            (Math.abs(domOffset - pendingHandoff.anchor.offset) <= 2 || clampedAtBottom)
+          if (!landed && pendingHandoff.retries < MAX_HANDOFF_RESTORE_RETRIES) {
+            pendingHandoff.retries += 1
+            const retryAnchor = { ...pendingHandoff.anchor, scrollTop: container.scrollTop }
+            scrollAnchorRef.current = retryAnchor
+            latestDomScrollAnchorRef.current = retryAnchor
+            setClampRestoreCount((count) => count + 1)
+            setHandoffCheckEpoch((epoch) => epoch + 1)
+            return
+          }
+          handoffRestoreTargetRef.current = null
+        }
         persistScrollAnchor()
       })
     }, 300)
@@ -198,11 +272,15 @@ export function useCombinedDiffScrollPersistence({
       }
     }
   }, [
+    handoffCheckEpoch,
     hasDirectScrollInput,
+    latestDomScrollAnchorRef,
     persistScrollAnchor,
+    scrollAnchorRef,
     scrollContainerRef,
     sectionHeights,
     sections,
+    setClampRestoreCount,
     updateScrollbar
   ])
 }

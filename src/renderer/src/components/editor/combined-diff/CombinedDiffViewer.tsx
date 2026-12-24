@@ -110,9 +110,11 @@ export default function CombinedDiffViewer({
     diffDefaultView,
     diffShowWhitespace,
     diffWordWrap,
+    file,
     registry,
     setSections,
-    updateSettings
+    updateSettings,
+    viewStateScopeId
   })
   const restore = useCombinedDiffViewRestore({
     entrySet,
@@ -151,7 +153,9 @@ export default function CombinedDiffViewer({
     entrySignature: entrySet.entrySignature,
     sections
   })
-  const { hasDirectScrollInput, markDirectScrollInput } = useCombinedDiffDirectScrollInput()
+  const { hasDirectScrollInput, markDirectScrollInput } = useCombinedDiffDirectScrollInput(
+    restore.handoffTarget
+  )
   const {
     cleanupActiveScrollbarDrag,
     handleScrollbarPointerDown,
@@ -267,12 +271,9 @@ export default function CombinedDiffViewer({
     anchors,
     entrySignature: entrySet.entrySignature,
     hasDirectScrollInput,
-    latestDomScrollAnchorRef: restore.latestDomScrollAnchorRef,
-    memoryLeaseRef: restore.memoryLeaseRef,
     programmaticScrollMarks,
-    scrollAnchorRef: restore.scrollAnchorRef,
+    restore,
     scrollContainerRef,
-    scrollOffsetRef: restore.scrollOffsetRef,
     sectionCount: sections.length,
     sectionHeights,
     sections,

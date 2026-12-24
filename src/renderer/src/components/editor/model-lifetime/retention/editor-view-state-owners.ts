@@ -5,6 +5,9 @@ import {
 } from '@/store/slices/editor/tabs/workspace-editor-files'
 import type { AppState } from '@/store/types'
 import { forgetDiffViewerTab } from '../../diff/monaco-view/diff-monaco-model-disposal'
+import { reconcileDiffViewStyles } from '../../diff/view-preferences/diff-view-style'
+import { reconcileTabViewModeOverrides } from '../../view-state-handoff/tab-view-mode-overrides'
+import { discardClosedTabViewStateHandoffs } from '../../view-state-handoff/tab-view-state-handoff-store'
 import { unpinEditorViewStateOwner, type EditorViewStateOwner } from './editor-view-state-cache'
 
 export type ViewStateStore = Pick<AppState, 'openFiles' | 'unifiedTabsByWorktree'>
@@ -37,8 +40,13 @@ export function liveViewOwnerKey(
 
 export function releaseClosedTabViews(
   before: ViewStateStore['unifiedTabsByWorktree'],
-  { unifiedTabsByWorktree: after, openFiles }: ViewStateStore
+  { unifiedTabsByWorktree: after, openFiles }: ViewStateStore,
+  beforeOpenFiles?: ViewStateStore['openFiles']
 ): void {
+  // Reconcile explicit diff styles independently without changing non-style unbinding rules.
+  reconcileDiffViewStyles(before, after, beforeOpenFiles, openFiles)
+  reconcileTabViewModeOverrides(before, after, beforeOpenFiles, openFiles)
+  discardClosedTabViewStateHandoffs(before, after)
   if (before === after) {
     return
   }

@@ -83,6 +83,8 @@ export function runVirtualizedScrollAnchorRestore<
     const desiredTop = scrollRect.top - offsetWithinRow(rect.height)
     const delta = rect.top - desiredTop
     if (Math.abs(delta) > 1) {
+      // Stop any in-flight index scroll (align: start) so reconcileScroll cannot snap back to offset 0.
+      virtualizer.cancelScroll?.()
       // Keep the target anchor until later layout confirms the landing.
       programmaticScrollMarks?.mark(el.scrollTop + delta)
       el.scrollTop += delta
@@ -91,6 +93,7 @@ export function runVirtualizedScrollAnchorRestore<
       pendingRestoreRef.current = true
       return true
     }
+    virtualizer.cancelScroll?.()
     scrollOffsetRef.current = el.scrollTop
     pendingRestoreRef.current = false
     recordScrollAnchor(el.scrollTop)
@@ -108,6 +111,7 @@ export function runVirtualizedScrollAnchorRestore<
       Math.max(0, item.start + offsetWithinRow(item.size))
     )
     if (Math.abs(el.scrollTop - nextScrollTop) > 1) {
+      virtualizer.cancelScroll?.()
       programmaticScrollMarks?.mark(nextScrollTop)
       el.scrollTop = nextScrollTop
     }
@@ -130,7 +134,18 @@ export function runVirtualizedScrollAnchorRestore<
 
   // Bring an unmounted/unmeasured row into view, then apply its offset; the caller’s scrollToFn marks the write.
   pendingRestoreRef.current = true
-  virtualizer.scrollToIndex(index, { align: 'start' })
+  const targetStart =
+    offset > 0 &&
+    typeof virtualizer.getOffsetForIndex === 'function' &&
+    typeof virtualizer.scrollToOffset === 'function'
+      ? virtualizer.getOffsetForIndex(index, 'start')?.[0]
+      : undefined
+  if (targetStart !== undefined) {
+    // Preserve within-row offset so TanStack’s reconcile loop follows prior-row resizes instead of snapping to align: start.
+    virtualizer.scrollToOffset(targetStart + offset, { align: 'start' })
+  } else {
+    virtualizer.scrollToIndex(index, { align: 'start' })
+  }
   anchor.scrollTop = el.scrollTop
   const frameId = window.requestAnimationFrame(() => {
     if (!pendingRestoreRef.current) {

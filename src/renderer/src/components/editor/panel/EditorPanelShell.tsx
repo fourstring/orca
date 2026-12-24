@@ -1,4 +1,8 @@
-import { Suspense, type JSX, type Ref } from 'react'
+import { Suspense, useSyncExternalStore, type JSX, type Ref } from 'react'
+import {
+  editorTransferHeld,
+  subscribeEditorTransfer
+} from '@/runtime/window-ownership/editor-transfer-hold'
 import type { ArtifactRequestSource } from '@/components/artifacts/artifact-publish-flow'
 import { useAppStore } from '@/store/index'
 import { findFirstIndexedWorktree } from '@/lib/workspace/ownership/worktree-runtime-owner-index'
@@ -108,13 +112,17 @@ export function EditorPanelShell({
   markdownAnnotationsEnabled,
   codeCommentsEnabled = true
 }: EditorPanelShellProps): JSX.Element {
+  const translate = useTranslate()
+  const moving = useSyncExternalStore(subscribeEditorTransfer, () =>
+    editorTransferHeld(activeFile.id)
+  )
   const viewStateScopeId = activeViewStateId ?? activeFile.id
   const canShowHeaderReviewNotes =
     model.isDiffSurface ||
     (model.isMonacoSourceSurface &&
       (model.isMarkdown ? markdownAnnotationsEnabled : codeCommentsEnabled))
   const panel = (
-    <div ref={panelRef} className="flex flex-col flex-1 min-w-0 min-h-0">
+    <div ref={panelRef} inert={moving} className="flex flex-col flex-1 min-w-0 min-h-0">
       {shouldShowEditorPanelHeader(activeFile, model.isCombinedDiff) && (
         <EditorPanelHeader
           activeFile={activeFile}
@@ -220,7 +228,19 @@ export function EditorPanelShell({
       />
     </div>
   )
-  return <EditableMonacoProvider>{panel}</EditableMonacoProvider>
+  return (
+    <EditableMonacoProvider>
+      {moving && (
+        <div role="status" className="bg-muted px-3 py-1 text-xs text-muted-foreground">
+          {translate(
+            'editor.transferPaused',
+            'Moving editor to another window. Editing is paused.'
+          )}
+        </div>
+      )}
+      {panel}
+    </EditableMonacoProvider>
+  )
 }
 
 function EditorLoadingFallback(): JSX.Element {

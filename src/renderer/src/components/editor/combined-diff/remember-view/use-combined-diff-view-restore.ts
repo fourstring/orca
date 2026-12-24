@@ -30,6 +30,12 @@ export type CombinedDiffViewRestore = {
   memoryLeaseRef: React.RefObject<CombinedDiffViewLease | null>
   scrollAnchorRef: React.RefObject<VirtualizedScrollAnchor>
   scrollOffsetRef: React.RefObject<number>
+  handoffTarget: {
+    readonly file: OpenFile
+    readonly viewStateScopeId: string | undefined
+    readonly sectionsRef: React.RefObject<DiffSection[]>
+    readonly setSections: React.Dispatch<React.SetStateAction<DiffSection[]>>
+  }
 }
 
 export function useCombinedDiffViewRestore({
@@ -289,6 +295,7 @@ export function useCombinedDiffViewRestore({
     latestDomScrollAnchorRef,
     memoryLeaseRef,
     scrollAnchorRef,
-    scrollOffsetRef
+    scrollOffsetRef,
+    handoffTarget: { file, viewStateScopeId: successionScopeId, sectionsRef, setSections }
   }
 }

@@ -26,7 +26,8 @@ export function useMarkdownPreviewViewport({
   markdownAnnotationsEnabled,
   largePreview = false,
   largeDocument = null,
-  largeNavigationRef
+  largeNavigationRef,
+  suppressCacheRestore = false
 }: {
   foundation: MarkdownPreviewFoundation
   scrollCacheKey: string
@@ -36,6 +37,7 @@ export function useMarkdownPreviewViewport({
   largePreview?: boolean
   largeDocument?: MarkdownPreviewDocument | null
   largeNavigationRef?: MutableRefObject<VirtualMarkdownPreviewNavigation | null>
+  suppressCacheRestore?: boolean
   markdownAnnotationsEnabled: boolean
 }) {
   const {
@@ -65,7 +67,8 @@ export function useMarkdownPreviewViewport({
   useMarkdownPreviewScrollViewport({
     foundation,
     scrollCacheKey,
-    restorePixels: !largePreview
+    restorePixels: !largePreview,
+    suppressCacheRestore
   })
 
   const moveToMatch = useCallback(

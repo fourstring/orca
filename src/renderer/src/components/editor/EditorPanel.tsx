@@ -11,6 +11,12 @@ import { exportActiveMarkdownToPdf } from './markdown/export/export-active-markd
 import type { EditorToggleValue } from './view-mode/EditorViewToggle'
 import { EditorPanelShell } from './panel/EditorPanelShell'
 import { DiffNavigationProvider } from './diff/review/diff-navigation-context'
+import { isCombinedDiffFile } from './diff/view-preferences/diff-view-style'
+import { useFileDiffViewStylePreference } from './diff/view-preferences/use-diff-view-style'
+import {
+  clearTabViewModeOverrideForFile,
+  useTabViewModeOverride
+} from './view-state-handoff/tab-view-mode-overrides'
 import {
   EditorAutoFocusOwnerContext,
   EditorCommandOwnerContext
@@ -107,24 +113,38 @@ function EditorPanelInner({
   )
   const { panelRef, setPanelRef, copiedPathVisible, handleCopyPath } =
     useEditorCopyPathToast(activeFile)
-  const sideBySide = diffDefaultView === 'side-by-side'
 
   const folderGitMarkerPresent = useFolderGitMarkerPresent(activeFile, isVisible)
   const activeFileHasGitBaseline =
     useAppStore((s) => !activeFile || repoFileHasGitBaseline(s, activeFile)) &&
     folderGitMarkerPresent !== false
+  const tabViewModeOverride = useTabViewModeOverride(activeFile, activeViewStateId)
+  const effectiveEditorViewModeMap = useMemo(
+    () =>
+      activeFile && tabViewModeOverride?.editorViewMode
+        ? { ...editorViewMode, [activeFile.id]: tabViewModeOverride.editorViewMode }
+        : editorViewMode,
+    [activeFile, editorViewMode, tabViewModeOverride?.editorViewMode]
+  )
+  const effectiveMarkdownViewModeMap = useMemo(
+    () =>
+      activeFile && tabViewModeOverride?.markdownViewMode
+        ? { ...markdownViewMode, [activeFile.id]: tabViewModeOverride.markdownViewMode }
+        : markdownViewMode,
+    [activeFile, markdownViewMode, tabViewModeOverride?.markdownViewMode]
+  )
   const requestedChangesMode =
     !!activeFile &&
     activeFile.mode === 'edit' &&
     activeFileHasGitBaseline &&
     canUseChangesModeForFile(activeFile) &&
-    editorViewMode[activeFile.id] === 'changes'
+    effectiveEditorViewModeMap[activeFile.id] === 'changes'
   const { fileContents, diffContents, reloadContent } = useEditorPanelContentState({
     activeFile,
     isChangesMode: requestedChangesMode,
     openFiles,
     gitStatusEntries,
-    editorViewMode,
+    editorViewMode: effectiveEditorViewModeMap,
     isVisible
   })
   const { reloadFromDisk } = useEditorPanelReloadFromDisk({
@@ -138,6 +158,18 @@ function EditorPanelInner({
     !!activeFile &&
     !fileContents[activeFile.id]?.isBinary &&
     !fileContents[activeFile.id]?.loadError
+  const diffViewStyleKind =
+    activeFile && activeFile.mode === 'diff' && !isCombinedDiffFile(activeFile)
+      ? 'single-diff'
+      : isChangesMode
+        ? 'changes'
+        : null
+  const { sideBySide, toggleStyle: handleToggleSideBySide } = useFileDiffViewStylePreference(
+    activeFile,
+    activeViewStateId,
+    diffDefaultView,
+    diffViewStyleKind
+  )
   const {
     renameDialogFile,
     renameError,
@@ -209,7 +241,7 @@ function EditorPanelInner({
     editorDrafts,
     gitStatusEntries,
     gitBranchEntries,
-    markdownViewMode,
+    markdownViewMode: effectiveMarkdownViewModeMap,
     markdownDefaultViewMode,
     markdownRichModeSizeOverridden,
     isChangesMode,
@@ -236,6 +268,7 @@ function EditorPanelInner({
   }
   const applyEditorToggle = (next: EditorToggleValue): void => {
     const fileId = activeFile.id
+    clearTabViewModeOverrideForFile(useAppStore.getState(), activeFile, activeViewStateId)
     if (activeFile.mode === 'diff' && model.isMarkdown && next === 'rich') {
       handleOpenDiffTargetFile('rich')
       return
@@ -321,11 +354,7 @@ function EditorPanelInner({
             onOpenDiffTargetFile={handleOpenDiffTargetFile}
             onOpenPreview={handleOpenPreview}
             onOpenMarkdownPreview={handleOpenMarkdownPreview}
-            onToggleSideBySide={() =>
-              void appStoreActions.updateSettings({
-                diffDefaultView: sideBySide ? 'inline' : 'side-by-side'
-              })
-            }
+            onToggleSideBySide={handleToggleSideBySide}
             onEditorToggleChange={handleEditorToggleChange}
             onToggleMarkdownTableOfContents={() =>
               appStoreActions.setMarkdownTableOfContentsVisible(

@@ -247,7 +247,7 @@ export default function RichMarkdownEditor(props: RichMarkdownEditorProps): Reac
     selector: (s) => getSelectedHtmlSuperscriptLinkStatus(s.editor, htmlSuperscriptLinkContext)
   })
   useRichMarkdownSpellcheckAttribute(editor, richMarkdownSpellcheckEnabled)
-  useEditorScrollRestore(scrollContainerRef, scrollCacheKey, editor)
+  useEditorScrollRestore(scrollContainerRef, scrollCacheKey, editor, props, rootRef)
   useModifierHeldClass(rootRef, isMac)
   useRichMarkdownAgentSelection(
     editor,

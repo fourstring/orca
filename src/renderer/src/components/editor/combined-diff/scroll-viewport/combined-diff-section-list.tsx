@@ -225,11 +225,19 @@ export function CombinedDiffSectionList({
           comments={diffCommentsForWorktree}
           filePath={section.path}
           showFileScope
+          modeScopeId={viewStateId}
           triggerClassName="p-0.5 can-hover:opacity-0 group-hover:opacity-100"
         />
       ) : null
     },
-    [activeGroupId, commentOwner, diffCommentsForWorktree, file.worktreeId, getCommentCount]
+    [
+      activeGroupId,
+      commentOwner,
+      diffCommentsForWorktree,
+      file.worktreeId,
+      getCommentCount,
+      viewStateId
+    ]
   )
 
   return (

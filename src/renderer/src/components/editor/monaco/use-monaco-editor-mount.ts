@@ -27,8 +27,6 @@ import {
   settleStaleCacheReload
 } from '../model-lifetime/buffer-text/editor-stale-mount-guard'
 
-function ignoreCursorLine(): void {}
-
 // Read changing inputs through refs so retained Monaco listeners do not require remounts.
 export function useMonacoEditorMount(params: MonacoEditorMountParams): OnMount {
   const {
@@ -182,12 +180,14 @@ export function useMonacoEditorMount(params: MonacoEditorMountParams): OnMount {
         setSelectionAnnotationTarget
       })
 
-      const { cursorPositionSub, scrollStateSub } = installMonacoViewStateTracking({
+      const handoff = { fileId, viewStateId, passiveMirror, liveCaptureRegistered: true }
+      const viewStateTracking = installMonacoViewStateTracking({
         editorInstance,
         fileIdRef,
         viewStateKey,
+        handoff,
         scrollThrottleTimerRef,
-        setEditorCursorLine: passiveMirror ? ignoreCursorLine : setEditorCursorLine
+        setEditorCursorLine: passiveMirror ? () => {} : setEditorCursorLine
       })
 
       const gutterMouseDownSub = editorInstance.onMouseDown((e) => {
@@ -207,8 +207,7 @@ export function useMonacoEditorMount(params: MonacoEditorMountParams): OnMount {
       })
 
       editorInstance.onDidDispose(() => {
-        cursorPositionSub.dispose()
-        scrollStateSub.dispose()
+        viewStateTracking.dispose()
         gutterMouseDownSub.dispose()
         disposeInputBindings()
         autoHeightSub?.dispose()
@@ -237,7 +236,7 @@ export function useMonacoEditorMount(params: MonacoEditorMountParams): OnMount {
         reveal && revealMatchesEditor && (!reveal.viewStateId || reveal.viewStateId === viewStateId)
       )
       if (revealTargetsSelf && reveal?.canApply?.() === false) {
-        restoreMonacoViewState(editorInstance, viewStateKey, () => false)
+        restoreMonacoViewState(editorInstance, viewStateKey, () => false, handoff)
         return
       }
       const canFocus = resolveMountedEditorAutoFocus({
@@ -247,6 +246,7 @@ export function useMonacoEditorMount(params: MonacoEditorMountParams): OnMount {
         suppressedBySiblingReveal: Boolean(
           reveal?.viewStateId && revealMatchesEditor && !revealTargetsSelf
         ),
+        discardHandoff: Boolean(revealTargetsSelf && reveal),
         autoFocusOwnerRef
       })
       if (revealTargetsSelf && reveal) {
@@ -270,7 +270,7 @@ export function useMonacoEditorMount(params: MonacoEditorMountParams): OnMount {
           canFocus
         )
       } else {
-        restoreMonacoViewState(editorInstance, viewStateKey, canFocus)
+        restoreMonacoViewState(editorInstance, viewStateKey, canFocus, handoff)
       }
     },
     [
