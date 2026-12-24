@@ -1,5 +1,6 @@
 import type { ActivityMarkPatch } from '../../../shared/agent-status/activity-marks/activity-mark-patch'
 import type { SleepingMailUiApi } from './ui-sleeping-mail-api'
+import type { ExecutionHostId } from '../../../shared/execution-host/execution-host'
 import type {
   RuntimeEditorTabReveal,
   RuntimeFileOpenPosition
@@ -257,6 +258,7 @@ export type UiCommandEventApi = {
     callback: (data: {
       tabId: string
       worktreeId: string
+      executionHostId?: ExecutionHostId
       paneKey?: string
       /** A notification click authorizes revealing the tab. */
       userInitiated?: boolean

@@ -9,6 +9,34 @@ import type {
   WindowOwnershipView,
   WorkspaceIdentity
 } from './window-claims'
+import type { TabViewStateSnapshotV1 } from './tab-view-state-handoff-types'
+
+export {
+  OWNERSHIP_QUERY_VIEW_STATE_HANDOFFS_CHANNEL,
+  OWNERSHIP_SETTLE_VIEW_STATE_HANDOFF_CHANNEL,
+  OWNERSHIP_VIEW_STATE_HANDOFF_CHANNEL,
+  type CodeTabViewAnchor,
+  type CombinedDiffCollapsedState,
+  type CombinedDiffTabViewAnchor,
+  type DiffHunkAnchor,
+  type DiffTabViewAnchor,
+  type MarkdownTabViewAnchor,
+  type MonacoFoldRangeAnchor,
+  type MonacoPaneAnchor,
+  type MonacoSelectionAnchor,
+  type PendingViewStateQueryRequest,
+  type PendingViewStateQueryResult,
+  type PendingViewStateQueryTab,
+  type TabViewStateAnchor,
+  type TabViewStateDiffStyle,
+  type TabViewStateHandoffEntryV1,
+  type TabViewStateHandoffV1,
+  type TabViewStateKind,
+  type TabViewStateMode,
+  type TabViewStateRef,
+  type TabViewStateSettlement,
+  type TabViewStateSnapshotV1
+} from './tab-view-state-handoff-types'
 
 export {
   OWNERSHIP_LAUNCH_AGENT_CHANNEL,
@@ -102,10 +130,88 @@ export type TransferReason =
 export type OwnershipReleaseRequest = {
   readonly transferId: string
   readonly workspaces: readonly WorkspaceIdentity[]
+  readonly windowClose?: 'check' | 'check-unclaimed' | 'release'
   /** Set for a group transfer: only these groups (or tabs not yet in their own group) of `workspaces` leave. */
   readonly groupIds?: readonly string[]
   readonly tabIds?: readonly string[]
 }
+
+export type ReleaseEditorDraftAuthority = 'local' | 'server' | 'legacyMirror'
+
+export type ReleaseEditorDraftEntry =
+  | {
+      readonly kind: 'dirty'
+      readonly authority: ReleaseEditorDraftAuthority
+      readonly workspaceIdentity: WorkspaceIdentity
+      readonly worktreeId: string
+      readonly environmentId: string | null
+      readonly executionHostId: ExecutionHostId
+      readonly externalSshTargetId?: string | null
+      readonly filePath: string
+      readonly relativePath: string
+      readonly language: string
+      readonly mode: 'edit' | 'diff'
+      readonly tabIds: readonly string[]
+      readonly dirtyDraftContent: string
+      readonly lastKnownDiskSignature?: string
+      readonly isPreview?: boolean
+    }
+  | {
+      readonly kind: 'clean'
+      readonly authority: ReleaseEditorDraftAuthority
+      readonly workspaceIdentity: WorkspaceIdentity
+      readonly worktreeId: string
+      readonly environmentId: string | null
+      readonly executionHostId: ExecutionHostId
+      readonly externalSshTargetId?: string | null
+      readonly filePath: string
+      readonly mode: 'edit' | 'diff'
+      readonly tabIds: readonly string[]
+    }
+
+export type AcceptReleaseDraftsRequest = {
+  readonly transferId: string
+  readonly entries: readonly ReleaseEditorDraftEntry[]
+}
+
+export type AcceptReleaseDraftsResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: string }
+
+export type DraftAdoptionDisposition = 'adopted' | 'superseded-edit' | 'saved' | 'discarded'
+
+export type ConfirmDraftAdoptionEntry = {
+  readonly token: string
+  readonly worktreeId: string
+  readonly filePath: string
+  readonly environmentId: string | null
+  readonly executionHostId: ExecutionHostId
+  readonly mode: 'edit' | 'diff'
+  readonly disposition: DraftAdoptionDisposition
+}
+
+export type ConfirmDraftAdoptionResult =
+  | { readonly ok: true; readonly confirmedTokens: readonly string[] }
+  | { readonly ok: false; readonly reason: string }
+
+export type OwnershipReleaseSettlementOutcome = 'committed' | 'aborted' | 'unconfirmed'
+
+export type OwnershipReleaseSettledNotice = {
+  readonly transferId: string
+  readonly outcome: OwnershipReleaseSettlementOutcome
+  readonly movedTabIds?: readonly string[]
+  readonly unmovedTabIds?: readonly string[]
+}
+
+export type ReleaseHoldQueryResult =
+  | { readonly status: 'in-progress' }
+  | {
+      readonly status: 'committed'
+      readonly movedTabIds?: readonly string[]
+      readonly unmovedTabIds?: readonly string[]
+    }
+  | { readonly status: 'aborted' }
+  | { readonly status: 'unconfirmed' }
 
 export type HeldPtyInputSegment = {
   readonly data: string
@@ -127,6 +233,8 @@ export type OwnershipReleaseResponse = {
   readonly heldInput: Readonly<Record<string, readonly HeldPtyInputSegment[]>>
   /** Set when the source renderer could not finish flushing drafts within budget or a flush failed. */
   readonly flushIncomplete?: boolean
+  /** Optional bounded reading-position and explicit diff-style snapshots captured synchronously before release. */
+  readonly views?: readonly TabViewStateSnapshotV1[]
 }
 
 export type OwnershipMovedNotice = {

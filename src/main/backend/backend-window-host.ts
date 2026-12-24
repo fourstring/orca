@@ -10,16 +10,23 @@ import {
   type BackendWindowTableRow
 } from '../../shared/backend/backend-window-host-contract'
 import { MAIN_WINDOW_KEY } from '../../shared/window-ownership/window-claims'
-import type { HeldPtyInputSegment } from '../../shared/window-ownership/window-ownership-contracts'
 import type { AgentHookIpcRegistrar } from '../ipc/agent-hooks/agent-hooks'
-import type { MainHeldPtyInputSegment } from '../ipc/pty/delivery/pty-window-holder-bridge'
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 import type {
   WindowOwnershipPersistencePort,
   WindowOwnershipWindowPort
 } from '../runtime/window-ownership/window-ownership-ports'
 import { createNoopWindowOwnershipPorts } from '../runtime/window-ownership/window-ownership-validation'
+import { handleExplicitOpenBackendCall } from '../runtime/window-ownership/window-explicit-open-paired-root'
+import { resolveBackendInvokeSignal } from './backend-core-ipc-host'
+import { createHeldInputRehydrator } from './backend-window-held-input'
 import { createBackendWindowReadyWaiters } from './backend-window-ready-waiters'
+import {
+  buildBackendReleaseResponse,
+  createBackendViewStateWindowPort,
+  handleBackendViewStateCoreCall,
+  notifyBackendDocGenerationChanges
+} from './backend-window-host-view-state'
 
 export type BackendWindowHostDeps = {
   readonly runtime: OrcaRuntimeService
@@ -57,26 +64,10 @@ export function installBackendWindowHost(deps: BackendWindowHostDeps): BackendWi
     hasLayoutSubscription: (key) => runtime.hasLayoutSubscription(key),
     onLayoutSubscriptionReady: (listener) => runtime.onLayoutSubscriptionReady(listener)
   })
-  const rehydrate = (
-    rendererId: number,
-    segs: readonly HeldPtyInputSegment[]
-  ): MainHeldPtyInputSegment[] =>
-    segs.map((seg) => {
-      const { ackId } = seg
-      if (!ackId) {
-        return seg
-      }
-      let done = false
-      const onSettled = (accepted: boolean): void => {
-        if (!done) {
-          done = true
-          send({ type: 'heldInputSettled', rendererId, ackId, accepted })
-        }
-      }
-      return { ...seg, onSettled }
-    })
+  const rehydrate = createHeldInputRehydrator(send)
 
   const windows: WindowOwnershipWindowPort = {
+    ...createBackendViewStateWindowPort(() => table, send),
     isLive,
     isCrashed: (k) => table.get(k)?.crashed === true,
     getRendererId: (k) => table.get(k)?.rendererId ?? null,
@@ -101,8 +92,12 @@ export function installBackendWindowHost(deps: BackendWindowHostDeps): BackendWi
     },
     openMainWindow: async () => (await ask({ type: 'openMain' }).catch(() => false)) === true,
     waitUntilReady,
-    destroyWindow: (windowKey) => send({ type: 'destroy', windowKey }),
+    destroyWindow: (windowKey) => {
+      cancelWaiters(windowKey)
+      send({ type: 'destroy', windowKey })
+    },
     closeWindow: (windowKey) => send({ type: 'close', windowKey }),
+    revealEditor: (windowKey, target) => send({ type: 'revealEditor', windowKey, target }),
     focusWindow: (windowKey, mode) => {
       const row = table.get(windowKey)
       if (!row) {
@@ -118,23 +113,21 @@ export function installBackendWindowHost(deps: BackendWindowHostDeps): BackendWi
     requestRelease: async (windowKey, request, timeoutMs) => {
       const raw = await ask({ type: 'release', windowKey, request, timeoutMs }).catch(() => null)
       const res = raw == null ? null : BackendWindowReleaseResultSchema.safeParse(raw)
-      if (!res?.success || !res.data) {
-        return null
-      }
-      const { response: r, rendererId } = res.data
-      const pairs = Object.entries(r.heldInput).map(([id, segs]) => [
-        id,
-        rehydrate(rendererId, segs)
-      ])
-      const heldInput = Object.fromEntries(pairs)
-      return {
-        transferId: r.transferId,
-        heldInput,
-        ...(r.flushIncomplete ? { flushIncomplete: true } : {})
-      }
+      return res?.success && res.data ? buildBackendReleaseResponse(res.data, rehydrate) : null
     },
     notifyReleaseAborted: (windowKey, transferId) =>
       send({ type: 'releaseAborted', windowKey, transferId }),
+    notifyReleaseSettled: (windowKey, { transferId, outcome, movedTabIds, unmovedTabIds }) =>
+      send({
+        type: 'releaseSettled',
+        windowKey,
+        notice: {
+          transferId,
+          outcome,
+          ...(movedTabIds ? { movedTabIds: [...movedTabIds] } : {}),
+          ...(unmovedTabIds ? { unmovedTabIds: [...unmovedTabIds] } : {})
+        }
+      }),
     broadcastChanged: (snapshot) => send({ type: 'changed', snapshot }),
     sendMoved: (windowKey, notice) => send({ type: 'moved', windowKey, notice }),
     sendMoveFailed: (windowKey, notice) => send({ type: 'moveFailed', windowKey, notice }),
@@ -156,6 +149,7 @@ export function installBackendWindowHost(deps: BackendWindowHostDeps): BackendWi
     }
     const prevTable = table
     table = new Map(parsed.data.windows.map((row) => [row.windowKey, row]))
+    notifyBackendDocGenerationChanges(own, prevTable, table)
     for (const key of prevTable.keys()) {
       if (!table.has(key)) {
         cancelWaiters(key)
@@ -173,12 +167,22 @@ export function installBackendWindowHost(deps: BackendWindowHostDeps): BackendWi
   }
 
   registrar.on('window:visibility', onVisibility)
-  registrar.handle(BACKEND_WINDOW_HOST_CORE_CHANNEL, async (_event, raw: unknown) => {
+  registrar.handle(BACKEND_WINDOW_HOST_CORE_CHANNEL, async (event, raw: unknown) => {
     if (disposed) {
       throw new Error('Backend window host is disposed.')
     }
     const req = BackendWindowHostCoreCallSchema.parse(raw)
     const { call } = req
+    const explicitOpen = await handleExplicitOpenBackendCall(
+      own,
+      runtime.splitWorkspaces,
+      req,
+      resolveBackendInvokeSignal(event),
+      () => fifo
+    )
+    if (explicitOpen.handled) {
+      return explicitOpen.result
+    }
     if (call === 'closing' || call === 'settled') {
       const res =
         call === 'closing'
@@ -251,6 +255,29 @@ export function installBackendWindowHost(deps: BackendWindowHostDeps): BackendWi
         await own.handleWindowRendererGone(windowKey, rendererId)
         await fifo
       }
+      return null
+    }
+    if (call === 'acceptReleaseDrafts') {
+      return own.draftHandoff.acceptReleaseDrafts(req.args.windowKey, {
+        transferId: req.args.transferId,
+        entries: req.args.entries
+      })
+    }
+    if (call === 'confirmDraftAdoption') {
+      return own.draftHandoff.confirmDraftAdoption(req.args.windowKey, req.args.entries)
+    }
+    if (call === 'queryOrCancelRelease') {
+      return own.draftHandoff.queryOrCancelRelease(
+        req.args.windowKey,
+        req.args.transferId,
+        req.args.cancelIfStuck
+      )
+    }
+    const viewStateRes = handleBackendViewStateCoreCall(own, req)
+    if (viewStateRes.handled) {
+      return viewStateRes.result
+    }
+    if (req.call !== 'lateHeldInput') {
       return null
     }
     const { ptyId, rendererId, segments, allowedWorkspaces } = req.args

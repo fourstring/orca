@@ -367,4 +367,166 @@ describe('createDesktopWindowHost without OrcaRuntimeService', () => {
       }
     })
   })
+
+  it('guards unclaimed closeWindow destruction when renderer close guard vetoes due to isolated drafts', async () => {
+    const mainWin = new FakeWindow()
+    registerAppWindow(asBrowserWindow(mainWin), {
+      kind: 'main',
+      restore: 'window-list',
+      windowKey: MAIN_WINDOW_KEY
+    })
+    const host = createDesktopWindowHost({
+      core: {
+        ownerOf: () => MAIN_WINDOW_KEY,
+        ownerOfTab: () => MAIN_WINDOW_KEY,
+        hasNonMainOwners: () => true,
+        isWindowClosing: () => false,
+        claimsSnapshot: async () => ({ claims: [], ownerByWorkspace: {} }),
+        listOtherWindowTabs: () => [],
+        handleWindowClosing: async () => true,
+        handleWindowUnregistered: () => {},
+        handleWindowRendererGone: () => {},
+        waitForOwnershipSettled: async () => {},
+        waitUntilWindowReady: async () => true,
+        deliverLateHeldInput: () => {},
+        restoredWindow: () => undefined
+      },
+      nativeSettings: null,
+      isQuitting: () => false
+    })
+    try {
+      expect(
+        host.windows.openWindow({
+          kind: 'tab',
+          windowKey: 'win-iso',
+          primaryClaim: {
+            kind: 'group',
+            hostId: LOCAL_EXECUTION_HOST_ID,
+            workspaceKey: 'ws-1',
+            groupId: 'g-1'
+          }
+        })
+      ).toBe(true)
+      const secWin = harness.openedWindows.get('win-iso')!.window
+      const guardListener = [...(harness.ipcListeners.get('ownership:closeGuardReady') ?? [])][0]!
+      guardListener(asIpcEvent(secWin.webContents))
+
+      // First closeWindow is vetoed by renderer (isolated draft present).
+      host.windows.closeWindow('win-iso')
+      const req1 = secWin.webContents.sent.find((msg) => msg.channel === 'ownership:release')!
+        .payload as { transferId: string; windowClose?: string }
+      expect(req1.windowClose).toBe('check-unclaimed')
+      const onReleased = [...(harness.ipcListeners.get('ownership:released') ?? [])][0]!
+      onReleased(asIpcEvent(secWin.webContents), {
+        transferId: req1.transferId,
+        heldInput: {},
+        flushIncomplete: true
+      })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(secWin.isDestroyed()).toBe(false)
+
+      // Second closeWindow succeeds once isolated drafts are cleared.
+      host.windows.closeWindow('win-iso')
+      const req2 = secWin.webContents.sent.findLast((msg) => msg.channel === 'ownership:release')!
+        .payload as { transferId: string; windowClose?: string }
+      expect(req2.transferId).not.toBe(req1.transferId)
+      onReleased(asIpcEvent(secWin.webContents), {
+        transferId: req2.transferId,
+        heldInput: {},
+        flushIncomplete: false
+      })
+      await vi.waitFor(() => {
+        expect(secWin.isDestroyed()).toBe(true)
+      })
+    } finally {
+      host.dispose()
+    }
+  })
+
+  it('does not destroy a window that regained claims before check-unclaimed replies, and returns explicit adoption/query IPC receipts', async () => {
+    const mainWin = new FakeWindow()
+    registerAppWindow(asBrowserWindow(mainWin), {
+      kind: 'main',
+      restore: 'window-list',
+      windowKey: MAIN_WINDOW_KEY
+    })
+    let hasClaims = false
+    const host = createDesktopWindowHost({
+      core: {
+        ownerOf: () => MAIN_WINDOW_KEY,
+        ownerOfTab: () => MAIN_WINDOW_KEY,
+        hasNonMainOwners: () => true,
+        hasWindowClaims: (k) => k === 'win-regain' && hasClaims,
+        isWindowClosing: () => false,
+        claimsSnapshot: async () => ({ claims: [], ownerByWorkspace: {} }),
+        listOtherWindowTabs: () => [],
+        handleWindowClosing: async () => true,
+        handleWindowUnregistered: () => {},
+        handleWindowRendererGone: () => {},
+        waitForOwnershipSettled: async () => {},
+        waitUntilWindowReady: async () => true,
+        deliverLateHeldInput: () => {},
+        restoredWindow: () => undefined,
+        confirmDraftAdoption: async () => ({ ok: true, confirmedTokens: ['tok-1'] }),
+        queryOrCancelRelease: async (_w, transferId) => ({
+          status: transferId === 'tx-active' ? 'in-progress' : 'aborted'
+        })
+      },
+      nativeSettings: null,
+      isQuitting: () => false
+    })
+    try {
+      expect(
+        host.windows.openWindow({
+          kind: 'tab',
+          windowKey: 'win-regain',
+          primaryClaim: {
+            kind: 'group',
+            hostId: LOCAL_EXECUTION_HOST_ID,
+            workspaceKey: 'ws-1',
+            groupId: 'g-1'
+          }
+        })
+      ).toBe(true)
+      const secWin = harness.openedWindows.get('win-regain')!.window
+      const guardListener = [...(harness.ipcListeners.get('ownership:closeGuardReady') ?? [])][0]!
+      guardListener(asIpcEvent(secWin.webContents))
+
+      host.windows.closeWindow('win-regain')
+      const req = secWin.webContents.sent.find((m) => m.channel === 'ownership:release')!
+        .payload as { transferId: string }
+      // Window regains a claim while check-unclaimed is still in flight.
+      hasClaims = true
+      const onReleased = [...(harness.ipcListeners.get('ownership:released') ?? [])][0]!
+      onReleased(asIpcEvent(secWin.webContents), {
+        transferId: req.transferId,
+        heldInput: {},
+        flushIncomplete: false
+      })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(secWin.isDestroyed()).toBe(false)
+
+      const invokeEvt = asIpcInvokeEvent(secWin.webContents)
+      expect(
+        await harness.ipcHandlers.get('ownership:confirmDraftAdoption')!(invokeEvt, [
+          {
+            token: 'tok-1',
+            worktreeId: 'ws-1',
+            filePath: '/a.ts',
+            environmentId: null,
+            executionHostId: LOCAL_EXECUTION_HOST_ID,
+            mode: 'edit',
+            disposition: 'adopted'
+          }
+        ])
+      ).toEqual({ ok: true, confirmedTokens: ['tok-1'] })
+      expect(
+        await harness.ipcHandlers.get('ownership:queryOrCancelRelease')!(invokeEvt, {
+          transferId: 'tx-active'
+        })
+      ).toEqual({ status: 'in-progress' })
+    } finally {
+      host.dispose()
+    }
+  })
 })

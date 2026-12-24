@@ -12,46 +12,37 @@ import {
 } from '../../../shared/window-ownership/window-ownership-contracts'
 import type { MainOwnershipReleaseResponse } from '../../runtime/window-ownership/window-ownership-ports'
 import {
+  createFollowUpReleaseTracker,
   parseOwnershipReleaseResponse,
   settleAllHeldInput
 } from './ownership-release-response-parser'
 import { appWindowByKey, isFullTrustWindowSender, windowOfSender } from '../app-window-registry'
 import { resolveWindowDropTarget } from './window-drop-target'
 import { registerBotOpenRoutingIpc, resetBotOpenRoutingState } from './bot-open-routing'
-import type { DesktopWindowOwnershipCore } from './desktop-window-ownership-core'
+import {
+  registerDraftHandoffOwnershipIpc,
+  type DesktopWindowOwnershipIpcCore
+} from './desktop-window-ownership-draft-ipc'
+export type { DesktopWindowOwnershipIpcCore }
 import { createWorkspaceAgentLaunchRouter } from './workspace-agent-launch-router'
 import { safelyRevealWindow } from '../activation/focus-existing-window'
 import { isFolderReveal, openMainWindowIfAvailable, selectWorkspace } from './workspace-selection'
+import { windowDocTokenOf } from './window-document-generation'
+import { registerDesktopWindowRequests } from './desktop-window-request-ipc'
 
 const FOLLOW_UP_RELEASE_TTL_MS = 10_000
 
 type PendingRelease = {
   readonly webContentsId: number
+  readonly sourceDoc: string
   readonly workspaces: ReadonlySet<claims.WorkspaceIdentity>
   readonly resolve: (response: MainOwnershipReleaseResponse | null) => void
   readonly cleanup: () => void
 }
 
-type FollowUpRelease = {
-  readonly webContentsId: number
-  readonly workspaces: ReadonlySet<claims.WorkspaceIdentity>
-  readonly timer: ReturnType<typeof setTimeout>
-}
-
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
-
-export type DesktopWindowOwnershipIpcCore = Pick<
-  DesktopWindowOwnershipCore,
-  | 'ownerOf'
-  | 'isWindowClosing'
-  | 'waitForOwnershipSettled'
-  | 'waitUntilWindowReady'
-  | 'claimsSnapshot'
-  | 'listOtherWindowTabs'
-  | 'deliverLateHeldInput'
->
 
 export function installDesktopWindowOwnershipIpc(deps: {
   readonly core: DesktopWindowOwnershipIpcCore
@@ -65,7 +56,7 @@ export function installDesktopWindowOwnershipIpc(deps: {
 } {
   const { core } = deps
   const pendingReleases = new Map<string, PendingRelease>()
-  const followUpReleases = new Map<string, FollowUpRelease>()
+  const followUpReleases = createFollowUpReleaseTracker(FOLLOW_UP_RELEASE_TTL_MS)
   const launchRouter = createWorkspaceAgentLaunchRouter({
     ownerOf: (ws) => core.ownerOf(ws),
     isWindowClosing: (windowKey) => core.isWindowClosing(windowKey),
@@ -102,22 +93,6 @@ export function installDesktopWindowOwnershipIpc(deps: {
     waitUntilWindowReady: (windowKey, timeoutMs) => core.waitUntilWindowReady(windowKey, timeoutMs)
   })
 
-  const rememberFollowUpRelease = (
-    transferId: string,
-    webContentsId: number,
-    workspaces: ReadonlySet<claims.WorkspaceIdentity>
-  ): void => {
-    const existing = followUpReleases.get(transferId)
-    if (existing) {
-      clearTimeout(existing.timer)
-    }
-    const expiry = setTimeout(() => {
-      followUpReleases.delete(transferId)
-    }, FOLLOW_UP_RELEASE_TTL_MS)
-    expiry.unref?.()
-    followUpReleases.set(transferId, { webContentsId, workspaces, timer: expiry })
-  }
-
   const requestWindowRelease = (
     windowKey: string,
     request: OwnershipReleaseRequest,
@@ -150,12 +125,13 @@ export function installDesktopWindowOwnershipIpc(deps: {
       const onGone = (): void => settle(null)
       const timer = setTimeout(() => {
         // Keep transferId briefly so late replies still deliver held keys to current owners (F5).
-        rememberFollowUpRelease(request.transferId, entry.webContentsId, allowedWorkspaces)
+        followUpReleases.remember(request.transferId, entry.webContentsId, allowedWorkspaces)
         settle(null)
       }, timeoutMs)
       timer.unref?.()
       pendingReleases.set(request.transferId, {
         webContentsId: entry.webContentsId,
+        sourceDoc: windowDocTokenOf(contents),
         workspaces: allowedWorkspaces,
         resolve: settle,
         cleanup
@@ -199,6 +175,13 @@ export function installDesktopWindowOwnershipIpc(deps: {
     assertFullTrust('ownership:listOtherWindowTabs', event.sender)
     const askingWindowKey = windowOfSender(event.sender)?.windowKey ?? claims.MAIN_WINDOW_KEY
     return core.listOtherWindowTabs(askingWindowKey)
+  })
+
+  registerDraftHandoffOwnershipIpc({
+    bindHandler,
+    assertFullTrust,
+    core,
+    pendingReleaseWebContentsId: (id) => pendingReleases.get(id)?.webContentsId
   })
 
   bindHandler(
@@ -249,6 +232,7 @@ export function installDesktopWindowOwnershipIpc(deps: {
   )
 
   registerBotOpenRoutingIpc(bindHandler, assertFullTrust)
+  const disposeRequests = registerDesktopWindowRequests(core, bindHandler)
 
   bindHandler(
     OWNERSHIP_LAUNCH_AGENT_CHANNEL,
@@ -278,8 +262,12 @@ export function installDesktopWindowOwnershipIpc(deps: {
     if (pending) {
       if (pending.webContentsId === event.sender.id) {
         // Keep transferId briefly so post-reply keys drained on detach/moved still deliver (R1).
-        rememberFollowUpRelease(response.transferId, pending.webContentsId, pending.workspaces)
-        pending.resolve(response)
+        followUpReleases.remember(response.transferId, pending.webContentsId, pending.workspaces)
+        pending.resolve(
+          !response.views || response.sourceDoc === pending.sourceDoc
+            ? response
+            : { ...response, views: undefined, sourceDoc: undefined }
+        )
       } else {
         settleAllHeldInput(response.heldInput, false)
       }
@@ -300,15 +288,13 @@ export function installDesktopWindowOwnershipIpc(deps: {
   return {
     requestWindowRelease,
     dispose: () => {
+      disposeRequests()
       launchRouter.dispose()
       resetBotOpenRoutingState()
       for (const pending of pendingReleases.values()) {
         pending.resolve(null)
       }
       pendingReleases.clear()
-      for (const entry of followUpReleases.values()) {
-        clearTimeout(entry.timer)
-      }
       followUpReleases.clear()
       for (const ch of registeredHandlers) {
         ipcMain.removeHandler(ch)

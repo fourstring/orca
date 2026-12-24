@@ -33,6 +33,9 @@ import {
   type DesktopWindowHostDeps
 } from './desktop-window-host'
 import type { DesktopWindowOwnershipCore } from './desktop-window-ownership-core'
+import { createBackendDraftHandoffBridge } from './desktop-window-ownership-draft-ipc'
+import { createBackendViewStateHandoffBridge } from './desktop-window-ownership-view-state-ipc'
+import { createBackendExplicitOpenBridge } from './desktop-window-open-file-ipc'
 import { setBackendWindowOwnershipQuitHandler } from './window-ownership-quit'
 
 export type BackendWindowHostBridgeDeps = Omit<DesktopWindowHostDeps, 'core'> & {
@@ -66,14 +69,17 @@ export function createBackendWindowHostBridge(
   const closing = new Set<string>()
   let quitFrozen = false
   let disposed = false
+  let routes = new AbortController()
+  routes.abort()
+  let routeIncarnation: string | null | undefined
   setWindowOwnershipReader(reader)
 
-  const invoke = (call: BackendWindowHostCoreCall): Promise<unknown> =>
-    deps.backend.callRuntimeControl(BACKEND_RUNTIME_CORE_IPC_INVOKE_METHOD, {
-      channel: BACKEND_WINDOW_HOST_CORE_CHANNEL,
-      senderId: 0,
-      args: [call]
-    })
+  const invoke = (call: BackendWindowHostCoreCall, signal?: AbortSignal): Promise<unknown> =>
+    deps.backend.callRuntimeControl(
+      BACKEND_RUNTIME_CORE_IPC_INVOKE_METHOD,
+      { channel: BACKEND_WINDOW_HOST_CORE_CHANNEL, senderId: 0, args: [call] },
+      signal
+    )
   const sendQuitFreeze = (frozen: boolean): void => {
     if (!disposed) {
       void invoke({ call: 'quitFreeze', args: { frozen } }).catch(() => {})
@@ -98,9 +104,19 @@ export function createBackendWindowHostBridge(
   })
 
   const core: DesktopWindowOwnershipCore = {
+    windowRouteLifetime: () => routes.signal,
+    ...createBackendExplicitOpenBridge(
+      invoke,
+      () => routes.signal,
+      () => disposed || quitFrozen
+    ),
     ownerOf: (ws) => reader.ownerOf(ws),
     ownerOfTab: (ws, tabId) => reader.groups.ownerOfTab(ws, tabId),
     hasNonMainOwners: () => reader.hasNonMainOwners(),
+    hasWindowClaims: (windowKey) =>
+      reader
+        .claimsSnapshot()
+        .claims.some((entry) => entry.windowKey === windowKey && entry.claims.length > 0),
     isWindowClosing: (k) => closing.has(k),
     claimsSnapshot: async () => {
       const raw = await invoke({ call: 'snapshot' }).catch(() => null)
@@ -154,14 +170,18 @@ export function createBackendWindowHostBridge(
         settleHeldPtyInput(segments, false)
         return
       }
-      const args = {
-        ptyId,
-        segments: strip(segments),
-        allowedWorkspaces: [...allowedWorkspaces],
-        rendererId
-      }
-      void invoke({ call: 'lateHeldInput', args }).catch(() => settleHeldPtyInput(segments, false))
+      void invoke({
+        call: 'lateHeldInput',
+        args: {
+          ptyId,
+          segments: strip(segments),
+          allowedWorkspaces: [...allowedWorkspaces],
+          rendererId
+        }
+      }).catch(() => settleHeldPtyInput(segments, false))
     },
+    ...createBackendDraftHandoffBridge(invoke, () => disposed),
+    ...createBackendViewStateHandoffBridge(invoke, () => disposed),
     restoredWindow: (windowKey) => restoreController.restoredWindow(windowKey)
   }
 
@@ -194,9 +214,10 @@ export function createBackendWindowHostBridge(
       const response = {
         transferId: res.transferId,
         heldInput: Object.fromEntries(pairs),
-        ...(res.flushIncomplete ? { flushIncomplete: true } : {})
+        ...(res.flushIncomplete ? { flushIncomplete: true } : {}),
+        ...(res.views && res.views.length > 0 ? { views: res.views } : {})
       }
-      return { rendererId, response }
+      return { rendererId, ...(res.sourceDoc ? { sourceDoc: res.sourceDoc } : {}), response }
     }
     if (a.type === 'heldInputSettled') {
       const wc = webContents.fromId(a.rendererId)
@@ -218,10 +239,15 @@ export function createBackendWindowHostBridge(
     } else {
       const dispatch = {
         focus: () => a.type === 'focus' && w.focusWindow(a.windowKey, a.mode),
+        revealEditor: () => a.type === 'revealEditor' && w.revealEditor?.(a.windowKey, a.target),
         destroy: () => a.type === 'destroy' && w.destroyWindow(a.windowKey),
         close: () => a.type === 'close' && w.closeWindow(a.windowKey),
         releaseAborted: () =>
           a.type === 'releaseAborted' && w.notifyReleaseAborted(a.windowKey, a.transferId),
+        releaseSettled: () =>
+          a.type === 'releaseSettled' && w.notifyReleaseSettled?.(a.windowKey, a.notice),
+        viewStateHandoff: () =>
+          a.type === 'viewStateHandoff' && w.sendViewStateHandoff?.(a.windowKey, a.handoff),
         moved: () => a.type === 'moved' && w.sendMoved(a.windowKey, a.notice),
         moveFailed: () => a.type === 'moveFailed' && w.sendMoveFailed(a.windowKey, a.notice),
         botMoves: () => a.type === 'botMoves' && w.onBotMovesCommitted?.(a.moves)
@@ -253,11 +279,18 @@ export function createBackendWindowHostBridge(
     handleAction,
     restoreStartupWindows: (primaryWindow, windowListReady) =>
       restoreController.restoreStartupWindows(primaryWindow, windowListReady),
-    onBackendConnectionChanged: (connected, incarnation) =>
-      restoreController.onBackendConnectionChanged(connected, incarnation),
+    onBackendConnectionChanged: (connected, incarnation) => {
+      if (!connected || !incarnation || incarnation !== routeIncarnation) {
+        routes.abort()
+      }
+      routes = connected && routes.signal.aborted ? new AbortController() : routes
+      routeIncarnation = incarnation
+      restoreController.onBackendConnectionChanged(connected, incarnation)
+    },
     dispose(): void {
       if (!disposed) {
         disposed = true
+        routes.abort()
         quitFrozen = false
         setBackendWindowOwnershipQuitHandler(null)
         setDesktopWindowHostActionHandler(null)

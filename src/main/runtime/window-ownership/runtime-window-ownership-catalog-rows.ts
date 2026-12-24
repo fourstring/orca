@@ -183,13 +183,23 @@ export function lookupCatalogWorkspaceRow(
   if (parsedScope?.type === 'folder') {
     const folder = store?.getFolderWorkspace?.(parsedScope.folderWorkspaceId)
     if (folder && rowHostOf(folder.executionHostId) === hostId) {
-      return { exists: true, isArchived: folder.isArchived === true, isFolder: true }
+      return {
+        exists: true,
+        isArchived: folder.isArchived === true,
+        isFolder: true,
+        ...(folder.folderPath ? { path: folder.folderPath } : {})
+      }
     }
   }
   const identity = workspaceIdentityOf(hostId, workspaceKey)
   const row = findRow(identity)
   if (row) {
-    return { exists: true, isArchived: row.isArchived === true, instanceId: row.instanceId }
+    return {
+      exists: true,
+      isArchived: row.isArchived === true,
+      instanceId: row.instanceId,
+      ...(row.path ? { path: row.path } : {})
+    }
   }
   const meta = store?.getWorktreeMetaForHost?.(workspaceKey, hostId)
   if (meta) {

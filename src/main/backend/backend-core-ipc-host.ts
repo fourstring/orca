@@ -30,6 +30,11 @@ export function resolveBackendSenderWindow(sender: SyntheticSender) {
   return sender.isDestroyed() ? null : (senderWindows.get(sender) ?? null)
 }
 
+const invokeEventSignals = new WeakMap<CoreIpcInvokeEvent, AbortSignal>()
+export function resolveBackendInvokeSignal(event: CoreIpcInvokeEvent): AbortSignal | undefined {
+  return invokeEventSignals.get(event)
+}
+
 const noop = (): undefined => undefined
 
 export function createBackendSyntheticSenderRegistry(options?: {
@@ -256,7 +261,9 @@ export function createBackendCoreIpcHost(options?: {
         if (params.senderWindow) {
           senderWindows.set(sender, params.senderWindow)
         }
-        return await handler(createEvent(sender), ...params.args)
+        const event = createEvent(sender)
+        invokeEventSignals.set(event, signal)
+        return await handler(event, ...params.args)
       } finally {
         if (onAbort) {
           signal.removeEventListener('abort', onAbort)

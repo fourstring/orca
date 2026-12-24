@@ -13,6 +13,9 @@ import type { Tab } from '../../../../../shared/workspace-layout/tab-groups/tab-
 import { resolveBrowserSessionTabTarget } from '../browser/browser-session-tab-target'
 import { resolveWindowTabIdForHostTab } from '../session-tabs/host-session-tab-target'
 import { revealWorkspaceSurface } from '@/lib/workspace/activation/workspace-surface-reveal'
+import { isTabOwnedByThisWindow } from '@/lib/workspace/ownership/window-ownership-client'
+import { editorTabContentTypeForMode } from '@/store/slices/editor/tabs/editor-tab-content-type'
+import { getOpenFileExecutionHostId } from '@/lib/workspace/ownership/unified-tab-host-ownership'
 import { isBotPage } from '@/components/bots/bot-workspace'
 import { isBotGroupMemberSession } from '../../../../../shared/bots/bot-group'
 import {
@@ -207,64 +210,82 @@ export function registerTerminalUiRoutingIpcBridge(unsubs: (() => void)[]): void
   )
 
   unsubs.push(
-    window.api.ui.onFocusEditorTab(({ tabId, worktreeId, paneKey, userInitiated, inPlace }) => {
-      const localTabId = resolveWindowTabIdForHostTab(worktreeId, tabId)
-      const store = useAppStore.getState()
-      const tab = paneKey
-        ? findTabByChatPaneKey(store.unifiedTabsByWorktree[worktreeId], paneKey)
-        : findTabByIdOrChatAlias(store.unifiedTabsByWorktree[worktreeId], localTabId)
-      if (inPlace && isStructuredAgentSessionHostTabId(tabId)) {
-        selectChatInPlace(worktreeId, tabId, tab)
-        return
-      }
-      const browserTarget = resolveBrowserSessionTabTarget(store, worktreeId, localTabId)
-      // Courtesy completion reveals must not undo user navigation; explicit notification clicks may reveal before async activation updates the active ID.
-      if (
-        !userInitiated &&
-        tab?.contentType === 'agent-session' &&
-        store.activeWorktreeId !== worktreeId
-      ) {
-        return
-      }
-      if (!tab) {
-        const chatSessionId = userInitiated ? structuredAgentSessionIdOfTab(tabId) : null
-        if (chatSessionId && (isBotGroupMemberSession(chatSessionId) || isBotPage(worktreeId))) {
-          // A bot's thread or run chat, or a bot group member (whose group's folder is no bot's home),
-          // has no tab here; it opens the way Session History opens one.
-          void import('@/lib/agent-session/open/activate-ai-vault-structured-session')
-            .then(({ activateAiVaultStructuredSession }) =>
-              activateAiVaultStructuredSession({
-                structuredSession: { sessionId: chatSessionId, workspaceId: worktreeId }
-              })
-            )
-            .catch(() => {})
+    window.api.ui.onFocusEditorTab(
+      ({ tabId, worktreeId, paneKey, userInitiated, inPlace, executionHostId }) => {
+        const localTabId = executionHostId ? tabId : resolveWindowTabIdForHostTab(worktreeId, tabId)
+        const store = useAppStore.getState()
+        const tab = paneKey
+          ? findTabByChatPaneKey(store.unifiedTabsByWorktree[worktreeId], paneKey)
+          : findTabByIdOrChatAlias(store.unifiedTabsByWorktree[worktreeId], localTabId)
+        if (executionHostId) {
+          const file = store.openFiles.find((entry) => entry.id === tab?.entityId)
+          if (
+            !tab ||
+            tab.id !== tabId ||
+            tab.worktreeId !== worktreeId ||
+            !file ||
+            tab.contentType !== editorTabContentTypeForMode(file.mode) ||
+            (tab.executionHostId &&
+              tab.executionHostId !== executionHostId &&
+              tab.executionHostId !== getOpenFileExecutionHostId(file)) ||
+            !isTabOwnedByThisWindow(worktreeId, tabId, executionHostId)
+          ) {
+            return
+          }
+        }
+        if (inPlace && isStructuredAgentSessionHostTabId(tabId)) {
+          selectChatInPlace(worktreeId, tabId, tab)
           return
         }
-        if (userInitiated && isStructuredAgentSessionHostTabId(tabId)) {
-          focusChatWhenListed(worktreeId, tabId)
+        const browserTarget = resolveBrowserSessionTabTarget(store, worktreeId, localTabId)
+        // Courtesy completion reveals must not undo user navigation; explicit notification clicks may reveal before async activation updates the active ID.
+        if (
+          !userInitiated &&
+          tab?.contentType === 'agent-session' &&
+          store.activeWorktreeId !== worktreeId
+        ) {
           return
         }
-        if (browserTarget) {
-          // Why: older/mobile fallback snapshots identify browser tabs by workspace id when no unified tab wrapper exists.
-          revealWorkspaceSurface(store, worktreeId)
+        if (!tab) {
+          const chatSessionId = userInitiated ? structuredAgentSessionIdOfTab(tabId) : null
+          if (chatSessionId && (isBotGroupMemberSession(chatSessionId) || isBotPage(worktreeId))) {
+            // A bot's thread or run chat, or a bot group member (whose group's folder is no bot's home),
+            // has no tab here; it opens the way Session History opens one.
+            void import('@/lib/agent-session/open/activate-ai-vault-structured-session')
+              .then(({ activateAiVaultStructuredSession }) =>
+                activateAiVaultStructuredSession({
+                  structuredSession: { sessionId: chatSessionId, workspaceId: worktreeId }
+                })
+              )
+              .catch(() => {})
+            return
+          }
+          if (userInitiated && isStructuredAgentSessionHostTabId(tabId)) {
+            focusChatWhenListed(worktreeId, tabId)
+            return
+          }
+          if (browserTarget) {
+            // Why: older/mobile fallback snapshots identify browser tabs by workspace id when no unified tab wrapper exists.
+            revealWorkspaceSurface(store, worktreeId)
+            store.setActiveBrowserTab(browserTarget.workspaceId)
+            store.setActiveTabType('browser', worktreeId)
+          }
+          return
+        }
+        revealWorkspaceSurface(store, worktreeId, undefined, executionHostId)
+        store.focusGroup(worktreeId, tab.groupId)
+        store.activateTab(tab.id, { worktreeId })
+        if (tab.contentType === 'agent-session') {
+          store.setActiveTabType('agent-session', worktreeId)
+        } else if (browserTarget) {
+          // Why: browser tabs need their own active-page state, not the editor file activation path.
           store.setActiveBrowserTab(browserTarget.workspaceId)
           store.setActiveTabType('browser', worktreeId)
+        } else {
+          store.setActiveFile(tab.entityId, worktreeId)
+          store.setActiveTabType('editor', worktreeId)
         }
-        return
       }
-      revealWorkspaceSurface(store, worktreeId)
-      store.focusGroup(worktreeId, tab.groupId)
-      store.activateTab(tab.id)
-      if (tab.contentType === 'agent-session') {
-        store.setActiveTabType('agent-session', worktreeId)
-      } else if (browserTarget) {
-        // Why: browser tabs need their own active-page state, not the editor file activation path.
-        store.setActiveBrowserTab(browserTarget.workspaceId)
-        store.setActiveTabType('browser', worktreeId)
-      } else {
-        store.setActiveFile(tab.entityId)
-        store.setActiveTabType('editor', worktreeId)
-      }
-    })
+    )
   )
 }

@@ -4,6 +4,7 @@ import { isIntentionalAppRestartInProgress } from '@/app-shell/updates/updater-b
 import { preventUnloadAndScheduleShutdownCheckpointReset } from '@/app-shell/shutdown/shutdown-checkpoint-guard'
 import { setWindowCloseRequestHandler } from '../../../app-shell/shutdown/window-close-request-coordinator'
 import { runAfterEditorFramesFlush } from '../../editor/save/flush/editor-pending-flush'
+import { canCloseWithIsolatedDrafts } from '@/runtime/workspace-layout/frames/editor-draft-quarantine'
 import {
   collectBrowserWebviewIds,
   destroyWebviewsRemovedFromStore
@@ -51,6 +52,10 @@ export function useTerminalWindowLifecycle(
 
   useEffect(() => {
     setWindowCloseRequestHandler(({ isQuitting }) => {
+      if (!canCloseWithIsolatedDrafts()) {
+        window.api.ui.cancelWindowClose()
+        return
+      }
       if (isIntentionalAppRestartInProgress()) {
         window.api.ui.confirmWindowClose()
         return
@@ -68,6 +73,11 @@ export function useTerminalWindowLifecycle(
         state.openFiles.map((file) => file.id),
         () => {
           if (windowCloseAfterDirtyRef.current !== pendingClose) {
+            return
+          }
+          if (!canCloseWithIsolatedDrafts()) {
+            windowCloseAfterDirtyRef.current = null
+            window.api.ui.cancelWindowClose()
             return
           }
           const dirtyFiles = useAppStore.getState().openFiles.filter((file) => file.isDirty)

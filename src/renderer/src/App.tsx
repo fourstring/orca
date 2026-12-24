@@ -8,6 +8,7 @@ import { BrowserWebAuthnAccountDialog } from './components/browser-pane/page-pro
 import { BrowserExtensionInstallDialog } from './components/browser-pane/page-prompts/browser-extension-install-dialog'
 import { BrowserPagePrompts } from './components/browser-pane/page-prompts/browser-page-prompts'
 import { LinkRoutingPreferenceDialogProvider } from './components/link-actions/link-routing-preference-dialog'
+import { ExplicitOpenFileConflictDialog } from './components/link-actions/ExplicitOpenFileConflictDialog'
 import { InlineChatFloatingHost } from './components/inline-chat/InlineChatFloatingHost'
 import PinnedTabCloseDialog from './components/terminal-pane/layout/close/PinnedTabCloseDialog'
 import RunningTerminalCloseDialog from './components/terminal-pane/layout/close/RunningTerminalCloseDialog'
@@ -22,6 +23,7 @@ import { AppWorkspaceShell } from './app-shell/AppWorkspaceShell'
 import { CollapsedSidebarHeaderWidthContext } from './app-shell/chrome/CollapsedSidebarHeaderSpacer'
 import { WindowControls } from './app-shell/chrome/WindowControls'
 import { TitleBarOverlaySync } from './app-shell/chrome/TitleBarOverlaySync'
+import { IsolatedEditorDrafts } from './app-shell/IsolatedEditorDrafts'
 import {
   MAC_TRAFFIC_LIGHTS_WIDTH,
   WINDOW_CONTROLS_HEIGHT,
@@ -185,6 +187,7 @@ function App(): React.JSX.Element {
               {desktop && <BrowserPagePrompts />}
               <AddToChatPointMenuHost />
               <LinkRoutingPreferenceDialogProvider>
+                {desktop && <ExplicitOpenFileConflictDialog />}
                 <AppBackgroundServices />
                 {showsDockBadge && (
                   <UnreadDockBadgeSync floatingTerminalOpen={floatingWorkspace.open} />
@@ -228,6 +231,7 @@ function App(): React.JSX.Element {
           <AccountSwitchDialog agent="claude" />
           <AccountSwitchDialog agent="antigravity" />
           <PinnedTabCloseDialog />
+          <IsolatedEditorDrafts />
           <RunningTerminalCloseDialog />
           {/* Mount last: key owners run in registration order, and the global handler must follow them. */}
           <AppGlobalKeybindings layout={layout} floatingWorkspace={floatingWorkspace} />

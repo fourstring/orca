@@ -10,6 +10,7 @@ import {
   type OwnershipAgentLaunchRequest,
   type OwnershipAgentLaunchResult
 } from '../../../shared/window-ownership/window-ownership-contracts'
+import { joinWindowRequest, waitForWindowAck } from './window-request-lifetime'
 
 export const DEFAULT_LAUNCH_READY_TIMEOUT_MS = 10_000
 export const DEFAULT_LAUNCH_DELIVERY_TIMEOUT_MS = 15_000
@@ -91,33 +92,21 @@ export function createWorkspaceAgentLaunchRouter(
     if (disposed || target.isDestroyed()) {
       return Promise.resolve({ kind: 'gone' })
     }
-    return new Promise<DeliveryAttemptOutcome>((resolve) => {
-      let done = false
-      const cleanup = (): void => {
-        clearTimeout(timer)
-        unsubscribeGone()
-        if (pendingAcks.get(request.requestId)?.settle === settle) {
-          pendingAcks.delete(request.requestId)
+    return waitForWindowAck<DeliveryAttemptOutcome>(
+      deliveryTimeoutMs,
+      { kind: 'timeout' },
+      { kind: 'gone' },
+      (listener) => target.onceGone(listener),
+      (settle) => {
+        pendingAcks.set(request.requestId, { webContentsId: target.webContentsId, settle })
+        return () => {
+          if (pendingAcks.get(request.requestId)?.settle === settle) {
+            pendingAcks.delete(request.requestId)
+          }
         }
-      }
-      const settle = (outcome: DeliveryAttemptOutcome): void => {
-        if (done) {
-          return
-        }
-        done = true
-        cleanup()
-        resolve(outcome)
-      }
-      const unsubscribeGone = target.onceGone(() => settle({ kind: 'gone' }))
-      const timer = setTimeout(() => settle({ kind: 'timeout' }), deliveryTimeoutMs)
-      timer.unref?.()
-      pendingAcks.set(request.requestId, { webContentsId: target.webContentsId, settle })
-      try {
-        target.send(OWNERSHIP_LAUNCH_AGENT_CHANNEL, request)
-      } catch {
-        settle({ kind: 'gone' })
-      }
-    })
+      },
+      () => target.send(OWNERSHIP_LAUNCH_AGENT_CHANNEL, request)
+    )
   }
 
   const settleOwnershipAfterCloseOrMove = async (): Promise<void> => {
@@ -250,17 +239,7 @@ export function createWorkspaceAgentLaunchRouter(
       if (prior) {
         return Promise.resolve({ ...prior, alreadyHandled: true })
       }
-      const existing = inFlight.get(request.requestId)
-      if (existing) {
-        return existing
-      }
-      const promise = runDispatch(request).finally(() => {
-        if (inFlight.get(request.requestId) === promise) {
-          inFlight.delete(request.requestId)
-        }
-      })
-      inFlight.set(request.requestId, promise)
-      return promise
+      return joinWindowRequest(inFlight, request.requestId, () => runDispatch(request))
     },
     handleRendererReply(senderWebContentsId, ack) {
       const pending = pendingAcks.get(ack.requestId)

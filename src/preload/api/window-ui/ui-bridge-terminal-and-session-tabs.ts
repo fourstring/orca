@@ -4,6 +4,7 @@ import type {
   RuntimeFileOpenPosition
 } from '../../../shared/file-access/runtime-editor-file-open'
 import { ipcRenderer } from 'electron'
+import type { UiCommandEventApi } from './ui-command-event-api'
 import { subscribeToIpc } from '../subscribe-to-ipc'
 import type { TerminalPaneSplitSource } from '../../../shared/feature-education/feature-education-telemetry'
 import type { RendererTerminalSplitRequest } from '../../../shared/workspace-layout/terminal-topology/renderer-terminal-split-request'
@@ -196,24 +197,10 @@ export const uiTerminalAndSessionTabsApi = {
     return subscribeToIpc('ui:focusTerminal', listener)
   },
   onFocusEditorTab: (
-    callback: (data: {
-      tabId: string
-      worktreeId: string
-      paneKey?: string
-      userInitiated?: boolean
-      inPlace?: boolean
-    }) => void
+    callback: Parameters<UiCommandEventApi['onFocusEditorTab']>[0]
   ): (() => void) => {
-    const listener = (
-      _event: Electron.IpcRendererEvent,
-      data: {
-        tabId: string
-        worktreeId: string
-        paneKey?: string
-        userInitiated?: boolean
-        inPlace?: boolean
-      }
-    ) => callback(data)
+    const listener = (_event: Electron.IpcRendererEvent, data: Parameters<typeof callback>[0]) =>
+      callback(data)
     return subscribeToIpc('ui:focusEditorTab', listener)
   },
   onCloseSessionTab: (

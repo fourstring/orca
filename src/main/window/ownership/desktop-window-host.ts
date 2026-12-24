@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto'
+import { ipcMain, type IpcMainEvent } from 'electron'
 import type { KeybindingOverrides } from '../../../shared/keybindings/types'
 import {
   MAIN_WINDOW_KEY,
   workspaceIdentityOf
 } from '../../../shared/window-ownership/window-claims'
 import type { NativeSettingsProjection } from '../../core-desktop/native-settings-projection'
+import { QUIESCE_RELEASE_TIMEOUT_MS } from '../../runtime/window-ownership/window-ownership-ports'
 import { translateMain } from '../../i18n/main-i18n'
 import type {
   OpenOwnedWindowRequest,
@@ -14,6 +17,7 @@ import {
   appWindowByKey,
   fullAppWindows,
   isAppWindowRendererCrashed,
+  isFullTrustWindowSender,
   onAppWindowsChanged
 } from '../app-window-registry'
 import { sendToAllFullWindows } from '../app-window-routing'
@@ -21,6 +25,8 @@ import { appWindowList } from '../window-list/app-window-list-coordinator'
 import { carryOverMovedBotFolds, notifyLiveSecondaryWindowUI } from './bot-fold-carryover-sync'
 import type { DesktopWindowOwnershipCore } from './desktop-window-ownership-core'
 import { installDesktopWindowOwnershipIpc } from './desktop-window-ownership-ipc'
+import { createGuardedUnclaimedCloser } from './desktop-window-ownership-draft-ipc'
+import { createDesktopViewStateWindowHooks } from './desktop-window-ownership-view-state-ipc'
 import { registerDesktopWindowOwnershipRestore } from './desktop-window-ownership-restore'
 import {
   createSecondaryFullWindowOpener,
@@ -32,6 +38,8 @@ import {
   focusRegisteredDesktopWindow
 } from './secondary-window-crash-recovery'
 import { openMainWindowIfAvailable } from './workspace-selection'
+
+const closeGuards = new WeakSet<Electron.WebContents>()
 
 export type DesktopWindowHostDeps = {
   readonly core: DesktopWindowOwnershipCore
@@ -54,8 +62,61 @@ export type DesktopWindowHost = {
 export function createDesktopWindowHost(deps: DesktopWindowHostDeps): DesktopWindowHost {
   const { core, nativeSettings, isQuitting, onQuitAborted, getKeybindings } = deps
   const bypassCloseKeys = new Set<string>()
+  const ipc = installDesktopWindowOwnershipIpc({ core })
+  const registerCloseGuard = (event: IpcMainEvent): void => {
+    if (isFullTrustWindowSender(event.sender) && event.senderFrame === event.sender.mainFrame) {
+      closeGuards.add(event.sender)
+    }
+  }
+  ipcMain.on('ownership:closeGuardReady', registerCloseGuard)
+  const canCloseSecondary = async (
+    windowKey: string,
+    mode: 'check' | 'check-unclaimed' = 'check'
+  ): Promise<boolean> => {
+    const entry = appWindowByKey(windowKey)
+    if (!entry || isAppWindowRendererCrashed(entry) || !closeGuards.has(entry.window.webContents)) {
+      return true
+    }
+    const response = await ipc.requestWindowRelease(
+      windowKey,
+      { transferId: randomUUID(), workspaces: [], windowClose: mode },
+      QUIESCE_RELEASE_TIMEOUT_MS
+    )
+    return (
+      !!response &&
+      !response.flushIncomplete &&
+      !isQuitting() &&
+      entry.webContentsId === appWindowByKey(windowKey)?.webContentsId
+    )
+  }
+  const destroyUnclaimed = (windowKey: string, expectedWebContentsId: number): void => {
+    const current = appWindowByKey(windowKey)
+    if (
+      !current ||
+      current.webContentsId !== expectedWebContentsId ||
+      core.isWindowClosing(windowKey) ||
+      core.hasWindowClaims?.(windowKey) === true
+    ) {
+      return
+    }
+    bypassCloseKeys.add(windowKey)
+    try {
+      if (!current.window.isDestroyed()) {
+        current.window.destroy()
+      }
+    } finally {
+      bypassCloseKeys.delete(windowKey)
+    }
+  }
+  const closeGuardedUnclaimed = createGuardedUnclaimedCloser({
+    canClose: (windowKey) => canCloseSecondary(windowKey, 'check-unclaimed'),
+    destroyNow: destroyUnclaimed
+  })
   const openSecondaryFullWindow = createSecondaryFullWindowOpener({
-    handleWindowClosing: (windowKey, bounds) => core.handleWindowClosing(windowKey, bounds),
+    handleWindowClosing: async (windowKey, bounds) =>
+      (await canCloseSecondary(windowKey)) &&
+      (await core.handleWindowClosing(windowKey, bounds)) &&
+      (await canCloseSecondary(windowKey)),
     nativeSettings,
     isQuitting,
     onQuitAborted,
@@ -74,10 +135,10 @@ export function createDesktopWindowHost(deps: DesktopWindowHostDeps): DesktopWin
       // Ignore send to a closing or disposing window.
     }
   }
-
-  const ipc = installDesktopWindowOwnershipIpc({ core })
+  const viewStateHooks = createDesktopViewStateWindowHooks(core, sendToWindow)
 
   const windows: DesktopWindowHostWindowPort = {
+    ...viewStateHooks.windowPort,
     isLive: (windowKey) => {
       const entry = appWindowByKey(windowKey)
       return entry !== null && !isAppWindowRendererCrashed(entry)
@@ -95,10 +156,7 @@ export function createDesktopWindowHost(deps: DesktopWindowHostDeps): DesktopWin
         (core.hasLayoutSubscription?.(windowKey) ?? true)
       )
     },
-    isFocused: (windowKey) => {
-      const entry = appWindowByKey(windowKey)
-      return entry ? entry.window.isFocused() : false
-    },
+    isFocused: (windowKey) => appWindowByKey(windowKey)?.window.isFocused() ?? false,
     getWindowId: (windowKey) => appWindowByKey(windowKey)?.window.id ?? null,
     openMainWindow: async () => {
       try {
@@ -154,26 +212,32 @@ export function createDesktopWindowHost(deps: DesktopWindowHostDeps): DesktopWin
     },
     closeWindow: (windowKey) => {
       const entry = appWindowByKey(windowKey)
-      if (!entry) {
+      if (!entry || core.isWindowClosing(windowKey)) {
         return
       }
-      // Quiesce already flushed drafts before commit; destroy directly so no unload prompt can trap a released pop-out.
-      bypassCloseKeys.add(windowKey)
-      try {
-        if (!entry.window.isDestroyed()) {
-          entry.window.destroy()
-        }
-      } finally {
-        bypassCloseKeys.delete(windowKey)
+      if (isAppWindowRendererCrashed(entry) || !closeGuards.has(entry.window.webContents)) {
+        destroyUnclaimed(windowKey, entry.webContentsId)
+      } else {
+        closeGuardedUnclaimed(windowKey, entry.webContentsId)
       }
     },
     focusWindow: (windowKey, mode) =>
       focusRegisteredDesktopWindow(windowKey, mode, (deadKey, webContentsId) => {
         void core.handleWindowRendererGone(deadKey, webContentsId)
       }),
-    requestRelease: ipc.requestWindowRelease,
+    requestRelease: (windowKey, request, timeoutMs) =>
+      ipc.requestWindowRelease(
+        windowKey,
+        core.isWindowClosing(windowKey) ? { ...request, windowClose: 'release' } : request,
+        timeoutMs
+      ),
+    revealEditor: (windowKey, target) =>
+      sendToWindow(windowKey, 'ui:focusEditorTab', { ...target, userInitiated: true }),
     notifyReleaseAborted: (windowKey, transferId) => {
       sendToWindow(windowKey, 'ownership:releaseAborted', { transferId })
+    },
+    notifyReleaseSettled: (windowKey, notice) => {
+      sendToWindow(windowKey, 'ownership:releaseSettled', notice)
     },
     broadcastChanged: (snapshot) => {
       sendToAllFullWindows('ownership:changed', snapshot)
@@ -200,12 +264,9 @@ export function createDesktopWindowHost(deps: DesktopWindowHostDeps): DesktopWin
   }
 
   const persistence: WindowOwnershipPersistencePort = {
-    setWindowPayload: (windowKey, payload, options) => {
-      appWindowList.setWindowPayload(windowKey, payload, options)
-    },
-    clearWindowPayload: (windowKey) => {
-      appWindowList.setWindowPayload(windowKey, undefined)
-    }
+    setWindowPayload: (windowKey, payload, options) =>
+      appWindowList.setWindowPayload(windowKey, payload, options),
+    clearWindowPayload: (windowKey) => appWindowList.setWindowPayload(windowKey, undefined)
   }
 
   // Register P4 restore filter and stage-1 openers BEFORE restoreSecondaryWindowsAfterPrimary (§6.5 step 5).
@@ -238,10 +299,12 @@ export function createDesktopWindowHost(deps: DesktopWindowHostDeps): DesktopWin
     windows,
     persistence,
     dispose: () => {
+      ipcMain.removeListener('ownership:closeGuardReady', registerCloseGuard)
       ipc.dispose()
       unregisterRestore()
       unsubscribeRegistry()
       crashWatcher.dispose()
+      viewStateHooks.dispose()
     }
   }
 }

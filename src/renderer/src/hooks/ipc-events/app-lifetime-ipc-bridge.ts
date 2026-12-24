@@ -17,7 +17,7 @@ import { installSetWindowSelectionSync } from '@/runtime/window-ownership/set-wi
 import { installWindowOwnershipCreatedElsewhereToast } from '@/runtime/window-ownership/window-ownership-created-elsewhere-toast'
 import {
   installBotOpenRoutingListener,
-  installWindowOwnershipAgentLaunchListener
+  installWindowOwnershipRoutedListeners
 } from '@/runtime/window-ownership/window-ownership-routed-listeners'
 import * as tabReveal from '@/runtime/window-ownership/window-ownership-tab-reveal'
 import { emitBotsChangedWindowEvent } from '@/lib/bots-changed-window-event'
@@ -217,7 +217,7 @@ export function installAppLifetimeIpcEvents(): () => void {
   installBotOpenRoutingListener(unsubs)
   installSetWindowSelectionSync(unsubs)
   installWindowOwnershipCreatedElsewhereToast(unsubs)
-  installWindowOwnershipAgentLaunchListener(unsubs)
+  installWindowOwnershipRoutedListeners(unsubs)
   unsubs.push(
     window.api.ui.onActivateWorktree((request) => {
       const folder = tabReveal.prepareFolderReveal(request)

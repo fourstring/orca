@@ -13,6 +13,7 @@ import {
   type AppWindowEntry
 } from '../../window/app-window-registry'
 import { isMainWindowVisible } from '../../window/visibility/main-window-visibility'
+import { getWindowDocumentGeneration } from '../../window/ownership/window-document-generation'
 import type { BackendRuntimeControlClient } from './backend-runtime-forwarding'
 
 export function windowTableRowOf(entry: AppWindowEntry | null): BackendWindowTableRow | undefined {
@@ -23,6 +24,7 @@ export function windowTableRowOf(entry: AppWindowEntry | null): BackendWindowTab
     windowKey: entry.windowKey,
     kind: entry.kind,
     rendererId: entry.webContentsId,
+    docGeneration: getWindowDocumentGeneration(entry.window.webContents),
     windowId: typeof entry.window.id === 'number' ? entry.window.id : 0,
     crashed: isAppWindowRendererCrashed(entry),
     focused: typeof entry.window.isFocused === 'function' ? entry.window.isFocused() : false
@@ -41,7 +43,7 @@ function serializeVisibilityState(state: BackendWindowVisibilityState): string {
   const rows = state.windows
     .map(
       (r) =>
-        `${r.windowKey}\0${r.kind}\0${r.rendererId}\0${r.windowId}\0${+r.crashed}\0${+r.focused}`
+        `${r.windowKey}\0${r.kind}\0${r.rendererId}\0${r.docGeneration ?? 0}\0${r.windowId}\0${+r.crashed}\0${+r.focused}`
     )
     .join('|')
   return `${+state.live}|${+state.visible}|${+state.battery}|${rows}`
@@ -106,6 +108,7 @@ export function installBackendWorktreeVisibility(backend: BackendRuntimeControlC
     contents.set(window, window.webContents)
     window.webContents.on('render-process-gone', refresh)
     window.webContents.on('did-finish-load', refresh)
+    window.webContents.on('did-navigate', refresh)
   }
   function unwatch(window: BrowserWindow) {
     window.off('show', reveal)
@@ -116,6 +119,7 @@ export function installBackendWorktreeVisibility(backend: BackendRuntimeControlC
     window.off('blur', refresh)
     contents.get(window)?.off('render-process-gone', refresh)
     contents.get(window)?.off('did-finish-load', refresh)
+    contents.get(window)?.off('did-navigate', refresh)
   }
   for (const { window } of fullAppWindows()) {
     watch(window)
