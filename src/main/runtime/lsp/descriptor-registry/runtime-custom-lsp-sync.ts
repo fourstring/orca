@@ -251,7 +251,16 @@ export function installRuntimeCustomLspSync(
       }
     }) ?? (() => {})
 
-  void state.syncAll()
+  // Skip no-op startup sync so empty runtimes do not fire deferred settings reads.
+  const hasInitialSyncWork =
+    peekLoadedRuntimeLspSupervisor(runtime) !== undefined ||
+    normalizeCustomLspServers(store.getSettings?.().customLspServers).length > 0 ||
+    (store.getRepos?.() ?? []).some((repo) => isLocalHostOwner(repo)) ||
+    (store.getFolderWorkspaces?.() ?? []).some((folder) => isLocalHostOwner(folder))
+
+  if (hasInitialSyncWork) {
+    void state.syncAll()
+  }
   return () => {
     unsubscribeSettings()
     syncStatesByRuntime.delete(runtime)
