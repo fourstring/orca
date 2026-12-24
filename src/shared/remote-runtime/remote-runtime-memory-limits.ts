@@ -103,7 +103,10 @@ export function serializeRemoteRuntimeRpcRequest(args: {
       orchestrationPeerRun: args.envelope?.orchestrationPeerRun,
       compatibilityInvocationId: args.envelope?.compatibilityInvocationId,
       orchestrationCompatibilityEvidence: args.envelope?.orchestrationCompatibilityEvidence,
-      ...(args.envelope?.executionHost ? { executionHost: args.envelope.executionHost } : {})
+      ...(args.envelope?.executionHost ? { executionHost: args.envelope.executionHost } : {}),
+      ...(args.envelope?.expectedRelayedRuntimeId
+        ? { expectedRelayedRuntimeId: args.envelope.expectedRelayedRuntimeId }
+        : {})
     },
     args.maxBytes
   )

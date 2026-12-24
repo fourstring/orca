@@ -47,6 +47,11 @@ export type PtyInventoryRefreshOptions = {
   supersedesPendingListings?: boolean
 }
 
+export type RuntimePtySettledWriteOptions = {
+  /** Re-verified after draining pending held window-move input, before handing bytes to the provider. */
+  beforeQueuedWrite?: () => void | Promise<void>
+}
+
 export type RuntimePtyController = {
   claimStablePaneCreate?(args: {
     worktreeId: string
@@ -176,7 +181,8 @@ export type RuntimePtyController = {
     ptyId: string,
     data: string,
     inputKind: TerminalInputKind,
-    encoding?: TerminalInputEncoding
+    encoding?: TerminalInputEncoding,
+    options?: RuntimePtySettledWriteOptions
   ): WriteSettlement | Promise<WriteSettlement>
   /** Attach existing local daemon output without creating, resizing or focusing; refuse uncertain, SSH-scoped or non-daemon sessions. */
   attach?(ptyId: string): Promise<boolean>

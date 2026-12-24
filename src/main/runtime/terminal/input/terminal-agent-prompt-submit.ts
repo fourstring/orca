@@ -4,10 +4,11 @@ import {
   assertAgentPromptRequestActive
 } from './agent-prompt-signals'
 import type { RuntimeAgentPromptWriteOptions } from './agent-prompt-write-options'
-import type {
-  RuntimeTerminalPromptDelivery,
-  RuntimeTerminalSend
-} from '../../../../shared/terminal/runtime/runtime-terminal-send-contract'
+import type { RuntimeTerminalSend } from '../../../../shared/terminal/runtime/runtime-terminal-send-contract'
+import {
+  toRuntimeTerminalPromptSend,
+  type TerminalAgentPromptWriteResult
+} from './terminal-agent-prompt-settlement'
 import type { AgentTransitionDetector } from '../../../agent-hooks/observations/agent-transition-detector'
 import { OrcaRuntimeWithWriteTerminalAgentPrompt } from './terminal-agent-prompt'
 import {
@@ -27,7 +28,7 @@ export abstract class OrcaRuntimeWithSubmitTerminalAgentPrompt extends OrcaRunti
     generation: number,
     pastePayload: string,
     options: RuntimeAgentPromptWriteOptions
-  ): Promise<{ submits: number; bytesWritten: number; prompt?: RuntimeTerminalPromptDelivery }> {
+  ): Promise<TerminalAgentPromptWriteResult> {
     const write = () =>
       super.writeTerminalAgentPrompt(handle, ptyId, generation, pastePayload, options)
     return this.refreshRestoredWait(handle, ptyId)?.then(write) ?? write()
@@ -87,12 +88,7 @@ export abstract class OrcaRuntimeWithSubmitTerminalAgentPrompt extends OrcaRunti
             })
           }
         )
-        return {
-          handle,
-          accepted: true,
-          bytesWritten: delivery.bytesWritten,
-          ...(delivery.prompt ? { prompt: delivery.prompt } : {})
-        }
+        return toRuntimeTerminalPromptSend(handle, delivery)
       } catch (error) {
         // A prompt that came back before the paste wrote nothing, so the hold resumes.
         if (!(error instanceof AgentPromptPermissionReturnedError)) {

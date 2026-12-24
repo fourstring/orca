@@ -8,6 +8,7 @@ import type {
   OrchestrationCompatibilitySshTerminal
 } from '../../orchestration/terminal-authority/orchestration-compatibility-authority'
 import { resolveRemotePaneTerminalHandle } from '../surface/remote-layout-subscription-pool'
+import type { RemotePaneHandleResolution } from '../surface/remote-pane-handles'
 import { randomUUID } from 'node:crypto'
 import type { RuntimeHeadlessTerminal } from '../records/runtime-terminal-state-records'
 
@@ -212,10 +213,25 @@ export abstract class OrcaRuntimeWithSerializeHeadlessTerminalBuffer extends Orc
     return { ptyId: leaf.ptyId }
   }
 
-  protected resolveRemotePaneTerminalHandle(ptyId: string) {
+  protected resolveRemotePaneTerminalHandle(ptyId: string): RemotePaneHandleResolution {
+    const pty = this.ptysById.get(ptyId)
+    // A fresh spawn saves its pane before registration supplies the handle exported to the shell.
+    if (
+      pty &&
+      this.pendingPtyRegistrationIncarnations.has(ptyId) &&
+      !this.handleByPtyId.has(ptyId)
+    ) {
+      const retained = this.handleByPtyIncarnation.get(ptyId)
+      if (
+        retained?.incarnationId !== pty.incarnationId ||
+        this.getLeavesForPty(ptyId).length === 0
+      ) {
+        return { kind: 'none' }
+      }
+    }
     return resolveRemotePaneTerminalHandle(
       {
-        pty: this.ptysById.get(ptyId),
+        pty,
         verdictStatus: this.getPtyLivenessVerdict(ptyId)?.status,
         issueHandle: (pty) => this.issuePtyHandle(pty),
         resolveLiveLeafPtyId: (handle) => this.resolveLiveLeafForHandle(handle)?.ptyId

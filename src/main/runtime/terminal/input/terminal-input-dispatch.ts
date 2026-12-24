@@ -2,12 +2,13 @@ import { agentPromptObservationSignal } from './agent-prompt-signals'
 import type { RuntimeTerminalWriteOptions } from './runtime-terminal-writer'
 import type { WriteSettlement } from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
 import type { RuntimeLeafRecord } from '../records/runtime-terminal-state-records'
-import type {
-  RuntimeTerminalPromptDelivery,
-  RuntimeTerminalSend
-} from '../../../../shared/terminal/runtime/runtime-terminal-send-contract'
+import type { RuntimeTerminalSend } from '../../../../shared/terminal/runtime/runtime-terminal-send-contract'
+import {
+  toRuntimeTerminalPromptSend,
+  type TerminalAgentPromptWriteResult
+} from './terminal-agent-prompt-settlement'
+import { assertTerminalInputAdmitted } from './terminal-input-admission'
 import { OrcaRuntimeWithRecoverTerminalPane } from '../recovery/recover-terminal-pane'
-import { wrapTerminalBracketedPasteText } from '../../../../shared/terminal/input/terminal-bracketed-paste-text'
 import { PROVEN_ABSENT_LEAF_PTY_TTL_MS } from './proven-absent-leaf-pty'
 import { pruneExpiredProvenAbsentLeafPtyVerdicts } from './proven-absent-leaf-pty-verdicts'
 import type { RuntimeAgentPromptWriteOptions } from './agent-prompt-write-options'
@@ -16,14 +17,35 @@ import {
   assertTerminalInputWithinLimitWithYield,
   buildTerminalSendPayload
 } from './terminal-send-payload'
-import {
-  agentPromptTakesLeadLine,
-  buildAgentPromptPasteBytes
-} from '../../../../shared/agent-launch/startup/agent-prompt-injection'
-import { writtenTerminalInputBytes } from '../../../../shared/terminal/input/terminal-binary-input'
-import { isShellInFront } from './terminal-command-paint-record'
+import * as incarnationGuard from './terminal-incarnation-guard'
 
 export abstract class OrcaRuntimeWithControllerKnowsPtyIsLive extends OrcaRuntimeWithRecoverTerminalPane {
+  assertExactLiveTerminalIncarnation(
+    handle: string,
+    expectedIncarnationId: string,
+    options?: incarnationGuard.TerminalIncarnationGuardOptions
+  ): string {
+    const leafAt = (t: string, l: string) => this.leaves.get(this.getLeafKey(t, l))
+    return incarnationGuard.verifyExactLiveTerminalIncarnation(
+      {
+        isSlept: (h) => Boolean(this.sleptAgentHandle(h)),
+        getLivePty: (h) => this.getLivePtyForHandle(h),
+        getLiveLeaf: (h) => this.getLiveLeafForHandle(h),
+        getLeaf: leafAt,
+        getPty: (id) => this.ptysById.get(id),
+        paneOfPty: (pty) => this.paneOfPty(pty),
+        isStopRequested: (id) => this.isPtyStopRequested(id),
+        surfaceTopology: {
+          graphSequence: this.graphSequence,
+          ptyIdHoldingPane: (t, l) => leafAt(t, l)?.ptyId
+        }
+      },
+      handle,
+      expectedIncarnationId,
+      options
+    )
+  }
+
   protected abstract writeTerminalAction(
     ptyId: string,
     action: { text?: string; enter?: boolean; interrupt?: boolean },
@@ -47,7 +69,7 @@ export abstract class OrcaRuntimeWithControllerKnowsPtyIsLive extends OrcaRuntim
     generation: number,
     pastePayload: string,
     options: RuntimeAgentPromptWriteOptions
-  ): Promise<{ submits: number; bytesWritten: number; prompt?: RuntimeTerminalPromptDelivery }>
+  ): Promise<TerminalAgentPromptWriteResult>
   /** The opt-in path (`onPermission: 'wait'`, `expectedBinding`), pinned to `ptyId`. */
   protected abstract submitTerminalAgentPrompt(
     handle: string,
@@ -136,12 +158,54 @@ export abstract class OrcaRuntimeWithControllerKnowsPtyIsLive extends OrcaRuntim
     )
   }
 
+  private writableIncarnationCheck(
+    handle: string,
+    expected: string
+  ): (expectedPtyId?: string) => string {
+    return (expectedPtyId) =>
+      this.assertExactLiveTerminalIncarnation(handle, expected, {
+        expectedPtyId,
+        requireWritable: true
+      })
+  }
+
+  private resolveUnfencedWritableTarget(handle: string): {
+    ptyId: string
+    checkLeafAbsence: boolean
+  } {
+    const pty = this.getLivePtyForHandle(handle)
+    if (pty) {
+      if (!pty.pty.connected) {
+        throw new Error('terminal_not_writable')
+      }
+      return { ptyId: pty.pty.ptyId, checkLeafAbsence: false }
+    }
+    const { leaf } = this.getLiveLeafForHandle(handle)
+    if (!leaf.writable || !leaf.ptyId) {
+      throw new Error('terminal_not_writable')
+    }
+    return { ptyId: leaf.ptyId, checkLeafAbsence: true }
+  }
+
   /** sendTerminal once plugin hooks decided (terminal-plugin-hooked-input.ts). */
   protected async sendTerminalAfterPluginHooks(
     handle: string,
     action: { text?: string; enter?: boolean; interrupt?: boolean },
     options: RuntimeTerminalWriteOptions
   ): Promise<RuntimeTerminalSend> {
+    if (options.expectedIncarnationId !== undefined) {
+      return incarnationGuard.sendFencedTerminalAfterPluginHooks({
+        handle,
+        action,
+        options,
+        assertTarget: this.writableIncarnationCheck(handle, options.expectedIncarnationId),
+        assertInputAdmitted: (id) => assertTerminalInputAdmitted(this, id, options.inputSource),
+        waitForReattach: (id, opts) => this.waitForPtyEndpointReattach(id, opts),
+        admitsSubmit: (id, act, opts) => this.launchComposerAdmitsSubmit(id, act, opts),
+        writeAction: (id, act, body, opts) => this.writeTerminalAction(id, act, body, opts),
+        getWriteHostPlatform: (id) => this.getPtyWriteHostPlatform(id)
+      })
+    }
     // An idle agent ignores a bare interrupt; a slept one is not woken for it, nor for a terminal's
     // query reply, which answers the stopped process and is refused as on a disconnected pane.
     const queryReply = options.inputKind === 'query-reply'
@@ -156,66 +220,28 @@ export abstract class OrcaRuntimeWithControllerKnowsPtyIsLive extends OrcaRuntim
     }
     // Before resolving the target: a terminal closed or replaced during the wait is then refused, not written.
     await this.waitForPtyEndpointReattach(this.handlePtyId(handle), options)
-    const pty = this.getLivePtyForHandle(handle)
-    if (pty) {
-      if (!pty.pty.connected) {
-        throw new Error('terminal_not_writable')
-      }
-      const payload = buildTerminalSendPayload(action)
-      if (payload === null) {
-        throw new Error('invalid_terminal_send')
-      }
-      await assertTerminalInputWithinLimitWithYield(action.text)
-      if (!(await this.launchComposerAdmitsSubmit(pty.pty.ptyId, action, options))) {
-        return { handle, accepted: false, bytesWritten: 0 }
-      }
-      const writeSettlement = await this.writeTerminalAction(
-        pty.pty.ptyId,
-        action,
-        payload,
-        options
-      )
-      return this.terminalSendResult(
-        handle,
-        pty.pty.ptyId,
-        payload,
-        options.encoding,
-        writeSettlement
-      )
-    }
-
-    const { leaf } = this.getLiveLeafForHandle(handle)
-    if (!leaf.writable || !leaf.ptyId) {
-      throw new Error('terminal_not_writable')
-    }
+    const { ptyId, checkLeafAbsence } = this.resolveUnfencedWritableTarget(handle)
     const payload = buildTerminalSendPayload(action)
     if (payload === null) {
       throw new Error('invalid_terminal_send')
     }
     await assertTerminalInputWithinLimitWithYield(action.text)
     // Graph writability can be stale and unknown-id writes no-op; refuse only controller-proven absence, permitting unknown restored-daemon liveness.
-    if (await this.isLeafPtyProvenAbsent(leaf.ptyId)) {
+    if (checkLeafAbsence && (await this.isLeafPtyProvenAbsent(ptyId))) {
       throw new Error('terminal_not_writable')
     }
-    if (!(await this.launchComposerAdmitsSubmit(leaf.ptyId, action, options))) {
+    if (!(await this.launchComposerAdmitsSubmit(ptyId, action, options))) {
       return { handle, accepted: false, bytesWritten: 0 }
     }
 
-    const writeSettlement = await this.writeTerminalAction(leaf.ptyId, action, payload, options)
-    return this.terminalSendResult(handle, leaf.ptyId, payload, options.encoding, writeSettlement)
-  }
-
-  private terminalSendResult(
-    handle: string,
-    ptyId: string,
-    payload: string,
-    encoding: RuntimeTerminalWriteOptions['encoding'],
-    writeSettlement: WriteSettlement | undefined
-  ): RuntimeTerminalSend {
-    const accepted = !writeSettlement || writeSettlement.outcome === 'accepted'
-    const hostPlatform = this.getPtyWriteHostPlatform(ptyId)
-    const bytesWritten = accepted ? writtenTerminalInputBytes(payload, encoding, hostPlatform) : 0
-    return { handle, accepted, ...(writeSettlement ? { writeSettlement } : {}), bytesWritten }
+    const writeSettlement = await this.writeTerminalAction(ptyId, action, payload, options)
+    return incarnationGuard.buildRuntimeTerminalSendResult(
+      handle,
+      payload,
+      options.encoding,
+      this.getPtyWriteHostPlatform(ptyId),
+      writeSettlement
+    )
   }
 
   private async launchComposerAdmitsSubmit(
@@ -243,50 +269,43 @@ export abstract class OrcaRuntimeWithControllerKnowsPtyIsLive extends OrcaRuntim
     options: RuntimeAgentPromptWriteOptions
   ): Promise<RuntimeTerminalSend> {
     // Why the consuming agent: the foreground process reads the bytes; launchAgent covers startup.
-    const payloadFor = (ptyId: string): string => {
-      // Why: a launch prompt replaced the desktop's draft paste, so it sends that paste's bytes.
-      if (options.inputKind === 'launch') {
-        return wrapTerminalBracketedPasteText(prompt)
-      }
-      const pty = this.ptysById.get(ptyId)
-      const agent =
-        pty?.foregroundAgent ??
-        pty?.launchAgent ??
-        (pty && !isShellInFront(pty) ? pty.launchCommandAgent : null)
-      return buildAgentPromptPasteBytes(
-        prompt,
-        agentPromptTakesLeadLine(agent) ? options.leadLine : undefined
-      )
-    }
+    const payloadFor = (ptyId: string): string =>
+      incarnationGuard.buildAgentPromptPayloadForPty(prompt, options, this.ptysById.get(ptyId))
     // A slept agent wakes first; with the switch, a saved pane main holds with no terminal starts first (once, shared).
     const signal = agentPromptObservationSignal(options)
+    if (options.expectedIncarnationId !== undefined) {
+      return incarnationGuard.sendFencedAgentPromptAfterPluginHooks({
+        handle,
+        prompt,
+        signal,
+        options,
+        optsIn: incarnationGuard.agentPromptWriteOptsIn(options),
+        payloadFor,
+        assertTarget: this.writableIncarnationCheck(handle, options.expectedIncarnationId),
+        waitForReattach: (id, opts) => this.waitForPtyEndpointReattach(id, opts),
+        getGeneration: (id) => this.getPtyLifecycleGeneration(id),
+        assertGeneration: (id, gen) => this.assertAgentPromptGeneration(id, gen),
+        submitOptIn: (id, body, opts) =>
+          this.submitTerminalAgentPrompt(handle, id, prompt, body, opts),
+        serialize: (id, gen, sig, run) => this.serializeAgentPromptSubmission(id, gen, sig, run),
+        writePrompt: (id, gen, body, opts) =>
+          this.writeTerminalAgentPrompt(handle, id, gen, body, opts)
+      })
+    }
     const starting = this.startRestoredHandlePane(handle, { signal })
     if (starting) {
       const target = await starting
       return { ...(await this.sendAgentPromptAfterPluginHooks(target, prompt, options)), handle }
     }
     await this.waitForPtyEndpointReattach(this.handlePtyId(handle), { signal })
-    const pty = this.getLivePtyForHandle(handle)
-    let ptyId: string
-    if (pty) {
-      if (!pty.pty.connected) {
-        throw new Error('terminal_not_writable')
-      }
-      ptyId = pty.pty.ptyId
-    } else {
-      const { leaf } = this.getLiveLeafForHandle(handle)
-      if (!leaf.writable || !leaf.ptyId) {
-        throw new Error('terminal_not_writable')
-      }
-      ptyId = leaf.ptyId
-    }
+    const { ptyId, checkLeafAbsence } = this.resolveUnfencedWritableTarget(handle)
     const payload = payloadFor(ptyId)
     await assertTerminalInputWithinLimitWithYield(payload)
     // Use the same absence gate as sendTerminal; unknown liveness still permits the prompt.
-    if (!pty && (await this.isLeafPtyProvenAbsent(ptyId))) {
+    if (checkLeafAbsence && (await this.isLeafPtyProvenAbsent(ptyId))) {
       throw new Error('terminal_not_writable')
     }
-    if (agentPromptWriteOptsIn(options)) {
+    if (incarnationGuard.agentPromptWriteOptsIn(options)) {
       return await this.submitTerminalAgentPrompt(handle, ptyId, prompt, payload, options)
     }
     const generation = this.getPtyLifecycleGeneration(ptyId)
@@ -303,15 +322,6 @@ export abstract class OrcaRuntimeWithControllerKnowsPtyIsLive extends OrcaRuntim
         })
       }
     )
-    return {
-      handle,
-      accepted: true,
-      bytesWritten: delivery.bytesWritten,
-      ...(delivery.prompt ? { prompt: delivery.prompt } : {})
-    }
+    return toRuntimeTerminalPromptSend(handle, delivery)
   }
-}
-
-function agentPromptWriteOptsIn(options: RuntimeAgentPromptWriteOptions): boolean {
-  return options.onPermission === 'wait' || options.expectedBinding !== undefined
 }

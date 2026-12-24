@@ -1,8 +1,46 @@
 import { RELAYED_WSL_WAKE_BUDGET_MS } from '../../../../shared/remote-runtime/relay/relayed-wsl-wake-budget'
+import { RUNTIME_CLIENT_RELAY_RUNTIME_CAPABILITY } from '../../../../shared/remote-runtime/relay/mobile-desktop-relay-contract'
 import { RemoteRuntimeClientError } from '../../../../shared/remote-runtime/remote-runtime-client-error'
 import type { RuntimeRpcResponse } from '../../../../shared/remote-runtime/rpc/runtime-rpc-envelope'
 import { englishTranslate } from '../../../../shared/i18n/english-translate'
 import { getRuntimeDesktopSurface } from '../../../runtime/construction/runtime-desktop-surface'
+import { getRuntimeEnvironmentStatusSnapshot } from '../connections/runtime-environment-request-connections'
+import { isRuntimeEnvironmentManuallyDisconnected } from '../connectivity/runtime-environment-manual-disconnect'
+
+export function checkRelayedWslMachineRefusal(
+  pairedEnvironmentId: string
+): { code: string; message: string } | null {
+  if (isRuntimeEnvironmentManuallyDisconnected(pairedEnvironmentId)) {
+    const translate = getRuntimeDesktopSurface().translateNotification ?? englishTranslate
+    return {
+      code: 'runtime_manually_disconnected',
+      message: translate(
+        'relayedWsl.errors.computerDisconnected',
+        'The computer this WSL host runs on is disconnected.'
+      )
+    }
+  }
+  const snapshot = getRuntimeEnvironmentStatusSnapshot(pairedEnvironmentId)
+  const verified = snapshot?.verification === 'verified' && !snapshot.retired
+  const relays =
+    snapshot?.status?.capabilities?.includes(RUNTIME_CLIENT_RELAY_RUNTIME_CAPABILITY) === true
+  if (verified && relays) {
+    return null
+  }
+  const translate = getRuntimeDesktopSurface().translateNotification ?? englishTranslate
+  return {
+    code: 'remote_runtime_unavailable',
+    message: verified
+      ? translate(
+          'relayedWsl.errors.computerNeedsUpdate',
+          'The computer this WSL host runs on needs an Orca update to open it from here.'
+        )
+      : translate(
+          'relayedWsl.errors.computerNotConnected',
+          'The computer this WSL host runs on isn\u2019t connected. Reconnect to it, then try again.'
+        )
+  }
+}
 
 /**
  * A call's budgets: a person's call waits through a wake of the host, whatever this desktop last

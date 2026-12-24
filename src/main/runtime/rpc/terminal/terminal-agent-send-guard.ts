@@ -6,6 +6,7 @@ const AGENT_STATUS_RECHECK_TIMEOUT_MS = 1_050
 type AssertTerminalAgentSendableOptions = {
   runtime: OrcaRuntimeService
   handle: string
+  expectedIncarnationId?: string
   assertWritable: () => void
 }
 
@@ -13,11 +14,15 @@ export async function assertTerminalAgentSendable(
   options: AssertTerminalAgentSendableOptions
 ): Promise<void> {
   const deadline = Date.now() + AGENT_STATUS_RECHECK_TIMEOUT_MS
+  const statusOptions =
+    options.expectedIncarnationId !== undefined
+      ? { expectedIncarnationId: options.expectedIncarnationId }
+      : undefined
   while (true) {
     options.assertWritable()
     let agentStatus
     try {
-      agentStatus = await options.runtime.getTerminalAgentStatus(options.handle)
+      agentStatus = await options.runtime.getTerminalAgentStatus(options.handle, statusOptions)
     } catch (error) {
       if (isTerminalAgentStatusNotWritable(error)) {
         throw new Error('terminal_guard_not_writable')
@@ -32,6 +37,7 @@ export async function assertTerminalAgentSendable(
       if (await options.runtime.isTerminalAgentApprovalUnseen(options.handle)) {
         throw new Error('terminal_guard_approval_unseen')
       }
+      options.assertWritable()
       return
     }
     const remainingMs = deadline - Date.now()

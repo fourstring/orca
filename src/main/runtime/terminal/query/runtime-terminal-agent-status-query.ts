@@ -32,6 +32,11 @@ export type RuntimeTerminalAgentStatusSnapshot = {
   titleStatusIsLive: boolean
 }
 
+export type TerminalAgentStatusQueryOptions = {
+  expectedIncarnationId?: string
+  assertPtyIncarnation?: (ptyId: string) => void
+}
+
 type Dependencies = {
   getController(): RuntimePtyController | null
   getLivePty(handle: string): { pty: RuntimePtyWorktreeRecord } | null
@@ -58,24 +63,36 @@ export class RuntimeTerminalAgentStatusQuery {
 
   constructor(private readonly deps: Dependencies) {}
 
-  async getStatus(handle: string): Promise<RuntimeTerminalAgentStatus> {
-    const existing = this.inFlight.get(handle)
+  async getStatus(
+    handle: string,
+    options?: TerminalAgentStatusQueryOptions
+  ): Promise<RuntimeTerminalAgentStatus> {
+    const key =
+      options?.expectedIncarnationId !== undefined
+        ? `${handle}\0${options.expectedIncarnationId}`
+        : handle
+    const existing = this.inFlight.get(key)
     if (existing) {
       return existing
     }
-    const request = this.readStatus(handle)
-    this.inFlight.set(handle, request)
+    const request = this.readStatus(handle, options)
+    this.inFlight.set(key, request)
     try {
       return await request
     } finally {
-      if (this.inFlight.get(handle) === request) {
-        this.inFlight.delete(handle)
+      if (this.inFlight.get(key) === request) {
+        this.inFlight.delete(key)
       }
     }
   }
 
-  private async readStatus(handle: string): Promise<RuntimeTerminalAgentStatus> {
+  private async readStatus(
+    handle: string,
+    options?: TerminalAgentStatusQueryOptions
+  ): Promise<RuntimeTerminalAgentStatus> {
+    const assertPtyIncarnation = options?.assertPtyIncarnation
     const ptyId = this.getPtyId(handle)
+    assertPtyIncarnation?.(ptyId)
     // Use display state: stale-spinner clearing leaves foreground evidence to identify agents that exited behind it.
     const clear = this.deps.getTitleDisplayClear(ptyId)
     const terminal = this.getSnapshot(handle, ptyId, clear)
@@ -98,6 +115,7 @@ export class RuntimeTerminalAgentStatusQuery {
       lifecycle?.status && lifecycle.status !== 'permission' ? lifecycle.updatedAt : -1
     )
     if (terminal.titleStatus === 'permission' && terminal.titleStatusIsLive) {
+      this.assertTerminalAgentStatusPtyBinding(handle, ptyId, assertPtyIncarnation)
       return { handle, isRunningAgent: true, status: 'permission' }
     }
     if (
@@ -106,14 +124,15 @@ export class RuntimeTerminalAgentStatusQuery {
       (blockedByWaitText === 'agent-approval-prompt' ||
         (newestPermissionAt >= 0 && newestPermissionAt >= newestClearAt))
     ) {
+      this.assertTerminalAgentStatusPtyBinding(handle, ptyId, assertPtyIncarnation)
       return { handle, isRunningAgent: true, status: 'permission' }
     }
     if (explicitStatus) {
       // Fresh hooks supersede lingering permission titles, but current shell/management proves release.
       const isRunningAgent =
         !terminalTitleBlocksExplicitAgentStatus(terminal.title) &&
-        !(await this.terminalHasShellForegroundProcess(handle, ptyId))
-      this.assertTerminalAgentStatusPtyBinding(handle, ptyId)
+        !(await this.terminalHasShellForegroundProcess(handle, ptyId, assertPtyIncarnation))
+      this.assertTerminalAgentStatusPtyBinding(handle, ptyId, assertPtyIncarnation)
       return {
         handle,
         isRunningAgent,
@@ -127,18 +146,19 @@ export class RuntimeTerminalAgentStatusQuery {
         isQuarterCircleSpinnerOnlyAgentTitle(terminal.title)
       ) {
         const isRunningAgent = await this.deps.isRunning(handle)
-        this.assertTerminalAgentStatusPtyBinding(handle, ptyId)
+        this.assertTerminalAgentStatusPtyBinding(handle, ptyId, assertPtyIncarnation)
         return {
           handle,
           isRunningAgent,
           status: isRunningAgent ? terminal.titleStatus : null
         }
       }
+      this.assertTerminalAgentStatusPtyBinding(handle, ptyId, assertPtyIncarnation)
       return { handle, isRunningAgent: true, status: terminal.titleStatus }
     }
 
     const isRunningAgent = await this.deps.isRunning(handle)
-    this.assertTerminalAgentStatusPtyBinding(handle, ptyId)
+    this.assertTerminalAgentStatusPtyBinding(handle, ptyId, assertPtyIncarnation)
     return { handle, isRunningAgent, status: null }
   }
 
@@ -160,8 +180,13 @@ export class RuntimeTerminalAgentStatusQuery {
     return leaf.ptyId
   }
 
-  private assertTerminalAgentStatusPtyBinding(handle: string, expectedPtyId: string): void {
+  private assertTerminalAgentStatusPtyBinding(
+    handle: string,
+    expectedPtyId: string,
+    assertPtyIncarnation?: (ptyId: string) => void
+  ): void {
     if (this.getPtyId(handle) === expectedPtyId) {
+      assertPtyIncarnation?.(expectedPtyId)
       return
     }
     // Delayed process evidence belongs to the original PTY; retain stale-handle refusal semantics.
@@ -242,7 +267,11 @@ export class RuntimeTerminalAgentStatusQuery {
     return this.deps.readScreenClearingBlockedTail(ptyId) ?? tailText
   }
 
-  private async terminalHasShellForegroundProcess(handle: string, ptyId: string): Promise<boolean> {
+  private async terminalHasShellForegroundProcess(
+    handle: string,
+    ptyId: string,
+    assertPtyIncarnation?: (ptyId: string) => void
+  ): Promise<boolean> {
     const controller = this.deps.getController()
     if (!controller) {
       return false
@@ -251,10 +280,10 @@ export class RuntimeTerminalAgentStatusQuery {
     try {
       foregroundProcess = await controller.getForegroundProcess(ptyId)
     } catch {
-      this.assertTerminalAgentStatusPtyBinding(handle, ptyId)
+      this.assertTerminalAgentStatusPtyBinding(handle, ptyId, assertPtyIncarnation)
       return false
     }
-    this.assertTerminalAgentStatusPtyBinding(handle, ptyId)
+    this.assertTerminalAgentStatusPtyBinding(handle, ptyId, assertPtyIncarnation)
     if (!foregroundProcess || !isShellProcess(foregroundProcess)) {
       return false
     }
@@ -266,10 +295,10 @@ export class RuntimeTerminalAgentStatusQuery {
     try {
       confirmedProcess = await confirmationController.confirmForegroundProcess(ptyId)
     } catch {
-      this.assertTerminalAgentStatusPtyBinding(handle, ptyId)
+      this.assertTerminalAgentStatusPtyBinding(handle, ptyId, assertPtyIncarnation)
       return true
     }
-    this.assertTerminalAgentStatusPtyBinding(handle, ptyId)
+    this.assertTerminalAgentStatusPtyBinding(handle, ptyId, assertPtyIncarnation)
     // Why: hook identity is generic; strong provider evidence only needs to
     // prove that some recognized agent still owns this exact PTY.
     return recognizeAgentProcess(confirmedProcess) === null

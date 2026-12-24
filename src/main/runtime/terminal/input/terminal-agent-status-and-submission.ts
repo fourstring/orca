@@ -17,7 +17,22 @@ import type { AgentStatus } from '../../../../shared/agent-status/title/agent-ti
 export abstract class OrcaRuntimeWithTerminalAgentStatus extends OrcaRuntimeWithPluginHookedTerminalInput {
   protected abstract getPaneKeyForTerminalHandle(handle: string): string | null
 
-  async getTerminalAgentStatus(handle: string): Promise<RuntimeTerminalAgentStatus> {
+  async getTerminalAgentStatus(
+    handle: string,
+    options?: { expectedIncarnationId?: string }
+  ): Promise<RuntimeTerminalAgentStatus> {
+    const expected = options?.expectedIncarnationId
+    if (expected !== undefined) {
+      const check = (expectedPtyId?: string): string =>
+        this.assertExactLiveTerminalIncarnation(handle, expected, { expectedPtyId })
+      const ptyId = check()
+      await this.refreshRestoredWait(handle, ptyId)
+      check(ptyId)
+      return this.terminalAgentStatus.getStatus(handle, {
+        expectedIncarnationId: expected,
+        assertPtyIncarnation: check
+      })
+    }
     // A restored permission wait reads its screen first, so a dialog answered after the restart lifts it (#35962).
     await this.refreshRestoredWait(handle, this.getTerminalAgentStatusPtyId(handle))
     return this.terminalAgentStatus.getStatus(handle)

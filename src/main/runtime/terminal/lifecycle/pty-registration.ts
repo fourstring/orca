@@ -196,14 +196,16 @@ export abstract class OrcaRuntimeWithRegisterPty extends OrcaRuntimeWithDaemonLa
       const { launchNote } = binding.reattach
       this.recordReattachedLaunch(pty, binding.incarnationId, launchNote, reattachedAgent)
     }
-    const pendingIncarnation = this.pendingPtyRegistrationIncarnations.get(ptyId)?.incarnationId
+    const pending = this.pendingPtyRegistrationIncarnations.get(ptyId)
     if (
-      pendingIncarnation === null ||
-      pendingIncarnation === undefined ||
-      binding?.incarnationId === undefined ||
-      pendingIncarnation === binding.incarnationId
+      pending &&
+      (pending.incarnationId === null ||
+        binding?.incarnationId === undefined ||
+        pending.incarnationId === binding.incarnationId)
     ) {
       this.pendingPtyRegistrationIncarnations.delete(ptyId)
+      // Registration alone can make a bound pane attachable without another layout write.
+      this.terminalIdentity.handleTouches.touchPty(ptyId)
     }
     if (pendingReplacement !== undefined) {
       const currentFence = this.pendingPtyHandleReplacementFences.get(ptyId)

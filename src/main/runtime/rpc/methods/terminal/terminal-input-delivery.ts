@@ -3,8 +3,10 @@ import {
   TerminalInputPausedError,
   type TerminalInputSource
 } from '../../../terminal/input/terminal-input-admission'
+import { isTerminalIncarnationRefusalError } from '../../../terminal/input/terminal-incarnation-guard'
 import type { RpcCallerIdentity } from '../../callers/rpc-caller-identity'
 import { InvalidArgumentError } from '../../core'
+import { assertTerminalAgentSendable } from '../../terminal/terminal-agent-send-guard'
 import { isTerminalQueryReply } from '../../../../../shared/terminal/protocol/queries/terminal-query-reply'
 import type { RuntimeTerminalSend } from '../../../../../shared/terminal/runtime/runtime-terminal-send-contract'
 import type { OrcaRuntimeService } from '../../../orca-runtime'
@@ -224,12 +226,96 @@ export function isTerminalSendGuardNotWritable(error: unknown): boolean {
   return message.includes('terminal_guard_not_writable')
 }
 
+export function isTerminalSendFencedZeroWriteRefusal(
+  error: unknown,
+  expectedIncarnationId: string | undefined
+): boolean {
+  return expectedIncarnationId !== undefined && isTerminalIncarnationRefusalError(error)
+}
+
+export function createTerminalSendPreconditionGuard(
+  runtime: OrcaRuntimeService,
+  handle: string,
+  expectedIncarnationId: string | undefined
+): (ptyId?: string) => Promise<void> {
+  return async (ptyId?: string): Promise<void> => {
+    await assertTerminalAgentSendable({
+      runtime,
+      handle,
+      expectedIncarnationId,
+      assertWritable: () => {
+        assertTerminalSendExactPtyBinding(runtime, handle, ptyId, expectedIncarnationId)
+      }
+    })
+  }
+}
+
+export function resolveTerminalSendRefusal(
+  handle: string,
+  error: unknown,
+  options: { expectedIncarnationId?: string; allowInputPaused?: boolean } = {}
+): { send: RuntimeTerminalSend } | null {
+  const refusedReason = getTerminalSendGuardRefusedReason(error)
+  if (refusedReason) {
+    return { send: { handle, accepted: false, bytesWritten: 0, refusedReason } }
+  }
+  if (
+    (options.allowInputPaused && error instanceof TerminalInputPausedError) ||
+    isTerminalSendGuardNotWritable(error) ||
+    isTerminalSendFencedZeroWriteRefusal(error, options.expectedIncarnationId)
+  ) {
+    return { send: { handle, accepted: false, bytesWritten: 0 } }
+  }
+  return null
+}
+
+export async function prepareTerminalSendTargetLeaf(
+  runtime: OrcaRuntimeService,
+  params: {
+    terminal: string
+    expectedIncarnationId?: string
+    inputKind?: string
+    text?: string
+    enter?: unknown
+  },
+  signal: AbortSignal | undefined
+): Promise<{ ok: true; leaf: { ptyId: string | null } | null } | { ok: false }> {
+  if (params.expectedIncarnationId !== undefined) {
+    try {
+      const ptyId = runtime.assertExactLiveTerminalIncarnation(
+        params.terminal,
+        params.expectedIncarnationId,
+        { requireWritable: true }
+      )
+      return { ok: true, leaf: { ptyId } }
+    } catch (error) {
+      if (isTerminalIncarnationRefusalError(error)) {
+        return { ok: false }
+      }
+      throw error
+    }
+  }
+  // A slept agent resumes in place first, so every check below reads its woken process.
+  if (params.inputKind !== 'query-reply' && (params.text || params.enter)) {
+    await runtime.wakeSleptAgentHandle(params.terminal, { signal })
+  }
+  return { ok: true, leaf: runtime.resolveLiveLeafForHandle(params.terminal) }
+}
+
 export function assertTerminalSendExactPtyBinding(
   runtime: OrcaRuntimeService,
   handle: string,
-  expectedPtyId: string | undefined
+  expectedPtyId: string | undefined,
+  expectedIncarnationId?: string
 ): void {
   try {
+    if (expectedIncarnationId !== undefined) {
+      runtime.assertExactLiveTerminalIncarnation(handle, expectedIncarnationId, {
+        expectedPtyId,
+        requireWritable: true
+      })
+      return
+    }
     if (expectedPtyId && runtime.resolveLiveLeafForHandle(handle)?.ptyId === expectedPtyId) {
       return
     }

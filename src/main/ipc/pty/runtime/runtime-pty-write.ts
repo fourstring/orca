@@ -52,14 +52,22 @@ export function writePtyFromRuntimeController(
   ptyId: string,
   data: string,
   inputKind: TerminalInputKind,
-  options: { waitForSettlement: true; encoding?: TerminalInputEncoding }
+  options: {
+    waitForSettlement: true
+    encoding?: TerminalInputEncoding
+    beforeQueuedWrite?: () => void | Promise<void>
+  }
 ): WriteSettlement | Promise<WriteSettlement>
 export function writePtyFromRuntimeController(
   deps: RuntimeWriteDeps,
   ptyId: string,
   data: string,
   inputKind: TerminalInputKind,
-  options?: { waitForSettlement?: true; encoding?: TerminalInputEncoding }
+  options?: {
+    waitForSettlement?: true
+    encoding?: TerminalInputEncoding
+    beforeQueuedWrite?: () => void | Promise<void>
+  }
 ): boolean | WriteSettlement | Promise<WriteSettlement> {
   const encodingArg = optionalLatin1Arg(options?.encoding)
   const observeAcceptedInput = (): void => {
@@ -88,7 +96,9 @@ export function writePtyFromRuntimeController(
         }
         return settlement
       }
-      return isSettledWrite(result) ? observe(result) : result.then(observe)
+      return isSettledWrite(result)
+        ? observe(result)
+        : result.then(observe, () => writeUnverifiable('provider_threw_after_handoff', true))
     } catch {
       // A synchronous throw cannot prove the transport took nothing.
       return writeUnverifiable('provider_threw_after_handoff', true)
@@ -117,9 +127,25 @@ export function writePtyFromRuntimeController(
   const heldMap = deps.pendingHeldInputWriteByPty
   const heldTail = heldMap?.get(ptyId)
   if (options?.waitForSettlement) {
-    return heldMap && heldTail
-      ? chainBehindHeldInput(heldMap, ptyId, heldTail, executeSettled)
-      : executeSettled()
+    if (!heldMap || !heldTail) {
+      return executeSettled()
+    }
+    const { beforeQueuedWrite } = options
+    return chainBehindHeldInput(
+      heldMap,
+      ptyId,
+      heldTail,
+      beforeQueuedWrite
+        ? async () => {
+            try {
+              await beforeQueuedWrite()
+            } catch {
+              return writeRefused('provider_refused_write')
+            }
+            return executeSettled()
+          }
+        : executeSettled
+    )
   }
   if (heldMap && heldTail) {
     try {

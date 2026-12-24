@@ -1,21 +1,17 @@
-import {
-  isTerminalInputPaused,
-  TerminalInputPausedError
-} from '../../../terminal/input/terminal-input-admission'
+import { isTerminalInputPaused } from '../../../terminal/input/terminal-input-admission'
 import { assertLegacyAiVaultResumeCommandAllowed } from '../../../../ai-vault/structured-sessions/structured-session-ownership'
 import { defineMethod } from '../../core'
 import { isUntypedTerminalInput } from '../../../../../shared/terminal/input/terminal-untyped-input'
-import { assertTerminalAgentSendable } from '../../terminal/terminal-agent-send-guard'
 import { TerminalSend } from '../../../../../shared/rpc-contract/terminal/terminal-unary-params'
 import type { RuntimeTerminalSend } from '../../../../../shared/terminal/runtime/runtime-terminal-send-contract'
 import {
-  assertTerminalSendExactPtyBinding,
   canonicalMobileViewportClient,
   commitMobileInputFloorClaim,
-  getTerminalSendGuardRefusedReason,
-  terminalInputSourceForClient,
-  isTerminalSendGuardNotWritable,
+  createTerminalSendPreconditionGuard,
+  prepareTerminalSendTargetLeaf,
   resolveMobileFloorClientId,
+  resolveTerminalSendRefusal,
+  terminalInputSourceForClient,
   validateMobileQueryReplyClientId,
   type MobileInputFloorClaimHolder
 } from './terminal-input-delivery'
@@ -28,6 +24,10 @@ import {
   ensureUnsupportedTerminalPromptReceipt,
   observeReplayedTerminalPrompt
 } from './terminal-prompt-receipt'
+import {
+  attachFencedUnsupportedTerminalPromptReceipt,
+  readFencedTerminalPromptBinding
+} from '../../../terminal/input/terminal-agent-prompt-settlement'
 import { observeQuestionAnswerSend } from './terminal-send-question-answered'
 import {
   TERMINAL_INPUT_SESSION_METHOD,
@@ -35,13 +35,8 @@ import {
 } from './terminal-send-input-sequence'
 
 // Every refused send reports the same zero-byte result, with the guard's reason when it has one.
-function refusedSend(
-  handle: string,
-  refusedReason?: NonNullable<ReturnType<typeof getTerminalSendGuardRefusedReason>>
-) {
-  return {
-    send: { handle, accepted: false, bytesWritten: 0, ...(refusedReason ? { refusedReason } : {}) }
-  }
+function refusedSend(handle: string) {
+  return { send: { handle, accepted: false, bytesWritten: 0 } }
 }
 
 export const TERMINAL_SEND_METHODS = [
@@ -97,12 +92,13 @@ export const TERMINAL_SEND_METHODS = [
         if (isGuardedCombinedTerminalSend(params)) {
           return refusedSend(params.terminal)
         }
-        // A slept agent resumes in place first, so every check below reads its woken process.
-        if (params.inputKind !== 'query-reply' && (params.text || params.enter)) {
-          await runtime.wakeSleptAgentHandle(params.terminal, { signal })
-        }
         // Reject stale handles before evaluating driver/lock state on the wrong PTY (#7718).
-        const leaf = runtime.resolveLiveLeafForHandle(params.terminal)
+        const targetLeaf = await prepareTerminalSendTargetLeaf(runtime, params, signal)
+        if (!targetLeaf.ok) {
+          return refusedSend(params.terminal)
+        }
+        const { leaf } = targetLeaf
+        const { expectedIncarnationId } = params
         const driver = leaf?.ptyId ? runtime.getDriver(leaf.ptyId) : null
         if (
           queryReplyClientId &&
@@ -147,28 +143,17 @@ export const TERMINAL_SEND_METHODS = [
         // Recheck permission and agent presence immediately before PTY acceptance.
         const assertSendPreconditions =
           params.requireAgentStatus === 'sendable'
-            ? async (ptyId?: string): Promise<void> => {
-                await assertTerminalAgentSendable({
-                  runtime,
-                  handle: params.terminal,
-                  assertWritable: () => {
-                    assertTerminalSendExactPtyBinding(runtime, params.terminal, ptyId)
-                  }
-                })
-              }
+            ? createTerminalSendPreconditionGuard(runtime, params.terminal, expectedIncarnationId)
             : undefined
-        if (params.requireAgentStatus === 'sendable') {
+        if (assertSendPreconditions) {
           try {
-            await assertSendPreconditions?.(leaf?.ptyId ?? undefined)
+            await assertSendPreconditions(leaf?.ptyId ?? undefined)
           } catch (error) {
-            if (isTerminalSendGuardNotWritable(error)) {
-              return refusedSend(params.terminal)
+            const refused = resolveTerminalSendRefusal(params.terminal, error)
+            if (refused) {
+              return refused
             }
-            const refusedReason = getTerminalSendGuardRefusedReason(error)
-            if (!refusedReason) {
-              throw error
-            }
-            return refusedSend(params.terminal, refusedReason)
+            throw error
           }
         }
         const { requireStartupDialog } = params
@@ -219,11 +204,26 @@ export const TERMINAL_SEND_METHODS = [
         const answered = observeQuestionAnswerSend(params, runtime)
         let result
         let acceptedPromptCheckpoint: { send: RuntimeTerminalSend } | undefined
+        const incarnation =
+          expectedIncarnationId !== undefined ? { expectedIncarnationId } : undefined
+        const requireWriteSettlement =
+          params.requireWriteSettlement === true ||
+          params.inputSequence !== undefined ||
+          expectedIncarnationId !== undefined
+        const preWritePromptBinding =
+          !useSettledAgentPrompt &&
+          orchestrationMutation &&
+          params.agentPrompt === true &&
+          expectedIncarnationId !== undefined
+            ? readFencedTerminalPromptBinding(runtime, params.terminal, expectedIncarnationId)
+            : null
         try {
           result = useSettledAgentPrompt
             ? await runtime.sendTerminalAgentPrompt(params.terminal, params.text!, {
                 inputKind: 'driving',
                 inputSource,
+                ...incarnation,
+                ...(requireWriteSettlement ? { requireWriteSettlement: true as const } : {}),
                 beforeWrite,
                 observationSignal: signal,
                 ...(orchestrationMutation
@@ -248,12 +248,11 @@ export const TERMINAL_SEND_METHODS = [
                 {
                   beforeWrite,
                   inputSource,
+                  ...incarnation,
                   signal,
                   // Why: a wire write carries no provenance beyond a client's own query reply.
                   inputKind: params.inputKind === 'query-reply' ? 'query-reply' : 'driving',
-                  ...(params.requireWriteSettlement || params.inputSequence
-                    ? { requireWriteSettlement: true as const }
-                    : {}),
+                  ...(requireWriteSettlement ? { requireWriteSettlement: true as const } : {}),
                   ...(params.enter === true ? { waitForLaunchComposer: true as const } : {}),
                   ...(reserveWrite ? { reserveWrite } : {}),
                   ...(params.inputKind !== 'query-reply' && mobileFloorClientId
@@ -266,12 +265,12 @@ export const TERMINAL_SEND_METHODS = [
           if (acceptedPromptCheckpoint) {
             return acceptedPromptCheckpoint
           }
-          const refusedReason = getTerminalSendGuardRefusedReason(error)
-          if (refusedReason) {
-            return refusedSend(params.terminal, refusedReason)
-          }
-          if (error instanceof TerminalInputPausedError || isTerminalSendGuardNotWritable(error)) {
-            return refusedSend(params.terminal)
+          const refused = resolveTerminalSendRefusal(params.terminal, error, {
+            expectedIncarnationId,
+            allowInputPaused: true
+          })
+          if (refused) {
+            return refused
           }
           throw error
         }
@@ -287,11 +286,14 @@ export const TERMINAL_SEND_METHODS = [
           runtime.notifyNativeChatLaunchDraftResolved(params.terminal, params.resolvedLaunchDraft)
         }
         if (orchestrationMutation && params.agentPrompt === true && !result.prompt) {
-          result = ensureUnsupportedTerminalPromptReceipt(
+          result = attachFencedUnsupportedTerminalPromptReceipt(
             runtime,
             params.terminal,
             orchestrationMutation.requestId,
-            result
+            result,
+            expectedIncarnationId,
+            preWritePromptBinding,
+            ensureUnsupportedTerminalPromptReceipt
           )
         }
         // Deliberate mobile input claims its driver floor; clientless sends use the current mobile driver.

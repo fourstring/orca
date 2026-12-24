@@ -25,6 +25,7 @@ import {
   type MobileDesktopRelayHosts
 } from './mobile-desktop-relay-hosts'
 import { RelayedBinaryLanes } from './relayed-binary-lanes'
+import type { RelayedForwardRequest } from './relayed-request-preflight'
 import {
   declareRelayedPhoneCapabilities,
   rewriteRelayedPhoneRequest,
@@ -84,7 +85,7 @@ export class MobileDesktopRelay {
   async forward(
     phone: RelayedPhone,
     environmentId: string,
-    request: { id: string; method: string; binaryChannel?: unknown; idlePassive?: unknown },
+    request: RelayedForwardRequest,
     frame: string
   ): Promise<void> {
     const refusal = this.binaryLanes.refusal(phone, request)

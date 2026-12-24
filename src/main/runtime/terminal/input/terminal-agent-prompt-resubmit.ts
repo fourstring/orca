@@ -1,7 +1,6 @@
 import { OrcaRuntimeWithTitlelessPaneAgentIdentity } from '../wait/titleless-pane-agent-identity'
 import type { RuntimeAgentPromptWriteOptions } from './agent-prompt-write-options'
 import {
-  AGENT_PROMPT_SUBMIT,
   isHeldAgentPromptDraft,
   openCodeCollapsesPaste
 } from '../../../../shared/agent-launch/startup/agent-prompt-injection'
@@ -18,6 +17,7 @@ import {
   verifyDeferredPointerOnProviderScreen,
   type DeferredPointerComposerState
 } from './agent-composer-draft-reader'
+import { writeAgentPromptResubmitEnter } from './terminal-agent-prompt-settlement'
 
 /** How often a held prompt is re-read when the agent sets no blind-retry delay. */
 const HELD_PROMPT_RECHECK_MS = 1000
@@ -240,7 +240,11 @@ export abstract class OrcaRuntimeWithResubmitHeldAgentPrompt extends OrcaRuntime
           return resubmits
         }
         held.assertWritable?.()
-        if (!this.ptyController?.write(ptyId, AGENT_PROMPT_SUBMIT, options.inputKind)) {
+        const wrote = writeAgentPromptResubmitEnter(this.ptyController, ptyId, options, () => {
+          this.assertAgentPromptGeneration(ptyId, generation)
+          held.assertWritable?.()
+        })
+        if (!(typeof wrote === 'boolean' ? wrote : await wrote)) {
           return resubmits
         }
         resubmits += 1

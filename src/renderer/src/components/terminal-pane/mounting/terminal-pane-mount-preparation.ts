@@ -19,7 +19,7 @@ import {
   terminalUrlOpenHintOptionsFor
 } from '../links/terminal-link-open-hints'
 import type { LinkHandlerDeps } from '../links/files/terminal-link-handlers'
-import type { TerminalPathExistsCache } from '../links/files/terminal-path-exists-cache'
+import { resetSharedTerminalPathExistsCache } from '../links/files/terminal-path-exists-cache'
 import type { TerminalLinkActionContext } from '../links/terminal-link-action-request'
 
 import type { PtyConnectionDeps } from '../pty-connection/pty-connection-deps'
@@ -153,7 +153,7 @@ export function prepareTerminalPaneMount(
       sourceOwner: getHttpLinkSourceOwnerForPane(paneId)
     }
   }
-  const pathExistsCache: TerminalPathExistsCache = new Map()
+  const pathExistsCache = resetSharedTerminalPathExistsCache(paneTransports)
   const linkDeps: LinkHandlerDeps = {
     worktreeId: deps.worktreeId,
     worktreePath,

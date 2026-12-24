@@ -185,7 +185,12 @@ export const TERMINAL_QUERY_METHODS = [
     share: 'not-shared',
     params: TerminalHandle,
     handler: async (params, { runtime }) => ({
-      agentStatus: await runtime.getTerminalAgentStatus(params.terminal)
+      agentStatus: await runtime.getTerminalAgentStatus(
+        params.terminal,
+        params.expectedIncarnationId !== undefined
+          ? { expectedIncarnationId: params.expectedIncarnationId }
+          : undefined
+      )
     })
   }),
   defineLayoutWriteMethod({

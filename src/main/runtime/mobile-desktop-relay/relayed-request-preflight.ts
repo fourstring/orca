@@ -10,15 +10,27 @@ import { failure, relayedClientAudience, type RelayLink } from './mobile-desktop
 import { verifyRelayedAntigravityGeneration } from './relay-antigravity-generation'
 import type { PendingRelayedGeneration } from './relay-generation-cancellation'
 import { verifyRelayedGitHubAuthority } from './relay-github-authority'
+import {
+  RelayedTerminalRuntimeError,
+  verifyRelayedTerminalRuntime
+} from './relay-terminal-runtime-guard'
 import { createRelayedBrowserTab } from './relayed-browser-tab-create'
 import { relayedSourceControlGenerationOperation } from './relayed-phone-frames'
+
+export type RelayedForwardRequest = {
+  id: string
+  method: string
+  binaryChannel?: unknown
+  idlePassive?: unknown
+  expectedRelayedRuntimeId?: unknown
+}
 
 /** Returns the frame to forward, or null when preflight handled or cancelled the request. */
 export async function runRelayedRequestPreflight(args: {
   hosts: MobileDesktopRelayHosts
   prepareBrowserHost?: (host: MobileDesktopRelayHost) => Promise<string | null>
   link: RelayLink
-  request: { id: string; method: string; binaryChannel?: unknown }
+  request: RelayedForwardRequest
   /** Its client tagged the request a poll (idlePassive). */
   background?: boolean
   outgoing: string
@@ -83,6 +95,15 @@ export async function runRelayedRequestPreflight(args: {
       isCurrent,
       timeoutMs
     }
+    const terminalVerification = verifyRelayedTerminalRuntime({
+      ...verifyArgs,
+      expectedRuntimeId: request.expectedRelayedRuntimeId,
+      delegatedScope: link.phone.delegatedScope,
+      signal: link.abortController.signal
+    })
+    if (terminalVerification) {
+      await terminalVerification
+    }
     const verification =
       verifyRelayedGitHubAuthority(verifyArgs) ??
       verifyRelayedAntigravityGeneration({
@@ -100,18 +121,27 @@ export async function runRelayedRequestPreflight(args: {
     return isActive() ? outgoing : null
   } catch (error) {
     if (isActive()) {
-      const reply = link.replies.text(
-        failure(
-          request.id,
-          request.method === 'browser.tabCreate' ||
-            request.method === 'status.get' ||
-            relayedSourceControlGenerationOperation(request.method) !== undefined ||
-            (error instanceof Error && error.message === GITHUB_EXACT_OPERATION_UNSUPPORTED)
-            ? 'remote_runtime_unavailable'
-            : 'runtime_source_mismatch',
-          error instanceof Error ? error.message : 'Unable to confirm the executing Orca server.'
-        )
-      )
+      const replyFrame =
+        error instanceof RelayedTerminalRuntimeError
+          ? JSON.stringify({
+              id: request.id,
+              ok: false,
+              error: { code: error.code, message: error.message },
+              _meta: { runtimeId: error.observedRuntimeId ?? null }
+            })
+          : failure(
+              request.id,
+              request.method === 'browser.tabCreate' ||
+                request.method === 'status.get' ||
+                relayedSourceControlGenerationOperation(request.method) !== undefined ||
+                (error instanceof Error && error.message === GITHUB_EXACT_OPERATION_UNSUPPORTED)
+                ? 'remote_runtime_unavailable'
+                : 'runtime_source_mismatch',
+              error instanceof Error
+                ? error.message
+                : 'Unable to confirm the executing Orca server.'
+            )
+      const reply = link.replies.text(replyFrame)
       if (reply) {
         link.phone.reply(reply.frame, reply.method)
       }

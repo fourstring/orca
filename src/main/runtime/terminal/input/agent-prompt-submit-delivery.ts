@@ -1,17 +1,40 @@
 import {
   AGENT_PROMPT_POST_PASTE_SUBMIT_DELAY_MS,
   AGENT_PROMPT_SUBMIT,
+  getAgentPromptHeldSubmitBudgetMs,
   getAgentPromptSubmitDelayMs,
   resolveAgentPromptSubmitDelayForAgent
 } from '../../../../shared/agent-launch/startup/agent-prompt-injection'
 import type { TerminalAgent } from '../../../../shared/agent-status/identity/terminal-agent'
+import {
+  WRITE_ACCEPTED,
+  type WriteSettlement
+} from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
 import type {
+  RuntimeTerminalPromptDelivery,
   RuntimeTerminalPromptSubmit,
   RuntimeTerminalPromptSubmitHold
 } from '../../../../shared/terminal/runtime/runtime-terminal-send-contract'
-import type { RuntimeVisibleTerminalState } from '../records/runtime-terminal-state-records'
+import type {
+  RuntimePtyWorktreeRecord,
+  RuntimeVisibleTerminalState
+} from '../records/runtime-terminal-state-records'
 import { waitForAgentPromptDelay, waitForAgentPromptPromise } from './agent-prompt-signals'
-import type { AgentPromptActivity } from './agent-prompt-submission-verification'
+import {
+  buildAcceptedAgentPromptDelivery,
+  resolveAgentPromptEffectTimeoutMs,
+  settleAcceptedAgentPromptDelivery,
+  verifyAgentPromptSubmission,
+  type AgentPromptActivity,
+  type AgentPromptTurnStartEvidence
+} from './agent-prompt-submission-verification'
+import type { RuntimeAgentPromptWriteOptions } from './agent-prompt-write-options'
+import { isShellInFront } from './terminal-command-paint-record'
+import {
+  buildUncertainAgentPromptWriteResult,
+  type TerminalAgentPromptWriteResult,
+  type TerminalPromptRequestBinding
+} from './terminal-agent-prompt-settlement'
 
 const MAX_ANTIGRAVITY_EMPTY_COMPOSER_REPASTES = 1
 const ANTIGRAVITY_EMPTY_COMPOSER_MIN_SETTLE_MS = 1500
@@ -45,8 +68,8 @@ export async function deliverPastedAgentPromptSubmit(args: {
     screen: RuntimeVisibleTerminalState | null
   ) => 'empty' | 'stale' | 'ready'
   rearmRenderGate: () => { wait(): Promise<RuntimeTerminalPromptSubmit['renderWait']> } | null
-  writePaste: () => boolean
-  writeSubmit: (bytes: string) => boolean
+  writePaste: () => boolean | Promise<boolean>
+  writeSubmit: (bytes: string) => boolean | Promise<boolean>
   onSubmitWritten?: () => void
 }): Promise<{
   baseline: AgentPromptActivity
@@ -121,7 +144,8 @@ export async function deliverPastedAgentPromptSubmit(args: {
           continue
         }
         renderGate = args.rearmRenderGate()
-        if (!args.writePaste()) {
+        const pasted = args.writePaste()
+        if (!(typeof pasted === 'boolean' ? pasted : await pasted)) {
           throw new Error('terminal_not_writable')
         }
         pasteAttempt += 1
@@ -132,11 +156,147 @@ export async function deliverPastedAgentPromptSubmit(args: {
         continue
       }
     }
-    if (!args.writeSubmit(AGENT_PROMPT_SUBMIT)) {
+    const submitted = args.writeSubmit(AGENT_PROMPT_SUBMIT)
+    if (!(typeof submitted === 'boolean' ? submitted : await submitted)) {
       throw new Error(args.suffixFailureError ?? 'terminal_not_writable')
     }
     const enteredAt = Date.now()
     args.onSubmitWritten?.()
     return { baseline, pastedAt, pasteWrites, enteredAt, renderWait, withheldFor: null }
   }
+}
+
+/** Runs held-prompt resubmit, post-submit verification, and queued acceptance/settlement after bytes landed. */
+export async function finalizeAgentPromptAfterWrite(args: {
+  handle: string
+  ptyId: string
+  generation: number
+  options: RuntimeAgentPromptWriteOptions
+  useSettledWrite: boolean
+  reportPartialWrite: boolean
+  postWriteSettlement: WriteSettlement | undefined
+  writeHostPlatform: NodeJS.Platform
+  submitWithPaste: boolean
+  activeWrite: { pastePayload: string; pasteByteLength: number; prompt: string | undefined }
+  delivery: {
+    baseline: AgentPromptActivity
+    pastedAt: number
+    pasteWrites: number
+    enteredAt: number
+    renderWait: RuntimeTerminalPromptSubmit['renderWait']
+    withheldFor: RuntimeTerminalPromptSubmitHold | null
+  }
+  observationSignal: AbortSignal | undefined
+  readAgent: () => TerminalAgent | null
+  readActivity: () => AgentPromptActivity
+  assertWritable: () => void
+  readCurrentPty: () => RuntimePtyWorktreeRecord | undefined
+  getRequestBinding: () => TerminalPromptRequestBinding
+  resubmitHeld: (heldBudgetMs: number) => Promise<number>
+  registerRequest: () => void
+  acceptTurnStart: (evidence: AgentPromptTurnStartEvidence) => boolean
+  forgetRequest: () => void
+  markTurnStarted: (turnStarted?: boolean) => void
+}): Promise<TerminalAgentPromptWriteResult> {
+  const { activeWrite, delivery } = args
+  const settledWrite = args.useSettledWrite ? { writeSettlement: WRITE_ACCEPTED } : undefined
+  let submits: number
+  let bytesWritten: number
+  let effectTimeoutMs: number
+  let settlementAgent: Extract<TerminalAgent, 'antigravity' | 'claude' | 'codex'> | null
+  let inputAccepted: RuntimeTerminalPromptDelivery
+  try {
+    const agent = args.readAgent()
+    // Why: the joined write follows the foreground agent but the retry the launch agent, so OMP run in another agent's pane keeps one Enter.
+    submits = delivery.withheldFor
+      ? 0
+      : args.submitWithPaste && agent !== 'omp'
+        ? 1
+        : 1 +
+          (await args.resubmitHeld(
+            getAgentPromptHeldSubmitBudgetMs(
+              args.writeHostPlatform,
+              agent,
+              activeWrite.pastePayload
+            )
+          ))
+    bytesWritten = activeWrite.pasteByteLength * delivery.pasteWrites + submits
+    effectTimeoutMs = resolveAgentPromptEffectTimeoutMs(args.readAgent())
+    if (!args.options.acceptQueued || !args.options.requestId) {
+      await verifyAgentPromptSubmission({
+        baseline: delivery.baseline,
+        readActivity: args.reportPartialWrite
+          ? () => {
+              args.assertWritable()
+              return args.readActivity()
+            }
+          : args.readActivity,
+        timeoutMs: effectTimeoutMs,
+        signal: args.observationSignal
+      })
+      args.markTurnStarted(!delivery.withheldFor && delivery.baseline.status !== 'working')
+      return { submits, bytesWritten, ...settledWrite }
+    }
+    if (args.reportPartialWrite) {
+      args.assertWritable()
+    }
+    const binding = args.getRequestBinding()
+    if (
+      args.options.expectedIncarnationId !== undefined &&
+      (binding.ptyId !== args.ptyId ||
+        binding.processIncarnation !== args.options.expectedIncarnationId)
+    ) {
+      throw new Error('terminal_handle_stale')
+    }
+    const currentPty = args.readCurrentPty()
+    ;({ settlementAgent, inputAccepted } = buildAcceptedAgentPromptDelivery({
+      requestId: args.options.requestId,
+      foregroundAgent: currentPty?.foregroundAgent,
+      launchAgent:
+        currentPty?.launchAgent ??
+        (currentPty && !isShellInFront(currentPty) ? currentPty.launchCommandAgent : null),
+      processIncarnation: binding.processIncarnation,
+      generation: args.generation,
+      baseline: delivery.baseline,
+      submit: delivery.withheldFor
+        ? {
+            pastedAt: delivery.pastedAt,
+            renderWait: delivery.renderWait,
+            withheldFor: delivery.withheldFor
+          }
+        : {
+            pastedAt: delivery.pastedAt,
+            renderWait: delivery.renderWait,
+            enteredAt: delivery.enteredAt
+          }
+    }))
+  } catch (error) {
+    if (args.reportPartialWrite) {
+      return buildUncertainAgentPromptWriteResult(args.postWriteSettlement)
+    }
+    throw error
+  }
+  args.options.onInputAccepted?.({
+    handle: args.handle,
+    accepted: true,
+    bytesWritten,
+    ...settledWrite,
+    prompt: inputAccepted
+  })
+  // Without a lifecycle verifier, report accepted input; inability to prove submission must not fail Dispatch.
+  if (!settlementAgent || delivery.withheldFor) {
+    return { submits, bytesWritten, prompt: inputAccepted, ...settledWrite }
+  }
+  args.registerRequest()
+  const prompt = await settleAcceptedAgentPromptDelivery({
+    inputAccepted,
+    baseline: delivery.baseline,
+    readActivity: args.readActivity,
+    acceptTurnStart: args.acceptTurnStart,
+    forgetRequest: args.forgetRequest,
+    markTurnStarted: () => args.markTurnStarted(true),
+    signal: args.observationSignal,
+    timeoutMs: args.options.observationTimeoutMs ?? effectTimeoutMs
+  })
+  return { submits, bytesWritten, prompt, ...settledWrite }
 }

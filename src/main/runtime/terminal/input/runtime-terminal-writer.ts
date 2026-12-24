@@ -14,6 +14,8 @@ import {
   writeUnverifiable,
   type WriteSettlement
 } from '../../../../shared/terminal/pty/lifecycle/pty-write-settlement'
+import type { RuntimePtySettledWriteOptions } from '../lifecycle/runtime-pty-controller-contract'
+import { isTerminalSendGuardReasonError } from './terminal-agent-prompt-settlement'
 
 export type RuntimeTerminalWriteOptions = {
   inputSource?: TerminalInputSource
@@ -24,7 +26,13 @@ export type RuntimeTerminalWriteOptions = {
   signal?: AbortSignal
   /** performance.now() at arrival; bounds a queued frame's endpoint re-attach wait. */
   arrivedAt?: number
+  /** Exact live PTY incarnation fence; forbids implicit wake/start and re-verifies before each write. */
+  expectedIncarnationId?: string
+  /** Report multi-chunk failures after a prefix landed as unverifiable partial_write settlement. */
+  reportPartialWrite?: true
   beforeWrite?: (ptyId: string, data?: string) => void | Promise<void>
+  /** Re-verified after draining pending held window-move input, before handing bytes to the provider. */
+  beforeQueuedWrite?: (ptyId: string, data?: string) => void | Promise<void>
   reserveWrite?: (ptyId: string) => void
   afterWrite?: (ptyId: string) => void | Promise<void>
   suffixFailureError?: string
@@ -48,7 +56,8 @@ export class RuntimeTerminalWriter {
       ptyId: string,
       data: string,
       inputKind: TerminalInputKind,
-      encoding?: TerminalInputEncoding
+      encoding?: TerminalInputEncoding,
+      options?: RuntimePtySettledWriteOptions
     ) => WriteSettlement | Promise<WriteSettlement>,
     private readonly claimIdleShellPrompt: (ptyId: string) => Promise<boolean> = async () => false
   ) {}
@@ -60,20 +69,27 @@ export class RuntimeTerminalWriter {
     options: RuntimeTerminalWriteOptions
   ): Promise<WriteSettlement | undefined> {
     let acknowledgedPrefix = false
-    const guardedOptions = options.requireWriteSettlement
-      ? {
-          ...options,
-          afterWrite: async (id: string): Promise<void> => {
-            acknowledgedPrefix = true
-            await options.afterWrite?.(id)
+    const guardedOptions =
+      options.requireWriteSettlement || options.reportPartialWrite
+        ? {
+            ...options,
+            afterWrite: async (id: string): Promise<void> => {
+              acknowledgedPrefix = true
+              await options.afterWrite?.(id)
+            }
           }
-        }
-      : options
+        : options
     try {
       const settlement = await this.writeActionWithinLimit(ptyId, action, payload, guardedOptions)
-      return acknowledgedPrefix && settlement?.outcome === 'refused'
-        ? writeUnverifiable('partial_write', true)
-        : settlement
+      if (
+        acknowledgedPrefix &&
+        settlement &&
+        (settlement.outcome === 'refused' ||
+          (settlement.outcome === 'unverifiable' && !settlement.bytesHandedToTransport))
+      ) {
+        return writeUnverifiable('partial_write', true)
+      }
+      return settlement
     } catch (error) {
       if (acknowledgedPrefix) {
         return writeUnverifiable('partial_write', true)
@@ -196,11 +212,41 @@ export class RuntimeTerminalWriter {
     if (!this.writeWithSettlement) {
       return writeRefused('provider_cannot_settle')
     }
+    const queuedRefusal: { current: { error: unknown } | null } = { current: null }
+    const settledOptions: RuntimePtySettledWriteOptions | undefined = options.beforeQueuedWrite
+      ? {
+          beforeQueuedWrite: async (): Promise<void> => {
+            try {
+              await options.beforeQueuedWrite!(ptyId, data)
+            } catch (error) {
+              queuedRefusal.current = { error }
+              throw error
+            }
+          }
+        }
+      : undefined
     try {
-      return encoding
-        ? await this.writeWithSettlement(ptyId, data, options.inputKind, encoding)
-        : await this.writeWithSettlement(ptyId, data, options.inputKind)
-    } catch {
+      const settlement = await this.writeWithSettlement(
+        ptyId,
+        data,
+        options.inputKind,
+        encoding,
+        settledOptions
+      )
+      const refusal = queuedRefusal.current
+      if (
+        refusal !== null &&
+        settlement.outcome === 'refused' &&
+        isTerminalSendGuardReasonError(refusal.error)
+      ) {
+        throw refusal.error
+      }
+      return settlement
+    } catch (error) {
+      const refusal = queuedRefusal.current
+      if (refusal !== null && error === refusal.error) {
+        throw error
+      }
       return writeUnverifiable('provider_threw_after_handoff', true)
     }
   }

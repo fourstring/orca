@@ -5,11 +5,21 @@ import {
 import { assertTerminalSendTextWithinLimit } from './terminal-input-delivery'
 
 type TerminalSendRefusalParams = {
+  terminal?: unknown
+  expectedIncarnationId?: unknown
   text?: unknown
   enter?: unknown
   interrupt?: unknown
   requireAgentStatus?: unknown
   resolvedLaunchDraft?: { text?: unknown }
+}
+
+type PreWakeIncarnationRuntime = {
+  assertExactLiveTerminalIncarnation: (
+    handle: string,
+    expectedIncarnationId: string,
+    options?: { requireWritable?: boolean }
+  ) => string
 }
 
 // Params whose text was already measured within the limit, so the handler doesn't scan it again.
@@ -41,12 +51,28 @@ export function isGuardedCombinedTerminalSend(params: TerminalSendRefusalParams)
 }
 
 /** True when terminal.send refuses these params whatever the pane runs, so waking a slept agent first is wasted. */
-export async function isTerminalSendRefusedBeforeWake(params: unknown): Promise<boolean> {
+export async function isTerminalSendRefusedBeforeWake(
+  params: unknown,
+  runtime?: PreWakeIncarnationRuntime
+): Promise<boolean> {
   if (!isSendParams(params)) {
     return false
   }
   if (isGuardedCombinedTerminalSend(params)) {
     return true
+  }
+  if (
+    runtime &&
+    typeof params.terminal === 'string' &&
+    typeof params.expectedIncarnationId === 'string'
+  ) {
+    try {
+      runtime.assertExactLiveTerminalIncarnation(params.terminal, params.expectedIncarnationId, {
+        requireWritable: true
+      })
+    } catch {
+      return true
+    }
   }
   for (const text of [params.text, params.resolvedLaunchDraft?.text]) {
     if (
