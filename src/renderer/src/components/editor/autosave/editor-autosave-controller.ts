@@ -137,11 +137,12 @@ export function attachEditorAutosaveController(store: AppStoreApi): () => void {
     try {
       const state = store.getState()
       let matchingFiles: OpenFile[]
-      const discard = 'fileId' in detail && detail.discard === true
+      const holdOnly =
+        'fileId' in detail && (detail.discard === true || detail.holdForTransfer === true)
       if ('fileId' in detail) {
         matchingFiles = state.openFiles.filter((file) => file.id === detail.fileId)
         // Views can republish discarded text while writes drain; keep autosave held until cleanup finishes.
-        if (discard) {
+        if (holdOnly) {
           release = holdAutoSave(new Set(matchingFiles.map((f) => editorFileHoldKey(state, f))))
         }
       } else {
@@ -150,7 +151,7 @@ export function attachEditorAutosaveController(store: AppStoreApi): () => void {
         release = holdAutoSave(keys)
         matchingFiles = state.openFiles.filter((file) => keys.has(editorFileHoldKey(state, file)))
       }
-      await Promise.all(matchingFiles.map((file) => settleFileSaves(file.id, !discard)))
+      await Promise.all(matchingFiles.map((file) => settleFileSaves(file.id, !holdOnly)))
     } catch (error) {
       // Settle failures must reject discard and release its hold rather than strand it.
       release?.()

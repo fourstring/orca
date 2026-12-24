@@ -6,6 +6,7 @@ import { openFileIndex } from '../tabs/workspace-editor-files'
 import type { Tab } from '../../../../../../shared/workspace-layout/tab-groups/tab-types'
 import { withPreviewEnded } from '../../tabs/tab-preview-flag'
 import { previewEditorTabsOf } from '../tabs/editor-tab-layout-owner'
+import { relatedEditorViews } from '../tabs/editor-preview-protection'
 import { sendLayoutApply } from '@/runtime/workspace-layout/commands/layout-apply-send'
 import {
   endsPreviewHere,
@@ -20,6 +21,7 @@ import { getDiskBaselineSignature } from '../../../../../../shared/file-write/di
 import { captureEditorFileOperationProvenance } from '@/lib/editor/file-operations/editor-file-operation-provenance'
 import { isSameEditorFileOperationIdentity } from '@/lib/editor/file-operations/editor-file-operation-owner'
 import { editorBufferSiblingViewIds } from '../buffers/editor-buffer-views'
+import { markFrameEditorDraftMutation } from '../buffers/editor-draft-state'
 import { replaceTabBuckets } from '../../../record-transitions/keyed-record-transitions'
 import type { AppState } from '../../../types'
 
@@ -31,13 +33,16 @@ function withoutKeys<T>(record: Record<string, T>, keys: readonly string[]): Rec
   return next
 }
 
-function endPreviewTabsOfFile(s: AppState, fileId: string): AppState['unifiedTabsByWorktree'] {
+function endPreviewTabsOfFile(
+  s: AppState,
+  ids: ReadonlySet<string>
+): AppState['unifiedTabsByWorktree'] {
   const replacements: [string, Tab[]][] = []
   for (const [worktreeId, tabs] of Object.entries(s.unifiedTabsByWorktree ?? {})) {
     let bucketChanged = false
     const nextTabs = tabs.map((tab) => {
       if (
-        tab.entityId !== fileId ||
+        !ids.has(tab.entityId) ||
         !isEditorTabContentType(tab.contentType) ||
         // Main's frame ends a preview main owns.
         !endsPreviewHere(s, worktreeId)
@@ -157,7 +162,12 @@ export function createOpenFileMutations(
           return s
         }
         const buffer = editorBufferOf(s, file)
-        const needsPreviewClear = dirty && file.isPreview
+        if (dirty && (!file.isDirty || !buffer.isDirty || file.isPreview)) {
+          for (const view of relatedEditorViews(s, file)) {
+            promoted.push(...previewEditorTabsOf(s.unifiedTabsByWorktree, view.id))
+          }
+        }
+        const needsPreviewClear = promoted.some((tab) => endsPreviewHere(s, tab.worktreeId))
         // Clear disk-equal drafts from clean tabs or shared models can restore stale text; keep differing Markdown whitespace as real unsaved edits.
         const draft = s.editorDrafts[fileId]
         const dropDraft =
@@ -165,16 +175,28 @@ export function createOpenFileMutations(
           draft !== undefined &&
           (buffer.lastKnownDiskSignature === undefined ||
             getDiskBaselineSignature(draft) === buffer.lastKnownDiskSignature)
+        const mutation =
+          !dirty && opts?.written
+            ? ('save' as const)
+            : !dirty && opts?.discarded
+              ? ('discard' as const)
+              : undefined
+        const siblingIds = editorBufferSiblingViewIds(s, fileId)
+        const nextBaselines = mutation
+          ? markFrameEditorDraftMutation(
+              s.frameEditorDraftsByFileId,
+              [fileId, ...siblingIds],
+              mutation
+            )
+          : s.frameEditorDraftsByFileId
         if (
           buffer.isDirty === dirty &&
           file.isDirty === dirty &&
           !needsPreviewClear &&
-          !dropDraft
+          !dropDraft &&
+          nextBaselines === s.frameEditorDraftsByFileId
         ) {
           return s
-        }
-        if (needsPreviewClear) {
-          promoted.push(...previewEditorTabsOf(s.unifiedTabsByWorktree, fileId))
         }
         return {
           ...writeEditorBuffer(
@@ -184,12 +206,16 @@ export function createOpenFileMutations(
             needsPreviewClear ? { isPreview: undefined } : undefined
           ),
           // Why every view: views of one record share one draft.
-          ...(dropDraft
-            ? { editorDrafts: withoutKeys(s.editorDrafts, editorBufferSiblingViewIds(s, fileId)) }
+          ...(dropDraft ? { editorDrafts: withoutKeys(s.editorDrafts, siblingIds) } : {}),
+          ...(nextBaselines !== s.frameEditorDraftsByFileId
+            ? { frameEditorDraftsByFileId: nextBaselines }
             : {}),
           ...(needsPreviewClear
             ? {
-                unifiedTabsByWorktree: endPreviewTabsOfFile(s, fileId)
+                unifiedTabsByWorktree: endPreviewTabsOfFile(
+                  s,
+                  new Set(promoted.map((tab) => tab.entityId))
+                )
               }
             : {})
         }

@@ -25,6 +25,8 @@ import {
   pullRequestTabWorktreeId
 } from '@/store/slices/editor/tabs/editor-tab-content-type'
 import { openWorkspaceEditorItem } from '@/store/slices/editor/tabs/workspace-editor-item'
+import { createEditorSplitGroup } from '@/store/slices/editor/tabs/editor-placement-intent'
+import { isPendingOpenFor } from '@/runtime/workspace-layout/intents/layout-owner-pending-tabs'
 import { getHostedReviewCacheKey } from '@/store/slices/hosted-review/hosted-review-cache-identity'
 import { runtimeTargetForOwnerEnvironment } from '@/runtime/rpc/targets/runtime-client-target'
 import { getGitHubPRCacheKey } from '../../../../../shared/github/cache/github-cache-key'
@@ -210,7 +212,7 @@ function resolveSideSplitTargetGroupId(placementWorkspaceId: string): string | u
   if (!sourceGroupId) {
     return undefined
   }
-  return state.createEmptySplitGroup(placementWorkspaceId, sourceGroupId, 'right') ?? undefined
+  return createEditorSplitGroup(useAppStore.getState, placementWorkspaceId, sourceGroupId)
 }
 
 export function openPullRequestTab(
@@ -230,6 +232,9 @@ export function openPullRequestTab(
     (tab) => tab.contentType === 'pull-request'
   )
   const id = existing?.entityId ?? pullRequestTabId(worktreeId)
+  if (isPendingOpenFor(id, placementWorkspaceId, id)) {
+    return true
+  }
   const label = getPullRequestTabLabel(worktreeId, state)
   if (state.openFiles.some((file) => file.id === id)) {
     const placementHasTab =
@@ -239,7 +244,7 @@ export function openPullRequestTab(
     const targetGroupId = placementHasTab ? undefined : resolveTargetGroupId?.()
     // Why: the resolver may create the split group, so read state after it runs.
     openWorkspaceEditorItem(
-      useAppStore.getState(),
+      useAppStore.getState,
       id,
       placementWorkspaceId,
       label,

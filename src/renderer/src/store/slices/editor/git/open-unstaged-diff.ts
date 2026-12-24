@@ -25,7 +25,7 @@ export function createOpenUnstagedDiff(
   return {
     openDiff: (worktreeId, filePath, relativePath, language, staged, options) => {
       const placementId = options?.placementWorkspaceId ?? worktreeId
-      const intent = editorPlacementIntent(get, placementId)
+      const intent = editorPlacementIntent(get, placementId, set)
       const isPreview = resolveEditorPreviewIntent(get(), options?.preview)
       const selection = options?.selection
       let editorItemTargetGroupId = options?.targetGroupId
@@ -57,7 +57,6 @@ export function createOpenUnstagedDiff(
         const activeResult = selection === 'none' ? {} : buildEditorActiveResult(s, placementId, id)
         const existing = s.openFiles.find((f) => f.id === id)
         if (existing) {
-          const updatedPreview = isPreview ? existing.isPreview : false
           const reopenedDiff = withDiffContentReloadRequest({
             ...existing,
             mode: 'diff' as const,
@@ -66,7 +65,6 @@ export function createOpenUnstagedDiff(
             conflict: undefined,
             skippedConflicts: undefined,
             conflictReview: undefined,
-            isPreview: updatedPreview,
             ...contentOwner
           })
           return {
@@ -112,7 +110,7 @@ export function createOpenUnstagedDiff(
       })
       intent.finish(() =>
         openWorkspaceEditorItem(
-          get(),
+          get,
           editorItemFileId,
           placementId,
           relativePath,

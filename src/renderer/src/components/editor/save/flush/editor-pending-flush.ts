@@ -61,7 +61,8 @@ export function hasPendingEditorBufferChange(
 export function flushClosingEditorBuffers(
   state: EditorBufferViewIndex,
   fileIds: Iterable<string>
-): void {
+): boolean {
+  let flushed = true
   const entries = new Set<PendingEditor>()
   for (const fileId of fileIds) {
     for (const entry of pendingEntriesOf(editorBufferSiblingViewIds(state, fileId))) {
@@ -72,6 +73,7 @@ export function flushClosingEditorBuffers(
     try {
       entry.flush()
     } catch (error) {
+      flushed = false
       // A failed flush must preserve input without blocking other panes from closing.
       console.error('[editor] flushing pending edits before tabs close failed', error)
       try {
@@ -81,6 +83,7 @@ export function flushClosingEditorBuffers(
       }
     }
   }
+  return flushed
 }
 
 /** Resolves false when the view still holds edits it could not hand to the buffer. */
@@ -135,6 +138,29 @@ function frameFlushesOf(state: EditorBufferViewIndex, fileId: string): FrameFlus
 /** Whether closing `fileId` must first wait on a mounted frame view's flush. */
 export function hasEditorFrameFlush(state: EditorBufferViewIndex, fileId: string): boolean {
   return frameFlushesOf(state, fileId).length > 0
+}
+
+export function flushEditorPreview(
+  getState: () => EditorBufferViewIndex,
+  viewIds: readonly string[]
+): boolean | Promise<boolean> {
+  const frames = new Set(viewIds.flatMap((id) => frameFlushesOf(getState(), id)))
+  const finish = (): boolean => {
+    for (const entry of new Set(pendingEntriesOf(viewIds))) {
+      entry.flush()
+    }
+    return viewIds.every(
+      (id) =>
+        frameFlushesOf(getState(), id).every((frame) => frames.has(frame)) &&
+        !hasPendingEditorBufferChange(getState(), id)
+    )
+  }
+  if (!frames.size) {
+    return finish()
+  }
+  return Promise.all([...frames].map((flush) => flush())).then(
+    (results) => results.every(Boolean) && finish()
+  )
 }
 
 /** Runs `run` (a close or view switch that unmounts frames) once every frame view of these files

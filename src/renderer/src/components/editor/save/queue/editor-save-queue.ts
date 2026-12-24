@@ -132,7 +132,11 @@ export function createEditorSaveQueue(store: AppStoreApi): EditorSaveQueue {
         trigger,
         operation.file
       )
-      if (!current) {
+      if (
+        !current ||
+        current.pendingOwnerMigration ||
+        (trigger === 'autosave' && isAutosaveSuspendedForFile(current))
+      ) {
         throw new Error('This file is no longer open for saving.')
       }
       return current

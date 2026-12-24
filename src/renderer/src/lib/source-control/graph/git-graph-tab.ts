@@ -18,6 +18,7 @@ import {
   type WorktreeOperationRouteState
 } from '../../workspace/ownership/worktree-operation-route'
 import { openWorkspaceEditorItem } from '@/store/slices/editor/tabs/workspace-editor-item'
+import { isPendingOpenFor } from '@/runtime/workspace-layout/intents/layout-owner-pending-tabs'
 import { runtimeTargetForOwnerEnvironment } from '@/runtime/rpc/targets/runtime-client-target'
 import { translate } from '@/i18n/i18n'
 import type { Translate } from '@/i18n/use-translate'
@@ -137,6 +138,9 @@ export async function openGitGraph(
     (tab) => tab.contentType === 'git-graph'
   )
   const id = existing?.entityId ?? `${worktreeId}::git-graph`
+  if (isPendingOpenFor(id, placementWorkspaceId, id)) {
+    return
+  }
   const label = translate('gitGraph.title', 'Git Graph')
   if (state.openFiles.some((file) => file.id === id)) {
     const placementHasTab =
@@ -146,7 +150,7 @@ export async function openGitGraph(
     const targetGroupId = placementHasTab ? undefined : resolveTargetGroupId?.()
     // Why: the resolver may create the split group, so read state after it runs.
     openWorkspaceEditorItem(
-      useAppStore.getState(),
+      useAppStore.getState,
       id,
       placementWorkspaceId,
       label,

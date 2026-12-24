@@ -77,12 +77,7 @@ export function createTabPinActions(
       state,
       tab,
       (id) => ({ type: 'setTabProps', tabId: id, isPinned }),
-      () => (isPinned ? pinTabHere(tabId) : unpinTabHere(tabId)),
-      // File opens stay with the window, so it ends a pinned preview itself.
-      {
-        shown: () =>
-          isPinned && tab?.isPreview && promotePreviewTabsThroughLayoutOwner(get(), set, [tab])
-      }
+      () => (isPinned ? pinTabHere(tabId) : unpinTabHere(tabId))
     )
   }
 

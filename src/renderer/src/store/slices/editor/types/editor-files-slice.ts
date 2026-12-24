@@ -38,6 +38,7 @@ import type {
 } from './restored-editor-owner'
 
 export type OpenFileOptions = {
+  onShown?: (result: EditorOpenResult | null) => void
   placementWorkspaceId?: string
   executionHostId?: ExecutionHostId
   preview?: boolean
@@ -168,7 +169,11 @@ export type EditorFilesSlice = {
    *  moves only when that workspace is active. */
   setActiveFile: (fileId: string, targetWorktreeId?: string) => void
   /** `written`: a save made disk match, so even a read-only view may mark its record clean. */
-  markFileDirty: (fileId: string, dirty: boolean, opts?: { written?: boolean }) => void
+  markFileDirty: (
+    fileId: string,
+    dirty: boolean,
+    opts?: { written?: boolean; discarded?: boolean }
+  ) => void
   setExternalMutation: (fileId: string, mutation: 'deleted' | 'renamed' | 'changed' | null) => void
   /** `undefined` un-records a baseline a failed operation stamped provisionally. */
   setLastKnownDiskSignature: (fileId: string, signature: string | undefined) => void

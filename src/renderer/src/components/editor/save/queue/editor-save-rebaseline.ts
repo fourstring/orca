@@ -3,6 +3,8 @@ import { sameEditorSaveResource } from './editor-save-writer-view'
 import type { AppStoreApi } from './editor-save-queue-contract'
 import { writeEditorBuffer } from '@/store/slices/editor/buffers/editor-buffer-record'
 import { editorBufferIdOfView } from '@/store/slices/editor/buffers/editor-buffer-views'
+import { markFrameEditorDraftMutation } from '@/store/slices/editor/buffers/editor-draft-state'
+import { confirmAdoptedDraftMutation } from '@/runtime/workspace-layout/frames/frame-editor-draft-adoption'
 import type { AppState } from '@/store/types'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import { getWrittenContentDiskSignature } from '../../../../../../shared/file-write/disk-baseline-signature'
@@ -93,6 +95,14 @@ export function settleEditorRecordAfterWrite(
           delete editorDrafts[peer.id]
         }
       }
+      const frameEditorDraftsByFileId =
+        !isDirty && !discarded
+          ? markFrameEditorDraftMutation(
+              next.frameEditorDraftsByFileId,
+              siblings.map((peer) => peer.id),
+              'save'
+            )
+          : next.frameEditorDraftsByFileId
       next = {
         ...next,
         ...writeEditorBuffer(next, file.id, {
@@ -101,7 +111,10 @@ export function settleEditorRecordAfterWrite(
           externalMutation:
             !discarded && file.externalMutation === 'changed' ? undefined : file.externalMutation
         }),
-        editorDrafts
+        editorDrafts,
+        ...(frameEditorDraftsByFileId !== next.frameEditorDraftsByFileId
+          ? { frameEditorDraftsByFileId }
+          : {})
       }
     }
     const editorBufferKept = { ...next.editorBufferKept }
@@ -137,6 +150,9 @@ export function settleEditorRecordAfterWrite(
     const file = currentView(previous)
     if (!file) {
       continue
+    }
+    if (!discarded && !file.isDirty) {
+      confirmAdoptedDraftMutation(store.getState(), file, 'saved')
     }
     noteEditorBaselineWrite(file.id)
     resumeAutosaveForNonUtf8File(file)

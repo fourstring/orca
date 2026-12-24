@@ -9,13 +9,12 @@ import {
 import type { OpenFile } from '../types/open-file'
 import { reconcileEditorBufferMembership } from '../buffers/editor-buffer-record'
 import { buildEditorBufferViewIndex } from '../buffers/editor-buffer-views'
-import { buildOwnedEditorFileId } from '../file-ids/editor-file-ids'
 import { resolveHydratedEditorFileSelection } from '../file-ids/hydrated-editor-file-selection'
 import { resolveHydratedEditorFrontmatter } from '../file-ids/hydrated-editor-frontmatter'
 import {
   addEditorFileIdMigration,
   LegacyHydratedEditorFileIndex,
-  shouldHydrateWithOwnedEditorFileId
+  resolveHydratedEditorFileId
 } from '../file-ids/hydrated-editor-file-ids'
 import {
   buildRestoredPullRequestOpenFile,
@@ -122,33 +121,43 @@ export function buildHydratedEditorSessionState(
       }
       continue
     }
+    const filePathCounts = new Map<string, number>()
+    for (const candidate of files) {
+      filePathCounts.set(candidate.filePath, (filePathCounts.get(candidate.filePath) ?? 0) + 1)
+    }
     for (const pf of files) {
       // Split tabs share one OpenFile; repeated records for the same owner are corruption.
       if (legacyFileIndex.hasOwner(pf, worktreeId)) {
         continue
       }
       const legacyId = legacyFileIndex.resolve(pf, worktreeId)
-      // Floating/runtime IDs must survive peers disappearing; collision-derived IDs drift when other paths close.
-      const ownedId = buildOwnedEditorFileId(pf.filePath, worktreeId, pf.runtimeEnvironmentId)
-      const id =
-        shouldHydrateWithOwnedEditorFileId(worktreeId, pf.runtimeEnvironmentId) ||
-        usedOpenFileIds.has(pf.filePath) ||
-        // Why: a tab Orca moved to the workspace owning its file names it by its owned id (F42).
-        savedTabEntityIds(worktreeId).has(ownedId)
-          ? ownedId
-          : pf.filePath
-      // Schema permits duplicate owner/path tuples; restore only one or owned IDs collide.
-      if (usedOpenFileIds.has(id)) {
+      const id = resolveHydratedEditorFileId({
+        file: pf,
+        worktreeId,
+        usedIds: usedOpenFileIds,
+        savedTabEntityIds: savedTabEntityIds(worktreeId),
+        persistedActiveFileId: persistedActiveFileIdByWorktree[worktreeId]
+      })
+      if (id === null) {
         continue
       }
       usedOpenFileIds.add(id)
       // Remap legacy collision-derived IDs, not paths; path keys collapse local/runtime twins onto the last owner.
       addEditorFileIdMigration(editorFileIdMigrationsByWorktree, worktreeId, legacyId, id)
+      if (
+        id !== pf.filePath &&
+        filePathCounts.get(pf.filePath) === 1 &&
+        (savedTabEntityIds(worktreeId).has(pf.filePath) ||
+          persistedActiveFileIdByWorktree[worktreeId] === pf.filePath)
+      ) {
+        addEditorFileIdMigration(editorFileIdMigrationsByWorktree, worktreeId, pf.filePath, id)
+      }
       legacyFileIndex.add({
         id: legacyId,
         filePath: pf.filePath,
         worktreeId,
-        runtimeEnvironmentId: pf.runtimeEnvironmentId
+        runtimeEnvironmentId: pf.runtimeEnvironmentId,
+        externalSshTargetId: pf.externalSshTargetId
       })
       // Restore logs clean, ignoring persisted dirty/draft/baseline so read-only tabs cannot become writable.
       const isReadOnly = pf.readOnly === true

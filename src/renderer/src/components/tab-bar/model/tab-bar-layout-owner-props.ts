@@ -33,10 +33,6 @@ export function withLayoutOwnerTabProps<Item extends PinnableItem>(
         isPinned: !item.isPinned
       }
       const shown = (): void => {
-        // Pinning must make preview files permanent while file-open ownership remains in the window.
-        if (!item.isPinned && item.type === 'editor' && item.data) {
-          actions.makePreviewFilePermanent(item.data.id, item.unifiedTabId)
-        }
         void useAppStore.getState().recordFeatureInteraction?.('terminal-tabs')
       }
       if (

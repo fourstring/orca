@@ -14,6 +14,7 @@ import { isCodeViewTab } from './editor-code-view-tab'
 import type { EditorSaveTrigger } from './editor-save-disk-precondition'
 import { canAutoSaveOpenFile } from '../../autosave/editor-autosave'
 import { captureEditorDiscardGeneration } from '../flush/editor-discard-epoch'
+import { editorTransferHeld } from '@/runtime/window-ownership/editor-transfer-hold'
 
 export function sameEditorSaveResource(state: AppState, source: OpenFile, view: OpenFile): boolean {
   const key = editorSaveResourceKey(source, state)
@@ -77,7 +78,9 @@ export function liveEditorSaveWriter(
   trigger: EditorSaveTrigger,
   source: OpenFile
 ): OpenFile | null {
-  const entitled = state.openFiles.filter((file) => sameEditorSaveResource(state, source, file))
+  const entitled = state.openFiles.filter(
+    (file) => !editorTransferHeld(file.id) && sameEditorSaveResource(state, source, file)
+  )
   if (trigger === 'autosave' || trigger === 'restart') {
     return firstEditorSaveWriter(state, [viewId, ...recordViewIds], trigger, entitled)
   }

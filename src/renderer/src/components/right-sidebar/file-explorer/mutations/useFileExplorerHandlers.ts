@@ -10,6 +10,7 @@ import {
 } from '../navigation/file-explorer-operation-owner'
 import { runtimeTargetEnvironmentId } from '@/runtime/rpc/targets/runtime-client-target'
 import { fileExplorerNodeTabRelativePath } from '../tree/file-explorer-directory-listing'
+import type { EditorOpenResult } from '@/store/slices/editor/types/editor-open-link-intent'
 
 type UseFileExplorerHandlersParams = {
   activeWorktreeId: string | null
@@ -28,9 +29,10 @@ type UseFileExplorerHandlersParams = {
       preview?: boolean
       suppressActiveRuntimeFallback?: boolean
       focusEditor?: boolean
+      onShown?: (result: EditorOpenResult | null) => void
     }
   ) => string | Promise<string | undefined>
-  makePreviewFilePermanent: (fileId: string) => void
+  makePreviewFilePermanent: (fileId: string, tabId?: string) => void
   toggleDir: (worktreeId: string, dirPath: string) => void
   canToggleDirectories?: boolean
   loadDir: (
@@ -163,7 +165,8 @@ export function useFileExplorerHandlers({
   const lastClick = useRef<{
     worktreeId: string | null
     path: string
-    fileId?: string
+    shown?: EditorOpenResult | null
+    keep?: boolean
   } | null>(null)
   const openNode = useCallback(
     (node: TreeNode, preview: boolean) => {
@@ -178,17 +181,16 @@ export function useFileExplorerHandlers({
         node,
         activeWorktreeId,
         runtimeEnvironmentId,
-        openFile: (file, options) => {
-          const opened = openFile(file, options)
-          if (typeof opened === 'string') {
-            click.fileId = opened
-          } else if (preview) {
-            void opened.then((fileId) => {
-              click.fileId = fileId
-            })
-          }
-          return opened
-        },
+        openFile: (file, options) =>
+          openFile(file, {
+            ...options,
+            onShown: (shown) => {
+              click.shown = shown
+              if (click.keep && shown) {
+                makePreviewFilePermanent(shown.fileId, shown.viewStateId)
+              }
+            }
+          }),
         toggleDir,
         canToggleDirectories,
         loadDir,
@@ -205,6 +207,7 @@ export function useFileExplorerHandlers({
       loadDir,
       markPathAsDirectory,
       openFile,
+      makePreviewFilePermanent,
       statPath,
       toggleDir,
       setSelectedPath
@@ -218,8 +221,11 @@ export function useFileExplorerHandlers({
         return
       }
       const click = lastClick.current
-      if (click?.worktreeId === activeWorktreeId && click.path === node.path && click.fileId) {
-        makePreviewFilePermanent(click.fileId)
+      if (click?.worktreeId === activeWorktreeId && click.path === node.path) {
+        click.keep = true
+        if (click.shown) {
+          makePreviewFilePermanent(click.shown.fileId, click.shown.viewStateId)
+        }
       } else {
         openNode(node, false)
       }

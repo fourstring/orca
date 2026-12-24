@@ -1,4 +1,7 @@
 import { editorContentIsReferenced } from './workspace-editor-files'
+import { resolveLayoutAuthority } from '@/runtime/workspace-layout/commands/editor-layout-authority'
+import { canReplaceEditorPreview } from './editor-preview-protection'
+import { hasEditorFrameFlush } from '@/components/editor/save/flush/editor-pending-flush'
 import type { AppState } from '../../../types'
 import type { EditorSlice } from '../types/editor-slice'
 import type { EditorTabSelection, OpenFile } from '../types/open-file'
@@ -13,7 +16,7 @@ import {
 } from './editor-tab-open-through-layout-owner'
 
 export function openWorkspaceEditorItem(
-  state: AppState,
+  source: AppState | (() => AppState),
   fileId: string,
   worktreeId: string,
   label: string,
@@ -24,6 +27,7 @@ export function openWorkspaceEditorItem(
   /** Where in its group a reopened tab goes back to. */
   index?: number
 ): string {
+  const state = typeof source === 'function' ? source() : source
   // A worktree shows one graph or PR tab; another workspace (a folder's repo cards) shows one per worktree.
   const isWorktreeSingleton = contentType === 'git-graph' || contentType === 'pull-request'
   const crossWorkspace =
@@ -52,6 +56,9 @@ export function openWorkspaceEditorItem(
       // An open that rewrote the tab's file record or view reaches main.
 
       sendReusedEditorTabToLayoutOwner(state, existing)
+      if (!isPreview && existing.isPreview && selection === 'none') {
+        state.makePreviewFilePermanent(fileId, existing.id)
+      }
 
       if (selection !== 'none') {
         // Why: sidebar preview reopens focus the tab without promoting it; explicit activation still promotes previews by default.
@@ -84,6 +91,7 @@ export function openWorkspaceEditorItem(
   // Main opens the tab under the window's proposed id and its frame draws it.
 
   const sent = openEditorTabThroughLayoutOwner(state, {
+    get: typeof source === 'function' ? source : () => state,
     fileId,
     fixedTabId,
     worktreeId,
@@ -101,12 +109,16 @@ export function openWorkspaceEditorItem(
   return drawHere(fixedTabId)?.id ?? fileId
 }
 export function getReplaceablePreviewFileId(
-  state: Pick<AppState, 'openFiles' | 'unifiedTabsByWorktree' | 'settings'>,
+  state: AppState,
   worktreeId: string,
   targetGroupId: string | undefined
 ): string | null {
   // Why: callers resolve intent first, but this helper is shared by five open paths — keep it correct for a caller that doesn't.
-  if (!areEditorPreviewTabsEnabled(state)) {
+  if (
+    !areEditorPreviewTabsEnabled(state) ||
+    !targetGroupId ||
+    resolveLayoutAuthority(state, worktreeId).kind !== 'legacyMirror'
+  ) {
     return null
   }
   const tabsForWorktree = state.unifiedTabsByWorktree?.[worktreeId] ?? []
@@ -116,7 +128,10 @@ export function getReplaceablePreviewFileId(
       tab.isPreview &&
       isEditorTabContentType(tab.contentType)
   )
-  return previewTab && !editorContentIsReferenced(state, previewTab.entityId, previewTab.id)
+  return previewTab &&
+    !hasEditorFrameFlush(state, previewTab.entityId) &&
+    canReplaceEditorPreview(state, previewTab) &&
+    !editorContentIsReferenced(state, previewTab.entityId, previewTab.id)
     ? (state.openFiles.find((file) => file.id === previewTab.entityId)?.id ?? null)
     : null
 }

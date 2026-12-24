@@ -23,6 +23,7 @@ import { isSameOwnedDocument } from '../file-ids/same-owned-editor-document'
 import { omitFileKeys } from '../buffers/editor-draft-state'
 import { isEditorTabContentType } from '../tabs/editor-tab-content-type'
 import { closeFileTabsThroughLayoutOwner } from '../tabs/editor-tab-close-through-layout-owner'
+import { confirmAdoptedDraftMutation } from '@/runtime/workspace-layout/frames/frame-editor-draft-adoption'
 
 export function createCloseFileAction(
   set: EditorSet,
@@ -103,6 +104,9 @@ export function createCloseFileAction(
         notifyHostOfMirroredEditorClose(get(), file.worktreeId, file.id, undefined, {
           force: opts?.discardUnsavedDraft === true && file.id === fileId
         })
+      }
+      if (opts?.discardUnsavedDraft === true && preClose) {
+        confirmAdoptedDraftMutation(get(), preClose, 'discarded')
       }
 
       // The tab's place is read before main's frame drops the tab.

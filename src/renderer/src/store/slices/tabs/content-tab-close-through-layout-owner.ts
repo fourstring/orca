@@ -11,6 +11,7 @@ import {
 import type { AppState } from '../../types'
 import { pickNextActiveTab } from './tab-selection-history'
 import { isEditorTabContentType } from '../editor/tabs/editor-tab-content-type'
+import { releasePreviewProtection } from '../editor/tabs/editor-preview-protection'
 
 /** Tab kinds whose close main decides; a terminal's goes through its own close. */
 export function closesThroughLayoutOwner(contentType: Tab['contentType']): boolean {
@@ -95,6 +96,7 @@ export function closeContentTabThroughLayoutOwner(
   }
   const settle = beginPendingTab(tab.id, tab.worktreeId, tab.entityId, { kind: 'close' })
   const dropped = (): void => {
+    releasePreviewProtection(tab)
     // Waiters first: a closeFile's content cleanup must not undo the selection.
     settle(tab.id)
     close.closed?.()
@@ -107,6 +109,7 @@ export function closeContentTabThroughLayoutOwner(
     let closedId: string | null = null
     try {
       close.closeHere()
+      releasePreviewProtection(tab)
       closedId = tab.id
     } finally {
       closingAsToday.delete(tab.id)

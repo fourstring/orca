@@ -21,7 +21,7 @@ export function createOpenConflictReview(
         .flat()
         .find((tab) => tab.entityId === reviewFileId && tab.contentType === 'conflict-review')
       const placementId = reviewTab?.worktreeId ?? worktreeId
-      const intent = editorPlacementIntent(get, placementId)
+      const intent = editorPlacementIntent(get, placementId, set)
       let openedConflictFile = true
       let conflictFileId = absolutePath
       set((s) => {
@@ -146,7 +146,7 @@ export function createOpenConflictReview(
     // Snapshot entries/time keeps conflict review stable across status polls.
     openConflictReview: (worktreeId, worktreePath, entries, source, options) => {
       const placementId = options?.placementWorkspaceId ?? worktreeId
-      const intent = editorPlacementIntent(get, placementId)
+      const intent = editorPlacementIntent(get, placementId, set)
       const contentOwner = editorOpenOwner(get(), worktreeId, options)
       const id = qualifyEditorContentId(
         `${worktreeId}::conflict-review`,

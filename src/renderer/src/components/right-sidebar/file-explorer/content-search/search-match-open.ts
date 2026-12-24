@@ -1,6 +1,13 @@
 import { detectLanguage } from '../../../../../../shared/editor-language/editor-language-detect'
 import { lineRevealNeedsSourceView } from '@/components/editor/view-mode/markdown-preview-controls'
+import { resolveTabDisplayForFile } from '@/components/editor/view-state-handoff/tab-view-state-content-key'
+import {
+  applyTargetTabMarkdownViewMode,
+  resolveTargetTabForFileAction
+} from '@/components/editor/view-state-handoff/tab-view-mode-actions'
+import { discardTabViewStateHandoff } from '@/components/editor/view-state-handoff/tab-view-state-handoff-store'
 import type { FileSearchResultOwner } from '@/lib/files/search/file-search-result-owner'
+import { useAppStore } from '@/store/index'
 import type {
   SearchFileResult,
   SearchMatch
@@ -36,6 +43,7 @@ export function openMatchResult(params: {
     reveal: {
       filePath: string
       fileId?: string
+      viewStateId?: string
       line: number
       column: number
       matchLength: number
@@ -80,8 +88,23 @@ export function openMatchResult(params: {
   setPendingEditorReveal(null)
 
   const reveal = (fileId: string) => {
+    let targetViewStateId: string | undefined
     if (lineRevealNeedsSourceView(fileResult.filePath, language)) {
-      setMarkdownViewMode(fileId, 'source')
+      const state = useAppStore.getState()
+      const file = state.openFiles.find((candidate) => candidate.id === fileId)
+      if (file) {
+        const targetTab = resolveTargetTabForFileAction(state, file)
+        targetViewStateId = targetTab?.id
+        applyTargetTabMarkdownViewMode(state, file, targetTab, 'source', setMarkdownViewMode)
+        if (targetTab) {
+          discardTabViewStateHandoff(
+            resolveTabDisplayForFile(state, file, targetTab.id, targetTab),
+            targetTab.id
+          )
+        }
+      } else {
+        setMarkdownViewMode(fileId, 'source')
+      }
     }
     // Wait two frames for tab and Monaco focus and layout, matching terminal-link navigation.
     revealRafRef.current = requestAnimationFrame(() => {
@@ -89,6 +112,7 @@ export function openMatchResult(params: {
         setPendingEditorReveal({
           filePath: fileResult.filePath,
           fileId,
+          ...(targetViewStateId ? { viewStateId: targetViewStateId } : {}),
           line: match.line,
           column: match.column,
           matchLength: match.matchLength,

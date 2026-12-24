@@ -7,6 +7,7 @@ import { useCallback, useMemo } from 'react'
 import { detectLanguage } from '../../../../../../shared/editor-language/editor-language-detect'
 import { openUncommittedEntry } from './open-uncommitted-entry'
 import { useAppStore } from '@/store'
+import { createEditorSplitGroup } from '@/store/slices/editor/tabs/editor-placement-intent'
 import { openFileIndex } from '@/store/slices/editor/tabs/workspace-editor-files'
 import { worktreeHostFoldsUnicodeSpellings } from '@/runtime/hosts/platform/worktree-host-folds-unicode-spellings'
 import type {
@@ -56,9 +57,10 @@ export function useSourceControlRowOpening({
       if (!sourceGroupId) {
         return undefined
       }
-      return (
-        state.createEmptySplitGroup(placementId ?? activeWorktreeId, sourceGroupId, 'right') ??
-        undefined
+      return createEditorSplitGroup(
+        useAppStore.getState,
+        placementId ?? activeWorktreeId,
+        sourceGroupId
       )
     },
     [placementId, activeWorktreeId, isMac]

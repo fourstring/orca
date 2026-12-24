@@ -11,18 +11,16 @@ import {
 } from '../tabs/editor-open-target-group'
 import { isLiveLinkOpenGroup } from '@/lib/links/placement/link-open-intent'
 import { openWorkspaceEditorItem } from '../tabs/workspace-editor-item'
-import type { Tab } from '../../../../../../shared/workspace-layout/tab-groups/tab-types'
-import { withPreviewEnded } from '../../tabs/tab-preview-flag'
+import { patchTab } from '../../tabs/tab-group-state'
 import { previewEditorTabsOf } from '../tabs/editor-tab-layout-owner'
 import {
-  afterPendingEntityTabs,
-  hasPendingEntityTab
+  afterPendingTab,
+  isPendingTab
 } from '@/runtime/workspace-layout/intents/layout-owner-pending-tabs'
 import {
   endsPreviewHere,
   promotePreviewTabsThroughLayoutOwner
 } from '../../tabs/preview-tab-promotion'
-import { replaceTabBuckets } from '../../../record-transitions/keyed-record-transitions'
 import { inheritFileReadAuthority } from './markdown-preview-read-authority'
 
 export function createMarkdownPreviewActions(
@@ -66,7 +64,7 @@ export function createMarkdownPreviewActions(
     openMarkdownPreview: (file, options) => {
       const initialState = get()
       const placementWorkspaceId = options?.placementWorkspaceId ?? file.worktreeId
-      const intent = editorPlacementIntent(get, placementWorkspaceId)
+      const intent = editorPlacementIntent(get, placementWorkspaceId, set)
       const resolvedRuntimeEnvironmentId =
         file.runtimeEnvironmentId === null
           ? null
@@ -227,73 +225,67 @@ export function createMarkdownPreviewActions(
     },
 
     makePreviewFilePermanent: (fileId, tabId) => {
-      const promoted: Tab[] = []
-      set((s) => {
-        promoted.push(...previewEditorTabsOf(s.unifiedTabsByWorktree, fileId, tabId))
-
-        let changed = false
-        const openFiles = s.openFiles.map((file) => {
-          if (file.id !== fileId || !file.isPreview) {
-            return file
+      if (tabId && isPendingTab(tabId) && !get().getTab(tabId)) {
+        afterPendingTab(tabId, (actual) => {
+          if (actual) {
+            get().makePreviewFilePermanent(fileId, actual)
           }
-          changed = true
-          return { ...file, isPreview: undefined }
         })
-        const replacements: [string, Tab[]][] = []
-        for (const [worktreeId, tabs] of Object.entries(s.unifiedTabsByWorktree ?? {})) {
-          let bucketChanged = false
-          const nextTabs = tabs.map((tab) => {
-            if (tab.entityId !== fileId || (tabId && tab.id !== tabId) || !tab.isPreview) {
-              return tab
-            }
-            // Main's frame ends a preview main owns.
-            if (!endsPreviewHere(s, worktreeId)) {
-              return tab
-            }
-            bucketChanged = true
-            return withPreviewEnded(tab)
-          })
-          if (bucketChanged) {
-            changed = true
-            replacements.push([worktreeId, nextTabs])
-          }
-        }
-        const unifiedTabsByWorktree =
-          replacements.length > 0
-            ? replaceTabBuckets(s.unifiedTabsByWorktree ?? {}, replacements)
-            : s.unifiedTabsByWorktree
-        return changed ? { openFiles, unifiedTabsByWorktree } : s
-      })
-      // Main makes the preview tabs the user kept permanent.
-      if (promoted.length > 0) {
-        promotePreviewTabsThroughLayoutOwner(get(), set, promoted)
+        return
       }
-      // A double click keeps a preview main has yet to draw, once its frame does.
-      const worktreeId = get().openFiles.find((file) => file.id === fileId)?.worktreeId
-      if (worktreeId && hasPendingEntityTab(worktreeId, fileId)) {
-        // Tabs asked for above are not asked again, even after main answered (or refused) them.
-        const asked = new Set(promoted.map((tab) => tab.id))
-        afterPendingEntityTabs(worktreeId, fileId, () =>
-          promotePreviewTabsThroughLayoutOwner(
-            get(),
-            set,
-            previewEditorTabsOf(get().unifiedTabsByWorktree, fileId, tabId).filter(
-              (tab) => !asked.has(tab.id)
-            )
+      if (!tabId) {
+        const state = get()
+        const active = state.activeWorktreeId && state.getActiveTab(state.activeWorktreeId)
+        const candidates = previewEditorTabsOf(state.unifiedTabsByWorktree, fileId)
+        tabId =
+          active && active.entityId === fileId
+            ? active.id
+            : candidates.length === 1
+              ? candidates[0]!.id
+              : undefined
+        if (!tabId) {
+          return
+        }
+      }
+      const tab = get().getTab(tabId)
+      if (!tab?.isPreview || tab.entityId !== fileId) {
+        return
+      }
+      if (endsPreviewHere(get(), tab.worktreeId)) {
+        set((state) => ({
+          ...patchTab(state.unifiedTabsByWorktree, tab.id, { isPreview: undefined }),
+          openFiles: state.openFiles.map((file) =>
+            file.id === fileId ? { ...file, isPreview: undefined } : file
           )
-        )
+        }))
+      } else {
+        promotePreviewTabsThroughLayoutOwner(get(), set, [tab])
       }
     },
 
     pinFile: (fileId, tabId) => {
-      get().makePreviewFilePermanent(fileId, tabId)
-      const state = get()
-      for (const tabs of Object.values(state.unifiedTabsByWorktree ?? {})) {
-        for (const item of tabs) {
-          if (item.entityId === fileId && (!tabId || item.id === tabId)) {
-            state.pinTab?.(item.id)
+      if (tabId && isPendingTab(tabId)) {
+        afterPendingTab(tabId, (actual) => {
+          if (actual) {
+            get().pinFile(fileId, actual)
           }
-        }
+        })
+        return
+      }
+      const state = get()
+      const active = state.activeWorktreeId && state.getActiveTab(state.activeWorktreeId)
+      const matches = Object.values(state.unifiedTabsByWorktree ?? {})
+        .flat()
+        .filter((tab) => tab.entityId === fileId)
+      const target =
+        tabId ??
+        (active && active.entityId === fileId
+          ? active.id
+          : matches.length === 1
+            ? matches[0]!.id
+            : undefined)
+      if (target && matches.some((tab) => tab.id === target)) {
+        state.pinTab?.(target)
       }
     }
   }

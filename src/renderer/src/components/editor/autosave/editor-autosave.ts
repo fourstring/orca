@@ -50,6 +50,7 @@ export type EditorPathMutationTarget = {
 export type EditorSaveQuiesceTarget =
   | {
       fileId: string
+      holdForTransfer?: true
       /** Don't Save: no flush, and autosave held until the release runs. */ discard?: true
     }
   | EditorPathMutationTarget

@@ -25,7 +25,7 @@ export function createOpenConflictFile(
     openConflictFile: (worktreeId, worktreePath, entry, language, options) => {
       const absolutePath = joinGitFilePath(worktreePath, entry.path)
       const placementId = options?.placementWorkspaceId ?? worktreeId
-      const intent = editorPlacementIntent(get, placementId)
+      const intent = editorPlacementIntent(get, placementId, set)
       const isPreview = resolveEditorPreviewIntent(get(), options?.preview)
       let editorItemTargetGroupId = options?.targetGroupId
       let openedConflictFile = true
@@ -57,7 +57,6 @@ export function createOpenConflictFile(
         }
 
         if (existing) {
-          const updatedPreview = isPreview ? existing.isPreview : false
           return {
             openFiles: s.openFiles.map((f) =>
               f.id === id
@@ -71,8 +70,7 @@ export function createOpenConflictFile(
                     diffSource: undefined,
                     skippedConflicts: undefined,
                     conflictReview: undefined,
-                    ...contentOwner,
-                    isPreview: updatedPreview
+                    ...contentOwner
                   }
                 : f
             ),
@@ -133,7 +131,7 @@ export function createOpenConflictFile(
       }
       intent.finish(() =>
         openWorkspaceEditorItem(
-          get(),
+          get,
           conflictFileId,
           placementId,
           entry.path,

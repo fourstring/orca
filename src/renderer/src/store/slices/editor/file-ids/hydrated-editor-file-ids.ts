@@ -1,3 +1,8 @@
+import {
+  LOCAL_EXECUTION_HOST_ID,
+  toRuntimeExecutionHostId,
+  toSshExecutionHostId
+} from '../../../../../../shared/execution-host/execution-host'
 import type { AppState } from '../../../types'
 import type { Tab, TabGroup } from '../../../../../../shared/workspace-layout/tab-groups/tab-types'
 import type { PersistedOpenFile } from '../../../../../../shared/workspace-session/workspace-session-state-types'
@@ -16,6 +21,36 @@ export function shouldHydrateWithOwnedEditorFileId(
   )
 }
 
+export function resolveHydratedEditorFileId(params: {
+  readonly file: PersistedOpenFile
+  readonly worktreeId: string
+  readonly usedIds: ReadonlySet<string>
+  readonly savedTabEntityIds: ReadonlySet<string>
+  readonly persistedActiveFileId: string | null | undefined
+}): string | null {
+  const { file, worktreeId, usedIds, savedTabEntityIds, persistedActiveFileId } = params
+  const ownedId = buildOwnedEditorFileId(file.filePath, worktreeId, file.runtimeEnvironmentId)
+  let id =
+    shouldHydrateWithOwnedEditorFileId(worktreeId, file.runtimeEnvironmentId) ||
+    usedIds.has(file.filePath) ||
+    savedTabEntityIds.has(ownedId) ||
+    persistedActiveFileId === ownedId
+      ? ownedId
+      : file.filePath
+  if (usedIds.has(id)) {
+    const host = file.runtimeEnvironmentId?.trim()
+      ? toRuntimeExecutionHostId(file.runtimeEnvironmentId.trim())
+      : file.externalSshTargetId?.trim()
+        ? toSshExecutionHostId(file.externalSshTargetId.trim())
+        : LOCAL_EXECUTION_HOST_ID
+    id = `editor:${encodeURIComponent(worktreeId)}:${encodeURIComponent(host)}:${encodeURIComponent(file.filePath)}`
+    if (usedIds.has(id)) {
+      return null
+    }
+  }
+  return id
+}
+
 export function addEditorFileIdMigration(
   migrationsByWorktree: Record<string, Map<string, string>>,
   worktreeId: string,
@@ -32,27 +67,41 @@ export function addEditorFileIdMigration(
 
 export type LegacyHydratedEditorFile = Pick<
   OpenFile,
-  'id' | 'filePath' | 'worktreeId' | 'runtimeEnvironmentId' | 'markdownPreviewSourceFileId'
+  | 'id'
+  | 'filePath'
+  | 'worktreeId'
+  | 'runtimeEnvironmentId'
+  | 'externalSshTargetId'
+  | 'markdownPreviewSourceFileId'
 >
 
 export class LegacyHydratedEditorFileIndex {
   private readonly filesByPath = new Map<string, Map<string, string>>()
   private readonly ownersById = new Map<string, Set<string>>()
 
-  private ownerKey(worktreeId: string, runtimeEnvironmentId: string | null | undefined): string {
-    return JSON.stringify([worktreeId, runtimeOwnerKey(runtimeEnvironmentId)])
+  private ownerKey(
+    worktreeId: string,
+    runtimeEnvironmentId: string | null | undefined,
+    externalSshTargetId?: string | null
+  ): string {
+    return JSON.stringify([
+      worktreeId,
+      runtimeOwnerKey(runtimeEnvironmentId),
+      externalSshTargetId?.trim() || null
+    ])
   }
 
   hasOwner(file: PersistedOpenFile, worktreeId: string): boolean {
     return (
       this.filesByPath
         .get(file.filePath)
-        ?.has(this.ownerKey(worktreeId, file.runtimeEnvironmentId)) ?? false
+        ?.has(this.ownerKey(worktreeId, file.runtimeEnvironmentId, file.externalSshTargetId)) ??
+      false
     )
   }
 
   resolve(file: PersistedOpenFile, worktreeId: string): string {
-    const owner = this.ownerKey(worktreeId, file.runtimeEnvironmentId)
+    const owner = this.ownerKey(worktreeId, file.runtimeEnvironmentId, file.externalSshTargetId)
     const existing = this.filesByPath.get(file.filePath)?.get(owner)
     if (existing !== undefined) {
       return existing
@@ -64,7 +113,11 @@ export class LegacyHydratedEditorFileIndex {
   }
 
   add(file: LegacyHydratedEditorFile): void {
-    const owner = this.ownerKey(file.worktreeId, file.runtimeEnvironmentId)
+    const owner = this.ownerKey(
+      file.worktreeId,
+      file.runtimeEnvironmentId,
+      file.externalSshTargetId
+    )
     let files = this.filesByPath.get(file.filePath)
     if (!files) {
       files = new Map()

@@ -23,6 +23,7 @@ import {
   trackEditorBaselineRestamp
 } from '../save/queue/editor-save-disk-precondition'
 import { setModelExternalMutation } from '../save/queue/editor-save-rebaseline'
+import { confirmAdoptedDraftMutation } from '@/runtime/workspace-layout/frames/frame-editor-draft-adoption'
 import { notifyEditorFileCacheStale } from '../autosave/editor-autosave'
 import { EXTERNAL_CHANGE_BANNER_FILE_ATTR } from './reload-from-disk/editor-reload-from-disk-feedback'
 
@@ -43,9 +44,10 @@ export function reloadTabContentFromDisk(
   // Clear every model sibling’s draft before reload because drafts shadow loaded content.
   const siblings = liveTab ? editorModelSiblingTabs(state, liveTab) : [file]
   for (const tab of siblings) {
-    state.clearEditorDraft(tab.id)
-    state.markFileDirty(tab.id, false)
+    state.clearEditorDraft(tab.id, { reason: 'discard' })
+    state.markFileDirty(tab.id, false, { discarded: true })
     state.setExternalMutation(tab.id, null)
+    confirmAdoptedDraftMutation(useAppStore.getState(), tab, 'discarded')
     reloadContent(tab)
   }
   if (discardedDraft === undefined) {

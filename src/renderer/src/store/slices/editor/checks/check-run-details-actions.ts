@@ -13,6 +13,8 @@ import type { OpenCheckRunDetailsState } from '../../../../../../shared/editor/v
 import { forgeOwnerHostIdForWorkspace } from '@/runtime/source-control/forge/forge-credential-target'
 import type { OpenFile } from '../types/open-file'
 import { openWorkspaceEditorItem } from '../tabs/workspace-editor-item'
+import { editorPlacementIntent } from '../tabs/editor-placement-intent'
+import { buildEditorActiveResult } from '../tabs/editor-open-target-group'
 import { reconcileCheckDetailsReadingCache } from '@/components/editor/check-details/reading/check-details-reading-cache'
 import {
   findCheckRequestTabId,
@@ -106,6 +108,8 @@ export function createCheckRunDetailsActions(
         getCheckRunDetailsOwnerScope(resolvedOwnership)
       )
       const label = getCheckRunDetailsTabLabel(check)
+      const intent = editorPlacementIntent(get, worktreeId, set)
+      intent.register(id)
       const checkRunDetails: OpenCheckRunDetailsState = {
         contextKey,
         check,
@@ -158,16 +162,7 @@ export function createCheckRunDetailsActions(
                   }
                 : f
             ),
-            activeFileId: id,
-            activeTabType: 'editor',
-            activeFileIdByWorktree: {
-              ...s.activeFileIdByWorktree,
-              [worktreeId]: id
-            },
-            activeTabTypeByWorktree: {
-              ...s.activeTabTypeByWorktree,
-              [worktreeId]: 'editor'
-            }
+            ...buildEditorActiveResult(s, worktreeId, id)
           }
         }
 
@@ -186,16 +181,7 @@ export function createCheckRunDetailsActions(
 
         return {
           openFiles: [...s.openFiles, newFile],
-          activeFileId: id,
-          activeTabType: 'editor',
-          activeFileIdByWorktree: {
-            ...s.activeFileIdByWorktree,
-            [worktreeId]: id
-          },
-          activeTabTypeByWorktree: {
-            ...s.activeTabTypeByWorktree,
-            [worktreeId]: 'editor'
-          }
+          ...buildEditorActiveResult(s, worktreeId, id)
         }
       })
       if (accepted) {
@@ -206,7 +192,7 @@ export function createCheckRunDetailsActions(
           return live?.mode === 'check-details' && live.checkRunDetails === next
         })
       }
-      void openWorkspaceEditorItem(get(), id, worktreeId, label, 'check-details')
+      intent.finish(() => openWorkspaceEditorItem(get, id, worktreeId, label, 'check-details'))
     },
 
     // Why: sidebar detail fetches can finish after the full-details tab is open; update the snapshot without stealing focus.

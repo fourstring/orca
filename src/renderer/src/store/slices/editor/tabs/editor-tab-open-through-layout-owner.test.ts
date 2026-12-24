@@ -13,6 +13,16 @@ import type {
 } from '../../../../../../shared/workspace-layout/published-layout/workspace-layout-published'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../../../shared/execution-host/execution-host'
 import type { OpenFile } from '../types/open-file'
+import { captureWorktreeOperationGenerationSnapshot } from '@/lib/workspace/ownership/worktree-operation-generation'
+import { getOpenFileExecutionHostId } from '@/lib/workspace/ownership/unified-tab-host-ownership'
+import { layoutEditorViewOfOpenFile, openFileOfLayoutEditorView } from './open-file-layout-view'
+import { publishEditorView } from '../../../../../../shared/workspace-layout/published-layout/workspace-layout-published'
+import { sameEditorResource } from '../../../../../../shared/workspace-layout/editor-tabs/editor-resource-identity'
+import {
+  isolatedDrafts,
+  discardIsolatedDraft
+} from '@/runtime/workspace-layout/frames/editor-draft-quarantine'
+import { editorIntentsUnsettled, protectPreview } from './editor-preview-protection'
 import type { LayoutApplyReply } from '../../../../../../shared/workspace-layout/workspace-layout-command-types'
 
 const rpc = vi.hoisted((): { replies: ((reply: LayoutApplyReply) => void)[] } => ({
@@ -52,6 +62,10 @@ const { useAppStore: store } = await import('@/store/index')
 const { openEditorTabThroughLayoutOwner } = await import('./editor-tab-open-through-layout-owner')
 const { openWorkspaceLayoutFrameSync } =
   await import('@/runtime/workspace-layout/frames/workspace-layout-frame-sync')
+const { reconcileEditorFrame } =
+  await import('@/runtime/workspace-layout/frames/editor-frame-recovery')
+const { EditorFrameEvidence } =
+  await import('@/runtime/workspace-layout/frames/editor-frame-evidence')
 
 const WT = 'repo-1::/work/feature'
 const FILE = '/work/feature/a.ts'
@@ -132,6 +146,78 @@ afterEach(() => {
 })
 
 describe('opening an editor tab through main', () => {
+  it('a competing holder is not a draft receipt and a refused recovery releases its intent', async () => {
+    const tab = {
+      id: 'old',
+      worktreeId: WT,
+      groupId: 'group',
+      entityId: FILE,
+      contentType: 'editor' as const,
+      label: 'a.ts',
+      customLabel: null,
+      color: null,
+      createdAt: 1,
+      sortOrder: 0,
+      isPreview: true
+    }
+    const successor = { ...tab, id: 'new', entityId: 'other' }
+    store.setState({
+      openFiles: [{ ...file, isDirty: true }],
+      editorDrafts: { [FILE]: '' },
+      unifiedTabsByWorktree: { [WT]: [tab] }
+    })
+    const before = store.getState()
+    const end = protectPreview(tab)
+    store.setState({ unifiedTabsByWorktree: { [WT]: [successor] } })
+    try {
+      reconcileEditorFrame(before, store, [WT], new EditorFrameEvidence(), () => true)
+      await flushMicrotasks()
+      expect(store.getState().openFiles[0]?.pendingOwnerMigration).toBe(true)
+      const scope = { keys: new Set([WT]), tabIds: ['old'] }
+      expect(editorIntentsUnsettled(scope)).toBe(true)
+      rpc.replies[0]?.({ ok: true, result: { tabId: 'elsewhere', editorDisposition: 'conflict' } })
+      await flushMicrotasks()
+      expect(editorIntentsUnsettled(scope)).toBe(false)
+      expect(store.getState().openFiles).toEqual([])
+      expect(store.getState().editorDrafts[FILE]).toBeUndefined()
+      expect(isolatedDrafts()).toMatchObject([{ text: '', owner: WT, path: FILE }])
+    } finally {
+      end(true)
+      isolatedDrafts().forEach(discardIsolatedDraft)
+    }
+  })
+  it('round-trips the SSH child of a folder without merging another target or granting direct access to a nested target', () => {
+    const child = (runtimeEnvironmentId: string | null): OpenFile => ({
+      ...file,
+      readOnly: true,
+      operationProvenance: {
+        ownershipProjection: 'qualified',
+        generation: captureWorktreeOperationGenerationSnapshot({
+          executionHostId: 'ssh:box%2Fa',
+          runtimeEnvironmentId
+        })
+      }
+    })
+    const roundTrip = (source: OpenFile) =>
+      openFileOfLayoutEditorView(
+        publishEditorView(layoutEditorViewOfOpenFile(source, 'folder:parent')!),
+        { entityId: source.id, worktreeId: 'folder:parent' }
+      )
+    const restored = roundTrip(child(null))
+    expect(restored).toMatchObject({ worktreeId: WT, externalSshTargetId: 'box/a', readOnly: true })
+    expect(getOpenFileExecutionHostId(restored)).toBe('ssh:box%2Fa')
+    expect(sameEditorResource(restored, { ...file, externalSshTargetId: 'box/a' }, 'local')).toBe(
+      true
+    )
+    expect(sameEditorResource(restored, { ...file, externalSshTargetId: 'box/b' }, 'local')).toBe(
+      false
+    )
+    expect(sameEditorResource(restored, file, 'local')).toBe(false)
+    const nested = roundTrip(child('paired'))
+    expect(nested.externalSshTargetId).toBeUndefined()
+    expect(getOpenFileExecutionHostId(nested)).toBe('runtime:paired')
+    expect(sameEditorResource(nested, restored, 'local')).toBe(false)
+  })
   it('selects the new tab when main’s frame draws it, before the reply after main’s disk write', async () => {
     const { tabId, activateTab } = open('tab-new')
     expect(tabId).toBe('tab-new')

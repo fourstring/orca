@@ -3,11 +3,20 @@ import type { AppState } from '../../../types'
 import type { EditorSet } from '../types/editor-set-get'
 import { editorBufferSiblingViewIds, type EditorBufferViewIndex } from './editor-buffer-views'
 
+export type FrameEditorLocalMutation = 'edit' | 'save' | 'discard'
+
 export type FrameEditorDraftBaseline = {
   readonly draft: EditorDraft | null
+  readonly missingFromSnapshot?: true
   /** True once this window locally edited or cleared the file after receiving it (ABA guard, H5). */
   readonly locallyEdited: boolean
+  /** Set only when the frame actually hydrated this handoff draft into live editor state. */
+  readonly adoptedToken?: string
+  /** Set only on explicit local user edit, disk save, or intentional discard (never clean disk load). */
+  readonly localMutation?: FrameEditorLocalMutation
 }
+
+export type ClearEditorDraftOptions = { readonly reason?: 'discard' | 'edit' }
 
 export type EditorDraftState = {
   editorDrafts: Record<string, string>
@@ -15,23 +24,37 @@ export type EditorDraftState = {
   frameEditorDraftsByFileId: Record<string, FrameEditorDraftBaseline>
   setEditorDraft: (fileId: string, content: string) => void
   setCsvPreviewOnly: (fileId: string, enabled: boolean) => void
-  clearEditorDraft: (fileId: string) => void
-  clearEditorDrafts: (fileIds: string[]) => void
+  clearEditorDraft: (fileId: string, opts?: ClearEditorDraftOptions) => void
+  clearEditorDrafts: (fileIds: string[], opts?: ClearEditorDraftOptions) => void
 }
 
-function markFrameBaselinesLocallyEdited(
+export function markFrameEditorDraftMutation(
   baselines: Record<string, FrameEditorDraftBaseline>,
-  viewIds: readonly string[]
+  viewIds: readonly string[],
+  mutation?: FrameEditorLocalMutation
 ): Record<string, FrameEditorDraftBaseline> {
   let next = baselines
   for (const id of viewIds) {
     const existing = next[id]
     // Only mark files that actually have a frame baseline; never create orphan entries for non-frame files.
-    if (!existing || existing.locallyEdited) {
+    if (!existing) {
+      continue
+    }
+    const nextMutation = mutation ?? existing.localMutation
+    if (
+      existing.locallyEdited &&
+      existing.localMutation === nextMutation &&
+      !existing.missingFromSnapshot
+    ) {
       continue
     }
     next = next === baselines ? { ...next } : next
-    next[id] = { draft: existing.draft, locallyEdited: true }
+    next[id] = {
+      draft: existing.draft,
+      locallyEdited: true,
+      ...(existing.adoptedToken !== undefined ? { adoptedToken: existing.adoptedToken } : {}),
+      ...(nextMutation !== undefined ? { localMutation: nextMutation } : {})
+    }
   }
   return next
 }
@@ -42,7 +65,8 @@ function clearEditorDraftsOf<
     EditorBufferViewIndex
 >(
   s: TState,
-  fileIds: readonly string[]
+  fileIds: readonly string[],
+  opts?: ClearEditorDraftOptions
 ): TState | Partial<Pick<AppState, 'editorDrafts' | 'frameEditorDraftsByFileId'>> {
   let next = s.editorDrafts
   const touchedIds: string[] = []
@@ -55,7 +79,11 @@ function clearEditorDraftsOf<
       }
     }
   }
-  const nextBaselines = markFrameBaselinesLocallyEdited(s.frameEditorDraftsByFileId, touchedIds)
+  const nextBaselines = markFrameEditorDraftMutation(
+    s.frameEditorDraftsByFileId,
+    touchedIds,
+    opts?.reason
+  )
   if (next === s.editorDrafts && nextBaselines === s.frameEditorDraftsByFileId) {
     return s
   }
@@ -107,7 +135,11 @@ export function createEditorDraftState(set: EditorSet): EditorDraftState {
         if (file?.readOnly === true || file?.csvPreviewOnly === true) {
           return s
         }
-        const nextBaselines = markFrameBaselinesLocallyEdited(s.frameEditorDraftsByFileId, viewIds)
+        const nextBaselines = markFrameEditorDraftMutation(
+          s.frameEditorDraftsByFileId,
+          viewIds,
+          'edit'
+        )
         const draftsUnchanged = viewIds.every((id) => s.editorDrafts[id] === content)
         if (draftsUnchanged && nextBaselines === s.frameEditorDraftsByFileId) {
           return s
@@ -125,7 +157,7 @@ export function createEditorDraftState(set: EditorSet): EditorDraftState {
         }
         return patch
       }),
-    clearEditorDraft: (fileId) => set((s) => clearEditorDraftsOf(s, [fileId])),
-    clearEditorDrafts: (fileIds) => set((s) => clearEditorDraftsOf(s, fileIds))
+    clearEditorDraft: (fileId, opts) => set((s) => clearEditorDraftsOf(s, [fileId], opts)),
+    clearEditorDrafts: (fileIds, opts) => set((s) => clearEditorDraftsOf(s, fileIds, opts))
   }
 }

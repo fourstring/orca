@@ -4,6 +4,8 @@ import type { EditorTabView } from '../../../../../../shared/editor/views/editor
 import type { LayoutEditorView } from '../../../../../../shared/workspace-layout/editor-tabs/layout-editor-view'
 import { pickStoredFields } from '../../../../../../shared/workspace-layout/persistence/stored-record-fields'
 import type { OpenFile } from '../types/open-file'
+import { getOpenFileExecutionHostId } from '@/lib/workspace/ownership/unified-tab-host-ownership'
+import { parseExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
 
 const DIFF_VIEW_FIELDS = [
   'diffSource',
@@ -52,6 +54,9 @@ export function layoutEditorViewOfOpenFile(
   if (!view) {
     return null
   }
+  const host = parseExecutionHostId(getOpenFileExecutionHostId(file))
+  const environment =
+    file.operationProvenance?.generation.route.runtimeEnvironmentId ?? file.runtimeEnvironmentId
   return {
     view,
     file: {
@@ -59,7 +64,12 @@ export function layoutEditorViewOfOpenFile(
       filePath: file.filePath,
       relativePath: file.relativePath,
       language: file.language,
-      ...pickStoredFields(file, ['runtimeEnvironmentId', 'externalSshTargetId', 'readOnly'])
+      ...pickStoredFields(file, ['runtimeEnvironmentId', 'externalSshTargetId', 'readOnly']),
+      ...(environment
+        ? { runtimeEnvironmentId: environment }
+        : host?.kind === 'ssh'
+          ? { externalSshTargetId: host.targetId }
+          : {})
     }
   }
 }

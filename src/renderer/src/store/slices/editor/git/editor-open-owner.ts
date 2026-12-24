@@ -3,6 +3,7 @@ import type { EditorOpenTargetOptions } from '../types/open-file'
 import '@/lib/editor/file-operations/editor-file-operation-owner'
 import { captureEditorFileOperationProvenance } from '@/lib/editor/file-operations/editor-file-operation-provenance'
 import { resolveDiffRuntimeEnvironmentId } from './diff-runtime-owner'
+import { parseExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
 
 export function editorOpenOwner(
   state: AppState,
@@ -27,16 +28,15 @@ export function editorOpenOwner(
       /* Legacy records can precede their catalog. */
     }
   }
-  const hostId = operationProvenance?.generation.route.executionHostId
+  const host = parseExecutionHostId(operationProvenance?.generation.route.executionHostId)
+  const runtimeEnvironmentId =
+    operationProvenance?.generation.route.runtimeEnvironmentId ??
+    resolveDiffRuntimeEnvironmentId(state, worktreeId, options?.runtimeEnvironmentId)
 
   return {
-    runtimeEnvironmentId:
-      operationProvenance?.generation.route.runtimeEnvironmentId ??
-      resolveDiffRuntimeEnvironmentId(state, worktreeId, options?.runtimeEnvironmentId),
+    runtimeEnvironmentId,
     ...(operationProvenance ? { operationProvenance } : {}),
-    ...(hostId?.startsWith('ssh:')
-      ? { externalSshTargetId: decodeURIComponent(hostId.slice(4)) }
-      : {})
+    ...(host?.kind === 'ssh' && !runtimeEnvironmentId ? { externalSshTargetId: host.targetId } : {})
   }
 }
 

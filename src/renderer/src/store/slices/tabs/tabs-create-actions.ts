@@ -1,5 +1,7 @@
 import { releaseUnreferencedEditorContent } from '../editor/tabs/editor-tab-retirement'
 import { isEditorTabContentType } from '../editor/tabs/editor-tab-content-type'
+import { canReplaceEditorPreview } from '../editor/tabs/editor-preview-protection'
+import { hasEditorFrameFlush } from '@/components/editor/save/flush/editor-pending-flush'
 import { structuredLaunchSlotIds } from '@/lib/agent-session/launch/structured-agent-session-launch-persistence'
 import { createNonSecureContextUuid as createBrowserUuid } from '../../../../../shared/identifiers/non-secure-context-uuid'
 import { getActiveExecutionHostIdForWorktree } from '@/lib/workspace/ownership/unified-tab-host-ownership'
@@ -71,6 +73,7 @@ export function createTabsCreateActions(
         const nextActiveGroupId = groupCreated ? group.id : split?.activeGroupId
 
         let nextTabs = existingTabs
+        let preview = init?.isPreview
         let nextOrder = dedupeTabOrder(group.tabOrder)
         if (init?.isPreview) {
           const existingPreview = existingTabs.find(
@@ -79,7 +82,15 @@ export function createTabsCreateActions(
               tab.isPreview &&
               canReplacePreviewContentType(contentType, tab.contentType)
           )
-          if (existingPreview) {
+          if (
+            existingPreview &&
+            isEditorTabContentType(existingPreview.contentType) &&
+            current.openFiles.some((file) => file.id === existingPreview.entityId) &&
+            (hasEditorFrameFlush(current, existingPreview.entityId) ||
+              !canReplaceEditorPreview(current, existingPreview))
+          ) {
+            preview = false
+          } else if (existingPreview) {
             if (isEditorTabContentType(existingPreview.contentType)) {
               replacedEditorId = existingPreview.entityId
             }
@@ -130,7 +141,7 @@ export function createTabsCreateActions(
           createdAt,
           // Why: creating an active tab is a focus event; Cmd+J recency reads lastFocusedAt.
           ...(recordsFocus ? { lastFocusedAt: createdAt } : {}),
-          ...createdTabPreviewFlag(init?.isPreview),
+          ...createdTabPreviewFlag(preview),
           isPinned: init?.isPinned
         }
 

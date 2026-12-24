@@ -7,6 +7,7 @@ import {
 import { discardEditorGenerations } from './editor-discard-epoch'
 import { requestEditorSaveQuiesce } from '../../autosave/editor-autosave'
 import { flushPendingEditorBuffer } from './editor-pending-flush'
+import { confirmAdoptedDraftMutation } from '@/runtime/workspace-layout/frames/frame-editor-draft-adoption'
 
 /** Discard only the last view’s unsaved record; return an autosave hold release for use after tab cleanup. */
 export async function discardEditorBuffer(fileId: string): Promise<() => void> {
@@ -26,9 +27,13 @@ export async function discardEditorBuffer(fileId: string): Promise<() => void> {
     console.warn('Pending edit flush failed before discard', error)
   }
   const state = useAppStore.getState()
-  state.markFileDirty(fileId, false)
+  const target = state.openFiles.find((candidate) => candidate.id === fileId)
+  state.markFileDirty(fileId, false, { discarded: true })
   // Leftover drafts make closeFile retain never-saved untitled placeholders on disk.
-  state.clearEditorDraft(fileId)
+  state.clearEditorDraft(fileId, { reason: 'discard' })
+  if (target) {
+    confirmAdoptedDraftMutation(useAppStore.getState(), target, 'discarded')
+  }
   try {
     release = await requestEditorSaveQuiesce({ fileId, discard: true })
   } catch (error) {

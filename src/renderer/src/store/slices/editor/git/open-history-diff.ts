@@ -31,7 +31,7 @@ export function createOpenHistoryDiff(
         contentOwner.operationProvenance?.generation.route.executionHostId ?? undefined
       )
       const placementId = options?.placementWorkspaceId ?? worktreeId
-      const intent = editorPlacementIntent(get, placementId)
+      const intent = editorPlacementIntent(get, placementId, set)
       const isPreview = resolveEditorPreviewIntent(get(), options?.preview)
       let editorItemTargetGroupId = options?.targetGroupId
       set((s) => {
@@ -42,7 +42,6 @@ export function createOpenHistoryDiff(
 
         const existing = s.openFiles.find((f) => f.id === id)
         if (existing) {
-          const updatedPreview = isPreview ? existing.isPreview : false
           const reopenedDiff = withDiffContentReloadRequest({
             ...existing,
             mode: 'diff' as const,
@@ -52,7 +51,6 @@ export function createOpenHistoryDiff(
             conflict: undefined,
             skippedConflicts: undefined,
             conflictReview: undefined,
-            isPreview: updatedPreview,
             ...contentOwner
           })
           return {
@@ -99,7 +97,7 @@ export function createOpenHistoryDiff(
       })
       intent.finish(() =>
         openWorkspaceEditorItem(
-          get(),
+          get,
           id,
           placementId,
           entry.path,
@@ -119,7 +117,7 @@ export function createOpenHistoryDiff(
         contentOwner.operationProvenance?.generation.route.executionHostId ?? undefined
       )
       const placementId = options?.placementWorkspaceId ?? worktreeId
-      const intent = editorPlacementIntent(get, placementId)
+      const intent = editorPlacementIntent(get, placementId, set)
       const isPreview = resolveEditorPreviewIntent(get(), options?.preview)
       let editorItemTargetGroupId = options?.targetGroupId
       set((s) => {
@@ -130,7 +128,6 @@ export function createOpenHistoryDiff(
 
         const existing = s.openFiles.find((f) => f.id === id)
         if (existing) {
-          const updatedPreview = isPreview ? existing.isPreview : false
           const reopenedDiff = withDiffContentReloadRequest({
             ...existing,
             mode: 'diff' as const,
@@ -140,7 +137,6 @@ export function createOpenHistoryDiff(
             conflict: undefined,
             skippedConflicts: undefined,
             conflictReview: undefined,
-            isPreview: updatedPreview,
             ...contentOwner
           })
           return {
@@ -187,7 +183,7 @@ export function createOpenHistoryDiff(
       })
       intent.finish(() =>
         openWorkspaceEditorItem(
-          get(),
+          get,
           id,
           placementId,
           entry.path,

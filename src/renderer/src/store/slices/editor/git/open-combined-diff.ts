@@ -67,7 +67,7 @@ export function createOpenCombinedDiff(
           ? 'Uncommitted Changes'
           : 'All Changes'
       const placementId = options?.placementWorkspaceId ?? worktreeId
-      const intent = editorPlacementIntent(get, placementId)
+      const intent = editorPlacementIntent(get, placementId, set)
       const groupId = resolveEditorOpenTargetGroupId(get(), placementId, options?.targetGroupId)
       set((s) => {
         const branchSummary = s.gitBranchCompareSummaryByWorktree[worktreeId]
@@ -149,7 +149,7 @@ export function createOpenCombinedDiff(
         contentOwner.operationProvenance?.generation.route.executionHostId ?? undefined
       )
       const placementId = options?.placementWorkspaceId ?? worktreeId
-      const intent = editorPlacementIntent(get, placementId)
+      const intent = editorPlacementIntent(get, placementId, set)
       const groupId = resolveEditorOpenTargetGroupId(get(), placementId, options?.targetGroupId)
       set((s) => {
         const branchEntriesSnapshot = s.gitBranchChangesByWorktree[worktreeId] ?? []
@@ -221,7 +221,7 @@ export function createOpenCombinedDiff(
         ? `Commit ${commitCompare.compareRef}: ${subject}`
         : `Commit ${commitCompare.compareRef}`
       const placementId = options?.placementWorkspaceId ?? worktreeId
-      const intent = editorPlacementIntent(get, placementId)
+      const intent = editorPlacementIntent(get, placementId, set)
       const groupId = resolveEditorOpenTargetGroupId(get(), placementId, options?.targetGroupId)
       set((s) => {
         intent.register(id)

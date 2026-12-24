@@ -32,7 +32,7 @@ export function createOpenFileAction(
     alias?: OpenFile
   ): { fileId: string; result: EditorOpenResult | null } => {
     const editorItemWorktreeId = options?.placementWorkspaceId ?? file.worktreeId
-    const intent = editorPlacementIntent(get, editorItemWorktreeId)
+    const intent = editorPlacementIntent(get, editorItemWorktreeId, set)
     const scratch: OpenFileApplyScratch = {
       editorItemFileId: file.filePath,
       editorItemTargetGroupId: options?.targetGroupId,
@@ -64,7 +64,7 @@ export function createOpenFileAction(
     const editorItemViewStateId =
       intent.finish(() =>
         openWorkspaceEditorItem(
-          get(),
+          get,
           scratch.editorItemFileId,
           editorItemWorktreeId,
           scratch.editorItemRelativePath ?? file.relativePath,
@@ -132,7 +132,7 @@ export function createOpenFileAction(
       }
       const candidates = editorFileAliasCandidates(get(), file, options)
       if (!candidates) {
-        return open(file, options, null).fileId
+        return open(file, options, null, options?.onShown).fileId
       }
       const request = Symbol()
       if (selects) {
@@ -186,7 +186,7 @@ export function createOpenFileAction(
             : undefined,
           ...(background ? { selection: 'none', focusEditor: false, preview: false } : {})
         }
-        const opened = open(file, placement, null, undefined, alias)
+        const opened = open(file, placement, null, options?.onShown, alias)
         if (background && !preview) {
           get().makePreviewFilePermanent(opened.fileId, opened.result?.viewStateId)
         }

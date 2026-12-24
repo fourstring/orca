@@ -3,6 +3,7 @@ import {
   hasPendingEntityTab
 } from '@/runtime/workspace-layout/intents/layout-owner-pending-tabs'
 import { editorPlacementsInContentOwners } from '@/lib/workspace/persistence/workspace-session-unified-tabs'
+import { retireEditorIntents } from '../editor/tabs/editor-preview-protection'
 import { isEditorTabContentType } from '../editor/tabs/editor-tab-content-type'
 import { buildActiveSurfacePatch } from './tabs-surface'
 import type { AppState } from '../../types'
@@ -86,6 +87,7 @@ export function removeWorktreeLayout(
     s.openFiles.filter((file) => worktreeIds.has(file.worktreeId)).map((file) => file.id)
   )
   retirePendingWorkspaceTabs(worktreeIds, removedContentIds)
+  retireEditorIntents(worktreeIds, removedContentIds)
   const placements = keep(omitByWorktree(s.unifiedTabsByWorktree), kept?.unifiedTabs)
   const referenced = new Set(
     Object.values(placements).flatMap((tabs) =>

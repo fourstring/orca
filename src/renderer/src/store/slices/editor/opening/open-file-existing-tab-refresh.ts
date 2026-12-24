@@ -12,7 +12,6 @@ export function refreshExistingOpenFile(args: {
   operationProvenance: OpenFile['operationProvenance']
 }): OpenFile | null {
   const { existing, file, options, runtimeEnvironmentId, operationProvenance } = args
-  const updatedPreview = args.isPreview ? existing.isPreview : false
   const nextExternalSshTargetId = file.externalSshTargetId ?? existing.externalSshTargetId
   const refreshExternalSshProvenance = file.externalSshTargetId !== undefined
   const nextOperationProvenance = refreshExternalSshProvenance
@@ -44,7 +43,6 @@ export function refreshExistingOpenFile(args: {
     existing.conflict?.conflictKind !== file.conflict?.conflictKind ||
     existing.conflict?.conflictStatus !== file.conflict?.conflictStatus ||
     existing.conflictReview?.snapshotTimestamp !== file.conflictReview?.snapshotTimestamp ||
-    existing.isPreview !== updatedPreview ||
     existing.language !== file.language ||
     existing.relativePath !== file.relativePath ||
     existing.worktreeId !== file.worktreeId ||
@@ -81,7 +79,6 @@ export function refreshExistingOpenFile(args: {
     conflict: file.conflict,
     skippedConflicts: file.skippedConflicts,
     conflictReview: file.conflictReview,
-    isPreview: updatedPreview,
     fileContentReloadNonce,
     readOnly: nextReadOnly,
     liveTail: nextLiveTail
