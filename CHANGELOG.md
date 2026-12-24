@@ -2,6 +2,16 @@
 
 All notable changes to this custom build of Orca (`fourstring/orca`) are documented in this file.
 
+## [1.4.314-custom.0.9.1] - 2026-12-24
+
+### Features
+
+- **File Explorer** — Right-click a file in the File Explorer tree or combined search results to open it directly in an existing workspace window or a new window (including line-and-column reveal for text search matches, conflict prompts when the file is already open elsewhere, and deferred symlink checks).
+
+### Improvements
+
+- **Localization** — Complete desktop and mobile translations across all 10 non-English locales (`de`, `es`, `fr`, `ja`, `ko`, `pt`, `ru`, `tr`, `zh`, `zh-Hant`) for the `0.9.x` multi-window, review notes, editor draft, and remote-server update features, and register the previously omitted explicit-open refusal keys in `en.json`.
+
 ## [1.4.314-custom.0.9.0] - 2026-12-24
 
 ### Features
