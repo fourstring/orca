@@ -1,7 +1,9 @@
 import { useCallback, useState } from 'react'
 import type React from 'react'
+import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import type { GlobalSettings } from '../../../../../../shared/settings/global-settings-types'
 import type { DiffSection } from '../../diff/sections/diff-section-types'
+import { useFileDiffViewStylePreference } from '../../diff/view-preferences/use-diff-view-style'
 import { combinedDiffViewPreferences } from '../remember-view/combined-diff-view-memory'
 import { getInitialCombinedDiffSectionLoadIndices } from '../load-sections/combined-diff-initial-section-load'
 import type { CombinedDiffSectionLoadRegistry } from '../load-sections/combined-diff-section-load-registry'
@@ -10,6 +12,8 @@ type DiffViewSettings = Pick<
   GlobalSettings,
   'diffDefaultView' | 'diffShowWhitespace' | 'diffWordWrap'
 >
+
+type GlobalCombinedDiffToggleSettings = Pick<GlobalSettings, 'diffShowWhitespace' | 'diffWordWrap'>
 
 export type CombinedDiffViewPreferences = {
   fileTreeCollapsed: boolean
@@ -26,20 +30,29 @@ export function useCombinedDiffViewPreferences({
   diffDefaultView,
   diffShowWhitespace,
   diffWordWrap,
+  file,
   registry,
   setSections,
-  updateSettings
+  updateSettings,
+  viewStateScopeId
 }: {
   combinedDiffFileTreeVisibleByDefault: boolean | undefined
   diffDefaultView: DiffViewSettings['diffDefaultView'] | undefined
   diffShowWhitespace: boolean | undefined
   diffWordWrap: boolean | undefined
+  file: OpenFile
   registry: CombinedDiffSectionLoadRegistry
   setSections: React.Dispatch<React.SetStateAction<DiffSection[]>>
-  updateSettings: (patch: Partial<DiffViewSettings>) => unknown
+  updateSettings: (patch: Partial<GlobalCombinedDiffToggleSettings>) => unknown
+  viewStateScopeId: string | undefined
 }): CombinedDiffViewPreferences {
   const { loadSchedulerRef, loadedIndicesRef, sectionsRef } = registry
-  const sideBySide = diffDefaultView === 'side-by-side'
+  const { sideBySide, toggleStyle: toggleSideBySide } = useFileDiffViewStylePreference(
+    file,
+    viewStateScopeId,
+    diffDefaultView,
+    'combined-diff'
+  )
   const [fileTreeCollapsed, setFileTreeCollapsedState] = useState(
     () =>
       // While settings load, open the opt-in tree only for an explicit saved preference.
@@ -80,10 +93,6 @@ export function useCombinedDiffViewPreferences({
     },
     [loadSchedulerRef, loadedIndicesRef, sectionsRef, setSections]
   )
-
-  const toggleSideBySide = useCallback(() => {
-    void updateSettings({ diffDefaultView: sideBySide ? 'inline' : 'side-by-side' })
-  }, [sideBySide, updateSettings])
 
   const toggleDiffWordWrap = useCallback(() => {
     void updateSettings({ diffWordWrap: diffWordWrap !== true })

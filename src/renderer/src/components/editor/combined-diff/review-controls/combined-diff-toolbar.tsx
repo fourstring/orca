@@ -136,6 +136,7 @@ export function CombinedDiffToolbar({
             align="start"
             batch={{ flush: hasSections }}
             openRequestTabId={openRequestTabId}
+            modeScopeId={viewStateScopeId ?? openRequestTabId ?? file.id}
           />
         </SendNotesSlot>
       </div>
