@@ -33,7 +33,8 @@ export function DiffNotesSendMenu({
   align = 'end',
   batch,
   requestClear,
-  openRequestTabId
+  openRequestTabId,
+  modeScopeId
 }: {
   /** The copy `comments` were read from, so delivered notes clear there. */
   owner: DiffCommentOwner | null
@@ -49,6 +50,8 @@ export function DiffNotesSendMenu({
   batch?: { size?: SendNotesButtonSize; flush?: boolean }
   requestClear?: (request: NotesClearRequest) => void
   openRequestTabId?: string
+  /** Stable source editor/view identity so inactive-group clicks do not shift targetModeId. */
+  modeScopeId?: string
 }): React.JSX.Element {
   const t = useTranslate()
   const languageRevision = useUiLanguageRevision()
@@ -79,11 +82,14 @@ export function DiffNotesSendMenu({
   const unsentFileNotes = useMemo(() => fileNotes.filter((comment) => !comment.sentAt), [fileNotes])
   const canSendFileScope = showFileScope && Boolean(filePath)
   const scopes = useMemo<NotesSendMenuScope<DiffComment>[]>(() => {
-    const allNotesScope = {
+    const allNotesScope: NotesSendMenuScope<DiffComment> = {
       id: 'all',
       label: t('auto.components.editor.DiffNotesSendMenu.8b87612461', 'All unsent notes'),
       notes: unsentNotes,
-      formatPrompt: formatDiffComments
+      trackedNotes: comments,
+      includesWholeOwner: true,
+      formatPrompt: formatDiffComments,
+      deliveryFormat: 'diff'
     }
     if (!canSendFileScope) {
       return [allNotesScope]
@@ -93,12 +99,14 @@ export function DiffNotesSendMenu({
         id: 'file',
         label: t('auto.components.editor.DiffNotesSendMenu.f1aa04b5cf', 'This file'),
         notes: unsentFileNotes,
-        formatPrompt: formatDiffComments
+        trackedNotes: fileNotes,
+        formatPrompt: formatDiffComments,
+        deliveryFormat: 'diff'
       },
       allNotesScope
     ]
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- translate() reads the UI language implicitly.
-  }, [canSendFileScope, unsentFileNotes, unsentNotes, languageRevision, t])
+  }, [canSendFileScope, comments, fileNotes, unsentFileNotes, unsentNotes, languageRevision, t])
 
   const clearConfirm = useClearNotesConfirm()
   const requestedNotes = canSendFileScope ? fileNotes : comments
@@ -114,19 +122,24 @@ export function DiffNotesSendMenu({
       />
     ) : null
 
+  const stableViewId = modeScopeId ?? openRequestTabId
+  const viewTabGroupId = useAppStateValue((s) =>
+    stableViewId
+      ? s.unifiedTabsByWorktree?.[worktreeId]?.find((tab) => tab.id === stableViewId)?.groupId
+      : undefined
+  )
+  const effectiveGroupId = viewTabGroupId ?? groupId
   return (
     <>
       <NotesSendMenu
         owner={owner}
         worktreeId={worktreeId}
-        groupId={groupId}
-        modeIdParts={[
-          'diff-notes',
-          worktreeId,
-          groupId,
-          filePath ?? 'all',
-          ...(openRequestTabId ? [openRequestTabId] : [])
-        ]}
+        groupId={effectiveGroupId}
+        modeIdParts={
+          stableViewId
+            ? ['diff-notes', worktreeId, stableViewId, filePath ?? 'all']
+            : ['diff-notes', worktreeId, effectiveGroupId, filePath ?? 'all']
+        }
         scopes={scopes}
         // File menus must not broaden delivery before the user enters All unsent notes.
         defaultScopeId={canSendFileScope ? 'file' : 'all'}

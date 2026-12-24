@@ -28,6 +28,7 @@ type Props = {
   observeRenderedSize?: boolean
   onSubmitEdit?: (body: string) => Promise<boolean>
   headerActions?: ReactNode
+  statusBanner?: ReactNode
 }
 
 function resizeDiffCommentTextarea(textarea: HTMLTextAreaElement): boolean {
@@ -51,7 +52,8 @@ export function DiffCommentCard({
   onContentResize,
   observeRenderedSize,
   onSubmitEdit,
-  headerActions
+  headerActions,
+  statusBanner
 }: Props): React.JSX.Element {
   const t = useTranslate()
   // Zone cards live in separate React roots, so subscribe directly to language changes.
@@ -318,7 +320,10 @@ export function DiffCommentCard({
             </div>
           </div>
         ) : (
-          <div className="orca-diff-comment-body">{body}</div>
+          <>
+            <div className="orca-diff-comment-body">{body}</div>
+            {statusBanner}
+          </>
         )}
       </div>
     </div>

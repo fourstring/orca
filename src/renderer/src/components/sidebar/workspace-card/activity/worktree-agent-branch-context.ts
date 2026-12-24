@@ -2,7 +2,13 @@ import type { useWorktreeAgentDisplay } from './use-worktree-agent-display'
 
 import type { useWorktreeAgentExpansionState } from './worktree-card-agents-expansion-state'
 
-export type SendTarget = { status: 'eligible' | 'disabled' | 'sending'; disabledReason?: string }
+export type SendTarget = {
+  status: 'eligible' | 'disabled' | 'sending'
+  disabledReason?: string
+  windowLabel?: string
+  windowKey?: string
+  targetKind?: 'agent-session' | 'terminal'
+}
 
 export type BranchContext = {
   worktreeId: string

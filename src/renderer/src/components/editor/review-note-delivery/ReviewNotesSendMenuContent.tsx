@@ -46,30 +46,26 @@ import { formatAgentTypeLabel } from '../../../../../shared/agent-status/present
 import { track } from '@/diagnostics/telemetry/telemetry'
 import { useNow } from '@/lib/window-activity/use-now'
 import type { DashboardAgentRow as DashboardAgentRowData } from '@/components/dashboard/rows/dashboard-agent-row'
-import { lastEnteredDoneAt } from '@/components/dashboard/rows/agent-finished-timestamp'
 import { useWorktreeAgentRows } from '@/components/sidebar/workspace-card/activity/useWorktreeAgentRows'
 import { useAgentRowConversationName } from '@/components/dashboard/rows/use-agent-row-conversation-name'
 import { getAgentRowPrimaryText } from '../../../../../shared/agent-status/presentation/agent-row-primary-text'
 import type { LaunchSource } from '../../../../../shared/telemetry/schemas/telemetry-property-schemas'
 import { agentRowDisplayDotState } from '../../../../../shared/agent-row-dot-state'
 import { translate } from '@/i18n/i18n'
-import { useTranslate, type Translate } from '@/i18n/use-translate'
+import { useTranslate } from '@/i18n/use-translate'
 import { agentSendDisabledReasonLabel } from '@/lib/agent-session/messaging/agent-send-disabled-reason-label'
 import { addQuoteToAgent } from '@/components/native-chat/selection-quotes/native-chat-workspace-selection'
 import React, { useCallback, useMemo } from 'react'
 import { orderSendTargetsByWorktreeAgentRows } from './review-notes-send-target-order'
+import { formatReviewNoteAgentRelativeTime } from './review-notes-time-format'
+import {
+  DesktopReviewNotesSendMenuContent,
+  type DesktopNoteMenuDelivery
+} from './DesktopNoteSendMenuItems'
 
-export function ReviewNotesSendMenuContent({
-  worktreeId,
-  groupId,
-  prompt,
-  promptDelivery = 'submit-after-ready',
-  launchSource = 'notes_send',
-  canSendPrompt,
-  onPromptDelivered,
-  onPromptHandedOff,
-  mode = 'send'
-}: {
+export type { DesktopNoteMenuDelivery } from './DesktopNoteSendMenuItems'
+
+type ReviewNotesSendMenuContentProps = {
   worktreeId: string
   groupId: string
   prompt: string
@@ -81,7 +77,42 @@ export function ReviewNotesSendMenuContent({
   onPromptDelivered?: () => void
   /** Given each send's own result the moment its prompt is handed to an agent. */
   onPromptHandedOff?: (delivered: Promise<unknown>) => void
-}): React.JSX.Element {
+  /** Explicit desktop multi-window Review Notes context; omitted for Add to Chat, browser annotations, and single-window modes. */
+  desktopDelivery?: DesktopNoteMenuDelivery
+}
+
+export function ReviewNotesSendMenuContent(
+  props: ReviewNotesSendMenuContentProps
+): React.JSX.Element {
+  if (props.mode !== 'add-to-chat' && props.desktopDelivery) {
+    return (
+      <DesktopReviewNotesSendMenuContent
+        worktreeId={props.worktreeId}
+        groupId={props.groupId}
+        prompt={props.prompt}
+        promptDelivery={props.promptDelivery}
+        launchSource={props.launchSource}
+        canSendPrompt={props.canSendPrompt}
+        onPromptDelivered={props.onPromptDelivered}
+        onPromptHandedOff={props.onPromptHandedOff}
+        desktopDelivery={props.desktopDelivery}
+      />
+    )
+  }
+  return <LocalReviewNotesSendMenuContent {...props} />
+}
+
+function LocalReviewNotesSendMenuContent({
+  worktreeId,
+  groupId,
+  prompt,
+  promptDelivery = 'submit-after-ready',
+  launchSource = 'notes_send',
+  canSendPrompt,
+  onPromptDelivered,
+  onPromptHandedOff,
+  mode = 'send'
+}: ReviewNotesSendMenuContentProps): React.JSX.Element {
   const t = useTranslate()
   const hasPrompt = prompt.trim().length > 0
 
@@ -351,7 +382,7 @@ function AgentTargetMenuItem({
   const typeLabel = formatAgentTypeLabel(target.agentType ?? agent?.agentType)
   // Use the sidebar’s display state so failed/stopped agents agree across surfaces.
   const state = agent ? agentRowDisplayDotState(agent) : 'idle'
-  const timeAgo = agent ? formatAgentRelativeTime(agent, now, t) : null
+  const timeAgo = agent ? formatReviewNoteAgentRelativeTime(agent, now, t) : null
   const disabledReason =
     target.status === 'disabled' && target.disabledReason
       ? agentSendDisabledReasonLabel(target.disabledReason, t)
@@ -387,39 +418,4 @@ function AgentTargetMenuItem({
       </span>
     </DropdownMenuItem>
   )
-}
-
-function formatAgentRelativeTime(
-  agent: DashboardAgentRowData,
-  now: number,
-  t?: Translate
-): string | null {
-  const doneAt = lastEnteredDoneAt(agent)
-  if (doneAt !== null) {
-    return `${formatTimeAgo(doneAt, now, t)}`
-  }
-  const startedAt = agent.startedAt > 0 ? agent.startedAt : agent.entry.stateStartedAt
-  return startedAt > 0 ? `${formatTimeAgo(startedAt, now, t)}` : null
-}
-
-function formatTimeAgo(ts: number, now: number, t: Translate = translate): string {
-  const delta = now - ts
-  if (delta < 60_000) {
-    return t('auto.components.editor.ReviewNotesSendMenu.justNow', 'just now')
-  }
-  const minutes = Math.floor(delta / 60_000)
-  if (minutes < 60) {
-    return t('auto.components.editor.ReviewNotesSendMenu.minutesAgo', '{{minutes}}m ago', {
-      minutes
-    })
-  }
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) {
-    return t('auto.components.editor.ReviewNotesSendMenu.hoursAgo', '{{hours}}h ago', {
-      hours
-    })
-  }
-  return t('auto.components.editor.ReviewNotesSendMenu.daysAgo', '{{days}}d ago', {
-    days: Math.floor(hours / 24)
-  })
 }

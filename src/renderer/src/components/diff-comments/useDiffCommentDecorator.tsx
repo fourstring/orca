@@ -322,6 +322,7 @@ export function useDiffCommentDecorator({
         filePath,
         activeGroupId,
         formatCommentPrompt,
+        getEditorContent: () => editor.getModel()?.getValue(),
         resizeZone,
         onDeleteCommentRef,
         onUpdateCommentRef,

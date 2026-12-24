@@ -74,7 +74,10 @@ export function useRichMarkdownReviewData({
         id: 'all',
         label: t('auto.components.editor.useRichMarkdownReviewData.f9d2acd6b0', 'All unsent notes'),
         notes: unsentNotes,
-        formatPrompt: (notes) => formatMarkdownReviewNotes(notes, markdownReviewContent)
+        trackedNotes: markdownReviewNotes,
+        formatPrompt: (notes) => formatMarkdownReviewNotes(notes, markdownReviewContent),
+        deliveryFormat: 'markdown',
+        markdownContent: markdownReviewContent
       }
     ]
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- translate() reads the UI language implicitly.

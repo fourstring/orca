@@ -11,6 +11,7 @@ import {
   type MarkdownReviewNote
 } from '@/lib/editor/markdown/review-notes/markdown-review-notes'
 import { DiffCommentCard } from '../../../diff-comments/DiffCommentCard'
+import { NoteCardDeliveryStatus } from '../../../notes/delivery/NoteDeliveryStatusBanner'
 import {
   MarkdownPreviewAnnotationComposer,
   MarkdownPreviewSingleNoteSendMenu
@@ -171,6 +172,7 @@ export function useMarkdownPreviewAnnotationRenderers({
                       ? updateDiffComment(commentOwner, comment.id, body)
                       : Promise.resolve(false)
                   }
+                  statusBanner={<NoteCardDeliveryStatus owner={commentOwner} note={comment} />}
                   headerActions={
                     <>
                       <button

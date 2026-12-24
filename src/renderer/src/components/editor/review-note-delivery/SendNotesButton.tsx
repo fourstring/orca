@@ -1,10 +1,11 @@
 import React, { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, Send } from 'lucide-react'
+import { AlertCircle, Check, ChevronDown, Send } from 'lucide-react'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/class-names'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
+import type { NoteReservationState } from '../../../../../shared/window-ownership/window-note-reservation'
 
 /** full: "Send 3 notes", short: "Send 3", icon: send icon + count. */
 export type SendNotesTier = 'full' | 'short' | 'icon'
@@ -17,6 +18,7 @@ type SendNotesFace = {
   noun: SendNotesNoun
   size: SendNotesButtonSize
   sending: boolean
+  deliveryState?: NoteReservationState
   chevron: boolean
 }
 
@@ -39,8 +41,19 @@ export function sendNotesAccessibleName(t: Translate, count: number, noun: SendN
 }
 
 function faceLabel(t: Translate, face: SendNotesFace, tier: SendNotesTier): string | null {
-  if (face.sending) {
+  if (face.sending || face.deliveryState === 'in_flight') {
     return tier === 'icon' ? null : t('components.notes.sendButton.sending', 'Sending…')
+  }
+  if (face.deliveryState === 'pending_cleanup') {
+    return tier === 'icon' ? null : t('components.notes.sendButton.deliveredPending', 'Delivered…')
+  }
+  if (face.deliveryState === 'unconfirmed') {
+    if (tier === 'icon') {
+      return null
+    }
+    return tier === 'short'
+      ? t('components.notes.sendButton.checkShort', 'Check')
+      : t('components.notes.sendButton.needsCheck', 'Needs check')
   }
   if (tier === 'icon') {
     return String(face.count)
@@ -68,11 +81,22 @@ function SendNotesFaceContent({
 }): React.JSX.Element {
   const t = useTranslate()
   const label = faceLabel(t, face, tier)
+  const isSending = face.sending || face.deliveryState === 'in_flight'
+  const isPendingCleanup = !isSending && face.deliveryState === 'pending_cleanup'
+  const isUnconfirmed = !isSending && face.deliveryState === 'unconfirmed'
   return (
     <>
-      {face.sending ? <LoadingSpinner className="size-3.5" /> : <Send className="size-3.5" />}
+      {isSending ? (
+        <LoadingSpinner className="size-3.5" />
+      ) : isPendingCleanup ? (
+        <Check className="size-3.5" />
+      ) : isUnconfirmed ? (
+        <AlertCircle className="size-3.5" />
+      ) : (
+        <Send className="size-3.5" />
+      )}
       {label !== null ? <span className="whitespace-nowrap tabular-nums">{label}</span> : null}
-      {face.chevron && !face.sending && tier !== 'icon' ? (
+      {face.chevron && !isSending && !isPendingCleanup && tier !== 'icon' ? (
         <ChevronDown className="size-3 opacity-60" />
       ) : null}
     </>
@@ -185,6 +209,8 @@ export type SendNotesButtonProps = Omit<
   /** Forces a label; otherwise the enclosing SendNotesSlot picks one, or the full label. */
   tier?: SendNotesTier
   sending?: boolean
+  /** Distinct desktop delivery lock state when no unlocked notes remain to send. */
+  deliveryState?: NoteReservationState
   /** Off when the click opens no menu. */
   chevron?: boolean
   /** In a row sized by 24px controls, lay out as 24px so the row keeps its height. */
@@ -199,6 +225,7 @@ export const SendNotesButton = React.forwardRef<HTMLButtonElement, SendNotesButt
       size = 'md',
       tier: tierProp,
       sending = false,
+      deliveryState,
       chevron = true,
       flush = false,
       disabled,
@@ -213,13 +240,29 @@ export const SendNotesButton = React.forwardRef<HTMLButtonElement, SendNotesButt
       if (!setSlotFace) {
         return
       }
-      setSlotFace({ count, noun, size, sending, chevron })
+      setSlotFace({ count, noun, size, sending, deliveryState, chevron })
       return () => setSlotFace(null)
-    }, [setSlotFace, count, noun, size, sending, chevron])
+    }, [setSlotFace, count, noun, size, sending, deliveryState, chevron])
 
     const tier = tierProp ?? slot?.tier ?? 'full'
+    const effectiveState = sending ? 'in_flight' : deliveryState
     const name = sendNotesAccessibleName(t, count, noun)
-    const isDisabled = Boolean(disabled) || sending
+    const isDisabled =
+      Boolean(disabled) || effectiveState === 'in_flight' || effectiveState === 'pending_cleanup'
+    const accessibleLabel =
+      effectiveState === 'in_flight'
+        ? t('components.notes.sendButton.sending', 'Sending…')
+        : effectiveState === 'pending_cleanup'
+          ? t(
+              'components.notes.sendButton.deliveredPendingTooltip',
+              'Notes delivered, awaiting removal'
+            )
+          : effectiveState === 'unconfirmed'
+            ? t(
+                'components.notes.sendButton.needsCheckTooltip',
+                'Delivery unconfirmed — open to check or unlock'
+              )
+            : name
     const button = (
       <Button
         ref={ref}
@@ -228,18 +271,22 @@ export const SendNotesButton = React.forwardRef<HTMLButtonElement, SendNotesButt
         size={buttonSize(size)}
         className={flush ? '-my-0.5' : undefined}
         disabled={isDisabled}
-        aria-label={sending ? t('components.notes.sendButton.sending', 'Sending…') : name}
+        aria-label={accessibleLabel}
+        data-note-delivery-state={effectiveState}
         {...props}
       >
-        <SendNotesFaceContent face={{ count, noun, size, sending, chevron }} tier={tier} />
+        <SendNotesFaceContent
+          face={{ count, noun, size, sending, deliveryState, chevron }}
+          tier={tier}
+        />
       </Button>
     )
     return (
       <Tooltip>
         <TooltipTrigger asChild>{button}</TooltipTrigger>
-        {!sending ? (
+        {effectiveState !== 'in_flight' ? (
           <TooltipContent side="bottom" sideOffset={6}>
-            {name}
+            {accessibleLabel}
           </TooltipContent>
         ) : null}
       </Tooltip>

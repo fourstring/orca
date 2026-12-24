@@ -9,6 +9,11 @@ import {
 } from '../../../lib/agent-session/messaging/running-agent-targets'
 import { translate } from '@/i18n/i18n'
 import { activeAgentNotesSendFailureMessage } from '@/lib/agent-session/messaging/terminal/active-agent-note-send-result'
+import {
+  acquireNoteTargetDiscoverySession,
+  disposeNoteTargetDiscoverySession
+} from '@/runtime/window-ownership/note-source'
+import { sendDesktopNoteBatchToSidebarTarget } from './sidebar-desktop-note-send'
 import { createUiActivityActions } from './ui-slice-activity-actions'
 import { editorViewTab } from '../editor/tabs/editor-view-placement'
 import { openDiffNotesSendMenuInActiveWorktree } from './diff-notes-send-menu-target'
@@ -55,11 +60,61 @@ export function createUiAgentActions(
     setSidebarWidth: (width) => set({ sidebarWidth: width }),
     agentSendPopoverTargetMode: null,
     openAgentSendPopoverTargetMode: (args) => {
-      const targets = deriveRunningAgentSendTargets(get(), args.worktreeId)
       const previousMode = get().agentSendPopoverTargetMode
       if (previousMode?.id === args.id && previousMode.status === 'sending') {
         return
       }
+      if (
+        args.source === 'diff-notes' &&
+        args.noteDelivery &&
+        args.noteDelivery.batch.notes.length === 0
+      ) {
+        return
+      }
+      const desktopNoteDelivery =
+        args.source === 'diff-notes' &&
+        args.noteDelivery &&
+        args.noteDelivery.batch.notes.length > 0
+          ? args.noteDelivery
+          : undefined
+      if (
+        previousMode?.noteDelivery &&
+        previousMode.noteDelivery.sessionId !== desktopNoteDelivery?.sessionId
+      ) {
+        disposeNoteTargetDiscoverySession(previousMode.noteDelivery.sessionId)
+      }
+      if (desktopNoteDelivery) {
+        const instanceId = createAgentSendTargetModeInstanceId()
+        const shouldReveal =
+          previousMode?.id !== args.id || previousMode.worktreeId !== args.worktreeId
+        acquireNoteTargetDiscoverySession(desktopNoteDelivery.sessionId, {
+          owner: desktopNoteDelivery.owner,
+          ownerKey: desktopNoteDelivery.ownerKey,
+          display: desktopNoteDelivery.display,
+          onReadyWithEligibleTargets: () => {
+            const current = get().agentSendPopoverTargetMode
+            if (shouldReveal && current?.id === args.id && current.instanceId === instanceId) {
+              get().revealWorktreeInSidebar(args.worktreeId, {
+                behavior: 'auto',
+                highlight: true,
+                executionHostId: desktopNoteDelivery.display.hostId
+              })
+            }
+          }
+        })
+        set({
+          agentSendPopoverTargetMode: {
+            ...args,
+            noteDelivery: desktopNoteDelivery,
+            instanceId,
+            eligiblePaneKeys: [],
+            disabledPaneKeys: {},
+            status: 'open'
+          }
+        })
+        return
+      }
+      const targets = deriveRunningAgentSendTargets(get(), args.worktreeId)
       const disabledPaneKeys: Record<string, string> = {}
       for (const target of targets) {
         if (target.status === 'disabled' && target.disabledReason) {
@@ -69,6 +124,7 @@ export function createUiAgentActions(
       set({
         agentSendPopoverTargetMode: {
           ...args,
+          noteDelivery: undefined,
           instanceId: createAgentSendTargetModeInstanceId(),
           eligiblePaneKeys: targets
             .filter((target) => target.status === 'eligible')
@@ -98,23 +154,32 @@ export function createUiAgentActions(
         editorViewTab(state, request.fileId)?.id === request.tabId
       )
     },
-    closeAgentSendPopoverTargetMode: (id, instanceId) =>
-      set((s) => {
-        if (!s.agentSendPopoverTargetMode) {
-          return s
-        }
-        if (id && s.agentSendPopoverTargetMode.id !== id) {
-          return s
-        }
-        if (instanceId && s.agentSendPopoverTargetMode.instanceId !== instanceId) {
-          return s
-        }
-        return { agentSendPopoverTargetMode: null }
-      }),
+    closeAgentSendPopoverTargetMode: (id, instanceId) => {
+      const current = get().agentSendPopoverTargetMode
+      if (!current) {
+        return
+      }
+      if (id && current.id !== id) {
+        return
+      }
+      if (instanceId && current.instanceId !== instanceId) {
+        return
+      }
+      if (current.noteDelivery) {
+        disposeNoteTargetDiscoverySession(current.noteDelivery.sessionId)
+      }
+      set({ agentSendPopoverTargetMode: null })
+    },
     sendPromptToSidebarAgentTarget: async (paneKey) => {
       const mode = get().agentSendPopoverTargetMode
+      if (!mode || mode.status === 'sending') {
+        return false
+      }
+      if (mode.source === 'diff-notes' && mode.noteDelivery) {
+        return sendDesktopNoteBatchToSidebarTarget(set, get, mode, mode.noteDelivery, paneKey)
+      }
       // An empty prompt has nothing to send: every note may already be on its way.
-      if (!mode || mode.status === 'sending' || !mode.prompt.trim()) {
+      if (!mode.prompt.trim()) {
         return false
       }
       if (mode.canSendPrompt && !mode.canSendPrompt()) {

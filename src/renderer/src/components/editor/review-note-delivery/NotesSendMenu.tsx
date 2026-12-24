@@ -4,58 +4,49 @@ import {
   readOwnedDiffComments,
   type DiffCommentOwner
 } from '@/store/slices/diff-comments/diff-comment-owner'
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
-import { Send } from 'lucide-react'
-import { lazyWithRetry as lazy } from '@/app-shell/startup/lazy-with-retry'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLatchedOpen } from '@/app-shell/root-surfaces/use-latched-open'
 import type { AgentSendPopoverTargetMode } from '@/store/slices/ui/ui-slice-contract-core'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { cn } from '@/lib/class-names'
-import { SendNotesButton, type SendNotesButtonSize } from './SendNotesButton'
-
-const ReviewNotesSendMenuContent = lazy(() =>
-  import('./ReviewNotesSendMenuContent').then((module) => ({
-    default: module.ReviewNotesSendMenuContent
-  }))
-)
+import { DropdownMenu } from '@/components/ui/dropdown-menu'
+import type { SendNotesButtonSize } from './SendNotesButton'
+import { NotesSendMenuBody } from './NotesSendMenuBody'
+import { NotesSendMenuTrigger } from './NotesSendMenuTrigger'
 import type { DiffCommentDeliverySnapshot } from '@/store/slices/diff-comments/create-diff-comments-slice'
 import {
   diffCommentSendKey,
   holdNotesForSend,
   isNoteInFlight
 } from '@/components/notes/delivery/notes-send-in-flight'
-import { useNotesInFlightVersion } from '@/components/notes/delivery/use-notes-in-flight-version'
-import { translate } from '@/i18n/i18n'
-import { useTranslate, type Translate } from '@/i18n/use-translate'
-import { recomputeOn } from '@/lib/recompute-on'
+import {
+  disposeNoteTargetDiscoverySession,
+  getNoteDeliveryStatus,
+  resolveNoteSourceRoutingMode,
+  useNoteReservationView,
+  type NoteSourceRoutingMode
+} from '@/runtime/window-ownership/note-source'
+import type { DesktopNoteMenuDelivery } from './DesktopNoteSendMenuItems'
+import {
+  classifyNotesScopes,
+  collectUniqueScopeNotes,
+  lockedDeliveryStateOfScope,
+  selectDefaultScope,
+  selectMenuStatusScope,
+  type ClassifiedNotesScope,
+  type NotesSendMenuScope
+} from './notes-send-menu-scopes'
+import {
+  activateScopeCaptureForTargetMode,
+  resolveDesktopMenuDeliveryForScope,
+  resolveNotesSendDisabledReason,
+  type FrozenScopeCapture
+} from './notes-send-menu-capture'
+import { useTranslate } from '@/i18n/use-translate'
 
-function enabledSendTooltip(t: Translate = translate): string {
-  return t('auto.components.editor.NotesSendMenu.sendNotesToAgent', 'Send notes to an agent')
-}
+export type { NotesSendMenuScope } from './notes-send-menu-scopes'
 
-export type NotesSendMenuScope<TNote> = {
-  id: string
-  label: string
-  notes: readonly TNote[]
-  /** The prompt for the notes this send carries: notes another send holds are left out. */
-  formatPrompt: (notes: readonly TNote[]) => string
-}
+let menuOpenSessionCounter = 0
 
-type SendableNotesScope<TNote> = NotesSendMenuScope<TNote>
-
-// Formatting is deferred to the open menu: closed menus re-render on every note change.
-function scopePrompt<TNote>(scope: SendableNotesScope<TNote>): string {
-  return scope.notes.length > 0 ? scope.formatPrompt(scope.notes) : ''
-}
+type SendableNotesScope<TNote extends DiffCommentDeliverySnapshot> = ClassifiedNotesScope<TNote>
 
 export type NotesSendMenuProps<TNote> = {
   /** The copy the notes were read from; null while it is unknown, which disables Send without a message. */
@@ -113,30 +104,32 @@ export function NotesSendMenu<TNote extends DiffCommentDeliverySnapshot>({
 }: NotesSendMenuProps<TNote>): React.JSX.Element | null {
   const t = useTranslate()
   const [sendMenuOpen, setSendMenuOpen] = useState(false)
+  const [expectsTargetMode, setExpectsTargetMode] = useState(false)
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+  const [routingCheckTick, setRoutingCheckTick] = useState(0)
+  const [frozenCaptures, setFrozenCaptures] = useState<
+    ReadonlyMap<string, FrozenScopeCapture<TNote>>
+  >(() => new Map())
+  const activeSessionIdRef = useRef<string | null>(null)
+  const frozenCapturesRef = useRef<ReadonlyMap<string, FrozenScopeCapture<TNote>>>(frozenCaptures)
+  const activeScopeIdRef = useRef<string | null>(null)
   const sendMenuMounted = useLatchedOpen(sendMenuOpen)
   const targetModeId = useMemo(() => buildNotesSendTargetModeId(modeIdParts), [modeIdParts])
   const ownsTargetMode = useAppStateValue((s) => s.agentSendPopoverTargetMode?.id === targetModeId)
-  const inFlightVersion = useNotesInFlightVersion()
+  const allUniqueScopeNotes = useMemo(() => collectUniqueScopeNotes(scopes), [scopes])
+  const reservationView = useNoteReservationView(owner, allUniqueScopeNotes)
   const sendableScopes = useMemo<SendableNotesScope<TNote>[]>(
-    () =>
-      recomputeOn([inFlightVersion], () =>
-        scopes.map((scope) => ({
-          ...scope,
-          notes: owner
-            ? scope.notes.filter((note) => !isNoteInFlight(diffCommentSendKey(owner, note)))
-            : []
-        }))
-      ),
-    [inFlightVersion, owner, scopes]
+    () => classifyNotesScopes(owner, scopes, reservationView),
+    [owner, reservationView, scopes]
   )
   const enabledScopes = useMemo(
     () => sendableScopes.filter((scope) => scope.notes.length > 0),
     [sendableScopes]
   )
-  const defaultScope = useMemo(() => {
-    const requested = enabledScopes.find((scope) => scope.id === defaultScopeId)
-    return requested ?? enabledScopes[0] ?? null
-  }, [defaultScopeId, enabledScopes])
+  const defaultScope = useMemo(
+    () => selectDefaultScope(sendableScopes, defaultScopeId),
+    [defaultScopeId, sendableScopes]
+  )
   // Batch triggers never fall back to another scope: a held file must not open the all-notes send.
   const requestedScope = batchTrigger
     ? (sendableScopes.find((scope) => scope.id === defaultScopeId) ?? sendableScopes[0] ?? null)
@@ -150,13 +143,28 @@ export function NotesSendMenu<TNote extends DiffCommentDeliverySnapshot>({
       : null
     : defaultScope
   const hasDeliverableNotes = batchTrigger ? primaryScope !== null : enabledScopes.length > 0
+  const statusScope = useMemo(
+    () => selectMenuStatusScope(sendableScopes, defaultScopeId),
+    [defaultScopeId, sendableScopes]
+  )
+  const lockedDeliveryState =
+    primaryScope !== null ? undefined : lockedDeliveryStateOfScope(statusScope)
+  const canOpenMenu = hasDeliverableNotes || lockedDeliveryState === 'unconfirmed'
   // Notes only on their way to an agent are not sent yet.
-  const disabledReason = !owner
-    ? undefined
-    : scopes.some((scope) => scope.notes.length > 0)
-      ? t('components.native-chat.question.sending', 'Sending…')
-      : (disabledTooltip ??
-        t('auto.components.editor.NotesSendMenu.allNotesSent', 'All notes sent'))
+  const disabledReason = resolveNotesSendDisabledReason({
+    owner,
+    lockedDeliveryState,
+    scopes,
+    disabledTooltip,
+    t
+  })
+  const routingMode = useMemo<NoteSourceRoutingMode | null>(() => {
+    if (!owner || source !== 'diff-notes') {
+      return null
+    }
+    return resolveNoteSourceRoutingMode(owner)
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- routingCheckTick forces fresh route check on open/retry.
+  }, [owner, source, sendMenuOpen, routingCheckTick])
 
   const markDelivered = useCallback(
     (notes: readonly TNote[]) => {
@@ -185,65 +193,121 @@ export function NotesSendMenu<TNote extends DiffCommentDeliverySnapshot>({
       )
       return notes.every((note) => {
         const key = diffCommentSendKey(owner, note)
-        return pendingKeys.has(key) && !isNoteInFlight(key)
+        return (
+          pendingKeys.has(key) &&
+          !isNoteInFlight(key) &&
+          getNoteDeliveryStatus(owner, note) === null
+        )
       })
     },
     [owner]
   )
 
-  const openTargetMode = useCallback(
-    (scope: SendableNotesScope<TNote>) => {
-      if (scope.notes.length === 0) {
-        return
-      }
-      useAppStore.getState().openAgentSendPopoverTargetMode({
-        id: targetModeId,
+  const activateScope = useCallback(
+    (
+      scope: SendableNotesScope<TNote>,
+      options: { readonly sessionId?: string | null; readonly forceRecapture?: boolean } = {}
+    ) => {
+      const result = activateScopeCaptureForTargetMode({
+        scope,
+        frozenCaptures: frozenCapturesRef.current,
+        forceRecapture: options.forceRecapture,
+        owner,
         worktreeId,
+        targetModeId,
         source,
-        prompt: scopePrompt(scope),
-        label: targetModeLabel ?? scope.label,
-        launchSource: 'notes_send',
-        canSendPrompt: canSendNotes(scope.notes),
-        onPromptDelivered: () => markDelivered(scope.notes),
-        onPromptHandedOff: holdInFlight(scope.notes)
+        targetModeLabel,
+        sessionId: options.sessionId ?? activeSessionIdRef.current,
+        canSendNotes,
+        markDelivered,
+        holdInFlight
       })
+      activeScopeIdRef.current = result.activeScopeId
+      if (result.frozenCaptures !== frozenCapturesRef.current) {
+        frozenCapturesRef.current = result.frozenCaptures
+        setFrozenCaptures(result.frozenCaptures)
+      }
+      setExpectsTargetMode(result.expectsTargetMode)
     },
-    [canSendNotes, holdInFlight, markDelivered, source, targetModeId, targetModeLabel, worktreeId]
+    [
+      canSendNotes,
+      holdInFlight,
+      markDelivered,
+      owner,
+      source,
+      targetModeId,
+      targetModeLabel,
+      worktreeId
+    ]
   )
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
       setSendMenuOpen(open)
       if (open) {
+        const empty = new Map<string, FrozenScopeCapture<TNote>>()
+        frozenCapturesRef.current = empty
+        setFrozenCaptures(empty)
+        activeScopeIdRef.current = null
+        menuOpenSessionCounter += 1
+        const nextSessionId = `${targetModeId}:${menuOpenSessionCounter}`
+        activeSessionIdRef.current = nextSessionId
+        setActiveSessionId(nextSessionId)
+        setRoutingCheckTick((value) => value + 1)
         if (primaryScope) {
-          openTargetMode(primaryScope)
+          activateScope(primaryScope, { sessionId: nextSessionId, forceRecapture: true })
+        } else {
+          setExpectsTargetMode(false)
         }
       } else {
+        const previousSessionId = activeSessionIdRef.current
+        activeSessionIdRef.current = null
+        activeScopeIdRef.current = null
+        const empty = new Map<string, FrozenScopeCapture<TNote>>()
+        frozenCapturesRef.current = empty
+        setFrozenCaptures(empty)
+        setActiveSessionId(null)
+        setExpectsTargetMode(false)
+        if (previousSessionId) {
+          disposeNoteTargetDiscoverySession(previousSessionId)
+        }
         useAppStore.getState().closeAgentSendPopoverTargetMode(targetModeId)
       }
     },
-    [primaryScope, openTargetMode, targetModeId]
+    [primaryScope, activateScope, targetModeId]
   )
 
-  const effectiveSendMenuOpen = sendMenuOpen && ownsTargetMode
-  const openPrompts = useMemo(
-    () =>
-      effectiveSendMenuOpen
-        ? new Map(sendableScopes.map((scope) => [scope.id, scopePrompt(scope)]))
-        : null,
-    [effectiveSendMenuOpen, sendableScopes]
-  )
-  if (sendMenuOpen && !ownsTargetMode) {
+  const effectiveSendMenuOpen = sendMenuOpen && (!expectsTargetMode || ownsTargetMode)
+  if (sendMenuOpen && expectsTargetMode && !ownsTargetMode) {
     // Clear stale local open state before painting another target’s menu.
     setSendMenuOpen(false)
   }
 
   useEffect(
     () => () => {
+      if (activeSessionIdRef.current) {
+        disposeNoteTargetDiscoverySession(activeSessionIdRef.current)
+        activeSessionIdRef.current = null
+      }
       useAppStore.getState().closeAgentSendPopoverTargetMode(targetModeId)
     },
     [targetModeId]
   )
+
+  useEffect(() => {
+    if (
+      effectiveSendMenuOpen &&
+      !expectsTargetMode &&
+      primaryScope &&
+      !frozenCapturesRef.current.has(primaryScope.id) &&
+      activeSessionIdRef.current
+    ) {
+      activateScope(primaryScope, {
+        sessionId: activeSessionIdRef.current,
+        forceRecapture: true
+      })
+    }
+  }, [effectiveSendMenuOpen, expectsTargetMode, activateScope, primaryScope])
 
   const batchHidden = Boolean(batchTrigger) && (!owner || requestedExisting === 0)
   useEffect(() => {
@@ -265,152 +329,77 @@ export function NotesSendMenu<TNote extends DiffCommentDeliverySnapshot>({
       }
       // Consume even expired or undeliverable requests so a later mount cannot reopen them.
       const expired = openRequestExpiresAt != null && Date.now() >= openRequestExpiresAt
-      if (!expired && hasDeliverableNotes && primaryScope) {
+      if (!expired && canOpenMenu) {
         handleOpenChange(true)
       }
     })
     return () => {
       cancelled = true
     }
-  }, [
-    openRequestNonce,
-    openRequestExpiresAt,
-    hasDeliverableNotes,
-    primaryScope,
-    handleOpenChange,
-    onClaimOpenRequest
-  ])
+  }, [openRequestNonce, openRequestExpiresAt, canOpenMenu, handleOpenChange, onClaimOpenRequest])
+
+  const desktopDeliveryForScope = (
+    scope: SendableNotesScope<TNote> | null
+  ): DesktopNoteMenuDelivery | undefined =>
+    resolveDesktopMenuDeliveryForScope({
+      owner,
+      source,
+      routingMode,
+      activeSessionId,
+      scope,
+      frozenCapture: scope ? frozenCaptures.get(scope.id) : undefined,
+      onRetryUnavailable: () => {
+        setRoutingCheckTick((value) => value + 1)
+        if (primaryScope && activeSessionIdRef.current) {
+          activateScope(primaryScope, {
+            sessionId: activeSessionIdRef.current,
+            forceRecapture: false
+          })
+        }
+      }
+    })
 
   // Unknown owner: whether the notes are held cannot be told yet, so show nothing.
   if (batchHidden) {
     return null
   }
 
-  const trigger = batchTrigger ? (
-    <DropdownMenuTrigger asChild>
-      <SendNotesButton
-        count={requestedScope?.notes.length ?? 0}
-        sending={!hasDeliverableNotes}
-        size={batchTrigger.size}
-        flush={batchTrigger.flush}
-        onMouseDown={(event) => event.stopPropagation()}
-        onClick={(event) => event.stopPropagation()}
-      />
-    </DropdownMenuTrigger>
-  ) : (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            className={cn(
-              'inline-flex items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted-foreground',
-              triggerClassName
-            )}
-            disabled={!hasDeliverableNotes}
-            aria-description={hasDeliverableNotes ? undefined : disabledReason}
-            aria-label={enabledSendTooltip(t)}
-            onMouseDown={(event) => event.stopPropagation()}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <Send className={iconClassName} />
-          </button>
-        </DropdownMenuTrigger>
-      </TooltipTrigger>
-      {hasDeliverableNotes || disabledReason ? (
-        <TooltipContent side="bottom" sideOffset={6}>
-          {hasDeliverableNotes ? enabledSendTooltip(t) : disabledReason}
-        </TooltipContent>
-      ) : null}
-    </Tooltip>
-  )
+  const menuStatusScope = statusScope ?? sendableScopes[0] ?? null
 
   return (
     <DropdownMenu modal={false} open={effectiveSendMenuOpen} onOpenChange={handleOpenChange}>
-      {trigger}
+      <NotesSendMenuTrigger
+        batchTrigger={batchTrigger}
+        requestedCount={requestedScope?.notes.length ?? 0}
+        hasDeliverableNotes={hasDeliverableNotes}
+        lockedDeliveryState={lockedDeliveryState}
+        canOpenMenu={canOpenMenu}
+        disabledReason={disabledReason}
+        triggerClassName={triggerClassName}
+        iconClassName={iconClassName}
+      />
       {sendMenuMounted ? (
-        <DropdownMenuContent
+        <NotesSendMenuBody
           align={align}
-          className="min-w-[220px]"
-          onInteractOutside={preventAgentSendTargetOutsideDismiss}
-          onPointerDownOutside={preventAgentSendTargetOutsideDismiss}
-        >
-          {scopes.length > 1 ? (
-            <>
-              <DropdownMenuLabel>
-                {t('auto.components.editor.NotesSendMenu.44dc5e60a6', 'Send notes')}
-              </DropdownMenuLabel>
-              {sendableScopes.map((scope) => (
-                <DropdownMenuSub key={scope.id}>
-                  <DropdownMenuSubTrigger
-                    disabled={scope.notes.length === 0}
-                    className="[&>svg:last-child]:ml-0"
-                    onPointerEnter={() => openTargetMode(scope)}
-                    onFocus={() => openTargetMode(scope)}
-                  >
-                    <NoteScopeMenuRow label={scope.label} count={scope.notes.length} />
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent scrollable className="min-w-[180px]">
-                    <Suspense fallback={null}>
-                      <ReviewNotesSendMenuContent
-                        worktreeId={worktreeId}
-                        groupId={groupId}
-                        prompt={openPrompts?.get(scope.id) ?? ''}
-                        promptDelivery="submit-after-ready"
-                        launchSource="notes_send"
-                        canSendPrompt={canSendNotes(scope.notes)}
-                        onPromptDelivered={() => markDelivered(scope.notes)}
-                        onPromptHandedOff={holdInFlight(scope.notes)}
-                      />
-                    </Suspense>
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
-              ))}
-            </>
-          ) : (
-            <Suspense fallback={null}>
-              <ReviewNotesSendMenuContent
-                worktreeId={worktreeId}
-                groupId={groupId}
-                prompt={(defaultScope && openPrompts?.get(defaultScope.id)) ?? ''}
-                promptDelivery="submit-after-ready"
-                launchSource="notes_send"
-                canSendPrompt={canSendNotes(defaultScope?.notes ?? [])}
-                onPromptDelivered={() => {
-                  if (defaultScope) {
-                    markDelivered(defaultScope.notes)
-                  }
-                }}
-                onPromptHandedOff={holdInFlight(defaultScope?.notes ?? [])}
-              />
-            </Suspense>
-          )}
-          {menuFooter}
-        </DropdownMenuContent>
+          owner={owner}
+          worktreeId={worktreeId}
+          groupId={groupId}
+          sendableScopes={sendableScopes}
+          defaultScope={defaultScope}
+          frozenCaptures={frozenCaptures}
+          menuStatusScope={menuStatusScope}
+          hasDeliverableNotes={hasDeliverableNotes}
+          routingMode={routingMode}
+          menuFooter={menuFooter}
+          onOpenScopeTargetMode={(scope) =>
+            activateScope(scope, { forceRecapture: activeScopeIdRef.current !== scope.id })
+          }
+          canSendNotes={canSendNotes}
+          markDelivered={markDelivered}
+          holdInFlight={holdInFlight}
+          desktopDeliveryForScope={desktopDeliveryForScope}
+        />
       ) : null}
     </DropdownMenu>
-  )
-}
-
-function preventAgentSendTargetOutsideDismiss(event: CustomEvent<{ originalEvent: Event }>) {
-  const target = event.detail.originalEvent.target
-  if (!(target instanceof Element)) {
-    return
-  }
-  if (
-    target.closest(
-      '[data-agent-send-target="eligible"], [data-agent-send-target="disabled"], [data-agent-send-target="sending"]'
-    )
-  ) {
-    event.preventDefault()
-  }
-}
-
-function NoteScopeMenuRow({ label, count }: { label: string; count: number }): React.JSX.Element {
-  return (
-    <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
-      <span className="truncate">{label}</span>
-      <span className="text-[11px] tabular-nums text-muted-foreground">{count}</span>
-    </span>
   )
 }

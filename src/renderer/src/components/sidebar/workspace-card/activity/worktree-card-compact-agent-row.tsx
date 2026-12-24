@@ -109,6 +109,9 @@ type CompactAgentRowProps = {
   // Send-target mode temporarily turns compact rows into the picker, matching full agent rows.
   sendTargetStatus?: 'eligible' | 'disabled' | 'sending'
   sendTargetDisabledReason?: string
+  sendTargetWindowLabel?: string
+  sendTargetWindowKey?: string
+  sendTargetKind?: 'agent-session' | 'terminal'
   onSendTargetClick?: (paneKey: string) => void
   childAgentCount?: number
   childAgentsExpanded?: boolean
@@ -129,6 +132,9 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
   onActivate,
   sendTargetStatus,
   sendTargetDisabledReason,
+  sendTargetWindowLabel,
+  sendTargetWindowKey,
+  sendTargetKind,
   onSendTargetClick,
   childAgentCount,
   childAgentsExpanded = false,
@@ -315,6 +321,11 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
       ) : (
         timestamp
       )}
+      {sendTargetWindowLabel ? (
+        <span className="shrink-0 rounded bg-secondary px-1 py-0.5 text-3xs font-normal text-secondary-foreground">
+          {sendTargetWindowLabel}
+        </span>
+      ) : null}
     </>
   )
 
@@ -346,6 +357,8 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
       aria-current={view?.current ? 'true' : undefined}
       aria-description={parentConversationDescription}
       data-agent-send-target={sendTargetStatus}
+      data-note-target-kind={sendTargetKind}
+      data-note-target-window={sendTargetWindowKey}
       role={agent.lineage ? 'treeitem' : undefined}
       aria-level={agent.lineage ? agent.lineage.depth + 1 : undefined}
       aria-expanded={hasChildDisclosure ? childAgentsExpanded : undefined}

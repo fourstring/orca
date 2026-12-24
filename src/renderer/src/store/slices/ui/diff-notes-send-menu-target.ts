@@ -1,10 +1,7 @@
 import { detectLanguage } from '../../../../../shared/editor-language/editor-language-detect'
 import type { DiffComment } from '../../../../../shared/file-review/diff-comment-types'
 import { parseWorkspaceKey } from '../../../../../shared/workspace/identity/workspace-scope'
-import {
-  diffCommentSendKey,
-  isNoteInFlight
-} from '@/components/notes/delivery/notes-send-in-flight'
+import { getNoteDeliveryStatus } from '@/runtime/window-ownership/note-source'
 import {
   isMarkdownReviewNotesEnabled,
   withoutMarkdownReviewNotes
@@ -181,7 +178,13 @@ export function openDiffNotesSendMenuInActiveWorktree(set: UISliceSet, get: UISl
       : comments
   const unsentNotes =
     owner && visible
-      ? visible.filter((note) => !note.sentAt && !isNoteInFlight(diffCommentSendKey(owner, note)))
+      ? visible.filter((note) => {
+          if (note.sentAt) {
+            return false
+          }
+          const state = getNoteDeliveryStatus(owner, note)?.state
+          return state !== 'in_flight' && state !== 'pending_cleanup'
+        })
       : []
   if (unsentNotes.length === 0) {
     return false

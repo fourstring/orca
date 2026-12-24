@@ -188,6 +188,7 @@ export function EditorPanelHeader({
               batch={{ size: 'sm' }}
               requestClear={clearNotes.requestClear}
               openRequestTabId={viewStateId}
+              modeScopeId={viewStateId ?? activeFile.id}
             />
           ) : null}
         </SendNotesSlot>

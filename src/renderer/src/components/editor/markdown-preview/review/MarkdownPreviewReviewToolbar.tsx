@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { MessageSquare } from 'lucide-react'
 import { SendNotesSlot } from '../../review-note-delivery/SendNotesButton'
 import { useTranslate } from '@/i18n/use-translate'
@@ -26,10 +27,21 @@ export function MarkdownPreviewReviewToolbar({
     notesKnown,
     sourceWorktree,
     unsentMarkdownReviewScope,
+    renderedContent,
     clearDeliveredDiffComments
   } = foundation
   const { scrollToReviewNote, handleCopyMarkdownReviewNotes } = reviewActions
   const clearConfirm = useClearNotesConfirm()
+  const markdownSendScopes = useMemo(
+    () =>
+      unsentMarkdownReviewScope.map((scope) => ({
+        ...scope,
+        trackedNotes: markdownReviewNotes,
+        deliveryFormat: 'markdown' as const,
+        markdownContent: renderedContent
+      })),
+    [markdownReviewNotes, renderedContent, unsentMarkdownReviewScope]
+  )
 
   return (
     <div className="markdown-review-toolbar">
@@ -60,7 +72,7 @@ export function MarkdownPreviewReviewToolbar({
             worktreeId={sourceWorktree.id}
             groupId={sourceWorktree.id}
             modeIdParts={['markdown-notes', sourceWorktree.id, filePath, 'preview-toolbar']}
-            scopes={unsentMarkdownReviewScope}
+            scopes={markdownSendScopes}
             batchTrigger={{}}
             menuFooter={
               commentOwner ? (

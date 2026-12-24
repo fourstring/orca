@@ -12,6 +12,7 @@ import {
   NotesSendMenu,
   type NotesSendMenuScope
 } from '../editor/review-note-delivery/NotesSendMenu'
+import { NoteCardDeliveryStatus } from '../notes/delivery/NoteDeliveryStatusBanner'
 import { translate } from '@/i18n/i18n'
 import { TranslationScopeProvider } from '@/i18n/translation-scope-provider'
 
@@ -34,8 +35,10 @@ export function getRenderSignature(
 
 function getSingleCommentSendScopes(
   comment: DecoratedDiffComment,
-  formatCommentPrompt?: (comment: DecoratedDiffComment) => string
+  formatCommentPrompt?: (comment: DecoratedDiffComment) => string,
+  markdownContent?: string
 ): NotesSendMenuScope<DecoratedDiffComment>[] {
+  const isMarkdownFormatted = comment.source === 'markdown' && formatCommentPrompt !== undefined
   return [
     {
       id: 'note',
@@ -44,8 +47,11 @@ function getSingleCommentSendScopes(
         'This note'
       ),
       notes: comment.sentAt ? [] : [comment],
+      trackedNotes: [comment],
       formatPrompt: () =>
-        formatCommentPrompt ? formatCommentPrompt(comment) : formatDiffComments([comment])
+        formatCommentPrompt ? formatCommentPrompt(comment) : formatDiffComments([comment]),
+      deliveryFormat: isMarkdownFormatted ? 'markdown' : 'diff',
+      ...(isMarkdownFormatted && markdownContent !== undefined ? { markdownContent } : {})
     }
   ]
 }
@@ -57,6 +63,7 @@ export type DiffCommentZoneCardContext = {
   filePath: string
   activeGroupId: string
   formatCommentPrompt?: (comment: DecoratedDiffComment) => string
+  getEditorContent?: () => string | undefined
   resizeZone: (commentId: string) => void
   onDeleteCommentRef: RefObject<(commentId: string) => void>
   onUpdateCommentRef: RefObject<((commentId: string, body: string) => Promise<boolean>) | undefined>
@@ -75,6 +82,7 @@ export function renderDiffCommentZoneCard(
     filePath,
     activeGroupId,
     formatCommentPrompt,
+    getEditorContent,
     resizeZone,
     onDeleteCommentRef,
     onUpdateCommentRef,
@@ -109,6 +117,11 @@ export function renderDiffCommentZoneCard(
           }
           onContentResize={() => resizeZone(comment.id)}
           observeRenderedSize
+          statusBanner={
+            owner && worktreeId && comment.author === undefined ? (
+              <NoteCardDeliveryStatus owner={owner} note={comment} />
+            ) : undefined
+          }
           headerActions={
             worktreeId && comment.author === undefined ? (
               <NotesSendMenu
@@ -116,7 +129,13 @@ export function renderDiffCommentZoneCard(
                 worktreeId={worktreeId}
                 groupId={activeGroupId}
                 modeIdParts={['diff-comment-note', worktreeId, filePath, comment.id]}
-                scopes={getSingleCommentSendScopes(comment, formatCommentPrompt)}
+                scopes={getSingleCommentSendScopes(
+                  comment,
+                  formatCommentPrompt,
+                  comment.source === 'markdown' && formatCommentPrompt
+                    ? getEditorContent?.()
+                    : undefined
+                )}
                 targetModeLabel={translate(
                   'auto.components.diff.comments.useDiffCommentDecorator.995fa28b50',
                   'This note'

@@ -20,6 +20,8 @@ import type {
   AutomationsPageLocation,
   AutomationsPageVisitMode
 } from './automations-page-location'
+import type { DiffCommentOwner } from '@/store/slices/diff-comments/diff-comment-owner'
+import type { CapturedNoteBatch, NoteOwnerDisplay } from '@/runtime/window-ownership/note-source'
 
 /** Open an automation (runId null) or one of its runs once its host's list has loaded. */
 export type PendingAutomationRunNavigation = {
@@ -47,6 +49,15 @@ export type PendingSidebarRowReveal = {
   highlight?: boolean
 }
 
+/** Explicit desktop multi-window Review Notes delivery context; never granted to browser annotations or generic prompts. */
+export type SidebarDesktopNoteDelivery = {
+  readonly sessionId: string
+  readonly owner: DiffCommentOwner
+  readonly ownerKey: string
+  readonly display: NoteOwnerDisplay
+  readonly batch: CapturedNoteBatch
+}
+
 export type AgentSendPopoverTargetMode = {
   id: string
   instanceId: string
@@ -64,6 +75,8 @@ export type AgentSendPopoverTargetMode = {
   canSendPrompt?: () => boolean
   /** Told the send's own result the moment the prompt is handed to an agent. */
   onPromptHandedOff?: (delivered: Promise<unknown>) => void
+  /** Present only for desktop multi-window Review Notes with a verified owner and immutable batch snapshot. */
+  noteDelivery?: SidebarDesktopNoteDelivery
 }
 
 export type OpenAgentSendPopoverTargetModeArgs = {
@@ -76,6 +89,7 @@ export type OpenAgentSendPopoverTargetModeArgs = {
   onPromptDelivered?: () => void
   canSendPrompt?: () => boolean
   onPromptHandedOff?: (delivered: Promise<unknown>) => void
+  noteDelivery?: SidebarDesktopNoteDelivery
 }
 
 export type TaskPageData = {

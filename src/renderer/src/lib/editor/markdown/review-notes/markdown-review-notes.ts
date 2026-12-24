@@ -1,10 +1,12 @@
 import type { DiffComment } from '../../../../../../shared/file-review/diff-comment-types'
+import type { DiffCommentDeliverySnapshot } from '../../../../../../shared/file-review/diff-comment-mutation'
 import { quoteMarkdownNoteExcerpt } from '../../../../../../shared/file-review/diff-comments-format'
 import { sliceAtCodeUnitLimit } from '../../../../../../shared/text/surrogate-safe-text-slice'
 import { getDiffCommentLineLabel } from '../../../source-control/review/comments/diff-comment-compat'
 
 const MAX_EXCERPT_LINES = 8
 const MAX_CARD_QUOTE_LENGTH = 60
+const MAX_FALLBACK_EXCERPT_LENGTH = 16384
 
 export type MarkdownReviewNote = DiffComment & { source: 'markdown' }
 
@@ -189,6 +191,86 @@ function formatMarkdownReviewNoteDetails(note: MarkdownReviewNote, content: stri
     `User comment: "${escapeMarkdownReviewNoteBody(note.body)}"`
   ]
   return parts.filter((part): part is string => part !== null).join('\n')
+}
+
+function compareMarkdownReviewNoteLocation(
+  a: Pick<DiffCommentDeliverySnapshot, 'filePath' | 'lineNumber' | 'startLine'>,
+  b: Pick<DiffCommentDeliverySnapshot, 'filePath' | 'lineNumber' | 'startLine'>
+): number {
+  const pathCompare = a.filePath.localeCompare(b.filePath)
+  if (pathCompare !== 0) {
+    return pathCompare
+  }
+  const startA = a.startLine ?? a.lineNumber
+  const startB = b.startLine ?? b.lineNumber
+  if (startA !== startB) {
+    return startA - startB
+  }
+  return a.lineNumber - b.lineNumber
+}
+
+function sanitizeFallbackExcerpt(raw: string): string {
+  const clean = raw.includes('\0') ? raw.replaceAll('\0', '') : raw
+  return clean.length > MAX_FALLBACK_EXCERPT_LENGTH
+    ? sliceAtCodeUnitLimit(clean, MAX_FALLBACK_EXCERPT_LENGTH)
+    : clean
+}
+
+/** Build bounded per-note fallback excerpts for markdown notes without selectedText, keyed only by this batch's ids. */
+export function collectMarkdownReviewFallbackExcerpts(
+  notes: readonly DiffCommentDeliverySnapshot[],
+  content: string
+): Readonly<Record<string, string>> | undefined {
+  let excerpts: Record<string, string> | undefined
+  for (const note of notes) {
+    if (note.source !== 'markdown' || note.selectedText?.trim()) {
+      continue
+    }
+    const excerpt = sanitizeFallbackExcerpt(getMarkdownReviewExcerpt(content, note))
+    if (!excerpt) {
+      continue
+    }
+    excerpts ??= Object.create(null) as Record<string, string>
+    excerpts[note.id] = excerpt
+  }
+  return excerpts ? Object.freeze(excerpts) : undefined
+}
+
+/** Format delivered markdown note snapshots on a target window without mutating any version field. */
+export function formatMarkdownReviewNoteSnapshots(
+  notes: readonly DiffCommentDeliverySnapshot[],
+  fallbackExcerpts?: Readonly<Record<string, string>>
+): string {
+  const sorted = [...notes].sort(compareMarkdownReviewNoteLocation)
+  const groups = new Map<string, DiffCommentDeliverySnapshot[]>()
+  for (const note of sorted) {
+    const group = groups.get(note.filePath)
+    if (group) {
+      group.push(note)
+    } else {
+      groups.set(note.filePath, [note])
+    }
+  }
+
+  return [...groups.entries()]
+    .map(([filePath, fileNotes]) => {
+      const details = fileNotes.map((note) => {
+        const trimmedSelection = note.selectedText?.trim()
+        const excerpt = trimmedSelection
+          ? quoteMarkdownNoteExcerpt(trimmedSelection)
+          : fallbackExcerpts && Object.hasOwn(fallbackExcerpts, note.id)
+            ? fallbackExcerpts[note.id]
+            : ''
+        const parts = [
+          getDiffCommentLineLabel(note),
+          excerpt ? `Excerpt:\n${excerpt}` : null,
+          `User comment: "${escapeMarkdownReviewNoteBody(note.body)}"`
+        ]
+        return parts.filter((part): part is string => part !== null).join('\n')
+      })
+      return [`File: ${filePath}`, 'Source: markdown', '', details.join('\n\n')].join('\n')
+    })
+    .join('\n\n')
 }
 
 export function formatMarkdownReviewNotes(

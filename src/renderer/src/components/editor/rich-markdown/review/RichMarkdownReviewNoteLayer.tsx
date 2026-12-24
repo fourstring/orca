@@ -6,6 +6,7 @@ import { Check, Copy } from 'lucide-react'
 import type { DiffComment } from '../../../../../../shared/file-review/diff-comment-types'
 import { DiffCommentCard } from '../../../diff-comments/DiffCommentCard'
 import { NotesSendMenu } from '../../review-note-delivery/NotesSendMenu'
+import { NoteCardDeliveryStatus } from '../../../notes/delivery/NoteDeliveryStatusBanner'
 import {
   formatMarkdownReviewNotes,
   getMarkdownReviewCardQuote,
@@ -89,6 +90,9 @@ export function RichMarkdownReviewNoteLayer({
             onDelete={() => onDeleteComment(comment.id)}
             onSubmitEdit={(body) => onSubmitEdit(comment.id, body)}
             onContentResize={onContentResize}
+            statusBanner={
+              owner ? <NoteCardDeliveryStatus owner={owner} note={comment} /> : undefined
+            }
             headerActions={
               <>
                 <button
@@ -142,8 +146,11 @@ export function RichMarkdownReviewNoteLayer({
                         'This note'
                       ),
                       notes: comment.sentAt ? [] : [comment as MarkdownReviewNote],
+                      trackedNotes: [comment as MarkdownReviewNote],
                       formatPrompt: (notes) =>
-                        formatMarkdownReviewNotes(notes, markdownReviewContent)
+                        formatMarkdownReviewNotes(notes, markdownReviewContent),
+                      deliveryFormat: 'markdown',
+                      markdownContent: markdownReviewContent
                     }
                   ]}
                   targetModeLabel={t('auto.components.editor.NotesSendMenu.thisNote', 'This note')}
