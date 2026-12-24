@@ -1,13 +1,7 @@
-import { stampWorkerChatActsFor } from '../../../../../bots/team-share/bot-share-chats'
-import {
-  closeStructuredAgentSessionChild,
-  type StructuredAgentSessionCloseOptions
-} from '../../../../agent-session/lifecycle/structured-agent-session-close'
 /** Create structured workers directly; attach is not readiness, so hold the preamble until the agent takes it.
  * Open dispatches retain agents through the idle sweep; settled workers rest and restart on mail. The preamble is a turn, never keystrokes. */
 
 import { randomUUID } from 'node:crypto'
-import { isDefinitiveAgentSessionCreateRefusal } from '../../../../../../shared/agent-session/failures/agent-session-definitive-refusal'
 import type { AgentMessageSource } from '../../../../../../shared/agent-session/journal/agent-session-message-source'
 import { readAgentSessionFailureFact } from '../../../../../../shared/agent-session/failures/agent-session-failure'
 import {
@@ -19,10 +13,7 @@ import type {
   AgentJournalSubmission
 } from '../../../../../../shared/agent-session/journal/agent-session-journal-types'
 import type { StructuredAgentSessionHost } from '../../../../../native-chat/agent-session-wire/host/structured-agent-session-host'
-import { getStructuredAgentSessionHost } from '../../../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import type { TuiAgent } from '../../../../../../shared/agent-launch/catalog/tui-agent'
-import { antigravityListedFamilySelection } from '../../../../../acp/acp-dialects/antigravity-dialect'
-import type { AgentSessionRecord } from '../../../../../../shared/agent-session/lifecycle/agent-session-record'
 import type { OrcaRuntimeService } from '../../../../orca-runtime'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
 import { mintAgentSessionOperationId } from '../../../../orchestration/mailbox/structured-pointer/structured-pointer-operation-id'
@@ -45,6 +36,20 @@ import {
   type StructuredWorkerIdentity
 } from '../../../../orchestration/terminal-authority/structured-sessions/structured-worker-identity'
 import type { NewChatTabPerson } from '../../../../../bots/team-share/teammate-rules'
+import type { VerifiedSourceGroupAnchor } from '../../../../../persistence/terminal-topology/pane-admission/source-group-anchor'
+import type { WorkerEffect } from '../worker/start/placement/worker-placement-topology'
+import { beginTrackedAnchoredWorkerPublication } from '../../../../session-tabs/chat/pending-anchored-chat-publication'
+import {
+  assertStructuredWorkerSourceAnchorReady,
+  discardStructuredWorkerSession,
+  needsStructuredWorkerTabReconciliation,
+  reconcileTabUnconfirmedStructuredWorker,
+  requireInstalledStructuredHost,
+  seedListedAntigravityFamily,
+  stampWorkerChat,
+  structuredCreateMayHaveCommitted
+} from './structured-worker-tab-reconciliation'
+export { discardStructuredWorkerSession } from './structured-worker-tab-reconciliation'
 import type { createStructuredAgentSessionForWorktree } from '../../structured-sessions/creation/structured-agent-session-create'
 import { createStructuredAgentSessionForWorktreeLazily } from '../../structured-sessions/creation/structured-agent-session-create-lazy'
 
@@ -90,49 +95,6 @@ export function rebindReusedStructuredWorker(handle: string, db: OrchestrationDb
   }
 }
 
-/** A chat lists a leveled id's family with a level picker, so seed that row while the chat is at
- *  rest (#46913); without a saved listing to prove the family, the id stays. */
-async function seedListedAntigravityFamily(
-  host: StructuredAgentSessionHost,
-  record: AgentSessionRecord
-): Promise<Readonly<Record<string, string>> | undefined> {
-  const { sessionId, provider, lease, options: requested } = record
-  const listed =
-    provider === 'antigravity' ? host.deps.modelCatalog?.peek(sessionId)?.models : undefined
-  const options = requested && listed && antigravityListedFamilySelection(requested, listed)
-  if (!options) {
-    return requested
-  }
-  // agy accepts the level id too, so a refused rewrite keeps it rather than failing the start.
-  try {
-    const { options: seeded } = await host.deps.store.replaceSessionOptions({
-      sessionId,
-      fence: lease.runtimeFence,
-      options,
-      now: Date.now()
-    })
-    host.reads.publishStatus(sessionId)
-    return seeded
-  } catch (error) {
-    console.warn("[orchestration] kept a worker's Antigravity level id", sessionId, error)
-    return requested
-  }
-}
-
-/** Whom a new worker chat acts for, stamped before it is founded, once its host can tell it is new. */
-async function stampWorkerChat(
-  runtime: OrcaRuntimeService,
-  worktreeId: string,
-  sessionId: string,
-  dispatchId: string
-): Promise<void> {
-  const dispatch = runtime.getOrchestrationDb().getDispatchContextById(dispatchId)
-  if (dispatch) {
-    await runtime.ensureStructuredAgentSessionHost()
-    stampWorkerChatActsFor(runtime, worktreeId, sessionId, dispatch.starter_person ?? 'owner')
-  }
-}
-
 export async function createStructuredWorkerSession(args: {
   runtime: OrcaRuntimeService
   worktreeId: string
@@ -141,6 +103,9 @@ export async function createStructuredWorkerSession(args: {
   /** The dispatch's model, effort and inherited chat permission seeds. */
   options?: Readonly<Record<string, string>>
   person: NewChatTabPerson
+  sourceAnchor?: VerifiedSourceGroupAnchor
+  effects?: WorkerEffect[]
+  db?: OrchestrationDb
 }): Promise<{
   identity: StructuredWorkerIdentity
   host: StructuredAgentSessionHost
@@ -149,6 +114,9 @@ export async function createStructuredWorkerSession(args: {
   /** The provider options the session launches with: the dispatch's model seed and explicit overrides replacing any other model's saved selection, or the host's new-chat seed when no model is named. */
   options?: Readonly<Record<string, string>>
 }> {
+  if (args.sourceAnchor) {
+    assertStructuredWorkerSourceAnchorReady(args.runtime, args.sourceAnchor)
+  }
   const sessionId = randomUUID()
   // Register before attach builds child env or missing ORCA_TERMINAL_HANDLE can misroute orchestration to the coordinator.
   // Assert the provisional local scope against the created record; discard non-local sessions.
@@ -162,13 +130,20 @@ export async function createStructuredWorkerSession(args: {
     hostScope: { kind: 'local', hostId: 'local' }
   })
   let created: Awaited<ReturnType<typeof createStructuredAgentSessionForWorktree>> | undefined
+  let tabPublishError: unknown
+  let preserveCommittedSession = false
+  const anchoredGuard = beginTrackedAnchoredWorkerPublication(
+    args.runtime,
+    sessionId,
+    args.sourceAnchor
+  )
   try {
     await stampWorkerChat(args.runtime, args.worktreeId, sessionId, args.dispatchId)
     created = await createStructuredAgentSessionForWorktreeLazily({
       runtime: args.runtime,
       ensureHost: async () => {
         await args.runtime.ensureStructuredAgentSessionHost()
-        return requireInstalledHost()
+        return requireInstalledStructuredHost()
       },
       caller: { callerKey: structuredPointerCallerKey(args.dispatchId) },
       envelope: {
@@ -187,15 +162,52 @@ export async function createStructuredWorkerSession(args: {
       ...(args.options?.model ? { optionsMode: 'replace-model-selection' as const } : {}),
       // Dispatching a worker is background work; it must not pull the surface away from the user.
       atRest: true,
-      activate: false
+      activate: false,
+      ...(anchoredGuard.trackedAnchor ? { sourceAnchor: anchoredGuard.trackedAnchor } : {}),
+      requirePublishedTab: true,
+      onTabPublicationError: (error) => {
+        tabPublishError = error
+      }
     })
+    const anchoredCommit = anchoredGuard.pending?.committed
+    if (
+      needsStructuredWorkerTabReconciliation(
+        created,
+        args.sourceAnchor,
+        args.person,
+        anchoredCommit
+      )
+    ) {
+      const reconciled = await reconcileTabUnconfirmedStructuredWorker({
+        ...args,
+        db: args.db,
+        effects: args.effects,
+        identity,
+        anchoredCommit,
+        tabPublishError,
+        keepBinding: ensureStructuredWorkerSessionBinding
+      })
+      if (reconciled.kind === 'recovered') {
+        return {
+          identity,
+          host: reconciled.host,
+          fence: reconciled.fence,
+          options: reconciled.options
+        }
+      }
+      preserveCommittedSession = true
+      if (reconciled.kind === 'refused-retired') {
+        structuredWorkerIdentities.forget(identity.handle)
+      }
+      throw reconciled.error
+    }
     if (!created.ok) {
       throw new OrchestrationError(
         'agent_unconfigured',
         `The structured ${args.agent} session for this worker was refused: ${created.refusal.message}`
       )
     }
-    const host = requireInstalledHost()
+    const host = requireInstalledStructuredHost()
     const record = host.deps.store.requireWritableRecord(sessionId)
     if (!record || !structuredWorkerHostScope(record.location)) {
       throw new OrchestrationError(
@@ -207,39 +219,17 @@ export async function createStructuredWorkerSession(args: {
     ensureStructuredWorkerSessionBinding(identity)
     return { identity, host, fence: created.value.fence, options }
   } catch (error) {
+    if (preserveCommittedSession) {
+      throw error
+    }
     // Failed post-create starts must retire the otherwise unowned live provider child.
     structuredWorkerIdentities.forget(identity.handle)
     if (structuredCreateMayHaveCommitted(created)) {
       await discardStructuredWorkerSession(sessionId, args.runtime)
     }
     throw error
-  }
-}
-
-/** Only definitive refusal proves no session exists. Unknown/throws after attach may leave a live child and tab, so attempt cleanup. */
-function structuredCreateMayHaveCommitted(
-  created: Awaited<ReturnType<typeof createStructuredAgentSessionForWorktree>> | undefined
-): boolean {
-  return !created || created.ok || !isDefinitiveAgentSessionCreateRefusal(created.refusal.code)
-}
-
-/** Failed starts close the child, hide its durable tab, then retire its live tab only after successful close.
- * Keep the tab reachable if close throws. Later authority/preamble failures also use this cleanup. */
-export async function discardStructuredWorkerSession(
-  sessionId: string,
-  runtime: NonNullable<StructuredAgentSessionCloseOptions['runtime']>
-): Promise<void> {
-  const host = getStructuredAgentSessionHost()
-  if (!host) {
-    return
-  }
-  const outcome = await closeStructuredAgentSessionChild(sessionId, { runtime })
-  if (!outcome.stopped) {
-    console.warn(
-      '[orchestration] failed to discard a half-started structured worker',
-      sessionId,
-      outcome.reason
-    )
+  } finally {
+    anchoredGuard.release()
   }
 }
 
@@ -336,15 +326,4 @@ export function preambleDispatchState(
     'operation_unknown',
     `The dispatch preamble was submitted but not acknowledged (${submission?.dispatchState ?? 'unknown'}): ${reasonClause(submission?.reason)}.`
   )
-}
-
-function requireInstalledHost(): StructuredAgentSessionHost {
-  const host = getStructuredAgentSessionHost()
-  if (!host) {
-    throw new OrchestrationError(
-      'agent_unconfigured',
-      'Structured agent sessions are unavailable on this runtime.'
-    )
-  }
-  return host
 }

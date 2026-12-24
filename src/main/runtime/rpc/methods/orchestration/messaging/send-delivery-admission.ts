@@ -15,6 +15,11 @@ import {
 import { assertDispatchMailboxDeliverable, type SendRecipientWarning } from './recipient-routing'
 import { withDeliveryHoldWarning } from './send-delivery-hold'
 import { followThroughWorkerReport, settledDispatchId } from './settled-worker-follow-through'
+import {
+  assertMailboxTargetDeliverable,
+  undeliveredUnknownDispatchMessage,
+  undeliveredUnknownMailboxDispatchId
+} from '../../../../orchestration/workers/turn-stops/worker-start-delivery-state'
 
 function readUnreadableHold(
   runtime: Pick<OrcaRuntimeService, 'readTerminalMailHold'>,
@@ -41,6 +46,9 @@ export function admitQueuedTerminalDelivery(
   type: string,
   federated: boolean
 ): boolean {
+  if (!federated) {
+    assertMailboxTargetDeliverable(db, to)
+  }
   const taken = runtime.hasMessageWaiterFor(to, type)
   const h =
     !federated && !taken && !isDispatchMutationMessageType(type)
@@ -73,6 +81,15 @@ export function filterReadableGroupRecipients<T extends { to: string; runId?: st
       return false
     }
     seen.add(key)
+    const undeliveredDispatchId = undeliveredUnknownMailboxDispatchId(ctx.db, r.to)
+    if (undeliveredDispatchId) {
+      ctx.warnings.push({
+        code: 'recipient_unreachable',
+        recipient: r.to,
+        message: undeliveredUnknownDispatchMessage(undeliveredDispatchId, 'send')
+      })
+      return false
+    }
     const h = ctx.runtime.hasMessageWaiterFor?.(r.to, ctx.messageType ?? 'status')
       ? null
       : readUnreadableHold(ctx.runtime, ctx.db, r.to)
@@ -106,6 +123,7 @@ export async function admitImmediateDispatchDelivery(
 ): Promise<boolean> {
   const { runtime, revalidateLegacyCoordinator } = ctx
   const db = runtime.getOrchestrationDb()
+  assertMailboxTargetDeliverable(db, to)
   if (runtime.hasMessageWaiterFor(to, type)) {
     return true
   }
@@ -132,6 +150,7 @@ export async function admitImmediateDispatchDelivery(
     if (dispatchId) {
       assertDispatchMailboxDeliverable(runtime, db, dispatchId)
     }
+    assertMailboxTargetDeliverable(db, to)
     if (runtime.hasMessageWaiterFor(to, type)) {
       return true
     }

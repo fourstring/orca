@@ -14,8 +14,11 @@ import {
   type PersonWorkspaceKey
 } from '../../../../shared/workspace/identity/person-workspace-key'
 import { getStructuredAgentSessionHost } from '../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
-import type { ChatTabChange } from '../chat/agent-session-tab-layout'
+import type { ChatTabChange, ChatTabChangeOutcome } from '../chat/agent-session-tab-layout'
 import type { StructuredSessionRawPublicationInput } from '../chat/structured-session-tab-publication'
+import { confirmSavedPersonChatTab } from '../chat/chat-tab-publication-confirmation'
+import type { MainSessionTabRows } from '../layout/main-session-tab-rows'
+import type { VerifiedSourceGroupAnchor } from '../../../persistence/terminal-topology/pane-admission/source-group-anchor'
 import { retireStructuredAgentSessionTabFrom } from '../chat/structured-agent-session-tab-retirement'
 import type { Bot } from '../../../../shared/bot-types'
 import {
@@ -41,6 +44,8 @@ export type PersonChatTabsHost = {
   emit(snapshot: RuntimeMobileSessionTabsSnapshot): void
   /** The teammates' saved partition, whose `unifiedTabs` are keyed by person workspace. */
   savedLists(): WorkspaceSessionState | undefined
+  /** Optional saved main tab order for a teammate's list after durable commit. */
+  savedOrderOf?: (list: string) => MainSessionTabRows | undefined
   saveChanges(list: string, changes: readonly ChatTabChange[]): Promise<void>
   /** Hydrates the list's saved non-chat tabs before projecting chats so terminals are not skipped. */
   hydrateList?: (list: string) => void
@@ -49,6 +54,9 @@ export type PersonChatTabsHost = {
   /** Starts the host's chat tab restore, as any chat tab write does; nothing here waits for it. */
   restoring(): void
   agents(): readonly Pick<Bot, 'id' | 'folderWorkspaceId'>[]
+  isPendingAnchoredOpen?: (sessionId: string) => boolean
+  /** Notified whenever a teammate list observes a chat tab on open, restore, or close. */
+  onTabOpened?: (sessionId: string) => void
 }
 
 export type PersonChatOpen = {
@@ -57,6 +65,10 @@ export type PersonChatOpen = {
   activate: boolean
   notify?: boolean
   placement?: { groupId?: string; afterTabId?: string }
+  sourceAnchor?: VerifiedSourceGroupAnchor
+  onOutcome?: (outcome: ChatTabChangeOutcome) => void
+  /** Wait for and verify the durable layout write before projecting the live row. */
+  awaitSaveBeforeProject?: boolean
 }
 
 /** A chat's tab id in a teammate's own workspace. */
@@ -85,15 +97,16 @@ export class PersonChatTabs {
     const closed = this.closedBeforeHydration.get(list)
     this.closedBeforeHydration.delete(list)
     for (const tab of this.host.savedLists()?.unifiedTabs?.[list] ?? []) {
-      const agent =
-        tab.contentType === 'agent-session' && !closed?.has(tab.entityId)
-          ? sessions.getConversation(tab.entityId)?.provider
-          : undefined
+      if (tab.contentType !== 'agent-session' || this.host.isPendingAnchoredOpen?.(tab.entityId)) {
+        continue
+      }
+      this.host.onTabOpened?.(tab.entityId)
+      const agent = closed?.has(tab.entityId) ? null : sessions.getConversation(tab.entityId)
       if (agent) {
         this.host.project({
           workspaceId: list,
           sessionId: tab.entityId,
-          agent,
+          agent: agent.provider,
           activate: false,
           notify: false,
           rowId: personChatTabId(tab.entityId)
@@ -106,16 +119,58 @@ export class PersonChatTabs {
   }
 
   /** Opens the chat's row: live now, its save issued now. Resolves once the save lands. */
-  open(list: PersonWorkspaceKey, chat: PersonChatOpen): Promise<void> {
+  async open(list: PersonWorkspaceKey, chat: PersonChatOpen): Promise<void> {
     this.host.restoring()
     this.hydrate(list)
     this.closedBeforeHydration.get(list)?.delete(chat.sessionId)
+    const tabId = structuredAgentSessionTabId(chat.sessionId)
+    if (chat.awaitSaveBeforeProject) {
+      let outcome: ChatTabChangeOutcome | undefined
+      await this.host.saveChanges(list, [
+        {
+          open: {
+            sessionId: chat.sessionId,
+            agent: chat.agent,
+            tabId,
+            ...(chat.placement ? { placement: chat.placement } : {}),
+            ...(chat.sourceAnchor ? { sourceAnchor: chat.sourceAnchor } : {}),
+            onOutcome: (reported) => {
+              outcome = reported
+              chat.onOutcome?.(reported)
+            }
+          }
+        }
+      ])
+      const confirmed = confirmSavedPersonChatTab({
+        list,
+        sessionId: chat.sessionId,
+        sourceAnchor: chat.sourceAnchor,
+        outcome,
+        saved: this.host.savedLists()
+      })
+      const savedOrder = this.host.savedOrderOf?.(list)
+      this.host.project({
+        workspaceId: list,
+        sessionId: chat.sessionId,
+        agent: chat.agent,
+        activate: chat.activate,
+        rowId: personChatTabId(chat.sessionId),
+        savedOrder,
+        ...(chat.notify === false ? { notify: false } : {}),
+        ...(!savedOrder && (confirmed.groupId || confirmed.afterTabId)
+          ? { placement: confirmed }
+          : {})
+      })
+      this.host.onTabOpened?.(chat.sessionId)
+      this.index.trackLive(list, chat.sessionId)
+      return
+    }
     const saved = this.host.saveChanges(list, [
       {
         open: {
           sessionId: chat.sessionId,
           agent: chat.agent,
-          tabId: structuredAgentSessionTabId(chat.sessionId),
+          tabId,
           ...(chat.placement ? { placement: chat.placement } : {})
         }
       }
@@ -131,8 +186,9 @@ export class PersonChatTabs {
       ...(chat.notify === false ? { notify: false } : {}),
       ...(chat.placement ? { placement: chat.placement } : {})
     })
+    this.host.onTabOpened?.(chat.sessionId)
     this.index.trackLive(list, chat.sessionId)
-    return saved
+    await saved
   }
 
   /** Drops the chat's row, live now and its save issued now; the chat runs on, as a closed tab's
@@ -147,12 +203,16 @@ export class PersonChatTabs {
     }
     const snapshot = this.host.snapshots().get(list)
     const next = snapshot ? retireStructuredAgentSessionTabFrom(snapshot, sessionId) : null
+    const savedTabId = this.savedChatTabId(list, sessionId)
     if (next) {
+      this.host.onTabOpened?.(sessionId)
       this.host.emit(this.host.storeSnapshot(list, next))
       this.host.forgetTabs(list, [personChatTabId(sessionId)])
+    } else if (savedTabId) {
+      this.host.onTabOpened?.(sessionId)
     }
     this.index.untrackLive(list, sessionId)
-    const tabId = this.savedChatTabId(list, sessionId) ?? structuredAgentSessionTabId(sessionId)
+    const tabId = savedTabId ?? structuredAgentSessionTabId(sessionId)
     return this.host.saveChanges(list, [{ close: sessionId, tabId }])
   }
 

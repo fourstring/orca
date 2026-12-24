@@ -8,6 +8,7 @@ import type { WorkerDispatchRow } from '../../../../../orchestration/db/orchestr
 import type { OrcaRuntimeService } from '../../../../../orca-runtime'
 import { tearDownFailedWorkerStart } from './readiness/failed-worker-start-teardown'
 import { reportFailedWorkerStart } from '../../../../../orchestration/workers/turn-stops/failed-worker-start-report'
+import { workerStartEnteredDelivery } from '../../../../../orchestration/workers/turn-stops/worker-start-delivery-state'
 import {
   isUnknownWorkerStartOutcome,
   monitorWorkerSetup,
@@ -117,7 +118,11 @@ function failedWorkerStartReceipt(args: WorkerStartFailureArgs): unknown {
     ? toSafeDisplayLine(stripAnsiEscapeSequences(rawWarning)) || undefined
     : undefined
   // A structured session is torn down below, so only a surface that stays can hold an unsent brief.
-  if (unknown && !args.structuredSession) {
+  if (
+    unknown &&
+    !args.structuredSession &&
+    workerStartEnteredDelivery(worker, args.db.getDispatchContextById(args.dispatchId))
+  ) {
     void args.runtime.reportUnconfirmedWorkerStart(args.dispatchId).catch((error: unknown) => {
       console.warn('[orchestration] reporting an unconfirmed worker start failed', error)
     })

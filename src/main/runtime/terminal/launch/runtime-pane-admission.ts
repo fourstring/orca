@@ -10,6 +10,11 @@ import type {
   TerminalPaneAdmission,
   TerminalPaneAdmissionOutcome
 } from '../../../persistence/terminal-topology/pane-admission/terminal-pane-admission'
+import type {
+  SourceGroupAnchorFailureReason,
+  VerifiedSourceGroupAnchor
+} from '../../../persistence/terminal-topology/pane-admission/source-group-anchor'
+import { OrchestrationError } from '../../orchestration/orchestration-error'
 import type { LayoutRefusalCode } from '../../../../shared/workspace-layout/workspace-layout-command-types'
 import type { RuntimePtyController } from '../lifecycle/runtime-pty-controller-contract'
 import type { RuntimeStore } from '../../construction/runtime-store-contract'
@@ -43,6 +48,8 @@ type AdmittedSpawnArgs = Parameters<Spawn>[0] & {
   /** The group a new tab joins; a split stays in its parent's. */
   groupId?: string
   afterTabId?: string
+  /** Main-internal verified parent anchor for same-partition worker background creation. */
+  sourceAnchor?: VerifiedSourceGroupAnchor
 }
 /** Spawn inputs looked up only once the pane is written, so main's frame shows it without waiting on them. */
 type AfterAdmission = () => Promise<Partial<Parameters<Spawn>[0]>>
@@ -70,6 +77,7 @@ function admissionFor(args: AdmittedSpawnArgs): TerminalPaneAdmission {
     leafId,
     ...(args.groupId ? { groupId: args.groupId } : {}),
     ...(args.afterTabId ? { afterTabId: args.afterTabId } : {}),
+    ...(args.sourceAnchor ? { sourceAnchor: args.sourceAnchor } : {}),
     ...(row?.viewMode ? { viewMode: row.viewMode } : {}),
     ...(row?.customTitle ? { title: row.customTitle } : {}),
     ...(args.cwd || args.launchAgent || args.launchRuntime?.pty.shellOverride
@@ -153,7 +161,10 @@ export async function startInAdmittedPane<T>(
 }
 
 /** A tab main recorded closed; a split whose parent pane left; a create into a held tab naming a pane it lacks. */
-function admissionRefusal(code: LayoutRefusalCode, split: boolean): string {
+function admissionRefusal(
+  code: Exclude<TerminalPaneAdmissionOutcome, 'admitted' | 'exists'>,
+  split: boolean
+): string {
   if (code === 'tab_closed') {
     return 'tab_not_found'
   }
@@ -174,7 +185,23 @@ export async function spawnInAdmittedPane(
     ...args
   }: AdmittedSpawnArgs & PaneStartArgs & { afterAdmission?: AfterAdmission }
 ): ReturnType<Spawn> {
-  const { groupId: _groupId, afterTabId: _afterTabId, ...spawnArgs } = args
+  const {
+    groupId: _groupId,
+    afterTabId: _afterTabId,
+    sourceAnchor: rawSourceAnchor,
+    ...spawnArgs
+  } = args
+  let sourceAnchorRefusalReason: SourceGroupAnchorFailureReason | undefined
+  const sourceAnchor: VerifiedSourceGroupAnchor | undefined = rawSourceAnchor
+    ? {
+        ...rawSourceAnchor,
+        onRefused: (reason) => {
+          sourceAnchorRefusalReason = reason
+          rawSourceAnchor.onRefused?.(reason)
+        }
+      }
+    : undefined
+  const admissionArgs: AdmittedSpawnArgs = sourceAnchor ? { ...args, sourceAnchor } : args
   const paneKey = `${args.tabId}:${args.leafId}`
   let admittedAs: TerminalPaneAdmissionOutcome | undefined
   startStatus?.sink.set(paneKey, { status: 'starting' })
@@ -201,6 +228,14 @@ export async function spawnInAdmittedPane(
   const start = async (
     admitted: TerminalPaneAdmissionOutcome | undefined
   ): Promise<Awaited<ReturnType<Spawn>>> => {
+    if (admitted === 'source_parent_unavailable') {
+      const reason = sourceAnchorRefusalReason ?? 'missing_tab'
+      throw new OrchestrationError(
+        'worker_parent_tab_missing',
+        `The parent tab for this worker is no longer available at admission (${reason}). No worker was started.`,
+        { effectsApplied: false, reason }
+      )
+    }
     if (admitted !== undefined && admitted !== 'admitted' && admitted !== 'exists') {
       throw new Error(admissionRefusal(admitted, args.placement?.kind === 'split'))
     }
@@ -219,7 +254,7 @@ export async function spawnInAdmittedPane(
         ? { outcome: undefined, result: await start(undefined) }
         : await startInAdmittedPane(
             store,
-            admissionFor(args),
+            admissionFor(admissionArgs),
             hostIdOf(args),
             start,
             startStatus?.keepOnFailure

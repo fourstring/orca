@@ -5,7 +5,10 @@ import {
   discardStructuredWorkerSession,
   releaseStructuredWorkerSession
 } from '../../../structured-workers/orchestration-structured-worker-session'
-import type { createStructuredWorkerSessionForWorktree } from '../placement/worker-placement-topology'
+import {
+  isUnknownWorkerStartOutcome,
+  type createStructuredWorkerSessionForWorktree
+} from '../placement/worker-placement-topology'
 
 /** Keep refused tasks reachable with their worker custody until retry or release; other partial starts retire their surface. */
 export async function tearDownFailedWorkerStart(args: {
@@ -16,6 +19,10 @@ export async function tearDownFailedWorkerStart(args: {
 }): Promise<void> {
   const { runtime, structuredSession } = args
   if (structuredSession) {
+    if (isUnknownWorkerStartOutcome(args.error)) {
+      // Never kill or forget an unconfirmed/potentially live worker; custody stays reachable for inspection.
+      return
+    }
     if (
       args.error instanceof OrchestrationError &&
       args.error.code === 'dispatch_preamble_undelivered'

@@ -46,13 +46,27 @@ import {
   runWithSlicedOracle,
   shouldStartSlicedOracle
 } from './sliced-command-load-oracle'
+import {
+  resolveAnchoredSourceGroup,
+  sourceAnchorSliceIds,
+  type VerifiedSourceGroupAnchor
+} from './source-group-anchor'
 
 export type TerminalPaneAdmission =
-  | (CommandOf<'createTerminalTab'> & { tabId: string; leafId: string })
+  | (CommandOf<'createTerminalTab'> & {
+      tabId: string
+      leafId: string
+      /** Main-internal verified parent anchor; re-evaluated inside commit lock and refused if missing/stale. */
+      sourceAnchor?: VerifiedSourceGroupAnchor
+    })
   | (CommandOf<'splitPane'> & { newLeafId: string })
 
 /** exists attaches without rewriting layout. */
-export type TerminalPaneAdmissionOutcome = 'admitted' | 'exists' | LayoutRefusalCode
+export type TerminalPaneAdmissionOutcome =
+  | 'admitted'
+  | 'exists'
+  | 'source_parent_unavailable'
+  | LayoutRefusalCode
 
 /** Null session means unchanged; views remain in memory. */
 export type PaneLayoutChange<T> = {
@@ -112,22 +126,62 @@ export function admitPaneToSession(
     )
   }
   const leafId = admission.type === 'createTerminalTab' ? admission.leafId : admission.newLeafId
+  const anchorSlice =
+    admission.type === 'createTerminalTab' && admission.sourceAnchor
+      ? sourceAnchorSliceIds(admission.sourceAnchor)
+      : undefined
   const { loaded, sliced, write } = loadPaneChange(hostId, session, {
     workspace: admission.workspace,
-    tabIds: [admission.tabId],
-    leafIds: admission.type === 'createTerminalTab' ? [leafId] : [admission.leafId, leafId],
-    groupIds: admission.type === 'createTerminalTab' ? [admission.groupId] : undefined
+    tabIds: [
+      admission.tabId,
+      admission.type === 'createTerminalTab' ? admission.afterTabId : undefined,
+      ...(anchorSlice?.tabIds ?? [])
+    ],
+    leafIds:
+      admission.type === 'createTerminalTab'
+        ? [leafId, ...(anchorSlice?.leafIds ?? [])]
+        : [admission.leafId, leafId],
+    groupIds:
+      admission.type === 'createTerminalTab' && !admission.sourceAnchor
+        ? [admission.groupId]
+        : undefined
   })
   const workspace = loaded.layout.workspaces[admission.workspace]
   if (workspace && locatePane(workspace, paneKeyOf(admission.tabId, leafId))) {
     return { value: 'exists', session: null }
   }
+  let effectiveAdmission: TerminalPaneAdmission = admission
+  if (admission.type === 'createTerminalTab' && admission.sourceAnchor) {
+    const {
+      sourceAnchor,
+      groupId: _ignoredGroupId,
+      afterTabId: _ignoredAfterTabId,
+      ...baseCommand
+    } = admission
+    const resolved = resolveAnchoredSourceGroup(
+      hostId,
+      admission.workspace,
+      workspace,
+      sourceAnchor
+    )
+    if (!resolved.ok) {
+      sourceAnchor.onRefused?.(resolved.reason)
+      return { value: 'source_parent_unavailable', session: null }
+    }
+    effectiveAdmission = {
+      ...baseCommand,
+      groupId: resolved.groupId,
+      afterTabId: resolved.afterTabId
+    }
+  }
   const held =
-    admission.type === 'createTerminalTab' ? heldTabAdmission(loaded.layout, admission) : null
+    effectiveAdmission.type === 'createTerminalTab'
+      ? heldTabAdmission(loaded.layout, effectiveAdmission)
+      : null
   if (held) {
     return { value: held, session: null }
   }
-  const change = applyPaneMutation(hostId, loaded, sliced, admission, write)
+  const change = applyPaneMutation(hostId, loaded, sliced, effectiveAdmission, write)
   return { ...change, value: change.value.ok ? 'admitted' : change.value.code }
 }
 
@@ -234,6 +288,7 @@ function applyToSession(
   }
   const applied = applyLayoutCommand(loaded.layout, command, {
     ...live,
+    editorDrafts: loaded.desktopView.editorDrafts[command.workspace],
     mintId:
       import.meta.env.MODE === 'e2e' || import.meta.env.MODE === 'test' ? oracleMintId : randomUUID,
     mintLeafId:

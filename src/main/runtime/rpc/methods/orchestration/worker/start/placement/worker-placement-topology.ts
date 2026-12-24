@@ -21,6 +21,7 @@ import type { OrcaRuntimeService } from '../../../../../../orca-runtime'
 import type { OrchestrationDb } from '../../../../../../orchestration/db/orchestration-db'
 import { createStructuredWorkerSession } from '../../../structured-workers/orchestration-structured-worker-session'
 import { dispatchReportMailbox } from '../../../../../../orchestration/workers/reports/dispatch-report-mailbox'
+import type { VerifiedSourceGroupAnchor } from '../../../../../../../persistence/terminal-topology/pane-admission/source-group-anchor'
 
 export type WorkerEffect = {
   kind: 'worktree' | 'terminal' | 'setup' | 'dispatch_input'
@@ -91,6 +92,8 @@ export async function createExistingWorktreeWorkerTerminal(args: {
   effects: WorkerEffect[]
   /** Whom the worker's tab is for (`workerTabPerson`): a teammate's joins their own workspace. */
   person: NewChatTabPerson
+  /** Main-internal verified parent anchor for same-partition worker background creation. */
+  sourceAnchor?: VerifiedSourceGroupAnchor
 }): Promise<RuntimeTerminalCreate> {
   // A terminal is its tab. The owner's work always names him, so no one here is a starter who is no
   // teammate of this agent (or a worker chat with no Run): their terminal has nowhere to open.
@@ -110,8 +113,10 @@ export async function createExistingWorktreeWorkerTerminal(args: {
     ...(args.startupPrompt ? { startupPrompt: args.startupPrompt } : {}),
     ...(args.onStartupPromptCarry ? { onStartupPromptCarry: args.onStartupPromptCarry } : {}),
     ...(args.launchPreferences ? { launchPreferences: args.launchPreferences } : {}),
+    ...(args.sourceAnchor ? { sourceAnchor: args.sourceAnchor } : {}),
     title: `worker-${args.taskId}`,
-    // Worker creation is background work and must not pull the sidebar away.
+    // Worker creation is background work and must not reveal or pull the sidebar away.
+    presentation: 'background',
     surfaceOwner: false
   })
   args.effects.push({
@@ -128,6 +133,7 @@ export async function createExistingWorktreeWorkerTerminal(args: {
 /** Return structured workers in the terminal authority shape; registry-backed pane/incarnation getters keep requireWorkerAuthority mode-independent. */
 export async function createStructuredWorkerSessionForWorktree(args: {
   runtime: OrcaRuntimeService
+  db?: OrchestrationDb
   worktreeId: string
   agent: TuiAgent
   dispatchId: string
@@ -136,6 +142,7 @@ export async function createStructuredWorkerSessionForWorktree(args: {
   launchPreferences?: AgentLaunchPreferences
   effects: WorkerEffect[]
   person: NewChatTabPerson
+  sourceAnchor?: VerifiedSourceGroupAnchor
 }): Promise<Awaited<ReturnType<typeof createStructuredWorkerSession>>> {
   const settings = args.runtime.requireStore().getSettings()
   const requested = narrowStructuredLaunchSeedOptions(args.launchPreferences)
@@ -160,10 +167,13 @@ export async function createStructuredWorkerSessionForWorktree(args: {
       : selection
   const created = await createStructuredWorkerSession({
     runtime: args.runtime,
+    db: args.db,
+    effects: args.effects,
     worktreeId: args.worktreeId,
     agent: args.agent,
     dispatchId: args.dispatchId,
     person: args.person,
+    ...(args.sourceAnchor ? { sourceAnchor: args.sourceAnchor } : {}),
     ...(options ? { options } : {})
   })
   args.effects.push({

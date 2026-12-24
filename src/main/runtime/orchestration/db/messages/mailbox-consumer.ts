@@ -1,6 +1,10 @@
 import type { OrchestrationDb } from '../orchestration-db'
 import { OrchestrationError } from '../../orchestration-error'
 import { potentiallyLiveRemoteAttachmentSql } from '../federation/remote-attachment-liveness'
+import {
+  isUndeliveredUnknownStructuredDispatch,
+  undeliveredUnknownDispatchError
+} from '../../workers/turn-stops/worker-start-delivery-state'
 
 const ACTIVE_DISPATCH_CONSUMER_SQL = `
   SELECT run_id, consumer_generation FROM dispatch_contexts
@@ -41,5 +45,12 @@ export function requireMailboxConsumer(
     consumer.consumer_generation !== params.consumerGeneration
   ) {
     throw new OrchestrationError('consumer_fenced', 'This mailbox consumer has been replaced.')
+  }
+  if (
+    params.consumerSource !== 'attachment' &&
+    dispatchId &&
+    isUndeliveredUnknownStructuredDispatch(db, dispatchId)
+  ) {
+    throw undeliveredUnknownDispatchError(dispatchId, 'check')
   }
 }

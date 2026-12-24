@@ -177,7 +177,11 @@ export function mergeMobileSessionTabGroups(
   }
   const selectableTabIds = new Set([
     ...tabs.flatMap(getMobileSessionTabOrderIds),
-    ...groups.flatMap((group) => group.tabOrder.filter(isStructuredAgentSessionHostTabId))
+    ...groups.flatMap((group) =>
+      group.tabOrder.filter(
+        (id) => isStructuredAgentSessionHostTabId(id) || isReopenedChatTabId(id)
+      )
+    )
   ])
   return nextGroups
     .map((group) => {

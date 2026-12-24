@@ -1,15 +1,18 @@
 import { noteRequestWrite } from '../../../persistence/request-write-scope'
+import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
 import { savedSessionId } from '../../agent-session/lifecycle/saved-structured-agent-session-restoration'
 import type { WorkspaceSessionPartitionId } from '../../../../shared/workspace-session/teammate-homes-session-partition'
 import type { LayoutApplyReply } from '../../../../shared/workspace-layout/workspace-layout-command-types'
 import type { WorkspaceSessionState } from '../../../../shared/workspace-session/workspace-session-state-types'
 import type { SavedPartitionCacheOwner } from '../../terminal/surface/saved-partition-layout-cache'
 import {
-  chatTabLayoutCommand,
   loadChatTabLayout,
+  resolveChatTabLayoutDecision,
   type ChatTabChange,
+  type ChatTabChangeOutcome,
   type ChatTabLayoutCommand
 } from './agent-session-tab-layout'
+import { notifyCommittedChatTabOpen } from './chat-tab-publication-confirmation'
 
 const MAX_STALE_PLACEMENT_RETRIES = 3
 
@@ -35,19 +38,51 @@ export function createChatTabLayoutQueue(deps: {
 }) {
   let queue: Promise<void> = Promise.resolve()
   const pending = new Set<QueuedChatTabChange>()
-  const commandNow = ({ worktreeId, change }: QueuedChatTabChange) => {
-    const session = deps.sessionOf(worktreeId)
+  const reportOpenOutcome = (change: ChatTabChange, outcome: ChatTabChangeOutcome) => {
+    if ('open' in change) {
+      change.open.onOutcome?.(outcome)
+    }
+  }
+  const reportRefusal = (
+    kind: string,
+    code: string,
+    reason: string | undefined,
+    notify: (outcome: ChatTabChangeOutcome) => void
+  ) => {
+    console.warn(`[agent-session-tabs] ${kind} refused:`, code, reason ?? '')
+    notify({ ok: false, code, ...(reason ? { reason } : {}) })
+  }
+  const decisionNow = (
+    { worktreeId, change }: QueuedChatTabChange,
+    partitionOverride?: WorkspaceSessionState
+  ) => {
+    const session = partitionOverride ?? deps.sessionOf(worktreeId)
     if (!session) {
-      return chatTabLayoutCommand(undefined, undefined, worktreeId, change)
+      if ('open' in change && change.open.sourceAnchor) {
+        change.open.sourceAnchor.onRefused?.('layout_unavailable')
+        return {
+          kind: 'refused' as const,
+          code: 'source_parent_unavailable',
+          reason: 'layout_unavailable'
+        }
+      }
+      return resolveChatTabLayoutDecision(
+        LOCAL_EXECUTION_HOST_ID,
+        undefined,
+        undefined,
+        worktreeId,
+        change
+      )
     }
     const hostId = deps.hostIdOf(worktreeId)
     const { loaded, activeGroupId } = loadChatTabLayout(
       hostId,
       session,
       worktreeId,
-      deps.cacheOwner?.()
+      partitionOverride ? null : deps.cacheOwner?.()
     )
-    return chatTabLayoutCommand(
+    return resolveChatTabLayoutDecision(
+      hostId,
       loaded.layout.workspaces[worktreeId],
       activeGroupId,
       worktreeId,
@@ -79,19 +114,36 @@ export function createChatTabLayoutQueue(deps: {
         for (const queued of changes) {
           try {
             if (queued.eligible && !queued.eligible()) {
+              reportOpenOutcome(queued.change, { ok: false, code: 'superseded' })
               pending.delete(queued)
               continue
             }
-            if (commandNow(queued) !== null) {
+            const decision = decisionNow(queued)
+            if (decision.kind === 'command') {
               actionable.push(queued)
               mutatedWorktrees.add(queued.worktreeId)
             } else if (mutatedWorktrees.has(queued.worktreeId)) {
               actionable.push(queued)
+            } else if (decision.kind === 'refused') {
+              reportRefusal('openAgentSessionTab', decision.code, decision.reason, (o) =>
+                reportOpenOutcome(queued.change, o)
+              )
+              pending.delete(queued)
             } else {
+              reportOpenOutcome(queued.change, {
+                ok: true,
+                committed: false,
+                ...(decision.groupId ? { groupId: decision.groupId } : {})
+              })
               pending.delete(queued)
             }
           } catch (error) {
             pending.delete(queued)
+            reportOpenOutcome(queued.change, {
+              ok: false,
+              code: 'apply_failed',
+              reason: error instanceof Error ? error.message : String(error)
+            })
             console.warn('[agent-session-tabs] a chat tab change failed:', error)
           }
         }
@@ -115,51 +167,99 @@ export function createChatTabLayoutQueue(deps: {
         runChanges = actionable
       }
       for (const queued of runChanges) {
+        let outcomeReported = false
+        const notifyOnce = (outcome: ChatTabChangeOutcome) => {
+          if (!outcomeReported) {
+            outcomeReported = true
+            reportOpenOutcome(queued.change, outcome)
+          }
+        }
         try {
           let placementRetries = 0
           for (let step = 0; step < 2;) {
             if (queued.eligible && !queued.eligible()) {
+              notifyOnce({ ok: false, code: 'superseded' })
               break
             }
-            const command = commandNow(queued)
+            const decision = decisionNow(queued)
+            if (decision.kind === 'refused') {
+              reportRefusal('openAgentSessionTab', decision.code, decision.reason, notifyOnce)
+              break
+            }
+            if (decision.kind === 'noop') {
+              notifyOnce({
+                ok: true,
+                committed: false,
+                ...(decision.groupId ? { groupId: decision.groupId } : {})
+              })
+              break
+            }
+            const { command } = decision
             let placementChanged = false
-            const reply = command
-              ? await deps.apply(command, {
-                  admit: (partitions) => {
-                    if (queued.eligible && !queued.eligible()) {
-                      return false
-                    }
-                    const current = commandNow(queued)
-                    if (JSON.stringify(current) !== JSON.stringify(command)) {
-                      placementChanged =
-                        command.type === 'openAgentSessionTab' &&
-                        current?.type === command.type &&
-                        current.workspace === command.workspace &&
-                        current.tabId === command.tabId &&
-                        current.sessionId === command.sessionId &&
-                        current.agent === command.agent
-                      return false
-                    }
-                    return (
-                      command.type !== 'closeTabs' ||
-                      !partitions ||
-                      partitions.every((partition) => {
-                        const tab = partition.unifiedTabs?.[queued.worktreeId]?.find(
-                          (candidate) => candidate.id === command.tabIds[0]
-                        )
-                        const sessionId =
-                          'open' in queued.change
-                            ? queued.change.open.sessionId
-                            : queued.change.close
-                        return !!tab && savedSessionId(tab) === sessionId
-                      })
-                    )
+            const admission: {
+              refusal?: { code: string; reason?: string }
+              noop?: { groupId?: string }
+            } = {}
+            const reply = await deps.apply(command, {
+              admit: (partitions) => {
+                if (queued.eligible && !queued.eligible()) {
+                  admission.refusal = { code: 'superseded' }
+                  return false
+                }
+                const currentDecision = decisionNow(queued, partitions?.[0])
+                if (currentDecision.kind === 'refused') {
+                  admission.refusal = {
+                    code: currentDecision.code,
+                    ...(currentDecision.reason ? { reason: currentDecision.reason } : {})
                   }
-                })
-              : null
+                  return false
+                }
+                if (currentDecision.kind === 'noop') {
+                  admission.noop = currentDecision.groupId
+                    ? { groupId: currentDecision.groupId }
+                    : {}
+                  return false
+                }
+                const current = currentDecision.command
+                if (JSON.stringify(current) !== JSON.stringify(command)) {
+                  placementChanged =
+                    command.type === 'openAgentSessionTab' &&
+                    current.type === command.type &&
+                    current.workspace === command.workspace &&
+                    current.tabId === command.tabId &&
+                    current.sessionId === command.sessionId &&
+                    current.agent === command.agent
+                  return false
+                }
+                return (
+                  command.type !== 'closeTabs' ||
+                  !partitions ||
+                  partitions.every((partition) => {
+                    const tab = partition.unifiedTabs?.[queued.worktreeId]?.find(
+                      (candidate) => candidate.id === command.tabIds[0]
+                    )
+                    const sessionId =
+                      'open' in queued.change ? queued.change.open.sessionId : queued.change.close
+                    return !!tab && savedSessionId(tab) === sessionId
+                  })
+                )
+              }
+            })
+            if (admission.refusal) {
+              reportRefusal(
+                command.type,
+                admission.refusal.code,
+                admission.refusal.reason,
+                notifyOnce
+              )
+              break
+            }
+            if (admission.noop) {
+              notifyOnce({ ok: true, committed: false, ...admission.noop })
+              break
+            }
             if (
               placementChanged &&
-              reply &&
               !reply.ok &&
               reply.code === 'tab_not_found' &&
               placementRetries < MAX_STALE_PLACEMENT_RETRIES
@@ -167,15 +267,23 @@ export function createChatTabLayoutQueue(deps: {
               placementRetries++
               continue
             }
-            if (command && reply && !reply.ok) {
+            if (!reply.ok) {
               console.warn(`[agent-session-tabs] ${command.type} refused:`, reply.code)
+              notifyOnce({ ok: false, code: reply.code })
+              break
             }
-            if (!reply?.ok || !('open' in queued.change) || command?.type !== 'closeTabs') {
+            if (!('open' in queued.change) || command.type !== 'closeTabs') {
+              notifyCommittedChatTabOpen(queued.change, command, notifyOnce)
               break
             }
             step++
           }
         } catch (error) {
+          notifyOnce({
+            ok: false,
+            code: 'apply_failed',
+            reason: error instanceof Error ? error.message : String(error)
+          })
           console.warn('[agent-session-tabs] a chat tab change failed:', error)
         } finally {
           pending.delete(queued)

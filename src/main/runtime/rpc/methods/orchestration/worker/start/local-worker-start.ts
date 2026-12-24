@@ -9,6 +9,7 @@ import { preflightWorkerLaunchMode } from './launch/worker-agent-host-preflight'
 import { EXISTING_WORKTREE_SETUP, placeWorkerAgent } from './placement/worker-start-agent-placement'
 import { resolveExistingWorkerWorkspace } from './placement/folder-worktree-placement'
 import { resolveWorkerWorktreeCreationTarget } from './placement/worker-worktree-creation'
+import { pinWorkerSourceAnchor } from './placement/worker-source-anchor-facts'
 import type { LocalWorkerStartRequest } from './worker-start-input'
 import {
   persistGatedSetupSpawnFailure,
@@ -40,6 +41,9 @@ import { placedWorkerParty } from '../follow-up/worker-follow-up-placement'
 
 export async function startLocalWorker(args: LocalWorkerStartRequest): Promise<unknown> {
   const { runtime, db, coordinator, callerSession, orchestrationMutation, followUp } = args
+  const requireSourceAnchor =
+    args.requireSourceAnchor === true ||
+    pinWorkerSourceAnchor(runtime, args.params, callerSession, db)
   const recordStart = await prepareWorkerStartCard(runtime, callerSession)
   // `--terminal` names a party: a chat by its `/clear` root address, as its Dispatch does.
   const terminal = args.params.terminal && resolveDispatchAssigneeParty(args.params.terminal, db)
@@ -154,10 +158,15 @@ export async function startLocalWorker(args: LocalWorkerStartRequest): Promise<u
       taskId: task.id,
       params,
       requestedWorktree,
+      createsWorktree,
       creationTarget,
       orchestrationRunId: run.id,
       resolvedWorktree,
       mode,
+      coordinator,
+      callerSession,
+      orchestrationCompatibilityEvidence: args.orchestrationCompatibilityEvidence,
+      requireSourceAnchor,
       parentPermission: args.parentPermission,
       agent,
       launch,

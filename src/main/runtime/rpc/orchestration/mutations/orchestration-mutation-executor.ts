@@ -106,7 +106,7 @@ export class OrchestrationMutationExecutor {
     if (isPromptMutation && !existingPromptReceipt) {
       try {
         // Input the handler always refuses keeps no receipt, so nothing binds to (or wakes) a slept agent; a replay gets the same refusal.
-        if (await isTerminalSendRefusedBeforeWake(params)) {
+        if (await isTerminalSendRefusedBeforeWake(params, this.runtime)) {
           return await invoke()
         }
         // A slept agent resumes in place first, so the prompt binds to its woken process.

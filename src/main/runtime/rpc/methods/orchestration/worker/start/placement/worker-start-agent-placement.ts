@@ -9,6 +9,9 @@ import type { CoordinatorChatPermission } from '../worker-chat-permission'
 import { executeAgentLaunch } from '../../../../../../../agent-launch/agent-launch-executor'
 import type { OrcaRuntimeService } from '../../../../../../orca-runtime'
 import type { OrchestrationDb } from '../../../../../../orchestration/db/orchestration-db'
+import type { OrchestrationEntryCaller } from '../../../../../../orchestration/addressing/orchestration-caller-identity'
+import type { OrchestrationCompatibilityEvidence } from '../../../../../../../../shared/orchestration/orchestration-compatibility-evidence'
+import type { OrchestrationPartyIdentity as OrchestrationCallerIdentity } from '../../../../../../../../shared/orchestration/mailbox/orchestration-party-identity'
 import { WORKER_START_VOCABULARY } from '../../../structured-workers/orchestration-worker-start-mode'
 import type { AgentLaunchModeReceipt as WorkerStartModeReceipt } from '../../../../../../../../shared/agent-launch/contracts/agent-launch-intent'
 import { tearDownFailedWorkerStart } from '../readiness/failed-worker-start-teardown'
@@ -54,6 +57,7 @@ type WorkerAgentPlacementArgs = {
   taskId: string
   params: WorkerStartInput
   requestedWorktree: string
+  createsWorktree: boolean
   /** Present only when this start creates a worktree. */
   creationTarget: WorkerWorktreeCreationTarget | undefined
   orchestrationRunId: string
@@ -61,6 +65,10 @@ type WorkerAgentPlacementArgs = {
   resolvedWorktree: PlacedWorktree | undefined
   /** Decided before the dispatch record; for an existing worktree, already settled on its host. */
   mode: WorkerStartModeReceipt
+  coordinator: OrchestrationCallerIdentity | null
+  callerSession: OrchestrationEntryCaller | undefined
+  orchestrationCompatibilityEvidence: OrchestrationCompatibilityEvidence | undefined
+  requireSourceAnchor?: boolean
   parentPermission: CoordinatorChatPermission | undefined
   agent: TuiAgent | undefined
   launch: {

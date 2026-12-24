@@ -1,7 +1,10 @@
 import type { OrcaRuntimeService } from '../../../../../orca-runtime'
 import type { OrchestrationDb } from '../../../../../orchestration/db/orchestration-db'
 import type { WorkerStopReceipt } from '../../../../../../../shared/orchestration/workers/orchestration-worker-stop-receipt'
-import type { StructuredWorkerIdentity } from '../../../../../orchestration/terminal-authority/structured-sessions/structured-worker-identity'
+import {
+  structuredWorkerIdentities,
+  type StructuredWorkerIdentity
+} from '../../../../../orchestration/terminal-authority/structured-sessions/structured-worker-identity'
 import { stopStructuredWorker } from '../../structured-workers/orchestration-structured-worker-lifecycle'
 import { bounceStoppedWorkerUnreadMail } from '../../../../../orchestration/workers/reports/unread-worker-mail-bounce'
 
@@ -15,9 +18,12 @@ export async function stopStructuredDispatch(
   const stop = await stopStructuredWorker(structured, runtime)
   if (!stop.stopped && stop.whenStartEnds) {
     // Its agent is still starting: the stop stays pending until that start ends, never blocking here.
-    void stop.whenStartEnds.then((stopped) =>
+    void stop.whenStartEnds.then((stopped) => {
       settleStopOfCancelledStart(runtime, db, dispatchId, stopped)
-    )
+      if (stopped) {
+        structuredWorkerIdentities.forget(structured.handle)
+      }
+    })
     return {
       dispatchId,
       state: db.getWorkerDispatch(dispatchId)?.state ?? 'stopping',
@@ -40,6 +46,8 @@ export async function stopStructuredDispatch(
   }
   bounceStoppedWorkerUnreadMail(runtime, db, dispatchId)
   runtime.notifyMessageArrived(`dispatch:${dispatchId}`, 'status')
+  // Closing the tab looks up its person and can rehydrate the handle after the host released it.
+  structuredWorkerIdentities.forget(structured.handle)
   return {
     dispatchId,
     state: db.getWorkerDispatch(dispatchId)?.state ?? 'stopped',

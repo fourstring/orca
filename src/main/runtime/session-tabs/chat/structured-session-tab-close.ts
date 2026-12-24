@@ -24,16 +24,18 @@ import { applyBrowserSessionTabSelection } from '../../browser/tabs/browser-sess
 import { getStructuredAgentSessionHost } from '../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import type { StructuredAgentSessionCloseCause } from '../../../native-chat/agent-session-wire/termination/structured-agent-session-host-lifetime'
 import { chatTabId, type ChatTabChange } from './agent-session-tab-layout'
+import {
+  checkWindowlessChatSaveEligible,
+  type WindowlessChatTabSaveInput
+} from './chat-tab-publication-confirmation'
 import * as StartupChatTabBatch from './startup-chat-tab-batch'
 import type * as LayoutCommands from '../../terminal/layout/runtime-layout-apply'
 import type { LayoutClientVisibility } from '../../../../shared/workspace-layout/client-views/workspace-layout-client-visibility'
 import type { LayoutApplyReply } from '../../../../shared/workspace-layout/workspace-layout-command-types'
 import {
   captureStructuredSessionPresentation,
-  capturedStructuredSessionSavedTabChanges,
-  windowlessStructuredSessionTabSaveEligible
+  capturedStructuredSessionSavedTabChanges
 } from './structured-session-tab-presentation'
-import type { StructuredSessionTabPublicationInput as ChatPublication } from './structured-session-tab-publication'
 import type { StructuredSessionSurface } from '../../agent-session/lifecycle/structured-agent-session-close'
 import { windowOwns } from '../person/person-workspace-target'
 import type { WindowTarget } from '../../client/events/runtime-notifier-binding'
@@ -258,18 +260,17 @@ export abstract class OrcaRuntimeWithCloseStructuredAgentSessionTab extends Orca
   /** Saves a chat's tab in a windowless host's layout, where it is listed from once read there. */
   protected async saveWindowlessAgentSessionTab(
     worktreeId: string,
-    chat: Pick<ChatPublication, 'sessionId' | 'agent' | 'placement' | 'tabId'> & {
-      eligible?: () => boolean
-    }
+    chat: WindowlessChatTabSaveInput
   ): Promise<boolean> {
     const tabId = chat.tabId ?? chatTabId(chat.sessionId)
     let attempted = false
     await this.changeWindowlessChatTabs(worktreeId, [{ open: { ...chat, tabId } }], () => {
-      const session = this.getWorkspaceSessionForWorktree(worktreeId)
-      const eligible =
-        !!session &&
-        chat.eligible?.() !== false &&
-        windowlessStructuredSessionTabSaveEligible(chat.sessionId, tabId, session, worktreeId)
+      const eligible = checkWindowlessChatSaveEligible({
+        ...chat,
+        session: this.getWorkspaceSessionForWorktree(worktreeId),
+        worktreeId,
+        tabId
+      })
       attempted ||= eligible
       return eligible
     })

@@ -1,7 +1,6 @@
 import { computeAgentSessionPayloadFingerprint } from '../../../../../../shared/agent-session/lifecycle/operations/agent-session-mutation-envelope'
 import type { NewChatTabPerson } from '../../../../../bots/team-share/teammate-rules'
 import { withCreateTabPerson, type ChatAuthor } from './structured-agent-session-create-tab-person'
-import type { StructuredSessionSurface } from '../../../../agent-session/lifecycle/structured-agent-session-close'
 import { structuredAgentSessionTabId } from '../../../../../../shared/agent-session/view/structured-agent-session-projection'
 import { seededPermissionMode } from '../../../../../../shared/native-chat/input/session-options/native-chat-session-option-defaults'
 // Resolve the host launch identity, then commit an at-rest create or the compatible acquired path.
@@ -38,7 +37,10 @@ import type { AgentSessionPurpose } from '../../../../../../shared/agent-session
 import type { StructuredAgentId } from '../../../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
 import { resolveUncommittedStructuredCreate } from './structured-agent-session-precommit-refusal'
 import { structuredAgentSessionClosedBeforeCreate } from './structured-agent-session-close-before-create'
-import type { ChatTabPlacement } from '../../../../session-tabs/chat/agent-session-tab-layout'
+import {
+  publishCreatedStructuredChatTab,
+  type CreatedChatTabPublishOptions
+} from './structured-agent-session-create-publish'
 
 export type PreparedStructuredAgentSessionCreate = {
   host: StructuredAgentSessionHost
@@ -191,35 +193,27 @@ export async function prepareStructuredAgentSessionCreateForWorktree(
 }
 
 /** The commit half. Past `attach`, a failure no longer proves the session does not exist. */
-export async function commitStructuredAgentSessionCreate(args: {
-  runtime: OrcaRuntimeService
-  caller: StructuredAgentSessionCaller
-  prepared: PreparedStructuredAgentSessionCreate
-  activate: boolean
-  capture?: (surface: StructuredSessionSurface) => void
-  /** This machine's window made the create and opens the chat's tab where it reserved it. */
-  placedByWindow?: boolean
-  /** Where the creating client opens the chat, in this host's ids. */
-  tabPlacement?: ChatTabPlacement
-  /** Whom the chat's tab is for, named by the creator: a client's create the caller's
-   *  (`callerTabPerson`), a system create whom it starts the chat for. No one: no tab anywhere. */
-  person: NewChatTabPerson
-  /** A person's own create (a client's, a launch): whom it acts for is stamped as it is created.
-   *  A bot's chat records its own; a worker's person is its Run's. */
-  stampsActsFor?: true
-  /** Whom a person's own create is by when not whose list it lands in (`chatAuthorOf`). */
-  author?: ChatAuthor
-}): Promise<AgentSessionMutationResult<AgentSessionAttachResult>> {
+export async function commitStructuredAgentSessionCreate(
+  args: {
+    runtime: OrcaRuntimeService
+    caller: StructuredAgentSessionCaller
+    prepared: PreparedStructuredAgentSessionCreate
+    activate: boolean
+    /** Whom the chat's tab is for, named by the creator: a client's create the caller's
+     *  (`callerTabPerson`), a system create whom it starts the chat for. No one: no tab anywhere. */
+    person: NewChatTabPerson
+    /** A person's own create (a client's, a launch): whom it acts for is stamped as it is created.
+     *  A bot's chat records its own; a worker's person is its Run's. */
+    stampsActsFor?: true
+    /** Whom a person's own create is by when not whose list it lands in (`chatAuthorOf`). */
+    author?: ChatAuthor
+  } & CreatedChatTabPublishOptions
+): Promise<AgentSessionMutationResult<AgentSessionAttachResult>> {
   const prepared = withCreateTabPerson(args.runtime, args.prepared, args.person, args)
   const { tab, attachParams } = prepared
   const launchOpts = {
     ...(prepared.hostLaunchDirectory ? { hostLaunchDirectory: prepared.hostLaunchDirectory } : {}),
     ...(prepared.catalogModels ? { catalogModels: prepared.catalogModels } : {})
-  }
-  const tabPlace = {
-    ...(args.capture ? { capture: args.capture } : {}),
-    ...(args.placedByWindow ? { placedByWindow: true } : {}),
-    ...(args.tabPlacement ? { placement: args.tabPlacement } : {})
   }
   if (prepared.atRest) {
     return prepared.host.create(args.caller, attachParams, {
@@ -233,17 +227,19 @@ export async function commitStructuredAgentSessionCreate(args: {
               const surfaceId = attachParams.surfaceTabId
               const tableId = surfaceId ?? structuredAgentSessionTabId(sessionId)
               args.capture?.({ tableId, presentation: { raw: null, saved: [] } })
-              return structuredAgentSessionClosedBeforeCreate(sessionId)
-                ? Promise.resolve()
-                : args.runtime.publishStructuredAgentSessionTab({
-                    person: tab.person,
-                    workspaceId: tab.workspaceId,
-                    sessionId,
-                    agent: tab.agent,
-                    activate: args.activate,
-                    ...tabPlace,
-                    ...(surfaceId ? { tabId: surfaceId } : {})
-                  })
+              if (structuredAgentSessionClosedBeforeCreate(sessionId)) {
+                return Promise.resolve()
+              }
+              return publishCreatedStructuredChatTab({
+                runtime: args.runtime,
+                person: tab.person,
+                workspaceId: tab.workspaceId,
+                sessionId,
+                agent: tab.agent,
+                activate: args.activate,
+                tabId: surfaceId,
+                options: args
+              })
             }
           }
         : {})
@@ -262,14 +258,15 @@ export async function commitStructuredAgentSessionCreate(args: {
     return result
   }
   try {
-    await args.runtime.publishStructuredAgentSessionTab({
+    await publishCreatedStructuredChatTab({
+      runtime: args.runtime,
       person: prepared.tab.person,
       workspaceId: prepared.tab.workspaceId,
       sessionId,
       agent: prepared.tab.agent,
       activate: args.activate,
-      ...tabPlace,
-      ...(surfaceTabId ? { tabId: surfaceTabId } : {})
+      tabId: surfaceTabId,
+      options: args
     })
   } catch (error) {
     prepared.host.deps.logger.warn('publishing the tab of a created chat failed', {
@@ -301,7 +298,10 @@ export async function createStructuredAgentSessionForWorktree(
     stampsActsFor?: true
     author?: ChatAuthor
     signal?: AbortSignal
-  }
+  } & Pick<
+      CreatedChatTabPublishOptions,
+      'sourceAnchor' | 'requirePublishedTab' | 'onTabPublicationError'
+    >
 ): Promise<AgentSessionMutationResult<AgentSessionAttachResult>> {
   // An at-rest create's ledger row is keyed by its intent, as a client's create is.
   const envelope = args.atRest

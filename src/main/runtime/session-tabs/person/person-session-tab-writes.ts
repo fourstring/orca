@@ -20,8 +20,11 @@ import type {
   StructuredSessionTabPublicationInput
 } from '../chat/structured-session-tab-publication'
 import type { ChatTabChange } from '../chat/agent-session-tab-layout'
+import type { MainSessionTabRows } from '../layout/main-session-tab-rows'
 import { TEAMMATE_HOMES_SESSION_PARTITION } from '../../../../shared/workspace-session/teammate-homes-session-partition'
 import { PersonChatTabs } from './person-chat-tabs'
+import { shouldSuppressPassiveStructuredTabRestore } from '../chat/pending-anchored-chat-publication'
+import { markStructuredSessionHadTab } from '../chat/background-tabless-chat-sessions'
 import { randomUUID } from 'node:crypto'
 import type { RuntimeEdgeCommandSurface } from '../../construction/runtime-edge-command-controller'
 import { OrcaRuntimeWithPersonSessionTabs } from './person-session-tab-publication'
@@ -40,6 +43,9 @@ export abstract class OrcaRuntimeWithPersonSessionTabWrites extends OrcaRuntimeW
   protected abstract persistClientHostedBrowserPagesForWorktree(worktreeId: string): void
 
   abstract projectStructuredAgentSessionTab(input: StructuredSessionRawPublicationInput): void
+  protected abstract savedStructuredSessionTabOrder(
+    worktreeId: string
+  ): MainSessionTabRows | undefined
   protected abstract changeWindowlessChatTabs(
     worktreeId: string,
     changes: readonly ChatTabChange[]
@@ -66,6 +72,7 @@ export abstract class OrcaRuntimeWithPersonSessionTabWrites extends OrcaRuntimeW
     storeSnapshot: (list, snapshot) => this.storeMobileSessionSnapshot(list, snapshot),
     emit: (snapshot) => this.emitMobileSessionTabsSnapshot(snapshot),
     savedLists: () => this.store?.getWorkspaceSession?.(TEAMMATE_HOMES_SESSION_PARTITION),
+    savedOrderOf: (list) => this.savedStructuredSessionTabOrder(list),
     saveChanges: (list, changes) => this.changeWindowlessChatTabs(list, changes),
     hydrateList: (list) => this.hydrateHeadlessMobileSessionTabsFromWorkspaceSession(list),
     project: (input) => this.projectStructuredAgentSessionTab(input),
@@ -74,7 +81,12 @@ export abstract class OrcaRuntimeWithPersonSessionTabWrites extends OrcaRuntimeW
       void this.restoreStructuredAgentSessionTabs().catch((error: unknown) =>
         console.warn('[session-tabs] restoring chat tabs failed:', error)
       ),
-    agents: () => this.store?.getBots?.() ?? []
+    agents: () => this.store?.getBots?.() ?? [],
+    isPendingAnchoredOpen: (sessionId) =>
+      shouldSuppressPassiveStructuredTabRestore(this, sessionId, [
+        this.store?.getWorkspaceSession?.(TEAMMATE_HOMES_SESSION_PARTITION)
+      ]),
+    onTabOpened: (sessionId) => markStructuredSessionHadTab(this, sessionId)
   })
 
   /** A teammate's browser tab create, filed into their own list `list` (resolved once at admission,
@@ -136,20 +148,26 @@ export abstract class OrcaRuntimeWithPersonSessionTabWrites extends OrcaRuntimeW
 
   /** The chat tab write (reveal, create, Fork, publish) for the person it names: true when that is a
    *  teammate's own workspace, which then holds the tab; false leaves it to the host's list. */
-  protected publishPersonChatTab(input: PersonChatTabPublication): boolean {
+  protected async publishPersonChatTab(input: PersonChatTabPublication): Promise<boolean> {
     const list = this.personChatTabs.listOf(input.person, input.workspaceId)
     if (!list) {
       return false
     }
     input.workspaceAuthority?.check()
+    const mustConfirm = Boolean(input.sourceAnchor || input.requirePublishedTab)
     const saving = this.personChatTabs.open(list, {
       sessionId: input.sessionId,
       agent: input.agent,
       activate: input.activate,
       ...(input.notify === false ? { notify: false } : {}),
-      ...(input.placement ? { placement: input.placement } : {})
+      ...(input.placement ? { placement: input.placement } : {}),
+      ...(input.sourceAnchor ? { sourceAnchor: input.sourceAnchor } : {}),
+      ...(mustConfirm ? { awaitSaveBeforeProject: true } : {})
     })
     input.workspaceAuthority?.saving(saving)
+    if (mustConfirm) {
+      await saving
+    }
     input.workspaceAuthority?.committed()
     input.capture?.({
       tableId: null,

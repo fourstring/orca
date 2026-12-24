@@ -41,6 +41,7 @@ import {
 } from './chat-worker-not-found-continue'
 import { readChatWorkerUsageLimitAfterSwitch } from './chat-worker-usage-limit-read'
 import { observeWorkerEnd } from '../lifecycle/worker-exit-observation'
+import { isUndeliveredUnknownStructuredWorkerStart } from './worker-start-delivery-state'
 
 type ChatWorkerDispatch = { dispatch: DispatchContextRow; from: string }
 
@@ -98,9 +99,13 @@ export async function escalateChatWorkerError(
   const failedRun = restart?.settledRun(request.sessionId) ?? null
   try {
     const db = deps.getDb()
-    const targets = db ? chatWorkerDispatches(request.sessionId, db) : []
+    const allTargets = db ? chatWorkerDispatches(request.sessionId, db) : []
+    const targets = allTargets.filter(
+      ({ dispatch }) =>
+        !isUndeliveredUnknownStructuredWorkerStart(db!.getWorkerDispatch(dispatch.id), dispatch)
+    )
     const remote =
-      db && targets.length === 0 ? chatWorkerRemoteAttachment(request.sessionId, db) : null
+      db && allTargets.length === 0 ? chatWorkerRemoteAttachment(request.sessionId, db) : null
     if (!db || (targets.length === 0 && !remote)) {
       return
     }
@@ -191,7 +196,8 @@ export async function escalateChatWorkerError(
         const current = db.getDispatchContextById(dispatch.id)
         return (
           (current?.status === 'pending' || current?.status === 'dispatched') &&
-          current.assignee_handle === dispatch.assignee_handle
+          current.assignee_handle === dispatch.assignee_handle &&
+          !isUndeliveredUnknownStructuredWorkerStart(db.getWorkerDispatch(dispatch.id), current)
         )
       }
       const dispatchCurrent = () =>
@@ -294,7 +300,13 @@ export async function escalateChatWorkerError(
           const hit = chatWorkerDispatches(request.sessionId, db).find(
             (c) => c.dispatch.id === dispatch.id && c.from === from
           )
-          return hit && { kind: 'local' as const, dispatch: hit.dispatch }
+          return hit &&
+            !isUndeliveredUnknownStructuredWorkerStart(
+              db.getWorkerDispatch(hit.dispatch.id),
+              hit.dispatch
+            )
+            ? { kind: 'local' as const, dispatch: hit.dispatch }
+            : undefined
         }
         settlements.push(
           settleCurrentChatWorkerTurn(db, request, { ...turnFailure, from }, deps, current, report)

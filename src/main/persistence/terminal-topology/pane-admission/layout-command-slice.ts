@@ -74,9 +74,12 @@ export function layoutCommandSliceIds(command: LayoutCommand): PaneCommandIds | 
     case 'moveTabs':
       return {
         workspace,
-        tabIds: command.moves.map((move) => move.tabId),
+        tabIds: [
+          ...command.moves.map((move) => move.tabId),
+          ...(command.editorFolds ?? []).flatMap((fold) => [fold.tabId, fold.survivorTabId])
+        ],
         leafIds: [],
-        groupIds: [command.toGroupId]
+        groupIds: [command.toGroupId, command.split?.besideGroupId]
       }
     case 'splitGroup':
       return { workspace, tabIds: [command.tabId], leafIds: [], groupIds: [command.besideGroupId] }

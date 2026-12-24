@@ -17,6 +17,7 @@ import type { RuntimeTerminalPresentation } from '../../../../shared/terminal/ru
 import type { AgentLaunchTabViewerRule } from '../../../../shared/agent-launch/contracts/agent-launch-tab-publication'
 import type { SpawnIntent } from '../../../../shared/terminal/pty/admission/spawn-admission-contract'
 import type { PtyHistorySeed } from '../../../providers/pty/provider-contract'
+import type { VerifiedSourceGroupAnchor } from '../../../persistence/terminal-topology/pane-admission/source-group-anchor'
 
 export type TerminalCreateOptions = {
   command?: string
@@ -76,6 +77,8 @@ export type TerminalCreateOptions = {
   afterTabId?: string
   /** The pane a CLI create ran in; the new tab goes last in the group of the tab showing it. */
   callerPaneKey?: string
+  /** Main-internal verified parent anchor for same-partition worker background creation; refused if parent missing/stale. */
+  sourceAnchor?: VerifiedSourceGroupAnchor
   startupCommandDelivery?: WorktreeStartupLaunch['startupCommandDelivery']
   telemetry?: WorktreeStartupLaunch['telemetry']
   /** Attribute host-built startupAgent launches by surface; missing/unknown surface becomes unknown. Ignore without startupAgent. */

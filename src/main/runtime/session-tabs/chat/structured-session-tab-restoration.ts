@@ -3,6 +3,9 @@ import {
   projectStructuredSessionTab,
   type StructuredSessionRawPublicationInput
 } from './structured-session-tab-publication'
+import { saveAndConfirmHostChatTab } from './chat-tab-publication-confirmation'
+import { shouldSuppressPassiveStructuredTabRestore } from './pending-anchored-chat-publication'
+import { markStructuredSessionHadTab } from './background-tabless-chat-sessions'
 import {
   collectVisibleLocalStructuredSessions,
   projectVisibleStructuredSessionTabsBatch,
@@ -35,7 +38,6 @@ import type { TerminalWorkspaceLaunchScope } from '../../orchestration/terminal-
 import { parseAppSshPtyId } from '../../../../shared/remote-runtime/ssh/ssh-pty-id'
 import type { TerminalProcessInspection as PtyProcessInspection } from '../../../../shared/terminal/pty/lifecycle/terminal-process-inspection'
 import type { MainSessionTabRows } from '../layout/main-session-tab-rows'
-import { isReopenedChatTabId } from '../../../../shared/agent-session/view/structured-agent-session-host-tab-id'
 import { windowOwns } from '../person/person-workspace-target'
 
 export type AgentLaunchScope = Parameters<
@@ -73,11 +75,16 @@ export abstract class OrcaRuntimeWithRestoreStructuredAgentSessionTabsOnce exten
     }
     this.hydrateHeadlessMobileSessionTabsFromWorkspaceSession()
     // Every session here is of an agent this host registered: its store holds no other agent's records.
+    const localSession = this.store?.getWorkspaceSession?.(LOCAL_EXECUTION_HOST_ID)
     const restored = (host?.listSessionTabs() ?? []).flatMap((session) => {
       let sessionId = session.sessionId
       while (sessionId.startsWith('agent-session:')) {
         sessionId = sessionId.slice('agent-session:'.length)
       }
+      if (shouldSuppressPassiveStructuredTabRestore(this, sessionId, [localSession])) {
+        return []
+      }
+      markStructuredSessionHadTab(this, sessionId)
       return [{ ...session, agent: session.agent, sessionId }]
     })
     const changes = restoredChatTabChanges(
@@ -131,8 +138,12 @@ export abstract class OrcaRuntimeWithRestoreStructuredAgentSessionTabsOnce exten
   }
 
   projectVisibleStructuredAgentSessionTabs(sessionIds: Iterable<string>): void {
+    const localSession = this.store?.getWorkspaceSession?.(LOCAL_EXECUTION_HOST_ID)
+    const visibleIds = [...sessionIds].filter(
+      (id) => !shouldSuppressPassiveStructuredTabRestore(this, id, [localSession])
+    )
     const { changedWorktrees, repairedWorktrees } = this.projectVisibleSessionRows(
-      collectVisibleLocalStructuredSessions(sessionIds),
+      collectVisibleLocalStructuredSessions(visibleIds),
       true
     )
     this.emitChangedMobileSessionTabWorktrees(changedWorktrees)
@@ -143,7 +154,7 @@ export abstract class OrcaRuntimeWithRestoreStructuredAgentSessionTabsOnce exten
    *  in their own Home goes to their own list, any other to the host's (teammate-rules.ts, rule 4). */
   async publishStructuredAgentSessionTab(input: PersonChatTabPublication): Promise<void> {
     input.workspaceAuthority?.check()
-    if (this.publishPersonChatTab(input)) {
+    if (await this.publishPersonChatTab(input)) {
       return
     }
     const { tabId, current, eligible } = await admitStructuredSessionTabPublication(input, () =>
@@ -157,29 +168,16 @@ export abstract class OrcaRuntimeWithRestoreStructuredAgentSessionTabsOnce exten
     let savedOrder: MainSessionTabRows | undefined
     // Window creates retain the window's own placement decision.
     if (!input.placedByWindow) {
-      const saving = this.saveWindowlessAgentSessionTab(input.workspaceId, {
-        ...input,
+      savedOrder = await saveAndConfirmHostChatTab({
+        input,
+        tabId,
         eligible,
-        ...(tabId ? { tabId } : {})
+        save: (saveInput) => this.saveWindowlessAgentSessionTab(input.workspaceId, saveInput),
+        readSavedOrder: () => this.savedStructuredSessionTabOrder(input.workspaceId)
       })
-      input.workspaceAuthority?.saving(saving.then(() => undefined))
-      // Captured placement waits for its owner; ordinary opens retain their queued-save lifetime.
-      const attempted = input.placement ? await saving : false
-      if (attempted) {
-        savedOrder = this.savedStructuredSessionTabOrder(input.workspaceId)
-        if (
-          !savedOrder?.tabs.some(
-            (tab) =>
-              tab.type === 'agent-session' &&
-              tab.sessionId === input.sessionId &&
-              (tab.id === tabId || (!isReopenedChatTabId(tab.id) && !isReopenedChatTabId(tabId)))
-          )
-        ) {
-          throw new Error('Chat tab publication was superseded')
-        }
-      }
     }
     this.projectStructuredAgentSessionTab({ ...input, tabId, eligible, savedOrder })
+    markStructuredSessionHadTab(this, input.sessionId)
     input.workspaceAuthority?.committed()
     if (!eligible()) {
       throw new Error('Chat tab publication was superseded')

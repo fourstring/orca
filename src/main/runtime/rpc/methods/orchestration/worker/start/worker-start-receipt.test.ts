@@ -260,4 +260,42 @@ describe('a worker start cut before its agent ran', () => {
     expect(ready).toMatchObject({ state: 'ready' })
     expect(ready).not.toHaveProperty('warning')
   })
+
+  it('does not trigger reportUnconfirmedWorkerStart for pre-delivery terminal_create start_unknown, while keeping it for dispatch_input', async () => {
+    open()
+    const reported: string[] = []
+    const runFailure = (dispatchId: string, taskId: string, failedStage: string) =>
+      failWorkerStartWithReceipt({
+        runtime: stub<OrcaRuntimeService>({
+          notifyMessageArrived: () => {},
+          reportUnconfirmedWorkerStart: async (id) => {
+            reported.push(id)
+          }
+        }),
+        structuredSession: null,
+        db,
+        runId,
+        taskId,
+        dispatchId,
+        failedStage,
+        error: new OrchestrationError('operation_unknown', 'unknown start outcome'),
+        setup: stub({}),
+        launch: stub({}),
+        mode: stub({})
+      })
+
+    const preDelivery = starting()
+    expect(await runFailure(preDelivery.id, preDelivery.task_id, 'terminal_create')).toMatchObject({
+      state: 'outcome_unknown',
+      stage: 'terminal_create'
+    })
+    expect(reported).toEqual([])
+
+    const delivered = starting()
+    expect(await runFailure(delivered.id, delivered.task_id, 'dispatch_input')).toMatchObject({
+      state: 'outcome_unknown',
+      stage: 'dispatch_input'
+    })
+    expect(reported).toEqual([delivered.id])
+  })
 })

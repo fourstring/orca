@@ -18,12 +18,32 @@ import {
   readSavedPartitionLayout,
   type SavedPartitionCacheOwner
 } from '../../terminal/surface/saved-partition-layout-cache'
+import {
+  resolveAnchoredSourceGroup,
+  type VerifiedSourceGroupAnchor
+} from '../../../persistence/terminal-topology/pane-admission/source-group-anchor'
+import { notifyCommittedChatTabOpen } from './chat-tab-publication-confirmation'
 import { resolveChatTabActivation } from './agent-session-tab-identity'
 
 export type { SavedPartitionCacheOwner }
 
 /** Placement in the creating client's host-owned group/tab ids. */
 export type ChatTabPlacement = { groupId?: string; afterTabId?: string }
+
+export type ChatTabChangeOutcome =
+  | {
+      readonly ok: true
+      readonly committed: boolean
+      readonly tabId?: string
+      readonly groupId?: string
+      readonly afterTabId?: string
+    }
+  | { readonly ok: false; readonly code: string; readonly reason?: string }
+
+export type ChatTabLayoutDecision =
+  | { readonly kind: 'command'; readonly command: ChatTabLayoutCommand }
+  | { readonly kind: 'noop'; readonly groupId?: string }
+  | { readonly kind: 'refused'; readonly code: string; readonly reason?: string }
 
 /** Saved layouts and window-owned publications resolve the same captured source placement. */
 export function resolveChatTabPlacement(
@@ -67,7 +87,18 @@ export function resolveChatTabPlacement(
 }
 
 export type ChatTabChange =
-  | { open: { sessionId: string; agent: AgentType; tabId: string; placement?: ChatTabPlacement } }
+  | {
+      open: {
+        sessionId: string
+        agent: AgentType
+        tabId: string
+        placement?: ChatTabPlacement
+        /** Main-internal verified parent anchor for worker background opens; refuses if parent missing/stale. */
+        sourceAnchor?: VerifiedSourceGroupAnchor
+        /** Main-internal real outcome observer so callers never treat swallowed queue refusals as success. */
+        onOutcome?: (outcome: ChatTabChangeOutcome) => void
+      }
+    }
   | { close: string; tabId?: string }
 
 export type ChatTabLayoutCommand =
@@ -118,6 +149,61 @@ export function chatTabLayoutCommand(
   }
 }
 
+/** Resolve a chat-tab change against live workspace layout; anchored opens refuse instead of falling back. */
+export function resolveChatTabLayoutDecision(
+  hostId: WorkspaceSessionPartitionId,
+  workspace: WorkspaceLayout | undefined,
+  activeGroupId: string | undefined,
+  worktreeId: string,
+  change: ChatTabChange
+): ChatTabLayoutDecision {
+  if ('open' in change && change.open.sourceAnchor) {
+    const { sessionId, agent, tabId: openedTabId, sourceAnchor } = change.open
+    const existingTabId =
+      workspace?.tabs.find((tab) => tab.kind === 'agent-session' && tab.entityId === sessionId)
+        ?.id ?? null
+    if (existingTabId) {
+      // Pre-existing unanchored rows cannot self-certify as this attempt's anchored placement, nor be forced back.
+      return {
+        kind: 'refused',
+        code: 'tab_placement_conflict',
+        reason: 'existing_tab_not_anchored'
+      }
+    }
+    const resolved = resolveAnchoredSourceGroup(hostId, worktreeId, workspace, sourceAnchor)
+    if (!resolved.ok) {
+      sourceAnchor.onRefused?.(resolved.reason)
+      return { kind: 'refused', code: 'source_parent_unavailable', reason: resolved.reason }
+    }
+    return {
+      kind: 'command',
+      command: {
+        type: 'openAgentSessionTab',
+        workspace: worktreeId,
+        sessionId,
+        agent,
+        tabId: openedTabId,
+        groupId: resolved.groupId,
+        afterTabId: resolved.afterTabId
+      }
+    }
+  }
+  const command = chatTabLayoutCommand(workspace, activeGroupId, worktreeId, change)
+  if (command) {
+    return { kind: 'command', command }
+  }
+  const existingTabId =
+    'open' in change
+      ? workspace?.tabs.find(
+          (tab) => tab.kind === 'agent-session' && tab.entityId === change.open.sessionId
+        )?.id
+      : undefined
+  const existingGroupId = existingTabId
+    ? workspace?.groups.find((group) => group.tabOrder.includes(existingTabId))?.id
+    : undefined
+  return { kind: 'noop', ...(existingGroupId ? { groupId: existingGroupId } : {}) }
+}
+
 export function loadChatTabLayout(
   hostId: WorkspaceSessionPartitionId,
   session: WorkspaceSessionState,
@@ -138,14 +224,35 @@ export function withChatTabChanges(
   if (
     !changes.some(
       (change) =>
-        chatTabLayoutCommand(
+        resolveChatTabLayoutDecision(
+          hostId,
           cached.loaded.layout.workspaces[worktreeId],
           cached.activeGroupId,
           worktreeId,
           change
-        ) !== null
+        ).kind === 'command'
     )
   ) {
+    for (const change of changes) {
+      if ('open' in change && change.open.onOutcome) {
+        const decision = resolveChatTabLayoutDecision(
+          hostId,
+          cached.loaded.layout.workspaces[worktreeId],
+          cached.activeGroupId,
+          worktreeId,
+          change
+        )
+        if (decision.kind === 'refused') {
+          change.open.onOutcome({ ok: false, code: decision.code, reason: decision.reason })
+        } else if (decision.kind === 'noop') {
+          change.open.onOutcome({
+            ok: true,
+            committed: false,
+            ...(decision.groupId ? { groupId: decision.groupId } : {})
+          })
+        }
+      }
+    }
     return null
   }
   recordLayoutFallback('chat_tab_changes.whole_partition_load')
@@ -154,23 +261,44 @@ export function withChatTabChanges(
   let layout = loaded.layout
   for (const change of changes) {
     for (let step = 0; step < 2; step++) {
-      const command = chatTabLayoutCommand(
+      const decision = resolveChatTabLayoutDecision(
+        hostId,
         layout.workspaces[worktreeId],
         activeGroupId,
         worktreeId,
         change
       )
-      const applied = command
-        ? applyLayoutCommand(layout, command, {
-            mintId: randomUUID,
-            mintLeafId: randomUUID,
-            now: Date.now
-          })
-        : null
-      if (applied?.ok) {
-        layout = applied.model
+      if (decision.kind === 'refused') {
+        if ('open' in change) {
+          change.open.onOutcome?.({ ok: false, code: decision.code, reason: decision.reason })
+        }
+        break
       }
-      if (!applied?.ok || !('open' in change) || command?.type !== 'closeTabs') {
+      if (decision.kind === 'noop') {
+        if ('open' in change) {
+          change.open.onOutcome?.({
+            ok: true,
+            committed: false,
+            ...(decision.groupId ? { groupId: decision.groupId } : {})
+          })
+        }
+        break
+      }
+      const { command } = decision
+      const applied = applyLayoutCommand(layout, command, {
+        mintId: randomUUID,
+        mintLeafId: randomUUID,
+        now: Date.now
+      })
+      if (applied.ok) {
+        layout = applied.model
+        if ('open' in change) {
+          notifyCommittedChatTabOpen(change, command, (outcome) => change.open.onOutcome?.(outcome))
+        }
+      } else if ('open' in change) {
+        change.open.onOutcome?.({ ok: false, code: applied.code })
+      }
+      if (!applied.ok || !('open' in change) || command.type !== 'closeTabs') {
         break
       }
     }

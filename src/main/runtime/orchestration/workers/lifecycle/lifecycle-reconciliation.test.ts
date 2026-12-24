@@ -6,6 +6,13 @@ import '../../db/dispatch-row-writer'
 import '../../db/attempt-outcome-projection'
 import { reconcileLifecycleMessage } from './lifecycle-reconciliation'
 import { createRootDispatch } from '../../db/root-dispatch-test-fixture'
+import {
+  mintStructuredWorkerHandle,
+  mintStructuredWorkerPaneKey,
+  structuredWorkerIdentities,
+  structuredWorkerProcessIncarnation
+} from '../../terminal-authority/structured-sessions/structured-worker-identity'
+import { WORKER_TAB_PUBLISH_UNKNOWN_STAGE } from '../turn-stops/worker-start-delivery-state'
 
 describe('lifecycle reconciliation', () => {
   let db: OrchestrationDb
@@ -418,6 +425,101 @@ describe('lifecycle reconciliation', () => {
         persisted && reconcileLifecycleMessage(db, persisted, (line) => rereadLogs.push(line))
       ).toMatchObject({ action: 'rejected' })
       expect(rereadLogs.some((line) => line.includes('Heartbeat rejected'))).toBe(true)
+    }
+  })
+
+  it('rejects settlement for undelivered start_unknown/terminal_create structured workers even after brief_fetched_at while keeping delivered and legacy authority_attached starts settleable', () => {
+    db = new OrchestrationDb(':memory:')
+    const handles: string[] = []
+    try {
+      const seedCase = (
+        sessionId: string,
+        stage: typeof WORKER_TAB_PUBLISH_UNKNOWN_STAGE | 'dispatch_input' | 'authority_attached'
+      ) => {
+        const handle = mintStructuredWorkerHandle()
+        handles.push(handle)
+        const paneKey = mintStructuredWorkerPaneKey(sessionId)
+        const task = db.createTask({ runId: 'run_legacy_local', spec: `work-${stage}` })
+        const { dispatch } = db.createStartingWorkerDispatch({
+          creator: { kind: 'system' },
+          maxDepth: Number.MAX_SAFE_INTEGER,
+          taskId: task.id,
+          startOptions: {}
+        })
+        db.prepareStartingWorkerAuthority({
+          dispatchId: dispatch.id,
+          handle,
+          paneKey,
+          processIncarnation: structuredWorkerProcessIncarnation(sessionId),
+          worktreeId: 'folder:ws',
+          setupState: 'not_applicable',
+          effects:
+            stage === 'dispatch_input'
+              ? [{ kind: 'dispatch_input', role: 'agent', id: handle }]
+              : [],
+          hostScope: JSON.stringify({ kind: 'local', hostId: 'local' }),
+          ...(stage === WORKER_TAB_PUBLISH_UNKNOWN_STAGE ? { stage } : {}),
+          terminalOwnership: 'created'
+        })
+        db.markWorkerStartUnknown(dispatch.id, stage, `unknown-${stage}`)
+        return { handle, paneKey, taskId: task.id, dispatchId: dispatch.id }
+      }
+
+      const undelivered = seedCase(
+        '11111111-1111-4111-8111-111111111111',
+        WORKER_TAB_PUBLISH_UNKNOWN_STAGE
+      )
+      db.recordDispatchBriefFetched(undelivered.dispatchId)
+      const undeliveredReport = db.insertMessage({
+        runId: 'run_legacy_local',
+        from: undelivered.handle,
+        to: 'term_coordinator',
+        subject: 'Premature report',
+        type: 'worker_done',
+        payload: JSON.stringify({
+          taskId: undelivered.taskId,
+          dispatchId: undelivered.dispatchId,
+          outcome: 'failed'
+        }),
+        senderPaneKey: undelivered.paneKey
+      })
+      expect(reconcileLifecycleMessage(db, undeliveredReport)).toMatchObject({
+        action: 'rejected',
+        code: 'inactive_dispatch'
+      })
+      expect(db.getTask(undelivered.taskId)?.status).toBe('blocked')
+      expect(db.getDispatchContextById(undelivered.dispatchId)?.status).toBe('pending')
+      expect(db.getWorkerDispatch(undelivered.dispatchId)?.state).toBe('start_unknown')
+
+      for (const [sessionId, stage] of [
+        ['22222222-2222-4222-8222-222222222222', 'dispatch_input'],
+        ['33333333-3333-4333-8333-333333333333', 'authority_attached']
+      ] as const) {
+        const delivered = seedCase(sessionId, stage)
+        const report = db.insertMessage({
+          runId: 'run_legacy_local',
+          from: delivered.handle,
+          to: 'term_coordinator',
+          subject: 'Delivered report',
+          type: 'worker_done',
+          payload: JSON.stringify({
+            taskId: delivered.taskId,
+            dispatchId: delivered.dispatchId,
+            outcome: 'succeeded'
+          }),
+          senderPaneKey: delivered.paneKey
+        })
+        expect(reconcileLifecycleMessage(db, report)).toMatchObject({
+          action: 'completed',
+          taskId: delivered.taskId,
+          dispatchId: delivered.dispatchId
+        })
+        expect(db.getTask(delivered.taskId)?.status).toBe('completed')
+      }
+    } finally {
+      for (const h of handles) {
+        structuredWorkerIdentities.forget(h)
+      }
     }
   })
 })

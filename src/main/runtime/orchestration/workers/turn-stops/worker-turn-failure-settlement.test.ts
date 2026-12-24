@@ -32,6 +32,11 @@ import {
 import { escalateChatWorkerError } from './chat-worker-error-escalation'
 import { observeChatWorkerWorking } from './chat-worker-turn-stops'
 import { observeWorker } from './worker-presence-report'
+import { shouldSuppressPassiveStructuredTabRestore } from '../../../session-tabs/chat/pending-anchored-chat-publication'
+import {
+  WORKER_TAB_PUBLISH_UNKNOWN_STAGE,
+  workerStartEnteredDelivery
+} from './worker-start-delivery-state'
 import {
   endsWorkerAttempt,
   settleFailedWorkerTurn,
@@ -65,7 +70,11 @@ afterEach(async () => {
   lane = rig = db = undefined
 })
 
-function seed(paired = false, stage: 'ready' | 'stopping' = 'ready') {
+function seed(
+  paired = false,
+  stage: 'ready' | 'stopping' = 'ready',
+  mode: 'ready' | 'undelivered-unknown' = 'ready'
+) {
   const d = (db = new OrchestrationDb(':memory:'))
   const run = d.createRun({
     objective: 'review',
@@ -120,9 +129,16 @@ function seed(paired = false, stage: 'ready' | 'stopping' = 'ready') {
       ...auth,
       handle: HANDLE,
       hostScope: JSON.stringify(HOST),
+      ...(mode === 'undelivered-unknown' ? { stage: WORKER_TAB_PUBLISH_UNKNOWN_STAGE } : {}),
       terminalOwnership: 'created'
     })
-    d.markWorkerDispatchReady(id)
+    if (mode === 'undelivered-unknown') {
+      d.markWorkerStartUnknown(id, WORKER_TAB_PUBLISH_UNKNOWN_STAGE, 'tab publish unconfirmed', [
+        { kind: 'terminal', role: 'agent', action: 'created', id: HANDLE, sessionId: SESSION }
+      ])
+    } else {
+      d.markWorkerDispatchReady(id)
+    }
   }
   const woken: [string, string, string | undefined][] = []
   const deps = {
@@ -145,9 +161,10 @@ function seed(paired = false, stage: 'ready' | 'stopping' = 'ready') {
 async function startChat(
   paired = false,
   wrap?: (f: StructuredAgentSessionRequestFailure) => StructuredAgentSessionRequestFailure,
-  autoContinue = { enabled: false }
+  autoContinue = { enabled: false },
+  mode: 'ready' | 'undelivered-unknown' = 'ready'
 ) {
-  const base = seed(paired)
+  const base = seed(paired, 'ready', mode)
   const reports: Promise<void>[] = []
   rig = await createQueuedMessageTestRig({
     sessionId: SESSION,
@@ -487,4 +504,93 @@ describe('settleFailedWorkerTurn', () => {
       }
     }
   )
+
+  it('blocks brief_fetched_at promotion, passive restore, and providerResponseFailed failure settlement for undelivered terminal_create start_unknown while keeping delivered failure settlement', async () => {
+    const w = await startChat(false, undefined, { enabled: false }, 'undelivered-unknown')
+
+    // Item 1: reading/stamping brief_fetched_at is NOT delivery proof for undelivered structured starts.
+    const fetchedAt = w.d.recordDispatchBriefFetched(w.id)
+    expect(w.cur().brief_fetched_at).toBe(fetchedAt)
+    expect(workerStartEnteredDelivery(w.d.getWorkerDispatch(w.id), w.cur())).toBe(false)
+    expect(
+      shouldSuppressPassiveStructuredTabRestore(
+        { getExistingOrchestrationDb: () => w.d, getRuntimeId: () => 'rt-restarted' },
+        SESSION,
+        [undefined]
+      )
+    ).toBe(true)
+    observeChatWorkerWorking(SESSION, w.deps)
+    expect([
+      w.cur().status,
+      w.d.getWorkerDispatch(w.id)?.state,
+      w.d.getTask(w.task.id)?.status
+    ]).toEqual(['pending', 'start_unknown', 'blocked'])
+
+    // Item 3: unrelated user turn failing with providerResponseFailed must not settle or unblock task.
+    await w.failTurn('providerResponseFailed')
+    expect(await w.mail()).toEqual([])
+    expect([
+      w.cur().status,
+      w.d.getWorkerDispatch(w.id)?.state,
+      w.d.getTask(w.task.id)?.status
+    ]).toEqual(['pending', 'start_unknown', 'blocked'])
+
+    const changesBefore = w.totalChanges()
+    expect(w.settle()).toBe('refused')
+    expect(w.totalChanges()).toEqual(changesBefore)
+    expect(
+      w.d.settleWorkerReport({
+        taskId: w.task.id,
+        dispatchId: w.id,
+        outcome: 'failed',
+        result: '{}'
+      })
+    ).toMatchObject({ action: 'rejected', code: 'inactive_dispatch' })
+    expect([
+      w.cur().status,
+      w.d.getWorkerDispatch(w.id)?.state,
+      w.d.getTask(w.task.id)?.status
+    ]).toEqual(['pending', 'start_unknown', 'blocked'])
+
+    // Control: genuinely delivered start_unknown (dispatch_input) still settles failed provider turns.
+    const deliveredSession = testOrcaSessionId('8f4ca216-3d5b-4a97-b1c2-6d0f3e8a4c75')
+    const deliveredHandle = mintStructuredWorkerHandle()
+    const deliveredPane = mintStructuredWorkerPaneKey(deliveredSession)
+    try {
+      const task2 = w.d.createTask({ spec: 'delivered review', runId: w.run.id })
+      const d2 = w.d.createStartingWorkerDispatch({
+        creator: { kind: 'system' },
+        maxDepth: 10,
+        taskId: task2.id,
+        startOptions: {}
+      }).dispatch
+      w.d.prepareStartingWorkerAuthority({
+        dispatchId: d2.id,
+        handle: deliveredHandle,
+        paneKey: deliveredPane,
+        processIncarnation: structuredWorkerProcessIncarnation(deliveredSession),
+        worktreeId: HOST_TEST_LOCATION.workspaceId,
+        effects: [{ kind: 'dispatch_input', role: 'agent', id: deliveredHandle }],
+        setupState: 'not_applicable',
+        hostScope: JSON.stringify(HOST),
+        terminalOwnership: 'created'
+      })
+      w.d.markWorkerStartUnknown(d2.id, 'dispatch_input', 'turn unseen')
+      expect(
+        settleFailedWorkerTurn(
+          w.d,
+          { kind: 'local', dispatch: w.d.getDispatchContextById(d2.id)! },
+          { ...FAILURE, from: deliveredHandle },
+          w.deps
+        )
+      ).toBe('settled')
+      expect([
+        w.d.getDispatchContextById(d2.id)?.status,
+        w.d.getWorkerDispatch(d2.id)?.state,
+        w.d.getTask(task2.id)?.status
+      ]).toEqual(['failed', 'failed', 'failed'])
+    } finally {
+      structuredWorkerIdentities.forget(deliveredHandle)
+    }
+  })
 })

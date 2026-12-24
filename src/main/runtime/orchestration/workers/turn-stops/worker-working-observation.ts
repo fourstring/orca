@@ -8,6 +8,10 @@ import {
   writeWorkerPresence
 } from '../../db/worker-presence/worker-presence-store'
 import { workerTurnStopDispatchId, type WorkerTurnStopDispatch } from './worker-turn-stop-report'
+import {
+  canConfirmUnknownWorkerStart,
+  isUndeliveredUnknownWorkerStart
+} from './worker-start-delivery-state'
 
 /** A turn began: its worker's rest, if any, is over, and a start left unknown is proven to have run. */
 export function observeWorkerWorking(
@@ -17,6 +21,15 @@ export function observeWorkerWorking(
   newTurn: boolean
 ): void {
   const dispatchId = workerTurnStopDispatchId(target)
+  if (
+    target.kind === 'local' &&
+    isUndeliveredUnknownWorkerStart(
+      db.getWorkerDispatch(dispatchId),
+      db.getDispatchContextById(dispatchId)
+    )
+  ) {
+    return
+  }
   const current = readWorkerPresence(db, dispatchId)
   const fence =
     current?.presence === 'working' && !newTurn
@@ -39,8 +52,10 @@ export function observeWorkerWorking(
 /** A turn seen begin proves a start left unknown ran: its worker is ready. */
 export function confirmUnknownWorkerStart(db: OrchestrationDb, dispatchId: string): void {
   if (
-    db.getWorkerDispatch(dispatchId)?.state !== 'start_unknown' ||
-    db.getDispatchContextById(dispatchId)?.status !== 'pending'
+    !canConfirmUnknownWorkerStart(
+      db.getWorkerDispatch(dispatchId),
+      db.getDispatchContextById(dispatchId)
+    )
   ) {
     return
   }

@@ -324,8 +324,8 @@ export abstract class OrcaRuntimeWithRuntimeId extends RuntimeBotConstructionHoo
     (id, data, kind, encoding) => this.ptyController?.write(id, data, kind, encoding) ?? false,
     (ptyId) => this.getPtyWriteHostPlatform(ptyId),
     (ptyId) => this.getPtyAgent(ptyId),
-    (id, data, kind, encoding) =>
-      this.ptyController?.writeWithSettlement?.(id, data, kind, encoding) ??
+    (id, data, kind, encoding, options) =>
+      this.ptyController?.writeWithSettlement?.(id, data, kind, encoding, options) ??
       writeRefused('provider_cannot_settle'),
     (ptyId) => this.claimIdleShellPromptForPty(ptyId)
   ])

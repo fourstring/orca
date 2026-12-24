@@ -8,6 +8,7 @@ import type {
 } from '../../../../../orchestration/db/orchestration-records'
 import type { OrchestrationEntryCaller } from '../../../../../orchestration/addressing/orchestration-caller-identity'
 import type { OrchestrationPartyIdentity as OrchestrationCallerIdentity } from '../../../../../../../shared/orchestration/mailbox/orchestration-party-identity'
+import type { OrchestrationCompatibilityEvidence } from '../../../../../../../shared/orchestration/orchestration-compatibility-evidence'
 import type { AgentLaunchModeReceipt as WorkerStartModeReceipt } from '../../../../../../../shared/agent-launch/contracts/agent-launch-intent'
 import type { CoordinatorChatPermission } from './worker-chat-permission'
 import type { WorkerStartMutation } from './worker-start-mutation'
@@ -31,6 +32,9 @@ export type LocalWorkerStartRequest = {
   taskDeps: string[] | undefined
   coordinator: OrchestrationCallerIdentity | null
   callerSession?: OrchestrationEntryCaller
+  orchestrationCompatibilityEvidence?: OrchestrationCompatibilityEvidence
+  /** Captured synchronously at worker-start entry when the parent session held a tab. */
+  requireSourceAnchor?: boolean
   /** Who the call came from (`startingDispatchCreator`): whose work this worker is. */
   callerScope?: RpcCallerScope
   existingTask?: TaskRow

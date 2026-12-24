@@ -14,6 +14,8 @@ import { retireStructuredAgentSessionTabFrom } from './structured-agent-session-
 import { chatTabChangesMatchingIndex } from './structured-agent-session-tab-index-seed'
 import { chatTabId, type ChatTabChange } from './agent-session-tab-layout'
 import { structuredSessionTabRetired } from '../../orchestration/terminal-authority/structured-sessions/structured-worker-custody'
+import { shouldSuppressPassiveStructuredTabRestore } from './pending-anchored-chat-publication'
+import { markStructuredSessionHadTab } from './background-tabless-chat-sessions'
 
 type ChatTabOpen = Extract<ChatTabChange, { open: unknown }>['open']
 
@@ -47,7 +49,9 @@ export abstract class OrcaRuntimeWithStructuredSessionTabProjection extends Orca
   protected passiveStructuredSessionTabChangeEligible(change: ChatTabChange): boolean {
     const host = getStructuredAgentSessionHost()
     if ('open' in change) {
+      const localSession = this.store?.getWorkspaceSession?.(LOCAL_EXECUTION_HOST_ID)
       return (
+        !shouldSuppressPassiveStructuredTabRestore(this, change.open.sessionId, [localSession]) &&
         !!host?.isSessionTabVisible(change.open.sessionId) &&
         chatTabId(change.open.sessionId) === change.open.tabId
       )
@@ -82,6 +86,7 @@ export abstract class OrcaRuntimeWithStructuredSessionTabProjection extends Orca
         continue
       }
       this.emitMobileSessionTabsSnapshot(this.storeMobileSessionSnapshot(worktreeId, nextSnapshot))
+      markStructuredSessionHadTab(this, sessionId)
       retired = true
     }
     return retired

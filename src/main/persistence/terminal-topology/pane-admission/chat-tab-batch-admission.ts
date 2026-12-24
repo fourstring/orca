@@ -68,6 +68,16 @@ export type BatchedChatTabStep = {
   visibilityFor?: (command: BatchedChatTabCommand) => LayoutClientVisibility | undefined
   /** Re-evaluate once after a closeTabs step (used when replacing a reopened chat tab id). */
   reopenAfterClose?: boolean
+  /** Optional real outcome observer so callers never treat swallowed batch refusals as success. */
+  onOutcome?: (
+    outcome:
+      | { readonly ok: true; readonly command: BatchedChatTabCommand }
+      | {
+          readonly ok: false
+          readonly code: LayoutRefusalCode
+          readonly type: BatchedChatTabCommand['type']
+        }
+  ) => void
 }
 
 /**
@@ -143,6 +153,7 @@ export function applyChatTabBatchToSession(
         !step.admitClose(liveSession, command)
       ) {
         refused.push({ worktreeId: step.worktreeId, type: command.type, code: 'tab_not_found' })
+        step.onOutcome?.({ ok: false, code: 'tab_not_found', type: command.type })
         break
       }
 
@@ -180,6 +191,7 @@ export function applyChatTabBatchToSession(
             type: command.type,
             code: applied.value.code
           })
+          step.onOutcome?.({ ok: false, code: applied.value.code, type: command.type })
           break
         }
         if (
@@ -218,6 +230,7 @@ export function applyChatTabBatchToSession(
             type: command.type,
             code: applied.value.code
           })
+          step.onOutcome?.({ ok: false, code: applied.value.code, type: command.type })
           break
         }
         if (applied.views !== undefined) {
@@ -250,6 +263,7 @@ export function applyChatTabBatchToSession(
             type: command.type,
             code: applied.value.code
           })
+          step.onOutcome?.({ ok: false, code: applied.value.code, type: command.type })
           break
         }
         if (applied.session) {
@@ -264,6 +278,7 @@ export function applyChatTabBatchToSession(
       }
 
       if (!step.reopenAfterClose || command.type !== 'closeTabs') {
+        step.onOutcome?.({ ok: true, command })
         break
       }
     }

@@ -34,6 +34,7 @@ import {
 } from './sent-session-request-journal'
 import { stageSentSessionRequest } from './sent-session-request-recovery'
 import type { SentSessionRequestReceiptKey } from '../../../../orchestration/db/mutation-receipts/mutation-receipt-store'
+import { assertMailboxTargetDeliverable } from '../../../../orchestration/workers/turn-stops/worker-start-delivery-state'
 import type { z } from 'zod'
 
 type SendParamsInput = z.infer<typeof SendParams>
@@ -111,6 +112,7 @@ export function sendPointToPointMessage(args: {
     const senderDispatchId =
       dispatch && isDispatchAssignee(dispatch, from, senderPaneKey) ? dispatch.id : undefined
     const deliveryRun = messageRunId ?? legacyCoordinatorRunId
+    assertMailboxTargetDeliverable(db, to)
     const msg = db.insertMessage({
       from,
       to,
@@ -246,7 +248,16 @@ type LifecycleRefusal = {
   reason: string
 }
 
-function lifecycleRefusal(args: {
+function lifecycleRefusal({
+  db,
+  dispatch,
+  from,
+  paneKey,
+  processIncarnation,
+  taskId,
+  coordinatorMutation,
+  workerReport
+}: {
   db: OrchestrationDb
   dispatch: ReturnType<OrchestrationDb['getDispatchContextById']>
   from: string
@@ -256,16 +267,6 @@ function lifecycleRefusal(args: {
   coordinatorMutation: boolean
   workerReport: boolean
 }): LifecycleRefusal | null {
-  const {
-    db,
-    dispatch,
-    from,
-    paneKey,
-    processIncarnation,
-    taskId,
-    coordinatorMutation,
-    workerReport
-  } = args
   if (!dispatch) {
     return coordinatorMutation
       ? {

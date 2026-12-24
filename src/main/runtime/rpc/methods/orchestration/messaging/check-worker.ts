@@ -17,6 +17,10 @@ import { interruptedAcknowledgedCheck } from '../routing'
 import type { MessageWake } from '../../../../orchestration/mailbox/runtime-message-waiters'
 import { currentDispatchAssigneeRun } from './recipient-routing'
 import { asRecoveredAssignee } from '../../../../orchestration/workers/reports/reminted-worker-reporter'
+import {
+  isUndeliveredUnknownStructuredDispatch,
+  undeliveredUnknownDispatchError
+} from '../../../../orchestration/workers/turn-stops/worker-start-delivery-state'
 
 export async function checkWorkerMailbox(args: WorkerMailboxCheckInput) {
   const {
@@ -49,6 +53,9 @@ export async function checkWorkerMailbox(args: WorkerMailboxCheckInput) {
   if (!workerMailbox) {
     return undefined
   }
+  if (activeDispatch && isUndeliveredUnknownStructuredDispatch(db, activeDispatch.id)) {
+    throw undeliveredUnknownDispatchError(activeDispatch.id, 'check')
+  }
   const deliveryRunId = workerMailbox.runId
   db.requireRun(deliveryRunId)
   const mailboxIdentity = { runId: deliveryRunId, dispatchId: workerMailbox.dispatchId }
@@ -63,6 +70,9 @@ export async function checkWorkerMailbox(args: WorkerMailboxCheckInput) {
     if (activeDispatch) {
       const current = db.getActiveDispatchForIdentity(handle, paneKey)
       if (current?.id === activeDispatch.id) {
+        if (isUndeliveredUnknownStructuredDispatch(db, current.id)) {
+          throw undeliveredUnknownDispatchError(current.id, 'check')
+        }
         // Re-attachment during awaits can retain the id while changing the pane, or the process.
         if (holdsDispatch(current)) {
           return
@@ -185,6 +195,12 @@ export async function checkWorkerMailbox(args: WorkerMailboxCheckInput) {
       }
       if (activeDispatch) {
         const current = db.getActiveDispatchForIdentity(handle, paneKey)
+        if (
+          current?.id === activeDispatch.id &&
+          isUndeliveredUnknownStructuredDispatch(db, current.id)
+        ) {
+          throw undeliveredUnknownDispatchError(current.id, 'check')
+        }
         if (current?.id !== activeDispatch.id || !holdsDispatch(current)) {
           throw dispatchFenced()
         }

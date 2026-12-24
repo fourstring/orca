@@ -1,5 +1,4 @@
 import { tabListOfPty } from '../../session-tabs/person/person-workspace-target'
-import { heldTerminalCreate } from '../../session-tabs/person/teammate-workspace-surfaces'
 import type { TerminalWorkspaceCreationEvidence } from './terminal-workspace-scope'
 import {
   recordTerminalLaunchMetadata,
@@ -7,7 +6,6 @@ import {
   terminalLaunchPublicFacts
 } from './terminal-launch-result'
 import { revealCreatedTerminal } from './terminal-create-reveal'
-import { inCallerTabGroup } from './caller-pane-placement'
 import type { PaneSpawnOperation } from '../../../ipc/pty/pane/pane-spawn-operation'
 import { OrcaRuntimeWithTerminalCreateDeduplication } from './terminal-create-deduplication'
 import { type PaneStartArgsOf, spawnInAdmittedPane } from './runtime-pane-admission'
@@ -35,6 +33,7 @@ import { agentLaunchTokenFor, withAgentLaunchToken } from '../../../agent-launch
 import { seedPtyLaunchTitle } from './pty-launch-title'
 import { migratedPaneRestoreHint } from '../recovery/migrated-pane-restore-cwd'
 import * as dependenciesOwner1 from '../../../../shared/workspace-layout/stable-pane-id'
+import { prepareTerminalCreatePlacement } from './terminal-source-anchor-preflight'
 
 export abstract class OrcaRuntimeWithCreateTerminal extends OrcaRuntimeWithTerminalCreateDeduplication {
   protected abstract paneStartStatusArgs: PaneStartArgsOf
@@ -65,22 +64,20 @@ export abstract class OrcaRuntimeWithCreateTerminal extends OrcaRuntimeWithTermi
       // The workspace it is filed under: a teammate's own for theirs, else the one it runs in.
       const list = tabListOfPty({ worktreeId: workspace.id, holder: agentOpts.holder })
       const saved = this.getWorkspaceSessionForWorktree(list)
-      const launchOpts = inCallerTabGroup(saved, list, heldTerminalCreate({ id: list }, agentOpts))
+      const { launchOpts, initialSizeArgs } = prepareTerminalCreatePlacement({
+        list,
+        connectionId: workspace.connectionId,
+        saved,
+        agentOpts,
+        opts,
+        fallbackGroupId:
+          this.editorOpenGroupFor(list) ??
+          this.mobileSessionTabsByWorktree.get(list)?.activeGroupId ??
+          undefined
+      })
       const launchTitleAt = { sequence: this.nextTitleObservationSequence(), epochMs: Date.now() }
       let cwd = this.resolveWorkspaceTerminalStartupCwd(workspace, launchOpts.cwd) ?? workspace.path
-      // The window's latest published active group is where its reveal places the tab.
-      const groupId =
-        launchOpts.targetGroupId ??
-        this.editorOpenGroupFor(list) ??
-        this.mobileSessionTabsByWorktree.get(list)?.activeGroupId ??
-        saved?.activeGroupIdByWorktree?.[list]
-      const initialSize = this.firstPaneSize({
-        workspaceId: list,
-        tabId: opts.tabId,
-        leafId: opts.leafId,
-        groupId,
-        initialSize: opts.initialSize
-      })
+      const initialSize = this.firstPaneSize(initialSizeArgs)
       let { tabId, leafId, paneKey } = allocateTerminalPaneIdentity(launchOpts)
       let preAllocatedHandle = launchOpts.preAllocatedHandle ?? this.handleForPaneSpawn(paneKey)
       const hint = migratedPaneRestoreHint(this.store, workspace, paneKey)
@@ -161,6 +158,7 @@ export abstract class OrcaRuntimeWithCreateTerminal extends OrcaRuntimeWithTermi
             preAllocatedHandle,
             tabId,
             leafId,
+            ...(launchOpts.sourceAnchor ? { sourceAnchor: launchOpts.sourceAnchor } : {}),
             ...terminalSpawnOptions({
               launchOpts,
               workspace,

@@ -16,6 +16,10 @@ import {
   SETTLEABLE_WORKER_STATES,
   UNPROVEN_WORKER_STATES
 } from '../../workers/reports/worker-report-admission'
+import {
+  isUndeliveredUnknownStructuredWorkerStart,
+  undeliveredUnknownDispatchMessage
+} from '../../workers/turn-stops/worker-start-delivery-state'
 
 type WorkerReportObservation = {
   id: string
@@ -101,6 +105,13 @@ export function settleWorkerReportInTransaction(
   // Check before duplicate detection (#16095).
   const settledByUnobservedPrompt = reportCorrectsUnobservedPrompt(dispatch, task)
   const reportingWorker = this.getWorkerDispatch(params.dispatchId)
+  if (isUndeliveredUnknownStructuredWorkerStart(reportingWorker, dispatch)) {
+    return {
+      action: 'rejected',
+      code: 'inactive_dispatch',
+      reason: undeliveredUnknownDispatchMessage(params.dispatchId, 'settle')
+    }
+  }
   const settledDispatchStatus = dispatch.status === 'circuit_broken' ? 'failed' : dispatch.status
   if (
     !settledByUnobservedPrompt &&

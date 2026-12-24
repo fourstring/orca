@@ -33,6 +33,7 @@ import type { WorkerStartInput } from './start/worker-start-input'
 import { withTerminalUsage } from './start/worker-start-terminal-usage'
 import { snapshotCoordinatorChatPermission } from './start/worker-chat-permission'
 import { prepareWorkerQuestionLink } from './start/worker-question-link'
+import { pinWorkerSourceAnchor } from './start/placement/worker-source-anchor-facts'
 
 type WorkerStartContext = Pick<RpcContext, 'runtime' | 'orchestrationMutation' | 'callerScope'> &
   Pick<RpcContext, 'orchestrationCompatibilityEvidence' | 'orchestrationCaller'>
@@ -75,6 +76,7 @@ export async function startWorker(
       { effectsApplied: false }
     )
   }
+  const requireSourceAnchor = pinWorkerSourceAnchor(runtime, startParams, orchestrationCaller)
   // A permission switch during preflight must not change the choice this start inherits.
   const parentPermission =
     startParams.on || startParams.terminal
@@ -117,10 +119,7 @@ export async function startWorker(
     return withLink(withRun(withKeepOpenDefault(runtime, params.worktree, placed)))
   }
   const receipt = await startLocalWorker({
-    params: {
-      ...linkedParams,
-      timeoutMs: resolveWorkerStartReadinessTimeoutMs(params.timeoutMs)
-    },
+    params: { ...linkedParams, timeoutMs: resolveWorkerStartReadinessTimeoutMs(params.timeoutMs) },
     runtime,
     db,
     bindRun: () => bindRun().run,
@@ -128,6 +127,8 @@ export async function startWorker(
     coordinator,
     callerSession: orchestrationCaller,
     callerScope: ctx.callerScope,
+    orchestrationCompatibilityEvidence: ctx.orchestrationCompatibilityEvidence,
+    requireSourceAnchor,
     existingTask,
     orchestrationMutation,
     mode,
@@ -138,7 +139,9 @@ export async function startWorker(
   })
   await stopHelperAfterStart(runtime, receipt, orchestrationMutation)
   const note = { itemUid: checked?.itemUid, chatLineage, terminal: params.terminal }
-  void noteTerminalFallbackOnItem(runtime, note, receipt).catch(warnItemNote)
+  void noteTerminalFallbackOnItem(runtime, note, receipt).catch((error) => {
+    console.warn('[orchestration] item fallback note failed', error)
+  })
   const next = withKeepOpenDefault(runtime, params.worktree, withWorkerStartNext(receipt))
   const started = withTerminalUsage(runtime, withLink(withRun(next)))
   return checked && started && typeof started === 'object'
@@ -309,8 +312,4 @@ export async function prepareWorkerStart(
     existingTask,
     withRun
   }
-}
-
-function warnItemNote(error: unknown): void {
-  console.warn('[orchestration] item fallback note failed', error)
 }

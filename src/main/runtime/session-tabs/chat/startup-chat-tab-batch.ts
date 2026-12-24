@@ -21,10 +21,13 @@ import { savedSessionId } from '../../agent-session/lifecycle/saved-structured-a
 import type { RuntimeStore } from '../../construction/runtime-store-contract'
 import type { WorkspaceSessionState } from '../../../../shared/workspace-session/workspace-session-state-types'
 import {
-  chatTabLayoutCommand,
+  resolveChatTabLayoutDecision,
   type ChatTabChange,
+  type ChatTabChangeOutcome,
   type ChatTabLayoutCommand
 } from './agent-session-tab-layout'
+import { notifyCommittedChatTabOpen } from './chat-tab-publication-confirmation'
+import { sourceAnchorSliceIds } from '../../../persistence/terminal-topology/pane-admission/source-group-anchor'
 import {
   createChatTabLayoutQueue,
   type QueuedChatTabChange
@@ -97,11 +100,17 @@ export function buildPartitionChatTabBatches(
   }
 ): { hostId: WorkspaceSessionPartitionId; steps: BatchedChatTabStep[] }[] {
   const byHost = new Map<WorkspaceSessionPartitionId, BatchedChatTabStep[]>()
+  const reportOpenOutcome = (change: ChatTabChange, outcome: ChatTabChangeOutcome) => {
+    if ('open' in change) {
+      change.open.onOutcome?.(outcome)
+    }
+  }
   for (const queued of changes) {
     const { worktreeId, change, eligible } = queued
     const kind = 'open' in change ? 'openAgentSessionTab' : 'closeTabs'
     if (isWslMoveWorkspaceSessionFrozen(worktreeId)) {
       console.warn(`[agent-session-tabs] ${kind} refused:`, 'wsl_move_in_progress')
+      reportOpenOutcome(change, { ok: false, code: 'wsl_move_in_progress' })
       continue
     }
     const routed =
@@ -110,43 +119,90 @@ export function buildPartitionChatTabBatches(
         : [routing.tryHostIdForWorktree(worktreeId) ?? []].flat()
     if (!routed[0] || parseExecutionHostId(routed[0])?.kind === 'runtime') {
       console.warn(`[agent-session-tabs] ${kind} refused:`, 'host_not_owned')
+      reportOpenOutcome(change, { ok: false, code: 'host_not_owned' })
       continue
     }
     const targets =
       'close' in change
         ? routed.filter((hostId) => parseExecutionHostId(hostId)?.kind !== 'runtime')
         : [routed[0]]
+    const anchorSlice =
+      'open' in change && change.open.sourceAnchor
+        ? sourceAnchorSliceIds(change.open.sourceAnchor)
+        : undefined
     const initialTabIds =
-      'open' in change ? [change.open.tabId, change.open.placement?.afterTabId] : [change.tabId]
+      'open' in change
+        ? [change.open.tabId, change.open.placement?.afterTabId, ...(anchorSlice?.tabIds ?? [])]
+        : [change.tabId]
+    const initialLeafIds = anchorSlice ? [...anchorSlice.leafIds] : []
     const initialGroupIds =
-      'open' in change && change.open.placement?.groupId
+      'open' in change && !change.open.sourceAnchor && change.open.placement?.groupId
         ? [change.open.placement.groupId]
         : undefined
-    const step: BatchedChatTabStep = {
-      worktreeId,
-      initialIds: {
-        workspace: worktreeId,
-        tabIds: initialTabIds,
-        leafIds: [],
-        ...(initialGroupIds ? { groupIds: initialGroupIds } : {})
-      },
-      nextCommand: (workspace, activeGroupId) =>
-        eligible && !eligible()
-          ? null
-          : chatTabLayoutCommand(workspace, activeGroupId, worktreeId, change),
-      admitClose: (session, command) => {
-        const tab = session.unifiedTabs?.[worktreeId]?.find(
-          (candidate) => candidate.id === command.tabIds[0]
-        )
-        const sessionId = 'open' in change ? change.open.sessionId : change.close
-        return !!tab && savedSessionId(tab) === sessionId
-      },
-      ...(routing.ownerPlacementVisibilityFor
-        ? { visibilityFor: routing.ownerPlacementVisibilityFor }
-        : {}),
-      reopenAfterClose: 'open' in change
-    }
     for (const hostId of targets) {
+      const useOwnerVisibility =
+        Boolean(routing.ownerPlacementVisibilityFor) &&
+        !('open' in change && change.open.sourceAnchor)
+      const step: BatchedChatTabStep = {
+        worktreeId,
+        initialIds: {
+          workspace: worktreeId,
+          tabIds: initialTabIds,
+          leafIds: initialLeafIds,
+          ...(initialGroupIds ? { groupIds: initialGroupIds } : {})
+        },
+        nextCommand: (workspace, activeGroupId) => {
+          if (eligible && !eligible()) {
+            reportOpenOutcome(change, { ok: false, code: 'superseded' })
+            return null
+          }
+          const decision = resolveChatTabLayoutDecision(
+            hostId,
+            workspace,
+            activeGroupId,
+            worktreeId,
+            change
+          )
+          if (decision.kind === 'refused') {
+            console.warn(
+              `[agent-session-tabs] ${kind} refused:`,
+              decision.code,
+              decision.reason ?? ''
+            )
+            reportOpenOutcome(change, {
+              ok: false,
+              code: decision.code,
+              ...(decision.reason ? { reason: decision.reason } : {})
+            })
+            return null
+          }
+          if (decision.kind === 'noop') {
+            reportOpenOutcome(change, {
+              ok: true,
+              committed: false,
+              ...(decision.groupId ? { groupId: decision.groupId } : {})
+            })
+            return null
+          }
+          return decision.command
+        },
+        admitClose: (session, command) => {
+          const tab = session.unifiedTabs?.[worktreeId]?.find(
+            (candidate) => candidate.id === command.tabIds[0]
+          )
+          const sessionId = 'open' in change ? change.open.sessionId : change.close
+          return !!tab && savedSessionId(tab) === sessionId
+        },
+        ...(useOwnerVisibility ? { visibilityFor: routing.ownerPlacementVisibilityFor } : {}),
+        reopenAfterClose: 'open' in change,
+        onOutcome: (outcome) => {
+          if (outcome.ok) {
+            notifyCommittedChatTabOpen(change, outcome.command, (o) => reportOpenOutcome(change, o))
+          } else {
+            reportOpenOutcome(change, { ok: false, code: outcome.code })
+          }
+        }
+      }
       let bucket = byHost.get(hostId)
       if (!bucket) {
         bucket = []

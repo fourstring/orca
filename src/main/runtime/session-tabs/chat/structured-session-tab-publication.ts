@@ -20,6 +20,7 @@ import { mobileChatTabId, newReopenedChatTabId } from './agent-session-tab-ident
 import { isReopenedChatTabId } from '../../../../shared/agent-session/view/structured-agent-session-host-tab-id'
 import type { MainSessionTabRows } from '../layout/main-session-tab-rows'
 import { withMainTabOrder } from '../layout/main-session-tab-order'
+import type { VerifiedSourceGroupAnchor } from '../../../persistence/terminal-topology/pane-admission/source-group-anchor'
 
 export type StructuredSessionTabPublicationInput = {
   workspaceId: string
@@ -42,6 +43,10 @@ export type StructuredSessionTabPublicationInput = {
   placedByWindow?: boolean
   /** Where the creating paired client opens the chat. */
   placement?: { groupId?: string; afterTabId?: string }
+  /** Main-internal verified parent anchor for same-partition worker background creation. */
+  sourceAnchor?: VerifiedSourceGroupAnchor
+  /** Main-internal: require real saved layout confirmation before projecting or reporting ready. */
+  requirePublishedTab?: boolean
 }
 
 /** Caller opens require a committed lifetime; legacy opens retain their best-effort Retry surface. */

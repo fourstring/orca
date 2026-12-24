@@ -5,7 +5,13 @@ import { workerTabPerson } from '../../../../../../../bots/team-share/chat-tab-p
 import type { AgentLaunchSurfaceFactory } from '../../../../../../../agent-launch/agent-launch-surface-factories'
 import type { OrcaRuntimeService } from '../../../../../../orca-runtime'
 import type { OrchestrationDb } from '../../../../../../orchestration/db/orchestration-db'
+import type { OrchestrationEntryCaller } from '../../../../../../orchestration/addressing/orchestration-caller-identity'
+import type { OrchestrationCompatibilityEvidence } from '../../../../../../../../shared/orchestration/orchestration-compatibility-evidence'
+import type { OrchestrationPartyIdentity as OrchestrationCallerIdentity } from '../../../../../../../../shared/orchestration/mailbox/orchestration-party-identity'
+import type { NewChatTabPerson } from '../../../../../../../bots/team-share/teammate-rules'
 import type { CoordinatorChatPermission } from '../worker-chat-permission'
+import type { WorkerStartInput } from '../worker-start-input'
+import { resolveWorkerSourceAnchor } from './worker-source-anchor'
 import {
   createExistingWorktreeWorkerTerminal,
   createStructuredWorkerSessionForWorktree,
@@ -21,6 +27,13 @@ type WorkerSurfaceFactoryArgs = {
   db: OrchestrationDb
   dispatchId: string
   taskId: string
+  params: WorkerStartInput
+  requestedWorktree: string
+  createsWorktree: boolean
+  coordinator: OrchestrationCallerIdentity | null
+  callerSession: OrchestrationEntryCaller | undefined
+  orchestrationCompatibilityEvidence: OrchestrationCompatibilityEvidence | undefined
+  requireSourceAnchor?: boolean
   parentPermission?: CoordinatorChatPermission
   launch: { preferences?: AgentLaunchPreferences }
   effects: WorkerEffect[]
@@ -43,19 +56,42 @@ export function workerSurfaceFactory(
       effects: args.effects
     })
   }
+  const sourceAnchorFor = (worktreeId: string, person: NewChatTabPerson) => {
+    const resolved = resolveWorkerSourceAnchor({
+      runtime: args.runtime,
+      db: args.db,
+      params: args.params,
+      requestedWorktree: args.requestedWorktree,
+      createsWorktree: args.createsWorktree,
+      worktreeId,
+      person,
+      coordinator: args.coordinator,
+      callerSession: args.callerSession,
+      orchestrationCompatibilityEvidence: args.orchestrationCompatibilityEvidence,
+      requireSourceAnchor: args.requireSourceAnchor
+    })
+    if (resolved.kind === 'refused') {
+      throw resolved.error
+    }
+    return resolved.kind === 'anchored' ? resolved.anchor : undefined
+  }
   return {
     createStructuredSession: async ({ worktreeId }) => {
       recordSurfaceStage(worktreeId)
       const dispatch = args.db.getDispatchContextById(args.dispatchId)
+      const person = workerTabPerson(args.runtime.bots.list(), dispatch, worktreeId)
+      const sourceAnchor = sourceAnchorFor(worktreeId, person)
       const session = await createStructuredWorkerSessionForWorktree({
         runtime: args.runtime,
+        db: args.db,
         worktreeId,
         agent,
         dispatchId: args.dispatchId,
         parentPermission: args.parentPermission,
         ...(args.launch.preferences ? { launchPreferences: args.launch.preferences } : {}),
         effects: args.effects,
-        person: workerTabPerson(args.runtime.bots.list(), dispatch, worktreeId)
+        person,
+        ...(sourceAnchor ? { sourceAnchor } : {})
       })
       onStructuredSession(session)
       return {
@@ -67,6 +103,8 @@ export function workerSurfaceFactory(
     createTerminalAgent: async ({ worktreeId }) => {
       recordSurfaceStage(worktreeId)
       const dispatch = args.db.getDispatchContextById(args.dispatchId)
+      const person = workerTabPerson(args.runtime.bots.list(), dispatch, worktreeId)
+      const sourceAnchor = sourceAnchorFor(worktreeId, person)
       const terminal = await createExistingWorktreeWorkerTerminal({
         runtime: args.runtime,
         worktreeId,
@@ -76,7 +114,8 @@ export function workerSurfaceFactory(
         ...(onStartupPromptCarry ? { onStartupPromptCarry } : {}),
         taskId: args.taskId,
         effects: args.effects,
-        person: workerTabPerson(args.runtime.bots.list(), dispatch, worktreeId)
+        person,
+        ...(sourceAnchor ? { sourceAnchor } : {})
       })
       onTerminalCreation(terminal)
       return {

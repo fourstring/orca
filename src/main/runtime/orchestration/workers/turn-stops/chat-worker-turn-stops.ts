@@ -10,6 +10,7 @@ import {
 } from '../../db/worker-presence/worker-presence-store'
 import type { WorkerTurnStopReportDeps } from './worker-turn-stop-report'
 import { observeWorker, type WorkerRest } from './worker-presence-report'
+import { isUndeliveredUnknownWorkerStart } from './worker-start-delivery-state'
 import {
   readChatWorkerPrompt,
   type ChatWorkerPromptReader
@@ -127,28 +128,35 @@ export function chatWorkerTurnStopReporter(
       const seen =
         stop && db
           ? new Map(
-              chatWorkerDispatches(stop.sessionId, db).map(({ dispatch }) => {
-                const key = `${stop.sessionId}:${dispatch.id}`
-                const workingSeq =
-                  inFlightAfterSequence.get(key) ?? readWorkingTurnAfterSequence(db, dispatch.id)
-                const turnStartedAfterSequence =
-                  prevSeq !== undefined && workingSeq !== undefined
-                    ? Math.max(prevSeq, workingSeq)
-                    : (prevSeq ?? workingSeq)
-                if (event.type === 'prompt' && turnStartedAfterSequence !== undefined) {
-                  inFlightAfterSequence.set(key, turnStartedAfterSequence)
-                }
-                const turnStartedAt =
-                  previousTurnEndedAt ?? readWorkingTurnStartedAt(db, dispatch.id)
-                return [
-                  dispatch.id,
-                  {
-                    ...readCoordinatorMailSnapshot(db, dispatch.id),
-                    ...(turnStartedAt !== undefined ? { turnStartedAt } : {}),
-                    ...(turnStartedAfterSequence !== undefined ? { turnStartedAfterSequence } : {})
+              chatWorkerDispatches(stop.sessionId, db)
+                .filter(
+                  ({ dispatch }) =>
+                    !isUndeliveredUnknownWorkerStart(db.getWorkerDispatch(dispatch.id), dispatch)
+                )
+                .map(({ dispatch }) => {
+                  const key = `${stop.sessionId}:${dispatch.id}`
+                  const workingSeq =
+                    inFlightAfterSequence.get(key) ?? readWorkingTurnAfterSequence(db, dispatch.id)
+                  const turnStartedAfterSequence =
+                    prevSeq !== undefined && workingSeq !== undefined
+                      ? Math.max(prevSeq, workingSeq)
+                      : (prevSeq ?? workingSeq)
+                  if (event.type === 'prompt' && turnStartedAfterSequence !== undefined) {
+                    inFlightAfterSequence.set(key, turnStartedAfterSequence)
                   }
-                ]
-              })
+                  const turnStartedAt =
+                    previousTurnEndedAt ?? readWorkingTurnStartedAt(db, dispatch.id)
+                  return [
+                    dispatch.id,
+                    {
+                      ...readCoordinatorMailSnapshot(db, dispatch.id),
+                      ...(turnStartedAt !== undefined ? { turnStartedAt } : {}),
+                      ...(turnStartedAfterSequence !== undefined
+                        ? { turnStartedAfterSequence }
+                        : {})
+                    }
+                  ]
+                })
             )
           : null
       if (event.type === 'completion') {
@@ -183,8 +191,10 @@ export function chatWorkerTurnStopReporter(
           ) {
             return
           }
-          const open = chatWorkerDispatches(stop.sessionId, current).filter(({ dispatch }) =>
-            seen.has(dispatch.id)
+          const open = chatWorkerDispatches(stop.sessionId, current).filter(
+            ({ dispatch }) =>
+              seen.has(dispatch.id) &&
+              !isUndeliveredUnknownWorkerStart(current.getWorkerDispatch(dispatch.id), dispatch)
           )
           if (
             stop.reason === 'finished' &&
@@ -298,6 +308,9 @@ export function observeChatWorkerWorking(sessionId: string, deps: WorkerTurnStop
       return
     }
     for (const { dispatch } of chatWorkerDispatches(sessionId, db)) {
+      if (isUndeliveredUnknownWorkerStart(db.getWorkerDispatch(dispatch.id), dispatch)) {
+        continue
+      }
       // Working again, it owes no usage-limit stall.
       deps.usageLimitStall?.release(dispatch.id)
       observeWorker(db, { kind: 'local', dispatch }, { presence: 'working', newTurn: true }, deps)

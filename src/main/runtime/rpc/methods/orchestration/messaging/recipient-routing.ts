@@ -26,6 +26,7 @@ import {
   type LegacyAttachmentRefusal
 } from './legacy-attachment-recipient-refusal'
 import type { SendRecipientWarning } from './send-recipient-warning'
+import * as deliveryState from '../../../../orchestration/workers/turn-stops/worker-start-delivery-state'
 
 const ACTIVE_DISPATCH_STATUSES: readonly DispatchStatus[] = ['pending', 'dispatched']
 
@@ -35,6 +36,7 @@ export function assertDispatchMailboxDeliverable(
   db: OrchestrationDb,
   dispatchId: string
 ): void {
+  deliveryState.assertDispatchNotUndeliveredUnknown(db, dispatchId)
   const dispatch = db.getDispatchContextById(dispatchId)
   if (!dispatch || ACTIVE_DISPATCH_STATUSES.includes(dispatch.status)) {
     return
@@ -130,11 +132,15 @@ export function resolveRunBoundDispatchRecipient(
   explicitRunId?: string
 ): { to: string; runId: string; warning: SendRecipientWarning } | undefined {
   const dispatch = db.getDispatchContextById(dispatchId)
-  if (!dispatch || !ACTIVE_DISPATCH_STATUSES.includes(dispatch.status)) {
-    return undefined
-  }
-  const boundRun = currentDispatchAssigneeRun(runtime, db, dispatch)
-  return selectRunBoundDispatchRecipient(dispatch, boundRun, explicitRunId)
+  return dispatch &&
+    ACTIVE_DISPATCH_STATUSES.includes(dispatch.status) &&
+    !deliveryState.isUndeliveredUnknownStructuredDispatch(db, dispatch.id)
+    ? selectRunBoundDispatchRecipient(
+        dispatch,
+        currentDispatchAssigneeRun(runtime, db, dispatch),
+        explicitRunId
+      )
+    : undefined
 }
 
 export function selectRunBoundDispatchRecipient(
@@ -265,12 +271,16 @@ export function resolveBareOrchestrationRecipient(params: {
           ? db.runsBoundToPane(paneKey)
           : [],
     dispatches,
+    refuseDispatch: (dispatch) =>
+      deliveryState.undeliveredUnknownBareRefusal(db, dispatch.id, params.handle),
     legacyAttachment: () => legacyAttachedRecipient(db, params, party.terminalHandle, paneKey),
     ownerRunIds: () => db.getRunMailboxOwnerIdsForHandle(handle, params.legacyAdoptedMailboxOwner),
     chatRecipient: session !== null && party.terminalHandle === null,
     fallback: () => {
       if (session) {
-        const refusal = refuseUndeliverableSessionRecipient(session, sessionStore, db, terminal)
+        const refusal =
+          deliveryState.undeliveredUnknownSessionRefusal(db, session.sessionId, params.handle) ??
+          refuseUndeliverableSessionRecipient(session, sessionStore, db, terminal)
         return refusal
           ? refused(params.handle, refusal)
           : { ok: true, to: handle, runId: params.senderRunId }

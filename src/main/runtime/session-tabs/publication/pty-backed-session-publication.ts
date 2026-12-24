@@ -16,6 +16,12 @@ import {
   mergeMobileSessionSnapshotTabs,
   mergeMobileSessionTabGroups
 } from '../../session-lifecycle/projection/mobile-session-tab-merge'
+import {
+  alignAdmittedTabInMobileGroups,
+  mergeBaseMobileGroupsWithPublishedSaved,
+  projectPublishedSavedGroups,
+  resolvePublishedMobileTabGroupLayout
+} from './pty-published-saved-groups'
 
 export abstract class OrcaRuntimeWithPublishPtyBackedMobileSessionTerminal extends OrcaRuntimeWithHasLiveOrPersistedServeOrSshOwnedPtyBinding {
   /** `ref` is the terminal whose title changed or the pane key whose start facts did. */
@@ -151,6 +157,34 @@ export abstract class OrcaRuntimeWithPublishPtyBackedMobileSessionTerminal exten
       tabs.find((candidate) => candidate.isActive) ??
       (args.selectIfNoActiveTab !== false ? tabs[0] : null) ??
       null
+    const savedSession = this.getWorkspaceSessionForWorktree(worktreeId)
+    const publishedSaved = projectPublishedSavedGroups(worktreeId, pty.connectionId, savedSession)
+    const publishedSavedGroups = publishedSaved?.groups
+    const baseGroups = mergeBaseMobileGroupsWithPublishedSaved(
+      existing?.tabGroups,
+      publishedSavedGroups
+    )
+    const mergedGroups = appendChatTabOrder(
+      mergeMobileSessionTabGroups(
+        worktreeId,
+        baseGroups,
+        tabs,
+        activeTab?.type === 'terminal' ? activeTab : null,
+        publishedSavedGroups
+      ),
+      existing?.tabGroups ?? [],
+      tabs
+    )
+    const alignedGroups = alignAdmittedTabInMobileGroups(
+      mergedGroups,
+      publishedSavedGroups,
+      args.tabId
+    )
+    const tabGroupLayout = resolvePublishedMobileTabGroupLayout(
+      existing?.tabGroupLayout ?? undefined,
+      publishedSaved?.groupLayout,
+      alignedGroups
+    )
     const next: RuntimeMobileSessionTabsSnapshot = {
       worktree: worktreeId,
       publicationEpoch:
@@ -159,18 +193,8 @@ export abstract class OrcaRuntimeWithPublishPtyBackedMobileSessionTerminal exten
       activeGroupId: existing?.activeGroupId ?? getHeadlessMobileSessionGroupId(worktreeId),
       activeTabId: tab.isActive ? tab.id : (existing?.activeTabId ?? activeTab?.id ?? null),
       activeTabType: activeTab?.type ?? null,
-      tabGroups: appendChatTabOrder(
-        mergeMobileSessionTabGroups(
-          worktreeId,
-          existing?.tabGroups ?? [],
-          tabs,
-          activeTab?.type === 'terminal' ? activeTab : null,
-          this.getWorkspaceSessionForWorktree(worktreeId)?.tabGroups?.[worktreeId]
-        ),
-        existing?.tabGroups ?? [],
-        tabs
-      ),
-      ...(existing?.tabGroupLayout ? { tabGroupLayout: existing.tabGroupLayout } : {}),
+      tabGroups: alignedGroups,
+      ...(tabGroupLayout ? { tabGroupLayout } : {}),
       tabs
     }
     if (tab.isActive) {

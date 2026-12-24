@@ -22,6 +22,7 @@ import {
 } from '../../addressing/session-lineage/structured-session-lineage'
 import { chatAssigneeSessionId } from '../../workers/lifecycle/chat-assignee'
 import { structuredWorkerCustody } from '../../terminal-authority/structured-sessions/structured-worker-authority'
+import { isUndeliveredUnknownStructuredWorkerSession } from '../../workers/turn-stops/worker-start-delivery-state'
 
 /** Who holds a mailbox: the chat session its mail reaches; someone else (a terminal, a released worker,
  *  another host, an ended conversation); or a fact needed to decide that cannot be read now. */
@@ -35,6 +36,9 @@ export function structuredSessionMailCustody(
 ): StructuredMailboxCustody {
   if (!store) {
     return 'unverifiable'
+  }
+  if (isUndeliveredUnknownStructuredWorkerSession(sessionId, db)) {
+    return 'elsewhere'
   }
   const record = store.getRecord(sessionId)
   if (!record) {
@@ -72,11 +76,14 @@ function workerMailCustody(
     return worker
   }
   // Direct worker mail goes through its active Dispatch, or a session-scoped ledger between Dispatches.
-  const active =
-    dispatchId === undefined
-      ? (db?.findActiveDispatchForAssignee?.(handle, worker.identity.paneKey)?.id ?? null)
-      : dispatchId
-  return { sessionId: worker.running.sessionId, dispatchId: active }
+  if (dispatchId === undefined) {
+    const activeDispatch = db?.findActiveDispatchForAssignee?.(handle, worker.identity.paneKey)
+    if (activeDispatch && activeDispatch.status !== 'dispatched') {
+      return 'elsewhere'
+    }
+    return { sessionId: worker.running.sessionId, dispatchId: activeDispatch?.id ?? null }
+  }
+  return { sessionId: worker.running.sessionId, dispatchId }
 }
 
 /** Read off the durable row: released workers stay out of the identity registry. */
@@ -133,6 +140,9 @@ export function structuredMailboxCustody(
 
 /** Re-derive Run, direct and active-Dispatch mail on each idle edge, including root mail for /clear successors. */
 export function structuredSessionOwnedMailboxes(sessionId: string, db: OrchestrationDb): string[] {
+  if (isUndeliveredUnknownStructuredWorkerSession(sessionId, db)) {
+    return []
+  }
   const party = isOrcaSessionId(sessionId) ? addressableSessionParty(sessionId, db) : null
   if (!party) {
     return []

@@ -29,13 +29,22 @@ import {
   type WorkerRequestError,
   type WorkerTurnStop,
   type WorkerTurnStopDispatch,
-  type WorkerTurnStopReportDeps
+  type WorkerTurnStopReportDeps as StopDeps
 } from './worker-turn-stop-report'
+import { isUndeliveredUnknownStructuredDispatch } from './worker-start-delivery-state'
 
 export type WorkerTurnFailure = { from: string; turnKey: string; requestError: WorkerRequestError }
 export type TurnFailureSettlement = 'settled' | 'refused' | 'failed'
+type SettleDeps = Pick<StopDeps, 'notify' | 'isChatMailbox' | 'coordinatorApprovals'>
 const SUBJECT = 'Worker failed on an error'
 class NotSettled extends Error {}
+const erroredStop = (from: string, requestError: WorkerRequestError, settled?: 'failed') => ({
+  from,
+  reason: 'errored' as const,
+  lastOutput: undefined,
+  requestError,
+  ...(settled ? { settled } : {})
+})
 
 export function endsWorkerAttempt(error: Pick<WorkerRequestError, 'kind'>): boolean {
   return error.kind === PROVIDER_TURN_FAILURE_KIND
@@ -61,7 +70,7 @@ export async function settleCurrentChatWorkerTurn(
   db: OrchestrationDb,
   request: StructuredAgentSessionRequestFailure,
   failure: WorkerTurnFailure,
-  deps: WorkerTurnStopReportDeps,
+  deps: StopDeps,
   currentTarget: () => WorkerTurnStopDispatch | undefined,
   reportRest: (target: WorkerTurnStopDispatch) => void
 ): Promise<void> {
@@ -75,6 +84,9 @@ export async function settleCurrentChatWorkerTurn(
       deps.getDb() === db && !(record && clearedInto(record)) ? currentTarget() : undefined
     if (
       current &&
+      !(
+        current.kind === 'local' && isUndeliveredUnknownStructuredDispatch(db, current.dispatch.id)
+      ) &&
       (!endsWorkerAttempt(failure.requestError) ||
         settleFailedWorkerTurn(db, current, failure, deps) === 'refused')
     ) {
@@ -88,18 +100,13 @@ export async function settleRemoteChatWorkerTurnFailure(
   request: StructuredAgentSessionRequestFailure,
   remote: { target: WorkerTurnStopDispatch; worker: string },
   turnFailure: { turnKey: string; requestError: WorkerRequestError },
-  deps: WorkerTurnStopReportDeps,
+  deps: StopDeps,
   movedOn: () => boolean,
   retry?: QuotaRetry
 ): Promise<void> {
   const dispatchId = workerTurnStopDispatchId(remote.target)
   const quota = turnFailure.requestError.kind === 'usageLimitReached'
-  const rest = {
-    from: remote.worker,
-    reason: 'errored' as const,
-    lastOutput: undefined,
-    requestError: turnFailure.requestError
-  }
+  const rest = erroredStop(remote.worker, turnFailure.requestError)
   await settleCurrentChatWorkerTurn(
     db,
     request,
@@ -135,17 +142,11 @@ export function settleFailedWorkerTurn(
   db: OrchestrationDb,
   target: WorkerTurnStopDispatch,
   failure: WorkerTurnFailure,
-  deps: Pick<WorkerTurnStopReportDeps, 'notify' | 'isChatMailbox' | 'coordinatorApprovals'>
+  deps: SettleDeps
 ): TurnFailureSettlement {
   const dispatchId = workerTurnStopDispatchId(target)
   const id = turnFailureReportId(dispatchId, failure.turnKey)
-  const stop: WorkerTurnStop = {
-    from: failure.from,
-    reason: 'errored',
-    lastOutput: undefined,
-    requestError: failure.requestError,
-    settled: 'failed'
-  }
+  const stop: WorkerTurnStop = erroredStop(failure.from, failure.requestError, 'failed')
   try {
     const settled =
       target.kind === 'local'
@@ -161,12 +162,21 @@ export function settleFailedWorkerTurn(
   }
 }
 
+const turnFailPayload = (p: [string, string, WorkerTurnStop, string]) => ({
+  taskId: p[0],
+  dispatchId: p[1],
+  handle: p[2].from,
+  ...p[2].requestError?.facts,
+  outcome: 'failed' as const,
+  failedAt: p[3]
+})
+
 function settleLocalAttempt(
   db: OrchestrationDb,
   dispatchId: string,
   stop: WorkerTurnStop,
   id: string,
-  deps: Pick<WorkerTurnStopReportDeps, 'notify' | 'isChatMailbox' | 'coordinatorApprovals'>
+  deps: SettleDeps
 ): boolean {
   if (db.getMessageById(id)) {
     return true
@@ -175,6 +185,7 @@ function settleLocalAttempt(
   if (
     !dispatch ||
     (dispatch.status !== 'pending' && dispatch.status !== 'dispatched') ||
+    isUndeliveredUnknownStructuredDispatch(db, dispatchId) ||
     db.isWorkerStopRequested(dispatchId) ||
     db.hasOpenHelperDispatch(dispatchId)
   ) {
@@ -211,14 +222,7 @@ function settleLocalAttempt(
             coordinatorApprovals: deps.coordinatorApprovals?.() === true
           })
         }),
-        payload: {
-          taskId: dispatch.task_id,
-          dispatchId,
-          handle: stop.from,
-          ...stop.requestError?.facts,
-          outcome: 'failed',
-          failedAt
-        }
+        payload: turnFailPayload([dispatch.task_id, dispatchId, stop, failedAt])
       },
       (handle, type) => woken.push([handle, type])
     )
@@ -295,14 +299,9 @@ function relayRemoteAttempt(
       type: 'worker_done',
       priority: 'high',
       threadId: null,
-      payload: stringifyRedactedPayload({
-        taskId: attachment.task_id,
-        dispatchId,
-        handle: stop.from,
-        ...stop.requestError?.facts,
-        failedAt,
-        outcome: 'failed'
-      })
+      payload: stringifyRedactedPayload(
+        turnFailPayload([attachment.task_id, dispatchId, stop, failedAt])
+      )
     }),
     ...(attachment.protocol_version < ORCHESTRATION_FEDERATION_LIFECYCLE_SETTLEMENT_PROTOCOL_VERSION
       ? { settleRemoteOutcome: 'failed' as const }
