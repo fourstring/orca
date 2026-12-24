@@ -4,7 +4,7 @@ import {
   MAIN_WINDOW_KEY,
   workspaceIdentityOf
 } from '../../../shared/window-ownership/window-claims'
-import type { ExplicitOpenFileCommitResult } from '../../../shared/window-ownership/window-open-file'
+import { explicitOpenFileCommitResultSchema } from '../../../shared/window-ownership/window-open-file'
 import type { PublishedWorkspaceLayout } from '../../../shared/workspace-layout/published-layout/workspace-layout-published'
 import type { WorkspaceLayoutStreamFrame } from '../../../shared/workspace-layout/published-layout/workspace-layout-stream-frames'
 import type { RemoteLayoutUpstreamCallbacks } from './remote-server-layout-client'
@@ -201,6 +201,7 @@ function mountBackendWindowCore(h: ReturnType<typeof createColdPairedHarness>) {
     ]
   ])
   const host = installBackendWindowHost({
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: backend window calls use only the ownership, split and layout subscription ports provided here.
     runtime: {
       windowOwnership: h.ownership,
       splitWorkspaces: h.split,
@@ -695,17 +696,19 @@ it('resolves paired cross-workspace roots on demand when default catalog has pai
       ok: false,
       reason: 'owner_empty'
     })
-    const committedB = (await core.call({
-      call: 'commitExplicitOpenFile',
-      args: {
-        source: MAIN_SOURCE,
-        origin: originA,
-        display: displayB,
-        file: fileB,
-        target: { kind: 'window', windowKey: MAIN_WINDOW_KEY, ownerEmpty: true },
-        expectedTargetDoc: '1:1'
-      }
-    })) as ExplicitOpenFileCommitResult
+    const committedB = explicitOpenFileCommitResultSchema.parse(
+      await core.call({
+        call: 'commitExplicitOpenFile',
+        args: {
+          source: MAIN_SOURCE,
+          origin: originA,
+          display: displayB,
+          file: fileB,
+          target: { kind: 'window', windowKey: MAIN_WINDOW_KEY, ownerEmpty: true },
+          expectedTargetDoc: '1:1'
+        }
+      })
+    )
     expect(committedB.status).toBe('opened')
     if (committedB.status !== 'opened') {
       return
@@ -740,16 +743,18 @@ it('resolves paired cross-workspace roots on demand when default catalog has pai
     // 4. New window C: reuses single per-request lookup through new-window recheck, publishes and navigates.
     lookupCalls.length = 0
     h.mainFrames.length = 0
-    const committedC = (await core.call({
-      call: 'commitExplicitOpenFile',
-      args: {
-        source: MAIN_SOURCE,
-        origin: originA,
-        display: displayC,
-        file: fileC,
-        target: { kind: 'new-window' }
-      }
-    })) as ExplicitOpenFileCommitResult
+    const committedC = explicitOpenFileCommitResultSchema.parse(
+      await core.call({
+        call: 'commitExplicitOpenFile',
+        args: {
+          source: MAIN_SOURCE,
+          origin: originA,
+          display: displayC,
+          file: fileC,
+          target: { kind: 'new-window' }
+        }
+      })
+    )
     expect(committedC.status).toBe('opened')
     if (committedC.status !== 'opened') {
       return

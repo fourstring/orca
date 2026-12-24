@@ -45,6 +45,22 @@ class FakeWebContents extends EventEmitter {
   send = (channel: string, payload: unknown): void => {
     this.sent.push({ channel, payload })
   }
+  releaseAt(index: number) {
+    const releases = this.sent.filter((message) => message.channel === 'ownership:release')
+    const payload = releases.at(index)?.payload
+    if (
+      !payload ||
+      typeof payload !== 'object' ||
+      !('transferId' in payload) ||
+      typeof payload.transferId !== 'string'
+    ) {
+      throw new Error('Expected a release with a transfer ID')
+    }
+    return {
+      transferId: payload.transferId,
+      windowClose: 'windowClose' in payload ? payload.windowClose : undefined
+    }
+  }
 }
 
 class FakeWindow extends EventEmitter {
@@ -413,8 +429,7 @@ describe('createDesktopWindowHost without OrcaRuntimeService', () => {
 
       // First closeWindow is vetoed by renderer (isolated draft present).
       host.windows.closeWindow('win-iso')
-      const req1 = secWin.webContents.sent.find((msg) => msg.channel === 'ownership:release')!
-        .payload as { transferId: string; windowClose?: string }
+      const req1 = secWin.webContents.releaseAt(0)
       expect(req1.windowClose).toBe('check-unclaimed')
       const onReleased = [...(harness.ipcListeners.get('ownership:released') ?? [])][0]!
       onReleased(asIpcEvent(secWin.webContents), {
@@ -427,8 +442,7 @@ describe('createDesktopWindowHost without OrcaRuntimeService', () => {
 
       // Second closeWindow succeeds once isolated drafts are cleared.
       host.windows.closeWindow('win-iso')
-      const req2 = secWin.webContents.sent.findLast((msg) => msg.channel === 'ownership:release')!
-        .payload as { transferId: string; windowClose?: string }
+      const req2 = secWin.webContents.releaseAt(-1)
       expect(req2.transferId).not.toBe(req1.transferId)
       onReleased(asIpcEvent(secWin.webContents), {
         transferId: req2.transferId,
@@ -493,8 +507,7 @@ describe('createDesktopWindowHost without OrcaRuntimeService', () => {
       guardListener(asIpcEvent(secWin.webContents))
 
       host.windows.closeWindow('win-regain')
-      const req = secWin.webContents.sent.find((m) => m.channel === 'ownership:release')!
-        .payload as { transferId: string }
+      const req = secWin.webContents.releaseAt(0)
       // Window regains a claim while check-unclaimed is still in flight.
       hasClaims = true
       const onReleased = [...(harness.ipcListeners.get('ownership:released') ?? [])][0]!

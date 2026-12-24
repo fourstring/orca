@@ -260,8 +260,8 @@ async function startDownstreamWslHost(
 ) {
   const includeIncarnationGuard = options.includeIncarnationGuard !== false
   const runtime = new OrcaRuntimeService()
-  const statusCalls: number[] = []
-  const listCalls: number[] = []
+  const statusCalls: string[] = []
+  const listCalls: string[] = []
   const agentStatusCalls: { terminal: string; expectedIncarnationId?: string }[] = []
   const terminalSends: RecordedTerminalSend[] = []
   const githubDetailsCalls: string[] = []
@@ -277,7 +277,7 @@ async function startDownstreamWslHost(
         share: 'not-shared',
         params: null,
         handler: () => {
-          statusCalls.push(Date.now())
+          statusCalls.push(label)
           const status = runtime.getStatus()
           const rawCapabilities = status.capabilities ?? []
           const capabilities = includeIncarnationGuard
@@ -308,7 +308,7 @@ async function startDownstreamWslHost(
         share: 'not-shared',
         params: null,
         handler: () => {
-          listCalls.push(Date.now())
+          listCalls.push(label)
           return {
             terminals: [
               {

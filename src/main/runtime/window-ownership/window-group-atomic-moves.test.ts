@@ -10,7 +10,7 @@ import type { WorkspaceLayout } from '../../../shared/workspace-layout/workspace
 import { WindowOwnershipService } from './window-ownership'
 import { resolveDraftTransferDestination } from './window-draft-handoff-resolve'
 import type { GroupLayoutCommand } from './window-group-commit'
-import type { WindowOwnershipPorts } from './window-ownership-ports'
+import { createNoopWindowOwnershipPorts } from './window-ownership-validation'
 import { WindowOwnershipState } from './window-ownership-state'
 
 const HOST = LOCAL_EXECUTION_HOST_ID
@@ -207,9 +207,8 @@ describe('atomic multi-view moves & split-owner veto (WP3D r1 Items 5 & 9)', () 
       }
     ])
     state.appliedGroups = new Map([[WS_ID, new Map([['g-2', 'win-b']])]])
-    const ports = {
-      windows: { isLive: () => true }
-    } as unknown as WindowOwnershipPorts
+    const ports = createNoopWindowOwnershipPorts()
+    ports.windows.isLive = () => true
 
     const result = resolveDraftTransferDestination({
       entry: {

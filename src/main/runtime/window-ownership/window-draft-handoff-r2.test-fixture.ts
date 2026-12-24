@@ -1,4 +1,5 @@
 import type { RuntimeHostStatusSnapshot } from '../../../shared/remote-runtime/host-status/runtime-host-status'
+import type { RuntimeCapability } from '../../../shared/remote-runtime/protocol/protocol-version'
 import {
   LAYOUT_EMPTY_GROUPS_CAPABILITY,
   LAYOUT_INTENTS_RUNTIME_CAPABILITY,
@@ -19,7 +20,10 @@ import {
 import { workspaceLayoutModelFromPublished } from '../../../shared/workspace-layout/published-layout/workspace-layout-from-published'
 import { applyLayoutCommand } from '../../../shared/workspace-layout/workspace-layout-commands'
 import { testContext } from '../../../shared/workspace-layout/commands/workspace-layout-command.test-fixture'
-import type { LayoutCommand } from '../../../shared/workspace-layout/workspace-layout-command-types'
+import type {
+  LayoutApplyReply,
+  LayoutCommand
+} from '../../../shared/workspace-layout/workspace-layout-command-types'
 
 export const ENV = 'env-r2-handoff'
 export const REMOTE_HOST = toRuntimeExecutionHostId(ENV)
@@ -98,7 +102,7 @@ export function makeStatus(opts?: {
   readonly transport?: RuntimeHostStatusSnapshot['transport']
   readonly emptyGroups?: boolean
 }): RuntimeHostStatusSnapshot {
-  const capabilities = [
+  const capabilities: RuntimeCapability[] = [
     LAYOUT_INTENTS_RUNTIME_CAPABILITY,
     LAYOUT_REMOTE_CLIENT_CAPABILITY,
     ...(opts?.currentLayout
@@ -109,11 +113,20 @@ export function makeStatus(opts?: {
   return {
     environmentId: ENV,
     pairingRevision: opts?.pairingRevision ?? 1,
-    retired: false,
+    sequence: 1,
+    checkedAt: 1,
     verification: 'verified',
     transport: opts?.transport ?? 'ready',
-    status: { runtimeId: opts?.runtimeId ?? 'rt-1', capabilities }
-  } as unknown as RuntimeHostStatusSnapshot
+    status: {
+      runtimeId: opts?.runtimeId ?? 'rt-1',
+      capabilities,
+      rendererGraphEpoch: 1,
+      graphStatus: 'ready',
+      authoritativeWindowId: null,
+      liveTabCount: 0,
+      liveLeafCount: 0
+    }
+  }
 }
 
 export function remoteFoldScenario() {
@@ -139,7 +152,7 @@ export function remoteFoldScenario() {
     onApply: async (
       command: LayoutCommand,
       { emit }: { emit: (frame: WorkspaceLayoutStreamFrame) => void }
-    ) => {
+    ): Promise<LayoutApplyReply> => {
       const applied = applyLayoutCommand(server, command, testContext())
       if (!applied.ok) {
         return applied

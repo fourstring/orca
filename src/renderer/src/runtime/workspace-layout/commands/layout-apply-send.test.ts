@@ -41,8 +41,7 @@ describe('a drawn layout change waiting on main', () => {
   // Main can be minutes behind on queued commands; its older frames must not drop the drawn tab meanwhile.
   it('stays held until main replies, however long that takes', async () => {
     const state = { repos: [], worktreesByRepo: {}, detectedWorktreesByRepo: {} }
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: a local workspace needs no route state.
-    recordLayoutApply(state as never, 'wt-1', {
+    recordLayoutApply(state, 'wt-1', {
       type: 'closeTabs',
       tabIds: ['tab-1']
     })
@@ -159,7 +158,11 @@ describe('paired split-ownership commands routed via desktop main', () => {
     vi.spyOn(runtimeRpcCall, 'callRuntimeRpc').mockImplementation(
       async (target, method, params) => {
         calls.push({ target, method, params })
-        return replies.shift() as never
+        const reply = replies.shift()
+        if (!reply) {
+          throw new Error('Unexpected extra layout request')
+        }
+        return reply
       }
     )
 

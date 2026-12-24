@@ -4,6 +4,7 @@ import {
   toRuntimeExecutionHostId
 } from '../../../shared/execution-host/execution-host'
 import type { RuntimeHostStatusSnapshot } from '../../../shared/remote-runtime/host-status/runtime-host-status'
+import { LayoutApplyParams } from '../../../shared/rpc-contract/workspace-layout/workspace-layout-params'
 import {
   MAIN_WINDOW_KEY,
   workspaceIdentityOf
@@ -175,6 +176,56 @@ function makeTwoGroupModel(): WorkspaceLayoutModel {
   }
 }
 
+function createWireLayoutServer(subId: string, epoch: string, mintId: string, now: number) {
+  let model = makeTwoGroupModel()
+  let seq = 1
+  const emit = (upstream: RemoteLayoutUpstreamCallbacks) =>
+    upstream.onResponse({
+      id: subId,
+      ok: true,
+      result: {
+        type: 'snapshot',
+        epoch,
+        seq,
+        workspaces: [{ key: WS_KEY, layout: publishWorkspace(model.workspaces[WS_KEY]!) }]
+      },
+      _meta: { runtimeId: 'rt-1' }
+    })
+  const apply = (
+    command: LayoutCommand,
+    upstream: RemoteLayoutUpstreamCallbacks
+  ): LayoutApplyReply => {
+    // Validate wire params as a real paired server's layout.apply RPC does.
+    const parsed = LayoutApplyParams.parse({ command })
+    if (parsed.command.type === 'renameTabs') {
+      throw new Error('Unexpected renameTabs command in single-workspace moveTabs test')
+    }
+    const outcome = applyLayoutCommand(model, parsed.command, {
+      mintId: () => mintId,
+      mintLeafId: () => TERM_LEAF,
+      now: () => now
+    })
+    if (!outcome.ok) {
+      return { ok: false, code: outcome.code }
+    }
+    model = outcome.model
+    seq += 1
+    emit(upstream)
+    return { ok: true, result: outcome.result, frameSeq: seq }
+  }
+  return {
+    getModel: () => model,
+    getSeq: () => seq,
+    emit,
+    apply,
+    setModelAndPush: (next: WorkspaceLayoutModel, upstream: RemoteLayoutUpstreamCallbacks) => {
+      model = next
+      seq += 1
+      emit(upstream)
+    }
+  }
+}
+
 async function setupPairedSession(options?: {
   readonly capabilities?: readonly string[]
   readonly interceptApply?: (
@@ -182,8 +233,7 @@ async function setupPairedSession(options?: {
     runServer: () => LayoutApplyReply
   ) => Promise<LayoutApplyReply | null>
 }) {
-  let model = makeTwoGroupModel()
-  let seq = 1
+  const server = createWireLayoutServer('sub-1', 'ep-1', 'g-minted', 100)
   let transportState: RuntimeHostStatusSnapshot['transport'] = 'ready'
   const capabilities = options?.capabilities ?? [
     'layout.intents.v1',
@@ -192,37 +242,7 @@ async function setupPairedSession(options?: {
   ]
   const sent: { command: LayoutCommand; durable: boolean }[] = []
   let upstream!: RemoteLayoutUpstreamCallbacks
-
-  const emitLayout = () => {
-    upstream.onResponse({
-      id: 'sub-1',
-      ok: true,
-      result: {
-        type: 'snapshot',
-        epoch: 'ep-1',
-        seq,
-        workspaces: [{ key: WS_KEY, layout: publishWorkspace(model.workspaces[WS_KEY]!) }]
-      },
-      _meta: { runtimeId: 'rt-1' }
-    })
-  }
-
-  const runServer = (command: LayoutCommand): LayoutApplyReply => {
-    // Validate wire params as a real paired server's layout.apply RPC does.
-    const parsed = layoutApplyMethod.params!.parse({ command }) as { command: LayoutCommand }
-    const outcome = applyLayoutCommand(model, parsed.command, {
-      mintId: () => 'g-minted',
-      mintLeafId: () => TERM_LEAF,
-      now: () => 100
-    })
-    if (!outcome.ok) {
-      return { ok: false, code: outcome.code }
-    }
-    model = outcome.model
-    seq += 1
-    emitLayout()
-    return { ok: true, result: outcome.result, frameSeq: seq }
-  }
+  const runServer = (command: LayoutCommand) => server.apply(command, upstream)
 
   const transport: RemoteServerLayoutTransport = {
     getInitialStatuses: () => [makeStatus(capabilities, transportState)],
@@ -251,19 +271,15 @@ async function setupPairedSession(options?: {
   })
   session.ensureUpstream()
   await Promise.resolve()
-  emitLayout()
+  server.emit(upstream)
 
   return {
     session,
     transport,
     sent,
-    getModel: () => model,
-    getSeq: () => seq,
-    setModelAndPush: (next: WorkspaceLayoutModel) => {
-      model = next
-      seq += 1
-      emitLayout()
-    },
+    getModel: server.getModel,
+    getSeq: server.getSeq,
+    setModelAndPush: (next: WorkspaceLayoutModel) => server.setModelAndPush(next, upstream),
     setDisconnected: () => {
       transportState = 'disconnected'
     },
@@ -698,8 +714,7 @@ describe('atomic moveTabs RPC, capability negotiation, ID mapping, and lost-repl
 
   it('runs real WindowOwnershipService pop-out fold+split end-to-end on paired server and refuses without downgrade when capability is absent', async () => {
     const runPopOut = async (capabilities: readonly string[]) => {
-      let model = makeTwoGroupModel()
-      let seq = 1
+      const server = createWireLayoutServer('sub-e2e', 'ep-e2e', 'g-unused', 200)
       const applied: { command: LayoutCommand; durable: boolean }[] = []
       let upstream!: RemoteLayoutUpstreamCallbacks
       const liveWindows = new Set<string>([MAIN_WINDOW_KEY])
@@ -753,18 +768,6 @@ describe('atomic moveTabs RPC, capability negotiation, ID mapping, and lost-repl
           getMainActiveRepoId: () => null
         }
       })
-      const push = () =>
-        upstream.onResponse({
-          id: 'sub-e2e',
-          ok: true,
-          result: {
-            type: 'snapshot',
-            epoch: 'ep-e2e',
-            seq,
-            workspaces: [{ key: WS_KEY, layout: publishWorkspace(model.workspaces[WS_KEY]!) }]
-          },
-          _meta: { runtimeId: 'rt-1' }
-        })
       const detach = manager.attachTransport({
         getInitialStatuses: () => [makeStatus(capabilities)],
         getStatus: () => makeStatus(capabilities),
@@ -775,19 +778,7 @@ describe('atomic moveTabs RPC, capability negotiation, ID mapping, and lost-repl
         },
         applyLayout: async (_env, command, opts) => {
           applied.push({ command, durable: opts?.durable === true })
-          const parsed = layoutApplyMethod.params!.parse({ command }) as { command: LayoutCommand }
-          const outcome = applyLayoutCommand(model, parsed.command, {
-            mintId: () => 'g-unused',
-            mintLeafId: () => TERM_LEAF,
-            now: () => 200
-          })
-          if (!outcome.ok) {
-            return { ok: false, code: outcome.code }
-          }
-          model = outcome.model
-          seq += 1
-          push()
-          return { ok: true, result: outcome.result, frameSeq: seq }
+          return server.apply(command, upstream)
         }
       })
       const sub = manager.subscribeForWindow({
@@ -796,7 +787,7 @@ describe('atomic moveTabs RPC, capability negotiation, ID mapping, and lost-repl
         windowKey: MAIN_WINDOW_KEY,
         emit: () => {}
       })
-      push()
+      server.emit(upstream)
       try {
         const moved = await ownership.groups.moveTabs(
           {
@@ -807,7 +798,7 @@ describe('atomic moveTabs RPC, capability negotiation, ID mapping, and lost-repl
           },
           { cause: 'user' }
         )
-        return { moved, applied, model, ownership }
+        return { moved, applied, model: server.getModel(), ownership }
       } finally {
         sub.unsubscribe()
         detach()

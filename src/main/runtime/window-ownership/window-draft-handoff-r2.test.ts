@@ -14,6 +14,7 @@ import type { LayoutCommand } from '../../../shared/workspace-layout/workspace-l
 import type { WorkspaceLayoutStreamFrame } from '../../../shared/workspace-layout/published-layout/workspace-layout-stream-frames'
 import { pureClientDraftTabKey } from '../../../shared/workspace-session/pure-client-desktop-overlay'
 import { RemoteServerLayoutManager } from '../workspace-layout/remote-server-layout-client'
+import type { WorkspaceLayoutStream } from '../terminal/surface/workspace-layout-stream'
 import { applyRemoteDesktopOverlayPatch } from '../workspace-layout/remote-server-overlay-drafts'
 import type { RemoteServerLayoutTransport } from '../workspace-layout/remote-server-layout-types'
 import { createBackendDraftHandoffBridge } from '../../window/ownership/desktop-window-ownership-draft-ipc'
@@ -41,7 +42,7 @@ function createRemoteReconnectHarness(opts?: {
       closeStream: () => void
       setStatus: (s: RuntimeHostStatusSnapshot) => void
     }
-  ) => Promise<unknown>
+  ) => ReturnType<RemoteServerLayoutTransport['applyLayout']>
   readonly onSubscribe?: (count: number) => void
 }) {
   let currentStatus = makeStatus({ currentLayout: opts?.currentLayout })
@@ -89,14 +90,14 @@ function createRemoteReconnectHarness(opts?: {
     applyLayout: async (_envId, command) => {
       applyCalls += 1
       if (opts?.onApply) {
-        return (await opts.onApply(command, {
+        return opts.onApply(command, {
           emit: (f) => streams.at(-1)?.emit(f),
           closeStream: () => streams.at(-1)?.close(),
           setStatus: (s) => {
             currentStatus = s
             statusListeners.forEach((fn) => fn(s))
           }
-        })) as never
+        })
       }
       return { ok: true, result: {} }
     }
@@ -162,12 +163,17 @@ function createRemoteReconnectHarness(opts?: {
 
   manager = new RemoteServerLayoutManager((w, ws) => service.shareOf(w, ws))
   const detach = manager.attachTransport(transport)
+  const localStream: Pick<
+    WorkspaceLayoutStream,
+    'setWindowHandoffDraftsReader' | 'noteWindowHandoffDraftAdopted'
+  > = {
+    setWindowHandoffDraftsReader: () => {},
+    noteWindowHandoffDraftAdopted: () => {}
+  }
   const editorDraftsPort = wireRuntimeDraftHandoff(
     { windowOwnership: service, remoteServerLayouts: manager },
-    {
-      setWindowHandoffDraftsReader: () => {},
-      noteWindowHandoffDraftAdopted: () => {}
-    } as never,
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: Only these local stream hooks are wired here. Remote frames use the real layout manager.
+    localStream as WorkspaceLayoutStream,
     { getWorkspaceSession: () => undefined }
   )
   service.setPorts({

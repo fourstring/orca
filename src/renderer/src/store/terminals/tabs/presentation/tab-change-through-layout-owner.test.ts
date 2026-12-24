@@ -9,6 +9,7 @@ import {
 import { layoutApplyTestTransport } from '@/runtime/workspace-layout/testing/layout-apply-test-transport.test-fixture'
 import { isDrawnTabHeld } from '@/runtime/workspace-layout/intents/layout-owner-drawn-tab-holds'
 import { provideServerLayoutApplyRoutes } from '@/runtime/workspace-layout/server/server-layout-apply-routes'
+import { retireEditorIntents } from '@/store/slices/editor/tabs/editor-preview-protection'
 import type { LayoutApplyReply } from '../../../../../../shared/workspace-layout/workspace-layout-command-types'
 
 const serverRpc = vi.hoisted(() => {
@@ -65,6 +66,7 @@ let unregisterServerRoute: (() => void) | undefined
 afterEach(() => {
   unregisterServerRoute?.()
   unregisterServerRoute = undefined
+  retireEditorIntents(new Set([REMOTE_WT]), new Set())
   main?.close()
   main = undefined
   for (const resolve of serverRpc.pending.splice(0)) {
@@ -270,6 +272,13 @@ it('server-routed preview pin waits for the server frame without local draw or h
     worktreeId === REMOTE_WT
       ? {
           environmentId: ENV_ID,
+          guardedPreview: true,
+          editorServer: {
+            environmentId: ENV_ID,
+            pairingRevision: 1,
+            runtimeId: 'rt-1',
+            epoch: 'ep-1'
+          },
           serverTabId: (desktopTabId) => desktopTabId,
           desktopTabId: (serverTabId) => serverTabId,
           redraw

@@ -4,22 +4,49 @@ import type { RuntimeRpcResponse } from '../../../../shared/remote-runtime/rpc/r
 import type { RuntimeStatus } from '../../../../shared/remote-runtime/session-graph/runtime-session-contracts'
 import type { RuntimeEnvironmentCall } from './runtime-environment-call'
 
-const state = vi.hoisted(() => ({
+type Send = { method: string; params: unknown }
+type PinnedSend = Send & { runtimeId: string }
+type RoutingState = {
+  environment: KnownRuntimeEnvironment
+  wokenEnvironment: KnownRuntimeEnvironment | null
+  wokenPairingRevision: number | null
+  sharedControlSupport: 'supported' | 'unsupported'
+  supportRuntimeId: string
+  socketRuntimeId: string
+  cachedSends: Send[]
+  sharedPinnedSends: PinnedSend[]
+  oneShotSends: PinnedSend[]
+}
+
+const state = vi.hoisted((): RoutingState => ({
   environment: {
     id: 'env-1',
     name: 'Remote Host',
     createdAt: 1,
+    updatedAt: 1,
+    lastUsedAt: null,
+    preferredEndpointId: 'primary',
+    endpoints: [
+      {
+        id: 'primary',
+        kind: 'websocket',
+        label: 'Remote Host',
+        endpoint: 'ws://remote-1',
+        deviceToken: 'tok-remote-1',
+        publicKeyB64: 'pk-remote-1'
+      }
+    ],
     pairingRevision: 5,
     runtimeId: 'rt-1'
-  } as KnownRuntimeEnvironment,
-  wokenEnvironment: null as KnownRuntimeEnvironment | null,
-  wokenPairingRevision: null as number | null,
-  sharedControlSupport: 'supported' as 'supported' | 'unsupported',
+  },
+  wokenEnvironment: null,
+  wokenPairingRevision: null,
+  sharedControlSupport: 'supported',
   supportRuntimeId: 'rt-1',
   socketRuntimeId: 'rt-1',
-  cachedSends: [] as { method: string; params: unknown }[],
-  sharedPinnedSends: [] as { method: string; params: unknown; runtimeId: string }[],
-  oneShotSends: [] as { method: string; params: unknown; runtimeId: string }[]
+  cachedSends: [],
+  sharedPinnedSends: [],
+  oneShotSends: []
 }))
 
 vi.mock('electron', () => ({ app: { getPath: () => '/data' } }))
@@ -119,8 +146,14 @@ vi.mock('../../../../shared/remote-runtime/requests/remote-runtime-request-socke
     onStatus?.({
       id: 'status.get',
       ok: true,
-      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: onStatus inspects only status.result.runtimeId.
-      result: { runtimeId: state.socketRuntimeId } as RuntimeStatus,
+      result: {
+        runtimeId: state.socketRuntimeId,
+        rendererGraphEpoch: 1,
+        graphStatus: 'ready',
+        authoritativeWindowId: null,
+        liveTabCount: 0,
+        liveLeafCount: 0
+      },
       _meta: { runtimeId: state.socketRuntimeId }
     })
     state.oneShotSends.push({ method, params, runtimeId: state.socketRuntimeId })
@@ -137,14 +170,7 @@ const { callPairedRuntimeEnvironment } = await import('./runtime-environment-tra
 const { prepareFencedRuntimeRequest } = await import('./runtime-environment-request-preparation')
 
 beforeEach(() => {
-  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: test environment record carries only fields read by routing and guards.
-  state.environment = {
-    id: 'env-1',
-    name: 'Remote Host',
-    createdAt: 1,
-    pairingRevision: 5,
-    runtimeId: 'rt-1'
-  } as KnownRuntimeEnvironment
+  state.environment = { ...state.environment, pairingRevision: 5, runtimeId: 'rt-1' }
   state.wokenEnvironment = null
   state.wokenPairingRevision = null
   state.sharedControlSupport = 'supported'
@@ -242,14 +268,7 @@ describe('runtime-pinned terminal.send transport routing', () => {
 
   it('refuses runtime-pinned calls when a recipe VM wake replaces pairing or runtime, while preserving unpinned wakes', async () => {
     state.wokenPairingRevision = 9
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: woken record carries only fields checked by revision guard.
-    state.wokenEnvironment = {
-      id: 'env-1',
-      name: 'Remote Host',
-      createdAt: 1,
-      pairingRevision: 9,
-      runtimeId: 'rt-2'
-    } as KnownRuntimeEnvironment
+    state.wokenEnvironment = { ...state.environment, pairingRevision: 9, runtimeId: 'rt-2' }
 
     const pinnedPrepared = await prepareFencedRuntimeRequest(
       '/data',

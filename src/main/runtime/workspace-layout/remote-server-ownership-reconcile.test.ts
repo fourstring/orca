@@ -32,14 +32,20 @@ function makeStatus(
   return {
     environmentId: ENV,
     pairingRevision: 1,
-    retired: false,
+    sequence: 1,
+    checkedAt: 1,
     verification: 'verified',
     transport,
     status: {
       runtimeId: 'rt-1',
+      rendererGraphEpoch: 0,
+      graphStatus: 'ready',
+      authoritativeWindowId: null,
+      liveTabCount: 0,
+      liveLeafCount: 0,
       capabilities: [LAYOUT_INTENTS_RUNTIME_CAPABILITY, LAYOUT_REMOTE_CLIENT_CAPABILITY]
     }
-  } as unknown as RuntimeHostStatusSnapshot
+  }
 }
 
 function makeLayout(g1Tabs: string[], g2Tabs: string[]): PublishedWorkspaceLayout {
