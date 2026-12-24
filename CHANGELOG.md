@@ -2,6 +2,13 @@
 
 All notable changes to this custom build of Orca (`fourstring/orca`) are documented in this file.
 
+## [1.4.314-custom.0.9.2] - 2026-12-24
+
+### Bug Fixes
+
+- **Remote Multi-Window File Open** — Fix a startup host-catalog fence race where concurrent `fetchReposForAllHosts` and `fetchRuntimeEnvironmentRepos` (and `project-groups` / `folder-workspaces` refreshes) on paired remote servers could drop `onHostLoaded` and mark `startupWorktreeRefreshCompleted` before remote `worktree.detectedList` returned, causing "Open in New Window" on remote Git repos to fail immediately with an "unconfirmed" warning.
+- **Remote Discovery & Window Focus** — Extend startup workspace discovery and targeted kickstart to remote Folder-kind repos and Folder Workspaces (including local-twin host disambiguation), classify transient cold-start owner-not-ready load errors as retryable loading states, unthrottle hidden newly created windows during explicit navigation, and raise/focus newly opened target windows to the foreground on Windows, Linux, and macOS.
+
 ## [1.4.314-custom.0.9.1] - 2026-12-24
 
 ### Features
