@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { IpcMainInvokeEvent } from 'electron'
 import { BACKEND_WINDOW_HOST_CORE_CHANNEL } from '../../../shared/backend/backend-window-host-contract'
 import { workspaceIdentityOf } from '../../../shared/window-ownership/window-claims'
-import type {
-  ExplicitOpenFileCommitResult,
-  ExplicitOpenFileResult
+import {
+  explicitOpenFileCommitResultSchema,
+  explicitOpenFileResultSchema,
+  type ExplicitOpenFileCommitResult
 } from '../../../shared/window-ownership/window-open-file'
 import {
   asLoaded,
@@ -313,6 +314,7 @@ describe('WP5 explicit file-open remote subscription and backend cancellation', 
       layout: { ...ports.layout, ...split.layoutPort() }
     })
     const coreIpcHost = createBackendCoreIpcHost()
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: installBackendWindowHost only reads these ownership, split and layout readiness ports.
     const runtime = {
       windowOwnership: world.service,
       splitWorkspaces: split,
@@ -457,10 +459,7 @@ describe('WP5 explicit file-open remote subscription and backend cancellation', 
       ...bridge
     }
     const broker = new WindowRequestBroker(core, (key) => documents.get(key)?.document)
-    const handlers = new Map<
-      string,
-      (event: IpcMainInvokeEvent, raw: unknown) => Promise<unknown>
-    >()
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, raw: unknown) => unknown>()
     const { senderOf, eventFor } = createTestInvokeEventMapper()
     registerDesktopExplicitOpenFileIpc({
       core,
@@ -474,18 +473,12 @@ describe('WP5 explicit file-open remote subscription and backend cancellation', 
           focusedWindows.push(key)
         }
       },
-      bindHandler: (channel, handler) => {
-        handlers.set(
-          channel,
-          handler as (event: IpcMainInvokeEvent, raw: unknown) => Promise<unknown>
-        )
-      }
+      bindHandler: (channel, handler) => handlers.set(channel, handler)
     })
-    const openFile = (doc: RequestDocument, raw: unknown) =>
-      handlers.get('ownership:openFileInWindow')!(
-        eventFor(doc),
-        raw
-      ) as Promise<ExplicitOpenFileResult>
+    const openFile = async (doc: RequestDocument, raw: unknown) =>
+      explicitOpenFileResultSchema.parse(
+        await handlers.get('ownership:openFileInWindow')!(eventFor(doc), raw)
+      )
     const display = { hostId: 'local', workspaceKey: WS } as const
     const origin = { display, sourceTabId: world.a }
 
@@ -640,7 +633,7 @@ describe('WP5 explicit file-open remote subscription and backend cancellation', 
       },
       new AbortController().signal
     )
-    const conflictPayload = inspectConflict as ExplicitOpenFileCommitResult
+    const conflictPayload = explicitOpenFileCommitResultSchema.parse(inspectConflict)
     expect(conflictPayload.status).toBe('conflict')
     if (conflictPayload.status !== 'conflict') {
       return

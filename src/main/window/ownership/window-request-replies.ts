@@ -202,7 +202,8 @@ export function matchesReply(
       return expected === 'recorded' && result.stage === 'submitted'
     case 'notExecuted':
       return true
-    default:
+    case 'selection':
+    case 'targets':
       return result.status === expected
   }
 }

@@ -239,10 +239,12 @@ export function useTerminalPaneContextMenu({
     },
     [open, setOpen]
   )
+  if (!open && fileLink !== null) {
+    setFileLink(null)
+  }
   useEffect(() => {
     if (!open) {
       fileLinkGenerationRef.current += 1
-      setFileLink(null)
     }
   }, [open])
 

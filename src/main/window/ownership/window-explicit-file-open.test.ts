@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   isPathInsideWorkspaceRoot,
   type ExplicitOpenFileResource
@@ -270,8 +270,7 @@ describe('WP5 explicit file-open ownership invariants', () => {
       file,
       target: { kind: 'new-window' }
     })
-    // Wait a tick for new window creation + commit, then answer navigate on the new window.
-    await new Promise((r) => setTimeout(r, 10))
+    await vi.waitFor(() => expect(okEnv.openedWindows).toHaveLength(1))
     const newKey = okEnv.openedWindows[0]!
     const newDoc = okEnv.documents.get(newKey)!
     const nav = await newDoc.nextDelivery()

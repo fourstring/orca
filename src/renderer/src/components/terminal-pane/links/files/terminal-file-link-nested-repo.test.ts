@@ -194,11 +194,11 @@ it('asks an aged missing .git again only alongside a header re-check', async () 
   pathsExist.mockClear()
   // The header was found from the workspace root, so its re-hover leaves the `.git` answer as is.
   expect(await hover(provider, 1)).toHaveLength(1)
-  expect(pathsExist.mock.calls.flatMap(([paths]) => paths)).not.toContain(marker)
+  expect(pathsExist.mock.calls.flatMap(([paths]) => paths.map(normalize))).not.toContain(marker)
   pathsExist.mockClear()
   await hover(provider, 2)
   expect(pathsExist.mock.calls).toHaveLength(1)
-  expect(pathsExist.mock.calls[0][0]).toEqual(
+  expect(pathsExist.mock.calls[0][0].map(normalize)).toEqual(
     expect.arrayContaining([marker, join(app, 'src', 'missing.ts')])
   )
 })

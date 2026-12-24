@@ -129,7 +129,7 @@ function refusalToastMessage(reason: ExplicitOpenRefusalReason, t: Translate): s
     case 'host_outdated':
       return t(
         'tabWindow.hostOutdated',
-        'Update Orca on this workspace server to move its tabs between windows.'
+        'Update Orca on this workspace’s server to move its tabs between windows.'
       )
     case 'stale_layout':
     case 'layout_unavailable':
@@ -145,7 +145,15 @@ function refusalToastMessage(reason: ExplicitOpenRefusalReason, t: Translate): s
         'linkActions.openInWindow.conflictChanged',
         'Open tabs for this file changed. Please choose again.'
       )
-    default:
+    case 'ambiguous_group':
+    case 'ambiguous_tab':
+    case 'binding_changed':
+    case 'commit_failed':
+    case 'invalid_request':
+    case 'missing_tab':
+    case 'moved':
+    case 'timeout':
+    case 'unsupported':
       return t('linkActions.openInWindow.failed', 'Could not open file in the selected window.')
   }
 }

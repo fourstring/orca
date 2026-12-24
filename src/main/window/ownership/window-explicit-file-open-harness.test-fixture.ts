@@ -1,9 +1,10 @@
 import type { IpcMainInvokeEvent } from 'electron'
 import type { RuntimeHostStatusSnapshot } from '../../../shared/remote-runtime/host-status/runtime-host-status'
-import type {
-  ExplicitOpenFileCommitResult,
-  ExplicitOpenFileListResult,
-  ExplicitOpenFileResult
+import {
+  explicitOpenFileListResultSchema,
+  explicitOpenFileResultSchema,
+  type ExplicitOpenFileCommitResult,
+  type ExplicitOpenFileResult
 } from '../../../shared/window-ownership/window-open-file'
 import type {
   WindowDelivery,
@@ -75,7 +76,7 @@ export function createTestInvokeEventMapper() {
     eventFor: (doc: RequestDocument): IpcMainInvokeEvent => {
       const token = {}
       senderDocs.set(token, doc)
-      // oxlint-disable-next-line typescript/consistent-type-assertions -- minimal test event token
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: senderOf only uses the event as the identity key in senderDocs.
       return token as IpcMainInvokeEvent
     }
   }
@@ -125,7 +126,7 @@ export function bindExplicitOpenHarness(params: {
     ) => split.explicitOpen.waitForPublished(a, signal)
   }
   const broker = new WindowRequestBroker(core, (key) => documents.get(key)?.document)
-  const handlers = new Map<string, (event: IpcMainInvokeEvent, raw: unknown) => Promise<unknown>>()
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, raw: unknown) => unknown>()
   const { senderOf, eventFor } = createTestInvokeEventMapper()
   registerDesktopExplicitOpenFileIpc({
     core,
@@ -185,25 +186,18 @@ export function bindExplicitOpenHarness(params: {
         params.onFocusWindow?.(key)
       }
     },
-    bindHandler: (channel, handler) => {
-      handlers.set(
-        channel,
-        handler as (event: IpcMainInvokeEvent, raw: unknown) => Promise<unknown>
-      )
-    }
+    bindHandler: (channel, handler) => handlers.set(channel, handler)
   })
   return {
     broker,
-    listWindows: (doc: RequestDocument, raw: unknown) =>
-      handlers.get('ownership:listExplicitOpenFileWindows')!(
-        eventFor(doc),
-        raw
-      ) as Promise<ExplicitOpenFileListResult>,
-    openFile: (doc: RequestDocument, raw: unknown) =>
-      handlers.get('ownership:openFileInWindow')!(
-        eventFor(doc),
-        raw
-      ) as Promise<ExplicitOpenFileResult>,
+    listWindows: async (doc: RequestDocument, raw: unknown) =>
+      explicitOpenFileListResultSchema.parse(
+        await handlers.get('ownership:listExplicitOpenFileWindows')!(eventFor(doc), raw)
+      ),
+    openFile: async (doc: RequestDocument, raw: unknown) =>
+      explicitOpenFileResultSchema.parse(
+        await handlers.get('ownership:openFileInWindow')!(eventFor(doc), raw)
+      ),
     reply: (sender: RequestDocument, delivery: WindowDelivery, result: WindowReply['result']) =>
       broker.reply(sender, { v: 1, op: delivery.request.op, attempt: delivery.attempt, result })
   }

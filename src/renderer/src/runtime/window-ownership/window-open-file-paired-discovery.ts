@@ -4,21 +4,69 @@ import {
 } from '../../../../shared/execution-host/execution-host'
 import { isRuntimeHostContactRevoked } from '../../../../shared/remote-runtime/host-status/runtime-host-status'
 import { isFolderRepo } from '../../../../shared/repository/repo-kind'
-import { isFloatingWorkspaceId } from '../../../../shared/workspace/identity/floating-workspace-worktree'
-import { isPersonWorkspaceKey } from '../../../../shared/workspace/identity/person-workspace-key'
 import { parseWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
 import { isFolderWorkspaceInstanceId, splitWorktreeId } from '../../../../shared/worktree/id'
 import type { Tab } from '../../../../shared/workspace-layout/tab-groups/tab-types'
 import { getDeleteStateForWorktreeHost } from '@/components/sidebar/workspace-actions/deletion/worktree-delete-state-host-match'
+import { getFixedWorkspaceOperationRoute } from '@/lib/workspace/ownership/fixed-workspace-operation-route'
 import { findIndexedRepoOwnerForHost } from '@/lib/workspace/ownership/repo-owner-index'
 import { getKnownExecutionHostIdForWorktree } from '@/lib/workspace/ownership/worktree-runtime-owner'
+import { workspaceOwnerKeys } from '@/lib/workspace/ownership/worktree-runtime-owner-state'
 import { isRemovedRuntimeEnvironmentId } from '@/store/host-catalog/removed-runtime-host-rows'
+import { useAppStore } from '@/store/index'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import { getAuthoritativelyRemovedWorktreeIds } from '@/store/slices/worktrees/listing/authoritative-worktree-removal-memory'
 import { findKnownWorktreeById } from '@/store/slices/worktrees/listing/detected-worktree-meta'
 import { worktreeCatalogConfirmsAbsence } from '@/store/slices/worktrees/listing/worktree-catalog-absence'
 import { worktreeCatalogVersionKey } from '@/store/slices/worktrees/listing/worktree-catalog-version-state'
 import type { AppState } from '@/store/types'
+import { subscribeAppStoreKeys } from '@/store/use-app-store-keys'
+
+const discoveryExtraKeys = [
+  'startupWorktreeRefreshCompleted',
+  'runtimeStatusByEnvironmentId',
+  'deleteStateByWorktreeId',
+  'worktreeCatalogAuthorityByRepoHost',
+  'repoCatalogByHost',
+  'sshConnectionStates'
+] as const
+
+type OpenFileWatchPhase = 'view' | 'active' | 'discovery'
+
+export function subscribeOpenFileState(
+  listener: (state: AppState) => void,
+  phase: OpenFileWatchPhase
+): () => void {
+  const notify = (): void => listener(useAppStore.getState())
+  if (phase === 'view') {
+    return subscribeAppStoreKeys(['unifiedTabsByWorktree', 'openFiles'], notify)
+  }
+  if (phase === 'active') {
+    return subscribeAppStoreKeys(
+      [
+        'unifiedTabsByWorktree',
+        'openFiles',
+        ...workspaceOwnerKeys,
+        'activeView',
+        'activeGroupIdByWorktree',
+        'groupsByWorktree'
+      ],
+      notify
+    )
+  }
+  return subscribeAppStoreKeys(
+    [
+      'unifiedTabsByWorktree',
+      'openFiles',
+      ...workspaceOwnerKeys,
+      'activeView',
+      'activeGroupIdByWorktree',
+      'groupsByWorktree',
+      ...discoveryExtraKeys
+    ],
+    notify
+  )
+}
 
 export type PairedDisplayTarget = {
   readonly hostId: ExecutionHostId
@@ -105,8 +153,7 @@ export function shouldWaitForPairedGitWorktree(
     parsedHost?.kind !== 'runtime' ||
     !parsedWorktree?.repoId ||
     !parsedWorktree.worktreePath ||
-    isFloatingWorkspaceId(workspaceKey) ||
-    isPersonWorkspaceKey(workspaceKey) ||
+    getFixedWorkspaceOperationRoute(workspaceKey) !== null ||
     parseWorkspaceKey(workspaceKey)?.type === 'folder' ||
     isFolderWorkspaceInstanceId(workspaceKey) ||
     findKnownWorktreeById(state, workspaceKey, hostId) ||

@@ -161,7 +161,7 @@ export function LinkActionDropdownWindowTargets({
     return (
       <DropdownMenuItem
         disabled
-        className="max-w-64 whitespace-normal text-xs text-muted-foreground"
+        className="max-w-64 whitespace-normal"
         data-open-in-window-refusal={menuState.reason}
       >
         <AppWindow className="size-3.5 shrink-0" />

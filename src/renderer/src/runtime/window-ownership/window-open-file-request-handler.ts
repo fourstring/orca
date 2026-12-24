@@ -25,6 +25,7 @@ import {
   resolveNavigateFailureReason,
   resolvePlacementSelection,
   shouldWaitForPairedGitWorktree,
+  subscribeOpenFileState,
   workspaceMatchesHost,
   type MatchedOpenFileView
 } from './window-open-file-paired-discovery'
@@ -37,7 +38,7 @@ type WaitResult<T> =
 
 export type WindowOpenFileHandlerDeps = {
   readonly getState: () => AppState
-  readonly subscribe: (listener: (state: AppState) => void) => () => void
+  readonly subscribe: typeof subscribeOpenFileState
   readonly activateWorkspace: (workspaceKey: string, hostId: OpenFileDisplay['hostId']) => void
   readonly scheduleReveal: typeof scheduleEditorLineReveal
   readonly flashTab: (tabId: string) => void
@@ -65,7 +66,7 @@ export function createWindowOpenFileRequestHandler(
 ): (delivery: OpenFileDelivery) => Promise<WindowReply['result']> {
   const deps: WindowOpenFileHandlerDeps = {
     getState: () => useAppStore.getState(),
-    subscribe: (listener) => useAppStore.subscribe(listener),
+    subscribe: subscribeOpenFileState,
     activateWorkspace: (id, executionHostId) =>
       void activateAndRevealWorkspace(id, {
         providesInitialSurface: true,
@@ -86,7 +87,8 @@ export function createWindowOpenFileRequestHandler(
   const waitUntil = <T>(
     evaluate: (state: AppState) => WaitResult<T> | null,
     expiresAt: number,
-    generation: number
+    generation: number,
+    phase: 'view' | 'discovery' = 'view'
   ): Promise<WaitResult<T>> => {
     const remaining = expiresAt - deps.now()
     if (remaining <= 0) {
@@ -121,7 +123,7 @@ export function createWindowOpenFileRequestHandler(
           finish(next)
         }
       }
-      unsub = deps.subscribe((state) => runStep(state, false))
+      unsub = deps.subscribe((state) => runStep(state, false), phase)
       if (settled) {
         unsub()
         return
@@ -182,7 +184,8 @@ export function createWindowOpenFileRequestHandler(
               : { ok: false, reply: { status: 'notExecuted', reason: v.reason } }
         },
         expiresAt,
-        generation
+        generation,
+        'discovery'
       )
       if (!discoveryRes.ok) {
         return discoveryRes.reply
@@ -261,7 +264,7 @@ export function createWindowOpenFileRequestHandler(
         if (!stillValid()) {
           finish(failureReply())
         }
-      })
+      }, 'active')
       if (settled) {
         unsub()
         return

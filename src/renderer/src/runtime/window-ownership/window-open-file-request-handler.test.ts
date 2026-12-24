@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { workspaceIdentityOf } from '../../../../shared/window-ownership/window-claims'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { Repo } from '../../../../shared/repository/repo-types'
@@ -9,6 +9,7 @@ import type {
   Worktree
 } from '../../../../shared/worktree/types'
 import type { AppState } from '@/store/types'
+import { createTestStore } from '@/store/testing/app-store-test-fixture'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import type { PendingEditorReveal } from '@/store/slices/editor/types/pending-editor-reveal'
 import type { EditorActiveViewReadiness } from '@/components/editor/loading/editor-active-view-readiness'
@@ -38,38 +39,39 @@ function createFakeStore(initial: {
   const markdownModes: Record<string, string> = {}
   const openFileCalls: string[] = []
   const workspaceKey = initial.workspaceKey ?? initial.activeWorktreeId ?? ''
-  let state = {
+  let state: AppState = {
+    ...createTestStore().getState(),
     activeWorktreeId: initial.activeWorktreeId,
     activeWorkspaceExecutionHostId:
       initial.activeWorkspaceExecutionHostId === undefined
-        ? ('local' as ExecutionHostId | null)
+        ? 'local'
         : initial.activeWorkspaceExecutionHostId,
-    activeView: 'terminal' as AppState['activeView'],
+    activeView: 'terminal',
     workspaceSessionReady: initial.workspaceSessionReady ?? true,
     startupWorktreeRefreshCompleted: initial.startupWorktreeRefreshCompleted ?? true,
-    pendingEditorReveal: null as PendingEditorReveal | null,
-    activeGroupIdByWorktree: { [workspaceKey]: initial.activeGroupId } as Record<string, string>,
+    pendingEditorReveal: null,
+    activeGroupIdByWorktree: { [workspaceKey]: initial.activeGroupId },
     groupsByWorktree: {
       [workspaceKey]: initial.groups.map((g) => ({
         id: g.id,
+        worktreeId: workspaceKey,
         tabOrder: initial.tabs.filter((t) => t.groupId === g.id).map((t) => t.id),
         activeTabId: g.activeTabId
       }))
-    } as Record<string, { id: string; tabOrder: string[]; activeTabId: string | null }[]>,
-    unifiedTabsByWorktree: { [workspaceKey]: initial.tabs } as Record<string, Tab[]>,
+    },
+    unifiedTabsByWorktree: { [workspaceKey]: initial.tabs },
     openFiles: initial.openFiles,
-    repos: initial.repos ?? ([] as Repo[]),
-    worktreesByRepo: initial.worktreesByRepo ?? ({} as Record<string, Worktree[]>),
-    detectedWorktreesByRepo:
-      initial.detectedWorktreesByRepo ?? ({} as Record<string, DetectedWorktreeListResult>),
-    repoCatalogByHost: {} as AppState['repoCatalogByHost'],
-    worktreeCatalogAuthorityByRepoHost: {} as AppState['worktreeCatalogAuthorityByRepoHost'],
-    deleteStateByWorktreeId: {} as AppState['deleteStateByWorktreeId'],
+    repos: initial.repos ?? [],
+    worktreesByRepo: initial.worktreesByRepo ?? {},
+    detectedWorktreesByRepo: initial.detectedWorktreesByRepo ?? {},
+    repoCatalogByHost: {},
+    worktreeCatalogAuthorityByRepoHost: {},
+    deleteStateByWorktreeId: {},
     removedRuntimeEnvironmentIds: new Set<string>(),
     runtimeStatusByEnvironmentId: new Map(),
     folderWorkspaces: [],
     projectGroups: [],
-    floatingWorkspacePath: null as string | null,
+    floatingWorkspacePath: null,
     runtimeEnvironments: [],
     restoredRuntimeHostIdByWorkspaceSessionKey: {},
     focusGroup: (wt: string, groupId: string) => {
@@ -108,15 +110,16 @@ function createFakeStore(initial: {
     },
     openFile: (file: { filePath: string }) => {
       openFileCalls.push(file.filePath)
+      return file.filePath
     }
   }
   const emit = () => {
     for (const listener of listeners) {
-      listener(state as unknown as AppState)
+      listener(state)
     }
   }
   return {
-    getState: () => state as unknown as AppState,
+    getState: () => state,
     subscribe: (listener: (s: AppState) => void) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
@@ -162,6 +165,14 @@ const makeFile = (
 })
 
 describe('window-open-file-request-handler invariants', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_700_000_000_000 })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   it('answers placement live active group and replies navigated only after onApplied', async () => {
     const file = makeFile('f-1', '/repo/README.md', 'markdown')
     const tab1 = makeTab('t-1', 'g-1', 'f-1')
