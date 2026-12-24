@@ -19,6 +19,7 @@ import {
   workerStartEnteredDelivery
 } from '../../../../orchestration/workers/turn-stops/worker-start-delivery-state'
 import { checkWorkerMailbox } from './check-worker'
+import { CheckMailReconciliation } from './check-mail-reconciliation'
 import { selectBareRecipientOwner } from './recipient-owner-selection'
 import {
   assertDispatchMailboxDeliverable,
@@ -169,6 +170,7 @@ describe('undelivered start_unknown structured worker send, check, and brief inv
         makeRecord(w.sessionId)
       ])
     )
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: Mail routing only reads tab visibility and conversation records from this private-field host.
     setStructuredAgentSessionHost({
       getPersistedVisibleSessionTabIndex: () => ({
         present: true,
@@ -187,6 +189,7 @@ describe('undelivered start_unknown structured worker send, check, and brief inv
       }
     } as never)
 
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: The in-memory dispatch paths only need the DB, caller identity and mailbox operations supplied here.
     const runtime = {
       getOrchestrationDb: () => db!,
       getLiveTerminalPaneKey: (h: string) =>
@@ -309,22 +312,30 @@ describe('undelivered start_unknown structured worker send, check, and brief inv
       { terminal: undelivered.handle, all: true },
       { terminal: undelivered.handle, wait: true }
     ]) {
-      await expect(
-        checkWorkerMailbox({
-          params: checkParams as never,
-          runtime,
-          db,
-          handle: undelivered.handle,
-          paneKey: undelivered.paneKey,
-          typeFilter: undefined,
-          signal: undefined,
-          reconciliation: {} as never,
-          reader: undefined,
-          activeDispatch: activeRow,
-          remoteAttachment: undefined,
-          processIncarnation: () => undelivered.inc
-        })
-      ).rejects.toMatchObject({ code: 'dispatch_inactive' })
+      const reconciliation = new CheckMailReconciliation(runtime, db, {
+        kind: 'session',
+        sessionId: undelivered.sessionId
+      })
+      try {
+        await expect(
+          checkWorkerMailbox({
+            params: checkParams,
+            runtime,
+            db,
+            handle: undelivered.handle,
+            paneKey: undelivered.paneKey,
+            typeFilter: undefined,
+            signal: undefined,
+            reconciliation,
+            reader: undefined,
+            activeDispatch: activeRow,
+            remoteAttachment: undefined,
+            processIncarnation: () => undelivered.inc
+          })
+        ).rejects.toMatchObject({ code: 'dispatch_inactive' })
+      } finally {
+        reconciliation.dispose()
+      }
     }
     expect(() =>
       db!.getOrCreateMailboxDelivery({

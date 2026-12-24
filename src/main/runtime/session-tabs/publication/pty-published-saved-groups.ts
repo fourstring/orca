@@ -7,11 +7,7 @@ import type { RuntimeMobileSessionTabGroup } from '../../../../shared/remote-run
 import type { TabGroupLayoutNode } from '../../../../shared/workspace-layout/tab-groups/tab-types'
 import { loadWorkspaceLayoutWithoutReport } from '../../../../shared/workspace-layout/persistence/workspace-layout-load'
 import { nameBasedLoadContext } from '../../../../shared/workspace-layout/persistence/workspace-layout-minted-ids'
-import { groupsInLayoutOrder } from '../../../../shared/workspace-layout/old-client/old-client-group-order'
-import {
-  agentSessionRowId,
-  publishedTabOrderId
-} from '../../../../shared/workspace-layout/old-client/old-client-session-row-ids'
+import { agentSessionRowId } from '../../../../shared/agent-session/view/structured-agent-session-host-tab-id'
 import { collectTabGroupLayoutGroupIds } from '../../../../shared/workspace-layout/tab-groups/tab-group-moves'
 import { pruneGroupLayout } from '../../../../shared/workspace-session/workspace-session-terminal-tab-close'
 import { placeInMainGroups } from '../layout/main-session-tab-group-placement'
@@ -88,19 +84,29 @@ export function projectPublishedSavedGroups(
     return { groups: fallbackGroups, groupLayout: savedSession.tabGroupLayouts?.[worktreeId] }
   }
   const tabById = new Map(workspace.tabs.map((tab) => [tab.id, tab]))
-  const groups: RuntimeMobileSessionTabGroup[] = groupsInLayoutOrder(workspace).map((group) => {
+  const groupById = new Map(workspace.groups.map((group) => [group.id, group]))
+  const order = collectTabGroupLayoutGroupIds(workspace.groupLayout)
+  for (const group of workspace.groups) {
+    order.add(group.id)
+  }
+  const groups: RuntimeMobileSessionTabGroup[] = []
+  for (const groupId of order) {
+    const group = groupById.get(groupId)
+    if (!group) {
+      continue
+    }
     const seen = new Set<string>()
     const tabOrder: string[] = []
     for (const id of group.tabOrder) {
-      const layoutTab = tabById.get(id)
-      const published = layoutTab ? publishedTabOrderId(layoutTab) : id
+      const tab = tabById.get(id)
+      const published = tab?.kind === 'agent-session' ? agentSessionRowId(tab.entityId, id) : id
       if (!seen.has(published)) {
         seen.add(published)
         tabOrder.push(published)
       }
     }
-    return { id: group.id, activeTabId: null, tabOrder }
-  })
+    groups.push({ id: group.id, activeTabId: null, tabOrder })
+  }
   return { groups, groupLayout: workspace.groupLayout }
 }
 

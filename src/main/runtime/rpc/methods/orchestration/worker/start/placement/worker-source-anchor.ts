@@ -23,7 +23,7 @@ import {
   resolveSessionSourceAnchor,
   resolveTargetPartition,
   type LiveTerminalParent
-} from './worker-source-anchor-helpers'
+} from './worker-source-anchor-resolution'
 import {
   hostScopeMatchesEvidence,
   resolveRemintedTerminalParent,

@@ -711,7 +711,7 @@ describe('source-group anchor commit-time admission (Terminal + Chat queue + Cha
   })
 
   it('enforces partition/list display matching across local, ssh, and team:homes', () => {
-    const sshHost = 'ssh:remote-1' as ExecutionHostId
+    const sshHost: ExecutionHostId = 'ssh:remote-1'
     const sshSession = shuffledThreeGroupSession({ worktreeId: W1 })
     const sshLayout = loadWorkspaceLayoutWithoutReport(sshHost, sshSession, nameBasedLoadContext())
       .layout.workspaces[W1]

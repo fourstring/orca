@@ -6,6 +6,7 @@ import {
 } from '../../../../../shared/agent-session/identity/orca-session-address'
 import type { AgentSessionExecutionLocation } from '../../../../../shared/agent-session/lifecycle/agent-session-record'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../../shared/execution-host/execution-host'
+import { getDefaultWorkspaceSession } from '../../../../../shared/orca-profiles/constants'
 import { OrchestrationDb } from '../../db/orchestration-db'
 import '../../db/contract-constants'
 import '../../db/messages/mailbox-routing-page'
@@ -188,12 +189,8 @@ describe('pre-delivery publish-unknown structured worker vs delivered delayed co
     return { sessionId, handle, taskId: task.id, dispatchId }
   }
 
-  it('blocks false ready promotion, stop reports, direct mail, and unanchored passive restore for pre-delivery terminal_create start_unknown', () => {
-    db = new OrchestrationDb(':memory:')
-    const { sessionId, handle, taskId, dispatchId } = seedUnknownStructuredWorker(
-      WORKER_TAB_PUBLISH_UNKNOWN_STAGE
-    )
-    const record = {
+  function chatRecord(sessionId: string) {
+    return {
       sessionId,
       provider: 'codex',
       purpose: 'chat',
@@ -206,26 +203,49 @@ describe('pre-delivery publish-unknown structured worker vs delivered delayed co
       ownerObservation: { claimStatus: 'released' },
       providerHandleChain: []
     }
-    setStructuredAgentSessionHost({
-      getPersistedVisibleSessionTabIndex: () => ({ present: true, sessionIds: [sessionId] }),
-      getSessionTabId: (id: string) => (id === sessionId ? `tab-${id}` : null),
-      isSessionTabVisible: (id: string) => id === sessionId,
+  }
+
+  function installChatHost(records: ReadonlyMap<string, ReturnType<typeof chatRecord>>) {
+    const visible = () => ({ present: true, sessionIds: [...records.keys()] })
+    const read = (id: string) => records.get(id) ?? null
+    const host = {
+      getPersistedVisibleSessionTabIndex: visible,
+      getSessionTabId: (id: string) => (records.has(id) ? `tab-${id}` : null),
+      isSessionTabVisible: (id: string) => records.has(id),
       deps: {
         store: {
-          getRecord: (id: string) => (id === sessionId ? record : null),
-          getConversation: (id: string) => (id === sessionId ? record : null),
-          listConversations: () => [record],
-          getVisibleSessionTabIndex: () => ({ present: true, sessionIds: [sessionId] }),
+          getRecord: read,
+          getConversation: read,
+          listConversations: () => [...records.values()],
+          getVisibleSessionTabIndex: visible,
           isSessionTabRetired: () => false
         }
       }
-    } as never)
+    }
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: worker presence and mail custody only read the visible tabs and conversation records supplied above.
+    setStructuredAgentSessionHost(host as never)
+  }
+
+  it('blocks false ready promotion, stop reports, direct mail, and unanchored passive restore for pre-delivery terminal_create start_unknown', () => {
+    db = new OrchestrationDb(':memory:')
+    const { sessionId, handle, taskId, dispatchId } = seedUnknownStructuredWorker(
+      WORKER_TAB_PUBLISH_UNKNOWN_STAGE
+    )
+    const record = chatRecord(sessionId)
+    installChatHost(new Map([[sessionId, record]]))
 
     const deps = { getDb: () => db, isWaitingForMail: () => false, notify: () => {} }
     const timers: (() => void)[] = []
-    const reporter = chatWorkerTurnStopReporter(deps, (run) => {
-      timers.push(run)
-    })
+    const completedAt = 1_700_000_000_000
+    const reporter = chatWorkerTurnStopReporter(
+      deps,
+      (run) => {
+        timers.push(run)
+      },
+      undefined,
+      undefined,
+      () => completedAt
+    )
 
     // Unrelated user chat turn working + completion MUST NOT promote start_unknown/terminal_create to ready.
     observeChatWorkerWorking(sessionId, deps)
@@ -237,7 +257,7 @@ describe('pre-delivery publish-unknown structured worker vs delivered delayed co
           sessionId,
           turnId: 'user-turn-1',
           outcome: 'success',
-          completedAt: Date.now()
+          completedAt
         }
       },
       () => ({ status: 'idle', lastAssistantMessage: 'user reply' })
@@ -271,10 +291,24 @@ describe('pre-delivery publish-unknown structured worker vs delivered delayed co
     expect(
       shouldSuppressPassiveStructuredTabRestore(restartedRuntime, sessionId, [
         {
+          ...getDefaultWorkspaceSession(),
           unifiedTabs: {
-            'folder:ws': [{ id: 'saved-tab', entityId: sessionId, contentType: 'agent-session' }]
+            'folder:ws': [
+              {
+                id: 'saved-tab',
+                entityId: sessionId,
+                contentType: 'agent-session',
+                groupId: 'group',
+                worktreeId: 'folder:ws',
+                label: 'Chat',
+                customLabel: null,
+                color: null,
+                sortOrder: 0,
+                createdAt: 1
+              }
+            ]
           }
-        } as never
+        }
       ])
     ).toBe(false)
   })
@@ -282,24 +316,8 @@ describe('pre-delivery publish-unknown structured worker vs delivered delayed co
   it('still promotes genuinely delivered start_unknown stages (dispatch_input, agent_starting, turn_start_unobserved, legacy authority_attached)', () => {
     db = new OrchestrationDb(':memory:')
     const deps = { getDb: () => db, isWaitingForMail: () => false, notify: () => {} }
-    const records = new Map<string, Record<string, unknown>>()
-    setStructuredAgentSessionHost({
-      getPersistedVisibleSessionTabIndex: () => ({
-        present: true,
-        sessionIds: [...records.keys()]
-      }),
-      getSessionTabId: (id: string) => (records.has(id) ? `tab-${id}` : null),
-      isSessionTabVisible: (id: string) => records.has(id),
-      deps: {
-        store: {
-          getRecord: (id: string) => records.get(id) ?? null,
-          getConversation: (id: string) => records.get(id) ?? null,
-          listConversations: () => [...records.values()],
-          getVisibleSessionTabIndex: () => ({ present: true, sessionIds: [...records.keys()] }),
-          isSessionTabRetired: () => false
-        }
-      }
-    } as never)
+    const records = new Map<string, ReturnType<typeof chatRecord>>()
+    installChatHost(records)
     for (const stage of [
       'dispatch_input',
       WORKER_AGENT_STARTING_STAGE,
@@ -307,19 +325,7 @@ describe('pre-delivery publish-unknown structured worker vs delivered delayed co
       'authority_attached'
     ]) {
       const { sessionId, taskId, dispatchId } = seedUnknownStructuredWorker(stage)
-      records.set(sessionId, {
-        sessionId,
-        provider: 'codex',
-        purpose: 'chat',
-        location: {
-          executionHostId: LOCAL_EXECUTION_HOST_ID,
-          wslDistro: null,
-          workspaceId: 'folder:ws',
-          workspaceKind: 'folder'
-        },
-        ownerObservation: { claimStatus: 'released' },
-        providerHandleChain: []
-      })
+      records.set(sessionId, chatRecord(sessionId))
       const restartedRuntime = {
         getExistingOrchestrationDb: () => db,
         getRuntimeId: () => 'rt-restarted'

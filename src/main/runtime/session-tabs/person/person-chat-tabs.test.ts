@@ -169,14 +169,30 @@ it('never holds one write behind a save that does not land', () => {
 
 it('records restored and closed teammate tabs via onTabOpened and skips pending/unconfirmed restores', async () => {
   const observed: string[] = []
-  const savedSession = {
+  const savedSession: WorkspaceSessionState = {
+    activeRepoId: null,
+    activeWorktreeId: null,
+    activeTabId: null,
+    tabsByWorktree: {},
+    terminalLayoutsByTabId: {},
     unifiedTabs: {
       [LIST]: [
-        { id: 'tab-m', entityId: 'chat-m', contentType: 'agent-session' as const },
-        { id: 'tab-p', entityId: 'chat-pending', contentType: 'agent-session' as const }
-      ]
+        { id: 'tab-m', entityId: 'chat-m' },
+        { id: 'tab-p', entityId: 'chat-pending' }
+      ].map((tab, sortOrder) => ({
+        ...tab,
+        contentType: 'agent-session' as const,
+        worktreeId: LIST,
+        groupId: 'group-1',
+        label: tab.entityId,
+        customLabel: null,
+        color: null,
+        sortOrder,
+        createdAt: 1
+      }))
     }
-  } as unknown as WorkspaceSessionState
+  }
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: PersonChatTabs restores the provider via getConversation without starting the private host controllers.
   setStructuredAgentSessionHost({
     deps: {
       store: {
@@ -237,6 +253,7 @@ it('refuses closed teammate chat fallback after restart while keeping genuine ta
     [mateChat, makeRecord(mateChat)],
     [autoChat, makeRecord(autoChat)]
   ])
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: Tabless classification reads only visibility, teammate membership and the supplied conversation and operation rows.
   setStructuredAgentSessionHost({
     isSessionTabVisible: () => false,
     deps: {
@@ -294,6 +311,7 @@ it('refuses closed teammate chat fallback after restart while keeping genuine ta
     return runtime
   }
   const runtime = makeRuntime()
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: The source checks only query acts-for records and process ownership, with no SQLite lifecycle.
   const db = {
     listBotConversationActsFor: (roots: readonly string[]) => {
       const recorded = new Map<string, typeof mateActsFor>()

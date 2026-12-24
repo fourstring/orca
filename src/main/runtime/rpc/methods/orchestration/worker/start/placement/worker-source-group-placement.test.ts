@@ -128,8 +128,10 @@ async function setupThreeGroupWorkspace() {
   // Stamp a launchToken + incarnation on parentTerm so compatibility attestation succeeds realistically.
   const parentPty = r.runtime['ptysById'].get(tParent.ptyId)!
   const launchToken = `tok-${randomUUID()}`
-  parentPty.launchToken = launchToken
-  ;(parentPty as { incarnationId: string | null }).incarnationId = `inc-${randomUUID()}`
+  Object.assign(parentPty, {
+    launchToken,
+    incarnationId: `inc-${randomUUID()}`
+  })
   const parentAuthority = r.runtime.getOrchestrationDispatchAuthority(tParent.terminal)!
   expect(parentAuthority?.ptyId).toBe(tParent.ptyId)
   expect(parentAuthority?.paneKey).toBeTruthy()
@@ -169,9 +171,19 @@ describe('WP7 runtime worker source-group placement, background publication, and
     } = env
     const revealSpy = vi.fn()
     vi.spyOn(r.runtime, 'windowNotifierFor').mockReturnValue({
+      worktreesChanged: vi.fn(),
+      reposChanged: vi.fn(),
+      activateWorktree: vi.fn(),
+      createTerminal: vi.fn(),
+      splitTerminal: vi.fn(),
+      renameTerminal: vi.fn(),
+      focusTerminal: vi.fn(),
+      closeTerminal: vi.fn(),
+      terminalFitOverrideChanged: vi.fn(),
+      terminalDriverChanged: vi.fn(),
       revealTerminalSession: revealSpy,
       rememberLaunchRecipe: vi.fn()
-    } as never)
+    })
 
     // 1. Attested Terminal Coordinator -> Terminal Worker
     const d1 = startWorkerDispatch(r, { kind: 'terminal', handle: tParent.terminal })
@@ -445,10 +457,11 @@ describe('WP7 runtime worker source-group placement, background publication, and
       conversation_id: 'conv_peer',
       run_id: 'run_peer',
       peer_fingerprint: 'fp_peer',
-      state: 'active',
-      created_at: 1,
-      updated_at: 1
-    } as never)
+      home_run_id: 'run_home',
+      home_label: 'Home',
+      state: 'open',
+      created_at: '2026-01-01T00:00:00.000Z'
+    })
     expect(
       resolveWorkerSourceAnchor({
         runtime: r.runtime,

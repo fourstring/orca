@@ -241,7 +241,7 @@ async function setupShuffledThreeGroups() {
     }
   })
   const parentPty = r.runtime['ptysById'].get(tParent.ptyId)!
-  ;(parentPty as { incarnationId: string | null }).incarnationId = `inc-${randomUUID()}`
+  Object.assign(parentPty, { incarnationId: `inc-${randomUUID()}` })
   return { r, gFirstId, gActiveId, gParentId, tParent, activeChat, parentChat, parentChatTabId }
 }
 
@@ -257,16 +257,6 @@ describe('WP7 r1 independent-review counterexamples', () => {
     })
     expect(anchorRes.kind).toBe('anchored')
     const anchor = anchorRes.kind === 'anchored' ? anchorRes.anchor : undefined!
-    const runtimeInternals = r.runtime as unknown as {
-      passiveStructuredSessionTabChangeEligible(change: {
-        open: { sessionId: string; agent: 'codex'; tabId: string }
-      }): boolean
-      restoreStructuredAgentSessionTabsOnce(): Promise<void>
-      saveWindowlessAgentSessionTab(
-        worktreeId: string,
-        chat: { sessionId: string; agent: 'codex'; tabId: string; activate?: boolean }
-      ): Promise<boolean>
-    }
 
     // (1a) Concurrent first-restore + direct visible projection between founding.commit and publishTab.
     const origPublish = r.runtime.publishStructuredAgentSessionTab.bind(r.runtime)
@@ -280,7 +270,7 @@ describe('WP7 r1 independent-review counterexamples', () => {
         expect(isPendingAnchoredChatPublication(r.runtime, input.sessionId)).toBe(true)
         // Already-queued passive restore open for this session must also be ineligible while in-flight.
         expect(
-          runtimeInternals.passiveStructuredSessionTabChangeEligible({
+          r.runtime['passiveStructuredSessionTabChangeEligible']({
             open: {
               sessionId: input.sessionId,
               agent: 'codex',
@@ -288,7 +278,7 @@ describe('WP7 r1 independent-review counterexamples', () => {
             }
           })
         ).toBe(false)
-        await runtimeInternals.restoreStructuredAgentSessionTabsOnce()
+        await r.runtime['restoreStructuredAgentSessionTabsOnce']()
         r.runtime.projectVisibleStructuredAgentSessionTabs([input.sessionId])
         // Passive restore must NOT have opened the in-flight worker in G_active (A) or anywhere else.
         const midSession = r.runtime.getWorkspaceSessionForWorktree(r.workspace)!
@@ -317,12 +307,13 @@ describe('WP7 r1 independent-review counterexamples', () => {
       .mockImplementationOnce(async (input) => {
         conflictSessionId = input.sessionId
         // Force an unanchored row into G_active (the saved active group) before anchored publish runs.
-        await runtimeInternals.saveWindowlessAgentSessionTab(r.workspace, {
+        const chat = {
           sessionId: input.sessionId,
-          agent: 'codex',
+          agent: 'codex' as const,
           tabId: structuredAgentSessionTabId(input.sessionId),
           activate: false
-        })
+        }
+        await r.runtime['saveWindowlessAgentSessionTab'](r.workspace, chat)
         expect(savedGroupOrder(r, gActiveId)).toContain(
           structuredAgentSessionTabId(input.sessionId)
         )
@@ -688,7 +679,7 @@ describe('WP7 r1 independent-review counterexamples', () => {
       .spyOn(r.runtime, 'publishStructuredAgentSessionTab')
       .mockRejectedValueOnce(new Error('disk_io_error_during_tab_save'))
 
-    const receipt = (await startLocalWorker({
+    const receipt = await startLocalWorker({
       params: baseParams({ from: parentCaller.address, run: run.id }),
       runtime: r.runtime,
       db,
@@ -704,15 +695,23 @@ describe('WP7 r1 independent-review counterexamples', () => {
       },
       parentPermission: undefined,
       chatLineage: true
-    })) as {
-      state: string
-      dispatchId: string
-      taskId: string
-      effects: { id?: string; sessionId?: string }[]
-    }
+    })
     saveSpy.mockRestore()
+    if (
+      !receipt ||
+      typeof receipt !== 'object' ||
+      !('state' in receipt) ||
+      !('dispatchId' in receipt) ||
+      typeof receipt.dispatchId !== 'string' ||
+      !('taskId' in receipt) ||
+      typeof receipt.taskId !== 'string'
+    ) {
+      throw new Error('Expected a worker receipt with dispatch and task IDs')
+    }
 
     // Real failure settlement: outcome_unknown (NEVER ready), task blocked, dispatch pending, handle + custody bound.
+    const dispatchId = receipt.dispatchId
+    const taskId = receipt.taskId
     expect(receipt.state).toBe('outcome_unknown')
     const workerRow = db.getWorkerDispatch(receipt.dispatchId)!
     const dispatchRow = db.getDispatchContextById(receipt.dispatchId)!
@@ -744,12 +743,12 @@ describe('WP7 r1 independent-review counterexamples', () => {
       db.createStartingWorkerDispatch({
         creator: { kind: 'session', orcaSessionId: parentCaller.orcaSessionId, starter: 'owner' },
         maxDepth: 4,
-        taskId: receipt.taskId,
+        taskId,
         ...(retryOf ? { retryOf } : {}),
         startOptions: {},
         runtimeEpoch: r.runtime.getRuntimeId()
       })
-    expect(() => retryStart(receipt.dispatchId)).toThrow(OrchestrationError)
+    expect(() => retryStart(dispatchId)).toThrow(OrchestrationError)
     expect(() => retryStart()).toThrow(OrchestrationError)
 
     // Controlled disposal via real stopSingleWorker stops this exact session cleanly.

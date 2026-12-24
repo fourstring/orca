@@ -142,7 +142,11 @@ export function readLiveTerminalParent(
 
 export function hasRuntimeWorkspaceStore(runtime: OrcaRuntimeService): boolean {
   try {
-    return Boolean(runtime.requireStore())
+    const store = runtime.requireStore()
+    return (
+      typeof store.applyLayoutCommand === 'function' &&
+      typeof store.getWorkspaceSession === 'function'
+    )
   } catch {
     return false
   }
@@ -201,7 +205,7 @@ export function resolveSessionSourceAnchor(args: {
   } = args
   const running = resolveLineageRunningSession(readAgentSessionRecordStore(), seedSessionId)
   if (running.kind !== 'here') {
-    return knownWorkspaceId === worktreeId
+    return hasStore && knownWorkspaceId === worktreeId
       ? { kind: 'refused', error: parentUnverifiableError('session_lineage_unverifiable') }
       : { kind: 'none' }
   }

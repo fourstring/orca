@@ -36,7 +36,7 @@ import {
 } from '../../../../../../session-tabs/chat/background-tabless-chat-sessions'
 import { resolveDispatchCreator } from '../../../runs/dispatch-creator'
 import type { WorkerStartInput } from '../worker-start-input'
-import { readLiveTerminalParent, type LiveTerminalParent } from './worker-source-anchor-helpers'
+import { readLiveTerminalParent, type LiveTerminalParent } from './worker-source-anchor-resolution'
 
 export function hostScopesEqual(
   left: OrchestrationCompatibilityTerminalAuthority['hostScope'],
