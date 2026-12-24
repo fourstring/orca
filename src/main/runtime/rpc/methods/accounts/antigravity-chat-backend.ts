@@ -26,7 +26,7 @@ import {
 } from '../../../../antigravity/antigravity-chat-route'
 import { withTimeout } from '../../../../../shared/concurrency/promise-timeout-fallback'
 import { antigravityUsesFileStoreAsync } from '../../../../antigravity/native-file-credentials'
-import { envSelectsAgyAdcAuth } from '../../../../antigravity/antigravity-chat-credential'
+import { envSelectsAgyAdcAuth, envValue } from '../../../../antigravity/antigravity-chat-credential'
 import { AGY_HOST_SELECTION } from '../../../../antigravity/agy-account-selection'
 import { retireAgySharedServers } from '../../../../antigravity/agy-direct-login-revision'
 import {
@@ -102,13 +102,15 @@ export function sharedAgyLaunchHome(
 ): Promise<string | undefined> {
   const read = async (): Promise<string | undefined> => {
     // agy's login is in the system keyring, which every HOME shares, unless it keeps a file per HOME.
-    if (process.platform === 'win32' || (await antigravityUsesFileStoreAsync(process.env))) {
+    if (await antigravityUsesFileStoreAsync(process.env)) {
       return undefined
     }
     const settings = runtime.requireStore().getSettings()
     const env = await resolveHostStructuredAgentLaunchEnvironment('antigravity', settings)
     // The launch environment can keep a file per HOME even where Orca's own uses the keyring.
-    return (await antigravityUsesFileStoreAsync(env)) ? undefined : (env.HOME ?? env.USERPROFILE)
+    return (await antigravityUsesFileStoreAsync(env))
+      ? undefined
+      : envValue(env, 'HOME') || envValue(env, 'USERPROFILE') || undefined
   }
   return withTimeout(
     read().catch(() => undefined),
