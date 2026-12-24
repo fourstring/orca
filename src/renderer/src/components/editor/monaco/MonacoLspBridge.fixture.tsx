@@ -1,3 +1,4 @@
+import { withFixtureLspDocuments } from '@/lib/editor/lsp/monaco-bridge/lsp-document-sync-fixture'
 import { getDefaultSettings } from '../../../../../shared/orca-profiles/constants'
 import type {
   LspDiagnostic,
@@ -197,7 +198,7 @@ function createFixtureLspClient(): LspRuntimeClient {
     return { responses: [] }
   }
 
-  return {
+  return withFixtureLspDocuments({
     ensureSession: async () => ({ sessions }),
     syncDocument: async (_route, params) => {
       if (params.syncKind === 'open' || params.syncKind === 'change') {
@@ -232,9 +233,6 @@ function createFixtureLspClient(): LspRuntimeClient {
       isBinary: false,
       readOnly: true as const
     }),
-    trackOpenDocument: () => {},
-    untrackOpenDocument: () => {},
-    getTrackedOpenDocuments: () => [],
     ensureEventStream: async () => undefined,
     disconnectEventStream: () => {},
     subscribeEvents,
@@ -256,7 +254,7 @@ function createFixtureLspClient(): LspRuntimeClient {
       eventListeners.clear()
       sessionListeners.clear()
     }
-  }
+  })
 }
 
 function setupFixtureRegistry(): void {

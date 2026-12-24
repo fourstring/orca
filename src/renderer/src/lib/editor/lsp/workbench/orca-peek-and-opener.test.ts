@@ -598,6 +598,7 @@ describe('triggerMonacoReferencesOrCodebaseSearch', () => {
       documentUri: `file://${SOURCE_FILE}`
     })
     lspHarness.setSessions([readySession])
+    lspHarness.confirmDocument(SOURCE_FILE, 'typescript')
 
     const trigger = vi.fn()
     const fallbackSearch = vi.fn()
@@ -648,6 +649,7 @@ describe('triggerMonacoReferencesOrCodebaseSearch', () => {
       documentUri: `file://${SOURCE_FILE}`
     })
     lspHarness.setSessions([readySession])
+    lspHarness.confirmDocument(SOURCE_FILE, 'typescript')
 
     const runPeekRefs = vi.fn()
     const fallbackSearch = vi.fn()

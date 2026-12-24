@@ -1,9 +1,13 @@
-import type {
-  LspPosition,
-  LspSyncDocumentParams,
-  LspTextDocumentContentChangeEvent
-} from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
+import { normalizeLspUriForMatch } from '../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
+import type { LspSyncDocumentParams } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import type { HostRoute } from '../rpc/targets/runtime-client-target'
+import type { LspCancellationToken } from './lsp-cancellation-bridge'
+import { optionalDocScopeFields } from './lsp-document-sync-types'
+import {
+  applyLspContentChanges,
+  buildReplayDirtyChangeSyncParams,
+  buildReplayOpenSyncParams
+} from './lsp-text-content-changes'
 
 export type LspOpenDocumentRegistration = {
   worktree?: string
@@ -17,11 +21,25 @@ export type LspOpenDocumentRegistration = {
   text?: string
   getText?: () => string
   isShadowDocument?: boolean
+  needsLeaseRebuild?: boolean
 }
 
 export type LspSyncDocumentCallOptions = {
   getText?: () => string
   isStaleSave?: boolean
+  /** Opt-in immediate return when host supports `lsp.perServerDocumentSync.v1`. */
+  nonBlocking?: boolean
+  /** Optional mount/lease generation minted via `mintDocumentLeaseGeneration()`; stale generations are rejected. */
+  leaseGeneration?: number
+  token?: LspCancellationToken
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+export type LspRecordSyncOutcome = {
+  accepted: boolean
+  leaseGeneration: number | undefined
+  sentVersion: number
 }
 
 export function hostRouteKey(route: HostRoute): string {
@@ -30,107 +48,160 @@ export function hostRouteKey(route: HostRoute): string {
     : `local:${route.at}`
 }
 
-function offsetAtUtf16Position(text: string, position: LspPosition): number {
-  let line = 0
-  let index = 0
-  while (line < position.line && index < text.length) {
-    const ch = text.charCodeAt(index)
-    if (ch === 13) {
-      index += text.charCodeAt(index + 1) === 10 ? 2 : 1
-      line += 1
-    } else if (ch === 10) {
-      index += 1
-      line += 1
-    } else {
-      index += 1
-    }
-  }
-  return Math.min(text.length, index + Math.max(0, position.character))
+export function makeTrackedLspDocumentKey(route: HostRoute, documentUri: string): string {
+  return `${hostRouteKey(route)}\0${normalizeLspUriForMatch(documentUri)}`
 }
 
-function applyContentChanges(
-  initialText: string | undefined,
-  changes: readonly LspTextDocumentContentChangeEvent[] | undefined
-): string | undefined {
-  if (!changes || changes.length === 0) {
-    return initialText
+function getOrCreateHostMap<T>(outer: Map<string, Map<string, T>>, key: string): Map<string, T> {
+  let inner = outer.get(key)
+  if (!inner) {
+    inner = new Map()
+    outer.set(key, inner)
   }
-  let current = initialText
-  for (const change of changes) {
-    if (!('range' in change) || !change.range) {
-      current = change.text
-      continue
-    }
-    if (current === undefined) {
-      continue
-    }
-    const start = offsetAtUtf16Position(current, change.range.start)
-    const end = offsetAtUtf16Position(current, change.range.end)
-    current = `${current.slice(0, start)}${change.text}${current.slice(end)}`
-  }
-  return current
+  return inner
 }
 
 export class LspOpenDocumentRegistry {
   private readonly docsByHost = new Map<string, Map<string, LspOpenDocumentRegistration>>()
   private readonly openGenerationsByHost = new Map<string, Map<string, number>>()
+  private readonly highWaterGenerationsByHost = new Map<string, Map<string, number>>()
   private nextOpenGeneration = 0
 
-  trackOpen(route: HostRoute, entry: LspOpenDocumentRegistration): void {
+  mintLeaseGeneration(): number {
+    return ++this.nextOpenGeneration
+  }
+
+  trackOpen(
+    route: HostRoute,
+    entry: LspOpenDocumentRegistration,
+    explicitLeaseGeneration?: number
+  ): { accepted: boolean; leaseGeneration: number } {
     const key = hostRouteKey(route)
-    let docs = this.docsByHost.get(key)
-    if (!docs) {
-      docs = new Map()
-      this.docsByHost.set(key, docs)
+    const uriKey = normalizeLspUriForMatch(entry.documentUri)
+    const highWater = getOrCreateHostMap(this.highWaterGenerationsByHost, key)
+    const floor = highWater.get(uriKey) ?? 0
+    if (explicitLeaseGeneration !== undefined && explicitLeaseGeneration < floor) {
+      const activeGen = this.openGenerationsByHost.get(key)?.get(uriKey) ?? floor
+      return { accepted: false, leaseGeneration: activeGen }
     }
-    docs.set(entry.documentUri, { ...entry })
-    let generations = this.openGenerationsByHost.get(key)
-    if (!generations) {
-      generations = new Map()
-      this.openGenerationsByHost.set(key, generations)
-    }
-    generations.set(entry.documentUri, ++this.nextOpenGeneration)
+    const nextGen =
+      explicitLeaseGeneration !== undefined
+        ? Math.max(1, explicitLeaseGeneration)
+        : ++this.nextOpenGeneration
+    this.nextOpenGeneration = Math.max(this.nextOpenGeneration, nextGen)
+    highWater.set(uriKey, Math.max(floor, nextGen))
+    getOrCreateHostMap(this.docsByHost, key).set(uriKey, { ...entry })
+    getOrCreateHostMap(this.openGenerationsByHost, key).set(uriKey, nextGen)
+    return { accepted: true, leaseGeneration: nextGen }
   }
 
   getDocument(route: HostRoute, documentUri: string): LspOpenDocumentRegistration | undefined {
-    return this.docsByHost.get(hostRouteKey(route))?.get(documentUri)
+    return this.docsByHost.get(hostRouteKey(route))?.get(normalizeLspUriForMatch(documentUri))
   }
 
   getOpenGeneration(route: HostRoute, documentUri: string): number | undefined {
-    return this.openGenerationsByHost.get(hostRouteKey(route))?.get(documentUri)
+    return this.openGenerationsByHost
+      .get(hostRouteKey(route))
+      ?.get(normalizeLspUriForMatch(documentUri))
+  }
+
+  setNeedsLeaseRebuild(
+    route: HostRoute,
+    documentUri: string,
+    expectedGen: number | undefined,
+    needsRebuild: boolean
+  ): void {
+    const doc = this.getDocument(route, documentUri)
+    if (
+      doc &&
+      (expectedGen === undefined || this.getOpenGeneration(route, documentUri) === expectedGen)
+    ) {
+      doc.needsLeaseRebuild = needsRebuild || undefined
+    }
+  }
+
+  markHostNeedsLeaseRebuild(hostKey: string): void {
+    this.docsByHost.get(hostKey)?.forEach((doc) => {
+      doc.needsLeaseRebuild = true
+    })
   }
 
   recordSync(
     route: HostRoute,
     params: LspSyncDocumentParams,
     options?: LspSyncDocumentCallOptions
-  ): void {
+  ): LspRecordSyncOutcome {
     const key = hostRouteKey(route)
-    if (params.syncKind === 'close') {
-      this.untrack(route, params.documentUri)
-      return
-    }
+    const uriKey = normalizeLspUriForMatch(params.documentUri)
+    const activeGen = this.openGenerationsByHost.get(key)?.get(uriKey)
+    const floorGen = this.highWaterGenerationsByHost.get(key)?.get(uriKey) ?? 0
     const docs = this.docsByHost.get(key)
-    const existing = docs?.get(params.documentUri)
+    const existing = docs?.get(uriKey)
+
+    if (params.syncKind === 'close') {
+      if (
+        options?.leaseGeneration !== undefined &&
+        (activeGen === undefined
+          ? options.leaseGeneration < floorGen
+          : options.leaseGeneration !== activeGen)
+      ) {
+        return { accepted: false, leaseGeneration: activeGen, sentVersion: existing?.version ?? 0 }
+      }
+      const closingVersion = existing?.version ?? params.version ?? 0
+      const removed = this.untrack(route, params.documentUri, options?.leaseGeneration)
+      if (options?.leaseGeneration !== undefined && options.leaseGeneration > floorGen) {
+        getOrCreateHostMap(this.highWaterGenerationsByHost, key).set(
+          uriKey,
+          options.leaseGeneration
+        )
+        this.nextOpenGeneration = Math.max(this.nextOpenGeneration, options.leaseGeneration)
+      }
+      return {
+        accepted:
+          removed ||
+          options?.leaseGeneration === undefined ||
+          (activeGen === undefined && options.leaseGeneration === floorGen),
+        leaseGeneration: activeGen,
+        sentVersion: closingVersion
+      }
+    }
+
     if (params.syncKind === 'open') {
-      this.trackOpen(route, {
-        ...(params.worktree ? { worktree: params.worktree } : {}),
-        ...(params.folderPath ? { folderPath: params.folderPath } : {}),
-        filePath: params.filePath,
-        languageId: params.languageId,
-        documentUri: params.documentUri,
-        version: params.version ?? 0,
-        dirty: false,
-        ...(params.text !== undefined ? { text: params.text } : {}),
-        ...(options?.getText ? { getText: options.getText } : {}),
-        ...(params.isShadowDocument !== undefined
-          ? { isShadowDocument: params.isShadowDocument }
-          : {})
-      })
-      return
+      const openVersion = params.version ?? 0
+      const openText = params.text ?? options?.getText?.()
+      const opened = this.trackOpen(
+        route,
+        {
+          ...optionalDocScopeFields(params),
+          filePath: params.filePath,
+          languageId: params.languageId,
+          documentUri: params.documentUri,
+          version: openVersion,
+          dirty: false,
+          ...(openText !== undefined ? { text: openText } : {}),
+          ...(options?.getText ? { getText: options.getText } : {})
+        },
+        options?.leaseGeneration
+      )
+      return {
+        accepted: opened.accepted,
+        leaseGeneration: opened.leaseGeneration,
+        sentVersion: openVersion
+      }
+    }
+    if (options?.leaseGeneration !== undefined && options.leaseGeneration !== activeGen) {
+      return {
+        accepted: false,
+        leaseGeneration: activeGen,
+        sentVersion: params.version ?? existing?.version ?? 0
+      }
     }
     if (!existing) {
-      return
+      return {
+        accepted: params.syncKind === 'save',
+        leaseGeneration: activeGen,
+        sentVersion: params.version ?? 0
+      }
     }
     if (params.syncKind === 'save') {
       const effectiveSavedVersion = params.savedVersion ?? params.version
@@ -140,66 +211,72 @@ export class LspOpenDocumentRegistry {
         (params.version !== undefined && params.version < existing.version)
       if (isStaleSave) {
         if (effectiveSavedVersion !== undefined) {
-          docs?.set(params.documentUri, {
+          docs?.set(uriKey, {
             ...existing,
             committedVersion: Math.max(existing.committedVersion ?? 0, effectiveSavedVersion)
           })
         }
-        return
+        return {
+          accepted: true,
+          leaseGeneration: activeGen,
+          sentVersion: effectiveSavedVersion ?? existing.version
+        }
       }
       const nextVersion = Math.max(existing.version, params.version ?? existing.version)
-      docs?.set(params.documentUri, {
+      docs?.set(uriKey, {
         ...existing,
-        ...(params.worktree ? { worktree: params.worktree } : {}),
-        ...(params.folderPath ? { folderPath: params.folderPath } : {}),
+        ...optionalDocScopeFields(params),
         filePath: params.filePath,
         languageId: params.languageId,
         version: nextVersion,
         committedVersion: effectiveSavedVersion ?? nextVersion,
         dirty: false,
         ...(params.text !== undefined ? { text: params.text } : {}),
-        ...(options?.getText ? { getText: options.getText } : {}),
-        ...(params.isShadowDocument !== undefined
-          ? { isShadowDocument: params.isShadowDocument }
-          : {})
+        ...(options?.getText ? { getText: options.getText } : {})
       })
-      return
+      return { accepted: true, leaseGeneration: activeGen, sentVersion: nextVersion }
     }
     if (params.version !== undefined && params.version < existing.version) {
-      return
+      return { accepted: false, leaseGeneration: activeGen, sentVersion: params.version }
     }
+    const nextVersion = params.version ?? existing.version
+    const baseText = existing.text ?? existing.getText?.()
     const nextText =
       params.text !== undefined
         ? params.text
-        : applyContentChanges(existing.text, params.contentChanges)
-    docs?.set(params.documentUri, {
+        : params.contentChanges !== undefined && baseText !== undefined
+          ? applyLspContentChanges(baseText, params.contentChanges)
+          : (options?.getText?.() ?? applyLspContentChanges(baseText, params.contentChanges))
+    docs?.set(uriKey, {
       ...existing,
-      ...(params.worktree ? { worktree: params.worktree } : {}),
-      ...(params.folderPath ? { folderPath: params.folderPath } : {}),
+      ...optionalDocScopeFields(params),
       filePath: params.filePath,
       languageId: params.languageId,
-      version: params.version ?? existing.version,
+      version: nextVersion,
       dirty: true,
       ...(nextText !== undefined ? { text: nextText } : {}),
-      ...(options?.getText ? { getText: options.getText } : {}),
-      ...(params.isShadowDocument !== undefined
-        ? { isShadowDocument: params.isShadowDocument }
-        : {})
+      ...(options?.getText ? { getText: options.getText } : {})
     })
+    return { accepted: true, leaseGeneration: activeGen, sentVersion: nextVersion }
   }
 
-  untrack(route: HostRoute, documentUri: string): boolean {
+  untrack(route: HostRoute, documentUri: string, expectedLeaseGeneration?: number): boolean {
     const key = hostRouteKey(route)
+    const uriKey = normalizeLspUriForMatch(documentUri)
     const docs = this.docsByHost.get(key)
     const generations = this.openGenerationsByHost.get(key)
-    generations?.delete(documentUri)
+    const activeGen = generations?.get(uriKey)
+    if (expectedLeaseGeneration !== undefined && activeGen !== expectedLeaseGeneration) {
+      return false
+    }
+    generations?.delete(uriKey)
     if (generations && generations.size === 0) {
       this.openGenerationsByHost.delete(key)
     }
     if (!docs) {
       return false
     }
-    const removed = docs.delete(documentUri)
+    const removed = docs.delete(uriKey)
     if (docs.size === 0) {
       this.docsByHost.delete(key)
     }
@@ -209,6 +286,7 @@ export class LspOpenDocumentRegistry {
   clearHost(hostKey: string): void {
     this.docsByHost.delete(hostKey)
     this.openGenerationsByHost.delete(hostKey)
+    this.highWaterGenerationsByHost.delete(hostKey)
   }
 
   getForHost(hostKey: string): LspOpenDocumentRegistration[] {
@@ -220,40 +298,19 @@ export class LspOpenDocumentRegistry {
     entry: LspOpenDocumentRegistration,
     versionOverride?: number
   ): LspSyncDocumentParams {
-    const resolvedText = entry.getText ? entry.getText() : entry.text
-    return {
-      ...(entry.worktree ? { worktree: entry.worktree } : {}),
-      ...(entry.folderPath ? { folderPath: entry.folderPath } : {}),
-      filePath: entry.filePath,
-      languageId: entry.languageId,
-      documentUri: entry.documentUri,
-      syncKind: 'open',
-      version: versionOverride ?? entry.version,
-      ...(resolvedText !== undefined ? { text: resolvedText } : {}),
-      ...(entry.isShadowDocument !== undefined ? { isShadowDocument: entry.isShadowDocument } : {})
-    }
+    return buildReplayOpenSyncParams(entry, versionOverride)
   }
 
   buildReplayDirtyChangeParams(
     entry: LspOpenDocumentRegistration,
     openVersion: number
   ): LspSyncDocumentParams {
-    const resolvedText = entry.getText ? entry.getText() : entry.text
-    return {
-      ...(entry.worktree ? { worktree: entry.worktree } : {}),
-      ...(entry.folderPath ? { folderPath: entry.folderPath } : {}),
-      filePath: entry.filePath,
-      languageId: entry.languageId,
-      documentUri: entry.documentUri,
-      syncKind: 'change',
-      ...(entry.version > openVersion ? { version: entry.version } : {}),
-      contentChanges: [{ text: resolvedText ?? '' }],
-      ...(entry.isShadowDocument !== undefined ? { isShadowDocument: entry.isShadowDocument } : {})
-    }
+    return buildReplayDirtyChangeSyncParams(entry, openVersion)
   }
 
   clear(): void {
     this.docsByHost.clear()
     this.openGenerationsByHost.clear()
+    this.highWaterGenerationsByHost.clear()
   }
 }

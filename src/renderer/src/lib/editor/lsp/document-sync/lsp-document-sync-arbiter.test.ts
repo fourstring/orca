@@ -1,7 +1,7 @@
 import type * as Monaco from 'monaco-editor'
 import { URI } from 'monaco-editor/esm/vs/base/common/uri.js'
 import { Position } from 'monaco-editor/esm/vs/editor/common/core/position.js'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import {
   disposeUnattachedMonacoModelsByPathPrefixes,
   getDiffSectionMonacoModelPaths,
@@ -24,6 +24,7 @@ import {
   makeTestLspSession
 } from '../monaco-bridge/monaco-lsp-bridge-test-harness'
 import { MonacoLspCapabilityRegistry } from '../monaco-bridge/monaco-lsp-capability-registry'
+import { fixtureDocumentStamp } from '../monaco-bridge/lsp-document-sync-fixture'
 import { LspDocumentSyncArbiter } from './lsp-document-sync-arbiter'
 
 const tsCtx = (filePath: string) => ({
@@ -63,6 +64,291 @@ const pushTsDiag = (
   })
 
 describe('LspDocumentSyncArbiter (Mode A)', () => {
+  it.each(['empty before edit', 'rejection after edit', 'empty before a different server arrives'])(
+    'recovers the dirty target after an open %s',
+    async (order) => {
+      const harness = createFakeMonacoHarness()
+      const lateServer = order === 'empty before a different server arrives'
+      const session = makeTestLspSession(
+        'vtsls',
+        ['typescript'],
+        undefined,
+        lateServer ? 'starting' : 'ready'
+      )
+      let rejectOpen!: (error: Error) => void
+      const pendingOpen = new Promise<never>((_resolve, reject) => {
+        rejectOpen = reject
+      })
+      const fake = createFakeLspClient(undefined, {
+        publish: async (_route, params) => {
+          if (params.syncKind === 'open') {
+            return order === 'rejection after edit' ? pendingOpen : { syncedSessions: [] }
+          }
+          return {
+            syncedSessions: [],
+            sessionReceipts: [
+              {
+                sessionKey: session.sessionKey,
+                serverId: session.serverId,
+                serviceGeneration: 1,
+                state: session.state,
+                synced: false,
+                session
+              }
+            ]
+          }
+        }
+      })
+      fake.setSessions([{ ...session, state: 'starting' }])
+      const sync = fake.client.syncDocument
+      let published!: ReturnType<typeof sync>
+      fake.client.syncDocument = (...args) => {
+        published = sync(...args)
+        return published
+      }
+      const registry = new MonacoLspCapabilityRegistry({
+        monaco: harness.monaco,
+        client: fake.client
+      })
+      const arbiter = new LspDocumentSyncArbiter(registry)
+      const context = tsCtx('/repo/dirty.ts')
+      const model = createFakeMonacoModel(context.documentUri, 'typescript', 'let value = 1')
+      harness.models.set(context.documentUri, model)
+      const attachment = arbiter.attachModeAModel({ model, context })
+      if (order !== 'rejection after edit') {
+        await published
+      }
+      model.emitEdit('let value = 2', mr(1, 13, 1, 14), '2', 1)
+      await published
+      expect(fake.client.getDocumentSyncSnapshot(context.route, context.documentUri)).toMatchObject(
+        {
+          targetVersion: 2,
+          dirty: true,
+          servers: [{ synced: false }]
+        }
+      )
+      const confirmed = new Promise<void>((resolve) => {
+        const unsubscribe = fake.client.onDocumentSyncChange((event) => {
+          if (event.reason === 'server-synced') {
+            unsubscribe()
+            resolve()
+          }
+        })
+      })
+      const available = lateServer ? makeTestLspSession('late', ['typescript']) : session
+      fake.setSessions(lateServer ? [session, available] : [available])
+      if (order === 'rejection after edit') {
+        expect(arbiter.isModelSynced(context.route, context.documentUri, model)).toBe(false)
+        rejectOpen(new Error('open unavailable'))
+      }
+      await confirmed
+      expect(
+        fake.client.getDocumentSyncSnapshot(context.route, context.documentUri)?.servers
+      ).toContainEqual(
+        expect.objectContaining({
+          sessionKey: available.sessionKey,
+          confirmedVersion: 2,
+          synced: true
+        })
+      )
+      expect(fake.client.getTrackedOpenDocuments(context.route)).toMatchObject([
+        { version: 2, dirty: true, text: 'let value = 2' }
+      ])
+      expect(arbiter.isModelSynced(context.route, context.documentUri, model)).toBe(true)
+      attachment.dispose()
+      registry.dispose()
+      fake.client.dispose()
+    }
+  )
+
+  it('confirms the newest dirty text after two edits overtake an unfinished first replay', async () => {
+    const session = makeTestLspSession('vtsls', ['typescript'])
+    const fake = createFakeLspClient(undefined, {
+      publish: async (_route, params) => {
+        if (params.syncKind === 'open') {
+          throw new Error('initial open failed')
+        }
+        return {
+          syncedSessions: [],
+          sessionReceipts: [
+            {
+              sessionKey: session.sessionKey,
+              serverId: session.serverId,
+              serviceGeneration: 1,
+              state: 'ready',
+              synced: false,
+              session
+            }
+          ]
+        }
+      }
+    })
+    const { client } = fake
+    fake.setSessions([session])
+    let start!: () => void
+    let release!: () => void
+    const started = new Promise<void>((resolve) => {
+      start = resolve
+    })
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const replay = client.resyncTrackedDocument
+    client.resyncTrackedDocument = async (...args) => {
+      start()
+      await gate
+      return replay(...args)
+    }
+    const sync = client.syncDocument
+    let published!: ReturnType<typeof sync>
+    client.syncDocument = (...args) => {
+      published = sync(...args)
+      return published
+    }
+    const harness = createFakeMonacoHarness()
+    const registry = new MonacoLspCapabilityRegistry({ monaco: harness.monaco, client })
+    const arbiter = new LspDocumentSyncArbiter(registry)
+    const context = tsCtx('/repo/overtaken.ts')
+    const model = createFakeMonacoModel(context.documentUri, 'typescript', 'let value = 1')
+    harness.models.set(context.documentUri, model)
+    const attachment = arbiter.attachModeAModel({ model, context })
+    await started
+    attachment.notifySave('let value = 1', { savedVersion: 1 })
+    for (const digit of ['2', '3']) {
+      model.emitEdit(`let value = ${digit}`, mr(1, 13, 1, 14), digit, 1)
+      await published
+    }
+    expect(arbiter.isModelSynced(context.route, context.documentUri, model)).toBe(false)
+    const confirmed = new Promise<void>((resolve) => {
+      const stop = client.onDocumentSyncChange((event) => {
+        if (event.reason === 'server-synced' && event.version === 3) {
+          stop()
+          resolve()
+        }
+      })
+    })
+    release()
+    await confirmed
+    expect(client.getTrackedOpenDocuments(context.route)).toMatchObject([
+      { version: 3, dirty: true, committedVersion: 1, text: 'let value = 3' }
+    ])
+    expect(arbiter.isModelSynced(context.route, context.documentUri, model)).toBe(true)
+    attachment.dispose()
+    registry.dispose()
+    client.dispose()
+  })
+
+  it('accepts only a matching versioned legacy push and retains its quick fix until a legitimate clear', () => {
+    const harness = createFakeMonacoHarness()
+    const fake = createFakeLspClient(undefined, { legacySync: true })
+    const session = { ...makeTestLspSession('vtsls', ['typescript']), restartCount: 0 }
+    fake.setSessions([session])
+    const registry = new MonacoLspCapabilityRegistry({
+      monaco: harness.monaco,
+      client: fake.client
+    })
+    const arbiter = new LspDocumentSyncArbiter(registry)
+    const context = tsCtx('/repo/legacy.ts')
+    const model = createFakeMonacoModel(context.documentUri, 'typescript', 'let count = 1')
+    harness.models.set(context.documentUri, model)
+    const attachment = arbiter.attachModeAModel({ model, context })
+    const push = {
+      type: 'diagnostics' as const,
+      sessionKey: session.sessionKey,
+      serverId: session.serverId,
+      filePath: context.filePath,
+      documentUri: context.documentUri,
+      version: 1,
+      diagnostics: [{ range: lr(0, 4, 0, 9), message: 'current', data: { fix: 42 } }]
+    }
+    fake.emitPush(push)
+    const markers = () => harness.markers.get(context.documentUri)?.get('lsp:vtsls')
+    expect(markers()?.[0]?.message).toBe('current')
+    model.emitEdit('let count = 2', mr(1, 13, 1, 14), '2', 1)
+    const clear = { ...push, version: 2, diagnostics: [] }
+    fake.emitPush({ ...clear, version: undefined })
+    fake.emitPush({ ...clear, version: 1 })
+    fake.emitPush({ ...clear, sessionKey: 'other' })
+    fake.emitPush({ ...clear, documentStamp: 'other', serviceGeneration: 0 })
+    expect(markers()?.[0]?.message).toBe('current')
+    expect(
+      registry.diagnosticsSync.getCorrelatedDiagnostics(model, context, markers() ?? [])
+    ).toEqual(push.diagnostics)
+    fake.emitPush(clear)
+    expect(markers()).toEqual([])
+    attachment.dispose()
+    registry.dispose()
+    fake.client.dispose()
+  })
+
+  it('replays only the current dirty version and hydrates its stamped push after cold startup', async () => {
+    const harness = createFakeMonacoHarness()
+    const fake = createFakeLspClient()
+    const registry = new MonacoLspCapabilityRegistry({
+      monaco: harness.monaco,
+      client: fake.client
+    })
+    const arbiter = new LspDocumentSyncArbiter(registry)
+    const context = tsCtx('/repo/cold.ts')
+    const model = createFakeMonacoModel(context.documentUri, 'typescript', 'let count = 0')
+    harness.models.set(context.documentUri, model)
+    const first = arbiter.attachModeAModel({ model, context })
+    const second = arbiter.attachModeAModel({ model, context })
+    first.dispose()
+    model.emitLanguage('orca-plugin-syntax-1')
+    expect(registry.resolveModelLspContext(model)?.monacoLanguageId).toBe('orca-plugin-syntax-1')
+    model.emitEdit('let count = 1', mr(1, 13, 1, 14), '1', 1)
+    const lease = fake.client.getOpenDocumentGeneration(context.route, context.documentUri)!
+    const push = {
+      type: 'diagnostics' as const,
+      sessionKey: 'local|/repo|vtsls',
+      serverId: 'vtsls',
+      serviceGeneration: 3,
+      filePath: context.filePath,
+      documentUri: context.documentUri,
+      documentStamp: fixtureDocumentStamp(lease, 2),
+      diagnostics: [{ range: lr(0, 4, 0, 9), message: 'current' }]
+    }
+    fake.emitPush(push)
+    fake.emitPush({ ...push, serviceGeneration: 2, diagnostics: [] })
+    expect(harness.markers.get(context.documentUri)).toBeUndefined()
+    expect(arbiter.isModelSynced(context.route, context.documentUri, model)).toBe(false)
+    const confirmed = new Promise<void>((resolve) => {
+      const unsubscribe = fake.client.onDocumentSyncChange((event) => {
+        if (event.reason === 'server-synced') {
+          unsubscribe()
+          resolve()
+        }
+      })
+    })
+    fake.setSessions([{ ...makeTestLspSession('vtsls', ['typescript']), serviceGeneration: 3 }])
+    await confirmed
+    expect(fake.client.getTrackedOpenDocuments(context.route)).toMatchObject([
+      { version: 2, text: 'let count = 1', dirty: true }
+    ])
+    const markers = () => harness.markers.get(context.documentUri)?.get('lsp:vtsls')
+    expect(markers()?.[0]?.message).toBe('current')
+    fake.emitPush({ ...push, documentStamp: undefined, diagnostics: [] })
+    fake.emitPush({ ...push, serviceGeneration: 2, diagnostics: [] })
+    fake.emitPush({
+      ...push,
+      version: 2,
+      documentStamp: fixtureDocumentStamp(lease, 1),
+      diagnostics: []
+    })
+    expect(markers()?.[0]?.message).toBe('current')
+    model.emitEdit('let count = 2', mr(1, 13, 1, 14), '2', 1)
+    expect(markers()?.[0]?.message).toBe('current')
+    fake.emitPush({ ...push, diagnostics: [{ range: lr(0, 4, 0, 9), message: 'stale' }] })
+    expect(markers()?.[0]?.message).toBe('current')
+    fake.emitPush({ ...push, documentStamp: fixtureDocumentStamp(lease, 3), diagnostics: [] })
+    expect(markers()).toEqual([])
+    second.dispose()
+    expect(registry.resolveModelLspContext(model)).toBeNull()
+    registry.dispose()
+    fake.client.dispose()
+  })
+
   it('arbitrates multiple live views under one monotonic version and closes only on last detach', () => {
     const harness = createFakeMonacoHarness()
     const fake = createFakeLspClient()
@@ -262,12 +548,14 @@ describe('LspDocumentSyncArbiter (Mode A)', () => {
 
   it('remains synced across transient didOpen rejection and preserves newer edits across async snapshot saves', async () => {
     const harness = createFakeMonacoHarness()
-    const fake = createFakeLspClient(async () => ({
-      responses: [
-        { serverId: 'vtsls', sessionKey: 'local|/repo|vtsls', result: { contents: 'ok-hover' } }
-      ]
-    }))
-    vi.spyOn(fake.client, 'syncDocument').mockRejectedValueOnce(new Error('transient disconnect'))
+    const fake = createFakeLspClient(
+      async () => ({
+        responses: [
+          { serverId: 'vtsls', sessionKey: 'local|/repo|vtsls', result: { contents: 'ok-hover' } }
+        ]
+      }),
+      { rejectFirstOpen: true }
+    )
     fake.setSessions([
       makeTestLspSession('vtsls', ['typescript'], {
         hoverProvider: true,
@@ -315,6 +603,7 @@ describe('LspDocumentSyncArbiter (Mode A)', () => {
   it('keeps UTF-8 BOM saves synced, skips didSave when persistence fails, and prevents delayed async saves from rewinding newer edits', async () => {
     const harness = createFakeMonacoHarness()
     const fake = createFakeLspClient()
+    fake.setSessions([makeTestLspSession('vtsls', ['typescript'])])
     const registry = new MonacoLspCapabilityRegistry({
       monaco: harness.monaco,
       client: fake.client

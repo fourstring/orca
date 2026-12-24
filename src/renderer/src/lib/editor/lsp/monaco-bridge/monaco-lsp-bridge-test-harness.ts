@@ -15,27 +15,11 @@ import {
 } from '../../../../runtime/lsp/lsp-runtime-client'
 import type { HostRoute } from '../../../../runtime/rpc/targets/runtime-client-target'
 import type { MonacoLspBridgeApi } from './monaco-lsp-capability-registry'
+import { withFixtureLspDocuments } from './lsp-document-sync-fixture'
 
 type FakeUri = { toString: () => string; fsPath: string; scheme: string; path: string }
 
-export function makeTestLspSession(
-  serverId: string,
-  languageIds: string[],
-  capabilities?: Record<string, unknown>,
-  state: LspSessionStatusSnapshot['state'] = 'ready'
-): LspSessionStatusSnapshot {
-  return {
-    sessionKey: `local|/repo|${serverId}`,
-    serverId,
-    displayName: serverId,
-    languageIds,
-    state,
-    projectRoot: '/repo',
-    executionHostId: 'local',
-    trustedWorkspace: true,
-    ...(capabilities ? { capabilities } : {})
-  }
-}
+export { makeTestLspSession } from './lsp-document-sync-fixture'
 
 export function makeFakeMonacoUri(raw: string): Monaco.Uri {
   const uri: FakeUri = {
@@ -128,6 +112,13 @@ export function createFakeMonacoModel(
       disposeListeners.add(cb),
       { dispose: () => void disposeListeners.delete(cb) }
     ),
+    emitLanguage: (newLanguage: string) => {
+      const oldLanguage = currentLang
+      currentLang = newLanguage
+      languageListeners.forEach((listener) =>
+        listener({ oldLanguage, newLanguage, source: 'fixture' })
+      )
+    },
     emitEdit: (nextText: string, range: Monaco.IRange, inserted: string, rangeLength = 0) => {
       currentVersion += 1
       currentText = nextText
@@ -146,12 +137,8 @@ export function createFakeMonacoModel(
   }
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: lightweight ITextModel test double implements the surface used by LSP adapters
   return model as unknown as Monaco.editor.ITextModel & {
-    emitEdit: (
-      nextText: string,
-      range: Monaco.IRange,
-      inserted: string,
-      rangeLength?: number
-    ) => void
+    emitEdit: typeof model.emitEdit
+    emitLanguage: typeof model.emitLanguage
   }
 }
 
@@ -180,6 +167,7 @@ export function createFakeMonacoHarness() {
     editor: {
       getModel: (uri: Monaco.Uri) => models.get(uri.toString()) ?? null,
       getModels: () => [...models.values()],
+      getEditors: () => [],
       setModelLanguage: () => {},
       setModelMarkers: (
         m: Monaco.editor.ITextModel,
@@ -231,7 +219,12 @@ export function createFakeLspClient(
     params: LspRequestParams,
     options?: LspRequestCallOptions
   ) => Promise<LspRequestResult> | LspRequestResult,
-  options?: { supportsStaleSaveVersion?: (route: HostRoute) => boolean | null }
+  options?: {
+    supportsStaleSaveVersion?: (route: HostRoute) => boolean | null
+    legacySync?: boolean
+    publish?: LspRuntimeClient['syncDocument']
+    rejectFirstOpen?: boolean
+  }
 ) {
   let sessions: LspSessionStatusSnapshot[] = []
   const sessionListeners = new Set<() => void>()
@@ -261,54 +254,64 @@ export function createFakeLspClient(
     () => void eventListeners.delete(l)
   )
 
-  const client: LspRuntimeClient = {
-    ensureSession: vi.fn(async () => ({ sessions })),
-    syncDocument: vi.fn(async (_route, params) => {
-      syncedCalls.push(params)
-      return { syncedSessions: sessions.map((s) => s.sessionKey) }
-    }),
-    request: vi.fn(async (_route, params, options) => {
-      requestCalls.push({ params, options })
-      return onRequest ? await onRequest(params, options) : { responses: [] }
-    }),
-    notify: vi.fn(async () => ({ deliveredSessions: [] })),
-    applyWorkspaceEdit: vi.fn(async () => ({
-      applied: true,
-      modifiedDiskPaths: [],
-      createdPaths: [],
-      deletedPaths: [],
-      renamedPaths: []
-    })),
-    restartSession: vi.fn(async () => ({ restartedSessions: [] })),
-    statusList: vi.fn(async () => ({ sessions })),
-    readExternalDefinition: vi.fn(async (_route, p) => ({
-      filePath: p.filePath,
-      content: '',
-      isBinary: false,
-      readOnly: true as const
-    })),
-    trackOpenDocument: vi.fn(),
-    untrackOpenDocument: vi.fn(),
-    getTrackedOpenDocuments: vi.fn(() => []),
-    ensureEventStream: vi.fn(async () => undefined),
-    disconnectEventStream: vi.fn(),
-    subscribeEvents: addListener,
-    onDiagnostics: (l) => addListener((ev, r) => ev.type === 'diagnostics' && l(ev, r)),
-    onSessionStatus: (l) => addListener((ev, r) => ev.type === 'sessionStatus' && l(ev, r)),
-    onProgress: (l) => addListener((ev, r) => ev.type === 'progress' && l(ev, r)),
-    onCapabilitiesChanged: (l) =>
-      addListener((ev, r) => ev.type === 'capabilitiesChanged' && l(ev, r)),
-    onRefresh: (l) => addListener((ev, r) => ev.type === 'refresh' && l(ev, r)),
-    onLogMessage: (l) => addListener((ev, r) => ev.type === 'logMessage' && l(ev, r)),
-    getSessionsForScope: () => sessions,
-    subscribeSessions: (l) => (sessionListeners.add(l), () => void sessionListeners.delete(l)),
-    supportsStaleSaveVersion: options?.supportsStaleSaveVersion ?? (() => true),
-    dispose: vi.fn()
-  }
+  const client: LspRuntimeClient = withFixtureLspDocuments(
+    {
+      ...(options?.legacySync ? { supportsPerServerDocumentSync: () => false } : {}),
+      ensureSession: vi.fn(async () => ({ sessions })),
+      syncDocument: async (_route, params) => {
+        syncedCalls.push(params)
+        const live = sessions.filter(({ state }) => state === 'ready' || state === 'indexing')
+        return { syncedSessions: live.map((session) => session.sessionKey) }
+      },
+      request: vi.fn(async (_route, params, options) => {
+        requestCalls.push({ params, options })
+        return onRequest ? await onRequest(params, options) : { responses: [] }
+      }),
+      notify: vi.fn(async () => ({ deliveredSessions: [] })),
+      applyWorkspaceEdit: vi.fn(async () => ({
+        applied: true,
+        modifiedDiskPaths: [],
+        createdPaths: [],
+        deletedPaths: [],
+        renamedPaths: []
+      })),
+      restartSession: vi.fn(async () => ({ restartedSessions: [] })),
+      statusList: vi.fn(async () => ({ sessions })),
+      readExternalDefinition: vi.fn(async (_route, p) => ({
+        filePath: p.filePath,
+        content: '',
+        isBinary: false,
+        readOnly: true as const
+      })),
+      ensureEventStream: vi.fn(async () => undefined),
+      disconnectEventStream: vi.fn(),
+      subscribeEvents: addListener,
+      onDiagnostics: (l) => addListener((ev, r) => ev.type === 'diagnostics' && l(ev, r)),
+      onSessionStatus: (l) => addListener((ev, r) => ev.type === 'sessionStatus' && l(ev, r)),
+      onProgress: (l) => addListener((ev, r) => ev.type === 'progress' && l(ev, r)),
+      onCapabilitiesChanged: (l) =>
+        addListener((ev, r) => ev.type === 'capabilitiesChanged' && l(ev, r)),
+      onRefresh: (l) => addListener((ev, r) => ev.type === 'refresh' && l(ev, r)),
+      onLogMessage: (l) => addListener((ev, r) => ev.type === 'logMessage' && l(ev, r)),
+      getSessionsForScope: () => sessions,
+      subscribeSessions: (l) => (sessionListeners.add(l), () => void sessionListeners.delete(l)),
+      supportsStaleSaveVersion: options?.supportsStaleSaveVersion ?? (() => true),
+      dispose: vi.fn()
+    },
+    options?.rejectFirstOpen,
+    options?.publish
+  )
 
   const setSessions = (next: LspSessionStatusSnapshot[]): void => {
     sessions = next
     sessionListeners.forEach((fn) => fn())
   }
-  return { client, syncedCalls, requestCalls, emitPush, setSessions }
+  const confirmDocument = (filePath: string, languageId: string, version = 1): number =>
+    client.trackOpenDocument(LOCAL_LSP_HOST_ROUTE, {
+      filePath,
+      languageId,
+      documentUri: `file://${filePath}`,
+      version
+    })
+  return { client, syncedCalls, requestCalls, emitPush, setSessions, confirmDocument }
 }

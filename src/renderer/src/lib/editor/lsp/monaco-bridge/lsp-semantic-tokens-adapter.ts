@@ -18,6 +18,7 @@ function hasActiveSemanticTokensSupport(
   const sessions = deps.client.getSessionsForScope({
     route: context.route,
     filePath: context.filePath,
+    skipProjectRootContainment: context.isShadowDocument,
     languageId: context.languageId
   })
   const profile = buildLanguageCapabilityProfile(sessions, context.languageId, context.filePath)
@@ -171,7 +172,10 @@ export function createLspDocumentSemanticTokensProvider(
     onDidChange: LspProviderRefreshEvent
   }
 ): Monaco.languages.DocumentSemanticTokensProvider {
-  const resultModelMap = new Map<string, string>()
+  const previousResults = new WeakMap<
+    Monaco.editor.ITextModel,
+    { id: string; serverId: string; isCurrent: () => boolean }
+  >()
 
   return {
     onDidChange: options.onDidChange,
@@ -182,9 +186,12 @@ export function createLspDocumentSemanticTokensProvider(
         return null
       }
       // Shadow docs close after idle TTL and hunk-mapped diffs shift without edits; skip delta IDs.
+      const previous = previousResults.get(model)
       const useDelta =
         options.supportsDelta &&
         Boolean(lastResultId) &&
+        previous?.id === lastResultId &&
+        previous?.isCurrent() &&
         !modelContext.isShadowDocument &&
         !modelContext.mapRangeFromLsp
       const method = useDelta
@@ -198,9 +205,15 @@ export function createLspDocumentSemanticTokensProvider(
         modelContext,
         method,
         lspParams,
-        token
+        token,
+        useDelta && previous
+          ? { serverId: previous.serverId, isCurrent: previous.isCurrent }
+          : undefined
       )
       for (const response of responses) {
+        if (model.isDisposed() || !response.isCurrent()) {
+          continue
+        }
         const converted = convertSemanticTokensResult(response.result)
         if (!converted) {
           continue
@@ -217,23 +230,24 @@ export function createLspDocumentSemanticTokensProvider(
           !deps.resolveModelContext(model) ||
           !hasActiveSemanticTokensSupport(deps, modelContext)
         ) {
-          setLspSemanticTokensActiveForModel(modelUri, false)
           return null
         }
         // Yield plugin lexical semantic decorations once real LSP semantic tokens land.
         setLspSemanticTokensActiveForModel(modelUri, true)
         if (finalTokens.resultId) {
-          resultModelMap.set(finalTokens.resultId, modelUri)
+          previousResults.set(model, {
+            id: finalTokens.resultId,
+            serverId: response.serverId,
+            isCurrent: response.isSameSession
+          })
+        } else {
+          previousResults.delete(model)
         }
         return finalTokens
       }
       return null
     },
-    releaseDocumentSemanticTokens: (resultId) => {
-      if (resultId) {
-        resultModelMap.delete(resultId)
-      }
-    }
+    releaseDocumentSemanticTokens: () => {}
   }
 }
 
@@ -264,7 +278,7 @@ export function createLspRangeSemanticTokensProvider(
         token
       )
       for (const response of responses) {
-        if (!isPlainRecord(response.result)) {
+        if (model.isDisposed() || !response.isCurrent() || !isPlainRecord(response.result)) {
           continue
         }
         const data = toUint32Array(response.result.data)
@@ -280,7 +294,6 @@ export function createLspRangeSemanticTokensProvider(
           !deps.resolveModelContext(model) ||
           !hasActiveSemanticTokensSupport(deps, modelContext)
         ) {
-          setLspSemanticTokensActiveForModel(modelUri, false)
           return null
         }
         setLspSemanticTokensActiveForModel(modelUri, true)

@@ -1,5 +1,6 @@
 import type * as Monaco from 'monaco-editor'
 import type { LspRuntimeClient } from '../../../../runtime/lsp/lsp-runtime-client'
+import { currentDocumentSnapshot } from './lsp-ready-document-request'
 import {
   buildLanguageCapabilityProfile,
   hasLiveLspCapabilityForDocument,
@@ -36,11 +37,26 @@ export function hasReadyLspFallbackCapability(params: {
   } else if (context.isShadowDocument && capability === 'documentSymbol') {
     return false
   }
-  const sessions = client.getSessionsForScope({
-    route: context.route,
-    filePath: context.filePath,
-    languageId: context.languageId
-  })
+  const snapshot = currentDocumentSnapshot(client, context)
+  if (!snapshot) {
+    return false
+  }
+  const sessions = client
+    .getSessionsForScope({
+      route: context.route,
+      filePath: context.filePath,
+      skipProjectRootContainment: context.isShadowDocument,
+      languageId: context.languageId
+    })
+    .filter((session) =>
+      snapshot.servers.some(
+        (server) =>
+          server.synced &&
+          server.confirmedVersion === snapshot.targetVersion &&
+          server.sessionKey === session.sessionKey &&
+          (session.serviceGeneration ?? server.serviceGeneration) === server.serviceGeneration
+      )
+    )
   return hasLiveLspCapabilityForDocument(sessions, context.languageId, context.filePath, capability)
 }
 
@@ -59,6 +75,7 @@ export function reconcileActiveSemanticTokenModelFlags(params: {
     const scopedSessions = client.getSessionsForScope({
       route: context.route,
       filePath: context.filePath,
+      skipProjectRootContainment: context.isShadowDocument,
       languageId: context.languageId
     })
     const scopedProfile = buildLanguageCapabilityProfile(

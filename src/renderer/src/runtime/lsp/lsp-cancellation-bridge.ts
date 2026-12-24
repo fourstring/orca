@@ -4,13 +4,28 @@ import {
   createRuntimeRpcAbortError,
   RuntimeRpcDeadlineError
 } from '../rpc/calls/abortable-runtime-environment-call'
-import { callHostRoute, HostRouteUnverifiableError } from '../rpc/calls/host-route-call'
+import { HostRouteUnverifiableError } from '../rpc/calls/host-route-call'
+import { callRuntimeRpc } from '../rpc/calls/runtime-rpc-call'
 import { RuntimeRpcCallError } from '../rpc/calls/runtime-rpc-result'
 import {
   captureHostIdentityFence,
-  isHostIdentityFenceCurrent
+  isHostIdentityFenceCurrent,
+  type HostIdentityFence
 } from '../rpc/environment-revisions/host-identity-fence'
 import type { HostRoute } from '../rpc/targets/runtime-client-target'
+import {
+  createClientDocumentSendQueue,
+  LspSyncSkippedBeforeSendError,
+  type ClientDocumentSendQueue,
+  type ReplayWireGuard
+} from './lsp-document-wire-send-queue'
+
+export {
+  createClientDocumentSendQueue,
+  LspSyncSkippedBeforeSendError,
+  type ClientDocumentSendQueue,
+  type ReplayWireGuard
+}
 
 /** Monaco-compatible cancellation token contract without importing monaco-editor into runtime. */
 export type LspCancellationToken = {
@@ -21,7 +36,14 @@ export type LspCancellationToken = {
 export type LspRequestCallOptions = {
   token?: LspCancellationToken
   signal?: AbortSignal
+  preSendSignal?: AbortSignal
+  expectedFence?: HostIdentityFence
+  beforeWireSend?: () => void
+  onWireDispatched?: (wireSendSeq: number) => void
+  replayGuard?: ReplayWireGuard
   timeoutMs?: number
+  /** Optional ready serverIds subset to query in order without fanning out to unsynced sessions. */
+  targetServerIds?: readonly string[]
 }
 
 export type LspHostRouteCaller = <TResult>(
@@ -117,6 +139,25 @@ async function callAbortableLocalRuntime<TResult>(
   return envelope.result
 }
 
+function withClientRpcDeadline<T>(
+  promise: Promise<T>,
+  timeoutMs: number | undefined,
+  method: string
+): Promise<T> {
+  if (timeoutMs === undefined) {
+    return promise
+  }
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new RuntimeRpcDeadlineError(method)), timeoutMs)
+  })
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer !== null) {
+      clearTimeout(timer)
+    }
+  })
+}
+
 export async function callFencedLspHostRoute<TResult>(
   route: HostRoute,
   method: string,
@@ -134,27 +175,104 @@ export async function callFencedLspHostRoute<TResult>(
     bridge.dispose()
     throw createRuntimeRpcAbortError()
   }
-  const fence = captureHostIdentityFence(route)
+  if (options.preSendSignal?.aborted) {
+    bridge?.dispose()
+    throw createRuntimeRpcAbortError()
+  }
+  const fence = options.expectedFence ?? captureHostIdentityFence(route)
+  if (!isHostIdentityFenceCurrent(fence)) {
+    bridge?.dispose()
+    throw new HostRouteUnverifiableError(method)
+  }
+  let preSendController: AbortController | null = null
+  let preSendTimer: ReturnType<typeof setTimeout> | null = null
+  let onPreSendAbort: (() => void) | null = null
+  let preSendTimedOut = false
+  if (!bridge && (options.preSendSignal || options.timeoutMs !== undefined)) {
+    preSendController = new AbortController()
+    if (options.preSendSignal) {
+      onPreSendAbort = () => preSendController?.abort()
+      options.preSendSignal.addEventListener('abort', onPreSendAbort, { once: true })
+    }
+    if (options.timeoutMs !== undefined) {
+      preSendTimer = setTimeout(() => {
+        preSendTimedOut = true
+        preSendController?.abort()
+      }, options.timeoutMs)
+    }
+  }
+  const runBeforeSend = (): void => {
+    if (preSendTimedOut) {
+      throw new RuntimeRpcDeadlineError(method)
+    }
+    if (
+      bridge?.signal.aborted ||
+      options.preSendSignal?.aborted ||
+      preSendController?.signal.aborted
+    ) {
+      throw createRuntimeRpcAbortError()
+    }
+    if (!isHostIdentityFenceCurrent(fence)) {
+      throw new HostRouteUnverifiableError(method)
+    }
+    options.beforeWireSend?.()
+  }
   try {
     const result = customCaller
-      ? await customCaller<TResult>(route, method, params, {
-          ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-          ...(bridge ? { signal: bridge.signal } : {})
-        })
+      ? await (async () => {
+          runBeforeSend()
+          return withClientRpcDeadline(
+            customCaller<TResult>(route, method, params, {
+              ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+              ...(bridge ? { signal: bridge.signal } : {})
+            }),
+            options.timeoutMs,
+            method
+          )
+        })()
       : route.target.kind === 'local' &&
           bridge &&
           typeof window !== 'undefined' &&
           typeof window.api?.runtime?.subscribe === 'function'
-        ? await callAbortableLocalRuntime<TResult>(method, params, bridge.signal, options.timeoutMs)
-        : await callHostRoute<TResult>(route, method, params, {
-            ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-            ...(bridge ? { signal: bridge.signal } : {})
-          })
+        ? await (async () => {
+            runBeforeSend()
+            return callAbortableLocalRuntime<TResult>(
+              method,
+              params,
+              bridge.signal,
+              options.timeoutMs
+            )
+          })()
+        : await withClientRpcDeadline(
+            callRuntimeRpc<TResult>(route.target, method, params, {
+              ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+              ...(bridge
+                ? { signal: bridge.signal }
+                : preSendController
+                  ? { admissionSignal: preSendController.signal }
+                  : {}),
+              expectedEnvironmentPairingRevision: fence.pairingRevision,
+              beforeSend: runBeforeSend
+            }),
+            options.timeoutMs,
+            method
+          )
     if (!isHostIdentityFenceCurrent(fence)) {
       throw new HostRouteUnverifiableError(method)
     }
     return result
+  } catch (err) {
+    if (preSendTimedOut) {
+      throw new RuntimeRpcDeadlineError(method)
+    }
+    throw err
   } finally {
+    if (preSendTimer !== null) {
+      clearTimeout(preSendTimer)
+    }
+    if (onPreSendAbort && options.preSendSignal) {
+      options.preSendSignal.removeEventListener('abort', onPreSendAbort)
+    }
     bridge?.dispose()
   }
 }

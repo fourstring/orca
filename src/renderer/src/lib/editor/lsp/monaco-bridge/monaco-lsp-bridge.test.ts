@@ -112,6 +112,7 @@ describe('Monaco-LSP capability bridge', () => {
       })
     ])
 
+    fake.confirmDocument('/repo/main.zig', 'zig')
     expect(harness.getActiveProvider('hover', 'zig')).not.toBeNull()
     expect(harness.getActiveProvider('definition', 'zig')).toBeNull()
 
@@ -276,6 +277,7 @@ describe('Monaco-LSP capability bridge', () => {
       })
     ])
 
+    fake.confirmDocument('/repo/app.py', 'python', 2)
     fake.emitPush({
       type: 'diagnostics',
       sessionKey: 'local|/repo|ruff',
@@ -372,6 +374,77 @@ describe('Monaco-LSP capability bridge', () => {
         uris: ['file:///repo/app.py', 'file:///repo/other.py']
       }
     ])
+    registry.dispose()
+  })
+
+  it('rejects a late definition grant after only the requesting view detaches from a live lease', async () => {
+    const harness = createFakeMonacoHarness()
+    const allowanceCache = new LspExternalDefinitionAllowanceCache(() => 1_000)
+    let start!: () => void
+    let finish!: () => void
+    const started = new Promise<void>((resolve) => {
+      start = resolve
+    })
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const fake = createFakeLspClient(async () => {
+      start()
+      await pending
+      return {
+        responses: [
+          {
+            serverId: 'vtsls',
+            sessionKey: 'local|/repo|vtsls',
+            result: [{ uri: 'file:///external/lib.ts', range: r(0, 0, 0, 3) }],
+            externalDefinitions: [
+              {
+                token: 'expired-view',
+                executionHostId: 'local',
+                filePath: '/external/lib.ts',
+                serverId: 'vtsls',
+                expiresAt: 60_000
+              }
+            ]
+          }
+        ]
+      }
+    })
+    fake.setSessions([makeTestLspSession('vtsls', ['typescript'], { definitionProvider: true })])
+    const registry = new MonacoLspCapabilityRegistry({
+      monaco: harness.monaco,
+      client: fake.client,
+      allowanceCache
+    })
+    const context = {
+      route: LOCAL_LSP_HOST_ROUTE,
+      worktree: 'id:wt-1',
+      filePath: '/repo/app.ts',
+      languageId: 'typescript',
+      documentUri: 'file:///repo/app.ts'
+    }
+    const model = createFakeMonacoModel(context.documentUri, 'typescript', 'foo()')
+    const sibling = createFakeMonacoModel('diff://modified/repo/app.ts', 'typescript', 'foo()')
+    harness.models.set(model.uri.toString(), model)
+    harness.models.set(sibling.uri.toString(), sibling)
+    const source = attachMonacoModelToLsp({ model, context, registry })
+    const survivor = attachMonacoModelToLsp({ model: sibling, context, registry })
+    const provider = harness.getActiveProvider<Monaco.languages.DefinitionProvider>(
+      'definition',
+      'typescript'
+    )!
+    const result = provider.provideDefinition(
+      model,
+      makeFakePosition(1, 1),
+      createFakeCancellationToken().token
+    )
+    await started
+    source.dispose()
+    finish()
+    expect(await result).toBeNull()
+    expect(allowanceCache.getAllAllowances()).toEqual([])
+    expect(fake.client.getTrackedOpenDocuments(LOCAL_LSP_HOST_ROUTE)).toHaveLength(1)
+    survivor.dispose()
     registry.dispose()
   })
 
@@ -478,9 +551,10 @@ describe('Monaco-LSP capability bridge', () => {
         documentUri: 'file:///repo/index.ts'
       }
     })
-
-    fake.setSessions([
-      makeTestLspSession('vtsls', ['typescript'], {
+    expect(registry.resolveModelLspContext(model)?.isModelContentSynced?.()).toBe(false)
+    fake.emitPush({
+      type: 'sessionStatus',
+      session: makeTestLspSession('vtsls', ['typescript'], {
         definitionProvider: true,
         inlayHintProvider: true,
         semanticTokensProvider: {
@@ -488,12 +562,14 @@ describe('Monaco-LSP capability bridge', () => {
           full: true
         }
       })
-    ])
+    })
+    expect(registry.resolveModelLspContext(model)?.isModelContentSynced?.()).toBe(false)
 
     const tokenSource = createFakeCancellationToken()
     const rawDefLinks = await harness
       .getActiveProvider<Monaco.languages.DefinitionProvider>('definition', 'orca-plugin-syntax-0')!
       .provideDefinition(model, makeFakePosition(1, 7), tokenSource.token)
+    expect(registry.resolveModelLspContext(model)?.isModelContentSynced?.()).toBe(true)
     const defLinks = Array.isArray(rawDefLinks) ? rawDefLinks : []
     const firstDef = defLinks[0]
     expect(
@@ -601,6 +677,8 @@ describe('Monaco-LSP capability bridge', () => {
           })
         case 'textDocument/formatting':
           return raResp([{ range: r(0, 0, 0, 2), newText: 'fn' }])
+        case 'textDocument/semanticTokens/full':
+          return raResp({ resultId: 'sem-1', data: [0, 3, 3, 0, 0] })
         case 'textDocument/semanticTokens/full/delta':
           return raResp({
             resultId: 'sem-2',
@@ -656,6 +734,7 @@ describe('Monaco-LSP capability bridge', () => {
       })
     ])
 
+    fake.confirmDocument('/repo/lib.rs', 'rust')
     const token = createFakeCancellationToken().token
     const sig = await harness
       .getActiveProvider<Monaco.languages.SignatureHelpProvider>('signatureHelp', 'rust')!
@@ -701,12 +780,12 @@ describe('Monaco-LSP capability bridge', () => {
       .provideDocumentFormattingEdits(model, { tabSize: 4, insertSpaces: true }, token)
     expect(fmtEdits?.[0]?.text).toBe('fn')
 
-    const delta = await harness
-      .getActiveProvider<Monaco.languages.DocumentSemanticTokensProvider>(
-        'semanticTokensFull',
-        'rust'
-      )!
-      .provideDocumentSemanticTokens(model, 'sem-1', token)
+    const semantic = harness.getActiveProvider<Monaco.languages.DocumentSemanticTokensProvider>(
+      'semanticTokensFull',
+      'rust'
+    )!
+    await semantic.provideDocumentSemanticTokens(model, null, token)
+    const delta = await semantic.provideDocumentSemanticTokens(model, 'sem-1', token)
     expect(delta?.resultId).toBe('sem-2')
     expect(delta && 'edits' in delta ? delta.edits[0]?.data : undefined).toEqual(
       new Uint32Array([0, 3, 3, 0, 0])

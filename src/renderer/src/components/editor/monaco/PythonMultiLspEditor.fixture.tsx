@@ -1,3 +1,4 @@
+import { withFixtureLspDocuments } from '@/lib/editor/lsp/monaco-bridge/lsp-document-sync-fixture'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../../shared/execution-host/execution-host'
 import { getDefaultSettings } from '../../../../../shared/orca-profiles/constants'
 import type {
@@ -226,7 +227,7 @@ function createPythonFixtureLspClient(): LspRuntimeClient {
     return { responses: [] }
   }
 
-  return {
+  return withFixtureLspDocuments({
     ensureSession: async () => ({ sessions: SESSIONS }),
     syncDocument: async (_route, params) => {
       if (params.syncKind === 'open' || params.syncKind === 'change') {
@@ -266,9 +267,6 @@ function createPythonFixtureLspClient(): LspRuntimeClient {
       isBinary: false,
       readOnly: true as const
     }),
-    trackOpenDocument: () => {},
-    untrackOpenDocument: () => {},
-    getTrackedOpenDocuments: () => [],
     ensureEventStream: async () => undefined,
     disconnectEventStream: () => {},
     subscribeEvents: (l) => (eventListeners.add(l), () => void eventListeners.delete(l)),
@@ -281,7 +279,7 @@ function createPythonFixtureLspClient(): LspRuntimeClient {
     getSessionsForScope: () => SESSIONS,
     subscribeSessions: (l) => (sessionListeners.add(l), () => void sessionListeners.delete(l)),
     dispose: () => (eventListeners.clear(), sessionListeners.clear())
-  }
+  })
 }
 
 let activeFixtureClient: LspRuntimeClient

@@ -1,6 +1,11 @@
 import type * as Monaco from 'monaco-editor'
 import { hostRouteKey } from '../../../../runtime/lsp/lsp-runtime-client'
 import {
+  captureHostIdentityFence,
+  isHostIdentityContinued
+} from '../../../../runtime/rpc/environment-revisions/host-identity-fence'
+import { LspDocumentPublisher } from '../document-sync/lsp-publish-document'
+import {
   computeShadowRevisionHash,
   encodeShadowSiblingUri
 } from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
@@ -64,10 +69,11 @@ export function attachDiffSnapshotModelToLsp(
   let disposed = false
   let sessionEnsured = false
   let semanticTokensAllowed = params.allowSemanticTokens ?? true
-  let shadowOpen = false
+  const fence = captureHostIdentityFence(baseContext.route)
+  let publisher: LspDocumentPublisher | undefined
   let shadowVersion = 0
+  let projectionRevision = 0
   let lastOpenedText = ''
-  let openInFlight: Promise<void> | null = null
   let idleTimer: ReturnType<typeof setTimeout> | null = null
   let currentMonacoLanguageId = model.getLanguageId()
 
@@ -80,18 +86,24 @@ export function attachDiffSnapshotModelToLsp(
 
   const closeShadowDocument = (): void => {
     clearIdleTimer()
-    if (!shadowOpen && !openInFlight) {
+    if (!publisher) {
       return
     }
-    shadowOpen = false
-    openInFlight = null
+    const closing = publisher.leaseGeneration
+    publisher.dispose()
+    publisher = undefined
+    projectionRevision++
     void client
-      .syncDocument(baseContext.route, {
-        ...shadowScope,
-        documentUri: shadow.shadowUri,
-        syncKind: 'close',
-        version: shadowVersion
-      })
+      .syncDocument(
+        baseContext.route,
+        {
+          ...shadowScope,
+          documentUri: shadow.shadowUri,
+          syncKind: 'close',
+          version: shadowVersion
+        },
+        { leaseGeneration: closing }
+      )
       .catch(() => undefined)
   }
 
@@ -140,10 +152,8 @@ export function attachDiffSnapshotModelToLsp(
   }
   const unsubscribeReconnect = client.onHostReconnected?.((reconnectedRoute) => {
     if (!disposed && hostRouteKey(reconnectedRoute) === hostRouteKey(sessionContext.route)) {
-      if (shadowOpen || openInFlight) {
-        closeShadowDocument()
-      } else {
-        clearIdleTimer()
+      if (publisher || !isHostIdentityContinued(fence)) {
+        return
       }
       const shouldReEnsure = sessionEnsured || params.ensureSessionOnMount !== false
       sessionEnsured = false
@@ -153,68 +163,30 @@ export function attachDiffSnapshotModelToLsp(
     }
   })
 
-  const readShadowText = (): string => (model.isDisposed() ? lastOpenedText : model.getValue())
-
-  const ensureShadowOpened = async (): Promise<boolean> => {
-    if (disposed || model.isDisposed()) {
+  const ensureShadowOpened = (): boolean => {
+    if (disposed || model.isDisposed() || !isHostIdentityContinued(fence)) {
       return false
     }
     armIdleTimer()
     const currentText = model.getValue()
-    if (shadowOpen) {
-      if (openInFlight) {
-        await openInFlight
-      }
-      if (disposed || !shadowOpen) {
-        return false
-      }
-      if (currentText !== lastOpenedText) {
-        shadowVersion += 1
-        lastOpenedText = currentText
-        await client
-          .syncDocument(
-            baseContext.route,
-            {
-              ...shadowScope,
-              documentUri: shadow.shadowUri,
-              syncKind: 'change',
-              version: shadowVersion,
-              contentChanges: [{ text: currentText }]
-            },
-            { getText: readShadowText }
-          )
-          .catch(() => undefined)
-      }
-      armIdleTimer()
-      return !disposed && shadowOpen
+    const opening = !publisher
+    if (!opening && currentText === lastOpenedText) {
+      return true
     }
-
-    shadowOpen = true
-    shadowVersion += 1
+    publisher ??= new LspDocumentPublisher(client, baseContext.route)
+    const version = ++shadowVersion
     lastOpenedText = currentText
-    const task = client
-      .syncDocument(
-        baseContext.route,
-        {
-          ...shadowScope,
-          documentUri: shadow.shadowUri,
-          syncKind: 'open',
-          version: shadowVersion,
-          text: currentText
-        },
-        { getText: readShadowText }
-      )
-      .then(() => undefined)
-      .catch(() => undefined)
-    openInFlight = task
-    await task
-    if (openInFlight === task) {
-      openInFlight = null
-    }
-    if (disposed || !shadowOpen) {
-      return false
-    }
-    armIdleTimer()
+    publisher.publish(
+      {
+        ...shadowScope,
+        documentUri: shadow.shadowUri,
+        version,
+        ...(opening
+          ? { syncKind: 'open', text: currentText }
+          : { syncKind: 'change', contentChanges: [{ text: currentText }] })
+      },
+      () => lastOpenedText
+    )
     return true
   }
 
@@ -223,6 +195,7 @@ export function attachDiffSnapshotModelToLsp(
     modelUri,
     filePath: shadow.shadowFilePath,
     documentUri: shadow.shadowUri,
+    liveProjectionUri: params.liveWorkspaceContext?.documentUri,
     monacoLanguageId: currentMonacoLanguageId,
     isShadowDocument: true,
     canServeMethod: () => false,
@@ -231,10 +204,12 @@ export function attachDiffSnapshotModelToLsp(
   const unregisterBaseContext = registry.registerModelContext(modelUri, denyPlaceholder)
 
   const unregisterResolver = registry.registerModelContextResolver((candidate) => {
-    if (disposed || candidate.uri.toString() !== modelUri) {
+    if (disposed || candidate !== model) {
       return null
     }
-    return resolveDiffSnapshotModelContext({
+    const revision = projectionRevision
+    const modelVersion = model.getVersionId()
+    const context = resolveDiffSnapshotModelContext({
       registry,
       model,
       modelUri,
@@ -248,10 +223,29 @@ export function attachDiffSnapshotModelToLsp(
       hunkMapper: params.hunkMapper,
       isLiveTargetSynced: params.isLiveTargetSynced,
       isFocused: () => params.isModelFocused?.() === true,
-      isShadowOpen: () => shadowOpen,
+      isShadowOpen: () => !!publisher,
       semanticTokensAllowed,
       ensureShadowOpened
     })
+    const isSibling = context.documentUri === shadow.shadowUri
+    return {
+      ...context,
+      requestSignal: denyPlaceholder.requestSignal,
+      isCurrentProjection: () =>
+        !disposed &&
+        !model.isDisposed() &&
+        revision === projectionRevision &&
+        modelVersion === model.getVersionId() &&
+        isHostIdentityContinued(fence) &&
+        selectActiveDiffSnapshotStrategy(registry, sessionContext, Boolean(params.hunkMapper)) ===
+          (isSibling ? 'shadow-sibling' : 'hunk-mapped'),
+      ...(isSibling
+        ? {
+            getLeaseGeneration: () => publisher?.leaseGeneration,
+            getSyncedVersion: () => shadowVersion
+          }
+        : {})
+    }
   })
 
   // Monaco fetches semantic tokens on model creation before this resolver is registered.
@@ -262,6 +256,7 @@ export function attachDiffSnapshotModelToLsp(
       return
     }
     semanticTokensAllowed = allowed
+    projectionRevision++
     if (allowed) {
       ensureWorkspaceSession()
       maybeRefreshSemanticTokens()
@@ -269,6 +264,7 @@ export function attachDiffSnapshotModelToLsp(
   }
 
   const notifyDiffUpdated = (): void => {
+    projectionRevision++
     if (
       canRequestSemanticTokens() &&
       selectActiveDiffSnapshotStrategy(registry, sessionContext, Boolean(params.hunkMapper)) ===
@@ -302,7 +298,7 @@ export function attachDiffSnapshotModelToLsp(
   const willDisposeSub = model.onWillDispose(dispose)
 
   return {
-    isShadowOpen: () => shadowOpen,
+    isShadowOpen: () => !!publisher,
     ensureWorkspaceSession,
     setSemanticTokensAllowed,
     notifyDiffUpdated,

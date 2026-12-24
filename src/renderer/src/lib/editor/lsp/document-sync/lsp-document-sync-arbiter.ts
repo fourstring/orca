@@ -11,7 +11,6 @@ import {
   createArbitratedLiveContext,
   dispatchArbitratedSave,
   makeArbitratedDocumentKey,
-  refreshSyncedViewsAfterPublish,
   releaseModelContextRegistration,
   retainModelContextRegistration,
   selectNextAuthoritativeView,
@@ -20,6 +19,7 @@ import {
   type ArbitratedViewRecord,
   type LspModeARole
 } from './lsp-document-sync-arbiter-state'
+import { LspDocumentPublisher } from './lsp-publish-document'
 
 export type { LspModeARole }
 
@@ -63,7 +63,26 @@ export class LspDocumentSyncArbiter {
       return false
     }
     const entry = this.entries.get(makeArbitratedDocumentKey(route, documentUri))
-    return Boolean(entry && model.getValue() === entry.lastSyncedText)
+    return (
+      !!entry &&
+      [...entry.views.values()].some(
+        (view) => view.model === model && view.liveContext.isModelContentSynced?.()
+      )
+    )
+  }
+
+  matchesModelTarget(
+    route: LspModelContext['route'],
+    documentUri: string,
+    model: Monaco.editor.ITextModel
+  ): boolean {
+    const entry = this.entries.get(makeArbitratedDocumentKey(route, documentUri))
+    return (
+      !!entry &&
+      !model.isDisposed() &&
+      model.getValue() === entry.targetText &&
+      [...entry.views.values()].some((view) => view.model === model)
+    )
   }
 
   attachModeAModel(params: {
@@ -81,10 +100,13 @@ export class LspDocumentSyncArbiter {
     let entry = this.entries.get(key)
     const isFirstView = !entry
     if (!entry) {
+      const publisher = new LspDocumentPublisher(client, params.context.route)
       entry = createArbitratedEntry({
         key,
         context: params.context,
         model,
+        publisher,
+        leaseGeneration: publisher.leaseGeneration,
         floorVersion: this.highWaterVersionByKey.get(key) ?? 0,
         viewId
       })
@@ -92,61 +114,41 @@ export class LspDocumentSyncArbiter {
     }
 
     const activeEntry = entry
-    const readSyncedText = (): string => activeEntry.lastSyncedText
-    const { liveContext, isModelContentSynced } = createArbitratedLiveContext({
-      context: params.context,
-      model,
-      modelUri,
-      entry: activeEntry
+    const liveContext = retainModelContextRegistration(activeEntry, model, () => {
+      const context = createArbitratedLiveContext({
+        context: params.context,
+        client,
+        model,
+        modelUri,
+        entry: activeEntry
+      })
+      const unregister = this.registry.registerModelContext(modelUri, context)
+      const language = model.onDidChangeLanguage((event) => {
+        context.monacoLanguageId = event.newLanguage
+        this.registry.reconcileCapabilities()
+      })
+      return {
+        context,
+        unregister: () => {
+          language.dispose()
+          unregister()
+        }
+      }
     })
-
-    retainModelContextRegistration(activeEntry, modelUri, () =>
-      this.registry.registerModelContext(modelUri, liveContext)
-    )
     const viewRecord: ArbitratedViewRecord = { viewId, model, role, hasEdited: false, liveContext }
     activeEntry.views.set(viewId, viewRecord)
 
     let disposed = false
-    void client.ensureEventStream(activeEntry.route).catch(() => undefined)
-    void client
-      .ensureSession(activeEntry.route, activeEntry.scope)
-      .then(() => {
-        if (!disposed && !model.isDisposed()) {
-          this.registry.reconcileCapabilities()
-          if (isModelContentSynced()) {
-            void this.registry.pullDiagnosticsForModel(model)
-            this.registry.refreshSemanticTokens()
-          }
-        }
-      })
-      .catch(() => undefined)
-
     if (isFirstView) {
-      void client
-        .syncDocument(
-          activeEntry.route,
-          {
-            ...activeEntry.scope,
-            documentUri: activeEntry.documentUri,
-            syncKind: 'open',
-            version: activeEntry.version,
-            text: activeEntry.lastSyncedText
-          },
-          { getText: readSyncedText }
-        )
-        .then(() => {
-          if (!disposed && !model.isDisposed()) {
-            this.registry.refreshSemanticTokens()
-          }
-        })
-        .catch(() => undefined)
+      void client.ensureEventStream(activeEntry.route).catch(() => undefined)
+      void client.ensureSession(activeEntry.route, activeEntry.scope).catch(() => undefined)
+      this.publish(activeEntry)
     } else {
       const currentText = model.getValue()
       if (shouldPromotePrimaryViewOnAttach(activeEntry, role, currentText)) {
         this.publishChange(activeEntry, [{ text: currentText }], currentText, viewId)
-      } else if (currentText === activeEntry.lastSyncedText) {
+      } else if (currentText === activeEntry.targetText) {
         this.registry.diagnosticsSync.hydrateModelFromCachedPushDiagnostics(model, liveContext)
-        void this.registry.pullDiagnosticsForModel(model)
         // Secondary views (e.g. Diff modified pane) miss Monaco's mount-time semantic fetch before attach runs.
         this.registry.refreshSemanticTokens()
       } else {
@@ -160,21 +162,12 @@ export class LspDocumentSyncArbiter {
       }
       viewRecord.hasEdited = true
       const nextText = model.getValue()
-      if (nextText === activeEntry.lastSyncedText) {
+      if (nextText === activeEntry.targetText) {
         this.registry.diagnosticsSync.hydrateModelFromCachedPushDiagnostics(model, liveContext)
-        void this.registry.pullDiagnosticsForModel(model)
-        this.registry.refreshSemanticTokens()
         return
       }
-      const changes = computeArbitratedContentChanges(event, activeEntry.lastSyncedText, nextText)
+      const changes = computeArbitratedContentChanges(event, activeEntry.targetText, nextText)
       this.publishChange(activeEntry, changes, nextText, viewId)
-    })
-
-    const languageSub = model.onDidChangeLanguage((event) => {
-      if (!disposed) {
-        liveContext.monacoLanguageId = event.newLanguage
-        this.registry.reconcileCapabilities()
-      }
     })
 
     const dispose = (): void => {
@@ -183,14 +176,14 @@ export class LspDocumentSyncArbiter {
       }
       disposed = true
       contentSub.dispose()
-      languageSub.dispose()
       willDisposeSub.dispose()
       activeEntry.views.delete(viewId)
-      releaseModelContextRegistration(activeEntry, modelUri)
+      releaseModelContextRegistration(activeEntry, model)
       if (this.entries.get(key) !== activeEntry) {
         return
       }
       if (activeEntry.views.size === 0) {
+        activeEntry.publisher.dispose()
         this.highWaterVersionByKey.set(key, activeEntry.version)
         this.entries.delete(key)
         this.registry.diagnosticsSync.clearCachedPushDiagnostics(
@@ -198,12 +191,16 @@ export class LspDocumentSyncArbiter {
           activeEntry.documentUri
         )
         void client
-          .syncDocument(activeEntry.route, {
-            ...activeEntry.scope,
-            documentUri: activeEntry.documentUri,
-            syncKind: 'close',
-            version: activeEntry.version
-          })
+          .syncDocument(
+            activeEntry.route,
+            {
+              ...activeEntry.scope,
+              documentUri: activeEntry.documentUri,
+              syncKind: 'close',
+              version: activeEntry.version
+            },
+            { leaseGeneration: activeEntry.leaseGeneration }
+          )
           .catch(() => undefined)
       } else if (activeEntry.authoritativeViewId === viewId) {
         this.handoffAuthoritativeView(activeEntry)
@@ -253,14 +250,13 @@ export class LspDocumentSyncArbiter {
     }
     entry.authoritativeViewId = nextOwner.viewId
     const survivingText = nextOwner.model.getValue()
-    if (survivingText !== entry.lastSyncedText) {
+    if (survivingText !== entry.targetText) {
       this.publishChange(entry, [{ text: survivingText }], survivingText, nextOwner.viewId)
     } else {
       this.registry.diagnosticsSync.hydrateModelFromCachedPushDiagnostics(
         nextOwner.model,
         nextOwner.liveContext
       )
-      void this.registry.pullDiagnosticsForModel(nextOwner.model)
       this.registry.refreshSemanticTokens()
     }
   }
@@ -273,35 +269,32 @@ export class LspDocumentSyncArbiter {
   ): void {
     entry.authoritativeViewId = authoritativeViewId
     entry.version += 1
-    entry.lastSyncedText = nextText
+    entry.targetText = nextText
     this.highWaterVersionByKey.set(entry.key, entry.version)
     for (const candidate of entry.views.values()) {
       if (!candidate.model.isDisposed() && candidate.model.getValue() !== nextText) {
         this.registry.diagnosticsSync.clearModelMarkers(candidate.model.uri.toString())
       }
     }
-    void this.registry.client
-      .syncDocument(
-        entry.route,
-        {
-          ...entry.scope,
-          documentUri: entry.documentUri,
-          syncKind: 'change',
-          version: entry.version,
-          contentChanges
-        },
-        { getText: () => entry.lastSyncedText }
-      )
-      .then(() => {
-        refreshSyncedViewsAfterPublish({
-          entry,
-          authoritativeViewId,
-          pullDiagnosticsForModel: (targetModel) =>
-            this.registry.pullDiagnosticsForModel(targetModel),
-          refreshSemanticTokens: () => this.registry.refreshSemanticTokens()
-        })
-      })
-      .catch(() => undefined)
+    this.publish(entry, contentChanges)
+  }
+
+  private publish(
+    entry: ArbitratedDocumentEntry,
+    contentChanges?: LspTextDocumentContentChangeEvent[]
+  ): void {
+    const { version } = entry
+    entry.publisher.publish(
+      {
+        ...entry.scope,
+        documentUri: entry.documentUri,
+        version,
+        ...(contentChanges
+          ? { syncKind: 'change', contentChanges }
+          : { syncKind: 'open', text: entry.targetText })
+      },
+      () => entry.targetText
+    )
   }
 }
 

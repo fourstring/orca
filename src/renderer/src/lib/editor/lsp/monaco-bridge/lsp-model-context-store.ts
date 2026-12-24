@@ -5,7 +5,7 @@ import type {
   LspWorkspaceEdit
 } from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import type { HostRoute } from '../../../../runtime/rpc/targets/runtime-client-target'
-import { hostRouteKey } from '../../../../runtime/lsp/lsp-runtime-client'
+import { hostRouteKey, makeTrackedLspDocumentKey } from '../../../../runtime/lsp/lsp-runtime-client'
 import { isManagedDiffModelUri } from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
 import { normalizeLspUriForMatch } from './lsp-monaco-protocol-codec'
 
@@ -29,6 +29,10 @@ export type LspModelContext = {
   isShadowDocument?: boolean
   /** Shared version lookup for H2 Mode A multi-view document sync arbitration. */
   getSyncedVersion?: () => number
+  getLeaseGeneration?: () => number | undefined
+  requestSignal?: AbortSignal
+  liveProjectionUri?: string
+  isCurrentProjection?: () => boolean
   /** Verifies that an attached Mode A model's text matches the server-synced document text. */
   isModelContentSynced?: () => boolean
   /** Synchronous check of whether this projection admits the given LSP method right now. */
@@ -103,15 +107,71 @@ export class LspModelContextRegistry {
   private readonly contextsByModelUri = new Map<string, LspModelContext>()
   private readonly customResolvers: LspModelContextResolver[] = []
   private readonly listeners = new Set<() => void>()
+  private readonly lifetimes = new Map<string, { controller: AbortController }>()
+  private readonly modelsByDocument = new Map<string, Set<string>>()
 
   registerModelContext(modelUri: string, context: LspModelContext): () => void {
     context.modelUri ??= modelUri
+    const previous = this.contextsByModelUri.get(modelUri)
+    if (previous) {
+      this.updateDocumentIndex(modelUri, previous, false)
+      this.lifetimes.get(modelUri)?.controller.abort()
+    }
+    const lifetime = { controller: new AbortController() }
+    context.requestSignal = lifetime.controller.signal
+    this.lifetimes.set(modelUri, lifetime)
     this.contextsByModelUri.set(modelUri, context)
+    this.updateDocumentIndex(modelUri, context, true)
     this.emitChanged()
     return () => {
-      if (this.contextsByModelUri.get(modelUri) === context) {
+      if (this.lifetimes.get(modelUri) === lifetime) {
+        lifetime.controller.abort()
+        this.updateDocumentIndex(modelUri, context, false)
+        this.lifetimes.delete(modelUri)
         this.contextsByModelUri.delete(modelUri)
         this.emitChanged()
+      }
+    }
+  }
+
+  isRegistered(modelUri: string, context: LspModelContext): boolean {
+    return this.contextsByModelUri.get(modelUri) === context
+  }
+
+  private updateDocumentIndex(modelUri: string, context: LspModelContext, add: boolean): void {
+    for (const uri of [context.documentUri, context.liveProjectionUri]) {
+      if (!uri) {
+        continue
+      }
+      const key = makeTrackedLspDocumentKey(context.route, uri)
+      const models = this.modelsByDocument.get(key) ?? new Set<string>()
+      if (add) {
+        models.add(modelUri)
+        this.modelsByDocument.set(key, models)
+      } else if (models.delete(modelUri) && !models.size) {
+        this.modelsByDocument.delete(key)
+      }
+    }
+  }
+
+  findRefreshEntries(route: HostRoute, uri: string): LspModelContextEntry[] {
+    const models = this.modelsByDocument.get(makeTrackedLspDocumentKey(route, uri))
+    return models
+      ? Array.from(models, (modelUri) => ({
+          modelUri,
+          context: this.contextsByModelUri.get(modelUri)!
+        }))
+      : []
+  }
+
+  invalidateRequests(modelUri: string, permanently: boolean): void {
+    const lifetime = this.lifetimes.get(modelUri)
+    const context = this.contextsByModelUri.get(modelUri)
+    if (lifetime && context && !lifetime.controller.signal.aborted) {
+      lifetime.controller.abort()
+      if (!permanently) {
+        lifetime.controller = new AbortController()
+        context.requestSignal = lifetime.controller.signal
       }
     }
   }
@@ -185,6 +245,11 @@ export class LspModelContextRegistry {
   }
 
   clear(): void {
+    for (const lifetime of this.lifetimes.values()) {
+      lifetime.controller.abort()
+    }
+    this.lifetimes.clear()
+    this.modelsByDocument.clear()
     this.contextsByModelUri.clear()
     this.customResolvers.length = 0
     this.emitChanged()

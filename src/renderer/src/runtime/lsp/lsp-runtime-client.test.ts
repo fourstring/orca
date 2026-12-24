@@ -724,4 +724,132 @@ describe('LspRuntimeClient', () => {
       { ...docClosed, syncKind: 'close' }
     ])
   })
+
+  it('orders cold capability negotiation against close/repair before wire send and preserves starting/degraded await budget (r3)', async () => {
+    vi.useRealTimers()
+    let holdStatusGet = false
+    let releaseStatusGet: (() => void) | null = null
+    let awaitCalls = 0
+    let serverGen = 1
+    let allowConfirm = false
+    const wireSyncUris: string[] = []
+    const buildReceiptReply = (synced: boolean, awaitStatus?: 'settled' | 'timeout') => {
+      const state = synced ? ('ready' as const) : ('starting' as const)
+      const session = { ...makeSession(), serviceGeneration: serverGen, state }
+      return okEnvelope({
+        syncedSessions: synced ? [session.sessionKey] : [],
+        sessionReceipts: [
+          {
+            sessionKey: session.sessionKey,
+            serverId: 'vtsls',
+            serviceGeneration: serverGen,
+            state,
+            synced,
+            ...(synced ? { confirmedClientVersion: 1 } : {}),
+            session
+          }
+        ],
+        ...(awaitStatus ? { awaitStatus } : {})
+      })
+    }
+
+    const { streamCallbacks } = stubRuntimeBridge({
+      onCall: async ({ method, params }) => {
+        if (method === 'lsp.syncDocument') {
+          wireSyncUris.push(String(params?.documentUri ?? ''))
+          return buildReceiptReply(false)
+        }
+        return okEnvelope({})
+      }
+    })
+    const origSub = vi.mocked(window.api.runtimeEnvironments.subscribe)
+    const baseSub = origSub.getMockImplementation()!
+    origSub.mockImplementation(async (args, cb) => {
+      if ((args as { method?: string }).method === 'lsp.syncDocument') {
+        awaitCalls += 1
+        queueMicrotask(() =>
+          cb.onResponse(buildReceiptReply(allowConfirm, allowConfirm ? 'settled' : 'timeout'))
+        )
+        return { unsubscribe: vi.fn(), sendBinary: vi.fn() }
+      }
+      return baseSub(args, cb)
+    })
+    const origEnvCall = vi.mocked(window.api.runtimeEnvironments.call)
+    const baseImpl = origEnvCall.getMockImplementation()!
+    origEnvCall.mockImplementation(async (args) => {
+      if (args.method === 'status.get' && holdStatusGet) {
+        holdStatusGet = false
+        await new Promise<void>((resolve) => {
+          releaseStatusGet = resolve
+        })
+      }
+      return baseImpl(args)
+    })
+
+    const clientRef = createLspRuntimeClient()
+    activeClient = clientRef
+    await clientRef.ensureEventStream(REMOTE_ROUTE)
+
+    const docBudget = makeDocScope('/repo/budget.ts')
+    const budgetGen = clientRef.mintDocumentLeaseGeneration()
+    const syncDoc = (p: Parameters<LspRuntimeClient['syncDocument']>[1], leaseGeneration: number) =>
+      clientRef.syncDocument(REMOTE_ROUTE, p, { leaseGeneration })
+    await syncDoc({ ...docBudget, syncKind: 'open', version: 1, text: 'const b = 1;' }, budgetGen)
+    await vi.waitFor(() => expect(awaitCalls).toBe(8))
+    const emitState = (gen: number, state: LspSessionStatusSnapshot['state']) =>
+      streamCallbacks[0]!.onResponse(
+        okEnvelope({
+          type: 'sessionStatus',
+          session: { ...makeSession(), serviceGeneration: gen, state }
+        })
+      )
+    emitState(1, 'degraded')
+    emitState(1, 'starting')
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    expect(awaitCalls).toBe(8)
+
+    serverGen = 2
+    allowConfirm = true
+    emitState(2, 'starting')
+    await vi.waitFor(() =>
+      expect(
+        clientRef.getDocumentSyncSnapshot(REMOTE_ROUTE, docBudget.documentUri)?.servers[0]
+      ).toMatchObject({
+        synced: true,
+        serviceGeneration: 2,
+        confirmedVersion: 1
+      })
+    )
+
+    wireSyncUris.length = 0
+    runtimeCompatibilityChecks.clear()
+    holdStatusGet = true
+    const docCold = makeDocScope('/repo/cold.ts')
+    const coldGen = clientRef.mintDocumentLeaseGeneration()
+    const pOpen = syncDoc(
+      { ...docCold, syncKind: 'open', version: 1, text: 'const cold = 1;' },
+      coldGen
+    )
+    await vi.waitFor(() => expect(releaseStatusGet).not.toBeNull())
+    const pClose = syncDoc({ ...docCold, syncKind: 'close' }, coldGen)
+    const release1 = releaseStatusGet!
+    releaseStatusGet = null
+    release1()
+    await Promise.all([pOpen, pClose])
+    expect(wireSyncUris).not.toContain(docCold.documentUri)
+
+    runtimeCompatibilityChecks.clear()
+    holdStatusGet = true
+    const docRePaired = makeDocScope('/repo/repaired.ts')
+    const rePairedGen = clientRef.mintDocumentLeaseGeneration()
+    const pRePaired = syncDoc(
+      { ...docRePaired, syncKind: 'open', version: 1, text: 'secret-old-host' },
+      rePairedGen
+    )
+    await vi.waitFor(() => expect(releaseStatusGet).not.toBeNull())
+    replaceRuntimeEnvironmentRevisions([{ id: 'env-1', createdAt: 9, pairingRevision: 99 }])
+    releaseStatusGet!()
+    await expect(pRePaired).rejects.toBeInstanceOf(HostRouteUnverifiableError)
+    expect(wireSyncUris).not.toContain(docRePaired.documentUri)
+  })
 })

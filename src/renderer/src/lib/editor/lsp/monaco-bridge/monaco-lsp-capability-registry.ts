@@ -1,7 +1,6 @@
 import type * as Monaco from 'monaco-editor'
 import {
   getLspRuntimeClient,
-  type LspRefreshPushEvent,
   type LspRuntimeClient
 } from '../../../../runtime/lsp/lsp-runtime-client'
 import {
@@ -17,6 +16,7 @@ import {
   reconcileActiveSemanticTokenModelFlags
 } from './lsp-model-capability-guard'
 import { LspDiagnosticsMarkerSync } from './lsp-diagnostics-marker-sync'
+import { LspDocumentRefresh } from './lsp-document-refresh'
 import {
   createLspVoidRefreshEmitter,
   getLspExternalDefinitionAllowanceCache,
@@ -70,6 +70,9 @@ export class MonacoLspCapabilityRegistry {
   private readonly semanticTokensRefresh = createLspVoidRefreshEmitter()
   private readonly inlayHintRefresh = createLspVoidRefreshEmitter()
   private readonly codeLensRefresh = createLspVoidRefreshEmitter()
+  private readonly documentRefresh = new LspDocumentRefresh(this, () =>
+    this.inlayHintRefresh.fire()
+  )
   private readonly unsubscribers: (() => void)[] = []
   private disposed = false
 
@@ -98,9 +101,20 @@ export class MonacoLspCapabilityRegistry {
     })
 
     this.unsubscribers.push(
-      this.client.subscribeSessions(() => this.reconcileCapabilities()),
-      this.client.onCapabilitiesChanged(() => this.reconcileCapabilities()),
-      this.client.onRefresh((event) => this.handleRefreshEvent(event)),
+      this.client.subscribeSessions(() => {
+        this.reconcileCapabilities()
+        for (const entry of this.modelContexts.getAllEntries()) {
+          this.documentRefresh.schedule(entry)
+        }
+      }),
+      this.client.onDocumentSyncChange((event) => this.documentRefresh.onSync(event)),
+      this.client.onRefresh((event, route) => {
+        if (event.target === 'codeLens') {
+          this.codeLensRefresh.fire()
+        } else {
+          this.documentRefresh.onRefresh(event, route)
+        }
+      }),
       this.modelContexts.subscribe(() => this.reconcileCapabilities())
     )
     this.reconcileCapabilities()
@@ -108,8 +122,13 @@ export class MonacoLspCapabilityRegistry {
 
   registerModelContext(modelUri: string, context: LspModelContext): () => void {
     const unregister = this.modelContexts.registerModelContext(modelUri, context)
+    this.documentRefresh.schedule({ modelUri, context })
     return () => {
+      const replaced = context.requestSignal?.aborted
       unregister()
+      if (replaced) {
+        return
+      }
       this.diagnosticsSync.clearModelMarkers(modelUri)
       setLspSemanticTokensActiveForModel(modelUri, false)
     }
@@ -146,29 +165,6 @@ export class MonacoLspCapabilityRegistry {
     if (!this.disposed) {
       this.semanticTokensRefresh.fire()
     }
-  }
-
-  async pullDiagnosticsForModel(
-    model: Monaco.editor.ITextModel,
-    token?: Monaco.CancellationToken
-  ): Promise<void> {
-    const context = this.resolveModelLspContext(model)
-    if (!context || context.isShadowDocument) {
-      return
-    }
-    const sessions = this.client.getSessionsForScope({
-      route: context.route,
-      filePath: context.filePath,
-      languageId: context.languageId
-    })
-    const profile = buildLanguageCapabilityProfile(sessions, context.languageId, context.filePath)
-    if (!profile.diagnosticPull.enabled) {
-      return
-    }
-    await this.diagnosticsSync.pullDiagnosticsForModel(model, context, {
-      identifier: profile.diagnosticPull.identifier,
-      token
-    })
   }
 
   reconcileCapabilities(): void {
@@ -272,26 +268,6 @@ export class MonacoLspCapabilityRegistry {
       resolveModelContext: (model) => this.resolveModelLspContext(model),
       resolveOpenModelUri: this.resolveOpenModelUri,
       getWorkspaceEditApplier: () => this.workspaceEditApplier
-    }
-  }
-
-  private handleRefreshEvent(event: LspRefreshPushEvent): void {
-    if (this.disposed) {
-      return
-    }
-    if (event.target === 'semanticTokens') {
-      this.semanticTokensRefresh.fire()
-    } else if (event.target === 'inlayHint') {
-      this.inlayHintRefresh.fire()
-    } else if (event.target === 'codeLens') {
-      this.codeLensRefresh.fire()
-    } else if (event.target === 'diagnostic') {
-      for (const { modelUri } of this.modelContexts.getAllEntries()) {
-        const model = this.monaco.editor.getModel(this.monaco.Uri.parse(modelUri))
-        if (model && !model.isDisposed()) {
-          void this.pullDiagnosticsForModel(model)
-        }
-      }
     }
   }
 }

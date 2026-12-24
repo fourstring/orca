@@ -1,11 +1,10 @@
 import type * as Monaco from 'monaco-editor'
 import type {
   LspPosition,
-  LspRange,
-  LspRequestResponseItem
+  LspRange
 } from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import type { LspRuntimeClient } from '../../../../runtime/lsp/lsp-runtime-client'
-import { captureHostIdentityFence } from '../../../../runtime/rpc/environment-revisions/host-identity-fence'
+import { requestReadyLspDocument, type LspValidatedResponse } from './lsp-ready-document-request'
 import type {
   LspExternalDefinitionAllowanceCache,
   LspModelContext,
@@ -13,8 +12,6 @@ import type {
 } from './lsp-model-context-store'
 import { isManagedDiffModelUri } from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
 import {
-  isAbortOrCancelError,
-  isIgnorableLspError,
   lspRangeToMonaco,
   lspUriToMonacoUri,
   monacoPositionToLsp,
@@ -84,57 +81,12 @@ export async function dispatchLspDocumentRequest(
   method: string,
   lspParams: unknown,
   token: Monaco.CancellationToken,
-  options?: { serverId?: string }
-): Promise<LspRequestResponseItem[]> {
-  if (token.isCancellationRequested) {
-    return []
-  }
-  try {
-    if (context.beforeDispatchRequest) {
-      const allowed = await context.beforeDispatchRequest(method, token)
-      if (!allowed || token.isCancellationRequested) {
-        return []
-      }
-    }
-    const fence = captureHostIdentityFence(context.route)
-    const response = await deps.client.request(
-      context.route,
-      {
-        ...(context.worktree ? { worktree: context.worktree } : {}),
-        ...(context.folderPath ? { folderPath: context.folderPath } : {}),
-        filePath: context.filePath,
-        languageId: context.languageId,
-        documentUri: context.documentUri,
-        ...(options?.serverId ? { serverId: options.serverId } : {}),
-        ...(context.isShadowDocument ? { isShadowDocument: true } : {}),
-        method,
-        lspParams
-      },
-      { token }
-    )
-    if (token.isCancellationRequested) {
-      return []
-    }
-    const valid: LspRequestResponseItem[] = []
-    for (const item of response.responses) {
-      if (item.externalDefinitions?.length) {
-        deps.allowanceCache.recordAllowances(item.externalDefinitions, context.route, fence)
-      }
-      if (item.error) {
-        if (isIgnorableLspError(item.error)) {
-          continue
-        }
-        continue
-      }
-      if (item.result !== null && item.result !== undefined) {
-        valid.push(item)
-      }
-    }
-    return valid
-  } catch (error) {
-    if (isAbortOrCancelError(error) || token.isCancellationRequested) {
-      return []
-    }
-    return []
-  }
+  options?: { serverId?: string; isCurrent?: () => boolean }
+): Promise<LspValidatedResponse[]> {
+  const result = await requestReadyLspDocument(deps.client, context, method, lspParams, {
+    ...options,
+    token,
+    allowanceCache: deps.allowanceCache
+  })
+  return result.status === 'ok' ? result.responses.filter((item) => item.isCurrent()) : []
 }

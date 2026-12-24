@@ -90,6 +90,7 @@ describe('Mode B shadow isolation, disabled strategy, and hunk-mapped rename gua
     )
     harness.models.set(liveModel.uri.toString(), liveModel)
     registry.registerModelContext(liveModel.uri.toString(), scopeCtx('/repo/src/consumer.ts'))
+    fake.confirmDocument('/repo/src/consumer.ts', 'typescript')
 
     // Cross-file definition from liveModel strips shadow.shadowUri cleanly.
     const defProvider = harness.getActiveProvider<Monaco.languages.DefinitionProvider>(
@@ -137,6 +138,7 @@ describe('Mode B shadow isolation, disabled strategy, and hunk-mapped rename gua
       serverId: 'vtsls',
       filePath: '/repo/src/consumer.ts',
       documentUri: 'file:///repo/src/consumer.ts',
+      version: 1,
       diagnostics: [
         {
           range: r(0, 9, 0, 14),

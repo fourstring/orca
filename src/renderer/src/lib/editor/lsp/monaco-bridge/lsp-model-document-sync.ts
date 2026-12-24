@@ -1,6 +1,7 @@
 import type * as Monaco from 'monaco-editor'
 import type { LspTextDocumentContentChangeEvent } from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import { getLspDocumentSyncArbiter } from '../document-sync/lsp-document-sync-arbiter'
+import { LspDocumentPublisher } from '../document-sync/lsp-publish-document'
 import type { LspModelContext } from './lsp-model-context-store'
 import { monacoRangeToLsp } from './lsp-monaco-protocol-codec'
 import {
@@ -44,42 +45,35 @@ export function attachMonacoModelToLsp(params: {
   }
   const client = registry.client
   const modelUri = model.uri.toString()
+  const publisher = new LspDocumentPublisher(client, params.context.route)
+  const { leaseGeneration } = publisher
 
   const liveContext: LspModelContext = {
     ...params.context,
-    monacoLanguageId: model.getLanguageId()
+    monacoLanguageId: model.getLanguageId(),
+    getLeaseGeneration: () => leaseGeneration,
+    getSyncedVersion: () => model.getVersionId()
   }
 
   let disposed = false
-  let opened = false
   const unregisterContext = registry.registerModelContext(modelUri, liveContext)
   const scope = buildScopeFields(liveContext)
 
   void client.ensureEventStream(liveContext.route).catch(() => undefined)
-  void client
-    .ensureSession(liveContext.route, scope)
-    .then(() => {
-      if (!disposed && !model.isDisposed()) {
-        registry.reconcileCapabilities()
-        void registry.pullDiagnosticsForModel(model)
-      }
-    })
-    .catch(() => undefined)
+  void client.ensureSession(liveContext.route, scope).catch(() => undefined)
 
-  opened = true
-  void client
-    .syncDocument(
-      liveContext.route,
-      {
-        ...scope,
-        documentUri: liveContext.documentUri,
-        syncKind: 'open',
-        version: model.getVersionId(),
-        text: model.getValue()
-      },
-      { getText: () => (model.isDisposed() ? '' : model.getValue()) }
-    )
-    .catch(() => undefined)
+  const initialVersion = model.getVersionId()
+  const getText = (): string => model.getValue()
+  publisher.publish(
+    {
+      ...scope,
+      documentUri: liveContext.documentUri,
+      syncKind: 'open',
+      version: initialVersion,
+      text: model.getValue()
+    },
+    getText
+  )
 
   const contentSub = model.onDidChangeContent((event) => {
     if (disposed || model.isDisposed()) {
@@ -90,24 +84,17 @@ export function attachMonacoModelToLsp(params: {
       rangeLength: change.rangeLength,
       text: change.text
     }))
-    void client
-      .syncDocument(
-        liveContext.route,
-        {
-          ...scope,
-          documentUri: liveContext.documentUri,
-          syncKind: 'change',
-          version: model.getVersionId(),
-          contentChanges
-        },
-        { getText: () => (model.isDisposed() ? '' : model.getValue()) }
-      )
-      .then(() => {
-        if (!disposed && !model.isDisposed()) {
-          void registry.pullDiagnosticsForModel(model)
-        }
-      })
-      .catch(() => undefined)
+    const version = model.getVersionId()
+    publisher.publish(
+      {
+        ...scope,
+        documentUri: liveContext.documentUri,
+        syncKind: 'change',
+        version,
+        contentChanges
+      },
+      getText
+    )
   })
 
   const languageSub = model.onDidChangeLanguage((event) => {
@@ -123,21 +110,23 @@ export function attachMonacoModelToLsp(params: {
       return
     }
     disposed = true
+    publisher.dispose()
     contentSub.dispose()
     languageSub.dispose()
     willDisposeSub.dispose()
-    if (opened) {
-      opened = false
-      const version = model.isDisposed() ? undefined : model.getVersionId()
-      void client
-        .syncDocument(liveContext.route, {
+    const version = model.isDisposed() ? undefined : model.getVersionId()
+    void client
+      .syncDocument(
+        liveContext.route,
+        {
           ...scope,
           documentUri: liveContext.documentUri,
           syncKind: 'close',
           ...(version !== undefined ? { version } : {})
-        })
-        .catch(() => undefined)
-    }
+        },
+        { leaseGeneration }
+      )
+      .catch(() => undefined)
     unregisterContext()
   }
 
@@ -149,13 +138,17 @@ export function attachMonacoModelToLsp(params: {
         return
       }
       void client
-        .syncDocument(liveContext.route, {
-          ...scope,
-          documentUri: liveContext.documentUri,
-          syncKind: 'save',
-          version: model.getVersionId(),
-          ...(text !== undefined ? { text } : { text: model.getValue() })
-        })
+        .syncDocument(
+          liveContext.route,
+          {
+            ...scope,
+            documentUri: liveContext.documentUri,
+            syncKind: 'save',
+            version: model.getVersionId(),
+            ...(text !== undefined ? { text } : { text: model.getValue() })
+          },
+          { leaseGeneration }
+        )
         .catch(() => undefined)
     },
     dispose

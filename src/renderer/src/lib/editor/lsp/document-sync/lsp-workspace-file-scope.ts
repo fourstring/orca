@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { useAppStore } from '@/store/index'
+import type { AppState } from '@/store/types'
 import { selectWorktreesByRepo } from '@/store/workspaces/catalog/workspace-record-fields'
 import { filePathToLspUri } from '../../../../../../shared/lsp/uri-mapping/lsp-document-uri-codec'
 import { parseWorkspaceKey } from '../../../../../../shared/workspace/identity/workspace-scope'
@@ -21,6 +21,7 @@ export type LspResourceOwnerHint = {
   externalSshTargetId?: string | null
   capturedEnvironmentId?: string | null
   capturedHostId?: string | null
+  capturedPairingRevision?: number
 }
 
 export function toLspResourceOwnerHint(
@@ -51,6 +52,7 @@ export function toLspResourceOwnerHint(
         ? noteSource.externalSshTargetId
         : undefined,
     capturedEnvironmentId: gen ? gen.route.runtimeEnvironmentId : undefined,
+    capturedPairingRevision: gen?.runtimePairingRevision,
     capturedHostId: gen ? (gen.authority?.at ?? gen.route.executionHostId) : undefined
   }
 }
@@ -66,6 +68,7 @@ export function useStableLspResourceOwnerHint(
   const externalSshTargetId = hint?.externalSshTargetId
   const capturedEnvironmentId = hint?.capturedEnvironmentId
   const capturedHostId = hint?.capturedHostId
+  const capturedPairingRevision = hint?.capturedPairingRevision
 
   return useMemo(() => {
     if (!hasHint) {
@@ -76,6 +79,7 @@ export function useStableLspResourceOwnerHint(
       runtimeEnvironmentId,
       externalSshTargetId,
       capturedEnvironmentId,
+      capturedPairingRevision,
       capturedHostId
     }
   }, [
@@ -84,6 +88,7 @@ export function useStableLspResourceOwnerHint(
     runtimeEnvironmentId,
     externalSshTargetId,
     capturedEnvironmentId,
+    capturedPairingRevision,
     capturedHostId
   ])
 }
@@ -98,8 +103,24 @@ export type LspWorkspaceFileScopeInput = {
   resourceOwner?: LspResourceOwnerHint | null
 }
 
+export const lspScopeKeys = [
+  'settings',
+  'repos',
+  'worktreesByRepo',
+  'detectedWorktreesByRepo',
+  'folderWorkspaces',
+  'floatingWorkspacePath',
+  'projectGroups',
+  'restoredRuntimeHostIdByWorkspaceSessionKey',
+  'runtimeEnvironments',
+  'runtimeEnvironmentCatalogHydrated',
+  'removedRuntimeEnvironmentIds'
+] as const
+
+type ScopeState = Pick<AppState, (typeof lspScopeKeys)[number]>
+
 function resolveGitHubPrWorkspaceScope(
-  state: ReturnType<typeof useAppStore.getState>,
+  state: ScopeState,
   prWorktreeKey: string,
   workspaceRootPath: string | undefined,
   resolveAbsolute: (root: string) => string | null,
@@ -137,7 +158,9 @@ function resolveGitHubPrWorkspaceScope(
 }
 
 export function resolveLspWorkspaceFileScope(
-  params: LspWorkspaceFileScopeInput
+  params: LspWorkspaceFileScopeInput,
+  state: ScopeState,
+  openFile?: AppState['openFiles'][number]
 ): LspModelContext | null {
   const { filePath, worktreeId, workspaceRootPath, fileId, requireEditMode } = params
   const effectiveLanguageId = filePath
@@ -146,9 +169,11 @@ export function resolveLspWorkspaceFileScope(
   if (!filePath || !effectiveLanguageId) {
     return null
   }
-  const state = useAppStore.getState()
-  const openFile = fileId ? state.openFiles?.find((entry) => entry.id === fileId) : undefined
-  if (openFile?.isUntitled || (requireEditMode && openFile && openFile.mode !== 'edit')) {
+  if (
+    openFile?.isUntitled ||
+    (requireEditMode &&
+      (!fileId || openFile?.mode !== 'edit' || openFile.lspExternalDefinitionToken))
+  ) {
     return null
   }
 
@@ -160,6 +185,13 @@ export function resolveLspWorkspaceFileScope(
   }
 
   const effectiveWorktreeId = openFile?.worktreeId ?? params.resourceOwner?.worktreeId ?? worktreeId
+  if (
+    !effectiveWorktreeId &&
+    params.resourceOwner?.externalSshTargetId &&
+    !params.resourceOwner.capturedHostId
+  ) {
+    return null
+  }
   if (effectiveWorktreeId?.startsWith('github-pr:')) {
     return resolveGitHubPrWorkspaceScope(
       state,
@@ -176,13 +208,15 @@ export function resolveLspWorkspaceFileScope(
           environmentId: params.resourceOwner.capturedEnvironmentId ?? null,
           hostId: params.resourceOwner.capturedHostId ?? null
         }
-      : null
+      : !effectiveWorktreeId && params.resourceOwner?.runtimeEnvironmentId
+        ? { environmentId: params.resourceOwner.runtimeEnvironmentId, hostId: null }
+        : null
   const ownerInputFile =
     openFile ??
     (effectiveWorktreeId && !explicitOwner
       ? {
           worktreeId: effectiveWorktreeId,
-          runtimeEnvironmentId: params.resourceOwner?.runtimeEnvironmentId ?? undefined,
+          runtimeEnvironmentId: params.resourceOwner?.runtimeEnvironmentId,
           externalSshTargetId: params.resourceOwner?.externalSshTargetId ?? undefined
         }
       : undefined)

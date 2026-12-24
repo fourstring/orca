@@ -1,15 +1,11 @@
 import type * as Monaco from 'monaco-editor'
 import type { LspRequestResponseItem } from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import { translate } from '../../../../i18n/i18n'
+import { getLspRuntimeClient } from '../../../../runtime/lsp/lsp-runtime-client'
 import {
-  getLspRuntimeClient,
-  type LspRuntimeClient
-} from '../../../../runtime/lsp/lsp-runtime-client'
-import {
-  captureHostIdentityFence,
-  type HostIdentityFence
-} from '../../../../runtime/rpc/environment-revisions/host-identity-fence'
-import type { HostRoute } from '../../../../runtime/rpc/targets/runtime-client-target'
+  requestReadyLspDocument,
+  type LspDocumentRequestClient
+} from '../monaco-bridge/lsp-ready-document-request'
 import type { AppState } from '../../../../store/types'
 import {
   getLspExternalDefinitionAllowanceCache,
@@ -43,7 +39,7 @@ export type ClangdSwitchSourceHeaderResult =
 
 export type ClangdSwitchSourceHeaderDeps = {
   monaco?: Pick<typeof Monaco, 'Uri'>
-  client?: Pick<LspRuntimeClient, 'request'>
+  client?: LspDocumentRequestClient
   getState?: () => AppState
   resolveModelContext?: (model: Monaco.editor.ITextModel) => LspModelContext | null
   getAllowanceCache?: () => LspExternalDefinitionAllowanceCache
@@ -52,7 +48,7 @@ export type ClangdSwitchSourceHeaderDeps = {
 
 type SwitchActionMonacoApi = Pick<typeof Monaco, 'KeyMod' | 'KeyCode' | 'Uri'>
 
-function resolveDefaultClient(): Pick<LspRuntimeClient, 'request'> {
+function resolveDefaultClient(): LspDocumentRequestClient {
   try {
     return getMonacoLspCapabilityRegistry().client
   } catch {
@@ -68,16 +64,8 @@ function resolveDefaultModelContext(model: Monaco.editor.ITextModel): LspModelCo
   }
 }
 
-function extractCounterpartUri(
-  responses: readonly LspRequestResponseItem[],
-  allowanceCache: LspExternalDefinitionAllowanceCache,
-  route: HostRoute,
-  fence: HostIdentityFence
-): string | null {
+function extractCounterpartUri(responses: readonly LspRequestResponseItem[]): string | null {
   for (const item of responses) {
-    if (item.externalDefinitions && item.externalDefinitions.length > 0) {
-      allowanceCache.recordAllowances(item.externalDefinitions, route, fence)
-    }
     if (item.error) {
       continue
     }
@@ -113,19 +101,23 @@ export async function switchClangdSourceHeader(
 
   const client = deps.client ?? resolveDefaultClient()
   const allowanceCache = (deps.getAllowanceCache ?? getLspExternalDefinitionAllowanceCache)()
-  const fence = captureHostIdentityFence(context.route)
-  const response = await client.request(context.route, {
-    ...(context.worktree ? { worktree: context.worktree } : {}),
-    ...(context.folderPath ? { folderPath: context.folderPath } : {}),
-    filePath: context.filePath,
-    languageId: context.languageId,
-    documentUri: context.documentUri,
-    serverId: 'clangd',
-    method: 'textDocument/switchSourceHeader',
-    lspParams: { uri: context.documentUri }
-  })
-
-  const targetUri = extractCounterpartUri(response.responses, allowanceCache, context.route, fence)
+  const version = model.getVersionId()
+  const response = await requestReadyLspDocument(
+    client,
+    context,
+    'textDocument/switchSourceHeader',
+    { uri: context.documentUri },
+    {
+      serverId: 'clangd',
+      allowanceCache,
+      isCurrent: () =>
+        !model.isDisposed() && editor.getModel() === model && model.getVersionId() === version
+    }
+  )
+  const targetUri =
+    response.status === 'ok'
+      ? extractCounterpartUri(response.responses.filter((item) => item.isCurrent()))
+      : null
   if (!targetUri) {
     return { switched: false, reason: 'not-found' }
   }

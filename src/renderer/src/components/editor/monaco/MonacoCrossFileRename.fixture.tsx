@@ -1,4 +1,5 @@
 import React, { useSyncExternalStore } from 'react'
+import { withFixtureLspDocuments } from '@/lib/editor/lsp/monaco-bridge/lsp-document-sync-fixture'
 import type {
   LspApplyWorkspaceEditParams,
   LspRequestParams,
@@ -151,7 +152,7 @@ function createCrossFileRenameClient(): LspRuntimeClient {
     truncated: false,
     readOnly: true as const
   }
-  return {
+  return withFixtureLspDocuments({
     ensureSession: async () => ({ sessions }),
     syncDocument: async () => ({ syncedSessions: [RENAME_SESSION.sessionKey] }),
     request: async (_route, params) => handleRenameLspRequest(params),
@@ -175,9 +176,6 @@ function createCrossFileRenameClient(): LspRuntimeClient {
     restartSession: async () => ({ restartedSessions: sessions }),
     statusList: async () => ({ sessions }),
     readExternalDefinition: async () => emptyDef,
-    trackOpenDocument: () => {},
-    untrackOpenDocument: () => {},
-    getTrackedOpenDocuments: () => [],
     ensureEventStream: async () => undefined,
     disconnectEventStream: () => {},
     subscribeEvents: (listener) => (
@@ -193,7 +191,7 @@ function createCrossFileRenameClient(): LspRuntimeClient {
     getSessionsForScope: () => sessions,
     subscribeSessions: noopUnsub,
     dispose: () => eventListeners.clear()
-  }
+  })
 }
 
 let retainedSecondModel: ReturnType<typeof monaco.editor.createModel> | null = null

@@ -13,6 +13,7 @@ import {
   makeTestLspSession
 } from './monaco-lsp-bridge-test-harness'
 import { MonacoLspCapabilityRegistry } from './monaco-lsp-capability-registry'
+import { requestReadyLspDocument } from './lsp-ready-document-request'
 import type * as Monaco from 'monaco-editor'
 
 const SEMANTIC_CAPS = {
@@ -25,6 +26,52 @@ const SEMANTIC_CAPS = {
 describe('LSP semantic-token syntax overlay recovery (#20)', () => {
   afterEach(() => {
     clearLspSemanticTokensActiveForTesting()
+  })
+
+  it('accepts an in-flight indexing result after readiness but not after a process replacement', async () => {
+    const session = {
+      ...makeTestLspSession('vtsls', ['typescript'], SEMANTIC_CAPS, 'indexing'),
+      serviceGeneration: 4
+    }
+    const context = {
+      route: LOCAL_LSP_HOST_ROUTE,
+      filePath: '/repo/ready.ts',
+      documentUri: 'file:///repo/ready.ts',
+      languageId: 'typescript'
+    }
+    const fake = createFakeLspClient(() => {
+      fake.emitPush({ type: 'sessionStatus', session: { ...session, state: 'ready' } })
+      return {
+        responses: [
+          { serverId: session.serverId, sessionKey: session.sessionKey, result: { data: [] } }
+        ]
+      }
+    })
+    fake.setSessions([session])
+    fake.confirmDocument(context.filePath, context.languageId)
+    const result = await requestReadyLspDocument(
+      fake.client,
+      context,
+      'textDocument/semanticTokens/full',
+      {
+        textDocument: { uri: context.documentUri }
+      }
+    )
+    expect(result.status).toBe('ok')
+    if (result.status !== 'ok') {
+      throw new Error('Expected a valid empty response')
+    }
+    const [response] = result.responses
+    expect(response.result).toEqual({ data: [] })
+    expect(response.isCurrent()).toBe(true)
+    expect(response.isSameSession()).toBe(true)
+    fake.emitPush({
+      type: 'sessionStatus',
+      session: { ...session, state: 'ready', serviceGeneration: 5 }
+    })
+    expect(response.isCurrent()).toBe(false)
+    expect(response.isSameSession()).toBe(false)
+    fake.client.dispose()
   })
 
   it('clears active semantic-token flags and notifies listeners when the last semantic-token server stops', async () => {
@@ -65,6 +112,7 @@ describe('LSP semantic-token syntax overlay recovery (#20)', () => {
       documentUri: 'file:///repo-a/src/app.ts'
     })
 
+    fake.confirmDocument('/repo-a/src/app.ts', 'typescript')
     const changes: { uri: string; active: boolean }[] = []
     const unsubscribe = onLspSemanticTokensActiveChanged((uri, active) => {
       changes.push({ uri, active })
@@ -101,6 +149,10 @@ describe('LSP semantic-token syntax overlay recovery (#20)', () => {
       responses: { serverId: string; sessionKey: string; result: unknown }[]
     }) => void
     let callCount = 0
+    let started!: () => void
+    const pending = new Promise<void>((resolve) => {
+      started = resolve
+    })
     const fake = createFakeLspClient(async () => {
       callCount += 1
       if (callCount <= 2) {
@@ -116,6 +168,7 @@ describe('LSP semantic-token syntax overlay recovery (#20)', () => {
       }
       return new Promise((resolve) => {
         resolveDelayed = resolve
+        started()
       })
     })
 
@@ -139,6 +192,8 @@ describe('LSP semantic-token syntax overlay recovery (#20)', () => {
       fake.setSessions(next)
     }
     updateSessions([sessionA, sessionB])
+    fake.confirmDocument('/repo-a/src/a.ts', 'typescript')
+    fake.confirmDocument('/repo-b/src/b.ts', 'typescript')
 
     const registry = new MonacoLspCapabilityRegistry({
       monaco: harness.monaco,
@@ -185,6 +240,7 @@ describe('LSP semantic-token syntax overlay recovery (#20)', () => {
       null,
       createFakeCancellationToken().token
     )
+    await pending
     updateSessions([
       { ...sessionA, state: 'stopped' },
       { ...sessionB, state: 'stopped' }

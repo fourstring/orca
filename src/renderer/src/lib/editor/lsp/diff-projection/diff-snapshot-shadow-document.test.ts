@@ -1,7 +1,8 @@
 import type * as Monaco from 'monaco-editor'
 import { Position } from 'monaco-editor/esm/vs/editor/common/core/position.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { LOCAL_LSP_HOST_ROUTE } from '../../../../runtime/lsp/lsp-runtime-client'
+import { hostRouteKey, LOCAL_LSP_HOST_ROUTE } from '../../../../runtime/lsp/lsp-runtime-client'
+import { matchesLspSessionScope } from '../../../../runtime/lsp/lsp-session-scope-matcher'
 import { isPlainRecord } from '../monaco-bridge/lsp-monaco-protocol-codec'
 import {
   createFakeCancellationToken,
@@ -224,7 +225,7 @@ describe('attachDiffSnapshotModelToLsp (Mode B)', () => {
     registry.dispose()
   })
 
-  it('serves semantic tokens on active shadow-sibling snapshots without delta IDs and refreshes on viewport activation', async () => {
+  it('serves cross-root shadow tokens without delta IDs and refreshes on viewport activation', async () => {
     vi.useFakeTimers()
     const harness = createFakeMonacoHarness()
     const requestedMethods: string[] = []
@@ -255,10 +256,16 @@ describe('attachDiffSnapshotModelToLsp (Mode B)', () => {
             full: { delta: true }
           }
         }),
-        diffSnapshotStrategy: 'shadow-sibling'
+        diffSnapshotStrategy: 'shadow-sibling',
+        projectRoot: '/repo/renamed'
       }
     ])
 
+    const sessions = fake.client.getSessionsForScope()
+    fake.client.getSessionsForScope = (scope) =>
+      sessions.filter((session) =>
+        matchesLspSessionScope(hostRouteKey(LOCAL_LSP_HOST_ROUTE), session, scope)
+      )
     const registry = new MonacoLspCapabilityRegistry({
       monaco: harness.monaco,
       client: fake.client
@@ -288,6 +295,13 @@ describe('attachDiffSnapshotModelToLsp (Mode B)', () => {
         filePath: '/repo/src/service.py',
         languageId: 'python',
         documentUri: 'file:///repo/src/service.py'
+      },
+      liveWorkspaceContext: {
+        route: LOCAL_LSP_HOST_ROUTE,
+        worktree: 'id:wt-1',
+        filePath: '/repo/renamed/service.py',
+        languageId: 'python',
+        documentUri: 'file:///repo/renamed/service.py'
       },
       snapshotIdentity: 'py-head-1',
       ensureSessionOnMount: false,
@@ -372,6 +386,7 @@ describe('attachDiffSnapshotModelToLsp (Mode B)', () => {
       monaco: harness.monaco,
       client: fake.client
     })
+    fake.confirmDocument('/repo/src/lib.rs', 'rust')
     const originalRustModel = createFakeMonacoModel(
       'diff://original:tab-rs:orig:~-:local/repo/src/lib.rs',
       'rust',

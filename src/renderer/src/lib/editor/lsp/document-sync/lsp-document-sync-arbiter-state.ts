@@ -6,7 +6,9 @@ import type {
 } from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import { hostRouteKey, type LspRuntimeClient } from '../../../../runtime/lsp/lsp-runtime-client'
 import type { LspModelContext } from '../monaco-bridge/lsp-model-context-store'
+import { currentDocumentSnapshot } from '../monaco-bridge/lsp-ready-document-request'
 import { monacoRangeToLsp } from '../monaco-bridge/lsp-monaco-protocol-codec'
+import type { LspDocumentPublisher } from './lsp-publish-document'
 
 export type LspModeARole = 'primary' | 'secondary'
 
@@ -23,11 +25,16 @@ export type ArbitratedDocumentEntry = {
   scope: { worktree?: string; folderPath?: string; filePath: string; languageId: string }
   route: LspModelContext['route']
   documentUri: string
+  leaseGeneration: number
+  publisher: LspDocumentPublisher
   version: number
-  lastSyncedText: string
+  targetText: string
   authoritativeViewId: number
   views: Map<number, ArbitratedViewRecord>
-  modelContextRefs: Map<string, { count: number; unregister: () => void }>
+  modelContextRefs: Map<
+    Monaco.editor.ITextModel,
+    { count: number; context: LspModelContext; unregister: () => void }
+  >
 }
 
 export function makeArbitratedDocumentKey(
@@ -69,7 +76,7 @@ export function applyIncrementalLspTextChanges(
 
 export function computeArbitratedContentChanges(
   event: Monaco.editor.IModelContentChangedEvent,
-  lastSyncedText: string,
+  targetText: string,
   nextText: string
 ): LspTextDocumentContentChangeEvent[] {
   const rawChanges: LspTextDocumentContentChangeEvent[] = event.changes.map((change) => ({
@@ -78,7 +85,7 @@ export function computeArbitratedContentChanges(
     text: change.text
   }))
   return rawChanges.length > 0 &&
-    applyIncrementalLspTextChanges(lastSyncedText, rawChanges) === nextText
+    applyIncrementalLspTextChanges(targetText, rawChanges) === nextText
     ? rawChanges
     : [{ text: nextText }]
 }
@@ -102,6 +109,8 @@ export function createArbitratedEntry(params: {
   context: LspModelContext
   model: Monaco.editor.ITextModel
   floorVersion: number
+  leaseGeneration: number
+  publisher: LspDocumentPublisher
   viewId: number
 }): ArbitratedDocumentEntry {
   return {
@@ -109,8 +118,10 @@ export function createArbitratedEntry(params: {
     scope: buildArbitratedDocumentScope(params.context),
     route: params.context.route,
     documentUri: params.context.documentUri,
+    leaseGeneration: params.leaseGeneration,
+    publisher: params.publisher,
     version: Math.max(params.floorVersion + 1, params.model.getVersionId(), 1),
-    lastSyncedText: params.model.getValue(),
+    targetText: params.model.getValue(),
     authoritativeViewId: params.viewId,
     views: new Map(),
     modelContextRefs: new Map()
@@ -126,24 +137,26 @@ export function selectNextAuthoritativeView(
 
 export function retainModelContextRegistration(
   entry: ArbitratedDocumentEntry,
-  modelUri: string,
-  register: () => () => void
-): void {
-  const existing = entry.modelContextRefs.get(modelUri)
+  model: Monaco.editor.ITextModel,
+  create: () => { context: LspModelContext; unregister: () => void }
+): LspModelContext {
+  const existing = entry.modelContextRefs.get(model)
   if (existing) {
     existing.count += 1
-  } else {
-    entry.modelContextRefs.set(modelUri, { count: 1, unregister: register() })
+    return existing.context
   }
+  const registration = create()
+  entry.modelContextRefs.set(model, { count: 1, ...registration })
+  return registration.context
 }
 
 export function releaseModelContextRegistration(
   entry: ArbitratedDocumentEntry,
-  modelUri: string
+  model: Monaco.editor.ITextModel
 ): void {
-  const ref = entry.modelContextRefs.get(modelUri)
+  const ref = entry.modelContextRefs.get(model)
   if (ref && --ref.count <= 0) {
-    entry.modelContextRefs.delete(modelUri)
+    entry.modelContextRefs.delete(model)
     ref.unregister()
   }
 }
@@ -158,7 +171,7 @@ export function shouldPromotePrimaryViewOnAttach(
     role === 'primary' &&
     currentOwner?.role === 'secondary' &&
     !currentOwner.hasEdited &&
-    currentText !== entry.lastSyncedText
+    currentText !== entry.targetText
   )
 }
 
@@ -167,25 +180,43 @@ export function createArbitratedLiveContext(params: {
   model: Monaco.editor.ITextModel
   modelUri: string
   entry: ArbitratedDocumentEntry
-}): {
-  liveContext: LspModelContext
-  isModelContentSynced: () => boolean
-} {
-  const { context, model, modelUri, entry } = params
-  const isModelContentSynced = (): boolean =>
-    !model.isDisposed() && model.getValue() === entry.lastSyncedText
-  return {
-    isModelContentSynced,
-    liveContext: {
-      ...context,
-      modelUri,
-      isShadowDocument: false,
-      monacoLanguageId: model.getLanguageId(),
-      getSyncedVersion: () => entry.version,
-      isModelContentSynced,
-      beforeDispatchRequest: () => isModelContentSynced()
+  client: LspRuntimeClient
+}): LspModelContext {
+  const { context, model, modelUri, entry, client } = params
+  let comparedVersion = -1
+  let comparedModel = -1
+  let equal = false
+  const matchesTarget = (): boolean => {
+    if (model.isDisposed()) {
+      return false
     }
+    if (comparedVersion !== entry.version || comparedModel !== model.getVersionId()) {
+      comparedVersion = entry.version
+      comparedModel = model.getVersionId()
+      equal = model.getValue() === entry.targetText
+    }
+    return equal
   }
+  const live: LspModelContext = {
+    ...context,
+    modelUri,
+    isShadowDocument: false,
+    monacoLanguageId: model.getLanguageId(),
+    getSyncedVersion: () => entry.version,
+    getLeaseGeneration: () => entry.leaseGeneration,
+    isCurrentProjection: matchesTarget,
+    isModelContentSynced: () => {
+      const snapshot = currentDocumentSnapshot(client, live)
+      return !!snapshot?.servers.some(
+        (server) =>
+          server.synced &&
+          server.confirmedVersion === entry.version &&
+          (server.state === 'ready' || server.state === 'indexing')
+      )
+    },
+    beforeDispatchRequest: matchesTarget
+  }
+  return live
 }
 
 export function resolveArbitratedSavePlan(params: {
@@ -202,7 +233,7 @@ export function resolveArbitratedSavePlan(params: {
   const { entry, modelText, savedText, isAsyncSnapshot, savedVersion } = params
   const hasNewerModelEdit = isAsyncSnapshot === true && modelText !== savedText
   const hasNewerSyncedEdit =
-    savedVersion !== undefined && entry.version > savedVersion && entry.lastSyncedText !== savedText
+    savedVersion !== undefined && entry.version > savedVersion && entry.targetText !== savedText
   const staleSnapshot = hasNewerModelEdit || hasNewerSyncedEdit
   if (staleSnapshot) {
     const priorVersion = Math.max(0, entry.version - 1)
@@ -213,7 +244,7 @@ export function resolveArbitratedSavePlan(params: {
         savedVersion !== undefined ? Math.min(savedVersion, priorVersion) : priorVersion
     }
   }
-  const needsFullChange = savedText !== entry.lastSyncedText
+  const needsFullChange = savedText !== entry.targetText
   return {
     staleSnapshot: false,
     needsFullChange,
@@ -273,30 +304,10 @@ export function dispatchArbitratedSave(params: {
         ...(includeSavedVersion ? { savedVersion: plan.committedVersion } : {}),
         text: savedText
       },
-      plan.staleSnapshot ? { isStaleSave: true } : undefined
+      {
+        leaseGeneration: entry.leaseGeneration,
+        ...(plan.staleSnapshot ? { isStaleSave: true } : {})
+      }
     )
     .catch(() => undefined)
-}
-
-export function refreshSyncedViewsAfterPublish(params: {
-  entry: ArbitratedDocumentEntry
-  authoritativeViewId: number
-  pullDiagnosticsForModel: (model: Monaco.editor.ITextModel) => Promise<void>
-  refreshSemanticTokens: () => void
-}): void {
-  let shouldRefreshSemanticTokens = false
-  for (const candidate of params.entry.views.values()) {
-    if (
-      !candidate.model.isDisposed() &&
-      candidate.model.getValue() === params.entry.lastSyncedText
-    ) {
-      void params.pullDiagnosticsForModel(candidate.model)
-      if (candidate.viewId !== params.authoritativeViewId || !candidate.hasEdited) {
-        shouldRefreshSemanticTokens = true
-      }
-    }
-  }
-  if (shouldRefreshSemanticTokens) {
-    params.refreshSemanticTokens()
-  }
 }

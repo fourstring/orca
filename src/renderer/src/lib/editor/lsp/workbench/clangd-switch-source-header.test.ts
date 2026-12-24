@@ -7,8 +7,10 @@ import {
   type LspModelContext
 } from '../monaco-bridge/lsp-model-context-store'
 import {
+  createFakeLspClient,
   createFakeMonacoModel,
-  makeFakeMonacoUri
+  makeFakeMonacoUri,
+  makeTestLspSession
 } from '../monaco-bridge/monaco-lsp-bridge-test-harness'
 import {
   CLANGD_SWITCH_SOURCE_HEADER_ACTION_ID,
@@ -87,6 +89,16 @@ describe('clangd switchSourceHeader Monaco action', () => {
       ]
     }))
 
+    const fake = createFakeLspClient()
+    fake.setSessions([
+      {
+        ...makeTestLspSession('clangd', ['cpp']),
+        sessionKey: 'local|engine|clangd',
+        projectRoot: WORKSPACE_ROOT
+      }
+    ])
+    fake.confirmDocument(SOURCE_FILE, 'cpp')
+    const client = { ...fake.client, request }
     const registeredActions: Monaco.editor.IActionDescriptor[] = []
     const fakeEditor = stubAs<Monaco.editor.IStandaloneCodeEditor>({
       getModel: () => model,
@@ -106,7 +118,7 @@ describe('clangd switchSourceHeader Monaco action', () => {
       fakeEditor,
       stubAs<Pick<typeof Monaco, 'KeyMod' | 'KeyCode' | 'Uri'>>(monacoApi),
       {
-        client: { request },
+        client,
         getState: () => state,
         resolveModelContext: () => context,
         getAllowanceCache: () => new LspExternalDefinitionAllowanceCache()
@@ -118,7 +130,7 @@ describe('clangd switchSourceHeader Monaco action', () => {
 
     const outcome = await switchClangdSourceHeader(fakeEditor, {
       monaco: stubAs<Pick<typeof Monaco, 'Uri'>>(monacoApi),
-      client: { request },
+      client,
       getState: () => state,
       resolveModelContext: () => context,
       getAllowanceCache: () => new LspExternalDefinitionAllowanceCache()
@@ -131,7 +143,8 @@ describe('clangd switchSourceHeader Monaco action', () => {
         serverId: 'clangd',
         method: 'textDocument/switchSourceHeader',
         lspParams: { uri: `file://${SOURCE_FILE}` }
-      })
+      }),
+      expect.objectContaining({ timeoutMs: expect.any(Number) })
     )
     expect(openFile).toHaveBeenCalledWith(
       expect.objectContaining({

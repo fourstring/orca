@@ -1,3 +1,4 @@
+import { withFixtureLspDocuments } from '@/lib/editor/lsp/monaco-bridge/lsp-document-sync-fixture'
 import type {
   LspDiagnostic,
   LspRequestParams,
@@ -181,7 +182,7 @@ export function createCppRustFixtureLspClient(
     }
     return { responses: [] }
   }
-  return {
+  return withFixtureLspDocuments({
     ensureSession: async () => ({ sessions }),
     syncDocument: async (_r, p) => {
       const diags = CPP_DIAGNOSTICS_BY_PATH[p.filePath]
@@ -218,9 +219,6 @@ export function createCppRustFixtureLspClient(
       isBinary: false,
       readOnly: true
     }),
-    trackOpenDocument: () => {},
-    untrackOpenDocument: () => {},
-    getTrackedOpenDocuments: () => [],
     ensureEventStream: async () => undefined,
     disconnectEventStream: () => {},
     subscribeEvents: (fn) => {
@@ -237,5 +235,5 @@ export function createCppRustFixtureLspClient(
     getSessionsForScope: () => sessions,
     subscribeSessions: () => () => {},
     dispose: () => events.clear()
-  }
+  })
 }

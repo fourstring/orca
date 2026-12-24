@@ -1,5 +1,4 @@
 import { resolveEditorModelOwner } from '@/components/editor/model-lifetime/identity/editor-model-owner'
-import { resolveEditorOwnerRoute } from '@/lib/editor/file-operations/editor-file-operation-provenance'
 import { LOCAL_LSP_HOST_ROUTE } from '@/runtime/lsp/lsp-runtime-client'
 import type { HostRoute } from '@/runtime/rpc/targets/runtime-client-target'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
@@ -182,23 +181,5 @@ export function resolveLspHostRouteForResource(params: {
     return resolveGitHubPrLspRoute(state, effectiveWorktreeId, workspaceRootPath)?.resolved ?? null
   }
 
-  if (
-    effectiveWorktreeId &&
-    state.activeWorktreeId === effectiveWorktreeId &&
-    state.activeWorkspaceExecutionHostId
-  ) {
-    const qualified = resolveEditorOwnerRoute(
-      state,
-      effectiveWorktreeId,
-      state.activeWorkspaceExecutionHostId
-    )
-    if (qualified.kind === 'resolved') {
-      return buildResolvedRoute(
-        qualified.route.runtimeEnvironmentId,
-        qualified.route.executionHostId
-      )
-    }
-  }
-
-  return buildResolvedRoute(null, LOCAL_EXECUTION_HOST_ID)
+  return effectiveWorktreeId || owner ? null : buildResolvedRoute(null, LOCAL_EXECUTION_HOST_ID)
 }

@@ -34,6 +34,7 @@ function toMonacoInlayHintKind(rawKind: unknown): Monaco.languages.InlayHintKind
 }
 
 type InlayHintResolutionPayload = {
+  isCurrent: () => boolean
   serverId: string
   context: LspModelContext
   rawHint: Record<string, unknown>
@@ -161,9 +162,12 @@ export function createLspInlayHintsProvider(
         { textDocument: { uri: modelContext.documentUri }, range: lspRange },
         token
       )
+      if (!responses.some((response) => response.isCurrent())) {
+        return null
+      }
       const hints: Monaco.languages.InlayHint[] = []
       for (const response of responses) {
-        if (!Array.isArray(response.result)) {
+        if (!response.isCurrent() || !Array.isArray(response.result)) {
           continue
         }
         for (const rawHint of response.result) {
@@ -175,6 +179,7 @@ export function createLspInlayHintsProvider(
             continue
           }
           resolutionMap.set(hint, {
+            isCurrent: response.isCurrent,
             serverId: response.serverId,
             context: modelContext,
             rawHint
@@ -198,7 +203,7 @@ export function createLspInlayHintsProvider(
         'inlayHint/resolve',
         meta.rawHint,
         token,
-        { serverId: meta.serverId }
+        { serverId: meta.serverId, isCurrent: meta.isCurrent }
       )
       const resolved = responses[0]?.result
       if (!isPlainRecord(resolved)) {

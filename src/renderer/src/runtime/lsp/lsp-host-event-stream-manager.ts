@@ -1,4 +1,6 @@
 import { hasRuntimeRpcErrorCode } from '../../../../shared/remote-runtime/rpc/runtime-rpc-error-code'
+import { pairingEnvironmentId } from '../../../../shared/remote-runtime/relay/relayed-wsl-host-id'
+import { subscribeRelayedWslHosts } from '../../../../shared/remote-runtime/relay/relayed-wsl-hosts'
 import type { LspServerPushEvent } from '../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import {
   captureHostIdentityFence,
@@ -49,6 +51,7 @@ type HostStreamSlot = {
   reconnectTimer: ReturnType<typeof setTimeout> | null
   reconnectDelayMs: number
   hasConnectedBefore: boolean
+  notifiedReconnecting: boolean
   openPromise: Promise<void> | null
   closed: boolean
 }
@@ -67,6 +70,7 @@ export class LspHostEventStreamManager {
   private readonly config: LspHostEventStreamManagerConfig
   private readonly stopRetirementListener: () => void
   private readonly stopRevisionListener: () => void
+  private readonly stopRelayedHostsListener: () => void
   private disposed = false
 
   constructor(config: LspHostEventStreamManagerConfig) {
@@ -80,6 +84,13 @@ export class LspHostEventStreamManager {
     this.stopRevisionListener = onRuntimeEnvironmentRevisionsChanged((ids) =>
       this.invalidateEnvironments(ids, true)
     )
+    this.stopRelayedHostsListener = subscribeRelayedWslHosts(() => {
+      for (const slot of Array.from(this.slots.values())) {
+        if (!isHostIdentityContinued(slot.baselineFence)) {
+          this.closeSlot(slot, true)
+        }
+      }
+    })
   }
 
   ensureStream(route: HostRoute): Promise<void> {
@@ -96,6 +107,9 @@ export class LspHostEventStreamManager {
         return this.openSlot(existing, existing.hasConnectedBefore)
       }
       if (isHostIdentityContinued(existing.baselineFence)) {
+        if (existing.handle !== null) {
+          this.notifyReconnectingOnce(existing)
+        }
         this.releaseHandle(existing)
         return this.openSlot(existing, existing.hasConnectedBefore)
       }
@@ -112,6 +126,7 @@ export class LspHostEventStreamManager {
       reconnectTimer: null,
       reconnectDelayMs: this.initialDelayMs,
       hasConnectedBefore: false,
+      notifiedReconnecting: false,
       openPromise: null,
       closed: false
     }
@@ -131,6 +146,7 @@ export class LspHostEventStreamManager {
       this.disposed = true
       this.stopRetirementListener()
       this.stopRevisionListener()
+      this.stopRelayedHostsListener()
       for (const slot of Array.from(this.slots.values())) {
         this.closeSlot(slot, false)
       }
@@ -143,9 +159,6 @@ export class LspHostEventStreamManager {
     const gen = ++slot.generation
     const fence = captureHostIdentityFence(slot.route)
     slot.activeFence = fence
-    if (isReconnect || slot.hasConnectedBefore) {
-      this.config.onStreamReconnecting?.(slot.hostKey)
-    }
     const promise = this.subscribeRpc(
       slot.route.target,
       'lsp.events',
@@ -170,6 +183,7 @@ export class LspHostEventStreamManager {
         slot.reconnectDelayMs = this.initialDelayMs
         const shouldResync = isReconnect || slot.hasConnectedBefore
         slot.hasConnectedBefore = true
+        slot.notifiedReconnecting = false
         if (shouldResync) {
           void this.config.onReconnected(slot.route, slot.hostKey, fence).catch(() => undefined)
         }
@@ -211,6 +225,7 @@ export class LspHostEventStreamManager {
       this.closeSlot(slot, true)
       return
     }
+    this.notifyReconnectingOnce(slot)
     this.scheduleReconnect(slot)
   }
 
@@ -227,7 +242,15 @@ export class LspHostEventStreamManager {
       this.closeSlot(slot, true)
       return
     }
+    this.notifyReconnectingOnce(slot)
     this.scheduleReconnect(slot)
+  }
+
+  private notifyReconnectingOnce(slot: HostStreamSlot): void {
+    if (slot.hasConnectedBefore && !slot.notifiedReconnecting) {
+      slot.notifiedReconnecting = true
+      this.config.onStreamReconnecting?.(slot.hostKey)
+    }
   }
 
   private scheduleReconnect(slot: HostStreamSlot): void {
@@ -258,7 +281,8 @@ export class LspHostEventStreamManager {
     for (const slot of Array.from(this.slots.values())) {
       if (
         slot.route.target.kind === 'environment' &&
-        affected.has(slot.route.target.environmentId) &&
+        (affected.has(slot.route.target.environmentId) ||
+          affected.has(pairingEnvironmentId(slot.route.target.environmentId))) &&
         (!onlyIfDiscontinued || !isHostIdentityContinued(slot.baselineFence))
       ) {
         this.closeSlot(slot, true)

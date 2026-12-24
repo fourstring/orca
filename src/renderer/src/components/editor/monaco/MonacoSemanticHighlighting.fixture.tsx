@@ -1,3 +1,4 @@
+import { withFixtureLspDocuments } from '@/lib/editor/lsp/monaco-bridge/lsp-document-sync-fixture'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../../shared/execution-host/execution-host'
 import { getDefaultSettings } from '../../../../../shared/orca-profiles/constants'
 import { MATCH_TERMINAL_APP_THEME } from '../../../../../shared/plugins/appearance/plugin-theme-settings'
@@ -162,7 +163,7 @@ function createSemanticClient(): LspRuntimeClient {
         }
       : { responses: [] }
   const noopUnsub = (): (() => void) => () => {}
-  return {
+  return withFixtureLspDocuments({
     ensureSession: async () => ({ sessions: [SESSION] }),
     syncDocument: async () => ({ syncedSessions: [SESSION.sessionKey] }),
     request: async (_route, params) => handleRequest(params),
@@ -182,9 +183,6 @@ function createSemanticClient(): LspRuntimeClient {
       isBinary: false,
       readOnly: true as const
     }),
-    trackOpenDocument: () => {},
-    untrackOpenDocument: () => {},
-    getTrackedOpenDocuments: () => [],
     ensureEventStream: async () => undefined,
     disconnectEventStream: () => {},
     subscribeEvents: noopUnsub,
@@ -197,7 +195,7 @@ function createSemanticClient(): LspRuntimeClient {
     getSessionsForScope: () => [SESSION],
     subscribeSessions: noopUnsub,
     dispose: () => {}
-  }
+  })
 }
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))

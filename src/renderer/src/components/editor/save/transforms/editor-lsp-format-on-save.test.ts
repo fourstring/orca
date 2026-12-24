@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
 import type { RuntimeFileOperationArgs } from '@/runtime/files/runtime-file-client-types'
+import { LOCAL_LSP_HOST_ROUTE } from '@/runtime/lsp/lsp-runtime-client'
+import type * as LspClientModule from '@/runtime/lsp/lsp-runtime-client'
+import { createFakeLspClient } from '@/lib/editor/lsp/monaco-bridge/monaco-lsp-bridge-test-harness'
+import type { LspSessionStatusSnapshot } from '../../../../../../shared/rpc-contract/lsp/lsp-rpc-contract'
 import { applyLspTextEdits } from '../../../../../../shared/lsp/text-edits/apply-lsp-text-edits'
 import {
   createEditorStore,
@@ -9,8 +13,8 @@ import {
 import { editorFormatOnSave } from './editor-format-on-save'
 
 const mockCallRuntimeRpc = vi.fn()
-const mockLspRequest = vi.fn()
-const mockGetSessionsForScope = vi.fn()
+const mockLspRequest = vi.fn<LspClientModule.LspRuntimeClient['request']>()
+let fake: ReturnType<typeof createFakeLspClient>
 const mockToastError = vi.fn()
 
 vi.mock('sonner', () => ({
@@ -23,12 +27,9 @@ vi.mock('@/runtime/rpc/calls/runtime-rpc-call', () => ({
   callRuntimeRpc: (...args: unknown[]) => mockCallRuntimeRpc(...args)
 }))
 
-vi.mock('@/runtime/lsp/lsp-runtime-client', () => ({
-  LOCAL_LSP_HOST_ROUTE: { target: { kind: 'local' }, at: 'local' },
-  getLspRuntimeClient: () => ({
-    getSessionsForScope: (...args: unknown[]) => mockGetSessionsForScope(...args),
-    request: (...args: unknown[]) => mockLspRequest(...args)
-  })
+vi.mock('@/runtime/lsp/lsp-runtime-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof LspClientModule>()),
+  getLspRuntimeClient: () => fake.client
 }))
 
 function createFile(patch: Partial<OpenFile> = {}): OpenFile {
@@ -54,7 +55,9 @@ function createContext(patch: Partial<RuntimeFileOperationArgs> = {}): RuntimeFi
   }
 }
 
-function activeFormattingSession(overrides: Record<string, unknown> = {}) {
+function activeFormattingSession(
+  overrides: Partial<LspSessionStatusSnapshot> = {}
+): LspSessionStatusSnapshot {
   return {
     sessionKey: 'local:/repo:gopls',
     serverId: 'gopls',
@@ -67,6 +70,19 @@ function activeFormattingSession(overrides: Record<string, unknown> = {}) {
     capabilities: { documentFormattingProvider: true },
     ...overrides
   }
+}
+
+function confirmFormattingInput(file: OpenFile, text: string): void {
+  fake.client.trackOpenDocument(LOCAL_LSP_HOST_ROUTE, {
+    filePath: file.filePath,
+    documentUri: `file://${file.filePath}`,
+    languageId: file.language ?? 'go',
+    ...(file.worktreeId === 'folder:fld-1'
+      ? { folderPath: '/folders/notes' }
+      : { worktree: 'id:wt-1' }),
+    version: 1,
+    text
+  })
 }
 
 describe('editorFormatOnSave priority and LSP formatting fallback', () => {
@@ -83,11 +99,13 @@ describe('editorFormatOnSave priority and LSP formatting fallback', () => {
     })
     mockCallRuntimeRpc.mockReset()
     mockLspRequest.mockReset()
-    mockGetSessionsForScope.mockReset()
+    fake = createFakeLspClient()
+    fake.client.request = mockLspRequest
     mockToastError.mockReset()
   })
 
   afterEach(() => {
+    fake.client.dispose()
     vi.unstubAllGlobals()
   })
 
@@ -99,7 +117,8 @@ describe('editorFormatOnSave priority and LSP formatting fallback', () => {
       kind: 'formatted',
       text: 'package main\n\nfunc main() {}\n'
     })
-    mockGetSessionsForScope.mockReturnValue([activeFormattingSession()])
+    fake.setSessions([activeFormattingSession()])
+    confirmFormattingInput(file, 'package main\nfunc main(){}\n')
 
     const result = await editorFormatOnSave(
       store,
@@ -122,7 +141,8 @@ describe('editorFormatOnSave priority and LSP formatting fallback', () => {
     store.setState({ openFiles: [file] })
     store.getState().setEditorDraft(file.id, before)
     mockCallRuntimeRpc.mockResolvedValue({ kind: 'skipped' })
-    mockGetSessionsForScope.mockReturnValue([activeFormattingSession()])
+    fake.setSessions([activeFormattingSession()])
+    confirmFormattingInput(file, before)
     mockLspRequest.mockResolvedValue({
       responses: [
         {
@@ -173,7 +193,7 @@ describe('editorFormatOnSave priority and LSP formatting fallback', () => {
     const before = 'const  x = 1;\n'
     store.setState({ openFiles: [file] })
     store.getState().setEditorDraft(file.id, before)
-    mockGetSessionsForScope.mockReturnValue([
+    fake.setSessions([
       activeFormattingSession({
         sessionKey: 'local:/folders/notes:zls',
         serverId: 'zls',
@@ -181,6 +201,7 @@ describe('editorFormatOnSave priority and LSP formatting fallback', () => {
         projectRoot: '/folders/notes'
       })
     ])
+    confirmFormattingInput(file, before)
     mockLspRequest.mockResolvedValue({
       responses: [
         {
@@ -225,9 +246,8 @@ describe('editorFormatOnSave priority and LSP formatting fallback', () => {
     const before = 'package main\nfunc main(){}\n'
     store.setState({ openFiles: [file] })
     mockCallRuntimeRpc.mockResolvedValue({ kind: 'skipped' })
-    mockGetSessionsForScope.mockReturnValue([
-      activeFormattingSession({ capabilities: { hoverProvider: true } })
-    ])
+    fake.setSessions([activeFormattingSession({ capabilities: { hoverProvider: true } })])
+    confirmFormattingInput(file, before)
 
     const result = await editorFormatOnSave(store, file, createContext(), 'user', before, () => {})
 
@@ -240,7 +260,8 @@ describe('editorFormatOnSave priority and LSP formatting fallback', () => {
     const file = createFile()
     store.setState({ openFiles: [file] })
     mockCallRuntimeRpc.mockResolvedValue({ kind: 'skipped' })
-    mockGetSessionsForScope.mockReturnValue([activeFormattingSession()])
+    fake.setSessions([activeFormattingSession()])
+    confirmFormattingInput(file, 'package main\n')
 
     let stale = false
     const assertCurrent = () => {
@@ -270,6 +291,39 @@ describe('editorFormatOnSave priority and LSP formatting fallback', () => {
       editorFormatOnSave(store, file, createContext(), 'user', 'package main\n', assertCurrent)
     ).rejects.toThrow('save_discarded')
     expect(mockToastError).not.toHaveBeenCalled()
+  })
+
+  it('discards formatting when a replacement lease owns the same URI, version and text', async () => {
+    const file = createFile()
+    const before = 'package main\n'
+    store.setState({ openFiles: [file] })
+    store.getState().setEditorDraft(file.id, before)
+    mockCallRuntimeRpc.mockResolvedValue({ kind: 'skipped' })
+    fake.setSessions([activeFormattingSession()])
+    confirmFormattingInput(file, before)
+    mockLspRequest.mockImplementation(async () => {
+      confirmFormattingInput(file, before)
+      return {
+        responses: [
+          {
+            serverId: 'gopls',
+            sessionKey: 'local:/repo:gopls',
+            result: [
+              {
+                range: { start: { line: 0, character: 0 }, end: { line: 0, character: 7 } },
+                newText: 'PACKAGE'
+              }
+            ]
+          }
+        ]
+      }
+    })
+    const result = await editorFormatOnSave(store, file, createContext(), 'user', before, () => {})
+    expect(result).toBe(before)
+    expect(store.getState().editorDrafts[file.id]).toBe(before)
+    expect(
+      fake.client.getOpenDocumentGeneration(LOCAL_LSP_HOST_ROUTE, 'file:///repo/main.go')
+    ).toBe(2)
   })
 
   it('applies multiple UTF-16 LSP text edits deterministically across surrogate pairs and CRLF', () => {

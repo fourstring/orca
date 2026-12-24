@@ -7,10 +7,8 @@ import {
   type LspArbitratedDocumentAttachment,
   type LspSaveSnapshot
 } from '@/lib/editor/lsp/document-sync/lsp-document-sync-arbiter'
-import {
-  resolveLspWorkspaceFileScope,
-  useStableLspResourceOwnerHint
-} from '@/lib/editor/lsp/document-sync/lsp-workspace-file-scope'
+import { useStableLspResourceOwnerHint } from '@/lib/editor/lsp/document-sync/lsp-workspace-file-scope'
+import { useDiffLspScopes } from '@/lib/editor/lsp/document-sync/use-lsp-workspace-file-scope'
 import type { WorkspaceResource } from '@/lib/workspace/ownership/workspace-copy-owner'
 
 function safeLineContent(model: editor.ITextModel, lineNumber: number): string | null {
@@ -47,6 +45,17 @@ export function useDiffViewerLspProjection(params: {
     modifiedModelPath
   } = params
   const resourceOwner = useStableLspResourceOwnerHint(noteSource)
+  const { originalModelId, modifiedModelId, originalContext, modifiedContext } = useDiffLspScopes(
+    mountedDiffEditor,
+    {
+      filePath,
+      originalFilePath,
+      languageId: coreLanguage,
+      worktreeId,
+      workspaceRootPath,
+      resourceOwner
+    }
+  )
   const modeAAttachmentRef = useRef<LspArbitratedDocumentAttachment | null>(null)
 
   // Mode B historical attachments: original side always; modified side when read-only snapshot.
@@ -60,26 +69,13 @@ export function useDiffViewerLspProjection(params: {
     if (
       !originalModel ||
       !modifiedModel ||
+      originalModel.id !== originalModelId ||
+      modifiedModel.id !== modifiedModelId ||
       originalModel.isDisposed() ||
       modifiedModel.isDisposed()
     ) {
       return
     }
-
-    const originalContext = resolveLspWorkspaceFileScope({
-      filePath: originalFilePath ?? filePath,
-      languageId: coreLanguage,
-      worktreeId,
-      workspaceRootPath,
-      resourceOwner
-    })
-    const modifiedContext = resolveLspWorkspaceFileScope({
-      filePath,
-      languageId: coreLanguage,
-      worktreeId,
-      workspaceRootPath,
-      resourceOwner
-    })
 
     const originalEditor = mountedDiffEditor.getOriginalEditor()
     const modifiedEditor = mountedDiffEditor.getModifiedEditor()
@@ -117,7 +113,7 @@ export function useDiffViewerLspProjection(params: {
                 const mod = currentModified()
                 return Boolean(
                   mod &&
-                  getLspDocumentSyncArbiter().isModelSynced(
+                  getLspDocumentSyncArbiter().matchesModelTarget(
                     modifiedContext.route,
                     modifiedContext.documentUri,
                     mod
@@ -156,13 +152,11 @@ export function useDiffViewerLspProjection(params: {
     }
   }, [
     mountedDiffEditor,
-    filePath,
-    originalFilePath,
-    coreLanguage,
+    originalModelId,
+    modifiedModelId,
+    originalContext,
+    modifiedContext,
     editable,
-    worktreeId,
-    workspaceRootPath,
-    resourceOwner,
     originalModelPath,
     modifiedModelPath
   ])
@@ -170,17 +164,12 @@ export function useDiffViewerLspProjection(params: {
   // Mode A live attachment: attach replacement model before disposing prior model on save rotation.
   useEffect(() => {
     const modifiedModel = editable ? mountedDiffEditor?.getModel()?.modified : null
-    const modifiedContext =
-      modifiedModel && !modifiedModel.isDisposed()
-        ? resolveLspWorkspaceFileScope({
-            filePath,
-            languageId: coreLanguage,
-            worktreeId,
-            workspaceRootPath,
-            resourceOwner
-          })
-        : null
-    if (!modifiedModel || !modifiedContext) {
+    if (
+      !modifiedModel ||
+      modifiedModel.id !== modifiedModelId ||
+      modifiedModel.isDisposed() ||
+      !modifiedContext
+    ) {
       modeAAttachmentRef.current?.dispose()
       modeAAttachmentRef.current = null
       return
@@ -193,16 +182,7 @@ export function useDiffViewerLspProjection(params: {
     })
     modeAAttachmentRef.current = next
     previous?.dispose()
-  }, [
-    mountedDiffEditor,
-    editable,
-    filePath,
-    coreLanguage,
-    worktreeId,
-    workspaceRootPath,
-    resourceOwner,
-    modifiedModelPath
-  ])
+  }, [mountedDiffEditor, editable, modifiedContext, modifiedModelId])
 
   useEffect(
     () => () => {

@@ -1,4 +1,9 @@
+import type { editor } from 'monaco-editor'
 import { editorModelRegistry } from '@/lib/editor/monaco/editor-model-registry'
+import {
+  currentDocumentSnapshot,
+  requestReadyLspDocument
+} from '@/lib/editor/lsp/monaco-bridge/lsp-ready-document-request'
 import { normalizeEffectiveLspLanguageId } from '@/lib/editor/lsp/document-sync/lsp-resource-route-resolution'
 import { buildLanguageCapabilityProfile } from '@/lib/editor/lsp/monaco-bridge/lsp-capability-matcher'
 import {
@@ -43,27 +48,20 @@ function resolveFormattingLanguageId(file: OpenFile, text: string): string | nul
   return normalizeEffectiveLspLanguageId(pathToDetect, detected)
 }
 
-function resolveFormattingOptions(
+function resolveFormattingModel(
   store: AppStoreApi,
   file: OpenFile
-): { tabSize: number; insertSpaces: boolean } {
+): editor.ITextModel | null | undefined {
   try {
     const registry = editorModelRegistry.get()
-    if (registry) {
-      const modelUri = editorTabModelUri(store.getState(), file, registry.Uri)
-      const model = registry.editor.getModel(registry.Uri.parse(modelUri))
-      if (model && !model.isDisposed()) {
-        const options = model.getOptions()
-        return {
-          tabSize: options.tabSize,
-          insertSpaces: options.insertSpaces
-        }
-      }
+    if (!registry) {
+      return null
     }
+    const modelUri = editorTabModelUri(store.getState(), file, registry.Uri)
+    return registry.editor.getModel(registry.Uri.parse(modelUri))
   } catch {
-    // Fall back to editor defaults when no Monaco model is mounted.
+    return undefined
   }
-  return { tabSize: 2, insertSpaces: true }
 }
 
 function extractValidLspTextEdits(result: unknown): LspTextEdit[] {
@@ -114,40 +112,88 @@ export async function formatEditorTextWithLspFallback(params: {
     workspaceScope?.type === 'folder'
       ? { folderPath: context.worktreePath ?? file.filePath }
       : { worktree: toRuntimeWorktreeSelector(worktreeId) }
-  const formattingOptions = resolveFormattingOptions(store, file)
-
-  let response: Awaited<ReturnType<typeof lspClient.request>>
-  try {
-    response = await lspClient.request(
-      route,
-      {
-        ...scopeParams,
-        filePath: file.filePath,
-        languageId,
-        documentUri,
-        method: 'textDocument/formatting',
-        lspParams: {
-          textDocument: { uri: documentUri },
-          options: formattingOptions
-        },
-        timeoutMs: LSP_FORMAT_ON_SAVE_TIMEOUT_MS
-      },
-      { timeoutMs: LSP_FORMAT_ON_SAVE_TIMEOUT_MS }
+  const scope = { ...scopeParams, route, filePath: file.filePath, languageId, documentUri }
+  const snapshot = currentDocumentSnapshot(lspClient, scope)
+  if (
+    !snapshot ||
+    !snapshot.servers.some(
+      (server) =>
+        server.synced &&
+        server.state === 'ready' &&
+        server.precision === 'exact-content' &&
+        server.confirmedVersion === snapshot.targetVersion
     )
-  } catch {
-    assertCurrent()
+  ) {
     return text
   }
-
+  const model = resolveFormattingModel(store, file)
+  if (model === undefined || model?.isDisposed()) {
+    return text
+  }
+  const modelVersion = model?.getVersionId()
+  const isCurrent = (): boolean => {
+    if (
+      resolveFormattingModel(store, file) !== model ||
+      (model &&
+        (model.isDisposed() || model.getVersionId() !== modelVersion || model.getValue() !== text))
+    ) {
+      return false
+    }
+    const doc = lspClient
+      .getTrackedOpenDocuments(route)
+      .find((entry) => entry.documentUri === documentUri)
+    return (
+      !!doc &&
+      !doc.isShadowDocument &&
+      doc.version === snapshot.targetVersion &&
+      doc.filePath === file.filePath &&
+      doc.languageId === languageId &&
+      doc.worktree === scopeParams.worktree &&
+      doc.folderPath === scopeParams.folderPath &&
+      (doc.getText?.() ?? doc.text) === text &&
+      (doc.text === undefined || doc.text === text)
+    )
+  }
+  const { tabSize, insertSpaces } = model?.getOptions() ?? { tabSize: 2, insertSpaces: true }
+  const response = await requestReadyLspDocument(
+    lspClient,
+    {
+      ...scope,
+      getLeaseGeneration: () => snapshot.leaseGeneration,
+      getSyncedVersion: () => snapshot.targetVersion
+    },
+    'textDocument/formatting',
+    {
+      textDocument: { uri: documentUri },
+      options: { tabSize, insertSpaces }
+    },
+    { timeoutMs: LSP_FORMAT_ON_SAVE_TIMEOUT_MS, immediateExact: true, isCurrent }
+  )
   assertCurrent()
+  if (response.status !== 'ok') {
+    return text
+  }
   for (const item of response.responses) {
-    if (item.error) {
+    if (!item.isCurrent()) {
       continue
     }
     const edits = extractValidLspTextEdits(item.result)
     if (edits.length > 0) {
       const formatted = applyLspTextEdits(text, edits)
-      return adoptEditorSaveText(store, recordId, text, formatted, assertCurrent)
+      const superseded = new Error('LSP formatting input superseded')
+      try {
+        return await adoptEditorSaveText(store, recordId, text, formatted, () => {
+          assertCurrent()
+          if (!item.isCurrent()) {
+            throw superseded
+          }
+        })
+      } catch (error) {
+        if (error === superseded) {
+          return text
+        }
+        throw error
+      }
     }
   }
   return text

@@ -2,6 +2,7 @@ import type * as Monaco from 'monaco-editor'
 import { normalizeSelectedTextForFileSearch } from '@/lib/files/search/file-search-selection'
 import { buildLanguageCapabilityProfile } from '@/lib/editor/lsp/monaco-bridge/lsp-capability-matcher'
 import { monacoPositionToLsp } from '@/lib/editor/lsp/monaco-bridge/lsp-monaco-protocol-codec'
+import { requestReadyLspDocument } from '@/lib/editor/lsp/monaco-bridge/lsp-ready-document-request'
 import {
   getMonacoLspCapabilityRegistry,
   type MonacoLspCapabilityRegistry
@@ -93,6 +94,7 @@ export function hasActiveLspReferenceProvider(
   const sessions = registry.client.getSessionsForScope({
     route: context.route,
     filePath: context.filePath,
+    skipProjectRootContainment: context.isShadowDocument,
     languageId: context.languageId
   })
   return buildLanguageCapabilityProfile(sessions, context.languageId, context.filePath).references
@@ -101,7 +103,8 @@ export function hasActiveLspReferenceProvider(
 async function hasNonEmptyLspReferencesAtPosition(
   model: Monaco.editor.ITextModel,
   position: Monaco.IPosition,
-  registry: MonacoLspCapabilityRegistry
+  registry: MonacoLspCapabilityRegistry,
+  isCurrent: () => boolean
 ): Promise<boolean> {
   const context = registry.resolveModelLspContext(model)
   if (!context) {
@@ -113,27 +116,23 @@ async function hasNonEmptyLspReferencesAtPosition(
   if (!lspPosition) {
     return false
   }
-  try {
-    const response = await registry.client.request(context.route, {
-      ...(context.worktree ? { worktree: context.worktree } : {}),
-      ...(context.folderPath ? { folderPath: context.folderPath } : {}),
-      filePath: context.filePath,
-      languageId: context.languageId,
-      documentUri: context.documentUri,
-      ...(context.isShadowDocument ? { isShadowDocument: true } : {}),
-      method: 'textDocument/references',
-      lspParams: {
-        textDocument: { uri: context.documentUri },
-        position: lspPosition,
-        context: { includeDeclaration: true }
-      }
-    })
-    return response.responses.some(
-      (item) => !item.error && Array.isArray(item.result) && item.result.length > 0
+  const response = await requestReadyLspDocument(
+    registry.client,
+    context,
+    'textDocument/references',
+    {
+      textDocument: { uri: context.documentUri },
+      position: lspPosition,
+      context: { includeDeclaration: true }
+    },
+    { isCurrent }
+  )
+  return (
+    response.status === 'ok' &&
+    response.responses.some(
+      (item) => item.isCurrent() && Array.isArray(item.result) && item.result.length > 0
     )
-  } catch {
-    return false
-  }
+  )
 }
 
 export async function triggerMonacoReferencesOrCodebaseSearch(
@@ -157,7 +156,26 @@ export async function triggerMonacoReferencesOrCodebaseSearch(
     registry &&
     hasActiveLspReferenceProvider(model, registry)
   ) {
-    const hasReferences = await hasNonEmptyLspReferencesAtPosition(model, position, registry)
+    const version = model.getVersionId()
+    const isCurrent = (): boolean => {
+      const cursor = editorInstance.getPosition()
+      return (
+        editorInstance.getModel() === model &&
+        !model.isDisposed() &&
+        model.getVersionId() === version &&
+        cursor?.lineNumber === position.lineNumber &&
+        cursor.column === position.column
+      )
+    }
+    const hasReferences = await hasNonEmptyLspReferencesAtPosition(
+      model,
+      position,
+      registry,
+      isCurrent
+    )
+    if (!isCurrent()) {
+      return 'none'
+    }
     if (hasReferences) {
       for (const actionId of SEMANTIC_REFERENCES_ACTION_IDS) {
         const action = editorInstance.getAction(actionId)

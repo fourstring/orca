@@ -15,6 +15,7 @@ import {
 export { createLspSignatureHelpProvider } from './lsp-signature-help-adapter'
 
 type CompletionResolutionPayload = {
+  isCurrent: () => boolean
   serverId: string
   context: LspModelContext
   rawItem: Record<string, unknown>
@@ -225,6 +226,7 @@ export function createLspCompletionProvider(
           }
           const item = convertCompletionItem(rawItem, modelContext, fallbackRange)
           resolutionMap.set(item, {
+            isCurrent: response.isCurrent,
             serverId: response.serverId,
             context: modelContext,
             rawItem
@@ -248,7 +250,7 @@ export function createLspCompletionProvider(
         'completionItem/resolve',
         meta.rawItem,
         token,
-        { serverId: meta.serverId }
+        { serverId: meta.serverId, isCurrent: meta.isCurrent }
       )
       const resolved = responses[0]?.result
       if (!isPlainRecord(resolved)) {

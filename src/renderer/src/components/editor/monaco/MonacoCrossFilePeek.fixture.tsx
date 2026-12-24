@@ -1,3 +1,4 @@
+import { withFixtureLspDocuments } from '@/lib/editor/lsp/monaco-bridge/lsp-document-sync-fixture'
 import { getDefaultSettings } from '../../../../../shared/orca-profiles/constants'
 import type {
   LspRequestParams,
@@ -156,7 +157,7 @@ function createCrossFileLspClient(): LspRuntimeClient {
     return { responses: [] }
   }
 
-  return {
+  return withFixtureLspDocuments({
     ensureSession: async () => ({ sessions }),
     syncDocument: async () => ({ syncedSessions: [DEMO_SESSION.sessionKey] }),
     request: async (_route, params) => handleRequest(params),
@@ -176,9 +177,6 @@ function createCrossFileLspClient(): LspRuntimeClient {
       isBinary: false,
       readOnly: true
     }),
-    trackOpenDocument: () => {},
-    untrackOpenDocument: () => {},
-    getTrackedOpenDocuments: () => [],
     ensureEventStream: async () => undefined,
     disconnectEventStream: () => {},
     subscribeEvents,
@@ -200,7 +198,7 @@ function createCrossFileLspClient(): LspRuntimeClient {
       eventListeners.clear()
       sessionListeners.clear()
     }
-  }
+  })
 }
 
 function setupCrossFilePeekFixture(): void {

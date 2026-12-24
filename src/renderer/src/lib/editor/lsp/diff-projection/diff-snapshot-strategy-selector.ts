@@ -126,7 +126,7 @@ export function resolveDiffSnapshotModelContext(params: {
   isFocused: () => boolean
   isShadowOpen: () => boolean
   semanticTokensAllowed: boolean
-  ensureShadowOpened: () => Promise<boolean>
+  ensureShadowOpened: () => boolean
 }): LspModelContext {
   const {
     registry,
@@ -183,7 +183,7 @@ export function resolveDiffSnapshotModelContext(params: {
     isShadowDocument: true,
     canServeMethod: admitsShadowMethod,
     resolveTargetUri: (lspUri) => sameTarget(lspUri, shadowUri),
-    beforeDispatchRequest: async (method, token) =>
+    beforeDispatchRequest: (method, token) =>
       admitsShadowMethod(method) && !token.isCancellationRequested ? ensureShadowOpened() : false
   }
 }

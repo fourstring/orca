@@ -20,6 +20,7 @@ export {
 } from './lsp-symbol-formatting-adapter'
 
 type CodeActionResolutionPayload = {
+  isCurrent: () => boolean
   serverId: string
   context: LspModelContext
   model: Monaco.editor.ITextModel
@@ -133,6 +134,7 @@ export function createLspCodeActionProvider(
             continue
           }
           resolutionMap.set(action, {
+            isCurrent: response.isCurrent,
             serverId: response.serverId,
             context: modelContext,
             model,
@@ -157,7 +159,7 @@ export function createLspCodeActionProvider(
         'codeAction/resolve',
         meta.rawAction,
         token,
-        { serverId: meta.serverId }
+        { serverId: meta.serverId, isCurrent: meta.isCurrent }
       )
       const resolved = responses[0]?.result
       if (!isPlainRecord(resolved)) {
